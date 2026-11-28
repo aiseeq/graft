@@ -40,11 +40,22 @@ var (
 	testTempDir  string
 	testTempLock *flock.Flock
 	testTempMu   sync.Mutex
+	// testClaudePID is the CLAUDE_PID of every process the tests start:
+	// this test process's pid (deadClaudeSession).
+	testClaudePID = strconv.Itoa(os.Getpid())
 )
 
 func TestMain(m *testing.M) {
 	if err := akitproc.BecomeChildSubreaper(); err != nil {
 		fmt.Fprintln(os.Stderr, "integration subreaper:", err)
+		os.Exit(1)
+	}
+	// Not the caller's: the session it names may be dead, and a graft the
+	// tests start under a dead session is stopped by the machine's agent
+	// guardian. Set here, it reaches testEnv and the commands started
+	// without it alike.
+	if err := os.Setenv("CLAUDE_PID", testClaudePID); err != nil {
+		fmt.Fprintln(os.Stderr, "integration CLAUDE_PID:", err)
 		os.Exit(1)
 	}
 

@@ -601,7 +601,11 @@ func readBroken(t *testing.T, state string) []brokenLine {
 // a failure, run once.
 func TestBrokenRemotePathRunsHereAndIsJournaled(t *testing.T) {
 	f, state := userRemoteRepo(t, overflowTasks)
-	f.env = append(f.env, "CLAUDE_PID=4242", "WORKER_JOB=1028-1003-probe")
+	// The session is the tests' own (testClaudePID): a made-up CLAUDE_PID
+	// would make graft an orphan of a dead session to the machine's agent
+	// guardian, which stops it while it waits in the queue.
+	session := testClaudePID
+	f.env = append(f.env, "WORKER_JOB=1028-1003-probe")
 	writeFile(t, filepath.Join(state, "broken"), "")
 	before := time.Now().Add(-time.Second)
 	for i, cause := range []string{"connection to pc lost", "no route to pc"} {
@@ -615,6 +619,14 @@ func TestBrokenRemotePathRunsHereAndIsJournaled(t *testing.T) {
 		}
 		loaded(t, state)
 		cmd, out := f.start(f.work, "sent")
+		// Whether a made-up pid reads as dead depends on the machine: its
+		// value does not. Read after it, the environment is laid out.
+		if got, err := claudePIDOf(cmd); err != nil || got != session {
+			t.Errorf("%s: graft runs with CLAUDE_PID=%q (%v), want the tests' %s", cause, got, err, session)
+		}
+		if why, err := deadClaudeSession(cmd.Process.Pid); err != nil || why != "" {
+			t.Errorf("%s: graft is an orphan of a dead session: %s %v", cause, why, err)
+		}
 		waitFor(t, func() bool { return strings.Contains(out.String(), "graft: sent: pc path broken: ") })
 		setRunnable(t, filepath.Join(state, "proc"), 0)
 		if err := cmd.Wait(); err != nil {
@@ -636,7 +648,7 @@ func TestBrokenRemotePathRunsHereAndIsJournaled(t *testing.T) {
 		if err != nil || at.Before(before) {
 			t.Errorf("line %d at %q: %v", i, l.At, err)
 		}
-		if l.Task != "sent" || l.Host != "pc" || l.PID <= 0 || l.PPID <= 0 || l.Cwd == "" || l.Project == "" || l.ClaudePID != "4242" || l.Worker != "1028-1003-probe" {
+		if l.Task != "sent" || l.Host != "pc" || l.PID <= 0 || l.PPID <= 0 || l.Cwd == "" || l.Project == "" || l.ClaudePID != session || l.Worker != "1028-1003-probe" {
 			t.Errorf("line %d: %+v", i, l)
 		}
 	}
