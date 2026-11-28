@@ -20,6 +20,28 @@ import (
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
+func TestOverLimitWorkSubtractsAllWait(t *testing.T) {
+	tests := []struct {
+		name     string
+		wall     time.Duration
+		wait     time.Duration
+		limit    time.Duration
+		wantOwn  time.Duration
+		wantOver bool
+	}{
+		{name: "under after wait", wall: 5 * time.Second, wait: 3500 * time.Millisecond, limit: 2 * time.Second, wantOwn: 1500 * time.Millisecond},
+		{name: "over after wait", wall: 6 * time.Second, wait: 3500 * time.Millisecond, limit: 2 * time.Second, wantOwn: 2500 * time.Millisecond, wantOver: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotOwn, gotOver := overLimitWork(tt.wall, tt.wait, tt.limit)
+			if gotOwn != tt.wantOwn || gotOver != tt.wantOver {
+				t.Errorf("overLimitWork(%s, %s, %s) = (%s, %t), want (%s, %t)", tt.wall, tt.wait, tt.limit, gotOwn, gotOver, tt.wantOwn, tt.wantOver)
+			}
+		})
+	}
+}
+
 func TestLoadCheckWaitAccounting(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())

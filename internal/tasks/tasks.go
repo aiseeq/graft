@@ -4147,9 +4147,14 @@ func (r *Runner) overLimit(task string, use stats.Usage) {
 	if task != stats.GateTask {
 		limit, source = limits.Values.Task, limits.TaskSource
 	}
-	if own := use.Wall - use.Wait; own > limit {
+	if own, over := overLimitWork(use.Wall, use.Wait, limit); over {
 		fmt.Fprintf(r.Stderr, "graft: %s\n", stats.FormatRunOverLimit(task, own, limit, source))
 	}
+}
+
+func overLimitWork(wall, wait, limit time.Duration) (time.Duration, bool) {
+	own := wall - wait
+	return own, own > limit
 }
 
 // write records rec with its usage; outermost names the top when the runner

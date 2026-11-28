@@ -330,3 +330,28 @@ func TestOverLimits(t *testing.T) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 }
+
+func TestSummarizeOwnMedSubtractsAllWait(t *testing.T) {
+	tests := []struct {
+		name     string
+		wallS    float64
+		waitS    float64
+		wantOwn  float64
+		wantOver bool
+	}{
+		{name: "under after wait", wallS: 5, waitS: 3.5, wantOwn: 1.5},
+		{name: "over after wait", wallS: 6, waitS: 3.5, wantOwn: 2.5, wantOver: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows, _ := Summarize([]Record{{Kind: KindTask, Task: GateTask, WallS: tt.wallS, WaitS: tt.waitS}}, Filter{})
+			if len(rows) != 1 || rows[0].OwnMed != tt.wantOwn {
+				t.Fatalf("OwnMed = %+v, want %g", rows, tt.wantOwn)
+			}
+			over := OverLimitsUsing(rows, func(*Row) (time.Duration, string) { return 2 * time.Second, "limits.gate" })
+			if gotOver := len(over) != 0; gotOver != tt.wantOver {
+				t.Errorf("over-limit decision = %t, want %t (over=%+v)", gotOver, tt.wantOver, over)
+			}
+		})
+	}
+}

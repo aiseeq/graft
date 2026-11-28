@@ -984,7 +984,7 @@ func summarize(project, label string, all []Record, indices []int, nestedWaits m
 				row.WaitWhy[why] += s
 			}
 		}
-		owns = append(owns, r.WallS-r.WaitS)
+		owns = append(owns, ownWallS(r.WallS, r.WaitS))
 		cpus = append(cpus, r.UserS+r.SysS)
 		row.WallMax = max(row.WallMax, r.WallS)
 		row.MaxRSSMB = larger(row.MaxRSSMB, r.MaxRSSMB)
@@ -1020,6 +1020,10 @@ func summarize(project, label string, all []Record, indices []int, nestedWaits m
 		row.WriteMBMed = &m
 	}
 	return row
+}
+
+func ownWallS(wallS, waitS float64) float64 {
+	return wallS - waitS
 }
 
 // larger is the larger of two optional values, a copy.

@@ -345,6 +345,88 @@ func TestRemoteHeavyHostWaitIsExcludedFromTaskLimit(t *testing.T) {
 	}
 }
 
+func TestRemoteHeavyHostWaitIsExcludedFromBusyGateLimit(t *testing.T) {
+	f, state := busyGateHostWaitRepo(t, true)
+	loaded(t, state)
+	out := runUntilMachineWait(t, f, state, "gate")
+	if strings.Contains(out, "over the limit") {
+		t.Errorf("host admission wait counted against limits.gate:\n%s", out)
+	}
+
+	var gate statsLine
+	var remoteStep statsLine
+	for _, rec := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {
+		if rec.Kind == "task" && rec.Task == "gate" {
+			gate = rec
+		}
+		if rec.Kind == "step" && rec.Task == "unit" {
+			remoteStep = rec
+		}
+	}
+	if gate.Task == "" {
+		t.Fatal("busy gate task stats were not recorded")
+	}
+	if gate.WaitWhy["host"] < 3.9 {
+		t.Errorf("gate stats did not record the host admission wait: wall=%0.3fs wait=%0.3fs why=%v; want host wait >=3.9s", gate.WallS, gate.WaitS, gate.WaitWhy)
+	}
+	statsOut := f.mustGraft("stats")
+	if strings.Contains(statsOut, "over the limit") {
+		t.Errorf("graft stats marked the gate over limits.gate:\n%s", statsOut)
+	}
+	if !statsTaskRow(statsOut, "gate") {
+		t.Errorf("graft stats did not show the gate row:\n%s", statsOut)
+	}
+	if remoteStep.Task == "" || remoteStep.Host != "pc" || remoteStep.WaitS < 3.9 || remoteStep.WaitWhy["host"] < 3.9 {
+		t.Errorf("remote gate step stats missing host admission wait: %+v", remoteStep)
+	}
+}
+
+func TestRemoteHeavyGateWithoutHostWaitExceedsLimit(t *testing.T) {
+	f, state := busyGateHostWaitRepo(t, false)
+	loaded(t, state)
+	out := runUntilMachineWait(t, f, state, "gate")
+	if !strings.Contains(out, "over the limit") {
+		t.Errorf("gate work above limits.gate was not reported:\n%s", out)
+	}
+
+	statsOut := f.mustGraft("stats")
+	if !statsTaskRow(statsOut, "gate") {
+		t.Errorf("graft stats did not show the gate row:\n%s", statsOut)
+	}
+	if !strings.Contains(statsOut, "over the limit: gate takes ") || !strings.Contains(statsOut, "by median without waits, above 3s (project .graft.yaml limits.gate)") {
+		t.Errorf("graft stats did not mark the gate above limits.gate:\n%s", statsOut)
+	}
+}
+
+func busyGateHostWaitRepo(t *testing.T, reportWait bool) (*fixture, string) {
+	t.Helper()
+	f, state := userRemoteRepo(t, "")
+	cfg := strings.Replace(splitGateConfig,
+		"version: {mode: none}\n", "version: {mode: none}\ngo_vet: {enabled: false, reason: this test uses a single remote task}\nlimits: {gate: 3s}\n", 1)
+	cfg = strings.Replace(cfg, "run: [[go, test, -count=1, ./...]]", "run: [[sh, -c, 'true']]", 1)
+	f.write(".graft.yaml", cfg)
+	notice := ""
+	if reportWait {
+		notice = "echo 'graft: unit: heavy, admitted after 4.000s' >&2\n"
+	}
+	writeFile(t, filepath.Join(state, "run.sh"), "sleep 4\n"+notice+"exit 0\n")
+	seedGatePlacementCosts(t, f, state, map[string][]float64{
+		"work:unit\x00sh -c true":   {100},
+		"work:unit\x00go vet ./...": {100},
+	})
+	return f, state
+}
+
+func statsTaskRow(output, task string) bool {
+	for line := range strings.SplitSeq(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 1 && fields[0] == task {
+			return true
+		}
+	}
+	return false
+}
+
 func loaded(t *testing.T, state string) {
 	t.Helper()
 	setRunnable(t, filepath.Join(state, "proc"), 30)
