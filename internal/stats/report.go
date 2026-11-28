@@ -210,9 +210,20 @@ func loadBoundedMatches(path string, since time.Time, maxBytes int64, matches []
 		x := files[i]
 		n := min(x.size, remaining)
 		start := x.size - n
-		rows, bad, readErr := readMatchedWindowFile(x.f, start, n, matches)
+		idx := windowFileIndex(x)
+		rows, bad, readErr := readMatchedWindowFileIndexed(x.f, start, n, matches, idx)
 		if readErr != nil {
 			return nil, 0, readErr
+		}
+		if idx != nil {
+			key, keyErr := gateIndexStat(x.f)
+			if keyErr != nil || !sameGateIndexKey(key, idx.Key) {
+				idx = nil
+				rows, bad, readErr = readMatchedWindowFile(x.f, start, n, matches)
+				if readErr != nil {
+					return nil, 0, readErr
+				}
+			}
 		}
 		remaining -= n
 		malformed += bad
@@ -225,19 +236,191 @@ func loadBoundedMatches(path string, since time.Time, maxBytes int64, matches []
 	return uniqueWindowRecords(grouped, since), malformed, nil
 }
 
+func windowFileIndex(file openedWindowFile) *gateFileIndex {
+	gateFile := gateFile{file: file.f, size: file.size}
+	if idx, ok := getGateIndex(gateFile); ok {
+		return idx
+	}
+	return nil
+}
+
 func readMatchedWindowFile(file *os.File, start, n int64, matches []encodedRecordMatch) ([]Record, int, error) {
-	data, err := readWindowBytes(file, start, n)
+	return readMatchedWindowFileIndexed(file, start, n, matches, nil)
+}
+
+func readMatchedWindowFileIndexed(file *os.File, start, n int64, matches []encodedRecordMatch, idx *gateFileIndex) ([]Record, int, error) {
+	reader := bufio.NewReaderSize(io.NewSectionReader(file, start, n), 64*1024)
+	effectiveStart := start
+	if start > 0 {
+		skipped, eof, err := skipWindowPartialLine(reader, n)
+		if err != nil {
+			return nil, 0, err
+		}
+		if eof {
+			return nil, 0, nil
+		}
+		effectiveStart += skipped
+	}
+	rows, consumed, malformed, err := decodeMatchedWindowReader(reader, matches, idx)
 	if err != nil {
 		return nil, 0, err
 	}
-	if start > 0 {
-		boundary := bytes.IndexByte(data, '\n')
-		if boundary < 0 {
-			return nil, 0, nil
-		}
-		data = data[boundary+1:]
+	if consumed != n-(effectiveStart-start) {
+		return nil, 0, io.ErrUnexpectedEOF
 	}
-	return readWindowMatchedRecords(data, matches)
+	if idx != nil {
+		malformed = gateIndexMalformedInRange(idx, effectiveStart, start+n)
+	}
+	return rows, malformed, nil
+}
+
+func skipWindowPartialLine(reader *bufio.Reader, n int64) (int64, bool, error) {
+	var skipped int64
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		skipped += int64(len(fragment))
+		if errors.Is(err, io.EOF) {
+			if skipped != n {
+				return 0, false, io.ErrUnexpectedEOF
+			}
+			return 0, true, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if err != nil {
+			return 0, false, fmt.Errorf("reading stats window: %w", err)
+		}
+		return skipped, false, nil
+	}
+}
+
+func decodeMatchedWindowReader(reader *bufio.Reader, matches []encodedRecordMatch, idx *gateFileIndex) ([]Record, int64, int, error) {
+	if idx == nil {
+		return decodeMatchedWindowReaderUnindexed(reader, matches)
+	}
+	var rows []Record
+	matcher := newRecordLineMatcher(matches)
+	malformed := 0
+	const matchBlockSize = 1 << 20
+	block := make([]byte, 0, matchBlockSize+64*1024)
+	var consumed int64
+	consume := func(data []byte) {
+		matchedLines := matcher.matchingLines(data)
+		lineIndex, start := 0, 0
+		for start < len(data) {
+			end := bytes.IndexByte(data[start:], '\n')
+			if end < 0 {
+				end = len(data)
+			} else {
+				end += start
+			}
+			line := data[start:end]
+			rec, matched, bad := decodeMatchedWindowCandidate(line, matchedLines[lineIndex], idx == nil)
+			if matched {
+				rows = append(rows, rec)
+			}
+			if bad {
+				malformed++
+			}
+			lineIndex++
+			if end == len(data) {
+				break
+			}
+			start = end + 1
+		}
+	}
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		consumed += int64(len(fragment))
+		block = append(block, fragment...)
+		if len(block) >= matchBlockSize {
+			if end := bytes.LastIndexByte(block, '\n'); end >= 0 {
+				consume(block[:end+1])
+				block = append(block[:0], block[end+1:]...)
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			if len(block) > 0 {
+				consume(block)
+			}
+			break
+		}
+		if err != nil {
+			return nil, 0, 0, fmt.Errorf("reading stats window: %w", err)
+		}
+	}
+	return rows, consumed, malformed, nil
+}
+
+// The unindexed window scan checks each line against its small query set.
+// Whole-buffer anchors are useful when an index narrows the scan, while this
+// direct check also classifies malformed records in an unindexed file.
+func decodeMatchedWindowReaderUnindexed(reader *bufio.Reader, matches []encodedRecordMatch) ([]Record, int64, int, error) {
+	var rows []Record
+	var line []byte
+	var consumed int64
+	malformed := 0
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		consumed += int64(len(fragment))
+		line = append(line, fragment...)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if len(line) > 0 {
+			line = bytes.TrimSuffix(line, []byte{'\n'})
+			if lineMatchesRecord(line, matches) {
+				var rec Record
+				if json.Unmarshal(line, &rec) != nil || rec.Kind == "" || rec.Task == "" || rec.Time.IsZero() {
+					malformed++
+				} else {
+					rows = append(rows, rec)
+				}
+			} else if _, valid := foreignRecordTime(line); !valid {
+				malformed++
+			}
+			line = line[:0]
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, 0, 0, fmt.Errorf("reading stats window: %w", err)
+		}
+	}
+	return rows, consumed, malformed, nil
+}
+
+func lineMatchesRecord(line []byte, matches []encodedRecordMatch) bool {
+	for _, match := range matches {
+		matched := true
+		for _, fragment := range match {
+			if !bytes.Contains(line, fragment) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func decodeMatchedWindowCandidate(line []byte, candidate, countForeign bool) (Record, bool, bool) {
+	if candidate {
+		var rec Record
+		if json.Unmarshal(line, &rec) != nil || rec.Kind == "" || rec.Task == "" || rec.Time.IsZero() {
+			return Record{}, false, countForeign
+		}
+		return rec, true, false
+	}
+	if countForeign {
+		_, valid := foreignRecordTime(line)
+		return Record{}, false, !valid
+	}
+	return Record{}, false, false
 }
 
 func countMatchedWindowRows(rows []Record, since time.Time, matches []encodedRecordMatch, seen map[string]bool, counts []int) {
@@ -418,10 +601,6 @@ func readWindowRecords(data, needle []byte) ([]Record, int, error) {
 	return rows, bad, nil
 }
 
-func readWindowMatchedRecords(data []byte, matches []encodedRecordMatch) ([]Record, int, error) {
-	return decodeQueriedRecords(data, matches)
-}
-
 func readWindowBytes(f *os.File, start, n int64) ([]byte, error) {
 	if _, err := f.Seek(start, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("seeking in stats window: %w", err)
@@ -436,51 +615,124 @@ func readWindowBytes(f *os.File, start, n int64) ([]byte, error) {
 	return data, nil
 }
 
-func decodeQueriedRecords(data []byte, matches []encodedRecordMatch) ([]Record, int, error) {
-	var records []Record
-	var malformed int
-	start := 0
-	for start < len(data) {
-		end := bytes.IndexByte(data[start:], '\n')
-		if end < 0 {
-			end = len(data) - start
-		}
-		line := data[start : start+end]
-		start += end + 1
-		if lineMatchesRecord(line, matches) {
-			var rec Record
-			if json.Unmarshal(line, &rec) != nil || rec.Kind == "" || rec.Task == "" {
-				malformed++
-				continue
-			}
-			if rec.Time.IsZero() {
-				malformed++
-				continue
-			}
-			records = append(records, rec)
-		} else {
-			if _, valid := foreignRecordTime(line); !valid {
-				malformed++
-			}
-		}
-	}
-	return records, malformed, nil
+type recordLineMatcher struct {
+	fragments       [][]byte
+	fragmentMatches [][]int
+	matchIDs        [][]int
 }
 
-func lineMatchesRecord(line []byte, matches []encodedRecordMatch) bool {
-	for _, match := range matches {
-		matched := true
+func newRecordLineMatcher(matches []encodedRecordMatch) *recordLineMatcher {
+	m := &recordLineMatcher{matchIDs: make([][]int, len(matches))}
+	fragmentID := make(map[string]int)
+	for i, match := range matches {
 		for _, fragment := range match {
-			if !bytes.Contains(line, fragment) {
-				matched = false
-				break
+			key := string(fragment)
+			id, ok := fragmentID[key]
+			if !ok {
+				id = len(m.fragmentMatches)
+				fragmentID[key] = id
+				m.fragments = append(m.fragments, bytes.Clone(fragment))
+				m.fragmentMatches = append(m.fragmentMatches, nil)
+			}
+			if !slices.Contains(m.matchIDs[i], id) {
+				m.matchIDs[i] = append(m.matchIDs[i], id)
+				m.fragmentMatches[id] = append(m.fragmentMatches[id], i)
 			}
 		}
-		if matched {
-			return true
+	}
+	return m
+}
+
+func (m *recordLineMatcher) matchingLines(data []byte) []bool {
+	starts := recordLineStarts(data)
+	lineCount := len(starts)
+	matched := make([]bool, lineCount)
+	if len(m.fragmentMatches) == 0 || len(data) == 0 {
+		return matched
+	}
+	for _, ids := range m.matchIDs {
+		m.markMatchedLines(data, starts, ids, matched)
+	}
+	return matched
+}
+
+func recordLineStarts(data []byte) []int {
+	if len(data) == 0 {
+		return nil
+	}
+	lineCount := bytes.Count(data, []byte{'\n'})
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		lineCount++
+	}
+	starts := make([]int, 1, lineCount)
+	for offset := 0; ; {
+		next := bytes.IndexByte(data[offset:], '\n')
+		if next < 0 {
+			break
+		}
+		offset += next + 1
+		if offset < len(data) {
+			starts = append(starts, offset)
 		}
 	}
-	return false
+	return starts
+}
+
+func (m *recordLineMatcher) markMatchedLines(data []byte, starts, ids []int, matched []bool) {
+	if len(ids) == 0 {
+		return
+	}
+	anchorID := longestFragmentID(ids, m.fragments)
+	lineIndex, lastLine := 0, -1
+	for offset := 0; offset < len(data); {
+		relative := bytes.Index(data[offset:], m.fragments[anchorID])
+		if relative < 0 {
+			return
+		}
+		offset += relative
+		lineIndex = lineIndexAtOrBefore(starts, lineIndex, offset)
+		if lastLine != lineIndex {
+			lastLine = lineIndex
+			if matchRecordLineFragments(data, starts, lineIndex, ids, anchorID, m.fragments) {
+				matched[lineIndex] = true
+			}
+		}
+		if lineIndex+1 >= len(starts) {
+			return
+		}
+		offset = starts[lineIndex+1]
+	}
+}
+
+func longestFragmentID(ids []int, fragments [][]byte) int {
+	anchorID := ids[0]
+	for _, id := range ids[1:] {
+		if len(fragments[id]) > len(fragments[anchorID]) {
+			anchorID = id
+		}
+	}
+	return anchorID
+}
+
+func lineIndexAtOrBefore(starts []int, lineIndex, offset int) int {
+	for lineIndex+1 < len(starts) && starts[lineIndex+1] <= offset {
+		lineIndex++
+	}
+	return lineIndex
+}
+
+func matchRecordLineFragments(data []byte, starts []int, lineIndex int, ids []int, anchorID int, fragments [][]byte) bool {
+	end := len(data)
+	if lineIndex+1 < len(starts) {
+		end = starts[lineIndex+1] - 1
+	}
+	line := data[starts[lineIndex]:end]
+	for _, id := range ids {
+		if id != anchorID && !bytes.Contains(line, fragments[id]) {
+			return false
+		}
+	}
+	return true
 }
 
 func uniqueWindowRecords(grouped [][]Record, since time.Time) []Record {

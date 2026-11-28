@@ -101,7 +101,35 @@ func main() {
 	code := run(ctx, a, os.Args[1:])
 	stopCaller()
 	stopSignals()
+	if gateCommand(os.Args[1:]) {
+		if path, err := stats.Path(); err == nil {
+			if err := stats.RebuildOneMissingGateIndex(path, time.Now().Add(-30*24*time.Hour)); err != nil {
+				writeGateIndexRecoveryWarning(os.Stderr, err)
+			}
+		} else {
+			fmt.Fprintf(os.Stderr, "graft: warning: locating stats for gate index recovery: %v\n", err)
+		}
+	}
 	os.Exit(code)
+}
+
+func writeGateIndexRecoveryWarning(w io.Writer, err error) {
+	fmt.Fprintf(w, "graft: warning: rebuilding a missing gate index: %v\n", err)
+}
+
+func gateCommand(args []string) bool {
+	for len(args) > 1 && args[0] == "-C" {
+		args = args[2:]
+	}
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "gate", "commit", "amend":
+		return true
+	default:
+		return false
+	}
 }
 
 func signalSet(args []string) []os.Signal {

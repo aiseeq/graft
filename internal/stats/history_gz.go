@@ -49,25 +49,32 @@ func historyStat(f *os.File) (historyKey, error) {
 	}
 	key.Dev, key.Ino, key.Size = dev, ino, info.Size()
 	key.MtimeNS, key.CtimeNS = mtime, ctime
+	key.Edges, err = fileEdgeHash(f, key.Size)
+	if err != nil {
+		return key, err
+	}
+	return key, nil
+}
+
+func fileEdgeHash(f *os.File, size int64) (string, error) {
 	var edges [8192]byte
-	n := min(key.Size, int64(4096))
+	n := min(size, int64(4096))
 	if n > 0 {
 		if _, err := f.ReadAt(edges[:n], 0); err != nil && !errors.Is(err, io.EOF) {
-			return key, err
+			return "", err
 		}
-		if key.Size > n {
-			if _, err := f.ReadAt(edges[n:n*2], key.Size-n); err != nil && !errors.Is(err, io.EOF) {
-				return key, err
+		if size > n {
+			if _, err := f.ReadAt(edges[n:n*2], size-n); err != nil && !errors.Is(err, io.EOF) {
+				return "", err
 			}
 		}
 	}
 	length := n
-	if key.Size > 4096 {
+	if size > 4096 {
 		length = 8192
 	}
 	sum := sha256.Sum256(edges[:length])
-	key.Edges = hex.EncodeToString(sum[:])
-	return key, nil
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func statFieldUint(stat reflect.Value, name string) (uint64, bool) {

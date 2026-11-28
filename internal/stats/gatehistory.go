@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -22,28 +24,40 @@ func LoadGateHistory(path, project string, since time.Time) ([]Record, error) {
 }
 
 func loadGateHistory(path, project string, since time.Time, betweenPasses func()) ([]Record, error) {
+	records, _, err := loadGateHistoryWithIndexStatus(path, project, since, betweenPasses)
+	return records, err
+}
+
+func loadGateHistoryWithIndexStatus(path, project string, since time.Time, betweenPasses func()) ([]Record, bool, error) {
 	files, err := Files(path, since)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	snapshot, err := openGateFiles(files)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() {
 		for _, f := range snapshot {
 			_ = f.file.Close()
 		}
 	}()
+	indexed, ok, indexErr := loadGateHistoryIndexed(path, snapshot, project, since, betweenPasses)
+	if ok {
+		return indexed, true, indexErr
+	}
+	if indexErr != nil {
+		gateIndexFallback(indexErr)
+	}
 	encoded, err := json.Marshal(project)
 	if err != nil {
-		return nil, fmt.Errorf("encoding project for gate history: %w", err)
+		return nil, false, fmt.Errorf("encoding project for gate history: %w", err)
 	}
 	var unescaped bytes.Buffer
 	enc := json.NewEncoder(&unescaped)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(project); err != nil {
-		return nil, fmt.Errorf("encoding project for gate history: %w", err)
+		return nil, false, fmt.Errorf("encoding project for gate history: %w", err)
 	}
 	plain := bytes.TrimSpace(unescaped.Bytes())
 	sameEncoding := bytes.Equal(plain, encoded)
@@ -52,7 +66,7 @@ func loadGateHistory(path, project string, since time.Time, betweenPasses func()
 	}
 	roots, err := gateHistoryRoots(snapshot, project, since, mentionsProject)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if betweenPasses != nil {
 		betweenPasses()
@@ -69,7 +83,407 @@ func loadGateHistory(path, project string, since time.Time, betweenPasses func()
 			recs = append(recs, rec)
 		}
 	})
-	return recs, err
+	return recs, false, err
+}
+
+// loadGateHistoryIndexed combines per-file derived indexes with the existing
+// scanner for the current file and for files whose cache cannot be trusted.
+func loadGateHistoryIndexed(path string, files []gateFile, project string, since time.Time, betweenPasses func()) ([]Record, bool, error) {
+	dir, err := gateIndexDir()
+	if err != nil {
+		return nil, false, err
+	}
+	if info, statErr := os.Stat(dir); statErr == nil {
+		if !info.IsDir() || info.Mode().Perm() != 0o700 {
+			return nil, false, errors.New("gate index directory is unavailable or not private")
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return nil, false, fmt.Errorf("stating gate index directory: %w", statErr)
+	}
+	encodedProject, err := json.Marshal(project)
+	if err != nil {
+		return nil, true, fmt.Errorf("encoding project for indexed gate history: %w", err)
+	}
+	indexed, keys, indexes, links, roots, hasIndex, _, err := collectGateHistoryIndexes(files, project, since, encodedProject, plainJSON(encodedProject))
+	if err != nil {
+		return nil, false, err
+	}
+	if !hasIndex {
+		return nil, false, nil
+	}
+	cleanGateIndexesOnce(path)
+	roots = connectedGateRuns(links, roots)
+	if betweenPasses != nil {
+		betweenPasses()
+	}
+	out, err := loadGateHistoryRecords(files, project, encodedProject, plainJSON(encodedProject), indexed, keys, indexes, roots)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := recheckGateHistoryFiles(files, indexed, keys); err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
+}
+
+func collectGateHistoryIndexes(files []gateFile, project string, since time.Time, encodedProject, plainProject []byte) ([]bool, []gateIndexKey, []*gateFileIndex, map[string][]string, map[string]bool, bool, bool, error) {
+	indexed := make([]bool, len(files))
+	keys := make([]gateIndexKey, len(files))
+	indexes := make([]*gateFileIndex, len(files))
+	type cachedIndex struct {
+		idx *gateFileIndex
+		ok  bool
+	}
+	cached := make([]cachedIndex, len(files))
+	var wg sync.WaitGroup
+	semaphore := make(chan struct{}, 2)
+	for i, file := range files {
+		if !rotated(file.file.Name()) {
+			continue
+		}
+		wg.Add(1)
+		go func(i int, file gateFile) {
+			defer wg.Done()
+			semaphore <- struct{}{}
+			cached[i].idx, cached[i].ok = getGateIndex(file)
+			<-semaphore
+		}(i, file)
+	}
+	wg.Wait()
+	hasIndex := false
+	for _, entry := range cached {
+		hasIndex = hasIndex || entry.ok
+	}
+	if !hasIndex {
+		return indexed, keys, indexes, nil, nil, false, false, nil
+	}
+	links, roots := map[string][]string{}, map[string]bool{}
+	for i, file := range files {
+		idx, ok := cached[i].idx, cached[i].ok
+		if ok {
+			indexed[i], keys[i], indexes[i], hasIndex = true, idx.Key, idx, true
+			addIndexedGateGraph(idx, project, since, links, roots)
+			continue
+		}
+		if err := scanGateFiles([]gateFile{file}, func(line []byte) {
+			addScannedGateGraph(line, project, since, encodedProject, plainProject, links, roots)
+		}); err != nil {
+			return nil, nil, nil, nil, nil, false, false, err
+		}
+	}
+	return indexed, keys, indexes, links, roots, hasIndex, false, nil
+}
+
+func loadGateHistoryRecords(files []gateFile, project string, encodedProject, plainProject []byte, indexed []bool, keys []gateIndexKey, indexes []*gateFileIndex, roots map[string]bool) ([]Record, error) {
+	var out []Record
+	for i, file := range files {
+		if indexed[i] {
+			idx := indexes[i]
+			if idx == nil {
+				return nil, errGateIndexFallback
+			}
+			if !sameGateIndexKey(idx.Key, keys[i]) {
+				return nil, errors.New("gate index changed between history passes")
+			}
+			lines, err := indexedGateLines(file, idx, roots, project)
+			if err != nil {
+				return nil, fmt.Errorf("reading indexed gate history lines: %w", err)
+			}
+			out, err = appendGateRecords(out, lines)
+			if err != nil {
+				return nil, fmt.Errorf("decoding indexed gate history lines: %w", err)
+			}
+			continue
+		}
+		if err := scanGateFiles([]gateFile{file}, func(line []byte) {
+			unusual := unusualJSON(line)
+			if !bytes.Contains(line, encodedProject) && !bytes.Contains(line, plainProject) && !unusual && !gateRunMatches(line, roots, unusual) {
+				return
+			}
+			var rec Record
+			if json.Unmarshal(line, &rec) == nil && rec.Kind != "" && rec.Task != "" {
+				out = append(out, rec)
+			}
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func recheckGateHistoryFiles(files []gateFile, indexed []bool, keys []gateIndexKey) error {
+	for i, file := range files {
+		if !indexed[i] {
+			continue
+		}
+		key, err := gateIndexMetadata(file.file)
+		if err != nil {
+			return fmt.Errorf("rechecking journal file identity: %w", err)
+		}
+		if key.Ino != keys[i].Ino || key.Size != keys[i].Size || key.MtimeNS != keys[i].MtimeNS || key.Source != keys[i].Source || key.Size != file.size {
+			return errors.New("journal file identity changed")
+		}
+	}
+	return nil
+}
+
+var gateIndexCleanupBySource = struct {
+	sync.Mutex
+	seen map[string]struct{}
+}{seen: make(map[string]struct{})}
+
+func cleanGateIndexesOnce(path string) {
+	source, err := gateIndexSource(path)
+	if err != nil {
+		warnGateIndexCleanup(err)
+		return
+	}
+	gateIndexCleanupBySource.Lock()
+	if _, loaded := gateIndexCleanupBySource.seen[source]; loaded {
+		gateIndexCleanupBySource.Unlock()
+		return
+	}
+	if len(gateIndexCleanupBySource.seen) >= 64 {
+		clear(gateIndexCleanupBySource.seen)
+	}
+	gateIndexCleanupBySource.seen[source] = struct{}{}
+	gateIndexCleanupBySource.Unlock()
+	if err := cleanGateIndexes(path); err != nil {
+		warnGateIndexCleanup(err)
+	}
+}
+
+func warnGateIndexCleanup(err error) {
+	if err == nil {
+		return
+	}
+	gateIndexCleanupLogged.Do(func() { fmt.Fprintf(os.Stderr, "graft: warning: cleaning gate index: %v\n", err) })
+}
+
+func cleanGateIndexes(path string) error {
+	dir, err := gateIndexDir()
+	if err != nil {
+		return err
+	}
+	if !privateGateIndexDir(dir) {
+		return nil
+	}
+	source, err := gateIndexSource(path)
+	if err != nil {
+		return fmt.Errorf("identifying gate index source: %w", err)
+	}
+	sweepStart := time.Now()
+	allFiles, err := Files(path, time.Time{})
+	if err != nil {
+		return fmt.Errorf("listing journal files for gate index cleanup: %w", err)
+	}
+	allSnapshot, err := openGateFiles(allFiles)
+	if err != nil {
+		return fmt.Errorf("opening journal files for gate index cleanup: %w", err)
+	}
+	defer closeGateFiles(allSnapshot)
+	live := make(map[string]bool, len(allSnapshot))
+	for _, file := range allSnapshot {
+		if !rotated(file.file.Name()) {
+			continue
+		}
+		// The index filename contains the stable source, inode, and size key. Avoid
+		// hashing file contents during cleanup on the gate's warm path.
+		key, err := gateIndexMetadata(file.file)
+		if err != nil {
+			return fmt.Errorf("identifying journal file for gate index cleanup: %w", err)
+		}
+		live[gateIndexFilename(key)] = true
+	}
+	return sweepGateIndexesAt(dir, source, live, sweepStart)
+}
+
+var gateIndexRecovery = struct {
+	sync.Mutex
+	attempted bool
+}{}
+
+// RebuildOneMissingGateIndex fills at most one missing closed-file index per
+// process. Call it only after the gate decision so recovery stays off its path.
+func RebuildOneMissingGateIndex(path string, since time.Time) error {
+	gateIndexRecovery.Lock()
+	defer gateIndexRecovery.Unlock()
+	if gateIndexRecovery.attempted {
+		return nil
+	}
+	dir, err := gateIndexDir()
+	if err != nil {
+		return err
+	}
+	files, err := Files(path, since)
+	if err != nil {
+		return err
+	}
+	snapshot, err := openGateFiles(files)
+	if err != nil {
+		return err
+	}
+	defer closeGateFiles(snapshot)
+	// Files returns oldest first. Retention removes those files first, so use
+	// the one most likely to remain useful: the newest rotated file.
+	for i := len(snapshot) - 1; i >= 0; i-- {
+		file := snapshot[i]
+		if !rotated(file.file.Name()) {
+			continue
+		}
+		key, err := gateIndexMetadata(file.file)
+		if err != nil {
+			return err
+		}
+		indexPath := gateIndexPath(dir, key)
+		if _, statErr := os.Stat(indexPath); statErr == nil {
+			// The decision path has already validated candidates. A corrupt current
+			// version is removed there, so presence is enough here and keeps warm
+			// recovery off the gate's disk-read path.
+			continue
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return fmt.Errorf("stating gate index candidate: %w", statErr)
+		}
+		failed, markerErr := failedGateIndexBuild(indexPath)
+		if markerErr != nil {
+			return markerErr
+		}
+		if failed {
+			continue
+		}
+		gateIndexRecovery.attempted = true
+		var buildCause error
+		fallback := func(err error) (*gateFileIndex, bool) {
+			buildCause = err
+			return nil, false
+		}
+		if _, ok := getGateIndexWithFallback(file, true, fallback); !ok {
+			if buildCause == nil {
+				buildCause = errors.New("index builder returned no index")
+			}
+			buildErr := fmt.Errorf("rebuilding missing gate index: %w", buildCause)
+			if markerErr := markGateIndexBuildFailed(indexPath); markerErr != nil {
+				buildErr = errors.Join(buildErr, fmt.Errorf("recording failed gate index build: %w", markerErr))
+			}
+			return buildErr
+		}
+		if err := os.Remove(gateIndexFailureMarker(indexPath)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("removing gate index failure marker: %w", err)
+		}
+		return cleanGateIndexes(path)
+	}
+	return nil
+}
+
+func gateIndexFailureMarker(indexPath string) string { return indexPath + ".failed" }
+
+func failedGateIndexBuild(indexPath string) (bool, error) {
+	marker := gateIndexFailureMarker(indexPath)
+	info, err := os.Stat(marker)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking gate index failure marker: %w", err)
+	}
+	if time.Since(info.ModTime()) > 24*time.Hour {
+		if err := os.Remove(marker); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("removing expired gate index failure marker: %w", err)
+		}
+		return false, nil
+	}
+	return true, nil
+}
+
+func markGateIndexBuildFailed(indexPath string) error {
+	return os.WriteFile(gateIndexFailureMarker(indexPath), nil, 0o600)
+}
+
+func closeGateFiles(files []gateFile) {
+	for _, file := range files {
+		if err := file.file.Close(); err != nil {
+			slog.Error("closing journal snapshot", "error", err)
+		}
+	}
+}
+
+func plainJSON(encoded []byte) []byte {
+	plain := bytes.TrimSpace(bytes.ReplaceAll(encoded, []byte(`\u003c`), []byte("<")))
+	plain = bytes.TrimSpace(bytes.ReplaceAll(plain, []byte(`\u003e`), []byte(">")))
+	return bytes.TrimSpace(bytes.ReplaceAll(plain, []byte(`\u0026`), []byte("&")))
+}
+
+func addIndexedGateGraph(idx *gateFileIndex, project string, since time.Time, links map[string][]string, roots map[string]bool) {
+	for _, edge := range idx.Edges {
+		links[edge.Run] = append(links[edge.Run], edge.Parent)
+		links[edge.Parent] = append(links[edge.Parent], edge.Run)
+	}
+	for _, root := range idx.Roots {
+		if root.Project == project && root.Time.After(since) {
+			roots[root.Run] = true
+		}
+	}
+}
+
+func addScannedGateGraph(line []byte, project string, since time.Time, encodedProject, plainProject []byte, links map[string][]string, roots map[string]bool) {
+	unusual := unusualJSON(line)
+	if bytes.Contains(line, encodedProject) || bytes.Contains(line, plainProject) || unusual {
+		var rec Record
+		if json.Unmarshal(line, &rec) == nil && isGateHistoryRoot(rec, project, since) {
+			roots[rec.Run] = true
+		}
+	}
+	run, parent, fast := gateEdge(line, unusual)
+	if !fast {
+		var edge struct {
+			Run    string `json:"run"`
+			Parent string `json:"parent"`
+		}
+		if json.Unmarshal(line, &edge) == nil {
+			run, parent = edge.Run, edge.Parent
+		}
+	}
+	addGateLink(links, run, parent)
+}
+
+func addGateLink(links map[string][]string, run, parent string) {
+	if run == "" || parent == "" {
+		return
+	}
+	links[run] = append(links[run], parent)
+	links[parent] = append(links[parent], run)
+}
+
+func connectedGateRuns(links map[string][]string, roots map[string]bool) map[string]bool {
+	queue := make([]string, 0, len(roots))
+	for id := range roots {
+		queue = append(queue, id)
+	}
+	for i := 0; i < len(queue); i++ {
+		for _, id := range links[queue[i]] {
+			if !roots[id] {
+				roots[id] = true
+				queue = append(queue, id)
+			}
+		}
+	}
+	return roots
+}
+
+var errGateIndexFallback = errors.New("gate index read failed; use journal scan")
+
+func appendGateRecords(out []Record, lines []indexedGateLineData) ([]Record, error) {
+	for _, line := range lines {
+		if !line.Decoded {
+			continue
+		}
+		var rec Record
+		if err := json.Unmarshal(line.Bytes, &rec); err != nil || rec.Kind == "" || rec.Task == "" {
+			return nil, errGateIndexFallback
+		}
+		out = append(out, rec)
+	}
+	return out, nil
 }
 
 // gateHistoryRoots includes the connected component of every relevant gate
@@ -336,7 +750,8 @@ func openGateFiles(files []string) ([]gateFile, error) {
 
 func scanGateFiles(files []gateFile, visit func([]byte)) error {
 	for _, f := range files {
-		sc := bufio.NewScanner(io.NewSectionReader(f.file, 0, f.size))
+		counted := &countingReader{r: io.NewSectionReader(f.file, 0, f.size)}
+		sc := bufio.NewScanner(counted)
 		sc.Buffer(make([]byte, 64*1024), 1<<20)
 		for sc.Scan() {
 			visit(sc.Bytes())
@@ -344,6 +759,20 @@ func scanGateFiles(files []gateFile, visit func([]byte)) error {
 		if err := sc.Err(); err != nil {
 			return fmt.Errorf("reading %s: scanning stats records: %w", f.file.Name(), err)
 		}
+		if counted.n != f.size {
+			return fmt.Errorf("reading %s: %w", f.file.Name(), io.ErrUnexpectedEOF)
+		}
 	}
 	return nil
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (r *countingReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	r.n += int64(n)
+	return n, err
 }

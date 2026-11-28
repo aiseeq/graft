@@ -3,8 +3,12 @@ package stats
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -328,6 +332,26 @@ func TestLoadWindowReportsTruncationAfterOpen(t *testing.T) {
 	}
 }
 
+func TestLoadWindowMatchingReturnsErrorOnShortSnapshotRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	data := []byte("{\"time\":\"2026-11-24T12:00:00Z\",\"kind\":\"task\",\"task\":\"other\"}\n")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = readMatchedWindowFile(f, 0, int64(len(data)), nil)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("short snapshot read error = %v, want unexpected EOF", err)
+	}
+}
+
 func TestLoadWindowMatchingCountsMalformedJournalShapedRow(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stats.jsonl")
 	line := `{"time":"2026-11-24T12:00:00Z","kind":"step","task":"other","profile":"foreign:gate","step":"other","wall_s":oops}` + "\n"
@@ -357,6 +381,88 @@ func TestLoadWindowMatchingCountsMalformedForeignRecords(t *testing.T) {
 	}
 	if len(rows) != 0 || malformed != 3 {
 		t.Fatalf("foreign rows = %d records and %d malformed lines, want 0 and 3", len(rows), malformed)
+	}
+}
+
+func TestLoadWindowMatchingUsesVerifiedGateIndexForMalformedCount(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "legacy-index-path-is-a-file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GRAFT_GATE_INDEX_DIR", blocker)
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	data := []byte("{\"kind\":\"task\",\"task\":\"foreign\",\"time\":\"2026-11-26T12:00:00Z\"}\n" +
+		"{\"kind\":\"task\",\"task\":\"foreign\",\"time\":\"bad\"}\n" +
+		"{\"kind\":\"step\",\"task\":\"build\",\"profile\":\"projectA:gate\",\"step\":\"check\",\"project\":\"projectA\",\"time\":\"2026-11-26T12:00:01Z\",\"wall_s\":1,\"exit\":0}\n")
+	if err := os.WriteFile(path+".1", data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	matches := []RecordMatch{{Profile: "projectA:gate", Step: "check"}}
+	wantRows, wantBad, err := LoadWindowMatching(path, time.Time{}, matches, int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(blocker); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("legacy reference created an index: info=%v err=%v", info, err)
+	}
+	t.Setenv("GRAFT_GATE_INDEX_DIR", filepath.Join(t.TempDir(), "index"))
+	for range 2 {
+		rows, bad, err := LoadWindowMatching(path, time.Time{}, matches, int64(len(data)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(rows, wantRows) || bad != wantBad || bad != 1 {
+			t.Fatalf("indexed result rows=%d malformed=%d, want rows=%d malformed=%d", len(rows), bad, len(wantRows), wantBad)
+		}
+	}
+}
+
+func TestLoadWindowMatchingStopsIndexBuildsAfterStoreFailure(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "stats.jsonl")
+	line := []byte("{\"time\":\"2026-11-26T12:00:00Z\",\"kind\":\"step\",\"task\":\"build\",\"project\":\"projectA\",\"profile\":\"projectA:gate\",\"step\":\"check\",\"wall_s\":1}\n")
+	for i := 1; i <= 4; i++ {
+		if err := os.WriteFile(fmt.Sprintf("%s.%d", path, i), line, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	matches := []RecordMatch{{Profile: "projectA:gate", Step: "check"}}
+	blocker := filepath.Join(t.TempDir(), "disabled-index")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GRAFT_GATE_INDEX_DIR", blocker)
+	wantRows, wantBad, err := LoadWindowMatching(path, time.Time{}, matches, int64(len(line)*4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(blocker); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("legacy reference created an index: info=%v err=%v", info, err)
+	}
+	indexDir := newGateIndexCollisionDir(t, path)
+	t.Setenv("GRAFT_GATE_INDEX_DIR", indexDir)
+	previousBuilder := gateIndexBuildForCache
+	calls := 0
+	gateIndexBuildForCache = func(file gateFile, key gateIndexKey) (*gateFileIndex, error) {
+		calls++
+		return previousBuilder(file, key)
+	}
+	t.Cleanup(func() { gateIndexBuildForCache = previousBuilder })
+	gotRows, gotBad, err := LoadWindowMatching(path, time.Time{}, matches, int64(len(line)*4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls > 1 {
+		t.Fatalf("failed deepen index builds = %d, want stop after first failed store", calls)
+	}
+	if !reflect.DeepEqual(gotRows, wantRows) || gotBad != wantBad {
+		t.Fatalf("failed-index fallback rows=%d malformed=%d, want rows=%d malformed=%d", len(gotRows), gotBad, len(wantRows), wantBad)
 	}
 }
 

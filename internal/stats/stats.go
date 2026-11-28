@@ -458,6 +458,10 @@ func historyPath(statsPath string) string {
 }
 
 func appendTaskAndHistory(path string, rec Record) error {
+	return appendTaskAndHistoryWithLimit(path, rec, MaxSize)
+}
+
+func appendTaskAndHistoryWithLimit(path string, rec Record, maxSize int64) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("creating the stats directory %s: %w", filepath.Dir(path), err)
 	}
@@ -465,10 +469,21 @@ func appendTaskAndHistory(path string, rec Record) error {
 	if err := fl.Lock(); err != nil {
 		return fmt.Errorf("locking %s: %w", fl.Path(), err)
 	}
-	defer fl.Unlock()
-	if err := appendUnderLock(path, rec, MaxSize); err != nil {
-		return err
+	appendErr := appendUnderLock(path, rec, maxSize)
+	if appendErr == nil {
+		appendErr = appendCoreHistory(path, rec)
 	}
+	unlockErr := fl.Unlock()
+	if unlockErr != nil {
+		appendErr = errors.Join(appendErr, fmt.Errorf("unlocking %s: %w", fl.Path(), unlockErr))
+	}
+	if appendErr != nil {
+		return appendErr
+	}
+	return nil
+}
+
+func appendCoreHistory(path string, rec Record) error {
 	hp := historyPath(path)
 	history := coreHistory{}
 	data, err := os.ReadFile(hp)
@@ -507,12 +522,7 @@ func appendUnderLock(path string, v any, maxSize int64) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("creating the stats directory: %w", err)
 	}
-	var rerr error
-	if full, err := isFull(path, maxSize); err != nil {
-		rerr = err
-	} else if full {
-		rerr = shift(path)
-	}
+	rerr := rotateUnderLock(path, maxSize)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
 	if err != nil {
 		return errors.Join(rerr, fmt.Errorf("opening %s: %w", path, err))
@@ -640,13 +650,23 @@ func rotate(path string, maxSize int64) error {
 	if !locked {
 		return nil // another graft is rotating; append to whichever file is there
 	}
-	if full, err = isFull(path, maxSize); err == nil && full {
-		err = shift(path)
-	}
+	err = rotateUnderLock(path, maxSize)
 	if cerr := fl.Close(); cerr != nil {
 		err = errors.Join(err, fmt.Errorf("unlocking %s: %w", fl.Path(), cerr))
 	}
 	return err
+}
+
+// rotateUnderLock rechecks and shifts while the caller holds path.lock.
+func rotateUnderLock(path string, maxSize int64) error {
+	full, err := isFull(path, maxSize)
+	if err != nil || !full {
+		return err
+	}
+	if err := shift(path); err != nil {
+		return err
+	}
+	return nil
 }
 
 // shift moves path to path.1 and each old copy one number up, the oldest

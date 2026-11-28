@@ -1464,6 +1464,20 @@ deploy script) is recorded when it ends: one JSON line in
 A task gets a line of its own when it ends, covering everything it ran,
 deps and inner tasks included.
 
+Light gate history and deepen price windows read closed rotated files through
+a derived index in `<user cache dir>/graft/gate-index` (override with
+`GRAFT_GATE_INDEX_DIR`). The directory must be private (`0700`). Rotation
+builds an index for the file it closes; a missing index is read through the
+regular journal path during the decision, then at most one missing index is
+rebuilt after the decision. The active `stats.jsonl` file is always read
+directly. Its key uses the source path, inode, size, modification time, and
+hashes of the first and last 4 KiB. Graft only appends to the journal; an edit
+in the middle of a closed file with its size and modification time restored is
+not detected. Cleanup may remove stale temporary files matching its
+`os.CreateTemp` name pattern inside the private index directory.
+Because that directory is private, cleanup may remove another file that matches
+the same temporary-name pattern.
+
 A panic of graft itself goes to `crash.log` in the same directory as well as
 to stderr, so a caller that keeps only the tail of graft's output still has
 its text; a panic of graft's main goroutine comes after a line with the time,

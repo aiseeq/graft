@@ -35,6 +35,17 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	indexDir := filepath.Join(cache, "graft", "gate-index")
+	if err := os.MkdirAll(indexDir, 0o700); err != nil {
+		fmt.Fprintln(os.Stderr, "tasks test gate index cache:", err)
+		_ = os.RemoveAll(cache)
+		os.Exit(1)
+	}
+	if err := os.Setenv("GRAFT_GATE_INDEX_DIR", indexDir); err != nil {
+		fmt.Fprintln(os.Stderr, "tasks test gate index cache:", err)
+		_ = os.RemoveAll(cache)
+		os.Exit(1)
+	}
 	code := m.Run()
 	if err := os.RemoveAll(cache); err != nil {
 		fmt.Fprintln(os.Stderr, "remove tasks test cache:", err)

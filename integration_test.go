@@ -19,6 +19,7 @@ import (
 
 	akitproc "github.com/aiseeq/akit/proc"
 	"github.com/aiseeq/graft/v2/internal/envname"
+	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/testinputs"
 	"github.com/aiseeq/graft/v2/internal/version"
 	"github.com/gofrs/flock"
@@ -218,7 +219,7 @@ func isolatedEnv(gitconfig, userConfig, cache string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	drop := append(strings.Fields(string(out)), "GRAFT_CHILD_WAITS", "GRAFT_COMMIT", "GRAFT_EXEC_HEAVY", "GRAFT_RUN_ID", "GRAFT_HEAVY_BY", "GRAFT_HEAVY_ORIGIN", "GRAFT_LOAD_PRIORITY", "GRAFT_LOAD_BUDGET", "GRAFT_LOAD_THEN", "GRAFT_LOADAVG", "GRAFT_PROC", "GRAFT_ADMITTED", "GRAFT_HEAVY", "GRAFT_THREADS", "GRAFT_MODULES_HOLD", "GRAFT_GOCACHE_PROBE", "GOMAXPROCS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "PATH", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "APPDATA",
+	drop := append(strings.Fields(string(out)), "GRAFT_CHILD_WAITS", "GRAFT_COMMIT", "GRAFT_EXEC_HEAVY", "GRAFT_RUN_ID", "GRAFT_HEAVY_BY", "GRAFT_HEAVY_ORIGIN", "GRAFT_LOAD_PRIORITY", "GRAFT_LOAD_BUDGET", "GRAFT_LOAD_THEN", "GRAFT_LOADAVG", "GRAFT_PROC", "GRAFT_ADMITTED", "GRAFT_HEAVY", "GRAFT_THREADS", "GRAFT_MODULES_HOLD", "GRAFT_GOCACHE_PROBE", "GRAFT_GATE_INDEX_DIR", "GOMAXPROCS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "PATH", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "APPDATA",
 		"XDG_CACHE_HOME", "LOCALAPPDATA", "GOCACHE", "GOLANGCI_LINT_CACHE", "XDG_RUNTIME_DIR")
 	var env []string
 	for _, kv := range os.Environ() {
@@ -413,6 +414,86 @@ func TestUserConfigsCarryTheTestLoad(t *testing.T) {
 		if calls := strings.Count(string(src), "writeTestPressure(t, "); calls < direct {
 			t.Errorf("%s writes %d user configs of its own and the test pressure limits %d times; use writeUserConfig or writeTestPressure", f, direct, calls)
 		}
+	}
+}
+
+func TestGateProcessRestoresOneMissingIndexAfterExit(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate:\n" + gateStep("ok"),
+	})
+	cacheDir := filepath.Join(f.base, "isolated-cache", "graft")
+	indexDir := filepath.Join(f.base, "gate-index")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(indexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.env = append(f.env, "XDG_CACHE_HOME="+filepath.Dir(cacheDir), "GRAFT_GATE_INDEX_DIR="+indexDir)
+	journal := filepath.Join(cacheDir, "stats.jsonl")
+	row := `{"kind":"task","task":"gate","project":"projectA","run":"run1","steps":1,"time":"` + time.Now().UTC().Format(time.RFC3339Nano) + `"}` + "\n"
+	for _, suffix := range []string{".1", ".2"} {
+		if err := os.WriteFile(journal+suffix, []byte(row), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for want := 1; want <= 2; want++ {
+		out, code := f.graft("", "gate")
+		if code != 0 {
+			t.Fatalf("graft gate pass %d: exit %d\n%s", want, code, out)
+		}
+		entries, err := os.ReadDir(indexDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != want {
+			t.Fatalf("after process %d, found %d indexes, want %d", want, len(entries), want)
+		}
+		for _, entry := range entries {
+			if !strings.HasSuffix(entry.Name(), ".gidx") {
+				t.Fatalf("process left non-index file %q", entry.Name())
+			}
+			if info, err := entry.Info(); err != nil || info.Size() == 0 {
+				t.Fatalf("index %q is not ready: info=%v err=%v", entry.Name(), info, err)
+			}
+		}
+	}
+}
+
+func TestGateIndexRecoveryIsAfterCommandRun(t *testing.T) {
+	source, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(source)
+	runAt := strings.Index(text, "code := run(ctx, a, os.Args[1:])")
+	recoveryAt := strings.Index(text, "stats.RebuildOneMissingGateIndex(path,")
+	exitAt := strings.Index(text, "os.Exit(code)")
+	if runAt < 0 || recoveryAt < 0 || exitAt < 0 || !(runAt < recoveryAt && recoveryAt < exitAt) {
+		t.Fatalf("gate-index recovery order is run=%d, recovery=%d, exit=%d; want run < recovery < exit", runAt, recoveryAt, exitAt)
+	}
+}
+
+func TestGateIndexRecoveryWarningIncludesCauseOnOneLine(t *testing.T) {
+	dir := t.TempDir()
+	journal := filepath.Join(dir, "stats.jsonl")
+	if err := os.WriteFile(journal+".1", []byte(`{"kind":"task","task":"gate","project":"projectA"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	indexDir := filepath.Join(dir, "index")
+	if err := os.Mkdir(indexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GRAFT_GATE_INDEX_DIR", indexDir)
+	recoveryErr := stats.RebuildOneMissingGateIndex(journal, time.Time{})
+	if recoveryErr == nil || !strings.Contains(recoveryErr.Error(), "not private") {
+		t.Fatalf("recovery error lacks the directory validation cause: %v", recoveryErr)
+	}
+	var output bytes.Buffer
+	writeGateIndexRecoveryWarning(&output, recoveryErr)
+	got := output.String()
+	if strings.Count(got, "\n") != 1 || !strings.Contains(got, "not private") {
+		t.Fatalf("recovery warning should be one line with the cause: %q", got)
 	}
 }
 

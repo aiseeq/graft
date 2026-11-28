@@ -29,7 +29,7 @@ func (w gateLineObserver) Write(p []byte) (int, error) {
 }
 
 func TestGateWithAdvisoryHistoryLifecycle(t *testing.T) {
-	for _, mode := range []string{"success", "success-no-parent", "admission-error", "split-error"} {
+	for _, mode := range []string{"success", "success-no-parent", "admission-error", "split-error", "failing-step"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			cmd := exec.Command("git", "init", "-q", root)
@@ -69,6 +69,9 @@ func TestGateWithAdvisoryHistoryLifecycle(t *testing.T) {
 				return true, nil
 			}
 			cfg := &config.Config{GoFmt: config.GoFmt{Enabled: new(false)}}
+			if mode == "failing-step" {
+				cfg.Gate = []config.Step{{Shell: "exit 7", Source: "synthetic failure"}}
+			}
 			r := NewRunner(root, cfg, io.Discard, io.Discard)
 			r.Stats = stats.NewRecorder(io.Discard)
 			r.Load = func() (userconfig.MachineLoad, error) { return userconfig.MachineLoad{Threads: 1}, nil }
@@ -110,10 +113,13 @@ func TestGateWithAdvisoryHistoryLifecycle(t *testing.T) {
 			if strings.HasPrefix(mode, "success") && err != nil {
 				t.Fatalf("gate: %v", err)
 			}
+			if mode == "failing-step" && err == nil {
+				t.Fatal("failing gate step unexpectedly passed")
+			}
 			if reads != 1 {
 				t.Errorf("history reads = %d, want one", reads)
 			}
-			if stepObserved != strings.HasPrefix(mode, "success") {
+			if stepObserved != (strings.HasPrefix(mode, "success") || mode == "failing-step") {
 				t.Errorf("step observed = %t", stepObserved)
 			}
 			if r.gateHistory != previous {
@@ -136,6 +142,9 @@ func TestGateWithAdvisoryHistoryLifecycle(t *testing.T) {
 			}
 			if gateRecord.GateKey == "" || gateRecord.Parent != "" {
 				t.Fatalf("advisory gate record = %+v, want gate_key and no parent", gateRecord)
+			}
+			if mode == "failing-step" && (gateRecord.Exit == 0 || gateRecord.Reason == "") {
+				t.Fatalf("failed gate record = %+v, want nonzero exit and reason", gateRecord)
 			}
 			cfg.Checks.LargeFiles.Exceptions = []config.Exception{{Path: "vendor/**", Reason: "generated"}}
 			key, err := lightGateKey(cfg)
