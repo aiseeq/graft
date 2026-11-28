@@ -1707,6 +1707,76 @@ func versionPortGateRun(r *withheldRepo) (*gateRun, *strings.Builder) {
 	return &gateRun{app: &App{Stdout: &out}, repo: r.repo, cfg: cfg, conf: conf, gate: gate, keyRe: regexp.MustCompile(`PROJ-[0-9]+`), activeKeys: map[string]bool{}}, &out
 }
 
+func TestDeployCheckAcceptsSameTaskWithDifferentProdAndUATPorts(t *testing.T) {
+	r := newEmptyWithheldRepo(t)
+	r.writePath("work.txt", new("before\n"))
+	r.writePath("VERSION", new("1.0.0\n"))
+	base := r.commitAll("base")
+	r.git("checkout", "-q", "-b", "release", base)
+	var sources []string
+	for i := 1; i <= 4; i++ {
+		r.writePath(fmt.Sprintf("work-%d.txt", i), new(fmt.Sprintf("change %d\n", i)))
+		r.writePath("VERSION", new(fmt.Sprintf("1.0.%d\n", i)))
+		sources = append(sources, r.commitAll(fmt.Sprintf("fix: PROJ-123 part %d", i)))
+	}
+	head := r.head()
+
+	// Prod has two transfers, each carrying two source commits by hash.
+	r.git("checkout", "-q", "-b", "prod", base)
+	r.writePath("work-1.txt", new("change 1\n"))
+	r.writePath("work-2.txt", new("change 2\n"))
+	r.writePath("VERSION", new("9.0.0\n"))
+	prod1 := r.commitAll(fmt.Sprintf("port %s and %s", sources[0], sources[1]))
+	r.writePath("work-3.txt", new("change 3\n"))
+	r.writePath("work-4.txt", new("change 4\n"))
+	prod2 := r.commitAll(fmt.Sprintf("port %s and %s", sources[2][:12], sources[3][:12]))
+
+	// UAT starts from the common base too, so all four source commits are in
+	// prev..head. Its two transfers are distinct commits using full and short hashes.
+	r.git("checkout", "-q", "-b", "uat", base)
+	r.writePath("work-1.txt", new("change 1\n"))
+	r.writePath("work-2.txt", new("change 2\n"))
+	r.writePath("VERSION", new("9.0.0\n"))
+	uat1 := r.commitAll(fmt.Sprintf("port %s and %s", sources[0][:12], sources[1]))
+	r.writePath("work-3.txt", new("change 3\n"))
+	r.writePath("work-4.txt", new("change 4\n"))
+	uat2 := r.commitAll(fmt.Sprintf("port %s and %s", sources[2], sources[3][:12]))
+
+	for _, target := range []struct {
+		name  string
+		prev  string
+		ports []string
+	}{
+		{name: "prod", prev: prod2, ports: []string{prod1, prod2}},
+		{name: "uat", prev: uat2, ports: []string{uat1, uat2}},
+	} {
+		t.Run(target.name, func(t *testing.T) {
+			delivered := strings.Fields(r.git("rev-list", target.prev+".."+head))
+			for _, source := range sources {
+				if !slices.Contains(delivered, source) {
+					t.Fatalf("source commit %s is outside %s..%s", source, target.prev, head)
+				}
+			}
+			g, output := versionPortGateRun123(r)
+			outcome, err := g.run(context.Background(), target.prev, head, nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(outcome.failures) != 0 || g.activeKeys["PROJ-123"] || g.activeCommits != 0 {
+				t.Fatalf("target ports %v refused task: failures=%v keys=%v commits=%d; output=%s", target.ports, outcome.failures, g.activeKeys, g.activeCommits, output.String())
+			}
+		})
+	}
+}
+
+func versionPortGateRun123(r *withheldRepo) (*gateRun, *strings.Builder) {
+	var out strings.Builder
+	conf := &config.ApprovedRelease{Version: &config.ApprovedReleaseVersion{}, Statuses: []string{"Done"}}
+	cfg := &config.Config{Version: config.Version{File: "VERSION"}}
+	gate := &approvalGate{conf: conf, issues: map[string]jira.Issue{"PROJ-123": {Key: "PROJ-123", Status: "Done"}}}
+	return &gateRun{app: &App{Stdout: &out}, repo: r.repo, cfg: cfg, conf: conf, gate: gate, keyRe: regexp.MustCompile(`PROJ-[0-9]+`), activeKeys: map[string]bool{}}, &out
+}
+
 func TestCoveredVersionPortsModuleRewrites(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, directive string
