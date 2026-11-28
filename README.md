@@ -3200,6 +3200,8 @@ deploy:
   target and before it switches to it; graft records the deploy only after
   that call passed for the commit being deployed. Then `graft deploy check`
   and the deploy before deps read the exceptions file only.
+  For `{staged}`, the marker in `.git/graft-deploy` must be a regular file or
+  absent; check and deploy refuse alike if that path is a directory or a link.
 
 ### Version modes
 

@@ -30,6 +30,9 @@ func (a *App) checkIntegrations(ctx context.Context, r *deployRun) error {
 		}
 		return nil
 	}
+	if err := checkIntegrationMarker(r); err != nil {
+		return err
+	}
 	if _, err := deploy.ReadIntegrationExceptions(exceptionsPath(r.repo, in)); err != nil {
 		return fmt.Errorf("deploy %s: nothing was deployed: %w", r.name, err)
 	}
@@ -44,10 +47,30 @@ func (a *App) leaveIntegrationsToScript(r *deployRun) error {
 	if in == nil || !in.Staged() {
 		return nil
 	}
+	if err := checkIntegrationMarker(r); err != nil {
+		return err
+	}
 	if err := fsx.Remove(integrationsMarker(r.repo, r.name)); err != nil {
 		return err
 	}
 	a.printf("the deploy script compares the integrations with %s: graft deploy check-integrations <build>", r.target.Requires)
+	return nil
+}
+
+// checkIntegrationMarker accepts a missing marker or a regular file. Both
+// deploy check and deploy call it before acting on an earlier comparison.
+func checkIntegrationMarker(r *deployRun) error {
+	marker := integrationsMarker(r.repo, r.name)
+	info, err := os.Lstat(marker)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("deploy %s: nothing was deployed: checking integrations marker: %w", r.name, err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("deploy %s: nothing was deployed: the integrations marker %s is not a regular file", r.name, marker)
+	}
 	return nil
 }
 
