@@ -395,6 +395,39 @@ func TestBuiltinGoFixTrimmedMemoryKillIsNotRerun(t *testing.T) {
 	}
 }
 
+// TestBuiltinGoFixTrimmedSilentFailureIsRerun: a trimmed go fix that fails
+// by itself without a word, not for memory, says nothing of this tree's
+// paths either, so it is rerun without -trimpath and the rerun is the step.
+func TestBuiltinGoFixTrimmedSilentFailureIsRerun(t *testing.T) {
+	trimmed := []string{"go", "fix", "-trimpath", "-diff", "./..."}
+	argv := []string{"go", "fix", "-diff", "./..."}
+	for _, c := range []struct {
+		name, rerun string
+		fails       bool
+	}{
+		{"rerun passes", "exit 0", false},
+		{"rerun fails", "echo fresh: pkg/p.go; exit 1", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, f, out, errOut := vetProbeRunner(t)
+			var calls [][]string
+			err := r.builtinGoFixStep(context.Background(), GoFixSource, trimmed, argv, vetScripts(&calls, "exit 1", c.rerun))
+			if (err != nil) != c.fails || len(calls) != 2 || !slices.Equal(calls[0], trimmed) || !slices.Equal(calls[1], argv) {
+				t.Fatalf("err %v, calls %q: want the trimmed probe, then the plain rerun deciding the step", err, calls)
+			}
+			if !strings.Contains(errOut.String(), goFixRerunNotice) {
+				t.Errorf("stderr %q: want the rerun notice", errOut)
+			}
+			if c.fails && (f.exit == 0 || !strings.Contains(out.String()+errOut.String(), "fresh: pkg/p.go")) {
+				t.Errorf("frame exit %d, output %q %q: want the rerun's failure and output", f.exit, out, errOut)
+			}
+			if !c.fails && f.exit != 0 {
+				t.Errorf("frame exit %d: want the rerun's success", f.exit)
+			}
+		})
+	}
+}
+
 func TestBuiltinGoFixTrimPathCleanAndExplicitFalse(t *testing.T) {
 	t.Setenv("GOENV", "off")
 	t.Setenv("GOFLAGS", "")
