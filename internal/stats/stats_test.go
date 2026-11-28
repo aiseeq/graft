@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -56,6 +57,46 @@ func TestExpectedCoresP90(t *testing.T) {
 	got, err = ExpectedCores("new")
 	if err != nil || got != 4 {
 		t.Fatalf("ExpectedCores without history = %v, %v; want 4", got, err)
+	}
+}
+
+func TestTaskCoreHistoryUsesActiveWallAndSkipsInterruptedOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	finished := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	rows := []Record{
+		{Time: finished, Kind: KindTask, Task: "measured", Profile: "projectA:build", WallS: 10.004, WaitS: 6.002, UserS: 7.003, SysS: 1.001},
+		{Time: finished, Kind: KindTask, Task: "interrupted", Profile: "projectA:build", WallS: 12, WaitS: 2, UserS: 9, SysS: 1, Interrupted: true},
+		{Time: finished, Kind: KindTask, Task: "failed", Profile: "projectA:build", WallS: 8, WaitS: 3, UserS: 6, SysS: 1, Exit: 1},
+		{Time: finished, Kind: KindTask, Task: "too-short", Profile: "projectA:build", WallS: 4.9, WaitS: 4, UserS: 3, SysS: 1},
+	}
+	for _, row := range rows {
+		if err := appendTaskAndHistory(path, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(historyPath(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var history coreHistory
+	if err := json.Unmarshal(data, &history); err != nil {
+		t.Fatal(err)
+	}
+	want := []float64{(7.003 + 1.001) / (10.004 - 6.002), (6.0 + 1.0) / (8.0 - 3.0)}
+	if len(history["projectA:build"]) != len(want) {
+		t.Fatalf("CPU history = %v, want two eligible samples %v", history["projectA:build"], want)
+	}
+	for i := range want {
+		if math.Abs(history["projectA:build"][i]-want[i]) > 1e-12 {
+			t.Fatalf("CPU history = %v, want %v", history["projectA:build"], want)
+		}
+	}
+	records, malformed, err := Load(path, time.Time{})
+	if err != nil || malformed != 0 || len(records) != len(rows) {
+		t.Fatalf("stats rows = %d, malformed=%d, err=%v; want all %d records", len(records), malformed, err, len(rows))
+	}
+	if !records[1].Interrupted || records[2].Exit != 1 {
+		t.Fatalf("interrupted and failed rows = %+v, %+v", records[1], records[2])
 	}
 }
 

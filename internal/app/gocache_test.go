@@ -22,6 +22,15 @@ import (
 
 type trimSignalWriter struct{ waiting chan struct{} }
 
+var runtimeSocketSeq atomic.Uint64
+
+func setTestRuntimeSocket(t *testing.T) string {
+	t.Helper()
+	dir := fmt.Sprintf("@graft-test-%d-%d", os.Getpid(), runtimeSocketSeq.Add(1))
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	return filepath.Join(dir, "io-state.sock")
+}
+
 func (w trimSignalWriter) Write(p []byte) (int, error) {
 	if strings.Contains(string(p), "waiting for the write lock") {
 		select {
@@ -500,9 +509,7 @@ func TestGocacheTrimReportsPartialResultWhenContextIsCanceled(t *testing.T) {
 	if err := os.WriteFile(limits, []byte("runnable: 10\nmax_io_full: 10\nmax_swap_kbs: 1024\nswap_window: 1ms\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runtimeDir := t.TempDir()
-	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
-	listener, err := net.Listen("unix", filepath.Join(runtimeDir, "io-state.sock"))
+	listener, err := net.Listen("unix", setTestRuntimeSocket(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -560,9 +567,7 @@ func noTrimProbe(t *testing.T) {
 
 func serveTrimDisk(t *testing.T, ioFullMS int) {
 	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("XDG_RUNTIME_DIR", dir)
-	listener, err := net.Listen("unix", filepath.Join(dir, "io-state.sock"))
+	listener, err := net.Listen("unix", setTestRuntimeSocket(t))
 	if err != nil {
 		t.Fatal(err)
 	}

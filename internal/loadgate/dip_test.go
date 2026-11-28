@@ -35,7 +35,7 @@ func TestQueueDipAdmitsOneAtATime(t *testing.T) {
 		dip  float64
 		want int
 	}{
-		{21, 1},   // Exit hatch: no reserves of its own yet, and 21 < 22 lets one in.
+		{19, 1},   // No reserves, and 19 + 2 < 22 lets one in.
 		{18.5, 1}, // 18.5 + 2 unseen + 2 candidate reaches 22.5
 	} {
 		t.Run(fmt.Sprint(c.dip), func(t *testing.T) {
@@ -224,10 +224,10 @@ func TestPriorityCountsTheForecast(t *testing.T) {
 func TestPriorityRefusalNamesReserveForecast(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
-	setLoadavg(t, 21)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	release := admitOne(t, path, 4)
 	defer release()
+	setLoadavg(t, 21)
 	p := &Priority{For: "deploy", Budget: newBudget(t, 30*time.Millisecond), Fail: true}
 	l := testLoad
 	l.Poll = time.Millisecond
@@ -243,22 +243,19 @@ func TestPriorityRefusalNamesReserveForecast(t *testing.T) {
 	}
 }
 
-// TestNoLoadAverageNoForecast: without a load average to read the forecast
-// has nothing to add to; the runnable count and the reserves still hold.
-func TestNoLoadAverageNoForecast(t *testing.T) {
+// An unknown load average cannot establish that a candidate fits, even when
+// runnable alone is below the limit.
+func TestNoLoadAverageDoesNotAdmitCandidate(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
 	if err := os.Remove(filepath.Join(os.Getenv(ProcEnv), "loadavg")); err != nil {
 		t.Fatal(err)
 	}
-	oldR := reserveCPUReader
-	reserveCPUReader = func(int) (float64, error) { return 0, nil }
-	defer func() { reserveCPUReader = oldR }()
 	path := filepath.Join(t.TempDir(), "load.lock")
-	release := admitOne(t, path, 8)
-	defer release()
-	if adm, err := waitBriefly(path, nil); err != nil {
-		t.Fatalf("next at runnable 1 plus a reserve of 8, no load average: %+v, %v", adm, err)
+	p := &Priority{For: "deploy", Budget: newBudget(t, 30*time.Millisecond), Fail: true}
+	_, _, err := WaitWithSettle(context.Background(), "unknown-la1", "projectA:unknown-la1", p, testLoad, path, "", 0, 0, io.Discard, "")
+	if err == nil || !strings.Contains(err.Error(), "load average 1m is unknown") {
+		t.Fatalf("candidate at runnable 1 with no load average = %v; want immediate refusal for unknown load average", err)
 	}
 }
 
@@ -293,7 +290,7 @@ func TestBusyNowCountsTheForecast(t *testing.T) {
 	defer release()
 	setLoadavg(t, 21)
 	for _, queue := range []bool{true, false} {
-		busy, err := BusyNowWithReserves(context.Background(), "next", "projectA:next", testLoad, path, queue, io.Discard)
+		busy, err := BusyNowWithReservesAndCores(context.Background(), "next", "projectA:next", testLoad, path, queue, 0, io.Discard)
 		if err != nil || !busy {
 			t.Errorf("queue %v: busy %v, %v at load average 21 beside a task of 4 cores just admitted", queue, busy, err)
 		}

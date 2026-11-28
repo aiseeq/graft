@@ -41,6 +41,7 @@ type admissionRecord struct {
 	Candidate       *float64           `json:"candidate,omitempty"`
 	CandidateCapped *float64           `json:"candidate_capped,omitempty"`
 	ExitHatch       bool               `json:"exit_hatch"`
+	ExitHatchAfter  bool               `json:"exit_hatch_after"`
 }
 
 type admissionDecision struct {
@@ -70,7 +71,7 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 		WaitedS: max(0, time.Since(m.admissionStart).Seconds()), Priority: priority,
 		LA1: m.decision.LA1, Runnable: m.decision.Runnable, Limit: m.decision.Limit,
 		Unseen: m.decision.Unseen, LiveReserve: m.decision.LiveReserve,
-		Candidate: m.decision.Candidate, CandidateCapped: m.decision.CandidateCapped, ExitHatch: m.exitHatch}
+		Candidate: m.decision.Candidate, CandidateCapped: m.decision.CandidateCapped, ExitHatch: m.exitHatch, ExitHatchAfter: m.exitHatchAfter}
 	if m.pastLoad != "" {
 		rec.PastLoad = m.pastLoad
 	}

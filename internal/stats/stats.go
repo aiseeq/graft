@@ -166,6 +166,9 @@ type Record struct {
 	// Exit is the exit status; -1 when there is none (killed by a signal, or
 	// a task that failed outside its processes).
 	Exit int `json:"exit"`
+	// Interrupted marks a task whose execution context was canceled. A failed
+	// process is still a useful CPU sample; an interrupted run is not.
+	Interrupted bool `json:"interrupted,omitempty"`
 	// Reason is bounded output from a failed step, or its first failed step
 	// on a task; empty when no output was captured or the record passed.
 	Reason string `json:"reason,omitempty"`
@@ -435,7 +438,7 @@ func NewRecorder(warn io.Writer) *Recorder {
 // Recorder.
 func (r *Recorder) Write(rec Record) {
 	rec.Run, rec.Parent = run, parent
-	if rec.Kind != KindTask || rec.Profile == "" || rec.WallS < 1 {
+	if rec.Kind != KindTask || rec.Profile == "" {
 		r.append(r.path, rec, MaxSize)
 		return
 	}
@@ -480,7 +483,10 @@ func appendTaskAndHistory(path string, rec Record) error {
 	if history == nil {
 		history = coreHistory{}
 	}
-	history[rec.Profile] = append(history[rec.Profile], (rec.UserS+rec.SysS)/rec.WallS)
+	activeWall := rec.WallS - rec.WaitS
+	if !rec.Interrupted && activeWall >= 1 {
+		history[rec.Profile] = append(history[rec.Profile], (rec.UserS+rec.SysS)/activeWall)
+	}
 	if len(history[rec.Profile]) > 20 {
 		history[rec.Profile] = slices.Clone(history[rec.Profile][len(history[rec.Profile])-20:])
 	}

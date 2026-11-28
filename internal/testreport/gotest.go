@@ -412,16 +412,7 @@ func (g *GoTest) line(raw []byte) {
 		}
 	}
 	if g.truncated {
-		// Keep useful test output after the cut, but don't derive package or
-		// test results from the incomplete tail.
-		var e event
-		if raw[0] == '{' && json.Unmarshal(raw, &e) == nil && e.Action != "" {
-			if e.Action == "output" || e.Action == "build-output" {
-				g.print(e.Output)
-			}
-			return
-		}
-		g.print(string(raw))
+		g.lineTruncated(raw)
 		return
 	}
 	var e event
@@ -430,6 +421,23 @@ func (g *GoTest) line(raw []byte) {
 		return
 	}
 	g.events++
+	g.lineEvent(e)
+}
+
+func (g *GoTest) lineTruncated(raw []byte) {
+	// Keep useful test output after the cut, but don't derive package or
+	// test results from the incomplete tail.
+	var e event
+	if raw[0] == '{' && json.Unmarshal(raw, &e) == nil && e.Action != "" {
+		if e.Action == "output" || e.Action == "build-output" {
+			g.print(e.Output)
+		}
+		return
+	}
+	g.print(string(raw))
+}
+
+func (g *GoTest) lineEvent(e event) {
 	if e.Action == "build-output" {
 		pkgName := e.Package
 		if pkgName == "" {

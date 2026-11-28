@@ -197,6 +197,8 @@ const checkWaitThreshold = time.Second
 
 var checkMachineBusy = loadgate.BusyNow
 var checkPriorityBusy = loadgate.BusyNowForPriority
+var checkMachineBusyWithCores = loadgate.BusyNowWithReservesAndCores
+var checkPriorityBusyWithCores = loadgate.BusyNowForPriorityWithCores
 
 func (r *Runner) recordCheckWait(why string, started time.Time) {
 	if waited := time.Since(started); waited >= checkWaitThreshold {
@@ -224,6 +226,12 @@ func (r *Runner) wouldWait(ctx context.Context, name string) (bool, error) {
 	}
 	started := time.Now()
 	defer r.recordCheckWait("load-check", started)
+	if name == ExecTask && r.ExecCores > 0 {
+		if priority {
+			return checkPriorityBusyWithCores(ctx, name, r.kind(name), l, lockPath, r.ExecCores, r.Stderr)
+		}
+		return checkMachineBusyWithCores(ctx, name, r.kind(name), l, lockPath, true, r.ExecCores, r.Stderr)
+	}
 	if priority {
 		return checkPriorityBusy(ctx, name, r.kind(name), l, lockPath, r.Stderr)
 	}

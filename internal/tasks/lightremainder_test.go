@@ -98,7 +98,7 @@ func TestGateWithAdvisoryHistoryLifecycle(t *testing.T) {
 					}
 				}
 			}}
-			err := r.Unit("commit advisory gate", func() error {
+			err := r.Unit(context.Background(), "commit advisory gate", func() error {
 				return r.GateWithAdvisory(context.Background(), nil, nil)
 			})
 			if mode == "admission-error" && (err == nil || !strings.Contains(err.Error(), "admission failed")) {

@@ -3,12 +3,17 @@ package loadgate
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/pressure"
 )
 
 func TestAdmissionCountsCandidateBesideLiveReserve(t *testing.T) {
@@ -29,6 +34,19 @@ func TestAdmissionCountsCandidateBesideLiveReserve(t *testing.T) {
 	last := lastWaitRecord(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
 	if last.Verdict != "wait" || field(last.Limit) != 11 || field(last.Candidate) != 2 || field(last.LiveReserve) != .5 || field(last.Unseen) < .49 || field(last.LA1) != 10 {
 		t.Fatalf("recorded rejected decision = %+v", last)
+	}
+}
+
+func TestExitHatchAdmissionCountsCandidate(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	setRunnableLimit(t, 12)
+	setLoadavg(t, 11.5)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	_, _, err := WaitWithSettle(ctx, "candidate", "projectA:candidate", nil, testLoad, filepath.Join(t.TempDir(), "load.lock"), "", 0, 2.5, io.Discard, "")
+	if err == nil {
+		t.Fatal("candidate passed exit hatch at la1 11.5 + candidate 2.5, limit 12, before its three-minute deadline")
 	}
 }
 
@@ -108,6 +126,516 @@ func TestReviewOversizedStarvation(t *testing.T) {
 	}
 }
 
+func TestExitHatchCandidateNeedsThreeMinutesAtFiveSeconds(t *testing.T) {
+	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+	m.runnable, m.runnableLimit, m.runnableKnown = 1, 12, true
+	m.avg1, m.avg1Known = 11.5, true
+	m.candidate, m.candidateKnown = 2.5, true
+	m.l.Poll = 5 * time.Second
+	now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	m.decision.Candidate = new(m.candidate)
+	m.decision.CandidateCapped = new(m.candidate)
+	if b := m.exitHatchBusy(2.5); b.why != WhyReserve || !m.exitHatchSince.Equal(now) {
+		t.Fatalf("candidate at first sample = %+v since=%s", b, m.exitHatchSince)
+	}
+	for range 35 {
+		now = now.Add(5 * time.Second)
+		if b := m.exitHatchBusy(2.5); b.why != WhyReserve || m.exitHatchAfter {
+			t.Fatalf("candidate at %s = %+v, after=%v; want wait before 3 minutes", now.Sub(m.exitHatchSince), b, m.exitHatchAfter)
+		}
+	}
+	if now.Sub(m.exitHatchSince) != 175*time.Second {
+		t.Fatalf("series before three minutes: elapsed=%s", now.Sub(m.exitHatchSince))
+	}
+	now = now.Add(5 * time.Second)
+	if b := m.exitHatchBusy(2.5); b.why != "" || !m.exitHatchAfter {
+		t.Fatalf("candidate at 3 minutes = %+v, after=%v; want admission", b, m.exitHatchAfter)
+	}
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	m.recordAdmitted(Admission{}, false)
+	path := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl")
+	lines := readAdmissionLines(t, path)
+	if len(lines) != 1 || !lines[0].ExitHatchAfter || field(lines[0].Candidate) != 2.5 {
+		t.Fatalf("persisted timed admission = %+v", lines)
+	}
+	rec := m.admissionRecord(false)
+	if !rec.ExitHatch || !rec.ExitHatchAfter || rec.Candidate == nil || *rec.Candidate != 2.5 {
+		t.Fatalf("timed admission record = %+v", rec)
+	}
+}
+
+func TestExitHatchPollChangeDoesNotRestartThreeMinuteTimer(t *testing.T) {
+	fakeMachine(t)
+	setRunnableLimit(t, 12)
+	for _, initialPoll := range []time.Duration{10 * time.Millisecond, time.Second} {
+		t.Run(initialPoll.String(), func(t *testing.T) {
+			m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+			m.runnableLimit = 12
+			m.candidate, m.candidateKnown = 2.5, true
+			m.l.Poll = initialPoll
+			start := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+			now := start
+			m.now = func() time.Time { return now }
+			meter := &pollChangeMeter{now: &now, start: start, machine: m, changeAfter: 10 * time.Second}
+			m.meter = meter
+			m.sleep = func(_ context.Context, d time.Duration) error {
+				now = now.Add(d)
+				return nil
+			}
+			if err := m.admitWithReserves(context.Background(), nil, filepath.Join(t.TempDir(), "load.lock")); err != nil {
+				t.Fatalf("poll changed from %s: %v", initialPoll, err)
+			}
+			elapsed := now.Sub(start)
+			if elapsed < exitHatchDelay || elapsed > exitHatchDelay+5*time.Second || !m.exitHatchAfter {
+				t.Fatalf("poll changed from %s, admitted after %s (%d readings); want 3:00–3:05", initialPoll, elapsed, meter.n)
+			}
+		})
+	}
+}
+
+func TestExitHatchUnknownCPUMeasurementResetsReadings(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		skipped error
+	}{
+		{name: "unknown la1", skipped: pressure.ErrNoLoadAvg},
+		{name: "unknown runnable", skipped: pressure.ErrNoRunnable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeMachine(t)
+			m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+			m.runnable, m.runnableLimit, m.runnableKnown = 1, 12, true
+			m.avg1, m.avg1Known = 11.5, true
+			m.candidate, m.candidateKnown = 2.5, true
+			m.l.Poll = 5 * time.Second
+			now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+			m.now = func() time.Time { return now }
+			for range 3 {
+				m.exitHatchBusy(2.5)
+				now = now.Add(5 * time.Second)
+			}
+			runnable := 1
+			if tc.name == "unknown la1" {
+				runnable = 11
+			}
+			m.recordLoadDecision(pressure.Verdict{Load: pressure.Load{Runnable: runnable, Avg1: 11.5, Threads: 22}, Skipped: []error{tc.skipped}})
+			m.runnableLimit = 12
+			b, err := m.reservesBusy(filepath.Join(t.TempDir(), "load.lock"))
+			if err != nil || b.why != WhyReserve || !m.exitHatchSince.IsZero() || m.exitHatchAfter {
+				t.Fatalf("unknown CPU sample = %+v since=%s after=%t err=%v; want blocked and reset", b, m.exitHatchSince, m.exitHatchAfter, err)
+			}
+		})
+	}
+}
+
+func TestAdmissionUnknownLA1DoesNotFitOnRunnableAlone(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(10) // the fake /proc/stat adds the measurement process itself
+	setRunnableLimit(t, 12)
+	if err := os.Remove(filepath.Join(os.Getenv(ProcEnv), "loadavg")); err != nil {
+		t.Fatal(err)
+	}
+	m := newMachine(testLoad, io.Discard, "unknown-la1", "projectA:unknown-la1")
+	m.candidate, m.candidateKnown = .5, true
+	m.sleep = func(context.Context, time.Duration) error { return context.Canceled }
+	err := m.admitWithReserves(context.Background(), nil, filepath.Join(t.TempDir(), "load.lock"))
+	if !errors.Is(err, context.Canceled) || !m.exitHatch || m.exitHatchAfter || !m.exitHatchSince.IsZero() || !m.runnableKnown || m.runnable+m.candidate >= m.runnableLimit {
+		t.Fatalf("unknown-la1 admission err=%v hatch=%t after=%t since=%s runnable=%.1f candidate=%.1f limit=%.1f known=%t; runnable+candidate must fit, but unknown la1 must keep it waiting", err, m.exitHatch, m.exitHatchAfter, m.exitHatchSince, m.runnable, m.candidate, m.runnableLimit, m.runnableKnown)
+	}
+}
+
+func TestExitHatchThreeMinuteFloorAtLongPoll(t *testing.T) {
+	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+	m.runnable, m.runnableLimit, m.runnableKnown = 1, 12, true
+	m.avg1, m.avg1Known = 11.5, true
+	m.l.Poll = 3 * time.Minute
+	now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	if b := m.exitHatchBusy(2.5); b.why != WhyReserve || !m.exitHatchSince.Equal(now) {
+		t.Fatalf("first reading at 3-minute poll = %+v since=%s; want wait for elapsed floor", b, m.exitHatchSince)
+	}
+	now = now.Add(3 * time.Minute)
+	if b := m.exitHatchBusy(2.5); b.why != "" || !m.exitHatchAfter {
+		t.Fatalf("second reading at 3 minutes = %+v after=%t; want admission", b, m.exitHatchAfter)
+	}
+}
+
+func TestExitHatchTimerResetsWhenBaselineFailsOrCandidateFits(t *testing.T) {
+	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+	m.runnable, m.runnableLimit, m.runnableKnown = 1, 13, true
+	m.avg1, m.avg1Known = 11.5, true
+	now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	if b := m.exitHatchBusy(2.5); b.why == "" {
+		t.Fatal("non-fitting candidate unexpectedly passed")
+	}
+	now = now.Add(time.Minute)
+	m.avg1 = 13
+	if b := m.exitHatchBusy(2.5); b.why == "" || !m.exitHatchSince.IsZero() {
+		t.Fatalf("failed baseline = %+v, since=%s; want block and reset", b, m.exitHatchSince)
+	}
+	m.avg1 = 11.5
+	now = now.Add(time.Minute)
+	if b := m.exitHatchBusy(2.5); b.why == "" {
+		t.Fatal("candidate unexpectedly fit")
+	}
+	if !m.exitHatchSince.Equal(now) {
+		t.Fatalf("qualifying series started at %s; want %s", m.exitHatchSince, now)
+	}
+	now = now.Add(time.Minute)
+	if b := m.exitHatchBusy(1); b.why != "" || !m.exitHatchSince.IsZero() {
+		t.Fatalf("candidate that fits = %+v, since=%s; want immediate pass and reset", b, m.exitHatchSince)
+	}
+}
+
+func TestExitHatchTimerResetsWhenLiveReserveAppears(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	setRunnableLimit(t, 13)
+	setLoadavg(t, 11.5)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+	m.runnable, m.runnableLimit, m.runnableKnown = 1, 13, true
+	m.avg1, m.avg1Known = 11.5, true
+	m.candidate, m.candidateKnown = 2.5, true
+	now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	if b, err := m.reservesBusy(path); err != nil || b.why != WhyReserve {
+		t.Fatalf("initial empty-reserve check = %+v, err=%v; want wait", b, err)
+	}
+	now = now.Add(time.Minute)
+	release, _, _, _, err := startAdmission(path, "live-task", .5, time.Hour, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := m.reservesBusy(path); err != nil || b.why != WhyReserve || !m.exitHatchSince.IsZero() {
+		t.Fatalf("live-reserve check = %+v, since=%s, err=%v; want reserve wait and reset", b, m.exitHatchSince, err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if b, err := m.reservesBusy(path); err != nil || b.why != WhyReserve {
+		t.Fatalf("empty-reserve check after release = %+v, err=%v; want wait", b, err)
+	}
+	if !m.exitHatchSince.Equal(now) {
+		t.Fatalf("series after reserve release started at %s; want fresh start %s", m.exitHatchSince, now)
+	}
+}
+
+func TestExitHatchUnseenAppearsAndDisappearsResetsTimer(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	setRunnableLimit(t, 13)
+	setLoadavg(t, 11.5)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+	m.runnable, m.runnableLimit, m.runnableKnown = 1, 13, true
+	m.avg1, m.avg1Known, m.candidate = 11.5, true, 2.5
+	now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	if b, err := m.reservesBusy(path); err != nil || b.why != WhyReserve {
+		t.Fatalf("initial empty-reserve check = %+v, err=%v", b, err)
+	}
+	now = now.Add(time.Minute)
+	release, _, _, _, err := startAdmission(path, "unseen-task", .5, time.Hour, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(admittedFilesPattern(path))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("admitted files = %v, %v", files, err)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reserve reserveData
+	if err := json.Unmarshal(data, &reserve); err != nil {
+		t.Fatal(err)
+	}
+	measuredAt := now.Format(time.RFC3339Nano)
+	reserve.Rate, reserve.EMA, reserve.At = .5, 0, measuredAt
+	reserve.ObservedCores, reserve.ObservedAt = .5, measuredAt
+	data, err = json.Marshal(reserve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(files[0], data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := m.reservesBusy(path); err != nil || b.why != WhyReserve || !m.exitHatchSince.IsZero() {
+		t.Fatalf("unseen reserve did not reset series: %+v since=%s err=%v", b, m.exitHatchSince, err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if b, err := m.reservesBusy(path); err != nil || b.why != WhyReserve || !m.exitHatchSince.Equal(now) {
+		t.Fatalf("series after unseen disappeared = %+v since=%s err=%v; want fresh start %s", b, m.exitHatchSince, err, now)
+	}
+}
+
+func TestExitHatchLongPollingGapResetsSeries(t *testing.T) {
+	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+	m.runnable, m.runnableLimit, m.runnableKnown = 1, 12, true
+	m.avg1, m.avg1Known = 11.5, true
+	now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	if b := m.exitHatchBusy(2.5); b.why == "" {
+		t.Fatal("candidate passed on initial check")
+	}
+	now = now.Add(4 * time.Minute)
+	if b := m.exitHatchBusy(2.5); b.why == "" || !m.exitHatchSince.Equal(now) || m.exitHatchAfter {
+		t.Fatalf("gap did not restart series: %+v since=%s after=%t", b, m.exitHatchSince, m.exitHatchAfter)
+	}
+}
+
+func TestExitHatchLongGapBeforeNonCPUReadingDoesNotExpireByTime(t *testing.T) {
+	fakeMachine(t)
+	setRunnableLimit(t, 12)
+	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+	m.l.Poll = 5 * time.Second
+	m.candidate, m.candidateKnown = 2.5, true
+	m.meter = &admissionMeter{verdicts: []pressure.Verdict{
+		{Load: pressure.Load{Runnable: 1, Avg1: 11.5, Threads: 22}},
+		{Measure: pressure.IO, Value: 20, Limit: 10, Load: pressure.Load{Runnable: 1, Avg1: 11.5, Threads: 22}},
+	}}
+	now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	path := filepath.Join(t.TempDir(), "load.lock")
+	first, err := m.measureOrReserve(context.Background(), true, path)
+	if err != nil || first.why != WhyReserve || !m.exitHatchSince.Equal(now) {
+		t.Fatalf("first sample = %+v since=%s err=%v; want first refusal", first, m.exitHatchSince, err)
+	}
+	now = now.Add(4 * time.Minute)
+	second, err := m.measureOrReserve(context.Background(), true, path)
+	if err != nil || second.why != WhyIO || !m.exitHatchSince.Equal(now) || m.exitHatchAfter {
+		t.Fatalf("single non-CPU sample after gap = %+v since=%s after=%t err=%v; want blocked with fresh series", second, m.exitHatchSince, m.exitHatchAfter, err)
+	}
+}
+
+func TestExitHatchNonCPUPressureCountsWhenCPUConditionsHold(t *testing.T) {
+	fakeMachine(t)
+	setRunnableLimit(t, 12)
+	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+	m.meter = &admissionMeter{verdicts: []pressure.Verdict{
+		{Measure: pressure.IO, Value: 20, Limit: 10, Load: pressure.Load{Runnable: 1, Avg1: 11.5, Threads: 22}},
+		{Load: pressure.Load{Runnable: 1, Avg1: 11.5, Threads: 22}},
+	}}
+	m.runnable, m.runnableLimit, m.runnableKnown, m.avg1, m.avg1Known = 1, 12, true, 11.5, true
+	m.candidate, m.candidateKnown = 2.5, true
+	m.l.Poll = 5 * time.Second
+	now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
+	if b := m.exitHatchBusy(2.5); b.why == "" {
+		t.Fatal("candidate passed initial CPU forecast")
+	}
+	started := m.exitHatchLast
+	path := filepath.Join(t.TempDir(), "load.lock")
+	for i := range 36 {
+		now = now.Add(5 * time.Second)
+		b, err := m.measureOrReserve(context.Background(), true, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 && (b.why != WhyIO || !m.exitHatchLast.After(started)) {
+			t.Fatalf("IO reading = %+v last=%s; want blocked qualifying sample", b, m.exitHatchLast)
+		}
+		if i == 35 && (b.why != "" || !m.exitHatchAfter) {
+			t.Fatalf("candidate after 37 qualifying measurements including IO = %+v after=%t", b, m.exitHatchAfter)
+		}
+	}
+}
+
+type costMeter struct {
+	now  *time.Time
+	cost time.Duration
+	n    int
+}
+
+type pollChangeMeter struct {
+	now         *time.Time
+	start       time.Time
+	machine     *machine
+	changeAfter time.Duration
+	n           int
+}
+
+func (m *pollChangeMeter) Check(context.Context, pressure.Limits, string, bool) (pressure.Verdict, error) {
+	*m.now = m.now.Add(time.Millisecond)
+	m.n++
+	if m.now.Sub(m.start) >= m.changeAfter {
+		m.machine.l.Poll = 5 * time.Second
+	}
+	return pressure.Verdict{Load: pressure.Load{Runnable: 1, Avg1: 11.5, Threads: 22}, Skipped: []error{pressure.ErrNoIOPressure}}, nil
+}
+
+func (m *costMeter) Check(context.Context, pressure.Limits, string, bool) (pressure.Verdict, error) {
+	*m.now = m.now.Add(m.cost)
+	m.n++
+	return pressure.Verdict{Load: pressure.Load{Runnable: 1, Avg1: 11.5, Threads: 22}, Skipped: []error{pressure.ErrNoIOPressure}}, nil
+}
+
+func TestExitHatchEndToEndWithMeasurementCost(t *testing.T) {
+	fakeMachine(t)
+	setRunnableLimit(t, 12)
+	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+	m.l.Poll = 5 * time.Second
+	m.candidate, m.candidateKnown = 2.5, true
+	start := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	now := start
+	m.now = func() time.Time { return now }
+	for _, cost := range []time.Duration{time.Millisecond, 2 * time.Second} {
+		t.Run(cost.String(), func(t *testing.T) {
+			now = start
+			m.exitHatch = false
+			m.resetExitHatchSeries()
+			meter := &costMeter{now: &now, cost: cost}
+			m.meter = meter
+			m.sleep = func(context.Context, time.Duration) error {
+				now = now.Add(5 * time.Second)
+				return nil
+			}
+			if err := m.admitWithReserves(context.Background(), nil, filepath.Join(t.TempDir(), "load.lock")); err != nil {
+				t.Fatalf("admit after three continuous minutes: %v", err)
+			}
+			elapsed := now.Sub(start)
+			if elapsed < exitHatchDelay || elapsed > exitHatchDelay+5*time.Second || !m.exitHatchAfter {
+				t.Fatalf("admitted after %s, measurements=%d after=%t; want 3:00–3:05", elapsed, meter.n, m.exitHatchAfter)
+			}
+		})
+	}
+}
+
+func TestExitHatchNonCPUReadingsResetOnReserveAndCPUFailure(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	setRunnableLimit(t, 12)
+	setLoadavg(t, 0)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+	m.l.Poll = 5 * time.Second
+	m.runnable, m.runnableLimit, m.runnableKnown, m.avg1, m.avg1Known = 1, 12, true, 11.5, true
+	m.candidate, m.candidateKnown = 2.5, true
+	m.meter = &admissionMeter{verdicts: []pressure.Verdict{
+		{Measure: pressure.IO, Value: 20, Limit: 10, Load: pressure.Load{Runnable: 1, Avg1: 11.5, Threads: 22}},
+		{Measure: pressure.Quiet, Value: 1, Limit: 0, Load: pressure.Load{Runnable: 1, Avg1: 15, Threads: 22}},
+		{Measure: pressure.IO, Value: 20, Limit: 10, Load: pressure.Load{Runnable: 1, Avg1: 11.5, Threads: 22}},
+	}}
+	for range 3 {
+		m.exitHatchBusy(2.5)
+	}
+	if m.exitHatchSince.IsZero() {
+		t.Fatal("expected active timed series")
+	}
+	release := admitOne(t, path, .5)
+	setLoadavg(t, 11.5)
+	b, err := m.measureOrReserve(context.Background(), true, path)
+	if err != nil || b.why != WhyIO || !m.exitHatchSince.IsZero() {
+		t.Fatalf("IO with live reserve = %+v since=%s err=%v; want blocked and reset", b, m.exitHatchSince, err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		b, err = m.measureOrReserve(context.Background(), true, path)
+		if err != nil || b.why == "" {
+			t.Fatalf("non-CPU sample %d = %+v, %v; want blocked", i, b, err)
+		}
+		if i == 0 && !m.exitHatchSince.IsZero() {
+			t.Fatalf("sample %d reason=%q since=%s; CPU limit should reset series", i, b.why, m.exitHatchSince)
+		}
+		if i == 1 && m.exitHatchSince.IsZero() {
+			t.Fatalf("sample %d reason=%q; qualifying CPU sample should start series", i, b.why)
+		}
+	}
+}
+
+func TestBusyNowIncludesCandidateInExitHatch(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	setRunnableLimit(t, 12)
+	setLoadavg(t, 11.5)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	busy, err := BusyNowWithReservesAndCores(context.Background(), "next", "projectA:next", testLoad, path, true, 0, io.Discard)
+	if err != nil || !busy {
+		t.Fatalf("BusyNow = %t, %v; Wait's expected candidate does not fit at la1 11.5, limit 12", busy, err)
+	}
+}
+
+func TestFiveCandidatesStayBlockedByUnseenAndCandidateForecast(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	setRunnableLimit(t, 11)
+	setLoadavg(t, 10)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	var currentRelease func() error
+	for i := range 5 {
+		m := newMachine(testLoad, io.Discard, fmt.Sprintf("candidate-%d", i), "projectA:candidate")
+		m.runnable, m.runnableLimit, m.runnableKnown, m.avg1, m.avg1Known = 10, 11, true, 10, true
+		m.candidate, m.candidateKnown = .5, true
+		m.decision.Candidate, m.decision.CandidateCapped = new(m.candidate), new(m.candidate)
+		if currentRelease != nil {
+			b, err := m.reservesBusy(path)
+			if err != nil || b.why != WhyReserve || field(m.decision.Candidate) != .5 || field(m.decision.LiveReserve)+field(m.decision.Unseen) < .49 {
+				t.Fatalf("candidate %d refusal while prior admitted reserve is live: %+v candidate=%.2f live=%.2f unseen=%.2f err=%v", i, b, field(m.decision.Candidate), field(m.decision.LiveReserve), field(m.decision.Unseen), err)
+			}
+			if err := currentRelease(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b, err := m.reservesBusy(path)
+		if err != nil || b.why != "" || m.exitHatchAfter {
+			t.Fatalf("candidate %d did not fit after previous release: %+v err=%v", i, b, err)
+		}
+		currentRelease = admitOne(t, path, .5)
+		files, err := filepath.Glob(admittedFilesPattern(path))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("candidate %d live reservations=%v, err=%v; each previous reservation must be released", i, files, err)
+		}
+	}
+	if err := currentRelease(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBusyNowAndLoadQueueWhyUseExplicitCandidate(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	setRunnableLimit(t, 12)
+	setLoadavg(t, 7)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	busy, err := BusyNowWithReservesAndCores(context.Background(), "exec", "projectA:exec", testLoad, path, true, 6, io.Discard)
+	if err != nil || !busy {
+		t.Fatalf("BusyNow with --cores 6 = %t, %v; candidate should reach limit", busy, err)
+	}
+	why, err := LoadQueueWhyWithCores(context.Background(), "locks", "projectA:exec", testLoad, path, 6, io.Discard)
+	if err != nil || !strings.Contains(why, "candidate 6.0 does not fit") {
+		t.Fatalf("LoadQueueWhy with candidate = %q, %v", why, err)
+	}
+}
+
+func TestPriorityBudgetCanExpireBeforeExitHatchAndPastLoadBypassesIt(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	setRunnableLimit(t, 11)
+	setLoadavg(t, 10)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	p := &Priority{For: "deploy", Budget: newBudget(t, 0), Fail: true}
+	_, _, err := WaitWithSettle(context.Background(), "deploy-step", "projectA:deploy-step", p, testLoad, path, "", 0, 2.5, io.Discard, "")
+	if err == nil || !strings.Contains(err.Error(), "deploy.load_wait: budget exhausted") {
+		t.Fatalf("deploy with exhausted priority budget = %v; want refusal before three-minute hatch", err)
+	}
+	setLoadavg(t, 30)
+	_, release, err := WaitWithSettle(context.Background(), "authorized", "projectA:authorized", nil, testLoad, path, "", 0, 2.5, io.Discard, "ticket approved")
+	if err != nil {
+		t.Fatalf("--past-load admission = %v", err)
+	}
+	defer release()
+}
+
 func TestCandidateCountsAgainstRunnableWithLiveReserve(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(10)
@@ -140,7 +668,7 @@ func TestReviewBusyJournal(t *testing.T) {
 		if rec.Verdict != "wait" {
 			continue
 		}
-		if field(rec.LA1) != 12 || field(rec.Runnable) != 1 || field(rec.Limit) != 11 || field(rec.Candidate) != 2 || rec.Unseen != nil || rec.LiveReserve != nil {
+		if field(rec.LA1) != 12 || field(rec.Runnable) != 1 || field(rec.Limit) != 11 || field(rec.Candidate) != 2 || field(rec.Unseen) != 0 || field(rec.LiveReserve) != 0 {
 			t.Fatalf("busy wait record = %+v", rec)
 		}
 		return
@@ -227,5 +755,24 @@ func setAdmissionFuture(t *testing.T, lockPath string) {
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestUnknownLA1WithLiveReserveWaits(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	setRunnableLimit(t, 12)
+	setLoadavg(t, 0)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	release := admitOne(t, path, .5)
+	defer release()
+	if err := os.Remove(filepath.Join(os.Getenv(ProcEnv), "loadavg")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	_, _, err := WaitWithSettle(ctx, "unknown-la1-reserve", "projectA:unknown-la1-reserve", nil, testLoad, path, "", 0, 1, io.Discard, "")
+	if err == nil {
+		t.Fatal("candidate passed beside a live reserve while the 1-minute load average was unknown")
 	}
 }

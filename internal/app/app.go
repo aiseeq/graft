@@ -193,7 +193,7 @@ func (a *App) gateForMessage(ctx context.Context, repo *gitx.Repo, cfg *config.C
 	r.Extra = map[string]string{tasks.MessageFileEnv: f.Name()}
 	var gateErr error
 	if frozen != nil {
-		gateErr = r.Unit("commit advisory gate", func() error {
+		gateErr = r.Unit(ctx, "commit advisory gate", func() error {
 			return r.GateWithAdvisory(ctx, func(task string) bool {
 				return freezeAdvisory(frozen, task)
 			}, func(task string, err error) {

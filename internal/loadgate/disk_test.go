@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,16 +29,20 @@ type diskSource struct {
 	kinds []string
 }
 
+var fakeDiskSeq atomic.Uint64
+
+func setTestRuntimeDir(t *testing.T) string {
+	t.Helper()
+	dir := fmt.Sprintf("@graft-test-%d-%d", os.Getpid(), fakeDiskSeq.Add(1))
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	return dir
+}
+
 func fakeDisk(t *testing.T) *diskSource {
 	t.Helper()
-	// A socket's path is short: the temporary directory of a test with a
-	// long name would not fit.
-	dir, err := os.MkdirTemp("", "disk")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	t.Setenv("XDG_RUNTIME_DIR", dir)
+	// Use an abstract socket so a long TMPDIR does not exceed sockaddr_un's
+	// pathname limit and no socket file needs cleanup.
+	dir := setTestRuntimeDir(t)
 	ln, err := net.Listen("unix", filepath.Join(dir, "io-state.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -225,12 +231,12 @@ func TestNoDiskSourceUsesPSI(t *testing.T) {
 		source     func(t *testing.T)
 	}{
 		{"none", "graft: build: " + pressure.ErrNoIOSource.Error() + ", PSI total used\n",
-			func(t *testing.T) { t.Setenv("XDG_RUNTIME_DIR", t.TempDir()) }},
+			func(t *testing.T) { setTestRuntimeDir(t) }},
 		{"failing", "graft: build: " + pressure.ErrIOSourceFailed.Error() + ": no data yet, PSI total used\n",
 			func(t *testing.T) { fakeDisk(t).set(0, "no data yet") }},
 		{"no PSI either", "graft: build: " + pressure.ErrNoIOSource.Error() + ", and no IO pressure either: the disk is not checked\n",
 			func(t *testing.T) {
-				t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+				setTestRuntimeDir(t)
 				if err := os.Remove(filepath.Join(os.Getenv(ProcEnv), "pressure", "io")); err != nil {
 					t.Fatal(err)
 				}

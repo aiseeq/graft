@@ -181,8 +181,11 @@ writes a live reservation for its expected CPU use and releases the queue
 lock immediately. Later admissions include those reservations in the
 runnable threshold until the task reaches half its expected CPU rate over
 two seconds, ends, or `load.settle` expires (30 seconds by default). The last
-20 whole-task CPU measurements estimate expected use; a new profile reserves
-four cores. The load average, IO, and swap checks still apply. The 1-minute load
+20 eligible whole-task CPU measurements estimate expected use: `(user_s +
+sys_s) / (wall_s - wait_s)` from the rounded fields in `stats.jsonl`; canceled
+runs and active intervals under one second do not count, while completed
+failures do. Existing history values are left as they are and age out as new
+measurements replace them. A new profile reserves four cores. The load average, IO, and swap checks still apply. The 1-minute load
 average shows a task's load only as it grows into it, c·(1 − e^(−t/60s)) for c
 cores t after its start. Once CPU is measured, unseen load is the positive
 difference between the latest rate and its EMA60, decayed from that measurement:
@@ -196,19 +199,34 @@ decayed from the record file's modification time; it holds the first-CPU pause
 only through the grace window.
 The next admission adds unseen load to the measured load average and adds the
 candidate's expected cores to both the load-average forecast and the runnable
-count with live reserves. A candidate whose estimate reaches the limit could
-never fit, so it is counted as 0 and
-starts by the plain rule, one at a time: the next candidate sees its reserve. A
-new task starts only while both sums are strictly below the limit. If there are no live
-reservations or unseen cores from graft-admitted tasks, the queue uses the
-prior escape rule: measured 1-minute load and runnable count must each be below
-the limit, so one oversized task can start on an otherwise unreserved machine.
-Each `wait` and `admitted` line in `admissions.jsonl` records measured values
-among `la1`, `runnable`, `limit`, `unseen`, `live_reserve`, `candidate`,
-`candidate_capped` and `exit_hatch`; a value not measured on that path is absent.
+count with live reserves. A candidate whose estimate reaches the limit is
+counted as 0 (`candidate_capped`) and starts by the plain rule, one at a time:
+the next candidate sees its reserve. With empty live reserves and unseen load,
+a candidate with runnable + candidate and la1 + candidate strictly below the
+limit is admitted at once. One that does not fit waits for the exit hatch: it
+admits once 3 minutes have elapsed from the first qualifying sample, when every
+measurement since then qualified. A measurement qualifies only when runnable and la1
+are both known, both are below the limit, there are no live or unseen
+reservations, and the candidate still does not fit. Unknown CPU values, failed
+CPU conditions, reservations, or a fitting candidate reset the series. An
+interval between qualifying measurements longer than three times the current
+effective poll interval plus 10 seconds also resets it; changing the poll rate
+does not otherwise restart the timer. Sampled IO, swap, writeback, or quiet
+pressure still blocks admission but does not by itself reset a qualifying CPU
+series. An actual wait to resume the queue seat resets the series too. This avoids starvation
+but can put the forecast above the limit (for
+example, with a limit of 12, la1 11.5 + candidate 2.5 can be admitted after
+three minutes and forecast 14). A candidate at least as large as the
+limit is still capped to 0. A strict peak limit requires limiting concurrency
+of the processes themselves. Priority deploy tasks use the same rule and budget;
+`--past-load` bypasses the CPU forecast by explicit authorization. Each `wait` and `admitted` line in
+`admissions.jsonl` records the actual `candidate` and measured values among
+`la1`, `runnable`, `limit`, `unseen`, `live_reserve`, `candidate_capped`, `exit_hatch` and
+`exit_hatch_after`; the last field marks admission after the 3-minute
+qualifying series. A value not measured on that path is absent.
 A queue that stood while the load average was over the threshold lets in,
 when it dips below, what the dip has room for and not every waiting task
-(without `/proc/loadavg` there is no such part to add; without `/proc/stat`
+(without `/proc/loadavg` there is no such part to add, and with a runnable threshold a heavy task waits until the load average reads again; without `/proc/stat`
 and `runnable` in `pressure.yaml` there is no threshold for the reservations
 or that part to reach). A heavy task inside
 a heavy task or the gate was admitted with it, and so is a graft that the
@@ -602,7 +620,12 @@ tasks, ahead of ordinary tasks but after the current lock holder; a holder
 that waits for the load gives the lock up between its readings, so they wait
 for it only while it reads the machine (see the load queue above). A queue head
 already waiting for the lock in an older graft version may acquire it first.
-Priority does not bypass the load limit, which stays the same. The deploy's
+Priority does not bypass the load limit or the three-minute candidate rule.
+Deploy tasks use the same candidate checks and timer; their shared
+`deploy.load_wait` budget can expire first and refuse the task. `--past-load`
+skips CPU load, runnable, live-reservation and unseen-core forecast checks, so
+the candidate timer does not apply; its normal live reservation is still
+written, and IO, memory, disk-freeze and quiet-mode checks still apply. The deploy's
 heavy tasks and grafts its script starts share one `deploy.load_wait` budget;
 settle, FIFO queue and load waits count once by wall time across parallel
 children. When the budget is exhausted, the one-line refusal names the last

@@ -249,6 +249,7 @@ type gateStepCosts struct {
 type frame struct {
 	task    string
 	gateKey string
+	ctx     context.Context
 	// in is the task or unit it runs in; "" for the outermost.
 	in    string
 	start time.Time
@@ -1726,7 +1727,7 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 		return fmt.Errorf("encoding gate config key: %w", err)
 	}
 	defer func() { r.gateKey = previousGateKey }()
-	f := r.begin(stats.GateTask)
+	f := r.begin(ctx, stats.GateTask)
 	f.gateKey = r.gateKey
 	previousHistory := r.gateHistory
 	r.gateHistory = &gateHistory{}
@@ -2285,7 +2286,7 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		}
 		key = k
 	}
-	f := r.begin(name)
+	f := r.begin(ctx, name)
 	defer func() {
 		use := r.end(f, err)
 		if err == nil && key != "" {
@@ -3406,7 +3407,7 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	if heavy && !innerGraft {
 		t.Run = []config.Step{{Argv: slices.Clone(argv)}}
 	}
-	f := r.begin(ExecTask)
+	f := r.begin(ctx, ExecTask)
 	f.program = filepath.Base(argv[0])
 	defer func() { r.end(f, err) }()
 	leave, err := r.prepareExec(ctx, f, t, dir, heavy && !innerGraft)
@@ -3467,8 +3468,8 @@ func (e *CommandError) Unwrap() error { return e.Err }
 // Unit runs fn as name, a unit of work that is not a task (a deploy), and
 // records it the way a task is recorded: the tasks fn runs are recorded as
 // run in it, and Measure records its steps.
-func (r *Runner) Unit(name string, fn func() error) (err error) {
-	f := r.begin(name)
+func (r *Runner) Unit(ctx context.Context, name string, fn func() error) (err error) {
+	f := r.begin(ctx, name)
 	defer func() { r.end(f, err) }()
 	return fn()
 }
@@ -3539,6 +3540,12 @@ func (r *Runner) goTestStep(ctx context.Context, cmd *exec.Cmd, source, runner s
 		runs, cerr = report.Close()
 	}
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
+	r.reportGoTestDiagnostics(cmd, source, report, cerr, missingRunFailure)
+	r.recordTests(runs, tree, runner, use)
+	return err
+}
+
+func (r *Runner) reportGoTestDiagnostics(cmd *exec.Cmd, source string, report *testreport.GoTest, cerr error, missingRunFailure bool) {
 	if omitted, truncated := report.TruncatedBytes(); truncated {
 		warning := "graft: the remote output of this tests: go step was cut"
 		if omitted != "" {
@@ -3559,8 +3566,6 @@ func (r *Runner) goTestStep(ctx context.Context, cmd *exec.Cmd, source, runner s
 	if missingRunFailure {
 		fmt.Fprintf(r.Stderr, "graft: %s\n", report.MissingRunMessage())
 	}
-	r.recordTests(runs, tree, runner, use)
-	return err
 }
 
 // measureGoTest is measure for a go test -json step: its stdout is the
@@ -3999,8 +4004,8 @@ func (c *tailCapture) hasOutput() bool {
 }
 
 // begin opens the stats frame of a task.
-func (r *Runner) begin(task string) *frame {
-	f := &frame{task: task, start: time.Now()}
+func (r *Runner) begin(ctx context.Context, task string) *frame {
+	f := &frame{task: task, ctx: ctx, start: time.Now()}
 	if task == ExecTask && r.ExecLocalWarning {
 		f.mark = "--local with remote_heavy"
 	}
@@ -4044,6 +4049,7 @@ func taskLoad(use stats.Usage, f *frame, host string) stats.Usage {
 func (r *Runner) end(f *frame, err error) stats.Usage {
 	r.frames = r.frames[:len(r.frames)-1]
 	rec := r.recordForFrame(stats.KindTask, f)
+	rec.Interrupted = f.ctx != nil && f.ctx.Err() != nil
 	rec.In, rec.Steps, rec.Host, rec.Here = f.in, f.steps, r.hostOf(f), f.here
 	rec.Mark, rec.WaitedBehind, rec.CgroupPeakMB, rec.PIDsPeak = f.mark, f.waitedBehind, f.cgroupPeakMB, f.pidsPeak
 	rec.GateKey = gateKeyForFrame(f)

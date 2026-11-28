@@ -779,16 +779,52 @@ func TestBusyNowCountsAHeadThatGaveTheLockUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	busy, err := BusyNowWithReserves(context.Background(), "next", "projectA:next", testLoad, path, true, io.Discard)
+	busy, err := BusyNowWithReservesAndCores(context.Background(), "next", "projectA:next", testLoad, path, true, 0, io.Discard)
 	if err != nil || !busy {
 		t.Errorf("busy with a queued head that holds no lock = %v, %v; want busy", busy, err)
 	}
 	if err := ticket.Leave(); err != nil {
 		t.Fatal(err)
 	}
-	busy, err = BusyNowWithReserves(context.Background(), "next", "projectA:next", testLoad, path, true, io.Discard)
+	busy, err = BusyNowWithReservesAndCores(context.Background(), "next", "projectA:next", testLoad, path, true, 0, io.Discard)
 	if err != nil || busy {
 		t.Errorf("busy after the head left = %v, %v; want free", busy, err)
+	}
+}
+
+func TestResumeAfterQueueWaitResetsExitHatchReadings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	holder, err := lock.TryAcquire(path, "test holder")
+	if err != nil || holder == nil {
+		t.Fatalf("acquire holder: lock=%v err=%v", holder, err)
+	}
+	ticket, err := lock.JoinFIFO(context.Background(), path, "candidate", false)
+	if err != nil {
+		_ = holder.Release()
+		t.Fatal(err)
+	}
+	defer func() { _ = ticket.Leave() }()
+	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+	m.seat = &seat{holder: "candidate", loadPath: path, loadTicket: ticket}
+	m.seat.log = io.Discard
+	m.exitHatchSince = time.Now().Add(-time.Minute)
+	m.exitHatchLast = time.Now()
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		_ = holder.Release()
+	}()
+	mark := time.Now()
+	if err := m.resumeSeat(context.Background(), nil, &mark, WhyReserve); err != nil {
+		t.Fatal(err)
+	}
+	if !m.exitHatchSince.IsZero() || !m.exitHatchLast.IsZero() || m.exitHatchAfter {
+		t.Fatalf("queue resume retained hatch progress: since=%s last=%s after=%t", m.exitHatchSince, m.exitHatchLast, m.exitHatchAfter)
+	}
+	if m.seat.loadLock != nil {
+		if err := m.seat.loadLock.Release(); err != nil {
+			t.Fatal(err)
+		}
+		m.seat.loadLock = nil
 	}
 }
 
@@ -1268,7 +1304,7 @@ func TestBusyNowForPriorityPassesOrdinaryTickets(t *testing.T) {
 	}
 	defer func() { _ = ordinary.Leave() }()
 	check("an ordinary ticket queued", false)
-	if busy, err := BusyNowWithReserves(context.Background(), "next", "projectA:next", testLoad, path, true, io.Discard); err != nil || !busy {
+	if busy, err := BusyNowWithReservesAndCores(context.Background(), "next", "projectA:next", testLoad, path, true, 0, io.Discard); err != nil || !busy {
 		t.Errorf("ordinary busy with an ordinary ticket queued = %v, %v; want busy", busy, err)
 	}
 	priority, err := lock.JoinFIFO(context.Background(), path, "graft deploy (starting a heavy task)", true)

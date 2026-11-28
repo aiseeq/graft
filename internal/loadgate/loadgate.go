@@ -1121,13 +1121,17 @@ func (m *machine) measureOrReserve(ctx context.Context, fresh bool, lockPath str
 	if err != nil {
 		return b, err
 	}
+	if m.pastLoad != "" {
+		return b, nil
+	}
+	reserve, err := m.reservesBusy(lockPath)
+	if err != nil {
+		return b, err
+	}
 	if b.why != "" {
 		return b, nil
 	}
-	if m.pastLoad != "" {
-		return busyness{}, nil
-	}
-	return m.reservesBusy(lockPath)
+	return reserve, nil
 }
 
 func (m *machine) spendPriorityWait(p *Priority, spent time.Time) (time.Time, bool, error) {
@@ -1236,6 +1240,7 @@ func (m *machine) pause(ctx context.Context, d time.Duration) error {
 func (m *machine) reservesBusy(lockPath string) (busyness, error) {
 	m.exitHatch = false
 	if m.runnableLimit <= 0 {
+		m.resetExitHatchSeries()
 		return busyness{}, nil
 	}
 	sum, unseen, task, retryAt, err := reserveCounts(lockPath, m)
@@ -1246,11 +1251,13 @@ func (m *machine) reservesBusy(lockPath string) (busyness, error) {
 	m.decision.Unseen, m.decision.LiveReserve = new(unseen), new(sum)
 	m.decision.CandidateCapped = new(candidateCapped)
 	if task != "" {
+		m.resetExitHatchSeries()
 		return busyness{why: WhyReserve, text: fmt.Sprintf("waiting for the first CPU measure of %s", task), retryAt: retryAt}, nil
 	}
 	if unseen == 0 && sum == 0 {
-		return m.exitHatchBusy(), nil
+		return m.exitHatchBusy(candidateCapped), nil
 	}
+	m.resetExitHatchSeries()
 	return m.reserveForecastBusy(sum, unseen, candidateCapped), nil
 }
 
@@ -1273,23 +1280,65 @@ func reserveCounts(lockPath string, m *machine) (float64, float64, string, time.
 	return sum, unseen, "", time.Time{}, nil
 }
 
-func (m *machine) exitHatchBusy() busyness {
+const exitHatchDelay = 3 * time.Minute
+
+func (m *machine) exitHatchBusy(candidate float64) busyness {
 	m.exitHatch = true
-	m.decision.CandidateCapped = new(float64(0))
+	if !m.runnableKnown {
+		m.resetExitHatchSeries()
+		return busyness{why: WhyReserve, text: "runnable is unknown"}
+	}
 	if float64(m.runnable) >= m.runnableLimit {
+		m.resetExitHatchSeries()
 		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f is at or above %.0f", m.runnable, m.runnableLimit)}
 	}
-	if m.avg1Known && m.avg1 >= m.runnableLimit {
+	if !m.avg1Known {
+		m.resetExitHatchSeries()
+		return busyness{why: WhyReserve, text: "load average 1m is unknown"}
+	}
+	if m.avg1 >= m.runnableLimit {
+		m.resetExitHatchSeries()
 		return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f is at or above %.0f", m.avg1, m.runnableLimit)}
 	}
-	return busyness{}
+	if float64(m.runnable)+candidate < m.runnableLimit && m.avg1+candidate < m.runnableLimit {
+		m.resetExitHatchSeries()
+		return busyness{}
+	}
+	now := m.now()
+	if !m.exitHatchSince.IsZero() {
+		maxGap := 3*m.pollInterval() + 10*time.Second
+		gap := now.Sub(m.exitHatchLast)
+		if gap < 0 || gap > maxGap {
+			m.resetExitHatchSeries()
+		}
+	}
+	if m.exitHatchSince.IsZero() {
+		m.exitHatchSince = now
+	}
+	m.exitHatchLast = now
+	if now.Sub(m.exitHatchSince) >= exitHatchDelay {
+		m.exitHatchAfter = true
+		return busyness{}
+	}
+	return busyness{why: WhyReserve, text: fmt.Sprintf("candidate %.1f does not fit without reserves; exit hatch after %s of continuous qualifying measurements", candidate, exitHatchDelay)}
+}
+
+func (m *machine) resetExitHatchSeries() {
+	m.exitHatchSince = time.Time{}
+	m.exitHatchLast = time.Time{}
+	m.exitHatchAfter = false
 }
 
 func (m *machine) reserveForecastBusy(sum, unseen, candidate float64) busyness {
 	if float64(m.runnable)+sum+candidate >= m.runnableLimit {
 		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f plus %.1f of the live reserves plus %.1f of this task reaches %.0f", m.runnable, sum, candidate, m.runnableLimit)}
 	}
-	if !m.avg1Known || m.avg1+unseen+candidate < m.runnableLimit {
+	if !m.avg1Known {
+		// Admitted tasks the load average does not show yet cannot be told
+		// apart from free room without it, as in the exit hatch.
+		return busyness{why: WhyReserve, text: "load average 1m is unknown"}
+	}
+	if m.avg1+unseen+candidate < m.runnableLimit {
 		return busyness{}
 	}
 	return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.1f plus %.1f of the admitted tasks plus %.1f of this task reaches %.0f", m.avg1, unseen, candidate, m.runnableLimit)}
@@ -1939,6 +1988,7 @@ type machine struct {
 	// runnable is the last count of the tasks ready to run.
 	runnable      float64
 	runnableLimit float64
+	runnableKnown bool
 	// avg1 is the last 1-minute load average, when avg1Known.
 	avg1      float64
 	avg1Known bool
@@ -1954,6 +2004,9 @@ type machine struct {
 	candidateKnown bool
 	decision       admissionDecision
 	exitHatch      bool
+	exitHatchSince time.Time
+	exitHatchLast  time.Time
+	exitHatchAfter bool
 	lastWaitText   string
 	priorityBudget time.Duration
 	priorityNow    string
@@ -2016,25 +2069,28 @@ func (m *machine) behind(holder string) Admission {
 // measure is skipped and reported as it is in Wait. An empty lockPath leaves
 // out the queue and its reserves: the machine alone is checked.
 func BusyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, log io.Writer) (bool, error) {
-	return BusyNowWithReserves(ctx, name, kind, l, lockPath, lockPath != "", log)
+	return BusyNowWithReservesAndCores(ctx, name, kind, l, lockPath, lockPath != "", 0, log)
 }
 
-// BusyNowWithReserves checks the machine, its live reservations and the
-// admitted tasks its load average does not show yet without queueing. queue
-// controls whether a current queue holder also counts, and a queued ticket:
-// a head that waits for the machine gives the lock up between its readings.
-func BusyNowWithReserves(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, queue bool, log io.Writer) (bool, error) {
-	return busyNow(ctx, name, kind, l, lockPath, queue, false, log)
+// BusyNowWithReservesAndCores checks the same candidate Wait would reserve;
+// cores overrides its estimate when the caller supplies --cores.
+func BusyNowWithReservesAndCores(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, queue bool, cores float64, log io.Writer) (bool, error) {
+	return busyNow(ctx, name, kind, l, lockPath, queue, false, cores, log)
 }
 
 // BusyNowForPriority is BusyNowWithReserves with the queue for a priority
 // task: a holder of the load lock counts, and a priority ticket queued, which
 // it would queue behind, not an ordinary ticket, which it would go ahead of.
 func BusyNowForPriority(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, log io.Writer) (bool, error) {
-	return busyNow(ctx, name, kind, l, lockPath, lockPath != "", true, log)
+	return busyNow(ctx, name, kind, l, lockPath, lockPath != "", true, 0, log)
 }
 
-func busyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, queue, priority bool, log io.Writer) (bool, error) {
+// BusyNowForPriorityWithCores is BusyNowForPriority with an explicit candidate.
+func BusyNowForPriorityWithCores(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, cores float64, log io.Writer) (bool, error) {
+	return busyNow(ctx, name, kind, l, lockPath, lockPath != "", true, cores, log)
+}
+
+func busyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, queue, priority bool, cores float64, log io.Writer) (bool, error) {
 	if queue {
 		holders, err := lock.Holders(lockPath)
 		if err != nil || len(holders) > 0 {
@@ -2046,6 +2102,11 @@ func busyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, l
 		}
 	}
 	m := newMachine(l, log, name, kind)
+	candidate, err := expectedReserveCores(kind, cores)
+	if err != nil {
+		return false, err
+	}
+	m.candidate, m.candidateKnown = candidate, true
 	b, err := m.busy(ctx, true)
 	if err != nil || b.why != "" || lockPath == "" {
 		return b.why != "", err
@@ -2058,7 +2119,17 @@ func busyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, l
 // would wait for now, without checking whether the queue lock itself is held.
 // It makes one fresh machine measurement, as BusyNowWithReserves does.
 func LoadQueueWhy(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, log io.Writer) (string, error) {
+	return LoadQueueWhyWithCores(ctx, name, kind, l, lockPath, 0, log)
+}
+
+// LoadQueueWhyWithCores reports the queue reason using an explicit candidate.
+func LoadQueueWhyWithCores(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, cores float64, log io.Writer) (string, error) {
 	m := newMachine(l, log, name, kind)
+	candidate, err := expectedReserveCores(kind, cores)
+	if err != nil {
+		return "", err
+	}
+	m.candidate, m.candidateKnown = candidate, true
 	b, err := m.busy(ctx, true)
 	if err != nil || b.why != "" {
 		return b.text, err
@@ -2182,6 +2253,7 @@ func (m *machine) withoutCPUPressure(v pressure.Verdict) pressure.Verdict {
 
 func (m *machine) recordLoadDecision(v pressure.Verdict) {
 	m.runnable = float64(v.Load.Runnable)
+	m.runnableKnown = !slices.Contains(v.Skipped, pressure.ErrNoRunnable)
 	m.avg1, m.avg1Known = v.Load.Avg1, !slices.Contains(v.Skipped, pressure.ErrNoLoadAvg)
 	// The limit the reserves and the admitted tasks the load does not show
 	// yet are counted against: the rule's own, half the threads in half mode.

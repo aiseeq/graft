@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,12 +17,9 @@ import (
 // and the task's stats line has no disk_profile key.
 func TestHeavyTaskStatsOmitDiskProfile(t *testing.T) {
 	f, statsFile := statsRepo(t, "tasks:\n  build:\n    heavy: true\n    run: ["+helperStep("ok")+"]\n")
-	// A socket's path is short: the test's temporary directory may not fit.
-	run, err := os.MkdirTemp("", "disk")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(run) })
+	// Use an abstract socket so a long TMPDIR does not exceed sockaddr_un's
+	// pathname limit and no socket file needs cleanup.
+	run := fmt.Sprintf("@graft-test-%d-disk-profile", os.Getpid())
 	ln, err := net.Listen("unix", filepath.Join(run, "io-state.sock"))
 	if err != nil {
 		t.Fatal(err)

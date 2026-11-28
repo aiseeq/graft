@@ -16,6 +16,7 @@ import (
 
 	akitproc "github.com/aiseeq/akit/proc"
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
@@ -60,7 +61,7 @@ func TestLoadCheckWaitAccounting(t *testing.T) {
 				r := NewRunner(t.TempDir(), &config.Config{}, io.Discard, io.Discard)
 				r.Stats = stats.NewRecorder(io.Discard)
 				r.Load = func() (userconfig.MachineLoad, error) { return userconfig.MachineLoad{Threads: 1}, nil }
-				f := r.begin(stats.GateTask)
+				f := r.begin(context.Background(), stats.GateTask)
 				busy, err := r.gateBusyNow(context.Background(), stats.GateTask, nested)
 				if err != nil || !busy {
 					t.Fatalf("busy=%t err=%v", busy, err)
@@ -89,6 +90,59 @@ func TestLoadCheckWaitAccounting(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestWouldWaitPassesExecCoresToBusyCheck(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv(loadgate.EnvPriority, "")
+	old := checkMachineBusyWithCores
+	t.Cleanup(func() { checkMachineBusyWithCores = old })
+	var gotCores float64
+	checkMachineBusyWithCores = func(_ context.Context, _, _ string, _ userconfig.MachineLoad, _ string, queue bool, cores float64, _ io.Writer) (bool, error) {
+		if !queue {
+			t.Error("exec busy check omitted ordinary queue")
+		}
+		gotCores = cores
+		return true, nil
+	}
+	r := NewRunner(t.TempDir(), &config.Config{}, io.Discard, io.Discard)
+	r.ExecCores = 2.5
+	r.Load = func() (userconfig.MachineLoad, error) { return userconfig.MachineLoad{Threads: 1}, nil }
+	busy, err := r.wouldWait(context.Background(), ExecTask)
+	if err != nil || !busy || gotCores != 2.5 {
+		t.Fatalf("wouldWait busy=%t cores=%g err=%v; want candidate from --cores", busy, gotCores, err)
+	}
+}
+
+func TestEndMarksInterruptedOnlyWhenExecutionContextWasCanceled(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canceled_%t", interrupted), func(t *testing.T) {
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+			r := NewRunner(t.TempDir(), &config.Config{}, io.Discard, io.Discard)
+			r.Stats = stats.NewRecorder(io.Discard)
+			ctx, cancel := context.WithCancel(context.Background())
+			f := r.begin(ctx, stats.GateTask)
+			if interrupted {
+				cancel()
+			} else {
+				defer cancel()
+			}
+			r.end(f, nil)
+			path, err := stats.Path()
+			if err != nil {
+				t.Fatal(err)
+			}
+			records, malformed, err := stats.Load(path, time.Time{})
+			if err != nil || malformed != 0 || len(records) != 1 {
+				t.Fatalf("stats records = %+v malformed=%d err=%v", records, malformed, err)
+			}
+			if records[0].Interrupted != interrupted {
+				t.Fatalf("interrupted = %t, want %t", records[0].Interrupted, interrupted)
+			}
+		})
 	}
 }
 
@@ -459,7 +513,7 @@ func TestRemoteCheckWaitRecordedOnGate(t *testing.T) {
 	r.Limits = func() (userconfig.LimitSelection, error) {
 		return userconfig.LimitSelection{Values: userconfig.Limits{Gate: 100 * time.Millisecond}}, nil
 	}
-	f := r.begin(stats.GateTask)
+	f := r.begin(context.Background(), stats.GateTask)
 	if reason := r.remoteUp(context.Background()); reason != "" {
 		t.Fatal(reason)
 	}
@@ -486,7 +540,7 @@ func TestRemoteCheckWaitRecordedOnGate(t *testing.T) {
 func TestFastRemoteCheckDoesNotAddWait(t *testing.T) {
 	r := NewRunner(t.TempDir(), &config.Config{}, io.Discard, io.Discard)
 	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", Up: []string{"sh", "-c", "exit 0"}}
-	f := r.begin(stats.GateTask)
+	f := r.begin(context.Background(), stats.GateTask)
 	if reason := r.remoteUp(context.Background()); reason != "" {
 		t.Fatal(reason)
 	}

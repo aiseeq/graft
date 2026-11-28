@@ -2282,7 +2282,8 @@ func TestReserveDropsMeasuredPeakAfterLoadFalls(t *testing.T) {
 	defer func() { reserveAgeNow = oldAgeNow }()
 	m := newMachine(testLoad, io.Discard, "next", "projectA:next")
 	m.now = func() time.Time { return virtualNow }
-	m.runnable, m.avg1, m.avg1Known, m.runnableLimit = 1, .4, true, 11
+	m.runnable, m.runnableLimit, m.runnableKnown = 1, 11, true
+	m.avg1, m.avg1Known = .4, true
 	b, err := m.reservesBusy(path)
 	if err != nil || b.why != "" {
 		t.Fatalf("after 31s with current .2-core rate: %+v, %v; want candidate admitted", b, err)

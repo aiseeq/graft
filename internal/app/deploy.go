@@ -487,7 +487,7 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 	// One unit: the deps' lines name it, and its line holds them, the
 	// confirmation and the script. Its name has a space no task name can
 	// have.
-	err = r.tasks.Unit("deploy "+r.name, func() error {
+	err = r.tasks.Unit(ctx, "deploy "+r.name, func() error {
 		if err := a.runDeployDeps(ctx, r); err != nil {
 			return err
 		}
