@@ -29,7 +29,7 @@ func deadClaudeSession(pid int) (string, error) {
 	}
 	boot, err := akitproc.BootTime("/proc")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("reading boot time: %w", err)
 	}
 	p, err := akitproc.Read("/proc", pid, os.Getuid(), boot)
 	if err != nil {
@@ -72,7 +72,7 @@ func claudePIDOf(cmd *exec.Cmd) (string, error) {
 			}
 			var err error
 			if data, err = os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/environ"); err != nil {
-				return "", err
+				return "", fmt.Errorf("reading environ of process %d: %w", cmd.Process.Pid, err)
 			}
 		}
 		env = strings.Split(string(data), "\x00")
