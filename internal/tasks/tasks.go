@@ -275,6 +275,8 @@ type frame struct {
 	program          string
 	waitedBehind     string
 	reserveCores     float64
+	preQueueS        float64
+	preQueueSet      bool
 	reserveSince     time.Time
 	reserveEnd       func() string
 	reserveStoppedAt func() time.Time
@@ -4044,6 +4046,29 @@ func taskLoad(use stats.Usage, f *frame, host string) stats.Usage {
 	return use
 }
 
+// releaseReserve gives the frame's core reserve back and records how many
+// cores it held, for how long and how it ended; a frame without a reserve
+// leaves the record as it is.
+func (r *Runner) releaseReserve(f *frame, rec *stats.Record) {
+	if f.reserveRelease == nil {
+		return
+	}
+	if err := f.reserveRelease(); err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: releasing reserve: %v\n", f.task, err)
+	}
+	rec.ReserveCores = f.reserveCores
+	stoppedAt := time.Now()
+	if f.reserveStoppedAt != nil {
+		if at := f.reserveStoppedAt(); !at.IsZero() {
+			stoppedAt = at
+		}
+	}
+	rec.ReserveS = stoppedAt.Sub(f.reserveSince).Seconds()
+	if f.reserveEnd != nil {
+		rec.ReserveEnd = f.reserveEnd()
+	}
+}
+
 // end closes the frame of a task and records the task as a whole, returning
 // what it cost; the task's error itself goes back to its caller.
 func (r *Runner) end(f *frame, err error) stats.Usage {
@@ -4053,22 +4078,11 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 	rec.In, rec.Steps, rec.Host, rec.Here = f.in, f.steps, r.hostOf(f), f.here
 	rec.Mark, rec.WaitedBehind, rec.CgroupPeakMB, rec.PIDsPeak = f.mark, f.waitedBehind, f.cgroupPeakMB, f.pidsPeak
 	rec.GateKey = gateKeyForFrame(f)
-	if f.reserveRelease != nil {
-		if err := f.reserveRelease(); err != nil {
-			fmt.Fprintf(r.Stderr, "graft: %s: releasing reserve: %v\n", f.task, err)
-		}
-		rec.ReserveCores = f.reserveCores
-		stoppedAt := time.Now()
-		if f.reserveStoppedAt != nil {
-			if at := f.reserveStoppedAt(); !at.IsZero() {
-				stoppedAt = at
-			}
-		}
-		rec.ReserveS = stoppedAt.Sub(f.reserveSince).Seconds()
-		if f.reserveEnd != nil {
-			rec.ReserveEnd = f.reserveEnd()
-		}
+	if f.task == stats.GateTask && f.preQueueSet {
+		v := f.preQueueS
+		rec.PreQueueS = &v
 	}
+	r.releaseReserve(f, &rec)
 	if err != nil {
 		rec.Time = time.Now()
 		rec.Project = r.project()
@@ -4483,6 +4497,7 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 	if admittedHere {
 		adm, admitted, err := r.admit(ctx, name)
 		r.waitedFor(adm)
+		r.recordGatePreQueue(adm.QueueAt)
 		if err != nil {
 			return nil, err
 		}
@@ -4530,6 +4545,47 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		r.heavy--
 		return release()
 	}, nil
+}
+
+// recordGatePreQueue records the first load-queue entry for the innermost
+// gate, including admissions made by a step nested inside a split gate.
+func (r *Runner) recordGatePreQueue(queueAt time.Time) {
+	if queueAt.IsZero() {
+		return
+	}
+	for i := len(r.frames) - 1; i >= 0; i-- {
+		f := r.frames[i]
+		if f.task != stats.GateTask {
+			continue
+		}
+		if f.preQueueSet {
+			return
+		}
+		elapsed := max(queueAt.Sub(f.start), 0)
+		spans := slices.Clone(f.use.WaitSpans)
+		slices.SortFunc(spans, func(a, b stats.WaitSpan) int { return a.Start.Compare(b.Start) })
+		var waited time.Duration
+		var coveredUntil time.Time
+		for _, span := range spans {
+			start, end := span.Start, span.End
+			if start.Before(f.start) {
+				start = f.start
+			}
+			if end.After(queueAt) {
+				end = queueAt
+			}
+			if start.Before(coveredUntil) {
+				start = coveredUntil
+			}
+			if end.After(start) {
+				waited += end.Sub(start)
+				coveredUntil = end
+			}
+		}
+		f.preQueueS = max(0, elapsed-waited).Seconds()
+		f.preQueueSet = true
+		return
+	}
 }
 
 func (r *Runner) pidsEventsBefore(name string) map[string]uint64 {

@@ -28,6 +28,7 @@ type seat struct {
 	settleTicket *lock.Ticket
 	settleLock   *lock.Lock
 	loadPath     string
+	loadQueueAt  time.Time
 	loadTicket   *lock.Ticket
 	loadLock     *lock.Lock
 	// loadPlace is the load ticket the seat left to wait for its settle

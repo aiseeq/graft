@@ -1538,6 +1538,7 @@ graft's version, pid and command line. A
   confirmation), `load-check` (the preliminary machine check) and
   `host-check` (the remote host availability check); these checks are counted
   only when each takes at least one second. Absent when nothing waited.
+- `pre_queue_s`, on a gate task line, is the time from the gate's start until it first asks to join the load queue (the short wait for the queue guard inside joining is not included), minus waits in that interval already counted in `wait_s` and `wait_why` (including `load-check` and `host-check`). It does not add to those wait fields. Written as 0 when every second of that interval is already a counted wait; absent when the gate never reaches a load queue.
 - `waited_behind`, on a task line that waited for a queue or lock, names the
   command and task ahead of it (for example `graft build (starting a heavy
   task)`). Queue time overlapping quiet mode is counted as `quiet`, not

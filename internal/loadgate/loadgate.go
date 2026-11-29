@@ -58,8 +58,10 @@ type Waits map[string]time.Duration
 // Admission is what a heavy task's admission saw: how long it waited, by
 // why.
 type Admission struct {
-	Waits            Waits
-	WaitSpans        []stats.WaitSpan
+	Waits     Waits
+	WaitSpans []stats.WaitSpan
+	// QueueAt is the first instant the admission joined the load queue, if it did.
+	QueueAt          time.Time
 	WaitedBehind     string
 	ReserveCores     float64
 	ReserveSince     time.Time
@@ -822,7 +824,9 @@ func priorityAhead(ctx context.Context, path string) (string, error) {
 }
 
 func queuedFailure(m *machine, behind string, err error, s *seat) (Admission, func() error, error) {
-	return m.behind(behind), released, errors.Join(err, s.close())
+	adm := m.behind(behind)
+	adm.QueueAt = s.loadQueueAt
+	return adm, released, errors.Join(err, s.close())
 }
 
 func reserveQueued(ctx context.Context, m *machine, p *Priority, kind string, l userconfig.MachineLoad, s *seat, cores float64, behind string, log io.Writer) (Admission, func() error, error) {
@@ -866,7 +870,11 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 	}
 	queueStart := time.Now()
 	queueJoining(lockPath)
+	queueAt := time.Now()
 	ticket, err := lock.JoinFIFO(queueCtx, lockPath, s.holder, p != nil)
+	if err == nil && s.loadQueueAt.IsZero() {
+		s.loadQueueAt = queueAt
+	}
 	var lk *lock.Lock
 	var w lock.FIFOWait
 	if err == nil {
@@ -889,7 +897,11 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 // wait, or a queue guard held past guardWait, refuses the task.
 func (m *machine) takeLoadAtOnce(ctx, onceCtx context.Context, p *Priority, s *seat, behind string) (*lock.Lock, string, bool, error) {
 	queueJoining(s.loadPath)
+	queueAt := time.Now()
 	ticket, err := lock.JoinFIFO(onceCtx, s.loadPath, s.holder, true)
+	if err == nil && s.loadQueueAt.IsZero() {
+		s.loadQueueAt = queueAt
+	}
 	if err != nil {
 		return nil, behind, false, m.guardFailure(ctx, p, s.loadPath, err)
 	}
@@ -979,6 +991,7 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 		}
 		return queuedFailure(m, behind, errors.Join(err, releaseFn(), settleErr), s)
 	}
+	adm.QueueAt = s.loadQueueAt
 	if settleLock != nil {
 		settleRelease := settle(settleLock, settleDuration)
 		return adm, func() error { return errors.Join(releaseFn(), settleRelease()) }, nil

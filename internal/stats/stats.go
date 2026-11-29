@@ -155,10 +155,15 @@ type Record struct {
 	// confirmation (sudo), and preliminary machine and remote host checks
 	// taking at least a second (load-check, host-check). Absent when nothing
 	// waited, and in lines written before graft 2.40.
-	WaitWhy      map[string]float64 `json:"wait_why,omitempty"`
-	ReserveCores float64            `json:"reserve_cores,omitempty"`
-	ReserveS     float64            `json:"reserve_s,omitempty"`
-	ReserveEnd   string             `json:"reserve_end,omitempty"`
+	WaitWhy map[string]float64 `json:"wait_why,omitempty"`
+	// PreQueueS is, on a gate task line, time from gate start to first load
+	// queue entry, minus waits in that interval already counted in WaitS
+	// (including load-check and host-check). Gates without a load queue have
+	// no value. It is not an admission wait.
+	PreQueueS    *float64 `json:"pre_queue_s,omitempty"`
+	ReserveCores float64  `json:"reserve_cores,omitempty"`
+	ReserveS     float64  `json:"reserve_s,omitempty"`
+	ReserveEnd   string   `json:"reserve_end,omitempty"`
 	// Host names the machine of remote_heavy the steps ran on; absent for
 	// this one. Their CPU time and memory are of the command that sent them
 	// there, not of the work.
