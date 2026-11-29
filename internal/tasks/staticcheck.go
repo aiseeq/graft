@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -19,7 +20,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
 
-const StaticcheckSource = "staticcheck -checks 'SA*' -f json ./..."
+const StaticcheckSource = "staticcheck -checks 'SA*' -f json <packages>"
 
 const staticcheckHint = "only staticcheck SA checks on changed lines are enforced; install with go install honnef.co/go/tools/cmd/staticcheck@latest or use graft tools"
 
@@ -41,6 +42,11 @@ type staticcheckPackage struct {
 	Module       *struct {
 		Main bool
 	}
+}
+
+type staticcheckPackageSet struct {
+	Packages []string
+	Files    map[string]bool
 }
 
 type changedGoFile struct {
@@ -224,6 +230,12 @@ func addChangedLine(changed map[string]map[int]bool, file string, line int) {
 }
 
 func (r *Runner) checkStaticcheck(ctx context.Context, module string) error {
+	return r.checkStaticcheckMode(ctx, module, false)
+}
+
+// checkStaticcheckMode keeps the forced full pass private to tests that compare
+// the narrowed run with a full ./... traversal.
+func (r *Runner) checkStaticcheckMode(ctx context.Context, module string, forceFull bool) error {
 	if _, err := exec.LookPath("staticcheck"); err != nil {
 		return fmt.Errorf("staticcheck is not in PATH: %w; install with go install honnef.co/go/tools/cmd/staticcheck@latest or use graft tools", err)
 	}
@@ -231,12 +243,121 @@ func (r *Runner) checkStaticcheck(ctx context.Context, module string) error {
 	if err != nil {
 		return err
 	}
-	output, stderr, runErr := r.runStaticcheck(ctx, module, true)
+	configChanged, configErr := r.staticcheckConfigChanged()
+	all, listErr := r.staticcheckPackages(ctx, module)
+	fullReason, scanErr := r.staticcheckFullPassReason(module, listErr)
+	if configErr != nil {
+		fullReason = "could not determine whether staticcheck.conf changed: " + configErr.Error()
+	}
+	if configChanged {
+		fullReason = "staticcheck.conf changed"
+	}
+	if scanErr != nil {
+		fullReason = "could not inspect module for //line directives: " + scanErr.Error()
+	}
+	if forceFull {
+		fullReason = "forced full pass for equivalence test"
+	}
+	selected, selectionErr := staticcheckChangedPackages(module, changed, all)
+	if selectionErr != nil {
+		fullReason = "could not map changed files to packages: " + selectionErr.Error()
+	}
+	if fullReason != "" {
+		selected = nil
+	}
+	if fullReason == "" && len(selected) == 0 {
+		writeStaticcheckNotice(r, fmt.Sprintf("graft: staticcheck skipped (0 of %d packages; no changed lines in module packages)", len(all.Packages)))
+		return nil
+	}
+	if fullReason != "" {
+		writeStaticcheckFullPassNotice(r, len(all.Packages), listErr != nil, fullReason)
+	} else if len(selected) < len(all.Packages) {
+		writeStaticcheckNotice(r, fmt.Sprintf("graft: staticcheck narrowed (%d of %d packages)", len(selected), len(all.Packages)))
+	}
+	return r.checkStaticcheckOutput(ctx, module, selected, changed)
+}
+
+func (r *Runner) staticcheckConfigChanged() (bool, error) {
+	repo, err := r.repo()
+	if err != nil {
+		return false, err
+	}
+	changed, err := repo.Git("diff", "--name-only", "--no-renames", "-z", "HEAD", "--")
+	if err != nil {
+		return false, fmt.Errorf("listing changed files against HEAD: %w", err)
+	}
+	for name := range strings.SplitSeq(changed, "\x00") {
+		if filepath.Base(filepath.FromSlash(name)) == "staticcheck.conf" {
+			return true, nil
+		}
+	}
+	untracked, err := repo.Git("ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return false, fmt.Errorf("listing untracked files: %w", err)
+	}
+	for name := range strings.SplitSeq(untracked, "\x00") {
+		if filepath.Base(filepath.FromSlash(name)) == "staticcheck.conf" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *Runner) staticcheckFullPassReason(module string, listErr error) (string, error) {
+	if !r.Config.GoVet.IsEnabled() {
+		return "built-in go vet is disabled", nil
+	}
+	if vetSkipped(module, r.Config.GoVet.Exclude) {
+		return "module is excluded from go vet", nil
+	}
+	containsDirective, err := hasStaticcheckLineDirective(filepath.Join(r.Root, filepath.FromSlash(module)))
+	if err != nil {
+		return "", err
+	}
+	if containsDirective {
+		return "module contains a //line directive", nil
+	}
+	if listErr != nil {
+		return "could not determine package set: " + listErr.Error(), nil
+	}
+	return "", nil
+}
+
+func writeStaticcheckFullPassNotice(r *Runner, packageCount int, countUnknown bool, reason string) {
+	if countUnknown {
+		writeStaticcheckNotice(r, fmt.Sprintf("graft: staticcheck full pass (package count unavailable): %s", reason))
+		return
+	}
+	count := strconv.Itoa(packageCount)
+	writeStaticcheckNotice(r, fmt.Sprintf("graft: staticcheck full pass (%s of %s packages): %s", count, count, reason))
+}
+
+func staticcheckChangedPackages(module string, changed map[string]map[int]bool, all staticcheckPackageSet) ([]string, error) {
+	var selected []string
+	files := slices.Sorted(maps.Keys(changed))
+	for _, pkg := range all.Packages {
+		for _, file := range files {
+			rel, err := filepath.Rel(filepath.FromSlash(module), filepath.FromSlash(file))
+			if err != nil {
+				return nil, fmt.Errorf("relativizing changed path %s: %w", file, err)
+			}
+			if filepath.ToSlash(filepath.Dir(rel)) == pkg && all.Files[filepath.ToSlash(rel)] {
+				selected = append(selected, pkg)
+				break
+			}
+		}
+	}
+	return selected, nil
+}
+
+func (r *Runner) checkStaticcheckOutput(ctx context.Context, module string, selected []string, changed map[string]map[int]bool) error {
+	output, stderr, runErr := r.runStaticcheck(ctx, module, true, selected)
 	dir := filepath.Join(r.Root, filepath.FromSlash(module))
 	var externalPaths []string
 	var parsed parsedStaticcheck
 	var untranslated bool
 	var files map[string]bool
+	var err error
 	if len(changed) > 0 {
 		foreignAbsolute, foreignErr := staticcheckHasForeignAbsolutePath(output, module, r.Root)
 		if foreignErr != nil {
@@ -274,7 +395,7 @@ func (r *Runner) checkStaticcheck(ctx context.Context, module string) error {
 			noticeWriter = os.Stderr
 		}
 		fmt.Fprintln(noticeWriter, staticcheckRerunNotice)
-		output, stderr, runErr = r.runStaticcheck(ctx, module, false)
+		output, stderr, runErr = r.runStaticcheck(ctx, module, false, selected)
 		parsed, untranslated, err = parseStaticcheckOutput(output, module, r.Root, files, changed, externalPaths)
 		if err != nil {
 			return err
@@ -297,6 +418,48 @@ func (r *Runner) checkStaticcheck(ctx context.Context, module string) error {
 		return fmt.Errorf("running staticcheck (exit %d): %w", exitCode, runErr)
 	}
 	return errors.New("staticcheck found SA issues on changed lines")
+}
+
+func writeStaticcheckNotice(r *Runner, message string) {
+	writer := r.Stderr
+	if writer == nil {
+		writer = os.Stderr
+	}
+	fmt.Fprintln(writer, message)
+}
+
+func hasStaticcheckLineDirective(dir string) (bool, error) {
+	found := false
+	err := filepath.WalkDir(dir, func(name string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if name != dir {
+				if _, err := os.Stat(filepath.Join(name, "go.mod")); err == nil {
+					return filepath.SkipDir
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("checking nested module at %s: %w", name, err)
+				}
+			}
+			return nil
+		}
+		if found || !strings.HasSuffix(name, ".go") {
+			return nil
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return fmt.Errorf("reading %s: %w", name, err)
+		}
+		if bytes.Contains(data, []byte("//line ")) || bytes.Contains(data, []byte("/*line ")) {
+			found = true
+		}
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("scanning Go files for //line directives: %w", err)
+	}
+	return found, nil
 }
 
 func staticcheckHasForeignAbsolutePath(output []byte, module, root string) (bool, error) {
@@ -332,8 +495,20 @@ func staticcheckWithListingError(listErr, runErr error, stderr string) error {
 const staticcheckRerunNotice = "graft: staticcheck reported a path outside this module's file list; rerun without -trimpath for this tree's paths"
 const staticcheckRerunUntranslatedError = "staticcheck still reported an untranslated path after rerunning with -trimpath=false"
 
-func (r *Runner) runStaticcheck(ctx context.Context, module string, trim bool) ([]byte, string, error) {
-	cmd := exec.CommandContext(ctx, "staticcheck", "-checks", "SA*", "-f", "json", "./...")
+func (r *Runner) runStaticcheck(ctx context.Context, module string, trim bool, packages []string) ([]byte, string, error) {
+	args := []string{"-checks", "SA*", "-f", "json"}
+	if len(packages) == 0 {
+		args = append(args, "./...")
+	} else {
+		for _, pkg := range packages {
+			if pkg == "." {
+				args = append(args, ".")
+			} else {
+				args = append(args, "./"+filepath.ToSlash(pkg))
+			}
+		}
+	}
+	cmd := exec.CommandContext(ctx, "staticcheck", args...)
 	cmd.Dir = filepath.Join(r.Root, filepath.FromSlash(module))
 	cmd.Env = os.Environ()
 	for key, value := range r.Config.GoVet.Env {
@@ -365,6 +540,54 @@ func (r *Runner) runStaticcheck(ctx context.Context, module string, trim bool) (
 	r.stopLocalCommand(cmd, true)
 	err := cmd.Run()
 	return bytes.Clone(stdout.Bytes()), stderr.String(), err
+}
+
+func (r *Runner) staticcheckPackages(ctx context.Context, module string) (staticcheckPackageSet, error) {
+	dir := filepath.Join(r.Root, filepath.FromSlash(module))
+	env := os.Environ()
+	for key, value := range r.Config.GoVet.Env {
+		env = setEnv(env, key, value)
+	}
+	cmd := exec.CommandContext(ctx, "go", "list", "-json", "./...")
+	cmd.Dir, cmd.Env = dir, env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	r.stopLocalCommand(cmd, true)
+	if err := cmd.Run(); err != nil {
+		return staticcheckPackageSet{}, fmt.Errorf("listing staticcheck packages: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	set := staticcheckPackageSet{Files: make(map[string]bool)}
+	seen := make(map[string]bool)
+	decoder := json.NewDecoder(bytes.NewReader(stdout.Bytes()))
+	for {
+		var pkg staticcheckPackage
+		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return staticcheckPackageSet{}, fmt.Errorf("reading staticcheck packages: %w", err)
+		}
+		if pkg.Module == nil || !pkg.Module.Main {
+			continue
+		}
+		relDir, err := filepath.Rel(dir, pkg.Dir)
+		if err != nil {
+			return staticcheckPackageSet{}, fmt.Errorf("relativizing package directory %s: %w", pkg.Dir, err)
+		}
+		if relDir == ".." || strings.HasPrefix(relDir, ".."+string(filepath.Separator)) {
+			continue
+		}
+		relDir = filepath.ToSlash(relDir)
+		if !seen[relDir] {
+			seen[relDir] = true
+			set.Packages = append(set.Packages, relDir)
+		}
+		for _, name := range slices.Concat(pkg.GoFiles, pkg.CgoFiles, pkg.TestGoFiles, pkg.XTestGoFiles) {
+			file := filepath.ToSlash(filepath.Join(relDir, name))
+			set.Files[file] = true
+		}
+	}
+	slices.Sort(set.Packages)
+	return set, nil
 }
 
 func setEnv(env []string, key, value string) []string {

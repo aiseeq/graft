@@ -1006,6 +1006,9 @@ go_fix:
 
 # staticcheck runs only SA* checks in each Go module and fails only for
 # findings on lines changed against HEAD (including staged and unstaged edits).
+# It analyzes only packages containing changed Go lines; it analyzes ./... when
+# go vet is disabled or excludes the module, a //line directive exists, the
+# package set is unknown, a Go file cannot be scanned, or staticcheck.conf changed.
 # It adds -trimpath to share staticcheck's cache between worktrees unless GOFLAGS
 # already names -trimpath, and maps cached findings to files in this module.
 # Unrecognized paths trigger one rerun with -trimpath=false.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -242,6 +243,236 @@ func TestStaticcheckRealBinary(t *testing.T) {
 	}
 }
 
+func TestStaticcheckNarrowedRunMatchesFullRun(t *testing.T) {
+	if _, err := exec.LookPath("staticcheck"); err != nil {
+		t.Skipf("staticcheck is not in PATH: %v", err)
+	}
+	tests := []struct {
+		name        string
+		before      map[string]string
+		after       map[string]string
+		wantFinding string
+	}{
+		{
+			name:        "changed package SA",
+			before:      map[string]string{"p/p.go": "package p\nfunc f() { var n int; _ = n }\n"},
+			after:       map[string]string{"p/p.go": "package p\nfunc f() { var n int; n = n }\n"},
+			wantFinding: "SA4018",
+		},
+		{
+			name: "unchanged importer SA",
+			before: map[string]string{
+				"dep/p.go":      "package dep\nfunc Value() int { return 1 }\n",
+				"consumer/q.go": "package consumer\nimport \"example.com/projecta/dep\"\nfunc f() { var n int; n = n; _ = dep.Value() }\n",
+			},
+			after: map[string]string{"dep/p.go": "package dep\n// changed dependency\nfunc Value() int { return 1 }\n"},
+		},
+		{
+			name: "cross-package deprecation fact",
+			before: map[string]string{
+				"dep/p.go":      "package dep\nfunc Old() {}\nfunc New() {}\n",
+				"consumer/q.go": "package consumer\nimport \"example.com/projecta/dep\"\nfunc f() { dep.New() }\n",
+			},
+			after: map[string]string{
+				"dep/p.go":      "package dep\n// Deprecated: use New instead.\nfunc Old() {}\nfunc New() {}\n",
+				"consumer/q.go": "package consumer\nimport \"example.com/projecta/dep\"\nfunc f() { dep.Old() }\n",
+			},
+			wantFinding: "SA1019",
+		},
+		{
+			name:        "changed external test",
+			before:      map[string]string{"p/p.go": "package p\nfunc F() {}\n", "p/p_test.go": "package p_test\nimport \"testing\"\nfunc TestP(t *testing.T) { _ = 1 }\n"},
+			after:       map[string]string{"p/p_test.go": "package p_test\nimport \"testing\"\nfunc TestP(t *testing.T) { var n int; n = n }\n"},
+			wantFinding: "SA4018",
+		},
+		{
+			name: "inactive build-tagged file",
+			before: map[string]string{
+				"p/p.go":        "package p\nfunc F() {}\n",
+				"p/disabled.go": "//go:build disabled\n\npackage p\nfunc disabled() { var n int; _ = n }\n",
+			},
+			after: map[string]string{"p/disabled.go": "//go:build disabled\n\npackage p\nfunc disabled() { var n int; n = n }\n"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Keep one package outside the changed set, with a stable SA finding,
+			// so every case proves the real staticcheck invocation is narrowed.
+			tc.before["untouched/untouched.go"] = "package untouched\nfunc f() { var n int; n = n }\n"
+			root := staticcheckEquivalenceRepo(t, tc.before, tc.after)
+			var narrowedOut, fullOut, narrowedErrOut, fullErrOut bytes.Buffer
+			r := &Runner{Root: root, Config: &config.Config{}, Stdout: &narrowedOut, Stderr: &narrowedErrOut}
+			if tc.name == "unchanged importer SA" {
+				raw, _, _ := r.runStaticcheck(context.Background(), ".", true, nil)
+				if !staticcheckRawHasFinding(raw, "consumer/q.go", "SA4018") {
+					t.Fatalf("full raw output did not contain importer SA: %s", raw)
+				}
+			}
+			narrowedErr := r.checkStaticcheck(context.Background(), ".")
+			assertStaticcheckNarrowedNotice(t, narrowedErrOut.String())
+			r.Stdout, r.Stderr = &fullOut, &fullErrOut
+			fullErr := r.checkStaticcheckMode(context.Background(), ".", true)
+			if narrowedOut.String() != fullOut.String() || errorText(narrowedErr) != errorText(fullErr) {
+				t.Fatalf("narrowed result (%q, %v) differs from full result (%q, %v); notices: narrow=%q full=%q", narrowedOut.String(), narrowedErr, fullOut.String(), fullErr, narrowedErrOut.String(), fullErrOut.String())
+			}
+			if tc.wantFinding != "" {
+				if narrowedErr == nil || !strings.Contains(narrowedOut.String(), tc.wantFinding) {
+					t.Fatalf("expected %s finding in both runs; narrowed output=%q err=%v", tc.wantFinding, narrowedOut.String(), narrowedErr)
+				}
+			} else if narrowedErr != nil || narrowedOut.Len() != 0 {
+				t.Fatalf("unchanged or inactive finding must not fail: output=%q err=%v", narrowedOut.String(), narrowedErr)
+			}
+		})
+	}
+}
+
+func staticcheckRawHasFinding(output []byte, suffix, code string) bool {
+	for line := range bytes.SplitSeq(output, []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		diagnostic, err := decodeStaticcheckDiagnostic(line)
+		if err == nil && diagnostic.Code == code && strings.HasSuffix(filepath.ToSlash(diagnostic.Location.File), suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestStaticcheckConfigChangeUsesFullPass(t *testing.T) {
+	if _, err := exec.LookPath("staticcheck"); err != nil {
+		t.Skipf("staticcheck is not in PATH: %v", err)
+	}
+	before := map[string]string{
+		"a/a.go":                 "package a\nfunc F() {}\n",
+		"b/b.go":                 "package b\nfunc F() {}\n",
+		"b/staticcheck.conf":     "checks = [\"SA*\"]\n",
+		"untouched/untouched.go": "package untouched\nfunc f() { var n int; n = n }\n",
+	}
+	after := map[string]string{"b/staticcheck.conf": "checks = [\n"}
+	root := staticcheckEquivalenceRepo(t, before, after)
+	var narrowedOut, fullOut, narrowedErrOut, fullErrOut bytes.Buffer
+	r := &Runner{Root: root, Config: &config.Config{}, Stdout: &narrowedOut, Stderr: &narrowedErrOut}
+	narrowedErr := r.checkStaticcheck(context.Background(), ".")
+	r.Stdout, r.Stderr = &fullOut, &fullErrOut
+	fullErr := r.checkStaticcheckMode(context.Background(), ".", true)
+	if narrowedOut.String() != fullOut.String() || errorText(narrowedErr) != errorText(fullErr) {
+		t.Fatalf("narrowed result (%q, %v) differs from full result (%q, %v)", narrowedOut.String(), narrowedErr, fullOut.String(), fullErr)
+	}
+	if narrowedErr == nil || !strings.Contains(narrowedErrOut.String(), "full pass") || !strings.Contains(narrowedErrOut.String(), "staticcheck.conf changed") {
+		t.Fatalf("changed config did not trigger a failing full pass: err=%v notice=%q", narrowedErr, narrowedErrOut.String())
+	}
+}
+
+func assertStaticcheckNarrowedNotice(t *testing.T, notice string) {
+	t.Helper()
+	for _, prefix := range []string{"graft: staticcheck narrowed (", "graft: staticcheck skipped ("} {
+		if _, after, ok := strings.Cut(notice, prefix); ok {
+			var selected, total int
+			if _, err := fmt.Sscanf(after, "%d of %d packages", &selected, &total); err != nil {
+				t.Fatalf("could not parse package count from %q: %v", notice, err)
+			}
+			if selected >= total {
+				t.Fatalf("run was not narrowed: %q", notice)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing narrowed or skipped package count: %q", notice)
+}
+
+func TestStaticcheckConfigChangeForcesFullPass(t *testing.T) {
+	root := staticcheckRepo(t)
+	for name, content := range map[string]string{
+		"b/b.go":             "package b\nfunc F() {}\n",
+		"b/staticcheck.conf": "checks = [\"SA*\"]\n",
+	} {
+		file := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@example.org"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("add", "--", "b")
+	git("commit", "-qm", "PROJ-123 add package configuration")
+	if err := os.WriteFile(filepath.Join(root, "b", "staticcheck.conf"), []byte("checks = [\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	argsFile := filepath.Join(t.TempDir(), "args")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec '"+gitPath+"' \"$@\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stderr bytes.Buffer
+	if err := (&Runner{Root: root, Config: &config.Config{}, Stderr: &stderr}).checkStaticcheck(context.Background(), "."); err != nil {
+		t.Fatal(err)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("staticcheck was skipped for a changed config: %v; notice=%q", err, stderr.String())
+	}
+	if !strings.Contains(string(args), "./...") || !strings.Contains(stderr.String(), "staticcheck.conf changed") {
+		t.Fatalf("args=%q notice=%q; want full pass for changed staticcheck.conf", args, stderr.String())
+	}
+}
+
+func staticcheckEquivalenceRepo(t *testing.T, before, after map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	write := func(files map[string]string) {
+		t.Helper()
+		for name, content := range files {
+			file := filepath.Join(root, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(content), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	write(map[string]string{"go.mod": "module example.com/projecta\n\ngo 1.22\n"})
+	write(before)
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.org"}, args...)...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	git("add", "-A")
+	git("commit", "-qm", "PROJ-123 base")
+	write(after)
+	return root
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
 func TestStaticcheckForeignPathTranslation(t *testing.T) {
 	files := map[string]bool{"x/f.go": true, "a/x/f.go": true, "svc/p.go": true}
 	root := t.TempDir()
@@ -314,6 +545,16 @@ func TestStaticcheckForeignPathTranslation(t *testing.T) {
 	got, _, own, _, err := staticcheckDiagnosticLine(staticcheckDiagnosticAt(localPath), "svc", root, files, nil)
 	if err != nil || !own || !strings.HasPrefix(got, "svc/x/f.go:3:") {
 		t.Fatalf("own collision path = %q own=%v err=%v", got, own, err)
+	}
+}
+
+func TestStaticcheckLineDirectiveScanReturnsReadError(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink("unreadable.go", filepath.Join(dir, "_unreadable.go")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hasStaticcheckLineDirective(dir); err == nil {
+		t.Fatal("expected read error while scanning Go files")
 	}
 }
 
@@ -589,7 +830,7 @@ func TestStaticcheckRetryForcesTrimpathFalseAndRejectsForeignPaths(t *testing.T)
 	}
 }
 
-func TestStaticcheckSkipsGoListWithoutChangedLines(t *testing.T) {
+func TestStaticcheckSkipsStaticcheckWithoutChangedLines(t *testing.T) {
 	root := staticcheckRepo(t)
 	bin := t.TempDir()
 	gitPath, err := exec.LookPath("git")
@@ -601,11 +842,12 @@ func TestStaticcheckSkipsGoListWithoutChangedLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	listMarker := filepath.Join(bin, "listed")
-	goScript := "#!/bin/sh\nif [ \"$1\" = env ]; then printf '\\n'; exit 0; fi\nif [ \"$1\" = list ]; then touch '" + listMarker + "'; exit 0; fi\nexec '" + goPath + "' \"$@\"\n"
+	goScript := "#!/bin/sh\nif [ \"$1\" = env ]; then printf '\\n'; exit 0; fi\nif [ \"$1\" = list ]; then touch '" + listMarker + "'; fi\nexec '" + goPath + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(goScript), 0755); err != nil {
 		t.Fatal(err)
 	}
-	staticScript := "#!/bin/sh\nprintf '%s\\n' '{\"code\":\"SA4006\",\"message\":\"old cached\",\"location\":{\"file\":\"/old/copy/no-match.go\",\"line\":3}}'\nexit 1\n"
+	staticMarker := filepath.Join(bin, "staticchecked")
+	staticScript := "#!/bin/sh\ntouch '" + staticMarker + "'\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte(staticScript), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -616,8 +858,11 @@ func TestStaticcheckSkipsGoListWithoutChangedLines(t *testing.T) {
 	if err := (&Runner{Root: root, Config: &config.Config{}}).checkStaticcheck(context.Background(), "."); err != nil {
 		t.Fatalf("unchanged cached finding should pass: %v", err)
 	}
-	if _, err := os.Stat(listMarker); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("go list ran with no changed lines: stat err=%v", err)
+	if _, err := os.Stat(listMarker); err != nil {
+		t.Fatalf("go list did not determine the package set: %v", err)
+	}
+	if _, err := os.Stat(staticMarker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staticcheck ran with no changed lines: stat err=%v", err)
 	}
 }
 
@@ -628,6 +873,9 @@ func TestStaticcheckAddsTrimPathToGoFlags(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := staticcheckRepo(t)
+			if err := os.WriteFile(filepath.Join(root, "a.go"), []byte("package test\nfunc f() {\n _ = 2\n}\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
 			bin := t.TempDir()
 			flagsFile := filepath.Join(bin, "flags")
 			gitPath, err := exec.LookPath("git")
@@ -655,6 +903,9 @@ func TestStaticcheckAddsTrimPathToGoFlags(t *testing.T) {
 
 func TestStaticcheckAddsTrimPathToGoEnvFlags(t *testing.T) {
 	root := staticcheckRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte("package test\nfunc f() {\n _ = 2\n}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	bin := t.TempDir()
 	goPath, err := exec.LookPath("go")
 	if err != nil {
@@ -838,6 +1089,194 @@ func TestStaticcheckMissingBinary(t *testing.T) {
 	err = r.checkStaticcheck(context.Background(), ".")
 	if err == nil || !strings.Contains(err.Error(), "go install honnef.co/go/tools/cmd/staticcheck@latest") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestStaticcheckNarrowsToChangedPackage(t *testing.T) {
+	root := staticcheckRepo(t)
+	pkg := filepath.Join(root, "pkg")
+	if err := os.MkdirAll(pkg, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "p.go"), []byte("package pkg\nfunc f() {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	argsFile := filepath.Join(t.TempDir(), "args")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if gitPath, err := exec.LookPath("git"); err != nil {
+		t.Fatal(err)
+	} else if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec '"+gitPath+"' \"$@\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stderr bytes.Buffer
+	r := &Runner{Root: root, Config: &config.Config{}, Stderr: &stderr}
+	if err := r.checkStaticcheck(context.Background(), "."); err != nil {
+		t.Fatal(err)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(args), "./...") || !strings.Contains(string(args), "./pkg") || strings.Contains(string(args), "\n.\n") {
+		t.Fatalf("staticcheck args = %q; want only ./pkg", args)
+	}
+	if !strings.Contains(stderr.String(), "1 of 2 packages") {
+		t.Fatalf("missing narrowed package count: %q", stderr.String())
+	}
+}
+
+func TestStaticcheckSelectsPackageForChangedExternalTest(t *testing.T) {
+	root := staticcheckRepo(t)
+	pkg := filepath.Join(root, "pkg")
+	if err := os.MkdirAll(pkg, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "p.go"), []byte("package pkg\nfunc F() {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	testFile := filepath.Join(pkg, "p_test.go")
+	if err := os.WriteFile(testFile, []byte("package pkg_test\nimport \"testing\"\nfunc TestP(t *testing.T) { _ = 1 }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@example.org"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("add", "--", "pkg")
+	git("commit", "-qm", "add external test")
+	if err := os.WriteFile(testFile, []byte("package pkg_test\nimport \"testing\"\nfunc TestP(t *testing.T) { _ = 2 }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	argsFile := filepath.Join(t.TempDir(), "args")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if gitPath, err := exec.LookPath("git"); err != nil {
+		t.Fatal(err)
+	} else if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec '"+gitPath+"' \"$@\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stderr bytes.Buffer
+	if err := (&Runner{Root: root, Config: &config.Config{}, Stderr: &stderr}).checkStaticcheck(context.Background(), "."); err != nil {
+		t.Fatal(err)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("staticcheck was not run for changed XTestGoFiles: %v", err)
+	}
+	if strings.Contains(string(args), "./...") || !strings.Contains(string(args), "./pkg") {
+		t.Fatalf("staticcheck args = %q; want only ./pkg", args)
+	}
+}
+
+func TestStaticcheckSkipsChangesOutsideGoPackages(t *testing.T) {
+	root := staticcheckRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("changed\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "ran")
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if gitPath, err := exec.LookPath("git"); err != nil {
+		t.Fatal(err)
+	} else if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec '"+gitPath+"' \"$@\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stderr bytes.Buffer
+	if err := (&Runner{Root: root, Config: &config.Config{}, Stderr: &stderr}).checkStaticcheck(context.Background(), "."); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("staticcheck ran for a non-Go change: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "skipped (0 of 1 packages") {
+		t.Fatalf("missing skip notice: %q", stderr.String())
+	}
+}
+
+func TestStaticcheckFullPassFallbacks(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		config      *config.Config
+		line        bool
+		listFailure bool
+		readFailure bool
+	}{
+		{name: "vet disabled", config: &config.Config{GoVet: config.GoVet{Enabled: new(false)}}},
+		{name: "vet excluded", config: &config.Config{GoVet: config.GoVet{Exclude: []string{"."}}}},
+		{name: "line directive", config: &config.Config{}, line: true},
+		{name: "package set unavailable", config: &config.Config{}, listFailure: true},
+		{name: "line scan read failure", config: &config.Config{}, readFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := staticcheckRepo(t)
+			if tc.line {
+				if err := os.WriteFile(filepath.Join(root, "line.go"), []byte("//line elsewhere.go:1\npackage test\n"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.readFailure {
+				if err := os.Symlink("unreadable.go", filepath.Join(root, "_unreadable.go")); err != nil {
+					t.Fatal(err)
+				}
+				git := func(args ...string) {
+					t.Helper()
+					cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@example.org"}, args...)...)
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatalf("git %v: %v\n%s", args, err, out)
+					}
+				}
+				git("add", "--", "_unreadable.go")
+				git("commit", "-qm", "PROJ-123 track unreadable source")
+				if err := os.WriteFile(filepath.Join(root, "a.go"), []byte("package test\nfunc f() {\n _ = 2\n}\n"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(filepath.Join(root, "a.go"), []byte("package test\nfunc f() {\n _ = 2\n}\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			argsFile := filepath.Join(t.TempDir(), "args")
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\nexit 0\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if gitPath, err := exec.LookPath("git"); err != nil {
+				t.Fatal(err)
+			} else if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec '"+gitPath+"' \"$@\"\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			if tc.listFailure {
+				goPath, err := exec.LookPath("go")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\nif [ \"$1\" = list ] && [ \"$2\" = -json ]; then exit 1; fi\nexec '"+goPath+"' \"$@\"\n"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var stderr bytes.Buffer
+			if err := (&Runner{Root: root, Config: tc.config, Stderr: &stderr}).checkStaticcheck(context.Background(), "."); err != nil {
+				t.Fatal(err)
+			}
+			args, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(args), "./...") || !strings.Contains(stderr.String(), "full pass") {
+				t.Fatalf("args=%q notice=%q; want full pass", args, stderr.String())
+			}
+		})
 	}
 }
 
