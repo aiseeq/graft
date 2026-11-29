@@ -283,7 +283,7 @@ locks` says `no locks held`, and its `remote_heavy` under `when: busy` may
 take the queue for free. The tickets and lock files are the ones older graft
 reads, so a mixed queue keeps its order.
 When the user explicitly authorizes runs to pass CPU limits, `--past-load
-REASON` gives it deploy-style queue priority: it moves ahead of ordinary
+REASON` gives each such run deploy-style queue priority: it moves ahead of ordinary
 queued tasks and passes a holder that waits for the load, as above. It skips the LA, runnable,
 live-reservation and unseen-core forecast checks, then writes its own normal
 live CPU reservation under the queue lock. Quiet mode, disk freeze, IO
