@@ -95,6 +95,31 @@ func TestLocksIgnoresWaitForSamePIDBeforeTicketTime(t *testing.T) {
 	}
 }
 
+func TestLocksNamesUnparsableHeadTicket(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	measured := false
+	measure := func(context.Context, string, string, userconfig.MachineLoad, string, float64, io.Writer) (string, error) {
+		measured = true
+		return "", nil
+	}
+	for _, holder := range []string{
+		"synthetic head, pid x12, queued since 2026-11-29T13:02:00Z",
+		"synthetic head, pid 12, queued since yesterday",
+	} {
+		got := loadQueueLineWith(context.Background(), "load.lock", holder, userconfig.MachineLoad{}, measure)
+		if !strings.Contains(got, "cannot read the head's admission") {
+			t.Errorf("load queue line for %q = %q; an unparsable ticket must be named, not read as no record", holder, got)
+		}
+	}
+	if measured {
+		t.Error("an unparsable head ticket was measured as if it had no record")
+	}
+	got := loadQueueLineWith(context.Background(), "load.lock", "synthetic head without a ticket", userconfig.MachineLoad{}, measure)
+	if !strings.Contains(got, "starting or settling") {
+		t.Errorf("load queue line without a ticket = %q; want the room line", got)
+	}
+}
+
 func TestLocksReportsLoadMeasureErrorAndContinues(t *testing.T) {
 	cache := t.TempDir()
 	state := t.TempDir()

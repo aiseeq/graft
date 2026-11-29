@@ -70,7 +70,7 @@ func LastQueueWait(pid int, since time.Time) (*QueueWait, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open admission journal: %w", err)
 	}
 	defer f.Close()
 	var latest *QueueWait
@@ -89,7 +89,7 @@ func LastQueueWait(pid int, since time.Time) (*QueueWait, error) {
 		latest = &QueueWait{Time: rec.Time, Kind: rec.Kind, Why: rec.Why, Candidate: rec.Candidate}
 	}
 	if err := s.Err(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read admission journal: %w", err)
 	}
 	return latest, nil
 }

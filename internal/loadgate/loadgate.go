@@ -2127,14 +2127,10 @@ func busyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, l
 	return b.why != "", err
 }
 
-// LoadQueueWhy reports the machine or live-reservation reason the load queue
-// would wait for now, without checking whether the queue lock itself is held.
-// It makes one fresh machine measurement, as BusyNowWithReserves does.
-func LoadQueueWhy(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, log io.Writer) (string, error) {
-	return LoadQueueWhyWithCores(ctx, name, kind, l, lockPath, 0, log)
-}
-
-// LoadQueueWhyWithCores reports the queue reason using an explicit candidate.
+// LoadQueueWhyWithCores reports the machine or live-reservation reason the load
+// queue would wait for now for a task of the given candidate cores (0 takes the
+// kind's history), without checking whether the queue lock itself is held. It
+// makes one fresh machine measurement, as BusyNowWithReserves does.
 func LoadQueueWhyWithCores(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, cores float64, log io.Writer) (string, error) {
 	m := newMachine(l, log, name, kind)
 	candidate, err := expectedReserveCores(kind, cores)

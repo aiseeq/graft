@@ -1205,8 +1205,8 @@ func TestQuietModeOverHoldsNoTask(t *testing.T) {
 func TestLoadQueueWhyReportsRoom(t *testing.T) {
 	fakeMachine(t)
 	setQuiet(t, time.Now().Add(-time.Minute))
-	why, err := LoadQueueWhy(context.Background(), "locks", "projectA:locks", testLoad,
-		filepath.Join(t.TempDir(), "load.lock"), io.Discard)
+	why, err := LoadQueueWhyWithCores(context.Background(), "locks", "projectA:locks", testLoad,
+		filepath.Join(t.TempDir(), "load.lock"), 0, io.Discard)
 	if err != nil || why != "" {
 		t.Fatalf("load queue reason = %q, %v; want room", why, err)
 	}
