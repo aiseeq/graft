@@ -282,7 +282,7 @@ graft 2.146.2 or older does not see a head that gave the lock up: its `graft
 locks` says `no locks held`, and its `remote_heavy` under `when: busy` may
 take the queue for free. The tickets and lock files are the ones older graft
 reads, so a mixed queue keeps its order.
-When the user explicitly authorizes one run to pass CPU limits, `--past-load
+When the user explicitly authorizes runs to pass CPU limits, `--past-load
 REASON` gives it deploy-style queue priority: it moves ahead of ordinary
 queued tasks and passes a holder that waits for the load, as above. It skips the LA, runnable,
 live-reservation and unseen-core forecast checks, then writes its own normal
@@ -294,7 +294,9 @@ block it. The option is available on `graft commit`, `graft <task>` and
 admitted task's existing `GRAFT_ADMITTED` behavior for its steps and nested
 grafts is unchanged; the reason is not passed through an environment variable.
 Use this only after an explicit user instruction in the current agent session;
-it authorizes one top-level run, and another run needs a new instruction.
+it covers the runs that instruction names — one top-level run unless the user
+named more, such as every task of one release — and a run outside that scope
+needs a new instruction.
 `REASON` must point to that instruction, for example `tl dd4a9367:6208`.
 Ctrl-C, SIGTERM, or an unignored SIGHUP stops the wait and command. If both
 caller output pipes close, graft stops them too; deploy keeps its existing
