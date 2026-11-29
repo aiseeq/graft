@@ -3,6 +3,9 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
 func TestLocksShowsLoadQueueQuietWait(t *testing.T) {
@@ -49,6 +54,44 @@ func TestLocksShowsLoadQueueQuietWait(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "waits: quiet mode until") {
 		t.Fatalf("graft locks output = %q, want quiet queue reason", output.String())
+	}
+}
+
+func TestLocksKeepsRecordedHeadWaitWhenFreshMeasureIsClear(t *testing.T) {
+	at := time.Date(2026, 11, 29, 13, 2, 0, 0, time.UTC)
+	wait := &loadgate.QueueWait{Time: at, Kind: "projectA:exec", Why: "runnable 12 plus 1.0 of the live reserves reaches 12", Candidate: new(0.5)}
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	since := at.Add(-time.Minute)
+	writeAdmissionWait(t, cache, os.Getpid(), at, wait.Kind, wait.Why, *wait.Candidate)
+	holder := fmt.Sprintf("synthetic head, pid %d, queued since %s", os.Getpid(), since.Format(time.RFC3339))
+	got := loadQueueLineWith(context.Background(), "load.lock", holder, userconfig.MachineLoad{},
+		func(_ context.Context, name, kind string, _ userconfig.MachineLoad, _ string, cores float64, _ io.Writer) (string, error) {
+			if name != "graft locks" || kind != wait.Kind || cores != .5 {
+				t.Fatalf("measurement used name %q, kind %q, cores %v", name, kind, cores)
+			}
+			return "", nil
+		})
+	if !strings.Contains(got, "reserve") || !strings.Contains(got, at.Format(time.RFC3339)) || strings.Contains(got, "starting or settling") {
+		t.Fatalf("load queue line = %q; want recorded reserve reason and timestamp", got)
+	}
+}
+
+func TestLocksIgnoresWaitForSamePIDBeforeTicketTime(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	since := time.Date(2026, 11, 29, 13, 2, 0, 0, time.UTC)
+	writeAdmissionWait(t, cache, os.Getpid(), since.Add(-time.Second), "projectA:stale", "stale reserve reason", 6)
+	holder := fmt.Sprintf("synthetic head, pid %d, queued since %s", os.Getpid(), since.Format(time.RFC3339))
+	got := loadQueueLineWith(context.Background(), "load.lock", holder, userconfig.MachineLoad{},
+		func(_ context.Context, name, kind string, _ userconfig.MachineLoad, _ string, _ float64, _ io.Writer) (string, error) {
+			if kind != "graft locks" {
+				t.Fatalf("stale wait was used as kind %q", kind)
+			}
+			return "", nil
+		})
+	if strings.Contains(got, "stale reserve reason") || !strings.Contains(got, "starting or settling") {
+		t.Fatalf("load queue line = %q; stale PID record must not identify this ticket", got)
 	}
 }
 
@@ -140,5 +183,20 @@ func TestLocksShowsAQueueHeadThatGaveTheLockUp(t *testing.T) {
 	}
 	if strings.Contains(output.String(), "no locks held") {
 		t.Errorf("graft locks output = %q, says no locks held with a queued head", output.String())
+	}
+}
+
+func writeAdmissionWait(t *testing.T, cache string, pid int, at time.Time, kind, why string, candidate float64) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(cache, "graft"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rec := map[string]any{"pid": pid, "run": "synthetic-run", "kind": kind, "verdict": "wait", "why": why, "time": at, "candidate": candidate}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, "graft", "admissions.jsonl"), append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

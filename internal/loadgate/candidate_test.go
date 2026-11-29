@@ -605,7 +605,7 @@ func TestBusyNowAndLoadQueueWhyUseExplicitCandidate(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
 	setRunnableLimit(t, 12)
-	setLoadavg(t, 7)
+	setLoadavg(t, 9)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	busy, err := BusyNowWithReservesAndCores(context.Background(), "exec", "projectA:exec", testLoad, path, true, 6, io.Discard)
 	if err != nil || !busy {
@@ -614,6 +614,10 @@ func TestBusyNowAndLoadQueueWhyUseExplicitCandidate(t *testing.T) {
 	why, err := LoadQueueWhyWithCores(context.Background(), "locks", "projectA:exec", testLoad, path, 6, io.Discard)
 	if err != nil || !strings.Contains(why, "candidate 6.0 does not fit") {
 		t.Fatalf("LoadQueueWhy with candidate = %q, %v", why, err)
+	}
+	why, err = LoadQueueWhyWithCores(context.Background(), "locks", "projectA:exec", testLoad, path, .5, io.Discard)
+	if err != nil || strings.Contains(why, "does not fit") {
+		t.Fatalf("LoadQueueWhy with --cores 0.5 = %q, %v; it should fit at la1 9 and limit 12", why, err)
 	}
 }
 

@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -206,7 +208,7 @@ func (a *App) Locks(ctx context.Context) error {
 		for _, h := range holders {
 			a.printf("lock %s held by %s", strings.TrimSuffix(filepath.Base(p), ".lock"), h)
 			if p == loadLockPath {
-				a.printf("%s", loadQueueLine(ctx, loadLockPath))
+				a.printf("%s", loadQueueLine(ctx, loadLockPath, h))
 			}
 			held++
 		}
@@ -219,7 +221,7 @@ func (a *App) Locks(ctx context.Context) error {
 			}
 			if len(queued) > 0 {
 				a.printf("lock load free, queue head %s (%d queued)", queued[0], len(queued))
-				a.printf("%s", loadQueueLine(ctx, loadLockPath))
+				a.printf("%s", loadQueueLine(ctx, loadLockPath, queued[0]))
 				held++
 			}
 		}
@@ -230,21 +232,69 @@ func (a *App) Locks(ctx context.Context) error {
 	return nil
 }
 
-// loadQueueLine says what the load queue waits for now, by the admission's
-// own measure; a measure that fails is said, not returned.
-func loadQueueLine(ctx context.Context, loadLockPath string) string {
+// loadQueueLine says what the head waits for, using its last recorded
+// candidate when one is available; a measure that fails is said, not returned.
+func loadQueueLine(ctx context.Context, loadLockPath, holder string) string {
 	load, err := userconfig.LoadSettings()
 	if err != nil {
 		return fmt.Sprintf("the load queue: cannot measure the machine: %v", err)
 	}
-	why, err := loadgate.LoadQueueWhy(ctx, "graft locks", "graft locks", load, loadLockPath, io.Discard)
+	return loadQueueLineWith(ctx, loadLockPath, holder, load, loadgate.LoadQueueWhyWithCores)
+}
+
+func loadQueueLineWith(ctx context.Context, loadLockPath, holder string, load userconfig.MachineLoad, measure loadQueueWhyFunc) string {
+	pid := 0
+	var since time.Time
+	if _, rest, ok := strings.Cut(holder, ", pid "); ok {
+		pidText, _, _ := strings.Cut(rest, ",")
+		pid, _ = strconv.Atoi(pidText)
+	}
+	for _, marker := range []string{", queued since ", ", since "} {
+		if _, rest, ok := strings.Cut(holder, marker); ok {
+			stamp, _, _ := strings.Cut(rest, ",")
+			since, _ = time.Parse(time.RFC3339, stamp)
+			break
+		}
+	}
+	var wait *loadgate.QueueWait
+	if pid > 0 && !since.IsZero() {
+		var waitErr error
+		wait, waitErr = loadgate.LastQueueWait(pid, since)
+		if waitErr != nil {
+			return fmt.Sprintf("the load queue: cannot read the head's admission: %v", waitErr)
+		}
+	}
+	var why string
+	var err error
+	knownCandidate := wait != nil && wait.Kind != "" && wait.Candidate != nil
+	if knownCandidate {
+		why, err = queueHeadWhy(ctx, load, loadLockPath, wait, measure)
+	} else {
+		why, err = measure(ctx, "graft locks", "graft locks", load, loadLockPath, 0, io.Discard)
+	}
 	switch {
 	case err != nil:
 		return fmt.Sprintf("the load queue: cannot measure the machine: %v", err)
 	case why == "":
+		if wait != nil && wait.Why != "" {
+			return lastHeadWaitLine(wait)
+		}
 		return "the machine has room: the head is starting or settling"
 	}
+	if !knownCandidate {
+		return "the load queue head candidate is unknown; the queue waits: " + why
+	}
 	return "the load queue waits: " + why
+}
+
+type loadQueueWhyFunc func(context.Context, string, string, userconfig.MachineLoad, string, float64, io.Writer) (string, error)
+
+func queueHeadWhy(ctx context.Context, load userconfig.MachineLoad, lockPath string, wait *loadgate.QueueWait, measure loadQueueWhyFunc) (string, error) {
+	return measure(ctx, "graft locks", wait.Kind, load, lockPath, *wait.Candidate, io.Discard)
+}
+
+func lastHeadWaitLine(wait *loadgate.QueueWait) string {
+	return fmt.Sprintf("the machine has room; the head's last recorded wait at %s was: %s", wait.Time.Format(time.RFC3339), wait.Why)
 }
 
 // Tools checks the pinned tools; with install it installs those that fail.

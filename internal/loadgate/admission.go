@@ -1,6 +1,10 @@
 package loadgate
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +21,7 @@ import (
 // none. A decision taken before the first measure has no dirty fields.
 type admissionRecord struct {
 	Time            time.Time          `json:"time"`
+	PID             int                `json:"pid,omitempty"`
 	Run             string             `json:"run"`
 	Kind            string             `json:"kind"`
 	Verdict         string             `json:"verdict"`
@@ -44,6 +49,51 @@ type admissionRecord struct {
 	ExitHatchAfter  bool               `json:"exit_hatch_after"`
 }
 
+// QueueWait is the latest wait decision written by a queued process.
+type QueueWait struct {
+	Time      time.Time
+	Kind      string
+	Why       string
+	Candidate *float64
+}
+
+// LastQueueWait returns the latest wait record for pid at or after since.
+// The PID ties the journal entry to the live queue ticket, whose text carries
+// the same PID and queue time.
+func LastQueueWait(pid int, since time.Time) (*QueueWait, error) {
+	path, err := stats.Path()
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(filepath.Join(filepath.Dir(path), "admissions.jsonl"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var latest *QueueWait
+	needle := fmt.Appendf(nil, `"pid":%d,`, pid)
+	s := bufio.NewScanner(f)
+	s.Buffer(make([]byte, 4096), 4<<20)
+	for s.Scan() {
+		line := s.Bytes()
+		if !bytes.Contains(line, needle) {
+			continue
+		}
+		var rec admissionRecord
+		if json.Unmarshal(line, &rec) != nil || rec.PID != pid || rec.Verdict != "wait" || rec.Time.Before(since) {
+			continue
+		}
+		latest = &QueueWait{Time: rec.Time, Kind: rec.Kind, Why: rec.Why, Candidate: rec.Candidate}
+	}
+	if err := s.Err(); err != nil {
+		return nil, err
+	}
+	return latest, nil
+}
+
 type admissionDecision struct {
 	LA1, Runnable, Limit, Unseen, LiveReserve, Candidate, CandidateCapped *float64
 }
@@ -67,7 +117,7 @@ func (m *machine) appendAdmission(rec admissionRecord) {
 // admissionRecord is a line for the decision now: waited_s counts from the
 // start of the admission, the queue for load.lock included, for every verdict.
 func (m *machine) admissionRecord(priority bool) admissionRecord {
-	rec := admissionRecord{Time: time.Now(), Run: os.Getenv(stats.EnvRun), Kind: m.kind,
+	rec := admissionRecord{Time: time.Now(), PID: os.Getpid(), Run: os.Getenv(stats.EnvRun), Kind: m.kind,
 		WaitedS: max(0, time.Since(m.admissionStart).Seconds()), Priority: priority,
 		LA1: m.decision.LA1, Runnable: m.decision.Runnable, Limit: m.decision.Limit,
 		Unseen: m.decision.Unseen, LiveReserve: m.decision.LiveReserve,
