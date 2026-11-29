@@ -1254,8 +1254,8 @@ func (m *machine) reservesBusy(lockPath string) (busyness, error) {
 		m.resetExitHatchSeries()
 		return busyness{why: WhyReserve, text: fmt.Sprintf("waiting for the first CPU measure of %s", task), retryAt: retryAt}, nil
 	}
-	if unseen == 0 && sum == 0 {
-		return m.exitHatchBusy(candidateCapped), nil
+	if sum == 0 {
+		return m.exitHatchBusy(candidateCapped, unseen), nil
 	}
 	m.resetExitHatchSeries()
 	return m.reserveForecastBusy(sum, unseen, candidateCapped), nil
@@ -1282,25 +1282,37 @@ func reserveCounts(lockPath string, m *machine) (float64, float64, string, time.
 
 const exitHatchDelay = 3 * time.Minute
 
-func (m *machine) exitHatchBusy(candidate float64) busyness {
+// exitHatchBusy judges a candidate when no reserve of ours is live: the load
+// average plus the unseen cores of admitted tasks is the load it sees. That
+// unseen part never reaches exactly zero while an admitted task runs (its share
+// decays as e^-age/τ, a fresh measure adds rate−EMA), so it is counted, not
+// required to be zero: a zero test kept the hatch shut beside any long task
+// and the queue stood for hours behind a candidate that could never fit.
+func (m *machine) exitHatchBusy(candidate, unseen float64) busyness {
 	m.exitHatch = true
 	if !m.runnableKnown {
 		m.resetExitHatchSeries()
 		return busyness{why: WhyReserve, text: "runnable is unknown"}
 	}
-	if float64(m.runnable) >= m.runnableLimit {
-		m.resetExitHatchSeries()
-		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f is at or above %.0f", m.runnable, m.runnableLimit)}
-	}
 	if !m.avg1Known {
 		m.resetExitHatchSeries()
 		return busyness{why: WhyReserve, text: "load average 1m is unknown"}
 	}
-	if m.avg1 >= m.runnableLimit {
+	if m.avg1+unseen >= m.runnableLimit {
 		m.resetExitHatchSeries()
+		if unseen > 0 {
+			return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f plus %.1f of the admitted tasks is at or above %.0f", m.avg1, unseen, m.runnableLimit)}
+		}
 		return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f is at or above %.0f", m.avg1, m.runnableLimit)}
 	}
-	if float64(m.runnable)+candidate < m.runnableLimit && m.avg1+candidate < m.runnableLimit {
+	if float64(m.runnable) >= m.runnableLimit {
+		// The instant count jumps between polls (2, 21, 2 at a load average
+		// of 6–9): a high reading holds this poll, not the series, which
+		// high readings lasting longer than the gap between qualifying
+		// measures break.
+		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f is at or above %.0f", m.runnable, m.runnableLimit)}
+	}
+	if float64(m.runnable)+candidate < m.runnableLimit && m.avg1+unseen+candidate < m.runnableLimit {
 		m.resetExitHatchSeries()
 		return busyness{}
 	}

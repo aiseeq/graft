@@ -165,7 +165,7 @@ func TestReservePollTracksEMAFromAdmission(t *testing.T) {
 		t.Fatalf("head unseen = %.6f, %v; want published rate minus EMA %.6f", unseen, err, 8-d.EMA)
 	}
 	m := newMachine(testLoad, io.Discard, "next", "projectA:next")
-	m.runnable, m.avg1, m.avg1Known, m.runnableLimit = 1, 10, true, 18
+	m.runnable, m.runnableKnown, m.avg1, m.avg1Known, m.runnableLimit = 1, true, 10, true, 18
 	m.candidate, m.candidateKnown = 4, true
 	if busy, err := m.reservesBusy(path); err != nil || busy.why != WhyReserve {
 		t.Fatalf("head forecast = %+v, %v; want measured unseen to hold", busy, err)
@@ -326,7 +326,7 @@ func TestHalfModeForecastAfterHonestUnseen(t *testing.T) {
 		t.Fatalf("poll published %d admission records, %v; want one", len(releases), err)
 	}
 	m := newMachine(testLoad, io.Discard, "next", "projectA:next")
-	m.runnable, m.avg1, m.avg1Known, m.runnableLimit = 1, 9, true, 11
+	m.runnable, m.runnableKnown, m.avg1, m.avg1Known, m.runnableLimit = 1, true, 9, true, 11
 	m.candidate, m.candidateKnown = 1, true
 	b, err := m.reservesBusy(path)
 	if err != nil || b.why != WhyReserve {
@@ -353,7 +353,7 @@ func TestSimultaneousRampWithDelayedPublish(t *testing.T) {
 		}
 	}()
 	m := newMachine(testLoad, io.Discard, "head", "projectA:head")
-	m.runnable, m.avg1, m.avg1Known, m.runnableLimit = 1, 9, true, 18
+	m.runnable, m.runnableKnown, m.avg1, m.avg1Known, m.runnableLimit = 1, true, 9, true, 18
 	m.candidate, m.candidateKnown = 4, true
 	b, err := m.reservesBusy(path)
 	if err != nil || b.why != "" {

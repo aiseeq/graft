@@ -136,12 +136,12 @@ func TestExitHatchCandidateNeedsThreeMinutesAtFiveSeconds(t *testing.T) {
 	m.now = func() time.Time { return now }
 	m.decision.Candidate = new(m.candidate)
 	m.decision.CandidateCapped = new(m.candidate)
-	if b := m.exitHatchBusy(2.5); b.why != WhyReserve || !m.exitHatchSince.Equal(now) {
+	if b := m.exitHatchBusy(2.5, 0); b.why != WhyReserve || !m.exitHatchSince.Equal(now) {
 		t.Fatalf("candidate at first sample = %+v since=%s", b, m.exitHatchSince)
 	}
 	for range 35 {
 		now = now.Add(5 * time.Second)
-		if b := m.exitHatchBusy(2.5); b.why != WhyReserve || m.exitHatchAfter {
+		if b := m.exitHatchBusy(2.5, 0); b.why != WhyReserve || m.exitHatchAfter {
 			t.Fatalf("candidate at %s = %+v, after=%v; want wait before 3 minutes", now.Sub(m.exitHatchSince), b, m.exitHatchAfter)
 		}
 	}
@@ -149,7 +149,7 @@ func TestExitHatchCandidateNeedsThreeMinutesAtFiveSeconds(t *testing.T) {
 		t.Fatalf("series before three minutes: elapsed=%s", now.Sub(m.exitHatchSince))
 	}
 	now = now.Add(5 * time.Second)
-	if b := m.exitHatchBusy(2.5); b.why != "" || !m.exitHatchAfter {
+	if b := m.exitHatchBusy(2.5, 0); b.why != "" || !m.exitHatchAfter {
 		t.Fatalf("candidate at 3 minutes = %+v, after=%v; want admission", b, m.exitHatchAfter)
 	}
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -212,7 +212,7 @@ func TestExitHatchUnknownCPUMeasurementResetsReadings(t *testing.T) {
 			now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
 			m.now = func() time.Time { return now }
 			for range 3 {
-				m.exitHatchBusy(2.5)
+				m.exitHatchBusy(2.5, 0)
 				now = now.Add(5 * time.Second)
 			}
 			runnable := 1
@@ -252,11 +252,11 @@ func TestExitHatchThreeMinuteFloorAtLongPoll(t *testing.T) {
 	m.l.Poll = 3 * time.Minute
 	now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
 	m.now = func() time.Time { return now }
-	if b := m.exitHatchBusy(2.5); b.why != WhyReserve || !m.exitHatchSince.Equal(now) {
+	if b := m.exitHatchBusy(2.5, 0); b.why != WhyReserve || !m.exitHatchSince.Equal(now) {
 		t.Fatalf("first reading at 3-minute poll = %+v since=%s; want wait for elapsed floor", b, m.exitHatchSince)
 	}
 	now = now.Add(3 * time.Minute)
-	if b := m.exitHatchBusy(2.5); b.why != "" || !m.exitHatchAfter {
+	if b := m.exitHatchBusy(2.5, 0); b.why != "" || !m.exitHatchAfter {
 		t.Fatalf("second reading at 3 minutes = %+v after=%t; want admission", b, m.exitHatchAfter)
 	}
 }
@@ -267,24 +267,24 @@ func TestExitHatchTimerResetsWhenBaselineFailsOrCandidateFits(t *testing.T) {
 	m.avg1, m.avg1Known = 11.5, true
 	now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
 	m.now = func() time.Time { return now }
-	if b := m.exitHatchBusy(2.5); b.why == "" {
+	if b := m.exitHatchBusy(2.5, 0); b.why == "" {
 		t.Fatal("non-fitting candidate unexpectedly passed")
 	}
 	now = now.Add(time.Minute)
 	m.avg1 = 13
-	if b := m.exitHatchBusy(2.5); b.why == "" || !m.exitHatchSince.IsZero() {
+	if b := m.exitHatchBusy(2.5, 0); b.why == "" || !m.exitHatchSince.IsZero() {
 		t.Fatalf("failed baseline = %+v, since=%s; want block and reset", b, m.exitHatchSince)
 	}
 	m.avg1 = 11.5
 	now = now.Add(time.Minute)
-	if b := m.exitHatchBusy(2.5); b.why == "" {
+	if b := m.exitHatchBusy(2.5, 0); b.why == "" {
 		t.Fatal("candidate unexpectedly fit")
 	}
 	if !m.exitHatchSince.Equal(now) {
 		t.Fatalf("qualifying series started at %s; want %s", m.exitHatchSince, now)
 	}
 	now = now.Add(time.Minute)
-	if b := m.exitHatchBusy(1); b.why != "" || !m.exitHatchSince.IsZero() {
+	if b := m.exitHatchBusy(1, 0); b.why != "" || !m.exitHatchSince.IsZero() {
 		t.Fatalf("candidate that fits = %+v, since=%s; want immediate pass and reset", b, m.exitHatchSince)
 	}
 }
@@ -324,7 +324,7 @@ func TestExitHatchTimerResetsWhenLiveReserveAppears(t *testing.T) {
 	}
 }
 
-func TestExitHatchUnseenAppearsAndDisappearsResetsTimer(t *testing.T) {
+func TestExitHatchReserveOfNewAdmissionResetsTimer(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
 	setRunnableLimit(t, 13)
@@ -383,11 +383,11 @@ func TestExitHatchLongPollingGapResetsSeries(t *testing.T) {
 	m.avg1, m.avg1Known = 11.5, true
 	now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
 	m.now = func() time.Time { return now }
-	if b := m.exitHatchBusy(2.5); b.why == "" {
+	if b := m.exitHatchBusy(2.5, 0); b.why == "" {
 		t.Fatal("candidate passed on initial check")
 	}
 	now = now.Add(4 * time.Minute)
-	if b := m.exitHatchBusy(2.5); b.why == "" || !m.exitHatchSince.Equal(now) || m.exitHatchAfter {
+	if b := m.exitHatchBusy(2.5, 0); b.why == "" || !m.exitHatchSince.Equal(now) || m.exitHatchAfter {
 		t.Fatalf("gap did not restart series: %+v since=%s after=%t", b, m.exitHatchSince, m.exitHatchAfter)
 	}
 }
@@ -429,7 +429,7 @@ func TestExitHatchNonCPUPressureCountsWhenCPUConditionsHold(t *testing.T) {
 	m.l.Poll = 5 * time.Second
 	now := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
 	m.now = func() time.Time { return now }
-	if b := m.exitHatchBusy(2.5); b.why == "" {
+	if b := m.exitHatchBusy(2.5, 0); b.why == "" {
 		t.Fatal("candidate passed initial CPU forecast")
 	}
 	started := m.exitHatchLast
@@ -525,7 +525,7 @@ func TestExitHatchNonCPUReadingsResetOnReserveAndCPUFailure(t *testing.T) {
 		{Measure: pressure.IO, Value: 20, Limit: 10, Load: pressure.Load{Runnable: 1, Avg1: 11.5, Threads: 22}},
 	}}
 	for range 3 {
-		m.exitHatchBusy(2.5)
+		m.exitHatchBusy(2.5, 0)
 	}
 	if m.exitHatchSince.IsZero() {
 		t.Fatal("expected active timed series")

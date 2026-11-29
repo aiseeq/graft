@@ -2189,7 +2189,7 @@ func TestReserveTracksLateCPUIncrease(t *testing.T) {
 	defer func() { reserveAgeNow = oldAgeNow }()
 	m := newMachine(testLoad, io.Discard, "next", "projectA:next")
 	m.now = func() time.Time { return virtualNow }
-	m.runnable, m.avg1, m.avg1Known, m.runnableLimit = 1, 3.2, true, 7
+	m.runnable, m.runnableKnown, m.avg1, m.avg1Known, m.runnableLimit = 1, true, 3.2, true, 7
 	b, err := m.reservesBusy(path)
 	if err != nil || b.why != WhyReserve {
 		t.Fatalf("after 30s with late measured 8-core phase: %+v, %v; want next admission held", b, err)

@@ -202,13 +202,19 @@ candidate's expected cores to both the load-average forecast and the runnable
 count with live reserves. A candidate whose estimate reaches the limit is
 counted as 0 (`candidate_capped`) and starts by the plain rule, one at a time:
 the next candidate sees its reserve. With empty live reserves and unseen load,
-a candidate with runnable + candidate and la1 + candidate strictly below the
-limit is admitted at once. One that does not fit waits for the exit hatch: it
-admits once 3 minutes have elapsed from the first qualifying sample, when every
-measurement since then qualified. A measurement qualifies only when runnable and la1
-are both known, both are below the limit, there are no live or unseen
-reservations, and the candidate still does not fit. Unknown CPU values, failed
-CPU conditions, reservations, or a fitting candidate reset the series. An
+a candidate with runnable + candidate and la1 + unseen + candidate strictly
+below the limit is admitted at once; unseen is the part of admitted tasks'
+cores the load average does not show yet. One that does not fit waits for the
+exit hatch: it admits once 3 minutes have elapsed from the first qualifying
+sample. A measurement qualifies only when runnable and la1 are both known,
+runnable is below the limit, la1 + unseen is below the limit, there are no live
+reservations, and the candidate still does not fit. A runnable reading at or
+above the limit holds that poll without resetting the series (the instant count
+jumps between polls); such readings break it only when they last longer than
+the gap limit below. Unknown CPU values, la1 + unseen at the limit, a
+live reservation, or a fitting candidate reset it. The hatch can thus admit a
+candidate beside running graft tasks: load can reach the limit plus one
+candidate, below twice the limit, as with outside load. An
 interval between qualifying measurements longer than three times the current
 effective poll interval plus 10 seconds also resets it; changing the poll rate
 does not otherwise restart the timer. Sampled IO, swap, writeback, or quiet
