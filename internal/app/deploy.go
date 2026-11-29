@@ -1249,9 +1249,10 @@ type noteItems struct {
 	// move waits for the handover's retry, which judges their work again.
 	heldParents map[string]bool
 	// noted tracks issues for which Comment was attempted.
-	noted      map[string]bool
-	notePosted map[string]bool
-	parentSeen map[string]bool
+	noted               map[string]bool
+	notePosted          map[string]bool
+	parentSeen          map[string]bool
+	parentNoticePrinted map[string]bool
 }
 
 type noteStop string
@@ -1334,9 +1335,7 @@ func (n *noteItems) post(ctx context.Context, key string) {
 		a.printf("release note for %s not posted: this deploy reverts its work from the candidate", key)
 		return
 	case noteSkipped:
-		if n.parentSeen == nil || !n.parentSeen[key] {
-			a.printf("release note for %s not posted, %s left alone: release_notes.jira.skip_keys", key, key)
-		}
+		n.parentNotice("release note for %s not posted, %s left alone: release_notes.jira.skip_keys", key, key)
 		return
 	case noteProject:
 		return
@@ -1364,7 +1363,7 @@ func (n *noteItems) post(ctx context.Context, key string) {
 			n.unsure = slices.DeleteFunc(n.unsure, func(unsure string) bool { return unsure == key })
 		}
 	} else {
-		a.printf("release note for %s not posted: release_notes.jira.quiet (%s)", key, quietReason)
+		n.parentNotice("release note for %s not posted: release_notes.jira.quiet (%s)", key, quietReason)
 		if quietReason == "subtask" && issue.Parent != "" {
 			n.noteQuietParent(ctx, issue.Parent)
 		}
@@ -1420,7 +1419,7 @@ func (n *noteItems) noteQuietParent(ctx context.Context, key string) {
 	n.parentSeen[key] = true
 	switch inspection.stop {
 	case noteSkipped:
-		n.app.printf("release note for %s not posted, %s left alone: release_notes.jira.skip_keys", key, key)
+		n.parentNotice("release note for %s not posted, %s left alone: release_notes.jira.skip_keys", key, key)
 		return
 	case noteReverted, noteProject, noteDormant, noteNotOurs:
 		return
@@ -1431,12 +1430,27 @@ func (n *noteItems) noteQuietParent(ctx context.Context, key string) {
 		return
 	}
 	if inspection.quietReason != "" {
-		n.app.printf("release note for %s not posted: release_notes.jira.quiet (%s)", key, inspection.quietReason)
+		n.parentNotice("release note for %s not posted: release_notes.jira.quiet (%s)", key, inspection.quietReason)
 		return
 	}
 	if !n.comment(ctx, inspection.issue) {
 		n.unsure = append(n.unsure, key)
 	}
+}
+
+// parentNotice prints a quiet or skip decision once, whether the key was
+// reached from its quiet subtask or from its own commit; a different decision
+// on the same key still prints.
+func (n *noteItems) parentNotice(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	if n.parentNoticePrinted == nil {
+		n.parentNoticePrinted = map[string]bool{}
+	}
+	if n.parentNoticePrinted[line] {
+		return
+	}
+	n.parentNoticePrinted[line] = true
+	n.app.printf("%s", line)
 }
 
 // isSkipKey reports whether release_notes.jira.skip_keys names key.

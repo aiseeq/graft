@@ -223,14 +223,50 @@ func TestQuietSubtaskParentHonorsProjectSkipQuietAndMoveOut(t *testing.T) {
 			if tc.wantLog != "" && !strings.Contains(output.String(), tc.wantLog) {
 				t.Fatalf("output %q does not contain %q", output.String(), tc.wantLog)
 			}
-			if tc.name == "quiet label" && strings.Count(output.String(), tc.wantLog) != 2 {
-				t.Fatalf("committed quiet parent and quiet subtask output = %q, want the same quiet decision on both paths", output.String())
+			if tc.name == "quiet label" && strings.Count(output.String(), tc.wantLog) != 1 {
+				t.Fatalf("committed quiet parent and quiet subtask output = %q, want one quiet decision", output.String())
 			}
 			if tc.name == "skip key" && strings.Count(output.String(), tc.wantLog) != 1 {
 				t.Fatalf("skip parent output = %q, want one left-alone line", output.String())
 			}
 			if tc.name == "outside project keys" && f.issueGets["PROJ-200"] != 0 {
 				t.Fatalf("out-of-project parent was queried: %v", f.issueGets)
+			}
+		})
+	}
+}
+
+func TestQuietParentDecisionPrintedOnceInEitherCommitOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		skip        bool
+		parentFirst bool
+	}{
+		{name: "quiet subtask first"},
+		{name: "quiet parent first", parentFirst: true},
+		{name: "skip subtask first", skip: true},
+		{name: "skip parent first", skip: true, parentFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newQuietParentFixture(t)
+			var skipKeys []string
+			want := "release note for PROJ-200 not posted: release_notes.jira.quiet (label internal)"
+			if tc.skip {
+				skipKeys = []string{"PROJ-200"}
+				want = "release note for PROJ-200 not posted, PROJ-200 left alone: release_notes.jira.skip_keys"
+			} else {
+				f.parentLabels["PROJ-200"] = []string{"internal"}
+			}
+			items, output := quietParentItems(t, f, []string{"PROJ"}, skipKeys, false)
+			keys := []string{"PROJ-123", "PROJ-200"}
+			if tc.parentFirst {
+				keys[0], keys[1] = keys[1], keys[0]
+			}
+			for _, key := range keys {
+				items.post(t.Context(), key)
+			}
+			if count := strings.Count(output.String(), want); count != 1 {
+				t.Fatalf("parent decision count = %d, output %q; want one %q", count, output.String(), want)
 			}
 		})
 	}
@@ -287,5 +323,18 @@ func TestDeployCheckNamesParentNoteFromQuietSubtask(t *testing.T) {
 	a.previewNoteKey(t.Context(), runItems.run, m, "PROJ-123")
 	if !strings.Contains(output.String(), "- PROJ-200: note only (from quiet subtask)") {
 		t.Fatalf("deploy check output = %q", output.String())
+	}
+}
+
+func TestParentNoticeKeepsADifferentDecisionOnTheSameKey(t *testing.T) {
+	f := newQuietParentFixture(t)
+	items, output := quietParentItems(t, f, []string{"PROJ"}, nil, false)
+	items.parentNotice("release note for %s not posted: release_notes.jira.quiet (%s)", "PROJ-200", "label internal")
+	items.parentNotice("release note for %s not posted: release_notes.jira.quiet (%s)", "PROJ-200", "label internal")
+	items.parentNotice("release note for %s not posted: release_notes.jira.quiet (%s)", "PROJ-200", "label noqa")
+	for _, want := range []string{"(label internal)", "(label noqa)"} {
+		if count := strings.Count(output.String(), want); count != 1 {
+			t.Fatalf("%s printed %d times, output %q; want once", want, count, output.String())
+		}
 	}
 }
