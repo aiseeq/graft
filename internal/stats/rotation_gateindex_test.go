@@ -68,6 +68,39 @@ func TestAppendTaskRotationBuildsStatsIndex(t *testing.T) {
 	assertRotatedStatsIndex(t, path)
 }
 
+func TestGateIndexFallbackReportsMetadataSizeMismatch(t *testing.T) {
+	dir := t.TempDir()
+	indexDir := filepath.Join(dir, "index")
+	if err := os.Mkdir(indexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GRAFT_GATE_INDEX_DIR", indexDir)
+	path := filepath.Join(dir, "stats.jsonl.1")
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fallbackErr error
+	fallback := func(err error) (*gateFileIndex, bool) {
+		fallbackErr = err
+		return nil, false
+	}
+	if _, ok := getGateIndexWithFallback(gateFile{file: f, size: info.Size() + 1}, true, fallback); ok {
+		t.Fatal("fallback unexpectedly returned an index")
+	}
+	if fallbackErr == nil || !strings.Contains(fallbackErr.Error(), "size mismatch") {
+		t.Fatalf("fallback cause = %v, want metadata/file size mismatch", fallbackErr)
+	}
+}
+
 func TestAppendRotationBuildsStatsIndexAndSkipsAdmissions(t *testing.T) {
 	t.Run("stats", func(t *testing.T) {
 		dir := t.TempDir()

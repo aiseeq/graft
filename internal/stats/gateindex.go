@@ -745,8 +745,11 @@ func getGateIndexWithFallback(file gateFile, build bool, fallback func(error) (*
 		return fallback(err)
 	}
 	metadata, err := gateIndexMetadata(file.file)
-	if err != nil || metadata.Size != file.size {
+	if err != nil {
 		return fallback(err)
+	}
+	if metadata.Size != file.size {
+		return fallback(fmt.Errorf("gate history size mismatch: the file is %d bytes now, %d when listed", metadata.Size, file.size))
 	}
 	indexPath := gateIndexPath(dir, metadata)
 	if !build {
@@ -777,8 +780,11 @@ func prepareOrValidateGateIndexDir(dir string, build bool) error {
 
 func loadOrBuildGateIndexWithFallback(file gateFile, indexPath string, build bool, fallback func(error) (*gateFileIndex, bool)) (*gateFileIndex, bool) {
 	before, err := gateIndexStat(file.file)
-	if err != nil || before.Size != file.size {
+	if err != nil {
 		return fallback(err)
+	}
+	if before.Size != file.size {
+		return fallback(fmt.Errorf("gate history size mismatch: the file is %d bytes now, %d when listed", before.Size, file.size))
 	}
 	if idx, err := loadCachedGateIndex(before, indexPath); err == nil {
 		return idx, true

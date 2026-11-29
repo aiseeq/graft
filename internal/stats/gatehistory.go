@@ -361,7 +361,7 @@ func RebuildOneMissingGateIndex(path string, since time.Time) error {
 			if buildCause == nil {
 				buildCause = errors.New("index builder returned no index")
 			}
-			buildErr := fmt.Errorf("rebuilding missing gate index: %w", buildCause)
+			buildErr := buildCause
 			if markerErr := markGateIndexBuildFailed(indexPath); markerErr != nil {
 				buildErr = errors.Join(buildErr, fmt.Errorf("recording failed gate index build: %w", markerErr))
 			}

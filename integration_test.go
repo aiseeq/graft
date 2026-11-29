@@ -19,7 +19,6 @@ import (
 
 	akitproc "github.com/aiseeq/akit/proc"
 	"github.com/aiseeq/graft/v2/internal/envname"
-	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/testinputs"
 	"github.com/aiseeq/graft/v2/internal/version"
 	"github.com/gofrs/flock"
@@ -474,27 +473,62 @@ func TestGateIndexRecoveryIsAfterCommandRun(t *testing.T) {
 	}
 }
 
-func TestGateIndexRecoveryWarningIncludesCauseOnOneLine(t *testing.T) {
-	dir := t.TempDir()
-	journal := filepath.Join(dir, "stats.jsonl")
+func TestGateIndexRecoveryWarningUsesGraftProcessAndStaysOneLine(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate:\n" + gateStep("ok"),
+	})
+	cacheDir := filepath.Join(f.base, "isolated-cache", "graft")
+	indexDir := filepath.Join(f.base, "gate-index")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(indexDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	f.env = append(f.env, "XDG_CACHE_HOME="+filepath.Dir(cacheDir), "GRAFT_GATE_INDEX_DIR="+indexDir)
+	journal := filepath.Join(cacheDir, "stats.jsonl")
 	if err := os.WriteFile(journal+".1", []byte(`{"kind":"task","task":"gate","project":"projectA"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	indexDir := filepath.Join(dir, "index")
-	if err := os.Mkdir(indexDir, 0o755); err != nil {
+
+	first, code := f.graft("", "gate")
+	if code != 0 {
+		t.Fatalf("first graft gate: exit %d\n%s", code, first)
+	}
+	warning := "graft: warning: rebuilding a missing gate index:"
+	if strings.Count(first, warning) != 1 || !strings.Contains(first, "not private") {
+		t.Fatalf("first process should print one prefixed warning with its cause:\n%s", first)
+	}
+	for line := range strings.SplitSeq(strings.TrimSuffix(first, "\n"), "\n") {
+		if (strings.Contains(line, "gate index") || strings.Contains(line, ".gidx")) && !strings.HasPrefix(line, "graft:") {
+			t.Fatalf("warning continuation lacks graft prefix: %q\n%s", line, first)
+		}
+	}
+	if strings.Contains(first, "rebuilding a missing gate index: rebuilding missing gate index:") {
+		t.Fatalf("warning repeats the rebuilding phrase:\n%s", first)
+	}
+
+	markerWritten := false
+	entries, err := os.ReadDir(indexDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GRAFT_GATE_INDEX_DIR", indexDir)
-	recoveryErr := stats.RebuildOneMissingGateIndex(journal, time.Time{})
-	if recoveryErr == nil || !strings.Contains(recoveryErr.Error(), "not private") {
-		t.Fatalf("recovery error lacks the directory validation cause: %v", recoveryErr)
+	for _, entry := range entries {
+		markerWritten = markerWritten || strings.HasSuffix(entry.Name(), ".gidx.failed")
 	}
-	var output bytes.Buffer
-	writeGateIndexRecoveryWarning(&output, recoveryErr)
-	got := output.String()
-	if strings.Count(got, "\n") != 1 || !strings.Contains(got, "not private") {
-		t.Fatalf("recovery warning should be one line with the cause: %q", got)
+	second, code := f.graft("", "gate")
+	if code != 0 {
+		t.Fatalf("second graft gate: exit %d\n%s", code, second)
 	}
+	if markerWritten {
+		if strings.Contains(second, warning) {
+			t.Fatalf("second process repeated a warning while its failure marker is unexpired:\n%s", second)
+		}
+	} else if !strings.Contains(second, warning) {
+		t.Fatalf("second process should report recovery again when no failure marker could be written:\n%s", second)
+	}
+	// An unprivileged owner cannot create the marker in a 0500 index directory;
+	// without a writable marker location, another process cannot know recovery failed.
 }
 
 func TestChangeDirectoryFlag(t *testing.T) {

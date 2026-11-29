@@ -114,7 +114,8 @@ func main() {
 }
 
 func writeGateIndexRecoveryWarning(w io.Writer, err error) {
-	fmt.Fprintf(w, "graft: warning: rebuilding a missing gate index: %v\n", err)
+	cause := strings.ReplaceAll(err.Error(), "\n", "; ")
+	fmt.Fprintf(w, "graft: warning: rebuilding a missing gate index: %s\n", cause)
 }
 
 func gateCommand(args []string) bool {
