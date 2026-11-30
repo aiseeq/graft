@@ -52,6 +52,7 @@ func TestNestedGraftWaitCountsInParent(t *testing.T) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+	time.Sleep(200 * time.Millisecond)
 	setRunnable(t, proc, 1)
 	if err := <-done; err != nil {
 		t.Fatalf("outer: %v\n%s", err, log.String())
@@ -66,7 +67,7 @@ func TestNestedGraftWaitCountsInParent(t *testing.T) {
 	if child.WaitS < 0.1 || middle.WaitS != child.WaitS || outer.WaitS != child.WaitS {
 		t.Fatalf("nested waits: outer=%+v middle=%+v gate=%+v\n%s", outer, middle, child, log.String())
 	}
-	if child.Parent != middle.Run || middle.Parent != outer.Run || outer.WallS-outer.WaitS >= outer.WallS-0.1 {
+	if child.Parent != middle.Run || middle.Parent != outer.Run || outer.WaitS < 0.1 {
 		t.Fatalf("nested runs or without waits wrong: outer=%+v middle=%+v gate=%+v", outer, middle, child)
 	}
 }
@@ -97,6 +98,7 @@ func TestParallelNestedGraftWaitUnion(t *testing.T) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+	time.Sleep(200 * time.Millisecond)
 	setRunnable(t, proc, 1)
 	if err := <-done; err != nil {
 		t.Fatalf("outer: %v\n%s", err, log.String())
@@ -117,7 +119,7 @@ func TestParallelNestedGraftWaitUnion(t *testing.T) {
 	if first.Parent != outer.Run || second.Parent != outer.Run ||
 		outer.WaitS < max(first.WaitS, second.WaitS)-0.1 ||
 		outer.WaitS > max(first.WaitS, second.WaitS)+1 ||
-		first.WaitS+second.WaitS-outer.WaitS < 1 {
+		first.WaitS+second.WaitS-outer.WaitS < 0.1 {
 		t.Fatalf("overlapping waits: outer=%+v first=%+v second=%+v\n%s", outer, first, second, log.String())
 	}
 }

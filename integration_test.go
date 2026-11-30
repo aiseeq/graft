@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,10 +138,21 @@ func setup(m *testing.M) (int, error) {
 			return 0, err
 		}
 	}
+	runtimeDir := filepath.Join(dir, "run")
+	diskSocket := filepath.Join(runtimeDir, "io-state.sock")
+	if len(diskSocket) >= 108 { // sockaddr_un.sun_path is 108 bytes, including NUL.
+		runtimeDir, err = os.MkdirTemp("/tmp", "graft-run-")
+		if err != nil {
+			return 0, fmt.Errorf("integration runtime directory: %w", err)
+		}
+		defer os.RemoveAll(runtimeDir)
+		diskSocket = filepath.Join(runtimeDir, "io-state.sock")
+	}
 	// The quiet mode of the machine the tests run on is not theirs either.
-	// Nor is its disk state source: without one, the disk is the fake
-	// machine's IO pressure.
-	testEnv = append(testEnv, "GRAFT_PROC="+machine, "XDG_STATE_HOME="+filepath.Join(dir, "state"), "XDG_RUNTIME_DIR="+filepath.Join(dir, "run"))
+	// The fake machine has a disk state source of its own that reports a
+	// calm disk, so its IO pressure does not stand in for disk measurements.
+	// Keep the runtime path short enough for the disk source's Unix socket.
+	testEnv = append(testEnv, "GRAFT_PROC="+machine, "XDG_STATE_HOME="+filepath.Join(dir, "state"), "XDG_RUNTIME_DIR="+runtimeDir)
 	repoTemplate = filepath.Join(dir, "repo-template")
 	bareTemplate = filepath.Join(dir, "bare-template.git")
 	for _, args := range [][]string{
@@ -170,7 +182,66 @@ func setup(m *testing.M) (int, error) {
 	if err := writeTestFile(filepath.Join(dir, "userconfig", "akit", "pressure.yaml"), testPressureConfig); err != nil {
 		return 0, err
 	}
-	return m.Run(), nil
+	diskSource, err := startTestDiskSource(diskSocket)
+	if err != nil {
+		return 0, err
+	}
+	code := m.Run()
+	if err := diskSource.Close(); err != nil {
+		return 0, fmt.Errorf("close integration disk source: %w", err)
+	}
+	return code, nil
+}
+
+// startTestDiskSource serves calm disk snapshots to the graft binaries that
+// the integration tests run. Closing the listener stops the accept loop and
+// waits for any in-flight response before TestMain exits.
+func startTestDiskSource(path string) (net.Listener, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, fmt.Errorf("integration disk source directory: %w", err)
+	}
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, fmt.Errorf("listen for integration disk source: %w", err)
+	}
+	var served sync.WaitGroup
+	served.Go(func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			served.Go(func() {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(time.Second))
+				var request struct {
+					V int    `json:"v"`
+					Q string `json:"q"`
+				}
+				if err := json.NewDecoder(conn).Decode(&request); err != nil || request.V != 1 || request.Q != "now" {
+					return
+				}
+				response := map[string]any{
+					"v":    1,
+					"at":   time.Now().Format(time.RFC3339Nano),
+					"open": map[string]any{"open": false, "ms": 0},
+				}
+				_ = json.NewEncoder(conn).Encode(response)
+			})
+		}
+	})
+	return &testDiskListener{Listener: listener, served: &served}, nil
+}
+
+type testDiskListener struct {
+	net.Listener
+	served *sync.WaitGroup
+}
+
+func (l *testDiskListener) Close() error {
+	err := l.Listener.Close()
+	l.served.Wait()
+	return err
 }
 
 // testLoadConfig keeps the tests' heavy tasks and gates from settling for
