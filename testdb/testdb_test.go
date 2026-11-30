@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/aiseeq/graft/v2/internal/testdbowner"
 )
 
 // testPrefix names the databases of this test binary: the test runs of two
@@ -278,7 +280,8 @@ func TestCopyNamesFitPostgreSQL(t *testing.T) {
 	}
 	db.owner = 1<<48 - 1
 	name, err := db.copyName(strings.Repeat("TestSomethingLong/", 5))
-	if err != nil || len(name) > 63 || !strings.HasPrefix(name, db.prefix+"_") || !ownerRe.MatchString(name) {
+	_, hasOwner := testdbowner.Key(name)
+	if err != nil || len(name) > 63 || !strings.HasPrefix(name, db.prefix+"_") || !hasOwner {
 		t.Errorf("copy name %q (%d), %v", name, len(name), err)
 	}
 	if _, err := newDB("postgres://u:p@127.0.0.1:5432/" + strings.Repeat("x", 40) + "_test_source"); err == nil {

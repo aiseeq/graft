@@ -1065,8 +1065,9 @@ func TestTestDBPerMigrationSet(t *testing.T) {
 	stem := strings.TrimSuffix(branchB, "_source")
 	psql(branchA, "create database "+stem+"_template")
 	psql(branchA, "comment on database "+branchB+" is 'graft used 2020-01-01T00:00:00Z'")
+	psql(branchA, "comment on database app_test_source is null")
 	up()
-	if got := psql(branchA, "select string_agg(datname, ',' order by datname) from pg_database where datname like 'app_test%'"); got != branchA+",app_test_source" {
+	if got := psql(branchA, "select string_agg(datname, ',' order by datname) from pg_database where datname like 'app_test%'"); got != branchA {
 		t.Errorf("databases left: %s", got)
 	}
 }

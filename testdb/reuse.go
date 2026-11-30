@@ -8,12 +8,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/testdbowner"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -429,10 +428,6 @@ func (db *DB) put(c *pooled) {
 // ownerBits is the size of the owner key in a copy's name: 12 hex digits.
 const ownerBits = 48
 
-// ownerRe finds the owner key in a copy's name: <owner>p<random>. Names
-// before the pool had 24 hex digits, no p, and are left alone.
-var ownerRe = regexp.MustCompile(`_([0-9a-f]{12})p[0-9a-f]{11}$`)
-
 // own takes the binary's owner key, an advisory lock its connection holds
 // while the binary lives, and drops the copies of the binaries that are gone:
 // their pools outlive them.
@@ -488,13 +483,9 @@ func (db *DB) dropOrphans(ctx context.Context, admin *sql.DB) error {
 	}
 	var orphans []string
 	for _, name := range names {
-		m := ownerRe.FindStringSubmatch(name)
-		if m == nil {
+		key, ok := testdbowner.Key(name)
+		if !ok {
 			continue
-		}
-		key, err := strconv.ParseInt(m[1], 16, 64)
-		if err != nil {
-			return fmt.Errorf("the owner of %s: %w", name, err)
 		}
 		if !held[key] {
 			orphans = append(orphans, name)
