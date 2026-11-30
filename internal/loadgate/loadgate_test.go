@@ -1746,33 +1746,58 @@ func TestPriorityBudget(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	lockPath := filepath.Join(t.TempDir(), "load.lock")
 	var log strings.Builder
-	p := &Priority{For: "graft deploy prod", Budget: newBudget(t, 100*time.Millisecond)}
+	const budget = 10 * time.Second
+	load := testLoad
+	load.Poll = budget / 4
+	now := time.Now()
+	waitWithClock := func(ctx context.Context, name string, p *Priority) (Waits, func() error, error) {
+		m := newMachine(load, &log, name, "projectA:"+name)
+		m.now = func() time.Time { return now }
+		m.sleep = func(ctx context.Context, d time.Duration) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+			}
+			now = now.Add(d)
+			return nil
+		}
+		adm, release, err := waitWithMachine(ctx, name, "projectA:"+name, p, load, lockPath, "", 0, 0, &log, "", m)
+		return adm.Waits, release, err
+	}
+	p := &Priority{For: "graft deploy prod", Budget: newBudget(t, budget)}
 	// A task that finds the machine calm spends nothing, however long the
 	// deploy has run.
 	setRunnable(1)
-	if waited, _, err := wait(context.Background(), "lint", p, testLoad, lockPath, &log); err != nil || waited.Total() != 0 {
+	if waited, _, err := waitWithClock(context.Background(), "lint", p); err != nil || waited.Total() != 0 {
 		t.Fatalf("on a calm machine: waited %s, %v", waited, err)
 	}
-	if left, err := p.spend(time.Time{}, time.Time{}); err != nil || left > 100*time.Millisecond || left < 99*time.Millisecond {
+	if left, err := p.spend(time.Time{}, time.Time{}); err != nil || left != budget {
 		t.Fatalf("budget left after a calm start: %s, %v", left, err)
 	}
 	setRunnable(30)
-	waited, _, err := wait(context.Background(), "build", p, testLoad, lockPath, &log)
-	if err == nil || !strings.Contains(err.Error(), "deploy.load_wait: budget exhausted") || waited.Total() < 90*time.Millisecond || waited.Total() > time.Second || waited[WhyLoad] != waited.Total() {
+	budgetCtx, cancelBudgetWait := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelBudgetWait()
+	waited, _, err := waitWithClock(budgetCtx, "build", p)
+	if err == nil || !strings.Contains(err.Error(), "deploy.load_wait: budget exhausted") || waited.Total() != budget || waited[WhyLoad] != waited.Total() {
 		t.Fatalf("waited %v, %v", waited, err)
 	}
 	// The next task of the deploy finds the budget spent.
-	if _, _, err := wait(context.Background(), "test", p, testLoad, lockPath, &log); err == nil {
-		t.Errorf("a task after the budget was spent waited %s, %v", waited, err)
+	if nextWait, _, err := waitWithClock(context.Background(), "test", p); err == nil || !strings.Contains(err.Error(), "deploy.load_wait: budget exhausted") || nextWait.Total() != 0 {
+		t.Errorf("a task after the budget was spent waited %s, %v", nextWait, err)
 	}
-	p = &Priority{For: "graft deploy prod", Budget: newBudget(t, 100*time.Millisecond), Fail: true}
-	if _, _, err := wait(context.Background(), "build", p, testLoad, lockPath, &log); err == nil || !strings.Contains(err.Error(), "deploy.load_wait: budget exhausted") {
+	p = &Priority{For: "graft deploy prod", Budget: newBudget(t, budget), Fail: true}
+	if _, _, err := waitWithClock(context.Background(), "build", p); err == nil || !strings.Contains(err.Error(), "deploy.load_wait: budget exhausted") {
 		t.Errorf("fail when the budget is spent: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	if _, _, err := wait(ctx, "build", nil, testLoad, lockPath, &log); err == nil {
-		t.Error("a task without a priority started at load 30")
+	m := newMachine(load, &log, "build", "projectA:build")
+	sleepCalled := false
+	m.sleep = func(context.Context, time.Duration) error {
+		sleepCalled = true
+		return context.Canceled
+	}
+	if _, _, err := waitWithMachine(context.Background(), "build", "projectA:build", nil, load, lockPath, "", 0, 0, &log, "", m); !errors.Is(err, context.Canceled) || !sleepCalled {
+		t.Errorf("task without priority at load 30: err = %v, sleep called = %v; want context.Canceled from sleep", err, sleepCalled)
 	}
 }
 

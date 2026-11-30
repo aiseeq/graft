@@ -582,6 +582,12 @@ func Wait(ctx context.Context, name, kind string, p *Priority, l userconfig.Mach
 // cores when positive, else the profile's estimate.
 func WaitWithSettle(ctx context.Context, name, kind string, p *Priority, l userconfig.MachineLoad, lockPath, settleLockPath string, settleDuration time.Duration, cores float64, log io.Writer, pastLoad string) (admission Admission, release func() error, retErr error) {
 	m := newMachine(l, log, name, kind)
+	return waitWithMachine(ctx, name, kind, p, l, lockPath, settleLockPath, settleDuration, cores, log, pastLoad, m)
+}
+
+// waitWithMachine admits a task using m. Keeping machine construction outside
+// this function lets tests supply a deterministic clock and sleep.
+func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l userconfig.MachineLoad, lockPath, settleLockPath string, settleDuration time.Duration, cores float64, log io.Writer, pastLoad string, m *machine) (admission Admission, release func() error, retErr error) {
 	if pastLoad != "" {
 		m.pastLoad = pastLoad
 		if p == nil {
