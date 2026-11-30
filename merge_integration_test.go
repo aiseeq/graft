@@ -226,6 +226,88 @@ func TestMergeFastForwardPushesAllRemotes(t *testing.T) {
 	}
 }
 
+func TestMergeWithoutRemoteFastForwardsWithoutNetworkGit(t *testing.T) {
+	f := mergeRepoWithoutRemotes(t, "gate: []\n")
+	trace := filepath.Join(f.base, "git-trace.log")
+	f.env = append(f.env, "GIT_TRACE="+trace)
+	_ = os.Remove(trace)
+
+	out, code := f.graft("", "merge", "feature/PROJ-42")
+	if code != 0 {
+		t.Fatalf("merge: exit %d\n%s", code, out)
+	}
+	if !strings.Contains(out, "no remotes configured, nothing pushed") {
+		t.Errorf("missing local-only publish summary:\n%s", out)
+	}
+	if got := f.git("rev-parse", "HEAD"); got != f.git("rev-parse", "feature/PROJ-42") {
+		t.Errorf("trunk did not fast-forward to source: %s", got)
+	}
+	traceData, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatalf("read git trace: %v", err)
+	}
+	if strings.Contains(string(traceData), "git fetch") || strings.Contains(string(traceData), "git push") {
+		t.Errorf("merge invoked fetch or push:\n%s", traceData)
+	}
+}
+
+func TestMergeWithoutRemoteGateFailureLeavesTrunk(t *testing.T) {
+	f := mergeRepoWithoutRemotes(t, "gate:\n  - sh: 'echo LOCAL-GATE; exit 1'\n")
+	trace := filepath.Join(f.base, "git-trace.log")
+	f.env = append(f.env, "GIT_TRACE="+trace)
+	_ = os.Remove(trace)
+	trunk := f.git("rev-parse", "HEAD")
+
+	out, code := f.graft("", "merge", "feature/PROJ-42")
+	if code == 0 || !strings.Contains(out, "LOCAL-GATE") {
+		t.Fatalf("expected gate failure: exit %d\n%s", code, out)
+	}
+	if got := f.git("rev-parse", "HEAD"); got != trunk {
+		t.Errorf("trunk moved after gate failure: %s, want %s", got, trunk)
+	}
+}
+
+// TestMergeWithoutRemoteIgnoresStaleDeployRemoteRef: deploy.remote names a
+// remote the repository no longer has, and its remote-tracking refs were
+// left behind already holding the source; the trunk is still the local one,
+// so the gate runs on the candidate and its failure leaves the trunk alone.
+func TestMergeWithoutRemoteIgnoresStaleDeployRemoteRef(t *testing.T) {
+	f := mergeRepoWithoutRemotes(t, `envs: {local: {}}
+deploy:
+  remote: origin
+  targets:
+    prod: {env: local, run: [sh, d.sh], deployed_sha: {path: /x/prod}}
+gate:
+  - sh: 'echo LOCAL-GATE; exit 1'
+`)
+	f.git("update-ref", "refs/remotes/origin/main", f.git("rev-parse", "feature/PROJ-42"))
+	f.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	trunk := f.git("rev-parse", "HEAD")
+
+	out, code := f.graft("", "merge", "feature/PROJ-42")
+	if code == 0 || !strings.Contains(out, "LOCAL-GATE") {
+		t.Fatalf("expected the gate to run and fail: exit %d\n%s", code, out)
+	}
+	if got := f.git("rev-parse", "HEAD"); got != trunk {
+		t.Errorf("trunk moved without a passing gate: %s, want %s", got, trunk)
+	}
+}
+
+func mergeRepoWithoutRemotes(t *testing.T, gate string) *fixture {
+	t.Helper()
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none, reason: test}\n" + gate,
+		"base.txt":    "base\n",
+	})
+	f.mustPlainCommit("chore: base")
+	f.git("branch", "-m", "main")
+	f.git("switch", "-q", "-c", "feature/PROJ-42")
+	f.write("feature.txt", "source\n")
+	f.mustPlainCommit("feat: source")
+	f.git("switch", "-q", "main")
+	return f
+}
+
 func TestMergeAllowsSourceTrackingTheTrunk(t *testing.T) {
 	f := mergeRepo(t, "origin")
 	f.git("branch", "--set-upstream-to=origin/main", "feature/PROJ-42")

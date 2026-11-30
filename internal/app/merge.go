@@ -47,6 +47,7 @@ type mergeState struct {
 	mode                string
 	fastForward         bool
 	alreadyMerged       bool
+	noRemotes           bool
 	primary             string
 	mirrorErr           error
 	frozen              *activeFreeze
@@ -321,13 +322,26 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 	if err := st.recheckBeforePush(); err != nil {
 		return err
 	}
-	if err := st.push(); err != nil {
-		return err
+	if st.noRemotes {
+		a.printf("no remotes configured, nothing pushed")
+		if err := a.recordCommitAdvisoryAfterPush(st.w, st.resultCfg, st.frozen, st.advisoryFailed); err != nil {
+			st.mirrorErr = errors.Join(st.mirrorErr, err)
+		}
+	} else {
+		if err := st.push(); err != nil {
+			return err
+		}
 	}
 	if err := st.checkoutUnchanged(); err != nil {
+		if st.noRemotes {
+			return fmt.Errorf("checked %s; local %s stays at %s: %w; run `git switch %s && git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.trunk, st.local, err, st.trunk, st.R)
+		}
 		return fmt.Errorf("published %s to %s; local %s stays at %s: %w; run `git switch %s && git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.primary, st.trunk, st.local, err, st.trunk, st.R)
 	}
 	if err := st.advanceLocal(); err != nil {
+		if st.noRemotes {
+			return fmt.Errorf("checked %s; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.trunk, st.local, err, st.R)
+		}
 		return fmt.Errorf("published %s to %s; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.primary, st.trunk, st.local, err, st.R)
 	}
 	st.install()
@@ -406,14 +420,12 @@ func (s *mergeState) checkBeforeStart() error {
 	if err != nil {
 		return err
 	}
-	if len(s.allRemotes) == 0 {
-		return errors.New("graft merge requires at least one remote")
-	}
+	s.noRemotes = len(s.allRemotes) == 0
 	s.pushTo, err = pushRemotes(s.repo, s.cfg)
 	if err != nil {
 		return err
 	}
-	if len(s.pushTo) == 0 {
+	if !s.noRemotes && len(s.pushTo) == 0 {
 		return errors.New("graft merge requires at least one push remote")
 	}
 	s.branch, err = s.repo.Branch()
@@ -497,7 +509,7 @@ func (s *mergeState) fetchConfiguredRemotes() error {
 		return err
 	}
 	s.primary = primaryRemote(s.cfg, s.allRemotes, s.trunkRef)
-	if !slices.Contains(s.pushTo, s.primary) {
+	if !s.noRemotes && !slices.Contains(s.pushTo, s.primary) {
 		return fmt.Errorf("deploy remote %q, the trunk's primary remote, is absent from push.remotes", s.primary)
 	}
 	for _, r := range s.pushTo {
@@ -1581,6 +1593,9 @@ func primaryRemote(cfg *config.Config, remotes []string, trunkRef string) string
 		if strings.HasPrefix(trunkRef, remote+"/") {
 			return remote
 		}
+	}
+	if len(remotes) == 0 {
+		return ""
 	}
 	return remotes[0]
 }

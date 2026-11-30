@@ -349,8 +349,9 @@ func (a *App) cleanInRepository(ctx context.Context, root string, o WorktreeClea
 }
 
 // trunkRef is the trunk, which merged work must be in and work is synced
-// onto: --trunk, or the HEAD branch of the deploy remote, or of the only
-// remote, or without a remote a local branch (localTrunk).
+// onto: --trunk, or without a remote a local branch (localTrunk) whatever
+// deploy.remote names, since a remote-tracking ref left behind is stale; or
+// the HEAD branch of the deploy remote, or of the only remote.
 func trunkRef(repo *gitx.Repo, cfg *config.Config, flag string, remotes []string) (string, error) {
 	if flag != "" {
 		ok, err := repo.RevExists(flag)
@@ -364,12 +365,12 @@ func trunkRef(repo *gitx.Repo, cfg *config.Config, flag string, remotes []string
 	}
 	var remote string
 	switch {
+	case len(remotes) == 0:
+		return localTrunk(repo)
 	case cfg.Deploy != nil && cfg.Deploy.Remote != "":
 		remote = cfg.Deploy.Remote
 	case len(remotes) == 1:
 		remote = remotes[0]
-	case len(remotes) == 0:
-		return localTrunk(repo)
 	default:
 		return upstreamTrunk(repo, remotes)
 	}

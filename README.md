@@ -674,7 +674,7 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 | `graft check [--secrets \| --ignored-sources]` | check staged content and new ignore rules; `--secrets` scans secrets alone, `--ignored-sources` audits all ignored sources. Both work without `.graft.yaml` and use its settings when present |
 | `graft leaks <revision>…` | scan commits, including merge resolutions and messages (Git 2.36 or newer for merges), for the private names and terms of the user config (`leaks`) |
 | `graft gate` | run the gate commands (`go vet ./...` in every Go module first, see `go_vet`, then `go fix -diff ./...` with `go_fix`, `staticcheck` SA checks on changed lines with `staticcheck`, then `gofmt -l` with `go_fmt`) |
-| `graft merge [--mode rebase\|merge] [--no-deps --reason TEXT] [-m MESSAGE] <branch>` | build and check a trunk update in a temporary worktree, push it to configured remotes, then fast-forward the local trunk |
+| `graft merge [--mode rebase\|merge] [--no-deps --reason TEXT] [-m MESSAGE] <branch>` | build and check a trunk update in a temporary worktree, push it to configured remotes when present, then fast-forward the local trunk |
 | `graft hook pre-commit` / `prepare-commit-msg` / `post-merge` | what the installed hooks call |
 | `graft flags [status]` | is the flag raised: open journal events no exception mutes |
 | `graft flags show <id>` | one event in full; `<id>` is its id or a prefix only one open event has; a closed event takes its full UUID |
@@ -713,12 +713,15 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 
 ### graft merge
 
-Run `graft merge <branch>` on the local trunk. It fetches the configured push
-remotes, snapshots the trunk and source commits, builds a candidate in a
+Run `graft merge <branch>` on the local trunk. When remotes are configured, it
+fetches the configured push remotes; without remotes, it uses the local trunk
+and source commits without fetching. It builds a candidate in a
 temporary worktree, runs the result config's gate and content checks, runs
 `merge.deps`, pushes to the trunk's primary remote and mirrors, then
 fast-forwards the local trunk to the accepted result (`local main moved to
-<sha>`). It runs no install task: like `graft commit`, it warns when an
+<sha>`). Without remotes, it performs the same checks and local fast-forward
+without pushing, and prints `no remotes configured, nothing pushed`. It runs
+no install task: like `graft commit`, it warns when an
 installed Go binary is behind the new trunk and names the task that updates
 it. Go workspace and local replace neighbours are linked beside the temporary
 tree as they are for `graft worktree add`. A required primary remote must be in
