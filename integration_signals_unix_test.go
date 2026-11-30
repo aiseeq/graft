@@ -15,6 +15,7 @@ func watchTestSignals() func() {
 	go func() {
 		select {
 		case sig := <-ch:
+			cleanupTestRuntimeDir() // first: the temp dir cleanup may wait on a flock
 			cleanupTestTempDir()
 			signal.Stop(ch)
 			code := 1

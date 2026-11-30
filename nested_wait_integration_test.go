@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bufio"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +55,7 @@ func TestNestedGraftWaitCountsInParent(t *testing.T) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	time.Sleep(200 * time.Millisecond)
+	holdWhileOuterRuns(t, done, 200*time.Millisecond, log)
 	setRunnable(t, proc, 1)
 	if err := <-done; err != nil {
 		t.Fatalf("outer: %v\n%s", err, log.String())
@@ -87,7 +90,7 @@ func TestParallelNestedGraftWaitUnion(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	deadline := time.After(15 * time.Second)
-	for strings.Count(log.String(), "waiting") < 2 {
+	for !bothChildrenWaiting(t, filepath.Join(cache, "graft", "admissions.jsonl"), log.String()) {
 		select {
 		case err := <-done:
 			t.Fatalf("outer ended before both children waited: %v\n%s", err, log.String())
@@ -98,7 +101,7 @@ func TestParallelNestedGraftWaitUnion(t *testing.T) {
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
-	time.Sleep(200 * time.Millisecond)
+	holdWhileOuterRuns(t, done, 200*time.Millisecond, log)
 	setRunnable(t, proc, 1)
 	if err := <-done; err != nil {
 		t.Fatalf("outer: %v\n%s", err, log.String())
@@ -122,4 +125,78 @@ func TestParallelNestedGraftWaitUnion(t *testing.T) {
 		first.WaitS+second.WaitS-outer.WaitS < 0.1 {
 		t.Fatalf("overlapping waits: outer=%+v first=%+v second=%+v\n%s", outer, first, second, log.String())
 	}
+}
+
+// holdWhileOuterRuns keeps the machine busy for d so the waits that already
+// started go on together, and fails if the outer graft ends meanwhile: with
+// runnable still high, none of the graft processes may leave its wait.
+func holdWhileOuterRuns(t *testing.T, done <-chan error, d time.Duration, log *syncBuffer) {
+	t.Helper()
+	select {
+	case err := <-done:
+		t.Fatalf("outer ended while the machine was still busy: %v\n%s", err, log.String())
+	case <-time.After(d):
+	}
+}
+
+func bothChildrenWaiting(t *testing.T, path, output string) bool {
+	t.Helper()
+	pids := waitingAdmissionPIDs(t, path)
+	if len(pids) >= 2 {
+		return true
+	}
+	if len(pids) != 1 {
+		return false
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		const queueWait = "waiting in the load.lock queue behind graft work"
+		if !strings.Contains(line, queueWait) {
+			continue
+		}
+		at := strings.LastIndex(line, "pid ")
+		if at < 0 {
+			continue
+		}
+		fields := strings.Fields(line[at+4:])
+		if len(fields) == 0 {
+			continue // the line is still being written
+		}
+		pid, err := strconv.Atoi(strings.TrimSuffix(fields[0], ","))
+		if err == nil && pids[pid] {
+			return true
+		}
+	}
+	return false
+}
+
+func waitingAdmissionPIDs(t *testing.T, path string) map[int]bool {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		t.Fatalf("open admission journal: %v", err)
+	}
+	defer f.Close()
+	var records map[int]bool
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 4096), 4<<20)
+	for scanner.Scan() {
+		var rec struct {
+			PID     int    `json:"pid"`
+			Run     string `json:"run"`
+			Verdict string `json:"verdict"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &rec) == nil && rec.PID != 0 && rec.Run != "" && rec.Verdict == "wait" {
+			if records == nil {
+				records = make(map[int]bool)
+			}
+			records[rec.PID] = true
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("read admission journal: %v", err)
+	}
+	return records
 }

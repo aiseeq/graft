@@ -112,6 +112,34 @@ func cleanupTestTempDir() {
 	})
 }
 
+// makeTestRuntimeDir creates and registers the short runtime directory under
+// one lock, so a signal's cleanup either removes it or finds the tests
+// stopping and keeps it from being created.
+func makeTestRuntimeDir() (string, error) {
+	testRuntimeMu.Lock()
+	defer testRuntimeMu.Unlock()
+	if testRuntimeClosed {
+		return "", fmt.Errorf("integration runtime directory: the tests are stopping")
+	}
+	dir, err := os.MkdirTemp("/tmp", "graft-run-")
+	if err != nil {
+		return "", fmt.Errorf("integration runtime directory: %w", err)
+	}
+	testRuntimeDir = dir
+	return dir, nil
+}
+
+func cleanupTestRuntimeDir() {
+	testRuntimeMu.Lock()
+	defer testRuntimeMu.Unlock()
+	testRuntimeClosed = true
+	if testRuntimeDir == "" {
+		return
+	}
+	_ = os.RemoveAll(testRuntimeDir)
+	testRuntimeDir = ""
+}
+
 func withTestTempSweepLock(root string, fn func() error) error {
 	lock := flock.New(filepath.Join(root, ".graft-it-sweep.lock"))
 	if err := lock.Lock(); err != nil {

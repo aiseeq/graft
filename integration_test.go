@@ -32,15 +32,18 @@ import (
 const testGraftVersion = "v1.2.3-4-gabcdef0"
 
 var (
-	binDir       string
-	graftBin     string
-	helperBin    string
-	testEnv      []string
-	repoTemplate string
-	bareTemplate string
-	testTempDir  string
-	testTempLock *flock.Flock
-	testTempMu   sync.Mutex
+	binDir            string
+	graftBin          string
+	helperBin         string
+	testEnv           []string
+	repoTemplate      string
+	bareTemplate      string
+	testTempDir       string
+	testTempLock      *flock.Flock
+	testTempMu        sync.Mutex
+	testRuntimeDir    string
+	testRuntimeClosed bool
+	testRuntimeMu     sync.Mutex
 	// testClaudePID is the CLAUDE_PID of every process the tests start:
 	// this test process's pid (deadClaudeSession).
 	testClaudePID = strconv.Itoa(os.Getpid())
@@ -141,12 +144,14 @@ func setup(m *testing.M) (int, error) {
 	runtimeDir := filepath.Join(dir, "run")
 	diskSocket := filepath.Join(runtimeDir, "io-state.sock")
 	if len(diskSocket) >= 108 { // sockaddr_un.sun_path is 108 bytes, including NUL.
-		runtimeDir, err = os.MkdirTemp("/tmp", "graft-run-")
+		runtimeDir, err = makeTestRuntimeDir()
 		if err != nil {
-			return 0, fmt.Errorf("integration runtime directory: %w", err)
+			return 0, err
 		}
-		defer os.RemoveAll(runtimeDir)
+		defer cleanupTestRuntimeDir()
 		diskSocket = filepath.Join(runtimeDir, "io-state.sock")
+	} else if err := os.MkdirAll(runtimeDir, 0o755); err != nil {
+		return 0, fmt.Errorf("integration runtime directory: %w", err)
 	}
 	// The quiet mode of the machine the tests run on is not theirs either.
 	// The fake machine has a disk state source of its own that reports a
@@ -197,9 +202,8 @@ func setup(m *testing.M) (int, error) {
 // the integration tests run. Closing the listener stops the accept loop and
 // waits for any in-flight response before TestMain exits.
 func startTestDiskSource(path string) (net.Listener, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("integration disk source directory: %w", err)
-	}
+	// The directory is made by setup: a short one a signal has already
+	// removed is not made again here, so listening fails instead.
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		return nil, fmt.Errorf("listen for integration disk source: %w", err)
