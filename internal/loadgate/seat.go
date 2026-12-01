@@ -308,7 +308,7 @@ func (m *machine) resumeSpent(ctx context.Context, p *Priority, mark, from time.
 		// The refusal stands without the name.
 		noteErr = nil
 	}
-	return errors.Join(m.priorityExhausted(p), noteErr)
+	return errors.Join(m.priorityExhausted(ctx, p), noteErr)
 }
 
 // resumeSeat takes the seat's locks back after a pause or a priority ticket
@@ -324,7 +324,7 @@ func (m *machine) resumeSeat(ctx context.Context, p *Priority, mark *time.Time, 
 	if p != nil {
 		// The pause before is spent first: the budget left bounds the wait
 		// for the locks.
-		left, err := p.spend(*mark, from)
+		left, err := p.spend(ctx, *mark, from)
 		if err != nil {
 			if why != "" {
 				m.addWait(why, *mark, from)

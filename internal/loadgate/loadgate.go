@@ -295,9 +295,9 @@ func readBudgetState(path string) (budgetState, error) {
 	return parseBudgetState(remainingData, totalData, path, hasTotal)
 }
 
-func (p *Priority) budgetTotal() (total time.Duration, err error) {
+func (p *Priority) budgetTotal(ctx context.Context) (total time.Duration, err error) {
 	fl := flock.New(p.Budget + ".lock")
-	if err := fl.Lock(); err != nil {
+	if err := lockBudget(ctx, fl); err != nil {
 		return 0, fmt.Errorf("locking the budget for waiting %s: %w", p.Budget, err)
 	}
 	defer func() { err = errors.Join(err, fl.Unlock()) }()
@@ -525,12 +525,12 @@ func writeBudgetSpend(budget string, state budgetState, left time.Duration, span
 
 // spend takes the part of [from, to] not already counted from the shared wall-time budget.
 // Empty endpoints read the remaining budget without changing its watermark.
-func (p *Priority) spend(from, to time.Time) (left time.Duration, err error) {
+func (p *Priority) spend(ctx context.Context, from, to time.Time) (left time.Duration, err error) {
 	if p.Unlimited {
 		return unlimitedPriorityBudget, nil
 	}
 	fl := flock.New(p.Budget + ".lock")
-	if err := fl.Lock(); err != nil {
+	if err := lockBudget(ctx, fl); err != nil {
 		return 0, fmt.Errorf("locking the budget for waiting %s: %w", p.Budget, err)
 	}
 	defer func() { err = errors.Join(err, fl.Unlock()) }()
@@ -564,6 +564,39 @@ func (p *Priority) spend(from, to time.Time) (left time.Duration, err error) {
 		return 0, err
 	}
 	return left, nil
+}
+
+func lockBudget(ctx context.Context, fl *flock.Flock) error {
+	return lockBudgetWithTry(ctx, fl, fl.TryLock)
+}
+
+func lockBudgetWithTry(ctx context.Context, fl *flock.Flock, tryLock func() (bool, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, guardWait)
+	defer cancel()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ok, err := tryLock()
+		if err != nil {
+			return fmt.Errorf("locking the budget for waiting %s: %w", fl.Path(), err)
+		}
+		if ok {
+			return nil
+		}
+		timer := time.NewTimer(5 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 // Wait admits a heavy task and returns how long it waited and why, and the
@@ -631,7 +664,7 @@ func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l user
 		return m.admission(), released, err
 	}
 	if p != nil && behind != "" {
-		left, spendErr := p.spend(start, time.Now())
+		left, spendErr := p.spend(ctx, start, time.Now())
 		if spendErr != nil {
 			return m.admission(), released, errors.Join(spendErr, s.close())
 		}
@@ -655,7 +688,7 @@ func prioritySettleContext(ctx context.Context, m *machine, p *Priority, settleL
 	if p == nil {
 		return ctx, nil, false, nil
 	}
-	left, err := p.spend(time.Time{}, time.Time{})
+	left, err := p.spend(ctx, time.Time{}, time.Time{})
 	if err != nil {
 		return ctx, nil, false, err
 	}
@@ -771,7 +804,7 @@ func priorityQueueContext(ctx context.Context, m *machine, p *Priority, lockPath
 	if p == nil {
 		return ctx, func() {}, false, nil
 	}
-	left, err := p.spend(time.Time{}, time.Time{})
+	left, err := p.spend(ctx, time.Time{}, time.Time{})
 	if err != nil {
 		return ctx, func() {}, false, err
 	}
@@ -969,7 +1002,7 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 		return queuedFailure(m, behind, err, s)
 	}
 	if p != nil && queueWaited {
-		left, spendErr := p.spend(start, time.Now())
+		left, spendErr := p.spend(ctx, start, time.Now())
 		if spendErr != nil {
 			return queuedFailure(m, behind, spendErr, s)
 		}
@@ -1039,12 +1072,12 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 		}
 		if p != nil && waited {
 			var finished bool
-			spent, finished, err = m.spendPriorityWait(p, spent)
+			spent, finished, err = m.spendPriorityWait(ctx, p, spent)
 			if err != nil {
 				return err
 			}
 			if finished {
-				return m.priorityExhausted(p)
+				return m.priorityExhausted(ctx, p)
 			}
 		}
 		if b.why == "" {
@@ -1067,12 +1100,12 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 		waited = true
 		if p != nil {
 			var finished bool
-			spent, finished, err = m.spendPriorityWait(p, spent)
+			spent, finished, err = m.spendPriorityWait(ctx, p, spent)
 			if err != nil {
 				return err
 			}
 			if finished {
-				return m.priorityExhausted(p)
+				return m.priorityExhausted(ctx, p)
 			}
 		}
 		m.waits[b.why] += 0
@@ -1117,13 +1150,29 @@ func (m *machine) yieldToPriority(ctx context.Context, p *Priority, mark *time.T
 		return false, nil
 	}
 	admitCtx, cancel := ctx, context.CancelFunc(func() {})
-	if p != nil && m.priorityBudget <= 0 {
-		// With the budget spent, the guards' wait is bounded too.
-		admitCtx, cancel = context.WithTimeout(ctx, guardWait)
+	if p != nil {
+		left, err := p.spend(ctx, time.Time{}, time.Time{})
+		if err != nil {
+			return false, err
+		}
+		m.priorityBudget = left
+		if m.afterPriorityBudgetRead != nil {
+			m.afterPriorityBudgetRead()
+		}
+		admitWait := guardWait
+		if left > 0 {
+			admitWait = min(left, guardWait)
+		}
+		admitCtx, cancel = context.WithTimeout(ctx, admitWait)
 	}
 	admitted, err := m.seat.admitHere(admitCtx)
 	cancel()
-	if err != nil && p != nil && m.priorityBudget <= 0 {
+	if err != nil && p != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		left, spendErr := p.spend(ctx, time.Time{}, time.Time{})
+		if spendErr != nil {
+			return false, spendErr
+		}
+		m.priorityBudget = left
 		return false, m.guardFailure(ctx, p, "", err)
 	}
 	if err != nil || admitted {
@@ -1154,9 +1203,9 @@ func (m *machine) measureOrReserve(ctx context.Context, fresh bool, lockPath str
 	return reserve, nil
 }
 
-func (m *machine) spendPriorityWait(p *Priority, spent time.Time) (time.Time, bool, error) {
+func (m *machine) spendPriorityWait(ctx context.Context, p *Priority, spent time.Time) (time.Time, bool, error) {
 	now := m.now()
-	left, err := p.spend(spent, now)
+	left, err := p.spend(ctx, spent, now)
 	if err != nil {
 		return now, false, err
 	}
@@ -1166,8 +1215,8 @@ func (m *machine) spendPriorityWait(p *Priority, spent time.Time) (time.Time, bo
 	return now, true, nil
 }
 
-func (m *machine) priorityExhausted(p *Priority) error {
-	total, err := p.budgetTotal()
+func (m *machine) priorityExhausted(ctx context.Context, p *Priority) error {
+	total, err := p.budgetTotal(ctx)
 	amount := "unknown"
 	if err == nil {
 		amount = total.String()
@@ -1192,12 +1241,12 @@ func (m *machine) priorityExhausted(p *Priority) error {
 
 func (m *machine) priorityFailure(ctx context.Context, p *Priority, from, to time.Time) error {
 	if !from.IsZero() {
-		if _, err := p.spend(from, to); err != nil {
+		if _, err := p.spend(ctx, from, to); err != nil {
 			return err
 		}
 	}
 	refreshErr := m.refreshPriorityNow(ctx)
-	return errors.Join(m.priorityExhausted(p), refreshErr)
+	return errors.Join(m.priorityExhausted(ctx, p), refreshErr)
 }
 
 func (m *machine) noteQueueWait(path string, from, to time.Time) {
@@ -1238,7 +1287,7 @@ func (m *machine) reserveWaitPause(ctx context.Context, b busyness, p *Priority)
 		pause = min(pause, max(time.Until(deadline), 0))
 	}
 	if p != nil {
-		left, err := p.spend(time.Time{}, time.Time{})
+		left, err := p.spend(ctx, time.Time{}, time.Time{})
 		if err != nil {
 			return 0, err
 		}
@@ -2039,19 +2088,20 @@ type machine struct {
 	// when akit's half mode caps the configured runnable limit.
 	ignoreCPUPressure bool
 	// waits is how long admit waited, by why.
-	waits          Waits
-	waitSpans      []stats.WaitSpan
-	candidate      float64
-	candidateKnown bool
-	decision       admissionDecision
-	exitHatch      bool
-	exitHatchSince time.Time
-	exitHatchLast  time.Time
-	exitHatchAfter bool
-	lastWaitText   string
-	priorityBudget time.Duration
-	priorityNow    string
-	waitedBehind   string
+	waits                   Waits
+	waitSpans               []stats.WaitSpan
+	candidate               float64
+	candidateKnown          bool
+	decision                admissionDecision
+	exitHatch               bool
+	exitHatchSince          time.Time
+	exitHatchLast           time.Time
+	exitHatchAfter          bool
+	lastWaitText            string
+	priorityBudget          time.Duration
+	priorityNow             string
+	waitedBehind            string
+	afterPriorityBudgetRead func()
 	// seat is the task's place in the queues while it waits for the
 	// machine; nil reads the machine alone.
 	seat *seat

@@ -536,7 +536,7 @@ func TestRepeatedYieldsCountEachWaitOnce(t *testing.T) {
 		if out.err != nil {
 			t.Fatal(out.err)
 		}
-		left, err := p.spend(time.Time{}, time.Time{})
+		left, err := p.spend(context.Background(), time.Time{}, time.Time{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1389,6 +1389,197 @@ func TestSpentPriorityRefusedForAHeldQueueGuard(t *testing.T) {
 				assertQueueEmpty(t, settlePath)
 			}
 		})
+	}
+}
+
+func TestPriorityAdmissionGuardUsesCurrentBudget(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	p := &Priority{For: "projectA deploy", Budget: newBudget(t, time.Minute), Fail: true}
+	guard := flock.New(path + ".queue.lock")
+	var takeErr error
+	t.Cleanup(func() {
+		_ = guard.Unlock()
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	started := time.Now()
+	m := newMachine(testLoad, io.Discard, "spent", "projectA:spent")
+	m.afterPriorityBudgetRead = func() {
+		takeErr = writeAtomic(p.Budget, []byte("0"))
+		if takeErr == nil {
+			var ok bool
+			ok, takeErr = guard.TryLock()
+			if takeErr == nil && !ok {
+				takeErr = errors.New("queue guard was already held")
+			}
+		}
+	}
+	clock := time.Now()
+	m.now = func() time.Time { return clock }
+	done := make(chan waitOutcome, 1)
+	go func() {
+		adm, release, err := waitWithMachine(ctx, "spent", "projectA:spent", p, testLoad, path, "", 0, 0, io.Discard, "", m)
+		done <- waitOutcome{name: "spent", adm: adm, release: release, err: err}
+	}()
+	select {
+	case out := <-done:
+		took := time.Since(started)
+		releaseOutcome(t, out)
+		if takeErr != nil {
+			t.Fatal(takeErr)
+		}
+		if out.err == nil || !strings.Contains(out.err.Error(), "budget exhausted") {
+			t.Fatalf("admission with an exhausted budget and held guard = %v; want budget refusal", out.err)
+		}
+		if took > 1500*time.Millisecond {
+			t.Fatalf("refused after %s; want at most 1.5s", took.Round(time.Millisecond))
+		}
+		awaitNoHolder(t, path)
+	case <-time.After(1500 * time.Millisecond):
+		_ = guard.Unlock()
+		out := receiveOutcome(t, done, 3*time.Second, "priority admission after guard timeout")
+		releaseOutcome(t, out)
+		t.Fatalf("priority admission did not refuse within 1.5s; final error: %v", out.err)
+	}
+}
+
+func TestPriorityAdmissionGuardWaitBoundedByRemainingBudget(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	const remaining = 200 * time.Millisecond
+	const allowance = 400 * time.Millisecond
+	p := &Priority{For: "projectA deploy", Budget: newBudget(t, remaining), Fail: true}
+	guard := flock.New(path + ".queue.lock")
+	var takeErr error
+	t.Cleanup(func() { _ = guard.Unlock() })
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	started := time.Now()
+	m := newMachine(testLoad, io.Discard, "budget-bound", "projectA:budget-bound")
+	m.afterPriorityBudgetRead = func() {
+		var ok bool
+		ok, takeErr = guard.TryLock()
+		if takeErr == nil && !ok {
+			takeErr = errors.New("queue guard was already held")
+		}
+	}
+	clock := time.Now()
+	m.now = func() time.Time { return clock }
+	done := make(chan waitOutcome, 1)
+	go func() {
+		adm, release, err := waitWithMachine(ctx, "budget-bound", "projectA:budget-bound", p, testLoad, path, "", 0, 0, io.Discard, "", m)
+		done <- waitOutcome{name: "budget-bound", adm: adm, release: release, err: err}
+	}()
+	select {
+	case out := <-done:
+		took := time.Since(started)
+		releaseOutcome(t, out)
+		if takeErr != nil || !guard.Locked() {
+			t.Fatalf("the queue guard was not held: %v", takeErr)
+		}
+		if out.err == nil {
+			t.Fatal("admission succeeded past the held queue guard")
+		}
+		if took > remaining+allowance {
+			t.Fatalf("guard wait returned after %s; want at most %s", took.Round(time.Millisecond), remaining+allowance)
+		}
+		awaitNoHolder(t, path)
+	case <-time.After(remaining + allowance):
+		_ = guard.Unlock()
+		out := receiveOutcome(t, done, 3*time.Second, "priority admission bounded by remaining budget")
+		releaseOutcome(t, out)
+		t.Fatalf("priority admission did not refuse within %s; final error: %v", remaining+allowance, out.err)
+	}
+}
+
+func TestPrioritySpendBudgetLockHonorsCancellation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "budget.lock")
+	guard := flock.New(path)
+	ok, err := guard.TryLock()
+	if err != nil || !ok {
+		t.Fatalf("take budget lock = %v, %v", ok, err)
+	}
+	t.Cleanup(func() { _ = guard.Unlock() })
+	contender := flock.New(path)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	attempted := make(chan struct{})
+	done := make(chan error, 1)
+	started := time.Now()
+	go func() {
+		done <- lockBudgetWithTry(ctx, guard, func() (bool, error) {
+			ok, err := contender.TryLock()
+			select {
+			case <-attempted:
+			default:
+				close(attempted)
+			}
+			return ok, err
+		})
+	}()
+	select {
+	case <-attempted:
+		cancel()
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("budget lock did not attempt acquisition")
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled budget-lock wait = %v; want context.Canceled", err)
+		}
+		if took := time.Since(started); took > 100*time.Millisecond {
+			t.Fatalf("budget-lock wait returned after %s; want at most 100ms", took.Round(time.Millisecond))
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("budget-lock wait ignored cancellation for at least 100ms")
+	}
+	if err := guard.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrioritySpendBudgetLockHasDeadlineWithoutCancellation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "budget.lock")
+	guard := flock.New(path)
+	ok, err := guard.TryLock()
+	if err != nil || !ok {
+		t.Fatalf("take budget lock = %v, %v", ok, err)
+	}
+	t.Cleanup(func() { _ = guard.Unlock() })
+	contender := flock.New(path)
+	attempted := make(chan struct{})
+	started := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		done <- lockBudgetWithTry(context.Background(), guard, func() (bool, error) {
+			ok, err := contender.TryLock()
+			select {
+			case <-attempted:
+			default:
+				close(attempted)
+			}
+			return ok, err
+		})
+	}()
+	select {
+	case <-attempted:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("budget lock did not attempt acquisition")
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("budget-lock wait = %v; want context.DeadlineExceeded", err)
+		}
+		if took := time.Since(started); took > guardWait+500*time.Millisecond {
+			t.Fatalf("budget-lock wait returned after %s; want at most %s", took.Round(time.Millisecond), guardWait+500*time.Millisecond)
+		}
+	case <-time.After(guardWait + 500*time.Millisecond):
+		t.Fatal("budget-lock wait exceeded its deadline")
 	}
 }
 
