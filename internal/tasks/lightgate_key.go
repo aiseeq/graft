@@ -15,7 +15,7 @@ import (
 // These sections do not affect the gate's execution or local resource cost.
 var lightGateKeyExcluded = []string{
 	"version", "ticket", "push", "checks", "commit", "merge", "deploy",
-	"release_notes", "release", "flags", "limits", "worktree",
+	"release_notes", "release", "flags", "limits", "worktree", "past_load",
 }
 
 func lightGateKey(cfg *config.Config) (string, error) {

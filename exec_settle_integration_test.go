@@ -147,3 +147,85 @@ func startExecSettle(t *testing.T, f *fixture, settle string, ms int) *exec.Cmd 
 		}
 	}
 }
+
+// TestProjectPastLoadKey: past_load in .graft.yaml gives every heavy run of
+// the project the --past-load admission with no flag, the gate's tasks too,
+// and a flag on the command wins over the key.
+func TestProjectPastLoadKey(t *testing.T) {
+	reason := "tl 43d8f021:488"
+	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\npast_load: \"" + reason + "\"\n" +
+		"tasks:\n  build:\n    heavy: true\n    run: [" + helperStep("ok") + "]\ngate:\n  - task: build\n"})
+	userConfig := filepath.Join(t.TempDir(), "user-config")
+	writeUserConfig(t, userConfig, "")
+	cache := t.TempDir()
+	f.env = append(f.env, "XDG_CONFIG_HOME="+userConfig, "APPDATA="+userConfig, "XDG_CACHE_HOME="+cache, "LOCALAPPDATA="+cache)
+	keyReason := ".graft.yaml past_load: " + reason
+	for _, args := range [][]string{{"gate"}, {"exec", "--heavy", "--", helperBin, "ok"}} {
+		if out, code := f.graft("", args...); code != 0 || !strings.Contains(out, "passed CPU load limit by --past-load ("+keyReason+")") {
+			t.Fatalf("graft %q with past_load: exit %d\n%s", args, code, out)
+		}
+	}
+	flag := "tl dd4a9367:6208"
+	if out, code := f.graft("", "build", "--no-cache", "--past-load", flag); code != 0 || !strings.Contains(out, "passed CPU load limit by --past-load ("+flag+")") || strings.Contains(out, keyReason) {
+		t.Fatalf("graft build --past-load over the key: exit %d\n%s", code, out)
+	}
+	data, err := os.ReadFile(filepath.Join(cache, "graft", "stats.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := map[string]bool{}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		var row struct {
+			Kind     string `json:"kind"`
+			Task     string `json:"task"`
+			PastLoad string `json:"past_load"`
+		}
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatalf("decode stats line: %v", err)
+		}
+		if row.Kind == "task" && row.PastLoad == keyReason {
+			tasks[row.Task] = true
+		}
+	}
+	if !tasks["build"] || len(tasks) < 2 {
+		t.Errorf("stats.jsonl tasks with the key's past_load = %v; want build and exec", tasks)
+	}
+	journal, err := os.ReadFile(filepath.Join(cache, "graft", "admissions.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted := 0
+	for line := range strings.SplitSeq(strings.TrimSpace(string(journal)), "\n") {
+		var rec struct {
+			Verdict  string `json:"verdict"`
+			PastLoad string `json:"past_load"`
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("decode admission %q: %v", line, err)
+		}
+		if rec.Verdict == "admitted" && rec.PastLoad == keyReason {
+			admitted++
+		}
+	}
+	if admitted < 2 {
+		t.Errorf("admissions.jsonl: %d admissions with the key's past_load, want gate's build and exec\n%s", admitted, journal)
+	}
+}
+
+func TestProjectPastLoadKeyNeedsReason(t *testing.T) {
+	for _, value := range []string{`" "`, `"-x"`} {
+		f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\npast_load: " + value + "\n"})
+		if out, code := f.graft("", "gate"); code == 0 || !strings.Contains(out, "past_load: must be a reason") {
+			t.Errorf("past_load: %s: exit %d, want refusal\n%s", value, code, out)
+		}
+	}
+}
+
+func TestMergePastLoadNeedsReason(t *testing.T) {
+	f := execSettleRepo(t)
+	for _, args := range [][]string{{"merge", "--past-load", "", "topic"}, {"merge", "--past-load", "--", "topic"}} {
+		if out, code := f.graft("", args...); code == 0 || !strings.Contains(out, "--past-load requires REASON") {
+			t.Errorf("graft %q: exit %d, want usage\n%s", args, code, out)
+		}
+	}
+}

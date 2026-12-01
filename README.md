@@ -297,7 +297,7 @@ queued tasks and passes a holder that waits for the load, as above. It skips the
 live-reservation and unseen-core forecast checks, then writes its own normal
 live CPU reservation under the queue lock. Quiet mode, disk freeze, IO
 pressure, dirty/writeback limits, and memory pressure while swapping still
-block it. The option is available on `graft commit`, `graft <task>` and
+block it. The option is available on `graft commit`, `graft merge`, `graft <task>` and
 `graft run <task>`, `graft exec --heavy`, and `graft deploy <target>`. A
 `remote_heavy` step on another host uses that host's ordinary queue. The
 admitted task's existing `GRAFT_ADMITTED` behavior for its steps and nested
@@ -307,6 +307,13 @@ it covers the runs that instruction names — one top-level run unless the user
 named more, such as every task of one release — and a run outside that scope
 needs a new instruction.
 `REASON` must point to that instruction, for example `tl dd4a9367:6208`.
+When the user's instruction covers every heavy run of a project until further
+notice, `past_load: REASON` at the top of its `.graft.yaml` gives every heavy
+run of the project the same admission, with no flag: commit, merge, gate,
+tasks, `exec --heavy`, deploy, nested runs and runs started by other tools
+in the project's trees. The admission's `past_load` field reads
+`.graft.yaml past_load: REASON`; a `--past-load` on the command wins over the
+key. Remove the key when the instruction ends.
 Ctrl-C, SIGTERM, or an unignored SIGHUP stops the wait and command. If both
 caller output pipes close, graft stops them too; deploy keeps its existing
 signal behavior.
@@ -683,7 +690,7 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 | `graft check [--secrets \| --ignored-sources]` | check staged content and new ignore rules; `--secrets` scans secrets alone, `--ignored-sources` audits all ignored sources. Both work without `.graft.yaml` and use its settings when present |
 | `graft leaks <revision>…` | scan commits, including merge resolutions and messages (Git 2.36 or newer for merges), for the private names and terms of the user config (`leaks`) |
 | `graft gate` | run the gate commands (`go vet ./...` in every Go module first, see `go_vet`, then `go fix -diff ./...` with `go_fix`, `staticcheck` SA checks on changed lines with `staticcheck`, then `gofmt -l` with `go_fmt`) |
-| `graft merge [--mode rebase\|merge] [--no-deps --reason TEXT] [-m MESSAGE] <branch>` | build and check a trunk update in a temporary worktree, push it to configured remotes when present, then fast-forward the local trunk |
+| `graft merge [--mode rebase\|merge] [--no-deps --reason TEXT] [-m MESSAGE] [--past-load REASON] <branch>` | build and check a trunk update in a temporary worktree, push it to configured remotes when present, then fast-forward the local trunk |
 | `graft hook pre-commit` / `prepare-commit-msg` / `post-merge` | what the installed hooks call |
 | `graft flags [status]` | is the flag raised: open journal events no exception mutes |
 | `graft flags show <id>` | one event in full; `<id>` is its id or a prefix only one open event has; a closed event takes its full UUID |

@@ -100,6 +100,10 @@ type Config struct {
 	Tools        map[string]*Tool    `yaml:"tools"`
 	Worktree     Worktree            `yaml:"worktree"`
 	RemoteHeavy  *RemoteHeavy        `yaml:"remote_heavy"`
+	// PastLoad is the user's standing authorization for every heavy run of
+	// the project to pass CPU load limits, as --past-load does for one run:
+	// the reason refers to the user's word.
+	PastLoad string `yaml:"past_load"`
 }
 
 // Merge configures tasks that run around graft merge.
@@ -499,6 +503,9 @@ func (c *Config) validateLimits() error {
 	}
 	if c.Limits.Task != nil && *c.Limits.Task <= 0 {
 		return errors.New("limits.task: must be positive")
+	}
+	if c.PastLoad != "" && (strings.TrimSpace(c.PastLoad) == "" || strings.HasPrefix(c.PastLoad, "-")) {
+		return errors.New("past_load: must be a reason referring to the user's word")
 	}
 	return nil
 }

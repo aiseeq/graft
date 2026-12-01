@@ -400,10 +400,21 @@ func mergeCmd(ctx context.Context, a *app.App, args []string) error {
 	fs.BoolVar(&o.NoDeps, "no-deps", false, "skip merge.deps")
 	fs.StringVar(&o.NoDepsReason, "reason", "", "reason for skipping merge.deps")
 	fs.StringVar(&o.Message, "m", "", "merge commit message (requires --mode merge)")
+	pastLoad := fs.String("past-load", "", "pass CPU load limits with a reference to the user's authorization")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
 	}
+	pastLoadSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "past-load" {
+			pastLoadSet = true
+		}
+	})
+	if pastLoadSet && !validPastLoadReason(*pastLoad) {
+		return fmt.Errorf("%w: --past-load requires REASON", errUsage)
+	}
+	a.PastLoad = *pastLoad
 	if len(pos) != 1 {
 		return usageOf("merge", "")
 	}
