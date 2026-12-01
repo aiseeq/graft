@@ -95,6 +95,9 @@ func commitHowTo(cfg *config.Config) string {
 // ProjectHelp lists described or confirmed tasks and the project's services.
 func (a *App) ProjectHelp(cfg *config.Config) error {
 	var b strings.Builder
+	if len(cfg.Services) > 0 || cfg.TestDB != nil {
+		b.WriteString("graft: service start_timeout and test_db ready_timeout set how often a long readiness wait is reported; a live process or container is awaited until ready, and only its exit or context cancellation fails the wait.\n")
+	}
 	var goTests []string
 	for _, name := range slices.Sorted(maps.Keys(cfg.Tasks)) {
 		t := cfg.Tasks[name]

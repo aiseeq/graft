@@ -30,8 +30,8 @@ func TestMain(m *testing.M) {
 }
 
 func TestFailedStartStopsServiceAndChild(t *testing.T) {
-	t.Run("not listening", func(t *testing.T) {
-		failedStartStopsChild(t, "echo $$ > leader\nsleep 30 &\necho $! > child\nwait\n", "not listening")
+	t.Run("leader exits before readiness", func(t *testing.T) {
+		failedStartStopsChild(t, "echo $$ > leader\nsleep 30 &\necho $! > child\nsleep 0.1\nexit 1\n", "exited before listening")
 	})
 	// The leader exits first: its child is reparented outside graft and is
 	// reached only through its process group.
@@ -84,7 +84,7 @@ func failedStartStopsChild(t *testing.T, body, want string) {
 	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s := &config.Service{Run: config.Command{Argv: []string{"sh", script}}, Log: "service.log", PIDFile: "service.pid", Addr: addr, StartTimeout: 2 * time.Second}
+	s := &config.Service{Run: config.Command{Argv: []string{"sh", script}}, Log: "service.log", PIDFile: "service.pid", Addr: addr, StartTimeout: 30 * time.Second}
 	cfg := &config.Config{Services: map[string]*config.Service{"svc": s}}
 	m := New(dir, cfg, nil, io.Discard)
 	ctx := t.Context()
@@ -940,7 +940,7 @@ func TestWaitStartedSeesExitAtDeadlineShorterThanTick(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 		}
-		m := &Manager{}
+		m := &Manager{Log: io.Discard}
 		if err := m.waitStarted(t.Context(), s, "", pid, stat.Start, make(chan error, 1)); err == nil || !strings.Contains(err.Error(), "exited at start") {
 			t.Fatalf("start error = %v, want exited-at-start error", err)
 		}
@@ -948,7 +948,7 @@ func TestWaitStartedSeesExitAtDeadlineShorterThanTick(t *testing.T) {
 	// Without a start time the exit is the Wait result: ready together with
 	// the deadline, it wins the select every time, not at random.
 	t.Run("proc=false", func(t *testing.T) {
-		m := &Manager{}
+		m := &Manager{Log: io.Discard}
 		for range 100 {
 			result := make(chan error, 1)
 			result <- errors.New("service exited")
@@ -960,6 +960,46 @@ func TestWaitStartedSeesExitAtDeadlineShorterThanTick(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestWaitStartedContinuesPastReportIntervalUntilReady(t *testing.T) {
+	cmd := startTestSleep(t)
+	stat, err := akitproc.ReadStat("/proc", cmd.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := reservation.Addr().String()
+	if err := reservation.Close(); err != nil {
+		t.Fatal(err)
+	}
+	log := &syncLog{}
+	m := &Manager{Log: log}
+	s := &config.Service{StartTimeout: 20 * time.Millisecond}
+	ready := make(chan net.Listener, 1)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		listener, err := net.Listen("tcp", addr)
+		if err == nil {
+			ready <- listener
+		}
+	}()
+	err = m.waitStarted(t.Context(), s, addr, cmd.Process.Pid, stat.Start, make(chan error, 1))
+	if err != nil {
+		t.Fatalf("waitStarted: %v", err)
+	}
+	select {
+	case listener := <-ready:
+		_ = listener.Close()
+	case <-time.After(time.Second):
+		t.Fatal("delayed listener did not start")
+	}
+	if got := log.String(); !strings.Contains(got, "waiting for service readiness") || !strings.Contains(got, "not listening on "+addr) {
+		t.Fatalf("wait log = %q, want periodic message with last readiness error", got)
+	}
 }
 
 func TestOldPIDWithoutStartWarnsForRemainingSessionMembers(t *testing.T) {

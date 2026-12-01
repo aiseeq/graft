@@ -3,9 +3,11 @@ package services
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/execx"
@@ -70,29 +72,52 @@ func (m *Manager) startUnit(ctx context.Context, name string, s *config.Service)
 	if _, err := systemctl(ctx, "start", s.SystemdUnit); err != nil {
 		return fmt.Errorf("%s: %w (see graft logs %s)", name, err, name)
 	}
-	ready, err := waitFor(ctx, s.StartTimeout, func() (bool, error) {
-		_, state, err := unitState(ctx, s.SystemdUnit)
-		switch {
-		case err != nil:
-			return false, err
-		case state == "failed":
-			return false, fmt.Errorf("%s: %s failed (see graft logs %s)", name, s.SystemdUnit, name)
-		case state != "active":
-			return false, nil
-		case addr == "":
-			return true, nil
-		default:
-			return listening(addr)
+	startedAt := time.Now()
+	nextReport := startedAt.Add(s.StartTimeout)
+	lastErr := fmt.Errorf("%s is not ready", s.SystemdUnit)
+	for {
+		ready, stateErr := checkUnitReadiness(ctx, name, s.SystemdUnit, addr)
+		if stateErr != nil {
+			if errors.Is(stateErr, errServiceExitedBeforeReady) {
+				return stateErr
+			}
+			lastErr = stateErr
+		} else if ready {
+			break
+		} else if addr != "" {
+			lastErr = fmt.Errorf("not listening on %s", addr)
 		}
-	})
-	if err != nil {
-		return err
-	}
-	if !ready {
-		return fmt.Errorf("%s: %s not ready after %s (see graft logs %s)", name, s.SystemdUnit, s.StartTimeout, name)
+		if !time.Now().Before(nextReport) {
+			m.logf("graft: waiting for service readiness (%s): waited %s; last check: %v\n", s.SystemdUnit, time.Since(startedAt).Round(100*time.Millisecond), lastErr)
+			nextReport = time.Now().Add(s.StartTimeout)
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
 	}
 	m.logf("graft: started %s (%s)\n", name, s.SystemdUnit)
 	return nil
+}
+
+func checkUnitReadiness(ctx context.Context, name, unit, addr string) (bool, error) {
+	_, state, err := unitState(ctx, unit)
+	if err != nil {
+		return false, err
+	}
+	if state == "failed" || state == "inactive" {
+		return false, serviceExitedBeforeReadyError{message: fmt.Sprintf("%s: %s %s (see graft logs %s)", name, unit, state, name)}
+	}
+	if state != "active" {
+		return false, nil
+	}
+	if addr == "" {
+		return true, nil
+	}
+	return listening(addr)
 }
 
 func (m *Manager) stopUnit(ctx context.Context, name string, s *config.Service) error {

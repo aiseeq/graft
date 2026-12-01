@@ -1,0 +1,120 @@
+package services
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/config"
+)
+
+func TestStartUnitWaitsPastReportInterval(t *testing.T) {
+	dir := fakeSystemctl(t, "delayed")
+	var log strings.Builder
+	m := &Manager{Log: &log}
+	s := &config.Service{SystemdUnit: "graft-test.service", StartTimeout: 20 * time.Millisecond}
+
+	if err := m.startUnit(t.Context(), "svc", s); err != nil {
+		t.Fatalf("startUnit: %v", err)
+	}
+	if got := log.String(); !strings.Contains(got, "waiting for service readiness") {
+		t.Fatalf("log = %q, want readiness wait message", got)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "checks")); err != nil || strings.TrimSpace(string(got)) != "3" {
+		t.Fatalf("readiness checks = %q, %v; want 3 checks through active state", got, err)
+	}
+}
+
+func TestStartUnitFailsAsSoonAsUnitFails(t *testing.T) {
+	fakeSystemctl(t, "failed")
+	m := &Manager{Log: io.Discard}
+	s := &config.Service{SystemdUnit: "graft-test.service", StartTimeout: time.Second}
+	started := time.Now()
+
+	err := m.startUnit(t.Context(), "svc", s)
+	if err == nil || !strings.Contains(err.Error(), "failed") {
+		t.Fatalf("startUnit error = %v, want failed unit", err)
+	}
+	if elapsed := time.Since(started); elapsed >= 500*time.Millisecond {
+		t.Fatalf("startUnit waited %s after unit failed", elapsed)
+	}
+}
+
+func TestStartUnitStopsWaitingWhenContextIsCanceled(t *testing.T) {
+	dir := fakeSystemctl(t, "activating")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m := &Manager{Log: io.Discard}
+	s := &config.Service{SystemdUnit: "graft-test.service", StartTimeout: 20 * time.Millisecond}
+	result := make(chan error, 1)
+	go func() { result <- m.startUnit(ctx, "svc", s) }()
+
+	checks := filepath.Join(dir, "checks")
+	deadline := time.Now().Add(time.Second)
+	for {
+		if _, err := os.Stat(checks); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("systemctl readiness check did not run")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
+			t.Fatalf("startUnit error = %v, want context cancellation", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("startUnit did not stop after context cancellation")
+	}
+}
+
+func fakeSystemctl(t *testing.T, mode string) string {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+case "$2" in
+start)
+  : > "$GRAFT_FAKE_SYSTEMCTL_DIR/started"
+  ;;
+show)
+  if [ "$3" = "--property=NeedDaemonReload" ]; then
+    printf 'NeedDaemonReload=no\n'
+  elif [ ! -f "$GRAFT_FAKE_SYSTEMCTL_DIR/started" ]; then
+    printf 'MainPID=0\nActiveState=inactive\n'
+  else
+    n=0
+    if [ -f "$GRAFT_FAKE_SYSTEMCTL_DIR/checks" ]; then
+      read n < "$GRAFT_FAKE_SYSTEMCTL_DIR/checks"
+    fi
+    n=$((n + 1))
+    printf '%s\n' "$n" > "$GRAFT_FAKE_SYSTEMCTL_DIR/checks"
+    state=activating
+    case "$GRAFT_FAKE_SYSTEMCTL_MODE" in
+    delayed) [ "$n" -ge 3 ] && state=active ;;
+    failed) state=failed ;;
+    esac
+    printf 'MainPID=123\nActiveState=%s\n' "$state"
+  fi
+  ;;
+esac
+`
+	path := filepath.Join(bin, "systemctl")
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GRAFT_FAKE_SYSTEMCTL_DIR", dir)
+	t.Setenv("GRAFT_FAKE_SYSTEMCTL_MODE", mode)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return dir
+}

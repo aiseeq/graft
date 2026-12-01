@@ -1866,7 +1866,7 @@ services:
     addr: ':${API_PORT}'         # ${KEY} from the environment or .env; start waits until it accepts connections, stop until it is free
     pidfile: tmp/api.pid
     log: tmp/api.log             # appended to, one header line per start
-    start_timeout: 30s           # default 30s
+    start_timeout: 30s           # default 30s; readiness report interval, not a failure deadline
     stop: "curl -fsS -X POST http://localhost:8080/stop" # optional shell command
     stop_timeout: 10s            # default 10s to stop gracefully, then signals
     lock: work-tree              # held for writing while starting or stopping
@@ -1878,8 +1878,10 @@ services:
 ```
 
 `graft start` refuses an address something else already listens on, waits
-for the process to listen (without `addr`: to survive a second) and shows the
-end of the log when it dies instead. When configured, `stop` runs as a shell
+for the process to listen (without `addr`: to survive a second). `start_timeout`
+sets how often it reports that readiness is still pending, including the last
+check error; a live process keeps being checked until it listens. The wait fails
+if the process exits or its context is canceled. When configured, `stop` runs as a shell
 command from the project root with the service environment and `.env` values.
 The stop command and service share one `stop_timeout` deadline. If the command
 fails or the service does not exit before it, `graft stop` sends SIGTERM to the
@@ -1906,14 +1908,17 @@ test_db:
   migrations: migrations          # optional: a source database per set of migration files
   migrate: [go, run, ./cmd/migrate, up]   # run after up with the DSN in dsn_var
   dsn_var: TEST_DB_DSN           # default
-  ready_timeout: 60s             # default
+  ready_timeout: 60s             # default; readiness report interval, not a failure deadline
 ```
 
 A task with `test_db: true` gets the DSN in `dsn_var`. If that variable is
 already set (a CI service container) graft uses it, after checking that it
 names `database`; a DSN left over from real work never reaches the tests.
 Otherwise graft starts the container (creating it if needed), waits for
-`pg_isready`, runs `migrate` and, when `.env` exists, keeps `dsn_var` there
+`pg_isready`, reports every `ready_timeout` while readiness is pending (with
+the last check error), and continues while the container is running. The wait
+fails if the container stops or disappears, or its context is canceled. It then
+runs `migrate` and, when `.env` exists, keeps `dsn_var` there
 in step for tests started from an IDE. In `migrate`, `${<dsn_var>}` (say
 `${TEST_DB_DSN}`) is the DSN of the database just brought up, whatever `.env`
 holds; other `${KEY}` are looked up as usual. A container created with other

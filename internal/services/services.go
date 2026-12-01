@@ -302,12 +302,16 @@ func (m *Manager) command(name string, s *config.Service) (*exec.Cmd, *os.File, 
 // considered started: bad config usually kills a process sooner.
 const aliveGrace = time.Second
 
+var errServiceExitedBeforeReady = errors.New("service exited before readiness")
+
+type serviceExitedBeforeReadyError struct{ message string }
+
+func (e serviceExitedBeforeReadyError) Error() string { return e.message }
+func (e serviceExitedBeforeReadyError) Unwrap() error { return errServiceExitedBeforeReady }
+
 func (m *Manager) waitStarted(ctx context.Context, s *config.Service, addr string, pid int, start string, waitResult chan error) error {
-	deadline := time.NewTimer(min(aliveGrace, s.StartTimeout))
-	if addr != "" {
-		deadline.Stop()
-		deadline.Reset(s.StartTimeout)
-	}
+	startedAt := time.Now()
+	deadline := time.NewTimer(s.StartTimeout)
 	defer deadline.Stop()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
@@ -319,30 +323,9 @@ func (m *Manager) waitStarted(ctx context.Context, s *config.Service, addr strin
 	if start == "" {
 		waited = waitResult
 	}
-	gone := func() error {
-		if start == "" {
-			return serviceStartExitWithoutStart(pid, waited, waitResult, addr)
-		}
-		exited, err := serviceExited(pid, start)
-		if err != nil {
-			return err
-		}
-		if exited {
-			return serviceStartExitError(addr)
-		}
-		return nil
-	}
-	// A process exit can be ready together with the deadline, and select
-	// picks among ready cases at random: the deadline takes the exit first
-	// rather than accept a service that has already stopped.
-	exitedNow := func() error {
-		select {
-		case waitErr := <-waited:
-			waitResult <- waitErr
-			return fmt.Errorf("%w: %v", serviceStartExitError(addr), waitErr)
-		default:
-			return nil
-		}
+	lastErr := fmt.Errorf("still waiting for the service to start")
+	if addr != "" {
+		lastErr = fmt.Errorf("not listening on %s", addr)
 	}
 	for {
 		select {
@@ -350,53 +333,73 @@ func (m *Manager) waitStarted(ctx context.Context, s *config.Service, addr strin
 			waitResult <- waitErr
 			return fmt.Errorf("%w: %v", serviceStartExitError(addr), waitErr)
 		case <-deadline.C:
-			if err := exitedNow(); err != nil {
+			ready, err := checkServiceReadiness(pid, start, waited, waitResult, addr, startedAt)
+			if errors.Is(err, errServiceExitedBeforeReady) {
 				return err
 			}
-			if err := gone(); err != nil {
-				return err
-			}
-			if addr == "" {
+			if ready {
 				return nil
 			}
-			return fmt.Errorf("not listening on %s after %s", addr, s.StartTimeout)
+			if err != nil {
+				lastErr = err
+			}
+			m.logf("graft: waiting for service readiness (%s): waited %s; last check: %v\n", addr, time.Since(startedAt).Round(100*time.Millisecond), lastErr)
+			deadline.Reset(s.StartTimeout)
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:
-			if err := gone(); err != nil {
+			ready, err := checkServiceReadiness(pid, start, waited, waitResult, addr, startedAt)
+			if errors.Is(err, errServiceExitedBeforeReady) {
 				return err
 			}
-			if addr != "" {
-				up, err := listening(addr)
-				if err != nil {
-					return err
-				}
-				if up {
-					return nil
-				}
+			if ready {
+				return nil
+			}
+			if err != nil {
+				lastErr = err
 			}
 		}
 	}
 }
 
-func serviceStartExitWithoutStart(pid int, waited <-chan error, waitResult chan error, addr string) error {
-	exited, err := serviceExitedWithoutStart(pid)
+func checkServiceReadiness(pid int, start string, waited <-chan error, waitResult chan error, addr string, startedAt time.Time) (bool, error) {
+	if start == "" {
+		exited, err := serviceExitedWithoutStart(pid)
+		if err != nil {
+			return false, err
+		}
+		if exited {
+			waitErr := <-waited
+			waitResult <- waitErr
+			return false, fmt.Errorf("%w: %v", serviceStartExitError(addr), waitErr)
+		}
+	} else {
+		exited, err := serviceExited(pid, start)
+		if err != nil {
+			return false, err
+		}
+		if exited {
+			return false, serviceStartExitError(addr)
+		}
+	}
+	if addr == "" {
+		return time.Since(startedAt) >= aliveGrace, nil
+	}
+	up, err := listening(addr)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if !exited {
-		return nil
+	if !up {
+		return false, fmt.Errorf("not listening on %s", addr)
 	}
-	waitErr := <-waited
-	waitResult <- waitErr
-	return fmt.Errorf("%w: %v", serviceStartExitError(addr), waitErr)
+	return true, nil
 }
 
 func serviceStartExitError(addr string) error {
 	if addr == "" {
-		return fmt.Errorf("exited at start")
+		return serviceExitedBeforeReadyError{message: "exited at start"}
 	}
-	return fmt.Errorf("exited before listening on %s", addr)
+	return serviceExitedBeforeReadyError{message: fmt.Sprintf("exited before listening on %s", addr)}
 }
 
 func serviceExited(pid int, start string) (bool, error) {

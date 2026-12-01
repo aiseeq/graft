@@ -332,25 +332,76 @@ func (d *DB) readyArgs() []string {
 }
 
 func (d *DB) waitReady(ctx context.Context) error {
-	deadline := time.Now().Add(d.Cfg.ReadyTimeout)
+	return waitReadyWith(ctx, d.Cfg.ReadyTimeout, 500*time.Millisecond,
+		func() (bool, error) {
+			cmd, err := dockerCommand(ctx, d.readyArgs()...)
+			if err != nil {
+				return false, err
+			}
+			if err := cmd.Run(); err != nil {
+				return false, fmt.Errorf("pg_isready: %w", err)
+			}
+			return true, nil
+		},
+		func() (bool, error) {
+			state, err := d.Inspect(ctx)
+			if err != nil {
+				return true, err
+			}
+			if !state.Exists || !state.Running {
+				return false, fmt.Errorf("container %s has stopped or disappeared", d.Cfg.Container)
+			}
+			return true, nil
+		}, d.Log, d.Cfg.Container)
+}
+
+// waitReadyWith treats interval as a reporting interval. A live container
+// keeps the wait open until ready or the caller cancels the context.
+func waitReadyWith(ctx context.Context, interval, poll time.Duration, ready func() (bool, error), alive func() (bool, error), log io.Writer, name string) error {
+	if poll <= 0 {
+		poll = 100 * time.Millisecond
+	}
+	startedAt := time.Now()
+	nextReport := startedAt.Add(interval)
+	lastErr := fmt.Errorf("readiness check has not succeeded")
 	for {
-		cmd, err := dockerCommand(ctx, d.readyArgs()...)
-		if err != nil {
-			return err
-		}
-		if cmd.Run() == nil {
-			return nil
-		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%s is not ready after %s: see docker logs %s", d.Cfg.Container, d.Cfg.ReadyTimeout, d.Cfg.Container)
+		isAlive, err := alive()
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
+		if !isAlive {
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("container %s is not running", name)
+		}
+		if err != nil {
+			lastErr = err
+		} else {
+			ok, checkErr := ready()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if ok {
+				return nil
+			}
+			if checkErr != nil {
+				lastErr = checkErr
+			}
+		}
+		if !time.Now().Before(nextReport) {
+			fmt.Fprintf(log, "graft: waiting for test database readiness (%s): waited %s; last check: %v\n", name, time.Since(startedAt).Round(100*time.Millisecond), lastErr)
+			nextReport = time.Now().Add(interval)
+		}
+		timer := time.NewTimer(min(poll, time.Until(nextReport)))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return ctx.Err()
-		case <-time.After(500 * time.Millisecond):
+		case <-timer.C:
 		}
 	}
 }

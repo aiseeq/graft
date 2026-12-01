@@ -1,12 +1,15 @@
 package testdb
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
 func TestCheckDSN(t *testing.T) {
@@ -83,6 +86,64 @@ func TestRunArgs(t *testing.T) {
 	want = slices.Insert(want, 16, "--tmpfs", "/var/lib/postgresql:rw,size=2g", "--tmpfs", "/x:rw,size=2g")
 	if got := (&DB{Cfg: cfg}).runArgs([]string{"/var/lib/postgresql", "/x"}); !slices.Equal(got, want) {
 		t.Errorf("tmpfs:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestWaitReadyContinuesPastReportInterval(t *testing.T) {
+	started := time.Now()
+	var log strings.Builder
+	ready := false
+	err := waitReadyWith(t.Context(), 15*time.Millisecond, time.Millisecond,
+		func() (bool, error) {
+			if time.Since(started) >= 60*time.Millisecond {
+				ready = true
+			}
+			if !ready {
+				return false, errors.New("database is initializing")
+			}
+			return true, nil
+		},
+		func() (bool, error) { return true, nil }, &log, "test-db")
+	if err != nil {
+		t.Fatalf("waitReadyWith: %v", err)
+	}
+	if got := log.String(); !strings.Contains(got, "waiting for test database readiness") || !strings.Contains(got, "database is initializing") {
+		t.Fatalf("wait log = %q, want periodic message with last check error", got)
+	}
+}
+
+func TestWaitReadyFailsWhenContainerStops(t *testing.T) {
+	var log strings.Builder
+	readyCalled := false
+	err := waitReadyWith(t.Context(), time.Second, time.Millisecond,
+		func() (bool, error) { readyCalled = true; return false, errors.New("not ready") },
+		func() (bool, error) {
+			return false, errors.New("container stopped")
+		}, &log, "test-db")
+	if err == nil || !strings.Contains(err.Error(), "container stopped") {
+		t.Fatalf("waitReadyWith error = %v, want stopped-container error", err)
+	}
+	if readyCalled {
+		t.Fatal("readiness checked after container stopped")
+	}
+}
+
+func TestServerStateDoesNotWaitWithoutContainerLiveness(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	db := &DB{Cfg: &config.TestDB{
+		Container: "external-test-db",
+		Socket:    true,
+		SocketDir: t.TempDir(),
+		User:      "graft",
+		Database:  "graft",
+	}}
+	state, err := db.serverState(ctx, &proc.RefusedError{Path: "docker", Message: "docker cannot start here"})
+	if err != nil {
+		t.Fatalf("serverState: %v", err)
+	}
+	if state.Unreachable == nil {
+		t.Fatalf("serverState = %+v, want the unreachable external server", state)
 	}
 }
 

@@ -47,9 +47,14 @@ func query(ctx context.Context, conn *pgx.Conn, sql string) ([][]string, error) 
 // the image's entrypoint initializes a cluster, a temporary server answers
 // on the socket with listen_addresses empty and then stops.
 func (d *DB) serverState(ctx context.Context, r *proc.RefusedError) (State, error) {
+	// Docker cannot report this server's lifecycle, so this path only
+	// recognizes an already reachable external server. Readiness waits for
+	// containers we manage happen in waitReady, alongside docker inspect.
+	return d.serverStateCheck(ctx, r)
+}
+
+func (d *DB) serverStateCheck(ctx context.Context, r *proc.RefusedError) (State, error) {
 	s := State{Refused: r}
-	ctx, cancel := context.WithTimeout(ctx, d.Cfg.ReadyTimeout)
-	defer cancel()
 	conn, err := d.connect(ctx)
 	if err != nil {
 		s.Unreachable = err
