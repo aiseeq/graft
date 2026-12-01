@@ -243,15 +243,15 @@ func loadQueueLine(ctx context.Context, loadLockPath, holder string) string {
 }
 
 func loadQueueLineWith(ctx context.Context, loadLockPath, holder string, load userconfig.MachineLoad, measure loadQueueWhyFunc) string {
-	wait, waitErr := headQueueWait(holder)
+	wait, hasWait, waitErr := headQueueWait(holder)
 	if waitErr != nil {
 		return fmt.Sprintf("the load queue: cannot read the head's admission: %v", waitErr)
 	}
 	var why string
 	var err error
-	knownCandidate := wait != nil && wait.Kind != "" && wait.Candidate != nil
+	knownCandidate := hasWait && wait.Kind != "" && wait.Candidate != nil
 	if knownCandidate {
-		why, err = queueHeadWhy(ctx, load, loadLockPath, wait, measure)
+		why, err = queueHeadWhy(ctx, load, loadLockPath, &wait, measure)
 	} else {
 		why, err = measure(ctx, "graft locks", "graft locks", load, loadLockPath, 0, io.Discard)
 	}
@@ -259,8 +259,8 @@ func loadQueueLineWith(ctx context.Context, loadLockPath, holder string, load us
 	case err != nil:
 		return fmt.Sprintf("the load queue: cannot measure the machine: %v", err)
 	case why == "":
-		if wait != nil && wait.Why != "" {
-			return lastHeadWaitLine(wait)
+		if hasWait && wait.Why != "" {
+			return lastHeadWaitLine(&wait)
 		}
 		return "the machine has room: the head is starting or settling"
 	}
@@ -274,7 +274,7 @@ func loadQueueLineWith(ctx context.Context, loadLockPath, holder string, load us
 // the queue head named in holder, a "graft locks" holder line with ", pid N"
 // and ", queued since T" or ", since T". A line without both names no head to
 // look up, so there is no record; a pid or time that does not parse is an error.
-func headQueueWait(holder string) (*loadgate.QueueWait, error) {
+func headQueueWait(holder string) (loadgate.QueueWait, bool, error) {
 	_, pidRest, hasPID := strings.Cut(holder, ", pid ")
 	stamp, hasSince := "", false
 	for _, marker := range []string{", queued since ", ", since "} {
@@ -285,19 +285,19 @@ func headQueueWait(holder string) (*loadgate.QueueWait, error) {
 		}
 	}
 	if !hasPID || !hasSince {
-		return nil, nil
+		return loadgate.QueueWait{}, false, nil
 	}
 	pidText, _, _ := strings.Cut(pidRest, ",")
 	pid, err := strconv.Atoi(pidText)
 	if err != nil {
-		return nil, fmt.Errorf("holder pid %q: %w", pidText, err)
+		return loadgate.QueueWait{}, false, fmt.Errorf("holder pid %q: %w", pidText, err)
 	}
 	since, err := time.Parse(time.RFC3339, stamp)
 	if err != nil {
-		return nil, fmt.Errorf("holder time %q: %w", stamp, err)
+		return loadgate.QueueWait{}, false, fmt.Errorf("holder time %q: %w", stamp, err)
 	}
 	if pid <= 0 {
-		return nil, nil
+		return loadgate.QueueWait{}, false, nil
 	}
 	return loadgate.LastQueueWait(pid, since)
 }

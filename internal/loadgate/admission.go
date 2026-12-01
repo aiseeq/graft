@@ -64,20 +64,21 @@ type QueueWait struct {
 // LastQueueWait returns the latest wait record for pid at or after since.
 // The PID ties the journal entry to the live queue ticket, whose text carries
 // the same PID and queue time.
-func LastQueueWait(pid int, since time.Time) (*QueueWait, error) {
+func LastQueueWait(pid int, since time.Time) (QueueWait, bool, error) {
 	path, err := stats.Path()
 	if err != nil {
-		return nil, err
+		return QueueWait{}, false, err
 	}
 	f, err := os.Open(filepath.Join(filepath.Dir(path), "admissions.jsonl"))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return QueueWait{}, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("open admission journal: %w", err)
+		return QueueWait{}, false, fmt.Errorf("open admission journal: %w", err)
 	}
 	defer f.Close()
-	var latest *QueueWait
+	var latest QueueWait
+	found := false
 	needle := fmt.Appendf(nil, `"pid":%d,`, pid)
 	s := bufio.NewScanner(f)
 	s.Buffer(make([]byte, 4096), 4<<20)
@@ -90,12 +91,13 @@ func LastQueueWait(pid int, since time.Time) (*QueueWait, error) {
 		if json.Unmarshal(line, &rec) != nil || rec.PID != pid || rec.Verdict != "wait" || rec.Time.Before(since) {
 			continue
 		}
-		latest = &QueueWait{Time: rec.Time, Kind: rec.Kind, Why: rec.Why, Candidate: rec.Candidate}
+		latest = QueueWait{Time: rec.Time, Kind: rec.Kind, Why: rec.Why, Candidate: rec.Candidate}
+		found = true
 	}
 	if err := s.Err(); err != nil {
-		return nil, fmt.Errorf("read admission journal: %w", err)
+		return QueueWait{}, false, fmt.Errorf("read admission journal: %w", err)
 	}
-	return latest, nil
+	return latest, found, nil
 }
 
 type admissionDecision struct {
