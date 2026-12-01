@@ -4911,6 +4911,8 @@ const (
 	WhyLock = "lock"
 	// WhySudo is the wait for a deploy's sudo confirmation.
 	WhySudo = "sudo"
+	// WhyDeploy is the wait for another deployment to finish before install.
+	WhyDeploy = "deploy"
 )
 
 // remoteAdmissionWait finds the first admission notice written by graft on
@@ -5130,7 +5132,9 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 	default:
 		hosts = cfg.Install.Hosts
 	}
-	if err := deploystate.WaitForOthers(ctx, r.Config.Lock.Timeout, r.Stderr); err != nil {
+	if err := deploystate.WaitForOthers(ctx, r.Config.Lock.Timeout, r.Stderr, func(start, end time.Time) {
+		r.waitedBetween(WhyDeploy, start, end)
+	}); err != nil {
 		return err
 	}
 	// A deploy that starts after this scan sees each local atomic replacement

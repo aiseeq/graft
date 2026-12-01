@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	akitproc "github.com/aiseeq/akit/proc"
 	"github.com/aiseeq/graft/v2/internal/deploystate"
@@ -177,6 +178,99 @@ func TestInstallWaitsForDeploy(t *testing.T) {
 	}
 	if !bytes.Equal(readBytes(t, installed), readBytes(t, f.path("bin/tool"))) {
 		t.Fatal("install did not write the built binary")
+	}
+}
+
+func TestInstallDeployWaitCountsAsTaskWait(t *testing.T) {
+	skipWaitInShort(t)
+	cache := shortCache(t)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	dest := filepath.Join(t.TempDir(), "bin")
+	f := tasksRepo(t, `limits:
+  task: 500ms
+lock:
+  timeout: 1m
+tasks:
+  build:
+    run: [[go, build, -o, bin/tool, .]]
+  install:
+    run:
+      - {install: bin/tool, to: `+yamlQuote(dest)+`}
+`, map[string]string{
+		".gitignore": "bin/\n",
+		"go.mod":     "module example.com/tool\n\ngo 1.22\n",
+		"main.go":    "package main\n\nfunc main() {}\n",
+	})
+	f.git("add", "-A")
+	f.git("commit", "-q", "-m", "tool")
+	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
+	f.mustGraft("build")
+	projectA := filepath.Join(t.TempDir(), "projectA")
+	release, err := deploystate.Register(projectA, "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	})
+	cmd, out := f.start(f.work, "install")
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(out.String(), "waiting for deploy") {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for deploy log:\n%s", out.String())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// The deploy wait starts before the log line is seen and ends once
+	// install notices the release, so it lies between these two bounds; the
+	// install's own work after the release stays out of both.
+	waitStarted := time.Now()
+	released := make(chan error, 1)
+	var releasedAt time.Time
+	time.AfterFunc(1200*time.Millisecond, func() {
+		releasedAt = time.Now()
+		released <- release()
+	})
+	waitErr := cmd.Wait()
+	if err := <-released; err != nil {
+		t.Fatal(err)
+	}
+	heldWait := releasedAt.Sub(waitStarted).Seconds()
+	if waitErr != nil {
+		t.Fatalf("install: %v\n%s", waitErr, out.String())
+	}
+	if strings.Contains(out.String(), "over the limit") {
+		t.Errorf("deploy wait was included in the task's own time:\n%s", out.String())
+	}
+	var task *statsLine
+	for _, line := range readStats(t, filepath.Join(cache, "graft", "stats.jsonl")) {
+		if line.Kind == "task" && line.Task == "install" {
+			copy := line
+			task = &copy
+		}
+	}
+	if task == nil {
+		t.Fatal("install task stats were not recorded")
+	}
+	// Below: the log poll may see the line up to 50ms late. Above: install
+	// polls deploys every 100ms; the rest is slack for a loaded machine, still
+	// well under a doubled wait (2 × 1.2s).
+	low, high := heldWait-0.1, heldWait+0.9
+	if task.WaitS < low || task.WaitS > high {
+		t.Errorf("wait_s %.3fs is outside the deploy wait [%.3fs, %.3fs]: %+v", task.WaitS, low, high, *task)
+	}
+	if waited := task.WaitWhy["deploy"]; waited == 0 {
+		t.Errorf("install stats lack the deploy wait: %+v", *task)
+	} else if waited < low || waited > high {
+		t.Errorf("wait_why[deploy] %.3fs is outside the deploy wait [%.3fs, %.3fs]: %+v", waited, low, high, *task)
+	}
+	if task.WaitS > task.WallS {
+		t.Errorf("wait_s %.3fs exceeds wall_s %.3fs: %+v", task.WaitS, task.WallS, *task)
+	}
+	if own := task.WallS - task.WaitS; own >= 0.5 {
+		t.Errorf("install without waits took %.3fs, want under 500ms: %+v", own, *task)
 	}
 }
 

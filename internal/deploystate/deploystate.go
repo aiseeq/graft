@@ -127,13 +127,20 @@ func earlier(a, b Deployment) bool {
 	return Identity(a.Project, a.Target) < Identity(b.Project, b.Target)
 }
 
-// WaitForOthers waits until no deployment othersBefore names is active. A
+// WaitForOthers waits until no deployment othersBefore names is active and
+// reports the interval spent waiting for another deployment to end. A
 // deploy that starts after the final scan can overlap the atomic local
 // rename: a step it runs between the check and the rename sees the old
 // binary, a later one the new one, never a half-written file.
-func WaitForOthers(ctx context.Context, timeout time.Duration, stderr io.Writer) error {
+func WaitForOthers(ctx context.Context, timeout time.Duration, stderr io.Writer, waited func(time.Time, time.Time)) error {
 	deadline := time.Now().Add(timeout)
 	var shown string
+	var waitStart time.Time
+	defer func() {
+		if waited != nil && !waitStart.IsZero() {
+			waited(waitStart, time.Now())
+		}
+	}()
 	for {
 		rows, err := Active()
 		if err != nil {
@@ -142,6 +149,9 @@ func WaitForOthers(ctx context.Context, timeout time.Duration, stderr io.Writer)
 		others := othersBefore(rows)
 		if len(others) == 0 {
 			return nil
+		}
+		if waitStart.IsZero() {
+			waitStart = time.Now()
 		}
 		sort.Slice(others, func(i, j int) bool {
 			if others[i].Project != others[j].Project {

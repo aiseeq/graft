@@ -1,6 +1,8 @@
 package deploystate
 
 import (
+	"context"
+	"io"
 	"slices"
 	"testing"
 	"time"
@@ -68,5 +70,33 @@ func TestRegisterRecordsTheStart(t *testing.T) {
 	}
 	if got := rows[0]; got.Project != "/src/projectA" || got.Target != "test" || got.Started.Before(before) || got.Started.After(time.Now()) {
 		t.Errorf("marker = %+v, want projectA test started since %s", got, before)
+	}
+}
+
+func TestWaitForOthersReportsOneIntervalAfterManyPolls(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	release, err := Register("/src/projectA", "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	const hold = 650 * time.Millisecond
+	time.AfterFunc(hold, func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	})
+	var intervals []time.Duration
+	err = WaitForOthers(context.Background(), time.Second, io.Discard, func(start, end time.Time) {
+		intervals = append(intervals, end.Sub(start))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(intervals) != 1 {
+		t.Fatalf("reported %d wait intervals, want one: %v", len(intervals), intervals)
+	}
+	if intervals[0] < hold-50*time.Millisecond || intervals[0] > hold+300*time.Millisecond {
+		t.Errorf("reported wait = %s, want about %s", intervals[0], hold)
 	}
 }
