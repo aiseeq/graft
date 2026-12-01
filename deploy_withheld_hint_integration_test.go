@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -54,6 +55,32 @@ func withheldHint(t *testing.T, d *deployFixture, key string, status string) str
 	return out
 }
 
+func commitItemsBlock(output string) string {
+	lines := strings.Split(output, "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.Contains(line, "commit-items: commits outside an approved release:") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return ""
+	}
+	end := len(lines)
+	for i := start + 1; i < len(lines); i++ {
+		if strings.HasPrefix(lines[i], "- ") {
+			end = i
+			break
+		}
+	}
+	return strings.Join(lines[start:end], "\n")
+}
+
+func commitItemsHasHint(output, hint string) bool {
+	return strings.Contains(commitItemsBlock(output), hint)
+}
+
 func TestDeployCheckWithheldHintCommitItems(t *testing.T) {
 	d, w, marker, _ := withheldHintFixture(t, true)
 	// Keep PROJ-1 out of the approved version while PROJ-2 selects it.
@@ -64,10 +91,7 @@ func TestDeployCheckWithheldHintCommitItems(t *testing.T) {
 	d.jira.mu.Unlock()
 	out := withheldHint(t, d, "PROJ-2", "Ready for release")
 	want := d.gitIn(d.work, "rev-parse", "--short=12", w) + " was withheld from an earlier release: if its change is already on the target, remove its line from " + marker + "."
-	commitItems := strings.Index(out, "commit-items:")
-	hint := strings.Index(out, want)
-	versionTop := strings.Index(out, "version-top:")
-	if commitItems < 0 || hint < commitItems || versionTop < 0 || hint > versionTop {
+	if !commitItemsHasHint(out, want) {
 		t.Fatalf("commit-items refusal missing withheld hint %q:\n%s", want, out)
 	}
 	if got := readFile(t, marker); got != w+"\n" {
@@ -75,19 +99,94 @@ func TestDeployCheckWithheldHintCommitItems(t *testing.T) {
 	}
 }
 
+func TestWithheldRefusalSectionDoesNotDependOnSectionOrder(t *testing.T) {
+	commitItems := "- deploy prod: nothing was deployed: approved release: commit-items: commits outside an approved release:\n    withheld marker hint\n  Their items:\n    item details\n  remedy"
+	versionTop := "- version-top: PROJ-2 is In Progress"
+	for _, output := range []string{commitItems + "\n" + versionTop, versionTop + "\n" + commitItems} {
+		if got := commitItemsBlock(output); !strings.Contains(got, "withheld marker hint") || strings.Contains(got, "version-top:") {
+			t.Fatalf("commit-items block = %q; want only its own refusal, output was:\n%s", got, output)
+		}
+	}
+	wrongBlock := "- deploy prod: nothing was deployed: approved release: commit-items: commits outside an approved release:\n    item details\n  remedy\n" + versionTop + "\n- withheld marker hint"
+	if commitItemsHasHint(wrongBlock, "withheld marker hint") {
+		t.Fatalf("commit-items accepted a hint under the neighboring version-top refusal:\n%s", wrongBlock)
+	}
+}
+
 func TestDeployCheckWithheldHintVersionTop(t *testing.T) {
 	d, w, marker, _ := withheldHintFixture(t, false)
 	d.jira.mu.Lock()
+	d.jira.fixVersions["PROJ-1"] = nil
 	d.jira.statuses["PROJ-1"] = "In Progress"
 	d.jira.statuses["PROJ-2"] = "Ready for release"
 	d.jira.mu.Unlock()
 	out := withheldHint(t, d, "PROJ-2", "Ready for release")
 	want := d.gitIn(d.work, "rev-parse", "--short=12", w) + " was withheld from an earlier release: if its change is already on the target, remove its line from " + marker + "."
-	if !strings.Contains(out, "version-top") || !strings.Contains(out, want) {
+	if !strings.Contains(out, "version-top:") || !strings.Contains(out, want) {
 		t.Fatalf("version-top refusal missing withheld hint %q:\n%s", want, out)
 	}
 	if got := readFile(t, marker); got != w+"\n" {
 		t.Fatalf("withheld marker changed: got %q, want %q", got, w+"\n")
+	}
+}
+
+func TestDeployCheckWithheldHintSSH(t *testing.T) {
+	var withheldSHA, deployedSHA string
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		cfg := strings.Replace(versionGateConfig(state, q),
+			"approved_release: {statuses: [Ready for release, Done]}",
+			`approved_release: {prefix: "Product", statuses: [Ready for release, Done], version: {match: '^Product'}}`, 1)
+		cfg = strings.Replace(cfg, "  local: {}", "  local: {}\n  remote: {ssh: {host: example.invalid}}", 1)
+		return strings.Replace(cfg, "    prod:\n      env: local", "    prod:\n      env: remote", 1)
+	})
+	deployedSHA = d.git("rev-parse", "HEAD")
+	writeFile(t, filepath.Join(d.state, "gate-sha"), deployedSHA+"\n")
+	d.git("switch", "-q", "-c", "withheld-work")
+	d.write("withheld.txt", "synthetic withheld work\n")
+	d.mustPlainCommit("feat: PROJ-1 withheld synthetic work")
+	withheldSHA = d.git("rev-parse", "HEAD")
+	d.git("switch", "-q", "-c", "deploy-work", deployedSHA)
+	d.jira.setVersions([]map[string]any{{"id": "target", "name": "Product 1.0"}}, map[string][]string{
+		"PROJ-1": {"target"},
+		"PROJ-2": {"target"},
+	})
+	d.jira.setApprovers(map[string][]string{"target": {"APPROVED"}})
+	d.jira.mu.Lock()
+	d.jira.fixVersions["PROJ-1"] = nil
+	d.jira.statuses["PROJ-1"] = "Ready for release"
+	d.jira.statuses["PROJ-2"] = "Ready for release"
+	d.jira.mu.Unlock()
+
+	sshDir := t.TempDir()
+	sshCalls := filepath.Join(d.state, "ssh-calls")
+	sshScript := "#!/bin/sh\n" +
+		"for arg in \"$@\"; do line=$arg; done\n" +
+		"printf '%s\\n' \"$*\" >> " + yamlQuote(sshCalls) + "\n" +
+		"case \"$line\" in\n" +
+		"  *'/gate-sha.withheld'*) printf '%s\\n' " + yamlQuote(withheldSHA) + ";;\n" +
+		"  *'/gate-sha'*) printf '%s\\n' " + yamlQuote(deployedSHA) + ";;\n" +
+		"  *) echo \"unexpected ssh command: $line\" >&2; exit 2;;\n" +
+		"esac\n"
+	writeFile(t, filepath.Join(sshDir, "ssh"), sshScript)
+	if err := os.Chmod(filepath.Join(sshDir, "ssh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d.env = append(d.env, "PATH="+sshDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	d.write("proj-2.txt", "synthetic release work\n")
+	d.mustPlainCommit("feat: PROJ-2 release work")
+	d.git("push", "-q", "-u", "origin", "HEAD")
+	out, code := d.graft("", "deploy", "check", "prod")
+	if code == 0 {
+		t.Fatalf("deploy check unexpectedly passed:\n%s", out)
+	}
+	markerPath := filepath.Join(d.state, "gate-sha") + ".withheld"
+	want := d.gitIn(d.work, "rev-parse", "--short=12", withheldSHA) + " was withheld from an earlier release: if its change is already on the target, remove its line from example.invalid:" + markerPath + "."
+	if !commitItemsHasHint(out, want) {
+		t.Fatalf("ssh commit-items refusal missing withheld hint %q:\n%s", want, out)
+	}
+	if calls := readFile(t, sshCalls); !strings.Contains(calls, markerPath) {
+		t.Fatalf("fake ssh did not read the remote withheld marker %q; calls:\n%s", markerPath, calls)
 	}
 }
 

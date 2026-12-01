@@ -619,3 +619,15 @@ func TestVersionWithheldHintsRequireMatchingFailureItem(t *testing.T) {
 		t.Fatalf("unrelated version refusal produced withheld hints: %v", hints)
 	}
 }
+
+func TestWithheldFailureHintIncludesSSHHostInMarkerPath(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	r := &deployRun{
+		target: &config.DeployTarget{DeployedSHA: &config.DeployedSHA{Path: "/srv/graft/deployed-sha"}},
+		env:    &envs.Env{Config: config.Env{SSH: &config.SSH{Host: "deploy.example.test"}}},
+	}
+	want := sha[:12] + " was withheld from an earlier release: if its change is already on the target, remove its line from deploy.example.test:/srv/graft/deployed-sha.withheld."
+	if got := withheldFailureHint(r, sha, []string{sha}); got != want {
+		t.Fatalf("withheldFailureHint() = %q, want %q", got, want)
+	}
+}
