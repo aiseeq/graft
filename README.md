@@ -229,7 +229,16 @@ of the processes themselves. Priority deploy tasks use the same rule and budget;
 `admissions.jsonl` records the actual `candidate` and measured values among
 `la1`, `runnable`, `limit`, `unseen`, `live_reserve`, `candidate_capped`, `exit_hatch` and
 `exit_hatch_after`; the last field marks admission after the 3-minute
-qualifying series. A value not measured on that path is absent.
+qualifying series. While waiting in the exit hatch, a wait line also has
+`exit_hatch_since`, the start time of its current qualifying series. A
+`hatch_reset` line is written whenever an active series is interrupted; its
+`exit_hatch_reset` and `why` contain the machine reason, and
+`exit_hatch_series_s` is the interrupted length through the last qualifying
+measurement in seconds. For `gap` and `handover`, `exit_hatch_gap_s` gives the
+time since that measurement in seconds. Reasons include
+`runnable_limit_unknown`, `unmeasured_reserve`, `live_reserve`,
+`runnable_unknown`, `la1_unknown`, `la1_unseen`, `fits`, `gap` and `handover`.
+A value not measured on that path is absent.
 A queue that stood while the load average was over the threshold lets in,
 when it dips below, what the dip has room for and not every waiting task
 (without `/proc/loadavg` there is no such part to add, and with a runnable threshold a heavy task waits until the load average reads again; without `/proc/stat`
@@ -1718,7 +1727,7 @@ that hook, by an empty message, still shows). Lines are in
 `refused-commits.jsonl` next to `stats.jsonl`, one JSON object each, kept like
 it. `--since`, `--project` and `--all` work as below.
 
-`admissions.jsonl` beside `stats.jsonl` records each heavy-task admission decision. A `wait` line is written on the first busy measure and whenever that measure changes, not on each poll. An `admitted` line marks the single admission; `refused` records a deadline, priority-budget, measurement, queue or context failure. One process can admit several heavy tasks under one `run`: a line is keyed by `run` and `kind`. Each line has `time`, `run`, `kind`, `verdict`, `measure`, `why`, `waited_s` (from the start of the admission, the queue for the load lock included), `dirty_mb` and `dirty_limit_mb` of the measure the decision used (absent on a decision before the first measure), `blocked` (tasks in D state), `io_some` (PSI io some avg10, percent), and `io_full` (measured full IO pressure, percent). With a disk state source, `io_full` comes from its 5-second window and is recorded even when PSI is unavailable. Without that source, `io_full` is the PSI full-pressure delta over the measurement window. These load fields are omitted when the corresponding measure was not read. It also records `disk_fault` (why the disk state source gave no reading, when it gave none: no source, or its error), and `priority`; `admitted` and `refused` lines add `waits` (seconds by why, the queue too) and `behind` (the holder the task queued behind). Tasks that never reach the load gate, as a light gate, have no line. The file rotates like `stats.jsonl`; a write failure warns on stderr and does not stop the task.
+`admissions.jsonl` beside `stats.jsonl` records each heavy-task admission decision. A `wait` line is written on the first busy measure and whenever that measure or the start of its exit-hatch series changes, not on each poll. An `admitted` line marks the single admission; `refused` records a deadline, priority-budget, measurement, queue or context failure. One process can admit several heavy tasks under one `run`: a line is keyed by `run` and `kind`. Exit-hatch wait lines also have `exit_hatch_since`; a `hatch_reset` line records the reset reason in `exit_hatch_reset` and `why`, the interrupted length through the last qualifying measurement in `exit_hatch_series_s`, and the time since that measurement in `exit_hatch_gap_s` for `gap` and `handover`. Each line has `time`, `run`, `kind`, `verdict`, `measure`, `why`, `waited_s` (from the start of the admission, the queue for the load lock included), `dirty_mb` and `dirty_limit_mb` of the measure the decision used (absent on a decision before the first measure), `blocked` (tasks in D state), `io_some` (PSI io some avg10, percent), and `io_full` (measured full IO pressure, percent). With a disk state source, `io_full` comes from its 5-second window and is recorded even when PSI is unavailable. Without that source, `io_full` is the PSI full-pressure delta over the measurement window. These load fields are omitted when the corresponding measure was not read. It also records `disk_fault` (why the disk state source gave no reading, when it gave none: no source, or its error), and `priority`; `admitted` and `refused` lines add `waits` (seconds by why, the queue too) and `behind` (the holder the task queued behind). Tasks that never reach the load gate, as a light gate, have no line. The file rotates like `stats.jsonl`; a write failure warns on stderr and does not stop the task.
 
 `graft stats --failures` lists recent failed steps and task failures that
 happened before a step ran, newest first. Each row shows the time, project

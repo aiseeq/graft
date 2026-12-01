@@ -347,7 +347,7 @@ func (m *machine) resumeSeat(ctx context.Context, p *Priority, mark *time.Time, 
 	if r.waited {
 		// A seat can miss reserve and load readings while it waits to rejoin
 		// either FIFO queue, so an exit-hatch streak cannot span this interval.
-		m.resetExitHatchSeries()
+		m.resetExitHatchSeriesWith("handover", p != nil, now.Sub(m.exitHatchLast))
 	}
 	if !r.waited {
 		// The wait ended before the locks were asked for again: the

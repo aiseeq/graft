@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/pressure"
+	"github.com/aiseeq/graft/v2/internal/lock"
 )
 
 func TestAdmissionCountsCandidateBesideLiveReserve(t *testing.T) {
@@ -162,6 +163,148 @@ func TestExitHatchCandidateNeedsThreeMinutesAtFiveSeconds(t *testing.T) {
 	rec := m.admissionRecord(false)
 	if !rec.ExitHatch || !rec.ExitHatchAfter || rec.Candidate == nil || *rec.Candidate != 2.5 {
 		t.Fatalf("timed admission record = %+v", rec)
+	}
+}
+
+func TestExitHatchResetReasonsAreRecorded(t *testing.T) {
+	fakeMachine(t)
+	setRunnableLimit(t, 12)
+	start := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	t.Run("runnable_limit_unknown", func(t *testing.T) {
+		m, path, _ := hatchResetMachine(t, start)
+		m.runnableLimit = 0
+		if _, err := m.reservesBusy(path); err != nil {
+			t.Fatal(err)
+		}
+		checkHatchResetRecord(t, start, "runnable_limit_unknown", 17, nil, false)
+	})
+	t.Run("unmeasured_reserve", func(t *testing.T) {
+		m, path, _ := hatchResetMachine(t, start)
+		data, _ := json.Marshal(reserveData{Cores: 1, Admitted: time.Now().Format(time.RFC3339Nano), Task: "projectA:PROJ-123"})
+		release, err := lock.Reserve(filepath.Dir(path), admittedPattern(path), data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if _, err := m.reservesBusy(path); err != nil {
+			t.Fatal(err)
+		}
+		checkHatchResetRecord(t, start, "unmeasured_reserve", 17, nil, false)
+	})
+	t.Run("live_reserve", func(t *testing.T) {
+		m, path, _ := hatchResetMachine(t, start)
+		data, _ := json.Marshal(reserveData{Cores: 1})
+		release, err := lock.Reserve(filepath.Dir(path), filepath.Base(path)+".*.reserve", data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if _, err := m.reservesBusy(path); err != nil {
+			t.Fatal(err)
+		}
+		checkHatchResetRecord(t, start, "live_reserve", 17, nil, false)
+	})
+	for _, reason := range []string{"runnable_unknown", "la1_unknown", "la1_unseen", "fits", "gap"} {
+		t.Run(reason, func(t *testing.T) {
+			m, _, now := hatchResetMachine(t, start)
+			m.runnable, m.runnableLimit, m.runnableKnown = 1, 12, true
+			m.avg1, m.avg1Known = 11.5, true
+			gap := (*float64)(nil)
+			wantLength := float64(17)
+			switch reason {
+			case "runnable_unknown":
+				m.runnableKnown = false
+			case "la1_unknown":
+				m.avg1Known = false
+			case "la1_unseen":
+				m.avg1 = 12
+			case "fits":
+				m.avg1 = 1
+			case "gap":
+				late := now.Add(4 * time.Minute)
+				m.now = func() time.Time { return late }
+				gapSeconds := late.Sub(now).Seconds()
+				gap = &gapSeconds
+			}
+			m.exitHatchBusy(2.5, 0)
+			checkHatchResetRecord(t, start, reason, wantLength, gap, false)
+		})
+	}
+	t.Run("handover", func(t *testing.T) {
+		m, path, now := hatchResetMachine(t, start)
+		holder, err := lock.TryAcquire(path, "projectA:blocker")
+		if err != nil || holder == nil {
+			t.Fatalf("lock holder: %v", err)
+		}
+		ticket, err := lock.JoinFIFO(context.Background(), path, "projectA:candidate", false)
+		if err != nil {
+			_ = holder.Release()
+			t.Fatal(err)
+		}
+		m.seat = &seat{holder: "projectA:candidate", loadPath: path, loadTicket: ticket, log: io.Discard}
+		late := now.Add(4 * time.Minute)
+		m.now = func() time.Time { return late }
+		go func() { time.Sleep(20 * time.Millisecond); _ = holder.Release() }()
+		mark := now
+		p := &Priority{For: "deploy", Unlimited: true, Fail: true}
+		if err := m.resumeSeat(context.Background(), p, &mark, WhyReserve); err != nil {
+			t.Fatal(err)
+		}
+		defer m.seat.close()
+		gapSeconds := late.Sub(now).Seconds()
+		checkHatchResetRecord(t, start, "handover", 17, &gapSeconds, true)
+	})
+}
+
+func hatchResetMachine(t *testing.T, start time.Time) (*machine, string, time.Time) {
+	t.Helper()
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+	m.runnableLimit = 12
+	now := start.Add(17 * time.Second)
+	m.now = func() time.Time { return now }
+	m.exitHatch = true
+	m.exitHatchSince = start
+	m.exitHatchLast = now
+	path := filepath.Join(t.TempDir(), "load.lock")
+	return m, path, now
+}
+
+func checkHatchResetRecord(t *testing.T, start time.Time, reason string, length float64, gap *float64, priority bool) {
+	t.Helper()
+	lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
+	if len(lines) != 1 {
+		t.Fatalf("reset rows = %d, want exactly one: %+v", len(lines), lines)
+	}
+	rec := lines[0]
+	if rec.Verdict != "hatch_reset" || rec.Why != reason || rec.ExitHatchReset != reason {
+		t.Fatalf("reset record = %+v; want %q", rec, reason)
+	}
+	if rec.ExitHatchSeriesS == nil || *rec.ExitHatchSeriesS != length {
+		t.Fatalf("series length = %v; want %g seconds", rec.ExitHatchSeriesS, length)
+	}
+	if rec.ExitHatchSince == nil || !rec.ExitHatchSince.Equal(start) {
+		t.Fatalf("series start = %v; want %s", rec.ExitHatchSince, start)
+	}
+	if (rec.ExitHatchGapS == nil) != (gap == nil) || gap != nil && *rec.ExitHatchGapS != *gap {
+		t.Fatalf("gap length = %v; want %v", rec.ExitHatchGapS, gap)
+	}
+	if rec.Priority != priority {
+		t.Fatalf("priority = %t; want %t", rec.Priority, priority)
+	}
+}
+
+func TestExitHatchWaitRecordIncludesSeriesStart(t *testing.T) {
+	fakeMachine(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
+	start := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	m.recordWait(busyness{why: WhyReserve, text: "candidate blocked by reserve"}, false)
+	m.exitHatchSince = start
+	m.recordWait(busyness{why: WhyReserve, text: "candidate does not fit"}, false)
+	lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
+	if len(lines) != 2 || lines[1].ExitHatchSince == nil || !lines[1].ExitHatchSince.Equal(start) {
+		t.Fatalf("wait records = %+v; want a new same-measure row with series start %s", lines, start)
 	}
 }
 
@@ -491,7 +634,7 @@ func TestExitHatchEndToEndWithMeasurementCost(t *testing.T) {
 		t.Run(cost.String(), func(t *testing.T) {
 			now = start
 			m.exitHatch = false
-			m.resetExitHatchSeries()
+			m.resetExitHatchSeries("test_reset")
 			meter := &costMeter{now: &now, cost: cost}
 			m.meter = meter
 			m.sleep = func(context.Context, time.Duration) error {

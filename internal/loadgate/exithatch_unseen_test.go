@@ -144,7 +144,7 @@ func TestExitHatchSurvivesSingleRunnableSpike(t *testing.T) {
 	if !m.exitHatchAfter {
 		t.Fatalf("not admitted after %s with one spike; since=%s", now.Sub(start), m.exitHatchSince)
 	}
-	m.resetExitHatchSeries()
+	m.resetExitHatchSeries("test_reset")
 	m.runnable = 1
 	m.exitHatchBusy(6.5, 0)
 	m.runnable = 21

@@ -1014,6 +1014,7 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 // the next reading, and is admitted only while its tickets head their queues:
 // a priority ticket that joined ahead of it goes first.
 func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath string) error {
+	m.admissionPriority = p != nil
 	start, mark := m.now(), m.now()
 	spent := start
 	var said time.Time
@@ -1259,7 +1260,7 @@ func (m *machine) pause(ctx context.Context, d time.Duration) error {
 func (m *machine) reservesBusy(lockPath string) (busyness, error) {
 	m.exitHatch = false
 	if m.runnableLimit <= 0 {
-		m.resetExitHatchSeries()
+		m.resetExitHatchSeries("runnable_limit_unknown")
 		return busyness{}, nil
 	}
 	sum, unseen, task, retryAt, err := reserveCounts(lockPath, m)
@@ -1270,13 +1271,13 @@ func (m *machine) reservesBusy(lockPath string) (busyness, error) {
 	m.decision.Unseen, m.decision.LiveReserve = new(unseen), new(sum)
 	m.decision.CandidateCapped = new(candidateCapped)
 	if task != "" {
-		m.resetExitHatchSeries()
+		m.resetExitHatchSeries("unmeasured_reserve")
 		return busyness{why: WhyReserve, text: fmt.Sprintf("waiting for the first CPU measure of %s", task), retryAt: retryAt}, nil
 	}
 	if sum == 0 {
 		return m.exitHatchBusy(candidateCapped, unseen), nil
 	}
-	m.resetExitHatchSeries()
+	m.resetExitHatchSeries("live_reserve")
 	return m.reserveForecastBusy(sum, unseen, candidateCapped), nil
 }
 
@@ -1310,15 +1311,15 @@ const exitHatchDelay = 3 * time.Minute
 func (m *machine) exitHatchBusy(candidate, unseen float64) busyness {
 	m.exitHatch = true
 	if !m.runnableKnown {
-		m.resetExitHatchSeries()
+		m.resetExitHatchSeries("runnable_unknown")
 		return busyness{why: WhyReserve, text: "runnable is unknown"}
 	}
 	if !m.avg1Known {
-		m.resetExitHatchSeries()
+		m.resetExitHatchSeries("la1_unknown")
 		return busyness{why: WhyReserve, text: "load average 1m is unknown"}
 	}
 	if m.avg1+unseen >= m.runnableLimit {
-		m.resetExitHatchSeries()
+		m.resetExitHatchSeries("la1_unseen")
 		if unseen > 0 {
 			return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f plus %.1f of the admitted tasks is at or above %.0f", m.avg1, unseen, m.runnableLimit)}
 		}
@@ -1332,7 +1333,7 @@ func (m *machine) exitHatchBusy(candidate, unseen float64) busyness {
 		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f is at or above %.0f", m.runnable, m.runnableLimit)}
 	}
 	if float64(m.runnable)+candidate < m.runnableLimit && m.avg1+unseen+candidate < m.runnableLimit {
-		m.resetExitHatchSeries()
+		m.resetExitHatchSeries("fits")
 		return busyness{}
 	}
 	now := m.now()
@@ -1340,7 +1341,7 @@ func (m *machine) exitHatchBusy(candidate, unseen float64) busyness {
 		maxGap := 3*m.pollInterval() + 10*time.Second
 		gap := now.Sub(m.exitHatchLast)
 		if gap < 0 || gap > maxGap {
-			m.resetExitHatchSeries()
+			m.resetExitHatchSeriesWith("gap", m.admissionPriority, gap)
 		}
 	}
 	if m.exitHatchSince.IsZero() {
@@ -1354,7 +1355,14 @@ func (m *machine) exitHatchBusy(candidate, unseen float64) busyness {
 	return busyness{why: WhyReserve, text: fmt.Sprintf("candidate %.1f does not fit without reserves; exit hatch after %s of continuous qualifying measurements", candidate, exitHatchDelay)}
 }
 
-func (m *machine) resetExitHatchSeries() {
+func (m *machine) resetExitHatchSeries(reason string) {
+	m.resetExitHatchSeriesWith(reason, m.admissionPriority, 0)
+}
+
+func (m *machine) resetExitHatchSeriesWith(reason string, priority bool, gap time.Duration) {
+	if !m.exitHatchSince.IsZero() {
+		m.recordExitHatchReset(reason, priority, m.exitHatchSince, m.exitHatchLast.Sub(m.exitHatchSince), gap)
+	}
 	m.exitHatchSince = time.Time{}
 	m.exitHatchLast = time.Time{}
 	m.exitHatchAfter = false
@@ -2002,16 +2010,18 @@ type machineMeter interface {
 
 // machine reads what makes the machine busy for one task.
 type machine struct {
-	l                 userconfig.MachineLoad
-	limits            pressure.Limits
-	limitsErr         error
-	log               io.Writer
-	name, kind        string
-	pastLoad          string
-	meter             machineMeter
-	lastView          pressure.Verdict
-	haveView          bool
-	lastLoggedMeasure string
+	l                        userconfig.MachineLoad
+	limits                   pressure.Limits
+	limitsErr                error
+	log                      io.Writer
+	name, kind               string
+	pastLoad                 string
+	meter                    machineMeter
+	lastView                 pressure.Verdict
+	haveView                 bool
+	lastLoggedMeasure        string
+	lastLoggedExitHatchSince time.Time
+	admissionPriority        bool
 	// admissionStart is when the admission began, the queue included.
 	admissionStart time.Time
 	now            func() time.Time

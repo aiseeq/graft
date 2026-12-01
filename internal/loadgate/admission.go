@@ -20,33 +20,37 @@ import (
 // informed it, and why the disk state source gave no reading when it gave
 // none. A decision taken before the first measure has no dirty fields.
 type admissionRecord struct {
-	Time            time.Time          `json:"time"`
-	PID             int                `json:"pid,omitempty"`
-	Run             string             `json:"run"`
-	Kind            string             `json:"kind"`
-	Verdict         string             `json:"verdict"`
-	Measure         string             `json:"measure"`
-	Why             string             `json:"why"`
-	WaitedS         float64            `json:"waited_s"`
-	Waits           map[string]float64 `json:"waits,omitempty"`
-	Behind          string             `json:"behind,omitempty"`
-	DirtyMB         *float64           `json:"dirty_mb,omitempty"`
-	DirtyLimitMB    *float64           `json:"dirty_limit_mb,omitempty"`
-	DiskFault       string             `json:"disk_fault,omitempty"`
-	Priority        bool               `json:"priority"`
-	PastLoad        string             `json:"past_load,omitempty"`
-	LA1             *float64           `json:"la1,omitempty"`
-	Runnable        *float64           `json:"runnable,omitempty"`
-	Blocked         *int               `json:"blocked,omitempty"`
-	IOSome          *float64           `json:"io_some,omitempty"`
-	IOFull          *float64           `json:"io_full,omitempty"`
-	Limit           *float64           `json:"limit,omitempty"`
-	Unseen          *float64           `json:"unseen,omitempty"`
-	LiveReserve     *float64           `json:"live_reserve,omitempty"`
-	Candidate       *float64           `json:"candidate,omitempty"`
-	CandidateCapped *float64           `json:"candidate_capped,omitempty"`
-	ExitHatch       bool               `json:"exit_hatch"`
-	ExitHatchAfter  bool               `json:"exit_hatch_after"`
+	Time             time.Time          `json:"time"`
+	PID              int                `json:"pid,omitempty"`
+	Run              string             `json:"run"`
+	Kind             string             `json:"kind"`
+	Verdict          string             `json:"verdict"`
+	Measure          string             `json:"measure"`
+	Why              string             `json:"why"`
+	WaitedS          float64            `json:"waited_s"`
+	Waits            map[string]float64 `json:"waits,omitempty"`
+	Behind           string             `json:"behind,omitempty"`
+	DirtyMB          *float64           `json:"dirty_mb,omitempty"`
+	DirtyLimitMB     *float64           `json:"dirty_limit_mb,omitempty"`
+	DiskFault        string             `json:"disk_fault,omitempty"`
+	Priority         bool               `json:"priority"`
+	PastLoad         string             `json:"past_load,omitempty"`
+	LA1              *float64           `json:"la1,omitempty"`
+	Runnable         *float64           `json:"runnable,omitempty"`
+	Blocked          *int               `json:"blocked,omitempty"`
+	IOSome           *float64           `json:"io_some,omitempty"`
+	IOFull           *float64           `json:"io_full,omitempty"`
+	Limit            *float64           `json:"limit,omitempty"`
+	Unseen           *float64           `json:"unseen,omitempty"`
+	LiveReserve      *float64           `json:"live_reserve,omitempty"`
+	Candidate        *float64           `json:"candidate,omitempty"`
+	CandidateCapped  *float64           `json:"candidate_capped,omitempty"`
+	ExitHatch        bool               `json:"exit_hatch"`
+	ExitHatchAfter   bool               `json:"exit_hatch_after"`
+	ExitHatchSince   *time.Time         `json:"exit_hatch_since,omitempty"`
+	ExitHatchReset   string             `json:"exit_hatch_reset,omitempty"`
+	ExitHatchSeriesS *float64           `json:"exit_hatch_series_s,omitempty"`
+	ExitHatchGapS    *float64           `json:"exit_hatch_gap_s,omitempty"`
 }
 
 // QueueWait is the latest wait decision written by a queued process.
@@ -122,6 +126,10 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 		LA1: m.decision.LA1, Runnable: m.decision.Runnable, Limit: m.decision.Limit,
 		Unseen: m.decision.Unseen, LiveReserve: m.decision.LiveReserve,
 		Candidate: m.decision.Candidate, CandidateCapped: m.decision.CandidateCapped, ExitHatch: m.exitHatch, ExitHatchAfter: m.exitHatchAfter}
+	if !m.exitHatchSince.IsZero() {
+		since := m.exitHatchSince
+		rec.ExitHatchSince = &since
+	}
 	if m.pastLoad != "" {
 		rec.PastLoad = m.pastLoad
 	}
@@ -183,11 +191,28 @@ func (m *machine) recordRefused(why string, adm Admission, priority bool) {
 }
 
 func (m *machine) recordWait(b busyness, priority bool) {
-	if b.why == "" || b.why == m.lastLoggedMeasure {
+	seriesChanged := !m.exitHatchSince.IsZero() && !m.exitHatchSince.Equal(m.lastLoggedExitHatchSince)
+	if b.why == "" || (b.why == m.lastLoggedMeasure && !seriesChanged) {
 		return
 	}
 	rec := m.admissionRecord(priority)
 	rec.Verdict, rec.Measure, rec.Why = "wait", b.why, b.text
 	m.appendAdmission(rec)
 	m.lastLoggedMeasure = b.why
+	m.lastLoggedExitHatchSince = m.exitHatchSince
+}
+
+func (m *machine) recordExitHatchReset(reason string, priority bool, since time.Time, duration, gap time.Duration) {
+	rec := m.admissionRecord(priority)
+	rec.Verdict = "hatch_reset"
+	rec.Why = reason
+	rec.ExitHatchReset = reason
+	rec.ExitHatchSince = &since
+	seconds := max(0, duration.Seconds())
+	rec.ExitHatchSeriesS = &seconds
+	if reason == "gap" || reason == "handover" {
+		gapSeconds := max(0, gap.Seconds())
+		rec.ExitHatchGapS = &gapSeconds
+	}
+	m.appendAdmission(rec)
 }
