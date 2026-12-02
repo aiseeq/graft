@@ -2064,7 +2064,9 @@ func TestWaitHoldsQueueUntilFirstCPUObservation(t *testing.T) {
 	setRunnableLimit(t, 11) // half mode on a 22-thread machine
 	setProfileHistory(t, "projectA:first-measure", .5, .5, .5)
 	oldPoll, oldWindow, oldReader := reservePollInterval, reserveWindow, reserveCPUReader
-	reservePollInterval, reserveWindow = 5*time.Millisecond, 80*time.Millisecond
+	// The window is wide and the waits below are a fraction of it: with 80ms
+	// and 25ms a race run on a busy machine spent the 25ms measuring (02.12).
+	reservePollInterval, reserveWindow = 5*time.Millisecond, time.Second
 	var readAt time.Time
 	var cpuSeconds float64
 	reserveCPUReader = func(int) (float64, error) {
@@ -2091,15 +2093,15 @@ func TestWaitHoldsQueueUntilFirstCPUObservation(t *testing.T) {
 	if err != nil || b.why != WhyReserve || !strings.Contains(b.text, "waiting for the first CPU measure of first-measure") {
 		t.Fatalf("before first CPU observation: %+v, %v; want first-measure wait", b, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	firstNext, _, err := Wait(ctx, "next-before-measure", "projectA:next", nil, testLoad, path, io.Discard, "")
 	if err == nil || firstNext.Waits[WhyReserve] == 0 {
 		t.Fatalf("next admission before first CPU measure = %+v, %v; want it held", firstNext, err)
 	}
 
-	measured := waitObservedCores(t, path, func(d reserveData) bool { return d.ObservedCores >= 7.5 }, time.Second)
-	ctxAfterMeasure, cancelAfterMeasure := context.WithTimeout(context.Background(), 35*time.Millisecond)
+	measured := waitObservedCores(t, path, func(d reserveData) bool { return d.ObservedCores >= 7.5 }, 10*time.Second)
+	ctxAfterMeasure, cancelAfterMeasure := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancelAfterMeasure()
 	secondNext, _, err := Wait(ctxAfterMeasure, "next-after-measure", "projectA:next", nil, testLoad, path, io.Discard, "")
 	if err == nil || secondNext.Waits[WhyReserve] == 0 {
