@@ -511,7 +511,6 @@ func TestUserRemotePriorityOverflowsBehindLoadQueue(t *testing.T) {
 	prio.env = append(slices.Clone(f.env),
 		loadgate.EnvPriority+"=graft deploy prod",
 		loadgate.EnvBudget+"="+budget,
-		loadgate.EnvThen+"="+loadgate.ThenFail,
 	)
 	priority, code := prio.graft("", "vet")
 	if code != 0 || !strings.Contains(priority, "on pc") {
@@ -855,7 +854,7 @@ func TestUserRemoteHeavyOverflowsBehindALiveReserve(t *testing.T) {
 		t.Fatal(err)
 	}
 	prio := *f
-	prio.env = append(slices.Clone(f.env), loadgate.EnvPriority+"=deploy", loadgate.EnvBudget+"="+budget, loadgate.EnvThen+"="+loadgate.ThenStart)
+	prio.env = append(slices.Clone(f.env), loadgate.EnvPriority+"=deploy", loadgate.EnvBudget+"="+budget)
 	if out := prio.mustGraft("exec", "--heavy", "--", "go", "vet", "./..."); strings.Contains(out, "on pc") || strings.Count(callsOf(t, state), "go vet") != 1 {
 		t.Errorf("a task with a priority on a calm machine went to pc:\n%s\ncalls: %q", out, callsOf(t, state))
 	}

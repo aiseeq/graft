@@ -114,6 +114,22 @@ type FIFOWait struct {
 	Quiet  time.Duration
 }
 
+// ErrStillQueued is what a wait in a FIFO queue that outlasted its timeout
+// is: errors.Is tells it from the other failures, so a caller that waits as
+// long as it takes can wait on with the same ticket.
+var ErrStillQueued = errors.New("still queued")
+
+// queuedTooLong is the failure of a wait for the lock at path that outlasted
+// its timeout; it reads as before and is ErrStillQueued.
+type queuedTooLong struct{ text string }
+
+func (e queuedTooLong) Error() string        { return e.text }
+func (e queuedTooLong) Is(target error) bool { return target == ErrStillQueued }
+
+func stillQueued(path string, timeout time.Duration) error {
+	return queuedTooLong{text: fmt.Sprintf("lock %s still queued after %s (%s)", filepath.Base(path), timeout, Describe(path))}
+}
+
 func waitFIFO(waitCtx, ctx context.Context, path string, timeout time.Duration, ticket, holder string, log io.Writer, quiet func() (bool, error)) (*Lock, FIFOWait, error) {
 	var said string
 	var behind string
@@ -129,7 +145,7 @@ func waitFIFO(waitCtx, ctx context.Context, path string, timeout time.Duration, 
 	for {
 		queue, err := queueForTicket(waitCtx, path, ticket)
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return nil, seen(), fmt.Errorf("lock %s still queued after %s (%s)", filepath.Base(path), timeout, Describe(path))
+			return nil, seen(), stillQueued(path, timeout)
 		}
 		if err != nil {
 			return nil, seen(), err
@@ -138,7 +154,7 @@ func waitFIFO(waitCtx, ctx context.Context, path string, timeout time.Duration, 
 			lk, acquired, err := tryAcquireFIFOHead(waitCtx, path, ticket, holder)
 			if err != nil {
 				if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-					return nil, seen(), fmt.Errorf("lock %s still queued after %s (%s)", filepath.Base(path), timeout, Describe(path))
+					return nil, seen(), stillQueued(path, timeout)
 				}
 				return nil, seen(), err
 			}
@@ -161,7 +177,7 @@ func waitFIFO(waitCtx, ctx context.Context, path string, timeout time.Duration, 
 		waitedQuiet += quietWait
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				return nil, seen(), fmt.Errorf("lock %s still queued after %s (%s)", filepath.Base(path), timeout, Describe(path))
+				return nil, seen(), stillQueued(path, timeout)
 			}
 			return nil, seen(), err
 		}

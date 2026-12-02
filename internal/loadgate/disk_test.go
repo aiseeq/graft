@@ -164,10 +164,7 @@ func TestPollTwoSecondsKeepsFiveSecondIOWithoutDiskSource(t *testing.T) {
 	t.Run("source unavailable", func(t *testing.T) {
 		setFloor(t)
 		m, b, lockPath := busyMachine(t, floor/3, true)
-		pause, err := m.reserveWaitPause(context.Background(), b, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		pause := m.reserveWaitPause(context.Background(), b)
 		if pause != floor {
 			t.Errorf("pause = %s; want the floor %s", pause, floor)
 		}
@@ -185,10 +182,7 @@ func TestPollTwoSecondsKeepsFiveSecondIOWithoutDiskSource(t *testing.T) {
 	t.Run("source unavailable, poll above the floor", func(t *testing.T) {
 		setFloor(t)
 		m, b, _ := busyMachine(t, 2*floor, true)
-		pause, err := m.reserveWaitPause(context.Background(), b, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		pause := m.reserveWaitPause(context.Background(), b)
 		if pause != 2*floor {
 			t.Errorf("pause = %s; want the poll %s", pause, 2*floor)
 		}
@@ -197,10 +191,7 @@ func TestPollTwoSecondsKeepsFiveSecondIOWithoutDiskSource(t *testing.T) {
 	t.Run("source available", func(t *testing.T) {
 		setFloor(t)
 		m, b, _ := busyMachine(t, floor/3, false)
-		pause, err := m.reserveWaitPause(context.Background(), b, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		pause := m.reserveWaitPause(context.Background(), b)
 		if pause != floor/3 {
 			t.Errorf("pause = %s; want the poll %s", pause, floor/3)
 		}

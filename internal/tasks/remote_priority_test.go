@@ -36,7 +36,6 @@ func TestWouldWaitTakesThePriorityQueueView(t *testing.T) {
 		if priority {
 			t.Setenv(loadgate.EnvPriority, "projectA deploy")
 			t.Setenv(loadgate.EnvBudget, budget)
-			t.Setenv(loadgate.EnvThen, loadgate.ThenFail)
 		} else {
 			t.Setenv(loadgate.EnvPriority, "")
 		}

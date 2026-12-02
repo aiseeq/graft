@@ -169,8 +169,9 @@ either leaves the disk unchecked, and says so. The quiet mode of `busy --quiet-u
 or `busy --quiet DURATION` (akit) makes the machine busy until that time,
 whatever it measures: the wait says "quiet mode until HH:MM" (the date too
 when it is not today), and `busy --quiet-off` ends it sooner. A priority task
-of `graft deploy` waits for it no longer than `deploy.load_wait` allows, as
-for any busy machine, using the same FIFO queue as ordinary heavy tasks. A
+of `graft deploy` waits for it as for any busy machine, as long as it lasts,
+using the same FIFO queue as ordinary heavy tasks; `deploy.load_wait` only
+measures that wait. A
 priority cannot pass an earlier ordinary waiter. A measure akit reports and
 graft does not know yet makes the machine busy too, by its own words. A
 measure the system lacks (no `/proc/stat`,
@@ -638,35 +639,44 @@ A heavy task inside a heavy task decides for itself, and a task that is not
 heavy runs here wherever its caller runs.
 
 `graft deploy` gives its heavy tasks, and those of every graft its script
-starts, a priority (`GRAFT_LOAD_PRIORITY`, `GRAFT_LOAD_BUDGET`,
-`GRAFT_LOAD_THEN`): they use the same FIFO queue and load lock as other heavy
+starts, a priority (`GRAFT_LOAD_PRIORITY`, `GRAFT_LOAD_BUDGET`): they use the same FIFO queue and load lock as other heavy
 tasks, ahead of ordinary tasks but after the current lock holder; a holder
 that waits for the load gives the lock up between its readings, so they wait
 for it only while it reads the machine (see the load queue above). A queue head
 already waiting for the lock in an older graft version may acquire it first.
 Priority does not bypass the load limit or the three-minute candidate rule.
-Deploy tasks use the same candidate checks and timer; their shared
-`deploy.load_wait` budget can expire first and refuse the task. `--past-load`
+Deploy tasks use the same candidate checks and timer, and wait for their
+admission as long as it takes: a deploy's task neither starts over the limit
+nor fails for the time it waited, so the work the deploy did before it is
+not lost. `--past-load`
 skips CPU load, runnable, live-reservation and unseen-core forecast checks, so
 the candidate timer does not apply; its normal live reservation is still
 written, and IO, memory, disk-freeze and quiet-mode checks still apply. The deploy's
-heavy tasks and grafts its script starts share one `deploy.load_wait` budget;
+heavy tasks and grafts its script starts share one `deploy.load_wait` budget,
+a measure of their wait;
 settle, FIFO queue and load waits count once by wall time across parallel
-children. When the budget is exhausted, the one-line refusal names the last
-reason that kept the task waiting: machine busyness, its FIFO queue holder, or
-quiet mode. If it did not wait, the refusal says the budget was already
-exhausted by other tasks of this deploy. It gives the wait time, the budget on
-entry, and the refusal-time sample (`now: load average 1m …, runnable …, limit …`).
-`then: start` is accepted for compatibility, warns, and is
-treated as `fail`; the default is `fail`. A task that finds the machine calm
-can start within the budget. A task that comes with the budget exhausted takes
-a lock only at once: free locks it takes, ahead of the ordinary tickets, the
-settle lock beside the load lock too, and it is refused at once, without a
-wait, when it would wait for a lock: a holder of the settle or load lock, or a priority
-ticket queued ahead whose holder gave the lock up for its own wait, also one
-that joins as this task joins. It waits for a queue's guard, which a task
-holds for milliseconds to read or join the queue, no longer than a second,
-and is refused then, with the locks it took given up. The budget lives in a file in the user cache
+children. When the budget is exhausted, each task that waits says so once, in
+one line, and waits on exactly as before: the same ticket and place in the
+queue, the same pauses between readings, the same admission. The line names
+the budget, who spent it (this task, or other tasks of this deploy before
+it), the last reason that kept the task waiting (machine busyness, its FIFO
+queue holder or a ticket ahead, quiet mode, a held queue guard), the wait
+time, the budget the task found on entry, before it spent any, and the
+sample at that moment (`now: load average 1m …, runnable …, limit …`); the
+admission log records it as `budget_spent`. A budget that cannot be counted
+(its lock held, its file unreadable) gets one warning and the task waits on.
+It waits for its queue turn past the 24 hours an ordinary heavy task waits
+at most, with the same ticket. A task that waits for a queue's guard, which
+a task holds for milliseconds to read or join the queue, with the load lock
+held (at its admission, or as it takes the settle lock beside the load
+lock) gives the lock up past a second, keeps its tickets, waits for the
+guard holding nothing and tries again. `deploy.load_wait.then` is read no
+more: any value, null, a list or a mapping too, warns and is ignored.
+`graft deploy` still sets `GRAFT_LOAD_THEN=fail`, which older graft
+versions its script starts require; this version takes that value silently
+and warns of any other. An older version keeps its own behavior: it fails
+when the budget runs out, so the grafts a deploy runs are to be updated
+first. The budget lives in a file in the user cache
 (`graft/load-budget-*`) for as long as the deploy runs. The wait shows in
 `graft stats` (`wait_s`). Priority tasks use the same 1-minute load average
 and runnable count as ordinary heavy tasks; equality with the limit blocks.
@@ -2259,7 +2269,7 @@ deploy:
   remote: origin                # HEAD must equal this remote's branch
   branch: main                  # optional: deploy only main; default: the current branch
   untracked: [backend, web]     # optional: where untracked files block; default: anywhere
-  load_wait: {budget: 10m, then: fail}   # default: shared wait budget; then fail (start is treated as fail with a warning)
+  load_wait: {budget: 10m}      # default: the measure of the deploy's shared wait; past it, a line, and the wait goes on (then: ignored with a warning)
   targets:
     test:
       env: test                 # see envs

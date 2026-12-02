@@ -41,7 +41,7 @@ func TestSeatResumptionWithoutQueueWaitKeepsExitHatchSeries(t *testing.T) {
 			mark := time.Now()
 			var p *Priority
 			if tc.priority {
-				p = &Priority{For: "deploy", Budget: newBudget(t, time.Minute), Fail: true}
+				p = &Priority{For: "deploy", Budget: newBudget(t, time.Minute)}
 			}
 			err = m.resumeSeat(context.Background(), p, &mark, WhyReserve)
 			t.Logf("err=%v rejoined=%t priority=%t retained=%t lock=%t", err, tc.rejoin, tc.priority, m.exitHatchSince.Equal(since), m.seat.loadLock != nil)

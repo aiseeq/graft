@@ -192,6 +192,17 @@ func (m *machine) recordRefused(why string, adm Admission, priority bool) {
 	m.appendAdmission(rec)
 }
 
+// recordBudgetSpent records a priority task's note that its deploy's budget
+// for waiting is spent, why; the task waits on for its admission.
+func (m *machine) recordBudgetSpent(why string) {
+	rec := withWaits(m.admissionRecord(true), m.admission())
+	rec.Verdict, rec.Why = "budget_spent", why
+	if m.haveView && m.lastView.Busy() {
+		rec.Measure = m.lastView.Measure
+	}
+	m.appendAdmission(rec)
+}
+
 func (m *machine) recordWait(b busyness, priority bool) {
 	seriesChanged := !m.exitHatchSince.IsZero() && !m.exitHatchSince.Equal(m.lastLoggedExitHatchSince)
 	if b.why == "" || (b.why == m.lastLoggedMeasure && !seriesChanged) {

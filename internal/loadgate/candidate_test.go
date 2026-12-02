@@ -246,7 +246,7 @@ func TestExitHatchResetReasonsAreRecorded(t *testing.T) {
 		m.now = func() time.Time { return late }
 		go func() { time.Sleep(20 * time.Millisecond); _ = holder.Release() }()
 		mark := now
-		p := &Priority{For: "deploy", Unlimited: true, Fail: true}
+		p := &Priority{For: "deploy", Unlimited: true}
 		if err := m.resumeSeat(context.Background(), p, &mark, WhyReserve); err != nil {
 			t.Fatal(err)
 		}
@@ -764,17 +764,27 @@ func TestBusyNowAndLoadQueueWhyUseExplicitCandidate(t *testing.T) {
 	}
 }
 
+// TestPriorityBudgetCanExpireBeforeExitHatchAndPastLoadBypassesIt: a deploy's
+// task whose budget is spent says so and waits on over the limit, starting
+// neither at once nor before the three-minute hatch; --past-load passes it.
 func TestPriorityBudgetCanExpireBeforeExitHatchAndPastLoadBypassesIt(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
 	setRunnableLimit(t, 11)
 	setLoadavg(t, 10)
 	path := filepath.Join(t.TempDir(), "load.lock")
-	p := &Priority{For: "deploy", Budget: newBudget(t, 0), Fail: true}
-	_, _, err := WaitWithSettle(context.Background(), "deploy-step", "projectA:deploy-step", p, testLoad, path, "", 0, 2.5, io.Discard, "")
-	if err == nil || !strings.Contains(err.Error(), "deploy.load_wait: budget exhausted") {
-		t.Fatalf("deploy with exhausted priority budget = %v; want refusal before three-minute hatch", err)
-	}
+	p := &Priority{For: "deploy", Budget: newBudget(t, 0)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	log := newNoteLog()
+	done := make(chan waitOutcome, 1)
+	go func() {
+		adm, release, err := WaitWithSettle(ctx, "deploy-step", "projectA:deploy-step", p, testLoad, path, "", 0, 2.5, log, "")
+		done <- waitOutcome{name: "deploy-step", adm: adm, release: release, err: err}
+	}()
+	log.awaitNote(t)
+	notAdmitted(t, done, 200*time.Millisecond, "the deploy step with its budget spent over the limit")
+	cancelWaiting(t, cancel, done, "the deploy step with its budget spent")
 	setLoadavg(t, 30)
 	_, release, err := WaitWithSettle(context.Background(), "authorized", "projectA:authorized", nil, testLoad, path, "", 0, 2.5, io.Discard, "ticket approved")
 	if err != nil {

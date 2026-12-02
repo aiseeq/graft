@@ -317,8 +317,9 @@ func TestHeavyTaskWaitIsRecorded(t *testing.T) {
 
 // TestDeployPriorityWaitsInQueue: priority shares the FIFO load lock; the
 // ordinary admission ahead of it that waits for the load gives the lock up,
-// and the priority task's budget expires while it waits for the load itself,
-// not behind that admission.
+// and the priority task's budget runs out while it waits for the load itself,
+// not behind that admission: it says so once, waits on and runs once the load
+// falls.
 func TestDeployPriorityWaitsInQueue(t *testing.T) {
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n  build:\n    heavy: true\n    run: [" + helperStep("ok") + "]\n",
@@ -327,7 +328,8 @@ func TestDeployPriorityWaitsInQueue(t *testing.T) {
 	writeFile(t, filepath.Join(cfgDir, "graft", "config.yaml"), "load: {poll: 20ms, settle: 1h}\n")
 	writeTestPressure(t, cfgDir)
 	cache := t.TempDir()
-	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir, fakeMachine(t, t.TempDir(), 30), "XDG_CACHE_HOME="+cache)
+	proc := t.TempDir()
+	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir, fakeMachine(t, proc, 30), "XDG_CACHE_HOME="+cache)
 	queued := exec.Command(graftBin, "build")
 	queued.Dir = f.work
 	queued.Env = append(slices.Clone(testEnv), f.env...)
@@ -351,10 +353,33 @@ func TestDeployPriorityWaitsInQueue(t *testing.T) {
 	writeFile(t, budget, fmt.Sprint(int64(300*time.Millisecond)))
 	priority.Env = append(slices.Clone(testEnv), append(f.env, "GRAFT_LOAD_PRIORITY=graft deploy prod",
 		"GRAFT_LOAD_BUDGET="+budget, "GRAFT_LOAD_THEN=start")...)
-	out, err := priority.CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "deploy.load_wait: budget exhausted") || !strings.Contains(string(out), "not started") ||
-		strings.Contains(string(out), "last wait: queued behind") {
-		t.Errorf("the priority task did not wait for the load and fail at its budget: %v\n%s", err, out)
+	var out syncBuffer
+	priority.Stdout, priority.Stderr = &out, &out
+	if err := priority.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- priority.Wait() }()
+	waitFor(t, func() bool { return strings.Contains(out.String(), "deploy.load_wait: budget exhausted") })
+	// Past its budget it waits on for the load, not behind the queued task:
+	// the process is still running.
+	select {
+	case err := <-exited:
+		t.Fatalf("the priority task ended past its budget on a busy machine: %v\n%s", err, out.String())
+	case <-time.After(500 * time.Millisecond):
+	}
+	if !strings.Contains(out.String(), "waits on for its admission") ||
+		strings.Contains(out.String(), "last wait: queued behind") || !strings.Contains(out.String(), `GRAFT_LOAD_THEN="start" is ignored`) {
+		t.Errorf("the priority task did not say its budget is spent while it waits for the load:\n%s", out.String())
+	}
+	setRunnable(t, proc, 1)
+	select {
+	case err = <-exited:
+	case <-ctx.Done():
+		t.Fatalf("the priority task did not end once the load fell:\n%s", out.String())
+	}
+	if err != nil || strings.Count(out.String(), "deploy.load_wait: budget exhausted") != 1 {
+		t.Errorf("the priority task did not run after its budget, once the load fell: %v\n%s", err, out.String())
 	}
 	if data, err := os.ReadFile(budget); err != nil {
 		t.Errorf("read remaining budget: %v", err)

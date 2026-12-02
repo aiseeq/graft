@@ -260,10 +260,9 @@ func (a *App) Deploy(ctx context.Context, o DeployOptions) error {
 		return err
 	}
 	// Its heavy tasks, and those of every graft its script starts, use the
-	// queue of heavy tasks within one budget; a deploy inside a deploy keeps
-	// the outer's.
+	// queue of heavy tasks within one budget that measures their wait; a
+	// deploy inside a deploy keeps the outer's.
 	lw := r.cfg.Deploy.LoadWait
-	warnLoadWaitThenStart(a.Stderr, lw)
 	if os.Getenv(loadgate.EnvPriority) == "" {
 		cache, err := os.UserCacheDir()
 		if err != nil {
@@ -280,7 +279,7 @@ func (a *App) Deploy(ctx context.Context, o DeployOptions) error {
 				}
 			}
 		}()
-		p := loadgate.Priority{For: "graft deploy " + o.Target, Budget: budget, Fail: true}
+		p := loadgate.Priority{For: "graft deploy " + o.Target, Budget: budget}
 		for k, v := range p.Env() {
 			if err := os.Setenv(k, v); err != nil {
 				return fmt.Errorf("setting %s: %w", k, err)
@@ -336,12 +335,6 @@ func (a *App) noteDeployJournal(ctx context.Context, r *deployRun, deployErr err
 		result = "live, the merge into the trunk failed"
 	}
 	a.ticketJournalForMessage(ctx, r.repo, message, fmt.Sprintf("deploy %s %s: %s", r.name, identity, result))
-}
-
-func warnLoadWaitThenStart(w io.Writer, lw config.LoadWait) {
-	if lw.ThenStartExplicit {
-		fmt.Fprintln(w, "graft: warning: deploy.load_wait.then: start no longer starts over the limit (user rule); treated as fail")
-	}
 }
 
 func beginMachineDeployment(project, target string, lk *lock.Lock) (func() error, func() error, error) {

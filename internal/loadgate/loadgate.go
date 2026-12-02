@@ -30,8 +30,32 @@ import (
 
 const unlimitedPriorityBudget = time.Duration(1 << 62)
 
-// queueTimeout bounds the wait for the queue; Ctrl-C stops it sooner.
-const queueTimeout = 24 * time.Hour
+// queueTimeout bounds an ordinary task's wait for the queue; Ctrl-C stops it
+// sooner. A priority task waits on past it with the same ticket
+// (acquireQueued). A variable for the tests.
+var queueTimeout = 24 * time.Hour
+
+// waitsOn reports whether p is a deploy's priority, which waits for its
+// admission as long as it takes.
+func waitsOn(p *Priority) bool { return p != nil && !p.Unlimited }
+
+// acquireQueued waits for ticket's turn and takes the lock, as
+// ticket.Acquire with queueTimeout: an ordinary task, and one admitted past
+// the load (--past-load), fails past it; a deploy's task (waitOn) waits on
+// with the same ticket, its place kept, as long as its context lasts.
+func acquireQueued(ctx context.Context, waitOn bool, ticket *lock.Ticket, log io.Writer, quiet func() (bool, error)) (*lock.Lock, lock.FIFOWait, error) {
+	var seen lock.FIFOWait
+	for {
+		lk, w, err := ticket.Acquire(ctx, queueTimeout, log, quiet)
+		if seen.Behind == "" {
+			seen.Behind = w.Behind
+		}
+		seen.Quiet += w.Quiet
+		if !waitOn || !errors.Is(err, lock.ErrStillQueued) || ctx.Err() != nil {
+			return lk, seen, err
+		}
+	}
+}
 
 // Why a heavy task waited, the keys of Waits.
 const (
@@ -136,32 +160,37 @@ const (
 	// EnvBudget is the file of what is left of the deploy's budget for
 	// waiting (NewBudget).
 	EnvBudget = "GRAFT_LOAD_BUDGET"
-	// EnvThen names the budget exhaustion behavior; start is treated as fail.
+	// EnvThen named what a task did once the budget was spent. It is read no
+	// more: a task waits for its admission whatever the budget. graft still
+	// sets it to ThenFail, which older grafts a deploy's script starts
+	// require; another value is warned about.
 	EnvThen = "GRAFT_LOAD_THEN"
-)
-
-// Then values accepted from deploy configuration.
-const (
-	ThenStart = "start"
-	ThenFail  = "fail"
+	// ThenFail is the value of EnvThen graft sets.
+	ThenFail = "fail"
 )
 
 // Priority is what a deploy gives its heavy tasks and those of grafts its
 // script starts: they queue ahead of ordinary tickets and share one wait budget for
-// the whole deploy, kept in Budget. Exhausting it refuses the task.
+// the whole deploy, kept in Budget. The budget measures the deploy's wait: a
+// task that spends it, or finds it spent, says so once and waits for its
+// admission as before, neither refused nor started over the limit.
 type Priority struct {
 	For    string
 	Budget string
-	Fail   bool
 	// Unlimited is for a single explicit --past-load admission. It gets
 	// queue ordering without spending a deploy's shared wait budget.
 	Unlimited bool
 }
 
-// Env is the priority as the variables its grafts read.
+// Env is the priority as the variables its grafts read. EnvThen is for older
+// grafts, which fail without it; this one ignores it.
 func (p Priority) Env() map[string]string {
 	return map[string]string{EnvPriority: p.For, EnvBudget: p.Budget, EnvThen: ThenFail}
 }
+
+// thenWarning warns once per process of a GRAFT_LOAD_THEN set to a value
+// graft does not set itself.
+var thenWarning sync.Once
 
 // PriorityFromEnv reads the priority of this process; ok is false without
 // one. A priority without its budget file is an error.
@@ -174,17 +203,12 @@ func PriorityFromEnv() (p Priority, ok bool, err error) {
 	if budget == "" {
 		return Priority{}, false, fmt.Errorf("%s=%s needs %s, the file of its budget for waiting", EnvPriority, name, EnvBudget)
 	}
-	p = Priority{For: name, Budget: budget}
-	switch then := os.Getenv(EnvThen); then {
-	case ThenStart:
-		p.Fail = true
-		fmt.Fprintf(os.Stderr, "graft: warning: %s=start no longer starts over the limit (user rule); treated as fail\n", EnvThen)
-	case ThenFail:
-		p.Fail = true
-	default:
-		return Priority{}, false, fmt.Errorf("%s: want %s or %s, got %q", EnvThen, ThenStart, ThenFail, then)
+	if then, set := os.LookupEnv(EnvThen); set && then != ThenFail {
+		thenWarning.Do(func() {
+			fmt.Fprintf(os.Stderr, "graft: warning: %s=%q is ignored: a deploy's task waits for its admission past its deploy.load_wait budget, never fails or starts over the limit for it\n", EnvThen, then)
+		})
 	}
-	return p, true, nil
+	return Priority{For: name, Budget: budget}, true, nil
 }
 
 // NewBudget writes a budget of d for waiting into a new file in dir and
@@ -491,6 +515,15 @@ func readBudgetIntervals(budget string) (budgetIntervals, string, error) {
 	return spans, path, err
 }
 
+// countedError is a failure of the budget's write after its remaining part
+// was written: the wait is counted, so it is not owed again.
+type countedError struct{ err error }
+
+func (e countedError) Error() string { return e.err.Error() }
+func (e countedError) Unwrap() error { return e.err }
+
+func budgetCounted(err error) error { return countedError{err: err} }
+
 func writeBudgetSpend(budget string, state budgetState, left time.Duration, spans budgetIntervals) error {
 	if len(spans) == 0 {
 		return nil
@@ -507,18 +540,18 @@ func writeBudgetSpend(budget string, state budgetState, left time.Duration, span
 	totalPath := budget + ".total"
 	if _, err := os.Stat(totalPath); errors.Is(err, os.ErrNotExist) {
 		if err := writeAtomic(totalPath, []byte(strconv.FormatInt(state.Total, 10))); err != nil {
-			return fmt.Errorf("writing the budget total %s: %w", totalPath, err)
+			return budgetCounted(fmt.Errorf("writing the budget total %s: %w", totalPath, err))
 		}
 	} else if err != nil {
-		return fmt.Errorf("checking the budget total %s: %w", totalPath, err)
+		return budgetCounted(fmt.Errorf("checking the budget total %s: %w", totalPath, err))
 	}
 	if err := writeAtomic(intervalsPath, encoded); err != nil {
-		return fmt.Errorf("writing budget intervals %s: %w", intervalsPath, err)
+		return budgetCounted(fmt.Errorf("writing budget intervals %s: %w", intervalsPath, err))
 	}
 	watermark := spans[len(spans)-1].To
 	untilPath := budget + ".until"
 	if err := writeAtomic(untilPath, []byte(strconv.FormatInt(watermark, 10))); err != nil {
-		return fmt.Errorf("writing budget wall-time mark %s: %w", untilPath, err)
+		return budgetCounted(fmt.Errorf("writing budget wall-time mark %s: %w", untilPath, err))
 	}
 	return nil
 }
@@ -533,7 +566,16 @@ func (p *Priority) spend(ctx context.Context, from, to time.Time) (left time.Dur
 	if err := lockBudget(ctx, fl); err != nil {
 		return 0, fmt.Errorf("locking the budget for waiting %s: %w", p.Budget, err)
 	}
-	defer func() { err = errors.Join(err, fl.Unlock()) }()
+	written := false
+	defer func() {
+		if unlockErr := fl.Unlock(); unlockErr != nil {
+			if written {
+				// The wait is counted: only the lock's release failed.
+				unlockErr = budgetCounted(unlockErr)
+			}
+			err = errors.Join(err, unlockErr)
+		}
+	}()
 	state, err := readBudgetState(p.Budget)
 	if err != nil {
 		return 0, err
@@ -563,6 +605,7 @@ func (p *Priority) spend(ctx context.Context, from, to time.Time) (left time.Dur
 	if err := writeBudgetSpend(p.Budget, state, left, spans); err != nil {
 		return 0, err
 	}
+	written = true
 	return left, nil
 }
 
@@ -636,133 +679,31 @@ func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l user
 		}
 	}()
 	holder := "graft " + name + " (starting a heavy task)"
-	s := &seat{holder: holder, priority: priority, log: log, settlePath: settleLockPath, loadPath: lockPath}
-	settleCtx, cancel, atOnce, err := prioritySettleContext(ctx, m, p, settleLockPath, settleDuration)
+	s := &seat{holder: holder, priority: priority, waitsOn: waitsOn(p), log: log, settlePath: settleLockPath, loadPath: lockPath}
+	m.readEntryBudget(ctx, p)
+	behind, start, err := acquireSettle(ctx, m, p, s, settleDuration, holder, log)
 	if err != nil {
-		return m.admission(), released, err
-	}
-	if cancel != nil {
-		defer cancel()
-	}
-	behind, start, err := acquireSettle(settleCtx, m, p, s, settleDuration, atOnce, holder, log)
-	if errors.Is(err, errWouldWait) {
-		_, err = m.refuseWouldWait(ctx, settleCtx, p, settleLockPath)
-		return m.admission(), released, err
-	}
-	if err != nil && atOnce {
-		return m.admission(), released, m.guardFailure(ctx, p, settleLockPath, err)
-	}
-	if err != nil {
-		if p != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			if behind == "" {
-				m.noteQueueWait(settleLockPath, start, time.Now())
-			} else {
-				m.noteQueueHolder(settleLockPath)
-			}
-			err = m.priorityFailure(ctx, p, start, time.Now())
-		}
 		return m.admission(), released, err
 	}
 	if p != nil && behind != "" {
-		left, spendErr := p.spend(ctx, start, time.Now())
-		if spendErr != nil {
-			return m.admission(), released, errors.Join(spendErr, s.close())
-		}
-		if left <= 0 {
-			err := m.priorityFailure(ctx, p, time.Time{}, time.Time{})
-			return m.admission(), released, errors.Join(err, s.close())
-		}
-	}
-	if cancel != nil {
-		cancel()
+		m.spendWait(ctx, p, start, time.Now())
 	}
 	return waitQueued(ctx, m, p, kind, l, s, cores, settleDuration, start, behind, log)
 }
 
-// prioritySettleContext bounds a priority task's wait for its settle turn by
-// the budget left. With the budget spent, atOnce: the task takes its turn
-// at once or is refused, and is refused before it joins when a holder or a
-// priority ticket is ahead; the context then bounds the queue guard's wait
-// by guardWait.
-func prioritySettleContext(ctx context.Context, m *machine, p *Priority, settleLockPath string, settleDuration time.Duration) (_ context.Context, _ context.CancelFunc, atOnce bool, _ error) {
-	if p == nil {
-		return ctx, nil, false, nil
-	}
-	left, err := p.spend(ctx, time.Time{}, time.Time{})
-	if err != nil {
-		return ctx, nil, false, err
-	}
-	m.priorityBudget = left
-	if left > 0 {
-		settleCtx, cancel := context.WithTimeout(ctx, left)
-		return settleCtx, cancel, false, nil
-	}
-	onceCtx, cancel := context.WithTimeout(ctx, guardWait)
-	if settleLockPath != "" && settleDuration > 0 {
-		ahead, err := priorityAhead(onceCtx, settleLockPath)
-		if err != nil {
-			cancel()
-			return ctx, nil, false, m.guardFailure(ctx, p, settleLockPath, err)
-		}
-		if ahead != "" {
-			cancel()
-			m.waitedBehind = ahead
-			m.lastWaitText = "queued behind " + ahead
-			return ctx, nil, false, m.priorityFailure(ctx, p, time.Time{}, time.Time{})
-		}
-	}
-	return onceCtx, cancel, true, nil
-}
-
-// guardWait bounds how long a priority task whose budget is spent waits for
-// the guard of a queue, which it takes to check the queue, join it, take
-// the lock and leave: a task holds the guard for a directory read and a
-// ticket file's write, milliseconds, so a second is far beyond a held guard
-// on a loaded disk and well short of the queue's own timeout. Past it the
-// task is refused, as for a lock that would wait.
+// guardWait bounds how long a priority task waits for the guard of a queue
+// at its admission boundary, with the locks held: a task holds the guard for
+// a directory read and a ticket file's write, milliseconds, so a second is
+// far beyond a held guard on a loaded disk. Past it the task gives the locks
+// up, keeps its tickets and tries again, as when a ticket went ahead of it.
 const guardWait = time.Second
-
-// guardFailure refuses a priority task whose budget is spent and whose wait
-// for the guard of the queue at path, or of a queue when path is empty, ran
-// out guardWait, err, and returns any other error as it is.
-func (m *machine) guardFailure(ctx context.Context, p *Priority, path string, err error) error {
-	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
-		return err
-	}
-	m.lastWaitText = fmt.Sprintf("a queue guard stayed held over %s", guardWait)
-	if path != "" {
-		m.lastWaitText = fmt.Sprintf("the queue guard of %s stayed held over %s", filepath.Base(path), guardWait)
-	}
-	return m.priorityFailure(ctx, p, time.Time{}, time.Time{})
-}
-
-// errWouldWait is a ticket that did not take its lock at once when its task,
-// its budget spent, could not wait for it.
-var errWouldWait = errors.New("the lock is not free at once")
-
-// refuseWouldWait refuses a priority task whose budget is spent and whose
-// ticket, already gone, did not take the lock at path at once: it names what
-// it would have waited for, reading the queue within onceCtx.
-func (m *machine) refuseWouldWait(ctx, onceCtx context.Context, p *Priority, path string) (string, error) {
-	ahead, err := priorityAhead(onceCtx, path)
-	if err != nil {
-		return "", m.guardFailure(ctx, p, path, err)
-	}
-	if ahead != "" {
-		m.waitedBehind = ahead
-		m.lastWaitText = "queued behind " + ahead
-	} else {
-		m.lastWaitText = "queued in the FIFO lock"
-	}
-	return ahead, m.priorityFailure(ctx, p, time.Time{}, time.Time{})
-}
 
 // acquireSettle queues for the settle lock and waits for its turn: its
 // ticket heads the queue and no settling period holds the lock. It gives the
 // lock up then and the seat keeps the ticket until the admission: the seat
 // takes the settle lock only beside the load lock, never while it waits in
 // the load queue.
-func acquireSettle(ctx context.Context, m *machine, p *Priority, s *seat, settleDuration time.Duration, atOnce bool, holder string, log io.Writer) (string, time.Time, error) {
+func acquireSettle(ctx context.Context, m *machine, p *Priority, s *seat, settleDuration time.Duration, holder string, log io.Writer) (string, time.Time, error) {
 	start := time.Now()
 	if s.settlePath == "" || settleDuration <= 0 {
 		return "", start, nil
@@ -772,13 +713,7 @@ func acquireSettle(ctx context.Context, m *machine, p *Priority, s *seat, settle
 	if err != nil {
 		return "", start, err
 	}
-	var settleLock *lock.Lock
-	var w lock.FIFOWait
-	if atOnce {
-		settleLock, err = takeAtOnce(ctx, ticket)
-	} else {
-		settleLock, w, err = ticket.Acquire(ctx, queueTimeout, log, nil)
-	}
+	settleLock, w, err := m.waitTurn(ctx, p, ticket, s.settlePath, start, log, nil)
 	// The wait counts as the queue whether the turn came or not.
 	if behind := w.Behind; behind != "" {
 		m.addWait(WhyQueue, start, time.Now())
@@ -795,71 +730,87 @@ func acquireSettle(ctx context.Context, m *machine, p *Priority, s *seat, settle
 	return w.Behind, start, nil
 }
 
-// priorityQueueContext bounds a priority task's wait in the load queue by
-// the budget left. With the budget spent, atOnce: the task takes the lock at
-// once or is refused, and is refused before it joins when it waited for its
-// settle turn, or a holder or a priority ticket is ahead; the context then
-// bounds the queue guard's wait by guardWait.
-func priorityQueueContext(ctx context.Context, m *machine, p *Priority, lockPath string, behind string) (_ context.Context, _ context.CancelFunc, atOnce bool, _ error) {
-	if p == nil {
-		return ctx, func() {}, false, nil
-	}
-	left, err := p.spend(ctx, time.Time{}, time.Time{})
-	if err != nil {
-		return ctx, func() {}, false, err
-	}
-	if left > 0 {
-		queueCtx, cancel := context.WithTimeout(ctx, left)
-		return queueCtx, cancel, false, nil
-	}
-	onceCtx, cancel := context.WithTimeout(ctx, guardWait)
-	if behind == "" {
-		behind, err = priorityAhead(onceCtx, lockPath)
-		if err != nil {
-			cancel()
-			return ctx, func() {}, false, m.guardFailure(ctx, p, lockPath, err)
+// waitTurn waits until ticket heads the queue of the lock at path and the
+// lock is free, and takes the lock; the ticket stays queued. A priority task
+// waits as long as it takes: when its deploy's budget runs out meanwhile, or
+// is out already and the lock is not free, it says so once and waits on with
+// the same ticket, its wait counted from start.
+func (m *machine) waitTurn(ctx context.Context, p *Priority, ticket *lock.Ticket, path string, start time.Time, log io.Writer, quiet func() (bool, error)) (*lock.Lock, lock.FIFOWait, error) {
+	left, known, err := m.budgetLeft(ctx, p)
+	m.warnBudget(ctx, err)
+	if known && left <= 0 {
+		lk, ok, err := ticket.TryAcquire(ctx)
+		if err != nil || ok {
+			return lk, lock.FIFOWait{}, err
 		}
+		m.noteTurnWait(ctx, ticket, path, lock.FIFOWait{})
+		m.noteSpent(ctx, p)
 	}
-	if behind != "" {
-		cancel()
-		m.waitedBehind = behind
-		m.lastWaitText = "queued behind " + behind
-		return ctx, func() {}, false, m.priorityFailure(ctx, p, time.Time{}, time.Time{})
+	waitCtx, cancel := untilSpent(ctx, left, known)
+	defer cancel()
+	lk, w, err := acquireQueued(waitCtx, waitsOn(p), ticket, log, quiet)
+	if !boundedWaitEnded(ctx, err) {
+		return lk, w, err
 	}
-	return onceCtx, cancel, true, nil
+	m.noteTurnWait(ctx, ticket, path, w)
+	m.spendWait(ctx, p, start, time.Now())
+	lk, more, err := acquireQueued(ctx, waitsOn(p), ticket, log, quiet)
+	if w.Behind == "" {
+		w.Behind = more.Behind
+	}
+	w.Quiet += more.Quiet
+	return lk, w, err
 }
 
-// takeAtOnce takes the lock by ticket when the ticket heads its queue and
-// the lock is free, and leaves the queue with errWouldWait otherwise: a
-// holder or a ticket that joined ahead since the check before it joined.
-func takeAtOnce(ctx context.Context, ticket *lock.Ticket) (*lock.Lock, error) {
-	lk, ok, err := ticket.TryAcquire(ctx)
-	if err == nil && !ok {
-		err = errWouldWait
+// noteTurnWait names what the wait w of ticket for the lock at path was
+// behind, as the last wait of the task: quiet mode, the holder of the lock,
+// as on main, or the ticket ahead.
+func (m *machine) noteTurnWait(ctx context.Context, ticket *lock.Ticket, path string, w lock.FIFOWait) {
+	switch {
+	case w.Quiet > 0:
+		m.lastWaitText = "quiet mode kept this task waiting"
+		return
+	case m.noteQueueHolder(path):
+		return
+	case w.Behind != "":
+		m.waitedBehind = w.Behind
+		m.lastWaitText = "queued behind " + w.Behind
+		return
 	}
-	if err != nil {
-		return nil, errors.Join(err, ticket.Leave())
+	aheadCtx, cancel := context.WithTimeout(ctx, guardWait)
+	defer cancel()
+	ahead, err := ticket.AheadOf(aheadCtx)
+	switch {
+	case err != nil:
+		m.lastWaitText = queueUnread(err)
+	case len(ahead) > 0:
+		m.waitedBehind = ahead[0]
+		m.lastWaitText = "queued behind " + ahead[0]
+	default:
+		m.lastWaitText = "queued in the FIFO lock"
 	}
-	return lk, nil
 }
 
-// priorityAhead names what a priority task that joins the queue of the lock
-// at path now would wait for: a holder of the lock, or a priority ticket
-// queued ahead, whose holder may have given the lock up for its own wait.
-// Empty means it would take the lock at once.
-func priorityAhead(ctx context.Context, path string) (string, error) {
-	holders, err := lock.Holders(path)
-	if err != nil {
-		return "", err
+// queueUnread names a wait in a FIFO queue the task could not read, with
+// why, as its last wait.
+func queueUnread(err error) string {
+	return fmt.Sprintf("queued in the FIFO lock, its queue not read: %v", err)
+}
+
+// boundedWaitEnded reports whether err ended a wait bounded by a deadline of
+// its own, the budget left or guardWait, while the task's context, ctx, goes
+// on.
+func boundedWaitEnded(ctx context.Context, err error) bool {
+	return err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+}
+
+// untilSpent bounds ctx by left, the budget left, when it is known and not
+// spent: the end of the context tells the wait the budget ran out.
+func untilSpent(ctx context.Context, left time.Duration, known bool) (context.Context, context.CancelFunc) {
+	if !known || left <= 0 {
+		return ctx, func() {}
 	}
-	if len(holders) > 0 {
-		return holders[0], nil
-	}
-	ahead, err := lock.Ahead(ctx, path, true)
-	if err != nil || len(ahead) == 0 {
-		return "", err
-	}
-	return ahead[0], nil
+	return context.WithTimeout(ctx, left)
 }
 
 func queuedFailure(m *machine, behind string, err error, s *seat) (Admission, func() error, error) {
@@ -899,18 +850,9 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 		return nil, behind, false, err
 	}
 	s.quiet = quiet
-	queueCtx, cancel, atOnce, err := priorityQueueContext(ctx, m, p, lockPath, behind)
-	if err != nil {
-		return nil, behind, false, err
-	}
-	defer cancel()
-	if atOnce {
-		return m.takeLoadAtOnce(ctx, queueCtx, p, s, behind)
-	}
-	queueStart := time.Now()
 	queueJoining(lockPath)
 	queueAt := time.Now()
-	ticket, err := lock.JoinFIFO(queueCtx, lockPath, s.holder, p != nil)
+	ticket, err := lock.JoinFIFO(ctx, lockPath, s.holder, p != nil)
 	if err == nil && s.loadQueueAt.IsZero() {
 		s.loadQueueAt = queueAt
 	}
@@ -918,9 +860,9 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 	var w lock.FIFOWait
 	if err == nil {
 		s.loadTicket = ticket
-		lk, w, err = ticket.Acquire(queueCtx, queueTimeout, log, quiet)
+		lk, w, err = m.waitTurn(ctx, p, ticket, lockPath, start, log, quiet)
 	}
-	behind, queueWaited := m.loadQueueResult(ctx, p, lockPath, queueStart, start, behind, quiet, w, err)
+	behind, queueWaited := m.loadQueueResult(start, behind, w)
 	if lk != nil {
 		s.loadLock = lk
 		loadLockAcquired(lockPath)
@@ -931,35 +873,9 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 	return lk, behind, queueWaited, err
 }
 
-// takeLoadAtOnce joins the load queue and takes the lock for a priority task
-// whose budget is spent, within onceCtx, without a wait: a lock that would
-// wait, or a queue guard held past guardWait, refuses the task.
-func (m *machine) takeLoadAtOnce(ctx, onceCtx context.Context, p *Priority, s *seat, behind string) (*lock.Lock, string, bool, error) {
-	queueJoining(s.loadPath)
-	queueAt := time.Now()
-	ticket, err := lock.JoinFIFO(onceCtx, s.loadPath, s.holder, true)
-	if err == nil && s.loadQueueAt.IsZero() {
-		s.loadQueueAt = queueAt
-	}
-	if err != nil {
-		return nil, behind, false, m.guardFailure(ctx, p, s.loadPath, err)
-	}
-	lk, err := takeAtOnce(onceCtx, ticket)
-	if errors.Is(err, errWouldWait) {
-		behind, err = m.refuseWouldWait(ctx, onceCtx, p, s.loadPath)
-		return nil, behind, false, err
-	}
-	if err != nil {
-		return nil, behind, false, m.guardFailure(ctx, p, s.loadPath, err)
-	}
-	s.loadTicket, s.loadLock = ticket, lk
-	loadLockAcquired(s.loadPath)
-	return lk, behind, false, nil
-}
-
 // loadQueueResult counts the wait in the load queue, w, as the queue or quiet
 // mode: when the lock came, and when the wait ended without it too.
-func (m *machine) loadQueueResult(ctx context.Context, p *Priority, lockPath string, queueStart, start time.Time, behind string, quiet func() (bool, error), w lock.FIFOWait, err error) (string, bool) {
+func (m *machine) loadQueueResult(start time.Time, behind string, w lock.FIFOWait) (string, bool) {
 	queueWaited := w.Behind != "" || w.Quiet > 0
 	if queueWaited {
 		now := time.Now()
@@ -979,37 +895,18 @@ func (m *machine) loadQueueResult(ctx context.Context, p *Priority, lockPath str
 		m.waitedBehind = w.Behind
 		m.lastWaitText = "queued behind " + w.Behind
 	}
-	if err != nil && p != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		if queueWaited {
-			m.noteQueueHolder(lockPath)
-		} else {
-			m.noteQueueWait(lockPath, queueStart, time.Now())
-		}
-		quietNow, quietErr := quiet()
-		if quietErr == nil && quietNow {
-			m.lastWaitText = "quiet mode kept this task waiting"
-		}
-	}
 	return behind, queueWaited
 }
 
 func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l userconfig.MachineLoad, s *seat, cores float64, settleDuration time.Duration, start time.Time, behind string, log io.Writer) (Admission, func() error, error) {
 	lk, behind, queueWaited, err := acquireLoadQueue(ctx, m, p, s, start, behind, log)
 	if err != nil {
-		if p != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			err = m.priorityFailure(ctx, p, start, time.Now())
-		}
 		return queuedFailure(m, behind, err, s)
 	}
 	if p != nil && queueWaited {
-		left, spendErr := p.spend(ctx, start, time.Now())
-		if spendErr != nil {
-			return queuedFailure(m, behind, spendErr, s)
-		}
-		if left <= 0 && (behind != "" || lk.WaitedBehind != "" || lk.WaitedQuiet > 0) {
-			err := m.priorityFailure(ctx, p, time.Time{}, time.Time{})
-			return queuedFailure(m, behind, err, s)
-		}
+		// Counted once the load lock is given up: the budget's own lock is
+		// never waited for with the load lock held.
+		m.owe(start, time.Now())
 	}
 	adm, releaseFn, err := reserveQueued(ctx, m, p, kind, l, s, cores, behind, log)
 	if err != nil {
@@ -1030,6 +927,16 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 		}
 		return queuedFailure(m, behind, errors.Join(err, releaseFn(), settleErr), s)
 	}
+	// The wait the admission ended goes to the budget, now the load lock is
+	// given up; a budget that ran out in it is told as the task starts. A
+	// task that waited for nothing does not tell a budget spent before it.
+	m.starting = true
+	m.payOwedWarned(ctx, p, len(m.owed) > 0)
+	if p != nil && len(m.owed) > 0 {
+		// Not counted now, its lock held: the task tries again as it ends,
+		// so the wait is not lost.
+		releaseFn = m.payOnRelease(ctx, p, releaseFn)
+	}
 	adm.QueueAt = s.loadQueueAt
 	if settleLock != nil {
 		settleRelease := settle(settleLock, settleDuration)
@@ -1040,8 +947,8 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 
 // admitWithReserves waits for the machine to be calm and to have room beside
 // the reserves at lockPath and the admitted tasks the load average does not
-// show yet; a priority task waits no longer than its budget allows, spending
-// it as it waits. The time between two readings goes to what the first of
+// show yet; a priority task spends its budget as it waits, and waits on past
+// it. The time between two readings goes to what the first of
 // them found busy, the first reading's own to what it found. With a seat,
 // the task gives its queue locks up for each pause and takes them back before
 // the next reading, and is admitted only while its tickets head their queues:
@@ -1071,14 +978,7 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 			return err
 		}
 		if p != nil && waited {
-			var finished bool
-			spent, finished, err = m.spendPriorityWait(ctx, p, spent)
-			if err != nil {
-				return err
-			}
-			if finished {
-				return m.priorityExhausted(ctx, p)
-			}
+			spent = m.oweSince(spent)
 		}
 		if b.why == "" {
 			yielded, err := m.yieldToPriority(ctx, p, &mark)
@@ -1099,14 +999,7 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 		m.lastWaitText = b.text
 		waited = true
 		if p != nil {
-			var finished bool
-			spent, finished, err = m.spendPriorityWait(ctx, p, spent)
-			if err != nil {
-				return err
-			}
-			if finished {
-				return m.priorityExhausted(ctx, p)
-			}
+			spent = m.oweSince(spent)
 		}
 		m.waits[b.why] += 0
 		why = b.why
@@ -1121,17 +1014,16 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 }
 
 // pauseInQueue waits a poll after the busy reading b, with the seat's locks
-// given up for the pause and taken back after it.
+// given up for the pause and taken back after it. The wait owed to a
+// priority task's budget is counted once the locks are given up.
 func (m *machine) pauseInQueue(ctx context.Context, b busyness, p *Priority, mark *time.Time, why string) error {
-	pause, err := m.reserveWaitPause(ctx, b, p)
-	if err != nil {
-		return err
-	}
+	pause := m.reserveWaitPause(ctx, b)
 	if m.seat != nil {
 		if err := m.seat.yield(); err != nil {
 			return err
 		}
 	}
+	m.payOwedWarned(ctx, p, true)
 	if err := m.pause(ctx, pause); err != nil {
 		if why != "" {
 			m.addWait(why, *mark, m.now())
@@ -1144,41 +1036,30 @@ func (m *machine) pauseInQueue(ctx context.Context, b busyness, p *Priority, mar
 // yieldToPriority is the admission boundary of a task with a seat on a calm
 // reading: true when a ticket joined ahead of it, a priority one or one
 // that came back to its place, which then took the locks and went first, and
-// this task took them back to read again.
+// this task took them back to read again. A priority task waits for a queue
+// guard here, with the locks held, no longer than guardWait: past it, it
+// gives the locks up keeping its tickets, and takes them back to read again.
 func (m *machine) yieldToPriority(ctx context.Context, p *Priority, mark *time.Time) (bool, error) {
 	if m.seat == nil {
 		return false, nil
 	}
 	admitCtx, cancel := ctx, context.CancelFunc(func() {})
 	if p != nil {
-		left, err := p.spend(ctx, time.Time{}, time.Time{})
-		if err != nil {
-			return false, err
-		}
-		m.priorityBudget = left
-		if m.afterPriorityBudgetRead != nil {
-			m.afterPriorityBudgetRead()
-		}
-		admitWait := guardWait
-		if left > 0 {
-			admitWait = min(left, guardWait)
-		}
-		admitCtx, cancel = context.WithTimeout(ctx, admitWait)
+		admitCtx, cancel = context.WithTimeout(ctx, guardWait)
 	}
 	admitted, err := m.seat.admitHere(admitCtx)
 	cancel()
-	if err != nil && p != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		left, spendErr := p.spend(ctx, time.Time{}, time.Time{})
-		if spendErr != nil {
-			return false, spendErr
-		}
-		m.priorityBudget = left
-		return false, m.guardFailure(ctx, p, "", err)
+	guardHeld := p != nil && boundedWaitEnded(ctx, err)
+	if guardHeld {
+		m.lastWaitText = fmt.Sprintf("a queue guard stayed held over %s", guardWait)
+		err = nil
 	}
 	if err != nil || admitted {
 		return false, err
 	}
-	fmt.Fprintf(m.log, "graft: %s: a task queued ahead of this one, letting it start first\n", m.name)
+	if !guardHeld {
+		fmt.Fprintf(m.log, "graft: %s: a task queued ahead of this one, letting it start first\n", m.name)
+	}
 	if err := m.seat.yield(); err != nil {
 		return false, err
 	}
@@ -1203,57 +1084,167 @@ func (m *machine) measureOrReserve(ctx context.Context, fresh bool, lockPath str
 	return reserve, nil
 }
 
-func (m *machine) spendPriorityWait(ctx context.Context, p *Priority, spent time.Time) (time.Time, bool, error) {
-	now := m.now()
-	left, err := p.spend(ctx, spent, now)
-	if err != nil {
-		return now, false, err
+// readEntryBudget reads the budget a priority task finds as it enters, before
+// it spends any: the budget on entry its note of a spent budget names.
+func (m *machine) readEntryBudget(ctx context.Context, p *Priority) {
+	left, known, err := m.budgetLeft(ctx, p)
+	m.warnBudget(ctx, err)
+	if known {
+		m.priorityBudget, m.entryBudgetKnown = left, true
 	}
-	if left > 0 {
-		return now, false, nil
-	}
-	return now, true, nil
 }
 
-func (m *machine) priorityExhausted(ctx context.Context, p *Priority) error {
-	total, err := p.budgetTotal(ctx)
-	amount := "unknown"
-	if err == nil {
+// budgetLeft reads what is left of a priority task's budget; known is false
+// without a priority, and with err when the budget could not be read.
+func (m *machine) budgetLeft(ctx context.Context, p *Priority) (left time.Duration, known bool, err error) {
+	if p == nil {
+		return 0, false, nil
+	}
+	if left, err = p.spend(ctx, time.Time{}, time.Time{}); err != nil {
+		return 0, false, err
+	}
+	return left, true, nil
+}
+
+// payOnRelease has release count to the budget, after it releases, the wait
+// the task owes still: its lock is waited for no longer than guardWait, and
+// a failure is warned about only.
+func (m *machine) payOnRelease(ctx context.Context, p *Priority, release func() error) func() error {
+	ctx = context.WithoutCancel(ctx)
+	return func() error {
+		err := release()
+		m.payOwedWarned(ctx, p, false)
+		return err
+	}
+}
+
+// spendWait takes the wait [from, to] from a priority task's budget and
+// tells, once, when the budget is spent; a wait it could not count stays
+// owed. It is called with no lock of the seat held.
+func (m *machine) spendWait(ctx context.Context, p *Priority, from, to time.Time) {
+	if p == nil {
+		return
+	}
+	m.owe(from, to)
+	m.payOwedWarned(ctx, p, true)
+}
+
+// oweSince owes the wait from since to now to the budget and returns now.
+func (m *machine) oweSince(since time.Time) time.Time {
+	now := m.now()
+	m.owe(since, now)
+	return now
+}
+
+// owe keeps the wait [from, to] for the budget: a wait counted with the load
+// lock held is paid by payOwed once the lock is given up, so the budget's own
+// lock is never waited for with the load lock held.
+func (m *machine) owe(from, to time.Time) {
+	if !to.After(from) {
+		return
+	}
+	if n := len(m.owed); n > 0 && !from.After(m.owed[n-1][1]) && !from.Before(m.owed[n-1][0]) {
+		// It goes on from the last wait owed: one wait.
+		if to.After(m.owed[n-1][1]) {
+			m.owed[n-1][1] = to
+		}
+		return
+	}
+	m.owed = append(m.owed, [2]time.Time{from, to})
+}
+
+// payOwedWarned pays the waits owed to a priority task's budget, as payOwed,
+// and warns, once, of a budget it could not count: the task waits for its
+// admission all the same.
+func (m *machine) payOwedWarned(ctx context.Context, p *Priority, tell bool) {
+	_, _, err := m.payOwed(ctx, p, tell)
+	m.warnBudget(ctx, err)
+}
+
+// payOwed takes the waits owed from a priority task's budget and returns what
+// is left of it; known is false without a priority or when the budget could
+// not be counted, with err then. A wait it could not count stays owed for
+// the next payment; one whose count was written, and only a later write
+// failed, is not owed again. tell says, once, that the budget is spent.
+func (m *machine) payOwed(ctx context.Context, p *Priority, tell bool) (left time.Duration, known bool, err error) {
+	if p == nil {
+		m.owed = nil
+		return 0, false, nil
+	}
+	owed := m.owed
+	if len(owed) == 0 {
+		// Nothing owed: a read.
+		if left, err = p.spend(ctx, time.Time{}, time.Time{}); err != nil {
+			return 0, false, err
+		}
+	}
+	for i, w := range owed {
+		if left, err = p.spend(ctx, w[0], w[1]); err != nil {
+			if counted := (countedError{}); errors.As(err, &counted) {
+				i++
+			}
+			m.owed = owed[i:]
+			return 0, false, err
+		}
+	}
+	m.owed = nil
+	if tell && left <= 0 {
+		m.noteSpent(ctx, p)
+	}
+	return left, true, nil
+}
+
+// warnBudget warns, once per task, that its budget could not be counted: the
+// budget only measures the wait, so the task waits for its admission on.
+func (m *machine) warnBudget(ctx context.Context, err error) {
+	if err == nil || ctx.Err() != nil || m.budgetWarned {
+		return
+	}
+	m.budgetWarned = true
+	fmt.Fprintf(m.log, "graft: %s: warning: deploy.load_wait budget not counted: %v; the task waits for its admission all the same\n", m.name, err)
+}
+
+// noteSpent tells, once per task, that its deploy's budget for waiting is
+// spent, and records it: the budget, who spent it, what the task waited for
+// last and how long, the budget it found on entry and the machine now. The
+// task waits on for its admission: it neither fails nor starts over the
+// limit.
+func (m *machine) noteSpent(ctx context.Context, p *Priority) {
+	if m.spentNoted || p == nil || p.Unlimited {
+		return
+	}
+	m.spentNoted = true
+	var amount string
+	if total, err := p.budgetTotal(ctx); err != nil {
+		amount = fmt.Sprintf("unknown: %v", err)
+	} else {
 		amount = total.String()
 	}
 	lastWait := m.lastWaitText
 	if lastWait == "" {
 		lastWait = "this task did not wait"
 	}
-	spentNote := ""
-	waited := m.waits.Total()
-	if m.priorityBudget <= 0 {
-		spentNote = "; budget already exhausted by other tasks of this deploy"
-		waited = 0
-	}
-	now := m.priorityNow
-	if now == "" {
-		now = fmt.Sprintf("now: load average 1m %.2f, runnable %.0f, limit %.0f", m.avg1, m.runnable, m.runnableLimit)
-	}
-	refusal := fmt.Errorf("deploy.load_wait: budget exhausted (budget %s); last wait: %s%s; waited %s; budget on entry %s; %s; %s not started", amount, lastWait, spentNote, waited.Round(time.Millisecond), m.priorityBudget.Round(time.Millisecond), now, m.name)
-	return errors.Join(refusal, err)
-}
-
-func (m *machine) priorityFailure(ctx context.Context, p *Priority, from, to time.Time) error {
-	if !from.IsZero() {
-		if _, err := p.spend(ctx, from, to); err != nil {
-			return err
+	entry, by := "unknown", ""
+	if m.entryBudgetKnown {
+		entry = m.priorityBudget.Round(time.Millisecond).String()
+		by = ", spent while this task waited"
+		if m.priorityBudget <= 0 {
+			by = ", spent by other tasks of this deploy before this task"
 		}
 	}
-	refreshErr := m.refreshPriorityNow(ctx)
-	return errors.Join(m.priorityExhausted(ctx, p), refreshErr)
-}
-
-func (m *machine) noteQueueWait(path string, from, to time.Time) {
-	m.addWait(WhyQueue, from, to)
-	if !m.noteQueueHolder(path) {
-		m.lastWaitText = "queued in the FIFO lock"
+	// A failed sample still names what it read, and why it failed.
+	if err := m.refreshPriorityNow(ctx); err != nil {
+		m.priorityNow += fmt.Sprintf(" (sample failed: %v)", err)
 	}
+	then := "waits on for its admission, neither failing nor starting over the limit"
+	if m.starting {
+		then = "starts now, admitted under the limit past its budget"
+	}
+	line := fmt.Sprintf("deploy.load_wait: budget exhausted (budget %s)%s; last wait: %s; waited %s; budget on entry %s; %s; %s %s",
+		amount, by, lastWait, time.Since(m.admissionStart).Round(time.Millisecond), entry, m.priorityNow, m.name, then)
+	// The record goes first: a reader that sees the line finds the record.
+	m.recordBudgetSpent(line)
+	fmt.Fprintf(m.log, "graft: %s\n", line)
 }
 
 // noteQueueHolder names the holder of the lock at path, when there is one,
@@ -1278,7 +1269,9 @@ func (m *machine) refreshPriorityNow(ctx context.Context) error {
 	return err
 }
 
-func (m *machine) reserveWaitPause(ctx context.Context, b busyness, p *Priority) (time.Duration, error) {
+// reserveWaitPause is the pause after the busy reading b: a poll, whatever
+// is left of a priority task's budget.
+func (m *machine) reserveWaitPause(ctx context.Context, b busyness) time.Duration {
 	pause := m.pollInterval()
 	if !b.retryAt.IsZero() {
 		pause = min(pause, max(time.Until(b.retryAt), 0))
@@ -1286,14 +1279,7 @@ func (m *machine) reserveWaitPause(ctx context.Context, b busyness, p *Priority)
 	if deadline, ok := ctx.Deadline(); ok {
 		pause = min(pause, max(time.Until(deadline), 0))
 	}
-	if p != nil {
-		left, err := p.spend(ctx, time.Time{}, time.Time{})
-		if err != nil {
-			return 0, err
-		}
-		pause = min(pause, left)
-	}
-	return pause, nil
+	return pause
 }
 
 func (m *machine) pause(ctx context.Context, d time.Duration) error {
@@ -2088,20 +2074,31 @@ type machine struct {
 	// when akit's half mode caps the configured runnable limit.
 	ignoreCPUPressure bool
 	// waits is how long admit waited, by why.
-	waits                   Waits
-	waitSpans               []stats.WaitSpan
-	candidate               float64
-	candidateKnown          bool
-	decision                admissionDecision
-	exitHatch               bool
-	exitHatchSince          time.Time
-	exitHatchLast           time.Time
-	exitHatchAfter          bool
-	lastWaitText            string
-	priorityBudget          time.Duration
-	priorityNow             string
-	waitedBehind            string
-	afterPriorityBudgetRead func()
+	waits          Waits
+	waitSpans      []stats.WaitSpan
+	candidate      float64
+	candidateKnown bool
+	decision       admissionDecision
+	exitHatch      bool
+	exitHatchSince time.Time
+	exitHatchLast  time.Time
+	exitHatchAfter bool
+	lastWaitText   string
+	// priorityBudget is the budget a priority task found on entry, when
+	// entryBudgetKnown.
+	priorityBudget   time.Duration
+	entryBudgetKnown bool
+	// spentNoted and budgetWarned keep the note of a spent budget and the
+	// warning of one not counted to once per task.
+	spentNoted   bool
+	budgetWarned bool
+	// starting is set once the task is admitted: a note of a spent budget
+	// then says it starts.
+	starting bool
+	// owed are the waits counted with the load lock held, for the budget.
+	owed         [][2]time.Time
+	priorityNow  string
+	waitedBehind string
 	// seat is the task's place in the queues while it waits for the
 	// machine; nil reads the machine alone.
 	seat *seat

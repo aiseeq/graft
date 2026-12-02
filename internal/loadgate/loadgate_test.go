@@ -546,21 +546,29 @@ func waitForLoadHead(t *testing.T, path, name string) {
 	t.Fatalf("load lock holders = %v, queue = %v; want %q to hold it or head the queue", holders, queued, name)
 }
 
-func TestPriorityExhaustedBudgetRefusesBehindLoadLockHolder(t *testing.T) {
-	fakeMachine(t)
+// TestPriorityExhaustedBudgetWaitsBehindLoadLockHolder: a deploy's task that
+// finds its budget spent and the load lock held says so before it waits, and
+// takes the lock when the holder gives it up.
+func TestPriorityExhaustedBudgetWaitsBehindLoadLockHolder(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	holder, err := lock.Acquire(context.Background(), path, time.Second, "ordinary waiter", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer holder.Release()
-
 	p := &Priority{For: "graft deploy prod", Budget: newBudget(t, 0)}
-	m := newMachine(testLoad, io.Discard, "deploy-step", "projectA:deploy-step")
-	_, cancel, _, err := priorityQueueContext(context.Background(), m, p, path, "")
-	cancel()
-	if err == nil || !strings.Contains(err.Error(), "deploy.load_wait: budget exhausted") || !strings.Contains(err.Error(), "deploy-step not started") {
-		t.Fatalf("queue context with exhausted budget and held lock = %v; want immediate budget refusal", err)
+	log := newNoteLog()
+	done := startPriorityWait("deploy-step", p, log, testLoad, path, "")
+	assertSpentNote(t, log.awaitNote(t), "deploy-step", "spent by other tasks of this deploy before this task", "last wait: queued behind ordinary waiter", "budget on entry 0s")
+	notAdmitted(t, done, 100*time.Millisecond, "the deploy step behind the holder")
+	if err := holder.Release(); err != nil {
+		t.Fatal(err)
+	}
+	out := receiveOutcome(t, done, 5*time.Second, "the deploy step after the holder")
+	defer releaseOutcome(t, out)
+	if out.err != nil {
+		t.Fatalf("admission past the budget: %v", out.err)
 	}
 }
 
@@ -816,13 +824,30 @@ func TestPriorityForeignLoadWaits(t *testing.T) {
 	if err != nil || b.why != WhyLoad || !strings.Contains(b.text, "load average 1m 29.00") {
 		t.Fatalf("foreign load verdict = %+v, %v; want LA1 reason", b, err)
 	}
-	p := &Priority{For: "projectA deploy", Budget: filepath.Join(t.TempDir(), "budget"), Fail: true}
+	p := &Priority{For: "projectA deploy", Budget: filepath.Join(t.TempDir(), "budget")}
 	if err := os.WriteFile(p.Budget, []byte("1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err = m.admitWithReserves(context.Background(), p, filepath.Join(t.TempDir(), "load.lock"))
-	if err == nil || !strings.Contains(err.Error(), "load average 1m 29.00") {
-		t.Fatalf("priority failure = %v; want LA1 reason", err)
+	log := newNoteLog()
+	m.log = log
+	done := make(chan error, 1)
+	go func() { done <- m.admitWithReserves(context.Background(), p, filepath.Join(t.TempDir(), "load.lock")) }()
+	if note := log.awaitNote(t); !strings.Contains(note, "load average 1m 29.00") {
+		t.Fatalf("budget note = %q; want LA1 reason", note)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("a priority task past its budget on a foreign load = %v; want it waiting", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	setLoadavg(t, 0)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("admission once the foreign load fell: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("not admitted once the foreign load fell")
 	}
 	if _, readErr := os.ReadFile(p.Budget); readErr != nil {
 		t.Fatalf("read remaining wait budget: %v", readErr)
@@ -1739,9 +1764,10 @@ func newBudget(t *testing.T, d time.Duration) string {
 	return path
 }
 
-// TestPriorityBudget: exceeding the shared deploy budget refuses a priority
-// task, while a task that finds the machine calm spends nothing; a task
-// without a priority keeps waiting.
+// TestPriorityBudget: a priority task spends the shared deploy budget as it
+// waits, says once when it is spent and waits on until the machine calms
+// down; a task that finds the machine calm spends nothing; a task without a
+// priority keeps waiting.
 func TestPriorityBudget(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	lockPath := filepath.Join(t.TempDir(), "load.lock")
@@ -1750,16 +1776,33 @@ func TestPriorityBudget(t *testing.T) {
 	load := testLoad
 	load.Poll = budget / 4
 	now := time.Now()
+	// calmAt is when the machine calms down on the tasks' clock.
+	var calmAt time.Time
 	waitWithClock := func(ctx context.Context, name string, p *Priority) (Waits, func() error, error) {
 		m := newMachine(load, &log, name, "projectA:"+name)
 		m.now = func() time.Time { return now }
+		idle := 0
 		m.sleep = func(ctx context.Context, d time.Duration) error {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
 			default:
 			}
+			if idle = idle + 1; d > 0 {
+				idle = 0
+			}
+			if idle > 100 {
+				// Pauses of nothing in a row: a busy loop.
+				return fmt.Errorf("%d pauses of nothing in a row", idle)
+			}
 			now = now.Add(d)
+			if !calmAt.IsZero() && !now.Before(calmAt) {
+				setRunnable(1)
+			}
+			if !calmAt.IsZero() && now.Sub(calmAt) > time.Hour {
+				// Calm for an hour and not admitted: stop the loop.
+				return context.Canceled
+			}
 			return nil
 		}
 		adm, release, err := waitWithMachine(ctx, name, "projectA:"+name, p, load, lockPath, "", 0, 0, &log, "", m)
@@ -1769,27 +1812,43 @@ func TestPriorityBudget(t *testing.T) {
 	// A task that finds the machine calm spends nothing, however long the
 	// deploy has run.
 	setRunnable(1)
-	if waited, _, err := waitWithClock(context.Background(), "lint", p); err != nil || waited.Total() != 0 {
+	if waited, release, err := waitWithClock(context.Background(), "lint", p); err != nil || waited.Total() != 0 {
 		t.Fatalf("on a calm machine: waited %s, %v", waited, err)
+	} else {
+		_ = release()
 	}
 	if left, err := p.spend(context.Background(), time.Time{}, time.Time{}); err != nil || left != budget {
 		t.Fatalf("budget left after a calm start: %s, %v", left, err)
 	}
+	// Busy for three budgets: the task spends the budget, says so once and
+	// waits on for the machine.
 	setRunnable(30)
-	budgetCtx, cancelBudgetWait := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancelBudgetWait()
-	waited, _, err := waitWithClock(budgetCtx, "build", p)
-	if err == nil || !strings.Contains(err.Error(), "deploy.load_wait: budget exhausted") || waited.Total() != budget || waited[WhyLoad] != waited.Total() {
-		t.Fatalf("waited %v, %v", waited, err)
+	calmAt = now.Add(3 * budget)
+	waited, release, err := waitWithClock(context.Background(), "build", p)
+	if err != nil || waited.Total() < 3*budget || waited[WhyLoad] != waited.Total() {
+		t.Fatalf("waited %v, %v; want the whole busy wait, past the budget", waited, err)
 	}
-	// The next task of the deploy finds the budget spent.
-	if nextWait, _, err := waitWithClock(context.Background(), "test", p); err == nil || !strings.Contains(err.Error(), "deploy.load_wait: budget exhausted") || nextWait.Total() != 0 {
-		t.Errorf("a task after the budget was spent waited %s, %v", nextWait, err)
+	_ = release()
+	if got := strings.Count(log.String(), "deploy.load_wait: budget exhausted (budget 10s), spent while this task waited"); got != 1 {
+		t.Errorf("notes of the spent budget = %d; want 1; log:\n%s", got, log.String())
 	}
-	p = &Priority{For: "graft deploy prod", Budget: newBudget(t, budget), Fail: true}
-	if _, _, err := waitWithClock(context.Background(), "build", p); err == nil || !strings.Contains(err.Error(), "deploy.load_wait: budget exhausted") {
-		t.Errorf("fail when the budget is spent: %v", err)
+	if left, err := p.spend(context.Background(), time.Time{}, time.Time{}); err != nil || left != 0 {
+		t.Errorf("budget left after the wait: %s, %v; want 0", left, err)
 	}
+	// The next task of the deploy finds the budget spent, says so and waits
+	// on as well.
+	setRunnable(30)
+	calmAt = now.Add(budget)
+	nextWait, release, err := waitWithClock(context.Background(), "test", p)
+	if err != nil || nextWait.Total() < budget {
+		t.Errorf("a task after the budget was spent waited %s, %v; want the busy wait", nextWait, err)
+	} else {
+		_ = release()
+	}
+	if got := strings.Count(log.String(), "spent by other tasks of this deploy before this task"); got != 1 {
+		t.Errorf("notes of a budget spent by others = %d; want 1; log:\n%s", got, log.String())
+	}
+	setRunnable(30)
 	m := newMachine(load, &log, "build", "projectA:build")
 	sleepCalled := false
 	m.sleep = func(context.Context, time.Duration) error {
@@ -1811,41 +1870,63 @@ func TestPriorityZeroBudgetDoesNotStartOverLA1(t *testing.T) {
 	if _, err := p.spend(context.Background(), base, base.Add(10*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	var log strings.Builder
-	_, _, err := Wait(context.Background(), "deploy-step", "projectA:deploy-step", p, testLoad, filepath.Join(t.TempDir(), "load.lock"), &log, "")
-	if err == nil || !strings.Contains(err.Error(), "budget exhausted (budget 10s)") || !strings.Contains(err.Error(), "last wait: ") || strings.Contains(err.Error(), "last wait: this task did not wait") || !strings.Contains(err.Error(), "budget already exhausted by other tasks of this deploy") || !strings.Contains(err.Error(), "waited 0s; budget on entry 0s; now: load average 1m 12.00") || !strings.Contains(err.Error(), "limit 11") || !strings.Contains(err.Error(), "deploy-step not started") {
-		t.Fatalf("zero-budget admission error = %v; log: %s", err, log.String())
+	log := newNoteLog()
+	done := startPriorityWait("deploy-step", p, log, testLoad, filepath.Join(t.TempDir(), "load.lock"), "")
+	note := log.awaitNote(t)
+	assertSpentNote(t, note, "deploy-step", "budget exhausted (budget 10s), spent by other tasks of this deploy before this task", "last wait: ", "budget on entry 0s; now: load average 1m 12.00", "limit 11")
+	if strings.Contains(note, "last wait: this task did not wait") {
+		t.Errorf("note without what the task waited for:\n%s", note)
+	}
+	notAdmitted(t, done, 100*time.Millisecond, "the deploy step over the load average")
+	setLoadavg(t, 0)
+	out := receiveOutcome(t, done, 5*time.Second, "the deploy step under the load average")
+	defer releaseOutcome(t, out)
+	if out.err != nil {
+		t.Fatalf("admission past the budget: %v", out.err)
 	}
 }
 
-// TestPriorityFromEnv: a priority needs its budget and a known then.
+// TestPriorityFromEnv: a priority needs its budget; graft sets
+// GRAFT_LOAD_THEN=fail for older grafts and takes it silently, warns of any
+// other value, and none changes what the task does.
 func TestPriorityFromEnv(t *testing.T) {
-	want := Priority{For: "graft deploy prod", Budget: "/tmp/budget", Fail: true}
+	want := Priority{For: "graft deploy prod", Budget: "/tmp/budget"}
+	if then := want.Env()[EnvThen]; then != ThenFail {
+		t.Errorf("the priority's %s = %q; want %q for older grafts", EnvThen, then, ThenFail)
+	}
 	for k, v := range want.Env() {
 		t.Setenv(k, v)
 	}
-	got, ok, err := PriorityFromEnv()
-	if err != nil || !ok || got != want {
-		t.Errorf("got %+v, %v", got, err)
+	// readWarned reads the priority, with what it warns.
+	readWarned := func() (Priority, bool, error, string) {
+		t.Helper()
+		thenWarning = sync.Once{}
+		r, w, pipeErr := os.Pipe()
+		if pipeErr != nil {
+			t.Fatal(pipeErr)
+		}
+		oldStderr := os.Stderr
+		os.Stderr = w
+		got, ok, err := PriorityFromEnv()
+		_ = w.Close()
+		os.Stderr = oldStderr
+		warning, readErr := io.ReadAll(r)
+		_ = r.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		return got, ok, err, string(warning)
 	}
-	t.Setenv(EnvThen, "maybe")
-	if _, _, err := PriorityFromEnv(); err == nil {
-		t.Error("then maybe accepted")
+	// The value graft sets itself is taken without a word.
+	if got, ok, err, warning := readWarned(); err != nil || !ok || got != want || warning != "" {
+		t.Errorf("then fail = %+v, %v, warning %q; want the priority, silently", got, err, warning)
 	}
-	t.Setenv(EnvThen, ThenStart)
-	r, w, pipeErr := os.Pipe()
-	if pipeErr != nil {
-		t.Fatal(pipeErr)
-	}
-	oldStderr := os.Stderr
-	os.Stderr = w
-	got, ok, err = PriorityFromEnv()
-	_ = w.Close()
-	os.Stderr = oldStderr
-	warning, readErr := io.ReadAll(r)
-	_ = r.Close()
-	if err != nil || !ok || !got.Fail || readErr != nil || !strings.Contains(string(warning), "GRAFT_LOAD_THEN=start no longer starts over the limit") {
-		t.Errorf("env start handling = %+v, %v, warning %q, read error %v", got, err, warning, readErr)
+	for _, then := range []string{"start", "maybe", ""} {
+		t.Setenv(EnvThen, then)
+		got, ok, err, warning := readWarned()
+		if err != nil || !ok || got != want || !strings.Contains(warning, EnvThen+"="+strconv.Quote(then)+" is ignored") {
+			t.Errorf("then %q: %+v, %v, warning %q; want the priority and a warning", then, got, err, warning)
+		}
 	}
 	t.Setenv(EnvBudget, "")
 	if _, _, err := PriorityFromEnv(); err == nil {

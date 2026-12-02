@@ -3,9 +3,12 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,19 +28,44 @@ type Deploy struct {
 	Untracked []string                 `yaml:"untracked"`
 	Targets   map[string]*DeployTarget `yaml:"targets"`
 	Hotfix    *Hotfix                  `yaml:"hotfix"`
-	// LoadWait bounds how long the heavy tasks of a deploy, and of the
+	// LoadWait measures how long the heavy tasks of a deploy, and of the
 	// grafts its script starts, wait for a busy machine: one budget for
 	// the whole deploy.
 	LoadWait LoadWait `yaml:"load_wait"`
 }
 
-// LoadWait is a deploy's budget for waiting on a busy machine.
+// LoadWait is a deploy's budget for waiting on a busy machine. It measures
+// the wait and stops nothing: a task that spends it says so once and waits
+// for its admission on.
 type LoadWait struct {
 	// Budget is the whole deploy's; DefaultLoadWait when unset.
 	Budget time.Duration `yaml:"budget"`
-	// Then controls what happens at budget exhaustion; start is treated as fail.
-	Then              string `yaml:"then"`
-	ThenStartExplicit bool   `yaml:"-"`
+	// Then is read no more: whatever it says, a task waits for its admission
+	// past the budget, neither failing nor starting over the limit. The key
+	// set, to any value, null, a list or a mapping too, is warned about: its
+	// node is kept only to tell it is there.
+	Then yaml.Node `yaml:"then"`
+}
+
+// warnings is where parsing warns of keys it reads no more.
+var warnings io.Writer = os.Stderr
+
+// nodeText names a YAML value for a warning: a scalar quoted, null, a list
+// or a mapping by its kind.
+func nodeText(n yaml.Node) string {
+	switch {
+	case n.Kind == yaml.ScalarNode && n.Tag == "!!null":
+		return "null"
+	case n.Kind == yaml.ScalarNode:
+		return strconv.Quote(n.Value)
+	case n.Kind == yaml.SequenceNode:
+		return "a list"
+	case n.Kind == yaml.MappingNode:
+		return "a mapping"
+	case n.Kind == yaml.AliasNode && n.Alias != nil:
+		return nodeText(*n.Alias)
+	}
+	return "a value"
 }
 
 // DefaultLoadWait is a deploy's budget for waiting when it sets none.
@@ -608,14 +636,9 @@ func (c *Config) validateDeploy() error {
 	if d.LoadWait.Budget == 0 {
 		d.LoadWait.Budget = DefaultLoadWait
 	}
-	switch d.LoadWait.Then {
-	case "":
-		d.LoadWait.Then = "fail"
-	case "start", "fail":
-	default:
-		return fmt.Errorf("deploy.load_wait.then: want start or fail, got %q", d.LoadWait.Then)
+	if then := d.LoadWait.Then; then.Kind != 0 {
+		fmt.Fprintf(warnings, "graft: warning: deploy.load_wait.then: %s is ignored: a deploy's task waits for its admission past the budget, neither failing nor starting over the limit; remove the key\n", nodeText(then))
 	}
-	d.LoadWait.ThenStartExplicit = d.LoadWait.Then == "start"
 	// The project keys first: approved_release.attribute names their items.
 	if err := c.validateReleaseNotes(); err != nil {
 		return err

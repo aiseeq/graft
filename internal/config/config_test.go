@@ -592,7 +592,6 @@ deploy:
 		"unknown dotenv set":            strings.Replace(base, "confirm: sudo}", "confirm: sudo, dotenv_sets: [nope]}", 1),
 		"placeholder twice":             strings.Replace(base, "requires: test, confirm", "status: [x, '{args}{args}'], requires: test, confirm", 1),
 		"unknown dep":                   strings.Replace(base, "confirm: sudo}", "confirm: sudo, deps: [nope]}", 1),
-		"load wait then":                strings.Replace(base, "  remote: origin\n", "  remote: origin\n  load_wait: {then: maybe}\n", 1),
 		"negative load wait":            strings.Replace(base, "  remote: origin\n", "  remote: origin\n  load_wait: {budget: -1m}\n", 1),
 	}
 	for name, data := range cases {
@@ -684,16 +683,12 @@ deploy:
 	if got := cfg.Deploy.Targets["staging"].Deps; !slices.Equal(got, []string{"smoke"}) {
 		t.Errorf("deps = %v", got)
 	}
-	if lw := cfg.Deploy.LoadWait; lw.Budget != DefaultLoadWait || lw.Then != "fail" {
+	if lw := cfg.Deploy.LoadWait; lw.Budget != DefaultLoadWait || lw.Then.Kind != 0 {
 		t.Errorf("load_wait defaults: %+v", lw)
 	}
-	cfg, err = Parse([]byte(strings.Replace(base, "  remote: origin\n", "  remote: origin\n  load_wait: {budget: 3m, then: fail}\n", 1)))
-	if err != nil || cfg.Deploy.LoadWait.Budget != 3*time.Minute || cfg.Deploy.LoadWait.Then != "fail" {
-		t.Errorf("load_wait 3m fail: %+v, %v", cfg.Deploy.LoadWait, err)
-	}
-	cfg, err = Parse([]byte(strings.Replace(base, "  remote: origin\n", "  remote: origin\n  load_wait: {then: start}\n", 1)))
-	if err != nil || cfg.Deploy.LoadWait.Then != "start" || !cfg.Deploy.LoadWait.ThenStartExplicit {
-		t.Errorf("explicit load_wait start compatibility: %+v, %v", cfg.Deploy.LoadWait, err)
+	cfg, err = Parse([]byte(strings.Replace(base, "  remote: origin\n", "  remote: origin\n  load_wait: {budget: 3m}\n", 1)))
+	if err != nil || cfg.Deploy.LoadWait.Budget != 3*time.Minute || cfg.Deploy.LoadWait.Then.Kind != 0 {
+		t.Errorf("load_wait 3m: %+v, %v", cfg.Deploy.LoadWait, err)
 	}
 	_, err = Parse([]byte(strings.Replace(base, "deps: [smoke]", "deps: [smoke, nope]", 1)))
 	if err == nil || !strings.Contains(err.Error(), `deploy.targets.staging.deps: unknown task "nope"`) {
@@ -973,5 +968,38 @@ func TestUniqueDormantPrefersLinkedOutsideEntry(t *testing.T) {
 	}
 	if got := UniqueDormant([]DormantReleaseItem{linked}, []DormantReleaseItem{plain}); len(got) != 1 || got[0] != linked {
 		t.Fatalf("UniqueDormant = %+v; want the linked entry kept", got)
+	}
+}
+
+// TestParseDeployLoadWaitThenWarns: deploy.load_wait.then of any value, an
+// empty one too, parses with a warning that it is read no more; YAML merge
+// keys still bring load_wait's fields in.
+func TestParseDeployLoadWaitThenWarns(t *testing.T) {
+	base := "schema: 1\nversion: {mode: none}\nenvs: {local: {}}\ndeploy:\n  remote: origin\n  targets: {staging: {env: local, run: [sh, deploy.sh]}}\n"
+	var out strings.Builder
+	old := warnings
+	warnings = &out
+	defer func() { warnings = old }()
+	for value, named := range map[string]string{"fail": `"fail"`, "start": `"start"`, "maybe": `"maybe"`, "''": `""`,
+		"null": "null", "~": "null", "[fail, start]": "a list", "{on: fail}": "a mapping"} {
+		out.Reset()
+		cfg, err := Parse([]byte(strings.Replace(base, "  remote: origin\n", "  remote: origin\n  load_wait: {budget: 3m, then: "+value+"}\n", 1)))
+		if err != nil || cfg.Deploy.LoadWait.Budget != 3*time.Minute {
+			t.Errorf("then %s: %+v, %v; want it parsed", value, cfg, err)
+			continue
+		}
+		if got := out.String(); strings.Count(got, "deploy.load_wait.then") != 1 || !strings.Contains(got, "then: "+named+" is ignored") || !strings.Contains(got, "neither failing nor starting over the limit") {
+			t.Errorf("then %s: warning %q", value, got)
+		}
+	}
+	out.Reset()
+	if _, err := Parse([]byte(base)); err != nil || out.Len() != 0 {
+		t.Errorf("without then: %v, warning %q; want none", err, out.String())
+	}
+	merged := strings.Replace(base, "  remote: origin\n", "  remote: origin\n  load_wait:\n    <<: {budget: 4m, then: fail}\n    budget: 5m\n", 1)
+	out.Reset()
+	cfg, err := Parse([]byte(merged))
+	if err != nil || cfg.Deploy.LoadWait.Budget != 5*time.Minute || cfg.Deploy.LoadWait.Then.Value != "fail" || !strings.Contains(out.String(), `"fail" is ignored`) {
+		t.Errorf("load_wait with a merge key: %+v, %v, warning %q", cfg.Deploy.LoadWait, err, out.String())
 	}
 }

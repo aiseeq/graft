@@ -212,7 +212,7 @@ func TestPriorityCountsTheForecast(t *testing.T) {
 	release := admitOne(t, path, 4)
 	setLoadavg(t, 21)
 	defer release()
-	p := &Priority{For: "deploy", Budget: filepath.Join(t.TempDir(), "budget"), Fail: true}
+	p := &Priority{For: "deploy", Budget: filepath.Join(t.TempDir(), "budget")}
 	if err := os.WriteFile(p.Budget, []byte("100000000"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -221,30 +221,40 @@ func TestPriorityCountsTheForecast(t *testing.T) {
 	}
 }
 
-func TestPriorityRefusalNamesReserveForecast(t *testing.T) {
+// TestPriorityPastBudgetNamesReserveForecast: a deploy's task that spends its
+// budget beside a task just admitted names the forecast and the machine now,
+// in the log and the admission record, and starts once that task ends.
+func TestPriorityPastBudgetNamesReserveForecast(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	release := admitOne(t, path, 4)
-	defer release()
 	setLoadavg(t, 21)
-	p := &Priority{For: "deploy", Budget: newBudget(t, 30*time.Millisecond), Fail: true}
+	p := &Priority{For: "deploy", Budget: newBudget(t, 30*time.Millisecond)}
 	l := testLoad
 	l.Poll = time.Millisecond
-	_, _, err := WaitWithSettle(context.Background(), "forecast", "projectA:forecast", p, l, path, "", 0, 0, io.Discard, "")
+	log := newNoteLog()
+	done := startPriorityWait("forecast", p, log, l, path, "")
 	forecast := "load average 1m 21.0 plus 4.0 of the admitted tasks"
-	if err == nil || !strings.Contains(err.Error(), forecast) || !strings.Contains(err.Error(), "now: load average 1m") {
-		t.Fatalf("priority refusal = %v; want forecast %q and a fresh now sample", err, forecast)
+	assertSpentNote(t, log.awaitNote(t), "forecast", forecast)
+	if rec := lastBudgetRecord(t); !strings.Contains(rec.Why, forecast) || !strings.Contains(rec.Why, "now:") {
+		t.Fatalf("budget record = %+v; want its reason to include the forecast and now sample", rec)
 	}
-	lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
-	last := lines[len(lines)-1]
-	if last.Verdict != "refused" || !strings.Contains(last.Why, forecast) || !strings.Contains(last.Why, "now:") {
-		t.Fatalf("refused admission = %+v; want its reason to include the forecast and now sample", last)
+	notAdmitted(t, done, 50*time.Millisecond, "the deploy task beside the task just admitted")
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	setLoadavg(t, 0)
+	out := receiveOutcome(t, done, 5*time.Second, "the deploy task after the admitted one ended")
+	defer releaseOutcome(t, out)
+	if out.err != nil {
+		t.Fatalf("admission past the budget: %v", out.err)
 	}
 }
 
 // An unknown load average cannot establish that a candidate fits, even when
-// runnable alone is below the limit.
+// runnable alone is below the limit: a deploy's task waits past its budget
+// until the load average is known.
 func TestNoLoadAverageDoesNotAdmitCandidate(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
@@ -252,10 +262,16 @@ func TestNoLoadAverageDoesNotAdmitCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "load.lock")
-	p := &Priority{For: "deploy", Budget: newBudget(t, 30*time.Millisecond), Fail: true}
-	_, _, err := WaitWithSettle(context.Background(), "unknown-la1", "projectA:unknown-la1", p, testLoad, path, "", 0, 0, io.Discard, "")
-	if err == nil || !strings.Contains(err.Error(), "load average 1m is unknown") {
-		t.Fatalf("candidate at runnable 1 with no load average = %v; want immediate refusal for unknown load average", err)
+	p := &Priority{For: "deploy", Budget: newBudget(t, 30*time.Millisecond)}
+	log := newNoteLog()
+	done := startPriorityWait("unknown-la1", p, log, testLoad, path, "")
+	assertSpentNote(t, log.awaitNote(t), "unknown-la1", "load average 1m is unknown")
+	notAdmitted(t, done, 50*time.Millisecond, "the candidate with no load average")
+	setLoadavg(t, 0)
+	out := receiveOutcome(t, done, 5*time.Second, "the candidate with a load average")
+	defer releaseOutcome(t, out)
+	if out.err != nil {
+		t.Fatalf("admission past the budget: %v", out.err)
 	}
 }
 
@@ -305,7 +321,7 @@ func TestPrioritySettleCountsTheForecast(t *testing.T) {
 	setLoadavg(t, 0)
 	dir := t.TempDir()
 	path, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
-	p := &Priority{For: "deploy", Budget: filepath.Join(dir, "budget"), Fail: true}
+	p := &Priority{For: "deploy", Budget: filepath.Join(dir, "budget")}
 	if err := os.WriteFile(p.Budget, []byte("100000000"), 0o644); err != nil {
 		t.Fatal(err)
 	}
