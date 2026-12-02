@@ -314,9 +314,9 @@ func CheckHead(repo *gitx.Repo, d *config.Deploy, want string) error {
 	return nil
 }
 
-// fingerprintWait bounds how long a deploy without a terminal waits for a
-// finger on the reader.
-const fingerprintWait = 10 * time.Minute
+// fingerprintReportInterval controls how often a long fingerprint wait is
+// reported. The confirmation itself waits until success, refusal or cancel.
+const fingerprintReportInterval = 10 * time.Minute
 
 // While another sudo holds the reader, sudo without a terminal does not get to
 // ask it. fingerprintBusyWait bounds that run of attempts: pam_fprintd holds
@@ -341,8 +341,8 @@ var fingerprintRefusals = []string{"Verification timed out", "Failed to match fi
 // and checks that non-interactive authentication does not silently succeed
 // before asking for confirmation. In a terminal it asks until the password is
 // given; Ctrl-C stops. Without a terminal it asks again while the fingerprint
-// reader refuses, for at most fingerprintWait, and any other refusal ends the
-// deploy, since nobody can type a password there.
+// reader refuses, waiting until confirmation, cancellation or a refusal that
+// cannot be retried ends the deploy, since nobody can type a password there.
 func ConfirmSudo(ctx context.Context, target string, log io.Writer) error {
 	return confirmSudo(ctx, "the deploy to "+target, "deploying to "+target, "graft deploy", log)
 }
@@ -360,8 +360,8 @@ func confirmSudo(ctx context.Context, action, subject, command string, log io.Wr
 	if term.IsTerminal(int(os.Stdin.Fd())) {
 		return confirmInTerminal(ctx, prompt, log)
 	}
-	fmt.Fprintf(log, "graft: no terminal, touch the fingerprint reader to confirm %s (waiting up to %s, Ctrl-C to stop)\n", action, fingerprintWait)
-	limits := fingerprintLimits{wait: fingerprintWait, busyWait: fingerprintBusyWait, busyPause: fingerprintBusyPause, now: time.Now}
+	fmt.Fprintf(log, "graft: no terminal, touch the fingerprint reader to confirm %s (Ctrl-C to stop)\n", action)
+	limits := fingerprintLimits{reportEvery: fingerprintReportInterval, busyWait: fingerprintBusyWait, busyPause: fingerprintBusyPause, now: time.Now}
 	return confirmFingerprint(ctx, subject, command, limits, log, fingerprintEnrolled, func(ctx context.Context) (bool, []byte, error) {
 		cmd, err := execx.CommandContext(ctx, execx.ShortGrace, "sudo", "-v", "-p", prompt)
 		if err != nil {
@@ -439,59 +439,58 @@ func sudoResult(runErr error, out []byte) (bool, []byte, error) {
 	return false, out, nil
 }
 
-// fingerprintLimits are the bounds of confirmByFingerprint: wait for the whole
-// confirmation, busyWait for a run of attempts that did not reach the reader,
-// busyPause between those attempts.
+// fingerprintLimits controls status reports and retries while another sudo
+// holds the reader. Confirmation has no elapsed-time limit.
 type fingerprintLimits struct {
-	wait, busyWait, busyPause time.Duration
-	now                       func() time.Time
+	reportEvery, busyWait, busyPause time.Duration
+	now                              func() time.Time
 }
 
 // confirmByFingerprint repeats attempt while its output shows the fingerprint
-// reader refusing or busy, until it passes, ctx ends or the limits run out.
+// reader refusing or busy, until it passes, ctx ends or a retry check refuses.
 // enrolled says why this user cannot be asked for a finger, nil when they can.
 func confirmByFingerprint(ctx context.Context, target string, limits fingerprintLimits, log io.Writer, enrolled func(context.Context) error, attempt func(context.Context) (bool, []byte, error)) error {
 	return confirmFingerprint(ctx, "deploying to "+target, "graft deploy", limits, log, enrolled, attempt)
 }
 
 func confirmFingerprint(ctx context.Context, subject, command string, limits fingerprintLimits, log io.Writer, enrolled func(context.Context) error, attempt func(context.Context) (bool, []byte, error)) error {
-	waitCtx, cancel := context.WithTimeout(ctx, limits.wait)
-	defer cancel()
-	deadline, _ := waitCtx.Deadline()
-	stopped := func() error {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	started := limits.now()
+	lastReport := started
+	reportWaiting := func() {
+		now := limits.now()
+		if now.Sub(lastReport) < limits.reportEvery {
+			return
 		}
-		if waitCtx.Err() != nil {
-			return fmt.Errorf("%s was not confirmed: no fingerprint within %s", subject, limits.wait)
-		}
-		return nil
+		minutes := int(now.Sub(started).Round(time.Minute) / time.Minute)
+		fmt.Fprintf(log, "graft: waiting for confirmation of %s for %d min\n", subject, minutes)
+		lastReport = now
 	}
 	refuse := func(reason string) error {
 		return fmt.Errorf("%s was not confirmed: without a terminal sudo takes only a fingerprint, and the fingerprint reader did not answer%s; run %s in a terminal to type the password", subject, reason, command)
 	}
 	var busySince time.Time
 	for n := 1; ; n++ {
-		ok, out, err := attempt(waitCtx)
+		ok, out, err := attempt(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if ok {
 			return nil
-		}
-		if err := stopped(); err != nil {
-			return err
 		}
 		if err != nil {
 			return err
 		}
+		reportWaiting()
 		if fingerprintRefused(out) {
 			busySince = time.Time{}
-			fmt.Fprintf(log, "graft: fingerprint attempt %d refused, asking again (%s left, Ctrl-C to stop)\n", n, time.Until(deadline).Round(time.Second))
+			fmt.Fprintf(log, "graft: fingerprint attempt %d refused, asking again (Ctrl-C to stop)\n", n)
 			continue
 		}
 		if !bytes.Contains(out, []byte(fingerprintNotAsked)) {
 			return refuse("")
 		}
-		enrolledErr := enrolled(waitCtx)
-		if err := stopped(); err != nil {
+		enrolledErr := enrolled(ctx)
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if enrolledErr != nil {
@@ -503,10 +502,10 @@ func confirmFingerprint(ctx context.Context, subject, command string, limits fin
 		if limits.now().Sub(busySince) >= limits.busyWait {
 			return refuse(fmt.Sprintf(" (busy for %s)", limits.busyWait))
 		}
-		fmt.Fprintf(log, "graft: the fingerprint reader looks busy (attempt %d), asking again in %s (%s left, Ctrl-C to stop)\n", n, limits.busyPause, time.Until(deadline).Round(time.Second))
+		fmt.Fprintf(log, "graft: the fingerprint reader looks busy (attempt %d), asking again in %s (Ctrl-C to stop)\n", n, limits.busyPause)
 		select {
-		case <-waitCtx.Done():
-			return stopped()
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-time.After(limits.busyPause):
 		}
 	}

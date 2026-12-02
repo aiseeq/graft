@@ -2530,15 +2530,18 @@ remove the dormant entry once the feature is enabled and checked.
    Without a terminal it confirms through a
    PAM method that types nothing (a fingerprint reader): while
    the reader refuses (no finger in time, an unknown finger) graft prints the
-   attempt and asks again, for at most 10 minutes (Ctrl-C stops). When sudo
+   attempt and asks again. Every 10 minutes it reports how long confirmation
+   has been waiting; there is no time limit (Ctrl-C stops). When sudo
    says it needs a terminal and `fprintd-list` shows a finger enrolled for the
    current user, another sudo is taken to hold the reader: graft asks again
    every 3 seconds, for at most 2 minutes in a row (a host whose sudo does not
    use the reader at all spends these 2 minutes too). Any other refusal ends
    the deploy, since nobody can type a password there. The reader is recognized
    by the messages of pam_fprintd, so sudo runs with `LC_ALL=C`.
-   On a host with `pam_faillock`, every refused attempt counts as a failed
-   login.
+   If the PAM auth stack uses `pam_faillock`'s `authfail`, a refused sudo
+   authentication can count as a failure; `Verification timed out` is a
+   `pam_fprintd` refusal, not a special faillock result. The configured stack
+   determines whether it is tallied.
 6. Run `run` plus `args` in the foreground, with `GRAFT_DEPLOY_TARGET`,
    `GRAFT_DEPLOY_ENV`, `GRAFT_DEPLOY_SHA`, `GRAFT_DEPLOY_VERSION` and
    `GRAFT_DEPLOY_PREVIOUS_SHA` in its environment, plus the listed `.env`

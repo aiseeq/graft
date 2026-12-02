@@ -168,7 +168,7 @@ esac`)
 }
 
 func limitsOf(wait time.Duration) fingerprintLimits {
-	return fingerprintLimits{wait: wait, busyWait: time.Minute, now: time.Now}
+	return fingerprintLimits{reportEvery: wait, busyWait: time.Minute, now: time.Now}
 }
 
 func enrolledOK(context.Context) error { return nil }
@@ -287,7 +287,7 @@ func TestConfirmByFingerprintGivesUpOnAReaderBusyTooLong(t *testing.T) {
 		clockedStep{took: time.Minute, out: notAsked},
 		clockedStep{took: time.Minute, out: notAsked},
 	)
-	limits := fingerprintLimits{wait: time.Hour, busyWait: 2 * time.Minute, now: now}
+	limits := fingerprintLimits{reportEvery: 10 * time.Minute, busyWait: 2 * time.Minute, now: now}
 	err := confirmByFingerprint(context.Background(), confirmTo, limits, &bytes.Buffer{}, enrolledOK, attempt)
 	if err == nil || !strings.Contains(err.Error(), "did not answer (busy for 2m0s)") {
 		t.Fatalf("err = %v, want the busy limit", err)
@@ -307,7 +307,7 @@ func TestConfirmByFingerprintReaderAnswerResetsTheBusyWait(t *testing.T) {
 		clockedStep{took: 90 * time.Second, out: notAsked},
 		clockedStep{took: time.Second, ok: true},
 	)
-	limits := fingerprintLimits{wait: time.Hour, busyWait: 2 * time.Minute, now: now}
+	limits := fingerprintLimits{reportEvery: 10 * time.Minute, busyWait: 2 * time.Minute, now: now}
 	if err := confirmByFingerprint(context.Background(), confirmTo, limits, &bytes.Buffer{}, enrolledOK, attempt); err != nil {
 		t.Fatalf("confirmByFingerprint: %v", err)
 	}
@@ -400,15 +400,44 @@ func TestConfirmByFingerprintReturnsAFailedRun(t *testing.T) {
 	}
 }
 
-func TestConfirmByFingerprintGivesUpAfterTheWait(t *testing.T) {
-	// A sudo still waiting on the reader is killed when the wait runs out.
+func TestConfirmByFingerprintPassesAfterFormerWaitLimit(t *testing.T) {
+	now := time.Unix(1000, 0)
+	calls := 0
 	attempt := func(ctx context.Context) (bool, []byte, error) {
-		<-ctx.Done()
-		return false, []byte("Place your right index finger on the fingerprint reader\n"), nil
+		if _, ok := ctx.Deadline(); ok {
+			t.Error("attempt context has a deadline")
+		}
+		if err := ctx.Err(); err != nil {
+			t.Errorf("attempt context is canceled: %v", err)
+		}
+		calls++
+		now = now.Add(10 * time.Minute)
+		if calls <= 3 {
+			return false, []byte(timedOut), nil
+		}
+		return true, nil, nil
 	}
-	err := confirmByFingerprint(context.Background(), confirmTo, limitsOf(20*time.Millisecond), &bytes.Buffer{}, neverAsked(t), attempt)
-	if err == nil || !strings.Contains(err.Error(), "no fingerprint within 20ms") {
-		t.Fatalf("err = %v, want the wait limit", err)
+	var log bytes.Buffer
+	limits := fingerprintLimits{reportEvery: 10 * time.Minute, busyWait: time.Minute, now: func() time.Time { return now }}
+	if err := confirmByFingerprint(context.Background(), confirmTo, limits, &log, enrolledOK, attempt); err != nil {
+		t.Fatalf("confirmation after former wait limit: %v", err)
+	}
+	if calls != 4 {
+		t.Fatalf("attempts = %d, want 4", calls)
+	}
+	var reports []string
+	for line := range strings.SplitSeq(strings.TrimSpace(log.String()), "\n") {
+		if strings.HasPrefix(line, "graft: waiting for confirmation") {
+			reports = append(reports, line)
+		}
+	}
+	want := []string{
+		"graft: waiting for confirmation of deploying to prod for 10 min",
+		"graft: waiting for confirmation of deploying to prod for 20 min",
+		"graft: waiting for confirmation of deploying to prod for 30 min",
+	}
+	if strings.Join(reports, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("status reports = %q, want %q", reports, want)
 	}
 }
 
@@ -420,5 +449,29 @@ func TestConfirmByFingerprintStopsOnCancel(t *testing.T) {
 	}
 	if err := confirmByFingerprint(ctx, confirmTo, limitsOf(time.Minute), &bytes.Buffer{}, neverAsked(t), attempt); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestConfirmByFingerprintStopsWhenCanceledDuringAttempt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	finished := false
+	attempt := func(ctx context.Context) (bool, []byte, error) {
+		close(started)
+		<-ctx.Done()
+		finished = true
+		return false, nil, ctx.Err()
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- confirmByFingerprint(ctx, confirmTo, limitsOf(time.Minute), &bytes.Buffer{}, enrolledOK, attempt)
+	}()
+	<-started
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if !finished {
+		t.Fatal("confirmByFingerprint returned before the attempt finished")
 	}
 }

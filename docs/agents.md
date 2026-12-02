@@ -97,8 +97,9 @@ Read the target's configuration and `graft deploy -h` before deploying.
 Run `graft deploy <target>` once in the foreground, without an external
 `timeout` wrapper: the deploy script can invoke sudo and need someone available
 to answer. For `confirm: sudo` without a terminal, graft retries fingerprint
-confirmation for up to 10 minutes; on success it runs the script, and on failure
-the deploy exits before the script. Other refusals can end the wait sooner.
+confirmation until it succeeds, is canceled or PAM refuses for a reason that
+cannot be retried. It reports the elapsed wait every 10 minutes. On success it
+runs the script; confirmation has no time limit.
 Use `graft deploy versions` to inspect each configured target's version and
 commit when available. Create an environment-fix branch from its reported commit
 only if that commit is known and available locally; otherwise determine its SHA
