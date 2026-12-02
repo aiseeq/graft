@@ -748,8 +748,9 @@ checks would read the substitutes while the push sends the originals.
 
 After the local trunk moves, `merge.after` runs its named tasks in this tree,
 under `graft-locks/merge-after.lock`, without the task cache and on this
-machine (dependencies too). `merge.after_timeout` limits each task and defaults
-to 10 minutes. A task failure leaves the merge in place and prints a command
+machine (dependencies too). `merge.after_timeout` reports when a task has run
+longer than the configured duration (10 minutes by default); it does not cancel
+the task. Context cancellation still stops it. A task failure leaves the merge in place and prints a command
 to rerun it. These tasks must write only their own generated outputs; graft
 does not require a clean tree. `git pull`, `graft worktree sync` and
 `graft commit` do not run `merge.after`. The last HEAD wins: if another merge

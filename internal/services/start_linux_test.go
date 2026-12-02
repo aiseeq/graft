@@ -274,7 +274,9 @@ func TestStopCommandFallsBackToSignals(t *testing.T) {
 	}
 	s := &config.Service{
 		Run: config.Command{Argv: []string{"sh", script, signalFile}}, Stop: ":",
-		Log: "service.log", PIDFile: "service.pid", StopTimeout: 100 * time.Millisecond,
+		// The no-op stop command must finish inside StopTimeout even on a
+		// loaded machine: 100ms was missed under IO pressure (02.12).
+		Log: "service.log", PIDFile: "service.pid", StopTimeout: 2 * time.Second,
 	}
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
 	if err := m.start(t.Context(), "svc"); err != nil {

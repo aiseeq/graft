@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/envs"
@@ -177,17 +179,7 @@ func (a *App) runMergeAfterLocked(ctx context.Context, repo *gitx.Repo, path str
 				restart = true
 				break
 			}
-			taskCtx, cancel := context.WithTimeout(ctx, cfg.Merge.Timeout)
-			r := a.runner(repo, cfg)
-			r.NoCache = true
-			r.LocalOnly = true
-			var taskStderr bytes.Buffer
-			r.Stderr = &taskStderr
-			err = r.Run(taskCtx, name, nil)
-			cancel()
-			if err != nil {
-				a.mergeAfterFailure(repo.Root, name, err, taskStderr.String())
-			}
+			a.runMergeAfterTask(ctx, repo, cfg, name)
 			if hooks.afterTask != nil {
 				hooks.afterTask()
 			}
@@ -230,6 +222,33 @@ func (a *App) runMergeAfterLocked(ctx context.Context, repo *gitx.Repo, path str
 			a.mergeAfterBusy(repo)
 			return
 		}
+	}
+}
+
+func (a *App) runMergeAfterTask(ctx context.Context, repo *gitx.Repo, cfg *config.Config, name string) {
+	// The timeout reports a slow task; it must not discard work. Runner.Run may
+	// still be waiting for admission or locks when the warning is printed.
+	var warned atomic.Bool
+	notified := make(chan struct{})
+	timer := time.AfterFunc(cfg.Merge.Timeout, func() {
+		defer close(notified)
+		warned.Store(true)
+		fmt.Fprintf(a.Stderr, "graft: merge.after: %s has run longer than %s, still running\n", name, cfg.Merge.Timeout)
+	})
+	r := a.runner(repo, cfg)
+	r.NoCache = true
+	r.LocalOnly = true
+	var taskStderr bytes.Buffer
+	r.Stderr = &taskStderr
+	err := r.Run(ctx, name, nil)
+	if !timer.Stop() {
+		<-notified
+	}
+	if err != nil {
+		if warned.Load() {
+			fmt.Fprintf(&taskStderr, "merge.after: %s ran longer than %s\n", name, cfg.Merge.Timeout)
+		}
+		a.mergeAfterFailure(repo.Root, name, err, taskStderr.String())
 	}
 }
 

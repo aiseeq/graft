@@ -82,6 +82,20 @@ func TestMergeAfterFailureDoesNotFailMergeAndPrintsRetry(t *testing.T) {
 	}
 }
 
+func TestMergeAfterTimeoutWarnsAndLetsTaskFinish(t *testing.T) {
+	f := prepareMergeAfter(t, "  after: [projecta]\n  after_timeout: 40ms\n", "sleep 0.15; echo finished > generated")
+	var stderr bytes.Buffer
+	if err := (&App{Dir: f.work, Stdout: io.Discard, Stderr: &stderr}).Merge(context.Background(), MergeOptions{Branch: "feature"}); err != nil {
+		t.Fatalf("Merge: %v\nstderr: %s", err, stderr.String())
+	}
+	if got, err := os.ReadFile(filepath.Join(f.work, "generated")); err != nil || string(got) != "finished\n" {
+		t.Fatalf("generated = %q, %v; task did not finish", got, err)
+	}
+	if !strings.Contains(stderr.String(), "merge.after: projecta has run longer than 40ms, still running") {
+		t.Fatalf("stderr %q; want long-running warning", stderr.String())
+	}
+}
+
 func TestMergeAfterFailureFlattensErrorAndShowsLastTenStderrLines(t *testing.T) {
 	var stderr bytes.Buffer
 	a := &App{Stderr: &stderr}
