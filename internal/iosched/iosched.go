@@ -24,7 +24,8 @@ const (
 // its optional memory.high. Outer is the ceiling of the graft exec --heavy
 // that started this graft, with its OuterSource: the larger of the two holds.
 // Held is the scope a parent graft holds the work in: this graft may raise its
-// ceiling.
+// ceiling. Note takes the lines said while systemd has not yet moved the work
+// into a new heavy scope, nil drops them.
 type Request struct {
 	Value, Source      string
 	High, HighSource   string
@@ -33,6 +34,7 @@ type Request struct {
 	Kind               string
 	CPUQuotaUSec       int64
 	HalfUntil          time.Time
+	Note               func(string)
 }
 
 // explicit says the request names a ceiling, not the default.

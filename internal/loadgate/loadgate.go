@@ -79,6 +79,14 @@ type Admission struct {
 	ReserveSince     time.Time
 	ReserveEnd       func() string
 	ReserveStoppedAt func() time.Time
+	// ReserveStart starts the reserve of an admission made with HoldReserve
+	// when the task starts its work (in its heavy scope). Until then the
+	// reserve is held whole from its creation: it neither ends at its cap
+	// nor by the CPU the process uses, and its admitted cores count in full
+	// as load the load average does not show. Older grafts do not know the
+	// mark and let these cores decay with the age of the record. It does
+	// nothing to a reserve not held; nil without a reserve.
+	ReserveStart func()
 }
 
 // Waited reports whether admission waited for a busy machine or another
@@ -105,6 +113,11 @@ type reserveData struct {
 	ObservedAt    string  `json:"observed_at,omitempty"`
 	Admitted      string  `json:"admitted"`
 	Task          string  `json:"task"`
+	// Waiting marks the record of a task that has not started its work
+	// (Admission.ReserveStart): its cores count in full, not decayed by age.
+	// The record is written once: a graft that does not know Waiting decays
+	// it by its age like any admission, an accepted limit.
+	Waiting bool `json:"waiting,omitempty"`
 }
 
 var reservePollInterval = 250 * time.Millisecond
@@ -636,16 +649,27 @@ func lockBudgetWithTry(ctx context.Context, fl *flock.Flock, tryLock func() (boo
 // A priority task uses the same FIFO queue and spends its shared wait budget.
 //
 // kind is the task's kind as the stats profile names it.
-func Wait(ctx context.Context, name, kind string, p *Priority, l userconfig.MachineLoad, lockPath string, log io.Writer, pastLoad string) (Admission, func() error, error) {
-	return WaitWithSettle(ctx, name, kind, p, l, lockPath, "", 0, 0, log, pastLoad)
+func Wait(ctx context.Context, name, kind string, p *Priority, l userconfig.MachineLoad, lockPath string, log io.Writer, pastLoad string, opts ...Option) (Admission, func() error, error) {
+	return WaitWithSettle(ctx, name, kind, p, l, lockPath, "", 0, 0, log, pastLoad, opts...)
 }
+
+// Option changes how Wait admits a task.
+type Option func(*machine)
+
+// HoldReserve makes the admission's reserve start held, for a task that has a
+// step to take before its work starts (the move into its heavy scope):
+// Admission.ReserveStart starts it then.
+func HoldReserve() Option { return func(m *machine) { m.holdReserve = true } }
 
 // WaitWithSettle admits a heavy task and, when settleLockPath is set,
 // serializes tasks that requested their own settling period on that lock.
 // The ordinary queue writes a live reservation before releasing its lock:
 // cores when positive, else the profile's estimate.
-func WaitWithSettle(ctx context.Context, name, kind string, p *Priority, l userconfig.MachineLoad, lockPath, settleLockPath string, settleDuration time.Duration, cores float64, log io.Writer, pastLoad string) (admission Admission, release func() error, retErr error) {
+func WaitWithSettle(ctx context.Context, name, kind string, p *Priority, l userconfig.MachineLoad, lockPath, settleLockPath string, settleDuration time.Duration, cores float64, log io.Writer, pastLoad string, opts ...Option) (admission Admission, release func() error, retErr error) {
 	m := newMachine(l, log, name, kind)
+	for _, opt := range opts {
+		opt(m)
+	}
 	return waitWithMachine(ctx, name, kind, p, l, lockPath, settleLockPath, settleDuration, cores, log, pastLoad, m)
 }
 
@@ -820,13 +844,14 @@ func reserveQueued(ctx context.Context, m *machine, p *Priority, kind string, l 
 	if err != nil {
 		return Admission{}, nil, err
 	}
-	release, since, end, stoppedAt, err := startAdmission(s.loadPath, m.name, cores, l.Settle, log)
+	res, err := startAdmission(s.loadPath, m.name, cores, l.Settle, log, m.holdReserve)
 	if err != nil {
 		return Admission{}, nil, err
 	}
 	adm := m.behind(behind)
-	adm.ReserveCores, adm.ReserveSince, adm.ReserveEnd, adm.ReserveStoppedAt = cores, since, end, stoppedAt
-	return adm, release, nil
+	adm.ReserveCores, adm.ReserveSince, adm.ReserveEnd, adm.ReserveStoppedAt = cores, res.since, res.end, res.stoppedAt
+	adm.ReserveStart = res.start
+	return adm, res.release, nil
 }
 
 // acquireLoadQueue queues for the load lock and takes it; the seat keeps the
@@ -1439,6 +1464,10 @@ func firstUnmeasuredAdmission(lockPath string, now time.Time, grace time.Duratio
 		if !unknownAdmission && d.CPUError == "" && hasEMA && !malformedMeasurement {
 			continue
 		}
+		if d.Waiting && !unknownAdmission {
+			// No CPU of it to wait for yet: it counts in full meanwhile.
+			continue
+		}
 		if unknownAdmission {
 			at = notAfter(at, now)
 		}
@@ -1497,11 +1526,13 @@ type admittedEstimate struct {
 	rateAt         time.Time
 	hasEMA         bool
 	cpuError       bool
+	waiting        bool
 }
 
 // unseenAdmittedCores is how much load from running admitted tasks the load
 // average does not show yet. Records without EMA and unreadable records use
 // the conservative candidate/observed forecast; measured records use rate minus EMA60.
+// A task that waits to start its work counts its expected cores in full.
 func unseenAdmittedCores(lockPath string, share func(admitted time.Time) float64) (float64, error) {
 	files, err := lock.LiveDataRaw(filepath.Dir(lockPath), admittedPattern(lockPath))
 	if err != nil {
@@ -1516,6 +1547,10 @@ func unseenAdmittedCores(lockPath string, share func(admitted time.Time) float64
 	var sum float64
 	for _, key := range slices.Sorted(maps.Keys(byAdmission)) {
 		estimate := byAdmission[key]
+		if estimate.waiting {
+			sum += estimate.expected
+			continue
+		}
 		expected := estimate.expected * share(estimate.at)
 		observed := estimate.observed * share(estimate.observedAt)
 		if estimate.hasEMA && !estimate.cpuError {
@@ -1550,6 +1585,9 @@ func mergeAdmissionEstimate(byAdmission map[string]admittedEstimate, file lock.L
 	}
 	if d.CPUError != "" || malformedMeasurement {
 		old.cpuError = true
+	}
+	if d.Waiting {
+		old.waiting = true
 	}
 	if hasEMA && (!old.hasEMA || rateAt.After(old.rateAt)) {
 		old.rate, old.ema, old.rateAt, old.hasEMA = d.Rate, d.EMA, rateAt, true
@@ -1634,97 +1672,171 @@ func expectedReserveCores(kind string, cores float64) (float64, error) {
 	return stats.ExpectedCores(kind)
 }
 
+// reservation is a live reserve: release gives it back, since is when it
+// began, end says how it ended and stoppedAt when; start starts a reserve
+// made held (Admission.ReserveStart), and does nothing to one already started.
+type reservation struct {
+	release   func() error
+	since     time.Time
+	end       func() string
+	stoppedAt func() time.Time
+	start     func()
+}
+
 // startAdmission writes the live record of an admitted task, which the
-// forecast counts until the task's release, and starts its reserve.
-func startAdmission(lockPath, name string, cores float64, cap time.Duration, log io.Writer) (func() error, time.Time, func() string, func() time.Time, error) {
-	admitted := time.Now().Format(time.RFC3339Nano)
-	raw, err := json.Marshal(reserveData{Cores: cores, Admitted: admitted, Task: name})
+// forecast counts until the task's release, and starts its reserve. A held
+// admission's task has not started its work: its reserve and record stay
+// whole from their creation until start, with no moment the reserve poll
+// could end them first.
+func startAdmission(lockPath, name string, cores float64, cap time.Duration, log io.Writer, held bool) (reservation, error) {
+	a := &admittedRecord{dir: filepath.Dir(lockPath), pattern: admittedPattern(lockPath), name: name, cores: cores}
+	a.admitted = time.Now().Format(time.RFC3339Nano)
+	rel, err := a.write(reserveData{Cores: cores, Admitted: a.admitted, Task: name, Waiting: held}, "admitted task")
 	if err != nil {
-		return released, time.Now(), nil, nil, fmt.Errorf("encoding admitted task: %w", err)
+		return reservation{release: released, since: time.Now()}, err
 	}
-	admittedRel, err := lock.Reserve(filepath.Dir(lockPath), admittedPattern(lockPath), raw)
-	if err != nil {
-		return released, time.Now(), nil, nil, err
-	}
+	a.baseRel = rel
 	loadLockBeforeRelease()
-	var observedMu sync.Mutex
-	var observedRel func() error
-	observedReleased := false
-	var lastRate, lastEMA float64
-	var lastAt time.Time
-	recordObserved := func(rate, ema float64, observedAt time.Time) error {
-		observedMu.Lock()
-		defer observedMu.Unlock()
-		if observedReleased {
-			return nil
-		}
-		data, err := json.Marshal(reserveData{
-			Cores: cores, Rate: rate, EMA: ema, At: observedAt.Format(time.RFC3339Nano),
-			ObservedCores: rate, ObservedAt: observedAt.Format(time.RFC3339Nano),
-			Admitted: admitted, Task: name,
-		})
-		if err != nil {
-			return fmt.Errorf("encoding measured admitted cores: %w", err)
-		}
-		rel, err := lock.Reserve(filepath.Dir(lockPath), admittedPattern(lockPath), data)
-		if err != nil {
-			return fmt.Errorf("recording measured admitted cores: %w", err)
-		}
-		if observedRel != nil {
-			if err := observedRel(); err != nil {
-				return errors.Join(err, rel())
-			}
-		}
-		observedRel = rel
-		lastRate, lastEMA, lastAt = rate, ema, observedAt
-		return nil
-	}
-	recordCPUError := func(readErr error) error {
-		observedMu.Lock()
-		defer observedMu.Unlock()
-		if observedReleased {
-			return nil
-		}
-		d := reserveData{Cores: cores, CPUError: readErr.Error(), Admitted: admitted, Task: name}
-		if !lastAt.IsZero() {
-			d.Rate, d.EMA = lastRate, lastEMA
-			d.ObservedCores, d.ObservedAt = lastRate, lastAt.Format(time.RFC3339Nano)
-		}
-		data, err := json.Marshal(d)
-		if err != nil {
-			return fmt.Errorf("encoding CPU error for admitted task: %w", err)
-		}
-		rel, err := lock.Reserve(filepath.Dir(lockPath), admittedPattern(lockPath), data)
-		if err != nil {
-			return fmt.Errorf("recording CPU error for admitted task: %w", err)
-		}
-		if observedRel != nil {
-			if err := observedRel(); err != nil {
-				return errors.Join(err, rel())
-			}
-		}
-		observedRel = rel
-		return nil
-	}
-	release, since, end, stoppedAt, err := startReserve(lockPath, name, cores, cap, recordObserved, recordCPUError, log)
+	res, err := startReserve(lockPath, name, cores, cap, a.observed, a.cpuError, log, held)
 	if err != nil {
-		return released, since, nil, nil, errors.Join(err, admittedRel())
+		return reservation{release: released, since: res.since}, errors.Join(err, a.baseRel())
 	}
+	startPoll, release := res.start, res.release
 	var once sync.Once
-	var admittedErr error
-	return func() error {
-		err := release()
+	res.start = func() {
 		once.Do(func() {
-			observedMu.Lock()
-			observedReleased = true
-			if observedRel != nil {
-				admittedErr = observedRel()
+			if held {
+				a.resume(log)
 			}
-			admittedErr = errors.Join(admittedErr, admittedRel())
-			observedMu.Unlock()
+			startPoll()
 		})
-		return errors.Join(err, admittedErr)
-	}, since, end, stoppedAt, nil
+	}
+	res.release = func() error { return errors.Join(release(), a.release()) }
+	return res, nil
+}
+
+// admittedRecord is the live record of an admitted task and the measured one
+// that stands beside it; its methods hold mu.
+type admittedRecord struct {
+	mu                   sync.Mutex
+	dir, pattern, name   string
+	cores                float64
+	admitted             string
+	baseRel, observedRel func() error
+	released             bool
+	releaseErr           error
+	lastRate, lastEMA    float64
+	lastAt               time.Time
+}
+
+// write records d as a live file; what names it in the errors.
+func (a *admittedRecord) write(d reserveData, what string) (func() error, error) {
+	data, err := json.Marshal(d)
+	if err != nil {
+		return nil, fmt.Errorf("encoding %s: %w", what, err)
+	}
+	rel, err := lock.Reserve(a.dir, a.pattern, data)
+	if err != nil {
+		return nil, fmt.Errorf("recording %s: %w", what, err)
+	}
+	return rel, nil
+}
+
+// replaceObserved makes rel the measured record, in place of the last one.
+func (a *admittedRecord) replaceObserved(rel func() error) error {
+	if a.observedRel != nil {
+		if err := a.observedRel(); err != nil {
+			return errors.Join(err, rel())
+		}
+	}
+	a.observedRel = rel
+	return nil
+}
+
+// observed records a CPU measure of the task.
+func (a *admittedRecord) observed(rate, ema float64, observedAt time.Time) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.released {
+		return nil
+	}
+	rel, err := a.write(reserveData{
+		Cores: a.cores, Rate: rate, EMA: ema, At: observedAt.Format(time.RFC3339Nano),
+		ObservedCores: rate, ObservedAt: observedAt.Format(time.RFC3339Nano),
+		Admitted: a.admitted, Task: a.name,
+	}, "measured admitted cores")
+	if err != nil {
+		return err
+	}
+	if err := a.replaceObserved(rel); err != nil {
+		return err
+	}
+	a.lastRate, a.lastEMA, a.lastAt = rate, ema, observedAt
+	return nil
+}
+
+// cpuError records that the task's CPU could not be read, with its last
+// measure.
+func (a *admittedRecord) cpuError(readErr error) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.released {
+		return nil
+	}
+	d := reserveData{Cores: a.cores, CPUError: readErr.Error(), Admitted: a.admitted, Task: a.name}
+	if !a.lastAt.IsZero() {
+		d.Rate, d.EMA = a.lastRate, a.lastEMA
+		d.ObservedCores, d.ObservedAt = a.lastRate, a.lastAt.Format(time.RFC3339Nano)
+	}
+	rel, err := a.write(d, "CPU error for admitted task")
+	if err != nil {
+		return err
+	}
+	return a.replaceObserved(rel)
+}
+
+// resume starts the record again as at an admission now: the task starts its
+// work, and what was measured of its wait no longer stands for it.
+func (a *admittedRecord) resume(log io.Writer) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.released {
+		return
+	}
+	again := time.Now().Format(time.RFC3339Nano)
+	// A record not rewritten stays marked waiting: this graft counts its
+	// cores in full, more than the task may use, never less.
+	if rel, err := a.write(reserveData{Cores: a.cores, Admitted: again, Task: a.name}, "admitted task"); err != nil {
+		fmt.Fprintf(log, "graft: %s: the reserve starts, but its admitted record stays marked waiting and counts in full: %v\n", a.name, err)
+	} else {
+		old := a.baseRel
+		a.baseRel, a.admitted = rel, again
+		if err := old(); err != nil {
+			fmt.Fprintf(log, "graft: %s: the reserve starts, but its record marked waiting stays beside the new one and counts in full: %v\n", a.name, err)
+		}
+	}
+	if a.observedRel != nil {
+		if err := a.observedRel(); err != nil {
+			fmt.Fprintf(log, "graft: %s: restarting the reserve: %v\n", a.name, err)
+		}
+		a.observedRel = nil
+	}
+	a.lastAt = time.Time{}
+}
+
+// release removes the records once; later calls say how that went.
+func (a *admittedRecord) release() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.released {
+		return a.releaseErr
+	}
+	a.released = true
+	if a.observedRel != nil {
+		a.releaseErr = a.observedRel()
+	}
+	a.releaseErr = errors.Join(a.releaseErr, a.baseRel())
+	return a.releaseErr
 }
 
 type reserveSample struct {
@@ -1863,7 +1975,14 @@ func (state *reservePollState) handleTick(name string, cores float64, window tim
 	drop()
 }
 
-func runReservePoll(name string, cores float64, cap, interval, window time.Duration, admitted time.Time, pollNow func() time.Time, readCPU func(int) (float64, error), onCPU func(float64, float64, time.Time) error, onError func(error) error, log io.Writer, done <-chan struct{}, setEnd func(string), drop func()) {
+// pollStart starts a held reserve poll as at an admission at at; the poll
+// closes ack once it has.
+type pollStart struct {
+	at  time.Time
+	ack chan struct{}
+}
+
+func runReservePoll(name string, cores float64, cap, interval, window time.Duration, admitted time.Time, pollNow func() time.Time, readCPU func(int) (float64, error), onCPU func(float64, float64, time.Time) error, onError func(error) error, log io.Writer, done <-chan struct{}, held bool, ctl <-chan pollStart, setEnd func(string), drop func()) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(log, "graft: %s: panic in reserve poll: %v\n", name, r)
@@ -1875,7 +1994,13 @@ func runReservePoll(name string, cores float64, cap, interval, window time.Durat
 	defer ticker.Stop()
 	deadline := time.NewTimer(cap)
 	defer deadline.Stop()
-	deadlineC := deadline.C
+	tickC, deadlineC := ticker.C, deadline.C
+	if held {
+		// A held reserve neither ends at its cap nor by CPU until it starts.
+		ticker.Stop()
+		deadline.Stop()
+		tickC, deadlineC = nil, nil
+	}
 	state := reservePollState{lastEMAAt: admitted, now: pollNow}
 	for {
 		select {
@@ -1885,22 +2010,31 @@ func runReservePoll(name string, cores float64, cap, interval, window time.Durat
 			deadlineC = nil
 			setEnd("cap")
 			drop()
-		case <-ticker.C:
+		case <-tickC:
 			state.handleTick(name, cores, window, readCPU, onCPU, onError, setEnd, drop, log)
+		case c := <-ctl:
+			if held {
+				held = false
+				state = reservePollState{lastEMAAt: c.at, now: pollNow}
+				ticker.Reset(interval)
+				deadline.Reset(cap)
+				tickC, deadlineC = ticker.C, deadline.C
+			}
+			close(c.ack)
 		}
 	}
 }
 
-func startReserve(lockPath, name string, cores float64, cap time.Duration, onCPU func(float64, float64, time.Time) error, onError func(error) error, log io.Writer) (func() error, time.Time, func() string, func() time.Time, error) {
+func startReserve(lockPath, name string, cores float64, cap time.Duration, onCPU func(float64, float64, time.Time) error, onError func(error) error, log io.Writer, held bool) (reservation, error) {
 	now := time.Now()
 	since := now
 	raw, err := json.Marshal(reserveData{Cores: cores, Admitted: now.Format(time.RFC3339Nano), Task: name})
 	if err != nil {
-		return released, since, nil, nil, fmt.Errorf("encoding reserve: %w", err)
+		return reservation{release: released, since: since}, fmt.Errorf("encoding reserve: %w", err)
 	}
 	rel, err := lock.Reserve(filepath.Dir(lockPath), filepath.Base(lockPath)+".*.reserve", raw)
 	if err != nil {
-		return released, since, nil, nil, err
+		return reservation{release: released, since: since}, err
 	}
 	var mu sync.Mutex
 	end := ""
@@ -1935,12 +2069,36 @@ func startReserve(lockPath, name string, cores float64, cap time.Duration, onCPU
 	// The goroutine outlives the call: it reads its settings from here, not
 	// from the package variables a test may swap meanwhile.
 	interval, window, readCPU, pollNow := reservePollInterval, reserveWindow, reserveCPUReader, reservePollNow
-	go runReservePoll(name, cores, cap, interval, window, now, pollNow, readCPU, onCPU, onError, log, done, setEnd, drop)
-	return func() error {
-		once.Do(func() { setEnd("done"); close(done) })
-		drop()
-		return dropErr
-	}, since, func() string { mu.Lock(); defer mu.Unlock(); return end }, func() time.Time { mu.Lock(); defer mu.Unlock(); return stoppedAt }, nil
+	ctl := make(chan pollStart)
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		runReservePoll(name, cores, cap, interval, window, now, pollNow, readCPU, onCPU, onError, log, done, held, ctl, setEnd, drop)
+	}()
+	// start starts a held poll and waits until it has; a poll that has ended
+	// takes nothing.
+	start := func() {
+		c := pollStart{at: time.Now(), ack: make(chan struct{})}
+		select {
+		case ctl <- c:
+			select {
+			case <-c.ack:
+			case <-exited:
+			}
+		case <-exited:
+		}
+	}
+	return reservation{
+		release: func() error {
+			once.Do(func() { setEnd("done"); close(done) })
+			drop()
+			return dropErr
+		},
+		since:     since,
+		end:       func() string { mu.Lock(); defer mu.Unlock(); return end },
+		stoppedAt: func() time.Time { mu.Lock(); defer mu.Unlock(); return stoppedAt },
+		start:     start,
+	}, nil
 }
 
 // quietMode reads only akit's quiet-until state. Queue polling must not run
@@ -2033,6 +2191,8 @@ type machineMeter interface {
 
 // machine reads what makes the machine busy for one task.
 type machine struct {
+	// holdReserve makes the admission's reserve start held (HoldReserve).
+	holdReserve              bool
 	l                        userconfig.MachineLoad
 	limits                   pressure.Limits
 	limitsErr                error

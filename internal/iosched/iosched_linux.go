@@ -380,18 +380,18 @@ func place(ctx context.Context, self string, move plan, from string, pid int, to
 	move.cpuQuotaUSec, move.halfUntil = req.CPUQuotaUSec, req.HalfUntil
 	sliceMax := sliceCeiling(total)
 	if err := ensureSlice(ctx, move.slice, sliceMax); err != nil {
-		return Placement{}, err
+		if ctx.Err() != nil {
+			return Placement{}, ctx.Err()
+		}
+		return notEntered(move, from, source, fmt.Sprintf("slice %s not set up: %v", move.slice, err)), nil
 	}
 	recordScopeKind(move.scope, req.Kind)
-	if err := transient(ctx, move.scope, "fail", scopeProperties(move, pid)...); err != nil {
-		return Placement{}, fmt.Errorf("create heavy scope %s: %w", move.scope, err)
-	}
-	waited, err := waitMoved(ctx, self, move.scope, enterWait)
+	waited, why, err := enter(ctx, self, move.scope, scopeProperties(move, pid), req.Note)
 	if err != nil {
-		if ctx.Err() != nil {
-			return Placement{}, err
-		}
-		return Placement{}, fmt.Errorf("%w; %s", err, unitState(ctx, move.scope))
+		return Placement{}, err
+	}
+	if why != "" {
+		return notEntered(move, from, source, why), nil
 	}
 	cpuNote := cpuCeilingNote(move.cpuQuotaUSec, move.halfUntil)
 	message := fmt.Sprintf("moved from %s to %s in %s (IOWeight=%d, memory ceiling %s: %s%s", from, move.scope, move.slice, ioWeight, Bytes(move.ceiling), source, cpuNote)
@@ -403,6 +403,18 @@ func place(ctx context.Context, self string, move plan, from string, pid int, to
 		Message: message,
 		Ceiling: move.ceiling, Source: source, Scope: move.scope, Own: true, Slice: move.slice, SliceMax: sliceMax,
 	}, nil
+}
+
+// notEntered is the placement of work systemd did not take into its heavy
+// scope, why says what stopped it: the work runs on where it is, without the
+// ceiling graft meant to give it, rather than fail. Nothing of systemd is
+// stopped: the unit may hold graft itself by now.
+func notEntered(move plan, from, source, why string) Placement {
+	p := Placement{Message: fmt.Sprintf("not moved into heavy scope %s: %s; the work runs on in %s without the memory ceiling %s (%s)", move.scope, why, from, Bytes(move.ceiling), source)}
+	if move.memoryHigh > 0 {
+		p.HighMessage = fmt.Sprintf("memory high %s not applied: heavy scope not entered", Bytes(move.memoryHigh))
+	}
+	return p
 }
 
 // hasUserManager says whether the user systemd manager of uid runs: its
@@ -563,18 +575,29 @@ func readLimits(base string) (map[string]string, error) {
 	return limits, nil
 }
 
+// The wait for systemd to move the process into its new heavy scope has no
+// bound. StartTransientUnit answers once the start job is queued, and on a
+// loaded machine the manager was seen to run such jobs 6.6s late and to stay
+// silent for up to 35s: an admitted heavy task waits on rather than fail its
+// gate or deploy over a busy manager. The wait ends when the process is in the
+// scope, when systemd says the unit will not take it, or with the context.
+var (
+	// enterNote is how often the wait says that it still waits.
+	enterNote = 60 * time.Second
+	// stateEvery is how often the wait asks systemd about the unit.
+	stateEvery = 5 * time.Second
+	// enterPoll is how often the wait reads the process's cgroup.
+	enterPoll = 50 * time.Millisecond
+	// enterNow is the clock the wait measures itself by.
+	enterNow = time.Now
+)
+
 const (
-	// enterWait bounds the wait for systemd to move the process into its new
-	// scope. StartTransientUnit answers once the start job is queued, and on a
-	// loaded machine the manager was seen to run such jobs 6.6s late and to
-	// stay silent for up to 35s; a shorter wait fails a gate over nothing.
-	enterWait = 60 * time.Second
 	// slowEnter is the wait the placement line reports, as the only measure of
 	// these delays taken when they happen.
 	slowEnter = 5 * time.Second
-	// stateWait bounds the look at a unit the process did not enter: the
-	// manager that kept the job waiting may keep this call too, and the heavy
-	// work's cores stay reserved until graft reports the failure.
+	// stateWait bounds one look at the unit: the manager that keeps the job
+	// waiting may keep this call too, and the wait goes on after it.
 	stateWait = 5 * time.Second
 )
 
@@ -587,37 +610,154 @@ func lateNote(waited time.Duration) string {
 	return fmt.Sprintf("; systemd took %s to start the scope", waited.Round(time.Millisecond))
 }
 
-// waitMoved waits up to limit for the process's cgroup file self to name the
-// new scope: systemd moves it when the start job runs. It returns how long
-// that took.
-func waitMoved(ctx context.Context, self, scope string, limit time.Duration) (time.Duration, error) {
-	start := time.Now()
-	for time.Since(start) < limit {
-		current, err := os.ReadFile(self)
-		if err == nil && strings.Contains(string(current), "/"+scope) {
-			return time.Since(start), nil
-		}
-		timer := time.NewTimer(50 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return 0, ctx.Err()
-		case <-timer.C:
-		}
-	}
-	return 0, fmt.Errorf("process did not enter heavy scope %s within %s", scope, limit)
+// unitInfo is what systemd holds of a unit; text is it for the user.
+type unitInfo struct {
+	active, job, text string
 }
 
-// unitState says what systemd holds of a unit the process did not enter: a
-// job still queued, a unit that failed, or a state it could not read.
-func unitState(ctx context.Context, unit string) string {
+// pending says the unit may still take the process: its start job is queued
+// or runs.
+func (u unitInfo) pending() bool {
+	return u.job != "" && u.job != "0" || u.active == "activating"
+}
+
+// readUnit asks the user manager for the state of a unit, within stateWait.
+// An answer without LoadState, ActiveState and Job is no answer: the wait
+// decides nothing by it.
+func readUnit(ctx context.Context, name string) (unitInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, stateWait)
 	defer cancel()
-	out, err := userCommand(ctx, "systemctl", "--user", "show", "--property=LoadState,ActiveState,SubState,Result,Job", unit).Output()
+	out, err := userCommand(ctx, "systemctl", "--user", "show", "--property=LoadState,ActiveState,SubState,Result,Job", name).Output()
 	if err != nil {
-		return fmt.Sprintf("state of the unit not read: %v", err)
+		return unitInfo{}, fmt.Errorf("systemctl show %s: %w", name, err)
 	}
-	return "unit " + strings.Join(strings.Fields(string(out)), " ")
+	u := unitInfo{text: "unit " + strings.Join(strings.Fields(string(out)), " ")}
+	seen := map[string]bool{}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		seen[key] = true
+		switch key {
+		case "ActiveState":
+			u.active = value
+		case "Job":
+			u.job = value
+		}
+	}
+	for _, key := range []string{"LoadState", "ActiveState", "Job"} {
+		if !seen[key] {
+			return unitInfo{}, fmt.Errorf("systemctl show %s: no %s in %q", name, key, strings.TrimSpace(string(out)))
+		}
+	}
+	return u, nil
+}
+
+// inScope says whether the cgroup file self names scope.
+func inScope(self, scope string) (bool, error) {
+	current, err := os.ReadFile(self)
+	if err != nil {
+		return false, fmt.Errorf("read own cgroup: %w", err)
+	}
+	return strings.Contains(string(current), "/"+scope), nil
+}
+
+// errNoBus marks a busctl call that never reached the user manager: busctl
+// could not connect to the bus, so the call made no unit and no job.
+var errNoBus = errors.New("busctl did not reach the user manager")
+
+// enter asks systemd to start the heavy scope with the process in it and waits
+// until the process is there; it returns how long that took. why, when not
+// "", says why systemd will not take the process: the unit has no job left
+// and a read of the process's cgroup says it is not there, or the start call
+// never reached the manager. A failed call that may have reached it decides
+// nothing by itself: the unit's state does. It never stops the unit: by then
+// the unit may hold graft itself. note gets a line every enterNote of the
+// wait. Every measure of time here is by enterNow, and no timer bounds the
+// wait.
+func enter(ctx context.Context, self, scope string, properties []string, note func(string)) (waited time.Duration, why string, err error) {
+	start := enterNow()
+	started := make(chan error, 1)
+	go func() { started <- startScope(ctx, scope, properties...) }()
+	poll := time.NewTicker(enterPoll)
+	defer poll.Stop()
+	notes := time.NewTicker(enterNote)
+	defer notes.Stop()
+	called, state := false, "systemd has not answered the call to start it"
+	var callErr error
+	var looked time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return 0, "", ctx.Err()
+		case err := <-started:
+			called, looked = true, enterNow()
+			if err == nil {
+				state = "its start job is queued"
+				continue
+			}
+			if ctx.Err() != nil {
+				return 0, "", ctx.Err()
+			}
+			if errors.Is(err, errNoBus) {
+				return 0, fmt.Sprintf("systemd did not create it: %v", err), nil
+			}
+			// The manager may have made the unit and queued its job before
+			// the call failed: its state decides, at once.
+			callErr, looked = err, time.Time{}
+			state = fmt.Sprintf("the call to start it failed: %v", err)
+		case <-notes.C:
+			if note != nil {
+				note(fmt.Sprintf("heavy scope %s: systemd has not moved the work into it for %s, waiting on (%s)", scope, enterNow().Sub(start).Round(time.Second), state))
+			}
+		case <-poll.C:
+			in, err := inScope(self, scope)
+			if err != nil {
+				state = err.Error()
+				continue
+			}
+			if in {
+				return enterNow().Sub(start), "", nil
+			}
+			if !called || enterNow().Sub(looked) < stateEvery {
+				continue
+			}
+			u, err := readUnit(ctx, scope)
+			looked = enterNow()
+			if err != nil {
+				if ctx.Err() != nil {
+					return 0, "", ctx.Err()
+				}
+				state = fmt.Sprintf("state of the unit not read: %v", err)
+				continue
+			}
+			state = u.text
+			if u.pending() {
+				continue
+			}
+			// The cgroup is read after the state: a unit with no job left has
+			// moved the process by then or never will.
+			in, err = inScope(self, scope)
+			switch {
+			case err != nil:
+				state = err.Error()
+			case in:
+				return enterNow().Sub(start), "", nil
+			case callErr != nil:
+				return 0, fmt.Sprintf("systemd did not create it: %v; %s", callErr, u.text), nil
+			default:
+				return 0, "systemd ended its start without the work: " + u.text, nil
+			}
+		}
+	}
+}
+
+// startScope asks the user manager to start a heavy scope. The call has no
+// timeout: one that timed out could leave its job queued to move the process
+// later, into a scope graft no longer counts it in.
+func startScope(ctx context.Context, name string, properties ...string) error {
+	return busCall(ctx, []string{"--timeout=infinity"}, "StartTransientUnit", "ssa(sv)a(sa(sv))", append([]string{name, "fail"}, properties...)...)
 }
 
 // ensureSlice creates the shared slice with its weight and ceiling, or, when
@@ -776,9 +916,20 @@ func transient(ctx context.Context, name string, mode string, args ...string) er
 
 // manager calls a method of the user systemd manager by busctl.
 func manager(ctx context.Context, method, signature string, args ...string) error {
-	all := append([]string{"--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", method, signature}, args...)
+	return busCall(ctx, nil, method, signature, args...)
+}
+
+// busCall calls a method of the user systemd manager by busctl with the
+// options flags.
+func busCall(ctx context.Context, flags []string, method, signature string, args ...string) error {
+	all := append(append([]string{"--user"}, flags...), "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", method, signature)
+	all = append(all, args...)
 	if out, err := userCommand(ctx, "busctl", all...).CombinedOutput(); err != nil {
-		return fmt.Errorf("busctl: %w: %s", err, strings.TrimSpace(string(out)))
+		said := strings.TrimSpace(string(out))
+		if strings.HasPrefix(said, "Failed to connect to ") {
+			return fmt.Errorf("busctl: %w: %w: %s", errNoBus, err, said)
+		}
+		return fmt.Errorf("busctl: %w: %s", err, said)
 	}
 	return nil
 }

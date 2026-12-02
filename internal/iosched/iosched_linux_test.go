@@ -4,7 +4,7 @@ package iosched
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -247,66 +247,27 @@ func TestEnterSystemd(t *testing.T) {
 	}
 }
 
-// TestWaitMovedLateStart: systemd runs the start job well after answering the
-// call, and the process that waits for it goes on, with how long it took.
-func TestWaitMovedLateStart(t *testing.T) {
-	if testing.Short() {
-		t.Skip("waits past the seconds a loaded manager takes")
-	}
-	self := filepath.Join(t.TempDir(), "cgroup")
-	if err := os.WriteFile(self, []byte("0::/old.scope\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	late := slowEnter + 500*time.Millisecond
-	timer := time.AfterFunc(late, func() {
-		if err := os.WriteFile(self, []byte("0::/s/late.scope\n"), 0o600); err != nil {
-			t.Error(err)
-		}
-	})
-	defer timer.Stop()
-	waited, err := waitMoved(context.Background(), self, "late.scope", enterWait)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if waited < late {
-		t.Fatalf("waited = %s, want at least %s", waited, late)
-	}
-}
-
-func TestWaitMovedNotEntered(t *testing.T) {
-	self := filepath.Join(t.TempDir(), "cgroup")
-	if err := os.WriteFile(self, []byte("0::/old.scope\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, err := waitMoved(context.Background(), self, "never.scope", 100*time.Millisecond)
-	if err == nil || !strings.Contains(err.Error(), "never.scope within 100ms") {
-		t.Fatalf("err = %v, want the scope and the limit", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := waitMoved(ctx, self, "never.scope", enterWait); !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", err)
-	}
-}
-
-// TestUnitState: a wait that ends without the process in its scope says what
-// the manager holds of the unit, here one it does not know.
-func TestUnitState(t *testing.T) {
+// TestReadUnit: the wait asks the manager what it holds of the unit, here one
+// it does not know.
+func TestReadUnit(t *testing.T) {
 	if testing.Short() {
 		t.Skip("talks to the user systemd manager")
 	}
-	got := unitState(context.Background(), "graft-no-such-unit.scope")
-	if strings.Contains(got, "not read") {
-		t.Skip(got)
+	if _, err := os.Stat(fmt.Sprintf("/run/user/%d/systemd/private", os.Getuid())); err != nil {
+		t.Skipf("no user systemd manager: %v", err)
 	}
-	if !strings.Contains(got, "LoadState=not-found") {
-		t.Fatalf("unitState = %q, want LoadState=not-found", got)
+	u, err := readUnit(context.Background(), "graft-no-such-unit.scope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(u.text, "LoadState=not-found") || u.pending() {
+		t.Fatalf("readUnit = %+v, want LoadState=not-found and nothing pending", u)
 	}
 }
 
-// TestUnitStateBounded: a manager that does not answer does not hold the
-// failure report past the bound.
-func TestUnitStateBounded(t *testing.T) {
+// TestReadUnitBounded: a manager that does not answer does not hold one look
+// at the unit past the bound; the wait goes on after it.
+func TestReadUnitBounded(t *testing.T) {
 	if testing.Short() {
 		t.Skip("waits out the bound of a look at a unit")
 	}
@@ -316,12 +277,12 @@ func TestUnitStateBounded(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	start := time.Now()
-	got := unitState(context.Background(), "any.scope")
+	_, err := readUnit(context.Background(), "any.scope")
 	if took := time.Since(start); took > 2*stateWait {
-		t.Fatalf("unitState took %s, bound %s", took, stateWait)
+		t.Fatalf("readUnit took %s, bound %s", took, stateWait)
 	}
-	if !strings.Contains(got, "not read") {
-		t.Fatalf("unitState = %q, want a state not read", got)
+	if err == nil {
+		t.Fatal("readUnit of a silent manager succeeded")
 	}
 }
 

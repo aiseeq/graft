@@ -1,0 +1,302 @@
+//go:build linux
+
+package tasks
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/iosched"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/userconfig"
+)
+
+// heavyMachine is a stand-in machine for a heavy task from its admission to
+// its move into its scope: a quiet /proc under procRoot that the load queue
+// measures, a cgroup tree with this process in a user scope, and busctl and
+// systemctl scripts first in PATH. The scope start fails when refuse is set,
+// and the unit is then not found; otherwise its start job stays queued until
+// the test moves the process.
+type heavyMachine struct {
+	procRoot, moved, cache string
+}
+
+func newHeavyMachine(t *testing.T, refuse bool) *heavyMachine {
+	t.Helper()
+	m := &heavyMachine{procRoot: t.TempDir(), cache: t.TempDir()}
+	const source = "/user.slice/user-1000.slice/user@1000.service/app.slice/work.scope"
+	scope := fmt.Sprintf("graft-heavy-%d.scope", os.Getpid())
+	m.moved = "/user.slice/user-1000.slice/user@1000.service/app-graft.slice/" + scope
+	var stat strings.Builder
+	stat.WriteString("cpu  1 1 1 1\n")
+	for i := range 22 {
+		fmt.Fprintf(&stat, "cpu%d 1 1 1 1\n", i)
+	}
+	stat.WriteString("procs_running 2\n")
+	quiet := "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n"
+	for rel, content := range map[string]string{
+		"meminfo":                           "MemTotal: 8388608 kB\nDirty: 1024 kB\nWriteback: 0 kB\n",
+		"stat":                              stat.String(),
+		"loadavg":                           "0.00 0.00 0.00 1/100 1\n",
+		"pressure/memory":                   quiet,
+		"pressure/io":                       quiet,
+		"vmstat":                            "nr_free_pages 1\npswpin 7\npswpout 0\n",
+		"sys/vm/dirty_background_bytes":     "67108864\n",
+		"self/cgroup":                       "0::" + source + "\n",
+		"cgroup" + source + "/cgroup.procs": fmt.Sprintf("1\n%d\n", os.Getpid()),
+	} {
+		m.write(t, rel, content)
+	}
+	config := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(config, "akit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(config, "akit", "pressure.yaml"), []byte("runnable: 22\nmax_io_full: 10\nmax_swap_kbs: 1024\nswap_window: 20ms\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scopeAnswer, unit := "exit 0", "LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\nJob=9"
+	if refuse {
+		scopeAnswer = `echo "Call failed: synthetic scope refusal" >&2; exit 1`
+		unit = "LoadState=not-found\nActiveState=inactive\nSubState=dead\nResult=success\nJob="
+	}
+	bin := t.TempDir()
+	scripts := map[string]string{
+		"busctl": `#!/bin/sh
+echo "busctl $*" >> "$FAKE_DIR/calls"
+case "$*" in
+*graft-heavy-*.scope*) ` + scopeAnswer + ` ;;
+esac
+exit 0
+`,
+		"systemctl": `#!/bin/sh
+echo "systemctl $*" >> "$FAKE_DIR/calls"
+case "$*" in
+*" show "*) printf '%s\n' "` + unit + `" ;;
+*) exit 1 ;;
+esac
+`,
+	}
+	for name, body := range scripts {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_DIR", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", m.cache)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", config)
+	t.Setenv(loadgate.ProcEnv, m.procRoot)
+	t.Setenv(AdmittedEnv, "")
+	t.Setenv(loadgate.EnvPriority, "")
+	oldConfigure, oldHalf := configureHeavy, halfMode
+	configureHeavy = iosched.Configure
+	halfMode = func() (int64, int, time.Time, error) { return 0, 0, time.Time{}, nil }
+	t.Cleanup(func() { configureHeavy, halfMode = oldConfigure, oldHalf })
+	return m
+}
+
+func (m *heavyMachine) write(t *testing.T, rel, content string) {
+	t.Helper()
+	file := filepath.Join(m.procRoot, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// records are the live reserve and admitted records of the load queue.
+func (m *heavyMachine) records(t *testing.T) (reserves, admitted []string) {
+	t.Helper()
+	dir := filepath.Join(m.cache, "graft")
+	reserves, err := filepath.Glob(filepath.Join(dir, "load.lock.*.reserve"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted, err = filepath.Glob(filepath.Join(dir, "load.lock.*.admitted"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reserves, admitted
+}
+
+// settle is the reserve cap of these runs: a reserve not held ends at it.
+const settle = 50 * time.Millisecond
+
+func (m *heavyMachine) runner(stderr io.Writer) *Runner {
+	return &Runner{
+		Root: m.cache, Stderr: stderr, noRepoName: true, ExecCores: 2,
+		Load: func() (userconfig.MachineLoad, error) {
+			return userconfig.MachineLoad{Settle: settle, Poll: 10 * time.Millisecond}, nil
+		},
+	}
+}
+
+// TestHeavyTaskWaitsForLateScopeEntry: systemd moves a heavy task into its
+// scope long after its admission and past the reserve cap; the real reserve
+// of the admission stays whole until then, and the task goes on in the
+// scope.
+func TestHeavyTaskWaitsForLateScopeEntry(t *testing.T) {
+	m := newHeavyMachine(t, false)
+	type seen struct {
+		reserves, admitted []string
+		record             string
+	}
+	atMove := make(chan seen, 1)
+	// systemd runs the start job of the scope well after it accepted it.
+	late := time.AfterFunc(8*settle, func() {
+		var s seen
+		s.reserves, s.admitted = m.records(t)
+		for _, file := range s.admitted {
+			if b, err := os.ReadFile(file); err == nil {
+				s.record += string(b)
+			}
+		}
+		atMove <- s
+		m.write(t, "self/cgroup", "0::"+m.moved+"\n")
+	})
+	defer late.Stop()
+	var stderr bytes.Buffer
+	r := m.runner(&stderr)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	leave, err := r.enterHeavy(ctx, ExecTask, "", "")
+	if err != nil {
+		t.Fatalf("enterHeavy: %v; want the task to go on once in its scope", err)
+	}
+	if !strings.Contains(stderr.String(), "moved from work.scope to graft-heavy-") || !r.heavyScopeOwned {
+		t.Fatalf("stderr %q, owned %v; want the move", stderr.String(), r.heavyScopeOwned)
+	}
+	s := <-atMove
+	if len(s.reserves) != 1 || len(s.admitted) == 0 {
+		t.Fatalf("records when systemd moved the task: reserves %q, admitted %q; want the reserve whole", s.reserves, s.admitted)
+	}
+	if !strings.Contains(s.record, `"waiting":true`) {
+		t.Fatalf("admitted record while waiting %q; want it waiting", s.record)
+	}
+	if err := leave(); err != nil {
+		t.Fatal(err)
+	}
+	if reserves, admitted := m.records(t); len(reserves)+len(admitted) != 0 {
+		t.Fatalf("records after the task: %q %q; want none", reserves, admitted)
+	}
+}
+
+// TestHeavyTaskRunsOutsideScopeSystemdRefuses: systemd refuses the heavy
+// scope and has no unit of it; the task runs on where it is, says so, and
+// keeps its admission until it ends.
+func TestHeavyTaskRunsOutsideScopeSystemdRefuses(t *testing.T) {
+	m := newHeavyMachine(t, true)
+	var stderr bytes.Buffer
+	r := m.runner(&stderr)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	leave, err := r.enterHeavy(ctx, ExecTask, "", "")
+	if err != nil {
+		t.Fatalf("enterHeavy: %v; want the task to run outside the scope", err)
+	}
+	if !strings.Contains(stderr.String(), "not moved into heavy scope") || !strings.Contains(stderr.String(), "synthetic scope refusal") || r.heavyScopeOwned {
+		t.Fatalf("stderr %q, owned %v; want the refusal said and no scope", stderr.String(), r.heavyScopeOwned)
+	}
+	if _, admitted := m.records(t); len(admitted) == 0 {
+		t.Fatal("no admitted record while the task runs; want its admission kept")
+	}
+	if err := leave(); err != nil {
+		t.Fatal(err)
+	}
+	if reserves, admitted := m.records(t); len(reserves)+len(admitted) != 0 {
+		t.Fatalf("records after the task: %q %q; want none", reserves, admitted)
+	}
+}
+
+// TestHeavyTaskPanicInPlacementGivesAdmissionUp: a panic while the task is
+// placed, recovered above, leaves no held reserve or admission behind.
+func TestHeavyTaskPanicInPlacementGivesAdmissionUp(t *testing.T) {
+	m := newHeavyMachine(t, false)
+	configureHeavy = func(context.Context, int, string, iosched.Request) (iosched.Placement, error) {
+		panic("synthetic placement panic")
+	}
+	var stderr bytes.Buffer
+	r := m.runner(&stderr)
+	func() {
+		defer func() {
+			if p := recover(); p == nil {
+				t.Error("enterHeavy returned; want the placement's panic")
+			}
+		}()
+		_, _ = r.enterHeavy(context.Background(), ExecTask, "", "")
+	}()
+	if reserves, admitted := m.records(t); len(reserves)+len(admitted) != 0 {
+		t.Fatalf("records after the panic: %q %q; want the admission given up", reserves, admitted)
+	}
+}
+
+// panicOnResume is a log that panics at the line of a reserve whose record
+// could not be written again as it started, the queue's folder writable again.
+type panicOnResume struct{ dir string }
+
+func (w panicOnResume) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "stays marked waiting") {
+		if err := os.Chmod(w.dir, 0o700); err != nil {
+			return 0, fmt.Errorf("make the queue's folder writable: %w", err)
+		}
+		panic("synthetic reserve start panic")
+	}
+	return len(p), nil
+}
+
+// TestHeavyTaskPanicInReserveStartGivesAdmissionUp: the work is placed, and
+// the start of its real reserve panics; recovered above, no reserve or
+// admission is left behind.
+func TestHeavyTaskPanicInReserveStartGivesAdmissionUp(t *testing.T) {
+	m := newHeavyMachine(t, false)
+	dir := filepath.Join(m.cache, "graft")
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	configureHeavy = func(context.Context, int, string, iosched.Request) (iosched.Placement, error) {
+		// The record of the started reserve cannot be written from here on.
+		return iosched.Placement{}, os.Chmod(dir, 0o500)
+	}
+	r := m.runner(panicOnResume{dir: dir})
+	var caught any
+	func() {
+		defer func() { caught = recover() }()
+		_, _ = r.enterHeavy(context.Background(), ExecTask, "", "")
+	}()
+	if caught != "synthetic reserve start panic" {
+		t.Fatalf("recovered %v; want the reserve start's panic", caught)
+	}
+	if reserves, admitted := m.records(t); len(reserves)+len(admitted) != 0 {
+		t.Fatalf("records after the panic: %q %q; want the admission given up", reserves, admitted)
+	}
+}
+
+// A step refused admission keeps the reserve record of an earlier heavy step
+// in the same frame: it took nothing that could be given up.
+func TestHeavyTaskRefusedAdmissionKeepsFrameReserve(t *testing.T) {
+	m := newHeavyMachine(t, false)
+	r := m.runner(io.Discard)
+	earlier := &frame{task: ExecTask, reserveCores: 2, reserveRelease: func() error { return nil }}
+	r.frames = append(r.frames, earlier)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.enterHeavy(ctx, ExecTask, "", ""); err == nil {
+		t.Fatal("entered with a cancelled context; want the admission refused")
+	}
+	if earlier.reserveRelease == nil {
+		t.Fatal("the earlier step's reserve record is gone")
+	}
+}

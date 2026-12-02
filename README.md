@@ -431,6 +431,21 @@ graft sets no ceiling and nothing above its cgroup has `memory.max`, it says
 so once: `no memory ceiling: …`; an asked ceiling it cannot set (a service,
 a scope with its own limits) is named as not applied.
 
+The move into a new heavy scope waits for systemd without a time limit: on a
+busy machine the user manager may run the start job of the scope long after it
+accepted it. While it waits, graft says every 60 seconds how long it has
+waited and what systemd holds of the unit. The task's core reserve is held
+whole from its admission and starts counting down only once the work is in its
+scope; older graft versions do not know the mark of a waiting admission and
+decay it by its age like any other, an accepted limit. A failed call to start
+the scope decides nothing by itself: graft reads the unit and waits on while
+its start job is queued or runs; an unread unit state or cgroup only adds a
+line to the wait. When systemd refuses the slice, busctl cannot reach the user
+manager, or the unit has no job left without the work (it failed or was never
+made), the task runs on where it is and graft says `not moved into heavy scope
+…` with the reason and the ceiling not applied. Graft never stops or kills a
+heavy scope it did not enter.
+
 New heavy scopes also set `TasksMax=4096`, above the measured legal-run peak
 of 1107 tasks, including threads (`glint -p 32`). If `pids.events` shows that `max` grew
 during a heavy command, graft reports how many process or thread creations

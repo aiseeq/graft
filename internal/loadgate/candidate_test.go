@@ -448,14 +448,14 @@ func TestExitHatchTimerResetsWhenLiveReserveAppears(t *testing.T) {
 		t.Fatalf("initial empty-reserve check = %+v, err=%v; want wait", b, err)
 	}
 	now = now.Add(time.Minute)
-	release, _, _, _, err := startAdmission(path, "live-task", .5, time.Hour, io.Discard)
+	res, err := startAdmission(path, "live-task", .5, time.Hour, io.Discard, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if b, err := m.reservesBusy(path); err != nil || b.why != WhyReserve || !m.exitHatchSince.IsZero() {
 		t.Fatalf("live-reserve check = %+v, since=%s, err=%v; want reserve wait and reset", b, m.exitHatchSince, err)
 	}
-	if err := release(); err != nil {
+	if err := res.release(); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Minute)
@@ -482,7 +482,7 @@ func TestExitHatchReserveOfNewAdmissionResetsTimer(t *testing.T) {
 		t.Fatalf("initial empty-reserve check = %+v, err=%v", b, err)
 	}
 	now = now.Add(time.Minute)
-	release, _, _, _, err := startAdmission(path, "unseen-task", .5, time.Hour, io.Discard)
+	res, err := startAdmission(path, "unseen-task", .5, time.Hour, io.Discard, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +511,7 @@ func TestExitHatchReserveOfNewAdmissionResetsTimer(t *testing.T) {
 	if b, err := m.reservesBusy(path); err != nil || b.why != WhyReserve || !m.exitHatchSince.IsZero() {
 		t.Fatalf("unseen reserve did not reset series: %+v since=%s err=%v", b, m.exitHatchSince, err)
 	}
-	if err := release(); err != nil {
+	if err := res.release(); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Minute)
@@ -839,11 +839,11 @@ func TestAdmissionJournalFirstCPUWindow(t *testing.T) {
 	setRunnableLimit(t, 11)
 	setLoadavg(t, 0)
 	path := filepath.Join(t.TempDir(), "load.lock")
-	release, _, _, _, err := startAdmission(path, "first-measure", .5, time.Hour, io.Discard)
+	res, err := startAdmission(path, "first-measure", .5, time.Hour, io.Discard, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer release()
+	defer res.release()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
 	defer cancel()
 	_, _, err = WaitWithSettle(ctx, "waiting", "projectA:waiting", nil, testLoad, path, "", 0, 2, io.Discard, "")

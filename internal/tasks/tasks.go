@@ -4493,9 +4493,28 @@ func BaseEnv() ([]string, error) {
 // task ends, gives its admission up.
 func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh string) (leave func() error, err error) {
 	release := func() error { return nil }
-	admittedHere := r.heavy == 0
-	if admittedHere {
+	start := func() {}
+	// The admission's reserve is held whole until the work is in its heavy
+	// scope, however long systemd takes; it starts once the work is placed.
+	// Any other way out of here, a panic anywhere after the admission too,
+	// gives the admission up.
+	admittedNow, placed := false, false
+	defer func() {
+		if placed {
+			return
+		}
+		if releaseErr := release(); releaseErr != nil {
+			err = errors.Join(err, fmt.Errorf("release heavy admission: %w", releaseErr))
+		}
+		if admittedNow && len(r.frames) > 0 {
+			r.frames[len(r.frames)-1].reserveRelease = nil
+		}
+	}()
+	if r.heavy == 0 {
 		adm, admitted, err := r.admit(ctx, name)
+		if err == nil {
+			release, admittedNow = admitted, true
+		}
 		r.waitedFor(adm)
 		r.recordGatePreQueue(adm.QueueAt)
 		if err != nil {
@@ -4505,7 +4524,6 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 			waited := adm.Waits.Total()
 			fmt.Fprintf(r.Stderr, "graft: %s: heavy, admitted after %.3fs\n", name, waited.Seconds())
 		}
-		release = admitted
 		if n := len(r.frames); n > 0 && adm.ReserveCores > 0 {
 			f := r.frames[n-1]
 			f.reserveCores = adm.ReserveCores
@@ -4514,18 +4532,16 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 			f.reserveStoppedAt = adm.ReserveStoppedAt
 			f.reserveRelease = admitted
 		}
+		if adm.ReserveStart != nil {
+			start = adm.ReserveStart
+		}
 	}
 	if err := r.holdCeiling(ctx, name, memoryMax, memoryHigh); err != nil {
-		releaseErr := release()
-		if releaseErr != nil {
-			err = errors.Join(err, fmt.Errorf("release heavy admission: %w", releaseErr))
-		}
-		if admittedHere && len(r.frames) > 0 {
-			r.frames[len(r.frames)-1].reserveRelease = nil
-		}
 		return nil, err
 	}
+	start()
 	pidsBefore := r.pidsEventsBefore(name)
+	placed = true
 	r.heavy++
 	return func() error {
 		if r.heavy == 1 {
@@ -4638,6 +4654,7 @@ func (r *Runner) holdCeiling(ctx context.Context, name, memoryMax, memoryHigh st
 	r.halfProcs = procs
 	req := r.memoryRequest(name, memoryMax, memoryHigh)
 	req.CPUQuotaUSec, req.HalfUntil = quota, until
+	req.Note = func(line string) { fmt.Fprintf(r.Stderr, "graft: %s: %s\n", name, line) }
 	place, err := configureHeavy(ctx, os.Getpid(), os.Getenv(loadgate.ProcEnv), req)
 	if err != nil {
 		return err
@@ -4783,9 +4800,9 @@ func (r *Runner) admit(ctx context.Context, name string) (loadgate.Admission, fu
 		priority = &p
 	}
 	if name == ExecTask && (r.ExecSettle > 0 && r.ExecSettleLock != "" || r.ExecCores > 0) {
-		return loadgate.WaitWithSettle(ctx, name, r.kind(name), priority, l, lockPath, r.ExecSettleLock, r.ExecSettle, r.ExecCores, r.Stderr, r.pastLoad())
+		return loadgate.WaitWithSettle(ctx, name, r.kind(name), priority, l, lockPath, r.ExecSettleLock, r.ExecSettle, r.ExecCores, r.Stderr, r.pastLoad(), loadgate.HoldReserve())
 	}
-	return loadgate.Wait(ctx, name, r.kind(name), priority, l, lockPath, r.Stderr, r.pastLoad())
+	return loadgate.Wait(ctx, name, r.kind(name), priority, l, lockPath, r.Stderr, r.pastLoad(), loadgate.HoldReserve())
 }
 
 // pastLoad is the run's authorization to pass CPU load limits: the command's
