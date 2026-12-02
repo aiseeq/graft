@@ -86,7 +86,9 @@ tasks:
     heavy: true
     tests: go
     env: {GRAFT_TEST_DOCKER: '1'}
-    run: ['go test -json -p {threads} -count=1 {args} ./...']
+    # The root package took 602s on a busy machine (02.12, load 17-21), past
+    # go test's default 10m, which killed a finished acceptance run.
+    run: ['go test -json -p {threads} -count=1 -timeout 30m {args} ./...']
   test-race:
     desc: all tests with the race detector
     test_db: true
