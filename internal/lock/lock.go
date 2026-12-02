@@ -43,11 +43,34 @@ func (m Mode) String() string {
 	return "write"
 }
 
+var holderProcessInfo = processInfo
+var holderPIDNamespace = pidNamespaceInode
+
+func holderNote(holder string, mode Mode, log io.Writer) []byte {
+	if log == nil {
+		log = os.Stderr
+	}
+	start, _, err := holderProcessInfo(os.Getpid())
+	if err == nil {
+		ns, nsErr := holderPIDNamespace(os.Getpid())
+		if nsErr == nil {
+			return fmt.Appendf(nil, "%s (%s), pid %d, starttime %d, pidns %d, since %s", holder, mode, os.Getpid(), start, ns, time.Now().Format(time.RFC3339))
+		}
+		err = fmt.Errorf("reading PID namespace: %w", nsErr)
+	} else {
+		err = fmt.Errorf("reading process start time: %w", err)
+	}
+	fmt.Fprintf(log, "graft: warning: cannot record lock-holder ancestry; nested-lock detection may not apply: %v\n", err)
+	return fmt.Appendf(nil, "%s (%s), pid %d, since %s", holder, mode, os.Getpid(), time.Now().Format(time.RFC3339))
+}
+
 // Lock is a held lock.
 type Lock struct {
 	fl       *flock.Flock
 	noteLock *flock.Flock
 	note     string
+	// beforeUnlock is used by tests to observe the release ordering.
+	beforeUnlock func() error
 	// Waited is how long taking it waited for other holders; 0 when it
 	// was free.
 	Waited       time.Duration
@@ -74,7 +97,8 @@ func TryAcquire(path, holder string) (*Lock, error) {
 	if !ok {
 		return nil, nil
 	}
-	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", fmt.Appendf(nil, "%s (write), pid %d, since %s", holder, os.Getpid(), time.Now().Format(time.RFC3339)))
+	text := holderNote(holder, Exclusive, os.Stderr)
+	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", text)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("writing lock holder note: %w", err), fl.Unlock())
 	}
@@ -88,9 +112,7 @@ func TryAcquire(path, holder string) (*Lock, error) {
 // processes through live files next to the lock, and the tickets no process
 // holds are removed while inspecting the queue.
 func acquireFIFOObserved(ctx context.Context, path string, timeout time.Duration, holder string, log io.Writer, quiet func() (bool, error), priority bool) (lk *Lock, retErr error) {
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	ticket, err := JoinFIFO(waitCtx, path, holder, priority)
+	ticket, err := JoinFIFOWithTimeout(ctx, path, holder, priority, timeout, log)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +125,7 @@ func acquireFIFOObserved(ctx context.Context, path string, timeout time.Duration
 			}
 		}
 	}()
-	lk, _, err = waitFIFO(waitCtx, ctx, path, timeout, ticket.name, holder, log, quiet)
+	lk, _, err = waitFIFO(ctx, path, timeout, ticket.name, holder, log, quiet)
 	return lk, err
 }
 
@@ -114,48 +136,48 @@ type FIFOWait struct {
 	Quiet  time.Duration
 }
 
-// ErrStillQueued is what a wait in a FIFO queue that outlasted its timeout
-// is: errors.Is tells it from the other failures, so a caller that waits as
-// long as it takes can wait on with the same ticket.
-var ErrStillQueued = errors.New("still queued")
-
-// queuedTooLong is the failure of a wait for the lock at path that outlasted
-// its timeout; it reads as before and is ErrStillQueued.
-type queuedTooLong struct{ text string }
-
-func (e queuedTooLong) Error() string        { return e.text }
-func (e queuedTooLong) Is(target error) bool { return target == ErrStillQueued }
-
-func stillQueued(path string, timeout time.Duration) error {
-	return queuedTooLong{text: fmt.Sprintf("lock %s still queued after %s (%s)", filepath.Base(path), timeout, Describe(path))}
-}
-
-func waitFIFO(waitCtx, ctx context.Context, path string, timeout time.Duration, ticket, holder string, log io.Writer, quiet func() (bool, error)) (*Lock, FIFOWait, error) {
+func waitFIFO(waitCtx context.Context, path string, timeout time.Duration, ticket, holder string, log io.Writer, quiet func() (bool, error)) (*Lock, FIFOWait, error) {
 	var said string
 	var behind string
 	var waitedOn string
 	var lockWaitStart time.Time
 	var waitedQuiet time.Duration
+	waitStart := time.Now()
+	interval := timeout
+	if interval <= 0 {
+		interval = retryDelay
+	}
+	nextMessage := time.Now().Add(interval)
 	seen := func() FIFOWait {
 		if behind != "" {
 			return FIFOWait{Behind: behind, Quiet: waitedQuiet}
 		}
 		return FIFOWait{Behind: waitedOn, Quiet: waitedQuiet}
 	}
+	checkAncestor := ancestorWaitChecker(path, Exclusive, log)
+	if err := checkAncestor(); err != nil {
+		return nil, seen(), err
+	}
 	for {
-		queue, err := queueForTicket(waitCtx, path, ticket)
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return nil, seen(), stillQueued(path, timeout)
-		}
+		report := queueWaitReporter{interval: interval, log: log}
+		queue, err := queueForTicket(waitCtx, path, ticket, report)
 		if err != nil {
 			return nil, seen(), err
 		}
+		if err := checkAncestor(); err != nil {
+			return nil, seen(), err
+		}
+		if !time.Now().Before(nextMessage) {
+			who := describeWait(path)
+			if ahead := queueAhead(queue, ticket); len(ahead) > 0 {
+				who = "queue ahead: " + strings.Join(ahead, "; ")
+			}
+			fmt.Fprintf(log, "graft: still waiting for lock %s (%s), waited %s\n", filepath.Base(path), who, time.Since(waitStart).Round(time.Millisecond))
+			nextMessage = time.Now().Add(interval)
+		}
 		if queue[0].path == ticket {
-			lk, acquired, err := tryAcquireFIFOHead(waitCtx, path, ticket, holder)
+			lk, acquired, err := tryAcquireFIFOHead(waitCtx, path, ticket, holder, report)
 			if err != nil {
-				if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-					return nil, seen(), stillQueued(path, timeout)
-				}
 				return nil, seen(), err
 			}
 			if acquired {
@@ -169,29 +191,21 @@ func waitFIFO(waitCtx, ctx context.Context, path string, timeout time.Duration, 
 			if waitedOn == "" {
 				lockWaitStart = time.Now()
 				waitedOn = Describe(path)
-				fmt.Fprintf(log, "graft: waiting for the %s lock %s (%s), up to %s\n", Exclusive, filepath.Base(path), waitedOn, timeout)
+				fmt.Fprintf(log, "graft: waiting for the %s lock %s (%s)\n", Exclusive, filepath.Base(path), describeWait(path))
 			}
 		}
 		said, behind = logQueueAhead(queue, ticket, filepath.Base(path), said, behind, log)
-		quietWait, err := waitRetryObserved(waitCtx, quiet)
+		pause := min(retryDelay, time.Until(nextMessage))
+		quietWait, err := waitRetryObserved(waitCtx, quiet, pause)
 		waitedQuiet += quietWait
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				return nil, seen(), stillQueued(path, timeout)
-			}
 			return nil, seen(), err
 		}
 	}
 }
 
 func logQueueAhead(queue []queueEntry, ticket, lockName, said, behind string, log io.Writer) (string, string) {
-	var ahead []string
-	for _, entry := range queue {
-		if entry.path == ticket {
-			break
-		}
-		ahead = append(ahead, entry.holder)
-	}
+	ahead := queueAhead(queue, ticket)
 	if len(ahead) == 0 {
 		return said, behind
 	}
@@ -206,11 +220,22 @@ func logQueueAhead(queue []queueEntry, ticket, lockName, said, behind string, lo
 	return said, behind
 }
 
+func queueAhead(queue []queueEntry, ticket string) []string {
+	var ahead []string
+	for _, entry := range queue {
+		if entry.path == ticket {
+			break
+		}
+		ahead = append(ahead, entry.holder)
+	}
+	return ahead
+}
+
 // tryAcquireFIFOHead checks the queue and lock together under the queue guard.
 // A busy lock leaves the ticket queued so a later priority ticket can move
 // ahead before any waiter acquires the lock.
-func tryAcquireFIFOHead(ctx context.Context, path, ticket, holder string) (*Lock, bool, error) {
-	guard, err := queueGuard(ctx, path)
+func tryAcquireFIFOHead(ctx context.Context, path, ticket, holder string, report queueWaitReporter) (*Lock, bool, error) {
+	guard, err := queueGuardWithReport(ctx, path, report)
 	if err != nil {
 		return nil, false, fmt.Errorf("checking the queue for %s: %w", path, err)
 	}
@@ -229,7 +254,12 @@ func tryAcquireFIFOHead(ctx context.Context, path, ticket, holder string) (*Lock
 	if !ok {
 		return nil, false, guard.Close()
 	}
-	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", fmt.Appendf(nil, "%s (write), pid %d, since %s", holder, os.Getpid(), time.Now().Format(time.RFC3339)))
+	log := io.Writer(os.Stderr)
+	if report.log != nil {
+		log = report.log
+	}
+	text := holderNote(holder, Exclusive, log)
+	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", text)
 	if err != nil {
 		return nil, false, errors.Join(fmt.Errorf("writing lock holder note: %w", err), fl.Unlock(), guard.Close())
 	}
@@ -239,7 +269,7 @@ func tryAcquireFIFOHead(ctx context.Context, path, ticket, holder string) (*Lock
 	return &Lock{fl: fl, noteLock: noteLock, note: note}, true, nil
 }
 
-func waitRetryObserved(ctx context.Context, quiet func() (bool, error)) (time.Duration, error) {
+func waitRetryObserved(ctx context.Context, quiet func() (bool, error), pause time.Duration) (time.Duration, error) {
 	start := time.Now()
 	quietAtStart := false
 	if quiet != nil {
@@ -249,15 +279,22 @@ func waitRetryObserved(ctx context.Context, quiet func() (bool, error)) (time.Du
 			return 0, err
 		}
 	}
-	err := sleepRetry(ctx)
+	timer := time.NewTimer(pause)
+	defer timer.Stop()
+	var err error
+	select {
+	case <-ctx.Done():
+		err = ctx.Err()
+	case <-timer.C:
+	}
 	if quietAtStart {
 		return time.Since(start), err
 	}
 	return 0, err
 }
 
-func queueForTicket(ctx context.Context, path, ticket string) ([]queueEntry, error) {
-	guard, err := queueGuard(ctx, path)
+func queueForTicket(ctx context.Context, path, ticket string, report queueWaitReporter) ([]queueEntry, error) {
+	guard, err := queueGuardWithReport(ctx, path, report)
 	if err != nil {
 		return nil, err
 	}
@@ -282,8 +319,35 @@ type queueEntry struct {
 // finding the guard held by it.
 const guardRetry = 20 * time.Millisecond
 
-func queueGuard(ctx context.Context, path string) (*flock.Flock, error) {
+type queueWaitReporter struct {
+	interval time.Duration
+	log      io.Writer
+}
+
+type queueGuardLock struct {
+	fl       *flock.Flock
+	noteLock *flock.Flock
+	note     string
+}
+
+func (g *queueGuardLock) Close() error {
+	return releaseLockNoteBeforeFlock(g.noteLock, g.note, g.fl.Unlock)
+}
+
+func queueGuard(ctx context.Context, path string) (*queueGuardLock, error) {
+	return queueGuardWithReport(ctx, path, queueWaitReporter{interval: retryDelay, log: os.Stderr})
+}
+
+func queueGuardWithReport(ctx context.Context, path string, report queueWaitReporter) (*queueGuardLock, error) {
 	guard := flock.New(path + ".queue.lock")
+	if report.interval <= 0 {
+		report.interval = retryDelay
+	}
+	if report.log == nil {
+		report.log = os.Stderr
+	}
+	started := time.Now()
+	nextMessage := started.Add(report.interval)
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("locking the queue for %s: %w", path, err)
@@ -293,9 +357,21 @@ func queueGuard(ctx context.Context, path string) (*flock.Flock, error) {
 			return nil, fmt.Errorf("locking the queue for %s: %w", path, err)
 		}
 		if ok {
-			return guard, nil
+			text := holderNote("FIFO queue guard", Exclusive, report.log)
+			noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".queue.lock.*.lholder", text)
+			if err != nil {
+				return nil, errors.Join(fmt.Errorf("writing queue lock holder note: %w", err), guard.Unlock())
+			}
+			return &queueGuardLock{fl: guard, noteLock: noteLock, note: note}, nil
 		}
-		pause := time.NewTimer(time.Millisecond + rand.N(guardRetry))
+		// Every waiter takes the guard for milliseconds on each poll, so a
+		// busy guard is the normal case: only a wait past the interval is said.
+		if !time.Now().Before(nextMessage) {
+			fmt.Fprintf(report.log, "graft: still waiting for the write lock %s (%s), waited %s\n", filepath.Base(path)+".queue.lock", Describe(path+".queue.lock"), time.Since(started).Round(time.Millisecond))
+			nextMessage = time.Now().Add(report.interval)
+		}
+		pauseFor := min(time.Millisecond+rand.N(guardRetry), time.Until(nextMessage))
+		pause := time.NewTimer(pauseFor)
 		select {
 		case <-ctx.Done():
 			pause.Stop()
@@ -308,7 +384,7 @@ func queueGuard(ctx context.Context, path string) (*flock.Flock, error) {
 // is done. Tickets are .lticket files: graft before them judged a ticket by
 // its pid, which from another PID namespace finds every ticket dead.
 func enqueue(ctx context.Context, path, holder string, priority bool) (*flock.Flock, string, error) {
-	fl, ticket, _, err := placeTicket(ctx, path, ticketText(holder), "", priority)
+	fl, ticket, _, err := placeTicket(ctx, path, ticketText(holder), "", priority, queueWaitReporter{interval: retryDelay, log: os.Stderr})
 	return fl, ticket, err
 }
 
@@ -321,8 +397,8 @@ func ticketText(holder string) []byte {
 // placeTicket writes a live ticket under the queue guard at place, the
 // file pattern of a ticket that left the queue, or, when place is empty, at
 // the next sequence number of the queue. It returns the place it used.
-func placeTicket(ctx context.Context, path string, text []byte, place string, priority bool) (ticketLock *flock.Flock, ticket, used string, retErr error) {
-	guard, err := queueGuard(ctx, path)
+func placeTicket(ctx context.Context, path string, text []byte, place string, priority bool, report queueWaitReporter) (ticketLock *flock.Flock, ticket, used string, retErr error) {
+	guard, err := queueGuardWithReport(ctx, path, report)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("joining the queue for %s: %w", path, err)
 	}
@@ -422,20 +498,10 @@ func readQueue(path string) ([]queueEntry, error) {
 	return entries, nil
 }
 
-func sleepRetry(ctx context.Context) error {
-	t := time.NewTimer(retryDelay)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
-}
-
-// AcquireMode takes the lock at path in mode, waiting up to timeout for
-// incompatible holders. Waiting stops early when ctx is cancelled. holder
-// describes this process and is shown to anyone who has to wait.
+// AcquireMode takes the lock at path in mode, waiting until incompatible
+// holders release it or ctx is cancelled. timeout is the interval between
+// progress messages while waiting. holder describes this process and is shown
+// to anyone who has to wait.
 func AcquireMode(ctx context.Context, path string, mode Mode, timeout time.Duration, holder string, log io.Writer) (*Lock, error) {
 	return AcquireObserved(ctx, path, mode, timeout, holder, log, nil)
 }
@@ -459,55 +525,165 @@ func AcquireObserved(ctx context.Context, path string, mode Mode, timeout time.D
 	var waitedBehind string
 	var waitedQuiet time.Duration
 	if !ok {
-		waitedBehind = Describe(path)
-		start := time.Now()
-		fmt.Fprintf(log, "graft: waiting for the %s lock %s (%s), up to %s\n", mode, filepath.Base(path), Describe(path), timeout)
-		waitCtx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		for {
-			ok, err = try()
-			if err != nil {
-				return nil, fmt.Errorf("locking %s: %w", path, err)
-			}
-			if ok {
-				break
-			}
-			intervalStart := time.Now()
-			quietAtStart := false
-			if quiet != nil {
-				quietAtStart, err = quiet()
-				if err != nil {
-					return nil, err
-				}
-			}
-			err = sleepRetry(waitCtx)
-			if quietAtStart {
-				waitedQuiet += time.Since(intervalStart)
-			}
-			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				return nil, fmt.Errorf("lock %s still held after %s (%s)", filepath.Base(path), timeout, Describe(path))
-			}
-			if err != nil {
-				return nil, fmt.Errorf("locking %s: %w", path, err)
-			}
+		waited, waitedQuiet, waitedBehind, err = waitForAcquire(ctx, path, mode, timeout, fl, log, quiet)
+		if err != nil {
+			return nil, err
 		}
-		waited = time.Since(start)
 	}
 	// Holder notes live next to the lock, one per holder: on Windows the
 	// locked file itself cannot be read by the processes waiting for it.
 	// They are .lholder live files (createLive), not .holder ones named by a
 	// pid, which sandboxes in their own PID namespace share.
-	text := fmt.Sprintf("%s (%s), pid %d, since %s", holder, mode, os.Getpid(), time.Now().Format(time.RFC3339))
-	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", []byte(text))
+	text := holderNote(holder, mode, log)
+	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", text)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("writing lock holder note: %w", err), fl.Unlock())
 	}
 	return &Lock{fl: fl, noteLock: noteLock, note: note, Waited: waited, WaitedBehind: waitedBehind, WaitedQuiet: waitedQuiet}, nil
 }
 
+func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Duration, fl *flock.Flock, log io.Writer, quiet func() (bool, error)) (time.Duration, time.Duration, string, error) {
+	waitedBehind := Describe(path)
+	checkAncestor := ancestorWaitChecker(path, mode, log)
+	if err := checkAncestor(); err != nil {
+		return 0, 0, waitedBehind, err
+	}
+	start := time.Now()
+	interval := timeout
+	if interval <= 0 {
+		interval = retryDelay
+	}
+	nextMessage := start.Add(interval)
+	fmt.Fprintf(log, "graft: waiting for the %s lock %s (%s)\n", mode, filepath.Base(path), Describe(path))
+	quietWaited := time.Duration(0)
+	for {
+		try := fl.TryLock
+		if mode == Shared {
+			try = fl.TryRLock
+		}
+		ok, err := try()
+		if err != nil {
+			return 0, quietWaited, waitedBehind, fmt.Errorf("locking %s: %w", path, err)
+		}
+		if ok {
+			return time.Since(start), quietWaited, waitedBehind, nil
+		}
+		if err := checkAncestor(); err != nil {
+			return 0, quietWaited, waitedBehind, err
+		}
+		if !time.Now().Before(nextMessage) {
+			fmt.Fprintf(log, "graft: still waiting for the %s lock %s (%s), waited %s\n", mode, filepath.Base(path), Describe(path), time.Since(start).Round(time.Millisecond))
+			nextMessage = time.Now().Add(interval)
+		}
+		intervalStart := time.Now()
+		quietAtStart := false
+		if quiet != nil {
+			quietAtStart, err = quiet()
+			if err != nil {
+				return 0, quietWaited, waitedBehind, err
+			}
+		}
+		pause := min(retryDelay, time.Until(nextMessage))
+		timer := time.NewTimer(pause)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			err = ctx.Err()
+		case <-timer.C:
+		}
+		if quietAtStart {
+			quietWaited += time.Since(intervalStart)
+		}
+		if err != nil {
+			return 0, quietWaited, waitedBehind, fmt.Errorf("locking %s: %w", path, err)
+		}
+	}
+}
+
+func warnAncestryOnce(log io.Writer) func(error) {
+	warned := false
+	return func(err error) {
+		if warned {
+			return
+		}
+		warned = true
+		fmt.Fprintf(log, "graft: warning: cannot verify lock-holder ancestry; waiting normally: %v\n", err)
+	}
+}
+
+func ancestorWaitChecker(path string, mode Mode, log io.Writer) func() error {
+	warn := warnAncestryOnce(log)
+	return func() error {
+		return refuseAncestorHolderUsing(path, mode, nil, func(path string) (ancestorIdentity, bool, error) {
+			holder, err := ancestorHolderWithWarning(path, os.Getpid(), processInfo, pidNamespaceInode, warn)
+			return holder, holder.pid != 0, err
+		})
+	}
+}
+
+func refuseAncestorHolderWith(path string, mode Mode, beforeProbe func() error) error {
+	return refuseAncestorHolderUsing(path, mode, beforeProbe, ancestorHolder)
+}
+
+func refuseAncestorHolderUsing(path string, mode Mode, beforeProbe func() error, lookup func(string) (ancestorIdentity, bool, error)) error {
+	ancestor, found, err := lookup(path)
+	if err != nil {
+		var unavailable ancestryUnavailableError
+		if errors.As(err, &unavailable) {
+			return nil
+		}
+		return fmt.Errorf("checking lock holders for %s: %w", path, err)
+	}
+	if !found {
+		return nil
+	}
+	if beforeProbe != nil {
+		if err := beforeProbe(); err != nil {
+			return err
+		}
+	}
+	probe := flock.New(path)
+	try := probe.TryLock
+	if mode == Shared {
+		try = probe.TryRLock
+	}
+	acquired, err := try()
+	if err != nil {
+		return fmt.Errorf("checking whether lock %s is held: %w", path, err)
+	}
+	if acquired {
+		if err := probe.Unlock(); err != nil {
+			return fmt.Errorf("releasing lock probe for %s: %w", path, err)
+		}
+		return nil
+	}
+	current, stillAncestor, err := lookup(path)
+	if err != nil {
+		var unavailable ancestryUnavailableError
+		if errors.As(err, &unavailable) {
+			return nil // as on the first lookup: ancestry unproven, keep waiting
+		}
+		return fmt.Errorf("rechecking lock holders for %s: %w", path, err)
+	}
+	if stillAncestor && ancestor.sameProcess(current) {
+		return fmt.Errorf("%s is held by the parent process %s: the nested process would wait for it forever", filepath.Base(path), current.label())
+	}
+	return nil
+}
+
 // Release gives the lock up.
 func (l *Lock) Release() error {
-	return errors.Join(l.fl.Unlock(), releaseLive(l.noteLock, l.note))
+	return releaseLockNoteBeforeFlock(l.noteLock, l.note, func() error {
+		var observeErr error
+		if l.beforeUnlock != nil {
+			observeErr = l.beforeUnlock()
+		}
+		return errors.Join(observeErr, l.fl.Unlock())
+	})
+}
+
+func releaseLockNoteBeforeFlock(noteLock *flock.Flock, note string, unlock func() error) error {
+	return errors.Join(releaseLive(noteLock, note), unlock())
 }
 
 // Holders returns the notes of the processes holding the lock at path,
@@ -517,9 +693,20 @@ func Holders(path string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listing lock holders: %w", err)
 	}
+	guardMatches, err := filepath.Glob(path + ".queue.lock.*.lholder")
+	if err != nil {
+		return nil, fmt.Errorf("listing queue guard holders: %w", err)
+	}
+	guards := make(map[string]struct{}, len(guardMatches))
+	for _, match := range guardMatches {
+		guards[match] = struct{}{}
+	}
 	sort.Strings(matches)
 	holders := []string{}
 	for _, m := range matches {
+		if _, guard := guards[m]; guard {
+			continue
+		}
 		dead, err := gone(m)
 		if err != nil {
 			return nil, fmt.Errorf("a lock holder: %w", err)
@@ -537,6 +724,32 @@ func Holders(path string) ([]string, error) {
 		holders = append(holders, strings.TrimSpace(string(data)))
 	}
 	return holders, nil
+}
+
+func describeWait(path string) string {
+	holders, err := Holders(path)
+	if err != nil {
+		return "holders unknown: " + err.Error()
+	}
+	for i, holder := range holders {
+		identity, ok, parseErr := holderIdentity(holder)
+		if parseErr != nil {
+			return "holder identity unknown: " + parseErr.Error()
+		}
+		if ok {
+			same, identityErr := sameAsCurrentProcess(identity, processInfo, pidNamespaceInode)
+			if identityErr != nil {
+				return "holder identity unknown: " + identityErr.Error()
+			}
+			if same {
+				holders[i] = "this process"
+			}
+		}
+	}
+	if len(holders) == 0 {
+		return "holder unknown"
+	}
+	return "held by " + strings.Join(holders, "; ")
 }
 
 // Describe summarises who holds the lock, for messages.

@@ -85,15 +85,14 @@ tasks:
 }
 
 // installRepo is a committed Go module whose task build writes bin/tool;
-// the install tasks put it into dest. Its lock timeout is long enough for an
-// install waiting for a deploy under load.
+// the install tasks put it into dest. Its long lock message interval keeps
+// output quiet while an install waits for a deploy under load.
 func installRepo(t *testing.T, dest string) *fixture {
 	t.Helper()
 	return installRepoWaiting(t, dest, "1m")
 }
 
-// installRepoWaiting is installRepo with the lock timeout given, which
-// bounds how long its install waits for a deploy.
+// installRepoWaiting is installRepo with the lock message interval given.
 func installRepoWaiting(t *testing.T, dest, timeout string) *fixture {
 	t.Helper()
 	f := tasksRepo(t, `lock:
@@ -274,7 +273,7 @@ tasks:
 	}
 }
 
-func TestInstallTimesOutForDeploy(t *testing.T) {
+func TestInstallWaitsPastMessageIntervalForDeploy(t *testing.T) {
 	skipWaitInShort(t)
 	f, installed, _ := deployInstallFixture(t, "400ms")
 	before := []byte("old binary")
@@ -288,13 +287,25 @@ func TestInstallTimesOutForDeploy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer release()
-	out, code := f.graft("", "install-only")
-	if code == 0 || !strings.Contains(out, "project "+f.work+" target release") || !strings.Contains(out, "timed out") {
-		t.Fatalf("install did not refuse with deployment details: exit %d\n%s", code, out)
+	cmd, out := f.start(f.work, "install-only")
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(out.String(), "still waiting for deploy") && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
 	}
-	if !bytes.Equal(readBytes(t, installed), before) {
-		t.Fatal("timed out install changed the binary")
+	message := out.String()
+	releaseErr := release()
+	waitErr := cmd.Wait()
+	if releaseErr != nil {
+		t.Fatal(releaseErr)
+	}
+	if waitErr != nil {
+		t.Fatalf("install failed after deploy release: %v\n%s", waitErr, message)
+	}
+	if !strings.Contains(message, "project "+f.work+" target release") || !strings.Contains(message, "still waiting for deploy") {
+		t.Fatalf("install did not report the active deployment before release:\n%s", message)
+	}
+	if bytes.Equal(readBytes(t, installed), before) {
+		t.Fatal("install did not replace the binary after the deployment released")
 	}
 }
 
@@ -333,8 +344,8 @@ func TestInstallWaitsForRealDeploy(t *testing.T) {
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := deployConfig(state, q)
 		cfg = strings.Replace(cfg, "    test:\n      env: local\n      run:", "    test:\n      env: local\n      deps: [install-step]\n      run:", 1)
-		// A short lock timeout: a deploy waiting for its own marker fails in
-		// seconds instead of holding the test for the default 15 minutes.
+		// Keep the lock wait message interval short so an unexpected wait is
+		// visible promptly while debugging this integration test.
 		return cfg + "\nlock:\n  timeout: 20s\ntasks:\n  install-step:\n    run:\n      - {install: deploy.sh, to: " + yamlQuote(deployInstall) + "}\n"
 	})
 	d.env = append(d.env, "XDG_CACHE_HOME="+cache, "GRAFT_TEST_DEPLOY_RELEASE="+releaseFile)

@@ -133,9 +133,13 @@ func earlier(a, b Deployment) bool {
 // rename: a step it runs between the check and the rename sees the old
 // binary, a later one the new one, never a half-written file.
 func WaitForOthers(ctx context.Context, timeout time.Duration, stderr io.Writer, waited func(time.Time, time.Time)) error {
-	deadline := time.Now().Add(timeout)
+	interval := timeout
+	if interval <= 0 {
+		interval = 100 * time.Millisecond
+	}
 	var shown string
 	var waitStart time.Time
+	nextMessage := time.Time{}
 	defer func() {
 		if waited != nil && !waitStart.IsZero() {
 			waited(waitStart, time.Now())
@@ -152,6 +156,7 @@ func WaitForOthers(ctx context.Context, timeout time.Duration, stderr io.Writer,
 		}
 		if waitStart.IsZero() {
 			waitStart = time.Now()
+			nextMessage = waitStart.Add(interval)
 		}
 		sort.Slice(others, func(i, j int) bool {
 			if others[i].Project != others[j].Project {
@@ -168,11 +173,11 @@ func WaitForOthers(ctx context.Context, timeout time.Duration, stderr io.Writer,
 			fmt.Fprintf(stderr, "graft: install: waiting for deploy: %s\n", names)
 			shown = names
 		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return fmt.Errorf("install: timed out waiting for deploy: %s", names)
+		if !time.Now().Before(nextMessage) {
+			fmt.Fprintf(stderr, "graft: install: still waiting for deploy: %s, waited %s\n", names, time.Since(waitStart).Round(time.Millisecond))
+			nextMessage = time.Now().Add(interval)
 		}
-		pause := min(remaining, 100*time.Millisecond)
+		pause := min(time.Until(nextMessage), 100*time.Millisecond)
 		timer := time.NewTimer(pause)
 		select {
 		case <-ctx.Done():

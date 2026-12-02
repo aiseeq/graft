@@ -26,6 +26,7 @@ type Ticket struct {
 	place  string
 	fl     *flock.Flock
 	name   string
+	report queueWaitReporter
 	once   sync.Once
 	err    error
 }
@@ -33,15 +34,22 @@ type Ticket struct {
 // JoinFIFO puts a ticket for the lock at path into its queue: ahead of the
 // ordinary tickets when priority is set, in FIFO order within each kind.
 func JoinFIFO(ctx context.Context, path, holder string, priority bool) (*Ticket, error) {
+	return JoinFIFOWithTimeout(ctx, path, holder, priority, retryDelay, os.Stderr)
+}
+
+// JoinFIFOWithTimeout queues a ticket and reports waits for the queue guard
+// at timeout intervals to log. timeout controls messages, not the wait.
+func JoinFIFOWithTimeout(ctx context.Context, path, holder string, priority bool, timeout time.Duration, log io.Writer) (*Ticket, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("creating the lock directory: %w", err)
 	}
+	report := queueWaitReporter{interval: timeout, log: log}
 	text := ticketText(holder)
-	fl, name, place, err := placeTicket(ctx, path, text, "", priority)
+	fl, name, place, err := placeTicket(ctx, path, text, "", priority, report)
 	if err != nil {
 		return nil, err
 	}
-	return &Ticket{path: path, holder: holder, text: text, place: place, fl: fl, name: name}, nil
+	return &Ticket{path: path, holder: holder, text: text, place: place, fl: fl, name: name, report: report}, nil
 }
 
 // Rejoin puts a new ticket into the queue at the place of t, which left it:
@@ -49,33 +57,32 @@ func JoinFIFO(ctx context.Context, path, holder string, priority bool) (*Ticket,
 // it and are still queued. A task that steps out of the queue for a while
 // takes its turn back with it.
 func (t *Ticket) Rejoin(ctx context.Context) (*Ticket, error) {
-	fl, name, place, err := placeTicket(ctx, t.path, t.text, t.place, false)
+	fl, name, place, err := placeTicket(ctx, t.path, t.text, t.place, false, t.report)
 	if err != nil {
 		return nil, err
 	}
-	return &Ticket{path: t.path, holder: t.holder, text: t.text, place: place, fl: fl, name: name}, nil
+	return &Ticket{path: t.path, holder: t.holder, text: t.text, place: place, fl: fl, name: name, report: t.report}, nil
 }
 
-// Acquire waits up to timeout until the ticket heads the queue and the lock
-// is free, and takes the lock; the ticket stays queued. quiet, when set, is
-// checked at the start of each retry interval: true counts the interval as
-// quiet mode. The FIFOWait comes back with an error too.
+// Acquire waits until the ticket heads the queue and the lock is free, and
+// takes the lock; the ticket stays queued. timeout is the interval between
+// progress messages. quiet, when set, is checked at the start of each retry
+// interval: true counts the interval as quiet mode. The FIFOWait comes back
+// with an error too.
 func (t *Ticket) Acquire(ctx context.Context, timeout time.Duration, log io.Writer, quiet func() (bool, error)) (*Lock, FIFOWait, error) {
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	return waitFIFO(waitCtx, ctx, t.path, timeout, t.name, t.holder, log, quiet)
+	return waitFIFO(ctx, t.path, timeout, t.name, t.holder, log, quiet)
 }
 
 // TryAcquire takes the lock without waiting when the ticket heads the queue
 // and the lock is free; ok is false otherwise. The ticket stays queued.
 func (t *Ticket) TryAcquire(ctx context.Context) (lk *Lock, ok bool, err error) {
-	return tryAcquireFIFOHead(ctx, t.path, t.name, t.holder)
+	return tryAcquireFIFOHead(ctx, t.path, t.name, t.holder, t.report)
 }
 
 // Head reports whether the ticket heads the queue, read under the queue
 // guard.
 func (t *Ticket) Head(ctx context.Context) (bool, error) {
-	guard, err := queueGuard(ctx, t.path)
+	guard, err := queueGuardWithReport(ctx, t.path, t.report)
 	if err != nil {
 		return false, fmt.Errorf("checking the queue for %s: %w", t.path, err)
 	}
@@ -89,7 +96,7 @@ func (t *Ticket) Head(ctx context.Context) (bool, error) {
 // AheadOf returns the holders of the live tickets queued ahead of the
 // ticket, head first, read under the queue guard.
 func (t *Ticket) AheadOf(ctx context.Context) ([]string, error) {
-	guard, err := queueGuard(ctx, t.path)
+	guard, err := queueGuardWithReport(ctx, t.path, t.report)
 	if err != nil {
 		return nil, fmt.Errorf("checking the queue for %s: %w", t.path, err)
 	}
@@ -121,7 +128,7 @@ func (t *Ticket) LeaveIfHead(ctx context.Context) (left bool, err error) {
 // when also returns true. It joins the decisions of two queues into one, the
 // guard of this queue taken first.
 func (t *Ticket) LeaveIfHeadAnd(ctx context.Context, also func() (bool, error)) (left bool, err error) {
-	guard, err := queueGuard(ctx, t.path)
+	guard, err := queueGuardWithReport(ctx, t.path, t.report)
 	if err != nil {
 		return false, fmt.Errorf("checking the queue for %s: %w", t.path, err)
 	}

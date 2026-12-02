@@ -1,18 +1,43 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/lock"
 )
+
+func TestExternalMovesLockHolder(t *testing.T) {
+	path := os.Getenv("GRAFT_TEST_MOVES_LOCK_PATH")
+	if path == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	lk, err := lock.Acquire(ctx, path, 200*time.Millisecond, "synthetic moves holder", os.Stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lk.Release()
+	if err := os.WriteFile(os.Getenv("GRAFT_TEST_MOVES_LOCK_READY"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(os.Getenv("GRAFT_TEST_MOVES_LOCK_RELEASE")); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
 
 // parentTransitionsConfig adds the target up, before the last: its transition
 // hands an item over to qa in Testing, and its sweep, done at Testing, moves
@@ -403,7 +428,7 @@ func TestSweepItemHeldForItsComment(t *testing.T) {
 func TestSweepWaitsForTheMovesOfAnotherRun(t *testing.T) {
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(sweepConfig(state, q), "release_notes: {transitions: [{from: [Ready for release], to: Done}], sweep: {}}",
-			`release_notes: {transitions: [{from: [Ready for release], to: Done, assign: qa, require_comment: "How to check"}], sweep: {}}`, 1)
+			`release_notes: {transitions: [{from: [Ready for release], to: Done, assign: qa, require_comment: "How to check"}], sweep: {}}`, 1) + "\nlock:\n  timeout: 200ms\n"
 	})
 	cache := t.TempDir()
 	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
@@ -415,7 +440,9 @@ func TestSweepWaitsForTheMovesOfAnotherRun(t *testing.T) {
 	// The first run is moving: it holds the target's lock of the moves.
 	release := holdMoves(t, d, "swept")
 	second, out := d.start(d.work, "deploy", "sweep", "swept", "--apply")
-	waitFor(t, func() bool { return strings.Contains(out.String(), "lock moves-swept.lock") })
+	waitFor(t, func() bool {
+		return strings.Count(out.String(), "still waiting for the write lock moves-swept.lock") >= 2
+	})
 	// Meanwhile the first moves PROJ-10 and records PROJ-11 held.
 	d.jira.mu.Lock()
 	d.jira.statuses["PROJ-10"] = "Done"
@@ -444,27 +471,64 @@ func TestSweepWaitsForTheMovesOfAnotherRun(t *testing.T) {
 func holdMoves(t *testing.T, d *deployFixture, target string) (release func()) {
 	t.Helper()
 	common := d.git("rev-parse", "--path-format=absolute", "--git-common-dir")
-	held, err := lock.Acquire(t.Context(), filepath.Join(common, "graft-locks", "moves-"+target+".lock"), time.Minute, "the first run", io.Discard)
+	path := filepath.Join(common, "graft-locks", "moves-"+target+".lock")
+	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	released := false
-	release = func() {
-		if !released {
-			released = true
-			if err := held.Release(); err != nil {
-				t.Error(err)
-			}
-		}
+	releasePath := filepath.Join(t.TempDir(), "release")
+	readyPath := filepath.Join(t.TempDir(), "ready")
+	cmd := exec.Command(exe, "-test.run=^TestExternalMovesLockHolder$")
+	cmd.Env = append(os.Environ(), "GRAFT_TEST_MOVES_LOCK_PATH="+path, "GRAFT_TEST_MOVES_LOCK_RELEASE="+releasePath, "GRAFT_TEST_MOVES_LOCK_READY="+readyPath)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(release)
-	return release
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(readyPath); err == nil {
+			var once sync.Once
+			release = func() {
+				once.Do(func() {
+					_ = os.WriteFile(releasePath, nil, 0o600)
+					select {
+					case err := <-done:
+						if err != nil {
+							t.Errorf("moves lock holder: %v", err)
+						}
+					case <-time.After(3 * time.Second):
+						t.Error("moves lock holder did not stop")
+					}
+				})
+			}
+			t.Cleanup(release)
+			return release
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("moves lock holder exited before acquiring: %v", err)
+		default:
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	_ = os.WriteFile(releasePath, nil, 0o600)
+	select {
+	case err := <-done:
+		t.Fatalf("moves lock holder did not acquire lock within 20s: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("moves lock holder did not acquire lock within 20s")
+	}
+	return func() {}
 }
 
 // A sweep that waited for the lock of the moves sweeps what the target runs
 // once it holds the lock: the deploy it waited for has put more on it.
 func TestSweepReadsTheTargetUnderTheLockOfTheMoves(t *testing.T) {
-	d := sweepRepo(t)
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		return sweepConfig(state, q) + "\nlock:\n  timeout: 200ms\n"
+	})
+	d.git("remote", "set-head", "origin", d.git("branch", "--show-current"))
 	d.env = append(d.env, "XDG_CACHE_HOME="+t.TempDir())
 	d.statuses(map[string]string{"PROJ-10": "Ready for release", "PROJ-11": "Ready for release"}, nil)
 	d.pushCommits("feat: PROJ-10 a")
@@ -472,7 +536,9 @@ func TestSweepReadsTheTargetUnderTheLockOfTheMoves(t *testing.T) {
 	d.pushCommits("feat: PROJ-11 b")
 	release := holdMoves(t, d, "swept")
 	second, out := d.start(d.work, "deploy", "sweep", "swept", "--apply")
-	waitFor(t, func() bool { return strings.Contains(out.String(), "lock moves-swept.lock") })
+	waitFor(t, func() bool {
+		return strings.Count(out.String(), "still waiting for the write lock moves-swept.lock") >= 2
+	})
 	// Meanwhile a deploy puts PROJ-11 on the target.
 	writeFile(t, filepath.Join(d.state, "swept-sha"), d.git("rev-parse", "HEAD")+"\n")
 	release()
@@ -484,9 +550,8 @@ func TestSweepReadsTheTargetUnderTheLockOfTheMoves(t *testing.T) {
 	}
 }
 
-// A daily sweep that cannot take the lock of the moves in time says so and
-// stays due: the next commit sweeps again.
-func TestDailySweepWithoutTheLockStaysDue(t *testing.T) {
+// A daily sweep waits for its target lock and completes after it is released.
+func TestDailySweepWaitsForTheLock(t *testing.T) {
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(sweepConfig(state, q), "sweep: {}}", "sweep: {apply: true}}", 1) + "\nlock:\n  timeout: 300ms\n"
 	})
@@ -506,15 +571,68 @@ func TestDailySweepWithoutTheLockStaysDue(t *testing.T) {
 	}
 	release := holdMoves(t, d, "swept")
 	d.write("k.txt", "x\n")
-	out := d.mustGraft("commit", "-m", "feat: PROJ-10 more")
+	cmd, out := d.start(d.work, "commit", "-m", "feat: PROJ-10 more")
+	waitFor(t, func() bool {
+		return strings.Count(out.String(), "still waiting for the write lock moves-swept.lock") >= 2
+	})
 	release()
-	wantLines(t, out, []string{"lock moves-swept.lock still held after 300ms", "the daily sweep is not done, the next commit tries it again"}, nil)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("commit after moves lock release: %v\n%s", err, out.String())
+	}
+	fi, err := os.Stat(stamps[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(fi.ModTime()) > time.Hour {
+		t.Errorf("the daily sweep did not complete after lock release\n%s", out.String())
+	}
+}
+
+// A daily sweep that reaches its three-minute lock deadline warns and leaves
+// the old stamp so a later commit will try it again.
+func TestDailySweepLockDeadlineStaysDue(t *testing.T) {
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		return strings.Replace(sweepConfig(state, q), "sweep: {}}", "sweep: {apply: true}}", 1) + "\nlock:\n  timeout: 200ms\n"
+	})
+	cache := t.TempDir()
+	d.env = append(d.env, "XDG_CACHE_HOME="+cache, "GRAFT_TEST_SWEEP_TIMEOUT=400ms")
+	d.git("remote", "set-head", "origin", d.git("branch", "--show-current"))
+	d.statuses(map[string]string{"PROJ-10": "Ready for release"}, nil)
+	d.pushCommits("feat: PROJ-10 a")
+	d.mustGraft("deploy", "swept")
+	stamps, err := filepath.Glob(filepath.Join(cache, "graft", "sweep", "*"))
+	if err != nil || len(stamps) != 1 {
+		t.Fatalf("stamps = %v, %v", stamps, err)
+	}
+	day := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(stamps[0], day, day); err != nil {
+		t.Fatal(err)
+	}
+	release := holdMoves(t, d, "swept")
+	defer release()
+	d.write("k.txt", "x\n")
+	cmd, out := d.start(d.work, "commit", "-m", "feat: PROJ-10 more")
+	started := time.Now()
+	deadline := time.Now().Add(4 * time.Second)
+	for !strings.Contains(out.String(), "the daily sweep is not done, the next commit tries it again") && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !strings.Contains(out.String(), "the daily sweep is not done, the next commit tries it again") {
+		t.Fatalf("daily sweep did not report its timeout\n%s", out.String())
+	}
+	if elapsed := time.Since(started); elapsed > 4*time.Second {
+		t.Fatalf("daily sweep timeout took %s, want under 4s", elapsed)
+	}
 	fi, err := os.Stat(stamps[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 	if time.Since(fi.ModTime()) < 24*time.Hour {
-		t.Errorf("the daily sweep is marked done though it could not move\n%s", out)
+		t.Errorf("the timed out daily sweep was marked done\n%s", out.String())
+	}
+	release()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("commit after daily sweep timeout: %v\n%s", err, out.String())
 	}
 }
 

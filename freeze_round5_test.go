@@ -31,7 +31,7 @@ func TestDeployMissingKeyPreflightRunsBeforeLockAndRequests(t *testing.T) {
 	if code == 0 || !strings.Contains(out, "deploy test: nothing was done, missing:") || !strings.Contains(out, "NEED_KEY is not set") {
 		t.Fatalf("missing-key preflight: exit %d\n%s", code, out)
 	}
-	if strings.Contains(out, "still held after") {
+	if strings.Contains(out, "waiting for the write lock") {
 		t.Errorf("deploy lock was taken before preflight:\n%s", out)
 	}
 	d.jira.mu.Lock()

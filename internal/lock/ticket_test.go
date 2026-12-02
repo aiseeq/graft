@@ -91,6 +91,52 @@ func TestTicketKeepsItsPlaceWithoutTheLock(t *testing.T) {
 	}
 }
 
+func TestTicketAcquireWaitsPastMessageInterval(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "load.lock")
+	head, err := JoinFIFO(ctx, path, "head", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer head.Leave()
+	next, err := JoinFIFO(ctx, path, "next", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Leave()
+	var log safeBuffer
+	type result struct {
+		lk  *Lock
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		lk, _, err := next.Acquire(ctx, 100*time.Millisecond, &log, nil)
+		done <- result{lk, err}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for strings.Count(log.String(), "still waiting") < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !strings.Contains(log.String(), "still waiting") {
+		t.Fatalf("ticket did not report waiting: %q", log.String())
+	}
+	if err := head.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if err := got.lk.Release(); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ticket did not acquire after its turn")
+	}
+}
+
 // holderName is the holder a ticket names, without its pid and queue time.
 func holderName(text string) string {
 	name, _, _ := strings.Cut(text, ", pid ")
@@ -113,10 +159,32 @@ func TestTicketNamesItsHolderPidAndQueueTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = next.Leave() }()
-	var log strings.Builder
-	_, w, err := next.Acquire(ctx, 100*time.Millisecond, &log, nil)
-	if err == nil {
-		t.Fatal("the second ticket took the lock behind the head")
+	var log safeBuffer
+	waitCtx, cancel := context.WithCancel(ctx)
+	type result struct {
+		wait FIFOWait
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() { _, w, err := next.Acquire(waitCtx, 100*time.Millisecond, &log, nil); done <- result{w, err} }()
+	deadline := time.Now().Add(time.Second)
+	for !strings.Contains(log.String(), "behind") && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !strings.Contains(log.String(), "behind") {
+		cancel()
+		t.Fatal("ticket wait did not report queue head")
+	}
+	cancel()
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(time.Second):
+		t.Fatal("ticket acquire did not stop after cancellation")
+	}
+	w, err := got.wait, got.err
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ticket acquire error = %v, want cancellation", err)
 	}
 	want := fmt.Sprintf("graft head, pid %d, queued since ", os.Getpid())
 	if !strings.HasPrefix(w.Behind, want) || !strings.Contains(log.String(), "behind "+want) {

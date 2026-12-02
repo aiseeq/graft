@@ -22,6 +22,8 @@ import (
 const maxDirtyWritebackKB = 64 * 1024
 const trimKind = "gocache-trim"
 
+var gocacheTrimLockMaxWait = 3 * time.Minute
+
 var freeSpace = availableFreeSpace
 var trimSyncFS func(string) error
 var trimWithOptions = gocache.TrimWithOptions
@@ -48,8 +50,8 @@ func (a *App) GocacheTrim(ctx context.Context, older time.Duration, apply bool, 
 	if err != nil || skip {
 		return err
 	}
-	trimLock, err := acquireGocacheTrimLock(ctx, dir, a.Stderr)
-	if err != nil {
+	trimLock, skipped, err := acquireGocacheTrimLockForRun(ctx, dir, a.Stderr)
+	if skipped || err != nil {
 		return err
 	}
 	defer func() {
@@ -83,20 +85,41 @@ func (a *App) GocacheTrim(ctx context.Context, older time.Duration, apply bool, 
 		}
 		return err
 	}
-	var freeAfter *int64
-	if freeBelow > 0 {
-		measured, measureErr := freeSpace(dir)
-		if measureErr != nil {
-			return fmt.Errorf("measure free space on filesystem of %s after trim: %w", dir, measureErr)
-		}
-		freeAfter = &measured
+	freeAfter, measureErr := measureTrimFreeSpace(dir, freeBelow > 0)
+	if measureErr != nil {
+		return measureErr
 	}
 	a.printf("%s", formatTrimSummary(dir, older, apply, options.BatchSync, r, waits, freeBelow > 0, freeBefore, freeAfter, nil, nil))
 	return nil
 }
 
-// gocacheTrimLockWait bounds the wait for another trim of the same cache only
-// nominally: a timer or a person stops a stuck run long before, through ctx.
+func measureTrimFreeSpace(dir string, required bool) (*int64, error) {
+	if !required {
+		return nil, nil
+	}
+	measured, err := freeSpace(dir)
+	if err != nil {
+		return nil, fmt.Errorf("measure free space on filesystem of %s after trim: %w", dir, err)
+	}
+	return &measured, nil
+}
+
+func acquireGocacheTrimLockForRun(ctx context.Context, dir string, stderr io.Writer) (*lock.Lock, bool, error) {
+	lockCtx, cancelLockWait := context.WithTimeout(ctx, gocacheTrimLockMaxWait)
+	trimLock, err := acquireGocacheTrimLock(lockCtx, dir, stderr)
+	cancelLockWait()
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			fmt.Fprintf(stderr, "graft: gocache trim: skipped after waiting %s for lock %s (%s)\n", gocacheTrimLockMaxWait, filepath.Base(gocacheTrimLockPath(dir)), lock.Describe(gocacheTrimLockPath(dir)))
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+	return trimLock, false, nil
+}
+
+// gocacheTrimLockWait is the interval between messages while another process
+// trims the same cache. GocacheTrim bounds this optional maintenance wait.
 const gocacheTrimLockWait = 24 * time.Hour
 
 // gocacheTrimLockPath sits beside the cache, so every trim of that cache

@@ -835,8 +835,9 @@ reason.
    set to `hooks.dir` as written, or a shim missing or written by another
    graft.
 2. Take the repository lock. A second graft in the same repository (or in
-   another worktree of it) waits for the first, up to `lock.timeout`, and says
-   who holds the lock. The lock is an OS file lock and dies with its process.
+   another worktree of it) waits for the first, reporting the holder and elapsed
+   wait every `lock.timeout`. It waits until the lock is released or the command
+   is cancelled. The lock is an OS file lock and dies with its process.
    With `lock.scope: worktree` each worktree has its own commit lock, so
    agents in separate worktrees commit in parallel; `graft release` still
    takes the repository lock, which the main worktree's commits share.
@@ -1131,7 +1132,7 @@ hooks:
   dir: .githooks                # default .githooks
 
 lock:
-  timeout: 15m                  # default 15m
+  timeout: 15m                  # default 15m; waiting message interval, not a failure deadline
   scope: repository             # repository (default) | worktree: one commit lock per worktree;
                                 # not with version.tag_on_commit
 ```
@@ -1279,9 +1280,9 @@ dotenv_sets:                   # key lists several tasks and services share
   version tag; run `graft <task>` to update it. With `install.hosts` in the
   user config, the same file is sent by
   `rsync` to each host at that absolute path, creating its directory, once
-  every file is installed here; before the first write, install waits up to
-  `lock.timeout` for other `graft deploy` processes on this machine and names
-  their project and target while waiting. An install step running inside that
+  every file is installed here; before the first write, install waits for other
+  `graft deploy` processes on this machine, naming their project and target and
+  reporting elapsed wait every `lock.timeout`. An install step running inside that
   same deploy does not wait for itself, nor for a deploy that started after it
   (or after the deploy it runs in), so two deploys installing at once do not
   wait for each other: the later one waits. An unreachable host gets a warning
@@ -2994,12 +2995,13 @@ repository recorded (in the user cache), so it waits for one of them. A
 failed sweep is a warning: the deploy and the commit go on. The release
 notes of a deploy with its sweep, `graft deploy handover` and a sweep that
 moves take turns on a target: each holds the target's lock of its moves
-(within `lock.timeout`) from reading the commit the target runs, the
-statuses and the held items to recording what stays held, so none moves
-by what a deploy it waited for changed, moves an item another moved or
-drops what another held. Only such a run records the commit for the daily
-sweep; a daily sweep that cannot take the lock in time says so and stays
-due for the next commit.
+(waiting and reporting every `lock.timeout`) from reading the commit the
+target runs, the statuses and the held items to recording what stays held, so
+none moves by what a deploy it waited for changed, moves an item another moved
+or drops what another held. Only such a run records the commit for the daily
+sweep; the daily sweep waits up to three minutes for the lock and reports
+while waiting. If the lock remains held, it warns and defers the sweep until
+the next commit.
 
 ### Release windows and hotfixes
 

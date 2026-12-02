@@ -3,6 +3,7 @@ package lock
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -19,31 +20,160 @@ import (
 
 func TestAcquireWaitsForHolder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "graft.lock")
-	first, err := Acquire(context.Background(), path, time.Second, "first", &bytes.Buffer{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	release := externalLockHolder(t, path, Exclusive, "first")
 
-	var log bytes.Buffer
-	_, err = Acquire(context.Background(), path, 300*time.Millisecond, "second", &log)
-	if err == nil {
-		t.Fatal("second acquire must time out while the first holds the lock")
-	}
-	if !strings.Contains(err.Error(), "first") || !strings.Contains(log.String(), "held by first") {
-		t.Errorf("holder not named: err=%v log=%q", err, log.String())
-	}
-
+	var log safeBuffer
+	done := make(chan error, 1)
 	go func() {
-		time.Sleep(200 * time.Millisecond)
-		_ = first.Release()
+		second, err := Acquire(context.Background(), path, 100*time.Millisecond, "second", &log)
+		if err == nil {
+			err = second.Release()
+		}
+		done <- err
 	}()
-	second, err := Acquire(context.Background(), path, 5*time.Second, "second", &log)
-	if err != nil {
+	deadline := time.Now().Add(time.Second)
+	for !strings.Contains(log.String(), "still waiting") && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := log.String(); !strings.Contains(got, "first") || !strings.Contains(got, "held by first") || !strings.Contains(got, "still waiting") {
+		t.Fatalf("holder not named in periodic report: %q", got)
+	}
+	release()
+	if err := <-done; err != nil {
 		t.Fatalf("second acquire after release: %v", err)
 	}
-	if err := second.Release(); err != nil {
+}
+
+// TestExternalLockHolderProcess is the subprocess used by tests that need a
+// lock holder unrelated to the waiter process.
+func TestExternalLockHolderProcess(t *testing.T) {
+	path := os.Getenv("GRAFT_TEST_LOCK_HOLDER_PATH")
+	if path == "" {
+		return
+	}
+	mode := Shared
+	if os.Getenv("GRAFT_TEST_LOCK_HOLDER_MODE") == "write" {
+		mode = Exclusive
+	}
+	lk, err := AcquireMode(context.Background(), path, mode, time.Second, os.Getenv("GRAFT_TEST_LOCK_HOLDER_NAME"), io.Discard)
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer lk.Release()
+	releasePath := os.Getenv("GRAFT_TEST_LOCK_HOLDER_RELEASE")
+	for {
+		if _, err := os.Stat(releasePath); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestExternalFIFOWaiterProcess is a separate FIFO waiter for tests that need
+// an earlier ticket held by a different process.
+func TestExternalFIFOWaiterProcess(t *testing.T) {
+	path := os.Getenv("GRAFT_TEST_FIFO_WAITER_PATH")
+	if path == "" {
+		return
+	}
+	releasePath := os.Getenv("GRAFT_TEST_FIFO_WAITER_RELEASE")
+	ticket, err := JoinFIFO(context.Background(), path, "early", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticket.Leave()
+	lk, _, err := ticket.Acquire(context.Background(), time.Second, io.Discard, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lk.Release()
+	for {
+		if _, err := os.Stat(releasePath); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestFIFOWaitAfterQueueGuardAncestor(t *testing.T) {
+	path := os.Getenv("GRAFT_TEST_FIFO_GUARD_ANCESTOR_PATH")
+	if path == "" {
+		return
+	}
+	joined := os.Getenv("GRAFT_TEST_FIFO_GUARD_ANCESTOR_JOINED")
+	proceed := os.Getenv("GRAFT_TEST_FIFO_GUARD_ANCESTOR_PROCEED")
+	ticket, err := JoinFIFO(context.Background(), path, "nested waiter", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticket.Leave()
+	if err := os.WriteFile(joined, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(proceed); err == nil {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	_, _, err = ticket.Acquire(ctx, 40*time.Millisecond, io.Discard, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("FIFO wait with only an ancestor holding the queue guard: %v", err)
+	}
+}
+
+func externalLockHolder(t *testing.T, path string, mode Mode, name string) func() {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasePath := filepath.Join(t.TempDir(), "release")
+	cmd := exec.Command(exe, "-test.run=^TestExternalLockHolderProcess$")
+	modeName := "read"
+	if mode == Exclusive {
+		modeName = "write"
+	}
+	cmd.Env = append(os.Environ(), "GRAFT_TEST_LOCK_HOLDER_PATH="+path,
+		"GRAFT_TEST_LOCK_HOLDER_MODE="+modeName, "GRAFT_TEST_LOCK_HOLDER_NAME="+name,
+		"GRAFT_TEST_LOCK_HOLDER_RELEASE="+releasePath)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		holders, err := Holders(path)
+		if err == nil && slices.ContainsFunc(holders, func(holder string) bool { return strings.Contains(holder, name+" (") }) {
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					_ = os.WriteFile(releasePath, nil, 0o600)
+					select {
+					case err := <-done:
+						if err != nil {
+							t.Errorf("holder process: %v", err)
+						}
+					case <-time.After(3 * time.Second):
+						t.Error("holder process did not stop")
+					}
+				})
+			}
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("holder process exited before locking: %v", err)
+		default:
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	_ = os.WriteFile(releasePath, nil, 0o600)
+	<-done
+	t.Fatal("holder process did not acquire lock")
+	return func() {}
 }
 
 func TestReserveConcurrentWriters(t *testing.T) {
@@ -128,10 +258,7 @@ func TestReserveDeadOwnerIsNotCounted(t *testing.T) {
 
 func TestAcquireObservedCountsElapsedQuietTime(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "observed.lock")
-	holder, err := Acquire(context.Background(), path, time.Second, "holder", &bytes.Buffer{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	releaseHolder := externalLockHolder(t, path, Exclusive, "holder")
 	result := make(chan fifoResult, 1)
 	observed := make(chan struct{}, 4)
 	go func() {
@@ -151,9 +278,7 @@ func TestAcquireObservedCountsElapsedQuietTime(t *testing.T) {
 			t.Fatal("lock waiter did not retry three times")
 		}
 	}
-	if err := holder.Release(); err != nil {
-		t.Fatal(err)
-	}
+	releaseHolder()
 	got := receiveLock(t, result)
 	if got.err != nil {
 		t.Fatal(got.err)
@@ -165,28 +290,35 @@ func TestAcquireObservedCountsElapsedQuietTime(t *testing.T) {
 }
 func TestAcquireFIFO(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
-	holder, err := Acquire(context.Background(), path, time.Second, "occupant", &bytes.Buffer{})
+	releaseHolder := externalLockHolder(t, path, Exclusive, "occupant")
+	releaseFirst := filepath.Join(t.TempDir(), "release-early")
+	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	results := make(chan fifoResult, 2)
-	var firstLog, secondLog safeBuffer
-	start := func(name string, log *safeBuffer) {
-		go func() {
-			lk, err := acquireFIFOObserved(context.Background(), path, 5*time.Second, name, log, nil, false)
-			results <- fifoResult{lk, err}
-		}()
-	}
-	start("early", &firstLog)
-	waitForTickets(t, path, 1)
-	start("late", &secondLog)
-	waitForTickets(t, path, 2)
-	if err := holder.Release(); err != nil {
+	cmd := exec.Command(exe, "-test.run=^TestExternalFIFOWaiterProcess$")
+	cmd.Env = append(os.Environ(), "GRAFT_TEST_FIFO_WAITER_PATH="+path, "GRAFT_TEST_FIFO_WAITER_RELEASE="+releaseFirst)
+	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	first := receiveLock(t, results)
-	if first.err != nil {
-		t.Fatal(first.err)
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- cmd.Wait() }()
+	waitForTickets(t, path, 1)
+	results := make(chan fifoResult, 1)
+	var secondLog safeBuffer
+	go func() {
+		lk, err := acquireFIFOObserved(context.Background(), path, 5*time.Second, "late", &secondLog, nil, false)
+		results <- fifoResult{lk, err}
+	}()
+	waitForTickets(t, path, 2)
+	releaseHolder()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		holders, err := Holders(path)
+		if err == nil && slices.ContainsFunc(holders, func(holder string) bool { return strings.Contains(holder, "early (") }) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	select {
 	case second := <-results:
@@ -199,7 +331,7 @@ func TestAcquireFIFO(t *testing.T) {
 	if !strings.Contains(secondLog.String(), "behind early") {
 		t.Errorf("wait message does not name the earlier ticket: %q", secondLog.String())
 	}
-	if err := first.lock.Release(); err != nil {
+	if err := os.WriteFile(releaseFirst, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	second := receiveLock(t, results)
@@ -209,15 +341,134 @@ func TestAcquireFIFO(t *testing.T) {
 	if err := second.lock.Release(); err != nil {
 		t.Fatal(err)
 	}
+	if err := <-firstDone; err != nil {
+		t.Fatalf("early FIFO process: %v", err)
+	}
 }
 
-func TestAcquireFIFOHeadBusyDoesNotLogEmptyQueueBehind(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "load.lock")
-	holder, err := Acquire(context.Background(), path, time.Second, "current holder", io.Discard)
+func TestAcquireFIFOWaitReportsTicketAheadAtShortIntervals(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fifo.lock")
+	first, err := JoinFIFO(context.Background(), path, "first queued ticket", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Leave()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var log safeBuffer
+	done := make(chan error, 1)
+	go func() {
+		_, err := acquireFIFOObserved(ctx, path, 20*time.Millisecond, "later ticket", &log, nil, false)
+		done <- err
+	}()
+	deadline := time.Now().Add(time.Second)
+	for strings.Count(log.String(), "still waiting") < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	got := log.String()
+	if strings.Count(got, "still waiting") < 2 || !strings.Contains(got, "queue ahead: first queued ticket") {
+		t.Fatalf("FIFO wait report did not name the ticket ahead: %q", got)
+	}
+	if elapsed, ok := reportedWait(got, "still waiting"); !ok || elapsed < 20*time.Millisecond {
+		t.Fatalf("FIFO reported wait = %s, parsed=%v; want at least 20ms: %q", elapsed, ok, got)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("FIFO cancellation error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("FIFO wait did not stop on cancellation")
+	}
+}
+
+func TestFIFOReportsSameProcessHolderByName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "same-process.lock")
+	holder, err := Acquire(context.Background(), path, time.Second, "runner goroutine", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer holder.Release()
+	ticket, err := JoinFIFO(context.Background(), path, "waiting goroutine", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticket.Leave()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Millisecond)
+	defer cancel()
+	var log safeBuffer
+	_, _, err = ticket.Acquire(ctx, 25*time.Millisecond, &log, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("same-process FIFO wait error = %v", err)
+	}
+	if !strings.Contains(log.String(), "held by this process") {
+		t.Fatalf("same-process holder not named in progress message: %s", log.String())
+	}
+}
+
+func TestHoldersExcludeQueueGuardAndAncestorCheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "guard-ancestor.lock")
+	releaseMain := externalLockHolder(t, path, Exclusive, "unrelated holder")
+	defer releaseMain()
+	joined := filepath.Join(t.TempDir(), "joined")
+	proceed := filepath.Join(t.TempDir(), "proceed")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestFIFOWaitAfterQueueGuardAncestor$")
+	cmd.Env = append(os.Environ(), "GRAFT_TEST_FIFO_GUARD_ANCESTOR_PATH="+path, "GRAFT_TEST_FIFO_GUARD_ANCESTOR_JOINED="+joined, "GRAFT_TEST_FIFO_GUARD_ANCESTOR_PROCEED="+proceed)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Run() }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(joined); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("FIFO child did not join the queue")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	guardPath := path + ".queue.lock"
+	guard := flock.New(guardPath)
+	if err := guard.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	guardText := holderNote("queue guard ancestor", Exclusive, io.Discard)
+	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".queue.lock.*.lholder", guardText)
+	if err != nil {
+		_ = guard.Unlock()
+		t.Fatal(err)
+	}
+	defer releaseLive(noteLock, note)
+	defer guard.Unlock()
+	if err := os.WriteFile(proceed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("FIFO child refused ancestor queue guard: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("FIFO child did not finish its bounded wait")
+	}
+	guardHolders, err := Holders(guardPath)
+	if err != nil || len(guardHolders) != 1 || !strings.Contains(guardHolders[0], "queue guard ancestor") {
+		t.Fatalf("queue guard Holders = %v, %v", guardHolders, err)
+	}
+	mainHolders, err := Holders(path)
+	if err != nil || slices.ContainsFunc(mainHolders, func(h string) bool { return strings.Contains(h, "queue guard ancestor") }) {
+		t.Fatalf("main lock Holders included guard note: %v, %v", mainHolders, err)
+	}
+}
+
+func TestAcquireFIFOHeadBusyDoesNotLogEmptyQueueBehind(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	releaseHolder := externalLockHolder(t, path, Exclusive, "current holder")
+	defer releaseHolder()
 	firstResult := make(chan fifoResult, 1)
 	go func() {
 		lk, err := acquireFIFOObserved(context.Background(), path, 5*time.Second, "first", io.Discard, nil, false)
@@ -234,18 +485,18 @@ func TestAcquireFIFOHeadBusyDoesNotLogEmptyQueueBehind(t *testing.T) {
 		secondResult <- fifoResult{lock: lk, err: err}
 	}()
 	waitForTickets(t, path, 2)
-	select {
-	case line := <-lines:
-		if !strings.Contains(line, "queue behind first") {
-			t.Fatalf("second wait log = %q; want first ticket named", line)
+	deadline := time.After(3 * time.Second)
+	sawAhead := false
+	for !sawAhead {
+		select {
+		case line := <-lines:
+			sawAhead = strings.Contains(line, "queue behind first")
+		case <-deadline:
+			t.Fatal("second waiter did not report the first ticket")
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("second waiter did not report the first ticket")
 	}
 
-	if err := holder.Release(); err != nil {
-		t.Fatal(err)
-	}
+	releaseHolder()
 	first := receiveLock(t, firstResult)
 	if first.err != nil {
 		t.Fatal(first.err)
@@ -414,20 +665,21 @@ type fifoResult struct {
 }
 
 type safeBuffer struct {
-	mu sync.Mutex
-	bytes.Buffer
+	mu   sync.Mutex
+	data []byte
 }
 
 func (b *safeBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.Buffer.Write(p)
+	b.data = append(b.data, p...)
+	return len(p), nil
 }
 
 func (b *safeBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.Buffer.String()
+	return string(b.data)
 }
 
 func receiveLock(t *testing.T, results <-chan fifoResult) fifoResult {
@@ -444,37 +696,745 @@ func receiveLock(t *testing.T, results <-chan fifoResult) fifoResult {
 func TestSharedAndExclusive(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "locks", "app.lock")
 	ctx := context.Background()
-	var log bytes.Buffer
-	r1, err := AcquireMode(ctx, path, Shared, time.Second, "test one", &log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r2, err := AcquireMode(ctx, path, Shared, 300*time.Millisecond, "test two", &log)
-	if err != nil {
-		t.Fatalf("readers must share: %v", err)
-	}
+	release1 := externalLockHolder(t, path, Shared, "test one")
+	release2 := externalLockHolder(t, path, Shared, "test two")
 	holders, err := Holders(path)
 	if err != nil || len(holders) != 2 {
 		t.Errorf("holders = %v, %v", holders, err)
 	}
-	if _, err := AcquireMode(ctx, path, Exclusive, 300*time.Millisecond, "restart", &log); err == nil {
-		t.Fatal("writer must wait for readers")
+	writerDone := make(chan error, 1)
+	go func() {
+		writer, err := AcquireMode(ctx, path, Exclusive, time.Second, "writer", io.Discard)
+		if err == nil {
+			err = writer.Release()
+		}
+		writerDone <- err
+	}()
+	select {
+	case err := <-writerDone:
+		t.Fatalf("writer passed active readers: %v", err)
+	case <-time.After(100 * time.Millisecond):
 	}
-	if err := r1.Release(); err != nil {
+	release1()
+	select {
+	case err := <-writerDone:
+		t.Fatalf("writer passed the remaining reader: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	release2()
+	if err := <-writerDone; err != nil {
 		t.Fatal(err)
 	}
-	if err := r2.Release(); err != nil {
+	releaseWriter := externalLockHolder(t, path, Exclusive, "restart")
+	readerDone := make(chan error, 1)
+	go func() {
+		reader, err := AcquireMode(ctx, path, Shared, time.Second, "reader", io.Discard)
+		if err == nil {
+			err = reader.Release()
+		}
+		readerDone <- err
+	}()
+	select {
+	case err := <-readerDone:
+		t.Fatalf("reader passed active writer: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	releaseWriter()
+	if err := <-readerDone; err != nil {
 		t.Fatal(err)
 	}
-	w, err := AcquireMode(ctx, path, Exclusive, time.Second, "restart", &log)
+}
+
+func TestAcquireWaitsPastMessageIntervalAndReportsHolder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.lock")
+	releaseHolder := externalLockHolder(t, path, Exclusive, "holder command")
+	defer releaseHolder()
+	var log safeBuffer
+	done := make(chan error, 1)
+	go func() {
+		lk, err := Acquire(context.Background(), path, 200*time.Millisecond, "waiter", &log)
+		if err == nil {
+			err = lk.Release()
+		}
+		done <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for strings.Count(log.String(), "still waiting") < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := log.String(); strings.Count(got, "still waiting") < 2 || !strings.Contains(got, "holder command") || !strings.Contains(got, "pid ") || !strings.Contains(got, "since ") {
+		t.Fatalf("missing periodic holder report: %q", got)
+	}
+	if elapsed, ok := reportedWait(log.String(), "still waiting"); !ok || elapsed < 200*time.Millisecond {
+		t.Fatalf("reported wait = %s, parsed=%v; want at least 200ms: %q", elapsed, ok, log.String())
+	}
+	releaseHolder()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("acquire after release: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("acquire did not finish after lock release")
+	}
+}
+
+func reportedWait(output, marker string) (time.Duration, bool) {
+	for line := range strings.SplitSeq(output, "\n") {
+		if !strings.Contains(line, marker) {
+			continue
+		}
+		_, value, ok := strings.Cut(line, "waited ")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(value)
+		if len(fields) == 0 {
+			continue
+		}
+		d, err := time.ParseDuration(fields[0])
+		return d, err == nil
+	}
+	return 0, false
+}
+
+func TestAcquireWaitHonorsContextCancellation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.lock")
+	releaseHolder := externalLockHolder(t, path, Exclusive, "holder")
+	defer releaseHolder()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var log safeBuffer
+	done := make(chan error, 1)
+	go func() {
+		_, err := Acquire(ctx, path, time.Second, "waiter", &log)
+		done <- err
+	}()
+	deadline := time.Now().Add(time.Second)
+	for !strings.Contains(log.String(), "waiting for the write lock") && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("wait cancellation error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("acquire did not stop on cancellation")
+	}
+}
+
+func TestAcquireRefusesAncestorHolder(t *testing.T) {
+	if path := os.Getenv("GRAFT_TEST_ANCESTOR_LOCK"); path != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		_, err := Acquire(ctx, path, 5*time.Second, "nested graft", io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "app.lock is held by the parent process parent graft, pid ") || !strings.Contains(err.Error(), "the nested process would wait for it forever") {
+			t.Fatalf("ancestor lock error = %v", err)
+		}
+		return
+	}
+	path := filepath.Join(t.TempDir(), "app.lock")
+	held := make(chan *Lock, 1)
+	release := make(chan struct{})
+	holderDone := make(chan error, 1)
+	go func() {
+		holder, err := Acquire(context.Background(), path, time.Second, "sibling task", io.Discard)
+		if err != nil {
+			holderDone <- err
+			return
+		}
+		held <- holder
+		<-release
+		holderDone <- holder.Release()
+	}()
+	select {
+	case <-held:
+	case err := <-holderDone:
+		t.Fatal(err)
+	case <-time.After(time.Second):
+		t.Fatal("same-process holder did not acquire lock")
+	}
+	var waitLog safeBuffer
+	result := make(chan error, 1)
+	go func() {
+		lk, err := Acquire(context.Background(), path, 25*time.Millisecond, "parallel task", &waitLog)
+		if err == nil {
+			err = lk.Release()
+		}
+		result <- err
+	}()
+	deadline := time.Now().Add(time.Second)
+	for strings.Count(waitLog.String(), "still waiting for the write lock") < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if count := strings.Count(waitLog.String(), "still waiting for the write lock"); count < 2 {
+		close(release)
+		t.Fatalf("same-process wait reported %d intervals, want at least 2: %s", count, waitLog.String())
+	}
+	close(release)
+	if err := <-holderDone; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("same-process acquisition: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("same-process acquisition did not finish after release")
+	}
+	parentHolder, err := Acquire(context.Background(), path, time.Second, "parent graft", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := AcquireMode(ctx, path, Shared, 300*time.Millisecond, "test", &log); err == nil {
-		t.Fatal("reader must wait for the writer")
-	}
-	if err := w.Release(); err != nil {
+	defer parentHolder.Release()
+	exe, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestAcquireRefusesAncestorHolder$")
+	cmd.Env = append(os.Environ(), "GRAFT_TEST_ANCESTOR_LOCK="+path)
+	started := time.Now()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("child acquisition: %v\n%s", err, out)
+	}
+	if time.Since(started) >= 5*time.Second {
+		t.Fatalf("child waited for parent lock %s: %s", time.Since(started), out)
+	}
+}
+
+func TestWriteAcquireFindsAncestorAmongSameProcessReaders(t *testing.T) {
+	if path := os.Getenv("GRAFT_TEST_ANCESTOR_SHARED_LOCK"); path != "" {
+		order := os.Getenv("GRAFT_TEST_ANCESTOR_NOTE_ORDER")
+		release := make(chan struct{})
+		held := make(chan *Lock, 1)
+		ready := make(chan error, 1)
+		go func() {
+			lk, err := AcquireMode(context.Background(), path, Shared, time.Second, "current process reader", io.Discard)
+			if err != nil {
+				ready <- err
+				return
+			}
+			held <- lk
+			<-release
+			ready <- lk.Release()
+		}()
+		var reader *Lock
+		select {
+		case reader = <-held:
+		case err := <-ready:
+			t.Fatal(err)
+		case <-time.After(time.Second):
+			t.Fatal("current-process reader did not acquire lock")
+		}
+		readerNote := filepath.Join(filepath.Dir(path), filepath.Base(path)+"."+order+"-current.lholder")
+		if err := os.Rename(reader.note, readerNote); err != nil {
+			close(release)
+			_ = <-ready
+			t.Fatal(err)
+		}
+		reader.note = readerNote
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		_, err := AcquireMode(ctx, path, Exclusive, 10*time.Millisecond, "nested graft", io.Discard)
+		close(release)
+		if releaseErr := <-ready; releaseErr != nil {
+			t.Fatal(releaseErr)
+		}
+		if err == nil || !strings.Contains(err.Error(), "the parent process parent reader, pid ") || !strings.Contains(err.Error(), "the nested process would wait for it forever") {
+			t.Fatalf("nested write lock error = %v", err)
+		}
+		return
+	}
+
+	for _, order := range []struct {
+		parent, current string
+	}{
+		{parent: "a-parent", current: "z"},
+		{parent: "z-parent", current: "a"},
+	} {
+		t.Run(order.parent+"-first", func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "shared.lock")
+			parentReader, err := AcquireMode(context.Background(), path, Shared, time.Second, "parent reader", io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer parentReader.Release()
+			parentNote := filepath.Join(filepath.Dir(path), filepath.Base(path)+"."+order.parent+".lholder")
+			if err := os.Rename(parentReader.note, parentNote); err != nil {
+				t.Fatal(err)
+			}
+			parentReader.note = parentNote
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(exe, "-test.run=^TestWriteAcquireFindsAncestorAmongSameProcessReaders$")
+			cmd.Env = append(os.Environ(), "GRAFT_TEST_ANCESTOR_SHARED_LOCK="+path, "GRAFT_TEST_ANCESTOR_NOTE_ORDER="+order.current)
+			done := make(chan error, 1)
+			go func() { done <- cmd.Run() }()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("child write acquisition: %v", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("child did not refuse nested write acquisition promptly")
+			}
+		})
+	}
+}
+
+func TestDescribeWaitRequiresFullCurrentIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "different-identity.lock")
+	start, err := currentProcessStartTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := currentPIDNamespaceInode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := fmt.Sprintf("other identity (write), pid %d, starttime %d, pidns %d, since %s", os.Getpid(), start, ns+1, time.Now().Format(time.RFC3339))
+	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", []byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseLive(noteLock, note)
+	got := describeWait(path)
+	if !strings.Contains(got, "other identity") || strings.Contains(got, "this process") {
+		t.Fatalf("describeWait = %q, want the holder name", got)
+	}
+}
+
+func TestTicketAcquireRefusesAncestorHolder(t *testing.T) {
+	if path := os.Getenv("GRAFT_TEST_ANCESTOR_TICKET_LOCK"); path != "" {
+		ticket, err := JoinFIFO(context.Background(), path, "nested graft", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ticket.Leave()
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		_, _, err = ticket.Acquire(ctx, 5*time.Second, io.Discard, nil)
+		if err == nil || !strings.Contains(err.Error(), "app.lock is held by the parent process parent graft, pid ") || !strings.Contains(err.Error(), "the nested process would wait for it forever") {
+			t.Fatalf("ancestor ticket error = %v", err)
+		}
+		return
+	}
+	path := filepath.Join(t.TempDir(), "app.lock")
+	holder, err := Acquire(context.Background(), path, time.Second, "parent graft", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Release()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestTicketAcquireRefusesAncestorHolder$")
+	cmd.Env = append(os.Environ(), "GRAFT_TEST_ANCESTOR_TICKET_LOCK="+path)
+	started := time.Now()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("child ticket acquisition: %v\n%s", err, out)
+	}
+	if elapsed := time.Since(started); elapsed > 4*time.Second {
+		t.Fatalf("ticket waited for parent lock %s: %s", elapsed, out)
+	}
+}
+
+func TestTicketAcquireRechecksAncestorHolder(t *testing.T) {
+	if path := os.Getenv("GRAFT_TEST_LATE_FIFO_ANCESTOR_PATH"); path != "" {
+		ticket, err := JoinFIFO(context.Background(), path, "nested graft", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ticket.Leave()
+		_, _, err = ticket.Acquire(context.Background(), 50*time.Millisecond, os.Stderr, nil)
+		if err == nil || !strings.Contains(err.Error(), "the nested process would wait for it forever") {
+			t.Fatalf("late FIFO ancestor error = %v", err)
+		}
+		return
+	}
+	path := filepath.Join(t.TempDir(), "late-fifo-ancestor.lock")
+	fl := flock.New(path)
+	if err := fl.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	defer fl.Unlock()
+	start, err := currentProcessStartTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := currentPIDNamespaceInode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteText := fmt.Sprintf("late fifo parent (write), pid %d, starttime %d, pidns %d, since %s", os.Getpid(), start, ns, time.Now().Format(time.RFC3339))
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestTicketAcquireRechecksAncestorHolder$")
+	cmd.Env = append(os.Environ(), "GRAFT_TEST_LATE_FIFO_ANCESTOR_PATH="+path)
+	var output safeBuffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(output.String(), "waiting for the write lock") && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !strings.Contains(output.String(), "waiting for the write lock") {
+		t.Fatalf("FIFO child did not begin waiting: %s", output.String())
+	}
+	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", []byte(noteText))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseLive(noteLock, note)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("FIFO child failed to detect late ancestor: %v\n%s", err, output.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("FIFO child did not recheck ancestor during wait: %s", output.String())
+	}
+}
+
+func TestAcquireDoesNotRefuseReusedAncestorPID(t *testing.T) {
+	if path := os.Getenv("GRAFT_TEST_REUSED_PID_LOCK"); path != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		_, err := Acquire(ctx, path, time.Second, "nested graft", io.Discard)
+		if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(fmt.Sprint(err), "is held by the parent process") {
+			t.Fatalf("reused PID must wait until cancellation, got %v", err)
+		}
+		return
+	}
+	path := filepath.Join(t.TempDir(), "reuse.lock")
+	helper, err := Acquire(context.Background(), path, time.Second, "parent graft", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer helper.Release()
+	start, err := currentProcessStartTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := currentPIDNamespaceInode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, note := range []string{
+		fmt.Sprintf("parent graft (write), pid %d, since %s", os.Getpid(), time.Now().Format(time.RFC3339)),
+		fmt.Sprintf("parent graft (write), pid %d, starttime %d, pidns %d, since %s", os.Getpid(), start+1, ns, time.Now().Format(time.RFC3339)),
+		fmt.Sprintf("parent graft (write), pid %d, starttime %d, pidns %d, since %s", os.Getpid(), start, ns+1, time.Now().Format(time.RFC3339)),
+	} {
+		if err := os.WriteFile(helper.note, []byte(note), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(exe, "-test.run=^TestAcquireDoesNotRefuseReusedAncestorPID$")
+		cmd.Env = append(os.Environ(), "GRAFT_TEST_REUSED_PID_LOCK="+path)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("child lock wait: %v\n%s", err, out)
+		}
+	}
+}
+
+func TestAcquireRechecksAncestorHolder(t *testing.T) {
+	if path := os.Getenv("GRAFT_TEST_LATE_ANCESTOR_LOCK"); path != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, err := Acquire(ctx, path, 5*time.Second, "nested graft", os.Stderr)
+		if err == nil || !strings.Contains(err.Error(), "the nested process would wait for it forever") {
+			t.Fatalf("late ancestor holder error = %v", err)
+		}
+		return
+	}
+	path := filepath.Join(t.TempDir(), "late.lock")
+	fl := flock.New(path)
+	if err := fl.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	defer fl.Unlock()
+	start, err := currentProcessStartTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := currentPIDNamespaceInode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteText := fmt.Sprintf("parent graft (write), pid %d, starttime %d, pidns %d, since %s", os.Getpid(), start, ns, time.Now().Format(time.RFC3339))
+	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", []byte(noteText))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := releaseLive(noteLock, note); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestAcquireRechecksAncestorHolder$")
+	cmd.Env = append(os.Environ(), "GRAFT_TEST_LATE_ANCESTOR_LOCK="+path)
+	done := make(chan error, 1)
+	var output safeBuffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { done <- cmd.Wait() }()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(output.String(), "waiting for the write lock") {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !strings.Contains(output.String(), "waiting for the write lock") {
+		t.Fatalf("child did not begin waiting: %s", output.String())
+	}
+	noteLock, note, err = createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", []byte(noteText))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseLive(noteLock, note)
+	if ancestor, err := heldByAncestor(path); err != nil || ancestor != "" {
+		t.Fatalf("heldByAncestor included the current process, want actual ancestors only: %q, %v", ancestor, err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("child did not detect late ancestor: %v\n%s", err, output.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("child did not detect ancestor holder added during wait: %s", output.String())
+	}
+}
+
+func TestHeldByAncestorIncludesPID1(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pid-one.lock")
+	fl := flock.New(path)
+	if err := fl.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	defer fl.Unlock()
+	const start, ns = uint64(101), uint64(202)
+	text := fmt.Sprintf("init (write), pid 1, starttime %d, pidns %d, since %s", start, ns, time.Now().Format(time.RFC3339))
+	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", []byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseLive(noteLock, note)
+	processInfo := func(pid int) (uint64, int, error) {
+		switch pid {
+		case 2:
+			return 303, 1, nil
+		case 1:
+			return start, 0, nil
+		default:
+			return 0, 0, fmt.Errorf("unexpected PID %d", pid)
+		}
+	}
+	pidNamespaceInode := func(int) (uint64, error) { return ns, nil }
+	got, err := heldByAncestorWith(path, 2, processInfo, pidNamespaceInode)
+	if err != nil || got != "init, pid 1" {
+		t.Fatalf("PID 1 ancestor = %q, %v", got, err)
+	}
+}
+
+func TestAncestorStatReadErrorWaitsAndWarnsOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unreadable-ancestor.lock")
+	var log safeBuffer
+	warn := warnAncestryOnce(&log)
+	lookup := func(path string) (ancestorIdentity, bool, error) {
+		holder, err := ancestorHolderWithWarning(path, os.Getpid(), func(pid int) (uint64, int, error) {
+			return 0, 0, os.ErrPermission
+		}, func(int) (uint64, error) { return 1, nil }, warn)
+		return holder, holder.pid != 0, err
+	}
+	for range 2 {
+		if err := refuseAncestorHolderUsing(path, Exclusive, nil, lookup); err != nil {
+			t.Fatalf("unproven ancestry refused the lock: %v", err)
+		}
+	}
+	if got := strings.Count(log.String(), "cannot verify lock-holder ancestry"); got != 1 {
+		t.Fatalf("warnings = %d, want one: %s", got, log.String())
+	}
+}
+
+func TestAcquireRecordsHolderWhenProcSelfIsUnreadable(t *testing.T) {
+	oldProcessInfo, oldPIDNamespace := holderProcessInfo, holderPIDNamespace
+	holderProcessInfo = func(int) (uint64, int, error) { return 0, 0, os.ErrPermission }
+	holderPIDNamespace = func(int) (uint64, error) { return 0, os.ErrPermission }
+	t.Cleanup(func() {
+		holderProcessInfo, holderPIDNamespace = oldProcessInfo, oldPIDNamespace
+	})
+	path := filepath.Join(t.TempDir(), "unreadable-self.lock")
+	var log safeBuffer
+	lk, err := Acquire(context.Background(), path, time.Second, "unreadable self", &log)
+	if err != nil {
+		t.Fatalf("acquire with unreadable /proc/self: %v", err)
+	}
+	defer lk.Release()
+	if got := strings.Count(log.String(), "cannot record lock-holder ancestry"); got != 1 {
+		t.Fatalf("/proc warning count = %d, want one: %s", got, log.String())
+	}
+	holders, err := Holders(path)
+	if err != nil || len(holders) != 1 || strings.Contains(holders[0], "starttime") || strings.Contains(holders[0], "pidns") {
+		t.Fatalf("fallback holder note = %v, %v", holders, err)
+	}
+}
+
+func TestQueueGuardReportsWhoHoldsAndHowLong(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	guardPath := path + ".queue.lock"
+	fl := flock.New(guardPath)
+	if err := fl.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	defer fl.Unlock()
+	text := fmt.Sprintf("queue guard holder (write), pid %d, since %s", os.Getpid(), time.Now().Format(time.RFC3339))
+	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".queue.lock.*.lholder", []byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseLive(noteLock, note)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 95*time.Millisecond)
+	defer cancel()
+	var log safeBuffer
+	_, err = JoinFIFOWithTimeout(ctx, path, "queue joiner", false, 25*time.Millisecond, &log)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("queue guard wait error = %v", err)
+	}
+	if !strings.Contains(log.String(), "held by queue guard holder") {
+		t.Fatalf("queue guard wait did not name its holder: %s", log.String())
+	}
+	intervals := 0
+	for line := range strings.SplitSeq(log.String(), "\n") {
+		if strings.Contains(line, "still waiting for the write lock load.lock.queue.lock") {
+			intervals++
+		}
+	}
+	if intervals < 2 {
+		t.Fatalf("queue guard messages = %d, want periodic reports: %s", intervals, log.String())
+	}
+}
+
+func TestTicketHeadUsesTicketQueueGuardReporter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "head-reporter.lock")
+	var log safeBuffer
+	ticket, err := JoinFIFOWithTimeout(context.Background(), path, "head caller", false, 20*time.Millisecond, &log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticket.Leave()
+	guardPath := path + ".queue.lock"
+	fl := flock.New(guardPath)
+	if err := fl.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	defer fl.Unlock()
+	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".queue.lock.*.lholder", []byte("head guard (write), pid 424242, since now"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseLive(noteLock, note)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Millisecond)
+	defer cancel()
+	_, err = ticket.Head(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Head queue guard wait error = %v", err)
+	}
+	if !strings.Contains(log.String(), "still waiting for the write lock head-reporter.lock.queue.lock") {
+		t.Fatalf("Head did not report to the ticket journal: %s", log.String())
+	}
+}
+
+func TestReleaseRemovesHolderNoteBeforeUnlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "release-order.lock")
+	lk, err := Acquire(context.Background(), path, time.Second, "release order", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkedBeforeUnlock := false
+	lk.beforeUnlock = func() error {
+		checkedBeforeUnlock = true
+		if _, err := os.Stat(lk.note); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("holder note still exists before unlock: %v", err)
+		}
+		probe := flock.New(path)
+		ok, err := probe.TryLock()
+		if err != nil {
+			return err
+		}
+		if ok {
+			_ = probe.Unlock()
+			return errors.New("flock was released before its holder note")
+		}
+		return nil
+	}
+	if err := lk.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if !checkedBeforeUnlock {
+		t.Fatal("Release did not check ordering before unlocking")
+	}
+}
+
+func TestRefuseAncestorHolderRechecksAfterProbe(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "replacement.lock")
+	fl := flock.New(path)
+	if err := fl.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	defer fl.Unlock()
+	start, err := currentProcessStartTime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, err := currentPIDNamespaceInode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := fmt.Sprintf("parent graft (write), pid %d, starttime %d, pidns %d, since %s", os.Getpid(), start, ns, time.Now().Format(time.RFC3339))
+	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", []byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = releaseLive(noteLock, note) }()
+	replacementText := fmt.Sprintf("other runner (write), pid %d, starttime %d, pidns %d, since %s", os.Getpid(), start+1, ns, time.Now().Format(time.RFC3339))
+	var replacementLock *flock.Flock
+	var replacement string
+	err = refuseAncestorHolderWith(path, Exclusive, func() error {
+		if err := releaseLive(noteLock, note); err != nil {
+			return err
+		}
+		replacementLock, replacement, err = createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", []byte(replacementText))
+		return err
+	})
+	if err != nil {
+		t.Fatalf("changed holder record caused ancestor refusal: %v", err)
+	}
+	if replacementLock != nil {
+		defer releaseLive(replacementLock, replacement)
 	}
 }
 
@@ -520,5 +1480,31 @@ func TestCreateLiveRetriesRemoved(t *testing.T) {
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, "*")); len(left) != 0 {
 		t.Errorf("files left: %v", left)
+	}
+}
+
+// Every waiter takes the queue guard for milliseconds on each poll: a guard
+// busy for less than the interval must not put a line in the caller's log
+// (a commit gate printed 294 lines in 10 minutes, 02.12).
+func TestQueueGuardBriefContentionIsSilent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "brief.lock")
+	other := flock.New(path + ".queue.lock")
+	if ok, err := other.TryLock(); err != nil || !ok {
+		t.Fatalf("holding the guard: %v %v", ok, err)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_ = other.Unlock()
+	}()
+	var log safeBuffer
+	g, err := queueGuardWithReport(t.Context(), path, queueWaitReporter{interval: time.Minute, log: &log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := log.String(); got != "" {
+		t.Fatalf("a guard busy for 50ms printed %q", got)
 	}
 }

@@ -1,9 +1,11 @@
 package deploystate
 
 import (
+	"bytes"
 	"context"
-	"io"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,7 +89,8 @@ func TestWaitForOthersReportsOneIntervalAfterManyPolls(t *testing.T) {
 		}
 	})
 	var intervals []time.Duration
-	err = WaitForOthers(context.Background(), time.Second, io.Discard, func(start, end time.Time) {
+	var output bytes.Buffer
+	err = WaitForOthers(context.Background(), 200*time.Millisecond, &output, func(start, end time.Time) {
 		intervals = append(intervals, end.Sub(start))
 	})
 	if err != nil {
@@ -96,7 +99,64 @@ func TestWaitForOthersReportsOneIntervalAfterManyPolls(t *testing.T) {
 	if len(intervals) != 1 {
 		t.Fatalf("reported %d wait intervals, want one: %v", len(intervals), intervals)
 	}
+	var reported time.Duration
+	for line := range strings.SplitSeq(output.String(), "\n") {
+		if !strings.Contains(line, "still waiting for deploy") {
+			continue
+		}
+		_, value, ok := strings.Cut(line, "waited ")
+		if ok {
+			fields := strings.Fields(value)
+			if len(fields) > 0 {
+				reported, err = time.ParseDuration(fields[0])
+				if err == nil {
+					break
+				}
+			}
+		}
+	}
+	if reported < 200*time.Millisecond {
+		t.Errorf("reported wait = %s; want at least 200ms in %q", reported, output.String())
+	}
 	if intervals[0] < hold-50*time.Millisecond || intervals[0] > hold+300*time.Millisecond {
 		t.Errorf("reported wait = %s, want about %s", intervals[0], hold)
 	}
+}
+
+func TestWaitForOthersHonorsContextCancellation(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	release, err := Register("/src/projectA", "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	go func() { done <- WaitForOthers(ctx, time.Minute, waitStartedWriter{started}, nil) }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("deploy wait did not report that it started")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("wait cancellation error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("deploy wait did not stop on cancellation")
+	}
+}
+
+type waitStartedWriter struct{ started chan<- struct{} }
+
+func (w waitStartedWriter) Write(p []byte) (int, error) {
+	select {
+	case w.started <- struct{}{}:
+	default:
+	}
+	return len(p), nil
 }

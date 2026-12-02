@@ -8,8 +8,10 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +23,70 @@ import (
 )
 
 type trimSignalWriter struct{ waiting chan struct{} }
+
+func TestGocacheExternalLockHolder(t *testing.T) {
+	path := os.Getenv("GRAFT_TEST_CACHE_LOCK_PATH")
+	if path == "" {
+		return
+	}
+	lk, err := lock.Acquire(context.Background(), path, time.Second, "synthetic-holder", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lk.Release()
+	for {
+		if _, err := os.Stat(os.Getenv("GRAFT_TEST_CACHE_LOCK_RELEASE")); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func externalCacheLockHolder(t *testing.T, path string) func() {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasePath := filepath.Join(t.TempDir(), "release")
+	cmd := exec.Command(exe, "-test.run=^TestGocacheExternalLockHolder$")
+	cmd.Env = append(os.Environ(), "GRAFT_TEST_CACHE_LOCK_PATH="+path, "GRAFT_TEST_CACHE_LOCK_RELEASE="+releasePath)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		holders, err := lock.Holders(path)
+		if err == nil && len(holders) > 0 && strings.Contains(holders[0], "synthetic-holder") {
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					_ = os.WriteFile(releasePath, nil, 0o600)
+					select {
+					case err := <-done:
+						if err != nil {
+							t.Errorf("cache lock holder: %v", err)
+						}
+					case <-time.After(3 * time.Second):
+						t.Error("cache lock holder did not stop")
+					}
+				})
+			}
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("cache lock holder exited before locking: %v", err)
+		default:
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	_ = os.WriteFile(releasePath, nil, 0o600)
+	<-done
+	t.Fatal("cache lock holder did not acquire lock")
+	return func() {}
+}
 
 var runtimeSocketSeq atomic.Uint64
 
@@ -45,59 +111,35 @@ func TestGocacheTrimSerializesCacheWalks(t *testing.T) {
 	dir, _ := makeTrimCache(t)
 	t.Setenv("GOCACHE", dir)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	entered := make(chan struct{}, 2)
-	release := make(chan struct{})
+	releaseHolder := externalCacheLockHolder(t, gocacheTrimLockPath(dir))
+	defer releaseHolder()
 	var calls atomic.Int32
 	previous := trimWithOptions
 	trimWithOptions = func(dir string, older time.Duration, now time.Time, opts gocache.Options) (gocache.Result, error) {
-		if calls.Add(1) == 1 {
-			entered <- struct{}{}
-			<-release
-		} else {
-			entered <- struct{}{}
-		}
+		calls.Add(1)
 		return gocache.TrimWithOptions(dir, older, now, opts)
 	}
 	t.Cleanup(func() { trimWithOptions = previous })
 
-	firstDone := make(chan error, 1)
-	go func() {
-		firstDone <- (&App{Stdout: io.Discard}).GocacheTrim(context.Background(), time.Hour, false, 0, 0, "none")
-	}()
-	<-entered
 	waiting := make(chan struct{}, 1)
-	secondDone := make(chan error, 1)
+	done := make(chan error, 1)
 	go func() {
-		secondDone <- (&App{Stdout: io.Discard, Stderr: trimSignalWriter{waiting}}).GocacheTrim(context.Background(), time.Hour, false, 0, 0, "none")
+		done <- (&App{Stdout: io.Discard, Stderr: trimSignalWriter{waiting}}).GocacheTrim(context.Background(), time.Hour, false, 0, 0, "none")
 	}()
 	select {
 	case <-waiting:
-	case <-entered:
-		close(release)
-		t.Fatal("second trim entered the cache walk without waiting for the lock")
 	case <-time.After(5 * time.Second):
-		close(release)
-		t.Fatal("second trim neither waited for the lock nor entered the cache walk")
+		t.Fatal("trim did not wait for the lock")
 	}
-	select {
-	case <-entered:
-		t.Fatal("second trim entered the cache walk while the first held the lock")
-	default:
+	if calls.Load() != 0 {
+		t.Fatal("trim entered the cache walk while another process held the lock")
 	}
-	close(release)
-	if err := <-firstDone; err != nil {
+	releaseHolder()
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("second trim did not enter the cache walk after lock release")
-	}
-	if err := <-secondDone; err != nil {
-		t.Fatal(err)
-	}
-	if calls.Load() != 2 {
-		t.Fatalf("trim calls = %d, want 2", calls.Load())
+	if calls.Load() != 1 {
+		t.Fatalf("trim calls = %d, want 1", calls.Load())
 	}
 }
 
@@ -105,14 +147,12 @@ func TestGocacheTrimRechecksFreeBelowAfterLock(t *testing.T) {
 	dir, _ := makeTrimCache(t)
 	t.Setenv("GOCACHE", dir)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	entered := make(chan struct{}, 1)
-	release := make(chan struct{})
+	releaseHolder := externalCacheLockHolder(t, gocacheTrimLockPath(dir))
+	defer releaseHolder()
 	var calls atomic.Int32
 	previousTrim, previousFree := trimWithOptions, freeSpace
 	trimWithOptions = func(dir string, older time.Duration, now time.Time, opts gocache.Options) (gocache.Result, error) {
 		calls.Add(1)
-		entered <- struct{}{}
-		<-release
 		return gocache.TrimWithOptions(dir, older, now, opts)
 	}
 	var measures atomic.Int32
@@ -124,34 +164,22 @@ func TestGocacheTrimRechecksFreeBelowAfterLock(t *testing.T) {
 	}
 	t.Cleanup(func() { trimWithOptions, freeSpace = previousTrim, previousFree })
 
-	firstDone := make(chan error, 1)
-	go func() {
-		firstDone <- (&App{Stdout: io.Discard}).GocacheTrim(context.Background(), time.Hour, false, 0, 0, "none")
-	}()
-	<-entered
 	waiting := make(chan struct{}, 1)
 	var out bytes.Buffer
-	secondDone := make(chan error, 1)
+	done := make(chan error, 1)
 	go func() {
-		secondDone <- (&App{Stdout: &out, Stderr: trimSignalWriter{waiting}}).GocacheTrim(context.Background(), time.Hour, false, 0, 80<<30, "none")
+		done <- (&App{Stdout: &out, Stderr: trimSignalWriter{waiting}}).GocacheTrim(context.Background(), time.Hour, false, 0, 80<<30, "none")
 	}()
 	select {
 	case <-waiting:
-	case <-entered:
-		close(release)
-		t.Fatal("second trim entered the cache walk without waiting for the lock")
 	case <-time.After(5 * time.Second):
-		close(release)
-		t.Fatal("second trim neither waited for the lock nor entered the cache walk")
+		t.Fatal("trim did not wait for the lock")
 	}
-	close(release)
-	if err := <-firstDone; err != nil {
+	releaseHolder()
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if err := <-secondDone; err != nil {
-		t.Fatal(err)
-	}
-	if calls.Load() != 1 || measures.Load() != 2 || !strings.Contains(out.String(), "nothing to do") {
+	if calls.Load() != 0 || measures.Load() != 2 || !strings.Contains(out.String(), "nothing to do") {
 		t.Fatalf("trim calls %d, measurements %d, output %q", calls.Load(), measures.Load(), out.String())
 	}
 }
@@ -161,11 +189,8 @@ func TestGocacheTrimLockWaitHonorsContextCancellation(t *testing.T) {
 	t.Setenv("GOCACHE", dir)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	path := gocacheTrimLockPath(dir)
-	holder, err := lock.Acquire(context.Background(), path, 0, "synthetic-holder", io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Release()
+	releaseHolder := externalCacheLockHolder(t, path)
+	defer releaseHolder()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	waiting := make(chan struct{}, 1)
@@ -173,10 +198,38 @@ func TestGocacheTrimLockWaitHonorsContextCancellation(t *testing.T) {
 	go func() {
 		done <- (&App{Stdout: io.Discard, Stderr: trimSignalWriter{waiting}}).GocacheTrim(ctx, time.Hour, false, 0, 0, "none")
 	}()
-	<-waiting
+	select {
+	case <-waiting:
+	case <-time.After(time.Second):
+		t.Fatal("trim did not start waiting for the cache lock")
+	}
 	cancel()
-	if err := <-done; err == nil {
-		t.Fatal("trim succeeded after context cancellation while waiting for lock")
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("trim succeeded after context cancellation while waiting for lock")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("trim did not stop after context cancellation")
+	}
+}
+
+func TestGocacheTrimSkipsWhenBoundedLockWaitExpires(t *testing.T) {
+	dir, _ := makeTrimCache(t)
+	t.Setenv("GOCACHE", dir)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	releaseHolder := externalCacheLockHolder(t, gocacheTrimLockPath(dir))
+	defer releaseHolder()
+	oldLimit := gocacheTrimLockMaxWait
+	gocacheTrimLockMaxWait = 50 * time.Millisecond
+	t.Cleanup(func() { gocacheTrimLockMaxWait = oldLimit })
+	var output bytes.Buffer
+	err := (&App{Stdout: io.Discard, Stderr: &output}).GocacheTrim(context.Background(), time.Hour, false, 0, 0, "none")
+	if err != nil {
+		t.Fatalf("trim after bounded lock wait: %v", err)
+	}
+	if !strings.Contains(output.String(), "gocache trim: skipped after waiting") {
+		t.Fatalf("missing skipped trim message: %q", output.String())
 	}
 }
 

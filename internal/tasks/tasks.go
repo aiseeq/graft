@@ -4086,7 +4086,7 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 	if err != nil {
 		rec.Time = time.Now()
 		rec.Project = r.project()
-		// A failure outside the processes (a missing key, a lock timeout)
+		// A failure outside the processes (a missing key, a cancelled lock wait)
 		// has no exit status of its own.
 		rec.Exit = f.exit
 		if rec.Exit == 0 {

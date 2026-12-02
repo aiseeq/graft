@@ -286,7 +286,7 @@ var goHintExceptions = []goHintException{
 	{"internal/app/stats_repo.go", "locating the graft worktree cache: %w", "error description of the cache location"},
 	{"internal/app/stats_repo.go", "resolving graft worktree cache %s: %w", "error description of the cache path"},
 	{"internal/app/stats_repo.go", "finding project %s relative to graft worktree cache %s: %w", "error description of the cache relationship"},
-	{"help.go", "graft deploys on this machine and names their project and target while waiting", "prose describing deploy lock behavior"},
+	{"help.go", "deployments started by graft on this machine", "prose describing deploy lock behavior"},
 	{"help.go", "A graft the command starts gets it too", "prose describing inherited memory limits"},
 	{"help.go", "graft takes the command along", "prose describing signal handling"},
 	{"help.go", "graft with the same signal", "prose describing exit status"},

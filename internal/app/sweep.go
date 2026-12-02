@@ -23,17 +23,29 @@ import (
 	"github.com/aiseeq/graft/v2/internal/jira"
 )
 
-// sweepEvery is how often graft commit sweeps a target; sweepTimeout bounds
-// that sweep, a reminder beside the commit and not part of it.
+// sweepEvery is how often graft commit sweeps a target, a reminder beside
+// the commit and not part of it.
+const sweepEvery = 24 * time.Hour
+
+// sweepTimeout bounds that reminder's sweep; tests can shorten it.
+var sweepTimeout = 3 * time.Minute
+
 const (
-	sweepEvery   = 24 * time.Hour
-	sweepTimeout = 3 * time.Minute
 	// sweepReads is how many items the sweep reads from Jira at once.
 	sweepReads = 8
 	// sweepMargin widens the walk that tells where a commit is, so a commit
 	// of the window behind an older merge is still found.
 	sweepMargin = 30 * 24 * time.Hour
 )
+
+func dailySweepTimeout() time.Duration {
+	if value, ok := os.LookupEnv("GRAFT_TEST_SWEEP_TIMEOUT"); ok {
+		if timeout, err := time.ParseDuration(value); err == nil && timeout > 0 {
+			return timeout
+		}
+	}
+	return sweepTimeout
+}
 
 // DeploySweep is graft deploy sweep <target>: it reads the commit the target
 // runs, as graft deploy check does, and reconciles the items with it; apply
@@ -144,7 +156,7 @@ func (a *App) dailySweepTarget(ctx context.Context, r *deployRun) {
 	} else if head == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
+	ctx, cancel := context.WithTimeout(ctx, dailySweepTimeout())
 	defer cancel()
 	// What the target runs is read again under the lock: a deploy the sweep
 	// waited for has recorded anew.

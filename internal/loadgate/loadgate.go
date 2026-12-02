@@ -30,31 +30,19 @@ import (
 
 const unlimitedPriorityBudget = time.Duration(1 << 62)
 
-// queueTimeout bounds an ordinary task's wait for the queue; Ctrl-C stops it
-// sooner. A priority task waits on past it with the same ticket
-// (acquireQueued). A variable for the tests.
-var queueTimeout = 24 * time.Hour
+// queueMessageInterval controls how often a task waiting for the queue reports
+// progress. A variable for the tests.
+var queueMessageInterval = 24 * time.Hour
 
 // waitsOn reports whether p is a deploy's priority, which waits for its
 // admission as long as it takes.
 func waitsOn(p *Priority) bool { return p != nil && !p.Unlimited }
 
-// acquireQueued waits for ticket's turn and takes the lock, as
-// ticket.Acquire with queueTimeout: an ordinary task, and one admitted past
-// the load (--past-load), fails past it; a deploy's task (waitOn) waits on
-// with the same ticket, its place kept, as long as its context lasts.
-func acquireQueued(ctx context.Context, waitOn bool, ticket *lock.Ticket, log io.Writer, quiet func() (bool, error)) (*lock.Lock, lock.FIFOWait, error) {
-	var seen lock.FIFOWait
-	for {
-		lk, w, err := ticket.Acquire(ctx, queueTimeout, log, quiet)
-		if seen.Behind == "" {
-			seen.Behind = w.Behind
-		}
-		seen.Quiet += w.Quiet
-		if !waitOn || !errors.Is(err, lock.ErrStillQueued) || ctx.Err() != nil {
-			return lk, seen, err
-		}
-	}
+// acquireQueued waits for ticket's turn and takes the lock. Every task keeps
+// its ticket and waits as long as its context lasts; queueMessageInterval is
+// only the interval between progress messages.
+func acquireQueued(ctx context.Context, ticket *lock.Ticket, log io.Writer, quiet func() (bool, error)) (*lock.Lock, lock.FIFOWait, error) {
+	return ticket.Acquire(ctx, queueMessageInterval, log, quiet)
 }
 
 // Why a heavy task waited, the keys of Waits.
@@ -709,7 +697,7 @@ func acquireSettle(ctx context.Context, m *machine, p *Priority, s *seat, settle
 		return "", start, nil
 	}
 	queueJoining(s.settlePath)
-	ticket, err := lock.JoinFIFO(ctx, s.settlePath, holder+" with settle", p != nil)
+	ticket, err := lock.JoinFIFOWithTimeout(ctx, s.settlePath, holder+" with settle", p != nil, queueMessageInterval, log)
 	if err != nil {
 		return "", start, err
 	}
@@ -748,13 +736,13 @@ func (m *machine) waitTurn(ctx context.Context, p *Priority, ticket *lock.Ticket
 	}
 	waitCtx, cancel := untilSpent(ctx, left, known)
 	defer cancel()
-	lk, w, err := acquireQueued(waitCtx, waitsOn(p), ticket, log, quiet)
+	lk, w, err := acquireQueued(waitCtx, ticket, log, quiet)
 	if !boundedWaitEnded(ctx, err) {
 		return lk, w, err
 	}
 	m.noteTurnWait(ctx, ticket, path, w)
 	m.spendWait(ctx, p, start, time.Now())
-	lk, more, err := acquireQueued(ctx, waitsOn(p), ticket, log, quiet)
+	lk, more, err := acquireQueued(ctx, ticket, log, quiet)
 	if w.Behind == "" {
 		w.Behind = more.Behind
 	}
@@ -852,7 +840,7 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 	s.quiet = quiet
 	queueJoining(lockPath)
 	queueAt := time.Now()
-	ticket, err := lock.JoinFIFO(ctx, lockPath, s.holder, p != nil)
+	ticket, err := lock.JoinFIFOWithTimeout(ctx, lockPath, s.holder, p != nil, queueMessageInterval, log)
 	if err == nil && s.loadQueueAt.IsZero() {
 		s.loadQueueAt = queueAt
 	}

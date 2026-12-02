@@ -2,7 +2,6 @@ package loadgate
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -385,13 +384,12 @@ func TestPriorityBudgetLockFailureWarns(t *testing.T) {
 	}
 }
 
-// TestPriorityWaitsPastQueueTimeout: a deploy's task waits for its turn past
-// queueTimeout, whatever its budget, with the same ticket, and takes the lock
-// once the holder gives it up; an ordinary task fails past it, as before.
-func TestPriorityWaitsPastQueueTimeout(t *testing.T) {
-	old := queueTimeout
-	queueTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { queueTimeout = old })
+// TestTasksWaitPastQueueMessageInterval keeps each task's ticket until it can
+// take the lock, regardless of priority.
+func TestTasksWaitPastQueueMessageInterval(t *testing.T) {
+	old := queueMessageInterval
+	queueMessageInterval = 100 * time.Millisecond
+	t.Cleanup(func() { queueMessageInterval = old })
 	for _, budget := range []time.Duration{0, time.Minute} {
 		t.Run(fmt.Sprintf("budget %s", budget), func(t *testing.T) {
 			setRunnable, _, _ := fakeMachine(t)
@@ -409,9 +407,9 @@ func TestPriorityWaitsPastQueueTimeout(t *testing.T) {
 			if err != nil || len(tickets) != 1 {
 				t.Fatalf("tickets = %v, %v; want the task's one", tickets, err)
 			}
-			notAdmitted(t, done, 5*queueTimeout, "the priority task past queueTimeout")
+			notAdmitted(t, done, 5*queueMessageInterval, "the priority task past its message interval")
 			if now, err := filepath.Glob(path + ".queue.*.lticket"); err != nil || !slices.Equal(now, tickets) {
-				t.Errorf("tickets past queueTimeout = %v, %v; want the same %v", now, err, tickets)
+				t.Errorf("tickets past message interval = %v, %v; want the same %v", now, err, tickets)
 			}
 			if err := holder.Release(); err != nil {
 				t.Fatal(err)
@@ -419,7 +417,7 @@ func TestPriorityWaitsPastQueueTimeout(t *testing.T) {
 			out := receiveOutcome(t, done, 5*time.Second, "the priority task after the holder")
 			defer releaseOutcome(t, out)
 			if out.err != nil {
-				t.Fatalf("admission past queueTimeout: %v", out.err)
+				t.Fatalf("admission after holder release: %v", out.err)
 			}
 		})
 	}
@@ -432,10 +430,27 @@ func TestPriorityWaitsPastQueueTimeout(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = holder.Release() }()
-		out := receiveOutcome(t, startPriorityWait("ordinary", nil, io.Discard, testLoad, path, ""), 5*time.Second, "the ordinary task")
+		log := newNoteLog()
+		done := startPriorityWait("ordinary", nil, log, testLoad, path, "")
+		awaitFiles(t, path+".queue.*.lticket", 1)
+		tickets, err := filepath.Glob(path + ".queue.*.lticket")
+		if err != nil || len(tickets) != 1 {
+			t.Fatalf("tickets = %v, %v; want the task's one", tickets, err)
+		}
+		notAdmitted(t, done, 3*queueMessageInterval, "the ordinary task past its message interval")
+		if now, err := filepath.Glob(path + ".queue.*.lticket"); err != nil || !slices.Equal(now, tickets) {
+			t.Fatalf("ordinary task tickets = %v, %v; want the same %v", now, err, tickets)
+		}
+		if !strings.Contains(log.String(), "still waiting for lock load.lock") {
+			t.Errorf("ordinary task did not report waiting past its message interval: %s", log.String())
+		}
+		if err := holder.Release(); err != nil {
+			t.Fatal(err)
+		}
+		out := receiveOutcome(t, done, 5*time.Second, "ordinary task after the holder")
 		releaseOutcome(t, out)
-		if !errors.Is(out.err, lock.ErrStillQueued) {
-			t.Fatalf("an ordinary task past queueTimeout = %v; want it still queued", out.err)
+		if out.err != nil {
+			t.Fatalf("ordinary task after holder release: %v", out.err)
 		}
 	})
 }

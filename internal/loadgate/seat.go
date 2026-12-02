@@ -22,9 +22,9 @@ import (
 type seat struct {
 	holder   string
 	priority bool
-	// waitsOn is set for a deploy's task: it waits past queueTimeout with
-	// the same tickets, and for the settle queue's guard beside the load
-	// lock no longer than guardWait.
+	// waitsOn is set for a deploy's task: it waits for admission without
+	// letting another deployment jump it, and for the settle queue's guard
+	// beside the load lock no longer than guardWait.
 	waitsOn      bool
 	quiet        func() (bool, error)
 	log          io.Writer
@@ -179,7 +179,7 @@ func (s *seat) rejoinLoad(ctx context.Context) (*lock.Ticket, error) {
 	if s.loadPlace != nil {
 		t, err = s.loadPlace.Rejoin(ctx)
 	} else {
-		t, err = lock.JoinFIFO(ctx, s.loadPath, s.holder, s.priority)
+		t, err = lock.JoinFIFOWithTimeout(ctx, s.loadPath, s.holder, s.priority, queueMessageInterval, s.log)
 	}
 	if err != nil {
 		return nil, err
@@ -205,7 +205,7 @@ func (s *seat) takeLoad(ctx context.Context, r *resumed) error {
 	if !ok {
 		r.waited = true
 		var w lock.FIFOWait
-		lk, w, err = acquireQueued(ctx, s.waitsOn, ticket, s.log, s.quiet)
+		lk, w, err = acquireQueued(ctx, ticket, s.log, s.quiet)
 		r.note(w)
 		if err != nil {
 			return err
@@ -234,7 +234,7 @@ func (s *seat) leaveLoad() error {
 // settling period holds the lock, and gives the lock up again: the seat takes
 // it only beside the load lock.
 func (s *seat) awaitSettleTurn(ctx context.Context, r *resumed) error {
-	lk, w, err := acquireQueued(ctx, s.waitsOn, s.settleTicket, s.log, nil)
+	lk, w, err := acquireQueued(ctx, s.settleTicket, s.log, nil)
 	r.note(w)
 	if err != nil {
 		return err

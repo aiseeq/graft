@@ -377,6 +377,7 @@ type Hooks struct {
 
 // Lock configures the per-repository commit lock.
 type Lock struct {
+	// Timeout is the interval between progress messages while waiting for a lock.
 	Timeout time.Duration `yaml:"timeout"`
 	// Scope of the commit lock: LockRepository (default) or LockWorktree.
 	Scope string `yaml:"scope"`

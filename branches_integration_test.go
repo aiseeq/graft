@@ -100,11 +100,12 @@ func TestCommitLockScope(t *testing.T) {
 			writeFile(t, filepath.Join(second, "b.txt"), "b\n")
 			switch scope {
 			case "repository":
-				out, code := f.exec(second, "", graftBin, "commit", "-m", "feat: second")
-				if code == 0 || !strings.Contains(out, "still held") {
-					t.Errorf("second worktree did not wait for the repository lock: %d\n%s", code, out)
-				}
+				cmd, out := f.start(second, "commit", "-m", "feat: second")
+				waitFor(t, func() bool { return strings.Count(out.String(), "still waiting for the write lock graft.lock") >= 2 })
 				writeFile(t, release, "")
+				if err := cmd.Wait(); err != nil {
+					t.Errorf("second commit after lock release: %v\n%s", err, out.String())
+				}
 			case "worktree":
 				// Both gates run at once: the second commit took its
 				// worktree's lock while the first holds its own.
