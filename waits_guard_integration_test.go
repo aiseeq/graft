@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/deploystate"
+	"github.com/gofrs/flock"
 )
 
 // TestWaitLimitsNeverFailARun exercises each wait through the built graft
@@ -23,6 +24,8 @@ func TestWaitLimitsNeverFailARun(t *testing.T) {
 	t.Run("heavy task waits for load lock", testWaitGuardLoadLock)
 	t.Run("commit waits for a commit waiting for the load lock", testWaitGuardQueuedCommitLock)
 	t.Run("deploy waits past load budget", testWaitGuardDeployLoad)
+	t.Run("deploy completes when its budget lock times out", testWaitGuardBudgetLock)
+	t.Run("deploy waits for a busy fingerprint reader after its deps", testWaitGuardFingerprint)
 	t.Run("merge after task finishes past timeout", testWaitGuardMergeAfter)
 	t.Run("service becomes ready past start timeout", testWaitGuardService)
 	t.Run("install waits past deploy lock timeout", testWaitGuardInstall)
@@ -175,6 +178,86 @@ func testWaitGuardDeployLoad(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(d.state, mark)); err != nil {
 			t.Fatalf("deploy marker: %v", err)
 		}
+	}
+}
+
+func testWaitGuardBudgetLock(t *testing.T) {
+	cache := t.TempDir()
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		cfg := deployConfig(state, q)
+		cfg = strings.Replace(cfg, "    test:\n      env: local\n", "    test:\n      env: local\n      deps: [build-heavy]\n", 1)
+		return cfg + `tasks:
+  build-heavy:
+    heavy: true
+    run: [[sh, -c, 'echo completed > ` + filepath.Join(state, "heavy-result") + `']]
+`
+	})
+	procDir := filepath.Join(d.state, "proc")
+	d.env = append(d.env, fakeMachine(t, procDir, 0), "XDG_CACHE_HOME="+cache)
+
+	budget := filepath.Join(t.TempDir(), "load-budget-synthetic")
+	for _, path := range []string{budget, budget + ".total"} {
+		if err := os.WriteFile(path, []byte("60000000000"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	guard := flock.New(budget + ".lock")
+	if err := guard.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = guard.Close() })
+	d.env = append(d.env, "GRAFT_LOAD_PRIORITY=synthetic deploy", "GRAFT_LOAD_BUDGET="+budget)
+
+	g := startGraft(t, d.fixture, "deploy", "test")
+	awaitSaid(t, g, "warning: deploy.load_wait budget not counted")
+	if err := guard.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	said := g.end(t)
+	if got := strings.Count(said, "warning: deploy.load_wait budget not counted"); got != 1 {
+		t.Fatalf("budget lock warnings = %d; want one:\n%s", got, said)
+	}
+	if strings.Contains(said, "deploy.load_wait: budget exhausted") {
+		t.Fatalf("budget lock timeout produced a spent-budget failure:\n%s", said)
+	}
+	for _, mark := range []string{"heavy-result", "test-version"} {
+		if _, err := os.Stat(filepath.Join(d.state, mark)); err != nil {
+			t.Fatalf("deploy marker %s: %v", mark, err)
+		}
+	}
+}
+
+// The limits a busy reader once had are minutes: the deploy package's tests
+// pass them on their own clock. Here the whole deploy goes on after the wait.
+func testWaitGuardFingerprint(t *testing.T) {
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		cfg := deployConfig(state, q)
+		cfg = strings.Replace(cfg, "    test:\n      env: local\n", "    test:\n      env: local\n      confirm: sudo\n      deps: [count]\n", 1)
+		return cfg + `tasks:
+  count:
+    run: [[sh, -c, 'echo ran >> ` + filepath.Join(state, "deps-ran") + `']]
+`
+	})
+	calls := d.fakeSudoScript(t, `case "$*" in
+-k) exit 0 ;;
+"-n -v") exit 1 ;;
+esac
+[ "$(grep -c -- '^-v' "$(dirname "$0")/calls")" -gt 1 ] && exit 0
+echo 'sudo: a terminal is required to read the password' >&2
+exit 1`)
+	list := filepath.Join(filepath.Dir(calls), "fprintd-list")
+	writeFile(t, list, "#!/bin/sh\necho ' - #0: right-index-finger'\n")
+	if err := os.Chmod(list, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g := startGraft(t, d.fixture, "deploy", "test")
+	awaitSaid(t, g, "the fingerprint reader looks busy")
+	g.end(t)
+	if got := readFile(t, filepath.Join(d.state, "deps-ran")); got != "ran\n" {
+		t.Errorf("deps ran %q, want once", got)
+	}
+	if _, err := os.Stat(filepath.Join(d.state, "test-version")); err != nil {
+		t.Errorf("the deploy did not finish after the wait: %v", err)
 	}
 }
 

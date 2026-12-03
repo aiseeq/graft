@@ -86,18 +86,17 @@ tasks:
     heavy: true
     tests: go
     env: {GRAFT_TEST_DOCKER: '1'}
-    # The root package took 602s on a busy machine (02.12, load 17-21), past
-    # go test's default 10m, which killed a finished acceptance run.
-    run: ['go test -json -p {threads} -count=1 -timeout 30m {args} ./...']
+    # -timeout 0 here and in the test tasks below: a limit throws away what has
+    # run. A long step is told every 30m; whoever waits decides after looking.
+    # The caller's -timeout in {args} wins.
+    run: ['go test -json -p {threads} -count=1 -timeout 0 {args} ./...']
   test-race:
     desc: all tests with the race detector
     test_db: true
     heavy: true
     tests: go
     env: {GRAFT_TEST_DOCKER: '1'}
-    # The root package alone takes ~9.5m under -race on a busy machine (17.11:
-    # 569s), past go test's default 10m; its speed is tracked in gate-over-limit.
-    run: ['go test -json -p {threads} -race -count=1 -timeout 30m ./...']
+    run: ['go test -json -p {threads} -race -count=1 -timeout 0 ./...']
   test-gate:
     desc: the gate's tests, all but the ones that create docker containers, run the go command against modules, wait on purpose or play the release, freeze, deploy, worktree and remote host scenarios (test-race in all runs those); the PostgreSQL ones skip here and run in test-gate-db
     # They pass on the user's remote_heavy host too (01.11: go test -short on
@@ -114,7 +113,7 @@ tasks:
     heavy: true
     tests: go
     run:
-      - [go, test, -json, -p, '{threads}', -short, -skip, '${GATE_SCENARIOS}', ./...]
+      - [go, test, -json, -p, '{threads}', -short, -timeout, '0', -skip, '${GATE_SCENARIOS}', ./...]
   test-scenarios:
     desc: the scenarios test-gate leaves out, in every package, so install does not take a commit whose scenarios nobody ran
     env: *gate-scenarios
@@ -122,13 +121,13 @@ tasks:
     heavy: true
     tests: go
     run:
-      - [go, test, -json, -p, '{threads}', -short, -run, '${GATE_SCENARIOS}', ./...]
+      - [go, test, -json, -p, '{threads}', -short, -timeout, '0', -run, '${GATE_SCENARIOS}', ./...]
   test-gate-db:
     desc: the gate's tests on the test database, the packages that read GRAFT_TEST_PG_DSN
     test_db: true
     heavy: true
     tests: go
-    run: ['go test -json -p {threads} -short ./internal/flags/ ./internal/testdb/ ./testdb/']
+    run: ['go test -json -p {threads} -short -timeout 0 ./internal/flags/ ./internal/testdb/ ./testdb/']
   smoke:
     desc: the commit gate
     run: [{task: fmt-check}, {task: vet}, {task: glint}, {task: test-gate}, {task: test-gate-db}]

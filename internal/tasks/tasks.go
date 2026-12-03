@@ -70,6 +70,10 @@ const ExecMemoryHighEnv = "GRAFT_EXEC_MEMORY_HIGH"
 // in under a memory ceiling: a graft they start may raise that ceiling.
 const HeldScopeEnv = "GRAFT_HEAVY_SCOPE"
 
+// longStepPeriod is how often the outermost graft says its step has not
+// finished.
+var longStepPeriod = 30 * time.Minute
+
 // ArgsPlaceholder in a step receives the arguments given after --.
 const ArgsPlaceholder = config.ArgsPlaceholder
 
@@ -99,6 +103,12 @@ type Runner struct {
 	Config     *config.Config
 	Stdout     io.Writer
 	Stderr     io.Writer
+	// notices is the Stderr the runner was made with: a line about a step
+	// that runs on goes there while Stderr is captured or probed.
+	notices io.Writer
+	// nested: another graft, here or on the machine this one's heavy work
+	// came from, started this one and tells of its long steps.
+	nested bool
 	// Stdin is given to steps; nil closes it (the gate: nothing may wait for
 	// input there).
 	Stdin io.Reader
@@ -313,11 +323,13 @@ const MessageFileEnv = "GRAFT_COMMIT_MESSAGE_FILE"
 func NewRunner(root string, cfg *config.Config, stdout, stderr io.Writer) *Runner {
 	return &Runner{
 		Root: root, Config: cfg, Stdout: stdout, Stderr: stderr,
-		lookup: dotenv.NewLookup(filepath.Join(root, cfg.DotEnv)),
-		done:   map[string]bool{},
-		held:   map[string]lock.Mode{},
-		Load:   userconfig.LoadSettings,
-		Limits: func() (userconfig.LimitSelection, error) { return userconfig.LimitSettingsFor(cfg.Limits) },
+		notices: stderr,
+		nested:  stats.Nested() || os.Getenv(HeavyOriginEnv) == "host",
+		lookup:  dotenv.NewLookup(filepath.Join(root, cfg.DotEnv)),
+		done:    map[string]bool{},
+		held:    map[string]lock.Mode{},
+		Load:    userconfig.LoadSettings,
+		Limits:  func() (userconfig.LimitSelection, error) { return userconfig.LimitSettingsFor(cfg.Limits) },
 	}
 }
 
@@ -3599,6 +3611,42 @@ const remoteLoadInterval = 5 * time.Second
 const remoteLoadTimeout = 5 * time.Second
 const remoteLoadStopWait = 100 * time.Millisecond
 
+// watchLongStep says, every longStepPeriod until stop, that the step has not
+// finished: nothing ends a step for its time, so whoever waits for it is told
+// to look at it. The outermost graft alone speaks.
+func (r *Runner) watchLongStep(source string) (stop func()) {
+	if r.nested || len(r.frames) == 0 {
+		return func() {}
+	}
+	what := r.frames[0].task + ": " + source
+	if r.frames[len(r.frames)-1].remote && r.remoteHeavy != nil {
+		what += " on " + r.remoteHeavy.Host
+	}
+	start, done, finished := time.Now(), make(chan struct{}), make(chan struct{})
+	ticker := time.NewTicker(longStepPeriod)
+	go func() {
+		defer close(finished)
+		defer ticker.Stop()
+		defer func() {
+			if p := recover(); p != nil {
+				fmt.Fprintf(r.Stderr, "graft: telling of a long step: panic: %v\n", p)
+			}
+		}()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				fmt.Fprintf(r.notices, "graft: %s has not finished in %s, still waiting for it (its waits included)\n", what, time.Since(start).Round(time.Second))
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-finished
+	}
+}
+
 type remoteLoadWatch struct {
 	stop     chan struct{}
 	done     chan struct{}
@@ -3778,9 +3826,11 @@ func (r *Runner) measureWithReason(ctx context.Context, cmd *exec.Cmd, source st
 	if r.stepStarted != nil {
 		r.stepStarted()
 	}
+	stopNotice := r.watchLongStep(source)
 	watch := stats.WatchProcess(cmd.Process.Pid)
 	remoteLoad, remoteLoadFailed := r.remoteStepLoad(ctx)
 	err := cmd.Wait()
+	stopNotice()
 	// A step that succeeded is not failed by a process that left its session
 	// and holds the step's output pipe.
 	if piped && errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {

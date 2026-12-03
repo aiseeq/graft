@@ -1843,6 +1843,15 @@ without its waits, graft prints `graft: over the limit: merge took 9m12s
 without waits, above 8m0s (user config limits.task)` after it, failed or
 not. Inner tasks and deps count in the outermost.
 
+Nothing ends a step for its time. While one runs on, the outermost graft says
+every 30 minutes `graft: smoke: go test ./... on pc has not finished in 1h0m0s,
+still waiting for it (its waits included)`, the host only for a `remote_heavy`
+step. The preparation of `test_db`, the built-in `install`, deploy commands and
+services are not steps and are not told of. To see whether a test package hangs,
+on the host the line names: `pgrep -af '\.test '`, then `ps -o etime,time -p
+PID` tells whether it still uses CPU. `kill -QUIT PID` prints the goroutines of
+the package and ends it: that is already stopping it.
+
 `graft stats --tests` reports the tests file instead: the 20 slowest
 top-level tests and packages by median wall time, with their runs, maximum
 and share of failed runs, the tests that failed in some runs (20 at most and

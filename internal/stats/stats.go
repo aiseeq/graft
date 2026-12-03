@@ -207,6 +207,9 @@ func StartRun() error {
 	return os.Setenv(EnvRun, run)
 }
 
+// Nested reports that another graft started this process's run.
+func Nested() bool { return parent != "" }
+
 // Usage is what one process or a group of them cost.
 type Usage struct {
 	Wall, User, Sys time.Duration
