@@ -300,3 +300,52 @@ func TestHeavyTaskRefusedAdmissionKeepsFrameReserve(t *testing.T) {
 		t.Fatal("the earlier step's reserve record is gone")
 	}
 }
+
+// TestHeavyExecRunsToItsEnd: graft exec --heavy whose scope systemd starts
+// late, past the reserve cap, or refuses, still runs its command to the end
+// and leaves no record behind.
+func TestHeavyExecRunsToItsEnd(t *testing.T) {
+	for name, refuse := range map[string]bool{"late entry": false, "refused": true} {
+		t.Run(name, func(t *testing.T) {
+			m := newHeavyMachine(t, refuse)
+			atMove := make(chan []string, 1)
+			if !refuse {
+				late := time.AfterFunc(8*settle, func() {
+					reserves, _ := m.records(t)
+					atMove <- reserves
+					m.write(t, "self/cgroup", "0::"+m.moved+"\n")
+				})
+				defer late.Stop()
+			}
+			var stderr bytes.Buffer
+			r := m.runner(&stderr)
+			dir := t.TempDir()
+			done := filepath.Join(dir, "done")
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			if err := r.Exec(ctx, dir, []string{"sh", "-c", `cat "` + m.procRoot + `/self/cgroup" > "` + done + `"`}, true, false); err != nil {
+				t.Fatalf("Exec: %v\n%s", err, stderr.String())
+			}
+			ranIn, err := os.ReadFile(done)
+			if err != nil {
+				t.Fatalf("the command did not run: %v\n%s", err, stderr.String())
+			}
+			want := "not moved into heavy scope"
+			if !refuse {
+				want = "moved from work.scope to graft-heavy-"
+				if reserves := <-atMove; len(reserves) != 1 {
+					t.Fatalf("reserves when systemd moved the task: %q; want the reserve whole", reserves)
+				}
+				if string(ranIn) != "0::"+m.moved+"\n" {
+					t.Fatalf("the command ran in %q; want it after the move to %q", ranIn, m.moved)
+				}
+			}
+			if !strings.Contains(stderr.String(), want) {
+				t.Fatalf("stderr %q; want %q", stderr.String(), want)
+			}
+			if reserves, admitted := m.records(t); len(reserves)+len(admitted) != 0 {
+				t.Fatalf("records after the task: %q %q; want none", reserves, admitted)
+			}
+		})
+	}
+}
