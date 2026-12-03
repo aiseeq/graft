@@ -2548,9 +2548,11 @@ remove the dormant entry once the feature is enabled and checked.
    attempt and asks again. Every 10 minutes it reports how long confirmation
    has been waiting; there is no time limit (Ctrl-C stops). When sudo
    says it needs a terminal and `fprintd-list` shows a finger enrolled for the
-   current user, another sudo is taken to hold the reader: graft asks again
-   every 3 seconds, for at most 2 minutes in a row (a host whose sudo does not
-   use the reader at all spends these 2 minutes too). Any other refusal ends
+   current user (or does not answer within 5 seconds), another sudo is taken to
+   hold the reader: graft asks again every 3 seconds for as long as that lasts,
+   and says so at first and every 10 minutes. A host whose sudo does not use the
+   reader at all looks the same and waits too: stop it and deploy from a
+   terminal, or set sudo up to ask the reader. Any other refusal ends
    the deploy, since nobody can type a password there. The reader is recognized
    by the messages of pam_fprintd, so sudo runs with `LC_ALL=C`.
    If the PAM auth stack uses `pam_faillock`'s `authfail`, a refused sudo

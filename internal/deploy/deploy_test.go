@@ -168,7 +168,7 @@ esac`)
 }
 
 func limitsOf(wait time.Duration) fingerprintLimits {
-	return fingerprintLimits{reportEvery: wait, busyWait: time.Minute, now: time.Now}
+	return fingerprintLimits{reportEvery: wait, now: time.Now}
 }
 
 func enrolledOK(context.Context) error { return nil }
@@ -233,8 +233,8 @@ func TestConfirmByFingerprintWaitsWhileTheReaderIsBusy(t *testing.T) {
 	if *calls != 3 {
 		t.Fatalf("attempts = %d, want 3", *calls)
 	}
-	if !strings.Contains(log.String(), "looks busy (attempt 2)") {
-		t.Errorf("log %q does not say the reader is busy", log.String())
+	if got := strings.Count(log.String(), "looks busy"); got != 1 || !strings.Contains(log.String(), "looks busy (attempt 1)") {
+		t.Errorf("log %q; want the busy reader said once", log.String())
 	}
 }
 
@@ -281,24 +281,51 @@ func clocked(steps ...clockedStep) (func(context.Context) (bool, []byte, error),
 	}, func() time.Time { return now }, &calls
 }
 
-func TestConfirmByFingerprintGivesUpOnAReaderBusyTooLong(t *testing.T) {
+// A reader busy for long does not end the run: the deploy's deps have passed,
+// and the wait says itself at the report interval only.
+func TestConfirmByFingerprintWaitsOutAReaderBusyForLong(t *testing.T) {
 	attempt, now, calls := clocked(
 		clockedStep{out: notAsked},
-		clockedStep{took: time.Minute, out: notAsked},
-		clockedStep{took: time.Minute, out: notAsked},
+		clockedStep{took: 9 * time.Minute, out: notAsked},
+		clockedStep{took: 9 * time.Minute, out: notAsked},
+		clockedStep{took: 24 * time.Hour, out: notAsked},
+		clockedStep{took: time.Minute, ok: true},
 	)
-	limits := fingerprintLimits{reportEvery: 10 * time.Minute, busyWait: 2 * time.Minute, now: now}
-	err := confirmByFingerprint(context.Background(), confirmTo, limits, &bytes.Buffer{}, enrolledOK, attempt)
-	if err == nil || !strings.Contains(err.Error(), "did not answer (busy for 2m0s)") {
-		t.Fatalf("err = %v, want the busy limit", err)
+	var log bytes.Buffer
+	limits := fingerprintLimits{reportEvery: 10 * time.Minute, now: now}
+	if err := confirmByFingerprint(context.Background(), confirmTo, limits, &log, enrolledOK, attempt); err != nil {
+		t.Fatalf("confirmByFingerprint: %v; want the busy reader waited out", err)
+	}
+	if *calls != 5 {
+		t.Fatalf("attempts = %d, want 5", *calls)
+	}
+	for said, want := range map[string]int{"looks busy": 3, "looks busy (attempt 1)": 1, "looks busy (attempt 3)": 1, "looks busy (attempt 4)": 1} {
+		if got := strings.Count(log.String(), said); got != want {
+			t.Errorf("%q said %d times, want %d:\n%s", said, got, want, log.String())
+		}
+	}
+}
+
+// A fprintd that does not answer in time says nothing about the finger: the
+// deploy asks again instead of ending.
+func TestConfirmByFingerprintWaitsOutASilentFprintd(t *testing.T) {
+	fakeFprintdList(t, "exec sleep 30")
+	attempt, calls := scripted(step{out: notAsked}, step{out: notAsked}, step{ok: true})
+	enrolled := func(ctx context.Context) error { return fingerprintEnrolledWithin(ctx, 50*time.Millisecond) }
+	var log bytes.Buffer
+	if err := confirmByFingerprint(context.Background(), confirmTo, limitsOf(time.Minute), &log, enrolled, attempt); err != nil {
+		t.Fatalf("confirmByFingerprint: %v; want the silent fprintd asked again", err)
+	}
+	if !strings.Contains(log.String(), "(attempt 1) (fprintd-list did not answer in 50ms)") {
+		t.Errorf("log %q does not say fprintd is silent", log.String())
 	}
 	if *calls != 3 {
 		t.Fatalf("attempts = %d, want 3", *calls)
 	}
 }
 
-// The reader answering ends the run of busy attempts, even past the limit.
-func TestConfirmByFingerprintReaderAnswerResetsTheBusyWait(t *testing.T) {
+// The reader answering ends a run of busy attempts: the next one is said anew.
+func TestConfirmByFingerprintReaderAnswerEndsTheBusyRun(t *testing.T) {
 	attempt, now, calls := clocked(
 		clockedStep{out: notAsked},
 		clockedStep{took: 90 * time.Second, out: notAsked},
@@ -307,12 +334,16 @@ func TestConfirmByFingerprintReaderAnswerResetsTheBusyWait(t *testing.T) {
 		clockedStep{took: 90 * time.Second, out: notAsked},
 		clockedStep{took: time.Second, ok: true},
 	)
-	limits := fingerprintLimits{reportEvery: 10 * time.Minute, busyWait: 2 * time.Minute, now: now}
-	if err := confirmByFingerprint(context.Background(), confirmTo, limits, &bytes.Buffer{}, enrolledOK, attempt); err != nil {
+	var log bytes.Buffer
+	limits := fingerprintLimits{reportEvery: 10 * time.Minute, now: now}
+	if err := confirmByFingerprint(context.Background(), confirmTo, limits, &log, enrolledOK, attempt); err != nil {
 		t.Fatalf("confirmByFingerprint: %v", err)
 	}
 	if *calls != 6 {
 		t.Fatalf("attempts = %d, want 6", *calls)
+	}
+	if got := strings.Count(log.String(), "looks busy"); got != 2 {
+		t.Errorf("busy said %d times, want once per run:\n%s", got, log.String())
 	}
 }
 
@@ -418,7 +449,7 @@ func TestConfirmByFingerprintPassesAfterFormerWaitLimit(t *testing.T) {
 		return true, nil, nil
 	}
 	var log bytes.Buffer
-	limits := fingerprintLimits{reportEvery: 10 * time.Minute, busyWait: time.Minute, now: func() time.Time { return now }}
+	limits := fingerprintLimits{reportEvery: 10 * time.Minute, now: func() time.Time { return now }}
 	if err := confirmByFingerprint(context.Background(), confirmTo, limits, &log, enrolledOK, attempt); err != nil {
 		t.Fatalf("confirmation after former wait limit: %v", err)
 	}
