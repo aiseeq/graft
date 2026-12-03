@@ -103,8 +103,15 @@ matching Go requirements in tracked `go.mod` files to the latest versions
 visible through the user's Go proxy settings, then tidies the module and
 refreshes an existing vendor tree. Set `modules.foreign_go: true` in the user
 config to also raise every other Go requirement, within its current major
-version; this does not affect npm dependencies. A failed foreign Go raise or
-one that changes the `go` or `toolchain` directive is rolled back with its
+version; if Go reports that one requested version conflicts with another
+module's requirement, graft removes that module's pin and retries, letting Go
+select a compatible version. Add a `replace` with no version on its left side
+for a foreign module to `go.mod` to keep the replacement source code in use;
+Go may still raise its `require` version as a transitive dependency, while
+builds use the version or source named by `replace`, and one for a single
+version stops applying then. Replaced modules are skipped as direct raise
+candidates. A failed foreign Go raise, a downgrade of an existing requirement,
+or a change to the `go` or `toolchain` directive is rolled back with its
 `go.sum` changes and reported as a warning, while raises of `modules.latest`
 remain. A `vendor/modules.txt` tree skips the foreign Go raise with a warning.
 Set `GRAFT_MODULES_HOLD=1` to skip all raises during `graft gate`. Graft also

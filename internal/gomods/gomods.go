@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -236,7 +237,7 @@ func raiseForeignFile(ctx context.Context, path, display, goPath string, env []s
 		}
 		return nil
 	}
-	if err := applyForeignUpgrades(ctx, path, display, goPath, env, args, upgraded, latest, snapshot, log, warning); err != nil {
+	if err := applyForeignUpgrades(ctx, path, display, goPath, env, args, upgraded, snapshot, log, warning); err != nil {
 		return err
 	}
 	return nil
@@ -284,11 +285,11 @@ func snapshotForeignFiles(path, display string, data []byte) (foreignSnapshot, e
 	return foreignSnapshot{goMod: data, goSum: sumData, goSumExists: sumExists, goDirective: goDirective, toolchain: toolchain}, nil
 }
 
-func applyForeignUpgrades(ctx context.Context, path, display, goPath string, env, args []string, upgraded []candidate, latest map[string]LatestModule, snapshot foreignSnapshot, log io.Writer, warning func(string, ...any)) error {
+func applyForeignUpgrades(ctx context.Context, path, display, goPath string, env, args []string, upgraded []candidate, snapshot foreignSnapshot, log io.Writer, warning func(string, ...any)) error {
 	rollback := func() error {
 		return restoreForeignFiles(path, display, snapshot)
 	}
-	out, stderr, runErr := execx.Run(ctx, filepath.Dir(path), goPath, env, args...)
+	out, stderr, runErr := runForeignGet(ctx, path, goPath, env, args)
 	if runErr == nil {
 		out, stderr, runErr = execx.Run(ctx, filepath.Dir(path), goPath, env, "mod", "tidy")
 	}
@@ -300,14 +301,11 @@ func applyForeignUpgrades(ctx context.Context, path, display, goPath string, env
 		warning("%s: foreign modules %s were rolled back: %s", display, candidateNames(upgraded), reason)
 		return nil
 	}
-	changed, err := os.ReadFile(path)
+	changedFile, err := readRaisedForeignMod(path, display, rollback)
 	if err != nil {
-		return fmt.Errorf("reading raised %s: %w", display, err)
+		return err
 	}
-	newGo, newToolchain, err := goDirectives(changed)
-	if err != nil {
-		return fmt.Errorf("%s after foreign raise: %w", display, err)
-	}
+	newGo, newToolchain := modfileDirectives(changedFile)
 	if newGo != snapshot.goDirective || newToolchain != snapshot.toolchain {
 		if err := rollback(); err != nil {
 			return err
@@ -315,40 +313,160 @@ func applyForeignUpgrades(ctx context.Context, path, display, goPath string, env
 		warning("%s: foreign modules %s were rolled back because go/toolchain directive changed", display, candidateNames(upgraded))
 		return nil
 	}
-	fmt.Fprintf(log, "graft: %s: raised foreign modules: %s\n", display, formatRaisedModules(upgraded, latest))
+	beforeFile, err := modfile.Parse(path, snapshot.goMod, nil)
+	if err != nil {
+		return errors.Join(fmt.Errorf("parsing original %s after foreign raise: %w", display, err), rollback())
+	}
+	actualVersions := make(map[string]string, len(changedFile.Require))
+	for _, req := range changedFile.Require {
+		actualVersions[req.Mod.Path] = req.Mod.Version
+	}
+	if downgraded := foreignDowngrade(beforeFile, actualVersions); downgraded != "" {
+		if err := rollback(); err != nil {
+			return err
+		}
+		warning("%s: foreign modules %s were rolled back because module %s was downgraded", display, candidateNames(upgraded), downgraded)
+		return nil
+	}
+	raised := make([]candidate, 0, len(upgraded))
+	actualLatest := make(map[string]LatestModule, len(upgraded))
+	for _, c := range upgraded {
+		if version := actualVersions[c.path]; version != "" && semver.Compare(version, c.version) > 0 {
+			raised = append(raised, c)
+			actualLatest[c.path] = LatestModule{Version: version}
+		}
+	}
+	if len(raised) != 0 {
+		fmt.Fprintf(log, "graft: %s: raised foreign modules: %s\n", display, formatRaisedModules(raised, actualLatest))
+	}
 	return nil
 }
 
+func runForeignGet(ctx context.Context, path, goPath string, env, args []string) (string, string, error) {
+	remaining := goGetPins(args)
+	command := append([]string(nil), args...)
+	var out, stderr string
+	var runErr error
+	for len(remaining) > 0 {
+		out, stderr, runErr = execx.Run(ctx, filepath.Dir(path), goPath, env, command...)
+		if runErr == nil {
+			return out, stderr, nil
+		}
+		conflict, ok := foreignVersionConflict(joinOutput(stderr, out, runErr), remaining)
+		if !ok {
+			return out, stderr, runErr
+		}
+		remaining = removeForeignPin(remaining, conflict)
+		command = removeGoGetPin(command, conflict)
+	}
+	return out, stderr, runErr
+}
+
+func removeForeignPin(pins []candidate, remove candidate) []candidate {
+	for i, pin := range pins {
+		if pin == remove {
+			return append(pins[:i], pins[i+1:]...)
+		}
+	}
+	return pins
+}
+
+func readRaisedForeignMod(path, display string, rollback func() error) (*modfile.File, error) {
+	changed, err := os.ReadFile(path)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("reading raised %s: %w", display, err), rollback())
+	}
+	f, err := modfile.Parse(path, changed, nil)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("parsing %s after foreign raise: %w", display, err), rollback())
+	}
+	return f, nil
+}
+
+func foreignDowngrade(before *modfile.File, actualVersions map[string]string) string {
+	for _, req := range before.Require {
+		if version, ok := actualVersions[req.Mod.Path]; ok && semver.Compare(version, req.Mod.Version) < 0 {
+			return req.Mod.Path
+		}
+	}
+	return ""
+}
+
+var foreignConflictPattern = regexp.MustCompile(`^go: \S+@\S+ (?:indirectly )?requires (\S+)@([^\s,]+), not (\S+)@([^\s]+)$`)
+
+func foreignVersionConflict(output string, pins []candidate) (candidate, bool) {
+	for line := range strings.SplitSeq(output, "\n") {
+		match := foreignConflictPattern.FindStringSubmatch(line)
+		if len(match) != 5 || match[1] != match[3] {
+			continue
+		}
+		for _, pin := range pins {
+			if pin.path == match[3] && pin.version == match[4] {
+				return pin, true
+			}
+		}
+	}
+	return candidate{}, false
+}
+
+func removeGoGetPin(args []string, pin candidate) []string {
+	out := make([]string, 0, len(args)-1)
+	for _, arg := range args {
+		path, version, found := strings.Cut(arg, "@")
+		if found && path == pin.path && version == pin.version {
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+func goGetPins(args []string) []candidate {
+	pins := make([]candidate, 0, len(args)-1)
+	for _, arg := range args {
+		path, version, found := strings.Cut(arg, "@")
+		if found {
+			pins = append(pins, candidate{path: path, version: version})
+		}
+	}
+	return pins
+}
+
+func modfileDirectives(f *modfile.File) (string, string) {
+	toolchain := ""
+	if f.Toolchain != nil {
+		toolchain = f.Toolchain.Name
+	}
+	goVersion := ""
+	if f.Go != nil {
+		goVersion = f.Go.Version
+	}
+	return goVersion, toolchain
+}
+
+// restoreForeignFiles puts both files back as the snapshot has them, each
+// whatever became of the other.
 func restoreForeignFiles(path, display string, snapshot foreignSnapshot) error {
 	sumPath := filepath.Join(filepath.Dir(path), "go.sum")
-	currentMod, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("reading %s before restore: %w", display, err)
-	}
-	if errors.Is(err, os.ErrNotExist) || !bytes.Equal(currentMod, snapshot.goMod) {
-		if err := os.WriteFile(path, snapshot.goMod, 0o666); err != nil {
-			return fmt.Errorf("restoring %s: %w", display, err)
-		}
-	}
+	modErr := restoreForeignFile(path, display, snapshot.goMod)
 	if snapshot.goSumExists {
-		currentSum, err := os.ReadFile(sumPath)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("reading %s go.sum before restore: %w", display, err)
-		}
-		if errors.Is(err, os.ErrNotExist) || !bytes.Equal(currentSum, snapshot.goSum) {
-			if err := os.WriteFile(sumPath, snapshot.goSum, 0o666); err != nil {
-				return fmt.Errorf("restoring %s go.sum: %w", display, err)
-			}
-		}
-	} else {
-		_, err := os.Stat(sumPath)
-		if err == nil {
-			if err := os.Remove(sumPath); err != nil {
-				return fmt.Errorf("removing raised %s go.sum: %w", display, err)
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("checking raised %s go.sum: %w", display, err)
-		}
+		return errors.Join(modErr, restoreForeignFile(sumPath, display+" go.sum", snapshot.goSum))
+	}
+	if err := os.Remove(sumPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(modErr, fmt.Errorf("removing raised %s go.sum: %w", display, err))
+	}
+	return modErr
+}
+
+// restoreForeignFile leaves a file that already reads as data unwritten: it
+// may be read only.
+func restoreForeignFile(path, display string, data []byte) error {
+	current, err := os.ReadFile(path)
+	if err == nil && bytes.Equal(current, data) {
+		return nil
+	}
+	if err := os.WriteFile(path, data, 0o666); err != nil {
+		return fmt.Errorf("restoring %s: %w", display, err)
 	}
 	return nil
 }
