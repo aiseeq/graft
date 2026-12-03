@@ -188,7 +188,7 @@ func TestDriftListening(t *testing.T) {
 // the socket only: readiness is asked over TCP, the way migrate connects.
 func TestReadyArgs(t *testing.T) {
 	d := &DB{Cfg: &config.TestDB{Container: "c", User: "app", Database: "app_test"}}
-	want := []string{"exec", "c", "pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "app_test"}
+	want := []string{"exec", "c", "pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "postgres"}
 	if got := d.readyArgs(); !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}

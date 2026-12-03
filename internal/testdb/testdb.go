@@ -326,9 +326,11 @@ func (d *DB) imageVolumes(ctx context.Context) ([]string, error) {
 // readyArgs ask the server over TCP: while the image's entrypoint
 // initializes a cluster (every start on tmpfs), a temporary server answers
 // on the socket only and then stops. Without a network the container still
-// has its loopback.
+// has its loopback. The database is postgres, which initdb creates: cleaning
+// may drop the configured one, and pg_isready then leaves a FATAL line in the
+// server's log.
 func (d *DB) readyArgs() []string {
-	return []string{"exec", d.Cfg.Container, "pg_isready", "-h", "127.0.0.1", "-U", d.Cfg.User, "-d", d.Cfg.Database}
+	return []string{"exec", d.Cfg.Container, "pg_isready", "-h", "127.0.0.1", "-U", d.Cfg.User, "-d", "postgres"}
 }
 
 func (d *DB) waitReady(ctx context.Context) error {

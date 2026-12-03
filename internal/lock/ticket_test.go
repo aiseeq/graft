@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -278,51 +279,56 @@ func TestTicketRejoinsAtItsPlace(t *testing.T) {
 }
 
 // TestQueueGuardComesThroughABusyGuard: a guard that another waiter takes
-// nine tenths of the time still comes within a second: the tries are close
+// nine tenths of the time still comes within two seconds: the tries are close
 // and at random times, not at a period that can keep meeting the other's.
 func TestQueueGuardComesThroughABusyGuard(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
-	stop := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		for {
-			select {
-			case <-stop:
-				done <- nil
-				return
-			default:
+	// Virtual time: how many polls fit in the two seconds does not depend on
+	// the load of the machine; that all some 180 of them meet the holder is a
+	// matter of one run in a hundred million.
+	synctest.Test(t, func(t *testing.T) {
+		stop := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			for {
+				select {
+				case <-stop:
+					done <- nil
+					return
+				default:
+				}
+				guard, err := queueGuard(context.Background(), path)
+				if err != nil {
+					done <- err
+					return
+				}
+				time.Sleep(9 * time.Millisecond)
+				if err := guard.Close(); err != nil {
+					done <- err
+					return
+				}
+				time.Sleep(time.Millisecond)
 			}
-			guard, err := queueGuard(context.Background(), path)
+		}()
+		defer func() {
+			close(stop)
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}()
+		for range 10 {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			guard, err := queueGuard(ctx, path)
+			cancel()
 			if err != nil {
-				done <- err
-				return
+				t.Fatalf("the guard did not come within two seconds of a busy one: %v", err)
 			}
-			time.Sleep(9 * time.Millisecond)
 			if err := guard.Close(); err != nil {
-				done <- err
-				return
+				t.Fatal(err)
 			}
-			time.Sleep(time.Millisecond)
+			time.Sleep(5 * time.Millisecond)
 		}
-	}()
-	defer func() {
-		close(stop)
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	}()
-	for range 5 {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		guard, err := queueGuard(ctx, path)
-		cancel()
-		if err != nil {
-			t.Fatalf("the guard did not come within a second of a busy one: %v", err)
-		}
-		if err := guard.Close(); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	})
 }
 
 // TestTicketAheadOfNamesTheTicketsBeforeIt: a ticket names the holders

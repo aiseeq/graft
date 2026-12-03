@@ -855,12 +855,12 @@ func reserveQueued(ctx context.Context, m *machine, p *Priority, kind string, l 
 }
 
 // acquireLoadQueue queues for the load lock and takes it; the seat keeps the
-// ticket until the admission.
-func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, start time.Time, behind string, log io.Writer) (*lock.Lock, string, bool, error) {
+// ticket until the admission, and the lock once it is taken.
+func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, start time.Time, behind string, log io.Writer) (string, bool, error) {
 	lockPath := s.loadPath
 	quiet, err := quietMode()
 	if err != nil {
-		return nil, behind, false, err
+		return behind, false, err
 	}
 	s.quiet = quiet
 	queueJoining(lockPath)
@@ -883,7 +883,7 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 	if lk == nil {
 		queueWaited = false
 	}
-	return lk, behind, queueWaited, err
+	return behind, queueWaited, err
 }
 
 // loadQueueResult counts the wait in the load queue, w, as the queue or quiet
@@ -912,7 +912,7 @@ func (m *machine) loadQueueResult(start time.Time, behind string, w lock.FIFOWai
 }
 
 func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l userconfig.MachineLoad, s *seat, cores float64, settleDuration time.Duration, start time.Time, behind string, log io.Writer) (Admission, func() error, error) {
-	lk, behind, queueWaited, err := acquireLoadQueue(ctx, m, p, s, start, behind, log)
+	behind, queueWaited, err := acquireLoadQueue(ctx, m, p, s, start, behind, log)
 	if err != nil {
 		return queuedFailure(m, behind, err, s)
 	}
@@ -933,7 +933,8 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 	}
 	// The admission left both queues and holds both locks: the load lock is
 	// handed over now, the settle lock after the settling period.
-	lk, s.loadLock = s.loadLock, nil
+	lk := s.loadLock
+	s.loadLock = nil
 	settleLock := s.settleLock
 	s.settleLock = nil
 	if err := loadLockRelease(lk); err != nil {

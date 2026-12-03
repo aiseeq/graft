@@ -1138,12 +1138,6 @@ func noteText(r *deployRun) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if r.takeBackActive {
-		if comment != "" {
-			comment += "\n\n"
-		}
-		comment += "Take-back reason: " + r.takeBackReason
-	}
 	return comment, nil
 }
 

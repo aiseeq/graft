@@ -1321,10 +1321,12 @@ dotenv_sets:                   # key lists several tasks and services share
   worktree and the gate,
   which guards the changes of the tree, run in place as before.
 
-  The copy is atomic and
-  executable, a running program keeps its old file, an identical file is
-  left alone (a symlink there, say to the build output, is replaced with a
-  file), and each file prints `graft: install: <name> <revision> ->
+  The copy is atomic, and executable when the source is, when it starts with
+  `#!` or when no `to` is named; a file that is none of these, like a systemd
+  unit sent to a `to` directory, keeps the source's mode, at most 0644. A
+  running program keeps its old file, an identical file whose executable bit
+  is right is left alone (a symlink there, say to the build output, is
+  replaced with a file), and each file prints `graft: install: <name> <revision> ->
   <path>`. After a successful `graft commit`, `graft release` or `graft merge`, graft warns
   if an installed Go binary is behind the current commit or latest reachable
   version tag; run `graft <task>` to update it. With `install.hosts` in the
@@ -2503,7 +2505,8 @@ remove the dormant entry once the feature is enabled and checked.
    Without `approved_release`, a deploy that takes back commits already
    deployed there stops before target actions and lists up to 20 commits.
    Use `--take-back --reason TEXT` when taking them back is intended; the
-   reason is recorded with the deployment and added to any Jira comment.
+   reason is recorded with the deployment and is not added to Jira comments,
+   which testers read.
    With `approved_release` (it needs `deployed_sha` and `release_notes.jira`),
    every commit going out, merges aside, must name an item that passes:
    with `statuses`, the item is in one of them, or in the statuses configured

@@ -522,7 +522,7 @@ func TestToolsInstallTakesOwnToolsAtLatest(t *testing.T) {
 		"GOPROXY="+proxy, "GOSUMDB=off", "GOPRIVATE=", "GONOPROXY=", "GONOSUMDB=", "GOFLAGS=-modcacherw",
 		"GOMODCACHE="+filepath.Join(t.TempDir(), "modcache"),
 		"PATH="+bin+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	out, code := f.graft("", "tools")
+	out, _ := f.graft("", "tools")
 	wantWarning := "graft: warning: tool fake pins our module " + tool + "; remove @vX… from go_install in .graft.yaml; modules.latest keeps our tools at the latest version"
 	if !strings.Contains(out, wantWarning) {
 		t.Errorf("tools lacks pin warning:\n%s", out)
@@ -534,12 +534,12 @@ func TestToolsInstallTakesOwnToolsAtLatest(t *testing.T) {
 	}
 	exe := "fake"
 
-	out, code = f.exec(f.work, "", "go", "version", "-m", filepath.Join(bin, exe))
+	out, code := f.exec(f.work, "", "go", "version", "-m", filepath.Join(bin, exe))
 	if code != 0 || !strings.Contains(out, tool+"\tv0.2.0") {
 		t.Errorf("installed build (exit %d):\n%s", code, out)
 	}
 	writeUserConfig(t, cfgDir, "modules: {latest: [example.com/foreign/]}\ntools: {bin_dir: "+yamlQuote(bin)+"}\n")
-	out, code = f.graft("", "tools")
+	out, _ = f.graft("", "tools")
 	if strings.Contains(out, "pins our module") {
 		t.Errorf("foreign module prefix warned:\n%s", out)
 	}

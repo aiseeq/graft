@@ -647,7 +647,7 @@ func writeTestModuleProxy(t *testing.T, root string, modules []string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := io.WriteString(body, string(modFile)); err != nil {
+			if _, err := body.Write(modFile); err != nil {
 				t.Fatal(err)
 			}
 			body, err = zw.Create(modulePath + "@" + version + "/x.go")

@@ -427,14 +427,14 @@ func TestDeploySweepAcceptedSubtasksStayPut(t *testing.T) {
 	}
 	d.git("push", "-q", "origin", trunk)
 	d.mustGraft("deploy", "swept")
-	out := d.mustGraft("deploy", "sweep", "swept")
+	d.mustGraft("deploy", "sweep", "swept")
 	d.jira.mu.Lock()
 	if d.jira.statuses["PROJ-81"] != "Testing" {
 		t.Errorf("moved without apply: %v", d.jira.statuses["PROJ-81"])
 	}
 	d.jira.mu.Unlock()
 
-	out = d.mustGraft("deploy", "sweep", "swept", "--apply")
+	out := d.mustGraft("deploy", "sweep", "swept", "--apply")
 	_, moved := d.jira.snapshot()
 	d.jira.mu.Lock()
 	defer d.jira.mu.Unlock()

@@ -5314,6 +5314,7 @@ func installCandidateNames(candidates []installCandidate) []string {
 type installCandidate struct {
 	name, revision, destination, source string
 	data                                []byte
+	mode                                os.FileMode
 	unchanged                           bool
 }
 
@@ -5366,17 +5367,30 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string)
 		return installCandidate{}, fmt.Errorf("install %s: reading file: %w", name, err)
 	}
 	dest := filepath.Join(destination, name)
-	unchanged, err := sameFile(dest, data)
+	mode := installMode(info.Mode().Perm(), data, to)
+	unchanged, err := sameFile(dest, data, mode)
 	if err != nil {
 		return installCandidate{}, fmt.Errorf("install destination %s: %w", dest, err)
 	}
-	return installCandidate{name: name, revision: rev, destination: dest, source: file, data: data, unchanged: unchanged}, nil
+	return installCandidate{name: name, revision: rev, destination: dest, source: file, data: data, mode: mode, unchanged: unchanged}, nil
 }
 
-// sameFile tells whether dest is a regular file holding data. A symlink is
-// never the same: it may lead to the build output, which the next build
-// changes behind the install, so the rename replaces the link with a file.
-func sameFile(dest string, data []byte) (bool, error) {
+// installMode is the mode a file is installed with: executable for a file
+// that is a program here, starts with #! or goes to the tools directory (to
+// empty), the source's own mode without execution, at most 0644, for the
+// rest, like a systemd unit.
+func installMode(source os.FileMode, data []byte, to string) os.FileMode {
+	if to == "" || source&0o111 != 0 || bytes.HasPrefix(data, []byte("#!")) {
+		return 0o755
+	}
+	return source & 0o644
+}
+
+// sameFile tells whether dest is a regular file holding data, executable when
+// mode is and only then. A symlink is never the same: it may lead to the build
+// output, which the next build changes behind the install, so the rename
+// replaces the link with a file.
+func sameFile(dest string, data []byte, mode os.FileMode) (bool, error) {
 	fi, err := os.Lstat(dest)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -5385,6 +5399,9 @@ func sameFile(dest string, data []byte) (bool, error) {
 		return false, fmt.Errorf("checking the installed file: %w", err)
 	}
 	if !fi.Mode().IsRegular() {
+		return false, nil
+	}
+	if (fi.Mode().Perm()&0o111 != 0) != (mode&0o111 != 0) {
 		return false, nil
 	}
 	existing, err := os.ReadFile(dest)
@@ -5399,7 +5416,7 @@ func (r *Runner) writeInstall(candidate installCandidate) error {
 		fmt.Fprintf(r.Stderr, "graft: install: %s %s unchanged: %s\n", candidate.name, shortRevision(candidate.revision), candidate.destination)
 		return nil
 	}
-	if err := installAtomic(candidate.destination, candidate.data); err != nil {
+	if err := installAtomic(candidate.destination, candidate.data, candidate.mode); err != nil {
 		return fmt.Errorf("install %s to %s: %w", candidate.name, candidate.destination, err)
 	}
 	fmt.Fprintf(r.Stderr, "graft: install: %s %s -> %s\n", candidate.name, shortRevision(candidate.revision), candidate.destination)
@@ -5432,7 +5449,7 @@ func shortRevision(rev string) string {
 	return rev
 }
 
-func installAtomic(dest string, data []byte) (err error) {
+func installAtomic(dest string, data []byte, mode os.FileMode) (err error) {
 	dir := filepath.Dir(dest)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("creating destination directory: %w", err)
@@ -5450,8 +5467,8 @@ func installAtomic(dest string, data []byte) (err error) {
 	if _, err = tmp.Write(data); err != nil {
 		return errors.Join(fmt.Errorf("writing temporary file: %w", err), tmp.Close())
 	}
-	if err = tmp.Chmod(0o755); err != nil {
-		return errors.Join(fmt.Errorf("setting executable mode: %w", err), tmp.Close())
+	if err = tmp.Chmod(mode); err != nil {
+		return errors.Join(fmt.Errorf("setting mode %s: %w", mode, err), tmp.Close())
 	}
 	if err = tmp.Close(); err != nil {
 		return fmt.Errorf("closing temporary file: %w", err)

@@ -70,7 +70,7 @@ func TestDeployCheckReportsTakeBackRefusal(t *testing.T) {
 	}
 }
 
-func TestDeployTakeBackRecordsReasonWithJiraComment(t *testing.T) {
+func TestDeployTakeBackRecordsReasonAwayFromJira(t *testing.T) {
 	d, _, _ := takeBackFixture(t, "test", "test-sha")
 	d.write("new-work.txt", "delivered work\n")
 	d.mustFixtureCommit("feat: PROJ-1 new work")
@@ -81,7 +81,7 @@ func TestDeployTakeBackRecordsReasonWithJiraComment(t *testing.T) {
 		t.Fatalf("deployment journal = %q", journal)
 	}
 	comments, _ := d.jira.snapshot()
-	if len(comments["PROJ-1"]) != 1 || !strings.Contains(comments["PROJ-1"][0], "Take-back reason: "+reason) {
+	if len(comments["PROJ-1"]) != 1 || strings.Contains(comments["PROJ-1"][0], reason) || strings.Contains(comments["PROJ-1"][0], "Take-back") {
 		t.Fatalf("Jira comments = %#v", comments["PROJ-1"])
 	}
 }

@@ -176,3 +176,72 @@ func TestInstallFreshnessNamesTheInstalledFile(t *testing.T) {
 		t.Errorf("unmatched glob over binaries of other repositories: %q, want nothing", got)
 	}
 }
+
+func TestInstallKeepsConfigurationFilesNotExecutable(t *testing.T) {
+	root, dest, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("GOBIN", bin)
+	files := map[string]struct {
+		body string
+		mode os.FileMode
+		want os.FileMode
+	}{
+		"unit.slice":  {"[Slice]\nIOWeight=10\n", 0o644, 0o644},
+		"private.cnf": {"key = value\n", 0o600, 0o600},
+		"group.cnf":   {"key = value\n", 0o664, 0o644},
+		"tool":        {"binary\n", 0o755, 0o755},
+		"script.sh":   {"#!/bin/sh\n", 0o644, 0o755},
+	}
+	for name, f := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(f.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(root, name), f.mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "add", ".")
+	gittest.Run(t, root, "commit", "-q", "-m", "files")
+	// What an older graft left: the same bytes, the executable bit wrong.
+	if err := os.WriteFile(filepath.Join(dest, "unit.slice"), []byte(files["unit.slice"].body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "tool"), []byte(files["tool"].body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	install := func(path, to string) {
+		t.Helper()
+		log.Reset()
+		r := &Runner{Root: root, Config: &config.Config{}, Stderr: &log}
+		if err := r.install(context.Background(), config.Step{Install: &config.InstallStep{Path: path, To: to}}, &config.Task{}); err != nil {
+			t.Fatalf("install: %v\n%s", err, log.String())
+		}
+	}
+	mode := func(path string) os.FileMode {
+		t.Helper()
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Mode().Perm()
+	}
+	install("unit.slice private.cnf group.cnf tool script.sh", dest)
+	for name, f := range files {
+		if got := mode(filepath.Join(dest, name)); got != f.want {
+			t.Errorf("%s installed with mode %o, want %o", name, got, f.want)
+		}
+	}
+	// The second run finds each file right.
+	install("unit.slice private.cnf group.cnf tool script.sh", dest)
+	if got := strings.Count(log.String(), " unchanged: "); got != len(files) {
+		t.Errorf("second install: %d files unchanged, want %d\n%s", got, len(files), log.String())
+	}
+	// Without to the file goes where programs live, whatever its mode.
+	install("unit.slice", "")
+	if got := mode(filepath.Join(bin, "unit.slice")); got != 0o755 {
+		t.Errorf("a file in the tools directory has mode %o, want 755", got)
+	}
+}
