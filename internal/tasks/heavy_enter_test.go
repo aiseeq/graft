@@ -21,14 +21,30 @@ import (
 // heavyMachine is a stand-in machine for a heavy task from its admission to
 // its move into its scope: a quiet /proc under procRoot that the load queue
 // measures, a cgroup tree with this process in a user scope, and busctl and
-// systemctl scripts first in PATH. The scope start fails when refuse is set,
-// and the unit is then not found; otherwise its start job stays queued until
-// the test moves the process.
+// systemctl scripts first in PATH. The scripts answer as the test's
+// fakeSystemd does, and only the test moves the process.
 type heavyMachine struct {
 	procRoot, moved, cache string
 }
 
-func newHeavyMachine(t *testing.T, refuse bool) *heavyMachine {
+// fakeSystemd is how the user manager answers: to the start of a heavy scope
+// and of its slice, in shell, and about the unit of the scope.
+type fakeSystemd struct{ scope, slice, unit string }
+
+var (
+	// lateStart queues the start job of the scope and leaves it there.
+	lateStart = fakeSystemd{"exit 0", "exit 0", "LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\nJob=9"}
+	// activating loses the answer to the call, with the unit on its way up.
+	activating = fakeSystemd{`echo "Call failed: synthetic lost answer" >&2; exit 1`, "exit 0", "LoadState=loaded\nActiveState=activating\nSubState=start\nResult=success\nJob="}
+	// startFailed loses the answer too, with the unit failed.
+	startFailed = fakeSystemd{`echo "Call failed: synthetic lost answer" >&2; exit 1`, "exit 0", "LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=resources\nJob="}
+	// scopeRefused makes no unit at all.
+	scopeRefused = fakeSystemd{`echo "Call failed: synthetic scope refusal" >&2; exit 1`, "exit 0", "LoadState=not-found\nActiveState=inactive\nSubState=dead\nResult=success\nJob="}
+	// sliceRefused has no slice for the scope.
+	sliceRefused = fakeSystemd{"exit 0", `echo "Call failed: synthetic slice refusal" >&2; exit 1`, "LoadState=not-found\nActiveState=inactive\nSubState=dead\nResult=success\nJob="}
+)
+
+func newHeavyMachine(t *testing.T, systemd fakeSystemd) *heavyMachine {
 	t.Helper()
 	m := &heavyMachine{procRoot: t.TempDir(), cache: t.TempDir()}
 	const source = "/user.slice/user-1000.slice/user@1000.service/app.slice/work.scope"
@@ -61,24 +77,20 @@ func newHeavyMachine(t *testing.T, refuse bool) *heavyMachine {
 	if err := os.WriteFile(filepath.Join(config, "akit", "pressure.yaml"), []byte("runnable: 22\nmax_io_full: 10\nmax_swap_kbs: 1024\nswap_window: 20ms\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	scopeAnswer, unit := "exit 0", "LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\nJob=9"
-	if refuse {
-		scopeAnswer = `echo "Call failed: synthetic scope refusal" >&2; exit 1`
-		unit = "LoadState=not-found\nActiveState=inactive\nSubState=dead\nResult=success\nJob="
-	}
 	bin := t.TempDir()
 	scripts := map[string]string{
 		"busctl": `#!/bin/sh
 echo "busctl $*" >> "$FAKE_DIR/calls"
 case "$*" in
-*graft-heavy-*.scope*) ` + scopeAnswer + ` ;;
+*graft-heavy-*.scope*) ` + systemd.scope + ` ;;
+*-graft.slice*) ` + systemd.slice + ` ;;
 esac
 exit 0
 `,
 		"systemctl": `#!/bin/sh
 echo "systemctl $*" >> "$FAKE_DIR/calls"
 case "$*" in
-*" show "*) printf '%s\n' "` + unit + `" ;;
+*" show "*) printf '%s\n' "` + systemd.unit + `" ;;
 *) exit 1 ;;
 esac
 `,
@@ -147,7 +159,7 @@ func (m *heavyMachine) runner(stderr io.Writer) *Runner {
 // of the admission stays whole until then, and the task goes on in the
 // scope.
 func TestHeavyTaskWaitsForLateScopeEntry(t *testing.T) {
-	m := newHeavyMachine(t, false)
+	m := newHeavyMachine(t, lateStart)
 	type seen struct {
 		reserves, admitted []string
 		record             string
@@ -196,7 +208,7 @@ func TestHeavyTaskWaitsForLateScopeEntry(t *testing.T) {
 // scope and has no unit of it; the task runs on where it is, says so, and
 // keeps its admission until it ends.
 func TestHeavyTaskRunsOutsideScopeSystemdRefuses(t *testing.T) {
-	m := newHeavyMachine(t, true)
+	m := newHeavyMachine(t, scopeRefused)
 	var stderr bytes.Buffer
 	r := m.runner(&stderr)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -222,7 +234,7 @@ func TestHeavyTaskRunsOutsideScopeSystemdRefuses(t *testing.T) {
 // TestHeavyTaskPanicInPlacementGivesAdmissionUp: a panic while the task is
 // placed, recovered above, leaves no held reserve or admission behind.
 func TestHeavyTaskPanicInPlacementGivesAdmissionUp(t *testing.T) {
-	m := newHeavyMachine(t, false)
+	m := newHeavyMachine(t, lateStart)
 	configureHeavy = func(context.Context, int, string, iosched.Request) (iosched.Placement, error) {
 		panic("synthetic placement panic")
 	}
@@ -259,7 +271,7 @@ func (w panicOnResume) Write(p []byte) (int, error) {
 // the start of its real reserve panics; recovered above, no reserve or
 // admission is left behind.
 func TestHeavyTaskPanicInReserveStartGivesAdmissionUp(t *testing.T) {
-	m := newHeavyMachine(t, false)
+	m := newHeavyMachine(t, lateStart)
 	dir := filepath.Join(m.cache, "graft")
 	t.Cleanup(func() {
 		if err := os.Chmod(dir, 0o700); err != nil {
@@ -287,7 +299,7 @@ func TestHeavyTaskPanicInReserveStartGivesAdmissionUp(t *testing.T) {
 // A step refused admission keeps the reserve record of an earlier heavy step
 // in the same frame: it took nothing that could be given up.
 func TestHeavyTaskRefusedAdmissionKeepsFrameReserve(t *testing.T) {
-	m := newHeavyMachine(t, false)
+	m := newHeavyMachine(t, lateStart)
 	r := m.runner(io.Discard)
 	earlier := &frame{task: ExecTask, reserveCores: 2, reserveRelease: func() error { return nil }}
 	r.frames = append(r.frames, earlier)
@@ -302,14 +314,25 @@ func TestHeavyTaskRefusedAdmissionKeepsFrameReserve(t *testing.T) {
 }
 
 // TestHeavyExecRunsToItsEnd: graft exec --heavy whose scope systemd starts
-// late, past the reserve cap, or refuses, still runs its command to the end
-// and leaves no record behind.
+// late, past the reserve cap, fails or refuses, still runs its command to the
+// end, stops no unit and leaves no record behind.
 func TestHeavyExecRunsToItsEnd(t *testing.T) {
-	for name, refuse := range map[string]bool{"late entry": false, "refused": true} {
+	const moved = "moved from work.scope to graft-heavy-"
+	for name, tt := range map[string]struct {
+		systemd fakeSystemd
+		want    string
+	}{
+		"queued job":    {lateStart, moved},
+		"activating":    {activating, moved},
+		"failed":        {startFailed, "ActiveState=failed"},
+		"scope refused": {scopeRefused, "synthetic scope refusal"},
+		"slice refused": {sliceRefused, "synthetic slice refusal"},
+	} {
 		t.Run(name, func(t *testing.T) {
-			m := newHeavyMachine(t, refuse)
+			m := newHeavyMachine(t, tt.systemd)
+			enters := tt.want == moved
 			atMove := make(chan []string, 1)
-			if !refuse {
+			if enters {
 				late := time.AfterFunc(8*settle, func() {
 					reserves, _ := m.records(t)
 					atMove <- reserves
@@ -330,9 +353,7 @@ func TestHeavyExecRunsToItsEnd(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the command did not run: %v\n%s", err, stderr.String())
 			}
-			want := "not moved into heavy scope"
-			if !refuse {
-				want = "moved from work.scope to graft-heavy-"
+			if enters {
 				if reserves := <-atMove; len(reserves) != 1 {
 					t.Fatalf("reserves when systemd moved the task: %q; want the reserve whole", reserves)
 				}
@@ -340,8 +361,17 @@ func TestHeavyExecRunsToItsEnd(t *testing.T) {
 					t.Fatalf("the command ran in %q; want it after the move to %q", ranIn, m.moved)
 				}
 			}
-			if !strings.Contains(stderr.String(), want) {
-				t.Fatalf("stderr %q; want %q", stderr.String(), want)
+			if !strings.Contains(stderr.String(), tt.want) {
+				t.Fatalf("stderr %q; want %q", stderr.String(), tt.want)
+			}
+			calls, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_DIR"), "calls"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, verb := range []string{"stop", "kill", "StopUnit", "KillUnit", "AbandonScope"} {
+				if strings.Contains(string(calls), verb) {
+					t.Fatalf("calls %q; want no %s", calls, verb)
+				}
 			}
 			if reserves, admitted := m.records(t); len(reserves)+len(admitted) != 0 {
 				t.Fatalf("records after the task: %q %q; want none", reserves, admitted)
