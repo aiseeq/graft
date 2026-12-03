@@ -322,6 +322,28 @@ tasks, `exec --heavy`, deploy, nested runs and runs started by other tools
 in the project's trees. The admission's `past_load` field reads
 `.graft.yaml past_load: REASON`; a `--past-load` on the command wins over the
 key. Remove the key when the instruction ends.
+
+akit's rush mode (`busy --rush`, see akit) puts one project first until its
+ticket closes; graft reads it with no flag or key. A heavy run in a tree of
+that project (a linked work tree too, and a clean clone standing in for one)
+queues as a deploy's does and passes the CPU load limit, as with `--past-load`.
+What it adds is a cap: the run passes while the expected cores of every
+admitted task still running on the machine, whoever's, and its own fit the
+machine's threads, or no admitted task runs. Past the cap it waits by the usual
+rules, first in the queue, and is not refused; `--past-load` and `past_load` do
+not lift the cap. The cap counts CPU cores only, not memory. The pause until
+the first CPU measure of the task admitted before stays, and so do quiet mode
+(which wins over rush), disk freeze, IO pressure, dirty/writeback limits,
+memory pressure while swapping and memory ceilings. Nothing running is
+stopped; runs of other projects wait by the usual rules, and their deploys
+queue with the rush runs in FIFO order. A run that waits already takes or loses
+its place within seconds of the mode's start or end, with no restart. A mode
+that cannot be read gives the usual rules and one warning per process. Where
+`remote_heavy` runs a task does not depend on rush, and a step on another host
+uses that host's ordinary queue. The admission's record of a run within the
+cap has `rush: "pass"`, whether or not the CPU was busy, `rush_project` and
+`rush_ticket`, not `past_load`; past the cap it has none of them.
+
 Ctrl-C, SIGTERM, or an unignored SIGHUP stops the wait and command. If both
 caller output pipes close, graft stops them too; deploy keeps its existing
 signal behavior.
@@ -3810,7 +3832,9 @@ available.
 
 `admissions.jsonl` records the `past_load` reason on an admitted override, along
 with the measurements available on that admission. The task and step records
-in `stats.jsonl` carry the same `past_load` field.
+in `stats.jsonl` carry the same `past_load` field. An admission the rush mode let
+past the CPU load limit has `rush`, `rush_project` and `rush_ticket` in
+`admissions.jsonl` instead; `stats.jsonl` keeps the field of the key.
 
 graft builds, tests and commits itself through its own `.graft.yaml`:
 

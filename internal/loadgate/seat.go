@@ -25,7 +25,10 @@ type seat struct {
 	// waitsOn is set for a deploy's task: it waits for admission without
 	// letting another deployment jump it, and for the settle queue's guard
 	// beside the load lock no longer than guardWait.
-	waitsOn      bool
+	waitsOn bool
+	// rush is the task's rush mode, which moves its tickets among the
+	// priority ones and back while it waits; nil is a task without it.
+	rush         *rushWatch
 	quiet        func() (bool, error)
 	log          io.Writer
 	settlePath   string
@@ -91,6 +94,7 @@ func (r *resumed) join(more resumed) {
 func (s *seat) resume(ctx context.Context) (resumed, error) {
 	var r resumed
 	for {
+		s.reclass(ctx, nil)
 		if s.awaitsSettleTurn() {
 			// Out of the load queue for its settle turn: that comes first.
 			r.waited = true
@@ -179,7 +183,7 @@ func (s *seat) rejoinLoad(ctx context.Context) (*lock.Ticket, error) {
 	if s.loadPlace != nil {
 		t, err = s.loadPlace.Rejoin(ctx)
 	} else {
-		t, err = lock.JoinFIFOWithTimeout(ctx, s.loadPath, s.holder, s.priority, queueMessageInterval, s.log)
+		t, err = lock.JoinFIFOWithTimeout(ctx, s.loadPath, s.holder, s.first(), queueMessageInterval, s.log)
 	}
 	if err != nil {
 		return nil, err
@@ -205,7 +209,7 @@ func (s *seat) takeLoad(ctx context.Context, r *resumed) error {
 	if !ok {
 		r.waited = true
 		var w lock.FIFOWait
-		lk, w, err = acquireQueued(ctx, ticket, s.log, s.quiet)
+		lk, w, err = s.acquire(ctx, ticket, s.quiet)
 		r.note(w)
 		if err != nil {
 			return err
@@ -234,7 +238,7 @@ func (s *seat) leaveLoad() error {
 // settling period holds the lock, and gives the lock up again: the seat takes
 // it only beside the load lock.
 func (s *seat) awaitSettleTurn(ctx context.Context, r *resumed) error {
-	lk, w, err := acquireQueued(ctx, s.settleTicket, s.log, nil)
+	lk, w, err := s.acquire(ctx, s.settleTicket, nil)
 	r.note(w)
 	if err != nil {
 		return err
@@ -433,7 +437,7 @@ func (m *machine) countResume(p *Priority, mark *time.Time, from time.Time, why 
 	}
 	// A seat can miss reserve and load readings while it waits to rejoin
 	// either FIFO queue, so an exit-hatch streak cannot span this interval.
-	m.resetExitHatchSeriesWith("handover", p != nil, now.Sub(m.exitHatchLast))
+	m.resetExitHatchSeriesWith("handover", m.inPriority(p), now.Sub(m.exitHatchLast))
 	if why != "" {
 		m.addWait(why, *mark, from)
 	}

@@ -35,6 +35,9 @@ type admissionRecord struct {
 	DiskFault        string             `json:"disk_fault,omitempty"`
 	Priority         bool               `json:"priority"`
 	PastLoad         string             `json:"past_load,omitempty"`
+	Rush             string             `json:"rush,omitempty"`
+	RushProject      string             `json:"rush_project,omitempty"`
+	RushTicket       string             `json:"rush_ticket,omitempty"`
 	LA1              *float64           `json:"la1,omitempty"`
 	Runnable         *float64           `json:"runnable,omitempty"`
 	Blocked          *int               `json:"blocked,omitempty"`
@@ -132,7 +135,10 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 		since := m.exitHatchSince
 		rec.ExitHatchSince = &since
 	}
-	if m.pastLoad != "" {
+	switch {
+	case m.rushPass:
+		rec.Rush, rec.RushProject, rec.RushTicket = "pass", m.rushState.rush.Project, m.rushState.rush.Ticket
+	case m.pastLoad != "" && !m.rushState.eligible:
 		rec.PastLoad = m.pastLoad
 	}
 	if !m.haveView {

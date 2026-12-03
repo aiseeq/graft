@@ -29,6 +29,7 @@ type Ticket struct {
 	report queueWaitReporter
 	once   sync.Once
 	err    error
+	left   bool
 }
 
 // JoinFIFO puts a ticket for the lock at path into its queue: ahead of the
@@ -149,9 +150,52 @@ func (t *Ticket) LeaveIfHeadAnd(ctx context.Context, also func() (bool, error)) 
 	return true, errors.Join(t.Leave(), guard.Close())
 }
 
+// Priority reports whether the ticket queues among the priority tickets.
+func (t *Ticket) Priority() bool {
+	return strings.HasPrefix(t.place, priorityPlace(t.path))
+}
+
+// SetPriority moves the ticket to the priority tickets, or back to the
+// ordinary ones, at its own number: among those it queues as if it had joined
+// there. The ticket's file is renamed under the queue guard, so the ticket is
+// never out of the queue nor in it twice, and an error leaves it where it
+// was. A ticket that left the queue takes the class for its Rejoin. It is not
+// for use beside a wait of the same ticket.
+func (t *Ticket) SetPriority(ctx context.Context, priority bool) (retErr error) {
+	if t.Priority() == priority {
+		return nil
+	}
+	ordinary, first := filepath.Base(t.path)+".queue.", priorityPlace(t.path)
+	from, to := ordinary, first
+	if !priority {
+		from, to = first, ordinary
+	}
+	place := to + strings.TrimPrefix(t.place, from)
+	if t.left {
+		t.place = place
+		return nil
+	}
+	guard, err := queueGuardWithReport(ctx, t.path, t.report)
+	if err != nil {
+		return fmt.Errorf("moving in the queue for %s: %w", t.path, err)
+	}
+	defer func() { retErr = errors.Join(retErr, guard.Close()) }()
+	name := filepath.Join(filepath.Dir(t.name), to+strings.TrimPrefix(filepath.Base(t.name), from))
+	if err := os.Rename(t.name, name); err != nil {
+		return fmt.Errorf("moving in the queue for %s: %w", t.path, err)
+	}
+	t.name, t.place = name, place
+	return nil
+}
+
+// priorityPlace begins the file names of the priority tickets queued for the
+// lock at path: they sort ahead of the digits an ordinary name has there.
+func priorityPlace(path string) string { return filepath.Base(path) + ".queue.-" }
+
 // Leave removes the ticket from the queue; later calls return the first
 // call's error.
 func (t *Ticket) Leave() error {
+	t.left = true
 	t.once.Do(func() {
 		if err := releaseLive(t.fl, t.name); err != nil {
 			t.err = fmt.Errorf("removing queue ticket for %s: %w", t.path, err)
@@ -193,7 +237,7 @@ func Ahead(ctx context.Context, path string, priority bool) ([]string, error) {
 	if err := errors.Join(readErr, guard.Close()); err != nil {
 		return nil, err
 	}
-	priorityTickets := filepath.Base(path) + ".queue.-"
+	priorityTickets := priorityPlace(path)
 	holders := make([]string, 0, len(queue))
 	for _, entry := range queue {
 		if priority && !strings.HasPrefix(filepath.Base(entry.path), priorityTickets) {

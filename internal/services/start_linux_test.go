@@ -354,6 +354,11 @@ func TestStopServiceAfterExec(t *testing.T) {
 	if strings.Contains(log.String(), "removing stale pid file") || serviceTestRunning(pid) {
 		t.Fatalf("service %d survived or was treated as stale: %s", pid, log.String())
 	}
+	// A service that names no start_timeout is not said to be starting on
+	// every turn of the wait: the wait would burn a core.
+	if strings.Contains(log.String(), "waiting for service readiness") {
+		t.Errorf("start reported without pause: %.300s", log.String())
+	}
 }
 
 func TestStopServiceWithLegacyStartRecord(t *testing.T) {

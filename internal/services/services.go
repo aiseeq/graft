@@ -4,6 +4,7 @@ package services
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -311,7 +312,8 @@ func (e serviceExitedBeforeReadyError) Unwrap() error { return errServiceExitedB
 
 func (m *Manager) waitStarted(ctx context.Context, s *config.Service, addr string, pid int, start string, waitResult chan error) error {
 	startedAt := time.Now()
-	deadline := time.NewTimer(s.StartTimeout)
+	report := cmp.Or(s.StartTimeout, config.DefaultStartTimeout)
+	deadline := time.NewTimer(report)
 	defer deadline.Stop()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
@@ -344,7 +346,7 @@ func (m *Manager) waitStarted(ctx context.Context, s *config.Service, addr strin
 				lastErr = err
 			}
 			m.logf("graft: waiting for service readiness (%s): waited %s; last check: %v\n", addr, time.Since(startedAt).Round(100*time.Millisecond), lastErr)
-			deadline.Reset(s.StartTimeout)
+			deadline.Reset(report)
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:

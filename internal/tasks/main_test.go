@@ -35,6 +35,12 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
+	// akit's modes of the machine (quiet, rush) must not reach the tests.
+	if err := os.Setenv("XDG_STATE_HOME", filepath.Join(cache, "state")); err != nil {
+		fmt.Fprintln(os.Stderr, "tasks test state:", err)
+		_ = os.RemoveAll(cache)
+		os.Exit(1)
+	}
 	indexDir := filepath.Join(cache, "graft", "gate-index")
 	if err := os.MkdirAll(indexDir, 0o700); err != nil {
 		fmt.Fprintln(os.Stderr, "tasks test gate index cache:", err)

@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -73,7 +74,8 @@ func (m *Manager) startUnit(ctx context.Context, name string, s *config.Service)
 		return fmt.Errorf("%s: %w (see graft logs %s)", name, err, name)
 	}
 	startedAt := time.Now()
-	nextReport := startedAt.Add(s.StartTimeout)
+	report := cmp.Or(s.StartTimeout, config.DefaultStartTimeout)
+	nextReport := startedAt.Add(report)
 	lastErr := fmt.Errorf("%s is not ready", s.SystemdUnit)
 	for {
 		ready, stateErr := checkUnitReadiness(ctx, name, s.SystemdUnit, addr)
@@ -89,7 +91,7 @@ func (m *Manager) startUnit(ctx context.Context, name string, s *config.Service)
 		}
 		if !time.Now().Before(nextReport) {
 			m.logf("graft: waiting for service readiness (%s): waited %s; last check: %v\n", s.SystemdUnit, time.Since(startedAt).Round(100*time.Millisecond), lastErr)
-			nextReport = time.Now().Add(s.StartTimeout)
+			nextReport = time.Now().Add(report)
 		}
 		timer := time.NewTimer(100 * time.Millisecond)
 		select {

@@ -27,6 +27,7 @@ func exitHatchMachine(now *time.Time, avg1, candidate float64) *machine {
 // hatch delay and more; update runs before each poll.
 func pollUntilAdmitted(t *testing.T, m *machine, path string, now *time.Time, update func()) {
 	t.Helper()
+	m.l.Poll = 5 * time.Second // the queue's own poll, not testLoad's: each one reads the reserves
 	if b, err := m.reservesBusy(path); err != nil || b.why != WhyReserve || !m.exitHatch || !m.exitHatchSince.Equal(*now) {
 		t.Fatalf("first check = %+v exitHatch=%v since=%s err=%v; want the exit hatch series to start", b, m.exitHatch, m.exitHatchSince, err)
 	}

@@ -237,6 +237,10 @@ func (l *TaskLock) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
+// DefaultStartTimeout is how often a service that does not name its
+// start_timeout is said to be starting still.
+const DefaultStartTimeout = 30 * time.Second
+
 // Service is a long-running local process graft starts in the background,
 // tracked by a pid file: the native-binary counterpart of a dev container.
 type Service struct {
@@ -753,7 +757,7 @@ func (c *Config) validateServices() error {
 			}
 		}
 		if s.StartTimeout == 0 {
-			s.StartTimeout = 30 * time.Second
+			s.StartTimeout = DefaultStartTimeout
 		}
 		if s.StopTimeout == 0 {
 			s.StopTimeout = 10 * time.Second

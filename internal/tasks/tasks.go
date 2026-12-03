@@ -4864,10 +4864,11 @@ func (r *Runner) admit(ctx context.Context, name string) (loadgate.Admission, fu
 	if ok {
 		priority = &p
 	}
+	options := []loadgate.Option{loadgate.HoldReserve(), loadgate.InRush(r.project())}
 	if name == ExecTask && (r.ExecSettle > 0 && r.ExecSettleLock != "" || r.ExecCores > 0) {
-		return loadgate.WaitWithSettle(ctx, name, r.kind(name), priority, l, lockPath, r.ExecSettleLock, r.ExecSettle, r.ExecCores, r.Stderr, r.pastLoad(), loadgate.HoldReserve())
+		return loadgate.WaitWithSettle(ctx, name, r.kind(name), priority, l, lockPath, r.ExecSettleLock, r.ExecSettle, r.ExecCores, r.Stderr, r.pastLoad(), options...)
 	}
-	return loadgate.Wait(ctx, name, r.kind(name), priority, l, lockPath, r.Stderr, r.pastLoad(), loadgate.HoldReserve())
+	return loadgate.Wait(ctx, name, r.kind(name), priority, l, lockPath, r.Stderr, r.pastLoad(), options...)
 }
 
 // pastLoad is the run's authorization to pass CPU load limits: the command's

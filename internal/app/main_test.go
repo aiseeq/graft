@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/akit/pressure"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 )
 
@@ -26,6 +27,12 @@ func TestMain(m *testing.M) {
 			_ = os.RemoveAll(cache)
 			os.Exit(1)
 		}
+	}
+	// akit's modes of the machine (quiet, rush) must not reach the tests.
+	if err := os.Setenv("XDG_STATE_HOME", filepath.Join(cache, "state")); err != nil {
+		fmt.Fprintln(os.Stderr, "app test state:", err)
+		_ = os.RemoveAll(cache)
+		os.Exit(1)
 	}
 	indexDir := filepath.Join(cache, "graft", "gate-index")
 	if err := os.MkdirAll(indexDir, 0o700); err != nil {
@@ -60,5 +67,17 @@ func TestGateIndexCacheIsIsolated(t *testing.T) {
 	}
 	if !info.IsDir() || info.Mode().Perm() != 0o700 {
 		t.Fatalf("gate index cache mode is %v, want private directory 0700", info.Mode())
+	}
+}
+
+// TestRushStateIsIsolated: the rush mode of the machine does not reach these
+// tests.
+func TestRushStateIsIsolated(t *testing.T) {
+	state, err := pressure.RushPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cache := os.Getenv("XDG_CACHE_HOME"); !strings.HasPrefix(state, cache+string(filepath.Separator)) {
+		t.Fatalf("rush mode state %s is not under the tests' own %s", state, cache)
 	}
 }

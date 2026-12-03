@@ -682,16 +682,16 @@ func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l user
 			p = &Priority{For: "graft " + name, Unlimited: true}
 		}
 	}
-	priority := p != nil
+	m.rushState = m.rush.fresh()
 	defer func() {
 		if retErr != nil {
-			m.recordRefused(retErr.Error(), admission, priority)
+			m.recordRefused(retErr.Error(), admission, m.inPriority(p))
 		} else {
-			m.recordAdmitted(admission, priority)
+			m.recordAdmitted(admission, m.inPriority(p))
 		}
 	}()
 	holder := "graft " + name + " (starting a heavy task)"
-	s := &seat{holder: holder, priority: priority, waitsOn: waitsOn(p), log: log, settlePath: settleLockPath, loadPath: lockPath}
+	s := &seat{holder: holder, priority: p != nil, rush: m.rush, waitsOn: waitsOn(p), log: log, settlePath: settleLockPath, loadPath: lockPath}
 	m.readEntryBudget(ctx, p)
 	behind, start, err := acquireSettle(ctx, m, p, s, settleDuration, holder, log)
 	if err != nil {
@@ -721,11 +721,11 @@ func acquireSettle(ctx context.Context, m *machine, p *Priority, s *seat, settle
 		return "", start, nil
 	}
 	queueJoining(s.settlePath)
-	ticket, err := lock.JoinFIFOWithTimeout(ctx, s.settlePath, holder+" with settle", p != nil, queueMessageInterval, log)
+	ticket, err := lock.JoinFIFOWithTimeout(ctx, s.settlePath, holder+" with settle", s.first(), queueMessageInterval, log)
 	if err != nil {
 		return "", start, err
 	}
-	settleLock, w, err := m.waitTurn(ctx, p, ticket, s.settlePath, start, log, nil)
+	settleLock, w, err := m.waitTurn(ctx, p, s, ticket, s.settlePath, start, nil)
 	// The wait counts as the queue whether the turn came or not.
 	if behind := w.Behind; behind != "" {
 		m.addWait(WhyQueue, start, time.Now())
@@ -747,7 +747,7 @@ func acquireSettle(ctx context.Context, m *machine, p *Priority, s *seat, settle
 // waits as long as it takes: when its deploy's budget runs out meanwhile, or
 // is out already and the lock is not free, it says so once and waits on with
 // the same ticket, its wait counted from start.
-func (m *machine) waitTurn(ctx context.Context, p *Priority, ticket *lock.Ticket, path string, start time.Time, log io.Writer, quiet func() (bool, error)) (*lock.Lock, lock.FIFOWait, error) {
+func (m *machine) waitTurn(ctx context.Context, p *Priority, s *seat, ticket *lock.Ticket, path string, start time.Time, quiet func() (bool, error)) (*lock.Lock, lock.FIFOWait, error) {
 	left, known, err := m.budgetLeft(ctx, p)
 	m.warnBudget(ctx, err)
 	if known && left <= 0 {
@@ -760,13 +760,13 @@ func (m *machine) waitTurn(ctx context.Context, p *Priority, ticket *lock.Ticket
 	}
 	waitCtx, cancel := untilSpent(ctx, left, known)
 	defer cancel()
-	lk, w, err := acquireQueued(waitCtx, ticket, log, quiet)
+	lk, w, err := s.acquire(waitCtx, ticket, quiet)
 	if !boundedWaitEnded(ctx, err) {
 		return lk, w, err
 	}
 	m.noteTurnWait(ctx, ticket, path, w)
 	m.spendWait(ctx, p, start, time.Now())
-	lk, more, err := acquireQueued(ctx, ticket, log, quiet)
+	lk, more, err := s.acquire(ctx, ticket, quiet)
 	if w.Behind == "" {
 		w.Behind = more.Behind
 	}
@@ -865,7 +865,7 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 	s.quiet = quiet
 	queueJoining(lockPath)
 	queueAt := time.Now()
-	ticket, err := lock.JoinFIFOWithTimeout(ctx, lockPath, s.holder, p != nil, queueMessageInterval, log)
+	ticket, err := lock.JoinFIFOWithTimeout(ctx, lockPath, s.holder, s.first(), queueMessageInterval, log)
 	if err == nil && s.loadQueueAt.IsZero() {
 		s.loadQueueAt = queueAt
 	}
@@ -873,7 +873,7 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 	var w lock.FIFOWait
 	if err == nil {
 		s.loadTicket = ticket
-		lk, w, err = m.waitTurn(ctx, p, ticket, lockPath, start, log, quiet)
+		lk, w, err = m.waitTurn(ctx, p, s, ticket, lockPath, start, quiet)
 	}
 	behind, queueWaited := m.loadQueueResult(start, behind, w)
 	if lk != nil {
@@ -925,7 +925,10 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 	if err != nil {
 		return queuedFailure(m, behind, err, s)
 	}
-	if m.pastLoad != "" {
+	switch {
+	case m.rushPass:
+		fmt.Fprintf(log, "graft: %s: passed CPU load limit by rush (%s)\n", m.name, m.rushState.note())
+	case m.passesCPU():
 		fmt.Fprintf(log, "graft: %s: passed CPU load limit by --past-load (%s)\n", m.name, m.pastLoad)
 	}
 	// The admission left both queues and holds both locks: the load lock is
@@ -967,7 +970,7 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 // the next reading, and is admitted only while its tickets head their queues:
 // a priority ticket that joined ahead of it goes first.
 func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath string) error {
-	m.admissionPriority = p != nil
+	m.admissionPriority = m.inPriority(p)
 	start, mark := m.now(), m.now()
 	spent := start
 	var said time.Time
@@ -993,6 +996,11 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 		if p != nil && waited {
 			spent = m.oweSince(spent)
 		}
+		if b.why == "" && m.rushMoved() {
+			// Judged by a mode that is over, or before one that began.
+			waited = true
+			continue
+		}
 		if b.why == "" {
 			yielded, err := m.yieldToPriority(ctx, p, &mark)
 			if err != nil {
@@ -1008,7 +1016,7 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 			return nil
 		}
 		// The measure or the reserves beside it: either keeps the task waiting.
-		m.recordWait(b, p != nil)
+		m.recordWait(b, m.inPriority(p))
 		m.lastWaitText = b.text
 		waited = true
 		if p != nil {
@@ -1080,11 +1088,20 @@ func (m *machine) yieldToPriority(ctx context.Context, p *Priority, mark *time.T
 }
 
 func (m *machine) measureOrReserve(ctx context.Context, fresh bool, lockPath string) (busyness, error) {
+	if err := m.readRushState(ctx, lockPath); err != nil {
+		return busyness{}, err
+	}
 	b, err := m.busy(ctx, fresh)
 	if err != nil {
 		return b, err
 	}
-	if m.pastLoad != "" {
+	if m.rushPass {
+		if b.why != "" {
+			return b, nil
+		}
+		return unmeasuredBusy(lockPath)
+	}
+	if m.passesCPU() {
 		return b, nil
 	}
 	reserve, err := m.reservesBusy(lockPath)
@@ -1320,7 +1337,7 @@ func (m *machine) reservesBusy(lockPath string) (busyness, error) {
 	m.decision.CandidateCapped = new(candidateCapped)
 	if task != "" {
 		m.resetExitHatchSeries("unmeasured_reserve")
-		return busyness{why: WhyReserve, text: fmt.Sprintf("waiting for the first CPU measure of %s", task), retryAt: retryAt}, nil
+		return waitsForMeasure(task, retryAt), nil
 	}
 	if sum == 0 {
 		return m.exitHatchBusy(candidateCapped, unseen), nil
@@ -1338,7 +1355,7 @@ func reserveCounts(lockPath string, m *machine) (float64, float64, string, time.
 	if err != nil {
 		return 0, 0, "", time.Time{}, err
 	}
-	task, retryAt, pending, err := firstUnmeasuredAdmission(lockPath, time.Now(), reserveWindow+reservePollInterval)
+	task, retryAt, pending, err := firstUnmeasuredNow(lockPath)
 	if err != nil {
 		return 0, 0, "", time.Time{}, err
 	}
@@ -1346,6 +1363,24 @@ func reserveCounts(lockPath string, m *machine) (float64, float64, string, time.
 		return sum, unseen, task, retryAt, nil
 	}
 	return sum, unseen, "", time.Time{}, nil
+}
+
+func firstUnmeasuredNow(lockPath string) (task string, retryAt time.Time, pending bool, err error) {
+	return firstUnmeasuredAdmission(lockPath, time.Now(), reserveWindow+reservePollInterval)
+}
+
+// unmeasuredBusy is the wait for the first CPU measure of a task admitted
+// just now, empty when there is none.
+func unmeasuredBusy(lockPath string) (busyness, error) {
+	task, retryAt, pending, err := firstUnmeasuredNow(lockPath)
+	if err != nil || !pending {
+		return busyness{}, err
+	}
+	return waitsForMeasure(task, retryAt), nil
+}
+
+func waitsForMeasure(task string, retryAt time.Time) busyness {
+	return busyness{why: WhyReserve, text: fmt.Sprintf("waiting for the first CPU measure of %s", task), retryAt: retryAt}
 }
 
 const exitHatchDelay = 3 * time.Minute
@@ -1538,11 +1573,9 @@ func unseenAdmittedCores(lockPath string, share func(admitted time.Time) float64
 	if err != nil {
 		return 0, err
 	}
-	byAdmission := make(map[string]admittedEstimate, len(files))
-	for _, file := range files {
-		if err := mergeAdmissionEstimate(byAdmission, file); err != nil {
-			return 0, err
-		}
+	byAdmission, err := admittedEstimates(files)
+	if err != nil {
+		return 0, err
 	}
 	var sum float64
 	for _, key := range slices.Sorted(maps.Keys(byAdmission)) {
@@ -1560,6 +1593,33 @@ func unseenAdmittedCores(lockPath string, share func(admitted time.Time) float64
 		}
 	}
 	return sum, nil
+}
+
+// expectedAdmittedCores counts the admitted tasks still running and the cores
+// expected of them, what the load average shows of them included.
+func expectedAdmittedCores(lockPath string) (records int, cores float64, err error) {
+	files, err := lock.LiveDataRaw(filepath.Dir(lockPath), admittedPattern(lockPath))
+	if err != nil {
+		return 0, 0, err
+	}
+	byAdmission, err := admittedEstimates(files)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, key := range slices.Sorted(maps.Keys(byAdmission)) {
+		cores += byAdmission[key].expected
+	}
+	return len(byAdmission), cores, nil
+}
+
+func admittedEstimates(files []lock.LiveFile) (map[string]admittedEstimate, error) {
+	byAdmission := make(map[string]admittedEstimate, len(files))
+	for _, file := range files {
+		if err := mergeAdmissionEstimate(byAdmission, file); err != nil {
+			return nil, err
+		}
+	}
+	return byAdmission, nil
 }
 
 func mergeAdmissionEstimate(byAdmission map[string]admittedEstimate, file lock.LiveFile) error {
@@ -2192,13 +2252,22 @@ type machineMeter interface {
 // machine reads what makes the machine busy for one task.
 type machine struct {
 	// holdReserve makes the admission's reserve start held (HoldReserve).
-	holdReserve              bool
-	l                        userconfig.MachineLoad
-	limits                   pressure.Limits
-	limitsErr                error
-	log                      io.Writer
-	name, kind               string
-	pastLoad                 string
+	holdReserve bool
+	l           userconfig.MachineLoad
+	limits      pressure.Limits
+	limitsErr   error
+	log         io.Writer
+	name, kind  string
+	pastLoad    string
+	// rush reads akit's rush mode for the task's work tree; rushState is
+	// what it gave for the last reading of the machine. rushPass is set when
+	// that reading passed the CPU load limit by it, the machine's threads
+	// taking the task beside rushCores of the rushRecords tasks admitted.
+	rush                     *rushWatch
+	rushState                rushState
+	rushPass                 bool
+	rushRecords              int
+	rushCores                float64
 	meter                    machineMeter
 	lastView                 pressure.Verdict
 	haveView                 bool
@@ -2474,7 +2543,8 @@ func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 }
 
 func (m *machine) withoutCPUPressure(v pressure.Verdict) pressure.Verdict {
-	if !m.ignoreCPUPressure && m.pastLoad == "" {
+	m.rushPass = m.rushState.eligible && m.rushFits(v.Load.Threads)
+	if !m.ignoreCPUPressure && !m.passesCPU() {
 		return v
 	}
 	skipped := v.Skipped

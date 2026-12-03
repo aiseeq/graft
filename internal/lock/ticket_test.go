@@ -200,12 +200,7 @@ func TestTicketRejoinsAtItsPlace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	join := func(holder string, priority bool) *Ticket {
 		t.Helper()
-		ticket, err := JoinFIFO(ctx, path, holder, priority)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = ticket.Leave() })
-		return ticket
+		return joinTicket(t, path, holder, priority)
 	}
 	join("before", false)
 	left := join("left", false)
