@@ -21,6 +21,7 @@ func TestWaitLimitsNeverFailARun(t *testing.T) {
 	}
 	t.Run("commit waits for repository lock", testWaitGuardCommitLock)
 	t.Run("heavy task waits for load lock", testWaitGuardLoadLock)
+	t.Run("commit waits for a commit waiting for the load lock", testWaitGuardQueuedCommitLock)
 	t.Run("deploy waits past load budget", testWaitGuardDeployLoad)
 	t.Run("merge after task finishes past timeout", testWaitGuardMergeAfter)
 	t.Run("service becomes ready past start timeout", testWaitGuardService)
@@ -82,6 +83,46 @@ func testWaitGuardCommitLock(t *testing.T) {
 	g.end(t)
 	if strings.TrimSpace(f.git("show", "HEAD:result.txt")) != "committed" {
 		t.Fatal("commit did not preserve its work")
+	}
+}
+
+// testWaitGuardQueuedCommitLock: a commit in one worktree whose gate waits for
+// the machine holds graft.lock, and the commit of another worktree waits for it
+// past lock.timeout; both end committed.
+func testWaitGuardQueuedCommitLock(t *testing.T) {
+	cache := t.TempDir()
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\nlock: {timeout: 1ms}\ntasks:\n  build:\n    heavy: true\n    run: [[sh, -c, 'true']]\ngate:\n  - task: build\n",
+	}, "origin")
+	f.mustPlainCommit("projectA setup")
+	second := filepath.Join(f.base, "second")
+	f.git("worktree", "add", "-q", "-b", "w/two", second)
+	f.env = append(f.env, "XDG_CACHE_HOME="+cache, fakeMachine(t, filepath.Join(t.TempDir(), "proc"), 0))
+	release := waitGuardHoldLock(t, filepath.Join(cache, "graft", "load.lock"))
+	f.write("a.txt", "a\n")
+	writeFile(t, filepath.Join(second, "b.txt"), "b\n")
+	first := startGraft(t, f, "commit", "-m", "feat: projectA first")
+	awaitSaid(t, first, "load.lock")
+	other, otherOut := f.start(second, "commit", "-m", "feat: projectA second")
+	t.Cleanup(func() { stopTestChild(other) })
+	waitFor(t, func() bool {
+		return strings.Count(otherOut.String(), "still waiting for the write lock graft.lock") >= 2
+	})
+	select {
+	case err := <-first.done:
+		t.Fatalf("the first commit ended (%v) with load.lock held:\n%s", err, first.out.String())
+	default:
+	}
+	release()
+	first.end(t)
+	if err := other.Wait(); err != nil {
+		t.Fatalf("second commit: %v\n%s", err, otherOut.String())
+	}
+	if got := f.gitIn(second, "show", "HEAD:b.txt"); got != "b" {
+		t.Errorf("second commit's b.txt = %q", got)
+	}
+	if got := f.git("show", "HEAD:a.txt"); got != "a" {
+		t.Errorf("first commit's a.txt = %q", got)
 	}
 }
 
