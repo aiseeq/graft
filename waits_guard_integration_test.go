@@ -1,0 +1,216 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/deploystate"
+)
+
+// TestWaitLimitsNeverFailARun exercises each wait through the built graft
+// binary. TestInstallWaitsForDeploy covers the install wait's basic behavior;
+// this case also holds it past the configured lock timeout.
+func TestWaitLimitsNeverFailARun(t *testing.T) {
+	if testing.Short() {
+		t.Skip("holds real waits past their configured timeout")
+	}
+	t.Run("commit waits for repository lock", testWaitGuardCommitLock)
+	t.Run("heavy task waits for load lock", testWaitGuardLoadLock)
+	t.Run("deploy waits past load budget", testWaitGuardDeployLoad)
+	t.Run("merge after task finishes past timeout", testWaitGuardMergeAfter)
+	t.Run("service becomes ready past start timeout", testWaitGuardService)
+	t.Run("install waits past deploy lock timeout", testWaitGuardInstall)
+}
+
+func waitGuardHoldLock(t *testing.T, path string) func() {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	ready, release := filepath.Join(dir, "held"), filepath.Join(dir, "release")
+	cmd := exec.Command("flock", path, "sh", "-c", `touch "$1"; n=0; while [ ! -e "$2" ] && [ $n -lt 6000 ]; do n=$((n+1)); sleep 0.01; done`, "sh", ready, release)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, nil, 0o600) // ends the shell flock started
+		stopTestChild(cmd)
+	})
+	waitFor(t, func() bool { return fileExists(ready) })
+	return func() {
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("lock holder: %v", err)
+		}
+	}
+}
+
+// awaitSaid waits until the graft says want: a line it prints only past the
+// limit under test. A graft that ended before saying it failed the guard.
+func awaitSaid(t *testing.T, g *runningGraft, want string) {
+	t.Helper()
+	waitFor(t, func() bool {
+		if strings.Contains(g.out.String(), want) {
+			return true
+		}
+		select {
+		case err := <-g.done:
+			t.Fatalf("%s ended (%v) before saying %q:\n%s", g.name(), err, want, g.out.String())
+		default:
+		}
+		return false
+	})
+}
+
+func testWaitGuardCommitLock(t *testing.T) {
+	f := tasksRepo(t, "lock:\n  timeout: 1ms\n", nil)
+	f.mustPlainCommit("projectA setup")
+	f.write("result.txt", "committed\n")
+	path := filepath.Join(f.work, ".git", "graft.lock")
+	release := waitGuardHoldLock(t, path)
+	g := startGraft(t, f, "commit", "-m", "projectA change")
+	awaitSaid(t, g, "still waiting for the write lock graft.lock")
+	release()
+	g.end(t)
+	if strings.TrimSpace(f.git("show", "HEAD:result.txt")) != "committed" {
+		t.Fatal("commit did not preserve its work")
+	}
+}
+
+func testWaitGuardLoadLock(t *testing.T) {
+	cache := t.TempDir()
+	f := tasksRepo(t, "lock:\n  timeout: 1ms\n", map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\nlock: {timeout: 1ms}\ntasks:\n  build:\n    heavy: true\n    run: [[sh, -c, 'echo completed > result.txt']]\n",
+	})
+	f.env = append(f.env, "XDG_CACHE_HOME="+cache, fakeMachine(t, filepath.Join(t.TempDir(), "proc"), 0))
+	path := filepath.Join(cache, "graft", "load.lock")
+	release := waitGuardHoldLock(t, path)
+	g := startGraft(t, f, "build")
+	awaitSaid(t, g, "load.lock")
+	// The queue reads no limit from the config; its own interval is a day,
+	// which the loadgate tests shorten. Here lock.timeout, which a wait for a
+	// lock once ended at, passes over a hundred times.
+	select {
+	case err := <-g.done:
+		t.Fatalf("the heavy task ended (%v) with load.lock held:\n%s", err, g.out.String())
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	g.end(t)
+	if got := strings.TrimSpace(f.read("result.txt")); got != "completed" {
+		t.Fatalf("task result = %q", got)
+	}
+}
+
+func testWaitGuardDeployLoad(t *testing.T) {
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		cfg := deployConfig(state, q)
+		cfg = strings.Replace(cfg, "  remote: origin\n", "  remote: origin\n  load_wait: {budget: 1ms, then: fail}\n", 1)
+		cfg = strings.Replace(cfg, "    test:\n      env: local\n", "    test:\n      env: local\n      deps: [build-heavy]\n", 1)
+		return cfg + `tasks:
+  build-heavy:
+    heavy: true
+    run: [[sh, -c, 'echo completed > ` + filepath.Join(state, "heavy-result") + `']]
+`
+	})
+	procDir := filepath.Join(d.state, "proc")
+	d.env = append(d.env, fakeMachine(t, procDir, 40))
+	g := startGraft(t, d.fixture, "deploy", "test")
+	awaitSaid(t, g, "deploy.load_wait: budget exhausted")
+	if said := g.out.String(); !strings.Contains(said, "deploy.load_wait.then") || !strings.Contains(said, "is ignored") {
+		t.Fatalf("missing ignored then warning:\n%s", said)
+	}
+	setRunnable(t, procDir, 0)
+	g.end(t)
+	for _, mark := range []string{"heavy-result", "test-version"} {
+		if _, err := os.Stat(filepath.Join(d.state, mark)); err != nil {
+			t.Fatalf("deploy marker: %v", err)
+		}
+	}
+}
+
+func testWaitGuardMergeAfter(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": `schema: 1
+version: {mode: none}
+gate: []
+merge:
+  after: [finish]
+  after_timeout: 1ms
+tasks:
+  finish:
+    run: [[sh, -c, 'echo started > after-started; n=0; while [ ! -e after-release ] && [ $n -lt 6000 ]; do n=$((n+1)); sleep 0.01; done; echo finished > after-result']]
+`,
+	})
+	f.mustPlainCommit("projectA base")
+	base := strings.TrimSpace(f.git("branch", "--show-current"))
+	f.git("checkout", "-q", "-b", "feature/PROJ-123")
+	f.write("change.txt", "projectA\n")
+	f.mustPlainCommit("projectA change")
+	f.git("checkout", "-q", base)
+	t.Cleanup(func() { _ = os.WriteFile(f.path("after-release"), nil, 0o600) })
+	g := startGraft(t, f, "merge", "feature/PROJ-123")
+	waitFor(t, func() bool { return fileExists(f.path("after-started")) })
+	awaitSaid(t, g, "still running")
+	f.write("after-release", "")
+	g.end(t)
+	if got := strings.TrimSpace(f.read("after-result")); got != "finished" {
+		t.Fatalf("merge task result = %q", got)
+	}
+}
+
+func testWaitGuardService(t *testing.T) {
+	port := freePort(t)
+	f := tasksRepo(t, "", map[string]string{".env": fmt.Sprintf("PORT=%d\n", port)})
+	f.write("serve-late.sh", "#!/bin/sh\nn=0; while [ ! -e ready-now ] && [ $n -lt 6000 ]; do n=$((n+1)); sleep 0.01; done\nexec "+yamlQuote(helperBin)+" serve 127.0.0.1:${PORT}\n")
+	f.write(".graft.yaml", f.read(".graft.yaml")+`services:
+  web:
+    run: [sh, serve-late.sh]
+    dotenv: [PORT]
+    addr: ':${PORT}'
+    pidfile: tmp/web.pid
+    log: tmp/web.log
+    start_timeout: 1ms
+`)
+	t.Cleanup(func() { f.graft("", "stop") })
+	t.Cleanup(func() { _ = os.WriteFile(f.path("ready-now"), nil, 0o600) })
+	g := startGraft(t, f, "start")
+	awaitSaid(t, g, "waiting for service readiness")
+	f.write("ready-now", "")
+	if said := g.end(t); !listeningOn(port) || !strings.Contains(said, "started web") {
+		t.Fatalf("service did not become ready:\n%s", said)
+	}
+}
+
+func fileExists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+func testWaitGuardInstall(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	dest := t.TempDir()
+	f := installRepoWaiting(t, dest, "1ms")
+	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
+	f.mustGraft("build")
+	release, err := deploystate.Register(f.work, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = release() })
+	g := startGraft(t, f, "install-only")
+	awaitSaid(t, g, "still waiting for deploy")
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	g.end(t)
+	if _, err := os.Stat(filepath.Join(dest, "tool")); err != nil {
+		t.Fatalf("installed tool: %v", err)
+	}
+}
