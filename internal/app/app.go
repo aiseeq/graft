@@ -95,7 +95,7 @@ func (a *App) printf(format string, args ...any) {
 
 // withLock runs fn holding the repository lock.
 func (a *App) withLock(ctx context.Context, path string, cfg *config.Config, holder string, fn func() error) error {
-	lk, err := lock.Acquire(ctx, path, cfg.Lock.Timeout, holder, a.Stderr)
+	lk, err := lock.AcquireFIFO(ctx, path, cfg.Lock.Timeout, holder, a.Stderr)
 	if err != nil {
 		return err
 	}

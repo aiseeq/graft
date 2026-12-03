@@ -441,7 +441,7 @@ func TestTasksWaitPastQueueMessageInterval(t *testing.T) {
 		if now, err := filepath.Glob(path + ".queue.*.lticket"); err != nil || !slices.Equal(now, tickets) {
 			t.Fatalf("ordinary task tickets = %v, %v; want the same %v", now, err, tickets)
 		}
-		if !strings.Contains(log.String(), "still waiting for lock load.lock") {
+		if !strings.Contains(log.String(), "still waiting for the write lock load.lock") {
 			t.Errorf("ordinary task did not report waiting past its message interval: %s", log.String())
 		}
 		if err := holder.Release(); err != nil {

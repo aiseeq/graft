@@ -32,7 +32,7 @@ func TestTicketKeepsItsPlaceWithoutTheLock(t *testing.T) {
 	}
 	results := make(chan fifoResult, 1)
 	go func() {
-		lk, err := acquireFIFOObserved(ctx, path, 10*time.Second, "second", io.Discard, nil, false)
+		lk, err := AcquireFIFO(ctx, path, 10*time.Second, "second", io.Discard)
 		results <- fifoResult{lock: lk, err: err}
 	}()
 	waitForTickets(t, path, 2)
@@ -134,6 +134,53 @@ func TestTicketAcquireWaitsPastMessageInterval(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("ticket did not acquire after its turn")
+	}
+}
+
+func TestTicketKeepsPlaceAfterLegacyPollTakesLock(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "graft.lock")
+	h, err := Acquire(ctx, path, time.Second, "H", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := JoinFIFO(ctx, path, "A", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Leave()
+	if err := h.Release(); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := Acquire(ctx, path, time.Second, "legacy poll", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bDone := make(chan fifoResult, 1)
+	go func() {
+		lk, err := AcquireFIFO(ctx, path, time.Second, "B", io.Discard)
+		bDone <- fifoResult{lock: lk, err: err}
+	}()
+	waitForTickets(t, path, 2)
+	if err := legacy.Release(); err != nil {
+		t.Fatal(err)
+	}
+	aLock, _, err := a.Acquire(ctx, time.Second, io.Discard, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	if err := aLock.Release(); err != nil {
+		t.Fatal(err)
+	}
+	b := receiveLock(t, bDone)
+	if b.err != nil {
+		t.Fatal(b.err)
+	}
+	if err := b.lock.Release(); err != nil {
+		t.Fatal(err)
 	}
 }
 

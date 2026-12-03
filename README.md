@@ -878,13 +878,16 @@ reason.
    hooks are not what `graft init` would install now: `core.hooksPath` not
    set to `hooks.dir` as written, or a shim missing or written by another
    graft.
-2. Take the repository lock. A second graft in the same repository (or in
-   another worktree of it) waits for the first, reporting the holder and elapsed
-   wait every `lock.timeout`. It waits until the lock is released or the command
-   is cancelled. The lock is an OS file lock and dies with its process.
-   With `lock.scope: worktree` each worktree has its own commit lock, so
-   agents in separate worktrees commit in parallel; `graft release` still
-   takes the repository lock, which the main worktree's commits share.
+2. Take a ticket for the repository lock. Grafts take `graft.lock` in ticket
+   order; a waiter reports the tickets ahead, the lock holder, and elapsed wait
+   every `lock.timeout`. It waits until the lock is released or the command is
+   cancelled. The lock is an OS file lock and dies with its process. An older
+   graft that polls the lock can pass a ticketed waiter once; that waiter keeps
+   its place and takes the lock before later ticketed grafts. With
+   `lock.scope: worktree` each worktree has its own commit lock and its own
+   ticket queue, so agents in separate worktrees commit in parallel;
+   `graft release` still takes the repository lock, which the main worktree's
+   commits share.
 3. Refuse if a rebase, cherry-pick or revert is in progress, if HEAD is
    detached, or if there is nothing to commit. A merge in progress, a
    conflict or `git merge --no-commit`, is finished as a commit of its own

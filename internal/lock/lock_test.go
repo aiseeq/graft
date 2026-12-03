@@ -359,7 +359,7 @@ func TestAcquireFIFO(t *testing.T) {
 	results := make(chan fifoResult, 1)
 	var secondLog safeBuffer
 	go func() {
-		lk, err := acquireFIFOObserved(context.Background(), path, 5*time.Second, "late", &secondLog, nil, false)
+		lk, err := AcquireFIFO(context.Background(), path, 5*time.Second, "late", &secondLog)
 		results <- fifoResult{lk, err}
 	}()
 	waitForTickets(t, path, 2)
@@ -410,7 +410,7 @@ func TestAcquireFIFOWaitReportsTicketAheadAtShortIntervals(t *testing.T) {
 	var log safeBuffer
 	done := make(chan error, 1)
 	go func() {
-		_, err := acquireFIFOObserved(ctx, path, 20*time.Millisecond, "later ticket", &log, nil, false)
+		_, err := AcquireFIFO(ctx, path, 20*time.Millisecond, "later ticket", &log)
 		done <- err
 	}()
 	deadline := time.Now().Add(time.Second)
@@ -523,7 +523,7 @@ func TestAcquireFIFOHeadBusyDoesNotLogEmptyQueueBehind(t *testing.T) {
 	defer releaseHolder()
 	firstResult := make(chan fifoResult, 1)
 	go func() {
-		lk, err := acquireFIFOObserved(context.Background(), path, 5*time.Second, "first", io.Discard, nil, false)
+		lk, err := AcquireFIFO(context.Background(), path, 5*time.Second, "first", io.Discard)
 		firstResult <- fifoResult{lock: lk, err: err}
 	}()
 	waitForTickets(t, path, 1)
@@ -533,7 +533,7 @@ func TestAcquireFIFOHeadBusyDoesNotLogEmptyQueueBehind(t *testing.T) {
 	lines := make(chan string, 8)
 	secondResult := make(chan fifoResult, 1)
 	go func() {
-		lk, err := acquireFIFOObserved(ctx, path, 5*time.Second, "second", logLines(lines), nil, false)
+		lk, err := AcquireFIFO(ctx, path, 5*time.Second, "second", logLines(lines))
 		secondResult <- fifoResult{lock: lk, err: err}
 	}()
 	waitForTickets(t, path, 2)
@@ -665,7 +665,7 @@ func TestAcquireFIFODropsDeadTicket(t *testing.T) {
 	results := make(chan fifoResult, 1)
 	var log safeBuffer
 	go func() {
-		lk, err := acquireFIFOObserved(context.Background(), path, 5*time.Second, "live", &log, nil, false)
+		lk, err := AcquireFIFO(context.Background(), path, 5*time.Second, "live", &log)
 		results <- fifoResult{lock: lk, err: err}
 	}()
 	for deadline := time.Now().Add(3 * time.Second); !strings.Contains(log.String(), "behind") && time.Now().Before(deadline); {

@@ -105,14 +105,13 @@ func TryAcquire(path, holder string) (*Lock, error) {
 	return &Lock{fl: fl, noteLock: noteLock, note: note}, nil
 }
 
-// acquireFIFOObserved queues a ticket for the lock at path, waits until it
-// heads the queue and the lock is free, takes the lock and leaves the queue:
-// one hold of a Ticket. quiet classifies the intervals it waits behind the
-// head (true when the head's blocker is quiet mode). Tickets are shared by
+// AcquireFIFO queues a ticket for the lock at path, waits until it heads the
+// queue and the lock is free, takes the lock and leaves the queue: one hold of
+// a Ticket. It refuses when an ancestor holds the lock. Tickets are shared by
 // processes through live files next to the lock, and the tickets no process
 // holds are removed while inspecting the queue.
-func acquireFIFOObserved(ctx context.Context, path string, timeout time.Duration, holder string, log io.Writer, quiet func() (bool, error), priority bool) (lk *Lock, retErr error) {
-	ticket, err := JoinFIFOWithTimeout(ctx, path, holder, priority, timeout, log)
+func AcquireFIFO(ctx context.Context, path string, timeout time.Duration, holder string, log io.Writer) (lk *Lock, retErr error) {
+	ticket, err := JoinFIFOWithTimeout(ctx, path, holder, false, timeout, log)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +124,7 @@ func acquireFIFOObserved(ctx context.Context, path string, timeout time.Duration
 			}
 		}
 	}()
-	lk, _, err = waitFIFO(ctx, path, timeout, ticket.name, holder, log, quiet)
+	lk, _, err = ticket.Acquire(ctx, timeout, log, nil)
 	return lk, err
 }
 
@@ -170,9 +169,9 @@ func waitFIFO(waitCtx context.Context, path string, timeout time.Duration, ticke
 		if !time.Now().Before(nextMessage) {
 			who := describeWait(path)
 			if ahead := queueAhead(queue, ticket); len(ahead) > 0 {
-				who = "queue ahead: " + strings.Join(ahead, "; ")
+				who = "queue ahead: " + strings.Join(ahead, "; ") + "; " + who
 			}
-			fmt.Fprintf(log, "graft: still waiting for lock %s (%s), waited %s\n", filepath.Base(path), who, time.Since(waitStart).Round(time.Millisecond))
+			fmt.Fprintf(log, "graft: still waiting for the %s lock %s (%s), waited %s\n", Exclusive, filepath.Base(path), who, time.Since(waitStart).Round(time.Millisecond))
 			nextMessage = time.Now().Add(interval)
 		}
 		if queue[0].path == ticket {

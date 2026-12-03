@@ -10,6 +10,8 @@ schema: 1
 limits: {gate: 3m, task: 12m}
 version:
   mode: git-tag
+# Commits of different worktrees wait for the load and run their gates at once.
+lock: {scope: worktree}
 # graft release refuses a tag over commits whose author or committer is not listed.
 release:
   authors: ["20417799+aiseeq@users.noreply.github.com"]
