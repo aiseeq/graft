@@ -44,6 +44,58 @@ func TestAcquireWaitsForHolder(t *testing.T) {
 	}
 }
 
+func TestAcquireModeReportsSameProcessHolderByName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "same-process-mode.lock")
+	holderReady := make(chan struct{})
+	holderRelease := make(chan struct{})
+	holderDone := make(chan error, 1)
+	go func() {
+		lk, err := AcquireMode(context.Background(), path, Exclusive, time.Second, "runner goroutine", io.Discard)
+		if err != nil {
+			holderDone <- err
+			return
+		}
+		close(holderReady)
+		<-holderRelease
+		holderDone <- lk.Release()
+	}()
+	select {
+	case <-holderReady:
+	case err := <-holderDone:
+		t.Fatalf("same-process holder acquire: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("same-process holder did not acquire lock")
+	}
+	defer func() {
+		close(holderRelease)
+		if err := <-holderDone; err != nil {
+			t.Errorf("release same-process holder: %v", err)
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var log safeBuffer
+	waiter := make(chan error, 1)
+	go func() {
+		_, err := AcquireMode(ctx, path, Exclusive, 25*time.Millisecond, "waiting goroutine", &log)
+		waiter <- err
+	}()
+	const still = "still waiting for the write lock same-process-mode.lock (held by this process, runner goroutine (write), pid "
+	deadline := time.Now().Add(time.Minute)
+	for !strings.Contains(log.String(), "still waiting") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-waiter; !errors.Is(err, context.Canceled) {
+		t.Fatalf("same-process AcquireMode wait error = %v", err)
+	}
+	got := log.String()
+	if !strings.Contains(got, "graft: waiting for the write lock same-process-mode.lock (held by this process, runner goroutine (write), pid ") || !strings.Contains(got, still) {
+		t.Fatalf("same-process holder not named in initial and progress messages: %s", got)
+	}
+}
+
 // TestExternalLockHolderProcess is the subprocess used by tests that need a
 // lock holder unrelated to the waiter process.
 func TestExternalLockHolderProcess(t *testing.T) {

@@ -293,6 +293,7 @@ func TestInstallWaitsPastMessageIntervalForDeploy(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	message := out.String()
+	unchangedWhileWaiting := bytes.Equal(readBytes(t, installed), before)
 	releaseErr := release()
 	waitErr := cmd.Wait()
 	if releaseErr != nil {
@@ -303,6 +304,9 @@ func TestInstallWaitsPastMessageIntervalForDeploy(t *testing.T) {
 	}
 	if !strings.Contains(message, "project "+f.work+" target release") || !strings.Contains(message, "still waiting for deploy") {
 		t.Fatalf("install did not report the active deployment before release:\n%s", message)
+	}
+	if !unchangedWhileWaiting {
+		t.Fatal("install replaced the binary while the deployment was still active")
 	}
 	if bytes.Equal(readBytes(t, installed), before) {
 		t.Fatal("install did not replace the binary after the deployment released")

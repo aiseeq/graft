@@ -554,7 +554,7 @@ func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Du
 		interval = retryDelay
 	}
 	nextMessage := start.Add(interval)
-	fmt.Fprintf(log, "graft: waiting for the %s lock %s (%s)\n", mode, filepath.Base(path), Describe(path))
+	fmt.Fprintf(log, "graft: waiting for the %s lock %s (%s)\n", mode, filepath.Base(path), describeWait(path))
 	quietWaited := time.Duration(0)
 	for {
 		try := fl.TryLock
@@ -572,7 +572,7 @@ func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Du
 			return 0, quietWaited, waitedBehind, err
 		}
 		if !time.Now().Before(nextMessage) {
-			fmt.Fprintf(log, "graft: still waiting for the %s lock %s (%s), waited %s\n", mode, filepath.Base(path), Describe(path), time.Since(start).Round(time.Millisecond))
+			fmt.Fprintf(log, "graft: still waiting for the %s lock %s (%s), waited %s\n", mode, filepath.Base(path), describeWait(path), time.Since(start).Round(time.Millisecond))
 			nextMessage = time.Now().Add(interval)
 		}
 		intervalStart := time.Now()
@@ -732,18 +732,16 @@ func describeWait(path string) string {
 		return "holders unknown: " + err.Error()
 	}
 	for i, holder := range holders {
-		identity, ok, parseErr := holderIdentity(holder)
-		if parseErr != nil {
-			return "holder identity unknown: " + parseErr.Error()
+		identity, ok, err := holderIdentity(holder)
+		same := false
+		if err == nil && ok {
+			same, err = sameAsCurrentProcess(identity, processInfo, pidNamespaceInode)
 		}
-		if ok {
-			same, identityErr := sameAsCurrentProcess(identity, processInfo, pidNamespaceInode)
-			if identityErr != nil {
-				return "holder identity unknown: " + identityErr.Error()
-			}
-			if same {
-				holders[i] = "this process"
-			}
+		switch {
+		case err != nil:
+			holders[i] = holder + " (identity unknown: " + err.Error() + ")"
+		case same:
+			holders[i] = "this process, " + holder
 		}
 	}
 	if len(holders) == 0 {
