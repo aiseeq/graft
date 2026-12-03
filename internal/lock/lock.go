@@ -194,11 +194,50 @@ func waitFIFO(waitCtx context.Context, path string, timeout time.Duration, ticke
 			}
 		}
 		said, behind = logQueueAhead(queue, ticket, filepath.Base(path), said, behind, log)
-		pause := min(retryDelay, time.Until(nextMessage))
-		quietWait, err := waitRetryObserved(waitCtx, quiet, pause)
+		next := time.Now().Add(queueLook)
+		if nextMessage.Before(next) {
+			next = nextMessage
+		}
+		quietWait, err := waitBehind(waitCtx, quiet, ticketAhead(queue, ticket), next)
 		waitedQuiet += quietWait
 		if err != nil {
 			return nil, seen(), err
+		}
+	}
+}
+
+// queueLook is how often a waiter that is not the head reads the whole queue:
+// a ticket in it costs every reader an open and a lock, under the guard they
+// all take. Between the looks it watches only the ticket ahead of it, without
+// which it cannot become the head. A variable for the tests.
+var queueLook = 5 * time.Second
+
+// ticketAhead is the ticket right ahead of ticket, empty for the head.
+func ticketAhead(queue []queueEntry, ticket string) string {
+	i := slices.IndexFunc(queue, func(e queueEntry) bool { return e.path == ticket })
+	if i <= 0 {
+		return ""
+	}
+	return queue[i-1].path
+}
+
+// waitBehind waits until the ticket ahead leaves the queue or its process
+// dies, or until next. With no ticket ahead it waits one retry interval. It
+// returns how long quiet mode was on.
+func waitBehind(ctx context.Context, quiet func() (bool, error), ahead string, next time.Time) (time.Duration, error) {
+	var waitedQuiet time.Duration
+	for {
+		quietWait, err := waitRetryObserved(ctx, quiet, min(retryDelay, time.Until(next)))
+		waitedQuiet += quietWait
+		if err != nil || ahead == "" || !time.Now().Before(next) {
+			return waitedQuiet, err
+		}
+		dead, err := gone(ahead)
+		if err != nil {
+			return waitedQuiet, fmt.Errorf("the queue ticket ahead: %w", err)
+		}
+		if dead {
+			return waitedQuiet, nil
 		}
 	}
 }

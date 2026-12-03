@@ -299,6 +299,9 @@ graft 2.146.2 or older does not see a head that gave the lock up: its `graft
 locks` says `no locks held`, and its `remote_heavy` under `when: busy` may
 take the queue for free. The tickets and lock files are the ones older graft
 reads, so a mixed queue keeps its order.
+A task behind the head watches only the ticket ahead of it, five times a
+second, and reads the whole queue every 5 seconds, so a long queue does not
+load the machine it waits for.
 When the user explicitly authorizes runs to pass CPU limits, `--past-load
 REASON` gives each such run deploy-style queue priority: it moves ahead of ordinary
 queued tasks and passes a holder that waits for the load, as above. It skips the LA, runnable,
