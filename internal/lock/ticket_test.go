@@ -12,6 +12,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/gofrs/flock"
 )
 
 // TestTicketKeepsItsPlaceWithoutTheLock: a ticket whose holder gave the lock
@@ -297,15 +299,20 @@ func TestQueueGuardComesThroughABusyGuard(t *testing.T) {
 					return
 				default:
 				}
-				guard, err := queueGuard(context.Background(), path)
+				// The holder does not poll as queueGuard does: what keeps the
+				// guard from the waiter is the test's, not the code's.
+				guard := flock.New(path + ".queue.lock")
+				ok, err := guard.TryLock()
 				if err != nil {
 					done <- err
 					return
 				}
-				time.Sleep(9 * time.Millisecond)
-				if err := guard.Close(); err != nil {
-					done <- err
-					return
+				if ok {
+					time.Sleep(9 * time.Millisecond)
+					if err := guard.Unlock(); err != nil {
+						done <- err
+						return
+					}
 				}
 				time.Sleep(time.Millisecond)
 			}
