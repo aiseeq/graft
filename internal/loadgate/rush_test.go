@@ -28,9 +28,12 @@ type rushProject struct {
 const rushStamp = "20260101-1000"
 
 // fakeRush makes projectA with an open ticket; it is called after
-// fakeMachine, whose XDG_STATE_HOME keeps the mode away from the user's.
+// fakeMachine, whose XDG_STATE_HOME keeps the mode away from other tests'.
 func fakeRush(t *testing.T) *rushProject {
 	t.Helper()
+	if state := os.Getenv("XDG_STATE_HOME"); !inTempDir(state) {
+		t.Fatalf("the rush mode of the test would be under %q, the user's", state)
+	}
 	resetRush(t, 10*time.Millisecond)
 	r := &rushProject{t: t, dir: newProject(t, "projectA")}
 	r.ticket("в работе")
@@ -616,6 +619,7 @@ func TestRushChangedAtTheAdmissionReadsAgain(t *testing.T) {
 // TestRushMovedOnAnotherRushOfTheProject: one rush in place of another at
 // the admission is a change too, so the record names the one that passed it.
 func TestRushMovedOnAnotherRushOfTheProject(t *testing.T) {
+	fakeMachine(t)
 	r := fakeRush(t)
 	r.on()
 	w := &rushWatch{dir: r.dir, log: io.Discard}

@@ -1,9 +1,14 @@
 package loadgate
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/akit/pressure"
 )
 
 // defaultIOWindowFloor is ioWindowFloor as the package sets it, before
@@ -15,7 +20,47 @@ var defaultIOWindowFloor = ioWindowFloor
 // sets it.
 func TestMain(m *testing.M) {
 	ioWindowFloor = 0
-	os.Exit(m.Run())
+	os.Exit(runTests(m))
+}
+
+// runTests runs the tests with a state directory of their own: a test that sets
+// none, as fakeMachine does, would read and write the user's modes. A helper
+// process keeps the directory of the test that started it.
+func runTests(m *testing.M) int {
+	if inTempDir(os.Getenv("XDG_STATE_HOME")) {
+		return m.Run()
+	}
+	dir, err := os.MkdirTemp("", "graft-loadgate-state-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}()
+	if err := os.Setenv("XDG_STATE_HOME", dir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return m.Run()
+}
+
+// TestModesAreNotTheUsers: the state of a test that sets no directory of its
+// own is not the user's.
+func TestModesAreNotTheUsers(t *testing.T) {
+	path, err := pressure.RushPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inTempDir(path) {
+		t.Errorf("the rush mode is %s", path)
+	}
+}
+
+func inTempDir(path string) bool {
+	return strings.HasPrefix(path, os.TempDir()+string(filepath.Separator))
 }
 
 // TestIOWindowFloorIsFiveSeconds: the floor matches aguard's fixed disk
