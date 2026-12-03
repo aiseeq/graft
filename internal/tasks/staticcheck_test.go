@@ -1293,3 +1293,29 @@ func TestStaticcheckDisabledHasNoGateStep(t *testing.T) {
 		}
 	}
 }
+
+// TestHasLineDirective: only a comment that is a line directive counts, not
+// its text in a string or in another comment, and source that does not scan
+// counts as having one.
+func TestHasLineDirective(t *testing.T) {
+	for name, tc := range map[string]struct {
+		source string
+		want   bool
+	}{
+		"none":                   {"package p\n", false},
+		"line comment":           {"package p\n//line a.go:1\n", true},
+		"line comment, indented": {"package p\nfunc f() {\n\t//line a.go:1\n}\n", true},
+		"block comment":          {"package p\nvar x = /*line a.go:1:2*/ 1\n", true},
+		"CRLF":                   {"package p\r\n//line a.go:1\r\n", true},
+		"string":                 {"package p\nvar x = \"//line a.go:1\"\n", false},
+		"raw string":             {"package p\nvar x = `\n//line a.go:1\n`\n", false},
+		"block text in a string": {"package p\nvar x = \"/*line a.go:1*/\"\n", false},
+		"within a comment":       {"package p\n// see //line a.go:1\n", false},
+		"after a string":         {"package p\nvar x = \"//line \"\n//line a.go:1\n", true},
+		"does not scan":          {"package p\nvar x = `//line a.go:1\n", true},
+	} {
+		if got := hasLineDirective([]byte(tc.source)); got != tc.want {
+			t.Errorf("%s: %t, want %t", name, got, tc.want)
+		}
+	}
+}

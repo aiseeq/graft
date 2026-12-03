@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/scanner"
+	"go/token"
 	"io"
 	"maps"
 	"os"
@@ -455,15 +457,35 @@ func hasStaticcheckLineDirective(dir string) (bool, error) {
 		if err != nil {
 			return fmt.Errorf("reading %s: %w", name, err)
 		}
-		if bytes.Contains(data, []byte("//line ")) || bytes.Contains(data, []byte("/*line ")) {
-			found = true
-		}
+		found = hasLineDirective(data)
 		return nil
 	})
 	if err != nil {
 		return false, fmt.Errorf("scanning Go files for //line directives: %w", err)
 	}
 	return found, nil
+}
+
+// hasLineDirective reports whether a comment of the Go source is a line
+// directive; its text in a string or within a comment is not one. Source that
+// does not scan counts as having it.
+func hasLineDirective(source []byte) bool {
+	// Nothing to scan, the case of nearly every file.
+	if !bytes.Contains(source, []byte("//line ")) && !bytes.Contains(source, []byte("/*line ")) {
+		return false
+	}
+	var s scanner.Scanner
+	file := token.NewFileSet().AddFile("", -1, len(source))
+	s.Init(file, source, nil, scanner.ScanComments)
+	for {
+		_, tok, text := s.Scan()
+		if tok == token.EOF {
+			return s.ErrorCount > 0
+		}
+		if tok == token.COMMENT && (strings.HasPrefix(text, "//line ") || strings.HasPrefix(text, "/*line ")) {
+			return true
+		}
+	}
 }
 
 func staticcheckHasForeignAbsolutePath(output []byte, module, root string) (bool, error) {

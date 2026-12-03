@@ -399,7 +399,7 @@ func (v *releaseVersionCheck) checkTops(ctx context.Context) bool {
 		excused := v.excused(key)
 		inVersion := v.selected.ID == "" || v.inSelected(issue) || excused
 		statuses := v.gate.conf.StatusesFor(issue.Labels)
-		// Nothing of an excused top runs in this release: whatever its status.
+		// Only dormant code of an excused top goes out: whatever its status.
 		dormant := v.dormantTop(issue) || excused
 		if v.selected.ID != "" && inVersion {
 			v.adviseReturned(key)
