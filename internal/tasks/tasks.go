@@ -856,13 +856,13 @@ func (r *Runner) loadGateStepCosts(gate []gateStep) (*gateStepCosts, error) {
 	}
 	accumulateGateCosts(records, costs)
 	profileFor := func(name string) string { return r.profile(&frame{task: name}) }
-	add := func(name, step string) {
-		costs.deepMatches = append(costs.deepMatches, stats.RecordMatch{Profile: profileFor(name), Step: stats.StepText(step)})
+	add := func(name string, step config.Step, task *config.Task) {
+		costs.deepMatches = append(costs.deepMatches, stats.RecordMatch{Profile: profileFor(name), Step: r.gateCostStepText(step, task)})
 	}
 	for i := range gate {
 		gs := &gate[i]
 		if gs.builtin && builtinGateGoCheck(gs.step) {
-			add(stats.GateTask, gs.step.Source)
+			add(stats.GateTask, gs.step, gs.task)
 		}
 	}
 	seen := map[string]bool{}
@@ -885,7 +885,7 @@ func (r *Runner) loadGateStepCosts(gate []gateStep) (*gateStepCosts, error) {
 		for _, s := range task.Run {
 			eligible, _ := r.remoteGateVouchedStep(s, task)
 			if eligible {
-				add(name, s.Source)
+				add(name, s, task)
 			}
 		}
 	}
@@ -1016,7 +1016,7 @@ func (r *Runner) gateStepPlacement(s config.Step, t *config.Task, taskName strin
 		return true, "", nil
 	}
 	profile := r.profile(&frame{task: taskName})
-	key := gateCostKey(profile, stats.StepText(s.Source))
+	key := gateCostKey(profile, r.gateCostStepText(s, t))
 	local := r.gateCosts.local[key]
 	if !local.ok {
 		if err := r.gateCosts.deepen(); err != nil {
@@ -1563,7 +1563,6 @@ func (r *Runner) recordedGateCostReason(current *frame, source string, builtin b
 	if r.gateSplit || r.gateCosts == nil || !r.gateCosts.hasFee {
 		return ""
 	}
-	var task *config.Task
 	taskName := current.task
 	if builtin {
 		taskName = stats.GateTask
@@ -1571,20 +1570,14 @@ func (r *Runner) recordedGateCostReason(current *frame, source string, builtin b
 		if !builtinGateGoCheck(step) {
 			return ""
 		}
-		profile := r.profile(&frame{task: taskName})
-		local := r.gateCosts.local[gateCostKey(profile, stats.StepText(source))]
-		remote, reason := gateCostPlacement(local, r.gateCosts.fee, r.gateCosts.host)
-		if !remote {
-			return reason
-		}
-		return ""
+		return r.recordedGateCostReasonFor(taskName, step, nil)
 	}
-	task = r.Config.Tasks[taskName]
+	task := r.Config.Tasks[taskName]
 	if task == nil || !remoteVouched(task) {
 		return ""
 	}
 	for _, step := range task.Run {
-		if stats.StepText(step.Source) != stats.StepText(source) {
+		if r.gateCostStepText(step, task) != stats.StepText(source) {
 			continue
 		}
 		// The gate did not split, so remote_heavy is off for its steps:
@@ -1600,14 +1593,36 @@ func (r *Runner) recordedGateCostReason(current *frame, source string, builtin b
 		if !eligible {
 			continue
 		}
-		profile := r.profile(&frame{task: taskName})
-		local := r.gateCosts.local[gateCostKey(profile, stats.StepText(source))]
-		remote, reason := gateCostPlacement(local, r.gateCosts.fee, r.gateCosts.host)
-		if !remote {
+		if reason := r.recordedGateCostReasonFor(taskName, step, task); reason != "" {
 			return reason
 		}
 	}
 	return ""
+}
+
+func (r *Runner) recordedGateCostReasonFor(taskName string, step config.Step, task *config.Task) string {
+	profile := r.profile(&frame{task: taskName})
+	local := r.gateCosts.local[gateCostKey(profile, r.gateCostStepText(step, task))]
+	remote, reason := gateCostPlacement(local, r.gateCosts.fee, r.gateCosts.host)
+	if remote {
+		return ""
+	}
+	return reason
+}
+
+// gateCostStepText is the text the step's run here records, its {threads}
+// filled in. A thread count that cannot be read leaves the raw text, which no
+// record has: the step is a probe, and its own run tells the error.
+func (r *Runner) gateCostStepText(step config.Step, task *config.Task) string {
+	if task == nil {
+		task = &config.Task{}
+	}
+	if strings.Contains(step.Source, config.ThreadsPlaceholder) {
+		if filled, _, err := r.threadsForLocation(step, task, false); err == nil {
+			step = filled
+		}
+	}
+	return stats.StepText(step.Source)
 }
 
 // recordForFrame centralizes the fields shared by every task, step, and cache
@@ -5035,9 +5050,13 @@ const ThreadsEnv = "GRAFT_THREADS"
 // returns the thread count for a heavy task's GRAFT_THREADS: "" when the step
 // does not use it and the task is not heavy.
 func (r *Runner) threads(s config.Step, t *config.Task) (config.Step, string, error) {
+	remote := len(r.frames) > 0 && r.frames[len(r.frames)-1].remote
+	return r.threadsForLocation(s, t, remote)
+}
+
+func (r *Runner) threadsForLocation(s config.Step, t *config.Task, remote bool) (config.Step, string, error) {
 	uses := strings.Contains(s.Shell, config.ThreadsPlaceholder) ||
 		slices.ContainsFunc(s.Argv, func(w string) bool { return strings.Contains(w, config.ThreadsPlaceholder) })
-	remote := len(r.frames) > 0 && r.frames[len(r.frames)-1].remote
 	if !uses && !t.Heavy && r.heavy == 0 && !remote {
 		return s, "", nil
 	}

@@ -75,20 +75,8 @@ func (a *App) Amend(ctx context.Context, resetAuthor bool) error {
 			}
 			return errors.Join(err, restoreIndex(index))
 		}
-		if ticketed {
-			// The amended commit is checked whole, against its parent.
-			if err := requireTicket(repo, cfg, message, base); err != nil {
-				return errors.Join(err, restoreIndex(index))
-			}
-		}
-		// HEAD first: a move while they ran makes the checks say the merged
-		// files are taken back.
-		checksErr := runChecks(ctx, repo, cfg, message, parent, a.Stderr)
-		if err := checkHeadStayed(repo, index.head, amendAgain); err != nil {
+		if err := a.checkAmended(ctx, repo, cfg, message, ticketed, base, parent, index.head); err != nil {
 			return errors.Join(err, restoreIndex(index))
-		}
-		if checksErr != nil {
-			return errors.Join(checksErr, restoreIndex(index))
 		}
 		if message, err = a.withWorkers(repo, cfg, message); err != nil {
 			return errors.Join(err, restoreIndex(index))
@@ -102,6 +90,22 @@ func (a *App) Amend(ctx context.Context, resetAuthor bool) error {
 		}
 		return a.finishAmend(repo, cfg, message, frozen, strings.TrimSpace(previousHead), advisoryFailed, index, resetAuthor)
 	})
+}
+
+// checkAmended checks the amended commit whole, against its parent.
+func (a *App) checkAmended(ctx context.Context, repo *gitx.Repo, cfg *config.Config, message string, ticketed bool, base, parent string, head headState) error {
+	if ticketed {
+		if err := requireTicket(repo, cfg, message, base); err != nil {
+			return err
+		}
+	}
+	// HEAD first: a move while they ran makes the checks say the merged
+	// files are taken back.
+	checksErr := runChecks(ctx, repo, cfg, message, parent, a.Stderr)
+	if err := checkHeadStayed(repo, head, amendAgain); err != nil {
+		return err
+	}
+	return checksErr
 }
 
 func (a *App) finishAmend(repo *gitx.Repo, cfg *config.Config, message string, frozen *activeFreeze, previousHead string, advisoryFailed []string, index savedIndex, resetAuthor bool) error {

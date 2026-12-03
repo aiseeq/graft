@@ -1,15 +1,177 @@
 package tasks
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
+
+func TestBusyGateNestedRemoteTaskWritesCheaperHereToStats(t *testing.T) {
+	t.Setenv(HeavyEnv, "")
+	r := preQueueRunner(t)
+	remote := true
+	r.repoName = "repo"
+	r.remoteHeavy = &config.RemoteHeavy{Host: "pc"}
+	r.Config.Gate = []config.Step{{Task: "smoke"}}
+	const one = "go test -json -p {threads} ./one"
+	const two = "go test -json -p {threads} ./two"
+	const oneFilled = "go test -json -p 1 ./one"
+	const twoFilled = "go test -json -p 1 ./two"
+	r.Config.Tasks = map[string]*config.Task{
+		"smoke": {Run: []config.Step{{Task: "smoke-go"}}},
+		"smoke-go": {Remote: &remote, Run: []config.Step{
+			{Source: one, Argv: strings.Fields(one)},
+			{Source: two, Argv: strings.Fields(two)},
+		}},
+	}
+	goBin := t.TempDir()
+	goStub := "#!/bin/sh\nif [ \"$1\" = env ]; then printf '{\"GOFLAGS\":\"\",\"GOROOT\":\"/usr/local/go\"}'; fi\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(goBin, "go"), []byte(goStub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", goBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	userConfig := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml")
+	if err := os.WriteFile(userConfig, []byte("remote_heavy:\n  host: pc\n  up: [true]\n  run: [true]\n  when: busy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	var history []byte
+	for _, source := range []string{oneFilled, twoFilled} {
+		for i := range 2 {
+			row, err := json.Marshal(stats.Record{Time: now.Add(-time.Duration(i+1) * time.Minute), Kind: stats.KindStep, Task: "smoke-go", Profile: "repo:smoke-go", Step: source, Project: r.Root, Exit: 0, WallS: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			history = append(append(history, row...), '\n')
+		}
+	}
+	for i := range 2 {
+		row, err := json.Marshal(stats.Record{Time: now.Add(-time.Duration(i+1) * time.Minute), Kind: stats.KindStep, Task: stats.GateTask, Profile: "repo:gate", Step: "go test ./...", Project: r.Root, Host: "pc", Exit: 0, WallS: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		history = append(append(history, row...), '\n')
+	}
+	if err := os.WriteFile(path, history, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := r.loadGateStepCosts([]gateStep{{step: r.Config.Gate[0], task: &config.Task{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{oneFilled, twoFilled} {
+		if got := loaded.local[gateCostKey("repo:smoke-go", source)]; !got.ok || got.here != 2 {
+			t.Fatalf("loaded local price for %q = %+v", source, got)
+		}
+	}
+	if !loaded.hasFee || loaded.fee != 20 {
+		t.Fatalf("loaded host fee = %+v, want 20", loaded)
+	}
+	r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+		return loadgate.Admission{}, func() error { return nil }, nil
+	}
+	if err := r.Gate(context.Background()); err != nil {
+		t.Fatalf("busy gate: %v", err)
+	}
+	var records []stats.Record
+	for _, rec := range readNestedGateStepRecords(t) {
+		if rec.Time.After(now) {
+			records = append(records, rec)
+		}
+	}
+	if len(records) != 2 {
+		t.Fatalf("recorded nested steps = %d, want 2", len(records))
+	}
+	for _, rec := range records {
+		if rec.Here != "cheaper here: 2.0s here, 20.0s on pc" {
+			t.Errorf("nested step stats = %+v", rec)
+		}
+	}
+}
+
+func TestBusyGateNestedRemoteStepsRecordHostPlacement(t *testing.T) {
+	t.Setenv(HeavyEnv, "")
+	remote := true
+	r := preQueueRunner(t)
+	r.repoName = "repo"
+	r.remoteHeavy = &config.RemoteHeavy{Host: "pc"}
+	const one = "go test -json -p {threads} ./one"
+	const two = "go test -json -p {threads} ./two"
+	r.Config.Tasks = map[string]*config.Task{
+		"smoke": {Run: []config.Step{{Task: "smoke-go"}}},
+		"smoke-go": {Remote: &remote, Run: []config.Step{
+			{Source: one, Argv: strings.Fields(one)},
+			{Source: two, Argv: strings.Fields(two)},
+		}},
+	}
+	r.gateCosts = &gateStepCosts{local: map[string]gateStepCost{}, host: "pc", hasFee: true, fee: 10, remote: &config.RemoteHeavy{Host: "pc"}}
+	for _, source := range []string{one, two} {
+		step := config.Step{Source: source, Argv: strings.Fields(source)}
+		stepText := r.gateCostStepText(step, r.Config.Tasks["smoke-go"])
+		r.gateCosts.local[gateCostKey("repo:smoke-go", stepText)] = gateStepCost{here: 30, ok: true}
+		remote, reason, err := r.gateStepPlacement(step, r.Config.Tasks["smoke-go"], "smoke-go", false)
+		if err != nil || !remote || reason != "" {
+			t.Errorf("nested step %q placement = (%v, %q, %v), want host placement", source, remote, reason, err)
+		}
+		if got := r.recordedGateCostReason(&frame{task: "smoke-go"}, source, false); got != "" {
+			t.Errorf("nested step %q got here reason %q despite host placement", source, got)
+		}
+		r.frames = []*frame{{task: stats.GateTask}, {task: "smoke"}, {task: "smoke-go", remote: true}}
+		r.recordStep(source, stats.Usage{Wall: time.Second}, 0, "")
+	}
+	records := readNestedGateStepRecords(t)
+	if len(records) != 2 {
+		t.Fatalf("recorded nested steps = %d, want 2", len(records))
+	}
+	for _, rec := range records {
+		if rec.Host != "pc" || rec.Here != "" {
+			t.Errorf("nested step %q stats placement = host %q, here %q; want host decision", rec.Step, rec.Host, rec.Here)
+		}
+	}
+}
+
+func readNestedGateStepRecords(t *testing.T) []stats.Record {
+	t.Helper()
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []stats.Record
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		var rec stats.Record
+		if err := json.Unmarshal(line, &rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Kind == stats.KindStep && rec.Profile == "repo:smoke-go" {
+			records = append(records, rec)
+		}
+	}
+	return records
+}
 
 func TestGateStepCostsDeepensOnceForMissingPrice(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stats.jsonl")
