@@ -569,9 +569,6 @@ func staleMergeStatus(ctx context.Context, repo *gitx.Repo, trunk staleTrunk, re
 	}
 	age := now.Sub(time.Unix(sec, 0))
 	c := &cleaner{ctx: ctx, app: &App{}, repo: repo, cfg: &config.Config{}, trunk: trunk.ref, exclude: trunk.exclude, counts: map[string]int{}}
-	if err := c.readSubjects(); err != nil {
-		return false, count, age, err
-	}
 	result, err := c.verdict(rev)
 	return result.merged, count, age, err
 }

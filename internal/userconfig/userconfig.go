@@ -37,6 +37,41 @@ type Config struct {
 	RemoteHeavy *config.RemoteHeavy `yaml:"remote_heavy"`
 	// Install is where the install step copies what it installs here.
 	Install Install `yaml:"install"`
+	// WorktreeClean is for graft worktree clean on the remotes.
+	WorktreeClean WorktreeClean `yaml:"worktree_clean"`
+}
+
+// WorktreeClean is what graft worktree clean needs to remove from the remotes
+// branches whose work is in the trunk under other hashes.
+type WorktreeClean struct {
+	// Authors are the user's own author emails: a branch with a commit of
+	// anyone else stays. With none, branches go only as ancestors.
+	Authors []string `yaml:"authors"`
+	// OpenPRs are the commands that name the branches of open pull requests
+	// on hosts other than GitHub.
+	OpenPRs []OpenPRs `yaml:"open_prs"`
+}
+
+// OpenPRs is the command for one host: it prints the head and base branches
+// of the open pull requests of {owner} and {repo}, one per line.
+type OpenPRs struct {
+	Host string   `yaml:"host"`
+	Run  []string `yaml:"run"`
+}
+
+func (w *WorktreeClean) normalize(path string) error {
+	for i, a := range w.Authors {
+		w.Authors[i] = strings.TrimSpace(a)
+		if !strings.Contains(a, "@") {
+			return fmt.Errorf("%s: worktree_clean.authors: %q is no email", path, a)
+		}
+	}
+	for _, o := range w.OpenPRs {
+		if o.Host == "" || len(o.Run) == 0 || o.Run[0] == "" {
+			return fmt.Errorf("%s: worktree_clean.open_prs: an entry needs host and run", path)
+		}
+	}
+	return nil
 }
 
 // Install names hosts that receive binaries installed by an install step.
@@ -322,6 +357,9 @@ func Load() (*Config, string, error) {
 		if err := cfg.Leaks.normalize(path); err != nil {
 			return nil, path, err
 		}
+	}
+	if err := cfg.WorktreeClean.normalize(path); err != nil {
+		return nil, path, err
 	}
 	if err := cfg.Limits.normalize(path); err != nil {
 		return nil, path, err

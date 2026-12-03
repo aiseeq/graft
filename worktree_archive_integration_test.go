@@ -95,42 +95,15 @@ func TestWorktreeReview5ArchiveExplicitTrunk(t *testing.T) {
 	}
 }
 
-func TestWorktreeArchiveRefusesUncommittedChangesAndExistingTag(t *testing.T) {
+func TestWorktreeArchiveRefusesExistingTag(t *testing.T) {
 	f, path := archiveFixture(t)
-	writeFile(t, filepath.Join(path, "scratch.txt"), "unsaved\n")
-	out, code := f.graft("", "worktree", "archive", "--reason", "rejected", "feature/archive/idea")
-	if code == 0 || !strings.Contains(out, "uncommitted change") || !strings.Contains(out, "branch and worktree remain") {
-		t.Fatalf("dirty archive was not refused, exit %d:\n%s", code, out)
-	}
-	if _, code := f.tryGit("show-ref", "--verify", "refs/tags/archive/feature/archive/idea"); code == 0 {
-		t.Fatal("dirty archive created a tag")
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("dirty worktree was removed: %v", err)
-	}
-	if err := os.Remove(filepath.Join(path, "scratch.txt")); err != nil {
-		t.Fatal(err)
-	}
 	f.git("tag", "archive/feature/archive/idea", "main")
-	out, code = f.graft("", "worktree", "archive", "--reason", "rejected", "feature/archive/idea")
+	out, code := f.graft("", "worktree", "archive", "--reason", "rejected", "feature/archive/idea")
 	if code == 0 || !strings.Contains(out, "already exists") {
 		t.Fatalf("existing archive tag was overwritten, exit %d:\n%s", code, out)
 	}
-}
-
-func TestWorktreeArchiveRefusesStagedChanges(t *testing.T) {
-	f, path := archiveFixture(t)
-	writeFile(t, filepath.Join(path, "idea.txt"), "staged update\n")
-	f.git("-C", path, "add", "idea.txt")
-	out, code := f.graft("", "worktree", "archive", "--reason", "rejected", "feature/archive/idea")
-	if code == 0 || !strings.Contains(out, "uncommitted change") {
-		t.Fatalf("staged archive was not refused, exit %d:\n%s", code, out)
-	}
-	if _, code := f.tryGit("show-ref", "--verify", "refs/tags/archive/feature/archive/idea"); code == 0 {
-		t.Fatal("staged archive created a tag")
-	}
 	if _, err := os.Stat(path); err != nil {
-		t.Fatalf("staged worktree was removed: %v", err)
+		t.Fatalf("worktree was removed: %v", err)
 	}
 }
 

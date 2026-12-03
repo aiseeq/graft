@@ -19,6 +19,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/lintcache"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
 // WorktreeCleanOptions are the arguments of graft worktree clean.
@@ -56,8 +57,8 @@ type cleaner struct {
 	// exclude are the pathspecs of the version files: every graft commit
 	// bumps them, so they differ in work that is merged.
 	exclude []string
-	// subjects are the trunk's commit subjects.
-	subjects map[string]bool
+	// subjects are the commit subjects of a trunk, by its revision.
+	subjects map[string]map[string]bool
 	// cwds maps a directory or an open file to the processes working in
 	// it or holding it.
 	cwds                map[string][]string
@@ -67,6 +68,11 @@ type cleaner struct {
 	now                 time.Time
 	counts              map[string]int
 	remoteSkipReported  bool
+	// deleting is the local branch deleteBranch is at.
+	deleting  string
+	settings  *userconfig.WorktreeClean
+	remotePRs map[string]openPRs
+	patchIDs  map[string]string
 }
 
 type worktreeCleanResult struct {
@@ -163,9 +169,6 @@ func (a *App) worktreeCleanLocked(ctx context.Context, repo *gitx.Repo, cfg *con
 		c.exclude = append(c.exclude, ":(exclude)"+f)
 	}
 	if c.cwds, err = processPaths(); err != nil {
-		return result, err
-	}
-	if err := c.readSubjects(); err != nil {
 		return result, err
 	}
 	trees, err := listWorktrees(repo)
@@ -473,16 +476,24 @@ func (c *cleaner) trunkBranch() string {
 	return c.trunk
 }
 
-func (c *cleaner) readSubjects() error {
-	out, err := c.repo.Git("log", "--no-merges", "--format=%s", c.trunk)
+// subjectsOf are the commit subjects of a trunk, read once.
+func (c *cleaner) subjectsOf(trunk string) (map[string]bool, error) {
+	if subjects, ok := c.subjects[trunk]; ok {
+		return subjects, nil
+	}
+	out, err := c.repo.Git("log", "--no-merges", "--format=%s", trunk)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	c.subjects = map[string]bool{}
+	subjects := map[string]bool{}
 	for s := range strings.SplitSeq(out, "\n") {
-		c.subjects[s] = true
+		subjects[s] = true
 	}
-	return nil
+	if c.subjects == nil {
+		c.subjects = map[string]map[string]bool{}
+	}
+	c.subjects[trunk] = subjects
+	return subjects, nil
 }
 
 // listWorktrees reads git worktree list --porcelain.
@@ -514,6 +525,10 @@ func listWorktrees(repo *gitx.Repo) ([]worktree, error) {
 	}
 	return trees, nil
 }
+
+// openFileMark tells a process that holds a file open from one that works in
+// the directory.
+const openFileMark = " (a file open)"
 
 // processPaths maps each directory a process works in, and each file it has
 // open, to the processes, from /proc: a process may work on a worktree from
@@ -561,7 +576,7 @@ func processPaths() (map[string][]string, error) {
 				return nil, fmt.Errorf("a process's open file: %w", err)
 			case filepath.IsAbs(file):
 				// Sockets, pipes and the like are not paths.
-				paths[file] = append(paths[file], who+" (a file open)")
+				paths[file] = append(paths[file], who+openFileMark)
 			}
 		}
 	}
@@ -576,12 +591,16 @@ func gone(err error) bool {
 
 // busy names the processes working in the directory or below it, or holding
 // a file there open.
-func (c *cleaner) busy(dir string) []string {
+func (c *cleaner) busy(dir string) []string { return busyIn(c.cwds, dir) }
+
+// busyIn are the processes of cwds, a directory or an open file with those
+// working in it, that work in dir.
+func busyIn(cwds map[string][]string, dir string) []string {
 	if real, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = real
 	}
 	var procs []string
-	for cwd, ps := range c.cwds {
+	for cwd, ps := range cwds {
 		if cwd == dir || strings.HasPrefix(cwd, dir+string(filepath.Separator)) {
 			procs = append(procs, ps...)
 		}
@@ -1115,7 +1134,7 @@ func (c *cleaner) heldSubmodules(root string) ([]string, error) {
 			continue
 		}
 		fields := strings.Fields(meta)
-		if len(fields) == 0 || fields[0] != "160000" {
+		if len(fields) == 0 || fields[0] != gitlinkMode {
 			continue
 		}
 		dir := filepath.Join(root, filepath.FromSlash(name))
@@ -1550,10 +1569,15 @@ func (v contentVerdicts) firstUnmerged() (string, verdict) {
 // commit has another hash, and a commit with the same subject may carry other
 // content.
 func (c *cleaner) verdict(rev string) (verdict, error) {
+	return c.verdictIn(c.trunk, c.trunk, rev)
+}
+
+// verdictIn is verdict with the trunk at a revision, called name in the lines.
+func (c *cleaner) verdictIn(trunk, name, rev string) (verdict, error) {
 	if err := c.ctx.Err(); err != nil {
 		return verdict{}, err
 	}
-	out, err := c.repo.Git("merge-tree", "--write-tree", "--name-only", "--no-messages", c.trunk, rev)
+	out, err := c.repo.Git("merge-tree", "--write-tree", "--name-only", "--no-messages", trunk, rev)
 	// Exit status 1 is a merge with conflicts; the tree is still written.
 	if err != nil && gitx.ExitCode(err) != 1 {
 		return verdict{}, err
@@ -1566,11 +1590,11 @@ func (c *cleaner) verdict(rev string) (verdict, error) {
 			conflicts = append(conflicts, f)
 		}
 	}
-	changed, err := c.repo.Git(append([]string{"diff", "--name-only", "--no-renames", "-z", c.trunk, tree, "--", "."}, c.exclude...)...)
+	changed, err := c.repo.Git(append([]string{"diff", "--name-only", "--no-renames", "-z", trunk, tree, "--", "."}, c.exclude...)...)
 	if err != nil {
 		return verdict{}, err
 	}
-	stat, err := c.repo.Git(append([]string{"diff", "--numstat", c.trunk, tree, "--", "."}, c.exclude...)...)
+	stat, err := c.repo.Git(append([]string{"diff", "--numstat", trunk, tree, "--", "."}, c.exclude...)...)
 	if err != nil {
 		return verdict{}, err
 	}
@@ -1591,17 +1615,21 @@ func (c *cleaner) verdict(rev string) (verdict, error) {
 	if len(conflicts) == 0 && !hasFileChanges(strings.Split(strings.TrimSuffix(changed, "\x00"), "\x00")) {
 		return verdict{merged: true, tree: tree}, nil
 	}
-	why := fmt.Sprintf("adds +%d -%d lines to %s", added, deleted, c.trunk)
+	why := fmt.Sprintf("adds +%d -%d lines to %s", added, deleted, name)
 	if len(conflicts) > 0 {
-		why = fmt.Sprintf("conflicts with %s in %s", c.trunk, strings.Join(conflicts, ", "))
+		why = fmt.Sprintf("conflicts with %s in %s", name, strings.Join(conflicts, ", "))
 	}
-	subjects, err := c.repo.Git("log", "--no-merges", "--format=%s", c.trunk+".."+rev)
+	subjects, err := c.repo.Git("log", "--no-merges", "--format=%s", trunk+".."+rev)
+	if err != nil {
+		return verdict{}, err
+	}
+	inTrunk, err := c.subjectsOf(trunk)
 	if err != nil {
 		return verdict{}, err
 	}
 	own := strings.Split(strings.TrimSpace(subjects), "\n")
-	if strings.TrimSpace(subjects) != "" && !slices.ContainsFunc(own, func(s string) bool { return !c.subjects[s] }) {
-		return verdict{kind: "check", why: "its commits are all in " + c.trunk + " by subject, but it " + why + ": looks merged, check", tree: tree, conflicts: conflicts}, nil
+	if strings.TrimSpace(subjects) != "" && !slices.ContainsFunc(own, func(s string) bool { return !inTrunk[s] }) {
+		return verdict{kind: "check", why: "its commits are all in " + name + " by subject, but it " + why + ": looks merged, check", tree: tree, conflicts: conflicts}, nil
 	}
 	return verdict{kind: "unmerged", why: why, tree: tree, conflicts: conflicts}, nil
 }
@@ -1700,9 +1728,11 @@ func (c *cleaner) branchUse(name string) (time.Time, error) {
 	return time.Unix(sec, 0), nil
 }
 
-// deleteBranch deletes the local branch and applies the live ancestry rule to
-// the branch of the same name on every remote.
+// deleteBranch deletes the local branch and applies the rules for remote
+// branches to the branch of the same name on every remote.
 func (c *cleaner) deleteBranch(name string) error {
+	c.deleting = name
+	defer func() { c.deleting = "" }()
 	if !c.remoteDeletionDisabled() {
 		for _, r := range c.remotes {
 			if err := c.deleteRemoteCopy(r, name); err != nil {
@@ -1772,24 +1802,37 @@ func (c *cleaner) deleteRemoteCopy(remote, name string) error {
 	if err != nil {
 		return err
 	}
+	why := "in " + remote + "/" + trunkName
 	if !merged {
-		c.line("unmerged", "branch "+remote+"/"+name, "not an ancestor of "+remote+"/"+trunkName+"; kept on "+remote)
-		return nil
+		kind, kept, err := c.remoteByContent(remote, name, sha, trunkSHA)
+		if err != nil {
+			return err
+		}
+		if kind != "" {
+			c.line(kind, "branch "+remote+"/"+name, kept)
+			return nil
+		}
+		why = "by content in " + remote + "/" + trunkName
 	}
 	if !c.opts.Apply {
-		c.line("would remove", "branch "+remote+"/"+name, "in "+remote+"/"+trunkName)
+		c.line("would remove", "branch "+remote+"/"+name, why)
 		return nil
 	}
 	if c.readOnlyRemotes[remote] {
 		c.line("kept", remote+"/"+name, remote+" is read-only (archived); the branch stays")
 		return nil
 	}
+	if !merged {
+		if moved, err := c.movedSince(remote, name, sha, trunkSHA); err != nil || moved {
+			return err
+		}
+	}
 	deleted, err := c.deleteRemoteBranch(remote, name, sha)
 	if err != nil {
 		return err
 	}
 	if deleted {
-		c.line("removed", "branch "+remote+"/"+name, "in "+remote+"/"+trunkName)
+		c.line("removed", "branch "+remote+"/"+name, why)
 	}
 	return nil
 }
@@ -1798,28 +1841,64 @@ func (c *cleaner) remoteBranchCandidate(remote, name, trunkName string) (string,
 	if name == trunkName {
 		return "", "", false, nil
 	}
-	branchRef := "refs/heads/" + name
-	trunkRef := "refs/heads/" + trunkName
-	if branchRef == trunkRef {
-		return "", "", false, nil
-	}
-	out, err := c.repo.Git("ls-remote", "--symref", remote, "HEAD", trunkRef, branchRef)
-	if err != nil {
-		return "", "", false, err
-	}
-	sha, trunkSHA, head := parseLiveRemoteRefs(out, branchRef, trunkRef)
-	// A remote that does not name the branch its HEAD points to may point
-	// it at this branch: nothing is deleted there.
-	if sha == "" || trunkSHA == "" || head == "" || head == branchRef {
-		return "", "", false, nil
-	}
-	if ok, err := c.remoteCommitExists(sha); err != nil || !ok {
-		return "", "", false, err
-	}
-	if ok, err := c.remoteCommitExists(trunkSHA); err != nil || !ok {
+	sha, trunkSHA, why, err := c.liveRemoteBranch(remote, name, trunkName)
+	if err != nil || sha == "" || why != "" {
 		return "", "", false, err
 	}
 	return sha, trunkSHA, true, nil
+}
+
+// liveRemoteBranch is where the branch and the trunk of the remote are now, the
+// branch at "" when it is not there, and why that branch may not go at all.
+func (c *cleaner) liveRemoteBranch(remote, name, trunkName string) (sha, trunkSHA, why string, err error) {
+	branchRef := "refs/heads/" + name
+	trunkRef := "refs/heads/" + trunkName
+	out, err := c.repo.Git("ls-remote", "--symref", remote, "HEAD", trunkRef, branchRef)
+	if err != nil {
+		return "", "", "", err
+	}
+	sha, trunkSHA, head := parseLiveRemoteRefs(out, branchRef, trunkRef)
+	if sha != "" {
+		// The checks read the one URL, the deletion goes to the others.
+		if other, err := pushesElsewhere(c.repo, remote); err != nil {
+			return "", "", "", err
+		} else if other {
+			return sha, trunkSHA, remote + " pushes to another URL than it reads", nil
+		}
+	}
+	switch {
+	case sha == "":
+		return "", "", "", nil
+	case name == trunkName:
+		return sha, trunkSHA, "it is the trunk", nil
+	case trunkSHA == "":
+		return sha, "", "there is no " + trunkName + " there", nil
+	// A remote that does not name the branch its HEAD points to may point
+	// it at this branch: nothing is deleted there.
+	case head == "":
+		return sha, trunkSHA, remote + " does not name its default branch", nil
+	case head == branchRef:
+		return sha, trunkSHA, "it is the default branch there", nil
+	}
+	for _, rev := range []string{sha, trunkSHA} {
+		if ok, err := c.remoteCommitExists(rev); err != nil {
+			return "", "", "", err
+		} else if !ok {
+			return sha, trunkSHA, "commit " + rev[:12] + " is not here", nil
+		}
+	}
+	return sha, trunkSHA, "", nil
+}
+
+// pushesElsewhere tells whether a push to the remote goes to other URLs than
+// the one a read of it asks.
+func pushesElsewhere(repo *gitx.Repo, remote string) (bool, error) {
+	push, err := repo.Git("remote", "get-url", "--push", "--all", remote)
+	if err != nil {
+		return false, err
+	}
+	read, err := repo.Git("remote", "get-url", remote)
+	return push != read, err
 }
 
 func (c *cleaner) remoteBranchIsAncestor(branch, trunk string) (bool, error) {
@@ -1947,9 +2026,6 @@ func branchDeletionCleaner(ctx context.Context, app *App, repo *gitx.Repo, cfg *
 	}
 	for _, file := range c.cfg.VersionFiles() {
 		c.exclude = append(c.exclude, ":(exclude)"+file)
-	}
-	if err := c.readSubjects(); err != nil {
-		return nil, err
 	}
 	return c, nil
 }

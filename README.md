@@ -54,6 +54,10 @@ leaks:                           # keep private names out of public repositories
   min_name_length: 10                         # default 10
   allow:
     - {term: SomeName, reason: why this name is fine everywhere}
+worktree_clean:                  # what goes from the remotes by content (see Worktrees)
+  authors: [you@example.com]     # your own author emails; none: only ancestors of the trunk go
+  open_prs:                      # hosts other than GitHub: prints the branches open PRs come from and go to, one per line
+    - {host: example.org, run: [list-open-prs, "{owner}", "{repo}"]}
 load:                            # heavy tasks on a shared machine (heavy: true in a task)
   threads: 4                     # default 4: {threads} in steps, GRAFT_THREADS, GOMAXPROCS and -p in heavy tasks
   settle: 30s                    # default 30s: maximum lifetime of an expected CPU reservation
@@ -773,7 +777,7 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 | `graft locks` | who holds graft's locks; for a held `load.lock`, why the load queue waits or whether the machine has room; a queue whose head gave the lock up for its wait shows as `lock load free, queue head …` with the same reason |
 | `graft testdb up` / `down` / `status` / `recreate` | the disposable test PostgreSQL |
 | `graft worktree add [--trunk <ref>] <branch> [<base>]` | a worktree under the user's cache, go.work's neighbours linked (see Worktrees) |
-| `graft worktree archive [--trunk <ref>] [--name <slug>] --reason <text> <branch>` / `graft worktree archive --list [<RE>]` | tag a rejected branch with its reason, push the tag, then remove its local worktree and branch; list archived reasons |
+| `graft worktree archive [--trunk <ref>] [--name <slug>] --reason <text> <branch>` / `graft worktree archive --list [<RE>]` | tag a rejected branch with its reason, push the tag, keep its uncommitted changes in a local ref, then remove its worktree and the branch here and on the remotes; list archived reasons |
 | `graft worktree check [--trunk <ref>] [--json] <path>` | whether removing one linked worktree would lose data `git status` does not show; removes nothing (see Worktrees) |
 | `graft worktree clean [--apply] [--trunk <ref>] [--min-age 1h] [--in <directory>]...` | remove the worktrees and branches whose work is in the trunk by content; list the rest |
 | `graft worktree stale [--here] [--uncommitted 3h] [--unmerged 24h] [--trunk <ref>] [--in <directory>]...` | report old changed files and work not merged into the local trunk; `--here` limits both checks to the current worktree; does not change refs, the index or worktrees |
@@ -3520,7 +3524,37 @@ up to date and release again.
 
 ## Worktrees
 
-`graft worktree archive [--trunk <ref>] --reason <text> <branch>` saves a rejected branch as an annotated `archive/<slug>` tag on every push remote before removing its local worktree and branch; `--list [<RE>]` reviews archived reasons and a repeated command continues a partial push.
+`graft worktree archive [--trunk <ref>] [--name <slug>] --reason <text> <branch>`
+saves a rejected branch as an annotated `archive/<slug>` tag on every push
+remote, then removes its worktree and the branch here and on the remotes. Every
+step first saves and then removes: what fails leaves the worktree, the branch
+and its copies, and the repeated command goes on from there.
+
+- The branch may have no worktree, and may be only on the push remotes, at one
+  commit. With `worktree_clean.authors` in the user config (below), a commit
+  outside the trunk by another author refuses the branch before the tag; a branch
+  that is only on a remote needs that list.
+- Uncommitted and untracked files are saved before the tag in the local ref
+  `refs/graft/archive/<slug>-draft`, which graft pushes nowhere: its tree is the
+  files, its first parent HEAD and its second one the index. `git show
+  --first-parent <ref>` shows it, `git switch --detach <ref>` brings it back, `git
+  update-ref -d <ref>` drops it. A ref with other content is not overwritten: give
+  another `--name`. A changed file git stores with other bytes (a filter, an
+  end-of-line conversion) refuses the branch.
+- A worktree stays, before the tag, when it is locked, a process works in it, or
+  it holds what neither keeps: ignored data, an operation in progress, files
+  hidden from git status, nested worktrees, submodules or repositories, commits
+  only its own refs reach. Right before the removal it is looked at again, and
+  one that changed meanwhile stays.
+- The branch on a remote goes when it is in the trunk there, or when the tag on
+  that remote holds it, its commits outside the trunk are all by
+  `worktree_clean.authors`, it is no `release/` or `hotfix/` branch, and no open
+  pull request uses it. A remote whose pushes go to other URLs than it reads keeps
+  it. Otherwise it stays, and the line says why. With
+  `--trunk` the branches of the remotes are left alone.
+
+`graft worktree archive --list [<RE>]` lists the archive tags and the local
+drafts with their reasons.
 
 `graft worktree add [--trunk <ref>] <branch> [<base>]` makes a worktree at
 `<user cache>/worktrees/<repository>/<branch, / as ->` (`~/.cache` on Linux),
@@ -3635,7 +3669,7 @@ the trunk. On SIGTERM or SIGINT, cleanup stops between repositories:
   worktree is taken, and `git worktree remove` refuses a locked one too;
 - in the trunk: merging it into the trunk (`git merge-tree --write-tree`)
   gives the trunk's tree, the version files graft bumps aside. Ancestry and
-  patch ids are no measure: a rewritten commit has another hash, and a commit
+  patch ids are no measure of a worktree or a local branch: a rewritten commit has another hash, and a commit
   with the same subject may carry other content. Uncommitted changes and
   untracked files (ignored ones aside) count as a commit on HEAD: when the
   trunk has them by content, merged there by other commits, the worktree
@@ -3646,13 +3680,29 @@ the trunk. On SIGTERM or SIGINT, cleanup stops between repositories:
 - a worktree is removed with `git worktree remove` (`--force` for one whose
   uncommitted changes are in the trunk), then its branch, and the branch of
   the same name on every remote only when its live head is an ancestor of that
-  remote's live trunk. The live branch, trunk and HEAD are read together just
+  remote's live trunk or is in it by content (below). The live branch, trunk and HEAD are read together just
   before deletion; the branch is deleted with `--force-with-lease` on its
   checked SHA. New branch commits keep it, listed as `kept`; one deleted there
   during the run is listed as `already gone`, no error. A force-push of trunk
   or server-side change to symbolic HEAD between that read and the branch
   deletion can still leave a branch deleted after its trunk or HEAD changed;
   both races are outside this guarantee;
+- a remote branch is in the live trunk of its remote by content when merging
+  it gives the trunk's tree, as above, or when each of its commits has the
+  patch id (`git patch-id --verbatim`, so whitespace counts) of a commit of the
+  trunk after their merge base, the version files, `go.mod` and `go.sum` aside:
+  a rebased or cherry-picked commit is in the trunk though later ones changed
+  or reverted the same lines. It is removed only with all of this: `authors` of
+  `worktree_clean` in the user config name the author of every commit the trunk
+  does not reach (the committer does not count); none of those is a merge or
+  changes nothing but the files left aside; its name does not start with
+  `release/` or `hotfix/`; no local branch of that name stays; and no open pull
+  request of any host it is pushed to comes from it or goes to it. GitHub is
+  asked by `gh`, another host by its command of `open_prs`, each remote once a
+  run; a host that could not be asked, a list gh may have cut and a fork, whose
+  pull requests are open in its parent, keep the branch (`kept`). The branch
+  and the trunk are read again before the deletion. A branch whose commit
+  subjects are all in the trunk but whose content is not is a `check`, as below;
 - ignored files keep a worktree for a look and name the data that would go
   with it. Move the data or list regenerable paths in `worktree.disposable`;
   `node_modules` and the other build and tool caches are skipped, so a file

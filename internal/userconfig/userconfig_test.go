@@ -141,6 +141,46 @@ func TestLoadPressureLimitsMustMoveToAkit(t *testing.T) {
 	}
 }
 
+func TestLoadWorktreeCleanSettings(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	path := filepath.Join(cfgDir, "graft", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := "worktree_clean:\n  authors: [user@example.com, second@example.com]\n  open_prs:\n    - host: example.org\n      run: [pr-list, '{owner}', '{repo}']\n"
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.WorktreeClean.Authors) != 2 || cfg.WorktreeClean.Authors[0] != "user@example.com" {
+		t.Fatalf("authors = %#v", cfg.WorktreeClean.Authors)
+	}
+	if len(cfg.WorktreeClean.OpenPRs) != 1 || cfg.WorktreeClean.OpenPRs[0].Host != "example.org" || len(cfg.WorktreeClean.OpenPRs[0].Run) != 3 {
+		t.Fatalf("open PR command = %#v", cfg.WorktreeClean.OpenPRs)
+	}
+}
+
+func TestLoadRefusesWorktreeCleanWithoutMeaning(t *testing.T) {
+	for _, body := range []string{"authors: [name]", "authors: ['']", "open_prs: [{host: example.org}]", "open_prs: [{run: [list]}]", "open_prs: [{host: example.org, run: ['']}]"} {
+		cfgDir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", cfgDir)
+		path := filepath.Join(cfgDir, "graft", "config.yaml")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("worktree_clean:\n  "+body+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Load(); err == nil || !strings.Contains(err.Error(), "worktree_clean.") {
+			t.Errorf("%s: error = %v, want a refusal", body, err)
+		}
+	}
+}
+
 func TestLimitSettingsForPrecedence(t *testing.T) {
 	cfgDir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfgDir)

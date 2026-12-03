@@ -1,0 +1,328 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+const ownEmail = "own@example.com"
+
+// contentRepo is a repository whose remote holds a branch for each case and
+// whose user config names ownEmail as the user's own.
+func contentRepo(t *testing.T, authors string) *fixture {
+	t.Helper()
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
+		"VERSION":     "1.0.0\n",
+		"base.txt":    "base\n",
+	}, "origin")
+	f.git("checkout", "-q", "-b", "main")
+	f.mustVersionedCommit(f.work, "feat: base", false)
+	f.git("push", "-q", "-u", "origin", "main")
+	f.git("remote", "set-head", "origin", "main")
+	cfgHome := filepath.Join(f.base, "user-config")
+	writeUserConfig(t, cfgHome, "worktree_clean:\n  authors: ["+authors+"]\n  open_prs:\n    - {host: example.org, run: [open-prs, '{owner}', '{repo}']}\n")
+	bin := filepath.Join(f.base, "fake-bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgHome, "APPDATA="+cfgHome, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return f
+}
+
+// fake puts a shell script in the PATH of graft.
+func (f *fixture) fake(name, script string) {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.base, "fake-bin", name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// commitTime is the time of the last commit of commitAs: two of the same
+// content, author and parent are still two commits.
+var commitTime atomic.Int64
+
+// commitAs commits the whole tree by an author.
+func (f *fixture) commitAs(email, message string) {
+	f.t.Helper()
+	f.git("add", "-A")
+	date := fmt.Sprintf("GIT_COMMITTER_DATE=@%d +0000", 1767225600+commitTime.Add(1))
+	f.run(f.work, "env", date, "git", "-c", "core.hooksPath=/dev/null", "-c", "user.email="+ownEmail, "commit", "-q", "--allow-empty", "--author=A <"+email+">", "-m", message)
+}
+
+// pushBranch makes a branch of main, pushes it and leaves it on origin only.
+func (f *fixture) pushBranch(name string, edit func()) {
+	f.t.Helper()
+	f.git("switch", "-q", "-c", name, "main")
+	edit()
+	f.git("push", "-q", "origin", name)
+	f.git("switch", "-q", "main")
+	f.git("branch", "-q", "-D", name)
+}
+
+func (f *fixture) onOrigin(name string) bool {
+	f.t.Helper()
+	_, code := f.tryGit("ls-remote", "--exit-code", f.remote("origin"), "refs/heads/"+name)
+	return code == 0
+}
+
+// own commits a change of one file by the user.
+func (f *fixture) own(file, content string) {
+	f.t.Helper()
+	f.write(file, content)
+	f.commitAs(ownEmail, fmt.Sprintf("change %s %q", file, content))
+}
+
+func TestWorktreeCleanRemoteBranchByContent(t *testing.T) {
+	f := contentRepo(t, "OWN@example.com, second@example.com")
+	lines := func(marker string) string { return "1\n2\n3\n4\n5\n" + marker + "\n6\n7\n8\n9\n10\n" }
+	for _, name := range []string{"later.txt", "space.txt", "outside.txt", "mode.sh", "reverted.txt", "before.txt"} {
+		f.write(name, lines("old"))
+	}
+	f.write("binary", "\x00old")
+	f.write("go.mod", "module example.com/m\n")
+	f.write("sub/go.sum", "old\n")
+	f.commitAs(ownEmail, "files")
+	f.own("before.txt", lines("again"))
+	f.own("before.txt", lines("old"))
+	f.git("push", "-q", "origin", "main")
+
+	cases := []struct {
+		name string
+		// branch and trunk commit the branch's work and what the trunk gets.
+		branch, trunk func()
+		// why is part of the line of a branch that stays, "" for one that goes.
+		why string
+	}{
+		{"rebased", func() { f.own("rebased.txt", "x\n") }, func() { f.own("rebased.txt", "x\n") }, ""},
+		{"squashed", func() { f.own("squashed.txt", "x\n"); f.own("squashed.txt", "x\ny\n") }, func() { f.own("squashed.txt", "x\ny\n") }, ""},
+		{"second-author", func() { f.write("second.txt", "x\n"); f.commitAs("Second@Example.com", "second") }, func() { f.own("second.txt", "x\n") }, ""},
+		{"later-edit", func() { f.own("later.txt", lines("new")) }, func() { f.own("later.txt", lines("new")); f.own("later.txt", lines("newer")) }, ""},
+		{"sides-aside", func() {
+			f.write("VERSION", "1.9.0\n")
+			f.write("go.mod", "module example.com/m\n\ngo 1.22\n")
+			f.write("sub/go.sum", "new\n")
+			f.own("aside.txt", "x\n")
+		}, func() { f.own("aside.txt", "x\n"); f.own("aside.txt", "y\n") }, ""},
+		// The trunk had it and took it back: its history keeps the content.
+		{"reverted", func() { f.own("reverted.txt", lines("new")) }, func() { f.own("reverted.txt", lines("new")); f.own("reverted.txt", lines("old")) }, ""},
+		{"foreign", func() { f.write("foreign.txt", "x\n"); f.commitAs("other@example.com", "foreign") }, func() { f.own("foreign.txt", "x\n") }, "not by an author of worktree_clean.authors"},
+		{"mixed", func() {
+			f.own("mixed.txt", "x\n")
+			f.write("mixed2.txt", "x\n")
+			f.commitAs("other@example.com", "mixed")
+		}, func() { f.own("mixed.txt", "x\n"); f.own("mixed2.txt", "x\n") }, "not by an author of worktree_clean.authors"},
+		{"outside", func() { f.own("outside.txt", lines("branch")) }, func() { f.own("outside.txt", lines("trunk")) }, "not there as a patch"},
+		{"half", func() { f.own("half.txt", "x\n"); f.own("half2.txt", "x\n") }, func() { f.own("half.txt", "x\n") }, "1 commit not there as a patch"},
+		{"empty", func() { f.own("empty.txt", "x\n"); f.commitAs(ownEmail, "a decision to read") }, func() { f.own("empty.txt", "x\n") }, "changes nothing but version files"},
+		{"version-only", func() { f.own("vonly.txt", "x\n"); f.own("VERSION", "7.0.0\n") }, func() { f.own("vonly.txt", "x\n") }, "changes nothing but version files"},
+		{"space", func() { f.own("space.txt", lines("\tcode")) }, func() { f.own("space.txt", lines("code")); f.own("space.txt", lines("later")) }, "not there as a patch"},
+		{"mode", func() {
+			if err := os.Chmod(filepath.Join(f.work, "mode.sh"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			f.own("mode.sh", lines("new"))
+		}, func() { f.own("mode.sh", lines("new")); f.own("mode.sh", lines("newer")) }, "not there as a patch"},
+		{"binary", func() { f.own("binary", "\x00branch") }, func() { f.own("binary", "\x00trunk") }, "not there as a patch"},
+		{"merge", func() {
+			f.git("switch", "-q", "-c", "side", "main")
+			f.own("merge1.txt", "x\n")
+			f.git("switch", "-q", "merge")
+			f.own("merge2.txt", "x\n")
+			f.run(f.work, "git", "-c", "core.hooksPath=/dev/null", "-c", "user.email="+ownEmail, "merge", "-q", "--no-ff", "-m", "merge", "side")
+			f.git("branch", "-q", "-D", "side")
+		}, func() { f.own("merge1.txt", "x\n"); f.own("merge2.txt", "x\n") }, "is not in origin/main"},
+		{"release/x", func() { f.own("release.txt", "x\n") }, func() { f.own("release.txt", "x\n") }, "release and hotfix branches"},
+		{"hotfix/x", func() { f.own("hotfix.txt", "x\n") }, func() { f.own("hotfix.txt", "x\n") }, "release and hotfix branches"},
+		// The trunk had the patch before the merge base and took it back: the
+		// branch makes it again.
+		{"before-base", func() { f.own("before.txt", lines("again")) }, func() { f.own("before.txt", lines("other")) }, "not there as a patch"},
+	}
+	for _, c := range cases {
+		f.pushBranch(c.name, c.branch)
+	}
+	// A local branch graft leaves keeps its copy on the remote.
+	f.git("switch", "-q", "-c", "local-stays", "main")
+	f.own("local.txt", "x\n")
+	f.git("push", "-q", "origin", "local-stays")
+	f.own("local-more.txt", "x\n")
+	f.git("switch", "-q", "main")
+	for _, c := range cases {
+		c.trunk()
+	}
+	f.own("local.txt", "x\n")
+	f.git("push", "-q", "origin", "main")
+
+	dry := f.mustGraft("worktree", "clean", "--min-age", "0s")
+	for _, c := range cases {
+		if gone := strings.Contains(dry, "would remove branch origin/"+c.name+": by content in origin/main"); gone != (c.why == "") {
+			t.Errorf("%s: dry run would remove it = %v, want %v", c.name, gone, c.why == "")
+		}
+		if !f.onOrigin(c.name) {
+			t.Errorf("%s: the dry run removed it", c.name)
+		}
+	}
+	out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+	for _, c := range cases {
+		if f.onOrigin(c.name) != (c.why != "") {
+			t.Errorf("%s: on origin = %v, want %v", c.name, f.onOrigin(c.name), c.why != "")
+		}
+		want := "removed   branch origin/" + c.name + ": by content in origin/main"
+		if c.why != "" {
+			want = c.why
+		}
+		line := ""
+		for l := range strings.SplitSeq(out, "\n") {
+			if strings.Contains(l, "origin/"+c.name+":") {
+				line = l
+			}
+		}
+		if !strings.Contains(line, want) {
+			t.Errorf("%s: line %q lacks %q", c.name, line, want)
+		}
+	}
+	if !f.onOrigin("local-stays") || !strings.Contains(out, "the local branch local-stays is still here") {
+		t.Errorf("the copy of a local branch that stays went:\n%s", out)
+	}
+	if t.Failed() {
+		t.Log(out)
+	}
+}
+
+// TestWorktreeCleanRemoteContentNeedsAuthors: with no authors in the user
+// config a branch goes only as an ancestor of the trunk.
+func TestWorktreeCleanRemoteContentNeedsAuthors(t *testing.T) {
+	f := contentRepo(t, "")
+	f.pushBranch("rebased", func() { f.own("rebased.txt", "x\n") })
+	f.own("other.txt", "x\n")
+	f.own("rebased.txt", "x\n")
+	f.git("push", "-q", "origin", "main")
+	out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+	if !f.onOrigin("rebased") || !strings.Contains(out, "branch origin/rebased: not an ancestor of origin/main; kept on origin") {
+		t.Errorf("a branch went by content without authors:\n%s", out)
+	}
+}
+
+// TestWorktreeCleanRemoteContentUserSettings: the user's git settings change
+// no verdict.
+func TestWorktreeCleanRemoteContentUserSettings(t *testing.T) {
+	f := contentRepo(t, ownEmail)
+	f.write("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n")
+	f.write("ю.txt", "1\n")
+	f.commitAs(ownEmail, "files")
+	f.git("push", "-q", "origin", "main")
+	f.pushBranch("goes", func() {
+		f.git("mv", "a.txt", "b.txt")
+		f.own("b.txt", "1\n2\n3\n4\n5 new\n6\n7\n8\n9\n")
+	})
+	f.pushBranch("stays", func() { f.own("ю.txt", "\t1\n") })
+	f.git("mv", "a.txt", "b.txt")
+	f.own("b.txt", "1\n2\n3\n4\n5 new\n6\n7\n8\n9\n")
+	f.own("b.txt", "1\n2\n3\n4\n5 newer\n6\n7\n8\n9\n")
+	f.own("ю.txt", "  1\n")
+	f.own("ю.txt", "2\n")
+	f.git("push", "-q", "origin", "main")
+	f.fake("broken-diff", "exit 1")
+	f.write(".git/info/attributes", "*.txt diff=broken\n")
+	for _, kv := range [][2]string{{"diff.noprefix", "true"}, {"diff.mnemonicPrefix", "true"}, {"diff.renames", "copies"}, {"diff.context", "0"}, {"diff.external", "broken-diff"}, {"diff.broken.command", "broken-diff"}, {"diff.broken.textconv", "broken-diff"}, {"core.quotePath", "false"}, {"color.ui", "always"}, {"log.showRoot", "false"}, {"log.showSignature", "true"}, {"patchid.verbatim", "false"}} {
+		f.git("config", kv[0], kv[1])
+	}
+	out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+	if f.onOrigin("goes") || !f.onOrigin("stays") {
+		t.Errorf("goes on origin = %v, stays = %v:\n%s", f.onOrigin("goes"), f.onOrigin("stays"), out)
+	}
+}
+
+// TestWorktreeCleanRemoteContentOpenPRs: a branch of an open pull request
+// stays, and so does one of a host that could not be asked; the host is asked
+// once a run. The remote is reached by ssh, whose command runs here.
+func TestWorktreeCleanRemoteContentOpenPRs(t *testing.T) {
+	gh := func(fork, list string) string {
+		return `echo "$*" >> "$GH_CALLS"
+case "$1" in
+repo) echo '{"isFork":` + fork + `}' ;;
+pr) ` + list + ` ;;
+esac`
+	}
+	thousand := `i=0; printf '['; while [ $i -lt 999 ]; do printf '{"headRefName":"h","baseRefName":"b"},'; i=$((i+1)); done; printf '{"headRefName":"h","baseRefName":"b"}]'`
+	for _, c := range []struct {
+		name, host, gh, command string
+		// gone are the branches of one, two and three that go; why is in the
+		// line of two when it stays.
+		gone []string
+		why  string
+	}{
+		{"github", "github.com", gh("false", `echo '[{"headRefName":"two","baseRefName":"three"}]'`), "", []string{"one"}, "open pull request comes from it or goes to it"},
+		{"gh fails", "github.com", gh("false", `echo no login >&2; exit 4`), "", nil, "are not known: gh: exit status 4: no login"},
+		{"a cut list", "github.com", gh("false", thousand), "", nil, "the list may be cut"},
+		{"no JSON", "github.com", gh("false", `echo oops`), "", nil, "are not known"},
+		{"a fork", "github.com", gh("true", `echo '[]'`), "", nil, "is a fork"},
+		{"configured", "example.org", "", `test "$2" = origin || exit 1; printf 'two\nthree\n'`, []string{"one"}, "open pull request comes from it or goes to it"},
+		{"command fails", "example.org", "", `exit 3`, nil, "are not known: open-prs: exit status 3"},
+		{"no command", "example.net", "", "", nil, "no worktree_clean.open_prs command for example.net"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := contentRepo(t, ownEmail)
+			names := []string{"one", "two", "three"}
+			for _, n := range names {
+				f.pushBranch(n, func() { f.own(n+".txt", "x\n") })
+			}
+			f.own("other.txt", "x\n")
+			for _, n := range names {
+				f.own(n+".txt", "x\n")
+			}
+			f.git("push", "-q", "origin", "main")
+			calls := filepath.Join(f.base, "gh-calls")
+			f.fake("gh", c.gh)
+			f.fake("open-prs", c.command)
+			f.fake("here-ssh", `for last; do :; done; exec sh -c "$last"`)
+			f.env = append(f.env, "GH_CALLS="+calls, "GIT_SSH_COMMAND="+filepath.Join(f.base, "fake-bin", "here-ssh"), "GIT_SSH_VARIANT=simple")
+			f.git("remote", "set-url", "origin", "ssh://git@"+c.host+f.remote("origin"))
+			out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+			for _, n := range names {
+				want := true
+				for _, g := range c.gone {
+					want = want && g != n
+				}
+				if f.onOrigin(n) != want {
+					t.Errorf("%s on origin = %v, want %v", n, f.onOrigin(n), want)
+				}
+			}
+			if !strings.Contains(out, c.why) {
+				t.Errorf("the output lacks %q", c.why)
+			}
+			if c.name == "github" {
+				data, err := os.ReadFile(calls)
+				if err != nil || strings.Count(string(data), "\n") != 2 || !strings.Contains(string(data), fmt.Sprintf("--repo github.com%s ", strings.TrimSuffix(f.remote("origin"), ".git"))) {
+					t.Errorf("gh calls = %q, %v; want one view and one list of the repository", data, err)
+				}
+			}
+			if t.Failed() {
+				t.Log(out)
+			}
+		})
+	}
+}
+
+// TestWorktreeCleanRemoteContentTrunkMoved: a trunk force-pushed back while
+// the pull requests are asked no longer has the branch's work.
+func TestWorktreeCleanRemoteContentTrunkMoved(t *testing.T) {
+	f := contentRepo(t, ownEmail)
+	base := strings.TrimSpace(f.git("rev-parse", "main"))
+	f.pushBranch("one", func() { f.own("one.txt", "x\n") })
+	f.own("other.txt", "x\n")
+	f.own("one.txt", "x\n")
+	f.git("push", "-q", "origin", "main")
+	f.fake("open-prs", "git -C "+f.remote("origin")+" update-ref refs/heads/main "+base)
+	f.fake("here-ssh", `for last; do :; done; exec sh -c "$last"`)
+	f.env = append(f.env, "GIT_SSH_COMMAND="+filepath.Join(f.base, "fake-bin", "here-ssh"), "GIT_SSH_VARIANT=simple")
+	f.git("remote", "set-url", "origin", "ssh://git@example.org"+f.remote("origin"))
+	out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+	if !f.onOrigin("one") || !strings.Contains(out, "it or origin/main moved during the check") {
+		t.Errorf("a branch went whose work left the trunk during the check:\n%s", out)
+	}
+}

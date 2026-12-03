@@ -874,10 +874,10 @@ func worktreeCmd(ctx context.Context, a *app.App, args []string) error {
 func worktreeArchiveCmd(ctx context.Context, a *app.App, args []string, usage error) error {
 	fs := newFlags(a, "worktree archive")
 	o := app.WorktreeArchiveOptions{}
-	fs.StringVar(&o.Name, "name", "", "the archive tag slug (default: the branch name)")
+	fs.StringVar(&o.Name, "name", "", "the slug of the archive tag and of the local draft (default: the branch name)")
 	fs.StringVar(&o.Reason, "reason", "", "why the branch was rejected")
 	fs.StringVar(&o.Trunk, "trunk", "", "the trunk ref used to protect the trunk branch and check worktree data")
-	fs.BoolVar(&o.List, "list", false, "list archive tags and reasons")
+	fs.BoolVar(&o.List, "list", false, "list archive tags and local drafts with their reasons")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
