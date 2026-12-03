@@ -1149,8 +1149,8 @@ func TestSecretBlocksCommitAndRollsBackVersion(t *testing.T) {
 	if v := f.read("VERSION"); v != "1.2.3\n" {
 		t.Errorf("VERSION not rolled back: %q", v)
 	}
-	if v := f.git("show", ":VERSION"); v != "1.2.3" {
-		t.Errorf("staged VERSION not rolled back: %q", v)
+	if staged := f.git("ls-files"); staged != "" {
+		t.Errorf("the refusal before the gate left the index staged:\n%s", staged)
 	}
 	if !strings.Contains(f.read("web/package.json"), `"1.2.3"`) {
 		t.Error("sync file not rolled back")

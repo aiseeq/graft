@@ -254,14 +254,50 @@ func (e *ChecksError) Error() string {
 	return b.String()
 }
 
-// runChecks inspects the index: secrets, binaries and sizes in the changed
-// files, the version files agreeing with each other, and in a public
-// repository, the user's private names in the added lines and in message.
-// revertBase is what the revert check holds the index to (checks.Reverts).
-func runChecks(ctx context.Context, repo *gitx.Repo, cfg *config.Config, message, revertBase string, log io.Writer) error {
-	staged, err := checks.Staged(repo)
+// checksBeforeGate runs the content checks on the index the gate starts with:
+// what they refuse no gate step mends, and the gate can wait long for the
+// machine. runChecks runs them again on what the gate leaves. A HEAD that moved
+// while they ran is said instead of what they found: the files it brought look
+// taken back.
+func checksBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, message, revertBase string, head headState, again string, log io.Writer) error {
+	findings, err := contentFindings(ctx, repo, cfg, message, revertBase, log)
+	if moved := checkHeadStayed(repo, head, again); moved != nil {
+		return moved
+	}
 	if err != nil {
 		return err
+	}
+	if len(findings) > 0 {
+		return &ChecksError{Findings: findings}
+	}
+	return nil
+}
+
+// runChecks inspects the index: the content checks and the version files
+// agreeing with each other.
+func runChecks(ctx context.Context, repo *gitx.Repo, cfg *config.Config, message, revertBase string, log io.Writer) error {
+	findings, err := contentFindings(ctx, repo, cfg, message, revertBase, log)
+	if err != nil {
+		return err
+	}
+	drift, err := checks.VersionSync(repo, cfg.Version)
+	if err != nil {
+		return err
+	}
+	if findings = append(findings, drift...); len(findings) > 0 {
+		return &ChecksError{Findings: findings}
+	}
+	return nil
+}
+
+// contentFindings inspects the index: secrets, binaries and sizes in the
+// changed files, what they take back, and in a public repository, the user's
+// private names in the added lines and in message. revertBase is what the
+// revert check holds the index to (checks.Reverts).
+func contentFindings(ctx context.Context, repo *gitx.Repo, cfg *config.Config, message, revertBase string, log io.Writer) ([]checks.Finding, error) {
+	staged, err := checks.Staged(repo)
+	if err != nil {
+		return nil, err
 	}
 	var findings []checks.Finding
 	if cfg.Checks.Secrets.IsEnabled() {
@@ -273,48 +309,39 @@ func runChecks(ctx context.Context, repo *gitx.Repo, cfg *config.Config, message
 	if cfg.Checks.IgnoredSources.IsEnabled() {
 		ignored, err := checks.NewIgnoredSources(repo, cfg.Checks.IgnoredSources, staged)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		findings = append(findings, ignored...)
 	}
 	if cfg.Checks.Reverts.IsEnabled() {
 		if message == "" {
 			if message, err = machineryMessage(repo); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		back, err := checks.Reverts(repo, cfg.Checks.Reverts, cfg.VersionFiles(), message, revertBase)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		findings = append(findings, back...)
 	}
-	drift, err := checks.VersionSync(repo, cfg.Version)
-	if err != nil {
-		return err
-	}
-	findings = append(findings, drift...)
 	problems, err := attributionProblems(repo, cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, p := range problems {
 		findings = append(findings, checks.Finding{Path: config.FileName, Reason: p})
 	}
 	ruleFindings, err := flagRuleFindings(repo, cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	findings = append(findings, ruleFindings...)
 	leakFound, err := leakFindings(ctx, repo, message, log)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	findings = append(findings, leakFound...)
-	if len(findings) > 0 {
-		return &ChecksError{Findings: findings}
-	}
-	return nil
+	return append(findings, leakFound...), nil
 }
 
 // machineryMessage is the message of the commit git's machinery is making:

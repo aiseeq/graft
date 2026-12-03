@@ -396,6 +396,9 @@ func (a *App) prepareCommitGate(ctx context.Context, repo *gitx.Repo, cfg *confi
 	restoreBeforeGate := func(cause error) error {
 		return errors.Join(cause, restoreVersion(repo, backup, plan.head), restoreIndex(index))
 	}
+	if err := checksBeforeGate(ctx, repo, cfg, plan.message, plan.head.sha, plan.head, commitAgain, a.Stderr); err != nil {
+		return nil, nil, nil, restoreBeforeGate(err)
+	}
 	frozen, advisoryFailed, err := a.gateForMessage(ctx, repo, cfg, plan.branch, plan.message)
 	if err != nil {
 		return nil, nil, nil, restoreBeforeGate(err)
@@ -849,7 +852,7 @@ func checkHeadStayed(repo *gitx.Repo, start headState, next string) error {
 	if now == start {
 		return nil
 	}
-	return fmt.Errorf("HEAD moved from %s to %s while the gate ran, by something beside graft: %s", start, now, next)
+	return fmt.Errorf("HEAD moved from %s to %s after the command started, by something beside graft: %s", start, now, next)
 }
 
 // restageOverHead makes the index the new HEAD with the work tree staged on

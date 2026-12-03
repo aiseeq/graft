@@ -53,6 +53,15 @@ func (a *App) Amend(ctx context.Context, resetAuthor bool) error {
 		if err != nil {
 			return err
 		}
+		// The amended commit follows HEAD's parent: undoing part of HEAD is
+		// no revert.
+		parent, err := repo.Parent("HEAD")
+		if err != nil {
+			return errors.Join(err, restoreIndex(index))
+		}
+		if err := checksBeforeGate(ctx, repo, cfg, message, parent, index.head, amendAgain, a.Stderr); err != nil {
+			return errors.Join(err, restoreIndex(index))
+		}
 		frozen, advisoryFailed, err := a.gateForMessage(ctx, repo, cfg, branch, message)
 		if err != nil {
 			return errors.Join(err, restoreIndex(index))
@@ -71,12 +80,6 @@ func (a *App) Amend(ctx context.Context, resetAuthor bool) error {
 			if err := requireTicket(repo, cfg, message, base); err != nil {
 				return errors.Join(err, restoreIndex(index))
 			}
-		}
-		// The amended commit follows HEAD's parent: undoing part of HEAD is
-		// no revert.
-		parent, err := repo.Parent("HEAD")
-		if err != nil {
-			return errors.Join(err, restoreIndex(index))
 		}
 		// HEAD first: a move while they ran makes the checks say the merged
 		// files are taken back.

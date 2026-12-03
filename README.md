@@ -704,7 +704,7 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 | `graft commit --allow-empty -m "chore: link PROJ-123 …"` | gate and push an empty hash-link commit without a version bump |
 | `graft commit --minor` / `--major` | same with a minor / major bump (version mode `file` only) |
 | `graft commit -F msg.txt` / `-F -` | message from a file / from stdin, byte for byte |
-| `graft amend [--reset-author]` | lock, stage work before the gate, gate, stage paths changed since the amended commit's parent (including the amended commit's files), `ticket.required` on the whole amended commit, checks, `git commit --amend --no-edit`, no push; `--reset-author` sets the author to the current Git identity and permits an author-only amend on a clean tree; without it, a clean tree is refused; restores the original index if the gate or a later step fails or the gate leaves the amended commit as its parent has it, and refuses a commit that is already on a remote unless only on branches in `push.force_with_lease` |
+| `graft amend [--reset-author]` | lock, stage work before the gate, checks, gate, stage paths changed since the amended commit's parent (including the amended commit's files), `ticket.required` on the whole amended commit, checks, `git commit --amend --no-edit`, no push; `--reset-author` sets the author to the current Git identity and permits an author-only amend on a clean tree; without it, a clean tree is refused; restores the original index if the gate or a later step fails or the gate leaves the amended commit as its parent has it, and refuses a commit that is already on a remote unless only on branches in `push.force_with_lease` |
 | `graft release` | check authors and committers of commits not included in any reachable version tag against `release.authors` when set; refuse a HEAD no remote has yet; push the current branch to the remotes whose branch lacks HEAD (one fast-forwarded to pushed work), tag HEAD with the version, push the tag to every remote |
 | `graft release --patch` / `--minor` / `--major` | in version mode `file`, bump, commit and tag that version in one step: on a clean tree whose HEAD carries no version tag yet, the commit holds only the version files (no module raise) and needs no work item; in `git-tag` mode `--patch` is the default |
 | `graft release --version X.Y.Z` | choose the exact next tag (version mode `git-tag` only) |
@@ -870,7 +870,10 @@ reason.
 4. Stage the work tree with `git add -A`, then run the gate. This makes new
    files visible to gate steps through `git ls-files`. Before the gate starts,
    graft prints the names of newly added files (up to five, then a count and
-   the first five). If the gate fails, graft restores the index to its state
+   the first five). The staged changes are then checked as in step 6, version
+   drift aside: what the checks refuse is refused before the gate waits for the
+   machine, even where a gate step would rewrite the file (run that step
+   first). If they or the gate fail, graft restores the index to its state
    before the command; work tree changes remain.
    After the gate, graft stages the paths that were changed when it started,
    as the gate left them. For an amend, this includes every path changed by
@@ -891,9 +894,9 @@ reason.
    (`--minor` and `--major` are refused there too). A fourth part anywhere
    else, left by a merge from such a branch, is refused: put back the version
    the branch had.
-6. Stage the version bump paths, then check the staged changes (secrets,
-   binaries, sizes, version drift, and in a public repository private names in
-   the added lines and the message). A failure restores the version files and stops.
+6. Stage the version bump paths, then check the staged changes, with what the
+   gate wrote (secrets, binaries, sizes, version drift, and in a public
+   repository private names in the added lines and the message). A failure restores the version files and stops.
 7. Commit. The message is kept verbatim (`--cleanup=verbatim`): `$`, quotes,
    backticks and lines starting with `#` survive. When the branch name contains
    a work item key (`ticket.pattern`) and the message does not mention it yet,
