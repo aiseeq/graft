@@ -20,7 +20,9 @@ names its flag or setting. Add `outside_version: <version name>` only with a
 nonblank `disabled_by`; the name must match the target's `prefix` or
 `version.match`. An outside entry applies only to its exact key and stands in
 only for the item being in the version: open subtasks, umbrellas and the
-freeze history are checked as without it. It is linked only while live work
+freeze history are checked as without it. With `version`, a parent outside it
+whose commits in the release are all of subtasks with linked entries is not
+asked for a status. An entry is linked only while live work
 (items with no dormant entry) of that same version goes out in the release
 and the version is unreleased, unarchived and approved; the freeze uses the
 same rule. An entry not linked follows the existing dormant rules: the item or

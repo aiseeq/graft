@@ -125,6 +125,46 @@ func TestDeployOutsideParentEntryCoversNoSubtask(t *testing.T) {
 	wantOut(t, out, code, false, []string{"version-top", "PROJ-100 is In Progress, fix versions none: not in Product 05.11.26", "key: PROJ-101", "key: PROJ-102"}, "key: PROJ-100", "ships dormant outside")
 }
 
+// A parent whose commits in the release are all of linked subtasks ships no
+// live code: its own status is not asked. Any other commit asks it, and open
+// subtasks hold the parent whatever the entries.
+func TestDeployOutsideSubtasksOfUnfinishedParent(t *testing.T) {
+	const entry101 = `{key: PROJ-101, reason: feature a, disabled_by: flag feature_a, outside_version: "Product 05.11.26"}`
+	for _, c := range []struct {
+		name, entries string
+		// commit is one more commit of the release, "" for none.
+		commit string
+		// subtasks are the statuses of PROJ-101 and PROJ-102.
+		subtasks [2]string
+		parent   []string
+		passes   bool
+		wants    []string
+	}{
+		{"linked subtask", entry101, "", [2]string{"Done", "Done"}, nil, true, []string{"ships dormant outside Product 05.11.26: PROJ-101 — feature a"}},
+		{"linked subtask, parent in the version", entry101, "", [2]string{"Done", "Done"}, []string{"1"}, false, []string{"version-top: PROJ-100 is In Progress, fix versions Product 05.11.26"}},
+		{"open linked subtask", entry101, "", [2]string{"In Progress", "Done"}, nil, false, []string{"version-umbrella", "PROJ-101 (In Progress)"}},
+		{"open subtask without commits", entry101, "", [2]string{"Done", "In Progress"}, nil, false, []string{"version-umbrella", "PROJ-102 (In Progress)"}},
+		{"live subtask too", entry101, "feat: PROJ-102 live code", [2]string{"Done", "Done"}, nil, false, []string{"version-top: PROJ-100 is In Progress"}},
+		{"the parent's live code too", entry101, "feat: PROJ-100 live code", [2]string{"Done", "Done"}, nil, false, []string{"version-top: PROJ-100 is In Progress"}},
+		{"an old dormant subtask too", entry101 + `, {key: PROJ-102, reason: feature b}`, "feat: PROJ-102 switched off", [2]string{"Done", "Done"}, nil, false, []string{"version-top: PROJ-100 is In Progress"}},
+		{"an entry for another version", strings.Replace(entry101, "05.11.26", "01.11.26", 1), "", [2]string{"Done", "Done"}, nil, false, []string{"version-top: PROJ-100 is In Progress"}},
+		{"no entry", `{key: PROJ-60, reason: other}`, "", [2]string{"Done", "Done"}, nil, false, []string{"version-top: PROJ-100 is In Progress"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := prodVersionFixture(t, c.entries, map[string][]string{"PROJ-10": {"1"}, "PROJ-100": c.parent})
+			d.setParents(map[string]string{"PROJ-101": "PROJ-100", "PROJ-102": "PROJ-100"})
+			d.setStatuses(map[string]string{"PROJ-10": "Ready for release", "PROJ-100": "In Progress", "PROJ-101": c.subtasks[0], "PROJ-102": c.subtasks[1]})
+			d.commitFile("live.txt", "feat: PROJ-10 live work")
+			d.commitFile("a.txt", "feat: PROJ-101 switched off")
+			if c.commit != "" {
+				d.commitFile("more.txt", c.commit)
+			}
+			out, code := d.graft("", "deploy", "check", "prod")
+			wantOut(t, out, code, c.passes, c.wants)
+		})
+	}
+}
+
 // Adversary 2: with prefix, an entry for X ships with live work of X; the
 // next release takes Y while X stays unreleased and approved, and the entry
 // lets nothing out.

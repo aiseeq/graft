@@ -2445,7 +2445,10 @@ subtask, a subtask's none of its parent. It stands in for one check alone,
 the item being in the selected or an approved version; every other check
 (open subtasks of a parent, the release version's tops and umbrellas, the
 freeze's history) runs as without it, and an open subtask holds its parent
-whatever entries either has. It is linked to a release only while
+whatever entries either has. With `version`, a parent outside it whose commits
+in the release are all of subtasks with linked entries is not asked for a status
+either: none of its code runs. Any other commit of the parent or of a subtask
+asks it. An entry is linked to a release only while
 live work of that version goes out in it, live meaning items with no dormant
 entry of either kind, and the version is unreleased, unarchived and approved
 by every approver: with `version`, the selected version; with `prefix`
