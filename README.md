@@ -1078,6 +1078,13 @@ go_vet:
   # exclude: [tools/gen]        # module directories left unvetted (with everything below)
   # reason: ...                 # required with enabled: false or exclude
 
+# Before a non-light gate queues for admission, it checks gofmt on changed Go
+# files and, when enabled, runs go fix -diff on their packages. A finding fails
+# immediately; no files are rewritten, and both checks still run in the gate.
+# go fix before the queue takes 2 threads and at most 60s, one check on the machine
+# at a time; a busy CPU does not stop it, a busy disk, writeback, swap or quiet mode
+# leaves it to the gate, as does an error, a package that does not compile or a
+# nested admitted gate.
 # gofmt -l checks every Go file git lists inside the modules, after go vet and
 # go fix. It skips testdata, vendor, node_modules and go_vet.exclude. Files
 # with different formatting or parse errors fail the gate; CRLF is treated as

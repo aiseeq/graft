@@ -244,7 +244,11 @@ func (r *Runner) checkStaticcheckMode(ctx context.Context, module string, forceF
 		return err
 	}
 	configChanged, configErr := r.staticcheckConfigChanged()
-	all, listErr := r.staticcheckPackages(ctx, module)
+	env := os.Environ()
+	for key, value := range r.Config.GoVet.Env {
+		env = setEnv(env, key, value)
+	}
+	all, listErr := r.staticcheckPackages(ctx, module, env)
 	fullReason, scanErr := r.staticcheckFullPassReason(module, listErr)
 	if configErr != nil {
 		fullReason = "could not determine whether staticcheck.conf changed: " + configErr.Error()
@@ -542,12 +546,10 @@ func (r *Runner) runStaticcheck(ctx context.Context, module string, trim bool, p
 	return bytes.Clone(stdout.Bytes()), stderr.String(), err
 }
 
-func (r *Runner) staticcheckPackages(ctx context.Context, module string) (staticcheckPackageSet, error) {
+// staticcheckPackages are the packages of the module as go list sees them in
+// env.
+func (r *Runner) staticcheckPackages(ctx context.Context, module string, env []string) (staticcheckPackageSet, error) {
 	dir := filepath.Join(r.Root, filepath.FromSlash(module))
-	env := os.Environ()
-	for key, value := range r.Config.GoVet.Env {
-		env = setEnv(env, key, value)
-	}
 	cmd := exec.CommandContext(ctx, "go", "list", "-json", "./...")
 	cmd.Dir, cmd.Env = dir, env
 	var stdout, stderr bytes.Buffer

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
+	"github.com/gofrs/flock"
 )
 
 func preQueueRunner(t *testing.T) *Runner {
@@ -162,5 +165,387 @@ func TestGatePreQueueKeepsFirstHeavyAdmission(t *testing.T) {
 	gate := readGateRecord(t)
 	if gate.PreQueueS == nil || *gate.PreQueueS < 0.04 || *gate.PreQueueS > 0.45 {
 		t.Errorf("pre_queue_s = %v, want first admission (~0.07s), not second", gate.PreQueueS)
+	}
+}
+
+func preQueueChangedGoRunner(t *testing.T, source string, cfg *config.Config) *Runner {
+	t.Helper()
+	r := preQueueRunner(t)
+	for name, data := range map[string]string{
+		"go.mod": "module example.com/prequeue\n\ngo 1.26\n",
+		"a.go":   "package p\n\nfunc f() {}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(r.Root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", r.Root}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s: %v", args, out, err)
+		}
+	}
+	git("config", "user.name", "Test")
+	git("config", "user.email", "test@example.com")
+	git("add", "go.mod", "a.go")
+	git("commit", "-qm", "base")
+	if err := os.WriteFile(filepath.Join(r.Root, "a.go"), []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r.Config = cfg
+	checkMachineBusy = func(context.Context, string, string, userconfig.MachineLoad, string, io.Writer) (bool, error) {
+		return false, nil
+	}
+	return r
+}
+
+func TestGatePreQueueGofmtChangedOnlyAndBeforeAdmission(t *testing.T) {
+	good := "package p\n\nfunc f() {}\n"
+	bad := "package p\n\nfunc f()  {}\n"
+	t.Run("changed file refuses before admission", func(t *testing.T) {
+		cfg := &config.Config{GoVet: config.GoVet{Enabled: new(false)}, Gate: []config.Step{{Argv: []string{"/bin/true"}, Source: "synthetic"}}}
+		r := preQueueChangedGoRunner(t, bad, cfg)
+		r.Config.GoFmt = config.GoFmt{}
+		admissions := 0
+		r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+			admissions++
+			return loadgate.Admission{}, nil, errors.New("must not queue")
+		}
+		err := r.Gate(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "Go files need formatting: a.go") {
+			t.Fatalf("gate error = %v", err)
+		}
+		if admissions != 0 {
+			t.Fatalf("admissions = %d, want 0", admissions)
+		}
+		if got := readGateRecord(t); got.Exit != 1 || got.Reason != "Go files need formatting: a.go" || got.Steps != 0 {
+			t.Fatalf("gate record = %+v", got)
+		}
+	})
+	t.Run("unchanged file does not refuse", func(t *testing.T) {
+		cfg := &config.Config{GoVet: config.GoVet{Enabled: new(false)}, Gate: []config.Step{{Argv: []string{"/bin/true"}, Source: "synthetic"}}}
+		r := preQueueChangedGoRunner(t, good, cfg)
+		// Introduce a bad Go file only in the committed baseline. The changed
+		// file stays formatted and the precheck must not inspect unrelated paths.
+		if err := os.WriteFile(filepath.Join(r.Root, "other.go"), []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("git", "-C", r.Root, "add", "other.go")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git add: %s: %v", out, err)
+		}
+		cmd = exec.Command("git", "-C", r.Root, "commit", "-qm", "unrelated bad formatting")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git commit: %s: %v", out, err)
+		}
+		// a.go remains changed against the new HEAD only if touched again; reset
+		// it to its formatted content so this test exercises unchanged files.
+		if err := os.WriteFile(filepath.Join(r.Root, "a.go"), []byte(good), 0600); err != nil {
+			t.Fatal(err)
+		}
+		admissions := 0
+		r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+			admissions++
+			return loadgate.Admission{}, nil, errors.New("queue reached")
+		}
+		if err := r.Gate(context.Background()); err == nil || !strings.Contains(err.Error(), "queue reached") {
+			t.Fatalf("gate error = %v, want admission error after precheck", err)
+		}
+		if admissions != 1 {
+			t.Fatalf("admissions = %d, want 1", admissions)
+		}
+	})
+}
+
+func preQueueFakeGo(t *testing.T, mode string) (*Runner, string) {
+	t.Helper()
+	oldBusy := preQueueBusy
+	t.Cleanup(func() { preQueueBusy = oldBusy })
+	preQueueBusy = func(context.Context, *Runner) (string, error) { return "", nil }
+	cfg := &config.Config{GoVet: config.GoVet{Enabled: new(false)}, GoFix: config.GoFix{Enabled: true}, GoFmt: config.GoFmt{Enabled: new(false)}}
+	r := preQueueChangedGoRunner(t, "package p\n\n// changed\nfunc f() {}\n", cfg)
+	lockPath, err := loadLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	realGo, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(bin, "calls")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$GO_FIX_LOG"
+case "$1" in
+  list) exec "$REAL_GO" "$@" ;;
+  vet) exit 0 ;;
+  fix)
+    case "$GO_FIX_MODE" in
+      diff) printf '%s\n' 'diff a.go b.go' '--- a.go' '+++ b.go'; exit 1 ;;
+      code2) printf '%s\n' 'compiler error' >&2; exit 2 ;;
+      nodiff) printf '%s\n' 'failure without diff'; exit 1 ;;
+      clean) exit 0 ;;
+      hang) exec sleep 30 ;;
+    esac ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REAL_GO", realGo)
+	t.Setenv("GO_FIX_LOG", log)
+	t.Setenv("GO_FIX_MODE", mode)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return r, log
+}
+
+func TestGatePreQueueGoFixFindsOnlyActualDiff(t *testing.T) {
+	t.Run("diff fails before admission with one gate record", func(t *testing.T) {
+		r, log := preQueueFakeGo(t, "diff")
+		admissions := 0
+		r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+			admissions++
+			return loadgate.Admission{}, nil, errors.New("must not queue")
+		}
+		err := r.Gate(context.Background())
+		if err == nil || !strings.Contains(err.Error(), `gate failed at "go fix -diff ./..."`) {
+			calls, _ := os.ReadFile(log)
+			changed, _ := r.changedGoPaths()
+			t.Fatalf("precheck error = %v; calls=%q changed=%v", err, calls, changed)
+		}
+		if admissions != 0 {
+			t.Fatalf("admissions = %d, want 0", admissions)
+		}
+		if rec := readGateRecord(t); rec.Exit != 1 || rec.Steps != 0 || !strings.Contains(rec.Reason, "diff a.go") || rec.PreQueueS == nil {
+			t.Fatalf("gate record = %+v", rec)
+		}
+		calls, err := os.ReadFile(log)
+		if err != nil || strings.Count(string(calls), "fix -trimpath -diff") != 1 {
+			t.Fatalf("go invocations = %q, %v", calls, err)
+		}
+	})
+	for _, mode := range []string{"code2", "nodiff"} {
+		t.Run(mode+" follows ordinary gate", func(t *testing.T) {
+			r, log := preQueueFakeGo(t, mode)
+			admissions := 0
+			r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+				admissions++
+				return loadgate.Admission{QueueAt: time.Now()}, func() error { return nil }, nil
+			}
+			_ = r.Gate(context.Background())
+			if admissions == 0 {
+				t.Fatal("gate did not proceed to admission")
+			}
+			calls, err := os.ReadFile(log)
+			if err != nil || !strings.Contains(string(calls), "fix -trimpath -diff ./...") {
+				t.Fatalf("go invocations = %q, %v; want ordinary gate step", calls, err)
+			}
+			if rec := readGateRecord(t); rec.Steps != 1 {
+				t.Fatalf("gate steps = %d, want only the ordinary go fix step", rec.Steps)
+			}
+		})
+	}
+	t.Run("clean precheck adds no step record", func(t *testing.T) {
+		r, log := preQueueFakeGo(t, "clean")
+		r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+			return loadgate.Admission{QueueAt: time.Now()}, func() error { return nil }, nil
+		}
+		if err := r.Gate(context.Background()); err != nil {
+			t.Fatalf("gate: %v", err)
+		}
+		if rec := readGateRecord(t); rec.Exit != 0 || rec.Steps != 1 {
+			t.Fatalf("gate record = %+v; want only its ordinary go fix step", rec)
+		}
+		calls, err := os.ReadFile(log)
+		if err != nil || strings.Count(string(calls), "fix -trimpath -diff -p 2") != 1 {
+			t.Fatalf("go invocations = %q, %v; want one unrecorded precheck", calls, err)
+		}
+	})
+}
+
+// preQueueAdmissions counts the gate's admissions; the first refuses, so the
+// gate ends where it would queue.
+func preQueueAdmissions(r *Runner) *int {
+	n := 0
+	r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+		n++
+		return loadgate.Admission{}, nil, errors.New("queue reached")
+	}
+	return &n
+}
+
+// goFixCalls are the go fix calls the fake go logged.
+func goFixCalls(t *testing.T, log string) int {
+	t.Helper()
+	calls, err := os.ReadFile(log)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return strings.Count(string(calls), "fix -")
+}
+
+func TestGatePreQueueGoFixLeavesToTheGate(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, r *Runner)
+	}{
+		{"a busy disk, memory or quiet mode", func(*testing.T, *Runner) {
+			preQueueBusy = func(context.Context, *Runner) (string, error) { return loadgate.WhyQuiet, nil }
+		}},
+		{"an unknown machine", func(*testing.T, *Runner) {
+			preQueueBusy = func(context.Context, *Runner) (string, error) { return "", errors.New("no measure") }
+		}},
+		{"another gate's check", func(t *testing.T, _ *Runner) {
+			path, err := loadLock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn := flock.New(path + ".prequeue.lock")
+			if locked, err := turn.TryLock(); err != nil || !locked {
+				t.Fatalf("lock: locked=%v err=%v", locked, err)
+			}
+			t.Cleanup(func() { _ = turn.Unlock() })
+		}},
+		{"a gate inside an admitted task", func(t *testing.T, _ *Runner) { t.Setenv(AdmittedEnv, "projectA") }},
+		{"no changed Go file", func(t *testing.T, r *Runner) {
+			if err := os.WriteFile(filepath.Join(r.Root, "a.go"), []byte("package p\n\nfunc f() {}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, log := preQueueFakeGo(t, "diff")
+			admissions := preQueueAdmissions(r)
+			tc.setup(t, r)
+			if err := r.Gate(context.Background()); err == nil || !strings.Contains(err.Error(), "queue reached") && os.Getenv(AdmittedEnv) == "" {
+				t.Fatalf("gate error = %v, want it to reach the queue", err)
+			}
+			if os.Getenv(AdmittedEnv) == "" && (*admissions != 1 || goFixCalls(t, log) != 0) {
+				t.Errorf("admissions = %d, go fix calls = %d; want 1 and none", *admissions, goFixCalls(t, log))
+			}
+			// The ordinary step of the admitted gate alone calls it, whole.
+			if calls, _ := os.ReadFile(log); os.Getenv(AdmittedEnv) != "" && strings.Contains(string(calls), "-p 2") {
+				t.Errorf("a nested gate checked before its admission: %s", calls)
+			}
+		})
+	}
+}
+
+// TestGatePreQueueGoFixIgnoresABusyCPU: the queue is long when the CPU is
+// busy, so a busy CPU must not skip the check.
+func TestGatePreQueueGoFixIgnoresABusyCPU(t *testing.T) {
+	r, log := preQueueFakeGo(t, "diff")
+	checkMachineBusy = func(context.Context, string, string, userconfig.MachineLoad, string, io.Writer) (bool, error) {
+		return true, nil
+	}
+	admissions := preQueueAdmissions(r)
+	if err := r.Gate(context.Background()); err == nil || !strings.Contains(err.Error(), "go fix -diff") {
+		t.Fatalf("gate error = %v, want the go fix finding", err)
+	}
+	if *admissions != 0 || goFixCalls(t, log) != 1 {
+		t.Errorf("admissions = %d, go fix calls = %d; want none and 1", *admissions, goFixCalls(t, log))
+	}
+}
+
+func TestGatePreQueueGoFixTimeout(t *testing.T) {
+	r, log := preQueueFakeGo(t, "hang")
+	oldTimeout := preQueueGoFixTimeout
+	t.Cleanup(func() { preQueueGoFixTimeout = oldTimeout })
+	preQueueGoFixTimeout = 2 * time.Second
+	admissions := preQueueAdmissions(r)
+	var stderr bytes.Buffer
+	r.Stderr = &stderr
+	if err := r.Gate(context.Background()); err == nil || !strings.Contains(err.Error(), "queue reached") {
+		t.Fatalf("gate error = %v, want it to reach the queue", err)
+	}
+	if !strings.Contains(stderr.String(), "go fix before the queue took over 2s, left to the gate") {
+		t.Errorf("stderr = %q, want the time limit named", stderr.String())
+	}
+	if *admissions != 1 || goFixCalls(t, log) != 1 {
+		t.Errorf("admissions = %d, go fix calls = %d; want 1 and the one stopped", *admissions, goFixCalls(t, log))
+	}
+}
+
+func TestGatePreQueueGoFixCanceledIsCanceled(t *testing.T) {
+	r, log := preQueueFakeGo(t, "hang")
+	admissions := preQueueAdmissions(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer cancel()
+		for range 1000 {
+			if data, err := os.ReadFile(log); err == nil && strings.Contains(string(data), "fix -") {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	if err := r.Gate(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("gate error = %v, want the cancellation", err)
+	}
+	if *admissions != 0 {
+		t.Errorf("a canceled gate queued %d times", *admissions)
+	}
+}
+
+// TestGatePreQueueSilentWithoutACommit: a repository without a commit has no
+// HEAD to compare with: the gate reaches the queue and says nothing.
+func TestGatePreQueueSilentWithoutACommit(t *testing.T) {
+	r := preQueueRunner(t)
+	for name, data := range map[string]string{
+		"go.mod": "module example.com/prequeue\n\ngo 1.26\n",
+		"a.go":   "package p\n\nfunc f()  {}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(r.Root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkMachineBusy = func(context.Context, string, string, userconfig.MachineLoad, string, io.Writer) (bool, error) {
+		return false, nil
+	}
+	r.Config = &config.Config{GoVet: config.GoVet{Enabled: new(false)}, Gate: []config.Step{{Argv: []string{"/bin/true"}, Source: "synthetic"}}}
+	var stderr bytes.Buffer
+	r.Stderr = &stderr
+	r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+		return loadgate.Admission{}, nil, errors.New("queue reached")
+	}
+	if err := r.Gate(context.Background()); err == nil || !strings.Contains(err.Error(), "queue reached") {
+		t.Fatalf("gate error = %v, want admission error", err)
+	}
+	if strings.Contains(stderr.String(), "before the queue") {
+		t.Errorf("a warning of the check before the queue:\n%s", stderr.String())
+	}
+}
+
+// TestGatePreQueueWarningNamesEnabledChecks: with go fix off, a listing that
+// fails names gofmt alone.
+func TestGatePreQueueWarningNamesEnabledChecks(t *testing.T) {
+	cfg := &config.Config{GoVet: config.GoVet{Enabled: new(false)}, Gate: []config.Step{{Argv: []string{"/bin/true"}, Source: "synthetic"}}}
+	r := preQueueChangedGoRunner(t, "package p\n\nfunc f()  {}\n", cfg)
+	if err := os.WriteFile(filepath.Join(r.Root, ".git", "index"), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := r.repo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("diff", "--name-status", "HEAD", "--"); err == nil {
+		t.Fatal("the broken index must fail the listing")
+	}
+	var stderr bytes.Buffer
+	r.Stderr = &stderr
+	r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+		return loadgate.Admission{}, nil, errors.New("queue reached")
+	}
+	steps := []gateStep{{run: func(context.Context) error { return nil }, step: config.Step{Source: GoFmtSource}}}
+	if err := r.preQueueGoChecks(context.Background(), steps, &frame{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stderr.String(); !strings.Contains(got, "graft: gate: gofmt not checked before the queue: ") {
+		t.Errorf("stderr = %q", got)
 	}
 }

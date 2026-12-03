@@ -1349,13 +1349,24 @@ func (r *Runner) goModules(goMods []string) ([]string, error) {
 // A file belongs to its nearest module, so a module left out of modules
 // (go.work, go_vet.exclude) is not checked through the root.
 func (r *Runner) checkGoFmt(ctx context.Context, modules []string) error {
+	files, err := r.goFmtFiles(ctx, modules, nil)
+	if err != nil || len(files) == 0 {
+		return err
+	}
+	fmt.Fprintln(r.Stdout, strings.Join(files, "\n"))
+	return goFmtFailure(files)
+}
+
+// goFmtFiles are the files of the modules gofmt would change, sorted; only,
+// unless nil, limits them to its names.
+func (r *Runner) goFmtFiles(ctx context.Context, modules []string, only map[string]bool) ([]string, error) {
 	repo, err := r.repo()
 	if err != nil {
-		return fmt.Errorf("listing Go files: %w", err)
+		return nil, fmt.Errorf("listing Go files: %w", err)
 	}
 	out, err := repo.Git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.go", "go.mod", "*/go.mod")
 	if err != nil {
-		return fmt.Errorf("listing Go files and modules: %w", err)
+		return nil, fmt.Errorf("listing Go files and modules: %w", err)
 	}
 	selected := make(map[string]bool, len(modules))
 	for _, mod := range modules {
@@ -1363,14 +1374,14 @@ func (r *Runner) checkGoFmt(ctx context.Context, modules []string) error {
 	}
 	moduleDirs, err := goFmtModuleDirs(r.Root, out, modules)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var bad []string
 	for file := range strings.SplitSeq(out, "\x00") {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("checking Go formatting: %w", err)
+			return nil, fmt.Errorf("checking Go formatting: %w", err)
 		}
-		if !strings.HasSuffix(file, ".go") {
+		if !strings.HasSuffix(file, ".go") || only != nil && !only[file] {
 			continue
 		}
 		dir := path.Dir(file)
@@ -1385,7 +1396,7 @@ func (r *Runner) checkGoFmt(ctx context.Context, modules []string) error {
 			continue // in the index, deleted in the work tree
 		}
 		if err != nil {
-			return fmt.Errorf("reading Go file %s: %w", file, err)
+			return nil, fmt.Errorf("reading Go file %s: %w", file, err)
 		}
 		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 		// format.Source takes a file without a package clause for a
@@ -1401,17 +1412,9 @@ func (r *Runner) checkGoFmt(ctx context.Context, modules []string) error {
 			bad = append(bad, file)
 		}
 	}
-	if len(bad) > 0 {
-		slices.Sort(bad)
-		// A file in a merge conflict is listed once per stage.
-		bad = slices.Compact(bad)
-		fmt.Fprintln(r.Stdout, strings.Join(bad, "\n"))
-		if len(bad) == 1 {
-			return fmt.Errorf("Go files need formatting: %s", bad[0])
-		}
-		return fmt.Errorf("Go files need formatting: %s and %d more", bad[0], len(bad)-1)
-	}
-	return nil
+	slices.Sort(bad)
+	// A file in a merge conflict is listed once per stage.
+	return slices.Compact(bad), nil
 }
 
 // goFmtModuleDirs are the module directories of the git listing whose
@@ -1764,6 +1767,11 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 	defer func() { r.end(f, err) }()
 	nestedAdmitted := r.heavy > 0 || os.Getenv(AdmittedEnv) != ""
 	light := r.lightGate(ctx)
+	if !light && !nestedAdmitted {
+		if err := r.preQueueGoChecks(ctx, steps, f); err != nil {
+			return err
+		}
+	}
 	splitGate, why := false, ""
 	if !light {
 		var splitErr error
