@@ -71,70 +71,91 @@ func NewIgnoredSources(repo *gitx.Repo, cfg config.IgnoredSources, staged []Stag
 	if !changed {
 		return nil, nil
 	}
-	mismatches, err = mismatchedIgnoreFiles(repo, cfg)
+	mismatches, local, err := mismatchedIgnoreFiles(repo, cfg)
 	if err != nil || len(mismatches) > 0 {
 		return mismatches, err
 	}
-	return ignoredSources(repo, cfg, func(files []string) (map[string]bool, error) {
+	rules := worktreeRules
+	if len(local) > 0 {
+		// The commit answers for the rules it holds: one of a file that
+		// stays on this machine must neither count nor cover them.
+		rules = func(repo *gitx.Repo, files []string) (string, error) {
+			return checkIgnoreAt(repo, indexRules, files, "-v", "--non-matching")
+		}
+	}
+	return ignoredSources(repo, cfg, rules, func(files []string) (map[string]bool, error) {
 		return ignoredByHead(repo, files)
 	})
 }
 
-// ignoredByHead are those of files that HEAD's ignore rules hide already:
-// its .gitignore files and the repository's info/exclude, written into an
-// empty repository and asked with git check-ignore --no-index, which needs
-// no file on disk. The commit's rules are what they hide on top: no line of
-// a diff is read, so a rule repeated, moved or negated counts by what git
-// does with it. Without HEAD (the first commit) nothing was hidden.
-func ignoredByHead(repo *gitx.Repo, files []string) (hidden map[string]bool, err error) {
-	tmp, err := os.MkdirTemp("", "graft-ignore-head-")
-	if err != nil {
-		return nil, fmt.Errorf("making a directory for HEAD's ignore rules: %w", err)
-	}
-	defer func() {
-		if rerr := os.RemoveAll(tmp); rerr != nil && err == nil {
-			err = fmt.Errorf("removing %s: %w", tmp, rerr)
-		}
-	}()
-	// No template: an info/exclude of the user's template is not HEAD's.
-	if _, err := gitx.InOther(tmp, nil, "init", "-q", "--template="); err != nil {
-		return nil, fmt.Errorf("making a repository for HEAD's ignore rules: %w", err)
-	}
-	if err := writeHeadIgnores(repo, tmp); err != nil {
-		return nil, err
-	}
-	exclude, err := repo.Git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
-	if err != nil {
-		return nil, fmt.Errorf("locating info/exclude: %w", err)
-	}
-	data, err := os.ReadFile(strings.TrimSpace(exclude))
-	switch {
-	case err == nil:
-		if err := os.MkdirAll(filepath.Join(tmp, ".git", "info"), 0o700); err != nil {
-			return nil, fmt.Errorf("writing HEAD's info/exclude: %w", err)
-		}
-		if err := os.WriteFile(filepath.Join(tmp, ".git", "info", "exclude"), data, 0o600); err != nil {
-			return nil, fmt.Errorf("writing HEAD's info/exclude: %w", err)
-		}
-	case !os.IsNotExist(err):
-		return nil, fmt.Errorf("reading info/exclude: %w", err)
-	}
-	args, err := ignoreSettings(repo)
+// ignoredByHead are those of files that HEAD's ignore rules hide already. The
+// commit's rules are what they hide on top: no line of a diff is read, so a
+// rule repeated, moved or negated counts by what git does with it. Without
+// HEAD (the first commit) nothing was hidden.
+func ignoredByHead(repo *gitx.Repo, files []string) (map[string]bool, error) {
+	out, err := checkIgnoreAt(repo, "HEAD", files)
 	if err != nil {
 		return nil, err
 	}
-	args = append(args, "check-ignore", "--no-index", "-z", "--stdin")
-	out, err := gitx.InOther(tmp, strings.NewReader(strings.Join(files, "\x00")+"\x00"), args...)
-	if err != nil && gitx.ExitCode(err) != 1 {
-		return nil, fmt.Errorf("checking HEAD's ignore rules: %w", err)
-	}
-	hidden = make(map[string]bool)
+	hidden := make(map[string]bool)
 	for name := range strings.SplitSeq(out, "\x00") {
 		if name != "" {
 			hidden[name] = true
 		}
 	}
 	return hidden, nil
+}
+
+// indexRules is the revision naming the index in git's REV:PATH.
+const indexRules = ""
+
+// checkIgnoreAt asks git check-ignore about files by the ignore rules of rev:
+// its .gitignore files and the repository's info/exclude, written into an
+// empty repository and asked with --no-index, which needs no file on disk.
+func checkIgnoreAt(repo *gitx.Repo, rev string, files []string, flags ...string) (answer string, err error) {
+	tmp, err := os.MkdirTemp("", "graft-ignore-rules-")
+	if err != nil {
+		return "", fmt.Errorf("making a directory for ignore rules: %w", err)
+	}
+	defer func() {
+		if rerr := os.RemoveAll(tmp); rerr != nil && err == nil {
+			err = fmt.Errorf("removing %s: %w", tmp, rerr)
+		}
+	}()
+	// No template: an info/exclude of the user's template is not the repository's.
+	if _, err := gitx.InOther(tmp, nil, "init", "-q", "--template="); err != nil {
+		return "", fmt.Errorf("making a repository for ignore rules: %w", err)
+	}
+	if err := writeIgnores(repo, rev, tmp); err != nil {
+		return "", err
+	}
+	exclude, err := repo.Git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude")
+	if err != nil {
+		return "", fmt.Errorf("locating info/exclude: %w", err)
+	}
+	data, err := os.ReadFile(strings.TrimSpace(exclude))
+	switch {
+	case err == nil:
+		if err := os.MkdirAll(filepath.Join(tmp, ".git", "info"), 0o700); err != nil {
+			return "", fmt.Errorf("copying info/exclude: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, ".git", "info", "exclude"), data, 0o600); err != nil {
+			return "", fmt.Errorf("copying info/exclude: %w", err)
+		}
+	case !os.IsNotExist(err):
+		return "", fmt.Errorf("reading info/exclude: %w", err)
+	}
+	args, err := ignoreSettings(repo)
+	if err != nil {
+		return "", err
+	}
+	args = append(args, "check-ignore", "--no-index", "-z", "--stdin")
+	args = append(args, flags...)
+	out, err := gitx.InOther(tmp, strings.NewReader(strings.Join(files, "\x00")+"\x00"), args...)
+	if err != nil && gitx.ExitCode(err) != 1 {
+		return "", fmt.Errorf("checking ignore rules: %w", err)
+	}
+	return out, nil
 }
 
 // ignoreSettings are -c options giving the empty repository the settings by
@@ -156,19 +177,23 @@ func ignoreSettings(repo *gitx.Repo) ([]string, error) {
 	return args, nil
 }
 
-// writeHeadIgnores writes every .gitignore of HEAD under dir at its path.
-func writeHeadIgnores(repo *gitx.Repo, dir string) error {
-	// rev-parse -q exits 1, saying nothing, only when HEAD is not there yet
-	// (the first commit); any other failure is an error, not "no rules".
-	if _, err := repo.Git("rev-parse", "--verify", "-q", "HEAD^{commit}"); err != nil {
-		if gitx.ExitCode(err) == 1 {
-			return nil
+// writeIgnores writes every .gitignore of rev under dir at its path.
+func writeIgnores(repo *gitx.Repo, rev, dir string) error {
+	list := []string{"ls-files", "--stage", "-z"}
+	if rev != indexRules {
+		// rev-parse -q exits 1, saying nothing, only when HEAD is not there
+		// yet (the first commit); any other failure is an error, not "no rules".
+		if _, err := repo.Git("rev-parse", "--verify", "-q", rev+"^{commit}"); err != nil {
+			if gitx.ExitCode(err) == 1 {
+				return nil
+			}
+			return fmt.Errorf("resolving %s: %w", rev, err)
 		}
-		return fmt.Errorf("resolving HEAD: %w", err)
+		list = []string{"ls-tree", "-r", "-z", rev}
 	}
-	listed, err := repo.Git("ls-tree", "-r", "-z", "HEAD")
+	listed, err := repo.Git(list...)
 	if err != nil {
-		return fmt.Errorf("listing HEAD's files: %w", err)
+		return fmt.Errorf("listing files with their ignore rules: %w", err)
 	}
 	for entry := range strings.SplitSeq(listed, "\x00") {
 		meta, name, ok := strings.Cut(entry, "\t")
@@ -177,16 +202,16 @@ func writeHeadIgnores(repo *gitx.Repo, dir string) error {
 		if !ok || path.Base(name) != ".gitignore" || !strings.HasPrefix(meta, "100") {
 			continue
 		}
-		data, err := repo.ShowFile("HEAD", name)
+		data, err := repo.ShowFile(rev, name)
 		if err != nil {
 			return err
 		}
 		target := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return fmt.Errorf("writing HEAD's %s: %w", name, err)
+			return fmt.Errorf("copying %s: %w", name, err)
 		}
 		if err := os.WriteFile(target, data, 0o600); err != nil {
-			return fmt.Errorf("writing HEAD's %s: %w", name, err)
+			return fmt.Errorf("copying %s: %w", name, err)
 		}
 	}
 	return nil

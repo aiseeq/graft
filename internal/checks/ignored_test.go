@@ -151,15 +151,15 @@ func TestIgnoredSourcesSparseSkipWorktreeIgnoreMissing(t *testing.T) {
 
 // A git failure other than "no HEAD yet" is an error, not an empty set of
 // HEAD's rules: the commit's rules would all look new, or none would.
-func TestWriteHeadIgnoresGitError(t *testing.T) {
+func TestWriteIgnoresGitError(t *testing.T) {
 	root := t.TempDir()
 	writeIgnoredFile(t, root, ".git", "gitdir: "+filepath.Join(root, "missing")+"\n")
-	if err := writeHeadIgnores(&gitx.Repo{Root: root}, t.TempDir()); err == nil {
+	if err := writeIgnores(&gitx.Repo{Root: root}, "HEAD", t.TempDir()); err == nil {
 		t.Fatal("broken repository: no error")
 	}
 	unborn := t.TempDir()
 	initIgnoredRepo(t, unborn)
-	if err := writeHeadIgnores(&gitx.Repo{Root: unborn}, t.TempDir()); err != nil {
+	if err := writeIgnores(&gitx.Repo{Root: unborn}, "HEAD", t.TempDir()); err != nil {
 		t.Fatalf("unborn HEAD: %v", err)
 	}
 }
