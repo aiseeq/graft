@@ -21,18 +21,21 @@ import (
 // lock first. It is the .lticket file every graft since 2.43 reads, live
 // while this process holds it: a crash drops it as it drops any ticket.
 type Ticket struct {
-	path    string
-	holder  string
-	text    []byte
-	place   string
-	fl      *flock.Flock
-	name    string
-	report  queueWaitReporter
-	once    sync.Once
-	err     error
-	left    bool
-	stateMu sync.Mutex
+	path      string
+	holder    string
+	text      []byte
+	place     string
+	fl        *flock.Flock
+	name      string
+	report    queueWaitReporter
+	once      sync.Once
+	err       error
+	left      bool
+	stateMu   sync.Mutex
+	stateData []byte
 }
+
+const queueStateTextInterval = 30 * time.Second
 
 // QueueState is the admission decision last made by the load queue head.
 type QueueState struct {
@@ -46,8 +49,9 @@ type QueueState struct {
 // QueueItem is a live queue ticket and its optional admission state. State is
 // nil for tickets written by versions that predate queue metadata.
 type QueueItem struct {
-	Holder string
-	State  *QueueState
+	Holder          string
+	State           *QueueState
+	StateUnreadable string
 }
 
 // SetQueueState atomically updates the state sidecar without touching the
@@ -70,20 +74,23 @@ func (t *Ticket) SetQueueState(ctx context.Context, state QueueState) error {
 	if string(current) == string(next) {
 		return nil
 	}
-	f, err := os.CreateTemp(filepath.Dir(statePath), filepath.Base(statePath)+".tmp-")
-	if err != nil {
-		return fmt.Errorf("creating queue state temporary file: %w", err)
+	var previous QueueState
+	if json.Unmarshal(current, &previous) == nil && previous.ReasonText != state.ReasonText && sameQueueDecision(previous, state) {
+		if info, statErr := os.Stat(statePath); statErr == nil && time.Since(info.ModTime()) < queueStateTextInterval {
+			return nil
+		}
 	}
-	temporary := f.Name()
-	_, writeErr := f.Write(next)
-	closeErr := f.Close()
-	if err := errors.Join(writeErr, closeErr); err != nil {
-		return errors.Join(fmt.Errorf("writing queue state: %w", err), os.Remove(temporary))
+	return writeQueueFile(statePath, next)
+}
+
+func sameQueueDecision(a, b QueueState) bool {
+	if a.Profile != b.Profile || a.Reason != b.Reason || (a.Candidate == nil) != (b.Candidate == nil) || (a.ExitHatchSince == nil) != (b.ExitHatchSince == nil) {
+		return false
 	}
-	if err := os.Rename(temporary, statePath); err != nil {
-		return errors.Join(fmt.Errorf("replacing queue state: %w", err), os.Remove(temporary))
+	if a.Candidate != nil && *a.Candidate != *b.Candidate {
+		return false
 	}
-	return nil
+	return a.ExitHatchSince == nil || a.ExitHatchSince.Equal(*b.ExitHatchSince)
 }
 
 func queueStatePath(ticket string) string { return ticket + ".state" }
@@ -116,9 +123,15 @@ func QueueDetails(ctx context.Context, path string) ([]QueueItem, error) {
 	if err := errors.Join(readErr, guard.Close()); err != nil {
 		return nil, err
 	}
+	cleanQueueState(path, queue)
 	items := make([]QueueItem, 0, len(queue))
 	for _, entry := range queue {
-		items = append(items, QueueItem{Holder: entry.holder, State: entry.state})
+		state, stateErr := readQueueState(entry.path)
+		item := QueueItem{Holder: entry.holder, State: state}
+		if stateErr != nil {
+			item.StateUnreadable = stateErr.Error()
+		}
+		items = append(items, item)
 	}
 	return items, nil
 }
@@ -151,12 +164,20 @@ func JoinFIFOWithTimeout(ctx context.Context, path, holder string, priority bool
 func (t *Ticket) Rejoin(ctx context.Context) (*Ticket, error) {
 	t.stateMu.Lock()
 	place := t.place
+	stateData := append([]byte(nil), t.stateData...)
 	t.stateMu.Unlock()
 	fl, name, place, err := placeTicket(ctx, t.path, t.text, place, false, t.report)
 	if err != nil {
 		return nil, err
 	}
-	return &Ticket{path: t.path, holder: t.holder, text: t.text, place: place, fl: fl, name: name, report: t.report}, nil
+	if len(stateData) != 0 {
+		// The state only explains the wait: failing to restore it must not
+		// drop the task from the queue.
+		if err := rejoinStateWrite(queueStatePath(name), stateData); err != nil {
+			fmt.Fprintf(os.Stderr, "graft: restoring optional queue state after rejoining %s: %v\n", t.path, err)
+		}
+	}
+	return &Ticket{path: t.path, holder: t.holder, text: t.text, place: place, fl: fl, name: name, report: t.report, stateData: stateData}, nil
 }
 
 // Acquire waits until the ticket heads the queue and the lock is free, and
@@ -303,8 +324,7 @@ func (t *Ticket) SetPriority(ctx context.Context, priority bool) (retErr error) 
 	}
 	oldState, newState := queueStatePath(t.name), queueStatePath(name)
 	if err := os.Rename(oldState, newState); err != nil && !errors.Is(err, os.ErrNotExist) {
-		rollbackErr := os.Rename(name, t.name)
-		return errors.Join(fmt.Errorf("moving queue state for %s: %w", t.path, err), rollbackErr)
+		fmt.Fprintf(os.Stderr, "graft: moving optional queue state for %s: %v\n", t.path, err)
 	}
 	t.name, t.place = name, place
 	return nil
@@ -322,12 +342,16 @@ func (t *Ticket) Leave() error {
 	t.left = true
 	t.once.Do(func() {
 		ticketErr := releaseLive(t.fl, t.name)
-		stateErr := os.Remove(queueStatePath(t.name))
-		if errors.Is(stateErr, os.ErrNotExist) {
-			stateErr = nil
+		if data, err := os.ReadFile(queueStatePath(t.name)); err == nil {
+			t.stateData = data
+		} else if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "graft: preserving optional queue state for %s: %v\n", t.path, err)
 		}
-		if err := errors.Join(ticketErr, stateErr); err != nil {
-			t.err = fmt.Errorf("removing queue ticket for %s: %w", t.path, err)
+		if err := os.Remove(queueStatePath(t.name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "graft: removing optional queue state for %s: %v\n", t.path, err)
+		}
+		if ticketErr != nil {
+			t.err = fmt.Errorf("removing queue ticket for %s: %w", t.path, ticketErr)
 		}
 	})
 	return t.err

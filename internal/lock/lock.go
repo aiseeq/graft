@@ -352,7 +352,6 @@ func queueForTicket(ctx context.Context, path, ticket string, report queueWaitRe
 type queueEntry struct {
 	path   string
 	holder string
-	state  *QueueState
 }
 
 // guardRetry bounds the pause between two tries of a busy queue guard. The
@@ -495,6 +494,10 @@ func nextPlace(path string, priority bool) (string, error) {
 	return fmt.Sprintf("%s.queue.%s%020d.*.lticket", filepath.Base(path), prefix, sequence), nil
 }
 
+// rejoinStateWrite restores a rejoined ticket's state; tests replace it to
+// make the write fail.
+var rejoinStateWrite = writeQueueFile
+
 func writeQueueFile(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-")
 	if err != nil {
@@ -518,17 +521,12 @@ func readQueue(path string) ([]queueEntry, error) {
 		return nil, fmt.Errorf("listing the queue for %s: %w", path, err)
 	}
 	entries := make([]queueEntry, 0, len(matches))
-	liveNames := make(map[string]bool, len(matches))
 	for _, ticket := range matches {
-		liveNames[ticket] = true
 		dead, err := gone(ticket)
 		if err != nil {
 			return nil, fmt.Errorf("a queue ticket: %w", err)
 		}
 		if dead {
-			if err := os.Remove(queueStatePath(ticket)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("removing queue state for dead ticket %s: %w", filepath.Base(ticket), err)
-			}
 			continue
 		}
 		data, err := os.ReadFile(ticket)
@@ -539,26 +537,63 @@ func readQueue(path string) ([]queueEntry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("reading a queue ticket: %w", err)
 		}
-		state, err := readQueueState(ticket)
-		if err != nil {
-			return nil, fmt.Errorf("reading queue state for %s: %w", filepath.Base(ticket), err)
-		}
-		entries = append(entries, queueEntry{path: ticket, holder: strings.TrimSpace(string(data)), state: state})
-	}
-	stateFiles, err := filepath.Glob(path + ".queue.*.lticket.state")
-	if err != nil {
-		return nil, fmt.Errorf("listing queue state files for %s: %w", path, err)
-	}
-	for _, stateFile := range stateFiles {
-		if liveNames[strings.TrimSuffix(stateFile, ".state")] {
-			continue
-		}
-		if err := os.Remove(stateFile); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("removing orphaned queue state %s: %w", filepath.Base(stateFile), err)
-		}
+		entries = append(entries, queueEntry{path: ticket, holder: strings.TrimSpace(string(data))})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].path < entries[j].path })
 	return entries, nil
+}
+
+// cleanQueueState is display-side housekeeping. Queue admission never reads or
+// removes sidecars, so their errors cannot affect ordinary lock operations.
+func cleanQueueState(path string, queue []queueEntry) {
+	live := make(map[string]bool, len(queue))
+	for _, entry := range queue {
+		live[entry.path] = true
+	}
+	states, err := filepath.Glob(path + ".queue.*.lticket.state")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "graft: listing orphaned queue state for %s: %v\n", path, err)
+		return
+	}
+	for _, state := range states {
+		if !live[strings.TrimSuffix(state, ".state")] {
+			if err := os.Remove(state); err != nil && !errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintf(os.Stderr, "graft: removing orphaned queue state %s: %v\n", state, err)
+				continue
+			}
+		}
+	}
+	const maxTempAge = time.Hour
+	temps, err := filepath.Glob(path + ".queue.*.lticket.state.tmp-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "graft: listing temporary queue state for %s: %v\n", path, err)
+		return
+	}
+	for _, temporary := range temps {
+		i := strings.LastIndex(temporary, ".lticket.state.tmp-")
+		if i < 0 {
+			continue
+		}
+		ticket := temporary[:i+len(".lticket")]
+		if !live[ticket] {
+			if err := os.Remove(temporary); err != nil && !errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintf(os.Stderr, "graft: removing orphaned temporary queue state %s: %v\n", temporary, err)
+			}
+			continue
+		}
+		info, err := os.Stat(temporary)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "graft: inspecting temporary queue state %s: %v\n", temporary, err)
+			continue
+		}
+		if time.Since(info.ModTime()) < maxTempAge {
+			continue
+		}
+		if err := os.Remove(temporary); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "graft: removing temporary queue state %s: %v\n", temporary, err)
+			continue
+		}
+	}
 }
 
 // AcquireMode takes the lock at path in mode, waiting until incompatible

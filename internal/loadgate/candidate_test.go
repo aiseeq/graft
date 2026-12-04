@@ -349,15 +349,55 @@ func TestQueueTicketStoresReserveExplanation(t *testing.T) {
 	defer ticket.Leave()
 	m := newMachine(testLoad, io.Discard, "build", "projectA:exec")
 	m.seat = &seat{loadTicket: ticket}
-	for _, explanation := range []string{
-		"candidate 2.5 does not fit without reserves",
-		"runnable 10 plus 1.0 of live reserves reaches 11",
-	} {
-		m.recordQueueWait(context.Background(), busyness{why: WhyReserve, text: explanation})
-		items, err := lock.QueueDetails(context.Background(), path)
-		if err != nil || len(items) != 1 || items[0].State == nil || items[0].State.ReasonText != explanation {
-			t.Fatalf("queue state for %q = %+v, %v", explanation, items, err)
-		}
+	first := "candidate 2.5 does not fit without reserves"
+	second := "runnable 10 plus 1.0 of live reserves reaches 11"
+	m.recordQueueWait(context.Background(), busyness{why: WhyReserve, text: first})
+	items, err := lock.QueueDetails(context.Background(), path)
+	if err != nil || len(items) != 1 || items[0].State == nil || items[0].State.ReasonText != first {
+		t.Fatalf("queue state for %q = %+v, %v", first, items, err)
+	}
+	m.recordQueueWait(context.Background(), busyness{why: WhyReserve, text: second})
+	items, err = lock.QueueDetails(context.Background(), path)
+	if err != nil || len(items) != 1 || items[0].State == nil || items[0].State.ReasonText != first {
+		t.Fatalf("text-only update within throttle interval changed queue state: %+v, %v", items, err)
+	}
+}
+
+func TestQueueTicketThrottlesTextOnlyStateChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ticket, err := lock.JoinFIFO(context.Background(), path, "head", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticket.Leave()
+	m := newMachine(testLoad, io.Discard, "build", "projectA:exec")
+	m.candidate, m.candidateKnown = 2.5, true
+	m.seat = &seat{loadTicket: ticket}
+	m.recordQueueWait(context.Background(), busyness{why: WhyReserve, text: "candidate 2.5 blocked by reserve 1"})
+	stateFiles, err := filepath.Glob(path + ".queue.*.lticket.state")
+	if err != nil || len(stateFiles) != 1 {
+		t.Fatalf("queue state files = %v, %v", stateFiles, err)
+	}
+	statePath := stateFiles[0]
+	firstInfo, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.recordQueueWait(context.Background(), busyness{why: WhyReserve, text: "candidate 2.5 blocked by reserve 1.1"})
+	secondInfo, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(firstInfo, secondInfo) {
+		t.Fatal("text-only queue state change rewrote sidecar within 30 seconds")
+	}
+	m.recordQueueWait(context.Background(), busyness{why: WhyLoad, text: "load pressure 9"})
+	thirdInfo, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(secondInfo, thirdInfo) {
+		t.Fatal("queue state category change did not rewrite sidecar")
 	}
 }
 

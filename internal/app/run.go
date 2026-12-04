@@ -243,6 +243,9 @@ func loadQueueLine(ctx context.Context, loadLockPath string) string {
 }
 
 func loadQueueItemLine(item lock.QueueItem) string {
+	if item.StateUnreadable != "" {
+		return fmt.Sprintf("the load queue head %s: state unreadable: %s", item.Holder, item.StateUnreadable)
+	}
 	return fmt.Sprintf("the load queue head %s: %s", item.Holder, loadQueueStateLine(item.State))
 }
 

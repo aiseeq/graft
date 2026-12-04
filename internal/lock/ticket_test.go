@@ -222,6 +222,104 @@ func TestQueueDetailsRemovesOrphanedStateSidecars(t *testing.T) {
 	}
 }
 
+func TestQueueDetailsRemovesDeadOwnerStateTemps(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ticket, err := JoinFIFO(ctx, path, "gone", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticketPath := ticket.name
+	if err := ticket.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	temporary := ticketPath + ".state.tmp-abandoned"
+	if err := os.WriteFile(temporary, []byte(`{"profile":"projectA:exec"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := QueueDetails(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(temporary); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dead owner's temporary state remains: %v", err)
+	}
+}
+
+func TestQueueStateSurvivesLeaveAndRejoin(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ticket, err := JoinFIFO(ctx, path, "returning head", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := 2.25
+	since := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	want := QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve", ReasonText: "candidate blocked", ExitHatchSince: &since}
+	if err := ticket.SetQueueState(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	if err := ticket.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	rejoined, err := ticket.Rejoin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rejoined.Leave()
+	items, err := QueueDetails(ctx, path)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("QueueDetails after Rejoin = %+v, %v", items, err)
+	}
+	got := items[0].State
+	if got == nil || got.Profile != want.Profile || got.Candidate == nil || *got.Candidate != candidate || got.Reason != want.Reason || got.ReasonText != want.ReasonText || got.ExitHatchSince == nil || !got.ExitHatchSince.Equal(since) {
+		t.Fatalf("state after Rejoin = %+v, want %+v", got, want)
+	}
+}
+
+func TestUnreadableQueueStateDoesNotBreakAcquire(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "load.lock")
+	head, err := JoinFIFO(ctx, path, "head", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer head.Leave()
+	next, err := JoinFIFO(ctx, path, "next", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Leave()
+	for _, ticket := range []*Ticket{head, next} {
+		if err := os.Mkdir(queueStatePath(ticket.name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lk, ok, err := head.TryAcquire(ctx)
+	if err != nil || !ok {
+		t.Errorf("head TryAcquire = (%v, %v), want acquired", ok, err)
+	}
+	if lk != nil {
+		if err := lk.Release(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := QueueDetails(ctx, path)
+	if err != nil || len(items) != 2 || items[0].StateUnreadable == "" {
+		t.Errorf("QueueDetails with unreadable head state = %+v, %v", items, err)
+	}
+	if err := head.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	acquired, _, err := next.Acquire(ctx, time.Second, io.Discard, nil)
+	if err != nil {
+		t.Errorf("next Acquire with unreadable state = %v", err)
+		return
+	}
+	if err := acquired.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestTicketKeepsItsPlaceWithoutTheLock: a ticket whose holder gave the lock
 // up keeps the ordinary tickets behind it waiting, a priority ticket that
 // joins takes the lock ahead of it, and leaving works only from the head.
@@ -579,5 +677,32 @@ func TestTicketAheadOfNamesTheTicketsBeforeIt(t *testing.T) {
 	}
 	if _, err := tickets[0].AheadOf(ctx); err == nil {
 		t.Error("a ticket that left found its place in the queue")
+	}
+}
+
+func TestRejoinKeepsTicketWhenStateRestoreFails(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ticket, err := JoinFIFO(ctx, path, "returning head", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ticket.SetQueueState(ctx, QueueState{Profile: "projectA:exec", Reason: "reserve"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ticket.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	saved := rejoinStateWrite
+	rejoinStateWrite = func(string, []byte) error { return errors.New("disk full") }
+	defer func() { rejoinStateWrite = saved }()
+	rejoined, err := ticket.Rejoin(ctx)
+	if err != nil {
+		t.Fatalf("Rejoin with a failing state write = %v, want the ticket back in the queue", err)
+	}
+	defer rejoined.Leave()
+	items, err := QueueDetails(ctx, path)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("QueueDetails after Rejoin = %+v, %v; want the rejoined ticket", items, err)
 	}
 }

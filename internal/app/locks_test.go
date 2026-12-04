@@ -161,6 +161,13 @@ func TestLocksHeadWithoutMetadataIsUnknownAndFreshHeadKeepsSettlingText(t *testi
 	}
 }
 
+func TestLoadQueueHeadReportsUnreadableState(t *testing.T) {
+	line := loadQueueItemLine(lock.QueueItem{Holder: "head holder", StateUnreadable: "read state: is a directory"})
+	if !strings.Contains(line, "state unreadable: read state: is a directory") {
+		t.Fatalf("unreadable head state line = %q", line)
+	}
+}
+
 func TestLoadQueueStateShowsDistinctReserveExplanations(t *testing.T) {
 	candidate := 2.5
 	first := loadQueueStateLine(&lock.QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve", ReasonText: "candidate 2.5 does not fit without reserves"})
