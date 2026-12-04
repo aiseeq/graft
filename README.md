@@ -530,6 +530,43 @@ admitted one run with it and say nothing. The choice is made once, at the
 start: a machine that gets loaded later does not move the work. Set
 `when: always` to send eligible work every time.
 
+With the user's `remote_heavy` under `when: always` the host takes heavy work
+first, and this machine runs it only when it is bound here or the host is
+busy: any `graft exec --heavy` command and any heavy task without `remote:`
+go to the host unless one of their steps needs this machine, and a gate is
+split by step whether this machine is busy or not (see below). A step needs
+this machine, and its task or exec stays here saying which step and why,
+when it is an install or service step; runs `docker`, `podman`,
+`docker-compose`, `nerdctl`, `systemctl`, `journalctl`, `sudo`, `git` (the
+host's copy of the tree has no `.git`), `graft` or `worker` (they place their
+own heavy work), `ssh`, `scp`, `rsync`, `curl`, `wget` (the host runs
+without network), `psql`, `pg_dump`, `mysql` or `redis-cli`, as its program,
+as a word of its arguments or of its shell text; runs a program under the
+home directory outside the tree (the host hides the home directory: tools in
+`~/go/bin` or `~/bin`), except `go`, `gofmt` and a `glint check` whose copy
+install recorded for the host (otherwise it says which hashes differ); names
+`~`, `$HOME` or an absolute path outside the work tree other than the
+system's (`/usr/`, `/bin/`, `/etc/`, `/dev/null`, …); redirects output to a
+file (`> out`, `>> bin/log`; not to a device, `&2` or a `$variable`'s file);
+writes files where it runs: `go build` (unless `-o /dev/null`), `go run`,
+`go install`, `go generate`, `go mod`, `go get`, `go fix` without `-diff`,
+`go test` or `go vet` with an output flag, `gofmt -w`, `goimports -w`,
+`glint check --cpuprofile`, or a `tee` to a file; a non-go step also stays
+when a `worktree.link` path links out of the tree. graft reads the shell
+text of a `sh:` step and of `sh -c` (and `bash`, `dash`, `zsh`, `ksh`), the
+script a shell or a path runs, the Makefile `make` reads, and skips their
+comments; of what a script sources it follows one level, a path written
+plainly or by the script's own directory (`. "$(dirname "$0")/lib.sh"`);
+it does not follow what they start. What a step on the host writes stays
+there (`worker pc` brings nothing back): a task whose script writes a file
+needed here belongs with `remote: false`, an exec with `--local`; the exec
+line says so: `graft: exec: heavy, on pc (the caller's variables, TMPDIR
+too, stay here, the files it writes stay there: …)`. A task with `remote:
+true` goes as before; one with `remote: false`, `--local`, `GRAFT_HEAVY=local`,
+`--test-db` and the other reasons below stay here. When the host's queue
+does not take the step within run's own limit (`worker pc --queue-timeout`),
+run exits `broken_exit` and the step runs here, admitted, as any broken path.
+
 ```yaml
 remote_heavy:
   host: pc                       # the machine, in graft's lines and in stats
@@ -556,7 +593,7 @@ task's `dir`, `graft exec` in a subdirectory), as a `run` that carries the
 whole tree and runs the command where it was started needs. A step
 interrupted here sends `run` SIGTERM, so it can take its work off the host,
 and kills it 30 seconds later. `up` runs once per graft, at the first heavy task. With user-configured
-`remote_heavy`, tasks whose every step is a `go test` or `go vet` command
+`remote_heavy` under `when: busy`, tasks whose every step is a `go test` or `go vet` command
 that writes no output file can use the host. A `glint check` step (glint by name or by an absolute path; a relative path
 stays here) can use it too when that glint, found here as the step finds it,
 has the same SHA-256 as the file the install step recorded for that host and
@@ -607,6 +644,16 @@ places, here as on the host; a `run` of its own may print the same line.
 Graft reads the first such line from `run`'s stderr and adds that duration,
 up to the step's wall time, to the step and task's wait statistics under
 `wait_why.host`.
+A gate under the user config's `when: always`, in a project without its own
+`remote_heavy`, is split by step every time, inside an admitted heavy task
+too, while the host answers and some step may go: built-in `go vet` and `go
+fix -diff`, the gate's own process and shell steps and the steps of its tasks
+without `remote: false` that need nothing of this machine (the list above;
+other steps of a multi-step task stay here, as below), at no price
+comparison: the price here leaves out the wait for this machine. Its line
+reads `graft: gate: <what> on pc, the rest waits for this machine once`. The
+built-in gofmt, staticcheck and lex checks, install and service steps and
+bound steps run here under one admission, as below.
 A gate under the user config's `when: busy`, in a project without its own
 `remote_heavy`, that would wait here while the host answers and has a task
 with `remote: true` (the project vouches that its tests pass on the host:
@@ -666,6 +713,12 @@ queues as before, `graft: build: heavy, on this machine: <why>`:
   subdirectory) and `run` names no `{root}`;
 - the task names `cache.files`: it reads files outside the tree or ignored
   by git, and the host has none of them;
+- under `when: always`, a step that needs this machine (see above): `"<step>"
+  runs docker: containers run on this machine`, `"<step>" names
+  /var/tmp/x.sh, outside the work tree, which the host does not have`, and
+  the like; under `when: busy`, a step that is no `go test`, `go vet` or
+  matching `glint check`: `only go test and go vet steps that write no file
+  can use user remote_heavy`;
 - `up` failed or timed out; its first line of output is in the reason.
 
 A `run` exit of `broken_exit`, and for a user-configured host an `up`
@@ -771,7 +824,7 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 | `graft start` / `stop` / `restart [service]` | background services, all of them without a name |
 | `graft logs <service> [--lines N] [-f]` | the end of a service's log, or its journal; `-f` follows until Ctrl-C |
 | `graft stats [--failures|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failure reasons (see [Resource stats](#resource-stats)) |
-| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local`; `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock for this long, waited on only by another `exec --settle`; `--cores` sets the live reservation instead of using history; `--memory-high` limits page cache of the heavy scope; `graft exec` usage errors exit 125 (see `graft help exec`) |
+| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (the user's host under `when: always` takes any command that needs nothing of this machine, and what it writes stays there, see remote_heavy); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock for this long, waited on only by another `exec --settle`; `--cores` sets the live reservation instead of using history; `--memory-high` limits page cache of the heavy scope; `graft exec` usage errors exit 125 (see `graft help exec`) |
 | `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see Install) |
 | `graft status` | services, the test database, held locks |
 | `graft locks` | who holds graft's locks; for a held `load.lock`, why the load queue waits or whether the machine has room; a queue whose head gave the lock up for its wait shows as `lock load free, queue head …` with the same reason |
@@ -1661,7 +1714,7 @@ graft's version, pid and command line. A
   line gave (`this machine would not make it wait` for `when: busy` on a
   calm machine among them), the broken path, or, where graft says nothing,
   `inside an admitted heavy task, which waits for the machine`. A gate is placed by
-  step only for the user's `remote_heavy` with `when: busy`; the line of a
+  step only for the user's `remote_heavy` (under `when: busy` only when busy); the line of a
   gate with a host says how it went: `in a gate split by step, each step
   placed for itself` (also on the lines of its heavy tasks), or why it ran
   here whole: `GRAFT_HEAVY=local (--local)` when this graft got `--local`,
@@ -1672,8 +1725,7 @@ graft's version, pid and command line. A
   also `inside an admitted heavy task, …`,
   `this machine would not make it wait`, `<host> did not answer (…)`, `no
   step of the gate may go to the host`, `each step of the gate that may go
-  to the host is cheaper here or being tried here`, `when: always places the gate's heavy tasks,
-  not its steps`, `the project's remote_heavy places the gate's heavy tasks,
+  to the host is cheaper here or being tried here`, `the project's remote_heavy places the gate's heavy tasks,
   not its steps`. Absent for a task the host ran and without a host. On a
   step line, a heavy task that stayed here gives its `here` to each step;
   a gate step's own placement reason takes priority. A heavy task sent to

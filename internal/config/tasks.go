@@ -177,6 +177,8 @@ type Task struct {
 	// remote_heavy: a task whose steps write files it needs here. True sends
 	// a heavy task's every step, and lets a split gate send the go test and
 	// go vet steps of any task: the project vouches they pass on the host.
+	// Unset, under the user's remote_heavy with when: always, a task goes to
+	// the host when graft sees nothing binding its steps to this machine.
 	Remote *bool `yaml:"remote"`
 	// Tests names the test report of the steps: TestsGo reads go test -json
 	// on stdout, records every test and prints what plain go test would;

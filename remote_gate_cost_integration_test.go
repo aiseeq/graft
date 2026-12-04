@@ -756,7 +756,7 @@ func TestBusyGateLineSaysWhyItStayedWhole(t *testing.T) {
 
 // TestGateLineSaysWhyItWasNotSplit: a gate with a host that is not split by
 // step says why on its task line: GRAFT_HEAVY=local, inside an admitted heavy
-// task, when: always, or a project's own remote_heavy.
+// task, or a project's own remote_heavy; when: always splits it, calm or not.
 func TestGateLineSaysWhyItWasNotSplit(t *testing.T) {
 	cases := []struct {
 		name string
@@ -773,7 +773,7 @@ func TestGateLineSaysWhyItWasNotSplit(t *testing.T) {
 					writeFile(t, file, strings.Replace(readFile(t, file), "threads: 8}", "threads: 8, when: always}", 1))
 				}
 			}
-		}, tasks.WhyGateAlways},
+		}, tasks.WhyGateSplit},
 		{"project host", func(f *fixture) {
 			f.write(".graft.yaml", strings.Replace(gateCostVetConfig, "gate:", "remote_heavy: {host: box, up: [sh, -c, 'true'], run: [sh, -c, 'exec \"$@\"', run], threads: 4}\ngate:", 1))
 		}, tasks.WhyGateProjectHost},

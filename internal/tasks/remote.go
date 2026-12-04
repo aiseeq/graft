@@ -123,11 +123,8 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	if why != "" {
 		return stay(why)
 	}
-	if r.userRemote && t.Remote == nil && !r.userRemoteEligible(t, args) {
-		if argv0 := r.glintMismatch(t, args); argv0 != "" {
-			return stay(r.glintStayReason(argv0))
-		}
-		return stay("only go test and go vet steps that write no file can use user remote_heavy")
+	if why := r.userHostStays(t, dir, args); why != "" {
+		return stay(why)
 	}
 	if rh.When == "busy" {
 		if os.Getenv(AdmittedEnv) != "" || r.heavy > 0 {
@@ -160,12 +157,40 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 	}
 	if name == ExecTask {
 		// The command line is the caller's: say what of its environment does
-		// not travel, as a test that reads TMPDIR or a flag would differ there.
-		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s (the caller's variables, TMPDIR too, stay here: --env NAME passes one, --local runs here)\n", name, rh.Host)
+		// not travel, as a test that reads TMPDIR or a flag would differ there;
+		// the user's host also keeps what the command writes.
+		files := ""
+		if r.userRemote {
+			files = ", the files it writes stay there"
+		}
+		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s (the caller's variables, TMPDIR too, stay here%s: --env NAME passes one, --local runs here)\n", name, rh.Host, files)
 	} else {
 		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s\n", name, rh.Host)
 	}
 	return true, "", nil
+}
+
+// userHostStays is why the user's remote_heavy keeps a task without
+// remote: here, "" when it may go: under when: always a step bound to this
+// machine, under when: busy any but a go check.
+func (r *Runner) userHostStays(t *config.Task, dir string, args []string) string {
+	switch {
+	case !r.userRemote || t.Remote != nil:
+	case r.remoteHeavy.When != "busy":
+		// The user's host takes any heavy work first: only a step bound to
+		// this machine keeps the task here.
+		if t.Dir != "" {
+			dir = r.taskDir(t)
+		}
+		return r.boundTask(t, dir, args)
+	case !r.userRemoteEligible(t, args):
+		// Overflow when busy takes only the checks that cannot differ there.
+		if argv0 := r.glintMismatch(t, args); argv0 != "" {
+			return r.glintStayReason(argv0)
+		}
+		return "only go test and go vet steps that write no file can use user remote_heavy"
+	}
+	return ""
 }
 
 func inheritedExecLocal() bool {
@@ -183,14 +208,13 @@ const (
 	// gate) places its own tasks as it would without the clone.
 	WhyClone     = "it runs in a clean clone of HEAD, which the host does not have"
 	WhyGateSplit = "in a gate split by step, each step placed for itself"
-	// A busy gate stays here whole when none of its steps may go to the host,
-	// or each eligible step has a local price or is being probed here.
+	// A gate stays here whole when none of its steps may go to the host, or,
+	// busy, each eligible step has a local price or is being probed here.
 	WhyGateNoStepForHost = "no step of the gate may go to the host"
 	WhyGateCheaperHere   = "each step of the gate that may go to the host is cheaper here or being tried here"
-	// A gate is split by step only for the user's remote_heavy with when:
-	// busy; otherwise its heavy tasks are placed one by one.
+	// A gate is split by step only for the user's remote_heavy; a project's
+	// places its heavy tasks one by one.
 	WhyGateProjectHost = "the project's remote_heavy places the gate's heavy tasks, not its steps"
-	WhyGateAlways      = "when: always places the gate's heavy tasks, not its steps"
 )
 
 const checkWaitThreshold = time.Second
@@ -277,8 +301,8 @@ func (r *Runner) journalRemoteBroken(task, reason string) error {
 	return nil
 }
 
-// userRemoteEligible accepts only go test and go vet invocations whose
-// arguments cannot request an output file.
+// userRemoteEligible accepts, under when: busy, only go test and go vet
+// invocations whose arguments cannot request an output file.
 func (r *Runner) userRemoteEligible(t *config.Task, args []string) bool {
 	if t.Remote != nil && *t.Remote {
 		return true
@@ -436,6 +460,16 @@ func (r *Runner) glintPackagesHere(t *config.Task) (string, error) {
 	if !runsGlint {
 		return "", nil
 	}
+	path, err := r.linkOut()
+	if err != nil || path == "" {
+		return "", err
+	}
+	return path + " links out of the work tree, and glint on the host would not have it", nil
+}
+
+// linkOut is the first path of worktree.link that links out of the work
+// tree, "" when none does.
+func (r *Runner) linkOut() (string, error) {
 	for _, group := range r.Config.Worktree.Link {
 		for _, path := range group.Paths {
 			out, err := linksOutOf(r.Root, filepath.Join(r.Root, filepath.FromSlash(path)))
@@ -443,7 +477,7 @@ func (r *Runner) glintPackagesHere(t *config.Task) (string, error) {
 				return "", fmt.Errorf("reading worktree.link %s: %w", path, err)
 			}
 			if out {
-				return path + " links out of the work tree, and glint on the host would not have it", nil
+				return path, nil
 			}
 		}
 	}

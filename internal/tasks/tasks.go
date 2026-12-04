@@ -745,21 +745,22 @@ func (r *Runner) splitBusyGate(ctx context.Context, gate []gateStep) (bool, stri
 		return false, "", nil
 	case os.Getenv(HeavyEnv) == "local":
 		return false, heavyLocalReason(), nil
-	case (r.heavy > 0 || os.Getenv(AdmittedEnv) != "") && rh.When != "busy":
-		return false, WhyInsideHeavy, nil
-	case rh.When != "busy":
-		return false, WhyGateAlways, nil
 	}
 	nestedAdmitted := r.heavy > 0 || os.Getenv(AdmittedEnv) != ""
-	busy, err := r.gateBusyNow(ctx, stats.GateTask, nestedAdmitted)
-	if err != nil {
-		return false, "", err
-	}
-	if !busy {
-		if nestedAdmitted {
-			return false, WhyInsideHeavy, nil
+	// when: always sends the gate's steps that may go first, busy or not, and
+	// asks no price: the price here leaves out the wait for this machine.
+	always := rh.When != "busy"
+	if !always {
+		busy, err := r.gateBusyNow(ctx, stats.GateTask, nestedAdmitted)
+		if err != nil {
+			return false, "", err
 		}
-		return false, WhyNotBusy, nil
+		if !busy {
+			if nestedAdmitted {
+				return false, WhyInsideHeavy, nil
+			}
+			return false, WhyNotBusy, nil
+		}
 	}
 	rhCopy := *rh
 	previousRemoteHeavy := r.remoteHeavy
@@ -772,6 +773,9 @@ func (r *Runner) splitBusyGate(ctx context.Context, gate []gateStep) (bool, stri
 	if !candidate {
 		r.remoteHeavy = previousRemoteHeavy
 		return false, WhyGateNoStepForHost, nil
+	}
+	if always {
+		return r.splitGateIfUp(ctx, rh, previousRemoteHeavy, nestedAdmitted)
 	}
 	costs, err := r.loadGateStepCosts(gate)
 	if err != nil {
@@ -788,6 +792,12 @@ func (r *Runner) splitBusyGate(ctx context.Context, gate []gateStep) (bool, stri
 		r.remoteHeavy = previousRemoteHeavy
 		return false, WhyGateCheaperHere, nil
 	}
+	return r.splitGateIfUp(ctx, rh, previousRemoteHeavy, nestedAdmitted)
+}
+
+// splitGateIfUp splits the gate when the host answers; one that does not
+// keeps the gate here whole, its settings back to previous.
+func (r *Runner) splitGateIfUp(ctx context.Context, rh, previousRemoteHeavy *config.RemoteHeavy, nestedAdmitted bool) (bool, string, error) {
 	if down := r.remoteUp(ctx); down != "" {
 		r.remoteHeavy = previousRemoteHeavy
 		// A gate that waits whole for a host that did not answer keeps no
@@ -795,11 +805,15 @@ func (r *Runner) splitBusyGate(ctx context.Context, gate []gateStep) (bool, stri
 		r.gateCosts = nil
 		r.remoteAsked, r.remoteDown = true, down
 		why := fmt.Sprintf("%s did not answer (%s)", rh.Host, down)
+		busy := ""
+		if rh.When == "busy" {
+			busy = "busy here, "
+		}
 		if nestedAdmitted {
 			// The parent holds the admission: nothing is waited for again.
-			fmt.Fprintf(r.Stderr, "graft: gate: busy here, runs here whole under the admitted task: %s\n", why)
+			fmt.Fprintf(r.Stderr, "graft: gate: %sruns here whole under the admitted task: %s\n", busy, why)
 		} else {
-			fmt.Fprintf(r.Stderr, "graft: gate: busy here, waits for this machine whole: %s\n", why)
+			fmt.Fprintf(r.Stderr, "graft: gate: %swaits for this machine whole: %s\n", busy, why)
 		}
 		return false, why, nil
 	}
@@ -891,7 +905,7 @@ func (r *Runner) loadGateStepCosts(gate []gateStep) (*gateStepCosts, error) {
 		for _, nested := range nestedTaskNames(task) {
 			visit(nested)
 		}
-		if !remoteVouched(task) {
+		if !r.gateTaskMayGo(task) {
 			return
 		}
 		for _, s := range task.Run {
@@ -1005,15 +1019,8 @@ func (r *Runner) gateStepPlacement(s config.Step, t *config.Task, taskName strin
 		if s.ServiceAction != "" {
 			return false, "service steps run on this machine", nil
 		}
-		if !remoteVouched(t) {
-			if taskName == stats.GateTask {
-				return false, "only built-in go vet and go fix -diff steps can use user remote_heavy", nil
-			}
-			return false, "the gate only sends steps of remote: true tasks to user remote_heavy", nil
-		}
-		eligible, reason := r.remoteGateVouchedStep(s, t)
-		if !eligible {
-			return false, reason, nil
+		if why := r.gateTaskStepHere(s, t, taskName); why != "" {
+			return false, why, nil
 		}
 	}
 	if r.gateCosts == nil {
@@ -1043,6 +1050,22 @@ func (r *Runner) gateStepPlacement(s config.Step, t *config.Task, taskName strin
 	return remote, reason, nil
 }
 
+// gateTaskStepHere is why a split gate keeps step s of the gate's config
+// (taskName gate) or of task t here, "" when it may go.
+func (r *Runner) gateTaskStepHere(s config.Step, t *config.Task, taskName string) string {
+	switch {
+	case !r.gateTaskMayGo(t) && taskName == stats.GateTask:
+		return "only built-in go vet and go fix -diff steps can use user remote_heavy"
+	case !r.gateTaskMayGo(t):
+		return "the gate only sends steps of remote: true tasks to user remote_heavy"
+	case taskName == stats.GateTask:
+		// The gate's own step is a whole of its own.
+		return r.hostStepHere(s, r.Root, nil)
+	}
+	_, reason := r.remoteGateVouchedStep(s, t)
+	return reason
+}
+
 func (r *Runner) remoteGateVouchedStep(s config.Step, t *config.Task) (bool, string) {
 	goCheck := goCheckNoOutput(s.Argv, nil)
 	glintCheck := !goCheck && glintCheckNoOutput(s.Argv, nil)
@@ -1055,14 +1078,37 @@ func (r *Runner) remoteGateVouchedStep(s config.Step, t *config.Task) (bool, str
 		}
 		return false, r.glintStayReason(s.Argv[0])
 	}
-	if remoteVouchedSingleStep(t, s) {
+	if !remoteVouched(t) {
+		// Unvouched, the step itself must need nothing of this machine.
+		if why := r.hostStepHere(s, r.taskDir(t), nil); why != "" {
+			return false, why
+		}
+	}
+	if r.gateTaskMayGo(t) && len(t.Deps) == 0 && remoteSingleStep(t, s) {
 		return true, ""
+	}
+	if !remoteVouched(t) {
+		return false, "a split gate sends a shell or process step only when it is its task's only step"
 	}
 	return false, "a split gate sends a step of a remote: true task only when it is the whole task"
 }
 
-func remoteVouchedSingleStep(t *config.Task, s config.Step) bool {
-	return remoteVouched(t) && len(t.Deps) == 0 && len(t.Run) == 1 &&
+// gateTaskMayGo reports whether a split gate may send steps of t to the
+// user's host: under when: busy only a task with remote: true; under when:
+// always any but one with remote: false, a step that needs nothing of this
+// machine.
+func (r *Runner) gateTaskMayGo(t *config.Task) bool {
+	return remoteVouched(t) || t.Remote == nil && r.pcFirst()
+}
+
+// pcFirst reports whether the user's host takes the work first (when:
+// always), not only when this machine is busy.
+func (r *Runner) pcFirst() bool {
+	return r.remoteHeavy != nil && r.remoteHeavy.When != "busy"
+}
+
+func remoteSingleStep(t *config.Task, s config.Step) bool {
+	return len(t.Run) == 1 &&
 		t.Run[0].Task == "" && t.Run[0].Install == nil && t.Run[0].ServiceAction == "" &&
 		(s.Shell != "" || len(s.Argv) > 0)
 }
@@ -1090,8 +1136,8 @@ func (r *Runner) markGateReason(task string) {
 func (r *Runner) gateHasEligible(gate []gateStep) (bool, error) {
 	for i := range gate {
 		gs := &gate[i]
-		if gs.builtin {
-			remote, _, err := r.gateStepPlacement(gs.step, gs.task, stats.GateTask, true)
+		if gs.builtin || ownGateStep(gs) {
+			remote, _, err := r.gateStepPlacement(gs.step, gs.task, stats.GateTask, gs.builtin)
 			if err != nil {
 				return false, err
 			}
@@ -1102,6 +1148,12 @@ func (r *Runner) gateHasEligible(gate []gateStep) (bool, error) {
 	}
 	goSteps, glintSteps, singleSteps, err := r.remoteGateTaskKinds(gate)
 	return goSteps || glintSteps || singleSteps, err
+}
+
+// ownGateStep reports whether gs is a process or shell step of the gate's
+// config, neither built in nor a task.
+func ownGateStep(gs *gateStep) bool {
+	return !gs.builtin && gs.run == nil && gs.step.Task == ""
 }
 
 // remoteGateTaskKinds reports the remote-eligible step kinds in gate tasks
@@ -1149,10 +1201,10 @@ func nestedTaskNames(t *config.Task) []string {
 	return names
 }
 
-// addRemoteStepKinds adds the kinds of a remote: true task's steps that a
-// split gate sends to the host.
+// addRemoteStepKinds adds the kinds of a task's steps that a split gate
+// sends to the host: a task with remote: false sends none.
 func (r *Runner) addRemoteStepKinds(kinds *remoteStepKinds, name string, t *config.Task) error {
-	if !remoteVouched(t) {
+	if !r.gateTaskMayGo(t) {
 		return nil
 	}
 	for _, s := range t.Run {
@@ -1588,7 +1640,7 @@ func (r *Runner) recordedGateCostReason(current *frame, source string, builtin b
 		return r.recordedGateCostReasonFor(taskName, step, nil)
 	}
 	task := r.Config.Tasks[taskName]
-	if task == nil || !remoteVouched(task) {
+	if task == nil || !r.gateTaskMayGo(task) {
 		return ""
 	}
 	for _, step := range task.Run {
@@ -1857,16 +1909,21 @@ func (r *Runner) enterSplitGateMode(ctx context.Context, steps []gateStep, neste
 			restLight = r.lightSplitRemainder(localSteps)
 		}
 	}
+	// when: always splits a gate whether this machine is busy or not.
+	busy := ""
+	if r.remoteHeavy.When == "busy" {
+		busy = "busy here: "
+	}
 	if restLight {
 		remainderLeave, err = r.enterLightRemainder(ctx)
 		if err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(r.Stderr, "graft: gate: busy here: %s on %s, the rest is light (its last %d local runs under %g s CPU and %g MB), not waiting for the machine\n", description, r.remoteHeavy.Host, stats.LightGateRuns, stats.LightGateCPUSec, stats.LightGateTreeMemMB)
+		fmt.Fprintf(r.Stderr, "graft: gate: %s%s on %s, the rest is light (its last %d local runs under %g s CPU and %g MB), not waiting for the machine\n", busy, description, r.remoteHeavy.Host, stats.LightGateRuns, stats.LightGateCPUSec, stats.LightGateTreeMemMB)
 	} else if nestedAdmitted {
-		fmt.Fprintf(r.Stderr, "graft: gate: busy here: %s on %s, the rest runs under the admitted task\n", description, r.remoteHeavy.Host)
+		fmt.Fprintf(r.Stderr, "graft: gate: %s%s on %s, the rest runs under the admitted task\n", busy, description, r.remoteHeavy.Host)
 	} else {
-		fmt.Fprintf(r.Stderr, "graft: gate: busy here: %s on %s, the rest waits for this machine once\n", description, r.remoteHeavy.Host)
+		fmt.Fprintf(r.Stderr, "graft: gate: %s%s on %s, the rest waits for this machine once\n", busy, description, r.remoteHeavy.Host)
 	}
 	ready = true
 	return cleanup, nil
@@ -1979,17 +2036,21 @@ func (r *Runner) enterLightRemainder(ctx context.Context) (func() error, error) 
 
 func (r *Runner) splitGateDescription(gate []gateStep) (string, error) {
 	var parts []string
-	vet, fix := false, false
+	vet, fix, own := false, false, false
 	for i := range gate {
 		gs := &gate[i]
-		if !gs.builtin {
+		if !gs.builtin && !ownGateStep(gs) {
 			continue
 		}
-		remote, _, err := r.gateStepPlacement(gs.step, gs.task, stats.GateTask, true)
+		remote, _, err := r.gateStepPlacement(gs.step, gs.task, stats.GateTask, gs.builtin)
 		if err != nil {
 			return "", err
 		}
 		if !remote {
+			continue
+		}
+		if !gs.builtin {
+			own = true
 			continue
 		}
 		if isBuiltinGoVet(gs.step) {
@@ -2005,18 +2066,25 @@ func (r *Runner) splitGateDescription(gate []gateStep) (string, error) {
 	if fix {
 		parts = append(parts, "built-in go fix -diff")
 	}
+	if own {
+		parts = append(parts, "the gate's own steps that need nothing here")
+	}
 	goSteps, glintSteps, singleSteps, err := r.remoteGateTaskKinds(gate)
 	if err != nil {
 		return "", err
 	}
+	of := "of remote: true tasks"
+	if r.pcFirst() {
+		of = "of its tasks"
+	}
 	if goSteps {
-		parts = append(parts, "go test and go vet steps of remote: true tasks")
+		parts = append(parts, "go test and go vet steps "+of)
 	}
 	if glintSteps {
-		parts = append(parts, "glint check steps of remote: true tasks")
+		parts = append(parts, "glint check steps "+of)
 	}
 	if singleSteps {
-		parts = append(parts, "single-step process and shell steps of remote: true tasks")
+		parts = append(parts, "single-step process and shell steps "+of)
 	}
 	if len(parts) == 2 {
 		return parts[0] + " and " + parts[1], nil
@@ -2625,7 +2693,7 @@ func (r *Runner) prepareGateStep(ctx context.Context, s config.Step, t *config.T
 		// The path broke on an earlier step of this gate.
 		frame.stepHere = cheaperReason
 		frame.here = frame.stepHere
-		if remoteVouched(t) {
+		if r.gateTaskMayGo(t) {
 			r.reportGateReason(frame.task, fmt.Sprintf("graft: %s: %s, running here", frame.task, frame.stepHere))
 		}
 	}
@@ -2633,7 +2701,7 @@ func (r *Runner) prepareGateStep(ctx context.Context, s config.Step, t *config.T
 	if cheaperReason != "" && !remote {
 		frame.stepHere = cheaperReason
 		frame.here = cheaperReason
-		if remoteVouched(t) {
+		if r.gateTaskMayGo(t) {
 			r.reportGateReason(frame.task, fmt.Sprintf("graft: %s: %s", frame.task, cheaperReason))
 		}
 	}
