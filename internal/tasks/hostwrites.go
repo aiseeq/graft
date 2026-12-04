@@ -1,0 +1,267 @@
+package tasks
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/stats"
+)
+
+// WhyHostWrote starts the here reason of a step that wrote files in the
+// host's copy of the tree: nothing written there comes back, so the step
+// runs here, now and from then on (the stats remember it).
+const WhyHostWrote = "wrote files on the host: "
+
+// hostWroteMarker starts each line the host wrapper adds to the step's
+// stderr, one per file the step wrote; graft takes them out of the output.
+const hostWroteMarker = "\x1egraft-host-wrote:"
+
+// hostWroteShown is how many written files the wrapper names; it counts the
+// rest.
+const hostWroteShown = 20
+
+// hostWrapScript runs a step on the user's host and then lists the files of
+// the tree ($1) it created or changed: their status changed after the stamp,
+// made before the step (a tick later, so that a coarse clock does not give a
+// write the stamp's time; status, so that a copy keeping its old time counts
+// too). Left out are caches no run here needs, which tools make again:
+// Python's bytecode and the caches of pytest, mypy, ruff, ESLint and of
+// tools under node_modules/.cache. A listing that fails lists its error, so
+// the step runs here. The step's exit is the wrapper's.
+var hostWrapScript = `r=$1; shift
+m=$(mktemp) || { echo "graft: host: mktemp failed" >&2; exit 125; }
+sleep 0.05
+"$@"
+c=$?
+l=$m.l
+find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache -cnewer "$m" -print >"$l" 2>&1 || echo "find exited $?" >>"$l"
+n=$(wc -l <"$l")
+head -n ` + fmt.Sprint(hostWroteShown) + ` "$l" | while IFS= read -r f; do printf '\036graft-host-wrote:%s\n' "$f" >&2; done
+if [ "$n" -gt ` + fmt.Sprint(hostWroteShown) + ` ]; then printf '\036graft-host-wrote:and %s more\n' $((n - ` + fmt.Sprint(hostWroteShown) + `)) >&2; fi
+rm -f "$m" "$l"
+exit $c`
+
+// errHostWrote fails a step that wrote files on the host: its task stops
+// there and runs here.
+var errHostWrote = errors.New("the step wrote files on the host")
+
+// hostWrote is a step that wrote files on the host: why it runs here, and
+// the host's exit.
+type hostWrote struct {
+	why  string
+	code int
+}
+
+// wrapsHostWrites reports whether a step of t on the host is wrapped to list
+// what it writes: under the user's remote_heavy with when: always, for a
+// task without remote: (remote: true vouches for its steps), when run names
+// the tree's root the host copies the tree to.
+func (r *Runner) wrapsHostWrites(t *config.Task) bool {
+	return r.userRemote && r.pcFirst() && (t == nil || t.Remote == nil) && r.runNamesRoot()
+}
+
+// hostCommand is words, run's and its env's, with cmd's command line for the
+// host appended, under hostWrapScript when wrapsHostWrites.
+func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task) *exec.Cmd {
+	if !r.wrapsHostWrites(t) {
+		words = append(words, r.hostArgs(cmd)...)
+		return exec.CommandContext(ctx, words[0], words[1:]...)
+	}
+	words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root)
+	words = append(words, r.hostArgs(cmd)...)
+	remote := exec.CommandContext(ctx, words[0], words[1:]...)
+	if r.hostLists == nil {
+		r.hostLists = map[*exec.Cmd]*hostWrites{}
+	}
+	r.hostLists[remote] = &hostWrites{}
+	return remote
+}
+
+// hostWrites takes the wrapper's lines out of a step's stderr and keeps the
+// files they name. A line may come in pieces: the bytes that may start one
+// wait for the next write.
+type hostWrites struct {
+	dst   io.Writer
+	held  []byte
+	files []string
+}
+
+func (w *hostWrites) Write(p []byte) (int, error) {
+	w.held = append(w.held, p...)
+	for len(w.held) > 0 {
+		i := bytes.IndexByte(w.held, hostWroteMarker[0])
+		if i != 0 {
+			if i < 0 {
+				i = len(w.held)
+			}
+			if err := w.pass(i); err != nil {
+				return len(p), err
+			}
+			continue
+		}
+		if len(w.held) < len(hostWroteMarker) && strings.HasPrefix(hostWroteMarker, string(w.held)) {
+			return len(p), nil // the rest of a marker may come
+		}
+		if !bytes.HasPrefix(w.held, []byte(hostWroteMarker)) {
+			if err := w.pass(1); err != nil {
+				return len(p), err
+			}
+			continue
+		}
+		end := bytes.IndexByte(w.held, '\n')
+		if end < 0 {
+			return len(p), nil
+		}
+		w.files = append(w.files, string(w.held[len(hostWroteMarker):end]))
+		w.held = w.held[end+1:]
+	}
+	return len(p), nil
+}
+
+// pass writes the first n held bytes on.
+func (w *hostWrites) pass(n int) error {
+	_, err := w.dst.Write(w.held[:n])
+	w.held = w.held[n:]
+	if err != nil {
+		return fmt.Errorf("writing the step's stderr: %w", err)
+	}
+	return nil
+}
+
+// flush ends the stream: a marker line cut short still names its file,
+// other held bytes go on.
+func (w *hostWrites) flush() error {
+	if bytes.HasPrefix(w.held, []byte(hostWroteMarker)) {
+		w.files = append(w.files, string(w.held[len(hostWroteMarker):]))
+		w.held = nil
+		return nil
+	}
+	if len(w.held) == 0 {
+		return nil
+	}
+	return w.pass(len(w.held))
+}
+
+// listsHostWrites wraps cmd's stderr when cmd is a step wrapped on the host,
+// which makes it a pipe (piped); the returned function ends the stream after
+// the step.
+func (r *Runner) listsHostWrites(cmd *exec.Cmd, piped *bool) func() {
+	w := r.hostLists[cmd]
+	if w == nil {
+		return func() {}
+	}
+	w.dst = cmd.Stderr
+	if w.dst == nil {
+		w.dst = io.Discard
+	}
+	cmd.Stderr = w
+	*piped = true
+	return func() {
+		if err := w.flush(); err != nil {
+			fmt.Fprintf(r.Stderr, "graft: %v\n", err)
+		}
+	}
+}
+
+// noteHostWrites, after cmd ran on the host, keeps why it must run here when
+// it wrote files there; err then fails the step, so its task stops there.
+func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, err error) error {
+	w := r.hostLists[cmd]
+	delete(r.hostLists, cmd)
+	if w == nil || len(w.files) == 0 || cmd.ProcessState == nil {
+		return err
+	}
+	// The files under the root by their path in the tree; an error line of
+	// the listing as it is.
+	names := make([]string, 0, len(w.files))
+	inTree := filepath.Clean(r.Root) + string(filepath.Separator)
+	for _, f := range w.files {
+		if rel, ok := strings.CutPrefix(f, inTree); ok {
+			f = filepath.ToSlash(rel)
+		}
+		names = append(names, f)
+	}
+	why := WhyHostWrote + strings.Join(names, ", ")
+	r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode()}
+	r.rememberHostWrote(r.hostWroteKeyOf(source), why)
+	return errors.Join(err, errHostWrote)
+}
+
+// takeHostWrote is the step that wrote files on the host, cleared (no why
+// when none did), and the line that says it runs here.
+func (r *Runner) takeHostWrote(name string) (hostWrote, string) {
+	hw := r.hostWrote
+	r.hostWrote = hostWrote{}
+	return hw, fmt.Sprintf("graft: %s: %s exited %d and %s, running here", name, r.remoteHeavy.Host, hw.code, strings.Replace(hw.why, "wrote files on the host: ", "wrote files there: ", 1))
+}
+
+// hostWroteKey is the step text the memory of written files goes by: the
+// text its run here records.
+func (r *Runner) hostWroteKey(s config.Step, t *config.Task) string {
+	if s.Source == "" {
+		return r.hostWroteKeyOf(strings.Join(s.Argv, " "))
+	}
+	return r.project() + "\x00" + r.gateCostStepText(s, t)
+}
+
+func (r *Runner) hostWroteKeyOf(source string) string {
+	return r.project() + "\x00" + stats.StepText(source)
+}
+
+// hostWroteBefore is why step s of t runs here because a run of it wrote
+// files on the host, by the stats of this project; "" when none did.
+func (r *Runner) hostWroteBefore(s config.Step, t *config.Task) string {
+	if r.hostWroteMemory == nil {
+		r.loadHostWroteMemory()
+	}
+	return r.hostWroteMemory[r.hostWroteKey(s, t)]
+}
+
+// loadHostWroteMemory reads the steps that ran here for having written files
+// on the host from the newest stats; a run here records it again, so a step
+// that keeps writing is not forgotten.
+func (r *Runner) loadHostWroteMemory() {
+	r.hostWroteMemory = map[string]string{}
+	path, err := stats.Path()
+	if err == nil {
+		var records []stats.Record
+		records, _, err = stats.LoadTailMatching(path, gateStatsTailBytes, WhyHostWrote)
+		// Only a run here has a here reason; a task's line, no step text,
+		// keys no step.
+		for i := range records {
+			if rec := &records[i]; strings.HasPrefix(rec.Here, WhyHostWrote) {
+				r.hostWroteMemory[rec.Project+"\x00"+rec.Step] = rec.Here
+			}
+		}
+	}
+	if err != nil && r.Stats != nil {
+		r.Stats.Warn(fmt.Errorf("reading the steps that wrote files on the host: %w", err))
+	}
+}
+
+// rememberHostWrote keeps why the step under key runs here for the rest of
+// this run.
+func (r *Runner) rememberHostWrote(key, why string) {
+	if r.hostWroteMemory == nil {
+		r.loadHostWroteMemory()
+	}
+	r.hostWroteMemory[key] = why
+}
+
+// hostWroteBeforeTask is why a step of t runs here for having written files
+// on the host, "" when none did.
+func (r *Runner) hostWroteBeforeTask(t *config.Task) string {
+	for _, s := range t.Run {
+		if why := r.hostWroteBefore(s, t); why != "" {
+			return why
+		}
+	}
+	return ""
+}
