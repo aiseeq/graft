@@ -825,8 +825,9 @@ The default `rebase` mode replays source commits onto the trunk; commits empty
 by content, including originally empty commits, are skipped. `--mode merge`
 preserves the source commits and creates a two-parent merge commit. Conflicts
 in `version.file` keep the larger semantic version from either side. In either
-mode, a conflict only in one module's `go.mod` and `go.sum` is resolved when
-both sides raised the same `modules.latest` requirement. With user setting
+mode, a conflict limited to `version.file` and one module's `go.mod` and
+`go.sum` is resolved when both sides raised the same `modules.latest`
+requirement. With user setting
 `modules.foreign_go: true`, it also resolves raises of other existing
 requirements when each side's move is one the foreign raise itself makes (same
 major, not `+incompatible`, not from a release to a pseudo-version); on a
@@ -836,11 +837,15 @@ branch held by
 higher version wins and `go.sum` is reconciled with `go mod download` and
 `go mod tidy`. With `foreign_go`, a higher trunk version wins over a lower
 manual pin on the source branch too; to keep a pin, hold the branch with
-`modules.hold_branches`. Other conflicts, including `version.sync` files, stop
-without publishing. When the result version is not above the trunk's, graft
-adds a patch bump. The result tree and `.graft.yaml` drive the gate and
-dependencies; `--no-deps` skips only `merge.deps` and requires a printed
-`--reason TEXT`.
+`modules.hold_branches`. Other conflicts, including a `version.sync` conflict
+without a corresponding `version.file` conflict, stop without publishing. The
+`go.mod` resolver accepts only those recognized
+require-version raises; unrelated directive or requirement changes in a
+conflicting module file are left unresolved, so graft refuses the merge instead
+of discarding the source branch's module changes. When the result version is
+not above the trunk's, graft adds a patch bump. The result tree and
+`.graft.yaml` drive the gate and dependencies; `--no-deps` skips only
+`merge.deps` and requires a printed `--reason TEXT`.
 
 `graft commit` on the trunk also runs `merge.deps` after the gate and local
 commit, before pushing; a failure keeps the commit local.
