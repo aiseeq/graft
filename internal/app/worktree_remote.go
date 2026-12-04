@@ -80,7 +80,7 @@ func (c *cleaner) remoteByContent(remote, name, sha, trunkSHA string) (kind, why
 			return "check", "commit " + s[:12] + " changes nothing but version files, go.mod and go.sum; kept on " + remote, nil
 		}
 	}
-	v, err := c.verdictIn(trunkSHA, trunk, sha)
+	v, err := c.verdictIn(trunkSHA, trunk, sha, true)
 	if err != nil {
 		return "", "", err
 	}
@@ -189,6 +189,9 @@ func (c *cleaner) patchesMissing(trunk, rev string, shas []string) ([]string, er
 	if err != nil {
 		return nil, err
 	}
+	if err := c.readPatchIDs(shas); err != nil {
+		return nil, err
+	}
 	out, err = c.remoteGit("rev-list", "--no-merges", strings.TrimSpace(out)+".."+trunk)
 	if err != nil {
 		return nil, err
@@ -199,11 +202,14 @@ func (c *cleaner) patchesMissing(trunk, rev string, shas []string) ([]string, er
 	}
 	ids := make(map[string]bool, len(inTrunk))
 	for _, s := range inTrunk {
-		ids[c.patchIDs[s]] = true
+		if id := c.patchIDs[s]; id != "" {
+			ids[id] = true
+		}
 	}
 	var missing []string
 	for _, s := range shas {
-		if !ids[c.patchIDs[s]] {
+		id := c.patchIDs[s]
+		if id == "" || !ids[id] {
 			missing = append(missing, s)
 		}
 	}

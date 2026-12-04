@@ -3670,9 +3670,13 @@ the trunk. On SIGTERM or SIGINT, cleanup stops between repositories:
   unlocks it when the job is done: between the turns nothing else shows the
   worktree is taken, and `git worktree remove` refuses a locked one too;
 - in the trunk: merging it into the trunk (`git merge-tree --write-tree`)
-  gives the trunk's tree, the version files graft bumps aside. Ancestry and
-  patch ids are no measure of a worktree or a local branch: a rewritten commit has another hash, and a commit
-  with the same subject may carry other content. Uncommitted changes and
+  gives the trunk's tree, the version files graft bumps aside; or, when every
+  commit the trunk does not reach has its subject there, each of them has its
+  patch there too, as for a remote branch below: a rebased or cherry-picked
+  commit whose lines later ones changed. A merge commit and a commit that
+  changes nothing but the files left aside keep the branch; a worktree with
+  uncommitted changes goes by trees only, its HEAD too. Ancestry is no
+  measure: a rewritten commit has another hash. Uncommitted changes and
   untracked files (ignored ones aside) count as a commit on HEAD: when the
   trunk has them by content, merged there by other commits, the worktree
   goes as a clean one, after a second look that nothing changed since the

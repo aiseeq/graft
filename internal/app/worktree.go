@@ -868,11 +868,13 @@ func (c *cleaner) dirtyWorktree(w worktree, what string, tree *gitx.Repo, change
 func (c *cleaner) worktreeContentVerdicts(tree *gitx.Repo, head string, changed []string, snapshot string) (contentVerdicts, error) {
 	var states contentVerdicts
 	var err error
-	if states.head, err = c.verdict(head); err != nil {
+	if len(changed) == 0 {
+		states.head, err = c.verdict(head)
 		return states, err
 	}
-	if len(changed) == 0 {
-		return states, nil
+	// A worktree with uncommitted work goes by trees only, its HEAD too.
+	if states.head, err = c.snapshotVerdict(head); err != nil {
+		return states, err
 	}
 	states.dirty = true
 	indexTree, err := tree.Git("write-tree")
@@ -884,7 +886,7 @@ func (c *cleaner) worktreeContentVerdicts(tree *gitx.Repo, head string, changed 
 	if err != nil {
 		return states, err
 	}
-	if states.index, err = c.verdict(indexCommit); err != nil {
+	if states.index, err = c.snapshotVerdict(indexCommit); err != nil {
 		return states, err
 	}
 	if snapshot == "" {
@@ -897,7 +899,7 @@ func (c *cleaner) worktreeContentVerdicts(tree *gitx.Repo, head string, changed 
 	if err != nil {
 		return states, err
 	}
-	states.worktree, err = c.verdict(worktreeCommit)
+	states.worktree, err = c.snapshotVerdict(worktreeCommit)
 	return states, err
 }
 
@@ -1565,15 +1567,23 @@ func (v contentVerdicts) firstUnmerged() (string, verdict) {
 }
 
 // verdict tells whether merging rev into the trunk gives the trunk's tree,
-// the version files aside. Ancestry and patch ids are no measure: a rewritten
-// commit has another hash, and a commit with the same subject may carry other
-// content.
+// the version files aside, or, for commits that are all in the trunk by
+// subject, whether each has its patch there. Ancestry is no measure: a
+// rewritten commit has another hash.
 func (c *cleaner) verdict(rev string) (verdict, error) {
-	return c.verdictIn(c.trunk, c.trunk, rev)
+	return c.verdictIn(c.trunk, c.trunk, rev, true)
 }
 
-// verdictIn is verdict with the trunk at a revision, called name in the lines.
-func (c *cleaner) verdictIn(trunk, name, rev string) (verdict, error) {
+// snapshotVerdict is verdict by the tree only: for a commit graft made of
+// uncommitted work, whose subject is graft's and whose patch says nothing of
+// what the trunk has now, and for the HEAD under it.
+func (c *cleaner) snapshotVerdict(rev string) (verdict, error) {
+	return c.verdictIn(c.trunk, c.trunk, rev, false)
+}
+
+// verdictIn is verdict with the trunk at a revision, called name in the lines;
+// byPatch lets commits that are all in the trunk by subject pass by patch.
+func (c *cleaner) verdictIn(trunk, name, rev string, byPatch bool) (verdict, error) {
 	if err := c.ctx.Err(); err != nil {
 		return verdict{}, err
 	}
@@ -1619,19 +1629,58 @@ func (c *cleaner) verdictIn(trunk, name, rev string) (verdict, error) {
 	if len(conflicts) > 0 {
 		why = fmt.Sprintf("conflicts with %s in %s", name, strings.Join(conflicts, ", "))
 	}
-	subjects, err := c.repo.Git("log", "--no-merges", "--format=%s", trunk+".."+rev)
+	bySubject, err := c.inTrunkBySubject(trunk, rev)
 	if err != nil {
 		return verdict{}, err
+	}
+	if bySubject {
+		check := verdict{kind: "check", why: "its commits are all in " + name + " by subject, but it " + why + ": looks merged, check", tree: tree, conflicts: conflicts}
+		if !byPatch {
+			return check, nil
+		}
+		return c.patchVerdict(trunk, rev, check)
+	}
+	return verdict{kind: "unmerged", why: why, tree: tree, conflicts: conflicts}, nil
+}
+
+// inTrunkBySubject: rev has commits the trunk does not reach, and the trunk
+// has a commit with the subject of each of them.
+func (c *cleaner) inTrunkBySubject(trunk, rev string) (bool, error) {
+	subjects, err := c.repo.Git("log", "--no-merges", "--format=%s", trunk+".."+rev)
+	if err != nil || strings.TrimSpace(subjects) == "" {
+		return false, err
 	}
 	inTrunk, err := c.subjectsOf(trunk)
 	if err != nil {
-		return verdict{}, err
+		return false, err
 	}
 	own := strings.Split(strings.TrimSpace(subjects), "\n")
-	if strings.TrimSpace(subjects) != "" && !slices.ContainsFunc(own, func(s string) bool { return !inTrunk[s] }) {
-		return verdict{kind: "check", why: "its commits are all in " + name + " by subject, but it " + why + ": looks merged, check", tree: tree, conflicts: conflicts}, nil
+	return !slices.ContainsFunc(own, func(s string) bool { return !inTrunk[s] }), nil
+}
+
+// patchVerdict is the verdict of rev, all of whose commits are in the trunk by
+// subject though its tree is not: in the trunk when each commit has its patch
+// there, whatever later commits did to the same lines.
+func (c *cleaner) patchVerdict(trunk, rev string, v verdict) (verdict, error) {
+	commits, err := c.outsideCommits(trunk, rev)
+	if err != nil {
+		return verdict{}, err
 	}
-	return verdict{kind: "unmerged", why: why, tree: tree, conflicts: conflicts}, nil
+	var shas []string
+	for _, commit := range commits {
+		if commit.merge {
+			return v, nil
+		}
+		shas = append(shas, commit.sha)
+	}
+	missing, err := c.patchesMissing(trunk, rev, shas)
+	if err != nil {
+		return verdict{}, err
+	}
+	if len(missing) == 0 {
+		return verdict{merged: true, tree: v.tree}, nil
+	}
+	return v, nil
 }
 
 // branches handles the local branches no worktree holds.

@@ -193,6 +193,167 @@ func TestWorktreeCleanRemoteBranchByContent(t *testing.T) {
 	}
 }
 
+func TestWorktreeCleanLocalPatchIDs(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml":  "schema: 1\nversion: {mode: file}\n",
+		"VERSION":      "1.0.0\n",
+		"projectA.txt": "base\n",
+	}, "origin")
+	f.git("checkout", "-q", "-b", "main")
+	f.commitAs(ownEmail, "PROJ-123: base")
+	f.git("push", "-q", "-u", "origin", "main")
+	f.git("remote", "set-head", "origin", "main")
+
+	wt := filepath.Join(f.base, "projectA-tree")
+	f.git("worktree", "add", "-q", "-b", "PROJ-123/tree", wt, "main")
+	writeFile(t, filepath.Join(wt, "projectA.txt"), "feature\n")
+	f.gitIn(wt, "add", "-A")
+	f.run(wt, "git", "-c", "core.hooksPath=/dev/null", "-c", "user.email="+ownEmail, "commit", "-q", "-m", "PROJ-123: cherry-picked change")
+	feature := f.gitIn(wt, "rev-parse", "HEAD")
+	f.git("branch", "PROJ-123/local", feature)
+	dirtyWT := filepath.Join(f.base, "projectA-dirty")
+	f.git("worktree", "add", "-q", "-b", "PROJ-123/dirty", dirtyWT, feature)
+	f.git("switch", "-q", "main")
+	f.git("cherry-pick", feature)
+	f.write("projectA.txt", "later trunk edit\n")
+	f.commitAs(ownEmail, "PROJ-123: later trunk edit")
+	// The dirty worktree has the cherry-picked commit plus a separate edit.
+	writeFile(t, filepath.Join(dirtyWT, "projectA.txt"), "uncommitted overlay\n")
+
+	// The same subject does not make a different indentation patch equivalent.
+	f.git("switch", "-q", "-c", "PROJ-123/indent", "main")
+	f.write("indent.txt", "\tvalue\n")
+	f.commitAs(ownEmail, "PROJ-123: indentation")
+	indent := f.git("rev-parse", "HEAD")
+	f.git("branch", "-m", "PROJ-123/indent-work")
+	f.git("switch", "-q", "main")
+	f.write("indent.txt", "  value\n")
+	f.commitAs(ownEmail, "PROJ-123: indentation")
+	f.git("branch", "PROJ-123/indent", indent)
+
+	// A commit empty after excluding VERSION cannot match, even another empty
+	// commit with the same subject in the trunk.
+	f.git("switch", "-q", "-c", "PROJ-123/version", "main")
+	f.write("VERSION", "2.0.0\n")
+	f.commitAs(ownEmail, "PROJ-123: empty version patch")
+	f.write("version-content.txt", "branch\n")
+	f.commitAs(ownEmail, "PROJ-123: version content")
+	versionOnly := f.git("rev-parse", "HEAD")
+	f.git("branch", "-m", "PROJ-123/version-work")
+	f.git("switch", "-q", "main")
+	f.write("VERSION", "3.0.0\n")
+	f.commitAs(ownEmail, "PROJ-123: empty version patch")
+	f.write("version-content.txt", "branch\n")
+	f.commitAs(ownEmail, "PROJ-123: version content")
+	f.write("version-content.txt", "later trunk edit\n")
+	f.commitAs(ownEmail, "PROJ-123: later version content edit")
+	f.git("branch", "PROJ-123/version", versionOnly)
+
+	// Matching subjects on one of two commits cannot hide the missing patch.
+	f.git("switch", "-q", "-c", "PROJ-123/two", "main")
+	f.write("first.txt", "first feature\n")
+	f.commitAs(ownEmail, "PROJ-123: first")
+	f.write("second.txt", "second feature\n")
+	f.commitAs(ownEmail, "PROJ-123: second")
+	two := f.git("rev-parse", "HEAD")
+	f.git("branch", "-m", "PROJ-123/two-work")
+	f.git("switch", "-q", "main")
+	f.write("first.txt", "first feature\n")
+	f.commitAs(ownEmail, "PROJ-123: first")
+	f.write("first.txt", "later first edit\n")
+	f.commitAs(ownEmail, "PROJ-123: later first edit")
+	f.write("second.txt", "different content\n")
+	f.commitAs(ownEmail, "PROJ-123: second")
+	f.git("branch", "PROJ-123/two", two)
+
+	// A merge commit outside the trunk remains a manual check.
+	f.git("switch", "-q", "-c", "PROJ-123/side", "main")
+	f.write("merge-side.txt", "side\n")
+	f.commitAs(ownEmail, "PROJ-123: side")
+	side := f.git("rev-parse", "HEAD")
+	f.git("switch", "-q", "main")
+	f.write("merge-main.txt", "main\n")
+	f.commitAs(ownEmail, "PROJ-123: main")
+	f.git("switch", "-q", "-c", "PROJ-123/merge", "main")
+	f.git("merge", "-q", "--no-commit", "--no-ff", side)
+	f.write("merge-resolution.txt", "merge resolution\n")
+	f.git("add", "-A")
+	f.git("commit", "-q", "-m", "PROJ-123: merge")
+	f.git("switch", "-q", "main")
+	f.write("merge-side.txt", "side\n")
+	f.commitAs(ownEmail, "PROJ-123: side")
+	f.git("branch", "-D", "PROJ-123/side")
+	f.git("push", "-q", "origin", "main")
+
+	out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+	for _, gone := range []string{"PROJ-123/local", "PROJ-123/tree"} {
+		if _, code := f.tryGit("show-ref", "--verify", "--quiet", "refs/heads/"+gone); code == 0 {
+			t.Errorf("patch-equivalent branch %s remains:\n%s", gone, out)
+		}
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Errorf("patch-equivalent worktree remains: %v\n%s", err, out)
+	}
+	for _, kept := range []string{"PROJ-123/indent", "PROJ-123/version", "PROJ-123/two", "PROJ-123/merge", "PROJ-123/dirty"} {
+		if _, code := f.tryGit("show-ref", "--verify", "--quiet", "refs/heads/"+kept); code != 0 {
+			t.Errorf("unsafe branch %s was removed:\n%s", kept, out)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dirtyWT, "projectA.txt")); err != nil || string(data) != "uncommitted overlay\n" {
+		t.Errorf("the uncommitted overlay was removed or changed: %q, %v", data, err)
+	}
+}
+
+// TestWorktreeCleanSnapshotNotByPatch: the commits clean makes of uncommitted
+// work go by their tree only. Their subjects are graft's own, so a trunk that
+// once had their patch under those subjects and changed the lines later does
+// not let a dirty worktree go.
+func TestWorktreeCleanSnapshotNotByPatch(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml":  "schema: 1\nversion: {mode: file}\n",
+		"VERSION":      "1.0.0\n",
+		"projectA.txt": "base\n",
+	}, "origin")
+	f.git("checkout", "-q", "-b", "main")
+	f.commitAs(ownEmail, "PROJ-123: base")
+	wt := filepath.Join(f.base, "projectA-staged")
+	f.git("worktree", "add", "-q", "-b", "PROJ-123/staged", wt, "main")
+	writeFile(t, filepath.Join(wt, "projectA.txt"), "staged\n")
+	f.gitIn(wt, "add", "-A")
+	f.write("projectA.txt", "staged\n")
+	f.commitAs(ownEmail, "worktree clean: index")
+	f.write("projectA.txt", "base\n")
+	f.commitAs(ownEmail, "PROJ-123: back")
+	f.write("projectA.txt", "staged\n")
+	f.commitAs(ownEmail, "worktree clean: working tree")
+	f.write("projectA.txt", "later\n")
+	f.commitAs(ownEmail, "PROJ-123: later")
+	// A worktree whose HEAD is in the trunk only by patch, its files brought
+	// to the trunk's by uncommitted changes, goes by trees as before.
+	picked := filepath.Join(f.base, "projectA-picked")
+	f.git("worktree", "add", "-q", "-b", "PROJ-123/picked", picked, "main")
+	writeFile(t, filepath.Join(picked, "picked.txt"), "picked\n")
+	f.gitIn(picked, "add", "-A")
+	f.run(picked, "git", "-c", "core.hooksPath=/dev/null", "-c", "user.email="+ownEmail, "commit", "-q", "-m", "PROJ-123: picked")
+	f.git("cherry-pick", f.gitIn(picked, "rev-parse", "HEAD"))
+	f.write("picked.txt", "later\n")
+	f.commitAs(ownEmail, "PROJ-123: later picked")
+	f.git("push", "-q", "-u", "origin", "main")
+	f.git("remote", "set-head", "origin", "main")
+	for name, content := range map[string]string{"projectA.txt": "later\n", "picked.txt": "later\n"} {
+		writeFile(t, filepath.Join(picked, name), content)
+	}
+	f.gitIn(picked, "add", "-A")
+
+	out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+	if data, err := os.ReadFile(filepath.Join(wt, "projectA.txt")); err != nil || string(data) != "staged\n" {
+		t.Fatalf("the worktree with a staged change was removed or changed: %q, %v\n%s", data, err, out)
+	}
+	if _, err := os.Stat(picked); err != nil {
+		t.Fatalf("the dirty worktree whose HEAD is in the trunk by patch only was removed: %v\n%s", err, out)
+	}
+}
+
 // TestWorktreeCleanRemoteContentNeedsAuthors: with no authors in the user
 // config a branch goes only as an ancestor of the trunk.
 func TestWorktreeCleanRemoteContentNeedsAuthors(t *testing.T) {
