@@ -185,8 +185,9 @@ func TestNestedGateHostFailureStaysAdmitted(t *testing.T) {
 	}
 }
 
-// TestNestedGateWhenAlways: with when: always a nested gate is not split and
-// says it runs inside the admitted task, not that when: always placed it.
+// TestNestedGateWhenAlways: with when: always a nested gate is split too,
+// busy or not: its remote: true task's go test goes to the host, and the
+// script that writes a file of the tree runs here under the admitted task.
 func TestNestedGateWhenAlways(t *testing.T) {
 	f, state, statsFile := nestedGateFixture(t)
 	// userRemoteRepo's user config, with when: always.
@@ -202,12 +203,18 @@ func TestNestedGateWhenAlways(t *testing.T) {
 	}
 	found := false
 	for _, rec := range readStats(t, statsFile) {
-		if rec.Kind == "task" && rec.Task == "gate" && rec.Here == tasks.WhyInsideHeavy {
+		if rec.Kind == "task" && rec.Task == "gate" && rec.Here == tasks.WhyGateSplit {
 			found = true
 		}
 	}
-	if !found || strings.Contains(out.String(), "the rest runs under the admitted task") {
-		t.Errorf("nested gate with when: always was split or lacks WhyInsideHeavy:\n%s\n%+v", out.String(), readStats(t, statsFile))
+	if !found || !strings.Contains(out.String(), "the rest runs under the admitted task") {
+		t.Errorf("nested gate with when: always was not split under the admitted task:\n%s\n%+v", out.String(), readStats(t, statsFile))
+	}
+	if calls := callsOf(t, state); !strings.Contains(calls, "go test -count=1 ./...") || strings.Contains(calls, "echo here") {
+		t.Errorf("host got %q, want the go test only\n%s", calls, out.String())
+	}
+	if !strings.Contains(readFile(t, f.path("out")), "here") {
+		t.Errorf("the script did not run here:\n%s", out.String())
 	}
 }
 

@@ -1,0 +1,385 @@
+package tasks
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/userconfig"
+)
+
+// pcFirst is a work tree with the user's remote_heavy on hostA under when:
+// always, whose run records each command it gets in calls and runs it here,
+// or exits 125 as a busy host's run does when broken exists.
+type pcFirst struct {
+	root, calls, broken string
+	admitted            int
+}
+
+func newPCFirst(t *testing.T) *pcFirst {
+	t.Helper()
+	p := &pcFirst{root: t.TempDir()}
+	if out, err := exec.Command("git", "init", "-q", p.root).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	state := t.TempDir()
+	p.calls, p.broken = filepath.Join(state, "calls"), filepath.Join(state, "broken")
+	run := filepath.Join(state, "run.sh")
+	writeTestFile(t, run, `echo "$*" >> '`+p.calls+`'`+"\n"+
+		`[ -e '`+p.broken+`' ] && { echo "hostA queue longer than 3m" >&2; exit 125; }`+"\n"+`exec "$@"`+"\n")
+	cfgDir := t.TempDir()
+	writeTestFile(t, filepath.Join(cfgDir, "graft", "config.yaml"),
+		"remote_heavy: {host: hostA, up: [/bin/true], run: [sh, '"+run+"'], threads: 4, when: always}\n")
+	writeTestFile(t, filepath.Join(p.root, "go.mod"), "module projectA\n\ngo 1.26\n")
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv(HeavyEnv, "")
+	t.Setenv(HeavyByEnv, "")
+	t.Setenv(HeavyOriginEnv, "")
+	t.Setenv(AdmittedEnv, "")
+	// A stand-in /proc with no cgroup: a step here is not moved to a scope,
+	// on a machine whose sandbox has no /sys/fs/cgroup too.
+	t.Setenv(loadgate.ProcEnv, t.TempDir())
+	return p
+}
+
+func writeTestFile(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// runner is a Runner of the tree whose admission here is counted, not
+// queued for.
+func (p *pcFirst) runner(cfg *config.Config, stdout, stderr io.Writer) *Runner {
+	r := NewRunner(p.root, cfg, stdout, stderr)
+	r.Stats = stats.NewRecorder(io.Discard)
+	r.Load = func() (userconfig.MachineLoad, error) { return userconfig.MachineLoad{Threads: 1}, nil }
+	r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+		p.admitted++
+		return loadgate.Admission{}, func() error { return nil }, nil
+	}
+	return r
+}
+
+func (p *pcFirst) sent(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(p.calls)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// TestExecHeavyScriptGoesToHostFirst: with the user's host under when:
+// always, a heavy exec of a script, bash or sh -c, goes to the host without
+// waiting here.
+func TestExecHeavyScriptGoesToHostFirst(t *testing.T) {
+	for name, argv := range map[string][]string{
+		"bash script": {"bash", "check.sh"},
+		"sh -c":       {"sh", "-c", "echo shell"},
+		"script":      {"./check.sh"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			writeTestFile(t, filepath.Join(p.root, "check.sh"), "#!/bin/sh\n# runs the checks\necho checked\n")
+			var stderr bytes.Buffer
+			r := p.runner(&config.Config{}, io.Discard, &stderr)
+			if err := r.Exec(context.Background(), p.root, argv, true, false); err != nil {
+				t.Fatalf("exec: %v\n%s", err, stderr.String())
+			}
+			if !strings.Contains(p.sent(t), strings.Join(argv, " ")) || p.admitted != 0 {
+				t.Fatalf("exec %q: sent %q, admitted here %d; want it on the host only\n%s", argv, p.sent(t), p.admitted, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "heavy, on hostA (") || !strings.Contains(stderr.String(), "the files it writes stay there") {
+				t.Errorf("exec line does not say it went and its files stay there:\n%s", stderr.String())
+			}
+		})
+	}
+}
+
+// TestExecHeavyRunsHereWhenHostRefuses: run's 125 (the host's queue is
+// longer than its timeout) runs the command here, admitted.
+func TestExecHeavyRunsHereWhenHostRefuses(t *testing.T) {
+	p := newPCFirst(t)
+	writeTestFile(t, p.broken, "")
+	var stdout, stderr bytes.Buffer
+	r := p.runner(&config.Config{}, &stdout, &stderr)
+	argv := []string{"sh", "-c", "echo ran-here"}
+	if err := r.Exec(context.Background(), p.root, argv, true, false); err != nil {
+		t.Fatalf("exec: %v\n%s", err, stderr.String())
+	}
+	// run exits before it starts the command: only the run here prints.
+	if stdout.String() != "ran-here\n" || !strings.Contains(p.sent(t), "sh -c echo ran-here") || p.admitted != 1 {
+		t.Fatalf("refused exec: output %q, sent %q, admitted %d\n%s", stdout.String(), p.sent(t), p.admitted, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "hostA path broken: run exited 125: hostA queue longer than 3m, running here") {
+		t.Errorf("refusal not said:\n%s", stderr.String())
+	}
+}
+
+// TestBoundWorkStaysHere: a step bound to this machine keeps the task or
+// the exec here, and says why.
+func TestBoundWorkStaysHere(t *testing.T) {
+	no := false
+	for name, c := range map[string]struct {
+		task  *config.Task
+		local bool
+		why   string
+	}{
+		"remote: false": {task: &config.Task{Heavy: true, Remote: &no, Run: []config.Step{{Argv: []string{"sh", "-c", "echo x"}}}}, why: "the task has remote: false"},
+		"--local":       {task: &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "echo x"}}}}, local: true, why: "the task must run on this machine"},
+		"test_db":       {task: &config.Task{Heavy: true, TestDB: true, Run: []config.Step{{Argv: []string{"go", "test", "./..."}}}}, why: "the task uses the test database"},
+		"docker":        {task: &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"docker", "compose", "up"}}}}, why: `"docker compose up" runs docker: containers run on this machine`},
+		"docker in sh":  {task: &config.Task{Heavy: true, Run: []config.Step{{Shell: "docker ps && echo ok", Source: "docker ps && echo ok"}}}, why: `"docker ps && echo ok" runs docker: containers run on this machine`},
+		"service":       {task: &config.Task{Heavy: true, Run: []config.Step{{ServiceAction: "restart"}}}, why: "service steps run on this machine"},
+		"build":         {task: &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"go", "run", "./cmd/build"}}}}, why: `"go run ./cmd/build": go run writes files where it runs, and the host's are not brought back`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			var stderr bytes.Buffer
+			r := p.runner(&config.Config{}, io.Discard, &stderr)
+			r.LocalOnly = c.local
+			remote, here, err := r.placeHeavy(context.Background(), "check", c.task, p.root, nil)
+			if err != nil || remote || here != c.why {
+				t.Fatalf("placement = (%v, %q, %v), want here: %q\n%s", remote, here, err, c.why, stderr.String())
+			}
+		})
+	}
+}
+
+// TestGateGoesToHostByStep: under when: always the gate is split by step
+// without waiting here first: its own step and a heavy task's script go to
+// the host, though the stats price the script cheaper here; its own step
+// that writes a file of the tree, a remote: false task and a task whose step
+// writes one stay here, under one admission.
+func TestGateGoesToHostByStep(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		name := "host takes"
+		if refused {
+			name = "host refuses"
+		}
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			if refused {
+				writeTestFile(t, p.broken, "")
+			}
+			writeTestFile(t, filepath.Join(p.root, "check.sh"), "#!/bin/sh\necho checked\n")
+			no := false
+			cfg := &config.Config{
+				GoFmt: config.GoFmt{Enabled: new(false)},
+				GoVet: config.GoVet{Enabled: new(false)},
+				Gate: []config.Step{
+					{Argv: []string{"sh", "-c", "echo own"}, Source: "sh -c 'echo own'"},
+					{Argv: []string{"sh", "-c", "echo g >> gate.out"}, Source: "gate writer"},
+					{Task: "check"},
+					{Task: "local"},
+					{Task: "writer"},
+				},
+				Tasks: map[string]*config.Task{
+					"check":  {Heavy: true, Run: []config.Step{{Argv: []string{"bash", "check.sh"}, Source: "bash check.sh"}}},
+					"local":  {Heavy: true, Remote: &no, Run: []config.Step{{Argv: []string{"sh", "-c", "echo local > local.out"}, Source: "local"}}},
+					"writer": {Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "echo w >> writer.out"}, Source: "writer"}}},
+				},
+			}
+			var stderr bytes.Buffer
+			r := p.runner(cfg, io.Discard, &stderr)
+			r.repoName = "repo"
+			seedPrices(t, p.root, []stats.Record{
+				{Kind: stats.KindStep, Task: "check", Profile: "repo:check", Step: "bash check.sh", Project: p.root, WallS: 0.1},
+				{Kind: stats.KindStep, Task: "check", Profile: "repo:check", Step: "bash check.sh", Project: p.root, Host: "hostA", WallS: 20},
+			})
+			if err := r.Gate(context.Background()); err != nil {
+				t.Fatalf("gate: %v\n%s", err, stderr.String())
+			}
+			// A refused step runs here, and so do the gate's later steps.
+			sent := p.sent(t)
+			if !strings.Contains(sent, "sh -c echo own") || strings.Contains(sent, "bash check.sh") == refused || strings.Contains(sent, "local.out") {
+				t.Fatalf("sent %q: want the gate's own step, check's script unless refused, not local\n%s", sent, stderr.String())
+			}
+			for _, file := range []string{"gate.out", "local.out", "writer.out"} {
+				if _, err := os.Stat(filepath.Join(p.root, file)); err != nil || strings.Contains(sent, file) {
+					t.Fatalf("%s: the step did not run here (%v), or went: %q\n%s", file, err, sent, stderr.String())
+				}
+			}
+			if p.admitted != 1 {
+				t.Errorf("admitted here %d times, want once for what stays here\n%s", p.admitted, stderr.String())
+			}
+			if refused && !strings.Contains(stderr.String(), "hostA path broken: run exited 125") {
+				t.Errorf("refusal not said:\n%s", stderr.String())
+			}
+			if !refused && !strings.Contains(stderr.String(), "graft: gate: the gate's own steps that need nothing here and single-step process and shell steps of its tasks on hostA, the rest waits for this machine once") {
+				t.Errorf("split line missing:\n%s", stderr.String())
+			}
+		})
+	}
+}
+
+// TestGateOwnStepsAloneGoToHost: a gate of its own steps alone, no builtin
+// and no task, still goes to the host.
+func TestGateOwnStepsAloneGoToHost(t *testing.T) {
+	p := newPCFirst(t)
+	cfg := &config.Config{
+		GoFmt: config.GoFmt{Enabled: new(false)},
+		GoVet: config.GoVet{Enabled: new(false)},
+		Gate:  []config.Step{{Argv: []string{"sh", "-c", "echo own"}, Source: "sh -c 'echo own'"}},
+	}
+	var stderr bytes.Buffer
+	r := p.runner(cfg, io.Discard, &stderr)
+	if err := r.Gate(context.Background()); err != nil {
+		t.Fatalf("gate: %v\n%s", err, stderr.String())
+	}
+	if sent := p.sent(t); !strings.Contains(sent, "sh -c echo own") {
+		t.Fatalf("sent %q: want the gate's own step\n%s", sent, stderr.String())
+	}
+}
+
+// seedPrices writes recs, fresh and successful, as the stats history.
+func seedPrices(t *testing.T, root string, recs []stats.Record) {
+	t.Helper()
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data []byte
+	for _, rec := range recs {
+		rec.Time = time.Now().Add(-time.Minute)
+		line, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(append(data, line...), '\n')
+	}
+	writeTestFile(t, path, string(data))
+}
+
+// TestBoundStep: what keeps a step here, and what does not.
+func TestBoundStep(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	bin := filepath.Join(home, "bin")
+	writeTestFile(t, filepath.Join(bin, "hometool"), "#!/bin/sh\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "uses-docker.sh"), "#!/bin/sh\nset -e\ndocker run x\n")
+	writeTestFile(t, filepath.Join(root, "says-docker.sh"), "#!/bin/sh\n# no docker here\necho ok\n")
+	writeTestFile(t, filepath.Join(root, "Makefile"), "all:\n\tgit describe\n")
+	writeTestFile(t, filepath.Join(root, "prog"), "\x7fELF\x00\ndocker run\n")
+	writeTestFile(t, filepath.Join(root, "tools", "lib.sh"), "graft exec --heavy -- \"$0\"\n")
+	writeTestFile(t, filepath.Join(root, "tools", "sources.sh"), "#!/bin/sh\n. \"$(dirname \"$0\")/lib.sh\"\necho ok\n")
+	// One level only, so that a script sourcing itself ends.
+	writeTestFile(t, filepath.Join(root, "tools", "two-deep.sh"), "#!/bin/sh\n. tools/sources.sh\necho ok\n")
+	writeTestFile(t, filepath.Join(root, "tools", "sources-unknown.sh"), "#!/bin/sh\n. \"$LIB/lib.sh\"\necho ok\n")
+	relTool, err := filepath.Rel(root, filepath.Join(bin, "hometool"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Root: root, Config: &config.Config{}, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{Host: "hostA"}}
+	for _, c := range []struct {
+		name  string
+		step  config.Step
+		bound string // a part of the reason; "" when the step may go
+	}{
+		{"go test", config.Step{Argv: []string{"go", "test", "./..."}}, ""},
+		{"go test -coverprofile", config.Step{Argv: []string{"go", "test", "-coverprofile=c.out", "./..."}}, "writes an output file"},
+		{"go build", config.Step{Argv: []string{"go", "build", "-o", "bin/x", "./cmd/x"}}, "go build writes files"},
+		{"go build to null", config.Step{Argv: []string{"go", "build", "-o", "/dev/null", "./cmd/x"}}, ""},
+		{"go fix -diff", config.Step{Argv: []string{"go", "fix", "-diff", "./..."}}, ""},
+		{"go generate", config.Step{Argv: []string{"go", "generate", "./..."}}, "go generate writes files"},
+		{"gofmt -l", config.Step{Argv: []string{"gofmt", "-l", "."}}, ""},
+		{"gofmt -w", config.Step{Argv: []string{"gofmt", "-w", "."}}, "rewrites files"},
+		{"git", config.Step{Argv: []string{"git", "diff"}}, "has no .git"},
+		{"redirect into the tree", config.Step{Argv: []string{"sh", "-c", "echo here >> out"}}, "writes out where it runs"},
+		{"redirect to a device or a variable", config.Step{Shell: `echo x >/dev/null 2>&1; echo y > "$tmp"; echo z >&2`}, ""},
+		{"nested graft", config.Step{Argv: []string{"graft", "test"}}, "places its own heavy work"},
+		{"wrapped sudo", config.Step{Argv: []string{"env", "A=1", "sudo", "true"}}, "runs sudo"},
+		{"docker by path", config.Step{Argv: []string{"/usr/bin/docker", "ps"}}, "runs docker"},
+		{"long sh -c text", config.Step{Argv: []string{"sh", "-c", "echo " + strings.Repeat("x", 300)}}, ""},
+		{"set -o before the script", config.Step{Argv: []string{"bash", "-o", "pipefail", "uses-docker.sh"}}, "(in uses-docker.sh)"},
+		{"curl in sh -c", config.Step{Argv: []string{"bash", "-ec", "curl -s x | wc -l"}}, "without network"},
+		{"script with docker", config.Step{Argv: []string{"./uses-docker.sh"}}, "runs docker: containers run on this machine (in uses-docker.sh)"},
+		{"bash script with docker", config.Step{Argv: []string{"bash", "uses-docker.sh"}}, "(in uses-docker.sh)"},
+		{"docker in a comment", config.Step{Argv: []string{"sh", "says-docker.sh"}}, ""},
+		{"a program, not a script", config.Step{Argv: []string{"./prog"}}, ""},
+		{"sourced from the script's directory", config.Step{Argv: []string{"tools/sources.sh"}}, "runs graft: it places its own heavy work (in tools/lib.sh)"},
+		{"sourced one level deep only", config.Step{Argv: []string{"sh", "tools/two-deep.sh"}}, ""},
+		{"words glued by shell punctuation", config.Step{Shell: "true;docker ps"}, "runs docker"},
+		{"a URL is no path", config.Step{Shell: "go test ./... -args -url=http://example.com/x"}, ""},
+		{"sourced by a variable", config.Step{Argv: []string{"tools/sources-unknown.sh"}}, ""},
+		{"adjacent words", config.Step{Shell: "env sudo true"}, "runs sudo"},
+		{"go build in shell", config.Step{Shell: "cd sub && go build ./cmd/x"}, "runs go build, which writes files"},
+		{"go fix -diff in shell", config.Step{Shell: "go fix -diff ./... && go vet ./..."}, ""},
+		{"tee", config.Step{Shell: "go test ./... | tee -a test.log"}, "writes test.log by tee"},
+		{"tee to a device", config.Step{Shell: "go test ./... | tee /dev/stderr"}, ""},
+		{"glint check --cpuprofile", config.Step{Argv: []string{"glint", "check", "--cpuprofile=cpu.out", "./..."}}, "writes a profile"},
+		{"relative tool outside the tree", config.Step{Argv: []string{relTool}}, "names " + filepath.Join(bin, "hometool") + ", outside the work tree"},
+		{"program outside the tree", config.Step{Argv: []string{"/opt/tool/run", "x"}}, "names /opt/tool/run, outside the work tree"},
+		{"make", config.Step{Argv: []string{"make", "all"}}, "has no .git (in Makefile)"},
+		{"tool under home", config.Step{Argv: []string{"hometool", "run"}}, "under the home directory the host hides"},
+		{"home in shell", config.Step{Shell: "cat ~/.local/state/x"}, "names the home directory"},
+		{"HOME variable", config.Step{Shell: "ls $HOME/x"}, "names the home directory"},
+		{"path outside the tree", config.Step{Argv: []string{"sh", "/var/tmp/x.sh"}}, "names /var/tmp/x.sh, outside the work tree"},
+		{"path outside the tree in shell", config.Step{Shell: "go test ./... -args /var/tmp/in"}, "names /var/tmp/in"},
+		{"flag value outside the tree", config.Step{Argv: []string{"go", "vet", "-vettool=/opt/tool", "./..."}}, "names /opt/tool"},
+		{"path in the tree", config.Step{Argv: []string{"sh", filepath.Join(root, "says-docker.sh")}}, ""},
+		{"system paths", config.Step{Shell: "cat /etc/os-release; /usr/bin/true"}, ""},
+		{"install", config.Step{Install: &config.InstallStep{Path: "bin/x"}}, "install steps run on this machine"},
+		{"service", config.Step{ServiceAction: "restart"}, "service steps run on this machine"},
+		{"nested task", config.Step{Task: "other"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := r.boundStep(c.step, root, nil)
+			if c.bound == "" && got != "" || c.bound != "" && !strings.Contains(got, c.bound) {
+				t.Fatalf("boundStep = %q, want %q", got, c.bound)
+			}
+		})
+	}
+}
+
+// TestBoundStepTreeUnderHome: a program of a tree that lies under the home
+// directory travels with the tree.
+func TestBoundStepTreeUnderHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, "git", "projectA")
+	writeTestFile(t, filepath.Join(root, "check.sh"), "#!/bin/sh\necho ok\n")
+	r := &Runner{Root: root, Config: &config.Config{}, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{Host: "hostA"}}
+	if got := r.boundStep(config.Step{Argv: []string{"./check.sh"}}, root, nil); got != "" {
+		t.Fatalf("boundStep = %q, want it to go", got)
+	}
+}
+
+// TestLinkOutKeepsNonGoStepsHere: a worktree.link path that links out of the
+// tree leads nowhere on the host, so a step that may use it stays here; go
+// finds its modules there.
+func TestLinkOutKeepsNonGoStepsHere(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Worktree: config.Worktree{Link: []config.WorktreeLink{{Key: []string{"package.json"}, Paths: []string{"node_modules"}}}}}
+	r := &Runner{Root: root, Config: cfg, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{Host: "hostA"}}
+	npm := &config.Task{Run: []config.Step{{Argv: []string{"npm", "test"}}}}
+	if got := r.boundTask(npm, root, nil); !strings.Contains(got, "node_modules links out of the work tree") {
+		t.Errorf("npm test: %q, want it here for node_modules", got)
+	}
+	gotest := &config.Task{Run: []config.Step{{Argv: []string{"go", "test", "./..."}}}}
+	if got := r.boundTask(gotest, root, nil); got != "" {
+		t.Errorf("go test: %q, want it to go", got)
+	}
+}
