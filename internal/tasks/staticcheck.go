@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,8 @@ import (
 )
 
 const StaticcheckSource = "staticcheck -checks 'SA*' -f json <packages>"
+
+var errStaticcheckFindings = errors.New("staticcheck found SA issues on changed lines")
 
 const staticcheckHint = "only staticcheck SA checks on changed lines are enforced; install with go install honnef.co/go/tools/cmd/staticcheck@latest or use graft tools"
 
@@ -241,6 +244,10 @@ func (r *Runner) checkStaticcheckMode(ctx context.Context, module string, forceF
 	if _, err := exec.LookPath("staticcheck"); err != nil {
 		return fmt.Errorf("staticcheck is not in PATH: %w; install with go install honnef.co/go/tools/cmd/staticcheck@latest or use graft tools", err)
 	}
+	version, versionPath, recordedVersion, err := r.staticcheckVersionState(ctx, module)
+	if err != nil {
+		return err
+	}
 	changed, err := r.changedLines(ctx)
 	if err != nil {
 		return err
@@ -261,6 +268,11 @@ func (r *Runner) checkStaticcheckMode(ctx context.Context, module string, forceF
 	if scanErr != nil {
 		fullReason = "could not inspect module for //line directives: " + scanErr.Error()
 	}
+	if recordedVersion == "" {
+		fullReason = "no full pass recorded for this staticcheck version"
+	} else if recordedVersion != version {
+		fullReason = fmt.Sprintf("staticcheck version changed (%s → %s)", recordedVersion, version)
+	}
 	if forceFull {
 		fullReason = "forced full pass for equivalence test"
 	}
@@ -280,7 +292,104 @@ func (r *Runner) checkStaticcheckMode(ctx context.Context, module string, forceF
 	} else if len(selected) < len(all.Packages) {
 		writeStaticcheckNotice(r, fmt.Sprintf("graft: staticcheck narrowed (%d of %d packages)", len(selected), len(all.Packages)))
 	}
-	return r.checkStaticcheckOutput(ctx, module, selected, changed)
+	fullPass := fullReason != ""
+	runErr := r.checkStaticcheckOutput(ctx, module, selected, changed)
+	if err := recordStaticcheckVersionAfterPass(versionPath, version, fullPass, runErr); err != nil {
+		return errors.Join(runErr, err)
+	}
+	return runErr
+}
+
+func (r *Runner) staticcheckVersionState(ctx context.Context, module string) (string, string, string, error) {
+	version, err := r.staticcheckVersion(ctx)
+	if err != nil {
+		return "", "", "", err
+	}
+	versionPath, err := r.staticcheckVersionRecordPath(ctx, module)
+	if err != nil {
+		return "", "", "", err
+	}
+	recordedVersion, err := readStaticcheckVersion(versionPath)
+	if err != nil {
+		return "", "", "", err
+	}
+	return version, versionPath, recordedVersion, nil
+}
+
+func recordStaticcheckVersionAfterPass(path, version string, fullPass bool, runErr error) error {
+	if !fullPass || runErr != nil && !errors.Is(runErr, errStaticcheckFindings) {
+		return nil
+	}
+	if err := writeStaticcheckVersion(path, version); err != nil {
+		return fmt.Errorf("recording staticcheck version: %w", err)
+	}
+	return nil
+}
+
+func (r *Runner) staticcheckVersion(ctx context.Context) (string, error) {
+	cmd := exec.CommandContext(ctx, "staticcheck", "-version")
+	cmd.Dir = r.Root
+	output, err := cmd.CombinedOutput()
+	version := strings.TrimSpace(string(output))
+	if err != nil {
+		if version != "" {
+			return "", fmt.Errorf("running staticcheck -version: %w: %s", err, version)
+		}
+		return "", fmt.Errorf("running staticcheck -version: %w", err)
+	}
+	if version == "" {
+		return "", errors.New("running staticcheck -version: empty version output")
+	}
+	return version, nil
+}
+
+func (r *Runner) staticcheckVersionRecordPath(ctx context.Context, module string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--git-common-dir")
+	cmd.Dir = r.Root
+	output, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("finding git common directory for staticcheck version: %w", err)
+	}
+	commonDir := strings.TrimSpace(string(output))
+	if commonDir == "" {
+		return "", errors.New("finding git common directory for staticcheck version: empty path")
+	}
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(r.Root, commonDir)
+	}
+	key := sha256.Sum256([]byte(filepath.ToSlash(filepath.Clean(module))))
+	return filepath.Join(commonDir, "staticcheck-version-"+fmt.Sprintf("%x", key)+".txt"), nil
+}
+
+func readStaticcheckVersion(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading staticcheck version record: %w", err)
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+func writeStaticcheckVersion(path, version string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".staticcheck-version-*")
+	if err != nil {
+		return fmt.Errorf("creating temporary file: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := io.WriteString(tmp, version+"\n"); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("writing version: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("closing temporary file: %w", err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("renaming temporary file: %w", err)
+	}
+	return nil
 }
 
 func (r *Runner) staticcheckConfigChanged() (bool, error) {
@@ -423,7 +532,7 @@ func (r *Runner) checkStaticcheckOutput(ctx context.Context, module string, sele
 	if runErr != nil {
 		return fmt.Errorf("running staticcheck (exit %d): %w", exitCode, runErr)
 	}
-	return errors.New("staticcheck found SA issues on changed lines")
+	return errStaticcheckFindings
 }
 
 func writeStaticcheckNotice(r *Runner, message string) {

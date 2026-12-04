@@ -3,6 +3,7 @@ package tasks
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,6 +37,7 @@ func staticcheckRepo(t *testing.T) string {
 	git("init", "-q", "-b", "main")
 	git("add", "-A")
 	git("commit", "-qm", "base")
+	writeStaticcheckVersionForTest(t, root, ".", "staticcheck test-version")
 	return root
 }
 
@@ -53,7 +55,7 @@ func fakeStaticcheckOutput(t *testing.T, report, stderr string, exitCode int) st
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nprintf '%s\\n' '" + report + "'\n"
+	script := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nprintf '%s\\n' '" + report + "'\n"
 	if stderr != "" {
 		script += "printf '%s\\n' '" + stderr + "' >&2\n"
 	}
@@ -237,6 +239,7 @@ func TestStaticcheckRealBinary(t *testing.T) {
 		t.Skip("staticcheck is not installed")
 	}
 	root := staticcheckRepo(t)
+	writeStaticcheckVersionForTest(t, root, ".", installedStaticcheckVersion(t))
 	r := &Runner{Root: root, Config: &config.Config{}}
 	if err := r.checkStaticcheck(context.Background(), "."); err != nil {
 		t.Fatal(err)
@@ -247,6 +250,7 @@ func TestStaticcheckNarrowedRunMatchesFullRun(t *testing.T) {
 	if _, err := exec.LookPath("staticcheck"); err != nil {
 		t.Skipf("staticcheck is not in PATH: %v", err)
 	}
+	actualVersion := installedStaticcheckVersion(t)
 	tests := []struct {
 		name        string
 		before      map[string]string
@@ -300,6 +304,7 @@ func TestStaticcheckNarrowedRunMatchesFullRun(t *testing.T) {
 			// so every case proves the real staticcheck invocation is narrowed.
 			tc.before["untouched/untouched.go"] = "package untouched\nfunc f() { var n int; n = n }\n"
 			root := staticcheckEquivalenceRepo(t, tc.before, tc.after)
+			writeStaticcheckVersionForTest(t, root, ".", actualVersion)
 			var narrowedOut, fullOut, narrowedErrOut, fullErrOut bytes.Buffer
 			r := &Runner{Root: root, Config: &config.Config{}, Stdout: &narrowedOut, Stderr: &narrowedErrOut}
 			if tc.name == "unchanged importer SA" {
@@ -351,6 +356,7 @@ func TestStaticcheckConfigChangeUsesFullPass(t *testing.T) {
 	}
 	after := map[string]string{"b/staticcheck.conf": "checks = [\n"}
 	root := staticcheckEquivalenceRepo(t, before, after)
+	writeStaticcheckVersionForTest(t, root, ".", installedStaticcheckVersion(t))
 	var narrowedOut, fullOut, narrowedErrOut, fullErrOut bytes.Buffer
 	r := &Runner{Root: root, Config: &config.Config{}, Stdout: &narrowedOut, Stderr: &narrowedErrOut}
 	narrowedErr := r.checkStaticcheck(context.Background(), ".")
@@ -410,7 +416,7 @@ func TestStaticcheckConfigChangeForcesFullPass(t *testing.T) {
 
 	argsFile := filepath.Join(t.TempDir(), "args")
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\nexit 0\n"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	gitPath, err := exec.LookPath("git")
@@ -431,6 +437,180 @@ func TestStaticcheckConfigChangeForcesFullPass(t *testing.T) {
 	}
 	if !strings.Contains(string(args), "./...") || !strings.Contains(stderr.String(), "staticcheck.conf changed") {
 		t.Fatalf("args=%q notice=%q; want full pass for changed staticcheck.conf", args, stderr.String())
+	}
+}
+
+func TestStaticcheckVersionProbeRunsWithNoChangedPackages(t *testing.T) {
+	for _, tc := range []struct{ name, probe string }{
+		{name: "command failure", probe: "echo probe-failed >&2; exit 1"},
+		{name: "empty output", probe: "exit 0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := staticcheckRepo(t)
+			bin := t.TempDir()
+			script := "#!/bin/sh\nif [ \"$1\" = -version ]; then " + tc.probe + "; fi\nexit 0\n"
+			if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte(script), 0755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			err := (&Runner{Root: root, Config: &config.Config{}}).checkStaticcheck(context.Background(), ".")
+			if err == nil || !strings.Contains(err.Error(), "staticcheck -version") {
+				t.Fatalf("version probe failure = %v; want a clear -version error", err)
+			}
+		})
+	}
+}
+
+func TestStaticcheckVersionChangeForcesFullPassAndRecordsVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, recorded string
+		wantFull       bool
+	}{
+		{name: "no record", wantFull: true},
+		{name: "different version", recorded: "staticcheck old-version", wantFull: true},
+		{name: "same version", recorded: "staticcheck test-version", wantFull: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := staticcheckRepo(t)
+			if err := os.WriteFile(filepath.Join(root, "a.go"), []byte("package test\nfunc f() {\n _ = 2\n}\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			version := "staticcheck test-version"
+			versionFile := staticcheckVersionRecordForTest(t, root, ".")
+			if tc.recorded != "" {
+				if err := os.WriteFile(versionFile, []byte(tc.recorded+"\n"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Remove(versionFile); err != nil {
+				t.Fatal(err)
+			}
+			argsFile := filepath.Join(t.TempDir(), "args")
+			bin := t.TempDir()
+			script := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo '" + version + "'; exit 0; fi\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\n"
+			if tc.wantFull {
+				script += "case \" $* \" in *' ./... '*) echo 'staticcheck.conf: invalid config' >&2; exit 2;; esac\n"
+			}
+			script += "exit 0\n"
+			if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte(script), 0755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			var stderr bytes.Buffer
+			var stdout bytes.Buffer
+			err := (&Runner{Root: root, Config: &config.Config{}, Stdout: &stdout, Stderr: &stderr}).checkStaticcheck(context.Background(), ".")
+			args, readErr := os.ReadFile(argsFile)
+			if readErr != nil {
+				t.Fatalf("staticcheck analysis did not run: %v", readErr)
+			}
+			if tc.wantFull {
+				if err == nil || !strings.Contains(string(args), "./...") || !strings.Contains(stdout.String(), "invalid config") {
+					t.Fatalf("version change should run full pass and report config error: args=%q err=%v stdout=%q notice=%q", args, err, stdout.String(), stderr.String())
+				}
+				wantReason := "no full pass recorded for this staticcheck version"
+				if tc.recorded != "" {
+					wantReason = "staticcheck version changed (" + tc.recorded + " → " + version + ")"
+				}
+				if !strings.Contains(stderr.String(), wantReason) {
+					t.Fatalf("full pass reason missing %q: %q", wantReason, stderr.String())
+				}
+				gotVersion, readErr := os.ReadFile(versionFile)
+				if tc.recorded == "" && !errors.Is(readErr, os.ErrNotExist) || tc.recorded != "" && (readErr != nil || strings.TrimSpace(string(gotVersion)) != tc.recorded) {
+					t.Fatalf("failed full pass changed version record to %q, err=%v", gotVersion, readErr)
+				}
+			} else if err != nil || strings.Contains(string(args), "./...") {
+				t.Fatalf("same version should narrow: args=%q err=%v notice=%q", args, err, stderr.String())
+			}
+		})
+	}
+}
+
+func TestStaticcheckSuccessfulFullPassRecordsVersionThenNarrows(t *testing.T) {
+	root := staticcheckRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte("package test\nfunc f() {\n _ = 2\n}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	versionFile := staticcheckVersionRecordForTest(t, root, ".")
+	if err := os.Remove(versionFile); err != nil {
+		t.Fatal(err)
+	}
+	argsFile := filepath.Join(t.TempDir(), "args")
+	bin := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r := &Runner{Root: root, Config: &config.Config{}}
+	if err := r.checkStaticcheck(context.Background(), "."); err != nil {
+		t.Fatalf("first full pass: %v", err)
+	}
+	if got, err := os.ReadFile(versionFile); err != nil || strings.TrimSpace(string(got)) != "staticcheck test-version" {
+		t.Fatalf("recorded version = %q, err = %v", got, err)
+	}
+	if err := r.checkStaticcheck(context.Background(), "."); err != nil {
+		t.Fatalf("second narrowed pass: %v", err)
+	}
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(args), "./...") {
+		t.Fatalf("second run did not narrow: args=%q", args)
+	}
+}
+
+func TestStaticcheckFullPassRecordsVersionWithUnchangedFindings(t *testing.T) {
+	root := staticcheckRepo(t)
+	versionFile := staticcheckVersionRecordForTest(t, root, ".")
+	if err := os.Remove(versionFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte("package test\nfunc f() {\n _ = 2\n}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	diagnostic := `{"code":"SA4006","message":"unchanged finding","location":{"file":"a.go","line":1}}`
+	script := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nprintf '%s\\n' '" + diagnostic + "'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := (&Runner{Root: root, Config: &config.Config{}}).checkStaticcheck(context.Background(), "."); err != nil {
+		t.Fatalf("unchanged finding should not block the full pass: %v", err)
+	}
+	if got, err := os.ReadFile(versionFile); err != nil || strings.TrimSpace(string(got)) != "staticcheck test-version" {
+		t.Fatalf("full pass did not record version: %q, err=%v", got, err)
+	}
+}
+
+func staticcheckVersionRecordForTest(t *testing.T, root, module string) string {
+	t.Helper()
+	cmd := exec.Command("git", "-C", root, "rev-parse", "--git-common-dir")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commonDir := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(root, commonDir)
+	}
+	key := sha256.Sum256([]byte(filepath.ToSlash(filepath.Clean(module))))
+	return filepath.Join(commonDir, "staticcheck-version-"+fmt.Sprintf("%x", key)+".txt")
+}
+
+func installedStaticcheckVersion(t *testing.T) string {
+	t.Helper()
+	output, err := exec.Command("staticcheck", "-version").CombinedOutput()
+	if err != nil {
+		t.Fatalf("staticcheck -version: %v: %s", err, output)
+	}
+	return strings.TrimSpace(string(output))
+}
+
+func writeStaticcheckVersionForTest(t *testing.T, root, module, version string) {
+	t.Helper()
+	if err := os.WriteFile(staticcheckVersionRecordForTest(t, root, module), []byte(version+"\n"), 0644); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -463,6 +643,7 @@ func staticcheckEquivalenceRepo(t *testing.T, before, after map[string]string) s
 	git("add", "-A")
 	git("commit", "-qm", "PROJ-123 base")
 	write(after)
+	writeStaticcheckVersionForTest(t, root, ".", "staticcheck test-version")
 	return root
 }
 
@@ -691,7 +872,7 @@ func TestStaticcheckRerunsForUntranslatedPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nn=0\n[ ! -f '" + countFile + "' ] || read n < '" + countFile + "'\nn=$((n + 1))\nprintf '%s\\n' \"$n\" > '" + countFile + "'\n"
+	script := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nn=0\n[ ! -f '" + countFile + "' ] || read n < '" + countFile + "'\nn=$((n + 1))\nprintf '%s\\n' \"$n\" > '" + countFile + "'\n"
 	script += "if [ \"$n\" -eq 1 ]; then printf '%s\\n' '{\"code\":\"SA4006\",\"message\":\"foreign\",\"location\":{\"file\":\"/old/copy/missing.go\",\"line\":3}}'; else printf '%s\\n' '{\"code\":\"SA4006\",\"message\":\"local\",\"location\":{\"file\":\"a.go\",\"line\":3}}'; fi\nexit 1\n"
 	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
@@ -744,7 +925,7 @@ func TestStaticcheckRootFileTranslationDoesNotRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nprintf '%s\\n' '"+string(diagnostic)+"'\nexit 1\n"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nprintf '%s\\n' '"+string(diagnostic)+"'\nexit 1\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
@@ -782,7 +963,7 @@ func TestStaticcheckRetryForcesTrimpathFalseAndRejectsForeignPaths(t *testing.T)
 			bin := t.TempDir()
 			countFile := filepath.Join(bin, "count")
 			flagsFile := filepath.Join(bin, "retry-flags")
-			script := "#!/bin/sh\nn=0\n[ ! -f '" + countFile + "' ] || read n < '" + countFile + "'\nn=$((n + 1))\nprintf '%s\\n' \"$n\" > '" + countFile + "'\n"
+			script := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nn=0\n[ ! -f '" + countFile + "' ] || read n < '" + countFile + "'\nn=$((n + 1))\nprintf '%s\\n' \"$n\" > '" + countFile + "'\n"
 			script += "if [ \"$n\" -eq 1 ]; then file='/old/copy/no-match.go'; else file='" + tc.secondFile + "'; go env GOFLAGS > '" + flagsFile + "'; fi\n"
 			script += "printf '{\"code\":\"SA4006\",\"message\":\"cached\",\"location\":{\"file\":\"%s\",\"line\":3}}\\n' \"$file\"\nexit 1\n"
 			if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte(script), 0755); err != nil {
@@ -847,7 +1028,7 @@ func TestStaticcheckSkipsStaticcheckWithoutChangedLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	staticMarker := filepath.Join(bin, "staticchecked")
-	staticScript := "#!/bin/sh\ntouch '" + staticMarker + "'\nexit 0\n"
+	staticScript := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\ntouch '" + staticMarker + "'\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte(staticScript), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -882,7 +1063,7 @@ func TestStaticcheckAddsTrimPathToGoFlags(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nprintf '%s' \"$GOFLAGS\" > '"+flagsFile+"'\nexit 0\n"), 0755); err != nil {
+			if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nprintf '%s' \"$GOFLAGS\" > '"+flagsFile+"'\nexit 0\n"), 0755); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec '"+gitPath+"' \"$@\"\n"), 0755); err != nil {
@@ -916,7 +1097,7 @@ func TestStaticcheckAddsTrimPathToGoEnvFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	flagsFile := filepath.Join(bin, "flags")
-	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nprintf '%s' \"$GOFLAGS\" > '"+flagsFile+"'\nexit 0\n"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nprintf '%s' \"$GOFLAGS\" > '"+flagsFile+"'\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec '"+gitPath+"' \"$@\"\n"), 0755); err != nil {
@@ -1103,7 +1284,7 @@ func TestStaticcheckNarrowsToChangedPackage(t *testing.T) {
 	}
 	argsFile := filepath.Join(t.TempDir(), "args")
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\nexit 0\n"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if gitPath, err := exec.LookPath("git"); err != nil {
@@ -1156,7 +1337,7 @@ func TestStaticcheckSelectsPackageForChangedExternalTest(t *testing.T) {
 	}
 	argsFile := filepath.Join(t.TempDir(), "args")
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\nexit 0\n"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if gitPath, err := exec.LookPath("git"); err != nil {
@@ -1185,7 +1366,7 @@ func TestStaticcheckSkipsChangesOutsideGoPackages(t *testing.T) {
 	}
 	bin := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "ran")
-	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 0\n"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\ntouch '"+marker+"'\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if gitPath, err := exec.LookPath("git"); err != nil {
@@ -1247,7 +1428,7 @@ func TestStaticcheckFullPassFallbacks(t *testing.T) {
 			}
 			argsFile := filepath.Join(t.TempDir(), "args")
 			bin := t.TempDir()
-			if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\nexit 0\n"), 0755); err != nil {
+			if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte("#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\nexit 0\n"), 0755); err != nil {
 				t.Fatal(err)
 			}
 			if gitPath, err := exec.LookPath("git"); err != nil {

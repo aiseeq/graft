@@ -1120,6 +1120,8 @@ go_fix:
 # It adds -trimpath to share staticcheck's cache between worktrees unless GOFLAGS
 # already names -trimpath, and maps cached findings to files in this module.
 # Unrecognized paths trigger one rerun with -trimpath=false.
+# It probes `staticcheck -version` on every enabled run; a missing version record
+# or version change triggers a full `./...` pass, and a completed pass records that version.
 # Requires staticcheck in PATH; install with go install
 # honnef.co/go/tools/cmd/staticcheck@latest. Off by default.
 staticcheck:
