@@ -304,6 +304,59 @@ func TestWorktreeCleanLocalPatchIDs(t *testing.T) {
 	}
 }
 
+func TestWorktreeCleanUnrelatedHistoryDoesNotStopRepository(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml":  "schema: 1\nversion: {mode: file}\n",
+		"VERSION":      "1.0.0\n",
+		"projectA.txt": "base\n",
+	}, "origin")
+	f.git("checkout", "-q", "-b", "main")
+	f.mustVersionedCommit(f.work, "PROJ-123: base", false)
+	f.git("push", "-q", "-u", "origin", "main")
+	f.git("remote", "set-head", "origin", "main")
+
+	merged := filepath.Join(f.base, "projectA-merged")
+	f.git("worktree", "add", "-q", "-b", "PROJ-123/merged", merged, "main")
+	writeFile(t, filepath.Join(merged, "projectA.txt"), "merged feature\n")
+	treeCommit(f, merged, "PROJ-123: merged")
+	f.git("merge", "-q", "--no-ff", "-m", "PROJ-123: merge feature", "PROJ-123/merged")
+	f.git("push", "-q", "origin", "main")
+
+	orphan := filepath.Join(f.base, "projectA-orphan")
+	f.git("worktree", "add", "-q", "--detach", orphan, "main")
+	f.gitIn(orphan, "checkout", "-q", "--orphan", "PROJ-123/orphan")
+	f.gitIn(orphan, "rm", "-q", "-rf", ".")
+	writeFile(t, filepath.Join(orphan, "projectA.txt"), "orphan feature\n")
+	treeCommit(f, orphan, "PROJ-123: orphan")
+	// A second unrelated worktree with uncommitted work: no merge to list
+	// files of, so its line names the missing history.
+	dirtyOrphan := filepath.Join(f.base, "projectA-dirty-orphan")
+	f.git("worktree", "add", "-q", "-b", "PROJ-123/dirty-orphan", dirtyOrphan, "PROJ-123/orphan")
+	writeFile(t, filepath.Join(dirtyOrphan, "projectA.txt"), "uncommitted\n")
+
+	out, code := f.graft("", "worktree", "clean", "--min-age", "0s", "--apply")
+	if !strings.Contains(out, "in work   "+dirtyOrphan+" (PROJ-123/dirty-orphan): 1 uncommitted change, HEAD not in origin/main: has no history in common with origin/main") {
+		t.Errorf("clean should keep the dirty unrelated tree with its reason:\n%s", out)
+	}
+	if code != 0 || !strings.Contains(out, "removed   "+merged+" (PROJ-123/merged)") || !strings.Contains(out, "unmerged  "+orphan+" (PROJ-123/orphan): has no history in common with origin/main") {
+		t.Fatalf("clean should remove merged work and keep the unrelated tree, exit %d:\n%s", code, out)
+	}
+	if _, err := os.Stat(merged); !os.IsNotExist(err) {
+		t.Errorf("merged worktree remains: %v", err)
+	}
+	if _, err := os.Stat(orphan); err != nil {
+		t.Errorf("orphan worktree was removed: %v", err)
+	}
+	check, checkCode := f.graft("", "worktree", "check", orphan)
+	if checkCode != 3 || !strings.Contains(check, "HEAD is not in origin/main: has no history in common with origin/main") {
+		t.Errorf("check should return the unrelated-history verdict, exit %d:\n%s", checkCode, check)
+	}
+	stale, staleCode := f.graft("", "worktree", "stale", "--unmerged", "0s")
+	if staleCode != 1 || !strings.Contains(stale, "has no history in common with origin/main") {
+		t.Errorf("stale should report the unrelated history and continue, exit %d:\n%s", staleCode, stale)
+	}
+}
+
 // TestWorktreeCleanSnapshotNotByPatch: the commits clean makes of uncommitted
 // work go by their tree only. Their subjects are graft's own, so a trunk that
 // once had their patch under those subjects and changed the lines later does

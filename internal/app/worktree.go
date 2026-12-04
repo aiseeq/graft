@@ -826,6 +826,11 @@ func (c *cleaner) dirtyWorktree(w worktree, what string, tree *gitx.Repo, change
 	}
 	if !states.merged() {
 		state, v := states.firstUnmerged()
+		if v.tree == "" {
+			// No merge to list files of: the work shares no history with the trunk.
+			c.line("in work", what, n+", "+state+" not in "+c.trunk+": "+v.why)
+			return nil
+		}
 		files, err := c.lacks(v)
 		if err != nil {
 			return err
@@ -1587,18 +1592,14 @@ func (c *cleaner) verdictIn(trunk, name, rev string, byPatch bool) (verdict, err
 	if err := c.ctx.Err(); err != nil {
 		return verdict{}, err
 	}
-	out, err := c.repo.Git("merge-tree", "--write-tree", "--name-only", "--no-messages", trunk, rev)
-	// Exit status 1 is a merge with conflicts; the tree is still written.
-	if err != nil && gitx.ExitCode(err) != 1 {
+	if _, err := c.repo.Git("merge-base", trunk, rev); gitx.ExitCode(err) == 1 {
+		return verdict{kind: "unmerged", why: "has no history in common with " + name}, nil
+	} else if err != nil {
 		return verdict{}, err
 	}
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	tree := lines[0]
-	var conflicts []string
-	for _, f := range lines[1:] {
-		if f != "" && !slices.Contains(c.exclude, ":(exclude)"+f) {
-			conflicts = append(conflicts, f)
-		}
+	tree, conflicts, err := c.mergeTree(trunk, rev)
+	if err != nil {
+		return verdict{}, err
 	}
 	changed, err := c.repo.Git(append([]string{"diff", "--name-only", "--no-renames", "-z", trunk, tree, "--", "."}, c.exclude...)...)
 	if err != nil {
@@ -1641,6 +1642,23 @@ func (c *cleaner) verdictIn(trunk, name, rev string, byPatch bool) (verdict, err
 		return c.patchVerdict(trunk, rev, check)
 	}
 	return verdict{kind: "unmerged", why: why, tree: tree, conflicts: conflicts}, nil
+}
+
+// mergeTree returns the merge result's tree and paths in conflict. Git writes
+// the tree before exiting 1 when the merge has conflicts.
+func (c *cleaner) mergeTree(trunk, rev string) (string, []string, error) {
+	out, err := c.repo.Git("merge-tree", "--write-tree", "--name-only", "--no-messages", trunk, rev)
+	if err != nil && gitx.ExitCode(err) != 1 {
+		return "", nil, err
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	var conflicts []string
+	for _, f := range lines[1:] {
+		if f != "" && !slices.Contains(c.exclude, ":(exclude)"+f) {
+			conflicts = append(conflicts, f)
+		}
+	}
+	return lines[0], conflicts, nil
 }
 
 // inTrunkBySubject: rev has commits the trunk does not reach, and the trunk

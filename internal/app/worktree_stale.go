@@ -231,14 +231,18 @@ func staleTreeUnmerged(ctx context.Context, tree staleWorktree, threshold time.D
 	if tree.head == "" {
 		return nil, "", nil
 	}
-	merged, count, age, err := staleMergeStatus(ctx, tree.repo, trunk, tree.head, time.Now())
+	merged, count, age, reason, err := staleMergeStatus(ctx, tree.repo, trunk, tree.head, time.Now())
 	if err != nil {
 		return nil, "", fmt.Errorf("check %s against %s: %w", tree.path, trunk.ref, err)
 	}
 	if merged || age < threshold {
 		return nil, "", nil
 	}
-	return []string{fmt.Sprintf("%d unmerged commits, last commit %s old; %s", count, age.Round(time.Second), staleBranchHint(tree.prunable))}, "", nil
+	detail := fmt.Sprintf("%d unmerged commits, last commit %s old", count, age.Round(time.Second))
+	if strings.HasPrefix(reason, "has no history in common with ") {
+		detail += "; " + reason
+	}
+	return []string{detail + "; " + staleBranchHint(tree.prunable)}, "", nil
 }
 
 func staleTreeLabel(tree staleWorktree) string {
@@ -547,28 +551,28 @@ func findLocalStaleTrunk(ctx context.Context, repo *gitx.Repo, trunkFlag string)
 	return staleTrunk{ref: ref, exclude: c.exclude}
 }
 
-func staleMergeStatus(ctx context.Context, repo *gitx.Repo, trunk staleTrunk, rev string, now time.Time) (bool, int, time.Duration, error) {
+func staleMergeStatus(ctx context.Context, repo *gitx.Repo, trunk staleTrunk, rev string, now time.Time) (bool, int, time.Duration, string, error) {
 	countOut, err := repo.Git("rev-list", "--count", trunk.ref+".."+rev)
 	if err != nil {
-		return false, 0, 0, err
+		return false, 0, 0, "", err
 	}
 	count, err := strconv.Atoi(strings.TrimSpace(countOut))
 	if err != nil {
-		return false, 0, 0, fmt.Errorf("count commits %s..%s: %q: %w", trunk.ref, rev, countOut, err)
+		return false, 0, 0, "", fmt.Errorf("count commits %s..%s: %q: %w", trunk.ref, rev, countOut, err)
 	}
 	if count == 0 {
-		return true, 0, 0, nil
+		return true, 0, 0, "", nil
 	}
 	dateOut, err := repo.Git("log", "-1", "--format=%ct", trunk.ref+".."+rev)
 	if err != nil {
-		return false, 0, 0, err
+		return false, 0, 0, "", err
 	}
 	sec, err := strconv.ParseInt(strings.TrimSpace(dateOut), 10, 64)
 	if err != nil {
-		return false, 0, 0, fmt.Errorf("last commit date %q: %w", dateOut, err)
+		return false, 0, 0, "", fmt.Errorf("last commit date %q: %w", dateOut, err)
 	}
 	age := now.Sub(time.Unix(sec, 0))
 	c := &cleaner{ctx: ctx, app: &App{}, repo: repo, cfg: &config.Config{}, trunk: trunk.ref, exclude: trunk.exclude, counts: map[string]int{}}
 	result, err := c.verdict(rev)
-	return result.merged, count, age, err
+	return result.merged, count, age, result.why, err
 }
