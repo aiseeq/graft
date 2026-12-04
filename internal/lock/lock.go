@@ -352,6 +352,7 @@ func queueForTicket(ctx context.Context, path, ticket string, report queueWaitRe
 type queueEntry struct {
 	path   string
 	holder string
+	state  *QueueState
 }
 
 // guardRetry bounds the pause between two tries of a busy queue guard. The
@@ -517,12 +518,17 @@ func readQueue(path string) ([]queueEntry, error) {
 		return nil, fmt.Errorf("listing the queue for %s: %w", path, err)
 	}
 	entries := make([]queueEntry, 0, len(matches))
+	liveNames := make(map[string]bool, len(matches))
 	for _, ticket := range matches {
+		liveNames[ticket] = true
 		dead, err := gone(ticket)
 		if err != nil {
 			return nil, fmt.Errorf("a queue ticket: %w", err)
 		}
 		if dead {
+			if err := os.Remove(queueStatePath(ticket)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("removing queue state for dead ticket %s: %w", filepath.Base(ticket), err)
+			}
 			continue
 		}
 		data, err := os.ReadFile(ticket)
@@ -533,7 +539,23 @@ func readQueue(path string) ([]queueEntry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("reading a queue ticket: %w", err)
 		}
-		entries = append(entries, queueEntry{path: ticket, holder: strings.TrimSpace(string(data))})
+		state, err := readQueueState(ticket)
+		if err != nil {
+			return nil, fmt.Errorf("reading queue state for %s: %w", filepath.Base(ticket), err)
+		}
+		entries = append(entries, queueEntry{path: ticket, holder: strings.TrimSpace(string(data)), state: state})
+	}
+	stateFiles, err := filepath.Glob(path + ".queue.*.lticket.state")
+	if err != nil {
+		return nil, fmt.Errorf("listing queue state files for %s: %w", path, err)
+	}
+	for _, stateFile := range stateFiles {
+		if liveNames[strings.TrimSuffix(stateFile, ".state")] {
+			continue
+		}
+		if err := os.Remove(stateFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("removing orphaned queue state %s: %w", filepath.Base(stateFile), err)
+		}
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].path < entries[j].path })
 	return entries, nil

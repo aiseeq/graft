@@ -16,6 +16,212 @@ import (
 	"github.com/gofrs/flock"
 )
 
+func TestTicketQueueStateSurvivesRepeatedAcquireAndUpdatesOnlyOnChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ticket, err := JoinFIFO(context.Background(), path, "head", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticket.Leave()
+	candidate := 2.5
+	since := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+	state := QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve", ExitHatchSince: &since}
+	if err := ticket.SetQueueState(context.Background(), state); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(ticket.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstInfo, err := os.Stat(ticket.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateInfo, err := os.Stat(queueStatePath(ticket.name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if err := ticket.SetQueueState(context.Background(), state); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.ReadFile(ticket.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Fatal("unchanged queue state rewrote ticket")
+	}
+	secondInfo, err := os.Stat(ticket.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !firstInfo.ModTime().Equal(secondInfo.ModTime()) {
+		t.Fatal("unchanged queue state updated ticket modification time")
+	}
+	stateInfoAfter, err := os.Stat(queueStatePath(ticket.name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stateInfo.ModTime().Equal(stateInfoAfter.ModTime()) {
+		t.Fatal("unchanged queue state rewrote sidecar")
+	}
+	items, err := QueueDetails(context.Background(), path)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("QueueDetails = %+v, %v", items, err)
+	}
+	if items[0].State == nil || items[0].State.Profile != state.Profile || items[0].State.Candidate == nil || *items[0].State.Candidate != candidate || items[0].State.Reason != "reserve" || items[0].State.ExitHatchSince == nil || !items[0].State.ExitHatchSince.Equal(since) {
+		t.Fatalf("queue state = %+v", items[0].State)
+	}
+	name := ticket.name
+	lk, ok, err := ticket.TryAcquire(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("TryAcquire = %t, %v", ok, err)
+	}
+	if err := lk.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if ticket.name != name {
+		t.Fatalf("reacquire changed ticket path: %s -> %s", name, ticket.name)
+	}
+	items, err = QueueDetails(context.Background(), path)
+	if err != nil || len(items) != 1 || items[0].State == nil || items[0].State.Reason != state.Reason || items[0].State.Candidate == nil || *items[0].State.Candidate != candidate {
+		t.Fatalf("queue state after reacquiring holder ticket = %+v, %v", items, err)
+	}
+}
+
+func TestQueueDetailsReadsLegacyTicketWithoutState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ticket, err := JoinFIFO(context.Background(), path, "legacy head", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticket.Leave()
+	items, err := QueueDetails(context.Background(), path)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("QueueDetails = %+v, %v", items, err)
+	}
+	if items[0].State != nil || !strings.HasPrefix(items[0].Holder, "legacy head, pid ") {
+		t.Fatalf("legacy item = %+v", items[0])
+	}
+}
+
+func TestQueueStateDoesNotChangeLegacyTicketFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ticket, err := JoinFIFO(context.Background(), path, "legacy-readable", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticket.Leave()
+	before, err := os.ReadFile(ticket.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeInfo, err := os.Stat(ticket.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := 3.0
+	state := QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve"}
+	if err := ticket.SetQueueState(context.Background(), state); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(ticket.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("queue state changed legacy ticket bytes:\nbefore %q\nafter  %q", before, after)
+	}
+	afterInfo, err := os.Stat(ticket.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(beforeInfo, afterInfo) {
+		t.Fatal("queue state replaced live ticket inode")
+	}
+	if _, err := os.Stat(ticket.name + ".state"); err != nil {
+		t.Fatalf("queue state sidecar: %v", err)
+	}
+	items, err := QueueDetails(context.Background(), path)
+	if err != nil || len(items) != 1 || items[0].Holder != strings.TrimSpace(string(before)) {
+		t.Fatalf("legacy ticket holder after state update = %+v, %v", items, err)
+	}
+}
+
+func TestQueueStateClearDoesNotWaitForQueueGuard(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ticket, err := JoinFIFO(ctx, path, "head", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticket.Leave()
+	candidate := 2.0
+	if err := ticket.SetQueueState(ctx, QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve"}); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := queueGuard(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clearErr := ticket.SetQueueState(ctx, QueueState{Profile: "projectA:exec", Candidate: &candidate})
+	guardErr := guard.Close()
+	if err := errors.Join(clearErr, guardErr); err != nil {
+		t.Fatalf("clearing state while queue guard is held: %v", err)
+	}
+	items, err := QueueDetails(ctx, path)
+	if err != nil || len(items) != 1 || items[0].State == nil || items[0].State.Reason != "" {
+		t.Fatalf("cleared queue state = %+v, %v", items, err)
+	}
+}
+
+func TestQueueStateMovesAndLeavesWithTicket(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ticket, err := JoinFIFO(ctx, path, "head", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := 1.0
+	if err := ticket.SetQueueState(ctx, QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "load"}); err != nil {
+		t.Fatal(err)
+	}
+	oldState := queueStatePath(ticket.name)
+	if err := ticket.SetPriority(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	newState := queueStatePath(ticket.name)
+	if _, err := os.Stat(oldState); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old sidecar remains after priority move: %v", err)
+	}
+	if _, err := os.Stat(newState); err != nil {
+		t.Fatalf("sidecar did not follow priority move: %v", err)
+	}
+	if err := ticket.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(newState); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("sidecar remains after ticket leaves: %v", err)
+	}
+}
+
+func TestQueueDetailsRemovesOrphanedStateSidecars(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "load.lock")
+	orphan := path + ".queue.0001.lticket.state"
+	if err := os.WriteFile(orphan, []byte(`{"profile":"projectA:exec"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	items, err := QueueDetails(ctx, path)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("QueueDetails = %+v, %v", items, err)
+	}
+	if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("orphaned sidecar remains: %v", err)
+	}
+}
+
 // TestTicketKeepsItsPlaceWithoutTheLock: a ticket whose holder gave the lock
 // up keeps the ordinary tickets behind it waiting, a priority ticket that
 // joins takes the lock ahead of it, and leaving works only from the head.

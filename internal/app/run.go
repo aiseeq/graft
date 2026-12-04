@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -208,20 +206,20 @@ func (a *App) Locks(ctx context.Context) error {
 		for _, h := range holders {
 			a.printf("lock %s held by %s", strings.TrimSuffix(filepath.Base(p), ".lock"), h)
 			if p == loadLockPath {
-				a.printf("%s", loadQueueLine(ctx, loadLockPath, h))
+				a.printf("%s", loadQueueLine(ctx, loadLockPath))
 			}
 			held++
 		}
 		if p == loadLockPath && len(holders) == 0 {
 			// The head that waits for the machine gives the lock up between
 			// its readings and keeps its ticket.
-			queued, err := lock.Queue(ctx, loadLockPath)
+			queued, err := lock.QueueDetails(ctx, loadLockPath)
 			if err != nil {
 				return err
 			}
 			if len(queued) > 0 {
-				a.printf("lock load free, queue head %s (%d queued)", queued[0], len(queued))
-				a.printf("%s", loadQueueLine(ctx, loadLockPath, queued[0]))
+				a.printf("lock load free, queue head %s (%d queued)", queued[0].Holder, len(queued))
+				a.printf("%s", loadQueueItemLine(queued[0]))
 				held++
 			}
 		}
@@ -232,84 +230,39 @@ func (a *App) Locks(ctx context.Context) error {
 	return nil
 }
 
-// loadQueueLine says what the head waits for, using its last recorded
-// candidate when one is available; a measure that fails is said, not returned.
-func loadQueueLine(ctx context.Context, loadLockPath, holder string) string {
-	load, err := userconfig.LoadSettings()
+// loadQueueLine reports the state stored on the load queue's head ticket.
+func loadQueueLine(ctx context.Context, loadLockPath string) string {
+	items, err := lock.QueueDetails(ctx, loadLockPath)
 	if err != nil {
-		return fmt.Sprintf("the load queue: cannot measure the machine: %v", err)
+		return fmt.Sprintf("the load queue: cannot read its head ticket: %v", err)
 	}
-	return loadQueueLineWith(ctx, loadLockPath, holder, load, loadgate.LoadQueueWhyWithCores)
+	if len(items) == 0 {
+		return "the load queue head candidate is unknown (no queue ticket metadata)"
+	}
+	return loadQueueItemLine(items[0])
 }
 
-func loadQueueLineWith(ctx context.Context, loadLockPath, holder string, load userconfig.MachineLoad, measure loadQueueWhyFunc) string {
-	wait, hasWait, waitErr := headQueueWait(holder)
-	if waitErr != nil {
-		return fmt.Sprintf("the load queue: cannot read the head's admission: %v", waitErr)
-	}
-	var why string
-	var err error
-	knownCandidate := hasWait && wait.Kind != "" && wait.Candidate != nil
-	if knownCandidate {
-		why, err = queueHeadWhy(ctx, load, loadLockPath, &wait, measure)
-	} else {
-		why, err = measure(ctx, "graft locks", "graft locks", load, loadLockPath, 0, io.Discard)
-	}
-	switch {
-	case err != nil:
-		return fmt.Sprintf("the load queue: cannot measure the machine: %v", err)
-	case why == "":
-		if hasWait && wait.Why != "" {
-			return lastHeadWaitLine(&wait)
-		}
-		return "the machine has room: the head is starting or settling"
-	}
-	if !knownCandidate {
-		return "the load queue head candidate is unknown; the queue waits: " + why
-	}
-	return "the load queue waits: " + why
+func loadQueueItemLine(item lock.QueueItem) string {
+	return fmt.Sprintf("the load queue head %s: %s", item.Holder, loadQueueStateLine(item.State))
 }
 
-// headQueueWait returns the latest wait the admission journal recorded for
-// the queue head named in holder, a "graft locks" holder line with ", pid N"
-// and ", queued since T" or ", since T". A line without both names no head to
-// look up, so there is no record; a pid or time that does not parse is an error.
-func headQueueWait(holder string) (loadgate.QueueWait, bool, error) {
-	_, pidRest, hasPID := strings.Cut(holder, ", pid ")
-	stamp, hasSince := "", false
-	for _, marker := range []string{", queued since ", ", since "} {
-		if _, rest, ok := strings.Cut(holder, marker); ok {
-			stamp, _, _ = strings.Cut(rest, ",")
-			hasSince = true
-			break
-		}
+func loadQueueStateLine(state *lock.QueueState) string {
+	if state == nil || state.Profile == "" || state.Candidate == nil {
+		return "the load queue head candidate is unknown"
 	}
-	if !hasPID || !hasSince {
-		return loadgate.QueueWait{}, false, nil
+	line := fmt.Sprintf("the load queue head profile %s, candidate %.2f cores", state.Profile, *state.Candidate)
+	if state.Reason == "" {
+		return line + ": the head is starting or settling"
 	}
-	pidText, _, _ := strings.Cut(pidRest, ",")
-	pid, err := strconv.Atoi(pidText)
-	if err != nil {
-		return loadgate.QueueWait{}, false, fmt.Errorf("holder pid %q: %w", pidText, err)
+	line += ", waits for " + state.Reason
+	if state.ReasonText != "" {
+		line += ": " + state.ReasonText
 	}
-	since, err := time.Parse(time.RFC3339, stamp)
-	if err != nil {
-		return loadgate.QueueWait{}, false, fmt.Errorf("holder time %q: %w", stamp, err)
+	if state.ExitHatchSince != nil {
+		remaining := max(time.Duration(0), loadgate.ExitHatchDelay-time.Since(*state.ExitHatchSince))
+		line += fmt.Sprintf("; exit hatch in %s", remaining.Round(time.Second))
 	}
-	if pid <= 0 {
-		return loadgate.QueueWait{}, false, nil
-	}
-	return loadgate.LastQueueWait(pid, since)
-}
-
-type loadQueueWhyFunc func(context.Context, string, string, userconfig.MachineLoad, string, float64, io.Writer) (string, error)
-
-func queueHeadWhy(ctx context.Context, load userconfig.MachineLoad, lockPath string, wait *loadgate.QueueWait, measure loadQueueWhyFunc) (string, error) {
-	return measure(ctx, "graft locks", wait.Kind, load, lockPath, *wait.Candidate, io.Discard)
-}
-
-func lastHeadWaitLine(wait *loadgate.QueueWait) string {
-	return fmt.Sprintf("the machine has room; the head's last recorded wait at %s was: %s", wait.Time.Format(time.RFC3339), wait.Why)
+	return line
 }
 
 // Tools checks the pinned tools; with install it installs those that fail.

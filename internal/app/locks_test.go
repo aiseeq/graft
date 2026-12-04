@@ -3,9 +3,6 @@ package app
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,12 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
-	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
-func TestLocksShowsLoadQueueQuietWait(t *testing.T) {
+func TestLocksShowsLegacyLoadHolderAsUnknown(t *testing.T) {
 	cache := t.TempDir()
 	state := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
@@ -52,71 +47,8 @@ func TestLocksShowsLoadQueueQuietWait(t *testing.T) {
 	if err := a.Locks(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "waits: quiet mode until") {
-		t.Fatalf("graft locks output = %q, want quiet queue reason", output.String())
-	}
-}
-
-func TestLocksKeepsRecordedHeadWaitWhenFreshMeasureIsClear(t *testing.T) {
-	at := time.Date(2026, 11, 29, 13, 2, 0, 0, time.UTC)
-	wait := &loadgate.QueueWait{Time: at, Kind: "projectA:exec", Why: "runnable 12 plus 1.0 of the live reserves reaches 12", Candidate: new(0.5)}
-	cache := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", cache)
-	since := at.Add(-time.Minute)
-	writeAdmissionWait(t, cache, os.Getpid(), at, wait.Kind, wait.Why, *wait.Candidate)
-	holder := fmt.Sprintf("synthetic head, pid %d, queued since %s", os.Getpid(), since.Format(time.RFC3339))
-	got := loadQueueLineWith(context.Background(), "load.lock", holder, userconfig.MachineLoad{},
-		func(_ context.Context, name, kind string, _ userconfig.MachineLoad, _ string, cores float64, _ io.Writer) (string, error) {
-			if name != "graft locks" || kind != wait.Kind || cores != .5 {
-				t.Fatalf("measurement used name %q, kind %q, cores %v", name, kind, cores)
-			}
-			return "", nil
-		})
-	if !strings.Contains(got, "reserve") || !strings.Contains(got, at.Format(time.RFC3339)) || strings.Contains(got, "starting or settling") {
-		t.Fatalf("load queue line = %q; want recorded reserve reason and timestamp", got)
-	}
-}
-
-func TestLocksIgnoresWaitForSamePIDBeforeTicketTime(t *testing.T) {
-	cache := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", cache)
-	since := time.Date(2026, 11, 29, 13, 2, 0, 0, time.UTC)
-	writeAdmissionWait(t, cache, os.Getpid(), since.Add(-time.Second), "projectA:stale", "stale reserve reason", 6)
-	holder := fmt.Sprintf("synthetic head, pid %d, queued since %s", os.Getpid(), since.Format(time.RFC3339))
-	got := loadQueueLineWith(context.Background(), "load.lock", holder, userconfig.MachineLoad{},
-		func(_ context.Context, name, kind string, _ userconfig.MachineLoad, _ string, _ float64, _ io.Writer) (string, error) {
-			if kind != "graft locks" {
-				t.Fatalf("stale wait was used as kind %q", kind)
-			}
-			return "", nil
-		})
-	if strings.Contains(got, "stale reserve reason") || !strings.Contains(got, "starting or settling") {
-		t.Fatalf("load queue line = %q; stale PID record must not identify this ticket", got)
-	}
-}
-
-func TestLocksNamesUnparsableHeadTicket(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	measured := false
-	measure := func(context.Context, string, string, userconfig.MachineLoad, string, float64, io.Writer) (string, error) {
-		measured = true
-		return "", nil
-	}
-	for _, holder := range []string{
-		"synthetic head, pid x12, queued since 2026-11-29T13:02:00Z",
-		"synthetic head, pid 12, queued since yesterday",
-	} {
-		got := loadQueueLineWith(context.Background(), "load.lock", holder, userconfig.MachineLoad{}, measure)
-		if !strings.Contains(got, "cannot read the head's admission") {
-			t.Errorf("load queue line for %q = %q; an unparsable ticket must be named, not read as no record", holder, got)
-		}
-	}
-	if measured {
-		t.Error("an unparsable head ticket was measured as if it had no record")
-	}
-	got := loadQueueLineWith(context.Background(), "load.lock", "synthetic head without a ticket", userconfig.MachineLoad{}, measure)
-	if !strings.Contains(got, "starting or settling") {
-		t.Errorf("load queue line without a ticket = %q; want the room line", got)
+	if !strings.Contains(output.String(), "candidate is unknown") || strings.Contains(output.String(), "machine has room") {
+		t.Fatalf("graft locks output = %q, want unknown candidate for legacy holder", output.String())
 	}
 }
 
@@ -156,7 +88,7 @@ func TestLocksReportsLoadMeasureErrorAndContinues(t *testing.T) {
 		t.Fatalf("Locks returned an error: %v\n%s", err, output.String())
 	}
 	for _, want := range []string{
-		"graft: the load queue: cannot measure the machine:",
+		"graft: the load queue head candidate is unknown",
 		"lock load held by load head",
 		"lock load.settle held by settler",
 	} {
@@ -191,6 +123,11 @@ func TestLocksShowsAQueueHeadThatGaveTheLockUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ticket.Leave()
+	candidate := 2.5
+	since := time.Now().Add(-time.Minute)
+	if err := ticket.SetQueueState(context.Background(), lock.QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve", ReasonText: "candidate 2.5 does not fit without live reserves", ExitHatchSince: &since}); err != nil {
+		t.Fatal(err)
+	}
 
 	var output bytes.Buffer
 	a := &App{Dir: root, Stdout: &output}
@@ -200,7 +137,10 @@ func TestLocksShowsAQueueHeadThatGaveTheLockUp(t *testing.T) {
 	for _, want := range []string{
 		"lock load free, queue head graft exec (starting a heavy task), pid ",
 		"(1 queued)",
-		"waits: quiet mode until",
+		"candidate 2.50 cores",
+		"waits for reserve",
+		"candidate 2.5 does not fit without live reserves",
+		"exit hatch in 2m",
 	} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("graft locks output = %q, want %q", output.String(), want)
@@ -211,17 +151,51 @@ func TestLocksShowsAQueueHeadThatGaveTheLockUp(t *testing.T) {
 	}
 }
 
-func writeAdmissionWait(t *testing.T, cache string, pid int, at time.Time, kind, why string, candidate float64) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Join(cache, "graft"), 0o755); err != nil {
-		t.Fatal(err)
+func TestLocksHeadWithoutMetadataIsUnknownAndFreshHeadKeepsSettlingText(t *testing.T) {
+	if got := loadQueueStateLine(nil); !strings.Contains(got, "candidate is unknown") || strings.Contains(got, "machine has room") {
+		t.Fatalf("legacy head line = %q", got)
 	}
-	rec := map[string]any{"pid": pid, "run": "synthetic-run", "kind": kind, "verdict": "wait", "why": why, "time": at, "candidate": candidate}
-	data, err := json.Marshal(rec)
+	candidate := 1.0
+	if got := loadQueueStateLine(&lock.QueueState{Profile: "projectA:exec", Candidate: &candidate}); !strings.Contains(got, "starting or settling") {
+		t.Fatalf("fresh head line = %q", got)
+	}
+}
+
+func TestLoadQueueStateShowsDistinctReserveExplanations(t *testing.T) {
+	candidate := 2.5
+	first := loadQueueStateLine(&lock.QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve", ReasonText: "candidate 2.5 does not fit without reserves"})
+	second := loadQueueStateLine(&lock.QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve", ReasonText: "runnable 10 plus 1.0 of live reserves reaches 11"})
+	if !strings.Contains(first, "candidate 2.5 does not fit without reserves") || !strings.Contains(second, "runnable 10 plus 1.0 of live reserves reaches 11") || first == second {
+		t.Fatalf("reserve explanations collapsed: first=%q second=%q", first, second)
+	}
+}
+
+func TestLoadQueueHeadLineUsesStateFromTheNamedTicket(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "load.lock")
+	first, err := lock.JoinFIFO(ctx, path, "first", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cache, "graft", "admissions.jsonl"), append(data, '\n'), 0o600); err != nil {
+	defer first.Leave()
+	second, err := lock.JoinFIFO(ctx, path, "second", false)
+	if err != nil {
 		t.Fatal(err)
+	}
+	defer second.Leave()
+	candidate := 1.5
+	if err := first.SetQueueState(ctx, lock.QueueState{Profile: "projectA:first", Candidate: &candidate, Reason: "reserve", ReasonText: "first ticket reason"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.SetQueueState(ctx, lock.QueueState{Profile: "projectA:second", Candidate: &candidate, Reason: "load", ReasonText: "second ticket reason"}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := lock.QueueDetails(ctx, path)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("QueueDetails = %+v, %v", items, err)
+	}
+	line := loadQueueItemLine(items[0])
+	if !strings.Contains(line, "first, pid ") || !strings.Contains(line, "first ticket reason") || strings.Contains(line, "second ticket reason") {
+		t.Fatalf("named head state line = %q", line)
 	}
 }

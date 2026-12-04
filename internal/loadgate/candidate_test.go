@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -299,12 +298,66 @@ func TestExitHatchWaitRecordIncludesSeriesStart(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
 	start := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
-	m.recordWait(busyness{why: WhyReserve, text: "candidate blocked by reserve"}, false)
+	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "candidate blocked by reserve"}, false)
 	m.exitHatchSince = start
-	m.recordWait(busyness{why: WhyReserve, text: "candidate does not fit"}, false)
+	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "candidate does not fit"}, false)
 	lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
 	if len(lines) != 2 || lines[1].ExitHatchSince == nil || !lines[1].ExitHatchSince.Equal(start) {
 		t.Fatalf("wait records = %+v; want a new same-measure row with series start %s", lines, start)
+	}
+}
+
+func TestQueueTicketStoresLatestWaitDecision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ticket, err := lock.JoinFIFO(context.Background(), path, "head", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticket.Leave()
+	candidate := 2.5
+	since := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
+	m := newMachine(testLoad, io.Discard, "build", "projectA:exec")
+	m.candidate, m.candidateKnown, m.exitHatchSince = candidate, true, since
+	m.seat = &seat{loadTicket: ticket}
+	m.recordQueueWait(context.Background(), busyness{why: WhyReserve, text: "candidate blocked by reserve"})
+	items, err := lock.QueueDetails(context.Background(), path)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("QueueDetails = %+v, %v", items, err)
+	}
+	got := items[0].State
+	if got == nil || got.Profile != m.kind || got.Candidate == nil || *got.Candidate != candidate || got.Reason != WhyReserve || got.ReasonText != "candidate blocked by reserve" || got.ExitHatchSince == nil || !got.ExitHatchSince.Equal(since) {
+		t.Fatalf("ticket state = %+v", got)
+	}
+	m.recordQueueWait(context.Background(), busyness{why: WhyIO, text: "disk pressure"})
+	items, err = lock.QueueDetails(context.Background(), path)
+	if err != nil || len(items) != 1 || items[0].State.Reason != WhyIO {
+		t.Fatalf("updated ticket state = %+v, %v", items, err)
+	}
+	m.recordQueueWait(context.Background(), busyness{})
+	items, err = lock.QueueDetails(context.Background(), path)
+	if err != nil || len(items) != 1 || items[0].State.Reason != "" || items[0].State.ReasonText != "" || items[0].State.ExitHatchSince != nil {
+		t.Fatalf("admitted head retained a wait state: %+v, %v", items, err)
+	}
+}
+
+func TestQueueTicketStoresReserveExplanation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ticket, err := lock.JoinFIFO(context.Background(), path, "head", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticket.Leave()
+	m := newMachine(testLoad, io.Discard, "build", "projectA:exec")
+	m.seat = &seat{loadTicket: ticket}
+	for _, explanation := range []string{
+		"candidate 2.5 does not fit without reserves",
+		"runnable 10 plus 1.0 of live reserves reaches 11",
+	} {
+		m.recordQueueWait(context.Background(), busyness{why: WhyReserve, text: explanation})
+		items, err := lock.QueueDetails(context.Background(), path)
+		if err != nil || len(items) != 1 || items[0].State == nil || items[0].State.ReasonText != explanation {
+			t.Fatalf("queue state for %q = %+v, %v", explanation, items, err)
+		}
 	}
 }
 
@@ -744,7 +797,7 @@ func TestFiveCandidatesStayBlockedByUnseenAndCandidateForecast(t *testing.T) {
 	}
 }
 
-func TestBusyNowAndLoadQueueWhyUseExplicitCandidate(t *testing.T) {
+func TestBusyNowUsesExplicitCandidate(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
 	setRunnableLimit(t, 12)
@@ -753,14 +806,6 @@ func TestBusyNowAndLoadQueueWhyUseExplicitCandidate(t *testing.T) {
 	busy, err := BusyNowWithReservesAndCores(context.Background(), "exec", "projectA:exec", testLoad, path, true, 6, io.Discard)
 	if err != nil || !busy {
 		t.Fatalf("BusyNow with --cores 6 = %t, %v; candidate should reach limit", busy, err)
-	}
-	why, err := LoadQueueWhyWithCores(context.Background(), "locks", "projectA:exec", testLoad, path, 6, io.Discard)
-	if err != nil || !strings.Contains(why, "candidate 6.0 does not fit") {
-		t.Fatalf("LoadQueueWhy with candidate = %q, %v", why, err)
-	}
-	why, err = LoadQueueWhyWithCores(context.Background(), "locks", "projectA:exec", testLoad, path, .5, io.Discard)
-	if err != nil || strings.Contains(why, "does not fit") {
-		t.Fatalf("LoadQueueWhy with --cores 0.5 = %q, %v; it should fit at la1 9 and limit 12", why, err)
 	}
 }
 

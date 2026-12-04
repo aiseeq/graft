@@ -1,10 +1,7 @@
 package loadgate
 
 import (
-	"bufio"
-	"bytes"
-	"encoding/json"
-	"errors"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/pressure"
+	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -54,53 +52,6 @@ type admissionRecord struct {
 	ExitHatchReset   string             `json:"exit_hatch_reset,omitempty"`
 	ExitHatchSeriesS *float64           `json:"exit_hatch_series_s,omitempty"`
 	ExitHatchGapS    *float64           `json:"exit_hatch_gap_s,omitempty"`
-}
-
-// QueueWait is the latest wait decision written by a queued process.
-type QueueWait struct {
-	Time      time.Time
-	Kind      string
-	Why       string
-	Candidate *float64
-}
-
-// LastQueueWait returns the latest wait record for pid at or after since.
-// The PID ties the journal entry to the live queue ticket, whose text carries
-// the same PID and queue time.
-func LastQueueWait(pid int, since time.Time) (QueueWait, bool, error) {
-	path, err := stats.Path()
-	if err != nil {
-		return QueueWait{}, false, err
-	}
-	f, err := os.Open(filepath.Join(filepath.Dir(path), "admissions.jsonl"))
-	if errors.Is(err, os.ErrNotExist) {
-		return QueueWait{}, false, nil
-	}
-	if err != nil {
-		return QueueWait{}, false, fmt.Errorf("open admission journal: %w", err)
-	}
-	defer f.Close()
-	var latest QueueWait
-	found := false
-	needle := fmt.Appendf(nil, `"pid":%d,`, pid)
-	s := bufio.NewScanner(f)
-	s.Buffer(make([]byte, 4096), 4<<20)
-	for s.Scan() {
-		line := s.Bytes()
-		if !bytes.Contains(line, needle) {
-			continue
-		}
-		var rec admissionRecord
-		if json.Unmarshal(line, &rec) != nil || rec.PID != pid || rec.Verdict != "wait" || rec.Time.Before(since) {
-			continue
-		}
-		latest = QueueWait{Time: rec.Time, Kind: rec.Kind, Why: rec.Why, Candidate: rec.Candidate}
-		found = true
-	}
-	if err := s.Err(); err != nil {
-		return QueueWait{}, false, fmt.Errorf("read admission journal: %w", err)
-	}
-	return latest, found, nil
 }
 
 type admissionDecision struct {
@@ -209,7 +160,8 @@ func (m *machine) recordBudgetSpent(why string) {
 	m.appendAdmission(rec)
 }
 
-func (m *machine) recordWait(b busyness, priority bool) {
+func (m *machine) recordWait(ctx context.Context, b busyness, priority bool) {
+	m.recordQueueWait(ctx, b)
 	seriesChanged := !m.exitHatchSince.IsZero() && !m.exitHatchSince.Equal(m.lastLoggedExitHatchSince)
 	if b.why == "" || (b.why == m.lastLoggedMeasure && !seriesChanged) {
 		return
@@ -219,6 +171,32 @@ func (m *machine) recordWait(b busyness, priority bool) {
 	m.appendAdmission(rec)
 	m.lastLoggedMeasure = b.why
 	m.lastLoggedExitHatchSince = m.exitHatchSince
+}
+
+var queueStateWriteWarning atomic.Bool
+
+func (m *machine) recordQueueWait(ctx context.Context, b busyness) {
+	if m.seat == nil || m.seat.loadTicket == nil {
+		return
+	}
+	state := m.queueState(b.why)
+	state.ReasonText = b.text
+	if err := m.seat.loadTicket.SetQueueState(ctx, state); err != nil && queueStateWriteWarning.CompareAndSwap(false, true) {
+		fmt.Fprintf(os.Stderr, "graft: load queue state not recorded: %v\n", err)
+	}
+}
+
+func (m *machine) queueState(reason string) lock.QueueState {
+	state := lock.QueueState{Profile: m.kind, Reason: reason}
+	if m.candidateKnown {
+		candidate := m.candidate
+		state.Candidate = &candidate
+	}
+	if reason != "" && !m.exitHatchSince.IsZero() {
+		since := m.exitHatchSince
+		state.ExitHatchSince = &since
+	}
+	return state
 }
 
 func (m *machine) recordExitHatchReset(reason string, priority bool, since time.Time, duration, gap time.Duration) {

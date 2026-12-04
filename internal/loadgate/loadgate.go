@@ -849,6 +849,11 @@ func reserveQueued(ctx context.Context, m *machine, p *Priority, kind string, l 
 	m.candidate = cores
 	m.candidateKnown = true
 	m.seat = s
+	if s.loadTicket != nil {
+		if err := s.loadTicket.SetQueueState(ctx, m.queueState("")); err != nil && queueStateWriteWarning.CompareAndSwap(false, true) {
+			fmt.Fprintf(os.Stderr, "graft: load queue state not recorded: %v\n", err)
+		}
+	}
 	err = m.admitWithReserves(ctx, p, s.loadPath)
 	m.seat = nil
 	if err != nil {
@@ -1024,10 +1029,11 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 			if waited {
 				fmt.Fprintf(m.log, "graft: %s: runnable %.0f, starting after %s\n", m.name, m.runnable, m.now().Sub(start).Round(time.Second))
 			}
+			m.recordQueueWait(ctx, busyness{})
 			return nil
 		}
 		// The measure or the reserves beside it: either keeps the task waiting.
-		m.recordWait(b, m.inPriority(p))
+		m.recordWait(ctx, b, m.inPriority(p))
 		m.lastWaitText = b.text
 		waited = true
 		if p != nil {
@@ -1395,6 +1401,9 @@ func waitsForMeasure(task string, retryAt time.Time) busyness {
 }
 
 const exitHatchDelay = 3 * time.Minute
+
+// ExitHatchDelay is the qualifying wait before the starvation exit hatch.
+const ExitHatchDelay = exitHatchDelay
 
 // exitHatchBusy judges a candidate when no reserve of ours is live: the load
 // average plus the unseen cores of admitted tasks is the load it sees. That
@@ -2429,25 +2438,6 @@ func busyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, l
 	}
 	b, err = m.reservesBusy(lockPath)
 	return b.why != "", err
-}
-
-// LoadQueueWhyWithCores reports the machine or live-reservation reason the load
-// queue would wait for now for a task of the given candidate cores (0 takes the
-// kind's history), without checking whether the queue lock itself is held. It
-// makes one fresh machine measurement, as BusyNowWithReserves does.
-func LoadQueueWhyWithCores(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, cores float64, log io.Writer) (string, error) {
-	m := newMachine(l, log, name, kind)
-	candidate, err := expectedReserveCores(kind, cores)
-	if err != nil {
-		return "", err
-	}
-	m.candidate, m.candidateKnown = candidate, true
-	b, err := m.busy(ctx, true)
-	if err != nil || b.why != "" {
-		return b.text, err
-	}
-	b, err = m.reservesBusy(lockPath)
-	return b.text, err
 }
 
 // BusyChecker keeps the pressure meter across readings, so repeated checks
