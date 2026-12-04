@@ -19,11 +19,12 @@ import (
 )
 
 // pcFirst is a work tree with the user's remote_heavy on hostA under when:
-// always, whose run records each command it gets in calls and runs it here,
-// or exits 125 as a busy host's run does when broken exists.
+// always, whose run (a worker's: --tree {root} --) records each command it
+// gets in calls, a line each, and runs it here, or exits 125 as a busy
+// host's run does when broken exists or from the call refuseAt names on.
 type pcFirst struct {
-	root, calls, broken string
-	admitted            int
+	root, calls, broken, refuseAt string
+	admitted                      int
 }
 
 func newPCFirst(t *testing.T) *pcFirst {
@@ -33,13 +34,14 @@ func newPCFirst(t *testing.T) *pcFirst {
 		t.Fatalf("git init: %s: %v", out, err)
 	}
 	state := t.TempDir()
-	p.calls, p.broken = filepath.Join(state, "calls"), filepath.Join(state, "broken")
+	p.calls, p.broken, p.refuseAt = filepath.Join(state, "calls"), filepath.Join(state, "broken"), filepath.Join(state, "refuse-at")
 	run := filepath.Join(state, "run.sh")
-	writeTestFile(t, run, `echo "$*" >> '`+p.calls+`'`+"\n"+
+	writeTestFile(t, run, `shift 3`+"\n"+`{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'`+"\n"+
+		`[ -e '`+p.refuseAt+`' ] && [ "$(wc -l < '`+p.calls+`')" -ge "$(cat '`+p.refuseAt+`')" ] && touch '`+p.broken+`'`+"\n"+
 		`[ -e '`+p.broken+`' ] && { echo "hostA queue longer than 3m" >&2; exit 125; }`+"\n"+`exec "$@"`+"\n")
 	cfgDir := t.TempDir()
 	writeTestFile(t, filepath.Join(cfgDir, "graft", "config.yaml"),
-		"remote_heavy: {host: hostA, up: [/bin/true], run: [sh, '"+run+"'], threads: 4, when: always}\n")
+		"remote_heavy: {host: hostA, up: [/bin/true], run: [sh, '"+run+"', --tree, '{root}', --], threads: 4, when: always}\n")
 	writeTestFile(t, filepath.Join(p.root, "go.mod"), "module projectA\n\ngo 1.26\n")
 	t.Setenv("XDG_CONFIG_HOME", cfgDir)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -186,6 +188,7 @@ func TestGateGoesToHostByStep(t *testing.T) {
 				GoVet: config.GoVet{Enabled: new(false)},
 				Gate: []config.Step{
 					{Argv: []string{"sh", "-c", "echo own"}, Source: "sh -c 'echo own'"},
+					{Shell: "if [ -d .git ]; then echo own-git; fi", Source: "own .git probe"},
 					{Argv: []string{"sh", "-c", "echo g >> gate.out"}, Source: "gate writer"},
 					{Task: "check"},
 					{Task: "local"},
@@ -207,10 +210,10 @@ func TestGateGoesToHostByStep(t *testing.T) {
 			if err := r.Gate(context.Background()); err != nil {
 				t.Fatalf("gate: %v\n%s", err, stderr.String())
 			}
-			// A refused step runs here, and so do the gate's later steps.
+			// The gate's own steps run here; a refused step runs here too.
 			sent := p.sent(t)
-			if !strings.Contains(sent, "sh -c echo own") || strings.Contains(sent, "bash check.sh") == refused || strings.Contains(sent, "local.out") {
-				t.Fatalf("sent %q: want the gate's own step, check's script unless refused, not local\n%s", sent, stderr.String())
+			if strings.Contains(sent, "echo own") || strings.Contains(sent, ".git") || !strings.Contains(sent, "bash check.sh") || strings.Contains(sent, "local.out") {
+				t.Fatalf("sent %q: want check's script only, not the gate's own steps, not local\n%s", sent, stderr.String())
 			}
 			for _, file := range []string{"gate.out", "local.out", "writer.out"} {
 				if _, err := os.Stat(filepath.Join(p.root, file)); err != nil || strings.Contains(sent, file) {
@@ -223,29 +226,37 @@ func TestGateGoesToHostByStep(t *testing.T) {
 			if refused && !strings.Contains(stderr.String(), "hostA path broken: run exited 125") {
 				t.Errorf("refusal not said:\n%s", stderr.String())
 			}
-			if !refused && !strings.Contains(stderr.String(), "graft: gate: the gate's own steps that need nothing here and single-step process and shell steps of its tasks on hostA, the rest waits for this machine once") {
+			if !refused && !strings.Contains(stderr.String(), "graft: gate: single-step process and shell steps of its tasks on hostA, the rest waits for this machine once") {
 				t.Errorf("split line missing:\n%s", stderr.String())
 			}
 		})
 	}
 }
 
-// TestGateOwnStepsAloneGoToHost: a gate of its own steps alone, no builtin
-// and no task, still goes to the host.
-func TestGateOwnStepsAloneGoToHost(t *testing.T) {
+// TestGateOwnStepsStayHere: the gate's own steps check this tree, often by
+// what the host's copy does not have (.git): a gate of them alone runs here,
+// and the probe of .git fails here as it should.
+func TestGateOwnStepsStayHere(t *testing.T) {
 	p := newPCFirst(t)
 	cfg := &config.Config{
 		GoFmt: config.GoFmt{Enabled: new(false)},
 		GoVet: config.GoVet{Enabled: new(false)},
-		Gate:  []config.Step{{Argv: []string{"sh", "-c", "echo own"}, Source: "sh -c 'echo own'"}},
+		Gate: []config.Step{
+			{Argv: []string{"sh", "-c", "echo own"}, Source: "sh -c 'echo own'"},
+			{Shell: "if [ -d .git ]; then false; fi", Source: "no .git here"},
+		},
 	}
 	var stderr bytes.Buffer
 	r := p.runner(cfg, io.Discard, &stderr)
-	if err := r.Gate(context.Background()); err != nil {
-		t.Fatalf("gate: %v\n%s", err, stderr.String())
+	err := r.Gate(context.Background())
+	if err == nil || !strings.Contains(err.Error(), `gate failed at "no .git here"`) {
+		t.Fatalf("gate: %v, want it failed at the .git probe here\n%s", err, stderr.String())
 	}
-	if sent := p.sent(t); !strings.Contains(sent, "sh -c echo own") {
-		t.Fatalf("sent %q: want the gate's own step\n%s", sent, stderr.String())
+	if sent := p.sent(t); sent != "" {
+		t.Fatalf("sent %q: want the gate's own steps here\n%s", sent, stderr.String())
+	}
+	if why := r.gateTaskStepHere(cfg.Gate[0], &config.Task{}, stats.GateTask); why != "only built-in go vet and go fix -diff steps can use user remote_heavy" {
+		t.Errorf("own step's reason = %q", why)
 	}
 }
 
@@ -322,6 +333,8 @@ func TestBoundStep(t *testing.T) {
 		{"a URL is no path", config.Step{Shell: "go test ./... -args -url=http://example.com/x"}, ""},
 		{"sourced by a variable", config.Step{Argv: []string{"tools/sources-unknown.sh"}}, ""},
 		{"adjacent words", config.Step{Shell: "env sudo true"}, "runs sudo"},
+		{".git probe", config.Step{Shell: "if [ -d .git ]; then false; fi"}, "names .git, which the host's copy of the tree does not have"},
+		{".gitignore is no .git", config.Step{Shell: "cat .gitignore"}, ""},
 		{"go build in shell", config.Step{Shell: "cd sub && go build ./cmd/x"}, "runs go build, which writes files"},
 		{"go fix -diff in shell", config.Step{Shell: "go fix -diff ./... && go vet ./..."}, ""},
 		{"tee", config.Step{Shell: "go test ./... | tee -a test.log"}, "writes test.log by tee"},

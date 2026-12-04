@@ -545,8 +545,9 @@ as a word of its arguments or of its shell text; runs a program under the
 home directory outside the tree (the host hides the home directory: tools in
 `~/go/bin` or `~/bin`), except `go`, `gofmt` and a `glint check` whose copy
 install recorded for the host (otherwise it says which hashes differ); names
-`~`, `$HOME` or an absolute path outside the work tree other than the
-system's (`/usr/`, `/bin/`, `/etc/`, `/dev/null`, …); redirects output to a
+`~`, `$HOME`, the tree's `.git` or an absolute path outside the work tree
+other than the system's (`/usr/`, `/bin/`, `/etc/`, `/dev/null`, …);
+redirects output to a
 file (`> out`, `>> bin/log`; not to a device, `&2` or a `$variable`'s file);
 writes files where it runs: `go build` (unless `-o /dev/null`), `go run`,
 `go install`, `go generate`, `go mod`, `go get`, `go fix` without `-diff`,
@@ -557,11 +558,30 @@ text of a `sh:` step and of `sh -c` (and `bash`, `dash`, `zsh`, `ksh`), the
 script a shell or a path runs, the Makefile `make` reads, and skips their
 comments; of what a script sources it follows one level, a path written
 plainly or by the script's own directory (`. "$(dirname "$0")/lib.sh"`);
-it does not follow what they start. What a step on the host writes stays
-there (`worker pc` brings nothing back): a task whose script writes a file
-needed here belongs with `remote: false`, an exec with `--local`; the exec
-line says so: `graft: exec: heavy, on pc (the caller's variables, TMPDIR
-too, stay here, the files it writes stay there: …)`. A task with `remote:
+it does not follow what they start. This reading is a quick filter of what
+is plainly bound here. What a step on the host writes stays there (`worker
+pc` brings nothing back), so graft does not trust the text for that: on the
+host a step of a task without `remote:` and an exec run under a wrapper
+that, after the step, lists the files of the tree whose status changed
+since a stamp made before it (`find -cnewer`, so that a copy keeping its old
+time counts too), and adds them to stderr on lines graft takes out of the
+output. Left out are caches no run here needs and tools make again:
+`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`,
+`node_modules/.cache` and `.eslintcache`. A step that wrote files there
+stops its task or exec there, whatever it exited with, and graft runs that
+again here, admitted, saying `graft: <task>: pc exited <code> and wrote
+files there: a.txt, b/c.txt, running here`; the stats keep the host's run
+with its exit and the run here with the here reason `wrote files on the
+host: a.txt, b/c.txt`. graft then keeps that step here at once while the
+newest 8 MB of the stats hold such a run of it in this work tree (each run
+here records it again). A listing that fails names its error as the file,
+and the step runs here too. The wrapper needs `run` to name `{root}` (the
+host copies the tree there); a step deleting files there, or writing
+outside the tree, is not seen. A task whose script writes a file needed
+here may still say `remote: false`, an exec `--local`, to skip the host's
+run. The exec line says that the files stay there: `graft: exec: heavy, on
+pc (the caller's variables, TMPDIR too, stay here, the files it writes stay
+there: …)`. A task with `remote:
 true` goes as before; one with `remote: false`, `--local`, `GRAFT_HEAVY=local`,
 `--test-db` and the other reasons below stay here. When the host's queue
 does not take the step within run's own limit (`worker pc --queue-timeout`),
@@ -647,13 +667,18 @@ up to the step's wall time, to the step and task's wait statistics under
 A gate under the user config's `when: always`, in a project without its own
 `remote_heavy`, is split by step every time, inside an admitted heavy task
 too, while the host answers and some step may go: built-in `go vet` and `go
-fix -diff`, the gate's own process and shell steps and the steps of its tasks
-without `remote: false` that need nothing of this machine (the list above;
-other steps of a multi-step task stay here, as below), at no price
-comparison: the price here leaves out the wait for this machine. Its line
-reads `graft: gate: <what> on pc, the rest waits for this machine once`. The
-built-in gofmt, staticcheck and lex checks, install and service steps and
-bound steps run here under one admission, as below.
+fix -diff` and the steps of its tasks without `remote: false` that need
+nothing of this machine (the list above; other steps of a multi-step task
+stay here, as below), at no price comparison: the price here leaves out the
+wait for this machine. Its line reads `graft: gate: <what> on pc, the rest
+waits for this machine once`. The gate's own process and shell steps
+(`gate:` of `.graft.yaml`) run here as under `when: busy`: they check this
+tree, often by what the host's copy has not (`.git`), and pass or fail
+there for that alone. The built-in gofmt, staticcheck and lex checks,
+install and service steps and bound steps run here under one admission, as
+below. A gate's step that wrote files on the host runs again here at once,
+and the gate's later steps still go; a step the host refused (`broken_exit`)
+runs here, and so does every later step of the gate.
 A gate under the user config's `when: busy`, in a project without its own
 `remote_heavy`, that would wait here while the host answers and has a task
 with `remote: true` (the project vouches that its tests pass on the host:
@@ -716,7 +741,9 @@ queues as before, `graft: build: heavy, on this machine: <why>`:
 - under `when: always`, a step that needs this machine (see above): `"<step>"
   runs docker: containers run on this machine`, `"<step>" names
   /var/tmp/x.sh, outside the work tree, which the host does not have`, and
-  the like; under `when: busy`, a step that is no `go test`, `go vet` or
+  the like; `wrote files on the host: a.txt` for a step that wrote files on
+  the host, then and on its later runs (see above); under `when: busy`, a
+  step that is no `go test`, `go vet` or
   matching `glint check`: `only go test and go vet steps that write no file
   can use user remote_heavy`;
 - `up` failed or timed out; its first line of output is in the reason.

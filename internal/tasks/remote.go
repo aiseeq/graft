@@ -182,7 +182,11 @@ func (r *Runner) userHostStays(t *config.Task, dir string, args []string) string
 		if t.Dir != "" {
 			dir = r.taskDir(t)
 		}
-		return r.boundTask(t, dir, args)
+		if why := r.boundTask(t, dir, args); why != "" {
+			return why
+		}
+		// A step that wrote files on the host before runs here.
+		return r.hostWroteBeforeTask(t)
 	case !r.userRemoteEligible(t, args):
 		// Overflow when busy takes only the checks that cannot differ there.
 		if argv0 := r.glintMismatch(t, args); argv0 != "" {
@@ -667,8 +671,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	}
 	// Host provenance wins over --env, task env and every forwarded variable.
 	words = append(words, HeavyOriginEnv+"=host")
-	words = append(words, r.hostArgs(cmd)...)
-	remote := exec.CommandContext(ctx, words[0], words[1:]...)
+	remote := r.hostCommand(ctx, words, cmd, t)
 	remote.Dir, remote.Env = r.Root, cmd.Env
 	if r.runNamesRoot() {
 		remote.Dir = cmd.Dir

@@ -66,6 +66,9 @@ var (
 	shellSource  = regexp.MustCompile(`(?m)^[ \t]*(?:\.|source)[ \t]+"?([^\s"';&|)]+)"?`)
 	shellPath    = regexp.MustCompile("(?:^|[\\s'\"=:(<>,`])(/[^\\s'\"`;&|()<>,]*)")
 	shellHome    = regexp.MustCompile("(?:^|[\\s'\"=:(<>,`])~(?:/|$|[\\s'\"`])|\\$\\{?HOME\\b")
+	// shellGit names the tree's .git, which the host's copy does not have:
+	// a check of it passes or fails there for that alone.
+	shellGit = regexp.MustCompile("(?:^|[\\s'\"=:(/])\\.git(?:/|$|[\\s'\"`;&|)\\]])")
 	// shellWrite is a redirection to a file, its target in group 1.
 	shellWrite = regexp.MustCompile(`>>?\|?\s*([^\s&|;<>()]+)`)
 )
@@ -303,6 +306,9 @@ func (r *Runner) boundText(name, text string) string {
 	text = shellComment.ReplaceAllString(text, "$1")
 	if why := boundWords(name, strings.FieldsFunc(text, shellDelimiter)); why != "" {
 		return why
+	}
+	if shellGit.MatchString(text) {
+		return name + " names .git, which the host's copy of the tree does not have"
 	}
 	for _, m := range shellWrite.FindAllStringSubmatch(text, -1) {
 		if target := strings.Trim(m[1], `'"`); writesFile(target) {

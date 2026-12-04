@@ -202,9 +202,15 @@ type Runner struct {
 	remoteLoadWarned   bool
 	userRemote         bool
 	remoteBrokenReason string
-	gateCosts          *gateStepCosts
-	glintMu            sync.Mutex
-	glintCopies        map[string]glintCopyCheck
+	// hostLists are the steps wrapped on the host to list what they write,
+	// hostWrote the last one that wrote files there, hostWroteMemory the
+	// steps known to write them (wrapsHostWrites).
+	hostLists       map[*exec.Cmd]*hostWrites
+	hostWrote       hostWrote
+	hostWroteMemory map[string]string
+	gateCosts       *gateStepCosts
+	glintMu         sync.Mutex
+	glintCopies     map[string]glintCopyCheck
 
 	// heldRecords, when set, takes the step records recordStep gets instead
 	// of the frames and the stats: those of the gate's trimmed go vet probe.
@@ -1054,13 +1060,12 @@ func (r *Runner) gateStepPlacement(s config.Step, t *config.Task, taskName strin
 // (taskName gate) or of task t here, "" when it may go.
 func (r *Runner) gateTaskStepHere(s config.Step, t *config.Task, taskName string) string {
 	switch {
-	case !r.gateTaskMayGo(t) && taskName == stats.GateTask:
+	case taskName == stats.GateTask && !remoteVouched(t):
+		// The gate's own steps check this tree, often by what the host's
+		// copy does not have (.git): they run here under when: always too.
 		return "only built-in go vet and go fix -diff steps can use user remote_heavy"
 	case !r.gateTaskMayGo(t):
 		return "the gate only sends steps of remote: true tasks to user remote_heavy"
-	case taskName == stats.GateTask:
-		// The gate's own step is a whole of its own.
-		return r.hostStepHere(s, r.Root, nil)
 	}
 	_, reason := r.remoteGateVouchedStep(s, t)
 	return reason
@@ -1079,8 +1084,12 @@ func (r *Runner) remoteGateVouchedStep(s config.Step, t *config.Task) (bool, str
 		return false, r.glintStayReason(s.Argv[0])
 	}
 	if !remoteVouched(t) {
-		// Unvouched, the step itself must need nothing of this machine.
+		// Unvouched, the step itself must need nothing of this machine,
+		// and must not have written files on the host before.
 		if why := r.hostStepHere(s, r.taskDir(t), nil); why != "" {
+			return false, why
+		}
+		if why := r.hostWroteBefore(s, t); why != "" {
 			return false, why
 		}
 	}
@@ -1136,8 +1145,8 @@ func (r *Runner) markGateReason(task string) {
 func (r *Runner) gateHasEligible(gate []gateStep) (bool, error) {
 	for i := range gate {
 		gs := &gate[i]
-		if gs.builtin || ownGateStep(gs) {
-			remote, _, err := r.gateStepPlacement(gs.step, gs.task, stats.GateTask, gs.builtin)
+		if gs.builtin {
+			remote, _, err := r.gateStepPlacement(gs.step, gs.task, stats.GateTask, true)
 			if err != nil {
 				return false, err
 			}
@@ -1148,12 +1157,6 @@ func (r *Runner) gateHasEligible(gate []gateStep) (bool, error) {
 	}
 	goSteps, glintSteps, singleSteps, err := r.remoteGateTaskKinds(gate)
 	return goSteps || glintSteps || singleSteps, err
-}
-
-// ownGateStep reports whether gs is a process or shell step of the gate's
-// config, neither built in nor a task.
-func ownGateStep(gs *gateStep) bool {
-	return !gs.builtin && gs.run == nil && gs.step.Task == ""
 }
 
 // remoteGateTaskKinds reports the remote-eligible step kinds in gate tasks
@@ -2036,21 +2039,17 @@ func (r *Runner) enterLightRemainder(ctx context.Context) (func() error, error) 
 
 func (r *Runner) splitGateDescription(gate []gateStep) (string, error) {
 	var parts []string
-	vet, fix, own := false, false, false
+	vet, fix := false, false
 	for i := range gate {
 		gs := &gate[i]
-		if !gs.builtin && !ownGateStep(gs) {
+		if !gs.builtin {
 			continue
 		}
-		remote, _, err := r.gateStepPlacement(gs.step, gs.task, stats.GateTask, gs.builtin)
+		remote, _, err := r.gateStepPlacement(gs.step, gs.task, stats.GateTask, true)
 		if err != nil {
 			return "", err
 		}
 		if !remote {
-			continue
-		}
-		if !gs.builtin {
-			own = true
 			continue
 		}
 		if isBuiltinGoVet(gs.step) {
@@ -2065,9 +2064,6 @@ func (r *Runner) splitGateDescription(gate []gateStep) (string, error) {
 	}
 	if fix {
 		parts = append(parts, "built-in go fix -diff")
-	}
-	if own {
-		parts = append(parts, "the gate's own steps that need nothing here")
 	}
 	goSteps, glintSteps, singleSteps, err := r.remoteGateTaskKinds(gate)
 	if err != nil {
@@ -2603,7 +2599,7 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 		if err == nil {
 			continue
 		}
-		if !t.KeepGoing {
+		if !t.KeepGoing || errors.Is(err, errHostWrote) {
 			if s.Task != "" {
 				return err // the inner task already names its failing step
 			}
@@ -2720,6 +2716,12 @@ func (r *Runner) prepareGateStep(ctx context.Context, s config.Step, t *config.T
 				r.gateCosts.fee, r.gateCosts.hasFee = elapsed, true
 			}
 		}
+		if hw, line := r.takeHostWrote(frame.task); hw.why != "" {
+			// The host works: only this step runs here, the files it
+			// writes are wanted here.
+			fmt.Fprintln(r.Stderr, line)
+			stepErr = r.rerunGateStepHere(ctx, frame, hw.why, s, t, args, builtin)
+		}
 		if remote && r.remoteBrokenReason != "" {
 			reason := r.remoteBrokenReason
 			r.remoteBrokenReason = ""
@@ -2730,22 +2732,27 @@ func (r *Runner) prepareGateStep(ctx context.Context, s config.Step, t *config.T
 			if err := r.journalRemoteBroken(frame.task, reason); err != nil {
 				stepErr = errors.Join(stepErr, err)
 			} else {
-				frame.remote, frame.stepHere = false, r.remoteHeavy.Host+" path broken: "+reason
-				frame.here = frame.stepHere
-				if err := r.enterSplit(ctx, frame.task, taskMemoryMax(t), taskMemoryHigh(t), true); err != nil {
-					stepErr = err
-				} else {
-					split := r.gateSplit
-					r.gateSplit = false
-					stepErr = r.stepHere(ctx, s, t, args, builtin)
-					r.gateSplit = split
-				}
+				stepErr = r.rerunGateStepHere(ctx, frame, r.remoteHeavy.Host+" path broken: "+reason, s, t, args, builtin)
 			}
 		}
 		frame.remote = wasRemote
 		frame.stepHere = ""
 		return stepErr
 	}, nil
+}
+
+// rerunGateStepHere runs the gate's step s here for why, admitted with the
+// gate's other steps here, after its run on the host did not stand.
+func (r *Runner) rerunGateStepHere(ctx context.Context, frame *frame, why string, s config.Step, t *config.Task, args []string, builtin bool) error {
+	frame.remote, frame.stepHere = false, why
+	frame.here = frame.stepHere
+	if err := r.enterSplit(ctx, frame.task, taskMemoryMax(t), taskMemoryHigh(t), true); err != nil {
+		return err
+	}
+	split := r.gateSplit
+	r.gateSplit = false
+	defer func() { r.gateSplit = split }()
+	return r.stepHere(ctx, s, t, args, builtin)
 }
 
 func (r *Runner) chooseGateStepPlacement(s config.Step, t *config.Task, taskName string, builtin bool) (bool, string, bool, error) {
@@ -2863,15 +2870,16 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	}
 	switch t.Tests {
 	case config.TestsGo:
-		return r.goTestStep(ctx, cmd, s.Source, t.Tests, words, directGoTest, &remoteStderr)
+		err := r.goTestStep(ctx, cmd, s.Source, t.Tests, words, directGoTest, &remoteStderr)
+		return r.noteHostWrites(cmd, s.Source, err)
 	case config.TestsJest, config.TestsPlaywright:
 		err := r.reportFileStep(ctx, cmd, s.Source, t.Tests, report, &remoteStderr)
 		r.noteBrokenRemote(cmd, err, remoteStderr.String())
-		return err
+		return r.noteHostWrites(cmd, s.Source, err)
 	}
 	_, err = r.measureWithCapture(ctx, cmd, s.Source, true, &remoteStderr)
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
-	return err
+	return r.noteHostWrites(cmd, s.Source, err)
 }
 
 // builtinTrimPath adds -trimpath to the local built-in vet and go fix diff
@@ -3191,8 +3199,11 @@ func (r *Runner) noteBrokenRemote(cmd *exec.Cmd, err error, stderr string) {
 // so, journals it and takes the heavy queue here; fallback is false when
 // nothing broke.
 func (r *Runner) fallbackBrokenRemote(ctx context.Context, name, memoryMax, memoryHigh string) (func() error, bool, error) {
-	if len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote || r.remoteBrokenReason == "" {
+	if len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
 		return nil, false, nil
+	}
+	if r.remoteBrokenReason == "" {
+		return r.fallbackHostWrote(ctx, name, memoryMax, memoryHigh)
 	}
 	reason := r.remoteBrokenReason
 	r.remoteBrokenReason = ""
@@ -3202,6 +3213,21 @@ func (r *Runner) fallbackBrokenRemote(ctx context.Context, name, memoryMax, memo
 	}
 	top := r.frames[len(r.frames)-1]
 	top.remote, top.here = false, r.remoteHeavy.Host+" path broken: "+reason
+	leave, err := r.enterHeavy(ctx, name, memoryMax, memoryHigh)
+	return leave, true, err
+}
+
+// fallbackHostWrote, after a step of the running task or exec wrote files
+// on the host, says so and takes the heavy queue here; fallback is false
+// when no step did.
+func (r *Runner) fallbackHostWrote(ctx context.Context, name, memoryMax, memoryHigh string) (func() error, bool, error) {
+	hw, line := r.takeHostWrote(name)
+	if hw.why == "" {
+		return nil, false, nil
+	}
+	fmt.Fprintln(r.Stderr, line)
+	top := r.frames[len(r.frames)-1]
+	top.remote, top.here = false, hw.why
 	leave, err := r.enterHeavy(ctx, name, memoryMax, memoryHigh)
 	return leave, true, err
 }
@@ -3560,6 +3586,7 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	}
 	_, err = r.measureWithCapture(ctx, cmd, source, true, &remoteStderr)
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
+	err = r.noteHostWrites(cmd, source, err)
 	if leave, fallback, herr := r.fallbackBrokenRemote(ctx, ExecTask, r.ExecMemoryMax, r.ExecMemoryHigh); fallback {
 		if herr != nil {
 			return errors.Join(err, herr)
@@ -3921,6 +3948,7 @@ func (r *Runner) measureWithReason(ctx context.Context, cmd *exec.Cmd, source st
 	waits := prepareChildWaits(cmd, r.Stderr)
 	defer waits.close(r.Stderr)
 	stdout, stderr, piped := captureStepOutput(cmd, captureStderr, captureStdout)
+	endHostList := r.listsHostWrites(cmd, &piped)
 	if piped && cmd.WaitDelay == 0 {
 		cmd.WaitDelay = backgroundPipeWait
 	}
@@ -3936,6 +3964,7 @@ func (r *Runner) measureWithReason(ctx context.Context, cmd *exec.Cmd, source st
 	watch := stats.WatchProcess(cmd.Process.Pid)
 	remoteLoad, remoteLoadFailed := r.remoteStepLoad(ctx)
 	err := cmd.Wait()
+	endHostList()
 	stopNotice()
 	// A step that succeeded is not failed by a process that left its session
 	// and holds the step's output pipe.
