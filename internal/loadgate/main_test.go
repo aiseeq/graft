@@ -63,7 +63,7 @@ func TestModesAreNotTheUsers(t *testing.T) {
 // TMPDIR, t.TempDir takes GOTMPDIR when the user sets it.
 func inTempDir(path string) bool {
 	for _, dir := range []string{os.TempDir(), os.Getenv("GOTMPDIR")} {
-		if dir != "" && strings.HasPrefix(path, dir+string(filepath.Separator)) {
+		if dir != "" && strings.HasPrefix(path, filepath.Clean(dir)+string(filepath.Separator)) {
 			return true
 		}
 	}
@@ -73,7 +73,7 @@ func inTempDir(path string) bool {
 func TestInTempDirUsesGoTempDir(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("TMPDIR", t.TempDir())
-	t.Setenv("GOTMPDIR", root)
+	t.Setenv("GOTMPDIR", root+"/")
 	if !inTempDir(filepath.Join(root, "test", "state")) {
 		t.Error("a test directory under GOTMPDIR was rejected")
 	}
