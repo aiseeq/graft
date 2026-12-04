@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gofrs/flock"
+
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
@@ -1724,11 +1726,29 @@ func TestBudgetConcurrentSpendsKeepEveryWait(t *testing.T) {
 		start := make(chan struct{})
 		errs := make(chan error, tasks)
 		var wg sync.WaitGroup
+		var attempts atomic.Int32
+		var retries atomic.Int32
+		takeBudgetLock := func(ctx context.Context, fl *flock.Flock) error {
+			// Every fourth spend waits out a short, synthetic lock deadline.
+			// Other spends take the real file lock.
+			if attempts.Add(1)%4 == 0 {
+				return lockBudgetWithTryFor(ctx, fl, time.Millisecond, func() (bool, error) {
+					return false, nil
+				})
+			}
+			return lockBudget(ctx, fl)
+		}
 		for i := 1; i <= tasks; i++ {
 			wg.Go(func() {
 				<-start
-				_, err := p.spend(context.Background(), base, base.Add(time.Duration(i)*time.Second))
-				errs <- err
+				for {
+					_, err := p.spendWithBudgetLock(context.Background(), base, base.Add(time.Duration(i)*time.Second), takeBudgetLock)
+					if !errors.Is(err, context.DeadlineExceeded) {
+						errs <- err
+						return
+					}
+					retries.Add(1)
+				}
 			})
 		}
 		close(start)
@@ -1738,6 +1758,9 @@ func TestBudgetConcurrentSpendsKeepEveryWait(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+		}
+		if retries.Load() == 0 {
+			t.Fatal("no spend was refused by the synthetic budget-lock deadline")
 		}
 		left, err := p.spend(context.Background(), time.Time{}, time.Time{})
 		if err != nil || time.Hour-left != tasks*time.Second {

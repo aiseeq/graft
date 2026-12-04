@@ -560,11 +560,17 @@ func writeBudgetSpend(budget string, state budgetState, left time.Duration, span
 // spend takes the part of [from, to] not already counted from the shared wall-time budget.
 // Empty endpoints read the remaining budget without changing its watermark.
 func (p *Priority) spend(ctx context.Context, from, to time.Time) (left time.Duration, err error) {
+	return p.spendWithBudgetLock(ctx, from, to, lockBudget)
+}
+
+// spendWithBudgetLock lets tests exercise a refused budget-lock attempt
+// without relying on machine load or the full guardWait deadline.
+func (p *Priority) spendWithBudgetLock(ctx context.Context, from, to time.Time, takeLock func(context.Context, *flock.Flock) error) (left time.Duration, err error) {
 	if p.Unlimited {
 		return unlimitedPriorityBudget, nil
 	}
 	fl := flock.New(p.Budget + ".lock")
-	if err := lockBudget(ctx, fl); err != nil {
+	if err := takeLock(ctx, fl); err != nil {
 		return 0, fmt.Errorf("locking the budget for waiting %s: %w", p.Budget, err)
 	}
 	written := false
@@ -615,7 +621,11 @@ func lockBudget(ctx context.Context, fl *flock.Flock) error {
 }
 
 func lockBudgetWithTry(ctx context.Context, fl *flock.Flock, tryLock func() (bool, error)) error {
-	ctx, cancel := context.WithTimeout(ctx, guardWait)
+	return lockBudgetWithTryFor(ctx, fl, guardWait, tryLock)
+}
+
+func lockBudgetWithTryFor(ctx context.Context, fl *flock.Flock, wait time.Duration, tryLock func() (bool, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	for {
 		if err := ctx.Err(); err != nil {
