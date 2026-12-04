@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -522,6 +523,53 @@ func TestCleanupPreservesNewerVersionIndexSilently(t *testing.T) {
 	}
 	if got := stderr(); got != "" {
 		t.Fatalf("newer-version index cleanup wrote stderr: %q", got)
+	}
+}
+
+func TestCleanupKeepsAtomicallyReplacedOrphanIndex(t *testing.T) {
+	dir := t.TempDir()
+	source := "journal-source"
+	path := filepath.Join(dir, source+"-orphan.gidx")
+	oldBody := []byte("stale index")
+	oldChecksum := sha256.Sum256(oldBody)
+	oldData, err := encodeGateIndexEnvelope(gateIndexEnvelope{Version: gateIndexVersion, Key: gateIndexKey{Source: source}, Checksum: hex.EncodeToString(oldChecksum[:]), Body: oldBody})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, oldData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("fresh replacement")
+	checksum := sha256.Sum256(body)
+	newData, err := encodeGateIndexEnvelope(gateIndexEnvelope{Version: gateIndexVersion, Key: gateIndexKey{Source: source}, Checksum: hex.EncodeToString(checksum[:]), Body: body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldHook := gateIndexCleanupBeforeRemoveForTest
+	gateIndexCleanupBeforeRemoveForTest = func(target string) {
+		temp := target + ".replacement"
+		if err := os.WriteFile(temp, newData, 0o600); err != nil {
+			t.Errorf("write replacement index: %v", err)
+			return
+		}
+		if err := os.Rename(temp, target); err != nil {
+			t.Errorf("atomically replace index: %v", err)
+		}
+	}
+	t.Cleanup(func() { gateIndexCleanupBeforeRemoveForTest = oldHook })
+	if err := sweepGateIndexes(dir, source, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("replacement index was removed: %v", err)
+	}
+	if !bytes.Equal(got, newData) {
+		t.Fatalf("replacement index contents changed: got %q", got)
 	}
 }
 

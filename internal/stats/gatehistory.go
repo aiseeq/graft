@@ -277,13 +277,26 @@ func cleanGateIndexes(path string) error {
 	if err != nil {
 		return fmt.Errorf("listing journal files for gate index cleanup: %w", err)
 	}
+	gateIndexCleanupAfterFilesForTest()
 	allSnapshot, err := openGateFiles(allFiles)
 	if err != nil {
 		return fmt.Errorf("opening journal files for gate index cleanup: %w", err)
 	}
 	defer closeGateFiles(allSnapshot)
-	live := make(map[string]bool, len(allSnapshot))
-	for _, file := range allSnapshot {
+	// A rotation can move a file out from under the names returned by Files.
+	// Take a second snapshot after opening the first one so moved files still
+	// contribute their index under their new name.
+	currentFiles, err := Files(path, time.Time{})
+	if err != nil {
+		return fmt.Errorf("relisting journal files for gate index cleanup: %w", err)
+	}
+	currentSnapshot, err := openGateFiles(currentFiles)
+	if err != nil {
+		return fmt.Errorf("reopening journal files for gate index cleanup: %w", err)
+	}
+	defer closeGateFiles(currentSnapshot)
+	live := make(map[string]bool, len(allSnapshot)+len(currentSnapshot))
+	for _, file := range append(allSnapshot, currentSnapshot...) {
 		if !rotated(file.file.Name()) {
 			continue
 		}
@@ -297,6 +310,8 @@ func cleanGateIndexes(path string) error {
 	}
 	return sweepGateIndexesAt(dir, source, live, sweepStart)
 }
+
+var gateIndexCleanupAfterFilesForTest = func() {}
 
 var gateIndexRecovery = struct {
 	sync.Mutex

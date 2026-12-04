@@ -952,7 +952,45 @@ func sweepGateIndexFile(dir, source string, live map[string]bool, sweepStart tim
 	if !sweepStart.IsZero() && info.ModTime().After(sweepStart) {
 		return nil
 	}
-	return removeGateIndexOrphan(path)
+	return removeGateIndexOrphanIfSame(path, info)
+}
+
+var gateIndexCleanupBeforeRemoveForTest = func(string) {}
+
+// Move the checked inode out of the public name before removing it. If another
+// writer replaced the name after the check, restore that replacement instead.
+func removeGateIndexOrphanIfSame(path string, checked os.FileInfo) error {
+	gateIndexCleanupBeforeRemoveForTest(path)
+	temp, err := os.CreateTemp(filepath.Dir(path), ".gate-index-cleanup-*")
+	if err != nil {
+		return fmt.Errorf("creating gate index cleanup temporary file: %w", err)
+	}
+	tempPath := temp.Name()
+	if err := temp.Close(); err != nil {
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("closing gate index cleanup temporary file: %w", err)
+	}
+	if err := os.Remove(tempPath); err != nil {
+		return fmt.Errorf("preparing gate index cleanup temporary name: %w", err)
+	}
+	if err := os.Rename(path, tempPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("claiming orphan gate index %q: %w", filepath.Base(path), err)
+	}
+	moved, err := os.Stat(tempPath)
+	if err != nil {
+		return fmt.Errorf("stating claimed gate index %q: %w", filepath.Base(path), err)
+	}
+	if os.SameFile(checked, moved) {
+		return removeGateIndexOrphan(tempPath)
+	}
+	// Link fails rather than replacing a file that appeared at path meanwhile.
+	if err := os.Link(tempPath, path); err != nil {
+		return fmt.Errorf("restoring replaced gate index %q: %w", filepath.Base(path), err)
+	}
+	return removeGateIndexOrphan(tempPath)
 }
 
 func sweepGateFailureMarker(dir, source string, live map[string]bool, name string, entry os.DirEntry) error {

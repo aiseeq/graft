@@ -1027,6 +1027,62 @@ func TestGateIndexCleanupKeepsIndexCreatedAfterSnapshot(t *testing.T) {
 	}
 }
 
+func TestGateIndexCleanupKeepsIndexForFileShiftedAfterListing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "index")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GRAFT_GATE_INDEX_DIR", dir)
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	if err := os.WriteFile(path+".1", []byte("old history\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("current history\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path + ".1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := gateIndexMetadata(f)
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := encodeGateIndexBody(&gateFileIndex{Runs: map[string][]int64{}, Projects: map[string][]int64{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checksum := sha256.Sum256(body)
+	data, err := encodeGateIndexEnvelope(gateIndexEnvelope{Version: gateIndexVersion, Key: key, Checksum: hex.EncodeToString(checksum[:]), Body: body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexPath := gateIndexPath(dir, key)
+	if err := os.WriteFile(indexPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldHook := gateIndexCleanupAfterFilesForTest
+	gateIndexCleanupAfterFilesForTest = func() {
+		if err := os.Rename(path+".1", path+".2"); err != nil {
+			t.Errorf("rotate oldest copy: %v", err)
+		}
+		if err := os.Rename(path, path+".1"); err != nil {
+			t.Errorf("shift current copy: %v", err)
+		}
+		if err := os.WriteFile(path, []byte("new current\n"), 0o600); err != nil {
+			t.Errorf("write current copy: %v", err)
+		}
+	}
+	t.Cleanup(func() { gateIndexCleanupAfterFilesForTest = oldHook })
+	if err := cleanGateIndexes(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(indexPath); err != nil {
+		t.Fatalf("index for rotated history file was removed: %v", err)
+	}
+}
+
 func TestGateIndexRootTimeSupportsYear2300(t *testing.T) {
 	want := time.Date(2300, 1, 1, 0, 0, 0, 123456789, time.UTC)
 	idx := &gateFileIndex{
