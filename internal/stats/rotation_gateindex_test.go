@@ -573,6 +573,125 @@ func TestCleanupKeepsAtomicallyReplacedOrphanIndex(t *testing.T) {
 	}
 }
 
+func TestCleanupKeepsReplacementOfLegacyIndex(t *testing.T) {
+	dir := t.TempDir()
+	source := "journal-source"
+	path := filepath.Join(dir, source+"-1-2.gidx")
+	legacy, err := os.ReadFile("testdata/gateindex-v1.gidx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("fresh replacement")
+	checksum := sha256.Sum256(body)
+	newData, err := encodeGateIndexEnvelope(gateIndexEnvelope{Version: gateIndexVersion, Key: gateIndexKey{Source: source}, Checksum: hex.EncodeToString(checksum[:]), Body: body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldHook := gateIndexCleanupBeforeOldFormatRemoveForTest
+	gateIndexCleanupBeforeOldFormatRemoveForTest = func(target string) {
+		temp := target + ".replacement"
+		if err := os.WriteFile(temp, newData, 0o600); err != nil {
+			t.Errorf("write replacement index: %v", err)
+			return
+		}
+		if err := os.Rename(temp, target); err != nil {
+			t.Errorf("atomically replace legacy index: %v", err)
+		}
+	}
+	t.Cleanup(func() { gateIndexCleanupBeforeOldFormatRemoveForTest = oldHook })
+	if err := sweepGateIndexes(dir, source, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("replacement for legacy index was removed: %v", err)
+	}
+	if !bytes.Equal(got, newData) {
+		t.Fatalf("legacy index replacement contents changed: got %q", got)
+	}
+}
+
+func TestCleanupEEXISTRestorationRemovesClaimedTemporary(t *testing.T) {
+	dir := t.TempDir()
+	source := "journal-source"
+	path := filepath.Join(dir, source+"-orphan.gidx")
+	oldBody := []byte("old index")
+	oldSum := sha256.Sum256(oldBody)
+	oldData, err := encodeGateIndexEnvelope(gateIndexEnvelope{Version: gateIndexVersion, Key: gateIndexKey{Source: source}, Checksum: hex.EncodeToString(oldSum[:]), Body: oldBody})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, oldData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	newBody := []byte("replacement")
+	newSum := sha256.Sum256(newBody)
+	newData, err := encodeGateIndexEnvelope(gateIndexEnvelope{Version: gateIndexVersion, Key: gateIndexKey{Source: source}, Checksum: hex.EncodeToString(newSum[:]), Body: newBody})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRemoveHook := gateIndexCleanupBeforeRemoveForTest
+	oldRestoreHook := gateIndexCleanupBeforeRestoreForTest
+	gateIndexCleanupBeforeRemoveForTest = func(target string) {
+		temp := target + ".replacement"
+		if err := os.WriteFile(temp, newData, 0o600); err != nil {
+			t.Errorf("write replacement index: %v", err)
+			return
+		}
+		if err := os.Rename(temp, target); err != nil {
+			t.Errorf("replace orphan index: %v", err)
+		}
+	}
+	gateIndexCleanupBeforeRestoreForTest = func(target string) {
+		if err := os.WriteFile(target, newData, 0o600); err != nil {
+			t.Errorf("write competing replacement: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		gateIndexCleanupBeforeRemoveForTest = oldRemoveHook
+		gateIndexCleanupBeforeRestoreForTest = oldRestoreHook
+	})
+	if err := sweepGateIndexes(dir, source, nil); err != nil {
+		t.Fatalf("cleanup treated an already restored replacement as an error: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, newData) {
+		t.Fatalf("competing replacement missing or changed: bytes=%q err=%v", got, err)
+	}
+	leftovers, err := filepath.Glob(filepath.Join(dir, ".gate-index-cleanup-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers) != 0 {
+		t.Fatalf("claimed temporary files remain: %v", leftovers)
+	}
+}
+
+func TestCleanupRemovesOldClaimedTemporary(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".gate-index-cleanup-stale")
+	if err := os.WriteFile(path, []byte("abandoned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := sweepGateIndexes(dir, "journal-source", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old cleanup temporary remains: %v", err)
+	}
+}
+
 func TestDecisionPreservesNewerVersionIndexSilently(t *testing.T) {
 	dir := t.TempDir()
 	indexDir := filepath.Join(dir, "index")

@@ -928,6 +928,8 @@ func sweepGateIndexEntry(dir, source string, live map[string]bool, sweepStart ti
 		return sweepGateIndexFile(dir, source, live, sweepStart, name, entry)
 	case strings.HasSuffix(name, ".gidx.failed"):
 		return sweepGateFailureMarker(dir, source, live, name, entry)
+	case strings.HasPrefix(name, ".gate-index-cleanup-"):
+		return sweepGateCleanupTempFile(dir, name, entry)
 	case isGateIndexTempName(name, source):
 		return sweepGateTempFile(dir, name, entry)
 	default:
@@ -937,17 +939,17 @@ func sweepGateIndexEntry(dir, source string, live map[string]bool, sweepStart ti
 
 func sweepGateIndexFile(dir, source string, live map[string]bool, sweepStart time.Time, name string, entry os.DirEntry) error {
 	path := filepath.Join(dir, name)
+	info, err := entry.Info()
+	if err != nil {
+		return fmt.Errorf("reading gate index info: %w", err)
+	}
 	belongs, err := orphanGateIndexBelongsTo(path, source)
 	if err != nil {
-		_, handleErr := handleGateIndexSweepError(path, name, source, belongs, err)
+		_, handleErr := handleGateIndexSweepError(path, name, source, belongs, info, err)
 		return handleErr
 	}
 	if !belongs || live[name] {
 		return nil
-	}
-	info, err := entry.Info()
-	if err != nil {
-		return fmt.Errorf("reading gate index info: %w", err)
 	}
 	if !sweepStart.IsZero() && info.ModTime().After(sweepStart) {
 		return nil
@@ -959,7 +961,7 @@ var gateIndexCleanupBeforeRemoveForTest = func(string) {}
 
 // Move the checked inode out of the public name before removing it. If another
 // writer replaced the name after the check, restore that replacement instead.
-func removeGateIndexOrphanIfSame(path string, checked os.FileInfo) error {
+func removeGateIndexOrphanIfSame(path string, checked os.FileInfo) (result error) {
 	gateIndexCleanupBeforeRemoveForTest(path)
 	temp, err := os.CreateTemp(filepath.Dir(path), ".gate-index-cleanup-*")
 	if err != nil {
@@ -979,6 +981,11 @@ func removeGateIndexOrphanIfSame(path string, checked os.FileInfo) error {
 		}
 		return fmt.Errorf("claiming orphan gate index %q: %w", filepath.Base(path), err)
 	}
+	defer func() {
+		if err := os.Remove(tempPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			result = errors.Join(result, fmt.Errorf("removing claimed gate index temporary file: %w", err))
+		}
+	}()
 	moved, err := os.Stat(tempPath)
 	if err != nil {
 		return fmt.Errorf("stating claimed gate index %q: %w", filepath.Base(path), err)
@@ -987,11 +994,17 @@ func removeGateIndexOrphanIfSame(path string, checked os.FileInfo) error {
 		return removeGateIndexOrphan(tempPath)
 	}
 	// Link fails rather than replacing a file that appeared at path meanwhile.
+	gateIndexCleanupBeforeRestoreForTest(path)
 	if err := os.Link(tempPath, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return removeGateIndexOrphan(tempPath)
+		}
 		return fmt.Errorf("restoring replaced gate index %q: %w", filepath.Base(path), err)
 	}
 	return removeGateIndexOrphan(tempPath)
 }
+
+var gateIndexCleanupBeforeRestoreForTest = func(string) {}
 
 func sweepGateFailureMarker(dir, source string, live map[string]bool, name string, entry os.DirEntry) error {
 	indexName := strings.TrimSuffix(name, ".failed")
@@ -1009,17 +1022,25 @@ func sweepGateFailureMarker(dir, source string, live map[string]bool, name strin
 }
 
 func sweepGateTempFile(dir, name string, entry os.DirEntry) error {
+	return sweepGateTempFileOlderThan(dir, name, entry, 24*time.Hour, "gate index temporary file")
+}
+
+func sweepGateCleanupTempFile(dir, name string, entry os.DirEntry) error {
+	return sweepGateTempFileOlderThan(dir, name, entry, time.Hour, "gate index cleanup temporary file")
+}
+
+func sweepGateTempFileOlderThan(dir, name string, entry os.DirEntry, age time.Duration, description string) error {
 	info, err := entry.Info()
 	if err != nil {
-		return fmt.Errorf("reading gate index temporary file info: %w", err)
+		return fmt.Errorf("reading %s info: %w", description, err)
 	}
-	if time.Since(info.ModTime()) <= 24*time.Hour {
+	if time.Since(info.ModTime()) <= age {
 		return nil
 	}
 	return removeGateIndexOrphan(filepath.Join(dir, name))
 }
 
-func handleGateIndexSweepError(path, name, source string, belongs bool, err error) (bool, error) {
+func handleGateIndexSweepError(path, name, source string, belongs bool, info os.FileInfo, err error) (bool, error) {
 	if errors.Is(err, errGateIndexNewFormat) {
 		return false, nil
 	}
@@ -1027,7 +1048,7 @@ func handleGateIndexSweepError(path, name, source string, belongs bool, err erro
 		warnGateIndexCleanup(err)
 		return false, nil
 	}
-	removed, removeErr := removeRecognizedOldGateIndex(path, name, source, belongs)
+	removed, removeErr := removeRecognizedOldGateIndex(path, name, source, belongs, info)
 	if removeErr != nil {
 		return false, removeErr
 	}
@@ -1037,15 +1058,18 @@ func handleGateIndexSweepError(path, name, source string, belongs bool, err erro
 	return removed, nil
 }
 
-func removeRecognizedOldGateIndex(path, name, source string, belongs bool) (bool, error) {
+func removeRecognizedOldGateIndex(path, name, source string, belongs bool, info os.FileInfo) (bool, error) {
 	if !belongs && !isGateIndexFilename(name, source) {
 		return false, nil
 	}
-	if err := removeGateIndexOrphan(path); err != nil {
+	gateIndexCleanupBeforeOldFormatRemoveForTest(path)
+	if err := removeGateIndexOrphanIfSame(path, info); err != nil {
 		return true, err
 	}
 	return true, nil
 }
+
+var gateIndexCleanupBeforeOldFormatRemoveForTest = func(string) {}
 
 func orphanGateIndexBelongsTo(path, source string) (bool, error) {
 	info, err := os.Lstat(path)
