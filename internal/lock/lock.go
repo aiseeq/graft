@@ -97,6 +97,9 @@ func TryAcquire(path, holder string) (*Lock, error) {
 	if !ok {
 		return nil, nil
 	}
+	if err := cleanDeadHolders(path); err != nil {
+		return nil, errors.Join(err, fl.Unlock())
+	}
 	text := holderNote(holder, Exclusive, os.Stderr)
 	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", text)
 	if err != nil {
@@ -568,6 +571,9 @@ func AcquireObserved(ctx context.Context, path string, mode Mode, timeout time.D
 			return nil, err
 		}
 	}
+	if err := cleanDeadHolders(path); err != nil {
+		return nil, errors.Join(err, fl.Unlock())
+	}
 	// Holder notes live next to the lock, one per holder: on Windows the
 	// locked file itself cannot be read by the processes waiting for it.
 	// They are .lholder live files (createLive), not .holder ones named by a
@@ -718,6 +724,13 @@ func (l *Lock) Release() error {
 		}
 		return errors.Join(observeErr, l.fl.Unlock())
 	})
+}
+
+func cleanDeadHolders(path string) error {
+	if _, err := Holders(path); err != nil {
+		return fmt.Errorf("cleaning stale lock holder notes: %w", err)
+	}
+	return nil
 }
 
 func releaseLockNoteBeforeFlock(noteLock *flock.Flock, note string, unlock func() error) error {

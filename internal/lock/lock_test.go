@@ -121,6 +121,115 @@ func TestExternalLockHolderProcess(t *testing.T) {
 	}
 }
 
+func TestExternalLiveLockNoteProcess(t *testing.T) {
+	dir := os.Getenv("GRAFT_TEST_LIVE_NOTE_DIR")
+	if dir == "" {
+		return
+	}
+	releasePath := os.Getenv("GRAFT_TEST_LIVE_NOTE_RELEASE")
+	readyPath := os.Getenv("GRAFT_TEST_LIVE_NOTE_READY")
+	release, err := Reserve(dir, "graft.lock.*.lholder", []byte("live test note"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := os.WriteFile(readyPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(releasePath); err == nil {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestTryAcquireCleansDeadNotesAndPreservesLiveAndQueueNotes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "graft.lock")
+	dead := path + ".dead.lholder"
+	if err := os.WriteFile(dead, []byte("dead holder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := filepath.Dir(path)
+	releasePath := filepath.Join(t.TempDir(), "release")
+	readyPath := filepath.Join(t.TempDir(), "ready")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestExternalLiveLockNoteProcess$")
+	cmd.Env = append(os.Environ(), "GRAFT_TEST_LIVE_NOTE_DIR="+dir,
+		"GRAFT_TEST_LIVE_NOTE_RELEASE="+releasePath, "GRAFT_TEST_LIVE_NOTE_READY="+readyPath)
+	done := make(chan error, 1)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { done <- cmd.Wait() }()
+	t.Cleanup(func() {
+		_ = os.WriteFile(releasePath, nil, 0o600)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("live note process: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Error("live note process did not stop")
+		}
+	})
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(readyPath); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("live note process exited before reserving its note: %v", err)
+		default:
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := os.Stat(readyPath); err != nil {
+		t.Fatal("live note process did not become ready")
+	}
+
+	queue := path + ".queue.dead.lticket"
+	if err := os.WriteFile(queue, []byte("queue ticket"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lk, err := TryAcquire(path, "try acquire")
+	if err != nil || lk == nil {
+		t.Fatalf("TryAcquire = %v, %v", lk, err)
+	}
+	defer lk.Release()
+	if _, err := os.Stat(dead); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("dead holder note still exists: %v", err)
+	}
+	liveNotes, err := filepath.Glob(path + ".*.lholder")
+	if err != nil || len(liveNotes) != 2 {
+		t.Errorf("holder notes = %v, %v; want live external note and TryAcquire note", liveNotes, err)
+	}
+	if data, err := os.ReadFile(queue); err != nil || string(data) != "queue ticket" {
+		t.Errorf("queue ticket = %q, %v", data, err)
+	}
+}
+
+func TestAcquireCleansDeadNotesWithoutWaiting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "graft.lock")
+	dead := path + ".dead.lholder"
+	if err := os.WriteFile(dead, []byte("dead holder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lk, err := Acquire(context.Background(), path, time.Second, "acquire", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lk.Release()
+	if _, err := os.Stat(dead); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("dead holder note still exists after immediate Acquire: %v", err)
+	}
+}
+
 // TestExternalFIFOWaiterProcess is a separate FIFO waiter for tests that need
 // an earlier ticket held by a different process.
 func TestExternalFIFOWaiterProcess(t *testing.T) {
