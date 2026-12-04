@@ -37,15 +37,23 @@ const hostWroteShown = 20
 // the step runs here. The step's exit is the wrapper's.
 var hostWrapScript = `r=$1; shift
 m=$(mktemp) || { echo "graft: host: mktemp failed" >&2; exit 125; }
+l=$m.l; b=$m.b; a=$m.a; o=$m.o; x=$m.x; e=$m.e
+find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$m" ! -path "$l" ! -path "$b" ! -path "$a" ! -path "$o" ! -path "$x" ! -path "$e" -print >"$x" 2>"$e"
+q=$?; sort "$x" >"$b"; if [ "$q" -ne 0 ]; then cat "$e" >>"$b"; fi; rm -f "$x" "$e"
 sleep 0.05
 "$@"
 c=$?
-l=$m.l
-find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache -cnewer "$m" -print >"$l" 2>&1 || echo "find exited $?" >>"$l"
+find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$m" ! -path "$l" ! -path "$b" ! -path "$a" ! -path "$o" ! -path "$x" ! -path "$e" -print 2>"$e" | sort >"$a"
+[ ! -s "$e" ] || cat "$e" >>"$a"; rm -f "$e"
+find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache ! -path "$m" ! -path "$l" ! -path "$b" ! -path "$a" ! -path "$o" ! -path "$x" ! -path "$e" -cnewer "$m" -print >"$o" 2>"$e"
+[ ! -s "$e" ] || cat "$e" >>"$o"; rm -f "$e"
+comm -13 "$b" "$a" >>"$o"
+comm -23 "$b" "$a" | sed 's|^|deleted: |' >>"$o"
+sort -u "$o" >"$l"
 n=$(wc -l <"$l")
 head -n ` + fmt.Sprint(hostWroteShown) + ` "$l" | while IFS= read -r f; do printf '\036graft-host-wrote:%s\n' "$f" >&2; done
 if [ "$n" -gt ` + fmt.Sprint(hostWroteShown) + ` ]; then printf '\036graft-host-wrote:and %s more\n' $((n - ` + fmt.Sprint(hostWroteShown) + `)) >&2; fi
-rm -f "$m" "$l"
+rm -f "$m" "$l" "$b" "$a" "$o" "$x" "$e"
 exit $c`
 
 // errHostWrote fails a step that wrote files on the host: its task stops
@@ -183,8 +191,15 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, err error) error {
 	names := make([]string, 0, len(w.files))
 	inTree := filepath.Clean(r.Root) + string(filepath.Separator)
 	for _, f := range w.files {
+		deleted := strings.HasPrefix(f, "deleted: ")
+		if deleted {
+			f = strings.TrimPrefix(f, "deleted: ")
+		}
 		if rel, ok := strings.CutPrefix(f, inTree); ok {
 			f = filepath.ToSlash(rel)
+		}
+		if deleted {
+			f = "deleted: " + f
 		}
 		names = append(names, f)
 	}

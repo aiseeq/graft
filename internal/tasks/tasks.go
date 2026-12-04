@@ -2599,6 +2599,32 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 		if err == nil {
 			continue
 		}
+		if errors.Is(err, errHostWrote) {
+			hw, line := r.takeHostWrote(name)
+			if hw.why != "" {
+				fmt.Fprintln(r.Stderr, line)
+				r.remoteBrokenReason = ""
+				var localFrame *frame
+				var wasRemote bool
+				var wasHere string
+				if len(r.frames) > 0 {
+					localFrame = r.frames[len(r.frames)-1]
+					wasRemote, wasHere = localFrame.remote, localFrame.here
+					localFrame.remote, localFrame.here = false, hw.why
+				}
+				if err := r.enterSplit(ctx, name, taskMemoryMax(t), taskMemoryHigh(t), true); err != nil {
+					return err
+				}
+				fmt.Fprintf(r.Stderr, "graft: %s: %s\n", name, s.Source)
+				err = r.stepHere(ctx, s, t, args, false)
+				if localFrame != nil {
+					localFrame.remote, localFrame.here = wasRemote, wasHere
+				}
+				if err == nil {
+					continue
+				}
+			}
+		}
 		if !t.KeepGoing || errors.Is(err, errHostWrote) {
 			if s.Task != "" {
 				return err // the inner task already names its failing step
@@ -2710,6 +2736,7 @@ func (r *Runner) prepareGateStep(ctx context.Context, s config.Step, t *config.T
 		}
 	}
 	return func(stepErr error) error {
+		hostWroteStep := false
 		if remote && stepErr == nil && r.gateCosts != nil {
 			elapsed := time.Since(started).Seconds()
 			if elapsed > 0 && (!r.gateCosts.hasFee || elapsed < r.gateCosts.fee) {
@@ -2717,6 +2744,7 @@ func (r *Runner) prepareGateStep(ctx context.Context, s config.Step, t *config.T
 			}
 		}
 		if hw, line := r.takeHostWrote(frame.task); hw.why != "" {
+			hostWroteStep = true
 			// The host works: only this step runs here, the files it
 			// writes are wanted here.
 			fmt.Fprintln(r.Stderr, line)
@@ -2731,7 +2759,7 @@ func (r *Runner) prepareGateStep(ctx context.Context, s config.Step, t *config.T
 			r.markGateReason(frame.task)
 			if err := r.journalRemoteBroken(frame.task, reason); err != nil {
 				stepErr = errors.Join(stepErr, err)
-			} else {
+			} else if !hostWroteStep {
 				stepErr = r.rerunGateStepHere(ctx, frame, r.remoteHeavy.Host+" path broken: "+reason, s, t, args, builtin)
 			}
 		}

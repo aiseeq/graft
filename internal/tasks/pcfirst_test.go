@@ -23,8 +23,8 @@ import (
 // gets in calls, a line each, and runs it here, or exits 125 as a busy
 // host's run does when broken exists or from the call refuseAt names on.
 type pcFirst struct {
-	root, calls, broken, refuseAt string
-	admitted                      int
+	root, calls, broken, refuseAt, run, noRootRun, snapshotRun string
+	admitted                                                   int
 }
 
 func newPCFirst(t *testing.T) *pcFirst {
@@ -35,13 +35,15 @@ func newPCFirst(t *testing.T) *pcFirst {
 	}
 	state := t.TempDir()
 	p.calls, p.broken, p.refuseAt = filepath.Join(state, "calls"), filepath.Join(state, "broken"), filepath.Join(state, "refuse-at")
-	run := filepath.Join(state, "run.sh")
-	writeTestFile(t, run, `shift 3`+"\n"+`{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'`+"\n"+
+	p.run, p.noRootRun, p.snapshotRun = filepath.Join(state, "run.sh"), filepath.Join(state, "no-root.sh"), filepath.Join(state, "snapshot.sh")
+	writeTestFile(t, p.run, `shift 3`+"\n"+`{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'`+"\n"+
 		`[ -e '`+p.refuseAt+`' ] && [ "$(wc -l < '`+p.calls+`')" -ge "$(cat '`+p.refuseAt+`')" ] && touch '`+p.broken+`'`+"\n"+
 		`[ -e '`+p.broken+`' ] && { echo "hostA queue longer than 3m" >&2; exit 125; }`+"\n"+`exec "$@"`+"\n")
+	writeTestFile(t, p.noRootRun, `{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'`+"\n"+`exec "$@"`+"\n")
+	writeTestFile(t, p.snapshotRun, `{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'; root=$2; shift 3; snapshot=$(mktemp -d); trap 'rm -rf "$snapshot"' EXIT; cp -a "$root/." "$snapshot/"; args=("$@"); for i in "${!args[@]}"; do [ "${args[$i]}" = "$root" ] && args[$i]="$snapshot"; done; cd "$snapshot"; "${args[@]}"; exit $?`+"\n")
 	cfgDir := t.TempDir()
 	writeTestFile(t, filepath.Join(cfgDir, "graft", "config.yaml"),
-		"remote_heavy: {host: hostA, up: [/bin/true], run: [sh, '"+run+"', --tree, '{root}', --], threads: 4, when: always}\n")
+		"remote_heavy: {host: hostA, up: [/bin/true], run: [sh, '"+p.run+"', --tree, '{root}', --], threads: 4, when: always}\n")
 	writeTestFile(t, filepath.Join(p.root, "go.mod"), "module projectA\n\ngo 1.26\n")
 	t.Setenv("XDG_CONFIG_HOME", cfgDir)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
