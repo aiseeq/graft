@@ -72,6 +72,98 @@ func TestIgnoredSourcesOtherWorktreeIgnores(t *testing.T) {
 	}
 }
 
+func TestIgnoredSourcesSelfIgnoringUntrackedIgnore(t *testing.T) {
+	t.Run("local rules remain in HEAD comparison", func(t *testing.T) {
+		f := newRepo(t, map[string]string{
+			".graft.yaml": ignoredConfig,
+			".gitignore":  "old-rule\n",
+		})
+		f.git("add", ".")
+		f.git("commit", "-m", "initial")
+		f.write("tool/.gitignore", "node_modules\npackage.json\npackage-lock.json\nbun.lock\n.gitignore\n*.go\n")
+		f.write("tool/x.go", "package tool\n")
+		f.write(".gitignore", "old-rule\nnew-rule\n")
+		f.git("add", ".gitignore")
+		if out, code := f.graft("", "commit", "-m", "chore: update ignore rules"); code != 0 {
+			t.Fatalf("self-ignoring local file: exit %d: %s", code, out)
+		}
+	})
+
+	t.Run("negation refuses local file", func(t *testing.T) {
+		f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, ".gitignore": "old-rule\n"})
+		f.git("add", ".")
+		f.git("commit", "-m", "initial")
+		f.write("tool/.gitignore", ".gitignore\n!jwt-*\n")
+		f.write(".gitignore", "old-rule\nnew-rule\n")
+		f.git("add", ".gitignore")
+		if out, code := f.graft("", "check"); code == 0 || !strings.Contains(out, "tool/.gitignore: .gitignore staged differs from the work tree") {
+			t.Fatalf("negated self-ignore: exit %d: %s", code, out)
+		}
+	})
+
+	t.Run("negation after a byte order mark refuses local file", func(t *testing.T) {
+		f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, ".gitignore": "old-rule\n"})
+		f.git("add", ".")
+		f.git("commit", "-m", "initial")
+		f.write("tool/.gitignore", "\xef\xbb\xbf!jwt-*\n.gitignore\n")
+		f.write(".gitignore", "old-rule\nnew-rule\n")
+		f.git("add", ".gitignore")
+		if out, code := f.graft("", "check"); code == 0 || !strings.Contains(out, "tool/.gitignore: .gitignore staged differs from the work tree") {
+			t.Fatalf("negated self-ignore after a byte order mark: exit %d: %s", code, out)
+		}
+	})
+
+	t.Run("another ignore rule does not qualify", func(t *testing.T) {
+		f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, ".gitignore": "old-rule\n"})
+		f.git("add", ".")
+		f.git("commit", "-m", "initial")
+		f.write("tool/.gitignore", "jwt-*\n")
+		f.write(".gitignore", "old-rule\ntool/.gitignore\n")
+		f.git("add", ".gitignore")
+		if out, code := f.graft("", "check"); code == 0 || !strings.Contains(out, "tool/.gitignore: .gitignore staged differs from the work tree") {
+			t.Fatalf("ignore from root rule: exit %d: %s", code, out)
+		}
+	})
+
+	for name, local := range map[string]string{"a pattern": "*.go\n", "its name": "x.go\n"} {
+		t.Run("a source the local file hides by "+name+" is found under a new rule", func(t *testing.T) {
+			f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, ".gitignore": "old-rule\n"})
+			f.git("add", ".")
+			f.git("commit", "-m", "initial")
+			f.write("tool/.gitignore", ".gitignore\n"+local)
+			f.write("tool/x.go", "package tool\n")
+			f.write(".gitignore", "old-rule\ntool/*.go\n")
+			f.git("add", ".gitignore")
+			if out, code := f.graft("", "check"); code == 0 || !strings.Contains(out, "tool/x.go: ignored source (.gitignore:2: tool/*.go)") {
+				t.Fatalf("new rule over a local one: exit %d: %s", code, out)
+			}
+		})
+	}
+
+	t.Run("rules of a file taken out of the index stay local", func(t *testing.T) {
+		f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, "tool/.gitignore": ".gitignore\n*.go\n"})
+		f.git("add", "-f", ".")
+		f.git("commit", "-m", "initial")
+		f.write("tool/x.go", "package tool\n")
+		f.git("rm", "--cached", "tool/.gitignore")
+		if out, code := f.graft("", "check"); code != 0 {
+			t.Fatalf("untracked ignore file: exit %d: %s", code, out)
+		}
+	})
+
+	t.Run("new root rule still finds outside source", func(t *testing.T) {
+		f := newRepo(t, map[string]string{".graft.yaml": ignoredConfig, ".gitignore": "old-rule\n"})
+		f.git("add", ".")
+		f.git("commit", "-m", "initial")
+		f.write("outside-jwt/main.go", "package main\n")
+		f.write(".gitignore", "old-rule\noutside-jwt/\n")
+		f.git("add", ".gitignore")
+		if out, code := f.graft("", "check"); code == 0 || !strings.Contains(out, "outside-jwt/main.go") || !strings.Contains(out, ".gitignore:2: outside-jwt/") {
+			t.Fatalf("outside ignored source: exit %d: %s", code, out)
+		}
+	})
+}
+
 func TestIgnoredSourcesSkipsExcludedIgnoreFiles(t *testing.T) {
 	f := newRepo(t, map[string]string{
 		".graft.yaml": ignoredConfig + "checks: {ignored_sources: {exceptions: [{path: 'generated/**', reason: generated}]}}\n",

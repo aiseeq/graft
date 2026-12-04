@@ -3439,7 +3439,9 @@ up to date and release again.
   `.gitignore` in the scanned directories must match the index. An untracked,
   ignored, changed or missing `.gitignore` (its directory gone too) fails the
   check, and so does a symlinked one: git reads no rules through it and warns,
-  so what it hides cannot be told. A missing `.gitignore` marked
+  so what it hides cannot be told. An untracked one hidden by a rule of its own
+  and without a `!` rule passes: it cannot be staged, and its rules count for
+  nothing here, only those the commit holds. A missing `.gitignore` marked
   `skip-worktree` is read from the index. Excluded directories
   and nested repositories are skipped. `graft check --ignored-sources`
   audits all current ignore rules, even without `.graft.yaml`; an explicit

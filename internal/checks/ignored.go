@@ -15,12 +15,13 @@ import (
 
 // IgnoredSources reports ignored source files and the git rule hiding each one.
 func IgnoredSources(repo *gitx.Repo, cfg config.IgnoredSources) ([]Finding, error) {
-	return ignoredSources(repo, cfg, nil)
+	return ignoredSources(repo, cfg, worktreeRules, nil)
 }
 
 // ignoredSources finds the ignored sources of the tree; before, when set,
-// names those already hidden before the commit, which are left out.
-func ignoredSources(repo *gitx.Repo, cfg config.IgnoredSources, before func(files []string) (map[string]bool, error)) ([]Finding, error) {
+// names those already hidden before the commit, which are left out. rules
+// answers git check-ignore -v -z --non-matching for the files.
+func ignoredSources(repo *gitx.Repo, cfg config.IgnoredSources, rules func(repo *gitx.Repo, files []string) (string, error), before func(files []string) (map[string]bool, error)) ([]Finding, error) {
 	ignoreCase, excludesFile, err := ignoreSourceSettings(repo)
 	if err != nil {
 		return nil, err
@@ -36,9 +37,9 @@ func ignoredSources(repo *gitx.Repo, cfg config.IgnoredSources, before func(file
 	if len(paths) == 0 {
 		return nil, nil
 	}
-	out, err := repo.GitInput(strings.NewReader(strings.Join(paths, "\x00")+"\x00"), nil, "check-ignore", "-v", "-z", "--non-matching", "--stdin")
-	if err != nil && gitx.ExitCode(err) != 1 {
-		return nil, fmt.Errorf("checking ignore rules: %w", err)
+	out, err := rules(repo, paths)
+	if err != nil {
+		return nil, err
 	}
 	fields := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
 	if len(fields) != 4*len(paths) {
@@ -66,6 +67,14 @@ func ignoredSources(repo *gitx.Repo, cfg config.IgnoredSources, before func(file
 		return nil, err
 	}
 	return slices.DeleteFunc(findings, func(f Finding) bool { return hidden[f.Path] }), nil
+}
+
+func worktreeRules(repo *gitx.Repo, files []string) (string, error) {
+	out, err := repo.GitInput(strings.NewReader(strings.Join(files, "\x00")+"\x00"), nil, "check-ignore", "-v", "-z", "--non-matching", "--stdin")
+	if err != nil && gitx.ExitCode(err) != 1 {
+		return "", fmt.Errorf("checking ignore rules: %w", err)
+	}
+	return out, nil
 }
 
 // exactIgnoredFile reports whether pattern of the ignore file source names
