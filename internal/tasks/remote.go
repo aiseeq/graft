@@ -177,6 +177,12 @@ func (r *Runner) userHostStays(t *config.Task, dir string, args []string) string
 	switch {
 	case !r.userRemote || t.Remote != nil:
 	case r.remoteHeavy.When != "busy":
+		if !r.runNamesRoot() && !userRemoteGoEligible(t, args) {
+			return strings.Join([]string{
+				"remote_heavy.run names no {root}, so graft",
+				"cannot see what the step writes on the host",
+			}, " ")
+		}
 		// The user's host takes any heavy work first: only a step bound to
 		// this machine keeps the task here.
 		if t.Dir != "" {
@@ -195,6 +201,18 @@ func (r *Runner) userHostStays(t *config.Task, dir string, args []string) string
 		return "only go test and go vet steps that write no file can use user remote_heavy"
 	}
 	return ""
+}
+
+func userRemoteGoEligible(t *config.Task, args []string) bool {
+	if len(t.Run) == 0 {
+		return false
+	}
+	for _, step := range t.Run {
+		if step.Shell != "" || !goCheckNoOutput(step.Argv, args) {
+			return false
+		}
+	}
+	return true
 }
 
 func inheritedExecLocal() bool {

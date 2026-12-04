@@ -103,6 +103,45 @@ func TestExecHeavyWritingOnHostRunsHere(t *testing.T) {
 	}
 }
 
+func TestExecHeavyHostDeletionAndEmptyDirectoryRunHere(t *testing.T) {
+	for _, tc := range []struct{ name, script, path string }{
+		{"deleted file", "rm -f gone.txt", "gone.txt"},
+		{"deleted directory", "rm -rf gone-dir", "gone-dir"},
+		{"empty directory", "mkdir -p empty-dir", "empty-dir"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPCFirst(t)
+			for _, path := range []string{"gone.txt", "gone-dir/inside"} {
+				writeTestFile(t, filepath.Join(p.root, path), "x")
+			}
+			var stderr bytes.Buffer
+			r := p.runner(&config.Config{}, io.Discard, &stderr)
+			if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", tc.script}, true, false); err != nil {
+				t.Fatalf("exec: %v\n%s", err, stderr.String())
+			}
+			if p.admitted != 1 || !strings.Contains(stderr.String(), "wrote files there:") || !strings.Contains(stderr.String(), tc.path) {
+				t.Fatalf("deletion/creation not reported and run here (admitted %d):\n%s", p.admitted, stderr.String())
+			}
+		})
+	}
+}
+
+func TestHostWrapperExcludesItsTemporaryFiles(t *testing.T) {
+	p := newPCFirst(t)
+	t.Setenv("TMPDIR", filepath.Join(p.root, "tmp"))
+	if err := os.MkdirAll(filepath.Join(p.root, "tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	r := p.runner(&config.Config{}, io.Discard, &stderr)
+	if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", "echo clean"}, true, false); err != nil {
+		t.Fatalf("exec: %v\n%s", err, stderr.String())
+	}
+	if p.admitted != 0 || strings.Contains(stderr.String(), "running here") {
+		t.Fatalf("wrapper temporary files were counted as writes (admitted %d):\n%s", p.admitted, stderr.String())
+	}
+}
+
 // TestExecHeavyWritingNothingStaysOnHost: an exec that writes no file of the
 // tree, or only caches no run here needs, runs on the host alone, not again
 // here, its stderr passed on as it came.
@@ -135,6 +174,13 @@ func TestExecHeavyWritingOnHostSaysTheExit(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "graft: exec: hostA exited 3 and wrote files there: ") || !strings.Contains(stderr.String(), ", and 1 more, running here") {
 		t.Fatalf("the line does not say the host's exit and the files past twenty:\n%s", stderr.String())
+	}
+	foundHostExit := false
+	for _, rec := range stepRecords(t) {
+		foundHostExit = foundHostExit || rec.Host == "hostA" && rec.Exit == 3
+	}
+	if !foundHostExit {
+		t.Errorf("stats omit the host's exit code 3: %+v", stepRecords(t))
 	}
 }
 
@@ -185,24 +231,63 @@ func TestWrapsHostWrites(t *testing.T) {
 	}
 }
 
-// TestTaskWritingOnHostStopsThere: a task whose step wrote files on the host
-// stops there, keep_going or not, and runs whole here.
-func TestTaskWritingOnHostStopsThere(t *testing.T) {
+func TestUserRemoteWithoutRootKeepsUnobservableStepsHere(t *testing.T) {
+	r := &Runner{Root: t.TempDir(), Config: &config.Config{}, userRemote: true, remoteHeavy: &config.RemoteHeavy{When: "always", Run: []string{"worker", "pc"}}}
+	if why := r.userHostStays(&config.Task{Run: []config.Step{{Argv: []string{"sh", "-c", "echo x"}}}}, t.TempDir(), nil); why != "remote_heavy.run names no {root}, so graft cannot see what the step writes on the host" {
+		t.Fatalf("unobservable step reason = %q", why)
+	}
+	if why := r.userHostStays(&config.Task{Run: []config.Step{{Argv: []string{"go", "test", "./..."}}}}, t.TempDir(), nil); why != "" {
+		t.Fatalf("go test without output should remain eligible: %q", why)
+	}
+	if why := r.userHostStays(&config.Task{Run: []config.Step{{Argv: []string{"go", "vet", "./..."}}}}, t.TempDir(), nil); why != "" {
+		t.Fatalf("go vet without output should remain eligible: %q", why)
+	}
+	if why := r.userHostStays(&config.Task{Run: []config.Step{{Argv: []string{"glint", "check"}}}}, t.TempDir(), nil); why == "" {
+		t.Fatal("glint without {root} unexpectedly went to the host")
+	}
+}
+
+func TestUserRemoteTrueWithoutRootStillRunsOnHost(t *testing.T) {
+	p := newPCFirst(t)
+	yes := true
+	var stdout, stderr bytes.Buffer
+	r := p.runner(&config.Config{Tasks: map[string]*config.Task{
+		"remote": {Heavy: true, Remote: &yes, Run: []config.Step{{Argv: []string{"sh", "-c", "echo ON_HOST"}, Source: "echo ON_HOST"}}},
+	}}, &stdout, &stderr)
+	r.userRemote = true
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", When: "always", Run: []string{"sh", p.noRootRun}}
+	if why := r.userHostStays(r.Config.Tasks["remote"], p.root, nil); why != "" {
+		t.Fatalf("remote: true task was kept here: %s", why)
+	}
+	if err := r.Run(context.Background(), "remote", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if p.callCount(t) != 1 || !strings.Contains(p.sent(t), "echo ON_HOST") || stdout.String() != "ON_HOST\n" {
+		t.Fatalf("sent %q, output %q; remote: true should run on host without {root}\n%s", p.sent(t), stdout.String(), stderr.String())
+	}
+}
+
+// TestTaskWritingOnHostRerunsOnlyThatStep: after the writing step is rerun
+// here, the task continues without repeating earlier steps.
+func TestTaskWritingOnHostRerunsOnlyThatStep(t *testing.T) {
 	p := newPCFirst(t)
 	cfg := &config.Config{Tasks: map[string]*config.Task{
 		"gen": {Heavy: true, KeepGoing: true, Run: []config.Step{
+			{Argv: []string{"sh", "-c", "echo FIRST"}, Source: "first"},
 			{Argv: []string{"cp", "input.txt", "gen.txt"}, Source: "cp input.txt gen.txt"},
-			{Argv: []string{"sh", "-c", "echo second"}, Source: "second"},
+			{Argv: []string{"sh", "-c", "test -f gen.txt && echo AFTER"}, Source: "verify gen.txt"},
 		}},
 	}}
 	writeTestFile(t, filepath.Join(p.root, "input.txt"), "x")
 	var stdout, stderr bytes.Buffer
 	r := p.runner(cfg, &stdout, &stderr)
+	r.userRemote = true
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", When: "always", Run: []string{"bash", p.snapshotRun, "--tree", "{root}", "--"}}
 	if err := r.Run(context.Background(), "gen", nil); err != nil {
 		t.Fatalf("run: %v\n%s", err, stderr.String())
 	}
-	if p.callCount(t) != 1 || strings.Contains(p.sent(t), "echo second") || p.admitted != 1 || stdout.String() != "second\n" {
-		t.Fatalf("sent %q, admitted %d, output %q; want the first step on the host, then the task here\n%s", p.sent(t), p.admitted, stdout.String(), stderr.String())
+	if p.callCount(t) != 3 || !strings.Contains(p.sent(t), "echo FIRST") || !strings.Contains(p.sent(t), "test -f gen.txt") || p.admitted != 1 || stdout.String() != "FIRST\nAFTER\n" {
+		t.Fatalf("sent %q, admitted %d, output %q; want FIRST once, writing step replayed here, and next step on host seeing gen.txt\n%s", p.sent(t), p.admitted, stdout.String(), stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "graft: gen: hostA exited 0 and wrote files there: gen.txt, running here") {
 		t.Errorf("no line for the written file:\n%s", stderr.String())
@@ -242,6 +327,26 @@ func TestGateStepWritingOnHostRunsHere(t *testing.T) {
 	}
 	if p.callCount(t) != 3 || readTestFile(t, filepath.Join(p.root, "gen.txt")) != "ggg" {
 		t.Fatalf("second gate: sent %q, gen.txt %q; want only check sent\n%s", p.sent(t), readTestFile(t, filepath.Join(p.root, "gen.txt")), stderr.String())
+	}
+}
+
+func TestGateHostWriteAnd125RerunsOnce(t *testing.T) {
+	p := newPCFirst(t)
+	command := `m=gate.marker; o=gate.out; c=local.calls; echo local >> "$c"; if [ -e "$m" ]; then exit 0; fi; touch "$m"; echo host > "$o"; exit 125`
+	cfg := &config.Config{
+		GoFmt: config.GoFmt{Enabled: new(false)},
+		GoVet: config.GoVet{Enabled: new(false)},
+		Gate:  []config.Step{{Task: "gen"}},
+		Tasks: map[string]*config.Task{"gen": {Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", command}, Source: "writer and refusal"}}}},
+	}
+	var stderr bytes.Buffer
+	r := p.runner(cfg, io.Discard, &stderr)
+	if err := r.Gate(context.Background()); err != nil {
+		t.Fatalf("gate: %v\n%s", err, stderr.String())
+	}
+	want := "graft: gen: hostA exited 125 and wrote files there:"
+	if p.callCount(t) != 1 || strings.Count(stderr.String(), want) != 1 || readTestFile(t, filepath.Join(p.root, "gate.out")) != "host\n" || readTestFile(t, filepath.Join(p.root, "local.calls")) != "local\nlocal\n" {
+		t.Fatalf("sent %d times, write message count %d, output %q, local calls %q:\n%s", p.callCount(t), strings.Count(stderr.String(), want), readTestFile(t, filepath.Join(p.root, "gate.out")), readTestFile(t, filepath.Join(p.root, "local.calls")), stderr.String())
 	}
 }
 

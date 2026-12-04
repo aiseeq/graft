@@ -567,17 +567,21 @@ since a stamp made before it (`find -cnewer`, so that a copy keeping its old
 time counts too), and adds them to stderr on lines graft takes out of the
 output. Left out are caches no run here needs and tools make again:
 `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`,
-`node_modules/.cache` and `.eslintcache`. A step that wrote files there
-stops its task or exec there, whatever it exited with, and graft runs that
-again here, admitted, saying `graft: <task>: pc exited <code> and wrote
-files there: a.txt, b/c.txt, running here`; the stats keep the host's run
-with its exit and the run here with the here reason `wrote files on the
-host: a.txt, b/c.txt`. graft then keeps that step here at once while the
-newest 8 MB of the stats hold such a run of it in this work tree (each run
-here records it again). A listing that fails names its error as the file,
-and the step runs here too. The wrapper needs `run` to name `{root}` (the
-host copies the tree there); a step deleting files there, or writing
-outside the tree, is not seen. A task whose script writes a file needed
+`node_modules/.cache` and `.eslintcache`. The wrapper compares tree paths
+before and after the step as well as listing changed files, so new empty
+directories and deleted files or directories count too (`deleted: path` is
+shown in the reason). A step that changed paths stops its task or exec
+there, whatever it exited with, and graft runs the writing step again here,
+admitted, saying `graft: <task>: pc exited <code> and wrote files there:
+a.txt, deleted: old.txt, running here`; later task steps continue here,
+without repeating earlier steps. The stats keep the host's run with its
+exit and the run here with the here reason `wrote files on the host: a.txt,
+deleted: old.txt`. graft then keeps that step here at once while the newest
+8 MB of the stats hold such a run of it in this work tree (each run here
+records it again). A listing that fails names its error as the file, and
+the step runs here too. The wrapper needs `run` to name `{root}` (the host
+copies the tree there); without `{root}`, under the user's `when: always`
+only go test and go vet steps without output files can use the host. A task whose script writes a file needed
 here may still say `remote: false`, an exec `--local`, to skip the host's
 run. The exec line says that the files stay there: `graft: exec: heavy, on
 pc (the caller's variables, TMPDIR too, stay here, the files it writes stay
