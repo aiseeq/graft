@@ -147,6 +147,107 @@ func TestBusyGateNestedRemoteStepsRecordHostPlacement(t *testing.T) {
 	}
 }
 
+func TestBusyGateNestedRemoteStepUsesThreadsAtItsPlacement(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		localPrice float64
+		want       string
+		remote     bool
+	}{
+		{name: "remote host", localPrice: 30, want: "7", remote: true},
+		{name: "here", localPrice: 1, want: "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(HeavyEnv, "")
+			r := preQueueRunner(t)
+			stderr := &bytes.Buffer{}
+			r.Stderr = stderr
+			r.repoName = "repo"
+			remote := true
+			capture := filepath.Join(t.TempDir(), "remote-argv")
+			r.remoteHeavy = &config.RemoteHeavy{
+				Host: "pc", Threads: 7,
+				Run: []string{"sh", "-c", "printf '%s\\n' \"$@\" > " + capture + "; case \"$*\" in *false*) exit 3;; esac", "sh"},
+			}
+			step := config.Step{Source: "printf %s {threads}", Shell: "printf %s {threads}"}
+			task := &config.Task{Remote: &remote, Run: []config.Step{step}}
+			r.Config.Tasks = map[string]*config.Task{"smoke-go": task}
+			r.gateCosts = &gateStepCosts{
+				local: map[string]gateStepCost{}, host: "pc", hasFee: true, fee: 10,
+				remote: r.remoteHeavy,
+			}
+			key := gateCostKey("repo:smoke-go", r.gateCostStepText(step, task))
+			if key != gateCostKey("repo:smoke-go", "printf %s 1") {
+				t.Fatalf("history price key = %q, want key for the existing local step text", key)
+			}
+			r.gateCosts.local[key] = gateStepCost{here: tc.localPrice, ok: true}
+			r.gateSplit = true
+			f := r.begin(context.Background(), "smoke-go")
+			if err := r.steps(f.ctx, "smoke-go", task, nil); err != nil {
+				t.Fatalf("nested steps: %v", err)
+			}
+			r.end(f, nil)
+
+			records := readNestedGateStepRecords(t)
+			if len(records) != 1 {
+				t.Fatalf("recorded nested steps = %d, want 1", len(records))
+			}
+			if records[0].Step != "printf %s "+tc.want {
+				t.Errorf("recorded step = %q, want command with %s threads", records[0].Step, tc.want)
+			}
+			if !r.gateCostStepMatchesSource(step, task, records[0].Step) {
+				t.Errorf("history lookup does not match recorded step %q", records[0].Step)
+			}
+			if tc.remote {
+				argv, err := os.ReadFile(capture)
+				if err != nil {
+					t.Fatalf("read remote argv: %v", err)
+				}
+				if !strings.Contains(string(argv), "printf %s 7") {
+					t.Errorf("remote host command %q does not contain host thread count 7", argv)
+				}
+			} else if _, err := os.Stat(capture); !os.IsNotExist(err) {
+				t.Errorf("remote host command ran for local placement: stat err %v", err)
+			}
+			if !strings.Contains(stderr.String(), "graft: smoke-go: printf %s "+tc.want) {
+				t.Errorf("step log %q does not name the command with %s threads", stderr.String(), tc.want)
+			}
+
+			failing := config.Step{Source: "false {threads}", Shell: "false {threads}"}
+			task.Run = []config.Step{failing}
+			r.gateCosts.local[gateCostKey("repo:smoke-go", "false 1")] = gateStepCost{here: tc.localPrice, ok: true}
+			f = r.begin(context.Background(), "smoke-go")
+			err := r.steps(f.ctx, "smoke-go", task, nil)
+			r.end(f, err)
+			if err == nil || !strings.Contains(err.Error(), `failed at "false `+tc.want+`"`) {
+				t.Errorf("error %v does not name the failed command with %s threads", err, tc.want)
+			}
+		})
+	}
+}
+
+// The gate prints a numbered line for each of its own steps; a second one
+// naming the same command is noise.
+func TestBusyGateOwnStepsAreNamedOnce(t *testing.T) {
+	t.Setenv(HeavyEnv, "")
+	r := preQueueRunner(t)
+	stderr := &bytes.Buffer{}
+	r.Stderr = stderr
+	r.repoName = "repo"
+	r.remoteHeavy = &config.RemoteHeavy{Host: "pc", Threads: 7, Run: []string{"true"}}
+	r.gateCosts = &gateStepCosts{local: map[string]gateStepCost{}, host: "pc", remote: r.remoteHeavy}
+	r.gateSplit = true
+	f := r.begin(context.Background(), stats.GateTask)
+	err := r.step(f.ctx, config.Step{Source: "printf %s {threads}", Shell: "printf %s {threads}"}, &config.Task{}, nil, "", false)
+	r.end(f, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stderr.String(), "graft: gate: printf") {
+		t.Errorf("the gate named its step again:\n%s", stderr)
+	}
+}
+
 func readNestedGateStepRecords(t *testing.T) []stats.Record {
 	t.Helper()
 	path, err := stats.Path()

@@ -59,8 +59,27 @@ func TestModesAreNotTheUsers(t *testing.T) {
 	}
 }
 
+// inTempDir knows both directories a test writes to: os.MkdirTemp takes
+// TMPDIR, t.TempDir takes GOTMPDIR when the user sets it.
 func inTempDir(path string) bool {
-	return strings.HasPrefix(path, os.TempDir()+string(filepath.Separator))
+	for _, dir := range []string{os.TempDir(), os.Getenv("GOTMPDIR")} {
+		if dir != "" && strings.HasPrefix(path, dir+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestInTempDirUsesGoTempDir(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("GOTMPDIR", root)
+	if !inTempDir(filepath.Join(root, "test", "state")) {
+		t.Error("a test directory under GOTMPDIR was rejected")
+	}
+	if inTempDir(root + "-other/state") {
+		t.Error("a directory beside GOTMPDIR was accepted")
+	}
 }
 
 // TestIOWindowFloorIsFiveSeconds: the floor matches aguard's fixed disk

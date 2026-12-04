@@ -1592,7 +1592,7 @@ func (r *Runner) recordedGateCostReason(current *frame, source string, builtin b
 		return ""
 	}
 	for _, step := range task.Run {
-		if r.gateCostStepText(step, task) != stats.StepText(source) {
+		if !r.gateCostStepMatchesSource(step, task, source) {
 			continue
 		}
 		// The gate did not split, so remote_heavy is off for its steps:
@@ -1613,6 +1613,18 @@ func (r *Runner) recordedGateCostReason(current *frame, source string, builtin b
 		}
 	}
 	return ""
+}
+
+func (r *Runner) gateCostStepMatchesSource(step config.Step, task *config.Task, source string) bool {
+	want := stats.StepText(source)
+	if r.gateCostStepText(step, task) == want {
+		return true
+	}
+	if r.remoteHeavy == nil {
+		return false
+	}
+	filled, _, err := r.threadsForLocation(step, task, true)
+	return err == nil && stats.StepText(filled.Source) == want
 }
 
 func (r *Runner) recordedGateCostReasonFor(taskName string, step config.Step, task *config.Task) string {
@@ -2519,12 +2531,7 @@ func (r *Runner) chooseHeavyPlacement(name, memoryMax, memoryHigh string, choose
 func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []string) error {
 	var failed []string
 	for _, s := range t.Run {
-		s, threads, err := r.threads(s, t)
-		if err != nil {
-			return fmt.Errorf("task %s: %w", name, err)
-		}
-		fmt.Fprintf(r.Stderr, "graft: %s: %s\n", name, s.Source)
-		err = r.step(ctx, s, t, args, threads, false)
+		s, err := r.taskStep(ctx, name, s, t, args)
 		if err == nil {
 			continue
 		}
@@ -2541,6 +2548,24 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 		return fmt.Errorf("task %s: %d of %d steps failed: %s", name, len(failed), len(t.Run), strings.Join(failed, "; "))
 	}
 	return nil
+}
+
+// taskStep runs step s of task name and returns it as it ran: its {threads}
+// are those of the place a split gate picks for it.
+func (r *Runner) taskStep(ctx context.Context, name string, s config.Step, t *config.Task, args []string) (config.Step, error) {
+	finish := func(err error) error { return err }
+	var threads string
+	var err error
+	if r.gateSplit && s.Task == "" {
+		s, threads, finish, err = r.placeGateStep(ctx, s, t, args, false)
+	} else {
+		s, threads, err = r.threads(s, t)
+	}
+	if err != nil {
+		return s, err
+	}
+	fmt.Fprintf(r.Stderr, "graft: %s: %s\n", name, s.Source)
+	return s, finish(r.placedStep(ctx, s, t, args, threads, false))
 }
 
 // enterSplit admits the steps a split gate keeps here: the first of them
@@ -2681,16 +2706,21 @@ func (r *Runner) stepHere(ctx context.Context, s config.Step, t *config.Task, ar
 // step runs s, its {threads} already filled unless the gate splits; threads is the thread count a
 // heavy task passes as GRAFT_THREADS.
 func (r *Runner) step(ctx context.Context, s config.Step, t *config.Task, args []string, threads string, builtin bool) (err error) {
-	if s.Task != "" {
-		r.reportNestedGateReason(s, t)
-		return r.run(ctx, s.Task, nil)
-	}
-	if r.gateSplit {
+	if s.Task == "" && r.gateSplit {
 		var finish func(error) error
 		if s, threads, finish, err = r.placeGateStep(ctx, s, t, args, builtin); err != nil {
 			return err
 		}
 		defer func() { err = finish(err) }()
+	}
+	return r.placedStep(ctx, s, t, args, threads, builtin)
+}
+
+// placedStep runs s where it was placed, its {threads} filled.
+func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, args []string, threads string, builtin bool) error {
+	if s.Task != "" {
+		r.reportNestedGateReason(s, t)
+		return r.run(ctx, s.Task, nil)
 	}
 	if s.Install != nil {
 		return r.install(ctx, s, t)
