@@ -1188,19 +1188,19 @@ func priorityAdmissionNames(lockPath string) ([]string, error) {
 	seenAdmissions := make(map[admissionKey]struct{}, len(byAdmission))
 	// A resume writes the new admitted record before it removes the old one,
 	// both under one admission id: that admission is named once.
-	for key, estimate := range byAdmission {
-		if !estimate.priority {
+	for key := range byAdmission {
+		if !byAdmission[key].priority {
 			continue
 		}
-		seen := admissionKey{task: estimate.task, admitted: key}
-		if estimate.admissionID != "" {
-			seen = admissionKey{admitted: estimate.admissionID}
+		seen := admissionKey{task: byAdmission[key].task, admitted: key}
+		if id := byAdmission[key].admissionID; id != "" {
+			seen = admissionKey{admitted: id}
 		}
 		if _, ok := seenAdmissions[seen]; ok {
 			continue
 		}
 		seenAdmissions[seen] = struct{}{}
-		add(estimate.task, estimate.pastLoad)
+		add(byAdmission[key].task, byAdmission[key].pastLoad)
 	}
 	reserveFiles, err := lock.LiveData(filepath.Dir(lockPath), filepath.Base(lockPath)+".*.reserve")
 	if err != nil {
