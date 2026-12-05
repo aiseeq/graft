@@ -1,0 +1,154 @@
+package testdb
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func TestConnectPingKeepsRetryingPastNoticeInterval(t *testing.T) {
+	var output bytes.Buffer
+	oldNotice := connectWaitNotice
+	connectWaitNotice = 20 * time.Millisecond
+	t.Cleanup(func() { connectWaitNotice = oldNotice })
+	var attempts atomic.Int32
+	started := time.Now()
+	err := pingUntilReady(context.Background(), connectWaitNotice, time.Millisecond, func(format string, args ...any) {
+		output.WriteString(fmt.Sprintf(format, args...) + "\n")
+	}, func(context.Context) error {
+		attempts.Add(1)
+		if time.Since(started) < 35*time.Millisecond {
+			return fmt.Errorf("dial postgres: %w", syscall.ECONNREFUSED)
+		}
+		return nil
+	})
+	if err != nil || attempts.Load() < 2 {
+		t.Fatalf("ping ended after %d attempts: %v", attempts.Load(), err)
+	}
+	if !strings.Contains(output.String(), "no ping response for ") || !strings.Contains(output.String(), "last error: dial postgres: connection refused") {
+		t.Fatalf("missing long wait notice: %q", output.String())
+	}
+}
+
+func TestPingRetriesTransientErrorsAndReturnsFatalErrors(t *testing.T) {
+	t.Run("starting up is retried", func(t *testing.T) {
+		var attempts atomic.Int32
+		err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, func(string, ...any) {}, func(context.Context) error {
+			if attempts.Add(1) == 1 {
+				return &pgconn.PgError{Code: "57P03", Message: "database is starting up"}
+			}
+			return nil
+		})
+		if err != nil || attempts.Load() != 2 {
+			t.Fatalf("ping attempts=%d, err=%v; want retry then success", attempts.Load(), err)
+		}
+	})
+
+	for _, code := range []string{"28P01", "3D000"} {
+		t.Run("SQLSTATE "+code+" fails immediately", func(t *testing.T) {
+			want := &pgconn.PgError{Code: code, Message: "permanent ping failure"}
+			var attempts atomic.Int32
+			err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, func(string, ...any) {}, func(context.Context) error {
+				attempts.Add(1)
+				return want
+			})
+			if err != want || attempts.Load() != 1 {
+				t.Fatalf("ping attempts=%d, err=%v; want original error after one attempt", attempts.Load(), err)
+			}
+		})
+	}
+}
+
+func TestResetKeepsWaitingPastNoticeInterval(t *testing.T) {
+	oldNotice := resetWaitNotice
+	resetWaitNotice = 10 * time.Millisecond
+	t.Cleanup(func() { resetWaitNotice = oldNotice })
+	assertOperationWaitsPastNotice(t, "reset", resetWaitNotice)
+}
+
+func TestDropKeepsWaitingPastNoticeInterval(t *testing.T) {
+	oldNotice := dropWaitNotice
+	dropWaitNotice = 10 * time.Millisecond
+	t.Cleanup(func() { dropWaitNotice = oldNotice })
+	assertOperationWaitsPastNotice(t, "DROP DATABASE", dropWaitNotice)
+}
+
+func TestWaitCanBeCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- waitWithNotice(ctx, time.Hour, func(string, ...any) {}, func(time.Duration, error) string { return "waiting" }, func(ctx context.Context, _ func(error)) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("wait returned %v after cancellation", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("wait did not stop after cancellation")
+	}
+}
+
+func TestPingCanBeCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- pingUntilReady(ctx, time.Hour, time.Millisecond, func(string, ...any) {}, func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ping returned %v after cancellation", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ping did not stop after cancellation")
+	}
+}
+
+func assertOperationWaitsPastNotice(t *testing.T, operation string, notice time.Duration) {
+	t.Helper()
+	var output bytes.Buffer
+	done := false
+	var err error
+	logf := func(format string, args ...any) {
+		output.WriteString(fmt.Sprintf(format, args...) + "\n")
+	}
+	work := func(context.Context, func(error)) error {
+		time.Sleep(3 * notice)
+		done = true
+		return nil
+	}
+	if operation == "reset" {
+		err = resetWithNotice(context.Background(), logf, func(ctx context.Context) error { return work(ctx, func(error) {}) })
+	} else {
+		err = dropWithNotice(context.Background(), logf, func(ctx context.Context) error { return work(ctx, func(error) {}) })
+	}
+	if err != nil || !done {
+		t.Fatalf("%s did not finish: done=%v, err=%v", operation, done, err)
+	}
+	if !strings.Contains(output.String(), "has taken longer than") {
+		t.Fatalf("missing notice for %s: %q", operation, output.String())
+	}
+}

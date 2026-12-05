@@ -171,9 +171,10 @@ func (db *DB) NewDSN(t *testing.T) string {
 	t.Cleanup(func() {
 		// The test's context is done by now; the reset or the drop must
 		// still run.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Minute)
-		defer cancel()
-		err := db.reuse(ctx, c)
+		ctx := context.WithoutCancel(t.Context())
+		err := resetWithNotice(ctx, t.Logf, func(ctx context.Context) error {
+			return db.reuse(ctx, c)
+		})
 		if err == nil {
 			db.put(c)
 			return
@@ -238,10 +239,12 @@ func (db *DB) drop(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	_, err = admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+ident(name)+" WITH (FORCE)")
-	return err
+	return dropWithNotice(ctx, func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, format+"\n", args...)
+	}, func(ctx context.Context) error {
+		_, err := admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+ident(name)+" WITH (FORCE)")
+		return err
+	})
 }
 
 // ensureTemplate rebuilds the template once per binary if it is missing or
@@ -394,13 +397,12 @@ func Connect(t *testing.T) *pgxpool.Pool {
 	cfg.MaxConns = 5
 	cfg.MinConns = 2
 	cfg.MaxConnLifetime = 5 * time.Minute
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatalf("testdb: %v", err)
 	}
-	if err := pool.Ping(ctx); err != nil {
+	if err := pingUntilReady(ctx, connectWaitNotice, connectRetryEvery, t.Logf, pool.Ping); err != nil {
 		pool.Close()
 		t.Fatalf("testdb: ping: %v", err)
 	}

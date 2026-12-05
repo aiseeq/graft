@@ -1,0 +1,137 @@
+package testdb
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+var (
+	connectWaitNotice = 10 * time.Second
+	connectRetryEvery = 100 * time.Millisecond
+	resetWaitNotice   = time.Minute
+	dropWaitNotice    = 30 * time.Second
+)
+
+// waitWithNotice lets an operation run until it answers or its context ends.
+// The old duration is only the cadence for reporting that it is still waiting.
+func waitWithNotice(ctx context.Context, every time.Duration, logf func(string, ...any), message func(time.Duration, error) string, operation func(context.Context, func(error)) error) error {
+	started := time.Now()
+	var lastErr error
+	var lastErrMu sync.RWMutex
+	updateLastErr := func(err error) {
+		lastErrMu.Lock()
+		lastErr = err
+		lastErrMu.Unlock()
+	}
+
+	stop := make(chan struct{})
+	loggerDone := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- operation(ctx, updateLastErr) }()
+	go func() {
+		defer close(loggerDone)
+		defer func() {
+			if panicValue := recover(); panicValue != nil {
+				fmt.Fprintf(os.Stderr, "testdb: wait notice logger panic: %v\n", panicValue)
+			}
+		}()
+		timer := time.NewTimer(every)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stop:
+				return
+			case <-timer.C:
+				lastErrMu.RLock()
+				err := lastErr
+				lastErrMu.RUnlock()
+				logf("%s; still waiting", message(time.Since(started).Round(time.Millisecond), err))
+				timer.Reset(every)
+			}
+		}
+	}()
+	select {
+	case err := <-done:
+		close(stop)
+		<-loggerDone
+		return err
+	case <-ctx.Done():
+		close(stop)
+		<-loggerDone
+		return ctx.Err()
+	}
+}
+
+func pingUntilReady(ctx context.Context, reportEvery, retryEvery time.Duration, logf func(string, ...any), ping func(context.Context) error) error {
+	return waitWithNotice(ctx, reportEvery, logf, func(elapsed time.Duration, lastErr error) string {
+		return fmt.Sprintf("testdb: no ping response for %s (last error: %v)", elapsed, lastErr)
+	}, func(ctx context.Context, updateLastErr func(error)) error {
+		for {
+			err := ping(ctx)
+			if err == nil {
+				return nil
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !retryablePingError(err) {
+				return err
+			}
+			updateLastErr(err)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(retryEvery):
+			}
+		}
+	})
+}
+
+func retryablePingError(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "57P03"
+	}
+
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) || errors.Is(err, pgconn.ErrConnClosed) ||
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) {
+		return true
+	}
+	return pgconn.SafeToRetry(err)
+}
+
+func waitMessage(operation string, duration time.Duration) func(time.Duration, error) string {
+	return func(time.Duration, error) string {
+		return fmt.Sprintf("testdb: %s has taken longer than %s", operation, duration)
+	}
+}
+
+func resetWithNotice(ctx context.Context, logf func(string, ...any), reset func(context.Context) error) error {
+	return waitWithNotice(ctx, resetWaitNotice, logf, waitMessage("reset", resetWaitNotice), func(ctx context.Context, _ func(error)) error {
+		return reset(ctx)
+	})
+}
+
+func dropWithNotice(ctx context.Context, logf func(string, ...any), drop func(context.Context) error) error {
+	return waitWithNotice(ctx, dropWaitNotice, logf, waitMessage("DROP DATABASE", dropWaitNotice), func(ctx context.Context, _ func(error)) error {
+		return drop(ctx)
+	})
+}
