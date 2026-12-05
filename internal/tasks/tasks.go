@@ -87,6 +87,8 @@ type gateHistory struct {
 
 // Runner runs tasks of one project.
 type Runner struct {
+	// Rush tracks work already admitted by this command.
+	Rush        *loadgate.RushRun
 	gateHistory *gateHistory
 	gateKey     string
 	// stepStarted is a test hook called after cmd.Start has returned.
@@ -334,7 +336,7 @@ const MessageFileEnv = "GRAFT_COMMIT_MESSAGE_FILE"
 // NewRunner prepares a runner.
 func NewRunner(root string, cfg *config.Config, stdout, stderr io.Writer) *Runner {
 	return &Runner{
-		Root: root, Config: cfg, Stdout: stdout, Stderr: stderr,
+		Root: root, Config: cfg, Stdout: stdout, Stderr: stderr, Rush: &loadgate.RushRun{},
 		notices: stderr,
 		nested:  stats.Nested() || os.Getenv(HeavyOriginEnv) == "host",
 		lookup:  dotenv.NewLookup(filepath.Join(root, cfg.DotEnv)),
@@ -1845,14 +1847,25 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 		return fmt.Errorf("encoding gate config key: %w", err)
 	}
 	defer func() { r.gateKey = previousGateKey }()
-	f := r.begin(ctx, stats.GateTask)
-	f.gateKey = r.gateKey
 	previousHistory := r.gateHistory
 	r.gateHistory = &gateHistory{}
 	defer func() { r.gateHistory = previousHistory }()
+	steps, light, spans, err := r.gatePlanAfterRush(ctx, steps, advisory)
+	if err != nil {
+		return err
+	}
+	if len(steps) == 0 {
+		fmt.Fprintln(r.Stdout, "graft: gate is empty, nothing to run")
+		return nil
+	}
+	f := r.begin(ctx, stats.GateTask)
+	f.gateKey = r.gateKey
 	defer func() { r.end(f, err) }()
+	r.recordRushEntry(f, spans)
 	nestedAdmitted := r.heavy > 0 || os.Getenv(AdmittedEnv) != ""
-	light := r.lightGate(ctx)
+	if !light {
+		light = r.lightGate(ctx, r.gateKey, false)
+	}
 	if !light && !nestedAdmitted {
 		if err := r.preQueueGoChecks(ctx, steps, f); err != nil {
 			return err
@@ -2359,7 +2372,16 @@ func (r *Runner) RunDepsWithAdvisory(ctx context.Context, deps []string, onAdvis
 // it runs need but do not find, each prefixed with the task's name.
 func (r *Runner) problems(steps []config.Step, owner *config.Task, name string) []string {
 	var problems []string
-	seen := map[string]bool{}
+	r.visitTaskGraph(steps, owner, name, func(name string, task *config.Task, steps []config.Step) {
+		for _, p := range r.missing(task, steps) {
+			problems = append(problems, name+": "+p)
+		}
+	})
+	return problems
+}
+
+func (r *Runner) visitTaskGraph(steps []config.Step, owner *config.Task, name string, handle func(string, *config.Task, []config.Step)) {
+	seen := map[string]bool{name: true}
 	var visit func(name string, t *config.Task, steps []config.Step)
 	visit = func(name string, t *config.Task, steps []config.Step) {
 		for _, d := range t.Deps {
@@ -2374,12 +2396,9 @@ func (r *Runner) problems(steps []config.Step, owner *config.Task, name string) 
 				visit(s.Task, r.Config.Tasks[s.Task], r.Config.Tasks[s.Task].Run)
 			}
 		}
-		for _, p := range r.missing(t, steps) {
-			problems = append(problems, name+": "+p)
-		}
+		handle(name, t, steps)
 	}
 	visit(name, owner, steps)
-	return problems
 }
 
 // missing lists what a task's steps need from the environment and .env but
@@ -2427,7 +2446,16 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		}
 		key = k
 	}
+	var spans []stats.WaitSpan
+	if r.heavyGraph(name, t) {
+		spans, err = r.waitRush(ctx, r.project(), name, nil)
+		if err != nil {
+			r.recordRushWait(spans)
+			return err
+		}
+	}
 	f := r.begin(ctx, name)
+	r.recordRushEntry(f, spans)
 	defer func() {
 		use := r.end(f, err)
 		if err == nil && key != "" {
@@ -2536,7 +2564,7 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 	if r.gateSplit {
 		return none, nil
 	}
-	remote, here, err := r.chooseHeavyPlacement(name, taskMemoryMax(t), taskMemoryHigh(t), func() (bool, string, error) {
+	remote, here, err := r.chooseHeavyPlacement(ctx, name, taskMemoryMax(t), taskMemoryHigh(t), func() (bool, string, error) {
 		return r.placeHeavy(ctx, name, t, r.Root, args)
 	})
 	if err != nil {
@@ -2605,7 +2633,7 @@ func (r *Runner) noteRemoteMemoryHigh(high int64, host string) {
 	r.placeNoted[message] = true
 }
 
-func (r *Runner) chooseHeavyPlacement(name, memoryMax, memoryHigh string, choose func() (bool, string, error)) (bool, string, error) {
+func (r *Runner) chooseHeavyPlacement(ctx context.Context, name, memoryMax, memoryHigh string, choose func() (bool, string, error)) (bool, string, error) {
 	high, err := r.validateMemoryHigh(name, memoryMax, memoryHigh)
 	if err != nil {
 		return false, "", err
@@ -2614,8 +2642,16 @@ func (r *Runner) chooseHeavyPlacement(name, memoryMax, memoryHigh string, choose
 	if err != nil {
 		return false, "", err
 	}
-	if remote && high > 0 {
-		r.noteRemoteMemoryHigh(high, r.remoteHeavy.Host)
+	if remote {
+		spans, err := r.waitRush(ctx, r.project(), name, nil)
+		r.recordRushWait(spans)
+		if err != nil {
+			return false, "", err
+		}
+		r.startRushRun()
+		if high > 0 {
+			r.noteRemoteMemoryHigh(high, r.remoteHeavy.Host)
+		}
 	}
 	return remote, here, nil
 }
@@ -2772,7 +2808,7 @@ func (r *Runner) placeGateStep(ctx context.Context, s config.Step, t *config.Tas
 func (r *Runner) prepareGateStep(ctx context.Context, s config.Step, t *config.Task, args []string, builtin bool) (func(error) error, error) {
 	frame := r.frames[len(r.frames)-1]
 	wasRemote := frame.remote
-	remote, cheaperReason, remoteBroken, err := r.chooseGateStepPlacement(s, t, frame.task, builtin)
+	remote, cheaperReason, remoteBroken, err := r.chooseGateStepPlacement(ctx, s, t, frame.task, builtin)
 	if err != nil {
 		return nil, err
 	}
@@ -2852,9 +2888,9 @@ func (r *Runner) rerunGateStepHere(ctx context.Context, frame *frame, why string
 	return r.stepHere(ctx, s, t, args, builtin)
 }
 
-func (r *Runner) chooseGateStepPlacement(s config.Step, t *config.Task, taskName string, builtin bool) (bool, string, bool, error) {
+func (r *Runner) chooseGateStepPlacement(ctx context.Context, s config.Step, t *config.Task, taskName string, builtin bool) (bool, string, bool, error) {
 	remoteBroken := false
-	remote, reason, err := r.chooseHeavyPlacement(taskName, taskMemoryMax(t), taskMemoryHigh(t), func() (bool, string, error) {
+	remote, reason, err := r.chooseHeavyPlacement(ctx, taskName, taskMemoryMax(t), taskMemoryHigh(t), func() (bool, string, error) {
 		remote, reason, err := r.gateStepPlacement(s, t, taskName, builtin)
 		if remote && r.remoteDown != "" {
 			remoteBroken = true
@@ -3584,7 +3620,7 @@ func (r *Runner) prepareExec(ctx context.Context, f *frame, t *config.Task, dir 
 			fmt.Fprintf(r.Stderr, "graft: %s: %s\n", ExecTask, remembered)
 		}
 	}
-	remote, here, err := r.chooseHeavyPlacement(ExecTask, r.ExecMemoryMax, r.ExecMemoryHigh, func() (bool, string, error) {
+	remote, here, err := r.chooseHeavyPlacement(ctx, ExecTask, r.ExecMemoryMax, r.ExecMemoryHigh, func() (bool, string, error) {
 		if remembered != "" {
 			return false, remembered, nil
 		}
@@ -3680,12 +3716,20 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 			return err
 		}
 	}
+	var spans []stats.WaitSpan
+	if heavy {
+		spans, err = r.waitRush(ctx, dir, ExecTask, nil)
+		if err != nil {
+			return err
+		}
+	}
 	t := &config.Task{Heavy: heavy, TestDB: usesTestDB}
 	innerGraft := graftCommand(argv)
 	if heavy && !innerGraft {
 		t.Run = []config.Step{{Argv: slices.Clone(argv)}}
 	}
 	f := r.begin(ctx, ExecTask)
+	r.recordRushEntry(f, spans)
 	f.program = filepath.Base(argv[0])
 	if heavy && !innerGraft {
 		f.hostWroteKey = r.hostWroteKey(config.Step{Argv: argv, Source: strings.Join(argv, " ")}, t)
@@ -4834,6 +4878,7 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		adm, admitted, err := r.admit(ctx, name)
 		if err == nil {
 			release, admittedNow = admitted, true
+			r.startRushRun()
 		}
 		r.waitedFor(adm)
 		r.recordGatePreQueue(adm.QueueAt)
@@ -5018,7 +5063,7 @@ var (
 // machine would make wait, whose last runs cost next to nothing
 // (stats.LightGate), since the gate-relevant config last changed. If it cannot
 // read the journal, it leaves the gate in the queue.
-func (r *Runner) lightGate(ctx context.Context) bool {
+func (r *Runner) lightGate(ctx context.Context, key string, rushWaiting bool) bool {
 	if r.heavy > 0 || os.Getenv(AdmittedEnv) != "" {
 		return false
 	}
@@ -5026,12 +5071,14 @@ func (r *Runner) lightGate(ctx context.Context) bool {
 		fmt.Fprintf(r.Stderr, "graft: gate: not checked for a light gate, it waits as any: %v\n", err)
 		return false
 	}
-	busy, err := r.wouldWait(ctx, stats.GateTask)
-	if err != nil {
-		return note(err)
-	}
-	if !busy {
-		return false
+	if !rushWaiting {
+		busy, err := r.wouldWait(ctx, stats.GateTask)
+		if err != nil {
+			return note(err)
+		}
+		if !busy {
+			return false
+		}
 	}
 	recs, since, err := r.lightGateRecords()
 	if err != nil {
@@ -5041,7 +5088,7 @@ func (r *Runner) lightGate(ctx context.Context) bool {
 	if err != nil {
 		return note(fmt.Errorf("config age: %w", err))
 	}
-	return stats.LightGateForKey(recs, filepath.Clean(r.Root), since, info.ModTime(), r.gateKey)
+	return stats.LightGateForKey(recs, filepath.Clean(r.Root), since, info.ModTime(), key)
 }
 
 // lightGateRecords loads the journal runs a light gate is judged by: those of
@@ -5121,7 +5168,7 @@ func (r *Runner) admit(ctx context.Context, name string) (loadgate.Admission, fu
 	if ok {
 		priority = &p
 	}
-	options := []loadgate.Option{loadgate.HoldReserve(), loadgate.InRush(r.project())}
+	options := []loadgate.Option{loadgate.HoldReserve(), loadgate.InRush(r.project(), r.Rush)}
 	if name == ExecTask && (r.ExecSettle > 0 && r.ExecSettleLock != "" || r.ExecCores > 0) {
 		return loadgate.WaitWithSettle(ctx, name, r.kind(name), priority, l, lockPath, r.ExecSettleLock, r.ExecSettle, r.ExecCores, r.Stderr, r.pastLoad(), options...)
 	}

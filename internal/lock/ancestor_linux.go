@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
 type ancestorIdentity struct {
@@ -191,25 +193,8 @@ func heldByAncestorWith(path string, currentPID int, processInfo func(int) (uint
 }
 
 func processInfo(pid int) (start uint64, parent int, err error) {
-	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
-	if err != nil {
-		return 0, 0, fmt.Errorf("reading /proc/%d/stat: %w", pid, err)
-	}
-	// comm is parenthesized and can itself contain spaces or parentheses.
-	end := strings.LastIndexByte(string(data), ')')
-	if end < 0 {
-		return 0, 0, fmt.Errorf("malformed process stat")
-	}
-	fields := strings.Fields(string(data[end+1:])) // state, ppid, ..., starttime
-	if len(fields) <= 19 {
-		return 0, 0, fmt.Errorf("malformed process stat")
-	}
-	parent, err = strconv.Atoi(fields[1])
-	if err != nil {
-		return 0, 0, fmt.Errorf("parsing parent PID for process %d: %w", pid, err)
-	}
-	start, err = strconv.ParseUint(fields[19], 10, 64)
-	return start, parent, err
+	stat, err := proc.ReadProcessStat(pid)
+	return stat.StartTime, stat.Parent, err
 }
 
 func currentProcessStartTime() (uint64, error) {

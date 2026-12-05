@@ -12,6 +12,8 @@ import (
 
 	"github.com/aiseeq/akit/pressure"
 	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/iosched"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 )
 
 // TestRushDirOfTree: the work tree the admission asks the rush mode about is
@@ -56,6 +58,9 @@ func TestRushDirOfTree(t *testing.T) {
 			var stderr bytes.Buffer
 			r := m.runner(&stderr)
 			r.Root, r.snapshotTree = tc.root, tc.snapshotTree
+			// Check which project gets rush priority on a later admission,
+			// after the runner has already started work.
+			r.startRushRun()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			for _, task := range []string{ExecTask, "build"} {
@@ -99,5 +104,53 @@ func TestRushStateIsIsolated(t *testing.T) {
 	}
 	if !strings.HasPrefix(state, cache+string(filepath.Separator)) {
 		t.Fatalf("rush mode state %s is not under the tests' own %s", state, cache)
+	}
+}
+
+func TestRushSecondAdmissionContinues(t *testing.T) {
+	m := newHeavyMachine(t, lateStart)
+	configureHeavy = func(context.Context, int, string, iosched.Request) (iosched.Placement, error) {
+		return iosched.Placement{}, nil
+	}
+	t.Setenv(loadgate.RootEnv, "")
+	t.Setenv(AdmittedEnv, "")
+	base := t.TempDir()
+	projectA, projectB := filepath.Join(base, "projectA"), filepath.Join(base, "projectB")
+	writeFile(t, filepath.Join(projectA, "docs/tasks/20260101-1000-HIGH-ARCH-proj-123.md"), "# PROJ-123\n\nСтатус: в работе\n## Журнал\n")
+	gittest.Run(t, projectA, "init", "-q")
+	if err := os.Mkdir(projectB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, projectB, "init", "-q")
+	path, err := pressure.RushPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	r := m.runner(&stderr)
+	r.Root = projectB
+	firstCtx, firstCancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer firstCancel()
+	leave, err := r.enterHeavy(firstCtx, ExecTask, "", "")
+	if err != nil {
+		t.Fatalf("first admission: %v\n%s", err, &stderr)
+	}
+	if err := leave(); err != nil {
+		t.Fatal(err)
+	}
+	if err := pressure.SetRush(path, pressure.Rush{Project: projectA, Ticket: "proj-123", TicketStamp: "20260101-1000", Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	leave, err = r.enterHeavy(ctx, ExecTask, "", "")
+	if err != nil {
+		t.Fatalf("second admission: %v\n%s", err, &stderr)
+	}
+	if err := leave(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stderr.String(), "waits for the end of rush") {
+		t.Fatal(stderr.String())
 	}
 }

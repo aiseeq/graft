@@ -242,21 +242,8 @@ func (r *deployRun) settlePromptSkipped(err error) error {
 // checks: published HEAD, confirmation, the version already on the required
 // target; afterwards the deployed commit and the release notes.
 func (a *App) Deploy(ctx context.Context, o DeployOptions) error {
-	r, err := a.deployTarget(o.Target)
+	r, err := a.prepareDeploy(ctx, o)
 	if err != nil {
-		return err
-	}
-	r.tasks.PastLoad = o.PastLoad
-	if err := refusedSudo(r.target, r.env); err != nil {
-		return err
-	}
-	if err := deployPreflight(r); err != nil {
-		return err
-	}
-	if r.glint, err = newGlintCheck(r, o.GlintTicket, func(context.Context) (string, error) { return r.head, nil }); err != nil {
-		return err
-	}
-	if err := r.glint.checkTicket(ctx); err != nil {
 		return err
 	}
 	// Its heavy tasks, and those of every graft its script starts, use the
@@ -314,6 +301,32 @@ func (a *App) Deploy(ctx context.Context, o DeployOptions) error {
 	}
 	a.dailyFlags(ctx, r.repo, r.cfg, r.env.Name)
 	return err
+}
+
+// prepareDeploy checks the target and waits for rush before the deploy
+// allocates its budget and takes its lock.
+func (a *App) prepareDeploy(ctx context.Context, o DeployOptions) (*deployRun, error) {
+	r, err := a.deployTarget(o.Target)
+	if err != nil {
+		return nil, err
+	}
+	r.tasks.PastLoad = o.PastLoad
+	if err := refusedSudo(r.target, r.env); err != nil {
+		return nil, err
+	}
+	if err := a.waitRush(ctx, r.repo.Root, "deploy "+o.Target); err != nil {
+		return nil, err
+	}
+	if err := deployPreflight(r); err != nil {
+		return nil, err
+	}
+	if r.glint, err = newGlintCheck(r, o.GlintTicket, func(context.Context) (string, error) { return r.head, nil }); err != nil {
+		return nil, err
+	}
+	if err := r.glint.checkTicket(ctx); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 func (a *App) noteDeployJournal(ctx context.Context, r *deployRun, deployErr error) {

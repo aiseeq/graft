@@ -343,15 +343,36 @@ rules, first in the queue, and is not refused; `--past-load` and `past_load` do
 not lift the cap. The cap counts CPU cores only, not memory. The pause until
 the first CPU measure of the task admitted before stays, and so do quiet mode
 (which wins over rush), disk freeze, IO pressure, dirty/writeback limits,
-memory pressure while swapping and memory ceilings. Nothing running is
-stopped; runs of other projects wait by the usual rules, and their deploys
-queue with the rush runs in FIFO order. A run that waits already takes or loses
-its place within seconds of the mode's start or end, with no restart. A mode
-that cannot be read gives the usual rules and one warning per process. Where
-`remote_heavy` runs a task does not depend on rush, and a step on another host
-uses that host's ordinary queue. The admission's record of a run within the
-cap has `rush: "pass"`, whether or not the CPU was busy, `rush_project` and
-`rush_ticket`, not `past_load`; past the cap it has none of them.
+memory pressure while swapping and memory ceilings. An admission within the
+cap records `rush: "pass"`, `rush_project` and `rush_ticket`. Past the cap
+it uses the ordinary machine limits.
+
+New heavy work from other projects waits for rush to end. This applies to
+commit and amend, merge, deploy, a heavy gate, tasks with heavy work in
+their graph, and `exec --heavy` (including outside a Git repository). These
+commands check rush before taking locks or starting the work. Empty gates,
+gates with confirmed light history and task cache hits can proceed. Quiet
+mode takes precedence over rush. A process that reaches the load admission
+boundary during rush gives up the load and settle locks while keeping its
+queue places. It resumes in the same process when rush ends or its ticket
+closes. Neither turning rush on nor turning it off sends signals.
+
+A held process polls about every five seconds and reports its wait once a
+minute. Its `~/.cache/graft/rush-held.<pid>` contains the PID, project and
+ticket. The file is live while its flock is held. If a rush read fails,
+graft warns once per process and keeps the last successful decision. With
+no successful read, the usual admission rules apply.
+
+After a runner has a local admission or permission to send a step to the
+remote host, its later admissions can proceed. Descendants of a live graft
+root can proceed too. A wrapper started before rush can launch more graft
+commands while that root lives. If the root exits, or a container clears
+the inherited environment, a new graft enters as an external process.
+The usual `remote_heavy` placement still applies to work that can proceed.
+A light wrapper may hold a named lock when its first heavy step reaches
+admission. Until llmark's `worker-rush-held-wait` is deployed, a worker using
+`--accept-light` can time out while graft is held. If the rush project
+depends on a held project, `busy --rush-off` releases the hold.
 
 Ctrl-C, SIGTERM, or an unignored SIGHUP stops the wait and command. If both
 caller output pipes close, graft stops them too; deploy keeps its existing

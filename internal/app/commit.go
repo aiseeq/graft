@@ -66,6 +66,9 @@ func (a *App) Commit(ctx context.Context, opts CommitOptions) error {
 		a.warn("the hooks are out of date (%s); run graft init", strings.Join(stale, "; "))
 	}
 	a.warnUnversioned(repo, cfg)
+	if err := a.waitRush(ctx, repo.Root, "commit"); err != nil {
+		return err
+	}
 	err = a.withLock(ctx, commitLock(repo, cfg), cfg, "graft commit", func() error {
 		plan, err := prepareCommit(repo, cfg, msg, opts.Level, opts.AllowEmpty)
 		if err != nil {

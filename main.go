@@ -79,6 +79,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "graft:", err)
 		os.Exit(failed)
 	}
+	if err := loadgate.StartRoot(os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "graft:", err)
+		os.Exit(failed)
+	}
 	// Runs only on a panic: every other way out of main is os.Exit.
 	defer crashlog.Note(crashlog.Keep(), toolVersion(), os.Args[1:])
 	a := &app.App{Dir: wd, ToolVersion: toolVersion(), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Nested: nested}

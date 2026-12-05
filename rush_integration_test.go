@@ -1,0 +1,406 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/akit/pressure"
+
+	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/proc"
+	"github.com/aiseeq/graft/v2/internal/stats"
+)
+
+const rushTicketStamp = "20260101-1000"
+
+type rushFixture struct {
+	t                    *testing.T
+	project, path, cache string
+}
+
+func newRushFixture(t *testing.T, f *fixture) *rushFixture {
+	t.Helper()
+	base := t.TempDir()
+	project := filepath.Join(base, "projectA")
+	writeFile(t, filepath.Join(project, "docs", "tasks", rushTicketStamp+"-HIGH-ARCH-proj-123.md"),
+		"# PROJ-123\n\nСтатус: в работе\n## Журнал\n")
+	f.run(project, "git", "init", "-q")
+	state, cache := filepath.Join(base, "state"), filepath.Join(base, "cache")
+	f.env = append(f.env, "XDG_STATE_HOME="+state, "XDG_CACHE_HOME="+cache, "LOCALAPPDATA="+cache)
+	return &rushFixture{t: t, project: project, path: filepath.Join(state, "akit", "rush"), cache: filepath.Join(cache, "graft")}
+}
+
+func (r *rushFixture) on() {
+	r.t.Helper()
+	if err := pressure.SetRush(r.path, pressure.Rush{Project: r.project, Ticket: "proj-123", TicketStamp: rushTicketStamp, Since: time.Now()}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rushFixture) off() {
+	r.t.Helper()
+	if err := pressure.ClearRush(r.path); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func newRushRepo(t *testing.T, body string) *fixture {
+	t.Helper()
+	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none, reason: 'no version'}\n" + body})
+	nameRushProjectB(t, f)
+	return f
+}
+
+func nameRushProjectB(t *testing.T, f *fixture) {
+	t.Helper()
+	dir := filepath.Join(f.base, "projectB")
+	if err := os.Rename(f.work, dir); err != nil {
+		t.Fatal(err)
+	}
+	f.work = dir
+}
+
+type rushCommand struct {
+	cmd  *exec.Cmd
+	out  *syncBuffer
+	done chan struct{}
+	err  error
+}
+
+func (r *rushFixture) start(f *fixture, args ...string) *rushCommand {
+	r.t.Helper()
+	cmd, out := f.start(f.work, args...)
+	run := &rushCommand{cmd: cmd, out: out, done: make(chan struct{})}
+	go func() {
+		run.err = cmd.Wait()
+		close(run.done)
+	}()
+	r.t.Cleanup(func() {
+		r.off()
+		select {
+		case <-run.done:
+		case <-time.After(20 * time.Second):
+			r.t.Errorf("process %d still running after rush-off: %s", run.cmd.Process.Pid, run.out.String())
+		}
+	})
+	return run
+}
+
+func (c *rushCommand) success(t *testing.T) string {
+	t.Helper()
+	select {
+	case <-c.done:
+		if c.err != nil || c.cmd.ProcessState.Pid() != c.cmd.Process.Pid {
+			t.Fatalf("process %d: %v\n%s", c.cmd.Process.Pid, c.err, c.out)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatalf("process %d did not finish:\n%s", c.cmd.Process.Pid, c.out)
+	}
+	return c.out.String()
+}
+
+func (r *rushFixture) awaitHeld(pid int, run *rushCommand) {
+	r.t.Helper()
+	marker := fmt.Sprintf("rush-held.%d", pid)
+	for deadline := time.Now().Add(6 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if run != nil {
+			select {
+			case <-run.done:
+				r.t.Fatalf("process %d finished before rush-off: %v\n%s", pid, run.err, run.out)
+			default:
+			}
+		}
+		// Read only after the diagnostic, which follows writing the marker.
+		if run != nil && !strings.Contains(run.out.String(), "waits for the end of rush projectA (proj-123)") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(r.cache, marker))
+		if os.IsNotExist(err) {
+			continue
+		}
+		var row struct {
+			PID     int
+			Project string
+			Ticket  string
+		}
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &row); err != nil {
+			if run == nil {
+				continue
+			}
+			r.t.Fatalf("invalid marker %q: %v", data, err)
+		}
+		markers, err := lock.LiveData(r.cache, marker)
+		if err != nil || len(markers) != 1 || row.PID != pid || row.Project != "projectA" || row.Ticket != "proj-123" {
+			r.t.Fatalf("invalid live marker %q: %v, %v", data, markers, err)
+		}
+		stat, err := proc.ReadProcessStat(pid)
+		if err != nil || stat.State == "Z" || stat.State == "X" {
+			r.t.Fatalf("held process %d is gone: %v, %v", pid, stat, err)
+		}
+		return
+	}
+	if run != nil {
+		r.t.Fatalf("process %d did not enter rush hold:\n%s", pid, run.out)
+	}
+	r.t.Fatalf("process %d did not enter rush hold", pid)
+}
+
+func TestRushEntryPointsWaitBeforeLocks(t *testing.T) {
+	for _, name := range []string{"commit", "amend", "merge", "deploy", "gate", "task", "task deps", "exec", "exec graft", "exec outside git"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRushRepo(t, "gate:\n"+gateStep("ok")+
+				"tasks:\n  outer:\n    deps: [prepare]\n    lock: {name: outer, mode: write}\n    run: [{task: nested}]\n"+
+				"  prepare:\n    run: [[touch, prepared.txt]]\n  nested:\n    heavy: true\n    run: [[touch, ran.txt]]\n"+
+				"  with-deps:\n    deps: [nested]\n    run: [[touch, prepared.txt]]\n")
+			args := []string{"exec", "--heavy", "--", helperBin, "ok"}
+			var deployed string
+			var outside bool
+			switch name {
+			case "commit":
+				f.write("work.txt", "change\n")
+				args = []string{"commit", "-m", "feat: projectB"}
+			case "amend":
+				f.mustPlainCommit("feat: projectB\n\nPROJ-123")
+				f.write("work.txt", "change\n")
+				args = []string{"amend"}
+			case "merge":
+				f.mustPlainCommit("chore: base")
+				f.git("branch", "-m", "main")
+				f.git("switch", "-q", "-c", "feature/PROJ-123")
+				f.write("work.txt", "change\n")
+				f.mustPlainCommit("feat: projectB")
+				f.git("switch", "-q", "main")
+				args = []string{"merge", "feature/PROJ-123"}
+			case "deploy":
+				d := deployRepo(t)
+				f = d.fixture
+				nameRushProjectB(t, f)
+				deployed = filepath.Join(d.state, "test-run")
+				args = []string{"deploy", "test"}
+			case "gate":
+				args = []string{"gate"}
+			case "task":
+				args = []string{"outer"}
+			case "task deps":
+				args = []string{"with-deps"}
+			case "exec graft":
+				args = []string{"exec", "--heavy", "--", graftBin, "outer"}
+			case "exec outside git":
+				outside = true
+			}
+			rush := newRushFixture(t, f)
+			rush.on()
+			repo := f.work
+			if outside {
+				f.work = t.TempDir()
+			}
+			run := rush.start(f, args...)
+			rush.awaitHeld(run.cmd.Process.Pid, run)
+			paths := []string{
+				filepath.Join(repo, ".git", "graft.lock"),
+				filepath.Join(repo, ".git", "graft-locks", "deploy-test.lock"),
+				filepath.Join(repo, ".git", "graft-locks", "outer.lock"),
+				filepath.Join(rush.cache, "load.lock"),
+				filepath.Join(rush.cache, "load.settle.lock"),
+			}
+			for _, path := range paths {
+				if holders, err := lock.Holders(path); err != nil || len(holders) > 0 {
+					t.Errorf("pre-entry lock %s: %v, %v", path, holders, err)
+				}
+				if tickets, err := filepath.Glob(path + ".queue.*.lticket"); err != nil || len(tickets) > 0 {
+					t.Errorf("pre-entry tickets for %s: %v, %v", path, tickets, err)
+				}
+			}
+			for _, path := range []string{filepath.Join(repo, "prepared.txt"), filepath.Join(repo, "ran.txt"), deployed} {
+				if path != "" {
+					if _, err := os.Stat(path); !os.IsNotExist(err) {
+						t.Errorf("work started during hold: %s, %v", path, err)
+					}
+				}
+			}
+			rush.off()
+			out := run.success(t)
+			if !strings.Contains(out, "`busy --rush-off` ends it") {
+				t.Errorf("missing rush-off help:\n%s", out)
+			}
+			if _, err := os.Stat(filepath.Join(rush.cache, fmt.Sprintf("rush-held.%d", run.cmd.Process.Pid))); !os.IsNotExist(err) {
+				t.Errorf("marker remains after completion: %v", err)
+			}
+			if name == "task" || name == "task deps" || name == "exec graft" {
+				if _, err := os.Stat(filepath.Join(repo, "ran.txt")); err != nil {
+					t.Errorf("heavy step did not run: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestRushAllowsLightAndCachedWork(t *testing.T) {
+	t.Run("empty gate", func(t *testing.T) {
+		f := newRushRepo(t, "gate: []\n")
+		r := newRushFixture(t, f)
+		r.on()
+		if out := r.start(f, "gate").success(t); !strings.Contains(out, "gate is empty") {
+			t.Fatal(out)
+		}
+	})
+	t.Run("historically light gate", func(t *testing.T) {
+		f := newRushRepo(t, "gate: [{task: verify}]\ntasks:\n  verify:\n    heavy: true\n    run: [["+yamlQuote(helperBin)+", ok]]\n")
+		r := newRushFixture(t, f)
+		journal := filepath.Join(r.cache, "stats.jsonl")
+		var rows strings.Builder
+		for i := range stats.LightGateRuns {
+			memory := 30.0
+			row := stats.Record{
+				Project: f.work, Kind: stats.KindTask, Task: stats.GateTask,
+				Time: time.Now().Add(time.Duration(i+1) * time.Second), Steps: 1, TreeMemMB: &memory,
+				Run: fmt.Sprintf("projectB-%d", i),
+			}
+			if err := json.NewEncoder(&rows).Encode(row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeFile(t, journal, rows.String())
+		r.on()
+		if out := r.start(f, "gate").success(t); !strings.Contains(out, "gate: light") || strings.Contains(out, "waits for the end of rush") {
+			t.Fatal(out)
+		}
+	})
+	t.Run("cached heavy task", func(t *testing.T) {
+		f := newRushRepo(t, "tasks:\n  verify:\n    heavy: true\n    cache: tree\n    run: [["+yamlQuote(helperBin)+", ok]]\n")
+		r := newRushFixture(t, f)
+		r.start(f, "verify").success(t)
+		r.on()
+		if out := r.start(f, "verify").success(t); !strings.Contains(out, "skipped (cache") || strings.Contains(out, "waits for the end of rush") {
+			t.Fatal(out)
+		}
+	})
+}
+
+func TestRushRootLiveOrDead(t *testing.T) {
+	t.Run("live", func(t *testing.T) {
+		f := newRushRepo(t, "gate: []\n")
+		r := newRushFixture(t, f)
+		r.on()
+		run := r.start(f, "exec", "--", "sh", "-c",
+			`"$1" exec --heavy -- sh -c 'printf "root=%s\n" "$GRAFT_ROOT"'`, "sh", graftBin)
+		got := run.success(t)
+		if want := fmt.Sprintf("root=%d:", run.cmd.Process.Pid); !strings.Contains(got, want) {
+			t.Fatalf("nested graft did not keep the outer root %s\n%s", want, got)
+		}
+	})
+	t.Run("dead", func(t *testing.T) {
+		f := newRushRepo(t, "gate: []\n")
+		r := newRushFixture(t, f)
+		r.on()
+		setsid, err := exec.LookPath("setsid")
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := t.TempDir()
+		start := filepath.Join(base, "start")
+		pidFile, done := filepath.Join(base, "pid"), filepath.Join(base, "done")
+		// The shell that belongs to its own session can outlive the graft
+		// it inherited GRAFT_ROOT from. It starts graft only after that root
+		// exits. The exec keeps the descendant's PID.
+		script := `"$1" sh -c '
+  echo "$$" > "$1/daemon"
+  printf "%s\n" "$GRAFT_ROOT" > "$1/root"
+  n=0
+  while [ ! -e "$1/start" ]; do
+    n=$((n + 1))
+    [ "$n" -le 600 ] || exit 2
+    sleep .05
+  done
+  sh -c '"'"'echo "$$" > "$1/pid"; exec "$2" exec --heavy -- "$3" ok'"'"' sh "$1" "$2" "$3"
+  echo "$?" > "$1/done"
+' sh "$2" "$3" "$4" </dev/null >"$2/output" 2>&1 &`
+		root := r.start(f, "exec", "--", "sh", "-c", script, "sh", setsid, base, graftBin, helperBin)
+		defer func() {
+			r.off()
+			writeFile(t, start, "")
+			daemon, err := os.ReadFile(filepath.Join(base, "daemon"))
+			if err != nil {
+				return
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(daemon)))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			waitFor(t, func() bool {
+				reaped, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
+				return reaped == pid || err == syscall.ECHILD
+			})
+		}()
+		root.success(t)
+		data, err := os.ReadFile(filepath.Join(base, "root"))
+		if err != nil || !strings.HasPrefix(string(data), fmt.Sprintf("%d:", root.cmd.Process.Pid)) {
+			t.Fatalf("descendant inherited root %q, %v", data, err)
+		}
+		writeFile(t, start, "")
+		waitFor(t, func() bool {
+			data, err := os.ReadFile(pidFile)
+			return err == nil && strings.HasSuffix(string(data), "\n")
+		})
+		pidText, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(pidText)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.awaitHeld(pid, nil)
+		r.off()
+		waitFor(t, func() bool {
+			data, err := os.ReadFile(done)
+			return err == nil && strings.HasSuffix(string(data), "\n")
+		})
+		code, err := os.ReadFile(done)
+		if err != nil || strings.TrimSpace(string(code)) != "0" {
+			out, _ := os.ReadFile(filepath.Join(base, "output"))
+			t.Fatalf("descendant exit %q, %v:\n%s", code, err, out)
+		}
+	})
+	t.Run("wrong start time", func(t *testing.T) {
+		f := newRushRepo(t, "gate: []\n")
+		r := newRushFixture(t, f)
+		r.on()
+		pid := os.Getpid()
+		stat, err := proc.ReadProcessStat(pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.env = append(f.env, fmt.Sprintf("GRAFT_ROOT=%d:%d", pid, stat.StartTime+1))
+		run := r.start(f, "exec", "--heavy", "--", helperBin, "ok")
+		r.awaitHeld(run.cmd.Process.Pid, run)
+		r.off()
+		run.success(t)
+	})
+}
+
+func TestRushGateRefreshesPlan(t *testing.T) {
+	f := newRushRepo(t, "gate:\n"+gateStep("ok"))
+	r := newRushFixture(t, f)
+	r.on()
+	run := r.start(f, "gate")
+	r.awaitHeld(run.cmd.Process.Pid, run)
+	f.write(".graft.yaml", "schema: 1\nversion: {mode: none, reason: 'no version'}\ngate: []\n")
+	r.off()
+	if out := run.success(t); !strings.Contains(out, "gate is empty") {
+		t.Fatal(out)
+	}
+}

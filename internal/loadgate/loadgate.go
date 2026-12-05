@@ -1024,7 +1024,15 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 		if p != nil && waited {
 			spent = m.oweSince(spent)
 		}
-		if b.why == "" && m.rushMoved() {
+		state := m.rushBeforeAdmission(b)
+		if b.why != WhyQuiet && m.rush.holds(state) {
+			if err := m.holdInQueue(ctx, p, state, &mark); err != nil {
+				return err
+			}
+			spent, why, waited = mark, "", true
+			continue
+		}
+		if b.why == "" && state.movedFrom(m.rushState) {
 			// Judged by a mode that is over, or before one that began.
 			waited = true
 			continue
@@ -1061,6 +1069,27 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 			return err
 		}
 	}
+}
+
+// holdInQueue keeps the seat's ticket numbers while releasing both locks.
+func (m *machine) holdInQueue(ctx context.Context, p *Priority, state rushState, mark *time.Time) error {
+	if m.seat != nil {
+		if err := m.seat.yield(); err != nil {
+			return err
+		}
+		m.seat.reclass(ctx, nil)
+	}
+	m.payOwedWarned(ctx, p, true)
+	m.resetExitHatchSeriesWith(WhyRush, m.inPriority(p), m.now().Sub(m.exitHatchLast))
+	spans, err := m.rush.wait(ctx, m.name, state, m.now)
+	for _, span := range spans {
+		m.addWait(span.Why, span.Start, span.End)
+	}
+	if err != nil {
+		return err
+	}
+	*mark = m.now()
+	return m.resumeSeat(ctx, p, mark, "")
 }
 
 // pauseInQueue waits a poll after the busy reading b, with the seat's locks
@@ -2687,7 +2716,7 @@ func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 }
 
 func (m *machine) withoutCPUPressure(v pressure.Verdict) pressure.Verdict {
-	m.rushPass = m.rushState.eligible && m.rushFits(v.Load.Threads)
+	m.rushPass = m.rushState.eligible() && m.rushFits(v.Load.Threads)
 	if !m.ignoreCPUPressure && !m.passesCPU() {
 		return v
 	}

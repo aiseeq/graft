@@ -16,6 +16,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/hooks"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/services"
 	"github.com/aiseeq/graft/v2/internal/stats"
@@ -45,6 +46,7 @@ type App struct {
 	Nested bool
 
 	stats *stats.Recorder
+	rush  *loadgate.RushRun
 	// runCommitGate overrides the task runner in focused commit tests.
 	runCommitGate func(context.Context, *gitx.Repo, *config.Config, string, string) error
 }
@@ -93,6 +95,18 @@ func (a *App) printf(format string, args ...any) {
 	fmt.Fprintf(a.Stdout, "graft: "+format+"\n", args...)
 }
 
+func (a *App) rushRun() *loadgate.RushRun {
+	if a.rush == nil {
+		a.rush = &loadgate.RushRun{}
+	}
+	return a.rush
+}
+
+func (a *App) waitRush(ctx context.Context, dir, name string) error {
+	_, err := a.rushRun().Wait(ctx, dir, name, a.Stderr, nil)
+	return err
+}
+
 // withLock runs fn holding the repository lock.
 func (a *App) withLock(ctx context.Context, path string, cfg *config.Config, holder string, fn func() error) error {
 	lk, err := lock.AcquireFIFO(ctx, path, cfg.Lock.Timeout, holder, a.Stderr)
@@ -122,7 +136,7 @@ func commitLock(repo *gitx.Repo, cfg *config.Config) string {
 // newRunner is a runner in root that records its tasks under the command.
 func (a *App) newRunner(root string, cfg *config.Config) *tasks.Runner {
 	r := tasks.NewRunner(root, cfg, a.Stdout, a.Stderr)
-	r.Stdin = a.Stdin
+	r.Stdin, r.Rush = a.Stdin, a.rushRun()
 	// One recorder per run: a failing stats file warns once, however many
 	// runners the command makes.
 	if a.stats == nil {
