@@ -167,7 +167,7 @@ func TestBusyGateNestedRemoteStepUsesThreadsAtItsPlacement(t *testing.T) {
 			capture := filepath.Join(t.TempDir(), "remote-argv")
 			r.remoteHeavy = &config.RemoteHeavy{
 				Host: "pc", Threads: 7,
-				Run: []string{"sh", "-c", "printf '%s\\n' \"$@\" > " + capture + "; case \"$*\" in *false*) exit 3;; esac", "sh"},
+				Run: []string{"sh", "-c", "printf '%s\\n' \"$@\" > " + capture + "; case \"$*\" in *false*) exit 3;; esac", "sh", "{root}"},
 			}
 			step := config.Step{Source: "printf %s {threads}", Shell: "printf %s {threads}"}
 			task := &config.Task{Remote: &remote, Run: []config.Step{step}}

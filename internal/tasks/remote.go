@@ -177,11 +177,8 @@ func (r *Runner) userHostStays(t *config.Task, dir string, args []string) string
 	switch {
 	case !r.userRemote || t.Remote != nil:
 	case r.remoteHeavy.When != "busy":
-		if !r.runNamesRoot() && !userRemoteGoEligible(t, args) {
-			return strings.Join([]string{
-				"remote_heavy.run names no {root}, so graft",
-				"cannot see what the step writes on the host",
-			}, " ")
+		if why := r.userRemoteRunHere(t, args); why != "" {
+			return why
 		}
 		// The user's host takes any heavy work first: only a step bound to
 		// this machine keeps the task here.
@@ -191,14 +188,25 @@ func (r *Runner) userHostStays(t *config.Task, dir string, args []string) string
 		if why := r.boundTask(t, dir, args); why != "" {
 			return why
 		}
-		// A step that wrote files on the host before runs here.
-		return r.hostWroteBeforeTask(t)
 	case !r.userRemoteEligible(t, args):
 		// Overflow when busy takes only the checks that cannot differ there.
 		if argv0 := r.glintMismatch(t, args); argv0 != "" {
 			return r.glintStayReason(argv0)
 		}
 		return "only go test and go vet steps that write no file can use user remote_heavy"
+	}
+	return ""
+}
+
+// userRemoteRunHere is why a step or task cannot use a user's remote_heavy
+// run: without {root}, only go checks whose outputs graft can observe are
+// eligible. Both ordinary tasks and split-gate steps use this check.
+func (r *Runner) userRemoteRunHere(t *config.Task, args []string) string {
+	if r.remoteHeavy != nil && t.Remote == nil && !r.runNamesRoot() && !userRemoteGoEligible(t, args) {
+		return strings.Join([]string{
+			"remote_heavy.run names no {root}, so graft",
+			"cannot see what the step writes on the host",
+		}, " ")
 	}
 	return ""
 }
