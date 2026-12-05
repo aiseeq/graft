@@ -265,7 +265,9 @@ type gateStepCosts struct {
 type frame struct {
 	task    string
 	gateKey string
-	ctx     context.Context
+	// hostWroteKey is the unfilled source key for the running step.
+	hostWroteKey string
+	ctx          context.Context
 	// in is the task or unit it runs in; "" for the outermost.
 	in    string
 	start time.Time
@@ -1011,6 +1013,9 @@ func (r *Runner) gateStepPlacement(s config.Step, t *config.Task, taskName strin
 		if err != nil || why != "" {
 			return false, why, err
 		}
+		if why := r.hostWroteBefore(s, t); why != "" {
+			return false, why, nil
+		}
 		if !builtinGateGoCheck(s) {
 			return false, "gofmt is a local gate check", nil
 		}
@@ -1609,6 +1614,9 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	rec := r.recordForFrame(stats.KindStep, inner)
 	rec.Step, rec.Exit, rec.Reason = stats.StepText(source), code, reason
 	rec.Host, rec.Here, rec.Heavy = r.hostOf(inner), stepHere, heavy
+	if strings.HasPrefix(stepHere, WhyHostWrote) {
+		rec.HostWroteKey = inner.hostWroteKey
+	}
 	rec.Builtin, rec.BuiltinCostKnown = isBuiltin, builtinCostKnown
 	r.write(rec, use, r.frames[0].task)
 }
@@ -2658,6 +2666,10 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 // taskStep runs step s of task name and returns it as it ran: its {threads}
 // are those of the place a split gate picks for it.
 func (r *Runner) taskStep(ctx context.Context, name string, s config.Step, t *config.Task, args []string) (config.Step, error) {
+	currentFrame := r.frames[len(r.frames)-1]
+	previousHostWroteKey := currentFrame.hostWroteKey
+	currentFrame.hostWroteKey = r.hostWroteKey(s, t)
+	defer func() { currentFrame.hostWroteKey = previousHostWroteKey }()
 	if len(r.frames) > 0 && !r.gateSplit && r.frames[len(r.frames)-1].remote {
 		if why := r.hostWroteBefore(s, t); why != "" {
 			frame := r.frames[len(r.frames)-1]
@@ -2836,6 +2848,10 @@ func (r *Runner) chooseGateStepPlacement(s config.Step, t *config.Task, taskName
 // stepHere runs the gate's step s on this machine, its {threads} filled
 // with this machine's threads, after its host's path broke.
 func (r *Runner) stepHere(ctx context.Context, s config.Step, t *config.Task, args []string, builtin bool) error {
+	currentFrame := r.frames[len(r.frames)-1]
+	previousHostWroteKey := currentFrame.hostWroteKey
+	currentFrame.hostWroteKey = r.hostWroteKey(s, t)
+	defer func() { currentFrame.hostWroteKey = previousHostWroteKey }()
 	s, threads, err := r.threads(s, t)
 	if err != nil {
 		return err
@@ -2846,6 +2862,12 @@ func (r *Runner) stepHere(ctx context.Context, s config.Step, t *config.Task, ar
 // step runs s, its {threads} already filled unless the gate splits; threads is the thread count a
 // heavy task passes as GRAFT_THREADS.
 func (r *Runner) step(ctx context.Context, s config.Step, t *config.Task, args []string, threads string, builtin bool) (err error) {
+	currentFrame := r.frames[len(r.frames)-1]
+	previousHostWroteKey := currentFrame.hostWroteKey
+	if currentFrame.hostWroteKey == "" {
+		currentFrame.hostWroteKey = r.hostWroteKey(s, t)
+	}
+	defer func() { currentFrame.hostWroteKey = previousHostWroteKey }()
 	if s.Task == "" && r.gateSplit {
 		var finish func(error) error
 		if s, threads, finish, err = r.placeGateStep(ctx, s, t, args, builtin); err != nil {
@@ -3645,6 +3667,9 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	}
 	f := r.begin(ctx, ExecTask)
 	f.program = filepath.Base(argv[0])
+	if heavy && !innerGraft {
+		f.hostWroteKey = r.hostWroteKey(config.Step{Argv: argv, Source: strings.Join(argv, " ")}, t)
+	}
 	defer func() { r.end(f, err) }()
 	leave, err := r.prepareExec(ctx, f, t, dir, heavy && !innerGraft)
 	if err != nil {

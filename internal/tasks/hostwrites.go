@@ -248,7 +248,14 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 	why := WhyHostWrote + strings.Join(names, ", ")
 	r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode()}
 	taskName := r.hostWroteTaskName(task)
-	r.rememberHostWrote(r.hostWroteKeyOf(source, taskName), why)
+	key := ""
+	if len(r.frames) > 0 {
+		key = r.frames[len(r.frames)-1].hostWroteKey
+	}
+	if key == "" {
+		key = r.hostWroteMemoryKey(source, taskName)
+	}
+	r.rememberHostWrote(key, why)
 	return errors.Join(err, errHostWrote)
 }
 
@@ -260,37 +267,21 @@ func (r *Runner) takeHostWrote(name string) (hostWrote, string) {
 	return hw, fmt.Sprintf("graft: %s: %s exited %d and %s, running here", name, r.remoteHeavy.Host, hw.code, strings.Replace(hw.why, "wrote files on the host: ", "wrote files there: ", 1))
 }
 
-// hostWroteKey is the step text the memory of written files goes by: the
-// text its run here records.
+// hostWroteKey includes the unfilled step source, where the caller still has
+// the template, so a later run matches across different thread counts.
 func (r *Runner) hostWroteKey(s config.Step, t *config.Task) string {
 	if t != nil && t.Remote != nil {
 		return ""
 	}
 	taskName := r.hostWroteTaskName(t)
-	if s.Source == "" {
-		return r.hostWroteKeyOf(strings.Join(s.Argv, " "), taskName)
+	source := s.Source
+	if source == "" {
+		source = strings.Join(s.Argv, " ")
 	}
-	return r.hostWroteKeyOf(s.Source, taskName)
+	return r.hostWroteMemoryKey(source, taskName)
 }
 
-func (r *Runner) hostWroteKeyOf(source, task string) string {
-	if task != "" && r.Config != nil {
-		if configured := r.Config.Tasks[task]; configured != nil {
-			for _, step := range configured.Run {
-				if strings.Contains(step.Source, config.ThreadsPlaceholder) {
-					for _, remote := range []bool{true, false} {
-						if filled, _, err := r.threadsForLocation(step, configured, remote); err == nil && filled.Source == source {
-							source = step.Source
-							break
-						}
-					}
-					if source == step.Source {
-						break
-					}
-				}
-			}
-		}
-	}
+func (r *Runner) hostWroteMemoryKey(source, task string) string {
 	if task == "" {
 		return r.project() + "\x00" + stats.StepText(source)
 	}
@@ -329,13 +320,16 @@ func (r *Runner) loadHostWroteMemory() {
 	if err == nil {
 		var records []stats.Record
 		records, _, err = stats.LoadTailMatching(path, gateStatsTailBytes, WhyHostWrote)
-		// Only a run here has a here reason; a task's line, no step text,
-		// keys no step.
+		// Only a run here has a here reason; new records carry the key of the
+		// unfilled source, and older records fall back to their recorded text.
 		for i := range records {
 			if rec := &records[i]; strings.HasPrefix(rec.Here, WhyHostWrote) {
-				key := rec.Project + "\x00" + stats.StepText(rec.Step)
-				if rec.Task != "" && rec.Task != ExecTask {
-					key = rec.Project + "\x00" + rec.Task + "\x00" + stats.StepText(rec.Step)
+				key := rec.HostWroteKey
+				if key == "" {
+					key = rec.Project + "\x00" + stats.StepText(rec.Step)
+					if rec.Task != "" && rec.Task != ExecTask {
+						key = rec.Project + "\x00" + rec.Task + "\x00" + stats.StepText(rec.Step)
+					}
 				}
 				r.hostWroteMemory[key] = rec.Here
 			}
