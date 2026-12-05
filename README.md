@@ -75,6 +75,7 @@ remote_heavy:
   host: pc
   up: [scripts/remote.sh, up]
   run: [scripts/remote.sh, run]
+  git: false                    # set true when run carries the tree's Git metadata
   load: [ssh, -o, BatchMode=yes, pc, cat, /proc/loadavg] # optional: prints the host's load average
   threads: 16
   when: busy                    # default for user config; also: always
@@ -537,15 +538,14 @@ go to the host unless one of their steps needs this machine, and a gate is
 split by step whether this machine is busy or not (see below). A step needs
 this machine, and its task or exec stays here saying which step and why,
 when it is an install or service step; runs `docker`, `podman`,
-`docker-compose`, `nerdctl`, `systemctl`, `journalctl`, `sudo`, `git` (the
-host's copy of the tree has no `.git`), `graft` or `worker` (they place their
+`docker-compose`, `nerdctl`, `systemctl`, `journalctl`, `sudo`, `graft` or `worker` (they place their
 own heavy work), `ssh`, `scp`, `rsync`, `curl`, `wget` (the host runs
 without network), `psql`, `pg_dump`, `mysql` or `redis-cli`, as its program,
 as a word of its arguments or of its shell text; runs a program under the
 home directory outside the tree (the host hides the home directory: tools in
 `~/go/bin` or `~/bin`), except `go`, `gofmt` and a `glint check` whose copy
 install recorded for the host (otherwise it says which hashes differ); names
-`~`, `$HOME`, the tree's `.git` or an absolute path outside the work tree
+`~`, `$HOME` or an absolute path outside the work tree
 other than the system's (`/usr/`, `/bin/`, `/etc/`, `/dev/null`, …);
 redirects output to a
 file (`> out`, `>> bin/log`; not to a device, `&2` or a `$variable`'s file);
@@ -559,17 +559,41 @@ script a shell or a path runs, the Makefile `make` reads, and skips their
 comments; it follows sourced files named plainly or by the script's own
 directory (`. "$(dirname "$0")/lib.sh"`) and plainly launched shell scripts up to eight
 levels, without following cycles. It also reads a script file passed to
-Python, Node, Perl or Ruby. The host runs `git` normally; when it exits 128
-with “not a git repository”, its marker is absent from the step output, graft reruns it here and
-remembers that reason in stats. A Go test that itself reads `.git` still
-cannot see it on the host. This reading is a quick filter of what
-is plainly bound here. What a step on the host writes stays there (`worker
-pc` brings nothing back), so graft does not trust the text for that: on the
-host a step of a task without `remote:` and an exec run under a wrapper
-that, after the step, lists the files of the tree whose status changed
-since a stamp made before it (`find -cnewer`, so that a copy keeping its old
-time counts too), and adds them to stderr on lines graft takes out of the
-output. Left out are caches no run here needs and tools make again:
+Python, Node, Perl or Ruby.
+
+With `remote_heavy.git: false` (the default), graft treats references to
+`git` and `.git` in the text it reads as a reason to run here. A host
+wrapper intercepts Git found through `PATH`. If Git exits 128 with “not a
+git repository” and its working directory (after `-C`), `GIT_DIR` or
+`GIT_WORK_TREE` is inside the copy, graft reruns the step here and remembers
+the reason in stats. Graft removes the wrapper's marker from the step
+output. Only records for the current Git detection rule are reused. A step
+that reads the tree's metadata directly, calls Git by absolute path, or
+launches a script in a form the text filter cannot follow may give a
+different result on the host. This includes Go tests that read `.git`.
+
+Set `remote_heavy.git: true` when `run` carries the tree's Git metadata.
+For example, if the project's transfer script accepts a flag to include
+that metadata:
+
+```yaml
+remote_heavy:
+  host: pc
+  up: [scripts/remote.sh, up]
+  run: [scripts/remote.sh, run, --with-git, --tree, "{root}", --]
+  git: true
+  when: always
+```
+
+Graft then skips the checks for `git` and `.git` in script text, leaves the
+step's Git on `PATH` as provided by the host, and ignores remembered Git
+lookups. Steps that read the metadata follow the ordinary placement rules.
+
+A step's writes stay on the host. For an exec or a task without `remote:`,
+the wrapper lists files in the tree whose status changed since a stamp
+made before the step (`find -cnewer`, so a copy keeping its old time counts
+too). It adds the list to stderr on lines graft removes from the output.
+Left out are caches no run here needs and tools make again:
 `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`,
 `node_modules/.cache` and `.eslintcache`. The wrapper compares tree paths
 before and after the step as well as listing changed files, so new empty
@@ -606,6 +630,7 @@ remote_heavy:
   host: pc                       # the machine, in graft's lines and in stats
   up: [scripts/remote.sh, up]          # exits 0 when the host takes commands, within 30s
   run: [scripts/remote.sh, run]        # runs the appended argv on the host from the work tree root; with {root}, from the step's directory
+  git: false                     # set true when run carries the tree's Git metadata
   load: [ssh, -o, BatchMode=yes, pc, cat, /proc/loadavg] # optional: host 1-minute load, read at the start and every 5s
   threads: 16                    # {threads}, GRAFT_THREADS, GOMAXPROCS and -p there; 0 leaves them unset, the caller's -p too, and refuses {threads}
   when: always                   # project default; user config defaults to busy
@@ -686,9 +711,8 @@ nothing of this machine (the list above; other steps of a multi-step task
 stay here, as below), at no price comparison: the price here leaves out the
 wait for this machine. Its line reads `graft: gate: <what> on pc, the rest
 waits for this machine once`. The gate's own process and shell steps
-(`gate:` of `.graft.yaml`) run here as under `when: busy`: they check this
-tree, often by what the host's copy has not (`.git`), and pass or fail
-there for that alone. The built-in gofmt, staticcheck and lex checks,
+(`gate:` of `.graft.yaml`) run here as under `when: busy` to check the
+local tree. The built-in gofmt, staticcheck and lex checks,
 install and service steps and bound steps run here under one admission, as
 below. A gate's step that wrote files on the host runs again here at once,
 and the gate's later steps still go; a step the host refused (`broken_exit`)

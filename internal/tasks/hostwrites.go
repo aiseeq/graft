@@ -24,6 +24,9 @@ const WhyHostWrote = "wrote files on the host: "
 
 const WhyHostGit = "used git on the host: "
 
+// hostGitRule changes when previously recorded Git lookups should be tried again.
+const hostGitRule = 2
+
 func rememberedHostReason(why string) bool {
 	return strings.HasPrefix(why, WhyHostWrote) || strings.HasPrefix(why, WhyHostGit)
 }
@@ -38,6 +41,97 @@ const hostGitMarker = "\x1egraft-host-git:"
 // rest.
 const hostWroteShown = 20
 
+const hostTempScript = `g=$(mktemp -d) || { echo "graft: host: mktemp failed" >&2; exit 125; }
+trap 'rm -rf "$g"' EXIT HUP INT TERM
+g=$(CDPATH= cd -P -- "$g" && pwd -P) || exit 125
+`
+
+// hostGitSetupScript embeds host paths as shell literals so the stub keeps
+// working when a command clears its environment or changes directory.
+const hostGitSetupScript = `write_git_stub() {
+  gitbin=$(command -v git 2>/dev/null)
+  case "$gitbin" in
+    /*|'') ;;
+    *) gitbin="$(pwd -P)/$gitbin";;
+  esac
+  root=$(CDPATH= cd -P -- "$r" && pwd -P) || return 1
+  gm=$g/git-markers
+  : >"$gm" || return 1
+  {
+    printf '#!/bin/sh\n'
+    shell_assignment gitbin "$gitbin"
+    shell_assignment root "$root"
+    shell_assignment markers "$gm"
+    cat <<'GRAFT_GIT'
+under_root() {
+  case "$(realpath -m -- "$1")" in
+    "$root"|"${root%/}"/*) return 0;;
+  esac
+  return 1
+}
+
+looks_in_tree() (
+  git_dir=${GIT_DIR:-}
+  work_tree=${GIT_WORK_TREE:-}
+  CDPATH=
+  # Git applies leading -C options in order. Repository paths are relative
+  # to the resulting directory, and explicit options override the environment.
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -C)
+        [ "$#" -ge 2 ] || return 1
+        case "$2" in
+          '') ;;
+          /*) cd -P -- "$2" || return 1;;
+          *) cd -P -- "./$2" || return 1;;
+        esac
+        shift;;
+      --git-dir=*) git_dir=${1#*=};;
+      --work-tree=*) work_tree=${1#*=};;
+      --git-dir|--work-tree|-c|--config-env|--namespace)
+        [ "$#" -ge 2 ] || return 1
+        case "$1" in
+          --git-dir) git_dir=$2;;
+          --work-tree) work_tree=$2;;
+        esac
+        shift;;
+      --|[!-]*) break;;
+    esac
+    shift
+  done
+  under_root . || { [ -n "$git_dir" ] && under_root "$git_dir"; } ||
+    { [ -n "$work_tree" ] && under_root "$work_tree"; }
+)
+
+if [ -z "$gitbin" ]; then echo 'git: command not found' >&2; exit 127; fi
+e=$markers.stderr.$$
+"$gitbin" "$@" 2>"$e"
+c=$?
+if [ "$c" -eq 128 ] && grep -Fq 'not a git repository' "$e" &&
+   ! { [ "$#" -eq 2 ] && [ "$1" = rev-parse ] && [ "$2" = --local-env-vars ]; } &&
+   looks_in_tree "$@"; then
+  printf '\036graft-host-git:%s\n' "$*" >>"$markers"
+fi
+cat "$e" >&2
+rm -f "$e"
+exit "$c"
+GRAFT_GIT
+  } >"$g/git" || return 1
+  chmod +x "$g/git"
+}
+
+shell_assignment() {
+  printf "%s='" "$1"
+  printf '%s' "$2" | sed "s/'/'\\\\''/g"
+  printf "'\n"
+}
+
+if [ "$detect_git" = yes ]; then
+  write_git_stub || { echo "graft: host: git wrapper failed" >&2; exit 125; }
+  export PATH=$g:$PATH
+fi
+`
+
 // hostWrapScript runs a step on the user's host and then lists the files of
 // the tree ($1) it created or changed: their status changed after the stamp,
 // made before the step (a tick later, so that a coarse clock does not give a
@@ -46,52 +140,32 @@ const hostWroteShown = 20
 // Python's bytecode and the caches of pytest, mypy, ruff, ESLint and of
 // tools under node_modules/.cache. A listing that fails lists its error, so
 // the step runs here. The step's exit is the wrapper's.
-var hostWrapScript = `r=$1; shift
-g=$(mktemp -d) || { echo "graft: host: mktemp failed" >&2; exit 125; }
-trap 'rm -rf "$g"' EXIT HUP INT TERM
-gm=$g/git-markers
-: >"$gm" || { echo "graft: host: git marker file failed" >&2; exit 125; }
-gitbin=${GRAFT_HOST_GIT_REAL:-}
-[ -n "$gitbin" ] || gitbin=$(command -v git 2>/dev/null)
-cat >"$g/git" <<'GRAFT_GIT'
-#!/bin/sh
-if [ -z "$GRAFT_HOST_GIT_REAL" ]; then echo 'git: command not found' >&2; exit 127; fi
-e=$GRAFT_HOST_GIT_STDERR.$$
-"$GRAFT_HOST_GIT_REAL" "$@" 2>"$e"
-c=$?
-if [ "$c" -eq 128 ] && grep -Fq 'not a git repository' "$e" && ! { [ "$#" -eq 2 ] && [ "$1" = rev-parse ] && [ "$2" = --local-env-vars ]; }; then
-  printf '\036graft-host-git:%s\n' "$*" >>"$GRAFT_HOST_GIT_MARKERS"
-fi
-cat "$e" >&2
-rm -f "$e"
-exit "$c"
-GRAFT_GIT
-chmod +x "$g/git" || { echo "graft: host: git wrapper failed" >&2; exit 125; }
+var hostWrapScript = `r=$1; detect_git=$2; shift 2
+` + hostTempScript + hostGitSetupScript + `
 escape_find_pattern() {
   printf '%s' "$1" | sed 's/[][\\*?]/\\&/g'
 }
-m=$(mktemp) || { echo "graft: host: mktemp failed" >&2; exit 125; }
+m=$g/stamp
 l=$m.l; b=$m.b; a=$m.a; o=$m.o; x=$m.x; y=$m.y; e=$m.e
-pm=$(escape_find_pattern "$m")
-pl=$(escape_find_pattern "$l"); pb=$(escape_find_pattern "$b"); pa=$(escape_find_pattern "$a"); po=$(escape_find_pattern "$o"); px=$(escape_find_pattern "$x"); py=$(escape_find_pattern "$y"); pe=$(escape_find_pattern "$e")
+pg=$(escape_find_pattern "$g")
 : >"$l"; : >"$b"; : >"$a"; : >"$o"; : >"$x"; : >"$y"; : >"$e"
 sleep 0.05
 touch "$m" || { echo "graft: host: timestamp failed" >&2; exit 125; }
-find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$pm" ! -path "$pl" ! -path "$pb" ! -path "$pa" ! -path "$po" ! -path "$px" ! -path "$py" ! -path "$pe" -print >"$x" 2>"$e"
+find "$r" \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache -print >"$x" 2>"$e"
 q=$?; sort "$x" >"$b" 2>>"$e"; z=$?
 failed=
 [ "$q" -eq 0 ] || failed="find before"
 [ "$z" -eq 0 ] || failed="$failed sort before"
 sleep 0.05
-GRAFT_HOST_GIT_MARKERS="$gm" GRAFT_HOST_GIT_REAL="$gitbin" GRAFT_HOST_GIT_STDERR="$g/git-stderr" PATH="$g:$PATH" "$@"
+"$@"
 c=$?
-cat "$gm" >&2
-find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$pm" ! -path "$pl" ! -path "$pb" ! -path "$pa" ! -path "$po" ! -path "$px" ! -path "$py" ! -path "$pe" -print >"$x" 2>"$e"
+[ "$detect_git" != yes ] || cat "$gm" >&2
+find "$r" \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache -print >"$x" 2>"$e"
 q=$?; sort "$x" >"$a" 2>>"$e"; z=$?
 [ "$q" -eq 0 ] || failed="$failed find after"
 [ "$z" -eq 0 ] || failed="$failed sort after"
 if [ -z "$failed" ]; then
-  find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache ! -path "$pm" ! -path "$pl" ! -path "$pb" ! -path "$pa" ! -path "$po" ! -path "$px" ! -path "$py" ! -path "$pe" -cnewer "$m" -print >"$o" 2>"$e"
+  find "$r" \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache -cnewer "$m" -print >"$o" 2>"$e"
   q=$?; [ "$q" -eq 0 ] || failed="$failed find changed"
   comm -13 "$b" "$a" >"$x" 2>>"$e"; q=$?
   [ "$q" -eq 0 ] || failed="$failed comm added"
@@ -123,36 +197,17 @@ else
     [ ! -s "$e" ] || cat "$e" >>"$l"
   else mv "$o" "$l"; fi
 fi
-rm -f "$e" "$x" "$y"
 n=$(wc -l <"$l")
 head -n ` + fmt.Sprint(hostWroteShown) + ` "$l" | while IFS= read -r f; do printf '\036graft-host-wrote:%s\n' "$f" >&2; done
 if [ "$n" -gt ` + fmt.Sprint(hostWroteShown) + ` ]; then printf '\036graft-host-wrote:and %s more\n' $((n - ` + fmt.Sprint(hostWroteShown) + `)) >&2; fi
-rm -f "$m" "$l" "$b" "$a" "$o" "$x" "$y" "$e"
 exit $c`
 
 // hostGitWrapScript puts the same git stub in PATH when run cannot name the
-// tree root and file changes therefore cannot be listed.
-var hostGitWrapScript = `g=$(mktemp -d) || { echo "graft: host: mktemp failed" >&2; exit 125; }
-trap 'rm -rf "$g"' EXIT HUP INT TERM
-gm=$g/git-markers
-: >"$gm" || { echo "graft: host: git marker file failed" >&2; exit 125; }
-gitbin=${GRAFT_HOST_GIT_REAL:-}
-[ -n "$gitbin" ] || gitbin=$(command -v git 2>/dev/null)
-cat >"$g/git" <<'GRAFT_GIT'
-#!/bin/sh
-if [ -z "$GRAFT_HOST_GIT_REAL" ]; then echo 'git: command not found' >&2; exit 127; fi
-e=$GRAFT_HOST_GIT_STDERR.$$
-"$GRAFT_HOST_GIT_REAL" "$@" 2>"$e"
-c=$?
-if [ "$c" -eq 128 ] && grep -Fq 'not a git repository' "$e" && ! { [ "$#" -eq 2 ] && [ "$1" = rev-parse ] && [ "$2" = --local-env-vars ]; }; then
-  printf '\036graft-host-git:%s\n' "$*" >>"$GRAFT_HOST_GIT_MARKERS"
-fi
-cat "$e" >&2
-rm -f "$e"
-exit "$c"
-GRAFT_GIT
-chmod +x "$g/git" || { echo "graft: host: git wrapper failed" >&2; exit 125; }
-GRAFT_HOST_GIT_MARKERS="$gm" GRAFT_HOST_GIT_REAL="$gitbin" GRAFT_HOST_GIT_STDERR="$g/git-stderr" PATH="$g:$PATH" "$@"
+// tree root and file changes therefore cannot be listed. These steps start
+// in the copy's root.
+const hostGitWrapScript = `r=$(pwd -P); detect_git=yes
+` + hostTempScript + hostGitSetupScript + `
+"$@"
 c=$?
 cat "$gm" >&2
 exit $c`
@@ -179,15 +234,20 @@ func (r *Runner) wrapsHostWrites(t *config.Task) bool {
 // wrapsHostGit reports whether git calls from this user's PC step must be
 // detected, including eligible go checks whose run does not name {root}.
 func (r *Runner) wrapsHostGit(t *config.Task) bool {
-	return r.userRemote && r.pcFirst() && (t == nil || t.Remote == nil)
+	return !r.hostHasGit() && r.userRemote && r.pcFirst() && (t == nil || t.Remote == nil)
 }
 
 // hostCommand is words, run's and its env's, with cmd's command line for the
 // host appended, under hostWrapScript when wrapsHostWrites.
 func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task) *exec.Cmd {
+	detectGit := r.wrapsHostGit(t)
 	if r.wrapsHostWrites(t) {
-		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root)
-	} else if r.wrapsHostGit(t) {
+		git := "no"
+		if detectGit {
+			git = "yes"
+		}
+		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, git)
+	} else if detectGit {
 		words = append(words, "sh", "-c", hostGitWrapScript, "graft-host-git")
 	} else {
 		words = append(words, r.hostArgs(cmd)...)
@@ -198,7 +258,7 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 	if r.hostLists == nil {
 		r.hostLists = map[*exec.Cmd]*hostWrites{}
 	}
-	r.hostLists[remote] = &hostWrites{}
+	r.hostLists[remote] = &hostWrites{detectGit: detectGit}
 	return remote
 }
 
@@ -206,10 +266,11 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 // files they name. A line may come in pieces: the bytes that may start one
 // wait for the next write.
 type hostWrites struct {
-	dst   io.Writer
-	held  []byte
-	files []string
-	git   []string
+	dst       io.Writer
+	held      []byte
+	files     []string
+	git       []string
+	detectGit bool
 }
 
 func (w *hostWrites) Write(p []byte) (int, error) {
@@ -225,11 +286,12 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 			}
 			continue
 		}
-		if len(w.held) < len(hostWroteMarker) && (strings.HasPrefix(hostWroteMarker, string(w.held)) || strings.HasPrefix(hostGitMarker, string(w.held))) {
+		if len(w.held) < len(hostWroteMarker) && (strings.HasPrefix(hostWroteMarker, string(w.held)) ||
+			w.detectGit && strings.HasPrefix(hostGitMarker, string(w.held))) {
 			return len(p), nil // the rest of a marker may come
 		}
 		marker := hostWroteMarker
-		if bytes.HasPrefix(w.held, []byte(hostGitMarker)) {
+		if w.detectGit && bytes.HasPrefix(w.held, []byte(hostGitMarker)) {
 			marker = hostGitMarker
 		}
 		if !bytes.HasPrefix(w.held, []byte(marker)) {
@@ -270,7 +332,7 @@ func (w *hostWrites) flush() error {
 		w.held = nil
 		return nil
 	}
-	if bytes.HasPrefix(w.held, []byte(hostGitMarker)) {
+	if w.detectGit && bytes.HasPrefix(w.held, []byte(hostGitMarker)) {
 		w.git = append(w.git, string(w.held[len(hostGitMarker):]))
 		w.held = nil
 		return nil
@@ -415,8 +477,8 @@ func (r *Runner) hostWroteTaskName(task *config.Task) string {
 	return ""
 }
 
-// hostWroteBefore is why step s of t runs here because a run of it wrote
-// files on the host, by the stats of this project; "" when none did.
+// hostWroteBefore is why step s of t runs here after a run of it wrote
+// files or could not use the tree's Git repository on the host.
 func (r *Runner) hostWroteBefore(s config.Step, t *config.Task) string {
 	if r.hostWroteMemory == nil {
 		r.loadHostWroteMemory()
@@ -428,7 +490,32 @@ func (r *Runner) hostWroteBefore(s config.Step, t *config.Task) string {
 	if why := r.hostWroteMemory[key]; why != "" {
 		return why
 	}
-	return r.hostWroteMemory[r.legacyHostWroteMemoryKey(s, r.hostWroteTaskName(t))]
+	legacy := r.legacyHostWroteMemoryKey(s, r.hostWroteTaskName(t))
+	if why := r.hostWroteMemory[legacy]; why != "" {
+		return why
+	}
+	why := r.hostGitMemory[key]
+	if why == "" {
+		why = r.hostGitMemory[legacy]
+	}
+	if why == "" {
+		return ""
+	}
+	rh := r.remoteHeavy
+	if rh == nil {
+		// An exec checks memory before placing its step, and a gate that
+		// runs here whole can still renew a step's memory.
+		var err error
+		rh, _, err = RemoteHeavySettings(r.Config)
+		if err != nil {
+			fmt.Fprintf(r.Stderr, "graft: reading remote_heavy for Git memory: %v\n", err)
+			why = ""
+		}
+	}
+	if rh != nil && rh.Git {
+		return ""
+	}
+	return why
 }
 
 // loadHostWroteMemory reads the steps that ran here for having written files
@@ -436,6 +523,7 @@ func (r *Runner) hostWroteBefore(s config.Step, t *config.Task) string {
 // that keeps writing is not forgotten.
 func (r *Runner) loadHostWroteMemory() {
 	r.hostWroteMemory = map[string]string{}
+	r.hostGitMemory = map[string]string{}
 	path, err := stats.Path()
 	if err == nil {
 		var records []stats.Record
@@ -443,15 +531,21 @@ func (r *Runner) loadHostWroteMemory() {
 		// Only a run here has a here reason; new records carry the key of the
 		// unfilled source, and older records fall back to their recorded text.
 		for i := range records {
-			if rec := &records[i]; rememberedHostReason(rec.Here) {
-				key := rec.HostWroteKey
-				if key == "" {
-					key = rec.Project + "\x00" + stats.StepText(rec.Step)
-					if rec.Task != "" && rec.Task != ExecTask {
-						key = rec.Project + "\x00" + rec.Task + "\x00" + stats.StepText(rec.Step)
-					}
+			rec := &records[i]
+			if rec.Kind != stats.KindStep || !rememberedHostReason(rec.Here) {
+				continue
+			}
+			key := rec.HostWroteKey
+			if key == "" {
+				key = rec.Project + "\x00" + stats.StepText(rec.Step)
+				if rec.Task != "" && rec.Task != ExecTask {
+					key = rec.Project + "\x00" + rec.Task + "\x00" + stats.StepText(rec.Step)
 				}
+			}
+			if strings.HasPrefix(rec.Here, WhyHostWrote) {
 				r.hostWroteMemory[key] = rec.Here
+			} else if rec.HostGitRule == hostGitRule {
+				r.hostGitMemory[key] = rec.Here
 			}
 		}
 	}
@@ -465,6 +559,10 @@ func (r *Runner) loadHostWroteMemory() {
 func (r *Runner) rememberHostWrote(key, why string) {
 	if r.hostWroteMemory == nil {
 		r.loadHostWroteMemory()
+	}
+	if strings.HasPrefix(why, WhyHostGit) {
+		r.hostGitMemory[key] = why
+		return
 	}
 	r.hostWroteMemory[key] = why
 }

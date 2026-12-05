@@ -208,6 +208,7 @@ type Runner struct {
 	hostLists       map[*exec.Cmd]*hostWrites
 	hostWrote       hostWrote
 	hostWroteMemory map[string]string
+	hostGitMemory   map[string]string
 	gateCosts       *gateStepCosts
 	glintMu         sync.Mutex
 	glintCopies     map[string]glintCopyCheck
@@ -1066,8 +1067,7 @@ func (r *Runner) gateStepPlacement(s config.Step, t *config.Task, taskName strin
 func (r *Runner) gateTaskStepHere(s config.Step, t *config.Task, taskName string) string {
 	switch {
 	case taskName == stats.GateTask && !remoteVouched(t):
-		// The gate's own steps check this tree, often by what the host's
-		// copy does not have (.git): they run here under when: always too.
+		// The gate's own steps check the local tree under when: always too.
 		return "only built-in go vet and go fix -diff steps can use user remote_heavy"
 	case !r.gateTaskMayGo(t):
 		return "the gate only sends steps of remote: true tasks to user remote_heavy"
@@ -1616,6 +1616,9 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	rec.Host, rec.Here, rec.Heavy = r.hostOf(inner), stepHere, heavy
 	if rememberedHostReason(stepHere) {
 		rec.HostWroteKey = inner.hostWroteKey
+	}
+	if strings.HasPrefix(stepHere, WhyHostGit) {
+		rec.HostGitRule = hostGitRule
 	}
 	rec.Builtin, rec.BuiltinCostKnown = isBuiltin, builtinCostKnown
 	r.write(rec, use, r.frames[0].task)

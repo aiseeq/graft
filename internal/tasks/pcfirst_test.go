@@ -40,7 +40,23 @@ func newPCFirst(t *testing.T) *pcFirst {
 		`[ -e '`+p.refuseAt+`' ] && [ "$(wc -l < '`+p.calls+`')" -ge "$(cat '`+p.refuseAt+`')" ] && touch '`+p.broken+`'`+"\n"+
 		`[ -e '`+p.broken+`' ] && { echo "hostA queue longer than 3m" >&2; exit 125; }`+"\n"+`exec "$@"`+"\n")
 	writeTestFile(t, p.noRootRun, `{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'`+"\n"+`exec "$@"`+"\n")
-	writeTestFile(t, p.snapshotRun, `{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'; root=$2; shift 3; snapshot=$(mktemp -d); trap 'rm -rf "$snapshot"' EXIT; cp -a "$root/." "$snapshot/"; rm -rf "$snapshot/.git"; args=("$@"); for i in "${!args[@]}"; do [ "${args[$i]}" = "$root" ] && args[$i]="$snapshot"; done; cd "$snapshot"; "${args[@]}"; exit $?`+"\n")
+	writeTestFile(t, p.snapshotRun, `set -e
+with_git=
+if [ "$1" = --with-git ]; then with_git=1; shift; fi
+root=$2
+shift 3
+{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'
+snapshot=$(mktemp -d)
+trap 'rm -rf "$snapshot"' EXIT
+cp -a "$root/." "$snapshot/"
+[ -n "$with_git" ] || rm -rf "$snapshot/.git"
+args=("$@")
+for i in "${!args[@]}"; do
+  if [ "${args[$i]}" = "$root" ]; then args[$i]="$snapshot"; fi
+done
+cd "$snapshot"
+"${args[@]}"
+`)
 	cfgDir := t.TempDir()
 	writeTestFile(t, filepath.Join(cfgDir, "graft", "config.yaml"),
 		"remote_heavy: {host: hostA, up: [/bin/true], run: [sh, '"+p.run+"', --tree, '{root}', --], threads: 4, when: always}\n")

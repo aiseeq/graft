@@ -621,6 +621,10 @@ func (r *Runner) runNamesRoot() bool {
 	return slices.ContainsFunc(r.remoteHeavy.Run, func(w string) bool { return strings.Contains(w, config.RootPlaceholder) })
 }
 
+func (r *Runner) hostHasGit() bool {
+	return r.remoteHeavy != nil && r.remoteHeavy.Git
+}
+
 // PassEnvEnv names, comma-separated, the caller's variables a step on
 // remote_heavy's host gets besides the task's env: graft exec --env sets it,
 // for the grafts the command starts too.

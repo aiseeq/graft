@@ -21,6 +21,8 @@ type RemoteHeavy struct {
 	// root filled in; without {root} a task run in a subdirectory stays
 	// on this machine.
 	Run []string `yaml:"run"`
+	// Git says Run carries the work tree's Git metadata with the tree.
+	Git bool `yaml:"git"`
 	// Load prints the host's /proc/loadavg line; nil leaves host load unknown.
 	Load []string `yaml:"load"`
 	// Threads fills {threads} and GRAFT_THREADS of a step run there; 0
