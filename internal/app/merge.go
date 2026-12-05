@@ -91,6 +91,11 @@ func (a *App) Merge(ctx context.Context, o MergeOptions) (mergeErr error) {
 	}
 	before = strings.TrimSpace(before)
 	var moved string
+	if mergeCarryFailpoint != nil {
+		if err := mergeCarryFailpoint("repo-lock-pending-check"); err != nil {
+			return err
+		}
+	}
 	mergeErr = a.withLock(ctx, repoLock(repo), cfg, "graft merge", func() error { return a.mergeLocked(ctx, repo, cfg, o, &moved) })
 	if moved != "" && moved != before {
 		a.runMergeAfter(ctx, repo, moved)
@@ -314,6 +319,9 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 		return fmt.Errorf("setting GIT_NO_REPLACE_OBJECTS: %w", err)
 	}
 	st := &mergeState{a: a, ctx: ctx, repo: repo, cfg: cfg, opts: o, moved: moved}
+	if err := refusePendingMergeCarry(repo); err != nil {
+		return err
+	}
 	if err := st.validateRequest(); err != nil {
 		return err
 	}

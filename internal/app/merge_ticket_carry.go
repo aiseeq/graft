@@ -228,35 +228,75 @@ func mergeTicketBytes(b, w, r []byte) (result []byte, retErr error) {
 	if !errors.As(e, &ee) || ee.ExitCode() != 1 {
 		return nil, fmt.Errorf("git merge-file: %w: %s", e, stderr.String())
 	}
-	return mergeTicketAppendConflict(b, w, out.Bytes())
+	return mergeTicketAppendConflict(b, w, r, max+1, out.Bytes())
 }
 
-func mergeTicketAppendConflict(base, work, conflicted []byte) ([]byte, error) {
+func mergeTicketAppendConflict(base, work, result []byte, markerSize int, conflicted []byte) ([]byte, error) {
 	if !hasFinalTicketJournal(base) {
 		return nil, errors.New("ticket conflict is outside final journal section")
 	}
-	prefix, wpart, rpart, err := splitTicketConflict(conflicted)
+	prefix, wpart, rpart, err := splitTicketConflict(conflicted, markerSize)
 	if err != nil {
 		return nil, err
 	}
-	wpart = bytes.ReplaceAll(wpart, []byte("\r\r\n"), []byte("\r\n"))
-	rpart = bytes.ReplaceAll(rpart, []byte("\r\r\n"), []byte("\r\n"))
-	if !bytes.HasSuffix(prefix, []byte("\n")) && len(prefix) > 0 {
-		prefix = append(prefix, '\n')
+	wTail, okW := sourceConflictTail(wpart, work)
+	rTail, okR := sourceConflictTail(rpart, result)
+	if !okW || !okR {
+		return nil, errors.New("ticket conflict insertions do not match source file tails")
 	}
-	merged := append(prefix, rpart...)
-	merged = append(merged, wpart...)
-	if !bytes.HasSuffix(work, []byte("\n")) {
-		merged = bytes.TrimSuffix(merged, []byte("\n"))
-		if bytes.HasSuffix(work, []byte("\r")) {
-			if bytes.HasSuffix(merged, []byte("\r\r")) {
-				merged = merged[:len(merged)-1]
-			}
+	wlen, rlen := len(wTail), len(rTail)
+	wpart, rpart = wTail, rTail
+	mergedPrefix, err := mergeTicketPrefix(base, work[:len(work)-wlen], result[:len(result)-rlen])
+	if err != nil || !bytes.Equal(prefix, mergedPrefix) {
+		return nil, errors.New("ticket conflict prefix does not match merged source prefixes")
+	}
+	merged := append([]byte(nil), prefix...)
+	merged = append(merged, rpart...)
+	if len(rpart) > 0 && !bytes.HasSuffix(rpart, []byte("\n")) && len(wpart) > 0 {
+		if bytes.HasSuffix(result, []byte("\r\n")) || bytes.Contains(result, []byte("\r\n")) {
+			merged = append(merged, '\r', '\n')
 		} else {
-			merged = bytes.TrimSuffix(merged, []byte("\r"))
+			merged = append(merged, '\n')
 		}
 	}
+	merged = append(merged, wpart...)
 	return merged, nil
+}
+
+func mergeTicketPrefix(base, work, result []byte) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "graft-merge-prefix-")
+	if err != nil {
+		return nil, fmt.Errorf("create ticket prefix merge temp dir: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	paths := []string{filepath.Join(dir, "work"), filepath.Join(dir, "base"), filepath.Join(dir, "result")}
+	for i, data := range [][]byte{work, base, result} {
+		if err := os.WriteFile(paths[i], data, carryFileMode); err != nil {
+			return nil, fmt.Errorf("write ticket prefix merge input: %w", err)
+		}
+	}
+	cmd := exec.Command("git", "merge-file", "--stdout", paths[0], paths[1], paths[2])
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("merge ticket prefixes: %w: %s", err, stderr.String())
+	}
+	return out.Bytes(), nil
+}
+
+func sourceConflictTail(parsed, source []byte) ([]byte, bool) {
+	if bytes.HasSuffix(source, parsed) {
+		return append([]byte(nil), parsed...), true
+	}
+	for _, trim := range [][]byte{[]byte("\n"), []byte("\r\n")} {
+		if bytes.HasSuffix(parsed, trim) {
+			candidate := parsed[:len(parsed)-len(trim)]
+			if bytes.HasSuffix(source, candidate) {
+				return append([]byte(nil), candidate...), true
+			}
+		}
+	}
+	return nil, false
 }
 
 func hasFinalTicketJournal(base []byte) bool {
@@ -270,20 +310,23 @@ func hasFinalTicketJournal(base []byte) bool {
 	return last == "Журнал"
 }
 
-func splitTicketConflict(conflicted []byte) ([]byte, []byte, []byte, error) {
+func splitTicketConflict(conflicted []byte, markerSize int) ([]byte, []byte, []byte, error) {
 	lines := strings.SplitAfter(string(conflicted), "\n")
 	start, end, baseStart, sep := -1, -1, -1, -1
-	conflicts := 0
+	markers := 0
 	for i, l := range lines {
 		x := strings.TrimSuffix(strings.TrimSuffix(l, "\n"), "\r")
-		if carryMarkerLabel(x, '<') {
-			conflicts++
+		if carryMarkerLabel(x, '<', markerSize) {
+			markers++
 			start = i
-		} else if start >= 0 && carryMarkerLabel(x, '|') {
+		} else if carryMarkerLabel(x, '|', markerSize) {
+			markers++
 			baseStart = i
-		} else if start >= 0 && carryMarkerSeparator(x) {
+		} else if carryMarkerSeparator(x, markerSize) {
+			markers++
 			sep = i
-		} else if start >= 0 && carryMarkerLabel(x, '>') {
+		} else if carryMarkerLabel(x, '>', markerSize) {
+			markers++
 			end = i
 		}
 	}
@@ -291,7 +334,7 @@ func splitTicketConflict(conflicted []byte) ([]byte, []byte, []byte, error) {
 	if lastLine > 0 && lines[lastLine] == "" {
 		lastLine--
 	}
-	if conflicts != 1 || start < 0 || end != lastLine || baseStart < 0 || sep < baseStart || end < sep {
+	if markers != 4 || start < 0 || baseStart <= start || sep <= baseStart || end <= sep || end != lastLine {
 		return nil, nil, nil, errors.New("ticket conflict is not one final journal insertion")
 	}
 	if len(strings.Join(lines[baseStart+1:sep], "")) != 0 {
@@ -305,24 +348,20 @@ func splitTicketConflict(conflicted []byte) ([]byte, []byte, []byte, error) {
 	return []byte(prefix), []byte(wpart), []byte(rpart), nil
 }
 
-func carryMarkerLabel(line string, marker byte) bool {
-	n := 0
-	for n < len(line) && line[n] == marker {
-		n++
-	}
-	return n >= 2 && n < len(line) && line[n] == ' '
-}
-
-func carryMarkerSeparator(line string) bool {
-	if len(line) < 2 {
+func carryMarkerLabel(line string, marker byte, size int) bool {
+	if size < 2 || len(line) < size {
 		return false
 	}
-	for i := range len(line) {
-		if line[i] != '=' {
+	for i := range size {
+		if line[i] != marker {
 			return false
 		}
 	}
-	return true
+	return len(line) == size || line[size] == ' '
+}
+
+func carryMarkerSeparator(line string, size int) bool {
+	return size >= 2 && len(line) == size && bytes.Equal([]byte(line), bytes.Repeat([]byte{'='}, size))
 }
 
 func (s *mergeState) ensureNoDirtyMergePathsExceptCarry(reason string) error {
@@ -377,6 +416,9 @@ func (s *mergeState) carryAndAdvance() error {
 	for _, f := range s.ticketCarry {
 		manifest.Files = append(manifest.Files, carryManifestFile{Path: f.path, Work: base64.StdEncoding.EncodeToString(f.w)})
 	}
+	if e = runMergeCarryFailpoint("before-manifest"); e != nil {
+		return e
+	}
 	dir, e := writeCarryManifest(s.repo.CommonDir, manifest)
 	if e != nil {
 		return e
@@ -405,9 +447,16 @@ func (s *mergeState) carryAndAdvance() error {
 		}
 	}
 	if e = s.writeMergedCarryFiles(root); e != nil {
-		return fmt.Errorf("published, working copy not fully moved; carry backup retained at %s: %w", dir, e)
+		return fmt.Errorf("working copy not fully moved; carry backup retained at %s: %w", dir, e)
 	}
 	return os.RemoveAll(dir)
+}
+
+func runMergeCarryFailpoint(stage string) error {
+	if mergeCarryFailpoint == nil {
+		return nil
+	}
+	return mergeCarryFailpoint(stage)
 }
 
 func lockTicketFolders(root string) (func(), error) {
@@ -477,6 +526,11 @@ func (s *mergeState) recheckCarryAfterLock(root string) error {
 
 func (s *mergeState) writeMergedCarryFiles(root string) error {
 	for i, f := range s.ticketCarry {
+		if mergeCarryFailpoint != nil {
+			if e := mergeCarryFailpoint("write-file"); e != nil {
+				return e
+			}
+		}
 		if e := carryWriteCAS(filepath.Join(root, f.path), f.r, f.merged); e != nil {
 			return e
 		}

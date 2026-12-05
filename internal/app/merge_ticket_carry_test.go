@@ -4,18 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/graft/v2/internal/message"
 )
 
 const carryTicket = "docs/tasks/PROJ-123.md"
@@ -231,18 +234,69 @@ func TestMergeTicketCarryMergeFileDuplicateAndRejectsUnsafeShapes(t *testing.T) 
 	if err != nil {
 		t.Fatalf("merge append with terminal CR: %v", err)
 	}
-	if want := []byte("# Ticket\r\n## Журнал\r\n- base\r\n- R\r\n- W\r"); !bytes.Equal(got, want) {
+	if want := []byte("# Ticket\r\n## Журнал\r\n- base\r\n- R\r\r\n- W\r"); !bytes.Equal(got, want) {
 		t.Fatalf("terminal-CR merge = %q; want %q", got, want)
 	}
 	for name, sides := range map[string][3][]byte{
 		"journal-not-last": {[]byte("## Журнал\n- base\n## Другой\n"), []byte("## Журнал\n- base\n## Другой\n- W\n"), []byte("## Журнал\n- base\n## Другой\n- R\n")},
-		"text-marker":      {base, append(append([]byte(nil), base...), []byte("<<<<<<< literal\n")...), append(append([]byte(nil), base...), []byte("- R\n")...)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, e := mergeTicketBytes(sides[0], sides[1], sides[2]); e == nil {
 				t.Fatal("expected conservative conflict refusal")
 			}
 		})
+	}
+}
+
+func TestMergeTicketCarryPreservesMarkerLikeJournalLines(t *testing.T) {
+	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+	result := base + "- R\n|| base\n==\n- extra\n"
+	work := base + "- W\n"
+	got, err := mergeTicketBytes([]byte(base), []byte(work), []byte(result))
+	if err != nil {
+		t.Fatalf("mergeTicketBytes: %v", err)
+	}
+	want := []byte(result + "- W\n")
+	if !bytes.Equal(got, want) {
+		t.Fatalf("merged bytes = %q; want %q", got, want)
+	}
+	f, _ := carryFixture(t, result, work)
+	if err := runCarryMerge(t, f); err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	got, err = os.ReadFile(filepath.Join(f.work, carryTicket))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("carried ticket = %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestMergeTicketCarryPreservesRepeatedCRBeforeLF(t *testing.T) {
+	base := []byte("# PROJ-123\r\n## Журнал\r\n- начало\r\n")
+	work := append(append([]byte(nil), base...), []byte("- W\r\r\n")...)
+	result := append(append([]byte(nil), base...), []byte("- R\r\r\n")...)
+	got, err := mergeTicketBytes(base, work, result)
+	if err != nil {
+		t.Fatalf("mergeTicketBytes: %v", err)
+	}
+	want := append(append(append([]byte(nil), base...), []byte("- R\r\r\n")...), []byte("- W\r\r\n")...)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("merged bytes = %q; want %q", got, want)
+	}
+}
+
+func TestMergeTicketCarryCombinesJournalInsertionsAfterHeaderChange(t *testing.T) {
+	base := []byte("# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n")
+	work := append(append([]byte(nil), base...), []byte("- W\n")...)
+	result := append([]byte(nil), base...)
+	result = bytes.Replace(result, []byte("Статус: открыта"), []byte("Статус: готово"), 1)
+	result = append(result, []byte("- R\n")...)
+	got, err := mergeTicketBytes(base, work, result)
+	if err != nil {
+		t.Fatalf("mergeTicketBytes: %v", err)
+	}
+	want := append(append([]byte(nil), result...), []byte("- W\n")...)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("merged bytes = %q; want %q", got, want)
 	}
 }
 
@@ -703,6 +757,125 @@ func TestMergeTicketCarryFailuresKeepEveryWorkVersionRecoverable(t *testing.T) {
 				if !bytes.Equal(index, wantIndex) {
 					t.Fatalf("index for %s = %q; want %q", path, index, wantIndex)
 				}
+			}
+		})
+	}
+}
+
+func TestMergeTicketCarryWriteFailureMessageTracksRemoteStage(t *testing.T) {
+	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+	branch := strings.Replace(base, "Статус: открыта", "Статус: в работе", 1)
+	for _, remotes := range []bool{true, false} {
+		t.Run(fmt.Sprintf("remotes-%t", remotes), func(t *testing.T) {
+			f, _ := carryFixture(t, branch, base+"- W\n")
+			if !remotes {
+				f.git(f.work, "remote", "remove", "origin")
+			}
+			mergeCarryFailpoint = func(stage string) error {
+				if stage == "write-file" {
+					return os.ErrPermission
+				}
+				return nil
+			}
+			err := runCarryMerge(t, f)
+			mergeCarryFailpoint = nil
+			if err == nil {
+				t.Fatal("expected injected file write failure")
+			}
+			if remotes && !strings.Contains(err.Error(), "published") {
+				t.Fatalf("remote error lacks published stage: %v", err)
+			}
+			if !remotes && (strings.Contains(err.Error(), "published") || !strings.Contains(err.Error(), "checked")) {
+				t.Fatalf("no-remote error has wrong stage: %v", err)
+			}
+			if !strings.Contains(err.Error(), "ticket carry is incomplete") || !strings.Contains(err.Error(), "reservation") {
+				t.Fatalf("write failure lacks recovery details: %v", err)
+			}
+		})
+	}
+}
+
+func TestMergeAndCommitRecheckCarryManifestAfterRepositoryLock(t *testing.T) {
+	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+	branch := strings.Replace(base, "Статус: открыта", "Статус: в работе", 1)
+	for _, action := range []string{"merge", "commit"} {
+		t.Run(action, func(t *testing.T) {
+			f, _ := carryFixture(t, branch, base+"- W\n")
+			atManifest, continueFirst := make(chan struct{}), make(chan struct{})
+			secondPassedInitialCheck := make(chan struct{})
+			var before sync.Once
+			var lockChecks atomic.Int32
+			mergeCarryFailpoint = func(stage string) error {
+				if stage == "repo-lock-pending-check" && lockChecks.Add(1) == 2 {
+					close(secondPassedInitialCheck)
+				}
+				if stage == "before-manifest" {
+					before.Do(func() {
+						close(atManifest)
+						<-continueFirst
+					})
+				}
+				if stage == "manifest" {
+					return os.ErrPermission
+				}
+				return nil
+			}
+			firstDone := make(chan error, 1)
+			go func() { firstDone <- runCarryMerge(t, f) }()
+			select {
+			case <-atManifest:
+			case <-time.After(10 * time.Second):
+				t.Fatal("first merge did not reach manifest creation")
+			}
+			secondStarted, secondDone := make(chan struct{}), make(chan error, 1)
+			go func() {
+				close(secondStarted)
+				if action == "merge" {
+					secondDone <- runCarryMerge(t, f)
+					return
+				}
+				app := &App{Dir: f.work, Stdout: io.Discard, Stderr: io.Discard}
+				secondDone <- app.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"fix: PROJ-123 carry guard"}}})
+			}()
+			<-secondStarted
+			select {
+			case <-secondPassedInitialCheck:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("second %s did not finish its pre-lock manifest check", action)
+			}
+			repo, err := gitx.Open(f.work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				queued, err := filepath.Glob(repoLock(repo) + ".queue.*.lticket")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(queued) > 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("second %s did not queue for repository lock", action)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			close(continueFirst)
+			if err := <-firstDone; err == nil {
+				t.Fatal("first merge should stop after creating its manifest")
+			}
+			select {
+			case err := <-secondDone:
+				if err == nil || !strings.Contains(err.Error(), "pending ticket merge carry") {
+					t.Fatalf("second %s error = %v; want pending manifest refusal", action, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("second %s did not finish after repository lock release", action)
+			}
+			got, err := os.ReadFile(filepath.Join(f.work, carryTicket))
+			if err != nil || !bytes.Equal(got, []byte(base+"- W\n")) {
+				t.Fatalf("working ticket = %q, %v; want preserved W", got, err)
 			}
 		})
 	}

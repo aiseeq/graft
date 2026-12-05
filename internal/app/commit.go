@@ -69,30 +69,42 @@ func (a *App) Commit(ctx context.Context, opts CommitOptions) error {
 		a.warn("the hooks are out of date (%s); run graft init", strings.Join(stale, "; "))
 	}
 	a.warnUnversioned(repo, cfg)
+	if mergeCarryFailpoint != nil {
+		if err := mergeCarryFailpoint("repo-lock-pending-check"); err != nil {
+			return err
+		}
+	}
 	err = a.withLock(ctx, commitLock(repo, cfg), cfg, "graft commit", func() error {
-		plan, err := prepareCommit(repo, cfg, msg, opts.Level, opts.AllowEmpty)
-		if err != nil {
-			return err
-		}
-		if err := configureCommitDeps(cfg, &plan, opts); err != nil {
-			return err
-		}
-		if !plan.allowEmpty {
-			if err := a.raiseCommitModules(ctx, repo, cfg, plan.branch); err != nil {
-				return err
-			}
-		}
-		if err := a.commit(ctx, repo, cfg, plan); err != nil {
-			return err
-		}
-		a.warnInstallFreshness(ctx, repo, cfg)
-		return nil
+		return a.commitLocked(ctx, repo, cfg, msg, opts)
 	})
 	if err != nil {
 		return err
 	}
 	a.dailyFlags(ctx, repo, cfg, "")
 	a.dailySweep(ctx, repo, cfg)
+	return nil
+}
+
+func (a *App) commitLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Config, msg string, opts CommitOptions) error {
+	if err := refusePendingMergeCarry(repo); err != nil {
+		return err
+	}
+	plan, err := prepareCommit(repo, cfg, msg, opts.Level, opts.AllowEmpty)
+	if err != nil {
+		return err
+	}
+	if err := configureCommitDeps(cfg, &plan, opts); err != nil {
+		return err
+	}
+	if !plan.allowEmpty {
+		if err := a.raiseCommitModules(ctx, repo, cfg, plan.branch); err != nil {
+			return err
+		}
+	}
+	if err := a.commit(ctx, repo, cfg, plan); err != nil {
+		return err
+	}
+	a.warnInstallFreshness(ctx, repo, cfg)
 	return nil
 }
 
