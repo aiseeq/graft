@@ -558,9 +558,11 @@ text of a `sh:` step and of `sh -c` (and `bash`, `dash`, `zsh`, `ksh`), the
 script a shell or a path runs, the Makefile `make` reads, and skips their
 comments; it follows sourced files named plainly or by the script's own
 directory (`. "$(dirname "$0")/lib.sh"`) and plainly launched shell scripts up to eight
-levels, without following cycles. The host wrapper also intercepts `git`:
-when a host step calls it, graft hides the marker, reruns the step here and
-remembers that reason in stats. This reading is a quick filter of what
+levels, without following cycles. It also reads a script file passed to
+Python, Node, Perl or Ruby. The host runs `git` normally; when it exits 128
+with “not a git repository”, its marker is absent from the step output, graft reruns it here and
+remembers that reason in stats. A Go test that itself reads `.git` still
+cannot see it on the host. This reading is a quick filter of what
 is plainly bound here. What a step on the host writes stays there (`worker
 pc` brings nothing back), so graft does not trust the text for that: on the
 host a step of a task without `remote:` and an exec run under a wrapper

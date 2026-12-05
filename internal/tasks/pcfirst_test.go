@@ -302,6 +302,8 @@ func TestBoundStep(t *testing.T) {
 	writeTestFile(t, filepath.Join(root, "child.sh"), "#!/bin/sh\nif [ -d .git ]; then exit 1; fi\n")
 	writeTestFile(t, filepath.Join(root, "cycle-a.sh"), "#!/bin/sh\nsh cycle-b.sh\n")
 	writeTestFile(t, filepath.Join(root, "cycle-b.sh"), "#!/bin/sh\nsh cycle-a.sh\n")
+	writeTestFile(t, filepath.Join(root, "probe-dir.py"), "import os\nassert os.path.isdir('.git')\n")
+	writeTestFile(t, filepath.Join(root, "probe-absolute-git.py"), "import subprocess\nsubprocess.run(['/usr/bin/git', 'status'], check=True)\n")
 	relTool, err := filepath.Rel(root, filepath.Join(bin, "hometool"))
 	if err != nil {
 		t.Fatal(err)
@@ -336,6 +338,8 @@ func TestBoundStep(t *testing.T) {
 		{"sourced from the script's directory", config.Step{Argv: []string{"tools/sources.sh"}}, "runs graft: it places its own heavy work (in tools/lib.sh)"},
 		{"recursive source chain", config.Step{Argv: []string{"sh", "tools/two-deep.sh"}}, "runs graft: it places its own heavy work (in tools/lib.sh)"},
 		{"launched child checks absent git", config.Step{Argv: []string{"sh", "outer.sh"}}, "names .git, which the host's copy of the tree does not have (in child.sh)"},
+		{"python checks .git", config.Step{Argv: []string{"python3", "probe-dir.py"}}, "names .git, which the host's copy of the tree does not have (in probe-dir.py)"},
+		{"python calls absolute git", config.Step{Argv: []string{"/usr/bin/python3", "probe-absolute-git.py"}}, "runs git: the host's copy of the tree has no .git (in probe-absolute-git.py)"},
 		{"launched script cycle", config.Step{Argv: []string{"sh", "cycle-a.sh"}}, ""},
 		{"words glued by shell punctuation", config.Step{Shell: "true;docker ps"}, "runs docker"},
 		{"a URL is no path", config.Step{Shell: "go test ./... -args -url=http://example.com/x"}, ""},

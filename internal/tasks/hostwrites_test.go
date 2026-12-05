@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,17 @@ func readTestFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func setPCFirstRemoteRun(t *testing.T, run []string) {
+	t.Helper()
+	quoted := make([]string, len(run))
+	for i, arg := range run {
+		quoted[i] = strconv.Quote(arg)
+	}
+	data := "remote_heavy:\n  host: hostA\n  up: [/bin/true]\n  run: [" + strings.Join(quoted, ", ") + "]\n  threads: 4\n  when: always\n"
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml")
+	writeTestFile(t, path, data)
 }
 
 // stepRecords are the step records of the stats.
@@ -109,6 +121,7 @@ func TestExecHeavyWritingOnHostRunsHere(t *testing.T) {
 // even though static text inspection cannot see it.
 func TestExecHeavyGitInNestedScriptRunsHere(t *testing.T) {
 	p := newPCFirst(t)
+	setPCFirstRemoteRun(t, []string{"bash", p.snapshotRun, "--tree", "{root}", "--"})
 	writeTestFile(t, filepath.Join(p.root, "outer.sh"), "#!/bin/sh\nsh child.sh\n")
 	writeTestFile(t, filepath.Join(p.root, "child.sh"), "#!/bin/sh\na=gi; b=t; \"$a$b\" status | head -1\n")
 	var stdout, stderr bytes.Buffer
@@ -122,7 +135,7 @@ func TestExecHeavyGitInNestedScriptRunsHere(t *testing.T) {
 		t.Fatalf("run: %v\n%s", err, stderr.String())
 	}
 	if p.callCount(t) != 1 || p.admitted != 1 {
-		t.Fatalf("host calls=%d local admissions=%d; want one host try and one local replay\n%s", p.callCount(t), p.admitted, stderr.String())
+		t.Fatalf("host calls=%d local admissions=%d; want one host try and one local replay\nstdout:\n%s\nstderr:\n%s", p.callCount(t), p.admitted, stdout.String(), stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "used git on the host: status") || strings.Contains(stderr.String(), hostGitMarker) || strings.Contains(stderr.String(), hostWroteMarker) {
 		t.Fatalf("git reason or marker filtering wrong:\n%s", stderr.String())
@@ -168,6 +181,7 @@ func TestProbe(t *testing.T) {}
 `)
 	noRootSnapshot := filepath.Join(filepath.Dir(p.snapshotRun), "no-root-snapshot.sh")
 	writeTestFile(t, noRootSnapshot, `{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'; root=$PWD; snapshot=$(mktemp -d); trap 'rm -rf "$snapshot"' EXIT; cp -a "$root/." "$snapshot/"; rm -rf "$snapshot/.git"; cd "$snapshot"; "$@"; exit $?`+"\n")
+	setPCFirstRemoteRun(t, []string{"bash", noRootSnapshot})
 	var stdout, stderr bytes.Buffer
 	cfg := &config.Config{Tasks: map[string]*config.Task{
 		"probe": {Heavy: true, Run: []config.Step{{Argv: []string{"go", "test", "./..."}, Source: "go test ./..."}}},
@@ -182,7 +196,7 @@ func TestProbe(t *testing.T) {}
 		t.Fatalf("run: %v\n%s", err, stderr.String())
 	}
 	if p.callCount(t) != 1 || p.admitted != 1 {
-		t.Fatalf("host calls=%d local admissions=%d; want host success then local replay\n%s", p.callCount(t), p.admitted, stderr.String())
+		t.Fatalf("host calls=%d local admissions=%d; want host success then local replay\nstdout:\n%s\nstderr:\n%s", p.callCount(t), p.admitted, stdout.String(), stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "used git on the host: status") || strings.Contains(stderr.String(), hostGitMarker) {
 		t.Fatalf("git reason or marker filtering wrong:\n%s", stderr.String())
@@ -194,6 +208,52 @@ func TestProbe(t *testing.T) {}
 	}
 	if !host || !here {
 		t.Fatalf("stats lack host success and local git fallback: host=%v here=%v\n%+v", host, here, stepRecords(t))
+	}
+}
+
+// Git commands in a temporary repository on the host remain ordinary git
+// commands. Only a failed repository lookup in the tree requests a local run.
+func TestExecHeavyGitInTemporaryRepositoryStaysOnHost(t *testing.T) {
+	p := newPCFirst(t)
+	setPCFirstRemoteRun(t, []string{"bash", p.snapshotRun, "--tree", "{root}", "--"})
+	var stdout, stderr bytes.Buffer
+	r := p.runner(&config.Config{}, &stdout, &stderr)
+	r.userRemote = true
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", When: "always", Run: []string{"bash", p.snapshotRun, "--tree", "{root}", "--"}}
+	cmd := `a=gi; b=t; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; "$a$b" -C "$d" init -q; echo temporary >"$d/file"; "$a$b" -C "$d" add file; "$a$b" -C "$d" -c user.name=Probe -c user.email=probe@example.invalid commit -qm initial; (cd "$d" && GIT_DIR="$d/missing" "$a$b" rev-parse --local-env-vars >/dev/null); "$a$b" -C "$d" rev-parse --verify >/dev/null 2>&1 || test "$?" -eq 128`
+	if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", cmd}, true, false); err != nil {
+		t.Fatalf("exec: %v\n%s", err, stderr.String())
+	}
+	if p.callCount(t) != 1 || p.admitted != 0 {
+		t.Fatalf("host calls=%d local admissions=%d; want one host run, no replay\n%s", p.callCount(t), p.admitted, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "used git on the host") || strings.Contains(stderr.String(), hostGitMarker) {
+		t.Fatalf("temporary repository git was mistaken for a missing tree repository:\n%s", stderr.String())
+	}
+}
+
+func TestExecHeavyPythonGitProbesStayHere(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"checks .git", "import os\nassert os.path.isdir('.git')\n"},
+		{"absolute git path", "import subprocess\nsubprocess.run(['/usr/bin/git', 'status'], check=True)\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPCFirst(t)
+			writeTestFile(t, filepath.Join(p.root, "probe.py"), tc.source)
+			var stderr bytes.Buffer
+			cfg := &config.Config{Tasks: map[string]*config.Task{
+				"probe": {Heavy: true, Run: []config.Step{{Argv: []string{"python3", "probe.py"}, Source: "python3 probe.py"}}},
+			}}
+			r := p.runner(cfg, io.Discard, &stderr)
+			r.userRemote = true
+			r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", When: "always", Run: []string{"bash", p.snapshotRun, "--tree", "{root}", "--"}}
+			if err := r.Run(context.Background(), "probe", nil); err != nil {
+				t.Fatalf("run: %v\n%s", err, stderr.String())
+			}
+			if p.callCount(t) != 0 || p.admitted != 1 {
+				t.Fatalf("host calls=%d local admissions=%d; want it held here by script text\n%s", p.callCount(t), p.admitted, stderr.String())
+			}
+		})
 	}
 }
 
