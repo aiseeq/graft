@@ -61,9 +61,12 @@ var shells = []string{"sh", "bash", "dash", "zsh", "ksh"}
 // binds it here.
 const scriptReadLimit = 1 << 20
 
+const scriptDepthLimit = 8
+
 var (
 	shellComment = regexp.MustCompile(`(?m)(^|\s)#.*$`)
 	shellSource  = regexp.MustCompile(`(?m)^[ \t]*(?:\.|source)[ \t]+"?([^\s"';&|)]+)"?`)
+	shellCommand = regexp.MustCompile(`(?:^|[;&|()\n]|\b(?:then|do|else|elif)\b)[ \t]*(?:exec[ \t]+)?([^\s;&|()]+)(?:[ \t]+([^\s;&|()]+))?`)
 	shellPath    = regexp.MustCompile("(?:^|[\\s'\"=:(<>,`])(/[^\\s'\"`;&|()<>,]*)")
 	shellHome    = regexp.MustCompile("(?:^|[\\s'\"=:(<>,`])~(?:/|$|[\\s'\"`])|\\$\\{?HOME\\b")
 	// shellGit names the tree's .git, which the host's copy does not have:
@@ -248,13 +251,19 @@ var scriptDirs = []string{`"$(dirname "$0")"`, `$(dirname "$0")`, `$(dirname $0)
 // fails there as here) or it is a program, not text. A file graft cannot
 // read keeps the step here.
 func (r *Runner) boundFile(name, path, dir string) string {
-	return r.boundFileDepth(name, path, dir, 0)
+	return r.boundFileDepth(name, path, dir, 0, map[string]bool{})
 }
 
-func (r *Runner) boundFileDepth(name, path, dir string, depth int) string {
+func (r *Runner) boundFileDepth(name, path, dir string, depth int, seen map[string]bool) string {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(dir, path)
 	}
+	path, _ = filepath.Abs(path)
+	path = filepath.Clean(path)
+	if seen[path] {
+		return ""
+	}
+	seen[path] = true
 	data, err := readHead(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -272,18 +281,35 @@ func (r *Runner) boundFileDepth(name, path, dir string, depth int) string {
 		}
 		return why + " (in " + filepath.ToSlash(rel) + ")"
 	}
-	if depth > 0 {
+	if depth >= scriptDepthLimit {
 		return ""
 	}
-	// What the script sources runs in it: one level, by a path graft can
-	// tell (the script's own directory); one naming another variable leads
-	// to no file and counts as none.
+	// Follow plainly sourced files and scripts the shell starts. Source
+	// paths are relative to the script; launched paths are relative to dir.
 	for _, d := range scriptDirs {
 		text = strings.ReplaceAll(text, d, filepath.Dir(path))
 	}
-	for _, m := range shellSource.FindAllStringSubmatch(shellComment.ReplaceAllString(text, "$1"), -1) {
-		if why := r.boundFileDepth(name, m[1], dir, depth+1); why != "" {
+	plain := shellComment.ReplaceAllString(text, "$1")
+	for _, m := range shellSource.FindAllStringSubmatch(plain, -1) {
+		if why := r.boundFileDepth(name, m[1], dir, depth+1, seen); why != "" {
 			return why
+		}
+	}
+	for _, m := range shellCommand.FindAllStringSubmatch(plain, -1) {
+		program, arg := strings.Trim(m[1], `"'`), strings.Trim(m[2], `"'`)
+		if slices.Contains(shells, filepath.Base(program)) {
+			if arg == "" || strings.HasPrefix(arg, "-") {
+				continue
+			}
+			if why := r.boundFileDepth(name, arg, dir, depth+1, seen); why != "" {
+				return why
+			}
+			continue
+		}
+		if strings.ContainsRune(program, filepath.Separator) {
+			if why := r.boundFileDepth(name, program, dir, depth+1, seen); why != "" {
+				return why
+			}
 		}
 	}
 	return ""

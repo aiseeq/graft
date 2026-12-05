@@ -40,7 +40,7 @@ func newPCFirst(t *testing.T) *pcFirst {
 		`[ -e '`+p.refuseAt+`' ] && [ "$(wc -l < '`+p.calls+`')" -ge "$(cat '`+p.refuseAt+`')" ] && touch '`+p.broken+`'`+"\n"+
 		`[ -e '`+p.broken+`' ] && { echo "hostA queue longer than 3m" >&2; exit 125; }`+"\n"+`exec "$@"`+"\n")
 	writeTestFile(t, p.noRootRun, `{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'`+"\n"+`exec "$@"`+"\n")
-	writeTestFile(t, p.snapshotRun, `{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'; root=$2; shift 3; snapshot=$(mktemp -d); trap 'rm -rf "$snapshot"' EXIT; cp -a "$root/." "$snapshot/"; args=("$@"); for i in "${!args[@]}"; do [ "${args[$i]}" = "$root" ] && args[$i]="$snapshot"; done; cd "$snapshot"; "${args[@]}"; exit $?`+"\n")
+	writeTestFile(t, p.snapshotRun, `{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'; root=$2; shift 3; snapshot=$(mktemp -d); trap 'rm -rf "$snapshot"' EXIT; cp -a "$root/." "$snapshot/"; rm -rf "$snapshot/.git"; args=("$@"); for i in "${!args[@]}"; do [ "${args[$i]}" = "$root" ] && args[$i]="$snapshot"; done; cd "$snapshot"; "${args[@]}"; exit $?`+"\n")
 	cfgDir := t.TempDir()
 	writeTestFile(t, filepath.Join(cfgDir, "graft", "config.yaml"),
 		"remote_heavy: {host: hostA, up: [/bin/true], run: [sh, '"+p.run+"', --tree, '{root}', --], threads: 4, when: always}\n")
@@ -298,6 +298,10 @@ func TestBoundStep(t *testing.T) {
 	// One level only, so that a script sourcing itself ends.
 	writeTestFile(t, filepath.Join(root, "tools", "two-deep.sh"), "#!/bin/sh\n. tools/sources.sh\necho ok\n")
 	writeTestFile(t, filepath.Join(root, "tools", "sources-unknown.sh"), "#!/bin/sh\n. \"$LIB/lib.sh\"\necho ok\n")
+	writeTestFile(t, filepath.Join(root, "outer.sh"), "#!/bin/sh\nsh child.sh\n")
+	writeTestFile(t, filepath.Join(root, "child.sh"), "#!/bin/sh\nif [ -d .git ]; then exit 1; fi\n")
+	writeTestFile(t, filepath.Join(root, "cycle-a.sh"), "#!/bin/sh\nsh cycle-b.sh\n")
+	writeTestFile(t, filepath.Join(root, "cycle-b.sh"), "#!/bin/sh\nsh cycle-a.sh\n")
 	relTool, err := filepath.Rel(root, filepath.Join(bin, "hometool"))
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +334,9 @@ func TestBoundStep(t *testing.T) {
 		{"docker in a comment", config.Step{Argv: []string{"sh", "says-docker.sh"}}, ""},
 		{"a program, not a script", config.Step{Argv: []string{"./prog"}}, ""},
 		{"sourced from the script's directory", config.Step{Argv: []string{"tools/sources.sh"}}, "runs graft: it places its own heavy work (in tools/lib.sh)"},
-		{"sourced one level deep only", config.Step{Argv: []string{"sh", "tools/two-deep.sh"}}, ""},
+		{"recursive source chain", config.Step{Argv: []string{"sh", "tools/two-deep.sh"}}, "runs graft: it places its own heavy work (in tools/lib.sh)"},
+		{"launched child checks absent git", config.Step{Argv: []string{"sh", "outer.sh"}}, "names .git, which the host's copy of the tree does not have (in child.sh)"},
+		{"launched script cycle", config.Step{Argv: []string{"sh", "cycle-a.sh"}}, ""},
 		{"words glued by shell punctuation", config.Step{Shell: "true;docker ps"}, "runs docker"},
 		{"a URL is no path", config.Step{Shell: "go test ./... -args -url=http://example.com/x"}, ""},
 		{"sourced by a variable", config.Step{Argv: []string{"tools/sources-unknown.sh"}}, ""},

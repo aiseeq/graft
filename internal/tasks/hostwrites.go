@@ -22,9 +22,17 @@ import (
 // runs here, now and from then on (the stats remember it).
 const WhyHostWrote = "wrote files on the host: "
 
+const WhyHostGit = "used git on the host: "
+
+func rememberedHostReason(why string) bool {
+	return strings.HasPrefix(why, WhyHostWrote) || strings.HasPrefix(why, WhyHostGit)
+}
+
 // hostWroteMarker starts each line the host wrapper adds to the step's
 // stderr, one per file the step wrote; graft takes them out of the output.
 const hostWroteMarker = "\x1egraft-host-wrote:"
+
+const hostGitMarker = "\x1egraft-host-git:"
 
 // hostWroteShown is how many written files the wrapper names; it counts the
 // rest.
@@ -39,6 +47,17 @@ const hostWroteShown = 20
 // tools under node_modules/.cache. A listing that fails lists its error, so
 // the step runs here. The step's exit is the wrapper's.
 var hostWrapScript = `r=$1; shift
+g=$(mktemp -d) || { echo "graft: host: mktemp failed" >&2; exit 125; }
+trap 'rm -rf "$g"' EXIT HUP INT TERM
+gm=$g/git-markers
+: >"$gm" || { echo "graft: host: git marker file failed" >&2; exit 125; }
+cat >"$g/git" <<'GRAFT_GIT'
+#!/bin/sh
+printf '\036graft-host-git:%s\n' "$*" >>"$GRAFT_HOST_GIT_MARKERS"
+echo 'graft: the host copy has no git repository' >&2
+exit 128
+GRAFT_GIT
+chmod +x "$g/git" || { echo "graft: host: git wrapper failed" >&2; exit 125; }
 escape_find_pattern() {
   printf '%s' "$1" | sed 's/[][\\*?]/\\&/g'
 }
@@ -55,8 +74,9 @@ failed=
 [ "$q" -eq 0 ] || failed="find before"
 [ "$z" -eq 0 ] || failed="$failed sort before"
 sleep 0.05
-"$@"
+GRAFT_HOST_GIT_MARKERS="$gm" PATH="$g:$PATH" "$@"
 c=$?
+cat "$gm" >&2
 find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$pm" ! -path "$pl" ! -path "$pb" ! -path "$pa" ! -path "$po" ! -path "$px" ! -path "$py" ! -path "$pe" -print >"$x" 2>"$e"
 q=$?; sort "$x" >"$a" 2>>"$e"; z=$?
 [ "$q" -eq 0 ] || failed="$failed find after"
@@ -101,6 +121,24 @@ if [ "$n" -gt ` + fmt.Sprint(hostWroteShown) + ` ]; then printf '\036graft-host-
 rm -f "$m" "$l" "$b" "$a" "$o" "$x" "$y" "$e"
 exit $c`
 
+// hostGitWrapScript puts the same git stub in PATH when run cannot name the
+// tree root and file changes therefore cannot be listed.
+var hostGitWrapScript = `g=$(mktemp -d) || { echo "graft: host: mktemp failed" >&2; exit 125; }
+trap 'rm -rf "$g"' EXIT HUP INT TERM
+gm=$g/git-markers
+: >"$gm" || { echo "graft: host: git marker file failed" >&2; exit 125; }
+cat >"$g/git" <<'GRAFT_GIT'
+#!/bin/sh
+printf '\036graft-host-git:%s\n' "$*" >>"$GRAFT_HOST_GIT_MARKERS"
+echo 'graft: the host copy has no git repository' >&2
+exit 128
+GRAFT_GIT
+chmod +x "$g/git" || { echo "graft: host: git wrapper failed" >&2; exit 125; }
+GRAFT_HOST_GIT_MARKERS="$gm" PATH="$g:$PATH" "$@"
+c=$?
+cat "$gm" >&2
+exit $c`
+
 // errHostWrote fails a step that wrote files on the host: its task stops
 // there and runs here.
 var errHostWrote = errors.New("the step wrote files on the host")
@@ -120,14 +158,23 @@ func (r *Runner) wrapsHostWrites(t *config.Task) bool {
 	return r.userRemote && r.pcFirst() && (t == nil || t.Remote == nil) && r.runNamesRoot()
 }
 
+// wrapsHostGit reports whether git calls from this user's PC step must be
+// detected, including eligible go checks whose run does not name {root}.
+func (r *Runner) wrapsHostGit(t *config.Task) bool {
+	return r.userRemote && r.pcFirst() && (t == nil || t.Remote == nil)
+}
+
 // hostCommand is words, run's and its env's, with cmd's command line for the
 // host appended, under hostWrapScript when wrapsHostWrites.
 func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task) *exec.Cmd {
-	if !r.wrapsHostWrites(t) {
+	if r.wrapsHostWrites(t) {
+		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root)
+	} else if r.wrapsHostGit(t) {
+		words = append(words, "sh", "-c", hostGitWrapScript, "graft-host-git")
+	} else {
 		words = append(words, r.hostArgs(cmd)...)
 		return exec.CommandContext(ctx, words[0], words[1:]...)
 	}
-	words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root)
 	words = append(words, r.hostArgs(cmd)...)
 	remote := exec.CommandContext(ctx, words[0], words[1:]...)
 	if r.hostLists == nil {
@@ -144,6 +191,7 @@ type hostWrites struct {
 	dst   io.Writer
 	held  []byte
 	files []string
+	git   []string
 }
 
 func (w *hostWrites) Write(p []byte) (int, error) {
@@ -159,10 +207,14 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 			}
 			continue
 		}
-		if len(w.held) < len(hostWroteMarker) && strings.HasPrefix(hostWroteMarker, string(w.held)) {
+		if len(w.held) < len(hostWroteMarker) && (strings.HasPrefix(hostWroteMarker, string(w.held)) || strings.HasPrefix(hostGitMarker, string(w.held))) {
 			return len(p), nil // the rest of a marker may come
 		}
-		if !bytes.HasPrefix(w.held, []byte(hostWroteMarker)) {
+		marker := hostWroteMarker
+		if bytes.HasPrefix(w.held, []byte(hostGitMarker)) {
+			marker = hostGitMarker
+		}
+		if !bytes.HasPrefix(w.held, []byte(marker)) {
 			if err := w.pass(1); err != nil {
 				return len(p), err
 			}
@@ -172,7 +224,11 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 		if end < 0 {
 			return len(p), nil
 		}
-		w.files = append(w.files, string(w.held[len(hostWroteMarker):end]))
+		if marker == hostGitMarker {
+			w.git = append(w.git, string(w.held[len(marker):end]))
+		} else {
+			w.files = append(w.files, string(w.held[len(marker):end]))
+		}
 		w.held = w.held[end+1:]
 	}
 	return len(p), nil
@@ -193,6 +249,11 @@ func (w *hostWrites) pass(n int) error {
 func (w *hostWrites) flush() error {
 	if bytes.HasPrefix(w.held, []byte(hostWroteMarker)) {
 		w.files = append(w.files, string(w.held[len(hostWroteMarker):]))
+		w.held = nil
+		return nil
+	}
+	if bytes.HasPrefix(w.held, []byte(hostGitMarker)) {
+		w.git = append(w.git, string(w.held[len(hostGitMarker):]))
 		w.held = nil
 		return nil
 	}
@@ -228,8 +289,21 @@ func (r *Runner) listsHostWrites(cmd *exec.Cmd, piped *bool) func() {
 func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task, err error) error {
 	w := r.hostLists[cmd]
 	delete(r.hostLists, cmd)
-	if w == nil || len(w.files) == 0 || cmd.ProcessState == nil {
+	if w == nil || len(w.files) == 0 && len(w.git) == 0 || cmd.ProcessState == nil {
 		return err
+	}
+	if len(w.git) > 0 {
+		why := WhyHostGit + w.git[0]
+		r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode()}
+		key := ""
+		if len(r.frames) > 0 {
+			key = r.frames[len(r.frames)-1].hostWroteKey
+		}
+		if key == "" {
+			key = r.hostWroteMemoryKey(config.Step{Source: source}, r.hostWroteTaskName(task))
+		}
+		r.rememberHostWrote(key, why)
+		return errors.Join(err, errHostWrote)
 	}
 	// The files under the root by their path in the tree; an error line of
 	// the listing as it is.
@@ -347,11 +421,11 @@ func (r *Runner) loadHostWroteMemory() {
 	path, err := stats.Path()
 	if err == nil {
 		var records []stats.Record
-		records, _, err = stats.LoadTailMatching(path, gateStatsTailBytes, WhyHostWrote)
+		records, _, err = stats.LoadTailMatching(path, gateStatsTailBytes, "")
 		// Only a run here has a here reason; new records carry the key of the
 		// unfilled source, and older records fall back to their recorded text.
 		for i := range records {
-			if rec := &records[i]; strings.HasPrefix(rec.Here, WhyHostWrote) {
+			if rec := &records[i]; rememberedHostReason(rec.Here) {
 				key := rec.HostWroteKey
 				if key == "" {
 					key = rec.Project + "\x00" + stats.StepText(rec.Step)

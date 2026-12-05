@@ -17,13 +17,14 @@ import (
 
 func TestAdmissionRefusalHasReason(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	root := t.TempDir()
 	cfg, err := config.Parse([]byte("schema: 1\nversion: {mode: none}\ntasks:\n  heavy:\n    heavy: true\n    run: [[true]]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := &Runner{
-		Root: root, Config: cfg, Stats: stats.NewRecorder(os.Stderr), Stderr: io.Discard, Stdout: io.Discard, noRepoName: true,
+		Root: root, Config: cfg, Stats: stats.NewRecorder(os.Stderr), Stderr: io.Discard, Stdout: io.Discard, noRepoName: true, done: map[string]bool{},
 		admitTask: func(context.Context, string) (loadgate.Admission, func() error, error) {
 			return loadgate.Admission{}, nil, errors.New("synthetic admission refused")
 		},

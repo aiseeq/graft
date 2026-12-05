@@ -1614,7 +1614,7 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	rec := r.recordForFrame(stats.KindStep, inner)
 	rec.Step, rec.Exit, rec.Reason = stats.StepText(source), code, reason
 	rec.Host, rec.Here, rec.Heavy = r.hostOf(inner), stepHere, heavy
-	if strings.HasPrefix(stepHere, WhyHostWrote) {
+	if rememberedHostReason(stepHere) {
 		rec.HostWroteKey = inner.hostWroteKey
 	}
 	rec.Builtin, rec.BuiltinCostKnown = isBuiltin, builtinCostKnown
