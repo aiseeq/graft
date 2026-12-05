@@ -67,6 +67,9 @@ type Record struct {
 	// this machine, is why it did not go to the host; on a step line, why a
 	// step stayed here, from its gate placement or its heavy task.
 	Here string `json:"here,omitempty"`
+	// HostWroteKey is the project/task/source key of the unfilled step that
+	// wrote files on a remote host. Older records omit it and use Step.
+	HostWroteKey string `json:"host_wrote_key,omitempty"`
 	// Mark is a short annotation shown by graft stats for this task.
 	Mark string `json:"mark,omitempty"`
 	// Heavy says a step runs on the same machine as its nearest heavy task.

@@ -358,8 +358,8 @@ func TestRememberedHostWriteWithThreadsIsReusedAcrossRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pcStep.Source == laptopStep.Source || r.hostWroteKeyOf(pcStep.Source, "writer") != r.hostWroteKeyOf(laptopStep.Source, "writer") {
-		t.Fatalf("PC step %q and laptop step %q must have the same remembered key", pcStep.Source, laptopStep.Source)
+	if pcStep.Source == laptopStep.Source || r.hostWroteKey(step, task) == "" {
+		t.Fatalf("PC step %q and laptop step %q must differ while the raw template has a remembered key", pcStep.Source, laptopStep.Source)
 	}
 	for i := range 2 {
 		if err := r.Run(context.Background(), "writer", nil); err != nil {
@@ -368,6 +368,39 @@ func TestRememberedHostWriteWithThreadsIsReusedAcrossRuns(t *testing.T) {
 	}
 	if p.callCount(t) != 1 || strings.Count(stderr.String(), "hostA exited 0 and wrote files there:") != 1 || strings.Count(stderr.String(), "graft: writer: write 4") < 2 {
 		t.Fatalf("host calls=%d; want first run on host and second immediately here\n%s", p.callCount(t), stderr.String())
+	}
+	var remembered bool
+	for _, rec := range stepRecords(t) {
+		if rec.Host == "" && strings.HasPrefix(rec.Here, WhyHostWrote) {
+			remembered = rec.HostWroteKey == r.hostWroteKey(step, task)
+		}
+	}
+	if !remembered {
+		t.Fatalf("local replay stats do not carry the unfilled write-step key: %+v", stepRecords(t))
+	}
+}
+
+// TestRememberedHostWriteSeparatesThreadTemplateFromLiteral: the filled text
+// of `echo {threads}` can equal another step's literal text; its stats key
+// must still identify only the template that wrote.
+func TestRememberedHostWriteSeparatesThreadTemplateFromLiteral(t *testing.T) {
+	p := newPCFirst(t)
+	steps := []config.Step{
+		{Argv: []string{"echo", "{threads}"}, Source: "echo {threads}"},
+		{Argv: []string{"echo", "1"}, Source: "echo 1"},
+	}
+	cfg := &config.Config{Tasks: map[string]*config.Task{"two": {Heavy: true, Run: steps}}}
+	r := p.runner(cfg, io.Discard, io.Discard)
+	seedPrices(t, p.root, []stats.Record{{
+		Kind: stats.KindStep, Task: "two", Step: "echo 1", Project: p.root,
+		Here: WhyHostWrote + "generated.out", HostWroteKey: r.hostWroteKey(steps[0], cfg.Tasks["two"]),
+	}})
+	if err := r.Run(context.Background(), "two", nil); err != nil {
+		t.Fatal(err)
+	}
+	sent := p.sent(t)
+	if p.callCount(t) != 1 || strings.Contains(sent, "echo 1") == false || strings.Contains(sent, "echo {threads}") {
+		t.Fatalf("host got %q; the literal step should go there while the template stays here", sent)
 	}
 }
 
@@ -393,7 +426,7 @@ func TestRememberedHostWriteIsScopedToTask(t *testing.T) {
 	cfg := &config.Config{Tasks: map[string]*config.Task{"current": {Heavy: true, Run: []config.Step{step}}}}
 	var stderr bytes.Buffer
 	r := p.runner(cfg, io.Discard, &stderr)
-	if r.hostWroteKey(step, cfg.Tasks["current"]) == r.hostWroteKeyOf(step.Source, "other-task") {
+	if r.hostWroteKey(step, cfg.Tasks["current"]) == r.hostWroteMemoryKey(step.Source, "other-task") {
 		t.Fatal("the same step text in another task must have a different remembered key")
 	}
 	r.hostWroteMemory = map[string]string{r.project() + "\x00other-task\x00echo clean": WhyHostWrote + "old.out"}
@@ -431,6 +464,20 @@ func TestRememberedHostWritePrecedesGoCheckGatePlacement(t *testing.T) {
 	r.hostWroteMemory = map[string]string{r.hostWroteKey(task.Run[0], task): WhyHostWrote + "report.out"}
 	if got := r.gateTaskStepHere(task.Run[0], task, "tests"); got != WhyHostWrote+"report.out" {
 		t.Fatalf("gate go test placement reason = %q, want remembered write", got)
+	}
+}
+
+func TestRememberedHostWriteKeepsBuiltinGateStepHere(t *testing.T) {
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.userRemote = true
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", When: "always", Run: []string{"worker", "pc", "--tree", "{root}"}}
+	step := config.Step{Argv: []string{"go", "vet", "./..."}, Source: "go vet ./..."}
+	task := &config.Task{}
+	r.hostWroteMemory = map[string]string{r.hostWroteKey(step, task): WhyHostWrote + "vet.out"}
+	remote, why, err := r.gateStepPlacement(step, task, stats.GateTask, true)
+	if err != nil || remote || why != WhyHostWrote+"vet.out" {
+		t.Fatalf("builtin gate placement = (%v, %q, %v), want remembered write here", remote, why, err)
 	}
 }
 

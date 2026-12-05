@@ -580,8 +580,11 @@ without repeating earlier steps. The stats keep the host's run with its
 exit and the run here with the here reason `wrote files on the host: a.txt,
 deleted: old.txt`. graft then keeps that step here at once while the newest
 8 MB of the stats hold such a run of it in this work tree (each run here
-records it again). This memory is keyed by project, task and step; it does
-not override a task's explicit `remote: true`. A listing that fails names its error as the file, and
+records it again). This memory is keyed in stats by project, task and the
+step source before `{threads}` is filled (for `exec --heavy`, by project and
+command source); a literal step equal to the filled template stays distinct.
+Older stats lines without a memory key are still read by their recorded step
+text. It does not override a task's explicit `remote: true`. A listing that fails names its error as the file, and
 the step runs here too. The wrapper needs `run` to name `{root}` (the host
 copies the tree there); without `{root}`, under the user's `when: always`
 only go test and go vet steps without output files can use the host. A task whose script writes a file needed
