@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/stats"
@@ -564,6 +565,58 @@ func TestRememberedBuiltinGateStepRenewsStatsMemory(t *testing.T) {
 	defer newRunner.end(newFrame, nil)
 	if got := newRunner.hostWroteBefore(step, &config.Task{}); got != WhyHostWrote+"vet.out" {
 		t.Fatalf("new runner remembered reason = %q, want renewed gate memory", got)
+	}
+}
+
+func TestRememberedLightGateTaskRenewsStatsMemory(t *testing.T) {
+	p := newPCFirst(t)
+	step := config.Step{Argv: []string{"sh", "-c", `out=light.out; printf x >> "$out"`}, Source: "write light.out"}
+	cfg := &config.Config{
+		GoFmt: config.GoFmt{Enabled: new(false)},
+		GoVet: config.GoVet{Enabled: new(false)},
+		Gate:  []config.Step{{Task: "light"}},
+		Tasks: map[string]*config.Task{"light": {Run: []config.Step{step}}},
+	}
+	newGateRunner := func() *Runner {
+		r := p.runner(cfg, io.Discard, io.Discard)
+		r.userRemote = true
+		r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", When: "always", Run: []string{"bash", p.snapshotRun, "--tree", "{root}", "--"}}
+		return r
+	}
+	first := newGateRunner()
+	if err := first.Gate(context.Background()); err != nil {
+		t.Fatalf("first gate: %v", err)
+	}
+	if p.callCount(t) != 1 || readTestFile(t, filepath.Join(p.root, "light.out")) != "xx" {
+		t.Fatalf("first gate: host calls %d, light.out %q; want host run and rerun here", p.callCount(t), readTestFile(t, filepath.Join(p.root, "light.out")))
+	}
+	secondStart := time.Now()
+	second := newGateRunner()
+	if err := second.Gate(context.Background()); err != nil {
+		t.Fatalf("second gate: %v", err)
+	}
+	if p.callCount(t) != 1 {
+		t.Fatalf("second gate sent the remembered step to the host again: %q", p.sent(t))
+	}
+
+	var renewed *stats.Record
+	for _, rec := range stepRecords(t) {
+		if rec.Kind == stats.KindStep && rec.Task == "light" && rec.Step == step.Source && rec.Time.After(secondStart) {
+			copy := rec
+			renewed = &copy
+		}
+	}
+	wantKey := second.hostWroteMemoryKey(step, "light")
+	if renewed == nil || renewed.Here != WhyHostWrote+"light.out" || renewed.HostWroteKey != wantKey {
+		t.Fatalf("remembered light gate task stats = %+v; want its reason and full memory key", renewed)
+	}
+
+	seedPrices(t, p.root, []stats.Record{*renewed})
+	newRunner := p.runner(cfg, io.Discard, io.Discard)
+	frame := newRunner.begin(context.Background(), stats.GateTask)
+	defer newRunner.end(frame, nil)
+	if got := newRunner.hostWroteBefore(step, cfg.Tasks["light"]); got != WhyHostWrote+"light.out" {
+		t.Fatalf("new runner remembered reason = %q, want renewed light task memory", got)
 	}
 }
 

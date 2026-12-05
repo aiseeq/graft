@@ -2697,6 +2697,11 @@ func (r *Runner) taskStep(ctx context.Context, name string, s config.Step, t *co
 			return s, errors.Join(err, leave())
 		}
 	}
+	if why := r.hostWroteBefore(s, t); why != "" && currentFrame.stepHere == "" {
+		previousHere := currentFrame.stepHere
+		currentFrame.stepHere = why
+		defer func() { currentFrame.stepHere = previousHere }()
+	}
 	finish := func(err error) error { return err }
 	var threads string
 	var err error
