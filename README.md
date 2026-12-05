@@ -570,8 +570,10 @@ output. Left out are caches no run here needs and tools make again:
 `node_modules/.cache` and `.eslintcache`. The wrapper compares tree paths
 before and after the step as well as listing changed files, so new empty
 directories and deleted files or directories count too (`deleted: path` is
-shown in the reason). A step that changed paths stops its task or exec
-there, whatever it exited with, and graft runs the writing step again here,
+shown in the reason). Permission or metadata changes to an existing directory
+alone are not visible to the wrapper, like writes outside the tree. A step
+that changed paths stops its task or exec there, whatever it exited with, and
+graft runs the writing step again here,
 admitted, saying `graft: <task>: pc exited <code> and wrote files there:
 a.txt, deleted: old.txt, running here`; later task steps continue here,
 without repeating earlier steps. The stats keep the host's run with its

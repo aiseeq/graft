@@ -37,23 +37,60 @@ const hostWroteShown = 20
 // the step runs here. The step's exit is the wrapper's.
 var hostWrapScript = `r=$1; shift
 m=$(mktemp) || { echo "graft: host: mktemp failed" >&2; exit 125; }
-l=$m.l; b=$m.b; a=$m.a; o=$m.o; x=$m.x; e=$m.e
-find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$m" ! -path "$l" ! -path "$b" ! -path "$a" ! -path "$o" ! -path "$x" ! -path "$e" -print >"$x" 2>"$e"
-q=$?; sort "$x" >"$b"; if [ "$q" -ne 0 ]; then cat "$e" >>"$b"; fi; rm -f "$x" "$e"
+l=$m.l; b=$m.b; a=$m.a; o=$m.o; x=$m.x; y=$m.y; e=$m.e
+: >"$l"; : >"$b"; : >"$a"; : >"$o"; : >"$x"; : >"$y"; : >"$e"
+sleep 0.05
+touch "$m" || { echo "graft: host: timestamp failed" >&2; exit 125; }
+find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$m" ! -path "$l" ! -path "$b" ! -path "$a" ! -path "$o" ! -path "$x" ! -path "$y" ! -path "$e" -print >"$x" 2>"$e"
+q=$?; sort "$x" >"$b" 2>>"$e"; z=$?
+failed=
+[ "$q" -eq 0 ] || failed="find before"
+[ "$z" -eq 0 ] || failed="$failed sort before"
 sleep 0.05
 "$@"
 c=$?
-find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$m" ! -path "$l" ! -path "$b" ! -path "$a" ! -path "$o" ! -path "$x" ! -path "$e" -print 2>"$e" | sort >"$a"
-[ ! -s "$e" ] || cat "$e" >>"$a"; rm -f "$e"
-find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache ! -path "$m" ! -path "$l" ! -path "$b" ! -path "$a" ! -path "$o" ! -path "$x" ! -path "$e" -cnewer "$m" -print >"$o" 2>"$e"
-[ ! -s "$e" ] || cat "$e" >>"$o"; rm -f "$e"
-comm -13 "$b" "$a" >>"$o"
-comm -23 "$b" "$a" | sed 's|^|deleted: |' >>"$o"
-sort -u "$o" >"$l"
+find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$m" ! -path "$l" ! -path "$b" ! -path "$a" ! -path "$o" ! -path "$x" ! -path "$y" ! -path "$e" -print >"$x" 2>"$e"
+q=$?; sort "$x" >"$a" 2>>"$e"; z=$?
+[ "$q" -eq 0 ] || failed="$failed find after"
+[ "$z" -eq 0 ] || failed="$failed sort after"
+if [ -z "$failed" ]; then
+  find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache ! -path "$m" ! -path "$l" ! -path "$b" ! -path "$a" ! -path "$o" ! -path "$x" ! -path "$y" ! -path "$e" -cnewer "$m" -print >"$o" 2>"$e"
+  q=$?; [ "$q" -eq 0 ] || failed="$failed find changed"
+  comm -13 "$b" "$a" >"$x" 2>>"$e"; q=$?
+  [ "$q" -eq 0 ] || failed="$failed comm added"
+  comm -23 "$b" "$a" >"$y" 2>>"$e"; z=$?
+  [ "$z" -eq 0 ] || failed="$failed comm deleted"
+  if [ -z "$failed" ]; then
+    cat "$x" >>"$l"
+    while IFS= read -r f; do printf 'deleted: %s\n' "$f" >>"$l"; done <"$y"
+    while IFS= read -r d; do
+      if [ -d "$d" ]; then
+        [ "$d" = "$r" ] && continue
+        child=
+        while IFS= read -r f; do case "$f" in "$d"/*) child=1;; esac; done <"$x"
+        while IFS= read -r f; do case "$f" in "$d"/*) child=1;; esac; done <"$y"
+        [ -n "$child" ] || printf '%s\n' "$d" >>"$l"
+      else
+        printf '%s\n' "$d" >>"$l"
+      fi
+    done <"$o"
+  fi
+fi
+if [ -n "$failed" ]; then
+  printf 'listing failed:%s\n' "$failed" >"$l"
+  [ ! -s "$e" ] || cat "$e" >>"$l"
+else
+  sort -u "$l" >"$o" 2>"$e"; q=$?
+  if [ "$q" -ne 0 ]; then
+    printf 'listing failed: sort results\n' >"$l"
+    [ ! -s "$e" ] || cat "$e" >>"$l"
+  else mv "$o" "$l"; fi
+fi
+rm -f "$e" "$x" "$y"
 n=$(wc -l <"$l")
 head -n ` + fmt.Sprint(hostWroteShown) + ` "$l" | while IFS= read -r f; do printf '\036graft-host-wrote:%s\n' "$f" >&2; done
 if [ "$n" -gt ` + fmt.Sprint(hostWroteShown) + ` ]; then printf '\036graft-host-wrote:and %s more\n' $((n - ` + fmt.Sprint(hostWroteShown) + `)) >&2; fi
-rm -f "$m" "$l" "$b" "$a" "$o" "$x" "$e"
+rm -f "$m" "$l" "$b" "$a" "$o" "$x" "$y" "$e"
 exit $c`
 
 // errHostWrote fails a step that wrote files on the host: its task stops
@@ -268,15 +305,4 @@ func (r *Runner) rememberHostWrote(key, why string) {
 		r.loadHostWroteMemory()
 	}
 	r.hostWroteMemory[key] = why
-}
-
-// hostWroteBeforeTask is why a step of t runs here for having written files
-// on the host, "" when none did.
-func (r *Runner) hostWroteBeforeTask(t *config.Task) string {
-	for _, s := range t.Run {
-		if why := r.hostWroteBefore(s, t); why != "" {
-			return why
-		}
-	}
-	return ""
 }

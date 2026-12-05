@@ -1067,6 +1067,9 @@ func (r *Runner) gateTaskStepHere(s config.Step, t *config.Task, taskName string
 	case !r.gateTaskMayGo(t):
 		return "the gate only sends steps of remote: true tasks to user remote_heavy"
 	}
+	if why := r.userRemoteRunHere(&config.Task{Remote: t.Remote, Run: []config.Step{s}}, nil); why != "" {
+		return why
+	}
 	_, reason := r.remoteGateVouchedStep(s, t)
 	return reason
 }
@@ -1074,6 +1077,11 @@ func (r *Runner) gateTaskStepHere(s config.Step, t *config.Task, taskName string
 func (r *Runner) remoteGateVouchedStep(s config.Step, t *config.Task) (bool, string) {
 	goCheck := goCheckNoOutput(s.Argv, nil)
 	glintCheck := !goCheck && glintCheckNoOutput(s.Argv, nil)
+	if !remoteVouched(t) {
+		if why := r.hostWroteBefore(s, t); why != "" {
+			return false, why
+		}
+	}
 	if goCheck {
 		return true, ""
 	}
@@ -1087,9 +1095,6 @@ func (r *Runner) remoteGateVouchedStep(s config.Step, t *config.Task) (bool, str
 		// Unvouched, the step itself must need nothing of this machine,
 		// and must not have written files on the host before.
 		if why := r.hostStepHere(s, r.taskDir(t), nil); why != "" {
-			return false, why
-		}
-		if why := r.hostWroteBefore(s, t); why != "" {
 			return false, why
 		}
 	}
@@ -2592,9 +2597,17 @@ func (r *Runner) chooseHeavyPlacement(name, memoryMax, memoryHigh string, choose
 	return remote, here, nil
 }
 
-func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []string) error {
+func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []string) (err error) {
 	var failed []string
-	for _, s := range t.Run {
+	ownFallbackAdmission := false
+	defer func() {
+		if ownFallbackAdmission && !r.gateSplit && r.splitLeave != nil {
+			err = errors.Join(err, r.splitLeave())
+			r.splitLeave = nil
+		}
+	}()
+	for _, original := range t.Run {
+		s := original
 		s, err := r.taskStep(ctx, name, s, t, args)
 		if err == nil {
 			continue
@@ -2612,11 +2625,13 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 					wasRemote, wasHere = localFrame.remote, localFrame.here
 					localFrame.remote, localFrame.here = false, hw.why
 				}
+				ownedBefore := r.splitLeave == nil
 				if err := r.enterSplit(ctx, name, taskMemoryMax(t), taskMemoryHigh(t), true); err != nil {
 					return err
 				}
+				ownFallbackAdmission = ownFallbackAdmission || ownedBefore && !r.gateSplit
 				fmt.Fprintf(r.Stderr, "graft: %s: %s\n", name, s.Source)
-				err = r.stepHere(ctx, s, t, args, false)
+				err = r.stepHere(ctx, original, t, args, false)
 				if localFrame != nil {
 					localFrame.remote, localFrame.here = wasRemote, wasHere
 				}
@@ -2643,6 +2658,24 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 // taskStep runs step s of task name and returns it as it ran: its {threads}
 // are those of the place a split gate picks for it.
 func (r *Runner) taskStep(ctx context.Context, name string, s config.Step, t *config.Task, args []string) (config.Step, error) {
+	if len(r.frames) > 0 && !r.gateSplit && r.frames[len(r.frames)-1].remote {
+		if why := r.hostWroteBefore(s, t); why != "" {
+			frame := r.frames[len(r.frames)-1]
+			wasRemote, wasHere := frame.remote, frame.here
+			frame.remote, frame.here = false, why
+			defer func() { frame.remote, frame.here = wasRemote, wasHere }()
+			leave, err := r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
+			if err != nil {
+				return s, err
+			}
+			fmt.Fprintf(r.Stderr, "graft: %s: %s\n", name, s.Source)
+			filled, threads, err := r.threads(s, t)
+			if err == nil {
+				err = r.placedStep(ctx, filled, t, args, threads, false)
+			}
+			return s, errors.Join(err, leave())
+		}
+	}
 	finish := func(err error) error { return err }
 	var threads string
 	var err error
@@ -2753,10 +2786,14 @@ func (r *Runner) prepareGateStep(ctx context.Context, s config.Step, t *config.T
 		if remote && r.remoteBrokenReason != "" {
 			reason := r.remoteBrokenReason
 			r.remoteBrokenReason = ""
-			// The gate's later go steps run here: the path is broken.
+			// The gate's later go steps run here: the path is broken. A write
+			// already announced this step's local rerun, so do not print a
+			// second running-here notice for the same step.
 			r.remoteDown = reason
-			fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", frame.task, r.remoteHeavy.Host, reason)
-			r.markGateReason(frame.task)
+			if !hostWroteStep {
+				fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", frame.task, r.remoteHeavy.Host, reason)
+				r.markGateReason(frame.task)
+			}
 			if err := r.journalRemoteBroken(frame.task, reason); err != nil {
 				stepErr = errors.Join(stepErr, err)
 			} else if !hostWroteStep {
@@ -3498,7 +3535,17 @@ func (r *Runner) prepareExec(ctx context.Context, f *frame, t *config.Task, dir 
 		return nil, nil
 	}
 	f.heavy = true
+	remembered := ""
+	if len(t.Run) == 1 {
+		remembered = r.hostWroteBefore(t.Run[0], t)
+		if remembered != "" {
+			fmt.Fprintf(r.Stderr, "graft: %s: %s\n", ExecTask, remembered)
+		}
+	}
 	remote, here, err := r.chooseHeavyPlacement(ExecTask, r.ExecMemoryMax, r.ExecMemoryHigh, func() (bool, string, error) {
+		if remembered != "" {
+			return false, remembered, nil
+		}
 		return r.placeHeavy(ctx, ExecTask, t, dir, nil)
 	})
 	if err != nil {
