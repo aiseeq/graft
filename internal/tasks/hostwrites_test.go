@@ -104,6 +104,113 @@ func TestExecHeavyWritingOnHostRunsHere(t *testing.T) {
 	}
 }
 
+// TestExecHeavyGitInNestedScriptRunsHere: the host copy has no .git, so a
+// dynamically named git command in a child script is caught by the wrapper
+// even though static text inspection cannot see it.
+func TestExecHeavyGitInNestedScriptRunsHere(t *testing.T) {
+	p := newPCFirst(t)
+	writeTestFile(t, filepath.Join(p.root, "outer.sh"), "#!/bin/sh\nsh child.sh\n")
+	writeTestFile(t, filepath.Join(p.root, "child.sh"), "#!/bin/sh\na=gi; b=t; \"$a$b\" status | head -1\n")
+	var stdout, stderr bytes.Buffer
+	cfg := &config.Config{Tasks: map[string]*config.Task{
+		"probe": {Heavy: true, Run: []config.Step{{Argv: []string{"sh", "outer.sh"}, Source: "sh outer.sh"}}},
+	}}
+	r := p.runner(cfg, &stdout, &stderr)
+	r.userRemote = true
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", When: "always", Run: []string{"bash", p.snapshotRun, "--tree", "{root}", "--"}}
+	if err := r.Run(context.Background(), "probe", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if p.callCount(t) != 1 || p.admitted != 1 {
+		t.Fatalf("host calls=%d local admissions=%d; want one host try and one local replay\n%s", p.callCount(t), p.admitted, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "used git on the host: status") || strings.Contains(stderr.String(), hostGitMarker) || strings.Contains(stderr.String(), hostWroteMarker) {
+		t.Fatalf("git reason or marker filtering wrong:\n%s", stderr.String())
+	}
+	var host, here bool
+	for _, rec := range stepRecords(t) {
+		host = host || rec.Host == "hostA" && rec.Exit == 0
+		here = here || rec.Host == "" && strings.Contains(rec.Here, WhyHostGit)
+	}
+	if !host || !here {
+		t.Fatalf("stats lack host success and local git fallback: host=%v here=%v\n%+v", host, here, stepRecords(t))
+	}
+	// A new Runner reads the stats memory before it can send the step again.
+	stderr.Reset()
+	next := p.runner(cfg, &stdout, &stderr)
+	next.userRemote = true
+	next.remoteHeavy = r.remoteHeavy
+	if err := next.Run(context.Background(), "probe", nil); err != nil {
+		t.Fatalf("remembered run: %v\n%s", err, stderr.String())
+	}
+	if p.callCount(t) != 1 || p.admitted != 2 {
+		t.Fatalf("remembered git step was sent to host again (%d calls)\n%s", p.callCount(t), stderr.String())
+	}
+}
+
+// TestExecHeavyGitWithoutRootPlaceholderRunsHere: eligible go tests may use a
+// host run with no {root}; git is still intercepted and the successful host
+// step is repeated here, then remembered.
+func TestExecHeavyGitWithoutRootPlaceholderRunsHere(t *testing.T) {
+	p := newPCFirst(t)
+	writeTestFile(t, filepath.Join(p.root, "probe_test.go"), `package probe
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+func TestMain(m *testing.M) {
+	cmd := exec.Command("sh", "-c", "a=gi; b=t; \"$a$b\" status | head -1")
+	if err := cmd.Run(); err != nil { os.Exit(1) }
+	os.Exit(m.Run())
+}
+func TestProbe(t *testing.T) {}
+`)
+	noRootSnapshot := filepath.Join(filepath.Dir(p.snapshotRun), "no-root-snapshot.sh")
+	writeTestFile(t, noRootSnapshot, `{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'; root=$PWD; snapshot=$(mktemp -d); trap 'rm -rf "$snapshot"' EXIT; cp -a "$root/." "$snapshot/"; rm -rf "$snapshot/.git"; cd "$snapshot"; "$@"; exit $?`+"\n")
+	var stdout, stderr bytes.Buffer
+	cfg := &config.Config{Tasks: map[string]*config.Task{
+		"probe": {Heavy: true, Run: []config.Step{{Argv: []string{"go", "test", "./..."}, Source: "go test ./..."}}},
+	}}
+	r := p.runner(cfg, &stdout, &stderr)
+	r.userRemote = true
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", When: "always", Run: []string{"bash", noRootSnapshot}}
+	if r.runNamesRoot() {
+		t.Fatal("test run unexpectedly names {root}")
+	}
+	if err := r.Run(context.Background(), "probe", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if p.callCount(t) != 1 || p.admitted != 1 {
+		t.Fatalf("host calls=%d local admissions=%d; want host success then local replay\n%s", p.callCount(t), p.admitted, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "used git on the host: status") || strings.Contains(stderr.String(), hostGitMarker) {
+		t.Fatalf("git reason or marker filtering wrong:\n%s", stderr.String())
+	}
+	var host, here bool
+	for _, rec := range stepRecords(t) {
+		host = host || rec.Host == "hostA" && rec.Exit == 0
+		here = here || rec.Host == "" && strings.Contains(rec.Here, WhyHostGit)
+	}
+	if !host || !here {
+		t.Fatalf("stats lack host success and local git fallback: host=%v here=%v\n%+v", host, here, stepRecords(t))
+	}
+}
+
+func TestExecHeavyHostWrapperWithoutGitCallIsTransparent(t *testing.T) {
+	p := newPCFirst(t)
+	var stdout, stderr bytes.Buffer
+	r := p.runner(&config.Config{}, &stdout, &stderr)
+	r.userRemote = true
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", When: "always", Run: []string{"bash", p.snapshotRun, "--tree", "{root}", "--"}}
+	if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", "printf clean"}, true, false); err != nil {
+		t.Fatalf("exec: %v\n%s", err, stderr.String())
+	}
+	if p.callCount(t) != 1 || p.admitted != 0 || stdout.String() != "clean" || strings.Contains(stderr.String(), "graft-host-git") {
+		t.Fatalf("ordinary host step changed behavior: calls=%d admissions=%d stdout=%q stderr=%q", p.callCount(t), p.admitted, stdout.String(), stderr.String())
+	}
+}
+
 func TestExecHeavyHostDeletionAndEmptyDirectoryRunHere(t *testing.T) {
 	for _, tc := range []struct{ name, script, path string }{
 		{"deleted file", "rm -f gone.txt", "gone.txt"},
@@ -285,6 +392,10 @@ func TestWrapsHostWrites(t *testing.T) {
 		r := &Runner{userRemote: c.user, remoteHeavy: &c.rh}
 		if got := r.wrapsHostWrites(c.task); got != c.want {
 			t.Errorf("%s: wrapsHostWrites = %v, want %v", name, got, c.want)
+		}
+		wantGit := c.user && c.rh.When != "busy" && (c.task == nil || c.task.Remote == nil)
+		if got := r.wrapsHostGit(c.task); got != wantGit {
+			t.Errorf("%s: wrapsHostGit = %v, want %v", name, got, wantGit)
 		}
 	}
 }
@@ -834,6 +945,24 @@ func TestHostWritesFilter(t *testing.T) {
 	}
 	if err := w.flush(); err != nil || out.String() != "" || strings.Join(w.files, "|") != "cut" {
 		t.Fatalf("a marker line cut short: passed %q, files %q, %v", out.String(), w.files, err)
+	}
+	stream = "before" + hostGitMarker + "status --short\ngraft: the host copy has no git repository\n"
+	for _, cut := range []int{1, 4, len(stream)} {
+		var out bytes.Buffer
+		w := &hostWrites{dst: &out}
+		for rest := stream; rest != ""; {
+			n := min(cut, len(rest))
+			if _, err := w.Write([]byte(rest[:n])); err != nil {
+				t.Fatal(err)
+			}
+			rest = rest[n:]
+		}
+		if err := w.flush(); err != nil {
+			t.Fatal(err)
+		}
+		if out.String() != "beforegraft: the host copy has no git repository\n" || strings.Join(w.git, "|") != "status --short" {
+			t.Fatalf("git marker cut %d: passed %q, git %q", cut, out.String(), w.git)
+		}
 	}
 }
 
