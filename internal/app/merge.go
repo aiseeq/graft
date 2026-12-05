@@ -55,6 +55,7 @@ type mergeState struct {
 	frozen              *activeFreeze
 	advisoryFailed      []string
 	moved               *string
+	ticketCarry         []ticketCarryFile
 }
 
 const mergeOwnerFile = ".graft-merge-owner"
@@ -79,6 +80,9 @@ func (a *App) Merge(ctx context.Context, o MergeOptions) (mergeErr error) {
 		return err
 	}
 	if err = requireNormalContext(repo); err != nil {
+		return err
+	}
+	if err := refusePendingMergeCarry(repo); err != nil {
 		return err
 	}
 	before, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
@@ -332,7 +336,10 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 	if st.alreadyMerged {
 		return nil
 	}
-	if err := st.ensureNoDirtyMergePaths("graft merge requires a clean index and work tree"); err != nil {
+	if err := st.prepareTicketCarry(); err != nil {
+		return err
+	}
+	if err := st.ensureNoDirtyMergePathsExceptCarry("graft merge requires a clean index and work tree"); err != nil {
 		return err
 	}
 	if err := st.checkCandidate(); err != nil {
@@ -357,11 +364,11 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 		}
 		return fmt.Errorf("published %s to %s; local %s stays at %s: %w; run `git switch %s && git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.primary, st.trunk, st.local, err, st.trunk, st.R)
 	}
-	if err := st.advanceLocal(); err != nil {
+	if err := st.carryAndAdvance(); err != nil {
 		if st.noRemotes {
-			return fmt.Errorf("checked %s; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.trunk, st.local, err, st.R)
+			return fmt.Errorf("checked %s; published, working copy was not moved; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.trunk, st.local, err, st.R)
 		}
-		return fmt.Errorf("published %s to %s; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.primary, st.trunk, st.local, err, st.R)
+		return fmt.Errorf("published %s to %s; working copy was not moved; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.primary, st.trunk, st.local, err, st.R)
 	}
 	st.install()
 	return st.mirrorErr
@@ -1253,10 +1260,10 @@ func (s *mergeState) recheckBeforePush() error {
 	if err := s.checkMirrorsCanAccept(s.R); err != nil {
 		return err
 	}
-	if err := s.ensureNoDirtyMergePaths("local trunk became dirty during checks"); err != nil {
+	if err := s.prepareTicketCarry(); err != nil {
 		return fmt.Errorf("%w; nothing published", err)
 	}
-	return nil
+	return s.ensureNoDirtyMergePathsExceptCarry("local trunk became dirty during checks")
 }
 
 // checkoutUnchanged verifies the branch and commit the merge started from.

@@ -1,0 +1,578 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gitx"
+)
+
+const carryTicket = "docs/tasks/PROJ-123.md"
+
+func carryFixture(t *testing.T, branchText, dirtyText string) (*syncPushFixture, string) {
+	return carryFixtureBase(t, "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n", branchText, dirtyText)
+}
+
+func carryFixtureBase(t *testing.T, base, branchText, dirtyText string) (*syncPushFixture, string) {
+	t.Helper()
+	f := newSyncPushFixture(t, false)
+	path := filepath.Join(f.work, carryTicket)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(base), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.git(f.work, "add", carryTicket)
+	f.git(f.work, "commit", "-q", "-m", "ticket base")
+	baseHead := f.git(f.work, "rev-parse", "HEAD")
+	f.git(f.work, "push", "-q", "origin", "main")
+	f.git(f.work, "checkout", "-q", "-b", "PROJ-123")
+	if err := os.WriteFile(path, []byte(branchText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.git(f.work, "add", carryTicket)
+	f.git(f.work, "commit", "-q", "-m", "ticket branch")
+	f.git(f.work, "checkout", "-q", "main")
+	if dirtyText != "" {
+		if err := os.WriteFile(path, []byte(dirtyText), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f, baseHead
+}
+
+func runCarryMerge(t *testing.T, f *syncPushFixture) error {
+	t.Helper()
+	a := &App{Dir: f.work, Stdout: io.Discard, Stderr: io.Discard}
+	a.runCommitGate = func(context.Context, *gitx.Repo, *config.Config, string, string) error { return nil }
+	return a.Merge(context.Background(), MergeOptions{Branch: "PROJ-123"})
+}
+
+func assertCarryIndex(t *testing.T, f *syncPushFixture, expected []byte, unstaged bool) {
+	t.Helper()
+	cmd := exec.Command("git", "show", ":"+carryTicket)
+	cmd.Dir = f.work
+	got, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, expected) {
+		t.Errorf("index = %q; want %q", got, expected)
+	}
+	status := f.git(f.work, "status", "--porcelain", "--", carryTicket)
+	if unstaged && !strings.HasPrefix(status, "M ") {
+		t.Errorf("status = %q; want unstaged ticket", status)
+	}
+}
+
+func TestMergeCarriesUnstagedTicketJournalAndKeepsIndexAtResult(t *testing.T) {
+	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+	branch := strings.Replace(base, "Статус: открыта", "Статус: в работе", 1)
+	dirty := base + "- trunk note\n"
+	f, head := carryFixture(t, branch, dirty)
+	if err := runCarryMerge(t, f); err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	expected := branch + "- trunk note\n"
+	got, err := os.ReadFile(filepath.Join(f.work, carryTicket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, []byte(expected)) {
+		t.Errorf("ticket = %q; want %q", got, expected)
+	}
+	if got := f.git(f.work, "rev-parse", "HEAD"); got == head {
+		t.Errorf("HEAD did not advance: %s", got)
+	}
+	assertCarryIndex(t, f, []byte(branch), true)
+}
+
+func TestMergeCarryCombinesOnlyFinalJournalAppend(t *testing.T) {
+	base := "# PROJ-123\r\n\r\nСтатус: открыта\r\n\r\n## Журнал\r\n- начало\r\n"
+	branch := base + "- ветка\r\n  продолжение\r\n"
+	work := base + "- trunk\r\n  заметка\r\n"
+	if _, mergeErr := mergeTicketBytes([]byte(strings.TrimSuffix(base, "\r\n")+"\r\n"), []byte(work), []byte(branch)); mergeErr != nil {
+		t.Fatalf("mergeTicketBytes: %v", mergeErr)
+	}
+	f, _ := carryFixtureBase(t, base, branch, work)
+	err := runCarryMerge(t, f)
+	if err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	expected := base + "- ветка\r\n  продолжение\r\n- trunk\r\n  заметка\r\n"
+	got, readErr := os.ReadFile(filepath.Join(f.work, carryTicket))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !bytes.Equal(got, []byte(expected)) {
+		t.Errorf("ticket = %q; want %q", got, expected)
+	}
+	assertCarryIndex(t, f, []byte(branch), true)
+}
+
+func TestMergeTicketCarryMergeFileDuplicateAndRejectsUnsafeShapes(t *testing.T) {
+	base := []byte("# Ticket\n## Журнал\n- base\n")
+	same := []byte("# Ticket\n## Журнал\n- base\n- same\n")
+	got, err := mergeTicketBytes(base, same, same)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(got, []byte("- same\n")) != 1 {
+		t.Fatalf("identical insertion count = %d: %q", bytes.Count(got, []byte("- same\n")), got)
+	}
+	noFinalLF := []byte("# Ticket\r\n## Журнал\r\n- base\r\n")
+	noFinalLFWork := []byte("# Ticket\r\n## Журнал\r\n- base\r\n- W")
+	noFinalLFResult := []byte("# Ticket\r\n## Журнал\r\n- base\r\n- R")
+	got, err = mergeTicketBytes(noFinalLF, noFinalLFWork, noFinalLFResult)
+	if err != nil {
+		t.Fatalf("merge append without final LF: %v", err)
+	}
+	if want := []byte("# Ticket\r\n## Журнал\r\n- base\r\n- R\r\n- W"); !bytes.Equal(got, want) {
+		t.Fatalf("no-final-LF merge = %q; want %q", got, want)
+	}
+	for name, sides := range map[string][3][]byte{
+		"journal-not-last": {[]byte("## Журнал\n- base\n## Другой\n"), []byte("## Журнал\n- base\n## Другой\n- W\n"), []byte("## Журнал\n- base\n## Другой\n- R\n")},
+		"text-marker":      {base, append(append([]byte(nil), base...), []byte("<<<<<<< literal\n")...), append(append([]byte(nil), base...), []byte("- R\n")...)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, e := mergeTicketBytes(sides[0], sides[1], sides[2]); e == nil {
+				t.Fatal("expected conservative conflict refusal")
+			}
+		})
+	}
+}
+
+func TestMergeTicketCarryFailureLeavesManifestAndRefusesCommitOrMerge(t *testing.T) {
+	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+	branch := strings.Replace(base, "Статус: открыта", "Статус: в работе", 1)
+	f, _ := carryFixture(t, branch, base+"- trunk\n")
+	mergeCarryFailpoint = func(stage string) error {
+		if stage == "fast-forward" {
+			return os.ErrPermission
+		}
+		return nil
+	}
+	defer func() { mergeCarryFailpoint = nil }()
+	if err := runCarryMerge(t, f); err == nil {
+		t.Fatal("expected injected failure")
+	}
+	if err := runCarryMerge(t, f); err == nil || !strings.Contains(err.Error(), "pending ticket merge carry") {
+		t.Fatalf("second merge error = %v", err)
+	}
+	app := &App{Dir: f.work, Stdout: io.Discard, Stderr: io.Discard}
+	if err := app.Commit(context.Background(), CommitOptions{}); err == nil || !strings.Contains(err.Error(), "pending ticket merge carry") {
+		t.Fatalf("commit error = %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(f.work, ".git", "graft-merge-carry"))
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("carry manifest missing: %v, %v", entries, err)
+	}
+}
+
+func TestMergeTicketCarryRejectsHeaderConflictBeforePublication(t *testing.T) {
+	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+	branch := strings.Replace(base, "Статус: открыта", "Статус: готово", 1)
+	work := strings.Replace(base, "Статус: открыта", "Статус: в работе", 1) + "- trunk\n"
+	f, head := carryFixture(t, branch, work)
+	if err := runCarryMerge(t, f); err == nil {
+		t.Fatal("expected header conflict refusal")
+	}
+	if got := f.git(f.work, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("HEAD changed: %s -> %s", head, got)
+	}
+	got, err := os.ReadFile(filepath.Join(f.work, carryTicket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, []byte(work)) {
+		t.Fatalf("working ticket changed: %q", got)
+	}
+	assertCarryIndex(t, f, []byte(base), true)
+}
+
+func TestMergeTicketCarryWaitsForTkFolderLockAndKeepsNewRename(t *testing.T) {
+	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+	branch := strings.Replace(base, "Статус: открыта", "Статус: в работе", 1)
+	f, _ := carryFixture(t, branch, base+"- original\n")
+	tasks := filepath.Join(f.work, "docs", "tasks")
+	lock, err := os.Open(tasks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	resume := make(chan struct{})
+	mergeCarryFailpoint = func(stage string) error {
+		if stage == "before-lock" {
+			close(entered)
+			<-resume
+		}
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- runCarryMerge(t, f) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("merge did not reach ticket lock")
+	}
+	path := filepath.Join(f.work, carryTicket)
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := path + ".tk-test"
+	if err = os.WriteFile(tmp, append(body, []byte("- concurrent tk note\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	_ = lock.Close()
+	close(resume)
+	mergeCarryFailpoint = nil
+	if err = <-done; err != nil {
+		t.Fatalf("Merge: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := branch + "- original\n- concurrent tk note\n"
+	if !bytes.Equal(got, []byte(want)) {
+		t.Fatalf("ticket = %q; want %q", got, want)
+	}
+}
+
+func TestMergeTicketCarryCASPreservesMismatchedDirectWriteAndBackup(t *testing.T) {
+	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+	branch := strings.Replace(base, "Статус: открыта", "Статус: в работе", 1)
+	f, _ := carryFixture(t, branch, base+"- trunk\n")
+	path := filepath.Join(f.work, carryTicket)
+	injected := false
+	mergeCarryFailpoint = func(stage string) error {
+		if stage == "before-cas-rename" && !injected {
+			injected = true
+			b, e := os.ReadFile(path)
+			if e != nil {
+				return e
+			}
+			return os.WriteFile(path, append(b, []byte("- direct write\n")...), 0o600)
+		}
+		return nil
+	}
+	err := runCarryMerge(t, f)
+	mergeCarryFailpoint = nil
+	if err == nil || !strings.Contains(err.Error(), "working copy was not moved") {
+		t.Fatalf("Merge error = %v", err)
+	}
+	got, e := os.ReadFile(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !bytes.Contains(got, []byte("- direct write\n")) {
+		t.Fatalf("direct write lost: %q", got)
+	}
+	if gotHead := f.git(f.work, "rev-parse", "HEAD"); gotHead == f.git(f.work, "rev-parse", "origin/main") {
+		t.Fatal("expected published result to differ from local HEAD after interrupted carry")
+	}
+	assertCarryIndex(t, f, []byte(base), true)
+	repo, e := gitx.Open(f.work)
+	if e != nil {
+		t.Fatal(e)
+	}
+	backup := refusePendingMergeCarry(repo)
+	if backup == nil || !strings.Contains(backup.Error(), "pending ticket merge carry") {
+		t.Fatalf("pending backup guard = %v", backup)
+	}
+}
+
+func TestMergeTicketCarryRefusesOtherDirtyAndStagedOrUntrackedTicketPaths(t *testing.T) {
+	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+	branch := strings.Replace(base, "Статус: открыта", "Статус: в работе", 1)
+	for _, tc := range []struct {
+		name string
+		prep func(*testing.T, *syncPushFixture)
+		path string
+		data []byte
+	}{
+		{name: "other-dirty", path: "README.md", data: []byte("uncommitted unrelated\n"), prep: func(t *testing.T, f *syncPushFixture) {
+			baseTicket := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+			if err := os.WriteFile(filepath.Join(f.work, carryTicket), []byte(baseTicket), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.git(f.work, "checkout", "-q", "PROJ-123")
+			if err := os.WriteFile(filepath.Join(f.work, "README.md"), []byte("branch README\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.git(f.work, "add", "README.md")
+			f.git(f.work, "commit", "-q", "--amend", "--no-edit")
+			f.git(f.work, "checkout", "-q", "main")
+			if err := os.WriteFile(filepath.Join(f.work, carryTicket), []byte(baseTicket+"- W\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(f.work, "README.md"), []byte("uncommitted unrelated\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "staged-ticket", path: carryTicket, data: []byte("# PROJ-123\n\nСтатус: staged\n\n## Журнал\n- начало\n"), prep: func(t *testing.T, f *syncPushFixture) {
+			if err := os.WriteFile(filepath.Join(f.work, carryTicket), []byte("# PROJ-123\n\nСтатус: staged\n\n## Журнал\n- начало\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.git(f.work, "add", carryTicket)
+		}},
+		{name: "untracked-ticket", path: "docs/tasks/PROJ-123-extra.md", data: []byte("untracked\n"), prep: func(t *testing.T, f *syncPushFixture) {
+			p := filepath.Join(f.work, "docs/tasks/PROJ-123-extra.md")
+			baseTicket := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+			if err := os.WriteFile(filepath.Join(f.work, carryTicket), []byte(baseTicket), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.git(f.work, "checkout", "-q", "PROJ-123")
+			if err := os.WriteFile(p, []byte("branch file\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.git(f.work, "add", "docs/tasks/PROJ-123-extra.md")
+			f.git(f.work, "commit", "-q", "--amend", "--no-edit")
+			f.git(f.work, "checkout", "-q", "main")
+			if err := os.WriteFile(filepath.Join(f.work, carryTicket), []byte(baseTicket+"- W\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("untracked\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, head := carryFixture(t, branch, base+"- W\n")
+			tc.prep(t, f)
+			before := f.git(f.work, "status", "--porcelain")
+			if err := runCarryMerge(t, f); err == nil {
+				t.Fatal("expected refusal")
+			}
+			if got := f.git(f.work, "rev-parse", "HEAD"); got != head {
+				t.Fatalf("HEAD changed: %s -> %s", head, got)
+			}
+			if got := f.git(f.work, "status", "--porcelain"); got != before {
+				t.Fatalf("status changed: %q -> %q", before, got)
+			}
+			if tc.path == carryTicket {
+				cmd := exec.Command("git", "show", ":"+carryTicket)
+				cmd.Dir = f.work
+				index, e := cmd.Output()
+				if e != nil {
+					t.Fatal(e)
+				}
+				if !bytes.Equal(index, tc.data) {
+					t.Fatalf("index = %q; want %q", index, tc.data)
+				}
+			}
+		})
+	}
+}
+
+func TestMergeTicketCarryRefusesDeleteOrArchiveAndConcurrentArchive(t *testing.T) {
+	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+	branch := strings.Replace(base, "Статус: открыта", "Статус: в работе", 1)
+	for _, move := range []string{"delete", "archive"} {
+		t.Run(move, func(t *testing.T) {
+			dirty := base + "- W\n"
+			f, head := carryFixture(t, branch, dirty)
+			if err := os.WriteFile(filepath.Join(f.work, carryTicket), []byte(base), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.git(f.work, "checkout", "-q", "PROJ-123")
+			if move == "delete" {
+				f.git(f.work, "rm", carryTicket)
+			} else {
+				if err := os.MkdirAll(filepath.Join(f.work, "docs/tasks-archive"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				f.git(f.work, "mv", carryTicket, "docs/tasks-archive/PROJ-123.md")
+			}
+			f.git(f.work, "commit", "-q", "--amend", "--no-edit")
+			f.git(f.work, "checkout", "-q", "main")
+			if err := os.WriteFile(filepath.Join(f.work, carryTicket), []byte(dirty), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := runCarryMerge(t, f); err == nil {
+				t.Fatal("expected pre-publication refusal")
+			}
+			if got := f.git(f.work, "rev-parse", "HEAD"); got != head {
+				t.Fatalf("HEAD changed: %s -> %s", head, got)
+			}
+			if got, err := os.ReadFile(filepath.Join(f.work, carryTicket)); err != nil || !bytes.Equal(got, []byte(dirty)) {
+				t.Fatalf("working ticket = %q, %v", got, err)
+			}
+			assertCarryIndex(t, f, []byte(base), true)
+		})
+	}
+	t.Run("concurrent-archive", func(t *testing.T) {
+		f, _ := carryFixture(t, branch, base+"- W\n")
+		lock, err := os.Open(filepath.Join(f.work, "docs/tasks"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+			t.Fatal(err)
+		}
+		entered, resume := make(chan struct{}), make(chan struct{})
+		mergeCarryFailpoint = func(stage string) error {
+			if stage == "before-lock" {
+				close(entered)
+				<-resume
+			}
+			return nil
+		}
+		done := make(chan error, 1)
+		go func() { done <- runCarryMerge(t, f) }()
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("merge did not reach lock")
+		}
+		if err := os.MkdirAll(filepath.Join(f.work, "docs/tasks-archive"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(filepath.Join(f.work, carryTicket), filepath.Join(f.work, "docs/tasks-archive/PROJ-123.md")); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+			t.Fatal(err)
+		}
+		_ = lock.Close()
+		close(resume)
+		mergeCarryFailpoint = nil
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "working copy was not moved") {
+			t.Fatalf("Merge error = %v", err)
+		}
+		archived, err := os.ReadFile(filepath.Join(f.work, "docs/tasks-archive/PROJ-123.md"))
+		if err != nil || !bytes.Equal(archived, []byte(base+"- W\n")) {
+			t.Fatalf("archived bytes = %q, %v", archived, err)
+		}
+	})
+}
+
+func TestMergeTicketCarryFailuresKeepEveryWorkVersionRecoverable(t *testing.T) {
+	baseA := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало A\n"
+	baseB := "# PROJ-456\n\nСтатус: открыта\n\n## Журнал\n- начало B\n"
+	workA, workB := baseA+"- work A\n", baseB+"- work B\n"
+	branchA := strings.Replace(baseA, "Статус: открыта", "Статус: в работе", 1)
+	branchB := strings.Replace(baseB, "Статус: открыта", "Статус: готово", 1)
+	for _, stage := range []string{"manifest", "base", "fast-forward", "first-file"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newSyncPushFixture(t, false)
+			for path, content := range map[string]string{"docs/tasks/PROJ-123.md": baseA, "docs/tasks/PROJ-456.md": baseB} {
+				full := filepath.Join(f.work, path)
+				if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+				f.git(f.work, "add", path)
+			}
+			f.git(f.work, "commit", "-q", "-m", "two ticket bases")
+			baseHead := f.git(f.work, "rev-parse", "HEAD")
+			f.git(f.work, "push", "-q", "origin", "main")
+			f.git(f.work, "checkout", "-q", "-b", "PROJ-123")
+			for path, content := range map[string]string{"docs/tasks/PROJ-123.md": branchA, "docs/tasks/PROJ-456.md": branchB} {
+				if err := os.WriteFile(filepath.Join(f.work, path), []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+				f.git(f.work, "add", path)
+			}
+			f.git(f.work, "commit", "-q", "-m", "change both tickets")
+			resultHead := f.git(f.work, "rev-parse", "HEAD")
+			f.git(f.work, "checkout", "-q", "main")
+			for path, content := range map[string]string{"docs/tasks/PROJ-123.md": workA, "docs/tasks/PROJ-456.md": workB} {
+				if err := os.WriteFile(filepath.Join(f.work, path), []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mergeCarryFailpoint = func(at string) error {
+				if at == stage {
+					return os.ErrPermission
+				}
+				return nil
+			}
+			err := runCarryMerge(t, f)
+			mergeCarryFailpoint = nil
+			if err == nil {
+				t.Fatal("expected injected failure")
+			}
+			wantHead := baseHead
+			if stage == "fast-forward" || stage == "first-file" {
+				wantHead = resultHead
+			}
+			if got := f.git(f.work, "rev-parse", "HEAD"); got != wantHead {
+				t.Fatalf("HEAD = %s; want %s", got, wantHead)
+			}
+			entries, e := os.ReadDir(filepath.Join(f.work, ".git/graft-merge-carry"))
+			if e != nil || len(entries) != 1 {
+				t.Fatalf("manifest dirs = %v, %v", entries, e)
+			}
+			manifest, e := readCarryManifest(filepath.Join(f.work, ".git/graft-merge-carry", entries[0].Name()))
+			if e != nil || len(manifest.Files) != 2 {
+				t.Fatalf("manifest = %+v, %v", manifest, e)
+			}
+			for path, work := range map[string][]byte{"docs/tasks/PROJ-123.md": []byte(workA), "docs/tasks/PROJ-456.md": []byte(workB)} {
+				backed := false
+				for _, mf := range manifest.Files {
+					if mf.Path == path {
+						data, e := os.ReadFile(filepath.Join(f.work, ".git/graft-merge-carry", entries[0].Name(), "files", base64.RawURLEncoding.EncodeToString([]byte(path))))
+						if e != nil || !bytes.Equal(data, work) {
+							t.Fatalf("backup for %s = %q, %v", path, data, e)
+						}
+						backed = true
+					}
+				}
+				if !backed {
+					t.Fatalf("manifest omitted %s", path)
+				}
+				body, e := os.ReadFile(filepath.Join(f.work, path))
+				if e != nil {
+					t.Fatal(e)
+				}
+				if !bytes.Equal(body, work) && !bytes.Equal(body, []byte(baseA)) && !bytes.Equal(body, []byte(baseB)) && !bytes.Equal(body, []byte(branchA)) && !bytes.Equal(body, []byte(branchB)) && !bytes.Contains(body, []byte("- work ")) {
+					t.Fatalf("unrecoverable bytes at %s: %q", path, body)
+				}
+				cmd := exec.Command("git", "show", ":"+path)
+				cmd.Dir = f.work
+				index, e := cmd.Output()
+				if e != nil {
+					t.Fatal(e)
+				}
+				wantIndex := []byte(baseA)
+				if path == "docs/tasks/PROJ-456.md" {
+					wantIndex = []byte(baseB)
+				}
+				if stage == "fast-forward" || stage == "first-file" {
+					if path == "docs/tasks/PROJ-123.md" {
+						wantIndex = []byte(branchA)
+					} else {
+						wantIndex = []byte(branchB)
+					}
+				}
+				if !bytes.Equal(index, wantIndex) {
+					t.Fatalf("index for %s = %q; want %q", path, index, wantIndex)
+				}
+			}
+		})
+	}
+}

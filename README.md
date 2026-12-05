@@ -791,6 +791,21 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 
 ### graft merge
 
+When a merge changes the same tracked ticket file as an unstaged trunk edit,
+graft can carry that edit if a three way merge succeeds. For a conflict, graft
+combines only one pair of different insertions at the end of the final `## Журнал`
+section; identical insertions count as one event. Staged ticket edits, ticket
+deletions or moves, and conflicts outside that narrow journal case still stop
+the merge. The carried result stays unstaged in the work tree while the index
+matches the merged result. This protects writers that use `tk`'s folder lock;
+edits made by an editor or direct shell append that do not take that lock are
+protected by a comparison just before each replacement, but concurrent writes
+from those tools cannot be guaranteed.
+
+If a carry stops partway through, graft keeps its recovery manifest under
+`.git/graft-merge-carry/`. `graft merge` and `graft commit` then stop with the
+backup paths and require manual recovery before continuing.
+
 Run `graft merge <branch>` on the local trunk. When remotes are configured, it
 fetches the configured push remotes; without remotes, it uses the local trunk
 and source commits without fetching. It builds a candidate in a

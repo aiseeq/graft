@@ -38,6 +38,9 @@ func (a *App) Commit(ctx context.Context, opts CommitOptions) error {
 	if err != nil {
 		return err
 	}
+	if err := refusePendingMergeCarry(repo); err != nil {
+		return err
+	}
 	msg, err := message.Read(opts.Message)
 	if err != nil {
 		return err
