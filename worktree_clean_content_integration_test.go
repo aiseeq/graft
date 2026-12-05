@@ -387,8 +387,10 @@ func TestWorktreeCleanSnapshotNotByPatch(t *testing.T) {
 	f.git("worktree", "add", "-q", "-b", "PROJ-123/picked", picked, "main")
 	writeFile(t, filepath.Join(picked, "picked.txt"), "picked\n")
 	f.gitIn(picked, "add", "-A")
-	f.run(picked, "git", "-c", "core.hooksPath=/dev/null", "-c", "user.email="+ownEmail, "commit", "-q", "-m", "PROJ-123: picked")
-	f.git("cherry-pick", f.gitIn(picked, "rev-parse", "HEAD"))
+	// Distinct committer dates keep the fixture commits distinct even when the
+	// inherited committer identity is the same and both commands run in one second.
+	f.run(picked, "env", "GIT_COMMITTER_DATE=@1767225700 +0000", "git", "-c", "core.hooksPath=/dev/null", "-c", "user.email="+ownEmail, "commit", "-q", "-m", "PROJ-123: picked")
+	f.run(f.work, "env", "GIT_COMMITTER_DATE=@1767225800 +0000", "git", "cherry-pick", f.gitIn(picked, "rev-parse", "HEAD"))
 	f.write("picked.txt", "later\n")
 	f.commitAs(ownEmail, "PROJ-123: later picked")
 	f.git("push", "-q", "-u", "origin", "main")
