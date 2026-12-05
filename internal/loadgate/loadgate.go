@@ -113,11 +113,20 @@ type reserveData struct {
 	ObservedAt    string  `json:"observed_at,omitempty"`
 	Admitted      string  `json:"admitted"`
 	Task          string  `json:"task"`
+	Priority      bool    `json:"priority,omitempty"`
+	PastLoad      string  `json:"past_load,omitempty"`
 	// Waiting marks the record of a task that has not started its work
 	// (Admission.ReserveStart): its cores count in full, not decayed by age.
 	// The record is written once: a graft that does not know Waiting decays
 	// it by its age like any admission, an accepted limit.
 	Waiting bool `json:"waiting,omitempty"`
+}
+
+type admissionIdentity struct {
+	priority bool
+	pastLoad string
+	// admitted ties the reserve record to the admitted record for this task.
+	admitted string
 }
 
 var reservePollInterval = 250 * time.Millisecond
@@ -859,7 +868,7 @@ func reserveQueued(ctx context.Context, m *machine, p *Priority, kind string, l 
 	if err != nil {
 		return Admission{}, nil, err
 	}
-	res, err := startAdmission(s.loadPath, m.name, cores, l.Settle, log, m.holdReserve)
+	res, err := startAdmission(s.loadPath, m.name, cores, l.Settle, log, m.holdReserve, admissionIdentity{priority: m.inPriority(p), pastLoad: m.pastLoad})
 	if err != nil {
 		return Admission{}, nil, err
 	}
@@ -1126,9 +1135,98 @@ func (m *machine) measureOrReserve(ctx context.Context, fresh bool, lockPath str
 		return b, err
 	}
 	if b.why != "" {
+		if (b.why == WhyLoad || b.why == WhyReserve) && !m.admissionPriority {
+			return m.namePriorityWait(lockPath, b)
+		}
 		return b, nil
 	}
+	if reserve.why == WhyReserve && !m.admissionPriority {
+		return m.namePriorityWait(lockPath, reserve)
+	}
 	return reserve, nil
+}
+
+// namePriorityWait adds the live priority admissions behind an ordinary
+// candidate's load or reserve wait.
+func (m *machine) namePriorityWait(lockPath string, b busyness) (busyness, error) {
+	names, err := priorityAdmissionNames(lockPath)
+	if err != nil || len(names) == 0 {
+		return b, err
+	}
+	b.text += "; priority admissions running: " + strings.Join(names, ", ")
+	return b, nil
+}
+
+func priorityAdmissionNames(lockPath string) ([]string, error) {
+	type group map[string]int
+	byPastLoad := map[string]group{}
+	add := func(task, pastLoad string) {
+		if task == "" {
+			task = "unknown task"
+		}
+		pastLoad = strings.TrimPrefix(pastLoad, ".graft.yaml past_load: ")
+		if byPastLoad[pastLoad] == nil {
+			byPastLoad[pastLoad] = group{}
+		}
+		byPastLoad[pastLoad][task]++
+	}
+	files, err := lock.LiveDataRaw(filepath.Dir(lockPath), admittedPattern(lockPath))
+	if err != nil {
+		return nil, err
+	}
+	byAdmission, err := admittedEstimates(files)
+	if err != nil {
+		return nil, err
+	}
+	type admissionKey struct {
+		task     string
+		admitted string
+	}
+	seenAdmissions := make(map[admissionKey]struct{}, len(byAdmission))
+	for key, estimate := range byAdmission {
+		if estimate.priority {
+			add(estimate.task, estimate.pastLoad)
+			seenAdmissions[admissionKey{task: estimate.task, admitted: key}] = struct{}{}
+		}
+	}
+	reserveFiles, err := lock.LiveData(filepath.Dir(lockPath), filepath.Base(lockPath)+".*.reserve")
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range reserveFiles {
+		var d reserveData
+		if err := json.Unmarshal(file.Data, &d); err != nil {
+			return nil, fmt.Errorf("decoding live reserve %s: %w", file.Path, err)
+		}
+		if d.Priority {
+			key := admissionKey{task: d.Task, admitted: d.Admitted}
+			if _, ok := seenAdmissions[key]; ok {
+				continue
+			}
+			seenAdmissions[key] = struct{}{}
+			add(d.Task, d.PastLoad)
+		}
+	}
+	pastLoads := slices.Sorted(maps.Keys(byPastLoad))
+	names := make([]string, 0, len(pastLoads))
+	for _, pastLoad := range pastLoads {
+		group := byPastLoad[pastLoad]
+		tasks := slices.Sorted(maps.Keys(group))
+		labels := make([]string, 0, len(tasks))
+		for _, task := range tasks {
+			label := task
+			if group[task] > 1 {
+				label += fmt.Sprintf(" ×%d", group[task])
+			}
+			labels = append(labels, label)
+		}
+		label := strings.Join(labels, ", ")
+		if pastLoad != "" {
+			label += " (past_load: " + pastLoad + ")"
+		}
+		names = append(names, label)
+	}
+	return names, nil
 }
 
 // readEntryBudget reads the budget a priority task finds as it enters, before
@@ -1582,6 +1680,9 @@ type admittedEstimate struct {
 	hasEMA         bool
 	cpuError       bool
 	waiting        bool
+	priority       bool
+	task           string
+	pastLoad       string
 }
 
 // unseenAdmittedCores is how much load from running admitted tasks the load
@@ -1668,6 +1769,11 @@ func mergeAdmissionEstimate(byAdmission map[string]admittedEstimate, file lock.L
 	}
 	if d.Waiting {
 		old.waiting = true
+	}
+	if d.Priority {
+		old.priority = true
+		old.task = d.Task
+		old.pastLoad = d.PastLoad
 	}
 	if hasEMA && (!old.hasEMA || rateAt.After(old.rateAt)) {
 		old.rate, old.ema, old.rateAt, old.hasEMA = d.Rate, d.EMA, rateAt, true
@@ -1768,16 +1874,17 @@ type reservation struct {
 // admission's task has not started its work: its reserve and record stay
 // whole from their creation until start, with no moment the reserve poll
 // could end them first.
-func startAdmission(lockPath, name string, cores float64, cap time.Duration, log io.Writer, held bool) (reservation, error) {
-	a := &admittedRecord{dir: filepath.Dir(lockPath), pattern: admittedPattern(lockPath), name: name, cores: cores}
-	a.admitted = time.Now().Format(time.RFC3339Nano)
-	rel, err := a.write(reserveData{Cores: cores, Admitted: a.admitted, Task: name, Waiting: held}, "admitted task")
+func startAdmission(lockPath, name string, cores float64, cap time.Duration, log io.Writer, held bool, identity admissionIdentity) (reservation, error) {
+	identity.admitted = time.Now().Format(time.RFC3339Nano)
+	a := &admittedRecord{dir: filepath.Dir(lockPath), pattern: admittedPattern(lockPath), name: name, cores: cores, priority: identity.priority, pastLoad: identity.pastLoad}
+	a.admitted = identity.admitted
+	rel, err := a.write(a.data(held), "admitted task")
 	if err != nil {
 		return reservation{release: released, since: time.Now()}, err
 	}
 	a.baseRel = rel
 	loadLockBeforeRelease()
-	res, err := startReserve(lockPath, name, cores, cap, a.observed, a.cpuError, log, held)
+	res, err := startReserve(lockPath, name, cores, cap, a.observed, a.cpuError, log, held, identity)
 	if err != nil {
 		return reservation{release: released, since: res.since}, errors.Join(err, a.baseRel())
 	}
@@ -1801,12 +1908,18 @@ type admittedRecord struct {
 	mu                   sync.Mutex
 	dir, pattern, name   string
 	cores                float64
+	priority             bool
+	pastLoad             string
 	admitted             string
 	baseRel, observedRel func() error
 	released             bool
 	releaseErr           error
 	lastRate, lastEMA    float64
 	lastAt               time.Time
+}
+
+func (a *admittedRecord) data(waiting bool) reserveData {
+	return reserveData{Cores: a.cores, Admitted: a.admitted, Task: a.name, Waiting: waiting, Priority: a.priority, PastLoad: a.pastLoad}
 }
 
 // write records d as a live file; what names it in the errors.
@@ -1840,11 +1953,11 @@ func (a *admittedRecord) observed(rate, ema float64, observedAt time.Time) error
 	if a.released {
 		return nil
 	}
-	rel, err := a.write(reserveData{
-		Cores: a.cores, Rate: rate, EMA: ema, At: observedAt.Format(time.RFC3339Nano),
-		ObservedCores: rate, ObservedAt: observedAt.Format(time.RFC3339Nano),
-		Admitted: a.admitted, Task: a.name,
-	}, "measured admitted cores")
+	d := a.data(false)
+	d.Rate, d.EMA, d.At = rate, ema, observedAt.Format(time.RFC3339Nano)
+	d.ObservedCores, d.ObservedAt = rate, observedAt.Format(time.RFC3339Nano)
+	rel, err := a.write(d,
+		"measured admitted cores")
 	if err != nil {
 		return err
 	}
@@ -1863,7 +1976,8 @@ func (a *admittedRecord) cpuError(readErr error) error {
 	if a.released {
 		return nil
 	}
-	d := reserveData{Cores: a.cores, CPUError: readErr.Error(), Admitted: a.admitted, Task: a.name}
+	d := a.data(false)
+	d.CPUError = readErr.Error()
 	if !a.lastAt.IsZero() {
 		d.Rate, d.EMA = a.lastRate, a.lastEMA
 		d.ObservedCores, d.ObservedAt = a.lastRate, a.lastAt.Format(time.RFC3339Nano)
@@ -1886,7 +2000,10 @@ func (a *admittedRecord) resume(log io.Writer) {
 	again := time.Now().Format(time.RFC3339Nano)
 	// A record not rewritten stays marked waiting: this graft counts its
 	// cores in full, more than the task may use, never less.
-	if rel, err := a.write(reserveData{Cores: a.cores, Admitted: again, Task: a.name}, "admitted task"); err != nil {
+	oldAdmitted := a.admitted
+	a.admitted = again
+	if rel, err := a.write(a.data(false), "admitted task"); err != nil {
+		a.admitted = oldAdmitted
 		fmt.Fprintf(log, "graft: %s: the reserve starts, but its admitted record stays marked waiting and counts in full: %v\n", a.name, err)
 	} else {
 		old := a.baseRel
@@ -2105,10 +2222,13 @@ func runReservePoll(name string, cores float64, cap, interval, window time.Durat
 	}
 }
 
-func startReserve(lockPath, name string, cores float64, cap time.Duration, onCPU func(float64, float64, time.Time) error, onError func(error) error, log io.Writer, held bool) (reservation, error) {
+func startReserve(lockPath, name string, cores float64, cap time.Duration, onCPU func(float64, float64, time.Time) error, onError func(error) error, log io.Writer, held bool, identity admissionIdentity) (reservation, error) {
 	now := time.Now()
 	since := now
-	raw, err := json.Marshal(reserveData{Cores: cores, Admitted: now.Format(time.RFC3339Nano), Task: name})
+	if identity.admitted == "" {
+		identity.admitted = now.Format(time.RFC3339Nano)
+	}
+	raw, err := json.Marshal(reserveData{Cores: cores, Admitted: identity.admitted, Task: name, Priority: identity.priority, PastLoad: identity.pastLoad})
 	if err != nil {
 		return reservation{release: released, since: since}, fmt.Errorf("encoding reserve: %w", err)
 	}

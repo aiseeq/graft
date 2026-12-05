@@ -340,6 +340,125 @@ func TestQueueTicketStoresLatestWaitDecision(t *testing.T) {
 	}
 }
 
+func TestPriorityWaitNamesLiveAdmissions(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	setRunnableLimit(t, 7)
+	setLoadavg(t, 1)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	now := time.Now().Format(time.RFC3339Nano)
+	pastLoad := ".graft.yaml past_load: tl abc12345:1"
+	releasePriority1 := putAdmissionRecord(t, path, reserveData{Cores: 2, Rate: 2, EMA: 2, At: now, Admitted: now, Task: "projectA:exec:bash", Priority: true, PastLoad: pastLoad})
+	defer releasePriority1()
+	releasePriority2 := putAdmissionRecord(t, path, reserveData{Cores: 2, Rate: 2, EMA: 2, At: now, Admitted: time.Now().Add(time.Second).Format(time.RFC3339Nano), Task: "projectA:exec:bash", Priority: true, PastLoad: pastLoad})
+	defer releasePriority2()
+	ordinaryAdmitted := time.Now().Add(-time.Second).Format(time.RFC3339Nano)
+	releaseOrdinary := putAdmissionRecord(t, path, reserveData{Cores: 1, Rate: 1, EMA: 1, At: now, Admitted: ordinaryAdmitted, Task: "ordinary:exec:test"})
+	defer releaseOrdinary()
+	releaseReserve, err := lock.Reserve(filepath.Dir(path), filepath.Base(path)+".*.reserve", mustJSON(t, reserveData{Cores: 2.5, Admitted: now, Task: "projectA:gate", Priority: true, PastLoad: pastLoad}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseReserve()
+	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
+	m.candidate, m.candidateKnown = 3.5, true
+	got, err := m.measureOrReserve(context.Background(), true, path)
+	want := "runnable 1 plus 2.5 of the live reserves plus 3.5 of this task reaches 7; priority admissions running: projectA:exec:bash ×2, projectA:gate (past_load: tl abc12345:1)"
+	if err != nil || got.text != want {
+		t.Fatalf("wait text = %q, %v; want %q", got.text, err, want)
+	}
+	plain := busyness{why: WhyReserve, text: "candidate does not fit"}
+	got, err = m.namePriorityWait(filepath.Join(t.TempDir(), "load.lock"), plain)
+	if err != nil || got.text != plain.text {
+		t.Fatalf("wait without priority = %q, %v; want unchanged %q", got.text, err, plain.text)
+	}
+}
+
+func TestPriorityWaitNamesOldAdmissionOnLoad(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	setRunnableLimit(t, 23)
+	setLoadavg(t, 29)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	old := time.Now().Add(-time.Hour).Format(time.RFC3339Nano)
+	release := putAdmissionRecord(t, path, reserveData{
+		Cores: 2, Rate: 2, EMA: 2, At: old, Admitted: old,
+		Task: "projectA:exec:old", Priority: true, PastLoad: ".graft.yaml past_load: tl abc12345:1",
+	})
+	defer release()
+	unseen, err := unseenAdmittedCores(path, func(time.Time) float64 { return 0 })
+	if err != nil || unseen != 0 {
+		t.Fatalf("old admission unseen cores = %v, %v; want 0", unseen, err)
+	}
+
+	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
+	m.candidate, m.candidateKnown = 1, true
+	got, err := m.measureOrReserve(context.Background(), true, path)
+	want := "load average 1m 29.00 is at or above 23 (pressure.yaml runnable); priority admissions running: projectA:exec:old (past_load: tl abc12345:1)"
+	if err != nil || got.why != WhyLoad || got.text != want {
+		t.Fatalf("load wait = %+v, %v; want text %q", got, err, want)
+	}
+}
+
+func TestOldAdmissionRecordReadsAsOrdinary(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	release, err := lock.Reserve(filepath.Dir(path), admittedPattern(path), []byte(`{"cores":1,"admitted":"2026-12-04T00:00:00Z","task":"legacy"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	files, err := lock.LiveDataRaw(filepath.Dir(path), admittedPattern(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAdmission, err := admittedEstimates(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, estimate := range byAdmission {
+		if estimate.priority {
+			t.Fatalf("legacy record became priority: %+v", estimate)
+		}
+	}
+}
+
+func TestPriorityWaitDeduplicatesAdmissionAndReserve(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	identity := admissionIdentity{priority: true, pastLoad: ".graft.yaml past_load: tl abc12345:1"}
+	first, err := startAdmission(path, "projectA:gate", 1, time.Hour, io.Discard, true, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.release()
+
+	wait := busyness{why: WhyReserve, text: "waiting"}
+	got, err := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate").namePriorityWait(path, wait)
+	want := "waiting; priority admissions running: projectA:gate (past_load: tl abc12345:1)"
+	if err != nil || got.text != want {
+		t.Fatalf("wait with one admission = %q, %v; want %q", got.text, err, want)
+	}
+
+	second, err := startAdmission(path, "projectA:gate", 1, time.Hour, io.Discard, true, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.release()
+	got, err = newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate").namePriorityWait(path, wait)
+	want = "waiting; priority admissions running: projectA:gate ×2 (past_load: tl abc12345:1)"
+	if err != nil || got.text != want {
+		t.Fatalf("wait with two admissions = %q, %v; want %q", got.text, err, want)
+	}
+}
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 func TestQueueTicketStoresReserveExplanation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	ticket, err := lock.JoinFIFO(context.Background(), path, "head", false)
@@ -541,7 +660,7 @@ func TestExitHatchTimerResetsWhenLiveReserveAppears(t *testing.T) {
 		t.Fatalf("initial empty-reserve check = %+v, err=%v; want wait", b, err)
 	}
 	now = now.Add(time.Minute)
-	res, err := startAdmission(path, "live-task", .5, time.Hour, io.Discard, false)
+	res, err := startAdmission(path, "live-task", .5, time.Hour, io.Discard, false, admissionIdentity{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,7 +694,7 @@ func TestExitHatchReserveOfNewAdmissionResetsTimer(t *testing.T) {
 		t.Fatalf("initial empty-reserve check = %+v, err=%v", b, err)
 	}
 	now = now.Add(time.Minute)
-	res, err := startAdmission(path, "unseen-task", .5, time.Hour, io.Discard, false)
+	res, err := startAdmission(path, "unseen-task", .5, time.Hour, io.Discard, false, admissionIdentity{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -924,7 +1043,7 @@ func TestAdmissionJournalFirstCPUWindow(t *testing.T) {
 	setRunnableLimit(t, 11)
 	setLoadavg(t, 0)
 	path := filepath.Join(t.TempDir(), "load.lock")
-	res, err := startAdmission(path, "first-measure", .5, time.Hour, io.Discard, false)
+	res, err := startAdmission(path, "first-measure", .5, time.Hour, io.Discard, false, admissionIdentity{})
 	if err != nil {
 		t.Fatal(err)
 	}

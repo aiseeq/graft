@@ -254,7 +254,7 @@ func TestReserveReadErrorIsLoggedOnceAndPollingContinues(t *testing.T) {
 	defer func() { reservePollInterval, reserveWindow, reserveCPUReader = oldPoll, oldWindow, oldReader }()
 	path := filepath.Join(t.TempDir(), "load.lock")
 	var log strings.Builder
-	res, err := startReserve(path, "task", 1, 60*time.Millisecond, nil, nil, &log, false)
+	res, err := startReserve(path, "task", 1, 60*time.Millisecond, nil, nil, &log, false, admissionIdentity{})
 	release, end := res.release, res.end
 	if err != nil {
 		t.Fatal(err)
@@ -291,7 +291,7 @@ func testReserveEnd(t *testing.T, want string, reader func() float64) {
 	if want == "done" {
 		cap = time.Second
 	}
-	res, err := startReserve(path, "task", 1, cap, nil, nil, io.Discard, false)
+	res, err := startReserve(path, "task", 1, cap, nil, nil, io.Discard, false, admissionIdentity{})
 	release, end := res.release, res.end
 	if err != nil {
 		t.Fatal(err)

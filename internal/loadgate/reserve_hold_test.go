@@ -35,7 +35,7 @@ func TestHeldReserveStaysWholeUntilStart(t *testing.T) {
 	burnCPU(t)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	const cores, capped = 2.0, 100 * time.Millisecond
-	res, err := startAdmission(path, "waiting-task", cores, capped, io.Discard, true)
+	res, err := startAdmission(path, "waiting-task", cores, capped, io.Discard, true, admissionIdentity{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestHeldReserveThroughWait(t *testing.T) {
 func TestHeldReserveReleasedWhileHeld(t *testing.T) {
 	burnCPU(t)
 	path := filepath.Join(t.TempDir(), "load.lock")
-	res, err := startAdmission(path, "done-task", 1, time.Hour, io.Discard, true)
+	res, err := startAdmission(path, "done-task", 1, time.Hour, io.Discard, true, admissionIdentity{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestHeldReserveReleasedWhileHeld(t *testing.T) {
 func TestHeldReserveStartKeepsWaitingRecord(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	var log syncBuffer
-	res, err := startAdmission(path, "stuck-task", 2, time.Hour, &log, true)
+	res, err := startAdmission(path, "stuck-task", 2, time.Hour, &log, true, admissionIdentity{})
 	if err != nil {
 		t.Fatal(err)
 	}
