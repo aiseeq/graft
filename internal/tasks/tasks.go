@@ -2936,15 +2936,15 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	switch t.Tests {
 	case config.TestsGo:
 		err := r.goTestStep(ctx, cmd, s.Source, t.Tests, words, directGoTest, &remoteStderr)
-		return r.noteHostWrites(cmd, s.Source, err)
+		return r.noteHostWrites(cmd, s.Source, t, err)
 	case config.TestsJest, config.TestsPlaywright:
 		err := r.reportFileStep(ctx, cmd, s.Source, t.Tests, report, &remoteStderr)
 		r.noteBrokenRemote(cmd, err, remoteStderr.String())
-		return r.noteHostWrites(cmd, s.Source, err)
+		return r.noteHostWrites(cmd, s.Source, t, err)
 	}
 	_, err = r.measureWithCapture(ctx, cmd, s.Source, true, &remoteStderr)
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
-	return r.noteHostWrites(cmd, s.Source, err)
+	return r.noteHostWrites(cmd, s.Source, t, err)
 }
 
 // builtinTrimPath adds -trimpath to the local built-in vet and go fix diff
@@ -3661,7 +3661,7 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	}
 	_, err = r.measureWithCapture(ctx, cmd, source, true, &remoteStderr)
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
-	err = r.noteHostWrites(cmd, source, err)
+	err = r.noteHostWrites(cmd, source, t, err)
 	if leave, fallback, herr := r.fallbackBrokenRemote(ctx, ExecTask, r.ExecMemoryMax, r.ExecMemoryHigh); fallback {
 		if herr != nil {
 			return errors.Join(err, herr)

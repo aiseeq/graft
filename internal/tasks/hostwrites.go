@@ -36,12 +36,17 @@ const hostWroteShown = 20
 // tools under node_modules/.cache. A listing that fails lists its error, so
 // the step runs here. The step's exit is the wrapper's.
 var hostWrapScript = `r=$1; shift
+escape_find_pattern() {
+  printf '%s' "$1" | sed 's/[][\\*?]/\\&/g'
+}
 m=$(mktemp) || { echo "graft: host: mktemp failed" >&2; exit 125; }
 l=$m.l; b=$m.b; a=$m.a; o=$m.o; x=$m.x; y=$m.y; e=$m.e
+pm=$(escape_find_pattern "$m")
+pl=$(escape_find_pattern "$l"); pb=$(escape_find_pattern "$b"); pa=$(escape_find_pattern "$a"); po=$(escape_find_pattern "$o"); px=$(escape_find_pattern "$x"); py=$(escape_find_pattern "$y"); pe=$(escape_find_pattern "$e")
 : >"$l"; : >"$b"; : >"$a"; : >"$o"; : >"$x"; : >"$y"; : >"$e"
 sleep 0.05
 touch "$m" || { echo "graft: host: timestamp failed" >&2; exit 125; }
-find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$m" ! -path "$l" ! -path "$b" ! -path "$a" ! -path "$o" ! -path "$x" ! -path "$y" ! -path "$e" -print >"$x" 2>"$e"
+find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$pm" ! -path "$pl" ! -path "$pb" ! -path "$pa" ! -path "$po" ! -path "$px" ! -path "$py" ! -path "$pe" -print >"$x" 2>"$e"
 q=$?; sort "$x" >"$b" 2>>"$e"; z=$?
 failed=
 [ "$q" -eq 0 ] || failed="find before"
@@ -49,12 +54,12 @@ failed=
 sleep 0.05
 "$@"
 c=$?
-find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$m" ! -path "$l" ! -path "$b" ! -path "$a" ! -path "$o" ! -path "$x" ! -path "$y" ! -path "$e" -print >"$x" 2>"$e"
+find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$pm" ! -path "$pl" ! -path "$pb" ! -path "$pa" ! -path "$po" ! -path "$px" ! -path "$py" ! -path "$pe" -print >"$x" 2>"$e"
 q=$?; sort "$x" >"$a" 2>>"$e"; z=$?
 [ "$q" -eq 0 ] || failed="$failed find after"
 [ "$z" -eq 0 ] || failed="$failed sort after"
 if [ -z "$failed" ]; then
-  find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache ! -path "$m" ! -path "$l" ! -path "$b" ! -path "$a" ! -path "$o" ! -path "$x" ! -path "$y" ! -path "$e" -cnewer "$m" -print >"$o" 2>"$e"
+  find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache ! -path "$pm" ! -path "$pl" ! -path "$pb" ! -path "$pa" ! -path "$po" ! -path "$px" ! -path "$py" ! -path "$pe" -cnewer "$m" -print >"$o" 2>"$e"
   q=$?; [ "$q" -eq 0 ] || failed="$failed find changed"
   comm -13 "$b" "$a" >"$x" 2>>"$e"; q=$?
   [ "$q" -eq 0 ] || failed="$failed comm added"
@@ -217,7 +222,7 @@ func (r *Runner) listsHostWrites(cmd *exec.Cmd, piped *bool) func() {
 
 // noteHostWrites, after cmd ran on the host, keeps why it must run here when
 // it wrote files there; err then fails the step, so its task stops there.
-func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, err error) error {
+func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task, err error) error {
 	w := r.hostLists[cmd]
 	delete(r.hostLists, cmd)
 	if w == nil || len(w.files) == 0 || cmd.ProcessState == nil {
@@ -242,7 +247,8 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, err error) error {
 	}
 	why := WhyHostWrote + strings.Join(names, ", ")
 	r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode()}
-	r.rememberHostWrote(r.hostWroteKeyOf(source), why)
+	taskName := r.hostWroteTaskName(task)
+	r.rememberHostWrote(r.hostWroteKeyOf(source, taskName), why)
 	return errors.Join(err, errHostWrote)
 }
 
@@ -257,14 +263,52 @@ func (r *Runner) takeHostWrote(name string) (hostWrote, string) {
 // hostWroteKey is the step text the memory of written files goes by: the
 // text its run here records.
 func (r *Runner) hostWroteKey(s config.Step, t *config.Task) string {
-	if s.Source == "" {
-		return r.hostWroteKeyOf(strings.Join(s.Argv, " "))
+	if t != nil && t.Remote != nil {
+		return ""
 	}
-	return r.project() + "\x00" + r.gateCostStepText(s, t)
+	taskName := r.hostWroteTaskName(t)
+	if s.Source == "" {
+		return r.hostWroteKeyOf(strings.Join(s.Argv, " "), taskName)
+	}
+	return r.hostWroteKeyOf(s.Source, taskName)
 }
 
-func (r *Runner) hostWroteKeyOf(source string) string {
-	return r.project() + "\x00" + stats.StepText(source)
+func (r *Runner) hostWroteKeyOf(source, task string) string {
+	if task != "" && r.Config != nil {
+		if configured := r.Config.Tasks[task]; configured != nil {
+			for _, step := range configured.Run {
+				if strings.Contains(step.Source, config.ThreadsPlaceholder) {
+					for _, remote := range []bool{true, false} {
+						if filled, _, err := r.threadsForLocation(step, configured, remote); err == nil && filled.Source == source {
+							source = step.Source
+							break
+						}
+					}
+					if source == step.Source {
+						break
+					}
+				}
+			}
+		}
+	}
+	if task == "" {
+		return r.project() + "\x00" + stats.StepText(source)
+	}
+	return r.project() + "\x00" + task + "\x00" + stats.StepText(source)
+}
+
+func (r *Runner) hostWroteTaskName(task *config.Task) string {
+	if task != nil && r.Config != nil {
+		for name, configured := range r.Config.Tasks {
+			if configured == task {
+				return name
+			}
+		}
+	}
+	if len(r.frames) > 0 && r.frames[len(r.frames)-1].task != ExecTask {
+		return r.frames[len(r.frames)-1].task
+	}
+	return ""
 }
 
 // hostWroteBefore is why step s of t runs here because a run of it wrote
@@ -289,7 +333,11 @@ func (r *Runner) loadHostWroteMemory() {
 		// keys no step.
 		for i := range records {
 			if rec := &records[i]; strings.HasPrefix(rec.Here, WhyHostWrote) {
-				r.hostWroteMemory[rec.Project+"\x00"+rec.Step] = rec.Here
+				key := rec.Project + "\x00" + stats.StepText(rec.Step)
+				if rec.Task != "" && rec.Task != ExecTask {
+					key = rec.Project + "\x00" + rec.Task + "\x00" + stats.StepText(rec.Step)
+				}
+				r.hostWroteMemory[key] = rec.Here
 			}
 		}
 	}
