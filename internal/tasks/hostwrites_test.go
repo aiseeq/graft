@@ -183,6 +183,22 @@ func TestHostWrapperExcludesItsTemporaryFiles(t *testing.T) {
 	}
 }
 
+func TestHostWrapperExcludesTemporaryFilesInPatternPath(t *testing.T) {
+	p := newPCFirst(t)
+	t.Setenv("TMPDIR", filepath.Join(p.root, "temp[abc]"))
+	if err := os.MkdirAll(os.Getenv("TMPDIR"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	r := p.runner(&config.Config{}, io.Discard, &stderr)
+	if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", "echo clean"}, true, false); err != nil {
+		t.Fatalf("exec: %v\n%s", err, stderr.String())
+	}
+	if p.admitted != 0 || strings.Contains(stderr.String(), "running here") {
+		t.Fatalf("wrapper temporary files were counted as writes (admitted %d):\n%s", p.admitted, stderr.String())
+	}
+}
+
 // TestExecHeavyWritingNothingStaysOnHost: an exec that writes no file of the
 // tree, or only caches no run here needs, runs on the host alone, not again
 // here, its stderr passed on as it came.
@@ -324,6 +340,84 @@ func TestRememberedHostWriteKeepsOnlyItsStepHere(t *testing.T) {
 	}
 	if p.callCount(t) != 1 || !strings.Contains(p.sent(t), "echo SECOND") || strings.Contains(p.sent(t), "echo FIRST") || stdout.String() != "FIRST\nSECOND\n" {
 		t.Fatalf("sent %q, local output %q; want only remembered first step here and second on host\n%s", p.sent(t), stdout.String(), stderr.String())
+	}
+}
+
+func TestRememberedHostWriteWithThreadsIsReusedAcrossRuns(t *testing.T) {
+	p := newPCFirst(t)
+	cfg := &config.Config{Tasks: map[string]*config.Task{"writer": {Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "out=thread-count; echo {threads} > \"$out\""}, Source: "write {threads}"}}}}}
+	var stderr bytes.Buffer
+	r := p.runner(cfg, io.Discard, &stderr)
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", Threads: 4}
+	task, step := cfg.Tasks["writer"], cfg.Tasks["writer"].Run[0]
+	pcStep, _, err := r.threadsForLocation(step, task, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	laptopStep, _, err := r.threadsForLocation(step, task, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pcStep.Source == laptopStep.Source || r.hostWroteKeyOf(pcStep.Source, "writer") != r.hostWroteKeyOf(laptopStep.Source, "writer") {
+		t.Fatalf("PC step %q and laptop step %q must have the same remembered key", pcStep.Source, laptopStep.Source)
+	}
+	for i := range 2 {
+		if err := r.Run(context.Background(), "writer", nil); err != nil {
+			t.Fatalf("run %d: %v\n%s", i+1, err, stderr.String())
+		}
+	}
+	if p.callCount(t) != 1 || strings.Count(stderr.String(), "hostA exited 0 and wrote files there:") != 1 || strings.Count(stderr.String(), "graft: writer: write 4") < 2 {
+		t.Fatalf("host calls=%d; want first run on host and second immediately here\n%s", p.callCount(t), stderr.String())
+	}
+}
+
+func TestRememberedWriteFromAnotherTaskDoesNotOverrideRemoteTrue(t *testing.T) {
+	p := newPCFirst(t)
+	yes := true
+	step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "echo clean"}
+	cfg := &config.Config{Tasks: map[string]*config.Task{"vouched": {Heavy: true, Remote: &yes, Run: []config.Step{step}}}}
+	var stderr bytes.Buffer
+	r := p.runner(cfg, io.Discard, &stderr)
+	r.hostWroteMemory = map[string]string{r.project() + "\x00other-task\x00echo clean": WhyHostWrote + "old.out"}
+	if err := r.Run(context.Background(), "vouched", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if p.callCount(t) != 1 || !strings.Contains(p.sent(t), "echo clean") {
+		t.Fatalf("sent %q; explicit remote: true should still run on host\n%s", p.sent(t), stderr.String())
+	}
+}
+
+func TestRememberedHostWriteIsScopedToTask(t *testing.T) {
+	p := newPCFirst(t)
+	step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "echo clean"}
+	cfg := &config.Config{Tasks: map[string]*config.Task{"current": {Heavy: true, Run: []config.Step{step}}}}
+	var stderr bytes.Buffer
+	r := p.runner(cfg, io.Discard, &stderr)
+	if r.hostWroteKey(step, cfg.Tasks["current"]) == r.hostWroteKeyOf(step.Source, "other-task") {
+		t.Fatal("the same step text in another task must have a different remembered key")
+	}
+	r.hostWroteMemory = map[string]string{r.project() + "\x00other-task\x00echo clean": WhyHostWrote + "old.out"}
+	if err := r.Run(context.Background(), "current", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if p.callCount(t) != 1 || !strings.Contains(p.sent(t), "echo clean") {
+		t.Fatalf("sent %q; another task's remembered write must not move this step here\n%s", p.sent(t), stderr.String())
+	}
+}
+
+func TestRememberedWriteDoesNotOverrideExplicitRemoteTrue(t *testing.T) {
+	p := newPCFirst(t)
+	yes := true
+	step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "echo clean"}
+	cfg := &config.Config{Tasks: map[string]*config.Task{"vouched": {Heavy: true, Remote: &yes, Run: []config.Step{step}}}}
+	var stderr bytes.Buffer
+	r := p.runner(cfg, io.Discard, &stderr)
+	r.hostWroteMemory = map[string]string{r.project() + "\x00vouched\x00echo clean": WhyHostWrote + "old.out"}
+	if err := r.Run(context.Background(), "vouched", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if p.callCount(t) != 1 || !strings.Contains(p.sent(t), "echo clean") {
+		t.Fatalf("sent %q; explicit remote: true should still run on host\n%s", p.sent(t), stderr.String())
 	}
 }
 
@@ -566,6 +660,7 @@ func TestHostWroteMemory(t *testing.T) {
 		{Kind: stats.KindStep, Task: "other", Step: "other", Project: p.root, Here: "hostA path broken: run exited 125", Reason: WhyHostWrote + "x"},
 	})
 	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.frames = []*frame{{task: "gen"}}
 	task := &config.Task{}
 	if why := r.hostWroteBefore(config.Step{Argv: []string{"gen"}, Source: "gen"}, task); why != WhyHostWrote+"gen.txt" {
 		t.Errorf("gen: %q, want it here for gen.txt", why)
