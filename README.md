@@ -293,10 +293,10 @@ lock back; a priority task spends its budget for the same wall time once, the
 pause before it waits to take the lock back included, so the budget left
 bounds that wait, and `admissions.jsonl` gets one `admitted` or `refused` line
 per admission. What this does not give: a steady stream of priority tasks can
-keep an ordinary one waiting; between two steps of a deploy no priority ticket
-is queued, and an ordinary task that reaches its admission in that gap starts
-before the next step; its wait line names the priority admissions holding the
-room; priority tickets stay FIFO among themselves, so a
+keep an ordinary one waiting, and its wait line for load or reserves names the
+priority admissions holding the room; between two steps of a deploy no priority
+ticket is queued, and an ordinary task that reaches its admission in that gap
+starts before the next step; priority tickets stay FIFO among themselves, so a
 `--past-load` task waits behind a deploy's priority task that waits for the
 load. The yield works when the holder is a graft that has it: a holder from
 graft 2.146.2 or older keeps the lock until its admission. An observer from

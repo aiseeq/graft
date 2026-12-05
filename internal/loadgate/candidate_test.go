@@ -451,6 +451,24 @@ func TestPriorityWaitDeduplicatesAdmissionAndReserve(t *testing.T) {
 	}
 }
 
+func TestPriorityWaitNamesResumingAdmissionOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	// A resume writes the new admitted record before it removes the old one.
+	for _, admitted := range []string{"2026-01-01T10:00:00Z", "2026-01-01T10:05:00Z"} {
+		a := &admittedRecord{dir: filepath.Dir(path), pattern: admittedPattern(path), name: "projectA:gate", cores: 1, priority: true, pastLoad: ".graft.yaml past_load: tl abc12345:1", admissionID: "2026-01-01T10:00:00Z", admitted: admitted}
+		rel, err := a.write(a.data(false), "admitted task")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rel() }()
+	}
+	got, err := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate").namePriorityWait(path, busyness{why: WhyReserve, text: "waiting"})
+	want := "waiting; priority admissions running: projectA:gate (past_load: tl abc12345:1)"
+	if err != nil || got.text != want {
+		t.Fatalf("wait during a resume = %q, %v; want %q", got.text, err, want)
+	}
+}
+
 func mustJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	data, err := json.Marshal(value)
