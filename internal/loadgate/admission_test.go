@@ -91,6 +91,23 @@ func TestAdmissionJournalMeasureChangesThenAdmits(t *testing.T) {
 	}
 }
 
+func TestAdmissionJournalRecordsPriorityNameChanges(t *testing.T) {
+	fakeMachine(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
+	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "waiting; priority admissions running: projectA:gate"}, false)
+	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "waiting; priority admissions running: projectA:exec:build"}, false)
+	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "waiting; priority admissions running: projectA:exec:build"}, false)
+	lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
+	if len(lines) != 2 {
+		t.Fatalf("wait records = %+v; want two rows for the change in named priority admissions", lines)
+	}
+	if lines[0].Verdict != "wait" || lines[0].Why != "waiting; priority admissions running: projectA:gate" ||
+		lines[1].Verdict != "wait" || lines[1].Why != "waiting; priority admissions running: projectA:exec:build" {
+		t.Fatalf("wait records = %+v; want the two priority admission sets", lines)
+	}
+}
+
 func TestAdmissionRecordUsesIndependentAvailabilityForBlockedAndIO(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

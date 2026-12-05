@@ -430,6 +430,7 @@ func TestPriorityWaitDeduplicatesAdmissionAndReserve(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer first.release()
+	first.start()
 
 	wait := busyness{why: WhyReserve, text: "waiting"}
 	got, err := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate").namePriorityWait(path, wait)

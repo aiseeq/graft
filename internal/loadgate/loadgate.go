@@ -105,6 +105,7 @@ func (a Admission) Waited() bool {
 
 type reserveData struct {
 	Cores         float64 `json:"cores"`
+	AdmissionID   string  `json:"admission_id,omitempty"`
 	Rate          float64 `json:"rate"`
 	EMA           float64 `json:"ema"`
 	At            string  `json:"at,omitempty"`
@@ -125,8 +126,10 @@ type reserveData struct {
 type admissionIdentity struct {
 	priority bool
 	pastLoad string
-	// admitted ties the reserve record to the admitted record for this task.
+	// admitted groups measurements for this admission before resume.
 	admitted string
+	// id ties the records together across resume, when admitted changes.
+	id string
 }
 
 var reservePollInterval = 250 * time.Millisecond
@@ -1183,10 +1186,14 @@ func priorityAdmissionNames(lockPath string) ([]string, error) {
 		admitted string
 	}
 	seenAdmissions := make(map[admissionKey]struct{}, len(byAdmission))
-	for key, estimate := range byAdmission {
-		if estimate.priority {
-			add(estimate.task, estimate.pastLoad)
-			seenAdmissions[admissionKey{task: estimate.task, admitted: key}] = struct{}{}
+	for key := range byAdmission {
+		if byAdmission[key].priority {
+			add(byAdmission[key].task, byAdmission[key].pastLoad)
+			if byAdmission[key].admissionID != "" {
+				seenAdmissions[admissionKey{admitted: byAdmission[key].admissionID}] = struct{}{}
+			} else {
+				seenAdmissions[admissionKey{task: byAdmission[key].task, admitted: key}] = struct{}{}
+			}
 		}
 	}
 	reserveFiles, err := lock.LiveData(filepath.Dir(lockPath), filepath.Base(lockPath)+".*.reserve")
@@ -1200,6 +1207,9 @@ func priorityAdmissionNames(lockPath string) ([]string, error) {
 		}
 		if d.Priority {
 			key := admissionKey{task: d.Task, admitted: d.Admitted}
+			if d.AdmissionID != "" {
+				key = admissionKey{admitted: d.AdmissionID}
+			}
 			if _, ok := seenAdmissions[key]; ok {
 				continue
 			}
@@ -1669,6 +1679,7 @@ func (m *machine) unseenShare() func(admitted time.Time) float64 {
 }
 
 type admittedEstimate struct {
+	admissionID    string
 	at             time.Time
 	expected       float64
 	observed       float64
@@ -1761,6 +1772,9 @@ func mergeAdmissionEstimate(byAdmission map[string]admittedEstimate, file lock.L
 		old.at = at
 	}
 	old.expected = max(old.expected, d.Cores)
+	if d.AdmissionID != "" {
+		old.admissionID = d.AdmissionID
+	}
 	if unknownAdmission {
 		old.expected, old.cpuError = max(old.expected, 4), true
 	}
@@ -1876,7 +1890,8 @@ type reservation struct {
 // could end them first.
 func startAdmission(lockPath, name string, cores float64, cap time.Duration, log io.Writer, held bool, identity admissionIdentity) (reservation, error) {
 	identity.admitted = time.Now().Format(time.RFC3339Nano)
-	a := &admittedRecord{dir: filepath.Dir(lockPath), pattern: admittedPattern(lockPath), name: name, cores: cores, priority: identity.priority, pastLoad: identity.pastLoad}
+	identity.id = identity.admitted
+	a := &admittedRecord{dir: filepath.Dir(lockPath), pattern: admittedPattern(lockPath), name: name, cores: cores, priority: identity.priority, pastLoad: identity.pastLoad, admissionID: identity.id}
 	a.admitted = identity.admitted
 	rel, err := a.write(a.data(held), "admitted task")
 	if err != nil {
@@ -1910,6 +1925,7 @@ type admittedRecord struct {
 	cores                float64
 	priority             bool
 	pastLoad             string
+	admissionID          string
 	admitted             string
 	baseRel, observedRel func() error
 	released             bool
@@ -1919,7 +1935,7 @@ type admittedRecord struct {
 }
 
 func (a *admittedRecord) data(waiting bool) reserveData {
-	return reserveData{Cores: a.cores, Admitted: a.admitted, Task: a.name, Waiting: waiting, Priority: a.priority, PastLoad: a.pastLoad}
+	return reserveData{Cores: a.cores, AdmissionID: a.admissionID, Admitted: a.admitted, Task: a.name, Waiting: waiting, Priority: a.priority, PastLoad: a.pastLoad}
 }
 
 // write records d as a live file; what names it in the errors.
@@ -2228,7 +2244,7 @@ func startReserve(lockPath, name string, cores float64, cap time.Duration, onCPU
 	if identity.admitted == "" {
 		identity.admitted = now.Format(time.RFC3339Nano)
 	}
-	raw, err := json.Marshal(reserveData{Cores: cores, Admitted: identity.admitted, Task: name, Priority: identity.priority, PastLoad: identity.pastLoad})
+	raw, err := json.Marshal(reserveData{Cores: cores, AdmissionID: identity.id, Admitted: identity.admitted, Task: name, Priority: identity.priority, PastLoad: identity.pastLoad})
 	if err != nil {
 		return reservation{release: released, since: since}, fmt.Errorf("encoding reserve: %w", err)
 	}
@@ -2413,6 +2429,7 @@ type machine struct {
 	haveView                 bool
 	lastLoggedMeasure        string
 	lastLoggedExitHatchSince time.Time
+	lastLoggedPriorityNames  string
 	admissionPriority        bool
 	// admissionStart is when the admission began, the queue included.
 	admissionStart time.Time

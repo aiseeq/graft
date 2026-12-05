@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -163,7 +164,9 @@ func (m *machine) recordBudgetSpent(why string) {
 func (m *machine) recordWait(ctx context.Context, b busyness, priority bool) {
 	m.recordQueueWait(ctx, b)
 	seriesChanged := !m.exitHatchSince.IsZero() && !m.exitHatchSince.Equal(m.lastLoggedExitHatchSince)
-	if b.why == "" || (b.why == m.lastLoggedMeasure && !seriesChanged) {
+	priorityNames := priorityWaitNames(b.text)
+	priorityNamesChanged := priorityNames != m.lastLoggedPriorityNames
+	if b.why == "" || (b.why == m.lastLoggedMeasure && !seriesChanged && !priorityNamesChanged) {
 		return
 	}
 	rec := m.admissionRecord(priority)
@@ -171,6 +174,15 @@ func (m *machine) recordWait(ctx context.Context, b busyness, priority bool) {
 	m.appendAdmission(rec)
 	m.lastLoggedMeasure = b.why
 	m.lastLoggedExitHatchSince = m.exitHatchSince
+	m.lastLoggedPriorityNames = priorityNames
+}
+
+func priorityWaitNames(text string) string {
+	const marker = "; priority admissions running: "
+	if _, names, ok := strings.Cut(text, marker); ok {
+		return names
+	}
+	return ""
 }
 
 var queueStateWriteWarning atomic.Bool
