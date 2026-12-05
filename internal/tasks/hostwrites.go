@@ -51,11 +51,20 @@ g=$(mktemp -d) || { echo "graft: host: mktemp failed" >&2; exit 125; }
 trap 'rm -rf "$g"' EXIT HUP INT TERM
 gm=$g/git-markers
 : >"$gm" || { echo "graft: host: git marker file failed" >&2; exit 125; }
+gitbin=${GRAFT_HOST_GIT_REAL:-}
+[ -n "$gitbin" ] || gitbin=$(command -v git 2>/dev/null)
 cat >"$g/git" <<'GRAFT_GIT'
 #!/bin/sh
-printf '\036graft-host-git:%s\n' "$*" >>"$GRAFT_HOST_GIT_MARKERS"
-echo 'graft: the host copy has no git repository' >&2
-exit 128
+if [ -z "$GRAFT_HOST_GIT_REAL" ]; then echo 'git: command not found' >&2; exit 127; fi
+e=$GRAFT_HOST_GIT_STDERR.$$
+"$GRAFT_HOST_GIT_REAL" "$@" 2>"$e"
+c=$?
+if [ "$c" -eq 128 ] && grep -Fq 'not a git repository' "$e" && ! { [ "$#" -eq 2 ] && [ "$1" = rev-parse ] && [ "$2" = --local-env-vars ]; }; then
+  printf '\036graft-host-git:%s\n' "$*" >>"$GRAFT_HOST_GIT_MARKERS"
+fi
+cat "$e" >&2
+rm -f "$e"
+exit "$c"
 GRAFT_GIT
 chmod +x "$g/git" || { echo "graft: host: git wrapper failed" >&2; exit 125; }
 escape_find_pattern() {
@@ -74,7 +83,7 @@ failed=
 [ "$q" -eq 0 ] || failed="find before"
 [ "$z" -eq 0 ] || failed="$failed sort before"
 sleep 0.05
-GRAFT_HOST_GIT_MARKERS="$gm" PATH="$g:$PATH" "$@"
+GRAFT_HOST_GIT_MARKERS="$gm" GRAFT_HOST_GIT_REAL="$gitbin" GRAFT_HOST_GIT_STDERR="$g/git-stderr" PATH="$g:$PATH" "$@"
 c=$?
 cat "$gm" >&2
 find "$r" \( -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache ! -path "$pm" ! -path "$pl" ! -path "$pb" ! -path "$pa" ! -path "$po" ! -path "$px" ! -path "$py" ! -path "$pe" -print >"$x" 2>"$e"
@@ -127,14 +136,23 @@ var hostGitWrapScript = `g=$(mktemp -d) || { echo "graft: host: mktemp failed" >
 trap 'rm -rf "$g"' EXIT HUP INT TERM
 gm=$g/git-markers
 : >"$gm" || { echo "graft: host: git marker file failed" >&2; exit 125; }
+gitbin=${GRAFT_HOST_GIT_REAL:-}
+[ -n "$gitbin" ] || gitbin=$(command -v git 2>/dev/null)
 cat >"$g/git" <<'GRAFT_GIT'
 #!/bin/sh
-printf '\036graft-host-git:%s\n' "$*" >>"$GRAFT_HOST_GIT_MARKERS"
-echo 'graft: the host copy has no git repository' >&2
-exit 128
+if [ -z "$GRAFT_HOST_GIT_REAL" ]; then echo 'git: command not found' >&2; exit 127; fi
+e=$GRAFT_HOST_GIT_STDERR.$$
+"$GRAFT_HOST_GIT_REAL" "$@" 2>"$e"
+c=$?
+if [ "$c" -eq 128 ] && grep -Fq 'not a git repository' "$e" && ! { [ "$#" -eq 2 ] && [ "$1" = rev-parse ] && [ "$2" = --local-env-vars ]; }; then
+  printf '\036graft-host-git:%s\n' "$*" >>"$GRAFT_HOST_GIT_MARKERS"
+fi
+cat "$e" >&2
+rm -f "$e"
+exit "$c"
 GRAFT_GIT
 chmod +x "$g/git" || { echo "graft: host: git wrapper failed" >&2; exit 125; }
-GRAFT_HOST_GIT_MARKERS="$gm" PATH="$g:$PATH" "$@"
+GRAFT_HOST_GIT_MARKERS="$gm" GRAFT_HOST_GIT_REAL="$gitbin" GRAFT_HOST_GIT_STDERR="$g/git-stderr" PATH="$g:$PATH" "$@"
 c=$?
 cat "$gm" >&2
 exit $c`

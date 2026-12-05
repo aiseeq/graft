@@ -57,6 +57,11 @@ var systemPaths = []string{"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stder
 
 var shells = []string{"sh", "bash", "dash", "zsh", "ksh"}
 
+var scriptInterpreters = map[string]bool{
+	"python": true, "python2": true, "python3": true,
+	"node": true, "perl": true, "ruby": true,
+}
+
 // scriptReadLimit bounds how much of a script a step runs is read for what
 // binds it here.
 const scriptReadLimit = 1 << 20
@@ -228,6 +233,13 @@ func (r *Runner) boundScript(name string, argv []string, dir string) string {
 		}
 		return ""
 	}
+	if scriptInterpreters[base] || strings.HasPrefix(base, "python3.") {
+		file := interpreterScriptArg(base, argv[1:])
+		if file != "" {
+			return r.boundFile(name, file, dir)
+		}
+		return ""
+	}
 	if base == "make" {
 		for _, file := range []string{"GNUmakefile", "makefile", "Makefile"} {
 			if why := r.boundFile(name, file, dir); why != "" {
@@ -238,6 +250,61 @@ func (r *Runner) boundScript(name string, argv []string, dir string) string {
 	}
 	if strings.ContainsRune(argv[0], filepath.Separator) {
 		return r.boundFile(name, argv[0], dir)
+	}
+	return ""
+}
+
+// interpreterScriptArg returns the script file passed to a common language
+// interpreter. Inline code and module execution do not name a file to inspect.
+func interpreterScriptArg(interpreter string, args []string) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		}
+		if arg == "-" {
+			return ""
+		}
+		if !strings.HasPrefix(arg, "-") {
+			return arg
+		}
+		switch {
+		case interpreter == "python" || strings.HasPrefix(interpreter, "python"):
+			if arg == "-c" || strings.HasPrefix(arg, "-c") || arg == "-m" {
+				return ""
+			}
+			if arg == "-W" || arg == "-X" {
+				i++
+			}
+		case interpreter == "node":
+			if arg == "-e" || arg == "--eval" || arg == "-p" || arg == "--print" {
+				return ""
+			}
+			if arg == "-r" || arg == "--require" || arg == "--import" || arg == "--loader" || arg == "--conditions" {
+				i++
+			}
+		case interpreter == "perl":
+			if arg == "-e" || arg == "-E" || strings.HasPrefix(arg, "-e") || strings.HasPrefix(arg, "-E") {
+				return ""
+			}
+			if arg == "-I" || arg == "-M" || arg == "-m" || arg == "-C" || arg == "-0" || arg == "-F" {
+				i++
+			}
+		case interpreter == "ruby":
+			if arg == "-e" || strings.HasPrefix(arg, "-e") {
+				return ""
+			}
+			if arg == "-I" || arg == "-r" || arg == "-C" || arg == "-E" || arg == "-F" || arg == "-W" {
+				i++
+			}
+		default:
+			if arg == "--eval" || arg == "--print" {
+				return ""
+			}
+		}
 	}
 	return ""
 }
@@ -297,12 +364,21 @@ func (r *Runner) boundFileDepth(name, path, dir string, depth int, seen map[stri
 	}
 	for _, m := range shellCommand.FindAllStringSubmatch(plain, -1) {
 		program, arg := strings.Trim(m[1], `"'`), strings.Trim(m[2], `"'`)
-		if slices.Contains(shells, filepath.Base(program)) {
+		base := filepath.Base(program)
+		if slices.Contains(shells, base) {
 			if arg == "" || strings.HasPrefix(arg, "-") {
 				continue
 			}
 			if why := r.boundFileDepth(name, arg, dir, depth+1, seen); why != "" {
 				return why
+			}
+			continue
+		}
+		if scriptInterpreters[base] || strings.HasPrefix(base, "python3.") {
+			if script := interpreterScriptArg(base, []string{arg}); script != "" {
+				if why := r.boundFileDepth(name, script, dir, depth+1, seen); why != "" {
+					return why
+				}
 			}
 			continue
 		}
@@ -365,8 +441,9 @@ func boundWords(name string, words []string) string {
 		if i+1 < len(words) {
 			next = words[i+1]
 		}
-		if why, ok := machineCommands[w]; ok {
-			return name + " runs " + w + ": " + why
+		command := filepath.Base(w)
+		if why, ok := machineCommands[command]; ok {
+			return name + " runs " + command + ": " + why
 		}
 		switch {
 		case w == "go" && next != "" && !strings.HasPrefix(next, "-") && !slices.Contains(hostGoCommands, next) &&
