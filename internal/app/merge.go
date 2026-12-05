@@ -358,6 +358,10 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 			return err
 		}
 	}
+	return a.finishMerge(st, moved)
+}
+
+func (a *App) finishMerge(st *mergeState, moved *string) error {
 	if err := st.checkoutUnchanged(); err != nil {
 		if st.noRemotes {
 			return fmt.Errorf("checked %s; local %s stays at %s: %w; run `git switch %s && git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.trunk, st.local, err, st.trunk, st.R)
@@ -365,8 +369,17 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 		return fmt.Errorf("published %s to %s; local %s stays at %s: %w; run `git switch %s && git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.primary, st.trunk, st.local, err, st.trunk, st.R)
 	}
 	if err := st.carryAndAdvance(); err != nil {
+		if moved != nil && *moved == st.R {
+			var prefix string
+			if !st.noRemotes {
+				prefix = fmt.Sprintf("published %s to %s; local trunk is already at %s; ticket carry is incomplete", st.R, st.primary, st.R)
+			} else {
+				prefix = fmt.Sprintf("checked %s; local trunk is already at %s; ticket carry is incomplete", st.R, st.R)
+			}
+			return fmt.Errorf("%s; inspect reservation %s for paths %s and reconcile them manually: %w", prefix, carryReservationPath(st.repo.CommonDir), carryPathList(st.ticketCarry), err)
+		}
 		if st.noRemotes {
-			return fmt.Errorf("checked %s; published, working copy was not moved; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.trunk, st.local, err, st.R)
+			return fmt.Errorf("checked %s; working copy was not moved; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.trunk, st.local, err, st.R)
 		}
 		return fmt.Errorf("published %s to %s; working copy was not moved; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.primary, st.trunk, st.local, err, st.R)
 	}
@@ -1263,7 +1276,10 @@ func (s *mergeState) recheckBeforePush() error {
 	if err := s.prepareTicketCarry(); err != nil {
 		return fmt.Errorf("%w; nothing published", err)
 	}
-	return s.ensureNoDirtyMergePathsExceptCarry("local trunk became dirty during checks")
+	if err := s.ensureNoDirtyMergePathsExceptCarry("local trunk became dirty during checks"); err != nil {
+		return fmt.Errorf("%w; nothing published", err)
+	}
+	return nil
 }
 
 // checkoutUnchanged verifies the branch and commit the merge started from.

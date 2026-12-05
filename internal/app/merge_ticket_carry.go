@@ -32,6 +32,7 @@ type carryManifestFile struct {
 }
 
 var mergeCarryFailpoint func(string) error
+var mergeCarryLockAcquired func(string)
 
 const (
 	carryDirMode  os.FileMode = 0o700
@@ -39,6 +40,16 @@ const (
 )
 
 func carryRoot(common string) string { return filepath.Join(common, "graft-merge-carry") }
+
+func carryReservationPath(common string) string { return carryRoot(common) }
+
+func carryPathList(files []ticketCarryFile) string {
+	paths := make([]string, 0, len(files))
+	for _, f := range files {
+		paths = append(paths, f.path)
+	}
+	return strings.Join(paths, ", ")
+}
 
 func refusePendingMergeCarry(repo *gitx.Repo) error {
 	entries, err := os.ReadDir(carryRoot(repo.CommonDir))
@@ -101,7 +112,7 @@ func (s *mergeState) prepareTicketCarry() error {
 	if e != nil {
 		return e
 	}
-	if skipped || root == "" {
+	if skipped || root == "" || filepath.Clean(root) != filepath.Clean(s.repo.Root) {
 		return fmt.Errorf("local trunk became dirty during checks; merge changes dirty paths: %s; nothing published", strings.Join(overlap, ", "))
 	}
 	slices.Sort(overlap)
@@ -129,7 +140,7 @@ func ticketCarryPath(p string) bool {
 		return false
 	}
 	for _, d := range []string{"docs/tasks/", "docs/tasks-archive/"} {
-		if strings.HasPrefix(p, d) && strings.HasSuffix(p, ".md") && !strings.Contains(strings.TrimPrefix(p, d), "/") {
+		if strings.HasPrefix(p, d) && strings.HasSuffix(p, ".md") {
 			return true
 		}
 	}
@@ -228,13 +239,22 @@ func mergeTicketAppendConflict(base, work, conflicted []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	wpart = bytes.ReplaceAll(wpart, []byte("\r\r\n"), []byte("\r\n"))
+	rpart = bytes.ReplaceAll(rpart, []byte("\r\r\n"), []byte("\r\n"))
 	if !bytes.HasSuffix(prefix, []byte("\n")) && len(prefix) > 0 {
 		prefix = append(prefix, '\n')
 	}
 	merged := append(prefix, rpart...)
 	merged = append(merged, wpart...)
 	if !bytes.HasSuffix(work, []byte("\n")) {
-		merged = bytes.TrimRight(merged, "\r\n")
+		merged = bytes.TrimSuffix(merged, []byte("\n"))
+		if bytes.HasSuffix(work, []byte("\r")) {
+			if bytes.HasSuffix(merged, []byte("\r\r")) {
+				merged = merged[:len(merged)-1]
+			}
+		} else {
+			merged = bytes.TrimSuffix(merged, []byte("\r"))
+		}
 	}
 	return merged, nil
 }
@@ -408,6 +428,13 @@ func lockTicketFolders(root string) (func(), error) {
 			return nil, fmt.Errorf("open ticket folder for lock: %w", err)
 		}
 		for {
+			if mergeCarryFailpoint != nil {
+				if err = mergeCarryFailpoint("lock-attempt"); err != nil {
+					_ = f.Close()
+					unlock()
+					return nil, err
+				}
+			}
 			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
 			if !errors.Is(err, syscall.EINTR) {
 				break
@@ -417,6 +444,9 @@ func lockTicketFolders(root string) (func(), error) {
 			_ = f.Close()
 			unlock()
 			return nil, fmt.Errorf("lock ticket folder: %w", err)
+		}
+		if mergeCarryLockAcquired != nil {
+			mergeCarryLockAcquired(p)
 		}
 		locked = append(locked, f)
 	}
