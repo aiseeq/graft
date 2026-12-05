@@ -293,11 +293,14 @@ func isolatedEnv(gitconfig, userConfig, cache string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	drop := append(strings.Fields(string(out)), "GRAFT_CHILD_WAITS", "GRAFT_COMMIT", "GRAFT_EXEC_HEAVY", "GRAFT_RUN_ID", "GRAFT_HEAVY_BY", "GRAFT_HEAVY_ORIGIN", "GRAFT_LOAD_PRIORITY", "GRAFT_LOAD_BUDGET", "GRAFT_LOAD_THEN", "GRAFT_LOADAVG", "GRAFT_PROC", "GRAFT_ADMITTED", "GRAFT_HEAVY", "GRAFT_THREADS", "GRAFT_MODULES_HOLD", "GRAFT_GOCACHE_PROBE", "GRAFT_GATE_INDEX_DIR", "GOMAXPROCS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "PATH", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "APPDATA",
+	drop := append(strings.Fields(string(out)), "GRAFT_CHILD_WAITS", "GRAFT_COMMIT", "GRAFT_EXEC_HEAVY", "GRAFT_RUN_ID", "GRAFT_HEAVY_BY", "GRAFT_HEAVY_ORIGIN", "GRAFT_LOAD_PRIORITY", "GRAFT_LOAD_BUDGET", "GRAFT_LOAD_THEN", "GRAFT_LOADAVG", "GRAFT_PROC", "GRAFT_ADMITTED", "GRAFT_HEAVY", "GRAFT_THREADS", "GRAFT_MODULES_HOLD", "GRAFT_GOCACHE_PROBE", "GRAFT_GATE_INDEX_DIR", "GOMAXPROCS", "PATH", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "APPDATA",
 		"XDG_CACHE_HOME", "LOCALAPPDATA", "GOCACHE", "GOLANGCI_LINT_CACHE", "XDG_RUNTIME_DIR")
 	var env []string
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "GIT_AUTHOR_") || strings.HasPrefix(name, "GIT_COMMITTER_") || strings.HasPrefix(name, "GIT_CONFIG") {
+			continue
+		}
 		if !slices.ContainsFunc(drop, func(d string) bool { return envname.Same("linux", d, name) }) {
 			env = append(env, kv)
 		}
