@@ -18,9 +18,9 @@ import (
 )
 
 // A step on the user's remote_heavy host runs in a copy of the work tree at
-// the same path, without .git, without network, with the home directory
-// hidden, and nothing it writes comes back. A step that needs any of these is
-// bound to this machine; every other step may go to the host first.
+// the same path, without network, with the home directory hidden, and
+// nothing it writes comes back. The copy includes Git metadata when run
+// carries it and remote_heavy.git is true.
 
 // machineCommands are the commands a step needs this machine for, and why.
 var machineCommands = map[string]string{
@@ -31,7 +31,6 @@ var machineCommands = map[string]string{
 	"systemctl":      "services run on this machine",
 	"journalctl":     "services run on this machine",
 	"sudo":           "it asks for this machine's sudo",
-	"git":            "the host's copy of the tree has no .git",
 	"graft":          "it places its own heavy work",
 	"worker":         "it places its own work",
 	"ssh":            "the host runs it without network",
@@ -43,6 +42,13 @@ var machineCommands = map[string]string{
 	"pg_dump":        "it reaches this machine's databases",
 	"mysql":          "it reaches this machine's databases",
 	"redis-cli":      "it reaches this machine's databases",
+}
+
+func (r *Runner) machineCommandReason(command string) string {
+	if command == "git" && !r.hostHasGit() {
+		return "the host's copy of the tree has no .git"
+	}
+	return machineCommands[command]
 }
 
 // hostGoCommands are the go subcommands that leave no file this machine
@@ -144,7 +150,7 @@ func (r *Runner) boundStep(s config.Step, dir string, args []string) string {
 // boundCommand is why argv's own program keeps the step here.
 func (r *Runner) boundCommand(name string, argv []string, dir string) string {
 	base := filepath.Base(argv[0])
-	if why, ok := machineCommands[base]; ok {
+	if why := r.machineCommandReason(base); why != "" {
 		return name + " runs " + base + ": " + why
 	}
 	switch {
@@ -406,10 +412,10 @@ func readHead(path string) (data []byte, err error) {
 // directory. Comments do not count.
 func (r *Runner) boundText(name, text string) string {
 	text = shellComment.ReplaceAllString(text, "$1")
-	if why := boundWords(name, strings.FieldsFunc(text, shellDelimiter)); why != "" {
+	if why := r.boundWords(name, strings.FieldsFunc(text, shellDelimiter)); why != "" {
 		return why
 	}
-	if shellGit.MatchString(text) {
+	if !r.hostHasGit() && shellGit.MatchString(text) {
 		return name + " names .git, which the host's copy of the tree does not have"
 	}
 	for _, m := range shellWrite.FindAllStringSubmatch(text, -1) {
@@ -435,14 +441,14 @@ func shellDelimiter(r rune) bool {
 
 // boundWords is why shell words run what binds them here: a machine
 // command, go writing files, tee writing one.
-func boundWords(name string, words []string) string {
+func (r *Runner) boundWords(name string, words []string) string {
 	for i, w := range words {
 		next := ""
 		if i+1 < len(words) {
 			next = words[i+1]
 		}
 		command := filepath.Base(w)
-		if why, ok := machineCommands[command]; ok {
+		if why := r.machineCommandReason(command); why != "" {
 			return name + " runs " + command + ": " + why
 		}
 		switch {

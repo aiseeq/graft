@@ -12,11 +12,21 @@ func TestParseRemoteHeavy(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := cfg.RemoteHeavy
-	if r.Host != "pc" || !slices.Equal(r.Up, []string{"pc", "up"}) || !slices.Equal(r.Run, []string{"pc", "run"}) || r.Threads != 8 {
+	if r.Host != "pc" || !slices.Equal(r.Up, []string{"pc", "up"}) || !slices.Equal(r.Run, []string{"pc", "run"}) || r.Threads != 8 || r.Git {
 		t.Errorf("remote_heavy: %+v", r)
 	}
 	if rm := cfg.Tasks["build"].Remote; rm == nil || *rm {
 		t.Errorf("remote: %v", rm)
+	}
+}
+
+func TestParseRemoteHeavyGit(t *testing.T) {
+	cfg, err := Parse([]byte(minimal + "remote_heavy: {host: pc, up: [a], run: [b], git: true}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.RemoteHeavy.Git {
+		t.Fatal("remote_heavy.git did not enable Git metadata")
 	}
 }
 
@@ -28,6 +38,7 @@ func TestParseRemoteHeavyErrors(t *testing.T) {
 		"empty up":         {"remote_heavy: {host: pc, up: [''], run: [b]}\n", "remote_heavy.up"},
 		"no run":           {"remote_heavy: {host: pc, up: [a]}\n", "remote_heavy.run"},
 		"negative threads": {"remote_heavy: {host: pc, up: [a], run: [b], threads: -1}\n", "remote_heavy.threads"},
+		"nonboolean git":   {"remote_heavy: {host: pc, up: [a], run: [b], git: copy}\n", "bool"},
 
 		"unknown key": {"remote_heavy: {host: pc, up: [a], run: [b], dir: x}\n", "dir"},
 	}

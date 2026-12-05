@@ -143,7 +143,7 @@ func TestExecHeavyGitInNestedScriptRunsHere(t *testing.T) {
 	var host, here bool
 	for _, rec := range stepRecords(t) {
 		host = host || rec.Host == "hostA" && rec.Exit == 0
-		here = here || rec.Host == "" && strings.Contains(rec.Here, WhyHostGit)
+		here = here || rec.Host == "" && strings.Contains(rec.Here, WhyHostGit) && rec.HostGitRule == hostGitRule
 	}
 	if !host || !here {
 		t.Fatalf("stats lack host success and local git fallback: host=%v here=%v\n%+v", host, here, stepRecords(t))
@@ -1009,7 +1009,7 @@ func TestHostWritesFilter(t *testing.T) {
 	stream = "before" + hostGitMarker + "status --short\ngraft: the host copy has no git repository\n"
 	for _, cut := range []int{1, 4, len(stream)} {
 		var out bytes.Buffer
-		w := &hostWrites{dst: &out}
+		w := &hostWrites{dst: &out, detectGit: true}
 		for rest := stream; rest != ""; {
 			n := min(cut, len(rest))
 			if _, err := w.Write([]byte(rest[:n])); err != nil {
