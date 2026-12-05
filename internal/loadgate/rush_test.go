@@ -34,7 +34,11 @@ func fakeRush(t *testing.T) *rushProject {
 	if state := os.Getenv("XDG_STATE_HOME"); !inTempDir(state) {
 		t.Fatalf("the rush mode of the test would be under %q, the user's", state)
 	}
+	t.Setenv(RootEnv, "")
 	resetRush(t, 10*time.Millisecond)
+	oldHoldPoll := rushHoldPoll
+	rushHoldPoll = 20 * time.Millisecond
+	t.Cleanup(func() { rushHoldPoll = oldHoldPoll })
 	r := &rushProject{t: t, dir: newProject(t, "projectA")}
 	r.ticket("в работе")
 	return r
@@ -47,7 +51,7 @@ func resetRush(t *testing.T, poll time.Duration) {
 	reset := func() {
 		rushReads.Lock()
 		defer rushReads.Unlock()
-		rushReads.last, rushReads.warned = map[string]rushReading{}, false
+		rushReads.last, rushReads.good, rushReads.warned = map[string]rushReading{}, nil, false
 	}
 	old := rushPoll
 	rushPoll = poll
@@ -120,7 +124,7 @@ func startIn(ctx context.Context, dir, name, path, settlePath, pastLoad string, 
 		if settlePath != "" {
 			settle = time.Hour
 		}
-		out.adm, out.release, out.err = WaitWithSettle(ctx, name, "projectA:"+name, nil, testLoad, path, settlePath, settle, cores, log, pastLoad, InRush(dir))
+		out.adm, out.release, out.err = WaitWithSettle(ctx, name, "projectA:"+name, nil, testLoad, path, settlePath, settle, cores, log, pastLoad, InRush(dir, nil))
 		done <- out
 	}()
 	return done
@@ -505,7 +509,7 @@ func TestRushOwnWaitsForIOWritebackSwapFreeze(t *testing.T) {
 			r := fakeRush(t)
 			r.on()
 			m := newMachine(testLoad, io.Discard, "own", "projectA:own")
-			InRush(r.dir)(m)
+			InRush(r.dir, nil)(m)
 			m.limits = pressure.Limits{Runnable: 11, MaxIOFull: 10, MaxDirtyMB: 64, MaxMemSome: 10, MaxSwapKBs: 1024}
 			tc.load.Runnable, tc.load.Threads = 12, 22
 			m.meter = &admissionMeter{verdicts: []pressure.Verdict{{Load: tc.load}, {Load: pressure.Load{Runnable: 12, Threads: 22}}}}
@@ -567,7 +571,7 @@ func TestRushQuietBothOrders(t *testing.T) {
 func TestRushEndsForAWaitingTask(t *testing.T) {
 	for name, end := range map[string]func(*rushProject){
 		"off":           (*rushProject).off,
-		"ticket closed": func(r *rushProject) { r.ticket("выполнен") },
+		"ticket closed": func(r *rushProject) { r.ticket("готово") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			busyCPU(t)
@@ -624,12 +628,12 @@ func TestRushMovedOnAnotherRushOfTheProject(t *testing.T) {
 	r.on()
 	w := &rushWatch{dir: r.dir, log: io.Discard}
 	m := &machine{rush: w, rushState: w.fresh()}
-	if m.rushMoved() {
+	if w.fresh().movedFrom(m.rushState) {
 		t.Fatal("an unchanged rush moved")
 	}
 	r.off()
 	r.on()
-	if !m.rushMoved() {
+	if !w.fresh().movedFrom(m.rushState) {
 		t.Error("another rush of the same project was taken for the one the task was judged by")
 	}
 }
@@ -640,7 +644,7 @@ func TestRushReadAgainAtEntry(t *testing.T) {
 	busyCPU(t)
 	r := fakeRush(t)
 	resetRush(t, time.Hour)
-	if (&rushWatch{dir: r.dir, log: io.Discard}).now().eligible {
+	if (&rushWatch{dir: r.dir, log: io.Discard}).now().eligible() {
 		t.Fatal("projectA is in rush before it is on")
 	}
 	r.on()
@@ -652,60 +656,40 @@ func TestRushReadAgainAtEntry(t *testing.T) {
 	releaseOutcome(t, out)
 }
 
-// TestRushBrokenStateWarnsOnce: a state that cannot be read gives the usual
-// rules and one line per process, fails no wait, and works again once it is
-// repaired, without a restart.
 func TestRushBrokenStateWarnsOnce(t *testing.T) {
-	busyCPU(t)
+	fakeMachine(t)
 	r := fakeRush(t)
 	r.on()
-	path := filepath.Join(t.TempDir(), "load.lock")
-	holder := holdLock(t, path)
-	log := &testWriter{}
-	first := startIn(t.Context(), r.dir, "first", path, "", "", 2, log)
-	awaitPriorityTickets(t, path, 1)
-	second := startIn(t.Context(), r.dir, "second", path, "", "", 2, log)
-	awaitPriorityTickets(t, path, 2)
 	r.broken()
-	awaitPriorityTickets(t, path, 0)
-	releaseLock(t, holder)
-	notAdmitted(t, first, 300*time.Millisecond, "projectA's first task with a broken state")
-	notAdmitted(t, second, 10*time.Millisecond, "projectA's second task with a broken state")
-	if n := strings.Count(log.String(), "graft: warning: rush mode: "); n != 1 {
-		t.Errorf("the broken state was told %d times:\n%s", n, log)
+	log := &testWriter{}
+	w := &rushWatch{dir: r.dir, log: log}
+	for range 2 {
+		if state := w.fresh(); state.decision != pressure.RushInactive {
+			t.Fatalf("first read failed, got decision %v", state.decision)
+		}
 	}
-	if !strings.Contains(log.String(), "usual rules apply") {
-		t.Errorf("the broken state did not name the rules that apply:\n%s", log)
+	if n := strings.Count(log.String(), "graft: warning: rush mode: "); n != 1 ||
+		!strings.Contains(log.String(), "usual rules apply") {
+		t.Fatalf("expected one warning with the rules that apply, got %s", log)
 	}
 	r.on()
-	for _, done := range []<-chan waitOutcome{first, second} {
-		out := receiveOutcome(t, done, 10*time.Second, "projectA's task with the state repaired")
-		if out.err != nil {
-			t.Fatal(out.err)
-		}
-		releaseOutcome(t, out)
+	if !w.fresh().eligible() {
+		t.Fatal("the repaired state did not restore priority")
+	}
+	r.broken()
+	if !w.fresh().eligible() {
+		t.Fatal("an unreadable state revoked a rush that was read successfully")
 	}
 }
 
-// TestRushOutsideARepositoryIsUsual: a directory of no repository and a
-// repository of another project get the usual rules, without a warning.
-func TestRushOutsideARepositoryIsUsual(t *testing.T) {
-	busyCPU(t)
+func TestRushOutsideARepositoryIsForeign(t *testing.T) {
+	fakeMachine(t)
 	r := fakeRush(t)
 	r.on()
-	for name, dir := range map[string]string{"outside": t.TempDir(), "other": newProject(t, "projectB"), "none": ""} {
-		log := &testWriter{}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		path := filepath.Join(t.TempDir(), "load.lock")
-		done := startIn(ctx, dir, name, path, "", "", 2, log)
-		awaitFiles(t, path+".queue.*.lticket", 1)
-		notAdmitted(t, done, 100*time.Millisecond, "a task "+name+" the project on a busy CPU")
-		awaitPriorityTickets(t, path, 0)
-		cancelWaiting(t, cancel, done, name)
-		if strings.Contains(log.String(), "rush") {
-			t.Errorf("%s: %s", name, log)
-		}
+	dir := t.TempDir()
+	w := &rushWatch{dir: dir, log: io.Discard}
+	if state := w.fresh(); !w.holds(state) {
+		t.Errorf("outside Git got rush decision %v, want foreign hold", state.decision)
 	}
 }
 

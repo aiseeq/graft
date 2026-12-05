@@ -60,6 +60,8 @@ func (a *App) HookPreCommit(ctx context.Context) error {
 	if err := runChecks(ctx, repo, cfg, "", "HEAD", a.Stderr); err != nil {
 		return err
 	}
+	// Git has already started the operation that calls this hook.
+	a.rushRun().Start()
 	if err := a.gate(ctx, repo, cfg); err != nil {
 		return fmt.Errorf("%w\nresolve the %s so that the gate passes, then continue", err, kind)
 	}
@@ -262,6 +264,8 @@ func (a *App) HookPostMerge(ctx context.Context) error {
 		return nil
 	}
 	a.printf("merge commit: checking that the merged code passes the gate")
+	// Git has already started the operation that calls this hook.
+	a.rushRun().Start()
 	if err := a.gate(ctx, repo, cfg); err != nil {
 		return fmt.Errorf(`%w
 

@@ -90,7 +90,7 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 	switch {
 	case m.rushPass:
 		rec.Rush, rec.RushProject, rec.RushTicket = "pass", m.rushState.rush.Project, m.rushState.rush.Ticket
-	case m.pastLoad != "" && !m.rushState.eligible:
+	case m.pastLoad != "" && !m.rushState.eligible():
 		rec.PastLoad = m.pastLoad
 	}
 	if !m.haveView {

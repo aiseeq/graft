@@ -33,6 +33,9 @@ func (a *App) Amend(ctx context.Context, resetAuthor bool) error {
 	if err != nil {
 		return err
 	}
+	if err := a.waitRush(ctx, repo.Root, "amend"); err != nil {
+		return err
+	}
 	return a.withLock(ctx, commitLock(repo, cfg), cfg, "graft amend", func() error {
 		if err := checkAmendable(repo, cfg, resetAuthor); err != nil {
 			return err
@@ -1142,6 +1145,16 @@ func (a *App) Gate(ctx context.Context) error {
 	repo, cfg, err := a.open()
 	if err != nil {
 		return err
+	}
+	waited, err := a.runner(repo, cfg).WaitGateRush(ctx)
+	if err != nil {
+		return err
+	}
+	if waited {
+		repo, cfg, err = a.open()
+		if err != nil {
+			return err
+		}
 	}
 	// A detached HEAD names no branch to hold the modules on: they are raised
 	// as on any work branch.

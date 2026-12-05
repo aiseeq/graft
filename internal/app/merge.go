@@ -86,6 +86,9 @@ func (a *App) Merge(ctx context.Context, o MergeOptions) (mergeErr error) {
 		return err
 	}
 	before = strings.TrimSpace(before)
+	if err := a.waitRush(ctx, repo.Root, "merge"); err != nil {
+		return err
+	}
 	var moved string
 	mergeErr = a.withLock(ctx, repoLock(repo), cfg, "graft merge", func() error { return a.mergeLocked(ctx, repo, cfg, o, &moved) })
 	if moved != "" && moved != before {
@@ -111,6 +114,13 @@ func (a *App) runMergeAfterWithHooks(ctx context.Context, repo *gitx.Repo, merge
 	}
 	if len(preflightCfg.Merge.After) == 0 {
 		return
+	}
+	r := a.runner(repo, preflightCfg)
+	for _, name := range preflightCfg.Merge.After {
+		if err := r.WaitTaskRush(ctx, name); err != nil {
+			a.mergeAfterFailure(repo.Root, name, err, "")
+			return
+		}
 	}
 	path := filepath.Join(repo.CommonDir, "graft-locks", "merge-after.lock")
 	lk, err := lock.TryAcquire(path, "graft merge.after")

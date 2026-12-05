@@ -179,7 +179,10 @@ func TestInstallFreshnessNamesTheInstalledFile(t *testing.T) {
 
 func TestInstallKeepsConfigurationFilesNotExecutable(t *testing.T) {
 	root, dest, bin := t.TempDir(), t.TempDir(), t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	configHome := t.TempDir()
+	// go env can start a telemetry child that outlives the command.
+	writeFile(t, filepath.Join(configHome, "go", "telemetry", "mode"), "off\n")
+	t.Setenv("XDG_CONFIG_HOME", configHome)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("GOBIN", bin)
 	files := map[string]struct {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aiseeq/akit/pressure"
@@ -31,17 +32,28 @@ var errRushChanged = errors.New("the rush mode changed")
 // dir is the task's work tree. While dir's project is the one in rush, the
 // task queues as a deploy's does and passes the CPU load limit, within the
 // machine's threads.
-func InRush(dir string) Option {
+func InRush(dir string, run *RushRun) Option {
 	return func(m *machine) {
 		if dir != "" {
-			m.rush = &rushWatch{dir: dir, log: m.log}
+			m.rush = &rushWatch{dir: dir, log: m.log, run: run}
 		}
 	}
 }
 
+// RushRun remembers whether a command has admitted any of its work, here
+// or on a remote host. A command may share it with more than one runner.
+type RushRun struct{ started atomic.Bool }
+
+// Start records a successful admission or remote placement.
+func (r *RushRun) Start() { r.started.Store(true) }
+
+func (r *RushRun) continues(log io.Writer) bool {
+	return r != nil && r.started.Load() || inheritedRootIsLive(log)
+}
+
 // rushState is what the rush mode gives a work tree now.
 type rushState struct {
-	eligible bool
+	decision pressure.RushDecision
 	rush     pressure.Rush
 }
 
@@ -50,11 +62,13 @@ type rushState struct {
 var rushReads = struct {
 	sync.Mutex
 	last   map[string]rushReading
+	good   *rushReading
 	warned bool
 }{last: map[string]rushReading{}}
 
 type rushReading struct {
 	at    time.Time
+	dir   string
 	state rushState
 }
 
@@ -63,6 +77,7 @@ type rushReading struct {
 type rushWatch struct {
 	dir string
 	log io.Writer
+	run *RushRun
 	// moveWarned keeps the warning of a ticket that could not change its
 	// class to once per task.
 	moveWarned bool
@@ -74,8 +89,7 @@ func (w *rushWatch) now() rushState { return w.read(false) }
 // fresh reads the mode again, as the task enters and as it is admitted.
 func (w *rushWatch) fresh() rushState { return w.read(true) }
 
-// read never fails the task: a mode it could not read is told once per
-// process, and the usual rules apply.
+// read keeps the most recent successful mode across read failures.
 func (w *rushWatch) read(fresh bool) rushState {
 	if w == nil {
 		return rushState{}
@@ -89,21 +103,49 @@ func (w *rushWatch) read(fresh bool) rushState {
 		}
 	}
 	decision, rush, err := readRush(w.dir, now)
-	if err != nil && !rushReads.warned {
-		rushReads.warned = true
-		fmt.Fprintf(w.log, "graft: warning: rush mode: %v; usual rules apply\n", err)
+	reading := rushReading{at: now, dir: w.dir, state: rushState{decision: decision, rush: rush}}
+	if err == nil {
+		rushReads.good = &reading
+	} else {
+		reading.state = rushState{}
+		action := "usual rules apply"
+		if good := rushReads.good; good != nil {
+			reading.state = good.forDir(w.dir)
+			action = "keeping the last decision"
+		}
+		if !rushReads.warned {
+			rushReads.warned = true
+			fmt.Fprintf(w.log, "graft: warning: rush mode: %v; %s\n", err, action)
+		}
 	}
-	var state rushState
-	if err == nil && decision == pressure.RushEligible {
-		state = rushState{eligible: true, rush: rush}
+	rushReads.last[w.dir] = reading
+	return reading.state
+}
+
+func (r rushReading) forDir(dir string) rushState {
+	state := r.state
+	if dir != r.dir && (state.eligible() || state.decision == pressure.RushOtherProject) {
+		state.decision = pressure.RushOtherProject
+		if common, err := pressure.RushCommonDir(dir); err == nil && common == state.rush.Project {
+			state.decision = pressure.RushEligible
+		}
 	}
-	rushReads.last[w.dir] = rushReading{at: now, state: state}
 	return state
+}
+
+func (s rushState) eligible() bool { return s.decision == pressure.RushEligible }
+
+func (w *rushWatch) holds(s rushState) bool {
+	return w != nil && s.decision == pressure.RushOtherProject && !w.run.continues(w.log)
 }
 
 // first reports whether the seat's tickets queue among the priority ones now.
 func (s *seat) first() bool {
-	return s.priority || s.rush != nil && s.rush.now().eligible
+	if s.rush == nil {
+		return s.priority
+	}
+	state := s.rush.now()
+	return state.eligible() || s.priority && !s.rush.holds(state)
 }
 
 // reclass moves the seat's tickets, and extra, one it does not keep yet, to
@@ -157,12 +199,12 @@ func (s *seat) acquire(ctx context.Context, ticket *lock.Ticket, quiet func() (b
 
 // inPriority reports whether the task queues among the priority ones: a
 // deploy's, or one of the project in rush.
-func (m *machine) inPriority(p *Priority) bool { return p != nil || m.rushState.eligible }
+func (m *machine) inPriority(p *Priority) bool { return p != nil || m.rushState.eligible() }
 
 // passesCPU reports whether the CPU load limit does not hold the task: by its
 // --past-load, or by the rush mode, whose cap --past-load does not lift.
 func (m *machine) passesCPU() bool {
-	if m.rushState.eligible {
+	if m.rushState.eligible() {
 		return m.rushPass
 	}
 	return m.pastLoad != ""
@@ -176,7 +218,7 @@ func (m *machine) readRushState(ctx context.Context, lockPath string) error {
 	if m.seat != nil {
 		m.seat.reclass(ctx, nil)
 	}
-	if !m.rushState.eligible {
+	if !m.rushState.eligible() {
 		return nil
 	}
 	var err error
@@ -194,11 +236,18 @@ func (m *machine) rushFits(threads int) bool {
 	return m.rushRecords == 0 || m.rushCores+m.candidate <= float64(threads)
 }
 
-// rushMoved reads the rush mode at the admission: true means it is not what
-// the last reading of the machine was judged by.
-func (m *machine) rushMoved() bool {
-	was, is := m.rushState, m.rush.fresh()
-	return is.eligible != was.eligible || is.rush.ID != was.rush.ID
+// rushBeforeAdmission refreshes the decision at the boundary. A task
+// already waiting for resources can use the reading from its last measure.
+func (m *machine) rushBeforeAdmission(b busyness) rushState {
+	if b.why == "" {
+		return m.rush.fresh()
+	}
+	return m.rushState
+}
+
+// movedFrom tells whether the admission was judged under another mode.
+func (s rushState) movedFrom(was rushState) bool {
+	return s.decision != was.decision || s.rush.ID != was.rush.ID
 }
 
 // note names the rush the task passed the CPU load limit by.

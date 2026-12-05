@@ -28,46 +28,39 @@ func TestWithLockTakesTicketsInOrder(t *testing.T) {
 			err  error
 		}
 		results := make(chan result, 2)
-		aEntered, releaseA := make(chan struct{}), make(chan struct{})
-		start := func(name string, fn func() error) {
-			t.Helper()
-			go func() { results <- result{name, fn()} }()
-		}
+		entered := make(chan string, 2)
 		cfg := &config.Config{Lock: config.Lock{Timeout: 10 * time.Millisecond}}
-		start("A", func() error {
-			return (&App{Stderr: io.Discard}).withLock(context.Background(), path, cfg, "A", func() error {
-				close(aEntered)
-				<-releaseA
-				return nil
-			})
-		})
+		start := func(name string) {
+			go func() {
+				err := (&App{Stderr: io.Discard}).withLock(context.Background(), path, cfg, name, func() error {
+					entered <- name
+					return nil
+				})
+				results <- result{name, err}
+			}()
+		}
+		start("A")
 		waitForAppTickets(t, path, 1)
-		start("B", func() error {
-			return (&App{Stderr: io.Discard}).withLock(context.Background(), path, cfg, "B", func() error { return nil })
-		})
+		start("B")
 		waitForAppTickets(t, path, 2)
 		if err := h.Release(); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case <-aEntered:
-		case got := <-results:
-			t.Fatalf("iteration %d: %s completed before A entered: %v", iteration, got.name, got.err)
-		case <-time.After(3 * time.Second):
-			t.Fatalf("iteration %d: A did not acquire graft.lock", iteration)
-		}
-		close(releaseA)
-		for _, expected := range []string{"A", "B"} {
+		for range 2 {
 			select {
 			case got := <-results:
 				if got.err != nil {
 					t.Fatalf("iteration %d: %s: %v", iteration, got.name, got.err)
 				}
-				if got.name != expected {
-					t.Fatalf("iteration %d: completed %s, want %s", iteration, got.name, expected)
-				}
 			case <-time.After(3 * time.Second):
 				t.Fatalf("iteration %d: queued command did not finish", iteration)
+			}
+		}
+		// The goroutine can publish its result after the next holder runs.
+		// The critical sections themselves must still start in ticket order.
+		for _, expected := range []string{"A", "B"} {
+			if got := <-entered; got != expected {
+				t.Fatalf("iteration %d: %s acquired the lock, want %s", iteration, got, expected)
 			}
 		}
 	}

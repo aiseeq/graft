@@ -1,0 +1,203 @@
+package loadgate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/aiseeq/akit/pressure"
+	"golang.org/x/sys/unix"
+
+	"github.com/aiseeq/graft/v2/internal/fsx"
+	"github.com/aiseeq/graft/v2/internal/stats"
+)
+
+// WhyRush is the wait for the other project's rush to end.
+const WhyRush = "rush"
+
+var rushHoldPoll = 5 * time.Second
+
+// Wait checks rush before a command starts work. A light gate can skip the
+// wait by confirming its history in light, evaluated only when rush holds it.
+func (r *RushRun) Wait(ctx context.Context, dir, name string, log io.Writer, light func() (bool, error)) ([]stats.WaitSpan, error) {
+	if r.continues(log) {
+		return nil, nil
+	}
+	w := rushWatch{dir: dir, log: log, run: r}
+	state := w.fresh()
+	if !w.waits(state) {
+		return nil, nil
+	}
+	if light != nil {
+		canSkip, err := light()
+		if canSkip || err != nil {
+			return nil, err
+		}
+	}
+	return w.wait(ctx, name, state, time.Now)
+}
+
+func (w *rushWatch) waits(s rushState) bool {
+	return w.holds(s) || s.decision == pressure.RushQuiet && !w.run.continues(w.log)
+}
+
+func (w *rushWatch) wait(ctx context.Context, name string, state rushState, now func() time.Time) ([]stats.WaitSpan, error) {
+	var spans []stats.WaitSpan
+	var from, said time.Time
+	var why, rushID string
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	for w.waits(state) {
+		reason := WhyRush
+		if state.decision == pressure.RushQuiet {
+			reason = WhyQuiet
+		}
+		if why != reason || rushID != state.rush.ID {
+			if release != nil {
+				release()
+				release = nil
+			}
+			if why != "" {
+				spans = append(spans, stats.NewWaitSpan(from, now(), why))
+			}
+			why, rushID, from, said = reason, state.rush.ID, now(), time.Time{}
+			if why == WhyRush {
+				release = markRushHeld(w.log, state.rush)
+			}
+		}
+		if now().Sub(said) >= time.Minute {
+			if why == WhyQuiet {
+				fmt.Fprintf(w.log, "graft: %s: quiet mode, waiting; `busy --quiet-off` ends it\n", name)
+			} else {
+				fmt.Fprintf(w.log, "graft: %s: waits for the end of rush %s (%s); `busy --rush-off` ends it\n",
+					name, filepath.Base(state.rush.Root), state.rush.Ticket)
+			}
+			said = now()
+		}
+		// The jitter spreads reads when several processes are held at once.
+		poll := rushHoldPoll - rushHoldPoll/5 + rand.N(rushHoldPoll*2/5)
+		if err := sleep(ctx, poll); err != nil {
+			return append(spans, stats.NewWaitSpan(from, now(), why)), err
+		}
+		next := w.fresh()
+		if why == WhyQuiet && next.decision != pressure.RushQuiet {
+			// Rush can end while quiet is still in effect.
+			if quiet, err := quietMode(); err == nil {
+				if active, err := quiet(); err == nil && active {
+					continue
+				}
+			}
+		}
+		state = next
+	}
+	if why != "" {
+		spans = append(spans, stats.NewWaitSpan(from, now(), why))
+	}
+	return spans, nil
+}
+
+// A single PID can have more than one admission waiting. Share its marker
+// until the last wait ends.
+var rushHeld = struct {
+	sync.Mutex
+	file *os.File
+	refs int
+}{}
+
+func markRushHeld(log io.Writer, rush pressure.Rush) func() {
+	rushHeld.Lock()
+	defer rushHeld.Unlock()
+	if rushHeld.refs == 0 {
+		file, err := openRushHeld()
+		if err != nil {
+			fmt.Fprintf(log, "graft: warning: recording rush wait: %v\n", err)
+			return nil
+		}
+		rushHeld.file = file
+	}
+	if err := writeRushHeld(rushHeld.file, rush); err != nil {
+		fmt.Fprintf(log, "graft: warning: recording rush wait: %v\n", err)
+	}
+	rushHeld.refs++
+	return func() {
+		rushHeld.Lock()
+		defer rushHeld.Unlock()
+		rushHeld.refs--
+		if rushHeld.refs == 0 {
+			if err := closeRushHeld(rushHeld.file); err != nil {
+				fmt.Fprintf(log, "graft: warning: removing rush wait: %v\n", err)
+			}
+			rushHeld.file = nil
+		}
+	}
+}
+
+func openRushHeld() (*os.File, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return nil, fmt.Errorf("locating the rush wait cache: %w", err)
+	}
+	dir := filepath.Join(cache, "graft")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("creating the rush wait directory: %w", err)
+	}
+	path := filepath.Join(dir, "rush-held."+strconv.Itoa(os.Getpid()))
+	for range 10 {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("opening the rush wait marker: %w", err)
+		}
+		if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			if closeErr := file.Close(); closeErr != nil || !errors.Is(err, unix.EWOULDBLOCK) {
+				return nil, errors.Join(err, closeErr)
+			}
+			// A reader can be probing the file for a stale lock.
+			continue
+		}
+		held, err := file.Stat()
+		if err != nil {
+			return nil, errors.Join(err, file.Close())
+		}
+		named, err := os.Stat(path)
+		if err == nil && os.SameFile(held, named) {
+			return file, nil
+		}
+		if closeErr := file.Close(); closeErr != nil || err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, errors.Join(err, closeErr)
+		}
+	}
+	return nil, fmt.Errorf("could not keep a live file at %s", path)
+}
+
+func writeRushHeld(file *os.File, rush pressure.Rush) error {
+	row := struct {
+		PID     int    `json:"pid"`
+		Project string `json:"project"`
+		Ticket  string `json:"ticket"`
+	}{os.Getpid(), filepath.Base(rush.Root), rush.Ticket}
+	data, err := json.Marshal(row)
+	if err != nil {
+		return fmt.Errorf("encoding the rush wait marker: %w", err)
+	}
+	data = append(data, '\n')
+	if _, err := file.WriteAt(data, 0); err != nil {
+		return fmt.Errorf("writing the rush wait marker: %w", err)
+	}
+	return file.Truncate(int64(len(data)))
+}
+
+func closeRushHeld(file *os.File) error {
+	return errors.Join(fsx.Remove(file.Name()), file.Close())
+}
