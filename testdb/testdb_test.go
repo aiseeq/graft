@@ -212,7 +212,7 @@ func TestDropPassesUnboundedContextToExec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.adminOnce.Do(func() { db.adminDB = &sql.DB{} })
+	db.adminDB = &sql.DB{}
 	oldExec := execDrop
 	defer func() { execDrop = oldExec }()
 	called := false
@@ -228,6 +228,122 @@ func TestDropPassesUnboundedContextToExec(t *testing.T) {
 	}
 	if !called {
 		t.Fatal("DROP was not called")
+	}
+}
+
+func TestDropRetriesTransientFailure(t *testing.T) {
+	db, err := newDB("postgres://u:p@127.0.0.1:5432/shop_test_source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.adminDB = &sql.DB{}
+	oldExec := execDrop
+	defer func() { execDrop = oldExec }()
+	attempts := 0
+	execDrop = func(context.Context, *sql.DB, string) error {
+		attempts++
+		if attempts == 1 {
+			return syscall.ECONNREFUSED
+		}
+		return nil
+	}
+	if err := db.drop(context.Background(), "shop_test_copy"); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 {
+		t.Fatalf("DROP attempts=%d; want 2", attempts)
+	}
+}
+
+func TestCleanupRetriesDropTransientFailure(t *testing.T) {
+	source(t, 1)
+	db, err := fromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldReset, oldExec := resetCopy, execDrop
+	defer func() {
+		resetCopy, execDrop = oldReset, oldExec
+	}()
+	resetCopy = func(context.Context, *DB, *pooled) error { return errors.New("force the cleanup drop") }
+	attempts := 0
+	execDrop = func(ctx context.Context, admin *sql.DB, name string) error {
+		attempts++
+		if attempts == 1 {
+			return syscall.ECONNREFUSED
+		}
+		return oldExec(ctx, admin, name)
+	}
+	t.Run("cleanup", func(t *testing.T) { db.NewDSN(t) })
+	if attempts != 2 {
+		t.Fatalf("Cleanup DROP attempts=%d; want retry then success", attempts)
+	}
+}
+
+func TestOpenSQLWaitNoticeRedactsSocketDSNPassword(t *testing.T) {
+	oldLog, oldPing, oldNotice, oldRetry := connectLogf, pingSQL, connectWaitNotice, connectRetryEvery
+	defer func() {
+		connectLogf, pingSQL = oldLog, oldPing
+		connectWaitNotice, connectRetryEvery = oldNotice, oldRetry
+	}()
+	var output strings.Builder
+	connectLogf = func(format string, args ...any) { output.WriteString(fmt.Sprintf(format, args...)) }
+	connectWaitNotice = time.Millisecond
+	connectRetryEvery = 10 * time.Millisecond
+	attempts := 0
+	pingSQL = func(context.Context, *sql.DB) error {
+		attempts++
+		if attempts == 1 {
+			return syscall.ECONNREFUSED
+		}
+		return nil
+	}
+	db, err := openSQL(context.Background(), "postgres://user:secret@/shop_test_source?host=%2Ftmp%2Fpg&port=5432")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	message := output.String()
+	if !strings.Contains(message, "database shop_test_source") || !strings.Contains(message, "/tmp/pg") {
+		t.Fatalf("wait message lacks database or socket: %q", message)
+	}
+	if strings.Contains(message, "secret") || strings.Contains(message, "user:") {
+		t.Fatalf("wait message leaked DSN credentials: %q", message)
+	}
+}
+
+func TestOpenSQLReturnsDSNParseError(t *testing.T) {
+	_, err := openSQL(context.Background(), "postgres://u:p@127.0.0.1:notaport/shop_test_source")
+	if err == nil || !strings.Contains(err.Error(), "parse database DSN") {
+		t.Fatalf("openSQL error=%v; want DSN parse error", err)
+	}
+}
+
+func TestAdminDoesNotCacheCanceledOpen(t *testing.T) {
+	db, err := newDB("postgres://u:p@127.0.0.1:5432/shop_test_source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPing := pingSQL
+	defer func() { pingSQL = oldPing }()
+	attempts := 0
+	pingSQL = func(ctx context.Context, _ *sql.DB) error {
+		attempts++
+		if attempts == 1 {
+			return ctx.Err()
+		}
+		return nil
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := db.admin(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("admin with canceled context error=%v", err)
+	}
+	if _, err := db.admin(context.Background()); err != nil {
+		t.Fatalf("admin could not retry after canceled open: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("ping attempts=%d; want 2", attempts)
 	}
 }
 

@@ -63,9 +63,8 @@ type DB struct {
 	serverVersion int
 
 	// adminDB is the binary's connections to the server's postgres database.
-	adminOnce sync.Once
-	adminDB   *sql.DB
-	adminErr  error
+	adminDB *sql.DB
+	adminMu sync.Mutex
 
 	// The pool of copies the binary's tests are done with.
 	poolMu sync.Mutex
@@ -87,6 +86,7 @@ var (
 	cache       = map[string]*DB{}
 	connectPing = func(ctx context.Context, pool *pgxpool.Pool) error { return pool.Ping(ctx) }
 	resetCopy   = func(ctx context.Context, db *DB, c *pooled) error { return db.reuse(ctx, c) }
+	connectLogf = func(format string, args ...any) { fmt.Fprintf(os.Stderr, format+"\n", args...) }
 	execDrop    = func(ctx context.Context, admin *sql.DB, name string) error {
 		_, err := admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+ident(name)+" WITH (FORCE)")
 		return err
@@ -154,18 +154,27 @@ func (db *DB) dsn(name string) string {
 }
 
 func openSQL(ctx context.Context, dsn string) (*sql.DB, error) {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse database DSN: %w", err)
+	}
 	conn, err := sql.Open("pgx", dsn)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open database connection: %w", err)
 	}
-	u, _ := url.Parse(dsn)
 	address := u.Host
 	if address == "" {
-		address = dsn
+		address = u.Query().Get("host")
+		if port := u.Query().Get("port"); port != "" && !strings.HasPrefix(address, "/") {
+			address = net.JoinHostPort(address, port)
+		}
 	}
-	err = pingUntilReady(ctx, connectWaitNotice, connectRetryEvery, address, func(format string, args ...any) {
-		fmt.Fprintf(os.Stderr, format+"\n", args...)
-	}, func(ctx context.Context) error { return pingSQL(ctx, conn) })
+	database := strings.TrimPrefix(u.Path, "/")
+	if address == "" {
+		address = "the configured socket"
+	}
+	err = pingUntilReady(ctx, connectWaitNotice, connectRetryEvery, address, database, connectLogf,
+		func(ctx context.Context) error { return pingSQL(ctx, conn) })
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -431,7 +440,7 @@ func Connect(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("testdb: %v", err)
 	}
 	address := net.JoinHostPort(cfg.ConnConfig.Host, strconv.Itoa(int(cfg.ConnConfig.Port)))
-	if err := pingUntilReady(ctx, connectWaitNotice, connectRetryEvery, address, t.Logf, func(ctx context.Context) error {
+	if err := pingUntilReady(ctx, connectWaitNotice, connectRetryEvery, address, "", t.Logf, func(ctx context.Context) error {
 		return connectPing(ctx, pool)
 	}); err != nil {
 		pool.Close()
