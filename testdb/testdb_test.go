@@ -18,6 +18,8 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/testdbowner"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // testPrefix names the databases of this test binary: the test runs of two
@@ -168,6 +170,88 @@ func TestConnectGivesAnIsolatedCopy(t *testing.T) {
 	Truncate(t, a, "items")
 	if err := a.QueryRow(t.Context(), "SELECT count(*) FROM items").Scan(&n); err != nil || n != 0 {
 		t.Errorf("after Truncate: %d items, %v", n, err)
+	}
+}
+
+func TestConnectPassesUnboundedContextToPing(t *testing.T) {
+	source(t, 1)
+	oldPing := connectPing
+	connectPing = func(ctx context.Context, _ *pgxpool.Pool) error {
+		if _, ok := ctx.Deadline(); ok {
+			t.Error("Connect passed a deadline to ping")
+		}
+		return nil
+	}
+	t.Cleanup(func() { connectPing = oldPing })
+	Connect(t)
+}
+
+func TestCleanupPassesUnboundedContextToReset(t *testing.T) {
+	source(t, 1)
+	var gotDeadline bool
+	oldReset := resetCopy
+	resetCopy = func(ctx context.Context, _ *DB, _ *pooled) error {
+		_, gotDeadline = ctx.Deadline()
+		return nil
+	}
+	t.Cleanup(func() { resetCopy = oldReset })
+	t.Run("cleanup", func(t *testing.T) {
+		db, err := fromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.NewDSN(t)
+	})
+	if gotDeadline {
+		t.Fatal("Cleanup passed a deadline to reset")
+	}
+}
+
+func TestDropPassesUnboundedContextToExec(t *testing.T) {
+	db, err := newDB("postgres://u:p@127.0.0.1:5432/shop_test_source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.adminOnce.Do(func() { db.adminDB = &sql.DB{} })
+	oldExec := execDrop
+	defer func() { execDrop = oldExec }()
+	called := false
+	execDrop = func(ctx context.Context, _ *sql.DB, _ string) error {
+		called = true
+		if _, ok := ctx.Deadline(); ok {
+			t.Error("drop passed a deadline to DROP")
+		}
+		return nil
+	}
+	if err := db.drop(context.Background(), "shop_test_copy"); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("DROP was not called")
+	}
+}
+
+func TestNewDSNRetriesTransientConnectionFailure(t *testing.T) {
+	source(t, 1)
+	db, err := newDB(os.Getenv(DSNEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPing := pingSQL
+	defer func() { pingSQL = oldPing }()
+	var attempts int
+	pingSQL = func(ctx context.Context, conn *sql.DB) error {
+		attempts++
+		if attempts == 1 {
+			return &pgconn.PgError{Code: "53300", Message: "too many connections"}
+		}
+		return conn.PingContext(ctx)
+	}
+	if dsn := db.NewDSN(t); dsn == "" {
+		t.Fatal("NewDSN returned an empty DSN")
+	}
+	if attempts < 2 {
+		t.Fatalf("SQL connection was attempted %d times; want retry after 53300", attempts)
 	}
 }
 

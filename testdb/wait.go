@@ -124,20 +124,20 @@ func retryablePingError(err error) bool {
 	return pgconn.SafeToRetry(err)
 }
 
-func waitMessage(operation string, duration time.Duration) func(time.Duration, error) string {
-	return func(time.Duration, error) string {
-		return fmt.Sprintf("testdb: %s has taken longer than %s", operation, duration)
+func waitMessage(operation, name string) func(time.Duration, error) string {
+	return func(elapsed time.Duration, _ error) string {
+		return fmt.Sprintf("testdb: %s of %s has taken longer than %s", operation, name, elapsed)
 	}
 }
 
-func resetWithNotice(ctx context.Context, logf func(string, ...any), reset func(context.Context) error) error {
-	return waitWithNotice(ctx, resetWaitNotice, logf, waitMessage("reset", resetWaitNotice), func(ctx context.Context, _ func(error)) error {
+func resetWithNotice(ctx context.Context, name string, logf func(string, ...any), reset func(context.Context) error) error {
+	return waitWithNotice(ctx, resetWaitNotice, logf, waitMessage("reset", name), func(ctx context.Context, _ func(error)) error {
 		return reset(ctx)
 	})
 }
 
-func dropWithNotice(ctx context.Context, logf func(string, ...any), drop func(context.Context) error) error {
-	return waitWithNotice(ctx, dropWaitNotice, logf, waitMessage("DROP DATABASE", dropWaitNotice), func(ctx context.Context, _ func(error)) error {
+func dropWithNotice(ctx context.Context, name string, logf func(string, ...any), drop func(context.Context) error) error {
+	return waitWithNotice(ctx, dropWaitNotice, logf, waitMessage("DROP DATABASE", name), func(ctx context.Context, _ func(error)) error {
 		return drop(ctx)
 	})
 }

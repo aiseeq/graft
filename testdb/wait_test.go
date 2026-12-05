@@ -193,14 +193,26 @@ func assertOperationWaitsPastNotice(t *testing.T, operation string, notice time.
 		return nil
 	}
 	if operation == "reset" {
-		err = resetWithNotice(context.Background(), logf, func(ctx context.Context) error { return work(ctx, func(error) {}) })
+		err = resetWithNotice(context.Background(), "projectA", logf, func(ctx context.Context) error { return work(ctx, func(error) {}) })
 	} else {
-		err = dropWithNotice(context.Background(), logf, func(ctx context.Context) error { return work(ctx, func(error) {}) })
+		err = dropWithNotice(context.Background(), "projectA", logf, func(ctx context.Context) error { return work(ctx, func(error) {}) })
 	}
 	if err != nil || !done {
 		t.Fatalf("%s did not finish: done=%v, err=%v", operation, done, err)
 	}
-	if !strings.Contains(output.String(), "has taken longer than") {
+	wantOperation := "reset of projectA"
+	if operation == "DROP DATABASE" {
+		wantOperation = "DROP DATABASE of projectA"
+	}
+	if !strings.Contains(output.String(), wantOperation) || !strings.Contains(output.String(), "has taken longer than") {
 		t.Fatalf("missing notice for %s: %q", operation, output.String())
+	}
+	fields := strings.Fields(strings.SplitN(output.String(), "has taken longer than ", 2)[1])
+	if len(fields) == 0 {
+		t.Fatalf("notice does not include elapsed time for %s: %q", operation, output.String())
+	}
+	elapsed, err := time.ParseDuration(strings.TrimSuffix(fields[0], ";"))
+	if err != nil || elapsed <= 0 {
+		t.Fatalf("notice does not include elapsed time for %s: %q", operation, output.String())
 	}
 }

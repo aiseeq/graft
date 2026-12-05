@@ -118,7 +118,7 @@ const sequenceStates = `SELECT format('%I.%I', schemaname, sequencename), last_v
 // readSnapshot reads the template's snapshot, under the shared lock: a
 // template being rebuilt is not read.
 func (db *DB) readSnapshot(ctx context.Context) (*snapshot, error) {
-	admin, err := db.admin()
+	admin, err := db.admin(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +254,7 @@ func (db *DB) reuse(ctx context.Context, c *pooled) error {
 // keeper's, and waits until they are gone: a backend flushes its statistics
 // as it exits, before it leaves pg_stat_activity.
 func (db *DB) endSessions(ctx context.Context, name string, keeper uint32) error {
-	admin, err := db.admin()
+	admin, err := db.admin(ctx)
 	if err != nil {
 		return err
 	}
@@ -455,7 +455,7 @@ func (db *DB) takeOwnerKey(ctx context.Context) error {
 		return fmt.Errorf("an owner key: %w", err)
 	}
 	key := int64(binary.BigEndian.Uint64(b[:]) >> (64 - ownerBits))
-	admin, err := db.admin()
+	admin, err := db.admin(ctx)
 	if err != nil {
 		return err
 	}
@@ -539,9 +539,9 @@ func heldKeys(ctx context.Context, admin *sql.DB) (map[int64]bool, error) {
 
 // admin is the binary's pool of connections to the server's postgres
 // database, open while the binary lives.
-func (db *DB) admin() (*sql.DB, error) {
+func (db *DB) admin(ctx context.Context) (*sql.DB, error) {
 	db.adminOnce.Do(func() {
-		db.adminDB, db.adminErr = sql.Open("pgx", db.dsn("postgres"))
+		db.adminDB, db.adminErr = openSQL(ctx, db.dsn("postgres"))
 		if db.adminErr != nil {
 			db.adminErr = fmt.Errorf("connect to the postgres database: %w", db.adminErr)
 		}

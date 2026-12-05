@@ -83,8 +83,15 @@ type DB struct {
 }
 
 var (
-	cacheMu sync.Mutex
-	cache   = map[string]*DB{}
+	cacheMu     sync.Mutex
+	cache       = map[string]*DB{}
+	connectPing = func(ctx context.Context, pool *pgxpool.Pool) error { return pool.Ping(ctx) }
+	resetCopy   = func(ctx context.Context, db *DB, c *pooled) error { return db.reuse(ctx, c) }
+	execDrop    = func(ctx context.Context, admin *sql.DB, name string) error {
+		_, err := admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+ident(name)+" WITH (FORCE)")
+		return err
+	}
+	pingSQL = func(ctx context.Context, db *sql.DB) error { return db.PingContext(ctx) }
 )
 
 // fromEnv is the DB of TEST_DB_DSN, one per DSN in the process, so the
@@ -146,6 +153,26 @@ func (db *DB) dsn(name string) string {
 	return u.String()
 }
 
+func openSQL(ctx context.Context, dsn string) (*sql.DB, error) {
+	conn, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return nil, err
+	}
+	u, _ := url.Parse(dsn)
+	address := u.Host
+	if address == "" {
+		address = dsn
+	}
+	err = pingUntilReady(ctx, connectWaitNotice, connectRetryEvery, address, func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, format+"\n", args...)
+	}, func(ctx context.Context) error { return pingSQL(ctx, conn) })
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
 // NewDSN makes a copy of the source for the test and returns its DSN. The
 // copy is dropped when the test ends.
 func NewDSN(t *testing.T) string {
@@ -174,8 +201,8 @@ func (db *DB) NewDSN(t *testing.T) string {
 		// The test's context is done by now; the reset or the drop must
 		// still run.
 		ctx := context.WithoutCancel(t.Context())
-		err := resetWithNotice(ctx, t.Logf, func(ctx context.Context) error {
-			return db.reuse(ctx, c)
+		err := resetWithNotice(ctx, c.name, t.Logf, func(ctx context.Context) error {
+			return resetCopy(ctx, db, c)
 		})
 		if err == nil {
 			db.put(c)
@@ -201,7 +228,7 @@ func (db *DB) create(ctx context.Context, test string) (*pooled, error) {
 	if err != nil {
 		return nil, err
 	}
-	admin, err := db.admin()
+	admin, err := db.admin(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -237,15 +264,14 @@ func (db *DB) copyName(test string) (string, error) {
 }
 
 func (db *DB) drop(ctx context.Context, name string) error {
-	admin, err := db.admin()
+	admin, err := db.admin(ctx)
 	if err != nil {
 		return err
 	}
-	return dropWithNotice(ctx, func(format string, args ...any) {
+	return dropWithNotice(ctx, name, func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, format+"\n", args...)
 	}, func(ctx context.Context) error {
-		_, err := admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+ident(name)+" WITH (FORCE)")
-		return err
+		return execDrop(ctx, admin, name)
 	})
 }
 
@@ -262,7 +288,7 @@ func (db *DB) ensureTemplate(t *testing.T) {
 }
 
 func (db *DB) refreshTemplate(ctx context.Context) error {
-	admin, err := sql.Open("pgx", db.dsn("postgres"))
+	admin, err := openSQL(ctx, db.dsn("postgres"))
 	if err != nil {
 		return fmt.Errorf("connect to refresh the template: %w", err)
 	}
@@ -296,7 +322,7 @@ func (db *DB) refreshTemplate(ctx context.Context) error {
 // thousands of times slower. The connection is closed before the copy, which
 // a database with connections refuses.
 func (db *DB) analyzeSource(ctx context.Context) error {
-	conn, err := sql.Open("pgx", db.dsn(db.source))
+	conn, err := openSQL(ctx, db.dsn(db.source))
 	if err != nil {
 		return fmt.Errorf("connect to analyze %s: %w", db.source, err)
 	}
@@ -346,7 +372,7 @@ func (db *DB) templateFresh(ctx context.Context, admin *sql.DB) (bool, error) {
 
 // migrationVersion is the version in the database's schema_migrations.
 func (db *DB) migrationVersion(ctx context.Context, dsn string) (int64, error) {
-	conn, err := sql.Open("pgx", dsn)
+	conn, err := openSQL(ctx, dsn)
 	if err != nil {
 		return 0, fmt.Errorf("connect to read the migration version: %w", err)
 	}
@@ -405,7 +431,9 @@ func Connect(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("testdb: %v", err)
 	}
 	address := net.JoinHostPort(cfg.ConnConfig.Host, strconv.Itoa(int(cfg.ConnConfig.Port)))
-	if err := pingUntilReady(ctx, connectWaitNotice, connectRetryEvery, address, t.Logf, pool.Ping); err != nil {
+	if err := pingUntilReady(ctx, connectWaitNotice, connectRetryEvery, address, t.Logf, func(ctx context.Context) error {
+		return connectPing(ctx, pool)
+	}); err != nil {
 		pool.Close()
 		t.Fatalf("testdb: ping: %v", err)
 	}
