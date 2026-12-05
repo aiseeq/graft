@@ -426,7 +426,7 @@ func TestRememberedHostWriteIsScopedToTask(t *testing.T) {
 	cfg := &config.Config{Tasks: map[string]*config.Task{"current": {Heavy: true, Run: []config.Step{step}}}}
 	var stderr bytes.Buffer
 	r := p.runner(cfg, io.Discard, &stderr)
-	if r.hostWroteKey(step, cfg.Tasks["current"]) == r.hostWroteMemoryKey(step.Source, "other-task") {
+	if r.hostWroteKey(step, cfg.Tasks["current"]) == r.hostWroteMemoryKey(step, "other-task") {
 		t.Fatal("the same step text in another task must have a different remembered key")
 	}
 	r.hostWroteMemory = map[string]string{r.project() + "\x00other-task\x00echo clean": WhyHostWrote + "old.out"}
@@ -435,6 +435,51 @@ func TestRememberedHostWriteIsScopedToTask(t *testing.T) {
 	}
 	if p.callCount(t) != 1 || !strings.Contains(p.sent(t), "echo clean") {
 		t.Fatalf("sent %q; another task's remembered write must not move this step here\n%s", p.sent(t), stderr.String())
+	}
+}
+
+func TestRememberedHostWriteUsesFullShellScript(t *testing.T) {
+	p := newPCFirst(t)
+	first := "out=result.txt; printf x > \"$out\"\nprintf FIRST\n"
+	second := "out=result.txt; printf SECOND\n"
+	steps := []config.Step{
+		{Shell: first, Source: "out=result.txt ..."},
+		{Shell: second, Source: "out=result.txt ..."},
+	}
+	cfg := &config.Config{Tasks: map[string]*config.Task{"scripts": {Heavy: true, Run: steps}}}
+	var stdout, stderr bytes.Buffer
+	r := p.runner(cfg, &stdout, &stderr)
+	if r.hostWroteKey(steps[0], cfg.Tasks["scripts"]) == r.hostWroteKey(steps[1], cfg.Tasks["scripts"]) {
+		t.Fatal("different scripts with the same shell label share a remembered key")
+	}
+	if err := r.Run(context.Background(), "scripts", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if !strings.Contains(p.sent(t), "printf SECOND") {
+		t.Fatalf("second distinct script was held here; host output omitted it\n%s", stderr.String())
+	}
+}
+
+func TestRememberedHostWriteUsesFullLongStep(t *testing.T) {
+	p := newPCFirst(t)
+	shared := "out=result.txt; " + strings.Repeat("#", 230)
+	first := shared + "\nprintf x > \"$out\""
+	second := shared + "\nprintf SECOND"
+	steps := []config.Step{
+		{Shell: first, Source: first},
+		{Shell: second, Source: second},
+	}
+	cfg := &config.Config{Tasks: map[string]*config.Task{"long": {Heavy: true, Run: steps}}}
+	var stdout, stderr bytes.Buffer
+	r := p.runner(cfg, &stdout, &stderr)
+	if len([]rune(stats.StepText(first))) != 200 || r.hostWroteKey(steps[0], cfg.Tasks["long"]) == r.hostWroteKey(steps[1], cfg.Tasks["long"]) {
+		t.Fatal("long steps must share stats text but have distinct remembered keys")
+	}
+	if err := r.Run(context.Background(), "long", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if !strings.Contains(p.sent(t), "printf SECOND") {
+		t.Fatalf("second distinct long step was held here; host output omitted it\n%s", stderr.String())
 	}
 }
 
@@ -478,6 +523,47 @@ func TestRememberedHostWriteKeepsBuiltinGateStepHere(t *testing.T) {
 	remote, why, err := r.gateStepPlacement(step, task, stats.GateTask, true)
 	if err != nil || remote || why != WhyHostWrote+"vet.out" {
 		t.Fatalf("builtin gate placement = (%v, %q, %v), want remembered write here", remote, why, err)
+	}
+}
+
+func TestRememberedBuiltinGateStepRenewsStatsMemory(t *testing.T) {
+	p := newPCFirst(t)
+	step := config.Step{Argv: []string{"go", "vet", "./..."}, Source: "go vet ./..."}
+	remote := &config.RemoteHeavy{Host: "hostA", When: "always", Run: []string{"worker", "pc", "--tree", "{root}"}}
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.userRemote, r.remoteHeavy = true, remote
+	seedPrices(t, p.root, []stats.Record{{
+		Kind: stats.KindStep, Task: stats.GateTask, Step: step.Source, Project: p.root,
+		Here: WhyHostWrote + "vet.out", HostWroteKey: r.hostWroteMemoryKey(step, stats.GateTask),
+	}})
+	frame := r.begin(context.Background(), stats.GateTask)
+	defer r.end(frame, nil)
+	gate := []gateStep{{step: step, task: &config.Task{}, builtin: true}}
+	if eligible, err := r.gateHasEligible(gate); err != nil || eligible {
+		t.Fatalf("gate eligibility = (%v, %v), want the remembered built-in step kept here", eligible, err)
+	}
+	_, clear, err := r.gateStepLine(&gate[0], step, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.recordStep(step.Source, stats.Usage{}, 0, "", true)
+	clear()
+
+	var replay *stats.Record
+	for _, rec := range stepRecords(t) {
+		if rec.Kind == stats.KindStep && rec.Task == stats.GateTask && rec.Step == step.Source && rec.Time.After(frame.start) {
+			copy := rec
+			replay = &copy
+		}
+	}
+	if replay == nil || replay.Here != WhyHostWrote+"vet.out" || replay.HostWroteKey != r.hostWroteMemoryKey(step, stats.GateTask) {
+		t.Fatalf("remembered builtin replay stats = %+v; want its reason and full memory key", replay)
+	}
+	newRunner := p.runner(&config.Config{}, io.Discard, io.Discard)
+	newFrame := newRunner.begin(context.Background(), stats.GateTask)
+	defer newRunner.end(newFrame, nil)
+	if got := newRunner.hostWroteBefore(step, &config.Task{}); got != WhyHostWrote+"vet.out" {
+		t.Fatalf("new runner remembered reason = %q, want renewed gate memory", got)
 	}
 }
 

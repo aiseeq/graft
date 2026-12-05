@@ -3,6 +3,9 @@ package tasks
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -253,7 +256,7 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 		key = r.frames[len(r.frames)-1].hostWroteKey
 	}
 	if key == "" {
-		key = r.hostWroteMemoryKey(source, taskName)
+		key = r.hostWroteMemoryKey(config.Step{Source: source}, taskName)
 	}
 	r.rememberHostWrote(key, why)
 	return errors.Join(err, errHostWrote)
@@ -274,18 +277,36 @@ func (r *Runner) hostWroteKey(s config.Step, t *config.Task) string {
 		return ""
 	}
 	taskName := r.hostWroteTaskName(t)
-	source := s.Source
-	if source == "" {
-		source = strings.Join(s.Argv, " ")
-	}
-	return r.hostWroteMemoryKey(source, taskName)
+	return r.hostWroteMemoryKey(s, taskName)
 }
 
-func (r *Runner) hostWroteMemoryKey(source, task string) string {
-	if task == "" {
-		return r.project() + "\x00" + stats.StepText(source)
+func (r *Runner) hostWroteMemoryKey(step config.Step, task string) string {
+	var identity []byte
+	switch {
+	case step.Shell != "":
+		identity = append([]byte("shell\x00"), step.Shell...)
+	case len(step.Argv) != 0:
+		identity, _ = json.Marshal(struct {
+			Kind string   `json:"kind"`
+			Argv []string `json:"argv"`
+		}{Kind: "argv", Argv: step.Argv})
+	default:
+		identity = append([]byte("source\x00"), step.Source...)
 	}
-	return r.project() + "\x00" + task + "\x00" + stats.StepText(source)
+	sum := sha256.Sum256(identity)
+	return r.project() + "\x00" + task + "\x00sha256:" + hex.EncodeToString(sum[:])
+}
+
+func (r *Runner) legacyHostWroteMemoryKey(step config.Step, task string) string {
+	source := step.Source
+	if source == "" {
+		source = strings.Join(step.Argv, " ")
+	}
+	key := r.project() + "\x00" + stats.StepText(source)
+	if task != "" {
+		key = r.project() + "\x00" + task + "\x00" + stats.StepText(source)
+	}
+	return key
 }
 
 func (r *Runner) hostWroteTaskName(task *config.Task) string {
@@ -308,7 +329,14 @@ func (r *Runner) hostWroteBefore(s config.Step, t *config.Task) string {
 	if r.hostWroteMemory == nil {
 		r.loadHostWroteMemory()
 	}
-	return r.hostWroteMemory[r.hostWroteKey(s, t)]
+	key := r.hostWroteKey(s, t)
+	if key == "" {
+		return ""
+	}
+	if why := r.hostWroteMemory[key]; why != "" {
+		return why
+	}
+	return r.hostWroteMemory[r.legacyHostWroteMemoryKey(s, r.hostWroteTaskName(t))]
 }
 
 // loadHostWroteMemory reads the steps that ran here for having written files

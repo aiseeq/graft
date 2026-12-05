@@ -2211,7 +2211,17 @@ func (r *Runner) runBuiltinGateStep(ctx context.Context, gs *gateStep, s config.
 
 func (r *Runner) gateStepLine(gs *gateStep, s config.Step, number, total int) (string, func(), error) {
 	line := fmt.Sprintf("graft: gate %d/%d: %s", number, total, s.Source)
-	if r.gateSplit || !gs.builtin || r.gateCosts == nil {
+	if r.gateSplit || !gs.builtin || len(r.frames) == 0 {
+		return line, func() {}, nil
+	}
+	frame := r.frames[len(r.frames)-1]
+	if why := r.hostWroteBefore(s, gs.task); why != "" {
+		previousHere, previousKey := frame.stepHere, frame.hostWroteKey
+		frame.stepHere = why
+		frame.hostWroteKey = r.hostWroteKey(s, gs.task)
+		return line, func() { frame.stepHere, frame.hostWroteKey = previousHere, previousKey }, nil
+	}
+	if r.gateCosts == nil {
 		return line, func() {}, nil
 	}
 	// The gate did not split, so remote_heavy is off for its steps: the
@@ -2228,7 +2238,6 @@ func (r *Runner) gateStepLine(gs *gateStep, s config.Step, number, total int) (s
 	if remote || reason == "" || len(r.frames) == 0 {
 		return line, func() {}, nil
 	}
-	frame := r.frames[len(r.frames)-1]
 	frame.stepHere = reason
 	return line, func() { frame.stepHere = "" }, nil
 }
