@@ -113,6 +113,7 @@ func (a *App) withLock(ctx context.Context, path string, cfg *config.Config, hol
 	if err != nil {
 		return err
 	}
+	a.rushRun().Start()
 	err = fn()
 	if releaseErr := lk.Release(); releaseErr != nil {
 		err = errors.Join(err, fmt.Errorf("releasing the lock %s: %w", filepath.Base(path), releaseErr))

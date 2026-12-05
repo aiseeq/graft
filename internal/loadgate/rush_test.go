@@ -116,7 +116,7 @@ func unquiet(t *testing.T) {
 }
 
 // startIn is startWait for a task of the work tree dir with cores expected.
-func startIn(ctx context.Context, dir, name, path, settlePath, pastLoad string, cores float64, log io.Writer) <-chan waitOutcome {
+func startIn(ctx context.Context, dir, name, path, settlePath, pastLoad string, cores float64, log io.Writer, opts ...Option) <-chan waitOutcome {
 	done := make(chan waitOutcome, 1)
 	go func() {
 		out := waitOutcome{name: name}
@@ -124,7 +124,7 @@ func startIn(ctx context.Context, dir, name, path, settlePath, pastLoad string, 
 		if settlePath != "" {
 			settle = time.Hour
 		}
-		out.adm, out.release, out.err = WaitWithSettle(ctx, name, "projectA:"+name, nil, testLoad, path, settlePath, settle, cores, log, pastLoad, InRush(dir, nil))
+		out.adm, out.release, out.err = WaitWithSettle(ctx, name, "projectA:"+name, nil, testLoad, path, settlePath, settle, cores, log, pastLoad, append([]Option{InRush(dir, nil)}, opts...)...)
 		done <- out
 	}()
 	return done

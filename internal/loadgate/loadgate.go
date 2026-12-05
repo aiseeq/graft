@@ -757,6 +757,7 @@ func acquireSettle(ctx context.Context, m *machine, p *Priority, s *seat, settle
 	if err != nil {
 		return w.Behind, start, errors.Join(err, ticket.Leave())
 	}
+	s.rush.queueLockTaken()
 	if err := settleLock.Release(); err != nil {
 		return w.Behind, start, errors.Join(err, ticket.Leave())
 	}
@@ -905,6 +906,7 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 	behind, queueWaited := m.loadQueueResult(start, behind, w)
 	if lk != nil {
 		s.loadLock = lk
+		s.rush.queueLockTaken()
 		loadLockAcquired(lockPath)
 	}
 	if lk == nil {

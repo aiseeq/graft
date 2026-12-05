@@ -102,6 +102,7 @@ func (a *App) withTestDBLock(ctx context.Context, cfg *config.Config, fn func() 
 	if err != nil {
 		return err
 	}
+	a.rushRun().Start()
 	err = fn()
 	if releaseErr := lk.Release(); releaseErr != nil {
 		err = errors.Join(err, fmt.Errorf("releasing the %s lock: %w", path, releaseErr))

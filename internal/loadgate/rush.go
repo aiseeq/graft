@@ -40,11 +40,11 @@ func InRush(dir string, run *RushRun) Option {
 	}
 }
 
-// RushRun remembers whether a command has admitted any of its work, here
-// or on a remote host. A command may share it with more than one runner.
+// RushRun remembers whether a command has passed its entry check, taken a
+// lock or gained admission. The command shares it with its runners.
 type RushRun struct{ started atomic.Bool }
 
-// Start records a successful admission or remote placement.
+// Start lets later steps in this run continue during rush.
 func (r *RushRun) Start() { r.started.Store(true) }
 
 func (r *RushRun) continues(log io.Writer) bool {
@@ -78,6 +78,12 @@ type rushWatch struct {
 	dir string
 	log io.Writer
 	run *RushRun
+	// The first queue lock starts the command, while the admission that
+	// took it can still yield at its boundary and keep its tickets.
+	tookQueueLock bool
+	checkBoundary bool
+	holdQuiet     bool
+	haveHoldQuiet bool
 	// moveWarned keeps the warning of a ticket that could not change its
 	// class to once per task.
 	moveWarned bool
@@ -113,13 +119,18 @@ func (w *rushWatch) read(fresh bool) rushState {
 			reading.state = good.forDir(w.dir)
 			action = "keeping the last decision"
 		}
-		if !rushReads.warned {
-			rushReads.warned = true
-			fmt.Fprintf(w.log, "graft: warning: rush mode: %v; %s\n", err, action)
-		}
+		w.warnReadLocked(err, action)
 	}
 	rushReads.last[w.dir] = reading
 	return reading.state
+}
+
+// warnReadLocked reports the first failed mode read in the process.
+func (w *rushWatch) warnReadLocked(err error, action string) {
+	if !rushReads.warned {
+		rushReads.warned = true
+		fmt.Fprintf(w.log, "graft: warning: rush mode: %v; %s\n", err, action)
+	}
 }
 
 func (r rushReading) forDir(dir string) rushState {
@@ -135,8 +146,20 @@ func (r rushReading) forDir(dir string) rushState {
 
 func (s rushState) eligible() bool { return s.decision == pressure.RushEligible }
 
+func (w *rushWatch) queueLockTaken() {
+	if w == nil || w.run == nil || w.tookQueueLock {
+		return
+	}
+	w.tookQueueLock = true
+	w.checkBoundary = !w.run.started.Swap(true) && !inheritedRootIsLive(w.log)
+}
+
+func (w *rushWatch) continues() bool {
+	return !w.checkBoundary && w.run.continues(w.log)
+}
+
 func (w *rushWatch) holds(s rushState) bool {
-	return w != nil && s.decision == pressure.RushOtherProject && !w.run.continues(w.log)
+	return w != nil && s.decision == pressure.RushOtherProject && !w.continues()
 }
 
 // first reports whether the seat's tickets queue among the priority ones now.

@@ -1146,7 +1146,8 @@ func (a *App) Gate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	waited, err := a.runner(repo, cfg).WaitGateRush(ctx)
+	runner := a.runner(repo, cfg)
+	waited, err := runner.WaitGateRush(ctx)
 	if err != nil {
 		return err
 	}
@@ -1155,6 +1156,7 @@ func (a *App) Gate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		runner = a.runner(repo, cfg)
 	}
 	// A detached HEAD names no branch to hold the modules on: they are raised
 	// as on any work branch.
@@ -1165,7 +1167,8 @@ func (a *App) Gate(ctx context.Context) error {
 	if err := a.raiseGateModules(ctx, repo, cfg, branch); err != nil {
 		return err
 	}
-	if err := a.gate(ctx, repo, cfg); err != nil {
+	a.warnStaleWorktreeLinks(repo, cfg)
+	if err := runner.Gate(ctx); err != nil {
 		return err
 	}
 	a.printf("gate passed")
