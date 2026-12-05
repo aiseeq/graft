@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -15,10 +16,11 @@ import (
 )
 
 var (
-	connectWaitNotice = 10 * time.Second
-	connectRetryEvery = 100 * time.Millisecond
-	resetWaitNotice   = time.Minute
-	dropWaitNotice    = 30 * time.Second
+	connectWaitNotice  = 10 * time.Second
+	connectRetryEvery  = 100 * time.Millisecond
+	resetWaitNotice    = time.Minute
+	sessionsWaitNotice = 10 * time.Second
+	dropWaitNotice     = 30 * time.Second
 )
 
 // waitWithNotice lets an operation run until it answers or its context ends.
@@ -73,9 +75,9 @@ func waitWithNotice(ctx context.Context, every time.Duration, logf func(string, 
 	}
 }
 
-func pingUntilReady(ctx context.Context, reportEvery, retryEvery time.Duration, logf func(string, ...any), ping func(context.Context) error) error {
+func pingUntilReady(ctx context.Context, reportEvery, retryEvery time.Duration, address string, logf func(string, ...any), ping func(context.Context) error) error {
 	return waitWithNotice(ctx, reportEvery, logf, func(elapsed time.Duration, lastErr error) string {
-		return fmt.Sprintf("testdb: no ping response for %s (last error: %v)", elapsed, lastErr)
+		return fmt.Sprintf("testdb: no ping response from %s for %s (last error: %v)", address, elapsed, lastErr)
 	}, func(ctx context.Context, updateLastErr func(error)) error {
 		for {
 			err := ping(ctx)
@@ -101,7 +103,11 @@ func pingUntilReady(ctx context.Context, reportEvery, retryEvery time.Duration, 
 func retryablePingError(err error) bool {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		return pgErr.Code == "57P03"
+		return pgErr.Code == "57P03" || strings.HasPrefix(pgErr.Code, "53")
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && (dnsErr.IsTemporary || dnsErr.IsTimeout) {
+		return true
 	}
 
 	var netErr net.Error

@@ -17,9 +17,11 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"net"
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -402,7 +404,8 @@ func Connect(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatalf("testdb: %v", err)
 	}
-	if err := pingUntilReady(ctx, connectWaitNotice, connectRetryEvery, t.Logf, pool.Ping); err != nil {
+	address := net.JoinHostPort(cfg.ConnConfig.Host, strconv.Itoa(int(cfg.ConnConfig.Port)))
+	if err := pingUntilReady(ctx, connectWaitNotice, connectRetryEvery, address, t.Logf, pool.Ping); err != nil {
 		pool.Close()
 		t.Fatalf("testdb: ping: %v", err)
 	}

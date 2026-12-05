@@ -14,8 +14,10 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/testdbowner"
+	"github.com/jackc/pgx/v5"
 )
 
 // testPrefix names the databases of this test binary: the test runs of two
@@ -166,6 +168,54 @@ func TestConnectGivesAnIsolatedCopy(t *testing.T) {
 	Truncate(t, a, "items")
 	if err := a.QueryRow(t.Context(), "SELECT count(*) FROM items").Scan(&n); err != nil || n != 0 {
 		t.Errorf("after Truncate: %d items, %v", n, err)
+	}
+}
+
+func TestResetWaitsForTableLockPastOldTimeout(t *testing.T) {
+	source(t, 1)
+	db, err := fromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsn := db.NewDSN(t)
+	ctx := t.Context()
+	resetConn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resetConn.Close(context.Background())
+	blocker, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Close(context.Background())
+	tx, err := blocker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, "LOCK TABLE items IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- db.putBack(ctx, resetConn, []userTable{{Name: "items"}}, nil)
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("reset did not wait for the table lock: %v", err)
+	case <-time.After(5*time.Second + 100*time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("reset failed after lock release: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("reset did not finish after lock release")
 	}
 }
 

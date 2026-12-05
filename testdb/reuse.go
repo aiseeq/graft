@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -261,24 +262,36 @@ func (db *DB) endSessions(ctx context.Context, name string, keeper uint32) error
 	if _, err := admin.ExecContext(ctx, "SELECT pg_terminate_backend(pid) "+others, name, keeper); err != nil {
 		return fmt.Errorf("ending the sessions of %s: %w", name, err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	return waitForSessions(ctx, name, sessionsWaitNotice, func(format string, args ...any) {
+		fmt.Fprintf(os.Stderr, format+"\n", args...)
+	}, func(ctx context.Context) (int, error) {
 		var left int
 		if err := admin.QueryRowContext(ctx, "SELECT count(*) "+others, name, keeper).Scan(&left); err != nil {
-			return fmt.Errorf("the sessions of %s: %w", name, err)
+			return 0, fmt.Errorf("the sessions of %s: %w", name, err)
 		}
-		if left == 0 {
-			return nil
+		return left, nil
+	})
+}
+
+func waitForSessions(ctx context.Context, name string, every time.Duration, logf func(string, ...any), count func(context.Context) (int, error)) error {
+	return waitWithNotice(ctx, every, logf, func(elapsed time.Duration, _ error) string {
+		return fmt.Sprintf("testdb: sessions of %s remain after %s", name, elapsed)
+	}, func(ctx context.Context, _ func(error)) error {
+		for {
+			left, err := count(ctx)
+			if err != nil {
+				return err
+			}
+			if left == 0 {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Millisecond):
+			}
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%d sessions of %s outlived pg_terminate_backend by 10s", left, name)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("the sessions of %s: %w", name, ctx.Err())
-		case <-time.After(time.Millisecond):
-		}
-	}
+	})
 }
 
 // changedTables are the user tables the test changed. A changed system
@@ -367,7 +380,7 @@ func (db *DB) putBack(ctx context.Context, conn *pgx.Conn, changed []userTable, 
 		return fmt.Errorf("begin the reset: %w", err)
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if _, err := tx.Exec(ctx, "SET LOCAL session_replication_role = replica; SET LOCAL lock_timeout = '5s'"); err != nil {
+	if _, err := tx.Exec(ctx, "SET LOCAL session_replication_role = replica"); err != nil {
 		return fmt.Errorf("the reset's settings: %w", err)
 	}
 	names := make([]string, 0, len(changed))

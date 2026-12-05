@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -21,7 +22,7 @@ func TestConnectPingKeepsRetryingPastNoticeInterval(t *testing.T) {
 	t.Cleanup(func() { connectWaitNotice = oldNotice })
 	var attempts atomic.Int32
 	started := time.Now()
-	err := pingUntilReady(context.Background(), connectWaitNotice, time.Millisecond, func(format string, args ...any) {
+	err := pingUntilReady(context.Background(), connectWaitNotice, time.Millisecond, "localhost:5432", func(format string, args ...any) {
 		output.WriteString(fmt.Sprintf(format, args...) + "\n")
 	}, func(context.Context) error {
 		attempts.Add(1)
@@ -33,7 +34,7 @@ func TestConnectPingKeepsRetryingPastNoticeInterval(t *testing.T) {
 	if err != nil || attempts.Load() < 2 {
 		t.Fatalf("ping ended after %d attempts: %v", attempts.Load(), err)
 	}
-	if !strings.Contains(output.String(), "no ping response for ") || !strings.Contains(output.String(), "last error: dial postgres: connection refused") {
+	if !strings.Contains(output.String(), "no ping response from localhost:5432 for ") || !strings.Contains(output.String(), "last error: dial postgres: connection refused") {
 		t.Fatalf("missing long wait notice: %q", output.String())
 	}
 }
@@ -41,7 +42,7 @@ func TestConnectPingKeepsRetryingPastNoticeInterval(t *testing.T) {
 func TestPingRetriesTransientErrorsAndReturnsFatalErrors(t *testing.T) {
 	t.Run("starting up is retried", func(t *testing.T) {
 		var attempts atomic.Int32
-		err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, func(string, ...any) {}, func(context.Context) error {
+		err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, "localhost:5432", func(string, ...any) {}, func(context.Context) error {
 			if attempts.Add(1) == 1 {
 				return &pgconn.PgError{Code: "57P03", Message: "database is starting up"}
 			}
@@ -52,11 +53,41 @@ func TestPingRetriesTransientErrorsAndReturnsFatalErrors(t *testing.T) {
 		}
 	})
 
+	for _, code := range []string{"53300", "53000"} {
+		t.Run("SQLSTATE "+code+" is retried", func(t *testing.T) {
+			var attempts atomic.Int32
+			err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, "localhost:5432", func(string, ...any) {}, func(context.Context) error {
+				if attempts.Add(1) == 1 {
+					return &pgconn.PgError{Code: code, Message: "temporary resource shortage"}
+				}
+				return nil
+			})
+			if err != nil || attempts.Load() != 2 {
+				t.Fatalf("ping attempts=%d, err=%v; want retry then success", attempts.Load(), err)
+			}
+		})
+	}
+
+	for _, dnsErr := range []*net.DNSError{{Err: "temporary DNS failure", Name: "db.example", IsTemporary: true}, {Err: "DNS timeout", Name: "db.example", IsTimeout: true}} {
+		t.Run(dnsErr.Err+" is retried", func(t *testing.T) {
+			var attempts atomic.Int32
+			err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, "localhost:5432", func(string, ...any) {}, func(context.Context) error {
+				if attempts.Add(1) == 1 {
+					return dnsErr
+				}
+				return nil
+			})
+			if err != nil || attempts.Load() != 2 {
+				t.Fatalf("ping attempts=%d, err=%v; want retry then success", attempts.Load(), err)
+			}
+		})
+	}
+
 	for _, code := range []string{"28P01", "3D000"} {
 		t.Run("SQLSTATE "+code+" fails immediately", func(t *testing.T) {
 			want := &pgconn.PgError{Code: code, Message: "permanent ping failure"}
 			var attempts atomic.Int32
-			err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, func(string, ...any) {}, func(context.Context) error {
+			err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, "localhost:5432", func(string, ...any) {}, func(context.Context) error {
 				attempts.Add(1)
 				return want
 			})
@@ -64,6 +95,27 @@ func TestPingRetriesTransientErrorsAndReturnsFatalErrors(t *testing.T) {
 				t.Fatalf("ping attempts=%d, err=%v; want original error after one attempt", attempts.Load(), err)
 			}
 		})
+	}
+}
+
+func TestSessionsKeepWaitingPastNoticeInterval(t *testing.T) {
+	var output bytes.Buffer
+	var polls atomic.Int32
+	started := time.Now()
+	err := waitForSessions(context.Background(), "projectA", 10*time.Second, func(format string, args ...any) {
+		output.WriteString(fmt.Sprintf(format, args...) + "\n")
+	}, func(context.Context) (int, error) {
+		polls.Add(1)
+		if time.Since(started) < 10*time.Second+100*time.Millisecond {
+			return 1, nil
+		}
+		return 0, nil
+	})
+	if err != nil || polls.Load() < 100 {
+		t.Fatalf("session wait ended after %d polls: %v", polls.Load(), err)
+	}
+	if !strings.Contains(output.String(), "sessions of projectA remain after ") {
+		t.Fatalf("missing long wait notice: %q", output.String())
 	}
 }
 
@@ -109,7 +161,7 @@ func TestPingCanBeCanceled(t *testing.T) {
 	started := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- pingUntilReady(ctx, time.Hour, time.Millisecond, func(string, ...any) {}, func(ctx context.Context) error {
+		done <- pingUntilReady(ctx, time.Hour, time.Millisecond, "localhost:5432", func(string, ...any) {}, func(ctx context.Context) error {
 			close(started)
 			<-ctx.Done()
 			return ctx.Err()
