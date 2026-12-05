@@ -3,7 +3,6 @@ package app
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
@@ -161,6 +160,99 @@ func TestMergeCarriesNestedTicketPath(t *testing.T) {
 	}
 }
 
+func TestMergeTicketCarryUsesCheckoutBytesWithCRLFFilters(t *testing.T) {
+	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+	branch := strings.Replace(base, "Статус: открыта", "Статус: в работе", 1)
+	f := newSyncPushFixture(t, false)
+	f.git(f.work, "config", "core.autocrlf", "true")
+	if err := os.MkdirAll(filepath.Join(f.work, "docs", "tasks"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.work, carryTicket), []byte(base), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.work, ".gitattributes"), []byte("docs/tasks/PROJ-123.md text eol=crlf\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.git(f.work, "add", carryTicket, ".gitattributes")
+	f.git(f.work, "commit", "-q", "-m", "ticket base")
+	f.git(f.work, "push", "-q", "origin", "main")
+	f.git(f.work, "checkout", "-q", "-b", "PROJ-123")
+	if err := os.WriteFile(filepath.Join(f.work, carryTicket), []byte(branch), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.git(f.work, "add", carryTicket)
+	f.git(f.work, "commit", "-q", "-m", "ticket branch")
+	f.git(f.work, "checkout", "-q", "main")
+	baseCRLF := bytes.ReplaceAll([]byte(base), []byte("\n"), []byte("\r\n"))
+	work := append(append([]byte(nil), baseCRLF...), []byte("- trunk note\r\n")...)
+	if err := os.WriteFile(filepath.Join(f.work, carryTicket), work, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCarryMerge(t, f); err != nil {
+		t.Fatalf("Merge with checkout filters: %v", err)
+	}
+	branchCRLF := bytes.ReplaceAll([]byte(branch), []byte("\n"), []byte("\r\n"))
+	want := append(branchCRLF, []byte("- trunk note\r\n")...)
+	got, err := os.ReadFile(filepath.Join(f.work, carryTicket))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("ticket bytes = %q, %v; want %q", got, err, want)
+	}
+	assertCarryIndex(t, f, []byte(branch), true)
+}
+
+func TestMergeTicketCarryLongPathBackupUsesNumberedNames(t *testing.T) {
+	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+	branch := strings.Replace(base, "Статус: открыта", "Статус: в работе", 1)
+	path := "docs/tasks/" + strings.Repeat("a", 90) + "/" + strings.Repeat("b", 90) + "/PROJ-123.md"
+	success, _ := carryFixturePath(t, path, base, branch, base+"- W\n")
+	if err := runCarryMerge(t, success); err != nil {
+		t.Fatalf("long path Merge: %v", err)
+	}
+	carried, err := os.ReadFile(filepath.Join(success.work, path))
+	if err != nil || !bytes.Equal(carried, []byte(branch+"- W\n")) {
+		t.Fatalf("long path ticket = %q, %v", carried, err)
+	}
+	f, _ := carryFixturePath(t, path, base, branch, base+"- W\n")
+	mergeCarryFailpoint = func(stage string) error {
+		if stage == "base" {
+			return os.ErrPermission
+		}
+		return nil
+	}
+	err = runCarryMerge(t, f)
+	mergeCarryFailpoint = nil
+	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "reservation") || !strings.Contains(err.Error(), "manifest.json") || strings.Contains(err.Error(), "git merge --ff-only") {
+		t.Fatalf("base failure message = %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(f.work, ".git/graft-merge-carry"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("reservation entries = %v, %v", entries, err)
+	}
+	backup, err := os.ReadFile(filepath.Join(f.work, ".git/graft-merge-carry", entries[0].Name(), "files", "0001"))
+	if err != nil || !bytes.Equal(backup, []byte(base+"- W\n")) {
+		t.Fatalf("numbered backup = %q, %v", backup, err)
+	}
+}
+
+func TestMergeTicketCarryLateFailureWithoutRemoteDoesNotSayPublished(t *testing.T) {
+	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
+	branch := strings.Replace(base, "Статус: открыта", "Статус: в работе", 1)
+	f, _ := carryFixture(t, branch, base+"- W\n")
+	f.git(f.work, "remote", "remove", "origin")
+	mergeCarryFailpoint = func(stage string) error {
+		if stage == "lock-attempt" {
+			return os.ErrPermission
+		}
+		return nil
+	}
+	err := runCarryMerge(t, f)
+	mergeCarryFailpoint = nil
+	if err == nil || !strings.Contains(err.Error(), "checked") || strings.Contains(err.Error(), "published") {
+		t.Fatalf("late no-remote failure = %v", err)
+	}
+}
+
 func TestMergeRecheckDirtyPathKeepsNothingPublishedSuffix(t *testing.T) {
 	base := "# PROJ-123\n\nСтатус: открыта\n\n## Журнал\n- начало\n"
 	branch := strings.Replace(base, "Статус: открыта", "Статус: в работе", 1)
@@ -172,11 +264,17 @@ func TestMergeRecheckDirtyPathKeepsNothingPublishedSuffix(t *testing.T) {
 	f.git(f.work, "add", "base")
 	f.git(f.work, "commit", "-q", "--amend", "--no-edit")
 	f.git(f.work, "checkout", "-q", "main")
-	a := &App{Dir: f.work, Stdout: io.Discard, Stderr: io.Discard}
-	a.runCommitGate = func(context.Context, *gitx.Repo, *config.Config, string, string) error {
-		return os.WriteFile(filepath.Join(f.work, "base"), []byte("late trunk edit\n"), 0600)
+	if err := os.WriteFile(filepath.Join(f.work, carryTicket), []byte(base+"- W\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	err := a.Merge(context.Background(), MergeOptions{Branch: "PROJ-123"})
+	mergeCarryFailpoint = func(stage string) error {
+		if stage == "after-recheck-carry" {
+			return os.WriteFile(filepath.Join(f.work, "base"), []byte("late trunk edit\n"), 0600)
+		}
+		return nil
+	}
+	err := runCarryMerge(t, f)
+	mergeCarryFailpoint = nil
 	if err == nil || !strings.Contains(err.Error(), "merge changes dirty paths: base; nothing published") {
 		t.Fatalf("recheck error = %v; want restored nothing-published suffix", err)
 	}
@@ -464,7 +562,7 @@ func TestMergeTicketCarryCASPreservesMismatchedDirectWriteAndBackup(t *testing.T
 	}
 	err := runCarryMerge(t, f)
 	mergeCarryFailpoint = nil
-	if err == nil || !strings.Contains(err.Error(), "working copy was not moved") {
+	if err == nil || !strings.Contains(err.Error(), "ticket carry is incomplete") || !strings.Contains(err.Error(), "reservation") {
 		t.Fatalf("Merge error = %v", err)
 	}
 	got, e := os.ReadFile(path)
@@ -643,7 +741,7 @@ func TestMergeTicketCarryRefusesDeleteOrArchiveAndConcurrentArchive(t *testing.T
 		_ = lock.Close()
 		close(resume)
 		mergeCarryFailpoint = nil
-		if err := <-done; err == nil || !strings.Contains(err.Error(), "working copy was not moved") {
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "published") || !strings.Contains(err.Error(), "ticket carry is incomplete") {
 			t.Fatalf("Merge error = %v", err)
 		}
 		archived, err := os.ReadFile(filepath.Join(f.work, "docs/tasks-archive/PROJ-123.md"))
@@ -701,6 +799,16 @@ func TestMergeTicketCarryFailuresKeepEveryWorkVersionRecoverable(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected injected failure")
 			}
+			if stage == "base" || stage == "fast-forward" {
+				for _, want := range []string{"manifest.json", "docs/tasks/PROJ-123.md", "docs/tasks/PROJ-456.md"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("%s failure message omits %q: %v", stage, want, err)
+					}
+				}
+				if strings.Contains(err.Error(), "git merge --ff-only") {
+					t.Errorf("%s failure recommends losing working edits: %v", stage, err)
+				}
+			}
 			wantHead := baseHead
 			if stage == "fast-forward" || stage == "first-file" {
 				wantHead = resultHead
@@ -718,9 +826,9 @@ func TestMergeTicketCarryFailuresKeepEveryWorkVersionRecoverable(t *testing.T) {
 			}
 			for path, work := range map[string][]byte{"docs/tasks/PROJ-123.md": []byte(workA), "docs/tasks/PROJ-456.md": []byte(workB)} {
 				backed := false
-				for _, mf := range manifest.Files {
+				for i, mf := range manifest.Files {
 					if mf.Path == path {
-						data, e := os.ReadFile(filepath.Join(f.work, ".git/graft-merge-carry", entries[0].Name(), "files", base64.RawURLEncoding.EncodeToString([]byte(path))))
+						data, e := os.ReadFile(filepath.Join(f.work, ".git/graft-merge-carry", entries[0].Name(), "files", fmt.Sprintf("%04d", i+1)))
 						if e != nil || !bytes.Equal(data, work) {
 							t.Fatalf("backup for %s = %q, %v", path, data, e)
 						}

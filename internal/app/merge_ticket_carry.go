@@ -41,7 +41,19 @@ const (
 
 func carryRoot(common string) string { return filepath.Join(common, "graft-merge-carry") }
 
-func carryReservationPath(common string) string { return carryRoot(common) }
+func carryBackupPath(err error) string {
+	if err == nil {
+		return ""
+	}
+	const marker = "carry backup retained at "
+	message := err.Error()
+	_, rest, ok := strings.Cut(message, marker)
+	if !ok {
+		return ""
+	}
+	path, _, _ := strings.Cut(rest, ":")
+	return path
+}
 
 func carryPathList(files []ticketCarryFile) string {
 	paths := make([]string, 0, len(files))
@@ -74,8 +86,8 @@ func refusePendingMergeCarry(repo *gitx.Repo) error {
 			lines = append(lines, e.Name()+" (manifest unreadable: "+er.Error()+")")
 			continue
 		}
-		for _, f := range m.Files {
-			lines = append(lines, f.Path+" (backup "+filepath.Join(carryRoot(repo.CommonDir), e.Name(), "files", base64.RawURLEncoding.EncodeToString([]byte(f.Path)))+")")
+		for i, f := range m.Files {
+			lines = append(lines, f.Path+" (backup "+filepath.Join(carryRoot(repo.CommonDir), e.Name(), "files", fmt.Sprintf("%04d", i+1))+")")
 		}
 	}
 	if complete == 0 {
@@ -166,11 +178,11 @@ func (s *mergeState) readCarryCandidate(root, p string) (ticketCarryFile, bool, 
 	if _, e = s.repo.Git("diff", "--quiet", "--cached", s.local, "--", p); e != nil {
 		return f, false, nil
 	}
-	base, e := s.repo.Git("show", s.local+":"+p)
+	base, e := s.repo.Git("cat-file", "--filters", "--path="+filepath.ToSlash(p), s.local+":"+filepath.ToSlash(p))
 	if e != nil {
 		return f, false, nil
 	}
-	result, e := s.repo.Git("show", s.R+":"+p)
+	result, e := s.repo.Git("cat-file", "--filters", "--path="+filepath.ToSlash(p), s.R+":"+filepath.ToSlash(p))
 	if e != nil {
 		return f, false, nil
 	}
@@ -416,26 +428,44 @@ func (s *mergeState) carryAndAdvance() error {
 	for _, f := range s.ticketCarry {
 		manifest.Files = append(manifest.Files, carryManifestFile{Path: f.path, Work: base64.StdEncoding.EncodeToString(f.w)})
 	}
-	if e = runMergeCarryFailpoint("before-manifest"); e != nil {
-		return e
-	}
-	dir, e := writeCarryManifest(s.repo.CommonDir, manifest)
+	dir, e := s.reserveTicketCarry(manifest)
 	if e != nil {
 		return e
 	}
+	return s.applyTicketCarry(root, dir)
+}
+
+func (s *mergeState) reserveTicketCarry(manifest carryManifest) (string, error) {
+	var e error
+	if e = runMergeCarryFailpoint("before-manifest"); e != nil {
+		return "", e
+	}
+	dir, e := writeCarryManifest(s.repo.CommonDir, manifest)
+	if e != nil {
+		if dir != "" {
+			return dir, fmt.Errorf("carry backup retained at %s: %w", dir, e)
+		}
+		return "", e
+	}
 	if mergeCarryFailpoint != nil {
 		if e = mergeCarryFailpoint("manifest"); e != nil {
-			return e
+			return dir, fmt.Errorf("carry backup retained at %s: %w", dir, e)
 		}
 	}
+	return dir, nil
+}
+
+func (s *mergeState) applyTicketCarry(root, dir string) error {
+	var e error
 	for _, f := range s.ticketCarry {
 		if e = carryWriteCAS(filepath.Join(root, f.path), f.w, f.b); e != nil {
 			return fmt.Errorf("carry backup retained at %s: %w", dir, e)
 		}
+		s.carryReplaced = append(s.carryReplaced, f.path)
 	}
 	if mergeCarryFailpoint != nil {
 		if e = mergeCarryFailpoint("base"); e != nil {
-			return e
+			return fmt.Errorf("carry backup retained at %s: %w", dir, e)
 		}
 	}
 	if e = s.advanceLocal(); e != nil {
@@ -443,11 +473,11 @@ func (s *mergeState) carryAndAdvance() error {
 	}
 	if mergeCarryFailpoint != nil {
 		if e = mergeCarryFailpoint("fast-forward"); e != nil {
-			return e
+			return fmt.Errorf("carry backup retained at %s: %w", dir, e)
 		}
 	}
 	if e = s.writeMergedCarryFiles(root); e != nil {
-		return fmt.Errorf("working copy not fully moved; carry backup retained at %s: %w", dir, e)
+		return fmt.Errorf("carry backup retained at %s: working copy not fully moved: %w", dir, e)
 	}
 	return os.RemoveAll(dir)
 }
@@ -504,21 +534,21 @@ func lockTicketFolders(root string) (func(), error) {
 
 func (s *mergeState) recheckCarryAfterLock(root string) error {
 	if e := s.checkoutUnchanged(); e != nil {
-		return fmt.Errorf("published, working copy was not moved: %w", e)
+		return e
 	}
 	if e := s.prepareTicketCarry(); e != nil {
-		return fmt.Errorf("published, working copy was not moved: %w", e)
+		return e
 	}
 	if len(s.ticketCarry) == 0 {
-		return errors.New("published, working copy was not moved: ticket candidates changed")
+		return errors.New("ticket candidates changed")
 	}
 	if e := s.ensureNoDirtyMergePathsExceptCarry("ticket paths changed"); e != nil {
-		return fmt.Errorf("published, working copy was not moved: %w", e)
+		return e
 	}
 	for _, f := range s.ticketCarry {
 		now, e := os.ReadFile(filepath.Join(root, f.path))
 		if e != nil || !bytes.Equal(now, f.w) {
-			return fmt.Errorf("published, working copy was not moved: %s changed", f.path)
+			return fmt.Errorf("%s changed", f.path)
 		}
 	}
 	return nil
@@ -534,6 +564,7 @@ func (s *mergeState) writeMergedCarryFiles(root string) error {
 		if e := carryWriteCAS(filepath.Join(root, f.path), f.r, f.merged); e != nil {
 			return e
 		}
+		s.carryReplaced = append(s.carryReplaced, f.path)
 		if mergeCarryFailpoint != nil && i == 0 {
 			if e := mergeCarryFailpoint("first-file"); e != nil {
 				return e
@@ -629,8 +660,8 @@ func writeCarryManifest(common string, m carryManifest) (final string, retErr er
 }
 
 func writeCarryBackupFiles(files string, backups []carryManifestFile) error {
-	for _, f := range backups {
-		name := base64.RawURLEncoding.EncodeToString([]byte(f.Path))
+	for i, f := range backups {
+		name := fmt.Sprintf("%04d", i+1)
 		data, decodeErr := base64.StdEncoding.DecodeString(f.Work)
 		if decodeErr != nil {
 			return fmt.Errorf("decode ticket backup for %s: %w", f.Path, decodeErr)

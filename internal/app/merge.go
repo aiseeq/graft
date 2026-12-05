@@ -56,6 +56,7 @@ type mergeState struct {
 	advisoryFailed      []string
 	moved               *string
 	ticketCarry         []ticketCarryFile
+	carryReplaced       []string
 }
 
 const mergeOwnerFile = ".graft-merge-owner"
@@ -377,14 +378,26 @@ func (a *App) finishMerge(st *mergeState, moved *string) error {
 		return fmt.Errorf("published %s to %s; local %s stays at %s: %w; run `git switch %s && git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.primary, st.trunk, st.local, err, st.trunk, st.R)
 	}
 	if err := st.carryAndAdvance(); err != nil {
-		if moved != nil && *moved == st.R {
-			var prefix string
+		if len(st.ticketCarry) > 0 {
+			state := fmt.Sprintf("checked %s", st.R)
 			if !st.noRemotes {
-				prefix = fmt.Sprintf("published %s to %s; local trunk is already at %s; ticket carry is incomplete", st.R, st.primary, st.R)
-			} else {
-				prefix = fmt.Sprintf("checked %s; local trunk is already at %s; ticket carry is incomplete", st.R, st.R)
+				state = fmt.Sprintf("published %s to %s", st.R, st.primary)
 			}
-			return fmt.Errorf("%s; inspect reservation %s for paths %s and reconcile them manually: %w", prefix, carryReservationPath(st.repo.CommonDir), carryPathList(st.ticketCarry), err)
+			local := fmt.Sprintf("local %s stays at %s", st.trunk, st.local)
+			if moved != nil && *moved == st.R {
+				local = fmt.Sprintf("local trunk is already at %s", st.R)
+			}
+			replaced := slices.Clone(st.carryReplaced)
+			slices.Sort(replaced)
+			replaced = slices.Compact(replaced)
+			message := fmt.Sprintf("%s; %s; ticket carry is incomplete; replaced files: %s", state, local, strings.Join(replaced, ", "))
+			if len(st.carryReplaced) == 0 {
+				message += "none"
+			}
+			if backup := carryBackupPath(err); backup != "" {
+				message += fmt.Sprintf("; inspect reservation %s (manifest %s) for paths %s and reconcile them manually", backup, filepath.Join(backup, "manifest.json"), carryPathList(st.ticketCarry))
+			}
+			return fmt.Errorf("%s: %w", message, err)
 		}
 		if st.noRemotes {
 			return fmt.Errorf("checked %s; working copy was not moved; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.trunk, st.local, err, st.R)
@@ -1283,6 +1296,9 @@ func (s *mergeState) recheckBeforePush() error {
 	}
 	if err := s.prepareTicketCarry(); err != nil {
 		return fmt.Errorf("%w; nothing published", err)
+	}
+	if err := runMergeCarryFailpoint("after-recheck-carry"); err != nil {
+		return err
 	}
 	if err := s.ensureNoDirtyMergePathsExceptCarry("local trunk became dirty during checks"); err != nil {
 		return fmt.Errorf("%w; nothing published", err)

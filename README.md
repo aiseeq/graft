@@ -796,9 +796,10 @@ When a merge changes the same tracked Markdown ticket anywhere below
 graft can carry that edit if a three way merge succeeds. For a conflict, graft
 combines only one pair of different insertions at the end of the final `## Журнал`
 section; it preserves the inserted bytes exactly, and identical insertions count
-as one event. Staged ticket edits, ticket deletions or moves, and conflicts
-outside that narrow journal case still stop
-the merge. The carried result stays unstaged in the work tree while the index
+as one event. It merges the checkout-form bytes, including line ending and
+filter conversions from Git attributes. Staged ticket edits, ticket deletions
+or moves, and conflicts outside that narrow journal case still stop the merge.
+The carried result stays unstaged in the work tree while the index
 matches the merged result. This protects writers that use `tk`'s folder lock;
 edits made by an editor or direct shell append that do not take that lock are
 protected by a comparison just before each replacement, but concurrent writes
