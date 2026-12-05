@@ -278,6 +278,7 @@ func (a *App) Deploy(ctx context.Context, o DeployOptions) error {
 	if err != nil {
 		return err
 	}
+	a.rushRun().Start()
 	releaseDeploy, restoreDeploy, err := beginMachineDeployment(r.repo.Root, o.Target, lk)
 	if err != nil {
 		return err

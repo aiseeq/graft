@@ -88,9 +88,12 @@ type gateHistory struct {
 // Runner runs tasks of one project.
 type Runner struct {
 	// Rush tracks work already admitted by this command.
-	Rush        *loadgate.RushRun
-	gateHistory *gateHistory
-	gateKey     string
+	Rush *loadgate.RushRun
+	// rushLightGate keeps the CLI entry's light-gate exemption for the
+	// gate's own check after raising modules.
+	rushLightGate bool
+	gateHistory   *gateHistory
+	gateKey       string
 	// stepStarted is a test hook called after cmd.Start has returned.
 	stepStarted func()
 	// admitTask overrides heavy-task admission in tests.
@@ -5168,7 +5171,7 @@ func (r *Runner) admit(ctx context.Context, name string) (loadgate.Admission, fu
 	if ok {
 		priority = &p
 	}
-	options := []loadgate.Option{loadgate.HoldReserve(), loadgate.InRush(r.project(), r.Rush)}
+	options := []loadgate.Option{loadgate.HoldReserve(), loadgate.InRush(r.project(), r.rushRun())}
 	if name == ExecTask && (r.ExecSettle > 0 && r.ExecSettleLock != "" || r.ExecCores > 0) {
 		return loadgate.WaitWithSettle(ctx, name, r.kind(name), priority, l, lockPath, r.ExecSettleLock, r.ExecSettle, r.ExecCores, r.Stderr, r.pastLoad(), options...)
 	}
@@ -5470,6 +5473,7 @@ func (r *Runner) lock(ctx context.Context, task string, l *config.TaskLock) (rel
 	if err != nil {
 		return nil, 0, err
 	}
+	r.startRushRun()
 	r.held[l.Name] = mode
 	if lk.Waited > 0 && len(r.frames) > 0 {
 		r.frames[len(r.frames)-1].waitedBehind = lk.WaitedBehind

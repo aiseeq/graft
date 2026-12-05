@@ -399,6 +399,7 @@ func (a *App) withMoves(ctx context.Context, r *deployRun, fn func() error) erro
 	if err != nil {
 		return fmt.Errorf("the moves of %s: %w", r.name, err)
 	}
+	a.rushRun().Start()
 	r.movesLocked = true
 	err = fn()
 	r.movesLocked = false

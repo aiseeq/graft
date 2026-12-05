@@ -12,6 +12,7 @@ import (
 // WaitGateRush is the gate's entry check before the CLI raises modules.
 // The runner plans the gate again when it runs, after any module changes.
 func (r *Runner) WaitGateRush(ctx context.Context) (bool, error) {
+	r.rushLightGate = false
 	spans, err := r.waitRush(ctx, r.project(), stats.GateTask, func() (bool, error) {
 		steps, err := r.gateSteps(ctx)
 		if err != nil || len(steps) == 0 {
@@ -21,7 +22,8 @@ func (r *Runner) WaitGateRush(ctx context.Context) (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("encoding gate config key: %w", err)
 		}
-		return r.lightGate(ctx, key, true), nil
+		r.rushLightGate = r.lightGate(ctx, key, true)
+		return r.rushLightGate, nil
 	})
 	return len(spans) > 0, err
 }
@@ -29,6 +31,10 @@ func (r *Runner) WaitGateRush(ctx context.Context) (bool, error) {
 // gatePlanAfterRush reads the gate again when it waited, since the work
 // tree may have changed during the hold.
 func (r *Runner) gatePlanAfterRush(ctx context.Context, steps []gateStep, advisory func(string) bool) ([]gateStep, bool, []stats.WaitSpan, error) {
+	if r.rushLightGate {
+		r.rushLightGate = false
+		return steps, r.lightGate(ctx, r.gateKey, true), nil, nil
+	}
 	light := false
 	spans, err := r.waitRush(ctx, r.project(), stats.GateTask, func() (bool, error) {
 		light = r.lightGate(ctx, r.gateKey, true)
@@ -61,7 +67,7 @@ func (r *Runner) waitRush(ctx context.Context, dir, name string, light func() (b
 	if r.heavy > 0 {
 		return nil, nil
 	}
-	return r.Rush.Wait(ctx, dir, name, r.Stderr, light)
+	return r.rushRun().Wait(ctx, dir, name, r.Stderr, light)
 }
 
 func (r *Runner) heavyGraph(name string, t *config.Task) bool {
@@ -78,12 +84,14 @@ func (r *Runner) recordRushWait(spans []stats.WaitSpan) {
 	}
 }
 
-func (r *Runner) startRushRun() {
+func (r *Runner) rushRun() *loadgate.RushRun {
 	if r.Rush == nil {
 		r.Rush = &loadgate.RushRun{}
 	}
-	r.Rush.Start()
+	return r.Rush
 }
+
+func (r *Runner) startRushRun() { r.rushRun().Start() }
 
 func (r *Runner) recordRushEntry(f *frame, spans []stats.WaitSpan) {
 	if len(spans) > 0 {

@@ -28,11 +28,19 @@ var rushHoldPoll = 5 * time.Second
 // Wait checks rush before a command starts work. A light gate can skip the
 // wait by confirming its history in light, evaluated only when rush holds it.
 func (r *RushRun) Wait(ctx context.Context, dir, name string, log io.Writer, light func() (bool, error)) ([]stats.WaitSpan, error) {
+	spans, err := r.waitAtEntry(ctx, dir, name, log, light)
+	if err == nil {
+		r.Start()
+	}
+	return spans, err
+}
+
+func (r *RushRun) waitAtEntry(ctx context.Context, dir, name string, log io.Writer, light func() (bool, error)) ([]stats.WaitSpan, error) {
 	if r.continues(log) {
 		return nil, nil
 	}
 	w := rushWatch{dir: dir, log: log, run: r}
-	state := w.fresh()
+	state := w.freshHold()
 	if !w.waits(state) {
 		return nil, nil
 	}
@@ -46,7 +54,7 @@ func (r *RushRun) Wait(ctx context.Context, dir, name string, log io.Writer, lig
 }
 
 func (w *rushWatch) waits(s rushState) bool {
-	return w.holds(s) || s.decision == pressure.RushQuiet && !w.run.continues(w.log)
+	return w.holds(s) || s.decision == pressure.RushQuiet && !w.continues()
 }
 
 func (w *rushWatch) wait(ctx context.Context, name string, state rushState, now func() time.Time) ([]stats.WaitSpan, error) {
@@ -91,21 +99,42 @@ func (w *rushWatch) wait(ctx context.Context, name string, state rushState, now 
 		if err := sleep(ctx, poll); err != nil {
 			return append(spans, stats.NewWaitSpan(from, now(), why)), err
 		}
-		next := w.fresh()
-		if why == WhyQuiet && next.decision != pressure.RushQuiet {
-			// Rush can end while quiet is still in effect.
-			if quiet, err := quietMode(); err == nil {
-				if active, err := quiet(); err == nil && active {
-					continue
-				}
-			}
-		}
-		state = next
+		state = w.freshHold()
 	}
 	if why != "" {
 		spans = append(spans, stats.NewWaitSpan(from, now(), why))
 	}
 	return spans, nil
+}
+
+// freshHold reads quiet even if there is no rush. InRush checks quiet
+// only while a rush ticket is active.
+func (w *rushWatch) freshHold() rushState {
+	state := w.fresh()
+	quiet, err := readHoldQuiet()
+	if err != nil {
+		action := "usual quiet rules apply"
+		if w.haveHoldQuiet {
+			action = "keeping the last quiet reading"
+		}
+		rushReads.Lock()
+		w.warnReadLocked(err, action)
+		rushReads.Unlock()
+	} else {
+		w.holdQuiet, w.haveHoldQuiet = quiet, true
+	}
+	if w.holdQuiet {
+		state.decision = pressure.RushQuiet
+	}
+	return state
+}
+
+func readHoldQuiet() (bool, error) {
+	quiet, err := quietMode()
+	if err != nil {
+		return false, err
+	}
+	return quiet()
 }
 
 // A single PID can have more than one admission waiting. Share its marker

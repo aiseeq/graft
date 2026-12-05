@@ -352,10 +352,11 @@ commit and amend, merge, deploy, a heavy gate, tasks with heavy work in
 their graph, and `exec --heavy` (including outside a Git repository). These
 commands check rush before taking locks or starting the work. Empty gates,
 gates with confirmed light history and task cache hits can proceed. Quiet
-mode takes precedence over rush. A process that reaches the load admission
-boundary during rush gives up the load and settle locks while keeping its
-queue places. It resumes in the same process when rush ends or its ticket
-closes. Neither turning rush on nor turning it off sends signals.
+mode takes precedence over rush, including when quiet begins as rush ends.
+An admission that entered the load queue before its command started can
+give up both the load and settle locks at the admission boundary while
+keeping its queue places. The wait ends when quiet is off and no foreign
+rush holds the command. Turning rush on or off sends no signals.
 
 A held process polls about every five seconds and reports its wait once a
 minute. Its `~/.cache/graft/rush-held.<pid>` contains the PID, project and
@@ -363,14 +364,13 @@ ticket. The file is live while its flock is held. If a rush read fails,
 graft warns once per process and keeps the last successful decision. With
 no successful read, the usual admission rules apply.
 
-After a runner has a local admission or permission to send a step to the
-remote host, its later admissions can proceed. Descendants of a live graft
-root can proceed too. A wrapper started before rush can launch more graft
+A command that passed the entry check, took a graft lock, obtained local
+admission or got permission to send a step to the remote host can continue
+its later steps during rush. Descendants of a live graft root can proceed too. A wrapper started before rush can launch more graft
 commands while that root lives. If the root exits, or a container clears
 the inherited environment, a new graft enters as an external process.
 The usual `remote_heavy` placement still applies to work that can proceed.
-A light wrapper may hold a named lock when its first heavy step reaches
-admission. Until llmark's `worker-rush-held-wait` is deployed, a worker using
+Until llmark's `worker-rush-held-wait` is deployed, a worker using
 `--accept-light` can time out while graft is held. If the rush project
 depends on a held project, `busy --rush-off` releases the hold.
 

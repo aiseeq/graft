@@ -43,8 +43,12 @@ func TestRushQueuedHoldYieldsBothLocks(t *testing.T) {
 	t.Cleanup(func() { pressureMeterFactory = factory })
 
 	held := &signalWriter{text: "waits for the end of rush projectA (proj-123)", seen: make(chan struct{})}
-	foreign := startIn(ctx, foreignDir, "foreign", load, settle, "", 2, held)
+	var run RushRun
+	foreign := startIn(ctx, foreignDir, "foreign", load, settle, "", 2, held, InRush(foreignDir, &run))
 	awaitSignal(t, reading, "foreign task holding both locks at its first measurement")
+	if !run.started.Load() {
+		t.Error("taking the queue locks did not start the run")
+	}
 	before := map[string][]string{}
 	for _, path := range []string{load, settle} {
 		holders, err := lock.Holders(path)
@@ -184,4 +188,83 @@ func awaitRushLog(t *testing.T, log *testWriter, want string) {
 		}
 	}
 	t.Fatalf("want log %q, got %q", want, log)
+}
+
+func TestRushEntryStartsRun(t *testing.T) {
+	fakeMachine(t)
+	r := fakeRush(t)
+	dir := newProject(t, "projectB")
+	var run RushRun
+	if _, err := run.Wait(t.Context(), dir, "first entry", io.Discard, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.on()
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if spans, err := run.Wait(ctx, dir, "next step", io.Discard, nil); err != nil || len(spans) != 0 {
+		t.Fatalf("entry passed earlier, then got waits %v, error %v", spans, err)
+	}
+}
+
+func TestRushOffStillWaitsForQuiet(t *testing.T) {
+	fakeMachine(t)
+	r := fakeRush(t)
+	r.on()
+	dir := newProject(t, "projectB")
+	changed := make(chan struct{})
+	log := &testWriter{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	realRead := readRush
+	reads := 0
+	readRush = func(dir string, now time.Time) (pressure.RushDecision, pressure.Rush, error) {
+		reads++
+		if reads == 2 {
+			select {
+			case <-changed:
+			case <-ctx.Done():
+			}
+		}
+		return realRead(dir, now)
+	}
+	t.Cleanup(func() { readRush = realRead })
+	type outcome struct {
+		reasons []string
+		err     error
+	}
+	done := make(chan outcome, 1)
+	joined := make(chan struct{})
+	go func() {
+		defer close(joined)
+		var run RushRun
+		spans, err := run.Wait(ctx, dir, "check", log, nil)
+		var reasons []string
+		for _, span := range spans {
+			reasons = append(reasons, span.Why)
+		}
+		done <- outcome{reasons, err}
+	}()
+	defer func() {
+		cancel()
+		<-joined
+	}()
+	awaitRushLog(t, log, "waits for the end of rush projectA (proj-123)")
+	setQuiet(t, time.Now().Add(time.Hour))
+	r.off()
+	close(changed)
+	awaitRushLog(t, log, "quiet mode, waiting")
+	select {
+	case got := <-done:
+		t.Fatalf("released while quiet was still active: %+v", got)
+	default:
+	}
+	unquiet(t)
+	select {
+	case got := <-done:
+		if got.err != nil || !slices.Equal(got.reasons, []string{WhyRush, WhyQuiet}) {
+			t.Fatalf("finished the hold with %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("turning quiet off did not release the entry")
+	}
 }

@@ -155,6 +155,7 @@ func (a *App) mergeAfterBusy(repo *gitx.Repo) {
 }
 
 func (a *App) runMergeAfterLocked(ctx context.Context, repo *gitx.Repo, path string, lk *lock.Lock, hooks mergeAfterHooks) {
+	a.rushRun().Start()
 	passes := 0
 	retryTask := ""
 	for {
