@@ -22,7 +22,7 @@ func TestConnectPingKeepsRetryingPastNoticeInterval(t *testing.T) {
 	t.Cleanup(func() { connectWaitNotice = oldNotice })
 	var attempts atomic.Int32
 	started := time.Now()
-	err := pingUntilReady(context.Background(), connectWaitNotice, time.Millisecond, "localhost:5432", func(format string, args ...any) {
+	err := pingUntilReady(context.Background(), connectWaitNotice, time.Millisecond, "localhost:5432", "", func(format string, args ...any) {
 		output.WriteString(fmt.Sprintf(format, args...) + "\n")
 	}, func(context.Context) error {
 		attempts.Add(1)
@@ -34,7 +34,7 @@ func TestConnectPingKeepsRetryingPastNoticeInterval(t *testing.T) {
 	if err != nil || attempts.Load() < 2 {
 		t.Fatalf("ping ended after %d attempts: %v", attempts.Load(), err)
 	}
-	if !strings.Contains(output.String(), "no ping response from localhost:5432 for ") || !strings.Contains(output.String(), "last error: dial postgres: connection refused") {
+	if !strings.Contains(output.String(), "no ping response from database at localhost:5432 for ") || !strings.Contains(output.String(), "last error: dial postgres: connection refused") {
 		t.Fatalf("missing long wait notice: %q", output.String())
 	}
 }
@@ -42,7 +42,7 @@ func TestConnectPingKeepsRetryingPastNoticeInterval(t *testing.T) {
 func TestPingRetriesTransientErrorsAndReturnsFatalErrors(t *testing.T) {
 	t.Run("starting up is retried", func(t *testing.T) {
 		var attempts atomic.Int32
-		err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, "localhost:5432", func(string, ...any) {}, func(context.Context) error {
+		err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, "localhost:5432", "", func(string, ...any) {}, func(context.Context) error {
 			if attempts.Add(1) == 1 {
 				return &pgconn.PgError{Code: "57P03", Message: "database is starting up"}
 			}
@@ -56,7 +56,7 @@ func TestPingRetriesTransientErrorsAndReturnsFatalErrors(t *testing.T) {
 	for _, code := range []string{"53300", "53000"} {
 		t.Run("SQLSTATE "+code+" is retried", func(t *testing.T) {
 			var attempts atomic.Int32
-			err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, "localhost:5432", func(string, ...any) {}, func(context.Context) error {
+			err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, "localhost:5432", "", func(string, ...any) {}, func(context.Context) error {
 				if attempts.Add(1) == 1 {
 					return &pgconn.PgError{Code: code, Message: "temporary resource shortage"}
 				}
@@ -71,7 +71,7 @@ func TestPingRetriesTransientErrorsAndReturnsFatalErrors(t *testing.T) {
 	for _, dnsErr := range []*net.DNSError{{Err: "temporary DNS failure", Name: "db.example", IsTemporary: true}, {Err: "DNS timeout", Name: "db.example", IsTimeout: true}} {
 		t.Run(dnsErr.Err+" is retried", func(t *testing.T) {
 			var attempts atomic.Int32
-			err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, "localhost:5432", func(string, ...any) {}, func(context.Context) error {
+			err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, "localhost:5432", "", func(string, ...any) {}, func(context.Context) error {
 				if attempts.Add(1) == 1 {
 					return dnsErr
 				}
@@ -87,7 +87,7 @@ func TestPingRetriesTransientErrorsAndReturnsFatalErrors(t *testing.T) {
 		t.Run("SQLSTATE "+code+" fails immediately", func(t *testing.T) {
 			want := &pgconn.PgError{Code: code, Message: "permanent ping failure"}
 			var attempts atomic.Int32
-			err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, "localhost:5432", func(string, ...any) {}, func(context.Context) error {
+			err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, "localhost:5432", "", func(string, ...any) {}, func(context.Context) error {
 				attempts.Add(1)
 				return want
 			})
@@ -133,6 +133,34 @@ func TestDropKeepsWaitingPastNoticeInterval(t *testing.T) {
 	assertOperationWaitsPastNotice(t, "DROP DATABASE", dropWaitNotice)
 }
 
+func TestDropWaitRetriesTransientFailure(t *testing.T) {
+	var attempts int
+	err := dropWithNotice(context.Background(), "projectA", func(string, ...any) {}, func(context.Context) error {
+		attempts++
+		if attempts == 1 {
+			return syscall.ECONNREFUSED
+		}
+		return nil
+	})
+	if err != nil || attempts != 2 {
+		t.Fatalf("DROP attempts=%d, err=%v; want retry then success", attempts, err)
+	}
+}
+
+func TestResetRetriesTransientFailure(t *testing.T) {
+	var attempts int
+	err := resetWithNotice(context.Background(), "projectA", func(string, ...any) {}, func(context.Context) error {
+		attempts++
+		if attempts == 1 {
+			return syscall.ECONNREFUSED
+		}
+		return nil
+	})
+	if err != nil || attempts != 2 {
+		t.Fatalf("reset attempts=%d, err=%v; want retry then success", attempts, err)
+	}
+}
+
 func TestWaitCanBeCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	started := make(chan struct{})
@@ -161,7 +189,7 @@ func TestPingCanBeCanceled(t *testing.T) {
 	started := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- pingUntilReady(ctx, time.Hour, time.Millisecond, "localhost:5432", func(string, ...any) {}, func(ctx context.Context) error {
+		done <- pingUntilReady(ctx, time.Hour, time.Millisecond, "localhost:5432", "", func(string, ...any) {}, func(ctx context.Context) error {
 			close(started)
 			<-ctx.Done()
 			return ctx.Err()
@@ -204,10 +232,13 @@ func assertOperationWaitsPastNotice(t *testing.T, operation string, notice time.
 	if operation == "DROP DATABASE" {
 		wantOperation = "DROP DATABASE of projectA"
 	}
-	if !strings.Contains(output.String(), wantOperation) || !strings.Contains(output.String(), "has taken longer than") {
+	if !strings.Contains(output.String(), wantOperation) || !strings.Contains(output.String(), "is waiting") {
 		t.Fatalf("missing notice for %s: %q", operation, output.String())
 	}
-	fields := strings.Fields(strings.SplitN(output.String(), "has taken longer than ", 2)[1])
+	if operation == "reset" && !strings.Contains(output.String(), "sessions or locks") {
+		t.Fatalf("reset notice does not say what it waits for: %q", output.String())
+	}
+	fields := strings.Fields(strings.SplitN(output.String(), "after ", 2)[1])
 	if len(fields) == 0 {
 		t.Fatalf("notice does not include elapsed time for %s: %q", operation, output.String())
 	}

@@ -540,11 +540,15 @@ func heldKeys(ctx context.Context, admin *sql.DB) (map[int64]bool, error) {
 // admin is the binary's pool of connections to the server's postgres
 // database, open while the binary lives.
 func (db *DB) admin(ctx context.Context) (*sql.DB, error) {
-	db.adminOnce.Do(func() {
-		db.adminDB, db.adminErr = openSQL(ctx, db.dsn("postgres"))
-		if db.adminErr != nil {
-			db.adminErr = fmt.Errorf("connect to the postgres database: %w", db.adminErr)
-		}
-	})
-	return db.adminDB, db.adminErr
+	db.adminMu.Lock()
+	defer db.adminMu.Unlock()
+	if db.adminDB != nil {
+		return db.adminDB, nil
+	}
+	admin, err := openSQL(ctx, db.dsn("postgres"))
+	if err != nil {
+		return nil, fmt.Errorf("connect to the postgres database: %w", err)
+	}
+	db.adminDB = admin
+	return admin, nil
 }

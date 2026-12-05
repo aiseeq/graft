@@ -75,9 +75,13 @@ func waitWithNotice(ctx context.Context, every time.Duration, logf func(string, 
 	}
 }
 
-func pingUntilReady(ctx context.Context, reportEvery, retryEvery time.Duration, address string, logf func(string, ...any), ping func(context.Context) error) error {
+func pingUntilReady(ctx context.Context, reportEvery, retryEvery time.Duration, address, databaseName string, logf func(string, ...any), ping func(context.Context) error) error {
+	database := "database"
+	if databaseName != "" {
+		database = fmt.Sprintf("database %s", databaseName)
+	}
 	return waitWithNotice(ctx, reportEvery, logf, func(elapsed time.Duration, lastErr error) string {
-		return fmt.Sprintf("testdb: no ping response from %s for %s (last error: %v)", address, elapsed, lastErr)
+		return fmt.Sprintf("testdb: no ping response from %s at %s for %s (last error: %v)", database, address, elapsed, lastErr)
 	}, func(ctx context.Context, updateLastErr func(error)) error {
 		for {
 			err := ping(ctx)
@@ -124,20 +128,39 @@ func retryablePingError(err error) bool {
 	return pgconn.SafeToRetry(err)
 }
 
-func waitMessage(operation, name string) func(time.Duration, error) string {
-	return func(elapsed time.Duration, _ error) string {
-		return fmt.Sprintf("testdb: %s of %s has taken longer than %s", operation, name, elapsed)
+func retryOperation(ctx context.Context, retryEvery time.Duration, operation func(context.Context) error, updateLastErr func(error)) error {
+	for {
+		err := operation(ctx)
+		if err == nil || ctx.Err() != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		if !retryablePingError(err) {
+			return err
+		}
+		updateLastErr(err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(retryEvery):
+		}
 	}
 }
 
 func resetWithNotice(ctx context.Context, name string, logf func(string, ...any), reset func(context.Context) error) error {
-	return waitWithNotice(ctx, resetWaitNotice, logf, waitMessage("reset", name), func(ctx context.Context, _ func(error)) error {
-		return reset(ctx)
+	return waitWithNotice(ctx, resetWaitNotice, logf, func(elapsed time.Duration, lastErr error) string {
+		return fmt.Sprintf("testdb: reset of %s is waiting for sessions or locks after %s (last error: %v)", name, elapsed, lastErr)
+	}, func(ctx context.Context, updateLastErr func(error)) error {
+		return retryOperation(ctx, connectRetryEvery, reset, updateLastErr)
 	})
 }
 
 func dropWithNotice(ctx context.Context, name string, logf func(string, ...any), drop func(context.Context) error) error {
-	return waitWithNotice(ctx, dropWaitNotice, logf, waitMessage("DROP DATABASE", name), func(ctx context.Context, _ func(error)) error {
-		return drop(ctx)
+	return waitWithNotice(ctx, dropWaitNotice, logf, func(elapsed time.Duration, lastErr error) string {
+		return fmt.Sprintf("testdb: DROP DATABASE of %s is waiting after %s (last error: %v)", name, elapsed, lastErr)
+	}, func(ctx context.Context, updateLastErr func(error)) error {
+		return retryOperation(ctx, connectRetryEvery, drop, updateLastErr)
 	})
 }
