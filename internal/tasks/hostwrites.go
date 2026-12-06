@@ -144,7 +144,7 @@ fi
 // Python's bytecode and the caches of pytest, mypy, ruff, ESLint and of
 // tools under node_modules/.cache. A listing that fails lists its error, so
 // the step runs here. The step's exit is the wrapper's.
-var hostWrapScript = `r=$1; detect_git=$2; exclude_git=$3; shift 3
+var hostWrapScript = `r=$1; detect_git=$2; ignore_git_index=$3; shift 3
 ` + hostTempScript + hostGitSetupScript + `
 escape_find_pattern() {
   printf '%s' "$1" | sed 's/[][\\*?]/\\&/g'
@@ -153,13 +153,39 @@ m=$g/stamp
 l=$m.l; b=$m.b; a=$m.a; o=$m.o; x=$m.x; y=$m.y; e=$m.e
 pg=$(escape_find_pattern "$g")
 : >"$l"; : >"$b"; : >"$a"; : >"$o"; : >"$x"; : >"$y"; : >"$e"
+git_index=; git_index_lock=
+if [ "$ignore_git_index" = yes ]; then
+  root=$(CDPATH= cd -P -- "$r" && pwd -P) || exit 125
+  git_dir=$root/.git
+  if [ -f "$git_dir" ]; then
+    IFS= read -r git_file <"$git_dir" || git_file=
+    case "$git_file" in
+      'gitdir: '*)
+        git_dir=${git_file#gitdir: }
+        case "$git_dir" in
+          /*) ;;
+          *) git_dir=$root/$git_dir;;
+        esac
+        git_dir=$(realpath -m -- "$git_dir") || exit 125;;
+      *) git_dir=;;
+    esac
+  elif [ -d "$git_dir" ]; then
+    git_dir=$(realpath -m -- "$git_dir") || exit 125
+  else
+    git_dir=
+  fi
+  case "$git_dir" in
+    "$root"|"${root%/}"/*)
+      git_index=$(escape_find_pattern "$git_dir/index")
+      git_index_lock=$(escape_find_pattern "$git_dir/index.lock");;
+  esac
+fi
+find_tree() {
+  find "$r" \( -path "$pg" -o -path "$git_index" -o -path "$git_index_lock" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache "$@"
+}
 sleep 0.05
 touch "$m" || { echo "graft: host: timestamp failed" >&2; exit 125; }
-if [ "$exclude_git" = yes ]; then
-  find "$r" \( -path "$pg" -o -name .git -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache -print >"$x" 2>"$e"
-else
-  find "$r" \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache -print >"$x" 2>"$e"
-fi
+find_tree -print >"$x" 2>"$e"
 q=$?; sort "$x" >"$b" 2>>"$e"; z=$?
 failed=
 [ "$q" -eq 0 ] || failed="find before"
@@ -168,20 +194,12 @@ sleep 0.05
 "$@"
 c=$?
 [ "$detect_git" != yes ] || cat "$gm" >&2
-if [ "$exclude_git" = yes ]; then
-  find "$r" \( -path "$pg" -o -name .git -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache -print >"$x" 2>"$e"
-else
-  find "$r" \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache -print >"$x" 2>"$e"
-fi
+find_tree -print >"$x" 2>"$e"
 q=$?; sort "$x" >"$a" 2>>"$e"; z=$?
 [ "$q" -eq 0 ] || failed="$failed find after"
 [ "$z" -eq 0 ] || failed="$failed sort after"
 if [ -z "$failed" ]; then
-  if [ "$exclude_git" = yes ]; then
-    find "$r" \( -path "$pg" -o -name .git -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache -cnewer "$m" -print >"$o" 2>"$e"
-  else
-    find "$r" \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache -cnewer "$m" -print >"$o" 2>"$e"
-  fi
+  find_tree ! -type d -cnewer "$m" -print >"$o" 2>"$e"
   q=$?; [ "$q" -eq 0 ] || failed="$failed find changed"
   comm -13 "$b" "$a" >"$x" 2>>"$e"; q=$?
   [ "$q" -eq 0 ] || failed="$failed comm added"
@@ -262,11 +280,11 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 		if detectGit {
 			git = "yes"
 		}
-		excludeGit := "no"
-		if detectGit || r.hostHasGit() {
-			excludeGit = "yes"
+		ignoreGitIndex := "no"
+		if r.hostHasGit() {
+			ignoreGitIndex = "yes"
 		}
-		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, git, excludeGit)
+		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, git, ignoreGitIndex)
 	} else if detectGit {
 		words = append(words, "sh", "-c", hostGitWrapScript, "graft-host-git")
 	} else {

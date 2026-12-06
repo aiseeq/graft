@@ -152,6 +152,69 @@ func TestExecHeavyGitMetadataIndexWritesAreIgnored(t *testing.T) {
 	}
 }
 
+func TestExecHeavyGitWorktreeIndexWritesAreIgnored(t *testing.T) {
+	p := newPCFirst(t)
+	seedGitIndexForRefresh(t, p.root)
+	if err := os.Rename(filepath.Join(p.root, ".git"), filepath.Join(p.root, ".gitmeta")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.root, ".git"), []byte("gitdir: .gitmeta\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "/usr/bin:/bin")
+	setPCFirstRemoteRun(t, []string{"bash", p.snapshotRun, "--with-git", "--tree", "{root}", "--"})
+	enablePCFirstGit(t)
+	var stderr bytes.Buffer
+	for range 2 {
+		r := p.runner(&config.Config{}, io.Discard, &stderr)
+		if err := r.Exec(context.Background(), p.root, []string{"git", "status", "--porcelain"}, true, false); err != nil {
+			t.Fatalf("exec: %v\n%s", err, stderr.String())
+		}
+	}
+	if p.callCount(t) != 2 || p.admitted != 0 || strings.Contains(stderr.String(), "wrote files there:") {
+		t.Fatalf("host calls=%d admissions=%d stderr=%q", p.callCount(t), p.admitted, stderr.String())
+	}
+}
+
+func TestExecHeavyGitMetadataWritesRunHere(t *testing.T) {
+	for name, argv := range map[string][]string{
+		"tag":        {"git", "tag", "zz"},
+		"commit":     {"git", "commit", "--allow-empty", "-m", "x"},
+		"update-ref": {"git", "update-ref", "refs/heads/zz", "HEAD"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			seedGitHEAD(t, p.root)
+			for _, args := range [][]string{{"config", "user.name", "Probe"}, {"config", "user.email", "probe@example.invalid"}} {
+				cmd := exec.Command("git", args...)
+				cmd.Dir = p.root
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+			}
+			t.Setenv("PATH", "/usr/bin:/bin")
+			setPCFirstRemoteRun(t, []string{"bash", p.snapshotRun, "--with-git", "--tree", "{root}", "--"})
+			enablePCFirstGit(t)
+			var stderr bytes.Buffer
+			r := p.runner(&config.Config{}, io.Discard, &stderr)
+			if err := r.Exec(context.Background(), p.root, argv, true, false); err != nil {
+				t.Fatalf("exec %q: %v\n%s", argv, err, stderr.String())
+			}
+			if p.callCount(t) != 1 || p.admitted != 1 || !strings.Contains(stderr.String(), "wrote files there:") || !strings.Contains(stderr.String(), ".git/") {
+				t.Fatalf("host calls=%d admissions=%d stderr=%q", p.callCount(t), p.admitted, stderr.String())
+			}
+			var host, here bool
+			for _, rec := range stepRecords(t) {
+				host = host || rec.Host == "hostA"
+				here = here || rec.Host == "" && strings.HasPrefix(rec.Here, WhyHostWrote) && strings.Contains(rec.Here, ".git/")
+			}
+			if !host || !here {
+				t.Fatalf("git metadata write lacks host and local records: %+v", stepRecords(t))
+			}
+		})
+	}
+}
+
 func TestExecHeavyGitOutsideTreeStaysOnHost(t *testing.T) {
 	for name, script := range map[string]string{
 		"cwd":         `d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; (cd "$d" && "$a$b" rev-parse --show-toplevel)`,
@@ -272,6 +335,8 @@ func TestExecHeavyHostGitMemoryRule(t *testing.T) {
 			}
 			if name == "expired" {
 				hostRecord.Time = time.Now().Add(-stats.Retention - time.Hour)
+			} else if name == "current" {
+				hostRecord.Time = time.Now().Add(-24 * time.Hour)
 			}
 			seedPrices(t, p.root, []stats.Record{hostRecord})
 			if err := r.Exec(context.Background(), p.root, step.Argv, true, false); err != nil {
@@ -293,6 +358,9 @@ func TestExecHeavyHostGitMemoryRule(t *testing.T) {
 			if rec.HostGitRule != 0 || remembered && (rec.HostWroteKey != memoryKey || !strings.HasPrefix(rec.Here, WhyHostGit)) ||
 				!remembered && (rec.HostWroteKey != "" || strings.HasPrefix(rec.Here, WhyHostGit)) {
 				t.Fatalf("rule %d: wrong renewal: %+v", rule, rec)
+			}
+			if remembered && (!recs[0].Time.Equal(hostRecord.Time) || !rec.Time.After(recs[0].Time)) {
+				t.Fatalf("local replay changed or renewed host memory time: source=%s replay=%s", recs[0].Time, rec.Time)
 			}
 		})
 	}

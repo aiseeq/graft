@@ -294,6 +294,22 @@ func TestExecHeavyHostDeletionAndEmptyDirectoryRunHere(t *testing.T) {
 	}
 }
 
+func TestExecHeavyGitFalseCountsGitDirectoryWrite(t *testing.T) {
+	p := newPCFirst(t)
+	setPCFirstRemoteRun(t, []string{"bash", p.snapshotRun, "--tree", "{root}", "--"})
+	var stderr bytes.Buffer
+	r := p.runner(&config.Config{}, io.Discard, &stderr)
+	if err := os.RemoveAll(filepath.Join(p.root, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", `a=.; b=gi; c=t; mkdir "$a$b$c"`}, true, false); err != nil {
+		t.Fatalf("exec: %v\n%s", err, stderr.String())
+	}
+	if p.callCount(t) != 1 || p.admitted != 1 || !strings.Contains(stderr.String(), "wrote files there:") || !strings.Contains(stderr.String(), ".git") {
+		t.Fatalf("host calls=%d admissions=%d stderr=%q", p.callCount(t), p.admitted, stderr.String())
+	}
+}
+
 func TestHostWrapperCacheDirectoriesStayOnHost(t *testing.T) {
 	p := newPCFirst(t)
 	if err := os.Mkdir(filepath.Join(p.root, "pkg"), 0o755); err != nil {

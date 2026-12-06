@@ -20,7 +20,7 @@ import (
 
 func registryForTest(t *testing.T) []registryCommand {
 	t.Helper()
-	entries, err := registry(&app.App{})
+	entries, err := registry(&app.App{Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestRegistryFlagSets(t *testing.T) {
 			continue
 		}
 		seen[spec.source] = true
-		fs, err := recordedFlags(&app.App{}, spec.source)
+		fs, err := recordedFlags(&app.App{Dir: t.TempDir()}, spec.source)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -329,7 +329,7 @@ func TestRegistryGroupRest(t *testing.T) {
 			continue
 		}
 		var out bytes.Buffer
-		a := &app.App{Stdout: &out, Stderr: &out}
+		a := &app.App{Dir: t.TempDir(), Stdout: &out, Stderr: &out}
 		err := dispatch(t.Context(), a, append(slices.Clone(e.Path), "no-such-subcommand"))
 		usage := errors.Is(err, errUsage)
 		if usage != (e.Rest == "none") {

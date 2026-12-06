@@ -565,10 +565,14 @@ Python, Node, Perl or Ruby.
 With `remote_heavy.git: false` (the default), graft treats references to
 `git` and `.git` in the text it reads as a reason to run here. A host
 wrapper intercepts Git found through `PATH`. If Git exits 128 with “not a
-git repository” and its working directory (after `-C`), `GIT_DIR` or
-`GIT_WORK_TREE` is inside the copy, graft reruns the step here and remembers
-the reason in stats. Graft removes the wrapper's marker from the step
-output. Only records for the current Git detection rule are reused. A step
+git repository” and its repository location is inside the copy, graft reruns
+the step here and remembers the reason in stats for 15 days from the host
+run. A run here does not extend that time; after it expires, the step tries
+the host again. Git's location follows its options: when `GIT_DIR` is set,
+graft checks `GIT_DIR` and, if set, `GIT_WORK_TREE`, without considering the
+working directory; otherwise it checks the working directory after `-C` and
+`GIT_WORK_TREE`. Graft removes the wrapper's marker from the step output.
+Only records for the current Git detection rule are reused. A step
 that reads the tree's metadata directly, calls Git by absolute path, or
 launches a script in a form the text filter cannot follow may give a
 different result on the host. This includes Go tests that read `.git`.
@@ -588,7 +592,10 @@ remote_heavy:
 
 Graft then skips the checks for `git` and `.git` in script text, leaves the
 step's Git on `PATH` as provided by the host, and ignores remembered Git
-lookups. Steps that read the metadata follow the ordinary placement rules.
+lookups. The wrapper excludes `.git/index` and `.git/index.lock` from host
+write detection, but other Git metadata changes count as writes and make the
+step run here. Steps that read the metadata follow the ordinary placement
+rules.
 
 A step's writes stay on the host. For an exec or a task without `remote:`,
 the wrapper lists files in the tree whose status changed since a stamp
