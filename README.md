@@ -2695,17 +2695,18 @@ remove the dormant entry once the feature is enabled and checked.
    counted, the non-merge commits they bring are.
 2. With `requires`, the required target's `version` must print the version
    being deployed: a quick read-only check, so it fails before a long deps run.
-3. With `deployed_sha`, read the commit the target runs. Then, before any
-   refusal, two lines show what changes there: what the target runs, its
+3. With `deployed_sha`, read the commit the target runs. If checks continue,
+   two lines show what changes there: what the target runs, its
    version (from `version`, or else the version files of that commit), the
    commit and the remote branches at it (or else containing it), as
    `graft deploy versions` shows it; then the commits the deploy brings and
    those it takes back (`git log <deploying>..<deployed>`), the hotfix a
    deploy from another branch would drop. `graft deploy check` prints them too.
-   With `--redeploy`, `deployed_sha` must be readable and must equal HEAD;
-   otherwise the deploy refuses before deps or target actions, naming both
-   commits and how to redeploy the target's commit from a worktree at that
-   SHA. Without `--redeploy`, a different HEAD is deployed as usual. When the
+   A `--redeploy` mismatch is refused immediately after reading `deployed_sha`,
+   before these two lines, deps or target actions: the refusal names the target
+   commit and HEAD, and says that `--redeploy` repeats only the commit already
+   on the target. To deploy HEAD, run the ordinary `graft deploy <target>`.
+   Without `--redeploy`, a different HEAD is deployed as usual. When the
    commit the target runs is the one being deployed, a target with
    `confirm` refuses before deps, sudo and the script (`test already runs
    <sha> <subject>; pass --redeploy to deploy it again`); `--redeploy` permits
@@ -2714,7 +2715,8 @@ remove the dormant entry once the feature is enabled and checked.
    `deployed_sha.sudo`, this read runs
    `sudo` in the target environment before the confirmation prompt: on this
    machine it may ask for its own password there. A target without
-   `deployed_sha` is deployed whatever it runs.
+   `deployed_sha` is deployed whatever it runs, unless `--redeploy` is set;
+   then it refuses because the deployed commit is unknown.
    Without `approved_release`, a deploy that takes back commits already
    deployed there stops before target actions and lists up to 20 commits.
    Use `--take-back --reason TEXT` when taking them back is intended; the

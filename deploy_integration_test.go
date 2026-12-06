@@ -2136,11 +2136,17 @@ deploy:
       env: local
       deployed_sha: {path: ` + yamlQuote(filepath.Join(state, "plain-sha")) + `}
       run: [sh, deploy.sh]
+    no-record:
+      env: local
+      deps: [lint]
+      run: [sh, deploy.sh]
 `,
 		"deploy.sh": `echo "deploy $GRAFT_DEPLOY_TARGET" >> ` + out + "\n",
 	}, "origin")
 	f.mustPlainCommit("feat: base")
 	f.git("push", "-u", "origin", "HEAD")
+	base := f.git("rev-parse", "HEAD")
+	writeFile(t, filepath.Join(state, "plain-sha"), base+"\n")
 	f.env = append(f.env, "PATH="+sudoDir+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	reset := func() {
 		t.Helper()
@@ -2151,6 +2157,16 @@ deploy:
 		}
 	}
 
+	got, code := f.graft("", "deploy", "--redeploy", "no-record")
+	if code != 1 || !strings.Contains(got, "no-record --redeploy refused") || !strings.Contains(got, "deployed commit is unknown") {
+		t.Fatalf("--redeploy without deployed_sha: exit %d\n%s", code, got)
+	}
+	for _, p := range []string{out, calls} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s exists: actions ran for --redeploy without deployed_sha", filepath.Base(p))
+		}
+	}
+
 	f.mustGraft("deploy", "box")
 	if got := readFile(t, out); got != "lint\ndeploy box\n" {
 		t.Errorf("first deploy ran:\n%s", got)
@@ -2158,7 +2174,7 @@ deploy:
 
 	reset()
 	short := f.git("rev-parse", "--short=12", "HEAD")
-	got, code := f.graft("", "deploy", "box")
+	got, code = f.graft("", "deploy", "box")
 	if code != 1 || !strings.Contains(got, "box already runs "+short+" feat: base; pass --redeploy to deploy it again") {
 		t.Errorf("same commit: exit %d\n%s", code, got)
 	}
@@ -2169,6 +2185,8 @@ deploy:
 	}
 
 	reset()
+	short = f.git("rev-parse", "--short=12", "HEAD")
+	writeFile(t, filepath.Join(state, "sha"), short+"\n")
 	f.mustGraft("deploy", "--redeploy", "box")
 	if got := readFile(t, out); got != "lint\ndeploy box\n" {
 		t.Errorf("--redeploy ran:\n%s", got)
@@ -2182,12 +2200,22 @@ deploy:
 	head := f.git("rev-parse", "--short=12", "HEAD")
 	got, code = f.graft("", "deploy", "--redeploy", "box")
 	if code != 1 || !strings.Contains(got, "target runs commit "+deployed) || !strings.Contains(got, "HEAD is "+head) ||
-		!strings.Contains(got, "graft worktree add <name> "+deployed) || !strings.Contains(got, "graft deploy box` without --redeploy") {
+		!strings.Contains(got, "--redeploy only repeats the commit already on the target") || !strings.Contains(got, "graft deploy box` without --redeploy") {
 		t.Errorf("different-commit --redeploy: exit %d\n%s", code, got)
 	}
 	for _, p := range []string{out, calls} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Errorf("%s exists: deps, sudo or the script ran for a different-commit --redeploy", filepath.Base(p))
+		}
+	}
+	reset()
+	got, code = f.graft("", "deploy", "--redeploy", "plain")
+	if code != 1 || !strings.Contains(got, "target runs commit "+deployed) || !strings.Contains(got, "HEAD is "+head) {
+		t.Errorf("different-commit --redeploy without confirm: exit %d\n%s", code, got)
+	}
+	for _, p := range []string{out, calls} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s exists: deps, sudo or the script ran for an unconfirmed different-commit --redeploy", filepath.Base(p))
 		}
 	}
 	reset()
@@ -2198,16 +2226,6 @@ deploy:
 
 	// An unconfirmed target warns and still deploys a repeated commit; deploy
 	// check reports the same warning without refusing.
-	reset()
-	got, code = f.graft("", "deploy", "--redeploy", "plain")
-	if code != 1 || !strings.Contains(got, "deployed_sha") || !strings.Contains(got, "unknown") {
-		t.Errorf("unknown deployed commit --redeploy: exit %d\n%s", code, got)
-	}
-	for _, p := range []string{out, calls} {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Errorf("%s exists: actions ran for an unknown deployed commit", filepath.Base(p))
-		}
-	}
 	reset()
 	f.mustGraft("deploy", "plain")
 	reset()

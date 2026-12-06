@@ -307,7 +307,7 @@ func TestFreezeEndsWhenTheBranchReachesProd(t *testing.T) {
 	d.commitFile("two.txt", "feat: PROJ-1 trunk work after the freeze")
 	d.mustGraft("deploy", "--past-freeze", "a look at the trunk", "acc")
 	d.git("switch", "-q", "release/1.2.10")
-	d.mustGraft("deploy", "--redeploy", "--take-back", "--reason", "return acc to the frozen release branch", "acc")
+	d.mustGraft("deploy", "--take-back", "--reason", "return acc to the frozen release branch", "acc")
 	writeFile(t, filepath.Join(d.state, "lint-fails"), "")
 
 	out := d.mustGraft("deploy", "prod")

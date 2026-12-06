@@ -709,13 +709,13 @@ func (a *App) checkFreeze(ctx context.Context, r *deployRun, o DeployOptions) er
 // sudo and the script.
 func (a *App) checkTargetRuns(ctx context.Context, r *deployRun, o DeployOptions) error {
 	if o.Redeploy && r.target.DeployedSHA == nil {
-		return fmt.Errorf("deploy %s --redeploy refused: the target has no deployed_sha record, so its deployed commit is unknown; --redeploy only permits deploying the same commit, use a regular deploy to deploy HEAD", r.name)
+		return r.refused(fmt.Errorf("deploy %s --redeploy refused: the target has no deployed_sha record, so its deployed commit is unknown; --redeploy only permits deploying the same commit, use a regular deploy to deploy HEAD", r.name))
 	}
 	if r.target.DeployedSHA != nil {
 		var err error
 		if r.prev, err = r.readSHA(ctx, r.env, r.target.DeployedSHA); err != nil {
 			if o.Redeploy {
-				return fmt.Errorf("deploy %s --redeploy refused: cannot read deployed_sha (%s), so the target's deployed commit is unknown: %w; restore a readable deployed_sha record or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path, err)
+				return r.refused(fmt.Errorf("deploy %s --redeploy refused: cannot read deployed_sha (%s), so the target's deployed commit is unknown: %w; restore a readable deployed_sha record or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path, err))
 			}
 			if skipped := (*promptSkippedError)(nil); errors.As(err, &skipped) {
 				r.noteNotCheckedWhy("the deployed commit and the checks that need it (the same commit, the hold, approved_release, the version checks)", "a refusal came first, and reading "+skipped.path+" without the sudo password failed")
@@ -727,10 +727,10 @@ func (a *App) checkTargetRuns(ctx context.Context, r *deployRun, o DeployOptions
 			return r.refused(err)
 		}
 		if o.Redeploy && r.prev == "" {
-			return fmt.Errorf("deploy %s --redeploy refused: deployed_sha (%s) has no commit recorded, so the target's deployed commit is unknown; restore the record or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path)
+			return r.refused(fmt.Errorf("deploy %s --redeploy refused: deployed_sha (%s) has no commit recorded, so the target's deployed commit is unknown; restore the record or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path))
 		}
-		if o.Redeploy && r.prev != r.head {
-			return fmt.Errorf("deploy %s --redeploy refused: target runs commit %s, while this tree's HEAD is %s; --redeploy only permits deploying the same commit. To recreate what is on the target, use a worktree at %s (for example, `graft worktree add <name> %s`) and run `graft deploy --redeploy %s` there; to deploy HEAD, run `graft deploy %s` without --redeploy", r.name, r.prev, r.head, r.prev, r.prev, r.name, r.name)
+		if o.Redeploy && !sameDeployedCommit(r.repo, r.prev, r.head) {
+			return r.refused(fmt.Errorf("deploy %s --redeploy refused: target runs commit %s, while this tree's HEAD is %s; --redeploy only repeats the commit already on the target. To deploy HEAD, run `graft deploy %s` without --redeploy", r.name, gitx.Short(r.prev), gitx.Short(r.head), r.name))
 		}
 	}
 	if err := a.showDeployed(ctx, r); err != nil {
@@ -749,6 +749,14 @@ func (a *App) checkTargetRuns(ctx context.Context, r *deployRun, o DeployOptions
 		a.printf("nothing is taken back; --take-back has no effect")
 	}
 	return errors.Join(sameErr, takeBackErr, a.checkReleaseFlow(ctx, r, o.Unapproved))
+}
+
+func sameDeployedCommit(repo *gitx.Repo, deployed, head string) bool {
+	if deployed == head {
+		return true
+	}
+	resolved, err := repo.Git("rev-parse", "--verify", "--end-of-options", deployed+"^{commit}")
+	return err == nil && strings.TrimSpace(resolved) == head
 }
 
 func (a *App) checkTakeBack(r *deployRun, allow bool) error {
