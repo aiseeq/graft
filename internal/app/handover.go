@@ -394,6 +394,13 @@ func (a *App) withMoves(ctx context.Context, r *deployRun, fn func() error) erro
 	if r.movesLocked {
 		return fn()
 	}
+	// Glint can run heavy setup tasks from the deployed commit. The
+	// snapshot it will inspect is read under the moves lock.
+	if n := r.target.ReleaseNotes; n != nil && n.Glint != "" {
+		if err := a.waitRush(ctx, r.repo.Root, "moves "+r.name); err != nil {
+			return err
+		}
+	}
 	path := filepath.Join(r.repo.CommonDir, "graft-locks", "moves-"+r.name+".lock")
 	lk, err := lock.Acquire(ctx, path, r.cfg.Lock.Timeout, "graft moves "+r.name, a.Stderr)
 	if err != nil {

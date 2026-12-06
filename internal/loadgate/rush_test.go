@@ -848,7 +848,7 @@ func TestRushAdmissionsRecord(t *testing.T) {
 	}
 }
 
-func TestProbeR3QueuedAfterEntryAdmittedDuringRush(t *testing.T) {
+func TestRushQueuedAfterEntryAdmittedDuringRush(t *testing.T) {
 	fakeMachine(t)
 	rush := fakeRush(t)
 	dir := newProject(t, "projectB")
@@ -873,7 +873,7 @@ func TestProbeR3QueuedAfterEntryAdmittedDuringRush(t *testing.T) {
 	assertQueueEmpty(t, load)
 }
 
-func TestProbeR3StartedRunBehindHeldTicket(t *testing.T) {
+func TestRushStartedRunContinuesBehindEarlierTicket(t *testing.T) {
 	fakeMachine(t)
 	rush := fakeRush(t)
 	dir := newProject(t, "projectB")

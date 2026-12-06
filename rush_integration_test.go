@@ -294,6 +294,112 @@ func TestRushAllowsLightAndCachedWork(t *testing.T) {
 	})
 }
 
+func TestRushReleaseGateDuringRush(t *testing.T) {
+	for _, tc := range []struct{ flag, version string }{
+		{"--patch", "1.0.1"},
+		{"--minor", "1.1.0"},
+		{"--major", "2.0.0"},
+	} {
+		t.Run(tc.flag, func(t *testing.T) {
+			t.Parallel()
+			f, gateRuns := checksFirstRepo(t, "")
+			nameRushProjectB(t, f)
+			head := f.git("rev-parse", "HEAD")
+			rush := newRushFixture(t, f)
+			rush.on()
+			run := rush.start(f, "release", tc.flag)
+			rush.awaitHeld(run.cmd.Process.Pid, run)
+			assertRushLocksFree(t, f.path(".git/graft.lock"), filepath.Join(rush.cache, "load.lock"))
+			if n := gateRuns(); n != 0 {
+				t.Errorf("release ran its gate during rush %d times", n)
+			}
+			if got := f.git("rev-parse", "HEAD"); got != head || strings.TrimSpace(f.read("VERSION")) != "1.0.0" {
+				t.Errorf("release changed HEAD or VERSION during rush, HEAD %s", got)
+			}
+			rush.off()
+			run.success(t)
+			if n, got := gateRuns(), strings.TrimSpace(f.read("VERSION")); n != 1 || got != tc.version {
+				t.Errorf("release after rush ran %d gates and wrote version %q, want one gate and %s", n, got, tc.version)
+			}
+		})
+	}
+}
+
+func TestRushTagOnlyReleaseContinues(t *testing.T) {
+	f, gateRuns := checksFirstRepo(t, "")
+	nameRushProjectB(t, f)
+	head := f.git("rev-parse", "HEAD")
+	rush := newRushFixture(t, f)
+	rush.on()
+	run := rush.start(f, "release")
+	if out := run.success(t); !strings.Contains(out, "tagged ") {
+		t.Fatalf("tag-only release under rush:\n%s", out)
+	}
+	if n, got := gateRuns(), f.git("rev-parse", "HEAD"); n != 0 || got != head {
+		t.Errorf("tag-only release ran %d gates and left HEAD at %s, want no gates and %s", n, got, head)
+	}
+}
+
+func TestRushDeployMovesWaitBeforeGlint(t *testing.T) {
+	for _, tc := range []struct {
+		action, target, status, transition string
+		args                               []string
+	}{
+		{"sweep", "sub", "Ready for release", "Done", []string{"deploy", "sweep", "sub", "--apply"}},
+		{"handover", "test", "In Progress", "Testing", []string{"deploy", "handover", "test", "PROJ-123"}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			t.Parallel()
+			d := glintRepo(t)
+			nameRushProjectB(t, d.fixture)
+			setup := filepath.Join(d.state, "setup-ran")
+			projectConfig := strings.Replace(d.read(".graft.yaml"), "version: {mode: file}\n",
+				"version: {mode: file}\ntasks:\n  setup: {heavy: true, run: [[touch, "+yamlQuote(setup)+"]]}\n"+
+					"worktree:\n  link: [{key: [dependencies.lock], paths: [node_modules], setup: setup}]\n", 1)
+			d.write(".graft.yaml", projectConfig)
+			d.write("dependencies.lock", "deployed\n")
+			d.jira.mu.Lock()
+			d.jira.statuses["PROJ-123"] = tc.status
+			d.jira.mu.Unlock()
+			writeFile(t, filepath.Join(d.state, "found"), "2\n")
+			d.mustFixtureCommit("feat: PROJ-123 update projectB")
+			d.git("remote", "set-head", "origin", d.git("branch", "--show-current"))
+			d.mustGraft("deploy", tc.target)
+			d.write("dependencies.lock", "new\n")
+			d.mustFixtureCommit("chore: update dependencies")
+			writeFile(t, filepath.Join(d.state, "found"), "0\n")
+			glintRuns := d.stateFile("glint-runs")
+
+			rush := newRushFixture(t, d.fixture)
+			rush.on()
+			run := rush.start(d.fixture, tc.args...)
+			rush.awaitHeld(run.cmd.Process.Pid, run)
+			assertRushLocksFree(t, d.path(".git/graft-locks/moves-"+tc.target+".lock"), filepath.Join(rush.cache, "load.lock"))
+			if _, err := os.Stat(setup); !os.IsNotExist(err) || d.stateFile("glint-runs") != glintRuns {
+				t.Errorf("setup or glint ran during rush: %v", err)
+			}
+
+			rush.off()
+			out := run.success(t)
+			if _, err := os.Stat(setup); err != nil || !strings.Contains(out, "PROJ-123 moved to "+tc.transition) {
+				t.Fatalf("setup or transition failed after rush-off: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+func assertRushLocksFree(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		if holders, err := lock.Holders(path); err != nil || len(holders) != 0 {
+			t.Errorf("lock %s during rush: %v, %v", path, holders, err)
+		}
+		if tickets, err := filepath.Glob(path + ".queue.*.lticket"); err != nil || len(tickets) != 0 {
+			t.Errorf("tickets for %s during rush: %v, %v", path, tickets, err)
+		}
+	}
+}
+
 func TestRushServiceBuildDuringRush(t *testing.T) {
 	for _, entry := range []struct {
 		name string

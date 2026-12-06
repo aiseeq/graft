@@ -348,12 +348,18 @@ cap records `rush: "pass"`, `rush_project` and `rush_ticket`. Past the cap
 it uses the ordinary machine limits.
 
 New heavy work from other projects waits for rush to end. This applies to
-commit and amend, merge, deploy, a heavy gate, tasks with heavy work in
-their graph, and `exec --heavy` (including outside a Git repository). A heavy
-service build is part of the task graph, including for `start` and `restart`.
-These commands check rush before taking locks or starting the work. Empty gates,
-gates with confirmed light history and task cache hits can proceed. A CLI
-gate that becomes heavy when its plan is read again checks rush at that point.
+commit and amend, file-mode `release --patch|--minor|--major`, merge, deploy,
+a heavy gate, tasks with heavy work in their graph, and `exec --heavy`
+(including outside a Git repository). A heavy service build is part of the
+task graph, including for `start` and `restart`. These commands check rush
+before taking locks or starting the work. Deploy handover and sweep with
+`--apply` also check before the moves lock when `release_notes.glint` is
+configured, since glint can need a heavy setup from the deployed worktree.
+Empty gates and gates with confirmed light history can proceed. A CLI gate
+that becomes heavy when its plan is read again checks rush at that point.
+A task's own cache hit skips its entry check. Entry checks for a task graph
+or a service build before taking its outer lock use the configured graph,
+regardless of cached dependencies or build results.
 Quiet mode takes precedence during rush, including when quiet begins as rush
 ends while a command is already held. Without rush, quiet mode applies in
 the load queue as usual. An entry wait ends when quiet is off and no foreign
@@ -371,8 +377,8 @@ the marker file behind. Observers check its flock to identify a live hold.
 
 A command that passed the entry check, took a project or task lock, obtained
 local admission or got permission to send a step to the remote host can
-continue its later steps during rush. This includes a command already
-waiting in the load queue when rush begins. A Git hook can run its gate
+continue its later steps during rush. This includes `merge.after` and a
+command already waiting in the load queue when rush begins. A Git hook can run its gate
 while Git holds the index lock. Descendants of a live graft root can proceed
 too. A wrapper started before rush can launch more graft commands while
 that root lives. If the root exits, or a container clears

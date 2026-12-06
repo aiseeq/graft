@@ -248,6 +248,10 @@ type ReleaseOptions struct {
 	Version string
 }
 
+func (o ReleaseOptions) bumpsVersionFile() bool {
+	return o.Version == "" && (o.Level != version.Patch || o.Patch)
+}
+
 // InitialRelease is the version graft release tags in git-tag mode when the
 // history has no version tag yet.
 var InitialRelease = version.Semver{Major: 0, Minor: 1, Patch: 0}
@@ -262,6 +266,11 @@ func (a *App) Release(ctx context.Context, opts ReleaseOptions) error {
 	repo, cfg, err := a.open()
 	if err != nil {
 		return err
+	}
+	if cfg.Version.Mode == config.ModeFile && opts.bumpsVersionFile() {
+		if err := a.waitRush(ctx, repo.Root, "release"); err != nil {
+			return err
+		}
 	}
 	return a.withLock(ctx, repoLock(repo), cfg, "graft release", func() error {
 		err := releaseAuthorsThen(repo, cfg, func() error {
@@ -342,7 +351,7 @@ func (a *App) handleFileRelease(ctx context.Context, repo *gitx.Repo, cfg *confi
 	if opts.Version != "" {
 		return true, errors.New("in version.mode file release takes no --version")
 	}
-	if opts.Level != version.Patch || opts.Patch {
+	if opts.bumpsVersionFile() {
 		return true, a.releaseFileCommit(ctx, repo, cfg, opts)
 	}
 	return false, nil
@@ -562,7 +571,7 @@ func releaseVersion(repo *gitx.Repo, cfg *config.Config, opts ReleaseOptions) (v
 		if opts.Version != "" {
 			return version.Semver{}, errors.New("in version.mode file release takes no --version")
 		}
-		if opts.Level != version.Patch || opts.Patch {
+		if opts.bumpsVersionFile() {
 			return version.Semver{}, errors.New("in version.mode file a release step needs a commit")
 		}
 		next, err := fileVersionAt(repo, cfg, "HEAD")
