@@ -1265,11 +1265,11 @@ go_vet:
 # files and, when enabled, runs go fix -diff on their packages. A finding fails
 # immediately; no files are rewritten, and both checks still run in the gate.
 # go fix before the queue takes 2 threads and at most 60s, one check on the machine
-# at a time; it waits for the machine lock (and says so after 10s). A busy CPU does
-# not stop it; a busy disk, writeback, swap or quiet mode leaves it to the gate,
+# at a time; it waits up to twice that limit for the machine lock (and says so after 10s).
+# A busy CPU does not stop it; busy disk, writeback, swap or quiet mode leaves it to the gate,
 # as does a timeout, error, package that does not compile or nested admitted gate.
-# Disk busy, timeout and error skips appear in stderr and graft stats as
-# pre_queue_skip: "disk busy", "timeout" or "error".
+# Skip reasons appear in stderr and stats.jsonl as pre_queue_skip: "busy: io",
+# "busy: writeback", "busy: swap", "busy: quiet", "turn", "timeout" or "error".
 # gofmt -l checks every Go file git lists inside the modules, after go vet and
 # go fix. It skips testdata, vendor, node_modules and go_vet.exclude. Files
 # with different formatting or parse errors fail the gate; CRLF is treated as
@@ -1819,7 +1819,8 @@ graft's version, pid and command line. A
   `load-check` (the preliminary machine check) and `host-check` (the remote
   host availability check); these checks are counted only when each takes at
   least one second. Absent when nothing waited.
-- `pre_queue_s`, on a gate task line, is the time from the gate's start until it first asks to join the load queue (the short wait for the queue guard inside joining is not included), minus waits in that interval already counted in `wait_s` and `wait_why` (including `load-check` and `host-check`). It does not add to those wait fields. Written as 0 when every second of that interval is already a counted wait; absent when the gate never reaches a load queue.
+- `pre_queue_s`, on a gate task line, is the time from the gate's start until it first asks to join the load queue (the short wait for the queue guard inside joining is not included), minus waits in that interval already counted in `wait_s` and `wait_why` (including `load-check`, `host-check` and `prequeue turn`). It does not add to those wait fields. Written as 0 when every second of that interval is already a counted wait; absent when the gate never reaches a load queue.
+- `pre_queue_skip`, on a gate task line, gives the short reason the go fix check was skipped before the queue: `busy: io`, `busy: writeback`, `busy: swap`, `busy: quiet`, `turn`, `timeout` or `error`. Absent when the check was not skipped.
 - `waited_behind`, on a task line that waited for a queue or lock, names the
   command and task ahead of it (for example `graft build (starting a heavy
   task)`). Queue time overlapping quiet mode is counted as `quiet`, not
