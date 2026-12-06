@@ -231,6 +231,23 @@ func TestHeavyTaskRunsOutsideScopeSystemdRefuses(t *testing.T) {
 	}
 }
 
+func TestHeavyAdmissionNoticeWithInheritedAdmission(t *testing.T) {
+	m := newHeavyMachine(t, scopeRefused)
+	t.Setenv(AdmittedEnv, "1")
+	var stderr bytes.Buffer
+	r := m.runner(&stderr)
+	leave, err := r.enterHeavy(context.Background(), "nested", "", "")
+	if err != nil {
+		t.Fatalf("enterHeavy: %v", err)
+	}
+	if got := stderr.String(); !strings.Contains(got, "graft: nested: heavy, admitted after 0.000s\n") {
+		t.Fatalf("inherited admission notice %q; want zero-duration notice", got)
+	}
+	if err := leave(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestHeavyTaskPanicInPlacementGivesAdmissionUp: a panic while the task is
 // placed, recovered above, leaves no held reserve or admission behind.
 func TestHeavyTaskPanicInPlacementGivesAdmissionUp(t *testing.T) {

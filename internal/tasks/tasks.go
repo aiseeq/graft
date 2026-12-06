@@ -4623,10 +4623,8 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		if err != nil {
 			return nil, err
 		}
-		if adm.Waited() {
-			waited := adm.Waits.Total()
-			fmt.Fprintf(r.Stderr, "graft: %s: heavy, admitted after %.3fs\n", name, waited.Seconds())
-		}
+		waited := adm.Waits.Total()
+		fmt.Fprintf(r.Stderr, "graft: %s: heavy, admitted after %.3fs\n", name, waited.Seconds())
 		if n := len(r.frames); n > 0 && adm.ReserveCores > 0 {
 			f := r.frames[n-1]
 			f.reserveCores = adm.ReserveCores

@@ -141,8 +141,8 @@ func TestHeavyScopeCgroupPeakStats(t *testing.T) {
 			if !taskFound || !stepFound {
 				t.Fatalf("task record found=%v, step record found=%v", taskFound, stepFound)
 			}
-			if tc.wantWarning == "" && stderr.Len() != 0 {
-				t.Errorf("unexpected stderr: %s", stderr.String())
+			if tc.wantWarning == "" && strings.TrimSpace(stderr.String()) != "graft: synthetic: heavy, admitted after 0.000s" {
+				t.Errorf("stderr = %q; want only the zero-duration admission notice", stderr.String())
 			} else if tc.wantWarning != "" && !strings.Contains(stderr.String(), tc.wantWarning) {
 				t.Errorf("stderr = %q, want warning containing %q", stderr.String(), tc.wantWarning)
 			}

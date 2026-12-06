@@ -544,10 +544,10 @@ func TestUserRemoteHeavyKeepsOtherStepsHere(t *testing.T) {
 	}
 }
 
-func TestHeavyAdmissionNoticeIsPrintedOnlyAfterWaiting(t *testing.T) {
+func TestHeavyAdmissionNoticeIsPrintedOnEveryStart(t *testing.T) {
 	f, state := userRemoteRepo(t, overflowTasks)
-	if out := f.mustGraft("script"); strings.Contains(out, "admitted after") {
-		t.Errorf("calm admission printed a wait notice:\n%s", out)
+	if out := f.mustGraft("script"); !strings.Contains(out, "graft: script: heavy, admitted after 0.") {
+		t.Errorf("calm admission notice missing or nonzero:\n%s", out)
 	}
 	loaded(t, state)
 	cmd, out := f.start(f.work, "script")

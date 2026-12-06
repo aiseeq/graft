@@ -602,9 +602,10 @@ file system of `TMPDIR` belongs with `--local`. A nested project task still
 follows its own `remote_heavy` rule; set `remote: false` when it needs this
 machine's data. A graft running on a `remote_heavy` host keeps nested heavy
 work there to prevent forwarding it again.
-A graft admitted to the heavy queue after a wait prints `graft: <task>:
-heavy, admitted after <seconds>s` to stderr, `<seconds>` with three decimal
-places, here as on the host; a `run` of its own may print the same line.
+A graft prints `graft: <task>: heavy, admitted after <seconds>s` to stderr at
+each heavy-command start, with `<seconds>` to three decimal places. This
+includes an immediate or inherited admission, which prints `0.000s`, here as
+on the host; a `run` of its own may print the same line.
 Graft reads the first such line from `run`'s stderr and adds that duration,
 up to the step's wall time, to the step and task's wait statistics under
 `wait_why.host`.
