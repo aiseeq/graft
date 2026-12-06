@@ -896,6 +896,14 @@ func TestGatePreQueueTurnTakenAtTheLimitIsReturned(t *testing.T) {
 	oldDelay := preQueueWaitNoticeDelay
 	t.Cleanup(func() { preQueueWaitNoticeDelay = oldDelay })
 	preQueueWaitNoticeDelay = time.Millisecond
+	oldWait := preQueueWaitContext
+	t.Cleanup(func() { preQueueWaitContext = oldWait })
+	waits := make(chan context.Context, 1)
+	preQueueWaitContext = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+		waitCtx, cancel := oldWait(ctx, d)
+		waits <- waitCtx
+		return waitCtx, cancel
+	}
 	oldBusy := preQueueBusy
 	t.Cleanup(func() { preQueueBusy = oldBusy })
 	preQueueBusy = func(context.Context, *Runner) (string, error) { return "", nil }
@@ -926,8 +934,13 @@ func TestGatePreQueueTurnTakenAtTheLimitIsReturned(t *testing.T) {
 	if err := other.Unlock(); err != nil {
 		t.Fatal(err)
 	}
-	// The notice ends after the 200 ms limit; the lock was free well before.
-	time.Sleep(400 * time.Millisecond)
+	// The notice ends after the wait limit; the lock was free well before.
+	waitCtx := <-waits
+	select {
+	case <-waitCtx.Done():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the wait for the turn never reached its limit")
+	}
 	close(w.resume)
 	res := <-done
 	if res.err != nil || res.unlock == nil {

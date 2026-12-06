@@ -24,6 +24,10 @@ var preQueueGoFixTimeout = 60 * time.Second
 // preQueueWaitNoticeDelay keeps short waits quiet while making a long one visible.
 var preQueueWaitNoticeDelay = 10 * time.Second
 
+// preQueueWaitContext bounds the wait for the machine turn; a test sees
+// through it when that bound has passed.
+var preQueueWaitContext = context.WithTimeout
+
 // preQueueBusy names what keeps go fix from running before the queue: the
 // disk, the writeback, the swap or quiet mode. The CPU does not count: a busy
 // CPU is what makes the queue long, and the check takes two of its threads,
@@ -287,7 +291,7 @@ func (r *Runner) preQueueTurn(ctx context.Context) (func() error, error) {
 		return turn.Unlock, nil
 	}
 	waitStart := time.Now()
-	waitCtx, cancel := context.WithTimeout(ctx, 2*preQueueGoFixTimeout)
+	waitCtx, cancel := preQueueWaitContext(ctx, 2*preQueueGoFixTimeout)
 	defer cancel()
 	waiting := make(chan struct{})
 	noticeDone := make(chan struct{})
