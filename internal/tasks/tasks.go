@@ -301,6 +301,7 @@ type frame struct {
 	reserveCores     float64
 	preQueueS        float64
 	preQueueSet      bool
+	preQueueSkip     string
 	reserveSince     time.Time
 	reserveEnd       func() string
 	reserveStoppedAt func() time.Time
@@ -4453,6 +4454,9 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 		v := f.preQueueS
 		rec.PreQueueS = &v
 	}
+	if f.task == stats.GateTask {
+		rec.PreQueueSkip = f.preQueueSkip
+	}
 	r.releaseReserve(f, &rec)
 	if err != nil {
 		rec.Time = time.Now()
@@ -4979,6 +4983,19 @@ func (r *Runner) recordGatePreQueue(queueAt time.Time) {
 		f.preQueueS = max(0, elapsed-waited).Seconds()
 		f.preQueueSet = true
 		return
+	}
+}
+
+// recordGatePreQueueSkip stores a bounded classification on the innermost gate.
+func (r *Runner) recordGatePreQueueSkip(reason string) {
+	for i := len(r.frames) - 1; i >= 0; i-- {
+		f := r.frames[i]
+		if f.task == stats.GateTask {
+			if f.preQueueSkip == "" {
+				f.preQueueSkip = reason
+			}
+			return
+		}
 	}
 }
 

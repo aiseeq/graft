@@ -165,10 +165,12 @@ type Record struct {
 	// queue entry, minus waits in that interval already counted in WaitS
 	// (including load-check and host-check). Gates without a load queue have
 	// no value. It is not an admission wait.
-	PreQueueS    *float64 `json:"pre_queue_s,omitempty"`
-	ReserveCores float64  `json:"reserve_cores,omitempty"`
-	ReserveS     float64  `json:"reserve_s,omitempty"`
-	ReserveEnd   string   `json:"reserve_end,omitempty"`
+	PreQueueS *float64 `json:"pre_queue_s,omitempty"`
+	// PreQueueSkip is the short reason a gate skipped its pre-queue go fix check.
+	PreQueueSkip string  `json:"pre_queue_skip,omitempty"`
+	ReserveCores float64 `json:"reserve_cores,omitempty"`
+	ReserveS     float64 `json:"reserve_s,omitempty"`
+	ReserveEnd   string  `json:"reserve_end,omitempty"`
 	// Host names the machine of remote_heavy the steps ran on; absent for
 	// this one. Their CPU time and memory are of the command that sent them
 	// there, not of the work.

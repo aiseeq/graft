@@ -332,6 +332,8 @@ func TestGatePreQueueGoFixFindsOnlyActualDiff(t *testing.T) {
 	for _, mode := range []string{"code2", "nodiff"} {
 		t.Run(mode+" follows ordinary gate", func(t *testing.T) {
 			r, log := preQueueFakeGo(t, mode)
+			var stderr bytes.Buffer
+			r.Stderr = &stderr
 			admissions := 0
 			r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
 				admissions++
@@ -347,6 +349,12 @@ func TestGatePreQueueGoFixFindsOnlyActualDiff(t *testing.T) {
 			}
 			if rec := readGateRecord(t); rec.Steps != 1 {
 				t.Fatalf("gate steps = %d, want only the ordinary go fix step", rec.Steps)
+			}
+			if rec := readGateRecord(t); rec.PreQueueSkip != "error" {
+				t.Errorf("pre_queue_skip = %q, want error", rec.PreQueueSkip)
+			}
+			if !strings.Contains(stderr.String(), "go fix not checked before the queue:") {
+				t.Errorf("stderr = %q, want the skipped check reported", stderr.String())
 			}
 		})
 	}
@@ -400,17 +408,6 @@ func TestGatePreQueueGoFixLeavesToTheGate(t *testing.T) {
 		{"an unknown machine", func(*testing.T, *Runner) {
 			preQueueBusy = func(context.Context, *Runner) (string, error) { return "", errors.New("no measure") }
 		}},
-		{"another gate's check", func(t *testing.T, _ *Runner) {
-			path, err := loadLock()
-			if err != nil {
-				t.Fatal(err)
-			}
-			turn := flock.New(path + ".prequeue.lock")
-			if locked, err := turn.TryLock(); err != nil || !locked {
-				t.Fatalf("lock: locked=%v err=%v", locked, err)
-			}
-			t.Cleanup(func() { _ = turn.Unlock() })
-		}},
 		{"a gate inside an admitted task", func(t *testing.T, _ *Runner) { t.Setenv(AdmittedEnv, "projectA") }},
 		{"no changed Go file", func(t *testing.T, r *Runner) {
 			if err := os.WriteFile(filepath.Join(r.Root, "a.go"), []byte("package p\n\nfunc f() {}\n"), 0o600); err != nil {
@@ -433,6 +430,58 @@ func TestGatePreQueueGoFixLeavesToTheGate(t *testing.T) {
 				t.Errorf("a nested gate checked before its admission: %s", calls)
 			}
 		})
+	}
+}
+
+func TestGatePreQueueWaitsForGoFixTurn(t *testing.T) {
+	r, log := preQueueFakeGo(t, "diff")
+	path, err := loadLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := flock.New(path + ".prequeue.lock")
+	if locked, err := turn.TryLock(); err != nil || !locked {
+		t.Fatalf("lock: locked=%v err=%v", locked, err)
+	}
+	t.Cleanup(func() { _ = turn.Unlock() })
+	go func() {
+		time.Sleep(time.Second)
+		_ = turn.Unlock()
+	}()
+	admissions := preQueueAdmissions(r)
+	var stderr bytes.Buffer
+	r.Stderr = &stderr
+	err = r.Gate(context.Background())
+	if err == nil || !strings.Contains(err.Error(), `gate failed at "go fix -diff ./..."`) {
+		t.Fatalf("gate error = %v, want pre-queue go fix finding", err)
+	}
+	if *admissions != 0 || goFixCalls(t, log) != 1 {
+		t.Fatalf("admissions = %d, go fix calls = %d; want refusal before queue", *admissions, goFixCalls(t, log))
+	}
+	if strings.Contains(stderr.String(), "go fix not checked") {
+		t.Errorf("stderr says go fix was skipped: %s", stderr.String())
+	}
+	if rec := readGateRecord(t); rec.Exit != 1 || rec.Steps != 0 || !strings.Contains(rec.Reason, "diff a.go") {
+		t.Errorf("gate record = %+v", rec)
+	}
+}
+
+func TestGatePreQueueBusyReasonIsRecorded(t *testing.T) {
+	r, _ := preQueueFakeGo(t, "clean")
+	preQueueBusy = func(context.Context, *Runner) (string, error) { return loadgate.WhyQuiet, nil }
+	var stderr bytes.Buffer
+	r.Stderr = &stderr
+	r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+		return loadgate.Admission{QueueAt: time.Now()}, func() error { return nil }, nil
+	}
+	if err := r.Gate(context.Background()); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "go fix not checked before the queue: disk busy") {
+		t.Errorf("stderr = %q", stderr.String())
+	}
+	if rec := readGateRecord(t); rec.PreQueueSkip != "disk busy" {
+		t.Errorf("pre_queue_skip = %q, want disk busy", rec.PreQueueSkip)
 	}
 }
 
@@ -465,6 +514,9 @@ func TestGatePreQueueGoFixTimeout(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "go fix before the queue took over 2s, left to the gate") {
 		t.Errorf("stderr = %q, want the time limit named", stderr.String())
+	}
+	if rec := readGateRecord(t); rec.PreQueueSkip != "timeout" {
+		t.Errorf("pre_queue_skip = %q, want timeout", rec.PreQueueSkip)
 	}
 	if *admissions != 1 || goFixCalls(t, log) != 1 {
 		t.Errorf("admissions = %d, go fix calls = %d; want 1 and the one stopped", *admissions, goFixCalls(t, log))

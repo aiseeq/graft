@@ -57,6 +57,9 @@ func (r *Runner) preQueueGoChecks(ctx context.Context, steps []gateStep, f *fram
 	}
 	changed, err := r.changedGoPaths()
 	if err != nil {
+		if len(fixes) > 0 {
+			r.recordGatePreQueueSkip("error")
+		}
 		var checks []string
 		if gofmt != nil {
 			checks = append(checks, "gofmt")
@@ -159,6 +162,7 @@ func (r *Runner) preQueueGoFix(ctx context.Context, fixes []*gateStep, changed m
 		return errors.Join(ctx.Err(), err)
 	}
 	if err != nil {
+		r.recordGatePreQueueSkip("error")
 		fmt.Fprintf(r.Stderr, "graft: gate: go fix not checked before the queue: %v\n", err)
 		return nil
 	}
@@ -178,10 +182,12 @@ func (r *Runner) preQueueGoFix(ctx context.Context, fixes []*gateStep, changed m
 			return ctx.Err()
 		}
 		if checkCtx.Err() != nil {
+			r.recordGatePreQueueSkip("timeout")
 			fmt.Fprintf(r.Stderr, "graft: gate: go fix before the queue took over %s, left to the gate\n", preQueueGoFixTimeout)
 			return nil
 		}
 		if err != nil {
+			r.recordGatePreQueueSkip("error")
 			fmt.Fprintf(r.Stderr, "graft: gate: go fix not checked before the queue: %v\n", err)
 			continue
 		}
@@ -245,25 +251,45 @@ func (r *Runner) preQueueGoFixModule(ctx context.Context, gs *gateStep, changed 
 	return "", fmt.Errorf("go fix: %w: %s", err, line)
 }
 
-// preQueueTurn takes the machine's turn to check before the queue, nil when
-// the machine is busy with its disk or memory or another gate has the turn:
-// the turn is never waited for.
+// preQueueTurn takes the machine's turn to check before the queue, waiting for
+// another go fix check to finish. A busy disk still leaves the check to gate.
 func (r *Runner) preQueueTurn(ctx context.Context) (func() error, error) {
 	why, err := preQueueBusy(ctx, r)
-	if err != nil || why != "" {
+	if err != nil {
 		return nil, err
+	}
+	if why != "" {
+		r.recordGatePreQueueSkip("disk busy")
+		fmt.Fprintln(r.Stderr, "graft: gate: go fix not checked before the queue: disk busy")
+		return nil, nil
 	}
 	path, err := loadLock()
 	if err != nil {
 		return nil, fmt.Errorf("finding the machine's locks: %w", err)
 	}
 	turn := flock.New(path + ".prequeue.lock")
-	locked, err := turn.TryLock()
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	waiting := make(chan struct{})
+	noticeDone := make(chan struct{})
+	go func() {
+		defer close(noticeDone)
+		timer := time.NewTimer(10 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			fmt.Fprintln(r.Stderr, "graft: gate: waiting for another go fix check before the queue")
+		case <-waiting:
+		}
+	}()
+	locked, err := turn.TryLockContext(waitCtx, 100*time.Millisecond)
+	close(waiting)
+	<-noticeDone
 	if err != nil {
 		return nil, fmt.Errorf("locking %s: %w", turn.Path(), err)
 	}
 	if !locked {
-		return nil, nil
+		return nil, ctx.Err()
 	}
 	return turn.Unlock, nil
 }
