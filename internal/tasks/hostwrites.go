@@ -157,29 +157,35 @@ root=$(CDPATH= cd -P -- "$r" && pwd -P) || exit 125
 r=$root
 git_indexes=$g/git-indexes
 : >"$git_indexes" || exit 125
+ge=$m.ge
+: >"$ge" || exit 125
+git_failed=
 if [ "$ignore_git_index" = yes ]; then
-  find "$root" -name .git -print >"$x" 2>"$e" || exit 125
-  while IFS= read -r dotgit; do
-    git_dir=
-    if [ -d "$dotgit" ]; then
-      git_dir=$(realpath -m -- "$dotgit") || exit 125
-    elif [ -f "$dotgit" ]; then
-      IFS= read -r git_file <"$dotgit" || git_file=
-      case "$git_file" in
-        'gitdir: '*)
-          git_dir=${git_file#gitdir: }
-          case "$git_dir" in
-            /*) ;;
-            *) git_dir=$(dirname -- "$dotgit")/$git_dir;;
-          esac
-          git_dir=$(realpath -m -- "$git_dir") || exit 125;;
+  if find "$root" -name .git -print >"$x" 2>"$ge"; then
+    while IFS= read -r dotgit; do
+      git_dir=
+      if [ -d "$dotgit" ]; then
+        git_dir=$(realpath -m -- "$dotgit" 2>>"$ge") || { git_failed="find git"; break; }
+      elif [ -f "$dotgit" ]; then
+        IFS= read -r git_file <"$dotgit" || git_file=
+        case "$git_file" in
+          'gitdir: '*)
+            git_dir=${git_file#gitdir: }
+            case "$git_dir" in
+              /*) ;;
+              *) git_dir=$(dirname -- "$dotgit")/$git_dir;;
+            esac
+            git_dir=$(realpath -m -- "$git_dir" 2>>"$ge") || { git_failed="find git"; break; };;
+        esac
+      fi
+      case "$git_dir" in
+        "$root"|"${root%/}"/*)
+          printf '%s\n' "$(escape_find_pattern "$git_dir/index")" "$(escape_find_pattern "$git_dir/index.lock")" >>"$git_indexes";;
       esac
-    fi
-    case "$git_dir" in
-      "$root"|"${root%/}"/*)
-        printf '%s\n' "$(escape_find_pattern "$git_dir/index")" "$(escape_find_pattern "$git_dir/index.lock")" >>"$git_indexes";;
-    esac
-  done <"$x"
+    done <"$x"
+  else
+    git_failed="find git"
+  fi
 fi
 find_tree() {
   mode=$1
@@ -202,6 +208,7 @@ q=$?; sort "$x" >"$b" 2>>"$e"; z=$?
 failed=
 [ "$q" -eq 0 ] || failed="find before"
 [ "$z" -eq 0 ] || failed="$failed sort before"
+[ -z "$git_failed" ] || failed="$git_failed${failed:+ $failed}"
 sleep 0.05
 "$@"
 c=$?
@@ -235,6 +242,7 @@ if [ -z "$failed" ]; then
 fi
 if [ -n "$failed" ]; then
   printf 'listing failed:%s\n' "$failed" >"$l"
+  [ ! -s "$ge" ] || cat "$ge" >>"$l"
   [ ! -s "$e" ] || cat "$e" >>"$l"
 else
   sort -u "$l" >"$o" 2>"$e"; q=$?

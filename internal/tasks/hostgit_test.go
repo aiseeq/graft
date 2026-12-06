@@ -192,6 +192,64 @@ func TestExecHeavyNestedGitIndexWritesAreIgnored(t *testing.T) {
 	}
 }
 
+func TestExecHeavyNestedGitFileIndexWritesAreIgnored(t *testing.T) {
+	p := newPCFirst(t)
+	nested := filepath.Join(p.root, "vendor", "lib")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seedGitIndexForRefresh(t, nested)
+	// A submodule's .git file names its Git directory relative to itself.
+	store := filepath.Join(p.root, ".gitstore", "lib")
+	if err := os.MkdirAll(filepath.Dir(store), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(nested, ".git"), store); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, ".git"), []byte("gitdir: ../../.gitstore/lib\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "/usr/bin:/bin")
+	setPCFirstRemoteRun(t, []string{"bash", p.snapshotRun, "--with-git", "--tree", "{root}", "--"})
+	enablePCFirstGit(t)
+	var stderr bytes.Buffer
+	for range 2 {
+		r := p.runner(&config.Config{}, io.Discard, &stderr)
+		if err := r.Exec(context.Background(), p.root, []string{"git", "-C", "vendor/lib", "status", "--porcelain"}, true, false); err != nil {
+			t.Fatalf("exec: %v\n%s", err, stderr.String())
+		}
+	}
+	if p.callCount(t) != 2 || p.admitted != 0 || strings.Contains(stderr.String(), "wrote files there:") {
+		t.Fatalf("host calls=%d admissions=%d stderr=%q", p.callCount(t), p.admitted, stderr.String())
+	}
+}
+
+func TestExecHeavyGitDirectoryListingFailureRunsHere(t *testing.T) {
+	p := newPCFirst(t)
+	setPCFirstRemoteRun(t, []string{"sh", p.run, "--tree", "{root}", "--"})
+	enablePCFirstGit(t)
+	locked := filepath.Join(p.root, "locked")
+	if err := os.MkdirAll(filepath.Join(locked, "inner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(locked, 0o755); err != nil {
+			t.Error(err)
+		}
+	})
+	var stderr bytes.Buffer
+	err := p.runner(&config.Config{}, io.Discard, &stderr).Exec(context.Background(), p.root, []string{"sh", "-c", "echo STEP-RAN >&2"}, true, false)
+	out := stderr.String()
+	if err != nil || !strings.Contains(out, "listing failed:find git") || !strings.Contains(out, "locked") ||
+		strings.Contains(out, "path broken") || strings.Count(out, "STEP-RAN") != 2 {
+		t.Fatalf("err=%v calls=%d stderr=%q", err, p.callCount(t), out)
+	}
+}
+
 func TestExecHeavyGitWorktreeIndexWritesAreIgnored(t *testing.T) {
 	p := newPCFirst(t)
 	seedGitIndexForRefresh(t, p.root)
