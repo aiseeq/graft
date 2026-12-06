@@ -54,6 +54,11 @@ func preQueueRunner(t *testing.T) *Runner {
 	checkMachineBusy = func(context.Context, string, string, userconfig.MachineLoad, string, io.Writer) (bool, error) {
 		return true, nil
 	}
+	// The machine's real load must not decide a test: a busy machine skips
+	// the turn, and its notice reaches the same writer as the waiting one.
+	oldPreQueueBusy := preQueueBusy
+	t.Cleanup(func() { preQueueBusy = oldPreQueueBusy })
+	preQueueBusy = func(context.Context, *Runner) (string, error) { return "", nil }
 	r := NewRunner(root, &config.Config{
 		GoFmt: config.GoFmt{Enabled: new(false)},
 		Gate:  []config.Step{{Argv: []string{"/bin/true"}, Source: "synthetic gate step"}},

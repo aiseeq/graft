@@ -4,17 +4,30 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
+	_ "time/tzdata" // the child's zone does not depend on the machine's zone database
 
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
 func TestStatsAllDefaultMatchesGolden(t *testing.T) {
-	previousLocal := time.Local
-	time.Local = time.FixedZone("CET", 60*60)
-	t.Cleanup(func() { time.Local = previousLocal })
+	if os.Getenv("GRAFT_TEST_STATS_GOLDEN_ZONE") == "" {
+		// The output shows local times. A child process in a fixed zone keeps
+		// the test off time.Local, which goroutines of other tests read.
+		cmd := exec.Command(os.Args[0], "-test.run=^TestStatsAllDefaultMatchesGolden$", "-test.count=1", "-test.v")
+		cmd.Env = append(os.Environ(), "GRAFT_TEST_STATS_GOLDEN_ZONE=1", "TZ=Etc/GMT-1")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !bytes.Contains(out, []byte("--- PASS: TestStatsAllDefaultMatchesGolden")) {
+			t.Fatalf("the golden check in zone Etc/GMT-1: %v\n%s", err, out)
+		}
+		return
+	}
+	if zone, offset := time.Now().Zone(); offset != 60*60 {
+		t.Fatalf("the child runs in zone %s (%+ds), want Etc/GMT-1", zone, offset)
+	}
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
 	path := filepath.Join(cache, "graft", "stats.jsonl")
