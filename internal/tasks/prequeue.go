@@ -162,6 +162,10 @@ func (r *Runner) changedGoPaths() (map[string]bool, error) {
 func (r *Runner) preQueueGoFix(ctx context.Context, fixes []*gateStep, changed map[string]bool, f *frame) error {
 	unlock, err := r.preQueueTurn(ctx)
 	if ctx.Err() != nil {
+		if unlock != nil {
+			// A turn taken as the context ended is given back at once.
+			return errors.Join(ctx.Err(), unlock())
+		}
 		return ctx.Err()
 	}
 	if err != nil {
@@ -301,6 +305,10 @@ func (r *Runner) preQueueTurn(ctx context.Context) (func() error, error) {
 	close(waiting)
 	<-noticeDone
 	r.Waited("prequeue turn", time.Since(waitStart))
+	if err == nil && locked {
+		// Taken at the limit is still taken: the caller unlocks it.
+		return turn.Unlock, nil
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -312,10 +320,7 @@ func (r *Runner) preQueueTurn(ctx context.Context) (func() error, error) {
 	if err != nil {
 		return nil, fmt.Errorf("locking the machine's go fix turn: %w", err)
 	}
-	if !locked {
-		return nil, errors.New("locking the machine's go fix turn: lock was not acquired")
-	}
-	return turn.Unlock, nil
+	return nil, errors.New("locking the machine's go fix turn: lock was not acquired")
 }
 
 // goFmtFailure is the failure of the gofmt step over files, sorted.

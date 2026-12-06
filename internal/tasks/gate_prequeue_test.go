@@ -481,14 +481,10 @@ func TestGatePreQueueWaitsForGoFixTurn(t *testing.T) {
 }
 
 func TestGatePreQueueBusyReasonClasses(t *testing.T) {
-	testProbeSkipReasons(t)
+	testPreQueueSkipReasons(t)
 }
 
-func TestProbeSkipReasons(t *testing.T) {
-	testProbeSkipReasons(t)
-}
-
-func testProbeSkipReasons(t *testing.T) {
+func testPreQueueSkipReasons(t *testing.T) {
 	for _, why := range []string{loadgate.WhyIO, loadgate.WhyWriteback, loadgate.WhySwap, loadgate.WhyQuiet} {
 		t.Run(why, func(t *testing.T) {
 			r, _ := preQueueFakeGo(t, "clean")
@@ -512,7 +508,7 @@ func testProbeSkipReasons(t *testing.T) {
 	}
 }
 
-func TestProbeHungHolder(t *testing.T) {
+func TestGatePreQueueHungHolder(t *testing.T) {
 	r, _ := preQueueFakeGo(t, "diff")
 	oldTimeout := preQueueGoFixTimeout
 	t.Cleanup(func() { preQueueGoFixTimeout = oldTimeout })
@@ -887,5 +883,92 @@ func TestGatePreQueueChangedListErrorRecorded(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "graft: gate: go fix not checked before the queue: listing changed files:") {
 		t.Errorf("stderr = %q, want changed-file listing error", stderr.String())
+	}
+}
+
+// A turn freed within the limit but seen only after it, behind a slow
+// waiting notice, is still taken: preQueueTurn hands it back to unlock.
+func TestGatePreQueueTurnTakenAtTheLimitIsReturned(t *testing.T) {
+	r := preQueueRunner(t)
+	oldTimeout := preQueueGoFixTimeout
+	t.Cleanup(func() { preQueueGoFixTimeout = oldTimeout })
+	preQueueGoFixTimeout = 100 * time.Millisecond
+	oldDelay := preQueueWaitNoticeDelay
+	t.Cleanup(func() { preQueueWaitNoticeDelay = oldDelay })
+	preQueueWaitNoticeDelay = time.Millisecond
+	oldBusy := preQueueBusy
+	t.Cleanup(func() { preQueueBusy = oldBusy })
+	preQueueBusy = func(context.Context, *Runner) (string, error) { return "", nil }
+	path, err := loadLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	other := flock.New(path + ".prequeue.lock")
+	if ok, err := other.TryLock(); err != nil || !ok {
+		t.Fatalf("lock: %v %v", ok, err)
+	}
+	w := preQueueBlockingWriter{started: make(chan struct{}), resume: make(chan struct{})}
+	r.Stderr = w
+	type result struct {
+		unlock func() error
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() { u, err := r.preQueueTurn(context.Background()); done <- result{u, err} }()
+	select {
+	case <-w.started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("waiting notice never started")
+	}
+	if err := other.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	// The notice ends after the 200 ms limit; the lock was free well before.
+	time.Sleep(400 * time.Millisecond)
+	close(w.resume)
+	res := <-done
+	if res.err != nil || res.unlock == nil {
+		t.Fatalf("preQueueTurn = unlock %v, %v; want the taken turn", res.unlock != nil, res.err)
+	}
+	if err := res.unlock(); err != nil {
+		t.Fatal(err)
+	}
+	probe := flock.New(path + ".prequeue.lock")
+	if ok, err := probe.TryLock(); err != nil || !ok {
+		t.Fatalf("turn not free after unlock: %v %v", ok, err)
+	}
+	if err := probe.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A turn taken while the context ends is given back: the next gate does not
+// wait for a lock nobody uses.
+func TestGatePreQueueCanceledCheckGivesTurnBack(t *testing.T) {
+	r := preQueueRunner(t)
+	oldBusy := preQueueBusy
+	t.Cleanup(func() { preQueueBusy = oldBusy })
+	preQueueBusy = func(context.Context, *Runner) (string, error) { return "", nil }
+	path, err := loadLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.preQueueGoFix(ctx, nil, nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("preQueueGoFix = %v, want context.Canceled", err)
+	}
+	probe := flock.New(path + ".prequeue.lock")
+	if ok, err := probe.TryLock(); err != nil || !ok {
+		t.Fatalf("turn still taken after a canceled check: %v %v", ok, err)
+	}
+	if err := probe.Unlock(); err != nil {
+		t.Fatal(err)
 	}
 }
