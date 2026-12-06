@@ -71,6 +71,17 @@ func TestMain(m *testing.M) {
 	if runTempDirTestHelper() {
 		return
 	}
+	// The caller's git variables (identity, dates, trace, attributes, config,
+	// GIT_DIR) would reach every fixture command, not only the graft under
+	// test: the fixtures build their histories without them.
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "GIT_") {
+			if err := os.Unsetenv(name); err != nil {
+				fmt.Fprintln(os.Stderr, "integration git environment:", err)
+				os.Exit(1)
+			}
+		}
+	}
 	code, err := setup(m)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "integration setup:", err)
@@ -298,7 +309,10 @@ func isolatedEnv(gitconfig, userConfig, cache string) ([]string, error) {
 	var env []string
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, "GIT_AUTHOR_") || strings.HasPrefix(name, "GIT_COMMITTER_") || strings.HasPrefix(name, "GIT_CONFIG") {
+		// Every inherited git variable (trace, attributes, identity, config) and
+		// every graft variable but the test task's own GRAFT_TEST_* can change
+		// what a fixture commits or how the graft under test behaves.
+		if strings.HasPrefix(name, "GIT_") || (strings.HasPrefix(name, "GRAFT_") && !strings.HasPrefix(name, "GRAFT_TEST_")) {
 			continue
 		}
 		if !slices.ContainsFunc(drop, func(d string) bool { return envname.Same("linux", d, name) }) {
