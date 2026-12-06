@@ -2814,10 +2814,20 @@ func (r *Runner) placeGateStep(ctx context.Context, s config.Step, t *config.Tas
 // with the gate's other steps here or sent to the host.
 func (r *Runner) prepareGateStep(ctx context.Context, s config.Step, t *config.Task, args []string, builtin bool) (func(error) error, error) {
 	frame := r.frames[len(r.frames)-1]
+	wasRemote, remote, started, err := r.admitGateStep(ctx, frame, s, t, builtin)
+	if err != nil {
+		return nil, err
+	}
+	return func(stepErr error) error {
+		return r.finishGateStep(ctx, frame, wasRemote, remote, started, stepErr, s, t, args, builtin)
+	}, nil
+}
+
+func (r *Runner) admitGateStep(ctx context.Context, frame *frame, s config.Step, t *config.Task, builtin bool) (bool, bool, time.Time, error) {
 	wasRemote := frame.remote
 	remote, cheaperReason, remoteBroken, err := r.chooseGateStepPlacement(ctx, s, t, frame.task, builtin)
 	if err != nil {
-		return nil, err
+		return wasRemote, false, time.Time{}, err
 	}
 	if remoteBroken {
 		// The path broke on an earlier step of this gate.
@@ -2840,45 +2850,47 @@ func (r *Runner) prepareGateStep(ctx context.Context, s config.Step, t *config.T
 		if err := r.enterSplit(ctx, frame.task, taskMemoryMax(t), taskMemoryHigh(t), false); err != nil {
 			frame.remote = wasRemote
 			frame.stepHere = ""
-			return nil, err
+			return wasRemote, remote, started, err
 		}
 	}
-	return func(stepErr error) error {
-		hostWroteStep := false
-		if remote && stepErr == nil && r.gateCosts != nil {
-			elapsed := time.Since(started).Seconds()
-			if elapsed > 0 && (!r.gateCosts.hasFee || elapsed < r.gateCosts.fee) {
-				r.gateCosts.fee, r.gateCosts.hasFee = elapsed, true
-			}
+	return wasRemote, remote, started, nil
+}
+
+func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, remote bool, started time.Time, stepErr error, s config.Step, t *config.Task, args []string, builtin bool) error {
+	hostWroteStep := false
+	if remote && stepErr == nil && r.gateCosts != nil {
+		elapsed := time.Since(started).Seconds()
+		if elapsed > 0 && (!r.gateCosts.hasFee || elapsed < r.gateCosts.fee) {
+			r.gateCosts.fee, r.gateCosts.hasFee = elapsed, true
 		}
-		if hw, line := r.takeHostWrote(frame.task); hw.why != "" {
-			hostWroteStep = true
-			// The host works: only this step runs here, the files it
-			// writes are wanted here.
-			fmt.Fprintln(r.Stderr, line)
-			stepErr = r.rerunGateStepHere(ctx, frame, hw.why, s, t, args, builtin)
+	}
+	if hw, line := r.takeHostWrote(frame.task); hw.why != "" {
+		hostWroteStep = true
+		// The host works: only this step runs here, the files it
+		// writes are wanted here.
+		fmt.Fprintln(r.Stderr, line)
+		stepErr = r.rerunGateStepHere(ctx, frame, hw.why, s, t, args, builtin)
+	}
+	if remote && r.remoteBrokenReason != "" {
+		reason := r.remoteBrokenReason
+		r.remoteBrokenReason = ""
+		// The gate's later go steps run here: the path is broken. A write
+		// already announced this step's local rerun, so do not print a
+		// second running-here notice for the same step.
+		r.remoteDown = reason
+		if !hostWroteStep {
+			fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", frame.task, r.remoteHeavy.Host, reason)
+			r.markGateReason(frame.task)
 		}
-		if remote && r.remoteBrokenReason != "" {
-			reason := r.remoteBrokenReason
-			r.remoteBrokenReason = ""
-			// The gate's later go steps run here: the path is broken. A write
-			// already announced this step's local rerun, so do not print a
-			// second running-here notice for the same step.
-			r.remoteDown = reason
-			if !hostWroteStep {
-				fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", frame.task, r.remoteHeavy.Host, reason)
-				r.markGateReason(frame.task)
-			}
-			if err := r.journalRemoteBroken(frame.task, reason); err != nil {
-				stepErr = errors.Join(stepErr, err)
-			} else if !hostWroteStep {
-				stepErr = r.rerunGateStepHere(ctx, frame, r.remoteHeavy.Host+" path broken: "+reason, s, t, args, builtin)
-			}
+		if err := r.journalRemoteBroken(frame.task, reason); err != nil {
+			stepErr = errors.Join(stepErr, err)
+		} else if !hostWroteStep {
+			stepErr = r.rerunGateStepHere(ctx, frame, r.remoteHeavy.Host+" path broken: "+reason, s, t, args, builtin)
 		}
-		frame.remote = wasRemote
-		frame.stepHere = ""
-		return stepErr
-	}, nil
+	}
+	frame.remote = wasRemote
+	frame.stepHere = ""
+	return stepErr
 }
 
 // rerunGateStepHere runs the gate's step s here for why, admitted with the

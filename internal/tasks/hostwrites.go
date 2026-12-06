@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -498,10 +500,15 @@ func (r *Runner) hostWroteMemoryKey(step config.Step, task string) string {
 	case step.Shell != "":
 		identity = append([]byte("shell\x00"), step.Shell...)
 	case len(step.Argv) != 0:
-		identity, _ = json.Marshal(struct {
+		encoded, err := json.Marshal(struct {
 			Kind string   `json:"kind"`
 			Argv []string `json:"argv"`
 		}{Kind: "argv", Argv: step.Argv})
+		if err != nil {
+			identity = append([]byte("argv-encoding-error\x00"), err.Error()...)
+		} else {
+			identity = encoded
+		}
 	default:
 		identity = append([]byte("source\x00"), step.Source...)
 	}
@@ -509,7 +516,7 @@ func (r *Runner) hostWroteMemoryKey(step config.Step, task string) string {
 	return r.project() + "\x00" + task + "\x00sha256:" + hex.EncodeToString(sum[:])
 }
 
-func (r *Runner) legacyHostWroteMemoryKey(step config.Step, task string) string {
+func (r *Runner) stepTextHostWroteMemoryKey(step config.Step, task string) string {
 	source := step.Source
 	if source == "" {
 		source = strings.Join(step.Argv, " ")
@@ -523,7 +530,8 @@ func (r *Runner) legacyHostWroteMemoryKey(step config.Step, task string) string 
 
 func (r *Runner) hostWroteTaskName(task *config.Task) string {
 	if task != nil && r.Config != nil {
-		for name, configured := range r.Config.Tasks {
+		for _, name := range slices.Sorted(maps.Keys(r.Config.Tasks)) {
+			configured := r.Config.Tasks[name]
 			if configured == task {
 				return name
 			}
@@ -548,7 +556,7 @@ func (r *Runner) hostWroteBefore(s config.Step, t *config.Task) string {
 	if why := r.hostWroteMemory[key]; why != "" {
 		return why
 	}
-	legacy := r.legacyHostWroteMemoryKey(s, r.hostWroteTaskName(t))
+	legacy := r.stepTextHostWroteMemoryKey(s, r.hostWroteTaskName(t))
 	if why := r.hostWroteMemory[legacy]; why != "" {
 		return why
 	}

@@ -1,6 +1,7 @@
 package testdb
 
 import (
+	"crypto/subtle"
 	"errors"
 	"maps"
 	"net/url"
@@ -41,7 +42,7 @@ func databaseDSN(source, name string) (string, error) {
 	if err != nil {
 		return "", errDSNDatabase
 	}
-	if got.Database != name || got.User != want.User || got.Password != want.Password ||
+	if got.Database != name || got.User != want.User || subtle.ConstantTimeCompare([]byte(got.Password), []byte(want.Password)) != 1 ||
 		got.Host != want.Host || got.Port != want.Port || len(got.Fallbacks) != len(want.Fallbacks) ||
 		!maps.Equal(got.RuntimeParams, want.RuntimeParams) {
 		return "", errDSNDatabase

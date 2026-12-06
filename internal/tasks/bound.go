@@ -277,42 +277,52 @@ func interpreterScriptArg(interpreter string, args []string) string {
 		if !strings.HasPrefix(arg, "-") {
 			return arg
 		}
-		switch {
-		case interpreter == "python" || strings.HasPrefix(interpreter, "python"):
-			if arg == "-c" || strings.HasPrefix(arg, "-c") || arg == "-m" {
-				return ""
-			}
-			if arg == "-W" || arg == "-X" {
-				i++
-			}
-		case interpreter == "node":
-			if arg == "-e" || arg == "--eval" || arg == "-p" || arg == "--print" {
-				return ""
-			}
-			if arg == "-r" || arg == "--require" || arg == "--import" || arg == "--loader" || arg == "--conditions" {
-				i++
-			}
-		case interpreter == "perl":
-			if arg == "-e" || arg == "-E" || strings.HasPrefix(arg, "-e") || strings.HasPrefix(arg, "-E") {
-				return ""
-			}
-			if arg == "-I" || arg == "-M" || arg == "-m" || arg == "-C" || arg == "-0" || arg == "-F" {
-				i++
-			}
-		case interpreter == "ruby":
-			if arg == "-e" || strings.HasPrefix(arg, "-e") {
-				return ""
-			}
-			if arg == "-I" || arg == "-r" || arg == "-C" || arg == "-E" || arg == "-F" || arg == "-W" {
-				i++
-			}
-		default:
-			if arg == "--eval" || arg == "--print" {
-				return ""
-			}
+		inline, takesValue := interpreterOption(interpreter, arg)
+		if inline {
+			return ""
+		}
+		if takesValue {
+			i++
 		}
 	}
 	return ""
+}
+
+func interpreterOption(interpreter, arg string) (inline, takesValue bool) {
+	switch {
+	case interpreter == "python" || strings.HasPrefix(interpreter, "python"):
+		return pythonOption(arg)
+	case interpreter == "node":
+		return nodeOption(arg)
+	case interpreter == "perl":
+		return perlOption(arg)
+	case interpreter == "ruby":
+		return rubyOption(arg)
+	default:
+		return arg == "--eval" || arg == "--print", false
+	}
+}
+
+func pythonOption(arg string) (inline, takesValue bool) {
+	return arg == "-c" || strings.HasPrefix(arg, "-c") || arg == "-m", arg == "-W" || arg == "-X"
+}
+
+func nodeOption(arg string) (inline, takesValue bool) {
+	inline = arg == "-e" || arg == "--eval" || arg == "-p" || arg == "--print"
+	takesValue = arg == "-r" || arg == "--require" || arg == "--import" || arg == "--loader" || arg == "--conditions"
+	return inline, takesValue
+}
+
+func perlOption(arg string) (inline, takesValue bool) {
+	inline = arg == "-e" || arg == "-E" || strings.HasPrefix(arg, "-e") || strings.HasPrefix(arg, "-E")
+	takesValue = arg == "-I" || arg == "-M" || arg == "-m" || arg == "-C" || arg == "-0" || arg == "-F"
+	return inline, takesValue
+}
+
+func rubyOption(arg string) (inline, takesValue bool) {
+	inline = arg == "-e" || strings.HasPrefix(arg, "-e")
+	takesValue = arg == "-I" || arg == "-r" || arg == "-C" || arg == "-E" || arg == "-F" || arg == "-W"
+	return inline, takesValue
 }
 
 // scriptDirs are the ways a script names its own directory.
@@ -331,7 +341,11 @@ func (r *Runner) boundFileDepth(name, path, dir string, depth int, seen map[stri
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(dir, path)
 	}
-	path, _ = filepath.Abs(path)
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return name + ": resolving " + path + " for what it needs: " + err.Error()
+	}
+	path = absolute
 	path = filepath.Clean(path)
 	if seen[path] {
 		return ""
@@ -357,6 +371,10 @@ func (r *Runner) boundFileDepth(name, path, dir string, depth int, seen map[stri
 	if depth >= scriptDepthLimit {
 		return ""
 	}
+	return r.boundFileChildren(name, path, text, dir, depth, seen)
+}
+
+func (r *Runner) boundFileChildren(name, path, text, dir string, depth int, seen map[string]bool) string {
 	// Follow plainly sourced files and scripts the shell starts. Source
 	// paths are relative to the script; launched paths are relative to dir.
 	for _, d := range scriptDirs {
