@@ -4636,6 +4636,10 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		if adm.ReserveStart != nil {
 			start = adm.ReserveStart
 		}
+	} else {
+		// A heavy task started inside another heavy task of this graft is
+		// admitted by the outer one; it names its own start all the same.
+		fmt.Fprintf(r.Stderr, "graft: %s: heavy, admitted after 0.000s\n", name)
 	}
 	if err := r.holdCeiling(ctx, name, memoryMax, memoryHigh); err != nil {
 		return nil, err

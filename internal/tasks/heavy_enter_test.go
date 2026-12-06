@@ -248,6 +248,25 @@ func TestHeavyAdmissionNoticeWithInheritedAdmission(t *testing.T) {
 	}
 }
 
+// TestHeavyAdmissionNoticeInsideHeavyTask: a heavy task started by another
+// heavy task of the same graft prints its own admitted line.
+func TestHeavyAdmissionNoticeInsideHeavyTask(t *testing.T) {
+	m := newHeavyMachine(t, scopeRefused)
+	var stderr bytes.Buffer
+	r := m.runner(&stderr)
+	r.heavy = 1
+	leave, err := r.enterHeavy(context.Background(), "inner", "", "")
+	if err != nil {
+		t.Fatalf("enterHeavy: %v", err)
+	}
+	if got := stderr.String(); !strings.Contains(got, "graft: inner: heavy, admitted after 0.000s\n") {
+		t.Fatalf("nested heavy notice %q; want zero-duration notice", got)
+	}
+	if err := leave(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestHeavyTaskPanicInPlacementGivesAdmissionUp: a panic while the task is
 // placed, recovered above, leaves no held reserve or admission behind.
 func TestHeavyTaskPanicInPlacementGivesAdmissionUp(t *testing.T) {
