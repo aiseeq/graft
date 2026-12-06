@@ -2,6 +2,7 @@ package testdb
 
 import (
 	"errors"
+	"maps"
 	"net/url"
 	"strings"
 
@@ -18,9 +19,38 @@ func (db *DB) config(name string) *pgx.ConnConfig {
 	return cfg
 }
 
+// errDSNDatabase is a source DSN whose text cannot name another database
+// without changing its other settings, such as key=value text that ends in an
+// empty value or a backslash.
+var errDSNDatabase = errors.New("cannot name a test copy in this DSN without changing its other settings; end a key=value DSN with a complete, non-empty value")
+
 // databaseDSN keeps the caller's connection options intact while changing
-// only the database selected for a test copy.
+// only the database selected for a test copy. The result is parsed back: it
+// must name the copy and keep every other setting of the source, so a test
+// never gets the source database.
 func databaseDSN(source, name string) (string, error) {
+	dsn, err := replaceDatabase(source, name)
+	if err != nil {
+		return "", err
+	}
+	want, err := pgx.ParseConfig(source)
+	if err != nil {
+		return "", errInvalidDSN
+	}
+	got, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return "", errDSNDatabase
+	}
+	if got.Database != name || got.User != want.User || got.Password != want.Password ||
+		got.Host != want.Host || got.Port != want.Port || len(got.Fallbacks) != len(want.Fallbacks) ||
+		!maps.Equal(got.RuntimeParams, want.RuntimeParams) {
+		return "", errDSNDatabase
+	}
+	return dsn, nil
+}
+
+// replaceDatabase is source with only its database changed to name.
+func replaceDatabase(source, name string) (string, error) {
 	if strings.HasPrefix(source, "postgres://") || strings.HasPrefix(source, "postgresql://") {
 		u, err := url.Parse(source)
 		if err != nil {

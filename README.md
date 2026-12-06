@@ -2266,7 +2266,10 @@ func TestOrders(t *testing.T) {
 ```
 
 `TEST_DB_DSN` names the source, the database `migrate` brings up; its name
-must contain `test` and end in `_source`, say `app_test_source`. The package
+must contain `test` and end in `_source`, say `app_test_source`. It is a URL
+or key=value text; `NewDSN` returns it with only the database changed, and
+refuses key=value text that ends in an empty value or a backslash, where an
+added database name would be read as that value. The package
 copies it once into `app_test_template` and makes the copies
 `app_test_<test>_<owner>p<random>` from the template; a binary that finds the
 version in the source's `schema_migrations` changed rebuilds the template
