@@ -40,6 +40,54 @@ func setPCFirstRemoteRun(t *testing.T, run []string) {
 	writeTestFile(t, path, data)
 }
 
+// setPCFirstLinkedSnapshotRun returns the host copy through a root or parent
+// symlink, like a transfer script that switches a current directory.
+func setPCFirstLinkedSnapshotRun(t *testing.T, p *pcFirst, link string, withGit bool) {
+	t.Helper()
+	script := filepath.Join(filepath.Dir(p.snapshotRun), "linked-snapshot.sh")
+	writeTestFile(t, script, `set -e
+with_git=
+if [ "$1" = --with-git ]; then with_git=1; shift; fi
+root=$2
+shift 3
+{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'
+real=$(mktemp -d)
+link_root=
+link_parent=
+trap 'rm -rf "$real" "$link_parent" "$link_root"' EXIT
+cp -a "$root/." "$real/"
+[ -n "$with_git" ] || rm -rf "$real/.git"
+`)
+	data := readTestFile(t, script)
+	if link == "root" {
+		data += `link_root=$real.link
+ln -s "$real" "$link_root"
+host_root=$link_root
+`
+	} else if link == "parent" {
+		data += `link_parent=$(mktemp -d).link
+rmdir "${link_parent%.link}"
+ln -s "$(dirname "$real")" "$link_parent"
+host_root=$link_parent/$(basename "$real")
+`
+	} else {
+		t.Fatalf("unknown linked snapshot mode %q", link)
+	}
+	data += `args=("$@")
+for i in "${!args[@]}"; do
+  if [ "${args[$i]}" = "$root" ]; then args[$i]="$host_root"; fi
+done
+cd "$host_root"
+"${args[@]}"
+`
+	writeTestFile(t, script, data)
+	run := []string{"bash", script, "--tree", "{root}", "--"}
+	if withGit {
+		run = []string{"bash", script, "--with-git", "--tree", "{root}", "--"}
+	}
+	setPCFirstRemoteRun(t, run)
+}
+
 // stepRecords are the step records of the stats.
 func stepRecords(t *testing.T) []stats.Record {
 	t.Helper()
@@ -113,6 +161,22 @@ func TestExecHeavyWritingOnHostRunsHere(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExecHeavyHostRootSymlinkWriteRunsHere(t *testing.T) {
+	p := newPCFirst(t)
+	setPCFirstLinkedSnapshotRun(t, p, "root", false)
+	var stderr bytes.Buffer
+	argv := []string{"sh", "-c", `a=to; b=uch; "$a$b" newfile`}
+	if err := p.runner(&config.Config{}, io.Discard, &stderr).Exec(context.Background(), p.root, argv, true, false); err != nil {
+		t.Fatalf("exec: %v\n%s", err, stderr.String())
+	}
+	if p.callCount(t) != 1 || p.admitted != 1 || !strings.Contains(stderr.String(), "wrote files there:") || !strings.Contains(stderr.String(), "newfile") {
+		t.Fatalf("host calls=%d admissions=%d stderr=%q", p.callCount(t), p.admitted, stderr.String())
+	}
+	if got := readTestFile(t, filepath.Join(p.root, "newfile")); got != "" {
+		t.Fatalf("host write was not repeated here: newfile=%q", got)
 	}
 }
 

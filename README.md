@@ -636,10 +636,13 @@ remote_heavy:
 
 Graft then skips the checks for `git` and `.git` in script text, leaves the
 step's Git on `PATH` as provided by the host, and ignores remembered Git
-lookups. The wrapper excludes `.git/index` and `.git/index.lock` from host
-write detection, but other Git metadata changes count as writes and make the
-step run here. Steps that read the metadata follow the ordinary placement
-rules.
+lookups. The wrapper excludes `index` and `index.lock` in Git directories
+inside the copied tree, including nested repositories and Git directories
+named by an in-tree `.git` file. Other Git metadata changes count as writes
+and make the step run here. A `.git` file that points to a Git directory
+outside the copied tree is the boundary: writes in that external directory
+are not visible to host write detection. Steps that read the metadata follow
+the ordinary placement rules.
 
 A step's writes stay on the host. For an exec or a task without `remote:`,
 the wrapper lists files in the tree whose status changed since a stamp

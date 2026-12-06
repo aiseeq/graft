@@ -153,35 +153,47 @@ m=$g/stamp
 l=$m.l; b=$m.b; a=$m.a; o=$m.o; x=$m.x; y=$m.y; e=$m.e
 pg=$(escape_find_pattern "$g")
 : >"$l"; : >"$b"; : >"$a"; : >"$o"; : >"$x"; : >"$y"; : >"$e"
-git_index=; git_index_lock=
+root=$(CDPATH= cd -P -- "$r" && pwd -P) || exit 125
+r=$root
+git_indexes=$g/git-indexes
+: >"$git_indexes" || exit 125
 if [ "$ignore_git_index" = yes ]; then
-  root=$(CDPATH= cd -P -- "$r" && pwd -P) || exit 125
-  git_dir=$root/.git
-  if [ -f "$git_dir" ]; then
-    IFS= read -r git_file <"$git_dir" || git_file=
-    case "$git_file" in
-      'gitdir: '*)
-        git_dir=${git_file#gitdir: }
-        case "$git_dir" in
-          /*) ;;
-          *) git_dir=$root/$git_dir;;
-        esac
-        git_dir=$(realpath -m -- "$git_dir") || exit 125;;
-      *) git_dir=;;
-    esac
-  elif [ -d "$git_dir" ]; then
-    git_dir=$(realpath -m -- "$git_dir") || exit 125
-  else
+  find "$root" -name .git -print >"$x" 2>"$e" || exit 125
+  while IFS= read -r dotgit; do
     git_dir=
-  fi
-  case "$git_dir" in
-    "$root"|"${root%/}"/*)
-      git_index=$(escape_find_pattern "$git_dir/index")
-      git_index_lock=$(escape_find_pattern "$git_dir/index.lock");;
-  esac
+    if [ -d "$dotgit" ]; then
+      git_dir=$(realpath -m -- "$dotgit") || exit 125
+    elif [ -f "$dotgit" ]; then
+      IFS= read -r git_file <"$dotgit" || git_file=
+      case "$git_file" in
+        'gitdir: '*)
+          git_dir=${git_file#gitdir: }
+          case "$git_dir" in
+            /*) ;;
+            *) git_dir=$(dirname -- "$dotgit")/$git_dir;;
+          esac
+          git_dir=$(realpath -m -- "$git_dir") || exit 125;;
+      esac
+    fi
+    case "$git_dir" in
+      "$root"|"${root%/}"/*)
+        printf '%s\n' "$(escape_find_pattern "$git_dir/index")" "$(escape_find_pattern "$git_dir/index.lock")" >>"$git_indexes";;
+    esac
+  done <"$x"
 fi
 find_tree() {
-  find "$r" \( -path "$pg" -o -path "$git_index" -o -path "$git_index_lock" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache "$@"
+  mode=$1
+  set -- \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache'
+  while IFS= read -r git_index; do
+    [ -n "$git_index" ] || continue
+    set -- "$@" -o -path "$git_index"
+  done <"$git_indexes"
+  set -- "$@" \) -prune -o ! -name .eslintcache
+  if [ "$mode" = changed ]; then
+    find "$root" "$@" ! -type d -cnewer "$m" -print
+  else
+    find "$root" "$@" -print
+  fi
 }
 sleep 0.05
 touch "$m" || { echo "graft: host: timestamp failed" >&2; exit 125; }
@@ -199,7 +211,7 @@ q=$?; sort "$x" >"$a" 2>>"$e"; z=$?
 [ "$q" -eq 0 ] || failed="$failed find after"
 [ "$z" -eq 0 ] || failed="$failed sort after"
 if [ -z "$failed" ]; then
-  find_tree ! -type d -cnewer "$m" -print >"$o" 2>"$e"
+  find_tree changed >"$o" 2>"$e"
   q=$?; [ "$q" -eq 0 ] || failed="$failed find changed"
   comm -13 "$b" "$a" >"$x" 2>>"$e"; q=$?
   [ "$q" -eq 0 ] || failed="$failed comm added"

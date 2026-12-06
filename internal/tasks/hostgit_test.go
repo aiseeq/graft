@@ -152,6 +152,46 @@ func TestExecHeavyGitMetadataIndexWritesAreIgnored(t *testing.T) {
 	}
 }
 
+func TestExecHeavyGitIndexWithParentSymlinkIsIgnored(t *testing.T) {
+	p := newPCFirst(t)
+	seedGitIndexForRefresh(t, p.root)
+	t.Setenv("PATH", "/usr/bin:/bin")
+	setPCFirstLinkedSnapshotRun(t, p, "parent", true)
+	enablePCFirstGit(t)
+	var stderr bytes.Buffer
+	for range 2 {
+		r := p.runner(&config.Config{}, io.Discard, &stderr)
+		if err := r.Exec(context.Background(), p.root, []string{"git", "status", "--porcelain"}, true, false); err != nil {
+			t.Fatalf("exec: %v\n%s", err, stderr.String())
+		}
+	}
+	if p.callCount(t) != 2 || p.admitted != 0 || strings.Contains(stderr.String(), "wrote files there:") {
+		t.Fatalf("host calls=%d admissions=%d stderr=%q", p.callCount(t), p.admitted, stderr.String())
+	}
+}
+
+func TestExecHeavyNestedGitIndexWritesAreIgnored(t *testing.T) {
+	p := newPCFirst(t)
+	nested := filepath.Join(p.root, "vendor", "lib")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seedGitIndexForRefresh(t, nested)
+	t.Setenv("PATH", "/usr/bin:/bin")
+	setPCFirstRemoteRun(t, []string{"bash", p.snapshotRun, "--with-git", "--tree", "{root}", "--"})
+	enablePCFirstGit(t)
+	var stderr bytes.Buffer
+	for range 2 {
+		r := p.runner(&config.Config{}, io.Discard, &stderr)
+		if err := r.Exec(context.Background(), p.root, []string{"git", "-C", "vendor/lib", "status", "--porcelain"}, true, false); err != nil {
+			t.Fatalf("exec: %v\n%s", err, stderr.String())
+		}
+	}
+	if p.callCount(t) != 2 || p.admitted != 0 || strings.Contains(stderr.String(), "wrote files there:") {
+		t.Fatalf("host calls=%d admissions=%d stderr=%q", p.callCount(t), p.admitted, stderr.String())
+	}
+}
+
 func TestExecHeavyGitWorktreeIndexWritesAreIgnored(t *testing.T) {
 	p := newPCFirst(t)
 	seedGitIndexForRefresh(t, p.root)
