@@ -164,6 +164,49 @@ func TestExecHeavyWritingOnHostRunsHere(t *testing.T) {
 	}
 }
 
+func TestExecHeavyMissingPassedTMPDIRStopsWithoutRemoteBroken(t *testing.T) {
+	p := newPCFirst(t)
+	tmp := filepath.Join(t.TempDir(), "missing")
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv(PassEnvEnv, "TMPDIR")
+	var stdout, stderr bytes.Buffer
+	err := p.runner(&config.Config{}, &stdout, &stderr).Exec(context.Background(), p.root, []string{"sh", "-c", "echo STEP_RAN"}, true, false)
+	if err == nil {
+		t.Fatal("exec succeeded; want the host to refuse a missing passed TMPDIR")
+	}
+	if p.callCount(t) != 1 || strings.Contains(stdout.String(), "STEP_RAN") {
+		t.Fatalf("host calls=%d stdout=%q; want one host wrapper call and no step run", p.callCount(t), stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "TMPDIR "+tmp+" passed with --env does not exist on hostA") {
+		t.Fatalf("missing TMPDIR reason absent from stderr:\n%s", stderr.String())
+	}
+	journal := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "remote-broken.jsonl")
+	if _, statErr := os.Stat(journal); !os.IsNotExist(statErr) {
+		t.Fatalf("remote-broken journal stat = %v; want no journal", statErr)
+	}
+}
+
+func TestExecHeavyPassedTMPDIRReachesHostStepUnchanged(t *testing.T) {
+	p := newPCFirst(t)
+	tmp := filepath.Join(t.TempDir(), "existing")
+	if err := os.Mkdir(tmp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv(PassEnvEnv, "TMPDIR")
+	var stdout, stderr bytes.Buffer
+	err := p.runner(&config.Config{}, &stdout, &stderr).Exec(context.Background(), p.root, []string{"sh", "-c", "printf '%s' \"$TMPDIR\""}, true, false)
+	if err != nil {
+		t.Fatalf("exec: %v\n%s", err, stderr.String())
+	}
+	if stdout.String() != tmp {
+		t.Fatalf("step TMPDIR = %q; want unchanged %q", stdout.String(), tmp)
+	}
+	if p.callCount(t) != 1 {
+		t.Fatalf("host calls=%d; want one", p.callCount(t))
+	}
+}
+
 func TestExecHeavyHostRootSymlinkWriteRunsHere(t *testing.T) {
 	p := newPCFirst(t)
 	setPCFirstLinkedSnapshotRun(t, p, "root", false)

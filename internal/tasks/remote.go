@@ -646,6 +646,22 @@ func passedEnv() []string {
 	return names
 }
 
+func appendPassedEnv(words []string, vars map[string]string, setP bool, host string) []string {
+	for _, k := range passedEnv() {
+		v, set := os.LookupEnv(k)
+		if !set {
+			continue
+		}
+		if _, own := vars[k]; !own && (k != goFlagsEnv || !setP) {
+			words = append(words, k+"="+v)
+		}
+		if k == "TMPDIR" {
+			words = append(words, "GRAFT_TMPDIR_PASSED=yes", "GRAFT_REMOTE_HOST="+host)
+		}
+	}
+	return words
+}
+
 // remoteStopGrace is how long a step on remote_heavy's host has after
 // SIGTERM to take its work off the host before it is killed.
 const remoteStopGrace = 30 * time.Second
@@ -678,13 +694,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	} else if setP {
 		flags = withoutP(flags)
 	}
-	for _, k := range passedEnv() {
-		if v, set := os.LookupEnv(k); set {
-			if _, own := vars[k]; !own && (k != goFlagsEnv || !setP) {
-				words = append(words, k+"="+v)
-			}
-		}
-	}
+	words = appendPassedEnv(words, vars, setP, r.remoteHeavy.Host)
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
 		if k != goFlagsEnv || !setP {
 			words = append(words, k+"="+vars[k])
