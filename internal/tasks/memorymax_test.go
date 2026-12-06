@@ -133,7 +133,7 @@ func TestSplitGateCeiling(t *testing.T) {
 		return iosched.Placement{Message: "memory ceiling " + req.Source + " not applied"}, nil
 	}
 	var stderr strings.Builder
-	r := &Runner{Stderr: &stderr, splitLeave: func() error { return nil }}
+	r := &Runner{Stderr: &stderr, noRepoName: true, splitLeave: func() error { return nil }}
 	for _, step := range []struct{ task, max string }{{"lint", ""}, {"test", "6G"}, {"test", "6G"}} {
 		if err := r.enterSplit(context.Background(), step.task, step.max, "", false); err != nil {
 			t.Fatal(err)
@@ -156,7 +156,7 @@ func TestMemoryHighFlagOverridesTask(t *testing.T) {
 		got = req
 		return iosched.Placement{}, nil
 	}
-	if err := (&Runner{Stderr: &bytes.Buffer{}}).holdCeiling(context.Background(), "scan", "8G", "2G"); err != nil {
+	if err := (&Runner{Stderr: &bytes.Buffer{}, noRepoName: true}).holdCeiling(context.Background(), "scan", "8G", "2G"); err != nil {
 		t.Fatal(err)
 	}
 	if got.High != "3G" || got.HighSource != outerMemoryHighSource {
@@ -169,7 +169,7 @@ func TestMemoryHighFlagOverridesTask(t *testing.T) {
 // that graft was alone in is known by; another command does not get it.
 func TestExecPassesTheHeldScopeToItsGraft(t *testing.T) {
 	t.Setenv(HeldScopeEnv, "run-7.scope")
-	r := &Runner{Root: t.TempDir(), Config: &config.Config{}, frames: []*frame{{}}}
+	r := &Runner{Root: t.TempDir(), Config: &config.Config{}, frames: []*frame{{}}, noRepoName: true}
 	held := func(inner, remote bool) bool {
 		t.Helper()
 		var remoteStderr bytes.Buffer
@@ -195,7 +195,7 @@ func TestExecPassesTheHeldScopeToItsGraft(t *testing.T) {
 		got = req
 		return iosched.Placement{}, nil
 	}
-	if err := (&Runner{Stderr: &bytes.Buffer{}}).holdCeiling(context.Background(), "inner", "", ""); err != nil {
+	if err := (&Runner{Stderr: &bytes.Buffer{}, noRepoName: true}).holdCeiling(context.Background(), "inner", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got.Held != "run-7.scope" {
@@ -215,7 +215,7 @@ func TestHoldCeilingPassesHalfMode(t *testing.T) {
 		got = req
 		return iosched.Placement{}, nil
 	}
-	r := &Runner{Stderr: &bytes.Buffer{}}
+	r := &Runner{Stderr: &bytes.Buffer{}, noRepoName: true}
 	if err := r.holdCeiling(context.Background(), "test", "", ""); err != nil {
 		t.Fatal(err)
 	}

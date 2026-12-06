@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/stats"
@@ -35,12 +36,52 @@ func seedGitHEAD(t *testing.T, dir string) string {
 	return head
 }
 
+func seedGitIndexForRefresh(t *testing.T, dir string) {
+	t.Helper()
+	parent := seedGitHEAD(t, dir)
+	writeTestFile(t, filepath.Join(dir, "tracked.txt"), "tracked\n")
+	cmd := exec.Command("git", "hash-object", "-w", "tracked.txt")
+	cmd.Dir = dir
+	blob, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git hash-object: %v", err)
+	}
+	cmd = exec.Command("git", "update-index", "--add", "--cacheinfo", "100755,"+strings.TrimSpace(string(blob))+",tracked.txt")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git update-index: %v\n%s", err, out)
+	}
+	cmd = exec.Command("git", "write-tree")
+	cmd.Dir = dir
+	tree, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git write-tree: %v", err)
+	}
+	cmd = exec.Command("git", "-c", "user.name=Probe", "-c", "user.email=probe@example.invalid", "commit-tree", strings.TrimSpace(string(tree)), "-p", parent)
+	cmd.Dir = dir
+	commit, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git commit-tree: %v", err)
+	}
+	cmd = exec.Command("git", "update-ref", "HEAD", strings.TrimSpace(string(commit)))
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git update-ref: %v\n%s", err, out)
+	}
+}
+
+func enablePCFirstGit(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml")
+	data := strings.Replace(readTestFile(t, path), "  when: always\n", "  when: always\n  git: true\n", 1)
+	writeTestFile(t, path, data)
+}
+
 func TestExecHeavyHostGitMetadata(t *testing.T) {
 	p := newPCFirst(t)
 	head := seedGitHEAD(t, p.root)
 	setPCFirstRemoteRun(t, []string{"bash", p.snapshotRun, "--with-git", "--tree", "{root}", "--"})
-	userConfig := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml")
-	writeTestFile(t, userConfig, readTestFile(t, userConfig)+"  git: true\n")
+	enablePCFirstGit(t)
 	writeTestFile(t, filepath.Join(p.root, "child.sh"), "test -d .git || exit 1\ncommand -v git\n")
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -77,6 +118,37 @@ func TestExecHeavyHostGitMetadata(t *testing.T) {
 		if rec.Host != "hostA" || rec.HostGitRule != 0 || rec.HostWroteKey != "" {
 			t.Fatalf("Git metadata step left memory or ran here: %+v", rec)
 		}
+	}
+}
+
+func TestExecHeavyGitMetadataIndexWritesAreIgnored(t *testing.T) {
+	for _, argv := range [][]string{
+		{"git", "status", "--porcelain"},
+		{"git", "diff", "--quiet"},
+		{"git", "describe", "--always", "--dirty"},
+	} {
+		t.Run(strings.Join(argv[1:], "_"), func(t *testing.T) {
+			p := newPCFirst(t)
+			seedGitIndexForRefresh(t, p.root)
+			t.Setenv("PATH", "/usr/bin:/bin")
+			setPCFirstRemoteRun(t, []string{"bash", p.snapshotRun, "--with-git", "--tree", "{root}", "--"})
+			enablePCFirstGit(t)
+			var stderr bytes.Buffer
+			for range 2 {
+				r := p.runner(&config.Config{}, io.Discard, &stderr)
+				if err := r.Exec(context.Background(), p.root, argv, true, false); err != nil {
+					t.Fatalf("exec %q: %v\n%s", argv, err, stderr.String())
+				}
+			}
+			if p.callCount(t) != 2 || p.admitted != 0 || strings.Contains(stderr.String(), "wrote files there:") || strings.Contains(stderr.String(), WhyHostGit) {
+				t.Fatalf("host calls=%d admissions=%d stderr=%q", p.callCount(t), p.admitted, stderr.String())
+			}
+			for _, rec := range stepRecords(t) {
+				if rec.Host != "hostA" || rec.HostWroteKey != "" || rec.HostGitRule != 0 {
+					t.Fatalf("git metadata created retry memory: %+v", rec)
+				}
+			}
+		})
 	}
 }
 
@@ -133,6 +205,25 @@ func TestExecHeavyGitLookupIntoTreeRunsHere(t *testing.T) {
 	}
 }
 
+func TestExecHeavyGitDirOutsideTreeStaysOnHost(t *testing.T) {
+	for name, gitDir := range map[string]string{"outside": `$(mktemp -d)/missing`, "inside": `"$PWD/.g$tail"`} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			setPCFirstRemoteRun(t, []string{"bash", p.snapshotRun, "--tree", "{root}", "--"})
+			var stderr bytes.Buffer
+			r := p.runner(&config.Config{}, io.Discard, &stderr)
+			cmd := `a=gi; b=t; tail=it; GIT_DIR=` + gitDir + ` "$a$b" rev-parse --show-toplevel; exit 0`
+			if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", cmd}, true, false); err != nil {
+				t.Fatalf("exec: %v\n%s", err, stderr.String())
+			}
+			marked := strings.Contains(stderr.String(), WhyHostGit)
+			if p.callCount(t) != 1 || marked != (name == "inside") || p.admitted != map[bool]int{true: 1, false: 0}[name == "inside"] {
+				t.Fatalf("GIT_DIR %s: calls=%d admissions=%d stderr=%q", name, p.callCount(t), p.admitted, stderr.String())
+			}
+		})
+	}
+}
+
 func TestExecHeavyHostGitWithEmptyEnvironment(t *testing.T) {
 	p := newPCFirst(t)
 	// The embedded git path and wrapper directory include apostrophes.
@@ -168,22 +259,26 @@ func TestExecHeavyHostGitWithEmptyEnvironment(t *testing.T) {
 }
 
 func TestExecHeavyHostGitMemoryRule(t *testing.T) {
-	for name, rule := range map[string]int{"unversioned": 0, "previous": hostGitRule - 1, "current": hostGitRule} {
+	for name, rule := range map[string]int{"unversioned": 0, "previous": hostGitRule - 1, "current": hostGitRule, "expired": hostGitRule} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)
 			step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "sh -c echo clean"}
 			var stderr bytes.Buffer
 			r := p.runner(&config.Config{}, io.Discard, &stderr)
 			memoryKey := r.hostWroteMemoryKey(step, "")
-			seedPrices(t, p.root, []stats.Record{{
+			hostRecord := stats.Record{
 				Kind: stats.KindStep, Task: ExecTask, Step: step.Source, Project: p.root,
 				Here: WhyHostGit + "status", HostGitRule: rule, HostWroteKey: memoryKey,
-			}})
+			}
+			if name == "expired" {
+				hostRecord.Time = time.Now().Add(-stats.Retention - time.Hour)
+			}
+			seedPrices(t, p.root, []stats.Record{hostRecord})
 			if err := r.Exec(context.Background(), p.root, step.Argv, true, false); err != nil {
 				t.Fatalf("exec: %v\n%s", err, &stderr)
 			}
 			wantHost, wantHere := 1, 0
-			if rule == hostGitRule {
+			if rule == hostGitRule && name != "expired" {
 				wantHost, wantHere = 0, 1
 			}
 			if p.callCount(t) != wantHost || p.admitted != wantHere {
@@ -194,8 +289,9 @@ func TestExecHeavyHostGitMemoryRule(t *testing.T) {
 				t.Fatalf("want one new step record, got %+v", recs)
 			}
 			rec := recs[1]
-			if rule != hostGitRule && (rec.HostGitRule != 0 || strings.HasPrefix(rec.Here, WhyHostGit)) ||
-				rule == hostGitRule && (rec.HostGitRule != rule || rec.HostWroteKey != memoryKey) {
+			remembered := rule == hostGitRule && name != "expired"
+			if rec.HostGitRule != 0 || remembered && (rec.HostWroteKey != memoryKey || !strings.HasPrefix(rec.Here, WhyHostGit)) ||
+				!remembered && (rec.HostWroteKey != "" || strings.HasPrefix(rec.Here, WhyHostGit)) {
 				t.Fatalf("rule %d: wrong renewal: %+v", rule, rec)
 			}
 		})

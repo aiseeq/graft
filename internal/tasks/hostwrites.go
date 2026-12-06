@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/stats"
@@ -25,7 +26,7 @@ const WhyHostWrote = "wrote files on the host: "
 const WhyHostGit = "used git on the host: "
 
 // hostGitRule changes when previously recorded Git lookups should be tried again.
-const hostGitRule = 2
+const hostGitRule = 3
 
 func rememberedHostReason(why string) bool {
 	return strings.HasPrefix(why, WhyHostWrote) || strings.HasPrefix(why, WhyHostGit)
@@ -99,8 +100,11 @@ looks_in_tree() (
     esac
     shift
   done
-  under_root . || { [ -n "$git_dir" ] && under_root "$git_dir"; } ||
-    { [ -n "$work_tree" ] && under_root "$work_tree"; }
+  if [ -n "$git_dir" ]; then
+    { under_root "$git_dir"; } || { [ -n "$work_tree" ] && under_root "$work_tree"; }
+  else
+    under_root . || { [ -n "$work_tree" ] && under_root "$work_tree"; }
+  fi
 )
 
 if [ -z "$gitbin" ]; then echo 'git: command not found' >&2; exit 127; fi
@@ -140,7 +144,7 @@ fi
 // Python's bytecode and the caches of pytest, mypy, ruff, ESLint and of
 // tools under node_modules/.cache. A listing that fails lists its error, so
 // the step runs here. The step's exit is the wrapper's.
-var hostWrapScript = `r=$1; detect_git=$2; shift 2
+var hostWrapScript = `r=$1; detect_git=$2; exclude_git=$3; shift 3
 ` + hostTempScript + hostGitSetupScript + `
 escape_find_pattern() {
   printf '%s' "$1" | sed 's/[][\\*?]/\\&/g'
@@ -151,7 +155,11 @@ pg=$(escape_find_pattern "$g")
 : >"$l"; : >"$b"; : >"$a"; : >"$o"; : >"$x"; : >"$y"; : >"$e"
 sleep 0.05
 touch "$m" || { echo "graft: host: timestamp failed" >&2; exit 125; }
-find "$r" \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache -print >"$x" 2>"$e"
+if [ "$exclude_git" = yes ]; then
+  find "$r" \( -path "$pg" -o -name .git -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache -print >"$x" 2>"$e"
+else
+  find "$r" \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache -print >"$x" 2>"$e"
+fi
 q=$?; sort "$x" >"$b" 2>>"$e"; z=$?
 failed=
 [ "$q" -eq 0 ] || failed="find before"
@@ -160,12 +168,20 @@ sleep 0.05
 "$@"
 c=$?
 [ "$detect_git" != yes ] || cat "$gm" >&2
-find "$r" \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache -print >"$x" 2>"$e"
+if [ "$exclude_git" = yes ]; then
+  find "$r" \( -path "$pg" -o -name .git -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache -print >"$x" 2>"$e"
+else
+  find "$r" \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -name .eslintcache -print >"$x" 2>"$e"
+fi
 q=$?; sort "$x" >"$a" 2>>"$e"; z=$?
 [ "$q" -eq 0 ] || failed="$failed find after"
 [ "$z" -eq 0 ] || failed="$failed sort after"
 if [ -z "$failed" ]; then
-  find "$r" \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache -cnewer "$m" -print >"$o" 2>"$e"
+  if [ "$exclude_git" = yes ]; then
+    find "$r" \( -path "$pg" -o -name .git -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache -cnewer "$m" -print >"$o" 2>"$e"
+  else
+    find "$r" \( -path "$pg" -o -name __pycache__ -o -name .pytest_cache -o -name .mypy_cache -o -name .ruff_cache -o -path '*/node_modules/.cache' \) -prune -o ! -type d ! -name .eslintcache -cnewer "$m" -print >"$o" 2>"$e"
+  fi
   q=$?; [ "$q" -eq 0 ] || failed="$failed find changed"
   comm -13 "$b" "$a" >"$x" 2>>"$e"; q=$?
   [ "$q" -eq 0 ] || failed="$failed comm added"
@@ -246,7 +262,11 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 		if detectGit {
 			git = "yes"
 		}
-		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, git)
+		excludeGit := "no"
+		if detectGit || r.hostHasGit() {
+			excludeGit = "yes"
+		}
+		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, git, excludeGit)
 	} else if detectGit {
 		words = append(words, "sh", "-c", hostGitWrapScript, "graft-host-git")
 	} else {
@@ -515,6 +535,10 @@ func (r *Runner) hostWroteBefore(s config.Step, t *config.Task) string {
 	if rh != nil && rh.Git {
 		return ""
 	}
+	if r.hostGitMemoryUsed == nil {
+		r.hostGitMemoryUsed = map[string]bool{}
+	}
+	r.hostGitMemoryUsed[key] = true
 	return why
 }
 
@@ -544,7 +568,7 @@ func (r *Runner) loadHostWroteMemory() {
 			}
 			if strings.HasPrefix(rec.Here, WhyHostWrote) {
 				r.hostWroteMemory[key] = rec.Here
-			} else if rec.HostGitRule == hostGitRule {
+			} else if rec.HostGitRule == hostGitRule && !rec.Time.IsZero() && time.Since(rec.Time) <= stats.Retention {
 				r.hostGitMemory[key] = rec.Here
 			}
 		}

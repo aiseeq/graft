@@ -209,9 +209,12 @@ type Runner struct {
 	hostWrote       hostWrote
 	hostWroteMemory map[string]string
 	hostGitMemory   map[string]string
-	gateCosts       *gateStepCosts
-	glintMu         sync.Mutex
-	glintCopies     map[string]glintCopyCheck
+	// hostGitMemoryUsed marks a remembered local fallback so this run does not
+	// refresh its expiry in the stats.
+	hostGitMemoryUsed map[string]bool
+	gateCosts         *gateStepCosts
+	glintMu           sync.Mutex
+	glintCopies       map[string]glintCopyCheck
 
 	// heldRecords, when set, takes the step records recordStep gets instead
 	// of the frames and the stats: those of the gate's trimmed go vet probe.
@@ -1617,7 +1620,7 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	if rememberedHostReason(stepHere) {
 		rec.HostWroteKey = inner.hostWroteKey
 	}
-	if strings.HasPrefix(stepHere, WhyHostGit) {
+	if strings.HasPrefix(stepHere, WhyHostGit) && !r.hostGitMemoryUsed[inner.hostWroteKey] {
 		rec.HostGitRule = hostGitRule
 	}
 	rec.Builtin, rec.BuiltinCostKnown = isBuiltin, builtinCostKnown

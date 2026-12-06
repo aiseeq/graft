@@ -230,7 +230,7 @@ func TestGateGoesToHostByStep(t *testing.T) {
 			}
 			// The gate's own steps run here; a refused step runs here too.
 			sent := p.sent(t)
-			if strings.Contains(sent, "echo own") || strings.Contains(sent, ".git") || !strings.Contains(sent, "bash check.sh") || strings.Contains(sent, "local.out") {
+			if strings.Contains(sent, "echo own") || strings.Contains(sent, "own-git") || !strings.Contains(sent, "bash check.sh") || strings.Contains(sent, "local.out") {
 				t.Fatalf("sent %q: want check's script only, not the gate's own steps, not local\n%s", sent, stderr.String())
 			}
 			for _, file := range []string{"gate.out", "local.out", "writer.out"} {
@@ -287,7 +287,9 @@ func seedPrices(t *testing.T, root string, recs []stats.Record) {
 	}
 	var data []byte
 	for _, rec := range recs {
-		rec.Time = time.Now().Add(-time.Minute)
+		if rec.Time.IsZero() {
+			rec.Time = time.Now().Add(-time.Minute)
+		}
 		line, err := json.Marshal(rec)
 		if err != nil {
 			t.Fatal(err)

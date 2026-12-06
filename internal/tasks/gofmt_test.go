@@ -127,7 +127,7 @@ func TestCheckGoFmtListsAConflictOnce(t *testing.T) {
 // gives its error as the reason of the failure, which stats --failures shows.
 func TestBuiltinStepFailureHasReason(t *testing.T) {
 	f := &frame{task: "gate"}
-	r := &Runner{frames: []*frame{f}}
+	r := &Runner{frames: []*frame{f}, noRepoName: true}
 	err := r.measureFunc(GoFmtSource, func() error { return errors.New("Go files need formatting: a.go") }, false)
 	if err == nil || f.reason != "Go files need formatting: a.go" || f.exit != 1 {
 		t.Fatalf("err %v, frame reason %q exit %d", err, f.reason, f.exit)

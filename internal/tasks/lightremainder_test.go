@@ -253,7 +253,7 @@ func TestEnterLightRemainderSkipsAdmissionAndReleases(t *testing.T) {
 		return iosched.Placement{}, nil
 	}
 	admitted := 0
-	r := &Runner{Stderr: &strings.Builder{}, admitTask: func(context.Context, string) (loadgate.Admission, func() error, error) {
+	r := &Runner{Stderr: &strings.Builder{}, noRepoName: true, admitTask: func(context.Context, string) (loadgate.Admission, func() error, error) {
 		admitted++
 		return loadgate.Admission{}, func() error { return nil }, nil
 	}}
@@ -279,7 +279,7 @@ func TestRemoteFallbackUpgradesLightRemainderToAdmission(t *testing.T) {
 		return iosched.Placement{}, nil
 	}
 	admitted := 0
-	r := &Runner{Stderr: &strings.Builder{}, admitTask: func(context.Context, string) (loadgate.Admission, func() error, error) {
+	r := &Runner{Stderr: &strings.Builder{}, noRepoName: true, admitTask: func(context.Context, string) (loadgate.Admission, func() error, error) {
 		admitted++
 		return loadgate.Admission{}, func() error { return nil }, nil
 	}}
@@ -332,7 +332,7 @@ func TestLightRemainderLocalStepsDoNotRequestAdmission(t *testing.T) {
 				t.Fatal("light split-gate history was rejected")
 			}
 			admitted := 0
-			r := &Runner{Stderr: &strings.Builder{}, admitTask: func(context.Context, string) (loadgate.Admission, func() error, error) {
+			r := &Runner{Stderr: &strings.Builder{}, noRepoName: true, admitTask: func(context.Context, string) (loadgate.Admission, func() error, error) {
 				admitted++
 				return loadgate.Admission{}, func() error { return nil }, nil
 			}}
