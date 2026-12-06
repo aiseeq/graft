@@ -220,7 +220,7 @@ func ownNames(repo *gitx.Repo, base string, lines []Line) (map[string]bool, erro
 			return nil, err
 		}
 		for _, b := range blobs {
-			for _, n := range declarations(string(b.Content)) {
+			for _, n := range ownDeclarations(string(b.Content)) {
 				own[n] = true
 			}
 		}
@@ -236,7 +236,7 @@ func ownNames(repo *gitx.Repo, base string, lines []Line) (map[string]bool, erro
 		added[l.Path].WriteString(l.Text + "\n")
 	}
 	for _, b := range added {
-		for _, n := range declarations(b.String()) {
+		for _, n := range ownDeclarations(b.String()) {
 			own[n] = true
 		}
 	}

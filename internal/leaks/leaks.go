@@ -104,6 +104,10 @@ var (
 	funcRe      = regexp.MustCompile(`^func\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)`)
 	typeRe      = regexp.MustCompile(`^type\s+([A-Za-z_][A-Za-z0-9_]*)`)
 	groupTypeRe = regexp.MustCompile(`^\t([A-Za-z_][A-Za-z0-9_]*)\s`)
+	// valueRe and groupValueRe find package-level variables and constants,
+	// one or several names, alone or inside a var ( ... ) or const ( ... ) group.
+	valueRe      = regexp.MustCompile(`^(?:var|const)\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)`)
+	groupValueRe = regexp.MustCompile(`^\t([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)(?:\s|=|$)`)
 )
 
 // skipDirs are never private code of the project itself.
@@ -152,6 +156,38 @@ func (r *Rules) collect(src string, minLen int) error {
 		}
 		return nil
 	})
+}
+
+// ownDeclarations returns the names a repository's own Go source declares at
+// the top level: what declarations finds and its variables and constants. A
+// repository's vocabulary is every name it declares, while a private
+// project's names stay its functions, methods and types.
+func ownDeclarations(src string) []string {
+	names := declarations(src)
+	inGroup := false
+	for line := range strings.SplitSeq(src, "\n") {
+		var list string
+		switch {
+		case inGroup && strings.HasPrefix(line, ")"):
+			inGroup = false
+		case inGroup:
+			if m := groupValueRe.FindStringSubmatch(line); m != nil {
+				list = m[1]
+			}
+		case strings.HasPrefix(line, "var (") || strings.HasPrefix(line, "const ("):
+			inGroup = true
+		default:
+			if m := valueRe.FindStringSubmatch(line); m != nil {
+				list = m[1]
+			}
+		}
+		for name := range strings.SplitSeq(list, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
 }
 
 // declarations returns the names Go source declares at the top level:

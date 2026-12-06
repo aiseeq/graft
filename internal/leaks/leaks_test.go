@@ -247,3 +247,46 @@ func has(c *Corpus, word string) bool {
 	_, ok := slices.BinarySearch(c.words, word)
 	return ok
 }
+
+// A repository's own variables and constants are its vocabulary, alone or in
+// groups, several to a line too; a private project's names stay its
+// functions, methods and types.
+func TestOwnDeclarationsTakeVariablesAndConstants(t *testing.T) {
+	src := "package p\n\n" +
+		"var LedgerCursor = 1\n" +
+		"const MaxSettleTries, MinSettleTries = 3, 1\n" +
+		"var (\n" +
+		"\tconnectProbe = func() error {\n" +
+		"\t\treturn nil\n" +
+		"\t}\n" +
+		"\t// a comment\n" +
+		"\tretryEvery, retryLimit int\n" +
+		")\n" +
+		"const (\n" +
+		"\tKindAlpha Kind = iota\n" +
+		"\tKindBeta\n" +
+		")\n" +
+		"func SettleAll() {}\n" +
+		"type Ledger struct {\n\tOpenCursor int\n}\n" +
+		"func local() {\n\tvar insideFunc = 1\n\t_ = insideFunc\n}\n"
+	got := map[string]bool{}
+	for _, n := range ownDeclarations(src) {
+		got[n] = true
+	}
+	for _, want := range []string{"LedgerCursor", "MaxSettleTries", "MinSettleTries", "connectProbe",
+		"retryEvery", "retryLimit", "KindAlpha", "KindBeta", "SettleAll", "Ledger", "local"} {
+		if !got[want] {
+			t.Errorf("own declarations miss %s: %v", want, got)
+		}
+	}
+	for _, not := range []string{"OpenCursor", "insideFunc", "return", "a"} {
+		if got[not] {
+			t.Errorf("own declarations take %s, which is not a top-level name: %v", not, got)
+		}
+	}
+	for _, n := range declarations(src) {
+		if n == "LedgerCursor" || n == "connectProbe" || n == "KindAlpha" {
+			t.Errorf("private names take the variable or constant %s", n)
+		}
+	}
+}

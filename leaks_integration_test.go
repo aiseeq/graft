@@ -24,7 +24,7 @@ func leakRepo(t *testing.T, publicPrefix, extra string) *fixture {
 	root := t.TempDir()
 	private := filepath.Join(root, "private", "projectA")
 	writeFile(t, filepath.Join(private, "go.mod"), "module example.com/projectA\n")
-	writeFile(t, filepath.Join(private, "pay.go"), "package pay\n\nfunc (s *Svc) SettleInvoice() error { return nil }\nfunc (s *Svc) PolishWidget() {}\n")
+	writeFile(t, filepath.Join(private, "pay.go"), "package pay\n\nfunc (s *Svc) SettleInvoice() error { return nil }\nfunc (s *Svc) PolishWidget() {}\nfunc connectLedger() error { return nil }\n")
 	terms := filepath.Join(root, "private-terms")
 	writeFile(t, terms, "counterparty: (?i)\\b(acmepay|mergealpha|mergebeta)\\b\n")
 	cfgDir := filepath.Join(root, "config")
@@ -73,6 +73,22 @@ func TestCommitRefusesPrivateNamesInPublicRepo(t *testing.T) {
 	f.write("settle.go", "package main\n\nfunc SettleInvoice() {}\n")
 	if out, code := f.graft("", "commit", "-m", "feat: own settle"); code != 0 {
 		t.Errorf("own declaration: %d\n%s", code, out)
+	}
+
+	// A test mentions a name the private project declares as a function: a
+	// leak until the repository declares it, here as a package-level variable.
+	f.write("ledger_test.go", "package main\n\n// connectLedger stands in for the ledger.\n")
+	if out, code := f.graft("", "commit", "-m", "test: ledger"); code == 0 {
+		t.Fatalf("a private name in a test reached a public repository:\n%s", out)
+	}
+	f.write("ledger.go", "package main\n\nvar (\n\tconnectLedger = func() error { return nil }\n)\n")
+	if out, code := f.graft("", "commit", "-m", "test: ledger"); code != 0 {
+		t.Errorf("own variable: %d\n%s", code, out)
+	}
+	// A later commit finds the variable in what is already committed.
+	f.write("ledger_more_test.go", "package main\n\n// connectLedger again.\n")
+	if out, code := f.graft("", "commit", "-m", "test: more ledger"); code != 0 {
+		t.Errorf("own variable committed before: %d\n%s", code, out)
 	}
 }
 

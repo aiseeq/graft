@@ -3673,7 +3673,8 @@ up to date and release again.
     `public_remotes` or `private_remotes` and the private sources' own
     modules do not count as public code. The first run indexes the module cache, later runs only the
     new modules (`<user cache dir>/graft/leaks`). A name the repository
-    declares in its own non-test Go code is its vocabulary; a mention in
+    declares at the top level of its own non-test Go code (a function,
+    method, type, variable or constant) is its vocabulary; a mention in
     tests, fixtures, comments, docs or the message is a finding.
   - **terms**: every match of a `terms_file` regexp.
 
