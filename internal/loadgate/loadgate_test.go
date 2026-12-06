@@ -2029,9 +2029,13 @@ func TestMeasuredCPUReplacesLowReservationInUnseenLoad(t *testing.T) {
 	setProfileHistory(t, "projectA:measured-eight", .5, .5, .5)
 	oldPoll, oldWindow, oldReader := reservePollInterval, reserveWindow, reserveCPUReader
 	reservePollInterval, reserveWindow = 5*time.Millisecond, 20*time.Millisecond
+	// Every admission's reserve poll reads through this one fake.
+	var cpuMu sync.Mutex
 	var readAt time.Time
 	var cpuSeconds float64
 	reserveCPUReader = func(int) (float64, error) {
+		cpuMu.Lock()
+		defer cpuMu.Unlock()
 		at := time.Now()
 		if !readAt.IsZero() {
 			cpuSeconds += 8 * at.Sub(readAt).Seconds()
@@ -2082,9 +2086,13 @@ func TestWaitHoldsQueueUntilFirstCPUObservation(t *testing.T) {
 	// The window is wide and the waits below are a fraction of it: with 80ms
 	// and 25ms a race run on a busy machine spent the 25ms measuring (02.12).
 	reservePollInterval, reserveWindow = 5*time.Millisecond, time.Second
+	// Every admission's reserve poll reads through this one fake.
+	var cpuMu sync.Mutex
 	var readAt time.Time
 	var cpuSeconds float64
 	reserveCPUReader = func(int) (float64, error) {
+		cpuMu.Lock()
+		defer cpuMu.Unlock()
 		at := time.Now()
 		if !readAt.IsZero() {
 			cpuSeconds += 8 * at.Sub(readAt).Seconds()
@@ -2244,9 +2252,13 @@ func TestWaitWithSettleHoldsNextAdmissionForDuration(t *testing.T) {
 	fakeMachine(t)
 	oldPoll, oldWindow, oldReader := reservePollInterval, reserveWindow, reserveCPUReader
 	reservePollInterval, reserveWindow = 5*time.Millisecond, 20*time.Millisecond
+	// Every admission's reserve poll reads through this one fake.
+	var cpuMu sync.Mutex
 	var readAt time.Time
 	var cpuSeconds float64
 	reserveCPUReader = func(int) (float64, error) {
+		cpuMu.Lock()
+		defer cpuMu.Unlock()
 		at := time.Now()
 		if !readAt.IsZero() {
 			cpuSeconds += .5 * at.Sub(readAt).Seconds()

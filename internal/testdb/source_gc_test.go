@@ -3,6 +3,7 @@ package testdb
 import (
 	"context"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -19,7 +20,9 @@ func TestMigrationSetStartupGC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const stem = "shop_test"
+	// The test server is shared by every graft test run on the machine: a
+	// stem of this process keeps two runs from creating the same databases.
+	stem := "shop" + strconv.Itoa(os.Getpid()) + "_test"
 	cfg := &config.TestDB{Database: stem + config.SourceSuffix, User: parsed.User, Password: parsed.Password,
 		Port: int(parsed.Port), Socket: true, SocketDir: parsed.Host}
 	a := stem + "_aaaaaaaa"
