@@ -693,6 +693,39 @@ func TestRushOutsideARepositoryIsForeign(t *testing.T) {
 	}
 }
 
+func TestRushOwnProjectEligibleOnReadError(t *testing.T) {
+	fakeMachine(t)
+	rush := fakeRush(t)
+	rush.on()
+	dir := newProject(t, "projectB")
+	if got := (&rushWatch{dir: dir, log: io.Discard}).fresh(); got.decision != pressure.RushOtherProject {
+		t.Fatalf("projectB: decision %v, want foreign", got.decision)
+	}
+	rush.broken()
+	if got := (&rushWatch{dir: rush.dir, log: io.Discard}).fresh(); !got.eligible() {
+		t.Fatalf("projectA after read error: decision %v, want eligible", got.decision)
+	}
+}
+
+func TestRushAdmissionStartsRun(t *testing.T) {
+	fakeMachine(t)
+	rush := fakeRush(t)
+	dir := newProject(t, "projectB")
+	var run RushRun
+	path := filepath.Join(t.TempDir(), "load.lock")
+	out := receiveOutcome(t, startIn(t.Context(), dir, "build", path, "", "", 1, io.Discard, InRush(dir, &run)), 5*time.Second, "admission")
+	releaseOutcome(t, out)
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	rush.on()
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if spans, err := run.Wait(ctx, dir, "next step", io.Discard, nil); err != nil || len(spans) != 0 {
+		t.Fatalf("after admission the run waited again: waits %v, error %v", spans, err)
+	}
+}
+
 // TestRushPollRate: the tasks of one process read the mode of their tree once
 // a second while they wait, however many there are.
 func TestRushPollRate(t *testing.T) {

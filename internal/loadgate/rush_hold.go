@@ -60,12 +60,8 @@ func (w *rushWatch) wait(ctx context.Context, name string, state rushState) ([]s
 	var spans []stats.WaitSpan
 	var from, said time.Time
 	var why, rushID string
-	var release func()
-	defer func() {
-		if release != nil {
-			release()
-		}
-	}()
+	release := joinRushHold(w.log)
+	defer release()
 	for w.waits(state) {
 		now := time.Now()
 		reason := WhyRush
@@ -73,21 +69,12 @@ func (w *rushWatch) wait(ctx context.Context, name string, state rushState) ([]s
 			reason = WhyQuiet
 		}
 		if why != reason || rushID != state.rush.ID {
-			if reason != WhyRush && release != nil {
-				release()
-				release = nil
-			}
-			if reason == WhyRush && release == nil {
-				release = joinRushHold(w.log)
-			}
 			if why != "" {
 				spans = append(spans, stats.NewWaitSpan(from, now, why))
 			}
 			why, rushID, from, said = reason, state.rush.ID, now, time.Time{}
 		}
-		if why == WhyRush {
-			refreshRushHeld(w.log, state.rush, now)
-		}
+		refreshRushHeld(w.log, state.rush, now)
 		if now.Sub(said) >= time.Minute {
 			if why == WhyQuiet {
 				fmt.Fprintf(w.log, "graft: %s: quiet mode, waiting; `busy --quiet-off` ends it\n", name)
@@ -102,7 +89,7 @@ func (w *rushWatch) wait(ctx context.Context, name string, state rushState) ([]s
 		if err := sleep(ctx, poll); err != nil {
 			return append(spans, stats.NewWaitSpan(from, time.Now(), why)), err
 		}
-		state = w.freshHold()
+		state = w.freshHold(state.rush)
 	}
 	if why != "" {
 		spans = append(spans, stats.NewWaitSpan(from, time.Now(), why))
@@ -112,7 +99,7 @@ func (w *rushWatch) wait(ctx context.Context, name string, state rushState) ([]s
 
 // freshHold is for a wait already in progress. It checks quiet even if rush
 // ended between polls. At entry, quiet alone is handled by the load queue.
-func (w *rushWatch) freshHold() rushState {
+func (w *rushWatch) freshHold(previous pressure.Rush) rushState {
 	state := w.fresh()
 	quiet, err := readHoldQuiet()
 	if err != nil {
@@ -123,6 +110,9 @@ func (w *rushWatch) freshHold() rushState {
 		w.holdQuiet = quiet
 	}
 	if w.holdQuiet {
+		if state.decision == pressure.RushInactive {
+			state.rush = previous
+		}
 		state.decision = pressure.RushQuiet
 	}
 	return state

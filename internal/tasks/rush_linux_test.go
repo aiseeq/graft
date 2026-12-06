@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/proc"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -237,6 +240,45 @@ func TestRushExecRecordsCanceledWait(t *testing.T) {
 	}
 	if parent.use.WaitWhy[loadgate.WhyRush] <= 0 {
 		t.Fatalf("parent did not record the canceled rush wait: %+v", parent.use)
+	}
+}
+
+func TestRushRemotePlacementContinuesAfterRootExits(t *testing.T) {
+	r, enableRush := newRushTaskRunner(t)
+	enableRush()
+	root := exec.Command("cat")
+	input, err := root.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if root.ProcessState == nil {
+			if err := errors.Join(input.Close(), root.Wait()); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	pid := root.Process.Pid
+	stat, err := proc.ReadProcessStat(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(loadgate.RootEnv, fmt.Sprintf("%d:%d", pid, stat.StartTime))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	remote, _, err := r.chooseHeavyPlacement(ctx, "build", "", "", func() (bool, string, error) { return true, "", nil })
+	if err != nil || !remote {
+		t.Fatalf("dispatch under the inherited root: remote %t, error %v", remote, err)
+	}
+	if err := errors.Join(input.Close(), root.Wait()); err != nil {
+		t.Fatal(err)
+	}
+	spans, err := r.waitRush(ctx, r.Root, "next step", nil)
+	if err != nil || len(spans) != 0 {
+		t.Fatalf("after remote dispatch and root exit: waits %v, error %v", spans, err)
 	}
 }
 

@@ -85,6 +85,16 @@ func (a *App) serviceAction(ctx context.Context, m *services.Manager, action Ser
 	if action == Stop {
 		slices.Reverse(names)
 	}
+	// Check all builds before starting or locking any service in the group.
+	if action == Start || action == Restart {
+		for _, n := range names {
+			if build := m.Config.Services[n].Build; build != "" {
+				if err := m.Runner.WaitTaskRush(ctx, build); err != nil {
+					return fmt.Errorf("%s: build: %w", n, err)
+				}
+			}
+		}
+	}
 	var stopErrors []error
 	for _, n := range names {
 		switch action {

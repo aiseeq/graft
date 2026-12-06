@@ -69,10 +69,25 @@ func (r *Runner) waitRush(ctx context.Context, dir, name string, light func() (b
 
 func (r *Runner) heavyGraph(name string, t *config.Task) bool {
 	heavy := false
-	r.visitTaskGraph(t.Run, t, name, func(_ string, task *config.Task, _ []config.Step) {
+	r.visitTaskGraph(t.Run, t, name, true, func(_ string, task *config.Task, _ []config.Step) {
 		heavy = heavy || task.Heavy
 	})
 	return heavy
+}
+
+func (r *Runner) visitServiceBuilds(step config.Step, visit func(string)) {
+	if step.ServiceAction != "start" && step.ServiceAction != "restart" {
+		return
+	}
+	if step.ServiceName != "" {
+		if service := r.Config.Services[step.ServiceName]; service != nil {
+			visit(service.Build)
+		}
+		return
+	}
+	for _, service := range r.Config.Services {
+		visit(service.Build)
+	}
 }
 
 func (r *Runner) recordRushWait(spans []stats.WaitSpan) {

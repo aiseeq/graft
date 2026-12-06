@@ -2,6 +2,7 @@ package loadgate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,7 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestProbeR3QuietWithoutRushHoldsEntry(t *testing.T) {
+func TestRushEntryPassesQuietWithoutRush(t *testing.T) {
 	fakeMachine(t)
 	fakeRush(t) // The ticket is open but rush stays off.
 	setQuiet(t, time.Now().Add(time.Hour))
@@ -31,6 +32,33 @@ func TestProbeR3QuietWithoutRushHoldsEntry(t *testing.T) {
 	}
 	if !run.started.Load() {
 		t.Fatal("the commit passed the entry without starting its run")
+	}
+}
+
+func TestRushHoldLineOncePerMinute(t *testing.T) {
+	fakeMachine(t)
+	r := fakeRush(t)
+	r.on()
+	dir := newProject(t, "projectB")
+	log := &testWriter{}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	realRead := readRush
+	polls := 0
+	readRush = func(dir string, now time.Time) (pressure.RushDecision, pressure.Rush, error) {
+		polls++
+		if polls == 4 {
+			cancel()
+		}
+		return realRead(dir, now)
+	}
+	t.Cleanup(func() { readRush = realRead })
+	var run RushRun
+	if _, err := run.Wait(ctx, dir, "check", log, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("hold ended after %d polls with %v", polls, err)
+	}
+	if n := strings.Count(log.String(), "waits for the end of rush projectA"); n != 1 {
+		t.Fatalf("got %d hold lines across %d polls within a minute:\n%s", n, polls, log)
 	}
 }
 
@@ -94,11 +122,13 @@ func TestRushQuietThenClosedTicket(t *testing.T) {
 		done <- err
 	}()
 	awaitRushLog(t, log, "quiet mode, waiting")
+	assertLiveRushMarker(t)
 	if strings.Contains(log.String(), "waits for the end of rush") {
 		t.Fatal(log.String())
 	}
 	unquiet(t)
 	awaitRushLog(t, log, "waits for the end of rush projectA (proj-123)")
+	assertLiveRushMarker(t)
 	r.ticket("готово")
 	select {
 	case err := <-done:
@@ -107,6 +137,20 @@ func TestRushQuietThenClosedTicket(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("closing the ticket did not end the hold")
+	}
+}
+
+func assertLiveRushMarker(t *testing.T) {
+	t.Helper()
+	cache := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft")
+	marker := fmt.Sprintf("rush-held.%d", os.Getpid())
+	live, err := lock.LiveData(cache, marker)
+	if err != nil || len(live) != 1 {
+		t.Fatalf("expected a locked rush marker, got %v, %v", live, err)
+	}
+	if !strings.Contains(string(live[0].Data), `"project":"projectA"`) ||
+		!strings.Contains(string(live[0].Data), `"ticket":"proj-123"`) {
+		t.Fatalf("marker contents: %s", live[0].Data)
 	}
 }
 
@@ -183,6 +227,7 @@ func TestRushOffStillWaitsForQuiet(t *testing.T) {
 	r.off()
 	close(changed)
 	awaitRushLog(t, log, "quiet mode, waiting")
+	assertLiveRushMarker(t)
 	select {
 	case got := <-done:
 		t.Fatalf("released while quiet was still active: %+v", got)

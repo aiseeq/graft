@@ -2372,7 +2372,7 @@ func (r *Runner) RunDepsWithAdvisory(ctx context.Context, deps []string, onAdvis
 // it runs need but do not find, each prefixed with the task's name.
 func (r *Runner) problems(steps []config.Step, owner *config.Task, name string) []string {
 	var problems []string
-	r.visitTaskGraph(steps, owner, name, func(name string, task *config.Task, steps []config.Step) {
+	r.visitTaskGraph(steps, owner, name, false, func(name string, task *config.Task, steps []config.Step) {
 		for _, p := range r.missing(task, steps) {
 			problems = append(problems, name+": "+p)
 		}
@@ -2380,20 +2380,24 @@ func (r *Runner) problems(steps []config.Step, owner *config.Task, name string) 
 	return problems
 }
 
-func (r *Runner) visitTaskGraph(steps []config.Step, owner *config.Task, name string, handle func(string, *config.Task, []config.Step)) {
+func (r *Runner) visitTaskGraph(steps []config.Step, owner *config.Task, name string, withBuilds bool, handle func(string, *config.Task, []config.Step)) {
 	seen := map[string]bool{name: true}
 	var visit func(name string, t *config.Task, steps []config.Step)
+	follow := func(name string) {
+		if name != "" && !seen[name] {
+			seen[name] = true
+			task := r.Config.Tasks[name]
+			visit(name, task, task.Run)
+		}
+	}
 	visit = func(name string, t *config.Task, steps []config.Step) {
 		for _, d := range t.Deps {
-			if !seen[d] {
-				seen[d] = true
-				visit(d, r.Config.Tasks[d], r.Config.Tasks[d].Run)
-			}
+			follow(d)
 		}
 		for _, s := range steps {
-			if s.Task != "" && !seen[s.Task] {
-				seen[s.Task] = true
-				visit(s.Task, r.Config.Tasks[s.Task], r.Config.Tasks[s.Task].Run)
+			follow(s.Task)
+			if withBuilds {
+				r.visitServiceBuilds(s, follow)
 			}
 		}
 		handle(name, t, steps)
@@ -2648,6 +2652,8 @@ func (r *Runner) chooseHeavyPlacement(ctx context.Context, name, memoryMax, memo
 		if err != nil {
 			return false, "", err
 		}
+		// The inherited root that let this dispatch through can exit before
+		// the runner's next step. Remember the dispatch in this process.
 		r.startRushRun()
 		if high > 0 {
 			r.noteRemoteMemoryHigh(high, r.remoteHeavy.Host)

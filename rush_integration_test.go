@@ -294,6 +294,77 @@ func TestRushAllowsLightAndCachedWork(t *testing.T) {
 	})
 }
 
+func TestRushServiceBuildDuringRush(t *testing.T) {
+	for _, entry := range []struct {
+		name string
+		args []string
+	}{
+		{"start", []string{"start", "web"}},
+		{"restart", []string{"restart", "web"}},
+		{"start all", []string{"start"}},
+		{"task start", []string{"launch"}},
+		{"task restart all", []string{"relaunch"}},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRushRepo(t, `tasks:
+  build:
+    heavy: true
+    run: [[touch, built.txt]]
+  prepare:
+    run: [[touch, prepared.txt]]
+  launch:
+    deps: [prepare]
+    lock: {name: launch, mode: write}
+    run: [{service: start web}]
+  relaunch:
+    deps: [prepare]
+    lock: {name: launch, mode: write}
+    run: [{service: restart}]
+services:
+  helper:
+    run: `+helperStep("await", "tmp/helper.events", "tmp/helper.stop")+`
+    stop: touch tmp/helper.stop
+    pidfile: tmp/helper.pid
+    log: tmp/helper.log
+  web:
+    build: build
+    lock: web-build
+    run: `+helperStep("await", "tmp/web.events", "tmp/web.stop")+`
+    stop: touch tmp/web.stop
+    pidfile: tmp/web.pid
+    log: tmp/web.log
+`)
+			rush := newRushFixture(t, f)
+			t.Cleanup(func() { f.mustGraft("stop") })
+			rush.on()
+			run := rush.start(f, entry.args...)
+			rush.awaitHeld(run.cmd.Process.Pid, run)
+
+			for _, name := range []string{"service-helper", "service-web", "web-build", "launch"} {
+				path := f.path(".git/graft-locks/" + name + ".lock")
+				if holders, err := lock.Holders(path); err != nil || len(holders) > 0 {
+					t.Errorf("lock %s during rush: %v, %v", name, holders, err)
+				}
+				if tickets, err := filepath.Glob(path + ".queue.*.lticket"); err != nil || len(tickets) > 0 {
+					t.Errorf("tickets for %s during rush: %v, %v", name, tickets, err)
+				}
+			}
+			for _, name := range []string{"built.txt", "prepared.txt", "tmp/helper.pid", "tmp/web.pid"} {
+				if _, err := os.Stat(f.path(name)); !os.IsNotExist(err) {
+					t.Errorf("%s exists during rush: %v", name, err)
+				}
+			}
+
+			rush.off()
+			log := run.success(t)
+			if _, err := os.Stat(f.path("built.txt")); err != nil || !strings.Contains(log, "started web") {
+				t.Fatalf("build and start after rush-off: %v\n%s", err, log)
+			}
+		})
+	}
+}
+
 func TestRushHookGatesGitCommitUnderIndexLock(t *testing.T) {
 	f := hookRepo(t, "  - [sh, -c, 'test -f .git/index.lock && touch gate-ran']\n")
 	nameRushProjectB(t, f)

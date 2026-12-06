@@ -349,8 +349,9 @@ it uses the ordinary machine limits.
 
 New heavy work from other projects waits for rush to end. This applies to
 commit and amend, merge, deploy, a heavy gate, tasks with heavy work in
-their graph, and `exec --heavy` (including outside a Git repository). These
-commands check rush before taking locks or starting the work. Empty gates,
+their graph, and `exec --heavy` (including outside a Git repository). A heavy
+service build is part of the task graph, including for `start` and `restart`.
+These commands check rush before taking locks or starting the work. Empty gates,
 gates with confirmed light history and task cache hits can proceed. A CLI
 gate that becomes heavy when its plan is read again checks rush at that point.
 Quiet mode takes precedence during rush, including when quiet begins as rush
@@ -360,11 +361,13 @@ rush holds the command. Turning rush on or off sends no signals.
 
 A held process polls about every five seconds and reports its wait once a
 minute. Its `~/.cache/graft/rush-held.<pid>` contains the PID, project and
-ticket. Each rush poll checks the marker and takes its flock again if
+ticket. It stays locked through quiet while the entry is held. Each poll
+checks the marker and takes its flock again if
 the file disappears or another process had it locked. A marker failure is
 reported at most once a minute while the wait continues. If a rush read
 fails, graft warns once per process and keeps the last successful decision.
-With no successful read, the usual admission rules apply.
+With no successful read, the usual admission rules apply. SIGKILL can leave
+the marker file behind. Observers check its flock to identify a live hold.
 
 A command that passed the entry check, took a project or task lock, obtained
 local admission or got permission to send a step to the remote host can
