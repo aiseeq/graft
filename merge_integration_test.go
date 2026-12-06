@@ -1716,7 +1716,7 @@ func TestMergeRefusesLocalSourceBehindUpstream(t *testing.T) {
 	f.gitIn(remoteWork, "commit", "-m", "feat: remote source")
 	f.gitIn(remoteWork, "push", "origin", "feature/PROJ-42")
 	f.git("switch", "-q", "main")
-	if out, code := f.graft("", "merge", "feature/PROJ-42"); code == 0 || !strings.Contains(out, "pull or push first") {
+	if out, code := f.graft("", "merge", "feature/PROJ-42"); code == 0 || !strings.Contains(out, "pull first") || strings.Contains(out, "sync --push") {
 		t.Fatalf("local source behind upstream: exit %d\n%s", code, out)
 	}
 }

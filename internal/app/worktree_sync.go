@@ -116,7 +116,7 @@ func (a *App) WorktreeSync(ctx context.Context, o WorktreeSyncOptions) error {
 		fmt.Fprintf(a.Stderr, "graft: could not determine the current branch; foreign_go conflict resolution is disabled: %v\n", branchErr)
 		branchName = ""
 	}
-	if err := worktreeSyncRebase(ctx, repo, trunk, branchName, cfg, a.Stderr); err != nil {
+	if err := worktreeSyncRebase(ctx, repo, trunk, branchName, cfg, a.Stderr, o.Push || worktreeSyncBranchIsPushed(repo, branchName, trunk, remotes)); err != nil {
 		return err
 	}
 	return worktreeSyncFinish(a, repo, o, trunk, pushRemote, pushRef, trackingRef, lease)
@@ -173,7 +173,7 @@ func worktreeSyncStaleUpstreamHint(a *App, repo *gitx.Repo) error {
 	return nil
 }
 
-func worktreeSyncRebase(ctx context.Context, repo *gitx.Repo, trunk, branch string, cfg *config.Config, stderr io.Writer) error {
+func worktreeSyncRebase(ctx context.Context, repo *gitx.Repo, trunk, branch string, cfg *config.Config, stderr io.Writer, pushAfterContinue bool) error {
 	beforeStashes, err := worktreeSyncStashes(repo)
 	if err != nil {
 		return err
@@ -182,7 +182,7 @@ func worktreeSyncRebase(ctx context.Context, repo *gitx.Repo, trunk, branch stri
 	for worktreeSyncRebaseStopped(repo) {
 		resolved, note, resolveErr := worktreeSyncResolveLatestConflict(ctx, repo, branch, cfg)
 		if !resolved {
-			err := worktreeSyncRebaseConflictError(trunk, rebaseErr)
+			err := worktreeSyncRebaseConflictError(trunk, rebaseErr, pushAfterContinue)
 			if resolveErr != nil {
 				return fmt.Errorf("%w: %s", err, resolveErr)
 			}
@@ -190,12 +190,12 @@ func worktreeSyncRebase(ctx context.Context, repo *gitx.Repo, trunk, branch stri
 		}
 		conflictsOut, err := repo.Git("diff", "--name-only", "--diff-filter=U")
 		if err != nil {
-			return worktreeSyncRebaseConflictError(trunk, rebaseErr)
+			return worktreeSyncRebaseConflictError(trunk, rebaseErr, pushAfterContinue)
 		}
 		conflicts := strings.Fields(conflictsOut)
 		moduleDir := filepath.Dir(conflicts[0])
 		if err := worktreeSyncStageModuleFiles(repo, moduleDir, conflicts); err != nil {
-			return worktreeSyncRebaseConflictError(trunk, rebaseErr)
+			return worktreeSyncRebaseConflictError(trunk, rebaseErr, pushAfterContinue)
 		}
 		fmt.Fprintln(stderr, note)
 		if _, err := repo.GitEnv([]string{"GIT_EDITOR=true"}, "rebase", "--continue"); err != nil {
@@ -398,8 +398,24 @@ func worktreeSyncRebaseStopped(repo *gitx.Repo) bool {
 	return false
 }
 
-func worktreeSyncRebaseConflictError(trunk string, rebaseErr error) error {
-	return fmt.Errorf("a commit of the branch conflicts with %s: resolve and git rebase --continue, or git rebase --abort; the uncommitted changes come back when the rebase ends: %w", trunk, rebaseErr)
+func worktreeSyncBranchIsPushed(repo *gitx.Repo, branch, trunk string, remotes []string) bool {
+	if branch == "" {
+		return false
+	}
+	trunkBranch, isBranch, err := worktreeSyncResolvedTrunkBranch(repo, trunk, remotes)
+	if err != nil || (isBranch && branch == trunkBranch) {
+		return false
+	}
+	remote, remoteBranch, _, err := worktreeBranchUpstream(repo, branch)
+	return err == nil && remote != "" && remoteBranch == branch
+}
+
+func worktreeSyncRebaseConflictError(trunk string, rebaseErr error, pushAfterContinue bool) error {
+	next := ""
+	if pushAfterContinue {
+		next = "; then run graft worktree sync --push"
+	}
+	return fmt.Errorf("a commit of the branch conflicts with %s: resolve and git rebase --continue%s, or git rebase --abort; the uncommitted changes come back when the rebase ends: %w", trunk, next, rebaseErr)
 }
 
 func worktreeSyncResolveLatestConflict(ctx context.Context, repo *gitx.Repo, branch string, cfg *config.Config) (bool, string, error) {

@@ -111,6 +111,84 @@ func (f *syncPushFixture) sync(trunk string) error {
 	return (&App{Dir: f.work, Stdout: io.Discard, Stderr: io.Discard}).WorktreeSync(context.Background(), WorktreeSyncOptions{Push: true, Trunk: trunk})
 }
 
+func (f *syncPushFixture) preparePushConflict() {
+	f.t.Helper()
+	f.git(f.work, "checkout", "-q", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(f.work, "base"), []byte("feature edit\n"), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	f.git(f.work, "add", "base")
+	f.git(f.work, "commit", "-q", "-m", "feature edit")
+	f.git(f.work, "push", "-q", "-u", "origin", "feature")
+	f.git(f.work, "checkout", "-q", "main")
+	if err := os.WriteFile(filepath.Join(f.work, "base"), []byte("main edit\n"), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	f.git(f.work, "add", "base")
+	f.git(f.work, "commit", "-q", "-m", "main edit")
+	f.git(f.work, "push", "-q", "origin", "main")
+	f.git(f.work, "checkout", "-q", "feature")
+}
+
+func (f *syncPushFixture) resolvePushConflictAndContinue() {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.work, "base"), []byte("resolved edit\n"), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	f.git(f.work, "add", "base")
+	f.git(f.work, "config", "core.editor", "true")
+	f.git(f.work, "rebase", "--continue")
+}
+
+func TestWorktreeSyncPushConflictHintNamesRetry(t *testing.T) {
+	f := newSyncPushFixture(t, false)
+	f.preparePushConflict()
+	err := f.sync("main")
+	if err == nil || !strings.Contains(err.Error(), "graft worktree sync --push") {
+		t.Fatalf("sync conflict error = %v, want retry command", err)
+	}
+}
+
+func TestWorktreeSyncPushAfterManualContinueUsesOriginalLease(t *testing.T) {
+	f := newSyncPushFixture(t, false)
+	f.preparePushConflict()
+	originalLease := f.git(f.work, "rev-parse", "refs/remotes/origin/feature")
+	if err := f.sync("main"); err == nil {
+		t.Fatal("sync unexpectedly passed the conflicting rebase")
+	}
+	f.resolvePushConflictAndContinue()
+	if err := f.sync("main"); err != nil {
+		t.Fatalf("retry sync --push: %v", err)
+	}
+	if got := f.git(f.remote, "rev-parse", "refs/heads/feature"); got != f.git(f.work, "rev-parse", "HEAD") {
+		t.Fatalf("remote feature = %s, want rebased HEAD", got)
+	}
+	if got := f.git(f.remote, "rev-parse", "refs/heads/feature"); got == originalLease {
+		t.Fatalf("remote feature stayed at original lease %s", originalLease)
+	}
+}
+
+func TestWorktreeSyncPushAfterManualContinueRejectsMovedUpstream(t *testing.T) {
+	f := newSyncPushFixture(t, false)
+	f.preparePushConflict()
+	if err := f.sync("main"); err == nil {
+		t.Fatal("sync unexpectedly passed the conflicting rebase")
+	}
+	f.resolvePushConflictAndContinue()
+	other := f.root + "/other"
+	f.git(f.root, "clone", "-q", f.remote, other)
+	f.git(other, "config", "user.name", "Test")
+	f.git(other, "config", "user.email", "test@example.invalid")
+	f.git(other, "checkout", "-q", "-b", "feature", "origin/feature")
+	f.commit(other, "remote-work")
+	f.git(other, "push", "-q", "origin", "HEAD:feature")
+
+	err := f.sync("main")
+	if err == nil || !strings.Contains(err.Error(), "upstream refs/remotes/origin/feature has commits not included") {
+		t.Fatalf("retry sync error = %v, want moved upstream refusal", err)
+	}
+}
+
 func TestWorktreeSyncPushRejectsTrunkUpstreamBeforeRebase(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	f.git(f.work, "checkout", "-q", "-b", "trunk", "--track", "origin/main")
