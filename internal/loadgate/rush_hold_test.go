@@ -14,6 +14,7 @@ import (
 
 	"github.com/aiseeq/akit/pressure"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"golang.org/x/sys/unix"
 )
 
 func TestRushQueuedHoldYieldsBothLocks(t *testing.T) {
@@ -46,8 +47,8 @@ func TestRushQueuedHoldYieldsBothLocks(t *testing.T) {
 	var run RushRun
 	foreign := startIn(ctx, foreignDir, "foreign", load, settle, "", 2, held, InRush(foreignDir, &run))
 	awaitSignal(t, reading, "foreign task holding both locks at its first measurement")
-	if !run.started.Load() {
-		t.Error("taking the queue locks did not start the run")
+	if run.started.Load() {
+		t.Error("the run started while the queue was still measuring")
 	}
 	before := map[string][]string{}
 	for _, path := range []string{load, settle} {
@@ -95,6 +96,9 @@ func TestRushQueuedHoldYieldsBothLocks(t *testing.T) {
 	out := receiveOutcome(t, foreign, 3*time.Second, "projectB admitted after rush")
 	if out.err != nil || out.adm.Waits[WhyRush] == 0 {
 		t.Errorf("foreign admission error = %v, waits = %v", out.err, out.adm.Waits)
+	}
+	if !run.started.Load() {
+		t.Error("the admission did not start the run")
 	}
 	releaseOutcome(t, out)
 	assertQueueEmpty(t, load)
@@ -266,5 +270,116 @@ func TestRushOffStillWaitsForQuiet(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("turning quiet off did not release the entry")
+	}
+}
+
+func TestRushHeldMarkerRecoversOnNextPoll(t *testing.T) {
+	fakeMachine(t)
+	r := fakeRush(t)
+	r.on()
+	dir := newProject(t, "projectB")
+	cache := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft")
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := fmt.Sprintf("rush-held.%d", os.Getpid())
+	path := filepath.Join(cache, marker)
+	observer, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	if err := unix.Flock(int(observer.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+
+	log := &testWriter{}
+	polls := make(chan chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	realRead := readRush
+	first := true
+	readRush = func(dir string, now time.Time) (pressure.RushDecision, pressure.Rush, error) {
+		if first {
+			first = false
+			return realRead(dir, now)
+		}
+		// A new read means the previous poll has checked the marker.
+		resume := make(chan struct{})
+		select {
+		case polls <- resume:
+			select {
+			case <-resume:
+			case <-ctx.Done():
+			}
+		case <-ctx.Done():
+		}
+		return realRead(dir, now)
+	}
+	t.Cleanup(func() { readRush = realRead })
+	done := make(chan error, 1)
+	joined := make(chan struct{})
+	go func() {
+		defer close(joined)
+		var run RushRun
+		_, err := run.Wait(ctx, dir, "check", log, nil)
+		done <- err
+	}()
+	defer func() {
+		cancel()
+		<-joined
+	}()
+	nextPoll := func() chan struct{} {
+		t.Helper()
+		select {
+		case resume := <-polls:
+			return resume
+		case err := <-done:
+			t.Fatalf("hold ended before rush-off: %v", err)
+		case <-time.After(3 * time.Second):
+			t.Fatal("held run did not reach its next poll")
+		}
+		return nil
+	}
+	assertLive := func() {
+		t.Helper()
+		markers, err := lock.LiveData(cache, marker)
+		if err != nil || len(markers) != 1 {
+			t.Fatalf("after one poll the marker is not held by the run: %v, %v", markers, err)
+		}
+		if !strings.Contains(string(markers[0].Data), `"ticket":"proj-123"`) {
+			t.Fatalf("marker contents: %s", markers[0].Data)
+		}
+	}
+
+	close(nextPoll()) // Keep the observer's lock for a second failed attempt.
+	resume := nextPoll()
+	if n := strings.Count(log.String(), "warning: recording rush wait:"); n != 1 {
+		t.Errorf("want one warning across two failed polls, got %d:\n%s", n, log)
+	}
+	if err := observer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	close(resume)
+	resume = nextPoll()
+	assertLive()
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	close(resume)
+	resume = nextPoll()
+	assertLive()
+	r.off()
+	close(resume)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("rush-off did not release the hold")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("marker remains after rush-off: %v", err)
 	}
 }

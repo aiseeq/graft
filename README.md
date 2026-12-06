@@ -360,14 +360,18 @@ rush holds the command. Turning rush on or off sends no signals.
 
 A held process polls about every five seconds and reports its wait once a
 minute. Its `~/.cache/graft/rush-held.<pid>` contains the PID, project and
-ticket. The file is live while its flock is held. If a rush read fails,
-graft warns once per process and keeps the last successful decision. With
-no successful read, the usual admission rules apply.
+ticket. Each rush poll checks the marker and takes its flock again if
+the file disappears or another process had it locked. A marker failure is
+reported at most once a minute while the wait continues. If a rush read
+fails, graft warns once per process and keeps the last successful decision.
+With no successful read, the usual admission rules apply.
 
-A command that passed the entry check, took a graft lock, obtained local
-admission or got permission to send a step to the remote host can continue
-its later steps during rush. Descendants of a live graft root can proceed too. A wrapper started before rush can launch more graft
-commands while that root lives. If the root exits, or a container clears
+A command that passed the entry check, took a project or task lock, obtained
+local admission or got permission to send a step to the remote host can
+continue its later steps during rush. A task using the load and settle locks
+to measure resources starts when the queue grants its admission. Descendants
+of a live graft root can proceed too. A wrapper started before rush can
+launch more graft commands while that root lives. If the root exits, or a container clears
 the inherited environment, a new graft enters as an external process.
 The usual `remote_heavy` placement still applies to work that can proceed.
 Until llmark's `worker-rush-held-wait` is deployed, a worker using

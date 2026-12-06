@@ -54,7 +54,7 @@ func (r *RushRun) waitAtEntry(ctx context.Context, dir, name string, log io.Writ
 }
 
 func (w *rushWatch) waits(s rushState) bool {
-	return w.holds(s) || s.decision == pressure.RushQuiet && !w.continues()
+	return w.holds(s) || s.decision == pressure.RushQuiet && !w.run.continues(w.log)
 }
 
 func (w *rushWatch) wait(ctx context.Context, name string, state rushState, now func() time.Time) ([]stats.WaitSpan, error) {
@@ -73,17 +73,20 @@ func (w *rushWatch) wait(ctx context.Context, name string, state rushState, now 
 			reason = WhyQuiet
 		}
 		if why != reason || rushID != state.rush.ID {
-			if release != nil {
+			if reason != WhyRush && release != nil {
 				release()
 				release = nil
+			}
+			if reason == WhyRush && release == nil {
+				release = joinRushHold(w.log)
 			}
 			if why != "" {
 				spans = append(spans, stats.NewWaitSpan(from, now(), why))
 			}
 			why, rushID, from, said = reason, state.rush.ID, now(), time.Time{}
-			if why == WhyRush {
-				release = markRushHeld(w.log, state.rush)
-			}
+		}
+		if why == WhyRush {
+			refreshRushHeld(w.log, state.rush, now())
 		}
 		if now().Sub(said) >= time.Minute {
 			if why == WhyQuiet {
@@ -138,39 +141,77 @@ func readHoldQuiet() (bool, error) {
 }
 
 // A single PID can have more than one admission waiting. Share its marker
-// until the last wait ends.
+// until the last wait ends, including when a poll has to reacquire it.
 var rushHeld = struct {
 	sync.Mutex
-	file *os.File
-	refs int
+	file        *os.File
+	rushID      string
+	refs        int
+	lastWarning time.Time
 }{}
 
-func markRushHeld(log io.Writer, rush pressure.Rush) func() {
+func joinRushHold(log io.Writer) func() {
 	rushHeld.Lock()
-	defer rushHeld.Unlock()
-	if rushHeld.refs == 0 {
-		file, err := openRushHeld()
-		if err != nil {
-			fmt.Fprintf(log, "graft: warning: recording rush wait: %v\n", err)
-			return nil
-		}
-		rushHeld.file = file
-	}
-	if err := writeRushHeld(rushHeld.file, rush); err != nil {
-		fmt.Fprintf(log, "graft: warning: recording rush wait: %v\n", err)
-	}
 	rushHeld.refs++
+	rushHeld.Unlock()
 	return func() {
 		rushHeld.Lock()
 		defer rushHeld.Unlock()
 		rushHeld.refs--
-		if rushHeld.refs == 0 {
+		if rushHeld.refs != 0 {
+			return
+		}
+		rushHeld.lastWarning = time.Time{}
+		if rushHeld.file != nil {
 			if err := closeRushHeld(rushHeld.file); err != nil {
 				fmt.Fprintf(log, "graft: warning: removing rush wait: %v\n", err)
 			}
 			rushHeld.file = nil
 		}
 	}
+}
+
+func refreshRushHeld(log io.Writer, rush pressure.Rush, now time.Time) {
+	rushHeld.Lock()
+	defer rushHeld.Unlock()
+	if err := ensureRushHeld(rush); err != nil && (rushHeld.lastWarning.IsZero() || now.Sub(rushHeld.lastWarning) >= time.Minute) {
+		fmt.Fprintf(log, "graft: warning: recording rush wait: %v\n", err)
+		rushHeld.lastWarning = now
+	}
+}
+
+// ensureRushHeld runs under rushHeld's mutex. Its open file owns the flock;
+// the path can still have been removed or replaced between polls.
+func ensureRushHeld(rush pressure.Rush) error {
+	if file := rushHeld.file; file != nil {
+		current, err := currentRushHeld(file)
+		if err != nil {
+			return err
+		}
+		if current && rushHeld.rushID == rush.ID {
+			return nil
+		}
+		if !current {
+			rushHeld.file = nil
+			if err := file.Close(); err != nil {
+				return fmt.Errorf("closing a displaced rush wait marker: %w", err)
+			}
+		}
+	}
+	if rushHeld.file == nil {
+		file, err := openRushHeld()
+		if err != nil {
+			return err
+		}
+		rushHeld.file = file
+	}
+	if err := writeRushHeld(rushHeld.file, rush); err != nil {
+		closeErr := closeRushHeld(rushHeld.file)
+		rushHeld.file = nil
+		return errors.Join(err, closeErr)
+	}
+	rushHeld.rushID = rush.ID
+	return nil
 }
 
 func openRushHeld() (*os.File, error) {
@@ -195,19 +236,30 @@ func openRushHeld() (*os.File, error) {
 			// A reader can be probing the file for a stale lock.
 			continue
 		}
-		held, err := file.Stat()
-		if err != nil {
-			return nil, errors.Join(err, file.Close())
-		}
-		named, err := os.Stat(path)
-		if err == nil && os.SameFile(held, named) {
+		current, err := currentRushHeld(file)
+		if current {
 			return file, nil
 		}
-		if closeErr := file.Close(); closeErr != nil || err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, errors.Join(err, closeErr)
+		if err := errors.Join(err, file.Close()); err != nil {
+			return nil, err
 		}
 	}
 	return nil, fmt.Errorf("could not keep a live file at %s", path)
+}
+
+func currentRushHeld(file *os.File) (bool, error) {
+	held, err := file.Stat()
+	if err != nil {
+		return false, fmt.Errorf("checking the locked rush wait marker: %w", err)
+	}
+	named, err := os.Lstat(file.Name())
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking the rush wait marker's path: %w", err)
+	}
+	return os.SameFile(held, named), nil
 }
 
 func writeRushHeld(file *os.File, rush pressure.Rush) error {
@@ -228,5 +280,9 @@ func writeRushHeld(file *os.File, rush pressure.Rush) error {
 }
 
 func closeRushHeld(file *os.File) error {
-	return errors.Join(fsx.Remove(file.Name()), file.Close())
+	current, err := currentRushHeld(file)
+	if current {
+		err = fsx.Remove(file.Name())
+	}
+	return errors.Join(err, file.Close())
 }

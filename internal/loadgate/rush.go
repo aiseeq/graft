@@ -41,7 +41,7 @@ func InRush(dir string, run *RushRun) Option {
 }
 
 // RushRun remembers whether a command has passed its entry check, taken a
-// lock or gained admission. The command shares it with its runners.
+// project or task lock, or gained admission. Its runners share the decision.
 type RushRun struct{ started atomic.Bool }
 
 // Start lets later steps in this run continue during rush.
@@ -75,13 +75,9 @@ type rushReading struct {
 // rushWatch reads the rush mode for the work tree of one task; nil is a task
 // without it.
 type rushWatch struct {
-	dir string
-	log io.Writer
-	run *RushRun
-	// The first queue lock starts the command, while the admission that
-	// took it can still yield at its boundary and keep its tickets.
-	tookQueueLock bool
-	checkBoundary bool
+	dir           string
+	log           io.Writer
+	run           *RushRun
 	holdQuiet     bool
 	haveHoldQuiet bool
 	// moveWarned keeps the warning of a ticket that could not change its
@@ -146,20 +142,17 @@ func (r rushReading) forDir(dir string) rushState {
 
 func (s rushState) eligible() bool { return s.decision == pressure.RushEligible }
 
-func (w *rushWatch) queueLockTaken() {
-	if w == nil || w.run == nil || w.tookQueueLock {
-		return
+// admitted starts the run after the queue grants admission. The load and
+// settle locks can also be acquired for measurements before a task qualifies
+// and yielded during a rush hold while its tickets keep their places.
+func (w *rushWatch) admitted() {
+	if w != nil && w.run != nil {
+		w.run.Start()
 	}
-	w.tookQueueLock = true
-	w.checkBoundary = !w.run.started.Swap(true) && !inheritedRootIsLive(w.log)
-}
-
-func (w *rushWatch) continues() bool {
-	return !w.checkBoundary && w.run.continues(w.log)
 }
 
 func (w *rushWatch) holds(s rushState) bool {
-	return w != nil && s.decision == pressure.RushOtherProject && !w.continues()
+	return w != nil && s.decision == pressure.RushOtherProject && !w.run.continues(w.log)
 }
 
 // first reports whether the seat's tickets queue among the priority ones now.
