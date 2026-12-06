@@ -93,7 +93,7 @@ func TestConfiguredSourceIsMarkedUsed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const stem = "cart_test"
+	stem := "cart" + strconv.Itoa(os.Getpid()) + "_test" // a stem of this process, as in TestMigrationSetStartupGC
 	cfg := &config.TestDB{Database: stem + config.SourceSuffix, User: parsed.User, Password: parsed.Password,
 		Port: int(parsed.Port), Socket: true, SocketDir: parsed.Host}
 	admin, err := pgx.Connect(t.Context(), dsn)
