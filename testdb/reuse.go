@@ -125,10 +125,10 @@ func (db *DB) readSnapshot(ctx context.Context) (*snapshot, error) {
 	var snap *snapshot
 	err = db.withLock(ctx, admin, shared, func() error {
 		s := &snapshot{}
-		if err := adminScan(ctx, admin, "SELECT oid FROM pg_database WHERE datname = $1", []any{db.template}, &s.template); err != nil {
+		if err := adminScan(ctx, admin, "postgres", "SELECT oid FROM pg_database WHERE datname = $1", []any{db.template}, &s.template); err != nil {
 			return fmt.Errorf("the oid of %s: %w", db.template, err)
 		}
-		conn, err := pgx.Connect(ctx, db.dsn(db.template))
+		conn, err := connectPGX(ctx, db.config(db.template))
 		if err != nil {
 			return fmt.Errorf("connect to %s: %w", db.template, err)
 		}
@@ -215,7 +215,7 @@ func (db *DB) reuse(ctx context.Context, c *pooled) error {
 	}
 	if c.keeper == nil {
 		var err error
-		if c.keeper, err = pgx.Connect(ctx, db.dsn(c.name)); err != nil {
+		if c.keeper, err = connectPGX(ctx, db.config(c.name)); err != nil {
 			return fmt.Errorf("connect to reset: %w", err)
 		}
 	}
@@ -253,20 +253,23 @@ func (db *DB) reuse(ctx context.Context, c *pooled) error {
 func (db *DB) snapshotForReset(ctx context.Context) (*snapshot, error) {
 	db.snapMu.Lock()
 	defer db.snapMu.Unlock()
-	if db.snap == nil && db.snapErr == nil {
-		snap, err := readSnapshotForDB(ctx, db)
+	if db.snap != nil || db.snapErr != nil {
+		return db.snap, db.snapErr
+	}
+	snap, err := readSnapshotForDB(ctx, db)
+	if err == nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if ctx.Err() == nil && !temporaryError(err) {
 		if err == nil {
 			db.snap = snap
-		} else if ctx.Err() == nil && !retryablePingError(err) {
-			db.snapErr = err
-		} else {
-			return nil, err
 		}
+		db.snapErr = err
 	}
-	if db.snapErr != nil {
-		return nil, db.snapErr
+	if err != nil {
+		return nil, err
 	}
-	return db.snap, nil
+	return snap, nil
 }
 
 // endSessions ends the connections to the copy the test left, all but the
@@ -278,14 +281,14 @@ func (db *DB) endSessions(ctx context.Context, name string, keeper uint32) error
 		return err
 	}
 	const others = "FROM pg_stat_activity WHERE datname = $1 AND pid <> $2"
-	if err := adminExec(ctx, admin, "SELECT pg_terminate_backend(pid) "+others, name, keeper); err != nil {
+	if err := adminExec(ctx, admin, "postgres", "SELECT pg_terminate_backend(pid) "+others, name, keeper); err != nil {
 		return fmt.Errorf("ending the sessions of %s: %w", name, err)
 	}
 	return waitForSessions(ctx, name, sessionsWaitNotice, func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, format+"\n", args...)
 	}, func(ctx context.Context) (int, error) {
 		var left int
-		if err := adminScan(ctx, admin, "SELECT count(*) "+others, []any{name, keeper}, &left); err != nil {
+		if err := adminScan(ctx, admin, "postgres", "SELECT count(*) "+others, []any{name, keeper}, &left); err != nil {
 			return 0, fmt.Errorf("the sessions of %s: %w", name, err)
 		}
 		return left, nil
@@ -465,14 +468,17 @@ const ownerBits = 48
 // their pools outlive them.
 func (db *DB) own(ctx context.Context) error {
 	db.ownerMu.Lock()
-	if !db.ownerDone {
-		err := db.takeOwnerKey(ctx)
-		if err == nil || (ctx.Err() == nil && !retryablePingError(err)) {
-			db.ownerErr, db.ownerDone = err, true
-		}
+	defer db.ownerMu.Unlock()
+	if db.ownerDone {
+		return db.ownerErr
 	}
-	err := db.ownerErr
-	db.ownerMu.Unlock()
+	err := db.takeOwnerKey(ctx)
+	if err == nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if ctx.Err() == nil && !temporaryError(err) {
+		db.ownerErr, db.ownerDone = err, true
+	}
 	return err
 }
 
@@ -491,15 +497,15 @@ func (db *DB) takeOwnerKey(ctx context.Context) error {
 	key := int64(binary.BigEndian.Uint64(b[:]) >> (64 - ownerBits))
 	// The connection stays out of the pool as long as the binary lives: its
 	// end releases the key.
-	conn, err := admin.Conn(context.WithoutCancel(ctx))
+	conn, err := acquireSQL(ctx, admin, "connect for the owner key")
 	if err != nil {
-		return fmt.Errorf("a connection for the owner key: %w", err)
+		return err
 	}
-	if err := retryAdmin(ctx, "take the owner key", func(ctx context.Context) error {
+	if err := retryAdmin(ctx, "postgres", "take the owner key", retryableSessionError, func(ctx context.Context) error {
 		_, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", key)
 		return err
 	}); err != nil {
-		return errors.Join(fmt.Errorf("taking the owner key: %w", err), conn.Close())
+		return errors.Join(err, discardSQL(conn))
 	}
 	db.owner, db.ownerConn = key, conn
 	return db.dropOrphans(ctx, admin)
@@ -508,7 +514,7 @@ func (db *DB) takeOwnerKey(ctx context.Context) error {
 // dropOrphans drops the copies whose owner key nobody holds.
 func (db *DB) dropOrphans(ctx context.Context, admin *sql.DB) error {
 	var names []string
-	if err := retryAdmin(ctx, "list test database copies", func(ctx context.Context) error {
+	if err := retryAdmin(ctx, "postgres", "list test database copies", retryablePooledError, func(ctx context.Context) error {
 		rows, err := admin.QueryContext(ctx, "SELECT datname FROM pg_database WHERE starts_with(datname, $1)", db.prefix+"_")
 		if err != nil {
 			return err
@@ -557,7 +563,7 @@ func (db *DB) dropOrphans(ctx context.Context, admin *sql.DB) error {
 // before: a key taken after that has no copies among them.
 func heldKeys(ctx context.Context, admin *sql.DB) (map[int64]bool, error) {
 	var held map[int64]bool
-	err := retryAdmin(ctx, "list held owner keys", func(ctx context.Context) error {
+	err := retryAdmin(ctx, "postgres", "list held owner keys", retryablePooledError, func(ctx context.Context) error {
 		rows, err := admin.QueryContext(ctx, `SELECT (classid::bigint << 32) | objid::bigint FROM pg_locks
 		WHERE locktype = 'advisory' AND objsubid = 1 AND granted
 		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)
@@ -593,7 +599,7 @@ func (db *DB) admin(ctx context.Context) (*sql.DB, error) {
 	if db.adminDB != nil {
 		return db.adminDB, nil
 	}
-	admin, err := openSQL(ctx, db.dsn("postgres"))
+	admin, err := openSQLConfig(ctx, db.config("postgres"))
 	if err != nil {
 		return nil, fmt.Errorf("connect to the postgres database: %w", err)
 	}

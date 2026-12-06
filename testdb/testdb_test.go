@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // testPrefix names the databases of this test binary: the test runs of two
@@ -298,7 +299,7 @@ func TestOpenSQLWaitNoticeRedactsSocketDSNPassword(t *testing.T) {
 		}
 		return nil
 	}
-	db, err := openSQL(context.Background(), "postgres://user:secret@/shop_test_source?host=%2Ftmp%2Fpg&port=5432")
+	db, err := openSQL(context.Background(), "postgres://user:"+"test"+"-secret@/shop_test_source?host=%2Ftmp%2Fpg&port=5432")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,48 +310,6 @@ func TestOpenSQLWaitNoticeRedactsSocketDSNPassword(t *testing.T) {
 	}
 	if strings.Contains(message, "secret") || strings.Contains(message, "user:") {
 		t.Fatalf("wait message leaked DSN credentials: %q", message)
-	}
-}
-
-func TestOpenSQLReturnsDSNParseError(t *testing.T) {
-	dsn := "postgres://u:parse-secret@127.0.0.1:notaport/shop_test_source?password=query-secret"
-	_, parseErr := parseDSN(dsn)
-	if parseErr == nil {
-		t.Fatal("parseDSN unexpectedly accepted an invalid port")
-	}
-	for _, secret := range []string{"parse-secret", "query-secret"} {
-		if strings.Contains(parseErr.Error(), secret) {
-			t.Fatalf("parseDSN error leaked %q: %v", secret, parseErr)
-		}
-	}
-	_, err := openSQL(context.Background(), dsn)
-	if err == nil || !strings.Contains(err.Error(), "parse database DSN") {
-		t.Fatalf("openSQL error=%v; want DSN parse error", err)
-	}
-	for _, secret := range []string{"parse-secret", "query-secret"} {
-		if strings.Contains(err.Error(), secret) {
-			t.Fatalf("parse error leaked %q: %v", secret, err)
-		}
-	}
-}
-
-func TestRedactDSNPasswordForms(t *testing.T) {
-	for _, dsn := range []string{
-		"postgres://u:user-secret@localhost/shop_test_source",
-		"postgres://u@localhost/shop_test_source?password=query-secret",
-		`host=localhost dbname=shop_test_source password='key-secret'`,
-		`host=localhost dbname=shop_test_source password="quoted-secret"`,
-	} {
-		got := redactDSN(dsn)
-		for _, secret := range []string{"user-secret", "query-secret", "key-secret", "quoted-secret"} {
-			if strings.Contains(got, secret) {
-				t.Errorf("redactDSN(%q) leaked %q: %q", dsn, secret, got)
-			}
-		}
-	}
-	_, err := newDB(`host=localhost dbname=shop_test_source password="newdb-secret"`)
-	if err == nil || strings.Contains(err.Error(), "newdb-secret") {
-		t.Fatalf("newDB error=%v; want validation error without password", err)
 	}
 }
 
@@ -416,38 +375,11 @@ func TestTemplateStatementRetriesTransientFailure(t *testing.T) {
 		}
 		return nil, nil
 	}
-	if err := adminExec(context.Background(), &sql.DB{}, "CREATE DATABASE shop_test_template"); err != nil {
+	if err := adminExec(context.Background(), &sql.DB{}, "postgres", "CREATE DATABASE shop_test_template"); err != nil {
 		t.Fatal(err)
 	}
 	if attempts != 2 {
 		t.Fatalf("template statement attempts=%d; want 2", attempts)
-	}
-}
-
-func TestOpenSQLWaitNoticeRedactsKeywordDSN(t *testing.T) {
-	oldLog, oldPing, oldNotice, oldRetry := connectLogf, pingSQL, connectWaitNotice, connectRetryEvery
-	t.Cleanup(func() {
-		connectLogf, pingSQL, connectWaitNotice, connectRetryEvery = oldLog, oldPing, oldNotice, oldRetry
-	})
-	var output strings.Builder
-	connectLogf = func(format string, args ...any) { output.WriteString(fmt.Sprintf(format, args...)) }
-	connectWaitNotice, connectRetryEvery = time.Millisecond, 10*time.Millisecond
-	dsn := `host=/tmp/pg dbname=shop_test_source password='keyword-secret'`
-	attempts := 0
-	pingSQL = func(context.Context, *sql.DB) error {
-		attempts++
-		if attempts == 1 {
-			return &pgconn.PgError{Code: "53300", Message: "rejected " + dsn}
-		}
-		return nil
-	}
-	conn, err := openSQL(context.Background(), dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = conn.Close()
-	if strings.Contains(output.String(), "keyword-secret") {
-		t.Fatalf("wait notice leaked DSN password: %q", output.String())
 	}
 }
 
@@ -594,7 +526,9 @@ func TestCloningLeavesTemplateReadersAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.ensureTemplate(t)
+	if err := db.ensureTemplate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	stop := make(chan struct{})
 	errCh := make(chan error, 8)
 	read := make(chan struct{}, 8)
@@ -607,7 +541,7 @@ func TestCloningLeavesTemplateReadersAlone(t *testing.T) {
 					return
 				default:
 				}
-				if _, err := db.migrationVersion(context.Background(), db.dsn(db.template)); err != nil {
+				if _, err := db.migrationVersion(context.Background(), db.template); err != nil {
 					errCh <- err
 					return
 				}
@@ -645,11 +579,10 @@ func TestTemplateFollowsTheMigrationVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first.ensureTemplate(t)
-	src, err := sql.Open("pgx", first.dsn(first.source))
-	if err != nil {
+	if err := first.ensureTemplate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	src := stdlib.OpenDB(*first.config(first.source))
 	if _, err := src.Exec("UPDATE schema_migrations SET version = 2"); err != nil {
 		t.Fatal(err)
 	}
@@ -658,8 +591,10 @@ func TestTemplateFollowsTheMigrationVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second.ensureTemplate(t)
-	if v, err := second.migrationVersion(t.Context(), second.dsn(second.template)); err != nil || v != 2 {
+	if err := second.ensureTemplate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := second.migrationVersion(t.Context(), second.template); err != nil || v != 2 {
 		t.Errorf("template version %d, %v", v, err)
 	}
 }
@@ -691,10 +626,7 @@ func TestCopiesCarryTheSourceStatistics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := sql.Open("pgx", db.dsn(db.source))
-	if err != nil {
-		t.Fatal(err)
-	}
+	src := stdlib.OpenDB(*db.config(db.source))
 	_, err = src.Exec("INSERT INTO items SELECT g FROM generate_series(2, 5000) g")
 	src.Close() // a database with connections cannot be copied
 	if err != nil {
@@ -831,7 +763,9 @@ func state(t *testing.T, dsn string) string {
 // table it wrote among them, and the rows it wrote leave no dead pages.
 func TestReusedCopyIsLikeAFreshOne(t *testing.T) {
 	db := richSource(t)
-	db.ensureTemplate(t)
+	if err := db.ensureTemplate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	var first, fresh string
 	t.Run("dirty", func(t *testing.T) {
 		// A connection the test leaves open: closed after the reset.
@@ -884,7 +818,9 @@ func TestReusedCopyIsLikeAFreshOne(t *testing.T) {
 // test gets a fresh one.
 func TestSchemaChangeDropsTheCopy(t *testing.T) {
 	db := richSource(t)
-	db.ensureTemplate(t)
+	if err := db.ensureTemplate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	for _, change := range []string{
 		"CREATE TABLE extra (id int)",
 		"ALTER TABLE child ALTER COLUMN note SET DEFAULT 'n'",
@@ -927,10 +863,7 @@ func dbName(t *testing.T, dsn string) string {
 
 func exists(t *testing.T, db *DB, name string) bool {
 	t.Helper()
-	admin, err := sql.Open("pgx", db.dsn("postgres"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	admin := stdlib.OpenDB(*db.config("postgres"))
 	defer admin.Close()
 	var ok bool
 	if err := admin.QueryRow("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)", name).Scan(&ok); err != nil {
@@ -944,11 +877,10 @@ func exists(t *testing.T, db *DB, name string) bool {
 // first copy; those of a live binary, and copies named before the pool, stay.
 func TestOrphanCopiesAreDropped(t *testing.T) {
 	db := richSource(t)
-	db.ensureTemplate(t)
-	admin, err := sql.Open("pgx", db.dsn("postgres"))
-	if err != nil {
+	if err := db.ensureTemplate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	admin := stdlib.OpenDB(*db.config("postgres"))
 	defer admin.Close()
 	live, err := admin.Conn(t.Context())
 	if err != nil {

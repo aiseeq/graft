@@ -34,7 +34,7 @@ func TestConnectPingKeepsRetryingPastNoticeInterval(t *testing.T) {
 	if err != nil || attempts.Load() < 2 {
 		t.Fatalf("ping ended after %d attempts: %v", attempts.Load(), err)
 	}
-	if !strings.Contains(output.String(), "no ping response from database at localhost:5432 for ") || !strings.Contains(output.String(), "last error: dial postgres: connection refused") {
+	if !strings.Contains(output.String(), "no ping response from database at localhost:5432 for ") || !strings.Contains(output.String(), "last error: connection refused") {
 		t.Fatalf("missing long wait notice: %q", output.String())
 	}
 }
@@ -53,7 +53,7 @@ func TestPingRetriesTransientErrorsAndReturnsFatalErrors(t *testing.T) {
 		}
 	})
 
-	for _, code := range []string{"53300", "53000"} {
+	for _, code := range []string{"53300", "53000", "53100"} {
 		t.Run("SQLSTATE "+code+" is retried", func(t *testing.T) {
 			var attempts atomic.Int32
 			err := pingUntilReady(context.Background(), time.Hour, time.Millisecond, "localhost:5432", "", func(string, ...any) {}, func(context.Context) error {
@@ -152,12 +152,28 @@ func TestResetRetriesTransientFailure(t *testing.T) {
 	err := resetWithNotice(context.Background(), "projectA", func(string, ...any) {}, func(context.Context) error {
 		attempts++
 		if attempts == 1 {
-			return syscall.ECONNREFUSED
+			return &pgconn.PgError{Code: "53300", Message: "too many connections"}
 		}
 		return nil
 	})
 	if err != nil || attempts != 2 {
 		t.Fatalf("reset attempts=%d, err=%v; want retry then success", attempts, err)
+	}
+}
+
+func TestResetStopsAfterUnusableSession(t *testing.T) {
+	for _, failure := range []error{pgconn.ErrConnClosed, syscall.EPIPE, &pgconn.PgError{Severity: "FATAL", Code: "53300"}} {
+		var attempts int
+		err := resetWithNotice(t.Context(), "projectA_test_copy", t.Logf, func(context.Context) error {
+			attempts++
+			if attempts == 1 {
+				return failure
+			}
+			return nil
+		})
+		if attempts != 1 || !errors.Is(err, failure) || !strings.Contains(err.Error(), "projectA_test_copy") {
+			t.Errorf("reset with %v returned %v after %d attempts", failure, err, attempts)
+		}
 	}
 }
 
