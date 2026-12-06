@@ -243,6 +243,29 @@ func TestRushExecRecordsCanceledWait(t *testing.T) {
 	}
 }
 
+func TestRushChildEnvRefreshesRootAfterEntry(t *testing.T) {
+	r, _ := newRushTaskRunner(t)
+	r.Rush = loadgate.NewProcessRushRun(r.Root, false, r.Stderr)
+	task := &config.Task{}
+	before, _, err := r.env(task, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root, ok := lookupEnv(before, loadgate.RootEnv); ok {
+		t.Fatalf("light step inherited root %q", root)
+	}
+	if _, err := r.waitRush(t.Context(), r.Root, "build", nil); err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := r.env(task, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root, ok := lookupEnv(after, loadgate.RootEnv); !ok || !strings.HasPrefix(root, fmt.Sprintf("%d:", os.Getpid())) {
+		t.Fatalf("admitted step inherited root %q, want PID %d", root, os.Getpid())
+	}
+}
+
 func TestRushRemotePlacementContinuesAfterRootExits(t *testing.T) {
 	r, enableRush := newRushTaskRunner(t)
 	enableRush()

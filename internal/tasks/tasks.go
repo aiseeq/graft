@@ -4646,9 +4646,14 @@ func (r *Runner) env(t *config.Task, vars map[string]string) (env, own []string,
 		if err != nil {
 			return nil, nil, err
 		}
-		r.base = base
+		r.base = gitx.Without(base, []string{loadgate.RootEnv})
 	}
 	env = slices.Clone(r.base)
+	// The runner can pass its first rush entry or admission after a light
+	// step populated the base environment.
+	if root := os.Getenv(loadgate.RootEnv); root != "" {
+		env = append(env, loadgate.RootEnv+"="+root)
+	}
 	keys, err := KeyValues(r.lookup, t.Keys)
 	if err != nil {
 		return nil, nil, err
@@ -4659,7 +4664,7 @@ func (r *Runner) env(t *config.Task, vars map[string]string) (env, own []string,
 	// only as the task's.
 	for _, kv := range keys {
 		name, _, _ := strings.Cut(kv, "=")
-		if _, inherited := lookupEnv(r.base, name); !inherited {
+		if _, inherited := lookupEnv(env, name); !inherited {
 			own = append(own, kv)
 		}
 	}

@@ -44,9 +44,10 @@ type App struct {
 	Command string
 	// Nested reports that this process was started by another graft.
 	Nested bool
+	// Rush is shared by all runners of the CLI command.
+	Rush *loadgate.RushRun
 
 	stats *stats.Recorder
-	rush  *loadgate.RushRun
 	// runCommitGate overrides the task runner in focused commit tests.
 	runCommitGate func(context.Context, *gitx.Repo, *config.Config, string, string) error
 }
@@ -96,10 +97,10 @@ func (a *App) printf(format string, args ...any) {
 }
 
 func (a *App) rushRun() *loadgate.RushRun {
-	if a.rush == nil {
-		a.rush = &loadgate.RushRun{}
+	if a.Rush == nil {
+		a.Rush = &loadgate.RushRun{}
 	}
-	return a.rush
+	return a.Rush
 }
 
 func (a *App) waitRush(ctx context.Context, dir, name string) error {

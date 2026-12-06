@@ -472,7 +472,8 @@ services:
 }
 
 func TestRushHookGatesGitCommitUnderIndexLock(t *testing.T) {
-	f := hookRepo(t, "  - [sh, -c, 'test -f .git/index.lock && touch gate-ran']\n")
+	f := hookRepo(t, "  - [sh, -c, 'test -f .git/index.lock']\n"+
+		"  - ["+yamlQuote(graftBin)+", exec, --heavy, --, touch, gate-ran]\n")
 	nameRushProjectB(t, f)
 	f.git("switch", "-q", "-c", "side")
 	f.write("shared.txt", "side\n")
@@ -510,13 +511,94 @@ func TestRushHookGatesGitCommitUnderIndexLock(t *testing.T) {
 	}
 }
 
+func TestRushLightRootStartedDuringRush(t *testing.T) {
+	for _, entry := range []struct {
+		name, taskSetting, childArgs string
+	}{
+		{"exec", "", ", exec, --heavy, --, sh, -c, " + yamlQuote(recordRushRoot)},
+		{"gate", "", ", gate"},
+		{"exec under task lock", "    lock: {name: wrapper, mode: write}\n", ", exec, --heavy, --, sh, -c, " + yamlQuote(recordRushRoot)},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRushRepo(t, "gate: [[sh, -c, "+yamlQuote(recordRushRoot)+"]]\n"+
+				"tasks:\n  wrap:\n"+entry.taskSetting+
+				"    run: [[sh, record-child.sh, "+yamlQuote(graftBin)+entry.childArgs+"]]\n")
+			f.write("record-child.sh", "echo \"$$\" > child.pid\nexec \"$@\"\n")
+			rush := newRushFixture(t, f)
+			rush.on()
+			run := rush.start(f, "wrap")
+			pid := rushChildPID(t, f)
+			rush.awaitHeld(pid, run)
+			assertRushLocksFree(t, filepath.Join(rush.cache, "load.lock"), filepath.Join(rush.cache, "load.settle.lock"))
+			if _, err := os.Stat(f.path("heavy-ran")); !os.IsNotExist(err) {
+				t.Errorf("the child ran during rush: %v", err)
+			}
+			rush.off()
+			run.success(t)
+			if got := f.read("heavy-ran"); !strings.HasPrefix(got, fmt.Sprintf("%d:", pid)) {
+				t.Errorf("admitted child's root = %q, want PID %d", got, pid)
+			}
+		})
+	}
+}
+
+const recordRushRoot = `printf '%s\n' "$GRAFT_ROOT" > heavy-ran`
+
+func rushChildPID(t *testing.T, f *fixture) int {
+	t.Helper()
+	path := f.path("child.pid")
+	waitFor(t, func() bool {
+		data, err := os.ReadFile(path)
+		return err == nil && strings.HasSuffix(string(data), "\n")
+	})
+	pid, err := strconv.Atoi(strings.TrimSpace(f.read("child.pid")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pid
+}
+
+func TestRushNestedHeavyContinuesAfterEntry(t *testing.T) {
+	for _, entry := range []string{"commit", "heavy-task"} {
+		t.Run(entry, func(t *testing.T) {
+			t.Parallel()
+			script := `"$1" await parent-ready child-go && exec "$2" exec --heavy -- sh -c "$3"`
+			step := "[sh, -c, " + yamlQuote(script) + ", sh, " + yamlQuote(helperBin) + ", " + yamlQuote(graftBin) + ", " + yamlQuote(recordRushRoot) + "]"
+			f := newRushRepo(t, "gate: ["+step+"]\ntasks:\n  heavy-task: {heavy: true, run: ["+step+"]}\n")
+			rush := newRushFixture(t, f)
+			args := []string{entry}
+			if entry == "commit" {
+				f.write("change.txt", "a change\n")
+				args = append(args, "-m", "feat: projectB")
+			}
+			run := rush.start(f, args...)
+			t.Cleanup(func() { f.write("child-go", "") })
+			waitFor(t, func() bool {
+				_, err := os.Stat(f.path("parent-ready"))
+				return err == nil
+			})
+			rush.on()
+			f.write("child-go", "")
+			if log := run.success(t); strings.Contains(log, "waits for the end of rush") {
+				t.Fatal(log)
+			}
+			if got := f.read("heavy-ran"); !strings.HasPrefix(got, fmt.Sprintf("%d:", run.cmd.Process.Pid)) {
+				t.Fatalf("child inherited root %q, want PID %d", got, run.cmd.Process.Pid)
+			}
+		})
+	}
+}
+
 func TestRushRootLiveOrDead(t *testing.T) {
-	t.Run("live", func(t *testing.T) {
+	t.Run("live root of the rush project", func(t *testing.T) {
 		f := newRushRepo(t, "gate: []\n")
 		r := newRushFixture(t, f)
 		r.on()
-		run := r.start(f, "exec", "--", "sh", "-c",
-			`"$1" exec --heavy -- sh -c 'printf "root=%s\n" "$GRAFT_ROOT"'`, "sh", graftBin)
+		// A light command in projectA qualifies as a root. Its child in
+		// projectB inherits that root even though it switches worktrees.
+		run := r.start(f, "-C", r.project, "exec", "--", "sh", "-c",
+			`cd "$2" && "$1" exec --heavy -- sh -c 'printf "root=%s\n" "$GRAFT_ROOT"'`, "sh", graftBin, f.work)
 		got := run.success(t)
 		if want := fmt.Sprintf("root=%d:", run.cmd.Process.Pid); !strings.Contains(got, want) {
 			t.Fatalf("nested graft did not keep the outer root %s\n%s", want, got)
@@ -525,7 +607,6 @@ func TestRushRootLiveOrDead(t *testing.T) {
 	t.Run("dead", func(t *testing.T) {
 		f := newRushRepo(t, "gate: []\n")
 		r := newRushFixture(t, f)
-		r.on()
 		setsid, err := exec.LookPath("setsid")
 		if err != nil {
 			t.Fatal(err)
@@ -548,7 +629,7 @@ func TestRushRootLiveOrDead(t *testing.T) {
   sh -c '"'"'echo "$$" > "$1/pid"; exec "$2" exec --heavy -- "$3" ok'"'"' sh "$1" "$2" "$3"
   echo "$?" > "$1/done"
 ' sh "$2" "$3" "$4" </dev/null >"$2/output" 2>&1 &`
-		root := r.start(f, "exec", "--", "sh", "-c", script, "sh", setsid, base, graftBin, helperBin)
+		root := r.start(f, "exec", "--heavy", "--", "sh", "-c", script, "sh", setsid, base, graftBin, helperBin)
 		defer func() {
 			r.off()
 			writeFile(t, start, "")
@@ -571,6 +652,7 @@ func TestRushRootLiveOrDead(t *testing.T) {
 		if err != nil || !strings.HasPrefix(string(data), fmt.Sprintf("%d:", root.cmd.Process.Pid)) {
 			t.Fatalf("descendant inherited root %q, %v", data, err)
 		}
+		r.on()
 		writeFile(t, start, "")
 		waitFor(t, func() bool {
 			data, err := os.ReadFile(pidFile)

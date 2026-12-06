@@ -35,7 +35,9 @@ func (r *RushRun) Wait(ctx context.Context, dir, name string, log io.Writer, lig
 	w := rushWatch{dir: dir, log: log, run: r}
 	state := w.fresh()
 	if !w.waits(state) {
-		r.Start()
+		if !r.continues(log) {
+			r.admit(log)
+		}
 		return nil, nil
 	}
 	if light != nil {
@@ -45,8 +47,8 @@ func (r *RushRun) Wait(ctx context.Context, dir, name string, log io.Writer, lig
 		}
 	}
 	spans, err := w.wait(ctx, name, state)
-	if err == nil {
-		r.Start()
+	if err == nil && !r.continues(log) {
+		r.admit(log)
 	}
 	return spans, err
 }

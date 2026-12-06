@@ -378,11 +378,20 @@ the marker file behind. Observers check its flock to identify a live hold.
 A command that passed the entry check, took a project or task lock, obtained
 local admission or got permission to send a step to the remote host can
 continue its later steps during rush. This includes `merge.after` and a
-command already waiting in the load queue when rush begins. A Git hook can run its gate
-while Git holds the index lock. Descendants of a live graft root can proceed
-too. A wrapper started before rush can launch more graft commands while
-that root lives. If the root exits, or a container clears
-the inherited environment, a new graft enters as an external process.
+command already waiting in the load queue when rush begins.
+Git hooks, including post-merge, continue the Git operation that launched
+them. Holding a hook can leave Git's index locked, for example during
+`git commit -a` or a commit with paths, and make other Git commands in the
+repository fail.
+
+Children inherit `GRAFT_ROOT` from a command that passed the rush entry check,
+obtained local admission, belongs to the active rush project with priority,
+or runs as a Git hook. A project or task lock lets the current command
+continue its own steps. A heavy child of a light wrapper without a live
+root checks rush on entry. A wrapper that passed the entry check or obtained
+admission before rush can launch more graft commands while its root lives.
+If the root exits or a container clears the inherited environment, a new
+graft enters as an external process.
 The usual `remote_heavy` placement still applies to work that can proceed.
 Until llmark's `worker-rush-held-wait` is deployed, a worker using
 `--accept-light` can time out while graft is held. If the rush project

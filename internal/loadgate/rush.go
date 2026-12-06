@@ -42,10 +42,19 @@ func InRush(dir string, run *RushRun) Option {
 
 // RushRun remembers whether a command has passed its entry check, taken a
 // project or task lock, or gained admission. Its runners share the decision.
-type RushRun struct{ started atomic.Bool }
+type RushRun struct {
+	started  atomic.Bool
+	process  bool
+	rootOnce sync.Once
+}
 
 // Start lets later steps in this run continue during rush.
 func (r *RushRun) Start() { r.started.Store(true) }
+
+func (r *RushRun) admit(log io.Writer) {
+	r.startRoot(log)
+	r.Start()
+}
 
 func (r *RushRun) continues(log io.Writer) bool {
 	return r != nil && r.started.Load() || inheritedRootIsLive(log)
@@ -145,7 +154,7 @@ func (s rushState) eligible() bool { return s.decision == pressure.RushEligible 
 // take and release the load and settle locks earlier to measure resources.
 func (w *rushWatch) admitted() {
 	if w != nil && w.run != nil {
-		w.run.Start()
+		w.run.admit(w.log)
 	}
 }
 
