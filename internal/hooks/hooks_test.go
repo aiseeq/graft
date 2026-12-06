@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aiseeq/graft/v2/internal/gittest"
 )
 
 // TestShimInstallsTheLatest: the install hint of a shim installs the latest
@@ -21,6 +23,9 @@ func TestShimInstallsTheLatest(t *testing.T) {
 
 func TestInstallGlobalIsIdempotentAndKeepsEvents(t *testing.T) {
 	config := filepath.Join(t.TempDir(), "gitconfig")
+	if err := gittest.WriteGlobalConfig(config, ""); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
 	first, err := InstallGlobal()
 	if err != nil || len(first) != 4 {

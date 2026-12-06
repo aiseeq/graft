@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/aiseeq/graft/v2/internal/gittest"
 )
 
 // proxyModule is one version of a module the test proxy serves: its go.mod
@@ -644,7 +646,9 @@ gate: []
 
 	f.run(f.base, "git", "--git-dir="+dep, "fetch", "-q", source, "+refs/*:refs/*")
 	config := filepath.Join(f.base, "gitconfig")
-	writeFile(t, config, fmt.Sprintf("[user]\n\tname = Test\n\temail = test@example.org\n[url %q]\n\tinsteadOf = ssh://git@example.org/projectA/dep.git\n[url %q]\n\tinsteadOf = ssh://git@example.org/other/dep.git\n", filepath.ToSlash(dep), filepath.ToSlash(dep)))
+	if err := gittest.WriteGlobalConfig(config, fmt.Sprintf("[user]\n\tname = Test\n\temail = test@example.org\n[url %q]\n\tinsteadOf = ssh://git@example.org/projectA/dep.git\n[url %q]\n\tinsteadOf = ssh://git@example.org/other/dep.git\n", filepath.ToSlash(dep), filepath.ToSlash(dep))); err != nil {
+		t.Fatal(err)
+	}
 	userDir := filepath.Join(f.base, "userconfig")
 	writeUserConfig(t, userDir, "modules: {latest: [example.org/projectA/], foreign_go: true}\n")
 	f.env = append(f.env, "GIT_CONFIG_GLOBAL="+config, "GIT_CONFIG_NOSYSTEM=1", "XDG_CONFIG_HOME="+userDir, "APPDATA="+userDir)

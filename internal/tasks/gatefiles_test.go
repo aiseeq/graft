@@ -17,7 +17,11 @@ import (
 // tracked, untracked and ignored alike, with GIT_ICASE_PATHSPECS too.
 func TestGateFilesListsAsEachPathspecAlone(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, ".none"))
+	global := filepath.Join(root, "gitconfig")
+	if err := gittest.WriteGlobalConfig(global, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	gittest.Run(t, root, "init", "-q", "-b", "main")
 	for _, name := range []string{

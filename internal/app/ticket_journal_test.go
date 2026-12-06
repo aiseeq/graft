@@ -863,7 +863,11 @@ func isolatedRealTKEnv(t *testing.T, root string) ([]string, error) {
 	}
 	t.Setenv("TK_NO_PARSE_CACHE", "1")
 	t.Setenv("PWD", root)
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	gitconfig := filepath.Join(home, ".gitconfig")
+	if err := gittest.WriteGlobalConfig(gitconfig, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", gitconfig)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	return journalEnv()
 }

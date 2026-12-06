@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/hooks"
 )
 
@@ -66,7 +67,7 @@ func TestGlobalPreCommit(t *testing.T) {
 	}
 	f := tasksRepo(t, "", map[string]string{"file.txt": "contents\n"})
 	global := filepath.Join(f.base, "global.gitconfig")
-	if err := os.WriteFile(global, []byte("[user]\n\tname = Test\n\temail = test@example.com\n"), 0o600); err != nil {
+	if err := gittest.WriteGlobalConfig(global, "[user]\n\tname = Test\n\temail = test@example.com\n"); err != nil {
 		t.Fatal(err)
 	}
 	setFixtureEnv(f, "GIT_CONFIG_GLOBAL="+global)

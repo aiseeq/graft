@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aiseeq/graft/v2/internal/gittest"
 )
 
 // leakRepo is a repository whose origin looks public to the user config,
@@ -144,6 +146,9 @@ func setFixtureEnv(f *fixture, values ...string) {
 func installGlobalPrePush(f *fixture, capture string) {
 	f.t.Helper()
 	global := filepath.Join(f.base, "global.gitconfig")
+	if err := gittest.WriteGlobalConfig(global, ""); err != nil {
+		f.t.Fatal(err)
+	}
 	setFixtureEnv(f, "GIT_CONFIG_GLOBAL="+global)
 	if out, code := f.graft("", "init", "--global"); code != 0 {
 		f.t.Fatalf("graft init --global: exit %d\n%s", code, out)

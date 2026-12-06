@@ -6,10 +6,57 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
+
+var isolatedConfigOnce sync.Once
+var isolatedConfigPath string
+var isolatedConfigErr error
+
+// WriteGlobalConfig writes an isolated test gitconfig. Every test config has
+// automatic maintenance disabled; body holds any additional test settings.
+func WriteGlobalConfig(path, body string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create git config directory: %w", err)
+	}
+	content := "[maintenance]\n\tauto = false\n" + body
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return fmt.Errorf("write git config: %w", err)
+	}
+	return nil
+}
+
+func isolatedConfig() (string, error) {
+	// One fixed file per temporary directory, so test processes leave nothing
+	// behind; each writes it whole under another name and renames it in.
+	isolatedConfigOnce.Do(func() {
+		path := filepath.Join(os.TempDir(), "graft-gittest.gitconfig")
+		tmp, err := os.CreateTemp(filepath.Dir(path), "graft-gittest-*.gitconfig")
+		if err != nil {
+			isolatedConfigErr = fmt.Errorf("create isolated git config: %w", err)
+			return
+		}
+		name := tmp.Name()
+		if err := tmp.Close(); err != nil {
+			isolatedConfigErr = errors.Join(fmt.Errorf("close isolated git config: %w", err), os.Remove(name))
+			return
+		}
+		if err := WriteGlobalConfig(name, ""); err != nil {
+			isolatedConfigErr = errors.Join(err, os.Remove(name))
+			return
+		}
+		if err := os.Rename(name, path); err != nil {
+			isolatedConfigErr = errors.Join(fmt.Errorf("install isolated git config: %w", err), os.Remove(name))
+			return
+		}
+		isolatedConfigPath = path
+	})
+	return isolatedConfigPath, isolatedConfigErr
+}
 
 // Run runs git in dir away from the user's and the system's git
 // configuration, with a fixed author, and returns its trimmed output; a
@@ -45,7 +92,11 @@ func IsolateTestProcess() error {
 			}
 		}
 	}
-	if err := os.Setenv("GIT_CONFIG_GLOBAL", "/dev/null"); err != nil {
+	config, err := isolatedConfig()
+	if err != nil {
+		return err
+	}
+	if err := os.Setenv("GIT_CONFIG_GLOBAL", config); err != nil {
 		return fmt.Errorf("set GIT_CONFIG_GLOBAL: %w", err)
 	}
 	if err := os.Setenv("GIT_CONFIG_NOSYSTEM", "1"); err != nil {
@@ -66,7 +117,11 @@ func isolatedEnv() ([]string, error) {
 			env = append(env, entry)
 		}
 	}
-	return append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"), nil
+	config, err := isolatedConfig()
+	if err != nil {
+		return nil, err
+	}
+	return append(env, "GIT_CONFIG_GLOBAL="+config, "GIT_CONFIG_NOSYSTEM=1"), nil
 }
 
 func localEnvVars() ([]string, error) {

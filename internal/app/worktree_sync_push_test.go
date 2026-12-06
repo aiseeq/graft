@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aiseeq/graft/v2/internal/gittest"
 )
 
 type syncPushFixture struct {
@@ -32,6 +34,9 @@ func syncPushGitEnv(root string) []string {
 func newSyncPushFixture(t *testing.T, singleBranch bool) *syncPushFixture {
 	t.Helper()
 	root := t.TempDir()
+	if err := gittest.WriteGlobalConfig(filepath.Join(root, "gitconfig"), ""); err != nil {
+		t.Fatal(err)
+	}
 	remote, work := filepath.Join(root, "remote.git"), filepath.Join(root, "work")
 	run := func(dir string, args ...string) string {
 		t.Helper()

@@ -20,6 +20,7 @@ import (
 
 	akitproc "github.com/aiseeq/akit/proc"
 	"github.com/aiseeq/graft/v2/internal/envname"
+	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/testinputs"
 	"github.com/aiseeq/graft/v2/internal/version"
 	"github.com/gofrs/flock"
@@ -117,7 +118,7 @@ func setup(m *testing.M) (int, error) {
 	// maintenance.auto off: git would start a detached maintenance run after
 	// every commit and push, hundreds of processes the tests never look at.
 	gitconfig := filepath.Join(dir, "gitconfig")
-	if err := os.WriteFile(gitconfig, []byte("[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n[protocol \"file\"]\n\tallow = always\n[maintenance]\n\tauto = false\n"), 0o644); err != nil {
+	if err := gittest.WriteGlobalConfig(gitconfig, "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n[protocol \"file\"]\n\tallow = always\n"); err != nil {
 		return 0, fmt.Errorf("the tests' git config: %w", err)
 	}
 	testEnv, err = isolatedEnv(gitconfig, filepath.Join(dir, "userconfig"), filepath.Join(dir, "cache"))
@@ -835,8 +836,10 @@ func TestFirstCommitNoRemoteEmailAndResetAuthor(t *testing.T) {
 	conditional := filepath.Join(f.base, "remote-identity.gitconfig")
 	writeFile(t, conditional, "[user]\n\temail = author-b@example.com\n")
 	global := filepath.Join(f.base, "global.gitconfig")
-	writeFile(t, global, fmt.Sprintf("[user]\n\tname = Test User\n\temail = author-a@example.com\n[includeIf %s]\n\tpath = %s\n",
-		strconv.Quote("hasconfig:remote.*.url:https://example.com/**"), strconv.Quote(filepath.ToSlash(conditional))))
+	if err := gittest.WriteGlobalConfig(global, fmt.Sprintf("[user]\n\tname = Test User\n\temail = author-a@example.com\n[includeIf %s]\n\tpath = %s\n",
+		strconv.Quote("hasconfig:remote.*.url:https://example.com/**"), strconv.Quote(filepath.ToSlash(conditional)))); err != nil {
+		t.Fatal(err)
+	}
 	setFixtureEnv(f, "GIT_CONFIG_GLOBAL="+global, "GIT_CONFIG_NOSYSTEM=1")
 	git := func(args ...string) string {
 		t.Helper()
@@ -900,7 +903,9 @@ func TestFirstCommitNoRemoteMissingUserEmail(t *testing.T) {
 				".graft.yaml": "schema: 1\nversion: {mode: none}\ngate: []\n",
 			})
 			global := filepath.Join(f.base, "global.gitconfig")
-			writeFile(t, global, test.userConfig)
+			if err := gittest.WriteGlobalConfig(global, test.userConfig); err != nil {
+				t.Fatal(err)
+			}
 			setFixtureEnv(f, "GIT_CONFIG_GLOBAL="+global, "GIT_CONFIG_NOSYSTEM=1",
 				"GIT_AUTHOR_NAME=Test User", "GIT_AUTHOR_EMAIL=commit@example.com",
 				"GIT_COMMITTER_NAME=Test User", "GIT_COMMITTER_EMAIL=commit@example.com")

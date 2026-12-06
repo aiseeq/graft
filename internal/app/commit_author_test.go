@@ -8,11 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
 
 func TestWarnFirstCommitWithoutRemote(t *testing.T) {
 	root := t.TempDir()
+	writeAuthorTestConfig(t, root)
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "no-global-config"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	git := func(args ...string) string { return authorTestGit(t, root, args...) }
@@ -59,6 +61,7 @@ func TestWarnFirstCommitWithoutRemoteMissingEmail(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
+			writeAuthorTestConfig(t, root)
 			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "no-global-config"))
 			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 			git := func(args ...string) string { return authorTestGit(t, root, args...) }
@@ -81,6 +84,7 @@ func TestWarnFirstCommitWithoutRemoteMissingEmail(t *testing.T) {
 
 func authorTestGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
+	writeAuthorTestConfig(t, dir)
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	for _, env := range os.Environ() {
@@ -94,4 +98,11 @@ func authorTestGit(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func writeAuthorTestConfig(t *testing.T, dir string) {
+	t.Helper()
+	if err := gittest.WriteGlobalConfig(filepath.Join(dir, "no-global-config"), ""); err != nil {
+		t.Fatal(err)
+	}
 }
