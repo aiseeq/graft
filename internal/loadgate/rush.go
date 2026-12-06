@@ -84,10 +84,11 @@ type rushReading struct {
 // rushWatch reads the rush mode for the work tree of one task; nil is a task
 // without it.
 type rushWatch struct {
-	dir       string
-	log       io.Writer
-	run       *RushRun
-	holdQuiet bool
+	dir                 string
+	log                 io.Writer
+	run                 *RushRun
+	suppressReadWarning bool
+	holdQuiet           bool
 	// moveWarned keeps the warning of a ticket that could not change its
 	// class to once per task.
 	moveWarned bool
@@ -131,6 +132,9 @@ func (w *rushWatch) read(fresh bool) rushState {
 
 // warnReadLocked reports the first failed mode read in the process.
 func (w *rushWatch) warnReadLocked(err error, action string) {
+	if w.suppressReadWarning {
+		return
+	}
 	if !rushReads.warned {
 		rushReads.warned = true
 		fmt.Fprintf(w.log, "graft: warning: rush mode: %v; %s\n", err, action)

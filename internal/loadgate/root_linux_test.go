@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ func TestRushLockStartsRunWithoutPublishingRoot(t *testing.T) {
 	rush := fakeRush(t)
 	rush.on()
 	dir := newProject(t, "projectB")
-	run := NewProcessRushRun(dir, false, io.Discard)
+	run := NewProcessRushRun(dir, false, true, io.Discard)
 	run.Start()
 	if spans, err := run.Wait(t.Context(), dir, "next step", io.Discard, nil); err != nil || len(spans) != 0 {
 		t.Fatalf("the lock owner had waits %v, error %v", spans, err)
@@ -32,7 +33,7 @@ func TestRushAdmissionPublishesRoot(t *testing.T) {
 	rush := fakeRush(t)
 	rush.on()
 	dir := newProject(t, "projectB")
-	run := NewProcessRushRun(dir, false, io.Discard)
+	run := NewProcessRushRun(dir, false, true, io.Discard)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	out := receiveOutcome(t, startIn(t.Context(), dir, "build", path, "", "", 1, io.Discard, InRush(dir, run)), 5*time.Second, "admission")
 	releaseOutcome(t, out)
@@ -42,11 +43,50 @@ func TestRushAdmissionPublishesRoot(t *testing.T) {
 	assertProcessRushRoot(t)
 }
 
+func TestRushHeldEntryPublishesRootForChildren(t *testing.T) {
+	fakeMachine(t)
+	rush := fakeRush(t)
+	rush.on()
+	dir := newProject(t, "projectB")
+	run := NewProcessRushRun(dir, false, false, io.Discard)
+	log := &signalWriter{text: "waits for the end of rush ", seen: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := run.Wait(t.Context(), dir, "commit", log, nil)
+		done <- err
+	}()
+	awaitSignal(t, log.seen, "a rush-held entry")
+	rush.off()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("rush-off did not release the entry")
+	}
+
+	stat, err := proc.ReadProcessStat(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("%d:%d", os.Getpid(), stat.StartTime)
+	cmd := exec.Command("sh", "-c", "printf '%s' \"$GRAFT_ROOT\"")
+	cmd.Env = os.Environ()
+	got, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(got)) != want {
+		t.Fatalf("child GRAFT_ROOT = %q, want %q", got, want)
+	}
+}
+
 func TestRushHookPublishesRoot(t *testing.T) {
 	fakeMachine(t)
 	rush := fakeRush(t)
 	rush.on()
-	NewProcessRushRun(newProject(t, "projectB"), true, io.Discard)
+	NewProcessRushRun(newProject(t, "projectB"), true, true, io.Discard)
 	assertProcessRushRoot(t)
 }
 

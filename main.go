@@ -250,12 +250,27 @@ func runArgs(ctx context.Context, a *app.App, args []string, fail func(error) in
 	if err := misplacedDir(a, args); err != nil {
 		return fail(err)
 	}
-	a.Rush = loadgate.NewProcessRushRun(a.Dir, len(args) > 0 && args[0] == "hook", a.Stderr)
+	hook := len(args) > 0 && args[0] == "hook"
+	a.Rush = loadgate.NewProcessRushRun(a.Dir, hook, rushStartupCheck(args), a.Stderr)
 	err := dispatch(ctx, a, args)
 	if err == nil && dailyFlagsCommand(args) {
 		a.DailyFlags(ctx)
 	}
 	return fail(err)
+}
+
+// rushStartupCheck reports whether the command can need a root before its
+// first heavy entry. Informational commands and hooks do not read rush here.
+func rushStartupCheck(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	switch args[0] {
+	case "help", "-h", "--help", "guide", "--version", "-v", "hook":
+		return false
+	default:
+		return true
+	}
 }
 
 // dailyFlagsCommand excludes commands that are informational, manage flags

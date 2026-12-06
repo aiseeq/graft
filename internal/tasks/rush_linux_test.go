@@ -245,7 +245,7 @@ func TestRushExecRecordsCanceledWait(t *testing.T) {
 
 func TestRushChildEnvRefreshesRootAfterEntry(t *testing.T) {
 	r, _ := newRushTaskRunner(t)
-	r.Rush = loadgate.NewProcessRushRun(r.Root, false, r.Stderr)
+	r.Rush = loadgate.NewProcessRushRun(r.Root, false, true, r.Stderr)
 	task := &config.Task{}
 	before, _, err := r.env(task, nil)
 	if err != nil {

@@ -16,7 +16,7 @@ const RootEnv = "GRAFT_ROOT"
 
 // NewProcessRushRun tracks the CLI command and can publish its root for
 // children. Git hooks and the rush project can publish it at startup.
-func NewProcessRushRun(dir string, hook bool, log io.Writer) *RushRun {
+func NewProcessRushRun(dir string, hook, checkRush bool, log io.Writer) *RushRun {
 	run := &RushRun{process: true}
 	if inheritedRootIsLive(log) {
 		return run
@@ -24,8 +24,8 @@ func NewProcessRushRun(dir string, hook bool, log io.Writer) *RushRun {
 	if err := os.Unsetenv(RootEnv); err != nil {
 		fmt.Fprintf(log, "graft: warning: clearing an inactive root: %v\n", err)
 	}
-	w := rushWatch{dir: dir, log: log}
-	if hook || w.fresh().eligible() {
+	w := rushWatch{dir: dir, log: log, suppressReadWarning: true}
+	if hook || checkRush && w.fresh().eligible() {
 		run.startRoot(log)
 	}
 	return run
