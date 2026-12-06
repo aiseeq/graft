@@ -49,6 +49,7 @@ const (
 // DB is a source database and the names derived from it.
 type DB struct {
 	base     *pgxpool.Config
+	dsn      string
 	source   string
 	template string
 	prefix   string
@@ -141,6 +142,7 @@ func newDB(dsn string) (*DB, error) {
 	h.Write([]byte(name))
 	return &DB{
 		base:     cfg,
+		dsn:      dsn,
 		source:   name,
 		template: prefix + templateSuffix,
 		prefix:   prefix,
@@ -199,8 +201,8 @@ func NewDSN(t *testing.T) string {
 // DSN.
 func (db *DB) NewDSN(t *testing.T) string {
 	t.Helper()
-	cfg := db.config(db.newCopy(t))
-	dsn, err := copyDSN(cfg)
+	name := db.newCopy(t)
+	dsn, err := databaseDSN(db.dsn, name)
 	if err != nil {
 		t.Fatalf("testdb: %v", err)
 	}

@@ -260,7 +260,7 @@ func TestDSNWaitAndConnectionErrorsOmitPasswords(t *testing.T) {
 	}
 }
 
-func TestCopyDSNUsesParsedSettings(t *testing.T) {
+func TestDatabaseDSNUsesOriginalSettings(t *testing.T) {
 	tail := "zq9" + "secret"
 	for _, test := range []struct {
 		dsn, host, password, app string
@@ -279,8 +279,7 @@ func TestCopyDSNUsesParsedSettings(t *testing.T) {
 			t.Fatalf("source name %q", db.source)
 		}
 		for _, name := range []string{"postgres", db.template, "projectA_test_copy"} {
-			cfg := db.config(name)
-			dsn, err := copyDSN(cfg)
+			dsn, err := databaseDSN(test.dsn, name)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -296,12 +295,8 @@ func TestCopyDSNUsesParsedSettings(t *testing.T) {
 	}
 }
 
-func TestCopyDSNPreservesTLSOnTCPFallback(t *testing.T) {
-	cfg, err := pgx.ParseConfig("host=/tmp,projectA.example user=projectA dbname=projectA_test_copy sslmode=prefer")
-	if err != nil {
-		t.Fatal("test connection configuration did not parse")
-	}
-	dsn, err := copyDSN(cfg)
+func TestDatabaseDSNPreservesTLSOnTCPFallback(t *testing.T) {
+	dsn, err := databaseDSN("host=/tmp,projectA.example user=projectA dbname=projectA_test_copy sslmode=prefer", "projectA_test_copy")
 	if err != nil {
 		t.Fatal(err)
 	}

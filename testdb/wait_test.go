@@ -98,6 +98,14 @@ func TestPingRetriesTransientErrorsAndReturnsFatalErrors(t *testing.T) {
 	}
 }
 
+func TestErrorReasonDoesNotExposeUnknownErrorText(t *testing.T) {
+	secret := "PROJ&zq9" + "secret"
+	reason := errorReason(errors.New("driver detail: password=" + secret))
+	if reason != "database operation failed" || strings.Contains(reason, secret) {
+		t.Fatalf("unknown error reason %q exposes driver text", reason)
+	}
+}
+
 func TestSessionsKeepWaitingPastNoticeInterval(t *testing.T) {
 	var output bytes.Buffer
 	var polls atomic.Int32
