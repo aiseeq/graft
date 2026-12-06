@@ -88,12 +88,9 @@ type gateHistory struct {
 // Runner runs tasks of one project.
 type Runner struct {
 	// Rush tracks work already admitted by this command.
-	Rush *loadgate.RushRun
-	// rushLightGate keeps the CLI entry's light-gate exemption for the
-	// gate's own check after raising modules.
-	rushLightGate bool
-	gateHistory   *gateHistory
-	gateKey       string
+	Rush        *loadgate.RushRun
+	gateHistory *gateHistory
+	gateKey     string
 	// stepStarted is a test hook called after cmd.Start has returned.
 	stepStarted func()
 	// admitTask overrides heavy-task admission in tests.
@@ -3723,6 +3720,7 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	if heavy {
 		spans, err = r.waitRush(ctx, dir, ExecTask, nil)
 		if err != nil {
+			r.recordRushWait(spans)
 			return err
 		}
 	}
@@ -4881,7 +4879,6 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		adm, admitted, err := r.admit(ctx, name)
 		if err == nil {
 			release, admittedNow = admitted, true
-			r.startRushRun()
 		}
 		r.waitedFor(adm)
 		r.recordGatePreQueue(adm.QueueAt)

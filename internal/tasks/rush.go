@@ -12,29 +12,26 @@ import (
 // WaitGateRush is the gate's entry check before the CLI raises modules.
 // The runner plans the gate again when it runs, after any module changes.
 func (r *Runner) WaitGateRush(ctx context.Context) (bool, error) {
-	r.rushLightGate = false
-	spans, err := r.waitRush(ctx, r.project(), stats.GateTask, func() (bool, error) {
-		steps, err := r.gateSteps(ctx)
-		if err != nil || len(steps) == 0 {
-			return len(steps) == 0, err
-		}
-		key, err := lightGateKey(r.Config)
-		if err != nil {
-			return false, fmt.Errorf("encoding gate config key: %w", err)
-		}
-		r.rushLightGate = r.lightGate(ctx, key, true)
-		return r.rushLightGate, nil
-	})
+	steps, err := r.gateSteps(ctx)
+	if err != nil || len(steps) == 0 {
+		return false, err
+	}
+	key, err := lightGateKey(r.Config)
+	if err != nil {
+		return false, fmt.Errorf("encoding gate config key: %w", err)
+	}
+	// The gate plans and checks again after module changes. A light gate
+	// that becomes heavy still needs to pass the rush entry check.
+	if r.lightGate(ctx, key, true) {
+		return false, nil
+	}
+	spans, err := r.waitRush(ctx, r.project(), stats.GateTask, nil)
 	return len(spans) > 0, err
 }
 
 // gatePlanAfterRush reads the gate again when it waited, since the work
 // tree may have changed during the hold.
 func (r *Runner) gatePlanAfterRush(ctx context.Context, steps []gateStep, advisory func(string) bool) ([]gateStep, bool, []stats.WaitSpan, error) {
-	if r.rushLightGate {
-		r.rushLightGate = false
-		return steps, r.lightGate(ctx, r.gateKey, true), nil, nil
-	}
 	light := false
 	spans, err := r.waitRush(ctx, r.project(), stats.GateTask, func() (bool, error) {
 		light = r.lightGate(ctx, r.gateKey, true)

@@ -25,23 +25,17 @@ const WhyRush = "rush"
 
 var rushHoldPoll = 5 * time.Second
 
-// Wait checks rush before a command starts work. A light gate can skip the
-// wait by confirming its history in light, evaluated only when rush holds it.
+// Wait checks rush before a command starts work and marks it started after
+// the check passes. The light callback can exempt a gate from a hold
+// without marking it started.
 func (r *RushRun) Wait(ctx context.Context, dir, name string, log io.Writer, light func() (bool, error)) ([]stats.WaitSpan, error) {
-	spans, err := r.waitAtEntry(ctx, dir, name, log, light)
-	if err == nil {
-		r.Start()
-	}
-	return spans, err
-}
-
-func (r *RushRun) waitAtEntry(ctx context.Context, dir, name string, log io.Writer, light func() (bool, error)) ([]stats.WaitSpan, error) {
 	if r.continues(log) {
 		return nil, nil
 	}
 	w := rushWatch{dir: dir, log: log, run: r}
-	state := w.freshHold()
+	state := w.fresh()
 	if !w.waits(state) {
+		r.Start()
 		return nil, nil
 	}
 	if light != nil {
@@ -50,14 +44,19 @@ func (r *RushRun) waitAtEntry(ctx context.Context, dir, name string, log io.Writ
 			return nil, err
 		}
 	}
-	return w.wait(ctx, name, state, time.Now)
+	spans, err := w.wait(ctx, name, state)
+	if err == nil {
+		r.Start()
+	}
+	return spans, err
 }
 
 func (w *rushWatch) waits(s rushState) bool {
-	return w.holds(s) || s.decision == pressure.RushQuiet && !w.run.continues(w.log)
+	return (s.decision == pressure.RushOtherProject || s.decision == pressure.RushQuiet) && !w.run.continues(w.log)
 }
 
-func (w *rushWatch) wait(ctx context.Context, name string, state rushState, now func() time.Time) ([]stats.WaitSpan, error) {
+func (w *rushWatch) wait(ctx context.Context, name string, state rushState) ([]stats.WaitSpan, error) {
+	w.holdQuiet = state.decision == pressure.RushQuiet
 	var spans []stats.WaitSpan
 	var from, said time.Time
 	var why, rushID string
@@ -68,6 +67,7 @@ func (w *rushWatch) wait(ctx context.Context, name string, state rushState, now 
 		}
 	}()
 	for w.waits(state) {
+		now := time.Now()
 		reason := WhyRush
 		if state.decision == pressure.RushQuiet {
 			reason = WhyQuiet
@@ -81,50 +81,46 @@ func (w *rushWatch) wait(ctx context.Context, name string, state rushState, now 
 				release = joinRushHold(w.log)
 			}
 			if why != "" {
-				spans = append(spans, stats.NewWaitSpan(from, now(), why))
+				spans = append(spans, stats.NewWaitSpan(from, now, why))
 			}
-			why, rushID, from, said = reason, state.rush.ID, now(), time.Time{}
+			why, rushID, from, said = reason, state.rush.ID, now, time.Time{}
 		}
 		if why == WhyRush {
-			refreshRushHeld(w.log, state.rush, now())
+			refreshRushHeld(w.log, state.rush, now)
 		}
-		if now().Sub(said) >= time.Minute {
+		if now.Sub(said) >= time.Minute {
 			if why == WhyQuiet {
 				fmt.Fprintf(w.log, "graft: %s: quiet mode, waiting; `busy --quiet-off` ends it\n", name)
 			} else {
 				fmt.Fprintf(w.log, "graft: %s: waits for the end of rush %s (%s); `busy --rush-off` ends it\n",
 					name, filepath.Base(state.rush.Root), state.rush.Ticket)
 			}
-			said = now()
+			said = now
 		}
 		// The jitter spreads reads when several processes are held at once.
 		poll := rushHoldPoll - rushHoldPoll/5 + rand.N(rushHoldPoll*2/5)
 		if err := sleep(ctx, poll); err != nil {
-			return append(spans, stats.NewWaitSpan(from, now(), why)), err
+			return append(spans, stats.NewWaitSpan(from, time.Now(), why)), err
 		}
 		state = w.freshHold()
 	}
 	if why != "" {
-		spans = append(spans, stats.NewWaitSpan(from, now(), why))
+		spans = append(spans, stats.NewWaitSpan(from, time.Now(), why))
 	}
 	return spans, nil
 }
 
-// freshHold reads quiet even if there is no rush. InRush checks quiet
-// only while a rush ticket is active.
+// freshHold is for a wait already in progress. It checks quiet even if rush
+// ended between polls. At entry, quiet alone is handled by the load queue.
 func (w *rushWatch) freshHold() rushState {
 	state := w.fresh()
 	quiet, err := readHoldQuiet()
 	if err != nil {
-		action := "usual quiet rules apply"
-		if w.haveHoldQuiet {
-			action = "keeping the last quiet reading"
-		}
 		rushReads.Lock()
-		w.warnReadLocked(err, action)
+		w.warnReadLocked(err, "keeping the last quiet reading")
 		rushReads.Unlock()
 	} else {
-		w.holdQuiet, w.haveHoldQuiet = quiet, true
+		w.holdQuiet = quiet
 	}
 	if w.holdQuiet {
 		state.decision = pressure.RushQuiet

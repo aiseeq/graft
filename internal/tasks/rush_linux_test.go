@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,9 +13,11 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/pressure"
+	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
 // TestRushDirOfTree: the work tree the admission asks the rush mode about is
@@ -152,5 +156,111 @@ func TestRushSecondAdmissionContinues(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), "waits for the end of rush") {
 		t.Fatal(stderr.String())
+	}
+}
+
+func TestRushGateRechecksAfterLightEntry(t *testing.T) {
+	for _, entry := range []string{"during rush", "before rush", "with a lock"} {
+		t.Run(entry, func(t *testing.T) {
+			r, enableRush := newRushTaskRunner(t)
+			if entry != "before rush" {
+				enableRush()
+			}
+			history := make([]stats.Record, stats.LightGateRuns)
+			for i := range history {
+				memory := 30.0
+				history[i] = stats.Record{Project: r.Root, Kind: stats.KindTask, Task: stats.GateTask,
+					Time: time.Now().Add(time.Duration(i+1) * time.Second), Steps: 1, TreeMemMB: &memory}
+			}
+			oldHistory := loadGateHistory
+			loadGateHistory = func(_, _ string, _ time.Time) ([]stats.Record, error) { return history, nil }
+			t.Cleanup(func() { loadGateHistory = oldHistory })
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			if waited, err := r.WaitGateRush(ctx); err != nil || waited {
+				t.Fatalf("light gate entry: waited %t, error %v", waited, err)
+			}
+			if entry == "before rush" {
+				enableRush()
+			}
+			// Module changes can invalidate the light history between the two
+			// gate plans. Model a plan with no matching historical records.
+			history = nil
+			admission := errors.New("reached heavy admission")
+			r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+				return loadgate.Admission{}, nil, admission
+			}
+			if entry == "with a lock" {
+				unlock, err := r.Hold(ctx, "gate", &config.TaskLock{Name: "projectB", Mode: "write"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := unlock(); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			held := false
+			r.Stderr = gateLineObserver{observe: func(line string) {
+				if strings.Contains(line, "waits for the end of rush projectA") {
+					held = true
+					cancel()
+				}
+			}}
+			err := r.Gate(ctx)
+			if entry == "with a lock" {
+				if held || !errors.Is(err, admission) {
+					t.Fatalf("gate under a lock: reached rush hold %t, error %v", held, err)
+				}
+			} else if !held || !errors.Is(err, context.Canceled) {
+				t.Fatalf("replanned heavy gate: reached rush hold %t, error %v", held, err)
+			}
+		})
+	}
+}
+
+func TestRushExecRecordsCanceledWait(t *testing.T) {
+	r, enableRush := newRushTaskRunner(t)
+	enableRush()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	r.Stderr = gateLineObserver{observe: func(line string) {
+		if strings.Contains(line, "waits for the end of rush projectA") {
+			cancel()
+		}
+	}}
+	parent := &frame{}
+	r.frames = append(r.frames, parent)
+	if err := r.Exec(ctx, r.Root, []string{"touch", "ran"}, true, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("exec: %v", err)
+	}
+	if parent.use.WaitWhy[loadgate.WhyRush] <= 0 {
+		t.Fatalf("parent did not record the canceled rush wait: %+v", parent.use)
+	}
+}
+
+func newRushTaskRunner(t *testing.T) (*Runner, func()) {
+	t.Helper()
+	m := newHeavyMachine(t, lateStart)
+	t.Setenv(loadgate.RootEnv, "")
+	base := t.TempDir()
+	projectA, projectB := filepath.Join(base, "projectA"), filepath.Join(base, "projectB")
+	writeFile(t, filepath.Join(projectA, "docs/tasks/20260101-1000-HIGH-ARCH-proj-123.md"), "# PROJ-123\n\nСтатус: в работе\n## Журнал\n")
+	writeFile(t, filepath.Join(projectB, ".graft.yaml"), "schema: 1\n")
+	gittest.Run(t, projectA, "init", "-q")
+	gittest.Run(t, projectB, "init", "-q")
+	r := NewRunner(projectB, &config.Config{Gate: []config.Step{{Argv: []string{"touch", "ran"}}}}, io.Discard, io.Discard)
+	r.LockDir = filepath.Join(m.cache, "locks")
+	r.Load = m.runner(io.Discard).Load
+	return r, func() {
+		t.Helper()
+		path, err := pressure.RushPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pressure.SetRush(path, pressure.Rush{Project: projectA, Ticket: "proj-123", TicketStamp: "20260101-1000", Since: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

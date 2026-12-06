@@ -351,11 +351,11 @@ New heavy work from other projects waits for rush to end. This applies to
 commit and amend, merge, deploy, a heavy gate, tasks with heavy work in
 their graph, and `exec --heavy` (including outside a Git repository). These
 commands check rush before taking locks or starting the work. Empty gates,
-gates with confirmed light history and task cache hits can proceed. Quiet
-mode takes precedence over rush, including when quiet begins as rush ends.
-An admission that entered the load queue before its command started can
-give up both the load and settle locks at the admission boundary while
-keeping its queue places. The wait ends when quiet is off and no foreign
+gates with confirmed light history and task cache hits can proceed. A CLI
+gate that becomes heavy when its plan is read again checks rush at that point.
+Quiet mode takes precedence during rush, including when quiet begins as rush
+ends while a command is already held. Without rush, quiet mode applies in
+the load queue as usual. An entry wait ends when quiet is off and no foreign
 rush holds the command. Turning rush on or off sends no signals.
 
 A held process polls about every five seconds and reports its wait once a
@@ -368,10 +368,11 @@ With no successful read, the usual admission rules apply.
 
 A command that passed the entry check, took a project or task lock, obtained
 local admission or got permission to send a step to the remote host can
-continue its later steps during rush. A task using the load and settle locks
-to measure resources starts when the queue grants its admission. Descendants
-of a live graft root can proceed too. A wrapper started before rush can
-launch more graft commands while that root lives. If the root exits, or a container clears
+continue its later steps during rush. This includes a command already
+waiting in the load queue when rush begins. A Git hook can run its gate
+while Git holds the index lock. Descendants of a live graft root can proceed
+too. A wrapper started before rush can launch more graft commands while
+that root lives. If the root exits, or a container clears
 the inherited environment, a new graft enters as an external process.
 The usual `remote_heavy` placement still applies to work that can proceed.
 Until llmark's `worker-rush-held-wait` is deployed, a worker using

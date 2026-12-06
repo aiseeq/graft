@@ -688,8 +688,8 @@ func TestRushOutsideARepositoryIsForeign(t *testing.T) {
 	r.on()
 	dir := t.TempDir()
 	w := &rushWatch{dir: dir, log: io.Discard}
-	if state := w.fresh(); !w.holds(state) {
-		t.Errorf("outside Git got rush decision %v, want foreign hold", state.decision)
+	if state := w.fresh(); state.decision != pressure.RushOtherProject {
+		t.Errorf("outside Git got rush decision %v, want a foreign project", state.decision)
 	}
 }
 
@@ -813,4 +813,87 @@ func TestRushAdmissionsRecord(t *testing.T) {
 	if last := recs[len(recs)-1]; last.Verdict != "refused" || last.Rush != "" || last.PastLoad != "" {
 		t.Errorf("the task over the cap = %+v", last)
 	}
+}
+
+func TestProbeR3QueuedAfterEntryAdmittedDuringRush(t *testing.T) {
+	fakeMachine(t)
+	rush := fakeRush(t)
+	dir := newProject(t, "projectB")
+	load := filepath.Join(t.TempDir(), "load.lock")
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var run RushRun
+	if _, err := run.Wait(ctx, dir, "exec", io.Discard, nil); err != nil {
+		t.Fatal(err)
+	}
+	reading, finish := blockRushQueueMeasure(t, ctx)
+	log := &testWriter{}
+	foreign := startIn(ctx, dir, "foreign", load, "", "", 2, log, InRush(dir, &run))
+	awaitSignal(t, reading, "projectB measuring after entry")
+	rush.on()
+	close(finish)
+	out := receiveOutcome(t, foreign, 4*time.Second, "projectB admitted during rush")
+	defer releaseOutcome(t, out)
+	if out.err != nil || out.adm.Waits[WhyRush] > 0 || strings.Contains(log.String(), "waits for the end of rush") {
+		t.Fatalf("queued projectB waited for rush: error %v, waits %v, log %q", out.err, out.adm.Waits, log)
+	}
+	assertQueueEmpty(t, load)
+}
+
+func TestProbeR3StartedRunBehindHeldTicket(t *testing.T) {
+	fakeMachine(t)
+	rush := fakeRush(t)
+	dir := newProject(t, "projectB")
+	queue := t.TempDir()
+	load, settle := filepath.Join(queue, "load.lock"), filepath.Join(queue, "load.settle.lock")
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+
+	// Exercise the admission API directly to make sure it cannot hold a
+	// ticket for rush even when the caller has no completed entry check.
+	reading, finish := blockRushQueueMeasure(t, ctx)
+	var first, started RushRun
+	front := startIn(ctx, dir, "foreign", load, settle, "", 2, io.Discard, InRush(dir, &first))
+	awaitSignal(t, reading, "first ticket measuring")
+	rush.on()
+	started.Start()
+	behind := startIn(ctx, dir, "started", load, settle, "", 2, io.Discard, InRush(dir, &started))
+	awaitFiles(t, settle+".queue.*.lticket", 2)
+	close(finish)
+
+	head := receiveOutcome(t, front, 5*time.Second, "head of the queue admitted during rush")
+	releaseOutcome(t, head)
+	tail := receiveOutcome(t, behind, 5*time.Second, "started run admitted behind the head during rush")
+	releaseOutcome(t, tail)
+	if head.err != nil || tail.err != nil || head.adm.Waits[WhyRush] > 0 || tail.adm.Waits[WhyRush] > 0 {
+		t.Fatalf("rush stalled the queue: first error %v, waits %v; second error %v, waits %v",
+			head.err, head.adm.Waits, tail.err, tail.adm.Waits)
+	}
+	if !first.started.Load() {
+		t.Error("queue admission did not mark the run started")
+	}
+	assertQueueEmpty(t, load)
+	assertQueueEmpty(t, settle)
+}
+
+func blockRushQueueMeasure(t *testing.T, ctx context.Context) (<-chan struct{}, chan<- struct{}) {
+	t.Helper()
+	reading, finish := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	factory := pressureMeterFactory
+	pressureMeterFactory = func(root string) machineMeter {
+		return &hookMeter{inner: factory(root), onRead: func(kind string, _ bool) {
+			if kind == "projectA:foreign" {
+				once.Do(func() {
+					close(reading)
+					select {
+					case <-finish:
+					case <-ctx.Done():
+					}
+				})
+			}
+		}}
+	}
+	t.Cleanup(func() { pressureMeterFactory = factory })
+	return reading, finish
 }

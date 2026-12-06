@@ -75,11 +75,10 @@ type rushReading struct {
 // rushWatch reads the rush mode for the work tree of one task; nil is a task
 // without it.
 type rushWatch struct {
-	dir           string
-	log           io.Writer
-	run           *RushRun
-	holdQuiet     bool
-	haveHoldQuiet bool
+	dir       string
+	log       io.Writer
+	run       *RushRun
+	holdQuiet bool
 	// moveWarned keeps the warning of a ticket that could not change its
 	// class to once per task.
 	moveWarned bool
@@ -142,17 +141,12 @@ func (r rushReading) forDir(dir string) rushState {
 
 func (s rushState) eligible() bool { return s.decision == pressure.RushEligible }
 
-// admitted starts the run after the queue grants admission. The load and
-// settle locks can also be acquired for measurements before a task qualifies
-// and yielded during a rush hold while its tickets keep their places.
+// admitted starts the run when the queue grants admission. The queue can
+// take and release the load and settle locks earlier to measure resources.
 func (w *rushWatch) admitted() {
 	if w != nil && w.run != nil {
 		w.run.Start()
 	}
-}
-
-func (w *rushWatch) holds(s rushState) bool {
-	return w != nil && s.decision == pressure.RushOtherProject && !w.run.continues(w.log)
 }
 
 // first reports whether the seat's tickets queue among the priority ones now.
@@ -160,8 +154,7 @@ func (s *seat) first() bool {
 	if s.rush == nil {
 		return s.priority
 	}
-	state := s.rush.now()
-	return state.eligible() || s.priority && !s.rush.holds(state)
+	return s.priority || s.rush.now().eligible()
 }
 
 // reclass moves the seat's tickets, and extra, one it does not keep yet, to
@@ -250,15 +243,6 @@ func (m *machine) rushFits(threads int) bool {
 		threads = runtime.NumCPU()
 	}
 	return m.rushRecords == 0 || m.rushCores+m.candidate <= float64(threads)
-}
-
-// rushBeforeAdmission refreshes the decision at the boundary. A task
-// already waiting for resources can use the reading from its last measure.
-func (m *machine) rushBeforeAdmission(b busyness) rushState {
-	if b.why == "" {
-		return m.rush.fresh()
-	}
-	return m.rushState
 }
 
 // movedFrom tells whether the admission was judged under another mode.

@@ -78,6 +78,11 @@ type rushCommand struct {
 func (r *rushFixture) start(f *fixture, args ...string) *rushCommand {
 	r.t.Helper()
 	cmd, out := f.start(f.work, args...)
+	return r.watch(cmd, out)
+}
+
+func (r *rushFixture) watch(cmd *exec.Cmd, out *syncBuffer) *rushCommand {
+	r.t.Helper()
 	run := &rushCommand{cmd: cmd, out: out, done: make(chan struct{})}
 	go func() {
 		run.err = cmd.Wait()
@@ -287,6 +292,45 @@ func TestRushAllowsLightAndCachedWork(t *testing.T) {
 			t.Fatal(out)
 		}
 	})
+}
+
+func TestRushHookGatesGitCommitUnderIndexLock(t *testing.T) {
+	f := hookRepo(t, "  - [sh, -c, 'test -f .git/index.lock && touch gate-ran']\n")
+	nameRushProjectB(t, f)
+	f.git("switch", "-q", "-c", "side")
+	f.write("shared.txt", "side\n")
+	f.mustPlainCommit("feat: side")
+	f.git("switch", "-q", "-")
+	f.write("shared.txt", "main\n")
+	f.mustPlainCommit("feat: main")
+	if _, code := f.tryGit("merge", "side"); code == 0 {
+		t.Fatal("expected a merge conflict")
+	}
+	f.write("shared.txt", "resolved\n")
+	f.git("add", "shared.txt")
+
+	rush := newRushFixture(t, f)
+	rush.on()
+	// Running git commit -a retains the index lock across pre-commit.
+	cmd := exec.Command("git", "commit", "-a", "--no-edit")
+	cmd.Dir = f.work
+	cmd.Env = append(append([]string(nil), testEnv...), f.env...)
+	out := &syncBuffer{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	run := rush.watch(cmd, out)
+	log := run.success(t)
+	if !strings.Contains(log, "merge commit: running the checks and the gate") || strings.Contains(log, "waits for the end of rush") {
+		t.Fatalf("pre-commit did not run its gate during rush:\n%s", log)
+	}
+	if _, err := os.Stat(filepath.Join(f.work, "gate-ran")); err != nil {
+		t.Fatalf("the gate under index.lock did not finish: %v\n%s", err, log)
+	}
+	if _, err := os.Stat(filepath.Join(f.work, ".git", "index.lock")); !os.IsNotExist(err) {
+		t.Errorf("index.lock remains after git commit: %v", err)
+	}
 }
 
 func TestRushRootLiveOrDead(t *testing.T) {
