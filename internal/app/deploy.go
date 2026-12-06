@@ -73,7 +73,8 @@ type DeployOptions struct {
 	Target string
 	// Args are passed to the deploy script after its configured arguments.
 	Args []string
-	// Redeploy deploys the commit the target already runs (deployed_sha).
+	// Redeploy permits deploying again only when HEAD is the commit the target
+	// already runs (deployed_sha).
 	Redeploy       bool
 	TakeBack       bool
 	TakeBackReason string
@@ -707,9 +708,15 @@ func (a *App) checkFreeze(ctx context.Context, r *deployRun, o DeployOptions) er
 // same-commit and release checks. The deployed commit is read before deps,
 // sudo and the script.
 func (a *App) checkTargetRuns(ctx context.Context, r *deployRun, o DeployOptions) error {
+	if o.Redeploy && r.target.DeployedSHA == nil {
+		return fmt.Errorf("deploy %s --redeploy refused: the target has no deployed_sha record, so its deployed commit is unknown; --redeploy only permits deploying the same commit, use a regular deploy to deploy HEAD", r.name)
+	}
 	if r.target.DeployedSHA != nil {
 		var err error
 		if r.prev, err = r.readSHA(ctx, r.env, r.target.DeployedSHA); err != nil {
+			if o.Redeploy {
+				return fmt.Errorf("deploy %s --redeploy refused: cannot read deployed_sha (%s), so the target's deployed commit is unknown: %w; restore a readable deployed_sha record or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path, err)
+			}
 			if skipped := (*promptSkippedError)(nil); errors.As(err, &skipped) {
 				r.noteNotCheckedWhy("the deployed commit and the checks that need it (the same commit, the hold, approved_release, the version checks)", "a refusal came first, and reading "+skipped.path+" without the sudo password failed")
 				return nil
@@ -718,6 +725,12 @@ func (a *App) checkTargetRuns(ctx context.Context, r *deployRun, o DeployOptions
 			// Marked here, before the review guard beside it reads the
 			// record again: that read goes under sudo -n.
 			return r.refused(err)
+		}
+		if o.Redeploy && r.prev == "" {
+			return fmt.Errorf("deploy %s --redeploy refused: deployed_sha (%s) has no commit recorded, so the target's deployed commit is unknown; restore the record or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path)
+		}
+		if o.Redeploy && r.prev != r.head {
+			return fmt.Errorf("deploy %s --redeploy refused: target runs commit %s, while this tree's HEAD is %s; --redeploy only permits deploying the same commit. To recreate what is on the target, use a worktree at %s (for example, `graft worktree add <name> %s`) and run `graft deploy --redeploy %s` there; to deploy HEAD, run `graft deploy %s` without --redeploy", r.name, r.prev, r.head, r.prev, r.prev, r.name, r.name)
 		}
 	}
 	if err := a.showDeployed(ctx, r); err != nil {

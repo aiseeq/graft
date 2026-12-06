@@ -937,7 +937,7 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 | `graft flags show <id>` | one event in full; `<id>` is its id or a prefix only one open event has; a closed event takes its full UUID |
 | `graft flags ack <id> --reason R` | close an open event with a reason |
 | `graft flags mute <id> --reason R [--match S] [--in subject\|body\|key] [--all-envs]` | add an exception for the event, then close it if it is open |
-| `graft deploy [--redeploy] [--take-back --reason TEXT] [--unapproved] [--past-freeze REASON] [--glint-ticket KEY] [--reviewer-agreed KEY@ACCOUNT,...] <target> [-- args]` | run the project's deploy script between graft's checks; `--redeploy` deploys the commit the target already runs, `--take-back --reason` permits taking back deployed commits on targets without `approved_release` and records the reason, `--unapproved` collects approval results without refusing the deploy, `--past-freeze` records a reason for deploying through an active freeze, `--glint-ticket` names the item that takes the glint findings of the deployed commit (`release_notes.glint`), `--reviewer-agreed` records reviewer account IDs that answered yes |
+| `graft deploy [--redeploy] [--take-back --reason TEXT] [--unapproved] [--past-freeze REASON] [--glint-ticket KEY] [--reviewer-agreed KEY@ACCOUNT,...] <target> [-- args]` | run the project's deploy script between graft's checks; `--redeploy` permits deploying again only when HEAD is the commit the target already runs (`deployed_sha`), `--take-back --reason` permits taking back deployed commits on targets without `approved_release` and records the reason, `--unapproved` collects approval results without refusing the deploy, `--past-freeze` records a reason for deploying through an active freeze, `--glint-ticket` names the item that takes the glint findings of the deployed commit (`release_notes.glint`), `--reviewer-agreed` records reviewer account IDs that answered yes |
 | `graft deploy freeze <target> [Jira version]` | cut and push the configured freeze branch and annotated freeze tag; without a version, show the active freeze |
 | `graft deploy thaw <target> --reason REASON` | end the active freeze and remove its freeze and journal tags from every remote |
 | `graft deploy check [--reviewer-agreed KEY@ACCOUNT,...] <target>` | what `graft deploy [--reviewer-agreed ...] <target>` would refuse now, read only: missing `.env` keys and deps, unpublished work, the window, `requires`, the hold, `approved_release` with the items of the commits outside it (summary, status, fix versions), the review guard, the integrations; exit 1 when it would refuse |
@@ -2702,11 +2702,15 @@ remove the dormant entry once the feature is enabled and checked.
    `graft deploy versions` shows it; then the commits the deploy brings and
    those it takes back (`git log <deploying>..<deployed>`), the hotfix a
    deploy from another branch would drop. `graft deploy check` prints them too.
-   When the commit the target runs is the one being deployed, a target with
+   With `--redeploy`, `deployed_sha` must be readable and must equal HEAD;
+   otherwise the deploy refuses before deps or target actions, naming both
+   commits and how to redeploy the target's commit from a worktree at that
+   SHA. Without `--redeploy`, a different HEAD is deployed as usual. When the
+   commit the target runs is the one being deployed, a target with
    `confirm` refuses before deps, sudo and the script (`test already runs
-   <sha> <subject>; pass --redeploy to deploy it again`); `--redeploy` deploys
+   <sha> <subject>; pass --redeploy to deploy it again`); `--redeploy` permits
    it again. Other targets print `test already runs <sha>, deploying it again`
-   and continue. `graft deploy check` applies the same rule. With
+   and continue. `graft deploy check` applies this same-commit rule too. With
    `deployed_sha.sudo`, this read runs
    `sudo` in the target environment before the confirmation prompt: on this
    machine it may ask for its own password there. A target without

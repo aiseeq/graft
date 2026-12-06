@@ -2178,6 +2178,19 @@ deploy:
 	f.write("a.txt", "a\n")
 	f.mustPlainCommit("fix: next")
 	f.git("push", "-q", "origin", "HEAD")
+	deployed := f.git("rev-parse", "--short=12", "HEAD~1")
+	head := f.git("rev-parse", "--short=12", "HEAD")
+	got, code = f.graft("", "deploy", "--redeploy", "box")
+	if code != 1 || !strings.Contains(got, "target runs commit "+deployed) || !strings.Contains(got, "HEAD is "+head) ||
+		!strings.Contains(got, "graft worktree add <name> "+deployed) || !strings.Contains(got, "graft deploy box` without --redeploy") {
+		t.Errorf("different-commit --redeploy: exit %d\n%s", code, got)
+	}
+	for _, p := range []string{out, calls} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s exists: deps, sudo or the script ran for a different-commit --redeploy", filepath.Base(p))
+		}
+	}
+	reset()
 	f.mustGraft("deploy", "box")
 	if got := readFile(t, out); got != "lint\ndeploy box\n" {
 		t.Errorf("a new commit ran:\n%s", got)
@@ -2185,6 +2198,16 @@ deploy:
 
 	// An unconfirmed target warns and still deploys a repeated commit; deploy
 	// check reports the same warning without refusing.
+	reset()
+	got, code = f.graft("", "deploy", "--redeploy", "plain")
+	if code != 1 || !strings.Contains(got, "deployed_sha") || !strings.Contains(got, "unknown") {
+		t.Errorf("unknown deployed commit --redeploy: exit %d\n%s", code, got)
+	}
+	for _, p := range []string{out, calls} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s exists: actions ran for an unknown deployed commit", filepath.Base(p))
+		}
+	}
 	reset()
 	f.mustGraft("deploy", "plain")
 	reset()

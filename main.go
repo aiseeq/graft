@@ -1489,7 +1489,7 @@ func deployCmd(ctx context.Context, a *app.App, args []string) error {
 	fs := newFlags(a, "deploy")
 	lines := fs.Int("lines", 200, "logs: how many lines")
 	grep := fs.String("grep", "", "logs: keep lines matching this regexp")
-	redeploy := fs.Bool("redeploy", false, "deploy the commit the target already runs")
+	redeploy := fs.Bool("redeploy", false, "allow redeploy only when HEAD is the commit the target already runs")
 	takeBack := fs.Bool("take-back", false, "allow taking back deployed commits with --reason")
 	unapproved := fs.Bool("unapproved", false, "collect approved_release results without refusing the deploy")
 	pastFreeze := fs.String("past-freeze", "", "deploy through an acceptance freeze with a reason")
