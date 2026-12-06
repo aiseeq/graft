@@ -47,7 +47,7 @@ type admissionRecord struct {
 	LiveReserve      *float64           `json:"live_reserve,omitempty"`
 	Candidate        *float64           `json:"candidate,omitempty"`
 	CandidateCapped  *float64           `json:"candidate_capped,omitempty"`
-	GraftCPUS        float64            `json:"graft_cpu_s,omitempty"`
+	GraftCPUS        *float64           `json:"graft_cpu_s,omitempty"`
 	GraftCPUSet      string             `json:"graft_cpu_set,omitempty"`
 	ExitHatch        bool               `json:"exit_hatch"`
 	ExitHatchAfter   bool               `json:"exit_hatch_after"`
@@ -93,7 +93,8 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 			fmt.Fprintf(os.Stderr, "graft: admission CPU sample unavailable: %v\n", err)
 		}
 	} else if ok {
-		rec.GraftCPUS = cpu.Seconds
+		seconds := cpu.Seconds
+		rec.GraftCPUS = &seconds
 		rec.GraftCPUSet = cpu.Set
 	}
 	if !m.exitHatchSince.IsZero() {

@@ -138,7 +138,7 @@ func TestAdmissionRecordGraftCPU(t *testing.T) {
 				t.Fatalf("decision changed: %+v", lines)
 			}
 			if tc.withSlice {
-				if lines[0].GraftCPUS != 3.75 || lines[0].GraftCPUSet == "" || !bytes.Contains(raw, []byte(`"graft_cpu_s":3.75`)) {
+				if lines[0].GraftCPUS == nil || *lines[0].GraftCPUS != 3.75 || lines[0].GraftCPUSet == "" || !bytes.Contains(raw, []byte(`"graft_cpu_s":3.75`)) {
 					t.Fatalf("journal = %s; want graft_cpu_s 3.75 and graft_cpu_set", raw)
 				}
 			} else if bytes.Contains(raw, []byte(`"graft_cpu_s"`)) || bytes.Contains(raw, []byte(`"graft_cpu_set"`)) {
@@ -348,4 +348,30 @@ func readAdmissionLines(t *testing.T, path string) []admissionRecord {
 		lines = append(lines, rec)
 	}
 	return lines
+}
+
+// A graft slice that used no CPU yet still writes graft_cpu_s 0 next to its
+// set: a line with a set never lacks the seconds.
+func TestAdmissionRecordGraftCPUZero(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	root := t.TempDir()
+	uid := strconv.Itoa(os.Getuid())
+	dir := filepath.Join(root, "user.slice", "user-"+uid+".slice", "user@"+uid+".service", "agents.slice", "agents-graft.slice")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cpu.stat"), []byte("usage_usec 0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldSampler := admissionGraftCPU
+	admissionGraftCPU = stats.NewGraftCPUSampler(root)
+	t.Cleanup(func() { admissionGraftCPU = oldSampler })
+	(&machine{}).recordAdmitted(Admission{}, false)
+	raw, err := os.ReadFile(filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(`"graft_cpu_s":0,`)) || !bytes.Contains(raw, []byte(`"graft_cpu_set":"`)) {
+		t.Fatalf("journal = %s; want graft_cpu_s 0 with its set", raw)
+	}
 }
