@@ -516,7 +516,7 @@ func TestTicketJournalSeparateGitDirSkipsJournal(t *testing.T) {
 	git := func(dir string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
-		cmd.Dir, cmd.Env = dir, syncPushGitEnv(sandbox)
+		cmd.Dir, cmd.Env = dir, syncPushGitEnv(t, sandbox)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -643,7 +643,7 @@ func TestTicketJournalWorktreeOfSeparateGitDirSkipsJournal(t *testing.T) {
 	git := func(dir string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
-		cmd.Dir, cmd.Env = dir, syncPushGitEnv(sandbox)
+		cmd.Dir, cmd.Env = dir, syncPushGitEnv(t, sandbox)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -769,7 +769,7 @@ func TestTicketJournalDeepSeparateGitDirWorktreeSkipsJournal(t *testing.T) {
 	git := func(dir string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
-		cmd.Dir, cmd.Env = dir, syncPushGitEnv(sandbox)
+		cmd.Dir, cmd.Env = dir, syncPushGitEnv(t, sandbox)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)

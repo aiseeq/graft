@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +21,18 @@ type syncPushFixture struct {
 	remote string
 }
 
-func syncPushGitEnv(root string) []string {
+// syncPushGitEnv is git's environment for a fixture under root, with root's
+// gitconfig written first when it is missing.
+func syncPushGitEnv(t testing.TB, root string) []string {
+	t.Helper()
+	config := filepath.Join(root, "gitconfig")
+	if _, err := os.Stat(config); errors.Is(err, fs.ErrNotExist) {
+		if err := gittest.WriteGlobalConfig(config, ""); err != nil {
+			t.Fatal(err)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
 	env := make([]string, 0, len(os.Environ())+2)
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
@@ -34,15 +47,12 @@ func syncPushGitEnv(root string) []string {
 func newSyncPushFixture(t *testing.T, singleBranch bool) *syncPushFixture {
 	t.Helper()
 	root := t.TempDir()
-	if err := gittest.WriteGlobalConfig(filepath.Join(root, "gitconfig"), ""); err != nil {
-		t.Fatal(err)
-	}
 	remote, work := filepath.Join(root, "remote.git"), filepath.Join(root, "work")
 	run := func(dir string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
-		cmd.Env = syncPushGitEnv(root)
+		cmd.Env = syncPushGitEnv(t, root)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
@@ -79,7 +89,7 @@ func (f *syncPushFixture) git(dir string, args ...string) string {
 	f.t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	cmd.Env = syncPushGitEnv(f.root)
+	cmd.Env = syncPushGitEnv(f.t, f.root)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		f.t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
