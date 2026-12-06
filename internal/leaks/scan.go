@@ -225,15 +225,19 @@ func ownNames(repo *gitx.Repo, base string, lines []Line) (map[string]bool, erro
 			}
 		}
 	}
-	added := map[string]*strings.Builder{}
+	// Each run of consecutive added lines is read alone: a group a hunk opens
+	// and an unchanged line closes does not swallow the next hunk's lines.
+	var added []*strings.Builder
+	var last Line
 	for _, l := range lines {
 		if !isOwnGo(l.Path) {
 			continue
 		}
-		if added[l.Path] == nil {
-			added[l.Path] = &strings.Builder{}
+		if len(added) == 0 || l.Path != last.Path || l.No != last.No+1 {
+			added = append(added, &strings.Builder{})
 		}
-		added[l.Path].WriteString(l.Text + "\n")
+		added[len(added)-1].WriteString(l.Text + "\n")
+		last = l
 	}
 	for _, b := range added {
 		for _, n := range ownDeclarations(b.String()) {

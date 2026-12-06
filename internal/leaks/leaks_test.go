@@ -32,6 +32,10 @@ type (
 	x int
 )
 type QuoteBook struct{}
+var SettlementCursor = 1
+const (
+	MaxRebookTries = 3
+)
 `)
 	write(t, filepath.Join(src, "repo_test.go"), "package repo\n\nfunc TestRepo_RebookTransfer_Keeps(t *testing.T) {}\n")
 	write(t, filepath.Join(src, "vendor", "lib", "lib.go"), "package lib\n\nfunc VendoredHelper() {}\n")
@@ -52,7 +56,8 @@ func TestLoadCollectsDistinctiveDeclarations(t *testing.T) {
 	}
 	slices.Sort(names)
 	// RebookTransfer survives only in a test name; the test's own name and
-	// vendored code are not the project's.
+	// vendored code are not the project's. Variables and constants are not
+	// private names: only a repository's own vocabulary takes them.
 	want := []string{"LedgerEntryKind", "QuoteBook", "RebookTransfer", "SettleInvoice"}
 	if !slices.Equal(names, want) {
 		t.Errorf("names = %v, want %v", names, want)
@@ -288,5 +293,33 @@ func TestOwnDeclarationsTakeVariablesAndConstants(t *testing.T) {
 		if n == "LedgerCursor" || n == "connectProbe" || n == "KindAlpha" {
 			t.Errorf("private names take the variable or constant %s", n)
 		}
+	}
+}
+
+// A group a hunk opens and an unchanged line closes ends with the hunk: a
+// local name in a later hunk of the same file is not the repository's own.
+func TestOwnNamesReadEachHunkAlone(t *testing.T) {
+	lines := []Line{
+		{Path: "a.go", No: 5, Text: ")"},
+		{Path: "a.go", No: 6, Text: ""},
+		{Path: "a.go", No: 7, Text: "var ("},
+		{Path: "a.go", No: 14, Text: "\tSettleInvoice := 2"},
+		{Path: "b.go", No: 1, Text: "var ("},
+		{Path: "c.go", No: 2, Text: "\tRebookTransfer = 1"},
+		{Path: "d.go", No: 3, Text: "var ("},
+		{Path: "d.go", No: 4, Text: "\tconnectLedger = 1"},
+		{Path: "d.go", No: 5, Text: ")"},
+	}
+	own, err := ownNames(nil, "", lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, not := range []string{"SettleInvoice", "RebookTransfer"} {
+		if own[not] {
+			t.Errorf("%s from a later hunk or another file is taken as own: %v", not, own)
+		}
+	}
+	if !own["connectLedger"] {
+		t.Errorf("a group within one hunk is not read: %v", own)
 	}
 }
