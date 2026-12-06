@@ -244,6 +244,8 @@ of the processes themselves. Priority deploy tasks use the same rule and budget;
 `exit_hatch_after`; the last field marks admission after the 3-minute
 qualifying series. While waiting in the exit hatch, a wait line also has
 `exit_hatch_since`, the start time of its current qualifying series. A
+`graft_cpu_s` field gives the cumulative CPU seconds used by graft heavy slices
+in the user manager when their counters are available.
 `hatch_reset` line is written whenever an active series is interrupted; its
 `exit_hatch_reset` and `why` contain the machine reason, and
 `exit_hatch_series_s` is the interrupted length through the last qualifying

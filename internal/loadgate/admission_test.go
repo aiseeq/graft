@@ -91,6 +91,70 @@ func TestAdmissionJournalMeasureChangesThenAdmits(t *testing.T) {
 	}
 }
 
+func TestAdmissionRecordGraftCPU(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		withSlice bool
+		wantCPU   float64
+	}{
+		{name: "sum of slices", withSlice: true, wantCPU: 3.75},
+		{name: "no slices", withSlice: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			procRoot := t.TempDir()
+			manager := fmt.Sprintf("user@%d.service", os.Getuid())
+			cgroupPath := filepath.Join("user.slice", fmt.Sprintf("user-%d.slice", os.Getuid()), manager)
+			if err := os.MkdirAll(filepath.Join(procRoot, "self"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(procRoot, "self", "cgroup"), []byte("0::/"+filepath.ToSlash(cgroupPath)+"/app.slice/graft-heavy-42.scope\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(procRoot, "cgroup", cgroupPath, "app.slice", "agents.slice"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.withSlice {
+				for _, slice := range []struct {
+					path string
+					usec string
+				}{{filepath.Join("app.slice", "agents-graft.slice"), "1250000"}, {"app-graft.slice", "2500000"}} {
+					dir := filepath.Join(procRoot, "cgroup", cgroupPath, slice.path)
+					if err := os.MkdirAll(dir, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, "cpu.stat"), []byte("usage_usec "+slice.usec+"\nuser_usec 0\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			oldSampler := admissionGraftCPU
+			admissionGraftCPU = stats.NewGraftCPUSampler(procRoot)
+			t.Cleanup(func() { admissionGraftCPU = oldSampler })
+			m := &machine{}
+			m.recordAdmitted(Admission{}, false)
+
+			journal := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl")
+			raw, err := os.ReadFile(journal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := readAdmissionLines(t, journal)
+			if len(lines) != 1 || lines[0].Verdict != "admitted" {
+				t.Fatalf("decision changed: %+v", lines)
+			}
+			if tc.withSlice {
+				if lines[0].GraftCPUS != tc.wantCPU || !bytes.Contains(raw, []byte(`"graft_cpu_s":3.75`)) {
+					t.Fatalf("journal = %s; want graft_cpu_s 3.75", raw)
+				}
+			} else if bytes.Contains(raw, []byte(`"graft_cpu_s"`)) {
+				t.Fatalf("journal = %s; graft_cpu_s should be omitted without slices", raw)
+			}
+		})
+	}
+}
+
 func TestAdmissionJournalRecordsPriorityNameChanges(t *testing.T) {
 	fakeMachine(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiseeq/graft/v2/internal/cgroup"
 )
 
 func TestHalfMode(t *testing.T) {
@@ -232,7 +234,7 @@ func TestEnterSystemd(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), "-graft.slice/graft-heavy-") {
 		t.Fatalf("cgroup after the move %q, %v", b, err)
 	}
-	moved := path.Join("/sys/fs/cgroup", unifiedCgroup(string(b)))
+	moved := path.Join("/sys/fs/cgroup", cgroup.UnifiedPath(string(b)))
 	for file, want := range map[string]string{"memory.max": "1073741824", "memory.swap.max": "0"} {
 		if got, err := os.ReadFile(path.Join(moved, file)); err != nil || strings.TrimSpace(string(got)) != want {
 			t.Errorf("%s = %q, %v; want %s", file, got, err, want)

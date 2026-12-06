@@ -3,6 +3,7 @@ package stats
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,7 +11,114 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiseeq/graft/v2/internal/cgroup"
 )
+
+// GraftCPUSampler caches the graft slices below the current user's systemd
+// manager and samples their cumulative CPU counters on demand.
+type GraftCPUSampler struct {
+	procRoot string
+	once     sync.Once
+	dirs     []string
+	err      error
+}
+
+// NewGraftCPUSampler creates a sampler. procRoot is empty in production; a
+// test root stands in for /proc and /sys/fs/cgroup as in iosched.
+func NewGraftCPUSampler(procRoot string) *GraftCPUSampler {
+	return &GraftCPUSampler{procRoot: procRoot}
+}
+
+// Seconds returns the sum of usage_usec from known graft slices, in seconds.
+// It returns false when no slices were found or any counter could not be read.
+func (s *GraftCPUSampler) Seconds() (float64, bool, error) {
+	s.once.Do(s.findSlices)
+	if s.err != nil {
+		return 0, false, s.err
+	}
+	var total time.Duration
+	found := false
+	for _, dir := range s.dirs {
+		info, err := os.Stat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, false, fmt.Errorf("stat CPU slice directory %s: %w", dir, err)
+		}
+		if !info.IsDir() {
+			continue
+		}
+		cpu, err := cgroupCPU(dir)
+		if err != nil {
+			return 0, false, fmt.Errorf("read CPU slice directory %s: %w", dir, err)
+		}
+		found = true
+		total += cpu
+	}
+	if !found {
+		return 0, false, nil
+	}
+	return total.Seconds(), true, nil
+}
+
+func (s *GraftCPUSampler) findSlices() {
+	procCgroup := "/proc/self/cgroup"
+	cgroupRoot := "/sys/fs/cgroup"
+	if s.procRoot != "" {
+		procCgroup = filepath.Join(s.procRoot, "self", "cgroup")
+		cgroupRoot = filepath.Join(s.procRoot, "cgroup")
+	}
+	b, err := os.ReadFile(procCgroup)
+	if err != nil {
+		s.err = fmt.Errorf("read current cgroup %s: %w", procCgroup, err)
+		return
+	}
+	cgroup := cgroup.UnifiedPath(string(b))
+	if cgroup == "" {
+		return
+	}
+	manager := "user@" + strconv.Itoa(os.Getuid()) + ".service"
+	parts := strings.Split(strings.Trim(cgroup, "/"), "/")
+	managerPath := ""
+	for i, part := range parts {
+		if part == manager {
+			managerPath = filepath.Join(append([]string{cgroupRoot}, parts[:i+1]...)...)
+			break
+		}
+	}
+	if managerPath == "" {
+		return
+	}
+	candidates := make(map[string]struct{})
+	err = filepath.WalkDir(managerPath, func(dir string, entry os.DirEntry, err error) error {
+		// A scope that ends during the walk is gone, not a failure.
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		name := entry.Name()
+		if entry.IsDir() && strings.HasSuffix(name, ".slice") {
+			if strings.HasSuffix(name, "-graft.slice") {
+				candidates[dir] = struct{}{}
+			} else {
+				candidates[filepath.Join(filepath.Dir(dir), strings.TrimSuffix(name, ".slice")+"-graft.slice")] = struct{}{}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		s.dirs = nil
+		s.err = fmt.Errorf("find CPU slice directories below %s: %w", managerPath, err)
+		return
+	}
+	for dir := range candidates {
+		s.dirs = append(s.dirs, dir)
+	}
+}
 
 // DBSample is what a CgroupWatch saw: the CPU time the cgroup's processes
 // used while it ran and the highest memory they held, page cache and tmpfs
