@@ -243,10 +243,13 @@ of the processes themselves. Priority deploy tasks use the same rule and budget;
 `la1`, `runnable`, `limit`, `unseen`, `live_reserve`, `candidate_capped`, `exit_hatch` and
 `exit_hatch_after`; the last field marks admission after the 3-minute
 qualifying series. While waiting in the exit hatch, a wait line also has
-`exit_hatch_since`, the start time of its current qualifying series. A
-`graft_cpu_s` field gives the cumulative CPU seconds used by graft heavy slices
-in the user manager when their counters are available.
-`hatch_reset` line is written whenever an active series is interrupted; its
+`exit_hatch_since`, the start time of its current qualifying series. Every
+line also has `graft_cpu_s`, the summed `usage_usec` of all `*-graft.slice`
+cgroups under `user@<uid>.service` in seconds, and `graft_cpu_set`, an id of
+that set of slices; the difference of `graft_cpu_s` between two lines is the
+CPU graft heavy work used in between only when their `graft_cpu_set` is the
+same, since a slice created, removed or recreated changes the set. Both are
+absent without a user manager or a graft slice. A `hatch_reset` line is written whenever an active series is interrupted; its
 `exit_hatch_reset` and `why` contain the machine reason, and
 `exit_hatch_series_s` is the interrupted length through the last qualifying
 measurement in seconds. For `gap` and `handover`, `exit_hatch_gap_s` gives the

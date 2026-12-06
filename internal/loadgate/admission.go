@@ -48,6 +48,7 @@ type admissionRecord struct {
 	Candidate        *float64           `json:"candidate,omitempty"`
 	CandidateCapped  *float64           `json:"candidate_capped,omitempty"`
 	GraftCPUS        float64            `json:"graft_cpu_s,omitempty"`
+	GraftCPUSet      string             `json:"graft_cpu_set,omitempty"`
 	ExitHatch        bool               `json:"exit_hatch"`
 	ExitHatchAfter   bool               `json:"exit_hatch_after"`
 	ExitHatchSince   *time.Time         `json:"exit_hatch_since,omitempty"`
@@ -87,12 +88,13 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 		LA1: m.decision.LA1, Runnable: m.decision.Runnable, Limit: m.decision.Limit,
 		Unseen: m.decision.Unseen, LiveReserve: m.decision.LiveReserve,
 		Candidate: m.decision.Candidate, CandidateCapped: m.decision.CandidateCapped, ExitHatch: m.exitHatch, ExitHatchAfter: m.exitHatchAfter}
-	if cpu, ok, err := admissionGraftCPU.Seconds(); err != nil {
+	if cpu, ok, err := admissionGraftCPU.Sample(); err != nil {
 		if admissionGraftCPUWarning.CompareAndSwap(false, true) {
 			fmt.Fprintf(os.Stderr, "graft: admission CPU sample unavailable: %v\n", err)
 		}
 	} else if ok {
-		rec.GraftCPUS = cpu
+		rec.GraftCPUS = cpu.Seconds
+		rec.GraftCPUSet = cpu.Set
 	}
 	if !m.exitHatchSince.IsZero() {
 		since := m.exitHatchSince

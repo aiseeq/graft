@@ -17,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/graft/v2/internal/cgroup"
 	"github.com/aiseeq/graft/v2/internal/memorymax"
 )
 
@@ -257,7 +256,7 @@ func configure(ctx context.Context, pid int, procRoot string, req Request) (Plac
 	if err != nil {
 		return Placement{}, fmt.Errorf("read current cgroup: %w", err)
 	}
-	cg := cgroup.UnifiedPath(string(data))
+	cg := unifiedCgroup(string(data))
 	if cg == "" {
 		return highUnavailable(procRoot, req, "no cgroup scope")
 	}
@@ -537,6 +536,18 @@ func memoryLimited(procRoot, cg string) (bool, error) {
 	}
 }
 
+// unifiedCgroup is the cgroup v2 path of a /proc/<pid>/cgroup text, "" for
+// none.
+func unifiedCgroup(data string) string {
+	for line := range strings.SplitSeq(data, "\n") {
+		fields := strings.SplitN(line, ":", 3)
+		if len(fields) == 3 && fields[0] == "0" && fields[1] == "" {
+			return fields[2]
+		}
+	}
+	return ""
+}
+
 // cgroupBase is the directory of cgroup cg: under /sys/fs/cgroup, or under
 // procRoot/cgroup on a test's machine.
 func cgroupBase(procRoot, cg string) string {
@@ -788,7 +799,7 @@ func MemoryEvents(procRoot string) (map[string]uint64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read current cgroup: %w", err)
 	}
-	cg := cgroup.UnifiedPath(string(b))
+	cg := unifiedCgroup(string(b))
 	if cg == "" {
 		return nil, fmt.Errorf("no cgroup v2 line in %s", self)
 	}
@@ -821,7 +832,7 @@ func MemoryPeakMB(procRoot string) (float64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("read current cgroup: %w", err)
 	}
-	cg := cgroup.UnifiedPath(string(b))
+	cg := unifiedCgroup(string(b))
 	if cg == "" {
 		return 0, fmt.Errorf("no cgroup v2 line in %s", self)
 	}
@@ -876,7 +887,7 @@ func readCgroupFile(procRoot, filename string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read current cgroup: %w", err)
 	}
-	cg := cgroup.UnifiedPath(string(b))
+	cg := unifiedCgroup(string(b))
 	if cg == "" {
 		return nil, fmt.Errorf("no cgroup v2 line in %s", self)
 	}
@@ -943,7 +954,7 @@ func firstField(value string) string {
 	return ""
 }
 
-// soleProcess checks whether pid is the only process assigned to this cgroup.
+// soleProcess says whether pid is the only process cgroup.procs lists.
 func soleProcess(procs string, pid int) bool {
 	for line := range strings.SplitSeq(procs, "\n") {
 		if line = strings.TrimSpace(line); line != "" && line != strconv.Itoa(pid) {
