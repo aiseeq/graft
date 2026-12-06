@@ -901,7 +901,11 @@ func TestGatePreQueueTurnTakenAtTheLimitIsReturned(t *testing.T) {
 	waits := make(chan context.Context, 1)
 	preQueueWaitContext = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 		waitCtx, cancel := oldWait(ctx, d)
-		waits <- waitCtx
+		select {
+		case waits <- waitCtx:
+		default:
+			t.Error("the wait for the turn was bounded twice")
+		}
 		return waitCtx, cancel
 	}
 	oldBusy := preQueueBusy
@@ -935,11 +939,19 @@ func TestGatePreQueueTurnTakenAtTheLimitIsReturned(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The notice ends after the wait limit; the lock was free well before.
-	waitCtx := <-waits
+	var waitCtx context.Context
+	select {
+	case waitCtx = <-waits:
+	case <-time.After(30 * time.Second):
+		t.Fatal("preQueueTurn never bounded its wait for the turn")
+	}
 	select {
 	case <-waitCtx.Done():
 	case <-time.After(30 * time.Second):
 		t.Fatal("the wait for the turn never reached its limit")
+	}
+	if !errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+		t.Fatalf("the wait for the turn ended by %v, not by its limit", waitCtx.Err())
 	}
 	close(w.resume)
 	res := <-done
