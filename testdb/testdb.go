@@ -56,8 +56,9 @@ type DB struct {
 	prefix   string
 	lockID   int64
 
-	once        sync.Once
-	templateErr error
+	templateMu   sync.Mutex
+	templateDone bool
+	templateErr  error
 	// serverVersion is the server's server_version_num, read with the
 	// template.
 	serverVersion int
@@ -70,15 +71,17 @@ type DB struct {
 	poolMu sync.Mutex
 	free   []*pooled
 
-	snapOnce sync.Once
-	snap     *snapshot
-	snapErr  error
+	snapMu  sync.Mutex
+	snap    *snapshot
+	snapErr error
 
-	ownerOnce sync.Once
+	ownerMu   sync.Mutex
+	ownerDone bool
 	ownerErr  error
 	// owner is the binary's key in the names of its copies, an advisory lock
 	// a connection of the admin pool holds.
-	owner int64
+	owner     int64
+	ownerConn *sql.Conn
 }
 
 var (
@@ -91,7 +94,8 @@ var (
 		_, err := admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+ident(name)+" WITH (FORCE)")
 		return err
 	}
-	pingSQL = func(ctx context.Context, db *sql.DB) error { return db.PingContext(ctx) }
+	pingSQL           = func(ctx context.Context, db *sql.DB) error { return db.PingContext(ctx) }
+	readSnapshotForDB = func(ctx context.Context, db *DB) (*snapshot, error) { return db.readSnapshot(ctx) }
 )
 
 // fromEnv is the DB of TEST_DB_DSN, one per DSN in the process, so the
@@ -120,20 +124,20 @@ func fromEnv() (*DB, error) {
 // database that does not look like a test one is refused before anything is
 // created or dropped.
 func newDB(dsn string) (*DB, error) {
-	u, err := url.Parse(dsn)
+	u, err := parseDSN(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", DSNEnv, err)
+		return nil, safeError(fmt.Errorf("%s: %w", DSNEnv, err))
 	}
 	name := strings.TrimPrefix(u.Path, "/")
 	if !strings.Contains(strings.ToLower(name), "test") {
-		return nil, fmt.Errorf("%s: database %q has no \"test\" in its name; copies are made and dropped next to it, so it must be a disposable test database", DSNEnv, name)
+		return nil, safeError(fmt.Errorf("%s: database %q has no \"test\" in its name; copies are made and dropped next to it, so it must be a disposable test database", DSNEnv, name))
 	}
 	prefix, ok := strings.CutSuffix(name, sourceSuffix)
 	if !ok || prefix == "" {
-		return nil, fmt.Errorf("%s: database %q must be named <prefix>%s, the template and the copies take the prefix", DSNEnv, name, sourceSuffix)
+		return nil, safeError(fmt.Errorf("%s: database %q must be named <prefix>%s, the template and the copies take the prefix", DSNEnv, name, sourceSuffix))
 	}
 	if room := maxIdentifier - len(prefix) - 2 - suffixLen; room < 1 {
-		return nil, fmt.Errorf("%s: prefix %q is too long for copy names within %d characters", DSNEnv, prefix, maxIdentifier)
+		return nil, safeError(fmt.Errorf("%s: prefix %q is too long for copy names within %d characters", DSNEnv, prefix, maxIdentifier))
 	}
 	h := fnv.New64a()
 	h.Write([]byte(name))
@@ -154,13 +158,13 @@ func (db *DB) dsn(name string) string {
 }
 
 func openSQL(ctx context.Context, dsn string) (*sql.DB, error) {
-	u, err := url.Parse(dsn)
+	u, err := parseDSN(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("parse database DSN: %w", err)
+		return nil, safeError(err)
 	}
 	conn, err := sql.Open("pgx", dsn)
 	if err != nil {
-		return nil, fmt.Errorf("open database connection: %w", err)
+		return nil, safeError(fmt.Errorf("open database connection: %w", err))
 	}
 	address := u.Host
 	if address == "" {
@@ -169,7 +173,7 @@ func openSQL(ctx context.Context, dsn string) (*sql.DB, error) {
 			address = net.JoinHostPort(address, port)
 		}
 	}
-	database := strings.TrimPrefix(u.Path, "/")
+	database := dsnDatabaseName(u, dsn)
 	if address == "" {
 		address = "the configured socket"
 	}
@@ -177,7 +181,7 @@ func openSQL(ctx context.Context, dsn string) (*sql.DB, error) {
 		func(ctx context.Context) error { return pingSQL(ctx, conn) })
 	if err != nil {
 		_ = conn.Close()
-		return nil, err
+		return nil, safeError(err)
 	}
 	return conn, nil
 }
@@ -247,10 +251,10 @@ func (db *DB) create(ctx context.Context, test string) (*pooled, error) {
 	// are left alone: since PostgreSQL 15 a template with readers copies fine,
 	// and terminating them kills the parallel binaries reading its version.
 	err = db.withLock(ctx, admin, shared, func() error {
-		if _, err := admin.ExecContext(ctx, createStatement(name, db.template, db.serverVersion)); err != nil {
+		if err := adminExec(ctx, admin, createStatement(name, db.template, db.serverVersion)); err != nil {
 			return err
 		}
-		return admin.QueryRowContext(ctx, "SELECT oid FROM pg_database WHERE datname = $1", db.template).Scan(&c.template)
+		return adminScan(ctx, admin, "SELECT oid FROM pg_database WHERE datname = $1", []any{db.template}, &c.template)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("creating %s: %w", name, err)
@@ -288,11 +292,17 @@ func (db *DB) drop(ctx context.Context, name string) error {
 // its migration version differs from the source's.
 func (db *DB) ensureTemplate(t *testing.T) {
 	t.Helper()
-	db.once.Do(func() {
-		db.templateErr = db.refreshTemplate(t.Context())
-	})
-	if db.templateErr != nil {
-		t.Fatalf("testdb: template %s: %v", db.template, db.templateErr)
+	db.templateMu.Lock()
+	if !db.templateDone {
+		err := db.refreshTemplate(t.Context())
+		if err == nil || (t.Context().Err() == nil && !retryablePingError(err)) {
+			db.templateErr, db.templateDone = err, true
+		}
+	}
+	templateErr := db.templateErr
+	db.templateMu.Unlock()
+	if templateErr != nil {
+		t.Fatalf("testdb: template %s: %v", db.template, templateErr)
 	}
 }
 
@@ -302,7 +312,7 @@ func (db *DB) refreshTemplate(ctx context.Context) error {
 		return fmt.Errorf("connect to refresh the template: %w", err)
 	}
 	defer admin.Close()
-	if err := admin.QueryRowContext(ctx, "SELECT current_setting('server_version_num')::int").Scan(&db.serverVersion); err != nil {
+	if err := adminScan(ctx, admin, "SELECT current_setting('server_version_num')::int", nil, &db.serverVersion); err != nil {
 		return fmt.Errorf("reading the server version: %w", err)
 	}
 	// Exclusive: one binary rebuilds the template, and nobody copies it
@@ -312,13 +322,13 @@ func (db *DB) refreshTemplate(ctx context.Context) error {
 		if err != nil || fresh {
 			return err
 		}
-		if _, err := admin.ExecContext(ctx, "DROP DATABASE IF EXISTS "+ident(db.template)+" WITH (FORCE)"); err != nil {
+		if err := adminExec(ctx, admin, "DROP DATABASE IF EXISTS "+ident(db.template)+" WITH (FORCE)"); err != nil {
 			return fmt.Errorf("dropping the stale template: %w", err)
 		}
 		if err := db.analyzeSource(ctx); err != nil {
 			return err
 		}
-		if _, err := admin.ExecContext(ctx, createStatement(db.template, db.source, db.serverVersion)); err != nil {
+		if err := adminExec(ctx, admin, createStatement(db.template, db.source, db.serverVersion)); err != nil {
 			return fmt.Errorf("copying %s: %w", db.source, err)
 		}
 		return nil
@@ -336,7 +346,7 @@ func (db *DB) analyzeSource(ctx context.Context) error {
 		return fmt.Errorf("connect to analyze %s: %w", db.source, err)
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "ANALYZE"); err != nil {
+	if err := retryAdmin(ctx, "analyze the source database", func(ctx context.Context) error { _, err := conn.ExecContext(ctx, "ANALYZE"); return err }); err != nil {
 		return fmt.Errorf("analyzing %s: %w", db.source, err)
 	}
 	return nil
@@ -362,7 +372,7 @@ func createStatement(name, template string, serverVersion int) string {
 // migration version.
 func (db *DB) templateFresh(ctx context.Context, admin *sql.DB) (bool, error) {
 	var exists bool
-	if err := admin.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)", db.template).Scan(&exists); err != nil {
+	if err := adminScan(ctx, admin, "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)", []any{db.template}, &exists); err != nil {
 		return false, fmt.Errorf("look up the template %s: %w", db.template, err)
 	}
 	if !exists {
@@ -387,7 +397,9 @@ func (db *DB) migrationVersion(ctx context.Context, dsn string) (int64, error) {
 	}
 	defer conn.Close()
 	var v int64
-	if err := conn.QueryRowContext(ctx, "SELECT version FROM schema_migrations LIMIT 1").Scan(&v); err != nil {
+	if err := retryAdmin(ctx, "read the migration version", func(ctx context.Context) error {
+		return conn.QueryRowContext(ctx, "SELECT version FROM schema_migrations LIMIT 1").Scan(&v)
+	}); err != nil {
 		return 0, fmt.Errorf("reading schema_migrations: %w", err)
 	}
 	return v, nil
@@ -403,16 +415,25 @@ var (
 // withLock runs fn under the source's advisory lock. The lock lives on one
 // connection, so a binary that dies releases it.
 func (db *DB) withLock(ctx context.Context, admin *sql.DB, mode lockMode, fn func() error) (err error) {
-	conn, err := admin.Conn(ctx)
+	var conn *sql.Conn
+	err = retryAdmin(ctx, "take the template lock", func(ctx context.Context) error {
+		candidate, err := admin.Conn(ctx)
+		if err != nil {
+			return fmt.Errorf("a connection for the lock: %w", err)
+		}
+		if _, err := candidate.ExecContext(ctx, mode.acquire, db.lockID); err != nil {
+			_ = candidate.Close()
+			return fmt.Errorf("taking the template lock: %w", err)
+		}
+		conn = candidate
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("a connection for the lock: %w", err)
+		return err
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, mode.acquire, db.lockID); err != nil {
-		return fmt.Errorf("taking the template lock: %w", err)
-	}
 	defer func() {
-		if _, uerr := conn.ExecContext(context.WithoutCancel(ctx), mode.release, db.lockID); uerr != nil {
+		if uerr := retryAdmin(context.WithoutCancel(ctx), "release the template lock", func(ctx context.Context) error { _, err := conn.ExecContext(ctx, mode.release, db.lockID); return err }); uerr != nil {
 			err = errors.Join(err, fmt.Errorf("releasing the template lock: %w", uerr))
 		}
 	}()
@@ -440,11 +461,11 @@ func Connect(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("testdb: %v", err)
 	}
 	address := net.JoinHostPort(cfg.ConnConfig.Host, strconv.Itoa(int(cfg.ConnConfig.Port)))
-	if err := pingUntilReady(ctx, connectWaitNotice, connectRetryEvery, address, "", t.Logf, func(ctx context.Context) error {
+	if err := pingUntilReady(ctx, connectWaitNotice, connectRetryEvery, address, cfg.ConnConfig.Database, t.Logf, func(ctx context.Context) error {
 		return connectPing(ctx, pool)
 	}); err != nil {
 		pool.Close()
-		t.Fatalf("testdb: ping: %v", err)
+		t.Fatalf("testdb: ping: %v", safeError(err))
 	}
 	t.Cleanup(pool.Close)
 	return pool

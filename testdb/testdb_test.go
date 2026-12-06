@@ -313,9 +313,154 @@ func TestOpenSQLWaitNoticeRedactsSocketDSNPassword(t *testing.T) {
 }
 
 func TestOpenSQLReturnsDSNParseError(t *testing.T) {
-	_, err := openSQL(context.Background(), "postgres://u:p@127.0.0.1:notaport/shop_test_source")
+	dsn := "postgres://u:parse-secret@127.0.0.1:notaport/shop_test_source?password=query-secret"
+	_, parseErr := parseDSN(dsn)
+	if parseErr == nil {
+		t.Fatal("parseDSN unexpectedly accepted an invalid port")
+	}
+	for _, secret := range []string{"parse-secret", "query-secret"} {
+		if strings.Contains(parseErr.Error(), secret) {
+			t.Fatalf("parseDSN error leaked %q: %v", secret, parseErr)
+		}
+	}
+	_, err := openSQL(context.Background(), dsn)
 	if err == nil || !strings.Contains(err.Error(), "parse database DSN") {
 		t.Fatalf("openSQL error=%v; want DSN parse error", err)
+	}
+	for _, secret := range []string{"parse-secret", "query-secret"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("parse error leaked %q: %v", secret, err)
+		}
+	}
+}
+
+func TestRedactDSNPasswordForms(t *testing.T) {
+	for _, dsn := range []string{
+		"postgres://u:user-secret@localhost/shop_test_source",
+		"postgres://u@localhost/shop_test_source?password=query-secret",
+		`host=localhost dbname=shop_test_source password='key-secret'`,
+		`host=localhost dbname=shop_test_source password="quoted-secret"`,
+	} {
+		got := redactDSN(dsn)
+		for _, secret := range []string{"user-secret", "query-secret", "key-secret", "quoted-secret"} {
+			if strings.Contains(got, secret) {
+				t.Errorf("redactDSN(%q) leaked %q: %q", dsn, secret, got)
+			}
+		}
+	}
+	_, err := newDB(`host=localhost dbname=shop_test_source password="newdb-secret"`)
+	if err == nil || strings.Contains(err.Error(), "newdb-secret") {
+		t.Fatalf("newDB error=%v; want validation error without password", err)
+	}
+}
+
+func TestSnapshotRetriesTransientFailure(t *testing.T) {
+	old := readSnapshotForDB
+	t.Cleanup(func() { readSnapshotForDB = old })
+	attempts := 0
+	readSnapshotForDB = func(context.Context, *DB) (*snapshot, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, &pgconn.PgError{Code: "53300", Message: "too many connections"}
+		}
+		return &snapshot{template: 1}, nil
+	}
+	db := &DB{}
+	if _, err := db.snapshotForReset(context.Background()); err == nil {
+		t.Fatal("first attempt should return temporary failure")
+	}
+	snap, err := db.snapshotForReset(context.Background())
+	if err != nil || snap == nil {
+		t.Fatalf("second snapshot: %v, %v", snap, err)
+	}
+	if attempts != 2 {
+		t.Fatalf("snapshot attempts=%d; want 2", attempts)
+	}
+}
+
+func TestTemplateFreshRetriesTransientFailure(t *testing.T) {
+	old, oldRetry := adminScanCall, connectRetryEvery
+	t.Cleanup(func() { adminScanCall, connectRetryEvery = old, oldRetry })
+	connectRetryEvery = time.Millisecond
+	attempts := 0
+	adminScanCall = func(_ context.Context, _ *sql.DB, _ string, _ []any, dest ...any) error {
+		attempts++
+		if attempts == 1 {
+			return &pgconn.PgError{Code: "53300", Message: "too many connections"}
+		}
+		*dest[0].(*bool) = false
+		return nil
+	}
+	db, err := newDB("postgres://u:p@127.0.0.1:5432/shop_test_source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := db.templateFresh(context.Background(), &sql.DB{})
+	if err != nil || fresh {
+		t.Fatalf("templateFresh=%v, %v", fresh, err)
+	}
+	if attempts != 2 {
+		t.Fatalf("templateFresh attempts=%d; want 2", attempts)
+	}
+}
+
+func TestTemplateStatementRetriesTransientFailure(t *testing.T) {
+	old, oldRetry := adminExecCall, connectRetryEvery
+	t.Cleanup(func() { adminExecCall, connectRetryEvery = old, oldRetry })
+	connectRetryEvery = time.Millisecond
+	attempts := 0
+	adminExecCall = func(context.Context, *sql.DB, string, ...any) (sql.Result, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, &pgconn.PgError{Code: "53300", Message: "too many connections"}
+		}
+		return nil, nil
+	}
+	if err := adminExec(context.Background(), &sql.DB{}, "CREATE DATABASE shop_test_template"); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 {
+		t.Fatalf("template statement attempts=%d; want 2", attempts)
+	}
+}
+
+func TestOpenSQLWaitNoticeRedactsKeywordDSN(t *testing.T) {
+	oldLog, oldPing, oldNotice, oldRetry := connectLogf, pingSQL, connectWaitNotice, connectRetryEvery
+	t.Cleanup(func() {
+		connectLogf, pingSQL, connectWaitNotice, connectRetryEvery = oldLog, oldPing, oldNotice, oldRetry
+	})
+	var output strings.Builder
+	connectLogf = func(format string, args ...any) { output.WriteString(fmt.Sprintf(format, args...)) }
+	connectWaitNotice, connectRetryEvery = time.Millisecond, 10*time.Millisecond
+	dsn := `host=/tmp/pg dbname=shop_test_source password='keyword-secret'`
+	attempts := 0
+	pingSQL = func(context.Context, *sql.DB) error {
+		attempts++
+		if attempts == 1 {
+			return &pgconn.PgError{Code: "53300", Message: "rejected " + dsn}
+		}
+		return nil
+	}
+	conn, err := openSQL(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	if strings.Contains(output.String(), "keyword-secret") {
+		t.Fatalf("wait notice leaked DSN password: %q", output.String())
+	}
+}
+
+func TestPingWaitNoticeNamesDatabase(t *testing.T) {
+	old := connectWaitNotice
+	connectWaitNotice = time.Millisecond
+	t.Cleanup(func() { connectWaitNotice = old })
+	var got string
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_ = pingUntilReady(ctx, time.Millisecond, time.Second, "/tmp/pg", "shop_test_copy", func(format string, args ...any) { got += fmt.Sprintf(format, args...) }, func(context.Context) error { return syscall.ECONNREFUSED })
+	if !strings.Contains(got, "database shop_test_copy") {
+		t.Fatalf("wait message lacks database: %q", got)
 	}
 }
 
@@ -330,13 +475,11 @@ func TestAdminDoesNotCacheCanceledOpen(t *testing.T) {
 	pingSQL = func(ctx context.Context, _ *sql.DB) error {
 		attempts++
 		if attempts == 1 {
-			return ctx.Err()
+			return context.Canceled
 		}
 		return nil
 	}
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := db.admin(canceled); !errors.Is(err, context.Canceled) {
+	if _, err := db.admin(context.Background()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("admin with canceled context error=%v", err)
 	}
 	if _, err := db.admin(context.Background()); err != nil {

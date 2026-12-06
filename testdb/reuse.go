@@ -125,7 +125,7 @@ func (db *DB) readSnapshot(ctx context.Context) (*snapshot, error) {
 	var snap *snapshot
 	err = db.withLock(ctx, admin, shared, func() error {
 		s := &snapshot{}
-		if err := admin.QueryRowContext(ctx, "SELECT oid FROM pg_database WHERE datname = $1", db.template).Scan(&s.template); err != nil {
+		if err := adminScan(ctx, admin, "SELECT oid FROM pg_database WHERE datname = $1", []any{db.template}, &s.template); err != nil {
 			return fmt.Errorf("the oid of %s: %w", db.template, err)
 		}
 		conn, err := pgx.Connect(ctx, db.dsn(db.template))
@@ -202,16 +202,16 @@ func (db *DB) reuse(ctx context.Context, c *pooled) error {
 	if db.serverVersion < reuseSince {
 		return fmt.Errorf("PostgreSQL %d has no pg_stat_force_next_flush", db.serverVersion)
 	}
-	db.snapOnce.Do(func() { db.snap, db.snapErr = db.readSnapshot(ctx) })
-	if db.snapErr != nil {
-		return db.snapErr
+	snap, err := db.snapshotForReset(ctx)
+	if err != nil {
+		return err
 	}
-	if c.template != db.snap.template {
+	if c.template != snap.template {
 		return errors.New("its template was rebuilt since")
 	}
 	if c.filenodes == nil {
 		// A fresh copy has the template's files.
-		c.filenodes = db.snap.filenodes
+		c.filenodes = snap.filenodes
 	}
 	if c.keeper == nil {
 		var err error
@@ -250,6 +250,25 @@ func (db *DB) reuse(ctx context.Context, c *pooled) error {
 	return err
 }
 
+func (db *DB) snapshotForReset(ctx context.Context) (*snapshot, error) {
+	db.snapMu.Lock()
+	defer db.snapMu.Unlock()
+	if db.snap == nil && db.snapErr == nil {
+		snap, err := readSnapshotForDB(ctx, db)
+		if err == nil {
+			db.snap = snap
+		} else if ctx.Err() == nil && !retryablePingError(err) {
+			db.snapErr = err
+		} else {
+			return nil, err
+		}
+	}
+	if db.snapErr != nil {
+		return nil, db.snapErr
+	}
+	return db.snap, nil
+}
+
 // endSessions ends the connections to the copy the test left, all but the
 // keeper's, and waits until they are gone: a backend flushes its statistics
 // as it exits, before it leaves pg_stat_activity.
@@ -259,14 +278,14 @@ func (db *DB) endSessions(ctx context.Context, name string, keeper uint32) error
 		return err
 	}
 	const others = "FROM pg_stat_activity WHERE datname = $1 AND pid <> $2"
-	if _, err := admin.ExecContext(ctx, "SELECT pg_terminate_backend(pid) "+others, name, keeper); err != nil {
+	if err := adminExec(ctx, admin, "SELECT pg_terminate_backend(pid) "+others, name, keeper); err != nil {
 		return fmt.Errorf("ending the sessions of %s: %w", name, err)
 	}
 	return waitForSessions(ctx, name, sessionsWaitNotice, func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, format+"\n", args...)
 	}, func(ctx context.Context) (int, error) {
 		var left int
-		if err := admin.QueryRowContext(ctx, "SELECT count(*) "+others, name, keeper).Scan(&left); err != nil {
+		if err := adminScan(ctx, admin, "SELECT count(*) "+others, []any{name, keeper}, &left); err != nil {
 			return 0, fmt.Errorf("the sessions of %s: %w", name, err)
 		}
 		return left, nil
@@ -445,49 +464,70 @@ const ownerBits = 48
 // while the binary lives, and drops the copies of the binaries that are gone:
 // their pools outlive them.
 func (db *DB) own(ctx context.Context) error {
-	db.ownerOnce.Do(func() { db.ownerErr = db.takeOwnerKey(ctx) })
-	return db.ownerErr
+	db.ownerMu.Lock()
+	if !db.ownerDone {
+		err := db.takeOwnerKey(ctx)
+		if err == nil || (ctx.Err() == nil && !retryablePingError(err)) {
+			db.ownerErr, db.ownerDone = err, true
+		}
+	}
+	err := db.ownerErr
+	db.ownerMu.Unlock()
+	return err
 }
 
 func (db *DB) takeOwnerKey(ctx context.Context) error {
+	admin, err := db.admin(ctx)
+	if err != nil {
+		return err
+	}
+	if db.ownerConn != nil {
+		return db.dropOrphans(ctx, admin)
+	}
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return fmt.Errorf("an owner key: %w", err)
 	}
 	key := int64(binary.BigEndian.Uint64(b[:]) >> (64 - ownerBits))
-	admin, err := db.admin(ctx)
-	if err != nil {
-		return err
-	}
 	// The connection stays out of the pool as long as the binary lives: its
 	// end releases the key.
 	conn, err := admin.Conn(context.WithoutCancel(ctx))
 	if err != nil {
 		return fmt.Errorf("a connection for the owner key: %w", err)
 	}
-	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", key); err != nil {
+	if err := retryAdmin(ctx, "take the owner key", func(ctx context.Context) error {
+		_, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", key)
+		return err
+	}); err != nil {
 		return errors.Join(fmt.Errorf("taking the owner key: %w", err), conn.Close())
 	}
-	db.owner = key
+	db.owner, db.ownerConn = key, conn
 	return db.dropOrphans(ctx, admin)
 }
 
 // dropOrphans drops the copies whose owner key nobody holds.
 func (db *DB) dropOrphans(ctx context.Context, admin *sql.DB) error {
-	rows, err := admin.QueryContext(ctx, "SELECT datname FROM pg_database WHERE starts_with(datname, $1)", db.prefix+"_")
-	if err != nil {
-		return fmt.Errorf("the copies: %w", err)
-	}
 	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return fmt.Errorf("the copies: %w", err)
+	if err := retryAdmin(ctx, "list test database copies", func(ctx context.Context) error {
+		rows, err := admin.QueryContext(ctx, "SELECT datname FROM pg_database WHERE starts_with(datname, $1)", db.prefix+"_")
+		if err != nil {
+			return err
 		}
-		names = append(names, name)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		var found []string
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			found = append(found, name)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		names = found
+		return nil
+	}); err != nil {
 		return fmt.Errorf("the copies: %w", err)
 	}
 	held, err := heldKeys(ctx, admin)
@@ -516,22 +556,30 @@ func (db *DB) dropOrphans(ctx context.Context, admin *sql.DB) error {
 // database: the owner keys of the binaries alive. The copies are listed
 // before: a key taken after that has no copies among them.
 func heldKeys(ctx context.Context, admin *sql.DB) (map[int64]bool, error) {
-	rows, err := admin.QueryContext(ctx, `SELECT (classid::bigint << 32) | objid::bigint FROM pg_locks
+	var held map[int64]bool
+	err := retryAdmin(ctx, "list held owner keys", func(ctx context.Context) error {
+		rows, err := admin.QueryContext(ctx, `SELECT (classid::bigint << 32) | objid::bigint FROM pg_locks
 		WHERE locktype = 'advisory' AND objsubid = 1 AND granted
 		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)
-	if err != nil {
-		return nil, fmt.Errorf("the owner keys held: %w", err)
-	}
-	held := map[int64]bool{}
-	for rows.Next() {
-		var key int64
-		if err := rows.Scan(&key); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("the owner keys held: %w", err)
+		if err != nil {
+			return err
 		}
-		held[key] = true
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		keys := map[int64]bool{}
+		for rows.Next() {
+			var key int64
+			if err := rows.Scan(&key); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			keys[key] = true
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		held = keys
+		return nil
+	})
+	if err != nil {
 		return nil, fmt.Errorf("the owner keys held: %w", err)
 	}
 	return held, nil
