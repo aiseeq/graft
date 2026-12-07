@@ -1555,9 +1555,9 @@ func (m *machine) exitHatchBusy(candidate, unseen float64) busyness {
 	if m.avg1+unseen >= m.runnableLimit {
 		m.resetExitHatchSeries("la1_unseen")
 		if unseen > 0 {
-			return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f plus %.1f of the admitted tasks is at or above %.0f", m.avg1, unseen, m.runnableLimit), key: reasonLA1Unseen}
+			return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f plus %.1f of the admitted tasks is at or above %.0f", m.avg1, unseen, m.runnableLimit), key: reasonLA1ExitHatch}
 		}
-		return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f is at or above %.0f", m.avg1, m.runnableLimit), key: reasonLA1Unseen}
+		return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f is at or above %.0f", m.avg1, m.runnableLimit), key: reasonLA1ExitHatch}
 	}
 	if float64(m.runnable) >= m.runnableLimit {
 		// The instant count jumps between polls (2, 21, 2 at a load average
@@ -1614,7 +1614,7 @@ func (m *machine) reserveForecastBusy(sum, unseen, candidate float64) busyness {
 	if m.avg1+unseen+candidate < m.runnableLimit {
 		return busyness{}
 	}
-	return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.1f plus %.1f of the admitted tasks plus %.1f of this task reaches %.0f", m.avg1, unseen, candidate, m.runnableLimit), key: reasonLA1Unseen}
+	return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.1f plus %.1f of the admitted tasks plus %.1f of this task reaches %.0f", m.avg1, unseen, candidate, m.runnableLimit), key: reasonLA1Forecast}
 }
 
 // capCandidate drops an estimate that could never fit under the limit: such a
@@ -2598,9 +2598,11 @@ func busyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, l
 	m.candidate, m.candidateKnown = candidate, true
 	b, err := m.busy(ctx, true)
 	if err != nil || b.why != "" || lockPath == "" {
+		b, err = m.finishSkippedLoadAvg(b, err)
 		return b.why != "", err
 	}
 	b, err = m.reservesBusy(lockPath)
+	b, err = m.finishSkippedLoadAvg(b, err)
 	return b.why != "", err
 }
 
@@ -2654,7 +2656,8 @@ const (
 	reasonFirstMeasure            = "first_measure"
 	reasonRunnableUnknown         = "runnable_unknown"
 	reasonLA1Unknown              = "la1_unknown"
-	reasonLA1Unseen               = "la1_unseen"
+	reasonLA1ExitHatch            = "la1_unseen_exit_hatch"
+	reasonLA1Forecast             = "la1_unseen_forecast"
 	reasonRunnableOver            = "runnable_over"
 	reasonRunnableAndReservesOver = "runnable_and_reserves_over"
 	reasonCandidateDoesNotFit     = "candidate_does_not_fit"
@@ -2712,7 +2715,7 @@ func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 	if v.Busy() {
 		// A measure graft does not know yet still makes the machine busy.
 		ms, known := measures[v.Measure]
-		b = busyness{why: v.Measure, text: v.Why(), key: "pressure:" + v.Measure}
+		b = busyness{why: v.Measure, text: v.Why(), key: pressureReasonKey(v)}
 		if known {
 			b.why = ms.why
 			if b.text == v.Why() {
@@ -2721,6 +2724,28 @@ func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 		}
 	}
 	return b, nil
+}
+
+func pressureReasonKey(v pressure.Verdict) string {
+	key := "pressure:" + v.Measure
+	switch v.Measure {
+	case pressure.CPU:
+		cause := "runnable_over"
+		if float64(v.Load.Runnable) < v.Limit {
+			cause = "la1_over"
+		}
+		if !v.Load.HalfUntil.IsZero() {
+			cause += ":half"
+		}
+		return key + ":" + cause
+	case pressure.IO:
+		if v.Load.Disk != nil && v.Load.Disk.Open && !v.Load.Disk.OpenCapped {
+			return key + ":freeze"
+		}
+		return key + ":psi"
+	default:
+		return key
+	}
 }
 
 func (m *machine) withoutCPUPressure(v pressure.Verdict) pressure.Verdict {
@@ -2779,8 +2804,6 @@ func (m *machine) skip(none, fault error, noPSI bool) {
 		fmt.Fprintf(m.log, "graft: %s: %v, %s\n", m.name, none, fallback)
 	case errors.Is(none, pressure.ErrIOSourceFailed):
 		fmt.Fprintf(m.log, "graft: %s: %v, %s\n", m.name, fault, fallback)
-	case errors.Is(none, pressure.ErrNoLoadAvg):
-		fmt.Fprintf(m.log, "graft: %s: %v; admission waits for this measure\n", m.name, none)
 	default:
 		fmt.Fprintf(m.log, "graft: %s: %v, not checked\n", m.name, none)
 	}

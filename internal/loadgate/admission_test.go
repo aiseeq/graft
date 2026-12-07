@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -227,6 +228,86 @@ func TestAdmissionJournalDoesNotRepeatNumericPressureWait(t *testing.T) {
 	}
 	if waits != 1 {
 		t.Fatalf("wait rows = %d; want one across changing runnable values: %+v", waits, lines)
+	}
+}
+
+func TestAdmissionJournalSeparatesCPUPressureReasons(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setLoadavg(t, 30)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
+	for _, runnable := range []int{1, 1, 30, 31, 1} {
+		setRunnable(runnable)
+		b, err := m.busy(context.Background(), true)
+		if err != nil || b.why == "" {
+			t.Fatalf("busy at runnable %d = %+v, %v; want a pressure wait", runnable, b, err)
+		}
+		m.recordWait(context.Background(), b, false)
+	}
+	lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
+	var waits []admissionRecord
+	for _, line := range lines {
+		if line.Verdict == "wait" {
+			waits = append(waits, line)
+		}
+	}
+	if len(waits) != 3 || !strings.HasPrefix(waits[0].Why, "load average 1m ") ||
+		!strings.HasPrefix(waits[1].Why, "runnable ") || !strings.HasPrefix(waits[2].Why, "load average 1m ") {
+		t.Fatalf("wait rows = %+v; want LA1, runnable, LA1 with repeats deduplicated", waits)
+	}
+}
+
+func TestAdmissionJournalSeparatesExitHatchAndForecastReasons(t *testing.T) {
+	fakeMachine(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
+	m.runnableKnown, m.runnable, m.avg1Known, m.avg1, m.runnableLimit = true, 1, true, 21, 22
+	for _, tc := range []struct {
+		name string
+		b    busyness
+	}{
+		{"exit hatch", m.exitHatchBusy(1, 1)},
+		{"exit hatch with changed values", m.exitHatchBusy(2, 2)},
+		{"live reserve forecast", m.reserveForecastBusy(1, 1, 1)},
+		{"forecast with changed values", m.reserveForecastBusy(2, 2, 2)},
+	} {
+		if tc.b.why == "" {
+			t.Fatalf("%s unexpectedly fits", tc.name)
+		}
+		m.recordWait(context.Background(), tc.b, false)
+	}
+	lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
+	if len(lines) != 2 || !strings.Contains(lines[0].Why, "is at or above") || !strings.Contains(lines[1].Why, "plus") {
+		t.Fatalf("wait rows = %+v; want one exit-hatch row and one live-reserve forecast row", lines)
+	}
+}
+
+func TestExitHatchUnknownLoadAverageHasItsOwnReasonKey(t *testing.T) {
+	fakeMachine(t)
+	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
+	m.runnableKnown, m.runnable, m.avg1Known, m.runnableLimit = true, 1, false, 22
+	b := m.exitHatchBusy(1, 0)
+	if b.key != reasonLA1Unknown {
+		t.Fatalf("unknown-load exit hatch key = %q; want %q", b.key, reasonLA1Unknown)
+	}
+}
+
+func TestPressureReasonKeysSeparateDiskFreezeAndIOPressure(t *testing.T) {
+	freeze := pressure.Verdict{Measure: pressure.IO, Load: pressure.Load{Disk: &pressure.DiskNow{Open: true, OpenMs: 1200}}}
+	repeatedFreeze := pressure.Verdict{Measure: pressure.IO, Load: pressure.Load{Disk: &pressure.DiskNow{Open: true, OpenMs: 2400}}}
+	psi := pressure.Verdict{Measure: pressure.IO, Load: pressure.Load{Disk: &pressure.DiskNow{Open: true, OpenCapped: true}}}
+	freezeKey, repeatedKey, psiKey := pressureReasonKey(freeze), pressureReasonKey(repeatedFreeze), pressureReasonKey(psi)
+	if freezeKey != repeatedKey || freezeKey == psiKey {
+		t.Fatalf("IO reason keys freeze=%q repeated=%q PSI=%q; want changing freeze values grouped, PSI separate", freezeKey, repeatedKey, psiKey)
+	}
+}
+
+func TestPressureReasonKeyTracksHalfMode(t *testing.T) {
+	ordinary := pressure.Verdict{Measure: pressure.CPU, Limit: 22, Load: pressure.Load{Runnable: 1}}
+	half := ordinary
+	half.Load.HalfUntil = time.Now().Add(time.Minute)
+	if pressureReasonKey(ordinary) == pressureReasonKey(half) {
+		t.Fatalf("CPU reason key %q did not change in half mode", pressureReasonKey(half))
 	}
 }
 

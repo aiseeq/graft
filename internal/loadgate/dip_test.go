@@ -270,12 +270,32 @@ func TestNoLoadAverageDoesNotAdmitCandidate(t *testing.T) {
 	if strings.Contains(note, "not checked") || strings.Contains(note, "now: load average 1m 0.00") {
 		t.Errorf("unknown load average was described as unchecked or numeric: %s", note)
 	}
+	if !strings.Contains(log.String(), "; admission waits for this measure") {
+		t.Errorf("missing load-average note does not describe the actual admission wait: %s", log.String())
+	}
 	notAdmitted(t, done, 50*time.Millisecond, "the candidate with no load average")
 	setLoadavg(t, 0)
 	out := receiveOutcome(t, done, 5*time.Second, "the candidate with a load average")
 	defer releaseOutcome(t, out)
 	if out.err != nil {
 		t.Fatalf("admission past the budget: %v", out.err)
+	}
+}
+
+func TestBusyNowUnknownLoadAverageUsesAdmissionWaitMessage(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	if err := os.Remove(filepath.Join(os.Getenv(ProcEnv), "loadavg")); err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	busy, err := BusyNowWithReservesAndCores(context.Background(), "synthetic", "projectA:synthetic", testLoad,
+		filepath.Join(t.TempDir(), "load.lock"), false, 2, &log)
+	if err != nil || !busy {
+		t.Fatalf("busy now = %v, %v; want unknown LA1 to hold the candidate", busy, err)
+	}
+	if got := log.String(); !strings.Contains(got, "; admission waits for this measure") {
+		t.Fatalf("BusyNow missing-measure message = %q; want the actual admission wait", got)
 	}
 }
 

@@ -1,6 +1,7 @@
 package loadgate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2130,6 +2131,77 @@ func TestWaitHoldsQueueUntilFirstCPUObservation(t *testing.T) {
 	if err == nil || secondNext.Waits[WhyReserve] == 0 {
 		t.Fatalf("next admission after %.2f measured cores = %+v, %v; want it held", measured.ObservedCores, secondNext, err)
 	}
+}
+
+func TestWaitJournalChangesFromFirstMeasureToUnknownLoadAverage(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	setLoadavg(t, 0)
+	setProfileHistory(t, "projectA:first-measure", .5, .5, .5)
+	oldPoll, oldWindow := reservePollInterval, reserveWindow
+	reservePollInterval, reserveWindow = 5*time.Millisecond, 300*time.Millisecond
+	l := testLoad
+	l.Poll = 5 * time.Millisecond
+	defer func() {
+		reservePollInterval, reserveWindow = oldPoll, oldWindow
+	}()
+	path := filepath.Join(t.TempDir(), "load.lock")
+	res, err := startAdmission(path, "first-measure", .5, time.Hour, io.Discard, false, admissionIdentity{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.release()
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	journal := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, release, waitErr := Wait(ctx, "waiting", "projectA:waiting", nil, l, path, io.Discard, "")
+		if release != nil {
+			if releaseErr := release(); waitErr == nil {
+				waitErr = releaseErr
+			}
+		}
+		done <- waitErr
+	}()
+	waitAdmissionRows(t, journal, 1, 500*time.Millisecond)
+	if err := os.Remove(filepath.Join(os.Getenv(ProcEnv), "loadavg")); err != nil {
+		t.Fatal(err)
+	}
+	waitAdmissionRows(t, journal, 2, 1500*time.Millisecond)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Wait admitted while the load average was unknown")
+		}
+	default:
+	}
+	lines := readAdmissionLines(t, journal)
+	var waits []admissionRecord
+	for _, line := range lines {
+		if line.Verdict == "wait" {
+			waits = append(waits, line)
+		}
+	}
+	if len(waits) != 2 || !strings.Contains(waits[0].Why, "waiting for the first CPU measure") || waits[1].Why != "load average 1m is unknown" {
+		t.Fatalf("wait rows = %+v; want first-measure then unknown-load wait", waits)
+	}
+}
+
+func waitAdmissionRows(t *testing.T, path string, count int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			data, readErr := os.ReadFile(path)
+			if readErr == nil && bytes.Count(data, []byte(`"verdict":"wait"`)) >= count {
+				return
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %d wait rows in %s", count, path)
 }
 
 func TestWaitRechecksAtFirstMeasureDeadline(t *testing.T) {
