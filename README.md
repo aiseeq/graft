@@ -3982,7 +3982,10 @@ timer can run clean daily (systemd does not look in `~/bin`, hence the absolute
 path; a failed repository marks the unit failed, `journalctl --user -u
 graft-worktree-clean` shows which; `KillMode=mixed` sends the stop signal
 to graft alone, which ends the git it runs and stops before the next
-repository, where the default would stop that git midway too):
+repository, where the default would stop that git midway too;
+`IOSchedulingClass=idle` does not reach the cgroup, so `IOWeight=10`, the
+weight of graft's heavy slice, keeps its deletes behind other work when the
+disk is contended):
 
 ```ini
 # ~/.config/systemd/user/graft-worktree-clean.service
@@ -3992,6 +3995,7 @@ ExecStart=/absolute/path/graft worktree clean --apply --in %h/projects
 KillMode=mixed
 Nice=10
 IOSchedulingClass=idle
+IOWeight=10
 ```
 
 ```ini
@@ -4087,7 +4091,7 @@ trim --apply`, and `OnCalendar=daily` with `Persistent=true` and
 `TimeoutStartSec=12h` as well: a timer does not start a unit that is still
 active, so a hung run would hold off every later one. A run stopped this way
 fails the unit and exits at the end of its batch, without the summary line, and
-the next run removes the rest.
+the next run removes the rest. Give it `Nice=10`, `IOSchedulingClass=idle` and `IOWeight=10` like the cleanup unit.
 
 Keep the daily 25h trim: its age preserves cold builds for projects that were
 not used for roughly a day. For low-space emergencies, add a second systemd
