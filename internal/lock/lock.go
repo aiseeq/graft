@@ -623,7 +623,7 @@ func AcquireObserved(ctx context.Context, path string, mode Mode, timeout time.D
 	var waitedBehind string
 	var waitedQuiet time.Duration
 	if !ok {
-		waited, waitedQuiet, waitedBehind, err = waitForAcquire(ctx, path, mode, timeout, fl, log, quiet)
+		waited, waitedQuiet, waitedBehind, err = waitForAcquire(ctx, path, mode, timeout, fl, holder, log, quiet)
 		if err != nil {
 			return nil, err
 		}
@@ -643,12 +643,21 @@ func AcquireObserved(ctx context.Context, path string, mode Mode, timeout time.D
 	return &Lock{fl: fl, noteLock: noteLock, note: note, Waited: waited, WaitedBehind: waitedBehind, WaitedQuiet: waitedQuiet}, nil
 }
 
-func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Duration, fl *flock.Flock, log io.Writer, quiet func() (bool, error)) (time.Duration, time.Duration, string, error) {
-	waitedBehind := Describe(path)
+func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Duration, fl *flock.Flock, holder string, log io.Writer, quiet func() (bool, error)) (waited time.Duration, quietWaited time.Duration, waitedBehind string, retErr error) {
+	waitedBehind = Describe(path)
 	checkAncestor := ancestorWaitChecker(path, mode, log)
 	if err := checkAncestor(); err != nil {
 		return 0, 0, waitedBehind, err
 	}
+	dir, pattern := filepath.Dir(path), filepath.Base(path)+".*.lwaiter"
+	if _, err := LiveDataRaw(dir, pattern); err != nil {
+		return 0, 0, waitedBehind, fmt.Errorf("cleaning stale lock waiter notes: %w", err)
+	}
+	waiterLock, waiter, err := createLive(dir, pattern, holderNote(holder, mode, log))
+	if err != nil {
+		return 0, 0, waitedBehind, fmt.Errorf("writing lock waiter note: %w", err)
+	}
+	defer func() { retErr = errors.Join(retErr, releaseLive(waiterLock, waiter)) }()
 	start := time.Now()
 	interval := timeout
 	if interval <= 0 {
@@ -656,7 +665,7 @@ func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Du
 	}
 	nextMessage := start.Add(interval)
 	fmt.Fprintf(log, "graft: waiting for the %s lock %s (%s)\n", mode, filepath.Base(path), describeWait(path))
-	quietWaited := time.Duration(0)
+	quietWaited = 0
 	for {
 		try := fl.TryLock
 		if mode == Shared {

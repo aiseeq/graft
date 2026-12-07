@@ -44,6 +44,119 @@ func TestAcquireWaitsForHolder(t *testing.T) {
 	}
 }
 
+func TestAcquireWaiterFileLifecycle(t *testing.T) {
+	for _, mode := range []Mode{Shared, Exclusive} {
+		name := "shared"
+		if mode == Exclusive {
+			name = "exclusive"
+		}
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "visible.lock")
+			release := externalLockHolder(t, path, Exclusive, "holder")
+			defer release()
+
+			assertWaiterOpen := func() {
+				t.Helper()
+				matches, err := filepath.Glob(path + ".*.lwaiter")
+				if err != nil || len(matches) != 1 {
+					t.Fatalf("waiter files = %v, err = %v", matches, err)
+				}
+				fds, err := filepath.Glob("/proc/self/fd/*")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, fd := range fds {
+					link, err := os.Readlink(fd)
+					if err == nil && link == matches[0] {
+						return
+					}
+				}
+				t.Fatalf("waiter %s is not open in /proc/self/fd", matches[0])
+			}
+			assertGone := func() {
+				t.Helper()
+				matches, err := filepath.Glob(path + ".*.lwaiter")
+				if err != nil || len(matches) != 0 {
+					t.Fatalf("waiter files remain: %v, err = %v", matches, err)
+				}
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			waiting := make(chan error, 1)
+			go func() {
+				_, err := AcquireMode(ctx, path, mode, time.Second, "waiter", io.Discard)
+				waiting <- err
+			}()
+			deadline := time.Now().Add(time.Second)
+			for {
+				matches, _ := filepath.Glob(path + ".*.lwaiter")
+				if len(matches) == 1 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("waiter file was not created")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			assertWaiterOpen()
+			cancel()
+			if err := <-waiting; !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled acquire error = %v", err)
+			}
+			assertGone()
+
+			// A failure from the wait observer must also release the live file.
+			observerErr := errors.New("observer failed")
+			ctx = t.Context()
+			waiting = make(chan error, 1)
+			observerEntered := make(chan struct{})
+			continueObserver := make(chan struct{})
+			go func() {
+				_, err := AcquireObserved(ctx, path, mode, time.Second, "waiter", io.Discard, func() (bool, error) {
+					close(observerEntered)
+					<-continueObserver
+					return false, observerErr
+				})
+				waiting <- err
+			}()
+			<-observerEntered
+			assertWaiterOpen()
+			close(continueObserver)
+			if err := <-waiting; !errors.Is(err, observerErr) {
+				t.Fatalf("observer error = %v", err)
+			}
+			assertGone()
+
+			// Releasing the holder lets a live waiter acquire and remove its file.
+			acquired := make(chan error, 1)
+			go func() {
+				lk, err := AcquireMode(t.Context(), path, mode, time.Second, "waiter", io.Discard)
+				if err == nil {
+					err = lk.Release()
+				}
+				acquired <- err
+			}()
+			deadline = time.Now().Add(time.Second)
+			for {
+				matches, _ := filepath.Glob(path + ".*.lwaiter")
+				if len(matches) == 1 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("waiter file was not created for successful acquire")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			assertWaiterOpen()
+			release()
+			if err := <-acquired; err != nil {
+				t.Fatalf("acquire after holder release: %v", err)
+			}
+			assertGone()
+		})
+	}
+}
+
 func TestAcquireModeReportsSameProcessHolderByName(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "same-process-mode.lock")
 	holderReady := make(chan struct{})
