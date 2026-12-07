@@ -458,7 +458,9 @@ func readHead(path string) (data []byte, err error) {
 // directory. Comments do not count.
 func (r *Runner) boundText(name, text string) string {
 	text = shellComment.ReplaceAllString(text, "$1")
-	if why := r.boundWords(name, shellCommandWords(text)); why != "" {
+	words := strings.FieldsFunc(text, shellDelimiter)
+	sections := shellWordSections(text, words)
+	if why := r.boundWords(name, words, sections); why != "" {
 		return why
 	}
 	return r.boundTextReferences(name, text)
@@ -496,22 +498,12 @@ func (r *Runner) boundPythonText(name, text string) string {
 	return ""
 }
 
-// boundWords is why any shell word binds the step here, except for the
-// package and echo arguments explicitly known not to run as commands.
-func (r *Runner) boundWords(name string, words []string) string {
-	for i := 0; i < len(words); i++ {
+// boundWords retains the original conservative scan of every shell word,
+// except package patterns passed to go or glint.
+func (r *Runner) boundWords(name string, words []string, sections []int) string {
+	for i := range words {
 		word := words[i]
-		if shellOperator(word) || word == "$dynamic" {
-			continue
-		}
-		if echoCommand(word) {
-			end := simpleCommandEnd(words, i+1)
-			if !hasDynamicWord(words[i+1 : end]) {
-				i = end - 1
-				continue
-			}
-		}
-		if packageWord(words, i) {
+		if packageWord(words, sections, i) {
 			continue
 		}
 		command := filepath.Base(word)
@@ -520,7 +512,7 @@ func (r *Runner) boundWords(name string, words []string) string {
 		}
 		switch command {
 		case "go":
-			argv := wordsUntilOperator(words, i)
+			argv := sectionWords(words, sections, i)
 			if why := boundGo(name, argv); why != "" {
 				if subAt := goSubcommandIndex(argv); subAt >= 0 && argv[subAt] != "test" && argv[subAt] != "vet" {
 					return name + " runs go " + argv[subAt] + ", which writes files"
@@ -528,11 +520,11 @@ func (r *Runner) boundWords(name string, words []string) string {
 				return why
 			}
 		case "tee":
-			if target := teeTarget(wordsUntilOperator(words, i)[1:]); writesFile(target) {
+			if target := teeTarget(words[i+1:]); writesFile(target) {
 				return name + " writes " + target + " by tee where it runs, and the host's files are not brought back"
 			}
 		case "glint":
-			argv := wordsUntilOperator(words, i)
+			argv := sectionWords(words, sections, i)
 			if len(argv) > 1 && argv[1] == "check" {
 				if !glintCheckNoOutput(argv, nil) {
 					return name + " writes a profile where it runs"
@@ -546,195 +538,79 @@ func (r *Runner) boundWords(name string, words []string) string {
 	return ""
 }
 
-func echoCommand(word string) bool {
-	base := filepath.Base(word)
-	return base == "echo" || base == "printf"
+func packagePattern(word string) bool {
+	return strings.HasPrefix(word, "./") || strings.HasPrefix(word, "../") || strings.Contains(word, "...")
 }
 
-func simpleCommandEnd(words []string, start int) int {
-	for i := start; i < len(words); i++ {
-		if words[i] == ";" || words[i] == "&&" || words[i] == "||" || words[i] == "|" || words[i] == "&" || words[i] == "\n" {
-			return i
+// shellWordSections marks the first word after each non-space shell delimiter.
+// The word list itself always comes from FieldsFunc, matching main's lexer.
+func shellWordSections(text string, words []string) []int {
+	sections := make([]int, len(words))
+	wordAt, section := 0, 0
+	inWord := false
+	for _, r := range text {
+		if shellDelimiter(r) {
+			if inWord {
+				wordAt++
+				inWord = false
+			}
+			if !unicode.IsSpace(r) {
+				section++
+			}
+			continue
+		}
+		if !inWord {
+			if wordAt < len(sections) {
+				sections[wordAt] = section
+			}
+			inWord = true
 		}
 	}
-	return len(words)
-}
-
-func hasDynamicWord(words []string) bool {
-	return slices.Contains(words, "$dynamic")
-}
-
-func wordsUntilOperator(words []string, start int) []string {
-	var result []string
-	for _, word := range words[start:] {
-		if shellOperator(word) {
-			break
-		}
-		result = append(result, word)
+	if inWord {
+		wordAt++
 	}
-	return result
+	if wordAt != len(words) {
+		return make([]int, len(words))
+	}
+	return sections
 }
 
-func packageWord(words []string, at int) bool {
+func sectionWords(words []string, sections []int, at int) []string {
+	if at >= len(words) || at >= len(sections) {
+		return nil
+	}
+	section := sections[at]
+	end := at + 1
+	for end < len(words) && sections[end] == section {
+		end++
+	}
+	return words[at:end]
+}
+
+func packageWord(words []string, sections []int, at int) bool {
+	if at <= 0 || at >= len(words) || at >= len(sections) || !packagePattern(words[at]) {
+		return false
+	}
+	section := sections[at]
 	start := at - 1
-	for start >= 0 && !shellOperator(words[start]) {
+	for start >= 0 && sections[start] == section {
 		start--
 	}
-	segment := append([]string(nil), words[start+1:at]...)
-	if len(segment) == 0 {
+	if start+1 >= at {
 		return false
 	}
-	base := filepath.Base(segment[0])
-	var subAt int
-	switch base {
-	case "go":
-		goWords := append([]string{"go"}, segment[1:]...)
-		subAt = goSubcommandIndex(goWords)
-		if subAt < 0 || at-start <= subAt+1 {
-			return false
-		}
-	case "glint":
-		if len(segment) < 2 || segment[1] != "check" {
-			return false
-		}
-		subAt = 1
-		if at-start <= subAt+1 {
-			return false
-		}
-	default:
+	base := filepath.Base(words[start+1])
+	if base != "go" && base != "glint" {
 		return false
 	}
-	return strings.HasPrefix(words[at], "./") || strings.HasPrefix(words[at], "../") || strings.Contains(words[at], "...")
-}
-
-func shellOperator(word string) bool {
-	return word == "\n" || strings.Contains(" ; & && | || ( ) { } ` ! ", " "+word+" ")
-}
-
-// shellCommandWords retains every whitespace separated word while preserving
-// shell control boundaries and markers that make echo filtering ambiguous.
-func shellCommandWords(text string) []string {
-	var words []string
-	var word strings.Builder
-	quote := rune(0)
-	flush := func() {
-		if word.Len() > 0 {
-			words = append(words, word.String())
-			word.Reset()
-		}
-	}
-	for i := 0; i < len(text); {
-		r := rune(text[i])
-		if quote != 0 {
-			if dynamicShellStart(text, i) {
-				flush()
-				words = append(words, "$dynamic")
-				i += 2
-				continue
-			}
-			if r == '`' {
-				flush()
-				words = append(words, "$dynamic")
-				i++
-				continue
-			}
-			if r == quote {
-				quote = 0
-				i++
-				continue
-			}
-			if unicode.IsSpace(r) {
-				flush()
-				i++
-				continue
-			}
-			if shellTextDelimiter(r) {
-				flush()
-				i++
-				continue
-			}
-			word.WriteByte(text[i])
-			i++
-			continue
-		}
-		if r == '\\' && i+1 < len(text) {
-			if text[i+1] == '\n' {
-				i += 2
-				continue
-			}
-			word.WriteByte(text[i+1])
-			i += 2
-			continue
-		}
-		if r == '\'' || r == '"' {
-			quote = r
-			i++
-			continue
-		}
-		if dynamicShellStart(text, i) {
-			flush()
-			words = append(words, "$dynamic")
-			i += 2
-			continue
-		}
-		if r == '`' {
-			flush()
-			words = append(words, "$dynamic", "`")
-			i++
-			continue
-		}
-		if r == '\n' {
-			flush()
-			words = append(words, "\n")
-			i++
-			continue
-		}
-		if unicode.IsSpace(r) {
-			flush()
-			i++
-			continue
-		}
-		if shellBoundary(r) {
-			flush()
-			operator, next := shellOperatorAt(text, i)
-			words = append(words, operator)
-			i = next
-			continue
-		}
-		if shellTextDelimiter(r) {
-			flush()
-			i++
-			continue
-		}
-		word.WriteByte(text[i])
-		i++
-	}
-	flush()
-	return words
-}
-
-func dynamicShellStart(text string, i int) bool {
-	if i+1 >= len(text) {
+	if words[at-1] == "-exec" || words[at-1] == "-toolexec" {
 		return false
 	}
-	return text[i] == '$' && (text[i+1] == '(' || text[i+1] == '{') ||
-		(text[i] == '<' || text[i] == '>') && text[i+1] == '('
+	return true
 }
 
-func shellTextDelimiter(r rune) bool {
-	return strings.ContainsRune("[],:", r)
-}
-
-func shellBoundary(r rune) bool {
-	return strings.ContainsRune(";&|(){}\n`!", r)
-}
-
-func shellOperatorAt(text string, i int) (string, int) {
-	r := rune(text[i])
-	if (r == '&' || r == '|') && i+1 < len(text) && rune(text[i+1]) == r {
-		return string([]byte{text[i], text[i+1]}), i + 2
-	}
-	return string(r), i + 1
+func shellDelimiter(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune(";&|()`'\"{}", r)
 }
 
 // teeTarget is the first file tee's words name, "" when they name none.
