@@ -473,6 +473,8 @@ func (g *GoTest) lineEvent(e event) {
 	}
 	t := pkg.test(e.Test)
 	switch e.Action {
+	case "run":
+		*t = goTest{}
 	case "output":
 		g.testOutput(e.Test, t, e.Output)
 	case stats.ResultPass, stats.ResultFail, stats.ResultSkip:

@@ -282,6 +282,48 @@ func TestGoTestFailureDoesNotRepeatPrintedWaitNotice(t *testing.T) {
 	}
 }
 
+func TestGoTestRepeatedRunResetsOutputState(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"m/projectA"}`,
+		`{"Action":"run","Package":"m/projectA","Test":"TestWait"}`,
+		`{"Action":"output","Package":"m/projectA","Test":"TestWait","Output":"` + testnotice.Marker + ` first notice\n"}`,
+		`{"Action":"output","Package":"m/projectA","Test":"TestWait","Output":"first run only\n"}`,
+		`{"Action":"pass","Package":"m/projectA","Test":"TestWait"}`,
+		`{"Action":"run","Package":"m/projectA","Test":"TestWait"}`,
+		`{"Action":"output","Package":"m/projectA","Test":"TestWait","Output":"` + testnotice.Marker + ` second notice\n"}`,
+		`{"Action":"output","Package":"m/projectA","Test":"TestWait","Output":"second failure detail\n"}`,
+		`{"Action":"fail","Package":"m/projectA","Test":"TestWait"}`,
+		`{"Action":"fail","Package":"m/projectA"}`,
+	}, "\n") + "\n"
+	var out strings.Builder
+	runs := feed(t, NewGoTest(&out, false), stream)
+	got := out.String()
+	if strings.Count(got, testnotice.Marker) != 2 || !strings.Contains(got, testnotice.Marker+" first notice\n") || !strings.Contains(got, testnotice.Marker+" second notice\n") {
+		t.Fatalf("repeated run output = %q, want both notices printed once", got)
+	}
+	if !strings.Contains(got, "second failure detail\n") || strings.Contains(got, "first run only") {
+		t.Fatalf("repeated run failure output = %q, want only second-run details", got)
+	}
+	if len(runs) != 1 || len(runs[0].Tests) != 2 || runs[0].Tests[0].Result != "pass" || runs[0].Tests[1].Result != "fail" || strings.Contains(runs[0].Tests[1].Reason, "first run only") || !strings.Contains(runs[0].Tests[1].Reason, "second failure detail") {
+		t.Fatalf("repeated run results lost or mixed output: %+v", runs)
+	}
+}
+
+func TestGoTestVerboseWaitNoticePrintedOnce(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"m/projectA"}`,
+		`{"Action":"run","Package":"m/projectA","Test":"TestWait"}`,
+		`{"Action":"output","Package":"m/projectA","Test":"TestWait","Output":"` + testnotice.Marker + ` waiting\n"}`,
+		`{"Action":"pass","Package":"m/projectA","Test":"TestWait"}`,
+		`{"Action":"pass","Package":"m/projectA"}`,
+	}, "\n") + "\n"
+	var out strings.Builder
+	feed(t, NewGoTest(&out, true), stream)
+	if got := out.String(); strings.Count(got, testnotice.Marker) != 1 {
+		t.Fatalf("verbose output = %q, want one wait notice", got)
+	}
+}
+
 // TestGoTestBenchmarksAndCutStreams: a benchmark's results show though it
 // has no result event, and a stream cut mid-test (the process killed) fails
 // the package and the test that was running.
