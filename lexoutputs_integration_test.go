@@ -72,7 +72,7 @@ func TestLexOutputsGate(t *testing.T) {
 			}
 			stubDir := t.TempDir()
 			argsFile := filepath.Join(t.TempDir(), "args")
-			stub := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$LEX_ARGS_FILE\"\n" + "echo 'projectA-CLAUDE.md: edited by hand'\nexit \"${LEX_EXIT_CODE:-0}\"\n"
+			stub := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'lex synthetic'; exit 0; fi\nprintf '%s\\n' \"$@\" >> \"$LEX_ARGS_FILE\"\n" + "echo 'projectA-CLAUDE.md: edited by hand'\nexit \"${LEX_EXIT_CODE:-0}\"\n"
 			if err := os.WriteFile(filepath.Join(stubDir, "lex"), []byte(stub), 0755); err != nil {
 				t.Fatal(err)
 			}
@@ -197,7 +197,7 @@ func TestLexOutputsUsesMainCheckoutForWorktree(t *testing.T) {
 	f.run(f.work, "git", "worktree", "add", "-b", "feature/PROJ-42-lex", worktree)
 	stubDir := t.TempDir()
 	argsFile := filepath.Join(t.TempDir(), "args")
-	stub := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$LEX_ARGS_FILE\"\n"
+	stub := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'lex synthetic'; exit 0; fi\nprintf '%s\\n' \"$@\" >> \"$LEX_ARGS_FILE\"\n"
 	if err := os.WriteFile(filepath.Join(stubDir, "lex"), []byte(stub), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestLexOutputsResolvesMainCheckoutLayouts(t *testing.T) {
 			}
 			argsFile := filepath.Join(t.TempDir(), "lex-args")
 			stubDir := t.TempDir()
-			stub := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$LEX_ARGS_FILE\"\n"
+			stub := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'lex synthetic'; exit 0; fi\nprintf '%s\\n' \"$@\" >> \"$LEX_ARGS_FILE\"\n"
 			if err := os.WriteFile(filepath.Join(stubDir, "lex"), []byte(stub), 0755); err != nil {
 				t.Fatal(err)
 			}
@@ -368,7 +368,7 @@ func TestLexOutputsExpandsHomeInHeader(t *testing.T) {
 	})
 	stubDir := t.TempDir()
 	argsFile := filepath.Join(t.TempDir(), "args")
-	if err := os.WriteFile(filepath.Join(stubDir, "lex"), []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$LEX_ARGS_FILE\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(stubDir, "lex"), []byte("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'lex synthetic'; exit 0; fi\nprintf '%s\\n' \"$@\" >> \"$LEX_ARGS_FILE\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	f.env = []string{"PATH=" + stubDir + string(os.PathListSeparator) + os.Getenv("PATH"), "LEX_ARGS_FILE=" + argsFile, "HOME=" + home}

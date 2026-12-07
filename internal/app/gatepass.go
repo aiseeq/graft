@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/tasks"
+	"golang.org/x/mod/modfile"
 )
 
 const gatePassAge = 12 * time.Hour
@@ -77,7 +77,24 @@ func gatePassKey(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *ta
 	if err := json.Unmarshal(goEnv, &goValues); err != nil {
 		return "", nil, fmt.Errorf("decoding go env -json: %w", err)
 	}
-	envFields := []string{string(goEnv)}
+	// Keep result-affecting Go settings, but omit host paths and generated
+	// values such as GOGCCFLAGS, which may contain a fresh temporary directory
+	// on each invocation. Compiler flags and module resolution settings are
+	// included because they can change which packages build and how checks run.
+	envFields := make([]string, 0, 2*len(gateGoEnvKeys)+len(cfg.GoVet.Env)*2+1)
+	for _, name := range gateGoEnvKeys {
+		value, present := goValues[name]
+		if !present {
+			// Some Go releases omit target-specific settings that do not apply
+			// to the current toolchain. Their effective value is empty.
+			value = ""
+		}
+		text, ok := value.(string)
+		if !ok {
+			return "", nil, fmt.Errorf("go env -json field %s is not a string", name)
+		}
+		envFields = append(envFields, name, text)
+	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.GoVet.Env)) {
 		envFields = append(envFields, name, cfg.GoVet.Env[name])
 	}
@@ -104,11 +121,12 @@ func gatePassKey(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *ta
 			return "", nil, err
 		}
 	}
-	if configHasLexCheck(configBytes) {
-		toolFields, err = appendToolVersion(ctx, repo.Root, toolFields, "lex", "--version")
-		if err != nil {
-			return "", nil, err
-		}
+	// Lex is a built-in gate check activated by generated Markdown headers,
+	// which are independent of the config text. Include its version for every
+	// pass key so a header added in a future tree cannot reuse an old result.
+	toolFields, err = appendToolVersion(ctx, repo.Root, toolFields, "lex", "--version")
+	if err != nil {
+		return "", nil, err
 	}
 	if len(toolFields) == 0 || toolFields[0] == "" {
 		return "", nil, fmt.Errorf("missing graft version")
@@ -135,9 +153,14 @@ func appendToolVersion(ctx context.Context, root string, fields []string, tool, 
 	}
 	return append(fields, strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]), nil
 }
-func configHasLexCheck(b []byte) bool {
-	return regexp.MustCompile(`(?m)^\s*(?:-\s*)?lex\s+check\b`).Match(b)
+
+var gateGoEnvKeys = []string{
+	"GOOS", "GOARCH", "GOFLAGS", "GOEXPERIMENT", "CGO_ENABLED", "GOVERSION", "GOTOOLCHAIN", "GOFIPS140",
+	"GO386", "GOARM", "GOARM64", "GOAMD64", "GOMIPS", "GOMIPS64", "GORISCV64", "GOWASM", "GO_EXTLINK_ENABLED",
+	"GO111MODULE", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE",
+	"CC", "CXX", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_FFLAGS", "CGO_LDFLAGS",
 }
+
 func gatePassEligible(ctx context.Context, repo *gitx.Repo) error {
 	status, err := repo.Git("status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
@@ -227,7 +250,11 @@ func checkTrackedSymlinkTargets(root, repoRoot, links string) error {
 		if !filepath.IsAbs(resolved) {
 			resolved = filepath.Join(filepath.Dir(filepath.Join(root, filepath.FromSlash(name))), resolved)
 		}
-		rel, err := filepath.Rel(root, filepath.Clean(resolved))
+		resolved, err = filepath.EvalSymlinks(resolved)
+		if err != nil {
+			return fmt.Errorf("resolving tracked symlink %s: %w", name, err)
+		}
+		rel, err := filepath.Rel(root, resolved)
 		if err != nil {
 			return fmt.Errorf("checking tracked symlink %s: %w", name, err)
 		}
@@ -239,27 +266,32 @@ func checkTrackedSymlinkTargets(root, repoRoot, links string) error {
 }
 
 func checkLocalReplaces(root, dir, data string) error {
-	for line := range strings.SplitSeq(data, "\n") {
-		fields := strings.Fields(strings.SplitN(line, "//", 2)[0])
-		for i, f := range fields {
-			if f != "=>" || i+1 >= len(fields) {
-				continue
-			}
-			target := fields[i+1]
-			if !filepath.IsAbs(target) && !strings.HasPrefix(target, ".") {
-				continue
-			}
-			resolved := target
-			if !filepath.IsAbs(resolved) {
-				resolved = filepath.Join(dir, filepath.FromSlash(target))
-			}
-			rel, err := filepath.Rel(root, filepath.Clean(resolved))
-			if err != nil {
-				return fmt.Errorf("checking replace target %s: %w", target, err)
-			}
-			if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return fmt.Errorf("%w: replace target %s is outside the repository", errGatePassIneligible, target)
-			}
+	parsed, err := modfile.Parse(filepath.Join(dir, "go.mod"), []byte(data), nil)
+	if err != nil {
+		return fmt.Errorf("parsing go.mod in %s: %w", dir, err)
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return fmt.Errorf("resolving repository root: %w", err)
+	}
+	for _, replacement := range parsed.Replace {
+		if replacement.New.Version != "" || (!filepath.IsAbs(replacement.New.Path) && !strings.HasPrefix(replacement.New.Path, ".")) {
+			continue
+		}
+		resolved := replacement.New.Path
+		if !filepath.IsAbs(resolved) {
+			resolved = filepath.Join(dir, filepath.FromSlash(resolved))
+		}
+		resolved, err = filepath.EvalSymlinks(resolved)
+		if err != nil {
+			return fmt.Errorf("resolving replace target %s: %w", replacement.New.Path, err)
+		}
+		rel, err := filepath.Rel(root, resolved)
+		if err != nil {
+			return fmt.Errorf("checking replace target %s: %w", replacement.New.Path, err)
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("%w: replace target %s is outside the repository", errGatePassIneligible, replacement.New.Path)
 		}
 	}
 	return nil
@@ -414,9 +446,11 @@ func prepareGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r
 }
 
 func validateGatePassState(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState) error {
-	status, err := repo.Git("status", "--porcelain", "--untracked-files=normal")
-	if err != nil {
-		return fmt.Errorf("checking working tree: %w", err)
+	if err := gatePassEligible(ctx, repo); err != nil {
+		if errors.Is(err, errGatePassIneligible) {
+			return errGatePassRestart
+		}
+		return fmt.Errorf("checking pass eligibility: %w", err)
 	}
 	head, err := repo.Git("rev-parse", "HEAD")
 	if err != nil {
@@ -431,7 +465,7 @@ func validateGatePassState(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		return fmt.Errorf("rechecking gate pass key: %w", err)
 	}
 	currentBase, _ := gateBase(repo, cfg, "")
-	if status != "" || strings.TrimSpace(head) != state.head || string(configBytes) != string(state.config) || key != state.key || currentBase != base {
+	if strings.TrimSpace(head) != state.head || string(configBytes) != string(state.config) || key != state.key || currentBase != base {
 		return errGatePassRestart
 	}
 	return nil
