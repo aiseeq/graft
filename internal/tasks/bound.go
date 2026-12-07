@@ -142,7 +142,7 @@ func (r *Runner) boundStep(s config.Step, dir string, args []string) string {
 	// Arguments are scanned as shell words, as in the original conservative
 	// bound check: wrappers, inline code and commands embedded in arguments
 	// can still run machine-bound programs.
-	if why := r.boundText(name, strings.Join(argv, " ")); why != "" {
+	if why := r.boundArgvText(name, argv); why != "" {
 		return why
 	}
 	return r.boundScript(name, argv, dir)
@@ -460,7 +460,23 @@ func (r *Runner) boundText(name, text string) string {
 	text = shellComment.ReplaceAllString(text, "$1")
 	words := strings.FieldsFunc(text, shellDelimiter)
 	sections := shellWordSections(text, words)
-	if why := r.boundWords(name, words, sections); why != "" {
+	if why := r.boundWords(name, words, sections, nil, nil); why != "" {
+		return why
+	}
+	return r.boundTextReferences(name, text)
+}
+
+func (r *Runner) boundArgvText(name string, argv []string) string {
+	text := strings.Join(argv, " ")
+	words := strings.FieldsFunc(text, shellDelimiter)
+	sections := shellWordSections(text, words)
+	wordArgv := make([]int, 0, len(words))
+	for i, arg := range argv {
+		for range strings.FieldsFunc(arg, shellDelimiter) {
+			wordArgv = append(wordArgv, i)
+		}
+	}
+	if why := r.boundWords(name, words, sections, argv, wordArgv); why != "" {
 		return why
 	}
 	return r.boundTextReferences(name, text)
@@ -500,38 +516,53 @@ func (r *Runner) boundPythonText(name, text string) string {
 
 // boundWords retains the original conservative scan of every shell word,
 // except package patterns passed to go or glint.
-func (r *Runner) boundWords(name string, words []string, sections []int) string {
+func (r *Runner) boundWords(name string, words []string, sections []int, stepArgv []string, wordArgv []int) string {
 	for i := range words {
 		word := words[i]
-		if packageWord(words, sections, i) {
+		if (stepArgv != nil && i < len(wordArgv) && argvPackageWord(stepArgv, wordArgv[i], word)) ||
+			(stepArgv == nil && packageWord(words, sections, i)) {
 			continue
 		}
-		command := filepath.Base(word)
-		if why := r.machineCommandReason(command); why != "" {
-			return name + " runs " + command + ": " + why
+		if why := r.boundWord(name, words, sections, stepArgv, i); why != "" {
+			return why
 		}
-		switch command {
-		case "go":
-			argv := sectionWords(words, sections, i)
-			if why := boundGo(name, argv); why != "" {
-				if subAt := goSubcommandIndex(argv); subAt >= 0 && argv[subAt] != "test" && argv[subAt] != "vet" {
-					return name + " runs go " + argv[subAt] + ", which writes files"
-				}
-				return why
+	}
+	return ""
+}
+
+func (r *Runner) boundWord(name string, words []string, sections []int, stepArgv []string, i int) string {
+	word := words[i]
+	command := filepath.Base(word)
+	if why := r.machineCommandReason(command); why != "" {
+		return name + " runs " + command + ": " + why
+	}
+	switch command {
+	case "go":
+		commandArgv := sectionWords(words, sections, i)
+		if stepArgv != nil && i == 0 {
+			commandArgv = stepArgv
+		}
+		if why := boundGo(name, commandArgv); why != "" {
+			if subAt := goSubcommandIndex(commandArgv); subAt >= 0 && commandArgv[subAt] != "test" && commandArgv[subAt] != "vet" {
+				return name + " runs go " + commandArgv[subAt] + ", which writes files"
 			}
-		case "tee":
-			if target := teeTarget(words[i+1:]); writesFile(target) {
-				return name + " writes " + target + " by tee where it runs, and the host's files are not brought back"
+			return why
+		}
+	case "tee":
+		if target := teeTarget(words[i+1:]); writesFile(target) {
+			return name + " writes " + target + " by tee where it runs, and the host's files are not brought back"
+		}
+	case "glint":
+		commandArgv := sectionWords(words, sections, i)
+		if stepArgv != nil && i == 0 {
+			commandArgv = stepArgv
+		}
+		if len(commandArgv) > 1 && commandArgv[1] == "check" {
+			if !glintCheckNoOutput(commandArgv, nil) {
+				return name + " writes a profile where it runs"
 			}
-		case "glint":
-			argv := sectionWords(words, sections, i)
-			if len(argv) > 1 && argv[1] == "check" {
-				if !glintCheckNoOutput(argv, nil) {
-					return name + " writes a profile where it runs"
-				}
-				if !r.glintEligible(argv, nil) {
-					return r.glintStayReason(word)
-				}
+			if !r.glintEligible(commandArgv, nil) {
+				return r.glintStayReason(word)
 			}
 		}
 	}
@@ -554,7 +585,7 @@ func shellWordSections(text string, words []string) []int {
 				wordAt++
 				inWord = false
 			}
-			if !unicode.IsSpace(r) {
+			if r == '\n' || !unicode.IsSpace(r) {
 				section++
 			}
 			continue
@@ -570,9 +601,32 @@ func shellWordSections(text string, words []string) []int {
 		wordAt++
 	}
 	if wordAt != len(words) {
-		return make([]int, len(words))
+		for i := range sections {
+			sections[i] = i
+		}
 	}
 	return sections
+}
+
+// argvPackageWord applies the package-path exception by argv position, so
+// punctuation inside a flag value cannot start a shell section.
+func argvPackageWord(argv []string, at int, word string) bool {
+	if at <= 0 || at >= len(argv) || !packagePattern(word) {
+		return false
+	}
+	base := filepath.Base(argv[0])
+	if base != "go" && base != "glint" {
+		return false
+	}
+	if argv[at-1] == "-exec" || argv[at-1] == "-toolexec" || argv[at-1] == "-vettool" {
+		return false
+	}
+	for i := 1; i < at; i++ {
+		if argv[i] == "-args" {
+			return false
+		}
+	}
+	return true
 }
 
 func sectionWords(words []string, sections []int, at int) []string {
@@ -603,8 +657,13 @@ func packageWord(words []string, sections []int, at int) bool {
 	if base != "go" && base != "glint" {
 		return false
 	}
-	if words[at-1] == "-exec" || words[at-1] == "-toolexec" {
+	if words[at-1] == "-exec" || words[at-1] == "-toolexec" || words[at-1] == "-vettool" {
 		return false
+	}
+	for i := start + 1; i < at; i++ {
+		if words[i] == "-args" {
+			return false
+		}
 	}
 	return true
 }

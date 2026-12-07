@@ -43,6 +43,9 @@ func TestBoundConservativeWords(t *testing.T) {
 		"say.py":         "print('run graft fmt')\n",
 		"cont.sh":        "#!/bin/sh\ndocker \\\n  ps\n",
 		"tools/check.sh": "#!/bin/sh\ngo test ./cmd/worker/\n",
+		"check2.sh":      "#!/bin/sh\ngo test ./...\n./bin/worker run\n",
+		"check3.sh":      "#!/bin/sh\ngo vet ./...\n../tools/docker ps\n",
+		"check4.sh":      "#!/bin/sh\nglint check ./...\n./bin/graft fmt\n",
 		"usage.sh":       "#!/bin/sh\ncat <<EOF\nIt's a tool\nEOF\necho start\ndocker compose up -d\n",
 		"usage2.sh":      "#!/bin/sh\n# usage: it's simple\necho start\ndocker compose up -d\n",
 		"multi.sh":       "#!/bin/sh\nbash -c '\n  echo start\n  docker compose up\n'\n",
@@ -228,6 +231,9 @@ func TestBoundConservativeWords(t *testing.T) {
 		{kind: "argv", argv: []string{"sh", "while.sh"}, want: true},
 		{kind: "argv", argv: []string{"python3", "say.py"}, want: true},
 		{kind: "argv", argv: []string{"sh", "cont.sh"}, want: true},
+		{kind: "argv", argv: []string{"sh", "check2.sh"}, want: true},
+		{kind: "argv", argv: []string{"sh", "check3.sh"}, want: true},
+		{kind: "argv", argv: []string{"sh", "check4.sh"}, want: true},
 		{kind: "argv", argv: []string{"sh", "tools/check.sh"}, want: false},
 		{kind: "argv", argv: []string{"./tools/run"}, want: true},
 		{kind: "shell", shell: "go test ./... && ./tools/docker ps", want: true},
@@ -235,6 +241,16 @@ func TestBoundConservativeWords(t *testing.T) {
 		{kind: "shell", shell: "go test -toolexec ./x/worker ./...", want: true},
 		{kind: "shell", shell: "go test -exec ./x/true ./...", want: false},
 		{kind: "shell", shell: "go test -toolexec ./x/true ./...", want: false},
+		{kind: "shell", shell: "go vet -vettool ./x/docker ./...", want: true},
+		{kind: "shell", shell: "go vet -vettool=./x/docker ./...", want: true},
+		{kind: "shell", shell: "go test ./... -args ./bin/docker", want: true},
+		{kind: "shell", shell: "go test ./...\n./bin/worker run", want: true},
+		{kind: "shell", shell: "go vet ./...\n./bin/graft check", want: true},
+		{kind: "shell", shell: "glint check ./...\n./bin/worker run", want: true},
+		{kind: "shell", shell: "go test ./...\n../tools/docker ps", want: true},
+		{kind: "shell", shell: "go list ./...\n./bin/ssh pc", want: true},
+		{kind: "shell", shell: "go test -count=1 -run 'TestA|TestB' ./cmd/worker/", want: true},
+		{kind: "shell", shell: "go test ./cmd/worker/ " + "\\\n" + " ./bin/worker", want: true},
 		{kind: "shell", shell: "echo ./cmd/worker", want: true},
 		{kind: "shell", shell: "echo pkg.../worker", want: true},
 		{kind: "shell", shell: "go test ../worker", want: false},
@@ -268,6 +284,11 @@ func TestBoundConservativeWords(t *testing.T) {
 		{kind: "shell", shell: "echo git; docker ps", want: true},
 		{kind: "argv", argv: []string{"go", "test", "../worker"}, want: false},
 		{kind: "argv", argv: []string{"go", "test", "pkg.../worker"}, want: false},
+		{kind: "argv", argv: []string{"go", "test", "-json", "-count=1", "-run", "^(TestTreeBusy.*|TestRunRejects)$", "./cmd/worker/"}, want: false},
+		{kind: "argv", argv: []string{"go", "test", "-count=1", "-skip", "^TestLocal", "-run", "TestStepUp|TestRecheck|TestInvalid", "./cmd/worker/"}, want: false},
+		{kind: "argv", argv: []string{"go", "test", "-count=1", "-run", "TestPC(RemoteEOF|Other)", "./cmd/worker/"}, want: false},
+		{kind: "argv", argv: []string{"go", "vet", "-vettool", "./x/docker", "./..."}, want: true},
+		{kind: "argv", argv: []string{"go", "test", "./...", "-args", "./bin/docker"}, want: true},
 		{kind: "argv", argv: []string{"glint", "vet", "./.../worker"}, want: false},
 		{kind: "argv", argv: []string{"timeout", "5", "go", "test", "./cmd/worker"}, want: true},
 		{kind: "argv", argv: []string{"./bin/worker", "run"}, want: true},
@@ -346,5 +367,24 @@ func TestBoundConservativeWords(t *testing.T) {
 				t.Fatalf("bound = %v, want %v; reason %q", got, tc.want, reason)
 			}
 		})
+	}
+}
+
+func TestBoundArgvPackagePatternsAfterExpansion(t *testing.T) {
+	runner := &Runner{Root: t.TempDir(), Config: &config.Config{}, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{Host: "hostA"}}
+	step := config.Step{Argv: []string{"go", "test", "-timeout", "0", "-p", "{threads}", "-json", "-skip", "^TestLocal", "{args}", "./..."}}
+	if reason := runner.boundStep(step, runner.Root, []string{"./cmd/worker/"}); reason != "" {
+		t.Fatalf("bound = %q, want no reason", reason)
+	}
+}
+
+func TestShellWordSectionsMismatchFailsClosed(t *testing.T) {
+	words := []string{"go", "test"}
+	sections := shellWordSections("go test ./...", words)
+	if len(sections) != len(words) {
+		t.Fatalf("got %d sections, want %d", len(sections), len(words))
+	}
+	if sections[0] == sections[1] {
+		t.Fatalf("fallback sections = %v, want a distinct section per word", sections)
 	}
 }
