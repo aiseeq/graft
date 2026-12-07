@@ -42,6 +42,7 @@ func TestLocksShowsReserveReasonWrittenByAdmission(t *testing.T) {
 	defer func() { _ = reserve() }()
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		_, release, err := loadgate.WaitWithSettle(ctx, "synthetic", "projectA:exec", nil,
@@ -66,6 +67,7 @@ func TestLocksShowsReserveReasonWrittenByAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			if holder == nil {
+				time.Sleep(time.Millisecond)
 				continue
 			}
 			var output bytes.Buffer

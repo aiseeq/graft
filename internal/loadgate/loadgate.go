@@ -1042,7 +1042,6 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 			if waited {
 				fmt.Fprintf(m.log, "graft: %s: runnable %.0f, starting after %s\n", m.name, m.runnable, m.now().Sub(start).Round(time.Second))
 			}
-			m.recordQueueWait(ctx, busyness{})
 			return nil
 		}
 		// The measure or the reserves beside it: either keeps the task waiting.
