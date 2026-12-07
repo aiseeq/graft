@@ -163,7 +163,7 @@ func TestShipsNothingModuleBumpAgainstShippedGraph(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := &config.Config{Version: config.Version{Mode: config.ModeFile, File: "VERSION"}}
-			ok, why, err := shipsNothing(repo, cfg, conf, freezePolishGit(t, root, "rev-parse", "HEAD"))
+			ok, why, err := shipsNothing(context.Background(), repo, cfg, conf, freezePolishGit(t, root, "rev-parse", "HEAD"))
 			if tc.wantErr {
 				if err == nil || ok || !strings.Contains(err.Error(), tc.reason) {
 					t.Errorf("shipsNothing = (%t, %q, %v), want an error containing %q", ok, why, err, tc.reason)
@@ -215,13 +215,13 @@ func TestShipsNothingVersionFilesOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	conf := &config.ApprovedRelease{Statuses: []string{"Ready for release"}, Ignore: []*regexp.Regexp{regexp.MustCompile(`^docs/`)}}
-	ignored, why, err := shipsNothing(repo, cfg, conf, versionCommit)
+	ignored, why, err := shipsNothing(context.Background(), repo, cfg, conf, versionCommit)
 	if err != nil || !ignored || why != "changes only the version files, passes" {
 		t.Errorf("version-only shipsNothing = (%t, %q, %v), want pass with version-files reason", ignored, why, err)
 	}
 	dotPathCfg := &config.Config{Version: cfg.Version}
 	dotPathCfg.Version.File = "./VERSION"
-	if ignored, _, err := shipsNothing(repo, dotPathCfg, conf, versionCommit); err != nil || !ignored {
+	if ignored, _, err := shipsNothing(context.Background(), repo, dotPathCfg, conf, versionCommit); err != nil || !ignored {
 		t.Errorf("version.file ./VERSION shipsNothing = (%t, %v), want pass", ignored, err)
 	}
 	freeze := &activeFreeze{config: &config.DeployTarget{ApprovedRelease: conf}, name: "Product 1.0.1"}
@@ -234,7 +234,7 @@ func TestShipsNothingVersionFilesOnly(t *testing.T) {
 	write("frontend/package-lock.json", "{\"version\":\"1.0.2\"}\n")
 	write("src/change.go", "package change\n")
 	mixedCommit := commit("chore: bump version and change code")
-	ignored, _, err = shipsNothing(repo, cfg, conf, mixedCommit)
+	ignored, _, err = shipsNothing(context.Background(), repo, cfg, conf, mixedCommit)
 	if err != nil || ignored {
 		t.Errorf("mixed version and code shipsNothing = (%t, %v), want false", ignored, err)
 	}
@@ -249,13 +249,13 @@ func TestShipsNothingVersionFilesOnly(t *testing.T) {
 	write("frontend/package-lock.json", "{\"version\":\"1.0.3\"}\n")
 	write(" VERSION", "unexpected file\n")
 	spaceCommit := commit("chore: add a file with leading space")
-	ignored, _, err = shipsNothing(repo, cfg, conf, spaceCommit)
+	ignored, _, err = shipsNothing(context.Background(), repo, cfg, conf, spaceCommit)
 	if err != nil || ignored {
 		t.Errorf("commit changing VERSION and ' VERSION' shipsNothing = (%t, %v), want false", ignored, err)
 	}
 
 	emptyCommit := commit("empty commit")
-	ignored, why, err = shipsNothing(repo, cfg, conf, emptyCommit)
+	ignored, why, err = shipsNothing(context.Background(), repo, cfg, conf, emptyCommit)
 	if err != nil || ignored || why != "" {
 		t.Errorf("empty shipsNothing = (%t, %q, %v), want false with no reason", ignored, why, err)
 	}
@@ -326,7 +326,7 @@ func TestShipsNothingVersionOnlyBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := &config.Config{Version: config.Version{Mode: config.ModeFile, File: "VERSION"}}
-			ships, _, err := shipsNothing(repo, cfg, &config.ApprovedRelease{}, freezePolishGit(t, root, "rev-parse", "HEAD"))
+			ships, _, err := shipsNothing(context.Background(), repo, cfg, &config.ApprovedRelease{}, freezePolishGit(t, root, "rev-parse", "HEAD"))
 			if ships || (err != nil) != tc.wantError {
 				t.Errorf("boundary shipsNothing = (%t, %v), want false with error=%t", ships, err, tc.wantError)
 			}
@@ -368,7 +368,7 @@ func TestShipsNothingNestedModuleBumpReachesTheRootBinary(t *testing.T) {
 	}
 	cfg := &config.Config{Version: config.Version{Mode: config.ModeFile, File: "VERSION"}}
 	conf := &config.ApprovedRelease{Ignore: []*regexp.Regexp{regexp.MustCompile(`^go\.mod$`)}}
-	ok, why, err := shipsNothing(repo, cfg, conf, freezePolishGit(t, root, "rev-parse", "HEAD"))
+	ok, why, err := shipsNothing(context.Background(), repo, cfg, conf, freezePolishGit(t, root, "rev-parse", "HEAD"))
 	if err != nil || ok || !strings.Contains(why, "example.com/b") {
 		t.Errorf("shipsNothing = (%t, %q, %v), want the root binary's example.com/b named", ok, why, err)
 	}
@@ -395,7 +395,7 @@ func TestShipsNothingVendoredModuleBump(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{Version: config.Version{Mode: config.ModeFile, File: "VERSION"}}
-	ok, why, err := shipsNothing(repo, cfg, &config.ApprovedRelease{}, freezePolishGit(t, root, "rev-parse", "HEAD"))
+	ok, why, err := shipsNothing(context.Background(), repo, cfg, &config.ApprovedRelease{}, freezePolishGit(t, root, "rev-parse", "HEAD"))
 	if err != nil || !ok {
 		t.Errorf("vendored go.sum change, shipsNothing = (%t, %q, %v), want it to pass", ok, why, err)
 	}
@@ -423,7 +423,7 @@ func TestShipsNothingMainPackageByItsFiles(t *testing.T) {
 	}
 	cfg := &config.Config{Version: config.Version{Mode: config.ModeFile, File: "VERSION"}}
 	conf := &config.ApprovedRelease{Ignore: []*regexp.Regexp{regexp.MustCompile(`^cmd/app/main\.go$`)}}
-	ok, why, err := shipsNothing(repo, cfg, conf, freezePolishGit(t, root, "rev-parse", "HEAD"))
+	ok, why, err := shipsNothing(context.Background(), repo, cfg, conf, freezePolishGit(t, root, "rev-parse", "HEAD"))
 	if err != nil || ok || !strings.Contains(why, "example.com/a") {
 		t.Errorf("a main package in app.go, its module behind a symlink, shipsNothing = (%t, %q, %v), want example.com/a named", ok, why, err)
 	}
@@ -446,7 +446,7 @@ func TestShipsNothingMainPackageWithOneFileIgnored(t *testing.T) {
 	}
 	cfg := &config.Config{Version: config.Version{Mode: config.ModeFile, File: "VERSION"}}
 	conf := &config.ApprovedRelease{Ignore: []*regexp.Regexp{regexp.MustCompile(`^cmd/app/helper\.go$`)}}
-	ok, why, err := shipsNothing(repo, cfg, conf, freezePolishGit(t, root, "rev-parse", "HEAD"))
+	ok, why, err := shipsNothing(context.Background(), repo, cfg, conf, freezePolishGit(t, root, "rev-parse", "HEAD"))
 	if err != nil || ok || !strings.Contains(why, "example.com/a") {
 		t.Errorf("a main package with one file ignored, shipsNothing = (%t, %q, %v), want example.com/a named", ok, why, err)
 	}

@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aiseeq/graft/v2/internal/envx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
 
@@ -49,14 +50,51 @@ type staticcheckDiagnostic struct {
 }
 
 type staticcheckPackage struct {
+	ImportPath   string
 	Dir          string
 	GoFiles      []string
 	CgoFiles     []string
 	TestGoFiles  []string
 	XTestGoFiles []string
+	EmbedFiles   []string
 	Module       *struct {
-		Main bool
+		Main  bool
+		GoMod string
 	}
+}
+
+func decodeGoListPackages(reader io.Reader, visit func(staticcheckPackage) error) error {
+	decoder := json.NewDecoder(reader)
+	for {
+		var pkg staticcheckPackage
+		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if err := visit(pkg); err != nil {
+			return err
+		}
+	}
+}
+
+func packageDirWithin(root, dir string) (string, bool, error) {
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", false, fmt.Errorf("resolving package root %s: %w", root, err)
+	}
+	canonicalDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", false, fmt.Errorf("resolving package directory %s: %w", dir, err)
+	}
+	rel, err := filepath.Rel(canonicalRoot, canonicalDir)
+	if err != nil {
+		return "", false, fmt.Errorf("relativizing package directory: %w", err)
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false, nil
+	}
+	return filepath.ToSlash(rel), true, nil
 }
 
 type staticcheckPackageSet struct {
@@ -265,7 +303,7 @@ func (r *Runner) checkStaticcheckMode(ctx context.Context, module string, forceF
 	configChanged, configErr := r.staticcheckConfigChanged()
 	env := os.Environ()
 	for key, value := range r.Config.GoVet.Env {
-		env = setEnv(env, key, value)
+		env = envx.Set(env, key, value)
 	}
 	all, listErr := r.staticcheckPackages(ctx, module, env)
 	selected, fullReason := r.staticcheckRunSelection(module, changed, all, listErr, configChanged, configErr, recordedVersion, version, forceFull)
@@ -813,7 +851,7 @@ func (r *Runner) runStaticcheck(ctx context.Context, module string, trim bool, p
 	cmd.Dir = filepath.Join(r.Root, filepath.FromSlash(module))
 	cmd.Env = os.Environ()
 	for key, value := range r.Config.GoVet.Env {
-		cmd.Env = setEnv(cmd.Env, key, value)
+		cmd.Env = envx.Set(cmd.Env, key, value)
 	}
 	if trim {
 		// GOFLAGS as go resolves it, env or GOENV file: setting it in env
@@ -827,14 +865,14 @@ func (r *Runner) runStaticcheck(ctx context.Context, module string, trim bool, p
 			return nil, "", fmt.Errorf("staticcheck -trimpath: parsing GOFLAGS: %w", err)
 		}
 		if argv := addTrimPath([]string{"go", "vet"}, flags, []string{"vet"}); len(argv) > 2 {
-			cmd.Env = setEnv(cmd.Env, "GOFLAGS", strings.TrimSpace(flagsText+" -trimpath"))
+			cmd.Env = envx.Set(cmd.Env, "GOFLAGS", strings.TrimSpace(flagsText+" -trimpath"))
 		}
 	} else {
 		flagsText, err := resolveGoFlags(ctx, cmd.Dir, cmd.Env)
 		if err != nil {
 			return nil, "", fmt.Errorf("staticcheck retry: reading GOFLAGS: %w", err)
 		}
-		cmd.Env = setEnv(cmd.Env, "GOFLAGS", strings.TrimSpace(flagsText+" -trimpath=false"))
+		cmd.Env = envx.Set(cmd.Env, "GOFLAGS", strings.TrimSpace(flagsText+" -trimpath=false"))
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -857,25 +895,17 @@ func (r *Runner) staticcheckPackages(ctx context.Context, module string, env []s
 	}
 	set := staticcheckPackageSet{Files: make(map[string]bool)}
 	seen := make(map[string]bool)
-	decoder := json.NewDecoder(bytes.NewReader(stdout.Bytes()))
-	for {
-		var pkg staticcheckPackage
-		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return staticcheckPackageSet{}, fmt.Errorf("reading staticcheck packages: %w", err)
-		}
+	err := decodeGoListPackages(bytes.NewReader(stdout.Bytes()), func(pkg staticcheckPackage) error {
 		if pkg.Module == nil || !pkg.Module.Main {
-			continue
+			return nil
 		}
-		relDir, err := filepath.Rel(dir, pkg.Dir)
+		relDir, within, err := packageDirWithin(dir, pkg.Dir)
 		if err != nil {
-			return staticcheckPackageSet{}, fmt.Errorf("relativizing package directory %s: %w", pkg.Dir, err)
+			return fmt.Errorf("relativizing package directory %s: %w", pkg.Dir, err)
 		}
-		if relDir == ".." || strings.HasPrefix(relDir, ".."+string(filepath.Separator)) {
-			continue
+		if !within {
+			return nil
 		}
-		relDir = filepath.ToSlash(relDir)
 		if !seen[relDir] {
 			seen[relDir] = true
 			set.Packages = append(set.Packages, relDir)
@@ -884,27 +914,20 @@ func (r *Runner) staticcheckPackages(ctx context.Context, module string, env []s
 			file := filepath.ToSlash(filepath.Join(relDir, name))
 			set.Files[file] = true
 		}
+		return nil
+	})
+	if err != nil {
+		return staticcheckPackageSet{}, fmt.Errorf("reading staticcheck packages: %w", err)
 	}
 	slices.Sort(set.Packages)
 	return set, nil
-}
-
-func setEnv(env []string, key, value string) []string {
-	result := make([]string, 0, len(env)+1)
-	for _, item := range env {
-		name, _, ok := strings.Cut(item, "=")
-		if !ok || !strings.EqualFold(name, key) {
-			result = append(result, item)
-		}
-	}
-	return append(result, key+"="+value)
 }
 
 func (r *Runner) staticcheckModuleFiles(ctx context.Context, module string) (map[string]bool, error) {
 	dir := filepath.Join(r.Root, filepath.FromSlash(module))
 	env := os.Environ()
 	for key, value := range r.Config.GoVet.Env {
-		env = setEnv(env, key, value)
+		env = envx.Set(env, key, value)
 	}
 	cmd := exec.CommandContext(ctx, "go", "list", "-e", "-test", "-json", "./...")
 	cmd.Dir, cmd.Env = dir, env
@@ -942,7 +965,7 @@ func (r *Runner) staticcheckModuleFiles(ctx context.Context, module string) (map
 func (r *Runner) staticcheckExternalPaths(ctx context.Context, dir string) ([]string, error) {
 	env := os.Environ()
 	for key, value := range r.Config.GoVet.Env {
-		env = setEnv(env, key, value)
+		env = envx.Set(env, key, value)
 	}
 	out, err := goEnvOutput(ctx, dir, env, "GOROOT", "GOMODCACHE")
 	if err != nil {

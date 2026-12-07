@@ -2975,7 +2975,7 @@ func (g *gateRun) withEarlier(commits []deliveredCommit, withheld []string) ([]d
 func (g *gateRun) check(ctx context.Context, c deliveredCommit, line string, out *gateOutcome, coveredBy string) (*gateFailure, error) {
 	fail := gateFailure{commit: c, why: "names no item"}
 	if g.conf.Version != nil {
-		ignored, why, err := shipsNothing(g.repo, g.cfg, g.conf, c.sha)
+		ignored, why, err := shipsNothing(ctx, g.repo, g.cfg, g.conf, c.sha)
 		if err != nil {
 			return nil, err
 		}
@@ -2989,7 +2989,7 @@ func (g *gateRun) check(ctx context.Context, c deliveredCommit, line string, out
 			g.app.printf("approved release: %s: %s", line, why)
 			return nil, nil
 		}
-		if err := g.recordVersionActivity(c, line, coveredBy); err != nil {
+		if err := g.recordVersionActivity(ctx, c, line, coveredBy); err != nil {
 			return nil, err
 		}
 	}
@@ -3010,7 +3010,7 @@ func (g *gateRun) check(ctx context.Context, c deliveredCommit, line string, out
 			fail.why = fmt.Sprintf("%s: read Jira: %v; retry", strings.Join(fail.keys, ", "), err)
 		case pass.ok:
 			g.rememberDormant(fail.keys, out)
-			if err := g.notePass(c, pass); err != nil {
+			if err := g.notePass(ctx, c, pass); err != nil {
 				return nil, err
 			}
 			out.passed = append(out.passed, fail.keys...)
@@ -3027,7 +3027,7 @@ func (g *gateRun) check(ctx context.Context, c deliveredCommit, line string, out
 			fail.why, fail.keys = pass.why, pass.failed
 		}
 	}
-	ignored, why, err := shipsNothing(g.repo, g.cfg, g.conf, c.sha)
+	ignored, why, err := shipsNothing(ctx, g.repo, g.cfg, g.conf, c.sha)
 	if err != nil {
 		return nil, err
 	}
@@ -3041,7 +3041,7 @@ func (g *gateRun) check(ctx context.Context, c deliveredCommit, line string, out
 	return &fail, nil
 }
 
-func (g *gateRun) recordVersionActivity(c deliveredCommit, line, coveredBy string) error {
+func (g *gateRun) recordVersionActivity(ctx context.Context, c deliveredCommit, line, coveredBy string) error {
 	if coveredBy != "" {
 		g.app.printf("approved release: %s: already on the approved target via linked port %s; excluded from version checks", line, gitx.Short(coveredBy))
 		return nil
@@ -3050,16 +3050,16 @@ func (g *gateRun) recordVersionActivity(c deliveredCommit, line, coveredBy strin
 	for _, key := range itemKeys(g.keyRe, g.conf, c) {
 		g.activeKeys[key] = true
 	}
-	return g.noteLiveKeys(c)
+	return g.noteLiveKeys(ctx, c)
 }
 
 // noteLiveKeys keeps, with version and outside_version entries, the keys of a
 // commit that is live work.
-func (g *gateRun) noteLiveKeys(c deliveredCommit) error {
+func (g *gateRun) noteLiveKeys(ctx context.Context, c deliveredCommit) error {
 	if !g.conf.HasOutside() {
 		return nil
 	}
-	live, err := shipsLiveWork(g.repo, g.cfg, g.conf, c.sha)
+	live, err := shipsLiveWork(ctx, g.repo, g.cfg, g.conf, c.sha)
 	if err != nil || !live {
 		return err
 	}
@@ -3076,7 +3076,7 @@ func (g *gateRun) noteLiveKeys(c deliveredCommit) error {
 // the versions of its live items, the items that wait for one, and the
 // entries of items already in an approved version, which ship as the old form.
 // A commit that ships nothing is no live work (shipsLiveWork).
-func (g *gateRun) notePass(c deliveredCommit, pass commitPass) error {
+func (g *gateRun) notePass(ctx context.Context, c deliveredCommit, pass commitPass) error {
 	for key, version := range pass.ownVersion {
 		if item, ok := g.conf.OutsideFor(key); ok {
 			g.dormant = config.UniqueDormant(g.dormant, []config.DormantReleaseItem{item.Plain()})
@@ -3095,7 +3095,7 @@ func (g *gateRun) notePass(c deliveredCommit, pass commitPass) error {
 	if len(pass.live) == 0 || !g.conf.HasOutside() {
 		return nil
 	}
-	live, err := shipsLiveWork(g.repo, g.cfg, g.conf, c.sha)
+	live, err := shipsLiveWork(ctx, g.repo, g.cfg, g.conf, c.sha)
 	if err != nil || !live {
 		return err
 	}
@@ -3259,7 +3259,7 @@ const (
 // files graft commit bumps, it changes only approved_release's ignore_paths,
 // or go.mod/go.sum too while the module graph of every main package outside
 // ignore_paths stays as it was. why explains how the commit was judged.
-func shipsNothing(repo *gitx.Repo, cfg *config.Config, conf *config.ApprovedRelease, sha string) (bool, string, error) {
+func shipsNothing(ctx context.Context, repo *gitx.Repo, cfg *config.Config, conf *config.ApprovedRelease, sha string) (bool, string, error) {
 	out, err := repo.Git("diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-z", sha)
 	if err != nil {
 		return false, "", err
@@ -3299,7 +3299,7 @@ func shipsNothing(repo *gitx.Repo, cfg *config.Config, conf *config.ApprovedRele
 	if !onlyModuleFiles(files) {
 		return false, "", nil
 	}
-	return moduleBumpIsUnshipped(repo, sha, files, conf)
+	return moduleBumpIsUnshipped(ctx, repo, sha, files, conf)
 }
 
 func versionTargetsByPath(v config.Version) map[string][]version.Target {
@@ -3459,7 +3459,7 @@ var shipsNothingMemo = struct {
 	entries map[string]shipsNothingResult
 }{entries: map[string]shipsNothingResult{}}
 
-func moduleBumpIsUnshipped(repo *gitx.Repo, sha string, files []string, conf *config.ApprovedRelease) (bool, string, error) {
+func moduleBumpIsUnshipped(ctx context.Context, repo *gitx.Repo, sha string, files []string, conf *config.ApprovedRelease) (bool, string, error) {
 	key := []string{repo.CommonDir, sha}
 	for _, re := range conf.Ignore {
 		key = append(key, re.String())
@@ -3471,7 +3471,7 @@ func moduleBumpIsUnshipped(repo *gitx.Repo, sha string, files []string, conf *co
 	if ok {
 		return cached.ok, cached.why, nil
 	}
-	passed, why, err := inspectModuleBump(repo, sha, moduleDirs(files), conf)
+	passed, why, err := inspectModuleBump(ctx, repo, sha, moduleDirs(files), conf)
 	if err != nil {
 		return false, "", fmt.Errorf("approved release: cannot judge the go.mod/go.sum change of %s: %w", sha, err)
 	}
@@ -3487,7 +3487,7 @@ func moduleBumpIsUnshipped(repo *gitx.Repo, sha string, files []string, conf *co
 // inspectModuleBump compares the module graph of the main packages outside
 // ignore_paths in the commit's tree and in its parent's, written into a
 // temporary directory by writeTree. err tells why the check could not be made.
-func inspectModuleBump(repo *gitx.Repo, sha string, dirs []string, conf *config.ApprovedRelease) (ok bool, why string, err error) {
+func inspectModuleBump(ctx context.Context, repo *gitx.Repo, sha string, dirs []string, conf *config.ApprovedRelease) (ok bool, why string, err error) {
 	line, err := repo.Git("rev-list", "--parents", "-n", "1", sha)
 	if err != nil {
 		return false, "", err
@@ -3523,18 +3523,18 @@ func inspectModuleBump(repo *gitx.Repo, sha string, dirs []string, conf *config.
 	var moved []string
 	for _, dir := range modules {
 		rel := filepath.FromSlash(dir)
-		mains, err := shippedMainPackages(after, filepath.Join(after, rel), conf)
+		mains, err := shippedMainPackages(ctx, after, filepath.Join(after, rel), conf)
 		if err != nil {
 			return false, "", err
 		}
 		if len(mains) == 0 {
 			continue
 		}
-		now, err := moduleGraph(filepath.Join(after, rel), mains)
+		now, err := moduleGraph(ctx, filepath.Join(after, rel), mains)
 		if err != nil {
 			return false, "", fmt.Errorf("go list failed: %w", err)
 		}
-		was, err := moduleGraph(filepath.Join(before, rel), mains)
+		was, err := moduleGraph(ctx, filepath.Join(before, rel), mains)
 		if err != nil {
 			return false, "", fmt.Errorf("go list failed in the parent: %w", err)
 		}
@@ -3693,8 +3693,8 @@ func readModFile(repo *gitx.Repo, rev, path string) (*modfile.File, error) {
 
 // shippedMainPackages lists the import paths of the main packages of the
 // module at root whose directory is outside ignore_paths.
-func shippedMainPackages(work, root string, conf *config.ApprovedRelease) ([]string, error) {
-	data, err := golist.List(root, "-e", "-f", "{{if eq .Name \"main\"}}{{.Dir}}\t{{.ImportPath}}{{range .GoFiles}}\t{{.}}{{end}}{{range .CgoFiles}}\t{{.}}{{end}}{{end}}", "./...")
+func shippedMainPackages(ctx context.Context, work, root string, conf *config.ApprovedRelease) ([]string, error) {
+	data, err := golist.List(ctx, root, "-e", "-f", "{{if eq .Name \"main\"}}{{.Dir}}\t{{.ImportPath}}{{range .GoFiles}}\t{{.}}{{end}}{{range .CgoFiles}}\t{{.}}{{end}}{{end}}", "./...")
 	if err != nil {
 		return nil, fmt.Errorf("go list failed: %s", oneLine(err.Error()))
 	}
@@ -3725,15 +3725,15 @@ func shippedMainPackages(work, root string, conf *config.ApprovedRelease) ([]str
 // go list -deps, their versions from the build list (go list -m all), which a
 // go.mod that lists a lower version than a dependency requires does not
 // mislead.
-func moduleGraph(root string, mains []string) (map[string]string, error) {
+func moduleGraph(ctx context.Context, root string, mains []string) (map[string]string, error) {
 	if _, err := os.Stat(filepath.Join(root, "vendor", "modules.txt")); err == nil {
-		return vendoredGraph(root, mains)
+		return vendoredGraph(ctx, root, mains)
 	}
-	deps, err := golist.List(root, append([]string{"-deps", "-f", "{{with .Module}}{{.Path}}{{end}}"}, mains...)...)
+	deps, err := golist.List(ctx, root, append([]string{"-deps", "-f", "{{with .Module}}{{.Path}}{{end}}"}, mains...)...)
 	if err != nil {
 		return nil, err
 	}
-	built, err := golist.List(root, "-m", "-f", "{{.Path}}\t{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}", "all")
+	built, err := golist.List(ctx, root, "-m", "-f", "{{.Path}}\t{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}", "all")
 	if err != nil {
 		return nil, err
 	}
@@ -3753,8 +3753,8 @@ func moduleGraph(root string, mains []string) (map[string]string, error) {
 // vendoredGraph is moduleGraph of a module that builds from its vendor
 // directory, where go list -m all does not work and go checks that
 // vendor/modules.txt agrees with go.mod: the versions go list -deps gives.
-func vendoredGraph(root string, mains []string) (map[string]string, error) {
-	data, err := golist.List(root, append([]string{"-deps", "-f", "{{with .Module}}{{.Path}}\t{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}{{end}}"}, mains...)...)
+func vendoredGraph(ctx context.Context, root string, mains []string) (map[string]string, error) {
+	data, err := golist.List(ctx, root, append([]string{"-deps", "-f", "{{with .Module}}{{.Path}}\t{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}{{end}}"}, mains...)...)
 	if err != nil {
 		return nil, err
 	}

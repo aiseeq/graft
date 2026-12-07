@@ -1079,7 +1079,7 @@ func checkFreezeCommit(ctx context.Context, app *App, r *deployRun, f *activeFre
 	}
 	keys := itemKeys(keyRe, f.config.ApprovedRelease, commit)
 	if len(keys) == 0 {
-		ignored, _, err := shipsNothing(r.repo, r.cfg, f.config.ApprovedRelease, commit.sha)
+		ignored, _, err := shipsNothing(ctx, r.repo, r.cfg, f.config.ApprovedRelease, commit.sha)
 		if err != nil || ignored {
 			return err
 		}
@@ -1106,7 +1106,7 @@ func checkFreezeCommit(ctx context.Context, app *App, r *deployRun, f *activeFre
 	if refusal == nil && !outside {
 		return nil
 	}
-	ignored, _, err := shipsNothing(r.repo, r.cfg, f.config.ApprovedRelease, commit.sha)
+	ignored, _, err := shipsNothing(ctx, r.repo, r.cfg, f.config.ApprovedRelease, commit.sha)
 	if err != nil {
 		return err
 	}
@@ -1144,7 +1144,7 @@ func freezeAnchored(ctx context.Context, client *jira.Client, r *deployRun, f *a
 		if live || takesWork || reverted[c.sha] != "" {
 			continue
 		}
-		if ships, err := shipsLiveWork(r.repo, r.cfg, conf, c.sha); err != nil || !ships {
+		if ships, err := shipsLiveWork(ctx, r.repo, r.cfg, conf, c.sha); err != nil || !ships {
 			if err != nil {
 				return false, err
 			}

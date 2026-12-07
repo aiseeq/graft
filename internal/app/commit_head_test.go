@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
@@ -24,20 +25,9 @@ func TestInstallFreshnessReference(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tests := []struct {
-		name string
-		want string
-	}{
-		{"git-tag mode", trunk},
-		{"other version modes", trunk},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got, err := installFreshnessReference(repo)
-			if err != nil || got != test.want {
-				t.Fatalf("reference = %s, %v; want %s", got, err, test.want)
-			}
-		})
+	got, err := installFreshnessReference(repo, &config.Config{})
+	if err != nil || got != trunk {
+		t.Fatalf("reference = %s, %v; want trunk %s beyond latest tag", got, err, trunk)
 	}
 }
 
@@ -53,9 +43,49 @@ func TestInstallFreshnessReferenceUsesTrunkFromWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := installFreshnessReference(repo)
+	got, err := installFreshnessReference(repo, &config.Config{})
 	if err != nil || got != trunk {
 		t.Fatalf("reference on worker = %s, %v; want trunk %s", got, err, trunk)
+	}
+}
+
+func TestInstallFreshnessReferenceUsesRemoteTrunk(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) string { return gittest.Run(t, root, args...) }
+	git("init", "-q", "-b", "worker")
+	git("commit", "-q", "--allow-empty", "-m", "worker")
+	worker := git("rev-parse", "HEAD")
+	git("remote", "add", "origin", filepath.Join(t.TempDir(), "remote.git"))
+	git("update-ref", "refs/remotes/origin/main", worker)
+	git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := installFreshnessReference(repo, &config.Config{})
+	if err != nil || got != worker {
+		t.Fatalf("remote trunk reference = %s, %v; want %s", got, err, worker)
+	}
+}
+
+func TestInstallFreshnessReferencePrefersLocalTrunkToRemoteTip(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) string { return gittest.Run(t, root, args...) }
+	git("init", "-q", "-b", "main")
+	git("commit", "-q", "--allow-empty", "-m", "local trunk")
+	local := git("rev-parse", "HEAD")
+	git("remote", "add", "origin", filepath.Join(t.TempDir(), "remote.git"))
+	git("update-ref", "refs/remotes/origin/main", local)
+	git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	git("commit", "-q", "--allow-empty", "-m", "advance local trunk")
+	local = git("rev-parse", "HEAD")
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := installFreshnessReference(repo, &config.Config{})
+	if err != nil || got != local {
+		t.Fatalf("local trunk reference = %s, %v; want local tip %s", got, err, local)
 	}
 }
 

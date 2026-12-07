@@ -1132,7 +1132,7 @@ func TestCoveredVersionPortOnlySkipsVersionActivity(t *testing.T) {
 	var output strings.Builder
 	g := &gateRun{app: &App{Stdout: &output}, conf: &config.ApprovedRelease{}, keyRe: regexp.MustCompile(`PROJ-[0-9]+`), activeKeys: map[string]bool{}}
 	c := deliveredCommit{sha: "abcdef0123456789", subject: "fix: PROJ-1"}
-	if err := g.recordVersionActivity(c, c.subject, "1234567890abcdef"); err != nil {
+	if err := g.recordVersionActivity(context.Background(), c, c.subject, "1234567890abcdef"); err != nil {
 		t.Fatal(err)
 	}
 	if g.activeKeys["PROJ-1"] || g.activeCommits != 0 {

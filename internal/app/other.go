@@ -783,7 +783,7 @@ func releasedTagsAtHEAD(repo *gitx.Repo, prefix string) ([]string, error) {
 // warnInstallFreshness checks installed task binaries after a successful
 // commit, release or merge. A failed advisory check must not change the command result.
 func (a *App) warnInstallFreshness(ctx context.Context, repo *gitx.Repo, cfg *config.Config) {
-	reference, err := installFreshnessReference(repo)
+	reference, err := installFreshnessReference(repo, cfg)
 	if err != nil {
 		a.warn("cannot check installed binary freshness: %v", err)
 		return
@@ -793,18 +793,26 @@ func (a *App) warnInstallFreshness(ctx context.Context, repo *gitx.Repo, cfg *co
 	}
 }
 
-// installFreshnessReference is the local trunk tip, irrespective of version
-// mode. A worktree without a resolvable local trunk compares with its HEAD.
-func installFreshnessReference(repo *gitx.Repo) (string, error) {
-	branch, trunkErr := localTrunk(repo)
-	if trunkErr != nil { //nolint:silent-error-handling // An unknown local trunk falls back to HEAD.
-		branch = "" //nolint:fallback-return // No local trunk intentionally uses HEAD below.
+// installFreshnessReference follows graft's trunk resolver irrespective of
+// version mode, preferring the local trunk branch over its remote tracking ref.
+func installFreshnessReference(repo *gitx.Repo, cfg *config.Config) (string, error) {
+	if branch, err := localTrunk(repo); err == nil {
+		if revision, ok, err := installFreshnessRevision(repo, "refs/heads/"+branch); err != nil {
+			return "", err
+		} else if ok {
+			return revision, nil
+		}
 	}
-	if branch != "" {
-		ref := "refs/heads/" + branch
-		if ok, refErr := repo.RefExists(ref + "^{commit}"); refErr == nil && ok {
-			if out, revErr := repo.Git("rev-parse", "--verify", ref+"^{commit}"); revErr == nil {
-				return strings.TrimSpace(out), nil
+	remotesText, remotesErr := repo.Git("remote")
+	if remotesErr == nil {
+		branch, err := trunkRef(repo, cfg, "", strings.Fields(remotesText))
+		if err == nil {
+			for _, ref := range []string{"refs/heads/" + branch, "refs/remotes/" + branch} {
+				if revision, ok, err := installFreshnessRevision(repo, ref); err != nil {
+					return "", err
+				} else if ok {
+					return revision, nil
+				}
 			}
 		}
 	}
@@ -813,6 +821,22 @@ func installFreshnessReference(repo *gitx.Repo) (string, error) {
 		return "", fmt.Errorf("resolving HEAD: %w", err)
 	}
 	return strings.TrimSpace(out), nil
+}
+
+func installFreshnessRevision(repo *gitx.Repo, ref string) (string, bool, error) {
+	commitRef := ref + "^{commit}"
+	ok, err := repo.RefExists(commitRef)
+	if err != nil {
+		return "", false, fmt.Errorf("checking trunk ref %s: %w", ref, err)
+	}
+	if !ok {
+		return "", false, nil
+	}
+	out, err := repo.Git("rev-parse", "--verify", commitRef)
+	if err != nil {
+		return "", false, fmt.Errorf("resolving trunk ref %s: %w", ref, err)
+	}
+	return strings.TrimSpace(out), true, nil
 }
 
 // latestTag finds the highest MAJOR.MINOR.PATCH tag reachable from HEAD.

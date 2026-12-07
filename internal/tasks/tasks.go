@@ -5946,7 +5946,7 @@ func (r *Runner) InstallFreshnessWarnings(ctx context.Context, reference string)
 				if !hasInstallRevision(revision, ok) {
 					continue
 				}
-				count, behind, err := installBuildRevisionDistance(repo, r.Root, revision, reference, info)
+				count, behind, approximate, err := installBuildRevisionDistance(ctx, repo, r.Root, r.taskDir(task), revision, reference, info)
 				if errors.Is(err, errInstallRevisionUnknown) {
 					continue
 				}
@@ -5961,7 +5961,11 @@ func (r *Runner) InstallFreshnessWarnings(ctx context.Context, reference string)
 				if count == 1 {
 					commits = "commit"
 				}
-				warnings = append(warnings, fmt.Sprintf("%s is from %s, %d %s behind; run graft %s", name, shortRevision(revision), count, commits, taskName))
+				if approximate {
+					warnings = append(warnings, fmt.Sprintf("%s is from %s, about %d %s behind (build inputs unknown); run graft %s", name, shortRevision(revision), count, commits, taskName))
+				} else {
+					warnings = append(warnings, fmt.Sprintf("%s is from %s, %d %s behind; run graft %s", name, shortRevision(revision), count, commits, taskName))
+				}
 			}
 		}
 	}
@@ -5972,35 +5976,37 @@ func (r *Runner) InstallFreshnessWarnings(ctx context.Context, reference string)
 // installed main package. A cheap path filter avoids go list for ordinary
 // documentation and test-only commits; if package inspection fails, the
 // filtered count remains an advisory fallback.
-func installBuildRevisionDistance(repo *gitx.Repo, root, revision, reference string, info *debug.BuildInfo) (int, bool, error) {
+func installBuildRevisionDistance(ctx context.Context, repo *gitx.Repo, repoRoot, taskDir, revision, reference string, info *debug.BuildInfo) (int, bool, bool, error) {
 	known, err := repo.RefExists(revision + "^{commit}")
 	if err != nil {
-		return 0, false, fmt.Errorf("checking installed revision %s: %w", shortRevision(revision), err)
+		return 0, false, false, fmt.Errorf("checking installed revision %s: %w", shortRevision(revision), err)
 	}
 	if !known {
-		return 0, false, errInstallRevisionUnknown
+		return 0, false, false, errInstallRevisionUnknown
 	}
 	cheap, err := installCheapInputDistance(repo, revision, reference)
-	if err != nil || cheap == 0 {
-		return 0, false, err
+	if err != nil {
+		return 0, false, false, err
 	}
-	inputs, err := installPackageInputs(root, info.Path)
+	if cheap == 0 {
+		return 0, false, false, nil
+	}
+	listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	inputs, err := installPackageInputs(listCtx, repoRoot, taskDir, info.Path)
 	if err != nil { //nolint:error-masking,silent-error-handling // go list failure keeps the advisory cheap count.
 		// Package inspection only refines the advisory; the cheap count remains useful.
-		return cheap, true, nil
+		return cheap, true, true, nil
 	}
 	count, err := installChangedInputCommits(repo, revision, reference, inputs)
 	if err != nil {
-		return 0, false, err
+		return 0, false, false, err
 	}
-	return count, count > 0, nil
+	return count, count > 0, false, nil
 }
 
 func installCheapInputDistance(repo *gitx.Repo, revision, reference string) (int, error) {
-	// Embedded files can have any suffix, so inspect any changed tracked file
-	// outside documentation and Go tests. Exact package inputs are resolved
-	// below only when this broad path filter finds a candidate commit.
-	paths := []string{".", ":!docs/**", ":!README*", ":!LICENSE*", ":!CHANGELOG*", ":!*_test.go"}
+	paths := []string{".", ":!*_test.go"}
 	args := []string{"rev-list", "--count", revision + ".." + reference, "--"}
 	args = append(args, paths...)
 	out, err := repo.Git(args...)
@@ -6014,51 +6020,44 @@ func installCheapInputDistance(repo *gitx.Repo, revision, reference string) (int
 	return count, nil
 }
 
-type installListedPackage struct {
-	Dir        string
-	GoFiles    []string
-	CgoFiles   []string
-	EmbedFiles []string
-}
-
-func installPackageInputs(root, importPath string) (map[string]struct{}, error) {
+func installPackageInputs(ctx context.Context, repoRoot, taskDir, importPath string) (map[string]struct{}, error) {
 	if importPath == "" {
 		return nil, errors.New("installed binary has no main package path")
 	}
-	data, err := golist.List(root, "-deps", "-json", importPath)
+	data, err := golist.List(ctx, taskDir, "-deps", "-json", importPath)
 	if err != nil {
 		return nil, err
 	}
-	inputs := map[string]struct{}{"go.mod": {}, "go.sum": {}}
-	if start := strings.IndexByte(data, '{'); start >= 0 {
-		data = data[start:]
-	}
-	dec := json.NewDecoder(strings.NewReader(data))
-	for {
-		var pkg installListedPackage
-		if err := dec.Decode(&pkg); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			prefix := []rune(strings.TrimSpace(data))
-			if len(prefix) > 240 {
-				prefix = prefix[:240]
-			}
-			return nil, fmt.Errorf("decoding go list output %q: %w", string(prefix), err)
+	inputs := make(map[string]struct{})
+	err = decodeGoListPackages(strings.NewReader(data), func(pkg staticcheckPackage) error {
+		if pkg.Module == nil || !pkg.Module.Main {
+			return nil
 		}
-		rel, err := filepath.Rel(root, pkg.Dir)
+		rel, within, err := packageDirWithin(repoRoot, pkg.Dir)
 		if err != nil {
-			return nil, fmt.Errorf("locating listed package %s under module %s: %w", pkg.Dir, root, err)
+			return err
 		}
-		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			continue
+		if !within {
+			return nil
 		}
-		for _, name := range append(append(pkg.GoFiles, pkg.CgoFiles...), pkg.EmbedFiles...) {
-			if strings.HasSuffix(name, "_test.go") {
-				continue
-			}
+		for _, name := range slices.Concat(pkg.GoFiles, pkg.CgoFiles, pkg.EmbedFiles) {
 			inputs[filepath.ToSlash(filepath.Join(rel, name))] = struct{}{}
 		}
+		if pkg.ImportPath == importPath && pkg.Module.GoMod != "" {
+			modPath, within, err := packageDirWithin(repoRoot, pkg.Module.GoMod)
+			if err != nil {
+				return err
+			}
+			if within {
+				inputs[modPath] = struct{}{}
+				sumPath := strings.TrimSuffix(modPath, ".mod") + ".sum"
+				inputs[sumPath] = struct{}{}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("decoding go list package inputs: %w", err)
 	}
 	return inputs, nil
 }
@@ -6081,30 +6080,6 @@ var errInstallRevisionUnknown = errors.New("installed revision is not in this re
 
 func hasInstallRevision(revision string, present bool) bool {
 	return present && revision != ""
-}
-
-// installRevisionDistance uses one rev-list query to distinguish an ancestor
-// from a divergent revision and count commits between it and the reference.
-func installRevisionDistance(repo *gitx.Repo, revision, reference string) (int, bool, error) {
-	known, err := repo.RefExists(revision + "^{commit}")
-	if err != nil {
-		return 0, false, fmt.Errorf("checking installed revision %s: %w", shortRevision(revision), err)
-	}
-	if !known {
-		return 0, false, errInstallRevisionUnknown
-	}
-	out, err := repo.Git("rev-list", "--left-right", "--count", revision+"..."+reference)
-	if err != nil {
-		return 0, false, err
-	}
-	var left, right int
-	if _, err := fmt.Sscan(out, &left, &right); err != nil {
-		return 0, false, fmt.Errorf("parsing git revision distance %q...%q: %w", revision, reference, err)
-	}
-	if left != 0 || right == 0 {
-		return 0, false, nil
-	}
-	return right, true, nil
 }
 
 // taskDir is the directory a task's steps run in.

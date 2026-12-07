@@ -16,7 +16,7 @@ import (
 // version files, and shipsNothing does not leave it out. An empty commit and
 // one that only raises the version are no live work. The prefix gate, the
 // release version check and the freeze all ask it; it decides nothing else.
-func shipsLiveWork(repo *gitx.Repo, cfg *config.Config, conf *config.ApprovedRelease, sha string) (bool, error) {
+func shipsLiveWork(ctx context.Context, repo *gitx.Repo, cfg *config.Config, conf *config.ApprovedRelease, sha string) (bool, error) {
 	out, err := repo.Git("diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-z", sha)
 	if err != nil {
 		return false, err
@@ -24,7 +24,7 @@ func shipsLiveWork(repo *gitx.Repo, cfg *config.Config, conf *config.ApprovedRel
 	if files, _ := classifyShipChanges(strings.Split(out, "\x00"), cfg.VersionFiles(), conf); len(files) == 0 {
 		return false, nil
 	}
-	ignored, _, err := shipsNothing(repo, cfg, conf, sha)
+	ignored, _, err := shipsNothing(ctx, repo, cfg, conf, sha)
 	return !ignored, err
 }
 

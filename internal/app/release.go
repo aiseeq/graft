@@ -181,7 +181,7 @@ func unlabelledWithClient(ctx context.Context, r *deployRun, commits []delivered
 			continue
 		}
 		if conf != nil {
-			ignored, _, err := shipsNothing(r.repo, r.cfg, conf, c.sha)
+			ignored, _, err := shipsNothing(ctx, r.repo, r.cfg, conf, c.sha)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -275,7 +275,7 @@ func (a *App) checkHeldFor(ctx context.Context, r *deployRun, wname string) erro
 		a.printf("%s holds the candidate %s of the %s window; a hotfix passes the hold", r.name, gitx.Short(candidate), occ.Name())
 		return nil
 	}
-	bad, err := a.outsideHold(r, wt, candidate, released)
+	bad, err := a.outsideHold(ctx, r, wt, candidate, released)
 	if err != nil {
 		return refuse("%w", err)
 	}
@@ -364,7 +364,7 @@ func (a *App) recordCandidates(ctx context.Context, r *deployRun) error {
 
 // outsideHold lists the commits on top of the candidate a held target does
 // not take.
-func (a *App) outsideHold(r *deployRun, wt *config.DeployTarget, candidate, released string) ([]string, error) {
+func (a *App) outsideHold(ctx context.Context, r *deployRun, wt *config.DeployTarget, candidate, released string) ([]string, error) {
 	from, err := r.repo.IsAncestor(candidate, r.head)
 	if err != nil {
 		return nil, err
@@ -395,7 +395,7 @@ func (a *App) outsideHold(r *deployRun, wt *config.DeployTarget, candidate, rele
 			}
 		}
 		if conf := wt.ApprovedRelease; conf != nil {
-			ignored, _, err := shipsNothing(r.repo, r.cfg, conf, c.sha)
+			ignored, _, err := shipsNothing(ctx, r.repo, r.cfg, conf, c.sha)
 			if err != nil {
 				return nil, err
 			}

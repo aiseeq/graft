@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -60,7 +61,7 @@ func TestUnknownRevertTargetKeepsMainExemptions(t *testing.T) {
 		t.Fatalf("sweep with unknown revert target = (%v, %v), want pass with no resolved SHA", removed, err)
 	}
 	r.git("commit", "-m", commit.subject, "-m", commit.body)
-	outside, err := (&App{}).outsideHold(&deployRun{repo: r.repo, head: r.head()}, &config.DeployTarget{}, base, "")
+	outside, err := (&App{}).outsideHold(context.Background(), &deployRun{repo: r.repo, head: r.head()}, &config.DeployTarget{}, base, "")
 	if err != nil || len(outside) != 0 {
 		t.Fatalf("release with unknown revert target = (%v, %v), want main's exemption", outside, err)
 	}
@@ -161,7 +162,7 @@ func TestRevertReturningWorkIsOutsideReleaseHold(t *testing.T) {
 	commits, _ := logCommits(r.repo, "--reverse", "HEAD~3..HEAD")
 	base := r.git("rev-parse", commits[0].sha+"^")
 	run := &deployRun{repo: r.repo, head: r.head()}
-	bad, err := (&App{}).outsideHold(run, &config.DeployTarget{}, base, commits[0].sha)
+	bad, err := (&App{}).outsideHold(context.Background(), run, &config.DeployTarget{}, base, commits[0].sha)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/envx"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/gofrs/flock"
@@ -218,7 +219,7 @@ func (r *Runner) preQueueGoFixModule(ctx context.Context, gs *gateStep, changed 
 	if err != nil {
 		return "", err
 	}
-	env = setEnv(env, "GOMAXPROCS", "2")
+	env = envx.Set(env, "GOMAXPROCS", "2")
 	set, err := r.staticcheckPackages(ctx, gs.task.Dir, env)
 	if err != nil {
 		return "", err
