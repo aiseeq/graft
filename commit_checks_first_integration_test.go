@@ -33,41 +33,6 @@ func checksFirstRepo(t *testing.T, gate string) (f *fixture, gateRuns func() int
 // TestCommitChecksBeforeTheGate: what the content checks refuse is refused
 // before the gate, which can wait long for the machine, with the index as it
 // was; the same work passes once the message says it is meant.
-func TestCommitChecksBeforeTheGate(t *testing.T) {
-	f, gateRuns := checksFirstRepo(t, "")
-	head := f.git("rev-parse", "HEAD")
-	f.write("a.txt", "1\n2\n3\n")
-	f.write("new.txt", "new\n")
-	f.write("half.txt", "staged\n")
-	f.git("add", "half.txt")
-	f.write("half.txt", "staged\nnot staged\n")
-	out, code := f.graft("", "commit", "-m", "feat: other work")
-	if code == 0 || !strings.Contains(out, "a.txt: takes back "+head[:12]) {
-		t.Fatalf("exit %d\n%s", code, out)
-	}
-	if n := gateRuns(); n != 0 {
-		t.Errorf("the gate ran %d times before the refusal", n)
-	}
-	if got := f.git("diff", "--cached", "--name-only"); got != "half.txt" {
-		t.Errorf("staged after the refusal: %q, want half.txt", got)
-	}
-	if got := strings.TrimSpace(f.git("show", ":half.txt")); got != "staged" {
-		t.Errorf("half.txt is staged as %q", got)
-	}
-	f.mustGraft("commit", "-m", "feat: other work, undoing "+head[:7])
-	if n := gateRuns(); n != 1 {
-		t.Errorf("the gate ran %d times, want 1", n)
-	}
-
-	f.write("secret.txt", "const id = \"AKIA"+strings.Repeat("Q", 16)+"\"\n")
-	if out, code := f.graft("", "commit", "-m", "feat: key"); code == 0 || !strings.Contains(out, "secret.txt") {
-		t.Errorf("a secret: exit %d\n%s", code, out)
-	}
-	if n := gateRuns(); n != 1 {
-		t.Errorf("the gate ran before a secret was refused")
-	}
-}
-
 // TestReleaseChecksBeforeTheGate: a release bumps before its checks and its
 // gate; the refusal puts the version files back.
 func TestReleaseChecksBeforeTheGate(t *testing.T) {
@@ -108,32 +73,3 @@ func TestAmendChecksBeforeTheGate(t *testing.T) {
 
 // TestCommitChecksWhatTheGateLeaves: the checks before the gate do not stand in
 // for those after it, and leave to them the version files a gate step syncs.
-func TestCommitChecksWhatTheGateLeaves(t *testing.T) {
-	f, gateRuns := checksFirstRepo(t, "  - [sh, -c, 'test ! -e spoil || printf \"id = AKI%s\\n\" A"+strings.Repeat("Q", 16)+" > spoil']\n  - [sh, -c, 'echo \"version: $(cat VERSION)\" > app.txt']\n")
-	head := f.git("rev-parse", "HEAD")
-	f.write("spoil", "clean\n")
-	if out, code := f.graft("", "commit", "-m", "feat: spoil"); code == 0 || !strings.Contains(out, "spoil:") {
-		t.Errorf("a secret the gate wrote: exit %d\n%s", code, out)
-	}
-	if n := gateRuns(); n != 1 {
-		t.Errorf("the gate ran %d times, want 1", n)
-	}
-	if got := f.git("rev-parse", "HEAD"); got != head {
-		t.Fatalf("the secret was committed: %s", got)
-	}
-	if got := strings.TrimSpace(f.read("VERSION")); got != "1.0.0" {
-		t.Errorf("VERSION not rolled back: %q", got)
-	}
-	if got := strings.TrimSpace(f.git("show", ":VERSION")); got != "1.0.0" {
-		t.Errorf("staged VERSION not rolled back: %q", got)
-	}
-	if err := os.Remove(f.path("spoil")); err != nil {
-		t.Fatal(err)
-	}
-	f.write("app.txt", "version: 0.9.0\n")
-	f.write("c.txt", "c\n")
-	f.mustGraft("commit", "-m", "feat: drifted")
-	if got := strings.TrimSpace(f.git("show", "HEAD:app.txt")); got != "version: 1.0.1" {
-		t.Errorf("app.txt = %q", got)
-	}
-}

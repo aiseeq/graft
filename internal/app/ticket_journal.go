@@ -18,7 +18,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
 
-const ticketJournalTimeout = 5 * time.Second
+const ticketJournalTimeout = 3 * time.Second
 
 type journalTicket struct {
 	Slug     string `json:"slug"`

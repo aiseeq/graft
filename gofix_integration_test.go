@@ -24,9 +24,9 @@ func TestGoFixIsOffByDefault(t *testing.T) {
 // fail the gate after vet, with the diff and what to do, a Go upgrade named.
 func TestGoFixFailsTheGateWithItsDiff(t *testing.T) {
 	f := vetRepo(t, "go_fix: {enabled: true}\n", map[string]string{"go.mod": fixGoMod, "main.go": fixDue})
-	out, code := f.graft("", "commit", "-m", "feat: x")
+	out, code := f.graft("", "gate")
 	if code == 0 {
-		t.Fatalf("go fix's rewrites must fail the commit:\n%s", out)
+		t.Fatalf("go fix's rewrites must fail the gate:\n%s", out)
 	}
 	for _, want := range []string{"gate 1/4: go vet ./...", "gate 2/4: go fix -diff ./...", "+\tfor i := range 3 {",
 		`gate failed at "go fix -diff ./..."`, "run go fix ./... in the module, again until go fix -diff ./... is empty",
@@ -36,10 +36,10 @@ func TestGoFixFailsTheGateWithItsDiff(t *testing.T) {
 		}
 	}
 	if n := f.commitCount(); n != 0 {
-		t.Errorf("%d commits made", n)
+		t.Errorf("gate made %d commits", n)
 	}
 	f.run(f.work, "go", "fix", "./...")
-	f.mustGraft("commit", "-m", "feat: x")
+	f.mustGraft("gate")
 }
 
 // TestGoFixRunsInEveryModuleWithoutVet: go_fix takes the modules go vet

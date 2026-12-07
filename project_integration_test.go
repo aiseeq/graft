@@ -204,7 +204,7 @@ func TestHelpAndHookFollowTheConfig(t *testing.T) {
 	f.mustGraft("init")
 	f.git("add", "-A")
 	out, code := f.tryGit("commit", "-m", "plain")
-	if code == 0 || strings.Contains(out, "--minor") || strings.Contains(out, "bumps") || !strings.Contains(out, "graft commit: gate, stage all, check, commit, push to every remote") {
+	if code == 0 || strings.Contains(out, "--minor") || strings.Contains(out, "bumps") || !strings.Contains(out, "graft commit: stage all, check, commit, push to every remote") {
 		t.Errorf("hook refusal in git-tag mode: exit %d\n%s", code, out)
 	}
 	g := fileModeRepo(t, gateStep("ok"))

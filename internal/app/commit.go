@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/fsx"
@@ -29,11 +30,10 @@ type CommitOptions struct {
 	NoDepsReason string
 }
 
-// Commit is the one way a change enters the repository: gate, version bump,
-// stage everything, content checks, commit with the work item key, push to
-// every remote. It finishes a merge git left open the same way, once its
-// conflicts are resolved. The whole run holds the repository lock.
-func (a *App) Commit(ctx context.Context, opts CommitOptions) error {
+// Commit stages and checks a change, bumps its version, commits with the work
+// item key, and pushes to every remote. It also finishes resolved merges.
+// The whole run holds the repository lock.
+func (a *App) Commit(ctx context.Context, opts CommitOptions) (retErr error) {
 	repo, cfg, err := a.open()
 	if err != nil {
 		return err
@@ -66,21 +66,16 @@ func (a *App) Commit(ctx context.Context, opts CommitOptions) error {
 		a.warn("the hooks are out of date (%s); run graft init", strings.Join(stale, "; "))
 	}
 	a.warnUnversioned(repo, cfg)
-	if err := a.waitRush(ctx, repo.Root, "commit"); err != nil {
-		return err
-	}
+	light := a.startLightStats("commit", repo)
+	defer func() { light.finish(retErr) }()
 	err = a.withLock(ctx, commitLock(repo, cfg), cfg, "graft commit", func() error {
+		light.mark("lock")
 		plan, err := prepareCommit(repo, cfg, msg, opts.Level, opts.AllowEmpty)
 		if err != nil {
 			return err
 		}
-		if err := configureCommitDeps(cfg, &plan, opts); err != nil {
-			return err
-		}
-		if !plan.allowEmpty {
-			if err := a.raiseCommitModules(ctx, repo, cfg, plan.branch); err != nil {
-				return err
-			}
+		if opts.NoDeps || strings.TrimSpace(opts.NoDepsReason) != "" {
+			fmt.Fprintln(a.Stderr, "graft: --no-deps: graft commit no longer runs merge.deps")
 		}
 		if err := a.commit(ctx, repo, cfg, plan); err != nil {
 			return err
@@ -91,8 +86,6 @@ func (a *App) Commit(ctx context.Context, opts CommitOptions) error {
 	if err != nil {
 		return err
 	}
-	a.dailyFlags(ctx, repo, cfg, "")
-	a.dailySweep(ctx, repo, cfg)
 	return nil
 }
 
@@ -102,21 +95,6 @@ func (a *App) raiseCommitModules(ctx context.Context, repo *gitx.Repo, cfg *conf
 		a.warn("GRAFT_MODULES_HOLD is ignored by commit")
 	}
 	return a.raiseOwnModules(ctx, repo, cfg, branch)
-}
-
-func configureCommitDeps(cfg *config.Config, plan *commitPlan, opts CommitOptions) error {
-	if opts.NoDeps && strings.TrimSpace(opts.NoDepsReason) == "" {
-		return fmt.Errorf("--no-deps requires --reason <text>")
-	}
-	if !opts.NoDeps && strings.TrimSpace(opts.NoDepsReason) != "" {
-		return fmt.Errorf("--reason requires --no-deps")
-	}
-	plan.noDeps, plan.noDepsReason = opts.NoDeps, opts.NoDepsReason
-	if len(cfg.Merge.Deps) == 0 {
-		return nil
-	}
-	plan.checkDepsRemotes = true
-	return nil
 }
 
 // warnFirstCommitWithoutRemote explains which identity Git will use on an
@@ -150,7 +128,6 @@ type commitPlan struct {
 	branch         string
 	remotes        []string
 	message        string
-	ticketHints    commitTicketHintBatch
 	bump           bumpPlan
 	bumpBeforeGate bool
 	// head is HEAD when the commit starts: what the gate is about to check the
@@ -158,12 +135,8 @@ type commitPlan struct {
 	head headState
 	// release marks the commit graft release makes: it changes only the
 	// version files and needs no work item under ticket.required.
-	release          bool
-	runDeps          bool
-	checkDepsRemotes bool
-	noDeps           bool
-	noDepsReason     string
-	allowEmpty       bool
+	release    bool
+	allowEmpty bool
 }
 
 func prepareCommit(repo *gitx.Repo, cfg *config.Config, msg string, level version.Level, allowEmpty bool) (commitPlan, error) {
@@ -252,19 +225,22 @@ func requireTicketWithVersion(repo *gitx.Repo, cfg *config.Config, msg, base str
 		return err
 	}
 	versionFiles := make(map[string]bool)
-	if releaseVersion {
-		for _, target := range version.Targets(cfg.Version) {
-			versionFiles[target.Path] = true
-		}
+	for _, target := range version.Targets(cfg.Version) {
+		versionFiles[target.Path] = true
 	}
 	versionOnly := releaseVersion && len(changed) > 0
+	contentFiles := make([]string, 0, len(changed))
 	for _, path := range changed {
-		if !versionFiles[path] {
+		if versionFiles[path] {
+			if !releaseVersion {
+				continue
+			}
+		} else {
 			versionOnly = false
-			break
+			contentFiles = append(contentFiles, path)
 		}
 	}
-	if cfg.ShipsNothing(changed) || versionOnly {
+	if cfg.ShipsNothing(contentFiles) || versionOnly {
 		return nil
 	}
 	message := fmt.Sprintf("the commit names no work item (ticket.required): put a key matching %s in the message or commit from a branch named for the item; only a revert and changes ignored by every approved_release target need none", cfg.Ticket.Pattern)
@@ -302,62 +278,30 @@ func uppercaseProjectPrefix(prefix string) bool {
 }
 
 func (a *App) commit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, plan commitPlan) error {
-	var err error
-	if plan.head, err = currentHead(repo); err != nil {
-		return err
-	}
-	a.warnFirstCommitWithoutRemote(repo, plan)
-	plan.ticketHints = a.readCommitTicketHints(ctx, cfg, plan.message)
-	a.writeCommitTicketHints(cfg, plan.ticketHints)
-	backup, frozen, advisoryFailed, err := a.prepareCommitGate(ctx, repo, cfg, &plan)
+	head, err := currentHead(repo)
 	if err != nil {
 		return err
 	}
-	undo := func(cause error) error { return errors.Join(cause, restoreVersion(repo, backup, plan.head)) }
-	headMoved := func() error {
-		err := checkHeadStayed(repo, plan.head, commitAgain)
-		if err == nil {
-			return nil
-		}
-		return errors.Join(undo(err), restageOverHead(repo))
-	}
-
-	// The rest of the tree is staged already: only the bump is new.
-	if paths := backup.Paths(); len(paths) > 0 {
-		if _, err := repo.Git(append([]string{"add", "--"}, paths...)...); err != nil {
-			return undo(err)
-		}
-	}
-	// HEAD first: a move while they ran makes the checks say the merged files
-	// are taken back. The revert check holds the index to the HEAD the commit
-	// started on ("" unborn), still there after the gate; headMoved checks it
-	// again once the checks are done.
-	checksErr := runChecks(ctx, repo, cfg, plan.message, plan.head.sha, a.Stderr)
-	if err := headMoved(); err != nil {
+	plan.head = head
+	a.warnFirstCommitWithoutRemote(repo, plan)
+	index, backup, frozen, advisoryFailed, err := a.stageCommit(ctx, repo, cfg, &plan)
+	if err != nil {
 		return err
 	}
-	if checksErr != nil {
-		return undo(checksErr)
+	undo := func(cause error) error {
+		return errors.Join(cause, restoreVersion(repo, backup, plan.head), restoreIndex(index))
+	}
+	if err := a.checkCommitContents(ctx, repo, cfg, plan, backup, undo); err != nil {
+		return err
 	}
 	msg, err := a.withWorkers(repo, cfg, plan.message)
 	if err != nil {
 		return undo(err)
 	}
-	if err := headMoved(); err != nil {
-		return err
+	if err := checkHeadStayed(repo, plan.head, commitAgain); err != nil {
+		return errors.Join(undo(err), restageOverHead(repo))
 	}
-	var rollbackJournal func() error
-	if !plan.release {
-		rollbackJournal, err = a.prepareCommitTicketJournal(ctx, repo, plan)
-		if err != nil {
-			a.warn("ticket journal was not written: %v", err)
-		}
-	}
-	if paths, pathsErr := repo.StagedFiles(plan.head.sha); pathsErr == nil {
-		a.writeNonReleaseParentHints(cfg, plan.ticketHints, paths, func() ([]string, error) {
-			return stagedVersionBumps(repo, cfg, plan.head.sha, paths)
-		})
-	}
+	rollbackJournal := a.prepareCommitJournal(ctx, repo, plan)
 	args := []string{"commit", "--cleanup=verbatim", "-F", "-"}
 	if plan.allowEmpty {
 		args = append(args, "--allow-empty")
@@ -368,7 +312,96 @@ func (a *App) commit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, p
 		}
 		return undo(err)
 	}
+	if a.lightStats != nil {
+		a.lightStats.mark("commit")
+	}
 	return a.finishCommit(ctx, repo, cfg, plan, frozen, advisoryFailed)
+}
+
+func (a *App) stageCommit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, plan *commitPlan) (savedIndex, *version.Backup, *activeFreeze, []string, error) {
+	var index savedIndex
+	var backup *version.Backup
+	var frozen *activeFreeze
+	var advisoryFailed []string
+	var err error
+	if plan.release {
+		backup, frozen, advisoryFailed, err = a.prepareCommitGate(ctx, repo, cfg, plan)
+	} else {
+		index, _, err = stageCommitStart(repo, "", plan.head)
+		if err == nil {
+			a.noteCommitAdds(repo, plan.head.sha != "")
+			if !plan.allowEmpty {
+				backup, err = plan.bump.apply(repo)
+			}
+		}
+		if err == nil && backup != nil && len(backup.Paths()) > 0 {
+			_, err = repo.Git(append([]string{"add", "--"}, backup.Paths()...)...)
+		}
+		if a.lightStats != nil {
+			a.lightStats.mark("stage")
+		}
+		if err != nil {
+			err = errors.Join(err, restoreVersion(repo, backup, plan.head), restoreIndex(index))
+		}
+	}
+	return index, backup, frozen, advisoryFailed, err
+}
+
+func (a *App) checkCommitContents(ctx context.Context, repo *gitx.Repo, cfg *config.Config, plan commitPlan, backup *version.Backup, undo func(error) error) error {
+	if backup != nil && len(backup.Paths()) > 0 {
+		if _, err := repo.Git(append([]string{"add", "--"}, backup.Paths()...)...); err != nil {
+			return undo(err)
+		}
+	}
+	checksErr := runChecks(ctx, repo, cfg, plan.message, plan.head.sha, a.Stderr)
+	if err := checkHeadStayed(repo, plan.head, commitAgain); err != nil {
+		return errors.Join(undo(err), restageOverHead(repo))
+	}
+	if checksErr != nil {
+		return undo(checksErr)
+	}
+	if a.lightStats != nil {
+		a.lightStats.mark("checks")
+	}
+	if !plan.release && cfg.Ticket != nil && !config.BranchMatches(cfg.Ticket.Skip, plan.branch) {
+		if err := requireTicket(repo, cfg, plan.message, plan.head.sha); err != nil {
+			return undo(err)
+		}
+	}
+	if plan.release {
+		return nil
+	}
+	changed, err := repo.Git("diff", "--cached", "--name-only", "--diff-filter=d")
+	if err != nil {
+		return undo(err)
+	}
+	var markdown []string
+	for path := range strings.SplitSeq(changed, "\n") {
+		if strings.HasSuffix(strings.ToLower(path), ".md") {
+			markdown = append(markdown, path)
+		}
+	}
+	if len(markdown) == 0 {
+		return nil
+	}
+	if err := a.runner(repo, cfg).CheckLexOutputs(ctx, markdown); err != nil {
+		return undo(err)
+	}
+	if a.lightStats != nil {
+		a.lightStats.mark("lex check")
+	}
+	return nil
+}
+
+func (a *App) prepareCommitJournal(ctx context.Context, repo *gitx.Repo, plan commitPlan) func() error {
+	if plan.release {
+		return nil
+	}
+	rollback, err := a.prepareCommitTicketJournal(ctx, repo, plan)
+	if err != nil {
+		a.warn("ticket journal was not written: %v", err)
+	}
+	return rollback
 }
 
 func (a *App) prepareCommitGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, plan *commitPlan) (*version.Backup, *activeFreeze, []string, error) {
@@ -406,7 +439,11 @@ func (a *App) prepareCommitGate(ctx context.Context, repo *gitx.Repo, cfg *confi
 	if err != nil {
 		return nil, nil, nil, restoreBeforeGate(err)
 	}
-	if err := a.stageGateChanges(repo, start, "commit", plan.head, commitAgain); err != nil {
+	if plan.release {
+		if err := releaseGateUnchanged(repo, start.tree); err != nil {
+			return nil, nil, nil, restoreBeforeGate(err)
+		}
+	} else if err := a.stageGateChanges(repo, start, "commit", plan.head, commitAgain); err != nil {
 		return nil, nil, nil, restoreBeforeGate(err)
 	}
 	empty, err := gateLeftHead(repo, plan.head)
@@ -428,6 +465,33 @@ func (a *App) prepareCommitGate(ctx context.Context, repo *gitx.Repo, cfg *confi
 		}
 	}
 	return backup, frozen, advisoryFailed, nil
+}
+
+func releaseGateUnchanged(repo *gitx.Repo, treeBefore string) error {
+	treeAfter, err := repo.Git("write-tree")
+	if err != nil {
+		return err
+	}
+	var paths []string
+	if strings.TrimSpace(treeAfter) != strings.TrimSpace(treeBefore) {
+		out, err := repo.Git("diff", "--cached", "--name-only")
+		if err != nil {
+			return err
+		}
+		paths = append(paths, strings.Fields(out)...)
+	}
+	for _, args := range [][]string{{"diff", "--name-only"}, {"ls-files", "--others", "--exclude-standard"}} {
+		out, err := repo.Git(args...)
+		if err != nil {
+			return err
+		}
+		paths = append(paths, strings.Fields(out)...)
+	}
+	paths = slices.Compact(slices.Sorted(slices.Values(paths)))
+	if len(paths) == 0 {
+		return nil
+	}
+	return fmt.Errorf("graft release: the gate changed %s: commit them and run graft release again", strings.Join(paths, ", "))
 }
 
 // noteCommitAdds names paths the index adds to HEAD before the gate runs;
@@ -470,12 +534,12 @@ func oneLinePath(path string) string {
 }
 
 func (a *App) finishCommit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, plan commitPlan, frozen *activeFreeze, advisoryFailed []string) error {
-	if err := a.commitMergeDeps(ctx, repo, cfg, &plan); err != nil {
-		return err
-	}
 	refs := []string{"HEAD"}
 	var postCommitErrs []error
-	if plan.bump.tag != "" {
+	if cfg.Version.TagOnCommit && !plan.release {
+		fmt.Fprintln(a.Stderr, "graft: version.tag_on_commit is ignored: graft release tags")
+	}
+	if plan.release && plan.bump.tag != "" {
 		if _, err := repo.Git("tag", "-a", plan.bump.tag, "-m", plan.bump.tag); err != nil {
 			postCommitErrs = append(postCommitErrs, fmt.Errorf("commit made, but tagging it failed: %w", err))
 		} else {
@@ -498,156 +562,17 @@ func (a *App) finishCommit(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		sha, shaErr := repo.Git("rev-parse", "--short=12", "HEAD")
 		if shaErr == nil {
 			first, _, _ := strings.Cut(plan.message, "\n")
+			journalStarted := time.Now()
 			a.ticketJournal(ctx, repo, plan.message, fmt.Sprintf("commit %s on %s: %s", strings.TrimSpace(sha), plan.branch, strings.TrimSpace(first)))
+			if a.lightStats != nil {
+				a.lightStats.steps["journal"] += time.Since(journalStarted)
+				a.lightStats.last = time.Now()
+			}
 		}
 	}
-	if err := a.recordCommitAdvisoryAfterPush(repo, cfg, frozen, advisoryFailed); err != nil {
-		postCommitErrs = append(postCommitErrs, err)
-	}
+	_ = frozen
+	_ = advisoryFailed
 	return errors.Join(postCommitErrs...)
-}
-
-// commitMergeDeps runs merge.deps before the push when the commit lands on a
-// trunk of a remote it pushes to; a failure keeps the commit local.
-func (a *App) commitMergeDeps(ctx context.Context, repo *gitx.Repo, cfg *config.Config, plan *commitPlan) error {
-	if plan.checkDepsRemotes {
-		run, err := commitDepsTrunkRemotes(repo, plan.branch, plan.remotes)
-		if err != nil {
-			var unknown *unknownCommitRemoteHead
-			if errors.As(err, &unknown) {
-				remote := unknown.remote
-				return fmt.Errorf("the trunk of %s is unknown (no refs/remotes/%s/HEAD); run git remote set-head %s --auto, then commit again; commit %s is local", remote, remote, remote, plan.branch)
-			}
-			return fmt.Errorf("checking remote trunks for merge.deps: %w", err)
-		}
-		plan.runDeps = run
-	}
-	if plan.runDeps {
-		before, err := captureCommitDepsState(repo)
-		if err != nil {
-			return fmt.Errorf("recording commit state before merge.deps: %w", err)
-		}
-		depsErr := runMergeDeps(a, ctx, repo, cfg, plan.noDeps, plan.noDepsReason)
-		after, stateErr := captureCommitDepsState(repo)
-		if stateErr != nil {
-			stateErr = fmt.Errorf("reading commit state after merge.deps: %w", stateErr)
-		} else if changed := commitDepsStateChanges(before, after); len(changed) > 0 {
-			stateErr = fmt.Errorf("merge.deps changed %s in %s", strings.Join(changed, ", "), repo.Root)
-			if before.head != after.head {
-				paths, diffErr := repo.Git("diff", "--name-only", before.head, after.head)
-				if diffErr != nil {
-					stateErr = errors.Join(stateErr, fmt.Errorf("listing changed commit paths: %w", diffErr))
-				} else if strings.TrimSpace(paths) != "" {
-					stateErr = fmt.Errorf("%w (paths: %s)", stateErr, strings.ReplaceAll(strings.TrimSpace(paths), "\n", ", "))
-				}
-			}
-		}
-		if depsErr != nil || stateErr != nil {
-			return fmt.Errorf("%w; commit %s is local: fix the failed task and run `graft commit` again, or move the work to a branch and run `graft merge`", errors.Join(depsErr, stateErr), plan.branch)
-		}
-	}
-	return nil
-}
-
-type unknownCommitRemoteHead struct{ remote string }
-
-func (e *unknownCommitRemoteHead) Error() string {
-	return fmt.Sprintf("remote %s has no local trunk HEAD", e.remote)
-}
-
-func commitDepsTrunkRemotes(repo *gitx.Repo, branch string, remotes []string) (bool, error) {
-	if len(remotes) == 0 {
-		return branch == "main" || branch == "master", nil
-	}
-	trunk := false
-	for _, remote := range remotes {
-		headRef := "refs/remotes/" + remote + "/HEAD"
-		exists, err := repo.RefExists(headRef)
-		if err != nil {
-			return false, err
-		}
-		if !exists {
-			return false, &unknownCommitRemoteHead{remote: remote}
-		}
-		ref, err := repo.Git("symbolic-ref", "--quiet", "--short", headRef)
-		if err != nil {
-			return false, fmt.Errorf("reading %s: %w", headRef, err)
-		}
-		name, ok := strings.CutPrefix(strings.TrimSpace(ref), remote+"/")
-		if !ok || name == "" {
-			return false, fmt.Errorf("%s points outside refs/remotes/%s: %q", headRef, remote, strings.TrimSpace(ref))
-		}
-		trunk = trunk || branch == name
-	}
-	return trunk, nil
-}
-
-type commitDepsState struct {
-	branch, head, branchTip, indexTree, worktreeDiff, untracked string
-}
-
-func captureCommitDepsState(repo *gitx.Repo) (commitDepsState, error) {
-	var state commitDepsState
-	branch, err := repo.Branch()
-	if err != nil {
-		return state, err
-	}
-	state.branch = branch
-	if state.head, err = repo.Git("rev-parse", "HEAD"); err != nil {
-		return state, err
-	}
-	state.head = strings.TrimSpace(state.head)
-	if state.branchTip, err = repo.Git("rev-parse", "--verify", "refs/heads/"+branch); err != nil {
-		return state, err
-	}
-	state.branchTip = strings.TrimSpace(state.branchTip)
-	if state.indexTree, err = repo.Git("write-tree"); err != nil {
-		return state, err
-	}
-	state.indexTree = strings.TrimSpace(state.indexTree)
-	if state.worktreeDiff, err = repo.Git("diff", "--binary", "--no-ext-diff"); err != nil {
-		return state, err
-	}
-	paths, err := repo.Git("ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return state, err
-	}
-	var untracked []string
-	for path := range strings.SplitSeq(paths, "\x00") {
-		if path == "" {
-			continue
-		}
-		hash, err := repo.Git("hash-object", "--", path)
-		if err != nil {
-			return state, fmt.Errorf("hashing untracked %s: %w", path, err)
-		}
-		untracked = append(untracked, path+"="+strings.TrimSpace(hash))
-	}
-	state.untracked = strings.Join(untracked, "\x00")
-	return state, nil
-}
-
-func commitDepsStateChanges(before, after commitDepsState) []string {
-	var changed []string
-	if before.head != after.head {
-		changed = append(changed, fmt.Sprintf("HEAD from %s to %s", gitx.Short(before.head), gitx.Short(after.head)))
-	}
-	if before.branch != after.branch {
-		changed = append(changed, fmt.Sprintf("branch from %s to %s", before.branch, after.branch))
-	}
-	if before.branchTip != after.branchTip {
-		changed = append(changed, "branch ref")
-	}
-	if before.indexTree != after.indexTree {
-		changed = append(changed, "index")
-	}
-	if before.worktreeDiff != after.worktreeDiff {
-		changed = append(changed, "work tree")
-	}
-	if before.untracked != after.untracked {
-		changed = append(changed, "untracked files")
-	}
-	return changed
 }
 
 // pushCommit pushes the commit and its tag. A release pushes the branch

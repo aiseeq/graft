@@ -552,8 +552,8 @@ func (s *mergeState) validateTrunk() error {
 	if !ok || s.branch != s.trunk {
 		return fmt.Errorf("graft merge must run on the local trunk branch %s", s.trunk)
 	}
-	if s.cfg.Version.TagOnCommit || config.BranchMatches(s.cfg.Version.Build, s.trunk) {
-		return errors.New("graft merge: version.tag_on_commit and version.build_branches are not supported in v1")
+	if config.BranchMatches(s.cfg.Version.Build, s.trunk) {
+		return errors.New("graft merge: version.build_branches are not supported in v1")
 	}
 	return nil
 }
@@ -1438,6 +1438,9 @@ func fetchCommitFromPushURL(repo *gitx.Repo, url, ref, oid string) error {
 }
 
 func (s *mergeState) push() error {
+	if err := s.writeMergeTicketHints(); err != nil {
+		s.a.warn("merge Jira hints: %v", err)
+	}
 	recurse, err := s.repo.Git("config", "--get", "push.recurseSubmodules")
 	if err != nil && gitx.ExitCode(err) != 1 {
 		return fmt.Errorf("cannot read push.recurseSubmodules before publishing: %w", err)
@@ -1458,6 +1461,24 @@ func (s *mergeState) push() error {
 	}
 	if err := s.a.recordCommitAdvisoryAfterPush(s.w, s.resultCfg, s.frozen, s.advisoryFailed); err != nil {
 		s.mirrorErr = errors.Join(s.mirrorErr, err)
+	}
+	return nil
+}
+
+func (s *mergeState) writeMergeTicketHints() error {
+	if s.A == "" || s.R == "" {
+		return nil
+	}
+	messages, err := s.repo.Git("log", "--format=%B%x00", s.A+".."+s.R)
+	if err != nil {
+		return fmt.Errorf("reading commits %s..%s: %w", gitx.Short(s.A), gitx.Short(s.R), err)
+	}
+	for message := range strings.SplitSeq(messages, "\x00") {
+		if strings.TrimSpace(message) == "" {
+			continue
+		}
+		batch := s.a.readCommitTicketHints(s.ctx, s.resultCfg, message)
+		s.a.writeCommitTicketHints(s.resultCfg, batch)
 	}
 	return nil
 }

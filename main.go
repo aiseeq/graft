@@ -256,6 +256,9 @@ func runArgs(ctx context.Context, a *app.App, args []string, fail func(error) in
 	if err == nil && dailyFlagsCommand(args) {
 		a.DailyFlags(ctx)
 	}
+	if err == nil && dailySweepCommand(args) {
+		a.DailySweep(ctx)
+	}
 	return fail(err)
 }
 
@@ -284,7 +287,7 @@ func dailyFlagsCommand(args []string) bool {
 		return false
 	}
 	switch cmd {
-	case "help", "-h", "--help", "guide", "--version", "-v", "flags", "hook", "commit", "deploy":
+	case "help", "-h", "--help", "guide", "--version", "-v", "flags", "hook", "deploy":
 		return false
 	}
 	for _, arg := range args[1:] {
@@ -296,6 +299,10 @@ func dailyFlagsCommand(args []string) bool {
 		}
 	}
 	return true
+}
+
+func dailySweepCommand(args []string) bool {
+	return dailyFlagsCommand(args) && len(args) > 0 && args[0] != "commit" && args[0] != "amend"
 }
 
 // misplacedDir refuses -C <directory> after the command, before any --, with
@@ -1397,7 +1404,7 @@ func hookCmd(ctx context.Context, a *app.App, args []string) error {
 		}
 		return a.HookPrepareCommitMsg(args[1])
 	case hooks.PostMerge:
-		return a.HookPostMerge(ctx)
+		return a.HookPostMerge()
 	case "pre-push":
 		if len(args) != 3 {
 			return usageOf("hook", "graft hook pre-push")

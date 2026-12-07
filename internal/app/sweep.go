@@ -139,6 +139,19 @@ func (a *App) dailySweep(ctx context.Context, repo *gitx.Repo, cfg *config.Confi
 	}
 }
 
+// DailySweep runs the project's daily sweep after a successful command.
+func (a *App) DailySweep(ctx context.Context) {
+	if a.Nested {
+		return
+	}
+	repo, cfg, err := a.open()
+	if err != nil {
+		a.warn("sweep: %v", err)
+		return
+	}
+	a.dailySweep(ctx, repo, cfg)
+}
+
 func (a *App) dailySweepTarget(ctx context.Context, r *deployRun) {
 	stamp, err := sweepPath(r.repo, "sweep", r.name)
 	if err != nil {

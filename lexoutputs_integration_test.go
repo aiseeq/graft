@@ -130,6 +130,100 @@ func TestLexOutputsGate(t *testing.T) {
 	}
 }
 
+func TestLightCommitAndAmendLexCheckStagedMarkdown(t *testing.T) {
+	codex := filepath.ToSlash(filepath.Join(t.TempDir(), "codex"))
+	manifest := filepath.Join(filepath.FromSlash(codex), "manifest")
+	if err := os.MkdirAll(manifest, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(manifest, "projectA-CLAUDE.md.yaml"), []byte("schema: 1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"commit", "amend"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newRepo(t, map[string]string{
+				".graft.yaml": "schema: 1\nversion: {mode: none}\ncommit: {conventional: false}\n",
+			})
+			if mode == "amend" {
+				f.git("add", "-A")
+				f.run(f.work, "git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "base")
+			}
+			f.write("notes.md", "<!-- lex: "+codex+"/manifest/projectA-CLAUDE.md.yaml -->\nsynthetic edit\n")
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "lex"), []byte("#!/bin/sh\necho 'projectA-CLAUDE.md: edited by hand'\nexit 1\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			f.env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+			var out string
+			var code int
+			if mode == "commit" {
+				out, code = f.graft("", "commit", "-m", "docs: PROJ-123 synthetic")
+			} else {
+				out, code = f.graft("", "amend")
+			}
+			if code == 0 || !strings.Contains(out, "edited by hand") {
+				t.Fatalf("%s did not reject staged lex output: exit %d\n%s", mode, code, out)
+			}
+		})
+	}
+}
+
+func TestLightCommitSkipsLexWithoutStagedMarkdown(t *testing.T) {
+	for _, path := range []string{"main.go", "old.md"} {
+		t.Run(path, func(t *testing.T) {
+			files := map[string]string{
+				".graft.yaml": "schema: 1\nversion: {mode: none}\ncommit: {conventional: false}\n",
+			}
+			if path == "old.md" {
+				files[path] = "<!-- lex: /tmp/projectA/manifest/projectA-CLAUDE.md.yaml -->\n"
+			}
+			f := newRepo(t, files)
+			if path == "old.md" {
+				f.git("add", "old.md")
+				if err := os.Remove(filepath.Join(f.work, "old.md")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f.write(path, "package main\n")
+			}
+			argsFile := filepath.Join(t.TempDir(), "lex-args")
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "lex"), []byte("#!/bin/sh\nprintf called >> '"+argsFile+"'\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			f.env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+			if out, code := f.graft("", "commit", "-m", "chore: PROJ-123 synthetic"); code != 0 {
+				t.Fatalf("commit: exit %d\n%s", code, out)
+			}
+			if _, err := os.Stat(argsFile); !os.IsNotExist(err) {
+				t.Fatalf("lex ran without staged markdown (err %v)", err)
+			}
+		})
+	}
+}
+
+func TestLightCommitDoesNotRaiseModules(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\ncommit: {conventional: false}\n",
+		"go.mod":      "module example.com/projectA\n\ngo 1.24.0\n\nrequire example.com/m v1.0.0\n",
+	})
+	configDir := t.TempDir()
+	writeUserConfig(t, configDir, "modules: {latest: [example.com/m]}\n")
+	called := filepath.Join(t.TempDir(), "go-called")
+	bin := t.TempDir()
+	shim := "#!/bin/sh\nprintf called >> '" + called + "'\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(shim), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "XDG_CONFIG_HOME=" + configDir}
+	if out, code := f.graft("", "commit", "-m", "chore: PROJ-123 synthetic"); code != 0 {
+		t.Fatalf("commit: exit %d\n%s", code, out)
+	}
+	if _, err := os.Stat(called); !os.IsNotExist(err) {
+		t.Fatalf("commit invoked go to raise modules (err %v)", err)
+	}
+}
+
 func TestLexOutputsDoesNotListWorktreesWithoutHeaders(t *testing.T) {
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",

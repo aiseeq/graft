@@ -79,53 +79,6 @@ func TestTrunkPushIsNotForced(t *testing.T) {
 
 // TestCommitLockScope commits in two worktrees at once: a slow gate in the
 // first holds the commit lock while the second tries to commit.
-func TestCommitLockScope(t *testing.T) {
-	for _, scope := range []string{"repository", "worktree"} {
-		t.Run(scope, func(t *testing.T) {
-			state := t.TempDir()
-			release := filepath.Join(state, "release")
-			f := newRepo(t, map[string]string{
-				".graft.yaml": "schema: 1\nversion:\n  mode: none\nlock:\n  timeout: 300ms\n  scope: " + scope + "\ngate:\n" +
-					gateStep("await", filepath.Join(state, "gate.log"), release),
-			}, "origin")
-			// The first commit's gate holds until release appears.
-			f.mustPlainCommit("feat: base")
-			second := filepath.Join(f.base, "second")
-			f.git("worktree", "add", "-q", "-b", "w/two", second)
-
-			f.write("a.txt", "a\n")
-			first, firstOut := f.start(f.work, "commit", "-m", "feat: first")
-			// The first gate has started, so the first commit holds its lock.
-			waitForFile(t, filepath.Join(state, "gate.log"))
-			writeFile(t, filepath.Join(second, "b.txt"), "b\n")
-			switch scope {
-			case "repository":
-				cmd, out := f.start(second, "commit", "-m", "feat: second")
-				waitFor(t, func() bool { return strings.Count(out.String(), "still waiting for the write lock graft.lock") >= 2 })
-				writeFile(t, release, "")
-				if err := cmd.Wait(); err != nil {
-					t.Errorf("second commit after lock release: %v\n%s", err, out.String())
-				}
-			case "worktree":
-				// Both gates run at once: the second commit took its
-				// worktree's lock while the first holds its own.
-				cmd, out := f.start(second, "commit", "-m", "feat: second")
-				waitFor(t, func() bool {
-					log, _ := os.ReadFile(filepath.Join(state, "gate.log")) // not there yet reads as empty
-					return strings.Count(string(log), "start") == 2
-				})
-				writeFile(t, release, "")
-				if err := cmd.Wait(); err != nil {
-					t.Errorf("second commit: %v\n%s", err, out.String())
-				}
-			}
-			if err := first.Wait(); err != nil {
-				t.Fatalf("first commit: %v\n%s", err, firstOut.String())
-			}
-		})
-	}
-}
-
 func TestWorktreeLockScopeRefusesTagOnCommit(t *testing.T) {
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion:\n  mode: file\n  tag_on_commit: true\nlock:\n  scope: worktree\ngate: []\n",
@@ -133,33 +86,6 @@ func TestWorktreeLockScopeRefusesTagOnCommit(t *testing.T) {
 	})
 	if out, code := f.graft("", "tasks"); code == 0 || !strings.Contains(out, "tag_on_commit needs the repository lock") {
 		t.Errorf("%d\n%s", code, out)
-	}
-}
-
-func TestGateSeesTheCommitMessage(t *testing.T) {
-	state := t.TempDir()
-	got := filepath.Join(state, "message")
-	f := newRepo(t, map[string]string{
-		".graft.yaml": "schema: 1\nversion:\n  mode: none\nticket:\n  pattern: 'PROJ-[0-9]+'\ngate:\n" +
-			gateStep("copyenv", "GRAFT_COMMIT_MESSAGE_FILE", got),
-	}, "origin")
-	f.mustGraft("commit", "-m", "feat: names the flag", "-m", "anchor 7, frames 10-20")
-	if msg := readFile(t, got); msg != "feat: names the flag\n\nanchor 7, frames 10-20\n\nPROJ-42\n" {
-		t.Errorf("gate saw %q", msg)
-	}
-	if left, _ := filepath.Glob(filepath.Join(f.work, ".git", "GRAFT_COMMIT_MESSAGE.*")); len(left) > 0 {
-		t.Errorf("message file left behind: %v", left)
-	}
-
-	// graft amend keeps the message, and the gate sees that one.
-	f.git("checkout", "-q", "-b", "local-only")
-	f.write("a.txt", "a\n")
-	f.git("-c", "core.hooksPath=/dev/null", "add", "-A")
-	f.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "fix: local\n\nbody")
-	f.write("a.txt", "a2\n")
-	f.mustGraft("amend")
-	if msg := readFile(t, got); msg != "fix: local\n\nbody\n" {
-		t.Errorf("amend gate saw %q", msg)
 	}
 }
 

@@ -36,6 +36,7 @@ func TestGitHubRepoURLs(t *testing.T) {
 }
 
 func TestGitHubVisibilityControlsLeakCheck(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	oldRun := runGitHubVisibility
 	oldCache := visibilityCache.values
 	t.Cleanup(func() { runGitHubVisibility = oldRun; visibilityCache.values = oldCache })
@@ -64,7 +65,7 @@ func TestGitHubVisibilityControlsLeakCheck(t *testing.T) {
 		return "public", nil
 	}
 	visibilityCache.values = map[string]string{}
-	public, err := remoteIsPublic(context.Background(), "https://github.com/owner/projectA", l, &stderr)
+	public, err := remoteIsPublic(context.Background(), "https://github.com/owner/projectB", l, &stderr)
 	if err != nil || !public {
 		t.Fatalf("public visibility: public=%v err=%v", public, err)
 	}
@@ -75,7 +76,7 @@ func TestGitHubVisibilityControlsLeakCheck(t *testing.T) {
 	}
 	runGitHubVisibility = func(context.Context, string, string) (string, error) { return "", errors.New("gh unavailable") }
 	visibilityCache.values = map[string]string{}
-	public, err = remoteIsPublic(context.Background(), "https://github.com/owner/projectA", l, &stderr)
+	public, err = remoteIsPublic(context.Background(), "https://github.com/owner/projectC", l, &stderr)
 	if err != nil || !public || !strings.Contains(stderr.String(), "gh unavailable") || !strings.Contains(stderr.String(), "private_remotes") {
 		t.Fatalf("failed lookup: public=%v err=%v stderr=%q", public, err, stderr.String())
 	}
@@ -91,6 +92,7 @@ func TestGitHubVisibilityControlsLeakCheck(t *testing.T) {
 }
 
 func TestGitHubVisibilityUnexpectedOutputFailsOpen(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	oldRun := runGitHubVisibility
 	oldCache := visibilityCache.values
 	t.Cleanup(func() { runGitHubVisibility = oldRun; visibilityCache.values = oldCache })

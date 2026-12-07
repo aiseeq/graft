@@ -157,8 +157,9 @@ func (m *Merge) UnmarshalYAML(node *yaml.Node) error {
 
 // ProjectLimits override the user's run limits, one key at a time.
 type ProjectLimits struct {
-	Gate *time.Duration `yaml:"gate"`
-	Task *time.Duration `yaml:"task"`
+	Gate   *time.Duration `yaml:"gate"`
+	Task   *time.Duration `yaml:"task"`
+	Commit *time.Duration `yaml:"commit"`
 }
 
 func (l *ProjectLimits) UnmarshalYAML(node *yaml.Node) error {
@@ -168,7 +169,7 @@ func (l *ProjectLimits) UnmarshalYAML(node *yaml.Node) error {
 	seen := map[string]bool{}
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i].Value, node.Content[i+1]
-		if key != "gate" && key != "task" {
+		if key != "gate" && key != "task" && key != "commit" {
 			return fmt.Errorf("limits.%s: unknown key", key)
 		}
 		if seen[key] {
@@ -184,8 +185,10 @@ func (l *ProjectLimits) UnmarshalYAML(node *yaml.Node) error {
 		}
 		if key == "gate" {
 			l.Gate = &d
-		} else {
+		} else if key == "task" {
 			l.Task = &d
+		} else {
+			l.Commit = &d
 		}
 	}
 	return nil

@@ -686,20 +686,3 @@ func TestRemoteThreadsLeftToHost(t *testing.T) {
 
 // TestGateTaskReadingMessageStaysHere: a heavy gate task that reads the
 // commit message file stays here, where the file is.
-func TestGateTaskReadingMessageStaysHere(t *testing.T) {
-	state := t.TempDir()
-	out := filepath.Join(state, "out")
-	f, host := remoteRepo(t, 8, `  msg:
-    heavy: true
-    run: [[sh, -c, 'cat "$GRAFT_COMMIT_MESSAGE_FILE" >> `+out+`']]
-`)
-	f.write(".graft.yaml", f.read(".graft.yaml")+"gate: [{task: msg}]\n")
-	calm(t, host)
-	f.write("a.txt", "a\n")
-	if got := f.mustGraft("commit", "-m", "feat: a"); !strings.Contains(got, "graft: msg: heavy, on this machine: the commit message file is on this machine") {
-		t.Errorf("commit:\n%s", got)
-	}
-	if got := readFile(t, out); !strings.HasPrefix(got, "feat: a") {
-		t.Errorf("the gate read %q", got)
-	}
-}

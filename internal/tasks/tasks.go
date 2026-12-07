@@ -580,6 +580,15 @@ func (r *Runner) checkLexOutputs(ctx context.Context, codices map[string]bool) e
 	return joined
 }
 
+// CheckLexOutputs checks the lex headers in the supplied staged Markdown paths.
+func (r *Runner) CheckLexOutputs(ctx context.Context, markdown []string) error {
+	codices, err := r.lexOutputCodices(ctx, markdown)
+	if err != nil {
+		return err
+	}
+	return r.checkLexOutputs(ctx, codices)
+}
+
 func lexMainCheckout(repo *gitx.Repo) (string, error) {
 	if repo == nil || repo.Root == "" || repo.GitDir == "" || repo.CommonDir == "" {
 		return "", errors.New("cannot determine the main checkout from git worktree list")

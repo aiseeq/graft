@@ -1,13 +1,13 @@
 # graft
 
 One command line for the development workflow of every repository you work
-in, in place of a Makefile and shell glue. `graft commit` runs the
-project's gate, naming newly added files before it runs, bumps the version,
-stages everything, scans the staged changes
-for secrets and oversized files, commits with the work item key taken from the
-branch name, and pushes to every remote. Hooks installed by `graft init` keep
+in, in place of a Makefile and shell glue. `graft commit` stages changes,
+bumps the version, checks content and lex outputs, commits with the work item
+key taken from the branch name, and pushes to every remote. `graft amend`
+performs the same content checks without pushing. Run `graft gate` for the full
+gate; install and release also run it. Hooks installed by `graft init` keep
 plain `git commit` out while letting git's own merges, rebases and
-cherry-picks through the same gate. Around the commit: project tasks with
+cherry-picks through content checks. Around the commit: project tasks with
 dependencies and locks, background services, a disposable test database,
 pinned tools, the event journal (flags) and a deploy wrapper.
 
@@ -70,7 +70,7 @@ commit:
   conventional: true             # default false: graft commit refuses a subject that is not Conventional Commits
   local_branches: ['nightly/*']  # a plain git commit on these passes the hook after the checks: no gate, version or push
 modules:
-  latest: [github.com/someone/, example.org/team/] # raise these modules before graft commit and graft gate
+  latest: [github.com/someone/, example.org/team/] # raise these modules before graft gate
 remote_heavy:
   host: pc
   up: [scripts/remote.sh, up]
@@ -103,7 +103,7 @@ after the checks (secrets, large files), without the gate and the version
 bump, and nothing is pushed. Merging the branch brings the gate (see Hooks).
 
 `modules.latest` lists Go module and npm git repository path prefixes. Before
-`graft commit` runs its gate and before a manual `graft gate`, graft raises
+`graft gate`, graft raises
 matching Go requirements in tracked `go.mod` files to the latest versions
 visible through the user's Go proxy settings, then tidies the module and
 refreshes an existing vendor tree. Set `modules.foreign_go: true` in the user
@@ -916,11 +916,11 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 
 | Command | What it does |
 |---|---|
-| `graft commit [--no-deps --reason TEXT] -m "fix: ..."` | lock, stage work, gate, stage paths changed when it started, bump patch (version mode `file`), stage bump, checks, commit, run `merge.deps` on trunk when configured, push to every remote |
-| `graft commit --allow-empty -m "chore: link PROJ-123 …"` | gate and push an empty hash-link commit without a version bump |
+| `graft commit [--no-deps --reason TEXT] -m "fix: ..."` | lock, stage work, bump patch (version mode `file`), content checks and staged Markdown lex check, commit, push to every remote; no gate or `merge.deps` |
+| `graft commit --allow-empty -m "chore: link PROJ-123 …"` | content checks and push an empty hash-link commit without a version bump |
 | `graft commit --minor` / `--major` | same with a minor / major bump (version mode `file` only) |
 | `graft commit -F msg.txt` / `-F -` | message from a file / from stdin, byte for byte |
-| `graft amend [--reset-author]` | lock, stage work before the gate, checks, gate, stage paths changed since the amended commit's parent (including the amended commit's files), `ticket.required` on the whole amended commit, checks, `git commit --amend --no-edit`, no push; `--reset-author` sets the author to the current Git identity and permits an author-only amend on a clean tree; without it, a clean tree is refused; restores the original index if the gate or a later step fails or the gate leaves the amended commit as its parent has it, and refuses a commit that is already on a remote unless only on branches in `push.force_with_lease` |
+| `graft amend [--reset-author]` | lock, stage work, content checks and staged Markdown lex check, `git commit --amend --no-edit`; no gate or push; `--reset-author` sets the author to the current Git identity and permits an author-only amend on a clean tree |
 | `graft release` | check authors and committers of commits not included in any reachable version tag against `release.authors` when set; refuse a HEAD no remote has yet; push the current branch to the remotes whose branch lacks HEAD (one fast-forwarded to pushed work), tag HEAD with the version, push the tag to every remote |
 | `graft release --patch` / `--minor` / `--major` | in version mode `file`, bump, commit and tag that version in one step: on a clean tree whose HEAD carries no version tag yet, the commit holds only the version files (no module raise) and needs no work item; in `git-tag` mode `--patch` is the default |
 | `graft release --version X.Y.Z` | choose the exact next tag (version mode `git-tag` only) |
@@ -1034,9 +1034,9 @@ not above the trunk's, graft adds a patch bump. The result tree and
 `.graft.yaml` drive the gate and dependencies; `--no-deps` skips only
 `merge.deps` and requires a printed `--reason TEXT`.
 
-`graft commit` on the trunk also runs `merge.deps` after the gate and local
-commit, before pushing; a failure keeps the commit local.
-`--no-deps --reason TEXT` skips them with a printed reason.
+`graft commit` never runs `merge.deps`, including on trunk. `graft merge`
+runs those tasks before push; `--no-deps --reason TEXT` skips them with a
+printed reason.
 
 Dirty work, unfinished Git operations, local trunk commits absent from the
 remote, an unsupported version tag/build branch, failed checks and failed
@@ -1060,17 +1060,14 @@ refused with the form that works: `graft -C <directory> <command> …`.
 
 On a first commit with no remote, `graft commit` reports the configured `user.email` (or says when it is unset or empty) and suggests adding a remote then running `graft amend --reset-author` if it is wrong. That amend also works on the clean tree left by the commit.
 
-When the commit message or branch names a Jira key in a configured
-`release_notes.jira` project, `graft commit` checks the issue before committing
-and prints a hint if it belongs to someone else. It also hints when deploying
-to a configured target would move a non-subtask issue to another status; Jira
-unavailable or slow produces a one-line notice and does not stop the commit.
+When merging, Jira hints inspect the messages of commits entering trunk before
+the push. Jira unavailable or slow produces a warning and does not stop merge.
 
-When `.graft.yaml` configures `merge.deps`, a trunk commit runs those tasks
-after the gate and local commit, before pushing. A failed task leaves the
-commit local; fix it and run `graft commit` again, or move the work to a branch
-and run `graft merge`. `--no-deps --reason TEXT` skips the tasks and prints the
-reason.
+`graft commit` accepts `--no-deps` and `--reason` only for compatibility and
+prints one notice that it no longer runs `merge.deps`. `graft merge` runs
+those tasks when configured. Ordinary commits and amends run content checks;
+the full gate is `graft gate`, and also runs as part of `graft install` and
+`graft release`.
 
 1. Read the message (`-m`, repeatable, one paragraph each; `-F file`; `-F -`).
    An empty message is refused: there is no default subject. Warn when the
@@ -1098,25 +1095,10 @@ reason.
    at least one such target), and so does every commit on a
    branch in `ticket.skip_branches`. The ticket check uses the staged result
    after the gate, including files the gate writes.
-4. Stage the work tree with `git add -A`, then run the gate. This makes new
-   files visible to gate steps through `git ls-files`. Before the gate starts,
-   graft prints the names of newly added files (up to five, then a count and
-   the first five). The staged changes are then checked as in step 6, version
-   drift aside: what the checks refuse is refused before the gate waits for the
-   machine, even where a gate step would rewrite the file (run that step
-   first). If they or the gate fail, graft restores the index to its state
-   before the command; work tree changes remain.
-   After the gate, graft stages the paths that were changed when it started,
-   as the gate left them. For an amend, this includes every path changed by
-   the amended commit, measured against its parent. Paths first changed while
-   the gate ran stay out of the commit so another writer's work is not committed
-   before it was gated. A HEAD that moved while the gate ran, as a merge beside
-   graft moves it, stops the command with both named: the gate checked the old
-   HEAD. What the work tree still holds is then staged on it (a commit made
-   beside graft takes what was staged, a reset can drop it), the version files
-   follow it, and a commit or a release can run again where the work belongs.
-   An amend run again would take the commit that came in for its own: make a
-   commit of its own instead.
+4. Stage the work tree with `git add -A`; new files are listed before checks.
+   Ordinary commit runs content checks and `lex check` on staged Markdown.
+   It does not run the gate or wait for the machine.
+
 5. Bump the version file and every file synced with it, except on a branch
    in `version.skip_branches` (`--minor` and `--major` are refused there; use
    `graft release --minor` on the branch the work is merged into).
@@ -1125,9 +1107,9 @@ reason.
    (`--minor` and `--major` are refused there too). A fourth part anywhere
    else, left by a merge from such a branch, is refused: put back the version
    the branch had.
-6. Stage the version bump paths, then check the staged changes, with what the
-   gate wrote (secrets, binaries, sizes, version drift, and in a public
-   repository private names in the added lines and the message). A failure restores the version files and stops.
+6. Stage the version bump paths and run content checks: secrets, binaries,
+   sizes, version drift, and in a public repository private names in additions
+   and the message. A failure restores the version files and stops.
 7. Commit. The message is kept verbatim (`--cleanup=verbatim`): `$`, quotes,
    backticks and lines starting with `#` survive. When the branch name contains
    a work item key (`ticket.pattern`) and the message does not mention it yet,
@@ -1138,7 +1120,8 @@ reason.
    `ticket` refuse Jira Smart Commit commands in commit messages; change ticket
    transitions and comments in the ticket itself.
 8. Push to each remote in turn, with `--force-with-lease` on a branch in
-   `push.force_with_lease`. A failing remote does not stop the others; the
+   `push.force_with_lease`. A push still running after 60 seconds prints `graft: push to <remote> is
+   taking longer than 60s; still waiting` and continues to wait for completion. A failing remote does not stop the others; the
    summary names every failure with the command to retry, and the exit status
    is non-zero.
 
@@ -1169,15 +1152,14 @@ commit through unchecked.
 
 - **pre-commit**: lets graft's own commits through (graft already ran
   everything). For a commit git's machinery drives (merge, rebase, cherry-pick,
-  revert) it runs the checks and the gate. A hand-written `git commit` is
+  revert) it runs content checks; run `graft gate` for the full gate. A hand-written `git commit` is
   refused with the graft commands this project's config allows, except on a
   branch of the user config's `commit.local_branches`, where it runs the
   checks alone.
 - **prepare-commit-msg**: adds the `Worker` trailers to a message git
   commits itself (`git commit`, a merge, `git merge --squash`).
-- **post-merge**: after a real merge commit (one with a second parent) it runs
-  the gate. A merge without text conflicts can still break the build; the hook
-  says so and points at `graft amend`. Fast-forwards are not gated.
+- **post-merge**: prints a reminder to run `graft gate` before push and before
+  `graft merge`. Fast-forwards also receive the reminder.
 
 `graft init` rewrites shims an older graft wrote. It refuses to overwrite hooks it did not
 write and to repoint a
@@ -1332,7 +1314,7 @@ version:
   # reason: ...                 # mode none: why the project has no version; without it every
                                 # graft commit warns. git-tag mode without a version tag warns
                                 # too, until graft release tags the first (v0.1.0)
-  tag_on_commit: false          # file mode: tag every commit v<version> and push the tag
+  tag_on_commit: false          # graft commit ignores this; graft release creates version tags
   skip_branches: ['w/*']        # file mode: commits on these branches leave the version alone;
                                 # after merging, use graft release --minor (or another step)
   build_branches: ['hotfix/*', 'release/*']  # file mode: commits here bump a fourth part, 1.2.3.1
@@ -2083,12 +2065,14 @@ path the same way. Ambiguous matches remain separate as `name (?)`.
 Under the table a line `over the limit: <task> takes 1m12s by median without
 waits, above 1m0s (user config limits.gate)` marks the gate over
 `limits.gate` and any other task over `limits.task`: project values override
-user config, which overrides the built-in defaults (1m and 8m). The line names
+user config, which overrides the built-in defaults (1m for `limits.gate`, 8m for
+`limits.task` and 10s for `limits.commit`). `limits.gate` is the limit for `graft gate`; `limits.commit`
+applies to `graft commit` and `graft amend`. The line names
 the source. The median covers runs without waits for load or locks; the 10
 farthest over show, the rest counted. `--max-load` leaves busy-machine runs out.
 
-A run says so itself as it ends: when graft's outermost task (the gate of
-`graft commit`, `graft <task>`, `graft exec`) took longer than its limit
+A run says so itself as it ends: when graft's outermost task (`graft gate`, `graft commit`, `graft amend`,
+`graft <task>`, `graft exec`) took longer than its limit
 without its waits, graft prints `graft: over the limit: merge took 9m12s
 without waits, above 8m0s (user config limits.task)` after it, failed or
 not. Inner tasks and deps count in the outermost.
@@ -2433,7 +2417,7 @@ zone, as PostgreSQL itself reads it.
 
 The flag is meant to be looked at daily, and graft takes that look for whoever
 forgot it: once a day per repository and environment, a command of the
-project that succeeded (`graft commit` after its push, a task, `graft exec`,
+project that succeeded (a task, `graft exec`,
 `graft stats` and the like) prints, on stderr, the flag of `flags.default_env`,
 and `graft deploy` (after a deploy that succeeded) the flag of the target's
 environment, in one line. Help, guide, `--version`, `graft flags`, the hooks
@@ -2987,7 +2971,8 @@ The release notes of a deploy see only its own commits: the first deploy
 of a target, an item whose last commit went out earlier, a parent whose
 commits all name its subtasks get no move. `release_notes.sweep` on a
 target reconciles the items with the commits the target runs, after each
-deploy to it, once a day after a `graft commit`, and on `graft deploy sweep
+deploy to it, once a day after an eligible graft command (not after `graft commit` or
+`graft amend`), and on `graft deploy sweep
 <target> [--apply]`:
 
 Commits found on another branch are also checked against the trunk by content.
@@ -3466,8 +3451,8 @@ that must be direct deps of the frozen target, its required target, or a
 top-level gate step, and must not be nested in any other task those deps or
 gate steps run: a task that a gate step depends on has to come out of that step
 and become a gate step of its own or a direct dep of a target. They run in configured order and failures warn and are
-recorded during deploys to either target and the `graft commit` gate on the
-frozen branch. Without this setting, deploy behavior is unchanged.
+recorded during deploys to either target and merges. Without this setting,
+deploy behavior is unchanged.
 
 For example, with `release_notes.jira.project_keys: [PROJ]`, configure both
 targets with `deployed_sha`, set `approved_release.prefix: "Product "` on the
@@ -3499,7 +3484,7 @@ their type is in `freeze.types`. Use `graft deploy --past-freeze 'reason'
 <required target>` to pass any of these checks; graft warns and records the
 bypass. A hotfix still follows the configured hotfix checks and is recorded
 in the freeze journal. Advisory tasks run on the frozen branch during deploy
-and at the `graft commit` gate; failures warn and are recorded without stopping
+and during `graft merge`; failures warn and are recorded without stopping
 the operation. A successful deploy of the frozen branch to the release target
 removes the freeze and journal tags from every remote only after `deployed_sha`
 and the release page journal succeed. If approval collection fails, the page

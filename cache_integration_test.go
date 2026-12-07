@@ -251,26 +251,3 @@ func TestTaskCacheRefusesSideEffects(t *testing.T) {
 // TestTaskCacheInTheGate: the gate of a commit skips a check that passed on
 // the tree being committed; a task that reads the commit message runs for a
 // new message.
-func TestTaskCacheInTheGate(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "out.txt")
-	f, _ := statsRepo(t, "cache_exclude: [notes.txt]\ngate:\n  - task: verify\n  - task: message\ntasks:\n"+
-		"  verify:\n    cache: tree\n    run: ["+helperStep("append", out, "verify")+"]\n"+
-		"  message:\n    cache: tree\n    run: ["+helperStep("copyenv", "GRAFT_COMMIT_MESSAGE_FILE", out+".msg")+"]\n")
-	f.write("a.txt", "a\n")
-	f.mustGraft("verify")
-	got := f.mustGraft("commit", "-m", "feat: one")
-	if !strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
-		t.Errorf("first commit:\n%s", got)
-	}
-	f.write("notes.txt", "n\n")
-	got = f.mustGraft("commit", "-m", "feat: two")
-	if !strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
-		t.Errorf("second commit, a new message on the same tree:\n%s", got)
-	}
-	if data, _ := os.ReadFile(out); string(data) != "verify\n" {
-		t.Errorf("verify ran %q", data)
-	}
-	if data, _ := os.ReadFile(out + ".msg"); !strings.Contains(string(data), "feat: two") {
-		t.Errorf("message saw %q", data)
-	}
-}

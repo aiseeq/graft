@@ -23,24 +23,24 @@ import (
 	"github.com/aiseeq/graft/v2/internal/version"
 )
 
-// Amend folds the work tree into the last commit through the same gate and
-// checks as a new commit, keeping its message. With resetAuthor it also allows
+// Amend folds the work tree into the last commit after content checks, keeping
+// its message. With resetAuthor it also allows
 // an author-only amend on a clean tree. It does not push: the commit it rewrites
 // is unpublished, or published only on branches rewritten by design
 // (push.force_with_lease).
-func (a *App) Amend(ctx context.Context, resetAuthor bool) error {
+func (a *App) Amend(ctx context.Context, resetAuthor bool) (retErr error) {
 	repo, cfg, err := a.open()
 	if err != nil {
 		return err
 	}
-	if err := a.waitRush(ctx, repo.Root, "amend"); err != nil {
-		return err
-	}
-	return a.withLock(ctx, commitLock(repo, cfg), cfg, "graft amend", func() error {
+	light := a.startLightStats("amend", repo)
+	defer func() { light.finish(retErr) }()
+	err = a.withLock(ctx, commitLock(repo, cfg), cfg, "graft amend", func() error {
+		light.mark("lock")
 		if err := checkAmendable(repo, cfg, resetAuthor); err != nil {
 			return err
 		}
-		message, ticketed, branch, err := amendMessage(repo, cfg)
+		message, ticketed, _, err := amendMessage(repo, cfg)
 		if err != nil {
 			return err
 		}
@@ -52,30 +52,17 @@ func (a *App) Amend(ctx context.Context, resetAuthor bool) error {
 		if err != nil {
 			return err
 		}
-		index, start, err := stageCommitStart(repo, base, head)
+		index, _, err := stageCommitStart(repo, base, head)
 		if err != nil {
 			return err
+		}
+		if a.lightStats != nil {
+			a.lightStats.mark("stage")
 		}
 		// The amended commit follows HEAD's parent: undoing part of HEAD is
 		// no revert.
 		parent, err := repo.Parent("HEAD")
 		if err != nil {
-			return errors.Join(err, restoreIndex(index))
-		}
-		if err := checksBeforeGate(ctx, repo, cfg, message, parent, index.head, amendAgain, a.Stderr); err != nil {
-			return errors.Join(err, restoreIndex(index))
-		}
-		frozen, advisoryFailed, err := a.gateForMessage(ctx, repo, cfg, branch, message)
-		if err != nil {
-			return errors.Join(err, restoreIndex(index))
-		}
-		if err := a.stageGateChanges(repo, start, "amend", index.head, amendAgain); err != nil {
-			return errors.Join(err, restoreIndex(index))
-		}
-		if empty, err := stagedIs(repo, base); err != nil || empty {
-			if err == nil {
-				err = errGateEmptiedAmend
-			}
 			return errors.Join(err, restoreIndex(index))
 		}
 		if err := a.checkAmended(ctx, repo, cfg, message, ticketed, base, parent, index.head); err != nil {
@@ -91,8 +78,13 @@ func (a *App) Amend(ctx context.Context, resetAuthor bool) error {
 		if err != nil {
 			return errors.Join(err, restoreIndex(index))
 		}
-		return a.finishAmend(repo, cfg, message, frozen, strings.TrimSpace(previousHead), advisoryFailed, index, resetAuthor)
+		err = a.finishAmend(repo, cfg, message, nil, strings.TrimSpace(previousHead), nil, index, resetAuthor)
+		if a.lightStats != nil {
+			a.lightStats.mark("commit")
+		}
+		return err
 	})
+	return err
 }
 
 // checkAmended checks the amended commit whole, against its parent.
@@ -108,7 +100,31 @@ func (a *App) checkAmended(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	if err := checkHeadStayed(repo, head, amendAgain); err != nil {
 		return err
 	}
-	return checksErr
+	if checksErr != nil {
+		return checksErr
+	}
+	if a.lightStats != nil {
+		a.lightStats.mark("checks")
+	}
+	changed, err := repo.Git("diff", "--cached", "--name-only", "--diff-filter=d")
+	if err != nil {
+		return err
+	}
+	var markdown []string
+	for path := range strings.SplitSeq(changed, "\n") {
+		if strings.HasSuffix(strings.ToLower(path), ".md") {
+			markdown = append(markdown, path)
+		}
+	}
+	if len(markdown) > 0 {
+		if err := a.runner(repo, cfg).CheckLexOutputs(ctx, markdown); err != nil {
+			return err
+		}
+		if a.lightStats != nil {
+			a.lightStats.mark("lex check")
+		}
+	}
+	return nil
 }
 
 func (a *App) finishAmend(repo *gitx.Repo, cfg *config.Config, message string, frozen *activeFreeze, previousHead string, advisoryFailed []string, index savedIndex, resetAuthor bool) error {

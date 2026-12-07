@@ -7,6 +7,28 @@ import (
 	"testing"
 )
 
+func TestLightReleaseGateRefusesChangesAndRestoresVersion(t *testing.T) {
+	f := fileReleaseRepo(t, false, "gate:\n  - sh: 'printf gate-edit > tracked.txt'\n")
+	f.write("tracked.txt", "before\n")
+	f.git("add", "tracked.txt")
+	f.mustPlainCommit("chore: add tracked file")
+	f.git("push", "-q", "origin", "main")
+	version := f.read("VERSION")
+	out, code := f.graft("", "release", "--patch")
+	if code == 0 || !strings.Contains(out, "graft release: the gate changed tracked.txt") {
+		t.Fatalf("release after gate edit: exit %d\n%s", code, out)
+	}
+	if got := f.read("VERSION"); got != version {
+		t.Errorf("VERSION = %q, want restored %q", got, version)
+	}
+	if got := f.read("tracked.txt"); got != "gate-edit" {
+		t.Errorf("gate edit = %q, want preserved in worktree", got)
+	}
+	if _, code := f.tryGit("show-ref", "--verify", "--quiet", "refs/tags/v0.7.1"); code == 0 {
+		t.Error("release created a tag after the gate changed a tracked file")
+	}
+}
+
 func fileReleaseRepo(t *testing.T, tagOnCommit bool, gate string) *fixture {
 	t.Helper()
 	config := "schema: 1\nversion:\n  mode: file\n  skip_branches: ['feature/*', 'fix/*']\n  build_branches: ['build/*']\n  sync: [{path: package.json, format: json, key: [version]}]\n"

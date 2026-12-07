@@ -10,101 +10,15 @@ import (
 
 // headMovesRepo is a repository whose gate runs steps, with a branch side one
 // commit ahead of the current one for a step to merge while the gate runs.
-func headMovesRepo(t *testing.T, gate string) (*fixture, string) {
-	t.Helper()
-
-	f := newRepo(t, map[string]string{
-		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate:\n" + gate,
-		"base.txt":    "base\n",
-	})
-	f.git("-c", "core.hooksPath=/dev/null", "add", "-A")
-	f.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "chore: base")
-	branch := f.git("symbolic-ref", "--short", "HEAD")
-	f.git("checkout", "-q", "-b", "side")
-	f.write("side.txt", "side\n")
-	f.git("-c", "core.hooksPath=/dev/null", "add", "-A")
-	f.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "feat: side")
-	tip := f.git("rev-parse", "HEAD")
-	f.git("checkout", "-q", branch)
-	return f, tip
-}
-
 // checkHeadMovedRefusal checks that a command the merge overtook says so and
 // nothing else, and leaves the merge in HEAD and the work on top of it.
-func checkHeadMovedRefusal(t *testing.T, f *fixture, out, tip string) {
-	t.Helper()
-	if !strings.Contains(out, "HEAD moved from ") {
-		t.Errorf("output does not say HEAD moved:\n%s", out)
-	}
-	for _, wrong := range []string{"takes back", "left out"} {
-		if strings.Contains(out, wrong) {
-			t.Errorf("output says %q about the merged files:\n%s", wrong, out)
-		}
-	}
-	if got := f.git("rev-parse", "HEAD"); got != tip {
-		t.Errorf("HEAD = %s, want the merged %s", got, tip)
-	}
-	if got := f.read("side.txt"); got != "side\n" {
-		t.Errorf("side.txt = %q, want what the merge brought", got)
-	}
-	if got := f.git("diff", "--cached", "--name-only"); got != "mine.txt" {
-		t.Errorf("staged against the new HEAD: %q, want only the work, no merged file taken back", got)
-	}
-}
-
 // TestCommitRefusesHeadMovedDuringTheGate: a merge another session makes while
 // the gate runs is named as such, and the commit made again goes on top of it.
-func TestCommitRefusesHeadMovedDuringTheGate(t *testing.T) {
-	f, tip := headMovesRepo(t, "  - [git, merge, -q, --ff-only, side]\n")
-	f.write("mine.txt", "mine\n")
-	out, code := f.graft("", "commit", "-m", "feat: mine")
-	if code == 0 {
-		t.Fatalf("the commit went on over a moved HEAD:\n%s", out)
-	}
-	checkHeadMovedRefusal(t, f, out, tip)
-
-	f.mustGraft("commit", "-m", "feat: mine")
-	if got := f.git("rev-parse", "HEAD~1"); got != tip {
-		t.Errorf("the second commit has parent %s, want the merged %s", got, tip)
-	}
-	if got := f.git("diff", "--name-only", "HEAD~1", "HEAD"); got != "mine.txt" {
-		t.Errorf("the second commit changes %q, want mine.txt", got)
-	}
-}
-
 // TestCommitGateFailureOverMovedHeadKeepsTheMerge: a gate that fails after the
 // merge must not put back the index of the old HEAD, which would stage the
 // merge's undoing.
-func TestCommitGateFailureOverMovedHeadKeepsTheMerge(t *testing.T) {
-	f, tip := headMovesRepo(t, "  - [git, merge, -q, --ff-only, side]\n  - [sh, -c, 'exit 3']\n")
-	f.write("mine.txt", "mine\n")
-	out, code := f.graft("", "commit", "-m", "feat: mine")
-	if code == 0 {
-		t.Fatalf("the failed gate let the commit through:\n%s", out)
-	}
-	if got := f.git("rev-parse", "HEAD"); got != tip {
-		t.Errorf("HEAD = %s, want the merged %s", got, tip)
-	}
-	if got := f.git("diff", "--cached", "--name-only"); got != "mine.txt" {
-		t.Errorf("staged against the new HEAD: %q, want only the work:\n%s", got, out)
-	}
-}
-
 // TestAmendRefusesHeadMovedDuringTheGate: amending would replace the merged
 // commit, not the one the gate ran for.
-func TestAmendRefusesHeadMovedDuringTheGate(t *testing.T) {
-	f, tip := headMovesRepo(t, "  - [git, merge, -q, --ff-only, side]\n")
-	f.write("mine.txt", "mine\n")
-	out, code := f.graft("", "amend")
-	if code == 0 {
-		t.Fatalf("the amend went on over a moved HEAD:\n%s", out)
-	}
-	checkHeadMovedRefusal(t, f, out, tip)
-	if strings.Contains(out, "run the command again") || !strings.Contains(out, "graft commit") {
-		t.Errorf("the refusal must send the work to a commit of its own, an amend run again takes the merged commit:\n%s", out)
-	}
-}
-
 // moveHeadBeforeGit runs a git command once, right before the first git call
 // of graft whose arguments hold call: a move no gate step could make.
 func moveHeadBeforeGit(t *testing.T, f *fixture, call, move string) {
@@ -124,63 +38,10 @@ func moveHeadBeforeGit(t *testing.T, f *fixture, call, move string) {
 
 // TestHeadMovedAfterTheGateSteps: HEAD moves past the check after the gate's
 // steps, and the merged files must not read as taken back or left out.
-func TestHeadMovedAfterTheGateSteps(t *testing.T) {
-	for _, tc := range []struct {
-		name, call string
-		args       []string
-	}{
-		{"commit, during the checks", "diff --cached", []string{"commit", "-m", "feat: mine"}},
-		{"commit, before the work tree is read", "--git-path index", []string{"commit", "-m", "feat: mine"}},
-		{"amend, during the checks", "diff --cached", []string{"amend"}},
-		{"amend, before the work tree is read", "--git-path index", []string{"amend"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, tip := headMovesRepo(t, "  - [sh, -c, 'true']\n")
-			moveHeadBeforeGit(t, f, tc.call, "merge -q --ff-only side")
-			f.write("mine.txt", "mine\n")
-			out, code := f.graft("", tc.args...)
-			if code == 0 {
-				t.Fatalf("the command went on over a moved HEAD:\n%s", out)
-			}
-			checkHeadMovedRefusal(t, f, out, tip)
-		})
-	}
-}
-
 // TestCommitRefusesAnotherBranchDuringTheGate: the commit would go on a branch
 // other than the one it names.
-func TestCommitRefusesAnotherBranchDuringTheGate(t *testing.T) {
-	f, _ := headMovesRepo(t, "  - [git, checkout, -q, -b, twin]\n")
-	before := f.git("rev-parse", "HEAD")
-	f.write("mine.txt", "mine\n")
-	out, code := f.graft("", "commit", "-m", "feat: mine")
-	if code == 0 {
-		t.Fatalf("the commit went on over another branch:\n%s", out)
-	}
-	if !strings.Contains(out, "HEAD moved from ") || !strings.Contains(out, " on twin") {
-		t.Errorf("the refusal does not name the branch:\n%s", out)
-	}
-	if got := f.git("rev-parse", "HEAD"); got != before {
-		t.Errorf("HEAD = %s, want it where the gate left it, %s", got, before)
-	}
-}
-
 // TestCommitRefusesHeadBornDuringTheGate: an unborn branch has no commit for
 // the refusal to name, and it says so.
-func TestCommitRefusesHeadBornDuringTheGate(t *testing.T) {
-	f := newRepo(t, map[string]string{
-		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate:\n  - [git, -c, core.hooksPath=/dev/null, commit, -q, --allow-empty, -m, 'chore: first']\n",
-	})
-	f.write("mine.txt", "mine\n")
-	out, code := f.graft("", "commit", "-m", "feat: mine")
-	if code == 0 {
-		t.Fatalf("the commit went on over a born HEAD:\n%s", out)
-	}
-	if !strings.Contains(out, "HEAD moved from no commit on ") {
-		t.Errorf("the refusal does not say HEAD had no commit:\n%s", out)
-	}
-}
-
 // versionedHeadMoves is a file mode repository at 1.2.4, a commit above 1.2.3,
 // whose gate moves HEAD; side, a commit ahead, raises the version to
 // sideVersion when that is given.
