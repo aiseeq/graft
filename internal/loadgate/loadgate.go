@@ -2441,15 +2441,15 @@ type machine struct {
 	// what it gave for the last reading of the machine. rushPass is set when
 	// that reading passed the CPU load limit by it, the machine's threads
 	// taking the task beside rushCores of the rushRecords tasks admitted.
-	rush                     *rushWatch
-	rushState                rushState
-	rushPass                 bool
-	rushRecords              int
-	rushCores                float64
-	meter                    machineMeter
-	lastView                 pressure.Verdict
-	haveView                 bool
-	lastLoggedMeasure        string
+	rush        *rushWatch
+	rushState   rushState
+	rushPass    bool
+	rushRecords int
+	rushCores   float64
+	meter       machineMeter
+	lastView    pressure.Verdict
+	haveView    bool
+
 	lastLoggedExitHatchSince time.Time
 	lastLoggedPriorityNames  string
 	loggedWaitKeys           map[waitReasonIdentity]struct{}

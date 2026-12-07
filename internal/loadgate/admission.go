@@ -197,18 +197,13 @@ func (m *machine) recordWait(ctx context.Context, b busyness, priority bool) {
 	identity := waitReasonIdentity{measure: b.why, key: key}
 	_, seen := m.loggedWaitKeys[identity]
 	now := m.now()
-	measureChanged := b.why != m.lastLoggedMeasure
-	immediate := measureChanged || seriesChanged || priorityNamesChanged || !seen
-	if measureChanged && seen {
-		immediate = seriesChanged || priorityNamesChanged
-	}
+	immediate := seriesChanged || priorityNamesChanged || !seen
 	if !immediate && (identity == m.lastLoggedWaitKey || now.Sub(m.lastLoggedWaitAt) < repeatedWaitKeyInterval) {
 		return
 	}
 	rec := m.admissionRecord(priority)
 	rec.Verdict, rec.Measure, rec.Why = "wait", b.why, b.text
 	m.appendAdmission(rec)
-	m.lastLoggedMeasure = b.why
 	m.lastLoggedExitHatchSince = m.exitHatchSince
 	m.lastLoggedPriorityNames = priorityNames
 	if m.loggedWaitKeys == nil {
