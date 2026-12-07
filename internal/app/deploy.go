@@ -734,7 +734,7 @@ func (a *App) checkTargetRuns(ctx context.Context, r *deployRun, o DeployOptions
 			r.prev = deployed
 		} else if o.Redeploy {
 			if resolveErr != nil {
-				return r.refused(fmt.Errorf("deploy %s --redeploy refused: deployed_sha (%s) does not resolve to a commit: %w, so the target's deployed commit is unknown; restore a commit SHA or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path, resolveErr))
+				return r.refused(fmt.Errorf("deploy %s --redeploy refused: deployed_sha (%s) names a commit that is not available in the local repository: %w; run `git fetch` to fetch it, or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path, resolveErr))
 			}
 			return r.refused(fmt.Errorf("deploy %s --redeploy refused: deployed_sha (%s) does not contain a valid commit SHA, so the target's deployed commit is unknown; restore a commit SHA or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path))
 		}
@@ -778,6 +778,14 @@ func deployedCommit(repo *gitx.Repo, deployed string) (string, bool, error) {
 		return "", false, nil
 	}
 	return resolved, true, nil
+}
+
+func normalizeDeployedCommit(repo *gitx.Repo, deployed string) string {
+	resolved, ok, err := deployedCommit(repo, deployed)
+	if err == nil && ok {
+		return resolved
+	}
+	return deployed
 }
 
 func (a *App) checkTakeBack(r *deployRun, allow bool) error {

@@ -28,6 +28,23 @@ func setupGuardVersion(d *deployFixture, issues map[string][]string) {
 	d.jira.mu.Unlock()
 }
 
+func TestDeployReviewGuardKeepsResolvedPreviousSHA(t *testing.T) {
+	d := reviewGuardFixture(t, []string{"Testing"})
+	setupGuardVersion(d, map[string][]string{"PROJ-1": {"10010"}})
+	previous := d.git("rev-parse", "HEAD")
+	writeFile(t, filepath.Join(d.state, "uat-sha"), strings.ToUpper(previous[:12])+"\n")
+	d.write("guarded.txt", "guarded synthetic work\n")
+	d.mustPlainCommit("feat: PROJ-1 guarded work")
+	d.git("push", "-q", "origin", "HEAD")
+	out, code := d.graft("", "deploy", "--reviewer-agreed", "PROJ-1@anna", "uat")
+	if code != 0 {
+		t.Fatalf("deploy with reviewer agreement: exit %d\n%s", code, out)
+	}
+	if got := d.stateFile("uat-run"); !strings.Contains(got, "prev="+previous+"\n") {
+		t.Fatalf("deploy script previous SHA is not the full resolved SHA %s:\n%s", previous, got)
+	}
+}
+
 func TestDeployReviewGuardRefusesAndRequiresEveryReviewerPair(t *testing.T) {
 	d := reviewGuardFixture(t, []string{"Testing", "In QA"})
 	setupGuardVersion(d, map[string][]string{"PROJ-1": {"10010"}, "PROJ-5": {"10010"}})

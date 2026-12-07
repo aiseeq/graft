@@ -17,6 +17,17 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gittest"
 )
 
+func TestRedeployWithoutDeployedSHARefusesAndMarksNoPrompt(t *testing.T) {
+	r := &deployRun{name: "synthetic", target: &config.DeployTarget{}}
+	err := (&App{}).checkTargetRuns(context.Background(), r, DeployOptions{Redeploy: true})
+	if err == nil || !strings.Contains(err.Error(), "target has no deployed_sha record") {
+		t.Fatalf("checkTargetRuns = %v; want the missing-record redeploy refusal", err)
+	}
+	if !r.noPrompt {
+		t.Fatal("missing-record redeploy refusal did not mark the run noPrompt")
+	}
+}
+
 // A live deploy of the commit a confirm target already runs refuses it
 // without --redeploy, and names in the same refusal what --redeploy would
 // refuse next: here an item of a commit withheld from an earlier release.

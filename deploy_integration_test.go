@@ -2198,6 +2198,15 @@ deploy:
 	}
 
 	reset()
+	writeFile(t, filepath.Join(state, "sha"), strings.ToUpper(base)+"\n")
+	for _, args := range [][]string{{"deploy", "check", "box"}, {"deploy", "box"}} {
+		got, code = f.graft("", args...)
+		if code == 0 || !strings.Contains(got, "box already runs "+short) {
+			t.Errorf("uppercase full SHA, %v: exit %d\n%s", args, code, got)
+		}
+		reset()
+	}
+
 	f.mustGraft("deploy", "--redeploy", "box")
 	if got := readFile(t, out); got != "lint\ndeploy box\n" {
 		t.Errorf("--redeploy ran:\n%s", got)
@@ -2276,6 +2285,12 @@ deploy:
 				t.Errorf("%s exists: actions ran for ref name %q", filepath.Base(p), ref)
 			}
 		}
+	}
+	reset()
+	writeFile(t, filepath.Join(state, "plain-sha"), "0123456789abcdef0123456789abcdef01234567\n")
+	got, code = f.graft("", "deploy", "--redeploy", "plain")
+	if code != 1 || !strings.Contains(got, "not available in the local repository") || !strings.Contains(got, "git fetch") || strings.Contains(got, "restore a commit SHA") {
+		t.Errorf("unfetched commit --redeploy: exit %d\n%s", code, got)
 	}
 	reset()
 	f.mustGraft("deploy", "box")

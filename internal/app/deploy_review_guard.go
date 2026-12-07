@@ -171,6 +171,7 @@ func reviewGuardScope(ctx context.Context, r *deployRun, client *jira.Client) (s
 			return "", nil, fmt.Errorf("review guard: read target deployed_sha: %w", err)
 		}
 		r.prev = current
+		r.prev = normalizeDeployedCommit(r.repo, current)
 	}
 	targetVersion, err := reviewGuardTargetVersion(ctx, r)
 	if err != nil {

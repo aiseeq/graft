@@ -131,6 +131,7 @@ func (a *App) checkDeployed(ctx context.Context, r *deployRun, sudoRefusal error
 		return nil
 	}
 	r.prev = prev
+	r.prev = normalizeDeployedCommit(r.repo, r.prev)
 	if err := a.showDeployed(ctx, r); err != nil {
 		return err
 	}

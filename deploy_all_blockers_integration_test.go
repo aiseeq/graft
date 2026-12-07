@@ -884,35 +884,43 @@ func TestDeployFreezeBranchRefusalReadsRecordWithoutPassword(t *testing.T) {
 // Each --redeploy refusal marks the run before the freeze issue check reads
 // the frozen target's sudo-protected record.
 func TestDeployRedeployRefusalsReadFreezeRecordWithoutPassword(t *testing.T) {
-	d := freezeRepoWith(t, func(state string, q func(string) string) string {
-		return strings.Replace(freezeConfig(state, q), "deployed_sha: {path: "+q("prod-sha")+"}", "deployed_sha: {path: "+q("prod-sha")+", sudo: true}", 1)
-	})
-	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
-	d.fakeSudoScript(t, `[ "$1" = -n ] && shift; [ "$1" = -v ] && exit 0; exec "$@"`)
-	trunk := d.freeze()
-	d.git("switch", "-q", trunk)
-	d.commitFile("late.txt", "feat: PROJ-1 late work")
-	calls := d.fakeSudoScript(t, `case "$*" in "-n "*prod-sha*) echo "sudo: a password is required" >&2; exit 1;; esac
-[ "$1" = -n ] && shift; [ "$1" = -v ] && exit 0; exec "$@"`)
-
-	accSHA := filepath.Join(d.state, "acc-sha")
 	for _, tc := range []struct {
 		name, value string
+		directory   bool
 	}{
-		{"different commit", d.git("rev-parse", "HEAD~1") + "\n"},
-		{"empty record", "\n"},
-		{"ref name", "HEAD\n"},
-		{"unreadable record", ""},
+		{name: "different commit"},
+		{name: "commit not fetched", value: "0123456789abcdef0123456789abcdef01234567\n"},
+		{name: "empty record", value: "\n"},
+		{name: "ref name", value: "HEAD\n"},
+		{name: "unreadable record", directory: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := os.Remove(calls); err != nil && !os.IsNotExist(err) {
-				t.Fatal(err)
+			d := freezeRepoWith(t, func(state string, q func(string) string) string {
+				cfg := strings.Replace(freezeConfig(state, q), "deployed_sha: {path: "+q("prod-sha")+"}", "deployed_sha: {path: "+q("prod-sha")+", sudo: true}", 1)
+				return cfg
+			})
+			d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
+			d.fakeSudoScript(t, `[ "$1" = -n ] && shift; [ "$1" = -v ] && exit 0; exec "$@"`)
+			d.freeze()
+			d.commitFile("late.txt", "fix: PROJ-1 late work on the release branch")
+			if branch := d.git("branch", "--show-current"); !strings.HasPrefix(branch, "release/") {
+				t.Fatalf("test is on %q, want the release branch", branch)
 			}
-			if tc.name == "unreadable record" {
-				if err := os.Remove(accSHA); err != nil {
+			calls := d.fakeSudoScript(t, `case "$*" in "-n "*prod-sha*) echo "sudo: a password is required" >&2; exit 1;; esac
+[ "$1" = -n ] && shift; [ "$1" = -v ] && exit 0; exec "$@"`)
+			writeFile(t, calls, "")
+			accSHA := filepath.Join(d.state, "acc-sha")
+			switch {
+			case tc.name == "different commit":
+				writeFile(t, accSHA, d.git("rev-parse", "HEAD~1")+"\n")
+			case tc.directory:
+				if err := os.Remove(accSHA); err != nil && !os.IsNotExist(err) {
 					t.Fatal(err)
 				}
-			} else {
+				if err := os.Mkdir(accSHA, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			default:
 				writeFile(t, accSHA, tc.value)
 			}
 			out, code := d.graft("", "deploy", "--redeploy", "acc")
@@ -935,7 +943,7 @@ func TestDeployRedeployRefusalsReadFreezeRecordWithoutPassword(t *testing.T) {
 				}
 			}
 			if !checkedFrozenSHA {
-				t.Errorf("freeze record was not checked with sudo -n after the refusal\n%s", out)
+				t.Errorf("freeze record was not checked with sudo -n after the refusal from branch %s\n%s", d.git("branch", "--show-current"), out)
 			}
 		})
 	}
