@@ -258,28 +258,7 @@ func (r *Runner) checkStaticcheckMode(ctx context.Context, module string, forceF
 		env = setEnv(env, key, value)
 	}
 	all, listErr := r.staticcheckPackages(ctx, module, env)
-	fullReason, scanErr := r.staticcheckFullPassReason(module, listErr)
-	if configErr != nil {
-		fullReason = "could not determine whether staticcheck.conf changed: " + configErr.Error()
-	}
-	if configChanged {
-		fullReason = "staticcheck.conf changed"
-	}
-	if scanErr != nil {
-		fullReason = "could not inspect module for //line directives: " + scanErr.Error()
-	}
-	if recordedVersion == "" {
-		fullReason = "no full pass recorded for this staticcheck version"
-	} else if recordedVersion != version {
-		fullReason = fmt.Sprintf("staticcheck version changed (%s → %s)", recordedVersion, version)
-	}
-	if forceFull {
-		fullReason = "forced full pass for equivalence test"
-	}
-	selected, selectionErr := staticcheckChangedPackages(module, changed, all)
-	if selectionErr != nil {
-		fullReason = "could not map changed files to packages: " + selectionErr.Error()
-	}
+	selected, fullReason := r.staticcheckRunSelection(module, changed, all, listErr, configChanged, configErr, recordedVersion, version, forceFull)
 	if fullReason != "" {
 		selected = nil
 	}
@@ -300,11 +279,47 @@ func (r *Runner) checkStaticcheckMode(ctx context.Context, module string, forceF
 	return runErr
 }
 
+func (r *Runner) staticcheckRunSelection(module string, changed map[string]map[int]bool, all staticcheckPackageSet, listErr error, configChanged bool, configErr error, recordedVersion, version string, forceFull bool) ([]string, string) {
+	fullReason, scanErr := r.staticcheckFullPassReason(module, listErr)
+	if configErr != nil {
+		fullReason = "could not determine whether staticcheck.conf changed: " + configErr.Error()
+	}
+	if configChanged {
+		fullReason = "staticcheck.conf changed"
+	}
+	if scanErr != nil {
+		fullReason = "could not inspect module for //line directives: " + scanErr.Error()
+	}
+	if recordedVersion == "" && !configChanged {
+		fullReason = "no full pass recorded for this staticcheck version"
+	} else if recordedVersion != "" && recordedVersion != version && !configChanged {
+		fullReason = fmt.Sprintf("staticcheck version changed (%s → %s)", recordedStaticcheckVersion(recordedVersion), recordedStaticcheckVersion(version))
+	}
+	if forceFull {
+		fullReason = "forced full pass for equivalence test"
+	}
+	selected, err := staticcheckChangedPackages(module, changed, all)
+	if err != nil {
+		fullReason = "could not map changed files to packages: " + err.Error()
+	}
+	return selected, fullReason
+}
+
+func recordedStaticcheckVersion(record string) string {
+	version, _, _ := strings.Cut(record, "\npass:")
+	return version
+}
+
 func (r *Runner) staticcheckVersionState(ctx context.Context, module string) (string, string, string, error) {
 	version, err := r.staticcheckVersion(ctx)
 	if err != nil {
 		return "", "", "", err
 	}
+	fingerprint, err := r.staticcheckPassFingerprint(ctx, module)
+	if err != nil {
+		return "", "", "", err
+	}
+	version += "\npass:" + fingerprint
 	versionPath, err := r.staticcheckVersionRecordPath(ctx, module)
 	if err != nil {
 		return "", "", "", err
@@ -314,6 +329,47 @@ func (r *Runner) staticcheckVersionState(ctx context.Context, module string) (st
 		return "", "", "", err
 	}
 	return version, versionPath, recordedVersion, nil
+}
+
+func (r *Runner) staticcheckPassFingerprint(ctx context.Context, module string) (string, error) {
+	env := os.Environ()
+	for key, value := range r.Config.GoVet.Env {
+		env = setEnv(env, key, value)
+	}
+	dir := filepath.Join(r.Root, filepath.FromSlash(module))
+	goEnv, err := goEnvOutput(ctx, dir, env, "GOVERSION", "GOFLAGS")
+	if err != nil {
+		return "", fmt.Errorf("getting Go toolchain and build tags for staticcheck: %w", err)
+	}
+	repo, err := r.repo()
+	if err != nil {
+		return "", err
+	}
+	files, err := repo.Git("ls-tree", "-r", "--name-only", "-z", "HEAD", "--", filepath.ToSlash(module))
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	_, _ = h.Write(goEnv)
+	for name := range strings.SplitSeq(files, "\x00") {
+		if name == "" || filepath.Base(filepath.FromSlash(name)) != "staticcheck.conf" {
+			continue
+		}
+		content, err := repo.Git("show", "HEAD:"+name)
+		if err != nil {
+			return "", err
+		}
+		if _, err := io.WriteString(h, name+"\x00"); err != nil {
+			return "", fmt.Errorf("hashing staticcheck config path %s: %w", name, err)
+		}
+		if _, err := io.WriteString(h, content); err != nil {
+			return "", fmt.Errorf("hashing staticcheck config content %s: %w", name, err)
+		}
+		if _, err := h.Write([]byte{0}); err != nil {
+			return "", fmt.Errorf("separating staticcheck config fingerprint %s: %w", name, err)
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
 func recordStaticcheckVersionAfterPass(path, version string, fullPass bool, runErr error) error {
@@ -467,60 +523,19 @@ func staticcheckChangedPackages(module string, changed map[string]map[int]bool, 
 
 func (r *Runner) checkStaticcheckOutput(ctx context.Context, module string, selected []string, changed map[string]map[int]bool) error {
 	output, stderr, runErr := r.runStaticcheck(ctx, module, true, selected)
-	dir := filepath.Join(r.Root, filepath.FromSlash(module))
-	var externalPaths []string
-	var parsed parsedStaticcheck
-	var untranslated bool
-	var files map[string]bool
-	var err error
-	if len(changed) > 0 {
-		foreignAbsolute, foreignErr := staticcheckHasForeignAbsolutePath(output, module, r.Root)
-		if foreignErr != nil {
-			return foreignErr
-		}
-		if foreignAbsolute {
-			externalPaths, err = r.staticcheckExternalPaths(ctx, dir)
-		}
-		if err != nil {
-			return staticcheckWithListingError(err, runErr, stderr)
-		}
-		parsed, untranslated, err = parseStaticcheckOutput(output, module, r.Root, nil, changed, externalPaths)
-		if err != nil {
-			return err
-		}
-		if untranslated {
-			files, err = r.staticcheckModuleFiles(ctx, module)
-			if err != nil {
-				return staticcheckWithListingError(err, runErr, stderr)
-			}
-			parsed, untranslated, err = parseStaticcheckOutput(output, module, r.Root, files, changed, externalPaths)
-			if err != nil {
-				return err
-			}
-		}
-	} else {
-		parsed, _, err = parseStaticcheckOutput(output, module, r.Root, nil, changed, nil)
-		if err != nil {
-			return err
-		}
+	parsed, untranslated, files, externalPaths, err := r.parseInitialStaticcheckOutput(ctx, module, output, changed, runErr, stderr)
+	if err != nil {
+		return err
 	}
 	if untranslated {
-		noticeWriter := r.Stderr
-		if noticeWriter == nil {
-			noticeWriter = os.Stderr
-		}
-		fmt.Fprintln(noticeWriter, staticcheckRerunNotice)
+		writeStaticcheckNotice(r, staticcheckRerunNotice)
 		output, stderr, runErr = r.runStaticcheck(ctx, module, false, selected)
 		parsed, untranslated, err = parseStaticcheckOutput(output, module, r.Root, files, changed, externalPaths)
 		if err != nil {
 			return err
 		}
 		if untranslated {
-			writer := r.Stderr
-			if writer == nil {
-				writer = os.Stderr
-			}
-			fmt.Fprintln(writer, staticcheckRerunUntranslatedError)
+			writeStaticcheckNotice(r, staticcheckRerunUntranslatedError)
 			return errors.New(staticcheckRerunUntranslatedError)
 		}
 	}
@@ -530,9 +545,54 @@ func (r *Runner) checkStaticcheckOutput(ctx context.Context, module string, sele
 	}
 	r.printStaticcheckFailure(parsed, runErr != nil, stderr)
 	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 1 && strings.TrimSpace(stderr) == "" && len(parsed.nonSA) == 0 && len(parsed.findings) > 0 {
+			return errStaticcheckFindings
+		}
 		return fmt.Errorf("running staticcheck (exit %d): %w", exitCode, runErr)
 	}
 	return errStaticcheckFindings
+}
+
+func (r *Runner) parseInitialStaticcheckOutput(ctx context.Context, module string, output []byte, changed map[string]map[int]bool, runErr error, stderr string) (parsedStaticcheck, bool, map[string]bool, []string, error) {
+	dir := filepath.Join(r.Root, filepath.FromSlash(module))
+	var externalPaths []string
+	var parsed parsedStaticcheck
+	var untranslated bool
+	var files map[string]bool
+	var err error
+	if len(changed) > 0 {
+		foreignAbsolute, foreignErr := staticcheckHasForeignAbsolutePath(output, module, r.Root)
+		if foreignErr != nil {
+			return parsedStaticcheck{}, false, nil, nil, foreignErr
+		}
+		if foreignAbsolute {
+			externalPaths, err = r.staticcheckExternalPaths(ctx, dir)
+		}
+		if err != nil {
+			return parsedStaticcheck{}, false, nil, nil, staticcheckWithListingError(err, runErr, stderr)
+		}
+		parsed, untranslated, err = parseStaticcheckOutput(output, module, r.Root, nil, changed, externalPaths)
+		if err != nil {
+			return parsedStaticcheck{}, false, nil, nil, err
+		}
+		if untranslated {
+			files, err = r.staticcheckModuleFiles(ctx, module)
+			if err != nil {
+				return parsedStaticcheck{}, false, nil, nil, staticcheckWithListingError(err, runErr, stderr)
+			}
+			parsed, untranslated, err = parseStaticcheckOutput(output, module, r.Root, files, changed, externalPaths)
+			if err != nil {
+				return parsedStaticcheck{}, false, nil, nil, err
+			}
+		}
+	} else {
+		parsed, _, err = parseStaticcheckOutput(output, module, r.Root, nil, changed, nil)
+		if err != nil {
+			return parsedStaticcheck{}, false, nil, nil, err
+		}
+	}
+	return parsed, untranslated, files, externalPaths, nil
 }
 
 func writeStaticcheckNotice(r *Runner, message string) {
@@ -802,7 +862,7 @@ func parseStaticcheckOutput(output []byte, module, root string, moduleFiles map[
 		if err != nil {
 			return parsedStaticcheck{}, false, err
 		}
-		if diagnostic.Location.File != "" && !own && !isExternalGoPath(diagnostic.Location.File, externalPaths) {
+		if strings.HasSuffix(strings.ToLower(diagnostic.Location.File), ".go") && !own && !isExternalGoPath(diagnostic.Location.File, externalPaths) {
 			untranslated = true
 		}
 		parsed.diagnosticLines = append(parsed.diagnosticLines, line)
