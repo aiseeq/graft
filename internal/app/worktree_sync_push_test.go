@@ -149,6 +149,116 @@ func TestWorktreeSyncPushConflictHintNamesRetry(t *testing.T) {
 	}
 }
 
+func TestWorktreeSyncConflictHintReflectsWhetherBranchCanBePushed(t *testing.T) {
+	tests := []struct {
+		name     string
+		prepare  func(*syncPushFixture)
+		wantPush bool
+	}{
+		{
+			name: "unpublished branch",
+			prepare: func(f *syncPushFixture) {
+				f.git(f.work, "checkout", "-q", "-b", "feature")
+				if err := os.WriteFile(filepath.Join(f.work, "base"), []byte("feature edit\n"), 0o600); err != nil {
+					f.t.Fatal(err)
+				}
+				f.git(f.work, "add", "base")
+				f.git(f.work, "commit", "-q", "-m", "feature edit")
+				f.git(f.work, "checkout", "-q", "main")
+				if err := os.WriteFile(filepath.Join(f.work, "base"), []byte("main edit\n"), 0o600); err != nil {
+					f.t.Fatal(err)
+				}
+				f.git(f.work, "add", "base")
+				f.git(f.work, "commit", "-q", "-m", "main edit")
+				f.git(f.work, "push", "-q", "origin", "main")
+				f.git(f.work, "checkout", "-q", "feature")
+			},
+		},
+		{
+			name: "trunk main",
+			prepare: func(f *syncPushFixture) {
+				f.preparePushConflict()
+				f.git(f.work, "checkout", "-q", "main")
+				f.git(f.work, "reset", "--hard", "-q", "origin/main~1")
+				if err := os.WriteFile(filepath.Join(f.work, "base"), []byte("local main edit\n"), 0o600); err != nil {
+					f.t.Fatal(err)
+				}
+				f.git(f.work, "add", "base")
+				f.git(f.work, "commit", "-q", "-m", "local main edit")
+			},
+		},
+		{
+			name: "tracks origin main",
+			prepare: func(f *syncPushFixture) {
+				f.preparePushConflict()
+				f.git(f.work, "branch", "--set-upstream-to=origin/main", "feature")
+			},
+		},
+		{
+			name:     "published feature",
+			prepare:  func(f *syncPushFixture) { f.preparePushConflict() },
+			wantPush: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newSyncPushFixture(t, false)
+			tt.prepare(f)
+			err := (&App{Dir: f.work, Stdout: io.Discard, Stderr: io.Discard}).WorktreeSync(context.Background(), WorktreeSyncOptions{})
+			if err == nil || !strings.Contains(err.Error(), "a commit of the branch conflicts") {
+				t.Fatalf("sync error = %v, want rebase conflict", err)
+			}
+			gotPush := strings.Contains(err.Error(), "graft worktree sync --push")
+			if gotPush != tt.wantPush {
+				t.Fatalf("sync conflict error = %v, want sync --push hint: %v", err, tt.wantPush)
+			}
+		})
+	}
+}
+
+func TestWorktreeSyncConflictHintOmitsUnusablePush(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(*syncPushFixture) string
+	}{
+		{
+			name: "gone upstream",
+			prepare: func(f *syncPushFixture) string {
+				f.preparePushConflict()
+				f.git(f.work, "push", "-q", "--delete", "origin", "feature")
+				return "main"
+			},
+		},
+		{
+			name: "trunk selected by sha",
+			prepare: func(f *syncPushFixture) string {
+				f.preparePushConflict()
+				f.git(f.work, "checkout", "-q", "main")
+				f.git(f.work, "reset", "--hard", "-q", "origin/main~1")
+				if err := os.WriteFile(filepath.Join(f.work, "base"), []byte("local main edit\n"), 0o600); err != nil {
+					f.t.Fatal(err)
+				}
+				f.git(f.work, "add", "base")
+				f.git(f.work, "commit", "-q", "-m", "local main edit")
+				return f.git(f.work, "rev-parse", "origin/main")
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newSyncPushFixture(t, false)
+			trunk := tt.prepare(f)
+			err := (&App{Dir: f.work, Stdout: io.Discard, Stderr: io.Discard}).WorktreeSync(context.Background(), WorktreeSyncOptions{Trunk: trunk})
+			if err == nil || !strings.Contains(err.Error(), "a commit of the branch conflicts") {
+				t.Fatalf("sync error = %v, want rebase conflict", err)
+			}
+			if strings.Contains(err.Error(), "graft worktree sync --push") {
+				t.Fatalf("sync conflict error gives unusable push hint: %v", err)
+			}
+		})
+	}
+}
+
 func TestWorktreeSyncPushAfterManualContinueUsesOriginalLease(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	f.preparePushConflict()

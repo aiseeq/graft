@@ -407,7 +407,25 @@ func worktreeSyncBranchIsPushed(repo *gitx.Repo, branch, trunk string, remotes [
 		return false
 	}
 	remote, remoteBranch, _, err := worktreeBranchUpstream(repo, branch)
-	return err == nil && remote != "" && remoteBranch == branch
+	if err != nil || remote == "" || remoteBranch != branch {
+		return false
+	}
+	exists, err := repo.RefExists("refs/remotes/" + remote + "/" + remoteBranch)
+	if err != nil || !exists {
+		return false
+	}
+	// A SHA can select the remote's trunk without resolving to a branch name.
+	// Do not suggest pushing a branch that tracks that remote's default branch.
+	for _, candidateRemote := range remotes {
+		if candidateRemote != remote {
+			continue
+		}
+		target, err := repo.Git("symbolic-ref", "--quiet", "refs/remotes/"+candidateRemote+"/HEAD")
+		if err == nil && strings.TrimSpace(target) == "refs/remotes/"+remote+"/"+remoteBranch {
+			return false
+		}
+	}
+	return true
 }
 
 func worktreeSyncRebaseConflictError(trunk string, rebaseErr error, pushAfterContinue bool) error {

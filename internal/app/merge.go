@@ -1578,6 +1578,13 @@ func validateLocalMergeUpstream(repo *gitx.Repo, name, local, trunkRef string) e
 		if wasPublished {
 			return fmt.Errorf("local source branch %s was rewritten after push and diverged from %s; run graft worktree sync --push first", name, upstream)
 		}
+		branchLog, err := repo.Git("reflog", "show", "--format=%H", local)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(branchLog) == "" {
+			return fmt.Errorf("local source branch %s is behind or diverged from %s and its reflog has no history to identify why; if it is only behind, pull first; if it was rewritten after push, run graft worktree sync --push first", name, upstream)
+		}
 		return fmt.Errorf("local source branch %s is behind or diverged from %s; pull first", name, upstream)
 	}
 	return nil
