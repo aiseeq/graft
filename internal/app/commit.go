@@ -285,38 +285,111 @@ func (a *App) commit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, p
 	}
 	plan.head = head
 	a.warnFirstCommitWithoutRemote(repo, plan)
+	skipped, err := saveSkipWorktree(repo)
+	if err != nil {
+		return err
+	}
 	index, backup, frozen, advisoryFailed, err := a.stageCommit(ctx, repo, cfg, &plan)
 	if err != nil {
 		return err
 	}
+	rollbackJournal := a.prepareCommitJournal(ctx, repo, plan)
 	undo := func(cause error) error {
-		return errors.Join(cause, restoreVersion(repo, backup, plan.head), restoreIndex(index))
-	}
-	if err := a.checkCommitContents(ctx, repo, cfg, plan, backup, undo); err != nil {
-		return err
+		var rollbackErr error
+		if rollbackJournal != nil {
+			rollbackErr = rollbackJournal()
+		}
+		return errors.Join(cause, rollbackErr, restoreVersion(repo, backup, plan.head), restoreIndex(index))
 	}
 	msg, err := a.withWorkers(repo, cfg, plan.message)
 	if err != nil {
 		return undo(err)
 	}
+	snapshot, snapshotTree, closeSnapshot, err := snapshotCommitIndex(repo)
+	if err != nil {
+		return undo(err)
+	}
+	defer closeSnapshot()
+	plan.message = msg
+	if err := a.checkCommitContents(ctx, snapshot, cfg, plan, backup, undo); err != nil {
+		return err
+	}
 	if err := checkHeadStayed(repo, plan.head, commitAgain); err != nil {
 		return errors.Join(undo(err), restageOverHead(repo))
 	}
-	rollbackJournal := a.prepareCommitJournal(ctx, repo, plan)
 	args := []string{"commit", "--cleanup=verbatim", "-F", "-"}
 	if plan.allowEmpty {
 		args = append(args, "--allow-empty")
 	}
-	if _, err := repo.GitInput(strings.NewReader(msg), markerEnv, args...); err != nil {
-		if rollbackJournal != nil {
-			err = errors.Join(err, rollbackJournal())
-		}
+	if _, err := snapshot.GitInput(strings.NewReader(msg), markerEnv, args...); err != nil {
 		return undo(err)
+	}
+	if err := syncIndexAfterSnapshotCommit(repo, snapshotTree, skipped); err != nil {
+		return fmt.Errorf("commit made, but restoring later staged changes failed: %w", err)
 	}
 	if a.lightStats != nil {
 		a.lightStats.mark("commit")
 	}
 	return a.finishCommit(ctx, repo, cfg, plan, frozen, advisoryFailed)
+}
+
+// snapshotCommitIndex freezes the staged tree used by checks and the commit.
+// Writers that update the ordinary index after this point cannot change it.
+func snapshotCommitIndex(repo *gitx.Repo) (*gitx.Repo, string, func(), error) {
+	f, err := os.CreateTemp("", "graft-commit-index-")
+	if err != nil {
+		return nil, "", func() {}, fmt.Errorf("creating a commit index snapshot: %w", err)
+	}
+	path := f.Name()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return nil, "", func() {}, fmt.Errorf("closing a commit index snapshot: %w", err)
+	}
+	cleanup := func() { _ = os.Remove(path) }
+	data, err := os.ReadFile(filepath.Join(repo.GitDir, "index"))
+	if err != nil {
+		cleanup()
+		return nil, "", func() {}, fmt.Errorf("reading the staged index snapshot: %w", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		cleanup()
+		return nil, "", func() {}, fmt.Errorf("writing the staged index snapshot: %w", err)
+	}
+	snapshot := *repo
+	snapshot.IndexFile = path
+	tree, err := snapshot.Git("write-tree")
+	if err != nil {
+		cleanup()
+		return nil, "", func() {}, fmt.Errorf("writing the staged index snapshot tree: %w", err)
+	}
+	return &snapshot, strings.TrimSpace(tree), cleanup, nil
+}
+
+// syncIndexAfterSnapshotCommit rebases index changes made after the snapshot
+// onto the new HEAD, leaving those paths staged for the next commit.
+func syncIndexAfterSnapshotCommit(repo *gitx.Repo, snapshotTree string, skipped ...[]string) error {
+	liveTree, err := repo.Git("write-tree")
+	if err != nil {
+		return fmt.Errorf("writing the live index tree: %w", err)
+	}
+	patch, err := repo.Git("diff", "--binary", snapshotTree, strings.TrimSpace(liveTree))
+	if err != nil {
+		return fmt.Errorf("listing index changes after the snapshot: %w", err)
+	}
+	if _, err := repo.Git("read-tree", "HEAD"); err != nil {
+		return fmt.Errorf("moving the index to the new HEAD: %w", err)
+	}
+	if len(skipped) != 0 {
+		if err := restoreSkipWorktree(repo, skipped[0]); err != nil {
+			return fmt.Errorf("restoring skip-worktree flags after commit: %w", err)
+		}
+	}
+	if patch != "" {
+		if _, err := repo.GitInput(strings.NewReader(patch), nil, "apply", "--cached", "--binary"); err != nil {
+			return fmt.Errorf("restaging index changes made after the snapshot: %w", err)
+		}
+	}
+	return nil
 }
 
 func (a *App) stageCommit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, plan *commitPlan) (savedIndex, *version.Backup, *activeFreeze, []string, error) {
@@ -866,8 +939,9 @@ func restoreSkipWorktree(repo *gitx.Repo, paths []string) error {
 }
 
 type commitStart struct {
-	tree  string
-	paths map[string]bool
+	tree    string
+	paths   map[string]bool
+	skipped []string
 }
 
 // stageCommitStart stages the initial work tree and records what the gate
@@ -877,13 +951,25 @@ func stageCommitStart(repo *gitx.Repo, base string, head headState) (savedIndex,
 	if err != nil {
 		return index, commitStart{}, err
 	}
-	if _, err := repo.Git("add", "-A"); err != nil {
+	skipped, err := saveSkipWorktree(repo)
+	if err != nil {
+		return index, commitStart{}, errors.Join(fmt.Errorf("saving skip-worktree paths before staging: %w", err), restoreIndex(index))
+	}
+	args := []string{"add", "-A", "--", "."}
+	for _, path := range skipped {
+		args = append(args, ":(exclude,top,literal)"+path)
+	}
+	if _, err := repo.Git(args...); err != nil {
 		return index, commitStart{}, errors.Join(fmt.Errorf("staging the work tree before the gate: %w", err), restoreIndex(index))
+	}
+	if err := restoreSkipWorktree(repo, skipped); err != nil {
+		return index, commitStart{}, errors.Join(fmt.Errorf("restoring skip-worktree flags after staging: %w", err), restoreIndex(index))
 	}
 	start, err := saveCommitStart(repo, base, head.sha != "")
 	if err != nil {
 		return index, commitStart{}, errors.Join(err, restoreIndex(index))
 	}
+	start.skipped = skipped
 	return index, start, nil
 }
 

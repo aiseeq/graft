@@ -1097,8 +1097,7 @@ the full gate is `graft gate`, and also runs as part of `graft install` and
   branch in `ticket.skip_branches`. The ticket check uses the staged result
   after version changes and content checks.
 4. Stage the work tree with `git add -A`; new files are listed before checks.
-   Ordinary commit runs content checks and `lex check` on staged Markdown.
-   It does not run the gate or wait for the machine.
+   Ordinary commit does not run the gate or wait for the machine.
 
 5. Bump the version file and every file synced with it, except on a branch
    in `version.skip_branches` (`--minor` and `--major` are refused there; use
@@ -1108,7 +1107,8 @@ the full gate is `graft gate`, and also runs as part of `graft install` and
    (`--minor` and `--major` are refused there too). A fourth part anywhere
    else, left by a merge from such a branch, is refused: put back the version
    the branch had.
-6. Stage the version bump paths and run content checks: secrets, binaries,
+6. Stage the version bump paths, then run content checks and `lex check` on
+   staged Markdown. The checks cover secrets, binaries,
    sizes, version drift, and in a public repository private names in additions
    and the message. A failure restores the version files and stops.
 7. Commit. The message is kept verbatim (`--cleanup=verbatim`): `$`, quotes,
@@ -1577,9 +1577,9 @@ dotenv_sets:                   # key lists several tasks and services share
   the `.env` file: only the keys listed in `dotenv` and `dotenv_sets`, the
   `env` values, the test database DSN and `GRAFT_VERSION` are added.
   `GRAFT_VERSION` is `graft version --describe`; before the first commit
-  there is none. During `graft commit` and `graft amend`,
-  `GRAFT_COMMIT_MESSAGE_FILE` names a file with the message of the commit
-  being made (the final text, work item key included), for checks that hold
+  there is none. During `graft gate`, `GRAFT_COMMIT_MESSAGE_FILE` names a
+  file with the message of the commit being checked (the final text, work
+  item key included), for checks that hold
   the message to what the change does; it is removed after the checks. Argv
   words see all of them as `${KEY}`.
 - Each work tree gets a golangci-lint cache of its own:

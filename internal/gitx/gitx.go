@@ -43,6 +43,8 @@ type Repo struct {
 	GitDir string
 	// CommonDir is shared by all worktrees of the repository (refs, config).
 	CommonDir string
+	// IndexFile overrides the repository index for isolated staged snapshots.
+	IndexFile string
 }
 
 // ErrNotRepo is returned by Open outside a git work tree.
@@ -74,13 +76,13 @@ func Open(dir string) (*Repo, error) {
 
 // Git runs git in the work tree root and returns its stdout.
 func (r *Repo) Git(args ...string) (string, error) {
-	return run(r.Root, nil, nil, args...)
+	return run(r.Root, r.indexEnv(nil), nil, args...)
 }
 
 // GitStrict runs git against this repository and treats warnings as errors.
 // Like Git, it keeps the caller's index and other repository environment.
 func (r *Repo) GitStrict(args ...string) (string, error) {
-	stdout, stderr, err := runCaptured(r.Root, nil, nil, args...)
+	stdout, stderr, err := runCaptured(r.Root, r.indexEnv(nil), nil, args...)
 	if err != nil {
 		return stdout, err
 	}
@@ -138,12 +140,19 @@ func (r *Repo) MainWorktree() (string, error) {
 
 // GitEnv runs git with extra environment entries (KEY=VALUE).
 func (r *Repo) GitEnv(env []string, args ...string) (string, error) {
-	return run(r.Root, env, nil, args...)
+	return run(r.Root, r.indexEnv(env), nil, args...)
 }
 
 // GitInput runs git with stdin fed from input.
 func (r *Repo) GitInput(input io.Reader, env []string, args ...string) (string, error) {
-	return run(r.Root, env, input, args...)
+	return run(r.Root, r.indexEnv(env), input, args...)
+}
+
+func (r *Repo) indexEnv(env []string) []string {
+	if r.IndexFile == "" {
+		return env
+	}
+	return append([]string{"GIT_INDEX_FILE=" + r.IndexFile}, env...)
 }
 
 // Command builds a git command in the work tree root for callers that need to

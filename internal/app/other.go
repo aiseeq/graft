@@ -50,6 +50,10 @@ func (a *App) Amend(ctx context.Context, resetAuthor bool) (retErr error) {
 		if err != nil {
 			return err
 		}
+		skipped, err := saveSkipWorktree(repo)
+		if err != nil {
+			return err
+		}
 		head, err := currentHead(repo)
 		if err != nil {
 			return err
@@ -61,16 +65,21 @@ func (a *App) Amend(ctx context.Context, resetAuthor bool) (retErr error) {
 		if a.lightStats != nil {
 			a.lightStats.mark("stage")
 		}
+		if message, err = a.withWorkers(repo, cfg, message); err != nil {
+			return errors.Join(err, restoreIndex(index))
+		}
+		snapshot, snapshotTree, closeSnapshot, err := snapshotCommitIndex(repo)
+		if err != nil {
+			return errors.Join(err, restoreIndex(index))
+		}
+		defer closeSnapshot()
 		// The amended commit follows HEAD's parent: undoing part of HEAD is
 		// no revert.
 		parent, err := repo.Parent("HEAD")
 		if err != nil {
 			return errors.Join(err, restoreIndex(index))
 		}
-		if err := a.checkAmended(ctx, repo, cfg, message, ticketed, base, parent, index.head); err != nil {
-			return errors.Join(err, restoreIndex(index))
-		}
-		if message, err = a.withWorkers(repo, cfg, message); err != nil {
+		if err := a.checkAmended(ctx, snapshot, cfg, message, ticketed, base, parent, index.head); err != nil {
 			return errors.Join(err, restoreIndex(index))
 		}
 		if err := checkHeadStayed(repo, index.head, amendAgain); err != nil {
@@ -80,7 +89,13 @@ func (a *App) Amend(ctx context.Context, resetAuthor bool) (retErr error) {
 		if err != nil {
 			return errors.Join(err, restoreIndex(index))
 		}
-		err = a.finishAmend(repo, cfg, message, nil, strings.TrimSpace(previousHead), nil, index, resetAuthor)
+		err = a.finishAmend(snapshot, cfg, message, nil, strings.TrimSpace(previousHead), nil, index, resetAuthor)
+		if err == nil {
+			err = syncIndexAfterSnapshotCommit(repo, snapshotTree, skipped)
+			if err != nil {
+				err = fmt.Errorf("amend made, but restoring later staged changes failed: %w", err)
+			}
+		}
 		if a.lightStats != nil {
 			a.lightStats.mark("commit")
 		}
