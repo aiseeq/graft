@@ -409,10 +409,14 @@ var outputFlags = []string{"-o", "-c", "-coverprofile", "-cpuprofile", "-memprof
 // goCheckNoOutput reports whether argv is go test or go vet with no flag
 // that writes a file, args given in place of {args}.
 func goCheckNoOutput(argv, args []string) bool {
-	if len(argv) < 2 || argv[0] != "go" || (argv[1] != "test" && argv[1] != "vet") {
+	if len(argv) < 2 || argv[0] != "go" {
 		return false
 	}
-	words := expandArgs(argv[2:], args)
+	subAt := goSubcommandIndex(argv)
+	if subAt < 0 || (argv[subAt] != "test" && argv[subAt] != "vet") {
+		return false
+	}
+	words := expandArgs(argv[subAt+1:], args)
 	for _, arg := range words {
 		if !strings.HasPrefix(arg, "-") {
 			continue
@@ -430,7 +434,11 @@ func goCheckNoOutput(argv, args []string) bool {
 // goFixDiffNoOutput admits only the built-in go fix -diff command: go fix
 // without -diff rewrites source files on the machine where it runs.
 func goFixDiffNoOutput(argv []string) bool {
-	return len(argv) == 4 && argv[0] == "go" && argv[1] == "fix" && argv[2] == "-diff" && argv[3] == "./..."
+	if len(argv) < 2 || argv[0] != "go" {
+		return false
+	}
+	subAt := goSubcommandIndex(argv)
+	return subAt >= 0 && argv[subAt] == "fix" && len(argv[subAt+1:]) == 2 && argv[subAt+1] == "-diff" && argv[subAt+2] == "./..."
 }
 
 // stayHere is why the heavy task stays on this machine, "" when it goes to

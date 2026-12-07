@@ -139,12 +139,26 @@ func (r *Runner) boundStep(s config.Step, dir string, args []string) string {
 	if why := r.boundCommand(name, argv, dir); why != "" {
 		return why
 	}
-	// Its arguments as shell text: a wrapped command (env, timeout), a
-	// shell's -c text, a path in a flag's value.
-	if why := r.boundText(name, strings.Join(argv[1:], " ")); why != "" {
+	// Only command wrappers treat their arguments as a command line. For an
+	// ordinary argv step, its arguments remain arguments while paths and
+	// redirects still need inspection.
+	if shellCommandWrapper(filepath.Base(argv[0])) {
+		if why := r.boundText(name, strings.Join(argv[1:], " ")); why != "" {
+			return why
+		}
+	} else if why := r.boundTextReferences(name, strings.Join(argv[1:], " ")); why != "" {
 		return why
 	}
 	return r.boundScript(name, argv, dir)
+}
+
+func shellCommandWrapper(command string) bool {
+	switch command {
+	case "env", "exec", "command", "time", "nice", "ionice", "timeout", "xargs", "sudo":
+		return true
+	default:
+		return false
+	}
 }
 
 // boundCommand is why argv's own program keeps the step here.
@@ -191,19 +205,37 @@ func (r *Runner) boundCommand(name string, argv []string, dir string) string {
 
 // boundGo is why a go command writes files this machine needs.
 func boundGo(name string, argv []string) string {
-	if len(argv) < 2 {
+	subAt := goSubcommandIndex(argv)
+	if subAt < 0 {
 		return ""
 	}
-	sub := argv[1]
+	sub := argv[subAt]
+	args := argv[subAt+1:]
 	switch {
 	case (sub == "test" || sub == "vet") && !goCheckNoOutput(argv, nil):
 		return name + " writes an output file where it runs"
 	case slices.Contains(hostGoCommands, sub), goFixDiffNoOutput(argv):
 		return ""
-	case sub == "build" && buildsToNull(argv[2:]):
+	case sub == "build" && buildsToNull(args):
 		return ""
 	}
 	return name + ": go " + sub + " writes files where it runs, and the host's are not brought back"
+}
+
+// goSubcommandIndex returns the first word after go's global flags.
+func goSubcommandIndex(argv []string) int {
+	for i := 1; i < len(argv); i++ {
+		arg := argv[i]
+		if arg == "-C" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "-C=") || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		return i
+	}
+	return -1
 }
 
 func buildsToNull(words []string) bool {
@@ -361,17 +393,26 @@ func (r *Runner) boundFileDepth(name, path, dir string, depth int, seen map[stri
 		return ""
 	}
 	text := string(data)
-	if why := r.boundText(name, text); why != "" {
-		rel, relErr := filepath.Rel(r.Root, path)
-		if relErr != nil || strings.HasPrefix(rel, "..") {
-			rel = path
+	if strings.EqualFold(filepath.Ext(path), ".py") {
+		if why := r.boundPythonText(name, text); why != "" {
+			return why + " (in " + r.boundFileLabel(path) + ")"
 		}
-		return why + " (in " + filepath.ToSlash(rel) + ")"
+	}
+	if why := r.boundText(name, text); why != "" {
+		return why + " (in " + r.boundFileLabel(path) + ")"
 	}
 	if depth >= scriptDepthLimit {
 		return ""
 	}
 	return r.boundFileChildren(name, path, text, dir, depth, seen)
+}
+
+func (r *Runner) boundFileLabel(path string) string {
+	rel, err := filepath.Rel(r.Root, path)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		rel = path
+	}
+	return filepath.ToSlash(rel)
 }
 
 func (r *Runner) boundFileChildren(name, path, text, dir string, depth int, seen map[string]bool) string {
@@ -430,9 +471,14 @@ func readHead(path string) (data []byte, err error) {
 // directory. Comments do not count.
 func (r *Runner) boundText(name, text string) string {
 	text = shellComment.ReplaceAllString(text, "$1")
-	if why := r.boundWords(name, strings.FieldsFunc(text, shellDelimiter)); why != "" {
+	if why := r.boundWords(name, shellCommandWords(text)); why != "" {
 		return why
 	}
+	return r.boundTextReferences(name, text)
+}
+
+func (r *Runner) boundTextReferences(name, text string) string {
+	text = shellComment.ReplaceAllString(text, "$1")
 	if !r.hostHasGit() && shellGit.MatchString(text) {
 		return name + " names .git, which the host's copy of the tree does not have"
 	}
@@ -452,34 +498,236 @@ func (r *Runner) boundText(name, text string) string {
 	return ""
 }
 
-// shellDelimiter reports whether r separates the words of shell text.
-func shellDelimiter(r rune) bool {
-	return unicode.IsSpace(r) || strings.ContainsRune(";&|()`'\"{}", r)
+func (r *Runner) boundPythonText(name, text string) string {
+	for _, word := range strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(";&|()`'\"{}[],:", r)
+	}) {
+		if command := filepath.Base(word); r.machineCommandReason(command) != "" {
+			return name + " runs " + command + ": " + r.machineCommandReason(command)
+		}
+	}
+	return ""
 }
 
 // boundWords is why shell words run what binds them here: a machine
 // command, go writing files, tee writing one.
 func (r *Runner) boundWords(name string, words []string) string {
-	for i, w := range words {
-		next := ""
-		if i+1 < len(words) {
-			next = words[i+1]
+	for i := 0; i < len(words); {
+		for i < len(words) && shellOperator(words[i]) {
+			i++
 		}
-		command := filepath.Base(w)
-		if why := r.machineCommandReason(command); why != "" {
-			return name + " runs " + command + ": " + why
+		end := i
+		for end < len(words) && !shellOperator(words[end]) {
+			end++
 		}
-		switch {
-		case w == "go" && next != "" && !strings.HasPrefix(next, "-") && !slices.Contains(hostGoCommands, next) &&
-			!(next == "fix" && slices.Contains(words[i+1:], "-diff")):
-			return name + " runs go " + next + ", which writes files where it runs, and the host's are not brought back"
-		case w == "tee":
-			if target := teeTarget(words[i+1:]); writesFile(target) {
-				return name + " writes " + target + " by tee where it runs, and the host's files are not brought back"
+		if i == end {
+			continue
+		}
+		commandAt, sudo := shellCommandIndex(words, i, end)
+		if sudo {
+			return name + " runs sudo: " + machineCommands["sudo"]
+		}
+		if commandAt >= end {
+			i = end
+			continue
+		}
+		if why := r.boundShellCommand(name, words, commandAt, end); why != "" {
+			return why
+		}
+		i = end
+	}
+	return ""
+}
+
+func shellCommandIndex(words []string, start, end int) (int, bool) {
+	i := start
+	if slices.Contains([]string{"then", "do", "else", "elif", "!"}, words[i]) {
+		i++
+	}
+	for i < end && shellAssignment(words[i]) {
+		i++
+	}
+	if i >= end || strings.HasPrefix(words[i], "$") {
+		return end, false
+	}
+	for i < end {
+		switch filepath.Base(words[i]) {
+		case "env":
+			i = skipEnvOptions(words, i+1, end)
+		case "exec", "command":
+			i++
+		case "time":
+			i++
+			if i < end && slices.Contains([]string{"-f", "-o", "-a"}, words[i]) {
+				i++
+			}
+		case "sudo":
+			return i, true
+		case "nice", "ionice":
+			i = skipOptionsWithValues(words, i+1, end, []string{"-n", "-c", "-T", "-u"})
+		case "timeout":
+			i = skipOptionsWithValues(words, i+1, end, []string{"-k", "--kill-after", "-s", "--signal"})
+			if i < end {
+				i++
+			}
+		case "xargs":
+			i = skipOptionsWithValues(words, i+1, end, []string{"-E", "-d", "-n", "-P", "-s", "-I", "-L", "-a"})
+		default:
+			return i, false
+		}
+	}
+	return end, false
+}
+
+func skipEnvOptions(words []string, i, end int) int {
+	for i < end && (strings.HasPrefix(words[i], "-") || shellAssignment(words[i])) {
+		if slices.Contains([]string{"-u", "--unset", "-C", "--chdir"}, words[i]) {
+			i++
+		}
+		i++
+	}
+	return i
+}
+
+func skipOptionsWithValues(words []string, i, end int, valued []string) int {
+	for i < end && strings.HasPrefix(words[i], "-") {
+		if slices.Contains(valued, words[i]) && i+1 < end {
+			i++
+		}
+		i++
+	}
+	return i
+}
+
+func (r *Runner) boundShellCommand(name string, words []string, at, end int) string {
+	word := words[at]
+	command := filepath.Base(word)
+	if why := r.machineCommandReason(command); why != "" {
+		return name + " runs " + command + ": " + why
+	}
+	switch command {
+	case "go":
+		goWords := append([]string{"go"}, words[at+1:end]...)
+		if subAt := goSubcommandIndex(goWords); subAt >= 0 {
+			sub, args := goWords[subAt], goWords[subAt+1:]
+			if ((sub == "test" || sub == "vet") && !goCheckNoOutput(goWords, nil)) ||
+				!slices.Contains(hostGoCommands, sub) && !goFixDiffNoOutput(goWords) && !(sub == "build" && buildsToNull(args)) {
+				return name + " runs go " + sub + ", which writes files where it runs, and the host's are not brought back"
+			}
+		}
+	case "tee":
+		if target := teeTarget(words[at+1 : end]); writesFile(target) {
+			return name + " writes " + target + " by tee where it runs, and the host's files are not brought back"
+		}
+	case "glint":
+		if at+1 < end && words[at+1] == "check" {
+			argv := words[at:end]
+			if !glintCheckNoOutput(argv, nil) {
+				return name + " writes a profile where it runs"
+			}
+			if !r.glintEligible(argv, nil) {
+				return r.glintStayReason(word)
 			}
 		}
 	}
 	return ""
+}
+
+func shellOperator(word string) bool {
+	return word == "\n" || strings.Contains(" ; & && | || ( ) { } ` ! ", " "+word+" ")
+}
+
+func shellAssignment(word string) bool {
+	key, _, ok := strings.Cut(word, "=")
+	if !ok || key == "" {
+		return false
+	}
+	for i, r := range key {
+		if !(r == '_' || unicode.IsLetter(r) || i > 0 && unicode.IsDigit(r)) {
+			return false
+		}
+	}
+	return true
+}
+
+// shellCommandWords keeps only syntactic words and command boundaries; quoted
+// text stays one argument and is never mistaken for another command.
+func shellCommandWords(text string) []string {
+	var words []string
+	var word strings.Builder
+	quote := rune(0)
+	flush := func() {
+		if word.Len() > 0 {
+			words = append(words, word.String())
+			word.Reset()
+		}
+	}
+	for i := 0; i < len(text); {
+		r := rune(text[i])
+		if quote != 0 {
+			i, quote = shellQuotedByte(text, i, quote, &word)
+			continue
+		}
+		if r == '\\' && i+1 < len(text) {
+			word.WriteByte(text[i+1])
+			i += 2
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			i++
+			continue
+		}
+		if r == '$' && i+1 < len(text) && (text[i+1] == '(' || text[i+1] == '{') {
+			flush()
+			words = append(words, "$dynamic")
+			i++
+			continue
+		}
+		if r == '\n' {
+			flush()
+			words = append(words, "\n")
+			i++
+			continue
+		}
+		if unicode.IsSpace(r) {
+			flush()
+			i++
+			continue
+		}
+		if shellBoundary(r) {
+			flush()
+			operator, next := shellOperatorAt(text, i)
+			words = append(words, operator)
+			i = next
+			continue
+		}
+		word.WriteByte(text[i])
+		i++
+	}
+	flush()
+	return words
+}
+
+func shellQuotedByte(text string, i int, quote rune, word *strings.Builder) (int, rune) {
+	current := rune(text[i])
+	if current == quote {
+		return i + 1, 0
+	}
+	word.WriteByte(text[i])
+	return i + 1, quote
+}
+
+func shellBoundary(r rune) bool {
+	return strings.ContainsRune(";&|(){}\n`!", r)
+}
+
+func shellOperatorAt(text string, i int) (string, int) {
+	r := rune(text[i])
+	if (r == '&' || r == '|') && i+1 < len(text) && rune(text[i+1]) == r {
+		return string([]byte{text[i], text[i+1]}), i + 2
+	}
+	return string(r), i + 1
 }
 
 // teeTarget is the first file tee's words name, "" when they name none.
