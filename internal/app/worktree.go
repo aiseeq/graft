@@ -983,19 +983,27 @@ func (c *cleaner) changedVersionFiles(base, trunk, branch, tree string) ([]strin
 	if err != nil {
 		return nil, err
 	}
-	var versionChanges []string
+	var files []string
 	for _, file := range changed {
-		targets := c.versionTargets[file]
-		if len(targets) == 0 {
-			continue
+		if len(c.versionTargets[file]) != 0 {
+			files = append(files, file)
 		}
+	}
+	if len(files) == 0 {
+		return nil, nil
+	}
+	revisions := []string{base, trunk, branch}
+	contents, err := c.batchTreeFiles(revisions, files)
+	if err != nil {
+		return nil, err
+	}
+	var versionChanges []string
+	for _, file := range files {
+		targets := c.versionTargets[file]
 		var stages [3][]byte
 		missing := false
-		for i, rev := range []string{base, trunk, branch} {
-			content, exists, err := c.treeFile(rev, file)
-			if err != nil {
-				return nil, err
-			}
+		for i, rev := range revisions {
+			content, exists := contents[rev+"\x00"+file]
 			if !exists {
 				versionChanges = append(versionChanges, file)
 				missing = true
@@ -1029,6 +1037,54 @@ func (c *cleaner) changedVersionFiles(base, trunk, branch, tree string) ([]strin
 		}
 	}
 	return versionChanges, nil
+}
+
+func (c *cleaner) batchTreeFiles(revisions, files []string) (map[string][]byte, error) {
+	var input strings.Builder
+	for _, revision := range revisions {
+		for _, file := range files {
+			if strings.ContainsAny(revision+file, "\r\n") {
+				return nil, fmt.Errorf("cannot batch-read version file with newline in revision or path")
+			}
+			input.WriteString(revision)
+			input.WriteByte(':')
+			input.WriteString(file)
+			input.WriteByte('\n')
+		}
+	}
+	output, err := c.repo.GitInput(strings.NewReader(input.String()), nil, "cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	data := []byte(output)
+	result := make(map[string][]byte, len(revisions)*len(files))
+	offset := 0
+	for _, revision := range revisions {
+		for _, file := range files {
+			lineEnd := bytes.IndexByte(data[offset:], '\n')
+			if lineEnd < 0 {
+				return nil, fmt.Errorf("incomplete cat-file batch header for %s:%s", revision, file)
+			}
+			header := strings.Fields(string(data[offset : offset+lineEnd]))
+			offset += lineEnd + 1
+			if len(header) >= 2 && header[len(header)-1] == "missing" {
+				continue
+			}
+			if len(header) != 3 || header[1] != "blob" {
+				return nil, fmt.Errorf("unexpected cat-file batch header for %s:%s", revision, file)
+			}
+			size, err := strconv.Atoi(header[2])
+			if err != nil || size < 0 || len(data)-offset < size+1 || data[offset+size] != '\n' {
+				return nil, fmt.Errorf("invalid cat-file batch content for %s:%s", revision, file)
+			}
+			result[revision+"\x00"+file] = data[offset : offset+size]
+			offset += size + 1
+		}
+	}
+	if offset != len(data) {
+		return nil, fmt.Errorf("unexpected trailing data from cat-file batch")
+	}
+	return result, nil
 }
 
 func (c *cleaner) mergeVersionContent(path string, stages [3][]byte) ([]byte, error) {
@@ -1921,8 +1977,12 @@ func (c *cleaner) readGoMod(revision, path, label string) (*modfile.File, error)
 
 func missingGoModFileChanges(path string, base, branch, trunk *modfile.File) string {
 	baseGo, branchGo := goDirective(base), goDirective(branch)
-	if baseGo != branchGo && goDirective(trunk) != branchGo {
+	if baseGo != branchGo && !directiveVersionAtLeast(goDirective(trunk), branchGo) {
 		return fmt.Sprintf("branch changes the go directive in %s to %q, which is not in trunk", path, branchGo)
+	}
+	baseToolchain, branchToolchain := toolchainDirective(base), toolchainDirective(branch)
+	if baseToolchain != branchToolchain && !toolchainVersionAtLeast(toolchainDirective(trunk), branchToolchain) {
+		return fmt.Sprintf("branch changes the toolchain directive in %s to %q, which is not in trunk", path, branchToolchain)
 	}
 	for _, kind := range []string{"replace", "exclude"} {
 		var baseDirectives, branchDirectives, trunkDirectives map[string]string
@@ -1971,6 +2031,27 @@ func goDirective(file *modfile.File) string {
 		return ""
 	}
 	return file.Go.Version
+}
+
+func toolchainDirective(file *modfile.File) string {
+	if file.Toolchain == nil {
+		return ""
+	}
+	return strings.TrimPrefix(file.Toolchain.Name, "go")
+}
+
+func directiveVersionAtLeast(got, required string) bool {
+	if required == "" {
+		return got == ""
+	}
+	if got == "" {
+		return false
+	}
+	return semver.Compare("v"+got, "v"+required) >= 0
+}
+
+func toolchainVersionAtLeast(got, required string) bool {
+	return directiveVersionAtLeast(got, required)
 }
 
 func requireDirectives(file *modfile.File) map[string]string {

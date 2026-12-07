@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const ownEmail = "own@example.com"
@@ -589,6 +590,105 @@ func TestWorktreeCleanGoModChangesMustReachTrunk(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestWorktreeCleanGoModDirectiveVersions(t *testing.T) {
+	cases := []struct {
+		name, base, branch, trunk string
+		wantKept                  bool
+	}{
+		{"trunk-higher-go", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.23\n", "module example.com/projectA\n\ngo 1.24\n", false},
+		{"toolchain-missing", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23.4\n", "module example.com/projectA\n\ngo 1.22\n", true},
+		{"toolchain-same", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23.4\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23.4\n", false},
+		{"toolchain-higher", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23.4\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.24.1\n", false},
+		{"toolchain-lower", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23.4\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23.3\n", true},
+		{"require-trunk-lower", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.3.0\n", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.2.0\n", true},
+		{"different-replace", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n\nreplace example.org/dep => example.org/fork v1.0.1\n", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n\nreplace example.org/dep => example.org/fork v1.0.2\n", true},
+	}
+	for _, tc := range cases {
+		for _, local := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/local-%v", tc.name, local), func(t *testing.T) {
+				f := contentRepo(t, ownEmail)
+				f.write("go.mod", tc.base)
+				f.mustPlainCommit("chore: configure module")
+				f.git("push", "-q", "origin", "main")
+				branch := "PROJ-123/module-directive"
+				edit := func() {
+					f.write("projectA.txt", "shared code\n")
+					f.write("go.mod", tc.branch)
+					f.commitAs(ownEmail, "PROJ-123: shared code and module change")
+				}
+				if local {
+					f.git("switch", "-q", "-c", branch, "main")
+					edit()
+					f.git("switch", "-q", "main")
+				} else {
+					f.pushBranch(branch, edit)
+				}
+				f.write("projectA.txt", "shared code\n")
+				f.write("go.mod", tc.trunk)
+				f.commitAs(ownEmail, "PROJ-123: shared code and module change")
+				f.git("push", "-q", "origin", "main")
+				out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+				kept := f.onOrigin(branch)
+				if local {
+					_, rc := f.tryGit("show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+					kept = rc == 0
+				}
+				if kept != tc.wantKept {
+					t.Errorf("kept=%v, want %v:\n%s", kept, tc.wantKept, out)
+				}
+			})
+		}
+	}
+}
+
+func TestWorktreeCleanTimingFortyBranches(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		name := "remote"
+		if local {
+			name = "local"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := contentRepo(t, ownEmail)
+			f.write(".graft.yaml", "schema: 1\nversion: {mode: file, file: VERSION, sync: [{path: package.json, format: json, key: [version]}]}\n")
+			f.write("package.json", "{\"version\":\"1.0.0\"}\n")
+			f.mustPlainCommit("chore: configure package version")
+			f.git("push", "-q", "origin", "main")
+			for i := range 40 {
+				branch := fmt.Sprintf("PROJ-123/b%02d", i)
+				edit := func() {
+					f.write(fmt.Sprintf("f%02d.txt", i), "shared\n")
+					f.write("VERSION", "1.0.1\n")
+					f.write("package.json", "{\"version\":\"1.0.1\"}\n")
+					f.commitAs(ownEmail, fmt.Sprintf("PROJ-123: b%02d", i))
+				}
+				if local {
+					f.git("switch", "-q", "-c", branch, "main")
+					edit()
+					f.git("switch", "-q", "main")
+				} else {
+					f.pushBranch(branch, edit)
+				}
+			}
+			for i := range 40 {
+				f.write(fmt.Sprintf("f%02d.txt", i), "shared\n")
+				f.commitAs(ownEmail, fmt.Sprintf("PROJ-123: b%02d", i))
+			}
+			f.write("f00.txt", "later\n")
+			f.write("VERSION", "1.0.9\n")
+			f.write("package.json", "{\"version\":\"1.0.9\"}\n")
+			f.commitAs(ownEmail, "chore: version")
+			f.git("push", "-q", "origin", "main")
+			start := time.Now()
+			out, code := f.graft("", "worktree", "clean", "--min-age", "0s")
+			elapsed := time.Since(start)
+			if code != 0 {
+				t.Fatalf("clean failed with exit %d:\n%s", code, out)
+			}
+			t.Logf("clean timing local=%v branches=40 elapsed=%s would-remove=%d", local, elapsed.Round(time.Millisecond), strings.Count(out, "would remove"))
+		})
 	}
 }
 
