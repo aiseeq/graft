@@ -589,6 +589,22 @@ func (r *Runner) CheckLexOutputs(ctx context.Context, markdown []string) error {
 	return r.checkLexOutputs(ctx, codices)
 }
 
+// CheckLexOutputsIfPresent checks staged Markdown only when it names a lex
+// codex. The bool reports whether a lex check ran.
+func (r *Runner) CheckLexOutputsIfPresent(ctx context.Context, markdown []string) (bool, error) {
+	codices, err := r.lexOutputCodices(ctx, markdown)
+	if err != nil {
+		return false, err
+	}
+	if len(codices) == 0 {
+		return false, nil
+	}
+	if err := r.checkLexOutputs(ctx, codices); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
 func lexMainCheckout(repo *gitx.Repo) (string, error) {
 	if repo == nil || repo.Root == "" || repo.GitDir == "" || repo.CommonDir == "" {
 		return "", errors.New("cannot determine the main checkout from git worktree list")

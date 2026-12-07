@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -29,11 +30,12 @@ import (
 // is unpublished, or published only on branches rewritten by design
 // (push.force_with_lease).
 func (a *App) Amend(ctx context.Context, resetAuthor bool) (retErr error) {
+	commandStarted := time.Now()
 	repo, cfg, err := a.open()
 	if err != nil {
 		return err
 	}
-	light := a.startLightStats("amend", repo)
+	light := a.startLightStatsAt("amend", repo, commandStarted)
 	defer func() { light.finish(retErr) }()
 	err = a.withLock(ctx, commitLock(repo, cfg), cfg, "graft amend", func() error {
 		light.mark("lock")
@@ -117,10 +119,11 @@ func (a *App) checkAmended(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		}
 	}
 	if len(markdown) > 0 {
-		if err := a.runner(repo, cfg).CheckLexOutputs(ctx, markdown); err != nil {
+		ran, err := a.runner(repo, cfg).CheckLexOutputsIfPresent(ctx, markdown)
+		if err != nil {
 			return err
 		}
-		if a.lightStats != nil {
+		if ran && a.lightStats != nil {
 			a.lightStats.mark("lex check")
 		}
 	}

@@ -36,8 +36,7 @@ func moveHeadBeforeGit(t *testing.T, f *fixture, call, move string) {
 	f.env = append(f.env, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// TestHeadMovedAfterTheGateSteps: HEAD moves past the check after the gate's
-// steps, and the merged files must not read as taken back or left out.
+// TestHeadMovedAfterTheGateSteps keeps the HEAD snapshot guard around content checks.
 // TestCommitRefusesAnotherBranchDuringTheGate: the commit would go on a branch
 // other than the one it names.
 // TestCommitRefusesHeadBornDuringTheGate: an unborn branch has no commit for
@@ -65,6 +64,37 @@ func versionedHeadMoves(t *testing.T, gate, sideVersion string) *fixture {
 	f.mustPlainCommit("feat: side")
 	f.git("checkout", "-q", branch)
 	return f
+}
+
+func TestHeadMovedAfterTheGateSteps(t *testing.T) {
+	for _, args := range [][]string{{"commit", "-m", "feat: mine"}, {"amend"}} {
+		t.Run(args[0], func(t *testing.T) {
+			f := versionedHeadMoves(t, "  - [sh, -c, 'true']\n", "")
+			if args[0] == "amend" {
+				f.write("local.txt", "local\n")
+				f.mustPlainCommit("fix: local only")
+				branch := f.git("symbolic-ref", "--short", "HEAD")
+				f.git("checkout", "-q", "-b", "side-amend")
+				f.write("side.txt", "side\n")
+				f.mustPlainCommit("feat: side")
+				f.git("checkout", "-q", branch)
+			}
+			before := f.git("rev-parse", "HEAD")
+			side := "side"
+			if args[0] == "amend" {
+				side = "side-amend"
+			}
+			moveHeadBeforeGit(t, f, "diff --cached", "merge -q --ff-only "+side)
+			f.write("mine.txt", "mine\n")
+			out, code := f.graft("", args...)
+			if code == 0 || !strings.Contains(out, "HEAD moved from ") {
+				t.Fatalf("%s continued over moved HEAD %s (exit %d):\n%s", args[0], before, code, out)
+			}
+			if got := f.git("rev-parse", "HEAD"); got == before {
+				t.Fatalf("HEAD did not move during checks:\n%s", out)
+			}
+		})
+	}
 }
 
 // checkVersionFollowsHead checks a release the moved HEAD stopped: the version

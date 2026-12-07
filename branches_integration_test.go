@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -77,15 +78,81 @@ func TestTrunkPushIsNotForced(t *testing.T) {
 	}
 }
 
-// TestCommitLockScope commits in two worktrees at once: a slow gate in the
-// first holds the commit lock while the second tries to commit.
-func TestWorktreeLockScopeRefusesTagOnCommit(t *testing.T) {
-	f := newRepo(t, map[string]string{
-		".graft.yaml": "schema: 1\nversion:\n  mode: file\n  tag_on_commit: true\nlock:\n  scope: worktree\ngate: []\n",
-		"VERSION":     "1.0.0\n",
+// TestConcurrentCommitsTakeTurns holds the repository lock through a slow
+// push and makes a commit in another worktree wait for it.
+func TestConcurrentCommitsTakeTurns(t *testing.T) {
+	state := t.TempDir()
+	started, release := filepath.Join(state, "push-started"), filepath.Join(state, "release-push")
+	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\nlock: {timeout: 100ms}\ngate: []\n"}, "origin")
+	f.mustPlainCommit("feat: base")
+	second := filepath.Join(f.base, "second")
+	f.git("worktree", "add", "-q", "-b", "w/two", second)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shim := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *push*) : > '" + started + "'; while [ ! -e '" + release + "' ]; do sleep 0.02; done;; esac\nexec '" + git + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.env = append(f.env, "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.write("first.txt", "first\n")
+	first, firstOut := f.start(f.work, "commit", "-m", "feat: first")
+	waitForFile(t, started)
+	writeFile(t, filepath.Join(second, "second.txt"), "second\n")
+	secondCmd, secondOut := f.start(second, "commit", "-m", "feat: second")
+	waitFor(t, func() bool {
+		return strings.Contains(secondOut.String(), "still waiting for the write lock graft.lock")
 	})
-	if out, code := f.graft("", "tasks"); code == 0 || !strings.Contains(out, "tag_on_commit needs the repository lock") {
-		t.Errorf("%d\n%s", code, out)
+	writeFile(t, release, "go\n")
+	if err := first.Wait(); err != nil {
+		t.Fatalf("first commit: %v\n%s", err, firstOut.String())
+	}
+	if err := secondCmd.Wait(); err != nil {
+		t.Fatalf("second commit: %v\n%s", err, secondOut.String())
+	}
+	if !strings.Contains(secondOut.String(), "still waiting for the write lock graft.lock") {
+		t.Fatalf("second commit did not wait for the first push:\n%s", secondOut.String())
+	}
+}
+
+func TestConcurrentCommitsUseWorktreeLocks(t *testing.T) {
+	state := t.TempDir()
+	firstBranch := "main"
+	firstStarted, secondStarted := filepath.Join(state, "first-push"), filepath.Join(state, "second-push")
+	release := filepath.Join(state, "release-push")
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\nlock: {scope: worktree, timeout: 100ms}\n",
+	}, "origin")
+	f.mustPlainCommit("feat: base")
+	firstBranch = strings.TrimSpace(f.git("branch", "--show-current"))
+	second := filepath.Join(f.base, "second")
+	f.git("worktree", "add", "-q", "-b", "w/two", second)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shim := t.TempDir()
+	script := "#!/bin/sh\ncase \"$*\" in *push*) branch=\"$(" + realGit + " branch --show-current)\"; " +
+		"if [ \"$branch\" = \"" + firstBranch + "\" ]; then : > '" + firstStarted + "'; while [ ! -e '" + release + "' ]; do sleep 0.02; done; " +
+		"else : > '" + secondStarted + "'; fi;; esac\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.env = append(f.env, "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.write("first.txt", "first\n")
+	first, firstOut := f.start(f.work, "commit", "-m", "feat: first")
+	waitForFile(t, firstStarted)
+	writeFile(t, filepath.Join(second, "second.txt"), "second\n")
+	secondCmd, secondOut := f.start(second, "commit", "-m", "feat: second")
+	waitForFile(t, secondStarted)
+	writeFile(t, release, "go\n")
+	if err := first.Wait(); err != nil {
+		t.Fatalf("first commit: %v\n%s", err, firstOut.String())
+	}
+	if err := secondCmd.Wait(); err != nil {
+		t.Fatalf("second commit: %v\n%s", err, secondOut.String())
 	}
 }
 

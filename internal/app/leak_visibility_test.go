@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
@@ -108,5 +109,27 @@ func TestGitHubVisibilityUnexpectedOutputFailsOpen(t *testing.T) {
 				t.Fatalf("unexpected visibility %q: public=%v err=%v stderr=%q", value, public, err, stderr.String())
 			}
 		})
+	}
+}
+
+func TestLightVisibilityMemoryCacheExpires(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	oldRun := runGitHubVisibility
+	oldValues, oldExpires := visibilityCache.values, visibilityCache.expires
+	t.Cleanup(func() {
+		runGitHubVisibility = oldRun
+		visibilityCache.values, visibilityCache.expires = oldValues, oldExpires
+	})
+	visibilityCache.values = map[string]string{"owner/projectA": "private"}
+	visibilityCache.expires = map[string]time.Time{"owner/projectA": time.Now().Add(-25 * time.Hour)}
+	calls := 0
+	runGitHubVisibility = func(context.Context, string, string) (string, error) {
+		calls++
+		return "internal", nil
+	}
+	leaks := &userconfig.Leaks{PublicRemotes: []string{"github.com/owner/"}, GitHubVisibility: true}
+	public, err := remoteIsPublic(context.Background(), "https://github.com/owner/projectA", leaks, &bytes.Buffer{})
+	if err != nil || public || calls != 1 {
+		t.Fatalf("expired memory entry: public=%v err=%v calls=%d", public, err, calls)
 	}
 }

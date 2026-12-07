@@ -197,7 +197,7 @@ func scopeProperties(p plan, pid int) []string {
 }
 
 // HeavyTasksMax is above the measured legal-run peak of 1107 tasks (glint -p 32);
-// measurement materials are in /home/aisee/docs/llmark/pc-tasksmax/.
+// measurement materials are kept outside the repository.
 const HeavyTasksMax = 4096
 
 // memoryProperties hold the work under ceiling without swap: swapping out a

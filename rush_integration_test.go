@@ -545,3 +545,125 @@ func TestRushGateRefreshesPlan(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestRushEntryPointsWaitBeforeLocks(t *testing.T) {
+	for _, name := range []string{"merge", "deploy", "gate", "task", "task deps", "exec", "exec graft", "exec outside git"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRushRepo(t, "gate:\n"+gateStep("ok")+
+				"tasks:\n  outer:\n    deps: [prepare]\n    lock: {name: outer, mode: write}\n    run: [{task: nested}]\n"+
+				"  prepare:\n    run: [[touch, prepared.txt]]\n  nested:\n    heavy: true\n    run: [[touch, ran.txt]]\n"+
+				"  with-deps:\n    deps: [nested]\n    run: [[touch, prepared.txt]]\n")
+			args := []string{"exec", "--heavy", "--", helperBin, "ok"}
+			var deployed string
+			var outside bool
+			switch name {
+			case "commit":
+				f.write("work.txt", "change\n")
+				args = []string{"commit", "-m", "feat: projectB"}
+			case "amend":
+				f.mustPlainCommit("feat: projectB\n\nPROJ-123")
+				f.write("work.txt", "change\n")
+				args = []string{"amend"}
+			case "merge":
+				f.mustPlainCommit("chore: base")
+				f.git("branch", "-m", "main")
+				f.git("switch", "-q", "-c", "feature/PROJ-123")
+				f.write("work.txt", "change\n")
+				f.mustPlainCommit("feat: projectB")
+				f.git("switch", "-q", "main")
+				args = []string{"merge", "feature/PROJ-123"}
+			case "deploy":
+				d := deployRepo(t)
+				f = d.fixture
+				nameRushProjectB(t, f)
+				deployed = filepath.Join(d.state, "test-run")
+				args = []string{"deploy", "test"}
+			case "gate":
+				args = []string{"gate"}
+			case "task":
+				args = []string{"outer"}
+			case "task deps":
+				args = []string{"with-deps"}
+			case "exec graft":
+				args = []string{"exec", "--heavy", "--", graftBin, "outer"}
+			case "exec outside git":
+				outside = true
+			}
+			rush := newRushFixture(t, f)
+			rush.on()
+			repo := f.work
+			if outside {
+				f.work = t.TempDir()
+			}
+			run := rush.start(f, args...)
+			rush.awaitHeld(run.cmd.Process.Pid, run)
+			paths := []string{
+				filepath.Join(repo, ".git", "graft.lock"),
+				filepath.Join(repo, ".git", "graft-locks", "deploy-test.lock"),
+				filepath.Join(repo, ".git", "graft-locks", "outer.lock"),
+				filepath.Join(rush.cache, "load.lock"),
+				filepath.Join(rush.cache, "load.settle.lock"),
+			}
+			for _, path := range paths {
+				if holders, err := lock.Holders(path); err != nil || len(holders) > 0 {
+					t.Errorf("pre-entry lock %s: %v, %v", path, holders, err)
+				}
+				if tickets, err := filepath.Glob(path + ".queue.*.lticket"); err != nil || len(tickets) > 0 {
+					t.Errorf("pre-entry tickets for %s: %v, %v", path, tickets, err)
+				}
+			}
+			for _, path := range []string{filepath.Join(repo, "prepared.txt"), filepath.Join(repo, "ran.txt"), deployed} {
+				if path != "" {
+					if _, err := os.Stat(path); !os.IsNotExist(err) {
+						t.Errorf("work started during hold: %s, %v", path, err)
+					}
+				}
+			}
+			rush.off()
+			out := run.success(t)
+			if !strings.Contains(out, "`busy --rush-off` ends it") {
+				t.Errorf("missing rush-off help:\n%s", out)
+			}
+			if _, err := os.Stat(filepath.Join(rush.cache, fmt.Sprintf("rush-held.%d", run.cmd.Process.Pid))); !os.IsNotExist(err) {
+				t.Errorf("marker remains after completion: %v", err)
+			}
+			if name == "task" || name == "task deps" || name == "exec graft" {
+				if _, err := os.Stat(filepath.Join(repo, "ran.txt")); err != nil {
+					t.Errorf("heavy step did not run: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestRushNestedHeavyContinuesAfterEntry(t *testing.T) {
+	for _, entry := range []string{"heavy-task"} {
+		t.Run(entry, func(t *testing.T) {
+			t.Parallel()
+			script := `"$1" await parent-ready child-go && exec "$2" exec --heavy -- sh -c "$3"`
+			step := "[sh, -c, " + yamlQuote(script) + ", sh, " + yamlQuote(helperBin) + ", " + yamlQuote(graftBin) + ", " + yamlQuote(recordRushRoot) + "]"
+			f := newRushRepo(t, "gate: ["+step+"]\ntasks:\n  heavy-task: {heavy: true, run: ["+step+"]}\n")
+			rush := newRushFixture(t, f)
+			args := []string{entry}
+			if entry == "commit" {
+				f.write("change.txt", "a change\n")
+				args = append(args, "-m", "feat: projectB")
+			}
+			run := rush.start(f, args...)
+			t.Cleanup(func() { f.write("child-go", "") })
+			waitFor(t, func() bool {
+				_, err := os.Stat(f.path("parent-ready"))
+				return err == nil
+			})
+			rush.on()
+			f.write("child-go", "")
+			if log := run.success(t); strings.Contains(log, "waits for the end of rush") {
+				t.Fatal(log)
+			}
+			if got := f.read("heavy-ran"); !strings.HasPrefix(got, fmt.Sprintf("%d:", run.cmd.Process.Pid)) {
+				t.Fatalf("child inherited root %q, want PID %d", got, run.cmd.Process.Pid)
+			}
+		})
+	}
+}

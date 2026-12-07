@@ -555,3 +555,126 @@ func TestSweepReadsTheTargetUnderTheLockOfTheMoves(t *testing.T) {
 // the old stamp so a later commit will try it again.
 // A daily sweep that cannot record what it held stays due: no handover
 // would find the item, so the next commit sweeps again.
+
+func TestDailySweepWaitsForTheLock(t *testing.T) {
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		return strings.Replace(sweepConfig(state, q), "sweep: {}}", "sweep: {apply: true}}", 1) + "\nlock:\n  timeout: 300ms\n"
+	})
+	cache := t.TempDir()
+	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
+	d.git("remote", "set-head", "origin", d.git("branch", "--show-current"))
+	d.statuses(map[string]string{"PROJ-10": "Ready for release"}, nil)
+	d.pushCommits("feat: PROJ-10 a")
+	d.mustGraft("deploy", "swept")
+	stamps, err := filepath.Glob(filepath.Join(cache, "graft", "sweep", "*"))
+	if err != nil || len(stamps) != 1 {
+		t.Fatalf("stamps = %v, %v", stamps, err)
+	}
+	day := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(stamps[0], day, day); err != nil {
+		t.Fatal(err)
+	}
+	release := holdMoves(t, d, "swept")
+	d.write("k.txt", "x\n")
+	cmd, out := d.start(d.work, "tasks")
+	waitFor(t, func() bool {
+		return strings.Count(out.String(), "still waiting for the write lock moves-swept.lock") >= 2
+	})
+	release()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("commit after moves lock release: %v\n%s", err, out.String())
+	}
+	fi, err := os.Stat(stamps[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(fi.ModTime()) > time.Hour {
+		t.Errorf("the daily sweep did not complete after lock release\n%s", out.String())
+	}
+}
+
+// A daily sweep that reaches its three-minute lock deadline warns and leaves
+// the old stamp so a later eligible command will try it again.
+func TestDailySweepLockDeadlineStaysDue(t *testing.T) {
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		return strings.Replace(sweepConfig(state, q), "sweep: {}}", "sweep: {apply: true}}", 1) + "\nlock:\n  timeout: 200ms\n"
+	})
+	cache := t.TempDir()
+	d.env = append(d.env, "XDG_CACHE_HOME="+cache, "GRAFT_TEST_SWEEP_TIMEOUT=400ms")
+	d.git("remote", "set-head", "origin", d.git("branch", "--show-current"))
+	d.statuses(map[string]string{"PROJ-10": "Ready for release"}, nil)
+	d.pushCommits("feat: PROJ-10 a")
+	d.mustGraft("deploy", "swept")
+	stamps, err := filepath.Glob(filepath.Join(cache, "graft", "sweep", "*"))
+	if err != nil || len(stamps) != 1 {
+		t.Fatalf("stamps = %v, %v", stamps, err)
+	}
+	day := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(stamps[0], day, day); err != nil {
+		t.Fatal(err)
+	}
+	release := holdMoves(t, d, "swept")
+	defer release()
+	d.write("k.txt", "x\n")
+	cmd, out := d.start(d.work, "tasks")
+	started := time.Now()
+	deadline := time.Now().Add(4 * time.Second)
+	for !strings.Contains(out.String(), "the daily sweep is not done, the next eligible command tries it again") && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !strings.Contains(out.String(), "the daily sweep is not done, the next eligible command tries it again") {
+		t.Fatalf("daily sweep did not report its timeout\n%s", out.String())
+	}
+	if elapsed := time.Since(started); elapsed > 4*time.Second {
+		t.Fatalf("daily sweep timeout took %s, want under 4s", elapsed)
+	}
+	fi, err := os.Stat(stamps[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(fi.ModTime()) < 24*time.Hour {
+		t.Errorf("the timed out daily sweep was marked done\n%s", out.String())
+	}
+	release()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("commit after daily sweep timeout: %v\n%s", err, out.String())
+	}
+}
+
+// A daily sweep that cannot record what it held stays due: no handover
+// would find the item, so the next commit sweeps again.
+func TestDailySweepWithoutTheHeldRecordStaysDue(t *testing.T) {
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		return strings.Replace(sweepConfig(state, q), "release_notes: {transitions: [{from: [Ready for release], to: Done}], sweep: {}}",
+			`release_notes: {transitions: [{from: [Ready for release], to: Done, assign: qa, require_comment: "How to check"}], sweep: {apply: true}}`, 1)
+	})
+	cache := t.TempDir()
+	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
+	d.git("remote", "set-head", "origin", d.git("branch", "--show-current"))
+	d.statuses(map[string]string{"PROJ-10": "Ready for release"}, nil)
+	d.pushCommits("feat: PROJ-10 a")
+	d.mustGraft("deploy", "swept")
+	stamps, err := filepath.Glob(filepath.Join(cache, "graft", "sweep", "*"))
+	if err != nil || len(stamps) != 1 {
+		t.Fatalf("stamps = %v, %v", stamps, err)
+	}
+	day := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(stamps[0], day, day); err != nil {
+		t.Fatal(err)
+	}
+	// The record of the held items cannot be read or written.
+	if err := os.RemoveAll(filepath.Join(cache, "graft", "held")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(cache, "graft", "held"), "not a directory\n")
+	d.write("k.txt", "x\n")
+	out := d.mustGraft("tasks")
+	wantLines(t, out, []string{"graft: PROJ-10: NOT MOVED to Done", "the daily sweep is not done, the next eligible command tries it again"}, nil)
+	fi, err := os.Stat(stamps[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(fi.ModTime()) < 24*time.Hour {
+		t.Errorf("the daily sweep is marked done though what it held is not recorded\n%s", out)
+	}
+}

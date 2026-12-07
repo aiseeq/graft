@@ -248,6 +248,20 @@ func TestTaskCacheRefusesSideEffects(t *testing.T) {
 	}
 }
 
-// TestTaskCacheInTheGate: the gate of a commit skips a check that passed on
-// the tree being committed; a task that reads the commit message runs for a
-// new message.
+func TestLightTaskCacheInTheGate(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out.txt")
+	f, _ := statsRepo(t, "gate:\n  - task: verify\ntasks:\n"+
+		"  verify:\n    cache: tree\n    run: ["+helperStep("append", out, "verify")+"]\n")
+	f.write("a.txt", "a\n")
+	first := f.mustGraft("gate")
+	if !strings.Contains(first, "verify") {
+		t.Fatalf("first gate did not run verify:\n%s", first)
+	}
+	second := f.mustGraft("gate")
+	if !strings.Contains(second, "passed on this tree") {
+		t.Fatalf("second gate did not use task cache:\n%s", second)
+	}
+	if data, err := os.ReadFile(out); err != nil || string(data) != "verify\n" {
+		t.Fatalf("verify ran repeatedly: output=%q err=%v", data, err)
+	}
+}

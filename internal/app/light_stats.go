@@ -18,11 +18,14 @@ type lightTaskStats struct {
 }
 
 func (a *App) startLightStats(task string, repo *gitx.Repo) *lightTaskStats {
+	return a.startLightStatsAt(task, repo, time.Now())
+}
+
+func (a *App) startLightStatsAt(task string, repo *gitx.Repo, started time.Time) *lightTaskStats {
 	if a.stats == nil {
 		a.stats = stats.NewRecorder(a.Stderr)
 	}
-	now := time.Now()
-	run := &lightTaskStats{a: a, task: task, started: now, last: now, project: repo.Root, repo: repo.CommonDir, steps: map[string]time.Duration{}}
+	run := &lightTaskStats{a: a, task: task, started: started, last: started, project: repo.Root, repo: repo.CommonDir, steps: map[string]time.Duration{}}
 	a.lightStats = run
 	return run
 }

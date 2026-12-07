@@ -50,6 +50,52 @@ func TestCommitKeepsSparseIndexFlagsAcrossCommits(t *testing.T) {
 	checkSparseIndex(t, f)
 }
 
+func TestRestageOverMovedHeadKeepsSparseIndexFlags(t *testing.T) {
+	f := sparseCommitRepo(t, "")
+	branch := f.git("symbolic-ref", "--short", "HEAD")
+	f.git("switch", "-q", "-c", "side")
+	f.write("side.txt", "side\n")
+	f.mustPlainCommit("feat: side")
+	f.git("switch", "-q", branch)
+	f.write("keep/inside.txt", "changed\n")
+	moveHeadBeforeGit(t, f, "diff --cached", "merge -q --ff-only side")
+	out, code := f.graft("", "commit", "-m", "feat: moved")
+	if code == 0 || !strings.Contains(out, "HEAD moved from") {
+		t.Fatalf("commit did not refuse moved HEAD (exit %d):\n%s", code, out)
+	}
+	if got := f.git("ls-files", "-t", "other/o.txt"); got != "S other/o.txt" {
+		t.Errorf("sparse flag after refusal = %q, want S", got)
+	}
+}
+
+func TestRestageOverMovedHeadKeepsManualSkipWorktreeChangeOut(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
+		"keep.txt":    "base\n", "other/p.txt": "committed\n",
+	})
+	f.git("-c", "core.hooksPath=/dev/null", "add", "-A")
+	f.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "chore: base")
+	branch := f.git("symbolic-ref", "--short", "HEAD")
+	f.git("switch", "-q", "-c", "side")
+	f.write("side.txt", "side\n")
+	f.mustPlainCommit("feat: side")
+	f.git("switch", "-q", branch)
+	f.git("update-index", "--skip-worktree", "other/p.txt")
+	f.write("other/p.txt", "local hidden change\n")
+	f.write("keep.txt", "changed\n")
+	moveHeadBeforeGit(t, f, "diff --cached", "merge -q --ff-only side")
+	out, code := f.graft("", "commit", "-m", "feat: moved")
+	if code == 0 || !strings.Contains(out, "HEAD moved from") {
+		t.Fatalf("commit did not refuse moved HEAD (exit %d):\n%s", code, out)
+	}
+	if got := f.git("show", ":other/p.txt"); got != "committed" {
+		t.Errorf("index retained hidden content %q", got)
+	}
+	if got := f.git("ls-files", "-t", "other/p.txt"); got != "S other/p.txt" {
+		t.Errorf("manual skip-worktree flag = %q, want S", got)
+	}
+}
+
 func TestCommitKeepsIgnoredFileOutsideSparseCone(t *testing.T) {
 	f := newRepo(t, map[string]string{
 		".graft.yaml":     "schema: 1\nversion: {mode: none}\n",

@@ -301,6 +301,36 @@ func TestTicketRequiredKeyAfterFalseKey(t *testing.T) {
 	f.mustGraft("commit", "-m", "fix(PROJ-13): b")
 }
 
+func TestLightCommitNamesStagedAndUnstagedNewFiles(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
+	}, "origin")
+	f.git("checkout", "-q", "-b", "main")
+	f.mustPlainCommit("chore: base")
+	f.write("staged.txt", "staged\n")
+	f.git("add", "staged.txt")
+	f.write("unstaged.txt", "unstaged\n")
+	out := f.mustGraft("commit", "-m", "feat: add files")
+	for _, name := range []string{"staged.txt", "unstaged.txt"} {
+		if !strings.Contains(out, name) {
+			t.Errorf("commit output does not name %s: %s", name, out)
+		}
+	}
+}
+
+func TestLightGateSeesStagedNewFiles(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate: [[sh, -c, 'test ! -e new.txt || git ls-files | grep -qx new.txt']]\n",
+	}, "origin")
+	f.git("checkout", "-q", "-b", "main")
+	f.mustPlainCommit("chore: base")
+	f.write("new.txt", "new\n")
+	f.git("add", "new.txt")
+	if out, code := f.graft("", "gate"); code != 0 {
+		t.Fatalf("gate did not see the staged new file (exit %d):\n%s", code, out)
+	}
+}
+
 // graft amend checks the amended commit whole, against its parent: docs added
 // to a commit of code that names no item do not let it through.
 func TestTicketRequiredAmendChecksWholeCommit(t *testing.T) {

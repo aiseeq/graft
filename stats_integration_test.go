@@ -542,7 +542,7 @@ func TestStatsAllByRepoCombinesCopiesFromRecords(t *testing.T) {
 	mem := func(value float64) *float64 { return &value }
 	records := []stats.Record{
 		{Time: now.Add(-time.Minute), Kind: stats.KindTask, Project: "/src/projectA", Repo: "/src/projectA/.git", Profile: "projectA:build", Task: "build", Top: "build", Run: "main", WallS: 10, UserS: 4, TreeMemMB: mem(100)},
-		{Time: now.Add(-time.Minute), Kind: stats.KindTask, Project: "/home/test/.cache/worktrees/projectA/topic", Repo: "/src/projectA/.git", Profile: "projectA:build", Task: "build", Top: "build", Run: "worktree", WallS: 20, UserS: 8, TreeMemMB: mem(300)},
+		{Time: now.Add(-time.Minute), Kind: stats.KindTask, Project: "/workspace/projectA/topic", Repo: "/src/projectA/.git", Profile: "projectA:build", Task: "build", Top: "build", Run: "worktree", WallS: 20, UserS: 8, TreeMemMB: mem(300)},
 		{Time: now.Add(-time.Minute), Kind: stats.KindTask, Project: "/tmp/graft-merge-123/projectA", Repo: "/src/projectA/.git", Profile: "projectA:build", Task: "build", Top: "build", Run: "merge", WallS: 100, UserS: 40, TreeMemMB: mem(900)},
 		{Time: now.Add(-time.Minute), Kind: stats.KindTask, Project: "/src/projectB", Repo: "/src/projectB/.git", Profile: "projectB:test", Task: "test", Top: "test", Run: "other", WallS: 5, UserS: 2, TreeMemMB: mem(50)},
 	}

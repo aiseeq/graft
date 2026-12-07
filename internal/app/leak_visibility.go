@@ -39,8 +39,9 @@ var runGitHubVisibility = func(ctx context.Context, owner, repo string) (string,
 
 var visibilityCache = struct {
 	sync.Mutex
-	values map[string]string
-}{values: map[string]string{}}
+	values  map[string]string
+	expires map[string]time.Time
+}{values: map[string]string{}, expires: map[string]time.Time{}}
 
 const visibilityCacheTTL = 24 * time.Hour
 
@@ -137,6 +138,11 @@ func remoteIsPublic(ctx context.Context, url string, l *userconfig.Leaks, log io
 	key := owner + "/" + name
 	visibilityCache.Lock()
 	visibility, ok := visibilityCache.values[key]
+	if ok && (time.Since(visibilityCache.expires[key]) >= visibilityCacheTTL || !validVisibility(visibility)) {
+		delete(visibilityCache.values, key)
+		delete(visibilityCache.expires, key)
+		ok = false
+	}
 	visibilityCache.Unlock()
 	if !ok {
 		entries, cacheErr := readVisibilityCache()
@@ -148,6 +154,7 @@ func remoteIsPublic(ctx context.Context, url string, l *userconfig.Leaks, log io
 				visibility, ok = entry.Visibility, true
 				visibilityCache.Lock()
 				visibilityCache.values[key] = visibility
+				visibilityCache.expires[key] = entry.CachedAt
 				visibilityCache.Unlock()
 			}
 		}
@@ -158,12 +165,14 @@ func remoteIsPublic(ctx context.Context, url string, l *userconfig.Leaks, log io
 		if err != nil {
 			fmt.Fprintf(log, "graft: cannot check GitHub visibility for %s: %v; treating it as public, add it to leaks.private_remotes if private or use git push --no-verify knowingly\n", key, err)
 			visibility = "public"
-		} else if visibility != "public" && visibility != "private" && visibility != "internal" {
+		} else if !validVisibility(visibility) {
 			fmt.Fprintf(log, "graft: gh returned unexpected GitHub visibility %q for %s; treating it as public, add it to leaks.private_remotes if private or use git push --no-verify knowingly\n", visibility, key)
 			visibility = "public"
 		} else {
 			visibilityCache.Lock()
+			cachedAt := time.Now().UTC()
 			visibilityCache.values[key] = visibility
+			visibilityCache.expires[key] = cachedAt
 			visibilityCache.Unlock()
 			entries, cacheErr := readVisibilityCache()
 			if cacheErr != nil {
@@ -172,11 +181,15 @@ func remoteIsPublic(ctx context.Context, url string, l *userconfig.Leaks, log io
 			if entries == nil {
 				entries = map[string]visibilityEntry{}
 			}
-			entries[key] = visibilityEntry{Visibility: visibility, CachedAt: time.Now().UTC()}
+			entries[key] = visibilityEntry{Visibility: visibility, CachedAt: cachedAt}
 			if err := writeVisibilityCache(entries); err != nil {
 				fmt.Fprintf(log, "graft: visibility cache: %v\n", err)
 			}
 		}
 	}
 	return visibility == "public", nil
+}
+
+func validVisibility(value string) bool {
+	return value == "public" || value == "private" || value == "internal"
 }

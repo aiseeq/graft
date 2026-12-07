@@ -34,6 +34,7 @@ type CommitOptions struct {
 // item key, and pushes to every remote. It also finishes resolved merges.
 // The whole run holds the repository lock.
 func (a *App) Commit(ctx context.Context, opts CommitOptions) (retErr error) {
+	commandStarted := time.Now()
 	repo, cfg, err := a.open()
 	if err != nil {
 		return err
@@ -66,7 +67,7 @@ func (a *App) Commit(ctx context.Context, opts CommitOptions) (retErr error) {
 		a.warn("the hooks are out of date (%s); run graft init", strings.Join(stale, "; "))
 	}
 	a.warnUnversioned(repo, cfg)
-	light := a.startLightStats("commit", repo)
+	light := a.startLightStatsAt("commit", repo, commandStarted)
 	defer func() { light.finish(retErr) }()
 	err = a.withLock(ctx, commitLock(repo, cfg), cfg, "graft commit", func() error {
 		light.mark("lock")
@@ -384,10 +385,11 @@ func (a *App) checkCommitContents(ctx context.Context, repo *gitx.Repo, cfg *con
 	if len(markdown) == 0 {
 		return nil
 	}
-	if err := a.runner(repo, cfg).CheckLexOutputs(ctx, markdown); err != nil {
+	ran, err := a.runner(repo, cfg).CheckLexOutputsIfPresent(ctx, markdown)
+	if err != nil {
 		return undo(err)
 	}
-	if a.lightStats != nil {
+	if ran && a.lightStats != nil {
 		a.lightStats.mark("lex check")
 	}
 	return nil
@@ -474,11 +476,14 @@ func releaseGateUnchanged(repo *gitx.Repo, treeBefore string) error {
 	}
 	var paths []string
 	if strings.TrimSpace(treeAfter) != strings.TrimSpace(treeBefore) {
-		out, err := repo.Git("diff", "--cached", "--name-only")
+		out, err := repo.Git("diff-tree", "--no-commit-id", "--name-only", "-r", strings.TrimSpace(treeBefore), strings.TrimSpace(treeAfter))
 		if err != nil {
 			return err
 		}
 		paths = append(paths, strings.Fields(out)...)
+		if len(paths) == 0 {
+			paths = append(paths, "staged tree")
+		}
 	}
 	for _, args := range [][]string{{"diff", "--name-only"}, {"ls-files", "--others", "--exclude-standard"}} {
 		out, err := repo.Git(args...)

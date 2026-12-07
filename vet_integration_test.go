@@ -15,6 +15,22 @@ const vetBad = "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Printf(\"%d\
 
 const vetGood = "package main\n\nfunc main() {}\n"
 
+func TestLightGoProjectGateRunsVetAndItsFailureFailsTheGate(t *testing.T) {
+	f := vetRepo(t, "", map[string]string{"go.mod": vetGoMod, "main.go": vetBad})
+	out, code := f.graft("", "gate")
+	if code == 0 || !strings.Contains(out, "go vet ./...") || !strings.Contains(out, "gate failed") {
+		t.Fatalf("vet failure must fail graft gate: exit %d\n%s", code, out)
+	}
+}
+
+func TestLightGateVetsModuleBelowRootWithoutRootGoMod(t *testing.T) {
+	f := vetRepo(t, "", map[string]string{"backend/go.mod": vetGoMod, "backend/main.go": vetBad})
+	out, code := f.graft("", "gate")
+	if code == 0 || !strings.Contains(out, "go vet ./... (backend)") || !strings.Contains(out, "gate failed") {
+		t.Fatalf("failing backend vet must fail graft gate: exit %d\n%s", code, out)
+	}
+}
+
 func vetRepo(t *testing.T, config string, files map[string]string) *fixture {
 	files[".graft.yaml"] = fileModeConfig + gateStep("ok") + config
 	files["VERSION"] = "1.2.3\n"

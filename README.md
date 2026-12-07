@@ -2,10 +2,11 @@
 
 One command line for the development workflow of every repository you work
 in, in place of a Makefile and shell glue. `graft commit` stages changes,
-bumps the version, checks content and lex outputs, commits with the work item
-key taken from the branch name, and pushes to every remote. `graft amend`
-performs the same content checks without pushing. Run `graft gate` for the full
-gate; install and release also run it. Hooks installed by `graft init` keep
+bumps the version, checks content and staged Markdown lex outputs, commits
+with the work item key taken from the branch name, and pushes to every remote.
+`graft amend` performs the same content checks without pushing. Neither runs
+the full gate or waits for the machine. Run `graft gate` for the full gate;
+install and release also run it. Hooks installed by `graft init` keep
 plain `git commit` out while letting git's own merges, rebases and
 cherry-picks through content checks. Around the commit: project tasks with
 dependencies and locks, background services, a disposable test database,
@@ -1093,8 +1094,8 @@ the full gate is `graft gate`, and also runs as part of `graft install` and
    revert and a commit whose files all match the
    `approved_release.ignore_paths` of every target that has one need none (with
    at least one such target), and so does every commit on a
-   branch in `ticket.skip_branches`. The ticket check uses the staged result
-   after the gate, including files the gate writes.
+  branch in `ticket.skip_branches`. The ticket check uses the staged result
+  after version changes and content checks.
 4. Stage the work tree with `git add -A`; new files are listed before checks.
    Ordinary commit runs content checks and `lex check` on staged Markdown.
    It does not run the gate or wait for the machine.
@@ -1576,10 +1577,10 @@ dotenv_sets:                   # key lists several tasks and services share
   the `.env` file: only the keys listed in `dotenv` and `dotenv_sets`, the
   `env` values, the test database DSN and `GRAFT_VERSION` are added.
   `GRAFT_VERSION` is `graft version --describe`; before the first commit
-  there is none. In the gate of `graft commit` and `graft amend`,
+  there is none. During `graft commit` and `graft amend`,
   `GRAFT_COMMIT_MESSAGE_FILE` names a file with the message of the commit
   being made (the final text, work item key included), for checks that hold
-  the message to what the change does; it is removed after the gate. Argv
+  the message to what the change does; it is removed after the checks. Argv
   words see all of them as `${KEY}`.
 - Each work tree gets a golangci-lint cache of its own:
   `GOLANGCI_LINT_CACHE` is set to a directory under the user cache
@@ -1784,8 +1785,8 @@ graft's version, pid and command line. A
 `crash.log` that cannot be opened is said on stderr and graft runs on.
 
 ```json
-{"time":"2026-01-05T10:00:03.1+01:00","kind":"step","project":"/home/me/work/projectA","profile":"projectA:lint","task":"lint","top":"commit","step":"shellcheck scripts/*.sh","wall_s":41.2,"user_s":38.9,"sys_s":2.4,"max_rss_mb":9123.4,"tree_mem_mb":11840.2,"read_mb":12.5,"write_mb":310.2,"peak_write_mbs":96.4,"load_start":4.12,"load_max":9.8,"exit":0}
-{"time":"2026-01-05T10:00:03.1+01:00","kind":"task","project":"/home/me/work/projectA","profile":"projectA:lint","task":"lint","top":"commit","steps":2,"wall_s":44,"user_s":40.1,"sys_s":2.6,"max_rss_mb":9123.4,"tree_mem_mb":11840.2,"read_mb":12.6,"write_mb":310.4,"peak_write_mbs":96.4,"load_start":3.9,"load_max":9.8,"exit":0}
+{"time":"2026-01-05T10:00:03.1+01:00","kind":"step","project":"/workspace/projectA","profile":"projectA:lint","task":"lint","top":"commit","step":"shellcheck scripts/*.sh","wall_s":41.2,"user_s":38.9,"sys_s":2.4,"max_rss_mb":9123.4,"tree_mem_mb":11840.2,"read_mb":12.5,"write_mb":310.2,"peak_write_mbs":96.4,"load_start":4.12,"load_max":9.8,"exit":0}
+{"time":"2026-01-05T10:00:03.1+01:00","kind":"task","project":"/workspace/projectA","profile":"projectA:lint","task":"lint","top":"commit","steps":2,"wall_s":44,"user_s":40.1,"sys_s":2.6,"max_rss_mb":9123.4,"tree_mem_mb":11840.2,"read_mb":12.6,"write_mb":310.4,"peak_write_mbs":96.4,"load_start":3.9,"load_max":9.8,"exit":0}
 ```
 
 - `profile` is the kind of run, for telling what a run of the same kind
@@ -1961,7 +1962,7 @@ packages did not run and are left out.
 If `remote_heavy`'s `worker pc` truncates the stdout of a `tests: go` step, graft warns and writes no package records for that step because its test statistics may be incomplete. If the step failed, rerun it here with `GRAFT_HEAVY=local` to see failures that may have been in the omitted output.
 
 ```json
-{"time":"2026-01-05T10:00:03.1+01:00","project":"/home/me/work/projectA","task":"test","top":"commit","tree":"9f2c...","runner":"go","package":"example.com/a/store","result":"fail","wall_s":2.7,"tests":[["TestSave",2.5,"pass"],["TestLoad",0.1,"fail","load_test.go:18: database unavailable"],["TestTable/empty",0,"fail","want empty result"],["TestTable",0,"fail"]]}
+{"time":"2026-01-05T10:00:03.1+01:00","project":"/workspace/projectA","task":"test","top":"commit","tree":"9f2c...","runner":"go","package":"example.com/a/store","result":"fail","wall_s":2.7,"tests":[["TestSave",2.5,"pass"],["TestLoad",0.1,"fail","load_test.go:18: database unavailable"],["TestTable/empty",0,"fail","want empty result"],["TestTable",0,"fail"]]}
 ```
 
 - `tree` identifies what the work tree held: HEAD, the changes to tracked
@@ -3291,7 +3292,7 @@ none moves by what a deploy it waited for changed, moves an item another moved
 or drops what another held. Only such a run records the commit for the daily
 sweep; the daily sweep waits up to three minutes for the lock and reports
 while waiting. If the lock remains held, it warns and defers the sweep until
-the next commit.
+the next eligible command.
 
 ### Release windows and hotfixes
 

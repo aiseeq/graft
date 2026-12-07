@@ -1211,6 +1211,10 @@ func hookRepo(t *testing.T, gate string) *fixture {
 	return newHookRepo(t, gate, false)
 }
 
+func hookRepoWithGraftedBase(t *testing.T, gate string) *fixture {
+	return newHookRepo(t, gate, true)
+}
+
 func newHookRepo(t *testing.T, gate string, graftBase bool) *fixture {
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion:\n  mode: none\ngate:\n" + gate,
@@ -1241,9 +1245,64 @@ func TestHookRefusesPlainCommit(t *testing.T) {
 	}
 }
 
-// TestHookLetsLocalBranchCommit: on a branch of the user's
-// commit.local_branches a plain git commit passes after the checks, without
-// the gate; a secret is still refused, and other branches still refuse it.
+func TestLightHookLetsLocalBranchCommitAfterChecks(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "gate-ran")
+	f := hookRepoWithGraftedBase(t, gateStep("touch", marker))
+	cfgDir := t.TempDir()
+	writeUserConfig(t, cfgDir, "commit: {local_branches: ['nightly/*']}\n")
+	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir)
+	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+
+	f.git("switch", "-q", "-c", "nightly/2026-01-02")
+	f.write("shared.txt", "nightly\n")
+	f.git("add", "-A")
+	if out, code := f.tryGit("commit", "-q", "-m", "notes of the night"); code != 0 {
+		t.Fatalf("local branch commit: exit %d\n%s", code, out)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("the gate ran for a local branch: %v", err)
+	}
+	f.write("config.go", "package main\n\nconst id = \"AKIA"+strings.Repeat("Q", 16)+"\"\n")
+	f.git("add", "-A")
+	if out, code := f.tryGit("commit", "-q", "-m", "a key"); code == 0 {
+		t.Errorf("a secret passed hook checks:\n%s", out)
+	}
+}
+
+func TestLightHookChecksResolvedMergeConflictWithoutGate(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "gate-ran")
+	f := hookRepoWithGraftedBase(t, gateStep("touch", marker))
+	f.git("switch", "-q", "-c", "side")
+	f.write("shared.txt", "side\n")
+	f.mustPlainCommit("feat: side")
+	f.git("switch", "-q", "feature/PROJ-42-thing")
+	f.write("shared.txt", "main\n")
+	f.mustPlainCommit("feat: main")
+	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if _, code := f.tryGit("merge", "side"); code == 0 {
+		t.Fatal("expected a merge conflict")
+	}
+	f.write("shared.txt", "resolved\n")
+	f.git("add", "-A")
+	out, code := f.tryGit("commit", "--no-edit")
+	if code != 0 {
+		t.Fatalf("resolved merge commit: exit %d\n%s", code, out)
+	}
+	if want := "merge commit: running the checks (the gate runs in graft gate)"; !strings.Contains(out, want) {
+		t.Errorf("hook output lacks %q:\n%s", want, out)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("the hook ran the gate: %v", err)
+	}
+	if parents := strings.Fields(f.git("log", "-1", "--format=%P")); len(parents) != 2 {
+		t.Errorf("not a merge commit: %v", parents)
+	}
+}
+
 // TestCommitFinishesAMerge: graft commit finishes a merge git left open, a
 // conflict resolved or a merge made with --no-commit, as any commit: the
 // gate, the version bump and the push; a conflict not resolved yet is
