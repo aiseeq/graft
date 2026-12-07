@@ -303,6 +303,34 @@ func TestAdmissionJournalThrottlesRepeatedCPUReasonKeys(t *testing.T) {
 	assertWaitRows(3)
 }
 
+func TestAdmissionJournalSteadyReasonWritesOneRowAcrossMinutes(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	// Ten minutes of polls every five seconds on one reason whose numbers
+	// change: the reason last written is never written again.
+	for i := range 120 {
+		setRunnable(30 + i%3)
+		b, err := m.busy(context.Background(), true)
+		if err != nil || b.why == "" {
+			t.Fatalf("busy at poll %d = %+v, %v; want a pressure wait", i, b, err)
+		}
+		m.recordWait(context.Background(), b, false)
+		now = now.Add(5 * time.Second)
+	}
+	var waits []admissionRecord
+	for _, line := range readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl")) {
+		if line.Verdict == "wait" {
+			waits = append(waits, line)
+		}
+	}
+	if len(waits) != 1 {
+		t.Fatalf("wait rows = %d; want 1: %+v", len(waits), waits)
+	}
+}
+
 func TestAdmissionJournalSeparatesExitHatchAndForecastReasons(t *testing.T) {
 	fakeMachine(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())

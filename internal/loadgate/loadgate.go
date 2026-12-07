@@ -2455,6 +2455,7 @@ type machine struct {
 	lastLoggedPriorityNames  string
 	loggedWaitKeys           map[waitReasonIdentity]struct{}
 	lastLoggedWaitAt         time.Time
+	lastLoggedWaitKey        waitReasonIdentity
 	admissionPriority        bool
 	// admissionStart is when the admission began, the queue included.
 	admissionStart time.Time

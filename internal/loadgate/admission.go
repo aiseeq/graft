@@ -199,7 +199,7 @@ func (m *machine) recordWait(ctx context.Context, b busyness, priority bool) {
 	now := m.now()
 	measureChanged := b.why != m.lastLoggedMeasure
 	immediate := measureChanged || seriesChanged || priorityNamesChanged || !seen
-	if !immediate && now.Sub(m.lastLoggedWaitAt) < repeatedWaitKeyInterval {
+	if !immediate && (identity == m.lastLoggedWaitKey || now.Sub(m.lastLoggedWaitAt) < repeatedWaitKeyInterval) {
 		return
 	}
 	rec := m.admissionRecord(priority)
@@ -213,6 +213,7 @@ func (m *machine) recordWait(ctx context.Context, b busyness, priority bool) {
 	}
 	m.loggedWaitKeys[identity] = struct{}{}
 	m.lastLoggedWaitAt = now
+	m.lastLoggedWaitKey = identity
 }
 
 func priorityWaitNames(text string) string {
