@@ -107,7 +107,7 @@ func TestWorktreeCleanRemoteBranchByContent(t *testing.T) {
 			f.write("go.mod", "module example.com/m\n\ngo 1.22\n")
 			f.write("sub/go.sum", "new\n")
 			f.own("aside.txt", "x\n")
-		}, func() { f.own("aside.txt", "x\n"); f.own("aside.txt", "y\n") }, ""},
+		}, func() { f.own("aside.txt", "x\n"); f.own("aside.txt", "y\n") }, "branch changes the go directive in go.mod"},
 		// The trunk had it and took it back: its history keeps the content.
 		{"reverted", func() { f.own("reverted.txt", lines("new")) }, func() { f.own("reverted.txt", lines("new")); f.own("reverted.txt", lines("old")) }, ""},
 		{"foreign", func() { f.write("foreign.txt", "x\n"); f.commitAs("other@example.com", "foreign") }, func() { f.own("foreign.txt", "x\n") }, "not by an author of worktree_clean.authors"},
@@ -321,9 +321,10 @@ func TestWorktreeCleanMalformedVersionFileDoesNotStopOtherBranches(t *testing.T)
 	f.mustPlainCommit("chore: configure version sync")
 	f.git("push", "-q", "origin", "main")
 	f.pushBranch("PROJ-123/broken-version", func() {
-		f.write("projectA.txt", "broken branch code\n")
+		f.write("projectA.txt", "shared code\n")
+		f.write("VERSION", "1.0.1\n")
 		f.write("package.json", "{\"version\": \"1.0.1\",\n")
-		f.commitAs(ownEmail, "PROJ-123: malformed package data")
+		f.commitAs(ownEmail, "PROJ-123: trunk version bump")
 	})
 	f.pushBranch("PROJ-123/merged-version", func() {
 		f.write("projectA.txt", "shared code\n")
@@ -361,17 +362,20 @@ func TestWorktreeCleanGitTagRemoteBranchByContent(t *testing.T) {
 
 func TestWorktreeCleanGoModRequireMustBeInTrunk(t *testing.T) {
 	for _, remote := range []bool{false, true} {
-		for _, trunkVersion := range []string{"", "v1.3.0"} {
+		for _, trunkVersion := range []string{"", "v1.2.0", "v1.3.0"} {
 			name := "local"
 			if remote {
 				name = "remote"
 			}
-			if trunkVersion != "" {
+			switch trunkVersion {
+			case "v1.2.0":
+				name += " trunk-same"
+			case "v1.3.0":
 				name += " trunk-higher"
 			}
 			t.Run(name, func(t *testing.T) {
 				f := contentRepo(t, ownEmail)
-				f.write("go.mod", "module example.com/projectA\n\ngo 1.22\n")
+				f.write("go.mod", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n")
 				f.mustPlainCommit("chore: configure module")
 				f.git("push", "-q", "origin", "main")
 				branch := "PROJ-123/module"
@@ -409,6 +413,30 @@ func TestWorktreeCleanGoModRequireMustBeInTrunk(t *testing.T) {
 	}
 }
 
+func TestWorktreeCleanVersionDifferenceReasonNamesFile(t *testing.T) {
+	f := contentRepo(t, ownEmail)
+	f.write(".graft.yaml", "schema: 1\nversion: {mode: file, file: VERSION, sync: [{path: package.json, format: json, key: [version]}]}\n")
+	f.write("VERSION", "1.0.0\n")
+	f.write("package.json", "{\"version\":\"1.0.0\",\"dependencies\":{}}\n")
+	f.mustPlainCommit("chore: configure version target")
+	f.git("push", "-q", "origin", "main")
+	f.pushBranch("PROJ-123/version-content", func() {
+		f.write("projectA.txt", "shared code\n")
+		f.write("VERSION", "1.0.1\n")
+		f.write("package.json", "{\"version\":\"1.0.1\",\"dependencies\":{\"example.org/dep\":\"1.0.0\"}}\n")
+		f.commitAs(ownEmail, "PROJ-123: shared code and package update")
+	})
+	f.own("projectA.txt", "shared code\n")
+	f.own("VERSION", "1.0.2\n")
+	f.own("package.json", "{\"version\":\"1.0.2\",\"dependencies\":{}}\n")
+	f.commitAs(ownEmail, "PROJ-123: shared code and package update")
+	f.git("push", "-q", "origin", "main")
+	out := f.mustGraft("worktree", "clean", "--min-age", "0s")
+	if !strings.Contains(out, "its commits are all in origin/main by subject, but its version files differ: package.json") {
+		t.Fatalf("version content reason is not grammatical or does not name the file:\n%s", out)
+	}
+}
+
 func TestWorktreeCleanAddedOrRemovedVersionTargetRemains(t *testing.T) {
 	for _, removed := range []bool{false, true} {
 		name := "added"
@@ -435,11 +463,132 @@ func TestWorktreeCleanAddedOrRemovedVersionTargetRemains(t *testing.T) {
 				f.commitAs(ownEmail, "PROJ-123: code and target change")
 			})
 			f.own("projectA.txt", "shared code\n")
+			f.git("push", "-q", "origin", "main")
 			out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
 			if !f.onOrigin("PROJ-123/version-target") {
 				t.Fatalf("branch with an added or removed version target was lost:\n%s", out)
 			}
 		})
+	}
+}
+
+func TestWorktreeCleanUncomparableVersionFilesKeepRemoteBranch(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		for _, scenario := range []string{"broken-json", "one-conflict", "two-conflicts"} {
+			t.Run(fmt.Sprintf("%s/local-%v", scenario, local), func(t *testing.T) {
+				f := contentRepo(t, ownEmail)
+				f.write(".graft.yaml", "schema: 1\nversion: {mode: file, file: VERSION, sync: [{path: package.json, format: json, key: [version]}]}\n")
+				base := "{\n  \"version\": \"1.0.0\",\n  \"a\": \"1\",\n  \"f1\": \"1\",\n  \"f2\": \"2\",\n  \"f3\": \"3\",\n  \"f4\": \"4\",\n  \"f5\": \"5\",\n  \"f6\": \"6\",\n  \"f7\": \"7\",\n  \"f8\": \"8\",\n  \"b\": \"1\"\n}\n"
+				f.write("package.json", base)
+				f.mustPlainCommit("chore: configure version sync")
+				f.git("push", "-q", "origin", "main")
+				name := "PROJ-123/version-compare"
+				branchFile := base
+				trunkFile := base
+				switch scenario {
+				case "broken-json":
+					branchFile = "{\"version\": \"1.0.1\", \"dependencies\": {\n"
+				case "one-conflict":
+					branchFile = strings.Replace(base, "\"a\": \"1\"", "\"a\": \"2\"", 1)
+					trunkFile = strings.Replace(base, "\"a\": \"1\"", "\"a\": \"3\"", 1)
+				case "two-conflicts":
+					branchFile = strings.ReplaceAll(strings.Replace(base, "\"a\": \"1\"", "\"a\": \"2\"", 1), "\"b\": \"1\"", "\"b\": \"2\"")
+					trunkFile = strings.ReplaceAll(strings.Replace(base, "\"a\": \"1\"", "\"a\": \"3\"", 1), "\"b\": \"1\"", "\"b\": \"3\"")
+				}
+				edit := func() {
+					f.write("projectA.txt", "shared code\n")
+					f.write("package.json", branchFile)
+					f.commitAs(ownEmail, "PROJ-123: shared code and package change")
+				}
+				if local {
+					f.git("switch", "-q", "-c", name, "main")
+					edit()
+					f.git("switch", "-q", "main")
+				} else {
+					f.pushBranch(name, edit)
+				}
+				f.write("projectA.txt", "shared code\n")
+				f.write("package.json", trunkFile)
+				f.commitAs(ownEmail, "PROJ-123: shared code and package change")
+				f.git("push", "-q", "origin", "main")
+				out, code := f.graft("", "worktree", "clean", "--min-age", "0s", "--apply")
+				kept := f.onOrigin(name)
+				if local {
+					_, rc := f.tryGit("show-ref", "--verify", "--quiet", "refs/heads/"+name)
+					kept = rc == 0
+				}
+				if code != 0 || !kept || !strings.Contains(out, "cannot compare version file content") && scenario == "broken-json" {
+					t.Fatalf("uncomparable version file branch was not conservatively kept, exit %d kept=%v:\n%s", code, kept, out)
+				}
+			})
+		}
+	}
+}
+
+func TestWorktreeCleanGoModChangesMustReachTrunk(t *testing.T) {
+	cases := []struct {
+		name, path, base, branch string
+	}{
+		{"replace", "go.mod", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n\nreplace example.org/dep => example.org/fork v1.0.0\n"},
+		{"exclude", "go.mod", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n\nexclude example.org/dep v1.1.0\n"},
+		{"remove-require", "go.mod", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n", "module example.com/projectA\n\ngo 1.22\n"},
+		{"downgrade-require", "go.mod", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.2.0\n", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.1.0\n"},
+		{"go-directive", "go.mod", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.23\n"},
+		{"nested-module", "sub/go.mod", "module example.com/projectA/sub\n\ngo 1.22\n", "module example.com/projectA/sub\n\ngo 1.22\n\nrequire example.org/dep v1.2.0\n"},
+	}
+	for _, tc := range cases {
+		for _, local := range []bool{false, true} {
+			for _, trunkReflects := range []bool{false, true} {
+				label := "missing-from-trunk"
+				if trunkReflects {
+					label = "same-change-in-trunk"
+				}
+				t.Run(fmt.Sprintf("%s/%s/local-%v", tc.name, label, local), func(t *testing.T) {
+					f := contentRepo(t, ownEmail)
+					base := tc.base
+					branchMod := tc.branch
+					if tc.name == "remove-require" {
+						base += "\nrequire example.org/other v1.0.0\n"
+						branchMod += "\nrequire example.org/other v1.0.0\n"
+					}
+					f.write("go.mod", "module example.com/projectA\n\ngo 1.22\n")
+					f.write(tc.path, base)
+					f.mustPlainCommit("chore: configure module")
+					f.git("push", "-q", "origin", "main")
+					name := "PROJ-123/module-change"
+					edit := func() {
+						f.write("projectA.txt", "shared code\n")
+						f.write(tc.path, branchMod)
+						f.commitAs(ownEmail, "PROJ-123: shared code and module change")
+					}
+					if local {
+						f.git("switch", "-q", "-c", name, "main")
+						edit()
+						f.git("switch", "-q", "main")
+					} else {
+						f.pushBranch(name, edit)
+					}
+					f.write("projectA.txt", "shared code\n")
+					if trunkReflects {
+						f.write(tc.path, branchMod)
+					}
+					f.commitAs(ownEmail, "PROJ-123: shared code and module change")
+					f.git("push", "-q", "origin", "main")
+					out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+					kept := f.onOrigin(name)
+					if local {
+						_, rc := f.tryGit("show-ref", "--verify", "--quiet", "refs/heads/"+name)
+						kept = rc == 0
+					}
+					if kept != !trunkReflects {
+						t.Errorf("kept=%v, want %v:\n%s", kept, !trunkReflects, out)
+					}
+					if !trunkReflects && !strings.Contains(out, "go.mod") && !strings.Contains(out, "sub/go.mod") {
+						t.Errorf("missing module change reason:\n%s", out)
+					}
+				})
+			}
+		}
 	}
 }
 

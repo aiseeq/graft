@@ -1012,9 +1012,13 @@ func (c *cleaner) changedVersionFiles(base, trunk, branch, tree string) ([]strin
 		if missing {
 			continue
 		}
+		if bytes.Equal(stages[0], stages[1]) && bytes.Equal(stages[0], stages[2]) {
+			continue
+		}
 		merged, err := c.mergeVersionContent(file, stages)
 		if err != nil {
-			if gitx.ExitCode(err) == 1 {
+			code := gitx.ExitCode(err)
+			if code >= 1 && code <= 127 {
 				versionChanges = append(versionChanges, file)
 				continue
 			}
@@ -1659,9 +1663,10 @@ type verdict struct {
 	kind, why string
 	// tree is the merge of the work into the trunk, conflicts the files
 	// it conflicts in.
-	tree           string
-	conflicts      []string
-	versionChanges []string
+	tree                string
+	conflicts           []string
+	versionChanges      []string
+	versionCompareError bool
 }
 
 // contentVerdicts checks each removable state separately. A work tree snapshot
@@ -1724,7 +1729,7 @@ func (c *cleaner) verdictIn(trunk, name, rev string, byPatch bool) (verdict, err
 	}
 	versionChanges, err := c.changedVersionFiles(base, trunk, rev, tree)
 	if err != nil {
-		return verdict{kind: "check", why: "cannot compare version file content: " + err.Error(), tree: tree}, nil
+		return verdict{kind: "check", why: "cannot compare version file content: " + err.Error(), tree: tree, versionCompareError: true}, nil
 	}
 	changed, added, deleted, err := c.contentDifference(trunk, tree, versionChanges)
 	if err != nil {
@@ -1745,7 +1750,11 @@ func (c *cleaner) verdictIn(trunk, name, rev string, byPatch bool) (verdict, err
 		return verdict{}, err
 	}
 	if bySubject {
-		check := verdict{kind: "check", why: "its commits are all in " + name + " by subject, but it " + why + ": looks merged, check", tree: tree, conflicts: conflicts, versionChanges: versionChanges}
+		but := "it "
+		if strings.HasPrefix(why, "version files differ:") {
+			but = "its "
+		}
+		check := verdict{kind: "check", why: "its commits are all in " + name + " by subject, but " + but + why + ": looks merged, check", tree: tree, conflicts: conflicts, versionChanges: versionChanges}
 		if !byPatch {
 			return check, nil
 		}
@@ -1823,6 +1832,9 @@ func (c *cleaner) inTrunkBySubject(trunk, rev string) (bool, error) {
 // subject though its tree is not: in the trunk when each commit has its patch
 // there, whatever later commits did to the same lines.
 func (c *cleaner) patchVerdict(trunk, rev string, v verdict) (verdict, error) {
+	if v.versionCompareError {
+		return v, nil
+	}
 	commits, err := c.outsideCommits(trunk, rev)
 	if err != nil {
 		return verdict{}, err
@@ -1842,7 +1854,7 @@ func (c *cleaner) patchVerdict(trunk, rev string, v verdict) (verdict, error) {
 		if len(v.versionChanges) != 0 {
 			return v, nil
 		}
-		why, missingRequire, err := c.missingGoModRequire(trunk, rev)
+		why, missingRequire, err := c.missingGoModChanges(trunk, rev)
 		if err != nil {
 			v.kind, v.why = "check", "cannot compare go.mod: "+err.Error()
 			return v, nil
@@ -1856,62 +1868,157 @@ func (c *cleaner) patchVerdict(trunk, rev string, v verdict) (verdict, error) {
 	return v, nil
 }
 
-func (c *cleaner) missingGoModRequire(trunk, rev string) (string, bool, error) {
+func (c *cleaner) missingGoModChanges(trunk, rev string) (string, bool, error) {
 	base, err := c.repo.Git("merge-base", trunk, rev)
 	if err != nil {
 		return "", false, err
 	}
 	base = strings.TrimSpace(base)
-	baseFile, baseExists, err := c.treeFile(base, "go.mod")
+	changed, err := c.repo.Git("diff", "--name-only", "-z", "--no-renames", base, rev, "--", ".")
 	if err != nil {
 		return "", false, err
 	}
-	trunkFile, trunkExists, err := c.treeFile(trunk, "go.mod")
-	if err != nil {
-		return "", false, err
-	}
-	branchFile, branchExists, err := c.treeFile(rev, "go.mod")
-	if err != nil {
-		return "", false, err
-	}
-	parse := func(which string, data []byte, exists bool) (map[string]string, error) {
-		requires := map[string]string{}
-		if !exists {
-			return requires, nil
+	var moduleFiles []string
+	for path := range strings.SplitSeq(changed, "\x00") {
+		if path != "" && filepath.Base(path) == "go.mod" {
+			moduleFiles = append(moduleFiles, path)
 		}
-		mod, err := modfile.Parse("go.mod", data, nil)
+	}
+	for _, path := range moduleFiles {
+		baseFile, err := c.readGoMod(base, path, "base")
 		if err != nil {
-			return nil, fmt.Errorf("parsing %s go.mod: %w", which, err)
+			return "", false, err
 		}
-		for _, req := range mod.Require {
-			requires[req.Mod.Path] = req.Mod.Version
+		trunkFile, err := c.readGoMod(trunk, path, "trunk")
+		if err != nil {
+			return "", false, err
 		}
-		return requires, nil
-	}
-	baseRequires, err := parse("base", baseFile, baseExists)
-	if err != nil {
-		return "", false, err
-	}
-	trunkRequires, err := parse("trunk", trunkFile, trunkExists)
-	if err != nil {
-		return "", false, err
-	}
-	branchRequires, err := parse("branch", branchFile, branchExists)
-	if err != nil {
-		return "", false, err
-	}
-	for _, module := range slices.Sorted(maps.Keys(branchRequires)) {
-		branchVersion := branchRequires[module]
-		baseVersion, existed := baseRequires[module]
-		if existed && semver.Compare(branchVersion, baseVersion) <= 0 {
-			continue
+		branchFile, err := c.readGoMod(rev, path, "branch")
+		if err != nil {
+			return "", false, err
 		}
-		trunkVersion, present := trunkRequires[module]
-		if !present || semver.Compare(trunkVersion, branchVersion) < 0 {
-			return fmt.Sprintf("branch requires %s %s, which is not in trunk at an equal or higher version", module, branchVersion), true, nil
+		if why := missingGoModFileChanges(path, baseFile, branchFile, trunkFile); why != "" {
+			return why, true, nil
 		}
 	}
 	return "", false, nil
+}
+
+func (c *cleaner) readGoMod(revision, path, label string) (*modfile.File, error) {
+	data, exists, err := c.treeFile(revision, path)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return &modfile.File{}, nil
+	}
+	parsed, err := modfile.Parse(path, data, nil)
+	if err != nil {
+		return nil, fmt.Errorf("parsing %s %s: %w", label, path, err)
+	}
+	return parsed, nil
+}
+
+func missingGoModFileChanges(path string, base, branch, trunk *modfile.File) string {
+	baseGo, branchGo := goDirective(base), goDirective(branch)
+	if baseGo != branchGo && goDirective(trunk) != branchGo {
+		return fmt.Sprintf("branch changes the go directive in %s to %q, which is not in trunk", path, branchGo)
+	}
+	for _, kind := range []string{"replace", "exclude"} {
+		var baseDirectives, branchDirectives, trunkDirectives map[string]string
+		if kind == "replace" {
+			baseDirectives, branchDirectives, trunkDirectives = replaceDirectives(base), replaceDirectives(branch), replaceDirectives(trunk)
+		} else {
+			baseDirectives, branchDirectives, trunkDirectives = excludeDirectives(base), excludeDirectives(branch), excludeDirectives(trunk)
+		}
+		if missing := missingModfileDirectives(kind, baseDirectives, branchDirectives, trunkDirectives); missing != "" {
+			return fmt.Sprintf("branch changes %s in %s, which is not reflected in trunk", missing, path)
+		}
+	}
+	return missingGoModRequires(path, requireDirectives(base), requireDirectives(branch), requireDirectives(trunk))
+}
+
+func missingGoModRequires(path string, base, branch, trunk map[string]string) string {
+	keys := make(map[string]bool, len(base)+len(branch))
+	for module := range base {
+		keys[module] = true
+	}
+	for module := range branch {
+		keys[module] = true
+	}
+	for _, module := range slices.Sorted(maps.Keys(keys)) {
+		baseVersion, basePresent := base[module]
+		branchVersion, branchPresent := branch[module]
+		if basePresent == branchPresent && baseVersion == branchVersion {
+			continue
+		}
+		trunkVersion, trunkPresent := trunk[module]
+		if !branchPresent {
+			if trunkPresent {
+				return fmt.Sprintf("branch removes require %s from %s, but it remains in trunk", module, path)
+			}
+			continue
+		}
+		if !trunkPresent || semver.Compare(trunkVersion, branchVersion) < 0 || basePresent && branchVersion != baseVersion && trunkVersion == baseVersion {
+			return fmt.Sprintf("branch requires %s %s in %s, which is not in trunk at the changed or a higher version", module, branchVersion, path)
+		}
+	}
+	return ""
+}
+
+func goDirective(file *modfile.File) string {
+	if file.Go == nil {
+		return ""
+	}
+	return file.Go.Version
+}
+
+func requireDirectives(file *modfile.File) map[string]string {
+	result := make(map[string]string, len(file.Require))
+	for _, req := range file.Require {
+		result[req.Mod.Path] = req.Mod.Version
+	}
+	return result
+}
+
+func replaceDirectives(file *modfile.File) map[string]string {
+	result := make(map[string]string, len(file.Replace))
+	for _, replace := range file.Replace {
+		key := replace.Old.Path + "@" + replace.Old.Version
+		result[key] = replace.New.Path + "@" + replace.New.Version
+	}
+	return result
+}
+
+func excludeDirectives(file *modfile.File) map[string]string {
+	result := make(map[string]string, len(file.Exclude))
+	for _, exclude := range file.Exclude {
+		key := exclude.Mod.Path + "@" + exclude.Mod.Version
+		result[key] = "present"
+	}
+	return result
+}
+
+func missingModfileDirectives(kind string, base, branch, trunk map[string]string) string {
+	keys := make(map[string]bool, len(base)+len(branch))
+	for key := range base {
+		keys[key] = true
+	}
+	for key := range branch {
+		keys[key] = true
+	}
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		baseValue, basePresent := base[key]
+		branchValue, branchPresent := branch[key]
+		if basePresent == branchPresent && baseValue == branchValue {
+			continue
+		}
+		trunkValue, trunkPresent := trunk[key]
+		if branchPresent != trunkPresent || branchValue != trunkValue {
+			return kind + " " + key
+		}
+	}
+	return ""
 }
 
 // branches handles the local branches no worktree holds.

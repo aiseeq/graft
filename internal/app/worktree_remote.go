@@ -102,6 +102,9 @@ func (c *cleaner) remotePatchVerdict(remote, trunkSHA, trunk, sha string, shas [
 	if err != nil || v.merged {
 		return v, false, err
 	}
+	if v.versionCompareError {
+		return v, true, nil
+	}
 	missing, err := c.patchesMissing(trunkSHA, sha, shas)
 	if err != nil {
 		return verdict{}, false, err
@@ -114,7 +117,7 @@ func (c *cleaner) remotePatchVerdict(remote, trunkSHA, trunk, sha string, shas [
 		v.why += "; non-version content remains in " + v.versionChanges[0] + "; kept on " + remote
 		return v, true, nil
 	}
-	why, missingRequire, err := c.missingGoModRequire(trunkSHA, sha)
+	why, missingRequire, err := c.missingGoModChanges(trunkSHA, sha)
 	if err != nil { //nolint:error-masking // A go.mod parse failure is a conservative kept check for this branch.
 		v.kind, v.why = "check", "cannot compare go.mod: "+err.Error()+"; kept on "+remote
 		return v, true, nil
