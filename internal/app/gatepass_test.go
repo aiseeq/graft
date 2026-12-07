@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,6 +77,7 @@ func TestGatePassKeyChangesWithGoEnvironment(t *testing.T) {
 	}
 
 	t.Setenv("GOPATH", filepath.Join(t.TempDir(), "first"))
+	t.Setenv("GOMODCACHE", filepath.Join(t.TempDir(), "fixed-mod-cache"))
 	first := key()
 	t.Setenv("GOPATH", filepath.Join(t.TempDir(), "second"))
 	if second := key(); second == first {
@@ -413,6 +415,257 @@ func TestGatePassAppGateDoesNotStoreFailedGate(t *testing.T) {
 	if err != nil || len(files) != 0 {
 		t.Fatalf("failed gate pass files = %v, err = %v", files, err)
 	}
+}
+
+func TestGatePassAppGateSerializesConcurrentRuns(t *testing.T) {
+	cacheHome := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cacheHome)
+	started := filepath.Join(t.TempDir(), "started")
+	release := filepath.Join(t.TempDir(), "release")
+	counter := filepath.Join(t.TempDir(), "runs")
+	step := fmt.Sprintf("printf 'run\\n' >> '%s'; touch '%s'; while [ ! -e '%s' ]; do sleep 0.02; done", counter, started, release)
+	app1, repo := newGatePassAppFixture(t, gatePassShellConfig(step))
+	app2 := newGatePassAppForRoot(repo.Root)
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
+
+	firstDone := make(chan error, 1)
+	go func() { firstDone <- app1.Gate(context.Background()) }()
+	waitForGatePassFile(t, started)
+	secondDone := make(chan error, 1)
+	go func() { secondDone <- app2.Gate(context.Background()) }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(app2.stderr.String(), "waiting for the write lock") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(app2.stderr.String(), "waiting for the write lock") {
+		_ = os.WriteFile(release, nil, 0o600)
+		<-firstDone
+		<-secondDone
+		t.Fatal("second App.Gate did not wait for the first pass lock")
+	}
+	if got := countGatePassRuns(t, counter); got != 1 {
+		_ = os.WriteFile(release, nil, 0o600)
+		<-firstDone
+		<-secondDone
+		t.Fatalf("runs while first gate was held = %d, want 1", got)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first App.Gate: %v", err)
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatalf("second App.Gate: %v", err)
+	}
+	if got := countGatePassRuns(t, counter); got != 1 {
+		t.Fatalf("total step runs = %d, want 1", got)
+	}
+	if !strings.Contains(app2.stderr.String(), "skipped (cache; --no-cache runs it)") {
+		t.Fatalf("second gate did not use the completed pass: %s", app2.stderr.String())
+	}
+}
+
+func TestGatePassAppGateCancellationDoesNotStorePass(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	started := filepath.Join(t.TempDir(), "started")
+	release := filepath.Join(t.TempDir(), "release")
+	counter := filepath.Join(t.TempDir(), "runs")
+	step := fmt.Sprintf("printf 'run\\n' >> '%s'; touch '%s'; while [ ! -e '%s' ]; do sleep 0.02; done", counter, started, release)
+	a, _ := newGatePassAppFixture(t, gatePassShellConfig(step))
+	t.Cleanup(func() { _ = os.WriteFile(release, nil, 0o600) })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Gate(ctx) }()
+	waitForGatePassFile(t, started)
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled gate succeeded")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancelled gate did not return")
+	}
+	if files := gatePassFiles(t); len(files) != 0 {
+		t.Fatalf("cancelled gate stored pass files: %v", files)
+	}
+}
+
+func TestGatePassAppGateTaskCacheDoesNotStorePass(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	counter := filepath.Join(t.TempDir(), "runs")
+	data := fmt.Sprintf("schema: 1\nversion: {mode: none}\ngo_vet: {enabled: false, reason: synthetic}\ngo_fmt: {enabled: false, reason: synthetic}\ntasks:\n  verify:\n    cache: tree\n    run: [{sh: %q}]\ngate: [{task: verify}]\n", "printf 'run\\n' >> '"+counter+"'")
+	a, _ := newGatePassAppFixture(t, data)
+	if err := a.Gate(context.Background()); err != nil {
+		t.Fatalf("first App.Gate: %v", err)
+	}
+	if got := countGatePassRuns(t, counter); got != 1 {
+		t.Fatalf("task runs after first gate = %d, want 1", got)
+	}
+	repo, cfg, err := a.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := gateBase(repo, cfg, "")
+	runner := a.runner(repo, cfg)
+	runner.GateBase = base
+	if err := runner.Run(context.Background(), "verify", nil); err != nil {
+		t.Fatalf("preparing task cache: %v", err)
+	}
+	for _, file := range gatePassFiles(t) {
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.Gate(context.Background()); err != nil {
+		t.Fatalf("App.Gate after task cache preparation: %v", err)
+	}
+	if got := countGatePassRuns(t, counter); got != 1 {
+		t.Fatalf("task cache did not reuse its result: runs = %d, want 1", got)
+	}
+	if files := gatePassFiles(t); len(files) != 0 {
+		t.Fatalf("task cache hit incorrectly created a full-gate pass: %v", files)
+	}
+}
+
+func TestGatePassAppGateCacheMechanismErrorsRunGate(t *testing.T) {
+	t.Run("cache directory unavailable", func(t *testing.T) {
+		cacheHome := t.TempDir()
+		graftCache := filepath.Join(cacheHome, "graft")
+		if err := os.Mkdir(graftCache, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(graftCache, "gate-pass"), []byte("blocker"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("XDG_CACHE_HOME", cacheHome)
+		counter := filepath.Join(t.TempDir(), "runs")
+		a, _ := newGatePassAppFixture(t, gatePassShellConfig("printf 'run\\n' >> '"+counter+"'"))
+		if err := a.Gate(context.Background()); err != nil {
+			t.Fatalf("App.Gate with unavailable pass directory: %v", err)
+		}
+		if got := countGatePassRuns(t, counter); got != 1 {
+			t.Fatalf("gate runs after pass directory error = %d, want 1", got)
+		}
+		if !strings.Contains(a.stderr.String(), "pass not used") {
+			t.Fatalf("missing pass-not-used diagnostic: %s", a.stderr.String())
+		}
+	})
+
+	t.Run("damaged entry", func(t *testing.T) {
+		t.Setenv("XDG_CACHE_HOME", t.TempDir())
+		counter := filepath.Join(t.TempDir(), "runs")
+		a, _ := newGatePassAppFixture(t, gatePassShellConfig("printf 'run\\n' >> '"+counter+"'"))
+		if err := a.Gate(context.Background()); err != nil {
+			t.Fatalf("first App.Gate: %v", err)
+		}
+		files := gatePassFiles(t)
+		if len(files) != 1 {
+			t.Fatalf("pass files = %v, want one", files)
+		}
+		if err := os.WriteFile(files[0], []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Gate(context.Background()); err != nil {
+			t.Fatalf("App.Gate with damaged entry: %v", err)
+		}
+		if got := countGatePassRuns(t, counter); got != 2 {
+			t.Fatalf("gate runs after damaged entry = %d, want 2", got)
+		}
+	})
+}
+
+type gatePassTestBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (b *gatePassTestBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *gatePassTestBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+type gatePassTestApp struct {
+	*App
+	stdout *gatePassTestBuffer
+	stderr *gatePassTestBuffer
+}
+
+func newGatePassAppForRoot(root string) *gatePassTestApp {
+	stdout, stderr := &gatePassTestBuffer{}, &gatePassTestBuffer{}
+	rush := &loadgate.RushRun{}
+	rush.Start()
+	return &gatePassTestApp{App: &App{Dir: root, ToolVersion: "1.0.0", Stdout: stdout, Stderr: stderr, Rush: rush}, stdout: stdout, stderr: stderr}
+}
+
+func newGatePassAppFixture(t *testing.T, configText string) (*gatePassTestApp, *gitx.Repo) {
+	t.Helper()
+	t.Setenv("GRAFT_MODULES_HOLD", "1")
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GRAFT_NO_CACHE", "0")
+	useGatePassFakeProcRoot(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "lex"), []byte("#!/bin/sh\necho lex-test-1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	repo, _ := gateBaseRepo(t)
+	if err := os.WriteFile(filepath.Join(repo.Root, ".graft.yaml"), []byte(configText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	commitGatePassConfig(t, repo)
+	return newGatePassAppForRoot(repo.Root), repo
+}
+
+func gatePassShellConfig(step string) string {
+	return fmt.Sprintf("schema: 1\nversion: {mode: none}\ngo_vet: {enabled: false, reason: synthetic}\ngo_fmt: {enabled: false, reason: synthetic}\ngate:\n  - {sh: %q}\n", step)
+}
+
+func waitForGatePassFile(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", filepath.Base(path))
+}
+
+func countGatePassRuns(t *testing.T, path string) int {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(b), "run\n")
+}
+
+func gatePassFiles(t *testing.T) []string {
+	t.Helper()
+	dir, err := passDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
 }
 
 func useGatePassFakeProcRoot(t *testing.T) {
