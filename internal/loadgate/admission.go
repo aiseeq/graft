@@ -180,13 +180,14 @@ func (m *machine) recordWait(ctx context.Context, b busyness, priority bool) {
 	seriesChanged := !m.exitHatchSince.IsZero() && !m.exitHatchSince.Equal(m.lastLoggedExitHatchSince)
 	priorityNames := priorityWaitNames(b.text)
 	priorityNamesChanged := priorityNames != m.lastLoggedPriorityNames
-	if b.why == "" || (b.why == m.lastLoggedMeasure && !seriesChanged && !priorityNamesChanged) {
+	if b.why == "" || (b.why == m.lastLoggedMeasure && b.text == m.lastLoggedWhy && !seriesChanged && !priorityNamesChanged) {
 		return
 	}
 	rec := m.admissionRecord(priority)
 	rec.Verdict, rec.Measure, rec.Why = "wait", b.why, b.text
 	m.appendAdmission(rec)
 	m.lastLoggedMeasure = b.why
+	m.lastLoggedWhy = b.text
 	m.lastLoggedExitHatchSince = m.exitHatchSince
 	m.lastLoggedPriorityNames = priorityNames
 }

@@ -1425,7 +1425,11 @@ func (m *machine) refreshPriorityNow(ctx context.Context) error {
 	lastView, haveView, decision, exitHatch := m.lastView, m.haveView, m.decision, m.exitHatch
 	runnable, runnableLimit, avg1, avg1Known := m.runnable, m.runnableLimit, m.avg1, m.avg1Known
 	_, err := m.busy(ctx, true)
-	m.priorityNow = fmt.Sprintf("now: load average 1m %.2f, runnable %.0f, limit %.0f", m.avg1, m.runnable, m.runnableLimit)
+	if m.avg1Known {
+		m.priorityNow = fmt.Sprintf("now: load average 1m %.2f, runnable %.0f, limit %.0f", m.avg1, m.runnable, m.runnableLimit)
+	} else {
+		m.priorityNow = fmt.Sprintf("now: load average 1m unknown, runnable %.0f, limit %.0f", m.runnable, m.runnableLimit)
+	}
 	m.lastView, m.haveView, m.decision, m.exitHatch = lastView, haveView, decision, exitHatch
 	m.runnable, m.runnableLimit, m.avg1, m.avg1Known = runnable, runnableLimit, avg1, avg1Known
 	return err
@@ -2435,6 +2439,7 @@ type machine struct {
 	lastView                 pressure.Verdict
 	haveView                 bool
 	lastLoggedMeasure        string
+	lastLoggedWhy            string
 	lastLoggedExitHatchSince time.Time
 	lastLoggedPriorityNames  string
 	admissionPriority        bool
@@ -2743,6 +2748,8 @@ func (m *machine) skip(none, fault error, noPSI bool) {
 		fmt.Fprintf(m.log, "graft: %s: %v, %s\n", m.name, none, fallback)
 	case errors.Is(none, pressure.ErrIOSourceFailed):
 		fmt.Fprintf(m.log, "graft: %s: %v, %s\n", m.name, fault, fallback)
+	case errors.Is(none, pressure.ErrNoLoadAvg):
+		fmt.Fprintf(m.log, "graft: %s: %v; admission waits for this measure\n", m.name, none)
 	default:
 		fmt.Fprintf(m.log, "graft: %s: %v, not checked\n", m.name, none)
 	}

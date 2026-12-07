@@ -265,7 +265,11 @@ func TestNoLoadAverageDoesNotAdmitCandidate(t *testing.T) {
 	p := &Priority{For: "deploy", Budget: newBudget(t, 30*time.Millisecond)}
 	log := newNoteLog()
 	done := startPriorityWait("unknown-la1", p, log, testLoad, path, "")
-	assertSpentNote(t, log.awaitNote(t), "unknown-la1", "load average 1m is unknown")
+	note := log.awaitNote(t)
+	assertSpentNote(t, note, "unknown-la1", "load average 1m is unknown", "now: load average 1m unknown")
+	if strings.Contains(note, "not checked") || strings.Contains(note, "now: load average 1m 0.00") {
+		t.Errorf("unknown load average was described as unchecked or numeric: %s", note)
+	}
 	notAdmitted(t, done, 50*time.Millisecond, "the candidate with no load average")
 	setLoadavg(t, 0)
 	out := receiveOutcome(t, done, 5*time.Second, "the candidate with a load average")

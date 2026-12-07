@@ -165,6 +165,23 @@ func TestAdmissionJournalRecordsPriorityNameChanges(t *testing.T) {
 	}
 }
 
+func TestAdmissionJournalRecordsWaitTextChangesWithinMeasure(t *testing.T) {
+	fakeMachine(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
+	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "waiting for the first CPU measure of task"}, false)
+	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "load average 1m is unknown"}, false)
+	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "load average 1m is unknown"}, false)
+	lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
+	if len(lines) != 2 {
+		t.Fatalf("wait records = %+v; want rows only for the changed reason", lines)
+	}
+	if lines[0].Verdict != "wait" || lines[0].Measure != WhyReserve || lines[0].Why != "waiting for the first CPU measure of task" ||
+		lines[1].Verdict != "wait" || lines[1].Measure != WhyReserve || lines[1].Why != "load average 1m is unknown" {
+		t.Fatalf("wait records = %+v; want the two reasons for one measure", lines)
+	}
+}
+
 func TestAdmissionRecordUsesIndependentAvailabilityForBlockedAndIO(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
