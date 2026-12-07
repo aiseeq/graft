@@ -17,6 +17,19 @@ import (
 	"github.com/aiseeq/graft/v2/internal/lock"
 )
 
+func TestShippedMainPackagesKeepsGoListErrorSingular(t *testing.T) {
+	root, bin := t.TempDir(), t.TempDir()
+	goShim := filepath.Join(bin, "go")
+	if err := os.WriteFile(goShim, []byte("#!/bin/sh\necho simulated failure >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_, err := shippedMainPackages(context.Background(), root, root, &config.ApprovedRelease{})
+	if err == nil || err.Error() != "go list: simulated failure" {
+		t.Fatalf("error = %v, want one go list prefix", err)
+	}
+}
+
 // TestBeginMachineDeploymentChainsTheIdentity: a deploy started inside
 // another names both in the environment its steps inherit, so an install
 // under the inner one skips the outer one's marker too; restore puts the

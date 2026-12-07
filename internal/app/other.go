@@ -796,23 +796,32 @@ func (a *App) warnInstallFreshness(ctx context.Context, repo *gitx.Repo, cfg *co
 // installFreshnessReference follows graft's trunk resolver irrespective of
 // version mode, preferring the local trunk branch over its remote tracking ref.
 func installFreshnessReference(repo *gitx.Repo, cfg *config.Config) (string, error) {
-	if branch, err := localTrunk(repo); err == nil {
-		if revision, ok, err := installFreshnessRevision(repo, "refs/heads/"+branch); err != nil {
-			return "", err
-		} else if ok {
-			return revision, nil
-		}
-	}
 	remotesText, remotesErr := repo.Git("remote")
 	if remotesErr == nil {
-		branch, err := trunkRef(repo, cfg, "", strings.Fields(remotesText))
-		if err == nil {
-			for _, ref := range []string{"refs/heads/" + branch, "refs/remotes/" + branch} {
-				if revision, ok, err := installFreshnessRevision(repo, ref); err != nil {
+		remotes := strings.Fields(remotesText)
+		if len(remotes) == 0 {
+			if branch, err := localTrunk(repo); err == nil {
+				if revision, ok, err := installFreshnessRevision(repo, "refs/heads/"+branch); err != nil {
 					return "", err
 				} else if ok {
 					return revision, nil
 				}
+			}
+		} else if branch, err := trunkRef(repo, cfg, "", remotes); err == nil {
+			remoteRef := "refs/remotes/" + branch
+			if remoteName, remoteBranch, ok := strings.Cut(branch, "/"); ok {
+				localRef := "refs/heads/" + remoteBranch
+				if revision, found, err := installFreshnessRevision(repo, localRef); err != nil {
+					return "", err
+				} else if found {
+					return revision, nil
+				}
+				remoteRef = "refs/remotes/" + remoteName + "/" + remoteBranch
+			}
+			if revision, ok, err := installFreshnessRevision(repo, remoteRef); err != nil {
+				return "", err
+			} else if ok {
+				return revision, nil
 			}
 		}
 	}

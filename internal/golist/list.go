@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/envx"
 )
@@ -18,6 +19,7 @@ import (
 // only go list's machine-readable output; diagnostics stay on stderr.
 func List(ctx context.Context, root string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...)
+	cmd.WaitDelay = time.Second
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return "", fmt.Errorf("resolving go list directory %s: %w", root, err)

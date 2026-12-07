@@ -5914,6 +5914,12 @@ func (r *Runner) installMatches(s config.Step, t *config.Task, unmatched func(pa
 // Missing, unreadable, non-Go or unversioned files are skipped; Git errors
 // are returned as advisory warnings.
 func (r *Runner) InstallFreshnessWarnings(ctx context.Context, reference string) []string {
+	return r.installFreshnessWarnings(ctx, reference, 10*time.Second)
+}
+
+func (r *Runner) installFreshnessWarnings(ctx context.Context, reference string, goListBudget time.Duration) []string {
+	ctx, cancel := context.WithTimeout(ctx, goListBudget)
+	defer cancel()
 	repo, repoErr := r.repo()
 	if repoErr != nil {
 		return []string{fmt.Sprintf("cannot inspect installed binaries: %v", repoErr)}
@@ -5991,9 +5997,7 @@ func installBuildRevisionDistance(ctx context.Context, repo *gitx.Repo, repoRoot
 	if cheap == 0 {
 		return 0, false, false, nil
 	}
-	listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	inputs, err := installPackageInputs(listCtx, repoRoot, taskDir, info.Path)
+	inputs, err := installPackageInputs(ctx, repoRoot, taskDir, info.Path)
 	if err != nil { //nolint:error-masking,silent-error-handling // go list failure keeps the advisory cheap count.
 		// Package inspection only refines the advisory; the cheap count remains useful.
 		return cheap, true, true, nil
@@ -6030,7 +6034,7 @@ func installPackageInputs(ctx context.Context, repoRoot, taskDir, importPath str
 	}
 	inputs := make(map[string]struct{})
 	err = decodeGoListPackages(strings.NewReader(data), func(pkg staticcheckPackage) error {
-		if pkg.Module == nil || !pkg.Module.Main {
+		if pkg.Module == nil {
 			return nil
 		}
 		rel, within, err := packageDirWithin(repoRoot, pkg.Dir)
@@ -6043,7 +6047,7 @@ func installPackageInputs(ctx context.Context, repoRoot, taskDir, importPath str
 		for _, name := range slices.Concat(pkg.GoFiles, pkg.CgoFiles, pkg.EmbedFiles) {
 			inputs[filepath.ToSlash(filepath.Join(rel, name))] = struct{}{}
 		}
-		if pkg.ImportPath == importPath && pkg.Module.GoMod != "" {
+		if pkg.Module.GoMod != "" {
 			modPath, within, err := packageDirWithin(repoRoot, pkg.Module.GoMod)
 			if err != nil {
 				return err

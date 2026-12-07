@@ -3696,7 +3696,7 @@ func readModFile(repo *gitx.Repo, rev, path string) (*modfile.File, error) {
 func shippedMainPackages(ctx context.Context, work, root string, conf *config.ApprovedRelease) ([]string, error) {
 	data, err := golist.List(ctx, root, "-e", "-f", "{{if eq .Name \"main\"}}{{.Dir}}\t{{.ImportPath}}{{range .GoFiles}}\t{{.}}{{end}}{{range .CgoFiles}}\t{{.}}{{end}}{{end}}", "./...")
 	if err != nil {
-		return nil, fmt.Errorf("go list failed: %s", oneLine(err.Error()))
+		return nil, errors.New(oneLine(err.Error()))
 	}
 	var mains []string
 	for line := range strings.SplitSeq(data, "\n") {

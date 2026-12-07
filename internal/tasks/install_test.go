@@ -276,9 +276,10 @@ func TestInstallFreshnessCountsEmbeddedDocumentation(t *testing.T) {
 
 func TestInstallFreshnessUsesNestedTaskModule(t *testing.T) {
 	root, dest := t.TempDir(), t.TempDir()
-	writeFile(t, filepath.Join(root, "sub/go.mod"), "module example.org/sub\ngo 1.22\n")
-	writeFile(t, filepath.Join(root, "sub/main.go"), "package main\nfunc main() {}\n")
+	writeFile(t, filepath.Join(root, "sub/go.mod"), "module example.org/sub\ngo 1.22\n\nrequire example.org/other v0.0.0\nreplace example.org/other => ../other\n")
+	writeFile(t, filepath.Join(root, "sub/main.go"), "package main\nimport \"example.org/other\"\nfunc main() { other.Value() }\n")
 	writeFile(t, filepath.Join(root, "other/go.mod"), "module example.org/other\ngo 1.22\n")
+	writeFile(t, filepath.Join(root, "other/go.sum"), "")
 	writeFile(t, filepath.Join(root, "other/other.go"), "package other\nfunc Value() int { return 1 }\n")
 	git := func(args ...string) string { return gittest.Run(t, root, args...) }
 	git("init", "-q", "-b", "main")
@@ -301,11 +302,21 @@ func TestInstallFreshnessUsesNestedTaskModule(t *testing.T) {
 		return git("rev-parse", "HEAD")
 	}
 	head := commit("other/other.go", "package other\nfunc Value() int { return 2 }\n", "other module")
-	if got := r.InstallFreshnessWarnings(context.Background(), head); len(got) != 0 {
-		t.Fatalf("unrelated module commit warned: %q", got)
+	if got := r.InstallFreshnessWarnings(context.Background(), head); !slices.Equal(got, []string{"tool is from " + shortRevision(built) + ", 1 commit behind; run graft install"}) {
+		t.Fatalf("replaced local module commit: got %q", got)
 	}
-	head = commit("sub/main.go", "package main\nfunc main() { println(2) }\n", "task module")
-	want := []string{"tool is from " + shortRevision(built) + ", 1 commit behind; run graft install"}
+	head = commit("other/go.mod", "module example.org/other\ngo 1.22\n\n// metadata change\n", "replaced module metadata")
+	want := []string{"tool is from " + shortRevision(built) + ", 2 commits behind; run graft install"}
+	if got := r.InstallFreshnessWarnings(context.Background(), head); !slices.Equal(got, want) {
+		t.Fatalf("replaced module go.mod commit: got %q, want %q", got, want)
+	}
+	head = commit("other/go.sum", "example.org/other v0.0.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n", "replaced module sum")
+	want = []string{"tool is from " + shortRevision(built) + ", 3 commits behind; run graft install"}
+	if got := r.InstallFreshnessWarnings(context.Background(), head); !slices.Equal(got, want) {
+		t.Fatalf("replaced module go.sum commit: got %q, want %q", got, want)
+	}
+	head = commit("sub/main.go", "package main\nimport \"example.org/other\"\nfunc main() { other.Value(); println(2) }\n", "task module")
+	want = []string{"tool is from " + shortRevision(built) + ", 4 commits behind; run graft install"}
 	if got := r.InstallFreshnessWarnings(context.Background(), head); !slices.Equal(got, want) {
 		t.Fatalf("task module commit: got %q, want %q", got, want)
 	}
@@ -410,26 +421,34 @@ func TestInstallFreshnessTimeoutUsesApproximateCount(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
+	binary, err := os.ReadFile(filepath.Join(dest, "tool"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "tool2"), binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, filepath.Join(root, "main.go"), "package main\nfunc main() { println(2) }\n")
 	git("add", "main.go")
 	git("commit", "-q", "-m", "source")
 	head := git("rev-parse", "HEAD")
-	writeFile(t, filepath.Join(fakeBin, "go"), "#!/bin/sh\nif [ \"$1\" = list ]; then exec sleep 30; fi\nexec \""+realGo+"\" \"$@\"\n")
+	writeFile(t, filepath.Join(fakeBin, "go"), "#!/bin/sh\nif [ \"$1\" = list ]; then exec sleep 5; fi\nexec \""+realGo+"\" \"$@\"\n")
 	if err := os.Chmod(filepath.Join(fakeBin, "go"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	r := &Runner{Root: root, Config: &config.Config{Tasks: map[string]*config.Task{
-		"install": {Run: []config.Step{{Install: &config.InstallStep{Path: "bin/tool", To: dest}}}},
+		"install": {Run: []config.Step{{Install: &config.InstallStep{Path: "bin/*", To: dest}}}},
 	}}}
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-	defer cancel()
 	start := time.Now()
-	want := []string{"tool is from " + shortRevision(built) + ", about 1 commit behind (build inputs unknown); run graft install"}
-	if got := r.InstallFreshnessWarnings(ctx, head); !slices.Equal(got, want) {
+	want := []string{
+		"tool is from " + shortRevision(built) + ", about 1 commit behind (build inputs unknown); run graft install",
+		"tool2 is from " + shortRevision(built) + ", about 1 commit behind (build inputs unknown); run graft install",
+	}
+	if got := r.installFreshnessWarnings(context.Background(), head, 100*time.Millisecond); !slices.Equal(got, want) {
 		t.Fatalf("timeout fallback: got %q, want %q", got, want)
 	}
-	if elapsed := time.Since(start); elapsed > 3*time.Second {
+	if elapsed := time.Since(start); elapsed > 1800*time.Millisecond {
 		t.Fatalf("freshness check took %s after go list timeout", elapsed)
 	}
 }

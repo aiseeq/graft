@@ -53,18 +53,28 @@ func TestInstallFreshnessReferenceUsesRemoteTrunk(t *testing.T) {
 	root := t.TempDir()
 	git := func(args ...string) string { return gittest.Run(t, root, args...) }
 	git("init", "-q", "-b", "worker")
-	git("commit", "-q", "--allow-empty", "-m", "worker")
-	worker := git("rev-parse", "HEAD")
+	write := filepath.Join(root, "main.go")
+	if err := os.WriteFile(write, []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "main.go")
+	git("commit", "-q", "-m", "remote trunk")
+	trunk := git("rev-parse", "HEAD")
 	git("remote", "add", "origin", filepath.Join(t.TempDir(), "remote.git"))
-	git("update-ref", "refs/remotes/origin/main", worker)
+	git("update-ref", "refs/remotes/origin/main", trunk)
 	git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	if err := os.WriteFile(write, []byte("package main\nfunc main() { println(1) }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "main.go")
+	git("commit", "-q", "-m", "worker source")
 	repo, err := gitx.Open(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := installFreshnessReference(repo, &config.Config{})
-	if err != nil || got != worker {
-		t.Fatalf("remote trunk reference = %s, %v; want %s", got, err, worker)
+	if err != nil || got != trunk {
+		t.Fatalf("remote trunk reference = %s, %v; want remote tip %s", got, err, trunk)
 	}
 }
 
