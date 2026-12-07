@@ -193,6 +193,68 @@ func TestWorktreeCleanRemoteBranchByContent(t *testing.T) {
 	}
 }
 
+func TestWorktreeCleanVersionTargetsCompareNonVersionContent(t *testing.T) {
+	cases := []struct {
+		name, config, target, base, changed, versionOnly string
+	}{
+		{
+			name:        "json key",
+			config:      "version: {mode: file, file: VERSION, sync: [{path: package.json, format: json, key: [version]}]}\n",
+			target:      "package.json",
+			base:        "{\"version\":\"1.0.0\",\"dependencies\":{}}\n",
+			changed:     "{\"version\":\"1.0.1\",\"dependencies\":{\"projectA\":\"2.0.0\"}}\n",
+			versionOnly: "{\"version\":\"1.0.1\",\"dependencies\":{}}\n",
+		},
+		{
+			name:        "regex capture",
+			config:      "version: {mode: file, file: VERSION, sync: [{path: monitoring.yaml, format: regex, pattern: 'version: ([0-9.]+)'}]}\n",
+			target:      "monitoring.yaml",
+			base:        "version: 1.0.0\nchecks: [one]\n",
+			changed:     "version: 1.0.1\nchecks: [two]\n",
+			versionOnly: "version: 1.0.1\nchecks: [one]\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+" dependency remains", func(t *testing.T) {
+			f := contentRepo(t, ownEmail)
+			f.write(".graft.yaml", "schema: 1\n"+tc.config)
+			f.write(tc.target, tc.base)
+			f.mustPlainCommit("chore: configure version sync")
+			f.git("push", "-q", "origin", "main")
+			f.pushBranch("PROJ-123/version-dependency", func() {
+				f.write("projectA.txt", "shared code\n")
+				f.write(tc.target, tc.changed)
+				f.commitAs(ownEmail, "PROJ-123: code and dependency")
+			})
+			f.own("projectA.txt", "shared code\n")
+			f.git("push", "-q", "origin", "main")
+			out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+			if !f.onOrigin("PROJ-123/version-dependency") || !strings.Contains(out, "PROJ-123/version-dependency: adds") {
+				t.Errorf("branch with an unmerged dependency was removed or not reported; on origin=%v:\n%s", f.onOrigin("PROJ-123/version-dependency"), out)
+			}
+		})
+		t.Run(tc.name+" version bump is ignored", func(t *testing.T) {
+			f := contentRepo(t, ownEmail)
+			f.write(".graft.yaml", "schema: 1\n"+tc.config)
+			f.write(tc.target, tc.base)
+			f.mustPlainCommit("chore: configure version sync")
+			f.git("push", "-q", "origin", "main")
+			f.pushBranch("PROJ-123/version-only", func() {
+				f.write("projectA.txt", "shared code\n")
+				f.write("VERSION", "1.0.1\n")
+				f.write(tc.target, tc.versionOnly)
+				f.commitAs(ownEmail, "PROJ-123: code and version")
+			})
+			f.own("projectA.txt", "shared code\n")
+			f.git("push", "-q", "origin", "main")
+			out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+			if f.onOrigin("PROJ-123/version-only") || !strings.Contains(out, "removed   branch origin/PROJ-123/version-only") {
+				t.Errorf("branch with only a version difference was kept; on origin=%v:\n%s", f.onOrigin("PROJ-123/version-only"), out)
+			}
+		})
+	}
+}
+
 func TestWorktreeCleanLocalPatchIDs(t *testing.T) {
 	f := newRepo(t, map[string]string{
 		".graft.yaml":  "schema: 1\nversion: {mode: file}\n",

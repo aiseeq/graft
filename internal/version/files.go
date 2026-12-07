@@ -94,6 +94,25 @@ func (t Target) Replace(content []byte, v string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// MaskVersion replaces only the version values described by this target with
+// a stable marker. Other bytes in the file remain part of content comparisons.
+func (t Target) MaskVersion(content []byte) ([]byte, error) {
+	spans, err := t.locate(content)
+	if err != nil {
+		return nil, err
+	}
+	const marker = "\x00graft-version\x00"
+	var out bytes.Buffer
+	prev := 0
+	for _, s := range spans {
+		out.Write(content[prev:s.start])
+		out.WriteString(marker)
+		prev = s.end
+	}
+	out.Write(content[prev:])
+	return out.Bytes(), nil
+}
+
 func (t Target) locate(content []byte) ([]span, error) {
 	var (
 		spans []span

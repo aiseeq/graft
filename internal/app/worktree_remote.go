@@ -75,23 +75,12 @@ func (c *cleaner) remoteByContent(remote, name, sha, trunkSHA string) (kind, why
 	if err := c.readPatchIDs(shas); err != nil {
 		return "", "", err
 	}
-	for _, s := range shas {
-		if c.patchIDs[s] == "" {
-			return "check", "commit " + s[:12] + " changes nothing but version files, go.mod and go.sum; kept on " + remote, nil
-		}
-	}
-	v, err := c.verdictIn(trunkSHA, trunk, sha, true)
+	v, handled, err := c.remotePatchVerdict(remote, trunkSHA, trunk, sha, shas)
 	if err != nil {
 		return "", "", err
 	}
-	if !v.merged {
-		missing, err := c.patchesMissing(trunkSHA, sha, shas)
-		if err != nil {
-			return "", "", err
-		}
-		if len(missing) > 0 {
-			return v.kind, fmt.Sprintf("%s; %s not there as a patch; kept on %s", v.why, plural(len(missing), "commit"), remote), nil
-		}
+	if handled {
+		return v.kind, v.why, nil
 	}
 	prs := c.openPRsOf(remote)
 	if prs.err != nil {
@@ -101,6 +90,48 @@ func (c *cleaner) remoteByContent(remote, name, sha, trunkSHA string) (kind, why
 		return "kept", "in " + trunk + " by content, but an open pull request comes from it or goes to it", nil
 	}
 	return "", "", nil
+}
+
+func (c *cleaner) remotePatchVerdict(remote, trunkSHA, trunk, sha string, shas []string) (verdict, bool, error) {
+	for _, s := range shas {
+		if c.patchIDs[s] == "" {
+			return verdict{kind: "check", why: "commit " + s[:12] + " changes nothing but version files, go.mod and go.sum; kept on " + remote}, true, nil
+		}
+	}
+	v, err := c.verdictIn(trunkSHA, trunk, sha, true)
+	if err != nil || v.merged {
+		return v, false, err
+	}
+	missing, err := c.patchesMissing(trunkSHA, sha, shas)
+	if err != nil {
+		return verdict{}, false, err
+	}
+	if len(missing) > 0 {
+		v.why = fmt.Sprintf("%s; %s not there as a patch; kept on %s", v.why, plural(len(missing), "commit"), remote)
+		return v, true, nil
+	}
+	file, changed, err := c.changedVersionContent(trunkSHA, v.tree)
+	if err != nil {
+		return verdict{}, false, err
+	}
+	if changed {
+		v.why += "; non-version content remains in " + file + "; kept on " + remote
+		return v, true, nil
+	}
+	return v, false, nil
+}
+
+func (c *cleaner) changedVersionContent(left, right string) (string, bool, error) {
+	changed, err := c.changedFiles(left, right)
+	if err != nil {
+		return "", false, err
+	}
+	for _, file := range changed {
+		if len(c.versionTargets[file]) != 0 {
+			return file, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // movedSince reports, with its line, whether the branch or the trunk of the
@@ -233,9 +264,12 @@ func (c *cleaner) readPatchIDs(commits []string) error {
 	if len(unread) == 0 {
 		return nil
 	}
-	args := append([]string{"diff-tree", "--stdin", "-r", "-p", "--root", "-U3", "--full-index", "--no-ext-diff", "--no-textconv",
+	args := []string{"diff-tree", "--stdin", "-r", "-p", "--root", "-U3", "--full-index", "--no-ext-diff", "--no-textconv",
 		"--no-color", "--no-renames", "--ignore-submodules=none", "--src-prefix=a/", "--dst-prefix=b/", "--",
-		".", ":(top,glob,exclude)**/go.mod", ":(top,glob,exclude)**/go.sum"}, c.exclude...)
+		".", ":(top,glob,exclude)**/go.mod", ":(top,glob,exclude)**/go.sum"}
+	for file := range c.versionTargets {
+		args = append(args, ":(top,exclude,literal)"+file)
+	}
 	diff, err := execx.CommandContext(c.ctx, execx.ShortGrace, "git", args...)
 	if err != nil {
 		return err

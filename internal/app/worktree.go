@@ -20,6 +20,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/lintcache"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
+	"github.com/aiseeq/graft/v2/internal/version"
 )
 
 // WorktreeCleanOptions are the arguments of graft worktree clean.
@@ -54,8 +55,9 @@ type cleaner struct {
 	mainPath string
 	// trees is what git worktree list said, the main worktree first.
 	trees []worktree
-	// exclude are the pathspecs of the version files: every graft commit
-	// bumps them, so they differ in work that is merged.
+	// versionTargets names the version values to mask when comparing trees.
+	versionTargets map[string][]version.Target
+	// exclude remains for worktree checks and stale-branch comparisons.
 	exclude []string
 	// subjects are the commit subjects of a trunk, by its revision.
 	subjects map[string]map[string]bool
@@ -165,9 +167,7 @@ func (a *App) worktreeCleanLocked(ctx context.Context, repo *gitx.Repo, cfg *con
 	if c.cfg, err = c.readTrunkConfig(); err != nil {
 		return result, err
 	}
-	for _, f := range c.cfg.VersionFiles() {
-		c.exclude = append(c.exclude, ":(exclude)"+f)
-	}
+	c.setVersionTargets()
 	if c.cwds, err = processPaths(); err != nil {
 		return result, err
 	}
@@ -931,14 +931,80 @@ var snapshotIdentity = []string{
 // lacks lists the files where merging the work into the trunk gives other
 // content than the trunk's, or conflicts, the version files aside.
 func (c *cleaner) lacks(v verdict) ([]string, error) {
-	out, err := c.repo.Git(append([]string{"diff", "--name-only", "-z", "--no-renames", c.trunk, v.tree, "--", "."}, c.exclude...)...)
+	files, err := c.changedFiles(c.trunk, v.tree)
+	if err != nil {
+		return nil, err
+	}
+	files = append(files, v.conflicts...)
+	slices.Sort(files)
+	return slices.Compact(files), nil
+}
+
+func (c *cleaner) setVersionTargets() {
+	c.versionTargets = map[string][]version.Target{}
+	for _, target := range version.Targets(c.cfg.Version) {
+		c.versionTargets[target.Path] = append(c.versionTargets[target.Path], target)
+	}
+}
+
+// changedFiles compares trees while masking only configured version values.
+func (c *cleaner) changedFiles(left, right string) ([]string, error) {
+	out, err := c.repo.Git("diff", "--name-only", "-z", "--no-renames", left, right, "--", ".")
 	if err != nil {
 		return nil, err
 	}
 	files := slices.DeleteFunc(strings.Split(out, "\x00"), func(f string) bool { return f == "" })
-	files = append(files, v.conflicts...)
-	slices.Sort(files)
-	return slices.Compact(files), nil
+	kept := files[:0]
+	for _, file := range files {
+		if slices.Contains(c.exclude, ":(exclude)"+file) {
+			continue
+		}
+		targets := c.versionTargets[file]
+		if len(targets) == 0 {
+			kept = append(kept, file)
+			continue
+		}
+		before, beforeExists, err := c.treeFile(left, file)
+		if err != nil {
+			return nil, err
+		}
+		after, afterExists, err := c.treeFile(right, file)
+		if err != nil {
+			return nil, err
+		}
+		if !beforeExists || !afterExists {
+			kept = append(kept, file)
+			continue
+		}
+		for _, target := range targets {
+			before, err = target.MaskVersion(before)
+			if err != nil {
+				return nil, fmt.Errorf("masking version in %s: %w", file, err)
+			}
+			after, err = target.MaskVersion(after)
+			if err != nil {
+				return nil, fmt.Errorf("masking version in %s: %w", file, err)
+			}
+		}
+		if !bytes.Equal(before, after) {
+			kept = append(kept, file)
+		}
+	}
+	return kept, nil
+}
+
+func (c *cleaner) treeFile(tree, file string) ([]byte, bool, error) {
+	spec := tree + ":" + file
+	if _, err := c.repo.Git("cat-file", "-e", spec); gitx.ExitCode(err) == 1 || gitx.ExitCode(err) == 128 {
+		return nil, false, nil
+	} else if err != nil {
+		return nil, false, err
+	}
+	content, err := c.repo.Git("show", spec)
+	if err != nil {
+		return nil, false, err
+	}
+	return []byte(content), true, nil
 }
 
 // listSome joins the first max names and counts the rest.
@@ -1601,11 +1667,15 @@ func (c *cleaner) verdictIn(trunk, name, rev string, byPatch bool) (verdict, err
 	if err != nil {
 		return verdict{}, err
 	}
-	changed, err := c.repo.Git(append([]string{"diff", "--name-only", "--no-renames", "-z", trunk, tree, "--", "."}, c.exclude...)...)
+	changed, err := c.changedFiles(trunk, tree)
 	if err != nil {
 		return verdict{}, err
 	}
-	stat, err := c.repo.Git(append([]string{"diff", "--numstat", trunk, tree, "--", "."}, c.exclude...)...)
+	statArgs := []string{"diff", "--numstat", trunk, tree, "--", "."}
+	for file := range c.versionTargets {
+		statArgs = append(statArgs, ":(top,exclude,literal)"+file)
+	}
+	stat, err := c.repo.Git(statArgs...)
 	if err != nil {
 		return verdict{}, err
 	}
@@ -1623,7 +1693,7 @@ func (c *cleaner) verdictIn(trunk, name, rev string, byPatch bool) (verdict, err
 		}
 		added, deleted = added+a, deleted+d
 	}
-	if len(conflicts) == 0 && !hasFileChanges(strings.Split(strings.TrimSuffix(changed, "\x00"), "\x00")) {
+	if len(conflicts) == 0 && !hasFileChanges(changed) {
 		return verdict{merged: true, tree: tree}, nil
 	}
 	why := fmt.Sprintf("adds +%d -%d lines to %s", added, deleted, name)
@@ -1654,7 +1724,7 @@ func (c *cleaner) mergeTree(trunk, rev string) (string, []string, error) {
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	var conflicts []string
 	for _, f := range lines[1:] {
-		if f != "" && !slices.Contains(c.exclude, ":(exclude)"+f) {
+		if f != "" && len(c.versionTargets[f]) == 0 && !slices.Contains(c.exclude, ":(exclude)"+f) {
 			conflicts = append(conflicts, f)
 		}
 	}
@@ -1696,6 +1766,15 @@ func (c *cleaner) patchVerdict(trunk, rev string, v verdict) (verdict, error) {
 		return verdict{}, err
 	}
 	if len(missing) == 0 {
+		changed, err := c.changedFiles(trunk, v.tree)
+		if err != nil {
+			return verdict{}, err
+		}
+		for _, file := range changed {
+			if len(c.versionTargets[file]) != 0 {
+				return v, nil
+			}
+		}
 		return verdict{merged: true, tree: v.tree}, nil
 	}
 	return v, nil
@@ -2091,9 +2170,7 @@ func branchDeletionCleaner(ctx context.Context, app *App, repo *gitx.Repo, cfg *
 	if c.cfg, err = c.readTrunkConfig(); err != nil {
 		return nil, err
 	}
-	for _, file := range c.cfg.VersionFiles() {
-		c.exclude = append(c.exclude, ":(exclude)"+file)
-	}
+	c.setVersionTargets()
 	return c, nil
 }
 
