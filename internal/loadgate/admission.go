@@ -199,6 +199,9 @@ func (m *machine) recordWait(ctx context.Context, b busyness, priority bool) {
 	now := m.now()
 	measureChanged := b.why != m.lastLoggedMeasure
 	immediate := measureChanged || seriesChanged || priorityNamesChanged || !seen
+	if measureChanged && seen {
+		immediate = seriesChanged || priorityNamesChanged
+	}
 	if !immediate && (identity == m.lastLoggedWaitKey || now.Sub(m.lastLoggedWaitAt) < repeatedWaitKeyInterval) {
 		return
 	}

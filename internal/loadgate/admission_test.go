@@ -303,6 +303,67 @@ func TestAdmissionJournalThrottlesRepeatedCPUReasonKeys(t *testing.T) {
 	assertWaitRows(3)
 }
 
+func TestAdmissionJournalThrottlesRepeatedMeasures(t *testing.T) {
+	fakeMachine(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	load := busyness{why: WhyLoad, text: "runnable 21 is at or above 12", key: "pressure:cpu:runnable_over"}
+	reserve := busyness{why: WhyReserve, text: "candidate 3.0 does not fit", key: reasonCandidateDoesNotFit}
+	for i := range 20 {
+		b := load
+		if i%2 == 1 {
+			b = reserve
+		}
+		m.recordWait(context.Background(), b, false)
+		now = now.Add(2 * time.Second)
+	}
+	journal := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl")
+	waitRows := func() []admissionRecord {
+		t.Helper()
+		var waits []admissionRecord
+		for _, rec := range readAdmissionLines(t, journal) {
+			if rec.Verdict == "wait" {
+				waits = append(waits, rec)
+			}
+		}
+		return waits
+	}
+	if waits := waitRows(); len(waits) != 2 {
+		t.Fatalf("wait rows after 20 measure flaps = %d; want 2: %+v", len(waits), waits)
+	}
+	// Both pairs have been logged. Returning to load is eligible after a
+	// minute from the last wait row, because reserve was the last pair logged.
+	now = now.Add(repeatedWaitKeyInterval)
+	m.recordWait(context.Background(), load, false)
+	if waits := waitRows(); len(waits) != 3 || waits[2].Measure != WhyLoad {
+		t.Fatalf("wait rows after minute return = %+v; want one additional load row", waits)
+	}
+}
+
+func TestAdmissionJournalRecordsNewExitHatchSeriesImmediately(t *testing.T) {
+	fakeMachine(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	b := busyness{why: WhyReserve, text: "waiting for reserve", key: reasonCandidateDoesNotFit}
+	m.recordWait(context.Background(), b, false)
+	m.exitHatchSince = now.Add(-time.Second)
+	now = now.Add(time.Second)
+	m.recordWait(context.Background(), b, false)
+	var waits []admissionRecord
+	for _, rec := range readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl")) {
+		if rec.Verdict == "wait" {
+			waits = append(waits, rec)
+		}
+	}
+	if len(waits) != 2 {
+		t.Fatalf("wait rows after a new exit-hatch series = %+v; want 2", waits)
+	}
+}
+
 func TestAdmissionJournalSteadyReasonWritesOneRowAcrossMinutes(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
