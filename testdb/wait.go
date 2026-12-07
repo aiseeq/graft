@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/testnotice"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -148,7 +149,7 @@ func waitWithNotice(ctx context.Context, every time.Duration, logf func(string, 
 				lastErrMu.RLock()
 				err := lastErr
 				lastErrMu.RUnlock()
-				logf("%s; still waiting", message(time.Since(started).Round(time.Millisecond), err))
+				logf("%s %s; still waiting", testnotice.Marker, message(time.Since(started).Round(time.Millisecond), err))
 				timer.Reset(every)
 			}
 		}

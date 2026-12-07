@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/testnotice"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -205,6 +206,33 @@ func TestWaitCanBeCanceled(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("wait did not stop after cancellation")
+	}
+}
+
+func TestWaitNoticeIncludesSharedMarker(t *testing.T) {
+	var output string
+	done := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		done <- waitWithNotice(ctx, time.Millisecond, func(format string, args ...any) {
+			output = fmt.Sprintf(format, args...)
+			cancel()
+		}, func(time.Duration, error) string { return "waiting" }, func(ctx context.Context, _ func(error)) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("wait returned %v, want cancellation", err)
+		}
+	case <-time.After(time.Second):
+		cancel()
+		t.Fatal("wait notice did not arrive")
+	}
+	if !strings.Contains(output, testnotice.Marker) {
+		t.Fatalf("wait notice %q lacks marker %q", output, testnotice.Marker)
 	}
 }
 

@@ -1665,8 +1665,9 @@ dotenv_sets:                   # key lists several tasks and services share
   passes `-json` itself, graft adds nothing to the command. The terminal
   shows what plain `go test` would: package lines, build errors, benchmark
   results and the output of failing tests; with `-v` in the command, every
-  line. Lines that are not events pass through. Unlike plain `go test` it
-  names the skipped tests, subtests included, under their package line
+  line. A testdb long wait notice marked `[testdb-wait]` appears as soon as
+  the running test writes it. Lines that are not events pass through. Unlike
+  plain `go test`, it names the skipped tests, subtests included, under their package line
   with the message of their t.Skip as the reason, not earlier logs nor the
   stderr of parallel tests go test hands them (`skipped 2 tests in m/a:`, then
   `    TestCorpus: a_test.go:9: no corpus`), a cached package's too, and

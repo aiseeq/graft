@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/testnotice"
 )
 
 // feed writes the stream in small pieces, as a pipe delivers it.
@@ -216,6 +217,68 @@ func TestGoTestVerbose(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("verbose output lacks %q:\n%s", want, out.String())
 		}
+	}
+}
+
+func TestGoTestShowsWaitNoticeWhileTestRuns(t *testing.T) {
+	var out strings.Builder
+	g := NewGoTest(&out, false)
+	for _, event := range []string{
+		`{"Action":"start","Package":"m/projectA"}`,
+		`{"Action":"run","Package":"m/projectA","Test":"TestWait"}`,
+		`{"Action":"output","Package":"m/projectA","Test":"TestWait","Output":"` + testnotice.Marker + ` database still waiting\n"}`,
+	} {
+		if _, err := g.Write([]byte(event + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.Contains(out.String(), testnotice.Marker+" database still waiting\n") {
+		t.Fatalf("wait notice was not printed while test was running: %q", out.String())
+	}
+	if _, err := g.Write([]byte(`{"Action":"pass","Package":"m/projectA","Test":"TestWait"}` + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); strings.Count(got, testnotice.Marker) != 1 {
+		t.Fatalf("passing test output = %q, want one wait notice", got)
+	}
+}
+
+func TestGoTestWaitNoticeAndOrdinaryPassingOutput(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"m/projectA"}`,
+		`{"Action":"run","Package":"m/projectA","Test":"TestWait"}`,
+		`{"Action":"output","Package":"m/projectA","Test":"TestWait","Output":"ordinary log\n"}`,
+		`{"Action":"output","Package":"m/projectA","Test":"TestWait","Output":"` + testnotice.Marker + ` waiting\n"}`,
+		`{"Action":"pass","Package":"m/projectA","Test":"TestWait"}`,
+		`{"Action":"output","Package":"m/projectA","Output":"ok  m/projectA 0.1s\n"}`,
+		`{"Action":"pass","Package":"m/projectA"}`,
+	}, "\n") + "\n"
+	var out strings.Builder
+	feed(t, NewGoTest(&out, false), stream)
+	if got := out.String(); strings.Contains(got, "ordinary log") || strings.Count(got, testnotice.Marker) != 1 {
+		t.Fatalf("passing output = %q, want only the wait notice", got)
+	}
+}
+
+func TestGoTestFailureDoesNotRepeatPrintedWaitNotice(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"Action":"start","Package":"m/projectA"}`,
+		`{"Action":"run","Package":"m/projectA","Test":"TestWait"}`,
+		`{"Action":"output","Package":"m/projectA","Test":"TestWait","Output":"` + testnotice.Marker + ` waiting\n"}`,
+		`{"Action":"output","Package":"m/projectA","Test":"TestWait","Output":"failure detail\n"}`,
+		`{"Action":"fail","Package":"m/projectA","Test":"TestWait"}`,
+		`{"Action":"fail","Package":"m/projectA"}`,
+	}, "\n") + "\n"
+	var out strings.Builder
+	runs := feed(t, NewGoTest(&out, false), stream)
+	if got := out.String(); strings.Count(got, testnotice.Marker) != 1 || !strings.Contains(got, "failure detail\n") {
+		t.Fatalf("failure output = %q, want one notice and full failure output", got)
+	}
+	if len(runs) != 1 || len(runs[0].Tests) != 1 || !strings.Contains(runs[0].Tests[0].Reason, testnotice.Marker) || !strings.Contains(runs[0].Tests[0].Reason, "failure detail") {
+		t.Fatalf("failure reason lost output: %+v", runs)
 	}
 }
 

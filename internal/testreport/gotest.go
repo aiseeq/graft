@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/testnotice"
 )
 
 // GoTest reads a go test -json stream written to it. It prints what plain
@@ -70,12 +71,13 @@ type goPackage struct {
 
 type goTest struct {
 	// lines are its output so far, the framing of -v left out: shown when
-	// it fails, its reason when it is skipped.
+	// it fails, its reason when skipped, and kept when a wait notice is shown.
 	lines []string
 	done  bool
 	// failed is set once the test failed: output that comes after its
 	// result (a panic's stack) is still shown.
-	failed bool
+	failed            bool
+	printedWaitNotice bool
 }
 
 // event is a line of go test -json (cmd/test2json).
@@ -528,6 +530,10 @@ func (g *GoTest) testOutput(name string, t *goTest, out string) {
 		}
 	default:
 		t.lines = append(t.lines, out)
+		if !g.verbose && strings.Contains(out, testnotice.Marker) {
+			g.print(out)
+			t.printedWaitNotice = true
+		}
 	}
 }
 
@@ -538,7 +544,17 @@ func (g *GoTest) result(pkg *goPackage, name string, elapsed float64, result str
 	t := pkg.test(name)
 	t.done, t.failed = true, result == stats.ResultFail
 	if t.failed && !g.verbose {
-		g.print(strings.Join(t.lines, ""))
+		if t.printedWaitNotice {
+			var remaining []string
+			for _, line := range t.lines {
+				if !strings.Contains(line, testnotice.Marker) {
+					remaining = append(remaining, line)
+				}
+			}
+			g.print(strings.Join(remaining, ""))
+		} else {
+			g.print(strings.Join(t.lines, ""))
+		}
 	}
 	res := stats.TestResult{Name: name, WallS: round(elapsed), Result: result}
 	if t.failed {
