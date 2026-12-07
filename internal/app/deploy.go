@@ -726,10 +726,19 @@ func (a *App) checkTargetRuns(ctx context.Context, r *deployRun, o DeployOptions
 			// record again: that read goes under sudo -n.
 			return r.refused(err)
 		}
-		if o.Redeploy && r.prev == "" {
+		if r.prev == "" && o.Redeploy {
 			return r.refused(fmt.Errorf("deploy %s --redeploy refused: deployed_sha (%s) has no commit recorded, so the target's deployed commit is unknown; restore the record or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path))
 		}
-		if o.Redeploy && !sameDeployedCommit(r.repo, r.prev, r.head) {
+		deployed, ok, resolveErr := deployedCommit(r.repo, r.prev)
+		if ok {
+			r.prev = deployed
+		} else if o.Redeploy {
+			if resolveErr != nil {
+				return r.refused(fmt.Errorf("deploy %s --redeploy refused: deployed_sha (%s) does not resolve to a commit: %w, so the target's deployed commit is unknown; restore a commit SHA or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path, resolveErr))
+			}
+			return r.refused(fmt.Errorf("deploy %s --redeploy refused: deployed_sha (%s) does not contain a valid commit SHA, so the target's deployed commit is unknown; restore a commit SHA or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path))
+		}
+		if o.Redeploy && r.prev != r.head {
 			return r.refused(fmt.Errorf("deploy %s --redeploy refused: target runs commit %s, while this tree's HEAD is %s; --redeploy only repeats the commit already on the target. To deploy HEAD, run `graft deploy %s` without --redeploy", r.name, gitx.Short(r.prev), gitx.Short(r.head), r.name))
 		}
 	}
@@ -751,12 +760,24 @@ func (a *App) checkTargetRuns(ctx context.Context, r *deployRun, o DeployOptions
 	return errors.Join(sameErr, takeBackErr, a.checkReleaseFlow(ctx, r, o.Unapproved))
 }
 
-func sameDeployedCommit(repo *gitx.Repo, deployed, head string) bool {
-	if deployed == head {
-		return true
+func deployedCommit(repo *gitx.Repo, deployed string) (string, bool, error) {
+	if len(deployed) < 7 || len(deployed) > 40 {
+		return "", false, nil
+	}
+	for _, c := range deployed {
+		if !('0' <= c && c <= '9') && !('a' <= c && c <= 'f') && !('A' <= c && c <= 'F') {
+			return "", false, nil
+		}
 	}
 	resolved, err := repo.Git("rev-parse", "--verify", "--end-of-options", deployed+"^{commit}")
-	return err == nil && strings.TrimSpace(resolved) == head
+	if err != nil {
+		return "", false, err
+	}
+	resolved = strings.TrimSpace(resolved)
+	if resolved == "" {
+		return "", false, nil
+	}
+	return resolved, true, nil
 }
 
 func (a *App) checkTakeBack(r *deployRun, allow bool) error {

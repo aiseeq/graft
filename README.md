@@ -2702,6 +2702,9 @@ remove the dormant entry once the feature is enabled and checked.
    `graft deploy versions` shows it; then the commits the deploy brings and
    those it takes back (`git log <deploying>..<deployed>`), the hotfix a
    deploy from another branch would drop. `graft deploy check` prints them too.
+   With `--redeploy`, `deployed_sha` must be readable and contain a commit
+   SHA; otherwise the deploy refuses because the target's deployed commit is
+   unknown.
    A `--redeploy` mismatch is refused immediately after reading `deployed_sha`,
    before these two lines, deps or target actions: the refusal names the target
    commit and HEAD, and says that `--redeploy` repeats only the commit already

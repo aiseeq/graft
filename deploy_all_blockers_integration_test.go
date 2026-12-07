@@ -881,6 +881,66 @@ func TestDeployFreezeBranchRefusalReadsRecordWithoutPassword(t *testing.T) {
 	}
 }
 
+// Each --redeploy refusal marks the run before the freeze issue check reads
+// the frozen target's sudo-protected record.
+func TestDeployRedeployRefusalsReadFreezeRecordWithoutPassword(t *testing.T) {
+	d := freezeRepoWith(t, func(state string, q func(string) string) string {
+		return strings.Replace(freezeConfig(state, q), "deployed_sha: {path: "+q("prod-sha")+"}", "deployed_sha: {path: "+q("prod-sha")+", sudo: true}", 1)
+	})
+	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
+	d.fakeSudoScript(t, `[ "$1" = -n ] && shift; [ "$1" = -v ] && exit 0; exec "$@"`)
+	trunk := d.freeze()
+	d.git("switch", "-q", trunk)
+	d.commitFile("late.txt", "feat: PROJ-1 late work")
+	calls := d.fakeSudoScript(t, `case "$*" in "-n "*prod-sha*) echo "sudo: a password is required" >&2; exit 1;; esac
+[ "$1" = -n ] && shift; [ "$1" = -v ] && exit 0; exec "$@"`)
+
+	accSHA := filepath.Join(d.state, "acc-sha")
+	for _, tc := range []struct {
+		name, value string
+	}{
+		{"different commit", d.git("rev-parse", "HEAD~1") + "\n"},
+		{"empty record", "\n"},
+		{"ref name", "HEAD\n"},
+		{"unreadable record", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.Remove(calls); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if tc.name == "unreadable record" {
+				if err := os.Remove(accSHA); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeFile(t, accSHA, tc.value)
+			}
+			out, code := d.graft("", "deploy", "--redeploy", "acc")
+			if code == 0 || !strings.Contains(out, "--redeploy refused") {
+				t.Fatalf("redeploy refusal: exit %d\n%s", code, out)
+			}
+			var checkedFrozenSHA bool
+			for _, call := range sudoCallsWithoutN(t, calls) {
+				if strings.Contains(call, "prod-sha") {
+					t.Errorf("freeze record read with a password prompt after the refusal: sudo %s\n%s", call, out)
+				}
+			}
+			b, err := os.ReadFile(calls)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for line := range strings.SplitSeq(string(b), "\n") {
+				if strings.HasPrefix(line, "-n ") && strings.Contains(line, "prod-sha") {
+					checkedFrozenSHA = true
+				}
+			}
+			if !checkedFrozenSHA {
+				t.Errorf("freeze record was not checked with sudo -n after the refusal\n%s", out)
+			}
+		})
+	}
+}
+
 // test's record lies in a directory inside one the deploy user cannot enter,
 // which sudo opens: whether the candidate's directory exists the check cannot
 // see, and it says so instead of refusing.

@@ -2187,6 +2187,17 @@ deploy:
 	reset()
 	short = f.git("rev-parse", "--short=12", "HEAD")
 	writeFile(t, filepath.Join(state, "sha"), short+"\n")
+	got, code = f.graft("", "deploy", "box")
+	if code != 1 || !strings.Contains(got, "box already runs "+short+" feat: base; pass --redeploy to deploy it again") {
+		t.Errorf("short SHA, same commit without --redeploy: exit %d\n%s", code, got)
+	}
+	for _, p := range []string{out, calls} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s exists: deps, sudo or the script ran for the same short SHA without --redeploy", filepath.Base(p))
+		}
+	}
+
+	reset()
 	f.mustGraft("deploy", "--redeploy", "box")
 	if got := readFile(t, out); got != "lint\ndeploy box\n" {
 		t.Errorf("--redeploy ran:\n%s", got)
@@ -2216,6 +2227,54 @@ deploy:
 	for _, p := range []string{out, calls} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Errorf("%s exists: deps, sudo or the script ran for an unconfirmed different-commit --redeploy", filepath.Base(p))
+		}
+	}
+
+	reset()
+	writeFile(t, filepath.Join(state, "plain-sha"), "\n")
+	got, code = f.graft("", "deploy", "--redeploy", "plain")
+	if code != 1 || !strings.Contains(got, "deployed commit is unknown") || strings.Contains(got, "target runs commit ,") {
+		t.Errorf("empty deployed_sha --redeploy: exit %d\n%s", code, got)
+	}
+	for _, p := range []string{out, calls} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s exists: actions ran for an empty deployed_sha", filepath.Base(p))
+		}
+	}
+
+	reset()
+	if err := os.Remove(filepath.Join(state, "plain-sha")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(state, "plain-sha"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, code = f.graft("", "deploy", "--redeploy", "plain")
+	if code != 1 || !strings.Contains(got, "cannot read deployed_sha") || !strings.Contains(got, "deployed commit is unknown") {
+		t.Errorf("unreadable deployed_sha --redeploy: exit %d\n%s", code, got)
+	}
+	for _, p := range []string{out, calls} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s exists: actions ran for an unreadable deployed_sha", filepath.Base(p))
+		}
+	}
+	if err := os.Remove(filepath.Join(state, "plain-sha")); err != nil {
+		t.Fatal(err)
+	}
+
+	branch := f.git("branch", "--show-current")
+	f.git("tag", "v-at-head")
+	for _, ref := range []string{"HEAD", "@", "HEAD~0", branch, "origin/" + branch, "v-at-head"} {
+		reset()
+		writeFile(t, filepath.Join(state, "plain-sha"), ref+"\n")
+		got, code = f.graft("", "deploy", "--redeploy", "plain")
+		if code != 1 || !strings.Contains(got, "deployed commit is unknown") {
+			t.Errorf("ref name %q --redeploy: exit %d\n%s", ref, code, got)
+		}
+		for _, p := range []string{out, calls} {
+			if _, err := os.Stat(p); !os.IsNotExist(err) {
+				t.Errorf("%s exists: actions ran for ref name %q", filepath.Base(p), ref)
+			}
 		}
 	}
 	reset()
