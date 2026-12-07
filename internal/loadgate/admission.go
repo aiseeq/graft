@@ -57,6 +57,13 @@ type admissionRecord struct {
 	ExitHatchGapS    *float64           `json:"exit_hatch_gap_s,omitempty"`
 }
 
+const repeatedWaitKeyInterval = time.Minute
+
+type waitReasonIdentity struct {
+	measure string
+	key     string
+}
+
 type admissionDecision struct {
 	LA1, Runnable, Limit, Unseen, LiveReserve, Candidate, CandidateCapped *float64
 }
@@ -184,16 +191,28 @@ func (m *machine) recordWait(ctx context.Context, b busyness, priority bool) {
 	if key == "" {
 		key = b.why
 	}
-	if b.why == "" || (b.why == m.lastLoggedMeasure && key == m.lastLoggedWaitKey && !seriesChanged && !priorityNamesChanged) {
+	if b.why == "" {
+		return
+	}
+	identity := waitReasonIdentity{measure: b.why, key: key}
+	_, seen := m.loggedWaitKeys[identity]
+	now := m.now()
+	measureChanged := b.why != m.lastLoggedMeasure
+	immediate := measureChanged || seriesChanged || priorityNamesChanged || !seen
+	if !immediate && now.Sub(m.lastLoggedWaitAt) < repeatedWaitKeyInterval {
 		return
 	}
 	rec := m.admissionRecord(priority)
 	rec.Verdict, rec.Measure, rec.Why = "wait", b.why, b.text
 	m.appendAdmission(rec)
 	m.lastLoggedMeasure = b.why
-	m.lastLoggedWaitKey = key
 	m.lastLoggedExitHatchSince = m.exitHatchSince
 	m.lastLoggedPriorityNames = priorityNames
+	if m.loggedWaitKeys == nil {
+		m.loggedWaitKeys = make(map[waitReasonIdentity]struct{})
+	}
+	m.loggedWaitKeys[identity] = struct{}{}
+	m.lastLoggedWaitAt = now
 }
 
 func priorityWaitNames(text string) string {

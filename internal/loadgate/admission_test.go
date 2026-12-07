@@ -251,10 +251,56 @@ func TestAdmissionJournalSeparatesCPUPressureReasons(t *testing.T) {
 			waits = append(waits, line)
 		}
 	}
-	if len(waits) != 3 || !strings.HasPrefix(waits[0].Why, "load average 1m ") ||
-		!strings.HasPrefix(waits[1].Why, "runnable ") || !strings.HasPrefix(waits[2].Why, "load average 1m ") {
-		t.Fatalf("wait rows = %+v; want LA1, runnable, LA1 with repeats deduplicated", waits)
+	if len(waits) != 2 || !strings.HasPrefix(waits[0].Why, "load average 1m ") ||
+		!strings.HasPrefix(waits[1].Why, "runnable ") {
+		t.Fatalf("wait rows = %+v; want LA1 and runnable, with repeated keys throttled", waits)
 	}
+}
+
+func TestAdmissionJournalThrottlesRepeatedCPUReasonKeys(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setLoadavg(t, 30)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	for i := range 96 {
+		runnable := 5
+		if i%2 == 1 {
+			runnable = 25
+		}
+		setRunnable(runnable)
+		b, err := m.busy(context.Background(), true)
+		if err != nil || b.why == "" {
+			t.Fatalf("busy at runnable %d = %+v, %v; want a pressure wait", runnable, b, err)
+		}
+		m.recordWait(context.Background(), b, false)
+	}
+	assertWaitRows := func(want int) {
+		t.Helper()
+		lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
+		var waits []admissionRecord
+		for _, line := range lines {
+			if line.Verdict == "wait" {
+				waits = append(waits, line)
+			}
+		}
+		if len(waits) != want {
+			t.Fatalf("wait rows = %d; want %d: %+v", len(waits), want, waits)
+		}
+	}
+	assertWaitRows(2)
+
+	// The last poll was the LA1 reason, already seen in this wait. A repeat
+	// becomes eligible one minute after the last recorded wait line.
+	now = now.Add(repeatedWaitKeyInterval)
+	setRunnable(5)
+	b, err := m.busy(context.Background(), true)
+	if err != nil || b.why == "" {
+		t.Fatalf("busy after interval = %+v, %v; want a pressure wait", b, err)
+	}
+	m.recordWait(context.Background(), b, false)
+	assertWaitRows(3)
 }
 
 func TestAdmissionJournalSeparatesExitHatchAndForecastReasons(t *testing.T) {

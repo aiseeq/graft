@@ -2451,9 +2451,10 @@ type machine struct {
 	lastView                 pressure.Verdict
 	haveView                 bool
 	lastLoggedMeasure        string
-	lastLoggedWaitKey        string
 	lastLoggedExitHatchSince time.Time
 	lastLoggedPriorityNames  string
+	loggedWaitKeys           map[waitReasonIdentity]struct{}
+	lastLoggedWaitAt         time.Time
 	admissionPriority        bool
 	// admissionStart is when the admission began, the queue included.
 	admissionStart time.Time

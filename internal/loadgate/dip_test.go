@@ -299,6 +299,23 @@ func TestBusyNowUnknownLoadAverageUsesAdmissionWaitMessage(t *testing.T) {
 	}
 }
 
+func TestBusyNowUnknownLoadAverageEmptyLockPathHasNeutralMessage(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	if err := os.Remove(filepath.Join(os.Getenv(ProcEnv), "loadavg")); err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	busy, err := BusyNowWithReservesAndCores(context.Background(), "synthetic", "projectA:synthetic", testLoad,
+		"", false, 2, &log)
+	if err != nil || busy {
+		t.Fatalf("BusyNow without a lock path = %v, %v; want a neutral early return", busy, err)
+	}
+	if got := log.String(); !strings.Contains(got, "load average unavailable") || strings.Contains(got, "admission waits for this measure") {
+		t.Fatalf("BusyNow missing-measure message = %q; want a neutral note", got)
+	}
+}
+
 func TestNoLoadAveragePastLoadMessageIsNeutral(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
