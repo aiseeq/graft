@@ -109,11 +109,8 @@ tasks:
     # test-scenarios runs them, in every package too, for install, test-race
     # for all. Include the root deploy review regressions whose names
     # omit Deploy, without skipping similarly named internal/app tests.
-    # Keep nested heavy-exec, real App.Gate contract, and deliberately slow
-    # queue/wait integration checks in the scenario run. Their results remain
-    # covered by test-scenarios without pushing this short gate over its limit.
     # The gate's own tests, TestBusyGate, stay here.
-    env: &gate-scenarios {GATE_SCENARIOS: '^Test(PilotGate|StaticcheckNarrowedRunMatchesFullRun|Freeze|Frozen|Release|Deploy|Merge|Worktree|Remote|UserRemoteHeavy|Round|Withheld|Advisory|GateModulesHold|GateRaisesModulesWithoutHold|CommitIgnoresModulesHold|ExecHeavyGitWithoutRootPlaceholderRunsHere|GatePassAppGateContract|Rush|SessionsKeepWaitingPastNoticeInterval|SpentPriorityWaitsOutAHeldQueueGuard|PriorityBudgetOwedPastItsStart|StopTimeoutCoversCommandAndServiceWaitTogether|Review(2OutsideParentDoesNotHideOpenSubtask|2ReleasedVersionCannotAnchorOutside|2LinkedEntryWinsOverOldForm|3VersionOutsideParentOpenSubtask|3UnlinkedSubtaskDoesNotHoldOutsideParent|3AdviceSecondApprovedVersion|3FreezeOutsideNeedsALiveApprovedAnchor|3FreezeSubtaskOwnMemberIsNoOutside|4PrefixIgnoredCommitIsNoLiveAnchor|4FreezeIgnoredCommitIsNoLiveAnchor|5EmptyOrVersionOnlyCommitIsNoLiveAnchor)|NoFreezeKeepsDeploysAsBefore|AFailedJournalStillRecordsTheDeploy)'}
+    env: &gate-scenarios {GATE_SCENARIOS: '^Test(PilotGate|StaticcheckNarrowedRunMatchesFullRun|Freeze|Frozen|Release|Deploy|Merge|Worktree|Remote|UserRemoteHeavy|Round|Withheld|Advisory|GateModulesHold|GateRaisesModulesWithoutHold|CommitIgnoresModulesHold|GatePassAppGateContract|Review(2OutsideParentDoesNotHideOpenSubtask|2ReleasedVersionCannotAnchorOutside|2LinkedEntryWinsOverOldForm|3VersionOutsideParentOpenSubtask|3UnlinkedSubtaskDoesNotHoldOutsideParent|3AdviceSecondApprovedVersion|3FreezeOutsideNeedsALiveApprovedAnchor|3FreezeSubtaskOwnMemberIsNoOutside|4PrefixIgnoredCommitIsNoLiveAnchor|4FreezeIgnoredCommitIsNoLiveAnchor|5EmptyOrVersionOnlyCommitIsNoLiveAnchor)|NoFreezeKeepsDeploysAsBefore|AFailedJournalStillRecordsTheDeploy)'}
     remote: true
     heavy: true
     tests: go

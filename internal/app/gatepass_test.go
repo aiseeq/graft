@@ -64,6 +64,39 @@ func TestGatePassKeyChangesWithGoFlags(t *testing.T) {
 	}
 }
 
+func TestGatePassKeyChangesWithGoEnvironment(t *testing.T) {
+	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
+	key := func() string {
+		t.Helper()
+		got, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	t.Setenv("GOPATH", filepath.Join(t.TempDir(), "first"))
+	first := key()
+	t.Setenv("GOPATH", filepath.Join(t.TempDir(), "second"))
+	if second := key(); second == first {
+		t.Fatal("GOPATH change did not change gate pass key")
+	}
+	t.Setenv("GOPATH", filepath.Join(t.TempDir(), "stable"))
+	t.Setenv("GOFLAGS", "")
+	first = key()
+	t.Setenv("GOFLAGS", "-tags=contract")
+	if second := key(); second == first {
+		t.Fatal("GOFLAGS change did not change gate pass key")
+	}
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GOEXPERIMENT", "")
+	first = key()
+	t.Setenv("GOEXPERIMENT", "none")
+	if second := key(); second == first {
+		t.Fatal("GOEXPERIMENT change did not change gate pass key")
+	}
+}
+
 func TestGatePassKeyChangesWithBase(t *testing.T) {
 	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
 	first, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base-A", configBytes)
@@ -146,10 +179,31 @@ func TestGatePassEligibilityParsesQuotedReplaceAndResolvesSymlinks(t *testing.T)
 	if err := trackedSymlinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
 		t.Fatalf("outside symlink error = %v", err)
 	}
-	insideTarget := filepath.Join(repo.Root, "inside")
 	if err := os.Remove(filepath.Join(repo.Root, "portal")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(outside, filepath.Join(repo.Root, "bridge")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("bridge", filepath.Join(repo.Root, "portal")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("add", "portal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := trackedSymlinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+		t.Fatalf("chained outside symlink error = %v", err)
+	}
+	if _, err := repo.Git("rm", "--cached", "portal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(repo.Root, "bridge")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(repo.Root, "portal")); err != nil {
+		t.Fatal(err)
+	}
+	insideTarget := filepath.Join(repo.Root, "inside")
 	if err := os.Symlink(insideTarget, filepath.Join(repo.Root, "portal")); err != nil {
 		t.Fatal(err)
 	}
@@ -164,6 +218,9 @@ func TestGatePassEligibilityParsesQuotedReplaceAndResolvesSymlinks(t *testing.T)
 func TestGatePassAppGateContract(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("GRAFT_MODULES_HOLD", "1")
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GRAFT_NO_CACHE", "0")
 	useGatePassFakeProcRoot(t)
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "lex"), []byte("#!/bin/sh\necho lex-test-1\n"), 0o755); err != nil {
@@ -207,13 +264,51 @@ func TestGatePassAppGateContract(t *testing.T) {
 		t.Fatalf("step runs after hit = %d, want 1", count())
 	}
 
+	// An active workspace is ineligible even when it lives outside the repo.
+	workspaceParent := t.TempDir()
+	workspaceDir := filepath.Join(workspaceParent, "work")
+	moduleDir := filepath.Join(workspaceParent, "x")
+	if err := os.MkdirAll(workspaceDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(moduleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(moduleDir, "go.mod"), []byte("module example.com/x\n\ngo 1.23\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(workspaceDir, "go.work")
+	if err := os.WriteFile(workspace, []byte("go 1.23\n\nuse ../x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOWORK", workspace)
+	call(false)
+	if count() != 2 {
+		t.Fatalf("active go.work step runs = %d, want 2", count())
+	}
+	t.Setenv("GOWORK", "off")
+	call(true)
+
+	// An overlay in GOFLAGS bypasses the pass even when its file is external.
+	overlay := filepath.Join(t.TempDir(), "overlay.json")
+	if err := os.WriteFile(overlay, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOFLAGS", "-overlay="+overlay)
+	call(false)
+	if count() != 3 {
+		t.Fatalf("overlay step runs = %d, want 3", count())
+	}
+	t.Setenv("GOFLAGS", "")
+	call(true)
+
 	// A dirty tracked edit cannot use the clean-tree pass.
 	if err := os.WriteFile(filepath.Join(repo.Root, "source.txt"), []byte("dirty\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	call(false)
-	if count() != 2 {
-		t.Fatalf("dirty tree step runs = %d, want 2", count())
+	if count() != 4 {
+		t.Fatalf("dirty tree step runs = %d, want 4", count())
 	}
 	if _, err := repo.Git("checkout", "--", "source.txt"); err != nil {
 		t.Fatal(err)
@@ -253,6 +348,10 @@ func TestGatePassAppGateContract(t *testing.T) {
 	a.NoCache = true
 	call(false)
 	a.NoCache = false
+	call(false)
+	a.NoCacheEnv = true
+	call(false)
+	a.NoCacheEnv = false
 	call(false)
 
 	// Expiry is tested through the actual App.Gate lookup path.

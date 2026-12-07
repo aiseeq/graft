@@ -77,24 +77,16 @@ func gatePassKey(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *ta
 	if err := json.Unmarshal(goEnv, &goValues); err != nil {
 		return "", nil, fmt.Errorf("decoding go env -json: %w", err)
 	}
-	// Keep result-affecting Go settings, but omit host paths and generated
-	// values such as GOGCCFLAGS, which may contain a fresh temporary directory
-	// on each invocation. Compiler flags and module resolution settings are
-	// included because they can change which packages build and how checks run.
-	envFields := make([]string, 0, 2*len(gateGoEnvKeys)+len(cfg.GoVet.Env)*2+1)
-	for _, name := range gateGoEnvKeys {
-		value, present := goValues[name]
-		if !present {
-			// Some Go releases omit target-specific settings that do not apply
-			// to the current toolchain. Their effective value is empty.
-			value = ""
-		}
-		text, ok := value.(string)
-		if !ok {
-			return "", nil, fmt.Errorf("go env -json field %s is not a string", name)
-		}
-		envFields = append(envFields, name, text)
+	// Hash the complete Go environment so settings such as GOPATH cannot be
+	// missed. GOGCCFLAGS and GOTMPDIR can contain per-invocation temporary
+	// paths, so omit only those unstable fields.
+	delete(goValues, "GOGCCFLAGS")
+	delete(goValues, "GOTMPDIR")
+	stableGoEnv, err := json.Marshal(goValues)
+	if err != nil {
+		return "", nil, fmt.Errorf("encoding stable go env: %w", err)
 	}
+	envFields := []string{string(stableGoEnv)}
 	for _, name := range slices.Sorted(maps.Keys(cfg.GoVet.Env)) {
 		envFields = append(envFields, name, cfg.GoVet.Env[name])
 	}
@@ -152,13 +144,6 @@ func appendToolVersion(ctx context.Context, root string, fields []string, tool, 
 		return nil, fmt.Errorf("%s %s: %w", tool, flag, err)
 	}
 	return append(fields, strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]), nil
-}
-
-var gateGoEnvKeys = []string{
-	"GOOS", "GOARCH", "GOFLAGS", "GOEXPERIMENT", "CGO_ENABLED", "GOVERSION", "GOTOOLCHAIN", "GOFIPS140",
-	"GO386", "GOARM", "GOARM64", "GOAMD64", "GOMIPS", "GOMIPS64", "GORISCV64", "GOWASM", "GO_EXTLINK_ENABLED",
-	"GO111MODULE", "GOPROXY", "GOSUMDB", "GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOINSECURE",
-	"CC", "CXX", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_FFLAGS", "CGO_LDFLAGS",
 }
 
 func gatePassEligible(ctx context.Context, repo *gitx.Repo) error {
