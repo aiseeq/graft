@@ -27,6 +27,16 @@ const StaticcheckSource = "staticcheck -checks 'SA*' -f json <packages>"
 
 var errStaticcheckFindings = errors.New("staticcheck found SA issues on changed lines")
 
+type staticcheckPassKey struct {
+	GoVersion    string
+	GOOS         string
+	GOARCH       string
+	CGOEnabled   string
+	GoExperiment string
+	BuildTags    string
+	ConfigHash   string
+}
+
 const staticcheckHint = "only staticcheck SA checks on changed lines are enforced; install with go install honnef.co/go/tools/cmd/staticcheck@latest or use graft tools"
 
 type staticcheckDiagnostic struct {
@@ -273,7 +283,7 @@ func (r *Runner) checkStaticcheckMode(ctx context.Context, module string, forceF
 	}
 	fullPass := fullReason != ""
 	runErr := r.checkStaticcheckOutput(ctx, module, selected, changed)
-	if err := recordStaticcheckVersionAfterPass(versionPath, version, fullPass, runErr); err != nil {
+	if err := recordStaticcheckVersionAfterPass(versionPath, version, fullPass && !configChanged, runErr); err != nil {
 		return errors.Join(runErr, err)
 	}
 	return runErr
@@ -291,9 +301,9 @@ func (r *Runner) staticcheckRunSelection(module string, changed map[string]map[i
 		fullReason = "could not inspect module for //line directives: " + scanErr.Error()
 	}
 	if recordedVersion == "" && !configChanged {
-		fullReason = "no full pass recorded for this staticcheck version"
+		fullReason = "no full pass recorded for this staticcheck pass key"
 	} else if recordedVersion != "" && recordedVersion != version && !configChanged {
-		fullReason = fmt.Sprintf("staticcheck version changed (%s → %s)", recordedStaticcheckVersion(recordedVersion), recordedStaticcheckVersion(version))
+		fullReason = staticcheckPassChangeReason(recordedVersion, version)
 	}
 	if forceFull {
 		fullReason = "forced full pass for equivalence test"
@@ -308,6 +318,35 @@ func (r *Runner) staticcheckRunSelection(module string, changed map[string]map[i
 func recordedStaticcheckVersion(record string) string {
 	version, _, _ := strings.Cut(record, "\npass:")
 	return version
+}
+
+func staticcheckPassChangeReason(recorded, current string) string {
+	oldVersion, oldFingerprint, oldOK := strings.Cut(recorded, "\npass:")
+	newVersion, newFingerprint, newOK := strings.Cut(current, "\npass:")
+	if !oldOK || !newOK {
+		return "staticcheck record format changed"
+	}
+	if oldVersion != newVersion {
+		return "staticcheck version changed"
+	}
+	var oldKey, newKey staticcheckPassKey
+	if json.Unmarshal([]byte(oldFingerprint), &oldKey) != nil || json.Unmarshal([]byte(newFingerprint), &newKey) != nil {
+		return "staticcheck record format changed"
+	}
+	var changes []string
+	if oldKey.ConfigHash != newKey.ConfigHash {
+		changes = append(changes, "staticcheck.conf changed")
+	}
+	if oldKey.GoVersion != newKey.GoVersion || oldKey.GOOS != newKey.GOOS || oldKey.GOARCH != newKey.GOARCH || oldKey.CGOEnabled != newKey.CGOEnabled || oldKey.GoExperiment != newKey.GoExperiment {
+		changes = append(changes, "Go toolchain or target changed")
+	}
+	if oldKey.BuildTags != newKey.BuildTags {
+		changes = append(changes, "Go build tags changed")
+	}
+	if len(changes) == 0 {
+		return "staticcheck record format changed"
+	}
+	return strings.Join(changes, "; ")
 }
 
 func (r *Runner) staticcheckVersionState(ctx context.Context, module string) (string, string, string, error) {
@@ -337,39 +376,106 @@ func (r *Runner) staticcheckPassFingerprint(ctx context.Context, module string) 
 		env = setEnv(env, key, value)
 	}
 	dir := filepath.Join(r.Root, filepath.FromSlash(module))
-	goEnv, err := goEnvOutput(ctx, dir, env, "GOVERSION", "GOFLAGS")
+	goEnv, err := goEnvOutput(ctx, dir, env, "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOFLAGS")
 	if err != nil {
 		return "", fmt.Errorf("getting Go toolchain and build tags for staticcheck: %w", err)
+	}
+	var goEnvValues struct {
+		GoVersion    string `json:"GOVERSION"`
+		GOOS         string `json:"GOOS"`
+		GOARCH       string `json:"GOARCH"`
+		CGOEnabled   string `json:"CGO_ENABLED"`
+		GoExperiment string `json:"GOEXPERIMENT"`
+		GOFLAGS      string `json:"GOFLAGS"`
+	}
+	if err := json.Unmarshal(goEnv, &goEnvValues); err != nil {
+		return "", fmt.Errorf("decoding Go environment for staticcheck: %w", err)
+	}
+	flags, err := splitGoFlags(goEnvValues.GOFLAGS)
+	if err != nil {
+		return "", fmt.Errorf("parsing Go build tags for staticcheck: %w", err)
+	}
+	tags, err := staticcheckBuildTags(flags)
+	if err != nil {
+		return "", err
 	}
 	repo, err := r.repo()
 	if err != nil {
 		return "", err
 	}
-	files, err := repo.Git("ls-tree", "-r", "--name-only", "-z", "HEAD", "--", filepath.ToSlash(module))
+	files, err := repo.Git("ls-tree", "-r", "--name-only", "-z", "HEAD")
 	if err != nil {
 		return "", err
 	}
+	tracked, err := repo.Git("ls-files", "--cached", "-z")
+	if err != nil {
+		return "", err
+	}
+	untracked, err := repo.Git("ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return "", err
+	}
+	configNames := make(map[string]bool)
+	for _, listing := range []string{files, tracked, untracked} {
+		for name := range strings.SplitSeq(listing, "\x00") {
+			if isStaticcheckConfigInScope(name, filepath.ToSlash(module)) {
+				configNames[name] = true
+			}
+		}
+	}
 	h := sha256.New()
-	_, _ = h.Write(goEnv)
-	for name := range strings.SplitSeq(files, "\x00") {
-		if name == "" || filepath.Base(filepath.FromSlash(name)) != "staticcheck.conf" {
-			continue
-		}
-		content, err := repo.Git("show", "HEAD:"+name)
-		if err != nil {
-			return "", err
-		}
+	for _, name := range slices.Sorted(maps.Keys(configNames)) {
 		if _, err := io.WriteString(h, name+"\x00"); err != nil {
 			return "", fmt.Errorf("hashing staticcheck config path %s: %w", name, err)
 		}
-		if _, err := io.WriteString(h, content); err != nil {
+		content, err := os.ReadFile(filepath.Join(r.Root, filepath.FromSlash(name)))
+		if errors.Is(err, os.ErrNotExist) {
+			content = []byte("<missing>")
+		} else if err != nil {
+			return "", fmt.Errorf("reading staticcheck config %s: %w", name, err)
+		}
+		if _, err := h.Write(content); err != nil {
 			return "", fmt.Errorf("hashing staticcheck config content %s: %w", name, err)
 		}
 		if _, err := h.Write([]byte{0}); err != nil {
 			return "", fmt.Errorf("separating staticcheck config fingerprint %s: %w", name, err)
 		}
 	}
-	return fmt.Sprintf("%x", h.Sum(nil)), nil
+	key := staticcheckPassKey{GoVersion: goEnvValues.GoVersion, GOOS: goEnvValues.GOOS, GOARCH: goEnvValues.GOARCH, CGOEnabled: goEnvValues.CGOEnabled, GoExperiment: goEnvValues.GoExperiment, BuildTags: tags, ConfigHash: fmt.Sprintf("%x", h.Sum(nil))}
+	encoded, err := json.Marshal(key)
+	if err != nil {
+		return "", fmt.Errorf("encoding staticcheck pass key: %w", err)
+	}
+	return string(encoded), nil
+}
+
+func staticcheckBuildTags(flags []string) (string, error) {
+	var tags []string
+	for i := 0; i < len(flags); i++ {
+		flag := flags[i]
+		if flag == "-tags" {
+			if i+1 == len(flags) {
+				return "", errors.New("parsing Go build tags for staticcheck: -tags has no value")
+			}
+			i++
+			tags = append(tags, flags[i])
+		} else if value, ok := strings.CutPrefix(flag, "-tags="); ok {
+			tags = append(tags, value)
+		}
+	}
+	return strings.Join(tags, "\x00"), nil
+}
+
+func isStaticcheckConfigInScope(name, module string) bool {
+	if name == "" || filepath.Base(filepath.FromSlash(name)) != "staticcheck.conf" {
+		return false
+	}
+	name = path.Clean(name)
+	module = path.Clean(module)
+	if module == "." {
+		return true
+	}
+	return name == module || strings.HasPrefix(name, module+"/") || strings.HasPrefix(module, name[:len(name)-len("staticcheck.conf")])
 }
 
 func recordStaticcheckVersionAfterPass(path, version string, fullPass bool, runErr error) error {

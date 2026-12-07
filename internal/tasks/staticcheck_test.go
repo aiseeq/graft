@@ -474,6 +474,277 @@ func TestStaticcheckConfigFingerprintIsSharedAcrossWorktrees(t *testing.T) {
 	}
 }
 
+func TestStaticcheckNestedModuleFingerprintIncludesParentConfig(t *testing.T) {
+	root := t.TempDir()
+	writeFilesForStaticcheckTest(t, root, map[string]string{
+		"go.mod":           "module example.org/project\n\ngo 1.22\n",
+		"staticcheck.conf": "checks = [\"SA1000\"]\n",
+		"sub/go.mod":       "module example.org/project/sub\n\ngo 1.22\n",
+		"sub/a.go":         "package sub\nfunc F() {}\n",
+	})
+	gitStaticcheckTest(t, root, "init", "-q", "-b", "main")
+	gitStaticcheckTest(t, root, "add", "-A")
+	gitStaticcheckTest(t, root, "commit", "-qm", "base")
+	other := filepath.Join(t.TempDir(), "other")
+	gitStaticcheckTest(t, root, "worktree", "add", "-q", "-b", "other", other)
+	writeFilesForStaticcheckTest(t, other, map[string]string{"staticcheck.conf": "checks = [\"SA1019\"]\n"})
+	gitStaticcheckTest(t, other, "add", "staticcheck.conf")
+	gitStaticcheckTest(t, other, "commit", "-qm", "change parent config")
+	first, err := (&Runner{Root: root, Config: &config.Config{}}).staticcheckPassFingerprint(context.Background(), "sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := (&Runner{Root: other, Config: &config.Config{}}).staticcheckPassFingerprint(context.Background(), "sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("a config above the nested module did not change its pass key")
+	}
+}
+
+func TestStaticcheckPassKeyIgnoresSchedulingFlagsAndTracksTags(t *testing.T) {
+	root := staticcheckRepo(t)
+	r := &Runner{Root: root, Config: &config.Config{}}
+	fingerprint := func(flags string) string {
+		t.Helper()
+		t.Setenv("GOFLAGS", flags)
+		got, err := r.staticcheckPassFingerprint(context.Background(), ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	base := fingerprint("")
+	if got := fingerprint("-p=4 -modcacherw"); got != base {
+		t.Fatal("scheduling and cache-write flags changed the staticcheck pass key")
+	}
+	if got := fingerprint("-tags=integration"); got == base {
+		t.Fatal("changing build tags did not change the staticcheck pass key")
+	}
+}
+
+func TestStaticcheckPassKeyControlsSharedWorktreePasses(t *testing.T) {
+	root := staticcheckRepo(t)
+	writeFilesForStaticcheckTest(t, root, map[string]string{
+		"b/b.go":           "package b\nfunc G() int { return 2 }\n",
+		"staticcheck.conf": "checks = [\"SA*\"]\n",
+	})
+	gitStaticcheckTest(t, root, "add", "-A")
+	gitStaticcheckTest(t, root, "commit", "-qm", "add config and second package")
+	versionFile := staticcheckVersionRecordForTest(t, root, ".")
+	if err := os.Remove(versionFile); err != nil {
+		t.Fatal(err)
+	}
+	worktree := filepath.Join(t.TempDir(), "other")
+	gitStaticcheckTest(t, root, "worktree", "add", "-q", "-b", "other", worktree)
+	argsLog := filepath.Join(t.TempDir(), "staticcheck-args")
+	bin := installLoggingStaticcheck(t, argsLog, "")
+	goPath, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	goEnvVersion := filepath.Join(t.TempDir(), "go-version")
+	if err := os.WriteFile(goEnvVersion, []byte("first\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	installGoVersionWrapper(t, bin, goPath, goEnvVersion)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var notice bytes.Buffer
+	r := &Runner{Root: root, Config: &config.Config{}, Stderr: &notice}
+	writeFilesForStaticcheckTest(t, root, map[string]string{"a.go": "package test\nfunc f() { _ = 2 }\n"})
+	if err := r.checkStaticcheck(context.Background(), "."); err != nil || !strings.Contains(notice.String(), "full pass") {
+		t.Fatalf("initial full pass: notice=%q err=%v", notice.String(), err)
+	}
+
+	writeFilesForStaticcheckTest(t, worktree, map[string]string{"a.go": "package test\nfunc f() { _ = 3 }\n"})
+	notice.Reset()
+	if err := (&Runner{Root: worktree, Config: &config.Config{}, Stderr: &notice}).checkStaticcheck(context.Background(), "."); err != nil || !strings.Contains(notice.String(), "narrowed") {
+		t.Fatalf("same config set in second worktree should narrow: notice=%q err=%v", notice.String(), err)
+	}
+
+	writeFilesForStaticcheckTest(t, worktree, map[string]string{"staticcheck.conf": "checks = [\"SA1000\"]\n"})
+	gitStaticcheckTest(t, worktree, "add", "staticcheck.conf")
+	gitStaticcheckTest(t, worktree, "commit", "-qm", "change existing config contents")
+	notice.Reset()
+	if err := (&Runner{Root: worktree, Config: &config.Config{}, Stderr: &notice}).checkStaticcheck(context.Background(), "."); err != nil || !strings.Contains(notice.String(), "full pass") || !strings.Contains(notice.String(), "staticcheck.conf changed") {
+		t.Fatalf("changed contents at same config path should force full pass: notice=%q err=%v", notice.String(), err)
+	}
+
+	if err := os.WriteFile(goEnvVersion, []byte("second\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	notice.Reset()
+	if err := (&Runner{Root: worktree, Config: &config.Config{}, Stderr: &notice}).checkStaticcheck(context.Background(), "."); err != nil || !strings.Contains(notice.String(), "full pass") || !strings.Contains(notice.String(), "Go toolchain") {
+		t.Fatalf("changed Go version should force full pass: notice=%q err=%v", notice.String(), err)
+	}
+	args, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(args), "./...\n") < 3 {
+		t.Fatalf("expected full analysis calls in the first tree, changed-config tree, and changed-Go tree; args=%q", args)
+	}
+}
+
+func TestStaticcheckDoesNotRecordWorktreeConfigAsCommittedConfig(t *testing.T) {
+	root := staticcheckRepo(t)
+	writeFilesForStaticcheckTest(t, root, map[string]string{"staticcheck.conf": "checks = [\n"})
+	gitStaticcheckTest(t, root, "add", "staticcheck.conf")
+	gitStaticcheckTest(t, root, "commit", "-qm", "add invalid config")
+	writeFilesForStaticcheckTest(t, root, map[string]string{
+		"staticcheck.conf": "checks = [\"SA*\"]\n",
+		"a.go":             "package test\nfunc f() { _ = 2 }\n",
+	})
+	argsLog := filepath.Join(t.TempDir(), "staticcheck-args")
+	bin := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nprintf '%s\\n' \"$*\" >> '" + argsLog + "'\nif grep -Fx 'checks = [' '" + filepath.Join(root, "staticcheck.conf") + "' >/dev/null; then echo 'invalid config' >&2; exit 2; fi\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	versionFile := staticcheckVersionRecordForTest(t, root, ".")
+	if err := os.Remove(versionFile); err != nil {
+		t.Fatal(err)
+	}
+	var notice bytes.Buffer
+	if err := (&Runner{Root: root, Config: &config.Config{}, Stdout: &bytes.Buffer{}, Stderr: &notice}).checkStaticcheck(context.Background(), "."); err != nil || !strings.Contains(notice.String(), "full pass") {
+		t.Fatalf("valid worktree config should get a full pass: notice=%q err=%v", notice.String(), err)
+	}
+	if _, err := os.Stat(versionFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("full pass with configChanged recorded an uncommitted configuration: err=%v", err)
+	}
+	writeFilesForStaticcheckTest(t, root, map[string]string{
+		"staticcheck.conf": "checks = [\n",
+		"a.go":             "package test\nfunc f() { _ = 3 }\n",
+	})
+	notice.Reset()
+	err := (&Runner{Root: root, Config: &config.Config{}, Stdout: &bytes.Buffer{}, Stderr: &notice}).checkStaticcheck(context.Background(), ".")
+	if err == nil || !strings.Contains(notice.String(), "full pass") {
+		t.Fatalf("reverting the config edit must not narrow using an unvalidated record: notice=%q err=%v", notice.String(), err)
+	}
+	args, readErr := os.ReadFile(argsLog)
+	if readErr != nil || !strings.Contains(string(args), "./...\n") {
+		t.Fatalf("expected full pass after reverting config edit, args=%q err=%v", args, readErr)
+	}
+}
+
+func TestStaticcheckExitOneRecordsOnlyCleanFindings(t *testing.T) {
+	for _, tc := range []struct {
+		name, report, stderr string
+		wantRecord           bool
+	}{
+		{name: "SA finding", report: `{"code":"SA4006","message":"finding","location":{"file":"a.go","line":2}}`, wantRecord: true},
+		{name: "stderr", report: `{"code":"SA4006","message":"finding","location":{"file":"a.go","line":2}}`, stderr: "runner failed"},
+		{name: "non-SA diagnostic", report: `{"code":"compile","message":"compile failed","location":{"file":"a.go","line":2}}`},
+		{name: "no diagnostic", wantRecord: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := staticcheckRepo(t)
+			writeFilesForStaticcheckTest(t, root, map[string]string{"a.go": "package test\nfunc f() { _ = 2 }\n"})
+			bin := installLoggingStaticcheck(t, filepath.Join(t.TempDir(), "args"), tc.report, tc.stderr, "1")
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			record := staticcheckVersionRecordForTest(t, root, ".")
+			if err := os.Remove(record); err != nil {
+				t.Fatal(err)
+			}
+			err := (&Runner{Root: root, Config: &config.Config{}, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}).checkStaticcheck(context.Background(), ".")
+			if tc.wantRecord && !errors.Is(err, errStaticcheckFindings) {
+				t.Fatalf("findings exit 1 error = %v; want findings sentinel", err)
+			}
+			if !tc.wantRecord && err == nil {
+				t.Fatal("exit 1 with a runner or compile error unexpectedly passed")
+			}
+			_, readErr := os.Stat(record)
+			if tc.wantRecord && readErr != nil || !tc.wantRecord && !errors.Is(readErr, os.ErrNotExist) {
+				t.Fatalf("record existence does not match complete findings pass: want=%v err=%v", tc.wantRecord, readErr)
+			}
+		})
+	}
+}
+
+func TestStaticcheckFullPassReasonNamesChangedKeyPart(t *testing.T) {
+	base := staticcheckPassKey{GoVersion: "go1", GOOS: "linux", GOARCH: "amd64", CGOEnabled: "1", ConfigHash: "same"}
+	encode := func(version string, key staticcheckPassKey) string {
+		t.Helper()
+		data, err := json.Marshal(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return version + "\npass:" + string(data)
+	}
+	cases := []struct {
+		name, want string
+		old, new   string
+	}{
+		{name: "staticcheck version", want: "staticcheck version changed", old: encode("v1", base), new: encode("v2", base)},
+		{name: "config", want: "staticcheck.conf changed", old: encode("v1", base), new: encode("v1", staticcheckPassKey{GoVersion: "go1", GOOS: "linux", GOARCH: "amd64", CGOEnabled: "1", ConfigHash: "other"})},
+		{name: "Go toolchain", want: "Go toolchain or target changed", old: encode("v1", base), new: encode("v1", staticcheckPassKey{GoVersion: "go2", GOOS: "linux", GOARCH: "amd64", CGOEnabled: "1", ConfigHash: "same"})},
+		{name: "build tags", want: "Go build tags changed", old: encode("v1", base), new: encode("v1", staticcheckPassKey{GoVersion: "go1", GOOS: "linux", GOARCH: "amd64", CGOEnabled: "1", BuildTags: "integration", ConfigHash: "same"})},
+		{name: "record format", want: "staticcheck record format changed", old: "v1", new: encode("v1", base)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := staticcheckPassChangeReason(tc.old, tc.new); got != tc.want {
+				t.Fatalf("change reason = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func writeFilesForStaticcheckTest(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		file := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func gitStaticcheckTest(t *testing.T, root string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@example.org"}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func installLoggingStaticcheck(t *testing.T, argsLog, report string, rest ...string) string {
+	t.Helper()
+	stderr, exitCode := "", "0"
+	if len(rest) > 0 {
+		stderr = rest[0]
+	}
+	if len(rest) > 1 {
+		exitCode = rest[1]
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo 'staticcheck test-version'; exit 0; fi\nprintf '%s\\n' \"$*\" >> '" + argsLog + "'\n"
+	if report != "" {
+		script += "printf '%s\\n' '" + report + "'\n"
+	}
+	if stderr != "" {
+		script += "printf '%s\\n' '" + stderr + "' >&2\n"
+	}
+	script += "exit " + exitCode + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "staticcheck"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func installGoVersionWrapper(t *testing.T, bin, goPath, versionFile string) {
+	t.Helper()
+	script := "#!/bin/sh\nif [ \"$1\" = env ] && [ \"$2\" = -json ]; then\n  output=$( '" + goPath + "' \"$@\" ) || exit $?\n  version=$(cat '" + versionFile + "')\n  printf '%s\\n' \"$output\" | sed 's/\"GOVERSION\": \"[^\"]*\"/\"GOVERSION\": \"'\"$version\"'\"/'\n  exit 0\nfi\nexec '" + goPath + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStaticcheckInvalidConfigPathDoesNotRetryTrimpath(t *testing.T) {
 	if _, err := exec.LookPath("staticcheck"); err != nil {
 		t.Skipf("staticcheck is not in PATH: %v", err)
@@ -568,9 +839,9 @@ func TestStaticcheckVersionChangeForcesFullPassAndRecordsVersion(t *testing.T) {
 				if err == nil || !strings.Contains(string(args), "./...") || !strings.Contains(stdout.String(), "invalid config") {
 					t.Fatalf("version change should run full pass and report config error: args=%q err=%v stdout=%q notice=%q", args, err, stdout.String(), stderr.String())
 				}
-				wantReason := "no full pass recorded for this staticcheck version"
+				wantReason := "no full pass recorded for this staticcheck pass key"
 				if tc.recorded != "" {
-					wantReason = "staticcheck version changed (" + tc.recorded + " → " + version + ")"
+					wantReason = "staticcheck record format changed"
 				}
 				if !strings.Contains(stderr.String(), wantReason) {
 					t.Fatalf("full pass reason missing %q: %q", wantReason, stderr.String())

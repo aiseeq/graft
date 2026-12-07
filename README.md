@@ -1302,8 +1302,17 @@ go_fix:
 # It adds -trimpath to share staticcheck's cache between worktrees unless GOFLAGS
 # already names -trimpath, and maps cached findings to files in this module.
 # Unrecognized paths trigger one rerun with -trimpath=false.
-# It probes `staticcheck -version` on every enabled run; a missing version record
-# or version change triggers a full `./...` pass, and a completed pass records that version.
+# It probes `staticcheck -version` on every enabled run. The shared record in the
+# Git common directory is keyed by module path and stores the staticcheck version,
+# the contents of staticcheck.conf files applying to the module (including
+# parent directories), Go toolchain version, GOOS, GOARCH, CGO_ENABLED,
+# GOEXPERIMENT and only the `-tags` value from GOFLAGS.
+# A missing record or a changed key triggers a full `./...` pass. A completed full
+# pass records the key even when staticcheck exits 1 with SA findings; launch,
+# config and other analysis errors do not. A config edited in the working tree is
+# not recorded until the next full pass after that edit is committed.
+# Untranslated diagnostic paths trigger one rerun with `-trimpath=false` only
+# when the path names a `.go` file; config paths are reported directly.
 # Requires staticcheck in PATH; install with go install
 # honnef.co/go/tools/cmd/staticcheck@latest. Off by default.
 staticcheck:
