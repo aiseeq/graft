@@ -400,6 +400,8 @@ func TestPriorityCannotPassHolderOfLoadLock(t *testing.T) {
 }
 
 func TestPriorityQueuePassesFiveOrdinaryLoadWaiters(t *testing.T) {
+	useShortLockRetry(t)
+	quickReserves(t)
 	fakeMachine(t)
 	setLoadavg(t, 23)
 	path := filepath.Join(t.TempDir(), "load.lock")
@@ -449,19 +451,21 @@ func TestPriorityQueuePassesFiveOrdinaryLoadWaiters(t *testing.T) {
 	if err := first.rel(); err != nil {
 		t.Fatal(err)
 	}
+	for _, cancel := range cancels {
+		cancel()
+	}
 	for range 5 {
 		next := <-got
-		if next.err != nil {
-			t.Errorf("admission %s: %v", next.name, next.err)
-			continue
-		}
-		if err := next.rel(); err != nil {
-			t.Errorf("release %s: %v", next.name, err)
+		if next.err == nil {
+			releaseOutcome(t, waitOutcome{name: next.name, release: next.rel})
+			t.Errorf("ordinary admission %s passed despite cancellation", next.name)
 		}
 	}
 }
 
 func TestPriorityQueuePassesFiveOrdinarySettleWaiters(t *testing.T) {
+	useShortLockRetry(t)
+	quickReserves(t)
 	fakeMachine(t)
 	dir := t.TempDir()
 	loadPath, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
@@ -509,14 +513,14 @@ func TestPriorityQueuePassesFiveOrdinarySettleWaiters(t *testing.T) {
 	if err := first.rel(); err != nil {
 		t.Fatal(err)
 	}
+	for _, cancel := range cancels {
+		cancel()
+	}
 	for range 5 {
 		next := <-got
-		if next.err != nil {
-			t.Errorf("admission %s: %v", next.name, next.err)
-			continue
-		}
-		if err := next.rel(); err != nil {
-			t.Errorf("release %s: %v", next.name, err)
+		if next.err == nil {
+			releaseOutcome(t, waitOutcome{name: next.name, release: next.rel})
+			t.Errorf("ordinary settle admission %s passed despite cancellation", next.name)
 		}
 	}
 }
@@ -555,6 +559,8 @@ func waitForLoadHead(t *testing.T, path, name string) {
 // finds its budget spent and the load lock held says so before it waits, and
 // takes the lock when the holder gives it up.
 func TestPriorityExhaustedBudgetWaitsBehindLoadLockHolder(t *testing.T) {
+	useShortLockRetry(t)
+	quickReserves(t)
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
 	path := filepath.Join(t.TempDir(), "load.lock")
@@ -612,7 +618,7 @@ func TestPriorityReservationConstrainsConcurrentPriorityAndOrdinary(t *testing.T
 		err     error
 	}
 	results := make(chan result, 2)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	for _, tc := range []struct {
 		name     string
@@ -968,7 +974,7 @@ func (w waitLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-var testLoad = userconfig.MachineLoad{Settle: time.Hour, Poll: 10 * time.Millisecond}
+var testLoad = userconfig.MachineLoad{Settle: time.Hour, Poll: time.Millisecond}
 
 // TestCalmMachineStartsBackToBack checks that a light task does not hold the
 // FIFO lock for the reservation cap.

@@ -730,7 +730,7 @@ func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l user
 // a directory read and a ticket file's write, milliseconds, so a second is
 // far beyond a held guard on a loaded disk. Past it the task gives the locks
 // up, keeps its tickets and tries again, as when a ticket went ahead of it.
-const guardWait = time.Second
+var guardWait = time.Second
 
 // acquireSettle queues for the settle lock and waits for its turn: its
 // ticket heads the queue and no settling period holds the lock. It gives the
@@ -975,7 +975,7 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 	// given up; a budget that ran out in it is told as the task starts. A
 	// task that waited for nothing does not tell a budget spent before it.
 	m.starting = true
-	m.payOwedWarned(ctx, p, len(m.owed) > 0)
+	m.payAtStart(ctx, p)
 	if p != nil && len(m.owed) > 0 {
 		// Not counted now, its lock held: the task tries again as it ends,
 		// so the wait is not lost.
@@ -1299,6 +1299,14 @@ func (m *machine) spendWait(ctx context.Context, p *Priority, from, to time.Time
 	}
 	m.owe(from, to)
 	m.payOwedWarned(ctx, p, true)
+}
+
+// payAtStart counts the wait the admission ended and tells when the budget
+// was spent after this task entered, even if the queue did not observe the
+// wait before acquiring its lock.
+func (m *machine) payAtStart(ctx context.Context, p *Priority) {
+	tell := len(m.owed) > 0 || m.waitedBehind != "" || m.waits[WhyQuiet] > 0 || m.entryBudgetKnown && m.priorityBudget > 0
+	m.payOwedWarned(ctx, p, tell)
 }
 
 // oweSince owes the wait from since to now to the budget and returns now.
