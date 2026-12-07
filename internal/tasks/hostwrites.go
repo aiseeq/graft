@@ -50,9 +50,15 @@ const hostTempScript = `g=$(TMPDIR=/tmp mktemp -d 2>/dev/null) || {
 unset GRAFT_HOST_TMPDIR
 trap 'rm -rf "$g"' EXIT HUP INT TERM
 if [ "${GRAFT_TMPDIR_PASSED:-}" = yes ] && [ -n "${TMPDIR:-}" ] && [ ! -d "$TMPDIR" ]; then
-  printf 'graft: remote TMPDIR unavailable: TMPDIR %s passed with --env does not exist on %s\n' "${TMPDIR:-}" "${GRAFT_REMOTE_HOST:-the host}" >&2
+  if [ -e "$TMPDIR" ]; then
+    reason='is not a directory'
+  else
+    reason='does not exist'
+  fi
+  printf 'graft: remote TMPDIR unavailable: TMPDIR %s passed with --env %s on %s\n' "${TMPDIR:-}" "$reason" "${GRAFT_REMOTE_HOST:-the host}" >&2
   exit 123
 fi
+unset GRAFT_TMPDIR_PASSED GRAFT_REMOTE_HOST
 g=$(CDPATH= cd -P -- "$g" && pwd -P) || exit 125
 `
 

@@ -205,6 +205,68 @@ func TestExecHeavyEmptyPassedTMPDIRUsesDefault(t *testing.T) {
 
 func TestExecHeavyHostTempFallsBackToHostsTMPDIR(t *testing.T) {
 	p := newPCFirst(t)
+	badTmpDirMakesMktempFail(t)
+	hostTmp, passedTmp := t.TempDir(), t.TempDir()
+	setRemoteHostTMPDIR(t, p.run, hostTmp)
+	t.Setenv("HOST_T", hostTmp)
+	t.Setenv("TMPDIR", passedTmp)
+	t.Setenv(PassEnvEnv, "TMPDIR")
+	writeTestFile(t, filepath.Join(p.root, "probe.sh"), "#!/bin/sh\n"+
+		"p=${PATH%%:*}; case \"$p/\" in \"$HOST_T/\"*) echo UNDER_HOST;; esac\n"+
+		"[ -z \"${GRAFT_HOST_TMPDIR+x}\" ] && [ -z \"${GRAFT_TMPDIR_PASSED+x}\" ] && [ -z \"${GRAFT_REMOTE_HOST+x}\" ] && echo NO_WRAPPER_VARS\n"+
+		"echo \"TMPDIR=$TMPDIR\"\n")
+	var stdout, stderr bytes.Buffer
+	err := p.runner(&config.Config{}, &stdout, &stderr).Exec(context.Background(), p.root, []string{"sh", "probe.sh"}, true, false)
+	out := stdout.String()
+	if err != nil || p.callCount(t) != 1 || p.admitted != 0 || !strings.Contains(out, "UNDER_HOST") || !strings.Contains(out, "NO_WRAPPER_VARS") || !strings.Contains(out, "TMPDIR="+passedTmp+"\n") {
+		t.Fatalf("err=%v calls=%d admitted=%d stdout=%q stderr=%q", err, p.callCount(t), p.admitted, out, stderr.String())
+	}
+}
+
+func TestExecHeavyUnwrappedSendsNoWrapperVars(t *testing.T) {
+	p := newPCFirst(t)
+	yes := true
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv(PassEnvEnv, "TMPDIR")
+	cfg := &config.Config{Tasks: map[string]*config.Task{
+		"projectA": {Heavy: true, Remote: &yes, Run: []config.Step{{Argv: []string{"sh", "-c", "echo ON_HOST"}, Source: "echo ON_HOST"}}},
+	}}
+	var stderr bytes.Buffer
+	if err := p.runner(cfg, io.Discard, &stderr).Run(context.Background(), "projectA", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if s := p.sent(t); p.callCount(t) != 1 || strings.Contains(s, "GRAFT_TMPDIR_PASSED") || strings.Contains(s, "GRAFT_REMOTE_HOST") || strings.Contains(s, "graft-host-env") {
+		t.Fatalf("sent %q", s)
+	}
+}
+
+func TestExecHeavyGitOnlyRefusesMissingTMPDIR(t *testing.T) {
+	p := newPCFirst(t)
+	setNoRootRemote(t, p)
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	t.Setenv(PassEnvEnv, "TMPDIR")
+	var stderr bytes.Buffer
+	err := p.runner(&config.Config{}, io.Discard, &stderr).Exec(context.Background(), p.root, []string{"go", "vet", "-h"}, true, false)
+	if testExitCode(err) != 123 || !strings.Contains(stderr.String(), "passed with --env does not exist on hostA") {
+		t.Fatalf("err=%v stderr=%q", err, stderr.String())
+	}
+}
+
+func TestExecHeavyPassedTMPDIRFileHasAccurateReason(t *testing.T) {
+	p := newPCFirst(t)
+	file := filepath.Join(t.TempDir(), "tmp-file")
+	writeTestFile(t, file, "x")
+	t.Setenv("TMPDIR", file)
+	t.Setenv(PassEnvEnv, "TMPDIR")
+	var stderr bytes.Buffer
+	err := p.runner(&config.Config{}, io.Discard, &stderr).Exec(context.Background(), p.root, []string{"sh", "-c", "echo STEP_RAN"}, true, false)
+	if testExitCode(err) != 123 || !strings.Contains(stderr.String(), "passed with --env is not a directory on hostA") {
+		t.Fatalf("err=%v stderr=%q", err, stderr.String())
+	}
+}
+
+func badTmpDirMakesMktempFail(t *testing.T) {
+	t.Helper()
 	realMktemp, err := exec.LookPath("mktemp")
 	if err != nil {
 		t.Fatal(err)
@@ -212,12 +274,29 @@ func TestExecHeavyHostTempFallsBackToHostsTMPDIR(t *testing.T) {
 	bin := t.TempDir()
 	writeTestFile(t, filepath.Join(bin, "mktemp"), "#!/bin/sh\nif [ \"${TMPDIR:-}\" = /tmp ]; then exit 1; fi\nexec \""+realMktemp+"\" \"$@\"\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("TMPDIR", t.TempDir())
-	var stdout, stderr bytes.Buffer
-	err = p.runner(&config.Config{}, &stdout, &stderr).Exec(context.Background(), p.root, []string{"sh", "-c", "echo STEP_RAN"}, true, false)
-	if err != nil || !strings.Contains(stdout.String(), "STEP_RAN") {
-		t.Fatalf("host TMPDIR fallback failed: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+}
+
+func setRemoteHostTMPDIR(t *testing.T, run, hostTmp string) {
+	t.Helper()
+	data, err := os.ReadFile(run)
+	if err != nil {
+		t.Fatal(err)
 	}
+	writeTestFile(t, run, "export TMPDIR='"+hostTmp+"'\n"+string(data))
+}
+
+func setNoRootRemote(t *testing.T, p *pcFirst) {
+	t.Helper()
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml")
+	writeTestFile(t, path, "remote_heavy: {host: hostA, up: [/bin/true], run: [sh, '"+p.noRootRun+"'], threads: 4, when: always}\n")
+}
+
+func testExitCode(err error) int {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return -1
 }
 
 func TestExecHeavyTaskTMPDIRIsNotMarkedAsPassed(t *testing.T) {
