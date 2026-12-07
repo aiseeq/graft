@@ -3,8 +3,10 @@ package tasks
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -174,6 +176,10 @@ func TestExecHeavyMissingPassedTMPDIRStopsWithoutRemoteBroken(t *testing.T) {
 	if err == nil {
 		t.Fatal("exec succeeded; want the host to refuse a missing passed TMPDIR")
 	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 123 {
+		t.Fatalf("missing TMPDIR exit = %v; want 123 (distinct from timeout 124 and broken_exit 125)", err)
+	}
 	if p.callCount(t) != 1 || strings.Contains(stdout.String(), "STEP_RAN") {
 		t.Fatalf("host calls=%d stdout=%q; want one host wrapper call and no step run", p.callCount(t), stdout.String())
 	}
@@ -183,6 +189,61 @@ func TestExecHeavyMissingPassedTMPDIRStopsWithoutRemoteBroken(t *testing.T) {
 	journal := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "remote-broken.jsonl")
 	if _, statErr := os.Stat(journal); !os.IsNotExist(statErr) {
 		t.Fatalf("remote-broken journal stat = %v; want no journal", statErr)
+	}
+}
+
+func TestExecHeavyEmptyPassedTMPDIRUsesDefault(t *testing.T) {
+	p := newPCFirst(t)
+	t.Setenv("TMPDIR", "")
+	t.Setenv(PassEnvEnv, "TMPDIR")
+	var stdout, stderr bytes.Buffer
+	err := p.runner(&config.Config{}, &stdout, &stderr).Exec(context.Background(), p.root, []string{"sh", "-c", `d=$(mktemp -d) && rmdir "$d" && echo STEP_RAN`}, true, false)
+	if err != nil || !strings.Contains(stdout.String(), "STEP_RAN") {
+		t.Fatalf("empty TMPDIR should use the default: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+}
+
+func TestExecHeavyHostTempFallsBackToHostsTMPDIR(t *testing.T) {
+	p := newPCFirst(t)
+	realMktemp, err := exec.LookPath("mktemp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	writeTestFile(t, filepath.Join(bin, "mktemp"), "#!/bin/sh\nif [ \"${TMPDIR:-}\" = /tmp ]; then exit 1; fi\nexec \""+realMktemp+"\" \"$@\"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TMPDIR", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	err = p.runner(&config.Config{}, &stdout, &stderr).Exec(context.Background(), p.root, []string{"sh", "-c", "echo STEP_RAN"}, true, false)
+	if err != nil || !strings.Contains(stdout.String(), "STEP_RAN") {
+		t.Fatalf("host TMPDIR fallback failed: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+}
+
+func TestExecHeavyTaskTMPDIRIsNotMarkedAsPassed(t *testing.T) {
+	p := newPCFirst(t)
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv(PassEnvEnv, "TMPDIR")
+	missing := filepath.Join(t.TempDir(), "task-tmp")
+	var stdout, stderr bytes.Buffer
+	cfg := &config.Config{Tasks: map[string]*config.Task{
+		"projectA": {Heavy: true, Env: map[string]string{"TMPDIR": missing}, Run: []config.Step{{Argv: []string{"sh", "-c", "printf '%s' \"$TMPDIR\""}}}},
+	}}
+	if err := p.runner(cfg, &stdout, &stderr).Run(context.Background(), "projectA", nil); err != nil {
+		t.Fatalf("task TMPDIR run: %v\n%s", err, stderr.String())
+	}
+	if stdout.String() != missing || strings.Contains(p.sent(t), "GRAFT_TMPDIR_PASSED=yes") {
+		t.Fatalf("task TMPDIR=%q sent=%q; task value should remain unmarked as caller-passed", stdout.String(), p.sent(t))
+	}
+}
+
+func TestExecHeavyStepMarkerDoesNotHideBrokenExit(t *testing.T) {
+	p := newPCFirst(t)
+	var stderr bytes.Buffer
+	err := p.runner(&config.Config{}, io.Discard, &stderr).Exec(context.Background(), p.root,
+		[]string{"sh", "-c", `echo 'graft: remote TMPDIR unavailable: step output' >&2; exit 125`}, true, false)
+	if err == nil || p.admitted != 1 || !strings.Contains(stderr.String(), "path broken: run exited 125") {
+		t.Fatalf("step marker changed broken_exit handling: err=%v admitted=%d stderr=%q", err, p.admitted, stderr.String())
 	}
 }
 

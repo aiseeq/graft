@@ -21,6 +21,29 @@ import (
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
+func TestAppendPassedEnvOmitsUnsetVariable(t *testing.T) {
+	const name = "GRAFT_TEST_UNSET_PASS_ENV"
+	old, wasSet := os.LookupEnv(name)
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if wasSet {
+			_ = os.Setenv(name, old)
+		} else {
+			_ = os.Unsetenv(name)
+		}
+	})
+	t.Setenv(PassEnvEnv, name+",TMPDIR")
+	t.Setenv("TMPDIR", "")
+	words := appendPassedEnv(nil, map[string]string{}, true, false, "hostA")
+	for _, word := range words {
+		if word == name+"=" || strings.HasPrefix(word, "GRAFT_TMPDIR_PASSED=") || strings.HasPrefix(word, "GRAFT_REMOTE_HOST=") {
+			t.Fatalf("unset or wrapper-only variable was forwarded: %q (all: %q)", word, words)
+		}
+	}
+}
+
 func TestOverLimitWorkSubtractsAllWait(t *testing.T) {
 	tests := []struct {
 		name     string

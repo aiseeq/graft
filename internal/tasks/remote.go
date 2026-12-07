@@ -646,7 +646,7 @@ func passedEnv() []string {
 	return names
 }
 
-func appendPassedEnv(words []string, vars map[string]string, setP bool, host string) []string {
+func appendPassedEnv(words []string, vars map[string]string, setP, wrapped bool, host string) []string {
 	for _, k := range passedEnv() {
 		v, set := os.LookupEnv(k)
 		if !set {
@@ -654,9 +654,9 @@ func appendPassedEnv(words []string, vars map[string]string, setP bool, host str
 		}
 		if _, own := vars[k]; !own && (k != goFlagsEnv || !setP) {
 			words = append(words, k+"="+v)
-		}
-		if k == "TMPDIR" {
-			words = append(words, "GRAFT_TMPDIR_PASSED=yes", "GRAFT_REMOTE_HOST="+host)
+			if k == "TMPDIR" && wrapped {
+				words = append(words, "GRAFT_TMPDIR_PASSED=yes", "GRAFT_REMOTE_HOST="+host)
+			}
 		}
 	}
 	return words
@@ -679,6 +679,9 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	for _, w := range r.remoteHeavy.Run {
 		words = append(words, strings.ReplaceAll(w, config.RootPlaceholder, r.Root))
 	}
+	if r.wrapsHostWrites(t) || r.wrapsHostGit(t) {
+		words = append(words, "sh", "-c", `host_tmpdir=${TMPDIR:-}; export GRAFT_HOST_TMPDIR="$host_tmpdir"; exec "$@"`, "graft-host-env")
+	}
 	words = append(words, "env", HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
 	// A heavy step's -p is the host's threads after the caller's GOFLAGS or
 	// the task's, unless the task names one (ownsP): the caller's is the
@@ -694,7 +697,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	} else if setP {
 		flags = withoutP(flags)
 	}
-	words = appendPassedEnv(words, vars, setP, r.remoteHeavy.Host)
+	words = appendPassedEnv(words, vars, setP, r.wrapsHostWrites(t) || r.wrapsHostGit(t), r.remoteHeavy.Host)
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
 		if k != goFlagsEnv || !setP {
 			words = append(words, k+"="+vars[k])

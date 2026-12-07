@@ -3345,9 +3345,6 @@ func (r *Runner) noteBrokenRemote(cmd *exec.Cmd, err error, stderr string) {
 	if err == nil || cmd.ProcessState == nil || r.remoteHeavy == nil || r.remoteHeavy.BrokenExit == 0 || len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
 		return
 	}
-	if strings.Contains(stderr, "graft: remote TMPDIR unavailable:") {
-		return
-	}
 	code := cmd.ProcessState.ExitCode()
 	if code != r.remoteHeavy.BrokenExit {
 		return

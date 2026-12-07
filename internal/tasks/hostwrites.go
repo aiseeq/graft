@@ -44,11 +44,14 @@ const hostGitMarker = "\x1egraft-host-git:"
 // rest.
 const hostWroteShown = 20
 
-const hostTempScript = `g=$(TMPDIR=/tmp mktemp -d) || { echo "graft: host: mktemp failed" >&2; exit 125; }
+const hostTempScript = `g=$(TMPDIR=/tmp mktemp -d 2>/dev/null) || {
+  g=$(TMPDIR="${GRAFT_HOST_TMPDIR:-}" mktemp -d) || { echo "graft: host: mktemp failed" >&2; exit 125; }
+}
+unset GRAFT_HOST_TMPDIR
 trap 'rm -rf "$g"' EXIT HUP INT TERM
-if [ "${GRAFT_TMPDIR_PASSED:-}" = yes ] && [ ! -d "${TMPDIR:-}" ]; then
+if [ "${GRAFT_TMPDIR_PASSED:-}" = yes ] && [ -n "${TMPDIR:-}" ] && [ ! -d "$TMPDIR" ]; then
   printf 'graft: remote TMPDIR unavailable: TMPDIR %s passed with --env does not exist on %s\n' "${TMPDIR:-}" "${GRAFT_REMOTE_HOST:-the host}" >&2
-  exit 124
+  exit 123
 fi
 g=$(CDPATH= cd -P -- "$g" && pwd -P) || exit 125
 `
