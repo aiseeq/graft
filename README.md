@@ -148,8 +148,11 @@ without enabling any of the deploy or version behavior of those other settings.
 On matching branches graft leaves module requirements alone and reports
 `modules.hold_branches` as the reason.
 Offline or otherwise unknown latest versions produce a warning and leave that
-dependency alone. If a raised version makes the gate fail, the commit stops
-and the raised files stay in the work tree for repair. `GRAFT_MODULES_HOLD=1`
+dependency alone. Release and install raise modules in a temporary worktree
+and gate the resulting dependency commit before advancing the main branch. If
+that gate fails, the raise is discarded, `graft: modules not raised` is
+reported, and the operation continues on the original commit. `graft gate`
+does not raise modules. `GRAFT_MODULES_HOLD=1`
 skips raises during release and install; to defer raises during `graft commit`,
 add the branch to `modules.hold_branches` or disable `modules.foreign_go` in
 the user config. Without
@@ -1525,7 +1528,8 @@ dotenv_sets:                   # key lists several tasks and services share
   them, a task with an install step runs, its deps included, in a clean
   local clone of HEAD under the temporary directory (its objects hard
   links, or copies on another file system: some 35 MB and a tenth of a
-  second for graft itself), removed when the task ends or fails: graft
+  second for graft itself), shared by install tasks until the Runner finishes:
+  graft
   prints `graft: <task>: the tree has uncommitted changes; building HEAD
   <sha> in a clean clone (what its steps write there goes with it)`, and
   what it installs is HEAD's, whatever is written to the tree before or
@@ -1543,9 +1547,10 @@ dotenv_sets:                   # key lists several tasks and services share
   task's
   `dotenv` keys still come from the tree's `.env`, and `GRAFT_VERSION` is
   HEAD's, without `-dirty`. Where a plain clone would not build what HEAD
-  builds, a line says why and the task runs in the tree, whose binary is
-  refused as uncommitted: a `.graft.yaml` with uncommitted changes,
-  submodules or LFS files at HEAD, a shallow repository, a sparse checkout.
+  builds, install refuses before the gate or build and says why: a
+  `.graft.yaml` with uncommitted changes, a local Go replace outside the
+  repository, submodules or LFS files at HEAD, a shallow repository, a sparse
+  checkout.
   A graft killed with its clone (SIGKILL, or SIGTERM in `graft deploy`,
   which does not catch it) leaves it behind; the clone's lock file is held
   by graft and by the reaper of each step (an inherited descriptor the
@@ -1840,8 +1845,8 @@ graft's version, pid and command line. A
 `crash.log` that cannot be opened is said on stderr and graft runs on.
 
 ```json
-{"time":"2026-01-05T10:00:03.1+01:00","kind":"step","project":"/home/me/work/projectA","profile":"projectA:lint","task":"lint","top":"commit","step":"shellcheck scripts/*.sh","wall_s":41.2,"user_s":38.9,"sys_s":2.4,"max_rss_mb":9123.4,"tree_mem_mb":11840.2,"read_mb":12.5,"write_mb":310.2,"peak_write_mbs":96.4,"load_start":4.12,"load_max":9.8,"exit":0}
-{"time":"2026-01-05T10:00:03.1+01:00","kind":"task","project":"/home/me/work/projectA","profile":"projectA:lint","task":"lint","top":"commit","steps":2,"wall_s":44,"user_s":40.1,"sys_s":2.6,"max_rss_mb":9123.4,"tree_mem_mb":11840.2,"read_mb":12.6,"write_mb":310.4,"peak_write_mbs":96.4,"load_start":3.9,"load_max":9.8,"exit":0}
+{"time":"2026-01-05T10:00:03.1+01:00","kind":"step","project":"/workspace/projectA","profile":"projectA:lint","task":"lint","top":"commit","step":"shellcheck scripts/*.sh","wall_s":41.2,"user_s":38.9,"sys_s":2.4,"max_rss_mb":9123.4,"tree_mem_mb":11840.2,"read_mb":12.5,"write_mb":310.2,"peak_write_mbs":96.4,"load_start":4.12,"load_max":9.8,"exit":0}
+{"time":"2026-01-05T10:00:03.1+01:00","kind":"task","project":"/workspace/projectA","profile":"projectA:lint","task":"lint","top":"commit","steps":2,"wall_s":44,"user_s":40.1,"sys_s":2.6,"max_rss_mb":9123.4,"tree_mem_mb":11840.2,"read_mb":12.6,"write_mb":310.4,"peak_write_mbs":96.4,"load_start":3.9,"load_max":9.8,"exit":0}
 ```
 
 - `profile` is the kind of run, for telling what a run of the same kind
@@ -2019,7 +2024,7 @@ packages did not run and are left out.
 If `remote_heavy`'s `worker pc` truncates the stdout of a `tests: go` step, graft warns and writes no package records for that step because its test statistics may be incomplete. If the step failed, rerun it here with `GRAFT_HEAVY=local` to see failures that may have been in the omitted output.
 
 ```json
-{"time":"2026-01-05T10:00:03.1+01:00","project":"/home/me/work/projectA","task":"test","top":"commit","tree":"9f2c...","runner":"go","package":"example.com/a/store","result":"fail","wall_s":2.7,"tests":[["TestSave",2.5,"pass"],["TestLoad",0.1,"fail","load_test.go:18: database unavailable"],["TestTable/empty",0,"fail","want empty result"],["TestTable",0,"fail"]]}
+{"time":"2026-01-05T10:00:03.1+01:00","project":"/workspace/projectA","task":"test","top":"commit","tree":"9f2c...","runner":"go","package":"example.com/a/store","result":"fail","wall_s":2.7,"tests":[["TestSave",2.5,"pass"],["TestLoad",0.1,"fail","load_test.go:18: database unavailable"],["TestTable/empty",0,"fail","want empty result"],["TestTable",0,"fail"]]}
 ```
 
 - `tree` identifies what the work tree held: HEAD, the changes to tracked

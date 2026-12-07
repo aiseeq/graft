@@ -11,8 +11,8 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/graft/v2/internal/gomods"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
-	"golang.org/x/mod/modfile"
 )
 
 // raiseModulesBeforeGate builds a dependency update as a commit in a detached
@@ -97,9 +97,13 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		return nil
 	}
 	slices.Sort(files)
+	moduleRoots, err := raisedModuleRoots(w)
+	if err != nil {
+		return err
+	}
 	var disallowed []string
 	for _, name := range files {
-		if !allowedRaisedPath(name) {
+		if !allowedRaisedPath(name, moduleRoots) {
 			disallowed = append(disallowed, name)
 		}
 	}
@@ -111,7 +115,7 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		return fmt.Errorf("staging raised files: %w", err)
 	}
 	body := "build(deps): raise modules\n\n" + strings.Join(files, "\n")
-	if _, err := w.GitInput(strings.NewReader(body), markerEnv, "commit", "-m", "build(deps): raise modules"); err != nil {
+	if _, err := w.GitInput(strings.NewReader(body), markerEnv, "commit", "-F", "-"); err != nil {
 		return fmt.Errorf("committing raised modules: %w", err)
 	}
 	r, err := w.Git("rev-parse", "--verify", "HEAD^{commit}")
@@ -157,46 +161,44 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	return a.withLock(ctx, repoLock(repo), cfg, "dependency update", advance)
 }
 
-func allowedRaisedPath(name string) bool {
-	return name == "go.mod" || name == "go.sum" || name == "go.work.sum" || name == "package.json" || name == "package-lock.json" || strings.HasPrefix(filepath.ToSlash(name), "vendor/")
+func raisedModuleRoots(repo *gitx.Repo) ([]string, error) {
+	files, err := repo.Git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	if err != nil {
+		return nil, fmt.Errorf("listing raised modules: %w", err)
+	}
+	var roots []string
+	for name := range strings.SplitSeq(files, "\x00") {
+		if filepath.Base(name) == "go.mod" && !strings.Contains(filepath.ToSlash(name), "/vendor/") && !strings.Contains(filepath.ToSlash(name), "/testdata/") {
+			roots = append(roots, filepath.ToSlash(filepath.Dir(name)))
+		}
+	}
+	return roots, nil
+}
+
+func allowedRaisedPath(name string, moduleRoots []string) bool {
+	name = filepath.ToSlash(name)
+	if name == "go.work.sum" {
+		return true
+	}
+	for _, root := range moduleRoots {
+		prefix := ""
+		if root != "." {
+			prefix = strings.TrimSuffix(root, "/") + "/"
+		}
+		rel := strings.TrimPrefix(name, prefix)
+		if rel == name && prefix != "" {
+			continue
+		}
+		if rel == "go.mod" || rel == "go.sum" || rel == "package.json" || rel == "package-lock.json" {
+			return true
+		}
+		if strings.HasPrefix(rel, "vendor/") {
+			return true
+		}
+	}
+	return false
 }
 
 func checkLocalGoReplaces(repo *gitx.Repo) error {
-	files, err := repo.Git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
-	if err != nil {
-		return fmt.Errorf("listing Go modules: %w", err)
-	}
-	root, err := filepath.Abs(repo.Root)
-	if err != nil {
-		return err
-	}
-	for name := range strings.SplitSeq(files, "\x00") {
-		if filepath.Base(name) != "go.mod" {
-			continue
-		}
-		path := filepath.Join(repo.Root, filepath.FromSlash(name))
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("reading %s: %w", name, err)
-		}
-		f, err := modfile.Parse(name, data, nil)
-		if err != nil {
-			return fmt.Errorf("parsing %s: %w", name, err)
-		}
-		for _, repl := range f.Replace {
-			local := repl.New.Version == "" && (filepath.IsAbs(repl.New.Path) || strings.HasPrefix(repl.New.Path, "."))
-			if !local {
-				continue
-			}
-			resolved, err := filepath.Abs(filepath.Join(filepath.Dir(path), filepath.FromSlash(repl.New.Path)))
-			if err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(root, resolved)
-			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return fmt.Errorf("%s: local replace %s => %s is outside the repository", name, repl.Old.Path, repl.New.Path)
-			}
-		}
-	}
-	return nil
+	return gomods.CheckLocalReplacesOutsideRoot(repo)
 }

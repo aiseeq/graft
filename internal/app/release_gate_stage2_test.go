@@ -80,3 +80,68 @@ func TestReleaseGateRedDoesNotTag(t *testing.T) {
 		t.Fatal("red gate left a release tag")
 	}
 }
+
+func TestReleaseGateRejectsDirtyTree(t *testing.T) {
+	root, _ := releaseGateProject(t, "true")
+	if err := os.WriteFile(filepath.Join(root, "dirty.txt"), []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Release(context.Background(), ReleaseOptions{})
+	if err == nil || !strings.Contains(err.Error(), "work tree is dirty") {
+		t.Fatalf("release of dirty tree = %v", err)
+	}
+	if strings.Contains(gittest.Run(t, root, "tag"), "v0.1.0") {
+		t.Fatal("dirty release left a tag")
+	}
+}
+
+func TestReleaseGateRetriesWhenHeadMovesDuringGate(t *testing.T) {
+	dir := t.TempDir()
+	count := filepath.Join(dir, "gate-count")
+	gate := fmt.Sprintf("if [ ! -e .once ]; then touch .once; git add .once; git -c user.name=Test -c user.email=test@example.invalid commit -q -m B; fi; printf x >> %q", count)
+	root, _ := releaseGateProject(t, gate)
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
+	if err := app.Release(context.Background(), ReleaseOptions{}); err != nil {
+		t.Fatalf("release after gate commit: %v", err)
+	}
+	got, err := os.ReadFile(count)
+	if err != nil || string(got) != "xx" {
+		t.Fatalf("gate count = %q, err %v", got, err)
+	}
+	head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	tagged := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "refs/tags/v0.1.0^{commit}"))
+	if tagged != head {
+		t.Fatalf("tag points to %s, HEAD %s", tagged, head)
+	}
+}
+
+func TestReleaseGateStopsAfterThreeHeadChanges(t *testing.T) {
+	dir := t.TempDir()
+	count := filepath.Join(dir, "count")
+	gate := fmt.Sprintf("printf x >> %q; git -c user.name=Test -c user.email=test@example.invalid commit -q --allow-empty -m B", count)
+	root, _ := releaseGateProject(t, gate)
+	err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Release(context.Background(), ReleaseOptions{})
+	if err == nil || !strings.Contains(err.Error(), "HEAD or its environment keep changing") {
+		t.Fatalf("release result = %v", err)
+	}
+	got, readErr := os.ReadFile(count)
+	if readErr != nil || string(got) != "xxx" {
+		t.Fatalf("gate count = %q, err %v", got, readErr)
+	}
+	if strings.Contains(gittest.Run(t, root, "tag"), "v0.1.0") {
+		t.Fatal("changing HEAD left a tag")
+	}
+}
+
+func TestReleaseGateRefusesGateChangesThatLeaveTreeDirty(t *testing.T) {
+	dir := t.TempDir()
+	gate := fmt.Sprintf("printf x >> %q", filepath.Join(dir, "outside-count")) + "; printf dirty >> source.txt"
+	root, _ := releaseGateProject(t, gate)
+	err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Release(context.Background(), ReleaseOptions{})
+	if err == nil || !strings.Contains(err.Error(), "work tree is dirty") {
+		t.Fatalf("release result = %v", err)
+	}
+	if strings.Contains(gittest.Run(t, root, "tag"), "v0.1.0") {
+		t.Fatal("dirty gate left a tag")
+	}
+}

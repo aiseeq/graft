@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"debug/buildinfo"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -48,6 +49,7 @@ func snapshotProject(t *testing.T, extra map[string]string) (root, dest, tmp, he
 	base := t.TempDir()
 	root, dest, tmp = filepath.Join(base, "projectA"), filepath.Join(base, "bin"), filepath.Join(base, "tmp")
 	t.Setenv("TMPDIR", tmp)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
 	files := map[string]string{
 		".graft.yaml":     installConfig,
@@ -211,17 +213,16 @@ func TestInstallCleanCloneWithoutIgnoredInputFails(t *testing.T) {
 	noClone(t, root, tmp)
 }
 
-// buildsInPlace checks an install of a dirty tree that may not go to a clean
-// clone: a line says why, and the binary built in the tree is refused as
-// uncommitted, as before the clone.
-func buildsInPlace(t *testing.T, root, dest, tmp, why string) {
+// refusesCleanClone checks that a dirty tree which cannot be cloned is
+// refused before any build, with the reason the clean clone is unavailable.
+func refusesCleanClone(t *testing.T, root, dest, tmp, why string) {
 	t.Helper()
 	out, err := runInstall(t, root)
-	if err == nil || !strings.Contains(err.Error(), "refusing uncommitted binary") {
-		t.Errorf("install of a dirty tree in place was not refused: %v\n%s", err, out)
+	if err == nil || !strings.Contains(err.Error(), "cannot be built in a clean clone") {
+		t.Errorf("install did not refuse before building: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "is not built in a clean clone: "+why) || strings.Contains(out, snapshotLine) {
-		t.Errorf("install did not say why it builds in place (%s):\n%s", why, out)
+	if !strings.Contains(fmt.Sprint(err), why) || strings.Contains(out, snapshotLine) {
+		t.Errorf("install did not say why the clean clone is unavailable (%s):\n%v\n%s", why, err, out)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
 		t.Errorf("a refused install wrote a binary: %v", err)
@@ -229,22 +230,23 @@ func buildsInPlace(t *testing.T, root, dest, tmp, why string) {
 	noClone(t, root, tmp)
 }
 
-// A changed .graft.yaml would give the clone tasks HEAD does not have, or
-// HEAD's where the tree's were meant: the tree builds in place.
-func TestInstallChangedConfigBuildsInPlace(t *testing.T) {
+// A changed .graft.yaml cannot be represented by a clean clone of HEAD, so
+// install refuses before running the gate or build.
+func TestInstallChangedConfigRefusesCleanClone(t *testing.T) {
 	root, dest, tmp, _ := snapshotProject(t, nil)
 	writeFile(t, filepath.Join(root, ".graft.yaml"), strings.Replace(strings.ReplaceAll(installConfig, "DEST", dest),
 		"[[go, build, -o, bin/tool, .]]", "[[go, build, -ldflags, -X=main.mode=dirty, -o, bin/tool, .]]", 1))
-	buildsInPlace(t, root, dest, tmp, ".graft.yaml has uncommitted changes")
+	refusesCleanClone(t, root, dest, tmp, ".graft.yaml has uncommitted changes")
 }
 
-// A clone does not fetch submodules: a repository with them builds in place.
-func TestInstallSubmodulesBuildInPlace(t *testing.T) {
+// A clean clone cannot supply submodules, so install refuses before running
+// the gate or build.
+func TestInstallSubmodulesRefuseCleanClone(t *testing.T) {
 	root, dest, tmp, _ := snapshotProject(t, map[string]string{
 		".gitmodules": "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib\n",
 	})
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	buildsInPlace(t, root, dest, tmp, "it has submodules")
+	refusesCleanClone(t, root, dest, tmp, "it has submodules")
 }
 
 // The clone owns its objects: HEAD amended and pruned in the repository
@@ -498,33 +500,34 @@ func TestInstallCloneOnAnotherFileSystem(t *testing.T) {
 	noClone(t, root, tmp)
 }
 
-// A clone does not fetch LFS files: a repository with them builds in place.
-func TestInstallLFSBuildsInPlace(t *testing.T) {
+// A clean clone cannot supply LFS files, so install refuses before building.
+func TestInstallLFSRefusesCleanClone(t *testing.T) {
 	root, dest, tmp, _ := snapshotProject(t, map[string]string{
 		"assets/.gitattributes": "*.bin filter=lfs diff=lfs merge=lfs -text\n",
 	})
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	buildsInPlace(t, root, dest, tmp, "it has LFS files")
+	refusesCleanClone(t, root, dest, tmp, "it has LFS files")
 }
 
-// A shallow repository's clone would lack its history: it builds in place.
-func TestInstallShallowBuildsInPlace(t *testing.T) {
+// A shallow repository cannot provide the required clean clone, so install
+// refuses before building.
+func TestInstallShallowRefusesCleanClone(t *testing.T) {
 	full, dest, tmp, _ := snapshotProject(t, nil)
 	writeFile(t, filepath.Join(full, "docs/tasks/x.md"), "# PROJ-123\n- second\n")
 	gittest.Run(t, full, "commit", "-q", "-am", "second")
 	root := filepath.Join(filepath.Dir(full), "shallow", "projectA")
 	gittest.Run(t, filepath.Dir(full), "clone", "-q", "--depth", "1", "file://"+full, root)
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	buildsInPlace(t, root, dest, tmp, "the repository is shallow")
+	refusesCleanClone(t, root, dest, tmp, "the repository is shallow")
 }
 
-// A sparse checkout's clone would hold what the tree does not: it builds in
-// place.
-func TestInstallSparseCheckoutBuildsInPlace(t *testing.T) {
+// A sparse checkout cannot provide a clean clone of the work tree, so
+// install refuses before building.
+func TestInstallSparseCheckoutRefusesCleanClone(t *testing.T) {
 	root, dest, tmp, _ := snapshotProject(t, nil)
 	gittest.Run(t, root, "config", "core.sparseCheckout", "true")
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	buildsInPlace(t, root, dest, tmp, "the work tree is a sparse checkout")
+	refusesCleanClone(t, root, dest, tmp, "the work tree is a sparse checkout")
 }
 
 // After install in a clone, a task of the tree in the same runner is the

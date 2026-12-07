@@ -2300,7 +2300,7 @@ func reportAdvisoryFailure(task string, err error, report func(string, error)) e
 }
 
 // Run runs a task with its deps. args replace {args} in its steps.
-func (r *Runner) Run(ctx context.Context, name string, args []string) error {
+func (r *Runner) Run(ctx context.Context, name string, args []string) (err error) {
 	t, ok := r.Config.Tasks[name]
 	if !ok {
 		return fmt.Errorf("unknown task %q (see graft help)", name)
@@ -2325,6 +2325,11 @@ func (r *Runner) Run(ctx context.Context, name string, args []string) error {
 		r.execHeavyTask = name
 		defer func() { r.execHeavyTask = "" }()
 	}
+	leaveSnapshot, err := r.enterInstallSnapshot(name, t)
+	if err != nil {
+		return err
+	}
+	defer func() { err = leaveSnapshot(err) }()
 	return r.run(ctx, name, args)
 }
 
@@ -2389,7 +2394,22 @@ func (r *Runner) RunDeps(ctx context.Context, deps []string) error {
 
 // RunDepsWithAdvisory runs dependencies in order and lets onAdvisory handle
 // selected task failures without stopping later dependencies.
-func (r *Runner) RunDepsWithAdvisory(ctx context.Context, deps []string, onAdvisory func(string, error) bool) error {
+func (r *Runner) RunDepsWithAdvisory(ctx context.Context, deps []string, onAdvisory func(string, error) bool) (err error) {
+	var leaveSnapshot func(error) error
+	for _, name := range deps {
+		if hasInstallInGraph(r.Config, name) {
+			t := r.Config.Tasks[name]
+			var err error
+			leaveSnapshot, err = r.enterInstallSnapshot(name, t)
+			if err != nil {
+				return err
+			}
+			break
+		}
+	}
+	if leaveSnapshot != nil {
+		defer func() { err = leaveSnapshot(err) }()
+	}
 	for _, d := range deps {
 		if err := r.run(ctx, d, nil); err != nil && (onAdvisory == nil || !onAdvisory(d, err)) {
 			return err

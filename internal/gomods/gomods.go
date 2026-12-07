@@ -120,6 +120,52 @@ func excluded(name string) bool {
 	return false
 }
 
+// CheckLocalReplacesOutsideRoot rejects local replacements that a detached
+// worktree or clone would resolve somewhere else. It visits the same go.mod
+// files as Raise and compares canonical paths, including symlink targets.
+func CheckLocalReplacesOutsideRoot(repo *gitx.Repo) error {
+	files, err := repo.Git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	if err != nil {
+		return fmt.Errorf("listing Go modules: %w", err)
+	}
+	root, err := filepath.EvalSymlinks(repo.Root)
+	if err != nil {
+		return fmt.Errorf("resolving repository path: %w", err)
+	}
+	for name := range strings.SplitSeq(files, "\x00") {
+		if filepath.Base(name) != "go.mod" || excluded(name) {
+			continue
+		}
+		modulePath := filepath.Join(repo.Root, filepath.FromSlash(name))
+		data, err := os.ReadFile(modulePath)
+		if err != nil {
+			return fmt.Errorf("reading %s: %w", name, err)
+		}
+		f, err := modfile.Parse(name, data, nil)
+		if err != nil {
+			return fmt.Errorf("parsing %s: %w", name, err)
+		}
+		for _, repl := range f.Replace {
+			if repl.New.Version != "" || (!filepath.IsAbs(repl.New.Path) && !strings.HasPrefix(repl.New.Path, ".")) {
+				continue
+			}
+			target := filepath.FromSlash(repl.New.Path)
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(modulePath), target)
+			}
+			resolved, err := filepath.EvalSymlinks(target)
+			if err != nil {
+				return fmt.Errorf("%s: resolving local replace %s => %s: %w", name, repl.Old.Path, repl.New.Path, err)
+			}
+			rel, err := filepath.Rel(root, resolved)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("%s: local replace %s => %s is outside the repository", name, repl.Old.Path, repl.New.Path)
+			}
+		}
+	}
+	return nil
+}
+
 type candidate struct{ path, version string }
 
 // selectCandidates is the requirements of a go.mod own picks, but the
@@ -558,7 +604,7 @@ func LatestVersions(ctx context.Context, dir string, modules []string) (map[stri
 func latestVersions(ctx context.Context, dir, goPath string, env []string, candidates []candidate) (map[string]LatestModule, error) {
 	ctx, cancel := context.WithTimeout(ctx, latestTimeout)
 	defer cancel()
-	args := []string{"list", "-m", "-e", "-json"}
+	args := []string{"list", "-mod=mod", "-m", "-e", "-json"}
 	for _, c := range candidates {
 		args = append(args, c.path+"@latest")
 	}

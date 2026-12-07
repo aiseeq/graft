@@ -107,7 +107,7 @@ func runCommitModuleRaise(t *testing.T, root string, output, warnings *bytes.Buf
 	return a.raiseCommitModules(context.Background(), repo, cfg, branch)
 }
 
-func useNewerModuleTags(t *testing.T) {
+func useNewerModuleTags(t *testing.T, npmScript ...string) {
 	t.Helper()
 	realGit, err := exec.LookPath("git")
 	if err != nil {
@@ -118,7 +118,11 @@ func useNewerModuleTags(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	npmBody := "exit 0\n"
+	if len(npmScript) > 0 {
+		npmBody = npmScript[0]
+	}
+	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte("#!/bin/sh\n"+npmBody), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -258,11 +262,188 @@ func TestRaiseModulesCreatesAndGatesDependencyCommit(t *testing.T) {
 	if got, err := repo.Git("log", "-1", "--format=%s"); err != nil || strings.TrimSpace(got) != "build(deps): raise modules" {
 		t.Fatalf("raise commit = %q, err %v", got, err)
 	}
+	if got, err := repo.Git("log", "-1", "--format=%b"); err != nil || !strings.Contains(got, "go.mod") || !strings.Contains(got, "go.sum") {
+		t.Fatalf("raise commit body = %q, err %v; want changed file list", got, err)
+	}
 	if got, err := repo.Git("rev-parse", "HEAD^"); err != nil || strings.TrimSpace(got) != strings.TrimSpace(h) {
 		t.Fatalf("raise parent = %q, err %v; want %s", got, err, strings.TrimSpace(h))
 	}
 	goMod, _ := moduleFiles(t, root)
 	if !bytes.Contains(goMod, []byte("example.com/own/lib v1.1.0")) {
 		t.Fatalf("raised go.mod = %q", goMod)
+	}
+}
+
+func TestRaiseModulesAllowsNestedModuleFiles(t *testing.T) {
+	root, _ := modulesHoldProject(t)
+	useNewerModuleTags(t)
+	writeTestFile(t, filepath.Join(root, "sub/go.mod"), "module example.com/projectA/sub\n\ngo 1.24\n\nrequire example.com/own/lib v1.0.0\n")
+	writeTestFile(t, filepath.Join(root, "sub/main.go"), "package sub\nimport _ \"example.com/own/lib\"\n")
+	gittest.Run(t, root, "add", "sub")
+	gittest.Run(t, root, "commit", "-q", "-m", "nested module")
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
+	repo, cfg, err := app.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.raiseModules(context.Background(), repo, cfg, false); err != nil {
+		t.Fatalf("raise nested module: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "sub/go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte("example.com/own/lib v1.1.0")) {
+		t.Fatalf("nested go.mod not raised: %s", data)
+	}
+}
+
+func TestRaiseModulesRejectsUnexpectedChangedFiles(t *testing.T) {
+	root, _ := modulesHoldProject(t)
+	useNewerModuleTags(t, "printf unexpected > README.md\n")
+	writeTestFile(t, filepath.Join(root, "package-lock.json"), "{\"name\":\"projectA\",\"lockfileVersion\":3,\"packages\":{\"\":{\"dependencies\":{\"own-npm\":\"git+https://github.com/example/own-npm.git#v1.0.0\"}}}}\n")
+	gittest.Run(t, root, "add", "package-lock.json")
+	gittest.Run(t, root, "commit", "-q", "-m", "lock fixture")
+	h := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
+	repo, cfg, err := app.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = app.raiseModules(context.Background(), repo, cfg, false)
+	if err == nil || !strings.Contains(err.Error(), "raise changed unexpected files: README.md") {
+		t.Fatalf("raise result = %v", err)
+	}
+	if got := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD")); got != h {
+		t.Fatalf("unexpected file advanced HEAD: %s -> %s", h, got)
+	}
+}
+
+func TestRaiseModulesRefreshesVendorTree(t *testing.T) {
+	root, _ := modulesHoldProject(t)
+	useNewerModuleTags(t)
+	trimProc(t, 0, 0)
+	serveTrimDisk(t, 0)
+	writeTestFile(t, filepath.Join(root, "vendor/modules.txt"), "# example.com/own/lib v1.0.0\n## explicit; go 1.24\nexample.com/own/lib\n")
+	writeTestFile(t, filepath.Join(root, "vendor/example.com/own/lib/lib.go"), "package lib\nfunc Value() int { return 1 }\n")
+	gittest.Run(t, root, "add", "vendor")
+	gittest.Run(t, root, "commit", "-q", "-m", "vendor fixture")
+	var output bytes.Buffer
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: &output}
+	repo, cfg, err := app.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.raiseModules(context.Background(), repo, cfg, false); err != nil {
+		t.Fatalf("raise with vendor: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "vendor/modules.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	goMod, _ := os.ReadFile(filepath.Join(root, "go.mod"))
+	if !bytes.Contains(data, []byte("v1.1.0")) {
+		t.Fatalf("vendor metadata not refreshed: %s; go.mod: %s; raise log: %s", data, goMod, &output)
+	}
+}
+
+func TestRaiseModulesRejectsAbsoluteAndSymlinkLocalReplaces(t *testing.T) {
+	for _, tc := range []struct{ name, replace string }{
+		{"absolute", "ABSOLUTE"},
+		{"symlink", "./outside-link"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _ := modulesHoldProject(t)
+			useNewerModuleTags(t)
+			outside := filepath.Join(t.TempDir(), "external-module")
+			if err := os.MkdirAll(outside, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, filepath.Join(outside, "go.mod"), "module example.com/m\n\ngo 1.24\n")
+			newPath := tc.replace
+			if tc.name == "absolute" {
+				newPath = outside
+			} else if err := os.Symlink(outside, filepath.Join(root, "outside-link")); err != nil {
+				t.Fatal(err)
+			} else {
+				gittest.Run(t, root, "add", "outside-link")
+			}
+			goMod := fmt.Sprintf("module example.com/projectA\n\ngo 1.24\n\nrequire example.com/own/lib v1.0.0\n\nreplace example.com/m => %s\n", newPath)
+			writeTestFile(t, filepath.Join(root, "go.mod"), goMod)
+			gittest.Run(t, root, "add", "go.mod")
+			gittest.Run(t, root, "commit", "-q", "-m", "local replace")
+			app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
+			repo, cfg, err := app.open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = app.raiseModules(context.Background(), repo, cfg, false)
+			if err == nil || !strings.Contains(err.Error(), "outside the repository") {
+				t.Fatalf("raise result = %v", err)
+			}
+		})
+	}
+}
+
+func TestRaiseModulesRedGateLeavesOriginalHeadClean(t *testing.T) {
+	root, _ := modulesHoldProject(t)
+	useNewerModuleTags(t)
+	trimProc(t, 0, 0)
+	serveTrimDisk(t, 0)
+	writeTestFile(t, filepath.Join(root, ".graft.yaml"), "schema: 1\nversion: {mode: none}\ngate: [{sh: \"grep -q v1.1.0 go.mod && exit 1 || exit 0\"}]\ngo_vet: {enabled: false, reason: fixture}\ngo_fmt: {enabled: false, reason: fixture}\n")
+	gittest.Run(t, root, "add", ".graft.yaml")
+	gittest.Run(t, root, "commit", "-q", "-m", "red raise gate")
+	h := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	var stderr bytes.Buffer
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: &stderr}
+	repo, cfg, err := app.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.raiseModulesBeforeGate(context.Background(), repo, cfg, false); err != nil {
+		t.Fatalf("raise wrapper: %v", err)
+	}
+	if strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD")) != h || gittest.Run(t, root, "status", "--porcelain") != "" {
+		t.Fatal("red candidate changed the main tree")
+	}
+	if !strings.Contains(stderr.String(), "modules not raised: build(deps)") {
+		t.Fatalf("raise output = %q", stderr.String())
+	}
+}
+
+func TestRaiseModulesRejectsMainTreeChangeDuringGate(t *testing.T) {
+	root, _ := modulesHoldProject(t)
+	useNewerModuleTags(t)
+	trimProc(t, 0, 0)
+	serveTrimDisk(t, 0)
+	gate := fmt.Sprintf("printf 'edited\\n' >> %q", filepath.Join(root, "go.mod"))
+	writeTestFile(t, filepath.Join(root, ".graft.yaml"), fmt.Sprintf("schema: 1\nversion: {mode: none}\ngate: [{sh: %q}]\ngo_vet: {enabled: false, reason: fixture}\ngo_fmt: {enabled: false, reason: fixture}\n", gate))
+	gittest.Run(t, root, "add", ".graft.yaml")
+	gittest.Run(t, root, "commit", "-q", "-m", "tree change gate")
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
+	repo, cfg, err := app.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = app.raiseModules(context.Background(), repo, cfg, false)
+	if err == nil || !strings.Contains(err.Error(), "tree changed during the raise") {
+		t.Fatalf("raise result = %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte("edited")) {
+		t.Fatalf("gate edit was lost: %s", data)
+	}
+}
+
+func writeTestFile(t *testing.T, name, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

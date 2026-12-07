@@ -16,6 +16,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/graft/v2/internal/gomods"
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
@@ -70,7 +71,7 @@ func hasInstallInGraph(cfg *config.Config, name string) bool {
 	return visit(name)
 }
 
-// enterInstallSnapshot runs a task with an install step, its deps included,
+// enterInstallSnapshot runs a task graph with an install step
 // in a clean clone of HEAD when the main worktree has uncommitted changes,
 // untracked files among them: what it builds and installs then comes from
 // HEAD alone, whatever is written to the tree before or during the build (a
@@ -78,17 +79,17 @@ func hasInstallInGraph(cfg *config.Config, name string) bool {
 // linked worktree: go build stamps vcs.revision only where .git is a
 // directory, so the binary passes prepareInstall's revision check honestly.
 // The tasks are the clone's .graft.yaml, the same as the tree's: a tree
-// whose .graft.yaml changed builds in place, as does a repository a plain
-// clone does not reproduce (submodules, LFS, shallow, sparse); there the
-// usual refusal of a binary with uncommitted changes follows a line saying
-// why. Files git ignores (generated ones, .env, worktree.copy) are not in the
+// whose .graft.yaml changed, or whose local replace points outside the root,
+// is refused before the gate or build, as is a repository a plain clone does
+// not reproduce (submodules, LFS, shallow, sparse). Files git ignores
+// (generated ones, .env, worktree.copy) are not in the
 // clone. A clean tree runs as before, and so do a linked worktree, whose Go
 // binaries prepareInstall refuses, and the gate, which guards the tree's
 // changes. leave puts the runner back, removes the clone and names it in a
 // failure.
 func (r *Runner) enterInstallSnapshot(name string, t *config.Task) (leave func(error) error, err error) {
 	none := func(err error) error { return err }
-	if r.snapshotHead != "" || r.inGate || !hasInstallStep(t) {
+	if r.snapshotHead != "" || r.inGate || !hasInstallInGraph(r.Config, name) {
 		return none, nil
 	}
 	repo, err := r.repo()
@@ -121,6 +122,9 @@ func (r *Runner) enterInstallSnapshot(name string, t *config.Task) (leave func(e
 	if why != "" {
 		return nil, fmt.Errorf("install: the tree has uncommitted changes and HEAD cannot be built in a clean clone: %s; commit or clean the tree", why)
 	}
+	if err := gomods.CheckLocalReplacesOutsideRoot(repo); err != nil {
+		return nil, fmt.Errorf("install: the tree has uncommitted changes and HEAD cannot be built in a clean clone: %v; commit or clean the tree", err)
+	}
 	if filepath.Clean(repo.GitDir) != filepath.Clean(repo.CommonDir) {
 		return nil, fmt.Errorf("install: the tree has uncommitted changes and HEAD cannot be built in a clean clone: linked worktree; commit or clean the tree")
 	}
@@ -147,10 +151,12 @@ func (r *Runner) enterInstallSnapshot(name string, t *config.Task) (leave func(e
 	r.Root, r.Repo, r.Config, r.done, r.version, r.NoCache = root, &gitx.Repo{Root: root, GitDir: gitDir, CommonDir: gitDir}, cfg, map[string]bool{}, nil, true
 	r.snapshotHead, r.snapshotOwner, r.snapshotTree, r.snapshotRepo = head, owner, savedRoot, repo.CommonDir
 	return func(err error) error {
-		ran := r.done[name]
+		ran := r.done
 		r.Root, r.Repo, r.Config, r.done, r.version, r.NoCache = savedRoot, savedRepo, savedConfig, savedDone, savedVersion, savedNoCache
 		r.snapshotHead, r.snapshotOwner, r.snapshotTree, r.snapshotRepo = "", nil, "", savedSnapshotRepo
-		r.done[name] = ran
+		for task := range ran {
+			r.done[task] = true
+		}
 		if err != nil {
 			err = fmt.Errorf("%w (task %s ran in a clean clone of HEAD %s, without the uncommitted changes and the files git ignores, generated ones, .env and worktree.copy among them: commit what it needs or clean the tree)", err, name, shortRevision(head))
 		}
