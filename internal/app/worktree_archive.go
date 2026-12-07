@@ -875,20 +875,56 @@ func (a *App) listWorktreeArchives(repo *gitx.Repo, match string) error {
 		return err
 	}
 	found := false
+	var readErrors []error
 	for tag := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
 		if tag == "" {
 			continue
 		}
-		record, err := repo.Git("cat-file", "tag", "refs/tags/"+tag)
+		ref := "refs/tags/" + tag
+		kind, err := repo.Git("cat-file", "-t", ref)
 		if err != nil {
-			return fmt.Errorf("read archive tag %s: %w", tag, err)
+			tagErr := fmt.Errorf("read archive tag %s: %w", tag, err)
+			fmt.Fprintf(a.Stdout, "%s: error: %v\n", tag, err)
+			readErrors = append(readErrors, tagErr)
+			found = true
+			continue
 		}
-		_, reason, _ := strings.Cut(record, "\n\n")
-		reason = strings.Join(strings.Fields(reason), " ")
+		var reason, line string
+		if strings.TrimSpace(kind) == "tag" {
+			record, err := repo.Git("cat-file", "tag", ref)
+			if err != nil {
+				tagErr := fmt.Errorf("read archive tag %s: %w", tag, err)
+				fmt.Fprintf(a.Stdout, "%s: error: %v\n", tag, err)
+				readErrors = append(readErrors, tagErr)
+				found = true
+				continue
+			}
+			_, reason, _ = strings.Cut(record, "\n\n")
+			reason = strings.Join(strings.Fields(reason), " ")
+			line = tag + ": " + reason
+		} else if strings.TrimSpace(kind) == "commit" {
+			commit, err := revParse(repo, ref)
+			if err != nil {
+				tagErr := fmt.Errorf("read archive tag %s: %w", tag, err)
+				fmt.Fprintf(a.Stdout, "%s: error: %v\n", tag, err)
+				readErrors = append(readErrors, tagErr)
+				found = true
+				continue
+			}
+			reason = "no reason recorded"
+			line = fmt.Sprintf("%s: %s (no reason recorded)", tag, commit)
+		} else {
+			err := fmt.Errorf("unexpected object type %q", strings.TrimSpace(kind))
+			tagErr := fmt.Errorf("read archive tag %s: %w", tag, err)
+			fmt.Fprintf(a.Stdout, "%s: error: %v\n", tag, err)
+			readErrors = append(readErrors, tagErr)
+			found = true
+			continue
+		}
 		if re != nil && !re.MatchString(tag+"\n"+reason) {
 			continue
 		}
-		fmt.Fprintf(a.Stdout, "%s: %s\n", tag, strings.TrimSpace(reason))
+		fmt.Fprintln(a.Stdout, strings.TrimSpace(line))
 		found = true
 	}
 	out, err = repo.Git("for-each-ref", "--format=%(refname)", archiveDraftRefs)
@@ -910,5 +946,5 @@ func (a *App) listWorktreeArchives(repo *gitx.Repo, match string) error {
 	if !found {
 		a.printf("no archive tags")
 	}
-	return nil
+	return errors.Join(readErrors...)
 }

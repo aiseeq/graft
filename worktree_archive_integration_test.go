@@ -56,6 +56,24 @@ func TestWorktreeArchivePushesReasonThenRemovesLocalTree(t *testing.T) {
 	}
 }
 
+func TestWorktreeArchiveListIncludesLightweightAndAnnotatedTags(t *testing.T) {
+	f, _ := archiveFixture(t)
+	f.git("tag", "archive/lightweight", "main")
+	f.git("tag", "-a", "archive/annotated", "-m", "reviewed proposal", "main")
+	commit := f.git("rev-parse", "main")
+
+	listed, code := f.graft("", "worktree", "archive", "--list")
+	if code != 0 {
+		t.Fatalf("archive list failed, exit %d:\n%s", code, listed)
+	}
+	if !strings.Contains(listed, "archive/lightweight: "+commit+" (no reason recorded)") {
+		t.Fatalf("lightweight archive tag is missing its commit and reason note:\n%s", listed)
+	}
+	if !strings.Contains(listed, "archive/annotated: reviewed proposal") {
+		t.Fatalf("annotated archive tag is missing its reason:\n%s", listed)
+	}
+}
+
 func TestWorktreeArchiveDeletesMergedRemoteBranch(t *testing.T) {
 	f, path := archiveFixture(t)
 	f.git("switch", "-q", "main")
