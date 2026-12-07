@@ -219,6 +219,7 @@ func TestFrozenTargetTakesOnlyTheFrozenVersion(t *testing.T) {
 	if out, code := d.graft("", "deploy", "acc"); code == 0 || !strings.Contains(out, "PROJ-6 not in Product v1.2.10") {
 		t.Errorf("acc took the work it ran before the freeze, counted from acc: exit %d\n%s", code, out)
 	}
+	d.git("-c", "core.hooksPath=/dev/null", "revert", "--no-commit", early)
 	d.commitFile("revert-early.txt", "revert: feat: PROJ-6 on acc before the freeze\n\nThis reverts commit "+early+".")
 	d.mustGraft("deploy", "acc")
 
@@ -234,6 +235,7 @@ func TestFrozenTargetTakesOnlyTheFrozenVersion(t *testing.T) {
 		if code == 0 || !strings.Contains(out, c.want) {
 			t.Errorf("%s: exit %d, want %q\n%s", c.msg, code, c.want, out)
 		}
+		d.git("-c", "core.hooksPath=/dev/null", "revert", "--no-commit", sha)
 		d.commitFile("revert-"+c.file, "revert: "+c.msg+"\n\nThis reverts commit "+sha+".")
 	}
 	// Each refused commit is reverted after it.

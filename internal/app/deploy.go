@@ -2739,7 +2739,7 @@ func (g *gateRun) run(ctx context.Context, prev, head string, withheld []string,
 		return out, err
 	}
 	out.commits = len(commits)
-	reverted, err := g.reverted(commits)
+	reverted, err := g.reverted(commits, true)
 	if err != nil {
 		return out, err
 	}
@@ -2877,7 +2877,7 @@ func notRevertedVersionPortCommits(commits []deliveredCommit, reverted map[strin
 
 // reverted maps each commit the reverts among commits take back to the
 // revert.
-func (g *gateRun) reverted(commits []deliveredCommit) (map[string]string, error) {
+func (g *gateRun) reverted(commits []deliveredCommit, verifyContent bool) (map[string]string, error) {
 	reverted := map[string]string{}
 	for _, c := range commits {
 		takesWork, err := isWorkRemovingRevert(g.repo, c, commits, unknownRevertTargetIsError)
@@ -2892,7 +2892,17 @@ func (g *gateRun) reverted(commits []deliveredCommit) (map[string]string, error)
 			if err != nil {
 				return nil, fmt.Errorf("%s reverts %s, which is unknown here (git fetch?)", gitx.Short(c.sha), m[1])
 			}
-			reverted[strings.TrimSpace(full)] = c.sha
+			full = strings.TrimSpace(full)
+			if verifyContent {
+				present, err := deploy.ChangeHasRemainder(g.repo, c.sha, full, g.cfg.VersionFiles()...)
+				if err != nil {
+					return nil, fmt.Errorf("check whether revert %s removed %s: %w", gitx.Short(c.sha), gitx.Short(full), err)
+				}
+				if present {
+					continue
+				}
+			}
+			reverted[full] = c.sha
 		}
 	}
 	return reverted, nil

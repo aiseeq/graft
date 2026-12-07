@@ -75,25 +75,48 @@ func TestApprovedReleaseRevertOfRevertUsesItsOwnKey(t *testing.T) {
 }
 
 func TestApprovedReleaseConventionalRevertOfOrdinaryCommitPasses(t *testing.T) {
-	r := newEmptyWithheldRepo(t)
-	prev := r.commitText("work.txt", "base\n", "base")
-	w := r.commitText("work.txt", "work\n", "ordinary change")
-	r.git("commit", "--allow-empty", "-m", "revert: x", "-m", fmt.Sprintf("This reverts commit %s.", w))
-	conf := &config.ApprovedRelease{Statuses: []string{"Ready for release"}}
-	gate := &gateRun{
-		app:   &App{Stdout: &bytes.Buffer{}},
-		repo:  r.repo,
-		cfg:   &config.Config{},
-		conf:  conf,
-		keyRe: regexp.MustCompile(`PROJ-[0-9]+`),
-		gate:  &approvalGate{conf: conf, issues: map[string]jira.Issue{}},
-	}
-	out, err := gate.run(context.Background(), prev, r.head(), nil, false)
-	if err != nil {
-		t.Fatalf("approved release = (%+v, %v), want pass", out, err)
-	}
-	if len(out.failures) != 0 {
-		t.Fatalf("failures = %+v, want none", out.failures)
+	for _, tc := range []struct {
+		name     string
+		kind     string
+		wantFail bool
+	}{
+		{name: "partial revert keeps the original commit in the gate", kind: "partial", wantFail: true},
+		{name: "full revert passes", kind: "full"},
+		{name: "resolved conflict without remaining lines passes", kind: "conflict"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newEmptyWithheldRepo(t)
+			prev := r.commitText("work.txt", "base\nanchor\n", "base")
+			w := r.commitText("work.txt", "base\nanchor\nline-a\nline-b\n", "fix: PROJ-1 work")
+			switch tc.kind {
+			case "partial":
+				r.commitText("work.txt", "base\nanchor\nline-b\n", "Revert partial")
+				r.git("commit", "--amend", "-q", "-m", "Revert partial", "-m", fmt.Sprintf("This reverts commit %s.", w))
+			case "full":
+				r.revert(w)
+			case "conflict":
+				r.commitText("work.txt", "base\nadjusted-anchor\n", "Revert resolved conflict")
+				r.git("commit", "--amend", "-q", "-m", "Revert resolved conflict", "-m", fmt.Sprintf("This reverts commit %s.", w))
+			}
+			conf := &config.ApprovedRelease{Statuses: []string{"Ready for release"}}
+			gate := &gateRun{
+				app:   &App{Stdout: &bytes.Buffer{}},
+				repo:  r.repo,
+				cfg:   &config.Config{},
+				conf:  conf,
+				keyRe: regexp.MustCompile(`PROJ-[0-9]+`),
+				gate: &approvalGate{conf: conf, issues: map[string]jira.Issue{
+					"PROJ-1": {Key: "PROJ-1", Status: "In Progress"},
+				}},
+			}
+			out, err := gate.run(context.Background(), prev, r.head(), nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(out.failures) > 0; got != tc.wantFail {
+				t.Fatalf("failures = %+v, want failure %t", out.failures, tc.wantFail)
+			}
+		})
 	}
 }
 

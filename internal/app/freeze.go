@@ -917,7 +917,7 @@ func (a *App) freezeIssueCheck(ctx context.Context, r *deployRun, f *activeFreez
 		return err
 	}
 	keyRe := projectKeyRe(r.cfg)
-	reverted, err := g.reverted(commits)
+	reverted, err := g.reverted(commits, false)
 	if err != nil {
 		return err
 	}

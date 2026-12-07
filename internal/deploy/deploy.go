@@ -173,6 +173,101 @@ func ChangePresent(repo *gitx.Repo, base, commit string) (bool, error) {
 	return ChangePresentExcept(repo, base, commit)
 }
 
+// ChangeHasRemainder reports whether any line-level change introduced by
+// commit is still present on base. Unlike ChangePresent, it also recognizes a
+// subset of a multi-line hunk that survived a partial revert.
+func ChangeHasRemainder(repo *gitx.Repo, base, commit string, exclude ...string) (bool, error) {
+	parent, err := repo.ParentTree(commit)
+	if err != nil {
+		return false, err
+	}
+	deltas, err := changeDeltas(repo, parent, commit, exclude...)
+	if err != nil {
+		return false, err
+	}
+	if len(deltas) == 0 {
+		return ChangePresentExcept(repo, base, commit, exclude...)
+	}
+	files := map[string]fileLineCounts{}
+	for _, delta := range deltas {
+		lines, ok := files[delta.path]
+		if !ok {
+			lines, err = changeFileLineCounts(repo, parent, base, delta.path)
+			if err != nil {
+				return false, err
+			}
+			files[delta.path] = lines
+		}
+		if delta.add && lines.current[delta.line] > lines.parent[delta.line] || !delta.add && lines.current[delta.line] < lines.parent[delta.line] {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+type lineDelta struct {
+	path string
+	line string
+	add  bool
+}
+
+func changeDeltas(repo *gitx.Repo, parent, commit string, exclude ...string) ([]lineDelta, error) {
+	args := []string{"diff", "--no-ext-diff", "--no-renames", "--unified=0", parent, commit, "--"}
+	for _, file := range exclude {
+		args = append(args, ":(exclude)"+file)
+	}
+	diff, err := repo.Git(args...)
+	if err != nil {
+		return nil, err
+	}
+	var deltas []lineDelta
+	var currentPath string
+	for line := range strings.SplitSeq(diff, "\n") {
+		switch {
+		case strings.HasPrefix(line, "+++ b/"):
+			currentPath = strings.TrimPrefix(line, "+++ b/")
+		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") && currentPath != "":
+			deltas = append(deltas, lineDelta{path: currentPath, line: line[1:], add: true})
+		case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") && currentPath != "":
+			deltas = append(deltas, lineDelta{path: currentPath, line: line[1:]})
+		}
+	}
+	return deltas, nil
+}
+
+type fileLineCounts struct{ parent, current map[string]int }
+
+func changeFileLineCounts(repo *gitx.Repo, parent, base, path string) (fileLineCounts, error) {
+	parentCounts, err := treeFileLineCounts(repo, parent, path)
+	if err != nil {
+		return fileLineCounts{}, err
+	}
+	currentCounts, err := treeFileLineCounts(repo, base, path)
+	if err != nil {
+		return fileLineCounts{}, err
+	}
+	return fileLineCounts{parent: parentCounts, current: currentCounts}, nil
+}
+
+func treeFileLineCounts(repo *gitx.Repo, rev, path string) (map[string]int, error) {
+	entry, err := repo.Git("ls-tree", "-z", rev, "--", path)
+	if err != nil {
+		return nil, err
+	}
+	if entry == "" {
+		return map[string]int{}, nil
+	}
+	content, err := repo.Git("show", rev+":"+path)
+	if err != nil {
+		return nil, err
+	}
+	counts := map[string]int{}
+	for line := range strings.SplitSeq(strings.TrimSuffix(content, "\n"), "\n") {
+		counts[line]++
+	}
+	return counts, nil
+}
+
 // ChangePresentExcept checks the commit's changed lines while ignoring the
 // given paths, such as generated version files. A root commit's change is
 // against the empty tree.

@@ -46,6 +46,7 @@ func TestFreezeFollowsARenamedVersion(t *testing.T) {
 		if code == 0 || !strings.Contains(out, c.want) {
 			t.Errorf("%s: exit %d, want %q\n%s", c.msg, code, c.want, out)
 		}
+		d.git("-c", "core.hooksPath=/dev/null", "revert", "--no-commit", sha)
 		d.commitFile("revert-"+c.file, "revert: "+c.msg+"\n\nThis reverts commit "+sha+".")
 	}
 	d.mustGraft("deploy", "acc")
@@ -92,6 +93,7 @@ func TestFreezeHoldsTheVersionOfEveryProject(t *testing.T) {
 	if out, code := d.graft("", "deploy", "acc"); code == 0 || !strings.Contains(out, "OTHER-21 joined") {
 		t.Errorf("a late item of the second project: exit %d\n%s", code, out)
 	}
+	d.git("-c", "core.hooksPath=/dev/null", "revert", "--no-commit", sha)
 	d.commitFile("revert-late.txt", "revert: feat: OTHER-21 joined late\n\nThis reverts commit "+sha+".")
 
 	d.renameVersion("10010", "Product v1.2.77")
