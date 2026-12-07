@@ -105,6 +105,26 @@ func (f *cleanReadOnlyFixture) hookCalls(t *testing.T) int {
 	return strings.Count(string(data), "called\n")
 }
 
+func TestWorktreeCleanVersionBatchRequiresBlobObject(t *testing.T) {
+	repo := newWithheldRepo(t, "version data\n")
+	repo.commitText("nested/file.txt", "content\n", "add nested file")
+	c := &cleaner{repo: repo.repo}
+	if _, err := c.batchTreeFiles([]string{repo.head()}, []string{"nested"}); err == nil {
+		t.Fatal("batchTreeFiles accepted a tree object as a version file blob")
+	}
+}
+
+func TestDirectiveVersionAtLeastRejectsUnrecognizedVersions(t *testing.T) {
+	for _, tc := range []struct{ got, required string }{
+		{"garbage", "1.22"},
+		{"1.24", "garbage"},
+	} {
+		if directiveVersionAtLeast(tc.got, tc.required) {
+			t.Errorf("directiveVersionAtLeast(%q, %q) = true, want false", tc.got, tc.required)
+		}
+	}
+}
+
 func TestWorktreeCleanArchivedRemoteKeepsBranchWithoutFailing(t *testing.T) {
 	f := newCleanReadOnlyFixture(t, archivedPushMessage, "merged")
 	if _, err := f.cleaner.repo.Git("push", "--porcelain", "origin", "--delete", "merged"); err == nil || !strings.Contains(err.Error(), archivedPushMessage) {

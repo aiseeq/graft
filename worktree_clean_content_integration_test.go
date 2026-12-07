@@ -599,10 +599,19 @@ func TestWorktreeCleanGoModDirectiveVersions(t *testing.T) {
 		wantKept                  bool
 	}{
 		{"trunk-higher-go", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.23\n", "module example.com/projectA\n\ngo 1.24\n", false},
+		{"same-go", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.23\n", "module example.com/projectA\n\ngo 1.23\n", false},
+		{"branch-removes-go", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n", "module example.com/projectA\n\ngo 1.22\n", true},
+		{"go-rc-trunk-unchanged", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.24rc1\n", "module example.com/projectA\n\ngo 1.22\n", true},
+		{"go-rc-vs-rc", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.24rc1\n", "module example.com/projectA\n\ngo 1.23rc2\n", true},
+		{"go-rc-covered-by-release", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.24rc1\n", "module example.com/projectA\n\ngo 1.24.0\n", false},
 		{"toolchain-missing", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23.4\n", "module example.com/projectA\n\ngo 1.22\n", true},
 		{"toolchain-same", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23.4\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23.4\n", false},
 		{"toolchain-higher", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23.4\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.24.1\n", false},
 		{"toolchain-lower", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23.4\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23.3\n", true},
+		{"branch-removes-toolchain", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.22.1\n", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.22.1\n", true},
+		{"toolchain-rc-vs-release", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.24rc1\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23.4\n", true},
+		{"toolchain-rc-vs-rc", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.24rc1\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.23rc2\n", true},
+		{"toolchain-rc-covered-by-release", "module example.com/projectA\n\ngo 1.22\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.24rc1\n", "module example.com/projectA\n\ngo 1.22\n\ntoolchain go1.24.0\n", false},
 		{"require-trunk-lower", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.3.0\n", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.2.0\n", true},
 		{"different-replace", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n\nreplace example.org/dep => example.org/fork v1.0.1\n", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.0.0\n\nreplace example.org/dep => example.org/fork v1.0.2\n", true},
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	goversion "go/version"
 	"io"
 	"maps"
 	"os"
@@ -2044,10 +2045,11 @@ func directiveVersionAtLeast(got, required string) bool {
 	if required == "" {
 		return got == ""
 	}
-	if got == "" {
+	gotVersion, requiredVersion := "go"+got, "go"+required
+	if !goversion.IsValid(gotVersion) || !goversion.IsValid(requiredVersion) {
 		return false
 	}
-	return semver.Compare("v"+got, "v"+required) >= 0
+	return goversion.Compare(gotVersion, requiredVersion) >= 0
 }
 
 func toolchainVersionAtLeast(got, required string) bool {
