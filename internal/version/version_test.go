@@ -22,6 +22,25 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestTargetsOmitEmptyPaths(t *testing.T) {
+	for name, cfg := range map[string]config.Version{
+		"git-tag": {Mode: config.ModeGitTag},
+		"none":    {Mode: config.ModeNone},
+		"empty file and sync paths": {
+			Mode: config.ModeFile,
+			Sync: []config.SyncFile{{Path: "", Format: config.FormatJSON, Key: []string{"version"}}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, target := range Targets(cfg) {
+				if target.Path == "" {
+					t.Fatal("Targets returned a target with an empty path")
+				}
+			}
+		})
+	}
+}
+
 func TestBump(t *testing.T) {
 	v := Semver{Major: 1, Minor: 2, Patch: 3}
 	for level, want := range map[Level]string{Patch: "1.2.4", Minor: "1.3.0", Major: "2.0.0"} {

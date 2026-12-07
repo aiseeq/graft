@@ -131,6 +131,55 @@ func TestWorktreeCleanArchivedRemoteKeepsBranchWithoutFailing(t *testing.T) {
 	}
 }
 
+func TestWorktreeCleanStalePatchIDsIgnoreVersionBump(t *testing.T) {
+	dir := t.TempDir()
+	env := append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.invalid")
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Env = dir, env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	write(".graft.yaml", "schema: 1\nversion: {mode: file}\n")
+	write("VERSION", "1.0.0\n")
+	write("projectA.txt", "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n")
+	git("add", "-A")
+	git("commit", "-qm", "base")
+	git("switch", "-q", "-c", "PROJ-123/work")
+	write("projectA.txt", "one\nfeature\nthree\nfour\nfive\nsix\nseven\neight\nnine\n")
+	write("VERSION", "1.0.1\n")
+	git("commit", "-qam", "PROJ-123: work")
+	branch := git("rev-parse", "HEAD")
+	git("switch", "-q", "main")
+	write("projectA.txt", "one\nfeature\nthree\nfour\nfive\nsix\nseven\neight\nnine\n")
+	write("VERSION", "1.0.5\n")
+	git("commit", "-qam", "PROJ-123: work")
+	write("projectA.txt", "one\nfeature later\nthree\nfour\nfive\nsix\nseven\neight\nnine\n")
+	write("VERSION", "1.0.6\n")
+	git("commit", "-qam", "later")
+	repo, err := gitx.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trunk := findLocalStaleTrunk(context.Background(), repo, "main")
+	merged, _, _, why, err := staleMergeStatus(context.Background(), repo, trunk, branch, time.Now())
+	if err != nil || !merged {
+		t.Fatalf("stale merge status = merged %v, reason %q, error %v", merged, why, err)
+	}
+}
+
 func TestWorktreeCleanArchivedRemoteSkipsFurtherPushes(t *testing.T) {
 	f := newCleanReadOnlyFixture(t, archivedPushMessage, "merged-a", "merged-b")
 	for _, branch := range []string{"merged-a", "merged-b"} {

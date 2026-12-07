@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,8 @@ import (
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 	"github.com/aiseeq/graft/v2/internal/version"
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/semver"
 )
 
 // WorktreeCleanOptions are the arguments of graft worktree clean.
@@ -935,6 +938,10 @@ func (c *cleaner) lacks(v verdict) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	files = slices.DeleteFunc(files, func(file string) bool {
+		return len(c.versionTargets[file]) != 0 && !slices.Contains(v.versionChanges, file)
+	})
+	files = append(files, v.versionChanges...)
 	files = append(files, v.conflicts...)
 	slices.Sort(files)
 	return slices.Compact(files), nil
@@ -942,12 +949,19 @@ func (c *cleaner) lacks(v verdict) ([]string, error) {
 
 func (c *cleaner) setVersionTargets() {
 	c.versionTargets = map[string][]version.Target{}
+	if c.cfg == nil || c.cfg.Version.Mode != config.ModeFile {
+		return
+	}
 	for _, target := range version.Targets(c.cfg.Version) {
+		if target.Path == "" {
+			continue
+		}
 		c.versionTargets[target.Path] = append(c.versionTargets[target.Path], target)
 	}
 }
 
-// changedFiles compares trees while masking only configured version values.
+// changedFiles returns changed files other than paths excluded from content
+// comparisons. Configured version files are checked separately on three trees.
 func (c *cleaner) changedFiles(left, right string) ([]string, error) {
 	out, err := c.repo.Git("diff", "--name-only", "-z", "--no-renames", left, right, "--", ".")
 	if err != nil {
@@ -959,38 +973,76 @@ func (c *cleaner) changedFiles(left, right string) ([]string, error) {
 		if slices.Contains(c.exclude, ":(exclude)"+file) {
 			continue
 		}
-		targets := c.versionTargets[file]
-		if len(targets) == 0 {
-			kept = append(kept, file)
-			continue
-		}
-		before, beforeExists, err := c.treeFile(left, file)
-		if err != nil {
-			return nil, err
-		}
-		after, afterExists, err := c.treeFile(right, file)
-		if err != nil {
-			return nil, err
-		}
-		if !beforeExists || !afterExists {
-			kept = append(kept, file)
-			continue
-		}
-		for _, target := range targets {
-			before, err = target.MaskVersion(before)
-			if err != nil {
-				return nil, fmt.Errorf("masking version in %s: %w", file, err)
-			}
-			after, err = target.MaskVersion(after)
-			if err != nil {
-				return nil, fmt.Errorf("masking version in %s: %w", file, err)
-			}
-		}
-		if !bytes.Equal(before, after) {
-			kept = append(kept, file)
-		}
+		kept = append(kept, file)
 	}
 	return kept, nil
+}
+
+func (c *cleaner) changedVersionFiles(base, trunk, branch, tree string) ([]string, error) {
+	changed, err := c.changedFiles(trunk, tree)
+	if err != nil {
+		return nil, err
+	}
+	var versionChanges []string
+	for _, file := range changed {
+		targets := c.versionTargets[file]
+		if len(targets) == 0 {
+			continue
+		}
+		var stages [3][]byte
+		missing := false
+		for i, rev := range []string{base, trunk, branch} {
+			content, exists, err := c.treeFile(rev, file)
+			if err != nil {
+				return nil, err
+			}
+			if !exists {
+				versionChanges = append(versionChanges, file)
+				missing = true
+				break
+			}
+			for _, target := range targets {
+				content, err = target.MaskVersion(content)
+				if err != nil {
+					return nil, fmt.Errorf("masking version in %s: %w", file, err)
+				}
+			}
+			stages[i] = content
+		}
+		if missing {
+			continue
+		}
+		merged, err := c.mergeVersionContent(file, stages)
+		if err != nil {
+			if gitx.ExitCode(err) == 1 {
+				versionChanges = append(versionChanges, file)
+				continue
+			}
+			return nil, err
+		}
+		if !bytes.Equal(merged, stages[1]) {
+			versionChanges = append(versionChanges, file)
+		}
+	}
+	return versionChanges, nil
+}
+
+func (c *cleaner) mergeVersionContent(path string, stages [3][]byte) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "graft-clean-version-")
+	if err != nil {
+		return nil, fmt.Errorf("create version comparison temp directory: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	for i, name := range []string{"base", "trunk", "branch"} {
+		if err := os.WriteFile(filepath.Join(dir, name), stages[i], 0o600); err != nil {
+			return nil, fmt.Errorf("write version comparison input for %s: %w", path, err)
+		}
+	}
+	merged, err := c.repo.Git("merge-file", "-p", "--", filepath.Join(dir, "trunk"), filepath.Join(dir, "base"), filepath.Join(dir, "branch"))
+	if err != nil {
+		return nil, err
+	}
+	return []byte(merged), nil
 }
 
 func (c *cleaner) treeFile(tree, file string) ([]byte, bool, error) {
@@ -1607,8 +1659,9 @@ type verdict struct {
 	kind, why string
 	// tree is the merge of the work into the trunk, conflicts the files
 	// it conflicts in.
-	tree      string
-	conflicts []string
+	tree           string
+	conflicts      []string
+	versionChanges []string
 }
 
 // contentVerdicts checks each removable state separately. A work tree snapshot
@@ -1658,26 +1711,64 @@ func (c *cleaner) verdictIn(trunk, name, rev string, byPatch bool) (verdict, err
 	if err := c.ctx.Err(); err != nil {
 		return verdict{}, err
 	}
-	if _, err := c.repo.Git("merge-base", trunk, rev); gitx.ExitCode(err) == 1 {
+	base, err := c.repo.Git("merge-base", trunk, rev)
+	if gitx.ExitCode(err) == 1 {
 		return verdict{kind: "unmerged", why: "has no history in common with " + name}, nil
 	} else if err != nil {
 		return verdict{}, err
 	}
+	base = strings.TrimSpace(base)
 	tree, conflicts, err := c.mergeTree(trunk, rev)
 	if err != nil {
 		return verdict{}, err
 	}
-	changed, err := c.changedFiles(trunk, tree)
+	versionChanges, err := c.changedVersionFiles(base, trunk, rev, tree)
+	if err != nil {
+		return verdict{kind: "check", why: "cannot compare version file content: " + err.Error(), tree: tree}, nil
+	}
+	changed, added, deleted, err := c.contentDifference(trunk, tree, versionChanges)
 	if err != nil {
 		return verdict{}, err
 	}
+	if len(conflicts) == 0 && !hasFileChanges(changed) {
+		return verdict{merged: true, tree: tree, versionChanges: versionChanges}, nil
+	}
+	why := fmt.Sprintf("adds +%d -%d lines to %s", added, deleted, name)
+	if added == 0 && deleted == 0 && len(versionChanges) > 0 {
+		why = "version files differ: " + strings.Join(versionChanges, ", ")
+	}
+	if len(conflicts) > 0 {
+		why = fmt.Sprintf("conflicts with %s in %s", name, strings.Join(conflicts, ", "))
+	}
+	bySubject, err := c.inTrunkBySubject(trunk, rev)
+	if err != nil {
+		return verdict{}, err
+	}
+	if bySubject {
+		check := verdict{kind: "check", why: "its commits are all in " + name + " by subject, but it " + why + ": looks merged, check", tree: tree, conflicts: conflicts, versionChanges: versionChanges}
+		if !byPatch {
+			return check, nil
+		}
+		return c.patchVerdict(trunk, rev, check)
+	}
+	return verdict{kind: "unmerged", why: why, tree: tree, conflicts: conflicts, versionChanges: versionChanges}, nil
+}
+
+func (c *cleaner) contentDifference(trunk, tree string, versionChanges []string) ([]string, int, int, error) {
+	changed, err := c.changedFiles(trunk, tree)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	changed = slices.DeleteFunc(changed, func(file string) bool {
+		return len(c.versionTargets[file]) != 0 && !slices.Contains(versionChanges, file)
+	})
 	statArgs := []string{"diff", "--numstat", trunk, tree, "--", "."}
 	for file := range c.versionTargets {
 		statArgs = append(statArgs, ":(top,exclude,literal)"+file)
 	}
 	stat, err := c.repo.Git(statArgs...)
 	if err != nil {
-		return verdict{}, err
+		return nil, 0, 0, err
 	}
 	added, deleted := 0, 0
 	for l := range strings.SplitSeq(strings.TrimSpace(stat), "\n") {
@@ -1693,25 +1784,7 @@ func (c *cleaner) verdictIn(trunk, name, rev string, byPatch bool) (verdict, err
 		}
 		added, deleted = added+a, deleted+d
 	}
-	if len(conflicts) == 0 && !hasFileChanges(changed) {
-		return verdict{merged: true, tree: tree}, nil
-	}
-	why := fmt.Sprintf("adds +%d -%d lines to %s", added, deleted, name)
-	if len(conflicts) > 0 {
-		why = fmt.Sprintf("conflicts with %s in %s", name, strings.Join(conflicts, ", "))
-	}
-	bySubject, err := c.inTrunkBySubject(trunk, rev)
-	if err != nil {
-		return verdict{}, err
-	}
-	if bySubject {
-		check := verdict{kind: "check", why: "its commits are all in " + name + " by subject, but it " + why + ": looks merged, check", tree: tree, conflicts: conflicts}
-		if !byPatch {
-			return check, nil
-		}
-		return c.patchVerdict(trunk, rev, check)
-	}
-	return verdict{kind: "unmerged", why: why, tree: tree, conflicts: conflicts}, nil
+	return changed, added, deleted, nil
 }
 
 // mergeTree returns the merge result's tree and paths in conflict. Git writes
@@ -1766,18 +1839,79 @@ func (c *cleaner) patchVerdict(trunk, rev string, v verdict) (verdict, error) {
 		return verdict{}, err
 	}
 	if len(missing) == 0 {
-		changed, err := c.changedFiles(trunk, v.tree)
-		if err != nil {
-			return verdict{}, err
+		if len(v.versionChanges) != 0 {
+			return v, nil
 		}
-		for _, file := range changed {
-			if len(c.versionTargets[file]) != 0 {
-				return v, nil
-			}
+		why, missingRequire, err := c.missingGoModRequire(trunk, rev)
+		if err != nil {
+			v.kind, v.why = "check", "cannot compare go.mod: "+err.Error()
+			return v, nil
+		}
+		if missingRequire {
+			v.kind, v.why = "check", why
+			return v, nil
 		}
 		return verdict{merged: true, tree: v.tree}, nil
 	}
 	return v, nil
+}
+
+func (c *cleaner) missingGoModRequire(trunk, rev string) (string, bool, error) {
+	base, err := c.repo.Git("merge-base", trunk, rev)
+	if err != nil {
+		return "", false, err
+	}
+	base = strings.TrimSpace(base)
+	baseFile, baseExists, err := c.treeFile(base, "go.mod")
+	if err != nil {
+		return "", false, err
+	}
+	trunkFile, trunkExists, err := c.treeFile(trunk, "go.mod")
+	if err != nil {
+		return "", false, err
+	}
+	branchFile, branchExists, err := c.treeFile(rev, "go.mod")
+	if err != nil {
+		return "", false, err
+	}
+	parse := func(which string, data []byte, exists bool) (map[string]string, error) {
+		requires := map[string]string{}
+		if !exists {
+			return requires, nil
+		}
+		mod, err := modfile.Parse("go.mod", data, nil)
+		if err != nil {
+			return nil, fmt.Errorf("parsing %s go.mod: %w", which, err)
+		}
+		for _, req := range mod.Require {
+			requires[req.Mod.Path] = req.Mod.Version
+		}
+		return requires, nil
+	}
+	baseRequires, err := parse("base", baseFile, baseExists)
+	if err != nil {
+		return "", false, err
+	}
+	trunkRequires, err := parse("trunk", trunkFile, trunkExists)
+	if err != nil {
+		return "", false, err
+	}
+	branchRequires, err := parse("branch", branchFile, branchExists)
+	if err != nil {
+		return "", false, err
+	}
+	for _, module := range slices.Sorted(maps.Keys(branchRequires)) {
+		branchVersion := branchRequires[module]
+		baseVersion, existed := baseRequires[module]
+		if existed && semver.Compare(branchVersion, baseVersion) <= 0 {
+			continue
+		}
+		trunkVersion, present := trunkRequires[module]
+		if !present || semver.Compare(trunkVersion, branchVersion) < 0 {
+			return fmt.Sprintf("branch requires %s %s, which is not in trunk at an equal or higher version", module, branchVersion), true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // branches handles the local branches no worktree holds.

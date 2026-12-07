@@ -272,7 +272,12 @@ func (r *Runner) treeKey(name string, add func(parts ...string)) error {
 		}
 		return false
 	}
-	syncTargets := version.Targets(r.Config.Version)[1:]
+	var syncTargets []version.Target
+	for _, target := range version.Targets(r.Config.Version) {
+		if target.Path != r.Config.Version.File {
+			syncTargets = append(syncTargets, target)
+		}
+	}
 	isSync := make(map[string]bool, len(syncTargets))
 	for _, target := range syncTargets {
 		isSync[target.Path] = true

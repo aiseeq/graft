@@ -1653,8 +1653,10 @@ func mergeResolveVersion(ctx context.Context, repo *gitx.Repo, cfg *config.Confi
 	}
 	allowed := cfg.Version.File
 	targetsByPath := make(map[string][]version.Target, len(cfg.Version.Sync))
-	for _, target := range version.Targets(cfg.Version)[1:] {
-		targetsByPath[target.Path] = append(targetsByPath[target.Path], target)
+	for _, target := range version.Targets(cfg.Version) {
+		if target.Path != "" && target.Path != cfg.Version.File {
+			targetsByPath[target.Path] = append(targetsByPath[target.Path], target)
+		}
 	}
 	if len(paths) == 0 {
 		return errors.New("merge failed without conflicts")
@@ -1700,9 +1702,14 @@ func mergeResolveLatestModuleConflicts(ctx context.Context, repo *gitx.Repo, cfg
 	if !ok || !slices.Contains(modulePaths, filepath.ToSlash(filepath.Join(moduleDir, "go.mod"))) {
 		return nil
 	}
-	versionPaths := map[string]bool{cfg.Version.File: true}
-	for _, target := range version.Targets(cfg.Version)[1:] {
-		versionPaths[target.Path] = true
+	versionPaths := map[string]bool{}
+	if cfg.Version.File != "" {
+		versionPaths[cfg.Version.File] = true
+	}
+	for _, target := range version.Targets(cfg.Version) {
+		if target.Path != "" {
+			versionPaths[target.Path] = true
+		}
 	}
 	for _, path := range paths {
 		if !slices.Contains(modulePaths, path) && !versionPaths[path] {

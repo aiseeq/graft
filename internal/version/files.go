@@ -22,9 +22,14 @@ type Target struct {
 
 // Targets lists the version file first, then the synchronised files.
 func Targets(v config.Version) []Target {
-	targets := []Target{{Path: v.File, sync: config.SyncFile{Path: v.File, Format: config.FormatPlain}}}
+	var targets []Target
+	if v.File != "" {
+		targets = append(targets, Target{Path: v.File, sync: config.SyncFile{Path: v.File, Format: config.FormatPlain}})
+	}
 	for _, s := range v.Sync {
-		targets = append(targets, Target{Path: s.Path, sync: s})
+		if s.Path != "" {
+			targets = append(targets, Target{Path: s.Path, sync: s})
+		}
 	}
 	return targets
 }
@@ -101,7 +106,7 @@ func (t Target) MaskVersion(content []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	const marker = "\x00graft-version\x00"
+	const marker = "__graft_version_value__"
 	var out bytes.Buffer
 	prev := 0
 	for _, s := range spans {

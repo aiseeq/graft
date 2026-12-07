@@ -110,28 +110,20 @@ func (c *cleaner) remotePatchVerdict(remote, trunkSHA, trunk, sha string, shas [
 		v.why = fmt.Sprintf("%s; %s not there as a patch; kept on %s", v.why, plural(len(missing), "commit"), remote)
 		return v, true, nil
 	}
-	file, changed, err := c.changedVersionContent(trunkSHA, v.tree)
-	if err != nil {
-		return verdict{}, false, err
+	if len(v.versionChanges) > 0 {
+		v.why += "; non-version content remains in " + v.versionChanges[0] + "; kept on " + remote
+		return v, true, nil
 	}
-	if changed {
-		v.why += "; non-version content remains in " + file + "; kept on " + remote
+	why, missingRequire, err := c.missingGoModRequire(trunkSHA, sha)
+	if err != nil { //nolint:error-masking // A go.mod parse failure is a conservative kept check for this branch.
+		v.kind, v.why = "check", "cannot compare go.mod: "+err.Error()+"; kept on "+remote
+		return v, true, nil
+	}
+	if missingRequire {
+		v.kind, v.why = "check", why+"; kept on "+remote
 		return v, true, nil
 	}
 	return v, false, nil
-}
-
-func (c *cleaner) changedVersionContent(left, right string) (string, bool, error) {
-	changed, err := c.changedFiles(left, right)
-	if err != nil {
-		return "", false, err
-	}
-	for _, file := range changed {
-		if len(c.versionTargets[file]) != 0 {
-			return file, true, nil
-		}
-	}
-	return "", false, nil
 }
 
 // movedSince reports, with its line, whether the branch or the trunk of the
@@ -267,6 +259,7 @@ func (c *cleaner) readPatchIDs(commits []string) error {
 	args := []string{"diff-tree", "--stdin", "-r", "-p", "--root", "-U3", "--full-index", "--no-ext-diff", "--no-textconv",
 		"--no-color", "--no-renames", "--ignore-submodules=none", "--src-prefix=a/", "--dst-prefix=b/", "--",
 		".", ":(top,glob,exclude)**/go.mod", ":(top,glob,exclude)**/go.sum"}
+	args = append(args, c.exclude...)
 	for file := range c.versionTargets {
 		args = append(args, ":(top,exclude,literal)"+file)
 	}

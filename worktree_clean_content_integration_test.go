@@ -229,7 +229,7 @@ func TestWorktreeCleanVersionTargetsCompareNonVersionContent(t *testing.T) {
 			f.own("projectA.txt", "shared code\n")
 			f.git("push", "-q", "origin", "main")
 			out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
-			if !f.onOrigin("PROJ-123/version-dependency") || !strings.Contains(out, "PROJ-123/version-dependency: adds") {
+			if !f.onOrigin("PROJ-123/version-dependency") || !strings.Contains(out, "PROJ-123/version-dependency:") || !strings.Contains(out, tc.target) {
 				t.Errorf("branch with an unmerged dependency was removed or not reported; on origin=%v:\n%s", f.onOrigin("PROJ-123/version-dependency"), out)
 			}
 		})
@@ -252,6 +252,217 @@ func TestWorktreeCleanVersionTargetsCompareNonVersionContent(t *testing.T) {
 				t.Errorf("branch with only a version difference was kept; on origin=%v:\n%s", f.onOrigin("PROJ-123/version-only"), out)
 			}
 		})
+	}
+}
+
+func TestWorktreeCleanVersionTargetsCompareAfterTrunkBump(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, target, base, branchVersion, trunkVersion, dependency string
+	}{
+		{"json", "version: {mode: file, file: VERSION, sync: [{path: package.json, format: json, key: [version]}]}\n", "package.json",
+			"{\n  \"name\": \"projectA\",\n  \"version\": \"1.0.0\",\n  \"dependencies\": {}\n}\n", "1.0.1", "1.0.5", "\"example.org/dep\": \"2.0.0\""},
+		{"regex", "version: {mode: file, file: VERSION, sync: [{path: monitoring.yaml, format: regex, pattern: 'version: ([0-9.]+)'}]}\n", "monitoring.yaml",
+			"version: 1.0.0\nchecks:\n  - one\n", "1.0.1", "1.0.5", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, dependency := range []bool{false, true} {
+				label := "version-only"
+				if dependency {
+					label = "dependency-change"
+				}
+				t.Run(label, func(t *testing.T) {
+					f := contentRepo(t, ownEmail)
+					f.write(".graft.yaml", "schema: 1\n"+tc.config)
+					f.write(tc.target, tc.base)
+					f.mustPlainCommit("chore: configure version sync")
+					f.git("push", "-q", "origin", "main")
+					branchContent := tc.base
+					trunkContent := tc.base
+					if tc.target == "package.json" {
+						branchContent = strings.ReplaceAll(branchContent, "1.0.0", tc.branchVersion)
+						trunkContent = strings.ReplaceAll(trunkContent, "1.0.0", tc.trunkVersion)
+						if dependency {
+							branchContent = strings.Replace(branchContent, "\"dependencies\": {}", "\"dependencies\": {\"example.org/dep\": \"2.0.0\"}", 1)
+						}
+					} else {
+						branchContent = strings.Replace(branchContent, "1.0.0", tc.branchVersion, 1)
+						trunkContent = strings.Replace(trunkContent, "1.0.0", tc.trunkVersion, 1)
+						if dependency {
+							branchContent = strings.Replace(branchContent, "  - one", "  - two", 1)
+						}
+					}
+					branch := "PROJ-123/" + label
+					f.pushBranch(branch, func() {
+						f.write("projectA.txt", "shared code\n")
+						f.write("VERSION", tc.branchVersion+"\n")
+						f.write(tc.target, branchContent)
+						f.commitAs(ownEmail, "PROJ-123: code and version data")
+					})
+					f.own("projectA.txt", "shared code\n")
+					f.write("VERSION", tc.trunkVersion+"\n")
+					f.write(tc.target, trunkContent)
+					f.commitAs(ownEmail, "PROJ-123: trunk version")
+					f.git("push", "-q", "origin", "main")
+					out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+					wantKept := dependency
+					if f.onOrigin(branch) != wantKept {
+						t.Errorf("branch kept=%v, want %v:\n%s", f.onOrigin(branch), wantKept, out)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestWorktreeCleanMalformedVersionFileDoesNotStopOtherBranches(t *testing.T) {
+	f := contentRepo(t, ownEmail)
+	f.write(".graft.yaml", "schema: 1\nversion: {mode: file, file: VERSION, sync: [{path: package.json, format: json, key: [version]}]}\n")
+	f.write("package.json", "{\n  \"version\": \"1.0.0\",\n  \"dependencies\": {}\n}\n")
+	f.mustPlainCommit("chore: configure version sync")
+	f.git("push", "-q", "origin", "main")
+	f.pushBranch("PROJ-123/broken-version", func() {
+		f.write("projectA.txt", "broken branch code\n")
+		f.write("package.json", "{\"version\": \"1.0.1\",\n")
+		f.commitAs(ownEmail, "PROJ-123: malformed package data")
+	})
+	f.pushBranch("PROJ-123/merged-version", func() {
+		f.write("projectA.txt", "shared code\n")
+		f.write("VERSION", "1.0.1\n")
+		f.write("package.json", "{\n  \"version\": \"1.0.1\",\n  \"dependencies\": {}\n}\n")
+		f.commitAs(ownEmail, "PROJ-123: version bump")
+	})
+	f.own("projectA.txt", "shared code\n")
+	f.write("VERSION", "1.0.5\n")
+	f.write("package.json", "{\n  \"version\": \"1.0.5\",\n  \"dependencies\": {}\n}\n")
+	f.commitAs(ownEmail, "PROJ-123: trunk version bump")
+	f.git("push", "-q", "origin", "main")
+	out, code := f.graft("", "worktree", "clean", "--min-age", "0s", "--apply")
+	if code != 0 || f.onOrigin("PROJ-123/broken-version") == false || f.onOrigin("PROJ-123/merged-version") || !strings.Contains(out, "cannot compare version file content") {
+		t.Fatalf("malformed branch should be kept while the adjacent merged branch is removed, exit %d:\n%s", code, out)
+	}
+}
+
+func TestWorktreeCleanGitTagRemoteBranchByContent(t *testing.T) {
+	f := contentRepo(t, ownEmail)
+	f.write(".graft.yaml", "schema: 1\nversion: {mode: git-tag}\n")
+	f.mustPlainCommit("chore: use git tags for versions")
+	f.git("push", "-q", "origin", "main")
+	f.pushBranch("PROJ-123/git-tag", func() {
+		f.write("projectA.txt", "shared code\n")
+		f.commitAs(ownEmail, "PROJ-123: code")
+	})
+	f.own("projectA.txt", "shared code\n")
+	f.git("push", "-q", "origin", "main")
+	out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+	if f.onOrigin("PROJ-123/git-tag") || !strings.Contains(out, "removed   branch origin/PROJ-123/git-tag: by content in origin/main") {
+		t.Fatalf("remote git-tag branch with merged code was kept:\n%s", out)
+	}
+}
+
+func TestWorktreeCleanGoModRequireMustBeInTrunk(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		for _, trunkVersion := range []string{"", "v1.3.0"} {
+			name := "local"
+			if remote {
+				name = "remote"
+			}
+			if trunkVersion != "" {
+				name += " trunk-higher"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := contentRepo(t, ownEmail)
+				f.write("go.mod", "module example.com/projectA\n\ngo 1.22\n")
+				f.mustPlainCommit("chore: configure module")
+				f.git("push", "-q", "origin", "main")
+				branch := "PROJ-123/module"
+				makeBranch := func() {
+					f.write("projectA.txt", "shared code\n")
+					f.write("go.mod", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep v1.2.0\n")
+					f.commitAs(ownEmail, "PROJ-123: code and dependency")
+				}
+				if remote {
+					f.pushBranch(branch, makeBranch)
+				} else {
+					f.git("switch", "-q", "-c", branch, "main")
+					makeBranch()
+					f.git("switch", "-q", "main")
+				}
+				f.write("projectA.txt", "shared code\n")
+				f.commitAs(ownEmail, "PROJ-123: code and dependency")
+				if trunkVersion != "" {
+					f.write("go.mod", "module example.com/projectA\n\ngo 1.22\n\nrequire example.org/dep "+trunkVersion+"\n")
+					f.commitAs(ownEmail, "chore: upgrade dependency")
+				}
+				f.git("push", "-q", "origin", "main")
+				out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+				wantKept := trunkVersion == ""
+				kept := f.onOrigin(branch)
+				if !remote {
+					_, code := f.tryGit("show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+					kept = code == 0
+				}
+				if kept != wantKept {
+					t.Errorf("branch kept=%v, want %v:\n%s", kept, wantKept, out)
+				}
+			})
+		}
+	}
+}
+
+func TestWorktreeCleanAddedOrRemovedVersionTargetRemains(t *testing.T) {
+	for _, removed := range []bool{false, true} {
+		name := "added"
+		if removed {
+			name = "removed"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := contentRepo(t, ownEmail)
+			f.write(".graft.yaml", "schema: 1\nversion: {mode: file, file: VERSION, sync: [{path: package.json, format: json, key: [version]}]}\n")
+			if removed {
+				f.write("package.json", "{\"version\":\"1.0.0\"}\n")
+			}
+			f.mustPlainCommit("chore: configure version target")
+			f.git("push", "-q", "origin", "main")
+			f.pushBranch("PROJ-123/version-target", func() {
+				f.write("projectA.txt", "shared code\n")
+				if removed {
+					if err := os.Remove(filepath.Join(f.work, "package.json")); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					f.write("package.json", "{\"version\":\"1.0.1\"}\n")
+				}
+				f.commitAs(ownEmail, "PROJ-123: code and target change")
+			})
+			f.own("projectA.txt", "shared code\n")
+			out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+			if !f.onOrigin("PROJ-123/version-target") {
+				t.Fatalf("branch with an added or removed version target was lost:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestWorktreeCleanLocalPatchMatchKeepsVersionFileContentChange(t *testing.T) {
+	f := contentRepo(t, ownEmail)
+	f.write(".graft.yaml", "schema: 1\nversion: {mode: file, file: VERSION, sync: [{path: package.json, format: json, key: [version]}]}\n")
+	f.write("package.json", "{\n  \"version\": \"1.0.0\",\n  \"dependencies\": {}\n}\n")
+	f.mustPlainCommit("chore: configure version target")
+	f.git("push", "-q", "origin", "main")
+	f.git("switch", "-q", "-c", "PROJ-123/local-version")
+	f.write("projectA.txt", "shared code\n")
+	f.write("VERSION", "1.0.1\n")
+	f.write("package.json", "{\n  \"version\": \"1.0.1\",\n  \"dependencies\": {\"example.org/dep\": \"2.0.0\"}\n}\n")
+	f.commitAs(ownEmail, "PROJ-123: shared code and package update")
+	f.git("switch", "-q", "main")
+	f.write("projectA.txt", "shared code\n")
+	f.write("VERSION", "1.0.5\n")
+	f.write("package.json", "{\n  \"version\": \"1.0.5\",\n  \"dependencies\": {}\n}\n")
+	f.commitAs(ownEmail, "PROJ-123: shared code and package update")
+	f.git("push", "-q", "origin", "main")
+	out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+	if _, code := f.tryGit("show-ref", "--verify", "--quiet", "refs/heads/PROJ-123/local-version"); code != 0 || !strings.Contains(out, "package.json") {
+		t.Fatalf("local patch-equivalent branch with package content change was removed or unnamed:\n%s", out)
 	}
 }
 
