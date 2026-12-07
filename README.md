@@ -979,9 +979,14 @@ fast-forwards the local trunk to the accepted result (`local main moved to
 <sha>`). Without remotes, it performs the same checks and local fast-forward
 without pushing, and prints `no remotes configured, nothing pushed`. It runs
 no install task: like `graft commit`, it warns when an
-installed Go binary is behind the new trunk and names the task that updates
-it. Go workspace and local replace neighbours are linked beside the temporary
-tree as they are for `graft worktree add`. A required primary remote must be in
+installed Go binary is behind the new trunk by commits that change its Go
+package inputs and names the task that updates it. The check uses the local
+trunk tip in every version mode, including `git-tag`; it counts changes to
+non-test Go files in the installed package and its dependencies, their embedded
+files, and the module's `go.mod` and `go.sum`. Documentation, test files and
+unrelated packages do not make a binary stale. Go workspace and local replace
+neighbours are linked beside the temporary tree as they are for `graft worktree add`.
+A required primary remote must be in
 `push.remotes`; a refused primary push leaves mirrors and the local trunk
 untouched. A mirror refusal is reported after the local trunk has moved to
 the accepted primary result. A repo with replace refs or a grafts file is refused: the
@@ -1540,8 +1545,11 @@ dotenv_sets:                   # key lists several tasks and services share
   is right is left alone (a symlink there, say to the build output, is
   replaced with a file), and each file prints `graft: install: <name> <revision> ->
   <path>`. After a successful `graft commit`, `graft release` or `graft merge`, graft warns
-  if an installed Go binary is behind the current commit or latest reachable
-  version tag; run `graft <task>` to update it. With `install.hosts` in the
+  if an installed Go binary is behind the local trunk by commits that change
+  its Go package inputs; run `graft <task>` to update it. The count includes
+  non-test Go files and embedded files in the installed package's dependency
+  graph, plus the module's `go.mod` and `go.sum`; docs, tests and unrelated
+  packages are ignored. With `install.hosts` in the
   user config, the same file is sent by
   `rsync` to each host at that absolute path, creating its directory, once
   every file is installed here; before the first write, install waits for other

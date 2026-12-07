@@ -50,12 +50,12 @@ tasks:
 
 	f.write("main.go", "package main\n\nfunc main() { println(\"three\") }\n")
 	out, code = f.graft("", "commit", "-m", "feat: another tool update")
-	if code != 0 || strings.Contains(out, "warning: tool is from") {
-		t.Fatalf("commit between tags should not report staleness: exit %d\n%s", code, out)
+	if code != 0 || !strings.Contains(out, "tool is from ") || !strings.Contains(out, "1 commit behind") {
+		t.Fatalf("commit between tags should report stale build inputs: exit %d\n%s", code, out)
 	}
 	out, code = f.graft("", "release")
 	if code != 0 || !strings.Contains(out, "tool is from ") || !strings.Contains(out, "run graft install") {
-		t.Fatalf("new tag did not report the older install: exit %d\n%s", code, out)
+		t.Fatalf("release did not report the older install: exit %d\n%s", code, out)
 	}
 }
 

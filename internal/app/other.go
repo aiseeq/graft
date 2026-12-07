@@ -783,7 +783,7 @@ func releasedTagsAtHEAD(repo *gitx.Repo, prefix string) ([]string, error) {
 // warnInstallFreshness checks installed task binaries after a successful
 // commit, release or merge. A failed advisory check must not change the command result.
 func (a *App) warnInstallFreshness(ctx context.Context, repo *gitx.Repo, cfg *config.Config) {
-	reference, err := installFreshnessReference(repo, cfg)
+	reference, err := installFreshnessReference(repo)
 	if err != nil {
 		a.warn("cannot check installed binary freshness: %v", err)
 		return
@@ -793,23 +793,24 @@ func (a *App) warnInstallFreshness(ctx context.Context, repo *gitx.Repo, cfg *co
 	}
 }
 
-// installFreshnessReference is the latest reachable version tag in git-tag
-// mode, otherwise HEAD. Before the first version tag, HEAD is the only useful
-// reference available.
-func installFreshnessReference(repo *gitx.Repo, cfg *config.Config) (string, error) {
-	ref := "HEAD"
-	if cfg.Version.Mode == config.ModeGitTag {
-		latest, found, err := latestTag(repo, cfg.Version.TagPrefix)
-		if err != nil {
-			return "", err
-		}
-		if found {
-			ref = cfg.Version.TagPrefix + latest.String()
+// installFreshnessReference is the local trunk tip, irrespective of version
+// mode. A worktree without a resolvable local trunk compares with its HEAD.
+func installFreshnessReference(repo *gitx.Repo) (string, error) {
+	branch, trunkErr := localTrunk(repo)
+	if trunkErr != nil { //nolint:silent-error-handling // An unknown local trunk falls back to HEAD.
+		branch = "" //nolint:fallback-return // No local trunk intentionally uses HEAD below.
+	}
+	if branch != "" {
+		ref := "refs/heads/" + branch
+		if ok, refErr := repo.RefExists(ref + "^{commit}"); refErr == nil && ok {
+			if out, revErr := repo.Git("rev-parse", "--verify", ref+"^{commit}"); revErr == nil {
+				return strings.TrimSpace(out), nil
+			}
 		}
 	}
-	out, err := repo.Git("rev-parse", "--verify", ref+"^{commit}")
+	out, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return "", fmt.Errorf("resolving reference %s: %w", ref, err)
+		return "", fmt.Errorf("resolving HEAD: %w", err)
 	}
 	return strings.TrimSpace(out), nil
 }

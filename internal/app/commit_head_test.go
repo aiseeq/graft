@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
@@ -19,27 +18,44 @@ func TestInstallFreshnessReference(t *testing.T) {
 	git("tag", "-a", "v1.0.0", "-m", "v1.0.0")
 	git("commit", "-q", "--allow-empty", "-m", "two")
 	git("tag", "-a", "v1.1.0", "-m", "v1.1.0")
-	latest := git("rev-parse", "HEAD")
 	git("commit", "-q", "--allow-empty", "-m", "three")
+	trunk := git("rev-parse", "HEAD")
 	repo, err := gitx.Open(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	tests := []struct {
 		name string
-		cfg  *config.Config
 		want string
 	}{
-		{"latest reachable tag", &config.Config{Version: config.Version{Mode: config.ModeGitTag, TagPrefix: "v"}}, latest},
-		{"HEAD for other modes", &config.Config{Version: config.Version{Mode: config.ModeFile}}, git("rev-parse", "HEAD")},
+		{"git-tag mode", trunk},
+		{"other version modes", trunk},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := installFreshnessReference(repo, test.cfg)
+			got, err := installFreshnessReference(repo)
 			if err != nil || got != test.want {
 				t.Fatalf("reference = %s, %v; want %s", got, err, test.want)
 			}
 		})
+	}
+}
+
+func TestInstallFreshnessReferenceUsesTrunkFromWorktree(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) string { return gittest.Run(t, root, args...) }
+	git("init", "-q", "-b", "main")
+	git("commit", "-q", "--allow-empty", "-m", "trunk")
+	trunk := git("rev-parse", "HEAD")
+	git("switch", "-q", "-c", "worker")
+	git("commit", "-q", "--allow-empty", "-m", "worktree")
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := installFreshnessReference(repo)
+	if err != nil || got != trunk {
+		t.Fatalf("reference on worker = %s, %v; want trunk %s", got, err, trunk)
 	}
 }
 

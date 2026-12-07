@@ -37,6 +37,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/graft/v2/internal/golist"
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/lintcache"
 	"github.com/aiseeq/graft/v2/internal/loadavg"
@@ -5945,7 +5946,7 @@ func (r *Runner) InstallFreshnessWarnings(ctx context.Context, reference string)
 				if !hasInstallRevision(revision, ok) {
 					continue
 				}
-				count, behind, err := installRevisionDistance(repo, revision, reference)
+				count, behind, err := installBuildRevisionDistance(repo, r.Root, revision, reference, info)
 				if errors.Is(err, errInstallRevisionUnknown) {
 					continue
 				}
@@ -5965,6 +5966,115 @@ func (r *Runner) InstallFreshnessWarnings(ctx context.Context, reference string)
 		}
 	}
 	return warnings
+}
+
+// installBuildRevisionDistance counts commits that change inputs of the
+// installed main package. A cheap path filter avoids go list for ordinary
+// documentation and test-only commits; if package inspection fails, the
+// filtered count remains an advisory fallback.
+func installBuildRevisionDistance(repo *gitx.Repo, root, revision, reference string, info *debug.BuildInfo) (int, bool, error) {
+	known, err := repo.RefExists(revision + "^{commit}")
+	if err != nil {
+		return 0, false, fmt.Errorf("checking installed revision %s: %w", shortRevision(revision), err)
+	}
+	if !known {
+		return 0, false, errInstallRevisionUnknown
+	}
+	cheap, err := installCheapInputDistance(repo, revision, reference)
+	if err != nil || cheap == 0 {
+		return 0, false, err
+	}
+	inputs, err := installPackageInputs(root, info.Path)
+	if err != nil { //nolint:error-masking,silent-error-handling // go list failure keeps the advisory cheap count.
+		// Package inspection only refines the advisory; the cheap count remains useful.
+		return cheap, true, nil
+	}
+	count, err := installChangedInputCommits(repo, revision, reference, inputs)
+	if err != nil {
+		return 0, false, err
+	}
+	return count, count > 0, nil
+}
+
+func installCheapInputDistance(repo *gitx.Repo, revision, reference string) (int, error) {
+	// Embedded files can have any suffix, so inspect any changed tracked file
+	// outside documentation and Go tests. Exact package inputs are resolved
+	// below only when this broad path filter finds a candidate commit.
+	paths := []string{".", ":!docs/**", ":!README*", ":!LICENSE*", ":!CHANGELOG*", ":!*_test.go"}
+	args := []string{"rev-list", "--count", revision + ".." + reference, "--"}
+	args = append(args, paths...)
+	out, err := repo.Git(args...)
+	if err != nil {
+		return 0, err
+	}
+	var count int
+	if _, err := fmt.Sscan(out, &count); err != nil {
+		return 0, fmt.Errorf("parsing filtered git revision count %q: %w", out, err)
+	}
+	return count, nil
+}
+
+type installListedPackage struct {
+	Dir        string
+	GoFiles    []string
+	CgoFiles   []string
+	EmbedFiles []string
+}
+
+func installPackageInputs(root, importPath string) (map[string]struct{}, error) {
+	if importPath == "" {
+		return nil, errors.New("installed binary has no main package path")
+	}
+	data, err := golist.List(root, "-deps", "-json", importPath)
+	if err != nil {
+		return nil, err
+	}
+	inputs := map[string]struct{}{"go.mod": {}, "go.sum": {}}
+	if start := strings.IndexByte(data, '{'); start >= 0 {
+		data = data[start:]
+	}
+	dec := json.NewDecoder(strings.NewReader(data))
+	for {
+		var pkg installListedPackage
+		if err := dec.Decode(&pkg); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			prefix := []rune(strings.TrimSpace(data))
+			if len(prefix) > 240 {
+				prefix = prefix[:240]
+			}
+			return nil, fmt.Errorf("decoding go list output %q: %w", string(prefix), err)
+		}
+		rel, err := filepath.Rel(root, pkg.Dir)
+		if err != nil {
+			return nil, fmt.Errorf("locating listed package %s under module %s: %w", pkg.Dir, root, err)
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			continue
+		}
+		for _, name := range append(append(pkg.GoFiles, pkg.CgoFiles...), pkg.EmbedFiles...) {
+			if strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			inputs[filepath.ToSlash(filepath.Join(rel, name))] = struct{}{}
+		}
+	}
+	return inputs, nil
+}
+
+func installChangedInputCommits(repo *gitx.Repo, revision, reference string, inputs map[string]struct{}) (int, error) {
+	if len(inputs) == 0 {
+		return 0, nil
+	}
+	paths := slices.Sorted(maps.Keys(inputs))
+	args := []string{"log", "--format=%H", revision + ".." + reference, "--"}
+	args = append(args, paths...)
+	out, err := repo.Git(args...)
+	if err != nil {
+		return 0, err
+	}
+	return len(strings.Fields(out)), nil
 }
 
 var errInstallRevisionUnknown = errors.New("installed revision is not in this repository")

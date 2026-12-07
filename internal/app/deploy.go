@@ -32,6 +32,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/fsx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/graft/v2/internal/golist"
 	"github.com/aiseeq/graft/v2/internal/jira"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
@@ -3693,7 +3694,7 @@ func readModFile(repo *gitx.Repo, rev, path string) (*modfile.File, error) {
 // shippedMainPackages lists the import paths of the main packages of the
 // module at root whose directory is outside ignore_paths.
 func shippedMainPackages(work, root string, conf *config.ApprovedRelease) ([]string, error) {
-	data, err := goList(root, "-e", "-f", "{{if eq .Name \"main\"}}{{.Dir}}\t{{.ImportPath}}{{range .GoFiles}}\t{{.}}{{end}}{{range .CgoFiles}}\t{{.}}{{end}}{{end}}", "./...")
+	data, err := golist.List(root, "-e", "-f", "{{if eq .Name \"main\"}}{{.Dir}}\t{{.ImportPath}}{{range .GoFiles}}\t{{.}}{{end}}{{range .CgoFiles}}\t{{.}}{{end}}{{end}}", "./...")
 	if err != nil {
 		return nil, fmt.Errorf("go list failed: %s", oneLine(err.Error()))
 	}
@@ -3728,11 +3729,11 @@ func moduleGraph(root string, mains []string) (map[string]string, error) {
 	if _, err := os.Stat(filepath.Join(root, "vendor", "modules.txt")); err == nil {
 		return vendoredGraph(root, mains)
 	}
-	deps, err := goList(root, append([]string{"-deps", "-f", "{{with .Module}}{{.Path}}{{end}}"}, mains...)...)
+	deps, err := golist.List(root, append([]string{"-deps", "-f", "{{with .Module}}{{.Path}}{{end}}"}, mains...)...)
 	if err != nil {
 		return nil, err
 	}
-	built, err := goList(root, "-m", "-f", "{{.Path}}\t{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}", "all")
+	built, err := golist.List(root, "-m", "-f", "{{.Path}}\t{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}", "all")
 	if err != nil {
 		return nil, err
 	}
@@ -3753,7 +3754,7 @@ func moduleGraph(root string, mains []string) (map[string]string, error) {
 // directory, where go list -m all does not work and go checks that
 // vendor/modules.txt agrees with go.mod: the versions go list -deps gives.
 func vendoredGraph(root string, mains []string) (map[string]string, error) {
-	data, err := goList(root, append([]string{"-deps", "-f", "{{with .Module}}{{.Path}}\t{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}{{end}}"}, mains...)...)
+	data, err := golist.List(root, append([]string{"-deps", "-f", "{{with .Module}}{{.Path}}\t{{.Version}}{{with .Replace}} => {{.Path}} {{.Version}}{{end}}{{end}}"}, mains...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -3781,18 +3782,6 @@ func graphChanges(was, now map[string]string) []string {
 	}
 	slices.Sort(moved)
 	return moved
-}
-
-// goList runs go list in root outside any workspace, with this machine's
-// GOOS, GOARCH and GOFLAGS.
-func goList(root string, args ...string) (string, error) {
-	cmd := exec.Command("go", append([]string{"list"}, args...)...)
-	cmd.Dir, cmd.Env = root, append(os.Environ(), "GOWORK=off")
-	data, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("%s", oneLine(string(data)))
-	}
-	return string(data), nil
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
