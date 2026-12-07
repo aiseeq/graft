@@ -524,6 +524,56 @@ func TestStaticcheckPassKeyIgnoresSchedulingFlagsAndTracksTags(t *testing.T) {
 	}
 }
 
+func TestStaticcheckPassKeyTracksGoAnalysisEnvironment(t *testing.T) {
+	root := staticcheckRepo(t)
+	baseRunner := &Runner{Root: root, Config: &config.Config{}}
+	base, err := baseRunner.staticcheckPassFingerprint(context.Background(), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var baseKey staticcheckPassKey
+	if err := json.Unmarshal([]byte(base), &baseKey); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, key, value string
+	}{
+		{name: "GOOS", key: "GOOS", value: "darwin"},
+		{name: "GOARCH", key: "GOARCH", value: "arm64"},
+		{name: "CGO_ENABLED", key: "CGO_ENABLED", value: "0"},
+		{name: "GOEXPERIMENT", key: "GOEXPERIMENT", value: "loopvar"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Runner{Root: root, Config: &config.Config{GoVet: config.GoVet{Env: map[string]string{tc.key: tc.value}}}}
+			got, err := r.staticcheckPassFingerprint(context.Background(), ".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got == base {
+				t.Fatalf("changing %s did not change the staticcheck pass key", tc.key)
+			}
+			var gotKey staticcheckPassKey
+			if err := json.Unmarshal([]byte(got), &gotKey); err != nil {
+				t.Fatal(err)
+			}
+			var baseValue, gotValue string
+			switch tc.key {
+			case "GOOS":
+				baseValue, gotValue = baseKey.GOOS, gotKey.GOOS
+			case "GOARCH":
+				baseValue, gotValue = baseKey.GOARCH, gotKey.GOARCH
+			case "CGO_ENABLED":
+				baseValue, gotValue = baseKey.CGOEnabled, gotKey.CGOEnabled
+			case "GOEXPERIMENT":
+				baseValue, gotValue = baseKey.GoExperiment, gotKey.GoExperiment
+			}
+			if baseValue == gotValue || gotValue != tc.value {
+				t.Fatalf("%s key value = %q, base %q; want %q", tc.key, gotValue, baseValue, tc.value)
+			}
+		})
+	}
+}
+
 func TestStaticcheckPassKeyControlsSharedWorktreePasses(t *testing.T) {
 	root := staticcheckRepo(t)
 	writeFilesForStaticcheckTest(t, root, map[string]string{
@@ -658,6 +708,37 @@ func TestStaticcheckExitOneRecordsOnlyCleanFindings(t *testing.T) {
 			_, readErr := os.Stat(record)
 			if tc.wantRecord && readErr != nil || !tc.wantRecord && !errors.Is(readErr, os.ErrNotExist) {
 				t.Fatalf("record existence does not match complete findings pass: want=%v err=%v", tc.wantRecord, readErr)
+			}
+		})
+	}
+}
+
+func TestStaticcheckExitOneDoesNotRecordMixedFindingAndDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name, diagnostic string
+	}{
+		{name: "compile", diagnostic: `{"code":"compile","message":"compile failed","location":{"file":"a.go","line":1}}`},
+		{name: "config", diagnostic: `{"code":"config","message":"invalid configuration","location":{"file":"staticcheck.conf","line":1}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := staticcheckRepo(t)
+			writeFilesForStaticcheckTest(t, root, map[string]string{"a.go": "package test\nfunc f() {\n _ = 2\n}\n"})
+			report := `{"code":"SA4006","message":"finding","location":{"file":"a.go","line":3}}` + "\n" + tc.diagnostic
+			bin := installLoggingStaticcheck(t, filepath.Join(t.TempDir(), "args"), report, "", "1")
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			record := staticcheckVersionRecordForTest(t, root, ".")
+			if err := os.Remove(record); err != nil {
+				t.Fatal(err)
+			}
+			err := (&Runner{Root: root, Config: &config.Config{}, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}).checkStaticcheck(context.Background(), ".")
+			if err == nil {
+				t.Fatal("exit 1 with a finding and a non-SA diagnostic unexpectedly passed")
+			}
+			if errors.Is(err, errStaticcheckFindings) {
+				t.Fatalf("mixed findings and diagnostic were classified as findings only: %v", err)
+			}
+			if _, statErr := os.Stat(record); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("mixed findings and diagnostic recorded a complete pass: stat err=%v", statErr)
 			}
 		})
 	}
