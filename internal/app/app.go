@@ -154,6 +154,15 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 	r.GraftVersion = a.ToolVersion
 	r.NoCache = a.NoCache || a.NoCacheEnv
 	r.Repo, r.LockDir = repo, lockDir(repo)
+	r.InstallGate = func(ctx context.Context) error {
+		if err := a.raiseModulesBeforeGate(ctx, repo, cfg, false); err != nil {
+			return err
+		}
+		if err := r.MarkInstallGateHead(); err != nil {
+			return err
+		}
+		return a.Gate(ctx)
+	}
 	if cfg.TestDB != nil {
 		r.TestDB = func(ctx context.Context) (tasks.TestDB, error) { return a.testDB(ctx, repo, cfg) }
 	}

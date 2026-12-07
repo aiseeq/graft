@@ -101,6 +101,13 @@ type Runner struct {
 	// admitTask overrides heavy-task admission in tests.
 	admitTask func(context.Context, string) (loadgate.Admission, func() error, error)
 	Root      string
+	// InstallGate runs the full application gate before an in-place install.
+	InstallGate       func(context.Context) error
+	installGateOnce   sync.Once
+	installGateErr    error
+	installGateHead   string
+	installCacheMu    sync.Mutex
+	installCacheNoted map[string]bool
 	// Repo is the repository at Root; nil opens it when a step needs it.
 	Repo *gitx.Repo
 	// repoName names the repository in the profiles of its runs, set once;
@@ -2461,8 +2468,21 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		return nil
 	}
 	t := r.task(name)
+	installGraph := hasInstallInGraph(r.Config, name)
 	var key string
-	if t.Cache != nil && !r.NoCache {
+	if t.Cache != nil && installGraph {
+		r.installCacheMu.Lock()
+		if r.installCacheNoted == nil {
+			r.installCacheNoted = make(map[string]bool)
+		}
+		noted := r.installCacheNoted[name]
+		r.installCacheNoted[name] = true
+		r.installCacheMu.Unlock()
+		if !noted {
+			fmt.Fprintf(r.Stderr, "graft: %s: cache ignored: install always runs the gate\n", name)
+		}
+	}
+	if t.Cache != nil && !r.NoCache && !installGraph {
 		k, hit, cerr := r.cached(ctx, name, args)
 		switch {
 		case cerr != nil:
@@ -2500,6 +2520,11 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	}
 	defer func() { err = leaveSnapshot(err) }()
 	t = r.task(name) // the clone's, once the task moved there
+	if hasInstallStep(t) && !r.inGate {
+		if err := r.runInstallGate(ctx); err != nil {
+			return err
+		}
+	}
 	// Before the deps too: one of them may install into the group's paths.
 	if err := r.unlinkWorktreeLinks(name); err != nil {
 		return err
@@ -2532,6 +2557,51 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	}
 	r.done[name] = true
 	return errors.Join(err, release())
+}
+
+func (r *Runner) runInstallGate(ctx context.Context) error {
+	r.installGateOnce.Do(func() {
+		repo, err := r.repo()
+		if err != nil {
+			r.installGateErr = fmt.Errorf("install: opening repository for gate: %w", err)
+			return
+		}
+		head, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
+		if err != nil {
+			r.installGateErr = fmt.Errorf("install: reading HEAD before gate: %w", err)
+			return
+		}
+		r.installGateHead = strings.TrimSpace(head)
+		if r.snapshotHead == "" && r.InstallGate != nil {
+			r.installGateErr = r.InstallGate(ctx)
+			return
+		}
+		_, err = r.WaitGateRush(ctx)
+		if err != nil {
+			r.installGateErr = err
+			return
+		}
+		prior := r.inGate
+		r.inGate = true
+		r.installGateErr = r.Gate(ctx)
+		r.inGate = prior
+	})
+	return r.installGateErr
+}
+
+// MarkInstallGateHead records the tree after an application pre-gate action
+// such as raising modules, immediately before the full gate starts.
+func (r *Runner) MarkInstallGateHead() error {
+	repo, err := r.repo()
+	if err != nil {
+		return fmt.Errorf("install: opening repository for gate: %w", err)
+	}
+	head, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return fmt.Errorf("install: reading HEAD before gate: %w", err)
+	}
+	r.installGateHead = strings.TrimSpace(head)
+	return nil
 }
 
 // task is the named task as it runs: heavy when graft exec --heavy asked so.
@@ -5560,6 +5630,15 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 		return fmt.Errorf("install: reading HEAD: %w", err)
 	}
 	head = strings.TrimSpace(head)
+	if r.installGateHead != "" {
+		status, statusErr := repo.Git("status", "--porcelain")
+		if statusErr != nil {
+			return fmt.Errorf("install: checking tree after gate: %w", statusErr)
+		}
+		if head != r.installGateHead || strings.TrimSpace(status) != "" {
+			return errors.New("install: the tree changed after the gate")
+		}
+	}
 	candidates := make([]installCandidate, 0, len(files))
 	for _, file := range files {
 		candidate, err := prepareInstall(ctx, repo, head, file, s.Install.To)

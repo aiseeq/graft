@@ -73,7 +73,7 @@ commit:
   conventional: true             # default false: graft commit refuses a subject that is not Conventional Commits
   local_branches: ['nightly/*']  # a plain git commit on these passes the hook after the checks: no gate, version or push
 modules:
-  latest: [github.com/someone/, example.org/team/] # raise these modules before graft commit and graft gate
+  latest: [github.com/someone/, example.org/team/] # raise these modules before graft release and install
 remote_heavy:
   host: pc
   up: [scripts/remote.sh, up]
@@ -106,7 +106,7 @@ after the checks (secrets, large files), without the gate and the version
 bump, and nothing is pushed. Merging the branch brings the gate (see Hooks).
 
 `modules.latest` lists Go module and npm git repository path prefixes. Before
-`graft commit` runs its gate and before a manual `graft gate`, graft raises
+`graft release` and before an install task builds a binary, graft raises
 matching Go requirements in tracked `go.mod` files to the latest versions
 visible through the user's Go proxy settings, then tidies the module and
 refreshes an existing vendor tree. Set `modules.foreign_go: true` in the user
@@ -122,7 +122,9 @@ candidates. A failed foreign Go raise, a downgrade of an existing requirement,
 or a change to the `go` or `toolchain` directive is rolled back with its
 `go.sum` changes and reported as a warning, while raises of `modules.latest`
 remain. A `vendor/modules.txt` tree skips the foreign Go raise with a warning.
-Set `GRAFT_MODULES_HOLD=1` to skip all raises during `graft gate`. Graft also
+Set `GRAFT_MODULES_HOLD=1` to skip the raise during `graft release` and
+install. `graft gate` checks the current tree and does not raise modules.
+Graft also
 raises npm dependencies in `package.json` whose
 git URL is under one of those prefixes and ends in a `#vX.Y.Z` semver tag; npm
 ranges, shorthand specs, branches, and commit hashes stay as they are. When a
@@ -148,7 +150,7 @@ On matching branches graft leaves module requirements alone and reports
 Offline or otherwise unknown latest versions produce a warning and leave that
 dependency alone. If a raised version makes the gate fail, the commit stops
 and the raised files stay in the work tree for repair. `GRAFT_MODULES_HOLD=1`
-skips raises only during `graft gate`; to defer raises during `graft commit`,
+skips raises during release and install; to defer raises during `graft commit`,
 add the branch to `modules.hold_branches` or disable `modules.foreign_go` in
 the user config. Without
 `modules.latest` or `modules.foreign_go`, module versions are left alone.

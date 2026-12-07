@@ -160,7 +160,7 @@ func moduleFiles(t *testing.T, root string) (goMod, goSum []byte) {
 	return goMod, goSum
 }
 
-func TestGateModulesHold(t *testing.T) {
+func TestGateDoesNotRaiseModulesAndHoldHasNoEffect(t *testing.T) {
 	root, _ := modulesHoldProject(t)
 	useNewerModuleTags(t)
 	beforeMod, beforeSum := moduleFiles(t, root)
@@ -169,8 +169,8 @@ func TestGateModulesHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GRAFT_MODULES_HOLD", "1")
-	var out bytes.Buffer
-	if err := (&App{Dir: root, Stdout: &out, Stderr: io.Discard}).Gate(context.Background()); err != nil {
+	var out, stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: &out, Stderr: &stderr}).Gate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	afterMod, afterSum := moduleFiles(t, root)
@@ -180,41 +180,41 @@ func TestGateModulesHold(t *testing.T) {
 	if afterPackage, err := os.ReadFile(filepath.Join(root, "package.json")); err != nil || !bytes.Equal(afterPackage, beforePackage) {
 		t.Fatalf("gate changed package.json: %q -> %q, err %v", beforePackage, afterPackage, err)
 	}
-	if !strings.HasPrefix(out.String(), "graft: modules.latest: held by GRAFT_MODULES_HOLD\n") {
-		t.Fatalf("gate output = %q, want held modules line", out.String())
+	if !strings.HasPrefix(stderr.String(), "graft: GRAFT_MODULES_HOLD has no effect: graft gate no longer raises modules\n") {
+		t.Fatalf("gate output = %q, want no effect line", stderr.String())
 	}
 }
 
-func TestGateRaisesModulesWithoutHold(t *testing.T) {
+func TestGateDoesNotRaiseModulesWithoutHold(t *testing.T) {
 	root, _ := modulesHoldProject(t)
 	useNewerModuleTags(t)
 	t.Setenv("GRAFT_MODULES_HOLD", "false")
-	var out bytes.Buffer
-	if err := (&App{Dir: root, Stdout: &out, Stderr: io.Discard}).Gate(context.Background()); err != nil {
+	var out, stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: &out, Stderr: &stderr}).Gate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	goMod, _ := moduleFiles(t, root)
-	if !bytes.Contains(goMod, []byte("example.com/own/lib v1.1.0")) {
-		t.Fatalf("go.mod = %q, want raised module v1.1.0", goMod)
+	if bytes.Contains(goMod, []byte("example.com/own/lib v1.1.0")) {
+		t.Fatalf("gate raised go.mod: %q", goMod)
 	}
 	packageJSON, err := os.ReadFile(filepath.Join(root, "package.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(packageJSON, []byte("#v1.1.0")) {
-		t.Fatalf("package.json = %q, want raised npm git tag v1.1.0", packageJSON)
+	if bytes.Contains(packageJSON, []byte("#v1.1.0")) {
+		t.Fatalf("gate raised package.json: %q", packageJSON)
 	}
 }
 
-func TestGateRejectsInvalidModulesHold(t *testing.T) {
+func TestGateIgnoresInvalidModulesHold(t *testing.T) {
 	root, _ := modulesHoldProject(t)
 	t.Setenv("GRAFT_MODULES_HOLD", "not-a-bool")
-	var out bytes.Buffer
-	if err := (&App{Dir: root, Stdout: &out, Stderr: io.Discard}).Gate(context.Background()); err == nil || !strings.Contains(err.Error(), "GRAFT_MODULES_HOLD") {
-		t.Fatalf("gate error = %v, want invalid GRAFT_MODULES_HOLD", err)
+	var out, stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: &out, Stderr: &stderr}).Gate(context.Background()); err != nil {
+		t.Fatalf("gate: %v", err)
 	}
-	if out.Len() != 0 {
-		t.Fatalf("gate output = %q, want empty", out.String())
+	if !strings.Contains(stderr.String(), "GRAFT_MODULES_HOLD has no effect") {
+		t.Fatalf("gate output = %q, want no effect line", stderr.String())
 	}
 	goMod, goSum := moduleFiles(t, root)
 	if !bytes.Equal(goMod, []byte("module example.com/projectA\n\ngo 1.24\n\nrequire example.com/own/lib v1.0.0\n")) || len(goSum) != 0 {
@@ -236,5 +236,33 @@ func TestCommitIgnoresInvalidModulesHold(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "graft: warning: GRAFT_MODULES_HOLD is ignored by commit\n") {
 		t.Fatalf("commit warning = %q", stderr.String())
+	}
+}
+
+func TestRaiseModulesCreatesAndGatesDependencyCommit(t *testing.T) {
+	root, _ := modulesHoldProject(t)
+	useNewerModuleTags(t)
+	t.Setenv("GRAFT_MODULES_HOLD", "false")
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
+	repo, cfg, err := app.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := repo.Git("rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.raiseModules(context.Background(), repo, cfg, false); err != nil {
+		t.Fatalf("raise modules: %v", err)
+	}
+	if got, err := repo.Git("log", "-1", "--format=%s"); err != nil || strings.TrimSpace(got) != "build(deps): raise modules" {
+		t.Fatalf("raise commit = %q, err %v", got, err)
+	}
+	if got, err := repo.Git("rev-parse", "HEAD^"); err != nil || strings.TrimSpace(got) != strings.TrimSpace(h) {
+		t.Fatalf("raise parent = %q, err %v; want %s", got, err, strings.TrimSpace(h))
+	}
+	goMod, _ := moduleFiles(t, root)
+	if !bytes.Contains(goMod, []byte("example.com/own/lib v1.1.0")) {
+		t.Fatalf("raised go.mod = %q", goMod)
 	}
 }

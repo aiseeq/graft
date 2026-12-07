@@ -2,11 +2,14 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -272,6 +275,9 @@ func (a *App) Release(ctx context.Context, opts ReleaseOptions) error {
 			return err
 		}
 	}
+	if cfg.Version.Mode == config.ModeGitTag {
+		return a.releaseGitTag(ctx, repo, cfg, opts)
+	}
 	return a.withLock(ctx, repoLock(repo), cfg, "graft release", func() error {
 		err := releaseAuthorsThen(repo, cfg, func() error {
 			return a.releaseLocked(ctx, repo, cfg, opts)
@@ -281,6 +287,53 @@ func (a *App) Release(ctx context.Context, opts ReleaseOptions) error {
 		}
 		return err
 	})
+}
+
+func (a *App) releaseGitTag(ctx context.Context, repo *gitx.Repo, cfg *config.Config, opts ReleaseOptions) error {
+	err := releaseAuthorsThen(repo, cfg, func() error {
+		if err := a.raiseModulesBeforeGate(ctx, repo, cfg, false); err != nil {
+			return err
+		}
+		for range 3 {
+			var before releaseGateMark
+			if err := a.withLock(ctx, repoLock(repo), cfg, "graft release", func() error {
+				clean, err := repo.IsClean()
+				if err != nil {
+					return fmt.Errorf("checking clean tree: %w", err)
+				}
+				if !clean {
+					return errors.New("the work tree is dirty; run graft commit first")
+				}
+				before, err = releaseMark(ctx, repo)
+				return err
+			}); err != nil {
+				return err
+			}
+			if err := a.Gate(ctx); err != nil {
+				return err
+			}
+			matched := false
+			if err := a.withLock(ctx, repoLock(repo), cfg, "graft release", func() error {
+				after, err := releaseMark(ctx, repo)
+				if err != nil {
+					return err
+				}
+				if before != after {
+					return nil
+				}
+				matched = true
+				return a.releaseLocked(ctx, repo, cfg, opts)
+			}); err != nil {
+				return err
+			}
+			if matched {
+				a.warnInstallFreshness(ctx, repo, cfg)
+				return nil
+			}
+		}
+		return errors.New("graft release: HEAD or its environment keep changing; run graft release again")
+	})
+	return err
 }
 
 func releaseAuthorsThen(repo *gitx.Repo, cfg *config.Config, run func() error) error {
@@ -324,9 +377,6 @@ func (a *App) releaseLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Co
 	if err != nil {
 		return err
 	}
-	if err := requirePublished(repo, remotes); err != nil {
-		return err
-	}
 	branch, err := repo.Branch()
 	if err != nil && !errors.Is(err, gitx.ErrDetachedHead) {
 		return err
@@ -336,11 +386,58 @@ func (a *App) releaseLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Co
 			return err
 		}
 	}
+	if err := requirePublished(repo, remotes); err != nil {
+		return err
+	}
 	if _, err := repo.Git("tag", "-a", tag, "-m", tag); err != nil {
 		return err
 	}
 	a.printf("tagged %s", tag)
 	return a.push(repo, remotes, []string{"refs/tags/" + tag}, false, hasConfiguredFreeze(cfg))
+}
+
+type releaseGateMark struct {
+	head, tree, config, goEnv string
+	clean                     bool
+}
+
+func releaseMark(ctx context.Context, repo *gitx.Repo) (releaseGateMark, error) {
+	var mark releaseGateMark
+	var err error
+	mark.head, err = repo.Git("rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return mark, fmt.Errorf("reading HEAD: %w", err)
+	}
+	mark.head = strings.TrimSpace(mark.head)
+	mark.tree, err = repo.Git("rev-parse", "HEAD^{tree}")
+	if err != nil {
+		return mark, fmt.Errorf("reading HEAD tree: %w", err)
+	}
+	mark.tree = strings.TrimSpace(mark.tree)
+	data, err := os.ReadFile(filepath.Join(repo.Root, config.FileName))
+	if err != nil {
+		return mark, fmt.Errorf("reading %s: %w", config.FileName, err)
+	}
+	sum := sha256.Sum256(data)
+	mark.config = fmt.Sprintf("%x", sum)
+	cmd := exec.CommandContext(ctx, "go", "env", "-json")
+	cmd.Dir = repo.Root
+	out, err := cmd.Output()
+	if err != nil {
+		return mark, fmt.Errorf("go env -json: %w", err)
+	}
+	// Go 1.26 includes a fresh temporary go-buildNNNN path in GOGCCFLAGS
+	// on every invocation. It is an execution scratch path, not a change in
+	// the environment being marked.
+	out = regexp.MustCompile(`(/go-build)[0-9]+`).ReplaceAll(out, []byte(`${1}`))
+	sum = sha256.Sum256(out)
+	mark.goEnv = fmt.Sprintf("%x", sum)
+	status, err := repo.Git("status", "--porcelain")
+	if err != nil {
+		return mark, fmt.Errorf("checking git status: %w", err)
+	}
+	mark.clean = strings.TrimSpace(status) == ""
+	return mark, nil
 }
 
 // handleFileRelease dispatches file-mode releases that create a version commit.
@@ -643,6 +740,9 @@ func (a *App) releaseFileCommitLocked(ctx context.Context, repo *gitx.Repo, cfg 
 	if !clean {
 		return errors.New("the work tree is dirty; run graft commit first")
 	}
+	if err := a.raiseModulesBeforeGate(ctx, repo, cfg, true); err != nil {
+		return err
+	}
 	released, err := releasedAs(repo, cfg.Version.TagPrefix)
 	if err != nil {
 		return err
@@ -681,9 +781,7 @@ func (a *App) releaseFileCommitLocked(ctx context.Context, repo *gitx.Repo, cfg 
 	if cfg.Ticket != nil && !config.BranchMatches(cfg.Ticket.Skip, branch) {
 		msg = commitmessage.WithKey(msg, commitmessage.BranchKey(branch, cfg.Ticket.Regexp))
 	}
-	// The release commit carries the version files only: it ships the code
-	// that was committed and gated, so its own modules are not raised here
-	// (the next graft commit raises them), and a refusal leaves nothing behind.
+	// Module raises are committed and gated before the release commit.
 	commit := commitPlan{branch: branch, remotes: remotes, message: msg, bump: plan, bumpBeforeGate: true, release: true}
 	return a.commit(ctx, repo, cfg, commit)
 }
@@ -1210,14 +1308,8 @@ func (a *App) Gate(ctx context.Context) error {
 				base, note = gateBase(repo, cfg, "")
 				runner.GateBase = base
 			}
-			// A detached HEAD names no branch to hold the modules on: they are raised
-			// as on any work branch.
-			branch, err := repo.Branch()
-			if err != nil && !errors.Is(err, gitx.ErrDetachedHead) {
-				return err
-			}
-			if err := a.raiseGateModules(ctx, repo, cfg, branch); err != nil {
-				return err
+			if _, ok := os.LookupEnv("GRAFT_MODULES_HOLD"); ok {
+				fmt.Fprintln(a.Stderr, "graft: GRAFT_MODULES_HOLD has no effect: graft gate no longer raises modules")
 			}
 			if note != "" {
 				fmt.Fprintln(a.Stdout, note)
@@ -1239,18 +1331,6 @@ func (a *App) Gate(ctx context.Context) error {
 		return err
 	}
 	return errors.New("unreachable gate retry state")
-}
-
-func (a *App) raiseGateModules(ctx context.Context, repo *gitx.Repo, cfg *config.Config, branch string) error {
-	held, err := modulesHoldEnabled()
-	if err != nil {
-		return err
-	}
-	if held {
-		a.printf("modules.latest: held by GRAFT_MODULES_HOLD")
-		return nil
-	}
-	return a.raiseOwnModules(ctx, repo, cfg, branch)
 }
 
 func modulesHoldEnabled() (bool, error) {

@@ -40,6 +40,36 @@ func hasInstallStep(t *config.Task) bool {
 	return slices.ContainsFunc(t.Run, func(s config.Step) bool { return s.Install != nil })
 }
 
+// hasInstallInGraph reports whether a task, any dependency, or any nested
+// task step installs a file.
+func hasInstallInGraph(cfg *config.Config, name string) bool {
+	seen := make(map[string]bool)
+	var visit func(string) bool
+	visit = func(name string) bool {
+		if seen[name] {
+			return false
+		}
+		seen[name] = true
+		t := cfg.Tasks[name]
+		if t == nil {
+			return false
+		}
+		if hasInstallStep(t) {
+			return true
+		}
+		if slices.ContainsFunc(t.Deps, visit) {
+			return true
+		}
+		for _, step := range t.Run {
+			if step.Task != "" && visit(step.Task) {
+				return true
+			}
+		}
+		return false
+	}
+	return visit(name)
+}
+
 // enterInstallSnapshot runs a task with an install step, its deps included,
 // in a clean clone of HEAD when the main worktree has uncommitted changes,
 // untracked files among them: what it builds and installs then comes from
@@ -65,9 +95,6 @@ func (r *Runner) enterInstallSnapshot(name string, t *config.Task) (leave func(e
 	if err != nil {
 		return nil, fmt.Errorf("install: opening repository: %w", err)
 	}
-	if filepath.Clean(repo.GitDir) != filepath.Clean(repo.CommonDir) {
-		return none, nil
-	}
 	hasHead, err := repo.HasHead()
 	if err != nil {
 		return nil, fmt.Errorf("install: reading HEAD: %w", err)
@@ -92,8 +119,10 @@ func (r *Runner) enterInstallSnapshot(name string, t *config.Task) (leave func(e
 		return nil, fmt.Errorf("install: %w", err)
 	}
 	if why != "" {
-		fmt.Fprintf(r.Stderr, "graft: %s: the tree has uncommitted changes, and HEAD %s is not built in a clean clone: %s\n", name, shortRevision(head), why)
-		return none, nil
+		return nil, fmt.Errorf("install: the tree has uncommitted changes and HEAD cannot be built in a clean clone: %s; commit or clean the tree", why)
+	}
+	if filepath.Clean(repo.GitDir) != filepath.Clean(repo.CommonDir) {
+		return nil, fmt.Errorf("install: the tree has uncommitted changes and HEAD cannot be built in a clean clone: linked worktree; commit or clean the tree")
 	}
 	sweepClones(r.Stderr)
 	root, owner, remove, err := cloneHead(repo, head)
