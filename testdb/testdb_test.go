@@ -174,6 +174,44 @@ func TestConnectGivesAnIsolatedCopy(t *testing.T) {
 	}
 }
 
+func TestConnectConnStringNamesCopy(t *testing.T) {
+	source(t, 1)
+	pool := Connect(t)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, "INSERT INTO items VALUES (2)"); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := pgx.Connect(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	var count int
+	if err := conn.QueryRow(ctx, "SELECT count(*) FROM items WHERE id = 2").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Errorf("a connection from the pool's ConnString sees %d inserted rows, want 1", count)
+	}
+
+	db, err := fromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceConn, err := pgx.Connect(ctx, db.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sourceConn.Close(context.WithoutCancel(ctx))
+	if err := sourceConn.QueryRow(ctx, "SELECT count(*) FROM items WHERE id = 2").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Errorf("the source contains %d rows inserted into the copy, want 0", count)
+	}
+}
+
 func TestConnectPassesUnboundedContextToPing(t *testing.T) {
 	source(t, 1)
 	oldPing := connectPing

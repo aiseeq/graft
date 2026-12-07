@@ -485,8 +485,14 @@ func Connect(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatalf("testdb: %v", err)
 	}
-	cfg := db.base.Copy()
-	cfg.ConnConfig.Database = db.newCopy(t)
+	dsn, err := databaseDSN(db.dsn, db.newCopy(t))
+	if err != nil {
+		t.Fatalf("testdb: %v", err)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("testdb: %v", err)
+	}
 	pool, err := connectCopy(t.Context(), cfg, t.Logf)
 	if err != nil {
 		t.Fatalf("testdb: %v", err)
