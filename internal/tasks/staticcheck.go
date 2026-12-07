@@ -411,7 +411,7 @@ func (r *Runner) staticcheckVersionState(ctx context.Context, module string) (st
 func (r *Runner) staticcheckPassFingerprint(ctx context.Context, module string) (string, error) {
 	env := os.Environ()
 	for key, value := range r.Config.GoVet.Env {
-		env = setEnv(env, key, value)
+		env = envx.Set(env, key, value)
 	}
 	dir := filepath.Join(r.Root, filepath.FromSlash(module))
 	goEnv, err := goEnvOutput(ctx, dir, env, "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOFLAGS")
