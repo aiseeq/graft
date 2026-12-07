@@ -187,6 +187,7 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 func (a *App) gate(ctx context.Context, repo *gitx.Repo, cfg *config.Config) error {
 	a.warnStaleWorktreeLinks(repo, cfg)
 	r := a.runner(repo, cfg)
+	defer r.Close()
 	var note string
 	r.GateBase, note = gateBase(repo, cfg, "HEAD")
 	if note != "" {

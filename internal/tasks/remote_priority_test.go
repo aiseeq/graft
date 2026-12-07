@@ -41,6 +41,7 @@ func TestWouldWaitTakesThePriorityQueueView(t *testing.T) {
 		}
 		asked = ""
 		r := NewRunner(t.TempDir(), &config.Config{}, io.Discard, io.Discard)
+		t.Cleanup(func() { _ = r.Close() })
 		r.Load = func() (userconfig.MachineLoad, error) { return userconfig.MachineLoad{Threads: 1}, nil }
 		if _, err := r.wouldWait(context.Background(), "build"); err != nil {
 			t.Fatal(err)

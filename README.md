@@ -151,8 +151,9 @@ Offline or otherwise unknown latest versions produce a warning and leave that
 dependency alone. Release and install raise modules in a temporary worktree
 and gate the resulting dependency commit before advancing the main branch. If
 that gate fails, the raise is discarded, `graft: modules not raised` is
-reported, and the operation continues on the original commit. `graft gate`
-does not raise modules. `GRAFT_MODULES_HOLD=1`
+reported, and the operation continues on the original commit; a release then
+runs its full gate on that commit before publishing. `graft gate` does not
+raise modules. `GRAFT_MODULES_HOLD=1`
 skips raises during release and install; to defer raises during `graft commit`,
 add the branch to `modules.hold_branches` or disable `modules.foreign_go` in
 the user config. Without
@@ -934,8 +935,8 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 | `graft commit --minor` / `--major` | same with a minor / major bump (version mode `file` only) |
 | `graft commit -F msg.txt` / `-F -` | message from a file / from stdin, byte for byte |
 | `graft amend [--reset-author]` | lock, stage work before the gate, checks, gate, stage paths changed since the amended commit's parent (including the amended commit's files), `ticket.required` on the whole amended commit, checks, `git commit --amend --no-edit`, no push; `--reset-author` sets the author to the current Git identity and permits an author-only amend on a clean tree; without it, a clean tree is refused; restores the original index if the gate or a later step fails or the gate leaves the amended commit as its parent has it, and refuses a commit that is already on a remote unless only on branches in `push.force_with_lease` |
-| `graft release` | check authors and committers of commits not included in any reachable version tag against `release.authors` when set; refuse a HEAD no remote has yet; push the current branch to the remotes whose branch lacks HEAD (one fast-forwarded to pushed work), tag HEAD with the version, push the tag to every remote |
-| `graft release --patch` / `--minor` / `--major` | in version mode `file`, bump, commit and tag that version in one step: on a clean tree whose HEAD carries no version tag yet, the commit holds only the version files (no module raise) and needs no work item; in `git-tag` mode `--patch` is the default |
+| `graft release` | check authors and committers of commits not included in any reachable version tag against `release.authors` when set; raise modules in a separate commit when configured; run the full gate before publishing; refuse a HEAD no remote has yet; push the current branch to the remotes whose branch lacks HEAD (one fast-forwarded to pushed work), tag HEAD with the version, push the tag to every remote |
+| `graft release --patch` / `--minor` / `--major` | in version mode `file`, bump, commit and tag that version in one step: on a clean tree whose HEAD carries no version tag yet, the release commit holds only the version files and needs no work item; release raises modules first, in a separate preceding commit when configured. In `git-tag` mode `--patch` is the default |
 | `graft release --version X.Y.Z` | choose the exact next tag (version mode `git-tag` only) |
 | `graft version` | print the project version |
 | `graft version bump [--minor\|--major]` | raise the version in the version file and its synced files without committing, for a script that folds the bump into its own commit or `graft amend`; `graft commit` raises it again, so a merged work branch is released with `graft release --minor` |
@@ -1524,11 +1525,21 @@ dotenv_sets:                   # key lists several tasks and services share
   does not embed VCS metadata there; install it from the main worktree after
   merging.
 
+  Before an install step, graft runs the full gate. A task with `cache:` in
+  its dependency graph that includes an install step does not use that cache;
+  it prints `graft: <task>: cache ignored: install always runs the gate`.
+  After the gate, graft checks that the build tree still has the same HEAD and
+  no uncommitted changes. If a step changed it, install fails with
+  `install: the tree changed after the gate` and leaves the installed files
+  untouched.
+
   When the main worktree has uncommitted changes, untracked files among
-  them, a task with an install step runs, its deps included, in a clean
-  local clone of HEAD under the temporary directory (its objects hard
-  links, or copies on another file system: some 35 MB and a tenth of a
-  second for graft itself), shared by install tasks until the Runner finishes:
+  them, the task that has the install step and the dependencies and nested
+  tasks it needs run in a clean local clone of HEAD under the temporary
+  directory (its objects hard links, or copies on another file system: some
+  35 MB and a tenth of a second for graft itself). Other tasks in the outer
+  task's graph run in the main tree. The clone is shared by install tasks and
+  later `Runner.Run` calls until the Runner finishes:
   graft
   prints `graft: <task>: the tree has uncommitted changes; building HEAD
   <sha> in a clean clone (what its steps write there goes with it)`, and
@@ -1540,8 +1551,8 @@ dotenv_sets:                   # key lists several tasks and services share
   the clone as `PWD`, and what they write relative to it is gone with the
   clone. Files git ignores (generated ones, `.env`, `worktree.copy`) are not
   in the clone: a build that needs them fails naming the clone of HEAD;
-  commit what it needs or clean the tree. The deps run again in the clone,
-  without the task cache and only on this machine, whatever `GRAFT_HEAVY`
+  commit what it needs or clean the tree. The install task's deps run in the
+  clone without the task cache and only on this machine, whatever `GRAFT_HEAVY`
   says (the `remote_heavy` host has no clone; a graft a step starts, a
   pilot's gate, places its own tasks as it would without the clone); the
   task's
@@ -3703,6 +3714,12 @@ absent from the remote is not pushed. A remote branch that moved past HEAD
 since the last fetch is not known to hold HEAD: its push is rejected. A failed
 branch push leaves no tag: when the remote rejected it, fetch, bring the branch
 up to date and release again.
+In `git-tag` mode, release runs the full gate before pushing or tagging. It
+records HEAD and the tree and environment inputs, then checks them again under
+the release lock. If they changed during the gate, it retries up to three
+times; after three changing attempts it asks you to run release again. A red
+gate never pushes or creates a tag. In `file` mode, the gate runs as part of
+the release commit before its branch is pushed.
 
 ### Checks
 

@@ -15,9 +15,37 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 	"golang.org/x/mod/modfile"
 )
+
+func TestCheckLocalReplacesReadsGoModFromHead(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "projectA")
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projectA\n\ngo 1.22\n\nreplace example.com/m => ./sub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sub", "go.mod"), []byte("module example.com/m\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "add", "-A")
+	gittest.Run(t, root, "commit", "-q", "-m", "projectA")
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projectA\n\ngo 1.22\n\nreplace example.com/m => ../m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckLocalReplacesOutsideRoot(repo); err != nil {
+		t.Fatalf("working tree edit changed the HEAD check: %v", err)
+	}
+}
 
 func TestForeignRaiseRetriesVersionConflictAndLogsResolvedVersions(t *testing.T) {
 	root, modPath, env := makeForeignProxyFixture(t)

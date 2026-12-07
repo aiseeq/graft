@@ -87,8 +87,12 @@ func (c *Config) validateCache() error {
 		if t.Cache == nil {
 			continue
 		}
-		if effect := c.sideEffect(name, map[string]bool{}); effect != "" {
-			return fmt.Errorf("tasks.%s.cache: %s; cache only checks that change nothing outside the work tree", name, effect)
+		// Tasks that reach an install step always run the gate and bypass the
+		// task cache, so cache side effects cannot be skipped by a hit.
+		if !c.graphHasInstall(name, map[string]bool{}) {
+			if effect := c.sideEffect(name, map[string]bool{}); effect != "" {
+				return fmt.Errorf("tasks.%s.cache: %s; cache only checks that change nothing outside the work tree", name, effect)
+			}
 		}
 		if len(t.Cache.Paths) == 0 {
 			if t.Cache.Paths != nil {
@@ -118,6 +122,28 @@ func (c *Config) validateCache() error {
 		}
 	}
 	return nil
+}
+
+func (c *Config) graphHasInstall(name string, seen map[string]bool) bool {
+	if seen[name] {
+		return false
+	}
+	seen[name] = true
+	t := c.Tasks[name]
+	if t == nil {
+		return false
+	}
+	for _, step := range t.Run {
+		if step.Install != nil {
+			return true
+		}
+	}
+	for _, ref := range t.Refs() {
+		if c.graphHasInstall(ref, seen) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Config) validateCachePathRefs(root, name string, seen map[string]bool) error {

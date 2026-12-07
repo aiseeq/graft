@@ -28,6 +28,7 @@ func TestTaskConfirmChecksNoNewPrivs(t *testing.T) {
 		r := NewRunner(t.TempDir(), &config.Config{Tasks: map[string]*config.Task{
 			"projectA": {Confirm: "sudo", Run: []config.Step{{Argv: []string{"/bin/true"}}}},
 		}}, io.Discard, io.Discard)
+		defer r.Close()
 		r.ConfirmTask = func(context.Context, string, io.Writer) error {
 			t.Fatal("confirmation was called under no_new_privs")
 			return nil

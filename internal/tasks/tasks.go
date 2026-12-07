@@ -247,6 +247,9 @@ type Runner struct {
 	// snapshotHead is the commit whose clean clone Root is while a task
 	// with an install step runs there (enterInstallSnapshot), "" otherwise.
 	snapshotHead string
+	// installSnapshots serializes creation, activation and removal of the one
+	// clean install snapshot retained across tasks and Run calls.
+	installSnapshots installSnapshots
 	// snapshotOwner is the clone's locked owner file, passed to every step
 	// so that the lock outlives graft while a step lives (cloneOwnerFile).
 	snapshotOwner *os.File
@@ -362,6 +365,21 @@ func NewRunner(root string, cfg *config.Config, stdout, stderr io.Writer) *Runne
 		Load:    userconfig.LoadSettings,
 		Limits:  func() (userconfig.LimitSelection, error) { return userconfig.LimitSettingsFor(cfg.Limits) },
 	}
+}
+
+// Close removes the clean install snapshot, if this runner made one.
+func (r *Runner) Close() error {
+	r.installSnapshots.mu.Lock()
+	defer r.installSnapshots.mu.Unlock()
+	if r.installSnapshots.snapshot == nil {
+		return nil
+	}
+	snapshot := r.installSnapshots.snapshot
+	r.installSnapshots.snapshot = nil
+	if err := snapshot.remove(); err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s not removed: %v\n", snapshot.path, err)
+	}
+	return nil
 }
 
 // GoVetSource is how the implicit go vet step of a Go project's gate reads in
@@ -2325,11 +2343,6 @@ func (r *Runner) Run(ctx context.Context, name string, args []string) (err error
 		r.execHeavyTask = name
 		defer func() { r.execHeavyTask = "" }()
 	}
-	leaveSnapshot, err := r.enterInstallSnapshot(name, t)
-	if err != nil {
-		return err
-	}
-	defer func() { err = leaveSnapshot(err) }()
 	return r.run(ctx, name, args)
 }
 
@@ -2395,21 +2408,6 @@ func (r *Runner) RunDeps(ctx context.Context, deps []string) error {
 // RunDepsWithAdvisory runs dependencies in order and lets onAdvisory handle
 // selected task failures without stopping later dependencies.
 func (r *Runner) RunDepsWithAdvisory(ctx context.Context, deps []string, onAdvisory func(string, error) bool) (err error) {
-	var leaveSnapshot func(error) error
-	for _, name := range deps {
-		if hasInstallInGraph(r.Config, name) {
-			t := r.Config.Tasks[name]
-			var err error
-			leaveSnapshot, err = r.enterInstallSnapshot(name, t)
-			if err != nil {
-				return err
-			}
-			break
-		}
-	}
-	if leaveSnapshot != nil {
-		defer func() { err = leaveSnapshot(err) }()
-	}
 	for _, d := range deps {
 		if err := r.run(ctx, d, nil); err != nil && (onAdvisory == nil || !onAdvisory(d, err)) {
 			return err
@@ -2488,35 +2486,18 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		return nil
 	}
 	t := r.task(name)
-	installGraph := hasInstallInGraph(r.Config, name)
-	var key string
-	if t.Cache != nil && installGraph {
-		r.installCacheMu.Lock()
-		if r.installCacheNoted == nil {
-			r.installCacheNoted = make(map[string]bool)
-		}
-		noted := r.installCacheNoted[name]
-		r.installCacheNoted[name] = true
-		r.installCacheMu.Unlock()
-		if !noted {
-			fmt.Fprintf(r.Stderr, "graft: %s: cache ignored: install always runs the gate\n", name)
-		}
+	key, hit, cacheErr := r.taskCache(ctx, name, args, t)
+	if cacheErr != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: not looked up in the cache, running: %v\n", name, cacheErr)
 	}
-	if t.Cache != nil && !r.NoCache && !installGraph {
-		k, hit, cerr := r.cached(ctx, name, args)
-		switch {
-		case cerr != nil:
-			fmt.Fprintf(r.Stderr, "graft: %s: not looked up in the cache, running: %v\n", name, cerr)
-		case hit:
-			if r.inGate {
-				r.cacheHitMu.Lock()
-				r.gateCacheHit = true
-				r.cacheHitMu.Unlock()
-			}
-			r.done[name] = true
-			return nil
+	if hit {
+		if r.inGate {
+			r.cacheHitMu.Lock()
+			r.gateCacheHit = true
+			r.cacheHitMu.Unlock()
 		}
-		key = k
+		r.done[name] = true
+		return nil
 	}
 	var spans []stats.WaitSpan
 	if r.heavyGraph(name, t) {
@@ -2534,34 +2515,77 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 			r.keep(ctx, key, name, args, use)
 		}
 	}()
-	leaveSnapshot, err := r.enterInstallSnapshot(name, t)
+	ctx, t, leaveSnapshot, err := r.prepareTaskRun(ctx, name, t)
 	if err != nil {
+		if leaveSnapshot != nil {
+			err = leaveSnapshot(err)
+		}
 		return err
 	}
 	defer func() { err = leaveSnapshot(err) }()
-	t = r.task(name) // the clone's, once the task moved there
-	if hasInstallStep(t) && !r.inGate {
-		if err := r.runInstallGate(ctx); err != nil {
-			return err
-		}
-	}
-	// Before the deps too: one of them may install into the group's paths.
-	if err := r.unlinkWorktreeLinks(name); err != nil {
-		return err
-	}
-	if err := r.RunDeps(ctx, t.Deps); err != nil {
-		return err
-	}
-	if t.Confirm == "sudo" {
-		if err := r.Confirm(ctx, name, false); err != nil {
-			return err
-		}
-	}
 	leave, err := r.placeTask(ctx, f, name, t, args)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, leave()) }()
+	return r.runTaskSteps(ctx, name, args, t)
+}
+
+func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *config.Task) (string, bool, error) {
+	installGraph := hasInstallInGraph(r.Config, name)
+	if t.Cache != nil && installGraph {
+		r.installCacheMu.Lock()
+		if r.installCacheNoted == nil {
+			r.installCacheNoted = make(map[string]bool)
+		}
+		noted := r.installCacheNoted[name]
+		r.installCacheNoted[name] = true
+		r.installCacheMu.Unlock()
+		if !noted {
+			fmt.Fprintf(r.Stderr, "graft: %s: cache ignored: install always runs the gate\n", name)
+		}
+		return "", false, nil
+	}
+	if t.Cache == nil || r.NoCache {
+		return "", false, nil
+	}
+	key, hit, err := r.cached(ctx, name, args)
+	if err != nil {
+		return "", false, err
+	}
+	return key, hit, nil
+}
+
+func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task) (context.Context, *config.Task, func(error) error, error) {
+	withinSnapshot, _ := ctx.Value(installSnapshotContextKey{}).(bool)
+	leaveSnapshot, err := r.enterInstallSnapshotContext(name, t, withinSnapshot)
+	if err != nil {
+		return ctx, t, nil, err
+	}
+	if !withinSnapshot && r.snapshotHead != "" {
+		ctx = context.WithValue(ctx, installSnapshotContextKey{}, true)
+	}
+	t = r.task(name)
+	if hasInstallStep(t) && !r.inGate {
+		if err := r.runInstallGate(ctx); err != nil {
+			return ctx, t, leaveSnapshot, err
+		}
+	}
+	if err := r.unlinkWorktreeLinks(name); err != nil {
+		return ctx, t, leaveSnapshot, err
+	}
+	if err := r.RunDeps(ctx, t.Deps); err != nil {
+		return ctx, t, leaveSnapshot, err
+	}
+	if t.Confirm == "sudo" {
+		if err := r.Confirm(ctx, name, false); err != nil {
+			return ctx, t, leaveSnapshot, err
+		}
+	}
+	return ctx, t, leaveSnapshot, nil
+}
+
+func (r *Runner) runTaskSteps(ctx context.Context, name string, args []string, t *config.Task) error {
 	release, waited, err := r.lock(ctx, name, t.Lock)
 	r.Waited(WhyLock, waited)
 	if err != nil {

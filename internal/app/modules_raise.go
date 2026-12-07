@@ -28,40 +28,10 @@ func (a *App) raiseModulesBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *
 }
 
 func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Config, alreadyLocked bool) error {
-	if err := ctx.Err(); err != nil {
+	branch, head, needed, err := moduleRaiseBase(ctx, repo)
+	if err != nil || !needed {
 		return err
 	}
-	settings, err := userconfig.ModulesSettings()
-	if err != nil {
-		return err
-	}
-	if len(settings.Latest) == 0 && !settings.ForeignGo {
-		return nil
-	}
-	if held, err := modulesHoldEnabled(); err != nil {
-		return err
-	} else if held {
-		return errors.New("held by GRAFT_MODULES_HOLD")
-	}
-	clean, err := repo.IsClean()
-	if err != nil {
-		return fmt.Errorf("checking clean tree: %w", err)
-	}
-	if !clean {
-		return errors.New("the tree is not clean")
-	}
-	branch, err := repo.Branch()
-	if err != nil && !errors.Is(err, gitx.ErrDetachedHead) {
-		return fmt.Errorf("reading branch: %w", err)
-	}
-	if err := checkLocalGoReplaces(repo); err != nil {
-		return err
-	}
-	h, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
-	if err != nil {
-		return fmt.Errorf("reading HEAD: %w", err)
-	}
-	h = strings.TrimSpace(h)
 	tmp, err := os.MkdirTemp("", "graft-raise-*")
 	if err != nil {
 		return fmt.Errorf("creating temporary directory: %w", err)
@@ -78,7 +48,7 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 			fmt.Fprintf(a.Stderr, "graft: %s not removed: %v\n", tmp, e)
 		}
 	}()
-	if _, err := repo.Git("worktree", "add", "--detach", "--quiet", wtPath, h); err != nil {
+	if _, err := repo.Git("worktree", "add", "--detach", "--quiet", wtPath, head); err != nil {
 		return fmt.Errorf("creating temporary worktree: %w", err)
 	}
 	added = true
@@ -86,20 +56,69 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	if err != nil {
 		return fmt.Errorf("opening temporary worktree: %w", err)
 	}
-	if err := a.raiseOwnModules(ctx, w, cfg, branch); err != nil {
+	r, changed, err := a.commitAndGateRaise(ctx, w, wtPath, cfg, branch)
+	if err != nil || !changed {
 		return err
+	}
+	advance := func() error { return advanceRaisedModules(repo, head, r) }
+	if alreadyLocked {
+		return advance()
+	}
+	return a.withLock(ctx, repoLock(repo), cfg, "dependency update", advance)
+}
+
+func moduleRaiseBase(ctx context.Context, repo *gitx.Repo) (branch, head string, needed bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", false, err
+	}
+	settings, err := userconfig.ModulesSettings()
+	if err != nil {
+		return "", "", false, err
+	}
+	if len(settings.Latest) == 0 && !settings.ForeignGo {
+		return "", "", false, nil
+	}
+	if held, err := modulesHoldEnabled(); err != nil {
+		return "", "", false, err
+	} else if held {
+		return "", "", false, errors.New("held by GRAFT_MODULES_HOLD")
+	}
+	clean, err := repo.IsClean()
+	if err != nil {
+		return "", "", false, fmt.Errorf("checking clean tree: %w", err)
+	}
+	if !clean {
+		return "", "", false, errors.New("the tree is not clean")
+	}
+	branch, err = repo.Branch()
+	if err != nil && !errors.Is(err, gitx.ErrDetachedHead) {
+		return "", "", false, fmt.Errorf("reading branch: %w", err)
+	}
+	if err := gomods.CheckLocalReplacesOutsideRoot(repo); err != nil {
+		return "", "", false, err
+	}
+	h, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", "", false, fmt.Errorf("reading HEAD: %w", err)
+	}
+	return branch, strings.TrimSpace(h), true, nil
+}
+
+func (a *App) commitAndGateRaise(ctx context.Context, w *gitx.Repo, wtPath string, cfg *config.Config, branch string) (string, bool, error) {
+	if err := a.raiseOwnModules(ctx, w, cfg, branch); err != nil {
+		return "", false, err
 	}
 	files, err := w.ChangedFiles()
 	if err != nil {
-		return fmt.Errorf("listing raised files: %w", err)
+		return "", false, fmt.Errorf("listing raised files: %w", err)
 	}
 	if len(files) == 0 {
-		return nil
+		return "", false, nil
 	}
 	slices.Sort(files)
 	moduleRoots, err := raisedModuleRoots(w)
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	var disallowed []string
 	for _, name := range files {
@@ -108,27 +127,43 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		}
 	}
 	if len(disallowed) > 0 {
-		return fmt.Errorf("raise changed unexpected files: %s", strings.Join(disallowed, ", "))
+		return "", false, fmt.Errorf("raise changed unexpected files: %s", strings.Join(disallowed, ", "))
 	}
+	r, err := commitRaisedModules(w, files)
+	if err != nil {
+		return "", false, err
+	}
+	if err := a.gateRaisedModules(ctx, w, wtPath, cfg, r); err != nil {
+		return "", false, err
+	}
+	return r, true, nil
+}
+
+func commitRaisedModules(w *gitx.Repo, files []string) (string, error) {
 	args := append([]string{"add", "--"}, files...)
 	if _, err := w.Git(args...); err != nil {
-		return fmt.Errorf("staging raised files: %w", err)
+		return "", fmt.Errorf("staging raised files: %w", err)
 	}
 	body := "build(deps): raise modules\n\n" + strings.Join(files, "\n")
 	if _, err := w.GitInput(strings.NewReader(body), markerEnv, "commit", "-F", "-"); err != nil {
-		return fmt.Errorf("committing raised modules: %w", err)
+		return "", fmt.Errorf("committing raised modules: %w", err)
 	}
 	r, err := w.Git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return fmt.Errorf("reading raise commit: %w", err)
+		return "", fmt.Errorf("reading raise commit: %w", err)
 	}
-	r = strings.TrimSpace(r)
+	return strings.TrimSpace(r), nil
+}
+
+func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string, cfg *config.Config, revision string) error {
 	internal := a.runner(w, cfg)
+	defer func() { _ = internal.Close() }()
 	waited, err := internal.WaitGateRush(ctx)
 	if err != nil {
 		return err
 	}
 	if waited {
+		_ = internal.Close()
 		w, err = gitx.Open(wtPath)
 		if err != nil {
 			return err
@@ -136,29 +171,27 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		internal = a.runner(w, cfg)
 	}
 	if err := internal.Gate(ctx); err != nil {
-		return fmt.Errorf("build(deps) %s fails the gate: %w", r, err)
+		return fmt.Errorf("build(deps) %s fails the gate: %w", revision, err)
 	}
-	advance := func() error {
-		current, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
-		if err != nil {
-			return fmt.Errorf("reading HEAD: %w", err)
-		}
-		clean, err := repo.IsClean()
-		if err != nil {
-			return fmt.Errorf("checking clean tree: %w", err)
-		}
-		if strings.TrimSpace(current) != h || !clean {
-			return errors.New("the tree changed during the raise")
-		}
-		if _, err := repo.GitEnv(markerEnv, "merge", "--ff-only", "--no-overwrite-ignore", r); err != nil {
-			return fmt.Errorf("advancing to raised modules: %w", err)
-		}
-		return nil
+	return nil
+}
+
+func advanceRaisedModules(repo *gitx.Repo, head, revision string) error {
+	current, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return fmt.Errorf("reading HEAD: %w", err)
 	}
-	if alreadyLocked {
-		return advance()
+	clean, err := repo.IsClean()
+	if err != nil {
+		return fmt.Errorf("checking clean tree: %w", err)
 	}
-	return a.withLock(ctx, repoLock(repo), cfg, "dependency update", advance)
+	if strings.TrimSpace(current) != head || !clean {
+		return errors.New("the tree changed during the raise")
+	}
+	if _, err := repo.GitEnv(markerEnv, "merge", "--ff-only", "--no-overwrite-ignore", revision); err != nil {
+		return fmt.Errorf("advancing to raised modules: %w", err)
+	}
+	return nil
 }
 
 func raisedModuleRoots(repo *gitx.Repo) ([]string, error) {
@@ -197,8 +230,4 @@ func allowedRaisedPath(name string, moduleRoots []string) bool {
 		}
 	}
 	return false
-}
-
-func checkLocalGoReplaces(repo *gitx.Repo) error {
-	return gomods.CheckLocalReplacesOutsideRoot(repo)
 }

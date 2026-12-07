@@ -87,6 +87,7 @@ func TestSplitGateMemoryHighRemotePlacement(t *testing.T) {
 			cfg := &config.Config{RemoteHeavy: &config.RemoteHeavy{Host: "mock"}, Tasks: map[string]*config.Task{"scan": task}}
 			var stderr bytes.Buffer
 			r := NewRunner(t.TempDir(), cfg, &bytes.Buffer{}, &stderr)
+			defer r.Close()
 			r.remoteHeavy = cfg.RemoteHeavy
 			r.gateSplit = true
 			r.frames = []*frame{{task: "scan"}}

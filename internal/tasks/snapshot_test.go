@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"debug/buildinfo"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -43,6 +45,7 @@ tasks:
 // TMPDIR is the returned directory, so the clean clone is found there.
 func snapshotProject(t *testing.T, extra map[string]string) (root, dest, tmp, head string) {
 	t.Helper()
+	t.Setenv(loadgate.ProcEnv, t.TempDir())
 	if testing.Short() {
 		t.Skip("builds a synthetic Go binary")
 	}
@@ -96,8 +99,9 @@ func snapshotRunner(t *testing.T, root string, out *bytes.Buffer) *Runner {
 func runInstall(t *testing.T, root string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
-	err := snapshotRunner(t, root, &out).Run(context.Background(), "install", nil)
-	return out.String(), err
+	r := snapshotRunner(t, root, &out)
+	err := r.Run(context.Background(), "install", nil)
+	return out.String(), errors.Join(err, r.Close())
 }
 
 // installedRevision is the vcs.revision and vcs.modified of dest/tool.
@@ -335,6 +339,7 @@ func TestInstallCloneStepsStayHere(t *testing.T) {
 			writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
 			var out bytes.Buffer
 			r := snapshotRunner(t, root, &out)
+			defer func() { _ = r.Close() }()
 			build := &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"go", "build", "./..."}}}}
 			if remote, _, err := r.placeHeavy(context.Background(), "build", build, r.Root, nil); err != nil || !remote {
 				t.Fatalf("the tree's heavy task did not go to the host: %t %v\n%s", remote, err, out.String())
@@ -378,6 +383,7 @@ func TestInstallSnapshotStatsKeepOriginalRepositoryIdentity(t *testing.T) {
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
 	var out bytes.Buffer
 	r := snapshotRunner(t, root, &out)
+	defer func() { _ = r.Close() }()
 	repo, err := r.repo()
 	if err != nil {
 		t.Fatal(err)
@@ -535,7 +541,7 @@ func TestInstallSparseCheckoutRefusesCleanClone(t *testing.T) {
 // the clone's lock.
 func TestInstallThenTreeTaskGoesToHostAgain(t *testing.T) {
 	t.Setenv(HeavyEnv, "")
-	root, dest, _, head := snapshotProject(t, map[string]string{
+	root, dest, tmp, head := snapshotProject(t, map[string]string{
 		".graft.yaml": installConfig + `  probe:
     heavy: true
     run:
@@ -550,7 +556,9 @@ remote_heavy:
 	})
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
 	var out bytes.Buffer
-	if err := snapshotRunner(t, root, &out).Run(context.Background(), "all", nil); err != nil {
+	r := snapshotRunner(t, root, &out)
+	err := r.Run(context.Background(), "all", nil)
+	if err != nil {
 		t.Fatalf("all: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), snapshotLine+shortRevision(head)) {
@@ -565,6 +573,10 @@ remote_heavy:
 	if dir, err := os.ReadFile(root + ".probe"); err != nil || strings.TrimSpace(string(dir)) != root {
 		t.Errorf("the tree's task ran in %q, not in the tree, or saw the clone's lock: %v\n%s", dir, err, out.String())
 	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	noClone(t, root, tmp)
 }
 
 // The stats of a task moved to a clean clone, its deps among them, name the
@@ -575,6 +587,7 @@ func TestInstallCloneStatsNameTheTree(t *testing.T) {
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
 	var out bytes.Buffer
 	r := snapshotRunner(t, root, &out)
+	defer func() { _ = r.Close() }()
 	r.Stats = stats.NewRecorder(&out)
 	if err := r.Run(context.Background(), "install", nil); err != nil {
 		t.Fatalf("install: %v\n%s", err, out.String())

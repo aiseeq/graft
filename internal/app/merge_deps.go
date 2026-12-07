@@ -21,7 +21,9 @@ func runMergeDeps(a *App, ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 		return nil
 	}
 	a.printf("merge deps: %s", strings.Join(cfg.Merge.Deps, ", "))
-	if err := a.runner(repo, cfg).RunDeps(ctx, cfg.Merge.Deps); err != nil {
+	runner := a.runner(repo, cfg)
+	defer runner.Close()
+	if err := runner.RunDeps(ctx, cfg.Merge.Deps); err != nil {
 		return fmt.Errorf("merge deps failed in %s: %w", repo.Root, err)
 	}
 	return nil

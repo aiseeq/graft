@@ -93,6 +93,7 @@ func TestRemoteGoTestTruncationKeepsStatisticsWhole(t *testing.T) {
 				},
 			}
 			r := NewRunner(root, cfg, stdout, stderr)
+			t.Cleanup(func() { _ = r.Close() })
 			r.noRepoName = true
 			r.Stats = stats.NewRecorder(stderr)
 			err = r.Run(context.Background(), "tests", nil)
@@ -214,6 +215,7 @@ func TestRemoteGoTestTruncationGuards(t *testing.T) {
 				Tasks:       map[string]*config.Task{"tests": {Heavy: true, Tests: config.TestsGo, Run: []config.Step{step}}},
 			}
 			r := NewRunner(root, cfg, stdout, stderr)
+			t.Cleanup(func() { _ = r.Close() })
 			r.noRepoName = true
 			r.Stats = stats.NewRecorder(stderr)
 			err := r.Run(context.Background(), "tests", nil)
@@ -265,6 +267,7 @@ func TestLocalGoTestMarkerIsOrdinaryOutput(t *testing.T) {
 	step := config.Step{Source: "tests: go", Shell: "printf '%s\\n' '" + marker + "'; printf '%s\\n' '{\"Action\":\"run\",\"Package\":\"example.com/projectA/local\",\"Test\":\"TestLocal\"}' '{\"Action\":\"pass\",\"Package\":\"example.com/projectA/local\",\"Test\":\"TestLocal\"}' '{\"Action\":\"pass\",\"Package\":\"example.com/projectA/local\"}'"}
 	cfg := &config.Config{RemoteHeavy: &config.RemoteHeavy{Host: "synthetic", Up: []string{"/bin/true"}, Run: []string{"/bin/true"}}, Tasks: map[string]*config.Task{"tests": {Tests: config.TestsGo, Run: []config.Step{step}}}}
 	r := NewRunner(t.TempDir(), cfg, stdout, stderr)
+	defer r.Close()
 	r.noRepoName = true
 	r.Stats = stats.NewRecorder(stderr)
 	if err := r.Run(context.Background(), "tests", nil); err != nil {

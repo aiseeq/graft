@@ -1,0 +1,162 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
+)
+
+func modulePublishFixture(t *testing.T, versionMode, gate string) (root, remote string) {
+	t.Helper()
+	root, _ = modulesHoldProject(t)
+	trimProc(t, 0, 0)
+	serveTrimDisk(t, 0)
+	t.Setenv(loadgate.RootEnv, "")
+	t.Setenv("GRAFT_MODULES_HOLD", "false")
+	text := fmt.Sprintf("schema: 1\nversion: {mode: %s}\ngate:\n  - {sh: %q}\ngo_vet: {enabled: false, reason: fixture}\ngo_fmt: {enabled: false, reason: fixture}\n", versionMode, gate)
+	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", ".graft.yaml")
+	gittest.Run(t, root, "commit", "-q", "-m", "release fixture")
+	remote = filepath.Join(t.TempDir(), "remote.git")
+	gittest.Run(t, root, "init", "--bare", "-q", "-b", "main", remote)
+	gittest.Run(t, root, "remote", "add", "origin", remote)
+	gittest.Run(t, root, "push", "-q", "-u", "origin", "main")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	return root, remote
+}
+
+func TestReleaseGateRaisesModulesBeforeTagAndPushesRaisedCommit(t *testing.T) {
+	useNewerModuleTags(t)
+	count := filepath.Join(t.TempDir(), "gate-count")
+	root, remote := modulePublishFixture(t, "git-tag", fmt.Sprintf("printf x >> %q", count))
+	h := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Release(context.Background(), ReleaseOptions{}); err != nil {
+		t.Fatalf("release: %v\n%s", err, stderr.String())
+	}
+	r := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	if r == h {
+		t.Fatal("release did not advance to the raised module commit")
+	}
+	if tagged := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "refs/tags/v0.1.0^{commit}")); tagged != r {
+		t.Fatalf("tag points to %s, want raised commit %s", tagged, r)
+	}
+	if pushed := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); pushed != r {
+		t.Fatalf("remote branch points to %s, want raised commit %s", pushed, r)
+	}
+	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil || !bytes.Contains(mod, []byte("example.com/own/lib v1.1.0")) {
+		t.Fatalf("raised go.mod = %s, err %v", mod, err)
+	}
+	got, err := os.ReadFile(count)
+	if err != nil || string(got) != "xx" {
+		t.Fatalf("gate count = %q, err %v, want raise gate and release gate", got, err)
+	}
+}
+
+func TestReleaseGateFallsBackToHeadWhenRaisedGateIsRed(t *testing.T) {
+	useNewerModuleTags(t)
+	count := filepath.Join(t.TempDir(), "gate-count")
+	gate := fmt.Sprintf("if grep -q v1.1.0 go.mod; then printf x >> %q; exit 1; fi; printf x >> %q", count, count)
+	root, remote := modulePublishFixture(t, "git-tag", gate)
+	h := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Release(context.Background(), ReleaseOptions{}); err != nil {
+		t.Fatalf("release after rejected raise: %v\n%s", err, stderr.String())
+	}
+	if head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD")); head != h {
+		t.Fatalf("red raised candidate advanced HEAD: %s -> %s", h, head)
+	}
+	if tagged := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "refs/tags/v0.1.0^{commit}")); tagged != h {
+		t.Fatalf("tag points to %s, want original HEAD %s", tagged, h)
+	}
+	if !strings.Contains(stderr.String(), "modules not raised: build(deps)") {
+		t.Fatalf("missing rejected raise warning: %s", stderr.String())
+	}
+	got, err := os.ReadFile(count)
+	if err != nil || string(got) != "xx" {
+		t.Fatalf("gate count = %q, err %v, want raised candidate and release gate", got, err)
+	}
+	if pushed := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); pushed != h {
+		t.Fatalf("remote branch points to %s, want original HEAD %s", pushed, h)
+	}
+}
+
+func TestReleaseGateHoldLeavesModulesAtHead(t *testing.T) {
+	useNewerModuleTags(t)
+	root, remote := modulePublishFixture(t, "git-tag", "true")
+	h := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	t.Setenv("GRAFT_MODULES_HOLD", "1")
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Release(context.Background(), ReleaseOptions{}); err != nil {
+		t.Fatalf("held release: %v\n%s", err, stderr.String())
+	}
+	if head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD")); head != h {
+		t.Fatalf("held release advanced HEAD: %s -> %s", h, head)
+	}
+	if !strings.Contains(stderr.String(), "modules not raised: held by GRAFT_MODULES_HOLD") {
+		t.Fatalf("missing held warning: %s", stderr.String())
+	}
+	if tagged := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "refs/tags/v0.1.0^{commit}")); tagged != h {
+		t.Fatalf("tag points to %s, want original HEAD %s", tagged, h)
+	}
+	if pushed := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); pushed != h {
+		t.Fatalf("remote branch moved despite held raise: %s", pushed)
+	}
+}
+
+func TestInstallGateRaisesModulesWithoutPushingRaise(t *testing.T) {
+	useNewerModuleTags(t)
+	base := t.TempDir()
+	dest := filepath.Join(base, "bin")
+	text := fmt.Sprintf(`schema: 1
+version: {mode: none}
+gate: []
+go_vet: {enabled: false, reason: fixture}
+go_fmt: {enabled: false, reason: fixture}
+tasks:
+  build:
+    run: [[go, build, -o, bin/tool, .]]
+  install:
+    deps: [build]
+    run: [{install: bin/tool, to: %q}]
+`, dest)
+	root, remote := modulePublishFixture(t, "none", "true")
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("bin/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", ".graft.yaml", ".gitignore")
+	gittest.Run(t, root, "commit", "-q", "-m", "install fixture")
+	gittest.Run(t, root, "push", "-q", "origin", "main")
+	h := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Run(context.Background(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	r := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	if r == h {
+		t.Fatal("install did not raise modules")
+	}
+	if pushed := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); pushed != h {
+		t.Fatalf("install pushed raised commit %s; remote remains %s", r, pushed)
+	}
+	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil || !bytes.Contains(mod, []byte("example.com/own/lib v1.1.0")) {
+		t.Fatalf("raised go.mod = %s, err %v", mod, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "tool")); err != nil {
+		t.Fatalf("install did not write binary: %v", err)
+	}
+}

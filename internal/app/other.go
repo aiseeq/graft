@@ -1300,6 +1300,7 @@ func (a *App) Gate(ctx context.Context) error {
 				if attempt < 2 {
 					return errGatePassRestart
 				}
+				_ = runner.Close()
 				repo, cfg, err = a.open()
 				if err != nil {
 					return err
@@ -1322,9 +1323,11 @@ func (a *App) Gate(ctx context.Context) error {
 			return nil
 		}
 		if attempt == 2 {
-			return run()
+			err = run()
+		} else {
+			err = a.cachedGate(ctx, repo, cfg, runner, base, run)
 		}
-		err = a.cachedGate(ctx, repo, cfg, runner, base, run)
+		_ = runner.Close()
 		if errors.Is(err, errGatePassRestart) {
 			continue
 		}

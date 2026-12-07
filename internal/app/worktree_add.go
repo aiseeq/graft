@@ -166,12 +166,16 @@ func (a *App) runWorktreeSetups(ctx context.Context, repo *gitx.Repo, cfg *confi
 		seen[t] = true
 		a.printf("setup: %s", t)
 		var output tasks.TailCapture
-		runner := a.runner(repo, cfg)
-		if capture {
-			runner.Stdout = io.MultiWriter(runner.Stdout, &output)
-			runner.Stderr = io.MultiWriter(runner.Stderr, &output)
-		}
-		if err := runner.Run(ctx, t, nil); err != nil {
+		err := func() error {
+			runner := a.runner(repo, cfg)
+			defer runner.Close()
+			if capture {
+				runner.Stdout = io.MultiWriter(runner.Stdout, &output)
+				runner.Stderr = io.MultiWriter(runner.Stderr, &output)
+			}
+			return runner.Run(ctx, t, nil)
+		}()
+		if err != nil {
 			if tail := output.Reason(); tail != "" {
 				return fmt.Errorf("worktree.setup %s in %s: %w: %s", t, repo.Root, err, tail)
 			}

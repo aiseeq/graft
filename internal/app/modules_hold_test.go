@@ -22,6 +22,7 @@ const modulesHoldPath = "example.com/own/lib"
 
 func modulesHoldProject(t *testing.T) (string, *httptest.Server) {
 	t.Helper()
+	t.Setenv("GRAFT_MODULES_HOLD", "false")
 	root := filepath.Join(t.TempDir(), "projectA")
 	if err := os.Mkdir(root, 0o755); err != nil {
 		t.Fatal(err)
@@ -351,11 +352,15 @@ func TestRaiseModulesRejectsAbsoluteAndSymlinkLocalReplaces(t *testing.T) {
 	for _, tc := range []struct{ name, replace string }{
 		{"absolute", "ABSOLUTE"},
 		{"symlink", "./outside-link"},
+		{"relative parent", "../m"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, _ := modulesHoldProject(t)
 			useNewerModuleTags(t)
 			outside := filepath.Join(t.TempDir(), "external-module")
+			if tc.name == "relative parent" {
+				outside = filepath.Join(filepath.Dir(root), "m")
+			}
 			if err := os.MkdirAll(outside, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -363,9 +368,10 @@ func TestRaiseModulesRejectsAbsoluteAndSymlinkLocalReplaces(t *testing.T) {
 			newPath := tc.replace
 			if tc.name == "absolute" {
 				newPath = outside
-			} else if err := os.Symlink(outside, filepath.Join(root, "outside-link")); err != nil {
-				t.Fatal(err)
-			} else {
+			} else if tc.name == "symlink" {
+				if err := os.Symlink(outside, filepath.Join(root, "outside-link")); err != nil {
+					t.Fatal(err)
+				}
 				gittest.Run(t, root, "add", "outside-link")
 			}
 			goMod := fmt.Sprintf("module example.com/projectA\n\ngo 1.24\n\nrequire example.com/own/lib v1.0.0\n\nreplace example.com/m => %s\n", newPath)

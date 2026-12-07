@@ -240,6 +240,7 @@ func (a *App) runMergeAfterTask(ctx context.Context, repo *gitx.Repo, cfg *confi
 		fmt.Fprintf(a.Stderr, "graft: merge.after: %s has run longer than %s, still running\n", name, cfg.Merge.Timeout)
 	})
 	r := a.runner(repo, cfg)
+	defer r.Close()
 	r.NoCache = true
 	r.LocalOnly = true
 	var taskStderr bytes.Buffer

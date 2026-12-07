@@ -438,6 +438,7 @@ func (a *App) deployTarget(name string) (*deployRun, error) {
 }
 
 func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr error) {
+	defer func() { retErr = errors.Join(retErr, r.tasks.Close()) }()
 	r.takeBackReason = o.TakeBackReason
 	if err := deploy.CheckTree(r.repo, r.cfg.Deploy); err != nil {
 		return err

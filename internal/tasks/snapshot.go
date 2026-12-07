@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -35,6 +36,23 @@ const cloneOwnerFile = ".graft-owner.lock"
 // cloneOwnerGrace keeps a sweep off a directory whose owner may still be
 // between creating its lock file and taking the lock.
 const cloneOwnerGrace = time.Minute
+
+type installSnapshot struct {
+	root, path, head, tree, repo string
+	owner                        *os.File
+	remove                       func() error
+	cfg                          *config.Config
+	done                         map[string]bool
+	version                      *string
+	noCache                      bool
+}
+
+type installSnapshots struct {
+	mu       sync.Mutex
+	snapshot *installSnapshot
+}
+
+type installSnapshotContextKey struct{}
 
 // hasInstallStep says whether the task's own steps install files.
 func hasInstallStep(t *config.Task) bool {
@@ -71,8 +89,8 @@ func hasInstallInGraph(cfg *config.Config, name string) bool {
 	return visit(name)
 }
 
-// enterInstallSnapshot runs a task graph with an install step
-// in a clean clone of HEAD when the main worktree has uncommitted changes,
+// enterInstallSnapshot runs a task with its own install step in a clean clone
+// of HEAD when the main worktree has uncommitted changes,
 // untracked files among them: what it builds and installs then comes from
 // HEAD alone, whatever is written to the tree before or during the build (a
 // ticket journal, an edit undone before the install). A clone and not a
@@ -83,84 +101,118 @@ func hasInstallInGraph(cfg *config.Config, name string) bool {
 // is refused before the gate or build, as is a repository a plain clone does
 // not reproduce (submodules, LFS, shallow, sparse). Files git ignores
 // (generated ones, .env, worktree.copy) are not in the
-// clone. A clean tree runs as before, and so do a linked worktree, whose Go
-// binaries prepareInstall refuses, and the gate, which guards the tree's
-// changes. leave puts the runner back, removes the clone and names it in a
-// failure.
+// clone. The clone is retained for the runner and removed by Close. A clean
+// tree runs as before, and so do a linked worktree, whose Go binaries
+// prepareInstall refuses, and the gate, which guards the tree's changes.
 func (r *Runner) enterInstallSnapshot(name string, t *config.Task) (leave func(error) error, err error) {
+	return r.enterInstallSnapshotContext(name, t, false)
+}
+
+func (r *Runner) enterInstallSnapshotContext(name string, t *config.Task, withinSnapshot bool) (leave func(error) error, err error) {
 	none := func(err error) error { return err }
-	if r.snapshotHead != "" || r.inGate || !hasInstallInGraph(r.Config, name) {
+	if withinSnapshot || r.inGate || !hasInstallStep(t) {
 		return none, nil
+	}
+	r.installSnapshots.mu.Lock()
+	if r.inGate {
+		r.installSnapshots.mu.Unlock()
+		return none, nil
+	}
+	if r.snapshotHead != "" {
+		r.installSnapshots.mu.Unlock()
+		return none, nil
+	}
+	if r.installSnapshots.snapshot != nil {
+		return r.activateInstallSnapshot(name, r.installSnapshots.snapshot)
 	}
 	repo, err := r.repo()
 	if err != nil {
+		r.installSnapshots.mu.Unlock()
 		return nil, fmt.Errorf("install: opening repository: %w", err)
 	}
 	hasHead, err := repo.HasHead()
 	if err != nil {
+		r.installSnapshots.mu.Unlock()
 		return nil, fmt.Errorf("install: reading HEAD: %w", err)
 	}
 	if !hasHead {
+		r.installSnapshots.mu.Unlock()
 		return none, nil
 	}
 	clean, err := repo.IsClean()
 	if err != nil {
+		r.installSnapshots.mu.Unlock()
 		return nil, fmt.Errorf("install: checking clean tree: %w", err)
 	}
 	if clean {
+		r.installSnapshots.mu.Unlock()
 		return none, nil
 	}
 	head, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
+		r.installSnapshots.mu.Unlock()
 		return nil, fmt.Errorf("install: reading HEAD: %w", err)
 	}
 	head = strings.TrimSpace(head)
 	why, err := noCloneReason(repo)
 	if err != nil {
+		r.installSnapshots.mu.Unlock()
 		return nil, fmt.Errorf("install: %w", err)
 	}
 	if why != "" {
+		r.installSnapshots.mu.Unlock()
 		return nil, fmt.Errorf("install: the tree has uncommitted changes and HEAD cannot be built in a clean clone: %s; commit or clean the tree", why)
 	}
 	if err := gomods.CheckLocalReplacesOutsideRoot(repo); err != nil {
-		return nil, fmt.Errorf("install: the tree has uncommitted changes and HEAD cannot be built in a clean clone: %v; commit or clean the tree", err)
+		r.installSnapshots.mu.Unlock()
+		return nil, fmt.Errorf("install: the tree has uncommitted changes and HEAD cannot be built in a clean clone: %w; commit or clean the tree", err)
 	}
 	if filepath.Clean(repo.GitDir) != filepath.Clean(repo.CommonDir) {
+		r.installSnapshots.mu.Unlock()
 		return nil, fmt.Errorf("install: the tree has uncommitted changes and HEAD cannot be built in a clean clone: linked worktree; commit or clean the tree")
 	}
 	sweepClones(r.Stderr)
 	root, owner, remove, err := cloneHead(repo, head)
 	if err != nil {
+		r.installSnapshots.mu.Unlock()
 		return nil, fmt.Errorf("install: a clean clone of HEAD %s: %w", shortRevision(head), err)
 	}
 	cfg, err := config.Load(root)
 	if err != nil {
+		r.installSnapshots.mu.Unlock()
+		_ = owner.Close()
 		return nil, errors.Join(fmt.Errorf("install: the clean clone of HEAD %s: %w", shortRevision(head), err), remove())
 	}
 	if cfg.Tasks[name] == nil {
+		r.installSnapshots.mu.Unlock()
+		_ = owner.Close()
 		return nil, errors.Join(fmt.Errorf("install: HEAD %s has no task %s", shortRevision(head), name), remove())
 	}
 	fmt.Fprintf(r.Stderr, "graft: %s: the tree has uncommitted changes; building HEAD %s in a clean clone (what its steps write there goes with it)\n", name, shortRevision(head))
 	// The main tree's golangci-lint cache: the clone's path is new each time.
 	r.lookLintCache()
-	savedRoot, savedRepo, savedConfig, savedDone, savedVersion, savedNoCache, savedSnapshotRepo := r.Root, r.Repo, r.Config, r.done, r.version, r.NoCache, r.snapshotRepo
-	gitDir := filepath.Join(root, ".git")
+	snapshot := &installSnapshot{root: root, path: filepath.Dir(root), head: head, tree: r.Root, repo: repo.CommonDir, owner: owner, remove: remove, cfg: cfg, done: map[string]bool{}, version: r.version, noCache: true}
+	r.installSnapshots.snapshot = snapshot
+	return r.activateInstallSnapshot(name, snapshot)
+}
+
+func (r *Runner) activateInstallSnapshot(name string, snapshot *installSnapshot) (func(error) error, error) {
+	savedRoot, savedRepo, savedConfig, savedDone, savedVersion, savedNoCache := r.Root, r.Repo, r.Config, r.done, r.version, r.NoCache
+	gitDir := filepath.Join(snapshot.root, ".git")
 	// Deps run again in the clone: what they made in the tree is not there.
 	// The task cache neither skips them, which would leave their outputs out
 	// of the clone, nor keeps their passes under its path.
-	r.Root, r.Repo, r.Config, r.done, r.version, r.NoCache = root, &gitx.Repo{Root: root, GitDir: gitDir, CommonDir: gitDir}, cfg, map[string]bool{}, nil, true
-	r.snapshotHead, r.snapshotOwner, r.snapshotTree, r.snapshotRepo = head, owner, savedRoot, repo.CommonDir
+	r.Root, r.Repo, r.Config, r.done, r.version, r.NoCache = snapshot.root, &gitx.Repo{Root: snapshot.root, GitDir: gitDir, CommonDir: gitDir}, snapshot.cfg, snapshot.done, snapshot.version, snapshot.noCache
+	r.snapshotHead, r.snapshotOwner, r.snapshotTree, r.snapshotRepo = snapshot.head, snapshot.owner, snapshot.tree, snapshot.repo
 	return func(err error) error {
-		ran := r.done
+		snapshot.done = r.done
 		r.Root, r.Repo, r.Config, r.done, r.version, r.NoCache = savedRoot, savedRepo, savedConfig, savedDone, savedVersion, savedNoCache
-		r.snapshotHead, r.snapshotOwner, r.snapshotTree, r.snapshotRepo = "", nil, "", savedSnapshotRepo
-		for task := range ran {
-			r.done[task] = true
-		}
+		r.snapshotHead, r.snapshotOwner, r.snapshotTree, r.snapshotRepo = "", nil, "", ""
 		if err != nil {
-			err = fmt.Errorf("%w (task %s ran in a clean clone of HEAD %s, without the uncommitted changes and the files git ignores, generated ones, .env and worktree.copy among them: commit what it needs or clean the tree)", err, name, shortRevision(head))
+			err = fmt.Errorf("%w (task %s ran in a clean clone of HEAD %s, without the uncommitted changes and the files git ignores, generated ones, .env and worktree.copy among them: commit what it needs or clean the tree)", err, name, shortRevision(snapshot.head))
 		}
-		return errors.Join(err, remove())
+		r.installSnapshots.mu.Unlock()
+		return err
 	}, nil
 }
 

@@ -30,7 +30,7 @@ type Project struct {
 
 // Run runs a task from .graft.yaml. p is the project the command opened
 // already, with no other code run since; nil opens it here.
-func (a *App) Run(ctx context.Context, p *Project, task string, args []string) error {
+func (a *App) Run(ctx context.Context, p *Project, task string, args []string) (retErr error) {
 	if p == nil {
 		repo, cfg, err := a.open()
 		if err != nil {
@@ -38,7 +38,9 @@ func (a *App) Run(ctx context.Context, p *Project, task string, args []string) e
 		}
 		p = &Project{repo: repo, cfg: cfg}
 	}
-	return a.runner(p.repo, p.cfg).Run(ctx, task, args)
+	r := a.runner(p.repo, p.cfg)
+	defer func() { retErr = errors.Join(retErr, r.Close()) }()
+	return r.Run(ctx, task, args)
 }
 
 // TaskProject opens the project in the current directory and gives it when
@@ -67,12 +69,14 @@ const (
 
 // Service starts, stops or restarts one service, or all of them when name is
 // empty (stopping in reverse order).
-func (a *App) Service(ctx context.Context, action ServiceAction, name string) error {
+func (a *App) Service(ctx context.Context, action ServiceAction, name string) (retErr error) {
 	repo, cfg, err := a.open()
 	if err != nil {
 		return err
 	}
-	return a.serviceAction(ctx, services.New(repo.Root, cfg, a.runner(repo, cfg), a.Stdout), action, name)
+	runner := a.runner(repo, cfg)
+	defer func() { retErr = errors.Join(retErr, runner.Close()) }()
+	return a.serviceAction(ctx, services.New(repo.Root, cfg, runner, a.Stdout), action, name)
 }
 
 // serviceAction acts on one service, or on all of them when name is empty

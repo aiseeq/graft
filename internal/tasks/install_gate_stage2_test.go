@@ -2,6 +2,8 @@ package tasks
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,6 +81,7 @@ tasks:
 		t.Fatal(err)
 	}
 	r := NewRunner(root, cfg, os.Stdout, os.Stderr)
+	defer r.Close()
 	if err := r.Run(context.Background(), "all", nil); err != nil {
 		t.Fatalf("install graph: %v", err)
 	}
@@ -129,6 +132,158 @@ func TestInstallGateFailsBeforeInstallOnRedGate(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
 		t.Fatalf("installed after red gate: %v", err)
 	}
+}
+
+func TestInstallGateCleanTreeRunsOnceBeforeInstall(t *testing.T) {
+	t.Setenv(loadgate.ProcEnv, t.TempDir())
+	count := filepath.Join(t.TempDir(), "gate-count")
+	configText := withGate(installConfig, fmt.Sprintf("printf x >> %q", count))
+	root, dest, _, _ := snapshotProject(t, map[string]string{
+		".graft.yaml": configText,
+	})
+	out, err := runInstall(t, root)
+	if err != nil {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(count)
+	if err != nil || string(got) != "x" {
+		t.Fatalf("gate count = %q, err %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "tool")); err != nil {
+		t.Fatalf("install did not run after the gate: %v", err)
+	}
+}
+
+func TestInstallGateCacheIgnoredForInstallGraph(t *testing.T) {
+	t.Setenv(loadgate.ProcEnv, t.TempDir())
+	base := t.TempDir()
+	count := filepath.Join(base, "gate-count")
+	configText := strings.Replace(installConfig, "  install:\n", "  install:\n    cache: tree\n", 1)
+	configText = withGate(configText+`  all:
+    cache: tree
+    deps: [install]
+`, fmt.Sprintf("printf x >> %q", count))
+	root, dest, _, _ := snapshotProject(t, map[string]string{
+		".graft.yaml": configText,
+	})
+	cfg, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	r := NewRunner(root, cfg, &out, &out)
+	err = r.Run(context.Background(), "all", nil)
+	err = errors.Join(err, r.Close())
+	if err != nil {
+		t.Fatalf("all: %v\n%s", err, &out)
+	}
+	if !strings.Contains(out.String(), "install: cache ignored: install always runs the gate") || !strings.Contains(out.String(), "all: cache ignored: install always runs the gate") {
+		t.Fatalf("missing cache warning: %s", &out)
+	}
+	got, err := os.ReadFile(count)
+	if err != nil || string(got) != "x" {
+		t.Fatalf("gate count = %q, err %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "tool")); err != nil {
+		t.Fatalf("install did not run: %v", err)
+	}
+}
+
+func TestInstallGateNestedTaskDoesNotRecurseAndRedGateRefusesInstall(t *testing.T) {
+	t.Setenv(loadgate.ProcEnv, t.TempDir())
+	count := filepath.Join(t.TempDir(), "gate-count")
+	configText := withGate(installConfig+`  inner:
+    run: [{task: install}]
+  all:
+    run: [{task: inner}]
+`, fmt.Sprintf("printf x >> %q; exit 1", count))
+	root, dest, _, _ := snapshotProject(t, map[string]string{
+		".graft.yaml": configText,
+	})
+	out, err := runTask(t, root, "all")
+	if err == nil || !strings.Contains(err.Error(), "gate") {
+		t.Fatalf("red nested install result = %v\n%s", err, out)
+	}
+	got, readErr := os.ReadFile(count)
+	if readErr != nil || string(got) != "x" {
+		t.Fatalf("gate count = %q, err %v; recursion or skipped gate", got, readErr)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
+		t.Fatalf("installed after nested red gate: %v", err)
+	}
+}
+
+func TestInstallGateParallelInstallDepsShareRedGateFailure(t *testing.T) {
+	t.Setenv(loadgate.ProcEnv, t.TempDir())
+	base := t.TempDir()
+	count := filepath.Join(base, "gate-count")
+	destA, destB := filepath.Join(base, "dest-a"), filepath.Join(base, "dest-b")
+	configText := fmt.Sprintf(`schema: 1
+version: {mode: none}
+gate: [{sh: "printf x >> '%s'; exit 1"}]
+go_vet: {enabled: false, reason: fixture}
+go_fmt: {enabled: false, reason: fixture}
+tasks:
+  install-a:
+    run: [{install: missing-a, to: '%s'}]
+  install-b:
+    run: [{install: missing-b, to: '%s'}]
+  all:
+    deps: [install-a, install-b]
+`, count, destA, destB)
+	root, _, _, _ := snapshotProject(t, map[string]string{".graft.yaml": configText})
+	var out strings.Builder
+	cfg, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRunner(root, cfg, &out, &out)
+	err = errors.Join(r.Run(context.Background(), "all", nil), r.Close())
+	if err == nil || !strings.Contains(err.Error(), "gate") {
+		t.Fatalf("parallel red install graph = %v\n%s", err, out.String())
+	}
+	got, readErr := os.ReadFile(count)
+	if readErr != nil || string(got) != "x" {
+		t.Fatalf("gate count = %q, err %v; want one shared gate result", got, readErr)
+	}
+	for _, dest := range []string{destA, destB} {
+		if _, err := os.Stat(dest); !os.IsNotExist(err) {
+			t.Errorf("red gate installed into %s: %v", dest, err)
+		}
+	}
+}
+
+func TestInstallGateRefusesGateCommit(t *testing.T) {
+	t.Setenv(loadgate.ProcEnv, t.TempDir())
+	dir := t.TempDir()
+	flag := filepath.Join(dir, "committed")
+	gate := fmt.Sprintf("if [ ! -e %q ]; then touch %q .gate-commit-marker; git add .gate-commit-marker; git -c user.name=Test -c user.email=test@example.invalid commit -q -m gate; fi", flag, flag)
+	root, dest, _, _ := snapshotProject(t, map[string]string{
+		".graft.yaml": withGate(installConfig, gate),
+	})
+	out, err := runInstall(t, root)
+	if err == nil || !strings.Contains(err.Error(), "tree changed after the gate") {
+		t.Fatalf("install after gate commit = %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
+		t.Fatalf("installed after gate moved HEAD: %v", err)
+	}
+}
+
+func withGate(configText, gate string) string {
+	return strings.Replace(configText, "version: {mode: none}", "version: {mode: none}\ngate:\n  - sh: "+fmt.Sprintf("%q", gate), 1)
+}
+
+func runTask(t *testing.T, root, task string) (string, error) {
+	t.Helper()
+	var out strings.Builder
+	cfg, err := config.Load(root)
+	if err != nil {
+		return "", err
+	}
+	r := NewRunner(root, cfg, &out, &out)
+	err = errors.Join(r.Run(context.Background(), task, nil), r.Close())
+	return out.String(), err
 }
 
 func TestInstallGateRejectsTreeChangedAfterGate(t *testing.T) {

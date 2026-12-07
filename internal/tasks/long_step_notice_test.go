@@ -38,6 +38,7 @@ func TestLongStepIsToldAndGoesOn(t *testing.T) {
 		}
 	})
 	r := NewRunner(t.TempDir(), &config.Config{}, io.Discard, notices)
+	defer r.Close()
 	r.nested = false
 	r.frames = []*frame{{task: "outer"}, {task: "inner"}}
 	// A captured Stderr, as merge.after's, is not where the notice goes, nor
@@ -75,6 +76,7 @@ func TestLongStepNotices(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var said bytes.Buffer
 				r := NewRunner(t.TempDir(), &config.Config{}, io.Discard, &said)
+				defer r.Close()
 				r.nested = c.nested
 				r.frames = []*frame{{task: "outer", remote: c.remote}}
 				r.remoteHeavy = &config.RemoteHeavy{Host: "box"}

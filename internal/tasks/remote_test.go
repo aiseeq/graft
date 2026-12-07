@@ -82,6 +82,7 @@ func TestLoadCheckWaitAccounting(t *testing.T) {
 					return true, nil
 				}
 				r := NewRunner(t.TempDir(), &config.Config{}, io.Discard, io.Discard)
+				t.Cleanup(func() { _ = r.Close() })
 				r.Stats = stats.NewRecorder(io.Discard)
 				r.Load = func() (userconfig.MachineLoad, error) { return userconfig.MachineLoad{Threads: 1}, nil }
 				f := r.begin(context.Background(), stats.GateTask)
@@ -131,6 +132,7 @@ func TestWouldWaitPassesExecCoresToBusyCheck(t *testing.T) {
 		return true, nil
 	}
 	r := NewRunner(t.TempDir(), &config.Config{}, io.Discard, io.Discard)
+	defer r.Close()
 	r.ExecCores = 2.5
 	r.Load = func() (userconfig.MachineLoad, error) { return userconfig.MachineLoad{Threads: 1}, nil }
 	busy, err := r.wouldWait(context.Background(), ExecTask)
@@ -145,6 +147,7 @@ func TestEndMarksInterruptedOnlyWhenExecutionContextWasCanceled(t *testing.T) {
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
 			t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 			r := NewRunner(t.TempDir(), &config.Config{}, io.Discard, io.Discard)
+			t.Cleanup(func() { _ = r.Close() })
 			r.Stats = stats.NewRecorder(io.Discard)
 			ctx, cancel := context.WithCancel(context.Background())
 			f := r.begin(ctx, stats.GateTask)
@@ -179,6 +182,7 @@ func TestMergeAfterHeavyTaskStaysLocal(t *testing.T) {
 	r := NewRunner(root, &config.Config{RemoteHeavy: &config.RemoteHeavy{
 		Host: "hostA", Up: []string{"true"}, Run: []string{"sh", "-c", "touch " + remoteMarker + "; exec \"$@\"", "sh"},
 	}}, io.Discard, io.Discard)
+	defer r.Close()
 	r.LocalOnly = true
 	task := &config.Task{Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "true"}}}}
 	remote, why, err := r.placeHeavy(context.Background(), "projectA", task, root, nil)
@@ -200,6 +204,7 @@ func TestTaskConfirmationChain(t *testing.T) {
 				"second":    {Confirm: "sudo", Run: []config.Step{{Shell: "echo second >> order"}}},
 			}}
 			r := NewRunner(root, cfg, io.Discard, io.Discard)
+			t.Cleanup(func() { _ = r.Close() })
 			calls := 0
 			r.RefuseSudo = func() error { return nil }
 			r.ConfirmTask = func(_ context.Context, name string, _ io.Writer) error {
@@ -244,6 +249,7 @@ func TestTaskConfirmationChain(t *testing.T) {
 
 func TestTaskConfirmationRefusedBeforeSudo(t *testing.T) {
 	r := NewRunner(t.TempDir(), &config.Config{}, io.Discard, io.Discard)
+	defer r.Close()
 	r.RefuseSudo = func() error { return errors.New("no_new_privs; run graft outside the sandbox") }
 	r.ConfirmTask = func(context.Context, string, io.Writer) error { t.Fatal("sudo called"); return nil }
 	err := r.Confirm(context.Background(), "projectA", false)
@@ -260,6 +266,7 @@ func TestHeavyConfirmBeforeRemote(t *testing.T) {
 		Tasks:       map[string]*config.Task{"projectA": {Heavy: true, Confirm: "sudo", Run: []config.Step{{Shell: "echo run >> order"}}}},
 	}
 	r := NewRunner(root, cfg, io.Discard, &bytes.Buffer{})
+	defer r.Close()
 	r.RefuseSudo = func() error { return nil }
 	r.ConfirmTask = func(context.Context, string, io.Writer) error {
 		return os.WriteFile(filepath.Join(root, "confirmed"), []byte("yes"), 0600)
@@ -531,6 +538,7 @@ func TestRemoteCheckWaitRecordedOnGate(t *testing.T) {
 	root := t.TempDir()
 	var log bytes.Buffer
 	r := NewRunner(root, &config.Config{}, io.Discard, &log)
+	defer r.Close()
 	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", Up: []string{"sh", "-c", "sleep 1.1"}}
 	r.Stats = stats.NewRecorder(&log)
 	r.Limits = func() (userconfig.LimitSelection, error) {
@@ -562,6 +570,7 @@ func TestRemoteCheckWaitRecordedOnGate(t *testing.T) {
 
 func TestFastRemoteCheckDoesNotAddWait(t *testing.T) {
 	r := NewRunner(t.TempDir(), &config.Config{}, io.Discard, io.Discard)
+	defer r.Close()
 	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", Up: []string{"sh", "-c", "exit 0"}}
 	f := r.begin(context.Background(), stats.GateTask)
 	if reason := r.remoteUp(context.Background()); reason != "" {

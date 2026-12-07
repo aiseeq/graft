@@ -124,7 +124,7 @@ func excluded(name string) bool {
 // worktree or clone would resolve somewhere else. It visits the same go.mod
 // files as Raise and compares canonical paths, including symlink targets.
 func CheckLocalReplacesOutsideRoot(repo *gitx.Repo) error {
-	files, err := repo.Git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	files, err := repo.Git("ls-tree", "-r", "-z", "--name-only", "HEAD")
 	if err != nil {
 		return fmt.Errorf("listing Go modules: %w", err)
 	}
@@ -137,11 +137,11 @@ func CheckLocalReplacesOutsideRoot(repo *gitx.Repo) error {
 			continue
 		}
 		modulePath := filepath.Join(repo.Root, filepath.FromSlash(name))
-		data, err := os.ReadFile(modulePath)
+		data, err := repo.Git("show", "HEAD:"+name)
 		if err != nil {
-			return fmt.Errorf("reading %s: %w", name, err)
+			return fmt.Errorf("reading HEAD:%s: %w", name, err)
 		}
-		f, err := modfile.Parse(name, data, nil)
+		f, err := modfile.Parse(name, []byte(data), nil)
 		if err != nil {
 			return fmt.Errorf("parsing %s: %w", name, err)
 		}
