@@ -139,7 +139,11 @@ func (r *Runner) changedGoPaths() (map[string]bool, error) {
 	if !hasHead {
 		return nil, nil
 	}
-	tracked, err := repo.Git("diff", "--name-status", "-z", "-M", "HEAD", "--")
+	base := r.GateBase
+	if base == "" {
+		base = "HEAD"
+	}
+	tracked, err := repo.Git("diff", "--name-status", "-z", "-M", base, "--")
 	if err != nil {
 		return nil, fmt.Errorf("listing changed files: %w", err)
 	}

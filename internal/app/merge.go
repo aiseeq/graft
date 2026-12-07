@@ -1210,7 +1210,7 @@ func (s *mergeState) runResultChecks() error {
 	} else {
 		s.a.printf("merge mode: %s", s.mode)
 	}
-	frozen, failed, err := s.a.gateForMessage(s.ctx, s.w, s.resultCfg, s.trunk, s.message)
+	frozen, failed, err := s.a.gateForMessage(s.ctx, s.w, s.resultCfg, s.trunk, s.message, s.A)
 	if err != nil {
 		return fmt.Errorf("merge gate failed; nothing published: %w", err)
 	}

@@ -259,15 +259,15 @@ func TestTaskCacheInTheGate(t *testing.T) {
 	f.write("a.txt", "a\n")
 	f.mustGraft("verify")
 	got := f.mustGraft("commit", "-m", "feat: one")
-	if !strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
+	if !strings.Contains(got, "graft: verify:") || strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
 		t.Errorf("first commit:\n%s", got)
 	}
 	f.write("notes.txt", "n\n")
 	got = f.mustGraft("commit", "-m", "feat: two")
-	if !strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
+	if !strings.Contains(got, "graft: verify:") || strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
 		t.Errorf("second commit, a new message on the same tree:\n%s", got)
 	}
-	if data, _ := os.ReadFile(out); string(data) != "verify\n" {
+	if data, _ := os.ReadFile(out); string(data) != "verify\nverify\nverify\n" {
 		t.Errorf("verify ran %q", data)
 	}
 	if data, _ := os.ReadFile(out + ".msg"); !strings.Contains(string(data), "feat: two") {

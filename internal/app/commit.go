@@ -402,7 +402,7 @@ func (a *App) prepareCommitGate(ctx context.Context, repo *gitx.Repo, cfg *confi
 	if err := checksBeforeGate(ctx, repo, cfg, plan.message, plan.head.sha, plan.head, commitAgain, a.Stderr); err != nil {
 		return nil, nil, nil, restoreBeforeGate(err)
 	}
-	frozen, advisoryFailed, err := a.gateForMessage(ctx, repo, cfg, plan.branch, plan.message)
+	frozen, advisoryFailed, err := a.gateForMessage(ctx, repo, cfg, plan.branch, plan.message, "HEAD")
 	if err != nil {
 		return nil, nil, nil, restoreBeforeGate(err)
 	}

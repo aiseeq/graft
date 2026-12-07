@@ -943,6 +943,7 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 | `graft deploy check [--reviewer-agreed KEY@ACCOUNT,...] <target>` | what `graft deploy [--reviewer-agreed ...] <target>` would refuse now, read only: missing `.env` keys and deps, unpublished work, the window, `requires`, the hold, `approved_release` with the items of the commits outside it (summary, status, fix versions), the review guard, the integrations; exit 1 when it would refuse |
 | `graft deploy versions` | the version and the commit each target runs, with the remote branches at it, required targets first |
 | `graft deploy cutoff <target>` | the release candidate of the target's window: its unchecked commits and the commands that revert them on a release branch; with `test_db.migrations`, it compares migration numbers and file contents in the candidate and the tree after planned reverts |
+
 | `graft deploy status <target>` / `logs <target> [--lines N] [--grep RE]` | the target's status and logs commands |
 | `graft deploy check-head` | for deploy scripts: HEAD is still the commit being deployed |
 | `graft deploy check-integrations [build]` | for deploy scripts: the uploaded build configures every integration the target from `requires` runs (see Integrations) |
@@ -967,6 +968,10 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 | `graft help` | the commands the project's `.graft.yaml` uses, its tasks (those with `desc`, with their arguments) and services |
 | `graft help <command>`, `graft <command> -h` | one command's part of `graft help`, with details such as the exit codes of `exec`; a command with flags lists them after it |
 | `graft --version` | print graft's own version |
+
+`graft gate` chooses a change base for changed-only checks: a supplied base, otherwise the merge base with the local trunk on a work branch, otherwise the highest reachable plain version tag (`v` prefix by default), or the empty tree when history has no base. Shallow clones also use the empty tree. Commit, amend, and pre-commit gates use `HEAD`; merge gates use the trunk tip from before the merge. The chosen id is passed to every gate task and dependency as `GRAFT_GATE_BASE`. Changed-line and changed-file checks compare against it, so code before the base is not rechecked; a version tag on `HEAD` therefore gives an empty delta.
+
+A clean direct `graft gate` may reuse a successful full-gate pass for the same tree, base, config, Go environment, tools, and declared task inputs for up to 12 hours. Dirty trees, active `go.work`, external local `replace` paths or tracked symlinks, `GOFLAGS` overlays/modfiles, and mechanical errors bypass pass reuse. `graft gate --no-cache` and `GRAFT_NO_CACHE=1` run the full gate and remove the matching pass; `GRAFT_NO_CACHE=0` disables that setting. Other gate callers do not read or write these passes. A task cache hit inside the gate does not create a full-gate pass.
 
 ### graft merge
 

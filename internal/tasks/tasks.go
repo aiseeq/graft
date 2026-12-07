@@ -92,6 +92,10 @@ type Runner struct {
 	Rush        *loadgate.RushRun
 	gateHistory *gateHistory
 	gateKey     string
+	// GateBase is the commit or tree changed-line checks use during a gate.
+	GateBase     string
+	cacheHitMu   sync.Mutex
+	gateCacheHit bool
 	// stepStarted is a test hook called after cmd.Start has returned.
 	stepStarted func()
 	// admitTask overrides heavy-task admission in tests.
@@ -1821,7 +1825,17 @@ func vetSkipped(dir string, exclude []string) bool {
 
 // Gate runs the commit gate with stdin closed.
 func (r *Runner) Gate(ctx context.Context) (err error) {
+	r.cacheHitMu.Lock()
+	r.gateCacheHit = false
+	r.cacheHitMu.Unlock()
 	return r.GateWithAdvisory(ctx, nil, nil)
+}
+
+// GateUsedTaskCache reports whether this gate skipped a cached task.
+func (r *Runner) GateUsedTaskCache() bool {
+	r.cacheHitMu.Lock()
+	defer r.cacheHitMu.Unlock()
+	return r.gateCacheHit
 }
 
 // GateWithAdvisory runs the configured gate in order, reporting failures of
@@ -2447,6 +2461,11 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		case cerr != nil:
 			fmt.Fprintf(r.Stderr, "graft: %s: not looked up in the cache, running: %v\n", name, cerr)
 		case hit:
+			if r.inGate {
+				r.cacheHitMu.Lock()
+				r.gateCacheHit = true
+				r.cacheHitMu.Unlock()
+			}
 			r.done[name] = true
 			return nil
 		}
@@ -4606,6 +4625,9 @@ func (r *Runner) vars(ctx context.Context, t *config.Task, report string) (map[s
 		vars[VersionEnv] = *r.version
 	}
 	maps.Copy(vars, r.Extra)
+	if r.GateBase != "" {
+		vars["GRAFT_GATE_BASE"] = r.GateBase
+	}
 	if report != "" {
 		vars[config.TestReportEnv] = report
 	}

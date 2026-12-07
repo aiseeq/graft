@@ -113,7 +113,7 @@ type parsedStaticcheck struct {
 	nonSA           []string
 }
 
-// changedLines returns added or changed lines against HEAD, with staged and
+// changedLines returns added or changed lines against the gate base, with staged and
 // unstaged edits combined. New untracked Go files count in full.
 func (r *Runner) changedLines(ctx context.Context) (map[string]map[int]bool, error) {
 	if err := ctx.Err(); err != nil {
@@ -124,7 +124,11 @@ func (r *Runner) changedLines(ctx context.Context) (map[string]map[int]bool, err
 		return nil, fmt.Errorf("opening repository for changed lines: %w", err)
 	}
 	changed := make(map[string]map[int]bool)
-	tracked, err := repo.Git("diff", "--name-status", "-z", "-M", "HEAD", "--")
+	base := r.GateBase
+	if base == "" {
+		base = "HEAD"
+	}
+	tracked, err := repo.Git("diff", "--name-status", "-z", "-M", base, "--")
 	if err != nil {
 		return nil, fmt.Errorf("listing changed files against HEAD: %w", err)
 	}
@@ -182,7 +186,7 @@ func (r *Runner) addTrackedChangedLines(ctx context.Context, repo *gitx.Repo, fi
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("getting changed lines against HEAD: %w", err)
 		}
-		patch, err := changedFilePatch(repo, file.paths)
+		patch, err := r.changedFilePatch(repo, file.paths)
 		if err != nil {
 			return fmt.Errorf("getting changed lines for %s: %w", file.destination, err)
 		}
@@ -197,8 +201,12 @@ func (r *Runner) addTrackedChangedLines(ctx context.Context, repo *gitx.Repo, fi
 	return nil
 }
 
-func changedFilePatch(repo *gitx.Repo, paths []string) (string, error) {
-	args := []string{"diff", "--no-ext-diff", "--unified=0", "-M", "HEAD", "--"}
+func (r *Runner) changedFilePatch(repo *gitx.Repo, paths []string) (string, error) {
+	base := r.GateBase
+	if base == "" {
+		base = "HEAD"
+	}
+	args := []string{"diff", "--no-ext-diff", "--unified=0", "-M", base, "--"}
 	for _, name := range paths {
 		args = append(args, ":(literal)"+name)
 	}

@@ -108,6 +108,9 @@ func (r *Runner) cacheKey(ctx context.Context, name string, args []string) (stri
 	}
 	addDefinition := func(p ...string) { addTo(hashes["definition"], p...) }
 	addInputs := func(p ...string) { addTo(hashes["inputs"], p...) }
+	if r.GateBase != "" {
+		addInputs("gate base", r.GateBase)
+	}
 	addTo(hashes["graft"], "graft task cache 1", r.GraftVersion, runtime.GOOS, runtime.GOARCH, name)
 	addTo(hashes["inputs"], "args", fmt.Sprint(len(args)))
 	addInputs(args...)
@@ -137,6 +140,30 @@ func (r *Runner) cacheKey(ctx context.Context, name string, args []string) (stri
 		addTo(h, part, parts[part])
 	}
 	return hex.EncodeToString(h.Sum(nil)), parts, nil
+}
+
+// GateInputs adds the declared inputs of tasks reached from configured gate
+// steps, including their dependencies and nested tasks.
+func (r *Runner) GateInputs(ctx context.Context, add func(...string)) error {
+	seen := map[string]bool{}
+	for _, step := range r.Config.Gate {
+		if step.Task == "" {
+			continue
+		}
+		readsMessage := false
+		if err := r.keyDefinitions(func(parts ...string) {
+			add(append([]string{"definition"}, parts...)...)
+		}, add, step.Task, seen, &readsMessage); err != nil {
+			return err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(seen)) {
+		add("task inputs", name)
+		if err := r.keyInputs(ctx, add, r.Config.Tasks[name].Cache); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // keyDefinitions adds the task, its deps and inner tasks. Definitions and
@@ -192,6 +219,9 @@ func (r *Runner) keyDefinitions(addDefinition, addInputs func(...string), name s
 
 // keyInputs adds the inputs from outside the tree the cache declares.
 func (r *Runner) keyInputs(ctx context.Context, add func(...string), c *config.TaskCache) error {
+	if c == nil {
+		return nil
+	}
 	for _, k := range c.Env {
 		v, ok := os.LookupEnv(k)
 		add("env", k, fmt.Sprint(ok), v)

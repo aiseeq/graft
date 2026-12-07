@@ -1,0 +1,525 @@
+package app
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/tasks"
+)
+
+const gatePassAge = 12 * time.Hour
+
+var errGatePassIneligible = errors.New("gate pass is not applicable")
+var errGatePassRestart = errors.New("gate pass state changed while waiting for its lock")
+
+type gatePassEntry struct {
+	Schema int               `json:"schema"`
+	Kind   string            `json:"kind"`
+	Head   string            `json:"head"`
+	Tree   string            `json:"tree"`
+	Base   string            `json:"base"`
+	Parts  map[string]string `json:"parts"`
+	Time   time.Time         `json:"time"`
+}
+
+var gatePassKeyHook func(context.Context, *gitx.Repo, *config.Config, *tasks.Runner, string, []byte) (string, map[string]string, error)
+
+func passDir() (string, error) {
+	d, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("locating the user cache directory: %w", err)
+	}
+	return filepath.Join(d, "graft", "gate-pass"), nil
+}
+
+func gatePassKey(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, configBytes []byte) (string, map[string]string, error) {
+	if gatePassKeyHook != nil {
+		return gatePassKeyHook(ctx, repo, cfg, r, base, configBytes)
+	}
+	head, err := repo.Git("rev-parse", "HEAD^{tree}")
+	if err != nil {
+		return "", nil, err
+	}
+	goEnvCmd := exec.CommandContext(ctx, "go", "env", "-json")
+	goEnvCmd.Dir = repo.Root
+	goEnv, err := goEnvCmd.Output()
+	if err != nil {
+		return "", nil, fmt.Errorf("go env -json: %w", err)
+	}
+	parts := map[string]string{}
+	hashPart := func(fields ...string) string {
+		h := sha256.New()
+		for _, v := range fields {
+			fmt.Fprintf(h, "%d:%s\n", len(v), v)
+		}
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	parts["tree"] = hashPart(strings.TrimSpace(head))
+	parts["base"] = hashPart(base)
+	parts["config"] = hashPart(string(configBytes))
+	var goValues map[string]any
+	if err := json.Unmarshal(goEnv, &goValues); err != nil {
+		return "", nil, fmt.Errorf("decoding go env -json: %w", err)
+	}
+	envFields := []string{string(goEnv)}
+	for _, name := range slices.Sorted(maps.Keys(cfg.GoVet.Env)) {
+		envFields = append(envFields, name, cfg.GoVet.Env[name])
+	}
+	if goValues["CGO_ENABLED"] == "1" {
+		cc := exec.CommandContext(ctx, "go", "env", "CC")
+		cc.Dir = repo.Root
+		out, err := cc.Output()
+		if err != nil {
+			return "", nil, fmt.Errorf("go env CC: %w", err)
+		}
+		cmd := exec.CommandContext(ctx, strings.TrimSpace(string(out)), "--version")
+		cmd.Dir = repo.Root
+		v, err := cmd.Output()
+		if err != nil {
+			return "", nil, fmt.Errorf("%s --version: %w", strings.TrimSpace(string(out)), err)
+		}
+		envFields = append(envFields, strings.SplitN(string(v), "\n", 2)[0])
+	}
+	parts["env"] = hashPart(envFields...)
+	toolFields := []string{r.GraftVersion}
+	if cfg.Staticcheck.Enabled {
+		toolFields, err = appendToolVersion(ctx, repo.Root, toolFields, "staticcheck", "-version")
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if configHasLexCheck(configBytes) {
+		toolFields, err = appendToolVersion(ctx, repo.Root, toolFields, "lex", "--version")
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if len(toolFields) == 0 || toolFields[0] == "" {
+		return "", nil, fmt.Errorf("missing graft version")
+	}
+	parts["tools"] = hashPart(toolFields...)
+	inputFields := []string{}
+	if err := r.GateInputs(ctx, func(fields ...string) { inputFields = append(inputFields, fields...) }); err != nil {
+		return "", nil, err
+	}
+	parts["inputs"] = hashPart(inputFields...)
+	h := sha256.New()
+	for _, name := range []string{"tree", "base", "config", "env", "tools", "inputs"} {
+		fmt.Fprintf(h, "%d:%s\n%d:%s\n", len(name), name, len(parts[name]), parts[name])
+	}
+	return hex.EncodeToString(h.Sum(nil)), parts, nil
+}
+
+func appendToolVersion(ctx context.Context, root string, fields []string, tool, flag string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, tool, flag)
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", tool, flag, err)
+	}
+	return append(fields, strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]), nil
+}
+func configHasLexCheck(b []byte) bool {
+	return regexp.MustCompile(`(?m)^\s*(?:-\s*)?lex\s+check\b`).Match(b)
+}
+func gatePassEligible(ctx context.Context, repo *gitx.Repo) error {
+	status, err := repo.Git("status", "--porcelain", "--untracked-files=normal")
+	if err != nil {
+		return fmt.Errorf("git status: %w", err)
+	}
+	if status != "" {
+		return fmt.Errorf("%w: working tree is dirty", errGatePassIneligible)
+	}
+	if err := goEnvironmentEligible(ctx, repo); err != nil {
+		return err
+	}
+	if err := trackedGoModulesEligible(repo); err != nil {
+		return err
+	}
+	return trackedSymlinksEligible(repo)
+}
+
+func goEnvironmentEligible(ctx context.Context, repo *gitx.Repo) error {
+	cmd := exec.CommandContext(ctx, "go", "env", "-json", "GOWORK", "GOFLAGS")
+	cmd.Dir = repo.Root
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("go env -json GOWORK GOFLAGS: %w", err)
+	}
+	var goValues map[string]string
+	if err := json.Unmarshal(out, &goValues); err != nil {
+		return fmt.Errorf("decoding go env GOWORK GOFLAGS: %w", err)
+	}
+	if work := goValues["GOWORK"]; work != "" && work != "off" {
+		return fmt.Errorf("%w: GOWORK is active", errGatePassIneligible)
+	}
+	flags := strings.FieldsSeq(goValues["GOFLAGS"])
+	for flag := range flags {
+		if flag == "-overlay" || strings.HasPrefix(flag, "-overlay=") || flag == "-modfile" || strings.HasPrefix(flag, "-modfile=") {
+			return fmt.Errorf("%w: GOFLAGS uses -overlay or -modfile", errGatePassIneligible)
+		}
+	}
+	return nil
+}
+
+func trackedGoModulesEligible(repo *gitx.Repo) error {
+	mods, err := repo.Git("ls-files", "-z", "--", "**/go.mod", "go.mod")
+	if err != nil {
+		return fmt.Errorf("listing go.mod files: %w", err)
+	}
+	for name := range strings.SplitSeq(mods, "\x00") {
+		if name == "" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(repo.Root, filepath.FromSlash(name)))
+		if err != nil {
+			return fmt.Errorf("reading %s: %w", name, err)
+		}
+		if err := checkLocalReplaces(repo.Root, filepath.Dir(filepath.Join(repo.Root, filepath.FromSlash(name))), string(data)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func trackedSymlinksEligible(repo *gitx.Repo) error {
+	links, err := repo.Git("ls-files", "-s", "-z")
+	if err != nil {
+		return fmt.Errorf("listing tracked files: %w", err)
+	}
+	root, err := filepath.EvalSymlinks(repo.Root)
+	if err != nil {
+		return fmt.Errorf("resolving repository root: %w", err)
+	}
+	return checkTrackedSymlinkTargets(root, repo.Root, links)
+}
+
+func checkTrackedSymlinkTargets(root, repoRoot, links string) error {
+	for rec := range strings.SplitSeq(links, "\x00") {
+		if rec == "" {
+			continue
+		}
+		meta, name, ok := strings.Cut(rec, "\t")
+		if !ok || !strings.HasPrefix(meta, "120000 ") {
+			continue
+		}
+		target, err := os.Readlink(filepath.Join(repoRoot, filepath.FromSlash(name)))
+		if err != nil {
+			return fmt.Errorf("reading symlink %s: %w", name, err)
+		}
+		resolved := target
+		if !filepath.IsAbs(resolved) {
+			resolved = filepath.Join(filepath.Dir(filepath.Join(root, filepath.FromSlash(name))), resolved)
+		}
+		rel, err := filepath.Rel(root, filepath.Clean(resolved))
+		if err != nil {
+			return fmt.Errorf("checking tracked symlink %s: %w", name, err)
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("%w: tracked symlink %s points outside the repository", errGatePassIneligible, name)
+		}
+	}
+	return nil
+}
+
+func checkLocalReplaces(root, dir, data string) error {
+	for line := range strings.SplitSeq(data, "\n") {
+		fields := strings.Fields(strings.SplitN(line, "//", 2)[0])
+		for i, f := range fields {
+			if f != "=>" || i+1 >= len(fields) {
+				continue
+			}
+			target := fields[i+1]
+			if !filepath.IsAbs(target) && !strings.HasPrefix(target, ".") {
+				continue
+			}
+			resolved := target
+			if !filepath.IsAbs(resolved) {
+				resolved = filepath.Join(dir, filepath.FromSlash(target))
+			}
+			rel, err := filepath.Rel(root, filepath.Clean(resolved))
+			if err != nil {
+				return fmt.Errorf("checking replace target %s: %w", target, err)
+			}
+			if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("%w: replace target %s is outside the repository", errGatePassIneligible, target)
+			}
+		}
+	}
+	return nil
+}
+
+func lookupGatePass(dir, key, tree, base string, now time.Time) (gatePassEntry, bool, error) {
+	data, err := os.ReadFile(filepath.Join(dir, key+".json"))
+	if os.IsNotExist(err) {
+		return gatePassEntry{}, false, nil
+	}
+	if err != nil {
+		return gatePassEntry{}, false, fmt.Errorf("reading gate pass: %w", err)
+	}
+	p, valid := decodeGatePass(data)
+	if !valid {
+		return gatePassEntry{}, false, nil
+	}
+	if p.Schema != 1 || p.Kind != "full-gate" || p.Tree != tree || p.Base != base || p.Time.IsZero() || now.Sub(p.Time) > gatePassAge || p.Time.After(now.Add(time.Minute)) {
+		return gatePassEntry{}, false, nil
+	}
+	return p, true, nil
+}
+
+func decodeGatePass(data []byte) (gatePassEntry, bool) {
+	if !json.Valid(data) {
+		return gatePassEntry{}, false
+	}
+	var raw any
+	if err := json.Unmarshal(data, &raw); err != nil { //nolint:error-masked-as-false-bool // A malformed pass record is a cache miss by contract.
+		return gatePassEntry{}, false
+	}
+	fields, ok := raw.(map[string]any)
+	if !ok {
+		return gatePassEntry{}, false
+	}
+	schema, ok := fields["schema"].(float64)
+	if !ok {
+		return gatePassEntry{}, false
+	}
+	kind, kindOK := fields["kind"].(string)
+	head, headOK := fields["head"].(string)
+	tree, treeOK := fields["tree"].(string)
+	base, baseOK := fields["base"].(string)
+	timestamp, timeOK := fields["time"].(string)
+	if !kindOK || !headOK || !treeOK || !baseOK || !timeOK {
+		return gatePassEntry{}, false
+	}
+	parsedTime, err := time.Parse(time.RFC3339Nano, timestamp)
+	if err != nil { //nolint:error-masked-as-false-bool // A pass with an invalid timestamp is an expired/malformed cache miss.
+		return gatePassEntry{}, false
+	}
+	parts := map[string]string{}
+	if rawParts, exists := fields["parts"]; exists {
+		values, ok := rawParts.(map[string]any)
+		if !ok {
+			return gatePassEntry{}, false
+		}
+		for name, value := range values {
+			part, ok := value.(string)
+			if !ok {
+				return gatePassEntry{}, false
+			}
+			parts[name] = part
+		}
+	}
+	return gatePassEntry{Schema: int(schema), Kind: kind, Head: head, Tree: tree, Base: base, Parts: parts, Time: parsedTime}, true
+}
+
+func storeGatePass(dir, key string, p gatePassEntry) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("creating gate pass directory: %w", err)
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return fmt.Errorf("encoding gate pass: %w", err)
+	}
+	f, err := os.CreateTemp(dir, key+".*.tmp")
+	if err != nil {
+		return fmt.Errorf("creating temporary gate pass: %w", err)
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("writing temporary gate pass: %w", err)
+	}
+	if err := os.Rename(name, filepath.Join(dir, key+".json")); err != nil {
+		return fmt.Errorf("installing gate pass: %w", err)
+	}
+	return nil
+}
+
+type gatePassState struct {
+	key, dir, head, tree string
+	config               []byte
+}
+
+func (a *App) cachedGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, run func() error) error {
+	state, err := prepareGatePass(ctx, repo, cfg, r, base)
+	if err != nil {
+		if !errors.Is(err, errGatePassIneligible) {
+			a.passNotUsed(err)
+		}
+		return run()
+	}
+	lk, err := lock.Acquire(ctx, filepath.Join(state.dir, state.key+".lock"), cfg.Lock.Timeout, "graft gate pass", a.Stderr)
+	if err != nil {
+		a.passNotUsed(err)
+		return run()
+	}
+	defer lk.Release()
+	if err := validateGatePassState(ctx, repo, cfg, r, base, state); err != nil {
+		if errors.Is(err, errGatePassRestart) {
+			return err
+		}
+		a.passNotUsed(err)
+		return run()
+	}
+	return a.runWithGatePass(ctx, repo, cfg, r, base, state, run)
+}
+
+func prepareGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string) (gatePassState, error) {
+	if err := gatePassEligible(ctx, repo); err != nil {
+		return gatePassState{}, err
+	}
+	configBytes, err := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
+	if err != nil {
+		return gatePassState{}, fmt.Errorf("reading .graft.yaml: %w", err)
+	}
+	head, err := repo.Git("rev-parse", "HEAD")
+	if err != nil {
+		return gatePassState{}, fmt.Errorf("reading HEAD: %w", err)
+	}
+	key, _, err := gatePassKey(ctx, repo, cfg, r, base, configBytes)
+	if err != nil {
+		return gatePassState{}, fmt.Errorf("calculating gate pass key: %w", err)
+	}
+	dir, err := passDir()
+	if err != nil {
+		return gatePassState{}, err
+	}
+	tree, err := repo.Git("rev-parse", "HEAD^{tree}")
+	if err != nil {
+		return gatePassState{}, fmt.Errorf("reading HEAD tree: %w", err)
+	}
+	return gatePassState{key: key, dir: dir, head: strings.TrimSpace(head), tree: strings.TrimSpace(tree), config: configBytes}, nil
+}
+
+func validateGatePassState(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState) error {
+	status, err := repo.Git("status", "--porcelain", "--untracked-files=normal")
+	if err != nil {
+		return fmt.Errorf("checking working tree: %w", err)
+	}
+	head, err := repo.Git("rev-parse", "HEAD")
+	if err != nil {
+		return fmt.Errorf("checking HEAD: %w", err)
+	}
+	configBytes, err := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
+	if err != nil {
+		return fmt.Errorf("checking .graft.yaml: %w", err)
+	}
+	key, _, err := gatePassKey(ctx, repo, cfg, r, base, configBytes)
+	if err != nil {
+		return fmt.Errorf("rechecking gate pass key: %w", err)
+	}
+	currentBase, _ := gateBase(repo, cfg, "")
+	if status != "" || strings.TrimSpace(head) != state.head || string(configBytes) != string(state.config) || key != state.key || currentBase != base {
+		return errGatePassRestart
+	}
+	return nil
+}
+
+func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState, run func() error) error {
+	if !a.NoCache && !a.NoCacheEnv {
+		p, ok, err := lookupGatePass(state.dir, state.key, state.tree, base, time.Now())
+		if err != nil {
+			a.passNotUsed(err)
+			return run()
+		}
+		if ok {
+			a.writeGatePassHit(repo, p)
+			return nil
+		}
+	}
+	if err := removeGatePass(state.dir, state.key); err != nil {
+		a.passNotUsed(err)
+		return run()
+	}
+	if err := run(); err != nil {
+		return err
+	}
+	if r.GateUsedTaskCache() || a.NoCache || a.NoCacheEnv {
+		return nil
+	}
+	a.keepGatePass(ctx, repo, cfg, r, base, state)
+	return nil
+}
+
+func removeGatePass(dir, key string) error {
+	if err := os.Remove(filepath.Join(dir, key+".json")); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("removing old gate pass: %w", err)
+	}
+	return nil
+}
+
+func (a *App) writeGatePassHit(repo *gitx.Repo, p gatePassEntry) {
+	fmt.Fprintf(a.Stderr, "graft: gate: passed on this tree %s, skipped (cache; --no-cache runs it)\n", p.Time.Local().Format("2006-01-02 15:04"))
+	if a.stats != nil {
+		a.stats.Write(stats.Record{Kind: stats.KindCacheHit, Task: stats.GateTask, Project: repo.Root, Exit: 0, Time: time.Now()})
+	}
+}
+
+func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState) {
+	status, err := repo.Git("status", "--porcelain", "--untracked-files=normal")
+	if err != nil {
+		a.passNotKept(fmt.Errorf("checking final working tree: %w", err))
+		return
+	}
+	if status != "" {
+		return
+	}
+	head, err := repo.Git("rev-parse", "HEAD")
+	if err != nil {
+		a.passNotKept(fmt.Errorf("checking final HEAD: %w", err))
+		return
+	}
+	if strings.TrimSpace(head) != state.head {
+		return
+	}
+	configBytes, err := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
+	if err != nil {
+		a.passNotKept(fmt.Errorf("reading final .graft.yaml: %w", err))
+		return
+	}
+	if string(configBytes) != string(state.config) {
+		return
+	}
+	key, parts, err := gatePassKey(ctx, repo, cfg, r, base, configBytes)
+	if err != nil {
+		a.passNotKept(fmt.Errorf("rechecking final gate pass key: %w", err))
+		return
+	}
+	if key != state.key {
+		return
+	}
+	p := gatePassEntry{Schema: 1, Kind: "full-gate", Head: state.head, Tree: state.tree, Base: base, Parts: parts, Time: time.Now()}
+	if err := storeGatePass(state.dir, state.key, p); err != nil {
+		a.passNotKept(err)
+	}
+}
+
+func (a *App) passNotUsed(err error) {
+	fmt.Fprintf(a.Stderr, "graft: gate: pass not used: %v\n", err)
+}
+
+func (a *App) passNotKept(err error) {
+	fmt.Fprintf(a.Stderr, "graft: gate: passed, but the pass is not kept: %v\n", err)
+}

@@ -130,7 +130,7 @@ func TestLexOutputsGate(t *testing.T) {
 	}
 }
 
-func TestLexOutputsDoesNotListWorktreesWithoutHeaders(t *testing.T) {
+func TestLexOutputsDoesNotListAdditionalWorktreesWithoutHeaders(t *testing.T) {
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
 		"notes.md":    "ordinary notes\n",
@@ -158,8 +158,8 @@ func TestLexOutputsDoesNotListWorktreesWithoutHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(calls), "worktree list --porcelain") {
-		t.Fatalf("gate listed worktrees without a lex header:\n%s", calls)
+	if got := strings.Count(string(calls), "worktree list --porcelain"); got != 1 {
+		t.Fatalf("gate listed worktrees %d times; base selection should list once, without a lex header:\n%s", got, calls)
 	}
 }
 

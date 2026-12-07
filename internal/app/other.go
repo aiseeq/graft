@@ -65,7 +65,7 @@ func (a *App) Amend(ctx context.Context, resetAuthor bool) error {
 		if err := checksBeforeGate(ctx, repo, cfg, message, parent, index.head, amendAgain, a.Stderr); err != nil {
 			return errors.Join(err, restoreIndex(index))
 		}
-		frozen, advisoryFailed, err := a.gateForMessage(ctx, repo, cfg, branch, message)
+		frozen, advisoryFailed, err := a.gateForMessage(ctx, repo, cfg, branch, message, "HEAD")
 		if err != nil {
 			return errors.Join(err, restoreIndex(index))
 		}
@@ -1185,37 +1185,60 @@ func (a *App) CheckIgnoredSources() error {
 
 // Gate runs the gate on demand.
 func (a *App) Gate(ctx context.Context) error {
-	repo, cfg, err := a.open()
-	if err != nil {
-		return err
-	}
-	runner := a.runner(repo, cfg)
-	waited, err := runner.WaitGateRush(ctx)
-	if err != nil {
-		return err
-	}
-	if waited {
-		repo, cfg, err = a.open()
+	for attempt := range 3 {
+		repo, cfg, err := a.open()
 		if err != nil {
 			return err
 		}
-		runner = a.runner(repo, cfg)
-	}
-	// A detached HEAD names no branch to hold the modules on: they are raised
-	// as on any work branch.
-	branch, err := repo.Branch()
-	if err != nil && !errors.Is(err, gitx.ErrDetachedHead) {
+		runner := a.runner(repo, cfg)
+		base, note := gateBase(repo, cfg, "")
+		runner.GateBase = base
+		run := func() error {
+			waited, err := runner.WaitGateRush(ctx)
+			if err != nil {
+				return err
+			}
+			if waited {
+				if attempt < 2 {
+					return errGatePassRestart
+				}
+				repo, cfg, err = a.open()
+				if err != nil {
+					return err
+				}
+				runner = a.runner(repo, cfg)
+				base, note = gateBase(repo, cfg, "")
+				runner.GateBase = base
+			}
+			// A detached HEAD names no branch to hold the modules on: they are raised
+			// as on any work branch.
+			branch, err := repo.Branch()
+			if err != nil && !errors.Is(err, gitx.ErrDetachedHead) {
+				return err
+			}
+			if err := a.raiseGateModules(ctx, repo, cfg, branch); err != nil {
+				return err
+			}
+			if note != "" {
+				fmt.Fprintln(a.Stdout, note)
+			}
+			a.warnStaleWorktreeLinks(repo, cfg)
+			if err := runner.Gate(ctx); err != nil {
+				return err
+			}
+			a.printf("gate passed")
+			return nil
+		}
+		if attempt == 2 {
+			return run()
+		}
+		err = a.cachedGate(ctx, repo, cfg, runner, base, run)
+		if errors.Is(err, errGatePassRestart) {
+			continue
+		}
 		return err
 	}
-	if err := a.raiseGateModules(ctx, repo, cfg, branch); err != nil {
-		return err
-	}
-	a.warnStaleWorktreeLinks(repo, cfg)
-	if err := runner.Gate(ctx); err != nil {
-		return err
-	}
-	a.printf("gate passed")
-	return nil
+	return errors.New("unreachable gate retry state")
 }
 
 func (a *App) raiseGateModules(ctx context.Context, repo *gitx.Repo, cfg *config.Config, branch string) error {

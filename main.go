@@ -399,7 +399,7 @@ func dispatch(ctx context.Context, a *app.App, args []string) error {
 		}
 		return a.Leaks(rest)
 	case "gate":
-		return noArgs(a, cmd, rest, func() error { return a.Gate(ctx) })
+		return gateCmd(ctx, a, rest)
 	case "merge":
 		return mergeCmd(ctx, a, rest)
 	case "stats":
@@ -407,6 +407,15 @@ func dispatch(ctx context.Context, a *app.App, args []string) error {
 	default:
 		return projectCmd(ctx, a, cmd, rest)
 	}
+}
+
+func gateCmd(ctx context.Context, a *app.App, args []string) error {
+	fs := newFlags(a, "gate")
+	fs.BoolVar(&a.NoCache, "no-cache", false, "run the full gate without reusing or keeping a pass")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	return a.Gate(ctx)
 }
 
 func mergeCmd(ctx context.Context, a *app.App, args []string) error {
