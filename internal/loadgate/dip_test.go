@@ -279,6 +279,49 @@ func TestNoLoadAverageDoesNotAdmitCandidate(t *testing.T) {
 	}
 }
 
+func TestNoLoadAveragePastLoadMessageIsNeutral(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	if err := os.Remove(filepath.Join(os.Getenv(ProcEnv), "loadavg")); err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	_, release, err := Wait(context.Background(), "synthetic", "projectA:synthetic", nil, testLoad,
+		filepath.Join(t.TempDir(), "load.lock"), &log, "synthetic past-load reason")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release != nil {
+		defer func() {
+			if err := release(); err != nil {
+				t.Errorf("release: %v", err)
+			}
+		}()
+	}
+	got := log.String()
+	if !strings.Contains(got, "load average unavailable") || strings.Contains(got, "admission waits for this measure") ||
+		!strings.Contains(got, "passed CPU load limit by --past-load") {
+		t.Fatalf("past-load message = %q; want neutral missing-measure note and pass", got)
+	}
+}
+
+func TestNoLoadAverageDiskCheckerMessageIsNeutral(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	if err := os.Remove(filepath.Join(os.Getenv(ProcEnv), "loadavg")); err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	checker := NewDiskBusyChecker("synthetic disk checker", "projectA:disk-check", testLoad, &log)
+	if why, err := checker.Why(context.Background()); err != nil || why != "" {
+		t.Fatalf("disk checker why = %q, %v; want no blocking reason", why, err)
+	}
+	got := log.String()
+	if !strings.Contains(got, "load average unavailable") || strings.Contains(got, "admission waits for this measure") {
+		t.Fatalf("disk checker message = %q; want neutral missing-measure note", got)
+	}
+}
+
 type lockedLog struct {
 	mu sync.Mutex
 	b  []byte

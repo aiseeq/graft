@@ -298,9 +298,9 @@ func TestExitHatchWaitRecordIncludesSeriesStart(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
 	start := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
-	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "candidate blocked by reserve"}, false)
+	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "candidate blocked by reserve", key: "reserve_blocked"}, false)
 	m.exitHatchSince = start
-	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "candidate does not fit"}, false)
+	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "candidate does not fit", key: reasonCandidateDoesNotFit}, false)
 	lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
 	if len(lines) != 2 || lines[1].ExitHatchSince == nil || !lines[1].ExitHatchSince.Equal(start) {
 		t.Fatalf("wait records = %+v; want a new same-measure row with series start %s", lines, start)

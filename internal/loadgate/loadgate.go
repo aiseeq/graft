@@ -1123,31 +1123,42 @@ func (m *machine) measureOrReserve(ctx context.Context, fresh bool, lockPath str
 	}
 	b, err := m.busy(ctx, fresh)
 	if err != nil {
-		return b, err
+		return m.finishSkippedLoadAvg(b, err)
 	}
 	if m.rushPass {
 		if b.why != "" {
-			return b, nil
+			return m.finishSkippedLoadAvg(b, nil)
 		}
-		return unmeasuredBusy(lockPath)
+		b, err = unmeasuredBusy(lockPath)
+		return m.finishSkippedLoadAvg(b, err)
 	}
 	if m.passesCPU() {
-		return b, nil
+		return m.finishSkippedLoadAvg(b, nil)
 	}
 	reserve, err := m.reservesBusy(lockPath)
 	if err != nil {
-		return b, err
+		return m.finishSkippedLoadAvg(b, err)
 	}
 	if b.why != "" {
 		if (b.why == WhyLoad || b.why == WhyReserve) && !m.admissionPriority {
-			return m.namePriorityWait(lockPath, b)
+			b, err = m.namePriorityWait(lockPath, b)
+			return m.finishSkippedLoadAvg(b, err)
 		}
-		return b, nil
+		return m.finishSkippedLoadAvg(b, nil)
 	}
 	if reserve.why == WhyReserve && !m.admissionPriority {
-		return m.namePriorityWait(lockPath, reserve)
+		reserve, err = m.namePriorityWait(lockPath, reserve)
+		return m.finishSkippedLoadAvg(reserve, err)
 	}
-	return reserve, nil
+	return m.finishSkippedLoadAvg(reserve, nil)
+}
+
+func (m *machine) finishSkippedLoadAvg(b busyness, err error) (busyness, error) {
+	if m.skippedLoadAvg {
+		m.skipLoadAvg(b.key == reasonLA1Unknown && err == nil)
+		m.skippedLoadAvg = false
+	}
+	return b, err
 }
 
 // namePriorityWait adds the live priority admissions behind an ordinary
@@ -1424,7 +1435,8 @@ func (m *machine) noteQueueHolder(path string) bool {
 func (m *machine) refreshPriorityNow(ctx context.Context) error {
 	lastView, haveView, decision, exitHatch := m.lastView, m.haveView, m.decision, m.exitHatch
 	runnable, runnableLimit, avg1, avg1Known := m.runnable, m.runnableLimit, m.avg1, m.avg1Known
-	_, err := m.busy(ctx, true)
+	b, err := m.busy(ctx, true)
+	_, err = m.finishSkippedLoadAvg(b, err)
 	if m.avg1Known {
 		m.priorityNow = fmt.Sprintf("now: load average 1m %.2f, runnable %.0f, limit %.0f", m.avg1, m.runnable, m.runnableLimit)
 	} else {
@@ -1516,7 +1528,7 @@ func unmeasuredBusy(lockPath string) (busyness, error) {
 }
 
 func waitsForMeasure(task string, retryAt time.Time) busyness {
-	return busyness{why: WhyReserve, text: fmt.Sprintf("waiting for the first CPU measure of %s", task), retryAt: retryAt}
+	return busyness{why: WhyReserve, text: fmt.Sprintf("waiting for the first CPU measure of %s", task), key: reasonFirstMeasure + ":" + task, retryAt: retryAt}
 }
 
 const exitHatchDelay = 3 * time.Minute
@@ -1534,25 +1546,25 @@ func (m *machine) exitHatchBusy(candidate, unseen float64) busyness {
 	m.exitHatch = true
 	if !m.runnableKnown {
 		m.resetExitHatchSeries("runnable_unknown")
-		return busyness{why: WhyReserve, text: "runnable is unknown"}
+		return busyness{why: WhyReserve, text: "runnable is unknown", key: reasonRunnableUnknown}
 	}
 	if !m.avg1Known {
 		m.resetExitHatchSeries("la1_unknown")
-		return busyness{why: WhyReserve, text: "load average 1m is unknown"}
+		return busyness{why: WhyReserve, text: "load average 1m is unknown", key: reasonLA1Unknown}
 	}
 	if m.avg1+unseen >= m.runnableLimit {
 		m.resetExitHatchSeries("la1_unseen")
 		if unseen > 0 {
-			return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f plus %.1f of the admitted tasks is at or above %.0f", m.avg1, unseen, m.runnableLimit)}
+			return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f plus %.1f of the admitted tasks is at or above %.0f", m.avg1, unseen, m.runnableLimit), key: reasonLA1Unseen}
 		}
-		return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f is at or above %.0f", m.avg1, m.runnableLimit)}
+		return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f is at or above %.0f", m.avg1, m.runnableLimit), key: reasonLA1Unseen}
 	}
 	if float64(m.runnable) >= m.runnableLimit {
 		// The instant count jumps between polls (2, 21, 2 at a load average
 		// of 6–9): a high reading holds this poll, not the series, which
 		// high readings lasting longer than the gap between qualifying
 		// measures break.
-		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f is at or above %.0f", m.runnable, m.runnableLimit)}
+		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f is at or above %.0f", m.runnable, m.runnableLimit), key: reasonRunnableOver}
 	}
 	if float64(m.runnable)+candidate < m.runnableLimit && m.avg1+unseen+candidate < m.runnableLimit {
 		m.resetExitHatchSeries("fits")
@@ -1574,7 +1586,7 @@ func (m *machine) exitHatchBusy(candidate, unseen float64) busyness {
 		m.exitHatchAfter = true
 		return busyness{}
 	}
-	return busyness{why: WhyReserve, text: fmt.Sprintf("candidate %.1f does not fit without reserves; exit hatch after %s of continuous qualifying measurements", candidate, exitHatchDelay)}
+	return busyness{why: WhyReserve, text: fmt.Sprintf("candidate %.1f does not fit without reserves; exit hatch after %s of continuous qualifying measurements", candidate, exitHatchDelay), key: reasonCandidateDoesNotFit}
 }
 
 func (m *machine) resetExitHatchSeries(reason string) {
@@ -1592,17 +1604,17 @@ func (m *machine) resetExitHatchSeriesWith(reason string, priority bool, gap tim
 
 func (m *machine) reserveForecastBusy(sum, unseen, candidate float64) busyness {
 	if float64(m.runnable)+sum+candidate >= m.runnableLimit {
-		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f plus %.1f of the live reserves plus %.1f of this task reaches %.0f", m.runnable, sum, candidate, m.runnableLimit)}
+		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f plus %.1f of the live reserves plus %.1f of this task reaches %.0f", m.runnable, sum, candidate, m.runnableLimit), key: reasonRunnableAndReservesOver}
 	}
 	if !m.avg1Known {
 		// Admitted tasks the load average does not show yet cannot be told
 		// apart from free room without it, as in the exit hatch.
-		return busyness{why: WhyReserve, text: "load average 1m is unknown"}
+		return busyness{why: WhyReserve, text: "load average 1m is unknown", key: reasonLA1Unknown}
 	}
 	if m.avg1+unseen+candidate < m.runnableLimit {
 		return busyness{}
 	}
-	return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.1f plus %.1f of the admitted tasks plus %.1f of this task reaches %.0f", m.avg1, unseen, candidate, m.runnableLimit)}
+	return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.1f plus %.1f of the admitted tasks plus %.1f of this task reaches %.0f", m.avg1, unseen, candidate, m.runnableLimit), key: reasonLA1Unseen}
 }
 
 // capCandidate drops an estimate that could never fit under the limit: such a
@@ -2439,7 +2451,7 @@ type machine struct {
 	lastView                 pressure.Verdict
 	haveView                 bool
 	lastLoggedMeasure        string
-	lastLoggedWhy            string
+	lastLoggedWaitKey        string
 	lastLoggedExitHatchSince time.Time
 	lastLoggedPriorityNames  string
 	admissionPriority        bool
@@ -2456,6 +2468,9 @@ type machine struct {
 	avg1Known bool
 	// unchecked holds the measures the system does not have, told once.
 	unchecked map[error]bool
+	// skippedLoadAvg is reported after the admission decision resolves whether
+	// the missing measure actually keeps this task waiting.
+	skippedLoadAvg bool
 	// ignoreCPUPressure keeps disk-only work from waiting on CPU, including
 	// when akit's half mode caps the configured runnable limit.
 	ignoreCPUPressure bool
@@ -2624,15 +2639,26 @@ func NewDiskBusyChecker(name, kind string, l userconfig.MachineLoad, log io.Writ
 // Why reports the current load rule that prevents work, or an empty string.
 func (c *BusyChecker) Why(ctx context.Context) (string, error) {
 	b, err := c.machine.busy(ctx, false)
+	b, err = c.machine.finishSkippedLoadAvg(b, err)
 	return b.why, err
 }
 
 // busyness is why the machine cannot take a heavy task, one of the Why
 // constants, and the words that say it; a calm machine has neither.
 type busyness struct {
-	why, text string
-	retryAt   time.Time
+	why, text, key string
+	retryAt        time.Time
 }
+
+const (
+	reasonFirstMeasure            = "first_measure"
+	reasonRunnableUnknown         = "runnable_unknown"
+	reasonLA1Unknown              = "la1_unknown"
+	reasonLA1Unseen               = "la1_unseen"
+	reasonRunnableOver            = "runnable_over"
+	reasonRunnableAndReservesOver = "runnable_and_reserves_over"
+	reasonCandidateDoesNotFit     = "candidate_does_not_fit"
+)
 
 // measures are the rule's measures as the waits name them, with what sets
 // each limit.
@@ -2653,6 +2679,7 @@ var measures = map[string]struct{ why, setting string }{
 // the last call. A measure the system lacks is
 // skipped and told once.
 func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
+	m.skippedLoadAvg = false
 	m.decision = admissionDecision{}
 	m.exitHatch = false
 	if m.candidateKnown {
@@ -2673,6 +2700,10 @@ func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 	}
 	noPSI := slices.Contains(v.Skipped, pressure.ErrNoIOPressure)
 	for _, none := range v.Skipped {
+		if errors.Is(none, pressure.ErrNoLoadAvg) {
+			m.skippedLoadAvg = true
+			continue
+		}
 		m.skip(none, v.Load.DiskFault, noPSI)
 	}
 	m.recordLoadDecision(v)
@@ -2681,7 +2712,7 @@ func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 	if v.Busy() {
 		// A measure graft does not know yet still makes the machine busy.
 		ms, known := measures[v.Measure]
-		b = busyness{why: v.Measure, text: v.Why()}
+		b = busyness{why: v.Measure, text: v.Why(), key: "pressure:" + v.Measure}
 		if known {
 			b.why = ms.why
 			if b.text == v.Why() {
@@ -2753,6 +2784,21 @@ func (m *machine) skip(none, fault error, noPSI bool) {
 	default:
 		fmt.Fprintf(m.log, "graft: %s: %v, not checked\n", m.name, none)
 	}
+}
+
+func (m *machine) skipLoadAvg(admissionWaits bool) {
+	if m.unchecked[pressure.ErrNoLoadAvg] {
+		return
+	}
+	if m.unchecked == nil {
+		m.unchecked = map[error]bool{}
+	}
+	m.unchecked[pressure.ErrNoLoadAvg] = true
+	reason := "load average unavailable"
+	if admissionWaits {
+		reason = "admission waits for this measure"
+	}
+	fmt.Fprintf(m.log, "graft: %s: %v; %s\n", m.name, pressure.ErrNoLoadAvg, reason)
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
