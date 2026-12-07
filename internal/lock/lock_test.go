@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	akitproc "github.com/aiseeq/akit/proc"
 	"github.com/gofrs/flock"
 )
 
@@ -154,6 +155,315 @@ func TestAcquireWaiterFileLifecycle(t *testing.T) {
 			}
 			assertGone()
 		})
+	}
+}
+
+func TestWaiterReleaseFailureDoesNotLeakLock(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir := filepath.Join(t.TempDir(), "locks")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	path := filepath.Join(dir, "release-error.lock")
+	holder := flock.New(path)
+	if err := holder.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	var log safeBuffer
+	go func() {
+		lk, err := AcquireMode(t.Context(), path, Exclusive, time.Second, "waiter", &log)
+		if lk != nil {
+			err = lk.Release()
+		}
+		done <- err
+	}()
+	deadline := time.Now().Add(time.Second)
+	for len(waiterFiles(t, path)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("waiter file was not created")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("AcquireMode error = %v, want permission error from holder-note creation", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("AcquireMode did not return after waiter-file removal failed")
+	}
+	probe := flock.New(path)
+	ok, err := probe.TryLock()
+	if err != nil || !ok {
+		t.Fatalf("lock after failed acquire: ok=%v err=%v", ok, err)
+	}
+	if err := probe.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), "removing lock waiter note") {
+		t.Fatalf("missing waiter cleanup warning: %s", log.String())
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lk, err := AcquireMode(t.Context(), path, Exclusive, time.Second, "retry", io.Discard)
+	if err != nil {
+		t.Fatalf("retry acquire: %v", err)
+	}
+	if err := lk.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnreadableForeignWaiterDoesNotBlockWaiting(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-zero files")
+	}
+	path := filepath.Join(t.TempDir(), "foreign.lock")
+	holder := flock.New(path)
+	if err := holder.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Unlock()
+	foreign := path + ".123.lwaiter"
+	if err := os.WriteFile(foreign, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(foreign, 0); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	var log safeBuffer
+	_, err := AcquireMode(ctx, path, Exclusive, time.Second, "waiter", &log)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting error = %v, want context deadline", err)
+	}
+	if !strings.Contains(log.String(), "cleaning stale lock waiter notes") {
+		t.Fatalf("missing cleanup warning: %s", log.String())
+	}
+}
+
+func TestWaiterAncestryWarningIsEmittedOnce(t *testing.T) {
+	oldProcessInfo, oldPIDNamespace := holderProcessInfo, holderPIDNamespace
+	holderProcessInfo = func(int) (uint64, int, error) { return 0, 0, os.ErrPermission }
+	holderPIDNamespace = func(int) (uint64, error) { return 0, os.ErrPermission }
+	t.Cleanup(func() { holderProcessInfo, holderPIDNamespace = oldProcessInfo, oldPIDNamespace })
+	path := filepath.Join(t.TempDir(), "ancestry-warning.lock")
+	holder := flock.New(path)
+	if err := holder.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	var log safeBuffer
+	done := make(chan error, 1)
+	go func() {
+		lk, err := Acquire(t.Context(), path, time.Second, "waiter", &log)
+		if err == nil {
+			err = lk.Release()
+		}
+		done <- err
+	}()
+	deadline := time.Now().Add(time.Second)
+	for len(waiterFiles(t, path)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("waiter file was not created")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := holder.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(log.String(), "cannot record lock-holder ancestry"); got != 1 {
+		t.Fatalf("ancestry warning count = %d, want 1: %s", got, log.String())
+	}
+}
+
+func TestWaiterFileCleanupProcess(t *testing.T) {
+	path := os.Getenv("GRAFT_TEST_WAITER_CLEANUP_PATH")
+	if path == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := AcquireMode(ctx, path, Exclusive, time.Second, "subprocess waiter", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNextWaiterRemovesKilledWaiterFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "killed-waiter.lock")
+	holder := flock.New(path)
+	if err := holder.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(exe, "-test.run=^TestWaiterFileCleanupProcess$")
+	child.Env = append(os.Environ(), "GRAFT_TEST_WAITER_CLEANUP_PATH="+path)
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = akitproc.StopChild(child.Process.Pid, 0, func() error { return child.Process.Kill() })
+		_ = child.Wait()
+		_ = holder.Unlock()
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	var dead string
+	for time.Now().Before(deadline) {
+		files := waiterFiles(t, path)
+		if len(files) == 1 {
+			dead = files[0]
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if dead == "" {
+		t.Fatal("child waiter file was not created")
+	}
+	if _, err := akitproc.StopChild(child.Process.Pid, 0, func() error { return child.Process.Kill() }); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Wait(); err == nil {
+		t.Fatal("SIGKILLed waiter exited successfully")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := AcquireMode(ctx, path, Shared, time.Second, "next waiter", io.Discard)
+		done <- err
+	}()
+	deadline = time.Now().Add(time.Second)
+	for {
+		files := waiterFiles(t, path)
+		if len(files) == 1 && files[0] != dead {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("next waiter did not replace killed waiter's file: %v", files)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := os.Stat(dead); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("killed waiter file still exists: %v", err)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("next waiter cancellation error = %v", err)
+	}
+	if files := waiterFiles(t, path); len(files) != 0 {
+		t.Fatalf("waiter files remain after cancellation: %v", files)
+	}
+}
+
+func waiterFiles(t *testing.T, path string) []string {
+	t.Helper()
+	files, err := filepath.Glob(path + ".*.lwaiter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestWaiterReleaseFailureStillReturnsLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "release-warning.lock")
+	holder := flock.New(path)
+	if err := holder.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan string, 1)
+	continueRelease := make(chan struct{})
+	oldBeforeRelease := beforeWaiterRelease
+	beforeWaiterRelease = func(name string) {
+		entered <- name
+		<-continueRelease
+	}
+	t.Cleanup(func() { beforeWaiterRelease = oldBeforeRelease })
+	var log safeBuffer
+	type result struct {
+		lk  *Lock
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		lk, err := AcquireMode(t.Context(), path, Exclusive, time.Second, "waiter", &log)
+		done <- result{lk: lk, err: err}
+	}()
+	deadline := time.Now().Add(time.Second)
+	for len(waiterFiles(t, path)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("waiter file was not created")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := holder.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	var waiter string
+	select {
+	case waiter = <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiter did not acquire the lock")
+	}
+	if err := os.Remove(waiter); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(waiter, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(waiter, "keep")
+	if err := os.WriteFile(child, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	close(continueRelease)
+	var got result
+	select {
+	case got = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("acquire did not return after waiter cleanup failed")
+	}
+	if got.err != nil || got.lk == nil {
+		t.Fatalf("acquire result = lock %v, error %v; want a held Lock", got.lk, got.err)
+	}
+	if !strings.Contains(log.String(), "removing lock waiter note") {
+		t.Fatalf("missing cleanup warning: %s", log.String())
+	}
+	probe := flock.New(path)
+	ok, err := probe.TryLock()
+	if err != nil || ok {
+		t.Fatalf("lock returned to caller was not held: ok=%v err=%v", ok, err)
+	}
+	if err := got.lk.Release(); err != nil {
+		t.Fatal(err)
+	}
+	ok, err = probe.TryLock()
+	if err != nil || !ok {
+		t.Fatalf("lock after release: ok=%v err=%v", ok, err)
+	}
+	if err := probe.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(child); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(waiter); err != nil {
+		t.Fatal(err)
 	}
 }
 

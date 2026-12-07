@@ -78,6 +78,9 @@ type Lock struct {
 	WaitedQuiet  time.Duration
 }
 
+// beforeWaiterRelease lets tests exercise failures after the lock is acquired.
+var beforeWaiterRelease = func(string) {}
+
 // Acquire takes the exclusive lock at path. See AcquireMode.
 func Acquire(ctx context.Context, path string, timeout time.Duration, holder string, log io.Writer) (*Lock, error) {
 	return AcquireMode(ctx, path, Exclusive, timeout, holder, log)
@@ -625,7 +628,7 @@ func AcquireObserved(ctx context.Context, path string, mode Mode, timeout time.D
 	if !ok {
 		waited, waitedQuiet, waitedBehind, err = waitForAcquire(ctx, path, mode, timeout, fl, holder, log, quiet)
 		if err != nil {
-			return nil, err
+			return nil, errors.Join(err, fl.Unlock())
 		}
 	}
 	if err := cleanDeadHolders(path); err != nil {
@@ -649,15 +652,25 @@ func waitForAcquire(ctx context.Context, path string, mode Mode, timeout time.Du
 	if err := checkAncestor(); err != nil {
 		return 0, 0, waitedBehind, err
 	}
+	warningLog := log
+	if warningLog == nil {
+		warningLog = os.Stderr
+	}
 	dir, pattern := filepath.Dir(path), filepath.Base(path)+".*.lwaiter"
 	if _, err := LiveDataRaw(dir, pattern); err != nil {
-		return 0, 0, waitedBehind, fmt.Errorf("cleaning stale lock waiter notes: %w", err)
+		fmt.Fprintf(warningLog, "graft: warning: cleaning stale lock waiter notes: %v\n", err)
 	}
-	waiterLock, waiter, err := createLive(dir, pattern, holderNote(holder, mode, log))
+	waiterLock, waiter, err := createLive(dir, pattern, fmt.Appendf(nil, "%s (%s)", holder, mode))
 	if err != nil {
-		return 0, 0, waitedBehind, fmt.Errorf("writing lock waiter note: %w", err)
+		fmt.Fprintf(warningLog, "graft: warning: writing lock waiter note: %v\n", err)
+	} else {
+		defer func() {
+			beforeWaiterRelease(waiter)
+			if err := releaseLive(waiterLock, waiter); err != nil {
+				fmt.Fprintf(warningLog, "graft: warning: removing lock waiter note %s: %v\n", filepath.Base(waiter), err)
+			}
+		}()
 	}
-	defer func() { retErr = errors.Join(retErr, releaseLive(waiterLock, waiter)) }()
 	start := time.Now()
 	interval := timeout
 	if interval <= 0 {
