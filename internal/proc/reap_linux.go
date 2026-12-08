@@ -539,6 +539,15 @@ type reaper struct {
 	signalled bool
 	// childless: wait4 found no child, so no descendant is left at all.
 	childless bool
+	// unsent: orphans the last signal round did not reach, with why, and
+	// that round's signal; the settle after it sends it to them again.
+	unsent    []unsentSignal
+	unsentSig unix.Signal
+}
+
+type unsentSignal struct {
+	pid int
+	err error
 }
 
 // note records sig, which came while the command ran, and tells whether
@@ -588,11 +597,13 @@ func (r *reaper) endOrphans(sigs <-chan os.Signal) error {
 	if err != nil || len(left) == 0 {
 		return err
 	}
-	signalAll(left, unix.SIGTERM)
+	r.signalAll(left, unix.SIGTERM)
 	left, err = r.settle(orphanGrace, sigs)
+	r.reportUnsent()
 	if err == nil && len(left) > 0 {
-		signalAll(left, unix.SIGKILL)
+		r.signalAll(left, unix.SIGKILL)
 		left, err = r.settleAfterSignal(orphanKill, sigs)
+		r.reportUnsent()
 	}
 	if err != nil || len(left) == 0 {
 		return err
@@ -622,6 +633,9 @@ func (r *reaper) settleUntil(d time.Duration, sigs <-chan os.Signal, stopOnHurry
 			return nil, nil
 		}
 		left, err := orphans()
+		if err == nil {
+			r.resend(left)
+		}
 		if err != nil || len(left) == 0 || stopOnHurry && r.hurried || !time.Now().Before(deadline) {
 			return left, err
 		}
@@ -633,27 +647,57 @@ func (r *reaper) settleUntil(d time.Duration, sigs <-chan os.Signal, stopOnHurry
 	}
 }
 
-func signalAll(pids []int, sig unix.Signal) bool {
-	if len(pids) == 0 {
-		return false
-	}
-
+// signalAll sends sig to the orphans in pids and keeps those it did not
+// reach for the settle that follows. An orphan whose parent the same round
+// ended is moved to the reaper while akit checks it, and akit refuses it as
+// changed; once the move is over the check passes.
+func (r *reaper) signalAll(pids []int, sig unix.Signal) {
 	// Signal only the pids selected by the initial session comparison. A
 	// descendant that leaves the session during grace must remain untouched.
-	return signalSelected(pids, sig)
+	r.unsent, r.unsentSig = signalSelected(pids, sig), sig
 }
 
-func signalSelected(pids []int, sig unix.Signal) bool {
+// resend sends the last round's signal again to the orphans it did not
+// reach that are still in left; one no longer there is not signalled.
+func (r *reaper) resend(left []int) {
+	if len(r.unsent) == 0 {
+		return
+	}
+	var pids []int
+	for _, u := range r.unsent {
+		if slices.Contains(left, u.pid) {
+			pids = append(pids, u.pid)
+		}
+	}
+	r.unsent = signalSelected(pids, r.unsentSig)
+}
+
+// reportUnsent tells the orphans the round's signal never reached.
+func (r *reaper) reportUnsent() {
+	for _, u := range r.unsent {
+		if !errors.Is(u.err, os.ErrProcessDone) {
+			fmt.Fprintf(os.Stderr, "graft: reaper: sending %v to %d: %v\n", r.unsentSig, u.pid, u.err)
+		}
+	}
+	r.unsent = nil
+}
+
+// signalSelected sends sig to pids and returns those it did not reach, for
+// another try; one that cannot be signalled without pidfd_open is reported
+// at once. One akit calls gone is kept too: akit says so also when a parent
+// in its chain has just ended, and the next scan tells whether it is.
+func signalSelected(pids []int, sig unix.Signal) []unsentSignal {
+	var unsent []unsentSignal
 	for _, pid := range pids {
-		if err := akitproc.SignalDescendant(pid, sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		if err := akitproc.SignalDescendant(pid, sig); err != nil {
 			if errors.Is(err, akitproc.ErrPidfdUnavailable) {
 				fmt.Fprintf(os.Stderr, "graft: reaper: process %d was not stopped because pidfd_open is unavailable\n", pid)
 			} else {
-				fmt.Fprintf(os.Stderr, "graft: reaper: sending %v to %d: %v\n", sig, pid, err)
+				unsent = append(unsent, unsentSignal{pid: pid, err: err})
 			}
 		}
 	}
-	return false
+	return unsent
 }
 
 // orphans are this process's descendants still running in its session.

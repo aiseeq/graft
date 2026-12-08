@@ -502,6 +502,7 @@ func (m *Manager) runStopCommand(ctx context.Context, s *config.Service) (time.T
 	// Bound a missing start notification from the reaper launch. Once it
 	// arrives, replace this provisional deadline with the command's start
 	// deadline, including the time spent delivering the notification.
+	afterStopCommandLaunch()
 	deadline := time.Now().Add(s.StopTimeout)
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
@@ -538,27 +539,48 @@ func (m *Manager) runStopCommand(ctx context.Context, s *config.Service) (time.T
 		default:
 		}
 	}
-	remaining := time.Until(deadline)
-	if remaining <= 0 {
-		cancel()
-		return deadline, fmt.Errorf("stop command timed out: %w", context.DeadlineExceeded)
+	if remaining := time.Until(deadline); remaining > 0 {
+		timer.Reset(remaining)
+		select {
+		case err := <-waitDone:
+			if err != nil {
+				return deadline, fmt.Errorf("running stop command: %w", err)
+			}
+			return deadline, nil
+		case <-timer.C:
+		case <-ctx.Done():
+			return time.Time{}, ctx.Err()
+		}
 	}
-	timer.Reset(remaining)
+	return endStopCommand(ctx, cancel, waitDone, deadline)
+}
+
+// endStopCommand ends a stop command whose deadline passed after it started.
+// cancel gives its reaper SIGTERM, and the reaper ends the command and what
+// it left in its session before it exits, so a child of the command does not
+// outlive the stop. A command that had already ended alone keeps its own
+// status: only its orphans were late (StopOnCancel). The wait is bounded by
+// the stop grace and WaitDelay.
+func endStopCommand(ctx context.Context, cancel context.CancelFunc, waitDone <-chan error, deadline time.Time) (time.Time, error) {
+	cancel()
 	select {
 	case err := <-waitDone:
 		if err != nil {
-			return deadline, fmt.Errorf("running stop command: %w", err)
+			return deadline, fmt.Errorf("stop command timed out: %w", err)
 		}
 		return deadline, nil
-	case <-timer.C:
-		cancel()
-		return deadline, fmt.Errorf("stop command timed out: %w", context.DeadlineExceeded)
 	case <-ctx.Done():
 		return time.Time{}, ctx.Err()
 	}
 }
 
 const stopCommandGrace = time.Second
+
+// afterStopCommandLaunch runs once the reaper of a stop command has been
+// launched, before the provisional stop deadline is taken: a test holds it
+// until the reaper stands at its test gate, so the deadline cannot run out
+// before the reaper got there.
+var afterStopCommandLaunch = func() {}
 
 func (m *Manager) finishStop(ctx context.Context, name string, s *config.Service) error {
 	if err := errors.Join(fsx.Remove(m.path(s.PIDFile)), fsx.Remove(m.path(s.PIDFile)+".start")); err != nil {
