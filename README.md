@@ -4231,11 +4231,28 @@ available.
 module cache versions that are not needed by any `go.mod`, `go.sum`,
 `go.work` or `go.work.sum` found below the supplied roots. Repeat `--root` for
 each project tree. A checksum for `example.com/m v1.2.3/go.mod` protects the
-whole `example.com/m@v1.2.3` cache version. Vendor trees and nested Git
-metadata are skipped. Without `--apply`, the command only reports candidates.
-Applied removals use Go's download locks, leave lock files in place, and sync
-the cache filesystem after bounded batches. The command requires at least one
-root and serializes trims of the same module cache with a lock beside it.
+whole `example.com/m@v1.2.3` cache version, and the `go` and `toolchain`
+lines of a `go.mod` or `go.work` protect the `golang.org/toolchain` version
+they select. The scan also reads the live worktrees of every Git repository
+holding a `go.mod` (from `git worktree list`; a failing git stops the command
+before anything is removed) and the directories that symbolic links below a
+root lead to, each tree once. Vendor trees, `node_modules` and nested Git
+metadata are skipped. A directory below a root that the user may neither
+list nor search, and a module file the user may not read, are skipped with a
+`skipped` line: go run by the same user cannot read them either. A directory
+the user may search but not list stops the command, since go can open a file
+in it by name. A `go.mod` or `go.work` that does not parse is named in a
+`skipped` line, and every module it mentions keeps all its versions. Without
+`--apply`, the command only reports candidates.
+
+Applied removals take Go's download lock of each version and leave lock
+files in place. Before the extracted directory goes, a `<version>.partial`
+mark is written beside the version's download files, as go writes one
+during extraction, and removed once the directory is gone: a removal stopped
+inside the directory leaves a copy go extracts again instead of building
+from. The cache filesystem is synced after bounded batches. The command
+requires at least one root and serializes trims of the same module cache
+with a lock beside it.
 
 For example, save these as `graft-gomodcache-trim.service` and
 `graft-gomodcache-trim.timer` in the systemd user unit directory:
@@ -4247,6 +4264,7 @@ Description=Trim old unused Go module cache versions
 [Service]
 Type=oneshot
 ExecStart=<absolute-path-to-graft> gomodcache trim --root /srv/projectA --root /srv/projectB --apply
+TimeoutStartSec=12h
 Nice=10
 IOSchedulingClass=idle
 IOWeight=10
@@ -4258,6 +4276,7 @@ Description=Daily Go module cache trim
 
 [Timer]
 OnCalendar=daily
+OnStartupSec=15min
 Persistent=true
 
 [Install]
@@ -4265,6 +4284,10 @@ WantedBy=timers.target
 ```
 
 Use the absolute path to graft because systemd does not search `~/bin`.
+`TimeoutStartSec` matters as for the build cache trim: a timer does not start
+a unit that is still active, so a hung run would hold off every later one. A
+run stopped this way leaves every version whole or absent, and the next run
+removes the rest.
 
 ## Development
 

@@ -289,55 +289,143 @@ func TestGoModCacheT3FlockedVersionIsReportedAndKept(t *testing.T) {
 	}
 }
 
-func TestGoModCacheReviewInterruptedAfterEveryStepCanRedownload(t *testing.T) {
-	for interruptedStep := range 5 {
-		t.Run(fmt.Sprintf("after_%d", interruptedStep), func(t *testing.T) {
-			fx := newGoFixture(t)
-			root := filepath.Join(fx.base, "projectA")
-			fx.project(t, root, "v1.0.0")
-			fx.download(t, root, fx.proxyURL)
-			makeUnused(t, root)
-			oldCacheArtifacts(t, fx.cache)
-			var steps []string
-			_, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none", AfterRemoveStep: func(path string, step int) error {
-				steps = append(steps, filepath.Base(path))
-				if step == interruptedStep {
+// TestGoModCacheInterruptedAfterEveryStepBuildsOrIsAbsent interrupts the
+// removal after each of its steps. The project that needs the version lies
+// outside the trimmed root and keeps its require and go.sum, so its build
+// really reads the cache: the version must be whole or absent.
+func TestGoModCacheInterruptedAfterEveryStepBuildsOrIsAbsent(t *testing.T) {
+	for step := 0; ; step++ {
+		reached := false
+		t.Run(fmt.Sprintf("after_%d", step), func(t *testing.T) {
+			fx, project, root := newInterruptFixture(t)
+			_, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none", AfterRemoveStep: func(_ string, i int) error {
+				if i == step {
+					reached = true
 					return errors.New("injected interruption")
 				}
 				return nil
 			}})
-			if err == nil {
-				t.Fatal("expected injected interruption")
+			if reached && err == nil {
+				t.Fatal("injected interruption was not returned")
 			}
-			want := []string{"v1.0.0.ziphash", "m@v1.0.0", "v1.0.0.zip", "v1.0.0.mod", "v1.0.0.info"}
-			if len(steps) != interruptedStep+1 || steps[len(steps)-1] != want[interruptedStep] {
-				t.Fatalf("remove order through interruption = %v", steps)
+			if !reached && err != nil {
+				t.Fatal(err)
 			}
-			fx.download(t, root, fx.proxyURL)
+			fx.assertWholeOrAbsent(t, project)
 		})
+		if !reached {
+			if step < 5 {
+				t.Fatalf("removal had only %d steps", step)
+			}
+			return
+		}
 	}
 }
 
-func TestGoModCacheReviewInterruptedInsideModuleDirectoryCanRedownload(t *testing.T) {
-	fx := newGoFixture(t)
-	root := filepath.Join(fx.base, "projectA")
-	fx.project(t, root, "v1.0.0")
-	fx.download(t, root, fx.proxyURL)
-	makeUnused(t, root)
-	oldCacheArtifacts(t, fx.cache)
-	moduleDir := filepath.Join(fx.cache, "example.com", "m@v1.0.0")
-	interrupted := false
-	_, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none", DuringRemove: func(parent, child string) error {
-		if parent == moduleDir && !interrupted {
-			interrupted = true
-			return errors.New("injected interruption inside directory")
+// TestGoModCacheInterruptedInsideModuleDirectoryBuildsOrIsAbsent interrupts
+// the removal of the extracted module directory after each of its entries.
+func TestGoModCacheInterruptedInsideModuleDirectoryBuildsOrIsAbsent(t *testing.T) {
+	for after := 0; ; after++ {
+		reached := false
+		t.Run(fmt.Sprintf("after_entry_%d", after), func(t *testing.T) {
+			fx, project, root := newInterruptFixture(t)
+			moduleDir := filepath.Join(fx.cache, "example.com", "m@v1.0.0")
+			removed := 0
+			_, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none", DuringRemove: func(parent, _ string) error {
+				if parent != moduleDir && !strings.HasPrefix(parent, moduleDir+string(filepath.Separator)) {
+					return nil
+				}
+				if removed == after {
+					reached = true
+					return errors.New("injected interruption inside directory")
+				}
+				removed++
+				return nil
+			}})
+			if reached && err == nil {
+				t.Fatal("injected interruption was not returned")
+			}
+			if !reached && err != nil {
+				t.Fatal(err)
+			}
+			fx.assertWholeOrAbsent(t, project)
+		})
+		if !reached {
+			if after < 2 {
+				t.Fatalf("module directory had only %d entries", after)
+			}
+			return
 		}
-		return nil
-	}})
-	if err == nil || !interrupted {
-		t.Fatalf("expected interruption inside module directory, got err=%v interrupted=%v", err, interrupted)
 	}
-	fx.download(t, root, fx.proxyURL)
+}
+
+func TestGoModCacheRemovalStepOrder(t *testing.T) {
+	fx, _, root := newInterruptFixture(t)
+	var steps []string
+	if _, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none", AfterRemoveStep: func(path string, _ int) error {
+		steps = append(steps, filepath.Base(path))
+		return nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"v1.0.0.partial", "v1.0.0.ziphash", "m@v1.0.0", "v1.0.0.partial", "v1.0.0.zip", "v1.0.0.mod", "v1.0.0.info"}
+	if strings.Join(steps, " ") != strings.Join(want, " ") {
+		t.Fatalf("removal steps = %v, want %v", steps, want)
+	}
+	if _, err := os.Lstat(filepath.Join(fx.cache, "cache", "download", "example.com", "m", "@v", "v1.0.0.partial")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial mark left after a complete removal: %v", err)
+	}
+}
+
+// newInterruptFixture downloads example.com/m v1.0.0 for a project that keeps
+// requiring it, outside the only root trimmed, and ages the cache.
+func newInterruptFixture(t *testing.T) (*goFixture, string, string) {
+	t.Helper()
+	fx := newGoFixture(t)
+	project := filepath.Join(fx.base, "projectA")
+	fx.project(t, project, "v1.0.0")
+	fx.download(t, project, fx.proxyURL)
+	if _, err := os.Stat(filepath.Join(project, "go.sum")); err != nil {
+		t.Fatalf("fixture project has no go.sum: %v", err)
+	}
+	if out, err := fx.goStrict(project, "off", "build", "./..."); err != nil {
+		t.Fatalf("fixture does not build before trim: %v: %s", err, out)
+	}
+	root := filepath.Join(fx.base, "rootA")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module rootA\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldCacheArtifacts(t, fx.cache)
+	return fx, project, root
+}
+
+// assertWholeOrAbsent checks the version project needs: with GOPROXY=off it
+// builds or go reports it missing, with the proxy it builds, and then it
+// verifies against go.sum.
+func (f *goFixture) assertWholeOrAbsent(t *testing.T, project string) {
+	t.Helper()
+	if out, err := f.goStrict(project, "off", "build", "./..."); err != nil && !strings.Contains(out, "module lookup disabled by GOPROXY=off") {
+		t.Fatalf("version is neither whole nor absent (GOPROXY=off): %v: %s", err, out)
+	}
+	if out, err := f.goStrict(project, f.proxyURL, "build", "./..."); err != nil {
+		t.Fatalf("version does not build with the proxy: %v: %s", err, out)
+	}
+	if out, err := f.goStrict(project, "off", "mod", "verify"); err != nil {
+		t.Fatalf("go mod verify: %v: %s", err, out)
+	}
+}
+
+// goStrict runs go with -mod=readonly: go may not query for a package a
+// damaged module lacks, so a damaged version cannot pass for an absent one.
+func (f *goFixture) goStrict(dir, proxy string, args ...string) (string, error) {
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOMODCACHE="+f.cache, "GOPROXY="+proxy, "GOSUMDB=off", "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 func TestGoModCacheT5IncompleteVCSDoesNotBlockNewDownload(t *testing.T) {
@@ -631,4 +719,309 @@ func makeUnused(t *testing.T, root string) {
 		t.Fatal(err)
 	}
 	_ = os.Remove(filepath.Join(root, "go.sum"))
+}
+
+func cacheFile(cache, modPath, name string) string {
+	return filepath.Join(cache, "cache", "download", filepath.FromSlash(modPath), "@v", name)
+}
+
+func assertKept(t *testing.T, cache, modPath, version string) {
+	t.Helper()
+	if _, err := os.Stat(cacheFile(cache, modPath, version+".mod")); err != nil {
+		t.Fatalf("%s@%s was removed: %v", modPath, version, err)
+	}
+}
+
+func assertRemoved(t *testing.T, cache, modPath, version string) {
+	t.Helper()
+	if _, err := os.Stat(cacheFile(cache, modPath, version+".mod")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s@%s was not removed: %v", modPath, version, err)
+	}
+}
+
+func skipAsRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every directory")
+	}
+}
+
+// newScanFixture caches example.com/m v1.0.0, which a project under root
+// needs, and example.com/other v1.0.0, which nothing needs, and ages both.
+func newScanFixture(t *testing.T) (*goFixture, string) {
+	t.Helper()
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "rootA")
+	fx.project(t, filepath.Join(root, "projectA"), "v1.0.0")
+	fx.download(t, filepath.Join(root, "projectA"), fx.proxyURL)
+	writeSyntheticVersion(t, fx.cache, "example.com/other", "v1.0.0")
+	oldCacheArtifacts(t, fx.cache)
+	return fx, root
+}
+
+func TestGoModCacheUnreadableDirectoryUnderRootIsSkippedAndReported(t *testing.T) {
+	skipAsRoot(t)
+	fx, root := newScanFixture(t)
+	private := filepath.Join(root, "private")
+	if err := os.MkdirAll(filepath.Join(private, "projectB"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(private, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(private, 0o755) })
+	r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"})
+	if err != nil {
+		t.Fatalf("an unreadable directory under a root stopped the trim: %v", err)
+	}
+	if strings.Join(r.Skipped, "\n") != "unreadable directory "+private {
+		t.Fatalf("skipped = %q, want the unreadable directory", r.Skipped)
+	}
+	assertKept(t, fx.cache, "example.com/m", "v1.0.0")
+	assertRemoved(t, fx.cache, "example.com/other", "v1.0.0")
+}
+
+func TestGoModCacheSearchableUnlistableDirectoryStopsBeforeRemoval(t *testing.T) {
+	skipAsRoot(t)
+	fx, root := newScanFixture(t)
+	hidden := filepath.Join(root, "hidden")
+	if err := os.MkdirAll(hidden, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(hidden, 0o111); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hidden, 0o755) })
+	if _, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err == nil {
+		t.Fatal("a directory go can search but the scan cannot list was accepted")
+	}
+	assertKept(t, fx.cache, "example.com/other", "v1.0.0")
+}
+
+func TestGoModCacheUnparsedGoModKeepsEveryModuleItMentions(t *testing.T) {
+	fx, root := newScanFixture(t)
+	writeSyntheticVersion(t, fx.cache, "example.com/other", "v1.1.0")
+	writeSyntheticVersion(t, fx.cache, "example.com/third", "v1.0.0")
+	oldCacheArtifacts(t, fx.cache)
+	bad := filepath.Join(root, "testdata", "bad")
+	if err := os.MkdirAll(bad, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bad, "go.mod"), []byte("module bad\n\nrequire (\n\texample.com/other v1.1.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"})
+	if err != nil {
+		t.Fatalf("a go.mod that does not parse stopped the trim: %v", err)
+	}
+	if len(r.Skipped) != 1 || !strings.Contains(r.Skipped[0], filepath.Join(bad, "go.mod")) {
+		t.Fatalf("skipped = %q, want the unparsed go.mod", r.Skipped)
+	}
+	assertKept(t, fx.cache, "example.com/other", "v1.0.0")
+	assertKept(t, fx.cache, "example.com/other", "v1.1.0")
+	assertKept(t, fx.cache, "example.com/m", "v1.0.0")
+	assertRemoved(t, fx.cache, "example.com/third", "v1.0.0")
+}
+
+func TestGoModCacheUnparsedGoWorkKeepsTheDirectoriesItMentions(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "rootA")
+	project := filepath.Join(fx.base, "projectA")
+	fx.project(t, project, "v1.0.0")
+	fx.download(t, project, fx.proxyURL)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.work"), []byte("go 1.26.0\n\nuse (\n\t../projectA\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldCacheArtifacts(t, fx.cache)
+	if _, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	assertKept(t, fx.cache, "example.com/m", "v1.0.0")
+}
+
+func TestGoModCacheUnreadableGoModIsSkippedAndReported(t *testing.T) {
+	skipAsRoot(t)
+	fx, root := newScanFixture(t)
+	other := filepath.Join(root, "projectB")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goMod := filepath.Join(other, "go.mod")
+	if err := os.WriteFile(goMod, []byte("module projectB\n\ngo 1.26.0\n"), 0); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"})
+	if err != nil {
+		t.Fatalf("an unreadable go.mod stopped the trim: %v", err)
+	}
+	if strings.Join(r.Skipped, "\n") != "unreadable "+goMod {
+		t.Fatalf("skipped = %q, want the unreadable go.mod", r.Skipped)
+	}
+	assertKept(t, fx.cache, "example.com/m", "v1.0.0")
+}
+
+func TestGoModCacheSymlinkedDirectoryUnderRootIsWalked(t *testing.T) {
+	fx := newGoFixture(t)
+	elsewhere := filepath.Join(fx.base, "elsewhere", "projectA")
+	fx.project(t, elsewhere, "v1.0.0")
+	fx.download(t, elsewhere, fx.proxyURL)
+	writeSyntheticVersion(t, fx.cache, "example.com/other", "v1.0.0")
+	root := filepath.Join(fx.base, "rootA")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(elsewhere), filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	// A cycle: the linked tree links back to the root and to itself.
+	if err := os.Symlink(root, filepath.Join(elsewhere, "back")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".", filepath.Join(elsewhere, "self")); err != nil {
+		t.Fatal(err)
+	}
+	oldCacheArtifacts(t, fx.cache)
+	if _, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	assertKept(t, fx.cache, "example.com/m", "v1.0.0")
+	assertRemoved(t, fx.cache, "example.com/other", "v1.0.0")
+}
+
+func TestGoModCacheSymlinkIntoSkippedDirectoryIsWalked(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "rootA")
+	inVendor := filepath.Join(root, "vendor", "projectA")
+	fx.project(t, inVendor, "v1.0.0")
+	fx.download(t, inVendor, fx.proxyURL)
+	if err := os.Symlink(inVendor, filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	oldCacheArtifacts(t, fx.cache)
+	if _, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	assertKept(t, fx.cache, "example.com/m", "v1.0.0")
+}
+
+func gitQuiet(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	git(t, dir, append([]string{"-c", "user.email=test@example.com", "-c", "user.name=Test", "-c", "init.defaultBranch=main"}, args...)...)
+}
+
+func TestGoModCacheWorktreesAreFoundDespiteHookGitEnvironment(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "rootA")
+	repo := filepath.Join(root, "repoA")
+	worktree := filepath.Join(fx.base, "worktrees", "repoA-wt")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitQuiet(t, repo, "init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module repoA\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitQuiet(t, repo, "add", "go.mod")
+	gitQuiet(t, repo, "commit", "-q", "-m", "init")
+	gitQuiet(t, repo, "worktree", "add", "-q", "-b", "wt", worktree)
+	fx.project(t, worktree, "v1.0.0")
+	fx.download(t, worktree, fx.proxyURL)
+	other := filepath.Join(fx.base, "otherRepo")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitQuiet(t, other, "init", "-q")
+	oldCacheArtifacts(t, fx.cache)
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+	if _, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	assertKept(t, fx.cache, "example.com/m", "v1.0.0")
+}
+
+func TestGoModCacheGitFailureStopsBeforeRemoval(t *testing.T) {
+	fx, root := newScanFixture(t)
+	if err := os.MkdirAll(filepath.Join(root, "projectA", ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CEILING_DIRECTORIES", fx.base)
+	if _, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err == nil {
+		t.Fatal("a repository git cannot list worktrees of was accepted")
+	}
+	assertKept(t, fx.cache, "example.com/other", "v1.0.0")
+}
+
+func TestGoModCacheVCSFetchedAfterScanIsKept(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "rootA")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vcs := filepath.Join(fx.cache, "cache", "vcs", strings.Repeat("b", 40))
+	if err := os.MkdirAll(vcs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fetchHead := filepath.Join(vcs, "FETCH_HEAD")
+	if err := os.WriteFile(fetchHead, []byte("abc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	for _, p := range []string{fetchHead, vcs} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none", BeforeBatch: func() (bool, error) {
+		// A fetch rewrites FETCH_HEAD in place: the directory keeps its time.
+		now := time.Now()
+		return true, os.Chtimes(fetchHead, now, now)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(fetchHead); err != nil {
+		t.Fatalf("a clone fetched after the scan was removed: %v", err)
+	}
+	if r.Kept != 1 {
+		t.Fatalf("kept = %d, want 1", r.Kept)
+	}
+}
+
+func TestGoModCacheToolchainNamedByGoModIsKept(t *testing.T) {
+	for _, tc := range []struct {
+		name, goMod, kept, removed string
+	}{
+		{name: "toolchain", goMod: "module projectA\n\ngo 1.26.0\n\ntoolchain go1.99.1\n", kept: "v0.0.1-go1.99.1.linux-amd64", removed: "v0.0.1-go1.99.0.linux-amd64"},
+		{name: "go", goMod: "module projectA\n\ngo 1.99.0\n", kept: "v0.0.1-go1.99.0.linux-amd64", removed: "v0.0.1-go1.99.1.linux-amd64"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newGoFixture(t)
+			root := filepath.Join(fx.base, "projectA")
+			if err := os.MkdirAll(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(tc.goMod), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			writeSyntheticVersion(t, fx.cache, "golang.org/toolchain", tc.kept)
+			writeSyntheticVersion(t, fx.cache, "golang.org/toolchain", tc.removed)
+			oldCacheArtifacts(t, fx.cache)
+			old := time.Now().Add(-30 * 24 * time.Hour)
+			_ = filepath.WalkDir(filepath.Join(fx.cache, "golang.org"), func(path string, _ os.DirEntry, err error) error {
+				if err == nil {
+					_ = os.Chtimes(path, old, old)
+				}
+				return nil
+			})
+			if _, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err != nil {
+				t.Fatal(err)
+			}
+			assertKept(t, fx.cache, "golang.org/toolchain", tc.kept)
+			assertRemoved(t, fx.cache, "golang.org/toolchain", tc.removed)
+		})
+	}
 }

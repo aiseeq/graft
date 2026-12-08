@@ -1,39 +1,71 @@
 package leaks
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
+// TestGoModCacheT7CorpusScanToleratesTrimmedModule removes a module version
+// while the corpus scan reads it: the files listed before the removal and the
+// subdirectory not yet listed are both gone, the scan succeeds, and the words
+// of the version that stays are in the corpus.
 func TestGoModCacheT7CorpusScanToleratesTrimmedModule(t *testing.T) {
-	root := t.TempDir()
-	for i := range 8 {
-		if err := os.WriteFile(filepath.Join(root, "file"+string(rune('a'+i))+".go"), []byte("package example\n"), 0o644); err != nil {
+	base := t.TempDir()
+	trimmed := filepath.Join(base, "example.com", "m@v1.0.0")
+	kept := filepath.Join(base, "example.com", "k@v1.0.0")
+	if err := os.MkdirAll(filepath.Join(trimmed, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(kept, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// More files than workers sort before "sub": the walk cannot reach the
+	// subdirectory before the version is removed.
+	for i := range 2 * corpusWorkers {
+		if err := os.WriteFile(filepath.Join(trimmed, "file"+string(rune('a'+i))+".go"), []byte("package m\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(trimmed, "sub", "s.go"), []byte("package sub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kept, "k.go"), []byte("package k\n\nvar keptWord = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	started, proceed := make(chan struct{}), make(chan struct{})
 	oldRead := readCorpusFile
 	readCorpusFile = func(path string) ([]byte, error) {
-		select {
-		case <-started:
-		default:
-			close(started)
+		if filepath.Dir(path) == trimmed {
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			<-proceed
 		}
-		<-proceed
 		return os.ReadFile(path)
 	}
 	t.Cleanup(func() { readCorpusFile = oldRead })
-	done := make(chan error, 1)
-	go func() { _, err := scanDirs([]corpusRoot{{key: root, path: root}}); done <- err }()
+	type scanResult struct {
+		words map[string]bool
+		err   error
+	}
+	done := make(chan scanResult, 1)
+	go func() {
+		words, err := scanDirs([]corpusRoot{{key: trimmed, path: trimmed}, {key: kept, path: kept}})
+		done <- scanResult{words, err}
+	}()
 	<-started
-	if err := os.RemoveAll(root); err != nil {
+	if err := os.RemoveAll(trimmed); err != nil {
 		t.Fatal(err)
 	}
 	close(proceed)
-	if err := <-done; err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
+	got := <-done
+	if got.err != nil {
+		t.Fatalf("corpus scan failed on a module version removed while it ran: %v", got.err)
+	}
+	if !got.words["keptWord"] {
+		t.Fatal("the words of the version that stays are missing from the corpus")
 	}
 }

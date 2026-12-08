@@ -111,6 +111,35 @@ func openCacheLock(cache, path string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
+// createCacheMark creates the empty file path, as go writes a .partial mark,
+// and syncs its directory so the mark reaches the disk before any removal it
+// guards: after a power loss the directory is never found incomplete
+// without it.
+func createCacheMark(cache, path string) error {
+	parent, leaf, err := openParent(cache, path)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(parent)
+	var st unix.Stat_t
+	if err := unix.Fstatat(parent, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil && st.Mode&unix.S_IFMT == unix.S_IFLNK {
+		return errSymlinkPath
+	} else if err != nil && !errors.Is(err, unix.ENOENT) {
+		return err
+	}
+	fd, err := unix.Openat(parent, leaf, unix.O_CREAT|unix.O_WRONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0o666)
+	if errors.Is(err, unix.ELOOP) {
+		return errSymlinkPath
+	}
+	if err != nil {
+		return err
+	}
+	if err := unix.Close(fd); err != nil {
+		return err
+	}
+	return unix.Fsync(parent)
+}
+
 func removeCachePath(cache, path string, during func(string, string) error) error {
 	parent, leaf, err := openParent(cache, path)
 	if err != nil {

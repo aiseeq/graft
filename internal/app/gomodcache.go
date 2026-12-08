@@ -72,6 +72,9 @@ func (a *App) GomodcacheTrim(ctx context.Context, roots []string, older time.Dur
 		}
 	}
 	r, err := gomodcache.Trim(cache, roots, older, time.Now(), opts)
+	for _, skipped := range r.Skipped {
+		a.printf("gomodcache trim: skipped %s", skipped)
+	}
 	verb := "removed"
 	if !apply {
 		verb = "dry run: graft gomodcache trim --apply removes"

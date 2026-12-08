@@ -3,12 +3,10 @@
 package gomodcache
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,7 +14,6 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/trimbatch"
-	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 	"golang.org/x/sys/unix"
 )
@@ -40,12 +37,14 @@ const (
 type Result struct {
 	Needed, Removed, Kept, SkippedLocked, SkippedSymlink, Remaining int
 	RemovedBytes, KeptBytes, RemainingBytes                         int64
+	// Skipped names what the scan of the roots could not read: a
+	// directory, a module file or a link, and what it kept for it.
+	Skipped []string
 }
 
 type entry struct {
 	module, version, dir string
 	paths                []string
-	modTime              time.Time
 	cutoff               time.Time
 	bytes                int64
 }
@@ -73,22 +72,25 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 		}
 		return result, fmt.Errorf("module cache %s: %w", cache, err)
 	}
-	needed := map[string]bool{}
-	seenRepo := map[string]bool{}
+	resolved := make([]string, 0, len(roots))
 	for _, root := range roots {
 		root, err = resolveRoot(root)
 		if err != nil {
 			return result, err
 		}
-		if err := scanRoot(root, cache, needed, seenRepo); err != nil {
-			return result, err
-		}
+		resolved = append(resolved, root)
 	}
+	scan := newScanner(cache)
+	if err := scan.scan(resolved); err != nil {
+		return result, err
+	}
+	result.Skipped = scan.skipped
+	needed := scan.needs
 	entries, vcs, err := findEntries(cache, now.Add(-older), now.Add(-2*older))
 	if err != nil {
 		return result, err
 	}
-	result.Needed = len(needed)
+	result.Needed = len(needed.versions) + len(needed.modules)
 	var syncBatch func() error
 	if opts.BatchSync == "fs" {
 		syncBatch = func() error {
@@ -109,8 +111,7 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 			result.SkippedSymlink++
 			continue
 		}
-		key := e.module + "@" + e.version
-		if needed[key] {
+		if needed.keeps(e.module, e.version) {
 			result.Kept++
 			result.KeptBytes += e.bytes
 			continue
@@ -219,145 +220,6 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 	return result, nil
 }
 
-func scanRoot(root, cache string, needed map[string]bool, seenRepo map[string]bool) error {
-	root, err := filepath.Abs(root)
-	if err != nil {
-		return err
-	}
-	cache, _ = filepath.Abs(cache)
-	var dirs []string
-	var workRoots []string
-	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if errors.Is(err, fs.ErrNotExist) && path != root {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if path != root && (d.Name() == ".git" || d.Name() == "vendor" || d.Name() == "node_modules" || samePath(path, cache)) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.Name() == "go.mod" || d.Name() == "go.sum" || d.Name() == "go.work" || d.Name() == "go.work.sum" {
-			dirs = append(dirs, filepath.Dir(path))
-			if d.Name() == "go.mod" {
-				if repo, e := gitTop(filepath.Dir(path)); e == nil && !seenRepo[repo] {
-					seenRepo[repo] = true
-					for _, wt := range gitWorktrees(repo) {
-						if dirExists(wt) {
-							workRoots = append(workRoots, wt)
-						}
-					}
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("scan root %s: %w", root, err)
-	}
-	for _, workRoot := range workRoots {
-		walkErr := filepath.WalkDir(workRoot, func(path string, d fs.DirEntry, walkErr error) error {
-			if errors.Is(walkErr, fs.ErrNotExist) {
-				return nil
-			}
-			if walkErr != nil {
-				return walkErr
-			}
-			if d.IsDir() {
-				if path != workRoot && (d.Name() == ".git" || d.Name() == "vendor" || d.Name() == "node_modules" || samePath(path, cache)) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			switch d.Name() {
-			case "go.mod", "go.sum", "go.work", "go.work.sum":
-				dirs = append(dirs, filepath.Dir(path))
-			}
-			return nil
-		})
-		if walkErr != nil {
-			return fmt.Errorf("scan worktree %s: %w", workRoot, walkErr)
-		}
-	}
-	seen := map[string]bool{}
-	for i := 0; i < len(dirs); i++ {
-		dir := dirs[i]
-		if seen[dir] {
-			continue
-		}
-		seen[dir] = true
-		for _, name := range []string{"go.mod", "go.work"} {
-			path := filepath.Join(dir, name)
-			data, e := os.ReadFile(path)
-			if errors.Is(e, fs.ErrNotExist) {
-				continue
-			}
-			if e != nil {
-				return e
-			}
-			if name == "go.mod" {
-				f, e := modfile.Parse(path, data, nil)
-				if e != nil {
-					return fmt.Errorf("parse %s: %w", path, e)
-				}
-				for _, req := range f.Require {
-					needed[req.Mod.Path+"@"+req.Mod.Version] = true
-				}
-				for _, replace := range f.Replace {
-					if replace.New.Version != "" {
-						needed[replace.New.Path+"@"+replace.New.Version] = true
-					}
-				}
-			} else {
-				f, e := modfile.ParseWork(path, data, nil)
-				if e != nil {
-					return fmt.Errorf("parse %s: %w", path, e)
-				}
-				for _, use := range f.Use {
-					moduleDir := use.Path
-					if !filepath.IsAbs(moduleDir) {
-						moduleDir = filepath.Join(dir, moduleDir)
-					}
-					dirs = append(dirs, filepath.Clean(moduleDir))
-				}
-				for _, replace := range f.Replace {
-					if replace.New.Version != "" {
-						needed[replace.New.Path+"@"+replace.New.Version] = true
-					}
-				}
-			}
-		}
-		for _, name := range []string{"go.sum", "go.work.sum"} {
-			path := filepath.Join(dir, name)
-			file, e := os.Open(path)
-			if errors.Is(e, fs.ErrNotExist) {
-				continue
-			}
-			if e != nil {
-				return e
-			}
-			s := bufio.NewScanner(file)
-			s.Buffer(make([]byte, 4096), 4<<20)
-			for s.Scan() {
-				fields := strings.Fields(s.Text())
-				if len(fields) < 2 {
-					continue
-				}
-				version := strings.TrimSuffix(fields[1], "/go.mod")
-				needed[fields[0]+"@"+version] = true
-			}
-			e = errors.Join(s.Err(), file.Close())
-			if e != nil {
-				return fmt.Errorf("read %s: %w", path, e)
-			}
-		}
-	}
-	return nil
-}
-
 func findEntries(cache string, cutoff, vcsCutoff time.Time) ([]entry, []entry, error) {
 	var entries, vcs []entry
 	download := filepath.Join(cache, "cache", "download")
@@ -418,28 +280,19 @@ func findEntries(cache string, cutoff, vcsCutoff time.Time) ([]entry, []entry, e
 			continue
 		}
 		modDir := filepath.Join(cache, filepath.FromSlash(escapedModule)+"@"+escapedVersion)
-		item := entry{module: set.module, version: set.version, dir: modDir, paths: []string{filepath.Join(filepath.Dir(set.files[0]), escapedVersion+".lock")}, modTime: time.Now(), cutoff: cutoff}
-		old := true
+		item := entry{module: set.module, version: set.version, dir: modDir, paths: []string{filepath.Join(filepath.Dir(set.files[0]), escapedVersion+".lock")}, cutoff: cutoff}
 		for _, p := range set.files {
 			item.paths = append(item.paths, p)
-			if !candidateOldFile(p, cutoff) {
-				old = false
-			}
 			if info, e := os.Stat(p); e == nil {
 				item.bytes += info.Size()
-				if info.ModTime().Before(item.modTime) {
-					item.modTime = info.ModTime()
-				}
 			}
 		}
-		if info, e := os.Stat(modDir); e == nil {
+		if info, e := os.Stat(modDir); e == nil && info.IsDir() {
 			item.bytes += treeBytes(modDir)
-			if !info.ModTime().Before(cutoff) {
-				old = false
-			}
-			if info.ModTime().Before(item.modTime) {
-				item.modTime = info.ModTime()
-			}
+		}
+		old, e := versionOld(item, cutoff)
+		if e != nil {
+			return nil, nil, e
 		}
 		if old {
 			entries = append(entries, item)
@@ -458,12 +311,11 @@ func findEntries(cache string, cutoff, vcsCutoff time.Time) ([]entry, []entry, e
 			continue
 		}
 		dir := filepath.Join(vcsRoot, item.Name())
-		marker := filepath.Join(dir, "FETCH_HEAD")
-		info, e := os.Stat(marker)
+		old, e := vcsOld(dir, vcsCutoff)
 		if e != nil {
-			info, e = item.Info()
+			return nil, nil, e
 		}
-		if e == nil && info.ModTime().Before(vcsCutoff) {
+		if old {
 			vcs = append(vcs, entry{dir: dir, module: item.Name(), bytes: treeBytes(dir), cutoff: vcsCutoff})
 		}
 	}
@@ -500,25 +352,49 @@ func lockAndRemove(cache string, e entry, cutoff time.Time, hook func(string, in
 	if err != nil || unsafe {
 		return true, unsafe, false, err
 	}
-	old, err := entryStillOld(e, cutoff)
+	old, err := versionOld(e, cutoff)
 	if err != nil || !old {
 		return true, false, !old, err
 	}
+	// The extracted directory goes under a <version>.partial mark, made
+	// durable first and removed once the directory is gone: go's DownloadDir
+	// takes a directory with a .partial file beside it for an incomplete
+	// extraction, and unzip removes and extracts it again under this lock
+	// (cmd/go/internal/modfetch/cache.go DownloadDir, fetch.go unzip). An
+	// interruption inside the directory so leaves no copy go takes for
+	// whole, even after go rehashes a .zip that is still there. Without a
+	// directory there is nothing to mark: go extracts one only under the
+	// lock held here.
 	base := filepath.Join(filepath.Dir(lockPath), strings.TrimSuffix(filepath.Base(lockPath), ".lock"))
-	steps := []string{base + ".ziphash", e.dir, base + ".zip", base + ".mod", base + ".info"}
-	for i, path := range steps {
-		unsafe, err := cachePathHasSymlink(cache, path)
+	partial := base + ".partial"
+	_, dirErr := os.Lstat(e.dir)
+	if dirErr != nil && !errors.Is(dirErr, fs.ErrNotExist) {
+		return true, false, false, dirErr
+	}
+	steps := []struct {
+		path string
+		mark bool
+	}{{partial, true}, {base + ".ziphash", false}, {e.dir, false}, {partial, false}, {base + ".zip", false}, {base + ".mod", false}, {base + ".info", false}}
+	for i, step := range steps {
+		unsafe, err := cachePathHasSymlink(cache, step.path)
 		if err != nil || unsafe {
 			return true, unsafe, false, err
 		}
-		if err := removeCachePath(cache, path, during); err != nil && !errors.Is(err, unix.ENOENT) {
+		if step.mark {
+			if dirErr == nil {
+				err = createCacheMark(cache, step.path)
+			}
+		} else {
+			err = removeCachePath(cache, step.path, during)
+		}
+		if err != nil && !errors.Is(err, unix.ENOENT) {
 			if errors.Is(err, errSymlinkPath) {
 				return true, true, false, nil
 			}
 			return true, false, false, err
 		}
 		if hook != nil {
-			if err := hook(path, i); err != nil {
+			if err := hook(step.path, i); err != nil {
 				return true, false, false, err
 			}
 		}
@@ -547,7 +423,7 @@ func removeVCS(cache string, e entry, cutoff time.Time, hook func(string, int) e
 	if err != nil || unsafe {
 		return true, unsafe, false, err
 	}
-	old, err := entryStillOld(e, cutoff)
+	old, err := vcsOld(e.dir, cutoff)
 	if err != nil || !old {
 		return true, false, !old, err
 	}
@@ -631,20 +507,28 @@ func entryHasSymlink(cache string, e entry) (bool, error) {
 	return false, nil
 }
 
-func entryStillOld(e entry, cutoff time.Time) (bool, error) {
-	paths := append([]string(nil), e.paths...)
-	paths = append(paths, e.dir)
-	found := false
-	for _, path := range paths {
-		if strings.HasSuffix(path, ".lock") {
-			continue
+// versionOld reports whether a module version is still older than cutoff by
+// what selected it: its .zip, .mod and .info files and its extracted
+// directory, read again rather than taken from the scan.
+func versionOld(e entry, cutoff time.Time) (bool, error) {
+	base := ""
+	for _, p := range e.paths {
+		if before, ok := strings.CutSuffix(p, ".lock"); ok {
+			base = before
+			break
 		}
+	}
+	if base == "" {
+		return false, errors.New("missing download lock path")
+	}
+	found := false
+	for _, path := range []string{base + ".zip", base + ".mod", base + ".info", e.dir} {
 		info, err := os.Lstat(path)
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOENT) {
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("stat %s: %w", path, err)
 		}
 		found = true
 		if !info.ModTime().Before(cutoff) {
@@ -654,10 +538,23 @@ func entryStillOld(e entry, cutoff time.Time) (bool, error) {
 	return found, nil
 }
 
-func candidateOldFile(path string, cutoff time.Time) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.ModTime().Before(cutoff)
+// vcsOld reports whether a VCS clone is older than cutoff: its FETCH_HEAD,
+// the file git rewrites on each fetch, or the clone directory without one.
+// Selection and the recheck under the lock both use it.
+func vcsOld(dir string, cutoff time.Time) (bool, error) {
+	info, err := os.Lstat(filepath.Join(dir, "FETCH_HEAD"))
+	if errors.Is(err, fs.ErrNotExist) {
+		info, err = os.Lstat(dir)
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("stat VCS clone %s: %w", dir, err)
+	}
+	return info.ModTime().Before(cutoff), nil
 }
+
 func toolchainRunning(dir string) (bool, error) {
 	goBin := filepath.Join(dir, "bin", "go")
 	processes, err := os.ReadDir("/proc")
@@ -684,35 +581,7 @@ func toolchainRunning(dir string) (bool, error) {
 	}
 	return false, nil
 }
-func samePath(a, b string) bool {
-	aa, _ := filepath.EvalSymlinks(a)
-	bb, _ := filepath.EvalSymlinks(b)
-	if aa == "" {
-		aa = filepath.Clean(a)
-	}
-	if bb == "" {
-		bb = filepath.Clean(b)
-	}
-	return aa == bb
-}
 func dirExists(path string) bool { info, err := os.Stat(path); return err == nil && info.IsDir() }
-func gitTop(dir string) (string, error) {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
-	return strings.TrimSpace(string(out)), err
-}
-func gitWorktrees(repo string) []string {
-	out, err := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain").Output()
-	if err != nil {
-		return nil
-	}
-	var result []string
-	for line := range strings.SplitSeq(string(out), "\n") {
-		if after, ok := strings.CutPrefix(line, "worktree "); ok {
-			result = append(result, after)
-		}
-	}
-	return result
-}
 func treeBytes(path string) int64 {
 	var size int64
 	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
