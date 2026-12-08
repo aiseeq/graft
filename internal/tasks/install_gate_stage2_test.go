@@ -12,6 +12,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/taskcache"
 )
@@ -318,8 +319,8 @@ func TestInstallGateNestedTaskDoesNotRecurseAndRedGateRefusesInstall(t *testing.
   all:
     run: [{task: inner}]
 `, fmt.Sprintf("printf x >> %q; exit 1", count))
-	configText = strings.Replace(configText, "gate:\n  - sh:", "gate:\n  - task: install\n  - sh:", 1)
-	root, _, _, _ := snapshotProject(t, map[string]string{
+	configText = strings.Replace(configText, "\ntasks:", "\n  - task: install\ntasks:", 1)
+	root, dest, _, _ := snapshotProject(t, map[string]string{
 		".graft.yaml": configText,
 	})
 	out, err := runTask(t, root, "all")
@@ -330,9 +331,12 @@ func TestInstallGateNestedTaskDoesNotRecurseAndRedGateRefusesInstall(t *testing.
 	if readErr != nil || string(got) != "x" {
 		t.Fatalf("gate count = %q, err %v; recursion or skipped gate", got, readErr)
 	}
+	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
+		t.Fatalf("installed after nested red gate: %v", err)
+	}
 }
 
-func TestInstallGateParallelInstallDepsShareRedGateFailure(t *testing.T) {
+func TestInstallGateInstallDepsShareRedGateRefusal(t *testing.T) {
 	t.Setenv(loadgate.ProcEnv, t.TempDir())
 	base := t.TempDir()
 	count := filepath.Join(base, "gate-count")
@@ -344,13 +348,11 @@ go_vet: {enabled: false, reason: fixture}
 go_fmt: {enabled: false, reason: fixture}
 tasks:
   install-a:
-    run: [{install: missing-a, to: '%s'}]
+    run: [{install: source-a, to: '%s'}]
   install-b:
-    run: [{install: missing-b, to: '%s'}]
-  all:
-    deps: [install-a, install-b]
+    run: [{install: source-b, to: '%s'}]
 `, count, destA, destB)
-	root, _, _, _ := snapshotProject(t, map[string]string{".graft.yaml": configText})
+	root, _, _, _ := snapshotProject(t, map[string]string{".graft.yaml": configText, "source-a": "a", "source-b": "b"})
 	var out strings.Builder
 	cfg, err := config.Load(root)
 	if err != nil {
@@ -369,8 +371,10 @@ tasks:
 	if err == nil || !strings.Contains(err.Error(), "gate") {
 		t.Fatalf("red install deps = %v\n%s", err, out.String())
 	}
-	if len(failed) != 2 || failed["install-a"] == nil || failed["install-b"] == nil {
-		t.Fatalf("both install deps did not reach the gate refusal: %#v", failed)
+	for _, name := range []string{"install-a", "install-b"} {
+		if failure := failed[name]; failure == nil || !strings.Contains(failure.Error(), "gate") {
+			t.Errorf("%s failure = %v, want gate refusal", name, failure)
+		}
 	}
 	got, readErr := os.ReadFile(count)
 	if readErr != nil || string(got) != "x" {
@@ -380,6 +384,100 @@ tasks:
 		if _, err := os.Stat(dest); !os.IsNotExist(err) {
 			t.Errorf("red gate installed into %s: %v", dest, err)
 		}
+	}
+
+	noGateConfig := strings.Replace(configText, fmt.Sprintf("gate: [{sh: \"printf x >> '%s'; exit 1\"}]\n", count), "", 1)
+	noGateDestA, noGateDestB := filepath.Join(base, "no-gate-a"), filepath.Join(base, "no-gate-b")
+	noGateConfig = strings.ReplaceAll(noGateConfig, destA, noGateDestA)
+	noGateConfig = strings.ReplaceAll(noGateConfig, destB, noGateDestB)
+	noGateRoot, _, _, _ := snapshotProject(t, map[string]string{".graft.yaml": noGateConfig, "source-a": "a", "source-b": "b"})
+	noGateCfg, err := config.Load(noGateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noGateRunner := NewRunner(noGateRoot, noGateCfg, &out, &out)
+	noGateFailures := make(map[string]error)
+	noGateErr := noGateRunner.RunDepsWithAdvisory(context.Background(), []string{"install-a", "install-b"}, func(name string, err error) bool {
+		noGateFailures[name] = err
+		return true
+	})
+	noGateErr = errors.Join(noGateErr, noGateRunner.Close())
+	if noGateErr != nil || len(noGateFailures) != 0 {
+		t.Fatalf("install deps without a gate failed: %v; failures %#v", noGateErr, noGateFailures)
+	}
+	for _, dest := range []string{noGateDestA, noGateDestB} {
+		if _, err := os.Stat(dest); err != nil {
+			t.Errorf("install without gate did not create %s: %v", dest, err)
+		}
+	}
+}
+
+func TestInstallGateCanceledWhileWaitingForGateLock(t *testing.T) {
+	root, _, _, _ := snapshotProject(t, nil)
+	cfg, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRunner(root, cfg, &strings.Builder{}, &strings.Builder{})
+	defer r.Close()
+	started, release := make(chan struct{}), make(chan struct{})
+	r.InstallGate = func(context.Context) error {
+		close(started)
+		<-release
+		return nil
+	}
+	first := make(chan error, 1)
+	go func() { first <- r.runInstallGate(context.Background()) }()
+	<-started
+	ctx, cancel := context.WithCancel(context.Background())
+	waitStarted := make(chan struct{})
+	waiting := make(chan error, 1)
+	go func() {
+		close(waitStarted)
+		waiting <- r.runInstallGate(ctx)
+	}()
+	<-waitStarted
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+	if err := <-waiting; !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting gate call = %v, want context.Canceled", err)
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatalf("first gate call = %v", err)
+	}
+}
+
+func TestCloneHeadCanceledBeforeCreatingClone(t *testing.T) {
+	root, _, _, _ := snapshotProject(t, nil)
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, _, err := cloneHead(ctx, repo, "HEAD"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cloneHead = %v, want context.Canceled", err)
+	}
+}
+
+func TestInstallGateDirtyCloneRejectsAbsoluteReplaceIntoRoot(t *testing.T) {
+	root, dest, _, _ := snapshotProject(t, map[string]string{
+		"m/go.mod": "module example.com/m\n\ngo 1.22\n",
+		"m/m.go":   "package m\n\nconst Word = \"committed\"\n",
+		"main.go":  "package main\n\nimport \"example.com/m\"\n\nfunc main() { _ = m.Word }\n",
+	})
+	mod := fmt.Sprintf("module example.org/projecta\n\ngo 1.22\n\nrequire example.com/m v0.0.0\n\nreplace example.com/m => %s/m\n", filepath.ToSlash(root))
+	writeFile(t, filepath.Join(root, "go.mod"), mod)
+	gittest.Run(t, root, "add", "go.mod")
+	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "absolute replace fixture")
+	writeFile(t, filepath.Join(root, "m/m.go"), "package m\n\nconst Word = \"uncommitted\"\n")
+	out, err := runInstall(t, root)
+	if err == nil || !strings.Contains(err.Error(), "cannot be built in a clean clone") || !strings.Contains(err.Error(), "outside the repository") {
+		t.Fatalf("absolute replace install = %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
+		t.Fatalf("installed despite absolute replace refusal: %v", err)
 	}
 }
 

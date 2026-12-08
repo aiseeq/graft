@@ -103,7 +103,7 @@ type Runner struct {
 	Root      string
 	// InstallGate runs the full application gate before an in-place install.
 	InstallGate       func(context.Context) error
-	installGateRunMu  sync.Mutex
+	installGateRunMu  chan struct{}
 	installGateMu     sync.Mutex
 	installGateResult map[string]error
 	installGateHead   string
@@ -358,13 +358,14 @@ const MessageFileEnv = "GRAFT_COMMIT_MESSAGE_FILE"
 func NewRunner(root string, cfg *config.Config, stdout, stderr io.Writer) *Runner {
 	return &Runner{
 		Root: root, Config: cfg, Stdout: stdout, Stderr: stderr, Rush: &loadgate.RushRun{},
-		notices: stderr,
-		nested:  stats.Nested() || os.Getenv(HeavyOriginEnv) == "host",
-		lookup:  dotenv.NewLookup(filepath.Join(root, cfg.DotEnv)),
-		done:    map[string]bool{},
-		held:    map[string]lock.Mode{},
-		Load:    userconfig.LoadSettings,
-		Limits:  func() (userconfig.LimitSelection, error) { return userconfig.LimitSettingsFor(cfg.Limits) },
+		installGateRunMu: make(chan struct{}, 1),
+		notices:          stderr,
+		nested:           stats.Nested() || os.Getenv(HeavyOriginEnv) == "host",
+		lookup:           dotenv.NewLookup(filepath.Join(root, cfg.DotEnv)),
+		done:             map[string]bool{},
+		held:             map[string]lock.Mode{},
+		Load:             userconfig.LoadSettings,
+		Limits:           func() (userconfig.LimitSelection, error) { return userconfig.LimitSettingsFor(cfg.Limits) },
 	}
 }
 
@@ -2604,8 +2605,15 @@ func (r *Runner) runTaskSteps(ctx context.Context, name string, args []string, t
 }
 
 func (r *Runner) runInstallGate(ctx context.Context) error {
-	r.installGateRunMu.Lock()
-	defer r.installGateRunMu.Unlock()
+	select {
+	case r.installGateRunMu <- struct{}{}:
+		defer func() { <-r.installGateRunMu }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	repo, err := r.repo()
 	if err != nil {
 		return fmt.Errorf("install: opening repository for gate: %w", err)

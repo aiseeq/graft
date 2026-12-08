@@ -164,6 +164,9 @@ func CheckLocalReplacesOutsideRoot(repo *gitx.Repo) error {
 			if repl.New.Version != "" || (!filepath.IsAbs(repl.New.Path) && !strings.HasPrefix(repl.New.Path, ".")) {
 				continue
 			}
+			if filepath.IsAbs(repl.New.Path) {
+				return fmt.Errorf("%s: local replace %s => %s is outside the repository (absolute paths do not follow a clone)", name, repl.Old.Path, repl.New.Path)
+			}
 			target := filepath.FromSlash(repl.New.Path)
 			if !filepath.IsAbs(target) {
 				target = filepath.Join(root, filepath.Dir(filepath.FromSlash(name)), target)
@@ -230,19 +233,7 @@ func resolveHEADPath(repo *gitx.Repo, root, target string, entries map[string]he
 			return "", false, fmt.Errorf("reading HEAD symbolic link %s: %w", name, err)
 		}
 		if filepath.IsAbs(link) {
-			linkAbs, err := filepath.Abs(link)
-			if err != nil {
-				return "", false, fmt.Errorf("making HEAD symbolic link target absolute: %w", err)
-			}
-			linkRel, err := filepath.Rel(root, linkAbs)
-			if err != nil {
-				return "", false, fmt.Errorf("checking HEAD symbolic link target against repository root: %w", err)
-			}
-			if linkRel == ".." || strings.HasPrefix(linkRel, ".."+string(filepath.Separator)) {
-				return "", false, nil
-			}
-			resolved = nil
-			parts = append(strings.Split(filepath.ToSlash(linkRel), "/"), parts...)
+			return "", false, nil
 		} else {
 			resolved = resolved[:len(resolved)-1]
 			parts = append(strings.Split(path.Clean(path.Join(strings.Join(resolved, "/"), link)), "/"), parts...)

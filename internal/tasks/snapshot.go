@@ -170,7 +170,7 @@ func (r *Runner) enterInstallSnapshotContext(ctx context.Context, name string, t
 		return nil, fmt.Errorf("install: the tree has uncommitted changes and HEAD cannot be built in a clean clone: linked worktree; commit or clean the tree")
 	}
 	sweepClones(r.Stderr)
-	root, owner, remove, err := cloneHead(repo, head)
+	root, owner, remove, err := cloneHead(ctx, repo, head)
 	if err != nil {
 		r.installSnapshots.mu.Unlock()
 		return nil, fmt.Errorf("install: a clean clone of HEAD %s: %w", shortRevision(head), err)
@@ -264,7 +264,10 @@ func noCloneReason(repo *gitx.Repo) (string, error) {
 // or, on another file system, copies: a prune of the repository cannot take
 // them away mid-build. Its directory has the tree's name: a build may read
 // it.
-func cloneHead(repo *gitx.Repo, head string) (root string, owner *os.File, remove func() error, err error) {
+func cloneHead(ctx context.Context, repo *gitx.Repo, head string) (root string, owner *os.File, remove func() error, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, nil, err
+	}
 	parent, err := os.MkdirTemp("", clonePattern)
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("a temporary directory: %w", err)

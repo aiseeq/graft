@@ -106,6 +106,50 @@ func TestCheckLocalReplacesUsesHeadDirectoryWhenWorktreeRemoved(t *testing.T) {
 	}
 }
 
+func TestCheckLocalReplacesRejectsAbsolutePathInsideRepository(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "projectA")
+	if err := os.MkdirAll(filepath.Join(root, "m"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mod := fmt.Sprintf("module example.com/projectA\n\ngo 1.22\n\nreplace example.com/m => %s\n", filepath.ToSlash(filepath.Join(root, "m")))
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(mod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "add", "-A")
+	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "projectA")
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckLocalReplacesOutsideRoot(repo); err == nil || !strings.Contains(err.Error(), "outside the repository") {
+		t.Fatalf("absolute replace inside the repository was accepted: %v", err)
+	}
+}
+
+func TestCheckLocalReplacesRejectsAbsoluteHeadSymlinkInsideRepository(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "projectA")
+	if err := os.MkdirAll(filepath.Join(root, "inside"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projectA\n\ngo 1.22\n\nreplace example.com/m => ./link\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "inside"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "add", "-A")
+	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "projectA")
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckLocalReplacesOutsideRoot(repo); err == nil || !strings.Contains(err.Error(), "outside the repository") {
+		t.Fatalf("absolute HEAD symlink target inside the repository was accepted: %v", err)
+	}
+}
+
 func TestForeignRaiseRetriesVersionConflictAndLogsResolvedVersions(t *testing.T) {
 	root, modPath, env := makeForeignProxyFixture(t)
 	proxy := filepath.Join(root, "proxy")
