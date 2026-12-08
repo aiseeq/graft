@@ -602,3 +602,40 @@ func TestInstallGateRejectsTreeChangedAfterGate(t *testing.T) {
 		t.Fatalf("installed after tree changed: %v", err)
 	}
 }
+
+func TestInstallGateInCloneGetsHeadAsGateBase(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "gate-base")
+	configText := strings.Replace(installConfig, "version: {mode: none}", "version: {mode: none}\ngate: [{sh: \"printf '%s' \\\"$GRAFT_GATE_BASE\\\" > 'OUTFILE'\"}]", 1)
+	configText = strings.ReplaceAll(configText, "OUTFILE", base)
+	root, _, _, _ := snapshotProject(t, map[string]string{".graft.yaml": configText})
+	cfg, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty: install builds HEAD in a clone\n")
+	r := NewRunner(root, cfg, os.Stdout, os.Stderr)
+	defer r.Close()
+	if err := r.Run(context.Background(), "install", nil); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	drop, err := gitx.LocalEnvVars()
+	if err != nil {
+		t.Fatal(err)
+	}
+	headCmd := exec.Command("git", "-C", root, "rev-parse", "HEAD")
+	headCmd.Env = gitx.Without(os.Environ(), drop)
+	head, err := headCmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.TrimSpace(string(head)); string(got) != want {
+		t.Fatalf("GRAFT_GATE_BASE in the clone gate = %q, want HEAD %q", got, want)
+	}
+	if r.GateBase != "" {
+		t.Fatalf("GateBase after install = %q, want it restored to empty", r.GateBase)
+	}
+}

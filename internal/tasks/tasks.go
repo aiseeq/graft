@@ -2643,7 +2643,14 @@ func (r *Runner) runInstallGate(ctx context.Context) error {
 	} else {
 		_, err = r.WaitGateRush(ctx)
 		if err == nil {
+			// The in-place install gate takes HEAD as its base (App.gate); the
+			// clone gate does the same, so GRAFT_GATE_BASE reaches its steps too.
+			previousBase := r.GateBase
+			if r.GateBase == "" {
+				r.GateBase = head
+			}
 			err = r.Gate(ctx)
+			r.GateBase = previousBase
 		}
 	}
 	r.installGateMu.Lock()
