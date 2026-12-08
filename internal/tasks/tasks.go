@@ -3158,7 +3158,7 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		return err
 	}
 	defer leave()
-	if err := r.checkStepHost(); err != nil {
+	if err := r.checkStepHost(ctx); err != nil {
 		return err
 	}
 	if s.Install != nil {
@@ -5787,27 +5787,18 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 	}
 	// replacing holds the install gate: no deploy step starts until the
 	// files here and on the hosts are replaced or, cut short, finished by
-	// the next holder of the gate. A replacement an earlier install left
-	// is finished first; one of these files that cannot be finished stops
-	// this install, any other is said.
+	// the next holder of the gate. Under it Install settles what earlier
+	// installs left cut short and tells which files the destinations hold
+	// already.
 	dir, err := deploystate.CacheDir()
 	if err != nil {
 		return errors.Join(err, replacing())
 	}
-	changes, absolute, err := installChanges(candidates)
+	changes, err := installChanges(candidates)
 	if err != nil {
 		return errors.Join(err, replacing())
 	}
-	opts := installset.Options{Stderr: r.Stderr, Hosts: hosts}
-	if err := r.finishCutShort(ctx, dir, absolute, opts); err != nil {
-		return errors.Join(err, replacing())
-	}
-	for _, candidate := range candidates {
-		if candidate.unchanged {
-			fmt.Fprintf(r.Stderr, "graft: install: %s %s unchanged: %s\n", candidate.name, shortRevision(candidate.revision), candidate.destination)
-		}
-	}
-	err = installset.Install(ctx, dir, changes, opts)
+	err = installset.Install(ctx, dir, changes, installset.Options{Stderr: r.Stderr, Hosts: hosts})
 	if releaseErr := replacing(); releaseErr != nil {
 		err = errors.Join(err, fmt.Errorf("install: releasing the install marker: %w", releaseErr))
 	}
@@ -5818,7 +5809,6 @@ type installCandidate struct {
 	name, revision, destination, source string
 	data                                []byte
 	mode                                os.FileMode
-	unchanged                           bool
 }
 
 func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string) (installCandidate, error) {
@@ -5870,15 +5860,8 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string)
 		return installCandidate{}, fmt.Errorf("install %s: reading file: %w", name, err)
 	}
 	dest := filepath.Join(destination, name)
-	if err := checkInstallDest(name, dest); err != nil {
-		return installCandidate{}, err
-	}
 	mode := installMode(info.Mode().Perm(), data, to)
-	unchanged, err := sameFile(dest, data, mode)
-	if err != nil {
-		return installCandidate{}, fmt.Errorf("install destination %s: %w", dest, err)
-	}
-	return installCandidate{name: name, revision: rev, destination: dest, source: file, data: data, mode: mode, unchanged: unchanged}, nil
+	return installCandidate{name: name, revision: rev, destination: dest, source: file, data: data, mode: mode}, nil
 }
 
 // installMode is the mode a file is installed with: executable for a file
@@ -5890,31 +5873,6 @@ func installMode(source os.FileMode, data []byte, to string) os.FileMode {
 		return 0o755
 	}
 	return source & 0o644
-}
-
-// sameFile tells whether dest is a regular file holding data, executable when
-// mode is and only then. A symlink is never the same: it may lead to the build
-// output, which the next build changes behind the install, so the rename
-// replaces the link with a file.
-func sameFile(dest string, data []byte, mode os.FileMode) (bool, error) {
-	fi, err := os.Lstat(dest)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("checking the installed file: %w", err)
-	}
-	if !fi.Mode().IsRegular() {
-		return false, nil
-	}
-	if (fi.Mode().Perm()&0o111 != 0) != (mode&0o111 != 0) {
-		return false, nil
-	}
-	existing, err := os.ReadFile(dest)
-	if err != nil {
-		return false, fmt.Errorf("reading the installed file: %w", err)
-	}
-	return bytes.Equal(existing, data), nil
 }
 
 func installSetting(info *debug.BuildInfo, key string) (string, bool) {
@@ -5943,59 +5901,27 @@ func shortRevision(rev string) string {
 	return rev
 }
 
-// installChanges are the candidates as installset takes them, and their
+// installChanges are the candidates as installset takes them, with
 // absolute destinations.
-func installChanges(candidates []installCandidate) ([]installset.Change, []string, error) {
+func installChanges(candidates []installCandidate) ([]installset.Change, error) {
 	changes := make([]installset.Change, 0, len(candidates))
-	absolute := make([]string, 0, len(candidates))
 	for _, candidate := range candidates {
 		abs, err := filepath.Abs(candidate.destination)
 		if err != nil {
-			return nil, nil, fmt.Errorf("resolving destination %s: %w", candidate.destination, err)
+			return nil, fmt.Errorf("resolving destination %s: %w", candidate.destination, err)
 		}
-		absolute = append(absolute, abs)
-		changes = append(changes, installset.Change{Name: candidate.name, Revision: shortRevision(candidate.revision), Dest: abs, Data: candidate.data, Mode: candidate.mode, Unchanged: candidate.unchanged})
+		changes = append(changes, installset.Change{Name: candidate.name, Revision: shortRevision(candidate.revision), Dest: abs, Data: candidate.data, Mode: candidate.mode})
 	}
-	return changes, absolute, nil
-}
-
-// checkInstallDest refuses a destination that is neither a file nor a
-// symlink, a directory say: a rename would fail on it half way through a
-// set.
-func checkInstallDest(name, dest string) error {
-	if fi, err := os.Lstat(dest); err == nil && !fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
-		return fmt.Errorf("install %s: %s is not a file", name, dest)
-	}
-	return nil
+	return changes, nil
 }
 
 // checkStepHost refuses a deploy step on remote_heavy's host that may hold
 // part of a set an install cut short left there (deploystate.CheckHost).
-func (r *Runner) checkStepHost() error {
+func (r *Runner) checkStepHost(ctx context.Context) error {
 	if r.Slot == nil || r.remoteHeavy == nil || len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
 		return nil
 	}
-	return deploystate.CheckHost(r.remoteHeavy.Host)
-}
-
-// finishCutShort finishes the replacements installs left cut short in dir
-// (installset.Finish). One that cannot be finished stops this install when
-// it holds one of dests, the absolute destinations of this install, and is
-// said otherwise.
-func (r *Runner) finishCutShort(ctx context.Context, dir string, dests []string, opts installset.Options) error {
-	outcomes, err := installset.Finish(ctx, dir, opts)
-	if err != nil {
-		return err
-	}
-	for _, out := range outcomes {
-		switch {
-		case out.Broken != nil && out.Overlaps(dests):
-			return fmt.Errorf("install: %w; fix it and install again", out.Broken)
-		case out.Broken != nil:
-			fmt.Fprintf(r.Stderr, "graft: warning: %v\n", out.Broken)
-		}
-	}
-	return nil
+	return deploystate.CheckHost(ctx, r.remoteHeavy.Host, r.Stderr)
 }
 
 // installFiles expands an install step's paths exactly as install does.

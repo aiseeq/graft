@@ -1601,24 +1601,45 @@ dotenv_sets:                   # key lists several tasks and services share
   naming each destination as it was and its new file, and removes it once
   every file is in place here and on the hosts; on a host the renames keep
   their own journal beside the directory (`.graft-install-*.journal`, under
-  `flock` on `.graft-install.lock` there; a host without `flock` gets
-  nothing). An install killed in the middle (or a machine that went down)
-  leaves the journal, and the next install or deploy on the machine
-  finishes it before anything else (`graft: an install of … was cut short;
-  finishing it`): the set ends all new. A destination that changed since
-  the journal is not overwritten: when every file of the set changed, the
-  set is someone else's and stays (`… was overtaken: … changed since; left
-  as is`); when only some did, or one is no longer a file, the set cannot
-  be finished: the install, or the deploy, fails naming it (`the install
-  set of … is broken: …`) until the cause is gone. An install fails so
-  only when the broken set shares a destination with it; others warn. A
-  host that did not answer in the middle of its renames keeps the journal:
-  the deploy goes on with a warning, and a step of it with `remote_heavy`
-  on that host refuses (`deploy: <host> may hold part of an install of …`)
-  until a later install or deploy finishes the host. Temporary files
-  `.graft-install-*` older than an hour that no journal names, which an
-  install killed before its journal leaves, go with the next install into
-  that directory.
+  `flock` on `.graft-install.lock` there). Files are flushed by path
+  (`sync -- <files>`), never the whole machine; a `sync` that takes no paths
+  (busybox) is skipped there. An install reads the destinations once it
+  holds the gate (below), not before it waits: a file that already holds
+  the new content is left (`graft: install: <name> <revision> unchanged`).
+  What a machine or host gets into with no one acting (an install killed or
+  cut short, a machine gone down, a broken `ssh`, an install of an older
+  graft or of another project over the files) the next install or deploy
+  settles by itself:
+
+  - an install cut short that shares a destination with the next install is
+    replaced by it (`graft: an install of … was cut short; this install
+    replaces it`): its new files go and the next install writes its set
+    whole;
+  - otherwise the next install or deploy on the machine finishes it before
+    anything else (`graft: an install of … was cut short; finishing it`):
+    the set ends all new;
+  - when a destination changed since the journal, or the new files went
+    before any rename, the set was overtaken and stays as it is (`… was
+    overtaken: … changed since; left as is`); its leftovers go.
+  Only what a person has to fix stops a set: a destination that is no
+  longer a file, a rename refused (permissions, a full disk), new files gone
+  after a part of the set was renamed. Then the install, or the deploy,
+  fails naming the file and what to do (`the install set of … is broken: …
+  is not a file; move it away, and the next install or deploy here
+  finishes the set`); an install only when the broken set shares a
+  destination with it, others warn. A host that did not answer in the
+  middle of its renames keeps the journal: the deploy goes on with a
+  warning, and a step of it with `remote_heavy` on that host refuses
+  (`deploy: <host> may hold part of an install of …`) until a later install
+  or deploy finishes the host; while another install or deploy writes
+  (holds the gate), such a step waits for it first, unless the writer runs
+  in the step's own deploy. A copy to a host takes the destinations there
+  as the base of its delta (`--copy-dest`), so an unchanged file is not
+  sent again. Temporary files `.graft-install-*` older than an hour that no
+  journal names, which an install killed before its journal leaves, go
+  with the next install into that directory; a staging directory this
+  machine left on a host with no journal there goes with its next
+  successful renames on that host.
 
   Install and `graft deploy` on one machine keep out of each other's way by
   kernel locks in `<user cache dir>/graft/deploys/`, which die with their

@@ -118,7 +118,17 @@ esac
 //  3. an install of this graft cut short on the host in the middle of its
 //     renames, then an install of the previous graft over it: the next
 //     deploy of this graft finds the set overtaken here and on the host,
-//     leaves it as is and sees it whole (M2 of adversary 4).
+//     leaves it as is and sees it whole (M2 of adversary 4);
+//  4. a deploy of the previous graft whose step runs an install of this
+//     one, beside a deploy of this graft whose step runs one too: neither
+//     stands on the other for good, and the set ends whole (HIGH of review
+//     2, scenario 3 of the design);
+//  5. a deploy of this graft inside a deploy of the previous one, its step
+//     running: an install of this graft waits for it, and the step sees
+//     the old set (scenario 4 of the design).
+//
+// Every graft here, the deploys' steps included, finds the stand-in ssh
+// and rsync first on PATH: none reaches a real host.
 func TestPairOfGrafts(t *testing.T) {
 	previous := previousGraft(t)
 	sf := newSetFixture(t)
@@ -144,7 +154,8 @@ func TestPairOfGrafts(t *testing.T) {
 	writeFakeSSH(t, fake, host, "")
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "install: {hosts: [pc]}\n")
-	f.env = append(f.env, "XDG_CACHE_HOME="+cache, "XDG_CONFIG_HOME="+cfgDir, "PATH="+fake+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	pathEnv := "PATH=" + fake + string(os.PathListSeparator) + binDir + string(os.PathListSeparator) + os.Getenv("PATH")
+	f.env = append(f.env, "XDG_CACHE_HOME="+cache, "XDG_CONFIG_HOME="+cfgDir, pathEnv)
 
 	seen, script := filepath.Join(state, "seen"), filepath.Join(state, "look.sh")
 	stepHold, ready := filepath.Join(state, "step-hold"), filepath.Join(state, "deploy-ready")
@@ -159,11 +170,28 @@ if [ "$1" = run ] && [ -e `+yamlQuote(stepHold)+` ]; then
 `+holdWhile(stepHold, 3)+`  look
 fi
 `)
+	// inst.sh is the step of the deploys inst and inst2: an install of this
+	// graft of the set; inst holds first while inst-hold exists.
+	instHold, instReady, inst2Ready := filepath.Join(state, "inst-hold"), filepath.Join(state, "inst-ready"), filepath.Join(state, "inst2-ready")
+	instScript := filepath.Join(state, "inst.sh")
+	writeFile(t, instScript, `if [ "$1" = inst ]; then
+  echo ready > `+yamlQuote(instReady)+`
+`+holdWhile(instHold, 3)+`else
+  echo ready > `+yamlQuote(inst2Ready)+`
+fi
+cd `+yamlQuote(f.work)+` && XDG_CONFIG_HOME=`+yamlQuote(cfgDir)+` exec graft install-only
+`)
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := strings.Replace(deployConfig(state, q), "    test:\n      env: local\n      run: [sh, deploy.sh]", "    test:\n      env: local\n      deps: [first]\n      run: [sh, "+yamlQuote(script)+", run]", 1)
+		cfg = strings.Replace(cfg, "  targets:\n", "  targets:\n"+
+			"    inst: {env: local, run: [sh, "+yamlQuote(instScript)+", inst], deployed_sha: {path: "+q("inst-sha")+"}}\n"+
+			"    inst2: {env: local, run: [sh, "+yamlQuote(instScript)+", inst2], deployed_sha: {path: "+q("inst2-sha")+"}}\n"+
+			"    outer: {env: local, run: [graft, deploy, --redeploy, test], deployed_sha: {path: "+q("outer-sha")+"}}\n", 1)
 		return cfg + "tasks:\n  first:\n    run: [[sh, " + yamlQuote(script) + "]]\n"
 	})
-	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
+	// The deploys and the grafts their steps run take the stand-ins first
+	// too: without them a step on the host would reach a real one.
+	d.env = append(d.env, "XDG_CACHE_HOME="+cache, pathEnv)
 
 	deploys := 0
 	startDeploy := func() *runningGraft {
@@ -179,7 +207,7 @@ fi
 		f.write("helper/main.go", fmt.Sprintf("package main\n\nfunc main() { println(\"helper %d\") }\n", n))
 		f.git("commit", "-q", "-am", fmt.Sprintf("version %d", n))
 		f.mustGraft("build")
-		for _, path := range []string{seen, rsyncStarted, ready} {
+		for _, path := range []string{seen, rsyncStarted, ready, instReady, inst2Ready} {
 			removeIfThere(t, path)
 		}
 		return set(readBytes(t, f.path("bin/tool")), readBytes(t, f.path("bin/helper")))
@@ -269,5 +297,35 @@ fi
 				t.Errorf("left on the host: %s", e.Name())
 			}
 		}
+	}
+
+	sixth := next(6)
+	letInstGo := hold(t, instHold)
+	outerInst := startBinary(t, previous, d.fixture, "deploy", "inst")
+	waitForFile(t, instReady)
+	besideInst := startGraft(t, d.fixture, "deploy", "inst2")
+	waitForFile(t, inst2Ready)
+	waitFor(t, func() bool { return strings.Contains(besideInst.out.String(), "graft: install: ") })
+	letInstGo()
+	outerInst.end(t)
+	besideInst.end(t)
+	if now() != sixth || set(readBytes(t, files[2]), readBytes(t, files[3])) != sixth {
+		t.Fatal("the installs inside a deploy of each graft did not leave the new set whole here and on the host")
+	}
+
+	old, fresh = sixth, next(7)
+	letStepGo = hold(t, stepHold)
+	outer := startBinary(t, previous, d.fixture, "deploy", "outer")
+	waitForFile(t, ready)
+	install = startGraft(t, f, "install-only")
+	waitFor(t, func() bool {
+		return strings.Contains(install.out.String(), "graft: install: waiting for deploy: ") && strings.Contains(install.out.String(), " target test")
+	})
+	letStepGo()
+	outer.end(t)
+	install.end(t)
+	check("a deploy of this graft inside one of the previous, an install during its step", old, old, old)
+	if now() != fresh {
+		t.Fatal("the install did not write after the deploy inside the previous one")
 	}
 }

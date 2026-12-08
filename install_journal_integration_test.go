@@ -10,11 +10,13 @@ import (
 	"testing"
 )
 
-// TestInstallRefusesOverABrokenSetOfItsFiles: a journal an install left cut
-// short that cannot be finished stops the next install that writes one of
-// its files, naming the file in the way; one naming none of them is warned
-// about and the install goes on.
-func TestInstallRefusesOverABrokenSetOfItsFiles(t *testing.T) {
+// TestInstallReplacesACutShortSetOfItsFiles: a journal an install left cut
+// short that holds one of the next install's files is taken over by it,
+// whatever stopped it (here a destination of its set is a directory): the
+// install writes its set whole and the journal goes. One naming none of
+// its files that waits for a person is warned about, and the install goes
+// on.
+func TestInstallReplacesACutShortSetOfItsFiles(t *testing.T) {
 	cache := t.TempDir()
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := setRepo(t, dest)
@@ -39,21 +41,20 @@ func TestInstallRefusesOverABrokenSetOfItsFiles(t *testing.T) {
 		return path
 	}
 	blocked := map[string]string{"name": "x", "dest": filepath.Join(other, "x"), "new": "0", "temp": filepath.Join(other, ".graft-install-gone"), "temp_id": "1:1", "old": "none -"}
-	done := map[string]string{"name": "tool", "dest": tool, "new": fmt.Sprintf("%x", sha256.Sum256(readBytes(t, tool)))}
+	done := map[string]string{"name": "tool", "dest": tool, "new": fmt.Sprintf("%x", sha256.Sum256(readBytes(t, tool))), "old": "1:1 0"}
 
 	mine := journal("mine", done, blocked)
-	out, code := f.graft("", "install-only")
-	if code == 0 || !strings.Contains(out, "install: the install set of tool, x is broken: "+filepath.Join(other, "x")+" is not a file; fix it and install again") {
-		t.Fatalf("install over a broken set of its file: exit %d\n%s", code, out)
+	out := f.mustGraft("install-only")
+	if !strings.Contains(out, "graft: an install of tool, x was cut short; this install replaces it\n") {
+		t.Errorf("install over a cut-short set of its file did not say it replaces it:\n%s", out)
 	}
-	if _, err := os.Stat(mine); err != nil {
-		t.Fatalf("the journal of the broken set: %v; want it kept", err)
+	if _, err := os.Stat(mine); !os.IsNotExist(err) {
+		t.Errorf("the journal of the set replaced: %v; want it gone", err)
 	}
-	removeIfThere(t, mine)
 
-	journal("others", map[string]string{"name": "y", "dest": filepath.Join(other, "y"), "new": "0"}, blocked)
+	journal("others", blocked)
 	out = f.mustGraft("install-only")
-	if !strings.Contains(out, "graft: warning: the install set of y, x is broken: ") {
+	if !strings.Contains(out, "graft: warning: the install set of x is broken: "+filepath.Join(other, "x")+" is not a file; move it away") {
 		t.Errorf("install beside a broken set of other files did not warn:\n%s", out)
 	}
 }

@@ -7,9 +7,13 @@
 // follow and the journal goes last. Whoever holds the install gate next (an
 // install, or a deploy entering its slot) finds a journal its writer left
 // and finishes it before anything runs: the destinations here, then each
-// host by one ssh. A destination someone else changed since the journal
-// was written is left alone: the whole set changed is overtaken, a part of
-// it a broken set the deploy refuses to run on.
+// host by one ssh. A set someone else wrote over since the journal (any
+// of its destinations changed) is overtaken: it is left as it is and the
+// journal's new files go. Every state a crash, a race or a host that
+// stopped answering leaves is settled so by the next install or deploy;
+// only what a person has to fix (a destination that is not a file, access,
+// a full disk, new files someone removed after a part was renamed) stops a
+// deploy, and the error names the file and what to do.
 //
 // The caller holds the gate exclusively for Install and Finish.
 package installset
@@ -43,15 +47,13 @@ const (
 )
 
 // Change is one file of an install step: its destination, absolute, and
-// what goes there; Revision is what the lines print for it. Unchanged says
-// the destination holds Data already: it is not written here, only copied
-// to the hosts.
+// what goes there; Revision is what the lines print for it. Install itself
+// tells under the gate whether the destination holds it already.
 type Change struct {
 	Name, Revision string
 	Dest           string
 	Data           []byte
 	Mode           os.FileMode
-	Unchanged      bool
 }
 
 // Options are what Install and Finish need besides the files.
@@ -82,7 +84,7 @@ func (o Options) record(host, dest, sum string) error {
 
 // fileEntry is a file of a journal. Old is the destination's key when the
 // journal was written; Temp and TempID the new file beside it, empty for a
-// file unchanged here.
+// file unchanged here, which is done while its destination holds Old.
 type fileEntry struct {
 	Name     string `json:"name"`
 	Revision string `json:"revision,omitempty"`
@@ -125,6 +127,14 @@ func (j *journal) names() []string {
 	return names
 }
 
+func (j *journal) dests() []string {
+	dests := make([]string, 0, len(j.Files))
+	for _, f := range j.Files {
+		dests = append(dests, f.Dest)
+	}
+	return dests
+}
+
 func (j *journal) staging() string { return TempPrefix + j.ID }
 
 // Outcome is what became of a journal Finish found.
@@ -132,9 +142,10 @@ type Outcome struct {
 	ID string
 	// Dests are the journal's destinations here.
 	Dests []string
-	// Broken says why the set here cannot be finished: a destination is
-	// not a file, a new file is gone, or a part of the set changed since.
-	// The journal stays; a person removes the cause.
+	// Broken says why the set here cannot be finished until a person acts:
+	// a destination is not a file, a destination or a new file cannot be
+	// read or renamed, or new files are gone after a part of the set was
+	// renamed. It names the file and the action. The journal stays.
 	Broken error
 	// Pending are the hosts whose renames may have stopped half way: the
 	// host did not answer or its renames failed. The journal stays.
@@ -227,7 +238,8 @@ func syncedWrite(path string, data []byte) (err error) {
 	return syncDir(dir)
 }
 
-func syncDir(dir string) error {
+// syncDir syncs a directory's entries; a test makes it fail.
+var syncDir = func(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return fmt.Errorf("opening %s to sync it: %w", dir, err)
@@ -288,16 +300,27 @@ func fileID(fi os.FileInfo) (string, error) {
 
 func sum(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 
-// Install replaces the step's files in dir's journal way: every changed
-// file written beside its destination and synced, the journal, the
-// renames, then the copies to the hosts. A failure before the journal
-// leaves the destinations as they were and no file behind; one after it
-// leaves the journal, which the next holder of the gate finishes. A host
-// that cannot be reached is warned about and left as it was. dir is the
-// directory of the gate and the journals.
+// Install replaces the step's files in dir's journal way. Under the gate it
+// first settles the journals installs left cut short: one that holds any
+// of its destinations is taken over (its new files go, and the set written
+// now replaces it whole), the rest are finished. Then it reads each
+// destination: one holding the same bytes and mode is unchanged and only
+// copied to the hosts; every other file is written beside its destination
+// and synced, the journal follows, the renames, then the copies to the
+// hosts. A failure before the journal leaves the destinations as they
+// were and no file behind; one after it leaves the journal, which the next
+// holder of the gate finishes. dir is the directory of the gate and the
+// journals.
 func Install(ctx context.Context, dir string, changes []Change, o Options) (err error) {
 	if len(changes) == 0 {
 		return nil
+	}
+	dests := make([]string, 0, len(changes))
+	for _, c := range changes {
+		dests = append(dests, c.Dest)
+	}
+	if err := settle(ctx, dir, dests, o); err != nil {
+		return err
 	}
 	setDir := filepath.Dir(changes[0].Dest)
 	if err := os.MkdirAll(setDir, 0o755); err != nil {
@@ -307,35 +330,17 @@ func Install(ctx context.Context, dir string, changes []Change, o Options) (err 
 	j.path = filepath.Join(dir, "swap."+j.ID+".json")
 	written := false
 	defer func() {
-		if err == nil || written {
-			return
-		}
-		for _, f := range j.Files {
-			if f.Temp == "" {
-				continue
-			}
-			if e := os.Remove(f.Temp); e != nil && !errors.Is(e, os.ErrNotExist) {
-				err = errors.Join(err, fmt.Errorf("removing temporary file: %w", e))
-			}
+		if err != nil && !written {
+			err = errors.Join(err, j.removeNewFiles())
 		}
 	}()
 	changed := false
 	for _, c := range changes {
-		f := fileEntry{Name: c.Name, Revision: c.Revision, Dest: c.Dest, New: sum(c.Data)}
-		if !c.Unchanged {
-			changed = true
-			if f.Old, err = key(c.Dest); err != nil {
-				return fmt.Errorf("install %s: %w", c.Name, err)
-			}
-			if f.Old == "other -" {
-				return fmt.Errorf("install %s: %s is not a file", c.Name, c.Dest)
-			}
-			if f.Temp, f.TempID, err = writeTemp(setDir, c.Data, c.Mode); err != nil {
-				j.Files = append(j.Files, f)
-				return fmt.Errorf("install %s to %s: %w", c.Name, c.Dest, err)
-			}
+		f, addErr := j.add(c, setDir, o)
+		if addErr != nil {
+			return addErr
 		}
-		j.Files = append(j.Files, f)
+		changed = changed || f.Temp != ""
 	}
 	for _, host := range o.Hosts {
 		j.Hosts = append(j.Hosts, hostEntry{Name: host, State: stateCopying})
@@ -345,15 +350,140 @@ func Install(ctx context.Context, dir string, changes []Change, o Options) (err 
 	}
 	o.point("temps")
 	if err := j.save(); err != nil {
+		// A journal left on disk names the new files: they stay for the
+		// next holder of the gate. One that is gone takes them along.
+		if e := j.remove(); e != nil {
+			written = true
+			return fmt.Errorf("%w; %w: the next install or deploy here finishes it", err, e)
+		}
 		return err
 	}
 	written = true
 	o.point("journal")
 	out := advance(ctx, dir, j, o, true)
 	if out.Broken != nil {
-		return fmt.Errorf("%w; the next install or deploy here finishes it once the cause is gone", out.Broken)
+		return out.Broken
+	}
+	if j.Overtaken {
+		return fmt.Errorf("install of %s: someone else wrote over the set while this install did; it is left as it is: install again", strings.Join(j.names(), ", "))
 	}
 	return removeOldTemps(dir, setDir)
+}
+
+// removeNewFiles removes the new files of a journal never written.
+func (j *journal) removeNewFiles() error {
+	var errs []error
+	for _, f := range j.Files {
+		if f.Temp == "" {
+			continue
+		}
+		if err := os.Remove(f.Temp); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("removing temporary file: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// add reads the destination of c and writes c's new file beside it unless
+// the destination holds it already; the file goes into the journal either
+// way, Temp set when a new file was written.
+func (j *journal) add(c Change, setDir string, o Options) (fileEntry, error) {
+	f := fileEntry{Name: c.Name, Revision: c.Revision, Dest: c.Dest, New: sum(c.Data)}
+	var err error
+	if f.Old, err = key(c.Dest); err != nil {
+		return f, fmt.Errorf("install %s: %w", c.Name, err)
+	}
+	if f.Old == "other -" {
+		return f, fmt.Errorf("install %s: %s is not a file; move it away and install again", c.Name, c.Dest)
+	}
+	same, err := holdsAlready(c, f.Old)
+	if err != nil {
+		return f, fmt.Errorf("install %s: %w", c.Name, err)
+	}
+	if same {
+		fmt.Fprintf(o.Stderr, "graft: install: %s %s unchanged: %s\n", c.Name, c.Revision, c.Dest)
+		j.Files = append(j.Files, f)
+		return f, nil
+	}
+	f.Temp, f.TempID, err = writeTemp(setDir, c.Data, c.Mode)
+	if f.Temp != "" {
+		j.Files = append(j.Files, f)
+	}
+	if err != nil {
+		return f, fmt.Errorf("install %s to %s: %w", c.Name, c.Dest, err)
+	}
+	return f, nil
+}
+
+// holdsAlready tells whether the destination, whose key is cur, is a
+// regular file holding c's bytes, executable when c's mode is and only
+// then. A symlink never is (its key holds "link:" and the target's hash):
+// it may lead to the build output, which the next build changes behind the
+// install, so the rename replaces the link with a file.
+func holdsAlready(c Change, cur string) (bool, error) {
+	if _, content, _ := strings.Cut(cur, " "); content != sum(c.Data) {
+		return false, nil
+	}
+	fi, err := os.Lstat(c.Dest)
+	if err != nil {
+		return false, fmt.Errorf("checking %s: %w", c.Dest, err)
+	}
+	return (fi.Mode().Perm()&0o111 != 0) == (c.Mode&0o111 != 0), nil
+}
+
+// settle takes the journals installs left cut short in dir out of the way
+// of an install of dests, under the gate. One that holds any of dests is
+// taken over: its new files go, its hosts finish only the renames they
+// began, and the set written next replaces it. Any other is finished; one
+// that cannot be is warned about, this install makes it no worse.
+func settle(ctx context.Context, dir string, dests []string, o Options) error {
+	if err := removeJournalTemps(dir); err != nil {
+		return err
+	}
+	journals, err := readJournals(dir)
+	if err != nil {
+		return err
+	}
+	for _, j := range journals {
+		mine := overlaps(j.dests(), dests)
+		if mine && !j.Overtaken {
+			fmt.Fprintf(o.Stderr, "graft: an install of %s was cut short; this install replaces it\n", strings.Join(j.names(), ", "))
+			if err := j.removeTemps(); err != nil {
+				return fmt.Errorf("install: %w", err)
+			}
+			j.Overtaken = true
+			if err := j.save(); err != nil {
+				return err
+			}
+		} else {
+			fmt.Fprintf(o.Stderr, "graft: an install of %s was cut short; finishing it\n", strings.Join(j.names(), ", "))
+		}
+		out := advance(ctx, dir, j, o, false)
+		switch {
+		case out.Broken != nil && mine:
+			return fmt.Errorf("install: %w", out.Broken)
+		case out.Broken != nil:
+			fmt.Fprintf(o.Stderr, "graft: warning: %v\n", out.Broken)
+		}
+	}
+	return nil
+}
+
+// removeJournalTemps removes the temporary files of journals whose writer
+// was cut short (syncedWrite's): under the gate held exclusively nobody
+// writes one.
+func removeJournalTemps(dir string) error {
+	paths, err := filepath.Glob(filepath.Join(dir, journalPattern+".*.tmp"))
+	if err != nil {
+		return fmt.Errorf("listing install journals: %w", err)
+	}
+	var errs []error
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("removing %s: %w", path, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // writeTemp writes data with mode to a new synced file in dir and returns
@@ -401,8 +531,11 @@ var createTemp = func(dir string) (*os.File, error) {
 
 // Finish finishes every journal in dir a writer left: under the gate held
 // exclusively no writer is alive. Each outcome says whether the set here
-// is broken and which hosts it left half way.
+// waits for a person and which hosts it left half way.
 func Finish(ctx context.Context, dir string, o Options) ([]Outcome, error) {
+	if err := removeJournalTemps(dir); err != nil {
+		return nil, err
+	}
 	journals, err := readJournals(dir)
 	if err != nil {
 		return nil, err
@@ -421,41 +554,50 @@ type decision int
 const (
 	isDone decision = iota
 	toRename
+	// isChanged: someone else wrote the destination since the journal.
 	isChanged
-	isBroken
+	// isGone: the destination is as it was, its new file is gone.
+	isGone
+	// notFile: the destination is a directory or another non-file.
+	notFile
 )
 
 // decide reads what the destination holds against the journal: the new
-// file (done), the destination as it was or gone with the new file beside
-// it (to rename), something else (changed since) or nothing a rename can
-// fix.
-func decide(f fileEntry) (decision, string, error) {
+// file, or for a file unchanged here what it held (done); the destination
+// as it was or gone, with the new file beside it (to rename) or without
+// it (gone); a non-file; or anything else, written since (changed).
+func decide(f fileEntry) (decision, error) {
 	cur, err := key(f.Dest)
 	if err != nil {
-		return isBroken, "", err
+		return 0, err
+	}
+	if cur == "other -" {
+		return notFile, nil
+	}
+	if f.Temp == "" {
+		if cur == f.Old {
+			return isDone, nil
+		}
+		return isChanged, nil
 	}
 	id, content, _ := strings.Cut(cur, " ")
 	switch {
-	case f.Temp == "" && content == f.New:
-		return isDone, "", nil
-	case f.Temp != "" && id == f.TempID && content == f.New:
-		return isDone, "", nil
-	case f.Temp != "" && (cur == f.Old || cur == "none -"):
+	case id == f.TempID && content == f.New:
+		return isDone, nil
+	case cur == f.Old || cur == "none -":
 		// A destination gone since takes the new file too: nobody's file
 		// is overwritten, and a person who removed what blocked the
 		// rename (a directory in its place) lets the set finish.
 		temp, err := key(f.Temp)
 		if err != nil {
-			return isBroken, "", err
+			return 0, err
 		}
 		if tid, _, _ := strings.Cut(temp, " "); tid != f.TempID {
-			return isBroken, "its new file " + f.Temp + " is gone", nil
+			return isGone, nil
 		}
-		return toRename, "", nil
-	case cur == "other -":
-		return isBroken, f.Dest + " is not a file", nil
+		return toRename, nil
 	default:
-		return isChanged, "", nil
+		return isChanged, nil
 	}
 }
 
@@ -463,10 +605,7 @@ func decide(f fileEntry) (decision, string, error) {
 // live is the install that wrote it: it says what it installed as install
 // always did.
 func advance(ctx context.Context, dir string, j *journal, o Options, live bool) Outcome {
-	out := Outcome{ID: j.ID}
-	for _, f := range j.Files {
-		out.Dests = append(out.Dests, f.Dest)
-	}
+	out := Outcome{ID: j.ID, Dests: j.dests()}
 	if !j.Overtaken {
 		overtaken, err := j.finishHere(o, live)
 		if err != nil {
@@ -506,44 +645,63 @@ func advance(ctx context.Context, dir string, j *journal, o Options, live bool) 
 	return out
 }
 
-// finishHere renames what is left here; overtaken is true when every file
-// of the set changed since the journal: the set is someone else's now.
+// finishHere renames what is left here. overtaken is true when the set is
+// someone else's now: a destination changed since the journal, or the new
+// files went before any of them was renamed. Then the journal's new files
+// go and the set stays as it is. The error is what a person has to fix.
 func (j *journal) finishHere(o Options, live bool) (overtaken bool, err error) {
+	set := strings.Join(j.names(), ", ")
 	decisions := make([]decision, len(j.Files))
-	var changed, broken []string
+	var changed, gone, notFiles []string
+	renamed := false
 	for i, f := range j.Files {
-		d, why, err := decide(f)
+		d, err := decide(f)
 		if err != nil {
-			return false, fmt.Errorf("install of %s: %w", strings.Join(j.names(), ", "), err)
+			return false, fmt.Errorf("the install set of %s is broken: %w; fix it, and the next install or deploy here finishes the set", set, err)
 		}
 		decisions[i] = d
 		switch d {
 		case isChanged:
 			changed = append(changed, f.Dest)
-		case isBroken:
-			broken = append(broken, why)
+		case isGone:
+			gone = append(gone, f.Temp)
+		case notFile:
+			notFiles = append(notFiles, f.Dest)
+		case isDone:
+			renamed = renamed || f.Temp != ""
 		}
 	}
-	if len(broken) == 0 && len(changed) == len(j.Files) {
+	switch {
+	case len(changed) > 0:
 		if err := j.removeTemps(); err != nil {
 			return false, err
 		}
-		fmt.Fprintf(o.Stderr, "graft: an install of %s cut short was overtaken: %s changed since; left as is\n", strings.Join(j.names(), ", "), strings.Join(changed, ", "))
+		fmt.Fprintf(o.Stderr, "graft: an install of %s cut short was overtaken: %s changed since; left as is\n", set, strings.Join(changed, ", "))
 		return true, nil
+	case len(notFiles) > 0:
+		return false, fmt.Errorf("the install set of %s is broken: %s is not a file; move it away, and the next install or deploy here finishes the set", set, strings.Join(notFiles, ", "))
+	case len(gone) > 0 && !renamed:
+		if err := j.removeTemps(); err != nil {
+			return false, err
+		}
+		fmt.Fprintf(o.Stderr, "graft: an install of %s cut short lost its new files before any rename (%s); left as it was\n", set, strings.Join(gone, ", "))
+		return true, nil
+	case len(gone) > 0:
+		return false, fmt.Errorf("the install set of %s is broken: its new files %s are gone after a part of the set was renamed; install the set again, which replaces it", set, strings.Join(gone, ", "))
 	}
-	if len(changed) > 0 {
-		broken = append(broken, strings.Join(changed, ", ")+" changed since, the rest of the set did not")
-	}
-	if len(broken) > 0 {
-		return false, fmt.Errorf("the install set of %s is broken: %s", strings.Join(j.names(), ", "), strings.Join(broken, "; "))
-	}
+	return false, j.renameRest(decisions, o, live)
+}
+
+// renameRest renames the files decisions call to rename, then syncs the
+// directory.
+func (j *journal) renameRest(decisions []decision, o Options, live bool) error {
 	renamed := false
 	for i, f := range j.Files {
 		if decisions[i] != toRename {
 			continue
 		}
 		if err := os.Rename(f.Temp, f.Dest); err != nil {
-			return false, fmt.Errorf("the install set of %s is broken: replacing %s: %w", strings.Join(j.names(), ", "), f.Dest, err)
+			return fmt.Errorf("the install set of %s is broken: replacing %s: %w; fix it, and the next install or deploy here finishes the set", strings.Join(j.names(), ", "), f.Dest, err)
 		}
 		renamed = true
 		o.point("renamed " + f.Name)
@@ -553,12 +711,10 @@ func (j *journal) finishHere(o Options, live bool) (overtaken bool, err error) {
 			fmt.Fprintf(o.Stderr, "graft: install: finished %s -> %s\n", f.Name, f.Dest)
 		}
 	}
-	if renamed {
-		if err := syncDir(j.Dir); err != nil {
-			return false, err
-		}
+	if !renamed {
+		return nil
 	}
-	return false, nil
+	return syncDir(j.Dir)
 }
 
 // removeTemps removes the journal's new files still beside their

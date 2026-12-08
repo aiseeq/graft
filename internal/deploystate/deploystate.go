@@ -337,7 +337,7 @@ func (f finisher) finish(ctx context.Context, w world, interval time.Duration, s
 	err = errors.Join(err, release())
 	for _, out := range outcomes {
 		if out.Broken != nil {
-			err = errors.Join(err, fmt.Errorf("deploy: %w; fix it and run again", out.Broken))
+			err = errors.Join(err, fmt.Errorf("deploy: %w", out.Broken))
 		}
 		if len(out.Pending) > 0 {
 			f.tolerated[out.ID] = true
@@ -364,7 +364,7 @@ func exclusive(ctx context.Context, w world, what string, interval time.Duration
 // markOlder takes the marks of a writer for the older graft and waits for
 // its install writing.
 func markOlder(ctx context.Context, w world, what string, interval time.Duration, stderr io.Writer) (func() error, error) {
-	mark, err := markReplacement(w.dir, what, w.self.PID)
+	mark, err := markReplacement(w.dir, what, w.self)
 	if err != nil {
 		return nil, err
 	}
@@ -428,26 +428,47 @@ func enterGate(ctx context.Context, dir string, interval time.Duration, stderr i
 
 // CheckHost fails a deploy step about to run on host while an install
 // cut short left a part of a set there: a deploy entering its slot
-// finishes what it can and goes on past a host that did not answer. An
-// install writing now holds the gate: it runs in this deploy, and its
-// journal is not one left behind.
-func CheckHost(host string) error {
-	dir, err := CacheDir()
+// finishes what it can and goes on past a host that did not answer. While
+// the gate is held to write it waits: a deploy finishing a journal or an
+// install may be renaming on that host. A writer of this deploy's own
+// chain (an install the deploy runs) is not waited for: its journal is not
+// one left behind, and it may wait for this step.
+func CheckHost(ctx context.Context, host string, stderr io.Writer) error {
+	w, err := realWorld()
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(gatePath(dir)); errors.Is(err, os.ErrNotExist) {
+	return checkHost(ctx, w, host, stderr)
+}
+
+func checkHost(ctx context.Context, w world, host string, stderr io.Writer) error {
+	path := gatePath(w.dir)
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	fl := flock.New(gatePath(dir))
-	ok, err := fl.TryRLock()
-	if err != nil {
-		return fmt.Errorf("entering the install gate: %w", err)
+	fl := flock.New(path)
+	said := false
+	for {
+		ok, err := fl.TryRLock()
+		if err != nil {
+			return fmt.Errorf("entering the install gate: %w", err)
+		}
+		if ok {
+			break
+		}
+		own, err := ownWriter(w)
+		if err != nil || own {
+			return err
+		}
+		if !said {
+			fmt.Fprintf(stderr, "graft: waiting for install to finish replacing before a step on %s (%s)\n", host, lock.Describe(path))
+			said = true
+		}
+		if err := pause(ctx); err != nil {
+			return err
+		}
 	}
-	if !ok {
-		return nil
-	}
-	pending, err := installset.HostPending(dir, host)
+	pending, err := installset.HostPending(w.dir, host)
 	err = errors.Join(err, fl.Unlock())
 	if err != nil {
 		return err
@@ -460,6 +481,28 @@ func CheckHost(host string) error {
 		sets = append(sets, fmt.Sprintf("%s (%s)", strings.Join(p.Files, ", "), p.Reason))
 	}
 	return fmt.Errorf("deploy: %s may hold part of an install of %s; a step runs there: the next deploy entering here finishes it once %s answers", host, strings.Join(sets, "; "), host)
+}
+
+// ownWriter tells whether a process of this one's chain holds the gate to
+// write: a writer under the owner of a slot this process runs under.
+func ownWriter(w world) (bool, error) {
+	slots, err := readSlots(w.dir)
+	if err != nil {
+		return false, err
+	}
+	writers, err := gateWriters(w.dir)
+	if err != nil {
+		return false, err
+	}
+	for _, s := range slots {
+		if !w.descends(w.self, s.Owner) {
+			continue
+		}
+		if slices.ContainsFunc(writers, func(p procID) bool { return w.descends(p, s.Owner) }) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func pause(ctx context.Context) error {

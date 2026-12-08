@@ -247,39 +247,88 @@ func TestMetadataChangesKeepTheSetFinishable(t *testing.T) {
 	holds(t, dir, "new")
 }
 
-// TestPartOfTheSetChangedIsBroken: after the first rename b is rewritten
-// by someone else; the set would stay mixed either way, so the finish
-// refuses and keeps the journal.
-func TestPartOfTheSetChangedIsBroken(t *testing.T) {
+// overtakenOnce finishes the journals and wants the one there overtaken:
+// no error, nothing broken, the line said, the journal and the new files
+// beside dir's destinations gone.
+func overtakenOnce(t *testing.T, dir, journals string) {
+	t.Helper()
+	out := &strings.Builder{}
+	outcomes, err := Finish(t.Context(), journals, Options{Stderr: out})
+	if err != nil || len(outcomes) != 1 || outcomes[0].Broken != nil || len(outcomes[0].Pending) != 0 {
+		t.Fatalf("Finish = %+v, %v; want the set overtaken", outcomes, err)
+	}
+	if !strings.Contains(out.String(), "cut short was overtaken: ") {
+		t.Errorf("the finish did not say the set was overtaken:\n%s", out)
+	}
+	if ids, _ := Journals(journals); len(ids) != 0 {
+		t.Errorf("journals = %q, want none", ids)
+	}
+	if got := names(t, dir); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("directory = %q, want the new files gone", got)
+	}
+}
+
+func readString(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// replaceWith puts data at path as another writer does: a new file renamed
+// over it.
+func replaceWith(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.WriteFile(path+".other", []byte(data), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".other", path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestPartOfTheSetChangedIsOvertaken (H2 of review 4): after the first
+// rename b is rewritten by someone else, who wrote after this journal and
+// read the set as it was then. The set is theirs: the finish renames
+// nothing more, removes the new files and the journal, and no deploy
+// waits for a person.
+func TestPartOfTheSetChangedIsOvertaken(t *testing.T) {
 	dir, journals, changes := set(t)
 	stopAt(t, journals, changes, Options{}, "renamed a")
-	if err := os.WriteFile(filepath.Join(dir, "b.other"), []byte("other b"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(filepath.Join(dir, "b.other"), filepath.Join(dir, "b")); err != nil {
-		t.Fatal(err)
-	}
-	outcomes, err := Finish(t.Context(), journals, Options{Stderr: io.Discard})
-	if err != nil || len(outcomes) != 1 || outcomes[0].Broken == nil || !strings.Contains(outcomes[0].Broken.Error(), filepath.Join(dir, "b")+" changed since, the rest of the set did not") {
-		t.Fatalf("Finish = %+v, %v; want the set broken", outcomes, err)
-	}
-	if ids, _ := Journals(journals); len(ids) != 1 {
-		t.Errorf("journals = %q, want the journal kept", ids)
+	replaceWith(t, filepath.Join(dir, "b"), "other b")
+	overtakenOnce(t, dir, journals)
+	if got := readString(t, filepath.Join(dir, "b")); got != "other b" {
+		t.Errorf("b = %q, want the other writer's", got)
 	}
 }
 
 // TestDoneNeedsTheNewContent (L7 of adversary 5): a after its rename is
 // rewritten in place: the same inode, other bytes. It is not taken for
-// done: a changed beside b to rename is a broken set.
+// done: the set is someone else's, and b is not renamed.
 func TestDoneNeedsTheNewContent(t *testing.T) {
 	dir, journals, changes := set(t)
 	stopAt(t, journals, changes, Options{}, "renamed a")
 	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("other a!"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	outcomes, err := Finish(t.Context(), journals, Options{Stderr: io.Discard})
-	if err != nil || len(outcomes) != 1 || outcomes[0].Broken == nil {
-		t.Fatalf("Finish = %+v, %v; want the set broken", outcomes, err)
+	overtakenOnce(t, dir, journals)
+	if got := readString(t, filepath.Join(dir, "b")); got != "old b" {
+		t.Errorf("b = %q, want it left old", got)
+	}
+}
+
+// TestDoneNeedsTheNewFileItself (a surviving mutant of review 4): a after
+// its rename is replaced by another file with the same bytes. Someone else
+// wrote it, reading the set as it was: b is not renamed.
+func TestDoneNeedsTheNewFileItself(t *testing.T) {
+	dir, journals, changes := set(t)
+	stopAt(t, journals, changes, Options{}, "renamed a")
+	replaceWith(t, filepath.Join(dir, "a"), "new a!")
+	overtakenOnce(t, dir, journals)
+	if got := readString(t, filepath.Join(dir, "b")); got != "old b" {
+		t.Errorf("b = %q, want it left old", got)
 	}
 }
 
@@ -654,7 +703,7 @@ func TestHostWithoutFlockIsLeftOld(t *testing.T) {
 // its renames is finished by renaming the rest.
 func TestUnchangedFileCountsAsDone(t *testing.T) {
 	dir, journals, changes := set(t)
-	changes[0].Data, changes[0].Unchanged = []byte("old a"), true
+	changes[0].Data = []byte("old a")
 	stopAt(t, journals, changes, Options{}, "journal")
 	outcomes, err := Finish(t.Context(), journals, Options{Stderr: io.Discard})
 	if err != nil || len(outcomes) != 1 || outcomes[0].Broken != nil {
@@ -666,12 +715,13 @@ func TestUnchangedFileCountsAsDone(t *testing.T) {
 }
 
 // TestOvertakenSetIsNotLookedAtAgain: a set found overtaken is someone
-// else's for good: a finish cut short after that, then the old files put
-// back, removes the journal and renames nothing.
+// else's for good: a finish cut short after that, then b put back as it
+// was, removes the journal; it does not find a set whose new file b is
+// gone after a was renamed.
 func TestOvertakenSetIsNotLookedAtAgain(t *testing.T) {
 	dir, journals, changes := set(t)
-	stopAt(t, journals, changes, Options{}, "journal")
-	for _, name := range []string{"a", "b"} {
+	stopAt(t, journals, changes, Options{}, "renamed a")
+	for _, name := range []string{"b"} {
 		path := filepath.Join(dir, name)
 		if err := os.Rename(path, path+".bak"); err != nil {
 			t.Fatal(err)
@@ -695,7 +745,7 @@ func TestOvertakenSetIsNotLookedAtAgain(t *testing.T) {
 		}})
 		t.Fatal("the finish was not cut short")
 	}()
-	for _, name := range []string{"a", "b"} {
+	for _, name := range []string{"b"} {
 		path := filepath.Join(dir, name)
 		if err := os.Rename(path+".bak", path); err != nil {
 			t.Fatal(err)
@@ -705,7 +755,9 @@ func TestOvertakenSetIsNotLookedAtAgain(t *testing.T) {
 	if err != nil || len(outcomes) != 1 || outcomes[0].Broken != nil {
 		t.Fatalf("Finish = %+v, %v", outcomes, err)
 	}
-	holds(t, dir, "old")
+	if got := readString(t, filepath.Join(dir, "b")); got != "old b" {
+		t.Errorf("b = %q, want it as put back", got)
+	}
 	if ids, _ := Journals(journals); len(ids) != 0 {
 		t.Errorf("journals = %q, want none", ids)
 	}

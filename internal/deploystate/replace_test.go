@@ -19,6 +19,7 @@ import (
 	akitproc "github.com/aiseeq/akit/proc"
 	"github.com/aiseeq/graft/v2/internal/installset"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/gofrs/flock"
 )
 
 // The replacement tests run an install or a deploy entering its slot in a
@@ -427,11 +428,11 @@ func TestHostFileGoneMidRenameIsFinished(t *testing.T) {
 	}
 }
 
-// TestHostFileChangedMidRenameIsKept: after the renames on the host were
-// cut short, someone else wrote b there; the set there cannot be finished:
-// b is not overwritten, the deploy warns and goes on, a step there
-// refuses.
-func TestHostFileChangedMidRenameIsKept(t *testing.T) {
+// TestHostFileChangedMidRenameIsOvertaken: after the renames on the host
+// were cut short, someone else wrote b there, reading the set as it was
+// then: the set there is theirs. b is not overwritten, the copies and the
+// journal there go, nothing stays pending and a step there goes on.
+func TestHostFileChangedMidRenameIsOvertaken(t *testing.T) {
 	f := newReplaceFixture(t)
 	f.cutHostShort(t)
 	b := f.onHost(filepath.Join(f.set, "b"))
@@ -442,14 +443,20 @@ func TestHostFileChangedMidRenameIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	said, err := f.enter(t)
-	if err != nil || !strings.Contains(said, "the set cannot be finished: changed since, the rest of the set did not: b") {
+	if err != nil || !strings.Contains(said, "graft: install to pc: the set there was overtaken (changed since: b)") {
 		t.Fatalf("the deploy: %v\n%s", err, said)
 	}
 	if host := f.version(t, true); host != "mixed new+third" {
 		t.Errorf("on the host %s; want b left as written", host)
 	}
-	if err := CheckHost("pc"); err == nil {
-		t.Error("a step on pc went on")
+	if left := f.leftovers(t, true); len(left) != 0 {
+		t.Errorf("left on the host: %q", left)
+	}
+	if ids := f.journals(t); len(ids) != 0 {
+		t.Errorf("journals = %q, want none", ids)
+	}
+	if err := CheckHost(t.Context(), "pc", io.Discard); err != nil {
+		t.Errorf("a step on pc: %v", err)
 	}
 }
 
@@ -478,11 +485,11 @@ exec /bin/mv "$@"
 	if err != nil || !strings.Contains(out, "pc may hold part of the set a, b") {
 		t.Fatalf("the deploy entering its slot: %v\n%s", err, out)
 	}
-	err = CheckHost("pc")
+	err = CheckHost(t.Context(), "pc", io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "pc may hold part of an install of a, b") || !strings.Contains(err.Error(), "Permission denied") {
 		t.Errorf("a step on pc: %v; want a refusal naming the host, the files and why", err)
 	}
-	if err := CheckHost("other"); err != nil {
+	if err := CheckHost(t.Context(), "other", io.Discard); err != nil {
 		t.Errorf("a step on another host: %v", err)
 	}
 	if err := os.Remove(filepath.Join(f.roots, "pc.bin", "mv")); err != nil {
@@ -491,7 +498,7 @@ exec /bin/mv "$@"
 	if out, err := f.enter(t); err != nil || f.version(t, true) != "new" {
 		t.Fatalf("the deploy after the cause is gone: %v, host %s\n%s", err, f.version(t, true), out)
 	}
-	if err := CheckHost("pc"); err != nil {
+	if err := CheckHost(t.Context(), "pc", io.Discard); err != nil {
 		t.Errorf("a step on pc once finished: %v", err)
 	}
 	if left := f.leftovers(t, true); len(left) != 0 {
@@ -647,7 +654,7 @@ func TestBrokenSetFailsTheDeploy(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := f.enter(t)
-	if err == nil || !strings.Contains(err.Error(), "deploy: the install set of a, b is broken: "+b+" is not a file; fix it and run again") {
+	if err == nil || !strings.Contains(err.Error(), "deploy: the install set of a, b is broken: "+b+" is not a file; move it away, and the next install or deploy here finishes the set") {
 		t.Fatalf("the deploy entered on a broken set: %v\n%s", err, out)
 	}
 	if rows, err := readSlots(f.dir); err != nil || len(rows) != 0 {
@@ -695,5 +702,70 @@ func TestHostOvertakenIsLeftAsIs(t *testing.T) {
 	}
 	if left := f.leftovers(t, true); len(left) != 0 {
 		t.Errorf("left on the host: %q", left)
+	}
+}
+
+// TestStepOnAHostWaitsForAWriterOfAnotherChain (M2 of review 4): pc is in
+// the middle of a set. While another chain holds the gate to write (a
+// deploy finishing the set, an install), a step on pc waits for it and
+// then looks; a writer of the step's own chain is not waited for.
+func TestStepOnAHostWaitsForAWriterOfAnotherChain(t *testing.T) {
+	dir, f := t.TempDir(), newTree()
+	owner := f.child(id(1), 10)
+	_, release := slotFor(t, f, dir, owner, "/src/projectA")
+	t.Cleanup(func() { _ = release() })
+	journal := `{"id": "j1", "dir": "/opt/set", "files": [{"name": "a", "dest": "/opt/set/a", "new": "0"}], "hosts": [{"name": "pc", "state": "renaming", "reason": "no answer"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "swap.j1.json"), []byte(journal), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writer := flock.New(gatePath(dir))
+	if err := writer.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Unlock() })
+	check := func() <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(t.Context(), hang)
+			defer cancel()
+			done <- checkHost(ctx, f.world(dir, owner), "pc", io.Discard)
+		}()
+		return done
+	}
+
+	own, err := markReplacement(dir, "install inside the deploy", f.child(owner, 11))
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-check():
+		if err != nil {
+			t.Errorf("a step beside its own chain's install: %v", err)
+		}
+	case <-time.After(hang):
+		t.Fatal("a step waited for its own chain's install")
+	}
+	if err := own(); err != nil {
+		t.Fatal(err)
+	}
+
+	foreign, err := markReplacement(dir, "deploy finishing an install cut short", id(20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = foreign() })
+	done := check()
+	time.Sleep(3 * pollEvery)
+	notYet(t, done, "a step went on while another chain held the gate")
+	if err := writer.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "pc may hold part of an install of a (no answer)") {
+			t.Errorf("a step after the writer: %v; want the refusal", err)
+		}
+	case <-time.After(hang):
+		t.Fatal("the step did not look after the writer let the gate go")
 	}
 }

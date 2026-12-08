@@ -43,26 +43,37 @@ const rsyncRemoteShellFailed = 255
 
 // The exit codes of the host script besides 0, finished.
 const (
-	// hostOvertaken: every destination there changed since its journal;
-	// the copies and the journal there are gone.
+	// hostOvertaken: the set there is not this install's to finish: a
+	// destination changed since, or none of its renames began and a part
+	// differs; the copies and the journal there are gone.
 	hostOvertaken = 3
-	// hostBroken: the set there cannot be finished, a part may be new.
+	// hostBroken: the set there waits for a person (a destination that is
+	// not a file, a rename that fails, copies someone removed after a part
+	// was renamed, no flock with renames begun); a part may be new.
 	hostBroken = 4
 	// hostUntouched: nothing was renamed there, and the copies are gone.
 	hostUntouched = 5
+	// hostLocked: another install held the host's lock a minute; nothing
+	// was done there, and like any other code it leaves the host pending
+	// for the next run.
+	hostLocked = 6
 )
 
 // hostScript runs on a host in the set's directory with "-- dir id mode",
 // the pairs "name sum" of the set and, after "--stale", this machine's
 // staging directories left there before. It takes the host's install lock,
-// writes the journal of the host beside the staging directory (the key of
-// each destination, as key does here, and the copy's device and inode),
-// syncs it, renames by it and removes the staging directory, then the
-// journal. Run again it finishes by the journal as Finish does here. Mode
-// "overtaken" is a set someone else's here since: renames the host began
-// are finished by their journal as ever, none is begun. It holds no single
-// quote and no backslash: a login shell of any kind passes it to sh
-// unchanged.
+// checks each copy against its sum, writes the journal of the host beside
+// the staging directory (the key of each destination, as key does here,
+// and the copy's device and inode), syncs it, renames by it and removes
+// the staging directory, then the journal. It syncs only its own files and
+// the directory ("sync -- paths"), never the whole machine. A sync whose
+// usage names no FILE takes no paths (an old busybox one ignores them and
+// syncs everything): it is not run, the renames stay safe from a killed
+// process, only a power loss on the host may lose the journal. Run again
+// it finishes by the journal as finishHere does here. Mode "overtaken" is a set someone
+// else's here since: renames the host began are finished by their journal
+// as ever, none is begun. It holds no single quote and no backslash: a
+// login shell of any kind passes it to sh unchanged.
 const hostScript = `set -u
 shift
 d=$1
@@ -79,12 +90,24 @@ done
 s=.graft-install-$id
 j=$s.journal
 cd -- "$d" || exit 5
+drop() { rm -rf -- "$s" && rm -f -- "$j.tmp" "$j"; }
+flushes=0
+sync --help 2>&1 | grep -q FILE && flushes=1
+flush() { [ $flushes = 0 ] || sync -- "$@" 2>/dev/null || :; }
 if ! command -v flock >/dev/null 2>&1; then
+  if [ -e "$j" ]; then
+    echo "no flock on the host and the renames of $d/$j began: install flock there" >&2
+    exit 4
+  fi
   echo "no flock on the host: two installs into $d at once could mix the set" >&2
-  [ -e "$j" ] || rm -rf -- "$s"
+  drop
   exit 5
 fi
-exec 9>>.graft-install.lock || exit 5
+if ! exec 9>>.graft-install.lock; then
+  [ -e "$j" ] && exit 4
+  drop
+  exit 5
+fi
 flock -w 60 9 || { echo "another install holds $d/.graft-install.lock" >&2; exit 6; }
 fsum() { sha256sum < "$1" | cut -c1-64; }
 key() {
@@ -100,11 +123,12 @@ key() {
 }
 if [ ! -e "$j" ]; then
   if [ "$mode" = overtaken ]; then
-    rm -rf -- "$s" || exit 4
+    drop || exit 4
     echo "the set was overtaken where the install ran, its renames here not begun" >&2
     exit 3
   fi
   if [ ! -d "$s" ]; then
+    rm -f -- "$j.tmp"
     all=1
     none=1
     while read -r w name; do
@@ -115,67 +139,76 @@ $want
 EOF
     [ $all = 1 ] && exit 0
     [ $none = 1 ] && { echo "no copy of the set is here" >&2; exit 5; }
-    echo "a part of the set is new and no journal says why" >&2
-    exit 4
+    echo "a part of the set differs and no rename of this install began here: the set belongs to someone else" >&2
+    exit 3
   fi
-  : > "$j.tmp" || exit 5
+  : > "$j.tmp" || { drop; exit 5; }
   while read -r w name; do
     [ -n "$name" ] || continue
-    k=$(key "$name")
-    if [ "$k" = "other -" ] || [ ! -f "$s/$name" ]; then
-      [ "$k" = "other -" ] && echo "$d/$name is not a file" >&2
-      [ -f "$s/$name" ] || echo "the copy of $name is missing" >&2
-      rm -f -- "$j.tmp"
-      rm -rf -- "$s"
+    if [ "$(key "$name")" = "other -" ]; then
+      echo "$d/$name is not a file: move it away and install again" >&2
+      drop
       exit 5
     fi
-    echo "$(stat -c %d:%i -- "$s/$name") $w $k $name" >> "$j.tmp" || exit 5
+    if [ ! -f "$s/$name" ] || [ "$(fsum "$s/$name")" != "$w" ]; then
+      echo "the copy of $name is missing or differs from the set" >&2
+      drop
+      exit 5
+    fi
+    echo "$(stat -c %d:%i -- "$s/$name") $w $(key "$name") $name" >> "$j.tmp" || { drop; exit 5; }
+    flush "$s/$name"
   done <<EOF
 $want
 EOF
-  sync && mv -f -- "$j.tmp" "$j" || exit 5
+  flush "$j.tmp" "$s"
+  mv -f -- "$j.tmp" "$j" || { drop; exit 5; }
+  flush .
 fi
 done_=0
-todo=0
-changed=0
-ch=
+changed=
 broken=
+gone=
 while read -r staged w oldid oldsum name; do
   k=$(key "$name")
   if [ "${k%% *}" = "$staged" ] && [ "${k#* }" = "$w" ]; then
     done_=$((done_ + 1))
-  elif [ "$k" = "$oldid $oldsum" ] || [ "$k" = "none -" ]; then
-    if [ -f "$s/$name" ] && [ "$(stat -c %d:%i -- "$s/$name")" = "$staged" ]; then
-      todo=$((todo + 1))
-    else
-      broken="$broken $name: its copy is gone;"
-    fi
   elif [ "$k" = "other -" ]; then
     broken="$broken $d/$name is not a file;"
+  elif [ "$k" = "$oldid $oldsum" ] || [ "$k" = "none -" ]; then
+    if [ ! -f "$s/$name" ] || [ "$(stat -c %d:%i -- "$s/$name")" != "$staged" ]; then
+      gone="$gone $name"
+    fi
   else
-    changed=$((changed + 1))
-    ch="$ch $name"
+    changed="$changed $name"
   fi
 done < "$j"
-if [ $changed -gt 0 ] && [ $done_ = 0 ] && [ $todo = 0 ] && [ -z "$broken" ]; then
-  echo "changed since:$ch" >&2
-  rm -rf -- "$s" && rm -f -- "$j"
+if [ -n "$changed" ]; then
+  echo "changed since:$changed" >&2
+  drop || exit 4
   exit 3
 fi
-if [ $changed -gt 0 ] || [ -n "$broken" ]; then
-  [ $changed -gt 0 ] && broken="$broken changed since, the rest of the set did not:$ch"
-  echo "the set cannot be finished:$broken" >&2
+if [ -n "$broken" ]; then
+  echo "the set waits for a person:$broken move it away, and the next install or deploy finishes the set" >&2
+  exit 4
+fi
+if [ -n "$gone" ]; then
+  if [ $done_ = 0 ]; then
+    echo "the copies of$gone are gone, nothing renamed" >&2
+    drop || exit 4
+    exit 5
+  fi
+  echo "the copies of$gone in $d/$s are gone after a part of the set was renamed: install the set again" >&2
   exit 4
 fi
 while read -r staged w oldid oldsum name; do
   if [ -f "$s/$name" ] && [ "$(stat -c %d:%i -- "$s/$name")" = "$staged" ]; then
-    mv -f -- "$s/$name" "$name" || { echo "renaming $name failed" >&2; exit 4; }
+    mv -f -- "$s/$name" "$name" || { echo "renaming $d/$name failed: fix it there, and the next install or deploy finishes the set" >&2; exit 4; }
   fi
 done < "$j"
-sync
-rm -rf -- "$s" && rm -f -- "$j" || exit 4
+flush .
+drop || exit 4
 for x; do
-  case "$x" in .graft-install-*) [ -e "$x.journal" ] || rm -rf -- "$x" ;; esac
+  case "$x" in .graft-install-*) [ -e "$x.journal" ] || rm -rf -- "$x" "$x.journal.tmp" ;; esac
 done
 exit 0
 `
@@ -255,9 +288,9 @@ func (j *journal) finishHost(ctx context.Context, dir string, h *hostEntry, o Op
 	case hostUntouched:
 		fmt.Fprintf(o.Stderr, "graft: warning: install to %s: %s; not there: %s\n", h.Name, reason, strings.Join(j.names(), ", "))
 		h.State, h.Reason = "", ""
-	case hostBroken:
-		// The set there cannot be finished as it stands: kept like a host
-		// that stopped answering, for a later run once the cause is gone.
+	case hostBroken, hostLocked:
+		// The set there waits for a person, or for another install's
+		// lock: kept like a host that stopped answering, for a later run.
 		fallthrough
 	default:
 		h.Reason = reason
@@ -271,18 +304,20 @@ func (j *journal) finishHost(ctx context.Context, dir string, h *hostEntry, o Op
 // against the journal first: rsync sends what the destinations hold now.
 func (j *journal) copyTo(ctx context.Context, dir, host string) string {
 	for _, f := range j.Files {
-		if d, why, err := decide(f); err != nil || d != isDone {
-			if err != nil {
-				why = err.Error()
-			}
-			if why == "" {
-				why = f.Dest + " changed since"
-			}
-			return "the files here are not the set: " + why
+		if d, err := decide(f); err != nil {
+			return "the files here are not the set: " + err.Error()
+		} else if d != isDone {
+			return "the files here are not the set: " + f.Dest + " changed since"
 		}
 	}
 	stage := filepath.Join(j.Dir, j.staging())
-	args := []string{"--archive", "--mkpath", "--timeout=" + strconv.Itoa(int(hostTimeout/time.Second)), "-e", "ssh " + hostConnect}
+	// --copy-dest=.. takes the files the host holds in the set's directory
+	// as the basis: an unchanged file is copied there, not sent, and a
+	// changed one goes as a delta. --checksum tells unchanged by content:
+	// a rebuilt file of the same size and second is not the old one. The
+	// copy is a new file; the script checks it against the set's sum
+	// before its journal.
+	args := []string{"--archive", "--mkpath", "--copy-dest=..", "--checksum", "--timeout=" + strconv.Itoa(int(hostTimeout/time.Second)), "-e", "ssh " + hostConnect}
 	for _, f := range j.Files {
 		args = append(args, f.Dest)
 	}

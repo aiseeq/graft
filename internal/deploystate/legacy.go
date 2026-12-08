@@ -127,7 +127,11 @@ type confirmation struct {
 type replacement struct {
 	What  string    `json:"what"`
 	Since time.Time `json:"since"`
-	PID   int       `json:"pid,omitempty"`
+	// PID, Start and NS are the writer of this graft holding the gate; an
+	// older graft writes none.
+	PID   int    `json:"pid,omitempty"`
+	Start uint64 `json:"start,omitempty"`
+	NS    uint64 `json:"pidns,omitempty"`
 }
 
 func confirmations(dir string) ([]confirmation, error) {
@@ -182,9 +186,9 @@ func oldPending(dir, env string) (own []string, pending, confirming []Deployment
 	return own, pending, confirming, nil
 }
 
-// markReplacement marks an install of process pid about to write what.
-func markReplacement(dir, what string, pid int) (func() error, error) {
-	data, err := json.Marshal(replacement{What: what, Since: time.Now(), PID: pid})
+// markReplacement marks an install of process p about to write what.
+func markReplacement(dir, what string, p procID) (func() error, error) {
+	data, err := json.Marshal(replacement{What: what, Since: time.Now(), PID: p.PID, Start: p.Start, NS: p.NS})
 	if err != nil {
 		return nil, fmt.Errorf("encoding install marker: %w", err)
 	}
@@ -211,6 +215,23 @@ func replacing(dir string) ([]string, error) {
 	}
 	slices.Sort(whats)
 	return whats, nil
+}
+
+// gateWriters are the processes of this graft that hold the gate to write,
+// from their install marks.
+func gateWriters(dir string) ([]procID, error) {
+	files, err := lock.LiveDataRaw(dir, installPattern)
+	if err != nil {
+		return nil, fmt.Errorf("checking installs replacing binaries: %w", err)
+	}
+	var writers []procID
+	for _, file := range files {
+		var row replacement
+		if json.Unmarshal(file.Data, &row) == nil && row.PID != 0 {
+			writers = append(writers, procID{PID: row.PID, Start: row.Start, NS: row.NS})
+		}
+	}
+	return writers, nil
 }
 
 // markDeploy writes the older graft's deploy mark for project and target:
