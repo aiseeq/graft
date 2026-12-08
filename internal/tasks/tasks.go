@@ -144,6 +144,9 @@ type Runner struct {
 	NoCache bool
 	// LocalOnly keeps heavy tasks on this machine, including their deps.
 	LocalOnly bool
+	// NoTree says Root is no git work tree, only the directory graft runs
+	// in: its heavy work is never sent to the host.
+	NoTree bool
 	// ExecSettleLock and ExecSettle hold the separate settling period for
 	// graft exec --settle.
 	ExecSettleLock string

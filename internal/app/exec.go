@@ -126,6 +126,7 @@ func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 	}
 	r := a.newRunner(root, cfg)
 	r.ExecLocalWarning = localWarning != ""
+	r.NoTree = repo == nil
 	if opts.TestDB {
 		repo, err := gitx.Open(root)
 		if err != nil {

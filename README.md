@@ -586,7 +586,10 @@ With the user's `remote_heavy` under `when: always` the host takes heavy work
 first, and this machine runs it only when it is bound here or the host is
 busy: any `graft exec --heavy` command and any heavy task without `remote:`
 go to the host unless one of their steps needs this machine, and a gate is
-split by step whether this machine is busy or not (see below). A step needs
+split by step whether this machine is busy or not (see below). Only the
+top of a project's git work tree is sent: `graft exec --heavy` outside a
+git work tree or with the home directory as its tree stays here and
+says so. A step needs
 this machine, and its task or exec stays here saying which step and why,
 when it is an install or service step; runs `docker`, `podman`,
 `docker-compose`, `nerdctl`, `systemctl`, `journalctl`, `sudo`, `graft` or `worker` (they place their

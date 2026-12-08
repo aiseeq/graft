@@ -703,3 +703,26 @@ func TestGateTaskReadingMessageStaysHere(t *testing.T) {
 		t.Errorf("the gate read %q", got)
 	}
 }
+
+// TestExecHeavyOutsideTreeStaysHere: with the user's remote_heavy under
+// when: always, graft exec --heavy in a directory that is no git work tree
+// runs here and never calls run, which would send the whole directory.
+func TestExecHeavyOutsideTreeStaysHere(t *testing.T) {
+	f, state := remoteRepo(t, 8, remoteTasks)
+	calm(t, state)
+	cfgDir := t.TempDir()
+	writeUserConfig(t, cfgDir, "remote_heavy: {host: pc, up: [sh, "+yamlQuote(filepath.Join(state, "up.sh"))+"], run: [sh, "+
+		yamlQuote(filepath.Join(state, "run.sh"))+"], threads: 8, when: always}\n")
+	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir)
+	outside := t.TempDir()
+	out, code := f.exec(outside, "", graftBin, "exec", "--heavy", "--", "sh", "-c", "echo ran > out")
+	if code != 0 || !strings.Contains(out, "graft: exec: heavy, on this machine: it runs outside a git work tree") {
+		t.Fatalf("exec --heavy outside a tree: exit %d\n%s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(state, "calls")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("run was called: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(outside, "out")); err != nil || string(data) != "ran\n" {
+		t.Errorf("command output here: %q, %v", data, err)
+	}
+}

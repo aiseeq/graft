@@ -444,3 +444,37 @@ func TestLinkOutKeepsNonGoStepsHere(t *testing.T) {
 		t.Errorf("go test: %q, want it to go", got)
 	}
 }
+
+// TestExecHeavyWithoutProjectTreeStaysHere: a heavy exec whose tree is no
+// project's work tree (a directory outside git, the home directory) runs
+// here and never reaches the host, which would get a copy of the whole
+// directory.
+func TestExecHeavyWithoutProjectTreeStaysHere(t *testing.T) {
+	for name, c := range map[string]struct {
+		noTree bool
+		home   bool
+		why    string
+	}{
+		"outside git": {noTree: true, why: WhyNoTree},
+		"home":        {home: true, why: WhyHomeTree},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			if c.home {
+				t.Setenv("HOME", p.root)
+			}
+			var stdout, stderr bytes.Buffer
+			r := p.runner(&config.Config{}, &stdout, &stderr)
+			r.NoTree = c.noTree
+			if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", "echo ran-here"}, true, false); err != nil {
+				t.Fatalf("exec: %v\n%s", err, &stderr)
+			}
+			if p.sent(t) != "" || p.admitted != 1 || stdout.String() != "ran-here\n" {
+				t.Fatalf("sent %q, admitted %d, output %q; want it here only\n%s", p.sent(t), p.admitted, stdout.String(), &stderr)
+			}
+			if !strings.Contains(stderr.String(), c.why) {
+				t.Errorf("exec does not say why it stays here (%q):\n%s", c.why, &stderr)
+			}
+		})
+	}
+}

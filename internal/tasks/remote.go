@@ -453,6 +453,11 @@ func (r *Runner) stayHere(t *config.Task, dir string, allowInheritedExecLocal bo
 	if r.LocalOnly {
 		return "the task must run on this machine", nil
 	}
+	// Before the environment too: GRAFT_HEAVY=local or not, a directory that
+	// is no work tree of a project is never sent to the host.
+	if why, err := r.noTreeHere(); err != nil || why != "" {
+		return why, err
+	}
 	switch v := os.Getenv(HeavyEnv); v {
 	case "":
 	case "local":
@@ -485,6 +490,36 @@ func (r *Runner) stayHere(t *config.Task, dir string, allowInheritedExecLocal bo
 		return "${" + key + "} would carry a .env value to the host", nil
 	}
 	return "", nil
+}
+
+// Reasons a heavy task stays here because there is no project tree to send.
+const (
+	WhyNoTree   = "it runs outside a git work tree, and only a project's work tree is sent to the host"
+	WhyHomeTree = "its work tree is the home directory, which is never sent to the host"
+)
+
+// noTreeHere is why the task stays here for the tree the host would get, ""
+// when the tree may go: outside a git work tree (NoTree) the tree is the
+// directory graft runs in, the home directory say, and sending it would copy
+// all of it; the home directory is not sent even when it is a work tree.
+func (r *Runner) noTreeHere() (string, error) {
+	if r.NoTree {
+		return WhyNoTree, nil
+	}
+	if home, err := os.UserHomeDir(); err == nil && sameDir(filepath.Clean(r.Root), filepath.Clean(home)) {
+		return WhyHomeTree, nil
+	}
+	return "", nil
+}
+
+// sameDir reports whether a and b name one directory, through symlinks.
+func sameDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && ra == rb
 }
 
 // glintPackagesHere is why a task that runs glint stays on this machine for
