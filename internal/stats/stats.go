@@ -5,6 +5,7 @@
 package stats
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
@@ -175,6 +176,9 @@ type Record struct {
 	// this one. Their CPU time and memory are of the command that sent them
 	// there, not of the work.
 	Host string `json:"host,omitempty"`
+	// PCSteps counts steps executed on the remote PC, including split-gate
+	// task records whose Host is empty.
+	PCSteps int `json:"pc_steps,omitempty"`
 	// Exit is the exit status; -1 when there is none (killed by a signal, or
 	// a task that failed outside its processes).
 	Exit int `json:"exit"`
@@ -468,8 +472,24 @@ func (r *Recorder) Write(rec Record) {
 
 type coreHistory map[string][]float64
 
+type CoreSample struct {
+	Cores   float64 `json:"cores"`
+	ActiveS float64 `json:"active_s"`
+}
+
+type classHistory struct {
+	Samples []CoreSample `json:"samples"`
+	P90Mode bool         `json:"p90_mode,omitempty"`
+}
+
+type classCoreHistory map[string]classHistory
+
 func historyPath(statsPath string) string {
 	return filepath.Join(filepath.Dir(statsPath), "load.cores.json")
+}
+
+func classHistoryPath(statsPath string) string {
+	return filepath.Join(filepath.Dir(statsPath), "load.cores.v2.json")
 }
 
 func appendTaskAndHistory(path string, rec Record) error {
@@ -484,9 +504,18 @@ func appendTaskAndHistoryWithLimit(path string, rec Record, maxSize int64) error
 	if err := fl.Lock(); err != nil {
 		return fmt.Errorf("locking %s: %w", fl.Path(), err)
 	}
+	if _, err := readClassHistory(path); err != nil {
+		if unlockErr := fl.Unlock(); unlockErr != nil {
+			return errors.Join(err, fmt.Errorf("unlocking %s: %w", fl.Path(), unlockErr))
+		}
+		return err
+	}
 	appendErr := appendUnderLock(path, rec, maxSize)
 	if appendErr == nil {
 		appendErr = appendCoreHistory(path, rec)
+	}
+	if appendErr == nil {
+		appendErr = appendClassHistory(path, rec)
 	}
 	unlockErr := fl.Unlock()
 	if unlockErr != nil {
@@ -525,6 +554,280 @@ func appendCoreHistory(path string, rec Record) error {
 		return fmt.Errorf("encoding the CPU history %s: %w", hp, err)
 	}
 	return atomicfile.Write(hp, append(data, '\n'), 0o644)
+}
+
+func appendClassHistory(path string, rec Record) error {
+	hp := classHistoryPath(path)
+	history, err := readClassHistory(path)
+	if err != nil {
+		return err
+	}
+	class := rec.Profile
+	if rec.PCSteps > 0 {
+		class += "|split"
+	}
+	active := rec.WallS - rec.WaitS
+	if rec.Interrupted || active < 1 || rec.Host == "pc" {
+		return nil
+	}
+	sample := CoreSample{Cores: (rec.UserS + rec.SysS) / active, ActiveS: active}
+	item := history[class]
+	item.Samples = append(item.Samples, sample)
+	if len(item.Samples) > 20 {
+		item.Samples = slices.Clone(item.Samples[len(item.Samples)-20:])
+	}
+	item.P90Mode = updateP90Mode(item.Samples, item.P90Mode)
+	history[class] = item
+	data, err := json.Marshal(history)
+	if err != nil {
+		return fmt.Errorf("encoding CPU class history %s: %w", hp, err)
+	}
+	return atomicfile.Write(hp, append(data, '\n'), 0o644)
+}
+
+func readClassHistory(path string) (classCoreHistory, error) {
+	hp := classHistoryPath(path)
+	data, err := os.ReadFile(hp)
+	if err == nil {
+		return decodeClassHistory(hp, data)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("reading %s: %w", hp, err)
+	}
+	return seedClassHistory(path)
+}
+
+func decodeClassHistory(path string, data []byte) (classCoreHistory, error) {
+	var history classCoreHistory
+	if err := json.Unmarshal(data, &history); err != nil {
+		return nil, fmt.Errorf("decoding %s: %w", path, err)
+	}
+	if history == nil {
+		history = classCoreHistory{}
+	}
+	return history, nil
+}
+
+func seedClassHistory(path string) (classCoreHistory, error) {
+	files, err := retainedStatsFiles(path)
+	if err != nil {
+		return nil, err
+	}
+	records, err := readRetainedRecords(files)
+	if err != nil {
+		return nil, err
+	}
+	history := classCoreHistory{}
+	addRetainedTaskSamples(history, records)
+	data, err := json.Marshal(history)
+	if err != nil {
+		return nil, fmt.Errorf("encoding seeded class CPU history: %w", err)
+	}
+	if err := atomicfile.Write(classHistoryPath(path), append(data, '\n'), 0o644); err != nil {
+		return nil, err
+	}
+	return history, nil
+}
+
+func retainedStatsFiles(path string) ([]string, error) {
+	// Seed a new version from retained task records so enabling it has no cold start.
+	files := []string{path}
+	for i := 1; ; i++ {
+		old := fmt.Sprintf("%s.%d", path, i)
+		if _, err := os.Stat(old); errors.Is(err, os.ErrNotExist) {
+			break
+		} else if err != nil {
+			return nil, fmt.Errorf("checking retained stats file %s: %w", old, err)
+		}
+		files = append(files, old)
+	}
+	return files, nil
+}
+
+func readRetainedRecords(files []string) ([]*Record, error) {
+	var records []*Record
+	for i := len(files) - 1; i >= 0; i-- {
+		f, err := os.Open(files[i])
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("opening retained stats file %s: %w", files[i], err)
+		}
+		fileRecords, readErr := decodeRetainedRecords(f)
+		closeErr := f.Close()
+		if readErr != nil || closeErr != nil {
+			return nil, errors.Join(readErr, closeErr)
+		}
+		records = append(records, fileRecords...)
+	}
+	return records, nil
+}
+
+const maxRetainedRecordSize = 4 << 20
+
+func decodeRetainedRecords(r io.Reader) ([]*Record, error) {
+	reader := bufio.NewReaderSize(r, 64*1024)
+	var records []*Record
+	var line []byte
+	tooLarge := false
+	for {
+		part, err := reader.ReadSlice('\n')
+		if !tooLarge {
+			if len(part) > maxRetainedRecordSize-len(line) {
+				line = nil
+				tooLarge = true
+			} else {
+				line = append(line, part...)
+			}
+		}
+		if err == nil || errors.Is(err, io.EOF) {
+			if !tooLarge && len(line) > 0 {
+				var rec Record
+				if json.Unmarshal(bytes.TrimSpace(line), &rec) == nil {
+					records = append(records, &rec)
+				}
+			}
+			line = line[:0]
+			tooLarge = false
+			if errors.Is(err, io.EOF) {
+				return records, nil
+			}
+			continue
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return nil, err
+		}
+	}
+}
+
+func addRetainedTaskSamples(history classCoreHistory, records []*Record) {
+	pcTasks := map[string]bool{}
+	for _, rec := range records {
+		if rec.Kind == KindStep && rec.Host == "pc" {
+			pcTasks[historyTaskKey(rec)] = true
+		}
+	}
+	for _, rec := range records {
+		if rec.Kind != KindTask || rec.Profile == "" || rec.Interrupted || rec.Host == "pc" {
+			continue
+		}
+		if rec.PCSteps == 0 && pcTasks[historyTaskKey(rec)] {
+			rec.PCSteps = 1
+		}
+		active := rec.WallS - rec.WaitS
+		if active < 1 {
+			continue
+		}
+		key := rec.Profile
+		if rec.PCSteps > 0 {
+			key += "|split"
+		}
+		item := history[key]
+		item.Samples = append(item.Samples, CoreSample{Cores: (rec.UserS + rec.SysS) / active, ActiveS: active})
+		if len(item.Samples) > 20 {
+			item.Samples = slices.Clone(item.Samples[len(item.Samples)-20:])
+		}
+		item.P90Mode = updateP90Mode(item.Samples, item.P90Mode)
+		history[key] = item
+	}
+}
+
+func historyTaskKey(rec *Record) string { return rec.Run + "\x00" + rec.Profile + "\x00" + rec.Task }
+
+func updateP90Mode(samples []CoreSample, previous bool) bool {
+	if len(samples) < 20 {
+		return previous
+	}
+	values := make([]float64, len(samples))
+	mean := 0.0
+	for i, s := range samples {
+		values[i] = s.Cores
+		mean += s.Cores
+	}
+	if len(values) == 0 {
+		return previous
+	}
+	mean /= float64(len(values))
+	if mean <= 0 {
+		return previous
+	}
+	variance := 0.0
+	for _, v := range values {
+		variance += (v - mean) * (v - mean)
+	}
+	cv := math.Sqrt(variance/float64(len(values))) / mean
+	if previous {
+		return cv > 0.45
+	}
+	return cv > 0.55
+}
+
+func readClassHistoryEntry(profile string) (classHistory, bool, error) {
+	path, e := Path()
+	if e != nil {
+		return classHistory{}, false, e
+	}
+	if e = os.MkdirAll(filepath.Dir(path), 0o755); e != nil {
+		return classHistory{}, false, e
+	}
+	fl := flock.New(path + ".lock")
+	if e = fl.Lock(); e != nil {
+		return classHistory{}, false, e
+	}
+	h, e := readClassHistory(path)
+	unlockErr := fl.Unlock()
+	if e != nil || unlockErr != nil {
+		return classHistory{}, false, errors.Join(e, unlockErr)
+	}
+	item, ok := h[profile]
+	return item, ok, nil
+}
+
+// ExpectedClass returns the cores and mean active duration for a task class.
+// New candidate behavior is used only with at least twenty samples.
+func ExpectedClass(profile string) (cores, activeS float64, ok bool, err error) {
+	item, ok, err := readClassHistoryEntry(profile)
+	if err != nil || !ok || len(item.Samples) == 0 {
+		return 0, 0, ok, err
+	}
+	for _, s := range item.Samples {
+		activeS += s.ActiveS
+	}
+	activeS /= float64(len(item.Samples))
+	values := make([]float64, len(item.Samples))
+	mean := 0.0
+	for i, s := range item.Samples {
+		values[i] = s.Cores
+		mean += s.Cores
+	}
+	if len(values) == 0 {
+		return 0, 0, false, nil
+	}
+	mean /= float64(len(values))
+	if len(values) < 20 {
+		sort.Float64s(values)
+		cores = values[(9*len(values)+9)/10-1]
+	} else if item.P90Mode {
+		sort.Float64s(values)
+		cores = values[17]
+	} else {
+		cores = max(mean, values[len(values)-1])
+	}
+	cores = math.Ceil(cores*2) / 2
+	cores = min(max(cores, .5), float64(runtime.NumCPU()))
+	return cores, activeS, true, nil
+}
+
+func ClassHistoryCount(profile string) (int, error) {
+	item, ok, err := readClassHistoryEntry(profile)
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		return 0, nil
+	}
+	return len(item.Samples), nil
 }
 
 // appendUnderLock appends a stats record while the caller holds path.lock,

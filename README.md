@@ -63,6 +63,9 @@ load:                            # heavy tasks on a shared machine (heavy: true 
   settle: 30s                    # default 30s: maximum lifetime of an expected CPU reservation
   poll: 5s                       # default 5s; 0 anywhere here means the default
                                  # without a disk state source a poll under 5s waits 5s, the IO pressure window; a retry or a deadline can still end it early
+  mean_candidate: true           # estimate a task class from its mean/last CPU use; default true
+  no_first_measure: true         # do not hold the queue for a new reserve's first CPU sample; default true
+  la1_impact: true               # scale the LA1 forecast by expected task duration; default true
 limits:                          # graft stats marks the tasks over them, by median without the waits; a run over says so when it ends; a project's .graft.yaml limits override these
   gate: 1m                       # default 1m: the gate of a commit as a whole
   task: 8m                       # default 8m: any other task, a test run before a deploy, merge or release
@@ -2031,6 +2034,26 @@ that hook, by an empty message, still shows). Lines are in
 it. `--since`, `--project` and `--all` work as below.
 
 `admissions.jsonl` beside `stats.jsonl` records each heavy-task admission decision. A `wait` line is written on the first busy measure and whenever its measure, reason key or the start of its exit-hatch series changes; a new measure and reason key pair is immediate, while a return to a pair already recorded in the same wait, such as a wait flapping between load and reserve, is written no sooner than one minute after the last `wait` line; repeated polls of the reason last written add no lines. An `admitted` line marks the single admission; `refused` records a deadline, priority-budget, measurement, queue or context failure. One process can admit several heavy tasks under one `run`: a line is keyed by `run` and `kind`. Exit-hatch wait lines also have `exit_hatch_since`; a `hatch_reset` line records the reset reason in `exit_hatch_reset` and `why`, the interrupted length through the last qualifying measurement in `exit_hatch_series_s`, and the time since that measurement in `exit_hatch_gap_s` for `gap` and `handover`. Each line has `time`, `run`, `kind`, `verdict`, `measure`, `why`, `waited_s` (from the start of the admission, the queue for the load lock included), `dirty_mb` and `dirty_limit_mb` of the measure the decision used (absent on a decision before the first measure), `blocked` (tasks in D state), `io_some` (PSI io some avg10, percent), and `io_full` (measured full IO pressure, percent). With a disk state source, `io_full` comes from its 5-second window and is recorded even when PSI is unavailable. Without that source, `io_full` is the PSI full-pressure delta over the measurement window. These load fields are omitted when the corresponding measure was not read. It also records `disk_fault` (why the disk state source gave no reading, when it gave none: no source, or its error), and `priority`; `admitted` and `refused` lines add `waits` (seconds by why, the queue too) and `behind` (the holder the task queued behind). Tasks that never reach the load gate, as a light gate, have no line. The file rotates like `stats.jsonl`; a write failure warns on stderr and does not stop the task.
+
+The three `load:` trial switches above default to `true`; set any to `false`
+to restore that part of the previous admission behavior. `mean_candidate`
+uses the last 20 CPU samples for the task class: at high variation it uses
+P90, and otherwise the greater of the mean and latest sample. With fewer than
+20 samples it keeps the previous P90 estimate. `no_first_measure` lets an
+ordinary queue head proceed without waiting for another admission's first
+CPU sample. `la1_impact` scales only the candidate's LA1 forecast by
+`1 - exp(-active_seconds/60)`, where `active_seconds` is the class's average
+active duration; runnable and core checks continue to use the full candidate.
+Class history is stored in `load.cores.v2.json` beside `stats.jsonl` and is
+seeded from retained task records when first read. A task with any step on PC
+uses the `<profile>|split` class; task records whose `host` is `pc` do not
+enter this history.
+
+Admission lines also include `candidate_old`, `candidate_new`, `la1_term_old`
+and `la1_term_new` to compare both estimators on the same decision, plus
+`trial_mean_candidate`, `trial_no_first_measure` and `trial_la1_impact` to
+record which switches were active. The LA1 fields are candidate contributions
+to the forecast before adding the measured load and unseen reserve.
 
 `graft stats --failures` lists recent failed steps and task failures that
 happened before a step ran, newest first. Each row shows the time, project

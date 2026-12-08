@@ -3,6 +3,7 @@ package loadgate
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,42 +20,49 @@ import (
 // informed it, and why the disk state source gave no reading when it gave
 // none. A decision taken before the first measure has no dirty fields.
 type admissionRecord struct {
-	Time             time.Time          `json:"time"`
-	PID              int                `json:"pid,omitempty"`
-	Run              string             `json:"run"`
-	Kind             string             `json:"kind"`
-	Verdict          string             `json:"verdict"`
-	Measure          string             `json:"measure"`
-	Why              string             `json:"why"`
-	WaitedS          float64            `json:"waited_s"`
-	Waits            map[string]float64 `json:"waits,omitempty"`
-	Behind           string             `json:"behind,omitempty"`
-	DirtyMB          *float64           `json:"dirty_mb,omitempty"`
-	DirtyLimitMB     *float64           `json:"dirty_limit_mb,omitempty"`
-	DiskFault        string             `json:"disk_fault,omitempty"`
-	Priority         bool               `json:"priority"`
-	PastLoad         string             `json:"past_load,omitempty"`
-	Rush             string             `json:"rush,omitempty"`
-	RushProject      string             `json:"rush_project,omitempty"`
-	RushTicket       string             `json:"rush_ticket,omitempty"`
-	LA1              *float64           `json:"la1,omitempty"`
-	Runnable         *float64           `json:"runnable,omitempty"`
-	Blocked          *int               `json:"blocked,omitempty"`
-	IOSome           *float64           `json:"io_some,omitempty"`
-	IOFull           *float64           `json:"io_full,omitempty"`
-	Limit            *float64           `json:"limit,omitempty"`
-	Unseen           *float64           `json:"unseen,omitempty"`
-	LiveReserve      *float64           `json:"live_reserve,omitempty"`
-	Candidate        *float64           `json:"candidate,omitempty"`
-	CandidateCapped  *float64           `json:"candidate_capped,omitempty"`
-	GraftCPUS        *float64           `json:"graft_cpu_s,omitempty"`
-	GraftCPUSet      string             `json:"graft_cpu_set,omitempty"`
-	ExitHatch        bool               `json:"exit_hatch"`
-	ExitHatchAfter   bool               `json:"exit_hatch_after"`
-	ExitHatchSince   *time.Time         `json:"exit_hatch_since,omitempty"`
-	ExitHatchReset   string             `json:"exit_hatch_reset,omitempty"`
-	ExitHatchSeriesS *float64           `json:"exit_hatch_series_s,omitempty"`
-	ExitHatchGapS    *float64           `json:"exit_hatch_gap_s,omitempty"`
+	Time                time.Time          `json:"time"`
+	PID                 int                `json:"pid,omitempty"`
+	Run                 string             `json:"run"`
+	Kind                string             `json:"kind"`
+	Verdict             string             `json:"verdict"`
+	Measure             string             `json:"measure"`
+	Why                 string             `json:"why"`
+	WaitedS             float64            `json:"waited_s"`
+	Waits               map[string]float64 `json:"waits,omitempty"`
+	Behind              string             `json:"behind,omitempty"`
+	DirtyMB             *float64           `json:"dirty_mb,omitempty"`
+	DirtyLimitMB        *float64           `json:"dirty_limit_mb,omitempty"`
+	DiskFault           string             `json:"disk_fault,omitempty"`
+	Priority            bool               `json:"priority"`
+	PastLoad            string             `json:"past_load,omitempty"`
+	Rush                string             `json:"rush,omitempty"`
+	RushProject         string             `json:"rush_project,omitempty"`
+	RushTicket          string             `json:"rush_ticket,omitempty"`
+	LA1                 *float64           `json:"la1,omitempty"`
+	Runnable            *float64           `json:"runnable,omitempty"`
+	Blocked             *int               `json:"blocked,omitempty"`
+	IOSome              *float64           `json:"io_some,omitempty"`
+	IOFull              *float64           `json:"io_full,omitempty"`
+	Limit               *float64           `json:"limit,omitempty"`
+	Unseen              *float64           `json:"unseen,omitempty"`
+	LiveReserve         *float64           `json:"live_reserve,omitempty"`
+	Candidate           *float64           `json:"candidate,omitempty"`
+	CandidateCapped     *float64           `json:"candidate_capped,omitempty"`
+	TrialMeanCandidate  bool               `json:"trial_mean_candidate"`
+	TrialNoFirstMeasure bool               `json:"trial_no_first_measure"`
+	TrialLA1Impact      bool               `json:"trial_la1_impact"`
+	CandidateOld        *float64           `json:"candidate_old,omitempty"`
+	CandidateNew        *float64           `json:"candidate_new,omitempty"`
+	LA1TermOld          *float64           `json:"la1_term_old,omitempty"`
+	LA1TermNew          *float64           `json:"la1_term_new,omitempty"`
+	GraftCPUS           *float64           `json:"graft_cpu_s,omitempty"`
+	GraftCPUSet         string             `json:"graft_cpu_set,omitempty"`
+	ExitHatch           bool               `json:"exit_hatch"`
+	ExitHatchAfter      bool               `json:"exit_hatch_after"`
+	ExitHatchSince      *time.Time         `json:"exit_hatch_since,omitempty"`
+	ExitHatchReset      string             `json:"exit_hatch_reset,omitempty"`
+	ExitHatchSeriesS    *float64           `json:"exit_hatch_series_s,omitempty"`
+	ExitHatchGapS       *float64           `json:"exit_hatch_gap_s,omitempty"`
 }
 
 const repeatedWaitKeyInterval = time.Minute
@@ -95,6 +103,15 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 		LA1: m.decision.LA1, Runnable: m.decision.Runnable, Limit: m.decision.Limit,
 		Unseen: m.decision.Unseen, LiveReserve: m.decision.LiveReserve,
 		Candidate: m.decision.Candidate, CandidateCapped: m.decision.CandidateCapped, ExitHatch: m.exitHatch, ExitHatchAfter: m.exitHatchAfter}
+	rec.TrialMeanCandidate, rec.TrialNoFirstMeasure, rec.TrialLA1Impact = m.l.MeanCandidateOn(), m.l.NoFirstMeasureOn(), m.l.LA1ImpactOn()
+	if old, candidate, oldTerm, newTerm, err := trialShadowEstimates(m.kind, m.candidate, m.candidateKnown); err != nil {
+		if admissionShadowWarning.CompareAndSwap(false, true) {
+			fmt.Fprintf(os.Stderr, "graft: admission shadow estimates unavailable: %v\n", err)
+		}
+	} else if old != nil {
+		rec.CandidateOld, rec.CandidateNew = old, candidate
+		rec.LA1TermOld, rec.LA1TermNew = oldTerm, newTerm
+	}
 	if cpu, ok, err := admissionGraftCPU.Sample(); err != nil {
 		if admissionGraftCPUWarning.CompareAndSwap(false, true) {
 			fmt.Fprintf(os.Stderr, "graft: admission CPU sample unavailable: %v\n", err)
@@ -139,6 +156,36 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 		rec.DiskFault = load.DiskFault.Error()
 	}
 	return rec
+}
+
+var admissionShadowWarning atomic.Bool
+
+func trialShadowEstimates(kind string, candidate float64, candidateKnown bool) (*float64, *float64, *float64, *float64, error) {
+	legacyKind := strings.TrimSuffix(kind, "|split")
+	oldEstimate, err := stats.ExpectedCores(legacyKind)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("reading legacy candidate: %w", err)
+	}
+	old, next := oldEstimate, oldEstimate
+	if candidateKnown {
+		old, next = candidate, candidate
+	}
+	count, err := stats.ClassHistoryCount(kind)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("counting class history: %w", err)
+	}
+	classCores, duration, hasClass, err := stats.ExpectedClass(kind)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("reading class history: %w", err)
+	}
+	if count >= 20 && hasClass && !candidateKnown {
+		next = classCores
+	}
+	oldTerm, newTerm := old, next
+	if hasClass && duration > 0 {
+		newTerm *= 1 - math.Exp(-duration/60)
+	}
+	return &old, &next, &oldTerm, &newTerm, nil
 }
 
 // withWaits adds what the whole admission waited for, by why, and the holder

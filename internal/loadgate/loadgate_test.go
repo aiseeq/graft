@@ -968,7 +968,8 @@ func (w waitLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-var testLoad = userconfig.MachineLoad{Settle: time.Hour, Poll: 10 * time.Millisecond}
+var trialOff = false
+var testLoad = userconfig.MachineLoad{Settle: time.Hour, Poll: 10 * time.Millisecond, MeanCandidate: &trialOff, NoFirstMeasure: &trialOff, LA1Impact: &trialOff}
 
 // TestCalmMachineStartsBackToBack checks that a light task does not hold the
 // FIFO lock for the reservation cap.

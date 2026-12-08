@@ -283,10 +283,11 @@ type frame struct {
 	hostWroteKey string
 	ctx          context.Context
 	// in is the task or unit it runs in; "" for the outermost.
-	in    string
-	start time.Time
-	steps int
-	use   stats.Usage
+	in      string
+	start   time.Time
+	steps   int
+	pcSteps int
+	use     stats.Usage
 	// exit is the first non-zero exit status of its processes.
 	exit int
 	// reason is the first non-empty reason from a failed process step.
@@ -1611,6 +1612,9 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 			f.loadMachine, f.loadMachineSet = stepHost, true
 		}
 		f.steps++
+		if stepHost != "" {
+			f.pcSteps++
+		}
 		f.use.Add(use)
 		f.stepLoads.Add(use)
 		if !use.LoadKnown {
@@ -2810,7 +2814,7 @@ func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh str
 		r.heavy--
 		r.lightRemainder = false
 	}
-	leave, err := r.enterHeavy(ctx, name, memoryMax, memoryHigh)
+	leave, err := r.enterHeavy(ctx, name+"|split", memoryMax, memoryHigh)
 	if err != nil {
 		return err
 	}
@@ -4482,7 +4486,7 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 	r.frames = r.frames[:len(r.frames)-1]
 	rec := r.recordForFrame(stats.KindTask, f)
 	rec.Interrupted = f.ctx != nil && f.ctx.Err() != nil
-	rec.In, rec.Steps, rec.Host, rec.Here = f.in, f.steps, r.hostOf(f), f.here
+	rec.In, rec.Steps, rec.Host, rec.Here, rec.PCSteps = f.in, f.steps, r.hostOf(f), f.here, f.pcSteps
 	rec.Mark, rec.WaitedBehind, rec.CgroupPeakMB, rec.PIDsPeak = f.mark, f.waitedBehind, f.cgroupPeakMB, f.pidsPeak
 	rec.GateKey = gateKeyForFrame(f)
 	if f.task == stats.GateTask && f.preQueueSet {

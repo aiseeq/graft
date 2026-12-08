@@ -222,10 +222,18 @@ func LimitSettingsFor(project config.ProjectLimits) (LimitSelection, error) {
 // here. Heavy tasks start one at a time, each giving its load Settle to show
 // before the next one measures the machine.
 type MachineLoad struct {
-	Threads int           `yaml:"threads"`
-	Settle  time.Duration `yaml:"settle"`
-	Poll    time.Duration `yaml:"poll"`
+	Threads        int           `yaml:"threads"`
+	Settle         time.Duration `yaml:"settle"`
+	Poll           time.Duration `yaml:"poll"`
+	MeanCandidate  *bool         `yaml:"mean_candidate"`
+	NoFirstMeasure *bool         `yaml:"no_first_measure"`
+	LA1Impact      *bool         `yaml:"la1_impact"`
 }
+
+func trialDefault() *bool                    { v := true; return &v }
+func (l MachineLoad) MeanCandidateOn() bool  { return l.MeanCandidate == nil || *l.MeanCandidate }
+func (l MachineLoad) NoFirstMeasureOn() bool { return l.NoFirstMeasure == nil || *l.NoFirstMeasure }
+func (l MachineLoad) LA1ImpactOn() bool      { return l.LA1Impact == nil || *l.LA1Impact }
 
 // DefaultLoad is a shared machine's: heavy tasks start while fewer tasks are
 // ready to run than it has threads, with the disk and the swap calm. The
@@ -255,6 +263,15 @@ func (l *MachineLoad) normalize(path string) error {
 	}
 	if l.Poll == 0 {
 		l.Poll = d.Poll
+	}
+	if l.MeanCandidate == nil {
+		l.MeanCandidate = trialDefault()
+	}
+	if l.NoFirstMeasure == nil {
+		l.NoFirstMeasure = trialDefault()
+	}
+	if l.LA1Impact == nil {
+		l.LA1Impact = trialDefault()
 	}
 	switch {
 	case l.Threads < 0:

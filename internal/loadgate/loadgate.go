@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aiseeq/akit/pressure"
@@ -861,7 +862,7 @@ func queuedFailure(m *machine, behind string, err error, s *seat) (Admission, fu
 }
 
 func reserveQueued(ctx context.Context, m *machine, p *Priority, kind string, l userconfig.MachineLoad, s *seat, cores float64, behind string, log io.Writer) (Admission, func() error, error) {
-	cores, err := expectedReserveCores(kind, cores)
+	cores, err := expectedReserveCoresForLoad(kind, cores, l)
 	if err != nil {
 		return Admission{}, nil, err
 	}
@@ -1498,8 +1499,10 @@ func (m *machine) reservesBusy(lockPath string) (busyness, error) {
 	m.decision.Unseen, m.decision.LiveReserve = new(unseen), new(sum)
 	m.decision.CandidateCapped = new(candidateCapped)
 	if task != "" {
-		m.resetExitHatchSeries("unmeasured_reserve")
-		return waitsForMeasure(task, retryAt), nil
+		if !m.l.NoFirstMeasureOn() {
+			m.resetExitHatchSeries("unmeasured_reserve")
+			return waitsForMeasure(task, retryAt), nil
+		}
 	}
 	if sum == 0 {
 		return m.exitHatchBusy(candidateCapped, unseen), nil
@@ -1580,7 +1583,8 @@ func (m *machine) exitHatchBusy(candidate, unseen float64) busyness {
 		// measures break.
 		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f is at or above %.0f", m.runnable, m.runnableLimit), key: reasonRunnableOver}
 	}
-	if float64(m.runnable)+candidate < m.runnableLimit && m.avg1+unseen+candidate < m.runnableLimit {
+	la1Candidate := m.la1Impact(candidate)
+	if float64(m.runnable)+candidate < m.runnableLimit && m.avg1+unseen+la1Candidate < m.runnableLimit {
 		m.resetExitHatchSeries("fits")
 		return busyness{}
 	}
@@ -1625,10 +1629,30 @@ func (m *machine) reserveForecastBusy(sum, unseen, candidate float64) busyness {
 		// apart from free room without it, as in the exit hatch.
 		return busyness{why: WhyReserve, text: "load average 1m is unknown", key: reasonLA1Unknown}
 	}
-	if m.avg1+unseen+candidate < m.runnableLimit {
+	la1Candidate := m.la1Impact(candidate)
+	if m.avg1+unseen+la1Candidate < m.runnableLimit {
 		return busyness{}
 	}
-	return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.1f plus %.1f of the admitted tasks plus %.1f of this task reaches %.0f", m.avg1, unseen, candidate, m.runnableLimit), key: reasonLA1Forecast}
+	return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.1f plus %.1f of the admitted tasks plus %.1f of this task reaches %.0f", m.avg1, unseen, la1Candidate, m.runnableLimit), key: reasonLA1Forecast}
+}
+
+var la1HistoryWarning atomic.Bool
+
+func (m *machine) la1Impact(candidate float64) float64 {
+	if !m.l.LA1ImpactOn() {
+		return candidate
+	}
+	_, d, ok, err := stats.ExpectedClass(m.kind)
+	if err != nil {
+		if la1HistoryWarning.CompareAndSwap(false, true) {
+			fmt.Fprintf(os.Stderr, "graft: LA1 history unavailable; using full candidate: %v\n", err)
+		}
+		return candidate
+	}
+	if !ok || d <= 0 {
+		return candidate
+	}
+	return candidate * (1 - math.Exp(-d/60))
 }
 
 // capCandidate drops an estimate that could never fit under the limit: such a
@@ -1902,11 +1926,31 @@ func liveReserveCores(lockPath string) (float64, error) {
 	return sum, nil
 }
 
-func expectedReserveCores(kind string, cores float64) (float64, error) {
+func expectedReserveCoresForLoad(kind string, cores float64, l userconfig.MachineLoad) (float64, error) {
+	legacyKind := strings.TrimSuffix(kind, "|split")
 	if cores > 0 {
 		return cores, nil
 	}
-	return stats.ExpectedCores(kind)
+	if !l.MeanCandidateOn() {
+		return stats.ExpectedCores(legacyKind)
+	}
+	candidate, _, ok, err := stats.ExpectedClass(kind)
+	if err != nil {
+		return 0, err
+	}
+	if ok {
+		n, err := stats.ClassHistoryCount(kind)
+		if err != nil {
+			return 0, err
+		}
+		if n >= 20 {
+			return candidate, nil
+		}
+	}
+	if cores > 0 {
+		return cores, nil
+	}
+	return stats.ExpectedCores(legacyKind)
 }
 
 // reservation is a live reserve: release gives it back, since is when it
@@ -2607,7 +2651,7 @@ func busyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, l
 		}
 	}
 	m := newMachine(l, log, name, kind)
-	candidate, err := expectedReserveCores(kind, cores)
+	candidate, err := expectedReserveCoresForLoad(kind, cores, l)
 	if err != nil {
 		return false, err
 	}
