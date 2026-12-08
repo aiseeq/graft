@@ -209,12 +209,12 @@ func TestTrimBatchesAndLeavesTheRemainderWhenAdmissionStops(t *testing.T) {
 }
 
 // TestTrimPutsAnEntryOverTheByteBoundInABatchOfItsOwn: an entry bigger than
-// BatchBytes is one removal; it closes the batch before it and goes alone,
+// batchBytes is one removal; it closes the batch before it and goes alone,
 // as the README says.
 func TestTrimPutsAnEntryOverTheByteBoundInABatchOfItsOwn(t *testing.T) {
 	now := time.Now()
 	dir := cacheDir(t, now, nil)
-	for i, size := range []int64{3, BatchBytes + 1, 3} {
+	for i, size := range []int64{3, batchBytes + 1, 3} {
 		path := filepath.Join(dir, "00", strings.Repeat("a", 60)+fmt.Sprintf("%04x", i)+"-a")
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -239,7 +239,7 @@ func TestTrimPutsAnEntryOverTheByteBoundInABatchOfItsOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if batches != 3 || r.Removed != 3 || r.RemovedBytes != BatchBytes+7 {
+	if batches != 3 || r.Removed != 3 || r.RemovedBytes != batchBytes+7 {
 		t.Errorf("batches %d, result %+v; want 3 batches, the big entry alone", batches, r)
 	}
 }

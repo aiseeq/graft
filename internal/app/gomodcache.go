@@ -80,6 +80,9 @@ func (a *App) GomodcacheTrim(ctx context.Context, roots []string, older time.Dur
 	if r.SkippedLocked > 0 {
 		line += fmt.Sprintf("; %d skipped: download lock held", r.SkippedLocked)
 	}
+	if r.SkippedSymlink > 0 {
+		line += fmt.Sprintf("; %d skipped: symlink in module cache path", r.SkippedSymlink)
+	}
 	if r.Remaining > 0 {
 		line += fmt.Sprintf("; %d remain, %s", r.Remaining, checks.FormatSize(r.RemainingBytes))
 	}

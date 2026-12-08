@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/aiseeq/graft/v2/internal/trimbatch"
 )
 
 // readme starts the README the go command writes into its cache: a
@@ -22,10 +24,10 @@ const readme = "This directory holds cached build artifacts from the Go build sy
 const MarkInterval = time.Hour
 
 // BatchEntries bounds the metadata work in one cache trim batch.
-const BatchEntries = 1000
+const BatchEntries = trimbatch.MaxEntries
 
-// BatchBytes bounds the estimated bytes removed in one cache trim batch.
-const BatchBytes int64 = 256 << 20
+// batchBytes bounds the estimated bytes removed in one cache trim batch.
+const batchBytes = trimbatch.MaxBytes
 
 // Result counts the entries a trim takes, with apply or without, and keeps.
 // CacheValidated reports whether the cache README passed validation.
@@ -96,29 +98,29 @@ func trimDryRun(dir string, cutoff time.Time, r Result) (Result, error) {
 }
 
 type trimBatch struct {
-	dir           string
-	batchSync     string
-	syncFS        func(string) error
-	before        func() (bool, error)
-	result        *Result
-	entries       int
-	bytes         int64
-	number        int
-	unlink        time.Duration
-	batchAt       time.Time
-	remove        func(string, bool) error
-	onBatch       func(int, int, int64, time.Time, time.Duration, time.Duration)
-	started, stop bool
+	batch  *trimbatch.Batch
+	result *Result
+	remove func(string, bool) error
 }
 
 func trimApply(dir string, cutoff time.Time, r Result, opts Options) (Result, error) {
-	batch := trimBatch{dir: dir, batchSync: opts.BatchSync, syncFS: opts.SyncFS, before: opts.BeforeBatch, result: &r, remove: opts.RemoveEntry, onBatch: opts.OnBatch}
+	var syncBatch func() error
+	if opts.BatchSync != "none" {
+		syncBatch = func() error {
+			syncFS := opts.SyncFS
+			if syncFS == nil {
+				syncFS = syncCacheFS
+			}
+			return syncFS(dir)
+		}
+	}
+	batch := trimBatch{batch: trimbatch.New(opts.BeforeBatch, syncBatch, opts.OnBatch), result: &r, remove: opts.RemoveEntry}
 	for i := range 256 {
 		if err := batch.trimSubdir(filepath.Join(dir, fmt.Sprintf("%02x", i)), cutoff); err != nil {
 			return r, err
 		}
 	}
-	if err := batch.finish(); err != nil {
+	if err := batch.batch.Finish(); err != nil {
 		return r, err
 	}
 	return r, nil
@@ -149,78 +151,22 @@ func (b *trimBatch) trimEntry(sub string, e fs.DirEntry, cutoff time.Time) error
 		b.result.count(size, false)
 		return nil
 	}
-	if b.entries > 0 && (b.entries >= BatchEntries || b.bytes+size > BatchBytes) {
-		if err := b.finish(); err != nil {
-			return err
-		}
-	}
-	if b.stop {
-		b.result.Remaining++
-		b.result.RemainingBytes += size
-		return nil
-	}
-	if err := b.start(); err != nil {
+	admitted, err := b.batch.Admit(size)
+	if err != nil {
 		return err
 	}
-	if b.stop {
+	if !admitted {
 		b.result.Remaining++
 		b.result.RemainingBytes += size
 		return nil
 	}
 	started := time.Now()
 	removed, err := b.result.removeWith(sub, e, size, b.remove)
-	b.unlink += time.Since(started)
+	unlink := time.Since(started)
 	if removed {
-		if b.entries == 0 {
-			b.batchAt = started
-		}
-		b.entries++
-		b.bytes += size
+		b.batch.Record(size, started, unlink)
 	}
 	return err
-}
-
-func (b *trimBatch) start() error {
-	if b.started || b.before == nil {
-		b.started = true
-		return nil
-	}
-	proceed, err := b.before()
-	if err != nil {
-		return err
-	}
-	if !proceed {
-		b.stop = true
-		return nil
-	}
-	b.started = true
-	return nil
-}
-
-func (b *trimBatch) finish() error {
-	if b.entries == 0 {
-		return nil
-	}
-	var syncTime time.Duration
-	if b.batchSync != "none" {
-		started := time.Now()
-		syncFS := b.syncFS
-		if syncFS == nil {
-			syncFS = syncCacheFS
-		}
-		if err := syncFS(b.dir); err != nil {
-			return fmt.Errorf("sync the cache after trimming: %w", err)
-		}
-		syncTime = time.Since(started)
-	}
-	b.number++
-	if b.onBatch != nil {
-		b.onBatch(b.number, b.entries, b.bytes, b.batchAt, b.unlink, syncTime)
-	}
-	b.entries, b.bytes, b.started = 0, 0, false
-	b.unlink = 0
-	b.batchAt = time.Time{}
-	return nil
 }
 
 // entryInfo classifies a cache entry and gives its estimated size and age.

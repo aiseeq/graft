@@ -80,6 +80,188 @@ func TestGoModCacheWorkspaceProtectsUsedModuleOutsideRoot(t *testing.T) {
 	fx.download(t, project, "off")
 }
 
+func TestGoModCacheReviewSymlinkParentNeverRemovesOutsideCache(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "projectA")
+	fx.project(t, root, "v1.0.0")
+	fx.download(t, root, fx.proxyURL)
+	makeUnused(t, root)
+	moduleParent := filepath.Join(fx.cache, "example.com")
+	if err := makeWritable(moduleParent); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(moduleParent); err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(fx.base, "external")
+	modDir := filepath.Join(external, "m@v1.0.0")
+	if err := os.MkdirAll(modDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(modDir, "keep.go")
+	if err := os.WriteFile(sentinel, []byte("package m\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, moduleParent); err != nil {
+		t.Fatal(err)
+	}
+	oldCacheArtifacts(t, fx.cache)
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	_ = os.Chtimes(modDir, old, old)
+	_ = os.Chtimes(sentinel, old, old)
+	r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("outside cache file was removed: %v", err)
+	}
+	if r.SkippedSymlink != 1 {
+		t.Fatalf("symlink skips = %d, want 1", r.SkippedSymlink)
+	}
+}
+
+func TestGoModCacheReviewSafeRemoveRejectsSymlinkParent(t *testing.T) {
+	base := t.TempDir()
+	cache := filepath.Join(base, "gomodcache")
+	external := filepath.Join(base, "outside")
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(external, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(external, "keep")
+	if err := os.WriteFile(sentinel, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, filepath.Join(cache, "example.com")); err != nil {
+		t.Fatal(err)
+	}
+	err := removeCachePath(cache, filepath.Join(cache, "example.com", "keep"), nil)
+	if !errors.Is(err, errSymlinkPath) {
+		t.Fatalf("remove through symlink error = %v, want %v", err, errSymlinkPath)
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("outside file was removed: %v", err)
+	}
+}
+
+func TestGoModCacheReviewReplaceVersionsAreNeeded(t *testing.T) {
+	for _, tc := range []struct {
+		name, file string
+	}{
+		{name: "go.mod", file: "go.mod"},
+		{name: "go.work", file: "go.work"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newGoFixture(t)
+			root := filepath.Join(fx.base, "projectA")
+			if err := os.MkdirAll(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module projectA\n\ngo 1.26.0\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			content := "module projectA\n\ngo 1.26.0\n\nreplace example.com/m v1.0.0 => example.com/m v1.1.0\n"
+			if tc.file == "go.work" {
+				content = "go 1.26.0\n\nreplace example.com/m v1.0.0 => example.com/m v1.1.0\n"
+			}
+			if err := os.WriteFile(filepath.Join(root, tc.file), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			writeSyntheticVersion(t, fx.cache, "example.com/m", "v1.1.0")
+			oldCacheArtifacts(t, fx.cache)
+			if _, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(fx.cache, "cache", "download", "example.com", "m", "@v", "v1.1.0.mod")); err != nil {
+				t.Fatalf("replace target version was removed: %v", err)
+			}
+		})
+	}
+}
+
+func TestGoModCacheReviewMissingRootFailsBeforeRemoval(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "projectA")
+	fx.project(t, root, "v1.0.0")
+	fx.download(t, root, fx.proxyURL)
+	makeUnused(t, root)
+	oldCacheArtifacts(t, fx.cache)
+	missing := filepath.Join(fx.base, "missing-root")
+	if _, err := Trim(fx.cache, []string{missing}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err == nil {
+		t.Fatal("missing root was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(fx.cache, "cache", "download", "example.com", "m", "@v", "v1.0.0.zip")); err != nil {
+		t.Fatalf("cache entry removed despite invalid root: %v", err)
+	}
+}
+
+func TestGoModCacheReviewNonDirectoryRootFailsBeforeRemoval(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "projectA")
+	fx.project(t, root, "v1.0.0")
+	fx.download(t, root, fx.proxyURL)
+	makeUnused(t, root)
+	oldCacheArtifacts(t, fx.cache)
+	file := filepath.Join(fx.base, "not-a-directory")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Trim(fx.cache, []string{file}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err == nil {
+		t.Fatal("non-directory root was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(fx.cache, "cache", "download", "example.com", "m", "@v", "v1.0.0.zip")); err != nil {
+		t.Fatalf("cache entry removed despite invalid root: %v", err)
+	}
+}
+
+func TestGoModCacheReviewSymlinkRootProtectsTarget(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "projectA")
+	fx.project(t, root, "v1.0.0")
+	fx.download(t, root, fx.proxyURL)
+	makeUnused(t, root)
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module projectA\n\ngo 1.26.0\n\nrequire example.com/m v1.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(fx.base, "project-link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	oldCacheArtifacts(t, fx.cache)
+	if _, err := Trim(fx.cache, []string{link}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(fx.cache, "cache", "download", "example.com", "m", "@v", "v1.0.0.zip")); err != nil {
+		t.Fatalf("module needed through symlink root was removed: %v", err)
+	}
+}
+
+func TestGoModCacheReviewFreshAfterScanIsKept(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "projectA")
+	fx.project(t, root, "v1.0.0")
+	fx.download(t, root, fx.proxyURL)
+	makeUnused(t, root)
+	oldCacheArtifacts(t, fx.cache)
+	modFile := filepath.Join(fx.cache, "cache", "download", "example.com", "m", "@v", "v1.0.0.mod")
+	r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none", BeforeBatch: func() (bool, error) {
+		now := time.Now()
+		return true, os.Chtimes(modFile, now, now)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Kept == 0 {
+		t.Fatal("fresh entry was not counted as kept after flock recheck")
+	}
+	if _, err := os.Stat(modFile); err != nil {
+		t.Fatalf("fresh module artifact was removed: %v", err)
+	}
+}
+
 func TestGoModCacheT3FlockedVersionIsReportedAndKept(t *testing.T) {
 	fx := newGoFixture(t)
 	root := filepath.Join(fx.base, "projectA")
@@ -107,31 +289,55 @@ func TestGoModCacheT3FlockedVersionIsReportedAndKept(t *testing.T) {
 	}
 }
 
-func TestGoModCacheT4InterruptedRemovalCanBeDownloadedAgain(t *testing.T) {
+func TestGoModCacheReviewInterruptedAfterEveryStepCanRedownload(t *testing.T) {
+	for interruptedStep := range 5 {
+		t.Run(fmt.Sprintf("after_%d", interruptedStep), func(t *testing.T) {
+			fx := newGoFixture(t)
+			root := filepath.Join(fx.base, "projectA")
+			fx.project(t, root, "v1.0.0")
+			fx.download(t, root, fx.proxyURL)
+			makeUnused(t, root)
+			oldCacheArtifacts(t, fx.cache)
+			var steps []string
+			_, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none", AfterRemoveStep: func(path string, step int) error {
+				steps = append(steps, filepath.Base(path))
+				if step == interruptedStep {
+					return errors.New("injected interruption")
+				}
+				return nil
+			}})
+			if err == nil {
+				t.Fatal("expected injected interruption")
+			}
+			want := []string{"v1.0.0.ziphash", "m@v1.0.0", "v1.0.0.zip", "v1.0.0.mod", "v1.0.0.info"}
+			if len(steps) != interruptedStep+1 || steps[len(steps)-1] != want[interruptedStep] {
+				t.Fatalf("remove order through interruption = %v", steps)
+			}
+			fx.download(t, root, fx.proxyURL)
+		})
+	}
+}
+
+func TestGoModCacheReviewInterruptedInsideModuleDirectoryCanRedownload(t *testing.T) {
 	fx := newGoFixture(t)
 	root := filepath.Join(fx.base, "projectA")
 	fx.project(t, root, "v1.0.0")
 	fx.download(t, root, fx.proxyURL)
 	makeUnused(t, root)
 	oldCacheArtifacts(t, fx.cache)
-	var steps []string
-	_, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none", AfterRemoveStep: func(path string, step int) error {
-		steps = append(steps, filepath.Base(path))
-		if step == 1 {
-			return errors.New("injected interruption")
+	moduleDir := filepath.Join(fx.cache, "example.com", "m@v1.0.0")
+	interrupted := false
+	_, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none", DuringRemove: func(parent, child string) error {
+		if parent == moduleDir && !interrupted {
+			interrupted = true
+			return errors.New("injected interruption inside directory")
 		}
 		return nil
 	}})
-	if err == nil {
-		t.Fatal("expected injected interruption")
-	}
-	if len(steps) < 2 || steps[0] != "v1.0.0.ziphash" || steps[1] != "m@v1.0.0" {
-		t.Fatalf("remove order = %v", steps)
+	if err == nil || !interrupted {
+		t.Fatalf("expected interruption inside module directory, got err=%v interrupted=%v", err, interrupted)
 	}
 	fx.download(t, root, fx.proxyURL)
-	if err := fx.goCmd(root, "build", ".", fx.proxyURL); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestGoModCacheT5IncompleteVCSDoesNotBlockNewDownload(t *testing.T) {
@@ -156,6 +362,81 @@ func TestGoModCacheT5IncompleteVCSDoesNotBlockNewDownload(t *testing.T) {
 	}
 	if err := fx.goCmd(root, "get", "example.com/m@v1.1.0", fx.proxyURL); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGoModCacheReviewLocalVCSDownloadSurvivesTrim(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "projectA")
+	repo := filepath.Join(fx.base, "repo.git")
+	work := filepath.Join(fx.base, "repo-work")
+	git(t, fx.base, "init", "--bare", repo)
+	git(t, fx.base, "init", work)
+	git(t, work, "config", "user.email", "test@example.com")
+	git(t, work, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(work, "go.mod"), []byte("module example.com/m.git\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "m.go"), []byte("package m\nconst V = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "add", ".")
+	git(t, work, "commit", "-m", "v1")
+	git(t, work, "tag", "v1.0.0")
+	if err := os.WriteFile(filepath.Join(work, "m.go"), []byte("package m\nconst V = 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "commit", "-am", "v2")
+	git(t, work, "tag", "v1.1.0")
+	git(t, work, "remote", "add", "origin", repo)
+	git(t, work, "push", "origin", "--all")
+	git(t, work, "push", "origin", "--tags")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeProject := func(version string) {
+		t.Helper()
+		body := fmt.Sprintf("module projectA\n\ngo 1.26.0\n\nrequire example.com/m.git %s\n", version)
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeProject("v1.0.0")
+	gitConfig := filepath.Join(fx.base, "gitconfig")
+	if err := os.WriteFile(gitConfig, []byte("[url \"file://"+filepath.ToSlash(repo)+"\"]\n\tinsteadOf = https://example.com/m\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	goDirect := func() {
+		t.Helper()
+		cmd := exec.Command("go", "mod", "download", "-x", "all")
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "GOMODCACHE="+fx.cache, "GOPROXY=direct", "GOPRIVATE=example.com/*", "GOINSECURE=example.com/*", "GOSUMDB=off", "GOFLAGS=-mod=mod", "GIT_CONFIG_GLOBAL="+gitConfig, "GIT_ALLOW_PROTOCOL=file")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go mod download via local git: %v: %s", err, out)
+		}
+	}
+	goDirect()
+	writeProject("v1.1.0")
+	old := time.Now().Add(-60 * 24 * time.Hour)
+	_ = filepath.WalkDir(filepath.Join(fx.cache, "cache", "vcs"), func(path string, d os.DirEntry, err error) error {
+		if err == nil {
+			_ = os.Chtimes(path, old, old)
+		}
+		return nil
+	})
+	if _, err := Trim(fx.cache, []string{root}, 24*time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	goDirect()
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
 	}
 }
 
@@ -196,7 +477,7 @@ func TestGoModCacheT8BatchesBoundEntries(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module projectA\n\ngo 1.26.0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for i := range BatchEntries + 3 {
+	for i := range batchEntries + 3 {
 		mod := fmt.Sprintf("example.com/m%d", i)
 		version := "v1.0.0"
 		dir := filepath.Join(cache, filepath.FromSlash(mod)+"@"+version)
@@ -226,7 +507,7 @@ func TestGoModCacheT8BatchesBoundEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if max > BatchEntries || max < 2 {
+	if max > batchEntries || max < 2 {
 		t.Fatalf("largest batch entries = %d", max)
 	}
 }
@@ -320,6 +601,28 @@ func oldCacheArtifacts(t *testing.T, cache string) {
 		}
 		return nil
 	})
+}
+
+func writeSyntheticVersion(t *testing.T, cache, modPath, version string) {
+	t.Helper()
+	escapedModule, err := module.EscapePath(modPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modDir := filepath.Join(cache, filepath.FromSlash(escapedModule)+"@"+version)
+	if err := os.MkdirAll(modDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modDir, "m.go"), []byte("package m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	av := filepath.Join(cache, "cache", "download", filepath.FromSlash(escapedModule), "@v")
+	if err := os.MkdirAll(av, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(av, version+".mod"), []byte("module "+modPath+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func makeUnused(t *testing.T, root string) {
