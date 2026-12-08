@@ -182,7 +182,6 @@ func confirming(t *testing.T, deployment Deployment, stderr io.Writer) (asking <
 	var once sync.Once
 	let = func() { once.Do(func() { close(hold) }) }
 	t.Cleanup(let)
-	t.Cleanup(func() { dropRunning(t) })
 	go func() {
 		result <- confirmChain(context.Background(), []string{Identity(deployment.Project, deployment.Target)}, stderr, func() error {
 			close(ask)
@@ -442,59 +441,176 @@ func TestAwaitsPerson(t *testing.T) {
 	inner := Deployment{Project: "/src/projectB", Target: "test", Started: base.Add(time.Second)}
 	old := Deployment{Project: "/src/projectC", Target: "prod"}
 	mark := confirmation{Chain: []string{Identity(outer.Project, outer.Target), Identity(inner.Project, inner.Target), Identity(old.Project, old.Target)}, Since: base.Add(2 * time.Second)}
-	// Another process of the inner chain confirmed and runs steps.
-	run := confirmation{Chain: []string{Identity(outer.Project, outer.Target), Identity(inner.Project, inner.Target)}, Since: base.Add(3 * time.Second)}
 	for _, tc := range []struct {
-		name    string
-		row     Deployment
-		runs    []confirmation
-		damaged int
-		want    bool
+		name string
+		row  Deployment
+		want bool
 	}{
-		{"the outer deployment of the chain", outer, nil, 0, true},
-		{"the inner deployment of the chain", inner, nil, 0, true},
-		{"the same start as the mark", Deployment{Project: outer.Project, Target: outer.Target, Started: mark.Since}, nil, 0, true},
-		{"a marker without a start", old, nil, 0, true},
-		{"a later deployment of the same target", Deployment{Project: outer.Project, Target: outer.Target, Started: base.Add(3 * time.Second)}, nil, 0, false},
-		{"a deployment outside the chain", Deployment{Project: "/src/projectD", Target: "prod", Started: base}, nil, 0, false},
-		{"a process of the chain runs steps", inner, []confirmation{run}, 0, false},
-		{"a running mark of another chain", old, []confirmation{run}, 0, true},
-		{"a running mark from before the deployment started", outer, []confirmation{{Chain: run.Chain, Since: base.Add(-time.Second)}}, 0, true},
-		{"a running mark that cannot be read", old, nil, 1, false},
+		{"the outer deployment of the chain", outer, true},
+		{"the inner deployment of the chain", inner, true},
+		{"the same start as the mark", Deployment{Project: outer.Project, Target: outer.Target, Started: mark.Since}, true},
+		{"a marker without a start", old, true},
+		{"a later deployment of the same target", Deployment{Project: outer.Project, Target: outer.Target, Started: base.Add(3 * time.Second)}, false},
+		{"a deployment outside the chain", Deployment{Project: "/src/projectD", Target: "prod", Started: base}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := awaitsPerson(tc.row, []confirmation{mark}, tc.runs, tc.damaged); got != tc.want {
+			if got := awaitsPerson(tc.row, []confirmation{mark}); got != tc.want {
 				t.Errorf("awaitsPerson = %t, want %t", got, tc.want)
 			}
 		})
 	}
 }
 
-// TestConfirmOutsideADeployMarksNothing: a confirmation outside a deploy
-// leaves no mark and does not wait for installs.
-func TestConfirmOutsideADeployMarksNothing(t *testing.T) {
+// TestOnlyATopLevelDeployConfirmationMarks: only a top-level deploy asking
+// to confirm its target marks itself as waiting for a person; a
+// confirmation outside a deploy, a task's inside one and a nested deploy's
+// mark nothing and do not wait for installs.
+func TestOnlyATopLevelDeployConfirmationMarks(t *testing.T) {
+	parent := Identity("/src/projectA", "prod")
+	for _, tc := range []struct {
+		name   string
+		env    string
+		deploy bool
+		want   int
+	}{
+		{"outside a deploy", "", false, 0},
+		{"a deploy target outside a deploy chain", "", true, 0},
+		{"a task inside a top-level deploy", parent, false, 0},
+		{"a nested deploy", ChildIdentity(parent, "/src/projectB", "test"), true, 0},
+		{"a task inside a nested deploy", ChildIdentity(parent, "/src/projectB", "test"), false, 0},
+		{"a top-level deploy", parent, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			t.Setenv(Env, tc.env)
+			dir, err := CacheDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == 0 {
+				// An install replacing files: a confirmation that marks
+				// nothing does not wait for it.
+				replacing, err := markReplacement(dir, "/bin/tool")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer replacing()
+			}
+			asked := false
+			done := make(chan error, 1)
+			go func() {
+				done <- Confirm(context.Background(), io.Discard, tc.deploy, func() error {
+					asked = true
+					marks, err := confirmations(dir)
+					if err == nil && len(marks) != tc.want {
+						t.Errorf("marks while asking = %+v, want %d", marks, tc.want)
+					}
+					return err
+				}, nil)
+			}()
+			select {
+			case err := <-done:
+				if err != nil || !asked {
+					t.Fatalf("Confirm = %v, asked %t", err, asked)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("a confirmation that marks nothing waited for an install")
+			}
+		})
+	}
+}
+
+// TestInstallWaitsForAParentWhileItsChildrenAsk: a task of a deploy and a
+// deploy nested in it ask to be confirmed while the parent deploy runs
+// other steps; install waits for the parent and the nested deploy, and the
+// parent's steps see the old files whole.
+func TestInstallWaitsForAParentWhileItsChildrenAsk(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv(Env, "")
-	dir, err := CacheDir()
+	parent := Deployment{Project: "/src/projectA", Target: "prod"}
+	nested := Deployment{Project: "/src/projectB", Target: "test"}
+	releaseParent, err := Register(parent.Project, parent.Target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	replacing, err := markReplacement(dir, "/bin/tool")
+	defer releaseParent()
+	releaseNested, err := Register(nested.Project, nested.Target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer replacing()
-	asked := false
-	err = Confirm(context.Background(), io.Discard, func() error {
-		asked = true
-		marks, err := confirmations(dir)
-		if err == nil && len(marks) != 0 {
-			t.Errorf("a confirmation outside a deploy left marks %+v", marks)
+	defer releaseNested()
+	parentID := Identity(parent.Project, parent.Target)
+	nestedChain := strings.Split(ChildIdentity(parentID, nested.Project, nested.Target), ",")
+	bin := t.TempDir()
+	writeBinaries(t, bin, "old", 0)
+	hold := make(chan struct{})
+	defer func() {
+		select {
+		case <-hold:
+		default:
+			close(hold)
 		}
-		return err
-	}, nil)
-	if err != nil || !asked {
-		t.Fatalf("Confirm = %v, asked %t", err, asked)
+	}()
+	var asking sync.WaitGroup
+	results := make(chan error, 2)
+	for _, child := range []struct {
+		ids    []string
+		deploy bool
+	}{{[]string{parentID}, false}, {nestedChain, true}} {
+		asking.Add(1)
+		go func() {
+			results <- confirmAs(context.Background(), child.ids, child.deploy, io.Discard, func() error {
+				asking.Done()
+				<-hold
+				return nil
+			}, nil)
+		}()
+	}
+	asking.Wait()
+	firstStep := readBinaries(t, bin)
+	var output safeBuffer
+	result := make(chan error, 1)
+	go func() {
+		replacing, err := WaitForOthers(context.Background(), time.Minute, &output, "/bin/tool", nil)
+		if err == nil {
+			writeBinaries(t, bin, "new", 0)
+			err = replacing()
+		}
+		result <- err
+	}()
+	want := "graft: install: waiting for deploy: project /src/projectA target prod; project /src/projectB target test\n"
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(output.String(), want); {
+		if time.Now().After(deadline) {
+			t.Fatalf("install did not wait for the parent and the nested deploy: %q", output.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	secondStep := readBinaries(t, bin)
+	if firstStep != "old+old" || secondStep != "old+old" {
+		t.Errorf("the parent's steps saw %s, then %s; want old+old both", firstStep, secondStep)
+	}
+	if strings.Contains(output.String(), "not waiting") {
+		t.Errorf("install went past a deploy whose child asks: %q", output.String())
+	}
+	close(hold)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := releaseNested(); err != nil {
+		t.Fatal(err)
+	}
+	if err := releaseParent(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("install did not go on once the deploys ended")
 	}
 }
 
@@ -513,7 +629,7 @@ func TestFailedConfirmationLeavesNoMark(t *testing.T) {
 	defer replacing()
 	t.Setenv(Env, Identity("/src/projectA", "prod"))
 	refused := errors.New("refused")
-	err = Confirm(context.Background(), io.Discard, func() error {
+	err = Confirm(context.Background(), io.Discard, true, func() error {
 		if marks, err := confirmations(dir); err != nil || len(marks) != 1 {
 			t.Errorf("confirmations while asking = %+v, %v; want one", marks, err)
 		}
@@ -542,83 +658,4 @@ func (b *safeBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
-}
-
-// dropRunning releases this process's running marks, as its exit would.
-func dropRunning(t *testing.T) {
-	t.Helper()
-	running.Lock()
-	defer running.Unlock()
-	for _, release := range running.releases {
-		if err := release(); err != nil {
-			t.Error(err)
-		}
-	}
-	running.releases = nil
-}
-
-// TestConfirmedProcessHoldsInstallWhileAnotherAsks: two processes of one
-// chain wait for confirmation; once the first is confirmed and runs steps,
-// install waits for the deployment though the second still asks, and goes
-// past it again only once the first has exited.
-func TestConfirmedProcessHoldsInstallWhileAnotherAsks(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv(Env, "")
-	deployment := Deployment{Project: "/src/projectA", Target: "prod"}
-	releaseDeploy, err := Register(deployment.Project, deployment.Target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer releaseDeploy()
-	bin := t.TempDir()
-	writeBinaries(t, bin, "old", 0)
-	_, letFirst, firstDone, _ := confirming(t, deployment, io.Discard)
-	_, letSecond, secondDone, _ := confirming(t, deployment, io.Discard)
-	letFirst()
-	if err := <-firstDone; err != nil {
-		t.Fatal(err)
-	}
-	// The first process runs its steps; install starts meanwhile.
-	firstStep := readBinaries(t, bin)
-	var output safeBuffer
-	result := make(chan error, 1)
-	go func() {
-		replacing, err := WaitForOthers(context.Background(), time.Minute, &output, "/bin/tool", nil)
-		if err == nil {
-			writeBinaries(t, bin, "new", 0)
-			err = replacing()
-		}
-		result <- err
-	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(output.String(), "graft: install: waiting for deploy: project /src/projectA target prod\n") {
-		if time.Now().After(deadline) {
-			t.Fatalf("install did not wait for the deployment a confirmed process runs: %q", output.String())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if strings.Contains(output.String(), "not waiting") {
-		t.Errorf("install took the deployment for one waiting for a person while a process of it ran steps: %q", output.String())
-	}
-	secondStep := readBinaries(t, bin)
-	if firstStep != "old+old" || secondStep != "old+old" {
-		t.Errorf("the confirmed process's steps saw %s, then %s; want old+old both", firstStep, secondStep)
-	}
-	// The first process exits; the second still asks.
-	dropRunning(t)
-	select {
-	case err := <-result:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatalf("install still waits for a deployment only waiting for a person: %q", output.String())
-	}
-	if !strings.Contains(output.String(), "graft: install: not waiting for deploy: project /src/projectA target prod: it waits for a person to confirm it\n") {
-		t.Errorf("install did not say it goes past the deployment: %q", output.String())
-	}
-	letSecond()
-	if err := <-secondDone; err != nil {
-		t.Fatal(err)
-	}
 }

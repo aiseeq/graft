@@ -1572,20 +1572,20 @@ dotenv_sets:                   # key lists several tasks and services share
   reporting elapsed wait every `lock.timeout`. An install step running inside that
   same deploy does not wait for itself, nor for a deploy that started after it
   (or after the deploy it runs in), so two deploys installing at once do not
-  wait for each other: the later one waits. Nor does it wait for a deploy
-  whose `confirm: sudo` (its own or a task's in its chain) is asking a person
-  for the password or a finger: one line,
+  wait for each other: the later one waits. Nor does it wait for a top-level
+  deploy (one not started inside another deploy) while that deploy's own
+  process asks a person, by its target's `confirm: sudo`, for the password or
+  a finger: its deps are done and its script has not started. One line,
   `graft: install: not waiting for deploy: project … target …: it waits for a
   person to confirm it`, names it, and install goes on, so a deploy left at
   the prompt overnight holds no installs on the machine. Once confirmed, that
   deploy runs no step until an install that began meanwhile has renamed every
   file it replaces and finished copying them to the `install.hosts`, failed
   or not (`graft: confirmed; waiting for install to finish replacing …`);
-  from then on install waits for it as for any running deploy. When several
-  processes of one deploy (the deploy and tasks with `confirm: sudo` its
-  script runs) wait for confirmation, the deploy counts as waiting for a
-  person only until the first of them is confirmed: from then until that
-  process exits install waits for the deploy, though the others still ask.
+  from then on install waits for it as for any running deploy. A task's
+  `confirm: sudo`, in the deps or in a graft the script runs, and the
+  confirmation of a deploy nested in another mark nothing: the deploy may run
+  other steps meanwhile, so install waits for it as for any running deploy.
   The deps run before the confirmation, so they may run the old binaries and
   the steps after it the new ones; a step after it never starts between an
   install's check and its last copy. A deploy started by an older graft marks
@@ -2909,8 +2909,8 @@ remove the dormant entry once the feature is enabled and checked.
    terminal, or set sudo up to ask the reader. Any other refusal ends
    the deploy, since nobody can type a password there. The reader is recognized
    by the messages of pam_fprintd, so sudo runs with `LC_ALL=C`.
-   While the confirmation waits, `graft install` on the machine does not wait
-   for this deploy (see the `install` step).
+   While the confirmation of a top-level deploy waits, `graft install` on the
+   machine does not wait for this deploy (see the `install` step).
    If the PAM auth stack uses `pam_faillock`'s `authfail`, a refused sudo
    authentication can count as a failure; `Verification timed out` is a
    `pam_fprintd` refusal, not a special faillock result. The configured stack

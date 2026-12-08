@@ -480,6 +480,56 @@ func TestInstallWaitsForDeployAfterConfirmation(t *testing.T) {
 
 // A deploy confirmed while an install still copies to its hosts starts its
 // script only once the copy ends, here a failed one.
+// A task's confirmation inside a deploy marks nothing: install waits for
+// the deploy while the task asks, as for any running deploy.
+func TestInstallWaitsForDeployWhoseTaskAsksForConfirmation(t *testing.T) {
+	skipWaitInShort(t)
+	cache := shortCache(t)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		cfg := strings.Replace(deployConfig(state, q), "    test:\n      env: local\n      run:", "    test:\n      env: local\n      deps: [guarded]\n      run:", 1)
+		return cfg + "tasks:\n  guarded:\n    confirm: sudo\n    run: [[\"true\"]]\n"
+	})
+	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
+	confirmFile := filepath.Join(t.TempDir(), "confirm")
+	// The stand-in sudo holds the confirmation until the test lets it go,
+	// at most about a minute.
+	d.fakeSudoScript(t, `i=0
+while [ ! -e `+yamlQuote(confirmFile)+` ]; do
+  i=$((i + 1))
+  if [ "$i" -gt 1200 ]; then echo "Verification timed out"; exit 1; fi
+  sleep 0.05
+done
+exit 0`)
+	confirm := releaseDeployScript(t, confirmFile)
+	deploy := startGraft(t, d.fixture, "deploy", "test")
+	waitFor(t, func() bool {
+		return strings.Contains(deploy.out.String(), "touch the fingerprint reader to confirm task guarded")
+	})
+
+	dest := filepath.Join(t.TempDir(), "bin")
+	f := installRepo(t, dest)
+	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
+	f.mustGraft("build")
+	installed := filepath.Join(dest, "tool")
+	install := startGraft(t, f, "install-only")
+	waitFor(t, func() bool {
+		return strings.Contains(install.out.String(), "graft: install: waiting for deploy: project "+d.work+" target test\n")
+	})
+	if _, err := os.Stat(installed); !os.IsNotExist(err) {
+		t.Fatalf("install wrote while a task of the deploy asked for confirmation: %v", err)
+	}
+	confirm()
+	deploy.end(t)
+	out := install.end(t)
+	if strings.Contains(out, "not waiting for deploy") {
+		t.Errorf("install went past a deploy whose task asked for confirmation:\n%s", out)
+	}
+	if !bytes.Equal(readBytes(t, installed), readBytes(t, f.path("bin/tool"))) {
+		t.Fatal("install did not write the built binary after the deploy")
+	}
+}
+
 func TestDeployConfirmedDuringInstallHostCopyWaitsForIt(t *testing.T) {
 	skipWaitInShort(t)
 	cache := shortCache(t)

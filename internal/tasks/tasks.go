@@ -2567,9 +2567,10 @@ func (r *Runner) Confirm(ctx context.Context, name string, target bool) error {
 			confirm = deploy.ConfirmSudo
 		}
 	}
-	// Inside a deploy, install does not wait for it while a person is asked;
-	// once confirmed, the steps wait for an install already replacing.
-	err := deploystate.Confirm(ctx, r.Stderr, func() error {
+	// While a top-level deploy asks to confirm its target, install does not
+	// wait for it; once confirmed, its steps wait for an install already
+	// replacing. A task's confirmation marks nothing.
+	err := deploystate.Confirm(ctx, r.Stderr, target, func() error {
 		start := time.Now()
 		err := confirm(ctx, name, r.Stderr)
 		r.Waited(WhySudo, time.Since(start))
