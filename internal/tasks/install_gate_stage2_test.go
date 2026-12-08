@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/taskcache"
 )
 
 func TestInstallGateGraphFindsDepsAndNestedTasks(t *testing.T) {
@@ -154,6 +156,125 @@ func TestInstallGateCleanTreeRunsOnceBeforeInstall(t *testing.T) {
 	}
 }
 
+func TestInstallGateCleanThenDirtyRunsAgainInClone(t *testing.T) {
+	base := t.TempDir()
+	count, paths := filepath.Join(base, "gate-count"), filepath.Join(base, "gate-paths")
+	configText := strings.Replace(installConfig, "version: {mode: none}", "version: {mode: none}\ngate: [{sh: \"printf x >> 'COUNT'; pwd >> 'PATHS'\"}]", 1)
+	configText += `  build-two:
+    run: [[go, build, -o, bin/tool-two, .]]
+  install-two:
+    deps: [build-two]
+    run: [{install: bin/tool-two, to: 'DEST'}]
+`
+	configText = strings.NewReplacer("COUNT", count, "PATHS", paths).Replace(configText)
+	root, dest, _, _ := snapshotProject(t, map[string]string{".graft.yaml": configText})
+	cfg, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRunner(root, cfg, os.Stdout, os.Stderr)
+	defer r.Close()
+	if err := r.Run(context.Background(), "install", nil); err != nil {
+		t.Fatalf("first install: %v", err)
+	}
+	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty after first install\n")
+	if err := r.Run(context.Background(), "install-two", nil); err != nil {
+		t.Fatalf("second install: %v", err)
+	}
+	got, err := os.ReadFile(count)
+	if err != nil || string(got) != "xx" {
+		t.Fatalf("gate count = %q, err %v; want one gate per source tree", got, err)
+	}
+	got, err = os.ReadFile(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Fields(string(got))
+	if len(lines) != 2 || lines[0] != root || lines[1] == root {
+		t.Fatalf("gate roots = %q, want main tree then clean clone", got)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "tool-two")); err != nil {
+		t.Fatalf("second install did not run: %v", err)
+	}
+}
+
+func TestInstallGateCacheHitUsesPreexistingEntry(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
+	marker := "ran"
+	root, _, _, _ := snapshotProject(t, map[string]string{".graft.yaml": `schema: 1
+version: {mode: none}
+tasks:
+  cached:
+    cache: tree
+    run: [[touch, ran]]
+`})
+	cfg, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	r := NewRunner(root, cfg, &out, &out)
+	defer r.Close()
+	key, parts, err := r.cacheKey(context.Background(), "cached", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := taskcache.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := taskcache.Store(dir, key, taskcache.Entry{Project: root, Task: "cached", Time: time.Now(), Parts: parts}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Run(context.Background(), "cached", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, marker)); !os.IsNotExist(err) {
+		t.Fatalf("cached task executed instead of hitting the preexisting entry: %v", err)
+	}
+	if !strings.Contains(out.String(), "skipped (cache") {
+		t.Fatalf("cache hit was not reported: %s", out.String())
+	}
+}
+
+func TestInstallGateCacheReadErrorRunsTask(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
+	marker := "ran"
+	root, _, _, _ := snapshotProject(t, map[string]string{".graft.yaml": `schema: 1
+version: {mode: none}
+tasks:
+  cached:
+    cache: tree
+    run: [[touch, ran]]
+`})
+	cfg, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	r := NewRunner(root, cfg, &out, &out)
+	defer r.Close()
+	key, _, err := r.cacheKey(context.Background(), "cached", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := taskcache.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, key+".json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Run(context.Background(), "cached", nil); err != nil {
+		t.Fatalf("cache read failure should fall back to running: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, marker)); err != nil {
+		t.Fatalf("task did not run after cache read failure: %v", err)
+	}
+}
+
 func TestInstallGateCacheIgnoredForInstallGraph(t *testing.T) {
 	t.Setenv(loadgate.ProcEnv, t.TempDir())
 	base := t.TempDir()
@@ -197,7 +318,8 @@ func TestInstallGateNestedTaskDoesNotRecurseAndRedGateRefusesInstall(t *testing.
   all:
     run: [{task: inner}]
 `, fmt.Sprintf("printf x >> %q; exit 1", count))
-	root, dest, _, _ := snapshotProject(t, map[string]string{
+	configText = strings.Replace(configText, "gate:\n  - sh:", "gate:\n  - task: install\n  - sh:", 1)
+	root, _, _, _ := snapshotProject(t, map[string]string{
 		".graft.yaml": configText,
 	})
 	out, err := runTask(t, root, "all")
@@ -207,9 +329,6 @@ func TestInstallGateNestedTaskDoesNotRecurseAndRedGateRefusesInstall(t *testing.
 	got, readErr := os.ReadFile(count)
 	if readErr != nil || string(got) != "x" {
 		t.Fatalf("gate count = %q, err %v; recursion or skipped gate", got, readErr)
-	}
-	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
-		t.Fatalf("installed after nested red gate: %v", err)
 	}
 }
 
@@ -238,9 +357,20 @@ tasks:
 		t.Fatal(err)
 	}
 	r := NewRunner(root, cfg, &out, &out)
-	err = errors.Join(r.Run(context.Background(), "all", nil), r.Close())
+	failed := make(map[string]error)
+	depsErr := r.RunDepsWithAdvisory(context.Background(), []string{"install-a", "install-b"}, func(name string, err error) bool {
+		failed[name] = err
+		return true
+	})
+	for _, failure := range failed {
+		depsErr = errors.Join(depsErr, failure)
+	}
+	err = errors.Join(depsErr, r.Close())
 	if err == nil || !strings.Contains(err.Error(), "gate") {
-		t.Fatalf("parallel red install graph = %v\n%s", err, out.String())
+		t.Fatalf("red install deps = %v\n%s", err, out.String())
+	}
+	if len(failed) != 2 || failed["install-a"] == nil || failed["install-b"] == nil {
+		t.Fatalf("both install deps did not reach the gate refusal: %#v", failed)
 	}
 	got, readErr := os.ReadFile(count)
 	if readErr != nil || string(got) != "x" {

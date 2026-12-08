@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -124,20 +125,34 @@ func excluded(name string) bool {
 // worktree or clone would resolve somewhere else. It visits the same go.mod
 // files as Raise and compares canonical paths, including symlink targets.
 func CheckLocalReplacesOutsideRoot(repo *gitx.Repo) error {
-	files, err := repo.Git("ls-tree", "-r", "-z", "--name-only", "HEAD")
+	tree, err := repo.Git("ls-tree", "-r", "-z", "HEAD")
 	if err != nil {
 		return fmt.Errorf("listing Go modules: %w", err)
 	}
-	root, err := filepath.EvalSymlinks(repo.Root)
+	root, err := filepath.Abs(repo.Root)
 	if err != nil {
 		return fmt.Errorf("resolving repository path: %w", err)
 	}
-	for name := range strings.SplitSeq(files, "\x00") {
+	entries := make(map[string]headTreeEntry)
+	for record := range strings.SplitSeq(tree, "\x00") {
+		if record == "" {
+			continue
+		}
+		meta, name, ok := strings.Cut(record, "\t")
+		if !ok {
+			return fmt.Errorf("parsing HEAD tree entry %q", record)
+		}
+		fields := strings.Fields(meta)
+		if len(fields) != 3 {
+			return fmt.Errorf("parsing HEAD tree entry %q", record)
+		}
+		entries[name] = headTreeEntry{mode: fields[0], oid: fields[2]}
+	}
+	for name, entry := range entries {
 		if filepath.Base(name) != "go.mod" || excluded(name) {
 			continue
 		}
-		modulePath := filepath.Join(repo.Root, filepath.FromSlash(name))
-		data, err := repo.Git("show", "HEAD:"+name)
+		data, err := repo.Git("cat-file", "blob", entry.oid)
 		if err != nil {
 			return fmt.Errorf("reading HEAD:%s: %w", name, err)
 		}
@@ -151,19 +166,89 @@ func CheckLocalReplacesOutsideRoot(repo *gitx.Repo) error {
 			}
 			target := filepath.FromSlash(repl.New.Path)
 			if !filepath.IsAbs(target) {
-				target = filepath.Join(filepath.Dir(modulePath), target)
+				target = filepath.Join(root, filepath.Dir(filepath.FromSlash(name)), target)
 			}
-			resolved, err := filepath.EvalSymlinks(target)
+			_, inside, err := resolveHEADPath(repo, root, target, entries)
 			if err != nil {
 				return fmt.Errorf("%s: resolving local replace %s => %s: %w", name, repl.Old.Path, repl.New.Path, err)
 			}
-			rel, err := filepath.Rel(root, resolved)
-			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if !inside {
 				return fmt.Errorf("%s: local replace %s => %s is outside the repository", name, repl.Old.Path, repl.New.Path)
 			}
 		}
 	}
 	return nil
+}
+
+type headTreeEntry struct{ mode, oid string }
+
+// resolveHEADPath follows path components and symbolic links from HEAD's
+// object tree. It deliberately never consults the worktree, which may contain
+// edits or omit paths that still exist at HEAD.
+func resolveHEADPath(repo *gitx.Repo, root, target string, entries map[string]headTreeEntry) (string, bool, error) {
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return "", false, fmt.Errorf("making replacement path absolute: %w", err)
+	}
+	rel, err := filepath.Rel(root, abs)
+	if err != nil {
+		return "", false, fmt.Errorf("checking replacement path against repository root: %w", err)
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false, nil
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	resolved := make([]string, 0, len(parts))
+	for links := 0; ; {
+		if len(parts) == 0 {
+			return filepath.Join(append([]string{root}, resolved...)...), true, nil
+		}
+		part := parts[0]
+		parts = parts[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if len(resolved) == 0 {
+				return "", false, nil
+			}
+			resolved = resolved[:len(resolved)-1]
+			continue
+		}
+		resolved = append(resolved, part)
+		name := strings.Join(resolved, "/")
+		entry, ok := entries[name]
+		if !ok || entry.mode != "120000" {
+			continue
+		}
+		links++
+		if links > 40 {
+			return "", false, fmt.Errorf("too many symbolic links")
+		}
+		link, err := repo.Git("cat-file", "blob", entry.oid)
+		if err != nil {
+			return "", false, fmt.Errorf("reading HEAD symbolic link %s: %w", name, err)
+		}
+		if filepath.IsAbs(link) {
+			linkAbs, err := filepath.Abs(link)
+			if err != nil {
+				return "", false, fmt.Errorf("making HEAD symbolic link target absolute: %w", err)
+			}
+			linkRel, err := filepath.Rel(root, linkAbs)
+			if err != nil {
+				return "", false, fmt.Errorf("checking HEAD symbolic link target against repository root: %w", err)
+			}
+			if linkRel == ".." || strings.HasPrefix(linkRel, ".."+string(filepath.Separator)) {
+				return "", false, nil
+			}
+			resolved = nil
+			parts = append(strings.Split(filepath.ToSlash(linkRel), "/"), parts...)
+		} else {
+			resolved = resolved[:len(resolved)-1]
+			parts = append(strings.Split(path.Clean(path.Join(strings.Join(resolved, "/"), link)), "/"), parts...)
+			resolved = nil
+		}
+	}
 }
 
 type candidate struct{ path, version string }

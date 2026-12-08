@@ -348,7 +348,7 @@ func TestInstallCloneStepsStayHere(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			leave, err := r.enterInstallSnapshot("install", r.Config.Tasks["install"])
+			leave, err := r.enterInstallSnapshot(context.Background(), "install", r.Config.Tasks["install"])
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -389,7 +389,7 @@ func TestInstallSnapshotStatsKeepOriginalRepositoryIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	originalRepo := repo.CommonDir
-	leave, err := r.enterInstallSnapshot("install", r.Config.Tasks["install"])
+	leave, err := r.enterInstallSnapshot(context.Background(), "install", r.Config.Tasks["install"])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +418,7 @@ func TestInstallCloneLockOutlivesGraft(t *testing.T) {
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
 	var out bytes.Buffer
 	r := snapshotRunner(t, root, &out)
-	if _, err := r.enterInstallSnapshot("install", r.Config.Tasks["install"]); err != nil {
+	if _, err := r.enterInstallSnapshot(context.Background(), "install", r.Config.Tasks["install"]); err != nil {
 		t.Fatal(err)
 	}
 	clones, _ := filepath.Glob(filepath.Join(tmp, clonePattern+"*"))

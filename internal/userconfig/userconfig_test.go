@@ -84,12 +84,12 @@ func TestUserconfigRemoteIsPublicPrivateOverrides(t *testing.T) {
 }
 
 func TestLeaksNormalize(t *testing.T) {
-	t.Setenv("HOME", "/home/u")
+	t.Setenv("HOME", "/srv/projectA")
 	l := &Leaks{PublicRemotes: []string{"github.com/someone/"}, PrivateSources: []string{"~/work/a"}, Allow: []LeakAllow{{Term: "X", Reason: "why"}}}
 	if err := l.normalize("cfg"); err != nil {
 		t.Fatal(err)
 	}
-	if l.PrivateSources[0] != "/home/u/work/a" || l.MinNameLength != DefaultMinNameLength {
+	if l.PrivateSources[0] != "/srv/projectA/work/a" || l.MinNameLength != DefaultMinNameLength {
 		t.Errorf("%+v", l)
 	}
 	for _, bad := range []*Leaks{

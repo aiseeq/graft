@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -104,20 +105,17 @@ func hasInstallInGraph(cfg *config.Config, name string) bool {
 // clone. The clone is retained for the runner and removed by Close. A clean
 // tree runs as before, and so do a linked worktree, whose Go binaries
 // prepareInstall refuses, and the gate, which guards the tree's changes.
-func (r *Runner) enterInstallSnapshot(name string, t *config.Task) (leave func(error) error, err error) {
-	return r.enterInstallSnapshotContext(name, t, false)
+func (r *Runner) enterInstallSnapshot(ctx context.Context, name string, t *config.Task) (leave func(error) error, err error) {
+	return r.enterInstallSnapshotContext(ctx, name, t, false)
 }
 
-func (r *Runner) enterInstallSnapshotContext(name string, t *config.Task, withinSnapshot bool) (leave func(error) error, err error) {
+func (r *Runner) enterInstallSnapshotContext(ctx context.Context, name string, t *config.Task, withinSnapshot bool) (leave func(error) error, err error) {
 	none := func(err error) error { return err }
-	if withinSnapshot || r.inGate || !hasInstallStep(t) {
+	inGate, _ := ctx.Value(inGateContextKey{}).(bool)
+	if withinSnapshot || inGate || !hasInstallStep(t) {
 		return none, nil
 	}
 	r.installSnapshots.mu.Lock()
-	if r.inGate {
-		r.installSnapshots.mu.Unlock()
-		return none, nil
-	}
 	if r.snapshotHead != "" {
 		r.installSnapshots.mu.Unlock()
 		return none, nil

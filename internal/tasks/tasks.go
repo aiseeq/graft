@@ -103,9 +103,11 @@ type Runner struct {
 	Root      string
 	// InstallGate runs the full application gate before an in-place install.
 	InstallGate       func(context.Context) error
-	installGateOnce   sync.Once
-	installGateErr    error
+	installGateRunMu  sync.Mutex
+	installGateMu     sync.Mutex
+	installGateResult map[string]error
 	installGateHead   string
+	installGateKey    string
 	installCacheMu    sync.Mutex
 	installCacheNoted map[string]bool
 	// Repo is the repository at Root; nil opens it when a step needs it.
@@ -259,10 +261,9 @@ type Runner struct {
 	// snapshotRepo is the original repository identity used by stats while
 	// tasks run in the clean install clone.
 	snapshotRepo string
-	// inGate is set while the gate runs: the changes it guards are the
-	// tree's, so its tasks never move to a clone of HEAD.
-	inGate bool
 }
+
+type inGateContextKey struct{}
 
 type gateStepCost struct {
 	here float64
@@ -1886,9 +1887,7 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 	if err := r.preflightGate(steps, advisory); err != nil {
 		return err
 	}
-	previousInGate := r.inGate
-	r.inGate = true
-	defer func() { r.inGate = previousInGate }()
+	ctx = context.WithValue(ctx, inGateContextKey{}, true)
 	previousGateKey := r.gateKey
 	r.gateKey, err = lightGateKey(r.Config)
 	if err != nil {
@@ -2491,7 +2490,7 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		fmt.Fprintf(r.Stderr, "graft: %s: not looked up in the cache, running: %v\n", name, cacheErr)
 	}
 	if hit {
-		if r.inGate {
+		if inGate, _ := ctx.Value(inGateContextKey{}).(bool); inGate {
 			r.cacheHitMu.Lock()
 			r.gateCacheHit = true
 			r.cacheHitMu.Unlock()
@@ -2558,7 +2557,7 @@ func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *c
 
 func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task) (context.Context, *config.Task, func(error) error, error) {
 	withinSnapshot, _ := ctx.Value(installSnapshotContextKey{}).(bool)
-	leaveSnapshot, err := r.enterInstallSnapshotContext(name, t, withinSnapshot)
+	leaveSnapshot, err := r.enterInstallSnapshotContext(ctx, name, t, withinSnapshot)
 	if err != nil {
 		return ctx, t, nil, err
 	}
@@ -2566,7 +2565,8 @@ func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task
 		ctx = context.WithValue(ctx, installSnapshotContextKey{}, true)
 	}
 	t = r.task(name)
-	if hasInstallStep(t) && !r.inGate {
+	inGate, _ := ctx.Value(inGateContextKey{}).(bool)
+	if hasInstallStep(t) && !inGate {
 		if err := r.runInstallGate(ctx); err != nil {
 			return ctx, t, leaveSnapshot, err
 		}
@@ -2604,33 +2604,94 @@ func (r *Runner) runTaskSteps(ctx context.Context, name string, args []string, t
 }
 
 func (r *Runner) runInstallGate(ctx context.Context) error {
-	r.installGateOnce.Do(func() {
-		repo, err := r.repo()
-		if err != nil {
-			r.installGateErr = fmt.Errorf("install: opening repository for gate: %w", err)
-			return
+	r.installGateRunMu.Lock()
+	defer r.installGateRunMu.Unlock()
+	repo, err := r.repo()
+	if err != nil {
+		return fmt.Errorf("install: opening repository for gate: %w", err)
+	}
+	key, head, err := installGateContentKey(repo)
+	if err != nil {
+		return err
+	}
+	r.installGateMu.Lock()
+	if result, ok := r.installGateResult[key]; ok {
+		r.installGateHead = head
+		r.installGateMu.Unlock()
+		return result
+	}
+	// The callback may record the post-raise tree; clear any older marker first.
+	r.installGateKey = ""
+	r.installGateHead = ""
+	r.installGateMu.Unlock()
+	resultKey, resultHead := key, head
+	if r.snapshotHead == "" && r.InstallGate != nil {
+		err = r.InstallGate(ctx)
+		r.installGateMu.Lock()
+		if r.installGateKey != "" {
+			resultKey, resultHead = r.installGateKey, r.installGateHead
 		}
-		head, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
-		if err != nil {
-			r.installGateErr = fmt.Errorf("install: reading HEAD before gate: %w", err)
-			return
-		}
-		r.installGateHead = strings.TrimSpace(head)
-		if r.snapshotHead == "" && r.InstallGate != nil {
-			r.installGateErr = r.InstallGate(ctx)
-			return
-		}
+		r.installGateMu.Unlock()
+	} else {
 		_, err = r.WaitGateRush(ctx)
-		if err != nil {
-			r.installGateErr = err
-			return
+		if err == nil {
+			err = r.Gate(ctx)
 		}
-		prior := r.inGate
-		r.inGate = true
-		r.installGateErr = r.Gate(ctx)
-		r.inGate = prior
-	})
-	return r.installGateErr
+	}
+	r.installGateMu.Lock()
+	if r.installGateResult == nil {
+		r.installGateResult = make(map[string]error)
+	}
+	r.installGateResult[resultKey] = err
+	r.installGateHead = resultHead
+	r.installGateMu.Unlock()
+	return err
+}
+
+// installGateContentKey binds a reused gate result to the source tree and its
+// current tracked and untracked contents. In particular, a clean in-place
+// gate cannot authorize a later install that moved into a clone of HEAD.
+func installGateContentKey(repo *gitx.Repo) (string, string, error) {
+	head, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", "", fmt.Errorf("install: reading HEAD before gate: %w", err)
+	}
+	head = strings.TrimSpace(head)
+	status, err := repo.Git("status", "--porcelain", "--untracked-files=all")
+	if err != nil {
+		return "", "", fmt.Errorf("install: checking tree before gate: %w", err)
+	}
+	diff, err := repo.Git("diff", "--binary", "HEAD", "--")
+	if err != nil {
+		return "", "", fmt.Errorf("install: reading tree before gate: %w", err)
+	}
+	untracked, err := repo.Git("ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return "", "", fmt.Errorf("install: listing tree before gate: %w", err)
+	}
+	var contents bytes.Buffer
+	contents.WriteString(filepath.Clean(repo.Root))
+	contents.WriteByte(0)
+	contents.WriteString(head)
+	contents.WriteByte(0)
+	contents.WriteString(status)
+	contents.WriteByte(0)
+	contents.WriteString(diff)
+	for name := range strings.SplitSeq(untracked, "\x00") {
+		if name == "" {
+			continue
+		}
+		data, readErr := os.ReadFile(filepath.Join(repo.Root, filepath.FromSlash(name)))
+		if readErr != nil {
+			return "", "", fmt.Errorf("install: reading untracked file %s before gate: %w", name, readErr)
+		}
+		contents.WriteString(name)
+		contents.WriteByte(0)
+		contents.Write(data)
+		contents.WriteByte(0)
+	}
+	sum := sha256.Sum256(contents.Bytes())
+	return fmt.Sprintf("%x", sum), head, nil
 }
 
 // MarkInstallGateHead records the tree after an application pre-gate action
@@ -2640,11 +2701,14 @@ func (r *Runner) MarkInstallGateHead() error {
 	if err != nil {
 		return fmt.Errorf("install: opening repository for gate: %w", err)
 	}
-	head, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
+	key, head, err := installGateContentKey(repo)
 	if err != nil {
-		return fmt.Errorf("install: reading HEAD before gate: %w", err)
+		return err
 	}
+	r.installGateMu.Lock()
+	r.installGateKey = key
 	r.installGateHead = strings.TrimSpace(head)
+	r.installGateMu.Unlock()
 	return nil
 }
 
@@ -5674,12 +5738,15 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 		return fmt.Errorf("install: reading HEAD: %w", err)
 	}
 	head = strings.TrimSpace(head)
-	if r.installGateHead != "" {
+	r.installGateMu.Lock()
+	gateHead := r.installGateHead
+	r.installGateMu.Unlock()
+	if gateHead != "" {
 		status, statusErr := repo.Git("status", "--porcelain")
 		if statusErr != nil {
 			return fmt.Errorf("install: checking tree after gate: %w", statusErr)
 		}
-		if head != r.installGateHead || strings.TrimSpace(status) != "" {
+		if head != gateHead || strings.TrimSpace(status) != "" {
 			return errors.New("install: the tree changed after the gate")
 		}
 	}

@@ -47,6 +47,65 @@ func TestCheckLocalReplacesReadsGoModFromHead(t *testing.T) {
 	}
 }
 
+func TestCheckLocalReplacesUsesHeadSymlinkTarget(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "projectA")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projectA\n\ngo 1.22\n\nreplace example.com/m => ./link\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "inside"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../outside", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "add", "-A")
+	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "projectA")
+	if err := os.Remove(filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("./inside", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckLocalReplacesOutsideRoot(repo); err == nil || !strings.Contains(err.Error(), "outside the repository") {
+		t.Fatalf("HEAD's external symbolic link was accepted: %v", err)
+	}
+}
+
+func TestCheckLocalReplacesUsesHeadDirectoryWhenWorktreeRemoved(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "projectA")
+	inside := filepath.Join(root, "sub")
+	if err := os.MkdirAll(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projectA\n\ngo 1.22\n\nreplace example.com/m => ./sub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inside, "go.mod"), []byte("module example.com/m\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "add", "-A")
+	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "projectA")
+	if err := os.RemoveAll(inside); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckLocalReplacesOutsideRoot(repo); err != nil {
+		t.Fatalf("missing worktree directory changed the HEAD check: %v", err)
+	}
+}
+
 func TestForeignRaiseRetriesVersionConflictAndLogsResolvedVersions(t *testing.T) {
 	root, modPath, env := makeForeignProxyFixture(t)
 	proxy := filepath.Join(root, "proxy")
