@@ -620,7 +620,9 @@ func TestBrokenRemotePathRunsHereAndIsJournaled(t *testing.T) {
 		cmd, out := f.start(f.work, "sent")
 		if err := waitForProcessExec(cmd); err != nil {
 			t.Errorf("%s: %v", cause, err)
-			_ = cmd.Process.Kill()
+			if _, stopErr := akitproc.StopChild(cmd.Process.Pid, 0, func() error { return cmd.Process.Kill() }); stopErr != nil {
+				t.Errorf("%s: stopping the graft process: %v", cause, stopErr)
+			}
 			_ = cmd.Wait()
 			continue
 		}

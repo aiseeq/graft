@@ -299,10 +299,15 @@ func TestStopCommandFallsBackToSignals(t *testing.T) {
 func TestStopCommandTimeoutKillsItsProcessGroup(t *testing.T) {
 	dir := t.TempDir()
 	stopChildFile := filepath.Join(dir, "stop-child")
+	reaperGate := filepath.Join(dir, "reaper-gate")
+	if err := syscall.Mkfifo(reaperGate, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	s := &config.Service{
 		Run:  config.Command{Argv: []string{"sh", "-c", "while :; do sleep 1; done"}},
 		Stop: "sleep 30 & echo $! > stop-child; wait", Log: "service.log", PIDFile: "service.pid", StopTimeout: 150 * time.Millisecond,
 	}
+	s.Env = map[string]string{"GRAFT_REAP_TEST_GATE": reaperGate}
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
 	if err := m.start(t.Context(), "svc"); err != nil {
 		t.Fatal(err)
@@ -311,8 +316,40 @@ func TestStopCommandTimeoutKillsItsProcessGroup(t *testing.T) {
 	stopServiceTestProcess(t, servicePID)
 	m.Log = io.Discard
 	started := time.Now()
-	if err := m.stop(t.Context(), "svc"); err != nil {
-		t.Fatalf("stop error = %v", err)
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- m.stop(t.Context(), "svc") }()
+	gateOpened := make(chan *os.File, 1)
+	go func() {
+		f, err := os.OpenFile(reaperGate, os.O_WRONLY, 0)
+		if err == nil {
+			gateOpened <- f
+		}
+	}()
+	var gate *os.File
+	select {
+	case gate = <-gateOpened:
+	case err := <-stopDone:
+		t.Fatalf("stop returned before reaper reached its gate: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("reaper did not reach its test gate")
+	}
+	// The reaper is now waiting at the event-controlled point before ForkExec.
+	// Hold it longer than stop_timeout to prove that this delay is excluded.
+	<-time.After(s.StopTimeout + 50*time.Millisecond)
+	if _, err := gate.Write([]byte{1}); err != nil {
+		_ = gate.Close()
+		t.Fatal(err)
+	}
+	if err := gate.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			t.Fatalf("stop error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stop did not finish after releasing the reaper")
 	}
 	if elapsed := time.Since(started); elapsed > time.Second {
 		t.Fatalf("stop took %s, want return near stop_timeout", elapsed)

@@ -2290,17 +2290,18 @@ func TestZeroCPUQueueWaitEndsAfterFirstWindowGrace(t *testing.T) {
 	base := time.Now()
 	var clockMu sync.Mutex
 	pollAt := base
+	polled := make(chan struct{}, 1)
 	reservePollNow = func() time.Time {
 		clockMu.Lock()
-		defer clockMu.Unlock()
-		return pollAt
-	}
-	polled := make(chan struct{}, 1)
-	reserveCPUReader = func(int) (float64, error) {
+		at := pollAt
+		clockMu.Unlock()
 		select {
 		case polled <- struct{}{}:
 		default:
 		}
+		return at
+	}
+	reserveCPUReader = func(int) (float64, error) {
 		return 0, nil
 	}
 	defer func() {

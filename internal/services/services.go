@@ -491,18 +491,27 @@ func (m *Manager) runStopCommand(ctx context.Context, s *config.Service) (time.T
 	}
 	cmd.Stdout, cmd.Stderr = out, out
 	proc.Detach(cmd)
-	proc.Reap(cmd)
+	startEvent := proc.ReapWithStart(cmd)
 	proc.StopOnCancel(cmd, stopCommandGrace, func(err error) {
 		m.logf("graft: warning stopping stop command: %v\n", err)
 	})
 	if err := cmd.Start(); err != nil {
+		startEvent.Close()
 		return time.Time{}, fmt.Errorf("running stop command: %w", err)
 	}
-	// Start returns after the child has exec'd. Begin StopTimeout at that
-	// readiness event so host scheduling and command setup do not consume the
-	// service's stop window before the stop command can run.
-	deadline := time.Now().Add(s.StopTimeout)
-	timer := time.AfterFunc(time.Until(deadline), cancel)
+	receivedAt, elapsed, err := startEvent.Wait(stopCtx)
+	if err != nil {
+		waitErr := cmd.Wait()
+		if stopCtx.Err() != nil {
+			return time.Time{}, stopCtx.Err()
+		}
+		if waitErr != nil {
+			return time.Time{}, fmt.Errorf("running stop command: %w", waitErr)
+		}
+		return time.Time{}, fmt.Errorf("waiting for stop command start: %w", err)
+	}
+	deadline := receivedAt.Add(s.StopTimeout - elapsed)
+	timer := time.AfterFunc(max(time.Until(deadline), 0), cancel)
 	err = cmd.Wait()
 	timer.Stop()
 	if err != nil {

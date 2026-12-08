@@ -2267,8 +2267,10 @@ sets how often it reports that readiness is still pending, including the last
 check error; a live process keeps being checked until it listens. The wait fails
 if the process exits or its context is canceled. When configured, `stop` runs as a shell
 command from the project root with the service environment and `.env` values.
-The stop command and service share one `stop_timeout` deadline. If the command
-fails or the service does not exit before it, `graft stop` sends SIGTERM to the
+The deadline starts when the stop command has exec'd; time spent starting its
+reaper does not consume `stop_timeout`. The stop command and service share
+that one deadline. If the command fails or the service does not exit before
+it, `graft stop` sends SIGTERM to the
 process group, so wrappers like `go run` do not leave the server behind, then
 SIGKILL after `stop_timeout`. Without `stop`, it sends SIGTERM immediately as
 before. A pid file whose process is gone, or now runs another program, is
