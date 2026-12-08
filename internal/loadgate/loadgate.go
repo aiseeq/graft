@@ -862,12 +862,14 @@ func queuedFailure(m *machine, behind string, err error, s *seat) (Admission, fu
 }
 
 func reserveQueued(ctx context.Context, m *machine, p *Priority, kind string, l userconfig.MachineLoad, s *seat, cores float64, behind string, log io.Writer) (Admission, func() error, error) {
+	explicitCores := cores > 0
 	cores, err := expectedReserveCoresForLoad(kind, cores, l)
 	if err != nil {
 		return Admission{}, nil, err
 	}
 	m.candidate = cores
 	m.candidateKnown = true
+	m.candidateExplicit = explicitCores
 	m.seat = s
 	if s.loadTicket != nil {
 		if err := s.loadTicket.SetQueueState(ctx, m.queueState("")); err != nil && queueStateWriteWarning.CompareAndSwap(false, true) {
@@ -2541,16 +2543,17 @@ type machine struct {
 	// when akit's half mode caps the configured runnable limit.
 	ignoreCPUPressure bool
 	// waits is how long admit waited, by why.
-	waits          Waits
-	waitSpans      []stats.WaitSpan
-	candidate      float64
-	candidateKnown bool
-	decision       admissionDecision
-	exitHatch      bool
-	exitHatchSince time.Time
-	exitHatchLast  time.Time
-	exitHatchAfter bool
-	lastWaitText   string
+	waits             Waits
+	waitSpans         []stats.WaitSpan
+	candidate         float64
+	candidateKnown    bool
+	candidateExplicit bool
+	decision          admissionDecision
+	exitHatch         bool
+	exitHatchSince    time.Time
+	exitHatchLast     time.Time
+	exitHatchAfter    bool
+	lastWaitText      string
 	// priorityBudget is the budget a priority task found on entry, when
 	// entryBudgetKnown.
 	priorityBudget   time.Duration

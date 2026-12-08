@@ -108,7 +108,7 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 	if rec.TrialMeanCandidate || rec.TrialNoFirstMeasure || rec.TrialLA1Impact {
 		rec.Class = m.kind
 	}
-	if old, candidate, oldTerm, newTerm, err := trialShadowEstimates(m.kind, m.runnableLimit); err != nil {
+	if old, candidate, oldTerm, newTerm, err := trialShadowEstimates(m.kind, m.runnableLimit, m.candidate, m.candidateExplicit); err != nil {
 		warnTrialHistory(err)
 	} else if old != nil {
 		rec.CandidateOld, rec.CandidateNew = old, candidate
@@ -160,13 +160,16 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 	return rec
 }
 
-func trialShadowEstimates(kind string, limit float64) (*float64, *float64, *float64, *float64, error) {
+func trialShadowEstimates(kind string, limit, explicitCores float64, candidateExplicit bool) (*float64, *float64, *float64, *float64, error) {
 	legacyKind := strings.TrimSuffix(kind, "|split")
 	oldEstimate, err := stats.ExpectedCores(legacyKind)
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("reading legacy candidate: %w", err)
 	}
 	old, next := oldEstimate, oldEstimate
+	if candidateExplicit && explicitCores > 0 {
+		old, next = explicitCores, explicitCores
+	}
 	count, err := stats.ClassHistoryCount(kind)
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("counting class history: %w", err)
@@ -175,7 +178,7 @@ func trialShadowEstimates(kind string, limit float64) (*float64, *float64, *floa
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("reading class history: %w", err)
 	}
-	if count >= 20 && hasClass {
+	if !candidateExplicit && count >= 20 && hasClass {
 		next = classCores
 	}
 	old, next = capCandidate(old, limit), capCandidate(next, limit)

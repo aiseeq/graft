@@ -8,88 +8,49 @@ import (
 	"testing"
 )
 
-func TestAdmissionTrialHistoryFiltersPCAndRoutesSplit(t *testing.T) {
+func TestAdmissionTrialLiveHistoryCreatesFileAndRoutesNestedSplit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stats.jsonl")
 	rows := []Record{
-		{Kind: KindTask, Run: "r1", Profile: "repo:build", Task: "pc-task", Host: "pc", WallS: 10, UserS: 9},
-		{Kind: KindTask, Run: "r2", Profile: "repo:build", Task: "split", WallS: 10, UserS: 8, PCSteps: 1},
-		{Kind: KindTask, Run: "r3", Profile: "repo:build", Task: "local", WallS: 10, UserS: 4},
+		{Kind: KindTask, Run: "gate", Profile: "repo:gate", Task: "gate", WallS: 10, UserS: 5, PCSteps: 1},
+		{Kind: KindTask, Run: "middle", Profile: "repo:middle", Task: "middle", WallS: 10, UserS: 4, PCSteps: 1},
+		{Kind: KindTask, Run: "local", Profile: "repo:local", Task: "local", WallS: 10, UserS: 2},
+		{Kind: KindTask, Run: "pc", Profile: "repo:pc", Task: "pc", Host: "pc", WallS: 10, UserS: 9},
 	}
 	for _, rec := range rows {
 		if err := appendTaskAndHistory(path, rec); err != nil {
 			t.Fatal(err)
 		}
 	}
-	history, err := seedClassHistory(path)
+	history, err := readClassHistory(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history["repo:build"].Samples) != 1 || history["repo:build"].Samples[0].Cores != .4 {
-		t.Fatalf("local history = %+v", history["repo:build"])
+	if len(history["repo:gate|split"].Samples) != 1 || len(history["repo:middle|split"].Samples) != 1 {
+		t.Fatalf("nested live split history = %+v", history)
 	}
-	if len(history["repo:build|split"].Samples) != 1 || history["repo:build|split"].Samples[0].Cores != .8 {
-		t.Fatalf("split history = %+v", history["repo:build|split"])
-	}
-}
-
-func TestAdmissionTrialBackfillsHistoryFromStats(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "stats.jsonl")
-	rows := []Record{
-		{Kind: KindTask, Run: "pc", Profile: "repo:test", Task: "pc", Host: "pc", WallS: 10, UserS: 9},
-		{Kind: KindStep, Run: "split", Profile: "repo:child", Task: "child", In: "gate", Host: "pc"},
-		{Kind: KindTask, Run: "split", Profile: "repo:test", Task: "gate", WallS: 10, UserS: 5},
-		{Kind: KindTask, Run: "local", Profile: "repo:test", Task: "local", WallS: 10, UserS: 2},
-	}
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Write(bytes.Repeat([]byte{'x'}, maxRetainedRecordSize+1)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Write([]byte{'\n'}); err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range rows {
-		line, marshalErr := json.Marshal(row)
-		if marshalErr != nil {
-			t.Fatal(marshalErr)
-		}
-		if _, err := f.Write(append(line, '\n')); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	history, err := seedClassHistory(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(history["repo:test|split"].Samples) != 1 || history["repo:test|split"].Samples[0].Cores != .5 {
-		t.Fatalf("hostless split task was not inferred from PC step: %+v", history)
-	}
-	if len(history["repo:test"].Samples) != 1 || history["repo:test"].Samples[0].Cores != .2 {
-		t.Fatalf("local backfill = %+v", history["repo:test"])
+	if len(history["repo:local"].Samples) != 1 || len(history["repo:pc"].Samples) != 0 {
+		t.Fatalf("local/PC history = %+v", history)
 	}
 	if _, err := os.Stat(classHistoryPath(path)); err != nil {
-		t.Fatalf("history was not seeded: %v", err)
+		t.Fatalf("first append did not create history: %v", err)
 	}
 }
 
-func TestReviewNestedSplit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "stats.jsonl")
-	rows := []Record{
-		{Kind: KindStep, Run: "nested", Profile: "repo:child", Task: "child", In: "parent", Host: "pc"},
-		{Kind: KindTask, Run: "nested", Profile: "repo:gate", Task: "parent", WallS: 10, UserS: 5},
-	}
-	writeTrialRecords(t, path, rows)
-	history, err := seedClassHistory(path)
-	if err != nil {
+func TestAdmissionTrialEmptyHistoryUsesLegacyCandidate(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	path := filepath.Join(cache, "graft", "stats.jsonl")
+	legacy := coreHistory{"repo:empty": {1, 2, 3, 4}}
+	data, _ := json.Marshal(legacy)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if len(history["repo:gate|split"].Samples) != 1 {
-		t.Fatalf("nested parent was not split: %+v", history)
+	if err := os.WriteFile(historyPath(path), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := expectedTrialCandidate("repo:empty", true)
+	if err != nil || got != 4 {
+		t.Fatalf("empty class history candidate = %v, %v; want legacy P90 4", got, err)
 	}
 }
 
@@ -148,11 +109,11 @@ func TestAdmissionTrialCVHysteresis(t *testing.T) {
 	}
 }
 
-func TestAdmissionTrialShortHistoryUsesOldP90(t *testing.T) {
+func TestAdmissionTrialNineteenSamplesUseOldP90(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
 	path := filepath.Join(cache, "graft", "stats.jsonl")
-	rows := make([]Record, 4)
+	rows := make([]Record, 19)
 	for i := range rows {
 		rows[i] = Record{Kind: KindTask, Run: "r", Profile: "repo:short", Task: string(rune('a' + i)), WallS: 10, UserS: float64(i + 1)}
 	}
@@ -162,24 +123,17 @@ func TestAdmissionTrialShortHistoryUsesOldP90(t *testing.T) {
 	if err := os.WriteFile(historyPath(path), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := expectedTrialCandidate("repo:short", false)
+	samples := make([]CoreSample, 19)
+	for i := range samples {
+		samples[i] = CoreSample{Cores: 10}
+	}
+	classData, _ := json.Marshal(classCoreHistory{"repo:short": {Samples: samples}})
+	if err := os.WriteFile(classHistoryPath(path), classData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := expectedTrialCandidate("repo:short", true)
 	if err != nil || got != 4 {
-		t.Fatalf("short-history candidate = %v, %v; want old P90 4", got, err)
-	}
-}
-
-func TestAdmissionTrialDurationHistoryIsActiveTime(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "stats.jsonl")
-	rec := Record{Kind: KindTask, Profile: "repo:duration", Task: "work", WallS: 100, WaitS: 70, UserS: 12}
-	if err := appendTaskAndHistory(path, rec); err != nil {
-		t.Fatal(err)
-	}
-	history, err := seedClassHistory(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := history["repo:duration"].Samples[0].ActiveS; got != 30 {
-		t.Fatalf("active duration = %v; want 30", got)
+		t.Fatalf("19-sample candidate = %v, %v; want old P90 4", got, err)
 	}
 }
 

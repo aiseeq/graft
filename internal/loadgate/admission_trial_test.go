@@ -1,7 +1,6 @@
 package loadgate
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +15,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
+	"github.com/gofrs/flock"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -144,91 +143,6 @@ func TestAdmissionTrialDefaultFlagsAreEnabledAndCanBeDisabled(t *testing.T) {
 	}
 }
 
-func TestAdmissionTrialSeedLargeHistoryMeasurement(t *testing.T) {
-	if os.Getenv("GRAFT_MEASURE_CLASS_HISTORY") != "1" {
-		t.Skip("set GRAFT_MEASURE_CLASS_HISTORY=1 to run the synthetic 350 MiB seed measurement")
-	}
-	cache := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", cache)
-	path := filepath.Join(cache, "graft", "stats.jsonl")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	const target = int64(350 << 20)
-	row := []byte(`{"kind":"task","profile":"repo:synthetic","task":"x","wall_s":10,"user_s":1}` + "\n")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer := bufio.NewWriterSize(f, 1<<20)
-	var written int64
-	for written < target {
-		if _, err := writer.Write(row); err != nil {
-			t.Fatal(err)
-		}
-		written += int64(len(row))
-	}
-	if err := writer.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	runtime.GC()
-	var before runtime.MemStats
-	runtime.ReadMemStats(&before)
-	peak := before.HeapAlloc
-	finished := make(chan struct{})
-	monitorDone := make(chan struct{})
-	go func() {
-		defer close(monitorDone)
-		ticker := time.NewTicker(10 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-finished:
-				return
-			case <-ticker.C:
-				var current runtime.MemStats
-				runtime.ReadMemStats(&current)
-				if current.HeapAlloc > peak {
-					peak = current.HeapAlloc
-				}
-			}
-		}
-	}()
-	started := time.Now()
-	if _, err := expectedReserveCoresForLoad("repo:synthetic", 0, userconfig.DefaultLoad); err != nil {
-		close(finished)
-		<-monitorDone
-		t.Fatal(err)
-	}
-	firstRead := time.Since(started)
-	historyPath := filepath.Join(filepath.Dir(path), "load.cores.v2.json")
-	deadline := time.Now().Add(5 * time.Minute)
-	for {
-		data, err := os.ReadFile(historyPath)
-		var decoded map[string]any
-		if err == nil && json.Unmarshal(data, &decoded) == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			close(finished)
-			<-monitorDone
-			t.Fatalf("class history seed did not finish within 5m: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	close(finished)
-	<-monitorDone
-	var after runtime.MemStats
-	runtime.ReadMemStats(&after)
-	if after.HeapAlloc > peak {
-		peak = after.HeapAlloc
-	}
-	t.Logf("synthetic stats bytes=%d first_admission_read=%s peak_heap_delta=%d bytes", written, firstRead, peak-before.HeapAlloc)
-}
-
 func TestAdmissionTrialShadowUsesDistinctOldAndNewCandidates(t *testing.T) {
 	setTrialLoadHistory(t, "repo:delta", 30, .5, 20)
 	path := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "load.cores.json")
@@ -246,6 +160,51 @@ func TestAdmissionTrialShadowUsesDistinctOldAndNewCandidates(t *testing.T) {
 	}
 	if rec.LA1TermOld == nil || rec.LA1TermNew == nil || *rec.LA1TermNew >= *rec.LA1TermOld {
 		t.Fatalf("shadow LA1 terms = %+v", rec)
+	}
+}
+
+func TestAdmissionTrialExplicitCoresAreShadowCandidates(t *testing.T) {
+	setTrialLoadHistory(t, "repo:explicit", 30, .5, 20)
+	path := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "load.cores.json")
+	if err := os.WriteFile(path, []byte(`{"repo:explicit":[4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := newMachine(userconfig.MachineLoad{}, nil, "explicit", "repo:explicit")
+	m.candidate, m.candidateKnown, m.candidateExplicit = 2, true, true
+	rec := m.admissionRecord(false)
+	if rec.CandidateOld == nil || rec.CandidateNew == nil || *rec.CandidateOld != 2 || *rec.CandidateNew != 2 {
+		t.Fatalf("explicit core shadow candidates = %+v; want both 2", rec)
+	}
+}
+
+func TestAdmissionTrialLegacyCandidateDoesNotWaitForStatsLock(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	statsLock := flock.New(filepath.Join(cache, "graft", "stats.jsonl.lock"))
+	if err := os.MkdirAll(filepath.Dir(statsLock.Path()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := statsLock.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	defer statsLock.Unlock()
+	loadLock := flock.New(filepath.Join(cache, "graft", "load.lock"))
+	if err := loadLock.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	defer loadLock.Unlock()
+	done := make(chan error, 1)
+	go func() {
+		_, _, _, _, err := trialShadowEstimates("repo:locked", 12, 0, false)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("legacy candidate waited for stats lock while load lock was held")
 	}
 }
 

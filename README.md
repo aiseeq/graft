@@ -2045,11 +2045,11 @@ CPU sample. `la1_impact` scales only the candidate's LA1 forecast by
 `1 - exp(-active_seconds/60)`, where `active_seconds` is the class's average
 active duration; runnable and core checks continue to use the full candidate.
 Class history is stored in `load.cores.v2.json` beside `stats.jsonl`. When it
-is missing, graft seeds it in the background from retained task records; an
-admission that arrives before seeding finishes uses the previous candidate.
-The backfill streams the retained files and keeps only the latest 20 samples
-per class. A task with any step on PC uses the `<profile>|split` class; task
-records whose `host` is `pc` do not enter this history.
+is missing, the first new task record creates it; history grows only from new
+task records, with at most the latest 20 samples per class. Until a class has
+20 samples, admission uses the previous P90 estimate. A task with any step on
+PC uses the `<profile>|split` class; task records whose `host` is `pc` do not
+enter this history.
 
 Admission lines keep `kind` as the admission profile and add `class` for the
 CPU history class (including the `|split` suffix). They also include
