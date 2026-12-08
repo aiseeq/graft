@@ -196,8 +196,7 @@ func scopeProperties(p plan, pid int) []string {
 	return append(append([]string{strconv.Itoa(count)}, properties...), "0")
 }
 
-// HeavyTasksMax is above the measured legal-run peak of 1107 tasks (glint -p 32);
-// measurement materials are in /home/aisee/docs/llmark/pc-tasksmax/.
+// HeavyTasksMax is above the measured legal-run peak of 1107 tasks (glint -p 32).
 const HeavyTasksMax = 4096
 
 // memoryProperties hold the work under ceiling without swap: swapping out a
