@@ -1283,6 +1283,9 @@ func (a *App) CheckIgnoredSources() error {
 
 // Gate runs the gate on demand.
 func (a *App) Gate(ctx context.Context) error {
+	if _, ok := os.LookupEnv("GRAFT_MODULES_HOLD"); ok {
+		fmt.Fprintln(a.Stderr, "graft: GRAFT_MODULES_HOLD has no effect: graft gate no longer raises modules")
+	}
 	for attempt := range 3 {
 		repo, cfg, err := a.open()
 		if err != nil {
@@ -1308,9 +1311,6 @@ func (a *App) Gate(ctx context.Context) error {
 				runner = a.runner(repo, cfg)
 				base, note = gateBase(repo, cfg, "")
 				runner.GateBase = base
-			}
-			if _, ok := os.LookupEnv("GRAFT_MODULES_HOLD"); ok {
-				fmt.Fprintln(a.Stderr, "graft: GRAFT_MODULES_HOLD has no effect: graft gate no longer raises modules")
 			}
 			if note != "" {
 				fmt.Fprintln(a.Stdout, note)
