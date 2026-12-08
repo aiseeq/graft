@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -253,9 +254,7 @@ func (a *App) takeCommitPaths(repo *gitx.Repo, snap lightTree) {
 		return
 	}
 	want := make(map[string]stagedEntry, len(snap.staged)+len(snap.own))
-	for path, entry := range snap.staged {
-		want[path] = entry
-	}
+	maps.Copy(want, snap.staged)
 	kept := map[string][]string{}
 	for _, p := range snap.own {
 		before := p.mode + " " + p.base
