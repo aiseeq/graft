@@ -375,10 +375,11 @@ func (a *App) replaceOwnFile(repo *gitx.Repo, p ownPath) (bool, error) {
 
 // swapWorkTreeFile replaces the file at full with content, through a file
 // beside it renamed over it, only if holds says the file still holds what
-// graft expects. All else is done first, so that only the comparison stands
-// between the read and the rename: git has no lock on work tree files, and a
-// change another writer makes in that short window is lost, as under git
-// checkout.
+// graft expects. holds may run git and its filters; the file is then read
+// again, and only if its bytes are still the ones holds judged is it renamed
+// over, with nothing between that comparison and the rename: git has no lock
+// on work tree files, and a change another writer makes in that short window
+// is lost, as under git checkout.
 func (a *App) swapWorkTreeFile(path, full string, content []byte, perm os.FileMode, holds func([]byte) (bool, error)) (bool, error) {
 	tmp, err := os.CreateTemp(filepath.Dir(full), ".graft-"+filepath.Base(full)+"-*")
 	if err != nil {
@@ -401,6 +402,13 @@ func (a *App) swapWorkTreeFile(path, full string, content []byte, perm os.FileMo
 		err = nil
 	}
 	if err != nil || !same {
+		return false, errors.Join(err, os.Remove(tmp.Name()))
+	}
+	again, err := os.ReadFile(full)
+	if err != nil || !bytes.Equal(again, now) {
+		if errors.Is(err, os.ErrNotExist) {
+			err = nil
+		}
 		return false, errors.Join(err, os.Remove(tmp.Name()))
 	}
 	if err := os.Rename(tmp.Name(), full); err != nil {

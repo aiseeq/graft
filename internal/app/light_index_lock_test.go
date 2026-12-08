@@ -212,3 +212,86 @@ func TestReleaseRefusalWorkTreeEditBeforeSwapIsKept(t *testing.T) {
 		t.Fatalf("stderr=%q, want the work tree named", stderr.String())
 	}
 }
+
+const indexLockPanic = "synthetic panic under the index lock"
+
+// panicking runs fn and gives what it panicked with, nil when it returned.
+func panicking(fn func()) (recovered any) {
+	defer func() { recovered = recover() }()
+	fn()
+	return nil
+}
+
+// checkIndexLockGivenUp: after a panic under the lock the index lock is gone
+// and git can stage again.
+func checkIndexLockGivenUp(t *testing.T, root string, recovered any, git func(...string) string) {
+	t.Helper()
+	if recovered != indexLockPanic {
+		t.Fatalf("recovered %v, want the panic to go on", recovered)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".git", "index.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("index.lock after the panic: %v, want it removed", err)
+	}
+	writeLightFile(t, root, "after.txt", "after\n")
+	git("add", "after.txt")
+}
+
+// TestLightCommitPanicUnderIndexLockGivesLockUp: a panic while a light commit
+// holds the index lock, after HEAD moved, gives the lock up and goes on.
+func TestLightCommitPanicUnderIndexLockGivesLockUp(t *testing.T) {
+	root, git := newVersionedLightRepo(t)
+	writeLightFile(t, root, "tracked.txt", "work\n")
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Command: "commit"}
+	app.inIndexLock = func(*gitx.Repo) error { panic(indexLockPanic) }
+	recovered := panicking(func() { _ = lightCommit(app, "feat: PROJ-123 work") })
+	checkIndexLockGivenUp(t, root, recovered, git)
+	if got := git("show", "HEAD:tracked.txt"); got != "work" {
+		t.Fatalf("HEAD:tracked.txt=%q, want the commit made", got)
+	}
+}
+
+// TestReleaseRefusalPanicUnderIndexLockGivesLockUp: the same for a refused
+// release taking its bump back.
+func TestReleaseRefusalPanicUnderIndexLockGivesLockUp(t *testing.T) {
+	f := fileReleaseFixture(t)
+	app := &App{Dir: f.work, Stdout: io.Discard, Stderr: io.Discard}
+	app.inIndexLock = func(*gitx.Repo) error { panic(indexLockPanic) }
+	recovered := panicking(func() { _ = refusedRelease(app) })
+	checkIndexLockGivenUp(t, f.work, recovered, func(args ...string) string { return f.git(f.work, args...) })
+}
+
+// TestLightCommitWorkTreeEditDuringCleanFilterIsKept: a work tree edit made
+// while git's clean filter judges the version file, which runs when the file's
+// bytes differ from what checkout writes, stays: the file is read again right
+// before the rename.
+func TestLightCommitWorkTreeEditDuringCleanFilterIsKept(t *testing.T) {
+	root, git := newVersionedLightRepo(t)
+	writeLightFile(t, root, "tracked.txt", "work\n")
+	dir := t.TempDir()
+	mark := filepath.Join(dir, "mark")
+	script := filepath.Join(dir, "clean.sh")
+	writeLightFile(t, dir, "clean.sh", "if [ -f '"+mark+"' ]; then rm -f '"+mark+"'; printf '1.0.9\\n' > '"+filepath.Join(root, "VERSION")+"'; fi\nexec tr -d '\\r'\n")
+	git("config", "filter.probe.clean", "sh '"+script+"'")
+	writeLightFile(t, root, ".git/info/attributes", "VERSION filter=probe\n")
+	var stderr bytes.Buffer
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: &stderr, Command: "commit"}
+	app.beforeWorkTreeSwap = func(path string) {
+		if path != "VERSION" {
+			return
+		}
+		// Bytes checkout would not write, which clean to the base: graft
+		// asks the filter, and the filter's run is the window.
+		writeLightFile(t, root, "VERSION", "1.0.0\r\n")
+		writeLightFile(t, dir, "mark", "")
+	}
+	if err := lightCommit(app, "feat: PROJ-123 work"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mark); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the clean filter never ran in the window: %v", err)
+	}
+	checkVersionAt(t, root, git, "1.0.1", "1.0.1", "1.0.9")
+	if !strings.Contains(stderr.String(), "graft: VERSION: HEAD has graft's new version, the work tree keeps") {
+		t.Fatalf("stderr=%q, want the work tree named", stderr.String())
+	}
+}

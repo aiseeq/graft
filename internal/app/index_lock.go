@@ -59,7 +59,19 @@ func (a *App) withLiveIndex(repo *gitx.Repo, fn func(locked *gitx.Repo) (bool, e
 	if err != nil {
 		return err
 	}
+	// A panic in fn, or a goroutine exit, still gives the lock up, and the
+	// panic goes on: a lock left behind would refuse every later git.
+	settled := false
+	defer func() {
+		if settled {
+			return
+		}
+		if err := releaseIndexLock(lock, lockPath); err != nil {
+			a.warn("%v", err)
+		}
+	}()
 	data, changed, err := a.runOnIndexCopy(repo, live, fn)
+	settled = true
 	if err != nil || !changed {
 		return errors.Join(err, releaseIndexLock(lock, lockPath))
 	}
