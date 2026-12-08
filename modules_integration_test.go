@@ -244,21 +244,28 @@ func TestCommitRaisesOwnModulesToTheirLatest(t *testing.T) {
 	}
 }
 
-// TestGateRaisesOwnModules: graft gate run by hand checks what a commit
-// would: the own modules at their latest, left raised in the work tree.
-func TestGateRaisesOwnModules(t *testing.T) {
+// TestReleaseRaisesOwnModules: release gates the raised own modules and
+// leaves the dependency raise in its own commit before tagging.
+func TestReleaseRaisesOwnModules(t *testing.T) {
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
 	f.write(".graft.yaml", strings.Replace(f.read(".graft.yaml"), "gate:\n", "tools:\n  fake: {go_install: "+ownLib+"/cmd/fake@v0.1.0}\ngate:\n", 1))
-	out, code := f.graft("", "gate")
+	f.mustPlainCommit("test: configure release")
+	out, code := f.graft("", "release", "--minor")
 	if code != 0 {
-		t.Fatalf("gate: exit %d\n%s", code, out)
+		t.Fatalf("release: exit %d\n%s", code, out)
 	}
 	if !strings.Contains(out, "graft: warning: tool fake pins our module "+ownLib+"/cmd/fake; remove @vX… from go_install in .graft.yaml; modules.latest keeps our tools at the latest version") {
-		t.Errorf("gate lacks tool pin warning:\n%s", out)
+		t.Errorf("release lacks tool pin warning:\n%s", out)
 	}
-	if line := requireLine(t, f.read("go.mod"), ownLib); !strings.HasSuffix(line, " v0.2.0") {
-		t.Errorf("go.mod after the gate: %q", line)
+	if line := requireLine(t, f.git("show", "HEAD^:go.mod"), ownLib); !strings.HasSuffix(line, " v0.2.0") {
+		t.Errorf("go.mod in the raised dependency commit: %q", line)
+	}
+	if got := f.git("show", "--name-only", "--format=", "HEAD^1"); !strings.Contains(got, "go.mod") {
+		t.Errorf("dependency raise commit files:\n%s", got)
+	}
+	if got := f.git("show", "--name-only", "--format=", "HEAD"); strings.Contains(got, "go.mod") {
+		t.Errorf("release commit includes module files:\n%s", got)
 	}
 }
 
@@ -706,12 +713,17 @@ gate: []
 		t.Fatal(err)
 	}
 	f.git("checkout", "-q", "-b", "trunk-again")
-	f.write(".graft.yaml", "schema: 1\nversion: {mode: none}\ngate: []\n")
+	f.write(".graft.yaml", "schema: 1\nversion: {mode: file}\ngate: []\n")
+	f.write("VERSION", "1.0.0\n")
+	f.mustPlainCommit("test: prepare release without npm")
 	saved := f.env
 	f.env = append(slices.Clone(f.env), "PATH="+onlyGit)
-	out, code = f.graft("", "gate")
+	out, code = f.graft("", "release", "--patch")
 	f.env = saved
-	if code == 0 || !strings.Contains(out, "npm is required to raise @scope/shared v0.1.0 -> v0.2.0") {
-		t.Errorf("gate without npm: exit %d\n%s", code, out)
+	if code != 0 || !strings.Contains(out, "modules not raised:") || !strings.Contains(out, "npm is required to raise @scope/shared v0.1.0 -> v0.2.0") {
+		t.Errorf("release without npm: exit %d\n%s", code, out)
+	}
+	if !strings.Contains(f.read("package.json"), "#v0.1.0") {
+		t.Errorf("release without npm changed package.json:\n%s", f.read("package.json"))
 	}
 }

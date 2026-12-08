@@ -291,6 +291,15 @@ func (a *App) Release(ctx context.Context, opts ReleaseOptions) error {
 
 func (a *App) releaseGitTag(ctx context.Context, repo *gitx.Repo, cfg *config.Config, opts ReleaseOptions) error {
 	err := releaseAuthorsThen(repo, cfg, func() error {
+		if err := a.withLock(ctx, repoLock(repo), cfg, "graft release", func() error {
+			remotes, err := pushRemotes(repo, cfg)
+			if err != nil {
+				return err
+			}
+			return requirePublished(repo, remotes)
+		}); err != nil {
+			return err
+		}
 		if err := a.raiseModulesBeforeGate(ctx, repo, cfg, false); err != nil {
 			return err
 		}

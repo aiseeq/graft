@@ -330,21 +330,24 @@ func TestReleaseFileEdges(t *testing.T) {
 	})
 }
 
-// TestReleaseFileKeepsModules: the release commit carries the version files
-// only; the next graft commit raises the project's own modules.
+// TestReleaseFileKeepsModules: release raises and gates the project's own
+// modules in a separate commit before the version-only release commit.
 func TestReleaseFileKeepsModules(t *testing.T) {
 	skipGoToolchainInShort(t)
-	f := modulesRepo(t, modulesProxy(t), latestConfig, "Old")
+	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
 	f.mustPlainCommit("chore: module sums")
 	out := f.mustGraft("release", "--minor")
-	if strings.Contains(out, " -> v0.2.0") {
-		t.Errorf("release raised modules:\n%s", out)
+	if !strings.Contains(out, ownLib+" v0.1.0 -> v0.2.0") {
+		t.Errorf("release did not report the module raise:\n%s", out)
 	}
-	if line := requireLine(t, f.git("show", "HEAD:go.mod"), ownLib); !strings.HasSuffix(line, " v0.1.0") {
-		t.Errorf("released go.mod: %q", line)
+	if line := requireLine(t, f.git("show", "HEAD^:go.mod"), ownLib); !strings.HasSuffix(line, " v0.2.0") {
+		t.Errorf("raised go.mod before release commit: %q", line)
 	}
 	if got := f.git("show", "--name-only", "--format=", "HEAD"); strings.Contains(got, "go.mod") {
 		t.Errorf("release commit files:\n%s", got)
+	}
+	if got := f.git("show", "--name-only", "--format=", "HEAD^1"); !strings.Contains(got, "go.mod") {
+		t.Errorf("separate raise commit files:\n%s", got)
 	}
 }
 
