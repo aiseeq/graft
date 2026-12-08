@@ -1127,10 +1127,12 @@ the full gate is `graft gate`, and also runs as part of `graft install` and
    a lock another git holds for more than a few seconds leaves the index as it
    was, with a line saying so (the commit stays made). Git has no lock on work
    tree files: graft judges a file, through git's filters where its bytes
-   differ, then reads it again and renames its new content over it only if
-   the bytes are still the ones judged, with no other process run in between;
-   only a change written between that last read and the rename is lost, as
-   under `git checkout`. The message is kept verbatim: `$`, quotes,
+   differ, then reads it again without following a symbolic link and renames
+   its new content over it only if its type, permissions and bytes are still
+   the ones judged, with no other process run in between; a file turned into
+   a link, given other permissions or edited stays, with the line above. Only
+   a change made between that last read and the rename is lost, as under
+   `git checkout`. The message is kept verbatim: `$`, quotes,
    backticks and lines starting with `#` survive. When the branch name contains
    a work item key (`ticket.pattern`) and the message does not mention it yet,
    the key is added as a paragraph of its own, before a closing trailer block

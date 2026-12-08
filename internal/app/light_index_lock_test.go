@@ -295,3 +295,85 @@ func TestLightCommitWorkTreeEditDuringCleanFilterIsKept(t *testing.T) {
 		t.Fatalf("stderr=%q, want the work tree named", stderr.String())
 	}
 }
+
+// TestLightCommitWorkTreeTypeOrModeChangeBeforeSwapIsKept: a version file
+// another writer turns into a symbolic link to the same bytes, or makes
+// executable, after graft saw it and before the rename, stays as that writer
+// left it, and one line names it.
+func TestLightCommitWorkTreeTypeOrModeChangeBeforeSwapIsKept(t *testing.T) {
+	for _, kind := range []string{"symlink", "executable"} {
+		t.Run(kind, func(t *testing.T) {
+			root, git := newVersionedLightRepo(t)
+			writeLightFile(t, root, "tracked.txt", "work\n")
+			full := filepath.Join(root, "VERSION")
+			var stderr bytes.Buffer
+			app := &App{Dir: root, Stdout: io.Discard, Stderr: &stderr, Command: "commit"}
+			app.beforeWorkTreeSwap = func(path string) {
+				if path != "VERSION" {
+					return
+				}
+				if kind == "executable" {
+					if err := os.Chmod(full, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				writeLightFile(t, root, "target", "1.0.0\n")
+				if err := os.Remove(full); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("target", full); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := lightCommit(app, "feat: PROJ-123 work"); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Lstat(full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "symlink" && info.Mode()&os.ModeSymlink == 0 {
+				t.Errorf("the late symbolic link was lost: mode %v", info.Mode())
+			}
+			if kind == "executable" && info.Mode().Perm() != 0o755 {
+				t.Errorf("the late executable bit was lost: mode %v", info.Mode())
+			}
+			checkVersionAt(t, root, git, "1.0.1", "1.0.1", "1.0.0")
+			if !strings.Contains(stderr.String(), "graft: VERSION: HEAD has graft's new version, the work tree keeps") {
+				t.Errorf("stderr=%q, want the work tree named", stderr.String())
+			}
+		})
+	}
+}
+
+// TestLightAmendIndexLockHeldLeavesIndexAndSays: an amend meeting an index
+// lock another git holds through the wait leaves the index as it was and says
+// so; the amended commit stays made.
+func TestLightAmendIndexLockHeldLeavesIndexAndSays(t *testing.T) {
+	root, git := newVersionedLightRepo(t)
+	git("commit", "--allow-empty", "-m", "work")
+	writeLightFile(t, root, "tracked.txt", "amended\n")
+	saved := indexLockWait
+	indexLockWait = 100 * time.Millisecond
+	t.Cleanup(func() { indexLockWait = saved })
+	lockPath := filepath.Join(root, ".git", "index.lock")
+	var stderr bytes.Buffer
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: &stderr, Command: "amend"}
+	app.beforeLightRef = func(*gitx.Repo) error { return os.WriteFile(lockPath, nil, 0o600) }
+	if err := app.Amend(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if got := git("show", "HEAD:tracked.txt"); got != "amended" {
+		t.Fatalf("HEAD:tracked.txt=%q, want the amend made", got)
+	}
+	if got := git("show", ":tracked.txt"); got != "before" {
+		t.Fatalf("index tracked.txt=%q, want the index left as it was", got)
+	}
+	if !strings.Contains(stderr.String(), "the index is left as it was: "+lockPath+" is held by another git process") {
+		t.Fatalf("stderr=%q, want the held index lock named", stderr.String())
+	}
+}

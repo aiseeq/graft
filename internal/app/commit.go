@@ -1364,11 +1364,11 @@ func (a *App) takeBackWorkTreeFile(root, path string, saved, written []byte) (bo
 	if target, err := filepath.EvalSymlinks(full); err == nil {
 		full = target
 	}
-	info, err := os.Stat(full)
+	info, err := os.Lstat(full)
 	if err != nil {
 		return false, fmt.Errorf("reading %s: %w", path, err)
 	}
-	return a.swapWorkTreeFile(path, full, saved, info.Mode().Perm(), func(now []byte) (bool, error) {
+	return a.swapWorkTreeFile(path, full, saved, info.Mode(), func(now []byte) (bool, error) {
 		return bytes.Equal(now, written), nil
 	})
 }

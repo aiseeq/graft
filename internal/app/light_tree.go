@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/version"
@@ -360,7 +363,7 @@ func (a *App) replaceOwnFile(repo *gitx.Repo, p ownPath) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return a.swapWorkTreeFile(p.path, full, []byte(content), info.Mode().Perm(), func(now []byte) (bool, error) {
+	return a.swapWorkTreeFile(p.path, full, []byte(content), info.Mode(), func(now []byte) (bool, error) {
 		if bytes.Equal(now, []byte(base)) {
 			return true, nil
 		}
@@ -374,45 +377,68 @@ func (a *App) replaceOwnFile(repo *gitx.Repo, p ownPath) (bool, error) {
 }
 
 // swapWorkTreeFile replaces the file at full with content, through a file
-// beside it renamed over it, only if holds says the file still holds what
-// graft expects. holds may run git and its filters; the file is then read
-// again, and only if its bytes are still the ones holds judged is it renamed
-// over, with nothing between that comparison and the rename: git has no lock
-// on work tree files, and a change another writer makes in that short window
-// is lost, as under git checkout.
-func (a *App) swapWorkTreeFile(path, full string, content []byte, perm os.FileMode, holds func([]byte) (bool, error)) (bool, error) {
+// beside it renamed over it, only if the file still has mode, its type and
+// permissions as graft saw them, and holds says it still holds what graft
+// expects. holds may run git and its filters; the file is then read again,
+// without following a symbolic link, and only if its type, permissions and
+// bytes are still the ones holds judged is it renamed over, with nothing
+// between that comparison and the rename: git has no lock on work tree files,
+// and a change another writer makes in that short window is lost, as under
+// git checkout.
+func (a *App) swapWorkTreeFile(path, full string, content []byte, mode os.FileMode, holds func([]byte) (bool, error)) (bool, error) {
 	tmp, err := os.CreateTemp(filepath.Dir(full), ".graft-"+filepath.Base(full)+"-*")
 	if err != nil {
 		return false, fmt.Errorf("a new %s beside it: %w", path, err)
 	}
 	_, writeErr := tmp.Write(content)
 	closeErr := tmp.Close()
-	chmodErr := os.Chmod(tmp.Name(), perm)
+	chmodErr := os.Chmod(tmp.Name(), mode.Perm())
 	if err := errors.Join(writeErr, closeErr, chmodErr); err != nil {
 		return false, errors.Join(err, os.Remove(tmp.Name()))
 	}
 	if a.beforeWorkTreeSwap != nil {
 		a.beforeWorkTreeSwap(path)
 	}
-	now, err := os.ReadFile(full)
-	same := err == nil
-	if same {
+	now, same, err := readUnchanged(full, mode)
+	if err == nil && same {
 		same, err = holds(now)
-	} else if errors.Is(err, os.ErrNotExist) {
-		err = nil
+	}
+	if err == nil && same {
+		var again []byte
+		again, same, err = readUnchanged(full, mode)
+		same = same && bytes.Equal(again, now)
 	}
 	if err != nil || !same {
-		return false, errors.Join(err, os.Remove(tmp.Name()))
-	}
-	again, err := os.ReadFile(full)
-	if err != nil || !bytes.Equal(again, now) {
-		if errors.Is(err, os.ErrNotExist) {
-			err = nil
-		}
 		return false, errors.Join(err, os.Remove(tmp.Name()))
 	}
 	if err := os.Rename(tmp.Name(), full); err != nil {
 		return false, errors.Join(err, os.Remove(tmp.Name()))
 	}
 	return true, nil
+}
+
+// readUnchanged reads the file at full without following a symbolic link and
+// says whether it is still there with mode, its type and permissions; a path
+// gone or turned into a link is not unchanged, and not an error.
+func readUnchanged(full string, mode os.FileMode) ([]byte, bool, error) {
+	file, err := os.OpenFile(full, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ELOOP) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("reading %s: %w", full, err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, false, fmt.Errorf("reading %s: %w", full, err)
+	}
+	if info.Mode() != mode {
+		return nil, false, nil
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil, false, fmt.Errorf("reading %s: %w", full, err)
+	}
+	return data, true, nil
 }
