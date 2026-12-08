@@ -138,7 +138,11 @@ func (a *App) commitAmendCapture(ctx context.Context, repo *gitx.Repo, cfg *conf
 		return err
 	}
 	a.takeCommitPaths(repo, capture.snap)
-	a.printf("amended the last commit, now %s (not pushed)", gitx.Short(strings.TrimSpace(previousHead)))
+	amended, err := repo.Git("rev-parse", "--short", "HEAD")
+	if err != nil {
+		return err
+	}
+	a.printf("amended the last commit, now %s (not pushed)", strings.TrimSpace(amended))
 	if a.lightStats != nil {
 		a.lightStats.mark("commit")
 	}

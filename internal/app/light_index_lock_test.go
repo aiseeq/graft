@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -375,5 +376,157 @@ func TestLightAmendIndexLockHeldLeavesIndexAndSays(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "the index is left as it was: "+lockPath+" is held by another git process") {
 		t.Fatalf("stderr=%q, want the held index lock named", stderr.String())
+	}
+}
+
+// TestLightCommitWorkTreeKindChangeDuringCleanFilterIsKept: a mode change or
+// a symbolic link another writer makes while git's clean filter judges the
+// version file, between graft's first and last read, stays: the last read
+// checks the file's type and permissions, not its bytes alone.
+func TestLightCommitWorkTreeKindChangeDuringCleanFilterIsKept(t *testing.T) {
+	for _, kind := range []string{"chmod", "symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			root, git := newVersionedLightRepo(t)
+			writeLightFile(t, root, "tracked.txt", "work\n")
+			dir := t.TempDir()
+			mark := filepath.Join(dir, "mark")
+			full := filepath.Join(root, "VERSION")
+			act := "chmod 755 '" + full + "'"
+			if kind == "symlink" {
+				act = "printf '1.0.0\\r\\n' > '" + filepath.Join(root, "real") + "'; rm -f '" + full + "'; ln -s real '" + full + "'"
+			}
+			writeLightFile(t, dir, "clean.sh", "if [ -f '"+mark+"' ]; then rm -f '"+mark+"'; "+act+"; fi\nexec tr -d '\\r'\n")
+			git("config", "filter.probe.clean", "sh '"+filepath.Join(dir, "clean.sh")+"'")
+			writeLightFile(t, root, ".git/info/attributes", "VERSION filter=probe\n")
+			var stderr bytes.Buffer
+			app := &App{Dir: root, Stdout: io.Discard, Stderr: &stderr, Command: "commit"}
+			app.beforeWorkTreeSwap = func(path string) {
+				if path != "VERSION" {
+					return
+				}
+				// Bytes that clean to the base: graft asks the filter.
+				writeLightFile(t, root, "VERSION", "1.0.0\r\n")
+				writeLightFile(t, dir, "mark", "")
+			}
+			if err := lightCommit(app, "feat: PROJ-123 work"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(mark); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the clean filter never ran in the window: %v", err)
+			}
+			info, err := os.Lstat(full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "chmod" && info.Mode().Perm() != 0o755 {
+				t.Errorf("the mode set during the filter was lost: %v", info.Mode())
+			}
+			if kind == "symlink" && info.Mode()&os.ModeSymlink == 0 {
+				t.Errorf("the link made during the filter was lost: %v", info.Mode())
+			}
+			if !strings.Contains(stderr.String(), "graft: VERSION: HEAD has graft's new version, the work tree keeps") {
+				t.Errorf("stderr=%q, want the work tree named", stderr.String())
+			}
+		})
+	}
+}
+
+// TestLightCommitWorkTreeMadeUnreadableBeforeSwapIsKept: a version file
+// another writer makes unreadable before the swap stays, with the same line
+// as any other change, not an error.
+func TestLightCommitWorkTreeMadeUnreadableBeforeSwapIsKept(t *testing.T) {
+	root, git := newVersionedLightRepo(t)
+	writeLightFile(t, root, "tracked.txt", "work\n")
+	full := filepath.Join(root, "VERSION")
+	var stderr bytes.Buffer
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: &stderr, Command: "commit"}
+	app.beforeWorkTreeSwap = func(path string) {
+		if path != "VERSION" {
+			return
+		}
+		if err := os.Chmod(full, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := lightCommit(app, "feat: PROJ-123 work"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0 {
+		t.Errorf("the mode another writer set was lost: %v", info.Mode())
+	}
+	if got := git("show", "HEAD:VERSION"); got != "1.0.1" {
+		t.Errorf("HEAD:VERSION=%q, want 1.0.1", got)
+	}
+	want := "graft: VERSION: HEAD has graft's new version, the work tree keeps another change made meanwhile; left as it is\n"
+	if !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr=%q, want %q", stderr.String(), want)
+	}
+}
+
+// TestReleaseRefusalFIFOBeforeTakeBackIsKept: a version file another writer
+// replaces with a FIFO before a refused release takes its bump back is left
+// unread: graft does not wait on it while it holds the index lock.
+func TestReleaseRefusalFIFOBeforeTakeBackIsKept(t *testing.T) {
+	f := fileReleaseFixture(t)
+	full := filepath.Join(f.work, "VERSION")
+	var stderr bytes.Buffer
+	app := &App{Dir: f.work, Stdout: io.Discard, Stderr: &stderr}
+	app.runCommitGate = func(context.Context, *gitx.Repo, *config.Config, string, string) error {
+		if err := os.Remove(full); err != nil {
+			return err
+		}
+		if err := syscall.Mkfifo(full, 0o600); err != nil {
+			return err
+		}
+		return errors.New("synthetic red gate")
+	}
+	done := make(chan error, 1)
+	go func() { done <- app.Release(context.Background(), ReleaseOptions{Level: version.Patch, Patch: true}) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the release went through a red gate")
+		}
+	case <-time.After(20 * time.Second):
+		// A writer lets graft's read of the FIFO end, so the test ends too.
+		if w, err := os.OpenFile(full, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = w.Close()
+		}
+		<-done
+		t.Fatal("the release waited on the FIFO under the index lock")
+	}
+	if info, err := os.Lstat(full); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		t.Errorf("the FIFO was not left: %v %v", info, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.work, ".git", "index.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("index.lock after the release: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "graft: VERSION: the bump was not taken back, the work tree keeps") {
+		t.Errorf("stderr=%q, want the work tree named", stderr.String())
+	}
+}
+
+// TestLightAmendLineNamesNewHead: the amend's line names the commit HEAD is
+// now, not the one it replaced.
+func TestLightAmendLineNamesNewHead(t *testing.T) {
+	root, git := newVersionedLightRepo(t)
+	git("commit", "--allow-empty", "-m", "work")
+	old := git("rev-parse", "--short", "HEAD")
+	writeLightFile(t, root, "tracked.txt", "amended\n")
+	var stdout bytes.Buffer
+	app := &App{Dir: root, Stdout: &stdout, Stderr: io.Discard, Command: "amend"}
+	if err := app.Amend(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	now := git("rev-parse", "--short", "HEAD")
+	if now == old {
+		t.Fatalf("HEAD stayed %s", old)
+	}
+	if want := "amended the last commit, now " + now + " (not pushed)"; !strings.Contains(stdout.String(), want) {
+		t.Errorf("stdout=%q, want %q", stdout.String(), want)
 	}
 }

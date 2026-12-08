@@ -1349,24 +1349,33 @@ func (a *App) takeBackVersionFile(locked *gitx.Repo, backup *version.Backup, pat
 // takeBackWorkTreeFile puts saved back over the work tree file at path if it
 // still holds written, what the bump wrote; it says whether the file now
 // holds saved. A version target that is a symbolic link is written through.
+// It runs under the index lock: a path that is not a regular file, a FIFO
+// another writer put there say, is left unread, as one changed meanwhile.
 func (a *App) takeBackWorkTreeFile(root, path string, saved, written []byte) (bool, error) {
 	full := filepath.Join(root, filepath.FromSlash(path))
-	now, err := os.ReadFile(full)
+	target, err := filepath.EvalSymlinks(full)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case err == nil:
+		full = target
+	}
+	info, err := os.Lstat(full)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("reading %s: %w", path, err)
 	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	now, same, err := readUnchanged(full, info.Mode())
+	if err != nil || !same {
+		return false, err
+	}
 	if bytes.Equal(now, saved) {
 		return true, nil
-	}
-	if target, err := filepath.EvalSymlinks(full); err == nil {
-		full = target
-	}
-	info, err := os.Lstat(full)
-	if err != nil {
-		return false, fmt.Errorf("reading %s: %w", path, err)
 	}
 	return a.swapWorkTreeFile(path, full, saved, info.Mode(), func(now []byte) (bool, error) {
 		return bytes.Equal(now, written), nil

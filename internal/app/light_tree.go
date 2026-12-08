@@ -419,11 +419,23 @@ func (a *App) swapWorkTreeFile(path, full string, content []byte, mode os.FileMo
 
 // readUnchanged reads the file at full without following a symbolic link and
 // says whether it is still there with mode, its type and permissions; a path
-// gone or turned into a link is not unchanged, and not an error.
+// gone, turned into a link or made unreadable by a new mode is not unchanged,
+// and not an error.
 func readUnchanged(full string, mode os.FileMode) ([]byte, bool, error) {
 	file, err := os.OpenFile(full, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ELOOP) {
 		return nil, false, nil
+	}
+	if errors.Is(err, os.ErrPermission) {
+		info, statErr := os.Lstat(full)
+		switch {
+		case errors.Is(statErr, os.ErrNotExist):
+			return nil, false, nil
+		case statErr != nil:
+			return nil, false, fmt.Errorf("reading %s: %w", full, statErr)
+		case info.Mode() != mode:
+			return nil, false, nil
+		}
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("reading %s: %w", full, err)
