@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -265,6 +266,10 @@ func noCloneReason(repo *gitx.Repo) (string, error) {
 // them away mid-build. Its directory has the tree's name: a build may read
 // it.
 func cloneHead(ctx context.Context, repo *gitx.Repo, head string) (root string, owner *os.File, remove func() error, err error) {
+	return cloneHeadWithGit(ctx, repo, head, runCloneGit)
+}
+
+func cloneHeadWithGit(ctx context.Context, repo *gitx.Repo, head string, runGit func(context.Context, string, ...string) error) (root string, owner *os.File, remove func() error, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, nil, err
 	}
@@ -293,12 +298,14 @@ func cloneHead(ctx context.Context, repo *gitx.Repo, head string) (root string, 
 	// No hooks: a global core.hooksPath would run them on the checkout.
 	noHooks := []string{"-c", "core.hooksPath=" + os.DevNull}
 	clone := func(how string) error {
-		_, err := gitx.InOther(parent, nil, append(noHooks, "clone", "--quiet", how, "--no-checkout", "--", repo.Root, root)...)
-		return err
+		return runGit(ctx, parent, append(noHooks, "clone", "--quiet", how, "--no-checkout", "--", repo.Root, root)...)
 	}
 	// Hard links where they can be; another file system (a tmpfs TMPDIR)
 	// refuses them, and git does not copy instead on its own.
 	if linkErr := clone("--local"); linkErr != nil {
+		if err := ctx.Err(); err != nil {
+			return "", nil, nil, errors.Join(linkErr, remove())
+		}
 		if err := os.RemoveAll(root); err != nil {
 			return "", nil, nil, errors.Join(linkErr, err, remove())
 		}
@@ -306,10 +313,37 @@ func cloneHead(ctx context.Context, repo *gitx.Repo, head string) (root string, 
 			return "", nil, nil, errors.Join(linkErr, err, remove())
 		}
 	}
-	if _, err := gitx.InOther(root, nil, append(noHooks, "checkout", "--quiet", "--detach", head)...); err != nil {
+	if err := runGit(ctx, root, append(noHooks, "checkout", "--quiet", "--detach", head)...); err != nil {
 		return "", nil, nil, errors.Join(err, remove())
 	}
 	return root, owner, remove, nil
+}
+
+func runCloneGit(ctx context.Context, dir string, args ...string) error {
+	return runCloneGitStarted(ctx, dir, nil, args...)
+}
+
+func runCloneGitStarted(ctx context.Context, dir string, started func(*exec.Cmd), args ...string) error {
+	drop, err := gitx.LocalEnvVars()
+	if err != nil {
+		return fmt.Errorf("listing git environment variables: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	cmd.Env = gitx.Without(os.Environ(), drop)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return &gitx.Error{Args: args, Stderr: stderr.String(), Err: err}
+	}
+	if started != nil {
+		started(cmd)
+	}
+	if err := cmd.Wait(); err != nil {
+		err = errors.Join(err, ctx.Err())
+		return &gitx.Error{Args: args, Stderr: stderr.String(), Err: err}
+	}
+	return nil
 }
 
 // sweepClones removes the clean clones of grafts that died with them: their

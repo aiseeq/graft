@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -311,6 +313,27 @@ func TestInstallGateCacheIgnoredForInstallGraph(t *testing.T) {
 	}
 }
 
+func TestInstallGateNestedInstallDoesNotRecurseBeforeRedGate(t *testing.T) {
+	t.Setenv(loadgate.ProcEnv, t.TempDir())
+	configText := withGate(installConfig, "true")
+	configText = strings.Replace(configText, "\ntasks:", "\n  - task: install\n  - sh: exit 1\ntasks:", 1)
+	root, _, _, _ := snapshotProject(t, map[string]string{".graft.yaml": configText})
+	cfg, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRunner(root, cfg, &strings.Builder{}, &strings.Builder{})
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	err = errors.Join(r.Run(ctx, "install", nil), r.Close())
+	if err == nil || !strings.Contains(err.Error(), "gate") {
+		t.Fatalf("red gate after nested install = %v, want gate failure (and bounded recursion check)", err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("nested install recursed until the test deadline: %v", err)
+	}
+}
+
 func TestInstallGateNestedTaskDoesNotRecurseAndRedGateRefusesInstall(t *testing.T) {
 	t.Setenv(loadgate.ProcEnv, t.TempDir())
 	count := filepath.Join(t.TempDir(), "gate-count")
@@ -458,6 +481,58 @@ func TestCloneHeadCanceledBeforeCreatingClone(t *testing.T) {
 	cancel()
 	if _, _, _, err := cloneHead(ctx, repo, "HEAD"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cloneHead = %v, want context.Canceled", err)
+	}
+}
+
+func TestCloneHeadCanceledAfterCloneStartsRemovesPartialClone(t *testing.T) {
+	root, _, tmp, _ := snapshotProject(t, nil)
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeBin := t.TempDir()
+	writeFile(t, filepath.Join(fakeBin, "git"), "#!/bin/sh\nexec sleep 60\n")
+	if err := os.Chmod(filepath.Join(fakeBin, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	guardKilled := make(chan struct{})
+	var guard *time.Timer
+	_, _, _, err = cloneHeadWithGit(ctx, repo, "HEAD", func(ctx context.Context, dir string, args ...string) error {
+		if slices.Contains(args, "clone") {
+			return runCloneGitStarted(ctx, dir, func(cmd *exec.Cmd) {
+				close(started)
+				cancel()
+				guard = time.AfterFunc(2*time.Second, func() {
+					close(guardKilled)
+					_ = cmd.Process.Kill()
+				})
+			}, args...)
+		}
+		return errors.New("unexpected git command after cancellation")
+	})
+	if guard != nil {
+		guard.Stop()
+	}
+	select {
+	case <-guardKilled:
+		t.Fatal("clone command did not stop when its context was canceled")
+	default:
+	}
+	select {
+	case <-started:
+	default:
+		t.Fatal("clone command did not start")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cloneHead = %v, want context.Canceled", err)
+	}
+	left, readErr := filepath.Glob(filepath.Join(tmp, clonePattern+"*"))
+	if readErr != nil || len(left) != 0 {
+		t.Fatalf("partial clone directories = %q, err %v", left, readErr)
 	}
 }
 
