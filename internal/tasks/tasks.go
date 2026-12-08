@@ -5587,7 +5587,8 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 	}
 	// A deploy that starts after this scan sees each local atomic replacement
 	// whole; host copies use rsync's atomic file replacement too. A deploy
-	// confirmed meanwhile waits until replacing is released.
+	// confirmed meanwhile waits until replacing is released, once the host
+	// copies are done too, failed or not.
 	// Every file is installed here before any host: a host down does not
 	// leave the rest of them old here.
 	for _, candidate := range candidates {
@@ -5595,10 +5596,11 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 			return errors.Join(err, replacing())
 		}
 	}
-	if err := replacing(); err != nil {
-		return fmt.Errorf("install: releasing the install marker: %w", err)
+	err = r.copyInstallToHosts(ctx, hosts, candidates)
+	if releaseErr := replacing(); releaseErr != nil {
+		err = errors.Join(err, fmt.Errorf("install: releasing the install marker: %w", releaseErr))
 	}
-	return r.copyInstallToHosts(ctx, hosts, candidates)
+	return err
 }
 
 func (r *Runner) copyInstallToHosts(ctx context.Context, hosts []string, candidates []installCandidate) error {

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/lock"
@@ -24,6 +25,7 @@ const (
 	// graft reads every file under pattern as a deployment and would refuse
 	// one of another shape.
 	confirmPattern = "confirm.*.reserve"
+	runningPattern = "running.*.reserve"
 	installPattern = "install.*.reserve"
 	directory      = "deploys"
 )
@@ -143,7 +145,8 @@ type confirmation struct {
 }
 
 // replacement is an install from its last look at the deployments until
-// its last local write: a deployment confirmed meanwhile waits for it.
+// its last write, here and on the install hosts: a deployment confirmed
+// meanwhile waits for it.
 type replacement struct {
 	What  string    `json:"what"`
 	Since time.Time `json:"since"`
@@ -152,6 +155,13 @@ type replacement struct {
 // afterReplacementMark runs between marking a replacement and the scan that
 // decides it: a test ends a confirmation there.
 var afterReplacementMark = func() {}
+
+// running holds the releases of this process's running marks: a process
+// that confirmed runs steps until it exits, and its marks go with it.
+var running struct {
+	sync.Mutex
+	releases []func() error
+}
 
 // chain is the identities of the deployments this process runs in.
 func chain() []string {
@@ -167,10 +177,13 @@ func chain() []string {
 // Confirm runs confirm, which waits for a person (a sudo password, a
 // finger on the reader), with the deployments of this process's chain
 // (Env) marked as waiting for one: install does not wait for them
-// meanwhile. Once confirm succeeds, the mark goes and Confirm waits for
-// every install that began replacing binaries while it stood, so no step
-// after the confirmation runs between an install's check and its renames;
-// waited gets that interval. Outside a deploy it only runs confirm.
+// meanwhile. Once confirm succeeds, the chain is marked running for as
+// long as this process lives (another process of the chain still at its
+// prompt does not hide these steps), the confirmation mark goes, and
+// Confirm waits for every install that began replacing binaries while it
+// stood, so no step after the confirmation runs between an install's
+// check and the end of its copies; waited gets that interval. Outside a
+// deploy it only runs confirm.
 func Confirm(ctx context.Context, stderr io.Writer, confirm func() error, waited func(time.Time, time.Time)) error {
 	return confirmChain(ctx, chain(), stderr, confirm, waited)
 }
@@ -193,6 +206,11 @@ func confirmChain(ctx context.Context, ids []string, stderr io.Writer, confirm f
 		return fmt.Errorf("marking the deployment as waiting for confirmation: %w", err)
 	}
 	err = confirm()
+	if err == nil {
+		// The running mark stands before the confirmation mark goes: no
+		// scan finds the chain only waiting while this process runs steps.
+		err = markRunning(dir, ids)
+	}
 	// A mark that stays would let an install replace binaries under the
 	// steps after the confirmation: a failed release ends the run.
 	if releaseErr := release(); releaseErr != nil {
@@ -202,6 +220,23 @@ func confirmChain(ctx context.Context, ids []string, stderr io.Writer, confirm f
 		return err
 	}
 	return waitForReplacements(ctx, dir, stderr, waited)
+}
+
+// markRunning marks the deployments of ids as running steps after a
+// confirmation for the rest of this process.
+func markRunning(dir string, ids []string) error {
+	data, err := json.Marshal(confirmation{Chain: ids, Since: time.Now()})
+	if err != nil {
+		return fmt.Errorf("encoding running marker: %w", err)
+	}
+	release, err := lock.Reserve(dir, runningPattern, data)
+	if err != nil {
+		return fmt.Errorf("marking the deployment as running after its confirmation: %w", err)
+	}
+	running.Lock()
+	running.releases = append(running.releases, release)
+	running.Unlock()
+	return nil
 }
 
 // waitForReplacements waits until no install holds a replacement mark. A
@@ -251,23 +286,30 @@ func waitForReplacements(ctx context.Context, dir string, stderr io.Writer, wait
 // confirmations are the live confirmation marks; a mark that cannot be read
 // is left out, so its deployment is waited for.
 func confirmations(dir string) ([]confirmation, error) {
-	files, err := lock.LiveDataRaw(dir, confirmPattern)
-	if err != nil {
-		return nil, fmt.Errorf("checking deployments waiting for confirmation: %w", err)
-	}
-	var marks []confirmation
-	for _, file := range files {
-		var mark confirmation
-		if json.Unmarshal(file.Data, &mark) == nil {
-			marks = append(marks, mark)
-		}
-	}
-	return marks, nil
+	marks, _, err := readMarks(dir, confirmPattern)
+	return marks, err
 }
 
-// awaitsPerson tells whether a confirmation mark names row and stood up
-// after it started.
-func awaitsPerson(row Deployment, marks []confirmation) bool {
+// readMarks reads the live marks of pattern and counts those it cannot
+// read.
+func readMarks(dir, pattern string) (marks []confirmation, damaged int, err error) {
+	files, err := lock.LiveDataRaw(dir, pattern)
+	if err != nil {
+		return nil, 0, fmt.Errorf("checking deployment marks %s: %w", pattern, err)
+	}
+	for _, file := range files {
+		var mark confirmation
+		if json.Unmarshal(file.Data, &mark) != nil {
+			damaged++
+			continue
+		}
+		marks = append(marks, mark)
+	}
+	return marks, damaged, nil
+}
+
+// marked tells whether a mark names row and stood up after it started.
+func marked(row Deployment, marks []confirmation) bool {
 	identity := Identity(row.Project, row.Target)
 	for _, mark := range marks {
 		if !row.Started.After(mark.Since) && slices.Contains(mark.Chain, identity) {
@@ -277,6 +319,13 @@ func awaitsPerson(row Deployment, marks []confirmation) bool {
 	return false
 }
 
+// awaitsPerson tells whether row waits for a person: a confirmation mark
+// names it and no process of its chain runs steps after a confirmation.
+// A running mark that cannot be read could name any chain.
+func awaitsPerson(row Deployment, confirms, runs []confirmation, damagedRuns int) bool {
+	return marked(row, confirms) && damagedRuns == 0 && !marked(row, runs)
+}
+
 // pending splits the deployments othersBefore names into those install
 // waits for and those waiting for a person.
 func pending(dir string) (waiting, confirming []Deployment, err error) {
@@ -284,12 +333,18 @@ func pending(dir string) (waiting, confirming []Deployment, err error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("checking active deployments: %w", err)
 	}
-	marks, err := confirmations(dir)
+	confirms, err := confirmations(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Read after the confirmation marks: a process removes its own only
+	// once its running mark stands.
+	runs, damagedRuns, err := readMarks(dir, runningPattern)
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, row := range othersBefore(rows) {
-		if awaitsPerson(row, marks) {
+		if awaitsPerson(row, confirms, runs, damagedRuns) {
 			confirming = append(confirming, row)
 		} else {
 			waiting = append(waiting, row)

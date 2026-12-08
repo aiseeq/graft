@@ -478,6 +478,63 @@ func TestInstallWaitsForDeployAfterConfirmation(t *testing.T) {
 	}
 }
 
+// A deploy confirmed while an install still copies to its hosts starts its
+// script only once the copy ends, here a failed one.
+func TestDeployConfirmedDuringInstallHostCopyWaitsForIt(t *testing.T) {
+	skipWaitInShort(t)
+	cache := shortCache(t)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	d := deployRepo(t)
+	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
+	d.mustGraft("deploy", "test")
+	d.fakeSudo(t, 0)
+
+	dest := filepath.Join(t.TempDir(), "bin")
+	f := installRepo(t, dest)
+	state := t.TempDir()
+	started, letGo := filepath.Join(state, "rsync-started"), filepath.Join(state, "rsync-go")
+	fake := filepath.Join(state, "fakebin")
+	// The stand-in rsync holds the copy until the test lets it go, at most
+	// about a minute, then fails as a host down does.
+	writeFile(t, filepath.Join(fake, "rsync"), "#!/bin/sh\n"+
+		"echo started > "+yamlQuote(started)+"\n"+
+		"i=0\n"+
+		"while [ ! -e "+yamlQuote(letGo)+" ]; do\n"+
+		"  i=$((i + 1))\n"+
+		"  if [ \"$i\" -gt 1200 ]; then break; fi\n"+
+		"  sleep 0.05\n"+
+		"done\n"+
+		"echo \"ssh: connect to host pc: No route to host\" >&2\n"+
+		"exit 255\n")
+	if err := os.Chmod(filepath.Join(fake, "rsync"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgDir := t.TempDir()
+	writeUserConfig(t, cfgDir, "install: {hosts: [pc]}\n")
+	f.env = append(f.env, "XDG_CACHE_HOME="+cache, "XDG_CONFIG_HOME="+cfgDir, "PATH="+fake+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.mustGraft("build")
+	release := releaseDeployScript(t, letGo)
+	install := startGraft(t, f, "install-only")
+	waitForFile(t, started)
+
+	deploy := startGraft(t, d.fixture, "deploy", "prod")
+	waitFor(t, func() bool {
+		return strings.Contains(deploy.out.String(), "graft: confirmed; waiting for install to finish replacing "+filepath.Join(dest, "tool")+"\n")
+	})
+	if d.stateExists("prod-run") {
+		t.Fatalf("the deploy script ran while install copied to its host:\n%s", deploy.out.String())
+	}
+	release()
+	out := install.end(t)
+	deploy.end(t)
+	if !strings.Contains(out, "warning: install to pc") || !strings.Contains(out, "No route to host") {
+		t.Errorf("install did not report the failed host copy:\n%s", out)
+	}
+	if !d.stateExists("prod-run") {
+		t.Errorf("the deploy did not run after the host copy ended:\n%s", deploy.out.String())
+	}
+}
+
 func TestInstallIgnoresKilledDeployProcess(t *testing.T) {
 	skipWaitInShort(t)
 	cache := shortCache(t)

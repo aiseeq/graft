@@ -1579,11 +1579,16 @@ dotenv_sets:                   # key lists several tasks and services share
   person to confirm it`, names it, and install goes on, so a deploy left at
   the prompt overnight holds no installs on the machine. Once confirmed, that
   deploy runs no step until an install that began meanwhile has renamed every
-  file it replaces (`graft: confirmed; waiting for install to finish
-  replacing …`); from then on install waits for it as for any running deploy.
+  file it replaces and finished copying them to the `install.hosts`, failed
+  or not (`graft: confirmed; waiting for install to finish replacing …`);
+  from then on install waits for it as for any running deploy. When several
+  processes of one deploy (the deploy and tasks with `confirm: sudo` its
+  script runs) wait for confirmation, the deploy counts as waiting for a
+  person only until the first of them is confirmed: from then until that
+  process exits install waits for the deploy, though the others still ask.
   The deps run before the confirmation, so they may run the old binaries and
   the steps after it the new ones; a step after it never starts between an
-  install's check and its renames. A deploy started by an older graft marks
+  install's check and its last copy. A deploy started by an older graft marks
   no confirmation and is waited for. An unreachable host gets a warning
   naming the host and files it missed, and the task continues. A host that
   fails is not tried for the rest of the files. Successful host copies are
