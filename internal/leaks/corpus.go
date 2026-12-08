@@ -32,6 +32,8 @@ const corpusMinLen = 6
 // corpusWorkers bounds the parallel file reads of an index build.
 const corpusWorkers = 4
 
+var readCorpusFile = os.ReadFile
+
 // Index files in the cache directory: the module directories already read,
 // and the sorted words.
 const (
@@ -186,8 +188,11 @@ func scanDirs(roots []corpusRoot) (map[string]bool, error) {
 		wg.Go(func() {
 			own := map[string]bool{}
 			for path := range files {
-				data, err := os.ReadFile(path)
+				data, err := readCorpusFile(path)
 				if err != nil {
+					if errors.Is(err, fs.ErrNotExist) {
+						continue // a concurrently trimmed module version disappeared
+					}
 					fail(err)
 					continue
 				}
@@ -201,6 +206,9 @@ func scanDirs(roots []corpusRoot) (map[string]bool, error) {
 		for _, r := range roots {
 			err := filepath.WalkDir(r.path, func(path string, e fs.DirEntry, err error) error {
 				if err != nil {
+					if errors.Is(err, fs.ErrNotExist) {
+						return nil // a concurrently trimmed module entry disappeared
+					}
 					return err
 				}
 				if e.Type().IsRegular() && strings.HasSuffix(path, ".go") {

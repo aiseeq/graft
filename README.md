@@ -978,6 +978,7 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 | `graft worktree sync [--trunk <ref>] [--push]` | move this worktree's work onto the fresh trunk, uncommitted changes kept uncommitted; `--push` updates its upstream with a lease (see Worktrees) |
 | `graft tools [install]` | check the pinned tools; install the failing ones |
 | `graft gocache trim [--older 25h] [--apply] [--max-wait 2h] [--free-below SIZE]` | remove the Go build cache entries unused for longer than `--older`, optionally only when filesystem space is low (see [Go build cache](#go-build-cache)) |
+| `graft gomodcache trim --root DIR... [--older 14d] [--apply]` | remove old module cache versions unused by module files under the required roots (see [Go module cache](#go-module-cache)) |
 | `graft help` | the commands the project's `.graft.yaml` uses, its tasks (those with `desc`, with their arguments) and services |
 | `graft help <command>`, `graft <command> -h` | one command's part of `graft help`, with details such as the exit codes of `exec`; a command with flags lists them after it |
 | `graft --version` | print graft's own version |
@@ -4223,6 +4224,47 @@ it (`<GOCACHE>.graft-trim.lock`), so trims of one cache run one at a time; a run
 whose `--free-below` is already met exits before the lock. After waiting for the
 lock, it checks `--free-below` again and skips the walk if enough space is
 available.
+
+## Go module cache
+
+`graft gomodcache trim --root DIR... [--older 14d] [--apply]` reports old
+module cache versions that are not needed by any `go.mod`, `go.sum`,
+`go.work` or `go.work.sum` found below the supplied roots. Repeat `--root` for
+each project tree. A checksum for `example.com/m v1.2.3/go.mod` protects the
+whole `example.com/m@v1.2.3` cache version. Vendor trees and nested Git
+metadata are skipped. Without `--apply`, the command only reports candidates.
+Applied removals use Go's download locks, leave lock files in place, and sync
+the cache filesystem after bounded batches. The command requires at least one
+root and serializes trims of the same module cache with a lock beside it.
+
+For example, save these as `graft-gomodcache-trim.service` and
+`graft-gomodcache-trim.timer` in the systemd user unit directory:
+
+```ini
+[Unit]
+Description=Trim old unused Go module cache versions
+
+[Service]
+Type=oneshot
+ExecStart=<absolute-path-to-graft> gomodcache trim --root /srv/projectA --root /srv/projectB --apply
+Nice=10
+IOSchedulingClass=idle
+IOWeight=10
+```
+
+```ini
+[Unit]
+Description=Daily Go module cache trim
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+Use the absolute path to graft because systemd does not search `~/bin`.
 
 ## Development
 

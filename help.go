@@ -108,6 +108,8 @@ var commands = []command{
 		summary: text("a worktree under the user's cache, with go.work's neighbours linked; remove the worktrees and branches whose work is in the trunk by content; move this worktree's work onto the fresh trunk, uncommitted changes kept uncommitted")},
 	{name: "gocache", syntax: fixed("graft gocache trim [--older 25h] [--apply] [--max-wait 2h] [--free-below SIZE] [--batch-sync fs|none]"),
 		summary: text("remove the entries of the Go build cache unused for longer than --older, where go keeps them five days; without --apply only report; --max-wait limits waiting for a calm machine; --free-below skips the cache walk while filesystem free space meets the threshold; --batch-sync chooses fs or none after each batch")},
+	{name: "gomodcache", syntax: fixed("graft gomodcache trim --root DIR... [--older 14d] [--apply]"),
+		summary: text("remove old Go module cache versions unused by go.mod and go.sum under the required roots; without --apply only report")},
 	{name: "guide", syntax: fixed("graft guide [section]"), summary: text("print the agent guide or one section")},
 	{name: "help", syntax: fixed("graft help [--json|<command>]", "graft <command> -h", "graft --version"), summary: text("this text; one command's part of it; the version of graft itself")},
 }

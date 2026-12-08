@@ -358,7 +358,7 @@ var parsesItsFlags = map[string]bool{
 // subcommands are the commands that parse their own arguments.
 var subcommands = map[string]func(context.Context, *app.App, []string) error{
 	"commit": commitCmd, "release": releaseCmd, "version": versionCmd, "hook": hookCmd, "flags": flagsCmd,
-	"deploy": deployCmd, "worktree": worktreeCmd, "gocache": gocacheCmd, "exec": execCmd, "reap": reapCmd,
+	"deploy": deployCmd, "worktree": worktreeCmd, "gocache": gocacheCmd, "gomodcache": gomodcacheCmd, "exec": execCmd, "reap": reapCmd,
 }
 
 func dispatch(ctx context.Context, a *app.App, args []string) error {
@@ -832,6 +832,43 @@ func gocacheCmd(ctx context.Context, a *app.App, args []string) error {
 		}
 	}
 	return a.GocacheTrim(ctx, *older, *apply, *maxWait, freeBelowBytes, *batchSync)
+}
+
+func gomodcacheCmd(ctx context.Context, a *app.App, args []string) error {
+	if len(args) == 0 || args[0] != "trim" {
+		return usageOf("gomodcache", "")
+	}
+	fs := newFlags(a, "gomodcache trim")
+	var roots stringListFlag
+	fs.Var(&roots, "root", "tree whose go.mod and go.sum files protect module versions (repeatable; required)")
+	olderText := fs.String("older", "14d", "remove versions whose cache files are older than this (duration, d = 24h)")
+	apply := fs.Bool("apply", false, "remove; without it only report")
+	pos, err := parseInterspersed(fs, args[1:])
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return usageOf("gomodcache", "")
+	}
+	if len(roots) == 0 {
+		return fmt.Errorf("%w: gomodcache trim requires at least one --root DIR", errUsage)
+	}
+	older, err := parseRetentionDuration(*olderText)
+	if err != nil || older <= 0 {
+		return fmt.Errorf("%w: --older %q: want a positive duration such as 14d", errUsage, *olderText)
+	}
+	return a.GomodcacheTrim(ctx, roots, older, *apply, "fs")
+}
+
+func parseRetentionDuration(value string) (time.Duration, error) {
+	if before, ok := strings.CutSuffix(value, "d"); ok {
+		days, err := strconv.ParseFloat(before, 64)
+		if err != nil || days <= 0 || days > float64((1<<63-1)/int64(24*time.Hour)) {
+			return 0, fmt.Errorf("invalid day duration")
+		}
+		return time.Duration(days * float64(24*time.Hour)), nil
+	}
+	return time.ParseDuration(value)
 }
 
 func gocacheProbeCmd(ctx context.Context, a *app.App, args []string) error {

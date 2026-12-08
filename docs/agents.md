@@ -84,6 +84,14 @@ Tasks marked `tests: jest` or `tests: playwright` read the JSON report at
 A task with `cache: tree` can reuse a pass on the same inputs. Use
 `graft test --no-cache` to run it again when test is the task name.
 
+## Go module cache
+
+`graft gomodcache trim --root DIR... [--older 14d] [--apply]` reports old
+Go module versions unused by modules and workspaces under the supplied roots.
+Pass each project root with `--root`; without roots the command refuses to run.
+Review the report before using `--apply` to remove entries from the shared
+module cache. A scheduled run should list the project roots explicitly.
+
 ## Stats and limits
 
 `graft stats` shows recorded task resource use and timings.

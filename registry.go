@@ -79,6 +79,8 @@ func recordedFlags(a *app.App, name string) (*flag.FlagSet, error) {
 		err = deployCmd(ctx, &copyApp, nil)
 	case "gocache trim":
 		err = gocacheCmd(ctx, &copyApp, []string{"trim"})
+	case "gomodcache trim":
+		err = gomodcacheCmd(ctx, &copyApp, []string{"trim"})
 	case "worktree add", "worktree archive", "worktree check", "worktree clean", "worktree stale", "worktree sync":
 		err = worktreeCmd(ctx, &copyApp, []string{strings.TrimPrefix(name, "worktree ")})
 	default:
@@ -153,6 +155,7 @@ var registrySpecs = []registrySpec{
 	{path: "worktree clean", rest: "none", source: "worktree clean"},
 	{path: "worktree stale", rest: "none", source: "worktree stale"},
 	{path: "gocache", rest: "none"}, {path: "gocache trim", rest: "none", source: "gocache trim", manual: "--free-below --batch-sync", values: "--free-below --batch-sync"},
+	{path: "gomodcache", rest: "none"}, {path: "gomodcache trim", rest: "none", source: "gomodcache trim", manual: "--root --older", values: "--root --older"},
 	{path: "guide", rest: "args"}, {path: "help", rest: "args", manual: "--json"},
 }
 
