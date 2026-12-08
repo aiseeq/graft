@@ -5287,12 +5287,13 @@ func LoadSettleLock() (string, error) {
 }
 
 // heavyEnv adds to the environment of a step what an admitted heavy task
-// gives: GRAFT_THREADS and GOMAXPROCS of threads. Go uses GOMAXPROCS as its
-// default build parallelism. An inherited GOFLAGS -p, the environment's or
-// the go env file's, would override that default, so it is removed; a task's
-// own -p stays (heavyGoFlags). A step that is not heavy only fills GOMAXPROCS
-// the environment leaves unset. AdmittedEnv is set when the task runs on this
-// machine.
+// gives: GRAFT_THREADS and GOMAXPROCS of threads, which go takes for its
+// default -p. graft puts no -p in GOFLAGS: one the environment, the go env
+// file or the task sets is the user's or the task's choice and reaches go as
+// it is, and GOFLAGS stays the same across admissions of different threads,
+// so a test that reads it keeps its cached result. A step that is not heavy
+// only fills GOMAXPROCS the environment leaves unset. AdmittedEnv is set when
+// the task runs on this machine.
 func (r *Runner) heavyEnv(env, own []string, t *config.Task, threads string) ([]string, error) {
 	if threads != "" {
 		heavy := t.Heavy || r.heavy > 0
@@ -5310,23 +5311,14 @@ func (r *Runner) heavyEnv(env, own []string, t *config.Task, threads string) ([]
 		} else if !ownProcs && (heavy || !procs) {
 			env = append(env, "GOMAXPROCS="+threads)
 		}
-		if heavy {
-			// An empty GOFLAGS, as go has it, is none: the user's hold.
-			flags, _ := lookupEnv(own, goFlagsEnv)
-			if strings.TrimSpace(flags) == "" {
-				var err error
-				if flags, err = r.goFlags(""); err != nil {
-					return nil, err
-				}
-			}
-			pflags, err := r.ownP(t, own)
+		if flags, set := lookupEnv(own, goFlagsEnv); heavy && set && strings.TrimSpace(flags) == "" {
+			// An empty GOFLAGS of the task, as go has it, is none: the user's
+			// hold.
+			user, err := r.goFlags("")
 			if err != nil {
 				return nil, err
 			}
-			if flags, err = heavyGoFlags(flags, pflags); err != nil {
-				return nil, err
-			}
-			env = append(env, goFlagsEnv+"="+flags)
+			env = append(env, goFlagsEnv+"="+user)
 		}
 	}
 	if r.heavy > 0 && !r.frames[len(r.frames)-1].remote {
@@ -5336,90 +5328,6 @@ func (r *Runner) heavyEnv(env, own []string, t *config.Task, threads string) ([]
 		}
 	}
 	return env, nil
-}
-
-// neutralGoFlags is the GOFLAGS of a heavy step whose flags come to none
-// once an inherited -p is gone. An empty GOFLAGS is unset to go, which then
-// takes the go env file's, its -p too; -modcacherw=false is go's default,
-// known to every go command, so it sets nothing but keeps that file out.
-const neutralGoFlags = "-modcacherw=false"
-
-// heavyGoFlags is the GOFLAGS of a heavy step: flags, the user's and the
-// task's, without -p, then ownP, the task's own -p. It is never empty
-// (neutralGoFlags), and the threads are not in it: they come as GOMAXPROCS,
-// which go takes for its -p, so a test that reads GOFLAGS keeps its cached
-// result across admissions of different threads. A GOFLAGS go cannot split
-// is an error: go refuses it too.
-func heavyGoFlags(flags string, ownP []string) (string, error) {
-	kept, err := withoutP(flags)
-	if err != nil {
-		return "", err
-	}
-	v := strings.TrimSpace(strings.Join(append([]string{kept}, ownP...), " "))
-	if v == "" {
-		return neutralGoFlags, nil
-	}
-	return v, nil
-}
-
-// ownP is the task's own -p in GOFLAGS: the -p fields of its env value as
-// written, where ${GOFLAGS} brings the user's flags, not its own, expanded
-// as the step gets them; else those of a GOFLAGS of its .env keys among own.
-func (r *Runner) ownP(t *config.Task, own []string) ([]string, error) {
-	raw, written := t.Env[goFlagsEnv]
-	if !written {
-		raw, _ = lookupEnv(own, goFlagsEnv)
-	}
-	fields, err := goFlagFields(raw)
-	if err != nil {
-		return nil, fmt.Errorf("%s %q: %w", goFlagsEnv, raw, err)
-	}
-	var pflags []string
-	for _, f := range fields {
-		if !isP(f.value) {
-			continue
-		}
-		v := f.raw
-		if written {
-			// No ${KEY} spans a field: a key has no space or quote.
-			if v, err = dotenv.Expand(f.raw, r.lookup); err != nil {
-				return nil, fmt.Errorf("env %s: %w", goFlagsEnv, err)
-			}
-		}
-		pflags = append(pflags, v)
-	}
-	return pflags, nil
-}
-
-// isP says whether a GOFLAGS field sets the go command's -p: go takes -p=n
-// and --p=n.
-func isP(field string) bool {
-	name, ok := strings.CutPrefix(field, "-")
-	if !ok {
-		return false
-	}
-	name = strings.TrimPrefix(name, "-")
-	name, _, _ = strings.Cut(name, "=")
-	return name == "p"
-}
-
-// withoutP is GOFLAGS flags without their -p, and without neutralGoFlags, the
-// value a heavy step of a graft above may hand down: go reads GOFLAGS from
-// the environment or the go env file, never both, so in a GOFLAGS with
-// other flags it sets nothing, and a step of a graft a step starts gets the
-// same flags as the step itself. The other fields stay as written.
-func withoutP(flags string) (string, error) {
-	fields, err := goFlagFields(flags)
-	if err != nil {
-		return "", fmt.Errorf("%s %q: %w", goFlagsEnv, flags, err)
-	}
-	kept := make([]string, 0, len(fields))
-	for _, f := range fields {
-		if !isP(f.value) && f.value != neutralGoFlags {
-			kept = append(kept, f.raw)
-		}
-	}
-	return strings.Join(kept, " "), nil
 }
 
 // Why a task waited besides the machine, whose waits are loadgate's Why

@@ -884,8 +884,8 @@ func TestUserRemoteHeavyTestFindsTheStandardLibrary(t *testing.T) {
 }
 
 // TestUserRemoteHeavyPassesTheVariablesNamed: the host gets no variable of
-// the caller's but the go command's own (GOFLAGS here, with inherited -p
-// removed and GOMAXPROCS set to the host's threads) and the ones graft exec --env names: FOO=1 graft exec --heavy -- go test does not see FOO
+// the caller's but the go command's own (GOFLAGS here, as it is, with
+// GOMAXPROCS set to the host's threads) and the ones graft exec --env names: FOO=1 graft exec --heavy -- go test does not see FOO
 // there, with --env FOO it does.
 func TestUserRemoteHeavyPassesTheVariablesNamed(t *testing.T) {
 	state := t.TempDir()
@@ -900,8 +900,8 @@ func TestUserRemoteHeavyPassesTheVariablesNamed(t *testing.T) {
 		flags []string
 		want  string
 	}{
-		{nil, "FOO=unset GOFLAGS=-modcacherw=false GOMAXPROCS=8"},
-		{[]string{"--env", "FOO"}, "FOO=1 GOFLAGS=-modcacherw=false GOMAXPROCS=8"},
+		{nil, "FOO=unset GOFLAGS=-p=2 GOMAXPROCS=8"},
+		{[]string{"--env", "FOO"}, "FOO=1 GOFLAGS=-p=2 GOMAXPROCS=8"},
 	} {
 		loaded(t, state)
 		args := append(append([]string{"exec", "--heavy"}, c.flags...), "--", "go", "test", "-count=1", "./...")

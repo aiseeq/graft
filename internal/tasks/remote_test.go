@@ -36,7 +36,7 @@ func TestAppendPassedEnvOmitsUnsetVariable(t *testing.T) {
 	})
 	t.Setenv(PassEnvEnv, name+",TMPDIR")
 	t.Setenv("TMPDIR", "")
-	words := appendPassedEnv(nil, map[string]string{}, true, false, "hostA")
+	words := appendPassedEnv(nil, map[string]string{}, false, "hostA")
 	for _, word := range words {
 		if word == name+"=" || strings.HasPrefix(word, "GRAFT_TMPDIR_PASSED=") || strings.HasPrefix(word, "GRAFT_REMOTE_HOST=") {
 			t.Fatalf("unset or wrapper-only variable was forwarded: %q (all: %q)", word, words)

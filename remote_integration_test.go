@@ -264,7 +264,7 @@ const remoteTasks = `  build:
 
 // TestHeavyTaskRunsOnRemoteHost: with remote_heavy a heavy task's steps go
 // to the host through its run, with graft's variables and the host's
-// GOMAXPROCS, skipping this machine's queue; the
+// threads as GOMAXPROCS and the caller's GOFLAGS as it is, skipping this machine's queue; the
 // stats name the host.
 func TestHeavyTaskRunsOnRemoteHost(t *testing.T) {
 	f, state := remoteRepo(t, 8, remoteTasks)
@@ -279,7 +279,7 @@ func TestHeavyTaskRunsOnRemoteHost(t *testing.T) {
 		t.Errorf("the step on the host: %q", got)
 	}
 	calls := readFile(t, filepath.Join(state, "calls"))
-	if want := "env GRAFT_HEAVY=local GRAFT_HEAVY_BY="; !strings.HasPrefix(calls, want) || !strings.Contains(calls, " MODE=fast GOFLAGS=-modcacherw=false GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host sh -c echo threads=8") {
+	if want := "env GRAFT_HEAVY=local GRAFT_HEAVY_BY="; !strings.HasPrefix(calls, want) || !strings.Contains(calls, " MODE=fast GOFLAGS=-p=3 GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host sh -c echo threads=8") {
 		t.Errorf("run got %q, want it to start %q", calls, want)
 	}
 	hosts := map[string]string{}
@@ -321,16 +321,17 @@ func TestHeavyTaskLocalChildIsNotMarkedHeavy(t *testing.T) {
 	}
 }
 
-// TestHeavyTaskOnHostThreads: inherited -p is removed from a host step's
-// GOFLAGS, while the task's own -p stays as configured.
+// TestHeavyTaskOnHostThreads: a host step gets GOFLAGS, -p included, as the
+// caller or the task set it, with or without the host's threads:
+// ${GOFLAGS} brings the caller's flags, and graft adds no -p.
 func TestHeavyTaskOnHostThreads(t *testing.T) {
 	for _, c := range []struct {
 		threads int
 		env     string
 		want    string
 	}{
-		{8, "    env: {GOFLAGS: '${GOFLAGS} -race'}\n", "GOFLAGS=-race GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host sh"},
-		{0, "", "GOFLAGS=-tags=x GRAFT_HEAVY_ORIGIN=host sh"},
+		{8, "    env: {GOFLAGS: '${GOFLAGS} -race'}\n", "GOFLAGS=-p=1 -race GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host sh"},
+		{0, "", "GOFLAGS=-p=1 -tags=x GRAFT_HEAVY_ORIGIN=host sh"},
 		{0, "    env: {GOFLAGS: -p=3}\n", "GOFLAGS=-p=3 GRAFT_HEAVY_ORIGIN=host sh"},
 	} {
 		f, state := remoteRepo(t, c.threads, "  build:\n    heavy: true\n"+c.env+"    run: [[sh, -c, 'echo ok']]\n")

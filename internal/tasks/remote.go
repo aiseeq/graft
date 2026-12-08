@@ -689,13 +689,15 @@ func passedEnv() []string {
 	return names
 }
 
-func appendPassedEnv(words []string, vars map[string]string, setP, wrapped bool, host string) []string {
+// appendPassedEnv appends the caller's passedEnv the task's vars do not set,
+// but GOFLAGS, which remoteCmd sends itself.
+func appendPassedEnv(words []string, vars map[string]string, wrapped bool, host string) []string {
 	for _, k := range passedEnv() {
 		v, set := os.LookupEnv(k)
 		if !set {
 			continue
 		}
-		if _, own := vars[k]; !own && (k != goFlagsEnv || !setP) {
+		if _, own := vars[k]; !own && k != goFlagsEnv {
 			words = append(words, k+"="+v)
 			if k == "TMPDIR" && wrapped {
 				words = append(words, "GRAFT_TMPDIR_PASSED=yes", "GRAFT_REMOTE_HOST="+host)
@@ -726,33 +728,22 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		words = append(words, "sh", "-c", `host_tmpdir=${TMPDIR:-}; export GRAFT_HOST_TMPDIR="$host_tmpdir"; exec "$@"`, "graft-host-env")
 	}
 	words = append(words, "env", HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
-	// An inherited -p would override the GOMAXPROCS set below, so remove it
-	// from GOFLAGS; a task's own -p stays. A GOFLAGS is always sent: an
-	// empty one would leave the host's go env file's -p in force.
+	// GOFLAGS goes as the task's, else the caller's (an empty one of the
+	// task is none, as go has it), -p included: graft adds none, the host's
+	// threads come as GOMAXPROCS. None sent, the host's go env file holds.
 	flags, ownFlags := vars[goFlagsEnv]
 	if !ownFlags || strings.TrimSpace(flags) == "" {
 		flags = os.Getenv(goFlagsEnv)
 	}
-	setP := true
-	pflags, err := r.ownP(t, nil)
-	if err == nil {
-		var sent string
-		if sent, err = heavyGoFlags(flags, pflags); err == nil {
-			flags = sent
-		}
-	}
-	if err != nil {
-		// The task's value the step's heavyEnv took first; the caller's
-		// goes as it is, for the host's go to refuse.
-		fmt.Fprintf(r.Stderr, "graft: %v; the host gets GOFLAGS as it is\n", err)
-	}
-	words = appendPassedEnv(words, vars, setP, r.wrapsHostWrites(t) || r.wrapsHostGit(t), r.remoteHeavy.Host)
+	words = appendPassedEnv(words, vars, r.wrapsHostWrites(t) || r.wrapsHostGit(t), r.remoteHeavy.Host)
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
-		if k != goFlagsEnv || !setP {
+		if k != goFlagsEnv {
 			words = append(words, k+"="+vars[k])
 		}
 	}
-	words = append(words, goFlagsEnv+"="+flags)
+	if flags != "" {
+		words = append(words, goFlagsEnv+"="+flags)
+	}
 	if threads != "" {
 		words = append(words, ThreadsEnv+"="+threads)
 		if _, set := vars["GOMAXPROCS"]; !set {

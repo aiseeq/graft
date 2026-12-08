@@ -110,8 +110,9 @@ func TestBusyGateWithoutEligibleStepsWaitsWhole(t *testing.T) {
 }
 
 // TestBusyGateStepsGetTheirThreads: a gate that splits places each step
-// first, so a step here gets this machine's GOMAXPROCS for its threads, and
-// one on the host the host's.
+// first, so a step here gets this machine's threads as GOMAXPROCS over the
+// environment's, and one on the host the host's; GOFLAGS, -p included, goes
+// as the environment has it.
 func TestBusyGateStepsGetTheirThreads(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write(".graft.yaml", strings.Replace(splitGateConfig, "gate:\n",
@@ -128,14 +129,14 @@ func TestBusyGateStepsGetTheirThreads(t *testing.T) {
 		t.Errorf("remote command missing heavy source marker: %q", calls)
 	}
 	for _, want := range []string{
-		"GOFLAGS=-modcacherw=false GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host go vet ./...",
-		"GOFLAGS=-modcacherw=false GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host go test -count=1 ./...",
+		"GOFLAGS=-p=1 GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host go vet ./...",
+		"GOFLAGS=-p=1 GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host go test -count=1 ./...",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("run got %q, want %q\n%s", calls, want, out)
 		}
 	}
-	if got := f.read("out"); !strings.Contains(got, "first procs=6 flags=-modcacherw=false threads=6\n") {
+	if got := f.read("out"); !strings.Contains(got, "first procs=6 flags=-p=1 threads=6\n") {
 		t.Errorf("the step here saw %q\n%s", got, out)
 	}
 }

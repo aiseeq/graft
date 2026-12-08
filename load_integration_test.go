@@ -118,9 +118,13 @@ tasks:
 	}
 }
 
-// TestHeavyTaskThreadsOverInherited: an admitted heavy task, heavy exec and
-// gate get GOMAXPROCS for their threads; inherited GOFLAGS -p is removed,
-// task-owned env still wins, and a task that is not heavy keeps the default.
+// TestHeavyTaskThreadsOverInherited: GOMAXPROCS of the environment is the
+// default of a command run without admission; an admitted heavy task, a
+// heavy exec and the gate get their threads over it, in a graft a step
+// starts too, while GOFLAGS, -p included, reaches them as the user or the
+// task set it: ${GOFLAGS} brings the user's flags, an empty GOFLAGS of the
+// task is none, and a .env key the environment sets is the environment's.
+// A task that is not heavy keeps the default.
 func TestHeavyTaskThreadsOverInherited(t *testing.T) {
 	state := t.TempDir()
 	out := filepath.Join(state, "out")
@@ -182,17 +186,17 @@ gate:
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "build procs=6 flags=-modcacherw=false\n" +
-		"own procs=2 flags=-p=3\n" +
-		"ownflags procs=6 flags=-race\n" +
-		"dollar procs=6 flags=-race\n" +
-		"empty procs=6 flags=-modcacherw=false\n" +
-		"keys procs=6 flags=-modcacherw=false\n" +
+	want := "build procs=6 flags=-p=1\n" +
+		"own procs=2 flags=-p=1 -p=3\n" +
+		"ownflags procs=6 flags=-p=1 -race\n" +
+		"dollar procs=6 flags=-p=1 -p=1 -race\n" +
+		"empty procs=6 flags=-p=1\n" +
+		"keys procs=6 flags=-p=1\n" +
 		"light procs=1 flags=-p=1\n" +
-		"ownflags procs=6 flags=-race\n" +
-		"ownflags procs=6 flags=-race\n" +
-		"gate procs=6 flags=-modcacherw=false\n" +
-		"exec procs=6 flags=-modcacherw=false\n"
+		"ownflags procs=6 flags=-p=1 -race\n" +
+		"ownflags procs=6 flags=-p=1 -race\n" +
+		"gate procs=6 flags=-p=1\n" +
+		"exec procs=6 flags=-p=1\n"
 	if got := string(data); got != want {
 		t.Errorf("steps saw:\n%s\nwant:\n%s", got, want)
 	}

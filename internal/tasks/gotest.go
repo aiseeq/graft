@@ -71,52 +71,36 @@ func goPackages(words []string) []int {
 // build cache.
 var trimBuilds = []string{"build", "install", "run", "test"}
 
-// goFlagField is a field of GOFLAGS: value as go takes it, raw as written.
-type goFlagField struct{ value, raw string }
-
-// goFlagFields splits GOFLAGS as go does (cmd/internal/quoted.Split): fields
-// apart by spaces, tabs and newlines, each bare or wholly in single or
-// double quotes, with no escapes. An unterminated quote is an error, go's
-// too.
-func goFlagFields(s string) ([]goFlagField, error) {
-	space := func(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
-	var fields []goFlagField
-	for {
-		for len(s) > 0 && space(s[0]) {
+// splitGoFlags follows cmd/internal/quoted.Split (src/cmd/internal/quoted/quoted.go).
+func splitGoFlags(s string) ([]string, error) {
+	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+	var fields []string
+	for len(s) > 0 {
+		for len(s) > 0 && isSpace(s[0]) {
 			s = s[1:]
 		}
-		if s == "" {
-			return fields, nil
+		if len(s) == 0 {
+			break
 		}
-		if q := s[0]; q == '"' || q == '\'' {
-			end := strings.IndexByte(s[1:], q)
-			if end < 0 {
-				return nil, fmt.Errorf("unterminated %c string", q)
+		if s[0] == '\'' || s[0] == '"' {
+			quote := s[0]
+			s = s[1:]
+			i := strings.IndexByte(s, quote)
+			if i < 0 {
+				return nil, fmt.Errorf("unterminated %c string", quote)
 			}
-			fields = append(fields, goFlagField{value: s[1 : 1+end], raw: s[:end+2]})
-			s = s[end+2:]
+			fields = append(fields, s[:i])
+			s = s[i+1:]
 			continue
 		}
-		end := 0
-		for end < len(s) && !space(s[end]) {
-			end++
+		i := 0
+		for i < len(s) && !isSpace(s[i]) {
+			i++
 		}
-		fields = append(fields, goFlagField{value: s[:end], raw: s[:end]})
-		s = s[end:]
+		fields = append(fields, s[:i])
+		s = s[i:]
 	}
-}
-
-// splitGoFlags is the values of GOFLAGS's fields (goFlagFields).
-func splitGoFlags(s string) ([]string, error) {
-	fields, err := goFlagFields(s)
-	if err != nil {
-		return nil, err
-	}
-	values := make([]string, len(fields))
-	for i, f := range fields {
-		values[i] = f.value
-	}
-	return values, nil
+	return fields, nil
 }
 
 // addTrimPath puts -trimpath after the selected go commands unless Go's

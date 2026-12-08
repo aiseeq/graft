@@ -429,18 +429,21 @@ config, the queue or the stats of `graft exec`.
 
 The steps of a heavy task, of the gate (each where it runs when the gate
 splits) and of `graft exec --heavy`, a graft such a step starts included, get
-`GOMAXPROCS` set to `threads`. Go uses it as the default build parallelism;
-graft removes inherited `-p`/`--p` (quoted too) from `GOFLAGS`, the
-environment's or else the go env file's, so it cannot override that default,
-and sends `GOFLAGS=-modcacherw=false`, go's default, when no flag is left:
-an empty `GOFLAGS` would let the go env file's `-p` back. The threads are not
-in `GOFLAGS`, so a test reading it keeps its cached result across
-admissions of different threads. The task's own `env` and `.env` keys win (a key the environment sets
-takes its value from there, so it is the environment's, unless the steps'
-environment drops it, as a local git variable): their `GOMAXPROCS` and a
-task-owned `-p` in `GOFLAGS`, expanded, are left as they are; `${GOFLAGS}` there brings
-the user's flags. An empty `GOFLAGS` of the task is none, as go has it: the
-user's flags hold. A step with `{threads}` that is not heavy gets `GOMAXPROCS` only
+`GOMAXPROCS` set to `threads`, over what the environment sets: one Go
+program does not take every thread of the machine, and the go command takes
+`GOMAXPROCS` for its default `-p`, the compiles it runs at once. The
+environment's `GOMAXPROCS` is the default of a command run without
+admission, which may keep a bare `go test` to one thread; an admitted task
+gets its threads. Graft puts no `-p` in `GOFLAGS`: a `-p` of the
+environment's `GOFLAGS`, of the go env file's or of the task's is the user's
+or the task's choice and reaches go as it is, and `GOFLAGS` stays the same
+across admissions of different threads, so a test that reads it keeps its
+cached result. The task's own `env` and `.env` keys win (a key the
+environment sets takes its value from there, so it is the environment's,
+unless the steps' environment drops it, as a local git variable): their
+`GOMAXPROCS` is left as it is; `${GOFLAGS}` there brings the user's flags.
+An empty `GOFLAGS` of the task is none, as go has it: the user's flags hold.
+A step with `{threads}` that is not heavy gets `GOMAXPROCS` only
 when the environment leaves it unset. `GOFLAGS` in a task's `env` comes after
 the user's, which it would otherwise replace; a later flag wins, so the
 task's still override them.
@@ -748,9 +751,8 @@ With `graft exec --heavy --local -- graft gate`, those built-in checks stay here
 as part of exec's own command, while project heavy tasks follow their own
 `remote_heavy` rule.
 The host's command gets the task's `env`, `GRAFT_HEAVY=local`, the threads
-as `GOMAXPROCS` (and inherited `-p`/`--p` is removed from `GOFLAGS`; a
-task-owned `-p` stays; a `GOFLAGS` is always sent, `-modcacherw=false` when
-no flag is left, and replaces the host's go env file's)
+as `GOMAXPROCS` (`GOFLAGS`, the task's or else the caller's, goes as it is,
+`-p` included; a `GOFLAGS` sent replaces the host's go env file's)
 and the caller's `GOOS`, `GOARCH`, `GOFLAGS`, `CGO_ENABLED` and
 `GOEXPERIMENT` (the task's own value wins), not the rest of the caller's
 environment: `FLAG=1 graft exec --heavy -- go test ./...` does not see
@@ -1603,7 +1605,6 @@ dotenv_sets:                   # key lists several tasks and services share
   would miss the test cache; a shell sets its own), and without
   the `.env` file: only the keys listed in `dotenv` and `dotenv_sets`, the
   `env` values, the test database DSN and `GRAFT_VERSION` are added.
-  Graft removes inherited `-p`/`--p` from `GOFLAGS` before these tests run;
   `testinputs` reads every variable they inherit, `GOFLAGS` as-is, except
   the per-run ones graft sets anew and the few that tell sessions apart
   (`INVOCATION_ID`, `CLAUDE_PID`, `WORKER_JOB` and the like), and reads git's,
