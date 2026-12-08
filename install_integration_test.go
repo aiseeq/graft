@@ -530,7 +530,7 @@ exit 0`)
 	}
 }
 
-func TestDeployConfirmedDuringInstallHostCopyWaitsForIt(t *testing.T) {
+func TestDeployRegisteredDuringInstallHostCopyWaitsBeforeFirstStep(t *testing.T) {
 	skipWaitInShort(t)
 	cache := shortCache(t)
 	t.Setenv("XDG_CACHE_HOME", cache)
@@ -569,7 +569,7 @@ func TestDeployConfirmedDuringInstallHostCopyWaitsForIt(t *testing.T) {
 
 	deploy := startGraft(t, d.fixture, "deploy", "prod")
 	waitFor(t, func() bool {
-		return strings.Contains(deploy.out.String(), "graft: confirmed; waiting for install to finish replacing "+filepath.Join(dest, "tool")+"\n")
+		return strings.Contains(deploy.out.String(), "graft: waiting for install to finish replacing "+filepath.Join(dest, "tool")+"\n")
 	})
 	if d.stateExists("prod-run") {
 		t.Fatalf("the deploy script ran while install copied to its host:\n%s", deploy.out.String())

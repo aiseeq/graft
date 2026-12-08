@@ -1590,7 +1590,15 @@ dotenv_sets:                   # key lists several tasks and services share
   the steps after it the new ones; a step after it never starts between an
   install's check and its last copy. A deploy started by an older graft marks
   no confirmation and is waited for. An unreachable host gets a warning
-  naming the host and files it missed, and the task continues. A host that
+  naming the host and files it missed, and the task continues. When the
+  install process exits, its OS lock removes the replacement mark and any
+  deployment waiting on it can continue.
+  Conversely, a deployment registered after install's decisive scan waits
+  through the local replacements and all `install.hosts` copies before its
+  first step; it prints `graft: waiting for install to finish replacing …`.
+  This wait does not fail on a timeout. Deployments already present at that
+  scan are handled by install's existing wait, avoiding a cycle; nested
+  deployments inherit that chain's decision. A host that
   fails is not tried for the rest of the files. Successful host copies are
   recorded by host and absolute path in
   `<user cache dir>/graft/hosts.json` for the glint check placement rule. A task with an install step is
@@ -2880,7 +2888,11 @@ remove the dormant entry once the feature is enabled and checked.
    here; see Release windows below.
    With `integrations`, the target must configure every integration the
    target from `requires` runs; see Integrations below.
-4. Run the `deps` tasks, exactly as a task's deps run: in order, each at most
+4. Register this deployment on the machine. If an install has already passed
+   its decisive scan and is replacing binaries or copying them to
+   `install.hosts`, wait for it to finish before running any `deps` task; the
+   wait names the replacement and does not fail merely because it takes a
+   long time. Then run the `deps` tasks, exactly as a task's deps run: in order, each at most
    once (deps of deps included), a `test_db: true` task with the test database
    up and its DSN. A failure ends the deploy before the deploy script runs or
    anything is written in the target environment. A `deps` entry that is not

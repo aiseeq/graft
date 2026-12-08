@@ -281,7 +281,7 @@ func (a *App) Deploy(ctx context.Context, o DeployOptions) error {
 		return err
 	}
 	a.rushRun().Start()
-	releaseDeploy, restoreDeploy, err := beginMachineDeployment(r.repo.Root, o.Target, lk)
+	releaseDeploy, restoreDeploy, err := beginMachineDeploymentWaiting(ctx, r.repo.Root, o.Target, lk, a.Stderr)
 	if err != nil {
 		return err
 	}
@@ -354,7 +354,11 @@ func (a *App) noteDeployJournal(ctx context.Context, r *deployRun, deployErr err
 }
 
 func beginMachineDeployment(project, target string, lk *lock.Lock) (func() error, func() error, error) {
-	release, err := deploystate.Register(project, target)
+	return beginMachineDeploymentWaiting(context.Background(), project, target, lk, os.Stderr)
+}
+
+func beginMachineDeploymentWaiting(ctx context.Context, project, target string, lk *lock.Lock, stderr io.Writer) (func() error, func() error, error) {
+	release, err := deploystate.RegisterWaiting(ctx, project, target, stderr)
 	if err != nil {
 		if releaseErr := lk.Release(); releaseErr != nil {
 			err = errors.Join(err, fmt.Errorf("releasing the deploy lock: %w", releaseErr))

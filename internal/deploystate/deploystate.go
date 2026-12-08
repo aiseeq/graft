@@ -23,9 +23,11 @@ const (
 	// confirmPattern and installPattern have names of their own: an older
 	// graft reads every file under pattern as a deployment and would refuse
 	// one of another shape.
-	confirmPattern = "confirm.*.reserve"
-	installPattern = "install.*.reserve"
-	directory      = "deploys"
+	confirmPattern      = "confirm.*.reserve"
+	installPattern      = "install.*.reserve"
+	installReadyPattern = "install-ready.*.reserve"
+	registrationLock    = "registration.lock"
+	directory           = "deploys"
 )
 
 type Deployment struct {
@@ -35,6 +37,11 @@ type Deployment struct {
 	// that started before it, so two deploys installing at once do not wait
 	// for each other. A marker without it (an older graft's) is waited for.
 	Started time.Time `json:"started"`
+}
+
+type installReady struct {
+	What   string   `json:"what"`
+	Bypass []string `json:"bypass"`
 }
 
 func CacheDir() (string, error) {
@@ -48,19 +55,80 @@ func CacheDir() (string, error) {
 // Register records a machine-wide deployment. Reserve's OS lock drops the
 // record automatically if the process exits, including a forced kill.
 func Register(project, target string) (func() error, error) {
+	return RegisterWaiting(context.Background(), project, target, os.Stderr)
+}
+
+// RegisterWaiting records a deployment and waits for replacement marks whose
+// install has already made its decisive scan.
+func RegisterWaiting(ctx context.Context, project, target string, stderr io.Writer) (func() error, error) {
 	dir, err := CacheDir()
+	if err != nil {
+		return nil, err
+	}
+	guard, err := registrationGuard(ctx, dir, stderr)
 	if err != nil {
 		return nil, err
 	}
 	data, err := json.Marshal(Deployment{Project: project, Target: target, Started: time.Now()})
 	if err != nil {
+		_ = guard.Release()
 		return nil, fmt.Errorf("encoding deployment marker: %w", err)
 	}
 	release, err := lock.Reserve(dir, pattern, data)
 	if err != nil {
+		_ = guard.Release()
 		return nil, fmt.Errorf("registering deployment: %w", err)
 	}
+	ready, err := readyInstalls(dir)
+	if err != nil {
+		_ = release()
+		_ = guard.Release()
+		return nil, err
+	}
+	if err := guard.Release(); err != nil {
+		_ = release()
+		return nil, fmt.Errorf("releasing deployment registration lock: %w", err)
+	}
+	identity := Identity(project, target)
+	for _, row := range ready {
+		if slices.Contains(row.Bypass, identity) || intersects(row.Bypass, chain()) {
+			continue
+		}
+		if err := waitForReplacementFiles(ctx, dir, stderr, []string{row.What}, "graft: waiting for install to finish replacing", time.Minute, nil); err != nil {
+			_ = release()
+			return nil, err
+		}
+	}
 	return release, nil
+}
+
+func registrationGuard(ctx context.Context, dir string, stderr io.Writer) (*lock.Lock, error) {
+	return lock.Acquire(ctx, filepath.Join(dir, registrationLock), time.Minute, "deployment registration", stderr)
+}
+
+func intersects(a, b []string) bool {
+	for _, x := range a {
+		if slices.Contains(b, x) {
+			return true
+		}
+	}
+	return false
+}
+
+func readyInstalls(dir string) ([]installReady, error) {
+	files, err := lock.LiveDataRaw(dir, installReadyPattern)
+	if err != nil {
+		return nil, fmt.Errorf("checking installs replacing binaries: %w", err)
+	}
+	var rows []installReady
+	for _, file := range files {
+		var row installReady
+		if json.Unmarshal(file.Data, &row) != nil || row.What == "" {
+			row.What = file.Path
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
 }
 
 func Active() ([]Deployment, error) {
@@ -220,8 +288,15 @@ func confirmChain(ctx context.Context, ids []string, stderr io.Writer, confirm f
 // waitForReplacements waits until no install holds a replacement mark. A
 // mark it cannot read is waited for all the same.
 func waitForReplacements(ctx context.Context, dir string, stderr io.Writer, waited func(time.Time, time.Time)) error {
+	return waitForReplacementFiles(ctx, dir, stderr, nil, "graft: confirmed; waiting for install to finish replacing", 100*time.Millisecond, waited)
+}
+
+func waitForReplacementFiles(ctx context.Context, dir string, stderr io.Writer, names []string, prefix string, interval time.Duration, waited func(time.Time, time.Time)) error {
 	var start time.Time
 	var shown string
+	sort.Strings(names)
+	name := strings.Join(names, "; ")
+	nextMessage := time.Time{}
 	defer func() {
 		if waited != nil && !start.IsZero() {
 			waited(start, time.Now())
@@ -232,24 +307,32 @@ func waitForReplacements(ctx context.Context, dir string, stderr io.Writer, wait
 		if err != nil {
 			return fmt.Errorf("checking installs replacing binaries: %w", err)
 		}
-		if len(files) == 0 {
+		if len(files) == 0 || (len(names) > 0 && !containsInstall(files, names)) {
 			return nil
+		}
+		if len(names) == 0 {
+			var whats []string
+			for _, file := range files {
+				var row replacement
+				if json.Unmarshal(file.Data, &row) != nil || row.What == "" {
+					row.What = file.Path
+				}
+				whats = append(whats, row.What)
+			}
+			sort.Strings(whats)
+			name = strings.Join(whats, "; ")
 		}
 		if start.IsZero() {
 			start = time.Now()
+			nextMessage = start.Add(interval)
 		}
-		var whats []string
-		for _, file := range files {
-			var row replacement
-			if err := json.Unmarshal(file.Data, &row); err != nil || row.What == "" {
-				row.What = file.Path
-			}
-			whats = append(whats, row.What)
+		if name != shown {
+			fmt.Fprintf(stderr, "%s %s\n", prefix, name)
+			shown = name
 		}
-		sort.Strings(whats)
-		if names := strings.Join(whats, "; "); names != shown {
-			fmt.Fprintf(stderr, "graft: confirmed; waiting for install to finish replacing %s\n", names)
-			shown = names
+		if !time.Now().Before(nextMessage) {
+			fmt.Fprintf(stderr, "graft: still waiting for install to finish replacing %s, waited %s\n", name, time.Since(start).Round(time.Millisecond))
+			nextMessage = time.Now().Add(interval)
 		}
 		timer := time.NewTimer(20 * time.Millisecond)
 		select {
@@ -259,6 +342,19 @@ func waitForReplacements(ctx context.Context, dir string, stderr io.Writer, wait
 		case <-timer.C:
 		}
 	}
+}
+
+func containsInstall(files []lock.LiveFile, whats []string) bool {
+	for _, file := range files {
+		var row replacement
+		if json.Unmarshal(file.Data, &row) != nil || row.What == "" {
+			row.What = file.Path
+		}
+		if slices.Contains(whats, row.What) {
+			return true
+		}
+	}
+	return false
 }
 
 // confirmations are the live confirmation marks; a mark that cannot be read
@@ -360,8 +456,13 @@ func WaitForOthers(ctx context.Context, timeout time.Duration, stderr io.Writer,
 	}
 	var shown, skipped string
 	var waitStart time.Time
+	var readyRelease func() error
+	var readyHandedOff bool
 	nextMessage := time.Time{}
 	defer func() {
+		if readyRelease != nil && !readyHandedOff {
+			_ = readyRelease()
+		}
 		if waited != nil && !waitStart.IsZero() {
 			waited(waitStart, time.Now())
 		}
@@ -377,12 +478,53 @@ func WaitForOthers(ctx context.Context, timeout time.Duration, stderr io.Writer,
 				return nil, err
 			}
 			afterReplacementMark()
+			guard, guardErr := registrationGuard(ctx, dir, stderr)
+			if guardErr != nil {
+				return nil, errors.Join(guardErr, release())
+			}
 			if others, confirming, err = pending(dir); err != nil {
+				_ = guard.Release()
 				return nil, errors.Join(err, release())
 			}
 			if len(others) == 0 {
+				bypass := make([]string, 0, len(confirming)+len(others))
+				for _, row := range append(append([]Deployment(nil), confirming...), others...) {
+					bypass = append(bypass, Identity(row.Project, row.Target))
+				}
+				readyData, marshalErr := json.Marshal(installReady{What: what, Bypass: bypass})
+				if marshalErr != nil {
+					_ = guard.Release()
+					return nil, errors.Join(marshalErr, release())
+				}
+				readyRelease, err = lock.Reserve(dir, installReadyPattern, readyData)
+				if err != nil {
+					_ = guard.Release()
+					return nil, errors.Join(fmt.Errorf("marking the install decision: %w", err), release())
+				}
+				if err := guard.Release(); err != nil {
+					_ = readyRelease()
+					readyRelease = nil
+					return nil, errors.Join(err, release())
+				}
 				reportSkipped(stderr, confirming, &skipped)
-				return release, nil
+				installRelease := release
+				readyHandedOff = true
+				return func() error {
+					var errs []error
+					if err := installRelease(); err != nil {
+						errs = append(errs, err)
+					}
+					if readyRelease != nil {
+						if err := readyRelease(); err != nil {
+							errs = append(errs, err)
+						}
+						readyRelease = nil
+					}
+					return errors.Join(errs...)
+				}, nil
+			}
+			if err := guard.Release(); err != nil {
+				return nil, errors.Join(err, release())
 			}
 			// A confirmation ended between the scans: the deployment runs
 			// its steps now, and install waits for it as for any other.

@@ -3,16 +3,23 @@ package deploystate
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+
+	akitproc "github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/graft/v2/internal/lock"
 )
 
 // TestOthersBefore: outside a deploy an install waits for every deployment;
@@ -77,6 +84,202 @@ func TestRegisterRecordsTheStart(t *testing.T) {
 	}
 	if got := rows[0]; got.Project != "/src/projectA" || got.Target != "test" || got.Started.Before(before) || got.Started.After(time.Now()) {
 		t.Errorf("marker = %+v, want projectA test started since %s", got, before)
+	}
+}
+
+func TestDeploymentRegisteredDuringInstallWaitsForAllCopies(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv(Env, "")
+	bin := t.TempDir()
+	writeBinaries(t, bin, "old", 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	releaseInstall, err := WaitForOthers(ctx, time.Minute, io.Discard, "/bin/tool-a, /bin/tool-b", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseInstall()
+	registered := make(chan struct {
+		release func() error
+		err     error
+	}, 1)
+	go func() {
+		release, err := RegisterWaiting(ctx, "/src/projectA", "prod", io.Discard)
+		registered <- struct {
+			release func() error
+			err     error
+		}{release, err}
+	}()
+	select {
+	case got := <-registered:
+		if got.release != nil {
+			_ = got.release()
+		}
+		t.Fatalf("deployment registered before install finished: %v", got.err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	writeBinaries(t, bin, "new", 30*time.Millisecond)
+	if err := releaseInstall(); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		release func() error
+		err     error
+	}
+	select {
+	case got = <-registered:
+	case <-ctx.Done():
+		t.Fatal("deployment did not proceed after install released its markers")
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	defer got.release()
+	if saw := readBinaries(t, bin); saw != "new+new" {
+		t.Fatalf("first deployment step saw %s, want new+new", saw)
+	}
+}
+
+func TestDeploymentDoesNotWaitForInstallWithoutLiveMarker(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	dir, err := CacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead, err := markReplacement(dir, "/bin/tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readyData, _ := json.Marshal(installReady{What: "/bin/tool"})
+	deadReady, err := lock.Reserve(dir, installReadyPattern, readyData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dead(); err != nil {
+		t.Fatal(err)
+	}
+	if err := deadReady(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	release, err := RegisterWaiting(ctx, "/src/projectA", "prod", io.Discard)
+	if err != nil {
+		t.Fatalf("deployment waited for released install markers: %v", err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstallMarkerHelper(t *testing.T) {
+	if os.Getenv("GRAFT_TEST_INSTALL_MARKER_CHILD") != "1" {
+		return
+	}
+	dir, err := CacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := markReplacement(dir, "/bin/tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = release
+	readyData, err := json.Marshal(installReady{What: "/bin/tool"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readyRelease, err := lock.Reserve(dir, installReadyPattern, readyData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = readyRelease
+	if err := os.WriteFile(os.Getenv("GRAFT_TEST_INSTALL_MARKER_READY"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		time.Sleep(time.Hour)
+		runtime.KeepAlive(release)
+		runtime.KeepAlive(readyRelease)
+	}
+}
+
+func TestDeploymentDoesNotWaitForKilledInstall(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	ready := filepath.Join(t.TempDir(), "install-ready")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInstallMarkerHelper$")
+	cmd.Env = append(os.Environ(), "XDG_CACHE_HOME="+cache, "GRAFT_TEST_INSTALL_MARKER_CHILD=1", "GRAFT_TEST_INSTALL_MARKER_READY="+ready)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	finished := false
+	defer func() {
+		if !finished {
+			_ = akitproc.SignalCmd(cmd, syscall.SIGKILL)
+			_ = cmd.Wait()
+		}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("install child did not publish its live markers")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := akitproc.SignalCmd(cmd, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("install child exited without the expected kill")
+	}
+	finished = true
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	release, err := RegisterWaiting(ctx, "/src/projectA", "prod", io.Discard)
+	if err != nil {
+		t.Fatalf("deployment waited for killed install markers: %v", err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNestedDeploymentDoesNotWaitForInstallWaitingOnItsChain(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	parent := Identity("/src/parent", "prod")
+	t.Setenv(Env, parent)
+	dir, err := CacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installRelease, err := markReplacement(dir, "/bin/tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer installRelease()
+	readyData, err := json.Marshal(installReady{What: "/bin/tool", Bypass: []string{parent}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readyRelease, err := lock.Reserve(dir, installReadyPattern, readyData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readyRelease()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	release, err := RegisterWaiting(ctx, "/src/child", "test", io.Discard)
+	if err != nil {
+		t.Fatalf("nested deployment waited on its chain's install: %v", err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
 	}
 }
 
