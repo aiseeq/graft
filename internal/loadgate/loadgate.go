@@ -862,14 +862,10 @@ func queuedFailure(m *machine, behind string, err error, s *seat) (Admission, fu
 }
 
 func reserveQueued(ctx context.Context, m *machine, p *Priority, kind string, l userconfig.MachineLoad, s *seat, cores float64, behind string, log io.Writer) (Admission, func() error, error) {
-	explicitCores := cores > 0
-	cores, err := expectedReserveCoresForLoad(kind, cores, l)
+	cores, err := m.setTrialCandidate(kind, cores, l)
 	if err != nil {
 		return Admission{}, nil, err
 	}
-	m.candidate = cores
-	m.candidateKnown = true
-	m.candidateExplicit = explicitCores
 	m.seat = s
 	if s.loadTicket != nil {
 		if err := s.loadTicket.SetQueueState(ctx, m.queueState("")); err != nil && queueStateWriteWarning.CompareAndSwap(false, true) {
@@ -889,6 +885,21 @@ func reserveQueued(ctx context.Context, m *machine, p *Priority, kind string, l 
 	adm.ReserveCores, adm.ReserveSince, adm.ReserveEnd, adm.ReserveStoppedAt = cores, res.since, res.end, res.stoppedAt
 	adm.ReserveStart = res.start
 	return adm, res.release, nil
+}
+
+// setTrialCandidate reads both candidates and the class's active duration
+// once and keeps them on the machine: the decision, its LA1 term and the
+// admission record all use this one snapshot.
+func (m *machine) setTrialCandidate(kind string, explicitCores float64, l userconfig.MachineLoad) (float64, error) {
+	tc, err := readTrialCandidates(kind, explicitCores)
+	if err != nil {
+		return 0, err
+	}
+	candidate := tc.selected(explicitCores, l)
+	m.candidate, m.candidateKnown = candidate, true
+	m.trial, m.trialKnown = tc, true
+	afterCandidateSnapshot()
+	return candidate, nil
 }
 
 // acquireLoadQueue queues for the load lock and takes it; the seat keeps the
@@ -1642,23 +1653,17 @@ var trialHistoryWarning atomic.Bool
 
 func warnTrialHistory(err error) {
 	if trialHistoryWarning.CompareAndSwap(false, true) {
-		fmt.Fprintf(os.Stderr, "graft: CPU class history unavailable; using the legacy candidate: %v\n", err)
+		fmt.Fprintf(os.Stderr, "graft: CPU class history unavailable; using the previous P90 estimate: %v\n", err)
 	}
 }
 
+// la1Impact is the candidate's LA1 term with la1_impact on: it is scaled by
+// the active duration read with the candidate, not by a later history.
 func (m *machine) la1Impact(candidate float64) float64 {
 	if !m.l.LA1ImpactOn() {
 		return candidate
 	}
-	_, d, ok, err := stats.ExpectedClass(m.kind)
-	if err != nil {
-		warnTrialHistory(err)
-		return candidate
-	}
-	if !ok || d <= 0 {
-		return candidate
-	}
-	return candidate * (1 - math.Exp(-d/60))
+	return m.trial.la1Term(candidate)
 }
 
 // capCandidate drops an estimate that could never fit under the limit: such a
@@ -1933,32 +1938,84 @@ func liveReserveCores(lockPath string) (float64, error) {
 }
 
 func expectedReserveCoresForLoad(kind string, cores float64, l userconfig.MachineLoad) (float64, error) {
-	legacyKind := strings.TrimSuffix(kind, "|split")
-	if cores > 0 {
-		return cores, nil
+	tc, err := readTrialCandidates(kind, cores)
+	if err != nil {
+		return 0, err
 	}
-	if !l.MeanCandidateOn() {
-		return stats.ExpectedCores(legacyKind)
+	return tc.selected(cores, l), nil
+}
+
+// trialCandidates are the admission candidates of both rules and the class's
+// mean active duration, read once where the admission selects its candidate.
+// The candidates are uncapped; the runnable limit of the decision caps them.
+type trialCandidates struct {
+	old     float64 // the previous P90 estimate, or the explicit cores
+	next    float64 // the class-history estimate, or old until it has 20 samples
+	activeS float64 // the class's mean active seconds; 0 when unknown
+}
+
+// selected is the candidate the admission uses: the class-history one when
+// mean_candidate is on and no cores are explicit, else the previous P90 one.
+func (tc trialCandidates) selected(explicitCores float64, l userconfig.MachineLoad) float64 {
+	if l.MeanCandidateOn() && explicitCores <= 0 {
+		return tc.next
 	}
-	candidate, _, ok, err := stats.ExpectedClass(kind)
+	return tc.old
+}
+
+// la1Term is the candidate's share of the LA1 forecast after its active
+// duration: a short task does not reach its full cores in the 1-minute average.
+func (tc trialCandidates) la1Term(candidate float64) float64 {
+	if tc.activeS <= 0 {
+		return candidate
+	}
+	return candidate * (1 - math.Exp(-tc.activeS/60))
+}
+
+// readTrialCandidates reads both candidates once; only the previous P90
+// estimate failing fails the admission.
+func readTrialCandidates(kind string, explicitCores float64) (trialCandidates, error) {
+	old, err := previousP90Candidate(kind, explicitCores)
+	if err != nil {
+		return trialCandidates{}, err
+	}
+	return withClassCandidate(kind, explicitCores, old), nil
+}
+
+// withClassCandidate adds the class-history candidate to old. The class
+// history is a trial input, not a condition of admission: when it cannot be
+// read, the new candidate is the previous P90 estimate with no active
+// duration, and the process warns once.
+func withClassCandidate(kind string, explicitCores, old float64) trialCandidates {
+	next, activeS, err := classCandidate(kind, explicitCores, old)
 	if err != nil {
 		warnTrialHistory(err)
-		return stats.ExpectedCores(legacyKind)
+		next, activeS = old, 0
 	}
-	if ok {
-		n, err := stats.ClassHistoryCount(kind)
-		if err != nil {
-			warnTrialHistory(err)
-			return stats.ExpectedCores(legacyKind)
-		}
-		if n >= 20 {
-			return candidate, nil
-		}
+	return trialCandidates{old: old, next: next, activeS: activeS}
+}
+
+// previousP90Candidate is the candidate of the previous rule: explicit cores,
+// or the P90 of the profile's last 20 whole-task measures, split or not.
+func previousP90Candidate(kind string, explicitCores float64) (float64, error) {
+	if explicitCores > 0 {
+		return explicitCores, nil
 	}
-	if cores > 0 {
-		return cores, nil
+	return stats.ExpectedCores(strings.TrimSuffix(kind, "|split"))
+}
+
+// classCandidate reads the class history once: the new candidate, which stays
+// old while cores are explicit or the class has fewer than 20 samples, and the
+// class's mean active duration.
+func classCandidate(kind string, explicitCores, old float64) (next, activeS float64, err error) {
+	cores, activeS, count, ok, err := stats.ExpectedClass(kind)
+	if err != nil {
+		return 0, 0, fmt.Errorf("reading the CPU class history of %s: %w", kind, err)
 	}
-	return stats.ExpectedCores(legacyKind)
+	if explicitCores <= 0 && ok && count >= 20 {
+		return cores, activeS, nil
+	}
+	return old, activeS, nil
 }
 
 // reservation is a live reserve: release gives it back, since is when it
@@ -2543,17 +2600,18 @@ type machine struct {
 	// when akit's half mode caps the configured runnable limit.
 	ignoreCPUPressure bool
 	// waits is how long admit waited, by why.
-	waits             Waits
-	waitSpans         []stats.WaitSpan
-	candidate         float64
-	candidateKnown    bool
-	candidateExplicit bool
-	decision          admissionDecision
-	exitHatch         bool
-	exitHatchSince    time.Time
-	exitHatchLast     time.Time
-	exitHatchAfter    bool
-	lastWaitText      string
+	waits          Waits
+	waitSpans      []stats.WaitSpan
+	candidate      float64
+	candidateKnown bool
+	trial          trialCandidates
+	trialKnown     bool
+	decision       admissionDecision
+	exitHatch      bool
+	exitHatchSince time.Time
+	exitHatchLast  time.Time
+	exitHatchAfter bool
+	lastWaitText   string
 	// priorityBudget is the budget a priority task found on entry, when
 	// entryBudgetKnown.
 	priorityBudget   time.Duration
@@ -2660,11 +2718,9 @@ func busyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, l
 		}
 	}
 	m := newMachine(l, log, name, kind)
-	candidate, err := expectedReserveCoresForLoad(kind, cores, l)
-	if err != nil {
+	if _, err := m.setTrialCandidate(kind, cores, l); err != nil {
 		return false, err
 	}
-	m.candidate, m.candidateKnown = candidate, true
 	b, err := m.busy(ctx, true)
 	if err != nil || b.why != "" || lockPath == "" {
 		b, err = m.finishSkippedLoadAvg(b, err)

@@ -31,17 +31,23 @@ func TestAdmissionTrialLiveHistoryCreatesFileAndRoutesNestedSplit(t *testing.T) 
 	if len(history["repo:local"].Samples) != 1 || len(history["repo:pc"].Samples) != 0 {
 		t.Fatalf("local/PC history = %+v", history)
 	}
+	if got := history["repo:local"].Samples[0].Cores; got != .2 {
+		t.Fatalf("local CPU estimate = %v; want .2", got)
+	}
+	if got := history["repo:gate|split"].Samples[0].Cores; got != .5 {
+		t.Fatalf("split CPU estimate = %v; want .5", got)
+	}
 	if _, err := os.Stat(classHistoryPath(path)); err != nil {
 		t.Fatalf("first append did not create history: %v", err)
 	}
 }
 
-func TestAdmissionTrialEmptyHistoryUsesLegacyCandidate(t *testing.T) {
+func TestAdmissionTrialEmptyHistoryUsesPreviousP90Candidate(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
 	path := filepath.Join(cache, "graft", "stats.jsonl")
-	legacy := coreHistory{"repo:empty": {1, 2, 3, 4}}
-	data, _ := json.Marshal(legacy)
+	p90History := coreHistory{"repo:empty": {1, 2, 3, 4}}
+	data, _ := json.Marshal(p90History)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +56,7 @@ func TestAdmissionTrialEmptyHistoryUsesLegacyCandidate(t *testing.T) {
 	}
 	got, err := expectedTrialCandidate("repo:empty", true)
 	if err != nil || got != 4 {
-		t.Fatalf("empty class history candidate = %v, %v; want legacy P90 4", got, err)
+		t.Fatalf("empty class history candidate = %v, %v; want previous P90 4", got, err)
 	}
 }
 
@@ -64,7 +70,7 @@ func TestAdmissionTrialCVAboveThresholdUsesP90(t *testing.T) {
 		t.Fatal("high CV did not select P90 mode")
 	}
 	setTrialClassHistory(t, "repo:high", samples, true)
-	got, _, ok, err := ExpectedClass("repo:high")
+	got, _, _, ok, err := ExpectedClass("repo:high")
 	if err != nil || !ok || got != 1 {
 		t.Fatalf("high-CV candidate = %v, %v, %v", got, ok, err)
 	}
@@ -80,7 +86,7 @@ func TestAdmissionTrialCVBelowThresholdUsesMeanAndLast(t *testing.T) {
 		t.Fatal("low CV selected P90 mode")
 	}
 	setTrialClassHistory(t, "repo:low", samples, false)
-	got, _, ok, err := ExpectedClass("repo:low")
+	got, _, _, ok, err := ExpectedClass("repo:low")
 	if err != nil || !ok || got != 3 {
 		t.Fatalf("low-CV candidate = %v, %v, %v", got, ok, err)
 	}
@@ -118,8 +124,8 @@ func TestAdmissionTrialNineteenSamplesUseOldP90(t *testing.T) {
 		rows[i] = Record{Kind: KindTask, Run: "r", Profile: "repo:short", Task: string(rune('a' + i)), WallS: 10, UserS: float64(i + 1)}
 	}
 	writeTrialRecords(t, path, rows)
-	legacy := coreHistory{"repo:short": {1, 2, 3, 4}}
-	data, _ := json.Marshal(legacy)
+	p90History := coreHistory{"repo:short": {1, 2, 3, 4}}
+	data, _ := json.Marshal(p90History)
 	if err := os.WriteFile(historyPath(path), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -134,6 +140,28 @@ func TestAdmissionTrialNineteenSamplesUseOldP90(t *testing.T) {
 	got, err := expectedTrialCandidate("repo:short", true)
 	if err != nil || got != 4 {
 		t.Fatalf("19-sample candidate = %v, %v; want old P90 4", got, err)
+	}
+}
+
+func TestAdmissionTrialDurationHistoryIsActiveTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	rec := Record{Kind: KindTask, Profile: "repo:duration", Task: "work", WallS: 100, WaitS: 70, UserS: 12, SysS: 3}
+	if err := appendTaskAndHistory(path, rec); err != nil {
+		t.Fatal(err)
+	}
+	history, err := readClassHistory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := history["repo:duration"].Samples
+	if len(samples) != 1 {
+		t.Fatalf("duration samples = %+v; want one", samples)
+	}
+	if samples[0].ActiveS != 30 {
+		t.Fatalf("active duration = %v; want 30", samples[0].ActiveS)
+	}
+	if samples[0].Cores != .5 {
+		t.Fatalf("CPU estimate = %v; want .5 from 15/30", samples[0].Cores)
 	}
 }
 
@@ -200,18 +228,12 @@ func expectedTrialCandidate(profile string, meanCandidate bool) (float64, error)
 	if !meanCandidate {
 		return ExpectedCores(profile)
 	}
-	got, _, ok, err := ExpectedClass(profile)
+	got, _, n, ok, err := ExpectedClass(profile)
 	if err != nil {
 		return 0, err
 	}
-	if ok {
-		n, err := ClassHistoryCount(profile)
-		if err != nil {
-			return 0, err
-		}
-		if n >= 20 {
-			return got, nil
-		}
+	if ok && n >= 20 {
+		return got, nil
 	}
 	return ExpectedCores(profile)
 }

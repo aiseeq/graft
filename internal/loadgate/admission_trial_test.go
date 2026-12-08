@@ -47,7 +47,7 @@ func TestAdmissionTrialNoFirstMeasureSkipsWaitAndPreservesSeries(t *testing.T) {
 					t.Fatalf("first measure blocked/reset series: %+v since=%v", b, m.exitHatchSince)
 				}
 			} else if !strings.HasPrefix(b.key, reasonFirstMeasure) || !m.exitHatchSince.IsZero() {
-				t.Fatalf("disabled flag did not preserve legacy wait/reset: %+v since=%v", b, m.exitHatchSince)
+				t.Fatalf("disabled flag did not keep the first-measure wait/reset: %+v since=%v", b, m.exitHatchSince)
 			}
 		})
 	}
@@ -63,6 +63,9 @@ func TestAdmissionTrialLA1ImpactScalesByActiveDuration(t *testing.T) {
 			setTrialLoadHistory(t, tc.profile, tc.duration, 1, 20)
 			flag := true
 			m := newMachine(userconfig.MachineLoad{LA1Impact: &flag}, nil, "duration", tc.profile)
+			if _, err := m.setTrialCandidate(tc.profile, 0, m.l); err != nil {
+				t.Fatal(err)
+			}
 			got := m.la1Impact(4)
 			if math.Abs(got-tc.want) > .01 {
 				t.Fatalf("LA1 impact = %v; want about %v", got, tc.want)
@@ -75,6 +78,9 @@ func TestAdmissionTrialRunnableStillUsesFullCandidate(t *testing.T) {
 	setTrialLoadHistory(t, "repo:runnable", 1, 1, 20)
 	flag := true
 	m := newMachine(userconfig.MachineLoad{LA1Impact: &flag}, nil, "runnable", "repo:runnable")
+	if _, err := m.setTrialCandidate(m.kind, 0, m.l); err != nil {
+		t.Fatal(err)
+	}
 	m.runnable, m.runnableLimit, m.runnableKnown = 10, 12, true
 	m.avg1, m.avg1Known = 0, true
 	b := m.exitHatchBusy(2, 0)
@@ -83,15 +89,18 @@ func TestAdmissionTrialRunnableStillUsesFullCandidate(t *testing.T) {
 	}
 }
 
-func TestAdmissionTrialFlagsOffUsesLegacyCandidateAndLA1(t *testing.T) {
-	setTrialLoadHistory(t, "repo:legacy", 5, 0.5, 20)
+func TestAdmissionTrialFlagsOffUsesPreviousP90CandidateAndLA1(t *testing.T) {
+	setTrialLoadHistory(t, "repo:p90", 5, 0.5, 20)
 	load := userconfig.MachineLoad{MeanCandidate: new(false), LA1Impact: new(false)}
-	got, err := expectedReserveCoresForLoad("repo:legacy", 0, load)
-	old, oldErr := stats.ExpectedCores("repo:legacy")
+	got, err := expectedReserveCoresForLoad("repo:p90", 0, load)
+	old, oldErr := stats.ExpectedCores("repo:p90")
 	if err != nil || oldErr != nil || got != old {
-		t.Fatalf("candidate with flag off = %v, %v; legacy = %v, %v", got, err, old, oldErr)
+		t.Fatalf("candidate with flag off = %v, %v; previous P90 = %v, %v", got, err, old, oldErr)
 	}
-	m := newMachine(load, nil, "legacy", "repo:legacy")
+	m := newMachine(load, nil, "p90", "repo:p90")
+	if _, err := m.setTrialCandidate("repo:p90", 0, load); err != nil {
+		t.Fatal(err)
+	}
 	if got := m.la1Impact(2.5); got != 2.5 {
 		t.Fatalf("LA1 with flag off = %v", got)
 	}
@@ -99,13 +108,15 @@ func TestAdmissionTrialFlagsOffUsesLegacyCandidateAndLA1(t *testing.T) {
 
 func TestAdmissionTrialAdmissionJournalHasShadowFieldsAndFlags(t *testing.T) {
 	setTrialLoadHistory(t, "repo:shadow", 30, 1, 20)
-	legacyPath := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "load.cores.json")
-	if err := os.WriteFile(legacyPath, []byte(`{"repo:shadow":[4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4]}`), 0o644); err != nil {
+	p90Path := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "load.cores.json")
+	if err := os.WriteFile(p90Path, []byte(`{"repo:shadow":[4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	mean, noFirst, impact := true, false, true
 	m := newMachine(userconfig.MachineLoad{MeanCandidate: &mean, NoFirstMeasure: &noFirst, LA1Impact: &impact}, nil, "shadow", "repo:shadow")
-	m.candidate, m.candidateKnown = 2.5, true
+	if _, err := m.setTrialCandidate(m.kind, 0, m.l); err != nil {
+		t.Fatal(err)
+	}
 	rec := m.admissionRecord(false)
 	if rec.CandidateOld == nil || *rec.CandidateOld != 4 || rec.CandidateNew == nil || *rec.CandidateNew != 1 || rec.LA1TermOld == nil || *rec.LA1TermOld != 4 || rec.LA1TermNew == nil || *rec.LA1TermNew >= 1 {
 		t.Fatalf("shadow estimates = %+v", rec)
@@ -150,7 +161,9 @@ func TestAdmissionTrialShadowUsesDistinctOldAndNewCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := newMachine(userconfig.MachineLoad{}, nil, "delta", "repo:delta")
-	m.candidate, m.candidateKnown = .5, true
+	if _, err := m.setTrialCandidate(m.kind, 0, m.l); err != nil {
+		t.Fatal(err)
+	}
 	rec := m.admissionRecord(false)
 	if rec.CandidateOld == nil || rec.CandidateNew == nil || *rec.CandidateOld == *rec.CandidateNew {
 		t.Fatalf("shadow candidate did not compare old and new estimators: %+v", rec)
@@ -170,14 +183,73 @@ func TestAdmissionTrialExplicitCoresAreShadowCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := newMachine(userconfig.MachineLoad{}, nil, "explicit", "repo:explicit")
-	m.candidate, m.candidateKnown, m.candidateExplicit = 2, true, true
+	if got, err := m.setTrialCandidate(m.kind, 2, m.l); err != nil || got != 2 {
+		t.Fatalf("explicit candidate = %v, %v; want 2", got, err)
+	}
 	rec := m.admissionRecord(false)
 	if rec.CandidateOld == nil || rec.CandidateNew == nil || *rec.CandidateOld != 2 || *rec.CandidateNew != 2 {
 		t.Fatalf("explicit core shadow candidates = %+v; want both 2", rec)
 	}
 }
 
-func TestAdmissionTrialLegacyCandidateDoesNotWaitForStatsLock(t *testing.T) {
+// TestAdmissionJournalUsesCandidatesFromDecisionSnapshot changes both
+// histories right after the candidates are read: the decision's LA1 term and
+// the journal line must keep the values read, not the changed histories.
+func TestAdmissionJournalUsesCandidatesFromDecisionSnapshot(t *testing.T) {
+	setTrialLoadHistory(t, "repo:snapshot", 30, 2, 20)
+	graftDir := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft")
+	if err := os.WriteFile(filepath.Join(graftDir, "load.cores.json"), []byte(`{"repo:snapshot":[3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	flag := true
+	l := userconfig.MachineLoad{MeanCandidate: &flag, LA1Impact: &flag}
+	m := newMachine(l, nil, "snapshot", "repo:snapshot")
+	t.Setenv(stats.EnvRun, "run-snapshot")
+	mutated := false
+	oldHook := afterCandidateSnapshot
+	afterCandidateSnapshot = func() {
+		if mutated {
+			return
+		}
+		mutated = true
+		samples := strings.Repeat(`{"cores":0.5,"active_s":600},`, 19) + `{"cores":0.5,"active_s":600}`
+		changed := map[string]string{
+			"load.cores.v2.json": `{"repo:snapshot":{"samples":[` + samples + `]}}`,
+			"load.cores.json":    `{"repo:snapshot":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}`,
+		}
+		for name, data := range changed {
+			if writeErr := os.WriteFile(filepath.Join(graftDir, name), []byte(data), 0o644); writeErr != nil {
+				t.Errorf("change %s after the candidate snapshot: %v", name, writeErr)
+			}
+		}
+	}
+	t.Cleanup(func() { afterCandidateSnapshot = oldHook })
+	candidate, err := m.setTrialCandidate("repo:snapshot", 0, l)
+	if err != nil || candidate != 2 {
+		t.Fatalf("decision candidate = %v, %v; want 2", candidate, err)
+	}
+	if !mutated {
+		t.Fatal("history change hook did not run")
+	}
+	wantTerm := 2 * (1 - math.Exp(-30.0/60))
+	if got := m.la1Impact(candidate); math.Abs(got-wantTerm) > 1e-9 {
+		t.Fatalf("decision LA1 term = %v; want %v from active duration 30", got, wantTerm)
+	}
+	m.runnableLimit = 12
+	m.recordAdmitted(Admission{}, false)
+	lines := readAdmissionLines(t, filepath.Join(graftDir, "admissions.jsonl"))
+	if len(lines) != 1 || field(lines[0].CandidateOld) != 3 || field(lines[0].CandidateNew) != 2 {
+		t.Fatalf("journal candidates = %+v; want snapshot values 3, 2", lines)
+	}
+	if got := field(lines[0].LA1TermOld); got != 3 {
+		t.Fatalf("journal previous LA1 term = %v; want 3", got)
+	}
+	if got := field(lines[0].LA1TermNew); math.Abs(got-wantTerm) > 1e-9 {
+		t.Fatalf("journal LA1 term = %v; want %v from active duration 30", got, wantTerm)
+	}
+}
+
+func TestAdmissionTrialPreviousP90CandidateDoesNotWaitForStatsLock(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
 	statsLock := flock.New(filepath.Join(cache, "graft", "stats.jsonl.lock"))
@@ -195,7 +267,7 @@ func TestAdmissionTrialLegacyCandidateDoesNotWaitForStatsLock(t *testing.T) {
 	defer loadLock.Unlock()
 	done := make(chan error, 1)
 	go func() {
-		_, _, _, _, err := trialShadowEstimates("repo:locked", 12, 0, false)
+		_, err := readTrialCandidates("repo:locked", 0)
 		done <- err
 	}()
 	select {
@@ -204,11 +276,11 @@ func TestAdmissionTrialLegacyCandidateDoesNotWaitForStatsLock(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-time.After(300 * time.Millisecond):
-		t.Fatal("legacy candidate waited for stats lock while load lock was held")
+		t.Fatal("previous P90 candidate waited for stats lock while load lock was held")
 	}
 }
 
-func TestAdmissionTrialCorruptHistoryFallsBackToLegacyCandidate(t *testing.T) {
+func TestAdmissionTrialCorruptHistoryFallsBackToPreviousP90Candidate(t *testing.T) {
 	setTrialLoadHistory(t, "repo:corrupt", 2, .5, 1)
 	path := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "load.cores.v2.json")
 	if err := os.WriteFile(path, []byte(`{"truncated"`), 0o644); err != nil {
@@ -218,7 +290,7 @@ func TestAdmissionTrialCorruptHistoryFallsBackToLegacyCandidate(t *testing.T) {
 		flag := enabled
 		got, err := expectedReserveCoresForLoad("repo:corrupt", 0, userconfig.MachineLoad{MeanCandidate: &flag})
 		if err != nil || got != 4 {
-			t.Fatalf("candidate with mean_candidate=%v on corrupt history = %v, %v; want legacy 4", enabled, got, err)
+			t.Fatalf("candidate with mean_candidate=%v on corrupt history = %v, %v; want previous P90 4", enabled, got, err)
 		}
 	}
 }
@@ -244,14 +316,14 @@ func TestAdmissionTrialCorruptHistoryDoesNotBlockRealAdmission(t *testing.T) {
 				t.Fatalf("admission with corrupt history: %v", err)
 			}
 			if admission.ReserveCores != 4 {
-				t.Fatalf("reserve with corrupt history = %v; want legacy 4", admission.ReserveCores)
+				t.Fatalf("reserve with corrupt history = %v; want previous P90 4", admission.ReserveCores)
 			}
 			if err := release(); err != nil {
 				t.Fatal(err)
 			}
 			rows := readAdmissionLines(t, filepath.Join(cache, "admissions.jsonl"))
 			if len(rows) != 1 || rows[0].Verdict != "admitted" {
-				t.Fatalf("admission did not use legacy candidate on bad history: %+v", rows)
+				t.Fatalf("admission did not use previous P90 candidate on bad history: %+v", rows)
 			}
 		})
 	}
@@ -285,8 +357,8 @@ func TestAdmissionTrialDefaultQueueAdmissionsRecordClass(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
 	setTrialLoadHistory(t, "repo:queue", 30, .5, 20)
-	legacyHistory := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "load.cores.json")
-	if err := os.WriteFile(legacyHistory, []byte(`{"repo:queue":[4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4]}`), 0o644); err != nil {
+	p90History := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "load.cores.json")
+	if err := os.WriteFile(p90History, []byte(`{"repo:queue":[4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	load := userconfig.DefaultLoad

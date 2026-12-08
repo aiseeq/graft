@@ -3,7 +3,6 @@ package loadgate
 import (
 	"context"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -78,6 +77,7 @@ type admissionDecision struct {
 }
 
 var admissionWriteWarning atomic.Bool
+var afterCandidateSnapshot = func() {}
 
 var admissionGraftCPU = stats.NewGraftCPUSampler("")
 var admissionGraftCPUWarning atomic.Bool
@@ -104,16 +104,7 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 		LA1: m.decision.LA1, Runnable: m.decision.Runnable, Limit: m.decision.Limit,
 		Unseen: m.decision.Unseen, LiveReserve: m.decision.LiveReserve,
 		Candidate: m.decision.Candidate, CandidateCapped: m.decision.CandidateCapped, ExitHatch: m.exitHatch, ExitHatchAfter: m.exitHatchAfter}
-	rec.TrialMeanCandidate, rec.TrialNoFirstMeasure, rec.TrialLA1Impact = m.l.MeanCandidateOn(), m.l.NoFirstMeasureOn(), m.l.LA1ImpactOn()
-	if rec.TrialMeanCandidate || rec.TrialNoFirstMeasure || rec.TrialLA1Impact {
-		rec.Class = m.kind
-	}
-	if old, candidate, oldTerm, newTerm, err := trialShadowEstimates(m.kind, m.runnableLimit, m.candidate, m.candidateExplicit); err != nil {
-		warnTrialHistory(err)
-	} else if old != nil {
-		rec.CandidateOld, rec.CandidateNew = old, candidate
-		rec.LA1TermOld, rec.LA1TermNew = oldTerm, newTerm
-	}
+	m.addTrialFields(&rec)
 	if cpu, ok, err := admissionGraftCPU.Sample(); err != nil {
 		if admissionGraftCPUWarning.CompareAndSwap(false, true) {
 			fmt.Fprintf(os.Stderr, "graft: admission CPU sample unavailable: %v\n", err)
@@ -133,9 +124,31 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 	case m.pastLoad != "" && !m.rushState.eligible():
 		rec.PastLoad = m.pastLoad
 	}
-	if !m.haveView {
-		return rec
+	if m.haveView {
+		m.addLoadView(&rec)
 	}
+	return rec
+}
+
+// addTrialFields adds the trial flags and the shadow candidates and LA1 terms
+// of both rules, from the snapshot the decision used, capped by its limit.
+func (m *machine) addTrialFields(rec *admissionRecord) {
+	rec.TrialMeanCandidate, rec.TrialNoFirstMeasure, rec.TrialLA1Impact = m.l.MeanCandidateOn(), m.l.NoFirstMeasureOn(), m.l.LA1ImpactOn()
+	if rec.TrialMeanCandidate || rec.TrialNoFirstMeasure || rec.TrialLA1Impact {
+		rec.Class = m.kind
+	}
+	if !m.trialKnown {
+		return
+	}
+	old, next := capCandidate(m.trial.old, m.runnableLimit), capCandidate(m.trial.next, m.runnableLimit)
+	oldTerm, newTerm := old, m.trial.la1Term(next)
+	rec.CandidateOld, rec.CandidateNew = &old, &next
+	rec.LA1TermOld, rec.LA1TermNew = &oldTerm, &newTerm
+}
+
+// addLoadView adds what the last pressure view measured; a reading it skipped
+// stays out of the record.
+func (m *machine) addLoadView(rec *admissionRecord) {
 	load := m.lastView.Load
 	if !slices.Contains(m.lastView.Skipped, pressure.ErrNoMemInfo) {
 		rec.DirtyMB = &load.DirtyMB
@@ -157,36 +170,6 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 	if load.DiskFault != nil {
 		rec.DiskFault = load.DiskFault.Error()
 	}
-	return rec
-}
-
-func trialShadowEstimates(kind string, limit, explicitCores float64, candidateExplicit bool) (*float64, *float64, *float64, *float64, error) {
-	legacyKind := strings.TrimSuffix(kind, "|split")
-	oldEstimate, err := stats.ExpectedCores(legacyKind)
-	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("reading legacy candidate: %w", err)
-	}
-	old, next := oldEstimate, oldEstimate
-	if candidateExplicit && explicitCores > 0 {
-		old, next = explicitCores, explicitCores
-	}
-	count, err := stats.ClassHistoryCount(kind)
-	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("counting class history: %w", err)
-	}
-	classCores, duration, hasClass, err := stats.ExpectedClass(kind)
-	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("reading class history: %w", err)
-	}
-	if !candidateExplicit && count >= 20 && hasClass {
-		next = classCores
-	}
-	old, next = capCandidate(old, limit), capCandidate(next, limit)
-	oldTerm, newTerm := old, next
-	if hasClass && duration > 0 {
-		newTerm *= 1 - math.Exp(-duration/60)
-	}
-	return &old, &next, &oldTerm, &newTerm, nil
 }
 
 // withWaits adds what the whole admission waited for, by why, and the holder

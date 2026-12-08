@@ -657,13 +657,15 @@ func readClassHistoryEntry(profile string) (classHistory, bool, error) {
 	return item, ok, nil
 }
 
-// ExpectedClass returns the cores and mean active duration for a task class.
-// New candidate behavior is used only with at least twenty samples.
-func ExpectedClass(profile string) (cores, activeS float64, ok bool, err error) {
+// ExpectedClass reads one class history entry and returns its cores estimate,
+// mean active duration and sample count, all from that one read. The caller
+// uses the estimate as the new candidate only with at least twenty samples.
+func ExpectedClass(profile string) (cores, activeS float64, count int, ok bool, err error) {
 	item, ok, err := readClassHistoryEntry(profile)
 	if err != nil || !ok || len(item.Samples) == 0 {
-		return 0, 0, ok, err
+		return 0, 0, 0, ok, err
 	}
+	count = len(item.Samples)
 	for _, s := range item.Samples {
 		activeS += s.ActiveS
 	}
@@ -675,7 +677,7 @@ func ExpectedClass(profile string) (cores, activeS float64, ok bool, err error) 
 		mean += s.Cores
 	}
 	if len(values) == 0 {
-		return 0, 0, false, nil
+		return 0, 0, count, false, nil
 	}
 	mean /= float64(len(values))
 	if len(values) < 20 {
@@ -689,18 +691,7 @@ func ExpectedClass(profile string) (cores, activeS float64, ok bool, err error) 
 	}
 	cores = math.Ceil(cores*2) / 2
 	cores = min(max(cores, .5), float64(runtime.NumCPU()))
-	return cores, activeS, true, nil
-}
-
-func ClassHistoryCount(profile string) (int, error) {
-	item, ok, err := readClassHistoryEntry(profile)
-	if err != nil {
-		return 0, err
-	}
-	if !ok {
-		return 0, nil
-	}
-	return len(item.Samples), nil
+	return cores, activeS, count, true, nil
 }
 
 // appendUnderLock appends a stats record while the caller holds path.lock,
@@ -739,7 +730,7 @@ func ExpectedCores(profile string) (float64, error) {
 	if err := os.MkdirAll(filepath.Dir(hp), 0o755); err != nil {
 		return 0, fmt.Errorf("creating the stats directory: %w", err)
 	}
-	// The legacy history is published atomically, so reading its snapshot does
+	// The P90 history is published atomically, so reading its snapshot does
 	// not need the stats append lock held by task writers.
 	data, err := os.ReadFile(hp)
 	if errors.Is(err, os.ErrNotExist) {

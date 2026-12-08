@@ -2045,8 +2045,10 @@ CPU sample. `la1_impact` scales only the candidate's LA1 forecast by
 `1 - exp(-active_seconds/60)`, where `active_seconds` is the class's average
 active duration; runnable and core checks continue to use the full candidate.
 Class history is stored in `load.cores.v2.json` beside `stats.jsonl`. When it
-is missing, the first new task record creates it; history grows only from new
-task records, with at most the latest 20 samples per class. Until a class has
+is missing, the first eligible task record creates it; interrupted tasks,
+tasks with less than one second of active time, and task records with
+`host=pc` are skipped. History grows only from new task records, with at most
+the latest 20 samples per class. Until a class has
 20 samples, admission uses the previous P90 estimate. A task with any step on
 PC uses the `<profile>|split` class; task records whose `host` is `pc` do not
 enter this history.
@@ -2054,11 +2056,14 @@ enter this history.
 Admission lines keep `kind` as the admission profile and add `class` for the
 CPU history class (including the `|split` suffix). They also include
 `candidate_old`, `candidate_new`, `la1_term_old` and `la1_term_new` to compare
-the legacy and class-history estimators on the same decision after the
-runnable-limit cap, plus
+the previous P90 estimate and the class-history estimate on the same decision
+after the runnable-limit cap, plus
 `trial_mean_candidate`, `trial_no_first_measure` and `trial_la1_impact` to
 record which switches were active. The LA1 fields are the candidate
-contributions that enter the forecast after the duration adjustment.
+contributions that enter the forecast after the duration adjustment. Both
+candidates and the active duration are read once, when the admission selects
+its candidate; the decision and its line use that read, so a history updated
+by another task meanwhile does not change them.
 
 `graft stats --failures` lists recent failed steps and task failures that
 happened before a step ran, newest first. Each row shows the time, project
