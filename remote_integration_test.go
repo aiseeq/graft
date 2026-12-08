@@ -710,9 +710,12 @@ func TestGateTaskReadingMessageStaysHere(t *testing.T) {
 func TestExecHeavyOutsideTreeStaysHere(t *testing.T) {
 	f, state := remoteRepo(t, 8, remoteTasks)
 	calm(t, state)
+	// run names {root}, as worker pc --tree does: without the fix the
+	// directory itself would be sent as the tree.
+	writeFile(t, filepath.Join(state, "tree-run.sh"), `echo "$*" >> "`+filepath.Join(state, "calls")+`"`+"\nshift 3\nexec \"$@\"\n")
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "remote_heavy: {host: pc, up: [sh, "+yamlQuote(filepath.Join(state, "up.sh"))+"], run: [sh, "+
-		yamlQuote(filepath.Join(state, "run.sh"))+"], threads: 8, when: always}\n")
+		yamlQuote(filepath.Join(state, "tree-run.sh"))+", --tree, '{root}', --], threads: 8, when: always}\n")
 	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir)
 	outside := t.TempDir()
 	out, code := f.exec(outside, "", graftBin, "exec", "--heavy", "--", "sh", "-c", "echo ran > out")
