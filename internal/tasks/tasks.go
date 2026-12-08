@@ -26,6 +26,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
@@ -194,8 +196,14 @@ type Runner struct {
 	// ConfirmDeploy and RefuseSudo allow the same checks to be tested without sudo.
 	ConfirmDeploy func(context.Context, string, io.Writer) error
 	RefuseSudo    func() error
-	done          map[string]bool
-	held          map[string]lock.Mode
+	// Slot is the slot of the top-level deploy this runner runs the steps
+	// of, nil elsewhere: every step takes it first (EnsureSlot), and a
+	// confirmation with no step running lets it go.
+	Slot *deploystate.Slot
+	// leaves counts the steps running now that run commands or install.
+	leaves atomic.Int32
+	done   map[string]bool
+	held   map[string]lock.Mode
 	// Load reads this machine's load settings for heavy tasks.
 	Load func() (userconfig.MachineLoad, error)
 	// Limits are the user's limits, which the outermost task's run is
@@ -2633,6 +2641,12 @@ func (r *Runner) runInstallGate(ctx context.Context) error {
 	r.installGateHead = ""
 	r.installGateMu.Unlock()
 	resultKey, resultHead := key, head
+	// The gate runs the project's commands: a step of the deploy, if any.
+	leave, err := r.EnterStep(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
 	if r.snapshotHead == "" && r.InstallGate != nil {
 		err = r.InstallGate(ctx)
 		r.installGateMu.Lock()
@@ -2760,16 +2774,18 @@ func (r *Runner) Confirm(ctx context.Context, name string, target bool) error {
 			confirm = deploy.ConfirmSudo
 		}
 	}
-	// While a top-level deploy asks to confirm its target, install does not
-	// wait for it; once confirmed, its steps wait for an install already
-	// replacing. A task's confirmation marks nothing.
-	err := deploystate.Confirm(ctx, r.Stderr, target, func() error {
+	what := "task " + name
+	if target {
+		what = "the deploy to " + name
+	}
+	// A top-level deploy running no step lets its slot go while the person
+	// is asked: no install waits for the person. Its next step takes the
+	// slot again, after an install writing meanwhile.
+	err := deploystate.Ask(r.Slot, what, r.leaves.Load() > 0, r.Stderr, func() error {
 		start := time.Now()
 		err := confirm(ctx, name, r.Stderr)
 		r.Waited(WhySudo, time.Since(start))
 		return err
-	}, func(start, end time.Time) {
-		r.waitedBetween(WhyInstall, start, end)
 	})
 	if err == nil {
 		r.confirmed = true
@@ -3187,6 +3203,11 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		r.reportNestedGateReason(s, t)
 		return r.run(ctx, s.Task, nil)
 	}
+	leave, err := r.EnterStep(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
 	if s.Install != nil {
 		return r.install(ctx, s, t)
 	}
@@ -4051,8 +4072,28 @@ func (r *Runner) Unit(ctx context.Context, name string, fn func() error) (err er
 // Measure runs cmd as a step of the unit or task running, and records it
 // the way task steps are recorded.
 func (r *Runner) Measure(ctx context.Context, source string, cmd *exec.Cmd) error {
-	_, err := r.measureWithCapture(ctx, cmd, source, false, nil)
+	leave, err := r.EnterStep(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	_, err = r.measureWithCapture(ctx, cmd, source, false, nil)
 	return err
+}
+
+// EnterStep starts a step that runs commands or installs: inside a
+// top-level deploy it takes the deploy's slot first, waiting for an install
+// writing, and counts the step as running until leave.
+func (r *Runner) EnterStep(ctx context.Context) (leave func(), err error) {
+	if r.Slot != nil {
+		if err := r.Slot.Ensure(ctx, func(start, end time.Time) {
+			r.waitedBetween(WhyInstall, start, end)
+		}); err != nil {
+			return nil, err
+		}
+	}
+	r.leaves.Add(1)
+	return func() { r.leaves.Add(-1) }, nil
 }
 
 // measure runs cmd and records what it cost against every running task.
@@ -5542,8 +5583,8 @@ const (
 	WhySudo = "sudo"
 	// WhyDeploy is the wait for another deployment to finish before install.
 	WhyDeploy = "deploy"
-	// WhyInstall is the wait, after a confirmation inside a deploy, for an
-	// install already replacing binaries.
+	// WhyInstall is the wait of a deploy's step for an install replacing
+	// binaries.
 	WhyInstall = "install"
 )
 
@@ -5791,16 +5832,12 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 	if err != nil {
 		return err
 	}
-	// A deploy that starts after this scan sees each local atomic replacement
-	// whole; host copies use rsync's atomic file replacement too. A deploy
-	// confirmed meanwhile waits until replacing is released, once the host
-	// copies are done too, failed or not.
-	// Every file is installed here before any host: a host down does not
-	// leave the rest of them old here.
-	for _, candidate := range candidates {
-		if err := r.writeInstall(candidate); err != nil {
-			return errors.Join(err, replacing())
-		}
+	// replacing holds the install gate: no deploy step starts until the
+	// writes here and the copies to the hosts end, failed or not. Every
+	// file is installed here before any host: a host down does not leave
+	// the rest of them old here.
+	if err := r.writeInstalls(candidates); err != nil {
+		return errors.Join(err, replacing())
 	}
 	err = r.copyInstallToHosts(ctx, hosts, candidates)
 	if releaseErr := replacing(); releaseErr != nil {
@@ -5834,33 +5871,65 @@ func (r *Runner) copyInstallToHosts(ctx context.Context, hosts []string, candida
 	return errors.Join(errs...)
 }
 
+// copyInstallToHost copies every candidate to host in one rsync: with
+// --delay-updates rsync renames the files into place only once all of them
+// arrived, so a copy cut short (a host down, --timeout) leaves the host's
+// files all old, never some new beside some old. The candidates of an
+// install step share their directory.
 func copyInstallToHost(ctx context.Context, host string, candidates []installCandidate, record func(installCandidate) error) (missed []string, reason string, err error) {
-	for i, candidate := range candidates {
-		cmd, err := execx.CommandContext(ctx, execx.ShortGrace, "rsync", "--archive", "--mkpath", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10", candidate.source, host+":"+candidate.destination)
-		if err != nil {
-			return installCandidateNames(candidates[i:]), err.Error(), nil
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			// rsync's last line is its own summary ("unexplained error");
-			// ssh's reason comes before it, so every line is kept.
-			var lines []string
-			for line := range strings.SplitSeq(string(out), "\n") {
-				if line = strings.TrimSpace(line); line != "" {
-					lines = append(lines, line)
-				}
+	if len(candidates) == 0 {
+		return nil, "", nil
+	}
+	args := []string{"--archive", "--mkpath", "--delay-updates", "--timeout=" + strconv.Itoa(int(installHostTimeout/time.Second)), "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10"}
+	for _, candidate := range candidates {
+		args = append(args, candidate.source)
+	}
+	args = append(args, host+":"+filepath.Dir(candidates[0].destination)+"/")
+	out, err := runHostCopy(ctx, args)
+	if err != nil {
+		// rsync's last line is its own summary ("unexplained error");
+		// ssh's reason comes before it, so every line is kept.
+		var lines []string
+		for line := range strings.SplitSeq(string(out), "\n") {
+			if line = strings.TrimSpace(line); line != "" {
+				lines = append(lines, line)
 			}
-			reason := strings.Join(lines, "; ")
-			if reason == "" {
-				reason = err.Error()
-			}
-			return installCandidateNames(candidates[i:]), reason, nil
 		}
+		reason := strings.Join(lines, "; ")
+		if reason == "" {
+			reason = err.Error()
+		}
+		return installCandidateNames(candidates), reason, nil
+	}
+	for _, candidate := range candidates {
 		if err := record(candidate); err != nil {
 			return nil, "", err
 		}
 	}
 	return nil, "", nil
+}
+
+// installHostTimeout bounds how long rsync to an install host may go
+// without any transfer: install holds the gate meanwhile, and every deploy
+// on the machine waits for it.
+const installHostTimeout = 60 * time.Second
+
+// runHostCopy runs rsync with args. It dies with graft (Pdeathsig): a
+// killed install leaves no copy going on under deploys that no longer wait
+// for it. Pdeathsig follows the thread that started rsync, so the thread
+// stays this goroutine's until rsync ends.
+func runHostCopy(ctx context.Context, args []string) ([]byte, error) {
+	cmd, err := execx.CommandContext(ctx, execx.ShortGrace, "rsync", args...)
+	if err != nil {
+		return []byte(err.Error()), err
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	return cmd.CombinedOutput()
 }
 
 func installCandidateNames(candidates []installCandidate) []string {
@@ -5971,15 +6040,43 @@ func sameFile(dest string, data []byte, mode os.FileMode) (bool, error) {
 	return bytes.Equal(existing, data), nil
 }
 
-func (r *Runner) writeInstall(candidate installCandidate) error {
-	if candidate.unchanged {
-		fmt.Fprintf(r.Stderr, "graft: install: %s %s unchanged: %s\n", candidate.name, shortRevision(candidate.revision), candidate.destination)
-		return nil
+// writeInstalls writes every changed candidate beside its destination
+// first, then renames them into place one after another: a write that fails
+// (a full disk) leaves every destination as it was, not some new beside
+// some old.
+func (r *Runner) writeInstalls(candidates []installCandidate) (err error) {
+	temps := make([]string, len(candidates))
+	defer func() {
+		for _, tmp := range temps {
+			if tmp == "" {
+				continue
+			}
+			if e := os.Remove(tmp); e != nil && !errors.Is(e, os.ErrNotExist) {
+				err = errors.Join(err, fmt.Errorf("removing temporary file: %w", e))
+			}
+		}
+	}()
+	for i, candidate := range candidates {
+		if candidate.unchanged {
+			continue
+		}
+		tmp, err := writeInstallTemp(candidate.destination, candidate.data, candidate.mode)
+		if err != nil {
+			return fmt.Errorf("install %s to %s: %w", candidate.name, candidate.destination, err)
+		}
+		temps[i] = tmp
 	}
-	if err := installAtomic(candidate.destination, candidate.data, candidate.mode); err != nil {
-		return fmt.Errorf("install %s to %s: %w", candidate.name, candidate.destination, err)
+	for i, candidate := range candidates {
+		if candidate.unchanged {
+			fmt.Fprintf(r.Stderr, "graft: install: %s %s unchanged: %s\n", candidate.name, shortRevision(candidate.revision), candidate.destination)
+			continue
+		}
+		if err := os.Rename(temps[i], candidate.destination); err != nil {
+			return fmt.Errorf("install %s to %s: replacing destination: %w", candidate.name, candidate.destination, err)
+		}
+		temps[i] = ""
+		fmt.Fprintf(r.Stderr, "graft: install: %s %s -> %s\n", candidate.name, shortRevision(candidate.revision), candidate.destination)
 	}
-	fmt.Fprintf(r.Stderr, "graft: install: %s %s -> %s\n", candidate.name, shortRevision(candidate.revision), candidate.destination)
 	return nil
 }
 
@@ -6009,34 +6106,42 @@ func shortRevision(rev string) string {
 	return rev
 }
 
-func installAtomic(dest string, data []byte, mode os.FileMode) (err error) {
+// writeInstallTemp writes data with mode to a new file beside dest and
+// returns its name.
+func writeInstallTemp(dest string, data []byte, mode os.FileMode) (name string, err error) {
 	dir := filepath.Dir(dest)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("creating destination directory: %w", err)
+		return "", fmt.Errorf("creating destination directory: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".graft-install-*")
+	tmp, err := createInstallTemp(dir)
 	if err != nil {
-		return fmt.Errorf("creating temporary file: %w", err)
+		return "", fmt.Errorf("creating temporary file: %w", err)
 	}
-	tmpName := tmp.Name()
+	name = tmp.Name()
 	defer func() {
-		if e := os.Remove(tmpName); e != nil && !errors.Is(e, os.ErrNotExist) {
+		if err == nil {
+			return
+		}
+		if e := os.Remove(name); e != nil && !errors.Is(e, os.ErrNotExist) {
 			err = errors.Join(err, fmt.Errorf("removing temporary file: %w", e))
 		}
 	}()
 	if _, err = tmp.Write(data); err != nil {
-		return errors.Join(fmt.Errorf("writing temporary file: %w", err), tmp.Close())
+		return "", errors.Join(fmt.Errorf("writing temporary file: %w", err), tmp.Close())
 	}
 	if err = tmp.Chmod(mode); err != nil {
-		return errors.Join(fmt.Errorf("setting mode %s: %w", mode, err), tmp.Close())
+		return "", errors.Join(fmt.Errorf("setting mode %s: %w", mode, err), tmp.Close())
 	}
 	if err = tmp.Close(); err != nil {
-		return fmt.Errorf("closing temporary file: %w", err)
+		return "", fmt.Errorf("closing temporary file: %w", err)
 	}
-	if err = os.Rename(tmpName, dest); err == nil {
-		return nil
-	}
-	return fmt.Errorf("replacing destination: %w", err)
+	return name, nil
+}
+
+// createInstallTemp creates an install's temporary file in dir; a test
+// makes one of them fail.
+var createInstallTemp = func(dir string) (*os.File, error) {
+	return os.CreateTemp(dir, ".graft-install-*")
 }
 
 // installFiles expands an install step's paths exactly as install does.

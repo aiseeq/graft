@@ -281,13 +281,14 @@ func (a *App) Deploy(ctx context.Context, o DeployOptions) error {
 		return err
 	}
 	a.rushRun().Start()
-	releaseDeploy, restoreDeploy, err := beginMachineDeployment(r.repo.Root, o.Target, lk)
+	restoreDeploy, err := beginMachineDeployment(r.repo.Root, o.Target, lk)
 	if err != nil {
 		return err
 	}
+	r.tasks.Slot = deploystate.NewSlot(r.repo.Root, o.Target, r.cfg.Lock.Timeout, a.Stderr)
 	err = a.deploy(ctx, r, o)
-	if releaseErr := releaseDeploy(); releaseErr != nil {
-		err = errors.Join(err, fmt.Errorf("releasing the machine deployment marker: %w", releaseErr))
+	if releaseErr := r.tasks.Slot.EndSteps(); releaseErr != nil {
+		err = errors.Join(err, releaseErr)
 	}
 	if restoreErr := restoreDeploy(); restoreErr != nil {
 		err = errors.Join(err, restoreErr)
@@ -353,24 +354,18 @@ func (a *App) noteDeployJournal(ctx context.Context, r *deployRun, deployErr err
 	a.ticketJournalForMessage(ctx, r.repo, message, fmt.Sprintf("deploy %s %s: %s", r.name, identity, result))
 }
 
-func beginMachineDeployment(project, target string, lk *lock.Lock) (func() error, func() error, error) {
-	release, err := deploystate.Register(project, target)
-	if err != nil {
+// beginMachineDeployment names the deploy in deploystate.Env for an older
+// graft run inside it, which skips its own deploy by that name. The slot
+// that keeps installs from writing under the steps is taken by the steps
+// themselves (deploystate.Slot). Remove a release after the slots came.
+func beginMachineDeployment(project, target string, lk *lock.Lock) (func() error, error) {
+	previous := os.Getenv(deploystate.Env)
+	if err := os.Setenv(deploystate.Env, deploystate.ChildIdentity(previous, project, target)); err != nil {
+		err = fmt.Errorf("setting %s: %w", deploystate.Env, err)
 		if releaseErr := lk.Release(); releaseErr != nil {
 			err = errors.Join(err, fmt.Errorf("releasing the deploy lock: %w", releaseErr))
 		}
-		return nil, nil, err
-	}
-	previous := os.Getenv(deploystate.Env)
-	if err := os.Setenv(deploystate.Env, deploystate.ChildIdentity(previous, project, target)); err != nil {
-		var releaseErrs []error
-		if releaseErr := release(); releaseErr != nil {
-			releaseErrs = append(releaseErrs, fmt.Errorf("releasing the machine deployment marker: %w", releaseErr))
-		}
-		if releaseErr := lk.Release(); releaseErr != nil {
-			releaseErrs = append(releaseErrs, fmt.Errorf("releasing the deploy lock: %w", releaseErr))
-		}
-		return nil, nil, errors.Join(append([]error{fmt.Errorf("setting %s: %w", deploystate.Env, err)}, releaseErrs...)...)
+		return nil, err
 	}
 	restore := func() error {
 		var err error
@@ -384,7 +379,7 @@ func beginMachineDeployment(project, target string, lk *lock.Lock) (func() error
 		}
 		return nil
 	}
-	return release, restore, nil
+	return restore, nil
 }
 
 func targetUsesSudo(target *config.DeployTarget, env *envs.Env) bool {
@@ -521,6 +516,11 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 		return errors.Join(err, a.recordFreezeJournal(r))
 	}
 	a.printf("deployed %s to %s", gitx.Short(r.head), r.name)
+	// The steps are over: recording the deployed commit (sudo tee, the
+	// trunk merge) keeps no install waiting.
+	if err := r.tasks.Slot.EndSteps(); err != nil {
+		return err
+	}
 	recordErr := a.recordDeployment(ctx, r)
 	a.reportReviewerReminder(ctx, r)
 	return recordErr

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -133,6 +134,23 @@ tasks:
 	return f
 }
 
+// foreignDeploy holds a deploy slot owned by a child of the test: a graft
+// the test starts does not run under that deploy and waits for it.
+func foreignDeploy(t *testing.T, project, target string) func() error {
+	t.Helper()
+	owner := exec.Command("sleep", "600")
+	if err := owner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stopTestChild(owner) })
+	release, err := deploystate.RegisterAs(t.Context(), owner.Process.Pid, project, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = release() })
+	return release
+}
+
 func readBytes(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -157,10 +175,7 @@ func deployInstallFixture(t *testing.T, timeout string) (*fixture, string, strin
 func TestInstallWaitsForDeploy(t *testing.T) {
 	skipWaitInShort(t)
 	f, installed, _ := deployInstallFixture(t, "1m")
-	release, err := deploystate.Register(f.work, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	release := foreignDeploy(t, f.work, "test")
 	cmd, out := f.start(f.work, "install-only")
 	waitFor(t, func() bool { return strings.Contains(out.String(), "waiting for deploy") })
 	if _, err := os.Stat(installed); !os.IsNotExist(err) {
@@ -205,15 +220,7 @@ tasks:
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
 	f.mustGraft("build")
 	projectA := filepath.Join(t.TempDir(), "projectA")
-	release, err := deploystate.Register(projectA, "prod")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := release(); err != nil {
-			t.Error(err)
-		}
-	})
+	release := foreignDeploy(t, projectA, "prod")
 	cmd, out := f.start(f.work, "install")
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(out.String(), "waiting for deploy") {
@@ -283,10 +290,7 @@ func TestInstallWaitsPastMessageIntervalForDeploy(t *testing.T) {
 	if err := os.WriteFile(installed, before, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	release, err := deploystate.Register(f.work, "release")
-	if err != nil {
-		t.Fatal(err)
-	}
+	release := foreignDeploy(t, f.work, "release")
 	cmd, out := f.start(f.work, "install-only")
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(out.String(), "still waiting for deploy") && time.Now().Before(deadline) {
@@ -313,22 +317,22 @@ func TestInstallWaitsPastMessageIntervalForDeploy(t *testing.T) {
 	}
 }
 
+// An install run under a deploy goes past that deploy's slot: the slot's
+// owner, this test, is its ancestor. No name in the environment is needed.
 func TestInstallInsideDeploySkipsItsOwnMarker(t *testing.T) {
 	skipWaitInShort(t)
 	f, installed, _ := deployInstallFixture(t, "1m")
 	parentProject := filepath.Join(t.TempDir(), "projectA")
-	parentRelease, err := deploystate.Register(parentProject, "parent")
+	parentRelease, err := deploystate.Register(t.Context(), parentProject, "parent")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer parentRelease()
-	identity := deploystate.ChildIdentity(deploystate.Identity(parentProject, "parent"), f.work, "test")
-	release, err := deploystate.Register(f.work, "test")
+	release, err := deploystate.Register(t.Context(), f.work, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	f.env = append(f.env, deploystate.Env+"="+identity)
 	out := f.mustGraft("install-only")
 	if !bytes.Equal(readBytes(t, installed), readBytes(t, f.path("bin/tool"))) {
 		t.Fatal("install inside deploy did not write the binary")
@@ -478,22 +482,101 @@ func TestInstallWaitsForDeployAfterConfirmation(t *testing.T) {
 	}
 }
 
-// A deploy confirmed while an install still copies to its hosts starts its
-// script only once the copy ends, here a failed one.
-// A task's confirmation inside a deploy marks nothing: install waits for
-// the deploy while the task asks, as for any running deploy.
-func TestInstallWaitsForDeployWhoseTaskAsksForConfirmation(t *testing.T) {
+// confirmFixture is a deploy repository whose target test runs the leaf
+// task prep and then the task guarded, which asks a person: when it asks,
+// the deploy's slot is held. Its stand-in sudo holds the confirmation until
+// the returned function lets it go, at most about a minute.
+func confirmFixture(t *testing.T, cache string) (*deployFixture, func()) {
+	t.Helper()
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		cfg := strings.Replace(deployConfig(state, q), "    test:\n      env: local\n      run:", "    test:\n      env: local\n      deps: [prep, guarded]\n      run:", 1)
+		return cfg + "tasks:\n  prep:\n    run: [[\"true\"]]\n  guarded:\n    confirm: sudo\n    run: [[\"true\"]]\n"
+	})
+	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
+	confirmFile := filepath.Join(t.TempDir(), "confirm")
+	d.fakeSudoScript(t, `i=0
+while [ ! -e `+yamlQuote(confirmFile)+` ]; do
+  i=$((i + 1))
+  if [ "$i" -gt 1200 ]; then echo "Verification timed out"; exit 1; fi
+  sleep 0.05
+done
+exit 0`)
+	return d, releaseDeployScript(t, confirmFile)
+}
+
+// installWithin runs install-only of a new tool repository and fails the
+// test when it is still waiting after limit.
+func installWithin(t *testing.T, cache string, limit time.Duration, why string) (*fixture, string, string) {
+	t.Helper()
+	dest := filepath.Join(t.TempDir(), "bin")
+	f := installRepo(t, dest)
+	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
+	f.mustGraft("build")
+	install := startGraft(t, f, "install-only")
+	select {
+	case err := <-install.done:
+		if err != nil {
+			t.Fatalf("install: %v\n%s", err, install.out.String())
+		}
+	case <-time.After(limit):
+		t.Fatalf("install still waits for %s after %s:\n%s", why, limit, install.out.String())
+	}
+	out := install.out.String()
+	if strings.Contains(out, "install: waiting for deploy") {
+		t.Errorf("install waited for %s:\n%s", why, out)
+	}
+	if !bytes.Equal(readBytes(t, filepath.Join(dest, "tool")), readBytes(t, f.path("bin/tool"))) {
+		t.Fatal("install did not write the built binary")
+	}
+	return f, filepath.Join(dest, "tool"), out
+}
+
+// A task of the deploy asking a person, its earlier step done, lets the
+// deploy's slot go: an install of another project goes on. Once confirmed,
+// the task's step enters the slot again. Until 2.x the task's confirmation
+// kept the deploy waited for (TestInstallWaitsForDeployWhoseTaskAsksForConfirmation).
+func TestInstallPassesATaskConfirmInTheOwner(t *testing.T) {
+	skipWaitInShort(t)
+	cache := shortCache(t)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	d, confirm := confirmFixture(t, cache)
+	deploy := startGraft(t, d.fixture, "deploy", "test")
+	waitFor(t, func() bool {
+		return strings.Contains(deploy.out.String(), "touch the fingerprint reader to confirm task guarded")
+	})
+	_, _, out := installWithin(t, cache, 30*time.Second, "a deploy whose task asks a person")
+	if want := "graft: install: not waiting for deploy: project " + d.work + " target test: it waits for a person to confirm it\n"; strings.Count(out, want) != 1 {
+		t.Errorf("install output lacks one %q:\n%s", want, out)
+	}
+	if d.stateExists("test-run") {
+		t.Fatal("the deploy script ran before the confirmation")
+	}
+	confirm()
+	deploy.end(t)
+	if !d.stateExists("test-run") {
+		t.Errorf("the deploy did not run after the confirmation:\n%s", deploy.out.String())
+	}
+}
+
+// A take-back deploy keeps its journal open (a child process) while it asks
+// a person to confirm the target: the install still goes on.
+func TestInstallPassesAConfirmWithTakeBackJournal(t *testing.T) {
 	skipWaitInShort(t)
 	cache := shortCache(t)
 	t.Setenv("XDG_CACHE_HOME", cache)
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
-		cfg := strings.Replace(deployConfig(state, q), "    test:\n      env: local\n      run:", "    test:\n      env: local\n      deps: [guarded]\n      run:", 1)
-		return cfg + "tasks:\n  guarded:\n    confirm: sudo\n    run: [[\"true\"]]\n"
+		cfg := strings.Replace(deployConfig(state, q), "    uat:\n      env: local\n      run: [sh, deploy.sh]\n", "    uat:\n      env: local\n      deps: [prep]\n      confirm: sudo\n      run: [sh, deploy.sh]\n", 1)
+		return cfg + "tasks:\n  prep:\n    run: [[\"true\"]]\n"
 	})
 	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
+	head := d.git("rev-parse", "HEAD")
+	d.write("deployed-later.txt", "already deployed\n")
+	d.mustPlainCommit("feat: PROJ-9 deployed later")
+	prev := d.git("rev-parse", "HEAD")
+	d.git("push", "-q", "origin", prev+":refs/heads/hotfix/PROJ-9")
+	writeFile(t, filepath.Join(d.state, "uat-sha"), prev+"\n")
+	d.git("reset", "--hard", head)
 	confirmFile := filepath.Join(t.TempDir(), "confirm")
-	// The stand-in sudo holds the confirmation until the test lets it go,
-	// at most about a minute.
 	d.fakeSudoScript(t, `i=0
 while [ ! -e `+yamlQuote(confirmFile)+` ]; do
   i=$((i + 1))
@@ -502,34 +585,209 @@ while [ ! -e `+yamlQuote(confirmFile)+` ]; do
 done
 exit 0`)
 	confirm := releaseDeployScript(t, confirmFile)
-	deploy := startGraft(t, d.fixture, "deploy", "test")
+	deploy := startGraft(t, d.fixture, "deploy", "--take-back", "--reason", "synthetic take-back", "uat")
 	waitFor(t, func() bool {
-		return strings.Contains(deploy.out.String(), "touch the fingerprint reader to confirm task guarded")
+		return strings.Contains(deploy.out.String(), "touch the fingerprint reader to confirm the deploy to uat")
 	})
+	installWithin(t, cache, 30*time.Second, "a take-back deploy asking a person")
+	confirm()
+	deploy.end(t)
+	if !d.stateExists("uat-run") {
+		t.Errorf("the deploy did not run after the confirmation:\n%s", deploy.out.String())
+	}
+	if journal := readTakeBackJournal(t, d, "uat-sha"); !strings.Contains(journal, "synthetic take-back") {
+		t.Errorf("take-back journal lacks the reason:\n%s", journal)
+	}
+}
 
+// The deploy records its commit (sudo tee, a fingerprint) after its steps:
+// an install of another project goes on meanwhile.
+func TestInstallPassesTheDeployedSHAWrite(t *testing.T) {
+	skipWaitInShort(t)
+	cache := shortCache(t)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	var record string
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		record = filepath.Join(state, "test-sha")
+		return strings.Replace(deployConfig(state, q), "deployed_sha: {path: "+q("test-sha")+"}", "deployed_sha: {path: "+q("test-sha")+", sudo: true}", 1)
+	})
+	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
+	asked, confirmFile := filepath.Join(t.TempDir(), "asked"), filepath.Join(t.TempDir(), "confirm")
+	// The stand-in sudo runs every command but holds the write of the
+	// record until the test lets it go, at most about a minute.
+	d.fakeSudoScript(t, `case "$1" in -v) exit 0;; -n) shift;; esac
+if [ "$1" = tee ] && [ "$2" = `+yamlQuote(record)+` ]; then
+  echo asked > `+yamlQuote(asked)+`
+  i=0
+  while [ ! -e `+yamlQuote(confirmFile)+` ]; do
+    i=$((i + 1))
+    if [ "$i" -gt 1200 ]; then echo "Verification timed out" >&2; exit 1; fi
+    sleep 0.05
+  done
+fi
+exec "$@"`)
+	confirm := releaseDeployScript(t, confirmFile)
+	deploy := startGraft(t, d.fixture, "deploy", "test")
+	waitForFile(t, asked)
+	installWithin(t, cache, 30*time.Second, "a deploy writing its record")
+	confirm()
+	deploy.end(t)
+	if got := strings.TrimSpace(readFile(t, record)); got != d.git("rev-parse", "HEAD") {
+		t.Errorf("record = %q, want HEAD", got)
+	}
+}
+
+// A deploy script in Python runs graft install with subprocess.run, which
+// closes every inherited descriptor, here with the deploy's name taken out
+// of the environment too: the install still knows its deploy (the slot's
+// owner is its ancestor) and does not wait for it.
+func TestNestedInstallUnderPythonCloseFds(t *testing.T) {
+	skipWaitInShort(t)
+	cache := shortCache(t)
+	t.Setenv("XDG_CACHE_HOME", cache)
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := installRepo(t, dest)
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
 	f.mustGraft("build")
-	installed := filepath.Join(dest, "tool")
-	install := startGraft(t, f, "install-only")
-	waitFor(t, func() bool {
-		return strings.Contains(install.out.String(), "graft: install: waiting for deploy: project "+d.work+" target test\n")
+	script := filepath.Join(t.TempDir(), "nested.py")
+	writeFile(t, script, `import os, subprocess
+env = {k: v for k, v in os.environ.items() if k != "`+deploystate.Env+`"}
+subprocess.run(["graft", "install-only"], cwd=`+strconv.Quote(f.work)+`, env=env, check=True)
+`)
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		return strings.Replace(deployConfig(state, q), "    test:\n      env: local\n      run: [sh, deploy.sh]", "    test:\n      env: local\n      run: [python3, "+yamlQuote(script)+"]", 1)
 	})
-	if _, err := os.Stat(installed); !os.IsNotExist(err) {
-		t.Fatalf("install wrote while a task of the deploy asked for confirmation: %v", err)
+	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
+	deploy := startGraft(t, d.fixture, "deploy", "test")
+	out := deploy.end(t)
+	if strings.Contains(out, "waiting for deploy") {
+		t.Errorf("the nested install waited for its own deploy:\n%s", out)
 	}
-	confirm()
-	deploy.end(t)
-	out := install.end(t)
-	if strings.Contains(out, "not waiting for deploy") {
-		t.Errorf("install went past a deploy whose task asked for confirmation:\n%s", out)
-	}
-	if !bytes.Equal(readBytes(t, installed), readBytes(t, f.path("bin/tool"))) {
-		t.Fatal("install did not write the built binary after the deploy")
+	if !bytes.Equal(readBytes(t, filepath.Join(dest, "tool")), readBytes(t, f.path("bin/tool"))) {
+		t.Fatalf("the nested install did not write the built binary:\n%s", out)
 	}
 }
 
+// A deploy never sees the binaries of an install half replaced: here the
+// set is the local copy and the host's. The install copying to its host,
+// a deploy starting waits for it; a deploy running, the install waits for
+// it, and the deploy sees the same set before and after.
+func TestDeployNeverSeesAMixedSet(t *testing.T) {
+	skipWaitInShort(t)
+	cache := shortCache(t)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	dest := filepath.Join(t.TempDir(), "bin")
+	f := installRepo(t, dest)
+	state := t.TempDir()
+	host := filepath.Join(state, "host")
+	local, remote := filepath.Join(dest, "tool"), filepath.Join(host, dest, "tool")
+	writeFile(t, local, "old\n")
+	writeFile(t, remote, "old\n")
+	started, letGo := filepath.Join(state, "rsync-started"), filepath.Join(state, "rsync-go")
+	fake := filepath.Join(state, "fakebin")
+	// The stand-in rsync holds the copy until the test lets it go, at most
+	// about a minute, then copies the sources into the host's directory.
+	writeFile(t, filepath.Join(fake, "rsync"), "#!/bin/sh\n"+
+		"echo started > "+yamlQuote(started)+"\n"+
+		"i=0\n"+
+		"while [ ! -e "+yamlQuote(letGo)+" ]; do\n"+
+		"  i=$((i + 1))\n"+
+		"  if [ \"$i\" -gt 1200 ]; then exit 12; fi\n"+
+		"  sleep 0.05\n"+
+		"done\n"+
+		"n=$#; i=0; skip=0; srcs=; to=\n"+
+		"for a do\n"+
+		"  i=$((i + 1))\n"+
+		"  if [ $skip = 1 ]; then skip=0; continue; fi\n"+
+		"  case \"$a\" in -e) skip=1; continue;; -*) continue;; esac\n"+
+		"  if [ $i = $n ]; then to=$a; else srcs=\"$srcs $a\"; fi\n"+
+		"done\n"+
+		"dir="+yamlQuote(host)+"${to#pc:}\n"+
+		"mkdir -p \"$dir\"\n"+
+		"for s in $srcs; do cp \"$s\" \"$dir/\"; done\n")
+	if err := os.Chmod(filepath.Join(fake, "rsync"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgDir := t.TempDir()
+	writeUserConfig(t, cfgDir, "install: {hosts: [pc]}\n")
+	f.env = append(f.env, "XDG_CACHE_HOME="+cache, "XDG_CONFIG_HOME="+cfgDir, "PATH="+fake+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f.mustGraft("build")
+
+	seen := filepath.Join(state, "seen")
+	script := filepath.Join(state, "look.sh")
+	// The deploy's step reads the set; with a release file it reads it again
+	// once let go.
+	writeFile(t, script, `look() { echo "$(cksum < `+yamlQuote(local)+` | cut -d' ' -f1) $(cksum < `+yamlQuote(remote)+` | cut -d' ' -f1)" >> `+yamlQuote(seen)+`; }
+look
+if [ -n "$GRAFT_TEST_DEPLOY_RELEASE" ]; then
+  echo ready > `+yamlQuote(filepath.Join(state, "deploy-ready"))+`
+  n=0
+  while [ ! -e "$GRAFT_TEST_DEPLOY_RELEASE" ]; do
+    n=$((n + 1))
+    if [ "$n" -gt 1200 ]; then exit 3; fi
+    sleep 0.05
+  done
+  look
+fi
+`)
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		return strings.Replace(deployConfig(state, q), "    test:\n      env: local\n      run: [sh, deploy.sh]", "    test:\n      env: local\n      run: [sh, "+yamlQuote(script)+"]", 1)
+	})
+	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
+	sets := func() []string {
+		data, err := os.ReadFile(seen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(strings.TrimSpace(string(data)), "\n")
+	}
+
+	// The install copies to its host; a deploy starting waits for it.
+	install := startGraft(t, f, "install-only")
+	waitForFile(t, started)
+	deploy := startGraft(t, d.fixture, "deploy", "test")
+	waitFor(t, func() bool {
+		return strings.Contains(deploy.out.String(), "graft: waiting for install to finish replacing "+local+"\n")
+	})
+	releaseDeployScript(t, letGo)()
+	install.end(t)
+	deploy.end(t)
+	got := sets()
+	if len(got) != 1 || strings.Count(got[0], " ") != 1 {
+		t.Fatalf("sets seen = %q, want one", got)
+	}
+	if pair := strings.Fields(got[0]); pair[0] != pair[1] {
+		t.Fatalf("the deploy saw a mixed set: %q", got)
+	}
+
+	// A deploy runs; an install of a new build waits for it, and the deploy
+	// sees the same set throughout.
+	f.write("main.go", "package main\n\nfunc main() { println(\"two\") }\n")
+	f.git("commit", "-q", "-am", "two")
+	f.mustGraft("build")
+	releaseFile := filepath.Join(state, "release")
+	d.env = append(d.env, "GRAFT_TEST_DEPLOY_RELEASE="+releaseFile)
+	deploy = startGraft(t, d.fixture, "deploy", "--redeploy", "test")
+	letDeployGo := releaseDeployScript(t, releaseFile)
+	waitForFile(t, filepath.Join(state, "deploy-ready"))
+	install = startGraft(t, f, "install-only")
+	waitFor(t, func() bool {
+		return strings.Contains(install.out.String(), "graft: install: waiting for deploy: project "+d.work+" target test\n")
+	})
+	letDeployGo()
+	deploy.end(t)
+	install.end(t)
+	got = sets()
+	if len(got) != 3 || got[1] != got[0] || got[2] != got[0] {
+		t.Fatalf("sets seen = %q, want the first set throughout the second deploy", got)
+	}
+	if !bytes.Equal(readBytes(t, local), readBytes(t, f.path("bin/tool"))) || !bytes.Equal(readBytes(t, remote), readBytes(t, f.path("bin/tool"))) {
+		t.Fatal("the install after the deploy did not write the new build here and on the host")
+	}
+}
+
+// A deploy confirmed while an install still copies to its hosts starts its
+// script only once the copy ends, here a failed one.
 func TestDeployConfirmedDuringInstallHostCopyWaitsForIt(t *testing.T) {
 	skipWaitInShort(t)
 	cache := shortCache(t)

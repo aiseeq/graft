@@ -1585,32 +1585,66 @@ dotenv_sets:                   # key lists several tasks and services share
   times out, the warning marks its filtered count as approximate. With `install.hosts` in the
   user config, the same file is sent by
   `rsync` to each host at that absolute path, creating its directory, once
-  every file is installed here; before the first write, install waits for other
-  `graft deploy` processes on this machine, naming their project and target and
-  reporting elapsed wait every `lock.timeout`. An install step running inside that
-  same deploy does not wait for itself, nor for a deploy that started after it
-  (or after the deploy it runs in), so two deploys installing at once do not
-  wait for each other: the later one waits. Nor does it wait for a top-level
-  deploy (one not started inside another deploy) while that deploy's own
-  process asks a person, by its target's `confirm: sudo`, for the password or
-  a finger: its deps are done and its script has not started. One line,
-  `graft: install: not waiting for deploy: project … target …: it waits for a
-  person to confirm it`, names it, and install goes on, so a deploy left at
-  the prompt overnight holds no installs on the machine. Once confirmed, that
-  deploy runs no step until an install that began meanwhile has renamed every
-  file it replaces and finished copying them to the `install.hosts`, failed
-  or not (`graft: confirmed; waiting for install to finish replacing …`);
-  from then on install waits for it as for any running deploy. A task's
-  `confirm: sudo`, in the deps or in a graft the script runs, and the
-  confirmation of a deploy nested in another mark nothing: the deploy may run
-  other steps meanwhile, so install waits for it as for any running deploy.
-  The deps run before the confirmation, so they may run the old binaries and
-  the steps after it the new ones; a step after it never starts between an
-  install's check and its last copy. A deploy started by an older graft marks
-  no confirmation and is waited for. An unreachable host gets a warning
-  naming the host and files it missed, and the task continues. A host that
-  fails is not tried for the rest of the files. Successful host copies are
-  recorded by host and absolute path in
+  every file is installed here: one `rsync` per host with every file and
+  `--delay-updates --timeout=60`, so a copy cut short leaves the host's files
+  all old, never some new beside some old; locally every file is written
+  beside its destination first and then renamed in a row, so a failed write
+  leaves them all old too.
+
+  Install and `graft deploy` on one machine keep out of each other's way by
+  kernel locks in `<user cache dir>/graft/deploys/`, which die with their
+  process:
+  - a top-level deploy (one not started inside another deploy) holds a slot
+    (`slot.*.lock`) while its steps run. It takes the slot before its first
+    step that runs commands, installs or starts a service (not before its
+    checks, nor for a `{task: …}` wrapper), lets it go after its script, before
+    it records the deployed commit, and takes it again after a confirmation
+    (below). A deploy inside another one takes none: the outer one's covers it.
+    A process belongs to a deploy when the slot's owner is the process or one
+    of its ancestors (pid, start time and PID namespace), so a script that
+    closes descriptors or clears the environment (Python's `subprocess`) stays
+    in its deploy;
+  - an install waits, holding nothing, until every other deploy's slot is
+    gone, naming their project and target and reporting elapsed wait every
+    `lock.timeout`, with no time limit. Then it takes the gate
+    (`gate.lock`) exclusively, looks again, and writes here and to its hosts
+    under it; a deploy's step waits at the gate meanwhile (`graft: waiting for
+    install to finish replacing …`). So a step never starts between an
+    install's last look and its last copy, and a deploy sees an install's
+    files all old or all new;
+  - an install run inside a deploy does not wait for its own deploy, nor for
+    a deploy whose install, waiting itself, waits through such installs for
+    this one (`graft: install: not waiting for deploy: project … target …: its
+    install waits for this deploy`): two deploys installing at once do not
+    wait for each other forever, one writes and then the other. An install
+    outside any deploy goes past no deploy. A cycle through anything else
+    (a lock, a file, a port, a step in another PID namespace) is not seen:
+    it waits, and its lines say what for;
+  - a top-level deploy asking a person, by its target's or a task's
+    `confirm: sudo`, for the password or a finger with none of its steps
+    running lets its slot go: one line, `graft: install: not waiting for
+    deploy: project … target …: it waits for a person to confirm it`, names
+    it, and install goes on, so a deploy left at the prompt overnight holds no
+    installs on the machine. Its next step takes the slot again, after an
+    install writing meanwhile (`graft: confirmed; waiting for install to
+    finish replacing …`), also when the person refused and the deploy goes on
+    (a task of `freeze.advisory`). Asked while a step of it runs, or in a
+    deploy or task nested in another deploy's step, it keeps the slot and the
+    waiting install says why. The steps before the confirmation may run the
+    old binaries and those after it the new ones.
+
+  Not covered: the deploy's checks before its first step and the recording of
+  the deployed commit (its trunk merge included) run without the slot, as do
+  daemons and background processes its steps started; deploys on the hosts
+  themselves; an install killed while it writes leaves a mix until the next
+  install. For one release an install also waits for the marks of a deploy
+  started by an older graft (`deploy.*.reserve`, past one in its own chain
+  by `GRAFT_DEPLOY_ACTIVE`, which deploys still set, and past one asking a
+  person), and holds the older graft's mark while it writes, so an older
+  deploy confirmed meanwhile waits for it; an older install does not see the
+  slots. An unreachable host gets a warning
+  naming the host and files it missed, and the task continues. Successful
+  host copies are recorded by host and absolute path in
   `<user cache dir>/graft/hosts.json` for the glint check placement rule. A task with an install step is
   never cached. The usual install
   of a project's program:
@@ -1896,8 +1930,7 @@ graft's version, pid and command line. A
   measure graft does not know yet by its own name, `lock` (a task lock) and
   `host` (the heavy queue on `remote_heavy`'s host), `sudo` (a deploy's
   confirmation), `deploy` (another active deployment blocking install),
-  `install` (after a confirmation inside a deploy, an install already
-  replacing files),
+  `install` (a deploy's step waiting for an install replacing files),
   `load-check` (the preliminary machine check) and `host-check` (the remote
   host availability check); these checks are counted only when each takes at
   least one second. Absent when nothing waited.
@@ -2927,8 +2960,9 @@ remove the dormant entry once the feature is enabled and checked.
    terminal, or set sudo up to ask the reader. Any other refusal ends
    the deploy, since nobody can type a password there. The reader is recognized
    by the messages of pam_fprintd, so sudo runs with `LC_ALL=C`.
-   While the confirmation of a top-level deploy waits, `graft install` on the
-   machine does not wait for this deploy (see the `install` step).
+   While the confirmation of a top-level deploy with no step running waits,
+   `graft install` on the machine does not wait for this deploy (see the
+   `install` step).
    If the PAM auth stack uses `pam_faillock`'s `authfail`, a refused sudo
    authentication can count as a failure; `Verification timed out` is a
    `pam_fprintd` refusal, not a special faillock result. The configured stack

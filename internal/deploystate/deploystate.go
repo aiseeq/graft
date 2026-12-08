@@ -1,8 +1,20 @@
+// Package deploystate keeps graft install from replacing binaries under the
+// steps of a running deploy on this machine, with locks the kernel drops
+// when their process dies.
+//
+// gate.lock: an install holds it exclusively while it writes, here and on
+// its hosts, and waits for nothing meanwhile; a deploy holds it shared for
+// the moment it takes its slot. slot.*.lock: a top-level deploy holds one
+// while its steps run (Slot). iwait.*.reserve: an install waiting for slots
+// names the slots it waits for; an install inside a deploy goes past a slot
+// whose own waiting install waits, through such installs, for this deploy,
+// since that one cannot move before this one ends. A process is in a deploy
+// when the slot's owner is the process or one of its ancestors.
 package deploystate
 
 import (
+	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,30 +24,22 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/gofrs/flock"
 )
 
 const (
-	Env     = "GRAFT_DEPLOY_ACTIVE"
-	pattern = "deploy.*.reserve"
-	// confirmPattern and installPattern have names of their own: an older
-	// graft reads every file under pattern as a deployment and would refuse
-	// one of another shape.
-	confirmPattern = "confirm.*.reserve"
-	installPattern = "install.*.reserve"
-	directory      = "deploys"
+	directory    = "deploys"
+	gateName     = "gate.lock"
+	slotPattern  = "slot.*.lock"
+	iwaitPattern = "iwait.*.reserve"
+	askPattern   = "ask.*.reserve"
+	// pollEvery is how often a wait looks again.
+	pollEvery = 50 * time.Millisecond
 )
-
-type Deployment struct {
-	Project string `json:"project"`
-	Target  string `json:"target"`
-	// Started orders deployments: an install inside one waits only for those
-	// that started before it, so two deploys installing at once do not wait
-	// for each other. A marker without it (an older graft's) is waited for.
-	Started time.Time `json:"started"`
-}
 
 func CacheDir() (string, error) {
 	cache, err := os.UserCacheDir()
@@ -45,182 +49,216 @@ func CacheDir() (string, error) {
 	return filepath.Join(cache, "graft", directory), nil
 }
 
-// Register records a machine-wide deployment. Reserve's OS lock drops the
-// record automatically if the process exits, including a forced kill.
-func Register(project, target string) (func() error, error) {
-	dir, err := CacheDir()
-	if err != nil {
-		return nil, err
-	}
-	data, err := json.Marshal(Deployment{Project: project, Target: target, Started: time.Now()})
-	if err != nil {
-		return nil, fmt.Errorf("encoding deployment marker: %w", err)
-	}
-	release, err := lock.Reserve(dir, pattern, data)
-	if err != nil {
-		return nil, fmt.Errorf("registering deployment: %w", err)
-	}
-	return release, nil
+func gatePath(dir string) string { return filepath.Join(dir, gateName) }
+
+type slotData struct {
+	Project string    `json:"project"`
+	Target  string    `json:"target"`
+	Owner   procID    `json:"owner"`
+	Since   time.Time `json:"since"`
 }
 
-func Active() ([]Deployment, error) {
-	dir, err := CacheDir()
+type slotRow struct {
+	name string
+	slotData
+}
+
+func (s slotRow) describe() string { return fmt.Sprintf("project %s target %s", s.Project, s.Target) }
+
+// iwaitData is an install waiting for slots: Waits are the other deploys'
+// slots it has not gone past by itself, Gate that it waits for the gate.
+type iwaitData struct {
+	Proc  procID   `json:"proc"`
+	What  string   `json:"what"`
+	Waits []string `json:"waits"`
+	Gate  bool     `json:"gate"`
+}
+
+// askData is a process asking a person to confirm What; Project and Target
+// name its deploy, empty outside one.
+type askData struct {
+	Proc    procID `json:"proc"`
+	Project string `json:"project"`
+	Target  string `json:"target"`
+	What    string `json:"what"`
+}
+
+func readSlots(dir string) ([]slotRow, error) {
+	files, err := lock.LiveDataRaw(dir, slotPattern)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("checking running deploys: %w", err)
 	}
-	files, err := lock.LiveData(dir, pattern)
-	if err != nil {
-		return nil, err
-	}
-	rows := make([]Deployment, 0, len(files))
+	rows := make([]slotRow, 0, len(files))
 	for _, file := range files {
-		var row Deployment
-		if err := json.Unmarshal(file.Data, &row); err != nil {
-			return nil, fmt.Errorf("decoding deployment %s: %w", file.Path, err)
-		}
-		if row.Project == "" || row.Target == "" {
-			return nil, fmt.Errorf("decoding deployment %s: project and target are required", file.Path)
+		row := slotRow{name: filepath.Base(file.Path)}
+		if json.Unmarshal(file.Data, &row.slotData) != nil || row.Project == "" {
+			// Unreadable, it is waited for as another deploy's.
+			row.slotData = slotData{Project: "unknown (" + file.Path + ")", Target: "unknown"}
 		}
 		rows = append(rows, row)
 	}
 	return rows, nil
 }
 
-func Identity(project, target string) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(project + "\x00" + target))
-}
-
-func ChildIdentity(parent, project, target string) string {
-	identity := Identity(project, target)
-	if parent == "" {
-		return identity
+func readIwaits(dir string) ([]iwaitData, error) {
+	files, err := lock.LiveDataRaw(dir, iwaitPattern)
+	if err != nil {
+		return nil, fmt.Errorf("checking waiting installs: %w", err)
 	}
-	return parent + "," + identity
-}
-
-func OwnIdentity(identity string) bool {
-	return slices.Contains(strings.Split(os.Getenv(Env), ","), identity)
-}
-
-// othersBefore are the deployments of rows an install waits for: outside a
-// deploy all of them; inside one, not its own chain (named in the inherited
-// environment) and only those that started before the earliest of the chain,
-// so of two deploys installing at the same time the later one waits and the
-// earlier one goes on.
-func othersBefore(rows []Deployment) []Deployment {
-	var own *Deployment
-	for i := range rows {
-		if OwnIdentity(Identity(rows[i].Project, rows[i].Target)) && (own == nil || earlier(rows[i], *own)) {
-			own = &rows[i]
+	var rows []iwaitData
+	for _, file := range files {
+		var row iwaitData
+		if json.Unmarshal(file.Data, &row) == nil {
+			rows = append(rows, row)
 		}
 	}
-	var others []Deployment
+	return rows, nil
+}
+
+func readAsks(dir string) ([]askData, error) {
+	files, err := lock.LiveDataRaw(dir, askPattern)
+	if err != nil {
+		return nil, fmt.Errorf("checking confirmations: %w", err)
+	}
+	var rows []askData
+	for _, file := range files {
+		var row askData
+		if json.Unmarshal(file.Data, &row) == nil {
+			rows = append(rows, row)
+		}
+	}
+	return rows, nil
+}
+
+// Slot is a top-level deploy's hold on the machine while its steps run.
+// Ensure takes it before each step; a deploy inside another one takes none,
+// its outer deploy's covers it.
+type Slot struct {
+	mu              sync.Mutex
+	project, target string
+	interval        time.Duration
+	stderr          io.Writer
+	release         func() error
+	// asked is set by a confirmation the slot was let go for: the next wait
+	// for an install says the person confirmed.
+	asked bool
+	// ended is set once the deploy's steps are over (EndSteps).
+	ended bool
+	// world is the machine; tests give their own.
+	world func() (world, error)
+}
+
+// NewSlot is the slot of a deploy of project to target; interval is how
+// often a long wait says so again.
+func NewSlot(project, target string, interval time.Duration, stderr io.Writer) *Slot {
+	return &Slot{project: project, target: target, interval: interval, stderr: stderr, world: realWorld}
+}
+
+// Ensure holds the slot unless it is held or a deploy this process runs in
+// holds one. Taking it waits, with no time limit, for an install writing
+// binaries; waited gets that interval.
+func (s *Slot) Ensure(ctx context.Context, waited func(start, end time.Time)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.release != nil || s.ended {
+		return nil
+	}
+	w, err := s.world()
+	if err != nil {
+		return err
+	}
+	rows, err := readSlots(w.dir)
+	if err != nil {
+		return err
+	}
 	for _, row := range rows {
-		// The chain's own markers start no earlier than its earliest.
-		if own != nil && !earlier(row, *own) {
-			continue
-		}
-		others = append(others, row)
-	}
-	return others
-}
-
-// earlier orders deployments by start, then by identity for a tie.
-func earlier(a, b Deployment) bool {
-	if !a.Started.Equal(b.Started) {
-		return a.Started.Before(b.Started)
-	}
-	return Identity(a.Project, a.Target) < Identity(b.Project, b.Target)
-}
-
-// confirmation marks a top-level deployment, the one identity of Chain,
-// as waiting for a person: install does not wait for it while the mark
-// lives. Since bounds it to the
-// deployments that started before it, so a later deployment of the same
-// project and target is not taken for one.
-type confirmation struct {
-	Chain []string  `json:"chain"`
-	Since time.Time `json:"since"`
-}
-
-// replacement is an install from its last look at the deployments until
-// its last write, here and on the install hosts: a deployment confirmed
-// meanwhile waits for it.
-type replacement struct {
-	What  string    `json:"what"`
-	Since time.Time `json:"since"`
-}
-
-// afterReplacementMark runs between marking a replacement and the scan that
-// decides it: a test ends a confirmation there.
-var afterReplacementMark = func() {}
-
-// chain is the identities of the deployments this process runs in.
-func chain() []string {
-	var ids []string
-	for id := range strings.SplitSeq(os.Getenv(Env), ",") {
-		if id != "" {
-			ids = append(ids, id)
+		if w.descends(w.self, row.Owner) {
+			return nil
 		}
 	}
-	return ids
-}
-
-// Confirm runs confirm, which waits for a person (a sudo password, a
-// finger on the reader). Only the confirmation of a deploy's own target in
-// a top-level deploy process (deploy set, and Env names that deploy alone)
-// marks its deployment as waiting for a person: install does not wait for
-// it meanwhile. Such a process runs no step while it asks: its deps are
-// done and its script has not started. Once confirm succeeds, the mark goes
-// and Confirm waits for every install that began replacing binaries while
-// it stood, so no step after the confirmation runs between an install's
-// check and the end of its copies; waited gets that interval. A task's
-// confirmation, or a nested deploy's, marks nothing: the parent may run
-// other steps meanwhile, and install waits for the chain as for any
-// running deploy.
-func Confirm(ctx context.Context, stderr io.Writer, deploy bool, confirm func() error, waited func(time.Time, time.Time)) error {
-	return confirmAs(ctx, chain(), deploy, stderr, confirm, waited)
-}
-
-// confirmAs is Confirm for the chain ids.
-func confirmAs(ctx context.Context, ids []string, deploy bool, stderr io.Writer, confirm func() error, waited func(time.Time, time.Time)) error {
-	if !deploy || len(ids) != 1 {
-		return confirm()
+	prefix := "graft: waiting for install to finish replacing"
+	if s.asked {
+		prefix = "graft: confirmed; waiting for install to finish replacing"
 	}
-	return confirmChain(ctx, ids, stderr, confirm, waited)
-}
-
-// confirmChain runs confirm with the deployments of ids marked as waiting
-// for a person.
-func confirmChain(ctx context.Context, ids []string, stderr io.Writer, confirm func() error, waited func(time.Time, time.Time)) error {
-	dir, err := CacheDir()
+	release, err := hold(ctx, w, s.project, s.target, w.self, s.interval, s.stderr, prefix, waited)
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(confirmation{Chain: ids, Since: time.Now()})
-	if err != nil {
-		return fmt.Errorf("encoding confirmation marker: %w", err)
-	}
-	release, err := lock.Reserve(dir, confirmPattern, data)
-	if err != nil {
-		return fmt.Errorf("marking the deployment as waiting for confirmation: %w", err)
-	}
-	err = confirm()
-	// A mark that stays would let an install replace binaries under the
-	// steps after the confirmation: a failed release ends the run.
-	if releaseErr := release(); releaseErr != nil {
-		return errors.Join(err, fmt.Errorf("releasing the confirmation marker: %w", releaseErr))
-	}
-	if err != nil {
-		return err
-	}
-	return waitForReplacements(ctx, dir, stderr, waited)
+	s.release, s.asked = release, false
+	return nil
 }
 
-// waitForReplacements waits until no install holds a replacement mark. A
-// mark it cannot read is waited for all the same.
-func waitForReplacements(ctx context.Context, dir string, stderr io.Writer, waited func(time.Time, time.Time)) error {
-	var start time.Time
+// Release lets the slot go; the next Ensure takes it again.
+func (s *Slot) Release() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.releaseLocked()
+}
+
+func (s *Slot) releaseLocked() error {
+	if s.release == nil {
+		return nil
+	}
+	err := s.release()
+	s.release = nil
+	if err != nil {
+		return fmt.Errorf("releasing the deploy slot: %w", err)
+	}
+	return nil
+}
+
+// EndSteps lets the slot go for good: the deploy's steps are over, and what
+// it does after them (recording the deployed commit) keeps no install
+// waiting.
+func (s *Slot) EndSteps() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ended = true
+	return s.releaseLocked()
+}
+
+// Held tells whether the slot is held.
+func (s *Slot) Held() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.release != nil
+}
+
+// hold enters the gate shared, which waits for an install writing, takes a
+// slot owned by owner and leaves the gate.
+func hold(ctx context.Context, w world, project, target string, owner procID, interval time.Duration, stderr io.Writer, prefix string, waited func(start, end time.Time)) (func() error, error) {
+	gate, err := enterGate(ctx, w.dir, interval, stderr, prefix, waited)
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(slotData{Project: project, Target: target, Owner: owner, Since: time.Now()})
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("encoding the deploy slot: %w", err), gate.Unlock())
+	}
+	release, err := lock.Reserve(w.dir, slotPattern, data)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("taking the deploy slot: %w", err), gate.Unlock())
+	}
+	if err := gate.Unlock(); err != nil {
+		return nil, errors.Join(fmt.Errorf("leaving the install gate: %w", err), release())
+	}
+	return release, nil
+}
+
+// enterGate takes the gate shared, waiting while an install writes.
+func enterGate(ctx context.Context, dir string, interval time.Duration, stderr io.Writer, prefix string, waited func(start, end time.Time)) (*flock.Flock, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("creating %s: %w", dir, err)
+	}
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	path := gatePath(dir)
+	fl := flock.New(path)
+	var start, next time.Time
 	var shown string
 	defer func() {
 		if waited != nil && !start.IsZero() {
@@ -228,201 +266,431 @@ func waitForReplacements(ctx context.Context, dir string, stderr io.Writer, wait
 		}
 	}()
 	for {
-		files, err := lock.LiveDataRaw(dir, installPattern)
+		ok, err := fl.TryRLock()
 		if err != nil {
-			return fmt.Errorf("checking installs replacing binaries: %w", err)
+			return nil, fmt.Errorf("entering the install gate: %w", err)
 		}
-		if len(files) == 0 {
-			return nil
+		if ok {
+			return fl, nil
 		}
+		whats, err := replacing(dir)
+		if err != nil {
+			return nil, err
+		}
+		name := strings.Join(whats, "; ")
+		if name == "" {
+			name = "(" + lock.Describe(path) + ")"
+		}
+		now := time.Now()
 		if start.IsZero() {
-			start = time.Now()
+			start, next = now, now.Add(interval)
 		}
-		var whats []string
-		for _, file := range files {
-			var row replacement
-			if err := json.Unmarshal(file.Data, &row); err != nil || row.What == "" {
-				row.What = file.Path
-			}
-			whats = append(whats, row.What)
+		if name != shown {
+			fmt.Fprintf(stderr, "%s %s\n", prefix, name)
+			shown = name
 		}
-		sort.Strings(whats)
-		if names := strings.Join(whats, "; "); names != shown {
-			fmt.Fprintf(stderr, "graft: confirmed; waiting for install to finish replacing %s\n", names)
-			shown = names
+		if !now.Before(next) {
+			fmt.Fprintf(stderr, "graft: still waiting for install to finish replacing %s, waited %s\n", name, now.Sub(start).Round(time.Millisecond))
+			next = now.Add(interval)
 		}
-		timer := time.NewTimer(20 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		if err := pause(ctx); err != nil {
+			return nil, err
 		}
 	}
 }
 
-// confirmations are the live confirmation marks; a mark that cannot be read
-// is left out, so its deployment is waited for.
-func confirmations(dir string) ([]confirmation, error) {
-	files, err := lock.LiveDataRaw(dir, confirmPattern)
+func pause(ctx context.Context) error {
+	timer := time.NewTimer(pollEvery)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// Register holds a slot for project and target owned by this process until
+// release: a running deploy, for tests and tools. A deploy uses Slot.
+func Register(ctx context.Context, project, target string) (func() error, error) {
+	w, err := realWorld()
 	if err != nil {
-		return nil, fmt.Errorf("checking deployments waiting for confirmation: %w", err)
+		return nil, err
 	}
-	var marks []confirmation
-	for _, file := range files {
-		var mark confirmation
-		if json.Unmarshal(file.Data, &mark) == nil {
-			marks = append(marks, mark)
-		}
-	}
-	return marks, nil
+	return hold(ctx, w, project, target, w.self, time.Minute, os.Stderr, "graft: waiting for install to finish replacing", nil)
 }
 
-// awaitsPerson tells whether a confirmation mark names row and stood up
-// after it started.
-func awaitsPerson(row Deployment, marks []confirmation) bool {
-	identity := Identity(row.Project, row.Target)
-	for _, mark := range marks {
-		if !row.Started.After(mark.Since) && slices.Contains(mark.Chain, identity) {
-			return true
+// RegisterAs is Register with the slot owned by process pid: a deploy of
+// another process, for tests that run install in this one or its children.
+func RegisterAs(ctx context.Context, pid int, project, target string) (func() error, error) {
+	w, err := realWorld()
+	if err != nil {
+		return nil, err
+	}
+	owner, err := processID(pid)
+	if err != nil {
+		return nil, fmt.Errorf("reading process %d: %w", pid, err)
+	}
+	return hold(ctx, w, project, target, owner, time.Minute, os.Stderr, "graft: waiting for install to finish replacing", nil)
+}
+
+// Ask runs confirm, which waits for a person (a sudo password, a finger on
+// the reader), and says so to the installs waiting meanwhile. slot is the
+// deploy's, nil outside a deploy. A top-level deploy that holds its slot
+// and runs no step (stepsRunning false: its earlier steps ended, its next
+// has not begun) lets the slot go while it asks, so the person keeps no
+// install waiting; its next step takes it again (Ensure). Asking with a
+// step running keeps the slot: the step may run binaries after the answer.
+func Ask(slot *Slot, what string, stepsRunning bool, stderr io.Writer, confirm func() error) error {
+	w, err := realWorld()
+	if err != nil {
+		return err
+	}
+	return ask(w, slot, what, stepsRunning, stderr, confirm)
+}
+
+func ask(w world, slot *Slot, what string, stepsRunning bool, stderr io.Writer, confirm func() error) error {
+	note := askData{Proc: w.self, What: what}
+	if slot != nil {
+		note.Project, note.Target = slot.project, slot.target
+		slot.mu.Lock()
+		var err error
+		if slot.release != nil && stepsRunning {
+			fmt.Fprintf(stderr, "graft: %s: the deploy keeps installs waiting while it asks: a step of it runs\n", what)
+		} else {
+			err = slot.releaseLocked()
+		}
+		slot.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	data, err := json.Marshal(note)
+	if err != nil {
+		return fmt.Errorf("encoding the confirmation note: %w", err)
+	}
+	release, err := lock.Reserve(w.dir, askPattern, data)
+	if err != nil {
+		return fmt.Errorf("noting the confirmation: %w", err)
+	}
+	err = confirm()
+	if releaseErr := release(); releaseErr != nil {
+		err = errors.Join(err, fmt.Errorf("removing the confirmation note: %w", releaseErr))
+	}
+	if err == nil && slot != nil {
+		// The next wait for an install says the person confirmed.
+		slot.mu.Lock()
+		slot.asked = slot.release == nil
+		slot.mu.Unlock()
+	}
+	return err
+}
+
+// view is one look at the machine from an install.
+type view struct {
+	// blockers are other deploys' slots the install waits for; cycled
+	// those whose own waiting install waits for this install's deploy.
+	blockers, cycled []slotRow
+	// foreign names every other deploy's slot.
+	foreign []string
+	// asking are deploys asking a person with no slot held; inside maps a
+	// blocker's slot to what asks a person within it.
+	asking []string
+	inside map[string][]string
+	// oldWaiting and oldConfirming are an older graft's deploys.
+	oldWaiting, oldConfirming []Deployment
+}
+
+func look(w world) (view, error) {
+	slots, err := readSlots(w.dir)
+	if err != nil {
+		return view{}, err
+	}
+	iwaits, err := readIwaits(w.dir)
+	if err != nil {
+		return view{}, err
+	}
+	asks, err := readAsks(w.dir)
+	if err != nil {
+		return view{}, err
+	}
+	var v view
+	if v.oldWaiting, v.oldConfirming, err = oldPending(w.dir); err != nil {
+		return view{}, err
+	}
+	own := map[string]bool{}
+	for _, s := range slots {
+		if w.descends(w.self, s.Owner) {
+			own[s.name] = true
+		}
+	}
+	// edges: a slot to the slots that a waiting install run under it waits
+	// for. Only an install that waits is an edge: it cannot get past the
+	// gate while this install writes, so its deploy stands meanwhile.
+	edges := map[string][]string{}
+	for _, k := range iwaits {
+		if k.Proc == w.self {
+			continue
+		}
+		lineage := w.lineage(k.Proc)
+		for _, s := range slots {
+			if s.Owner.PID != 0 && slices.Contains(lineage, s.Owner) {
+				edges[s.name] = append(edges[s.name], k.Waits...)
+			}
+		}
+	}
+	for _, s := range slots {
+		if own[s.name] {
+			continue
+		}
+		v.foreign = append(v.foreign, s.name)
+		// An install outside any deploy has no own slot: no path ends there.
+		if reaches(edges, s.name, own) {
+			v.cycled = append(v.cycled, s)
+		} else {
+			v.blockers = append(v.blockers, s)
+		}
+	}
+	v.asking, v.inside = asking(w, slots, own, asks)
+	return v, nil
+}
+
+// asking sorts the confirmations: a deploy asking with no slot held, and
+// what asks inside another deploy's slot.
+func asking(w world, slots []slotRow, own map[string]bool, asks []askData) (outside []string, inside map[string][]string) {
+	inside = map[string][]string{}
+	for _, a := range asks {
+		var in *slotRow
+		for i := range slots {
+			if w.descends(a.Proc, slots[i].Owner) {
+				in = &slots[i]
+				break
+			}
+		}
+		switch {
+		case in == nil && a.Project != "":
+			outside = append(outside, fmt.Sprintf("project %s target %s", a.Project, a.Target))
+		case in != nil && !own[in.name]:
+			inside[in.name] = append(inside[in.name], a.What)
+		}
+	}
+	return outside, inside
+}
+
+// reaches tells whether a path of edges leads from start to a slot of own.
+func reaches(edges map[string][]string, start string, own map[string]bool) bool {
+	seen := map[string]bool{start: true}
+	queue := []string{start}
+	for len(queue) > 0 {
+		next := queue[0]
+		queue = queue[1:]
+		for _, to := range edges[next] {
+			if own[to] {
+				return true
+			}
+			if !seen[to] {
+				seen[to] = true
+				queue = append(queue, to)
+			}
 		}
 	}
 	return false
 }
 
-// pending splits the deployments othersBefore names into those install
-// waits for and those waiting for a person.
-func pending(dir string) (waiting, confirming []Deployment, err error) {
-	rows, err := Active()
-	if err != nil {
-		return nil, nil, fmt.Errorf("checking active deployments: %w", err)
+func (v view) waiting() []string {
+	var names []string
+	for _, s := range v.blockers {
+		names = append(names, s.describe())
 	}
-	marks, err := confirmations(dir)
-	if err != nil {
-		return nil, nil, err
+	for _, d := range v.oldWaiting {
+		names = append(names, fmt.Sprintf("project %s target %s", d.Project, d.Target))
 	}
-	for _, row := range othersBefore(rows) {
-		if awaitsPerson(row, marks) {
-			confirming = append(confirming, row)
-		} else {
-			waiting = append(waiting, row)
+	return sortedUnique(names)
+}
+
+func sortedUnique(names []string) []string {
+	sort.Strings(names)
+	return slices.Compact(names)
+}
+
+// iwaitNote is the waiting install's live note; a change is a new note
+// taken before the old one goes, so another install always sees one.
+type iwaitNote struct {
+	w       world
+	what    string
+	data    []byte
+	release func() error
+}
+
+func (n *iwaitNote) publish(waits []string, gate bool) error {
+	waits = sortedUnique(slices.Clone(waits))
+	data, err := json.Marshal(iwaitData{Proc: n.w.self, What: n.what, Waits: waits, Gate: gate})
+	if err != nil {
+		return fmt.Errorf("encoding the install wait note: %w", err)
+	}
+	if n.release != nil && bytes.Equal(data, n.data) {
+		return nil
+	}
+	release, err := lock.Reserve(n.w.dir, iwaitPattern, data)
+	if err != nil {
+		return fmt.Errorf("noting the install wait: %w", err)
+	}
+	old := n.release
+	n.release, n.data = release, data
+	if old != nil {
+		return old()
+	}
+	return nil
+}
+
+func (n *iwaitNote) drop() error {
+	if n.release == nil {
+		return nil
+	}
+	err := n.release()
+	n.release = nil
+	return err
+}
+
+// reporter says what an install waits for, each line once until it changes.
+type reporter struct {
+	stderr                              io.Writer
+	interval                            time.Duration
+	start, next                         time.Time
+	waiting, asking, cycled, insideLine string
+}
+
+func (r *reporter) passed(v view) {
+	asking := v.asking
+	for _, d := range v.oldConfirming {
+		asking = append(asking, fmt.Sprintf("project %s target %s", d.Project, d.Target))
+	}
+	if names := strings.Join(sortedUnique(asking), "; "); names != "" && names != r.asking {
+		fmt.Fprintf(r.stderr, "graft: install: not waiting for deploy: %s: it waits for a person to confirm it\n", names)
+		r.asking = names
+	}
+	var cycled []string
+	for _, s := range v.cycled {
+		cycled = append(cycled, s.describe())
+	}
+	if names := strings.Join(sortedUnique(cycled), "; "); names != "" && names != r.cycled {
+		fmt.Fprintf(r.stderr, "graft: install: not waiting for deploy: %s: its install waits for this deploy\n", names)
+		r.cycled = names
+	}
+}
+
+func (r *reporter) wait(v view) {
+	r.passed(v)
+	now := time.Now()
+	if r.start.IsZero() {
+		r.start, r.next = now, now.Add(r.interval)
+	}
+	names := strings.Join(v.waiting(), "; ")
+	if names != r.waiting {
+		fmt.Fprintf(r.stderr, "graft: install: waiting for deploy: %s\n", names)
+		r.waiting = names
+	}
+	var inside []string
+	for _, s := range v.blockers {
+		for _, what := range sortedUnique(v.inside[s.name]) {
+			inside = append(inside, fmt.Sprintf("%s (%s) waits for a person to confirm it inside a step of deploy %s", what, s.name, s.describe()))
 		}
 	}
-	return waiting, confirming, nil
+	if line := strings.Join(inside, "; "); line != "" && line != r.insideLine {
+		fmt.Fprintf(r.stderr, "graft: install: %s\n", line)
+		r.insideLine = line
+	}
+	if !now.Before(r.next) {
+		fmt.Fprintf(r.stderr, "graft: install: still waiting for deploy: %s, waited %s\n", names, now.Sub(r.start).Round(time.Millisecond))
+		r.next = now.Add(r.interval)
+	}
 }
 
-// describe names deployments by project and target, in order.
-func describe(rows []Deployment) string {
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].Project != rows[j].Project {
-			return rows[i].Project < rows[j].Project
-		}
-		return rows[i].Target < rows[j].Target
-	})
-	var lines []string
-	for _, row := range rows {
-		lines = append(lines, fmt.Sprintf("project %s target %s", row.Project, row.Target))
-	}
-	return strings.Join(lines, "; ")
-}
-
-// markReplacement marks an install about to replace what.
-func markReplacement(dir, what string) (func() error, error) {
-	data, err := json.Marshal(replacement{What: what, Since: time.Now()})
-	if err != nil {
-		return nil, fmt.Errorf("encoding install marker: %w", err)
-	}
-	release, err := lock.Reserve(dir, installPattern, data)
-	if err != nil {
-		return nil, fmt.Errorf("marking the install: %w", err)
-	}
-	return release, nil
-}
-
-// WaitForOthers waits until no deployment othersBefore names is active,
-// besides those waiting for a person to confirm them (one line names
-// them), and reports the interval spent waiting for another deployment to
-// end. It returns with what is about to be replaced marked: the caller
-// writes, then calls release. The scan that lets install go is made with
-// the mark standing, so a deployment confirmed after that scan finds the
-// mark and starts no step until the writes end (Confirm). A deploy that
-// starts after the final scan can overlap the atomic local rename: a step
-// it runs between the check and the rename sees the old binary, a later
-// one the new one, never a half-written file.
-func WaitForOthers(ctx context.Context, timeout time.Duration, stderr io.Writer, what string, waited func(time.Time, time.Time)) (release func() error, err error) {
-	dir, err := CacheDir()
+// WaitForOthers waits, holding nothing, until every other deploy's slot is
+// gone or stands waiting for this one, then takes the gate exclusively and
+// returns: the caller writes here and on its hosts and calls release. Under
+// the gate no deploy takes a slot, so the look that lets the install go is
+// made under it, twice. waited gets the interval spent waiting for deploys.
+// The wait has no time limit; every interval it names what it waits for.
+func WaitForOthers(ctx context.Context, interval time.Duration, stderr io.Writer, what string, waited func(time.Time, time.Time)) (release func() error, err error) {
+	w, err := realWorld()
 	if err != nil {
 		return nil, err
 	}
-	interval := timeout
+	return waitForOthers(ctx, w, interval, stderr, what, waited)
+}
+
+// afterGate runs once the install holds the gate, before its final look: a
+// test starts a deploy there.
+var afterGate = func() {}
+
+func waitForOthers(ctx context.Context, w world, interval time.Duration, stderr io.Writer, what string, waited func(time.Time, time.Time)) (release func() error, err error) {
 	if interval <= 0 {
-		interval = 100 * time.Millisecond
+		interval = time.Minute
 	}
-	var shown, skipped string
-	var waitStart time.Time
-	nextMessage := time.Time{}
+	note := &iwaitNote{w: w, what: what}
+	rep := &reporter{stderr: stderr, interval: interval}
 	defer func() {
-		if waited != nil && !waitStart.IsZero() {
-			waited(waitStart, time.Now())
+		err = errors.Join(err, note.drop())
+		if waited != nil && !rep.start.IsZero() {
+			waited(rep.start, time.Now())
 		}
 	}()
 	for {
-		others, confirming, err := pending(dir)
+		v, err := look(w)
 		if err != nil {
 			return nil, err
 		}
-		if len(others) == 0 {
-			release, err := markReplacement(dir, what)
-			if err != nil {
+		if len(v.blockers) == 0 && len(v.oldWaiting) == 0 {
+			var release func() error
+			if release, v, err = enterAsWriter(ctx, w, note, v, interval, stderr, what); err != nil {
 				return nil, err
 			}
-			afterReplacementMark()
-			if others, confirming, err = pending(dir); err != nil {
-				return nil, errors.Join(err, release())
-			}
-			if len(others) == 0 {
-				reportSkipped(stderr, confirming, &skipped)
+			if release != nil {
+				rep.passed(v)
 				return release, nil
 			}
-			// A confirmation ended between the scans: the deployment runs
-			// its steps now, and install waits for it as for any other.
-			if err := release(); err != nil {
-				return nil, fmt.Errorf("releasing the install marker: %w", err)
-			}
+		} else if err := note.publish(v.foreign, false); err != nil {
+			return nil, err
 		}
-		reportSkipped(stderr, confirming, &skipped)
-		if waitStart.IsZero() {
-			waitStart = time.Now()
-			nextMessage = waitStart.Add(interval)
-		}
-		names := describe(others)
-		if names != shown {
-			fmt.Fprintf(stderr, "graft: install: waiting for deploy: %s\n", names)
-			shown = names
-		}
-		if !time.Now().Before(nextMessage) {
-			fmt.Fprintf(stderr, "graft: install: still waiting for deploy: %s, waited %s\n", names, time.Since(waitStart).Round(time.Millisecond))
-			nextMessage = time.Now().Add(interval)
-		}
-		pause := min(time.Until(nextMessage), 100*time.Millisecond)
-		timer := time.NewTimer(pause)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
+		rep.wait(v)
+		if err := pause(ctx); err != nil {
+			return nil, err
 		}
 	}
 }
 
-// reportSkipped says once which deployments install goes past because they
-// wait for a person's confirmation; shown is what it said last.
-func reportSkipped(stderr io.Writer, confirming []Deployment, shown *string) {
-	if len(confirming) == 0 {
-		return
+// enterAsWriter takes the gate exclusively and looks twice under it; release
+// is nil when a deploy it must wait for showed up, with the gate let go.
+func enterAsWriter(ctx context.Context, w world, note *iwaitNote, v view, interval time.Duration, stderr io.Writer, what string) (func() error, view, error) {
+	// The note stays while it waits for the gate: an install it goes past
+	// sees this one still waiting for it.
+	if err := note.publish(v.foreign, true); err != nil {
+		return nil, v, err
 	}
-	if names := describe(confirming); names != *shown {
-		fmt.Fprintf(stderr, "graft: install: not waiting for deploy: %s: it waits for a person to confirm it\n", names)
-		*shown = names
+	gate, err := lock.AcquireFIFO(ctx, gatePath(w.dir), interval, "install task "+what, stderr)
+	if err != nil {
+		return nil, v, err
 	}
+	afterGate()
+	// The older graft's deploy, once confirmed, waits for this mark: it is
+	// taken before the final look, as that graft took it.
+	mark, err := markReplacement(w.dir, what)
+	if err != nil {
+		return nil, v, errors.Join(err, gate.Release())
+	}
+	for range 2 {
+		if v, err = look(w); err != nil {
+			return nil, v, errors.Join(err, mark(), gate.Release())
+		}
+		if len(v.blockers) > 0 || len(v.oldWaiting) > 0 {
+			return nil, v, errors.Join(mark(), gate.Release())
+		}
+	}
+	if err := note.drop(); err != nil {
+		return nil, v, errors.Join(err, mark(), gate.Release())
+	}
+	return func() error {
+		return errors.Join(mark(), gate.Release())
+	}, v, nil
 }

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/graft/v2/internal/deploystate"
 	"github.com/gofrs/flock"
 )
 
@@ -323,11 +322,7 @@ func testWaitGuardInstall(t *testing.T) {
 	f := installRepoWaiting(t, dest, "1ms")
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
 	f.mustGraft("build")
-	release, err := deploystate.Register(f.work, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = release() })
+	release := foreignDeploy(t, f.work, "test")
 	g := startGraft(t, f, "install-only")
 	awaitSaid(t, g, "still waiting for deploy")
 	if err := release(); err != nil {

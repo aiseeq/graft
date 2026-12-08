@@ -4,11 +4,14 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	akitproc "github.com/aiseeq/akit/proc"
 	"github.com/aiseeq/graft/v2/internal/deploystate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
@@ -20,7 +23,7 @@ func TestDeployWaitIsOneBoundedSpanForParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(childWaitEnv, path)
-	release, err := deploystate.Register("/src/projectA", "prod")
+	release, err := foreignDeploy(t, "/src/projectA", "prod")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,4 +69,16 @@ func TestDeployWaitIsOneBoundedSpanForParent(t *testing.T) {
 	if len(parent.WaitSpans) != 1 || parent.WaitWhy["deploy"] < hold-50*time.Millisecond {
 		t.Errorf("parent did not receive the complete deploy wait: %+v", parent)
 	}
+}
+
+// foreignDeploy holds a slot of a deploy run by another process: a child of
+// the test, which the install here does not run under.
+func foreignDeploy(t *testing.T, project, target string) (func() error, error) {
+	t.Helper()
+	cmd := exec.Command("sleep", "600")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = akitproc.StopCmd(cmd, 0, syscall.SIGKILL) })
+	return deploystate.RegisterAs(t.Context(), cmd.Process.Pid, project, target)
 }

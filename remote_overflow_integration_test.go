@@ -191,7 +191,7 @@ func TestInstallRecordsTheCopyOnTheHost(t *testing.T) {
 	writeFile(t, filepath.Join(fakebin, "rsync"), "#!/bin/sh\n"+
 		`printf '%s\n' "$@" > "`+filepath.Join(state, "argv")+`"`+"\n"+
 		`[ ! -e "`+filepath.Join(state, "fail")+`" ] || { echo 'Connection timed out during banner exchange'; echo 'rsync: connection unexpectedly closed (0 bytes received so far) [sender]'; echo 'rsync error: unexplained error (code 255) at io.c(232) [sender=3.4.1]'; exit 255; }`+"\n"+
-		"src=$5\ndst=${6#*:}\nmkdir -p \"$(dirname \"$dst\")\"\ncp \"$src\" \"$dst\"\n")
+		fakeRsyncCopy(""))
 	if err := os.Chmod(filepath.Join(fakebin, "rsync"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -685,14 +685,15 @@ func TestInstallCopiesToTheUsersHosts(t *testing.T) {
 	f := installRepo(t, dest)
 	state := t.TempDir()
 	fake := filepath.Join(state, "fakebin")
-	// The fake rsync takes the last two arguments as source and host:path,
-	// and copies into hosts/<host><path>; the host down fails like rsync.
+	// The fake rsync takes the last argument as host:directory/ and the
+	// arguments before it, past the options, as the sources, and copies
+	// them into hosts/<host><directory>; the host down fails like rsync.
 	writeFile(t, filepath.Join(fake, "rsync"), "#!/bin/sh\n"+
 		`echo "$*" >> "`+filepath.Join(state, "rsync")+`"`+"\n"+
-		`for a; do src=$dst; dst=$a; done`+"\n"+
-		`host=${dst%%:*}; path=${dst#*:}`+"\n"+
+		`for a; do dst=$a; done`+"\n"+
+		`host=${dst%%:*}`+"\n"+
 		`[ -e "`+filepath.Join(state, "down")+`" ] && { echo "ssh: connect to host $host: No route to host" >&2; exit 255; }`+"\n"+
-		`mkdir -p "`+filepath.Join(state, "hosts")+`/$host$(dirname "$path")" && cp "$src" "`+filepath.Join(state, "hosts")+`/$host$path"`+"\n")
+		fakeRsyncCopy(filepath.Join(state, "hosts")+"/$host"))
 	if err := os.Chmod(filepath.Join(fake, "rsync"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1094,4 +1095,21 @@ func TestRemoteHeavyHostWaitIsNoLongerThanTheStep(t *testing.T) {
 			t.Errorf("%s wait %v, host %v, wall %v: want a host wait no longer than the wall", line.Kind, line.WaitS, line.WaitWhy["host"], line.WallS)
 		}
 	}
+}
+
+// fakeRsyncCopy is the end of a stand-in rsync called as install calls it,
+// options, then the sources, then host:directory/: it copies the sources
+// into root followed by the directory.
+func fakeRsyncCopy(root string) string {
+	return `n=$#; i=0; skip=0; srcs=
+for a; do
+  i=$((i + 1))
+  if [ $skip = 1 ]; then skip=0; continue; fi
+  case "$a" in -e) skip=1; continue;; -*) continue;; esac
+  if [ $i = $n ]; then dst=$a; else srcs="$srcs $a"; fi
+done
+dir="` + root + `${dst#*:}"
+mkdir -p "$dir" || exit 1
+for s in $srcs; do cp "$s" "$dir" || exit 1; done
+`
 }
