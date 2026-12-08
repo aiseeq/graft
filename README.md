@@ -2053,8 +2053,9 @@ the latest 20 samples per class. Until a class has
 PC uses the `<profile>|split` class; task records whose `host` is `pc` do not
 enter this history.
 
-Admission lines keep `kind` as the admission profile and add `class` for the
-CPU history class (including the `|split` suffix). They also include
+Admission lines keep `kind` as the admission profile. While any trial flag
+is on they add `class` for the CPU history class (including the `|split`
+suffix), and once the decision has read its candidates they also include
 `candidate_old`, `candidate_new`, `la1_term_old` and `la1_term_new` to compare
 the previous P90 estimate and the class-history estimate on the same decision
 after the runnable-limit cap, plus
