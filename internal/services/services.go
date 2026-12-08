@@ -478,9 +478,9 @@ func (m *Manager) runStopCommand(ctx context.Context, s *config.Service) (time.T
 	if err != nil {
 		return time.Time{}, err
 	}
-	stopCtx, cancel := context.WithCancel(ctx)
+	cmdCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(stopCtx, "sh", "-c", s.Stop)
+	cmd := exec.CommandContext(cmdCtx, "sh", "-c", s.Stop)
 	cmd.Dir, cmd.Env = m.Root, env
 	// A log file goes to the command as is: a pipe could outlive the
 	// command in a detached descendant. Any other writer is copied in turn
@@ -499,25 +499,63 @@ func (m *Manager) runStopCommand(ctx context.Context, s *config.Service) (time.T
 		startEvent.Close()
 		return time.Time{}, fmt.Errorf("running stop command: %w", err)
 	}
-	receivedAt, elapsed, err := startEvent.Wait(stopCtx)
+	// Bound a missing start notification from the reaper launch. Once it
+	// arrives, replace this provisional deadline with the command's start
+	// deadline, including the time spent delivering the notification.
+	deadline := time.Now().Add(s.StopTimeout)
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- cmd.Wait() }()
+	markCtx, cancelMark := context.WithDeadline(ctx, deadline)
+	defer cancelMark()
+	receivedAt, elapsed, err := startEvent.Wait(markCtx)
 	if err != nil {
-		waitErr := cmd.Wait()
-		if stopCtx.Err() != nil {
-			return time.Time{}, stopCtx.Err()
+		if ctx.Err() != nil {
+			return time.Time{}, ctx.Err()
 		}
-		if waitErr != nil {
-			return time.Time{}, fmt.Errorf("running stop command: %w", waitErr)
+		if errors.Is(err, context.DeadlineExceeded) {
+			cancel()
+			return deadline, fmt.Errorf("waiting for stop command start: %w", context.DeadlineExceeded)
 		}
-		return time.Time{}, fmt.Errorf("waiting for stop command start: %w", err)
+		select {
+		case waitErr := <-waitDone:
+			if waitErr != nil {
+				return time.Time{}, fmt.Errorf("running stop command: %w", waitErr)
+			}
+			return time.Time{}, fmt.Errorf("waiting for stop command start: %w", err)
+		case <-timer.C:
+			cancel()
+			return deadline, fmt.Errorf("waiting for stop command start: %w", context.DeadlineExceeded)
+		case <-ctx.Done():
+			return time.Time{}, ctx.Err()
+		}
 	}
-	deadline := receivedAt.Add(s.StopTimeout - elapsed)
-	timer := time.AfterFunc(max(time.Until(deadline), 0), cancel)
-	err = cmd.Wait()
-	timer.Stop()
-	if err != nil {
-		return deadline, fmt.Errorf("running stop command: %w", err)
+	deadline = receivedAt.Add(s.StopTimeout - elapsed)
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
 	}
-	return deadline, nil
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		cancel()
+		return deadline, fmt.Errorf("stop command timed out: %w", context.DeadlineExceeded)
+	}
+	timer.Reset(remaining)
+	select {
+	case err := <-waitDone:
+		if err != nil {
+			return deadline, fmt.Errorf("running stop command: %w", err)
+		}
+		return deadline, nil
+	case <-timer.C:
+		cancel()
+		return deadline, fmt.Errorf("stop command timed out: %w", context.DeadlineExceeded)
+	case <-ctx.Done():
+		return time.Time{}, ctx.Err()
+	}
 }
 
 const stopCommandGrace = time.Second

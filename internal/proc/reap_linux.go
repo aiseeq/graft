@@ -256,7 +256,12 @@ func RunReaper(path string, argv []string) int {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
 		return ExitReaper
 	}
-	pid, err := startReaperCommand(path, argv, startFile)
+	deliveryGate, err := takeReapDeliveryTestGate()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
+		return ExitReaper
+	}
+	pid, err := startReaperCommand(path, argv, startFile, deliveryGate)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
 		var startErr *reaperCommandStartError
@@ -316,9 +321,15 @@ func (e *reaperCommandStartError) Error() string { return e.err.Error() }
 
 func (e *reaperCommandStartError) Unwrap() error { return e.err }
 
-func startReaperCommand(path string, argv []string, startFile *os.File) (int, error) {
+func startReaperCommand(path string, argv []string, startFile *os.File, deliveryGate string) (int, error) {
 	if err := waitReapTestGate(); err != nil {
 		return 0, &reaperCommandStartError{status: ExitReaper, err: fmt.Errorf("test gate: %w", err)}
+	}
+	var started unix.Timespec
+	if startFile != nil {
+		if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &started); err != nil {
+			return 0, &reaperCommandStartError{status: ExitReaper, err: fmt.Errorf("reading command start time: %w", err)}
+		}
 	}
 	pid, err := syscall.ForkExec(path, argv, &syscall.ProcAttr{
 		Env:   os.Environ(),
@@ -334,19 +345,18 @@ func startReaperCommand(path string, argv []string, startFile *os.File) (int, er
 		return 0, startErr
 	}
 	if startFile != nil {
-		if err := notifyReapStart(startFile); err != nil {
+		if err := waitReapDeliveryTestGate(deliveryGate); err != nil {
+			return 0, &reaperCommandStartError{status: ExitReaper, err: fmt.Errorf("test delivery gate: %w", err)}
+		}
+		if err := notifyReapStart(startFile, started); err != nil {
 			return 0, &reaperCommandStartError{status: ExitReaper, err: fmt.Errorf("notifying command start: %w", err)}
 		}
 	}
 	return pid, nil
 }
 
-func notifyReapStart(startFile *os.File) error {
+func notifyReapStart(startFile *os.File, started unix.Timespec) error {
 	var data [16]byte
-	var started unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &started); err != nil {
-		return fmt.Errorf("reading monotonic clock: %w", err)
-	}
 	binary.LittleEndian.PutUint64(data[:8], uint64(started.Sec))
 	binary.LittleEndian.PutUint64(data[8:], uint64(started.Nsec))
 	n, err := startFile.Write(data[:])
@@ -390,6 +400,7 @@ func takeReapStartFile() (*os.File, error) {
 }
 
 const reapTestGateEnv = "GRAFT_REAP_TEST_GATE"
+const reapTestDeliveryGateEnv = "GRAFT_REAP_TEST_DELIVERY_GATE"
 
 // waitReapTestGate gives the services timing test an event-controlled pause
 // after reaper setup and before ForkExec. It is honored only by Go test
@@ -412,6 +423,38 @@ func waitReapTestGate() error {
 	gate, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("opening reaper test gate %s: %w", path, err)
+	}
+	defer gate.Close()
+	var release [1]byte
+	_, err = io.ReadFull(gate, release[:])
+	return err
+}
+
+func takeReapDeliveryTestGate() (string, error) {
+	path, ok := os.LookupEnv(reapTestDeliveryGateEnv)
+	if !ok {
+		return "", nil
+	}
+	if err := os.Unsetenv(reapTestDeliveryGateEnv); err != nil {
+		return "", fmt.Errorf("dropping %s: %w", reapTestDeliveryGateEnv, err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("reading reaper executable path: %w", err)
+	}
+	if !strings.HasSuffix(filepath.Base(executable), ".test") {
+		return "", nil
+	}
+	return path, nil
+}
+
+func waitReapDeliveryTestGate(path string) error {
+	if path == "" {
+		return nil
+	}
+	gate, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("opening reaper delivery test gate %s: %w", path, err)
 	}
 	defer gate.Close()
 	var release [1]byte

@@ -298,14 +298,14 @@ func TestStopCommandFallsBackToSignals(t *testing.T) {
 
 func TestStopCommandTimeoutKillsItsProcessGroup(t *testing.T) {
 	dir := t.TempDir()
-	stopChildFile := filepath.Join(dir, "stop-child")
 	reaperGate := filepath.Join(dir, "reaper-gate")
 	if err := syscall.Mkfifo(reaperGate, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	signalFile := filepath.Join(dir, "service-signaled")
 	s := &config.Service{
-		Run:  config.Command{Argv: []string{"sh", "-c", "while :; do sleep 1; done"}},
-		Stop: "sleep 30 & echo $! > stop-child; wait", Log: "service.log", PIDFile: "service.pid", StopTimeout: 150 * time.Millisecond,
+		Run:  config.Command{Argv: []string{"sh", "-c", `trap 'touch "$1"; exit 0' TERM; while :; do sleep 1; done`, "sh", signalFile}},
+		Stop: "sleep 30 & wait", Log: "service.log", PIDFile: "service.pid", StopTimeout: 150 * time.Millisecond,
 	}
 	s.Env = map[string]string{"GRAFT_REAP_TEST_GATE": reaperGate}
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
@@ -333,9 +333,65 @@ func TestStopCommandTimeoutKillsItsProcessGroup(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("reaper did not reach its test gate")
 	}
-	// The reaper is now waiting at the event-controlled point before ForkExec.
-	// Hold it longer than stop_timeout to prove that this delay is excluded.
-	<-time.After(s.StopTimeout + 50*time.Millisecond)
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			t.Fatalf("stop error = %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("stop remained blocked while the reaper had not started the command")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("stop took %s while the reaper was held before exec", elapsed)
+	}
+	// Release the owned test reaper after stop has transitioned to service
+	// signaling. It may already have exited after cancellation.
+	_, _ = gate.Write([]byte{1})
+	_ = gate.Close()
+
+	t.Run("notification delivery consumes the timeout and kills command group", testStopTimeoutIncludesReaperStartNotificationDelay)
+}
+
+func testStopTimeoutIncludesReaperStartNotificationDelay(t *testing.T) {
+	dir := t.TempDir()
+	deliveryGate := filepath.Join(dir, "reaper-delivery-gate")
+	if err := syscall.Mkfifo(deliveryGate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stopChildFile := filepath.Join(dir, "stop-child")
+	s := &config.Service{
+		Run:  config.Command{Argv: []string{"sh", "-c", "exec sleep 30"}},
+		Stop: "sleep 30 & echo $! > stop-child; wait", Log: "service.log", PIDFile: "service.pid", StopTimeout: 700 * time.Millisecond,
+		Env: map[string]string{"GRAFT_REAP_TEST_DELIVERY_GATE": deliveryGate},
+	}
+	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
+	if err := m.start(t.Context(), "svc"); err != nil {
+		t.Fatal(err)
+	}
+	servicePID := serviceTestPID(t, m.path(s.PIDFile))
+	stopServiceTestProcess(t, servicePID)
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- m.stop(t.Context(), "svc") }()
+	gateOpened := make(chan *os.File, 1)
+	go func() {
+		f, err := os.OpenFile(deliveryGate, os.O_WRONLY, 0)
+		if err == nil {
+			gateOpened <- f
+		}
+	}()
+	var gate *os.File
+	select {
+	case gate = <-gateOpened:
+	case err := <-stopDone:
+		t.Fatalf("stop returned before the reaper's post-exec gate: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("reaper did not reach its post-exec gate")
+	}
+	// The FIFO holds notification delivery after ForkExec has started the
+	// command. Releasing it after 400ms must leave only the original deadline's
+	// remaining time; adding another full StopTimeout would extend the stop.
+	delay := time.NewTimer(400 * time.Millisecond)
+	<-delay.C
 	if _, err := gate.Write([]byte{1}); err != nil {
 		_ = gate.Close()
 		t.Fatal(err)
@@ -343,20 +399,27 @@ func TestStopCommandTimeoutKillsItsProcessGroup(t *testing.T) {
 	if err := gate.Close(); err != nil {
 		t.Fatal(err)
 	}
+	budget := time.NewTimer(500 * time.Millisecond)
+	defer budget.Stop()
 	select {
 	case err := <-stopDone:
 		if err != nil {
 			t.Fatalf("stop error = %v", err)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("stop did not finish after releasing the reaper")
-	}
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("stop took %s, want return near stop_timeout", elapsed)
+	case <-budget.C:
+		t.Fatal("notification delivery delay extended the stop deadline")
 	}
 	stopChild := serviceTestPID(t, stopChildFile)
-	if serviceTestRunning(stopChild) {
-		t.Fatalf("stop command child %d survived timeout", stopChild)
+	childStopped := time.NewTimer(3 * time.Second)
+	defer childStopped.Stop()
+	childPoll := time.NewTicker(10 * time.Millisecond)
+	defer childPoll.Stop()
+	for serviceTestRunning(stopChild) {
+		select {
+		case <-childPoll.C:
+		case <-childStopped.C:
+			t.Fatalf("stop command child %d survived timeout", stopChild)
+		}
 	}
 }
 
