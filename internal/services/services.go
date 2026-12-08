@@ -436,8 +436,8 @@ func (m *Manager) stop(ctx context.Context, name string) error {
 		return err
 	}
 	if s.Stop != "" {
-		deadline := time.Now().Add(s.StopTimeout)
-		if err := m.runStopCommand(ctx, s, deadline); err != nil {
+		deadline, err := m.runStopCommand(ctx, s)
+		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -473,12 +473,12 @@ func (m *Manager) stop(ctx context.Context, name string) error {
 	return m.finishStop(ctx, name, s)
 }
 
-func (m *Manager) runStopCommand(ctx context.Context, s *config.Service, deadline time.Time) error {
+func (m *Manager) runStopCommand(ctx context.Context, s *config.Service) (time.Time, error) {
 	env, err := m.env(s)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
-	stopCtx, cancel := context.WithDeadline(ctx, deadline)
+	stopCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(stopCtx, "sh", "-c", s.Stop)
 	cmd.Dir, cmd.Env = m.Root, env
@@ -495,10 +495,20 @@ func (m *Manager) runStopCommand(ctx context.Context, s *config.Service, deadlin
 	proc.StopOnCancel(cmd, stopCommandGrace, func(err error) {
 		m.logf("graft: warning stopping stop command: %v\n", err)
 	})
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("running stop command: %w", err)
+	if err := cmd.Start(); err != nil {
+		return time.Time{}, fmt.Errorf("running stop command: %w", err)
 	}
-	return nil
+	// Start returns after the child has exec'd. Begin StopTimeout at that
+	// readiness event so host scheduling and command setup do not consume the
+	// service's stop window before the stop command can run.
+	deadline := time.Now().Add(s.StopTimeout)
+	timer := time.AfterFunc(time.Until(deadline), cancel)
+	err = cmd.Wait()
+	timer.Stop()
+	if err != nil {
+		return deadline, fmt.Errorf("running stop command: %w", err)
+	}
+	return deadline, nil
 }
 
 const stopCommandGrace = time.Second

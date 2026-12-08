@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -60,20 +61,38 @@ func deadClaudeSession(pid int) (string, error) {
 
 // claudePIDOf is the CLAUDE_PID cmd runs with, "" for none: on Linux from
 // its /proc/<pid>/environ, elsewhere from the environment it was given.
-// Start returns once the child let go of this process's memory, before exec
-// has laid out the new environment: until then environ reads empty.
+// On Linux, wait for the executable mapping before reading the process's
+// initial environment: a newly started child can briefly have an empty one.
+func waitForProcessExec(cmd *exec.Cmd) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	want, err := filepath.EvalSymlinks(graftBin)
+	if err != nil {
+		return fmt.Errorf("resolving graft executable: %w", err)
+	}
+	exe := "/proc/" + strconv.Itoa(cmd.Process.Pid) + "/exe"
+	deadline := time.Now().Add(5 * time.Second)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		got, readErr := os.Readlink(exe)
+		if readErr == nil && got == want {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("process %d did not exec %s: %q, %v", cmd.Process.Pid, want, got, readErr)
+		}
+		<-ticker.C
+	}
+}
+
 func claudePIDOf(cmd *exec.Cmd) (string, error) {
 	env := cmd.Environ()
 	if runtime.GOOS == "linux" {
-		var data []byte
-		for deadline := time.Now().Add(5 * time.Second); len(data) == 0; time.Sleep(time.Millisecond) {
-			if time.Now().After(deadline) {
-				return "", fmt.Errorf("process %d: environ still empty", cmd.Process.Pid)
-			}
-			var err error
-			if data, err = os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/environ"); err != nil {
-				return "", fmt.Errorf("reading environ of process %d: %w", cmd.Process.Pid, err)
-			}
+		data, err := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/environ")
+		if err != nil {
+			return "", fmt.Errorf("reading environ of process %d: %w", cmd.Process.Pid, err)
 		}
 		env = strings.Split(string(data), "\x00")
 	}

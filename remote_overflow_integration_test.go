@@ -618,8 +618,12 @@ func TestBrokenRemotePathRunsHereAndIsJournaled(t *testing.T) {
 		}
 		loaded(t, state)
 		cmd, out := f.start(f.work, "sent")
-		// Whether a made-up pid reads as dead depends on the machine: its
-		// value does not. Read after it, the environment is laid out.
+		if err := waitForProcessExec(cmd); err != nil {
+			t.Errorf("%s: %v", cause, err)
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			continue
+		}
 		if got, err := claudePIDOf(cmd); err != nil || got != session {
 			t.Errorf("%s: graft runs with CLAUDE_PID=%q (%v), want the tests' %s", cause, got, err, session)
 		}

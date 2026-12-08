@@ -2285,8 +2285,16 @@ func TestZeroCPUQueueWaitEndsAfterFirstWindowGrace(t *testing.T) {
 	setRunnable(1)
 	setRunnableLimit(t, 7)
 	setProfileHistory(t, "projectA:idle", .5)
-	oldPoll, oldWindow, oldReader := reservePollInterval, reserveWindow, reserveCPUReader
+	oldPoll, oldWindow, oldReader, oldPollNow := reservePollInterval, reserveWindow, reserveCPUReader, reservePollNow
 	reservePollInterval, reserveWindow = 5*time.Millisecond, 20*time.Millisecond
+	base := time.Now()
+	var clockMu sync.Mutex
+	pollAt := base
+	reservePollNow = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return pollAt
+	}
 	polled := make(chan struct{}, 1)
 	reserveCPUReader = func(int) (float64, error) {
 		select {
@@ -2295,7 +2303,9 @@ func TestZeroCPUQueueWaitEndsAfterFirstWindowGrace(t *testing.T) {
 		}
 		return 0, nil
 	}
-	defer func() { reservePollInterval, reserveWindow, reserveCPUReader = oldPoll, oldWindow, oldReader }()
+	defer func() {
+		reservePollInterval, reserveWindow, reserveCPUReader, reservePollNow = oldPoll, oldWindow, oldReader, oldPollNow
+	}()
 	path := filepath.Join(t.TempDir(), "load.lock")
 	_, release, err := Wait(context.Background(), "idle", "projectA:idle", nil, testLoad, path, io.Discard, "")
 	if err != nil {
@@ -2309,10 +2319,45 @@ func TestZeroCPUQueueWaitEndsAfterFirstWindowGrace(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	adm, releaseNext, err := Wait(ctx, "next-idle", "projectA:next-idle", nil, testLoad, path, io.Discard, "")
-	if err != nil {
-		t.Fatalf("zero-CPU task held the next admission: %+v, %v", adm, err)
+	busy := make(chan struct{}, 1)
+	resume := make(chan struct{})
+	m := newMachine(testLoad, io.Discard, "next-idle", "projectA:next-idle")
+	m.sleep = func(ctx context.Context, _ time.Duration) error {
+		select {
+		case busy <- struct{}{}:
+		default:
+		}
+		select {
+		case <-resume:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
+	type result struct {
+		adm     Admission
+		release func() error
+		err     error
+	}
+	resultC := make(chan result, 1)
+	go func() {
+		adm, release, err := waitWithMachine(ctx, "next-idle", "projectA:next-idle", nil, testLoad, path, "", 0, 0, io.Discard, "", m)
+		resultC <- result{adm: adm, release: release, err: err}
+	}()
+	select {
+	case <-busy:
+	case <-ctx.Done():
+		t.Fatal("next admission did not observe the unmeasured zero-CPU reserve")
+	}
+	clockMu.Lock()
+	pollAt = base.Add(reserveWindow + reservePollInterval)
+	clockMu.Unlock()
+	close(resume)
+	r := <-resultC
+	if r.err != nil {
+		t.Fatalf("zero-CPU task held the next admission: %+v, %v", r.adm, r.err)
+	}
+	adm, releaseNext := r.adm, r.release
 	if adm.Waits[WhyReserve] <= 0 || adm.Waits[WhyReserve] > reserveWindow+reservePollInterval+40*time.Millisecond {
 		t.Fatalf("reserve wait = %s; want only first-window grace (%s)", adm.Waits[WhyReserve], reserveWindow+reservePollInterval)
 	}
