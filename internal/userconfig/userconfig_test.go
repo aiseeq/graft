@@ -119,6 +119,25 @@ func TestLoadNormalize(t *testing.T) {
 	}
 }
 
+func TestLightLimitDefaultsAndLoadsFromUserConfig(t *testing.T) {
+	if DefaultLimits.Light != 10*time.Second {
+		t.Fatalf("default light limit = %s, want 10s", DefaultLimits.Light)
+	}
+	cfgDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	path := filepath.Join(cfgDir, "graft", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("limits:\n  light: 250ms\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := Load()
+	if err != nil || cfg.Limits.Light != 250*time.Millisecond {
+		t.Fatalf("loaded light limit = %v, %v", cfg, err)
+	}
+}
+
 func TestLoadPressureLimitsMustMoveToAkit(t *testing.T) {
 	cfgDir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfgDir)

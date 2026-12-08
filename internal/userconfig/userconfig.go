@@ -159,19 +159,23 @@ func CommitSettings() (Commit, error) {
 // without the waits for the load and the locks: the median run of the
 // period.
 type Limits struct {
-	Gate time.Duration `yaml:"gate"`
-	Task time.Duration `yaml:"task"`
+	Gate  time.Duration `yaml:"gate"`
+	Task  time.Duration `yaml:"task"`
+	Light time.Duration `yaml:"light"`
 	// gateSet and taskSet say the user config gave the key, not the default.
 	gateSet, taskSet bool
 }
 
 // DefaultLimits keep the gate of a commit under a minute and a test run
 // before a deploy, merge or release under 8 minutes.
-var DefaultLimits = Limits{Gate: time.Minute, Task: 8 * time.Minute}
+var DefaultLimits = Limits{Gate: time.Minute, Task: 8 * time.Minute, Light: 10 * time.Second}
 
 func (l *Limits) normalize(path string) error {
 	if l.Gate < 0 || l.Task < 0 {
 		return fmt.Errorf("%s: limits: gate and task must be positive", path)
+	}
+	if l.Light < 0 {
+		return fmt.Errorf("%s: limits: light must be positive", path)
 	}
 	l.gateSet, l.taskSet = l.Gate != 0, l.Task != 0
 	if l.Gate == 0 {
@@ -179,6 +183,9 @@ func (l *Limits) normalize(path string) error {
 	}
 	if l.Task == 0 {
 		l.Task = DefaultLimits.Task
+	}
+	if l.Light == 0 {
+		l.Light = DefaultLimits.Light
 	}
 	return nil
 }

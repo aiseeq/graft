@@ -148,6 +148,14 @@ func (a *App) newRunner(root string, cfg *config.Config) *tasks.Runner {
 	return r
 }
 
+// LastTaskRecord returns this command's latest task row for command accounting.
+func (a *App) LastTaskRecord(task string) (stats.Record, bool) {
+	if a.stats == nil {
+		return stats.Record{}, false
+	}
+	return a.stats.LastTask(task)
+}
+
 // runner prepares the task runner for the repository.
 func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 	r := a.newRunner(repo.Root, cfg)

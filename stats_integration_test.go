@@ -96,6 +96,16 @@ func readStats(t *testing.T, path string) []statsLine {
 	return lines
 }
 
+func resourceStats(lines []statsLine) []statsLine {
+	var resources []statsLine
+	for _, line := range lines {
+		if line.Kind == "step" || line.Kind == "task" {
+			resources = append(resources, line)
+		}
+	}
+	return resources
+}
+
 // realRoot is the project root as git reports it: symlinks resolved.
 func realRoot(t *testing.T, f *fixture) string {
 	t.Helper()
@@ -122,12 +132,13 @@ tasks:
 	before := time.Now().Add(-time.Second)
 	f.mustGraft("pair")
 	lines := readStats(t, statsFile)
-	if len(lines) != 3 {
-		t.Fatalf("want 2 step lines and the task line, got %d: %+v", len(lines), lines)
+	resourceLines := resourceStats(lines)
+	if len(resourceLines) != 3 {
+		t.Fatalf("want 2 step lines and the task line, got %d: %+v", len(resourceLines), lines)
 	}
 	root := realRoot(t, f)
-	steps, total := lines[:2], lines[2]
-	for i, l := range lines {
+	steps, total := resourceLines[:2], resourceLines[2]
+	for i, l := range resourceLines {
 		if l.Project != root || l.Task != "pair" || l.Top != "pair" || l.Exit != 0 {
 			t.Errorf("line %d: %+v", i, l)
 		}
@@ -164,7 +175,7 @@ tasks:
 	if _, code := f.graft("", "bad"); code != 1 {
 		t.Fatalf("bad: exit %d", code)
 	}
-	lines = readStats(t, statsFile)[3:]
+	lines = resourceStats(readStats(t, statsFile))[3:]
 	var got []string
 	for _, l := range lines {
 		got = append(got, fmt.Sprintf("%s %s/%s exit %d", l.Kind, l.Top, l.Task, l.Exit))
@@ -190,7 +201,7 @@ func TestStepMemoryOfTheProcessTree(t *testing.T) {
 	hold := helperBin + " hold 64 1500"
 	f, statsFile := statsRepo(t, "tasks:\n  four:\n    run:\n      - sh: '"+hold+" & "+hold+" & "+hold+" & "+hold+" & wait'\n      - "+helperStep("ok")+"\n")
 	f.mustGraft("four")
-	lines := readStats(t, statsFile)
+	lines := resourceStats(readStats(t, statsFile))
 	if len(lines) != 3 {
 		t.Fatalf("want 2 steps and the task: %+v", lines)
 	}
@@ -223,7 +234,7 @@ func TestStatsRecordTheMachineLoad(t *testing.T) {
 		"\n      - sh: 'sleep 0.5; echo 30.25 20.00 10.00 1/400 1234 > "+loadavg+"; sleep 0.5'\n")
 	f.env = append(f.env, "GRAFT_LOADAVG="+loadavg)
 	f.mustGraft("noisy")
-	lines := readStats(t, statsFile)
+	lines := resourceStats(readStats(t, statsFile))
 	if len(lines) != 3 {
 		t.Fatalf("want 2 steps and the task: %+v", lines)
 	}
@@ -289,12 +300,12 @@ func TestStatsFileRotates(t *testing.T) {
 	if _, err := os.Stat(statsFile + ".4"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the copy of 16 days ago is kept: %v", err)
 	}
-	if lines := readStats(t, statsFile); len(lines) != 2 {
+	if lines := readStats(t, statsFile); len(lines) != 3 {
 		t.Errorf("new file: %+v", lines)
 	}
 	// Below the limit nothing moves.
 	f.mustGraft("one")
-	if lines := readStats(t, statsFile); len(lines) != 4 {
+	if lines := readStats(t, statsFile); len(lines) != 6 {
 		t.Errorf("after a second run: %d lines", len(lines))
 	}
 }

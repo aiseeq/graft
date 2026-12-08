@@ -124,6 +124,13 @@ func TestProjectModulesHoldBranches(t *testing.T) {
 	}
 }
 
+func TestProjectCannotSetMachineLightLimit(t *testing.T) {
+	_, err := Parse([]byte(minimal + "limits:\n  light: 2s\n"))
+	if err == nil || !strings.Contains(err.Error(), "limits.light is machine-wide and must be set in the user config") {
+		t.Fatalf("Parse project limits error = %v", err)
+	}
+}
+
 func TestReviewerReminderConfigValidation(t *testing.T) {
 	base := minimal + `envs:
   local: {}

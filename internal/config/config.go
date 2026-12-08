@@ -168,6 +168,9 @@ func (l *ProjectLimits) UnmarshalYAML(node *yaml.Node) error {
 	seen := map[string]bool{}
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i].Value, node.Content[i+1]
+		if key == "light" {
+			return errors.New("limits.light is machine-wide and must be set in the user config, not .graft.yaml")
+		}
 		if key != "gate" && key != "task" {
 			return fmt.Errorf("limits.%s: unknown key", key)
 		}

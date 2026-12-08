@@ -338,7 +338,77 @@ func (a *App) renderStatsTaskRows(recs []stats.Record, path string, f stats.Filt
 	if more := len(over) - overLimitsShown; more > 0 {
 		a.printf("and %d more over their limits", more)
 	}
+	if err := a.heavyMismatchLines(recs, path, f); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.Filter) error {
+	limit := userconfig.DefaultLimits.Light
+	if user, _, err := userconfig.Load(); err == nil {
+		limit = user.Limits.Light
+	}
+	type item struct{ project, task string }
+	seen := map[item]bool{}
+	for i := range recs {
+		rec := &recs[i]
+		if rec.Kind != stats.KindTask || rec.Task == "" || filter.Project != "" && rec.Project != filter.Project || seen[item{rec.Project, rec.Task}] {
+			continue
+		}
+		key := item{rec.Project, rec.Task}
+		seen[key] = true
+		rows, err := stats.LoadHeavyHistory(path, "task", rec.Project+"\x00"+rec.Task, time.Now())
+		if err != nil {
+			return err
+		}
+		if len(rows) < 5 {
+			continue
+		}
+		cfg, err := config.Load(rec.Project)
+		if err != nil {
+			return fmt.Errorf("loading project config for heavy history: %w", err)
+		}
+		marked := cfg.Tasks[rec.Task] != nil && cfg.Tasks[rec.Task].Heavy
+		p90Own, p90CPU, overRecent := heavyMeasure(rows, limit)
+		if !marked && (p90Own > limit.Seconds() || p90CPU > limit.Seconds() || overRecent >= 3) {
+			a.printf("unmarked over %s: %s takes %.3gs by p90 own time (%.3gs CPU, %d runs); will need --heavy after the next update of graft; mark it heavy: true (user config limits.light)", limit, rec.Task, p90Own, p90CPU, len(rows))
+		} else if marked && heavyMarkedUnder(rows, limit) {
+			a.printf("marked under %s: %s takes %.3gs by p90 own time (%.3gs CPU, %d runs); runs without the queue after the next update of graft; heavy: true can go", time.Duration(float64(limit)*.8), rec.Task, p90Own, p90CPU, len(rows))
+		}
+	}
+	return nil
+}
+
+func heavyMarkedUnder(rows []stats.HeavySample, limit time.Duration) bool {
+	if len(rows) < 5 {
+		return false
+	}
+	p90Own, p90CPU, overRecent := heavyMeasure(rows, limit)
+	return p90Own < .8*limit.Seconds() && p90CPU < .8*limit.Seconds() && overRecent < 3
+}
+
+func heavyMeasure(rows []stats.HeavySample, limit time.Duration) (p90Own, p90CPU float64, overRecent int) {
+	own, cpu := make([]float64, 0, len(rows)), make([]float64, 0, len(rows))
+	for _, row := range rows {
+		own = append(own, row.OwnS)
+		cpu = append(cpu, row.CPUS)
+	}
+	p90Own, p90CPU = percentile90(own), percentile90(cpu)
+	for _, row := range rows[max(0, len(rows)-5):] {
+		if row.OwnS > limit.Seconds() || row.CPUS > limit.Seconds() {
+			overRecent++
+		}
+	}
+	return p90Own, p90CPU, overRecent
+}
+
+func percentile90(values []float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	sort.Float64s(values)
+	return values[(len(values)*90+99)/100-1]
 }
 
 func (a *App) statsHostNote(recs []stats.Record, f stats.Filter) {

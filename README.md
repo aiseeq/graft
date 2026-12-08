@@ -69,6 +69,7 @@ load:                            # heavy tasks on a shared machine (heavy: true 
 limits:                          # graft stats marks the tasks over them, by median without the waits; a run over says so when it ends; a project's .graft.yaml limits override these
   gate: 1m                       # default 1m: the gate of a commit as a whole
   task: 8m                       # default 8m: any other task, a test run before a deploy, merge or release
+  light: 10s                     # default 10s: machine-wide heavy boundary; only this user config may set it
 commit:
   conventional: true             # default false: graft commit refuses a subject that is not Conventional Commits
   local_branches: ['nightly/*']  # a plain git commit on these passes the hook after the checks: no gate, version or push
@@ -1839,6 +1840,39 @@ deploy script) is recorded when it ends: one JSON line in
 `~/.cache/graft`), shared by every project and every graft on the machine.
 A task gets a line of its own when it ends, covering everything it ran,
 deps and inner tasks included.
+
+Every graft invocation also writes a `kind: command` row, including
+built-ins such as `stats` and `leaks`. Its `command`, optional `task`, own
+`wall_s`, `user_s` and `sys_s` fields identify the invocation. Task histories
+are recorded from task rows at every nesting level; interrupted tasks and CPU
+reported by a `remote_heavy` host do not contribute. Exec forms use the command
+class and non-flag arguments, plus test selector flag names without values:
+`go test -run Foo ./x` and `go test -run Bar ./x` share the form `go test -run
+./x`.
+
+The rolling fourteen-day samples live in small JSONL files under
+`<user cache dir>/graft/heavy-history/{task,exec}/`, named by a hash of the
+project/task or exec class/form. For example, project `projectA` task `build`
+has a separate history from task `test`; `go test ./x` has its own exec-form
+history. The files hold each sample's time, own seconds and CPU seconds.
+
+`limits.light` is the user's machine-wide threshold, defaulting to `10s`.
+Setting it in a project's `.graft.yaml` is a config error because this
+machine-wide threshold belongs in the user's config. `graft stats` reports an unmarked
+task over the limit and a marked task under 80% of it once there are five
+local runs. Those lines describe behavior that will apply after the next update of graft.
+A light command that runs beyond the limit prints at the end:
+
+```text
+graft: light over the limit: build took 12.0s without waits, above 10s (user config limits.light); will need --heavy after the next update of graft; mark it heavy: true or split it
+```
+
+An example task mismatch uses only synthetic project names:
+
+```text
+unmarked over 10s: test takes 12.4s by p90 own time (11.8s CPU, 5 runs); will need --heavy after the next update of graft; mark it heavy: true (user config limits.light)
+marked under 8s: build takes 5.1s by p90 own time (4.8s CPU, 5 runs); runs without the queue after the next update of graft; heavy: true can go
+```
 
 Light gate history and deepen price windows read closed rotated files through
 a derived index in `<user cache dir>/graft/gate-index` (override with

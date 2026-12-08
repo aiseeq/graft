@@ -52,13 +52,17 @@ const (
 	// whose pass it reused: what the skip saved.
 	KindCacheHit  = "cache-hit"
 	KindCacheMiss = "cache-miss"
+	KindCommand   = "command"
 )
 
 // Record is one line of the stats file.
 type Record struct {
 	// Time is when the step or task finished.
-	Time time.Time `json:"time"`
-	Kind string    `json:"kind"`
+	Time      time.Time `json:"time"`
+	Kind      string    `json:"kind"`
+	Command   string    `json:"command,omitempty"`
+	ExecClass string    `json:"exec_class,omitempty"`
+	ExecForm  string    `json:"exec_form,omitempty"`
 	// Project is the absolute root of the project.
 	Project string `json:"project"`
 	// Repo is the absolute shared Git directory, identical for every worktree.
@@ -192,6 +196,16 @@ type Record struct {
 	// lines written before graft 2.19.
 	Run    string `json:"run,omitempty"`
 	Parent string `json:"parent,omitempty"`
+}
+
+// CommandRecord creates the journal row for one graft invocation.
+func CommandRecord(now time.Time, project, task, command, run string, wall, user, sys float64, exit int, interrupted bool) Record {
+	return Record{Time: now, Kind: KindCommand, Project: project, Task: task, Command: command, Top: command, WallS: wall, UserS: user, SysS: sys, Exit: exit, Run: run, Interrupted: interrupted}
+}
+
+// CacheHitRecord creates the journal row for a cached gate pass.
+func CacheHitRecord(now time.Time, project string) Record {
+	return Record{Kind: KindCacheHit, Task: GateTask, Project: project, Exit: 0, Time: now}
 }
 
 // CacheMiss returns a stats line naming the key components that changed.
@@ -443,6 +457,7 @@ type Recorder struct {
 	path   string
 	err    error // locating the file failed
 	warned bool
+	last   map[string]Record
 }
 
 // NewRecorder prepares a recorder of the user's stats file; warn receives
@@ -456,17 +471,34 @@ func NewRecorder(warn io.Writer) *Recorder {
 // Recorder.
 func (r *Recorder) Write(rec Record) {
 	rec.Run, rec.Parent = run, parent
-	if rec.Kind != KindTask || rec.Profile == "" {
+	if rec.Kind != KindTask {
 		r.append(r.path, rec, MaxSize)
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.last == nil {
+		r.last = make(map[string]Record)
+	}
+	r.last[rec.Task] = rec
 	err := r.err
 	if err == nil {
-		err = appendTaskAndHistory(r.path, rec)
+		if rec.Profile == "" {
+			err = Append(r.path, rec, MaxSize)
+		} else {
+			err = appendTaskAndHistory(r.path, rec)
+		}
 	}
 	r.warnLocked(err)
+}
+
+// LastTask returns the most recent task row this process recorded for task.
+// It avoids rereading the shared journal when a command summarizes its own run.
+func (r *Recorder) LastTask(task string) (Record, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec, ok := r.last[task]
+	return rec, ok
 }
 
 type coreHistory map[string][]float64

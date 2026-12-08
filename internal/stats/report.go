@@ -828,7 +828,7 @@ func decodeRecordsMatchingWithStart(reader io.Reader, needle []byte) (recs []Rec
 			continue
 		}
 		var r Record
-		if json.Unmarshal(line, &r) != nil || r.Kind == "" || r.Task == "" {
+		if json.Unmarshal(line, &r) != nil || r.Kind == "" || r.Task == "" && r.Kind != KindCommand {
 			malformed++
 			continue
 		}
@@ -852,7 +852,7 @@ func decodeRecordsMatchingWithStart(reader io.Reader, needle []byte) (recs []Rec
 // Record, so both count the same lines as malformed.
 func foreignRecordTime(line []byte) (time.Time, bool) {
 	var r Record
-	if json.Unmarshal(line, &r) != nil || r.Kind == "" || r.Task == "" || r.Time.IsZero() {
+	if json.Unmarshal(line, &r) != nil || r.Kind == "" || r.Task == "" && r.Kind != KindCommand || r.Time.IsZero() {
 		return time.Time{}, false
 	}
 	return r.Time, true

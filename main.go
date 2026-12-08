@@ -41,6 +41,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/tasks"
 	"github.com/aiseeq/graft/v2/internal/tools"
+	"github.com/aiseeq/graft/v2/internal/userconfig"
 	"github.com/aiseeq/graft/v2/internal/version"
 )
 
@@ -98,9 +99,16 @@ func main() {
 		}
 		ctx, stopCaller = proc.WatchCaller(ctx, interval)
 	}
+	commandStarted := time.Now()
+	cpuUserStart, cpuSysStart, cpuStartErr := stats.ProcessCPU()
 	code := run(ctx, a, os.Args[1:])
+	interrupted := ctx.Err() != nil
 	stopCaller()
 	stopSignals()
+	if commandWD, err := os.Getwd(); err == nil {
+		wd = commandWD
+	}
+	writeCommandRecord(a, wd, os.Args[1:], commandStarted, cpuUserStart, cpuSysStart, cpuStartErr, interrupted, code)
 	if gateCommand(os.Args[1:]) {
 		if path, err := stats.Path(); err == nil {
 			if err := stats.RebuildOneMissingGateIndex(path, time.Now().Add(-30*24*time.Hour)); err != nil {
@@ -111,6 +119,193 @@ func main() {
 		}
 	}
 	os.Exit(code)
+}
+
+func writeCommandRecord(a *app.App, wd string, args []string, started time.Time, cpuUser, cpuSys float64, cpuErr error, interrupted bool, exit int) {
+	path, err := stats.Path()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "graft: command stats not recorded: %v\n", err)
+		return
+	}
+	root, task := wd, ""
+	commandArgs := stripDirectoryArgs(args)
+	if len(commandArgs) > 0 && commandArgs[0] != "exec" {
+		task = commandTaskCandidate(commandArgs[0])
+	}
+	wantTask := task
+	if len(commandArgs) > 0 && commandArgs[0] == "exec" {
+		wantTask = "exec"
+	}
+	taskRecord, matchedTask := a.LastTaskRecord(wantTask)
+	wall, user, sys, interrupted, localSample, resolvedProject := commandUsage(root, taskRecord, matchedTask, started, cpuUser, cpuSys, cpuErr, interrupted)
+	if matchedTask {
+		root = resolvedProject
+	}
+	if task != "" && !matchedTask {
+		task = ""
+	}
+	command := strings.Join(args, " ")
+	rec := stats.CommandRecord(time.Now(), root, task, command, os.Getenv(stats.EnvRun), wall, user, sys, exit, interrupted)
+	if len(commandArgs) > 0 && commandArgs[0] == "exec" {
+		argv := execCommandArgs(args)
+		rec.ExecClass, rec.ExecForm = execForm(argv)
+	}
+	if err := stats.Append(path, rec, stats.MaxSize); err != nil {
+		fmt.Fprintf(os.Stderr, "graft: command stats not recorded: %v\n", err)
+	}
+	appendExecHistory(path, rec, wall, user+sys, interrupted, localSample)
+	limits := userconfig.DefaultLimits
+	if cfg, _, loadErr := userconfig.Load(); loadErr == nil {
+		limits = cfg.Limits
+	}
+	marked := task != "" && wall > limits.Light.Seconds() && isMarkedTask(root, task)
+	light := !slices.Contains(commandArgs, "--heavy") && (task == "" || !marked)
+	if light && !interrupted && wall > limits.Light.Seconds() {
+		fmt.Fprintln(os.Stderr, lightOverLimitLine(command, wall, limits.Light))
+	}
+}
+
+func stripDirectoryArgs(args []string) []string {
+	for len(args) > 1 && args[0] == "-C" {
+		args = args[2:]
+	}
+	return args
+}
+
+func commandUsage(root string, taskRecord stats.Record, matchedTask bool, started time.Time, cpuUser, cpuSys float64, cpuErr error, interrupted bool) (wall, user, sys float64, wasInterrupted, local bool, project string) {
+	wall, wasInterrupted, local = time.Since(started).Seconds(), interrupted, true
+	project = root
+	if cpuErr == nil {
+		endUser, endSys, err := stats.ProcessCPU()
+		if err != nil {
+			// Fall back to zero CPU and explain why the sample is incomplete.
+			fmt.Fprintf(os.Stderr, "graft: command CPU not measured: %v\n", err)
+		} else {
+			user, sys = endUser-cpuUser, endSys-cpuSys
+		}
+	}
+	if matchedTask {
+		wall, user, sys = max(0, taskRecord.WallS-taskRecord.WaitS), taskRecord.UserS, taskRecord.SysS
+		wasInterrupted, local = wasInterrupted || taskRecord.Interrupted, taskRecord.Host == ""
+		project = taskRecord.Project
+	}
+	return
+}
+
+func appendExecHistory(path string, rec stats.Record, wall, cpu float64, interrupted, local bool) {
+	if rec.ExecForm == "" || interrupted || !local {
+		return
+	}
+	if err := stats.AppendHeavySample(path, "exec", rec.ExecClass+"\x00"+rec.ExecForm, stats.HeavySample{Time: rec.Time, OwnS: wall, CPUS: cpu}); err != nil {
+		fmt.Fprintf(os.Stderr, "graft: exec history not recorded: %v\n", err)
+	}
+}
+
+func commandTaskCandidate(name string) string {
+	// Commands dispatched by graft itself cannot be project tasks.
+	if _, ok := subcommands[name]; ok {
+		return ""
+	}
+	switch name {
+	case "amend", "init", "check", "leaks", "gate", "merge", "stats":
+		return ""
+	}
+	return name
+}
+
+func lightOverLimitLine(command string, wall float64, limit time.Duration) string {
+	return fmt.Sprintf("graft: light over the limit: %s took %.1fs without waits, above %s (user config limits.light); will need --heavy after the next update of graft; mark it heavy: true or split it", command, wall, limit)
+}
+
+func isMarkedTask(root, task string) bool {
+	cfg, err := config.Load(root)
+	return err == nil && cfg.Tasks[task] != nil && cfg.Tasks[task].Heavy
+}
+
+func execCommandArgs(args []string) []string {
+	for i, arg := range args {
+		if arg == "--" {
+			return args[i+1:]
+		}
+	}
+	return nil
+}
+
+func execForm(argv []string) (class, form string) {
+	words := normalizeExecWords(argv)
+	if len(words) == 0 {
+		return "", ""
+	}
+	classWords := words[:execClassLength(words)]
+	class = strings.Join(classWords, " ")
+	parts := append([]string(nil), classWords...)
+	selectFlags := map[string]bool{"-run": true, "--grep": true}
+	for i := len(classWords); i < len(words); i++ {
+		w := words[i]
+		if strings.HasPrefix(w, "-") {
+			name, _, hasValue := strings.Cut(w, "=")
+			if selectFlags[name] {
+				parts = append(parts, name)
+				if !hasValue && i+1 < len(words) && !strings.HasPrefix(words[i+1], "-") {
+					i++
+				}
+			}
+			continue
+		}
+		parts = append(parts, w)
+	}
+	return class, strings.Join(parts, " ")
+}
+
+func normalizeExecWords(argv []string) []string {
+	if len(argv) == 0 {
+		return nil
+	}
+	words := append([]string(nil), argv...)
+	words = stripExecLaunchers(words)
+	if len(words) == 0 {
+		return nil
+	}
+	if (words[0] == "sh" || words[0] == "bash") && len(words) > 2 && words[1] == "-c" {
+		words = strings.Fields(words[2])
+	}
+	return words
+}
+
+func stripExecLaunchers(words []string) []string {
+	for len(words) > 0 {
+		switch {
+		case words[0] == "npx":
+			words = skipLauncherOptions(words[1:])
+		case words[0] == "pnpm" && len(words) > 1 && words[1] == "dlx":
+			words = skipLauncherOptions(words[2:])
+		default:
+			return words
+		}
+	}
+	return words
+}
+
+func skipLauncherOptions(words []string) []string {
+	for len(words) > 0 && strings.HasPrefix(words[0], "-") {
+		option := words[0]
+		words = words[1:]
+		switch option {
+		case "-p", "--package", "--cache", "--call":
+			if len(words) > 0 {
+				words = words[1:]
+			}
+		}
+	}
+	return words
+}
+
+func execClassLength(words []string) int {
+	withSubcommand := map[string]bool{"go": true, "npm": true, "pnpm": true, "yarn": true, "cargo": true, "playwright": true, "docker": true, "git": true}
+	if len(words) > 1 && withSubcommand[filepath.Base(words[0])] && !strings.HasPrefix(words[1], "-") {
+		return 2
+	}
+	return 1
 }
 
 func writeGateIndexRecoveryWarning(w io.Writer, err error) {

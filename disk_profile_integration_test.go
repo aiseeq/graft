@@ -72,11 +72,18 @@ func TestHeavyTaskStatsOmitDiskProfile(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	var task map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &task); err != nil {
-		t.Fatal(err)
+	for i := len(lines) - 1; i >= 0; i-- {
+		var row map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(lines[i]), &row); err != nil {
+			t.Fatal(err)
+		}
+		if string(row["kind"]) == `"task"` {
+			task = row
+			break
+		}
 	}
 	if string(task["kind"]) != `"task"` {
-		t.Errorf("task line %s", lines[len(lines)-1])
+		t.Errorf("task line not found in stats journal")
 	}
 	if _, ok := task["disk_profile"]; ok {
 		t.Errorf("task line kept the disk profile: %s", lines[len(lines)-1])

@@ -492,7 +492,7 @@ func removeGatePass(dir, key string) error {
 func (a *App) writeGatePassHit(repo *gitx.Repo, p gatePassEntry) {
 	fmt.Fprintf(a.Stderr, "graft: gate: passed on this tree %s, skipped (cache; --no-cache runs it)\n", p.Time.Local().Format("2006-01-02 15:04"))
 	if a.stats != nil {
-		a.stats.Write(stats.Record{Kind: stats.KindCacheHit, Task: stats.GateTask, Project: repo.Root, Exit: 0, Time: time.Now()})
+		a.stats.Write(stats.CacheHitRecord(time.Now(), repo.Root))
 	}
 }
 
