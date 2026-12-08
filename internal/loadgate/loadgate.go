@@ -1636,7 +1636,13 @@ func (m *machine) reserveForecastBusy(sum, unseen, candidate float64) busyness {
 	return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.1f plus %.1f of the admitted tasks plus %.1f of this task reaches %.0f", m.avg1, unseen, la1Candidate, m.runnableLimit), key: reasonLA1Forecast}
 }
 
-var la1HistoryWarning atomic.Bool
+var trialHistoryWarning atomic.Bool
+
+func warnTrialHistory(err error) {
+	if trialHistoryWarning.CompareAndSwap(false, true) {
+		fmt.Fprintf(os.Stderr, "graft: CPU class history unavailable; using the legacy candidate: %v\n", err)
+	}
+}
 
 func (m *machine) la1Impact(candidate float64) float64 {
 	if !m.l.LA1ImpactOn() {
@@ -1644,9 +1650,7 @@ func (m *machine) la1Impact(candidate float64) float64 {
 	}
 	_, d, ok, err := stats.ExpectedClass(m.kind)
 	if err != nil {
-		if la1HistoryWarning.CompareAndSwap(false, true) {
-			fmt.Fprintf(os.Stderr, "graft: LA1 history unavailable; using full candidate: %v\n", err)
-		}
+		warnTrialHistory(err)
 		return candidate
 	}
 	if !ok || d <= 0 {
@@ -1936,12 +1940,14 @@ func expectedReserveCoresForLoad(kind string, cores float64, l userconfig.Machin
 	}
 	candidate, _, ok, err := stats.ExpectedClass(kind)
 	if err != nil {
-		return 0, err
+		warnTrialHistory(err)
+		return stats.ExpectedCores(legacyKind)
 	}
 	if ok {
 		n, err := stats.ClassHistoryCount(kind)
 		if err != nil {
-			return 0, err
+			warnTrialHistory(err)
+			return stats.ExpectedCores(legacyKind)
 		}
 		if n >= 20 {
 			return candidate, nil

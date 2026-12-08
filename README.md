@@ -2044,16 +2044,21 @@ ordinary queue head proceed without waiting for another admission's first
 CPU sample. `la1_impact` scales only the candidate's LA1 forecast by
 `1 - exp(-active_seconds/60)`, where `active_seconds` is the class's average
 active duration; runnable and core checks continue to use the full candidate.
-Class history is stored in `load.cores.v2.json` beside `stats.jsonl` and is
-seeded from retained task records when first read. A task with any step on PC
-uses the `<profile>|split` class; task records whose `host` is `pc` do not
-enter this history.
+Class history is stored in `load.cores.v2.json` beside `stats.jsonl`. When it
+is missing, graft seeds it in the background from retained task records; an
+admission that arrives before seeding finishes uses the previous candidate.
+The backfill streams the retained files and keeps only the latest 20 samples
+per class. A task with any step on PC uses the `<profile>|split` class; task
+records whose `host` is `pc` do not enter this history.
 
-Admission lines also include `candidate_old`, `candidate_new`, `la1_term_old`
-and `la1_term_new` to compare both estimators on the same decision, plus
+Admission lines keep `kind` as the admission profile and add `class` for the
+CPU history class (including the `|split` suffix). They also include
+`candidate_old`, `candidate_new`, `la1_term_old` and `la1_term_new` to compare
+the legacy and class-history estimators on the same decision after the
+runnable-limit cap, plus
 `trial_mean_candidate`, `trial_no_first_measure` and `trial_la1_impact` to
-record which switches were active. The LA1 fields are candidate contributions
-to the forecast before adding the measured load and unseen reserve.
+record which switches were active. The LA1 fields are the candidate
+contributions that enter the forecast after the duration adjustment.
 
 `graft stats --failures` lists recent failed steps and task failures that
 happened before a step ran, newest first. Each row shows the time, project

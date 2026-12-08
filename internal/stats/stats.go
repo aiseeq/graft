@@ -504,18 +504,14 @@ func appendTaskAndHistoryWithLimit(path string, rec Record, maxSize int64) error
 	if err := fl.Lock(); err != nil {
 		return fmt.Errorf("locking %s: %w", fl.Path(), err)
 	}
-	if _, err := readClassHistory(path); err != nil {
-		if unlockErr := fl.Unlock(); unlockErr != nil {
-			return errors.Join(err, fmt.Errorf("unlocking %s: %w", fl.Path(), unlockErr))
-		}
-		return err
-	}
 	appendErr := appendUnderLock(path, rec, maxSize)
 	if appendErr == nil {
 		appendErr = appendCoreHistory(path, rec)
 	}
 	if appendErr == nil {
-		appendErr = appendClassHistory(path, rec)
+		if err := appendClassHistory(path, rec); err != nil {
+			warnClassHistory(err)
+		}
 	}
 	unlockErr := fl.Unlock()
 	if unlockErr != nil {
@@ -525,6 +521,36 @@ func appendTaskAndHistoryWithLimit(path string, rec Record, maxSize int64) error
 		return appendErr
 	}
 	return nil
+}
+
+var classHistorySeedMu sync.Mutex
+var classHistorySeeds = map[string]bool{}
+var classHistoryWarning sync.Once
+
+func warnClassHistory(err error) {
+	classHistoryWarning.Do(func() { fmt.Fprintf(os.Stderr, "graft: CPU class history unavailable: %v\n", err) })
+}
+
+func startClassHistorySeed(path string) {
+	if _, err := os.Stat(classHistoryPath(path)); err == nil {
+		return
+	} else if !errors.Is(err, os.ErrNotExist) {
+		warnClassHistory(err)
+		return
+	}
+	classHistorySeedMu.Lock()
+	if classHistorySeeds[path] {
+		classHistorySeedMu.Unlock()
+		return
+	}
+	classHistorySeeds[path] = true
+	classHistorySeedMu.Unlock()
+	go func() {
+		defer func() { classHistorySeedMu.Lock(); delete(classHistorySeeds, path); classHistorySeedMu.Unlock() }()
+		if _, err := seedClassHistory(path); err != nil {
+			warnClassHistory(err)
+		}
+	}()
 }
 
 func appendCoreHistory(path string, rec Record) error {
@@ -558,7 +584,14 @@ func appendCoreHistory(path string, rec Record) error {
 
 func appendClassHistory(path string, rec Record) error {
 	hp := classHistoryPath(path)
-	history, err := readClassHistory(path)
+	history := classCoreHistory{}
+	data, err := os.ReadFile(hp)
+	if err == nil {
+		history, err = decodeClassHistory(hp, data)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -578,7 +611,7 @@ func appendClassHistory(path string, rec Record) error {
 	}
 	item.P90Mode = updateP90Mode(item.Samples, item.P90Mode)
 	history[class] = item
-	data, err := json.Marshal(history)
+	data, err = json.Marshal(history)
 	if err != nil {
 		return fmt.Errorf("encoding CPU class history %s: %w", hp, err)
 	}
@@ -594,7 +627,7 @@ func readClassHistory(path string) (classCoreHistory, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("reading %s: %w", hp, err)
 	}
-	return seedClassHistory(path)
+	return classCoreHistory{}, nil
 }
 
 func decodeClassHistory(path string, data []byte) (classCoreHistory, error) {
@@ -613,17 +646,61 @@ func seedClassHistory(path string) (classCoreHistory, error) {
 	if err != nil {
 		return nil, err
 	}
-	records, err := readRetainedRecords(files)
-	if err != nil {
-		return nil, err
-	}
 	history := classCoreHistory{}
-	addRetainedTaskSamples(history, records)
+	pcTasks := map[string]bool{}
+	// Files are visited oldest first. Step rows precede their enclosing task
+	// row, so the small pending set also carries a split marker across a file
+	// rotation without retaining the records themselves.
+	for i := len(files) - 1; i >= 0; i-- {
+		err := walkRetainedFile(path, files[i], func(rec *Record) {
+			if rec.Kind == KindStep && rec.Host == "pc" {
+				pcTasks[historyTaskKey(rec)] = true
+				return
+			}
+			if rec.Kind != KindTask {
+				return
+			}
+			key := historyTaskKey(rec)
+			hasPC := rec.PCSteps > 0 || pcTasks[key]
+			delete(pcTasks, key)
+			if rec.Profile == "" || rec.Interrupted || rec.Host == "pc" {
+				return
+			}
+			active := rec.WallS - rec.WaitS
+			if active < 1 {
+				return
+			}
+			class := rec.Profile
+			if hasPC {
+				class += "|split"
+			}
+			item := history[class]
+			item.Samples = append(item.Samples, CoreSample{Cores: (rec.UserS + rec.SysS) / active, ActiveS: active})
+			if len(item.Samples) > 20 {
+				item.Samples = slices.Clone(item.Samples[len(item.Samples)-20:])
+			}
+			item.P90Mode = updateP90Mode(item.Samples, item.P90Mode)
+			history[class] = item
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
 	data, err := json.Marshal(history)
 	if err != nil {
 		return nil, fmt.Errorf("encoding seeded class CPU history: %w", err)
 	}
-	if err := atomicfile.Write(classHistoryPath(path), append(data, '\n'), 0o644); err != nil {
+	fl := flock.New(path + ".lock")
+	if err := fl.Lock(); err != nil {
+		return nil, err
+	}
+	if _, statErr := os.Stat(classHistoryPath(path)); statErr == nil {
+		_ = fl.Unlock()
+		return readClassHistory(path)
+	}
+	writeErr := atomicfile.Write(classHistoryPath(path), append(data, '\n'), 0o644)
+	unlockErr := fl.Unlock()
+	if err := errors.Join(writeErr, unlockErr); err != nil {
 		return nil, err
 	}
 	return history, nil
@@ -644,31 +721,28 @@ func retainedStatsFiles(path string) ([]string, error) {
 	return files, nil
 }
 
-func readRetainedRecords(files []string) ([]*Record, error) {
-	var records []*Record
-	for i := len(files) - 1; i >= 0; i-- {
-		f, err := os.Open(files[i])
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("opening retained stats file %s: %w", files[i], err)
-		}
-		fileRecords, readErr := decodeRetainedRecords(f)
-		closeErr := f.Close()
-		if readErr != nil || closeErr != nil {
-			return nil, errors.Join(readErr, closeErr)
-		}
-		records = append(records, fileRecords...)
+func walkRetainedFile(statsPath, file string, visit func(*Record)) error {
+	fl := flock.New(statsPath + ".lock")
+	if err := fl.Lock(); err != nil {
+		return err
 	}
-	return records, nil
+	f, err := os.Open(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.Join(nil, fl.Unlock())
+	}
+	if err != nil {
+		return errors.Join(fmt.Errorf("opening retained stats file %s: %w", file, err), fl.Unlock())
+	}
+	err = decodeRetainedRecordsEach(f, visit)
+	closeErr := f.Close()
+	unlockErr := fl.Unlock()
+	return errors.Join(err, closeErr, unlockErr)
 }
 
 const maxRetainedRecordSize = 4 << 20
 
-func decodeRetainedRecords(r io.Reader) ([]*Record, error) {
+func decodeRetainedRecordsEach(r io.Reader, visit func(*Record)) error {
 	reader := bufio.NewReaderSize(r, 64*1024)
-	var records []*Record
 	var line []byte
 	tooLarge := false
 	for {
@@ -685,55 +759,29 @@ func decodeRetainedRecords(r io.Reader) ([]*Record, error) {
 			if !tooLarge && len(line) > 0 {
 				var rec Record
 				if json.Unmarshal(bytes.TrimSpace(line), &rec) == nil {
-					records = append(records, &rec)
+					visit(&rec)
 				}
 			}
 			line = line[:0]
 			tooLarge = false
 			if errors.Is(err, io.EOF) {
-				return records, nil
+				return nil
 			}
 			continue
 		}
 		if !errors.Is(err, bufio.ErrBufferFull) {
-			return nil, err
+			return err
 		}
 	}
 }
 
-func addRetainedTaskSamples(history classCoreHistory, records []*Record) {
-	pcTasks := map[string]bool{}
-	for _, rec := range records {
-		if rec.Kind == KindStep && rec.Host == "pc" {
-			pcTasks[historyTaskKey(rec)] = true
-		}
+func historyTaskKey(rec *Record) string {
+	task := rec.Task
+	if rec.Kind == KindStep && rec.In != "" {
+		task = rec.In
 	}
-	for _, rec := range records {
-		if rec.Kind != KindTask || rec.Profile == "" || rec.Interrupted || rec.Host == "pc" {
-			continue
-		}
-		if rec.PCSteps == 0 && pcTasks[historyTaskKey(rec)] {
-			rec.PCSteps = 1
-		}
-		active := rec.WallS - rec.WaitS
-		if active < 1 {
-			continue
-		}
-		key := rec.Profile
-		if rec.PCSteps > 0 {
-			key += "|split"
-		}
-		item := history[key]
-		item.Samples = append(item.Samples, CoreSample{Cores: (rec.UserS + rec.SysS) / active, ActiveS: active})
-		if len(item.Samples) > 20 {
-			item.Samples = slices.Clone(item.Samples[len(item.Samples)-20:])
-		}
-		item.P90Mode = updateP90Mode(item.Samples, item.P90Mode)
-		history[key] = item
-	}
+	return rec.Run + "\x00" + task
 }
-
-func historyTaskKey(rec *Record) string { return rec.Run + "\x00" + rec.Profile + "\x00" + rec.Task }
 
 func updateP90Mode(samples []CoreSample, previous bool) bool {
 	if len(samples) < 20 {
@@ -771,16 +819,20 @@ func readClassHistoryEntry(profile string) (classHistory, bool, error) {
 	if e = os.MkdirAll(filepath.Dir(path), 0o755); e != nil {
 		return classHistory{}, false, e
 	}
-	fl := flock.New(path + ".lock")
-	if e = fl.Lock(); e != nil {
+	h, e := readClassHistory(path)
+	if e != nil {
 		return classHistory{}, false, e
 	}
-	h, e := readClassHistory(path)
-	unlockErr := fl.Unlock()
-	if e != nil || unlockErr != nil {
-		return classHistory{}, false, errors.Join(e, unlockErr)
-	}
 	item, ok := h[profile]
+	if _, statErr := os.Stat(classHistoryPath(path)); errors.Is(statErr, os.ErrNotExist) {
+		// Empty cache directories need no backfill and should not leave a
+		// background reader behind after an admission falls back to legacy data.
+		if _, statsErr := os.Stat(path); statsErr == nil {
+			startClassHistorySeed(path)
+		}
+	} else if statErr != nil {
+		return classHistory{}, false, statErr
+	}
 	return item, ok, nil
 }
 

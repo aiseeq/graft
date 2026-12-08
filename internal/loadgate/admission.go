@@ -24,6 +24,7 @@ type admissionRecord struct {
 	PID                 int                `json:"pid,omitempty"`
 	Run                 string             `json:"run"`
 	Kind                string             `json:"kind"`
+	Class               string             `json:"class,omitempty"`
 	Verdict             string             `json:"verdict"`
 	Measure             string             `json:"measure"`
 	Why                 string             `json:"why"`
@@ -98,16 +99,17 @@ func (m *machine) appendAdmission(rec admissionRecord) {
 // admissionRecord is a line for the decision now: waited_s counts from the
 // start of the admission, the queue for load.lock included, for every verdict.
 func (m *machine) admissionRecord(priority bool) admissionRecord {
-	rec := admissionRecord{Time: time.Now(), PID: os.Getpid(), Run: os.Getenv(stats.EnvRun), Kind: m.kind,
+	rec := admissionRecord{Time: time.Now(), PID: os.Getpid(), Run: os.Getenv(stats.EnvRun), Kind: strings.TrimSuffix(m.kind, "|split"),
 		WaitedS: max(0, time.Since(m.admissionStart).Seconds()), Priority: priority,
 		LA1: m.decision.LA1, Runnable: m.decision.Runnable, Limit: m.decision.Limit,
 		Unseen: m.decision.Unseen, LiveReserve: m.decision.LiveReserve,
 		Candidate: m.decision.Candidate, CandidateCapped: m.decision.CandidateCapped, ExitHatch: m.exitHatch, ExitHatchAfter: m.exitHatchAfter}
 	rec.TrialMeanCandidate, rec.TrialNoFirstMeasure, rec.TrialLA1Impact = m.l.MeanCandidateOn(), m.l.NoFirstMeasureOn(), m.l.LA1ImpactOn()
-	if old, candidate, oldTerm, newTerm, err := trialShadowEstimates(m.kind, m.candidate, m.candidateKnown); err != nil {
-		if admissionShadowWarning.CompareAndSwap(false, true) {
-			fmt.Fprintf(os.Stderr, "graft: admission shadow estimates unavailable: %v\n", err)
-		}
+	if rec.TrialMeanCandidate || rec.TrialNoFirstMeasure || rec.TrialLA1Impact {
+		rec.Class = m.kind
+	}
+	if old, candidate, oldTerm, newTerm, err := trialShadowEstimates(m.kind, m.runnableLimit); err != nil {
+		warnTrialHistory(err)
 	} else if old != nil {
 		rec.CandidateOld, rec.CandidateNew = old, candidate
 		rec.LA1TermOld, rec.LA1TermNew = oldTerm, newTerm
@@ -158,18 +160,13 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 	return rec
 }
 
-var admissionShadowWarning atomic.Bool
-
-func trialShadowEstimates(kind string, candidate float64, candidateKnown bool) (*float64, *float64, *float64, *float64, error) {
+func trialShadowEstimates(kind string, limit float64) (*float64, *float64, *float64, *float64, error) {
 	legacyKind := strings.TrimSuffix(kind, "|split")
 	oldEstimate, err := stats.ExpectedCores(legacyKind)
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("reading legacy candidate: %w", err)
 	}
 	old, next := oldEstimate, oldEstimate
-	if candidateKnown {
-		old, next = candidate, candidate
-	}
 	count, err := stats.ClassHistoryCount(kind)
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("counting class history: %w", err)
@@ -178,9 +175,10 @@ func trialShadowEstimates(kind string, candidate float64, candidateKnown bool) (
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("reading class history: %w", err)
 	}
-	if count >= 20 && hasClass && !candidateKnown {
+	if count >= 20 && hasClass {
 		next = classCores
 	}
+	old, next = capCandidate(old, limit), capCandidate(next, limit)
 	oldTerm, newTerm := old, next
 	if hasClass && duration > 0 {
 		newTerm *= 1 - math.Exp(-duration/60)

@@ -20,7 +20,7 @@ func TestAdmissionTrialHistoryFiltersPCAndRoutesSplit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	history, err := readClassHistory(path)
+	history, err := seedClassHistory(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,8 +36,8 @@ func TestAdmissionTrialBackfillsHistoryFromStats(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stats.jsonl")
 	rows := []Record{
 		{Kind: KindTask, Run: "pc", Profile: "repo:test", Task: "pc", Host: "pc", WallS: 10, UserS: 9},
+		{Kind: KindStep, Run: "split", Profile: "repo:child", Task: "child", In: "gate", Host: "pc"},
 		{Kind: KindTask, Run: "split", Profile: "repo:test", Task: "gate", WallS: 10, UserS: 5},
-		{Kind: KindStep, Run: "split", Profile: "repo:test", Task: "gate", Host: "pc"},
 		{Kind: KindTask, Run: "local", Profile: "repo:test", Task: "local", WallS: 10, UserS: 2},
 	}
 	f, err := os.Create(path)
@@ -62,7 +62,7 @@ func TestAdmissionTrialBackfillsHistoryFromStats(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	history, err := readClassHistory(path)
+	history, err := seedClassHistory(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +74,22 @@ func TestAdmissionTrialBackfillsHistoryFromStats(t *testing.T) {
 	}
 	if _, err := os.Stat(classHistoryPath(path)); err != nil {
 		t.Fatalf("history was not seeded: %v", err)
+	}
+}
+
+func TestReviewNestedSplit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	rows := []Record{
+		{Kind: KindStep, Run: "nested", Profile: "repo:child", Task: "child", In: "parent", Host: "pc"},
+		{Kind: KindTask, Run: "nested", Profile: "repo:gate", Task: "parent", WallS: 10, UserS: 5},
+	}
+	writeTrialRecords(t, path, rows)
+	history, err := seedClassHistory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history["repo:gate|split"].Samples) != 1 {
+		t.Fatalf("nested parent was not split: %+v", history)
 	}
 }
 
@@ -158,12 +174,31 @@ func TestAdmissionTrialDurationHistoryIsActiveTime(t *testing.T) {
 	if err := appendTaskAndHistory(path, rec); err != nil {
 		t.Fatal(err)
 	}
-	history, err := readClassHistory(path)
+	history, err := seedClassHistory(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := history["repo:duration"].Samples[0].ActiveS; got != 30 {
 		t.Fatalf("active duration = %v; want 30", got)
+	}
+}
+
+func TestAdmissionTrialCorruptHistoryDoesNotBlockStatsTaskWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	if err := os.WriteFile(classHistoryPath(path), []byte(`{"truncated"`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := Record{Kind: KindTask, Profile: "repo:broken", Task: "task", WallS: 2, UserS: 1}
+	if err := appendTaskAndHistory(path, rec); err != nil {
+		t.Fatalf("task stats write failed with bad class history: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Record
+	if err := json.Unmarshal(bytes.TrimSpace(data), &got); err != nil || got.Task != "task" {
+		t.Fatalf("task stats row missing: %s (%v)", data, err)
 	}
 }
 
