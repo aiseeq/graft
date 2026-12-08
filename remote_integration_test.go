@@ -279,7 +279,7 @@ func TestHeavyTaskRunsOnRemoteHost(t *testing.T) {
 		t.Errorf("the step on the host: %q", got)
 	}
 	calls := readFile(t, filepath.Join(state, "calls"))
-	if want := "env GRAFT_HEAVY=local GRAFT_HEAVY_BY="; !strings.HasPrefix(calls, want) || !strings.Contains(calls, " MODE=fast GOFLAGS= GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host sh -c echo threads=8") {
+	if want := "env GRAFT_HEAVY=local GRAFT_HEAVY_BY="; !strings.HasPrefix(calls, want) || !strings.Contains(calls, " MODE=fast GOFLAGS=-modcacherw=false GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host sh -c echo threads=8") {
 		t.Errorf("run got %q, want it to start %q", calls, want)
 	}
 	hosts := map[string]string{}

@@ -900,8 +900,8 @@ func TestUserRemoteHeavyPassesTheVariablesNamed(t *testing.T) {
 		flags []string
 		want  string
 	}{
-		{nil, "FOO=unset GOFLAGS= GOMAXPROCS=8"},
-		{[]string{"--env", "FOO"}, "FOO=1 GOFLAGS= GOMAXPROCS=8"},
+		{nil, "FOO=unset GOFLAGS=-modcacherw=false GOMAXPROCS=8"},
+		{[]string{"--env", "FOO"}, "FOO=1 GOFLAGS=-modcacherw=false GOMAXPROCS=8"},
 	} {
 		loaded(t, state)
 		args := append(append([]string{"exec", "--heavy"}, c.flags...), "--", "go", "test", "-count=1", "./...")

@@ -128,14 +128,14 @@ func TestBusyGateStepsGetTheirThreads(t *testing.T) {
 		t.Errorf("remote command missing heavy source marker: %q", calls)
 	}
 	for _, want := range []string{
-		"GOFLAGS= GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host go vet ./...",
-		"GOFLAGS= GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host go test -count=1 ./...",
+		"GOFLAGS=-modcacherw=false GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host go vet ./...",
+		"GOFLAGS=-modcacherw=false GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host go test -count=1 ./...",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("run got %q, want %q\n%s", calls, want, out)
 		}
 	}
-	if got := f.read("out"); !strings.Contains(got, "first procs=6 flags= threads=6\n") {
+	if got := f.read("out"); !strings.Contains(got, "first procs=6 flags=-modcacherw=false threads=6\n") {
 		t.Errorf("the step here saw %q\n%s", got, out)
 	}
 }

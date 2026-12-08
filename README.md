@@ -430,11 +430,15 @@ config, the queue or the stats of `graft exec`.
 The steps of a heavy task, of the gate (each where it runs when the gate
 splits) and of `graft exec --heavy`, a graft such a step starts included, get
 `GOMAXPROCS` set to `threads`. Go uses it as the default build parallelism;
-graft removes inherited `-p`/`--p` from `GOFLAGS` so it cannot override that
-default. The task's own `env` and `.env` keys win (a key the environment sets
+graft removes inherited `-p`/`--p` (quoted too) from `GOFLAGS`, the
+environment's or else the go env file's, so it cannot override that default,
+and sends `GOFLAGS=-modcacherw=false`, go's default, when no flag is left:
+an empty `GOFLAGS` would let the go env file's `-p` back. The threads are not
+in `GOFLAGS`, so a test reading it keeps its cached result across
+admissions of different threads. The task's own `env` and `.env` keys win (a key the environment sets
 takes its value from there, so it is the environment's, unless the steps'
 environment drops it, as a local git variable): their `GOMAXPROCS` and a
-task-owned `-p` in `GOFLAGS` are left as they are; `${GOFLAGS}` there brings
+task-owned `-p` in `GOFLAGS`, expanded, are left as they are; `${GOFLAGS}` there brings
 the user's flags. An empty `GOFLAGS` of the task is none, as go has it: the
 user's flags hold. A step with `{threads}` that is not heavy gets `GOMAXPROCS` only
 when the environment leaves it unset. `GOFLAGS` in a task's `env` comes after
@@ -745,7 +749,8 @@ as part of exec's own command, while project heavy tasks follow their own
 `remote_heavy` rule.
 The host's command gets the task's `env`, `GRAFT_HEAVY=local`, the threads
 as `GOMAXPROCS` (and inherited `-p`/`--p` is removed from `GOFLAGS`; a
-task-owned `-p` stays; a `GOFLAGS` sent replaces the host's go env file's)
+task-owned `-p` stays; a `GOFLAGS` is always sent, `-modcacherw=false` when
+no flag is left, and replaces the host's go env file's)
 and the caller's `GOOS`, `GOARCH`, `GOFLAGS`, `CGO_ENABLED` and
 `GOEXPERIMENT` (the task's own value wins), not the rest of the caller's
 environment: `FLAG=1 graft exec --heavy -- go test ./...` does not see
@@ -1599,9 +1604,12 @@ dotenv_sets:                   # key lists several tasks and services share
   the `.env` file: only the keys listed in `dotenv` and `dotenv_sets`, the
   `env` values, the test database DSN and `GRAFT_VERSION` are added.
   Graft removes inherited `-p`/`--p` from `GOFLAGS` before these tests run;
-  `testinputs` reads the remaining allowlisted git, Go and graft environment
-  values as-is, excluding per-run variables. Changes to other `GOFLAGS` flags
-  remain part of the test cache key.
+  `testinputs` reads every variable they inherit, `GOFLAGS` as-is, except
+  the per-run ones graft sets anew and the few that tell sessions apart
+  (`INVOCATION_ID`, `CLAUDE_PID`, `WORKER_JOB` and the like), and reads git's,
+  ssh's and go's variables (`EMAIL`, `SSH_AUTH_SOCK`,
+  `GIT_CEILING_DIRECTORIES`, …) even when unset, so their change misses the
+  test cache.
   `GRAFT_VERSION` is `graft version --describe`; before the first commit
   there is none. In the gate of `graft commit` and `graft amend`,
   `GRAFT_COMMIT_MESSAGE_FILE` names a file with the message of the commit

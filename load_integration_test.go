@@ -182,17 +182,17 @@ gate:
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "build procs=6 flags=\n" +
+	want := "build procs=6 flags=-modcacherw=false\n" +
 		"own procs=2 flags=-p=3\n" +
 		"ownflags procs=6 flags=-race\n" +
 		"dollar procs=6 flags=-race\n" +
-		"empty procs=6 flags=\n" +
-		"keys procs=6 flags=\n" +
+		"empty procs=6 flags=-modcacherw=false\n" +
+		"keys procs=6 flags=-modcacherw=false\n" +
 		"light procs=1 flags=-p=1\n" +
 		"ownflags procs=6 flags=-race\n" +
 		"ownflags procs=6 flags=-race\n" +
-		"gate procs=6 flags=\n" +
-		"exec procs=6 flags=\n"
+		"gate procs=6 flags=-modcacherw=false\n" +
+		"exec procs=6 flags=-modcacherw=false\n"
 	if got := string(data); got != want {
 		t.Errorf("steps saw:\n%s\nwant:\n%s", got, want)
 	}

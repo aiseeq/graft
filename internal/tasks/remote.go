@@ -727,13 +727,25 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	}
 	words = append(words, "env", HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
 	// An inherited -p would override the GOMAXPROCS set below, so remove it
-	// from GOFLAGS. A task's own -p remains as configured.
+	// from GOFLAGS; a task's own -p stays. A GOFLAGS is always sent: an
+	// empty one would leave the host's go env file's -p in force.
 	flags, ownFlags := vars[goFlagsEnv]
 	if !ownFlags || strings.TrimSpace(flags) == "" {
 		flags = os.Getenv(goFlagsEnv)
 	}
 	setP := true
-	flags = withoutInheritedP(flags, t, nil)
+	pflags, err := r.ownP(t, nil)
+	if err == nil {
+		var sent string
+		if sent, err = heavyGoFlags(flags, pflags); err == nil {
+			flags = sent
+		}
+	}
+	if err != nil {
+		// The task's value the step's heavyEnv took first; the caller's
+		// goes as it is, for the host's go to refuse.
+		fmt.Fprintf(r.Stderr, "graft: %v; the host gets GOFLAGS as it is\n", err)
+	}
 	words = appendPassedEnv(words, vars, setP, r.wrapsHostWrites(t) || r.wrapsHostGit(t), r.remoteHeavy.Host)
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
 		if k != goFlagsEnv || !setP {
