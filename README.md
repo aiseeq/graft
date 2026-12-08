@@ -1592,9 +1592,33 @@ dotenv_sets:                   # key lists several tasks and services share
   So a copy that fails in any way (a host down, a stall, a source gone, a
   full disk there) leaves the host's files all old, never some new beside
   some old; the directory is removed then too, unless `rsync`'s own `ssh`
-  failed (exit 255). Locally every file is written beside its destination
-  first and then renamed in a row, so a failed write leaves them all old
-  too.
+  failed (exit 255): then the next renames on that host remove it. Locally
+  every file is written beside its destination and synced first, so a
+  failed write leaves them all old too.
+
+  The renames are finished forward, never undone: before the first one the
+  install writes a journal, `<user cache dir>/graft/deploys/swap.*.json`,
+  naming each destination as it was and its new file, and removes it once
+  every file is in place here and on the hosts; on a host the renames keep
+  their own journal beside the directory (`.graft-install-*.journal`, under
+  `flock` on `.graft-install.lock` there; a host without `flock` gets
+  nothing). An install killed in the middle (or a machine that went down)
+  leaves the journal, and the next install or deploy on the machine
+  finishes it before anything else (`graft: an install of … was cut short;
+  finishing it`): the set ends all new. A destination that changed since
+  the journal is not overwritten: when every file of the set changed, the
+  set is someone else's and stays (`… was overtaken: … changed since; left
+  as is`); when only some did, or one is no longer a file, the set cannot
+  be finished: the install, or the deploy, fails naming it (`the install
+  set of … is broken: …`) until the cause is gone. An install fails so
+  only when the broken set shares a destination with it; others warn. A
+  host that did not answer in the middle of its renames keeps the journal:
+  the deploy goes on with a warning, and a step of it with `remote_heavy`
+  on that host refuses (`deploy: <host> may hold part of an install of …`)
+  until a later install or deploy finishes the host. Temporary files
+  `.graft-install-*` older than an hour that no journal names, which an
+  install killed before its journal leaves, go with the next install into
+  that directory.
 
   Install and `graft deploy` on one machine keep out of each other's way by
   kernel locks in `<user cache dir>/graft/deploys/`, which die with their
@@ -1641,13 +1665,18 @@ dotenv_sets:                   # key lists several tasks and services share
   Not covered: the deploy's checks before its first step and the recording of
   the deployed commit (its trunk merge included) run without the slot, as do
   daemons and background processes its steps started; deploys on the hosts
-  themselves; an install killed while it writes leaves a mix until the next
-  install. For one release an install also waits for the marks of a deploy
+  themselves. For one release an install also waits for the marks of a deploy
   started by an older graft (`deploy.*.reserve`, past one in its own chain
   by `GRAFT_DEPLOY_ACTIVE`, which deploys still set, and past one asking a
   person), and holds the older graft's mark while it writes, so an older
-  deploy confirmed meanwhile waits for it; an older install does not see the
-  slots. An install inside an older deploy names that deploy in its waiting
+  deploy confirmed meanwhile waits for it; a deploy holds an older graft's
+  deploy mark with its slot and waits for an older install writing
+  (`graft: waiting for install to finish replacing … (an older graft)`), so
+  an older install waits for its steps. The older graft writes without the
+  journal: a set it wrote over an install cut short is overtaken. The pair
+  tests (`TestPair…`) check this against the previous release, built from
+  its tag: a change of the protocol in `deploys/` needs a release before an
+  install. An install inside an older deploy names that deploy in its waiting
   note, so the rule of the cycle above also holds between an older deploy
   and a deploy of this graft, each running an install of this graft. An unreachable host gets a warning
   naming the host and files it missed, and the task continues. Successful

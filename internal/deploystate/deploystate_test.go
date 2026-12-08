@@ -69,7 +69,7 @@ func slotFor(t *testing.T, f *tree, dir string, owner procID, project string) (s
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), hang)
 	defer cancel()
-	release, err := hold(ctx, f.world(dir, owner), project, "test", owner, time.Minute, io.Discard, "graft: waiting for install to finish replacing", nil)
+	release, err := hold(ctx, f.world(dir, owner), project, "test", owner, time.Minute, io.Discard, "graft: waiting for install to finish replacing", nil, newFinisher())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func waitsFor(t *testing.T, f *tree, dir string, k procID, gate bool, slots ...s
 func testSlot(f *tree, dir string, owner procID, project string, stderr io.Writer) *Slot {
 	return &Slot{project: project, target: "test", interval: time.Minute, stderr: stderr, world: func() (world, error) {
 		return f.world(dir, owner), nil
-	}}
+	}, finish: newFinisher()}
 }
 
 // lines is stderr that tells when a line shows up.

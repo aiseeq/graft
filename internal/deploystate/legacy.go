@@ -5,9 +5,11 @@ package deploystate
 // is installed. Remove this file a release later.
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -29,11 +31,15 @@ const (
 	installPattern   = "install.*.reserve"
 )
 
-// Deployment is an older deploy's mark.
+// Deployment is an older deploy's mark. This graft writes one too, with
+// Gate set, for an older install: a deploy while it holds its slot, an
+// install or a deploy while it holds the gate to write. This graft reads
+// those through the slots and the gate, not as an older deploy.
 type Deployment struct {
 	Project string    `json:"project"`
 	Target  string    `json:"target"`
 	Started time.Time `json:"started"`
+	Gate    bool      `json:"gate,omitempty"`
 }
 
 // Identity names a deployment in Env.
@@ -74,6 +80,9 @@ func oldDeploys(dir string) ([]Deployment, error) {
 		if row.Project == "" || row.Target == "" {
 			return nil, fmt.Errorf("decoding deployment %s: project and target are required", file.Path)
 		}
+		if row.Gate {
+			continue
+		}
 		rows = append(rows, row)
 	}
 	return rows, nil
@@ -113,10 +122,12 @@ type confirmation struct {
 	Since time.Time `json:"since"`
 }
 
-// replacement is an install writing: what it replaces.
+// replacement is an install writing: what it replaces. PID is this
+// graft's writer, which holds the gate; an older graft's mark has none.
 type replacement struct {
 	What  string    `json:"what"`
 	Since time.Time `json:"since"`
+	PID   int       `json:"pid,omitempty"`
 }
 
 func confirmations(dir string) ([]confirmation, error) {
@@ -171,9 +182,9 @@ func oldPending(dir, env string) (own []string, pending, confirming []Deployment
 	return own, pending, confirming, nil
 }
 
-// markReplacement marks an install about to write what.
-func markReplacement(dir, what string) (func() error, error) {
-	data, err := json.Marshal(replacement{What: what, Since: time.Now()})
+// markReplacement marks an install of process pid about to write what.
+func markReplacement(dir, what string, pid int) (func() error, error) {
+	data, err := json.Marshal(replacement{What: what, Since: time.Now(), PID: pid})
 	if err != nil {
 		return nil, fmt.Errorf("encoding install marker: %w", err)
 	}
@@ -200,4 +211,78 @@ func replacing(dir string) ([]string, error) {
 	}
 	slices.Sort(whats)
 	return whats, nil
+}
+
+// markDeploy writes the older graft's deploy mark for project and target:
+// an older install, which looks at these marks after taking its own, waits
+// until release. Gate keeps it out of this graft's older deploys.
+func markDeploy(dir, project, target string) (func() error, error) {
+	data, err := json.Marshal(Deployment{Project: project, Target: target, Started: time.Now(), Gate: true})
+	if err != nil {
+		return nil, fmt.Errorf("encoding the deploy mark: %w", err)
+	}
+	release, err := lock.Reserve(dir, oldDeployPattern, data)
+	if err != nil {
+		return nil, fmt.Errorf("marking the deploy for an older install: %w", err)
+	}
+	return release, nil
+}
+
+// olderInstalls names what the installs of an older graft replace now: the
+// install marks of no process of this graft holding the gate (pid is the
+// caller's, which may hold one).
+func olderInstalls(dir string, pid int) ([]string, error) {
+	files, err := lock.LiveDataRaw(dir, installPattern)
+	if err != nil {
+		return nil, fmt.Errorf("checking installs replacing binaries: %w", err)
+	}
+	var whats []string
+	for _, file := range files {
+		var row replacement
+		if json.Unmarshal(file.Data, &row) != nil || row.What == "" {
+			row.What = file.Path
+		}
+		if row.PID != 0 && row.PID == pid {
+			continue
+		}
+		whats = append(whats, row.What)
+	}
+	slices.Sort(whats)
+	return whats, nil
+}
+
+// waitOlderInstalls waits, with its own mark for them standing, until no
+// install of an older graft writes: that graft takes no gate. It has no
+// time limit; started is when it began to wait, zero when it did not.
+func waitOlderInstalls(ctx context.Context, dir string, pid int, interval time.Duration, stderr io.Writer, prefix string) (started time.Time, err error) {
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	var shown string
+	var next time.Time
+	for {
+		whats, err := olderInstalls(dir, pid)
+		if err != nil {
+			return started, err
+		}
+		if len(whats) == 0 {
+			return started, nil
+		}
+		now := time.Now()
+		if started.IsZero() {
+			started, next = now, now.Add(interval)
+		}
+		name := strings.Join(whats, "; ")
+		if name != shown {
+			fmt.Fprintf(stderr, "%s %s (an older graft)\n", prefix, name)
+			shown = name
+		}
+		if !now.Before(next) {
+			fmt.Fprintf(stderr, "graft: still waiting for an older graft's install of %s, waited %s\n", name, now.Sub(started).Round(time.Millisecond))
+			next = now.Add(interval)
+		}
+		if err := pause(ctx); err != nil {
+			return started, err
+		}
+	}
 }

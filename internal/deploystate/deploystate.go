@@ -29,6 +29,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/installset"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/gofrs/flock"
 )
@@ -151,12 +152,15 @@ type Slot struct {
 	ended bool
 	// world is the machine; tests give their own.
 	world func() (world, error)
+	// finish finishes the replacements installs left cut short before the
+	// slot is taken.
+	finish finisher
 }
 
 // NewSlot is the slot of a deploy of project to target; interval is how
 // often a long wait says so again.
 func NewSlot(project, target string, interval time.Duration, stderr io.Writer) *Slot {
-	return &Slot{project: project, target: target, interval: interval, stderr: stderr, world: realWorld}
+	return &Slot{project: project, target: target, interval: interval, stderr: stderr, world: realWorld, finish: newFinisher()}
 }
 
 // Ensure holds the slot unless it is held or a deploy this process runs in
@@ -185,7 +189,7 @@ func (s *Slot) Ensure(ctx context.Context, waited func(start, end time.Time)) er
 	if s.asked {
 		prefix = "graft: confirmed; waiting for install to finish replacing"
 	}
-	release, err := hold(ctx, w, s.project, s.target, w.self, s.interval, s.stderr, prefix, waited)
+	release, err := hold(ctx, w, s.project, s.target, w.self, s.interval, s.stderr, prefix, waited, s.finish)
 	if err != nil {
 		return err
 	}
@@ -233,54 +237,172 @@ func (s *Slot) Held() bool {
 }
 
 // hold enters the gate shared, which waits for an install writing, takes a
-// slot owned by owner and leaves the gate.
-func hold(ctx context.Context, w world, project, target string, owner procID, interval time.Duration, stderr io.Writer, prefix string, waited func(start, end time.Time)) (func() error, error) {
-	gate, err := enterGate(ctx, w.dir, interval, stderr, prefix, waited)
-	if err != nil {
-		return nil, err
+// slot owned by owner and leaves the gate. A replacement an install left
+// cut short is finished first, under the gate held exclusively: no step
+// of the deploy starts on a part of a set. One that cannot be finished
+// here fails the deploy; one left on a host that did not answer is said
+// and passed. waited gets the whole interval spent before the slot.
+func hold(ctx context.Context, w world, project, target string, owner procID, interval time.Duration, stderr io.Writer, prefix string, waited func(start, end time.Time), f finisher) (release func() error, err error) {
+	var start time.Time
+	defer func() {
+		if waited != nil && !start.IsZero() {
+			waited(start, time.Now())
+		}
+	}()
+	since := func(t time.Time) {
+		if start.IsZero() && !t.IsZero() {
+			start = t
+		}
 	}
+	for {
+		gate, waitStart, err := enterGate(ctx, w.dir, interval, stderr, prefix)
+		since(waitStart)
+		if err != nil {
+			return nil, err
+		}
+		ids, err := installset.Journals(w.dir)
+		if err != nil {
+			return nil, errors.Join(err, gate.Unlock())
+		}
+		if f.needs(ids) {
+			since(time.Now())
+			if err := gate.Unlock(); err != nil {
+				return nil, fmt.Errorf("leaving the install gate: %w", err)
+			}
+			if err := f.finish(ctx, w, interval, stderr); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		release, err := takeSlot(ctx, w, project, target, owner, interval, stderr, prefix, since)
+		if err != nil {
+			return nil, errors.Join(err, gate.Unlock())
+		}
+		if err := gate.Unlock(); err != nil {
+			return nil, errors.Join(fmt.Errorf("leaving the install gate: %w", err), release())
+		}
+		return release, nil
+	}
+}
+
+// takeSlot takes the slot under the gate held shared, and the older
+// graft's deploy mark with it, then waits for an install of that graft
+// writing: it looks at the deploy marks after taking its own, and this
+// looks at its marks after taking the deploy mark, so one of the two sees
+// the other.
+func takeSlot(ctx context.Context, w world, project, target string, owner procID, interval time.Duration, stderr io.Writer, prefix string, since func(time.Time)) (func() error, error) {
 	data, err := json.Marshal(slotData{Project: project, Target: target, Owner: owner, Since: time.Now()})
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("encoding the deploy slot: %w", err), gate.Unlock())
+		return nil, fmt.Errorf("encoding the deploy slot: %w", err)
 	}
-	release, err := lock.Reserve(w.dir, slotPattern, data)
+	slot, err := lock.Reserve(w.dir, slotPattern, data)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("taking the deploy slot: %w", err), gate.Unlock())
+		return nil, fmt.Errorf("taking the deploy slot: %w", err)
 	}
-	if err := gate.Unlock(); err != nil {
-		return nil, errors.Join(fmt.Errorf("leaving the install gate: %w", err), release())
+	mark, err := markDeploy(w.dir, project, target)
+	if err != nil {
+		return nil, errors.Join(err, slot())
+	}
+	release := func() error { return errors.Join(mark(), slot()) }
+	started, err := waitOlderInstalls(ctx, w.dir, w.self.PID, interval, stderr, prefix)
+	since(started)
+	if err != nil {
+		return nil, errors.Join(err, release())
 	}
 	return release, nil
 }
 
-// enterGate takes the gate shared, waiting while an install writes.
-func enterGate(ctx context.Context, dir string, interval time.Duration, stderr io.Writer, prefix string, waited func(start, end time.Time)) (*flock.Flock, error) {
+// finisher finishes the replacements installs left cut short. tolerated
+// are the journals it left on a host that did not answer: the deploy goes
+// on past them, and a step of it on that host refuses (CheckHost).
+type finisher struct {
+	tolerated map[string]bool
+	// point and record are installset's, for tests.
+	point  func(string)
+	record func(host, dest, sum string) error
+}
+
+func newFinisher() finisher { return finisher{tolerated: map[string]bool{}} }
+
+func (f finisher) needs(ids []string) bool {
+	return slices.ContainsFunc(ids, func(id string) bool { return !f.tolerated[id] })
+}
+
+func (f finisher) finish(ctx context.Context, w world, interval time.Duration, stderr io.Writer) error {
+	release, err := exclusive(ctx, w, "deploy finishing an install cut short", interval, stderr)
+	if err != nil {
+		return err
+	}
+	outcomes, err := installset.Finish(ctx, w.dir, installset.Options{Stderr: stderr, Point: f.point, Record: f.record})
+	err = errors.Join(err, release())
+	for _, out := range outcomes {
+		if out.Broken != nil {
+			err = errors.Join(err, fmt.Errorf("deploy: %w; fix it and run again", out.Broken))
+		}
+		if len(out.Pending) > 0 {
+			f.tolerated[out.ID] = true
+		}
+	}
+	return err
+}
+
+// exclusive holds the gate exclusively for a writer of binaries: the
+// install mark an older deploy waits for, the deploy mark an older install
+// waits for, and no older install writing.
+func exclusive(ctx context.Context, w world, what string, interval time.Duration, stderr io.Writer) (func() error, error) {
+	gate, err := lock.AcquireFIFO(ctx, gatePath(w.dir), interval, what, stderr)
+	if err != nil {
+		return nil, err
+	}
+	release, err := markOlder(ctx, w, what, interval, stderr)
+	if err != nil {
+		return nil, errors.Join(err, gate.Release())
+	}
+	return func() error { return errors.Join(release(), gate.Release()) }, nil
+}
+
+// markOlder takes the marks of a writer for the older graft and waits for
+// its install writing.
+func markOlder(ctx context.Context, w world, what string, interval time.Duration, stderr io.Writer) (func() error, error) {
+	mark, err := markReplacement(w.dir, what, w.self.PID)
+	if err != nil {
+		return nil, err
+	}
+	deploy, err := markDeploy(w.dir, "install", what)
+	if err != nil {
+		return nil, errors.Join(err, mark())
+	}
+	release := func() error { return errors.Join(deploy(), mark()) }
+	if _, err := waitOlderInstalls(ctx, w.dir, w.self.PID, interval, stderr, "graft: install: waiting for an install of"); err != nil {
+		return nil, errors.Join(err, release())
+	}
+	return release, nil
+}
+
+// enterGate takes the gate shared, waiting while an install writes; start
+// is when it began to wait, zero when it did not.
+func enterGate(ctx context.Context, dir string, interval time.Duration, stderr io.Writer, prefix string) (_ *flock.Flock, start time.Time, _ error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("creating %s: %w", dir, err)
+		return nil, start, fmt.Errorf("creating %s: %w", dir, err)
 	}
 	if interval <= 0 {
 		interval = time.Minute
 	}
 	path := gatePath(dir)
 	fl := flock.New(path)
-	var start, next time.Time
+	var next time.Time
 	var shown string
-	defer func() {
-		if waited != nil && !start.IsZero() {
-			waited(start, time.Now())
-		}
-	}()
 	for {
 		ok, err := fl.TryRLock()
 		if err != nil {
-			return nil, fmt.Errorf("entering the install gate: %w", err)
+			return nil, start, fmt.Errorf("entering the install gate: %w", err)
 		}
 		if ok {
-			return fl, nil
+			return fl, start, nil
 		}
 		whats, err := replacing(dir)
 		if err != nil {
-			return nil, err
+			return nil, start, err
 		}
 		name := strings.Join(whats, "; ")
 		if name == "" {
@@ -299,9 +421,45 @@ func enterGate(ctx context.Context, dir string, interval time.Duration, stderr i
 			next = now.Add(interval)
 		}
 		if err := pause(ctx); err != nil {
-			return nil, err
+			return nil, start, err
 		}
 	}
+}
+
+// CheckHost fails a deploy step about to run on host while an install
+// cut short left a part of a set there: a deploy entering its slot
+// finishes what it can and goes on past a host that did not answer. An
+// install writing now holds the gate: it runs in this deploy, and its
+// journal is not one left behind.
+func CheckHost(host string) error {
+	dir, err := CacheDir()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(gatePath(dir)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	fl := flock.New(gatePath(dir))
+	ok, err := fl.TryRLock()
+	if err != nil {
+		return fmt.Errorf("entering the install gate: %w", err)
+	}
+	if !ok {
+		return nil
+	}
+	pending, err := installset.HostPending(dir, host)
+	err = errors.Join(err, fl.Unlock())
+	if err != nil {
+		return err
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	var sets []string
+	for _, p := range pending {
+		sets = append(sets, fmt.Sprintf("%s (%s)", strings.Join(p.Files, ", "), p.Reason))
+	}
+	return fmt.Errorf("deploy: %s may hold part of an install of %s; a step runs there: the next deploy entering here finishes it once %s answers", host, strings.Join(sets, "; "), host)
 }
 
 func pause(ctx context.Context) error {
@@ -322,7 +480,7 @@ func Register(ctx context.Context, project, target string) (func() error, error)
 	if err != nil {
 		return nil, err
 	}
-	return hold(ctx, w, project, target, w.self, time.Minute, os.Stderr, "graft: waiting for install to finish replacing", nil)
+	return hold(ctx, w, project, target, w.self, time.Minute, os.Stderr, "graft: waiting for install to finish replacing", nil, newFinisher())
 }
 
 // RegisterAs is Register with the slot owned by process pid: a deploy of
@@ -336,7 +494,7 @@ func RegisterAs(ctx context.Context, pid int, project, target string) (func() er
 	if err != nil {
 		return nil, fmt.Errorf("reading process %d: %w", pid, err)
 	}
-	return hold(ctx, w, project, target, owner, time.Minute, os.Stderr, "graft: waiting for install to finish replacing", nil)
+	return hold(ctx, w, project, target, owner, time.Minute, os.Stderr, "graft: waiting for install to finish replacing", nil, newFinisher())
 }
 
 // Ask runs confirm, which waits for a person (a sudo password, a finger on
@@ -717,9 +875,10 @@ func enterAsWriter(ctx context.Context, w world, note *iwaitNote, v view, interv
 		return nil, v, err
 	}
 	afterGate()
-	// The older graft's deploy, once confirmed, waits for this mark: it is
-	// taken before the final look, as that graft took it.
-	mark, err := markReplacement(w.dir, what)
+	// The older graft's deploy, once confirmed, waits for the install mark:
+	// it is taken before the final look, as that graft took it. An older
+	// install waits for the deploy mark, and this one for its install.
+	mark, err := markOlder(ctx, w, what, interval, stderr)
 	if err != nil {
 		return nil, v, errors.Join(err, gate.Release())
 	}

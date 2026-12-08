@@ -55,22 +55,10 @@ func removeIfThere(t *testing.T, path string) {
 // first 16 hex digits of its SHA-256.
 func shortHash(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data))[:16] }
 
-// A deploy never sees the binaries of an install half replaced: the set is
-// two different binaries here and their copies on the install's host. The
-// deploy reads the set in its first step and in its script, with a task
-// asking a person between them. In every order of the install and the
-// deploy each read sees the whole old set or the whole new one:
-//   - the install copying to its host, a deploy starting waits for it;
-//   - a step of the deploy running, the install waits for the deploy;
-//   - the deploy asking a person between its steps, the install writes, and
-//     the script sees the new set;
-//   - the deploy confirmed while the install copies to its host, its script
-//     waits for the copy.
-func TestDeployNeverSeesAMixedSet(t *testing.T) {
-	skipWaitInShort(t)
-	cache := shortCache(t)
-	t.Setenv("XDG_CACHE_HOME", cache)
-	dest := filepath.Join(t.TempDir(), "bin")
+// setRepo is a project of two binaries, tool and helper: build builds
+// both, install-only installs them to dest.
+func setRepo(t *testing.T, dest string) *fixture {
+	t.Helper()
 	f := tasksRepo(t, `lock:
   timeout: 1m
 tasks:
@@ -89,15 +77,54 @@ tasks:
 	})
 	f.git("add", "-A")
 	f.git("commit", "-q", "-m", "tool and helper")
-	state := t.TempDir()
-	host := filepath.Join(state, "host")
-	files := []string{filepath.Join(dest, "tool"), filepath.Join(dest, "helper"), filepath.Join(host, dest, "tool"), filepath.Join(host, dest, "helper")}
-	for _, file := range files {
+	return f
+}
+
+// setFixture is the project of setRepo installing to dest, with the user
+// cache in cache, the old set here and on host pc, whose files lie under
+// host, and state for the test's files.
+type setFixture struct {
+	f                  *fixture
+	cache, dest, state string
+	host               string
+	// files are tool and helper here, then on the host.
+	files []string
+}
+
+func newSetFixture(t *testing.T) *setFixture {
+	t.Helper()
+	s := &setFixture{cache: shortCache(t), dest: filepath.Join(t.TempDir(), "bin"), state: t.TempDir()}
+	t.Setenv("XDG_CACHE_HOME", s.cache)
+	s.f = setRepo(t, s.dest)
+	s.host = filepath.Join(s.state, "host")
+	s.files = []string{filepath.Join(s.dest, "tool"), filepath.Join(s.dest, "helper"), filepath.Join(s.host, s.dest, "tool"), filepath.Join(s.host, s.dest, "helper")}
+	for _, file := range s.files {
 		writeFile(t, file, "old "+filepath.Base(file)+"\n")
 	}
-	set := func(tool, helper []byte) string {
-		return strings.Join([]string{shortHash(tool), shortHash(helper), shortHash(tool), shortHash(helper)}, " ")
-	}
+	return s
+}
+
+// set is what the step scripts write for a set of tool and helper here and
+// on the host.
+func (s *setFixture) set(tool, helper []byte) string {
+	return strings.Join([]string{shortHash(tool), shortHash(helper), shortHash(tool), shortHash(helper)}, " ")
+}
+
+// A deploy never sees the binaries of an install half replaced: the set is
+// two different binaries here and their copies on the install's host. The
+// deploy reads the set in its first step and in its script, with a task
+// asking a person between them. In every order of the install and the
+// deploy each read sees the whole old set or the whole new one:
+//   - the install copying to its host, a deploy starting waits for it;
+//   - a step of the deploy running, the install waits for the deploy;
+//   - the deploy asking a person between its steps, the install writes, and
+//     the script sees the new set;
+//   - the deploy confirmed while the install copies to its host, its script
+//     waits for the copy.
+func TestDeployNeverSeesAMixedSet(t *testing.T) {
+	skipWaitInShort(t)
+	sf := newSetFixture(t)
+	cache, f, state, host, files, set := sf.cache, sf.f, sf.state, sf.host, sf.files, sf.set
 
 	rsyncHold, rsyncStarted := filepath.Join(state, "rsync-hold"), filepath.Join(state, "rsync-started")
 	fake := filepath.Join(state, "fakebin")

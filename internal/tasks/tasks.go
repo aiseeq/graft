@@ -29,7 +29,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/aiseeq/graft/v2/internal/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/deploy"
 	"github.com/aiseeq/graft/v2/internal/deploystate"
@@ -39,6 +38,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/golist"
+	"github.com/aiseeq/graft/v2/internal/installset"
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/lintcache"
 	"github.com/aiseeq/graft/v2/internal/loadavg"
@@ -49,7 +49,6 @@ import (
 	"github.com/aiseeq/graft/v2/internal/testreport"
 	"github.com/aiseeq/graft/v2/internal/tools"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
-	"github.com/gofrs/flock"
 	"golang.org/x/term"
 )
 
@@ -1365,16 +1364,8 @@ func shortSHA(sum string) string {
 	return sum
 }
 
-func hostCopiesPath() (string, error) {
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return "", fmt.Errorf("locating the user cache: %w", err)
-	}
-	return filepath.Join(cache, "graft", "hosts.json"), nil
-}
-
 func installedGlintSHA(host, path string) (string, error) {
-	file, err := hostCopiesPath()
+	file, err := installset.HostCopiesPath()
 	if err != nil {
 		return "", fmt.Errorf("locating cache: %w", err)
 	}
@@ -1390,46 +1381,6 @@ func installedGlintSHA(host, path string) (string, error) {
 		return "", fmt.Errorf("decoding %s: %w", file, err)
 	}
 	return copies[host][path], nil
-}
-
-func recordHostCopy(host, path, sum string) error {
-	file, err := hostCopiesPath()
-	if err != nil {
-		return fmt.Errorf("locating host copy registry: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return fmt.Errorf("creating host copy registry: %w", err)
-	}
-	fl := flock.New(file + ".lock")
-	if err := fl.Lock(); err != nil {
-		return fmt.Errorf("locking host copy registry: %w", err)
-	}
-	defer fl.Unlock()
-	copies := map[string]map[string]string{}
-	data, err := os.ReadFile(file)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("reading host copy registry: %w", err)
-	}
-	if len(data) > 0 {
-		if err := json.Unmarshal(data, &copies); err != nil {
-			return fmt.Errorf("decoding host copy registry: %w", err)
-		}
-	}
-	if copies == nil {
-		copies = map[string]map[string]string{}
-	}
-	if copies[host] == nil {
-		copies[host] = map[string]string{}
-	}
-	copies[host][path] = sum
-	data, err = json.MarshalIndent(copies, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encoding host copy registry: %w", err)
-	}
-	if err := atomicfile.Write(file, append(data, '\n'), 0o644); err != nil {
-		return fmt.Errorf("writing host copy registry: %w", err)
-	}
-	return nil
 }
 
 // goModules lists the directories to vet, relative to the root, "." first,
@@ -3207,6 +3158,9 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		return err
 	}
 	defer leave()
+	if err := r.checkStepHost(); err != nil {
+		return err
+	}
 	if s.Install != nil {
 		return r.install(ctx, s, t)
 	}
@@ -5832,50 +5786,32 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 		return err
 	}
 	// replacing holds the install gate: no deploy step starts until the
-	// writes here and the copies to the hosts end, failed or not. Every
-	// file is installed here before any host: a host down does not leave
-	// the rest of them old here.
-	if err := r.writeInstalls(candidates); err != nil {
+	// files here and on the hosts are replaced or, cut short, finished by
+	// the next holder of the gate. A replacement an earlier install left
+	// is finished first; one of these files that cannot be finished stops
+	// this install, any other is said.
+	dir, err := deploystate.CacheDir()
+	if err != nil {
 		return errors.Join(err, replacing())
 	}
-	err = r.copyInstallToHosts(ctx, hosts, candidates)
+	changes, absolute, err := installChanges(candidates)
+	if err != nil {
+		return errors.Join(err, replacing())
+	}
+	opts := installset.Options{Stderr: r.Stderr, Hosts: hosts}
+	if err := r.finishCutShort(ctx, dir, absolute, opts); err != nil {
+		return errors.Join(err, replacing())
+	}
+	for _, candidate := range candidates {
+		if candidate.unchanged {
+			fmt.Fprintf(r.Stderr, "graft: install: %s %s unchanged: %s\n", candidate.name, shortRevision(candidate.revision), candidate.destination)
+		}
+	}
+	err = installset.Install(ctx, dir, changes, opts)
 	if releaseErr := replacing(); releaseErr != nil {
 		err = errors.Join(err, fmt.Errorf("install: releasing the install marker: %w", releaseErr))
 	}
 	return err
-}
-
-func (r *Runner) copyInstallToHosts(ctx context.Context, hosts []string, candidates []installCandidate) error {
-	var errs []error
-	for _, host := range hosts {
-		missed, reason, err := copyInstallToHost(ctx, host, candidates, func(candidate installCandidate) error {
-			abs, err := filepath.Abs(candidate.destination)
-			if err != nil {
-				return fmt.Errorf("resolving destination %s: %w", candidate.destination, err)
-			}
-			sum := sha256.Sum256(candidate.data)
-			if err := recordHostCopy(host, abs, fmt.Sprintf("%x", sum)); err != nil {
-				return err
-			}
-			fmt.Fprintf(r.Stderr, "graft: install: %s %s -> %s:%s\n", candidate.name, shortRevision(candidate.revision), host, candidate.destination)
-			return nil
-		})
-		if err != nil {
-			errs = append(errs, fmt.Errorf("install to %s: %w", host, err))
-		}
-		if len(missed) > 0 {
-			fmt.Fprintf(r.Stderr, "graft: warning: install to %s: %s; not there: %s\n", host, reason, strings.Join(missed, ", "))
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func installCandidateNames(candidates []installCandidate) []string {
-	names := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		names = append(names, candidate.name)
-	}
-	return names
 }
 
 type installCandidate struct {
@@ -5934,6 +5870,9 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string)
 		return installCandidate{}, fmt.Errorf("install %s: reading file: %w", name, err)
 	}
 	dest := filepath.Join(destination, name)
+	if err := checkInstallDest(name, dest); err != nil {
+		return installCandidate{}, err
+	}
 	mode := installMode(info.Mode().Perm(), data, to)
 	unchanged, err := sameFile(dest, data, mode)
 	if err != nil {
@@ -5978,46 +5917,6 @@ func sameFile(dest string, data []byte, mode os.FileMode) (bool, error) {
 	return bytes.Equal(existing, data), nil
 }
 
-// writeInstalls writes every changed candidate beside its destination
-// first, then renames them into place one after another: a write that fails
-// (a full disk) leaves every destination as it was, not some new beside
-// some old.
-func (r *Runner) writeInstalls(candidates []installCandidate) (err error) {
-	temps := make([]string, len(candidates))
-	defer func() {
-		for _, tmp := range temps {
-			if tmp == "" {
-				continue
-			}
-			if e := os.Remove(tmp); e != nil && !errors.Is(e, os.ErrNotExist) {
-				err = errors.Join(err, fmt.Errorf("removing temporary file: %w", e))
-			}
-		}
-	}()
-	for i, candidate := range candidates {
-		if candidate.unchanged {
-			continue
-		}
-		tmp, err := writeInstallTemp(candidate.destination, candidate.data, candidate.mode)
-		if err != nil {
-			return fmt.Errorf("install %s to %s: %w", candidate.name, candidate.destination, err)
-		}
-		temps[i] = tmp
-	}
-	for i, candidate := range candidates {
-		if candidate.unchanged {
-			fmt.Fprintf(r.Stderr, "graft: install: %s %s unchanged: %s\n", candidate.name, shortRevision(candidate.revision), candidate.destination)
-			continue
-		}
-		if err := os.Rename(temps[i], candidate.destination); err != nil {
-			return fmt.Errorf("install %s to %s: replacing destination: %w", candidate.name, candidate.destination, err)
-		}
-		temps[i] = ""
-		fmt.Fprintf(r.Stderr, "graft: install: %s %s -> %s\n", candidate.name, shortRevision(candidate.revision), candidate.destination)
-	}
-	return nil
-}
-
 func installSetting(info *debug.BuildInfo, key string) (string, bool) {
 	if info == nil {
 		return "", false
@@ -6044,44 +5943,59 @@ func shortRevision(rev string) string {
 	return rev
 }
 
-// writeInstallTemp writes data with mode to a new file beside dest and
-// returns its name.
-func writeInstallTemp(dest string, data []byte, mode os.FileMode) (name string, err error) {
-	dir := filepath.Dir(dest)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("creating destination directory: %w", err)
-	}
-	tmp, err := createInstallTemp(dir)
-	if err != nil {
-		return "", fmt.Errorf("creating temporary file: %w", err)
-	}
-	// The file goes on any failure below; the name is returned only with
-	// the file whole.
-	defer func() {
-		if err == nil {
-			return
+// installChanges are the candidates as installset takes them, and their
+// absolute destinations.
+func installChanges(candidates []installCandidate) ([]installset.Change, []string, error) {
+	changes := make([]installset.Change, 0, len(candidates))
+	absolute := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		abs, err := filepath.Abs(candidate.destination)
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolving destination %s: %w", candidate.destination, err)
 		}
-		name = ""
-		if e := os.Remove(tmp.Name()); e != nil && !errors.Is(e, os.ErrNotExist) {
-			err = errors.Join(err, fmt.Errorf("removing temporary file: %w", e))
-		}
-	}()
-	if _, err = tmp.Write(data); err != nil {
-		return "", errors.Join(fmt.Errorf("writing temporary file: %w", err), tmp.Close())
+		absolute = append(absolute, abs)
+		changes = append(changes, installset.Change{Name: candidate.name, Revision: shortRevision(candidate.revision), Dest: abs, Data: candidate.data, Mode: candidate.mode, Unchanged: candidate.unchanged})
 	}
-	if err = tmp.Chmod(mode); err != nil {
-		return "", errors.Join(fmt.Errorf("setting mode %s: %w", mode, err), tmp.Close())
-	}
-	if err = tmp.Close(); err != nil {
-		return "", fmt.Errorf("closing temporary file: %w", err)
-	}
-	return tmp.Name(), nil
+	return changes, absolute, nil
 }
 
-// createInstallTemp creates an install's temporary file in dir; a test
-// makes one of them fail.
-var createInstallTemp = func(dir string) (*os.File, error) {
-	return os.CreateTemp(dir, ".graft-install-*")
+// checkInstallDest refuses a destination that is neither a file nor a
+// symlink, a directory say: a rename would fail on it half way through a
+// set.
+func checkInstallDest(name, dest string) error {
+	if fi, err := os.Lstat(dest); err == nil && !fi.Mode().IsRegular() && fi.Mode()&os.ModeSymlink == 0 {
+		return fmt.Errorf("install %s: %s is not a file", name, dest)
+	}
+	return nil
+}
+
+// checkStepHost refuses a deploy step on remote_heavy's host that may hold
+// part of a set an install cut short left there (deploystate.CheckHost).
+func (r *Runner) checkStepHost() error {
+	if r.Slot == nil || r.remoteHeavy == nil || len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
+		return nil
+	}
+	return deploystate.CheckHost(r.remoteHeavy.Host)
+}
+
+// finishCutShort finishes the replacements installs left cut short in dir
+// (installset.Finish). One that cannot be finished stops this install when
+// it holds one of dests, the absolute destinations of this install, and is
+// said otherwise.
+func (r *Runner) finishCutShort(ctx context.Context, dir string, dests []string, opts installset.Options) error {
+	outcomes, err := installset.Finish(ctx, dir, opts)
+	if err != nil {
+		return err
+	}
+	for _, out := range outcomes {
+		switch {
+		case out.Broken != nil && out.Overlaps(dests):
+			return fmt.Errorf("install: %w; fix it and install again", out.Broken)
+		case out.Broken != nil:
+			fmt.Fprintf(r.Stderr, "graft: warning: %v\n", out.Broken)
+		}
+	}
+	return nil
 }
 
 // installFiles expands an install step's paths exactly as install does.
@@ -6164,7 +6078,12 @@ func (r *Runner) installMatches(s config.Step, t *config.Task, unmatched func(pa
 				return nil, err
 			}
 		}
-		files = append(files, matches...)
+		for _, match := range matches {
+			// A path named twice ("bin/a bin/*") is one file of the set.
+			if !slices.Contains(files, match) {
+				files = append(files, match)
+			}
+		}
 	}
 	return files, nil
 }
