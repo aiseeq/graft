@@ -25,16 +25,7 @@ import (
 )
 
 // retryDelay is how often a waiting process retries the lock.
-var retryDelay = 200 * time.Millisecond
-
-// SetRetryDelayForTesting shortens lock polling in integration tests. The
-// caller must restore the returned value after the test and must not run
-// tests that change it in parallel.
-func SetRetryDelayForTesting(delay time.Duration) func() {
-	previous := retryDelay
-	retryDelay = delay
-	return func() { retryDelay = previous }
-}
+const retryDelay = 200 * time.Millisecond
 
 // Mode is how a lock is held.
 type Mode int

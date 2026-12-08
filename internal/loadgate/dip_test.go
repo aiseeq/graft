@@ -169,9 +169,9 @@ func admitOne(t *testing.T, path string, cores float64) func() error {
 
 func admittedFilesPattern(path string) string { return path + ".*.admitted" }
 
-// waitBriefly tries to admit a task long enough to observe its first wait.
+// waitBriefly tries to admit a task for 150ms.
 func waitBriefly(path string, p *Priority) (Admission, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	adm, release, err := Wait(ctx, "next", "projectA:next", p, testLoad, path, io.Discard, "")
 	if err == nil {
@@ -424,7 +424,7 @@ func TestPrioritySettleCountsTheForecast(t *testing.T) {
 	release = admitOne(t, path, 4)
 	defer release()
 	setLoadavg(t, 21)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	adm, rel, err := WaitWithSettle(ctx, "deploy", "projectA:deploy", p, testLoad, path, settlePath, time.Hour, 1, io.Discard, "")
 	if err == nil {

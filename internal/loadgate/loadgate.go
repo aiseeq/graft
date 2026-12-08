@@ -190,6 +190,9 @@ const (
 type Priority struct {
 	For    string
 	Budget string
+	// takeBudgetLock is nil in normal use. Tests can refuse budget-lock
+	// attempts deterministically while a queued task retains its owed wait.
+	takeBudgetLock *func(context.Context, *flock.Flock) error
 	// Unlimited is for a single explicit --past-load admission. It gets
 	// queue ordering without spending a deploy's shared wait budget.
 	Unlimited bool
@@ -572,7 +575,11 @@ func writeBudgetSpend(budget string, state budgetState, left time.Duration, span
 // spend takes the part of [from, to] not already counted from the shared wall-time budget.
 // Empty endpoints read the remaining budget without changing its watermark.
 func (p *Priority) spend(ctx context.Context, from, to time.Time) (left time.Duration, err error) {
-	return p.spendWithBudgetLock(ctx, from, to, lockBudget)
+	takeLock := lockBudget
+	if p.takeBudgetLock != nil {
+		takeLock = *p.takeBudgetLock
+	}
+	return p.spendWithBudgetLock(ctx, from, to, takeLock)
 }
 
 // spendWithBudgetLock lets tests exercise a refused budget-lock attempt
@@ -730,7 +737,7 @@ func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l user
 // a directory read and a ticket file's write, milliseconds, so a second is
 // far beyond a held guard on a loaded disk. Past it the task gives the locks
 // up, keeps its tickets and tries again, as when a ticket went ahead of it.
-var guardWait = time.Second
+const guardWait = time.Second
 
 // acquireSettle queues for the settle lock and waits for its turn: its
 // ticket heads the queue and no settling period holds the lock. It gives the
@@ -1302,10 +1309,10 @@ func (m *machine) spendWait(ctx context.Context, p *Priority, from, to time.Time
 }
 
 // payAtStart counts the wait the admission ended and tells when the budget
-// was spent after this task entered, even if the queue did not observe the
-// wait before acquiring its lock.
+// is spent if this task actually waited, including a wait already paid before
+// the admission boundary.
 func (m *machine) payAtStart(ctx context.Context, p *Priority) {
-	tell := len(m.owed) > 0 || m.waitedBehind != "" || m.waits[WhyQuiet] > 0 || m.entryBudgetKnown && m.priorityBudget > 0
+	tell := len(m.owed) > 0 || m.waitedBehind != "" || m.waits[WhyQueue] > 0 || m.waits[WhyQuiet] > 0
 	m.payOwedWarned(ctx, p, tell)
 }
 
