@@ -1572,7 +1572,19 @@ dotenv_sets:                   # key lists several tasks and services share
   reporting elapsed wait every `lock.timeout`. An install step running inside that
   same deploy does not wait for itself, nor for a deploy that started after it
   (or after the deploy it runs in), so two deploys installing at once do not
-  wait for each other: the later one waits. An unreachable host gets a warning
+  wait for each other: the later one waits. Nor does it wait for a deploy
+  whose `confirm: sudo` (its own or a task's in its chain) is asking a person
+  for the password or a finger: one line,
+  `graft: install: not waiting for deploy: project … target …: it waits for a
+  person to confirm it`, names it, and install goes on, so a deploy left at
+  the prompt overnight holds no installs on the machine. Once confirmed, that
+  deploy runs no step until an install that began meanwhile has renamed every
+  file it replaces (`graft: confirmed; waiting for install to finish
+  replacing …`); from then on install waits for it as for any running deploy.
+  The deps run before the confirmation, so they may run the old binaries and
+  the steps after it the new ones; a step after it never starts between an
+  install's check and its renames. A deploy started by an older graft marks
+  no confirmation and is waited for. An unreachable host gets a warning
   naming the host and files it missed, and the task continues. A host that
   fails is not tried for the rest of the files. Successful host copies are
   recorded by host and absolute path in
@@ -1861,6 +1873,8 @@ graft's version, pid and command line. A
   measure graft does not know yet by its own name, `lock` (a task lock) and
   `host` (the heavy queue on `remote_heavy`'s host), `sudo` (a deploy's
   confirmation), `deploy` (another active deployment blocking install),
+  `install` (after a confirmation inside a deploy, an install already
+  replacing files),
   `load-check` (the preliminary machine check) and `host-check` (the remote
   host availability check); these checks are counted only when each takes at
   least one second. Absent when nothing waited.
@@ -2890,6 +2904,8 @@ remove the dormant entry once the feature is enabled and checked.
    terminal, or set sudo up to ask the reader. Any other refusal ends
    the deploy, since nobody can type a password there. The reader is recognized
    by the messages of pam_fprintd, so sudo runs with `LC_ALL=C`.
+   While the confirmation waits, `graft install` on the machine does not wait
+   for this deploy (see the `install` step).
    If the PAM auth stack uses `pam_faillock`'s `authfail`, a refused sudo
    authentication can count as a failure; `Verification timed out` is a
    `pam_fprintd` refusal, not a special faillock result. The configured stack

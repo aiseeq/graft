@@ -4,8 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -90,10 +95,13 @@ func TestWaitForOthersReportsOneIntervalAfterManyPolls(t *testing.T) {
 	})
 	var intervals []time.Duration
 	var output bytes.Buffer
-	err = WaitForOthers(context.Background(), 200*time.Millisecond, &output, func(start, end time.Time) {
+	replacing, err := WaitForOthers(context.Background(), 200*time.Millisecond, &output, "/bin/tool", func(start, end time.Time) {
 		intervals = append(intervals, end.Sub(start))
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replacing(); err != nil {
 		t.Fatal(err)
 	}
 	if len(intervals) != 1 {
@@ -134,7 +142,10 @@ func TestWaitForOthersHonorsContextCancellation(t *testing.T) {
 	defer cancel()
 	started := make(chan struct{}, 1)
 	done := make(chan error, 1)
-	go func() { done <- WaitForOthers(ctx, time.Minute, waitStartedWriter{started}, nil) }()
+	go func() {
+		_, err := WaitForOthers(ctx, time.Minute, waitStartedWriter{started}, "/bin/tool", nil)
+		done <- err
+	}()
 	select {
 	case <-started:
 	case <-time.After(time.Second):
@@ -159,4 +170,367 @@ func (w waitStartedWriter) Write(p []byte) (int, error) {
 	default:
 	}
 	return len(p), nil
+}
+
+// confirming runs confirmChain for deployment in the background with a
+// confirmation that waits until the returned let is called; asking is
+// closed once the person is being asked, done gets confirmChain's result
+// and waited the interval it waited for installs.
+func confirming(t *testing.T, deployment Deployment, stderr io.Writer) (asking <-chan struct{}, let func(), done <-chan error, waited <-chan time.Duration) {
+	t.Helper()
+	ask, hold, result, interval := make(chan struct{}), make(chan struct{}), make(chan error, 1), make(chan time.Duration, 1)
+	var once sync.Once
+	let = func() { once.Do(func() { close(hold) }) }
+	t.Cleanup(let)
+	go func() {
+		result <- confirmChain(context.Background(), []string{Identity(deployment.Project, deployment.Target)}, stderr, func() error {
+			close(ask)
+			<-hold
+			return nil
+		}, func(start, end time.Time) { interval <- end.Sub(start) })
+	}()
+	select {
+	case <-ask:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the confirmation did not start")
+	}
+	return ask, let, result, interval
+}
+
+// writeBinaries stands for an install replacing two files: a step sees
+// them whole only when both are the old or both the new content.
+func writeBinaries(t *testing.T, dir, content string, pause time.Duration) {
+	t.Helper()
+	for i, name := range []string{"tool-a", "tool-b"} {
+		if i > 0 {
+			time.Sleep(pause)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func readBinaries(t *testing.T, dir string) string {
+	t.Helper()
+	var seen []string
+	for _, name := range []string{"tool-a", "tool-b"} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Error(err)
+		}
+		seen = append(seen, string(data))
+	}
+	return strings.Join(seen, "+")
+}
+
+// TestInstallGoesPastADeploymentWaitingForConfirmation: an install does not
+// wait for a deployment whose person is being asked, says so in one line,
+// and the steps after the confirmation start only once the install that
+// began meanwhile has replaced every file.
+func TestInstallGoesPastADeploymentWaitingForConfirmation(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv(Env, "")
+	deployment := Deployment{Project: "/src/projectA", Target: "prod"}
+	releaseDeploy, err := Register(deployment.Project, deployment.Target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseDeploy()
+	bin := t.TempDir()
+	writeBinaries(t, bin, "old", 0)
+	var deployOut bytes.Buffer
+	_, let, done, waited := confirming(t, deployment, &deployOut)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var output bytes.Buffer
+	replacing, err := WaitForOthers(ctx, time.Minute, &output, "/bin/tool-a, /bin/tool-b", nil)
+	if err != nil {
+		t.Fatalf("install waited for a deployment waiting for confirmation: %v\n%s", err, output.String())
+	}
+	want := "graft: install: not waiting for deploy: project /src/projectA target prod: it waits for a person to confirm it\n"
+	if output.String() != want {
+		t.Errorf("install output = %q, want %q", output.String(), want)
+	}
+	// The person confirms while the install replaces the files.
+	let()
+	stepSaw := make(chan string, 1)
+	go func() {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		stepSaw <- readBinaries(t, bin)
+	}()
+	writeBinaries(t, bin, "new", 300*time.Millisecond)
+	select {
+	case saw := <-stepSaw:
+		t.Fatalf("a step ran before the install released its files, seeing %s", saw)
+	default:
+	}
+	if err := replacing(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case saw := <-stepSaw:
+		if saw != "new+new" {
+			t.Errorf("the step after the confirmation saw %s, want new+new", saw)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the confirmed deployment still waits after the install ended")
+	}
+	if d := <-waited; d < 250*time.Millisecond {
+		t.Errorf("waited for the install %s, want at least the 300ms it wrote", d)
+	}
+	if !strings.Contains(deployOut.String(), "graft: confirmed; waiting for install to finish replacing /bin/tool-a, /bin/tool-b\n") {
+		t.Errorf("deploy output does not name the install it waits for: %q", deployOut.String())
+	}
+}
+
+// TestInstallWaitsForADeploymentOnceConfirmed: the confirmation gone, the
+// deployment runs its steps and install waits for it as before.
+func TestInstallWaitsForADeploymentOnceConfirmed(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv(Env, "")
+	deployment := Deployment{Project: "/src/projectA", Target: "prod"}
+	releaseDeploy, err := Register(deployment.Project, deployment.Target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseDeploy()
+	_, let, done, _ := confirming(t, deployment, io.Discard)
+	let()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var output safeBuffer
+	result := make(chan error, 1)
+	go func() {
+		replacing, err := WaitForOthers(context.Background(), time.Minute, &output, "/bin/tool", nil)
+		if err == nil {
+			err = replacing()
+		}
+		result <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(output.String(), "graft: install: waiting for deploy: project /src/projectA target prod\n") {
+		if time.Now().After(deadline) {
+			t.Fatalf("install did not wait for the confirmed deployment: %q", output.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case err := <-result:
+		t.Fatalf("install went on while the confirmed deployment ran: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := releaseDeploy(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("install did not go on once the deployment ended")
+	}
+	if strings.Contains(output.String(), "not waiting") {
+		t.Errorf("install took the confirmed deployment for one waiting for a person: %q", output.String())
+	}
+}
+
+// TestConfirmationEndingDuringTheInstallScan: the confirmation ends after
+// install marked its files and before the scan that decides: install then
+// waits for the deployment, and the deployment, finding the mark, does not
+// wait for install in turn; its steps see the old files whole.
+func TestConfirmationEndingDuringTheInstallScan(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv(Env, "")
+	deployment := Deployment{Project: "/src/projectA", Target: "prod"}
+	releaseDeploy, err := Register(deployment.Project, deployment.Target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseDeploy()
+	dir, err := CacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	writeBinaries(t, bin, "old", 0)
+	_, let, done, _ := confirming(t, deployment, io.Discard)
+	var hooked atomic.Bool
+	afterReplacementMark = func() {
+		if hooked.Swap(true) {
+			return
+		}
+		let()
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			marks, err := confirmations(dir)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if len(marks) == 0 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Error("the confirmation mark stayed after the confirmation")
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	t.Cleanup(func() { afterReplacementMark = func() {} })
+	var output safeBuffer
+	steps := make(chan string, 2)
+	go func() {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		// The deployment's steps, the second once install says it waits,
+		// then its end.
+		steps <- readBinaries(t, bin)
+		for deadline := time.Now().Add(5 * time.Second); !strings.Contains(output.String(), "install: waiting for deploy"); {
+			if time.Now().After(deadline) {
+				t.Errorf("install did not say it waits for the confirmed deployment: %q", output.String())
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		steps <- readBinaries(t, bin)
+		if err := releaseDeploy(); err != nil {
+			t.Error(err)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	replacing, err := WaitForOthers(ctx, time.Minute, &output, "/bin/tool", nil)
+	if err != nil {
+		t.Fatalf("install: %v\n%s", err, output.String())
+	}
+	writeBinaries(t, bin, "new", 0)
+	if err := replacing(); err != nil {
+		t.Fatal(err)
+	}
+	if !hooked.Load() {
+		t.Fatal("the scan with the mark standing did not run")
+	}
+	for _, step := range []string{"first", "second"} {
+		select {
+		case saw := <-steps:
+			if saw != "old+old" {
+				t.Errorf("the %s step saw %s, want old+old: install wrote while the confirmed deployment ran", step, saw)
+			}
+		default:
+			t.Fatalf("install wrote before the deployment's %s step", step)
+		}
+	}
+	if !strings.Contains(output.String(), "graft: install: waiting for deploy: project /src/projectA target prod\n") {
+		t.Errorf("install did not say it waits for the confirmed deployment: %q", output.String())
+	}
+}
+
+// TestAwaitsPerson: a confirmation mark names the deployments of its chain
+// that started before it; a later deployment of the same project and
+// target, or one outside the chain, is waited for.
+func TestAwaitsPerson(t *testing.T) {
+	base := time.Unix(1_800_000_000, 0)
+	outer := Deployment{Project: "/src/projectA", Target: "prod", Started: base}
+	inner := Deployment{Project: "/src/projectB", Target: "test", Started: base.Add(time.Second)}
+	old := Deployment{Project: "/src/projectC", Target: "prod"}
+	mark := confirmation{Chain: []string{Identity(outer.Project, outer.Target), Identity(inner.Project, inner.Target), Identity(old.Project, old.Target)}, Since: base.Add(2 * time.Second)}
+	for _, tc := range []struct {
+		name string
+		row  Deployment
+		want bool
+	}{
+		{"the outer deployment of the chain", outer, true},
+		{"the inner deployment of the chain", inner, true},
+		{"the same start as the mark", Deployment{Project: outer.Project, Target: outer.Target, Started: mark.Since}, true},
+		{"a marker without a start", old, true},
+		{"a later deployment of the same target", Deployment{Project: outer.Project, Target: outer.Target, Started: base.Add(3 * time.Second)}, false},
+		{"a deployment outside the chain", Deployment{Project: "/src/projectD", Target: "prod", Started: base}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := awaitsPerson(tc.row, []confirmation{mark}); got != tc.want {
+				t.Errorf("awaitsPerson = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestConfirmOutsideADeployMarksNothing: a confirmation outside a deploy
+// leaves no mark and does not wait for installs.
+func TestConfirmOutsideADeployMarksNothing(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv(Env, "")
+	dir, err := CacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacing, err := markReplacement(dir, "/bin/tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacing()
+	asked := false
+	err = Confirm(context.Background(), io.Discard, func() error {
+		asked = true
+		marks, err := confirmations(dir)
+		if err == nil && len(marks) != 0 {
+			t.Errorf("a confirmation outside a deploy left marks %+v", marks)
+		}
+		return err
+	}, nil)
+	if err != nil || !asked {
+		t.Fatalf("Confirm = %v, asked %t", err, asked)
+	}
+}
+
+// TestFailedConfirmationLeavesNoMark: a refused confirmation takes its mark
+// away and returns the refusal without waiting for installs.
+func TestFailedConfirmationLeavesNoMark(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	dir, err := CacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacing, err := markReplacement(dir, "/bin/tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacing()
+	t.Setenv(Env, Identity("/src/projectA", "prod"))
+	refused := errors.New("refused")
+	err = Confirm(context.Background(), io.Discard, func() error {
+		if marks, err := confirmations(dir); err != nil || len(marks) != 1 {
+			t.Errorf("confirmations while asking = %+v, %v; want one", marks, err)
+		}
+		return refused
+	}, nil)
+	if !errors.Is(err, refused) {
+		t.Fatalf("Confirm = %v, want the refusal", err)
+	}
+	if marks, err := confirmations(dir); err != nil || len(marks) != 0 {
+		t.Errorf("confirmations after the refusal = %+v, %v; want none", marks, err)
+	}
+}
+
+type safeBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *safeBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *safeBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

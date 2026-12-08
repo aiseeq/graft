@@ -2567,9 +2567,16 @@ func (r *Runner) Confirm(ctx context.Context, name string, target bool) error {
 			confirm = deploy.ConfirmSudo
 		}
 	}
-	start := time.Now()
-	err := confirm(ctx, name, r.Stderr)
-	r.Waited(WhySudo, time.Since(start))
+	// Inside a deploy, install does not wait for it while a person is asked;
+	// once confirmed, the steps wait for an install already replacing.
+	err := deploystate.Confirm(ctx, r.Stderr, func() error {
+		start := time.Now()
+		err := confirm(ctx, name, r.Stderr)
+		r.Waited(WhySudo, time.Since(start))
+		return err
+	}, func(start, end time.Time) {
+		r.waitedBetween(WhyInstall, start, end)
+	})
 	if err == nil {
 		r.confirmed = true
 	}
@@ -5341,6 +5348,9 @@ const (
 	WhySudo = "sudo"
 	// WhyDeploy is the wait for another deployment to finish before install.
 	WhyDeploy = "deploy"
+	// WhyInstall is the wait, after a confirmation inside a deploy, for an
+	// install already replacing binaries.
+	WhyInstall = "install"
 )
 
 // remoteAdmissionWait finds the first admission notice written by graft on
@@ -5565,19 +5575,28 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 	default:
 		hosts = cfg.Install.Hosts
 	}
-	if err := deploystate.WaitForOthers(ctx, r.Config.Lock.Timeout, r.Stderr, func(start, end time.Time) {
+	destinations := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		destinations = append(destinations, candidate.destination)
+	}
+	replacing, err := deploystate.WaitForOthers(ctx, r.Config.Lock.Timeout, r.Stderr, strings.Join(destinations, ", "), func(start, end time.Time) {
 		r.waitedBetween(WhyDeploy, start, end)
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	// A deploy that starts after this scan sees each local atomic replacement
-	// whole; host copies use rsync's atomic file replacement too.
+	// whole; host copies use rsync's atomic file replacement too. A deploy
+	// confirmed meanwhile waits until replacing is released.
 	// Every file is installed here before any host: a host down does not
 	// leave the rest of them old here.
 	for _, candidate := range candidates {
 		if err := r.writeInstall(candidate); err != nil {
-			return err
+			return errors.Join(err, replacing())
 		}
+	}
+	if err := replacing(); err != nil {
+		return fmt.Errorf("install: releasing the install marker: %w", err)
 	}
 	return r.copyInstallToHosts(ctx, hosts, candidates)
 }

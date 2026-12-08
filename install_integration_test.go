@@ -381,6 +381,103 @@ func TestInstallWaitsForRealDeploy(t *testing.T) {
 	}
 }
 
+// A deploy whose sudo confirmation waits for a person does not hold an
+// install of another project: install says so in one line and goes on, and
+// the deploy goes on once the person confirms.
+func TestInstallSkipsDeployWaitingForConfirmation(t *testing.T) {
+	skipWaitInShort(t)
+	cache := shortCache(t)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	d := deployRepo(t)
+	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
+	d.mustGraft("deploy", "test")
+	confirmFile := filepath.Join(t.TempDir(), "confirm")
+	// The stand-in sudo holds the confirmation until the test lets it go,
+	// at most about a minute.
+	d.fakeSudoScript(t, `i=0
+while [ ! -e `+yamlQuote(confirmFile)+` ]; do
+  i=$((i + 1))
+  if [ "$i" -gt 1200 ]; then echo "Verification timed out"; exit 1; fi
+  sleep 0.05
+done
+exit 0`)
+	confirm := releaseDeployScript(t, confirmFile)
+	deploy := startGraft(t, d.fixture, "deploy", "prod")
+	waitFor(t, func() bool {
+		return strings.Contains(deploy.out.String(), "touch the fingerprint reader to confirm the deploy to prod")
+	})
+
+	dest := filepath.Join(t.TempDir(), "bin")
+	f := installRepo(t, dest)
+	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
+	f.mustGraft("build")
+	install := startGraft(t, f, "install-only")
+	select {
+	case err := <-install.done:
+		if err != nil {
+			t.Fatalf("install: %v\n%s", err, install.out.String())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("install still waits for a deploy waiting for confirmation:\n%s\ndeploy:\n%s", install.out.String(), deploy.out.String())
+	}
+	out := install.out.String()
+	if want := "graft: install: not waiting for deploy: project " + d.work + " target prod: it waits for a person to confirm it\n"; strings.Count(out, want) != 1 {
+		t.Errorf("install output lacks one %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "install: waiting for deploy") {
+		t.Errorf("install waited for the deploy waiting for confirmation:\n%s", out)
+	}
+	if !bytes.Equal(readBytes(t, filepath.Join(dest, "tool")), readBytes(t, f.path("bin/tool"))) {
+		t.Fatal("install did not write the built binary")
+	}
+	if d.stateExists("prod-run") {
+		t.Fatal("the deploy script ran before the confirmation")
+	}
+	confirm()
+	deploy.end(t)
+	if !d.stateExists("prod-run") {
+		t.Errorf("the deploy did not run after the confirmation:\n%s", deploy.out.String())
+	}
+}
+
+// Once confirmed, a deploy runs its script and install waits for it to end.
+func TestInstallWaitsForDeployAfterConfirmation(t *testing.T) {
+	skipWaitInShort(t)
+	cache := shortCache(t)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	releaseFile := filepath.Join(t.TempDir(), "release")
+	d := deployRepo(t)
+	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
+	d.mustGraft("deploy", "test")
+	d.fakeSudo(t, 0)
+	d.env = append(d.env, "GRAFT_TEST_DEPLOY_RELEASE="+releaseFile)
+	deploy := startGraft(t, d.fixture, "deploy", "prod")
+	letGo := releaseDeployScript(t, releaseFile)
+	waitForFile(t, filepath.Join(d.state, "deploy-ready"))
+
+	dest := filepath.Join(t.TempDir(), "bin")
+	f := installRepo(t, dest)
+	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
+	f.mustGraft("build")
+	installed := filepath.Join(dest, "tool")
+	install := startGraft(t, f, "install-only")
+	waitFor(t, func() bool {
+		return strings.Contains(install.out.String(), "graft: install: waiting for deploy: project "+d.work+" target prod\n")
+	})
+	if _, err := os.Stat(installed); !os.IsNotExist(err) {
+		t.Fatalf("install wrote while the confirmed deploy ran its script: %v", err)
+	}
+	letGo()
+	deploy.end(t)
+	out := install.end(t)
+	if strings.Contains(out, "not waiting for deploy") {
+		t.Errorf("install took the confirmed deploy for one waiting for a person:\n%s", out)
+	}
+	if !bytes.Equal(readBytes(t, installed), readBytes(t, f.path("bin/tool"))) {
+		t.Fatal("install did not write the built binary after the deploy")
+	}
+}
+
 func TestInstallIgnoresKilledDeployProcess(t *testing.T) {
 	skipWaitInShort(t)
 	cache := shortCache(t)

@@ -35,11 +35,14 @@ func TestDeployWaitIsOneBoundedSpanForParent(t *testing.T) {
 	time.AfterFunc(hold, func() { released <- release() })
 	var child stats.Usage
 	var intervalCount int
-	err = deploystate.WaitForOthers(context.Background(), 2*time.Second, io.Discard, func(start, end time.Time) {
+	replacing, err := deploystate.WaitForOthers(context.Background(), 2*time.Second, io.Discard, "/bin/tool", func(start, end time.Time) {
 		intervalCount++
 		child.WaitSpans = append(child.WaitSpans, stats.NewWaitSpan(start, end, "deploy"))
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replacing(); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-released; err != nil {
