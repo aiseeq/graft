@@ -45,6 +45,8 @@ type Repo struct {
 	CommonDir string
 	// IndexFile overrides the repository index for isolated staged snapshots.
 	IndexFile string
+	// Tree, when set, makes staged-content reads resolve against this tree.
+	Tree string
 }
 
 // ErrNotRepo is returned by Open outside a git work tree.
@@ -76,7 +78,64 @@ func Open(dir string) (*Repo, error) {
 
 // Git runs git in the work tree root and returns its stdout.
 func (r *Repo) Git(args ...string) (string, error) {
+	if r.Tree != "" {
+		var err error
+		args, err = r.treeArgs(args)
+		if err != nil {
+			return "", err
+		}
+	}
 	return run(r.Root, r.indexEnv(nil), nil, args...)
+}
+
+// treeArgs redirects index-facing inspection to the immutable tree selected
+// for a light commit. Mutating commands are deliberately not redirected.
+func (r *Repo) treeArgs(args []string) ([]string, error) {
+	if len(args) == 1 && args[0] == "write-tree" {
+		return []string{"rev-parse", r.Tree}, nil
+	}
+	if len(args) > 1 && args[0] == "diff" && slices.Contains(args, "--cached") {
+		out := []string{"diff"}
+		base := "HEAD"
+		var paths []string
+		pathspec := false
+		for i := 1; i < len(args); i++ {
+			if args[i] == "--cached" {
+				continue
+			}
+			if args[i] == "--" {
+				pathspec = true
+				continue
+			}
+			if pathspec {
+				paths = append(paths, args[i])
+				continue
+			}
+			if !strings.HasPrefix(args[i], "-") {
+				base = args[i]
+				continue
+			}
+			out = append(out, args[i])
+		}
+		if base == "HEAD" {
+			if _, err := run(r.Root, r.indexEnv(nil), nil, "rev-parse", "--verify", "HEAD"); err != nil {
+				if ExitCode(err) != 128 && ExitCode(err) != 1 {
+					return nil, err
+				}
+				base, err = run(r.Root, r.indexEnv(nil), strings.NewReader(""), "hash-object", "-t", "tree", "--stdin")
+				if err != nil {
+					return nil, err
+				}
+				base = strings.TrimSpace(base)
+			}
+		}
+		out = append(out, base, r.Tree)
+		if pathspec {
+			out = append(out, "--")
+		}
+		return append(out, paths...), nil
+	}
+	return args, nil
 }
 
 // GitStrict runs git against this repository and treats warnings as errors.

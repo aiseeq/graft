@@ -253,7 +253,7 @@ func TestCommitJournalRollbackOnRunChecksFailure(t *testing.T) {
 	}
 }
 
-func TestCommitJournalRollbackOnGitCommitFailure(t *testing.T) {
+func TestCommitJournalDoesNotRunConsumerCommitMsgHook(t *testing.T) {
 	f := trackedJournalFixture(t)
 	hooks := filepath.Join(f.root, "reject-hooks")
 	if err := os.MkdirAll(hooks, 0o700); err != nil {
@@ -263,23 +263,21 @@ func TestCommitJournalRollbackOnGitCommitFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.git(f.work, "config", "core.hooksPath", hooks)
+	beforeHead := f.git(f.work, "rev-parse", "HEAD")
 	before, err := os.ReadFile(filepath.Join(f.work, "docs", "tasks", "proj-123-fix.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = trackedJournalCommit(t, f, "fix: proj-123-fix thing")
-	if err == nil {
-		t.Fatal("commit-msg hook failure was ignored")
+	if err != nil {
+		t.Fatalf("light commit unexpectedly ran commit-msg hook: %v", err)
 	}
 	after, readErr := os.ReadFile(filepath.Join(f.work, "docs", "tasks", "proj-123-fix.md"))
-	if readErr != nil || !bytes.Equal(after, before) {
-		t.Fatalf("ticket bytes changed after git commit refusal: %q, %v", after, readErr)
+	if readErr != nil || bytes.Equal(after, before) {
+		t.Fatalf("successful light commit did not retain its ticket note: %q, %v", after, readErr)
 	}
-	if got := f.git(f.work, "diff", "--cached", "--", "docs/tasks/proj-123-fix.md"); got != "" {
-		t.Fatalf("ticket note remains staged after refusal:\n%s", got)
-	}
-	if got := f.git(f.work, "rev-parse", "HEAD"); got != f.git(f.remote, "rev-parse", "refs/heads/main") {
-		t.Fatalf("HEAD moved after rejected commit: %s", got)
+	if got := f.git(f.work, "rev-parse", "HEAD"); got == beforeHead {
+		t.Fatal("HEAD did not move after consumer hook was skipped")
 	}
 }
 

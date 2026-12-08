@@ -17,10 +17,6 @@ type lightTaskStats struct {
 	steps         map[string]time.Duration
 }
 
-func (a *App) startLightStats(task string, repo *gitx.Repo) *lightTaskStats {
-	return a.startLightStatsAt(task, repo, time.Now())
-}
-
 func (a *App) startLightStatsAt(task string, repo *gitx.Repo, started time.Time) *lightTaskStats {
 	if a.stats == nil {
 		a.stats = stats.NewRecorder(a.Stderr)

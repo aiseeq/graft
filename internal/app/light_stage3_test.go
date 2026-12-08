@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/akit/pressure"
+	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -301,141 +302,345 @@ func TestLightCommitAndAmendWriteStats(t *testing.T) {
 	}
 }
 
-func TestLightCommitExcludesIndexWritesMadeDuringChecks(t *testing.T) {
+func TestLightCommitKeepsLateStagedPathOutsideCheckedTree(t *testing.T) {
 	root, _ := newAllowEmptyCommitRepo(t)
 	if err := os.WriteFile(filepath.Join(root, "mine.txt"), []byte("checked\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	hookDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(hookDir, "pre-commit"), []byte("#!/bin/sh\nprintf 'late\\n' > late.txt\nenv -u GIT_INDEX_FILE git add late.txt\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	gittest.Run(t, root, "config", "core.hooksPath", hookDir)
 	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Command: "commit"}
+	var indexAtCapture os.FileInfo
+	app.afterLightTree = func(repo *gitx.Repo, _ string) error {
+		if err := os.WriteFile(filepath.Join(root, "late.txt"), []byte("late\n"), 0600); err != nil {
+			return err
+		}
+		_, err := repo.Git("add", "late.txt")
+		if err != nil {
+			return err
+		}
+		indexAtCapture, err = os.Stat(filepath.Join(repo.GitDir, "index"))
+		return err
+	}
 	if err := app.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"feat: PROJ-123 checked"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
-		if _, err := os.Stat(filepath.Join(root, "late.txt")); err != nil {
+	if got := gittest.Run(t, root, "ls-tree", "--name-only", "HEAD"); strings.Contains(got, "late.txt") {
+		t.Fatalf("late.txt entered commit: %q", got)
+	}
+	if got := strings.TrimSpace(gittest.Run(t, root, "diff", "--cached", "--name-only")); got != "late.txt" {
+		t.Fatalf("later staged path=%q, want late.txt", got)
+	}
+	indexAfterCommit, err := os.Stat(filepath.Join(mustOpenLightRepo(t, root).GitDir, "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(indexAtCapture, indexAfterCommit) {
+		t.Fatal("commit rewrote the live index after tree capture")
+	}
+	if got := gittest.Run(t, root, "reflog", "-1", "--format=%gs", "HEAD"); !strings.Contains(got, "commit: feat: PROJ-123 checked") {
+		t.Fatalf("ordinary commit reflog=%q", got)
+	}
+}
+
+func TestLightAmendKeepsLateStagedPathOutsideCheckedTree(t *testing.T) {
+	root, _ := newAllowEmptyCommitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("amended\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Command: "amend"}
+	app.afterLightTree = func(repo *gitx.Repo, _ string) error {
+		if err := os.WriteFile(filepath.Join(root, "late.txt"), []byte("late\n"), 0600); err != nil {
+			return err
+		}
+		_, err := repo.Git("add", "late.txt")
+		return err
+	}
+	if err := app.Amend(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if got := gittest.Run(t, root, "ls-tree", "--name-only", "HEAD"); strings.Contains(got, "late.txt") {
+		t.Fatalf("late.txt entered amended commit: %q", got)
+	}
+	if got := strings.TrimSpace(gittest.Run(t, root, "diff", "--cached", "--name-only")); got != "late.txt" {
+		t.Fatalf("later staged path=%q, want late.txt", got)
+	}
+}
+
+func TestLightCommitLateStagedPathSurvivesCheckRefusal(t *testing.T) {
+	root, _ := newAllowEmptyCommitRepo(t)
+	secret := "const token = \"AKIA" + strings.Repeat("Q", 16) + "\"\n"
+	if err := os.WriteFile(filepath.Join(root, "secret.txt"), []byte(secret), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Command: "commit"}
+	app.afterLightTree = func(repo *gitx.Repo, _ string) error {
+		if err := os.WriteFile(filepath.Join(root, "late.txt"), []byte("late\n"), 0600); err != nil {
+			return err
+		}
+		_, err := repo.Git("add", "late.txt")
+		return err
+	}
+	if err := app.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"feat: PROJ-123 checked"}}}); err == nil || !strings.Contains(err.Error(), "secret") {
+		t.Fatalf("secret check err=%v, want refusal", err)
+	}
+	if got := strings.TrimSpace(gittest.Run(t, root, "diff", "--cached", "--name-only")); got != "late.txt\nsecret.txt" {
+		t.Fatalf("staged paths after refusal=%q, want late.txt and checked secret.txt", got)
+	}
+	if got := strings.TrimSpace(gittest.Run(t, root, "ls-tree", "--name-only", "HEAD")); strings.Contains(got, "late.txt") {
+		t.Fatalf("late.txt entered HEAD: %q", got)
+	}
+}
+
+func TestLightHeadMovedAfterTreeLeavesIndexUntouched(t *testing.T) {
+	root, git := newAllowEmptyCommitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "change.txt"), []byte("candidate\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldHead := strings.TrimSpace(git("rev-parse", "HEAD"))
+	var indexBefore []byte
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Command: "commit"}
+	app.afterLightTree = func(repo *gitx.Repo, _ string) error {
+		var err error
+		indexBefore, err = os.ReadFile(filepath.Join(repo.GitDir, "index"))
+		if err != nil {
+			return err
+		}
+		newCommit, err := repo.Git("commit-tree", strings.TrimSpace(git("rev-parse", "HEAD^{tree}")), "-p", oldHead, "-m", "external")
+		if err != nil {
+			return err
+		}
+		_, err = repo.Git("update-ref", "refs/heads/main", strings.TrimSpace(newCommit), oldHead)
+		return err
+	}
+	err := app.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"feat: PROJ-123 checked"}}})
+	if err == nil || !strings.Contains(err.Error(), "HEAD moved") {
+		t.Fatalf("commit err=%v, want HEAD moved refusal", err)
+	}
+	if got := strings.TrimSpace(git("rev-parse", "HEAD")); got == oldHead {
+		t.Fatal("external HEAD movement was lost")
+	}
+	indexAfter, err := os.ReadFile(filepath.Join(mustOpenLightRepo(t, root).GitDir, "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(indexAfter, indexBefore) {
+		t.Fatal("index changed after HEAD moved following tree capture")
+	}
+}
+
+func TestLightHeadMovedBeforeRefUpdateIsRejectedByCAS(t *testing.T) {
+	root, git := newAllowEmptyCommitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "change.txt"), []byte("candidate\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldHead := strings.TrimSpace(git("rev-parse", "HEAD"))
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Command: "commit"}
+	app.beforeLightRef = func(repo *gitx.Repo) error {
+		newCommit, err := repo.Git("commit-tree", strings.TrimSpace(git("rev-parse", "HEAD^{tree}")), "-p", oldHead, "-m", "external")
+		if err != nil {
+			return err
+		}
+		_, err = repo.Git("update-ref", "HEAD", strings.TrimSpace(newCommit), oldHead)
+		return err
+	}
+	err := app.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"feat: PROJ-123 checked"}}})
+	if err == nil || !strings.Contains(err.Error(), "HEAD moved while creating") {
+		t.Fatalf("commit err=%v, want compare-and-swap refusal", err)
+	}
+	if got := strings.TrimSpace(git("rev-parse", "HEAD")); got == oldHead {
+		t.Fatal("external HEAD movement was lost")
+	}
+}
+
+func TestLightCommitDoesNotRunGitHooks(t *testing.T) {
+	root, _ := newAllowEmptyCommitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("checked\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hookDir := t.TempDir()
+	for _, name := range []string{"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "reference-transaction"} {
+		marker := filepath.Join(root, name+"-ran")
+		script := "#!/bin/sh\ntouch '" + marker + "'\n"
+		if name == "reference-transaction" {
+			script = "#!/bin/sh\ntouch '" + marker + "'\nif [ \"$1\" = committed ]; then echo hook > '" + filepath.Join(root, "from-hook.txt") + "'; git add from-hook.txt; fi\n"
+		}
+		if err := os.WriteFile(filepath.Join(hookDir, name), []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := gittest.Run(t, root, "ls-tree", "--name-only", "HEAD"); strings.Contains(got, "late.txt") {
-		t.Fatalf("late.txt entered commit: %q", got)
+	gittest.Run(t, root, "config", "core.hooksPath", hookDir)
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Command: "commit"}
+	if err := app.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"feat: PROJ-123 checked"}}}); err != nil {
+		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(gittest.Run(t, root, "diff", "--cached", "--name-only")); got != "late.txt" {
-		t.Fatalf("later staged path=%q, want late.txt", got)
+	for _, name := range []string{"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"} {
+		if _, err := os.Stat(filepath.Join(root, name+"-ran")); !os.IsNotExist(err) {
+			t.Fatalf("%s hook ran: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "reference-transaction-ran")); err != nil {
+		t.Fatalf("reference-transaction hook did not run: %v", err)
+	}
+	if got := strings.TrimSpace(gittest.Run(t, root, "ls-tree", "--name-only", "HEAD")); strings.Contains(got, "from-hook.txt") {
+		t.Fatalf("reference-transaction hook write entered checked commit: %q", got)
+	}
+	if got := strings.TrimSpace(gittest.Run(t, root, "diff", "--cached", "--name-only")); got != "from-hook.txt" {
+		t.Fatalf("reference-transaction hook staged paths=%q", got)
 	}
 }
 
-func TestLightAmendExcludesIndexWritesMadeDuringChecks(t *testing.T) {
-	root, _ := newAllowEmptyCommitRepo(t)
+func TestLightFirstCommitAndAmendPreserveMetadataAndReflog(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) string { return gittest.Run(t, root, args...) }
+	git("init", "-q", "-b", "main")
+	git("config", "user.name", "Synthetic Test")
+	git("config", "user.email", "synthetic@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte("schema: 1\nversion: {mode: none}\ncommit: {conventional: false}\ngate: []\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("first\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Command: "commit"}
+	if err := app.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"first commit"}}}); err != nil {
+		t.Fatalf("first commit: %v", err)
+	}
+	first := strings.TrimSpace(git("rev-parse", "HEAD"))
+	if got := git("reflog", "-1", "--format=%gs", "HEAD"); !strings.Contains(got, "commit (initial): first commit") {
+		t.Fatalf("initial commit reflog=%q", got)
+	}
+	if got := strings.TrimSpace(git("rev-list", "--parents", "-n", "1", "HEAD")); got != first {
+		t.Fatalf("first commit has parents: %s", got)
+	}
+	firstAuthor := strings.TrimSpace(git("show", "-s", "--format=%an%x00%ae%x00%aI", "HEAD"))
 	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("amended\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	hookDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(hookDir, "pre-commit"), []byte("#!/bin/sh\nprintf 'late\\n' > late.txt\nenv -u GIT_INDEX_FILE git add late.txt\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	gittest.Run(t, root, "config", "core.hooksPath", hookDir)
-	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Command: "amend"}
+	app.Command = "amend"
 	if err := app.Amend(context.Background(), false); err != nil {
-		t.Fatal(err)
+		t.Fatalf("amend: %v", err)
 	}
-	if got := gittest.Run(t, root, "ls-tree", "--name-only", "HEAD"); strings.Contains(got, "late.txt") {
-		t.Fatalf("late.txt entered amended commit: %q", got)
+	newHead := strings.TrimSpace(git("rev-parse", "HEAD"))
+	if newHead == first {
+		t.Fatal("amend did not replace HEAD")
 	}
-	if got := strings.TrimSpace(gittest.Run(t, root, "diff", "--cached", "--name-only")); got != "late.txt" {
-		t.Fatalf("later staged path=%q, want late.txt", got)
+	if got := strings.TrimSpace(git("rev-list", "--parents", "-n", "1", "HEAD")); got != newHead {
+		t.Fatalf("amended first commit parents=%q, want no parent", got)
+	}
+	if got := strings.TrimSpace(git("show", "-s", "--format=%an%x00%ae%x00%aI", "HEAD")); got != firstAuthor {
+		t.Fatalf("amend changed author: got %q want %q", got, firstAuthor)
+	}
+	if got := git("reflog", "-1", "--format=%gs", "HEAD"); !strings.Contains(got, "commit (amend):") {
+		t.Fatalf("amend reflog=%q", got)
 	}
 }
 
-func TestLightCommitLeavesOutPathsWrittenDuringChecks(t *testing.T) {
-	root, _ := newAllowEmptyCommitRepo(t)
+func TestLightVersionSyncUsesCapturedTree(t *testing.T) {
+	root, git := newAllowEmptyCommitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "VERSION"), []byte("1.0.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "synced.json"), []byte("{\"version\":\"1.0.0\"}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "VERSION", "synced.json")
+	repo := mustOpenLightRepo(t, root)
+	tree := strings.TrimSpace(git("write-tree"))
+	if err := os.WriteFile(filepath.Join(root, "synced.json"), []byte("{\"version\":\"1.0.1\"}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "synced.json")
+	checked := *repo
+	checked.Tree = tree
+	findings, err := checks.VersionSync(&checked, config.Version{
+		Mode: config.ModeFile,
+		File: "VERSION",
+		Sync: []config.SyncFile{{Path: "synced.json", Format: config.FormatJSON, Key: []string{"version"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 1 || findings[0].Path != "synced.json" {
+		t.Fatalf("captured tree findings=%#v, want synced.json drift despite a consistent live index", findings)
+	}
+}
+
+func TestLightCommitAndAmendPreserveSkipWorktreeAndSparseFlags(t *testing.T) {
+	root, git := newAllowEmptyCommitRepo(t)
+	for path, content := range map[string]string{"inside/visible.txt": "base\n", "outside/hidden.txt": "base\n"} {
+		full := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", "inside", "outside")
+	git("commit", "-q", "-m", "sparse fixtures")
+	git("sparse-checkout", "init", "--cone")
+	git("sparse-checkout", "set", "inside")
+	flags := strings.TrimSpace(git("ls-files", "-t"))
+	if !strings.Contains(flags, "S outside/hidden.txt") {
+		t.Fatalf("fixture flags=%q", flags)
+	}
+	checkFlags := func(when string) {
+		t.Helper()
+		if got := strings.TrimSpace(git("ls-files", "-t")); got != flags {
+			t.Fatalf("%s index flags=%q, want %q", when, got, flags)
+		}
+	}
 	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("commit\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	hookDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(hookDir, "pre-commit"), []byte("#!/bin/sh\nprintf 'late\\n' > late.txt\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	gittest.Run(t, root, "config", "core.hooksPath", hookDir)
 	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Command: "commit"}
-	if err := app.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"feat: PROJ-123 checked"}}}); err != nil {
+	if err := app.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"feat: PROJ-123 sparse"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(gittest.Run(t, root, "ls-tree", "--name-only", "HEAD")); strings.Contains(got, "late.txt") {
-		t.Fatalf("late.txt entered commit: %q", got)
-	}
-	if got := strings.TrimSpace(gittest.Run(t, root, "status", "--short")); got != "?? late.txt" {
-		t.Fatalf("late worktree path status=%q, want untracked late.txt", got)
-	}
-}
-
-func TestLightAmendLeavesOutPathsWrittenDuringChecks(t *testing.T) {
-	root, _ := newAllowEmptyCommitRepo(t)
-	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("amended\n"), 0600); err != nil {
+	checkFlags("commit")
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("amend\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	hookDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(hookDir, "pre-commit"), []byte("#!/bin/sh\nprintf 'late\\n' > late.txt\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	gittest.Run(t, root, "config", "core.hooksPath", hookDir)
-	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Command: "amend"}
+	app.Command = "amend"
 	if err := app.Amend(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(gittest.Run(t, root, "ls-tree", "--name-only", "HEAD")); strings.Contains(got, "late.txt") {
-		t.Fatalf("late.txt entered amended commit: %q", got)
-	}
-	if got := strings.TrimSpace(gittest.Run(t, root, "status", "--short")); got != "?? late.txt" {
-		t.Fatalf("late worktree path status=%q, want untracked late.txt", got)
-	}
+	checkFlags("amend")
 }
 
-func TestLightCommitLeavesChecksWritesUnderStartPathOut(t *testing.T) {
-	root, _ := newAllowEmptyCommitRepo(t)
-	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("checked\n"), 0600); err != nil {
+func TestLightSkipWorktreeFlagSurvivesCommitAndAmend(t *testing.T) {
+	root, git := newAllowEmptyCommitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "other.txt"), []byte("base\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	hookDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(hookDir, "pre-commit"), []byte("#!/bin/sh\nprintf 'writer\\n' > tracked.txt\n"), 0700); err != nil {
+	git("add", "other.txt")
+	git("commit", "-q", "-m", "other")
+	git("update-index", "--skip-worktree", "tracked.txt")
+	flags := strings.TrimSpace(git("ls-files", "-t"))
+	if !strings.Contains(flags, "S tracked.txt") {
+		t.Fatalf("fixture skip-worktree flag missing: %q", flags)
+	}
+	check := func(when string) {
+		t.Helper()
+		if got := strings.TrimSpace(git("ls-files", "-t")); got != flags {
+			t.Fatalf("%s index flags=%q, want %q", when, got, flags)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "other.txt"), []byte("commit\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	gittest.Run(t, root, "config", "core.hooksPath", hookDir)
 	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Command: "commit"}
-	if err := app.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"feat: PROJ-123 checked"}}}); err != nil {
+	if err := app.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"feat: PROJ-123 skip flag"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := gittest.Run(t, root, "show", "HEAD:tracked.txt"); got != "checked" {
-		t.Fatalf("committed start-path content=%q, want checked", got)
-	}
-	if got, err := os.ReadFile(filepath.Join(root, "tracked.txt")); err != nil || string(got) != "writer\n" {
-		t.Fatalf("worktree writer content=%q err=%v", got, err)
-	}
-}
-
-func TestLightAmendCommitsStartPathContentWhenChecksWriteIt(t *testing.T) {
-	root, _ := newAllowEmptyCommitRepo(t)
-	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("checked\n"), 0600); err != nil {
+	check("commit")
+	if err := os.WriteFile(filepath.Join(root, "other.txt"), []byte("amend\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	hookDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(hookDir, "pre-commit"), []byte("#!/bin/sh\nprintf 'writer\\n' > tracked.txt\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	gittest.Run(t, root, "config", "core.hooksPath", hookDir)
-	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Command: "amend"}
+	app.Command = "amend"
 	if err := app.Amend(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	if got := gittest.Run(t, root, "show", "HEAD:tracked.txt"); got != "checked" {
-		t.Fatalf("amended start-path content=%q, want checked", got)
-	}
-	if got, err := os.ReadFile(filepath.Join(root, "tracked.txt")); err != nil || string(got) != "writer\n" {
-		t.Fatalf("worktree writer content=%q err=%v", got, err)
-	}
+	check("amend")
 }
 
 func TestLightCommitAndAmendSkipLoadLockAndRush(t *testing.T) {
@@ -443,6 +648,9 @@ func TestLightCommitAndAmendSkipLoadLockAndRush(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", cache)
 	t.Setenv("XDG_CONFIG_HOME", configHome)
 	root, _ := newAllowEmptyCommitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("commit timing\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	loadLockPath := filepath.Join(cache, "graft", "load.lock")
 	if err := os.MkdirAll(filepath.Dir(loadLockPath), 0700); err != nil {
 		t.Fatal(err)
@@ -635,13 +843,17 @@ func TestLightOperationHooksCheckRealCherryPickConflictAndRevert(t *testing.T) {
 
 func TestLightStatsWallStartsAtCommandEntry(t *testing.T) {
 	root, _ := newAllowEmptyCommitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("commit timing\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
-	repo := mustOpenLightRepo(t, root)
 	var stderr bytes.Buffer
-	a := &App{Stderr: &stderr, Command: "commit"}
-	run := a.startLightStatsAt("commit", repo, time.Now().Add(-250*time.Millisecond))
-	run.finish(nil)
+	a := &App{Dir: root, Stdout: io.Discard, Stderr: &stderr, Command: "commit"}
+	a.beforeOpen = func() { time.Sleep(2 * time.Second) }
+	if err := a.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"feat: PROJ-123 stats"}}}); err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(filepath.Join(cache, "graft", "stats.jsonl"))
 	if err != nil {
 		t.Fatal(err)
@@ -652,8 +864,8 @@ func TestLightStatsWallStartsAtCommandEntry(t *testing.T) {
 			t.Fatal(err)
 		}
 		if record.Kind == stats.KindTask && record.Task == "commit" {
-			if record.WallS < 0.2 {
-				t.Fatalf("commit wall time %.3fs omitted time before stats recorder start", record.WallS)
+			if record.WallS < 1.5 {
+				t.Fatalf("commit wall time %.3fs omitted time spent opening the repository", record.WallS)
 			}
 			return
 		}

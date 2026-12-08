@@ -52,6 +52,11 @@ type App struct {
 	stats *stats.Recorder
 	// runCommitGate overrides the task runner in focused commit tests.
 	runCommitGate func(context.Context, *gitx.Repo, *config.Config, string, string) error
+	// afterLightTree is a deterministic seam for writes racing checks.
+	afterLightTree func(*gitx.Repo, string) error
+	// beforeLightRef is a deterministic seam for HEAD races at ref update.
+	beforeLightRef func(*gitx.Repo) error
+	beforeOpen     func()
 }
 
 // lockFile is the lock's name inside the common git directory, shared by all
@@ -59,6 +64,9 @@ type App struct {
 const lockFile = "graft.lock"
 
 func (a *App) open() (*gitx.Repo, *config.Config, error) {
+	if a.beforeOpen != nil {
+		a.beforeOpen()
+	}
 	repo, err := gitx.Open(a.Dir)
 	if err != nil {
 		return nil, nil, err

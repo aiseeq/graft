@@ -580,21 +580,28 @@ func (r *Runner) checkLexOutputs(ctx context.Context, codices map[string]bool) e
 	return joined
 }
 
-// CheckLexOutputs checks the lex headers in the supplied staged Markdown paths.
-func (r *Runner) CheckLexOutputs(ctx context.Context, markdown []string) error {
-	codices, err := r.lexOutputCodices(ctx, markdown)
-	if err != nil {
-		return err
+// CheckLexOutputsTree checks Markdown headers from an immutable git tree.
+func (r *Runner) CheckLexOutputsTree(ctx context.Context, repo *gitx.Repo, tree string, markdown []string) (bool, error) {
+	codices := map[string]bool{}
+	specs := make([]string, len(markdown))
+	for i, path := range markdown {
+		specs[i] = tree + ":" + path
 	}
-	return r.checkLexOutputs(ctx, codices)
-}
-
-// CheckLexOutputsIfPresent checks staged Markdown only when it names a lex
-// codex. The bool reports whether a lex check ran.
-func (r *Runner) CheckLexOutputsIfPresent(ctx context.Context, markdown []string) (bool, error) {
-	codices, err := r.lexOutputCodices(ctx, markdown)
+	blobs, err := repo.ReadBlobs(specs, 16<<20)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("reading Markdown from checked tree: %w", err)
+	}
+	for i, blob := range blobs {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("checking lex outputs: %w", err)
+		}
+		codex, found, err := lexHeaderForFile(markdown[i], bytes.NewReader(blob.Content))
+		if err != nil {
+			return false, err
+		}
+		if found {
+			codices[codex] = true
+		}
 	}
 	if len(codices) == 0 {
 		return false, nil

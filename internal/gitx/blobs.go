@@ -38,6 +38,13 @@ func (r *Repo) ReadBlobs(specs []string, maxContent int64) ([]Blob, error) {
 			return nil, fmt.Errorf("object name %q contains a line break", s)
 		}
 	}
+	if r.Tree != "" {
+		for i, s := range specs {
+			if strings.HasPrefix(s, ":") {
+				specs[i] = r.Tree + s
+			}
+		}
+	}
 	cmd := r.Command("cat-file", "--batch")
 	cmd.Stdin = strings.NewReader(strings.Join(specs, "\n") + "\n")
 	var stderr bytes.Buffer

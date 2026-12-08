@@ -917,11 +917,11 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 
 | Command | What it does |
 |---|---|
-| `graft commit [--no-deps --reason TEXT] -m "fix: ..."` | lock, stage work, bump patch (version mode `file`), content checks and staged Markdown lex check, commit, push to every remote; no gate or `merge.deps` |
+| `graft commit [--no-deps --reason TEXT] -m "fix: ..."` | lock, stage work, bump patch (version mode `file`), capture the staged tree, check that tree and staged Markdown lex output, create a commit from it, push to every remote; no gate or `merge.deps` |
 | `graft commit --allow-empty -m "chore: link PROJ-123 …"` | content checks and push an empty hash-link commit without a version bump |
 | `graft commit --minor` / `--major` | same with a minor / major bump (version mode `file` only) |
 | `graft commit -F msg.txt` / `-F -` | message from a file / from stdin, byte for byte |
-| `graft amend [--reset-author]` | lock, stage work, content checks and staged Markdown lex check, `git commit --amend --no-edit`; no gate or push; `--reset-author` sets the author to the current Git identity and permits an author-only amend on a clean tree |
+| `graft amend [--reset-author]` | lock, stage work, capture and check the staged tree, create an amended commit from it; no gate or push; `--reset-author` sets the author to the current Git identity and permits an author-only amend on a clean tree |
 | `graft release` | check authors and committers of commits not included in any reachable version tag against `release.authors` when set; refuse a HEAD no remote has yet; push the current branch to the remotes whose branch lacks HEAD (one fast-forwarded to pushed work), tag HEAD with the version, push the tag to every remote |
 | `graft release --patch` / `--minor` / `--major` | in version mode `file`, bump, commit and tag that version in one step: on a clean tree whose HEAD carries no version tag yet, the commit holds only the version files (no module raise) and needs no work item; in `git-tag` mode `--patch` is the default |
 | `graft release --version X.Y.Z` | choose the exact next tag (version mode `git-tag` only) |
@@ -1107,11 +1107,15 @@ the full gate is `graft gate`, and also runs as part of `graft install` and
    (`--minor` and `--major` are refused there too). A fourth part anywhere
    else, left by a merge from such a branch, is refused: put back the version
    the branch had.
-6. Stage the version bump paths, then run content checks and `lex check` on
-   staged Markdown. The checks cover secrets, binaries,
-   sizes, version drift, and in a public repository private names in additions
-   and the message. A failure restores the version files and stops.
-7. Commit. The message is kept verbatim (`--cleanup=verbatim`): `$`, quotes,
+6. Stage the version bump paths and capture the staged index once as a Git
+   tree. Content checks, ticket checks, version sync and `lex check` read that
+   captured tree. They cover secrets, binaries, sizes, version drift, and in a
+   public repository private names in additions and the message. A failure
+   restores the version files and stops.
+7. Create a commit directly from the checked tree and advance `HEAD` only if it
+   still names the commit checked above. The live index is not written after
+   the tree is captured, so later staged paths remain staged for the next
+   commit. The message is kept verbatim: `$`, quotes,
    backticks and lines starting with `#` survive. When the branch name contains
    a work item key (`ticket.pattern`) and the message does not mention it yet,
    the key is added as a paragraph of its own, before a closing trailer block
@@ -1152,13 +1156,19 @@ install hint when `graft` is not on `PATH`, so a missing binary never lets a
 commit through unchecked.
 
 - **pre-commit**: lets graft's own commits through (graft already ran
-  everything). For a commit git's machinery drives (merge, rebase, cherry-pick,
+  everything). `graft commit` and `graft amend` create commits from the
+  checked tree directly, so Git does not run hooks for those commands. For a
+  commit git's machinery drives (merge, rebase, cherry-pick,
   revert) it runs content checks; run `graft gate` for the full gate. A hand-written `git commit` is
   refused with the graft commands this project's config allows, except on a
   branch of the user config's `commit.local_branches`, where it runs the
   checks alone.
 - **prepare-commit-msg**: adds the `Worker` trailers to a message git
-  commits itself (`git commit`, a merge, `git merge --squash`).
+  commits itself (`git commit`, a merge, `git merge --squash`). Graft adds
+  those trailers directly when it creates a light commit.
+- Git's `reference-transaction` hook can run while graft advances `HEAD`.
+  The commit object already names the captured tree at that point; staged
+  writes made by that hook stay in the live index for a later commit.
 - **post-merge**: prints a reminder to run `graft gate` before push and before
   `graft merge`. Fast-forwards also receive the reminder.
 
@@ -1577,9 +1587,9 @@ dotenv_sets:                   # key lists several tasks and services share
   the `.env` file: only the keys listed in `dotenv` and `dotenv_sets`, the
   `env` values, the test database DSN and `GRAFT_VERSION` are added.
   `GRAFT_VERSION` is `graft version --describe`; before the first commit
-  there is none. During `graft gate`, `GRAFT_COMMIT_MESSAGE_FILE` names a
-  file with the message of the commit being checked (the final text, work
-  item key included), for checks that hold
+  there is none. During the commit gate for `graft merge` or `graft release`,
+  `GRAFT_COMMIT_MESSAGE_FILE` names a file with the message being checked
+  (the final text, work item key included), for checks that hold
   the message to what the change does; it is removed after the checks. Argv
   words see all of them as `${KEY}`.
 - Each work tree gets a golangci-lint cache of its own:

@@ -84,7 +84,7 @@ func TestHeadMovedAfterTheGateSteps(t *testing.T) {
 			if args[0] == "amend" {
 				side = "side-amend"
 			}
-			moveHeadBeforeGit(t, f, "diff --cached", "merge -q --ff-only "+side)
+			moveHeadBeforeGit(t, f, "diff HEAD", "merge -q --ff-only "+side)
 			f.write("mine.txt", "mine\n")
 			out, code := f.graft("", args...)
 			if code == 0 || !strings.Contains(out, "HEAD moved from ") {
