@@ -27,7 +27,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
@@ -5865,71 +5864,10 @@ func (r *Runner) copyInstallToHosts(ctx context.Context, hosts []string, candida
 			errs = append(errs, fmt.Errorf("install to %s: %w", host, err))
 		}
 		if len(missed) > 0 {
-			fmt.Fprintf(r.Stderr, "graft: warning: install to %s: rsync: %s; not there: %s\n", host, reason, strings.Join(missed, ", "))
+			fmt.Fprintf(r.Stderr, "graft: warning: install to %s: %s; not there: %s\n", host, reason, strings.Join(missed, ", "))
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// copyInstallToHost copies every candidate to host in one rsync: with
-// --delay-updates rsync renames the files into place only once all of them
-// arrived, so a copy cut short (a host down, --timeout) leaves the host's
-// files all old, never some new beside some old. The candidates of an
-// install step share their directory.
-func copyInstallToHost(ctx context.Context, host string, candidates []installCandidate, record func(installCandidate) error) (missed []string, reason string, err error) {
-	if len(candidates) == 0 {
-		return nil, "", nil
-	}
-	args := []string{"--archive", "--mkpath", "--delay-updates", "--timeout=" + strconv.Itoa(int(installHostTimeout/time.Second)), "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10"}
-	for _, candidate := range candidates {
-		args = append(args, candidate.source)
-	}
-	args = append(args, host+":"+filepath.Dir(candidates[0].destination)+"/")
-	out, err := runHostCopy(ctx, args)
-	if err != nil {
-		// rsync's last line is its own summary ("unexplained error");
-		// ssh's reason comes before it, so every line is kept.
-		var lines []string
-		for line := range strings.SplitSeq(string(out), "\n") {
-			if line = strings.TrimSpace(line); line != "" {
-				lines = append(lines, line)
-			}
-		}
-		reason := strings.Join(lines, "; ")
-		if reason == "" {
-			reason = err.Error()
-		}
-		return installCandidateNames(candidates), reason, nil
-	}
-	for _, candidate := range candidates {
-		if err := record(candidate); err != nil {
-			return nil, "", err
-		}
-	}
-	return nil, "", nil
-}
-
-// installHostTimeout bounds how long rsync to an install host may go
-// without any transfer: install holds the gate meanwhile, and every deploy
-// on the machine waits for it.
-const installHostTimeout = 60 * time.Second
-
-// runHostCopy runs rsync with args. It dies with graft (Pdeathsig): a
-// killed install leaves no copy going on under deploys that no longer wait
-// for it. Pdeathsig follows the thread that started rsync, so the thread
-// stays this goroutine's until rsync ends.
-func runHostCopy(ctx context.Context, args []string) ([]byte, error) {
-	cmd, err := execx.CommandContext(ctx, execx.ShortGrace, "rsync", args...)
-	if err != nil {
-		return []byte(err.Error()), err
-	}
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	return cmd.CombinedOutput()
 }
 
 func installCandidateNames(candidates []installCandidate) []string {
@@ -6117,12 +6055,14 @@ func writeInstallTemp(dest string, data []byte, mode os.FileMode) (name string, 
 	if err != nil {
 		return "", fmt.Errorf("creating temporary file: %w", err)
 	}
-	name = tmp.Name()
+	// The file goes on any failure below; the name is returned only with
+	// the file whole.
 	defer func() {
 		if err == nil {
 			return
 		}
-		if e := os.Remove(name); e != nil && !errors.Is(e, os.ErrNotExist) {
+		name = ""
+		if e := os.Remove(tmp.Name()); e != nil && !errors.Is(e, os.ErrNotExist) {
 			err = errors.Join(err, fmt.Errorf("removing temporary file: %w", e))
 		}
 	}()
@@ -6135,7 +6075,7 @@ func writeInstallTemp(dest string, data []byte, mode os.FileMode) (name string, 
 	if err = tmp.Close(); err != nil {
 		return "", fmt.Errorf("closing temporary file: %w", err)
 	}
-	return name, nil
+	return tmp.Name(), nil
 }
 
 // createInstallTemp creates an install's temporary file in dir; a test

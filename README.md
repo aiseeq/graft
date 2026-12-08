@@ -1585,11 +1585,16 @@ dotenv_sets:                   # key lists several tasks and services share
   times out, the warning marks its filtered count as approximate. With `install.hosts` in the
   user config, the same file is sent by
   `rsync` to each host at that absolute path, creating its directory, once
-  every file is installed here: one `rsync` per host with every file and
-  `--delay-updates --timeout=60`, so a copy cut short leaves the host's files
-  all old, never some new beside some old; locally every file is written
-  beside its destination first and then renamed in a row, so a failed write
-  leaves them all old too.
+  every file is installed here: one `rsync` per host with every file, with
+  `--timeout=60`, into a new directory `.graft-install-*` beside the
+  destinations, and only once it exits 0 one `ssh` (batch mode, bounded
+  connect) that renames them into place in a row and removes the directory.
+  So a copy that fails in any way (a host down, a stall, a source gone, a
+  full disk there) leaves the host's files all old, never some new beside
+  some old; the directory is removed then too, unless `rsync`'s own `ssh`
+  failed (exit 255). Locally every file is written beside its destination
+  first and then renamed in a row, so a failed write leaves them all old
+  too.
 
   Install and `graft deploy` on one machine keep out of each other's way by
   kernel locks in `<user cache dir>/graft/deploys/`, which die with their
@@ -1642,7 +1647,9 @@ dotenv_sets:                   # key lists several tasks and services share
   by `GRAFT_DEPLOY_ACTIVE`, which deploys still set, and past one asking a
   person), and holds the older graft's mark while it writes, so an older
   deploy confirmed meanwhile waits for it; an older install does not see the
-  slots. An unreachable host gets a warning
+  slots. An install inside an older deploy names that deploy in its waiting
+  note, so the rule of the cycle above also holds between an older deploy
+  and a deploy of this graft, each running an install of this graft. An unreachable host gets a warning
   naming the host and files it missed, and the task continues. Successful
   host copies are recorded by host and absolute path in
   `<user cache dir>/graft/hosts.json` for the glint check placement rule. A task with an install step is

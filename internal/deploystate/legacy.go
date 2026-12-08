@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -51,10 +50,14 @@ func ChildIdentity(parent, project, target string) string {
 	return parent + "," + identity
 }
 
-// OwnIdentity tells whether this process runs inside the deployment.
-func OwnIdentity(identity string) bool {
-	return slices.Contains(strings.Split(os.Getenv(Env), ","), identity)
+// inChain tells whether env, an Env value, names the deployment.
+func inChain(env, identity string) bool {
+	return slices.Contains(strings.Split(env, ","), identity)
 }
+
+// oldNode names an older deploy in the waits of the install wait notes, by
+// its identity.
+func oldNode(identity string) string { return "old:" + identity }
 
 // oldDeploys reads the older deploys' marks.
 func oldDeploys(dir string) ([]Deployment, error) {
@@ -78,11 +81,12 @@ func oldDeploys(dir string) ([]Deployment, error) {
 
 // othersBefore is the older graft's choice of the deployments an install
 // waits for: outside a deploy all of them; inside one, not its own chain
-// (Env) and only those that started before the earliest of the chain.
-func othersBefore(rows []Deployment) []Deployment {
+// (env, the install's Env) and only those that started before the earliest
+// of the chain.
+func othersBefore(rows []Deployment, env string) []Deployment {
 	var own *Deployment
 	for i := range rows {
-		if OwnIdentity(Identity(rows[i].Project, rows[i].Target)) && (own == nil || earlier(rows[i], *own)) {
+		if inChain(env, Identity(rows[i].Project, rows[i].Target)) && (own == nil || earlier(rows[i], *own)) {
 			own = &rows[i]
 		}
 	}
@@ -140,25 +144,31 @@ func awaitsPerson(row Deployment, marks []confirmation) bool {
 	return false
 }
 
-// oldPending splits the older deploys an install waits for from those
-// asking a person, by the older graft's rules.
-func oldPending(dir string) (waiting, confirming []Deployment, err error) {
+// oldPending reads the older deploys for an install whose Env is env: own
+// are the identities of those it runs in; the others the older graft's
+// rules make it wait for are split into pending and those asking a person.
+func oldPending(dir, env string) (own []string, pending, confirming []Deployment, err error) {
 	rows, err := oldDeploys(dir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("checking active deployments: %w", err)
+		return nil, nil, nil, fmt.Errorf("checking active deployments: %w", err)
 	}
 	marks, err := confirmations(dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	for _, row := range othersBefore(rows) {
+	for _, row := range rows {
+		if identity := Identity(row.Project, row.Target); inChain(env, identity) {
+			own = append(own, identity)
+		}
+	}
+	for _, row := range othersBefore(rows, env) {
 		if awaitsPerson(row, marks) {
 			confirming = append(confirming, row)
 		} else {
-			waiting = append(waiting, row)
+			pending = append(pending, row)
 		}
 	}
-	return waiting, confirming, nil
+	return own, pending, confirming, nil
 }
 
 // markReplacement marks an install about to write what.

@@ -195,6 +195,7 @@ func TestInstallRecordsTheCopyOnTheHost(t *testing.T) {
 	if err := os.Chmod(filepath.Join(fakebin, "rsync"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	writeFakeSSH(t, fakebin, "", "")
 	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir, "APPDATA="+cfgDir, "XDG_CACHE_HOME="+cache, "LOCALAPPDATA="+cache, "PATH="+fakebin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if err := os.WriteFile(filepath.Join(state, "fail"), nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -236,10 +237,11 @@ func TestInstallRsyncUsesBoundedBatchSSH(t *testing.T) {
 	state, cache, cfgDir, fakebin := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	writeUserConfig(t, cfgDir, "tools: {bin_dir: "+yamlQuote(dest)+"}\ninstall: {hosts: [pc]}\n")
 	writeFile(t, filepath.Join(fakebin, "rsync"), "#!/bin/sh\n"+
-		`printf '%s\n' "$@" > "`+filepath.Join(state, "argv")+`"`+"\nexit 0\n")
+		`printf '%s\n' "$@" > "`+filepath.Join(state, "argv")+`"`+"\n"+fakeRsyncCopy(""))
 	if err := os.Chmod(filepath.Join(fakebin, "rsync"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	writeFakeSSH(t, fakebin, "", `printf '%s\n' "$@" > "`+filepath.Join(state, "ssh-argv")+`"`+"\n")
 	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir, "APPDATA="+cfgDir, "XDG_CACHE_HOME="+cache, "LOCALAPPDATA="+cache, "PATH="+fakebin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if out, code := f.graft("", "install"); code != 0 {
 		t.Fatalf("install failed: exit %d\n%s", code, out)
@@ -250,6 +252,9 @@ func TestInstallRsyncUsesBoundedBatchSSH(t *testing.T) {
 	}
 	if got := string(argv); !strings.Contains(got, "-e\nssh -o BatchMode=yes -o ConnectTimeout=10\n") {
 		t.Fatalf("rsync argv lacks bounded batch SSH: %q", got)
+	}
+	if got := readFile(t, filepath.Join(state, "ssh-argv")); !strings.HasPrefix(got, "-o\nBatchMode=yes\n-o\nConnectTimeout=10\n") || !strings.Contains(got, "\npc\n") {
+		t.Fatalf("the rename on the host is not a bounded batch SSH: %q", got)
 	}
 }
 
@@ -697,6 +702,7 @@ func TestInstallCopiesToTheUsersHosts(t *testing.T) {
 	if err := os.Chmod(filepath.Join(fake, "rsync"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	writeFakeSSH(t, fake, filepath.Join(state, "hosts")+"/$host", "")
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "install: {hosts: [pc]}\n")
 	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir, "PATH="+fake+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -738,6 +744,7 @@ func TestInstallHereDoesNotStopAtAHostDown(t *testing.T) {
 	if err := os.Chmod(filepath.Join(fake, "rsync"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	writeFakeSSH(t, fake, "", `echo "$*" >> "`+filepath.Join(state, "ssh")+`"`+"\n"+`echo "ssh: Could not resolve hostname pc" >&2; exit 255`+"\n")
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "install: {hosts: [pc]}\n")
 	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir, "PATH="+fake+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -756,6 +763,9 @@ func TestInstallHereDoesNotStopAtAHostDown(t *testing.T) {
 	}
 	if n := strings.Count(readFile(t, filepath.Join(state, "rsync")), "\n"); n != 1 {
 		t.Errorf("rsync to the host down ran %d times, want once", n)
+	}
+	if _, err := os.Stat(filepath.Join(state, "ssh")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("ssh went to the host down after rsync's ssh failed: %v", err)
 	}
 }
 
@@ -1112,4 +1122,20 @@ dir="` + root + `${dst#*:}"
 mkdir -p "$dir" || exit 1
 for s in $srcs; do cp "$s" "$dir" || exit 1; done
 `
+}
+
+// writeFakeSSH puts a stand-in ssh into dir for install's renames on a
+// host: past its own lines first, it runs the command here, as ssh runs it
+// there, with every absolute path after "-- " moved under root ("" keeps
+// them; $host in root is the host).
+func writeFakeSSH(t *testing.T, dir, root, first string) {
+	t.Helper()
+	writeFile(t, filepath.Join(dir, "ssh"), "#!/bin/sh\n"+first+
+		`while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -*) shift;; *) break;; esac; done`+"\n"+
+		`host=$1; shift`+"\n"+
+		`root="`+root+`"`+"\n"+
+		`exec sh -c "$(printf '%s' "$*" | sed "s#-- '/#-- '$root/#g; s#-- /#-- $root/#g")"`+"\n")
+	if err := os.Chmod(filepath.Join(dir, "ssh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 }

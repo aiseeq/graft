@@ -60,7 +60,7 @@ func (f *tree) lineage(p procID) []procID {
 }
 
 func (f *tree) world(dir string, self procID) world {
-	return world{dir: dir, self: self, lineage: f.lineage}
+	return world{dir: dir, self: self, lineage: f.lineage, env: os.Getenv(Env)}
 }
 
 // slotFor holds a slot of project's deploy to test owned by owner and
@@ -709,7 +709,7 @@ func TestOnlyTheOwnerReleasesOnConfirm(t *testing.T) {
 		t.Fatalf("a nested deploy took a slot of its own (held %t, %v)", inner.Held(), err)
 	}
 	installOut := &lines{}
-	inside := installOut.on("waits for a person to confirm it inside a step of deploy project /src/projectA target test\n")
+	inside := installOut.on("graft: install: the deploy to test (project /src/projectB) waits for a person to confirm it inside a step of deploy project /src/projectA target test\n")
 	var done <-chan installResult
 	err = ask(f.world(dir, nested), inner, "the deploy to test", false, out, func() error {
 		if !slot.Held() {
@@ -924,8 +924,8 @@ func TestLegacyConfirmMarkerIsPassed(t *testing.T) {
 func TestLegacyOwnMarkerIsSkippedByEnv(t *testing.T) {
 	dir, f := t.TempDir(), newTree()
 	oldMark(t, dir, oldDeployPattern, Deployment{Project: "/src/projectL", Target: "prod", Started: time.Now()})
-	w := f.world(dir, f.child(id(1), 50))
 	t.Setenv(Env, ChildIdentity("", "/src/projectL", "prod"))
+	w := f.world(dir, f.child(id(1), 50))
 	v, err := look(w)
 	if err != nil {
 		t.Fatal(err)
@@ -934,7 +934,7 @@ func TestLegacyOwnMarkerIsSkippedByEnv(t *testing.T) {
 		t.Errorf("an install inside the older deploy waits for it: %+v", v.oldWaiting)
 	}
 	t.Setenv(Env, "")
-	if v, err = look(w); err != nil {
+	if v, err = look(f.world(dir, w.self)); err != nil {
 		t.Fatal(err)
 	}
 	if len(v.oldWaiting) != 1 {
@@ -1159,5 +1159,136 @@ func TestSlotTakenBeforeTheGateIsWaitedFor(t *testing.T) {
 	}
 	if err := finished(t, done, "install")(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// transition is an older graft's deploy A running an install of this graft
+// (A in its Env) and a deploy B of this graft holding a slot, its install
+// under it: install A waits for B's slot, install B for A's older mark.
+type transition struct {
+	dir, slotB string
+	f          *tree
+	a, b       world
+	markA      func() error
+	slotEnd    func() error
+}
+
+func newTransition(t *testing.T) transition {
+	t.Helper()
+	t.Setenv(Env, "")
+	dir, f := t.TempDir(), newTree()
+	root := id(1)
+	tr := transition{dir: dir, f: f}
+	tr.markA = oldMark(t, dir, oldDeployPattern, Deployment{Project: "/src/projectA", Target: "prod", Started: time.Now()})
+	ownerB := f.child(root, 20)
+	tr.slotB, tr.slotEnd = slotFor(t, f, dir, ownerB, "/src/projectB")
+	tr.a = f.world(dir, f.child(f.child(root, 10), 11))
+	tr.a.env = ChildIdentity("", "/src/projectA", "prod")
+	tr.b = f.world(dir, f.child(ownerB, 21))
+	// A deploy of this graft still names itself in Env for an older install.
+	tr.b.env = ChildIdentity("", "/src/projectB", "test")
+	return tr
+}
+
+// TestTransitionCycleThroughAnOlderDeploy: install B goes past older deploy
+// A, whose install waits for B, and says so; install A then still waits for
+// B's slot until it ends. An older deploy whose install does not wait is
+// waited for.
+func TestTransitionCycleThroughAnOlderDeploy(t *testing.T) {
+	tr := newTransition(t)
+	installA := &iwaitNote{w: tr.a, what: "/bin/toolA"}
+	vA, err := look(tr.a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(vA.blockers); !slices.Equal(got, []string{"/src/projectB"}) {
+		t.Fatalf("install A waits for %q, want B's slot", got)
+	}
+	if err := installA.publish(vA.foreign, false); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = installA.drop() })
+
+	// Install B waiting names A in its note: install A sees the cycle too.
+	vB, err := look(tr.b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installB := &iwaitNote{w: tr.b, what: "/bin/toolB"}
+	if err := installB.publish(vB.foreign, false); err != nil {
+		t.Fatal(err)
+	}
+	if vA, err = look(tr.a); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(vA.cycled); !slices.Equal(got, []string{"/src/projectB"}) || len(vA.blockers) != 0 {
+		t.Errorf("install A: cycled = %q, blockers = %q; want B gone past while B's install waits for A", got, names(vA.blockers))
+	}
+	if err := installB.drop(); err != nil {
+		t.Fatal(err)
+	}
+
+	out := &lines{}
+	release := finished(t, startInstall(t.Context(), tr.b, out, "/bin/toolB"), "install B")
+	if !strings.Contains(out.String(), "graft: install: not waiting for deploy: project /src/projectA target prod: its install waits for this deploy\n") {
+		t.Errorf("install B does not say why it goes past A:\n%s", out)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+
+	stillA := &lines{}
+	waitingB := stillA.on("graft: install: waiting for deploy: project /src/projectB target test\n")
+	doneA := startInstall(t.Context(), tr.a, stillA, "/bin/toolA")
+	await(t, waitingB, "install A's wait for B")
+	notYet(t, doneA, "install A wrote under B's running steps")
+	if err := tr.slotEnd(); err != nil {
+		t.Fatal(err)
+	}
+	if err := finished(t, doneA, "install A")(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := installA.drop(); err != nil {
+		t.Fatal(err)
+	}
+	if vB, err = look(tr.b); err != nil {
+		t.Fatal(err)
+	}
+	if len(vB.oldWaiting) != 1 || len(vB.oldCycled) != 0 {
+		t.Errorf("waiting = %+v, cycled = %+v; want A waited for once its install is gone", vB.oldWaiting, vB.oldCycled)
+	}
+}
+
+// TestTransitionChainsInstallingAtOnce: both installs run at once, in either
+// order; each deploy ends after its install, and both get through.
+func TestTransitionChainsInstallingAtOnce(t *testing.T) {
+	for range 5 {
+		tr := newTransition(t)
+		type result struct {
+			name string
+			installResult
+		}
+		results := make(chan result, 2)
+		for name, w := range map[string]world{"A": tr.a, "B": tr.b} {
+			go func() {
+				release, err := waitForOthers(t.Context(), w, time.Minute, io.Discard, "/bin/tool"+name, nil)
+				results <- result{name, installResult{release, err}}
+			}()
+		}
+		ends := map[string]func() error{"A": tr.markA, "B": tr.slotEnd}
+		for range 2 {
+			select {
+			case r := <-results:
+				if r.err != nil {
+					t.Fatalf("install %s: %v", r.name, r.err)
+				}
+				if err := errors.Join(r.release(), ends[r.name]()); err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(hang):
+				t.Fatal("the installs of the older and the newer deploy stand on each other")
+			}
+		}
 	}
 }

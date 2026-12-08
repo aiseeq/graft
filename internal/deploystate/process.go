@@ -29,6 +29,8 @@ type world struct {
 	// its pid is another process now. An ancestry it cannot read to the end
 	// stops there: a holder not found in it counts as another chain's.
 	lineage func(p procID) []procID
+	// env is Env of this process: the older graft's deploys it runs in.
+	env string
 }
 
 func realWorld() (world, error) {
@@ -40,7 +42,7 @@ func realWorld() (world, error) {
 	if err != nil {
 		return world{}, fmt.Errorf("reading this process: %w", err)
 	}
-	return world{dir: dir, self: self, lineage: procLineage}, nil
+	return world{dir: dir, self: self, lineage: procLineage, env: os.Getenv(Env)}, nil
 }
 
 func processID(pid int) (procID, error) {

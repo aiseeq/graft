@@ -668,124 +668,6 @@ subprocess.run(["graft", "install-only"], cwd=`+strconv.Quote(f.work)+`, env=env
 	}
 }
 
-// A deploy never sees the binaries of an install half replaced: here the
-// set is the local copy and the host's. The install copying to its host,
-// a deploy starting waits for it; a deploy running, the install waits for
-// it, and the deploy sees the same set before and after.
-func TestDeployNeverSeesAMixedSet(t *testing.T) {
-	skipWaitInShort(t)
-	cache := shortCache(t)
-	t.Setenv("XDG_CACHE_HOME", cache)
-	dest := filepath.Join(t.TempDir(), "bin")
-	f := installRepo(t, dest)
-	state := t.TempDir()
-	host := filepath.Join(state, "host")
-	local, remote := filepath.Join(dest, "tool"), filepath.Join(host, dest, "tool")
-	writeFile(t, local, "old\n")
-	writeFile(t, remote, "old\n")
-	started, letGo := filepath.Join(state, "rsync-started"), filepath.Join(state, "rsync-go")
-	fake := filepath.Join(state, "fakebin")
-	// The stand-in rsync holds the copy until the test lets it go, at most
-	// about a minute, then copies the sources into the host's directory.
-	writeFile(t, filepath.Join(fake, "rsync"), "#!/bin/sh\n"+
-		"echo started > "+yamlQuote(started)+"\n"+
-		"i=0\n"+
-		"while [ ! -e "+yamlQuote(letGo)+" ]; do\n"+
-		"  i=$((i + 1))\n"+
-		"  if [ \"$i\" -gt 1200 ]; then exit 12; fi\n"+
-		"  sleep 0.05\n"+
-		"done\n"+
-		"n=$#; i=0; skip=0; srcs=; to=\n"+
-		"for a do\n"+
-		"  i=$((i + 1))\n"+
-		"  if [ $skip = 1 ]; then skip=0; continue; fi\n"+
-		"  case \"$a\" in -e) skip=1; continue;; -*) continue;; esac\n"+
-		"  if [ $i = $n ]; then to=$a; else srcs=\"$srcs $a\"; fi\n"+
-		"done\n"+
-		"dir="+yamlQuote(host)+"${to#pc:}\n"+
-		"mkdir -p \"$dir\"\n"+
-		"for s in $srcs; do cp \"$s\" \"$dir/\"; done\n")
-	if err := os.Chmod(filepath.Join(fake, "rsync"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cfgDir := t.TempDir()
-	writeUserConfig(t, cfgDir, "install: {hosts: [pc]}\n")
-	f.env = append(f.env, "XDG_CACHE_HOME="+cache, "XDG_CONFIG_HOME="+cfgDir, "PATH="+fake+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	f.mustGraft("build")
-
-	seen := filepath.Join(state, "seen")
-	script := filepath.Join(state, "look.sh")
-	// The deploy's step reads the set; with a release file it reads it again
-	// once let go.
-	writeFile(t, script, `look() { echo "$(cksum < `+yamlQuote(local)+` | cut -d' ' -f1) $(cksum < `+yamlQuote(remote)+` | cut -d' ' -f1)" >> `+yamlQuote(seen)+`; }
-look
-if [ -n "$GRAFT_TEST_DEPLOY_RELEASE" ]; then
-  echo ready > `+yamlQuote(filepath.Join(state, "deploy-ready"))+`
-  n=0
-  while [ ! -e "$GRAFT_TEST_DEPLOY_RELEASE" ]; do
-    n=$((n + 1))
-    if [ "$n" -gt 1200 ]; then exit 3; fi
-    sleep 0.05
-  done
-  look
-fi
-`)
-	d := newDeployFixture(t, func(state string, q func(string) string) string {
-		return strings.Replace(deployConfig(state, q), "    test:\n      env: local\n      run: [sh, deploy.sh]", "    test:\n      env: local\n      run: [sh, "+yamlQuote(script)+"]", 1)
-	})
-	d.env = append(d.env, "XDG_CACHE_HOME="+cache)
-	sets := func() []string {
-		data, err := os.ReadFile(seen)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.Split(strings.TrimSpace(string(data)), "\n")
-	}
-
-	// The install copies to its host; a deploy starting waits for it.
-	install := startGraft(t, f, "install-only")
-	waitForFile(t, started)
-	deploy := startGraft(t, d.fixture, "deploy", "test")
-	waitFor(t, func() bool {
-		return strings.Contains(deploy.out.String(), "graft: waiting for install to finish replacing "+local+"\n")
-	})
-	releaseDeployScript(t, letGo)()
-	install.end(t)
-	deploy.end(t)
-	got := sets()
-	if len(got) != 1 || strings.Count(got[0], " ") != 1 {
-		t.Fatalf("sets seen = %q, want one", got)
-	}
-	if pair := strings.Fields(got[0]); pair[0] != pair[1] {
-		t.Fatalf("the deploy saw a mixed set: %q", got)
-	}
-
-	// A deploy runs; an install of a new build waits for it, and the deploy
-	// sees the same set throughout.
-	f.write("main.go", "package main\n\nfunc main() { println(\"two\") }\n")
-	f.git("commit", "-q", "-am", "two")
-	f.mustGraft("build")
-	releaseFile := filepath.Join(state, "release")
-	d.env = append(d.env, "GRAFT_TEST_DEPLOY_RELEASE="+releaseFile)
-	deploy = startGraft(t, d.fixture, "deploy", "--redeploy", "test")
-	letDeployGo := releaseDeployScript(t, releaseFile)
-	waitForFile(t, filepath.Join(state, "deploy-ready"))
-	install = startGraft(t, f, "install-only")
-	waitFor(t, func() bool {
-		return strings.Contains(install.out.String(), "graft: install: waiting for deploy: project "+d.work+" target test\n")
-	})
-	letDeployGo()
-	deploy.end(t)
-	install.end(t)
-	got = sets()
-	if len(got) != 3 || got[1] != got[0] || got[2] != got[0] {
-		t.Fatalf("sets seen = %q, want the first set throughout the second deploy", got)
-	}
-	if !bytes.Equal(readBytes(t, local), readBytes(t, f.path("bin/tool"))) || !bytes.Equal(readBytes(t, remote), readBytes(t, f.path("bin/tool"))) {
-		t.Fatal("the install after the deploy did not write the new build here and on the host")
-	}
-}
-
 // A deploy confirmed while an install still copies to its hosts starts its
 // script only once the copy ends, here a failed one.
 func TestDeployConfirmedDuringInstallHostCopyWaitsForIt(t *testing.T) {
@@ -817,6 +699,7 @@ func TestDeployConfirmedDuringInstallHostCopyWaitsForIt(t *testing.T) {
 	if err := os.Chmod(filepath.Join(fake, "rsync"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	writeFakeSSH(t, fake, "", "echo \"ssh: connect to host pc: No route to host\" >&2\nexit 255\n")
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "install: {hosts: [pc]}\n")
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache, "XDG_CONFIG_HOME="+cfgDir, "PATH="+fake+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))

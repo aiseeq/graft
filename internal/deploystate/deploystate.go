@@ -8,7 +8,9 @@
 // while its steps run (Slot). iwait.*.reserve: an install waiting for slots
 // names the slots it waits for; an install inside a deploy goes past a slot
 // whose own waiting install waits, through such installs, for this deploy,
-// since that one cannot move before this one ends. A process is in a deploy
+// since that one cannot move before this one ends. A deploy of the graft
+// before the slots takes part as well: an install in it names it from Env
+// in its note. A process is in a deploy
 // when the slot's owner is the process or one of its ancestors.
 package deploystate
 
@@ -66,11 +68,14 @@ type slotRow struct {
 func (s slotRow) describe() string { return fmt.Sprintf("project %s target %s", s.Project, s.Target) }
 
 // iwaitData is an install waiting for slots: Waits are the other deploys'
-// slots it has not gone past by itself, Gate that it waits for the gate.
+// slots it has not gone past by itself, and the older graft's deploys by
+// oldNode; Old names the older deploys it runs in (Env); Gate that it waits
+// for the gate.
 type iwaitData struct {
 	Proc  procID   `json:"proc"`
 	What  string   `json:"what"`
 	Waits []string `json:"waits"`
+	Old   []string `json:"old,omitempty"`
 	Gate  bool     `json:"gate"`
 }
 
@@ -391,14 +396,16 @@ type view struct {
 	// blockers are other deploys' slots the install waits for; cycled
 	// those whose own waiting install waits for this install's deploy.
 	blockers, cycled []slotRow
-	// foreign names every other deploy's slot.
+	// foreign names every other deploy's slot and, by oldNode, every older
+	// deploy the install would wait for: the waits of its note.
 	foreign []string
 	// asking are deploys asking a person with no slot held; inside maps a
 	// blocker's slot to what asks a person within it.
 	asking []string
 	inside map[string][]string
-	// oldWaiting and oldConfirming are an older graft's deploys.
-	oldWaiting, oldConfirming []Deployment
+	// oldWaiting, oldCycled and oldConfirming are an older graft's deploys,
+	// sorted as blockers, cycled and asking.
+	oldWaiting, oldCycled, oldConfirming []Deployment
 }
 
 func look(w world) (view, error) {
@@ -415,30 +422,22 @@ func look(w world) (view, error) {
 		return view{}, err
 	}
 	var v view
-	if v.oldWaiting, v.oldConfirming, err = oldPending(w.dir); err != nil {
+	oldOwn, oldPend, oldConfirming, err := oldPending(w.dir, w.env)
+	if err != nil {
 		return view{}, err
 	}
+	v.oldConfirming = oldConfirming
 	own := map[string]bool{}
 	for _, s := range slots {
 		if w.descends(w.self, s.Owner) {
 			own[s.name] = true
 		}
 	}
-	// edges: a slot to the slots that a waiting install run under it waits
-	// for. Only an install that waits is an edge: it cannot get past the
-	// gate while this install writes, so its deploy stands meanwhile.
-	edges := map[string][]string{}
-	for _, k := range iwaits {
-		if k.Proc == w.self {
-			continue
-		}
-		lineage := w.lineage(k.Proc)
-		for _, s := range slots {
-			if s.Owner.PID != 0 && slices.Contains(lineage, s.Owner) {
-				edges[s.name] = append(edges[s.name], k.Waits...)
-			}
-		}
+	// An older deploy has no owner process: an install runs in it by Env.
+	for _, identity := range oldOwn {
+		own[oldNode(identity)] = true
 	}
+	edges := waitEdges(w, slots, iwaits)
 	for _, s := range slots {
 		if own[s.name] {
 			continue
@@ -451,8 +450,41 @@ func look(w world) (view, error) {
 			v.blockers = append(v.blockers, s)
 		}
 	}
+	for _, d := range oldPend {
+		node := oldNode(Identity(d.Project, d.Target))
+		v.foreign = append(v.foreign, node)
+		if reaches(edges, node, own) {
+			v.oldCycled = append(v.oldCycled, d)
+		} else {
+			v.oldWaiting = append(v.oldWaiting, d)
+		}
+	}
 	v.asking, v.inside = asking(w, slots, own, asks)
 	return v, nil
+}
+
+// waitEdges leads from a deploy to what a waiting install run in it waits
+// for: from a slot whose owner the install descends from, and from an older
+// deploy named in the install's Env. Only an install that waits is an edge:
+// it cannot get past the gate while this install writes, so its deploy
+// stands meanwhile.
+func waitEdges(w world, slots []slotRow, iwaits []iwaitData) map[string][]string {
+	edges := map[string][]string{}
+	for _, k := range iwaits {
+		if k.Proc == w.self {
+			continue
+		}
+		lineage := w.lineage(k.Proc)
+		for _, s := range slots {
+			if s.Owner.PID != 0 && slices.Contains(lineage, s.Owner) {
+				edges[s.name] = append(edges[s.name], k.Waits...)
+			}
+		}
+		for _, identity := range k.Old {
+			edges[oldNode(identity)] = append(edges[oldNode(identity)], k.Waits...)
+		}
+	}
+	return edges
 }
 
 // asking sorts the confirmations: a deploy asking with no slot held, and
@@ -471,7 +503,12 @@ func asking(w world, slots []slotRow, own map[string]bool, asks []askData) (outs
 		case in == nil && a.Project != "":
 			outside = append(outside, fmt.Sprintf("project %s target %s", a.Project, a.Target))
 		case in != nil && !own[in.name]:
-			inside[in.name] = append(inside[in.name], a.What)
+			what := a.What
+			if a.Project != "" {
+				// A deploy nested in the slot's: its own project.
+				what = fmt.Sprintf("%s (project %s)", a.What, a.Project)
+			}
+			inside[in.name] = append(inside[in.name], what)
 		}
 	}
 	return outside, inside
@@ -524,7 +561,11 @@ type iwaitNote struct {
 
 func (n *iwaitNote) publish(waits []string, gate bool) error {
 	waits = sortedUnique(slices.Clone(waits))
-	data, err := json.Marshal(iwaitData{Proc: n.w.self, What: n.what, Waits: waits, Gate: gate})
+	var chain []string
+	if n.w.env != "" {
+		chain = strings.Split(n.w.env, ",")
+	}
+	data, err := json.Marshal(iwaitData{Proc: n.w.self, What: n.what, Waits: waits, Old: chain, Gate: gate})
 	if err != nil {
 		return fmt.Errorf("encoding the install wait note: %w", err)
 	}
@@ -573,6 +614,9 @@ func (r *reporter) passed(v view) {
 	for _, s := range v.cycled {
 		cycled = append(cycled, s.describe())
 	}
+	for _, d := range v.oldCycled {
+		cycled = append(cycled, fmt.Sprintf("project %s target %s", d.Project, d.Target))
+	}
 	if names := strings.Join(sortedUnique(cycled), "; "); names != "" && names != r.cycled {
 		fmt.Fprintf(r.stderr, "graft: install: not waiting for deploy: %s: its install waits for this deploy\n", names)
 		r.cycled = names
@@ -593,7 +637,7 @@ func (r *reporter) wait(v view) {
 	var inside []string
 	for _, s := range v.blockers {
 		for _, what := range sortedUnique(v.inside[s.name]) {
-			inside = append(inside, fmt.Sprintf("%s (%s) waits for a person to confirm it inside a step of deploy %s", what, s.name, s.describe()))
+			inside = append(inside, fmt.Sprintf("%s waits for a person to confirm it inside a step of deploy %s", what, s.describe()))
 		}
 	}
 	if line := strings.Join(inside, "; "); line != "" && line != r.insideLine {
