@@ -1253,70 +1253,124 @@ func (a *App) restoreVersion(repo *gitx.Repo, backup *version.Backup, start head
 // A place another writer changed since keeps that change, and one line says
 // so; a place that already holds what would go back needs nothing.
 func (a *App) takeBackVersionFiles(repo *gitx.Repo, backup *version.Backup) error {
-	live, err := liveEntries(repo)
+	err := a.withLiveIndex(repo, func(locked *gitx.Repo) (bool, error) {
+		live, err := liveEntries(locked)
+		if err != nil {
+			return false, err
+		}
+		if a.inIndexLock != nil {
+			if err := a.inIndexLock(repo); err != nil {
+				return false, err
+			}
+		}
+		var add []string
+		var index strings.Builder
+		for _, path := range backup.Paths() {
+			staged, err := a.takeBackVersionFile(locked, backup, path, live[path])
+			if err != nil {
+				return false, err
+			}
+			switch {
+			case staged == stageByAdd:
+				add = append(add, path)
+			case staged != "":
+				index.WriteString(staged)
+			}
+		}
+		if len(add) > 0 {
+			if _, err := locked.Git(append([]string{"add", "--"}, add...)...); err != nil {
+				return false, fmt.Errorf("re-staging restored version files: %w", err)
+			}
+		}
+		if index.Len() > 0 {
+			if _, err := locked.GitInput(strings.NewReader(index.String()), nil, "update-index", "-z", "--index-info"); err != nil {
+				return false, fmt.Errorf("re-staging restored version files: %w", err)
+			}
+		}
+		return len(add) > 0 || index.Len() > 0, nil
+	})
+	var held *indexLockedError
+	if errors.As(err, &held) {
+		return fmt.Errorf("restoring version files: %w; the bump stays in the work tree and the index", err)
+	}
 	if err != nil {
 		return fmt.Errorf("restoring version files: %w", err)
 	}
-	var restore, add []string
-	var index strings.Builder
-	for _, path := range backup.Paths() {
-		saved, written, _ := backup.File(path)
-		now, err := os.ReadFile(filepath.Join(repo.Root, filepath.FromSlash(path)))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("restoring version files: %w", err)
-		}
-		var kept []string
-		treeBack := err == nil && bytes.Equal(now, saved)
-		switch {
-		case treeBack:
-		case err == nil && bytes.Equal(now, written):
-			restore, treeBack = append(restore, path), true
-		default:
-			kept = append(kept, "the work tree")
-		}
-		// Without a staged entry the bump never reached the index.
-		if staged, ok := backup.Staged[path]; ok {
-			switch {
-			case live[path] == staged && treeBack:
-				add = append(add, path)
-			case live[path] == staged:
-				mode, _, _ := strings.Cut(staged, " ")
-				blob, err := repo.GitInput(bytes.NewReader(saved), nil, "hash-object", "-w", "--stdin", "--path="+path)
-				if err != nil {
-					return fmt.Errorf("restoring version files: %w", err)
-				}
-				fmt.Fprintf(&index, "%s %s\t%s\x00", mode, strings.TrimSpace(blob), path)
-			default:
-				blob, err := repo.GitInput(bytes.NewReader(saved), nil, "hash-object", "--stdin", "--path="+path)
-				if _, liveBlob, _ := strings.Cut(live[path], " "); err != nil || liveBlob != strings.TrimSpace(blob) {
-					kept = append(kept, "the index")
-				}
-			}
-		}
-		if len(kept) > 0 {
-			verb := "keeps"
-			if len(kept) > 1 {
-				verb = "keep"
-			}
-			fmt.Fprintf(a.Stderr, "graft: %s: the bump was not taken back, %s %s another change made meanwhile; left as it is\n", oneLinePath(path), strings.Join(kept, " and "), verb)
-		}
-	}
-	if len(restore) > 0 {
-		if err := backup.Restore(restore...); err != nil {
-			return fmt.Errorf("restoring version files: %w", err)
-		}
-	}
-	if len(add) > 0 {
-		if _, err := repo.Git(append([]string{"add", "--"}, add...)...); err != nil {
-			return fmt.Errorf("re-staging restored version files: %w", err)
-		}
-	}
-	if index.Len() > 0 {
-		if _, err := repo.GitInput(strings.NewReader(index.String()), nil, "update-index", "-z", "--index-info"); err != nil {
-			return fmt.Errorf("re-staging restored version files: %w", err)
-		}
-	}
 	return nil
+}
+
+// stageByAdd asks for a path to be staged from the work tree.
+const stageByAdd = "add"
+
+// takeBackVersionFile takes the bump back from path: in the work tree where
+// the file still holds it, and says how the index takes it back: stageByAdd,
+// an --index-info line, or "" for nothing. live is the path's index entry.
+// A place another writer changed keeps the change, and one line says so.
+func (a *App) takeBackVersionFile(locked *gitx.Repo, backup *version.Backup, path, live string) (string, error) {
+	saved, written, _ := backup.File(path)
+	treeBack, err := a.takeBackWorkTreeFile(locked.Root, path, saved, written)
+	if err != nil {
+		return "", err
+	}
+	var kept []string
+	if !treeBack {
+		kept = append(kept, "the work tree")
+	}
+	var stage string
+	// Without a staged entry the bump never reached the index.
+	if staged, ok := backup.Staged[path]; ok {
+		switch {
+		case live == staged && treeBack:
+			stage = stageByAdd
+		case live == staged:
+			mode, _, _ := strings.Cut(staged, " ")
+			blob, err := locked.GitInput(bytes.NewReader(saved), nil, "hash-object", "-w", "--stdin", "--path="+path)
+			if err != nil {
+				return "", err
+			}
+			stage = fmt.Sprintf("%s %s\t%s\x00", mode, strings.TrimSpace(blob), path)
+		default:
+			blob, err := locked.GitInput(bytes.NewReader(saved), nil, "hash-object", "--stdin", "--path="+path)
+			if _, liveBlob, _ := strings.Cut(live, " "); err != nil || liveBlob != strings.TrimSpace(blob) {
+				kept = append(kept, "the index")
+			}
+		}
+	}
+	if len(kept) > 0 {
+		verb := "keeps"
+		if len(kept) > 1 {
+			verb = "keep"
+		}
+		fmt.Fprintf(a.Stderr, "graft: %s: the bump was not taken back, %s %s another change made meanwhile; left as it is\n", oneLinePath(path), strings.Join(kept, " and "), verb)
+	}
+	return stage, nil
+}
+
+// takeBackWorkTreeFile puts saved back over the work tree file at path if it
+// still holds written, what the bump wrote; it says whether the file now
+// holds saved. A version target that is a symbolic link is written through.
+func (a *App) takeBackWorkTreeFile(root, path string, saved, written []byte) (bool, error) {
+	full := filepath.Join(root, filepath.FromSlash(path))
+	now, err := os.ReadFile(full)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", path, err)
+	}
+	if bytes.Equal(now, saved) {
+		return true, nil
+	}
+	if target, err := filepath.EvalSymlinks(full); err == nil {
+		full = target
+	}
+	info, err := os.Stat(full)
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", path, err)
+	}
+	return a.swapWorkTreeFile(path, full, saved, info.Mode().Perm(), func(now []byte) (bool, error) {
+		return bytes.Equal(now, written), nil
+	})
 }
 
 // rebaseVersionFiles carries the backup from one commit to another. Commits

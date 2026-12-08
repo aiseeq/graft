@@ -56,7 +56,13 @@ type App struct {
 	afterLightTree func(*gitx.Repo, string) error
 	// beforeLightRef is a deterministic seam for HEAD races at ref update.
 	beforeLightRef func(*gitx.Repo) error
-	beforeOpen     func()
+	// inIndexLock is a deterministic seam for another git acting while graft
+	// holds the index lock, its entries read and not yet written.
+	inIndexLock func(*gitx.Repo) error
+	// beforeWorkTreeSwap is a deterministic seam for another writer acting
+	// on a work tree file graft is about to compare and replace.
+	beforeWorkTreeSwap func(path string)
+	beforeOpen         func()
 }
 
 // lockFile is the lock's name inside the common git directory, shared by all

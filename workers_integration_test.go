@@ -224,6 +224,30 @@ func TestWorkerTrailersOfCarriedOverWork(t *testing.T) {
 	}
 }
 
+// TestWorkerTrailersOfAmendedCarriedOverWork: an amend that stages a file,
+// unstaged until then, as a finished job of another worktree left it names
+// the job's models, as a commit does: the amend counts what it stages.
+func TestWorkerTrailersOfAmendedCarriedOverWork(t *testing.T) {
+	f := workerRepo(t, "none")
+	job := filepath.Join(f.base, "job")
+	f.git("worktree", "add", "-q", "-b", "w/job", job, "main")
+	writeFile(t, filepath.Join(job, "c.txt"), "new by the job\n")
+	finishJob(t, f, map[string]any{"id": "job1", "models": []string{"vendor/model-a"}, "client": "cli", "dir": job, "finished": true})
+	f.write("a.txt", "by the master\n")
+	f.mustGraft("commit", "-m", "feat: the master's own")
+	if got := f.workers("HEAD"); got != "" {
+		t.Fatalf("the master's own work, trailers %q", got)
+	}
+	f.write("c.txt", "new by the job\n")
+	out := f.mustGraft("amend")
+	if got := f.workers("HEAD"); got != "vendor/model-a" || !strings.Contains(out, "as the finished job job1 left them") {
+		t.Errorf("the job's work amended in, trailers %q\n%s", got, out)
+	}
+	if got := f.git("show", "HEAD:c.txt"); got != "new by the job" {
+		t.Errorf("amended c.txt = %q", got)
+	}
+}
+
 func TestWorkerTrailersIgnoreFinishedFileListsMatchingTrunk(t *testing.T) {
 	f := workerRepo(t, "none")
 	f.write("x.txt", "old trunk content\n")

@@ -248,6 +248,40 @@ func TestTaskCacheRefusesSideEffects(t *testing.T) {
 	}
 }
 
+// TestTaskCacheInTheMessageGate: the gate of a release commit, the gate
+// that gets a commit message since a commit runs none, skips a check that
+// passed on the tree being released; a task that reads the commit message
+// runs for each new message.
+func TestTaskCacheInTheMessageGate(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out.txt")
+	f, _ := statsRepo(t, "cache_exclude: [VERSION, notes.txt]\ngate:\n  - task: verify\n  - task: message\ntasks:\n"+
+		"  verify:\n    cache: tree\n    run: ["+helperStep("append", out, "verify")+"]\n"+
+		"  message:\n    cache: tree\n    run: ["+helperStep("copyenv", "GRAFT_COMMIT_MESSAGE_FILE", out+".msg")+"]\n")
+	releasable(t, f)
+	f.mustGraft("verify")
+	got := f.mustGraft("release", "--patch")
+	if !strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
+		t.Errorf("first release:\n%s", got)
+	}
+	if data, _ := os.ReadFile(out + ".msg"); !strings.Contains(string(data), "chore(release): v0.1.1") {
+		t.Errorf("message saw %q", data)
+	}
+	// A release needs new work: a change the cache leaves out of the tree.
+	f.write("notes.txt", "n\n")
+	f.mustPlainCommit("docs: notes")
+	f.git("push", "-q", "origin", "main")
+	got = f.mustGraft("release", "--patch")
+	if !strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
+		t.Errorf("second release, a new message on the same tree:\n%s", got)
+	}
+	if data, _ := os.ReadFile(out); string(data) != "verify\n" {
+		t.Errorf("verify ran %q", data)
+	}
+	if data, _ := os.ReadFile(out + ".msg"); !strings.Contains(string(data), "chore(release): v0.1.2") {
+		t.Errorf("message saw %q", data)
+	}
+}
+
 func TestLightTaskCacheInTheGate(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out.txt")
 	f, _ := statsRepo(t, "gate:\n  - task: verify\ntasks:\n"+

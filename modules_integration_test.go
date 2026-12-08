@@ -237,6 +237,68 @@ func TestLightCommitLeavesModulesAtTheirStagedVersions(t *testing.T) {
 	}
 }
 
+// TestGateRaisesOwnModulesToTheirLatest: the gate, where raising lives since
+// a commit no longer raises, raises the own modules of every go.mod to their
+// latest, a tagged one and an untagged one to its newest pseudo-version, and
+// tidies go.sum; a foreign module and a replaced one stay. The raise is left
+// in the work tree for the next commit. At the latest already, a gate says
+// nothing and changes nothing.
+func TestGateRaisesOwnModulesToTheirLatest(t *testing.T) {
+	skipGoToolchainInShort(t)
+	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
+	statusBefore := f.git("status", "--porcelain", "--untracked-files=all")
+	filesBefore := map[string]string{}
+	for _, path := range []string{"main.go", "app.yaml", ".graft.yaml"} {
+		filesBefore[path] = f.read(path)
+	}
+	out, code := f.graft("", "gate")
+	if code != 0 {
+		t.Fatalf("gate: exit %d\n%s", code, out)
+	}
+	for _, want := range []string{
+		"graft: go.mod: raised modules: " + ownLib + " v0.1.0 -> v0.2.0, " + ownUntagged + " " + oldPseudo + " -> " + newPseudo,
+		"graft: tool/go.mod: raised modules: " + ownLib + " v0.1.0 -> v0.2.0",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	root := f.read("go.mod")
+	for module, want := range map[string]string{ownLib: "v0.2.0", ownUntagged: newPseudo, otherDep: "v1.0.0", ownLocal: "v0.0.0-00010101000000-000000000000"} {
+		if line := requireLine(t, root, module); !strings.HasSuffix(line, " "+want) {
+			t.Errorf("raised go.mod: %q, want %s", line, want)
+		}
+	}
+	if !strings.Contains(root, "replace "+ownLocal+" => ./local") {
+		t.Errorf("the replace is gone:\n%s", root)
+	}
+	if line := requireLine(t, f.read("tool/go.mod"), ownLib); !strings.HasSuffix(line, " v0.2.0") {
+		t.Errorf("raised tool/go.mod: %q", line)
+	}
+	sum := f.read("go.sum")
+	if !strings.Contains(sum, ownLib+" v0.2.0 ") || strings.Contains(sum, ownLib+" v0.1.0 ") {
+		t.Errorf("go.sum is not tidied to v0.2.0:\n%s", sum)
+	}
+	if after := f.git("status", "--porcelain", "--untracked-files=all"); after != statusBefore {
+		t.Errorf("the gate changed the tree's file list:\nbefore\n%s\nafter\n%s", statusBefore, after)
+	}
+	for _, path := range []string{"main.go", "app.yaml", ".graft.yaml"} {
+		if got := f.read(path); got != filesBefore[path] {
+			t.Errorf("the gate changed %s beyond the module files", path)
+		}
+	}
+
+	// At the latest already: nothing to say, nothing changes.
+	before := f.read("go.mod") + f.read("go.sum") + f.read("tool/go.mod")
+	out = f.mustGraft("gate")
+	if strings.Contains(out, " -> ") {
+		t.Errorf("raised again:\n%s", out)
+	}
+	if after := f.read("go.mod") + f.read("go.sum") + f.read("tool/go.mod"); after != before {
+		t.Errorf("a gate at the latest changed the module files")
+	}
+}
+
 // TestGateRaisesOwnModules: graft gate run by hand checks what a commit
 // would: the own modules at their latest, left raised in the work tree.
 func TestGateRaisesOwnModules(t *testing.T) {
@@ -657,6 +719,7 @@ gate: []
 	}
 	oldLock := f.read("package-lock.json")
 	originalPackage := f.read("package.json")
+	newCommit := strings.TrimSpace(f.run(f.base, "git", "--git-dir="+dep, "rev-parse", "refs/tags/v0.2.0^{commit}"))
 	if oldLock == "" {
 		t.Fatalf("initial lock does not pin the old release: %s", oldLock)
 	}
@@ -673,6 +736,21 @@ gate: []
 	lock := f.read("package-lock.json")
 	if lock != oldLock {
 		t.Errorf("light commit changed package-lock.json:\n%s", lock)
+	}
+	// The gate, where raising lives since a commit no longer raises, raises
+	// the pinned tag and the lock with it.
+	out, code = f.graft("", "gate")
+	if code != 0 {
+		t.Fatalf("gate: exit %d\n%s", code, out)
+	}
+	if got, want := f.read("package.json"), strings.Replace(originalPackage, "#v0.1.0", "#v0.2.0", 1); got != want {
+		t.Errorf("package.json changed beyond the raised tag:\n%s", got)
+	}
+	if !strings.Contains(out, "graft: package.json: @scope/shared v0.1.0 -> v0.2.0") {
+		t.Errorf("raise was not logged:\n%s", out)
+	}
+	if lock := f.read("package-lock.json"); !strings.Contains(lock, newCommit) {
+		t.Errorf("lock does not resolve the new commit %s:\n%s", newCommit, lock)
 	}
 	for _, unchanged := range []string{"git+ssh://git@example.org/other/dep.git#v0.1.0", "git+ssh://git@example.org/projectA/dep.git#main"} {
 		if !strings.Contains(f.read("package.json"), unchanged) {

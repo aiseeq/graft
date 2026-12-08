@@ -263,37 +263,46 @@ func (a *App) takeCommitPaths(repo *gitx.Repo, snap lightTree) {
 		}
 		want[p.path] = stagedEntry{before: before, after: p.mode + " " + p.next}
 	}
-	live, err := liveEntries(repo)
-	var input strings.Builder
-	for path, entry := range want {
-		switch {
-		case err != nil:
-		case live[path] == entry.before && entry.after != "":
-			fmt.Fprintf(&input, "%s\t%s\x00", entry.after, path)
-		case live[path] == entry.before:
-			_, blob, _ := strings.Cut(entry.before, " ")
-			fmt.Fprintf(&input, "0 %s\t%s\x00", strings.Repeat("0", len(blob)), path)
-		default:
-			kept[path] = append(kept[path], "the index")
+	indexErr := a.withLiveIndex(repo, func(locked *gitx.Repo) (bool, error) {
+		live, err := liveEntries(locked)
+		if err != nil {
+			return false, err
 		}
-	}
-	if err == nil && input.Len() > 0 {
-		_, err = repo.GitInput(strings.NewReader(input.String()), nil, "update-index", "-z", "--index-info")
-	}
-	if err != nil {
-		a.warn("the commit is made, but its paths were not staged over it: %v", err)
+		if a.inIndexLock != nil {
+			if err := a.inIndexLock(repo); err != nil {
+				return false, err
+			}
+		}
+		var input strings.Builder
+		for path, entry := range want {
+			switch {
+			case live[path] == entry.before && entry.after != "":
+				fmt.Fprintf(&input, "%s\t%s\x00", entry.after, path)
+			case live[path] == entry.before:
+				_, blob, _ := strings.Cut(entry.before, " ")
+				fmt.Fprintf(&input, "0 %s\t%s\x00", strings.Repeat("0", len(blob)), path)
+			default:
+				kept[path] = append(kept[path], "the index")
+			}
+		}
+		if input.Len() == 0 {
+			return false, nil
+		}
+		if _, err := locked.GitInput(strings.NewReader(input.String()), nil, "update-index", "-z", "--index-info"); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+	if indexErr != nil {
+		a.warn("the commit is made, but its paths were not staged over it, the index is left as it was: %v", indexErr)
 	}
 	for _, p := range snap.own {
-		same, err := workTreeHolds(repo, p.path, p.base)
+		replaced, err := a.replaceOwnFile(repo, p)
 		switch {
 		case err != nil:
 			kept[p.path] = append(kept[p.path], fmt.Sprintf("the work tree (%v)", err))
-		case !same:
+		case !replaced:
 			kept[p.path] = append(kept[p.path], "the work tree")
-		default:
-			if err := writeOwnFile(repo, p); err != nil {
-				kept[p.path] = append(kept[p.path], fmt.Sprintf("the work tree (%v)", err))
-			}
 		}
 		if len(kept[p.path]) > 0 {
 			verb := "keeps"
@@ -328,50 +337,74 @@ func liveEntries(repo *gitx.Repo) (map[string]string, error) {
 	return entries, nil
 }
 
-// workTreeHolds says whether the work tree file at path is blob, compared
-// through git's own filters.
-func workTreeHolds(repo *gitx.Repo, path, blob string) (bool, error) {
-	info, err := os.Lstat(filepath.Join(repo.Root, filepath.FromSlash(path)))
+// replaceOwnFile puts p.next into the work tree as checkout would write it,
+// where the file is still regular and holds p.base, compared through git's
+// own filters.
+func (a *App) replaceOwnFile(repo *gitx.Repo, p ownPath) (bool, error) {
+	full := filepath.Join(repo.Root, filepath.FromSlash(p.path))
+	info, err := os.Lstat(full)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("reading %s: %w", p.path, err)
 	}
 	if !info.Mode().IsRegular() {
 		return false, nil
 	}
-	id, err := repo.Git("hash-object", "--", path)
+	content, err := repo.Git("cat-file", "--filters", "--path="+p.path, p.next)
 	if err != nil {
 		return false, err
 	}
-	return strings.TrimSpace(id) == blob, nil
+	base, err := repo.Git("cat-file", "--filters", "--path="+p.path, p.base)
+	if err != nil {
+		return false, err
+	}
+	return a.swapWorkTreeFile(p.path, full, []byte(content), info.Mode().Perm(), func(now []byte) (bool, error) {
+		if bytes.Equal(now, []byte(base)) {
+			return true, nil
+		}
+		// Bytes checkout would not write may still clean to the same blob.
+		id, err := repo.GitInput(bytes.NewReader(now), nil, "hash-object", "--stdin", "--path="+p.path)
+		if err != nil {
+			return false, err
+		}
+		return strings.TrimSpace(id) == p.base, nil
+	})
 }
 
-// writeOwnFile replaces the work tree file at path with p.next as checkout
-// would write it, through a file beside it renamed over it.
-func writeOwnFile(repo *gitx.Repo, p ownPath) error {
-	content, err := repo.Git("cat-file", "--filters", "--path="+p.path, p.next)
-	if err != nil {
-		return err
-	}
-	full := filepath.Join(repo.Root, filepath.FromSlash(p.path))
-	info, err := os.Stat(full)
-	if err != nil {
-		return err
-	}
+// swapWorkTreeFile replaces the file at full with content, through a file
+// beside it renamed over it, only if holds says the file still holds what
+// graft expects. All else is done first, so that only the comparison stands
+// between the read and the rename: git has no lock on work tree files, and a
+// change another writer makes in that short window is lost, as under git
+// checkout.
+func (a *App) swapWorkTreeFile(path, full string, content []byte, perm os.FileMode, holds func([]byte) (bool, error)) (bool, error) {
 	tmp, err := os.CreateTemp(filepath.Dir(full), ".graft-"+filepath.Base(full)+"-*")
 	if err != nil {
-		return err
+		return false, fmt.Errorf("a new %s beside it: %w", path, err)
 	}
-	_, writeErr := tmp.WriteString(content)
+	_, writeErr := tmp.Write(content)
 	closeErr := tmp.Close()
-	chmodErr := os.Chmod(tmp.Name(), info.Mode().Perm())
+	chmodErr := os.Chmod(tmp.Name(), perm)
 	if err := errors.Join(writeErr, closeErr, chmodErr); err != nil {
-		return errors.Join(err, os.Remove(tmp.Name()))
+		return false, errors.Join(err, os.Remove(tmp.Name()))
+	}
+	if a.beforeWorkTreeSwap != nil {
+		a.beforeWorkTreeSwap(path)
+	}
+	now, err := os.ReadFile(full)
+	same := err == nil
+	if same {
+		same, err = holds(now)
+	} else if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	if err != nil || !same {
+		return false, errors.Join(err, os.Remove(tmp.Name()))
 	}
 	if err := os.Rename(tmp.Name(), full); err != nil {
-		return errors.Join(err, os.Remove(tmp.Name()))
+		return false, errors.Join(err, os.Remove(tmp.Name()))
 	}
-	return nil
+	return true, nil
 }

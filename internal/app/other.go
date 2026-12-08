@@ -88,7 +88,8 @@ func (a *App) captureAmendTree(repo *gitx.Repo, cfg *config.Config) (amendCaptur
 	if a.lightStats != nil {
 		a.lightStats.mark("stage")
 	}
-	message, err = a.withWorkers(repo, cfg, message)
+	// The Worker trailers come from what the amend stages: its own index.
+	message, err = a.withWorkers(snap.checked(repo), cfg, message)
 	if err != nil {
 		snap.close()
 		return amendCapture{}, err
