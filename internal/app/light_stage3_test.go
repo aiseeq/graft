@@ -320,6 +320,18 @@ func TestLightCommitKeepsLateStagedPathOutsideCheckedTree(t *testing.T) {
 		indexAtCapture, err = os.Stat(filepath.Join(repo.GitDir, "index"))
 		return err
 	}
+	// Up to the ref update the live index is the late writer's file: the
+	// commit's paths go into it only once HEAD names the commit.
+	app.beforeLightRef = func(repo *gitx.Repo) error {
+		indexAtRef, err := os.Stat(filepath.Join(repo.GitDir, "index"))
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(indexAtCapture, indexAtRef) {
+			t.Error("commit rewrote the live index after tree capture, before the ref update")
+		}
+		return nil
+	}
 	if err := app.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"feat: PROJ-123 checked"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -328,13 +340,6 @@ func TestLightCommitKeepsLateStagedPathOutsideCheckedTree(t *testing.T) {
 	}
 	if got := strings.TrimSpace(gittest.Run(t, root, "diff", "--cached", "--name-only")); got != "late.txt" {
 		t.Fatalf("later staged path=%q, want late.txt", got)
-	}
-	indexAfterCommit, err := os.Stat(filepath.Join(mustOpenLightRepo(t, root).GitDir, "index"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !os.SameFile(indexAtCapture, indexAfterCommit) {
-		t.Fatal("commit rewrote the live index after tree capture")
 	}
 	if got := gittest.Run(t, root, "reflog", "-1", "--format=%gs", "HEAD"); !strings.Contains(got, "commit: feat: PROJ-123 checked") {
 		t.Fatalf("ordinary commit reflog=%q", got)
@@ -382,8 +387,8 @@ func TestLightCommitLateStagedPathSurvivesCheckRefusal(t *testing.T) {
 	if err := app.Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"feat: PROJ-123 checked"}}}); err == nil || !strings.Contains(err.Error(), "secret") {
 		t.Fatalf("secret check err=%v, want refusal", err)
 	}
-	if got := strings.TrimSpace(gittest.Run(t, root, "diff", "--cached", "--name-only")); got != "late.txt\nsecret.txt" {
-		t.Fatalf("staged paths after refusal=%q, want late.txt and checked secret.txt", got)
+	if got := strings.TrimSpace(gittest.Run(t, root, "diff", "--cached", "--name-only")); got != "late.txt" {
+		t.Fatalf("staged paths after refusal=%q, want only the late writer's late.txt", got)
 	}
 	if got := strings.TrimSpace(gittest.Run(t, root, "ls-tree", "--name-only", "HEAD")); strings.Contains(got, "late.txt") {
 		t.Fatalf("late.txt entered HEAD: %q", got)

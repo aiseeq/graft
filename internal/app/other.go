@@ -50,8 +50,8 @@ type amendCapture struct {
 	message  string
 	ticketed bool
 	base     string
-	tree     string
-	index    savedIndex
+	snap     lightTree
+	head     headState
 }
 
 func (a *App) amendLightLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Config, resetAuthor bool) error {
@@ -62,6 +62,7 @@ func (a *App) amendLightLocked(ctx context.Context, repo *gitx.Repo, cfg *config
 	if err != nil {
 		return err
 	}
+	defer capture.snap.close()
 	completionCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), amendCompletionTimeout)
 	defer cancel()
 	return a.commitAmendCapture(completionCtx, repo, cfg, capture, resetAuthor)
@@ -80,7 +81,7 @@ func (a *App) captureAmendTree(repo *gitx.Repo, cfg *config.Config) (amendCaptur
 	if err != nil {
 		return amendCapture{}, err
 	}
-	index, err := stageLightCommitStart(repo, head)
+	snap, err := snapshotWorkTree(repo, nil)
 	if err != nil {
 		return amendCapture{}, err
 	}
@@ -89,57 +90,53 @@ func (a *App) captureAmendTree(repo *gitx.Repo, cfg *config.Config) (amendCaptur
 	}
 	message, err = a.withWorkers(repo, cfg, message)
 	if err != nil {
-		return amendCapture{}, errors.Join(err, restoreIndex(index))
+		snap.close()
+		return amendCapture{}, err
 	}
-	tree, err := repo.Git("write-tree")
-	if err != nil {
-		return amendCapture{}, errors.Join(err, restoreIndex(index))
-	}
-	tree = strings.TrimSpace(tree)
 	if a.afterLightTree != nil {
-		if err := a.afterLightTree(repo, tree); err != nil {
-			return amendCapture{}, errors.Join(err, restoreFailedLightIndex(index, tree))
+		if err := a.afterLightTree(repo, snap.tree); err != nil {
+			snap.close()
+			return amendCapture{}, err
 		}
 	}
-	return amendCapture{message: message, ticketed: ticketed, base: base, tree: tree, index: index}, nil
+	return amendCapture{message: message, ticketed: ticketed, base: base, snap: snap, head: head}, nil
 }
 
 func (a *App) commitAmendCapture(ctx context.Context, repo *gitx.Repo, cfg *config.Config, capture amendCapture, resetAuthor bool) error {
-	refuse := func(err error) error {
-		return errors.Join(err, restoreFailedLightIndex(capture.index, capture.tree))
-	}
-	checkedRepo := *repo
-	checkedRepo.Tree = capture.tree
+	// Up to the new HEAD the amend writes neither the live index nor the
+	// work tree after the snapshot: a refusal has nothing to take back.
+	checkedRepo := capture.snap.checked(repo)
 	parent, err := repo.Parent("HEAD")
 	if err != nil {
-		return refuse(err)
+		return err
 	}
-	if err := a.checkAmended(ctx, &checkedRepo, cfg, capture.message, capture.ticketed, capture.base, parent, capture.index.head); err != nil {
-		return refuse(err)
+	if err := a.checkAmended(ctx, checkedRepo, cfg, capture.message, capture.ticketed, capture.base, parent, capture.head); err != nil {
+		return err
 	}
-	if err := checkHeadStayed(repo, capture.index.head, amendAgain); err != nil {
-		return refuse(err)
+	if err := checkHeadStayed(repo, capture.head, amendAgain); err != nil {
+		return err
 	}
 	previousHead, err := repo.Git("rev-parse", "HEAD")
 	if err != nil {
-		return refuse(err)
+		return err
 	}
 	parentsOut, err := repo.Git("rev-list", "--parents", "-n", "1", "HEAD")
 	if err != nil {
-		return refuse(err)
+		return err
 	}
 	fields := strings.Fields(parentsOut)
 	if len(fields) == 0 {
-		return refuse(errors.New("reading parents of amended commit"))
+		return errors.New("reading parents of amended commit")
 	}
 	if a.beforeLightRef != nil {
 		if err := a.beforeLightRef(repo); err != nil {
-			return refuse(err)
+			return err
 		}
 	}
-	if err := createLightCommit(repo, capture.tree, capture.index.head, capture.message, true, strings.TrimSpace(previousHead), fields[1:], resetAuthor); err != nil {
-		return refuse(err)
+	if err := createLightCommit(repo, capture.snap.tree, capture.head, capture.message, true, strings.TrimSpace(previousHead), fields[1:], resetAuthor); err != nil {
+		return err
 	}
+	a.takeCommitPaths(repo, capture.snap)
 	a.printf("amended the last commit, now %s (not pushed)", gitx.Short(strings.TrimSpace(previousHead)))
 	if a.lightStats != nil {
 		a.lightStats.mark("commit")

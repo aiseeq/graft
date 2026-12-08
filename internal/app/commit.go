@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
-	"github.com/aiseeq/graft/v2/internal/fsx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/hooks"
 	"github.com/aiseeq/graft/v2/internal/message"
@@ -290,48 +289,48 @@ func (a *App) commit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, p
 	}
 	plan.head = head
 	a.warnFirstCommitWithoutRemote(repo, plan)
-	index, backup, frozen, advisoryFailed, err := a.stageCommit(ctx, repo, cfg, &plan)
+	var (
+		snap           lightTree
+		backup         *version.Backup
+		frozen         *activeFreeze
+		advisoryFailed []string
+	)
+	if plan.release {
+		backup, frozen, advisoryFailed, err = a.prepareCommitGate(ctx, repo, cfg, &plan)
+	} else {
+		snap, err = a.stageLightCommit(ctx, repo, plan)
+	}
+	defer snap.close()
 	if err != nil {
 		return err
 	}
-	rollbackJournal := a.prepareCommitJournal(ctx, repo, plan)
-	var checkedTree string
+	// A light commit has nothing to take back: up to the commit it writes
+	// neither the live index nor the work tree after the snapshot. The
+	// release bumped the work tree for its gate, and puts the version back.
 	undo := func(cause error) error {
-		var rollbackErr error
-		if rollbackJournal != nil {
-			rollbackErr = rollbackJournal()
+		if plan.release {
+			return errors.Join(cause, restoreVersion(repo, backup, plan.head))
 		}
-		if checkedTree == "" {
-			return errors.Join(cause, rollbackErr, restoreIndex(index), restoreVersion(repo, backup, plan.head))
-		}
-		if backup == nil || len(backup.Paths()) == 0 {
-			return errors.Join(cause, rollbackErr)
-		}
-		now, headErr := currentHead(repo)
-		if headErr != nil || now.sha != plan.head.sha {
-			return errors.Join(cause, rollbackErr, headErr, restoreVersionWorktree(repo, backup, plan.head))
-		}
-		return errors.Join(cause, rollbackErr, restoreVersionWorktree(repo, backup, plan.head), restoreFailedLightIndex(index, checkedTree))
+		return cause
 	}
 	msg, err := a.withWorkers(repo, cfg, plan.message)
 	if err != nil {
 		return undo(err)
 	}
-	tree, err := repo.Git("write-tree")
-	if err != nil {
-		return undo(fmt.Errorf("writing the checked tree: %w", err))
+	checkedRepo := snap.checked(repo)
+	if plan.release {
+		if checkedRepo.Tree, err = snapshotIndex(repo); err != nil {
+			return undo(err)
+		}
 	}
-	tree = strings.TrimSpace(tree)
-	checkedTree = tree
-	checkedRepo := *repo
-	checkedRepo.Tree = tree
+	tree := checkedRepo.Tree
 	if a.afterLightTree != nil {
 		if err := a.afterLightTree(repo, tree); err != nil {
 			return undo(err)
 		}
 	}
 	plan.message = msg
-	if err := a.checkCommitContents(ctx, &checkedRepo, cfg, plan, undo); err != nil {
+	if err := a.checkCommitContents(ctx, checkedRepo, cfg, plan, undo); err != nil {
 		return err
 	}
 	if err := checkHeadStayed(repo, plan.head, commitAgain); err != nil {
@@ -345,6 +344,7 @@ func (a *App) commit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, p
 	if err := createLightCommit(repo, tree, plan.head, msg, false, "", nil, false); err != nil {
 		return undo(err)
 	}
+	a.takeCommitPaths(repo, snap)
 	if a.lightStats != nil {
 		a.lightStats.mark("commit")
 	}
@@ -354,7 +354,7 @@ func (a *App) commit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, p
 // createLightCommit writes the selected tree directly and advances HEAD with
 // compare-and-swap; it never opens or changes the work tree index.
 func createLightCommit(repo *gitx.Repo, tree string, head headState, message string, amend bool, old string, parents []string, resetAuthor bool) error {
-	args, err := lightCommitArgs(repo, tree, head, amend, parents)
+	args, merge, err := lightCommitArgs(repo, tree, head, amend, parents)
 	if err != nil {
 		return err
 	}
@@ -366,7 +366,7 @@ func createLightCommit(repo *gitx.Repo, tree string, head headState, message str
 	if err != nil {
 		return fmt.Errorf("creating commit from checked tree: %w", err)
 	}
-	if err := advanceLightHead(repo, head, message, amend, strings.TrimSpace(created)); err != nil {
+	if err := advanceLightHead(repo, head, message, amend, merge, strings.TrimSpace(created)); err != nil {
 		return err
 	}
 	if !amend {
@@ -375,21 +375,25 @@ func createLightCommit(repo *gitx.Repo, tree string, head headState, message str
 	return nil
 }
 
-func lightCommitArgs(repo *gitx.Repo, tree string, head headState, amend bool, parents []string) ([]string, error) {
+// lightCommitArgs builds commit-tree's arguments; merge says the commit
+// concludes a merge, MERGE_HEAD naming its other parents.
+func lightCommitArgs(repo *gitx.Repo, tree string, head headState, amend bool, parents []string) ([]string, bool, error) {
 	args := []string{"commit-tree", tree}
 	commitParents := parents
+	merge := false
 	if !amend && head.sha != "" {
 		commitParents = append([]string{head.sha}, parents...)
 		mergeParents, err := readMergeParents(repo)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		commitParents = append(commitParents, mergeParents...)
+		merge = len(mergeParents) > 0
 	}
 	for _, parent := range commitParents {
 		args = append(args, "-p", parent)
 	}
-	return append(args, "-F", "-"), nil
+	return append(args, "-F", "-"), merge, nil
 }
 
 func lightCommitAuthor(repo *gitx.Repo, amend bool, old string, resetAuthor bool) ([]string, error) {
@@ -422,7 +426,7 @@ func lightCommitAuthor(repo *gitx.Repo, amend bool, old string, resetAuthor bool
 	return []string{"GIT_AUTHOR_NAME=" + name, "GIT_AUTHOR_EMAIL=" + email}, nil
 }
 
-func advanceLightHead(repo *gitx.Repo, head headState, message string, amend bool, created string) error {
+func advanceLightHead(repo *gitx.Repo, head headState, message string, amend, merge bool, created string) error {
 	_, err := repo.Git("symbolic-ref", "-q", "HEAD")
 	if err != nil {
 		return fmt.Errorf("reading HEAD ref: %w", err)
@@ -443,6 +447,8 @@ func advanceLightHead(repo *gitx.Repo, head headState, message string, amend boo
 	reflog := "commit: " + subject
 	if amend {
 		reflog = "commit (amend): " + subject
+	} else if merge {
+		reflog = "commit (merge): " + subject
 	} else if head.sha == "" {
 		reflog = "commit (initial): " + subject
 	}
@@ -452,23 +458,33 @@ func advanceLightHead(repo *gitx.Repo, head headState, message string, amend boo
 	return nil
 }
 
+// mergeHeadPath is where MERGE_HEAD of this work tree is, as an absolute
+// path: git answers relative to the root it runs in, not to this process.
+func mergeHeadPath(repo *gitx.Repo) (string, error) {
+	path, err := repo.Git("rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD")
+	if err != nil {
+		return "", err
+	}
+	return filepath.FromSlash(strings.TrimSpace(path)), nil
+}
+
 func clearMergeHead(repo *gitx.Repo) error {
-	path, err := repo.Git("rev-parse", "--git-path", "MERGE_HEAD")
+	path, err := mergeHeadPath(repo)
 	if err != nil {
 		return fmt.Errorf("finding completed merge state: %w", err)
 	}
-	if err := os.Remove(strings.TrimSpace(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("clearing completed merge state: %w", err)
 	}
 	return nil
 }
 
 func readMergeParents(repo *gitx.Repo) ([]string, error) {
-	path, err := repo.Git("rev-parse", "--git-path", "MERGE_HEAD")
+	path, err := mergeHeadPath(repo)
 	if err != nil {
 		return nil, fmt.Errorf("finding merge parents: %w", err)
 	}
-	data, err := os.ReadFile(strings.TrimSpace(path))
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -478,115 +494,63 @@ func readMergeParents(repo *gitx.Repo) ([]string, error) {
 	return strings.Fields(string(data)), nil
 }
 
-// restoreFailedLightIndex preserves a later staged write on refusal. With no
-// later write, the established bump rollback restores the saved index.
-func restoreFailedLightIndex(index savedIndex, tree string) error {
-	if tree == "" {
-		return restoreIndex(index)
-	}
-	head, err := currentHead(index.repo)
-	if err == nil && head != index.head {
-		return nil
-	}
-	current, err := index.repo.Git("write-tree")
+// stageLightCommit stages the work tree in a copy of the live index, takes
+// the one snapshot of it and writes the bump and the ticket note over it in
+// the commit's tree.
+func (a *App) stageLightCommit(ctx context.Context, repo *gitx.Repo, plan commitPlan) (lightTree, error) {
+	snap, err := snapshotWorkTree(repo, func(staged *gitx.Repo) { a.noteCommitAdds(staged, plan.head.sha != "") })
 	if err != nil {
-		return errors.Join(fmt.Errorf("reading staged tree after checked tree: %w", err), restoreIndex(index))
+		return snap, err
 	}
-	current = strings.TrimSpace(current)
-	if current == tree {
-		return restoreIndex(index)
+	ok := false
+	defer func() {
+		if !ok {
+			snap.close()
+		}
+	}()
+	var own []ownPath
+	if !plan.allowEmpty {
+		if own, err = plan.bump.ownPaths(repo, snap.base); err != nil {
+			// A HEAD that moved under the work tree says why the
+			// version is not the one the commit started from.
+			return snap, errors.Join(checkHeadStayed(repo, plan.head, commitAgain), err)
+		}
 	}
-	return restoreIndexPreservingLaterWrites(index, tree, current)
+	note, err := a.commitTicketNote(ctx, repo, plan, snap.base)
+	if err != nil {
+		a.warn("ticket journal was not written: %v", err)
+	}
+	if note != nil {
+		own = append(own, *note)
+	}
+	if err := snap.withOwnPaths(repo, own); err != nil {
+		return snap, err
+	}
+	if a.lightStats != nil {
+		a.lightStats.mark("stage")
+	}
+	ok = true
+	return snap, nil
 }
 
-func restoreIndexPreservingLaterWrites(index savedIndex, tree, current string) error {
-	patch, err := index.repo.Git("diff", "--binary", tree, current)
-	if err != nil {
-		return err
-	}
-	if err := restoreIndex(index); err != nil {
-		return err
-	}
-	if patch == "" {
-		return nil
-	}
-	if _, err := index.repo.GitInput(strings.NewReader(patch), nil, "apply", "--cached", "--binary"); err != nil {
-		return fmt.Errorf("preserving staged writes made after the checked tree: %w", err)
-	}
-	return nil
-}
-
-func restoreVersionWorktree(repo *gitx.Repo, backup *version.Backup, start headState) error {
-	if backup == nil || len(backup.Paths()) == 0 {
-		return nil
-	}
-	now, err := currentHead(repo)
-	if err != nil {
-		return fmt.Errorf("restoring version files: %w", err)
-	}
-	var rebaseErr error
-	if now.sha != start.sha && now.sha != "" && start.sha != "" {
-		if err := rebaseVersionFiles(repo, backup, start.sha, now.sha); err != nil {
-			rebaseErr = fmt.Errorf("following the moved HEAD with the version files: %w", err)
-		}
-	}
-	if err := backup.Restore(); err != nil {
-		return errors.Join(rebaseErr, fmt.Errorf("restoring version files: %w", err))
-	}
-	return rebaseErr
-}
-
-func (a *App) stageCommit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, plan *commitPlan) (savedIndex, *version.Backup, *activeFreeze, []string, error) {
-	var index savedIndex
-	var backup *version.Backup
-	var frozen *activeFreeze
-	var advisoryFailed []string
-	var err error
-	if plan.release {
-		backup, frozen, advisoryFailed, err = a.prepareCommitGate(ctx, repo, cfg, plan)
-	} else {
-		index, err = stageLightCommitStart(repo, plan.head)
-		if err == nil {
-			a.noteCommitAdds(repo, plan.head.sha != "")
-			if !plan.allowEmpty {
-				backup, err = plan.bump.apply(repo)
-			}
-		}
-		if err == nil && backup != nil && len(backup.Paths()) > 0 {
-			_, err = repo.Git(append([]string{"add", "--"}, backup.Paths()...)...)
-		}
-		if a.lightStats != nil {
-			a.lightStats.mark("stage")
-		}
-		if err != nil {
-			err = errors.Join(err, restoreVersion(repo, backup, plan.head), restoreIndex(index))
-		}
-	}
-	return index, backup, frozen, advisoryFailed, err
-}
-
-// stageLightCommitStart stages work and saves the rollback index without
-// capturing a tree; the checked tree is written once after the version bump.
-func stageLightCommitStart(repo *gitx.Repo, head headState) (savedIndex, error) {
-	index, err := saveIndex(repo, head)
-	if err != nil {
-		return index, err
-	}
+// stageLightCommitStart stages the work tree in repo's index, keeping the
+// skip-worktree paths out; a light commit runs it on a copy of the live index.
+func stageLightCommitStart(repo *gitx.Repo) error {
 	skipped, err := saveSkipWorktree(repo)
 	if err != nil {
-		return index, errors.Join(fmt.Errorf("saving skip-worktree paths before staging: %w", err), restoreIndex(index))
+		return fmt.Errorf("saving skip-worktree paths before staging: %w", err)
 	}
 	args := []string{"add", "-A", "--", "."}
 	for _, path := range skipped {
 		args = append(args, ":(exclude,top,literal)"+path)
 	}
 	if _, err := repo.Git(args...); err != nil {
-		return index, errors.Join(fmt.Errorf("staging the work tree before the light commit: %w", err), restoreIndex(index))
+		return fmt.Errorf("staging the work tree before the light commit: %w", err)
 	}
 	if err := restoreSkipWorktree(repo, skipped); err != nil {
-		return index, errors.Join(fmt.Errorf("restoring skip-worktree flags after staging: %w", err), restoreIndex(index))
+		return fmt.Errorf("restoring skip-worktree flags after staging: %w", err)
 	}
-	return index, nil
+	return nil
 }
 
 func (a *App) checkCommitContents(ctx context.Context, repo *gitx.Repo, cfg *config.Config, plan commitPlan, undo func(error) error) error {
@@ -631,22 +595,11 @@ func (a *App) checkCommitContents(ctx context.Context, repo *gitx.Repo, cfg *con
 	return nil
 }
 
-func (a *App) prepareCommitJournal(ctx context.Context, repo *gitx.Repo, plan commitPlan) func() error {
-	if plan.release {
-		return nil
-	}
-	rollback, err := a.prepareCommitTicketJournal(ctx, repo, plan)
-	if err != nil {
-		a.warn("ticket journal was not written: %v", err)
-	}
-	return rollback
-}
-
 func (a *App) prepareCommitGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, plan *commitPlan) (*version.Backup, *activeFreeze, []string, error) {
 	// plan.head was read just now: HEAD is not read again before the gate,
 	// and a move by then stops the commit at stageGateChanges.
 	hasHead := plan.head.sha != ""
-	index, start, err := stageCommitStart(repo, "", plan.head)
+	start, err := stageCommitStart(repo, "", plan.head)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -655,20 +608,22 @@ func (a *App) prepareCommitGate(ctx context.Context, repo *gitx.Repo, cfg *confi
 	if plan.bumpBeforeGate {
 		backup, err = plan.bump.apply(repo)
 		if err != nil {
-			return nil, nil, nil, errors.Join(err, restoreIndex(index))
+			return nil, nil, nil, err
 		}
 		if paths := backup.Paths(); len(paths) > 0 {
 			if _, err := repo.Git(append([]string{"add", "--"}, paths...)...); err != nil {
-				return nil, nil, nil, errors.Join(err, restoreVersion(repo, backup, plan.head), restoreIndex(index))
+				return nil, nil, nil, errors.Join(err, restoreVersion(repo, backup, plan.head))
 			}
 			start, err = saveCommitStart(repo, "", hasHead)
 			if err != nil {
-				return nil, nil, nil, errors.Join(err, restoreVersion(repo, backup, plan.head), restoreIndex(index))
+				return nil, nil, nil, errors.Join(err, restoreVersion(repo, backup, plan.head))
 			}
 		}
 	}
+	// The release starts on a clean tree: putting the version files back,
+	// in the work tree and the index, is all it takes back.
 	restoreBeforeGate := func(cause error) error {
-		return errors.Join(cause, restoreVersion(repo, backup, plan.head), restoreIndex(index))
+		return errors.Join(cause, restoreVersion(repo, backup, plan.head))
 	}
 	if err := checksBeforeGate(ctx, repo, cfg, plan.message, plan.head.sha, plan.head, commitAgain, a.Stderr); err != nil {
 		return nil, nil, nil, restoreBeforeGate(err)
@@ -699,7 +654,7 @@ func (a *App) prepareCommitGate(ctx context.Context, repo *gitx.Repo, cfg *confi
 	if backup == nil {
 		backup, err = plan.bump.apply(repo)
 		if err != nil {
-			return nil, nil, nil, errors.Join(err, restoreIndex(index))
+			return nil, nil, nil, err
 		}
 	}
 	return backup, frozen, advisoryFailed, nil
@@ -891,53 +846,6 @@ func stagedIs(repo *gitx.Repo, tree string) (bool, error) {
 	return strings.TrimSpace(staged) == tree, nil
 }
 
-type savedIndex struct {
-	repo   *gitx.Repo
-	path   string
-	data   []byte
-	exists bool
-	head   headState
-}
-
-// saveIndex saves the index as it is over head, HEAD as the caller just read it.
-func saveIndex(repo *gitx.Repo, head headState) (savedIndex, error) {
-	s := savedIndex{repo: repo, path: filepath.Join(repo.GitDir, "index"), head: head}
-	data, err := os.ReadFile(s.path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return s, fmt.Errorf("saving the git index: %w", err)
-	}
-	if err == nil {
-		s.data, s.exists = data, true
-	}
-	return s, nil
-}
-
-// restoreIndex puts the index back as it was saved. Over a HEAD that moved
-// since, as a merge beside graft moves it, the saved index would stage the
-// undoing of what came in: the work is staged on the new HEAD instead.
-func restoreIndex(s savedIndex) error {
-	if s.path == "" {
-		return nil
-	}
-	head, err := currentHead(s.repo)
-	if err != nil {
-		return fmt.Errorf("restoring the git index: %w", err)
-	}
-	if head != s.head {
-		return restageOverHead(s.repo)
-	}
-	if !s.exists {
-		if err := fsx.Remove(s.path); err != nil {
-			return fmt.Errorf("restoring the git index: %w", err)
-		}
-		return nil
-	}
-	if err := os.WriteFile(s.path, s.data, 0o644); err != nil {
-		return fmt.Errorf("restoring the git index: %w", err)
-	}
-	return nil
-}
-
 // headState is where HEAD is: its branch, "" when detached, and its commit,
 // "" on an unborn branch, with that commit's tree.
 type headState struct {
@@ -1006,8 +914,8 @@ func headOfUnusual(repo *gitx.Repo) (headState, error) {
 // What to do after a HEAD that moved. An amend run again would take the commit
 // that came in for its own, so it does not say to run it again.
 const (
-	commitAgain = "this command committed nothing, and what the work tree still holds is staged on HEAD; look at HEAD and the tree, and run the command again if the work belongs there"
-	amendAgain  = "this command amended nothing, and the last commit is no longer the one it was for; what the work tree still holds is staged on HEAD; look at HEAD and the tree, and make that a commit of its own with graft commit unless the last commit is yours to amend"
+	commitAgain = "this command committed nothing and left the index and the work tree as they are now; look at HEAD and the tree, and run the command again if the work belongs there"
+	amendAgain  = "this command amended nothing, and the last commit is no longer the one it was for; the index and the work tree are left as they are now; look at HEAD and the tree, and make that a commit of its own with graft commit unless the last commit is yours to amend"
 )
 
 // checkHeadStayed refuses a commit whose HEAD is no longer the one its gate
@@ -1022,35 +930,6 @@ func checkHeadStayed(repo *gitx.Repo, start headState, next string) error {
 		return nil
 	}
 	return fmt.Errorf("HEAD moved from %s to %s after the command started, by something beside graft: %s", start, now, next)
-}
-
-// restageOverHead makes the index the new HEAD with the work tree staged on
-// it, which holds the work the moved HEAD did not take.
-func restageOverHead(repo *gitx.Repo) error {
-	head, err := currentHead(repo)
-	if err != nil {
-		return fmt.Errorf("restaging over the moved HEAD: %w", err)
-	}
-	args := []string{"read-tree", "HEAD"}
-	if head.sha == "" {
-		args = []string{"read-tree", "--empty"}
-	}
-	skipped, err := saveSkipWorktree(repo)
-	if err != nil {
-		return fmt.Errorf("restaging over the moved HEAD: %w", err)
-	}
-	if _, err := repo.Git(args...); err != nil {
-		return fmt.Errorf("restaging over the moved HEAD: %w", err)
-	}
-	// The flags go back before add -A: a path hidden by skip-worktree keeps
-	// its local change out of the index, as it did before the restage.
-	if err := restoreSkipWorktree(repo, skipped); err != nil {
-		return fmt.Errorf("restaging over the moved HEAD: restoring skip-worktree flags: %w", err)
-	}
-	if _, err := repo.Git("add", "-A"); err != nil {
-		return fmt.Errorf("restaging over the moved HEAD: %w", err)
-	}
-	return nil
 }
 
 // saveSkipWorktree records index paths marked skip-worktree without touching
@@ -1109,31 +988,27 @@ type commitStart struct {
 
 // stageCommitStart stages the initial work tree and records what the gate
 // may update; head is HEAD as the caller just read it.
-func stageCommitStart(repo *gitx.Repo, base string, head headState) (savedIndex, commitStart, error) {
-	index, err := saveIndex(repo, head)
-	if err != nil {
-		return index, commitStart{}, err
-	}
+func stageCommitStart(repo *gitx.Repo, base string, head headState) (commitStart, error) {
 	skipped, err := saveSkipWorktree(repo)
 	if err != nil {
-		return index, commitStart{}, errors.Join(fmt.Errorf("saving skip-worktree paths before staging: %w", err), restoreIndex(index))
+		return commitStart{}, fmt.Errorf("saving skip-worktree paths before staging: %w", err)
 	}
 	args := []string{"add", "-A", "--", "."}
 	for _, path := range skipped {
 		args = append(args, ":(exclude,top,literal)"+path)
 	}
 	if _, err := repo.Git(args...); err != nil {
-		return index, commitStart{}, errors.Join(fmt.Errorf("staging the work tree before the gate: %w", err), restoreIndex(index))
+		return commitStart{}, fmt.Errorf("staging the work tree before the gate: %w", err)
 	}
 	if err := restoreSkipWorktree(repo, skipped); err != nil {
-		return index, commitStart{}, errors.Join(fmt.Errorf("restoring skip-worktree flags after staging: %w", err), restoreIndex(index))
+		return commitStart{}, fmt.Errorf("restoring skip-worktree flags after staging: %w", err)
 	}
 	start, err := saveCommitStart(repo, base, head.sha != "")
 	if err != nil {
-		return index, commitStart{}, errors.Join(err, restoreIndex(index))
+		return commitStart{}, err
 	}
 	start.skipped = skipped
-	return index, start, nil
+	return start, nil
 }
 
 // saveCommitStart records the staged tree and paths changed from base before
@@ -1266,6 +1141,8 @@ type bumpPlan struct {
 	tag  string
 	// skipped is the branch whose commits leave the version alone.
 	skipped string
+	// current is the version next is bumped from, as the work tree had it.
+	current version.Semver
 }
 
 func planBump(repo *gitx.Repo, cfg *config.Config, level version.Level, branch string) (bumpPlan, error) {
@@ -1296,7 +1173,7 @@ func planBump(repo *gitx.Repo, cfg *config.Config, level version.Level, branch s
 	default:
 		next = current.Bump(level)
 	}
-	plan.next = &next
+	plan.next, plan.current = &next, current
 	if cfg.Version.TagOnCommit {
 		plan.tag = cfg.Version.TagPrefix + next.String()
 		exists, err := tagExists(repo, plan.tag)

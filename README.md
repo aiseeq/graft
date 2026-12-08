@@ -1096,8 +1096,10 @@ the full gate is `graft gate`, and also runs as part of `graft install` and
    at least one such target), and so does every commit on a
   branch in `ticket.skip_branches`. The ticket check uses the staged result
   after version changes and content checks.
-4. Stage the work tree with `git add -A`; new files are listed before checks.
-   Ordinary commit does not run the gate or wait for the machine.
+4. Stage the work tree as `git add -A` would, in a copy of the index, and
+   capture it once as a Git tree; new files are listed before checks.
+   Ordinary commit does not run the gate or wait for the machine. Until
+   `HEAD` advances graft writes neither the live index nor the work tree.
 
 5. Bump the version file and every file synced with it, except on a branch
    in `version.skip_branches` (`--minor` and `--major` are refused there; use
@@ -1107,15 +1109,20 @@ the full gate is `graft gate`, and also runs as part of `graft install` and
    (`--minor` and `--major` are refused there too). A fourth part anywhere
    else, left by a merge from such a branch, is refused: put back the version
    the branch had.
-6. Stage the version bump paths and capture the staged index once as a Git
-   tree. Content checks, ticket checks, version sync and `lex check` read that
-   captured tree. They cover secrets, binaries, sizes, version drift, and in a
+   The bump reads the version files from the captured tree and writes them
+   into the commit's tree through a temporary index, not into the work tree.
+6. Content checks, ticket checks, version sync and `lex check` read the
+   commit's tree. They cover secrets, binaries, sizes, version drift, and in a
    public repository private names in additions and the message. A failure
-   restores the version files and stops.
+   stops with nothing to take back: the work tree and the index are as they
+   were, with whatever other writers changed since.
 7. Create a commit directly from the checked tree and advance `HEAD` only if it
-   still names the commit checked above. The live index is not written after
-   the tree is captured, so later staged paths remain staged for the next
-   commit. The message is kept verbatim: `$`, quotes,
+   still names the commit checked above. Then the committed paths are staged
+   over it, and graft's own files, the version files and the ticket note, are
+   also written to the work tree, each only where the index or the file still
+   holds what was captured: another writer's change since stays (for graft's
+   own files one line names the path), and paths staged after the capture
+   remain staged for the next commit. The message is kept verbatim: `$`, quotes,
    backticks and lines starting with `#` survive. When the branch name contains
    a work item key (`ticket.pattern`) and the message does not mention it yet,
    the key is added as a paragraph of its own, before a closing trailer block
@@ -1135,8 +1142,10 @@ checkout and Git does not ignore it), a commit in the main checkout adds
 `graft commit after <parent12> on <branch>: <subject>` to that ticket before
 committing, so the note is part of the same commit. The first commit has no
 parent clause. This selection requires the ticket slug or ticket filename ID
-in the message or branch. A failed check or commit removes the note. Push has
-no separate note.
+in the message or branch. `tk` notes a copy of the ticket as the captured tree
+holds it, in a scratch directory; the note reaches the work tree only with the
+commit, as the version files do. A failed check or commit leaves the ticket
+alone. Push has no separate note.
 From a linked worktree, commits with an in-tree ticket print a `not noted`
 message and leave the main checkout unchanged.
 

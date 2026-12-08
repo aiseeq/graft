@@ -38,7 +38,7 @@ func TestGateLeftHeadReadsTheIndexAsItIs(t *testing.T) {
 		t.Fatalf("HEAD's tree %q", head.tree)
 	}
 	write("a.txt", "mine\n")
-	_, start, err := stageCommitStart(repo, "", head)
+	start, err := stageCommitStart(repo, "", head)
 	if err != nil {
 		t.Fatal(err)
 	}
