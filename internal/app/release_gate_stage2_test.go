@@ -95,10 +95,13 @@ func TestReleaseGateRejectsDirtyTree(t *testing.T) {
 	}
 }
 
+// TestReleaseGateRetriesWhenHeadMovesDuringGate: a commit B made and pushed
+// while the gate ran is gated again and tagged. One that is not pushed is
+// refused (TestReleaseRefusesACommitTheGateMade).
 func TestReleaseGateRetriesWhenHeadMovesDuringGate(t *testing.T) {
 	dir := t.TempDir()
 	count := filepath.Join(dir, "gate-count")
-	gate := fmt.Sprintf("if [ ! -e .once ]; then touch .once; git add .once; git -c user.name=Test -c user.email=test@example.invalid commit -q -m B; fi; printf x >> %q", count)
+	gate := fmt.Sprintf("if [ ! -e .once ]; then touch .once; git add .once; git -c user.name=Test -c user.email=test@example.invalid commit -q -m B; git push -q origin HEAD; fi; printf x >> %q", count)
 	root, _ := releaseGateProject(t, gate)
 	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
 	if err := app.Release(context.Background(), ReleaseOptions{}); err != nil {

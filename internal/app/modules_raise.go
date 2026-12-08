@@ -144,7 +144,7 @@ func commitRaisedModules(w *gitx.Repo, files []string) (string, error) {
 	if _, err := w.Git(args...); err != nil {
 		return "", fmt.Errorf("staging raised files: %w", err)
 	}
-	body := "build(deps): raise modules\n\n" + strings.Join(files, "\n")
+	body := raiseSubject + "\n\n" + strings.Join(files, "\n")
 	if _, err := w.GitInput(strings.NewReader(body), markerEnv, "commit", "-F", "-"); err != nil {
 		return "", fmt.Errorf("committing raised modules: %w", err)
 	}
@@ -201,7 +201,7 @@ func raisedModuleRoots(repo *gitx.Repo) ([]string, error) {
 	}
 	var roots []string
 	for name := range strings.SplitSeq(files, "\x00") {
-		if filepath.Base(name) == "go.mod" && !strings.Contains(filepath.ToSlash(name), "/vendor/") && !strings.Contains(filepath.ToSlash(name), "/testdata/") {
+		if isRaiseModuleFile(name) {
 			roots = append(roots, filepath.ToSlash(filepath.Dir(name)))
 		}
 	}

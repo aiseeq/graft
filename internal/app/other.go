@@ -259,24 +259,32 @@ func (o ReleaseOptions) bumpsVersionFile() bool {
 // history has no version tag yet.
 var InitialRelease = version.Semver{Major: 0, Minor: 1, Patch: 0}
 
-// Release tags a published HEAD with the project version and pushes the tag.
-// HEAD must already be on every remote (graft commit pushed it, maybe on
-// another branch); on a branch, that branch is pushed first, so a branch
-// fast-forwarded to pushed work goes out before its tag.
-// In file mode the version is the committed version file; in git-tag mode it
-// is the next version after the latest tag.
+// Release tags a gated, published HEAD with the project version and pushes
+// the tag. It publishes (pushes the branch and the tag) only a commit that
+// passed the gate as it is published and that a remote has already or that
+// is release's own commit over a published HEAD: the dependency raise, the
+// version commit (requirePublishedHead). On a branch, that branch is pushed
+// first, so a branch fast-forwarded to pushed work goes out before its tag.
+// In file mode the version is the committed version file, or the step
+// --patch, --minor or --major commits; in git-tag mode it is the next version
+// after the latest tag.
 func (a *App) Release(ctx context.Context, opts ReleaseOptions) error {
 	repo, cfg, err := a.open()
 	if err != nil {
 		return err
 	}
+	switch {
+	case cfg.Version.Mode == config.ModeGitTag:
+		return a.releaseGatedHead(ctx, repo, cfg, opts, true)
+	case cfg.Version.Mode == config.ModeFile && opts.Version == "" && !opts.bumpsVersionFile():
+		// The version commit is made already: release gates and tags it as
+		// it is, a raise would put the tag on another commit.
+		return a.releaseGatedHead(ctx, repo, cfg, opts, false)
+	}
 	if cfg.Version.Mode == config.ModeFile && opts.bumpsVersionFile() {
 		if err := a.waitRush(ctx, repo.Root, "release"); err != nil {
 			return err
 		}
-	}
-	if cfg.Version.Mode == config.ModeGitTag {
-		return a.releaseGitTag(ctx, repo, cfg, opts)
 	}
 	return a.withLock(ctx, repoLock(repo), cfg, "graft release", func() error {
 		err := releaseAuthorsThen(repo, cfg, func() error {
@@ -289,19 +297,32 @@ func (a *App) Release(ctx context.Context, opts ReleaseOptions) error {
 	})
 }
 
-func (a *App) releaseGitTag(ctx context.Context, repo *gitx.Repo, cfg *config.Config, opts ReleaseOptions) error {
+// releaseGatedHead tags HEAD after its gate: in git-tag mode, and in file
+// mode for the version committed already. raise raises modules first. The
+// gate runs outside the repository lock; under it, HEAD, its tree, the
+// configuration and go env must be what the gate saw, else the gate runs
+// again, three times at most. Only then releaseLocked checks that HEAD is
+// published or a raise over a published commit, pushes and tags it.
+func (a *App) releaseGatedHead(ctx context.Context, repo *gitx.Repo, cfg *config.Config, opts ReleaseOptions, raise bool) error {
 	err := releaseAuthorsThen(repo, cfg, func() error {
+		// What fails without a gate fails before it: a tag that exists,
+		// a HEAD no remote has.
 		if err := a.withLock(ctx, repoLock(repo), cfg, "graft release", func() error {
+			if _, err := releaseTag(repo, cfg, opts); err != nil {
+				return err
+			}
 			remotes, err := pushRemotes(repo, cfg)
 			if err != nil {
 				return err
 			}
-			return requirePublished(repo, remotes)
+			return requirePublishedHead(repo, remotes)
 		}); err != nil {
 			return err
 		}
-		if err := a.raiseModulesBeforeGate(ctx, repo, cfg, false); err != nil {
-			return err
+		if raise {
+			if err := a.raiseModulesBeforeGate(ctx, repo, cfg, false); err != nil {
+				return err
+			}
 		}
 		for range 3 {
 			var before releaseGateMark
@@ -352,38 +373,23 @@ func releaseAuthorsThen(repo *gitx.Repo, cfg *config.Config, run func() error) e
 	return run()
 }
 
+// releaseLocked tags HEAD, under the repository lock and after its gate, or
+// makes the release commit in file mode with a step (handleFileRelease).
 func (a *App) releaseLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Config, opts ReleaseOptions) error {
 	if handled, err := a.handleFileRelease(ctx, repo, cfg, opts); handled || err != nil {
 		return err
 	}
-	next, err := releaseVersion(repo, cfg, opts)
+	tag, err := releaseTag(repo, cfg, opts)
 	if err != nil {
 		return err
-	}
-	tag := cfg.Version.TagPrefix + next.String()
-	exists, err := tagExists(repo, tag)
-	if err != nil {
-		return err
-	}
-	if exists {
-		if cfg.Version.Mode == config.ModeFile {
-			released, err := releasedAs(repo, cfg.Version.TagPrefix)
-			if err != nil {
-				return err
-			}
-			if released != "" {
-				tags, err := releasedTagsAtHEAD(repo, cfg.Version.TagPrefix)
-				if err != nil {
-					return err
-				}
-				return alreadyReleasedRefusal(repo, cfg, tags, fmt.Sprintf("HEAD is already released as %s: commit the change first", released))
-			}
-			return fmt.Errorf("tag %s already exists on an earlier commit: use graft release --patch, --minor or --major for the next version", tag)
-		}
-		return fmt.Errorf("tag %s already exists", tag)
 	}
 	remotes, err := pushRemotes(repo, cfg)
 	if err != nil {
+		return err
+	}
+	// Before anything goes out: the push below would make any HEAD look
+	// published to requirePublished.
+	if err := requirePublishedHead(repo, remotes); err != nil {
 		return err
 	}
 	branch, err := repo.Branch()
@@ -395,6 +401,8 @@ func (a *App) releaseLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Co
 			return err
 		}
 	}
+	// A remote without the branch is not pushed to: it must have HEAD on
+	// another branch.
 	if err := requirePublished(repo, remotes); err != nil {
 		return err
 	}
@@ -403,6 +411,38 @@ func (a *App) releaseLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Co
 	}
 	a.printf("tagged %s", tag)
 	return a.push(repo, remotes, []string{"refs/tags/" + tag}, false, hasConfiguredFreeze(cfg))
+}
+
+// releaseTag is the tag a release without a version commit puts on HEAD;
+// a tag that exists already is refused.
+func releaseTag(repo *gitx.Repo, cfg *config.Config, opts ReleaseOptions) (string, error) {
+	next, err := releaseVersion(repo, cfg, opts)
+	if err != nil {
+		return "", err
+	}
+	tag := cfg.Version.TagPrefix + next.String()
+	exists, err := tagExists(repo, tag)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		return tag, nil
+	}
+	if cfg.Version.Mode == config.ModeFile {
+		released, err := releasedAs(repo, cfg.Version.TagPrefix)
+		if err != nil {
+			return "", err
+		}
+		if released != "" {
+			tags, err := releasedTagsAtHEAD(repo, cfg.Version.TagPrefix)
+			if err != nil {
+				return "", err
+			}
+			return "", alreadyReleasedRefusal(repo, cfg, tags, fmt.Sprintf("HEAD is already released as %s: commit the change first", released))
+		}
+		return "", fmt.Errorf("tag %s already exists on an earlier commit: use graft release --patch, --minor or --major for the next version", tag)
+	}
+	return "", fmt.Errorf("tag %s already exists", tag)
 }
 
 type releaseGateMark struct {
@@ -742,14 +782,8 @@ func (a *App) releaseFileCommitLocked(ctx context.Context, repo *gitx.Repo, cfg 
 	if config.BranchMatches(cfg.Version.Build, branch) {
 		return fmt.Errorf("cannot release on %s: version.build_branches count builds in the fourth part there; release on the trunk", branch)
 	}
-	clean, err := repo.IsClean()
+	remotes, err := a.raiseOverPublishedHead(ctx, repo, cfg)
 	if err != nil {
-		return err
-	}
-	if !clean {
-		return errors.New("the work tree is dirty; run graft commit first")
-	}
-	if err := a.raiseModulesBeforeGate(ctx, repo, cfg, true); err != nil {
 		return err
 	}
 	released, err := releasedAs(repo, cfg.Version.TagPrefix)
@@ -778,11 +812,13 @@ func (a *App) releaseFileCommitLocked(ctx context.Context, repo *gitx.Repo, cfg 
 	if exists {
 		return fmt.Errorf("tag %s already exists", tag)
 	}
-	remotes, err := pushRemotes(repo, cfg)
-	if err != nil {
+	if err := requireBranchCurrent(repo, remotes, branch); err != nil {
 		return err
 	}
-	if err := requireBranchCurrent(repo, remotes, branch); err != nil {
+	// The version commit goes on HEAD: a raise over the HEAD checked above,
+	// or that HEAD when the raise was dropped, maybe for a HEAD another
+	// writer moved meanwhile.
+	if err := requirePublishedHead(repo, remotes); err != nil {
 		return err
 	}
 	plan.tag = tag
@@ -793,6 +829,37 @@ func (a *App) releaseFileCommitLocked(ctx context.Context, repo *gitx.Repo, cfg 
 	// Module raises are committed and gated before the release commit.
 	commit := commitPlan{branch: branch, remotes: remotes, message: msg, bump: plan, bumpBeforeGate: true, release: true}
 	return a.commit(ctx, repo, cfg, commit)
+}
+
+// raiseOverPublishedHead raises modules over a clean, published HEAD for the
+// release commit and returns the push remotes. A HEAD no remote has is refused
+// before the raise and its gate; one that carries a version tag already is
+// left to the refusal that names the tag and how to push it.
+func (a *App) raiseOverPublishedHead(ctx context.Context, repo *gitx.Repo, cfg *config.Config) ([]string, error) {
+	clean, err := repo.IsClean()
+	if err != nil {
+		return nil, err
+	}
+	if !clean {
+		return nil, errors.New("the work tree is dirty; run graft commit first")
+	}
+	remotes, err := pushRemotes(repo, cfg)
+	if err != nil {
+		return nil, err
+	}
+	released, err := releasedAs(repo, cfg.Version.TagPrefix)
+	if err != nil {
+		return nil, err
+	}
+	if released == "" {
+		if err := requirePublishedHead(repo, remotes); err != nil {
+			return nil, err
+		}
+	}
+	if err := a.raiseModulesBeforeGate(ctx, repo, cfg, true); err != nil {
+		return nil, err
+	}
+	return remotes, nil
 }
 
 // alreadyReleasedRefusal keeps the original refusal and names a retry command

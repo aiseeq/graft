@@ -244,16 +244,23 @@ func TestCommitRaisesOwnModulesToTheirLatest(t *testing.T) {
 	}
 }
 
-// TestReleaseRaisesOwnModules: release gates the raised own modules and
-// leaves the dependency raise in its own commit before tagging.
+// TestReleaseRaisesOwnModules: release raises the own modules in a commit of
+// their own, gates that commit outside the work tree before it advances the
+// branch to it, and makes the release commit over it.
 func TestReleaseRaisesOwnModules(t *testing.T) {
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
 	f.write(".graft.yaml", strings.Replace(f.read(".graft.yaml"), "gate:\n", "tools:\n  fake: {go_install: "+ownLib+"/cmd/fake@v0.1.0}\ngate:\n", 1))
+	gateRuns := f.logGateRuns()
 	f.mustPlainCommit("test: configure release")
+	f.git("push", "-q", "-u", "origin", "HEAD")
 	out, code := f.graft("", "release", "--minor")
 	if code != 0 {
 		t.Fatalf("release: exit %d\n%s", code, out)
+	}
+	f.requirePreparatoryGate(gateRuns, f.git("rev-parse", "HEAD^"))
+	if got := f.remoteBranchTip(); got != f.git("rev-parse", "HEAD") {
+		t.Errorf("remote branch = %s, want the release commit", got)
 	}
 	if !strings.Contains(out, "graft: warning: tool fake pins our module "+ownLib+"/cmd/fake; remove @vX… from go_install in .graft.yaml; modules.latest keeps our tools at the latest version") {
 		t.Errorf("release lacks tool pin warning:\n%s", out)

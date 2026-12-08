@@ -229,6 +229,9 @@ func TestReleaseOverMovedHeadTakesItsVersion(t *testing.T) {
 			t.Fatalf("the release went on over a moved HEAD:\n%s", out)
 		}
 		checkVersionFollowsHead(t, f, out, "1.2.4")
+		// The merged side was not pushed: release publishes only commits a
+		// remote has, and its own version commit over them.
+		f.git("push", "-q", "origin", "HEAD")
 		f.mustGraft("release", "--minor")
 		if got := strings.TrimSpace(f.git("show", "HEAD:VERSION")); got != "1.3.0" {
 			t.Errorf("HEAD:VERSION = %q, want 1.3.0", got)
@@ -321,6 +324,7 @@ func TestReleaseOverMovedHeadTakesItsVersion(t *testing.T) {
 		f.git("config", "filter.stamp.required", "true")
 		f.write(".gitattributes", "VERSION filter=stamp\n")
 		f.mustPlainCommit("chore: filter")
+		f.git("push", "-q", "origin", "HEAD")
 		f.git("branch", "-f", "side", "HEAD")
 		branch := f.git("symbolic-ref", "--short", "HEAD")
 		f.git("checkout", "-q", "side")

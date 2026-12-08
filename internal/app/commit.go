@@ -406,6 +406,11 @@ func (a *App) prepareCommitGate(ctx context.Context, repo *gitx.Repo, cfg *confi
 	if err != nil {
 		return nil, nil, nil, restoreBeforeGate(err)
 	}
+	if plan.release {
+		if err := refuseGateChanges(repo, start, plan.head); err != nil {
+			return nil, nil, nil, restoreBeforeGate(err)
+		}
+	}
 	if err := a.stageGateChanges(repo, start, "commit", plan.head, commitAgain); err != nil {
 		return nil, nil, nil, restoreBeforeGate(err)
 	}
@@ -986,6 +991,36 @@ func saveCommitStart(repo *gitx.Repo, base string, hasHead bool) (commitStart, e
 		}
 	}
 	return start, nil
+}
+
+// refuseGateChanges stops the release commit when the work tree is not what
+// its gate began with: the release commit holds what its gate checked, and a
+// gate step or another writer changed some path while the gate ran. head is
+// HEAD as the commit started.
+func refuseGateChanges(repo *gitx.Repo, start commitStart, head headState) error {
+	after, err := repo.WorkTreeTree()
+	if err != nil {
+		return fmt.Errorf("writing the work tree tree after the gate: %w", err)
+	}
+	out, err := repo.Git("diff-tree", "-r", "--name-only", "--no-renames", "-z", start.tree, after)
+	if err != nil {
+		return fmt.Errorf("listing paths changed by the gate: %w", err)
+	}
+	// A HEAD the gate moved changes the tree too: its refusal says so and
+	// takes the version files along (restoreVersion).
+	if err := checkHeadStayed(repo, head, commitAgain); err != nil {
+		return err
+	}
+	var changed []string
+	for path := range strings.SplitSeq(out, "\x00") {
+		if path != "" {
+			changed = append(changed, oneLinePath(path))
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the gate changed %s while it ran: the release commit holds only what the gate checked; commit or undo the change, then run graft release again", strings.Join(changed, ", "))
 }
 
 // stageGateChanges stages only paths already changed when the gate began.

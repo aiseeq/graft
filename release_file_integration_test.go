@@ -32,6 +32,9 @@ func ffFeature(t *testing.T, f *fixture) {
 	f.mustPlainCommit("feat: first change")
 	f.write("two.txt", "two\n")
 	f.mustPlainCommit("feat: second change")
+	// graft commit on the work branch pushes it: release publishes only
+	// commits a remote has, and its own version commit over them.
+	f.git("push", "-q", "origin", "feature/x")
 	f.git("checkout", "-q", "main")
 	f.git("merge", "-q", "--ff-only", "feature/x")
 }
@@ -133,6 +136,7 @@ func TestReleaseFileRefusalsAreAtomic(t *testing.T) {
 				f.git("tag", "v0.8.0")
 				f.write("later.txt", "later\n")
 				f.mustPlainCommit("feat: later")
+				f.git("push", "-q", "origin", "main")
 			}
 			if tc.setup == "released" {
 				f.git("tag", "v0.7.0")
@@ -330,13 +334,17 @@ func TestReleaseFileEdges(t *testing.T) {
 	})
 }
 
-// TestReleaseFileKeepsModules: release raises and gates the project's own
-// modules in a separate commit before the version-only release commit.
+// TestReleaseFileKeepsModules: release raises the project's own modules in a
+// separate commit, gated outside the work tree before the branch advances to
+// it, and the release commit over it holds the version files only.
 func TestReleaseFileKeepsModules(t *testing.T) {
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
+	gateRuns := f.logGateRuns()
 	f.mustPlainCommit("chore: module sums")
+	f.git("push", "-q", "-u", "origin", "HEAD")
 	out := f.mustGraft("release", "--minor")
+	f.requirePreparatoryGate(gateRuns, f.git("rev-parse", "HEAD^"))
 	if !strings.Contains(out, ownLib+" v0.1.0 -> v0.2.0") {
 		t.Errorf("release did not report the module raise:\n%s", out)
 	}

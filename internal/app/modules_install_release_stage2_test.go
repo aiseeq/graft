@@ -115,13 +115,15 @@ func TestReleaseGateHoldLeavesModulesAtHead(t *testing.T) {
 	}
 }
 
-func TestInstallGateRaisesModulesWithoutPushingRaise(t *testing.T) {
+// installRaiseProject is a published project with an install task whose own
+// modules have newer versions; gate is the YAML value of its gate list.
+func installRaiseProject(t *testing.T, versionMode, gate string) (root, remote, dest string) {
+	t.Helper()
 	useNewerModuleTags(t)
-	base := t.TempDir()
-	dest := filepath.Join(base, "bin")
+	dest = filepath.Join(t.TempDir(), "bin")
 	text := fmt.Sprintf(`schema: 1
-version: {mode: none}
-gate: []
+version: {mode: %s}
+gate: %s
 go_vet: {enabled: false, reason: fixture}
 go_fmt: {enabled: false, reason: fixture}
 tasks:
@@ -130,8 +132,8 @@ tasks:
   install:
     deps: [build]
     run: [{install: bin/tool, to: %q}]
-`, dest)
-	root, remote := modulePublishFixture(t, "none", "true")
+`, versionMode, gate, dest)
+	root, remote = modulePublishFixture(t, versionMode, "true")
 	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("bin/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +143,11 @@ tasks:
 	gittest.Run(t, root, "add", ".graft.yaml", ".gitignore")
 	gittest.Run(t, root, "commit", "-q", "-m", "install fixture")
 	gittest.Run(t, root, "push", "-q", "origin", "main")
+	return root, remote, dest
+}
+
+func TestInstallGateRaisesModulesWithoutPushingRaise(t *testing.T) {
+	root, remote, dest := installRaiseProject(t, "none", "[]")
 	h := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
 	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Run(context.Background(), nil, "install", nil); err != nil {
 		t.Fatalf("install: %v", err)

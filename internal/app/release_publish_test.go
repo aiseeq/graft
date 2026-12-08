@@ -1,0 +1,148 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/version"
+)
+
+// TestReleaseGatePublishesRaiseLeftByInstall: install raises modules in a
+// gated commit and pushes nothing; that local raise over the published HEAD
+// is release's own commit, and the next release gates, pushes and tags it.
+func TestReleaseGatePublishesRaiseLeftByInstall(t *testing.T) {
+	count := filepath.Join(t.TempDir(), "gate-count")
+	root, remote, _ := installRaiseProject(t, "git-tag", fmt.Sprintf("[{sh: %q}]", "printf x >> '"+count+"'"))
+	h := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Run(context.Background(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	r := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	if r == h {
+		t.Fatal("install did not raise modules")
+	}
+	if err := os.Remove(count); err != nil {
+		t.Fatalf("the install gates left no count: %v", err)
+	}
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Release(context.Background(), ReleaseOptions{}); err != nil {
+		t.Fatalf("release over the raise install left: %v\n%s", err, stderr.String())
+	}
+	if got, err := os.ReadFile(count); err != nil || string(got) != "x" {
+		t.Fatalf("release gate count = %q, err %v, want one gate of the raise", got, err)
+	}
+	if tagged := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "refs/tags/v0.1.0^{commit}")); tagged != r {
+		t.Fatalf("tag points to %s, want the raise %s", tagged, r)
+	}
+	if pushed := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); pushed != r {
+		t.Fatalf("remote branch points to %s, want the raise %s", pushed, r)
+	}
+}
+
+// TestReleaseFileRefusesHeadMovedDuringRaise: a commit another writer makes
+// while the raise is gated drops the raise; the release commit would go on
+// that commit, which no remote has, so release refuses before it.
+func TestReleaseFileRefusesHeadMovedDuringRaise(t *testing.T) {
+	realBranchLookups(t)
+	gate := func(root string) string {
+		return fmt.Sprintf("if [ \"$(git rev-parse --show-toplevel)\" != %q ]; then git -C %q -c user.name=Test -c user.email=test@example.invalid commit -q --allow-empty -m X; fi", root, root)
+	}
+	root, remote := modulePublishFixture(t, "file", "true")
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := fmt.Sprintf("schema: 1\nversion: {mode: file}\ngate:\n  - {sh: %q}\ngo_vet: {enabled: false, reason: fixture}\ngo_fmt: {enabled: false, reason: fixture}\n", gate(root))
+	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "VERSION"), []byte("1.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", ".graft.yaml", "VERSION")
+	gittest.Run(t, root, "commit", "-q", "-m", "file release fixture")
+	gittest.Run(t, root, "push", "-q", "origin", "main")
+	published := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	var stderr bytes.Buffer
+	err = (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Release(context.Background(), ReleaseOptions{Level: version.Minor})
+	if err == nil || !strings.Contains(err.Error(), "is not on origin yet") {
+		t.Fatalf("release over a HEAD moved during the raise = %v\n%s", err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "modules not raised: the tree changed during the raise") {
+		t.Fatalf("the raise was not dropped for the moved HEAD:\n%s", stderr.String())
+	}
+	if subject := strings.TrimSpace(gittest.Run(t, root, "log", "-1", "--format=%s")); subject != "X" {
+		t.Fatalf("HEAD subject = %q, want the other writer's X and no release commit", subject)
+	}
+	if pushed := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); pushed != published {
+		t.Fatalf("remote branch points to %s, want %s", pushed, published)
+	}
+	if tags := strings.TrimSpace(gittest.Run(t, root, "tag")); tags != "" {
+		t.Fatalf("tags = %q, want none", tags)
+	}
+}
+
+// TestReleaseFileRefusesUnpublishedHeadBeforeRaise: a HEAD no remote has is
+// refused before the raise and its gate, not after them.
+func TestReleaseFileRefusesUnpublishedHeadBeforeRaise(t *testing.T) {
+	realBranchLookups(t)
+	count := filepath.Join(t.TempDir(), "gate-count")
+	root, remote := modulePublishFixture(t, "file", "printf x >> '"+count+"'")
+	if err := os.WriteFile(filepath.Join(root, "VERSION"), []byte("1.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "VERSION")
+	gittest.Run(t, root, "commit", "-q", "-m", "file release fixture")
+	gittest.Run(t, root, "push", "-q", "origin", "main")
+	published := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(root, "local.txt"), []byte("local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "local.txt")
+	gittest.Run(t, root, "commit", "-q", "-m", "local only")
+	local := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	var stderr bytes.Buffer
+	err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Release(context.Background(), ReleaseOptions{Level: version.Minor})
+	if err == nil || !strings.Contains(err.Error(), "is not on origin yet") {
+		t.Fatalf("release of an unpublished HEAD = %v\n%s", err, stderr.String())
+	}
+	if head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD")); head != local {
+		t.Fatalf("HEAD moved from %s to %s: the raise ran before the refusal", local, head)
+	}
+	if _, err := os.Stat(count); err == nil {
+		t.Fatal("a gate ran before the refusal")
+	}
+	if pushed := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); pushed != published {
+		t.Fatalf("remote branch points to %s, want %s", pushed, published)
+	}
+}
+
+// realBranchLookups is useNewerModuleTags with the branch lookups of a file
+// release (git ls-remote <remote> refs/heads/<branch>) answered by the real
+// git: the fake one answers every ls-remote with tags.
+func realBranchLookups(t *testing.T) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	useNewerModuleTags(t)
+	fakeGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\nls-remote*refs/heads/*) exec %q \"$@\" ;;\nesac\nexec %q \"$@\"\n", realGit, fakeGit)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}

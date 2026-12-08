@@ -335,8 +335,9 @@ func TestRushTagOnlyReleaseContinues(t *testing.T) {
 	if out := run.success(t); !strings.Contains(out, "tagged ") {
 		t.Fatalf("tag-only release under rush:\n%s", out)
 	}
-	if n, got := gateRuns(), f.git("rev-parse", "HEAD"); n != 0 || got != head {
-		t.Errorf("tag-only release ran %d gates and left HEAD at %s, want no gates and %s", n, got, head)
+	// The tag goes on a gated HEAD: one gate, which the rush does not hold.
+	if n, got := gateRuns(), f.git("rev-parse", "HEAD"); n != 1 || got != head {
+		t.Errorf("tag-only release ran %d gates and left HEAD at %s, want one gate and %s", n, got, head)
 	}
 }
 
