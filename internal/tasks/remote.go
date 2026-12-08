@@ -726,29 +726,21 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		words = append(words, "sh", "-c", `host_tmpdir=${TMPDIR:-}; export GRAFT_HOST_TMPDIR="$host_tmpdir"; exec "$@"`, "graft-host-env")
 	}
 	words = append(words, "env", HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
-	// A heavy step's -p is the host's threads after the caller's GOFLAGS or
-	// the task's, unless the task names one (ownsP): the caller's is the
-	// default of a command run without graft's admission, left out when the
-	// host's threads are not known.
+	// An inherited -p would override the GOMAXPROCS set below, so remove it
+	// from GOFLAGS. A task's own -p remains as configured.
 	flags, ownFlags := vars[goFlagsEnv]
 	if !ownFlags || strings.TrimSpace(flags) == "" {
 		flags = os.Getenv(goFlagsEnv)
 	}
-	setP := !ownsP(t, nil)
-	if setP && threads != "" {
-		flags = withP(flags, threads)
-	} else if setP {
-		flags = withoutP(flags)
-	}
+	setP := true
+	flags = withoutInheritedP(flags, t, nil)
 	words = appendPassedEnv(words, vars, setP, r.wrapsHostWrites(t) || r.wrapsHostGit(t), r.remoteHeavy.Host)
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
 		if k != goFlagsEnv || !setP {
 			words = append(words, k+"="+vars[k])
 		}
 	}
-	if setP && flags != "" {
-		words = append(words, goFlagsEnv+"="+flags)
-	}
+	words = append(words, goFlagsEnv+"="+flags)
 	if threads != "" {
 		words = append(words, ThreadsEnv+"="+threads)
 		if _, set := vars["GOMAXPROCS"]; !set {

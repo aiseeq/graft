@@ -5287,14 +5287,11 @@ func LoadSettleLock() (string, error) {
 }
 
 // heavyEnv adds to the environment of a step what an admitted heavy task
-// gives: GRAFT_THREADS, and GOMAXPROCS and the go command's -p of threads, one
-// Go program not taking every thread of the machine (the go command runs as
-// many compiles at once, each as many threads), over what the environment
-// sets: its GOMAXPROCS and -p are the default for a command run without
-// graft's admission, which keeps to few threads. What the task sets itself,
-// own of r.env, wins: its GOMAXPROCS, and a -p its GOFLAGS names (ownsP). A
-// step that is not heavy only fills GOMAXPROCS the environment leaves unset.
-// AdmittedEnv is set when the task runs on this machine.
+// gives: GRAFT_THREADS and GOMAXPROCS of threads. Go uses GOMAXPROCS as its
+// default build parallelism. An inherited GOFLAGS -p would override that
+// default, so it is removed; a task's own -p stays. A step that is not heavy
+// only fills GOMAXPROCS the environment leaves unset. AdmittedEnv is set when
+// the task runs on this machine.
 func (r *Runner) heavyEnv(env, own []string, t *config.Task, threads string) ([]string, error) {
 	if threads != "" {
 		heavy := t.Heavy || r.heavy > 0
@@ -5312,7 +5309,7 @@ func (r *Runner) heavyEnv(env, own []string, t *config.Task, threads string) ([]
 		} else if !ownProcs && (heavy || !procs) {
 			env = append(env, "GOMAXPROCS="+threads)
 		}
-		if heavy && !ownsP(t, own) {
+		if heavy {
 			// An empty GOFLAGS, as go has it, is none: the user's hold.
 			flags, _ := lookupEnv(own, goFlagsEnv)
 			if strings.TrimSpace(flags) == "" {
@@ -5321,7 +5318,7 @@ func (r *Runner) heavyEnv(env, own []string, t *config.Task, threads string) ([]
 					return nil, err
 				}
 			}
-			env = append(env, goFlagsEnv+"="+withP(flags, threads))
+			env = append(env, goFlagsEnv+"="+withoutInheritedP(flags, t, own))
 		}
 	}
 	if r.heavy > 0 && !r.frames[len(r.frames)-1].remote {
@@ -5355,21 +5352,31 @@ func isP(field string) bool {
 	return strings.HasPrefix(field, "-p=") || strings.HasPrefix(field, "--p=")
 }
 
-// withP is GOFLAGS flags with -p of threads after them: a later flag wins.
-// Flags that end with it already, as a graft a heavy step starts inherits
-// them, stay as they are.
-func withP(flags, threads string) string {
-	p := "-p=" + threads
-	if fields := strings.Fields(flags); len(fields) > 0 && fields[len(fields)-1] == p {
-		return flags
-	}
-	return strings.TrimSpace(flags + " " + p)
-}
-
 // withoutP is GOFLAGS flags without their -p.
 func withoutP(flags string) string {
 	fields := slices.DeleteFunc(strings.Fields(flags), isP)
 	return strings.Join(fields, " ")
+}
+
+// withoutInheritedP removes inherited -p fields while retaining those set
+// in the task's own GOFLAGS.
+func withoutInheritedP(flags string, t *config.Task, own []string) string {
+	if !ownsP(t, own) {
+		return withoutP(flags)
+	}
+	owned := ""
+	if raw, ok := t.Env[goFlagsEnv]; ok {
+		owned = raw
+	} else {
+		owned, _ = lookupEnv(own, goFlagsEnv)
+	}
+	pflags := make([]string, 0)
+	for field := range strings.FieldsSeq(owned) {
+		if isP(field) {
+			pflags = append(pflags, field)
+		}
+	}
+	return strings.TrimSpace(strings.Join([]string{withoutP(flags), strings.Join(pflags, " ")}, " "))
 }
 
 // Why a task waited besides the machine, whose waits are loadgate's Why

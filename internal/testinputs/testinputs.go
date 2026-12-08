@@ -1,8 +1,8 @@
-// Package testinputs puts what a test's child processes read into go test's
-// cache key. The key holds only the files inside the module and the
-// variables the test process itself reads, so without it a cached "ok"
-// outlives a change the children see: git committing under a new
-// GIT_AUTHOR_DATE, a helper built from changed sources.
+// Package testinputs puts the environment inputs that change git, go, and
+// graft child processes into go test's cache key. It reads only those
+// variables and omits per-run values. Graft relies on GOMAXPROCS, rather than
+// GOFLAGS -p, for admitted Go command concurrency, so GOFLAGS is read as-is.
+// Without these reads a cached "ok" can outlive a change the children see.
 package testinputs
 
 import (
@@ -36,12 +36,13 @@ var newlySet = []string{
 var perRun = []string{
 	"GRAFT_RUN_ID", "GRAFT_ROOT", "GRAFT_HEAVY_BY", "GRAFT_HEAVY_ORIGIN", "GRAFT_TEST_REPORT", "GRAFT_COMMIT_MESSAGE_FILE", "GRAFT_ADMITTED", "GRAFT_NOW", "GRAFT_VERSION",
 	"GRAFT_LOAD_PRIORITY", "GRAFT_LOAD_BUDGET", "GRAFT_LOAD_THEN", "GRAFT_LOADAVG",
-	"GRAFT_THREADS", "GOMAXPROCS", "GRAFT_CHILD_WAITS",
+	"GRAFT_THREADS", "GOMAXPROCS", "GRAFT_CHILD_WAITS", "GRAFT_GATE_BASE", "GRAFT_HEAVY_SCOPE", "WORKER_JOB",
 }
 
-// Env reads every variable the test's processes inherit, but the perRun
-// ones, and the newlySet ones. Call it from a test: go test logs the reads
-// only once the tests start, not in TestMain or init.
+// Env reads only inherited variables that change git, go, or graft behavior,
+// except perRun values. It also reads newlySet variables that may be absent
+// now and set later. Call it from a test: go test logs reads only once tests
+// start, not in TestMain or init.
 func Env() {
 	readEnv(os.Environ(), os.Getenv)
 }
@@ -59,7 +60,23 @@ func readEnv(environ []string, getenv func(string) string) {
 }
 
 func shouldReadEnv(name, goos string) bool {
-	return !slices.ContainsFunc(perRun, func(s string) bool { return envname.Same(goos, s, name) })
+	if slices.ContainsFunc(perRun, func(s string) bool { return envname.Same(goos, s, name) }) {
+		return false
+	}
+	if goos == "windows" {
+		name = strings.ToUpper(name)
+	}
+	for _, prefix := range []string{"GIT_", "GO", "CGO_", "GRAFT_", "LC_", "PG"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	for _, exact := range []string{"HOME", "PATH", "TMPDIR", "SHELL", "LANG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"} {
+		if envname.Same(goos, exact, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // Files opens the files under dir, the sources of a helper the tests build,

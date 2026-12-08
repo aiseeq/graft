@@ -264,7 +264,7 @@ const remoteTasks = `  build:
 
 // TestHeavyTaskRunsOnRemoteHost: with remote_heavy a heavy task's steps go
 // to the host through its run, with graft's variables and the host's
-// threads, and the caller's GOFLAGS with the host's threads as -p, skipping this machine's queue; the
+// GOMAXPROCS, skipping this machine's queue; the
 // stats name the host.
 func TestHeavyTaskRunsOnRemoteHost(t *testing.T) {
 	f, state := remoteRepo(t, 8, remoteTasks)
@@ -279,7 +279,7 @@ func TestHeavyTaskRunsOnRemoteHost(t *testing.T) {
 		t.Errorf("the step on the host: %q", got)
 	}
 	calls := readFile(t, filepath.Join(state, "calls"))
-	if want := "env GRAFT_HEAVY=local GRAFT_HEAVY_BY="; !strings.HasPrefix(calls, want) || !strings.Contains(calls, " MODE=fast GOFLAGS=-p=3 -p=8 GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host sh -c echo threads=8") {
+	if want := "env GRAFT_HEAVY=local GRAFT_HEAVY_BY="; !strings.HasPrefix(calls, want) || !strings.Contains(calls, " MODE=fast GOFLAGS= GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host sh -c echo threads=8") {
 		t.Errorf("run got %q, want it to start %q", calls, want)
 	}
 	hosts := map[string]string{}
@@ -321,17 +321,15 @@ func TestHeavyTaskLocalChildIsNotMarkedHeavy(t *testing.T) {
 	}
 }
 
-// TestHeavyTaskOnHostThreads: on the host a task's ${GOFLAGS} brings the
-// caller's -p, which the host's threads follow; without the host's threads
-// the caller's -p, the default of a command run without admission, stays
-// here, and the task's own -p goes as it is.
+// TestHeavyTaskOnHostThreads: inherited -p is removed from a host step's
+// GOFLAGS, while the task's own -p stays as configured.
 func TestHeavyTaskOnHostThreads(t *testing.T) {
 	for _, c := range []struct {
 		threads int
 		env     string
 		want    string
 	}{
-		{8, "    env: {GOFLAGS: '${GOFLAGS} -race'}\n", "GOFLAGS=-p=1 -race -p=8 GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host sh"},
+		{8, "    env: {GOFLAGS: '${GOFLAGS} -race'}\n", "GOFLAGS=-race GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host sh"},
 		{0, "", "GOFLAGS=-tags=x GRAFT_HEAVY_ORIGIN=host sh"},
 		{0, "    env: {GOFLAGS: -p=3}\n", "GOFLAGS=-p=3 GRAFT_HEAVY_ORIGIN=host sh"},
 	} {

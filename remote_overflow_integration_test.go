@@ -884,8 +884,8 @@ func TestUserRemoteHeavyTestFindsTheStandardLibrary(t *testing.T) {
 }
 
 // TestUserRemoteHeavyPassesTheVariablesNamed: the host gets no variable of
-// the caller's but the go command's own (GOFLAGS here, the host's threads
-// as -p after it) and the ones graft exec --env names: FOO=1 graft exec --heavy -- go test does not see FOO
+// the caller's but the go command's own (GOFLAGS here, with inherited -p
+// removed and GOMAXPROCS set to the host's threads) and the ones graft exec --env names: FOO=1 graft exec --heavy -- go test does not see FOO
 // there, with --env FOO it does.
 func TestUserRemoteHeavyPassesTheVariablesNamed(t *testing.T) {
 	state := t.TempDir()
@@ -894,14 +894,14 @@ func TestUserRemoteHeavyPassesTheVariablesNamed(t *testing.T) {
 	f := userRemoteRepoRun(t, "", state, "[sh, "+yamlQuote(filepath.Join(state, "run.sh"))+"]")
 	f.write("a_test.go", "package a\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n"+
 		"func TestEnv(t *testing.T) {\n\tfoo, set := os.LookupEnv(\"FOO\")\n\tif !set {\n\t\tfoo = \"unset\"\n\t}\n"+
-		"\tif err := os.WriteFile(\"env.out\", []byte(\"FOO=\"+foo+\" GOFLAGS=\"+os.Getenv(\"GOFLAGS\")), 0o644); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n")
+		"\tif err := os.WriteFile(\"env.out\", []byte(\"FOO=\"+foo+\" GOFLAGS=\"+os.Getenv(\"GOFLAGS\")+\" GOMAXPROCS=\"+os.Getenv(\"GOMAXPROCS\")), 0o644); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n")
 	f.env = append(f.env, "FOO=1", "GOFLAGS=-p=2")
 	for _, c := range []struct {
 		flags []string
 		want  string
 	}{
-		{nil, "FOO=unset GOFLAGS=-p=2 -p=8"},
-		{[]string{"--env", "FOO"}, "FOO=1 GOFLAGS=-p=2 -p=8"},
+		{nil, "FOO=unset GOFLAGS= GOMAXPROCS=8"},
+		{[]string{"--env", "FOO"}, "FOO=1 GOFLAGS= GOMAXPROCS=8"},
 	} {
 		loaded(t, state)
 		args := append(append([]string{"exec", "--heavy"}, c.flags...), "--", "go", "test", "-count=1", "./...")

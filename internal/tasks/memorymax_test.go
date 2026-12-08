@@ -31,6 +31,40 @@ func TestHalfModeHeavyEnv(t *testing.T) {
 	}
 }
 
+func TestHeavyEnvUsesGOMAXPROCSAndKeepsTaskP(t *testing.T) {
+	t.Run("inherited GOFLAGS", func(t *testing.T) {
+		task := &config.Task{Heavy: true}
+		for _, threads := range []string{"2", "12"} {
+			r := &Runner{base: []string{"GOFLAGS=-modcacherw -p=16"}}
+			got, err := r.heavyEnv(nil, nil, task, threads)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if value, ok := lookupEnv(got, "GOFLAGS"); !ok || value != "-modcacherw" {
+				t.Errorf("threads %s GOFLAGS = %q, %v; want -modcacherw", threads, value, ok)
+			}
+			if value, ok := lookupEnv(got, "GOMAXPROCS"); !ok || value != threads {
+				t.Errorf("threads %s GOMAXPROCS = %q, %v; want %s", threads, value, ok, threads)
+			}
+		}
+	})
+
+	t.Run("task GOFLAGS", func(t *testing.T) {
+		task := &config.Task{Heavy: true, Env: map[string]string{goFlagsEnv: "-modcacherw -p=3"}}
+		own := []string{"GOFLAGS=-p=16 -modcacherw -p=3"}
+		got, err := (&Runner{base: []string{"GOFLAGS=-p=16"}}).heavyEnv(slices.Clone(own), own, task, "8")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if value, ok := lookupEnv(got, goFlagsEnv); !ok || value != "-modcacherw -p=3" {
+			t.Errorf("task GOFLAGS = %q, %v; want -modcacherw -p=3", value, ok)
+		}
+		if value, ok := lookupEnv(got, "GOMAXPROCS"); !ok || value != "8" {
+			t.Errorf("task GOMAXPROCS = %q, %v; want 8", value, ok)
+		}
+	})
+}
+
 func TestLookupEnvNameCaseByOS(t *testing.T) {
 	env := []string{"GOMAXPROCS=1", "gomaxprocs=2"}
 	for _, tc := range []struct {
