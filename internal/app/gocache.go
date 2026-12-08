@@ -22,6 +22,9 @@ import (
 const maxDirtyWritebackKB = 64 * 1024
 const trimKind = "gocache-trim"
 
+// newTrimDiskChecker makes the disk check run before each trim batch.
+var newTrimDiskChecker = loadgate.NewDiskBusyChecker
+
 var gocacheTrimLockMaxWait = 3 * time.Minute
 
 var freeSpace = availableFreeSpace
@@ -65,7 +68,7 @@ func (a *App) GocacheTrim(ctx context.Context, older time.Duration, apply bool, 
 			return err
 		}
 	}
-	options, waits, err := makeGocacheTrimOptions(ctx, a, apply, maxWait, batchSync)
+	options, waits, err := makeGocacheTrimOptions(ctx, a, "gocache trim", trimKind, apply, maxWait, batchSync)
 	if err != nil {
 		return err
 	}
@@ -145,7 +148,9 @@ func acquireGocacheTrimLock(ctx context.Context, dir string, log io.Writer) (*lo
 	return trimLock, nil
 }
 
-func makeGocacheTrimOptions(ctx context.Context, a *App, apply bool, maxWait time.Duration, batchSync string) (gocache.Options, loadgate.Waits, error) {
+// makeGocacheTrimOptions makes the options of a cache trim; name and kind
+// label its disk check.
+func makeGocacheTrimOptions(ctx context.Context, a *App, name, kind string, apply bool, maxWait time.Duration, batchSync string) (gocache.Options, loadgate.Waits, error) {
 	waits := loadgate.Waits{}
 	remainingWait := maxWait
 	options := gocache.Options{Apply: apply, BatchSync: batchSync, SyncFS: trimSyncFS}
@@ -168,7 +173,7 @@ func makeGocacheTrimOptions(ctx context.Context, a *App, apply bool, maxWait tim
 	if err != nil {
 		return options, waits, fmt.Errorf("load machine pressure settings: %w", err)
 	}
-	checker := loadgate.NewDiskBusyChecker("gocache trim", trimKind, load, a.Stderr)
+	checker := newTrimDiskChecker(name, kind, load, a.Stderr)
 	options.BeforeBatch = func() (bool, error) {
 		ok, batchWaits, err := waitForTrimBatch(ctx, remainingWait, checker.Poll, trimMemoryCalm, checker.Why)
 		for why, d := range batchWaits {

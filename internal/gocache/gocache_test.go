@@ -285,3 +285,40 @@ func TestTrimRejectsInvalidBatchSync(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestGoCacheTrimBatchCountsUnlinkOfVanishedEntries: the unlink time of a
+// batch counts every removal it tried, one whose entry was already gone too.
+func TestGoCacheTrimBatchCountsUnlinkOfVanishedEntries(t *testing.T) {
+	now := time.Now()
+	dir := cacheDir(t, now, map[string]time.Duration{"00/a-a": 48 * time.Hour, "00/b-a": 48 * time.Hour})
+	const slow = 30 * time.Millisecond
+	var unlinkTotal time.Duration
+	r, err := TrimWithOptions(dir, 25*time.Hour, now, Options{Apply: true, BatchSync: "none",
+		RemoveEntry: func(path string, _ bool) error {
+			if filepath.Base(path) == "a-a" {
+				time.Sleep(slow)
+				return os.ErrNotExist
+			}
+			return nil
+		},
+		OnBatch: func(_, _ int, _ int64, _ time.Time, unlink, _ time.Duration) { unlinkTotal += unlink },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Removed != 1 || unlinkTotal < slow {
+		t.Fatalf("removed %d, batch unlink %s; want 1 and at least %s", r.Removed, unlinkTotal, slow)
+	}
+}
+
+func TestGoCacheTrimSyncErrorNamesTheCache(t *testing.T) {
+	now := time.Now()
+	dir := cacheDir(t, now, map[string]time.Duration{"00/entry-a": 48 * time.Hour})
+	syncErr := errors.New("syncfs failed")
+	_, err := TrimWithOptions(dir, 25*time.Hour, now, Options{Apply: true, BatchSync: "fs",
+		SyncFS: func(string) error { return syncErr },
+	})
+	if !errors.Is(err, syncErr) || !strings.HasPrefix(err.Error(), "sync the cache after trimming: ") {
+		t.Fatalf("error %v, want the sync error after %q", err, "sync the cache after trimming: ")
+	}
+}

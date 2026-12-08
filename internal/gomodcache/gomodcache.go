@@ -101,6 +101,13 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 			return syncFS(cache)
 		}
 	}
+	if opts.Apply && removesToolchain(entries, needed) {
+		// Read the processes once before the first removal: a failure that
+		// does not say a process is out of reach stops the trim here.
+		if _, err := runningExecutables(); err != nil {
+			return result, fmt.Errorf("check running toolchains: %w", err)
+		}
+	}
 	batch := trimbatch.New(opts.BeforeBatch, syncBatch, opts.OnBatch)
 	for _, e := range entries {
 		unsafe, err := entryHasSymlink(cache, e)
@@ -130,12 +137,12 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 			result.RemainingBytes += e.bytes
 			continue
 		}
-		if strings.HasPrefix(e.module, "golang.org/toolchain") {
-			running, err := toolchainRunning(e.dir)
-			if err != nil {
-				return result, fmt.Errorf("check running toolchain %s: %w", e.dir, err)
+		if e.module == toolchainModule {
+			inUse, failure := toolchainInUse(e)
+			if failure != "" {
+				result.Skipped = append(result.Skipped, failure)
 			}
-			if running {
+			if inUse {
 				result.Kept++
 				result.KeptBytes += e.bytes
 				continue
@@ -143,7 +150,7 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 		}
 		started := time.Now()
 		locked, symlink, fresh, err := lockAndRemove(cache, e, now.Add(-older), opts.AfterRemoveStep, opts.DuringRemove)
-		unlinkTime := time.Since(started)
+		batch.Unlinked(time.Since(started))
 		if err != nil {
 			return result, fmt.Errorf("remove %s@%s: %w", e.module, e.version, err)
 		}
@@ -162,7 +169,7 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 			result.KeptBytes += e.bytes
 			continue
 		}
-		batch.Record(e.bytes, started, unlinkTime)
+		batch.Record(e.bytes, started)
 		result.Removed++
 		result.RemovedBytes += e.bytes
 	}
@@ -191,7 +198,7 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 		}
 		started := time.Now()
 		locked, symlink, fresh, err := removeVCS(cache, e, now.Add(-2*older), opts.AfterRemoveStep, opts.DuringRemove)
-		unlinkTime := time.Since(started)
+		batch.Unlinked(time.Since(started))
 		if err != nil {
 			return result, fmt.Errorf("remove vcs cache %s: %w", filepath.Base(e.dir), err)
 		}
@@ -210,7 +217,7 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 			result.KeptBytes += e.bytes
 			continue
 		}
-		batch.Record(e.bytes, started, unlinkTime)
+		batch.Record(e.bytes, started)
 		result.Removed++
 		result.RemovedBytes += e.bytes
 	}
@@ -555,12 +562,54 @@ func vcsOld(dir string, cutoff time.Time) (bool, error) {
 	return info.ModTime().Before(cutoff), nil
 }
 
-func toolchainRunning(dir string) (bool, error) {
-	goBin := filepath.Join(dir, "bin", "go")
-	processes, err := os.ReadDir("/proc")
-	if err != nil {
-		return false, fmt.Errorf("read /proc: %w", err)
+const toolchainModule = "golang.org/toolchain"
+
+// procRoot and readProcLink are where runningExecutables lists processes and
+// how it reads their executables.
+var (
+	procRoot     = "/proc"
+	readProcLink = os.Readlink
+)
+
+// removesToolchain reports whether an applied trim may remove a toolchain
+// version, and so must look at the running processes.
+func removesToolchain(entries []entry, needed needs) bool {
+	for _, e := range entries {
+		if e.module == toolchainModule && !needed.keeps(e.module, e.version) {
+			return true
+		}
 	}
+	return false
+}
+
+// toolchainInUse reports whether a running process executes the bin/go of
+// toolchain version e. It reads the processes again right before the
+// removal, which may come hours after the check before the first one: a
+// failure now keeps the version, named in the returned skipped line, and the
+// trim goes on.
+func toolchainInUse(e entry) (bool, string) {
+	exes, err := runningExecutables()
+	if err != nil {
+		return true, fmt.Sprintf("%s@%s kept: %v", e.module, e.version, err)
+	}
+	return exes[filepath.Join(e.dir, "bin", "go")], ""
+}
+
+// runningExecutables returns the executables of the running processes. A
+// process that exited meanwhile is skipped, and so is one whose executable
+// link the kernel refuses to show (EACCES, EPERM): the ptrace read check
+// fails only for a process of other credentials or a non-dumpable one
+// (setuid, file capabilities, prctl), and neither runs a go toolchain from
+// this user's module cache, whose bin/go is a plain file go never makes
+// non-dumpable. On this machine such processes are ordinary: other users'
+// daemons, and this user's systemd, ssh-agent and kwin. Any other error
+// is returned.
+func runningExecutables() (map[string]bool, error) {
+	processes, err := os.ReadDir(procRoot)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", procRoot, err)
+	}
+	exes := map[string]bool{}
 	for _, process := range processes {
 		if !process.IsDir() {
 			continue
@@ -568,19 +617,18 @@ func toolchainRunning(dir string) (bool, error) {
 		if _, err := strconv.Atoi(process.Name()); err != nil {
 			continue
 		}
-		exe, err := os.Readlink(filepath.Join("/proc", process.Name(), "exe"))
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		exe, err := readProcLink(filepath.Join(procRoot, process.Name(), "exe"))
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) || errors.Is(err, fs.ErrPermission) {
 			continue
 		}
 		if err != nil {
-			return false, fmt.Errorf("read executable link for pid %s: %w", process.Name(), err)
+			return nil, fmt.Errorf("read executable link for pid %s: %w", process.Name(), err)
 		}
-		if strings.TrimSuffix(exe, " (deleted)") == goBin {
-			return true, nil
-		}
+		exes[strings.TrimSuffix(exe, " (deleted)")] = true
 	}
-	return false, nil
+	return exes, nil
 }
+
 func dirExists(path string) bool { info, err := os.Stat(path); return err == nil && info.IsDir() }
 func treeBytes(path string) int64 {
 	var size int64

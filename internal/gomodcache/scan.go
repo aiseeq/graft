@@ -71,7 +71,15 @@ type scanner struct {
 	pending  []string
 	dirs     []string
 	skipped  []string
+	// bases are the roots and the worktrees found under them: a link is
+	// followed only to a directory below one of them.
+	bases []string
+	// outside are the links, each with its target, to directories below no
+	// base yet; a worktree found later may still take one in.
+	outside []outsideLink
 }
+
+type outsideLink struct{ path, target string }
 
 func newScanner(cache string) *scanner {
 	return &scanner{
@@ -89,17 +97,33 @@ func (s *scanner) scan(roots []string) error {
 	for _, root := range roots {
 		s.explicit[root] = true
 	}
+	s.bases = append(s.bases, roots...)
 	s.pending = append(s.pending, roots...)
 	for len(s.pending) > 0 {
-		dir := s.pending[0]
-		s.pending = s.pending[1:]
-		if s.covered(dir) {
-			continue
+		for len(s.pending) > 0 {
+			dir := s.pending[0]
+			s.pending = s.pending[1:]
+			if s.covered(dir) {
+				continue
+			}
+			s.walked = append(s.walked, dir)
+			if err := s.walk(dir); err != nil {
+				return err
+			}
 		}
-		s.walked = append(s.walked, dir)
-		if err := s.walk(dir); err != nil {
-			return err
+		// A worktree found after a link was met may hold its target.
+		rest := s.outside[:0]
+		for _, link := range s.outside {
+			if s.inBases(link.target) {
+				s.pending = append(s.pending, link.target)
+			} else {
+				rest = append(rest, link)
+			}
 		}
+		s.outside = rest
+	}
+	for _, link := range s.outside {
+		s.skipped = append(s.skipped, fmt.Sprintf("link %s to %s outside the roots, not walked", link.path, link.target))
 	}
 	return s.readModuleFiles()
 }
@@ -197,7 +221,11 @@ func (s *scanner) walk(root string) error {
 	return nil
 }
 
-// followLink queues the directory a symbolic link under a root leads to; the
+// followLink queues the directory a symbolic link under a root leads to when
+// that directory lies below a root or a worktree, and sets the link aside
+// otherwise. Links leaving the roots lead to system trees (container layers
+// under ~/.local/share link var/run to /run) whose module files no project
+// builds from, and a target below a root is walked as part of it anyway; the
 // covered check keeps a link cycle from being walked twice.
 func (s *scanner) followLink(path string) error {
 	info, err := os.Stat(path)
@@ -218,8 +246,22 @@ func (s *scanner) followLink(path string) error {
 	if err != nil {
 		return fmt.Errorf("resolve link %s: %w", path, err)
 	}
+	if !s.inBases(target) {
+		s.outside = append(s.outside, outsideLink{path, target})
+		return nil
+	}
 	s.pending = append(s.pending, target)
 	return nil
+}
+
+// inBases reports whether dir lies in a root or a worktree found under one.
+func (s *scanner) inBases(dir string) bool {
+	for _, base := range s.bases {
+		if _, ok := relWithin(base, dir); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // addWorktrees queues the live worktrees of the repository holding dir. The
@@ -247,6 +289,7 @@ func (s *scanner) addWorktrees(dir string) error {
 		if real, err := filepath.EvalSymlinks(worktree); err == nil {
 			worktree = real
 		}
+		s.bases = append(s.bases, worktree)
 		s.pending = append(s.pending, worktree)
 	}
 	return nil

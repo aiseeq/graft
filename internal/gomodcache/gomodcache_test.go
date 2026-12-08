@@ -27,6 +27,9 @@ func TestGoModCacheT1RootedGoDownloadAllSurvivesTrim(t *testing.T) {
 	fx.download(t, root, "file://"+filepath.ToSlash(filepath.Join(fx.cache, "cache", "download")))
 }
 
+// TestGoModCacheT2GoModOnlySumKeepsFullVersion: a version that only a
+// "/go.mod" line of go.sum names, with no require for it, keeps all its cache
+// files: go mod download all fetches the whole version for it.
 func TestGoModCacheT2GoModOnlySumKeepsFullVersion(t *testing.T) {
 	fx := newGoFixture(t)
 	root := filepath.Join(fx.base, "projectA")
@@ -39,7 +42,7 @@ func TestGoModCacheT2GoModOnlySumKeepsFullVersion(t *testing.T) {
 	}
 	var goModLine string
 	for line := range strings.SplitSeq(string(data), "\n") {
-		if strings.Contains(line, "/go.mod ") {
+		if strings.HasPrefix(line, "example.com/m v1.0.0/go.mod ") {
 			goModLine = line
 			break
 		}
@@ -50,11 +53,23 @@ func TestGoModCacheT2GoModOnlySumKeepsFullVersion(t *testing.T) {
 	if err := os.WriteFile(sumPath, []byte(goModLine+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module projectA\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeSyntheticVersion(t, fx.cache, "example.com/other", "v1.0.0")
 	oldCacheArtifacts(t, fx.cache)
 	if _, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err != nil {
 		t.Fatal(err)
 	}
-	fx.download(t, root, "off")
+	for _, name := range []string{"v1.0.0.zip", "v1.0.0.ziphash", "v1.0.0.mod", "v1.0.0.info"} {
+		if _, err := os.Stat(cacheFile(fx.cache, "example.com/m", name)); err != nil {
+			t.Fatalf("%s of the version go.sum names by /go.mod was removed: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(fx.cache, "example.com", "m@v1.0.0", "m.go")); err != nil {
+		t.Fatalf("extracted version go.sum names by /go.mod was removed: %v", err)
+	}
+	assertRemoved(t, fx.cache, "example.com/other", "v1.0.0")
 }
 
 func TestGoModCacheWorkspaceProtectsUsedModuleOutsideRoot(t *testing.T) {
@@ -863,29 +878,72 @@ func TestGoModCacheUnreadableGoModIsSkippedAndReported(t *testing.T) {
 	assertKept(t, fx.cache, "example.com/m", "v1.0.0")
 }
 
-func TestGoModCacheSymlinkedDirectoryUnderRootIsWalked(t *testing.T) {
+// TestGoModCacheLinkOutsideTheRootsIsReportedNotWalked: a link under a root
+// to a directory outside every root is not walked (system trees such as /run
+// in container layers), so the go.mod behind it keeps nothing, and the
+// report names the link.
+func TestGoModCacheLinkOutsideTheRootsIsReportedNotWalked(t *testing.T) {
 	fx := newGoFixture(t)
-	elsewhere := filepath.Join(fx.base, "elsewhere", "projectA")
-	fx.project(t, elsewhere, "v1.0.0")
-	fx.download(t, elsewhere, fx.proxyURL)
-	writeSyntheticVersion(t, fx.cache, "example.com/other", "v1.0.0")
 	root := filepath.Join(fx.base, "rootA")
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Dir(elsewhere), filepath.Join(root, "linked")); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module rootA\n\ngo 1.26.0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// A cycle: the linked tree links back to the root and to itself.
-	if err := os.Symlink(root, filepath.Join(elsewhere, "back")); err != nil {
+	elsewhere := filepath.Join(fx.base, "elsewhere", "projectB")
+	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(".", filepath.Join(elsewhere, "self")); err != nil {
+	if err := os.WriteFile(filepath.Join(elsewhere, "go.mod"), []byte("module projectB\n\ngo 1.26.0\n\nrequire example.com/other v1.0.0\n"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	link := filepath.Join(root, "var", "run")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(elsewhere), link); err != nil {
+		t.Fatal(err)
+	}
+	writeSyntheticVersion(t, fx.cache, "example.com/other", "v1.0.0")
+	oldCacheArtifacts(t, fx.cache)
+	r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"})
+	if err != nil {
+		t.Fatalf("a link outside the roots stopped the trim: %v", err)
+	}
+	if len(r.Skipped) != 1 || !strings.Contains(r.Skipped[0], "outside the roots") || !strings.Contains(r.Skipped[0], link) {
+		t.Fatalf("skipped = %q, want one line naming %s", r.Skipped, link)
+	}
+	assertRemoved(t, fx.cache, "example.com/other", "v1.0.0")
+}
+
+// TestGoModCacheLinkInsideTheRootsIsWalkedOnce: a link to a directory under
+// a root that the walk skips (vendor) is walked; links back to the root and
+// to themselves end.
+func TestGoModCacheLinkInsideTheRootsIsWalkedOnce(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "rootA")
+	inVendor := filepath.Join(root, "vendor", "projectA")
+	fx.project(t, inVendor, "v1.0.0")
+	fx.download(t, inVendor, fx.proxyURL)
+	writeSyntheticVersion(t, fx.cache, "example.com/other", "v1.0.0")
+	for link, target := range map[string]string{
+		filepath.Join(root, "linked"):   filepath.Dir(inVendor),
+		filepath.Join(inVendor, "back"): root,
+		filepath.Join(inVendor, "self"): ".",
+		filepath.Join(root, "again"):    filepath.Dir(inVendor),
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
 	}
 	oldCacheArtifacts(t, fx.cache)
-	if _, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err != nil {
+	r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(r.Skipped) != 0 {
+		t.Fatalf("skipped = %q, want none", r.Skipped)
 	}
 	assertKept(t, fx.cache, "example.com/m", "v1.0.0")
 	assertRemoved(t, fx.cache, "example.com/other", "v1.0.0")
@@ -910,6 +968,44 @@ func TestGoModCacheSymlinkIntoSkippedDirectoryIsWalked(t *testing.T) {
 func gitQuiet(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	git(t, dir, append([]string{"-c", "user.email=test@example.com", "-c", "user.name=Test", "-c", "init.defaultBranch=main"}, args...)...)
+}
+
+// TestGoModCacheLinkIntoAWorktreeFoundLaterIsWalked: a link met before the
+// repository whose worktree holds its target is followed once that worktree
+// is found, even though the worktree lies outside the roots.
+func TestGoModCacheLinkIntoAWorktreeFoundLaterIsWalked(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "rootA")
+	repo := filepath.Join(root, "repoA")
+	worktree := filepath.Join(fx.base, "worktrees", "repoA-wt")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitQuiet(t, repo, "init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module repoA\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitQuiet(t, repo, "add", "go.mod")
+	gitQuiet(t, repo, "commit", "-q", "-m", "init")
+	gitQuiet(t, repo, "worktree", "add", "-q", "-b", "wt", worktree)
+	inVendor := filepath.Join(worktree, "vendor", "projectA")
+	fx.project(t, inVendor, "v1.0.0")
+	fx.download(t, inVendor, fx.proxyURL)
+	// "a-link" sorts before "repoA", so the walk meets the link first.
+	if err := os.Symlink(inVendor, filepath.Join(root, "a-link")); err != nil {
+		t.Fatal(err)
+	}
+	writeSyntheticVersion(t, fx.cache, "example.com/other", "v1.0.0")
+	oldCacheArtifacts(t, fx.cache)
+	r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Skipped) != 0 {
+		t.Fatalf("skipped = %q, want none", r.Skipped)
+	}
+	assertKept(t, fx.cache, "example.com/m", "v1.0.0")
+	assertRemoved(t, fx.cache, "example.com/other", "v1.0.0")
 }
 
 func TestGoModCacheWorktreesAreFoundDespiteHookGitEnvironment(t *testing.T) {
@@ -999,6 +1095,7 @@ func TestGoModCacheToolchainNamedByGoModIsKept(t *testing.T) {
 		{name: "go", goMod: "module projectA\n\ngo 1.99.0\n", kept: "v0.0.1-go1.99.0.linux-amd64", removed: "v0.0.1-go1.99.1.linux-amd64"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			fakeProcesses(t, nil)
 			fx := newGoFixture(t)
 			root := filepath.Join(fx.base, "projectA")
 			if err := os.MkdirAll(root, 0o755); err != nil {
@@ -1024,4 +1121,164 @@ func TestGoModCacheToolchainNamedByGoModIsKept(t *testing.T) {
 			assertRemoved(t, fx.cache, "golang.org/toolchain", tc.removed)
 		})
 	}
+}
+
+type procExe struct {
+	exe string
+	err error
+}
+
+// fakeProcesses replaces the processes runningExecutables reads with procs: a
+// directory like /proc whose numeric entries are the pids, and their
+// executable links, each a path or the error reading it gives.
+func fakeProcesses(t *testing.T, procs map[string]procExe) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"self", "sys"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for pid := range procs {
+		if err := os.Mkdir(filepath.Join(dir, pid), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldRoot, oldRead := procRoot, readProcLink
+	procRoot = dir
+	readProcLink = func(path string) (string, error) {
+		if filepath.Base(path) != "exe" || filepath.Dir(filepath.Dir(path)) != dir {
+			t.Errorf("unexpected process link %s", path)
+		}
+		p, ok := procs[filepath.Base(filepath.Dir(path))]
+		if !ok {
+			return "", unix.ENOENT
+		}
+		if p.err != nil {
+			return "", &os.PathError{Op: "readlink", Path: path, Err: p.err}
+		}
+		return p.exe, nil
+	}
+	t.Cleanup(func() { procRoot, readProcLink = oldRoot, oldRead })
+}
+
+func writeOldToolchains(t *testing.T, cache string, versions ...string) {
+	t.Helper()
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	for _, v := range versions {
+		writeSyntheticVersion(t, cache, "golang.org/toolchain", v)
+	}
+	for _, tree := range []string{filepath.Join(cache, "golang.org"), filepath.Join(cache, "cache", "download", "golang.org")} {
+		if err := filepath.WalkDir(tree, func(path string, _ os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			return os.Chtimes(path, old, old)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestGoModCacheToolchainCheckSkipsProcessesItMayNotRead: a process whose
+// executable link the kernel refuses to show (another user's, or a
+// non-dumpable one of this user) cannot run a toolchain from this cache; the
+// trim goes on and still keeps the toolchain a readable process runs.
+func TestGoModCacheToolchainCheckSkipsProcessesItMayNotRead(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "projectA")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module projectA\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	running, unused := "v0.0.1-go1.98.0.linux-amd64", "v0.0.1-go1.97.0.linux-amd64"
+	// A process keeps running a toolchain whose bin/go was replaced.
+	replaced := "v0.0.1-go1.96.0.linux-amd64"
+	writeOldToolchains(t, fx.cache, running, unused, replaced)
+	realCache, err := filepath.EvalSymlinks(fx.cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeProcesses(t, map[string]procExe{
+		"1":  {err: unix.EACCES},
+		"2":  {err: unix.EPERM},
+		"3":  {err: unix.ENOENT},
+		"4":  {err: unix.ESRCH},
+		"5":  {exe: "/usr/bin/sh"},
+		"40": {exe: filepath.Join(realCache, "golang.org", "toolchain@"+running, "bin", "go")},
+		"41": {exe: filepath.Join(realCache, "golang.org", "toolchain@"+replaced, "bin", "go") + " (deleted)"},
+	})
+	if _, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err != nil {
+		t.Fatalf("an unreadable process link stopped the trim: %v", err)
+	}
+	assertKept(t, fx.cache, "golang.org/toolchain", running)
+	assertKept(t, fx.cache, "golang.org/toolchain", replaced)
+	assertRemoved(t, fx.cache, "golang.org/toolchain", unused)
+}
+
+// TestGoModCacheProcessReadFailureStopsBeforeAnyRemoval: an error reading
+// the processes that does not mean the process is out of reach stops the
+// trim before its first removal, not in the middle of it.
+func TestGoModCacheProcessReadFailureStopsBeforeAnyRemoval(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "projectA")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module projectA\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const others = 20
+	for i := range others {
+		writeSyntheticVersion(t, fx.cache, fmt.Sprintf("example.com/other%d", i), "v1.0.0")
+	}
+	oldCacheArtifacts(t, fx.cache)
+	unused := "v0.0.1-go1.97.0.linux-amd64"
+	writeOldToolchains(t, fx.cache, unused)
+	fakeProcesses(t, map[string]procExe{"7": {err: unix.EIO}})
+	if _, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"}); err == nil {
+		t.Fatal("a failure reading the processes was accepted")
+	}
+	assertKept(t, fx.cache, "golang.org/toolchain", unused)
+	for i := range others {
+		assertKept(t, fx.cache, fmt.Sprintf("example.com/other%d", i), "v1.0.0")
+	}
+}
+
+// TestGoModCacheProcessReadFailureAfterTheStartKeepsTheToolchain: a failure
+// reading the processes after removals began keeps that toolchain version
+// with a skipped line and lets the trim finish.
+func TestGoModCacheProcessReadFailureAfterTheStartKeepsTheToolchain(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "projectA")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module projectA\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeSyntheticVersion(t, fx.cache, "example.com/other", "v1.0.0")
+	oldCacheArtifacts(t, fx.cache)
+	unused := "v0.0.1-go1.97.0.linux-amd64"
+	writeOldToolchains(t, fx.cache, unused)
+	fakeProcesses(t, map[string]procExe{"7": {exe: "/usr/bin/sh"}})
+	read, calls := readProcLink, 0
+	readProcLink = func(path string) (string, error) {
+		calls++
+		if calls > 1 {
+			return "", &os.PathError{Op: "readlink", Path: path, Err: unix.EIO}
+		}
+		return read(path)
+	}
+	r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"})
+	if err != nil {
+		t.Fatalf("a later failure reading the processes stopped the trim: %v", err)
+	}
+	if len(r.Skipped) != 1 || !strings.Contains(r.Skipped[0], "golang.org/toolchain@"+unused+" kept") {
+		t.Fatalf("skipped = %q, want the kept toolchain", r.Skipped)
+	}
+	assertKept(t, fx.cache, "golang.org/toolchain", unused)
+	assertRemoved(t, fx.cache, "example.com/other", "v1.0.0")
 }

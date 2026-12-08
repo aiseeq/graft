@@ -59,7 +59,7 @@ func (a *App) GomodcacheTrim(ctx context.Context, roots []string, older time.Dur
 	waits := loadgate.Waits{}
 	var reportedWait time.Duration
 	if apply {
-		checker, batchWaits, e := makeGocacheTrimOptions(ctx, a, true, 2*time.Hour, batchSync)
+		checker, batchWaits, e := makeGocacheTrimOptions(ctx, a, "gomodcache trim", "gomodcache-trim", true, 2*time.Hour, batchSync)
 		if e != nil {
 			return e
 		}

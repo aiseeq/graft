@@ -162,9 +162,9 @@ func (b *trimBatch) trimEntry(sub string, e fs.DirEntry, cutoff time.Time) error
 	}
 	started := time.Now()
 	removed, err := b.result.removeWith(sub, e, size, b.remove)
-	unlink := time.Since(started)
+	b.batch.Unlinked(time.Since(started))
 	if removed {
-		b.batch.Record(size, started, unlink)
+		b.batch.Record(size, started)
 	}
 	return err
 }

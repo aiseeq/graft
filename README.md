@@ -4236,10 +4236,14 @@ lines of a `go.mod` or `go.work` protect the `golang.org/toolchain` version
 they select. The scan also reads the live worktrees of every Git repository
 holding a `go.mod` (from `git worktree list`; a failing git stops the command
 before anything is removed) and the directories that symbolic links below a
-root lead to, each tree once. Vendor trees, `node_modules` and nested Git
-metadata are skipped. A directory below a root that the user may neither
-list nor search, and a module file the user may not read, are skipped with a
-`skipped` line: go run by the same user cannot read them either. A directory
+root lead to when those lie below a root or such a worktree, each tree once.
+A link to a directory outside them, such as `var/run -> /run` in a container
+layer, is not followed and gets a `skipped` line. Vendor trees,
+`node_modules` and nested Git metadata are skipped. A directory below a root
+that the user may neither list nor search, and a module file the user may not
+read, are skipped with a `skipped` line: go run by the same user cannot read
+them either. Versions only such a directory names may be removed, since no
+build of this user can read the module files that name them. A directory
 the user may search but not list stops the command, since go can open a file
 in it by name. A `go.mod` or `go.work` that does not parse is named in a
 `skipped` line, and every module it mentions keeps all its versions. Without
@@ -4252,7 +4256,13 @@ during extraction, and removed once the directory is gone: a removal stopped
 inside the directory leaves a copy go extracts again instead of building
 from. The cache filesystem is synced after bounded batches. The command
 requires at least one root and serializes trims of the same module cache
-with a lock beside it.
+with a lock beside it. A `golang.org/toolchain` version whose `bin/go` a
+running process executes is kept. Processes whose executable the kernel does
+not show (other users' processes and this user's non-dumpable ones, such as
+`systemd` or `ssh-agent`) cannot run a toolchain from this cache and are
+passed over. Any other failure reading `/proc` stops the command before its
+first removal; one met later keeps that toolchain version with a `skipped`
+line.
 
 For example, save these as `graft-gomodcache-trim.service` and
 `graft-gomodcache-trim.timer` in the systemd user unit directory:

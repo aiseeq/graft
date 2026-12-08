@@ -60,13 +60,20 @@ func (b *Batch) Admit(size int64) (bool, error) {
 	return true, nil
 }
 
-func (b *Batch) Record(size int64, started time.Time, unlink time.Duration) {
+// Unlinked adds the time of one removal attempt to the batch, whether or not
+// it removed anything: an entry already gone costs its lookups too.
+func (b *Batch) Unlinked(d time.Duration) {
+	b.unlink += d
+}
+
+// Record counts one removed entry of size bytes whose removal started at
+// started.
+func (b *Batch) Record(size int64, started time.Time) {
 	if b.entries == 0 {
 		b.started = started
 	}
 	b.entries++
 	b.bytes += size
-	b.unlink += unlink
 }
 
 func (b *Batch) Finish() error {
@@ -77,7 +84,7 @@ func (b *Batch) Finish() error {
 	if b.syncFS != nil {
 		at := time.Now()
 		if err := b.syncFS(); err != nil {
-			return fmt.Errorf("sync cache after trim batch: %w", err)
+			return fmt.Errorf("sync the cache after trimming: %w", err)
 		}
 		syncTime = time.Since(at)
 	}

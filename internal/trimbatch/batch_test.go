@@ -47,7 +47,8 @@ func admitAll(t *testing.T, b *Batch, sizes ...int64) int {
 			continue
 		}
 		admitted++
-		b.Record(size, time.Now(), time.Millisecond)
+		b.Unlinked(time.Millisecond)
+		b.Record(size, time.Now())
 	}
 	return admitted
 }
@@ -130,7 +131,7 @@ func TestTrimbatchSyncErrorIsReturnedAndFinishOfEmptyBatchDoesNothing(t *testing
 	}
 	admitAll(t, b, 1)
 	err := b.Finish()
-	if !errors.Is(err, r.syncErr) || !strings.Contains(err.Error(), "sync cache") {
+	if !errors.Is(err, r.syncErr) || !strings.HasPrefix(err.Error(), "sync the cache after trimming: ") {
 		t.Fatalf("finish error = %v, want the sync error", err)
 	}
 	if len(r.batches) != 0 {
@@ -164,5 +165,30 @@ func TestTrimbatchNeedsFlush(t *testing.T) {
 		if got := NeedsFlush(tc.entries, tc.bytes, tc.size); got != tc.want {
 			t.Errorf("NeedsFlush(%d, %d, %d) = %v, want %v", tc.entries, tc.bytes, tc.size, got, tc.want)
 		}
+	}
+}
+
+// TestTrimbatchUnlinkCountsAttemptsThatRemovedNothing: a removal attempt whose
+// entry was already gone adds its time to the batch without counting an entry.
+func TestTrimbatchUnlinkCountsAttemptsThatRemovedNothing(t *testing.T) {
+	var unlink time.Duration
+	entries := 0
+	b := New(nil, nil, func(_, n int, _ int64, _ time.Time, u, _ time.Duration) {
+		entries, unlink = n, u
+	})
+	for _, removed := range []bool{false, true, false} {
+		if ok, err := b.Admit(1); err != nil || !ok {
+			t.Fatalf("admit: %v, %v", ok, err)
+		}
+		b.Unlinked(10 * time.Millisecond)
+		if removed {
+			b.Record(1, time.Now())
+		}
+	}
+	if err := b.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if entries != 1 || unlink != 30*time.Millisecond {
+		t.Fatalf("batch of %d entries, unlink %s; want 1 entry and 30ms", entries, unlink)
 	}
 }
