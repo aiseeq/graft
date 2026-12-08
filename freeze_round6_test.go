@@ -30,58 +30,58 @@ func TestFreezeFindsActiveLaterRequiredTarget(t *testing.T) {
 	}
 }
 
-func TestFreezeAdvisoryJournalFailureFailsCommitAfterCommit(t *testing.T) {
+// TestFreezeAdvisoryJournalFailureFailsDeployAfterDeploy: the advisory
+// record is the deploy's since a commit runs no gate. A journal push that
+// fails fails the deploy after it is done, keeps the record locally, and the
+// next deploy publishes it.
+func TestFreezeAdvisoryJournalFailureFailsDeployAfterDeploy(t *testing.T) {
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted")
 	d.freeze()
-	d.write("advisory.txt", "change\n")
+	d.commitFile("advisory.txt", "fix: PROJ-8 advisory failure")
 	writeFile(t, filepath.Join(d.state, "lint-fails"), "")
 	hook := filepath.Join(d.remote("origin"), "hooks", "update")
 	writeFile(t, hook, "#!/bin/sh\ncase \"$1\" in refs/tags/freeze-log/*) exit 1;; esac\n")
 	if err := os.Chmod(hook, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	out, code := d.graft("", "commit", "-m", "fix: PROJ-8 advisory failure")
-	if code == 0 || !strings.Contains(out, "commit is made") || !strings.Contains(out, "freeze journal lacks the advisory record") {
-		t.Fatalf("advisory journal push failure was not reported after commit: exit %d\n%s", code, out)
-	}
-	if !strings.Contains(d.git("log", "-1", "--format=%s"), "PROJ-8 advisory failure") {
-		t.Error("the commit was not created")
+	out, code := d.graft("", "deploy", "acc")
+	if code == 0 || !strings.Contains(out, "lint failed, advisory") || !strings.Contains(out, "was not fully published") {
+		t.Fatalf("advisory journal push failure was not reported after the deploy: exit %d\n%s", code, out)
 	}
 	tags := strings.Fields(d.git("tag", "--list", "freeze-log/prod/1.2.10/*"))
 	if len(tags) == 0 {
 		t.Fatal("the failed advisory push removed the local journal tag")
 	}
 	tag := tags[0]
-	if !strings.Contains(out, "git push origin refs/tags/"+tag) {
+	if !strings.Contains(out, "git push --no-follow-tags origin refs/tags/"+tag) {
 		t.Fatalf("failure does not give the command to retry %s: %s", tag, out)
 	}
 	if err := os.Remove(hook); err != nil {
 		t.Fatal(err)
 	}
-	d.git("push", "origin", "refs/tags/"+tag)
+	out = d.mustGraft("deploy", "acc")
 	if !slices.Contains(d.remoteTags("freeze-log/prod/1.2.10/"), tag) {
-		t.Fatalf("retry did not publish advisory journal tag %s", tag)
+		t.Fatalf("the next deploy did not publish advisory journal tag %s:\n%s", tag, out)
 	}
 }
 
+// TestFreezeAdvisoryGatePreflightIsAdvisory: an advisory task whose key is
+// missing is an advisory failure, not a refusal. The preflight is the
+// deploy's since a commit runs no gate: acc takes the task as a dep.
 func TestFreezeAdvisoryGatePreflightIsAdvisory(t *testing.T) {
-	d := newDeployFixture(t, func(state string, q func(string) string) string {
+	d := freezeRepoWith(t, func(state string, q func(string) string) string {
 		cfg := freezeConfig(state, q)
 		cfg = strings.Replace(cfg, "gate:\n  - task: lint", "gate:\n  - task: gate-lint", 1)
 		cfg = strings.Replace(cfg, "tasks:\n  lint:", "tasks:\n  gate-lint:\n    run: [[sh, -c, 'echo ${NEED_KEY}']]\n  lint:", 1)
 		cfg = strings.Replace(cfg, "advisory: [lint]", "advisory: [gate-lint]", 1)
 		return cfg
 	})
-	d.jira.setVersions(productVersions(), map[string][]string{"PROJ-1": {"10010"}})
-	d.jira.setApprovers(map[string][]string{"10010": {"APPROVED", "APPROVED"}})
-	d.git("remote", "set-head", "origin", d.git("branch", "--show-current"))
-	d.mustGraft("deploy", "acc")
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted")
-	d.at("2026-10-20 10:00")
-	d.mustGraft("deploy", "freeze", "prod", "Product v1.2.10")
-	d.write("new.txt", "change\n")
-	out := d.mustGraft("commit", "-m", "fix: PROJ-8 advisory missing key")
+	d.freeze()
+	d.write(".graft.yaml", strings.Replace(d.read(".graft.yaml"), "deps: [lint]", "deps: [gate-lint]", 1))
+	d.commitFile("new.txt", "fix: PROJ-8 advisory missing key")
+	out := d.mustGraft("deploy", "acc")
 	if !strings.Contains(out, "gate-lint failed, advisory while Product v1.2.10 is frozen") {
 		t.Fatalf("missing task key did not become an advisory failure:\n%s", out)
 	}

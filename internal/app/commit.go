@@ -309,15 +309,17 @@ func (a *App) commit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, p
 	// release bumped the work tree for its gate, and puts the version back.
 	undo := func(cause error) error {
 		if plan.release {
-			return errors.Join(cause, restoreVersion(repo, backup, plan.head))
+			return errors.Join(cause, a.restoreVersion(repo, backup, plan.head))
 		}
 		return cause
 	}
-	msg, err := a.withWorkers(repo, cfg, plan.message)
+	// The Worker trailers come from what the commit stages: a light
+	// commit's own index, not the live one.
+	checkedRepo := snap.checked(repo)
+	msg, err := a.withWorkers(checkedRepo, cfg, plan.message)
 	if err != nil {
 		return undo(err)
 	}
-	checkedRepo := snap.checked(repo)
 	if plan.release {
 		if checkedRepo.Tree, err = snapshotIndex(repo); err != nil {
 			return undo(err)
@@ -612,18 +614,26 @@ func (a *App) prepareCommitGate(ctx context.Context, repo *gitx.Repo, cfg *confi
 		}
 		if paths := backup.Paths(); len(paths) > 0 {
 			if _, err := repo.Git(append([]string{"add", "--"}, paths...)...); err != nil {
-				return nil, nil, nil, errors.Join(err, restoreVersion(repo, backup, plan.head))
+				return nil, nil, nil, errors.Join(err, a.restoreVersion(repo, backup, plan.head))
+			}
+			live, err := liveEntries(repo)
+			if err != nil {
+				return nil, nil, nil, errors.Join(err, a.restoreVersion(repo, backup, plan.head))
+			}
+			backup.Staged = make(map[string]string, len(paths))
+			for _, path := range paths {
+				backup.Staged[path] = live[path]
 			}
 			start, err = saveCommitStart(repo, "", hasHead)
 			if err != nil {
-				return nil, nil, nil, errors.Join(err, restoreVersion(repo, backup, plan.head))
+				return nil, nil, nil, errors.Join(err, a.restoreVersion(repo, backup, plan.head))
 			}
 		}
 	}
 	// The release starts on a clean tree: putting the version files back,
 	// in the work tree and the index, is all it takes back.
 	restoreBeforeGate := func(cause error) error {
-		return errors.Join(cause, restoreVersion(repo, backup, plan.head))
+		return errors.Join(cause, a.restoreVersion(repo, backup, plan.head))
 	}
 	if err := checksBeforeGate(ctx, repo, cfg, plan.message, plan.head.sha, plan.head, commitAgain, a.Stderr); err != nil {
 		return nil, nil, nil, restoreBeforeGate(err)
@@ -633,6 +643,11 @@ func (a *App) prepareCommitGate(ctx context.Context, repo *gitx.Repo, cfg *confi
 		return nil, nil, nil, restoreBeforeGate(err)
 	}
 	if plan.release {
+		// A HEAD moved under the gate is the cause to name: what the
+		// gate changed then is the move.
+		if err := checkHeadStayed(repo, plan.head, commitAgain); err != nil {
+			return nil, nil, nil, restoreBeforeGate(err)
+		}
 		if err := releaseGateUnchanged(repo, start.tree); err != nil {
 			return nil, nil, nil, restoreBeforeGate(err)
 		}
@@ -1206,10 +1221,10 @@ func (p bumpPlan) describe() string {
 }
 
 // restoreVersion puts the version files back as they were and stages them
-// that way, so a failed commit leaves no bump behind for the next one to stack
-// on. Over a HEAD that moved since start, a file that was as start had it
+// that way, so a failed release leaves no bump behind for the next one to
+// stack on; a file another writer changed meanwhile keeps that change. Over a HEAD that moved since start, a file that was as start had it
 // comes back as the new HEAD has it: the old content would take the move back.
-func restoreVersion(repo *gitx.Repo, backup *version.Backup, start headState) error {
+func (a *App) restoreVersion(repo *gitx.Repo, backup *version.Backup, start headState) error {
 	if backup == nil {
 		return nil
 	}
@@ -1227,17 +1242,81 @@ func restoreVersion(repo *gitx.Repo, backup *version.Backup, start headState) er
 			rebaseErr = fmt.Errorf("following the moved HEAD with the version files: %w", err)
 		}
 	}
-	paths := backup.Paths()
-	if len(paths) == 0 {
-		return rebaseErr
-	}
-	if err := backup.Restore(); err != nil {
-		return errors.Join(rebaseErr, fmt.Errorf("restoring version files: %w", err))
-	}
-	if _, err := repo.Git(append([]string{"add", "--"}, paths...)...); err != nil {
-		return errors.Join(rebaseErr, fmt.Errorf("re-staging restored version files: %w", err))
+	if err := a.takeBackVersionFiles(repo, backup); err != nil {
+		return errors.Join(rebaseErr, err)
 	}
 	return rebaseErr
+}
+
+// takeBackVersionFiles puts back each version file where it still holds the
+// bump: in the work tree as the bump wrote it, in the index as it was staged.
+// A place another writer changed since keeps that change, and one line says
+// so; a place that already holds what would go back needs nothing.
+func (a *App) takeBackVersionFiles(repo *gitx.Repo, backup *version.Backup) error {
+	live, err := liveEntries(repo)
+	if err != nil {
+		return fmt.Errorf("restoring version files: %w", err)
+	}
+	var restore, add []string
+	var index strings.Builder
+	for _, path := range backup.Paths() {
+		saved, written, _ := backup.File(path)
+		now, err := os.ReadFile(filepath.Join(repo.Root, filepath.FromSlash(path)))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("restoring version files: %w", err)
+		}
+		var kept []string
+		treeBack := err == nil && bytes.Equal(now, saved)
+		switch {
+		case treeBack:
+		case err == nil && bytes.Equal(now, written):
+			restore, treeBack = append(restore, path), true
+		default:
+			kept = append(kept, "the work tree")
+		}
+		// Without a staged entry the bump never reached the index.
+		if staged, ok := backup.Staged[path]; ok {
+			switch {
+			case live[path] == staged && treeBack:
+				add = append(add, path)
+			case live[path] == staged:
+				mode, _, _ := strings.Cut(staged, " ")
+				blob, err := repo.GitInput(bytes.NewReader(saved), nil, "hash-object", "-w", "--stdin", "--path="+path)
+				if err != nil {
+					return fmt.Errorf("restoring version files: %w", err)
+				}
+				fmt.Fprintf(&index, "%s %s\t%s\x00", mode, strings.TrimSpace(blob), path)
+			default:
+				blob, err := repo.GitInput(bytes.NewReader(saved), nil, "hash-object", "--stdin", "--path="+path)
+				if _, liveBlob, _ := strings.Cut(live[path], " "); err != nil || liveBlob != strings.TrimSpace(blob) {
+					kept = append(kept, "the index")
+				}
+			}
+		}
+		if len(kept) > 0 {
+			verb := "keeps"
+			if len(kept) > 1 {
+				verb = "keep"
+			}
+			fmt.Fprintf(a.Stderr, "graft: %s: the bump was not taken back, %s %s another change made meanwhile; left as it is\n", oneLinePath(path), strings.Join(kept, " and "), verb)
+		}
+	}
+	if len(restore) > 0 {
+		if err := backup.Restore(restore...); err != nil {
+			return fmt.Errorf("restoring version files: %w", err)
+		}
+	}
+	if len(add) > 0 {
+		if _, err := repo.Git(append([]string{"add", "--"}, add...)...); err != nil {
+			return fmt.Errorf("re-staging restored version files: %w", err)
+		}
+	}
+	if index.Len() > 0 {
+		if _, err := repo.GitInput(strings.NewReader(index.String()), nil, "update-index", "-z", "--index-info"); err != nil {
+			return fmt.Errorf("re-staging restored version files: %w", err)
+		}
+	}
+	return nil
 }
 
 // rebaseVersionFiles carries the backup from one commit to another. Commits

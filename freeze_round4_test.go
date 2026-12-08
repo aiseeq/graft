@@ -58,11 +58,12 @@ func TestFreezeNoFreezeGateErrorHasNoPrefix(t *testing.T) {
 		return strings.Replace(freezeConfig(state, q), "      freeze: {types: [Bug], advisory: [lint]}\n", "", 1)
 	}
 	d := newDeployFixture(t, config)
-	d.write("change.txt", "change\n")
 	writeFile(t, filepath.Join(d.state, "lint-fails"), "")
-	out, code := d.graft("", "commit", "-m", "feat: PROJ-1 failing gate")
-	if code == 0 {
-		t.Fatalf("commit with a failing gate passed:\n%s", out)
+	// The commit gate with a message is the release's since a commit runs
+	// none.
+	out, code := d.graft("", "release", "--patch")
+	if code == 0 || !strings.Contains(out, "task lint failed") {
+		t.Fatalf("release with a failing gate: exit %d\n%s", code, out)
 	}
 	if strings.Contains(out, "running commit gate:") {
 		t.Errorf("gate error gained a prefix without a freeze:\n%s", out)

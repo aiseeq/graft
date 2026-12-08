@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -185,11 +186,26 @@ func locateJSON(content []byte, key []string) ([]span, error) {
 type Backup struct {
 	root  string
 	files []savedFile
+	// Staged is, by path, the index entry the caller staged the bump as;
+	// the backup only carries it.
+	Staged map[string]string
 }
 
 type savedFile struct {
 	path    string
 	content []byte
+	// written is what the bump wrote over content.
+	written []byte
+}
+
+// File gives what the backup puts back for path and what the bump wrote there.
+func (b *Backup) File(path string) (saved, written []byte, ok bool) {
+	for _, f := range b.files {
+		if f.path == path {
+			return f.content, f.written, true
+		}
+	}
+	return nil, nil, false
 }
 
 // Paths lists the files the backup covers.
@@ -237,10 +253,14 @@ func (b *Backup) Rebase(asBase func(path string, saved []byte) (bool, error), ne
 	return nil
 }
 
-// Restore writes the original content back.
-func (b *Backup) Restore() error {
+// Restore writes the original content back over the files named, or over
+// every file when none is named.
+func (b *Backup) Restore(paths ...string) error {
 	var errs []error
 	for _, f := range b.files {
+		if len(paths) > 0 && !slices.Contains(paths, f.path) {
+			continue
+		}
 		if err := writeKeepingMode(filepath.Join(b.root, filepath.FromSlash(f.path)), f.content); err != nil {
 			errs = append(errs, err)
 		}
@@ -328,7 +348,7 @@ func Write(root string, v config.Version, next Semver) (*Backup, error) {
 			}
 			return nil, err
 		}
-		backup.files = append(backup.files, savedFile{p.Path, p.Original})
+		backup.files = append(backup.files, savedFile{p.Path, p.Original, p.Updated})
 	}
 	return backup, nil
 }

@@ -20,7 +20,9 @@ import (
 // TestAmendRefusesHeadMovedDuringTheGate: amending would replace the merged
 // commit, not the one the gate ran for.
 // moveHeadBeforeGit runs a git command once, right before the first git call
-// of graft whose arguments hold call: a move no gate step could make.
+// of graft whose arguments hold call: a move no gate step could make. The
+// move is another writer's: it runs on the repository's own index, not on an
+// index graft points its git at.
 func moveHeadBeforeGit(t *testing.T, f *fixture, call, move string) {
 	t.Helper()
 	git, err := exec.LookPath("git")
@@ -29,7 +31,7 @@ func moveHeadBeforeGit(t *testing.T, f *fixture, call, move string) {
 	}
 	dir := t.TempDir()
 	flag := filepath.Join(dir, "moved")
-	script := "#!/bin/sh\ncase \"$*\" in *'" + call + "'*)\n  if [ ! -e '" + flag + "' ]; then : > '" + flag + "'; '" + git + "' " + move + " >&2; fi;;\nesac\nexec '" + git + "' \"$@\"\n"
+	script := "#!/bin/sh\ncase \"$*\" in *'" + call + "'*)\n  if [ ! -e '" + flag + "' ]; then : > '" + flag + "'; env -u GIT_INDEX_FILE '" + git + "' " + move + " >&2; fi;;\nesac\nexec '" + git + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +184,17 @@ func TestReleaseOverMovedHeadTakesItsVersion(t *testing.T) {
 		if code == 0 {
 			t.Fatalf("the commit went on over a moved HEAD:\n%s", out)
 		}
-		checkVersionFollowsHead(t, f, out, "1.2.3")
+		// A light commit stages in its own index: the reset meets mine.txt
+		// untracked and leaves it, and the commit leaves it as it is.
+		if !strings.Contains(out, "HEAD moved from ") {
+			t.Errorf("output does not say HEAD moved:\n%s", out)
+		}
+		if got := strings.TrimSpace(f.read("VERSION")); got != "1.2.3" {
+			t.Errorf("VERSION in the tree = %q, want the new HEAD's 1.2.3", got)
+		}
+		if got := f.git("status", "--porcelain"); got != "?? mine.txt" {
+			t.Errorf("the commit left in the tree and the index:\n%s\n%s", got, out)
+		}
 	})
 	t.Run("the new HEAD has no sync file", func(t *testing.T) {
 		f := newRepo(t, map[string]string{

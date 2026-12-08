@@ -652,6 +652,9 @@ func TestLightCommitAndAmendSkipLoadLockAndRush(t *testing.T) {
 	cache, configHome := t.TempDir(), t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
 	t.Setenv("XDG_CONFIG_HOME", configHome)
+	// The rush below is this test's own: in the package's shared state it
+	// would outlive the test and hold every later run of another project.
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	root, _ := newAllowEmptyCommitRepo(t)
 	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("commit timing\n"), 0600); err != nil {
 		t.Fatal(err)
