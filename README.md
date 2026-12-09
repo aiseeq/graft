@@ -689,10 +689,10 @@ Older stats lines without a memory key are still read by their recorded step
 text. It does not override a task's explicit `remote: true`. A listing that fails names its error as the file, and
 the step runs here too. The wrapper needs `run` to name `{root}` (the host
 copies the tree there); without `{root}`, under the user's `when: always`
-only go test and go vet steps without output files can use the host. A task whose script writes a file needed
-here may still say `remote: false`, an exec `--local` for something only this
-machine has, to skip the host's
-run. The exec line says that the files stay there: `graft: exec: heavy, on
+only go test and go vet steps without output files can use the host. A task
+whose script writes a file needed here may still say `remote: false`, an exec
+`--local`, to skip the host's run. The exec line says that the files stay
+there: `graft: exec: heavy, on
 pc (the caller's variables, TMPDIR too, stay here, the files it writes stay
 there: …)`. A task with `remote:
 true` goes as before; one with `remote: false`, `--local`, `GRAFT_HEAVY=local`,
@@ -753,8 +753,7 @@ under the admitted task. Project configuration keeps its existing rule: every
 heavy task can go to its host except tasks that need local files or data.
 The gate's built-in `go vet` and `go fix -diff` follow the project's
 `remote_heavy` placement too, including its local fallback on transport failure.
-With `graft exec --heavy --local -- graft gate` when the command needs something
-only this machine has, those built-in checks stay here
+With `graft exec --heavy --local -- graft gate`, those built-in checks stay here
 as part of exec's own command, while project heavy tasks follow their own
 `remote_heavy` rule.
 The host's command gets the task's `env`, `GRAFT_HEAVY=local`, the threads
@@ -766,10 +765,11 @@ environment: `FLAG=1 graft exec --heavy -- go test ./...` does not see
 `FLAG` there. Pass such a variable with `graft exec --heavy --env FLAG --
 …` (repeatable; it sets `GRAFT_PASS_ENV`, a comma-separated list the grafts
 the command starts read too), or keep the run here with `graft exec --heavy
---local` or `GRAFT_HEAVY=local`. `graft exec` says so on the line that sends
+--local` or `GRAFT_HEAVY=local` only when the command needs something this
+machine has that the host does not. `graft exec` says so on the line that sends
 it: `graft: exec: heavy, on pc (the caller's variables, TMPDIR too, stay
 here: --env NAME passes one, --local runs here, for what only this machine has)`;
-a test that depends on a `TMPDIR` only available here belongs with `--local`.
+a test that depends on the file system of `TMPDIR` belongs with `--local`.
 A nested project task still follows its own `remote_heavy` rule; set
 `remote: false` when it needs data only this machine has. A graft running on a
 `remote_heavy` host keeps nested heavy work there to prevent forwarding it again.
@@ -840,8 +840,7 @@ says where it runs, `graft: build: heavy, on pc`, or why it stays here and
 queues as before, `graft: build: heavy, on this machine: <why>`:
 
 - `GRAFT_HEAVY=local` from the caller or from a remote_heavy host (any other
-  value is an error); `graft exec --heavy --local` keeps its command here for
-  something only this machine has, but
+  value is an error); `graft exec --heavy --local` keeps its command here, but
   nested project tasks follow their own `remote_heavy` rule. Set `remote: false`
   on a task that needs this machine's data; a graft on the remote host keeps
   nested heavy work there;

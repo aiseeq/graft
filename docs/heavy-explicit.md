@@ -92,7 +92,7 @@ Whose history decides:
 - Known test and build runners (`go test`, `go build`, `go vet`, `playwright test`, `jest`) are heavy before any history.
 - Either is overruled by the exact form in this repository when it is light by history: at least 5 runs, p90 under 8 s. The form is the class plus the arguments that are not flags (packages, paths, spec files) and the names of test-selecting flags (`-run`, `--grep`) without their values. Its runs with `--heavy --local` build that history; runs on the host give it none.
 
-`graft: refused: exec "go test ./api/..." is a go test run, heavy until this form has a light history here; run it as graft exec --heavy -- go test ./api/..., or with --heavy --local to keep it here with your variables`
+`graft: refused: exec "go test ./api/..." is a go test run, heavy until this form has a light history here; run it as graft exec --heavy -- go test ./api/..., or with --heavy --local when the command needs something this machine has and the host does not`
 
 By the measurement (447 `exec` runs without `--heavy` and without a nested graft over 16 days, replayed in order): the rule refuses 87–96 of the 118 runs over 10 s (74–81%), and 18–25% of the 329 runs of 10 s or less, depending on how the class is parsed from the command line. Those wait in the queue until their form has five light runs; a form that cannot go to the host builds that history only through `--heavy --local`, that is five times through the queue, about 8 minutes by median each. Narrower rules catch less: by the exact form alone 22 of 118 (19%), since 69 of 74 slow forms appeared fewer than 5 times; by program and subcommand per repository 55 of 118 (47%).
 
