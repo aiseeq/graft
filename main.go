@@ -860,13 +860,15 @@ func gomodcacheCmd(ctx context.Context, a *app.App, args []string) error {
 	return a.GomodcacheTrim(ctx, roots, older, *apply, "fs")
 }
 
+const retentionDay = 24 * time.Hour
+
 func parseRetentionDuration(value string) (time.Duration, error) {
 	if before, ok := strings.CutSuffix(value, "d"); ok {
 		days, err := strconv.ParseFloat(before, 64)
-		if err != nil || days <= 0 || days > float64((1<<63-1)/int64(24*time.Hour)) {
+		if err != nil || days <= 0 || days > float64(math.MaxInt64/int64(retentionDay)) {
 			return 0, fmt.Errorf("invalid day duration")
 		}
-		return time.Duration(days * float64(24*time.Hour)), nil
+		return time.Duration(days * float64(retentionDay)), nil
 	}
 	return time.ParseDuration(value)
 }

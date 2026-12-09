@@ -426,6 +426,17 @@ func (a *App) warnForgetPublishedRaiseOrigins(repo *gitx.Repo) {
 	}
 }
 
+// inAnyBranch reports whether commit is an ancestor of any of the branch tips.
+func inAnyBranch(repo *gitx.Repo, commit string, branches []string) (bool, error) {
+	for _, branch := range branches {
+		contained, err := repo.IsAncestor(commit, branch)
+		if err != nil || contained {
+			return contained, err
+		}
+	}
+	return false, nil
+}
+
 // forgetPublishedRaiseOrigins checks only raise refs, independent of the
 // repository's history length. Published raises are ancestors of HEAD. An
 // old raise no local branch contains is abandoned and can also be removed.
@@ -462,15 +473,9 @@ func forgetPublishedRaiseOrigins(repo *gitx.Repo) error {
 				return fmt.Errorf("reading creation time for raise provenance %s: %w", ref, err)
 			}
 			if created < cutoff {
-				contained := false
-				for _, branch := range branches {
-					contained, err = repo.IsAncestor(commit, branch)
-					if err != nil {
-						return fmt.Errorf("checking local branch for abandoned raise %s: %w", commit, err)
-					}
-					if contained {
-						break
-					}
+				contained, err := inAnyBranch(repo, commit, branches)
+				if err != nil {
+					return fmt.Errorf("checking local branch for abandoned raise %s: %w", commit, err)
 				}
 				remove = !contained
 			}
