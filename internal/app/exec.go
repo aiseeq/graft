@@ -122,7 +122,7 @@ func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 		return fmt.Errorf("checking remote_heavy for exec --local: %w", err)
 	}
 	if localWarning != "" {
-		fmt.Fprintf(a.Stderr, "graft: exec --local keeps %s on this machine; remote_heavy is set — drop --local unless it reads this machine's data\n", localWarning)
+		fmt.Fprintf(a.Stderr, "graft: exec --local keeps %s on this machine; remote_heavy is set — drop --local unless it needs something only this machine has\n", localWarning)
 	}
 	r := a.newRunner(root, cfg)
 	defer r.Close()

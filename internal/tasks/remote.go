@@ -163,7 +163,7 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		if r.userRemote {
 			files = ", the files it writes stay there"
 		}
-		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s (the caller's variables, TMPDIR too, stay here%s: --env NAME passes one, --local runs here)\n", name, rh.Host, files)
+		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s (the caller's variables, TMPDIR too, stay here%s: --env NAME passes one, --local runs here, for what only this machine has)\n", name, rh.Host, files)
 	} else {
 		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s\n", name, rh.Host)
 	}

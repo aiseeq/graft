@@ -690,7 +690,8 @@ text. It does not override a task's explicit `remote: true`. A listing that fail
 the step runs here too. The wrapper needs `run` to name `{root}` (the host
 copies the tree there); without `{root}`, under the user's `when: always`
 only go test and go vet steps without output files can use the host. A task whose script writes a file needed
-here may still say `remote: false`, an exec `--local`, to skip the host's
+here may still say `remote: false`, an exec `--local` for something only this
+machine has, to skip the host's
 run. The exec line says that the files stay there: `graft: exec: heavy, on
 pc (the caller's variables, TMPDIR too, stay here, the files it writes stay
 there: …)`. A task with `remote:
@@ -752,7 +753,8 @@ under the admitted task. Project configuration keeps its existing rule: every
 heavy task can go to its host except tasks that need local files or data.
 The gate's built-in `go vet` and `go fix -diff` follow the project's
 `remote_heavy` placement too, including its local fallback on transport failure.
-With `graft exec --heavy --local -- graft gate`, those built-in checks stay here
+With `graft exec --heavy --local -- graft gate` when the command needs something
+only this machine has, those built-in checks stay here
 as part of exec's own command, while project heavy tasks follow their own
 `remote_heavy` rule.
 The host's command gets the task's `env`, `GRAFT_HEAVY=local`, the threads
@@ -766,11 +768,11 @@ environment: `FLAG=1 graft exec --heavy -- go test ./...` does not see
 the command starts read too), or keep the run here with `graft exec --heavy
 --local` or `GRAFT_HEAVY=local`. `graft exec` says so on the line that sends
 it: `graft: exec: heavy, on pc (the caller's variables, TMPDIR too, stay
-here: --env NAME passes one, --local runs here)`; a test that depends on the
-file system of `TMPDIR` belongs with `--local`. A nested project task still
-follows its own `remote_heavy` rule; set `remote: false` when it needs this
-machine's data. A graft running on a `remote_heavy` host keeps nested heavy
-work there to prevent forwarding it again.
+here: --env NAME passes one, --local runs here, for what only this machine has)`;
+a test that depends on a `TMPDIR` only available here belongs with `--local`.
+A nested project task still follows its own `remote_heavy` rule; set
+`remote: false` when it needs data only this machine has. A graft running on a
+`remote_heavy` host keeps nested heavy work there to prevent forwarding it again.
 A graft prints `graft: <task>: heavy, admitted after <seconds>s` to stderr at
 each heavy-command start, with `<seconds>` to three decimal places. This
 includes an immediate or inherited admission, which prints `0.000s`, here as
@@ -838,7 +840,8 @@ says where it runs, `graft: build: heavy, on pc`, or why it stays here and
 queues as before, `graft: build: heavy, on this machine: <why>`:
 
 - `GRAFT_HEAVY=local` from the caller or from a remote_heavy host (any other
-  value is an error); `graft exec --heavy --local` keeps its command here, but
+  value is an error); `graft exec --heavy --local` keeps its command here for
+  something only this machine has, but
   nested project tasks follow their own `remote_heavy` rule. Set `remote: false`
   on a task that needs this machine's data; a graft on the remote host keeps
   nested heavy work there;
@@ -964,7 +967,7 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 | `graft start` / `stop` / `restart [service]` | background services, all of them without a name |
 | `graft logs <service> [--lines N] [-f]` | the end of a service's log, or its journal; `-f` follows until Ctrl-C |
 | `graft stats [--failures|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failure reasons (see [Resource stats](#resource-stats)) |
-| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (the user's host under `when: always` takes any command that needs nothing of this machine, and what it writes stays there, see remote_heavy); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock for this long, waited on only by another `exec --settle`; `--cores` sets the live reservation instead of using history; `--memory-high` limits page cache of the heavy scope; `graft exec` usage errors exit 125 (see `graft help exec`) |
+| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock for this long, waited on only by another `exec --settle`; `--cores` sets the live reservation instead of using history; `--memory-high` limits page cache of the heavy scope; `graft exec` usage errors exit 125 (see `graft help exec`) |
 | `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see Install) |
 | `graft status` | services, the test database, held locks |
 | `graft locks` | who holds graft's locks; the load queue head's profile, candidate cores, latest wait reason and remaining exit-hatch time; older tickets without metadata say `candidate unknown`, and a head with no current wait says `starting or settling` |

@@ -70,8 +70,9 @@ Heavy work shares a machine queue. The queue supplies the thread count through
 On supported Linux systems heavy scopes have a memory ceiling; the default is
 34% of RAM. Configure a task's `memory_max` or exec's `--memory-max` as needed.
 A project can send heavy work to `remote_heavy`; `graft exec --heavy --local -- <cmd>`
-keeps that command on this machine. The remote receives selected environment
-variables, not the caller's entire environment; use `--env` to pass another.
+keeps that command here only when it needs something only this machine has.
+The remote receives selected environment variables, not the caller's entire
+environment; use `--env` to pass another.
 
 ## Tests
 

@@ -406,7 +406,7 @@ func TestHeavyTaskStaysHere(t *testing.T) {
 func TestExecHeavyRunsOnRemoteHost(t *testing.T) {
 	f, state := remoteRepo(t, 8, remoteTasks)
 	cmd := []string{"sh", "-c", "echo exec=$GRAFT_THREADS heavy=$GRAFT_HEAVY >> out"}
-	if out := f.mustGraft(append([]string{"exec", "--heavy", "--"}, cmd...)...); !strings.Contains(out, "graft: exec: heavy, on pc (the caller's variables, TMPDIR too, stay here: --env NAME passes one, --local runs here)") {
+	if out := f.mustGraft(append([]string{"exec", "--heavy", "--"}, cmd...)...); !strings.Contains(out, "graft: exec: heavy, on pc (the caller's variables, TMPDIR too, stay here: --env NAME passes one, --local runs here, for what only this machine has)") {
 		t.Errorf("exec --heavy: want the line that says the caller's variables stay here:\n%s", out)
 	}
 	calm(t, state)
@@ -622,7 +622,7 @@ func TestExecLocalWarningAndStatsMark(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exec failed (%d):\n%s", code, out)
 			}
-			warningLine := "graft: exec --local keeps go test on this machine; remote_heavy is set — drop --local unless it reads this machine's data"
+			warningLine := "graft: exec --local keeps go test on this machine; remote_heavy is set — drop --local unless it needs something only this machine has"
 			warningCount := 0
 			for line := range strings.SplitSeq(strings.TrimSuffix(stderr.String(), "\n"), "\n") {
 				if line == warningLine {
