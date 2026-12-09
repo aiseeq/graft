@@ -2271,7 +2271,8 @@ The deadline starts at the stop command launch; time spent delivering the
 reaper's start notification consumes `stop_timeout`. The reaper records a
 monotonic timestamp immediately before starting the command. If it never
 reports a launch, `graft stop` bounds the wait from reaper start by the same
-`stop_timeout`. The stop command and service share that one deadline. A
+`stop_timeout` and then ends the command, which may already run, as one still
+running at the deadline. The stop command and service share that one deadline. A
 command still running at the deadline gets SIGTERM through its reaper, which
 ends what the command left in its session before `graft stop` goes on; a
 command that had already exited 0 and only left processes behind still counts

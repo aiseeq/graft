@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -61,40 +61,22 @@ func deadClaudeSession(pid int) (string, error) {
 
 // claudePIDOf is the CLAUDE_PID cmd runs with, "" for none: on Linux from
 // its /proc/<pid>/environ, elsewhere from the environment it was given.
-// On Linux, wait for the executable mapping before reading the process's
-// initial environment: a newly started child can briefly have an empty one.
-func waitForProcessExec(cmd *exec.Cmd) error {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	want, err := filepath.EvalSymlinks(graftBin)
-	if err != nil {
-		return fmt.Errorf("resolving graft executable: %w", err)
-	}
-	exe := "/proc/" + strconv.Itoa(cmd.Process.Pid) + "/exe"
-	deadline := time.Now().Add(5 * time.Second)
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for {
-		got, readErr := os.Readlink(exe)
-		if readErr == nil && got == want {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("process %d did not exec %s: %q, %v", cmd.Process.Pid, want, got, readErr)
-		}
-		<-ticker.C
-	}
-}
-
+//
+// On Linux Start returns once exec has given the child its new memory and
+// /proc/<pid>/exe already names the new executable, but the kernel records
+// where the new environment lies only later, when it lays out the new stack
+// (create_elf_tables): until then environ reads empty. A non-empty environ
+// is the whole new one, since its end is set once, after every variable.
+// So the read waits for that event: environ is non-empty and, when cmd was
+// given a CLAUDE_PID, names it. The deadline only bounds a child that never
+// gets there.
 func claudePIDOf(cmd *exec.Cmd) (string, error) {
 	env := cmd.Environ()
 	if runtime.GOOS == "linux" {
-		data, err := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/environ")
-		if err != nil {
-			return "", fmt.Errorf("reading environ of process %d: %w", cmd.Process.Pid, err)
+		var err error
+		if env, err = laidOutEnviron(cmd.Process.Pid, slices.ContainsFunc(env, isClaudePID)); err != nil {
+			return "", err
 		}
-		env = strings.Split(string(data), "\x00")
 	}
 	value := ""
 	for _, kv := range env {
@@ -103,6 +85,31 @@ func claudePIDOf(cmd *exec.Cmd) (string, error) {
 		}
 	}
 	return value, nil
+}
+
+func isClaudePID(kv string) bool { return strings.HasPrefix(kv, "CLAUDE_PID=") }
+
+// laidOutEnviron is the environment of process pid once exec has laid it
+// out (claudePIDOf): non-empty and, when withSession, holding CLAUDE_PID.
+func laidOutEnviron(pid int, withSession bool) ([]string, error) {
+	path := "/proc/" + strconv.Itoa(pid) + "/environ"
+	deadline := time.Now().Add(5 * time.Second)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("reading environ of process %d: %w", pid, err)
+		}
+		env := strings.Split(string(data), "\x00")
+		if len(data) > 0 && (!withSession || slices.ContainsFunc(env, isClaudePID)) {
+			return env, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("process %d: environ not laid out after exec (%d bytes, CLAUDE_PID expected: %v)", pid, len(data), withSession)
+		}
+		<-ticker.C
+	}
 }
 
 // freePid is a pid no process has: the highest one free below pid_max,
@@ -161,7 +168,7 @@ func TestDeadClaudeSessionTellsAMadeUpSession(t *testing.T) {
 				stopTestChild(cmd)
 				_ = cmd.Wait()
 			})
-			// Read once exec laid the environment out.
+			// Read once exec laid the environment out (claudePIDOf).
 			if _, err := claudePIDOf(cmd); err != nil {
 				t.Fatal(err)
 			}

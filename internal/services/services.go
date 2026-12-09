@@ -516,8 +516,7 @@ func (m *Manager) runStopCommand(ctx context.Context, s *config.Service) (time.T
 			return time.Time{}, ctx.Err()
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			cancel()
-			return deadline, fmt.Errorf("waiting for stop command start: %w", context.DeadlineExceeded)
+			return endUnmarkedStopCommand(ctx, cancel, waitDone, deadline)
 		}
 		select {
 		case waitErr := <-waitDone:
@@ -526,8 +525,7 @@ func (m *Manager) runStopCommand(ctx context.Context, s *config.Service) (time.T
 			}
 			return time.Time{}, fmt.Errorf("waiting for stop command start: %w", err)
 		case <-timer.C:
-			cancel()
-			return deadline, fmt.Errorf("waiting for stop command start: %w", context.DeadlineExceeded)
+			return endUnmarkedStopCommand(ctx, cancel, waitDone, deadline)
 		case <-ctx.Done():
 			return time.Time{}, ctx.Err()
 		}
@@ -572,6 +570,20 @@ func endStopCommand(ctx context.Context, cancel context.CancelFunc, waitDone <-c
 	case <-ctx.Done():
 		return time.Time{}, ctx.Err()
 	}
+}
+
+// endUnmarkedStopCommand ends a stop command whose reaper reported no start
+// by the provisional deadline. The command may already run, so it is ended
+// as one past its deadline (endStopCommand): stop goes on once the reaper
+// has ended what the command left. The stop counts as timed out whatever the
+// reaper's status.
+func endUnmarkedStopCommand(ctx context.Context, cancel context.CancelFunc, waitDone <-chan error, deadline time.Time) (time.Time, error) {
+	timedOut := fmt.Errorf("waiting for stop command start: %w", context.DeadlineExceeded)
+	ended, err := endStopCommand(ctx, cancel, waitDone, deadline)
+	if ended.IsZero() {
+		return ended, err
+	}
+	return deadline, errors.Join(timedOut, err)
 }
 
 const stopCommandGrace = time.Second

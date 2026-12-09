@@ -618,7 +618,8 @@ func TestBrokenRemotePathRunsHereAndIsJournaled(t *testing.T) {
 		}
 		loaded(t, state)
 		cmd, out := f.start(f.work, "sent")
-		if err := waitForProcessExec(cmd); err != nil {
+		got, err := claudePIDOf(cmd)
+		if err != nil {
 			t.Errorf("%s: %v", cause, err)
 			if _, stopErr := akitproc.StopChild(cmd.Process.Pid, 0, func() error { return cmd.Process.Kill() }); stopErr != nil {
 				t.Errorf("%s: stopping the graft process: %v", cause, stopErr)
@@ -626,8 +627,8 @@ func TestBrokenRemotePathRunsHereAndIsJournaled(t *testing.T) {
 			_ = cmd.Wait()
 			continue
 		}
-		if got, err := claudePIDOf(cmd); err != nil || got != session {
-			t.Errorf("%s: graft runs with CLAUDE_PID=%q (%v), want the tests' %s", cause, got, err, session)
+		if got != session {
+			t.Errorf("%s: graft runs with CLAUDE_PID=%q, want the tests' %s", cause, got, session)
 		}
 		if why, err := deadClaudeSession(cmd.Process.Pid); err != nil || why != "" {
 			t.Errorf("%s: graft is an orphan of a dead session: %s %v", cause, why, err)

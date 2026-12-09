@@ -256,12 +256,17 @@ func RunReaper(path string, argv []string) int {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
 		return ExitReaper
 	}
-	deliveryGate, err := takeReapDeliveryTestGate()
+	gate, err := takeReapTestGate(reapTestGateEnv)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
 		return ExitReaper
 	}
-	pid, err := startReaperCommand(path, argv, startFile, deliveryGate)
+	deliveryGate, err := takeReapTestGate(reapTestDeliveryGateEnv)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
+		return ExitReaper
+	}
+	pid, pending, err := startReaperCommand(path, argv, startFile, reaperTestGates{gate, deliveryGate}, sigs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
 		var startErr *reaperCommandStartError
@@ -272,7 +277,7 @@ func RunReaper(path string, argv []string) int {
 	}
 	r := &reaper{child: pid}
 	cmd := &exec.Cmd{Process: &os.Process{Pid: pid}}
-	if err := waitReaperCommand(r, cmd, sigs); err != nil {
+	if err := waitReaperCommand(r, cmd, sigs, pending); err != nil {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
 		return ExitReaper
 	}
@@ -321,14 +326,22 @@ func (e *reaperCommandStartError) Error() string { return e.err.Error() }
 
 func (e *reaperCommandStartError) Unwrap() error { return e.err }
 
-func startReaperCommand(path string, argv []string, startFile *os.File, deliveryGate string) (int, error) {
-	if err := waitReapTestGate(); err != nil {
-		return 0, &reaperCommandStartError{status: ExitReaper, err: fmt.Errorf("test gate: %w", err)}
+// reaperTestGates are the FIFOs of the test gates (takeReapTestGate): before
+// ForkExec and before the start notification.
+type reaperTestGates struct{ start, delivery string }
+
+// startReaperCommand starts the command and reports its start through
+// startFile. It returns the signals the reaper took at a test gate, for
+// waitReaperCommand to handle once the command runs.
+func startReaperCommand(path string, argv []string, startFile *os.File, gates reaperTestGates, sigs <-chan os.Signal) (int, []os.Signal, error) {
+	pending, err := waitReapTestGate(gates.start, sigs)
+	if err != nil {
+		return 0, nil, &reaperCommandStartError{status: ExitReaper, err: fmt.Errorf("test gate: %w", err)}
 	}
 	var started unix.Timespec
 	if startFile != nil {
 		if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &started); err != nil {
-			return 0, &reaperCommandStartError{status: ExitReaper, err: fmt.Errorf("reading command start time: %w", err)}
+			return 0, nil, &reaperCommandStartError{status: ExitReaper, err: fmt.Errorf("reading command start time: %w", err)}
 		}
 	}
 	pid, err := syscall.ForkExec(path, argv, &syscall.ProcAttr{
@@ -342,17 +355,26 @@ func startReaperCommand(path string, argv []string, startFile *os.File, delivery
 		if errors.Is(err, syscall.ENOENT) {
 			startErr.status = ExitNotFound
 		}
-		return 0, startErr
+		return 0, nil, startErr
 	}
 	if startFile != nil {
-		if err := waitReapDeliveryTestGate(deliveryGate); err != nil {
-			return 0, &reaperCommandStartError{status: ExitReaper, err: fmt.Errorf("test delivery gate: %w", err)}
+		// A gate a signal already ended is not waited at again: the reaper
+		// gets on as a slow one would (waitReapTestGate).
+		if len(pending) == 0 || pending[len(pending)-1] == unix.SIGCHLD {
+			taken, err := waitReapTestGate(gates.delivery, sigs)
+			pending = append(pending, taken...)
+			if err != nil {
+				return 0, nil, &reaperCommandStartError{status: ExitReaper, err: fmt.Errorf("test delivery gate: %w", err)}
+			}
 		}
-		if err := notifyReapStart(startFile, started); err != nil {
-			return 0, &reaperCommandStartError{status: ExitReaper, err: fmt.Errorf("notifying command start: %w", err)}
+		// The command runs whatever becomes of the notification: the reaper
+		// still waits for it and ends what it leaves. A caller that stopped
+		// waiting for the start (its deadline passed) closed the pipe.
+		if err := notifyReapStart(startFile, started); err != nil && !errors.Is(err, syscall.EPIPE) {
+			fmt.Fprintf(os.Stderr, "graft: reaper: notifying command start: %v\n", err)
 		}
 	}
-	return pid, nil
+	return pid, pending, nil
 }
 
 func notifyReapStart(startFile *os.File, started unix.Timespec) error {
@@ -372,10 +394,19 @@ func notifyReapStart(startFile *os.File, started unix.Timespec) error {
 	return nil
 }
 
-func waitReaperCommand(r *reaper, cmd *exec.Cmd, sigs chan os.Signal) error {
+// waitReaperCommand waits for the command to end, passing it a SIGTERM the
+// reaper takes; pending are signals taken before the command ran, handled
+// first.
+func waitReaperCommand(r *reaper, cmd *exec.Cmd, sigs chan os.Signal, pending []os.Signal) error {
 	for !r.done {
-		if sig, ok := (<-sigs).(unix.Signal); ok && r.note(sig) {
-			signalReaperCommand(r.child, cmd, sig)
+		var sig os.Signal
+		if len(pending) > 0 {
+			sig, pending = pending[0], pending[1:]
+		} else {
+			sig = <-sigs
+		}
+		if s, ok := sig.(unix.Signal); ok && r.note(s) {
+			signalReaperCommand(r.child, cmd, s)
 		}
 		if err := r.reapAll(); err != nil {
 			return err
@@ -402,41 +433,19 @@ func takeReapStartFile() (*os.File, error) {
 const reapTestGateEnv = "GRAFT_REAP_TEST_GATE"
 const reapTestDeliveryGateEnv = "GRAFT_REAP_TEST_DELIVERY_GATE"
 
-// waitReapTestGate gives the services timing test an event-controlled pause
-// after reaper setup and before ForkExec. It is honored only by Go test
-// executables and is stripped before the command is exec'd.
-func waitReapTestGate() error {
-	path, ok := os.LookupEnv(reapTestGateEnv)
-	if !ok {
-		return nil
-	}
-	if err := os.Unsetenv(reapTestGateEnv); err != nil {
-		return fmt.Errorf("dropping %s: %w", reapTestGateEnv, err)
-	}
-	executable, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("reading reaper executable path: %w", err)
-	}
-	if !strings.HasSuffix(filepath.Base(executable), ".test") {
-		return nil
-	}
-	gate, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("opening reaper test gate %s: %w", path, err)
-	}
-	defer gate.Close()
-	var release [1]byte
-	_, err = io.ReadFull(gate, release[:])
-	return err
-}
-
-func takeReapDeliveryTestGate() (string, error) {
-	path, ok := os.LookupEnv(reapTestDeliveryGateEnv)
+// takeReapTestGate is the FIFO of a test gate the variable env names, ""
+// for none; the variable is dropped so the command does not get it. Only Go
+// test executables honor a gate: the services timing tests pause the reaper
+// there, before ForkExec (GRAFT_REAP_TEST_GATE) or before it reports the
+// command's start (GRAFT_REAP_TEST_DELIVERY_GATE), until the test writes a
+// byte or closes the FIFO.
+func takeReapTestGate(env string) (string, error) {
+	path, ok := os.LookupEnv(env)
 	if !ok {
 		return "", nil
 	}
-	if err := os.Unsetenv(reapTestDeliveryGateEnv); err != nil {
-		return "", fmt.Errorf("dropping %s: %w", reapTestDeliveryGateEnv, err)
+	if err := os.Unsetenv(env); err != nil {
+		return "", fmt.Errorf("dropping %s: %w", env, err)
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -448,18 +457,39 @@ func takeReapDeliveryTestGate() (string, error) {
 	return path, nil
 }
 
-func waitReapDeliveryTestGate(path string) error {
+// waitReapTestGate waits at the test gate path ("" for none) and returns the
+// signals the reaper took meanwhile. A signal other than SIGCHLD ends the
+// wait: the gate stands for a reaper slow to get on, and such a reaper still
+// gets on and then handles the signal (waitReaperCommand), so a stop that
+// sends it SIGTERM is not held by the test past the stop's own deadline.
+func waitReapTestGate(path string, sigs <-chan os.Signal) ([]os.Signal, error) {
 	if path == "" {
-		return nil
+		return nil, nil
 	}
-	gate, err := os.Open(path)
-	if err != nil {
-		return fmt.Errorf("opening reaper delivery test gate %s: %w", path, err)
+	released := make(chan error, 1)
+	go func() {
+		gate, err := os.Open(path)
+		if err != nil {
+			released <- fmt.Errorf("opening reaper test gate %s: %w", path, err)
+			return
+		}
+		defer gate.Close()
+		var release [1]byte
+		_, err = io.ReadFull(gate, release[:])
+		released <- err
+	}()
+	var taken []os.Signal
+	for {
+		select {
+		case err := <-released:
+			return taken, err
+		case sig := <-sigs:
+			taken = append(taken, sig)
+			if sig != unix.SIGCHLD {
+				return taken, nil
+			}
+		}
 	}
-	defer gate.Close()
-	var release [1]byte
-	_, err = io.ReadFull(gate, release[:])
-	return err
 }
 
 // reapHoldEnv names, for the reaper only, the descriptor it holds and the

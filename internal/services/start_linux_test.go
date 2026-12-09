@@ -27,9 +27,11 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	// The reaper of a stop command is this test binary. Built with -race it
-	// sleeps atexit_sleep_ms, 1s by default, before it exits: as long as the
-	// stop grace, so a stop that waits for its reaper after the deadline would
-	// race the grace's SIGKILL. graft itself is not built with -race.
+	// sleeps atexit_sleep_ms, 1s by default, before it exits with status 0
+	// (the runtime's racefini): as long as the stop grace, so a stop that
+	// waits past its deadline for a reaper whose command exited 0 (as in
+	// TestStopCommandEndedAloneSucceedsPastDeadline) would lose to the
+	// grace's SIGKILL. graft itself is not built with -race.
 	if err := os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0")); err != nil {
 		panic(err)
 	}
@@ -312,7 +314,7 @@ func TestStopCommandTimeoutKillsItsProcessGroup(t *testing.T) {
 	signalFile := filepath.Join(dir, "service-signaled")
 	s := &config.Service{
 		Run:  config.Command{Argv: []string{"sh", "-c", `trap 'touch "$1"; exit 0' TERM; while :; do sleep 1; done`, "sh", signalFile}},
-		Stop: "sleep 30 & wait", Log: "service.log", PIDFile: "service.pid", StopTimeout: 150 * time.Millisecond,
+		Stop: "sleep 30 & echo $! > stop-child; wait", Log: "service.log", PIDFile: "service.pid", StopTimeout: 150 * time.Millisecond,
 	}
 	s.Env = map[string]string{"GRAFT_REAP_TEST_GATE": reaperGate}
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
@@ -323,35 +325,45 @@ func TestStopCommandTimeoutKillsItsProcessGroup(t *testing.T) {
 	stopServiceTestProcess(t, servicePID)
 	m.Log = io.Discard
 	// The stop deadline starts only once the reaper stands at its gate before
-	// ForkExec: how soon the reaper gets there does not decide the test.
+	// ForkExec: how soon the reaper gets there does not decide the test. The
+	// test never opens the gate: the stop's SIGTERM moves the reaper on, as
+	// it reaches a reaper slow to get to ForkExec.
 	release := holdStopDeadline(t)
 	stopDone := make(chan error, 1)
 	go func() { stopDone <- m.stop(t.Context(), "svc") }()
 	gate := openReaperTestGate(t, reaperGate, stopDone)
+	defer gate.Close()
 	started := time.Now()
 	release()
 	select {
 	case err := <-stopDone:
 		if err != nil {
-			_ = gate.Close()
 			t.Fatalf("stop error = %v", err)
 		}
 	case <-time.After(3 * time.Second):
-		_ = gate.Close()
 		t.Fatal("stop remained blocked while the reaper had not started the command")
 	}
 	if elapsed := time.Since(started); elapsed > time.Second {
-		_ = gate.Close()
 		t.Fatalf("stop took %s while the reaper was held before exec", elapsed)
 	}
-	// The gate closed without a byte gives the reaper EOF: it ends without
-	// starting the command after stop has returned.
-	if err := gate.Close(); err != nil {
-		t.Fatal(err)
+	// The SIGTERM may end the command before it started its child; a child
+	// it did start is ended before stop returns.
+	if data, err := os.ReadFile(filepath.Join(dir, "stop-child")); err == nil {
+		if child, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && serviceTestRunning(child) {
+			stopServiceTestProcess(t, child)
+			t.Fatalf("stop command child %d survived stop", child)
+		}
 	}
 
 	t.Run("notification delivery consumes the timeout and kills command group", testStopTimeoutIncludesReaperStartNotificationDelay)
+	t.Run("no start notification by the deadline ends the running command", testStopCommandWithoutStartNotificationIsEnded)
 }
+
+// overdueStopBound is how long a stop may take past the deadline of a stop
+// command still running: the 1s merge-base TestStopCommandTimeoutKillsItsProcessGroup
+// gave a stop with a 150ms stop_timeout, less that timeout. It stays below
+// stopCommandGrace: a stop that waits for the grace's SIGKILL fails it.
+const overdueStopBound = time.Second - 150*time.Millisecond
 
 func testStopTimeoutIncludesReaperStartNotificationDelay(t *testing.T) {
 	dir := t.TempDir()
@@ -391,6 +403,7 @@ func testStopTimeoutIncludesReaperStartNotificationDelay(t *testing.T) {
 	if err := gate.Close(); err != nil {
 		t.Fatal(err)
 	}
+	released := time.Now()
 	release()
 	select {
 	case err := <-stopDone:
@@ -400,12 +413,72 @@ func testStopTimeoutIncludesReaperStartNotificationDelay(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("stop command was not ended at its deadline")
 	}
+	returned := time.Now()
 	if !deadline.Before(held.Add(s.StopTimeout)) {
 		t.Fatalf("stop deadline is %s after the mark was held: the delivery delay was not counted", deadline.Sub(held))
+	}
+	// The stop sees the deadline once the test released it.
+	if took := returned.Sub(laterOf(deadline, released)); took > overdueStopBound {
+		t.Fatalf("stop returned %s after the deadline of a running stop command, want at most %s", took, overdueStopBound)
 	}
 	if serviceTestRunning(stopChild) {
 		t.Fatalf("stop command child %d survived timeout", stopChild)
 	}
+}
+
+// testStopCommandWithoutStartNotificationIsEnded: the reaper started the
+// command but its start notification is held past the whole stop_timeout.
+// The stop ends the running command and its child before it returns.
+func testStopCommandWithoutStartNotificationIsEnded(t *testing.T) {
+	dir := t.TempDir()
+	deliveryGate := filepath.Join(dir, "reaper-delivery-gate")
+	if err := syscall.Mkfifo(deliveryGate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stopChildFile := filepath.Join(dir, "stop-child")
+	s := &config.Service{
+		Stop: "sleep 30 & echo $! > stop-child; wait", StopTimeout: 150 * time.Millisecond,
+		Env: map[string]string{"GRAFT_REAP_TEST_DELIVERY_GATE": deliveryGate},
+	}
+	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
+	release := holdStopDeadline(t)
+	var deadline time.Time
+	stopDone := make(chan error, 1)
+	go func() {
+		var err error
+		deadline, err = m.runStopCommand(t.Context(), s)
+		stopDone <- err
+	}()
+	// The test never opens the delivery gate: the reaper reports no start
+	// until the stop's SIGTERM moves it on.
+	gate := openReaperTestGate(t, deliveryGate, stopDone)
+	defer gate.Close()
+	stopChild := serviceTestPID(t, stopChildFile)
+	stopServiceTestProcess(t, stopChild)
+	released := time.Now()
+	release()
+	select {
+	case err := <-stopDone:
+		if err == nil || !strings.Contains(err.Error(), "waiting for stop command start") {
+			t.Fatalf("stop command error = %v, want the missing start", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop command was not ended at its deadline")
+	}
+	returned := time.Now()
+	if took := returned.Sub(laterOf(deadline, released)); took > overdueStopBound {
+		t.Fatalf("stop returned %s after the deadline of a running stop command, want at most %s", took, overdueStopBound)
+	}
+	if serviceTestRunning(stopChild) {
+		t.Fatalf("stop command child %d survived stop", stopChild)
+	}
+}
+
+func laterOf(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // TestStopCommandEndedAloneSucceedsPastDeadline: a stop command that exited 0
