@@ -74,6 +74,15 @@ func IsolateUser() (func() error, error) {
 			return fail(fmt.Errorf("test %s: %w", name, err))
 		}
 	}
+	// go turns telemetry on in a fresh config directory and may leave a
+	// child writing there after the command, racing the directory's removal.
+	mode := filepath.Join(root, "config", "go", "telemetry", "mode")
+	if err := os.MkdirAll(filepath.Dir(mode), 0o700); err != nil {
+		return fail(fmt.Errorf("test go telemetry: %w", err))
+	}
+	if err := os.WriteFile(mode, []byte("off\n"), 0o600); err != nil {
+		return fail(fmt.Errorf("test go telemetry: %w", err))
+	}
 	if err := TrapRemote(root); err != nil {
 		return fail(err)
 	}

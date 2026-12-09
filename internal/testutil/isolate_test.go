@@ -32,6 +32,9 @@ func TestIsolateUserTrapsRemoteCommands(t *testing.T) {
 	if os.Getenv("XDG_CACHE_HOME") == cache || !strings.HasPrefix(os.Getenv("XDG_CACHE_HOME"), filepath.Dir(os.Getenv("HOME"))) {
 		t.Errorf("XDG_CACHE_HOME = %q; want a fresh cache", os.Getenv("XDG_CACHE_HOME"))
 	}
+	if out, err := exec.Command("go", "telemetry").Output(); err != nil || strings.TrimSpace(string(out)) != "off" {
+		t.Errorf("go telemetry = %q, %v; want off in the test config", out, err)
+	}
 	if got := goEnv(t, "GOCACHE"); got != gocache {
 		t.Errorf("GOCACHE = %q, want %q kept", got, gocache)
 	}
