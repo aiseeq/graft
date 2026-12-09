@@ -32,6 +32,11 @@ func readIOStats(t *testing.T, path string) []ioLine {
 		if err := json.Unmarshal([]byte(text), &l); err != nil {
 			t.Fatalf("line %q: %v", text, err)
 		}
+		// A command line records the whole graft command, not its disk
+		// writes; the steps and tasks below carry those.
+		if l.Kind == "command" {
+			continue
+		}
 		lines = append(lines, l)
 	}
 	return lines
