@@ -174,6 +174,56 @@ func TestForgetPublishedRaiseOriginsRemovesOldUnreachableRefs(t *testing.T) {
 	}
 }
 
+func TestReleaseKeepsFreshRaiseOriginOutsideHead(t *testing.T) {
+	root, _ := modulePublishFixture(t, "git-tag", "true")
+	tree := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD^{tree}"))
+	cmd := exec.Command("git", "-C", root, "commit-tree", tree, "-p", "HEAD", "-m", raiseSubject)
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := strings.TrimSpace(string(output))
+	ref := raiseOriginRef(commit)
+	gittest.Run(t, root, "update-ref", ref, commit)
+
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Release(context.Background(), ReleaseOptions{}); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := repo.RefExists(ref); err != nil || !exists {
+		t.Fatalf("fresh raise origin outside HEAD exists = %v, err %v; want it retained", exists, err)
+	}
+}
+
+func TestReleaseKeepsOldRaiseOriginReachableFromOtherBranch(t *testing.T) {
+	root, _ := modulePublishFixture(t, "git-tag", "true")
+	tree := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD^{tree}"))
+	cmd := exec.Command("git", "-C", root, "commit-tree", tree, "-p", "HEAD", "-m", raiseSubject)
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z")
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := strings.TrimSpace(string(output))
+	ref := raiseOriginRef(commit)
+	gittest.Run(t, root, "update-ref", ref, commit)
+	gittest.Run(t, root, "update-ref", "refs/heads/other", commit)
+
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Release(context.Background(), ReleaseOptions{}); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := repo.RefExists(ref); err != nil || !exists {
+		t.Fatalf("old raise origin reachable from other branch exists = %v, err %v; want it retained", exists, err)
+	}
+}
+
 func TestAdvanceRaisedModulesWarnsIfOriginRefCannotBeRecorded(t *testing.T) {
 	root := t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
