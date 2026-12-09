@@ -151,3 +151,43 @@ func TestCommandRecordCarriesTopAndParent(t *testing.T) {
 		t.Fatalf("command record = %+v", rec)
 	}
 }
+
+// Reading two days after the last run drops the rows that aged past fourteen
+// days since the write, and a row from the future is not read.
+func TestLoadHeavyHistoryWindowIsFourteenDaysBeforeNow(t *testing.T) {
+	path := t.TempDir() + "/stats.jsonl"
+	last := time.Date(2026, 1, 20, 0, 0, 0, 0, time.UTC)
+	// The row from the future goes first: a write trims the file by the time
+	// of its own run, and that run would trim the older rows.
+	for _, sample := range []HeavySample{
+		{Time: last.Add(3 * 24 * time.Hour), OwnS: 99},
+		{Time: last.Add(-13 * 24 * time.Hour), OwnS: 13},
+		{Time: last.Add(-12*24*time.Hour - time.Hour), OwnS: 12},
+		{Time: last.Add(-11 * 24 * time.Hour), OwnS: 11},
+		{Time: last, OwnS: 1},
+	} {
+		if err := AppendHeavySample(path, "task", "repoA\x00build", sample); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := LoadHeavyHistory(path, "task", "repoA\x00build", last.Add(2*24*time.Hour))
+	if err != nil || len(rows) != 2 || rows[0].OwnS != 11 || rows[1].OwnS != 1 {
+		t.Fatalf("history read two days after the last run = %+v, %v; want the rows of 11s and 1s", rows, err)
+	}
+}
+
+// A sweep mark from the future (a clock set back) does not stop the sweep.
+func TestAppendHeavySampleSweepsUnderAMarkFromTheFuture(t *testing.T) {
+	path := t.TempDir() + "/stats.jsonl"
+	now := time.Now().Add(-72 * time.Hour)
+	root := filepath.Join(filepath.Dir(path), "heavy-history")
+	expired := filepath.Join(root, "task", "expired.jsonl")
+	touchHeavyHistoryFile(t, expired, now.Add(-15*24*time.Hour))
+	touchHeavyHistoryFile(t, filepath.Join(root, heavyHistoryPruneMark), now.Add(time.Hour))
+	if err := AppendHeavySample(path, "task", "repoA\x00build", HeavySample{Time: now, OwnS: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if heavyHistoryExists(expired) {
+		t.Fatal("a sweep mark from the future stopped the sweep")
+	}
+}

@@ -6,24 +6,69 @@ import (
 	"strings"
 )
 
-// execForm names the command of graft exec for its history: the program and
-// its first subcommand word, if the word after the program is one. A flag
-// ends the form, so the values of flags (a test pattern, a tag, an output
-// file) never split one command into many forms. For sh -c and bash -c the
-// form comes from the first segment of the script that does work. The class
-// and the form are the same name: the design's class is the program and its
-// subcommand, and the form adds nothing beyond it.
+// execForm names the command of graft exec for its history. The class is
+// the program and its first subcommand word, if the word after the program
+// is one (go test, npm run, glint check). The form is the class plus the
+// arguments that are not flags (packages, paths, spec files) and the names
+// of test-selecting flags without their values: go test -run Foo ./api and
+// go test -run Bar ./api share the form go test -run ./api, while go test
+// ./... is another form. Other flags never enter the form; the value after a
+// flag known to take one is dropped too, and after an unknown flag the next
+// word counts as an argument. For sh -c and bash -c both come from the first
+// segment of the script that does work.
 func execForm(argv []string) (class, form string) {
 	words := execWords(argv, 0)
 	if len(words) == 0 {
 		return "", ""
 	}
-	parts := []string{filepath.Base(words[0])}
+	program := filepath.Base(words[0])
+	classWords := []string{program}
 	if len(words) > 1 && subcommandWord.MatchString(words[1]) {
-		parts = append(parts, words[1])
+		classWords = append(classWords, words[1])
 	}
-	form = strings.Join(parts, " ")
-	return form, form
+	class = strings.Join(classWords, " ")
+	parts := append([]string(nil), classWords...)
+	takesValue := execValueFlags[program]
+	for i := len(classWords); i < len(words); i++ {
+		w := words[i]
+		if !strings.HasPrefix(w, "-") || w == "-" {
+			parts = append(parts, w)
+			continue
+		}
+		name, _, hasValue := strings.Cut(w, "=")
+		selects := testSelectFlags[name]
+		if selects {
+			parts = append(parts, name)
+		}
+		if !hasValue && (selects || takesValue[name]) && i+1 < len(words) {
+			i++
+		}
+	}
+	return class, strings.Join(parts, " ")
+}
+
+// testSelectFlags choose the tests of a runner; their names enter the form,
+// their values do not.
+var testSelectFlags = map[string]bool{"-run": true, "--grep": true, "-t": true, "--testNamePattern": true, "-k": true, "-g": true}
+
+// execValueFlags are, per program, the flags that take the next word as
+// their value.
+var execValueFlags = map[string]map[string]bool{
+	"go":         flagSet("-p", "-tags", "-timeout", "-count", "-run", "-bench", "-cpu", "-parallel", "-o", "-coverprofile", "-covermode", "-exec"),
+	"jest":       flagSet("-t", "--testNamePattern", "-c", "--config"),
+	"pytest":     flagSet("-k", "-m", "-n", "-c", "-p"),
+	"playwright": flagSet("-g", "--grep", "--project", "-j", "--workers", "--config"),
+	"npm":        flagSet("--prefix"),
+	"pnpm":       flagSet("--prefix"),
+	"yarn":       flagSet("--prefix"),
+}
+
+func flagSet(names ...string) map[string]bool {
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		set[name] = true
+	}
+	return set
 }
 
 // subcommandWord is a word that can be a subcommand: a plain name such as
@@ -47,7 +92,7 @@ func execWords(argv []string, depth int) []string {
 		return stripExecLaunchers(words)
 	}
 	for _, segment := range shellSegments(script) {
-		segment = stripCommandPrefixes(segment)
+		segment = stripCommandPrefixes(dropRedirections(segment))
 		if len(segment) == 0 || shellSetup[segment[0]] {
 			continue
 		}
@@ -56,6 +101,27 @@ func execWords(argv []string, depth int) []string {
 		}
 	}
 	return []string{"sh"}
+}
+
+// redirection is a shell redirection word: its operator, with the target
+// attached (>out, 2>&1) or in the next word (> out).
+var redirection = regexp.MustCompile(`^[0-9]*(&>>?|>>?&?|<<?&?|<>)`)
+
+// dropRedirections takes the redirections out of a segment's words, so that
+// 2>&1 or > log does not split one command into two forms.
+func dropRedirections(words []string) []string {
+	kept := make([]string, 0, len(words))
+	for i := 0; i < len(words); i++ {
+		operator := redirection.FindString(words[i])
+		if operator == "" {
+			kept = append(kept, words[i])
+			continue
+		}
+		if operator == words[i] {
+			i++
+		}
+	}
+	return kept
 }
 
 // shellSetup are the commands of a script segment that prepare the shell and

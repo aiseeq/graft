@@ -230,7 +230,7 @@ func TestHeavyMismatchMeasuresOnlyRunsOnThisMachine(t *testing.T) {
 	if err := (&App{Stdout: &out}).heavyMismatchLines([]stats.Record{{Kind: stats.KindTask, Project: project, Repo: repo, Task: "build"}}, statsPath, stats.Filter{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); !strings.Contains(got, "unmarked over 10s: build takes 20.0s by p90 own time (10.0s CPU, 5 runs)") {
+	if got := out.String(); !strings.Contains(got, "unmarked over 10s: build in "+filepath.Base(project)+" takes 20.0s by p90 own time (10.0s CPU, 5 runs)") {
 		t.Fatalf("output = %q", got)
 	}
 }
@@ -252,5 +252,34 @@ func TestTaskHistoryKeyUsesRepositoryAcrossWorktrees(t *testing.T) {
 	}
 	if strings.Contains(out.String(), fmt.Sprintf("%s/build", projectA)) {
 		t.Fatalf("unexpected worktree key leaked into output: %q", out.String())
+	}
+}
+
+// The lines name the repository, so that tasks of the same name in different
+// repositories differ under graft stats --all.
+func TestHeavyMismatchLinesNameTheRepository(t *testing.T) {
+	statsPath := filepath.Join(t.TempDir(), "stats.jsonl")
+	var recs []stats.Record
+	for _, name := range []string{"projectA", "projectB"} {
+		project := filepath.Join(t.TempDir(), name)
+		writeHeavyStatsConfig(t, project)
+		repo := filepath.Join(project, ".git")
+		appendTaskHistory(t, statsPath, repo, "build", []float64{20, 20, 20, 20, 20})
+		recs = append(recs, stats.Record{Kind: stats.KindTask, Project: project, Repo: repo, Task: "build"})
+	}
+	bare := filepath.Join(t.TempDir(), "repoC.git")
+	project := filepath.Join(t.TempDir(), "worktreeC")
+	writeHeavyStatsConfig(t, project)
+	appendTaskHistory(t, statsPath, bare, "test", []float64{2, 2, 2, 2, 2})
+	recs = append(recs, stats.Record{Kind: stats.KindTask, Project: project, Repo: bare, Task: "test"})
+	var out bytes.Buffer
+	if err := (&App{Stdout: &out}).heavyMismatchLines(recs, statsPath, stats.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{"unmarked over 10s: build in projectA takes", "unmarked over 10s: build in projectB takes", "marked under 8s: test in repoC takes"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
 	}
 }

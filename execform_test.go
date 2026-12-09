@@ -9,66 +9,80 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/app"
+	"github.com/aiseeq/graft/v2/internal/deploystate"
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/tasks"
 )
 
-// workerAcceptWrap is the shape of a test runner's acceptance wrapper as the
-// stats journal records it: shell setup, a printf, then the real command
-// hidden in "$7".
-const workerAcceptWrap = `unset GRAFT_HEAVY; printf '%s\n' "$1"; if [ "$5" = 1 ]; then printf '%s\n' "$6" >>"$3"; graft gate >>"$3" 2>&1 || exit $?; fi; if [ -n "$7" ]; then : >"$4"; bash -c "$7" >>"$2" 2>&1; rc=$?; touch "$2"; exit "$rc"; fi`
+// wrapperScript is a synthetic wrapper of the shape some tools give graft
+// exec: shell setup, a printf of a positional argument, then the real command
+// hidden in another positional argument.
+const wrapperScript = `unset X; printf '%s\n' "$1"; if [ -n "$2" ]; then bash -c "$2" >>"$3" 2>&1; fi`
 
 func TestExecForm(t *testing.T) {
 	for _, tc := range []struct {
-		argv []string
-		form string
+		argv        []string
+		class, form string
 	}{
-		{[]string{"go", "test", "./x"}, "go test"},
-		{[]string{"go", "test", "-run", "Foo", "./x"}, "go test"},
-		{[]string{"go", "test", "-run", "Bar", "./x"}, "go test"},
-		{[]string{"go", "test", "-run=Foo", "./x"}, "go test"},
-		{[]string{"go", "test", "-tags", "integration", "./x"}, "go test"},
-		{[]string{"go", "test", "-tags", "x", "./..."}, "go test"},
-		{[]string{"go", "test", "-p", "4", "./x"}, "go test"},
-		{[]string{"go", "test", "-run", "-count=1", "./x"}, "go test"},
-		{[]string{"go", "build", "-o", "bin/x", "./cmd/x"}, "go build"},
-		{[]string{"go", "-C", "sub", "test", "./x"}, "go"},
-		{[]string{"/usr/local/go/bin/go", "vet", "./..."}, "go vet"},
-		{[]string{"jest", "-t", "y"}, "jest"},
-		{[]string{"npx", "jest", "-t", "some name", "src"}, "jest"},
-		{[]string{"npx", "jest", "--grep", "Foo", "test"}, "jest"},
-		{[]string{"npx", "--yes", "jest", "test"}, "jest test"},
-		{[]string{"npx", "playwright", "test", "-g", "Login"}, "playwright test"},
-		{[]string{"pytest", "-k", "z"}, "pytest"},
-		{[]string{"pytest", "-k", "login", "tests"}, "pytest"},
-		{[]string{"env", "-i", "PATH=/bin", "go", "test", "./x"}, "go test"},
-		{[]string{"timeout", "600", "go", "test", "./x"}, "go test"},
-		{[]string{"/usr/bin/timeout", "--kill-after=10s", "300s", "glint", "check", "."}, "glint check"},
-		{[]string{"nice", "-n", "10", "ionice", "-c", "3", "go", "test", "./x"}, "go test"},
-		{[]string{"sh", "-c", "go test -run Foo ./x"}, "go test"},
-		{[]string{"bash", "-c", "go test ./x"}, "go test"},
-		{[]string{"sh", "-c", "set -e; go test ./x"}, "go test"},
-		{[]string{"bash", "-c", "cd /tmp/x; go test ./x"}, "go test"},
-		{[]string{"bash", "-lc", "go test ./x"}, "go test"},
-		{[]string{"bash", "-euo", "pipefail", "-c", "go test ./x"}, "go test"},
-		{[]string{"bash", "-c", "unset GRAFT_HEAVY; go test ./x"}, "go test"},
-		{[]string{"sh", "-c", "go test ./x 2>&1 | tail -20"}, "go test"},
-		{[]string{"sh", "-c", "cd \"$TMPDIR/a b\" && go test ./x"}, "go test"},
-		{[]string{"sh", "-c", "cd /tmp && env FOO=bar exec npx --yes go test -run Foo ./x"}, "go test"},
-		{[]string{"bash", "-c", "FOO=bar cd /tmp && go test ./x"}, "go test"},
-		{[]string{"sh", "-c", "export A=1 && B=2 && true && : && timeout 60 nice go vet ./..."}, "go vet"},
-		{[]string{"sh", "-c", "false || go test ./x"}, "false"},
-		{[]string{"sh", "-c", "# setup\ncd /srv/projectA\ngo test ./x"}, "go test"},
-		{[]string{"sh", "-c", "sh -c 'go build ./...'"}, "go build"},
-		{[]string{"bash", "-c", "cd /srv/projectA; set -e"}, "sh"},
-		{[]string{"sh", "-c", "A=1"}, "sh"},
-		{[]string{"sh", "-c", "cd /srv/projectA >/dev/null 2>&1 && go test ./x"}, "go test"},
-		{[]string{"sh", "-c", "cd '/srv/a;b' && go test ./x"}, "go test"},
-		{[]string{"sh", "-c", "cd \"/srv/a|b\" && go test ./x"}, "go test"},
-		{[]string{"bash", "-c", workerAcceptWrap, "bash", "label", "out", "gate", "done", "1", "head", "go test ./x"}, "printf"},
+		{[]string{"go", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"go", "test", "-run", "Foo", "./x"}, "go test", "go test -run ./x"},
+		{[]string{"go", "test", "-run", "Bar", "./x"}, "go test", "go test -run ./x"},
+		{[]string{"go", "test", "-run=Foo", "./x"}, "go test", "go test -run ./x"},
+		{[]string{"go", "test", "./api/..."}, "go test", "go test ./api/..."},
+		{[]string{"go", "test", "./..."}, "go test", "go test ./..."},
+		{[]string{"go", "test", "-tags", "integration", "./x"}, "go test", "go test ./x"},
+		{[]string{"go", "test", "-tags", "x", "./..."}, "go test", "go test ./..."},
+		{[]string{"go", "test", "-p", "4", "-count", "1", "-timeout", "20s", "./x"}, "go test", "go test ./x"},
+		{[]string{"go", "test", "-race", "-v", "./x"}, "go test", "go test ./x"},
+		{[]string{"go", "test", "-run", "-count=1", "./x"}, "go test", "go test -run ./x"},
+		{[]string{"go", "build", "-o", "bin/x", "./cmd/x"}, "go build", "go build ./cmd/x"},
+		{[]string{"go", "-C", "sub", "test", "./x"}, "go", "go sub test ./x"},
+		{[]string{"/usr/local/go/bin/go", "vet", "./..."}, "go vet", "go vet ./..."},
+		{[]string{"npm", "run", "lint"}, "npm run", "npm run lint"},
+		{[]string{"npm", "run", "test:e2e"}, "npm run", "npm run test:e2e"},
+		{[]string{"npm", "--prefix", "web", "run", "test"}, "npm", "npm run test"},
+		{[]string{"jest", "-t", "y"}, "jest", "jest -t"},
+		{[]string{"jest", "--testNamePattern", "y", "-c", "jest.config.js", "src"}, "jest", "jest --testNamePattern src"},
+		{[]string{"npx", "jest", "-t", "some name", "src"}, "jest", "jest -t src"},
+		{[]string{"npx", "jest", "--grep", "Foo", "test"}, "jest", "jest --grep test"},
+		{[]string{"npx", "--yes", "jest", "test"}, "jest test", "jest test"},
+		{[]string{"npx", "playwright", "test", "-g", "Login", "--project", "chromium", "e2e/login.spec.ts"}, "playwright test", "playwright test -g e2e/login.spec.ts"},
+		{[]string{"pytest", "-k", "z"}, "pytest", "pytest -k"},
+		{[]string{"pytest", "-k", "login", "-m", "slow", "tests"}, "pytest", "pytest -k tests"},
+		{[]string{"python", "-m", "pytest", "tests"}, "python", "python pytest tests"},
+		{[]string{"node", "scripts/x.js"}, "node", "node scripts/x.js"},
+		{[]string{"mytool", "--unknown", "value", "path"}, "mytool", "mytool value path"},
+		{[]string{"env", "-i", "PATH=/bin", "go", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"timeout", "600", "go", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"/usr/bin/timeout", "--kill-after=10s", "300s", "glint", "check", "."}, "glint check", "glint check ."},
+		{[]string{"nice", "-n", "10", "ionice", "-c", "3", "go", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "go test -run Foo ./x"}, "go test", "go test -run ./x"},
+		{[]string{"bash", "-c", "go test ./x"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "set -e; go test ./x"}, "go test", "go test ./x"},
+		{[]string{"bash", "-c", "cd /tmp/x; go test ./x"}, "go test", "go test ./x"},
+		{[]string{"bash", "-lc", "go test ./x"}, "go test", "go test ./x"},
+		{[]string{"bash", "-euo", "pipefail", "-c", "go test ./x"}, "go test", "go test ./x"},
+		{[]string{"bash", "-c", "unset GRAFT_HEAVY; go test ./x"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "go test ./x 2>&1 | tail -20"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "go test ./x > out.log 2> err.log"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "go test ./x >>out.log"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "cd \"$TMPDIR/a b\" && go test ./x"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "cd /tmp && env FOO=bar exec npx --yes go test -run Foo ./x"}, "go test", "go test -run ./x"},
+		{[]string{"bash", "-c", "FOO=bar cd /tmp && go test ./x"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "export A=1 && B=2 && true && : && timeout 60 nice go vet ./..."}, "go vet", "go vet ./..."},
+		{[]string{"sh", "-c", "false || go test ./x"}, "false", "false"},
+		{[]string{"sh", "-c", "# setup\ncd /srv/projectA\ngo test ./x"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "sh -c 'go build ./...'"}, "go build", "go build ./..."},
+		{[]string{"bash", "-c", "cd /srv/projectA; set -e"}, "sh", "sh"},
+		{[]string{"sh", "-c", "A=1"}, "sh", "sh"},
+		{[]string{"sh", "-c", "cd /srv/projectA >/dev/null 2>&1 && go test ./x"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "cd '/srv/a;b' && go test ./x"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "cd \"/srv/a|b\" && go test ./x"}, "go test", "go test ./x"},
+		{[]string{"bash", "-c", wrapperScript, "bash", "label", "go test ./x", "out.log"}, "printf", "printf %s\\n $1"},
 	} {
 		class, form := execForm(tc.argv)
-		if class != tc.form || form != tc.form {
-			t.Errorf("execForm(%q) = %q, %q; want %q", tc.argv, class, form, tc.form)
+		if class != tc.class || form != tc.form {
+			t.Errorf("execForm(%q) = %q, %q; want %q, %q", tc.argv, class, form, tc.class, tc.form)
 		}
 	}
 }
@@ -139,22 +153,12 @@ func TestLightOverLimitLineNamesFutureBehaviorAndLimit(t *testing.T) {
 }
 
 func TestLightOverLimitWarningOnlyNamesMarkableExecFormEvenOnFailure(t *testing.T) {
-	base := t.TempDir()
-	t.Setenv("HOME", base)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, ".config"))
-	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
-	configDir := filepath.Join(base, ".config", "graft")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte("limits:\n  light: 1ms\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	lightLimitUserConfig(t)
 	wd := t.TempDir()
 	var stderr bytes.Buffer
 	writeCommandRecord(&app.App{Stderr: &stderr}, wd, []string{"exec", "--", "go", "test", "-run", "PrivatePattern", "./x"}, time.Now().Add(-time.Second), 0, 0, nil, false, 1)
 	line := stderr.String()
-	if !strings.Contains(line, "light over the limit: exec go test") || !strings.Contains(line, "took 1.0s without waits") || strings.Contains(line, "PrivatePattern") {
+	if !strings.Contains(line, "light over the limit: exec go test took 1.0s without waits") || strings.Contains(line, "PrivatePattern") {
 		t.Fatalf("exec warning = %q", line)
 	}
 	stderr.Reset()
@@ -164,10 +168,18 @@ func TestLightOverLimitWarningOnlyNamesMarkableExecFormEvenOnFailure(t *testing.
 	}
 }
 
+// heavyWorkEnv are the variables under which a graft runs inside heavy work,
+// a deploy or the gate.
+var heavyWorkEnv = []string{deploystate.Env, tasks.AdmittedEnv, tasks.HeldScopeEnv, tasks.ExecHeavyEnv, tasks.GateBaseEnv}
+
 // lightLimitUserConfig gives the in-process graft a user config with a tiny
-// limits.light, so any run is over it.
+// limits.light, so any run is over it, and takes away the variables of heavy
+// work the tests themselves may run under (graft exec --heavy, the gate).
 func lightLimitUserConfig(t *testing.T) {
 	t.Helper()
+	for _, name := range heavyWorkEnv {
+		t.Setenv(name, "")
+	}
 	base := t.TempDir()
 	t.Setenv("HOME", base)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, ".config"))
@@ -240,5 +252,73 @@ func TestWriteCommandRecordTopHasNoArguments(t *testing.T) {
 	}
 	if rows[0].Top != "commit" {
 		t.Fatalf("command row top = %q, want commit", rows[0].Top)
+	}
+}
+
+// Under a deploy, inside admitted heavy work, under graft exec --heavy and
+// inside the gate a light command over the limit will not be refused, so it
+// gets no line.
+func TestLightOverLimitLineNotUnderHeavyWork(t *testing.T) {
+	lightLimitUserConfig(t)
+	root := t.TempDir()
+	config := "schema: 1\nversion: {mode: none}\ntasks:\n  build:\n    run: [{sh: 'true'}]\n"
+	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range heavyWorkEnv {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "1")
+			var stderr bytes.Buffer
+			a := &app.App{Stderr: &stderr}
+			warnLightCommand(a, []string{"build"}, stats.Record{}, root, "build", 5, false)
+			warnLightCommand(a, []string{"exec", "--", "go", "test", "./x"}, stats.Record{ExecClass: "go test", ExecForm: "go test ./x"}, root, "", 5, false)
+			if stderr.Len() != 0 {
+				t.Fatalf("%s set: light line %q", name, stderr.String())
+			}
+		})
+	}
+	var stderr bytes.Buffer
+	warnLightCommand(&app.App{Stderr: &stderr}, []string{"build"}, stats.Record{}, root, "build", 5, false)
+	if !strings.Contains(stderr.String(), "light over the limit: build") {
+		t.Fatalf("no variable of heavy work set: line %q", stderr.String())
+	}
+}
+
+// The exec history keeps a run's own time and CPU; a run on the host keeps
+// its own time with no CPU and is marked as a host run; an interrupted run is
+// left out.
+func TestExecHistoryRecordsHostRunsWithoutCPUAndSkipsInterrupted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	now := time.Now()
+	rec := stats.Record{Time: now, Project: "/srv/projectA", Repo: "/srv/projectA/.git", ExecClass: "go test", ExecForm: "go test ./x"}
+	key := rec.Repo + "\x00go test\x00go test ./x"
+	appendExecHistory(path, rec, 4, 3, false, true)
+	rec.Time = now.Add(time.Second)
+	appendExecHistory(path, rec, 5, 7, false, false)
+	rec.Time = now.Add(2 * time.Second)
+	appendExecHistory(path, rec, 6, 2, true, true)
+	rows, err := stats.LoadHeavyHistory(path, "exec", key, now.Add(time.Minute))
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("exec history = %+v, %v; want two rows", rows, err)
+	}
+	if rows[0].OwnS != 4 || rows[0].CPUS != 3 || rows[0].Host {
+		t.Errorf("local row = %+v, want own 4s, CPU 3s, not a host run", rows[0])
+	}
+	if rows[1].OwnS != 5 || rows[1].CPUS != 0 || !rows[1].Host {
+		t.Errorf("host row = %+v, want own 5s, CPU 0s, a host run", rows[1])
+	}
+}
+
+// The usage of an exec command comes from its exec task row: own time without
+// waits, and a run on the host is not local.
+func TestCommandUsageOfAHostRun(t *testing.T) {
+	task := stats.Record{Project: "/srv/projectA", WallS: 9, WaitS: 2, UserS: 3, SysS: 1, Host: "remote_heavy"}
+	wall, user, sys, interrupted, local, project := commandUsage("/srv/other", task, true, time.Now(), 0, 0, nil, false)
+	if wall != 7 || user != 3 || sys != 1 || interrupted || local || project != "/srv/projectA" {
+		t.Fatalf("host usage = wall %g, user %g, sys %g, interrupted %v, local %v, project %q", wall, user, sys, interrupted, local, project)
+	}
+	task.Host, task.Interrupted = "", true
+	if _, _, _, interrupted, local, _ := commandUsage("/srv/other", task, true, time.Now(), 0, 0, nil, false); !interrupted || !local {
+		t.Fatalf("interrupted local usage = interrupted %v, local %v", interrupted, local)
 	}
 }

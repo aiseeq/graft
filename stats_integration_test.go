@@ -152,6 +152,24 @@ func TestLightTaskOverTheLimitSaysSoEvenWhenItFails(t *testing.T) {
 	}
 }
 
+// A graft a gate step starts runs inside the gate, where nothing will be
+// refused: it gets no light line, while the same task run directly does.
+func TestLightTaskInsideTheGateSaysNothing(t *testing.T) {
+	f, _ := statsRepo(t, "tasks:\n  build:\n    run: ["+helperStep("ok")+"]\ngate:\n  - {sh: 'graft build 2>> nested.err'}\n")
+	cfgDir := t.TempDir()
+	writeUserConfig(t, cfgDir, "limits:\n  light: 1ns\n")
+	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir)
+	if _, stderr, code := graftSeparate(f, "gate"); code != 0 {
+		t.Fatalf("graft gate: exit %d\n%s", code, stderr)
+	}
+	if nested := f.read("nested.err"); strings.Contains(nested, "light over the limit") {
+		t.Fatalf("graft inside the gate printed the light line:\n%s", nested)
+	}
+	if _, stderr, _ := graftSeparate(f, "build"); !strings.Contains(stderr, "graft: light over the limit: build took ") {
+		t.Fatalf("graft build outside the gate: no light line:\n%s", stderr)
+	}
+}
+
 // realRoot is the project root as git reports it: symlinks resolved.
 func realRoot(t *testing.T, f *fixture) string {
 	t.Helper()

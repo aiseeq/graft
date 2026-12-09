@@ -67,6 +67,10 @@ const ExecHeavyEnv = "GRAFT_EXEC_HEAVY"
 const ExecMemoryMaxEnv = "GRAFT_EXEC_MEMORY_MAX"
 const ExecMemoryHighEnv = "GRAFT_EXEC_MEMORY_HIGH"
 
+// GateBaseEnv passes the gate's change base to every gate task and
+// dependency; a graft that sees it runs inside the gate.
+const GateBaseEnv = "GRAFT_GATE_BASE"
+
 // HeldScopeEnv names, to the steps of heavy work, the scope graft holds it
 // in under a memory ceiling: a graft they start may raise that ceiling.
 const HeldScopeEnv = "GRAFT_HEAVY_SCOPE"
@@ -4858,7 +4862,7 @@ func (r *Runner) vars(ctx context.Context, t *config.Task, report string) (map[s
 	}
 	maps.Copy(vars, r.Extra)
 	if r.GateBase != "" {
-		vars["GRAFT_GATE_BASE"] = r.GateBase
+		vars[GateBaseEnv] = r.GateBase
 	}
 	if report != "" {
 		vars[config.TestReportEnv] = report

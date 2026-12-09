@@ -31,6 +31,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/app"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/crashlog"
+	"github.com/aiseeq/graft/v2/internal/deploystate"
 	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/gocache"
@@ -174,10 +175,10 @@ func warnLightCommand(a *app.App, commandArgs []string, rec stats.Record, root, 
 	markableTask := task != "" && isConfiguredTask(root, task)
 	markableExec := len(commandArgs) > 0 && commandArgs[0] == "exec" && rec.ExecForm != ""
 	marked := markableTask && isMarkedTask(root, task)
-	if !heavyFlag && !interrupted && wall > limits.Light.Seconds() && (markableExec || markableTask && !marked) {
+	if !heavyFlag && !underHeavyWork(os.Getenv) && !interrupted && wall > limits.Light.Seconds() && (markableExec || markableTask && !marked) {
 		line := lightOverLimitLine(task, wall, limits.Light)
 		if markableExec {
-			line = lightExecOverLimitLine(rec.ExecForm, wall, limits.Light)
+			line = lightExecOverLimitLine(rec.ExecClass, wall, limits.Light)
 		}
 		stderr := io.Writer(os.Stderr)
 		if a != nil && a.Stderr != nil {
@@ -185,6 +186,20 @@ func warnLightCommand(a *app.App, commandArgs []string, rec stats.Record, root, 
 		}
 		fmt.Fprintln(stderr, line)
 	}
+}
+
+// underHeavyWork tells whether this graft runs where a light command over
+// the limit will not be refused: under a deploy, inside heavy work this
+// machine admitted (its steps get GRAFT_ADMITTED, and GRAFT_HEAVY_SCOPE under
+// a memory ceiling), under graft exec --heavy, or inside the gate, whose tasks
+// get GRAFT_GATE_BASE.
+func underHeavyWork(getenv func(string) string) bool {
+	for _, name := range []string{deploystate.Env, tasks.AdmittedEnv, tasks.HeldScopeEnv, tasks.ExecHeavyEnv, tasks.GateBaseEnv} {
+		if getenv(name) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // graftFlags are the arguments before the -- that starts the command of
@@ -255,10 +270,11 @@ func lightOverLimitLine(command string, wall float64, limit time.Duration) strin
 	return fmt.Sprintf("graft: light over the limit: %s took %.1fs without waits, above %s (user config limits.light); will need --heavy after the next update of graft; mark it heavy: true or split it", command, wall, limit)
 }
 
-// lightExecOverLimitLine is the line of an exec form: graft exec has no mark
-// in a config, only its --heavy flag.
-func lightExecOverLimitLine(form string, wall float64, limit time.Duration) string {
-	return fmt.Sprintf("graft: light over the limit: exec %s took %.1fs without waits, above %s (user config limits.light); will need --heavy after the next update of graft; run it as graft exec --heavy -- …", form, wall, limit)
+// lightExecOverLimitLine is the line of an exec command, named by its class
+// so that no argument reaches the line: graft exec has no mark in a config,
+// only its --heavy flag.
+func lightExecOverLimitLine(class string, wall float64, limit time.Duration) string {
+	return fmt.Sprintf("graft: light over the limit: exec %s took %.1fs without waits, above %s (user config limits.light); will need --heavy after the next update of graft; run it as graft exec --heavy -- …", class, wall, limit)
 }
 
 func isMarkedTask(root, task string) bool {
