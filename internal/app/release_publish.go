@@ -42,17 +42,21 @@ func requirePublishedHead(repo *gitx.Repo, remotes []string) error {
 			if err != nil {
 				return err
 			}
-			return fmt.Errorf("the commit to tag is not on %s yet: push it first (graft commit pushes it), then release; release publishes only commits a remote has and its own dependency raises and version commit over them, and %s is neither",
-				strings.Join(missing, ", "), strings.TrimSpace(short))
+			commit, err := repo.Git("rev-parse", "--verify", rev+"^{commit}")
+			if err != nil {
+				return err
+			}
+			commit = strings.TrimSpace(commit)
+			return fmt.Errorf("the commit to tag is not on %s yet: %s has no dependency-update provenance record at ref %s; a manual raise must go through the gate. On a clean tree run `graft commit --allow-empty -m \"release prep\"`, then release",
+				strings.Join(missing, ", "), strings.TrimSpace(short), raiseOriginRef(commit))
 		}
 		rev = parent
 	}
 }
 
-// raiseOwnCommit reports whether rev is a dependency raise commit as release
-// and install make it: one parent, the raise subject, and changes only to the
-// dependency files of modules the parent has (allowedRaisedPath). parent is
-// rev's parent then.
+// raiseOwnCommit reports whether rev is a dependency raise recorded by its
+// refs/graft/raise/<SHA> provenance ref and has the expected dependency-only
+// shape. parent is rev's parent then.
 func raiseOwnCommit(repo *gitx.Repo, rev string) (parent string, raise bool, err error) {
 	out, err := repo.Git("log", "-1", "--format=%P%x00%B", rev)
 	if err != nil {
@@ -93,6 +97,7 @@ func raiseOwnCommit(repo *gitx.Repo, rev string) (parent string, raise bool, err
 	return parent, marked, nil
 }
 
+// hasRaiseOrigin checks that refs/graft/raise/<SHA> points to rev itself.
 func hasRaiseOrigin(repo *gitx.Repo, rev string) (bool, error) {
 	commit, err := repo.Git("rev-parse", "--verify", rev+"^{commit}")
 	if err != nil {

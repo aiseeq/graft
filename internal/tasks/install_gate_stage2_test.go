@@ -575,6 +575,20 @@ func TestInstallGateRefusesGateCommit(t *testing.T) {
 	}
 }
 
+func TestInstallGateFindsUntrackedWhenGitStatusHidesIt(t *testing.T) {
+	root, dest, _, _ := snapshotProject(t, map[string]string{
+		".graft.yaml": withGate(installConfig, "touch gate-output.txt"),
+	})
+	gittest.Run(t, root, "config", "status.showUntrackedFiles", "no")
+	out, err := runInstall(t, root)
+	if err == nil || !strings.Contains(err.Error(), "tree changed after the gate") {
+		t.Fatalf("install after gate creates hidden untracked file = %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
+		t.Fatalf("installed after the gate changed the tree: %v", err)
+	}
+}
+
 func withGate(configText, gate string) string {
 	return strings.Replace(configText, "version: {mode: none}", "version: {mode: none}\ngate:\n  - sh: "+fmt.Sprintf("%q", gate), 1)
 }

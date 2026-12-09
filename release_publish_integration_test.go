@@ -86,6 +86,16 @@ func TestReleaseRefusesUntrackedWhenGitStatusHidesIt(t *testing.T) {
 	f.requireNoRemoteTag()
 }
 
+func TestReleaseMarkDetectsUntrackedCreatedByGateWhenGitStatusHidesIt(t *testing.T) {
+	f := publishedRepo(t, "git-tag", "touch gate-output.txt", nil)
+	f.git("config", "status.showUntrackedFiles", "no")
+	out, code := f.graft("", "release")
+	if code == 0 || !strings.Contains(out, "work tree is dirty") {
+		t.Errorf("release after gate created a hidden untracked file: exit %d\n%s", code, out)
+	}
+	f.requireNoRemoteTag()
+}
+
 func TestReleaseREADMEListsSupportedRaiseFiles(t *testing.T) {
 	readme, err := os.ReadFile("README.md")
 	if err != nil {
@@ -122,22 +132,30 @@ func TestReleaseRefusesACommitTheGateMade(t *testing.T) {
 	f.requireNoRemoteTag()
 }
 
-// TestReleasePublishesALeftDependencyRaise: an install's marked dependency
-// raise is publishable; a manually made commit with the same shape is not.
-func TestReleasePublishesALeftDependencyRaise(t *testing.T) {
+// TestReleaseRejectsUnmarkedRaiseCommits: manually made dependency-shaped
+// commits lack graft's provenance ref and must take the gated commit path.
+func TestReleaseRejectsUnmarkedRaiseCommits(t *testing.T) {
 	const raised = "module example.com/projecta\n\ngo 1.21\n\nrequire example.com/own/lib v0.2.0\n"
 	t.Run("raise", func(t *testing.T) {
 		f := publishedRepo(t, "git-tag", "true", map[string]string{"go.mod": "module example.com/projecta\n\ngo 1.21\n"})
 		f.write("go.mod", raised)
 		f.mustPlainCommit("build(deps): raise modules\n\ngo.mod")
 		out, code := f.graft("", "release")
-		if code == 0 || !strings.Contains(out, "is not on origin yet") {
+		if code == 0 || !strings.Contains(out, "is not on origin yet") || !strings.Contains(out, "no dependency-update provenance record at ref refs/graft/raise/") || !strings.Contains(out, "must go through the gate") || !strings.Contains(out, "graft commit --allow-empty -m \"release prep\"") {
 			t.Fatalf("release over a manually made raise: exit %d\n%s", code, out)
 		}
 		if got := f.remoteBranchTip(); got != f.git("rev-parse", "HEAD^") {
-			t.Errorf("remote branch = %s, want the published parent", got)
+			t.Fatalf("remote branch = %s, want the published parent", got)
 		}
 		f.requireNoRemoteTag()
+		out, code = f.graft("", "commit", "--allow-empty", "-m", "release prep")
+		if code != 0 {
+			t.Fatalf("suggested gated commit command: exit %d\n%s", code, out)
+		}
+		out, code = f.graft("", "release")
+		if code != 0 {
+			t.Fatalf("release after the suggested gated commit: exit %d\n%s", code, out)
+		}
 	})
 	// A commit with the raise shape is not graft's raise without its
 	// provenance ref, including commits that alter dependency-adjacent code.

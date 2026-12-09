@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/version"
 )
 
@@ -29,6 +30,10 @@ func TestReleaseGatePublishesRaiseLeftByInstall(t *testing.T) {
 	if r == h {
 		t.Fatal("install did not raise modules")
 	}
+	originRef := "refs/graft/raise/" + r
+	if got := strings.TrimSpace(gittest.Run(t, root, "show-ref", "--verify", originRef)); !strings.HasSuffix(got, " "+originRef) {
+		t.Fatalf("successful raise has no provenance ref %s: %q", originRef, got)
+	}
 	if err := os.Remove(count); err != nil {
 		t.Fatalf("the install gates left no count: %v", err)
 	}
@@ -44,6 +49,48 @@ func TestReleaseGatePublishesRaiseLeftByInstall(t *testing.T) {
 	}
 	if pushed := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); pushed != r {
 		t.Fatalf("remote branch points to %s, want the raise %s", pushed, r)
+	}
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("show-ref", "--verify", originRef); err == nil {
+		t.Fatalf("published raise provenance ref %s still exists", originRef)
+	}
+}
+
+func TestAdvanceRaisedModulesDoesNotRecordFailedFastForward(t *testing.T) {
+	root := t.TempDir()
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "config", "user.name", "Test")
+	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projecta\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "go.mod")
+	gittest.Run(t, root, "commit", "-q", "-m", "base")
+	gittest.Run(t, root, "checkout", "-q", "-b", "raise")
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projecta\n\ngo 1.22\n\nrequire example.com/own/lib v0.2.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "commit", "-q", "-am", "build(deps): raise modules")
+	revision := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	gittest.Run(t, root, "checkout", "-q", "main")
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "main.go")
+	gittest.Run(t, root, "commit", "-q", "-m", "diverge")
+	head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := advanceRaisedModules(repo, head, revision); err == nil || !strings.Contains(err.Error(), "advancing to raised modules") {
+		t.Fatalf("divergent raise fast-forward error = %v", err)
+	}
+	if _, err := repo.Git("show-ref", "--verify", raiseOriginRef(revision)); err == nil {
+		t.Fatalf("failed fast-forward left provenance ref %s", raiseOriginRef(revision))
 	}
 }
 

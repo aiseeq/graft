@@ -188,11 +188,11 @@ func advanceRaisedModules(repo *gitx.Repo, head, revision string) error {
 	if strings.TrimSpace(current) != head || !clean {
 		return errors.New("the tree changed during the raise")
 	}
-	if _, err := repo.Git("update-ref", raiseOriginRef(revision), revision); err != nil {
-		return fmt.Errorf("recording raised commit origin: %w", err)
-	}
 	if _, err := repo.GitEnv(markerEnv, "merge", "--ff-only", "--no-overwrite-ignore", revision); err != nil {
 		return fmt.Errorf("advancing to raised modules: %w", err)
+	}
+	if _, err := repo.Git("update-ref", raiseOriginRef(revision), revision); err != nil {
+		return fmt.Errorf("recording raised commit origin: %w", err)
 	}
 	return nil
 }

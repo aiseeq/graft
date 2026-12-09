@@ -220,7 +220,7 @@ func (r *Runner) activateInstallSnapshot(name string, snapshot *installSnapshot)
 // (the tasks would not be the tree's), submodules or LFS files at HEAD, which
 // the clone does not fetch, a shallow repository or a sparse checkout.
 func noCloneReason(repo *gitx.Repo) (string, error) {
-	status, err := repo.Git("status", "--porcelain", "--", config.FileName)
+	status, err := repo.Git("status", "--porcelain", "--untracked-files=normal", "--", config.FileName)
 	if err != nil {
 		return "", fmt.Errorf("checking %s: %w", config.FileName, err)
 	}

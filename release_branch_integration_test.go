@@ -88,7 +88,7 @@ func TestReleaseDetachedHeadStillRequiresPublishedCommit(t *testing.T) {
 	f.mustPlainCommit("feat: detached")
 
 	out, code := f.graft("", "release")
-	if code == 0 || !strings.Contains(out, "the commit to tag is not on origin yet: push it first (graft commit pushes it), then release") {
+	if code == 0 || !strings.Contains(out, "the commit to tag is not on origin yet") || !strings.Contains(out, "no dependency-update provenance record at ref refs/graft/raise/") {
 		t.Fatalf("detached release: exit %d\n%s", code, out)
 	}
 }

@@ -410,7 +410,35 @@ func (a *App) releaseLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Co
 		return err
 	}
 	a.printf("tagged %s", tag)
-	return a.push(repo, remotes, []string{"refs/tags/" + tag}, false, hasConfiguredFreeze(cfg))
+	if err := a.push(repo, remotes, []string{"refs/tags/" + tag}, false, hasConfiguredFreeze(cfg)); err != nil {
+		return err
+	}
+	return forgetPublishedRaiseOrigins(repo)
+}
+
+// forgetPublishedRaiseOrigins removes raise provenance refs after release has
+// pushed the tag for HEAD; every ancestor of HEAD is published with it.
+func forgetPublishedRaiseOrigins(repo *gitx.Repo) error {
+	commits, err := repo.Git("rev-list", "HEAD")
+	if err != nil {
+		return fmt.Errorf("listing released commits: %w", err)
+	}
+	for commit := range strings.SplitSeq(commits, "\n") {
+		commit = strings.TrimSpace(commit)
+		if commit == "" {
+			continue
+		}
+		marked, err := hasRaiseOrigin(repo, commit)
+		if err != nil {
+			return err
+		}
+		if marked {
+			if _, err := repo.Git("update-ref", "-d", raiseOriginRef(commit), commit); err != nil {
+				return fmt.Errorf("removing published raise provenance for %s: %w", commit, err)
+			}
+		}
+	}
+	return nil
 }
 
 // releaseTag is the tag a release without a version commit puts on HEAD;

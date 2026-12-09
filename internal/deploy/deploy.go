@@ -30,7 +30,7 @@ import (
 // deploy built from it would not match the commit it is recorded under.
 func CheckTree(repo *gitx.Repo, d *config.Deploy) error {
 	if len(d.Untracked) == 0 {
-		out, err := repo.Git("status", "--porcelain")
+		out, err := repo.Git("status", "--porcelain", "--untracked-files=normal")
 		if err != nil {
 			return err
 		}

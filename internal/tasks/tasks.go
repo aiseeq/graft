@@ -5757,7 +5757,7 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 	gateHead := r.installGateHead
 	r.installGateMu.Unlock()
 	if gateHead != "" {
-		status, statusErr := repo.Git("status", "--porcelain")
+		status, statusErr := repo.Git("status", "--porcelain", "--untracked-files=normal")
 		if statusErr != nil {
 			return fmt.Errorf("install: checking tree after gate: %w", statusErr)
 		}
