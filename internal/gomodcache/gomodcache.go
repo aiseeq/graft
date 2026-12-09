@@ -741,35 +741,22 @@ func runningExecutables() (map[string]bool, error) {
 
 func dirExists(path string) bool { info, err := os.Stat(path); return err == nil && info.IsDir() }
 
-func treeBytes(path string) (int64, error) {
+// treeBytesForEstimate sizes a tree for the report and the batch bound. An
+// entry it cannot read or stat is left out and the walk goes on, so one
+// unreadable file neither stops trim nor hides the size of the rest.
+func treeBytesForEstimate(path string) int64 {
 	var size int64
-	err := walkTreeDir(path, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	// ignored-error: safe — the callback never returns an error, so the walk never stops early and its result carries nothing.
+	_ = walkTreeDir(path, func(_ string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			// masked-error-in-or-condition: safe — an unreadable entry is left out of a size estimate on purpose, as trim did before; the walk goes on.
+			return nil
 		}
-		if !d.IsDir() {
-			i, err := d.Info()
-			if err != nil {
-				return fmt.Errorf("stat %s: %w", p, err)
-			}
-			size += i.Size()
+		if info, err := d.Info(); err == nil {
+			size += info.Size()
 		}
 		return nil
 	})
-	if err != nil {
-		return size, fmt.Errorf("walk %s: %w", path, err)
-	}
-	return size, nil
-}
-
-// treeBytesForEstimate omits unreadable entries from the estimate, preserving
-// trim's best-effort behavior when traversal is incomplete.
-func treeBytesForEstimate(path string) int64 {
-	size, err := treeBytes(path)
-	// silent-error-handling: safe — partial tree sizes preserve trim behavior when traversal fails, as on main.
-	if err != nil {
-		return size
-	}
 	return size
 }
 func makeWritable(path string) error {
