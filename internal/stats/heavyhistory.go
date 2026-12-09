@@ -55,10 +55,12 @@ func AppendHeavySample(statsPath, kind, key string, sample HeavySample) error {
 	if err != nil {
 		return err
 	}
+	// Only age trims the file: a writer that took its time before another
+	// writer got the lock appends an older row, and the newer rows stay.
 	cutoff := sample.Time.Add(-HeavyHistoryWindow)
 	kept := rows[:0]
 	for _, row := range rows {
-		if row.Time.After(cutoff) && !row.Time.After(sample.Time) {
+		if row.Time.After(cutoff) {
 			kept = append(kept, row)
 		}
 	}
@@ -76,7 +78,19 @@ func AppendHeavySample(statsPath, kind, key string, sample HeavySample) error {
 	if err := atomicfile.Write(path, data, 0o600); err != nil {
 		return fmt.Errorf("writing heavy history: %w", err)
 	}
-	return pruneHeavyHistoryFiles(historyRoot, sample.Time.Add(-HeavyHistoryWindow))
+	return pruneHeavyHistoryDaily(historyRoot, sample.Time)
+}
+
+// LocalHeavySamples keeps the runs on this machine: a run on the
+// remote_heavy host has a short own time here and no CPU.
+func LocalHeavySamples(rows []HeavySample) []HeavySample {
+	local := make([]HeavySample, 0, len(rows))
+	for _, row := range rows {
+		if !row.Host {
+			local = append(local, row)
+		}
+	}
+	return local
 }
 
 // LoadHeavyHistory reads the unexpired samples for a key.
@@ -114,7 +128,36 @@ func readHeavySamples(path string) ([]HeavySample, error) {
 	return rows, nil
 }
 
-func pruneHeavyHistoryFiles(dir string, cutoff time.Time) error {
+// heavyHistoryPruneMark is the file in the history root whose modification
+// time is the last sweep of expired files.
+const heavyHistoryPruneMark = ".pruned"
+
+// heavyHistoryPruneEvery spaces the sweeps: a file expires after fourteen days,
+// so a sweep a day keeps the directory bounded without listing it on every run.
+const heavyHistoryPruneEvery = 24 * time.Hour
+
+// pruneHeavyHistoryDaily sweeps the history files at most once a day; the
+// caller holds the history lock.
+func pruneHeavyHistoryDaily(root string, now time.Time) error {
+	mark := filepath.Join(root, heavyHistoryPruneMark)
+	if info, err := os.Stat(mark); err == nil && now.Sub(info.ModTime()) < heavyHistoryPruneEvery && !info.ModTime().After(now) {
+		return nil
+	}
+	if err := pruneHeavyHistoryFiles(root, now); err != nil {
+		return err
+	}
+	if err := os.WriteFile(mark, nil, 0o600); err != nil {
+		return fmt.Errorf("marking the heavy history sweep: %w", err)
+	}
+	if err := os.Chtimes(mark, now, now); err != nil {
+		return fmt.Errorf("marking the heavy history sweep: %w", err)
+	}
+	return nil
+}
+
+// pruneHeavyHistoryFiles removes history files untouched for the whole window
+// and temporary files a writer left behind more than a day ago.
+func pruneHeavyHistoryFiles(dir string, now time.Time) error {
 	for _, kind := range []string{"task", "exec"} {
 		entries, err := os.ReadDir(filepath.Join(dir, kind))
 		if os.IsNotExist(err) {
@@ -124,16 +167,27 @@ func pruneHeavyHistoryFiles(dir string, cutoff time.Time) error {
 			return fmt.Errorf("reading heavy history files: %w", err)
 		}
 		for _, entry := range entries {
-			if entry.IsDir() || filepath.Ext(entry.Name()) != ".jsonl" {
+			if entry.IsDir() {
 				continue
 			}
-			path := filepath.Join(dir, kind, entry.Name())
+			var cutoff time.Time
+			switch filepath.Ext(entry.Name()) {
+			case ".jsonl":
+				cutoff = now.Add(-HeavyHistoryWindow)
+			case ".tmp":
+				cutoff = now.Add(-heavyHistoryPruneEvery)
+			default:
+				continue
+			}
 			info, err := entry.Info()
+			if os.IsNotExist(err) {
+				continue
+			}
 			if err != nil {
 				return fmt.Errorf("checking heavy history file: %w", err)
 			}
 			if info.ModTime().Before(cutoff) {
-				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				if err := os.Remove(filepath.Join(dir, kind, entry.Name())); err != nil && !os.IsNotExist(err) {
 					return fmt.Errorf("pruning heavy history file: %w", err)
 				}
 			}

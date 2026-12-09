@@ -128,6 +128,30 @@ func TestBuiltinStatsAndLeaksWriteCommandRecords(t *testing.T) {
 	}
 }
 
+// A light task of .graft.yaml that ran over limits.light says so at its end,
+// whether it failed or not, and keeps its exit code; a marked task does not.
+func TestLightTaskOverTheLimitSaysSoEvenWhenItFails(t *testing.T) {
+	f, _ := statsRepo(t, "tasks:\n  build:\n    run: ["+helperStep("fail")+"]\n  lint:\n    run: ["+helperStep("ok")+"]\n  test:\n    heavy: true\n    run: ["+helperStep("ok")+"]\n")
+	cfgDir := t.TempDir()
+	writeUserConfig(t, cfgDir, "limits:\n  light: 1ns\n")
+	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir)
+	for _, tc := range []struct {
+		task     string
+		code     int
+		wantLine bool
+	}{
+		{"build", 1, true},
+		{"lint", 0, true},
+		{"test", 0, false},
+	} {
+		_, stderr, code := graftSeparate(f, tc.task)
+		line := "graft: light over the limit: " + tc.task + " took "
+		if code != tc.code || strings.Contains(stderr, line) != tc.wantLine {
+			t.Errorf("graft %s: exit %d, want %d; light line wanted %v; stderr:\n%s", tc.task, code, tc.code, tc.wantLine, stderr)
+		}
+	}
+}
+
 // realRoot is the project root as git reports it: symlinks resolved.
 func realRoot(t *testing.T, f *fixture) string {
 	t.Helper()

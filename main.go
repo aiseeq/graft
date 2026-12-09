@@ -146,7 +146,7 @@ func writeCommandRecord(a *app.App, wd string, args []string, started time.Time,
 		task = ""
 	}
 	command := strings.Join(args, " ")
-	rec := stats.CommandRecord(time.Now(), root, task, command, os.Getenv(stats.EnvRun), wall, user, sys, exit, interrupted)
+	rec := stats.CommandRecord(time.Now(), root, task, command, commandTop(commandArgs), os.Getenv(stats.EnvRun), wall, user, sys, exit, interrupted)
 	if len(commandArgs) > 0 && commandArgs[0] == "exec" {
 		argv := execCommandArgs(args)
 		rec.ExecClass, rec.ExecForm = execForm(argv)
@@ -168,21 +168,32 @@ func warnLightCommand(a *app.App, commandArgs []string, rec stats.Record, root, 
 	if cfg, _, loadErr := userconfig.Load(); loadErr == nil {
 		limits = cfg.Limits
 	}
-	heavyFlag := slices.Contains(commandArgs, "--heavy")
+	// Only graft's own flags, before the --, can ask for heavy; the command
+	// after it may have a --heavy of its own.
+	heavyFlag := slices.Contains(graftFlags(commandArgs), "--heavy")
 	markableTask := task != "" && isConfiguredTask(root, task)
 	markableExec := len(commandArgs) > 0 && commandArgs[0] == "exec" && rec.ExecForm != ""
 	marked := markableTask && isMarkedTask(root, task)
 	if !heavyFlag && !interrupted && wall > limits.Light.Seconds() && (markableExec || markableTask && !marked) {
-		label := task
+		line := lightOverLimitLine(task, wall, limits.Light)
 		if markableExec {
-			label = "exec " + rec.ExecClass
+			line = lightExecOverLimitLine(rec.ExecForm, wall, limits.Light)
 		}
 		stderr := io.Writer(os.Stderr)
 		if a != nil && a.Stderr != nil {
 			stderr = a.Stderr
 		}
-		fmt.Fprintln(stderr, lightOverLimitLine(label, wall, limits.Light))
+		fmt.Fprintln(stderr, line)
 	}
+}
+
+// graftFlags are the arguments before the -- that starts the command of
+// graft exec or the arguments of a task.
+func graftFlags(args []string) []string {
+	if i := slices.Index(args, "--"); i >= 0 {
+		return args[:i]
+	}
+	return args
 }
 
 func stripDirectoryArgs(args []string) []string {
@@ -244,6 +255,12 @@ func lightOverLimitLine(command string, wall float64, limit time.Duration) strin
 	return fmt.Sprintf("graft: light over the limit: %s took %.1fs without waits, above %s (user config limits.light); will need --heavy after the next update of graft; mark it heavy: true or split it", command, wall, limit)
 }
 
+// lightExecOverLimitLine is the line of an exec form: graft exec has no mark
+// in a config, only its --heavy flag.
+func lightExecOverLimitLine(form string, wall float64, limit time.Duration) string {
+	return fmt.Sprintf("graft: light over the limit: exec %s took %.1fs without waits, above %s (user config limits.light); will need --heavy after the next update of graft; run it as graft exec --heavy -- …", form, wall, limit)
+}
+
 func isMarkedTask(root, task string) bool {
 	cfg, err := config.Load(root)
 	return err == nil && cfg.Tasks[task] != nil && cfg.Tasks[task].Heavy
@@ -261,114 +278,6 @@ func execCommandArgs(args []string) []string {
 		}
 	}
 	return nil
-}
-
-func execForm(argv []string) (class, form string) {
-	words := normalizeExecWords(argv)
-	if len(words) == 0 {
-		return "", ""
-	}
-	classWords := words[:execClassLength(words)]
-	classWords[0] = filepath.Base(classWords[0])
-	class = strings.Join(classWords, " ")
-	parts := append([]string(nil), classWords...)
-	selectFlags := map[string]bool{"-run": true, "--grep": true, "-skip": true}
-	valueFlags := map[string]bool{"-timeout": true, "-count": true, "-bench": true, "-cpu": true, "-parallel": true, "-coverprofile": true, "-outputdir": true, "-args": true}
-	for i := len(classWords); i < len(words); i++ {
-		w := words[i]
-		if strings.HasPrefix(w, "-") {
-			name, _, hasValue := strings.Cut(w, "=")
-			if selectFlags[name] {
-				parts = append(parts, name)
-			}
-			if !hasValue && (selectFlags[name] || valueFlags[name]) && i+1 < len(words) {
-				i++
-			}
-			continue
-		}
-		parts = append(parts, w)
-	}
-	return class, strings.Join(parts, " ")
-}
-
-func normalizeExecWords(argv []string) []string {
-	if len(argv) == 0 {
-		return nil
-	}
-	words := append([]string(nil), argv...)
-	if (words[0] == "sh" || words[0] == "bash") && len(words) > 2 && words[1] == "-c" {
-		words = strings.Fields(words[2])
-	}
-	return commandAfterShellSetup(words)
-}
-
-func commandAfterShellSetup(words []string) []string {
-	for len(words) > 0 {
-		switch {
-		case words[0] == "cd":
-			words = words[1:]
-			for len(words) > 0 && words[0] != "&&" {
-				words = words[1:]
-			}
-			if len(words) > 0 {
-				words = words[1:]
-			}
-		case words[0] == "&&":
-			words = words[1:]
-		case words[0] == "env":
-			words = words[1:]
-			for len(words) > 0 && strings.HasPrefix(words[0], "-") {
-				flag := words[0]
-				words = words[1:]
-				if (flag == "-u" || flag == "--unset" || flag == "-C" || flag == "--chdir") && len(words) > 0 {
-					words = words[1:]
-				}
-			}
-		case strings.Contains(words[0], "=") && !strings.HasPrefix(words[0], "="):
-			words = words[1:]
-		case words[0] == "exec":
-			words = words[1:]
-		default:
-			return stripExecLaunchers(words)
-		}
-	}
-	return nil
-}
-
-func stripExecLaunchers(words []string) []string {
-	for len(words) > 0 {
-		switch {
-		case words[0] == "npx":
-			words = skipLauncherOptions(words[1:])
-		case words[0] == "pnpm" && len(words) > 1 && words[1] == "dlx":
-			words = skipLauncherOptions(words[2:])
-		default:
-			return words
-		}
-	}
-	return words
-}
-
-func skipLauncherOptions(words []string) []string {
-	for len(words) > 0 && strings.HasPrefix(words[0], "-") {
-		option := words[0]
-		words = words[1:]
-		switch option {
-		case "-p", "--package", "--cache", "--call":
-			if len(words) > 0 {
-				words = words[1:]
-			}
-		}
-	}
-	return words
-}
-
-func execClassLength(words []string) int {
-	withSubcommand := map[string]bool{"go": true, "npm": true, "pnpm": true, "yarn": true, "cargo": true, "playwright": true, "docker": true, "git": true}
-	if len(words) > 1 && withSubcommand[filepath.Base(words[0])] && !strings.HasPrefix(words[1], "-") {
-		return 2
-	}
-	return 1
 }
 
 func writeGateIndexRecoveryWarning(w io.Writer, err error) {

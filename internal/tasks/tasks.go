@@ -4803,7 +4803,9 @@ func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
 	rec.Top = r.top(outermost)
 	use.Fill(&rec)
 	r.Stats.Write(rec)
-	if rec.Kind == stats.KindTask && rec.Task != "" && !rec.Interrupted {
+	// The exec and gate pseudo-tasks are journal names, not tasks a project
+	// can mark: their history would be the largest files and nobody reads it.
+	if rec.Kind == stats.KindTask && rec.Task != "" && rec.Task != ExecTask && rec.Task != stats.GateTask && !rec.Interrupted {
 		path, err := stats.Path()
 		if err != nil {
 			r.Stats.Warn(err)

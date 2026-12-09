@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -16,6 +17,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/tasks"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
@@ -344,102 +346,157 @@ func (a *App) renderStatsTaskRows(recs []stats.Record, path string, f stats.Filt
 	return nil
 }
 
+// heavyMismatchLines prints under the stats table the tasks whose heavy mark
+// disagrees with their history on this machine, and one line counting the
+// tasks that could not be told.
 func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.Filter) error {
 	limit := userconfig.DefaultLimits.Light
 	if user, _, err := userconfig.Load(); err == nil {
 		limit = user.Limits.Light
 	}
-	type item struct{ repo, task string }
-	seen := map[item]bool{}
-	type projectConfig struct {
-		cfg *config.Config
-		err error
-	}
-	configs := map[string]projectConfig{}
-	failedProjects := map[string]bool{}
-	for i := range recs {
-		rec := &recs[i]
-		if !heavyMismatchCandidate(string(rec.Kind), rec.Task, rec.Project, filter.Project) {
+	order, projects := heavyMismatchKeys(recs, filter)
+	configs := heavyProjectConfigs{}
+	noConfig, noHistory := 0, 0
+	var historyErr error
+	for _, key := range order {
+		rows, err := stats.LoadHeavyHistory(path, "task", key.repo+"\x00"+key.task, time.Now())
+		if err != nil {
+			noHistory++
+			historyErr = cmp.Or(historyErr, err)
 			continue
 		}
-		repo := rec.Repo
-		if repo == "" {
-			repo = rec.Project
-		}
-		key := item{repo, rec.Task}
-		if seen[key] {
+		p90Own, p90CPU, overRecent, runs := heavyMeasure(rows, limit)
+		if runs < 5 {
 			continue
 		}
-		seen[key] = true
-		loaded, ok := configs[rec.Project]
-		if !ok {
-			loaded.cfg, loaded.err = config.Load(rec.Project)
-			configs[rec.Project] = loaded
-		}
-		if loaded.err != nil {
-			if !failedProjects[rec.Project] {
-				a.printf("heavy mismatch lines skipped for %s: cannot read project .graft.yaml (%v)", filepath.Base(rec.Project), loaded.err)
-				failedProjects[rec.Project] = true
-			}
+		cfg, err := configs.newest(projects[key])
+		// silent-error-handling: safe — the task is counted on the one skipped line under the table, which names the reason
+		if err != nil {
+			noConfig++
 			continue
 		}
-		// Only declared project tasks can be marked. Pseudo-tasks such as exec
-		// and gate are journal commands, not heavy-setting recommendations.
-		taskConfig := loaded.cfg.Tasks[rec.Task]
+		// Only declared project tasks can be marked.
+		taskConfig := cfg.Tasks[key.task]
 		if taskConfig == nil {
 			continue
 		}
-		rows, err := stats.LoadHeavyHistory(path, "task", repo+"\x00"+rec.Task, time.Now())
-		if err != nil {
-			return err
+		if !taskConfig.Heavy && (p90Own > limit.Seconds() || p90CPU > limit.Seconds() || overRecent >= 3) {
+			a.printf("unmarked over %s: %s takes %.1fs by p90 own time (%.1fs CPU, %d runs); will need --heavy after the next update of graft; mark it heavy: true (user config limits.light)", limit, key.task, p90Own, p90CPU, runs)
+		} else if taskConfig.Heavy && heavyMarkedUnder(rows, limit) {
+			a.printf("marked under %s: %s takes %.1fs by p90 own time (%.1fs CPU, %d runs); runs without the queue after the next update of graft; heavy: true can go", time.Duration(float64(limit)*.8), key.task, p90Own, p90CPU, runs)
 		}
-		if len(rows) < 5 {
-			continue
-		}
-		marked := taskConfig.Heavy
-		p90Own, p90CPU, overRecent := heavyMeasure(rows, limit)
-		if !marked && (p90Own > limit.Seconds() || p90CPU > limit.Seconds() || overRecent >= 3) {
-			a.printf("unmarked over %s: %s takes %.1fs by p90 own time (%.1fs CPU, %d runs); will need --heavy after the next update of graft; mark it heavy: true (user config limits.light)", limit, rec.Task, p90Own, p90CPU, len(rows))
-		} else if marked && heavyMarkedUnder(rows, limit) {
-			a.printf("marked under %s: %s takes %.1fs by p90 own time (%.1fs CPU, %d runs); runs without the queue after the next update of graft; heavy: true can go", time.Duration(float64(limit)*.8), rec.Task, p90Own, p90CPU, len(rows))
-		}
+	}
+	if line := heavySkippedLine(noConfig, noHistory, historyErr); line != "" {
+		a.printf("%s", line)
 	}
 	return nil
 }
 
-func heavyMismatchCandidate(kind, task, project, selectedProject string) bool {
-	return kind == string(stats.KindTask) && task != "" && (selectedProject == "" || project == selectedProject)
-}
+// heavyKey is a task of a repository: its history is shared by every
+// worktree of the repository.
+type heavyKey struct{ repo, task string }
 
-func heavyMarkedUnder(rows []stats.HeavySample, limit time.Duration) bool {
-	localRuns := 0
-	for _, row := range rows {
-		if !row.Host {
-			localRuns++
+// heavyMismatchKeys lists the tasks in the order of their first row and, for
+// each, its projects newest first: agents' worktrees go away, and the newest
+// one most likely still holds a .graft.yaml.
+func heavyMismatchKeys(recs []stats.Record, filter stats.Filter) ([]heavyKey, map[heavyKey][]string) {
+	var order []heavyKey
+	projects := map[heavyKey][]string{}
+	for i := len(recs) - 1; i >= 0; i-- {
+		rec := &recs[i]
+		if !heavyMismatchCandidate(string(rec.Kind), rec.Task, rec.Project, filter.Project) {
+			continue
+		}
+		key := heavyKey{cmp.Or(rec.Repo, rec.Project), rec.Task}
+		list, seen := projects[key]
+		if !seen {
+			order = append(order, key)
+		}
+		if !slices.Contains(list, rec.Project) {
+			projects[key] = append(list, rec.Project)
 		}
 	}
-	if localRuns < 5 {
+	slices.Reverse(order)
+	return order, projects
+}
+
+// heavyProjectConfig is a project's .graft.yaml as it loaded, or why not.
+type heavyProjectConfig struct {
+	cfg *config.Config
+	err error
+}
+
+// heavyProjectConfigs caches the .graft.yaml of each project.
+type heavyProjectConfigs map[string]heavyProjectConfig
+
+// newest returns the config of the first project whose .graft.yaml reads,
+// or the error of the first that does not.
+func (c heavyProjectConfigs) newest(projects []string) (*config.Config, error) {
+	firstErr := errors.New("no project")
+	for i, project := range projects {
+		loaded, ok := c[project]
+		if !ok {
+			loaded.cfg, loaded.err = config.Load(project)
+			c[project] = loaded
+		}
+		if loaded.err == nil {
+			return loaded.cfg, nil
+		}
+		if i == 0 {
+			firstErr = loaded.err
+		}
+	}
+	return nil, firstErr
+}
+
+// heavySkippedLine is the one line under the table for the tasks with enough
+// runs whose mismatch could not be told; an unreadable history names its
+// first error.
+func heavySkippedLine(noConfig, noHistory int, historyErr error) string {
+	switch {
+	case noConfig > 0 && noHistory > 0:
+		return fmt.Sprintf("%d task(s) skipped: no readable .graft.yaml (%d) or heavy history (%d: %v)", noConfig+noHistory, noConfig, noHistory, historyErr)
+	case noConfig > 0:
+		return fmt.Sprintf("%d task(s) skipped: no readable .graft.yaml", noConfig)
+	case noHistory > 0:
+		return fmt.Sprintf("%d task(s) skipped: no readable heavy history (%v)", noHistory, historyErr)
+	}
+	return ""
+}
+
+// heavyMismatchCandidate tells whether a journal row names a task a project
+// could mark; exec and gate are graft's own pseudo-tasks.
+func heavyMismatchCandidate(kind, task, project, selectedProject string) bool {
+	return kind == string(stats.KindTask) && task != "" && task != tasks.ExecTask && task != stats.GateTask && (selectedProject == "" || project == selectedProject)
+}
+
+// heavyMarkedUnder tells whether a marked task is light by its history: at
+// least five runs on this machine, all of the measure below 0.8 of the limit.
+func heavyMarkedUnder(rows []stats.HeavySample, limit time.Duration) bool {
+	p90Own, p90CPU, overRecent, runs := heavyMeasure(rows, limit)
+	if runs < 5 {
 		return false
 	}
-	p90Own, p90CPU, overRecent := heavyMeasure(rows, limit)
 	return p90Own < .8*limit.Seconds() && p90CPU < .8*limit.Seconds() && overRecent < 3
 }
 
-func heavyMeasure(rows []stats.HeavySample, limit time.Duration) (p90Own, p90CPU float64, overRecent int) {
-	own, cpu := make([]float64, 0, len(rows)), make([]float64, 0, len(rows))
-	for _, row := range rows {
+// heavyMeasure measures a task by its runs on this machine only: a run on the
+// remote_heavy host has a short own time here and no CPU, so it would pull a
+// task toward light. runs is the number of runs measured.
+func heavyMeasure(rows []stats.HeavySample, limit time.Duration) (p90Own, p90CPU float64, overRecent, runs int) {
+	local := stats.LocalHeavySamples(rows)
+	own, cpu := make([]float64, 0, len(local)), make([]float64, 0, len(local))
+	for _, row := range local {
 		own = append(own, row.OwnS)
-		if !row.Host {
-			cpu = append(cpu, row.CPUS)
-		}
+		cpu = append(cpu, row.CPUS)
 	}
 	p90Own, p90CPU = percentile90(own), percentile90(cpu)
-	for _, row := range rows[max(0, len(rows)-5):] {
-		if row.OwnS > limit.Seconds() || !row.Host && row.CPUS > limit.Seconds() {
+	for _, row := range local[max(0, len(local)-5):] {
+		if row.OwnS > limit.Seconds() || row.CPUS > limit.Seconds() {
 			overRecent++
 		}
 	}
-	return p90Own, p90CPU, overRecent
+	return p90Own, p90CPU, overRecent, len(local)
 }
 
 func percentile90(values []float64) float64 {

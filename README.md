@@ -1843,41 +1843,59 @@ deps and inner tasks included.
 
 Every graft invocation also writes a `kind: command` row, including
 built-ins such as `stats` and `leaks`. Its `command`, optional `task`, own
-`wall_s`, `user_s` and `sys_s` fields identify the invocation. Task histories
-are recorded from task rows at every nesting level; interrupted tasks do not
-contribute. Host runs retain their own time and record zero CPU. Exec forms use the command
-class and non-flag arguments, plus test selector flag names without values:
-`go test -run Foo ./x` and `go test -run Bar ./x` share the form `go test -run
-./x`.
+`wall_s`, `user_s` and `sys_s` fields identify the invocation; its `top` is
+the command and its subcommand only (`commit`, `deploy check`), and `parent`
+names the graft that started it, as on other rows. Task histories are
+recorded from task rows at every nesting level; interrupted tasks and the
+`exec` and `gate` pseudo-tasks do not contribute. Host runs retain their own
+time and record zero CPU.
+
+The form of a `graft exec` command is its program and the first word after
+it when that word is a subcommand, not a flag: `go test -run Foo ./x`,
+`go test -tags integration ./x` and `go test ./x` share the form `go test`;
+`jest -t name` is `jest`, `pytest -k name` is `pytest`. Prefixes that only
+start the command (`env`, variable assignments, `exec`, `timeout`, `nice`,
+`ionice`) and launchers such as `npx` are taken off. For `sh -c` and
+`bash -c` the script is split at `;`, `&&`, `||`, `|` and newlines, segments
+that only set up the shell (`cd`, `set`, `unset`, `export`, `true`, `:`,
+assignments) are skipped, and the first remaining segment gives the form; a
+script without one has the form `sh`.
 
 The rolling fourteen-day samples live in small JSONL files under
 `<user cache dir>/graft/heavy-history/{task,exec}/`, named by a hash of the
-repository/task or repository/exec class/form. Worktrees of one repository
-share task history. For example, synthetic repository `repoA` has separate
-histories for tasks `build` and `test`; `go test ./x` has its own exec-form
-history. Each file holds JSON lines with run time, own seconds, CPU seconds,
-and whether the run was on a remote host. Writes keep the last 14 days; host
-runs have zero CPU and do not count toward the five local runs required to
-suggest removing a heavy mark.
+repository and task, or of the repository and exec form. Worktrees of one
+repository share task history: for synthetic repository `repoA`, tasks
+`build` and `test` have separate histories, and `go test` has its own exec
+history. Each file holds JSON lines with the run's time, own seconds, CPU
+seconds, and whether the run was on a remote host. A write drops rows older
+than 14 days. Once a day a write also removes history files untouched for 14
+days and temporary files left for more than a day; the file `.pruned` in
+`heavy-history` holds the time of that sweep.
 
 `limits.light` is the user's machine-wide threshold, defaulting to `10s`.
-Setting it in a project's `.graft.yaml` is a config error because this
-machine-wide threshold belongs in the user's config. `graft stats` reports an unmarked
-task over the limit after five runs, or when three of its last five runs exceed
-the threshold. It reports a marked task under 80% of the threshold only after
-five runs on this machine. Those lines describe behavior that will apply after
-the next update of graft.
-A light command that runs beyond the limit prints at the end:
+Setting it in a project's `.graft.yaml` is a config error, since a project
+that raised it would take its own tasks out of the machine's queue. Only runs
+on this machine count: host runs have no CPU and a short own time here.
+`graft stats` reports an unmarked task over the limit when, over at least
+five runs, its p90 own time or p90 CPU is above the limit or three of its
+last five runs were. It reports a marked task under 80% of the limit by the
+same measure. The task's config comes from the newest worktree of its
+repository that still has a readable `.graft.yaml`; tasks with five runs and
+no such worktree are counted on one line under the table. These lines
+describe behavior that will apply after the next update of graft:
+
+```text
+graft: unmarked over 10s: test takes 12.4s by p90 own time (11.8s CPU, 5 runs); will need --heavy after the next update of graft; mark it heavy: true (user config limits.light)
+graft: marked under 8s: build takes 5.1s by p90 own time (4.8s CPU, 5 runs); runs without the queue after the next update of graft; heavy: true can go
+graft: 2 task(s) skipped: no readable .graft.yaml
+```
+
+A light task or `graft exec` command that runs beyond the limit says so at
+its end, whether it failed or not:
 
 ```text
 graft: light over the limit: build took 12.0s without waits, above 10s (user config limits.light); will need --heavy after the next update of graft; mark it heavy: true or split it
-```
-
-An example task mismatch uses only synthetic project names:
-
-```text
-unmarked over 10s: test takes 12.4s by p90 own time (11.8s CPU, 5 runs); will need --heavy after the next update of graft; mark it heavy: true (user config limits.light)
-marked under 8s: build takes 5.1s by p90 own time (4.8s CPU, 5 runs); runs without the queue after the next update of graft; heavy: true can go
+graft: light over the limit: exec go test took 14.2s without waits, above 10s (user config limits.light); will need --heavy after the next update of graft; run it as graft exec --heavy -- …
 ```
 
 Light gate history and deepen price windows read closed rotated files through

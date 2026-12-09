@@ -202,9 +202,11 @@ func validRecordKindAndTask(rec Record) bool {
 	return rec.Kind != "" && (rec.Task != "" || rec.Kind == KindCommand)
 }
 
-// CommandRecord creates the journal row for one graft invocation.
-func CommandRecord(now time.Time, project, task, command, run string, wall, user, sys float64, exit int, interrupted bool) Record {
-	return Record{Time: now, Kind: KindCommand, Project: project, Task: task, Command: command, Top: command, WallS: wall, UserS: user, SysS: sys, Exit: exit, Run: run, Interrupted: interrupted}
+// CommandRecord creates the journal row for one graft invocation. top names
+// the command and its subcommand only; parent is the graft that started this
+// one, as on the other rows.
+func CommandRecord(now time.Time, project, task, command, top, run string, wall, user, sys float64, exit int, interrupted bool) Record {
+	return Record{Time: now, Kind: KindCommand, Project: project, Task: task, Command: command, Top: top, WallS: wall, UserS: user, SysS: sys, Exit: exit, Run: run, Parent: parent, Interrupted: interrupted}
 }
 
 // CacheHitRecord creates the journal row for a cached gate pass.

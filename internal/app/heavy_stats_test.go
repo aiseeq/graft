@@ -86,12 +86,15 @@ func TestHeavyMismatchNeedsFiveRunsAndCountsThreeOfLastFive(t *testing.T) {
 	}
 }
 
-func TestHeavyMismatchSkipsBrokenConfigAndPseudoTasks(t *testing.T) {
+func TestHeavyMismatchSkipsPseudoTasksSilently(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "projectA")
 	if err := os.MkdirAll(missing, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	statsPath := filepath.Join(t.TempDir(), "stats.jsonl")
+	for _, task := range []string{"exec", "gate"} {
+		appendTaskHistory(t, statsPath, missing, task, []float64{20, 20, 20, 20, 20})
+	}
 	var out bytes.Buffer
 	a := &App{Stdout: &out}
 	recs := []stats.Record{
@@ -99,13 +102,136 @@ func TestHeavyMismatchSkipsBrokenConfigAndPseudoTasks(t *testing.T) {
 		{Kind: stats.KindTask, Project: missing, Task: "gate"},
 	}
 	if err := a.heavyMismatchLines(recs, statsPath, stats.Filter{}); err != nil {
-		t.Fatalf("broken project config changed stats result: %v", err)
+		t.Fatalf("pseudo-tasks changed stats result: %v", err)
 	}
-	if got := strings.Count(out.String(), "heavy mismatch lines skipped"); got != 1 {
-		t.Fatalf("config explanation count = %d, output %q", got, out.String())
+	if out.Len() != 0 {
+		t.Fatalf("pseudo-tasks got lines: %q", out.String())
 	}
-	if strings.Contains(out.String(), "heavy: true") {
-		t.Fatalf("pseudo-task got a heavy recommendation: %q", out.String())
+}
+
+// The oldest row of a repository's task may come from a worktree since
+// removed; the task's line comes from a worktree that still has its config.
+func TestHeavyMismatchFindsConfigInAnyWorktreeOfTheRepository(t *testing.T) {
+	live := filepath.Join(t.TempDir(), "projectA")
+	writeHeavyStatsConfig(t, live)
+	gone := filepath.Join(t.TempDir(), "gone")
+	repo := filepath.Join(t.TempDir(), "repoA.git")
+	statsPath := filepath.Join(t.TempDir(), "stats.jsonl")
+	appendTaskHistory(t, statsPath, repo, "build", []float64{20, 20, 20, 20, 20})
+	for _, recs := range [][]stats.Record{
+		{{Kind: stats.KindTask, Project: gone, Repo: repo, Task: "build"}, {Kind: stats.KindTask, Project: live, Repo: repo, Task: "build"}},
+		{{Kind: stats.KindTask, Project: live, Repo: repo, Task: "build"}, {Kind: stats.KindTask, Project: gone, Repo: repo, Task: "build"}},
+	} {
+		var out bytes.Buffer
+		if err := (&App{Stdout: &out}).heavyMismatchLines(recs, statsPath, stats.Filter{}); err != nil {
+			t.Fatal(err)
+		}
+		if got := out.String(); strings.Count(got, "unmarked over 10s: build") != 1 || strings.Contains(got, "skipped") {
+			t.Fatalf("records from %s then %s: output %q", filepath.Base(recs[0].Project), filepath.Base(recs[1].Project), got)
+		}
+	}
+}
+
+// The newest worktree's config decides: a task marked there is not reported
+// as unmarked because an older worktree did not mark it yet.
+func TestHeavyMismatchTakesTheNewestReadableConfig(t *testing.T) {
+	older, newer := filepath.Join(t.TempDir(), "older"), filepath.Join(t.TempDir(), "newer")
+	writeHeavyStatsConfig(t, older)
+	if err := os.MkdirAll(newer, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marked := "schema: 1\nversion: {mode: none}\ntasks:\n  build:\n    heavy: true\n    run: [{sh: 'true'}]\n"
+	if err := os.WriteFile(filepath.Join(newer, ".graft.yaml"), []byte(marked), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(t.TempDir(), "repoA.git")
+	statsPath := filepath.Join(t.TempDir(), "stats.jsonl")
+	appendTaskHistory(t, statsPath, repo, "build", []float64{20, 20, 20, 20, 20})
+	recs := []stats.Record{{Kind: stats.KindTask, Project: older, Repo: repo, Task: "build"}, {Kind: stats.KindTask, Project: newer, Repo: repo, Task: "build"}}
+	var out bytes.Buffer
+	if err := (&App{Stdout: &out}).heavyMismatchLines(recs, statsPath, stats.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("the older worktree's config decided: %q", out.String())
+	}
+}
+
+// Projects without a readable config are counted on one line, and only those
+// whose task has the five runs a line would need.
+func TestHeavyMismatchCountsSkippedTasksOnOneLine(t *testing.T) {
+	statsPath := filepath.Join(t.TempDir(), "stats.jsonl")
+	var recs []stats.Record
+	for i := range 6 {
+		project := filepath.Join(t.TempDir(), "projectA")
+		runs := []float64{20, 20, 20, 20, 20}
+		if i >= 3 {
+			runs = runs[:4]
+		}
+		appendTaskHistory(t, statsPath, project, "build", runs)
+		recs = append(recs, stats.Record{Kind: stats.KindTask, Project: project, Task: "build"})
+	}
+	for range 5 {
+		recs = append(recs, stats.Record{Kind: stats.KindTask, Project: filepath.Join(t.TempDir(), "projectA"), Task: "test"})
+	}
+	var out bytes.Buffer
+	if err := (&App{Stdout: &out}).heavyMismatchLines(recs, statsPath, stats.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "graft: 3 task(s) skipped: no readable .graft.yaml\n" {
+		t.Fatalf("skip output = %q", got)
+	}
+}
+
+// An unreadable history file skips its task and is counted on the same line;
+// graft stats goes on.
+func TestHeavyMismatchCountsUnreadableHistory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file without permissions")
+	}
+	project := t.TempDir()
+	writeHeavyStatsConfig(t, project)
+	repo := filepath.Join(project, ".git")
+	statsPath := filepath.Join(t.TempDir(), "stats.jsonl")
+	appendTaskHistory(t, statsPath, repo, "build", []float64{20, 20, 20, 20, 20})
+	appendTaskHistory(t, statsPath, repo, "test", []float64{2, 2, 2, 2, 2})
+	if err := os.Chmod(stats.HeavyHistoryPath(statsPath, "task", repo+"\x00build"), 0); err != nil {
+		t.Fatal(err)
+	}
+	recs := []stats.Record{{Kind: stats.KindTask, Project: project, Repo: repo, Task: "build"}, {Kind: stats.KindTask, Project: project, Repo: repo, Task: "test"}}
+	var out bytes.Buffer
+	if err := (&App{Stdout: &out}).heavyMismatchLines(recs, statsPath, stats.Filter{}); err != nil {
+		t.Fatalf("unreadable history failed stats: %v", err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "marked under 8s: test") || !strings.Contains(got, "graft: 1 task(s) skipped: no readable heavy history (") || !strings.Contains(got, "permission denied") || strings.Count(got, "skipped") != 1 || strings.Contains(got, "build") {
+		t.Fatalf("output = %q", got)
+	}
+}
+
+// Runs on the host take no part in the line: slow runs here among many fast
+// host runs still report an unmarked task.
+func TestHeavyMismatchMeasuresOnlyRunsOnThisMachine(t *testing.T) {
+	project := t.TempDir()
+	writeHeavyStatsConfig(t, project)
+	repo := filepath.Join(project, ".git")
+	statsPath := filepath.Join(t.TempDir(), "stats.jsonl")
+	now := time.Now()
+	for i := range 55 {
+		sample := stats.HeavySample{Time: now.Add(-time.Duration(60-i) * time.Minute), OwnS: 20, CPUS: 10}
+		if i >= 5 {
+			sample = stats.HeavySample{Time: sample.Time, OwnS: 2, Host: true}
+		}
+		if err := stats.AppendHeavySample(statsPath, "task", repo+"\x00build", sample); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := (&App{Stdout: &out}).heavyMismatchLines([]stats.Record{{Kind: stats.KindTask, Project: project, Repo: repo, Task: "build"}}, statsPath, stats.Filter{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.Contains(got, "unmarked over 10s: build takes 20.0s by p90 own time (10.0s CPU, 5 runs)") {
+		t.Fatalf("output = %q", got)
 	}
 }
 

@@ -3,6 +3,7 @@ package stats
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -55,5 +56,98 @@ func TestAppendHeavySamplePhysicallyRetainsOnlyFourteenDays(t *testing.T) {
 	}
 	if !first.Time.Equal(now.Add(-14*24*time.Hour)) || !last.Time.Equal(now.Add(-24*time.Hour)) {
 		t.Fatalf("physical history spans %s to %s, want days -14 through -1", first.Time, last.Time)
+	}
+}
+
+// A writer that took its time before another writer got the lock appends an
+// older row; the newer rows stay.
+func TestAppendHeavySampleKeepsRowsNewerThanTheAppendedOne(t *testing.T) {
+	path := t.TempDir() + "/stats.jsonl"
+	now := time.Now()
+	for i := range 5 {
+		if err := AppendHeavySample(path, "task", "repoA\x00build", HeavySample{Time: now.Add(time.Duration(i) * time.Second), OwnS: 20}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := AppendHeavySample(path, "task", "repoA\x00build", HeavySample{Time: now.Add(-time.Millisecond), OwnS: 1}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := LoadHeavyHistory(path, "task", "repoA\x00build", now.Add(time.Minute))
+	if err != nil || len(rows) != 6 || rows[0].OwnS != 1 || rows[5].OwnS != 20 {
+		t.Fatalf("history after an out-of-order append = %+v, %v; want 6 rows, oldest first", rows, err)
+	}
+}
+
+func touchHeavyHistoryFile(t *testing.T, path string, at time.Time) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func heavyHistoryExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// The sweep of expired files runs at most once a day: it removes history
+// files untouched for fourteen days and temporary files older than a day.
+func TestAppendHeavySampleSweepsExpiredFilesOnceADay(t *testing.T) {
+	path := t.TempDir() + "/stats.jsonl"
+	// The sweep goes by the time of the appended run, not the clock.
+	now := time.Now().Add(-72 * time.Hour)
+	root := filepath.Join(filepath.Dir(path), "heavy-history")
+	expired := filepath.Join(root, "exec", "expired.jsonl")
+	fresh := filepath.Join(root, "task", "fresh.jsonl")
+	oldTemp := filepath.Join(root, "task", "fresh.jsonl.123.tmp")
+	newTemp := filepath.Join(root, "task", "fresh.jsonl.456.tmp")
+	touchHeavyHistoryFile(t, expired, now.Add(-15*24*time.Hour))
+	touchHeavyHistoryFile(t, fresh, now.Add(-13*24*time.Hour))
+	touchHeavyHistoryFile(t, oldTemp, now.Add(-25*time.Hour))
+	touchHeavyHistoryFile(t, newTemp, now.Add(-23*time.Hour))
+	if err := AppendHeavySample(path, "task", "repoA\x00build", HeavySample{Time: now, OwnS: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if heavyHistoryExists(expired) || heavyHistoryExists(oldTemp) {
+		t.Fatal("the sweep left an expired history file or an old temporary file")
+	}
+	if !heavyHistoryExists(fresh) || !heavyHistoryExists(newTemp) {
+		t.Fatal("the sweep removed a live history file or a recent temporary file")
+	}
+	mark, err := os.Stat(filepath.Join(root, heavyHistoryPruneMark))
+	if err != nil || mark.ModTime().Sub(now).Abs() > time.Second {
+		t.Fatalf("sweep mark = %v, %v; want modified at the append", mark, err)
+	}
+	// Within the day the next append does not list the directory again.
+	touchHeavyHistoryFile(t, expired, now.Add(-15*24*time.Hour))
+	if err := AppendHeavySample(path, "task", "repoA\x00build", HeavySample{Time: now.Add(23 * time.Hour), OwnS: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if !heavyHistoryExists(expired) {
+		t.Fatal("a second sweep ran within a day")
+	}
+	// A day later it does.
+	if err := AppendHeavySample(path, "task", "repoA\x00build", HeavySample{Time: now.Add(25 * time.Hour), OwnS: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if heavyHistoryExists(expired) {
+		t.Fatal("no sweep a day after the last one")
+	}
+}
+
+// A command row carries the graft that started this one, like other rows.
+func TestCommandRecordCarriesTopAndParent(t *testing.T) {
+	saved := parent
+	t.Cleanup(func() { parent = saved })
+	parent = "parent-run"
+	rec := CommandRecord(time.Now(), "/srv/projectA", "", "commit -m feat: x", "commit", "this-run", 1, 0, 0, 0, false)
+	if rec.Top != "commit" || rec.Parent != "parent-run" || rec.Run != "this-run" || rec.Command != "commit -m feat: x" {
+		t.Fatalf("command record = %+v", rec)
 	}
 }
