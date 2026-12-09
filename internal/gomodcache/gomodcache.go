@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -72,13 +74,9 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 		}
 		return result, fmt.Errorf("module cache %s: %w", cache, err)
 	}
-	resolved := make([]string, 0, len(roots))
-	for _, root := range roots {
-		root, err = resolveRoot(root)
-		if err != nil {
-			return result, err
-		}
-		resolved = append(resolved, root)
+	resolved, err := resolveRoots(roots)
+	if err != nil {
+		return result, err
 	}
 	scan := newScanner(cache)
 	if err := scan.scan(resolved); err != nil {
@@ -109,10 +107,35 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 		}
 	}
 	batch := trimbatch.New(opts.BeforeBatch, syncBatch, opts.OnBatch)
+	if err := trimModuleEntries(cache, entries, needed, now.Add(-older), opts, batch, &result); err != nil {
+		return result, err
+	}
+	if err := trimVCSEntries(cache, vcs, now.Add(-2*older), opts, batch, &result); err != nil {
+		return result, err
+	}
+	if err := batch.Finish(); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func resolveRoots(roots []string) ([]string, error) {
+	resolved := make([]string, 0, len(roots))
+	for _, root := range roots {
+		path, err := resolveRoot(root)
+		if err != nil {
+			return nil, err
+		}
+		resolved = append(resolved, path)
+	}
+	return resolved, nil
+}
+
+func trimModuleEntries(cache string, entries []entry, needed needs, cutoff time.Time, opts Options, batch *trimbatch.Batch, result *Result) error {
 	for _, e := range entries {
 		unsafe, err := entryHasSymlink(cache, e)
 		if err != nil {
-			return result, fmt.Errorf("inspect module cache path for %s@%s: %w", e.module, e.version, err)
+			return fmt.Errorf("inspect module cache path for %s@%s: %w", e.module, e.version, err)
 		}
 		if unsafe {
 			result.SkippedSymlink++
@@ -130,7 +153,7 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 		}
 		admitted, err := batch.Admit(e.bytes)
 		if err != nil {
-			return result, err
+			return err
 		}
 		if !admitted {
 			result.Remaining++
@@ -149,10 +172,10 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 			}
 		}
 		started := time.Now()
-		locked, symlink, fresh, err := lockAndRemove(cache, e, now.Add(-older), opts.AfterRemoveStep, opts.DuringRemove)
+		locked, symlink, fresh, err := lockAndRemove(cache, e, cutoff, opts.AfterRemoveStep, opts.DuringRemove)
 		batch.Unlinked(time.Since(started))
 		if err != nil {
-			return result, fmt.Errorf("remove %s@%s: %w", e.module, e.version, err)
+			return fmt.Errorf("remove %s@%s: %w", e.module, e.version, err)
 		}
 		if symlink {
 			result.SkippedSymlink++
@@ -173,10 +196,14 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 		result.Removed++
 		result.RemovedBytes += e.bytes
 	}
-	for _, e := range vcs {
+	return nil
+}
+
+func trimVCSEntries(cache string, entries []entry, cutoff time.Time, opts Options, batch *trimbatch.Batch, result *Result) error {
+	for _, e := range entries {
 		unsafe, err := entryHasSymlink(cache, e)
 		if err != nil {
-			return result, fmt.Errorf("inspect VCS cache path %s: %w", e.dir, err)
+			return fmt.Errorf("inspect VCS cache path %s: %w", e.dir, err)
 		}
 		if unsafe {
 			result.SkippedSymlink++
@@ -189,7 +216,7 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 		}
 		admitted, err := batch.Admit(e.bytes)
 		if err != nil {
-			return result, err
+			return err
 		}
 		if !admitted {
 			result.Remaining++
@@ -197,10 +224,10 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 			continue
 		}
 		started := time.Now()
-		locked, symlink, fresh, err := removeVCS(cache, e, now.Add(-2*older), opts.AfterRemoveStep, opts.DuringRemove)
+		locked, symlink, fresh, err := removeVCS(cache, e, cutoff, opts.AfterRemoveStep, opts.DuringRemove)
 		batch.Unlinked(time.Since(started))
 		if err != nil {
-			return result, fmt.Errorf("remove vcs cache %s: %w", filepath.Base(e.dir), err)
+			return fmt.Errorf("remove vcs cache %s: %w", filepath.Base(e.dir), err)
 		}
 		if symlink {
 			result.SkippedSymlink++
@@ -221,140 +248,190 @@ func Trim(cache string, roots []string, older time.Duration, now time.Time, opts
 		result.Removed++
 		result.RemovedBytes += e.bytes
 	}
-	if err := batch.Finish(); err != nil {
-		return result, err
-	}
-	return result, nil
+	return nil
+}
+
+type artifactSet struct {
+	module, version string
+	files           []string
 }
 
 func findEntries(cache string, cutoff, vcsCutoff time.Time) ([]entry, []entry, error) {
-	var entries, vcs []entry
 	download := filepath.Join(cache, "cache", "download")
-	type artifactSet struct {
-		module, version string
-		files           []string
+	sets, err := collectArtifactSets(download)
+	if err != nil {
+		return nil, nil, err
 	}
+	entries, err := moduleEntries(cache, sets, cutoff)
+	if err != nil {
+		return nil, nil, err
+	}
+	vcs, err := vcsEntries(cache, vcsCutoff)
+	if err != nil {
+		return nil, nil, err
+	}
+	return entries, vcs, nil
+}
+
+func collectArtifactSets(download string) (map[string]*artifactSet, error) {
 	sets := map[string]*artifactSet{}
-	err := filepath.WalkDir(download, func(path string, d fs.DirEntry, err error) error {
-		if errors.Is(err, fs.ErrNotExist) {
+	err := filepath.WalkDir(download, func(path string, d fs.DirEntry, walkErr error) error {
+		if errors.Is(walkErr, fs.ErrNotExist) {
 			return nil
 		}
-		if err != nil {
+		if walkErr != nil {
+			return walkErr
+		}
+		artifact, ok, err := cacheArtifact(path, download, d.IsDir())
+		if err != nil || !ok {
 			return err
 		}
-		if d.IsDir() {
-			return nil
-		}
-		if strings.HasPrefix(filepath.ToSlash(path), filepath.ToSlash(filepath.Join(download, "sumdb"))+"/") || filepath.Base(filepath.Dir(path)) != "@v" {
-			return nil
-		}
-		name := filepath.Base(path)
-		if !strings.HasSuffix(name, ".zip") && !strings.HasSuffix(name, ".mod") && !strings.HasSuffix(name, ".info") {
-			return nil
-		}
-		escapedVersion := strings.TrimSuffix(name, filepath.Ext(name))
-		version, e := module.UnescapeVersion(escapedVersion)
-		if e != nil {
-			return nil
-		}
-		rel, e := filepath.Rel(download, filepath.Dir(filepath.Dir(path)))
-		if e != nil {
-			return e
-		}
-		modPath, e := module.UnescapePath(filepath.ToSlash(rel))
-		if e != nil {
-			return nil
-		}
-		key := modPath + "@" + version
+		key := artifact.module + "@" + artifact.version
 		set := sets[key]
 		if set == nil {
-			set = &artifactSet{module: modPath, version: version}
+			set = &artifactSet{module: artifact.module, version: artifact.version}
 			sets[key] = set
 		}
 		set.files = append(set.files, path)
 		return nil
 	})
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, err
+		return nil, fmt.Errorf("walk module download cache %s: %w", download, err)
 	}
-	for _, set := range sets {
-		escapedVersion, err := module.EscapeVersion(set.version)
+	return sets, nil
+}
+
+func cacheArtifact(path, download string, isDir bool) (artifactSet, bool, error) {
+	if isDir || strings.HasPrefix(filepath.ToSlash(path), filepath.ToSlash(filepath.Join(download, "sumdb"))+"/") || filepath.Base(filepath.Dir(path)) != "@v" {
+		return artifactSet{}, false, nil
+	}
+	name := filepath.Base(path)
+	if !strings.HasSuffix(name, ".zip") && !strings.HasSuffix(name, ".mod") && !strings.HasSuffix(name, ".info") {
+		return artifactSet{}, false, nil
+	}
+	version, valid := decodeCacheVersion(strings.TrimSuffix(name, filepath.Ext(name)))
+	if !valid {
+		return artifactSet{}, false, nil
+	}
+	rel, err := filepath.Rel(download, filepath.Dir(filepath.Dir(path)))
+	if err != nil {
+		return artifactSet{}, false, fmt.Errorf("resolve module path for cache artifact %s: %w", path, err)
+	}
+	modPath, valid := decodeCacheModulePath(filepath.ToSlash(rel))
+	if !valid {
+		return artifactSet{}, false, nil
+	}
+	return artifactSet{module: modPath, version: version}, true, nil
+}
+
+func moduleEntries(cache string, sets map[string]*artifactSet, cutoff time.Time) ([]entry, error) {
+	keys := slices.Sorted(maps.Keys(sets))
+	entries := make([]entry, 0, len(keys))
+	for _, key := range keys {
+		item, include, err := moduleEntry(cache, sets[key], cutoff)
 		if err != nil {
-			continue
+			return nil, err
 		}
-		escapedModule, err := module.EscapePath(set.module)
-		if err != nil {
-			continue
-		}
-		modDir := filepath.Join(cache, filepath.FromSlash(escapedModule)+"@"+escapedVersion)
-		item := entry{module: set.module, version: set.version, dir: modDir, paths: []string{filepath.Join(filepath.Dir(set.files[0]), escapedVersion+".lock")}, cutoff: cutoff}
-		for _, p := range set.files {
-			item.paths = append(item.paths, p)
-			if info, e := os.Stat(p); e == nil {
-				item.bytes += info.Size()
-			}
-		}
-		if info, e := os.Stat(modDir); e == nil && info.IsDir() {
-			item.bytes += treeBytes(modDir)
-		}
-		old, e := versionOld(item, cutoff)
-		if e != nil {
-			return nil, nil, e
-		}
-		if old {
+		if include {
 			entries = append(entries, item)
 		}
 	}
+	return entries, nil
+}
+
+func moduleEntry(cache string, set *artifactSet, cutoff time.Time) (entry, bool, error) {
+	escapedVersion, err := module.EscapeVersion(set.version)
+	if err != nil {
+		return entry{}, false, fmt.Errorf("escape module version %q: %w", set.version, err)
+	}
+	escapedModule, err := module.EscapePath(set.module)
+	if err != nil {
+		return entry{}, false, fmt.Errorf("escape module path %q: %w", set.module, err)
+	}
+	modDir := filepath.Join(cache, filepath.FromSlash(escapedModule)+"@"+escapedVersion)
+	item := entry{module: set.module, version: set.version, dir: modDir, paths: []string{filepath.Join(filepath.Dir(set.files[0]), escapedVersion+".lock")}, cutoff: cutoff}
+	for _, path := range set.files {
+		item.paths = append(item.paths, path)
+		info, err := os.Stat(path)
+		if err != nil {
+			return entry{}, false, fmt.Errorf("stat module artifact %s: %w", path, err)
+		}
+		item.bytes += info.Size()
+	}
+	if info, err := os.Stat(modDir); err == nil && info.IsDir() {
+		size, err := treeBytes(modDir)
+		if err != nil {
+			return entry{}, false, fmt.Errorf("size module directory %s: %w", modDir, err)
+		}
+		item.bytes += size
+	}
+	old, err := versionOld(item, cutoff)
+	if err != nil {
+		return entry{}, false, err
+	}
+	return item, old, nil
+}
+
+func vcsEntries(cache string, cutoff time.Time) ([]entry, error) {
 	vcsRoot := filepath.Join(cache, "cache", "vcs")
 	items, err := os.ReadDir(vcsRoot)
 	if errors.Is(err, fs.ErrNotExist) {
-		err = nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, fmt.Errorf("read VCS cache %s: %w", vcsRoot, err)
 	}
+	entries := make([]entry, 0, len(items))
 	for _, item := range items {
 		if !item.IsDir() {
 			continue
 		}
 		dir := filepath.Join(vcsRoot, item.Name())
-		old, e := vcsOld(dir, vcsCutoff)
-		if e != nil {
-			return nil, nil, e
+		old, err := vcsOld(dir, cutoff)
+		if err != nil {
+			return nil, err
 		}
-		if old {
-			vcs = append(vcs, entry{dir: dir, module: item.Name(), bytes: treeBytes(dir), cutoff: vcsCutoff})
+		if !old {
+			continue
 		}
+		size, err := treeBytes(dir)
+		if err != nil {
+			return nil, fmt.Errorf("size VCS directory %s: %w", dir, err)
+		}
+		entries = append(entries, entry{dir: dir, module: item.Name(), bytes: size, cutoff: cutoff})
 	}
-	return entries, vcs, nil
+	return entries, nil
+}
+
+// Invalid escaped names are unrelated files in the cache walk, so leave them
+// out just as the module cache reader does.
+func decodeCacheVersion(escaped string) (string, bool) {
+	version, err := module.UnescapeVersion(escaped)
+	return version, err == nil
+}
+
+func decodeCacheModulePath(escaped string) (string, bool) {
+	path, err := module.UnescapePath(escaped)
+	return path, err == nil
 }
 
 func lockAndRemove(cache string, e entry, cutoff time.Time, hook func(string, int) error, during func(string, string) error) (bool, bool, bool, error) {
 	lockPath := ""
-	for _, p := range e.paths {
-		if strings.HasSuffix(p, ".lock") {
-			lockPath = p
+	for _, path := range e.paths {
+		if strings.HasSuffix(path, ".lock") {
+			lockPath = path
 			break
 		}
 	}
 	if lockPath == "" {
 		return true, false, false, errors.New("missing download lock path")
 	}
-	f, err := openCacheLock(cache, lockPath)
-	if err != nil {
-		if errors.Is(err, errSymlinkPath) {
-			return true, true, false, nil
-		}
-		return false, false, false, err
-	}
-	defer f.Close()
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			return false, false, false, nil
-		}
-		return false, false, false, err
-	}
-	defer unix.Flock(int(f.Fd()), unix.LOCK_UN)
+	return withCacheLock(cache, lockPath, func() (bool, bool, bool, error) {
+		return removeLockedModule(cache, lockPath, e, cutoff, hook, during)
+	})
+}
+
+func removeLockedModule(cache, lockPath string, e entry, cutoff time.Time, hook func(string, int) error, during func(string, string) error) (bool, bool, bool, error) {
 	unsafe, err := entryHasSymlink(cache, e)
 	if err != nil || unsafe {
 		return true, unsafe, false, err
@@ -409,23 +486,48 @@ func lockAndRemove(cache string, e entry, cutoff time.Time, hook func(string, in
 	return true, false, false, nil
 }
 
-func removeVCS(cache string, e entry, cutoff time.Time, hook func(string, int) error, during func(string, string) error) (bool, bool, bool, error) {
-	lockPath := e.dir + ".lock"
+func lockCachePath(cache, lockPath string) (*os.File, bool, bool, error) {
 	f, err := openCacheLock(cache, lockPath)
+	if errors.Is(err, errSymlinkPath) {
+		return nil, false, true, nil
+	}
 	if err != nil {
-		if errors.Is(err, errSymlinkPath) {
-			return true, true, false, nil
+		return nil, false, false, fmt.Errorf("open removal lock %s: %w", lockPath, err)
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, false, false, nil
 		}
+		return nil, false, false, fmt.Errorf("lock removal path %s: %w", lockPath, err)
+	}
+	return f, true, false, nil
+}
+
+func withCacheLock(cache, lockPath string, remove func() (bool, bool, bool, error)) (bool, bool, bool, error) {
+	f, locked, symlink, err := lockCachePath(cache, lockPath)
+	if err != nil {
 		return false, false, false, err
+	}
+	if symlink {
+		return true, true, false, nil
+	}
+	if !locked {
+		return false, false, false, nil
 	}
 	defer f.Close()
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			return false, false, false, nil
-		}
-		return false, false, false, err
-	}
 	defer unix.Flock(int(f.Fd()), unix.LOCK_UN)
+	return remove()
+}
+
+func removeVCS(cache string, e entry, cutoff time.Time, hook func(string, int) error, during func(string, string) error) (bool, bool, bool, error) {
+	lockPath := e.dir + ".lock"
+	return withCacheLock(cache, lockPath, func() (bool, bool, bool, error) {
+		return removeLockedVCS(cache, e, cutoff, hook, during)
+	})
+}
+
+func removeLockedVCS(cache string, e entry, cutoff time.Time, hook func(string, int) error, during func(string, string) error) (bool, bool, bool, error) {
 	unsafe, err := entryHasSymlink(cache, e)
 	if err != nil || unsafe {
 		return true, unsafe, false, err
@@ -630,20 +732,25 @@ func runningExecutables() (map[string]bool, error) {
 }
 
 func dirExists(path string) bool { info, err := os.Stat(path); return err == nil && info.IsDir() }
-func treeBytes(path string) int64 {
+func treeBytes(path string) (int64, error) {
 	var size int64
-	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
 		if !d.IsDir() {
-			if i, e := d.Info(); e == nil {
-				size += i.Size()
+			i, err := d.Info()
+			if err != nil {
+				return fmt.Errorf("stat %s: %w", p, err)
 			}
+			size += i.Size()
 		}
 		return nil
 	})
-	return size
+	if err != nil {
+		return 0, fmt.Errorf("walk %s: %w", path, err)
+	}
+	return size, nil
 }
 func makeWritable(path string) error {
 	return filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
@@ -667,7 +774,7 @@ func makeWritable(path string) error {
 func syncFSPath(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("open %s for sync: %w", path, err)
 	}
 	defer f.Close()
 	return unix.Syncfs(int(f.Fd()))

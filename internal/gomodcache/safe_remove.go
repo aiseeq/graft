@@ -23,7 +23,7 @@ func openParent(cache, path string) (int, string, error) {
 	parts := strings.Split(filepath.Clean(rel), string(filepath.Separator))
 	fd, err := unix.Open(cache, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		return -1, "", err
+		return -1, "", fmt.Errorf("open cache root %s: %w", cache, err)
 	}
 	for _, part := range parts[:len(parts)-1] {
 		next, openErr := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
@@ -37,10 +37,13 @@ func openParent(cache, path string) (int, string, error) {
 				if statErr := unix.Fstatat(fd, part, &st, unix.AT_SYMLINK_NOFOLLOW); statErr == nil && st.Mode&unix.S_IFMT == unix.S_IFLNK {
 					unix.Close(fd)
 					return -1, "", errSymlinkPath
+				} else if statErr != nil {
+					unix.Close(fd)
+					return -1, "", fmt.Errorf("inspect cache component %s: %w", part, statErr)
 				}
 			}
 			unix.Close(fd)
-			return -1, "", openErr
+			return -1, "", fmt.Errorf("open cache component %s: %w", part, openErr)
 		}
 		unix.Close(fd)
 		fd = next
@@ -61,7 +64,7 @@ func cachePathHasSymlink(cache, path string) (bool, error) {
 			return false, nil
 		}
 		if statErr != nil {
-			return false, statErr
+			return false, fmt.Errorf("inspect cache path %s: %w", current, statErr)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return true, nil
@@ -84,7 +87,7 @@ func cachePathHasSymlink(cache, path string) (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("inspect cache path %s: %w", path, err)
 	}
 	return st.Mode&unix.S_IFMT == unix.S_IFLNK, nil
 }
@@ -92,7 +95,7 @@ func cachePathHasSymlink(cache, path string) (bool, error) {
 func openCacheLock(cache, path string) (*os.File, error) {
 	parent, leaf, err := openParent(cache, path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("inspect cache lock %s: %w", path, err)
 	}
 	defer unix.Close(parent)
 	var st unix.Stat_t
@@ -106,7 +109,7 @@ func openCacheLock(cache, path string) (*os.File, error) {
 		return nil, errSymlinkPath
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open cache lock %s: %w", path, err)
 	}
 	return os.NewFile(uintptr(fd), path), nil
 }
@@ -118,7 +121,7 @@ func openCacheLock(cache, path string) (*os.File, error) {
 func createCacheMark(cache, path string) error {
 	parent, leaf, err := openParent(cache, path)
 	if err != nil {
-		return err
+		return fmt.Errorf("create cache mark %s: %w", path, err)
 	}
 	defer unix.Close(parent)
 	var st unix.Stat_t
@@ -132,12 +135,15 @@ func createCacheMark(cache, path string) error {
 		return errSymlinkPath
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("create cache mark %s: %w", path, err)
 	}
 	if err := unix.Close(fd); err != nil {
-		return err
+		return fmt.Errorf("close cache mark %s: %w", path, err)
 	}
-	return unix.Fsync(parent)
+	if err := unix.Fsync(parent); err != nil {
+		return fmt.Errorf("sync cache directory for mark %s: %w", path, err)
+	}
+	return nil
 }
 
 func removeCachePath(cache, path string, during func(string, string) error) error {
@@ -155,46 +161,14 @@ func removeAt(parent int, name, display string, during func(string, string) erro
 	if err := unix.Fstatat(parent, name, &st, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, unix.ENOENT) {
 		return false, nil
 	} else if err != nil {
-		return false, err
+		return false, fmt.Errorf("inspect %s: %w", display, err)
 	}
 	if st.Mode&unix.S_IFMT == unix.S_IFLNK {
 		return false, errSymlinkPath
 	}
 	if st.Mode&unix.S_IFMT == unix.S_IFDIR {
-		dirfd, err := unix.Openat(parent, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
-		if errors.Is(err, unix.ELOOP) {
-			return false, errSymlinkPath
-		}
-		if err != nil {
+		if err := removeDirectoryAt(parent, name, display, st, during); err != nil {
 			return false, err
-		}
-		defer unix.Close(dirfd)
-		if err := unix.Fchmod(dirfd, st.Mode&0o7777|0o200); err != nil {
-			return false, err
-		}
-		dup, err := unix.Dup(dirfd)
-		if err != nil {
-			return false, err
-		}
-		dirFile := os.NewFile(uintptr(dup), display)
-		entries, readErr := dirFile.ReadDir(-1)
-		closeErr := dirFile.Close()
-		if readErr != nil {
-			return false, readErr
-		}
-		if closeErr != nil {
-			return false, closeErr
-		}
-		for _, entry := range entries {
-			child := filepath.Join(display, entry.Name())
-			if _, err := removeAt(dirfd, entry.Name(), child, during); err != nil {
-				return false, err
-			}
-			if during != nil {
-				if err := during(display, child); err != nil {
-					return false, err
-				}
-			}
 		}
 	} else if st.Mode&unix.S_IFMT == unix.S_IFREG {
 		file, err := unix.Openat(parent, name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
@@ -202,21 +176,21 @@ func removeAt(parent int, name, display string, during func(string, string) erro
 			return false, errSymlinkPath
 		}
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("open file %s for removal: %w", display, err)
 		}
 		chmodErr := unix.Fchmod(file, st.Mode&0o7777|0o200)
 		unix.Close(file)
 		if chmodErr != nil {
-			return false, chmodErr
+			return false, fmt.Errorf("make file writable %s: %w", display, chmodErr)
 		}
 	}
 	var parentStat unix.Stat_t
 	if err := unix.Fstat(parent, &parentStat); err != nil {
-		return false, err
+		return false, fmt.Errorf("inspect parent of %s: %w", display, err)
 	}
 	if parentStat.Mode&0o200 == 0 {
 		if err := unix.Fchmod(parent, parentStat.Mode&0o7777|0o200); err != nil {
-			return false, err
+			return false, fmt.Errorf("make parent of %s writable: %w", display, err)
 		}
 	}
 	flags := 0
@@ -224,7 +198,46 @@ func removeAt(parent int, name, display string, during func(string, string) erro
 		flags = unix.AT_REMOVEDIR
 	}
 	if err := unix.Unlinkat(parent, name, flags); err != nil {
-		return false, err
+		return false, fmt.Errorf("unlink %s: %w", display, err)
 	}
 	return true, nil
+}
+
+func removeDirectoryAt(parent int, name, display string, st unix.Stat_t, during func(string, string) error) error {
+	dirfd, err := unix.Openat(parent, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if errors.Is(err, unix.ELOOP) {
+		return errSymlinkPath
+	}
+	if err != nil {
+		return fmt.Errorf("open directory %s: %w", display, err)
+	}
+	defer unix.Close(dirfd)
+	if err := unix.Fchmod(dirfd, st.Mode&0o7777|0o200); err != nil {
+		return fmt.Errorf("make directory writable %s: %w", display, err)
+	}
+	dup, err := unix.Dup(dirfd)
+	if err != nil {
+		return fmt.Errorf("duplicate directory %s: %w", display, err)
+	}
+	dirFile := os.NewFile(uintptr(dup), display)
+	entries, readErr := dirFile.ReadDir(-1)
+	closeErr := dirFile.Close()
+	if readErr != nil {
+		return fmt.Errorf("read directory %s: %w", display, readErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close directory %s: %w", display, closeErr)
+	}
+	for _, entry := range entries {
+		child := filepath.Join(display, entry.Name())
+		if _, err := removeAt(dirfd, entry.Name(), child, during); err != nil {
+			return err
+		}
+		if during != nil {
+			if err := during(display, child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
