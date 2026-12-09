@@ -300,7 +300,7 @@ func (r *Repo) Remotes() ([]string, error) {
 // IsClean reports whether the work tree and the index match HEAD, untracked
 // files included.
 func (r *Repo) IsClean() (bool, error) {
-	out, err := r.Git("status", "--porcelain")
+	out, err := r.Git("status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return false, err
 	}

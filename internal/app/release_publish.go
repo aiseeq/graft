@@ -10,8 +10,10 @@ import (
 )
 
 // raiseSubject is the subject line of the dependency raise commit release and
-// install make; release tells its own raises by it and by their files.
+// install make; release also requires the commit's graft provenance ref.
 const raiseSubject = "build(deps): raise modules"
+
+func raiseOriginRef(rev string) string { return "refs/graft/raise/" + rev }
 
 // requirePublishedHead refuses a HEAD a push remote does not have, unless
 // what that remote lacks is only dependency raise commits (raiseOwnCommit)
@@ -81,7 +83,34 @@ func raiseOwnCommit(repo *gitx.Repo, rev string) (parent string, raise bool, err
 		}
 		paths++
 	}
-	return parent, paths > 0, nil
+	if paths == 0 {
+		return "", false, nil
+	}
+	marked, err := hasRaiseOrigin(repo, rev)
+	if err != nil {
+		return "", false, err
+	}
+	return parent, marked, nil
+}
+
+func hasRaiseOrigin(repo *gitx.Repo, rev string) (bool, error) {
+	commit, err := repo.Git("rev-parse", "--verify", rev+"^{commit}")
+	if err != nil {
+		return false, fmt.Errorf("resolving raise commit %s: %w", rev, err)
+	}
+	commit = strings.TrimSpace(commit)
+	ref := raiseOriginRef(commit)
+	refs, err := repo.Git("for-each-ref", "--format=%(refname) %(objectname)", "--", ref)
+	if err != nil {
+		return false, fmt.Errorf("reading raise provenance for %s: %w", commit, err)
+	}
+	for line := range strings.SplitSeq(refs, "\n") {
+		name, object, ok := strings.Cut(line, " ")
+		if ok && name == ref && strings.TrimSpace(object) == commit {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // moduleRootsAt are the directories of the go.mod files rev holds, as

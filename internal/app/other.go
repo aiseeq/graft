@@ -481,7 +481,7 @@ func releaseMark(ctx context.Context, repo *gitx.Repo) (releaseGateMark, error) 
 	out = regexp.MustCompile(`(/go-build)[0-9]+`).ReplaceAll(out, []byte(`${1}`))
 	sum = sha256.Sum256(out)
 	mark.goEnv = fmt.Sprintf("%x", sum)
-	status, err := repo.Git("status", "--porcelain")
+	status, err := repo.Git("status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return mark, fmt.Errorf("checking git status: %w", err)
 	}

@@ -75,6 +75,34 @@ func TestReleaseFileTagRunsTheGate(t *testing.T) {
 	f.requireNoRemoteTag()
 }
 
+func TestReleaseRefusesUntrackedWhenGitStatusHidesIt(t *testing.T) {
+	f := publishedRepo(t, "git-tag", "true", nil)
+	f.git("config", "status.showUntrackedFiles", "no")
+	f.write("local-only.txt", "untracked\n")
+	out, code := f.graft("", "release")
+	if code == 0 || !strings.Contains(out, "work tree is dirty") {
+		t.Errorf("release with hidden untracked file: exit %d\n%s", code, out)
+	}
+	f.requireNoRemoteTag()
+}
+
+func TestReleaseREADMEListsSupportedRaiseFiles(t *testing.T) {
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var line string
+	for candidate := range strings.SplitSeq(string(readme), "\n") {
+		if strings.HasPrefix(candidate, "| `graft release` |") {
+			line = candidate
+			break
+		}
+	}
+	if !strings.Contains(line, "package.json` or `package-lock.json") || strings.Contains(line, "package*.json") {
+		t.Errorf("release README raise files do not match the supported files: %s", line)
+	}
+}
+
 // TestReleaseRefusesACommitTheGateMade: a commit made while the gate ran is
 // gated again, but no remote has it: release refuses it rather than push it.
 func TestReleaseRefusesACommitTheGateMade(t *testing.T) {
@@ -94,29 +122,25 @@ func TestReleaseRefusesACommitTheGateMade(t *testing.T) {
 	f.requireNoRemoteTag()
 }
 
-// TestReleasePublishesALeftDependencyRaise: a dependency raise commit an
-// install or a release with a red main gate left over a published HEAD is
-// release's own commit: the next release gates it and publishes it. A commit
-// with that subject that changes more than dependency files is not.
+// TestReleasePublishesALeftDependencyRaise: an install's marked dependency
+// raise is publishable; a manually made commit with the same shape is not.
 func TestReleasePublishesALeftDependencyRaise(t *testing.T) {
 	const raised = "module example.com/projecta\n\ngo 1.21\n\nrequire example.com/own/lib v0.2.0\n"
 	t.Run("raise", func(t *testing.T) {
 		f := publishedRepo(t, "git-tag", "true", map[string]string{"go.mod": "module example.com/projecta\n\ngo 1.21\n"})
 		f.write("go.mod", raised)
 		f.mustPlainCommit("build(deps): raise modules\n\ngo.mod")
-		head := f.git("rev-parse", "HEAD")
 		out, code := f.graft("", "release")
-		if code != 0 {
-			t.Fatalf("release over a left raise: exit %d\n%s", code, out)
+		if code == 0 || !strings.Contains(out, "is not on origin yet") {
+			t.Fatalf("release over a manually made raise: exit %d\n%s", code, out)
 		}
-		if got := f.remoteBranchTip(); got != head {
-			t.Errorf("remote branch = %s, want the raise %s", got, head)
+		if got := f.remoteBranchTip(); got != f.git("rev-parse", "HEAD^") {
+			t.Errorf("remote branch = %s, want the published parent", got)
 		}
-		if got := f.gitIn(f.remote("origin"), "rev-parse", "refs/tags/v0.1.0^{commit}"); got != head {
-			t.Errorf("remote tag v0.1.0 = %s, want the raise %s", got, head)
-		}
+		f.requireNoRemoteTag()
 	})
-	// Each of these leaves a local commit that is not a raise of graft.
+	// A commit with the raise shape is not graft's raise without its
+	// provenance ref, including commits that alter dependency-adjacent code.
 	for _, tc := range []struct {
 		name string
 		make func(f *fixture)
@@ -136,6 +160,16 @@ func TestReleasePublishesALeftDependencyRaise(t *testing.T) {
 		}},
 		{"no change", func(f *fixture) {
 			f.run(f.work, "git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "build(deps): raise modules")
+		}},
+		{"vendor code", func(f *fixture) {
+			f.write("go.mod", raised)
+			f.write("vendor/example.com/projecta/evil/evil.go", "package evil\n")
+			f.mustPlainCommit("build(deps): raise modules\n\ngo.mod")
+		}},
+		{"package scripts", func(f *fixture) {
+			f.write("go.mod", raised)
+			f.write("package.json", "{\"scripts\":{\"postinstall\":\"exit 1\"}}\n")
+			f.mustPlainCommit("build(deps): raise modules\n\ngo.mod")
 		}},
 		{"merge", func(f *fixture) {
 			f.git("checkout", "-q", "-b", "side")
