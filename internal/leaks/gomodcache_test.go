@@ -3,6 +3,7 @@ package leaks
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -34,14 +35,12 @@ func TestGoModCacheT7CorpusScanToleratesTrimmedModule(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, proceed := make(chan struct{}), make(chan struct{})
+	var startOnce sync.Once
 	oldRead := readCorpusFile
 	readCorpusFile = func(path string) ([]byte, error) {
 		if filepath.Dir(path) == trimmed {
-			select {
-			case <-started:
-			default:
-				close(started)
-			}
+			// Several workers reach the trimmed version at once.
+			startOnce.Do(func() { close(started) })
 			<-proceed
 		}
 		return os.ReadFile(path)
