@@ -14,7 +14,9 @@ import (
 
 func TestNoCloneReasonFindsUntrackedConfigWhenGitStatusHidesIt(t *testing.T) {
 	root, _, _, _ := snapshotProject(t, nil)
-	gittest.Run(t, root, "rm", "--cached", "-q", ".graft.yaml")
+	gittest.Run(t, root, "rm", "-q", ".graft.yaml")
+	gittest.Run(t, root, "commit", "-q", "-m", "remove config")
+	writeFile(t, filepath.Join(root, ".graft.yaml"), installConfig)
 	gittest.Run(t, root, "config", "status.showUntrackedFiles", "no")
 	repo, err := gitx.Open(root)
 	if err != nil {

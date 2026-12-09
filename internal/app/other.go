@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -413,28 +414,70 @@ func (a *App) releaseLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Co
 	if err := a.push(repo, remotes, []string{"refs/tags/" + tag}, false, hasConfiguredFreeze(cfg)); err != nil {
 		return err
 	}
-	return forgetPublishedRaiseOrigins(repo)
+	a.warnForgetPublishedRaiseOrigins(repo)
+	return nil
 }
 
-// forgetPublishedRaiseOrigins removes raise provenance refs after release has
-// pushed the tag for HEAD; every ancestor of HEAD is published with it.
-func forgetPublishedRaiseOrigins(repo *gitx.Repo) error {
-	commits, err := repo.Git("rev-list", "HEAD")
-	if err != nil {
-		return fmt.Errorf("listing released commits: %w", err)
+// warnForgetPublishedRaiseOrigins removes published and abandoned raise refs.
+// A cleanup failure cannot undo a tag that has already been pushed.
+func (a *App) warnForgetPublishedRaiseOrigins(repo *gitx.Repo) {
+	if err := forgetPublishedRaiseOrigins(repo); err != nil {
+		fmt.Fprintf(a.Stderr, "graft: warning: could not clean raise provenance refs: %v\n", err)
 	}
-	for commit := range strings.SplitSeq(commits, "\n") {
-		commit = strings.TrimSpace(commit)
-		if commit == "" {
+}
+
+// forgetPublishedRaiseOrigins checks only raise refs, independent of the
+// repository's history length. Published raises are ancestors of HEAD. An
+// old raise no local branch contains is abandoned and can also be removed.
+func forgetPublishedRaiseOrigins(repo *gitx.Repo) error {
+	out, err := repo.Git("for-each-ref", "--format=%(refname)%00%(objectname)%00%(committerdate:unix)", "refs/graft/raise/")
+	if err != nil {
+		return fmt.Errorf("listing raise provenance refs: %w", err)
+	}
+	branchesOut, err := repo.Git("for-each-ref", "--format=%(objectname)", "refs/heads/")
+	if err != nil {
+		return fmt.Errorf("listing local branches: %w", err)
+	}
+	var branches []string
+	for line := range strings.SplitSeq(branchesOut, "\n") {
+		if branch := strings.TrimSpace(line); branch != "" {
+			branches = append(branches, branch)
+		}
+	}
+	cutoff := time.Now().Add(-30 * 24 * time.Hour).Unix()
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Split(line, "\x00")
+		if len(fields) != 3 || fields[0] == "" || fields[1] == "" {
 			continue
 		}
-		marked, err := hasRaiseOrigin(repo, commit)
+		ref, commit := fields[0], fields[1]
+		published, err := repo.IsAncestor(commit, "HEAD")
 		if err != nil {
-			return err
+			return fmt.Errorf("checking published raise %s: %w", commit, err)
 		}
-		if marked {
-			if _, err := repo.Git("update-ref", "-d", raiseOriginRef(commit), commit); err != nil {
-				return fmt.Errorf("removing published raise provenance for %s: %w", commit, err)
+		remove := published
+		if !remove {
+			created, err := strconv.ParseInt(fields[2], 10, 64)
+			if err != nil {
+				return fmt.Errorf("reading creation time for raise provenance %s: %w", ref, err)
+			}
+			if created < cutoff {
+				contained := false
+				for _, branch := range branches {
+					contained, err = repo.IsAncestor(commit, branch)
+					if err != nil {
+						return fmt.Errorf("checking local branch for abandoned raise %s: %w", commit, err)
+					}
+					if contained {
+						break
+					}
+				}
+				remove = !contained
+			}
+		}
+		if remove {
+			if _, err := repo.Git("update-ref", "-d", ref, commit); err != nil {
+				return fmt.Errorf("removing raise provenance %s: %w", ref, err)
 			}
 		}
 	}
@@ -526,7 +569,11 @@ func (a *App) handleFileRelease(ctx context.Context, repo *gitx.Repo, cfg *confi
 		return true, errors.New("in version.mode file release takes no --version")
 	}
 	if opts.bumpsVersionFile() {
-		return true, a.releaseFileCommit(ctx, repo, cfg, opts)
+		err := a.releaseFileCommit(ctx, repo, cfg, opts)
+		if err == nil {
+			a.warnForgetPublishedRaiseOrigins(repo)
+		}
+		return true, err
 	}
 	return false, nil
 }

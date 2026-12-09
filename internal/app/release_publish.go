@@ -47,8 +47,16 @@ func requirePublishedHead(repo *gitx.Repo, remotes []string) error {
 				return err
 			}
 			commit = strings.TrimSpace(commit)
-			return fmt.Errorf("the commit to tag is not on %s yet: %s has no dependency-update provenance record at ref %s; a manual raise must go through the gate. On a clean tree run `graft commit --allow-empty -m \"release prep\"`, then release",
-				strings.Join(missing, ", "), strings.TrimSpace(short), raiseOriginRef(commit))
+			_, raiseShape, err := raiseCommitShape(repo, rev)
+			if err != nil {
+				return err
+			}
+			if raiseShape {
+				return fmt.Errorf("the commit to tag is not on %s yet: %s has no dependency-update provenance record at ref %s; a manual raise must go through the gate. On a branch with a clean tree run `graft commit --allow-empty -m \"release prep\"`, then release; if HEAD is detached, check out a branch first",
+					strings.Join(missing, ", "), strings.TrimSpace(short), raiseOriginRef(commit))
+			}
+			return fmt.Errorf("the commit to tag is not on %s yet: push it first (graft commit pushes it), then release; release publishes only commits a remote has and its own dependency raises and version commit over them, and %s is neither",
+				strings.Join(missing, ", "), strings.TrimSpace(short))
 		}
 		rev = parent
 	}
@@ -58,6 +66,18 @@ func requirePublishedHead(repo *gitx.Repo, remotes []string) error {
 // refs/graft/raise/<SHA> provenance ref and has the expected dependency-only
 // shape. parent is rev's parent then.
 func raiseOwnCommit(repo *gitx.Repo, rev string) (parent string, raise bool, err error) {
+	parent, shape, err := raiseCommitShape(repo, rev)
+	if err != nil || !shape {
+		return parent, false, err
+	}
+	marked, err := hasRaiseOrigin(repo, rev)
+	if err != nil {
+		return "", false, err
+	}
+	return parent, marked, nil
+}
+
+func raiseCommitShape(repo *gitx.Repo, rev string) (parent string, raise bool, err error) {
 	out, err := repo.Git("log", "-1", "--format=%P%x00%B", rev)
 	if err != nil {
 		return "", false, fmt.Errorf("reading commit %s: %w", rev, err)
@@ -90,11 +110,7 @@ func raiseOwnCommit(repo *gitx.Repo, rev string) (parent string, raise bool, err
 	if paths == 0 {
 		return "", false, nil
 	}
-	marked, err := hasRaiseOrigin(repo, rev)
-	if err != nil {
-		return "", false, err
-	}
-	return parent, marked, nil
+	return parent, true, nil
 }
 
 // hasRaiseOrigin checks that refs/graft/raise/<SHA> points to rev itself.

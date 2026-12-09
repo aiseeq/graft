@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,7 +61,7 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	if err != nil || !changed {
 		return err
 	}
-	advance := func() error { return advanceRaisedModules(repo, head, r) }
+	advance := func() error { return advanceRaisedModules(repo, head, r, a.Stderr) }
 	if alreadyLocked {
 		return advance()
 	}
@@ -176,7 +177,7 @@ func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string
 	return nil
 }
 
-func advanceRaisedModules(repo *gitx.Repo, head, revision string) error {
+func advanceRaisedModules(repo *gitx.Repo, head, revision string, warnings io.Writer) error {
 	current, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return fmt.Errorf("reading HEAD: %w", err)
@@ -192,7 +193,10 @@ func advanceRaisedModules(repo *gitx.Repo, head, revision string) error {
 		return fmt.Errorf("advancing to raised modules: %w", err)
 	}
 	if _, err := repo.Git("update-ref", raiseOriginRef(revision), revision); err != nil {
-		return fmt.Errorf("recording raised commit origin: %w", err)
+		if warnings == nil {
+			warnings = io.Discard
+		}
+		fmt.Fprintf(warnings, "graft: warning: raised modules advanced to %s but provenance ref was not recorded: %v\n", revision, err)
 	}
 	return nil
 }

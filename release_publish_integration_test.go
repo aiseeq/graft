@@ -141,7 +141,7 @@ func TestReleaseRejectsUnmarkedRaiseCommits(t *testing.T) {
 		f.write("go.mod", raised)
 		f.mustPlainCommit("build(deps): raise modules\n\ngo.mod")
 		out, code := f.graft("", "release")
-		if code == 0 || !strings.Contains(out, "is not on origin yet") || !strings.Contains(out, "no dependency-update provenance record at ref refs/graft/raise/") || !strings.Contains(out, "must go through the gate") || !strings.Contains(out, "graft commit --allow-empty -m \"release prep\"") {
+		if code == 0 || !strings.Contains(out, "is not on origin yet") || !strings.Contains(out, "no dependency-update provenance record at ref refs/graft/raise/") || !strings.Contains(out, "must go through the gate") || !strings.Contains(out, "branch with a clean tree") || !strings.Contains(out, "graft commit --allow-empty -m \"release prep\"") {
 			t.Fatalf("release over a manually made raise: exit %d\n%s", code, out)
 		}
 		if got := f.remoteBranchTip(); got != f.git("rev-parse", "HEAD^") {
@@ -218,6 +218,41 @@ func TestReleaseRejectsUnmarkedRaiseCommits(t *testing.T) {
 			f.requireNoRemoteTag()
 		})
 	}
+}
+
+func TestReleaseRefusalTextMatchesCommitKind(t *testing.T) {
+	t.Run("ordinary unpublished commit", func(t *testing.T) {
+		f := publishedRepo(t, "git-tag", "true", nil)
+		f.write("local.txt", "local\n")
+		f.mustPlainCommit("feat: local")
+		out, code := f.graft("", "release")
+		if code == 0 || !strings.Contains(out, "push it first (graft commit pushes it)") || strings.Contains(out, "dependency-update provenance record") {
+			t.Fatalf("ordinary commit refusal: exit %d\n%s", code, out)
+		}
+	})
+
+	t.Run("detached manual raise", func(t *testing.T) {
+		f := publishedRepo(t, "git-tag", "true", map[string]string{"go.mod": "module example.com/projecta\n\ngo 1.21\n"})
+		f.git("checkout", "-q", "--detach", "HEAD")
+		f.write("go.mod", "module example.com/projecta\n\ngo 1.21\n\nrequire example.com/own/lib v0.2.0\n")
+		f.mustPlainCommit("build(deps): raise modules\n\ngo.mod")
+		out, code := f.graft("", "release")
+		if code == 0 || !strings.Contains(out, "no dependency-update provenance record") || !strings.Contains(out, "check out a branch first") {
+			t.Fatalf("detached raise refusal: exit %d\n%s", code, out)
+		}
+	})
+
+	t.Run("staged work", func(t *testing.T) {
+		f := publishedRepo(t, "git-tag", "true", map[string]string{"go.mod": "module example.com/projecta\n\ngo 1.21\n"})
+		f.write("go.mod", "module example.com/projecta\n\ngo 1.21\n\nrequire example.com/own/lib v0.2.0\n")
+		f.mustPlainCommit("build(deps): raise modules\n\ngo.mod")
+		f.write("staged.txt", "staged\n")
+		f.git("add", "staged.txt")
+		out, code := f.graft("", "release")
+		if code == 0 || !strings.Contains(out, "no dependency-update provenance record") || !strings.Contains(out, "branch with a clean tree") {
+			t.Fatalf("dirty raise refusal omits the clean-tree condition: exit %d\n%s", code, out)
+		}
+	})
 }
 
 // TestReleaseFileRefusesGateChanges: the release commit holds what the gate

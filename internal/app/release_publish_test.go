@@ -86,11 +86,198 @@ func TestAdvanceRaisedModulesDoesNotRecordFailedFastForward(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := advanceRaisedModules(repo, head, revision); err == nil || !strings.Contains(err.Error(), "advancing to raised modules") {
+	if err := advanceRaisedModules(repo, head, revision, io.Discard); err == nil || !strings.Contains(err.Error(), "advancing to raised modules") {
 		t.Fatalf("divergent raise fast-forward error = %v", err)
 	}
 	if _, err := repo.Git("show-ref", "--verify", raiseOriginRef(revision)); err == nil {
 		t.Fatalf("failed fast-forward left provenance ref %s", raiseOriginRef(revision))
+	}
+}
+
+func TestForgetPublishedRaiseOriginsUsesOnlyMarkedRefs(t *testing.T) {
+	root := t.TempDir()
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "config", "user.name", "Test")
+	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
+	var stream strings.Builder
+	for n := 1; n <= 5000; n++ {
+		fmt.Fprintf(&stream, "commit refs/heads/main\nmark :%d\nauthor Test <test@example.invalid> 1234567890 +0000\ncommitter Test <test@example.invalid> 1234567890 +0000\ndata 1\nx\n", n)
+		if n > 1 {
+			fmt.Fprintf(&stream, "from :%d\n", n-1)
+		}
+		stream.WriteString("M 100644 inline file\ndata 1\nx\n\n")
+	}
+	cmd := exec.Command("git", "-C", root, "fast-import", "--quiet")
+	cmd.Stdin = strings.NewReader(stream.String())
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fast-import history: %v\n%s", err, output)
+	}
+	commit := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "refs/heads/main~4999"))
+	gittest.Run(t, root, "update-ref", raiseOriginRef(commit), commit)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	shim := fmt.Sprintf("#!/bin/sh\nprintf x\\n >> %q\nexec %q \"$@\"\n", log, realGit)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := forgetPublishedRaiseOrigins(repo); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := strings.Count(string(calls), "x"); count > 5 {
+		t.Fatalf("cleanup ran git %d times for one raise ref in a 5000-commit history, want at most 5", count)
+	}
+	if exists, err := repo.RefExists(raiseOriginRef(commit)); err != nil || exists {
+		t.Fatalf("published origin ref exists = %v, err %v", exists, err)
+	}
+}
+
+func TestForgetPublishedRaiseOriginsRemovesOldUnreachableRefs(t *testing.T) {
+	root := t.TempDir()
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "config", "user.name", "Test")
+	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, "base.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "base.txt")
+	gittest.Run(t, root, "commit", "-q", "-m", "base")
+	tree := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD^{tree}"))
+	cmd := exec.Command("git", "-C", root, "commit-tree", tree, "-m", "abandoned raise")
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z")
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := strings.TrimSpace(string(output))
+	gittest.Run(t, root, "update-ref", raiseOriginRef(commit), commit)
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := forgetPublishedRaiseOrigins(repo); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := repo.RefExists(raiseOriginRef(commit)); err != nil || exists {
+		t.Fatalf("old unreachable origin ref exists = %v, err %v", exists, err)
+	}
+}
+
+func TestAdvanceRaisedModulesWarnsIfOriginRefCannotBeRecorded(t *testing.T) {
+	root := t.TempDir()
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "config", "user.name", "Test")
+	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projecta\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "go.mod")
+	gittest.Run(t, root, "commit", "-q", "-m", "base")
+	head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	gittest.Run(t, root, "checkout", "-q", "-b", "raised")
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projecta\n\ngo 1.22\n\nrequire example.com/own/lib v0.2.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "commit", "-q", "-am", "raised")
+	revision := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	gittest.Run(t, root, "checkout", "-q", "main")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	shim := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = update-ref ] && [ \"$2\" != -d ]; then exit 1; fi\nexec %q \"$@\"\n", realGit)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warnings bytes.Buffer
+	if err := advanceRaisedModules(repo, head, revision, &warnings); err != nil {
+		t.Fatalf("raise failed after successful fast-forward: %v", err)
+	}
+	if !strings.Contains(warnings.String(), "provenance ref was not recorded") {
+		t.Fatalf("missing provenance warning: %s", warnings.String())
+	}
+	if got := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD")); got != revision {
+		t.Fatalf("HEAD = %s, want advanced raise %s", got, revision)
+	}
+}
+
+func TestReleaseWarningWhenPublishedRaiseRefRemovalFails(t *testing.T) {
+	root, _, _ := installRaiseProject(t, "git-tag", "[]")
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Run(context.Background(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	raised := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	shim := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = update-ref ] && [ \"$2\" = -d ]; then echo synthetic removal failure >&2; exit 1; fi\nexec %q \"$@\"\n", realGit)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Release(context.Background(), ReleaseOptions{}); err != nil {
+		t.Fatalf("published release returned cleanup error: %v\n%s", err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "warning: could not clean raise provenance refs") {
+		t.Fatalf("missing cleanup warning: %s", stderr.String())
+	}
+	if tag := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "refs/tags/v0.1.0^{commit}")); tag != raised {
+		t.Fatalf("published tag points to %s, want raised commit %s", tag, raised)
+	}
+}
+
+func TestFileReleaseRemovesPublishedRaiseOrigin(t *testing.T) {
+	root, remote := modulePublishFixture(t, "file", "true")
+	if err := os.WriteFile(filepath.Join(root, "VERSION"), []byte("1.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "VERSION")
+	gittest.Run(t, root, "commit", "-q", "-m", "version file")
+	gittest.Run(t, root, "push", "-q", "origin", "main")
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projectA\n\ngo 1.24\n\nrequire example.com/own/lib v1.1.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "commit", "-q", "-am", raiseSubject)
+	raised := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	gittest.Run(t, root, "update-ref", raiseOriginRef(raised), raised)
+	gittest.Run(t, root, "push", "-q", "origin", "main")
+	ref := raiseOriginRef(raised)
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("show-ref", "--verify", ref); err != nil {
+		t.Fatalf("raise origin ref missing before file release: %v", err)
+	}
+	t.Setenv("GRAFT_MODULES_HOLD", "1")
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Release(context.Background(), ReleaseOptions{Level: version.Minor}); err != nil {
+		t.Fatalf("file release: %v", err)
+	}
+	if _, err := repo.Git("show-ref", "--verify", ref); err == nil {
+		t.Fatalf("published file-mode raise ref %s still exists", ref)
+	}
+	if pushed := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); pushed == raised {
+		t.Fatal("file release did not publish a version commit")
 	}
 }
 
@@ -187,7 +374,7 @@ func realBranchLookups(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := t.TempDir()
-	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\nls-remote*refs/heads/*) exec %q \"$@\" ;;\nesac\nexec %q \"$@\"\n", realGit, fakeGit)
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\n*ls-remote*refs/heads/*) exec %q \"$@\" ;;\nesac\nexec %q \"$@\"\n", realGit, fakeGit)
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
