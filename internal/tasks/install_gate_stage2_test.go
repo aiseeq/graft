@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	akitproc "github.com/aiseeq/akit/proc"
+
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -508,7 +510,7 @@ func TestCloneHeadCanceledAfterCloneStartsRemovesPartialClone(t *testing.T) {
 				cancel()
 				guard = time.AfterFunc(2*time.Second, func() {
 					close(guardKilled)
-					_ = cmd.Process.Kill()
+					_, _ = akitproc.StopChild(cmd.Process.Pid, 0, func() error { return cmd.Process.Kill() })
 				})
 			}, args...)
 		}
