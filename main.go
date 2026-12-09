@@ -709,6 +709,9 @@ func runTask(ctx context.Context, a *app.App, p *app.Project, name string, args 
 flags:
 	for len(args) > 0 && args[0] != "--" {
 		switch args[0] {
+		case "--heavy":
+			a.ForceHeavyTask = name
+			args = args[1:]
 		case "--past-load":
 			if len(args) < 2 || !validPastLoadReason(args[1]) {
 				return fmt.Errorf("%w: graft %s --past-load REASON [-- task args]", errUsage, name)
@@ -719,7 +722,7 @@ flags:
 		default:
 			break flags
 		}
-		if len(args) > 0 && args[0] != "--" && args[0] != "--past-load" && args[0] != "--no-cache" {
+		if len(args) > 0 && args[0] != "--" && args[0] != "--heavy" && args[0] != "--past-load" && args[0] != "--no-cache" {
 			break
 		}
 	}
@@ -1282,6 +1285,7 @@ func execCmd(ctx context.Context, a *app.App, args []string) error {
 		return err
 	}
 	opts.Local = local
+	opts.Class, opts.Form = execForm(args[1:])
 	return a.Exec(ctx, args[1:], opts)
 }
 

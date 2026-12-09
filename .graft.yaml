@@ -58,6 +58,7 @@ tasks:
       - sh: 'sh scripts/pilot-gate.sh "$PWD/bin" {args}'
   install:
     desc: install bin/graft into tools.bin_dir (a running graft keeps its file) once the gate of the pilot passes with the new binary
+    heavy: true
     usage: '[--no-pilot]'
     deps: [build, glint, test-scenarios]
     # The pilot is a project of the user's whose gate the new binary runs
@@ -142,6 +143,7 @@ tasks:
     run: [glint check ./...]
   all:
     desc: everything, before install
+    heavy: true
     # The gate itself, not only its task: go vet in every module and go fix
     # are steps of the gate, so a green all is a gate a commit passes.
     # GRAFT_MODULES_HOLD: a raise here would leave go.mod and go.sum dirty in

@@ -330,10 +330,12 @@ func TestRushServiceBuildDuringRush(t *testing.T) {
   prepare:
     run: [[touch, prepared.txt]]
   launch:
+    heavy: true
     deps: [prepare]
     lock: {name: launch, mode: write}
     run: [{service: start web}]
   relaunch:
+    heavy: true
     deps: [prepare]
     lock: {name: launch, mode: write}
     run: [{service: restart}]
@@ -552,9 +554,9 @@ func TestRushEntryPointsWaitBeforeLocks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newRushRepo(t, "gate:\n"+gateStep("ok")+
-				"tasks:\n  outer:\n    deps: [prepare]\n    lock: {name: outer, mode: write}\n    run: [{task: nested}]\n"+
+				"tasks:\n  outer:\n    heavy: true\n    deps: [prepare]\n    lock: {name: outer, mode: write}\n    run: [{task: nested}]\n"+
 				"  prepare:\n    run: [[touch, prepared.txt]]\n  nested:\n    heavy: true\n    run: [[touch, ran.txt]]\n"+
-				"  with-deps:\n    deps: [nested]\n    run: [[touch, prepared.txt]]\n")
+				"  with-deps:\n    heavy: true\n    deps: [nested]\n    run: [[touch, prepared.txt]]\n")
 			args := []string{"exec", "--heavy", "--", helperBin, "ok"}
 			var deployed string
 			var outside bool

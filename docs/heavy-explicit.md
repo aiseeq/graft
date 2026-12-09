@@ -1,6 +1,7 @@
 # Heavy work only on request; deploys check run records
 
 Decision asked: approve this design before any code. Three choices in it need an explicit yes:
+
 - C in section 1: past runs decide (p90 own time or CPU over 14 days, or 3 of the last 5 runs over the limit). An unmarked task heavy by them refuses at once and prints the explicit heavy form, and so does `graft exec` without `--heavy` by its program's history; a marked task light by them runs without the queue; the mark decides between 8 and 10 s and with fewer than 5 runs. This departs from the plan agreed before this design, where `graft stats` only reported a mismatch of the mark, and, in the band, from the rule that a run that fits in 10 s goes without the queue.
 - D in section 2: the rerun of a test that failed on the agent's own line of work gets a priority ticket past the CPU limits, one at a time. This is a standing permission for a narrow `--past-load` without the user's word in the session, which `--past-load` needs today.
 - B in section 3: the task cache (`cache: tree`) is extended to be the test cache that skips what changes do not touch, and deploys read it; prod requires a real run of every test, without the cache, on the exact tree. This departs from the agreed plan's base tree and diff and reaches the same outcome: a full run plus the affected tasks.
@@ -20,6 +21,7 @@ Outside this design: the commit gate, which is brought to the same 10 s limit by
 ## Why
 
 From graft's own journals on one shared machine over 16 days:
+
 - 98 tasks in 21 projects take more than 10 s by p90 and have no `heavy` mark: 91 by own time and 7 more by CPU alone. Agents ran 66 of them directly, 2522 times, and those runs took no queue ticket themselves.
 - Unmarked commands also waited for heavy work started inside them: the four most frequent, 771–1466 s by median.
 - 309 of 793 `graft exec` runs without `--heavy` took more than 10 s.
@@ -59,6 +61,7 @@ The history is a new small file per task and per `exec` form with own time and C
 ### The mark and the history
 
 Variants:
+
 - A. The project sets the mark; graft only reports a mismatch with lines in `graft stats` and at the end of the run. This is the plan agreed before this design. Cost by the measurement: the 98 unmarked tasks over the limit, 66 of them run directly 2522 times in 16 days, keep running without the queue until each project marks them, and nothing makes a project do so.
 - B. History alone decides and queues silently: a task over the limit waits for admission, a task under it does not, whatever the mark says. Rejected: the agent does not learn that its command is heavy. An agent's shell tool returns a command's output only when the command ends or after a timeout of about 2 minutes, so a start line does not reach the agent before it waits; the history is not visible before the run either.
 - C. History decides both ways outside the band, and the mark decides inside it. An unmarked task heavy by history refuses in under a second, exits with 1 and prints the explicit form; a marked task light by history runs without the queue; between 8 and 10 s or with fewer than 5 runs, as marked. Chosen.
@@ -66,6 +69,7 @@ Variants:
 Why C: the requirement sends a run over 10 s to the queue only on request, and lets a run that fits go without it. A refusal is the one answer that reaches the agent before any wait, and the explicit form is one flag; `graft exec` is refused by the same reasoning below. A leaves 2522 runs out of the queue for as long as the projects take. The band keeps a task near the limit from switching every week, and inside it the mark, which the project chose, is the fairest tie-break.
 
 Where C departs from what was agreed:
+
 - From the agreed plan (variant A): history changes admission instead of only reporting a mismatch.
 - From the rule that a run that fits in 10 s goes without the queue: a marked task with p90 between 8 and 10 s stays queued. The reason is the band above; the two marked tasks in it today have own time 9.9 s and CPU 9.97 s.
 
@@ -76,6 +80,7 @@ The explicit forms are `graft <task> --heavy`, a new flag for one run, and `heav
 History moves only the admission; the mark keeps what else it gives. A task run with `--heavy` but not marked runs its steps as before: no `{threads}` or `GOMAXPROCS` change, and no `remote_heavy` host, since a task nobody marked was never checked for running without the caller's variables. A marked task light by history keeps `{threads}` and `GOMAXPROCS` and runs here without admission.
 
 Cost by the measurement:
+
 - The 66 unmarked tasks run directly 2522 times in 16 days are refused until the project marks them or the agent adds `--heavy`, and then wait in the queue like other heavy work: about 8 minutes by median, and 93% of admissions waited.
 - 6 marked tasks have p90 own time and CPU under 10 s. Four of them, with 1564 runs in 16 days, fall under 8 s and leave the queue; the other two stay in the band and stay queued as marked.
 - The decision lives in this machine's history and not in the config; a new task follows its mark for its first 5 runs.
@@ -83,11 +88,13 @@ Cost by the measurement:
 ### `graft exec` without `--heavy`
 
 Variants:
+
 - A. A line at the end of the run and in `graft stats`. A line does not stop anyone: 309 of 793 such runs already took more than 10 s.
 - B. Refuse `graft exec` without `--heavy` by history. Chosen: the fix is one flag the agent types, and with it the command is explicit and queued.
 - C. Queue it by history, as variant B for tasks. Rejected: the agent does not see it, and `--heavy` also moves a command to the host, where it sees none of the caller's variables, so doing that silently would change what the command does.
 
 Whose history decides:
+
 - The class of the command, on the whole machine: the program and its subcommand (`go test`, `npm run`, `cargo build`), with launchers such as `npx` taken off, and for `sh -c` and `bash -c` the same taken from the script. A class with at least 5 runs and p90 over the limit is refused.
 - Known test and build runners (`go test`, `go build`, `go vet`, `playwright test`, `jest`) are heavy before any history.
 - Either is overruled by the exact form in this repository when it is light by history: at least 5 runs, p90 under 8 s. The form is the class plus the arguments that are not flags (packages, paths, spec files) and the names of test-selecting flags (`-run`, `--grep`) without their values. Its runs with `--heavy --local` build that history; runs on the host give it none.
@@ -97,6 +104,7 @@ Whose history decides:
 By the measurement (447 `exec` runs without `--heavy` and without a nested graft over 16 days, replayed in order): the rule refuses 87–96 of the 118 runs over 10 s (74–81%), and 18–25% of the 329 runs of 10 s or less, depending on how the class is parsed from the command line. Those wait in the queue until their form has five light runs; a form that cannot go to the host builds that history only through `--heavy --local`, that is five times through the queue, about 8 minutes by median each. Narrower rules catch less: by the exact form alone 22 of 118 (19%), since 69 of 74 slow forms appeared fewer than 5 times; by program and subcommand per repository 55 of 118 (47%).
 
 What follows from it:
+
 - A single test run with `go test -run X ./api` is a new form of a runner and needs `--heavy` until it has its own light history. By the measurement single-test `exec --heavy` runs took 8 s by median and 20 s by p90.
 - `-run .` does not escape: it is a runner and builds its own slow history.
 - A rerun of a recorded failure goes through its task's `rerun` template and the priority ticket of section 2.
@@ -113,11 +121,13 @@ What follows from it:
 ### A light command does not start heavy work
 
 Variants:
+
 - A. A light command whose heavy dependency misses its cache refuses and prints the commands to run. Chosen.
 - B. A light command that needs heavy work becomes heavy itself and queues with a warning. Rejected: the agent learns it from a line that does not reach it before the wait, as above.
 - C. A 10 s deadline: a light command that misses it is stopped or queued. Rejected: it breaks finished work and depends on the load.
 
 Rules:
+
 1. If a dependency or nested task of a light command is heavy, a cache hit (`cache: tree`) skips it, as today. On a miss the command refuses before its first step, runs nothing and exits with 1, and prints both ways on:
    ```
    graft: refused: check is light; its dep test is heavy and has no pass on this tree. Run it explicitly, then check again:
@@ -135,6 +145,7 @@ Queueing the parent silently in the cases of rule 2 is rejected, so that the onl
 `graft deploy` is neither light nor heavy. A graft its script starts waits for admission as today, with the deploy's priority (priority admissions waited in 27% of cases, 30 s by median), and neither rule 3 nor a missing mark refuses it. Which dependencies a deploy runs is in sections 4 and 5.
 
 Risks and workarounds:
+
 - Mark everything heavy so nothing refuses: a marked task light by history still runs without the queue; only the band and new tasks follow the mark.
 - Wrap the command in `graft exec` without `--heavy`: refused by its class.
 - A project breaks on update: a script that calls an unmarked task heavy by history, outside a deploy and outside admitted heavy work, stops with a refusal. That includes the 5 tasks whose own steps are light but whose dependencies are heavy, since their own time includes the dependencies. Slice 1 (lines only) is released before slice 2, so that projects can set marks by the lines a release ahead.
@@ -147,11 +158,13 @@ Cost: slice 1 is small (a journal line, the report, a line at the end, the per-t
 ### What a queued command prints
 
 Variants:
+
 - A. How much work is ahead: tickets ahead, the sum of their expected work by medians, and how many heavy commands run now. Chosen.
 - B. A forecast of the wait from history. Rejected as the headline: admission follows the machine's load rather than the queue alone, so a forecast errs both ways, and a false number is worse than an honest sum.
 - C. Nothing; look at `graft locks`. Rejected: the agent that started the command has to see it itself.
 
 Lines:
+
 - On entering: `graft: test: heavy, ~1m14s by median (p90 3m15s) without waits; queue: 7 ahead (~23m of their work by medians, 2 unknown), 3 heavy commands running`.
 - Once a minute while waiting: `graft: test: queued, 3rd of 9, 4m waited; ahead ~8m of work`.
 - Admitted at once: only the first part, that the command is heavy and how long it usually takes.
@@ -163,18 +176,21 @@ The caller sees nested waits too: the parent reads its children's tickets and sh
 ### Single runs
 
 The measurement over 16 days:
+
 - `graft exec --heavy` running one test: 36 309 runs, 34% waited. Those that waited for the host: 3 s by median, 27 s by p90. Those that waited here (14% of all): 478 s by median, 1800 s by p90; over the last 7 days 633 s by median.
 - `graft <task> -- args` running one test: 740 runs, 81% waited; those that waited, 602 s by median and 2332 s by p90, and over the last 7 days 1102 s by median. Almost all waited here (583), because such tasks are bound to this machine: a playwright report, a test database. The work itself takes 8 s for `exec` and 20 s for a task by median, 20 s and 48 s by p90.
 
 So the first command section 6 prints, a rerun of X alone, avoids the whole pipeline but still waits in the queue: 10 minutes by median over 16 days and 18 over the last 7 among the runs that waited (81% of runs waited over 16 days, 72% over the last 7), and every round of "fix, rerun X" pays that again.
 
 Variants:
+
 - A. Nothing new: a single run waits in the common queue with the estimate above. Cost: no code; running X alone already avoids the whole pipeline, and each fix round of a bound test keeps that wait.
 - B. The host where possible. Under `remote_heavy` with `when: always` this is already the case for `graft exec --heavy` and heavy tasks without bound steps, and they wait 3 s by median. Its limits: a task bound to this machine (a playwright report, a test database, a local stack, install or docker steps) cannot go; the host is waited for at most 3 minutes, after which the run joins the queue here; the host has no network and sees none of the caller's variables. Moving more tasks there is project work, such as browsers and a test database on the host. It does not reach the 583 bound single runs, which are the ones that wait.
 - C. A priority ticket for every run with arguments. Priority admission already exists (deploys, `--past-load`), so the cost is only the rule of who gets it. Its risks: any run with arguments qualifies, `-run .` included, and a stream of priority admissions once filled the machine so that the head of the ordinary queue waited about 3 hours (an earlier incident, outside this measurement).
 - D. A priority ticket only for the rerun of a recorded failure on the agent's own line of work, one at a time. Chosen.
 
 D in detail:
+
 - graft gives the priority ticket only when the arguments are the task's `rerun` template filled with tests that failed in the task's last failed record on the agent's own line, at most five of them (section 6). The own line is a record on the same tree, or a record of a clean tree whose HEAD is an ancestor of this HEAD; a record of a dirty tree counts only in the same worktree, since its HEAD is often the trunk commit every branch starts from. A failure recorded in another worktree on an unrelated branch does not qualify. graft knows the arguments before the start, so `-run .` does not qualify.
 - It is the existing priority ticket, not a new kind of slot: like `--past-load`, it skips the load average, runnable, live-reservation and forecast checks, and quiet mode, disk freeze, IO pressure, writeback limits and memory pressure while swapping still block it.
 - Priority tickets stay first in, first out among themselves, so a rerun waits behind a deploy's priority ticket that is already queued, as `--past-load` does today.
@@ -190,6 +206,7 @@ Cost: the queue estimate is medium (ticket metadata, two lines, `graft locks`). 
 ## 3. Run records: the task cache, extended
 
 The question behind this section: can a test cache skip, by itself, the tests that the changes do not touch? graft has such a cache already, `cache: tree`: a task whose key (the content of its `cache.paths`, its definition, inputs and the graft version) matches a kept pass is skipped. As it is, it does not serve deploys:
+
 - its key includes the graft version, so every graft release voids every pass and a deploy would need a new full run;
 - it keeps one pass per key and no failures, while section 6 needs failures and section 4 needs every run;
 - a file that no task lists in `cache.paths` changes no key, so a new folder nobody declared skips the tests silently;
@@ -207,6 +224,7 @@ Why B: it is the cache that skips what changes do not touch, and the deploy read
 ### The record
 
 Every real run of a task in `verify.full`, or of a task with `cache: tree` and `tests:`, writes one: typed by an agent, nested in a deploy script, or inside the gate, and with `--no-cache` too, which skips nothing but still records what it ran. A cache hit writes no record. Fields:
+
 - task, time, run, host;
 - the key (below), and the whole-tree content: the content of the whole work tree, dirty or not, with the version masked; by it prod recognizes exactly the same tree;
 - HEAD and whether the tree was dirty, for output and for the own line of section 2;
@@ -226,6 +244,7 @@ Inside the gate, a task's record has the same key as a direct run of it; the gat
 ### The key of a checking task
 
 For a task in `verify.full` the `cache: tree` key changes in four ways:
+
 - the graft version is left out;
 - the content of `verify.all` paths, and of files that no task of `verify.full` lists in `cache.paths` and that are not in `verify.none`, is added: a new folder that nobody declared causes a full run rather than tests silently skipped. A task without `cache.paths` lists nothing for this rule, so it does not take that net away from the others;
 - the config's `verify` section is added;
@@ -236,6 +255,7 @@ Cost: the ids of unchanged tracked files come from the git index, and only chang
 ### The stack
 
 A stack id that only names the running image says nothing about the tree it was built from: an agent in tree Y running `e2e` against a stack built from tree Z would record a pass on Y with Z's image, and a deploy of Y would ship Z. So the stack is tied to the tree:
+
 - `verify.stack.id` prints the label of the tree inputs the running stack was built from; the project's build sets that label. A rebuild from the same tree keeps the id.
 - `verify.stack.check` exits with 0 only if the running stack was built from this tree. A task of `verify.stack.tasks` runs it at the start and again before writing its record. If it fails at the start, the run goes on for debugging with a line that it will not count and the command that rebuilds the stack. A record is written only if both checks passed with the same id; if the final check fails, no record is written at all, neither pass nor fail, and the run ends with a line `stack changed during the run; not recorded`, so a test broken by a rebuild under it does not become a failure of the tree.
 - `verify.stack.tasks` without `id` and `check` is a config error. The section is new, so no existing config breaks, and without the check a pass on a stack from another tree would be written again.
@@ -253,10 +273,12 @@ Cost: the check runs at the start and end of each stack task and at each deploy,
 A target with `verify: full` requires every task of `verify.full` to have a `pass` record of a full run, without arguments and not a cache hit, on the deployed tree's whole-tree content. For stack tasks, prod compares the stack id in those records with the label of the image the target ships, which the target's `stack` command prints, rather than with the local stack: prod may ship an image already on another environment, and the local stack is rebuilt many times a day without bearing on it. A target without `stack` uses the local stack check. The masked version does not get in the way: tests on a dirty tree and then `graft commit` raising the version give the same content. Otherwise `graft deploy check prod` and `graft deploy prod` refuse, name the missing tasks and print `graft <task> --no-cache` for each; heavy dependencies of the target are not run by the deploy. A record counts for as long as it is kept, 30 days: the same tree is the same code.
 
 How the full run is declared:
+
 - A. A list of tasks, `verify.full`. Chosen: records and paths are per task, and the list says directly what is checked.
 - B. One task (`full: test-all`) whose graph is the full run. Rejected: the graph pulls in builds and helper tasks without test reports, and passing the graph as a whole takes one run even when parts have already passed on this tree. A `test-all` task stays a handy command for the agent.
 
 What to require:
+
 - A. A real full run on the exact tree. Chosen.
 - B. A sum of parts, as for the test deploy. Rejected: prod needs every test run on the code that ships, and parts proven on different trees do not show that.
 - C. A full run no older than N hours. Rejected: age says nothing about the code, and repeating it on the same tree is extra load.
@@ -268,6 +290,7 @@ The list must be complete. `graft check` prints a line for each task with `tests
 A `flaky` test, one that passed on a retry inside the run, counts as a failure for prod: the runner retries only the failed test and reports the run green, so the failure disappears from the result. A second full run on the same tree is different: every test runs again, the agent starts it on purpose, and the first failure stays in the records, so it counts, and the prod check names it, `e2e failed on this tree before it passed (1 of 2 full runs)`, without refusing. Measured over 15 days of `tests.jsonl`: 5176 full runs, none with a `flaky` test (go tests do not retry, and the checked playwright config retries only under CI); 306 of them failed (5.9%). Of 285 trees whose first full run of a task failed, 10 passed on a later full run of the same tree. A project's own runner that retries a failed stage writes a fail and then a pass of that task: that counts as a second full run, and prod passes with the line above.
 
 Risks and workarounds:
+
 - A full run, then a rebase on a fresh trunk: the tree differs, refused. That is the intent: the full run is made on the tree that goes to prod.
 - A full run with arguments, or narrowed through the environment: partial, it does not count.
 - A full run on a stack built from another tree: no pass is written, refused.
@@ -278,6 +301,7 @@ Cost: small on top of section 3, plus the real full run per prod tree named abov
 ## 5. Test deploy: `verify: affected`
 
 Before dependencies and the script, graft runs the stack check, takes the stack lock, computes for every task of `verify.full` the key on the deployed tree and looks up the newest record with it:
+
 - `pass`: the task is proven; graft prints where it passed, `unit: passed on 3f2a1c9 2h ago; changes since touch none of its paths`;
 - `fail` or no record: the deploy refuses and prints the commands, failed tests first (section 6), then the missing tasks.
 
@@ -286,6 +310,7 @@ As for prod, the deploy does not run the heavy dependencies of the target, and l
 A target without `verify` works as today, and nothing refuses. Turning it on is the project's decision and does not wait for the script: while the script still runs the tests, the check before it refuses an unproven tree, and on a proven one the script runs the affected tests a second time. That double run lasts until the project moves the tests out of the script.
 
 Risks and workarounds:
+
 - Paths declared incompletely: a test is not rerun although the change touched it. The full run before prod catches it (section 4); on the test environment the breakage shows as it does today. Files nobody lists go into every task, and only an explicit `verify.none` frees them.
 - An edit of `verify` (dropping a task from `full`, adding to `none`) shows in the commit diff, and the keys of all checking tasks change with the section.
 - External state (the database schema of an environment, a service) is not in the key, as in the cache; what matters the project names in `cache.commands` and `cache.files`.
@@ -295,6 +320,7 @@ Cost: a large slice (the cache extension, config, deploy, `graft verify`); on a 
 ## 6. After a failure on X
 
 Records keep the failed tests. If task T failed on tests F on the agent's own line (section 2) and has not passed on this tree, the deploy's refusal and `graft deploy check` print, in order:
+
 1. A run of each test of F alone (at most five; the rest as a number), by T's `rerun` template. It gets the rerun priority ticket (section 2) instead of waiting in the common queue.
 2. The whole task: `graft T`.
 3. The other missing tasks.
@@ -373,6 +399,7 @@ New commands and flags: `graft <task> --heavy`; `graft verify [--full]`, read-on
 7. The queue estimate: ticket metadata, the entry and waiting lines, the nested wait in the parent's output, `graft locks` for the whole queue.
 
 Why this order:
+
 - Slices 1 and 2 come first because every later slice relies on knowing what is heavy, and slice 1 gives projects a release to fix marks before anything refuses.
 - The stack check is in slice 3 and not with the deploys, because a record written on a stack from another tree would later prove the wrong tree.
 - Fast feedback on a fix is slice 4, the earliest it can be: the rerun ticket is given only for a recorded failure, so it needs the records of slice 3. Building it earlier on the test journal would mean a second source of failures to replace later.

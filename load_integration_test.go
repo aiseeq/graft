@@ -163,6 +163,7 @@ tasks:
   light:
     run: ` + step("light") + `
   underlight:
+    heavy: true
     run: ` + inner("ownflags") + `
   underheavy:
     heavy: true
@@ -270,12 +271,10 @@ tasks:
 	}
 }
 
-// TestHeavyTaskWaitIsRecorded: the wait for the load is on the task's stats
-// line and in the report's wait columns, the outer task holding its inner
-// task's wait.
-func TestHeavyTaskWaitIsRecorded(t *testing.T) {
+// A heavy parent takes one admission for its nested heavy dependencies.
+func TestHeavyParentAdmissionCoversNestedHeavyTask(t *testing.T) {
 	f := newRepo(t, map[string]string{
-		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n  outer:\n    deps: [build]\n    run: [" + helperStep("ok") + "]\n  build:\n    heavy: true\n    deps: [prep]\n    run: [" + helperStep("ok") + "]\n  prep:\n    run: [" + helperStep("ok") + "]\n",
+		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n  outer:\n    heavy: true\n    deps: [build]\n    run: [" + helperStep("ok") + "]\n  build:\n    heavy: true\n    deps: [prep]\n    run: [" + helperStep("ok") + "]\n  prep:\n    run: [" + helperStep("ok") + "]\n",
 	})
 	proc := t.TempDir()
 	cfgDir, cache := t.TempDir(), t.TempDir()
@@ -303,12 +302,12 @@ func TestHeavyTaskWaitIsRecorded(t *testing.T) {
 		}
 	}
 	// It waited at least the poll after it said so.
-	if waits["build"] < 0.02 || waits["prep"] != 0 || waits["outer"] < waits["build"] {
+	if waits["outer"] < 0.02 || waits["build"] != 0 || waits["prep"] != 0 {
 		t.Errorf("waits: %v", waits)
 	}
 	// The wait is told by why, the load most of it, none of it settling,
 	// which comes after the start; the outer task holds the same.
-	if why["build"]["load"] < 0.02 || why["build"]["settle"] != 0 || why["prep"] != nil || why["outer"]["load"] != why["build"]["load"] {
+	if why["outer"]["load"] < 0.02 || why["build"] != nil || why["prep"] != nil {
 		t.Errorf("wait_why: %v", why)
 	}
 	if out := f.mustGraft("stats"); !strings.Contains(out, "WAIT WHY") || !strings.Contains(out, "load ") {

@@ -76,7 +76,7 @@ func TestNestedGraftWaitCountsInParent(t *testing.T) {
 }
 
 func TestParallelNestedGraftWaitUnion(t *testing.T) {
-	script := graftBin + " work & " + graftBin + " work & wait"
+	script := graftBin + " work --heavy & " + graftBin + " work --heavy & wait"
 	config := "schema: 1\nversion: {mode: none}\ntasks:\n" +
 		"  outer:\n    run:\n      - sh: " + yamlQuote(script) + "\n" +
 		"  work:\n    heavy: true\n    run: [" + helperStep("ok") + "]\n"

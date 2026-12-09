@@ -120,6 +120,9 @@ const shellScriptDepth = 4
 // script the first segment that is not shell setup. A script with nothing
 // else is sh.
 func execWords(argv []string, depth int) []string {
+	if len(argv) >= 2 && filepath.Base(argv[0]) == "command" && argv[1] == "-v" {
+		return []string{"command", "-v"}
+	}
 	words := stripCommandPrefixes(argv)
 	if len(words) == 0 {
 		return nil
@@ -128,16 +131,95 @@ func execWords(argv []string, depth int) []string {
 	if !ok || depth >= shellScriptDepth {
 		return stripExecLaunchers(words)
 	}
+	args := shellPositionals(words)
+	script = expandShellPositionals(script, args)
+	var first []string
+	preferRunner := false
 	for _, segment := range shellSegments(script) {
 		segment = stripCommandPrefixes(dropRedirections(segment))
+		for len(segment) > 1 && shellSetup[segment[0]] && (segment[0] == "then" || segment[0] == "else" || segment[0] == "do") {
+			segment = segment[1:]
+		}
 		if len(segment) == 0 || shellSetup[segment[0]] {
 			continue
 		}
-		if words := execWords(segment, depth+1); len(words) > 0 {
-			return words
+		if command := execWords(segment, depth+1); len(command) > 0 {
+			if first == nil {
+				first = command
+				preferRunner = filepath.Base(command[0]) == "printf"
+			}
+			if preferRunner && knownRunner(command) {
+				return command
+			}
 		}
 	}
+	if first != nil {
+		return first
+	}
 	return []string{"sh"}
+}
+
+func shellPositionals(words []string) []string {
+	_, ok := shellScript(words)
+	if !ok {
+		return nil
+	}
+	i := 1
+	for ; i < len(words); i++ {
+		w := words[i]
+		if w == "--" || w == "-" || !strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "+") {
+			break
+		}
+		if strings.ContainsRune(w[1:], 'c') {
+			break
+		}
+	}
+	i++ // script
+	if i >= len(words) {
+		return nil
+	}
+	i++ // shell's $0
+	if i < len(words) {
+		i++
+	}
+	return words[i:]
+}
+
+var shellPositionalRE = regexp.MustCompile(`\$([1-9][0-9]*)`)
+
+func expandShellPositionals(script string, args []string) string {
+	return shellPositionalRE.ReplaceAllStringFunc(script, func(ref string) string {
+		n, ok := shellPositionalIndex(ref)
+		if !ok {
+			return ref
+		}
+		if n > 0 && n <= len(args) {
+			return args[n-1]
+		}
+		return ref
+	})
+}
+
+func shellPositionalIndex(ref string) (int, bool) {
+	const maxInt = int(^uint(0) >> 1)
+	n := 0
+	for _, digit := range ref[1:] {
+		d := int(digit - '0')
+		if d < 0 || d > 9 || n > (maxInt-d)/10 {
+			return 0, false
+		}
+		n = n*10 + d
+	}
+	return n, true
+}
+
+func knownRunner(words []string) bool {
+	if len(words) == 0 {
+		return false
+	}
+	program := filepath.Base(words[0])
+	words = dropGoChdir(program, words)
+	return program == "jest" || program == "go" && len(words) > 1 && strings.Contains(" test build vet ", " "+words[1]+" ") || program == "playwright" && len(words) > 1 && words[1] == "test"
 }
 
 // redirection is a shell redirection word: its operator, with the target
@@ -163,7 +245,7 @@ func dropRedirections(words []string) []string {
 
 // shellSetup are the commands of a script segment that prepare the shell and
 // do no work of their own.
-var shellSetup = map[string]bool{"cd": true, "set": true, "unset": true, "export": true, "true": true, ":": true}
+var shellSetup = map[string]bool{"cd": true, "set": true, "unset": true, "export": true, "true": true, ":": true, "if": true, "then": true, "elif": true, "else": true, "fi": true, "for": true, "while": true, "do": true, "done": true}
 
 // shellScript returns the script of sh -c or bash -c, with the shell's own
 // options before it (-e, -l, -o pipefail, --login) taken off.
@@ -325,7 +407,7 @@ func stripCommandPrefixes(words []string) []string {
 		case "command":
 			words = skipOptions(words[1:], nil)
 		case "stdbuf":
-			words = skipOptions(words[1:], map[string]bool{"-i": true, "-o": true, "-e": true})
+			words = skipOptions(words[1:], map[string]bool{"-i": true, "-o": true, "-e": true, "--input": true, "--output": true, "--error": true})
 		case "nohup":
 			words = skipOptions(words[1:], nil)
 		default:

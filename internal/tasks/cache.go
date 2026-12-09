@@ -70,6 +70,24 @@ func (r *Runner) cached(ctx context.Context, name string, args []string) (key st
 	return key, true, nil
 }
 
+// cacheProbe checks whether a task could be skipped without reporting or
+// recording a cache hit. Admission checks use it before the task starts.
+func (r *Runner) cacheProbe(ctx context.Context, name string, args []string, t *config.Task) (bool, error) {
+	if t == nil || t.Cache == nil || r.NoCache || hasInstallInGraph(r.Config, name) {
+		return false, nil
+	}
+	key, _, err := r.cacheKey(ctx, name, args)
+	if err != nil {
+		return false, err
+	}
+	dir, err := taskcache.Dir()
+	if err != nil {
+		return false, err
+	}
+	_, hit, err := taskcache.Lookup(dir, key)
+	return hit, err
+}
+
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
 // keep stores the pass of a task run with its costs, unless what the key

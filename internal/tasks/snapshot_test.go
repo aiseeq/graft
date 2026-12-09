@@ -547,6 +547,7 @@ func TestInstallThenTreeTaskGoesToHostAgain(t *testing.T) {
     run:
       - sh: 'test ! -e /dev/fd/3 && pwd > ROOT.probe'
   all:
+    heavy: true
     deps: [install, probe]
 remote_heavy:
   host: hostA

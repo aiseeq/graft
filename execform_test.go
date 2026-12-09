@@ -106,7 +106,11 @@ func TestExecForm(t *testing.T) {
 		{[]string{"sh", "-c", "cd /srv/projectA >/dev/null 2>&1 && go test ./x"}, "go test", "go test ./x"},
 		{[]string{"sh", "-c", "cd '/srv/a;b' && go test ./x"}, "go test", "go test ./x"},
 		{[]string{"sh", "-c", "cd \"/srv/a|b\" && go test ./x"}, "go test", "go test ./x"},
-		{[]string{"bash", "-c", wrapperScript, "bash", "label", "go test ./x", "out.log"}, "printf", "printf %s\\n $1"},
+		{[]string{"bash", "-c", wrapperScript, "bash", "label", "go test ./x", "out.log"}, "go test", "go test ./x"},
+		{[]string{"bash", "-c", "cd x && go test ./x"}, "go test", "go test ./x"},
+		{[]string{"command", "-v", "go"}, "command", "command"},
+		{[]string{"stdbuf", "--output", "L", "go", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"./time", "go", "test", "./x"}, "go test", "go test ./x"},
 	} {
 		class, form := execForm(tc.argv)
 		if class != tc.class || form != tc.form {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os/exec"
 	"strings"
@@ -11,9 +12,12 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/proc"
+	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/tasks"
+	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
 // Exec runs argv in the directory graft started in, a command that is not a
@@ -27,6 +31,10 @@ import (
 // ExitNotFound), so a caller tells them from the command's.
 func (a *App) Exec(ctx context.Context, argv []string, opts ExecOptions) error {
 	err := a.exec(ctx, argv, opts)
+	var codeErr *ExitCodeError
+	if errors.As(err, &codeErr) {
+		return err
+	}
 	var cmdErr *tasks.CommandError
 	var exit *exec.ExitError
 	switch {
@@ -82,40 +90,23 @@ type ExecOptions struct {
 	MemoryMax string
 	// MemoryHigh limits reclaimable page cache for this heavy command.
 	MemoryHigh string
+	Class      string
+	Form       string
 }
 
 func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 	heavy := opts.Heavy
-	root := a.Dir
-	cfg := &config.Config{}
-	repo, err := gitx.Open(a.Dir)
-	switch {
-	case err == nil:
-		root = repo.Root
-		// A heavy command goes where the project sends heavy work.
-		if heavy || opts.TestDB {
-			if cfg, err = projectConfig(root); err != nil {
-				return err
-			}
-			if err := a.requireGraft(cfg); err != nil {
-				return err
-			}
-		} else {
-			// A light command keeps no project setting but its limits, so its
-			// over-limit line and graft stats judge the run alike.
-			project, err := config.Load(root)
-			switch {
-			case err == nil:
-				cfg.Limits = project.Limits
-			case !errors.Is(err, config.ErrNotFound):
-				fmt.Fprintf(a.Stderr, "graft: exec: %v; the run's limits are the user's\n", err)
-			}
-		}
-	case !errors.Is(err, gitx.ErrNotRepo):
+	root, cfg, repo, err := a.execProject(opts)
+	if err != nil {
 		return err
 	}
 	if opts.TestDB && cfg.TestDB == nil {
 		return errors.New("exec --test-db: the config has no test_db section")
+	}
+	if !heavy && repo != nil && opts.Class != "" && opts.Form != "" {
+		if err := refuseHeavyExec(opts, repo.CommonDir, argv, a.Stderr); err != nil {
+			return err
+		}
 	}
 	localWarning, err := tasks.LocalExecWarning(cfg, opts.Local, argv)
 	if err != nil {
@@ -128,10 +119,51 @@ func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 	defer r.Close()
 	r.ExecLocalWarning = localWarning != ""
 	r.NoTree = repo == nil
-	if opts.TestDB {
-		repo, err := gitx.Open(root)
+	if err := a.configureExecRunner(r, repo, cfg, opts); err != nil {
+		return err
+	}
+	return r.Exec(ctx, a.Dir, argv, heavy, opts.TestDB)
+}
+
+func (a *App) execProject(opts ExecOptions) (string, *config.Config, *gitx.Repo, error) {
+	root, cfg := a.Dir, &config.Config{}
+	repo, err := gitx.Open(a.Dir)
+	if errors.Is(err, gitx.ErrNotRepo) {
+		return root, cfg, nil, nil
+	}
+	if err != nil {
+		return "", nil, nil, err
+	}
+	root = repo.Root
+	if opts.Heavy || opts.TestDB {
+		cfg, err = projectConfig(root)
 		if err != nil {
-			return err
+			return "", nil, nil, err
+		}
+		if err := a.requireGraft(cfg); err != nil {
+			return "", nil, nil, err
+		}
+		return root, cfg, repo, nil
+	}
+	// A light command keeps no project setting but its limits, so its
+	// over-limit line and graft stats judge the run alike.
+	project, err := config.Load(root)
+	if err == nil {
+		cfg.Limits = project.Limits
+	} else if !errors.Is(err, config.ErrNotFound) {
+		fmt.Fprintf(a.Stderr, "graft: exec: %v; the run's limits are the user's\n", err)
+	}
+	return root, cfg, repo, nil
+}
+
+func (a *App) configureExecRunner(r *tasks.Runner, repo *gitx.Repo, cfg *config.Config, opts ExecOptions) error {
+	if opts.TestDB {
+		if repo == nil {
+			var err error
+			repo, err = gitx.Open(a.Dir)
+			if err != nil {
+				return err
+			}
 		}
 		// The command's stdout is its own (go test -json): bringing the
 		// database up, migrations too, reports to stderr.
@@ -146,14 +178,50 @@ func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 	r.PastLoad = opts.PastLoad
 	r.ExecMemoryMax = opts.MemoryMax
 	r.ExecMemoryHigh = opts.MemoryHigh
-	if opts.Settle > 0 {
-		lockPath, err := tasks.LoadSettleLock()
-		if err != nil {
-			return err
-		}
-		r.ExecSettleLock, r.ExecSettle = lockPath, opts.Settle
+	if opts.Settle <= 0 {
+		return nil
 	}
-	return r.Exec(ctx, a.Dir, argv, heavy, opts.TestDB)
+	lockPath, err := tasks.LoadSettleLock()
+	if err != nil {
+		return err
+	}
+	r.ExecSettleLock, r.ExecSettle = lockPath, opts.Settle
+	return nil
+}
+
+func refuseHeavyExec(opts ExecOptions, repo string, argv []string, stderr io.Writer) error {
+	path, err := stats.Path()
+	if err != nil {
+		fmt.Fprintf(stderr, "graft: exec history unavailable: %v\n", err)
+		return nil
+	}
+	limit := userconfig.DefaultLimits.Light
+	if user, _, loadErr := userconfig.Load(); loadErr == nil {
+		limit = user.Limits.Light
+	}
+	classRows, err := stats.LoadHeavyHistory(path, "exec", repo+"\x00"+opts.Class, time.Now())
+	if err != nil {
+		fmt.Fprintf(stderr, "graft: exec class history unavailable for %s: %v\n", opts.Class, err)
+		return nil
+	}
+	formRows, err := stats.LoadHeavyHistory(path, "exec", repo+"\x00"+opts.Class+"\x00"+opts.Form, time.Now())
+	if err != nil {
+		fmt.Fprintf(stderr, "graft: exec form history unavailable for %s: %v\n", opts.Form, err)
+		return nil
+	}
+	classRows, formRows = stats.LocalHeavySamples(classRows), stats.LocalHeavySamples(formRows)
+	classOwn, classCPU, classN := stats.HeavyHistoryP90(classRows)
+	formOwn, formCPU, formN := stats.HeavyHistoryP90(formRows)
+	known := map[string]bool{"go test": true, "go build": true, "go vet": true, "playwright test": true, "jest": true}[opts.Class]
+	heavy := known || classN >= 5 && (classOwn > limit.Seconds() || classCPU > limit.Seconds())
+	if formN >= 5 && formOwn < .8*limit.Seconds() && formCPU < .8*limit.Seconds() {
+		heavy = false
+	}
+	if !heavy {
+		return nil
+	}
+	command := envs.QuoteArgs(argv)
+	return &ExitCodeError{Code: 1, Err: fmt.Errorf("graft: refused: exec %q is a %s run, heavy until this form has a light history here; run it as graft exec --heavy -- %s, or run it as graft exec --heavy --local -- %s to keep it here, for what only this machine has", opts.Form, opts.Class, command, command)}
 }
 
 // projectConfig is the work tree's config, an empty one when it has none:

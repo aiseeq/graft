@@ -93,6 +93,23 @@ func LocalHeavySamples(rows []HeavySample) []HeavySample {
 	return local
 }
 
+// HeavyHistoryP90 returns the 90th percentile of own time and CPU time, and
+// the number of samples. The input is not modified.
+func HeavyHistoryP90(rows []HeavySample) (own, cpu float64, count int) {
+	if len(rows) == 0 {
+		return 0, 0, 0
+	}
+	values, cpus := make([]float64, 0, len(rows)), make([]float64, 0, len(rows))
+	for _, row := range rows {
+		values = append(values, row.OwnS)
+		cpus = append(cpus, row.CPUS)
+	}
+	sort.Float64s(values)
+	sort.Float64s(cpus)
+	i := max(0, (len(values)*90+99)/100-1)
+	return values[i], cpus[i], len(rows)
+}
+
 // LoadHeavyHistory reads the unexpired samples for a key.
 func LoadHeavyHistory(statsPath, kind, key string, now time.Time) ([]HeavySample, error) {
 	path := HeavyHistoryPath(statsPath, kind, key)

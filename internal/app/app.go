@@ -22,6 +22,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/services"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/tasks"
+	"github.com/aiseeq/graft/v2/internal/userconfig"
 	"github.com/aiseeq/graft/v2/internal/version"
 )
 
@@ -36,10 +37,11 @@ type App struct {
 	// PastLoad is a one-run reference to the user's explicit CPU-load override.
 	PastLoad string
 	// NoCacheEnv is GRAFT_NO_CACHE as main reads it: the same for every run.
-	NoCacheEnv bool
-	Stdin      io.Reader
-	Stdout     io.Writer
-	Stderr     io.Writer
+	NoCacheEnv     bool
+	ForceHeavyTask string
+	Stdin          io.Reader
+	Stdout         io.Writer
+	Stderr         io.Writer
 	// Command is the graft command being run (commit, gate, deploy, ...):
 	// the stats record tasks as run under it. Empty for graft <task>.
 	Command    string
@@ -180,6 +182,14 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 	r := a.newRunner(repo.Root, cfg)
 	r.GraftVersion = a.ToolVersion
 	r.NoCache = a.NoCache || a.NoCacheEnv
+	r.ForceHeavyTask = a.ForceHeavyTask
+	if path, err := stats.Path(); err == nil {
+		r.HeavyHistoryPath = path
+		r.HeavyHistoryKeyPrefix = repo.CommonDir
+	}
+	if user, _, err := userconfig.Load(); err == nil {
+		r.LightLimit = user.Limits.Light
+	}
 	r.Repo, r.LockDir = repo, lockDir(repo)
 	r.InstallGate = func(ctx context.Context) error {
 		if err := a.raiseModulesBeforeGate(ctx, repo, cfg, false); err != nil {
