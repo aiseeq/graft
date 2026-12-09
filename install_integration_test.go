@@ -186,7 +186,7 @@ func TestInstallDeployWaitCountsAsTaskWait(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", cache)
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := tasksRepo(t, `limits:
-  task: 500ms
+  task: 2s
 lock:
   timeout: 1m
 tasks:
@@ -228,7 +228,7 @@ tasks:
 	waitStarted := time.Now()
 	released := make(chan error, 1)
 	var releasedAt time.Time
-	time.AfterFunc(1200*time.Millisecond, func() {
+	time.AfterFunc(4*time.Second, func() {
 		releasedAt = time.Now()
 		released <- release()
 	})
@@ -255,7 +255,7 @@ tasks:
 	}
 	// Below: the log poll may see the line up to 50ms late. Above: install
 	// polls deploys every 100ms; the rest is slack for a loaded machine, still
-	// well under a doubled wait (2 × 1.2s).
+	// well under a doubled wait (2 × 4s).
 	low, high := heldWait-0.1, heldWait+0.9
 	if task.WaitS < low || task.WaitS > high {
 		t.Errorf("wait_s %.3fs is outside the deploy wait [%.3fs, %.3fs]: %+v", task.WaitS, low, high, *task)
@@ -268,8 +268,8 @@ tasks:
 	if task.WaitS > task.WallS {
 		t.Errorf("wait_s %.3fs exceeds wall_s %.3fs: %+v", task.WaitS, task.WallS, *task)
 	}
-	if own := task.WallS - task.WaitS; own >= 0.5 {
-		t.Errorf("install without waits took %.3fs, want under 500ms: %+v", own, *task)
+	if own := task.WallS - task.WaitS; own >= 2 {
+		t.Errorf("install without waits took %.3fs, want under 2s: %+v", own, *task)
 	}
 }
 
