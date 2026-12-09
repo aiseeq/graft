@@ -185,6 +185,10 @@ func TestInstallDeployWaitCountsAsTaskWait(t *testing.T) {
 	cache := shortCache(t)
 	t.Setenv("XDG_CACHE_HOME", cache)
 	dest := filepath.Join(t.TempDir(), "bin")
+	// The task limit sits between install's own time and the deploy hold
+	// below: install alone took up to 0.515s on a loaded machine, so 2s
+	// leaves it about four times the room, while a deploy wait of 4s counted
+	// as own time crosses the limit by 2s.
 	f := tasksRepo(t, `limits:
   task: 2s
 lock:
