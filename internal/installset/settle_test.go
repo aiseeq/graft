@@ -132,8 +132,12 @@ func TestLaterInstallOverAPendingHostTakesItOver(t *testing.T) {
 	}
 	v3 := version(dir, "v3")
 	v3[1].Data = []byte("v2 b")
+	runsOf(t, logs, "ssh")
 	if err := Install(t.Context(), journals, v3, o); err != nil {
 		t.Fatal(err)
+	}
+	if sshs := runsOf(t, logs, "ssh"); len(sshs) == 0 || !strings.Contains(strings.Join(sshs[0], "\n"), " overtaken a ") {
+		t.Errorf("ssh runs = %q, want the journal taken over first, in overtaken mode", sshs)
 	}
 	exitWith(t, logs, "ssh", "")
 	for i := range 2 {
@@ -249,6 +253,61 @@ func TestJournalTemporaryFilesGo(t *testing.T) {
 	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("stat %s: %v; want it gone", tmp, err)
 	}
+}
+
+// TestJournalTemporaryFilesGoBeforeAnInstall (a surviving mutant of review
+// 5): an install takes the temporary file of a killed journal writer away
+// too, not only a deploy's finish.
+func TestJournalTemporaryFilesGoBeforeAnInstall(t *testing.T) {
+	dir, journals := filepath.Join(t.TempDir(), "bin"), t.TempDir()
+	tmp := filepath.Join(journals, "swap.x1.json.123.tmp")
+	if err := os.WriteFile(tmp, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Install(t.Context(), journals, version(dir, "v1"), Options{Stderr: io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stat %s: %v; want it gone", tmp, err)
+	}
+}
+
+// TestJournalKeptWhenItCannotBeRemoved (a surviving mutant of review 5):
+// the journal is written, the sync of its directory fails and so does its
+// removal: the journal and its new files stay, and the next finish makes
+// the set whole and new.
+func TestJournalKeptWhenItCannotBeRemoved(t *testing.T) {
+	dir, journals, changes := set(t)
+	saved := syncDir
+	t.Cleanup(func() {
+		syncDir = saved
+		_ = os.Chmod(journals, 0o755)
+	})
+	failed := errors.New("input/output error")
+	syncDir = func(d string) error {
+		if d != journals {
+			return saved(d)
+		}
+		// The journal cannot be removed either.
+		if err := os.Chmod(journals, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		return failed
+	}
+	if err := Install(t.Context(), journals, changes, Options{Stderr: io.Discard}); !errors.Is(err, failed) {
+		t.Fatalf("Install = %v, want the failed sync", err)
+	}
+	syncDir = saved
+	if err := os.Chmod(journals, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	holds(t, dir, "old")
+	outcomes, err := Finish(t.Context(), journals, Options{Stderr: io.Discard})
+	if err != nil || len(outcomes) != 1 || outcomes[0].Broken != nil {
+		t.Fatalf("Finish = %+v, %v; want the set finished", outcomes, err)
+	}
+	holds(t, dir, "new")
+	wantNoJournal(t, journals)
 }
 
 // writeJournal writes j into journals as an install would have.
@@ -801,4 +860,308 @@ func hostJournal(t *testing.T, dir, staging string, sums, old map[string]string)
 		t.Fatal(err)
 	}
 	return journal
+}
+
+// v2CutShort installs v1 of a, b into a new directory and an install of
+// v2 killed after it renamed a: a is v2, b v1, the journal of v2 waits.
+func v2CutShort(t *testing.T) (dir, journals string) {
+	t.Helper()
+	dir, journals = filepath.Join(t.TempDir(), "bin"), t.TempDir()
+	if err := Install(t.Context(), journals, version(dir, "v1"), Options{Stderr: io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	stopAt(t, journals, version(dir, "v2"), Options{}, "renamed a")
+	wantSet(t, dir, "v2 a", "v1 b")
+	return dir, journals
+}
+
+// finishedWhole finishes what is left as a deploy entering does, wants
+// the set whole as want and returns what the finish said.
+func finishedWhole(t *testing.T, dir, journals, want string) string {
+	t.Helper()
+	said := &strings.Builder{}
+	outcomes, err := Finish(t.Context(), journals, Options{Stderr: said})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range outcomes {
+		if out.Broken != nil || len(out.Pending) > 0 {
+			t.Fatalf("Finish = %+v", outcomes)
+		}
+	}
+	wantSet(t, dir, want+" a", want+" b")
+	wantNoJournal(t, journals)
+	return said.String()
+}
+
+// TestInstallFailingBeforeItsJournalLeavesTheOneItWouldReplace (HIGH of
+// review 5, probes P1-P3): an install over a set cut short in the middle
+// (a v2, b v1) fails before its own journal is on disk: killed while it
+// writes its new files, a full disk, a destination that is not a file.
+// The journal cut short is still there, untouched: the next deploy
+// finishes it and sees v2 whole, never the mix.
+func TestInstallFailingBeforeItsJournalLeavesTheOneItWouldReplace(t *testing.T) {
+	t.Run("killed", func(t *testing.T) {
+		dir, journals := v2CutShort(t)
+		stopAt(t, journals, version(dir, "v3"), Options{}, "temps")
+		finishedWhole(t, dir, journals, "v2")
+	})
+	t.Run("full disk", func(t *testing.T) {
+		dir, journals := v2CutShort(t)
+		saved := createTemp
+		t.Cleanup(func() { createTemp = saved })
+		full := errors.New("no space left on device")
+		createTemp = func(string) (*os.File, error) { return nil, full }
+		if err := Install(t.Context(), journals, version(dir, "v3"), Options{Stderr: io.Discard}); !errors.Is(err, full) {
+			t.Fatalf("Install = %v, want the full disk", err)
+		}
+		createTemp = saved
+		finishedWhole(t, dir, journals, "v2")
+	})
+	t.Run("not a file", func(t *testing.T) {
+		dir, journals := v2CutShort(t)
+		if err := os.MkdirAll(filepath.Join(dir, "c"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		v3 := append(version(dir, "v3"), Change{Name: "c", Revision: "v3", Dest: filepath.Join(dir, "c"), Data: []byte("v3 c"), Mode: 0o755})
+		if err := Install(t.Context(), journals, v3, Options{Stderr: io.Discard}); err == nil || !strings.Contains(err.Error(), "is not a file") {
+			t.Fatalf("Install = %v, want the refusal", err)
+		}
+		finishedWhole(t, dir, journals, "v2")
+	})
+}
+
+// TestInstallKilledWhileTakingOverIsFinishedByItsJournal (L1 of review
+// 5): an install with its journal on disk is killed while it takes the
+// journal cut short over, its new files for a and b gone, the journal cut
+// short not yet saved as given up. The next deploy finishes the later
+// journal, which takes the earlier over again: v3 whole.
+func TestInstallKilledWhileTakingOverIsFinishedByItsJournal(t *testing.T) {
+	dir, journals := v2CutShort(t)
+	first, err := Journals(journals)
+	if err != nil || len(first) != 1 {
+		t.Fatalf("journals = %q, %v", first, err)
+	}
+	stopAt(t, journals, version(dir, "v3"), Options{}, "took over "+first[0])
+	if ids, _ := Journals(journals); len(ids) != 2 {
+		t.Fatalf("journals = %q, want both", ids)
+	}
+	finishedWhole(t, dir, journals, "v3")
+}
+
+// TestInstallKilledAfterItsJournalBeforeTakingOver: killed between its
+// journal and the takeover, the later install is finished by the next
+// deploy with the earlier taken over, never finished by itself: v3 whole.
+func TestInstallKilledAfterItsJournalBeforeTakingOver(t *testing.T) {
+	dir, journals := v2CutShort(t)
+	stopAt(t, journals, version(dir, "v3"), Options{}, "journal")
+	said := finishedWhole(t, dir, journals, "v3")
+	if n := strings.Count(said, "finishing it"); n != 1 || !strings.Contains(said, "graft: an install of a, b was cut short; a later install replaces it\n") {
+		t.Errorf("the finish said:\n%s\nwant one set finished, the earlier replaced by the later", said)
+	}
+}
+
+// TestReplacedJournalIsFinishedOnlyThroughItsReplacer: v2 of a, x and
+// then v3 of a are killed after their journals; v3's replaces v2's, whose
+// journal sorts first. A deploy entering, or an install of another file
+// there, finishes v3's, which takes v2's over: a v3, x v2. Finished by
+// itself first, v2's would rename a and leave v3's overtaken.
+func TestReplacedJournalIsFinishedOnlyThroughItsReplacer(t *testing.T) {
+	for _, by := range []string{"deploy", "install"} {
+		t.Run(by, func(t *testing.T) {
+			dir, journals := filepath.Join(t.TempDir(), "bin"), t.TempDir()
+			ax := func(v string) []Change {
+				changes := version(dir, v)[:1]
+				return append(changes, Change{Name: "x", Revision: v, Dest: filepath.Join(dir, "x"), Data: []byte(v + " x"), Mode: 0o755})
+			}
+			if err := Install(t.Context(), journals, ax("v1"), Options{Stderr: io.Discard}); err != nil {
+				t.Fatal(err)
+			}
+			stopAt(t, journals, ax("v2"), Options{}, "journal")
+			stopAt(t, journals, version(dir, "v3")[:1], Options{}, "journal")
+			all, err := readJournals(journals)
+			if err != nil || len(all) != 2 {
+				t.Fatalf("journals = %v, %v", all, err)
+			}
+			if len(all[0].Replaces) != 0 {
+				all[0], all[1] = all[1], all[0]
+			}
+			if !slices.Equal(all[1].Replaces, []string{all[0].ID}) {
+				t.Fatalf("replaces = %q, want %q", all[1].Replaces, all[0].ID)
+			}
+			for _, j := range all {
+				if err := os.Remove(j.path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			all[0].ID, all[1].ID, all[1].Replaces = "j0", "j1", []string{"j0"}
+			for _, j := range all {
+				writeJournal(t, journals, j)
+			}
+			if by == "deploy" {
+				if _, err := Finish(t.Context(), journals, Options{Stderr: io.Discard}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				y := []Change{{Name: "y", Revision: "v1", Dest: filepath.Join(dir, "y"), Data: []byte("v1 y"), Mode: 0o755}}
+				if err := Install(t.Context(), journals, y, Options{Stderr: io.Discard}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if a, x := readString(t, filepath.Join(dir, "a")), readString(t, filepath.Join(dir, "x")); a != "v3 a" || x != "v2 x" {
+				t.Errorf("a, x = %q, %q; want v3 a, v2 x", a, x)
+			}
+			wantNoJournal(t, journals)
+			if temps := tempsIn(t, dir); len(temps) != 0 {
+				t.Errorf("new files left: %q", temps)
+			}
+		})
+	}
+}
+
+// TestTakeoverFinishesTheRestOfTheSetCutShort (L2 of review 5): the set
+// cut short is a, x, a renamed; the next install writes a only. It gives
+// up a, and x, which that set began, is finished too: a v3, x v2.
+func TestTakeoverFinishesTheRestOfTheSetCutShort(t *testing.T) {
+	dir, journals := filepath.Join(t.TempDir(), "bin"), t.TempDir()
+	ax := func(v string) []Change {
+		changes := version(dir, v)[:1]
+		return append(changes, Change{Name: "x", Revision: v, Dest: filepath.Join(dir, "x"), Data: []byte(v + " x"), Mode: 0o755})
+	}
+	if err := Install(t.Context(), journals, ax("v1"), Options{Stderr: io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	stopAt(t, journals, ax("v2"), Options{}, "renamed a")
+	out := &strings.Builder{}
+	if err := Install(t.Context(), journals, version(dir, "v3")[:1], Options{Stderr: out}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "graft: an install of a, x was cut short; this install replaces a of it and finishes the rest\n") {
+		t.Errorf("the install did not say what it replaces:\n%s", out)
+	}
+	if a, x := readString(t, filepath.Join(dir, "a")), readString(t, filepath.Join(dir, "x")); a != "v3 a" || x != "v2 x" {
+		t.Errorf("a, x = %q, %q; want v3 a, v2 x", a, x)
+	}
+	wantNoJournal(t, journals)
+	if temps := tempsIn(t, dir); len(temps) != 0 {
+		t.Errorf("new files left: %q", temps)
+	}
+}
+
+// TestTakeoverOfASetWaitingForAPersonWarns (a surviving mutant of review
+// 5): the rest of a set taken over waits for a person (x is a directory
+// now): the install writes its own set, warns naming x and leaves that
+// rest for the person.
+func TestTakeoverOfASetWaitingForAPersonWarns(t *testing.T) {
+	dir, journals := filepath.Join(t.TempDir(), "bin"), t.TempDir()
+	ax := func(v string) []Change {
+		changes := version(dir, v)[:1]
+		return append(changes, Change{Name: "x", Revision: v, Dest: filepath.Join(dir, "x"), Data: []byte(v + " x"), Mode: 0o755})
+	}
+	if err := Install(t.Context(), journals, ax("v1"), Options{Stderr: io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	stopAt(t, journals, ax("v2"), Options{}, "renamed a")
+	x := filepath.Join(dir, "x")
+	if err := os.Remove(x); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(x, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := &strings.Builder{}
+	if err := Install(t.Context(), journals, version(dir, "v3")[:1], Options{Stderr: out}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "graft: warning: the install set of x is broken: "+x+" is not a file") {
+		t.Errorf("the install did not warn of the rest:\n%s", out)
+	}
+	if a := readString(t, filepath.Join(dir, "a")); a != "v3 a" {
+		t.Errorf("a = %q, want v3 a", a)
+	}
+	outcomes, err := Finish(t.Context(), journals, Options{Stderr: io.Discard})
+	if err != nil || len(outcomes) != 1 || outcomes[0].Broken == nil || !slices.Equal(outcomes[0].Dests, []string{x}) {
+		t.Fatalf("Finish = %+v, %v; want x waiting for a person", outcomes, err)
+	}
+}
+
+// TestHostLockThatCannotBeOpenedKeepsBegunRenames (a surviving mutant of
+// review 5): the host's install lock cannot be opened (a directory in its
+// place). Renames begun by a journal there stay pending (exit 4) with the
+// journal; with none begun the copy goes and the host is untouched.
+func TestHostLockThatCannotBeOpenedKeepsBegunRenames(t *testing.T) {
+	path := hostPath(t, false)
+	dir, sums := hostSet(t, map[string]string{"a": "v2 a", "b": "v1 b"}, map[string]string{"a": "v2 a", "b": "v2 b"})
+	if err := os.Mkdir(filepath.Join(dir, ".graft-install.lock"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(dir, TempPrefix+"id1.journal")
+	if err := os.WriteFile(journal, []byte("1:2 x 3:4 y a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runScript(t, path, dir, "id1", "finish", sums); code != hostBroken {
+		t.Errorf("with renames begun: exit %d, want %d:\n%s", code, hostBroken, out)
+	}
+	if _, err := os.Stat(journal); err != nil {
+		t.Errorf("the host journal: %v; want it kept", err)
+	}
+	staging := filepath.Join(dir, TempPrefix+"id2")
+	if err := os.MkdirAll(staging, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runScript(t, path, dir, "id2", "finish", sums); code != hostUntouched {
+		t.Errorf("with none begun: exit %d, want %d:\n%s", code, hostUntouched, out)
+	}
+	if _, err := os.Stat(staging); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the copy with no renames begun: %v; want it gone", err)
+	}
+}
+
+// TestInstallOfWhatIsThereReplacesACutShortSet: an install of the set as
+// the destinations hold it now (a v2, b v1) changes no file, yet it
+// replaces the journal cut short there: the set stays as installed, the
+// next deploy does not finish b to v2.
+func TestInstallOfWhatIsThereReplacesACutShortSet(t *testing.T) {
+	dir, journals := v2CutShort(t)
+	now := version(dir, "v2")
+	now[1].Data = []byte("v1 b")
+	if err := Install(t.Context(), journals, now, Options{Stderr: io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Finish(t.Context(), journals, Options{Stderr: io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	wantSet(t, dir, "v2 a", "v1 b")
+	wantNoJournal(t, journals)
+	if temps := tempsIn(t, dir); len(temps) != 0 {
+		t.Errorf("new files left: %q", temps)
+	}
+}
+
+// TestReplacedJournalGoneBeforeItsReplacerIsFinished: the journal an
+// install replaced is gone (taken over whole, no host of its own) while
+// the install's own waits for pc. Finishing it later finds nothing to take
+// over and says nothing of it.
+func TestReplacedJournalGoneBeforeItsReplacerIsFinished(t *testing.T) {
+	dir, journals := v2CutShort(t)
+	logs := hostCommands(t)
+	exitWith(t, logs, "ssh", "255")
+	o := Options{Stderr: io.Discard, Hosts: []string{"pc"}, Record: noRecord}
+	if err := Install(t.Context(), journals, version(dir, "v3"), o); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _ := Journals(journals); len(ids) != 1 {
+		t.Fatalf("journals = %q, want the install's own, waiting for pc", ids)
+	}
+	exitWith(t, logs, "ssh", "")
+	said := &strings.Builder{}
+	outcomes, err := Finish(t.Context(), journals, Options{Stderr: said, Record: noRecord})
+	if err != nil || len(outcomes) != 1 || outcomes[0].Broken != nil || len(outcomes[0].Pending) != 0 {
+		t.Fatalf("Finish = %+v, %v; want the install finished on pc", outcomes, err)
+	}
+	if strings.Contains(said.String(), "warning") {
+		t.Errorf("the finish warned:\n%s", said)
+	}
+	wantSet(t, dir, "v3 a", "v3 b")
+	wantNoJournal(t, journals)
 }

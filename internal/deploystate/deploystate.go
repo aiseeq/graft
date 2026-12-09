@@ -432,22 +432,28 @@ func enterGate(ctx context.Context, dir string, interval time.Duration, stderr i
 // the gate is held to write it waits: a deploy finishing a journal or an
 // install may be renaming on that host. A writer of this deploy's own
 // chain (an install the deploy runs) is not waited for: its journal is not
-// one left behind, and it may wait for this step.
-func CheckHost(ctx context.Context, host string, stderr io.Writer) error {
+// one left behind, and it may wait for this step. waited, when not nil,
+// gets the interval spent waiting.
+func CheckHost(ctx context.Context, host string, stderr io.Writer, waited func(start, end time.Time)) error {
 	w, err := realWorld()
 	if err != nil {
 		return err
 	}
-	return checkHost(ctx, w, host, stderr)
+	return checkHost(ctx, w, host, stderr, waited)
 }
 
-func checkHost(ctx context.Context, w world, host string, stderr io.Writer) error {
+func checkHost(ctx context.Context, w world, host string, stderr io.Writer, waited func(start, end time.Time)) error {
 	path := gatePath(w.dir)
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	fl := flock.New(path)
-	said := false
+	var started time.Time
+	defer func() {
+		if waited != nil && !started.IsZero() {
+			waited(started, time.Now())
+		}
+	}()
 	for {
 		ok, err := fl.TryRLock()
 		if err != nil {
@@ -460,9 +466,9 @@ func checkHost(ctx context.Context, w world, host string, stderr io.Writer) erro
 		if err != nil || own {
 			return err
 		}
-		if !said {
+		if started.IsZero() {
 			fmt.Fprintf(stderr, "graft: waiting for install to finish replacing before a step on %s (%s)\n", host, lock.Describe(path))
-			said = true
+			started = time.Now()
 		}
 		if err := pause(ctx); err != nil {
 			return err

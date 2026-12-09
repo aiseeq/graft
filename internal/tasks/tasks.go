@@ -5921,7 +5921,9 @@ func (r *Runner) checkStepHost(ctx context.Context) error {
 	if r.Slot == nil || r.remoteHeavy == nil || len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
 		return nil
 	}
-	return deploystate.CheckHost(ctx, r.remoteHeavy.Host, r.Stderr)
+	return deploystate.CheckHost(ctx, r.remoteHeavy.Host, r.Stderr, func(start, end time.Time) {
+		r.waitedBetween(WhyInstall, start, end)
+	})
 }
 
 // installFiles expands an install step's paths exactly as install does.

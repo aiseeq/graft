@@ -1613,8 +1613,12 @@ dotenv_sets:                   # key lists several tasks and services share
 
   - an install cut short that shares a destination with the next install is
     replaced by it (`graft: an install of … was cut short; this install
-    replaces it`): its new files go and the next install writes its set
-    whole;
+    replaces it`), but only once the next install's own journal is on disk:
+    then the new files of the earlier one for those destinations go, the
+    rest of it is finished (`… replaces … of it and finishes the rest`), and
+    the next install writes its set whole. An install that fails or is
+    killed before its journal leaves the earlier one as it was, for the
+    next install or deploy to finish;
   - otherwise the next install or deploy on the machine finishes it before
     anything else (`graft: an install of … was cut short; finishing it`):
     the set ends all new;
@@ -1626,14 +1630,15 @@ dotenv_sets:                   # key lists several tasks and services share
   after a part of the set was renamed. Then the install, or the deploy,
   fails naming the file and what to do (`the install set of … is broken: …
   is not a file; move it away, and the next install or deploy here
-  finishes the set`); an install only when the broken set shares a
-  destination with it, others warn. A host that did not answer in the
+  finishes the set`); an install fails so only on its own files, a broken
+  set it does not replace, or the rest of one it replaces, is warned about.
+  A host that did not answer in the
   middle of its renames keeps the journal: the deploy goes on with a
   warning, and a step of it with `remote_heavy` on that host refuses
   (`deploy: <host> may hold part of an install of …`) until a later install
   or deploy finishes the host; while another install or deploy writes
   (holds the gate), such a step waits for it first, unless the writer runs
-  in the step's own deploy. A copy to a host takes the destinations there
+  in the step's own deploy; that wait counts as the task's waiting. A copy to a host takes the destinations there
   as the base of its delta (`--copy-dest`), so an unchanged file is not
   sent again. Temporary files `.graft-install-*` older than an hour that no
   journal names, which an install killed before its journal leaves, go

@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,12 +9,14 @@ import (
 
 	akitproc "github.com/aiseeq/akit/proc"
 	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 // TestMain makes the test binary a subreaper on Linux and gives the tests a
 // cache directory of their own: a Runner makes a golangci-lint cache for each
 // work tree it runs a step in, and the tests' temporary trees would leave
-// theirs in the user's cache.
+// theirs in the user's cache. A home and a config of their own and a
+// trapped ssh keep an install or a deploy of a test off the machine's hosts.
 func TestMain(m *testing.M) {
 	if err := gittest.IsolateTestProcess(); err != nil {
 		fmt.Fprintln(os.Stderr, "isolate tasks test git environment:", err)
@@ -21,6 +24,11 @@ func TestMain(m *testing.M) {
 	}
 	if err := akitproc.BecomeChildSubreaper(); err != nil {
 		panic(err)
+	}
+	user, err := testutil.IsolateUser()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "isolate tasks test user:", err)
+		os.Exit(1)
 	}
 
 	cache, err := os.MkdirTemp("", "graft-tasks-cache-")
@@ -53,7 +61,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := m.Run()
-	if err := os.RemoveAll(cache); err != nil {
+	if err := errors.Join(os.RemoveAll(cache), user()); err != nil {
 		fmt.Fprintln(os.Stderr, "remove tasks test cache:", err)
 		if code == 0 {
 			code = 1

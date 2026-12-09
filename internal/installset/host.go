@@ -103,11 +103,13 @@ if ! command -v flock >/dev/null 2>&1; then
   drop
   exit 5
 fi
-if ! exec 9>>.graft-install.lock; then
+if ! (: >>.graft-install.lock) 2>/dev/null; then
+  echo "cannot open $d/.graft-install.lock: fix it there" >&2
   [ -e "$j" ] && exit 4
   drop
   exit 5
 fi
+exec 9>>.graft-install.lock
 flock -w 60 9 || { echo "another install holds $d/.graft-install.lock" >&2; exit 6; }
 fsum() { sha256sum < "$1" | cut -c1-64; }
 key() {
@@ -142,7 +144,7 @@ EOF
     echo "a part of the set differs and no rename of this install began here: the set belongs to someone else" >&2
     exit 3
   fi
-  : > "$j.tmp" || { drop; exit 5; }
+  (: > "$j.tmp") 2>/dev/null || { drop; exit 5; }
   while read -r w name; do
     [ -n "$name" ] || continue
     if [ "$(key "$name")" = "other -" ]; then

@@ -22,6 +22,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/envname"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/testinputs"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 	"github.com/aiseeq/graft/v2/internal/version"
 	"github.com/gofrs/flock"
 )
@@ -71,6 +72,14 @@ func TestMain(m *testing.M) {
 	}
 	if runTempDirTestHelper() {
 		return
+	}
+	// A fixture without its own fake ssh must not reach a host of the
+	// machine's ssh config; the fixtures' graft gets its own config
+	// directory from isolatedEnv.
+	if err := testutil.TrapRemote(currentTestTempDir()); err != nil {
+		fmt.Fprintln(os.Stderr, "integration ssh trap:", err)
+		cleanupTestTempDir()
+		os.Exit(1)
 	}
 	// The caller's git variables (identity, dates, trace, attributes, config,
 	// GIT_DIR) would reach every fixture command, not only the graft under

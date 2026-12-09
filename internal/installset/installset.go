@@ -116,7 +116,12 @@ type journal struct {
 	// Overtaken: the destinations here changed since, the set here is left
 	// as it is; the hosts still finish by their own journals.
 	Overtaken bool `json:"overtaken,omitempty"`
-	path      string
+	// Replaces are the ids of the journals of installs cut short that held
+	// destinations of this one when it was written. Whoever advances this
+	// journal first takes them over (takeOver); until then they stay as
+	// they were, and nobody finishes them by themselves.
+	Replaces []string `json:"replaces,omitempty"`
+	path     string
 }
 
 func (j *journal) names() []string {
@@ -184,17 +189,31 @@ func readJournals(dir string) ([]*journal, error) {
 	sort.Strings(paths)
 	journals := make([]*journal, 0, len(paths))
 	for _, path := range paths {
-		data, err := os.ReadFile(path)
+		j, err := readJournal(path)
 		if err != nil {
-			return nil, fmt.Errorf("reading install journal %s: %w", path, err)
+			return nil, err
 		}
-		j := &journal{path: path}
-		if err := json.Unmarshal(data, j); err != nil {
-			return nil, fmt.Errorf("decoding install journal %s: %w", path, err)
+		if j != nil {
+			journals = append(journals, j)
 		}
-		journals = append(journals, j)
 	}
 	return journals, nil
+}
+
+// readJournal reads the journal at path; nil when there is none.
+func readJournal(path string) (*journal, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading install journal %s: %w", path, err)
+	}
+	j := &journal{path: path}
+	if err := json.Unmarshal(data, j); err != nil {
+		return nil, fmt.Errorf("decoding install journal %s: %w", path, err)
+	}
+	return j, nil
 }
 
 // save writes the journal through a synced temporary file and syncs its
@@ -301,16 +320,17 @@ func fileID(fi os.FileInfo) (string, error) {
 func sum(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 
 // Install replaces the step's files in dir's journal way. Under the gate it
-// first settles the journals installs left cut short: one that holds any
-// of its destinations is taken over (its new files go, and the set written
-// now replaces it whole), the rest are finished. Then it reads each
+// first settles the journals installs left cut short: the ones that hold
+// any of its destinations it replaces, the rest are finished. Then it reads each
 // destination: one holding the same bytes and mode is unchanged and only
 // copied to the hosts; every other file is written beside its destination
 // and synced, the journal follows, the renames, then the copies to the
-// hosts. A failure before the journal leaves the destinations as they
-// were and no file behind; one after it leaves the journal, which the next
-// holder of the gate finishes. dir is the directory of the gate and the
-// journals.
+// hosts. The journals it replaces are taken over only once its own is on
+// disk: their new files for its destinations go, the rest of them is
+// finished. A failure before the journal leaves the destinations and the
+// journals it would replace as they were and no file behind; one after it
+// leaves the journal, which the next holder of the gate finishes. dir is
+// the directory of the gate and the journals.
 func Install(ctx context.Context, dir string, changes []Change, o Options) (err error) {
 	if len(changes) == 0 {
 		return nil
@@ -319,14 +339,15 @@ func Install(ctx context.Context, dir string, changes []Change, o Options) (err 
 	for _, c := range changes {
 		dests = append(dests, c.Dest)
 	}
-	if err := settle(ctx, dir, dests, o); err != nil {
+	replaces, err := settle(ctx, dir, dests, o)
+	if err != nil {
 		return err
 	}
 	setDir := filepath.Dir(changes[0].Dest)
 	if err := os.MkdirAll(setDir, 0o755); err != nil {
 		return fmt.Errorf("creating destination directory: %w", err)
 	}
-	j := &journal{ID: strings.ToLower(rand.Text()), Dir: setDir}
+	j := &journal{ID: strings.ToLower(rand.Text()), Dir: setDir, Replaces: replaces}
 	j.path = filepath.Join(dir, "swap."+j.ID+".json")
 	written := false
 	defer func() {
@@ -345,7 +366,7 @@ func Install(ctx context.Context, dir string, changes []Change, o Options) (err 
 	for _, host := range o.Hosts {
 		j.Hosts = append(j.Hosts, hostEntry{Name: host, State: stateCopying})
 	}
-	if !changed && len(j.Hosts) == 0 {
+	if !changed && len(j.Hosts) == 0 && len(j.Replaces) == 0 {
 		return nil
 	}
 	o.point("temps")
@@ -360,7 +381,7 @@ func Install(ctx context.Context, dir string, changes []Change, o Options) (err 
 	}
 	written = true
 	o.point("journal")
-	out := advance(ctx, dir, j, o, true)
+	out := advance(ctx, dir, j, o, true, nil)
 	if out.Broken != nil {
 		return out.Broken
 	}
@@ -432,41 +453,88 @@ func holdsAlready(c Change, cur string) (bool, error) {
 }
 
 // settle takes the journals installs left cut short in dir out of the way
-// of an install of dests, under the gate. One that holds any of dests is
-// taken over: its new files go, its hosts finish only the renames they
-// began, and the set written next replaces it. Any other is finished; one
-// that cannot be is warned about, this install makes it no worse.
-func settle(ctx context.Context, dir string, dests []string, o Options) error {
+// of an install of dests, under the gate, and returns the ids of those it
+// replaces: the ones that hold any of dests. They
+// are left as they are: the install takes them over only once its own
+// journal is on disk, so an install that fails before it leaves them for
+// the next holder of the gate. Any other is finished; one that cannot be
+// is warned about, this install makes it no worse.
+func settle(ctx context.Context, dir string, dests []string, o Options) ([]string, error) {
 	if err := removeJournalTemps(dir); err != nil {
-		return err
+		return nil, err
 	}
 	journals, err := readJournals(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, j := range journals {
-		mine := overlaps(j.dests(), dests)
-		if mine && !j.Overtaken {
-			fmt.Fprintf(o.Stderr, "graft: an install of %s was cut short; this install replaces it\n", strings.Join(j.names(), ", "))
-			if err := j.removeTemps(); err != nil {
-				return fmt.Errorf("install: %w", err)
-			}
-			j.Overtaken = true
-			if err := j.save(); err != nil {
-				return err
-			}
-		} else {
-			fmt.Fprintf(o.Stderr, "graft: an install of %s was cut short; finishing it\n", strings.Join(j.names(), ", "))
+	var replaces []string
+	for _, j := range unreplaced(journals) {
+		if overlaps(j.dests(), dests) {
+			replaces = append(replaces, j.ID)
+			continue
 		}
-		out := advance(ctx, dir, j, o, false)
-		switch {
-		case out.Broken != nil && mine:
-			return fmt.Errorf("install: %w", out.Broken)
-		case out.Broken != nil:
+		fmt.Fprintf(o.Stderr, "graft: an install of %s was cut short; finishing it\n", strings.Join(j.names(), ", "))
+		if out := advance(ctx, dir, j, o, false, nil); out.Broken != nil {
 			fmt.Fprintf(o.Stderr, "graft: warning: %v\n", out.Broken)
 		}
 	}
-	return nil
+	return replaces, nil
+}
+
+// unreplaced leaves out the journals another one replaces: that one takes
+// them over when it is advanced.
+func unreplaced(journals []*journal) []*journal {
+	replaced := map[string]bool{}
+	for _, j := range journals {
+		for _, id := range j.Replaces {
+			replaced[id] = true
+		}
+	}
+	return slices.DeleteFunc(journals, func(j *journal) bool { return replaced[j.ID] })
+}
+
+// takeOver takes the journal id over for a journal on disk whose
+// destinations, with those of the journals replacing it, are protect: its
+// new files for them go and it gives them up; the rest of it is finished
+// as ever. Holding none of the rest it is overtaken: its hosts finish only
+// the renames they began. Done again after a crash it does the same.
+func takeOver(ctx context.Context, dir, id string, protect []string, o Options, live bool) error {
+	j, err := readJournal(filepath.Join(dir, "swap."+id+".json"))
+	if err != nil || j == nil {
+		return err
+	}
+	var given, rest []fileEntry
+	for _, f := range j.Files {
+		if slices.Contains(protect, f.Dest) {
+			given = append(given, f)
+		} else {
+			rest = append(rest, f)
+		}
+	}
+	who := "a later install"
+	if live {
+		who = "this install"
+	}
+	switch {
+	case j.Overtaken || len(given) == 0:
+	case len(rest) == 0:
+		fmt.Fprintf(o.Stderr, "graft: an install of %s was cut short; %s replaces it\n", strings.Join(j.names(), ", "), who)
+	default:
+		fmt.Fprintf(o.Stderr, "graft: an install of %s was cut short; %s replaces %s of it and finishes the rest\n", strings.Join(j.names(), ", "), who, strings.Join((&journal{Files: given}).names(), ", "))
+	}
+	if err := (&journal{Files: given}).removeTemps(); err != nil {
+		return fmt.Errorf("taking over the install of %s: %w", strings.Join(j.names(), ", "), err)
+	}
+	o.point("took over " + id)
+	if len(rest) == 0 {
+		j.Overtaken = true
+	} else {
+		j.Files = rest
+	}
+	if err := j.save(); err != nil {
+		return err
+	}
+	return advance(ctx, dir, j, o, false, protect).Broken
 }
 
 // removeJournalTemps removes the temporary files of journals whose writer
@@ -540,10 +608,11 @@ func Finish(ctx context.Context, dir string, o Options) ([]Outcome, error) {
 	if err != nil {
 		return nil, err
 	}
+	journals = unreplaced(journals)
 	outcomes := make([]Outcome, 0, len(journals))
 	for _, j := range journals {
 		fmt.Fprintf(o.Stderr, "graft: an install of %s was cut short; finishing it\n", strings.Join(j.names(), ", "))
-		outcomes = append(outcomes, advance(ctx, dir, j, o, false))
+		outcomes = append(outcomes, advance(ctx, dir, j, o, false, nil))
 	}
 	return outcomes, nil
 }
@@ -601,11 +670,20 @@ func decide(f fileEntry) (decision, error) {
 	}
 }
 
-// advance takes a journal as far as it goes: the set here, then each host.
-// live is the install that wrote it: it says what it installed as install
-// always did.
-func advance(ctx context.Context, dir string, j *journal, o Options, live bool) Outcome {
+// advance takes a journal as far as it goes: the journals it replaces,
+// the set here, then each host. live is the install that wrote it: it says
+// what it installed as install always did. protect are the destinations
+// of the journals replacing this one, which its takeovers leave alone too.
+func advance(ctx context.Context, dir string, j *journal, o Options, live bool, protect []string) Outcome {
 	out := Outcome{ID: j.ID, Dests: j.dests()}
+	protect = append(slices.Clone(protect), j.dests()...)
+	for _, id := range j.Replaces {
+		// One that cannot be finished waits for a person by itself; this
+		// set goes on, as an install beside a broken set does.
+		if err := takeOver(ctx, dir, id, protect, o, live); err != nil {
+			fmt.Fprintf(o.Stderr, "graft: warning: %v\n", err)
+		}
+	}
 	if !j.Overtaken {
 		overtaken, err := j.finishHere(o, live)
 		if err != nil {

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -455,7 +456,7 @@ func TestHostFileChangedMidRenameIsOvertaken(t *testing.T) {
 	if ids := f.journals(t); len(ids) != 0 {
 		t.Errorf("journals = %q, want none", ids)
 	}
-	if err := CheckHost(t.Context(), "pc", io.Discard); err != nil {
+	if err := CheckHost(t.Context(), "pc", io.Discard, nil); err != nil {
 		t.Errorf("a step on pc: %v", err)
 	}
 }
@@ -485,11 +486,11 @@ exec /bin/mv "$@"
 	if err != nil || !strings.Contains(out, "pc may hold part of the set a, b") {
 		t.Fatalf("the deploy entering its slot: %v\n%s", err, out)
 	}
-	err = CheckHost(t.Context(), "pc", io.Discard)
+	err = CheckHost(t.Context(), "pc", io.Discard, nil)
 	if err == nil || !strings.Contains(err.Error(), "pc may hold part of an install of a, b") || !strings.Contains(err.Error(), "Permission denied") {
 		t.Errorf("a step on pc: %v; want a refusal naming the host, the files and why", err)
 	}
-	if err := CheckHost(t.Context(), "other", io.Discard); err != nil {
+	if err := CheckHost(t.Context(), "other", io.Discard, nil); err != nil {
 		t.Errorf("a step on another host: %v", err)
 	}
 	if err := os.Remove(filepath.Join(f.roots, "pc.bin", "mv")); err != nil {
@@ -498,7 +499,7 @@ exec /bin/mv "$@"
 	if out, err := f.enter(t); err != nil || f.version(t, true) != "new" {
 		t.Fatalf("the deploy after the cause is gone: %v, host %s\n%s", err, f.version(t, true), out)
 	}
-	if err := CheckHost(t.Context(), "pc", io.Discard); err != nil {
+	if err := CheckHost(t.Context(), "pc", io.Discard, nil); err != nil {
 		t.Errorf("a step on pc once finished: %v", err)
 	}
 	if left := f.leftovers(t, true); len(left) != 0 {
@@ -705,15 +706,19 @@ func TestHostOvertakenIsLeftAsIs(t *testing.T) {
 	}
 }
 
-// TestStepOnAHostWaitsForAWriterOfAnotherChain (M2 of review 4): pc is in
-// the middle of a set. While another chain holds the gate to write (a
-// deploy finishing the set, an install), a step on pc waits for it and
-// then looks; a writer of the step's own chain is not waited for.
+// TestStepOnAHostWaitsForAWriterOfAnotherChain (M2 of review 4, L3 and L5
+// of review 5): pc is in the middle of a set. While another chain holds
+// the gate to write (here an install inside another deploy), a step on pc
+// waits for it, counts that as waiting and then looks; a writer of the
+// step's own chain is not waited for.
 func TestStepOnAHostWaitsForAWriterOfAnotherChain(t *testing.T) {
 	dir, f := t.TempDir(), newTree()
 	owner := f.child(id(1), 10)
 	_, release := slotFor(t, f, dir, owner, "/src/projectA")
 	t.Cleanup(func() { _ = release() })
+	other := f.child(id(2), 20)
+	_, releaseOther := slotFor(t, f, dir, other, "/src/projectB")
+	t.Cleanup(func() { _ = releaseOther() })
 	journal := `{"id": "j1", "dir": "/opt/set", "files": [{"name": "a", "dest": "/opt/set/a", "new": "0"}], "hosts": [{"name": "pc", "state": "renaming", "reason": "no answer"}]}`
 	if err := os.WriteFile(filepath.Join(dir, "swap.j1.json"), []byte(journal), 0o644); err != nil {
 		t.Fatal(err)
@@ -723,12 +728,19 @@ func TestStepOnAHostWaitsForAWriterOfAnotherChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = writer.Unlock() })
+	var waits []time.Duration
+	var mu sync.Mutex
+	waited := func(start, end time.Time) {
+		mu.Lock()
+		defer mu.Unlock()
+		waits = append(waits, end.Sub(start))
+	}
 	check := func() <-chan error {
 		done := make(chan error, 1)
 		go func() {
 			ctx, cancel := context.WithTimeout(t.Context(), hang)
 			defer cancel()
-			done <- checkHost(ctx, f.world(dir, owner), "pc", io.Discard)
+			done <- checkHost(ctx, f.world(dir, owner), "pc", io.Discard, waited)
 		}()
 		return done
 	}
@@ -748,8 +760,11 @@ func TestStepOnAHostWaitsForAWriterOfAnotherChain(t *testing.T) {
 	if err := own(); err != nil {
 		t.Fatal(err)
 	}
+	if len(waits) != 0 {
+		t.Errorf("waits beside its own chain's install = %v, want none", waits)
+	}
 
-	foreign, err := markReplacement(dir, "deploy finishing an install cut short", id(20))
+	foreign, err := markReplacement(dir, "install inside another deploy", f.child(other, 21))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -767,5 +782,10 @@ func TestStepOnAHostWaitsForAWriterOfAnotherChain(t *testing.T) {
 		}
 	case <-time.After(hang):
 		t.Fatal("the step did not look after the writer let the gate go")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(waits) != 1 || waits[0] < 3*pollEvery {
+		t.Errorf("waits for the other chain's writer = %v, want one of at least %v", waits, 3*pollEvery)
 	}
 }

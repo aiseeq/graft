@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,11 +10,19 @@ import (
 
 	"github.com/aiseeq/akit/pressure"
 	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 func TestMain(m *testing.M) {
 	if err := gittest.IsolateTestProcess(); err != nil {
 		fmt.Fprintln(os.Stderr, "isolate app test git environment:", err)
+		os.Exit(1)
+	}
+	// A home and a config of their own and a trapped ssh keep an install or
+	// a deploy of a test off the machine's hosts.
+	user, err := testutil.IsolateUser()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "isolate app test user:", err)
 		os.Exit(1)
 	}
 	cache, err := os.MkdirTemp("", "graft-app-cache-")
@@ -46,7 +55,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := m.Run()
-	if err := os.RemoveAll(cache); err != nil {
+	if err := errors.Join(os.RemoveAll(cache), user()); err != nil {
 		fmt.Fprintln(os.Stderr, "remove app test cache:", err)
 		if code == 0 {
 			code = 1

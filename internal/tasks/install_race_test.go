@@ -125,3 +125,36 @@ func TestStepOnAHostInTheMiddleRefuses(t *testing.T) {
 		t.Errorf("a step on another host: %v", err)
 	}
 }
+
+// TestStepOnAHostCountsItsWaitForAWriter (L3 of review 5): a step on
+// remote_heavy's host that waits for another chain's writer of the gate
+// counts that time as waiting for an install, not as its work.
+func TestStepOnAHostCountsItsWaitForAWriter(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	dir, err := deploystate.CacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := filepath.Join(dir, "gate.lock")
+	writeFile(t, gate, "")
+	writer := flock.New(gate)
+	if err := writer.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Unlock() })
+	held := 300 * time.Millisecond
+	go func() {
+		time.Sleep(held)
+		_ = writer.Unlock()
+	}()
+	f := &frame{remote: true}
+	r := &Runner{Stderr: io.Discard, Slot: deploystate.NewSlot("/src/projectA", "test", time.Minute, io.Discard), remoteHeavy: &config.RemoteHeavy{Host: "pc"}, frames: []*frame{f}}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if err := r.checkStepHost(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.use.WaitWhy[WhyInstall]; got < held/2 || f.use.Wait != got {
+		t.Errorf("waits = %v (%v for an install), want the step's wait for the writer, about %v", f.use.Wait, got, held)
+	}
+}
