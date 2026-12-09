@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 func TestMain(m *testing.M) {
@@ -13,5 +14,17 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "isolate deploy test git environment:", err)
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	user, err := testutil.IsolateUser()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "isolate deploy test user:", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	if err := user(); err != nil {
+		fmt.Fprintln(os.Stderr, "remove deploy test user:", err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/envname"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/testinputs"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 	"github.com/aiseeq/graft/v2/internal/version"
 	"github.com/gofrs/flock"
 )
@@ -67,6 +68,11 @@ func TestMain(m *testing.M) {
 	stopSignals := watchTestSignals()
 	if err := prepareTestTempDir(); err != nil {
 		fmt.Fprintln(os.Stderr, "integration temp cleanup:", err)
+		os.Exit(1)
+	}
+	if err := testutil.TrapSSH(currentTestTempDir()); err != nil {
+		fmt.Fprintln(os.Stderr, "integration ssh trap:", err)
+		cleanupTestTempDir()
 		os.Exit(1)
 	}
 	if runTempDirTestHelper() {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/aiseeq/akit/pressure"
 	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 func TestMain(m *testing.M) {
@@ -16,15 +18,22 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "isolate app test git environment:", err)
 		os.Exit(1)
 	}
+	user, err := testutil.IsolateUser()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "isolate app test user:", err)
+		os.Exit(1)
+	}
 	cache, err := os.MkdirTemp("", "graft-app-cache-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "app test cache:", err)
+		_ = user()
 		os.Exit(1)
 	}
 	for _, name := range []string{"XDG_CACHE_HOME", "LOCALAPPDATA"} {
 		if err := os.Setenv(name, cache); err != nil {
 			fmt.Fprintln(os.Stderr, "app test cache:", err)
 			_ = os.RemoveAll(cache)
+			_ = user()
 			os.Exit(1)
 		}
 	}
@@ -32,21 +41,24 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("XDG_STATE_HOME", filepath.Join(cache, "state")); err != nil {
 		fmt.Fprintln(os.Stderr, "app test state:", err)
 		_ = os.RemoveAll(cache)
+		_ = user()
 		os.Exit(1)
 	}
 	indexDir := filepath.Join(cache, "graft", "gate-index")
 	if err := os.MkdirAll(indexDir, 0o700); err != nil {
 		fmt.Fprintln(os.Stderr, "app test gate index cache:", err)
 		_ = os.RemoveAll(cache)
+		_ = user()
 		os.Exit(1)
 	}
 	if err := os.Setenv("GRAFT_GATE_INDEX_DIR", indexDir); err != nil {
 		fmt.Fprintln(os.Stderr, "app test cache:", err)
 		_ = os.RemoveAll(cache)
+		_ = user()
 		os.Exit(1)
 	}
 	code := m.Run()
-	if err := os.RemoveAll(cache); err != nil {
+	if err := errors.Join(os.RemoveAll(cache), user()); err != nil {
 		fmt.Fprintln(os.Stderr, "remove app test cache:", err)
 		if code == 0 {
 			code = 1

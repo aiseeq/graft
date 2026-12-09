@@ -27,6 +27,7 @@ hooks run `~/bin/graft`, so before replacing it `install` runs the gate of
 one project, the pilot (`GRAFT_PILOT` in `.env`, which git ignores), with
 the new binary first on `PATH`; a failing gate always refuses installation.
 The installed graft runs the pilot gate only to diagnose the failure.
+Replacing two or more files is not atomic for a deploy that starts while install is writing; replacing one file is atomic.
 Without a pilot it refuses;
 `go run . install -- --no-pilot` skips it,
 for a first install or a machine with no project yet. Put `~/bin` on
