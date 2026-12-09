@@ -170,6 +170,22 @@ func TestLightTaskInsideTheGateSaysNothing(t *testing.T) {
 	}
 }
 
+// graft exec -- graft build prints one light line, the nested graft's, which
+// names the task.
+func TestLightLineOnceForExecOfGraft(t *testing.T) {
+	f, _ := statsRepo(t, "tasks:\n  build:\n    run: ["+helperStep("ok")+"]\n")
+	cfgDir := t.TempDir()
+	writeUserConfig(t, cfgDir, "limits:\n  light: 1ns\n")
+	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir)
+	_, stderr, code := graftSeparate(f, "exec", "--", "graft", "build")
+	if code != 0 {
+		t.Fatalf("graft exec -- graft build: exit %d\n%s", code, stderr)
+	}
+	if n := strings.Count(stderr, "light over the limit"); n != 1 || !strings.Contains(stderr, "graft: light over the limit: build took ") {
+		t.Fatalf("want one light line, the nested build's; got %d:\n%s", n, stderr)
+	}
+}
+
 // realRoot is the project root as git reports it: symlinks resolved.
 func realRoot(t *testing.T, f *fixture) string {
 	t.Helper()

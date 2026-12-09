@@ -36,7 +36,32 @@ func TestExecForm(t *testing.T) {
 		{[]string{"go", "test", "-race", "-v", "./x"}, "go test", "go test ./x"},
 		{[]string{"go", "test", "-run", "-count=1", "./x"}, "go test", "go test -run ./x"},
 		{[]string{"go", "build", "-o", "bin/x", "./cmd/x"}, "go build", "go build ./cmd/x"},
-		{[]string{"go", "-C", "sub", "test", "./x"}, "go", "go sub test ./x"},
+		{[]string{"go", "-C", "sub", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"go", "-C=sub", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"go", "test", "-bench", ".", "./x"}, "go test", "go test -bench ./x"},
+		{[]string{"go", "test", "-bench=.", "-run", "^$", "./x"}, "go test", "go test -bench -run ./x"},
+		{[]string{"go", "test", "-benchmem", "-benchtime", "3s", "-bench", "Foo", "./x"}, "go test", "go test -bench ./x"},
+		{[]string{"go", "test", "-benchtime=3s", "-bench=Foo", "./x"}, "go test", "go test -bench ./x"},
+		{[]string{"go", "test", "-fuzz=FuzzA", "-fuzztime=30s", "./x"}, "go test", "go test -fuzz ./x"},
+		{[]string{"go", "test", "-fuzz", "FuzzA", "-fuzztime", "30s", "-fuzzminimizetime", "10s", "./x"}, "go test", "go test -fuzz ./x"},
+		{[]string{"go", "test", "-c", "-o", "bin", "./x"}, "go test", "go test -c ./x"},
+		{[]string{"go", "test", "-list", ".", "./x"}, "go test", "go test -list ./x"},
+		{[]string{"go", "test", "-skip", "TestB", "./x"}, "go test", "go test -skip ./x"},
+		{[]string{"go", "test", "-memprofile", "/tmp/m.123.out", "-cpuprofile", "c.out", "-outputdir", "prof", "./x"}, "go test", "go test ./x"},
+		{[]string{"go", "test", "-memprofile=/tmp/m.123.out", "./x"}, "go test", "go test ./x"},
+		{[]string{"go", "test", "-shuffle", "on", "-vet", "off", "-failfast", "./x"}, "go test", "go test ./x"},
+		{[]string{"go", "test", "-coverpkg", "./...", "-trace", "t.out", "-blockprofile", "b.out", "-mutexprofile", "m.out", "./x"}, "go test", "go test ./x"},
+		{[]string{"go", "build", "-ldflags", "all=-s -w", "-gcflags", "all=-N", "-modfile", "alt.mod", "./cmd/x"}, "go build", "go build ./cmd/x"},
+		{[]string{"make", "-C", "sub", "test"}, "make", "make sub test"},
+		{[]string{"time", "go", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"time", "-p", "go", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"/usr/bin/time", "-f", "%e %M", "-o", "time.log", "go", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"command", "go", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"stdbuf", "-oL", "go", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"stdbuf", "-o", "L", "-e", "L", "go", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"nohup", "go", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "time go test ./x"}, "go test", "go test ./x"},
+		{[]string{"kubectl", "apply", "-f", "-"}, "kubectl apply", "kubectl apply -"},
 		{[]string{"/usr/local/go/bin/go", "vet", "./..."}, "go vet", "go vet ./..."},
 		{[]string{"npm", "run", "lint"}, "npm run", "npm run lint"},
 		{[]string{"npm", "run", "test:e2e"}, "npm run", "npm run test:e2e"},
@@ -66,6 +91,9 @@ func TestExecForm(t *testing.T) {
 		{[]string{"sh", "-c", "go test ./x 2>&1 | tail -20"}, "go test", "go test ./x"},
 		{[]string{"sh", "-c", "go test ./x > out.log 2> err.log"}, "go test", "go test ./x"},
 		{[]string{"sh", "-c", "go test ./x >>out.log"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "go test ./x &> out.log"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "go test ./x &>out.log"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "go test ./x &>> out.log"}, "go test", "go test ./x"},
 		{[]string{"sh", "-c", "cd \"$TMPDIR/a b\" && go test ./x"}, "go test", "go test ./x"},
 		{[]string{"sh", "-c", "cd /tmp && env FOO=bar exec npx --yes go test -run Foo ./x"}, "go test", "go test -run ./x"},
 		{[]string{"bash", "-c", "FOO=bar cd /tmp && go test ./x"}, "go test", "go test ./x"},
@@ -180,6 +208,7 @@ func lightLimitUserConfig(t *testing.T) {
 	for _, name := range heavyWorkEnv {
 		t.Setenv(name, "")
 	}
+	t.Setenv(tasks.HeavyOriginEnv, "")
 	base := t.TempDir()
 	t.Setenv("HOME", base)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, ".config"))
@@ -277,10 +306,40 @@ func TestLightOverLimitLineNotUnderHeavyWork(t *testing.T) {
 			}
 		})
 	}
+	// A step of heavy work on the remote_heavy host runs with
+	// GRAFT_HEAVY_ORIGIN=host; exec --local sets the same variable to exec,
+	// which is not heavy work.
+	for origin, wantLine := range map[string]bool{"host": false, "exec": true} {
+		t.Run(tasks.HeavyOriginEnv+"="+origin, func(t *testing.T) {
+			t.Setenv(tasks.HeavyOriginEnv, origin)
+			var stderr bytes.Buffer
+			warnLightCommand(&app.App{Stderr: &stderr}, []string{"build"}, stats.Record{}, root, "build", 5, false)
+			if got := strings.Contains(stderr.String(), "light over the limit: build"); got != wantLine {
+				t.Fatalf("%s=%s: light line %q, want one: %v", tasks.HeavyOriginEnv, origin, stderr.String(), wantLine)
+			}
+		})
+	}
 	var stderr bytes.Buffer
 	warnLightCommand(&app.App{Stderr: &stderr}, []string{"build"}, stats.Record{}, root, "build", 5, false)
 	if !strings.Contains(stderr.String(), "light over the limit: build") {
 		t.Fatalf("no variable of heavy work set: line %q", stderr.String())
+	}
+}
+
+// graft exec -- graft build leaves the line to the nested graft: the outer
+// exec, whose command is graft, prints none.
+func TestLightOverLimitLineNotForExecOfGraft(t *testing.T) {
+	lightLimitUserConfig(t)
+	var stderr bytes.Buffer
+	a := &app.App{Stderr: &stderr}
+	warnLightCommand(a, []string{"exec", "--", "graft", "build"}, stats.Record{ExecClass: "graft build", ExecForm: "graft build"}, t.TempDir(), "", 5, false)
+	warnLightCommand(a, []string{"exec", "--", "/srv/bin/graft", "build"}, stats.Record{ExecClass: "graft build", ExecForm: "graft build"}, t.TempDir(), "", 5, false)
+	if stderr.Len() != 0 {
+		t.Fatalf("exec of graft printed a line: %q", stderr.String())
+	}
+	warnLightCommand(a, []string{"exec", "--", "grafter", "build"}, stats.Record{ExecClass: "grafter build", ExecForm: "grafter build"}, t.TempDir(), "", 5, false)
+	if !strings.Contains(stderr.String(), "light over the limit: exec grafter build") {
+		t.Fatalf("exec of another program: line %q", stderr.String())
 	}
 }
 

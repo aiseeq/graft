@@ -10,7 +10,8 @@ import (
 // the program and its first subcommand word, if the word after the program
 // is one (go test, npm run, glint check). The form is the class plus the
 // arguments that are not flags (packages, paths, spec files) and the names
-// of test-selecting flags without their values: go test -run Foo ./api and
+// of test-selecting flags and of flags that change the kind of run (go test
+// -bench, -fuzz, -c) without their values: go test -run Foo ./api and
 // go test -run Bar ./api share the form go test -run ./api, while go test
 // ./... is another form. Other flags never enter the form; the value after a
 // flag known to take one is dropped too, and after an unknown flag the next
@@ -22,6 +23,7 @@ func execForm(argv []string) (class, form string) {
 		return "", ""
 	}
 	program := filepath.Base(words[0])
+	words = dropGoChdir(program, words)
 	classWords := []string{program}
 	if len(words) > 1 && subcommandWord.MatchString(words[1]) {
 		classWords = append(classWords, words[1])
@@ -37,7 +39,7 @@ func execForm(argv []string) (class, form string) {
 		}
 		name, _, hasValue := strings.Cut(w, "=")
 		selects := testSelectFlags[name]
-		if selects {
+		if selects || execNamedFlags[program][name] {
 			parts = append(parts, name)
 		}
 		if !hasValue && (selects || takesValue[name]) && i+1 < len(words) {
@@ -51,16 +53,51 @@ func execForm(argv []string) (class, form string) {
 // their values do not.
 var testSelectFlags = map[string]bool{"-run": true, "--grep": true, "-t": true, "--testNamePattern": true, "-k": true, "-g": true}
 
+// execNamedFlags are, per program, the flags that change what kind of run
+// it is (a benchmark, fuzzing, a test binary built and not run, a listing,
+// tests skipped like -run selects them); their names enter the form, their
+// values do not. Whether one takes a value is up to execValueFlags: -c
+// takes none.
+var execNamedFlags = map[string]map[string]bool{
+	"go": flagSet("-bench", "-fuzz", "-c", "-list", "-skip"),
+}
+
 // execValueFlags are, per program, the flags that take the next word as
-// their value.
+// their value. The go set is every flag of go help testflag and go help
+// build that takes a value, so -f v and -f=v give one form.
 var execValueFlags = map[string]map[string]bool{
-	"go":         flagSet("-p", "-tags", "-timeout", "-count", "-run", "-bench", "-cpu", "-parallel", "-o", "-coverprofile", "-covermode", "-exec"),
+	"go": flagSet(
+		// go help testflag
+		"-bench", "-benchtime", "-count", "-covermode", "-coverpkg", "-cpu", "-fuzz", "-fuzztime", "-fuzzminimizetime",
+		"-list", "-outputdir", "-parallel", "-run", "-shuffle", "-skip", "-timeout", "-vet",
+		"-blockprofile", "-blockprofilerate", "-coverprofile", "-cpuprofile", "-memprofile", "-memprofilerate",
+		"-mutexprofile", "-mutexprofilefraction", "-trace",
+		// go help test
+		"-exec", "-o",
+		// go help build
+		"-C", "-p", "-asmflags", "-buildmode", "-compiler", "-gccgoflags", "-gcflags", "-installsuffix", "-ldflags",
+		"-mod", "-modfile", "-overlay", "-pgo", "-pkgdir", "-tags", "-toolexec"),
 	"jest":       flagSet("-t", "--testNamePattern", "-c", "--config"),
 	"pytest":     flagSet("-k", "-m", "-n", "-c", "-p"),
 	"playwright": flagSet("-g", "--grep", "--project", "-j", "--workers", "--config"),
 	"npm":        flagSet("--prefix"),
 	"pnpm":       flagSet("--prefix"),
 	"yarn":       flagSet("--prefix"),
+}
+
+// dropGoChdir takes off go's -C dir, which go allows only right after go:
+// go -C backend test ./... is the class go test.
+func dropGoChdir(program string, words []string) []string {
+	if program != "go" || len(words) < 2 {
+		return words
+	}
+	switch {
+	case words[1] == "-C" && len(words) > 2:
+		return append([]string{words[0]}, words[3:]...)
+	case strings.HasPrefix(words[1], "-C="):
+		return append([]string{words[0]}, words[2:]...)
+	}
+	return words
 }
 
 func flagSet(names ...string) map[string]bool {
@@ -261,7 +298,8 @@ func (l *shellLexer) endSegment() {
 
 // stripCommandPrefixes takes off what only starts the command: variable
 // assignments, env with its options and assignments, exec, timeout with its
-// duration, nice and ionice with their options.
+// duration, nice and ionice with their options, time, command, stdbuf and
+// nohup.
 func stripCommandPrefixes(words []string) []string {
 	for len(words) > 0 {
 		if shellAssignment(words[0]) {
@@ -282,6 +320,14 @@ func stripCommandPrefixes(words []string) []string {
 			words = skipOptions(words[1:], map[string]bool{"-n": true, "--adjustment": true})
 		case "ionice":
 			words = skipOptions(words[1:], map[string]bool{"-c": true, "--class": true, "-n": true, "--classdata": true})
+		case "time":
+			words = skipOptions(words[1:], map[string]bool{"-f": true, "--format": true, "-o": true, "--output": true})
+		case "command":
+			words = skipOptions(words[1:], nil)
+		case "stdbuf":
+			words = skipOptions(words[1:], map[string]bool{"-i": true, "-o": true, "-e": true})
+		case "nohup":
+			words = skipOptions(words[1:], nil)
 		default:
 			return words
 		}

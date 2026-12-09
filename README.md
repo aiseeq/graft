@@ -1852,17 +1852,21 @@ time and record zero CPU.
 
 A `graft exec` command has a class and a form. The class is its program and
 the first word after it when that word is a subcommand, not a flag or a path:
-`go test`, `npm run`, `glint check`. The form is the class plus the
-arguments that are not flags (packages, paths, spec files) and the names of
-test-selecting flags (`-run`, `--grep`, `-t`, `--testNamePattern`, `-k`,
-`-g`) without their values: `go test -run Foo ./api` and `go test -run Bar
-./api` share the form `go test -run ./api`, while `go test ./...` and
+`go test`, `npm run`, `glint check`; `go -C dir test` is `go test`. The form
+is the class plus the arguments that are not flags (packages, paths, spec
+files), the names of test-selecting flags (`-run`, `--grep`, `-t`,
+`--testNamePattern`, `-k`, `-g`) and, for `go`, of the flags that change the
+kind of run (`-bench`, `-fuzz`, `-c`, `-list`, `-skip`), all without their
+values: `go test -run Foo ./api` and `go test -run Bar ./api` share the form
+`go test -run ./api`, while `go test ./...`, `go test -bench . ./api` and
 `npm run lint` versus `npm run test:e2e` are forms of their own. Other flags
 stay out of the form, and so does the value after a flag known to take one
-(for `go`: `-p`, `-tags`, `-timeout`, `-count`, `-o` and others); after an
+(for `go`: every flag of `go help testflag` and `go help build` that takes a
+value), so `-fuzztime 30s` and `-fuzztime=30s` give one form; after an
 unknown flag the next word counts as an argument. Prefixes that only start
 the command (`env`, variable assignments, `exec`, `timeout`, `nice`,
-`ionice`) and launchers such as `npx` are taken off. For `sh -c` and
+`ionice`, `time`, `command`, `stdbuf`, `nohup`) and launchers such as `npx`
+are taken off. For `sh -c` and
 `bash -c` the script is split at `;`, `&&`, `||`, `|` and newlines,
 redirections are dropped, segments that only set up the shell (`cd`, `set`,
 `unset`, `export`, `true`, `:`, assignments) are skipped, and the first
@@ -1901,8 +1905,10 @@ graft: 2 task(s) skipped: no readable .graft.yaml
 A light task or `graft exec` command that runs beyond the limit says so at
 its end, whether it failed or not, naming an exec command by its class. A
 graft that runs under a deploy, inside heavy work this machine admitted,
-under `graft exec --heavy` or inside the gate prints no such line: nothing
-there will need `--heavy`.
+under `graft exec --heavy`, inside the gate or in a step of heavy work on the
+`remote_heavy` host prints no such line: nothing there will need `--heavy`.
+`graft exec -- graft build` prints one line, the nested graft's, which names
+the task.
 
 ```text
 graft: light over the limit: build took 12.0s without waits, above 10s (user config limits.light); will need --heavy after the next update of graft; mark it heavy: true or split it

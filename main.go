@@ -173,7 +173,9 @@ func warnLightCommand(a *app.App, commandArgs []string, rec stats.Record, root, 
 	// after it may have a --heavy of its own.
 	heavyFlag := slices.Contains(graftFlags(commandArgs), "--heavy")
 	markableTask := task != "" && isConfiguredTask(root, task)
-	markableExec := len(commandArgs) > 0 && commandArgs[0] == "exec" && rec.ExecForm != ""
+	// graft exec -- graft build leaves the line to the nested graft, which
+	// knows the task.
+	markableExec := len(commandArgs) > 0 && commandArgs[0] == "exec" && rec.ExecForm != "" && !execRunsGraft(rec.ExecClass)
 	marked := markableTask && isMarkedTask(root, task)
 	if !heavyFlag && !underHeavyWork(os.Getenv) && !interrupted && wall > limits.Light.Seconds() && (markableExec || markableTask && !marked) {
 		line := lightOverLimitLine(task, wall, limits.Light)
@@ -191,15 +193,22 @@ func warnLightCommand(a *app.App, commandArgs []string, rec stats.Record, root, 
 // underHeavyWork tells whether this graft runs where a light command over
 // the limit will not be refused: under a deploy, inside heavy work this
 // machine admitted (its steps get GRAFT_ADMITTED, and GRAFT_HEAVY_SCOPE under
-// a memory ceiling), under graft exec --heavy, or inside the gate, whose tasks
-// get GRAFT_GATE_BASE.
+// a memory ceiling), under graft exec --heavy, inside the gate, whose tasks
+// get GRAFT_GATE_BASE, or in a step of heavy work on the remote_heavy host,
+// which runs with GRAFT_HEAVY_ORIGIN=host.
 func underHeavyWork(getenv func(string) string) bool {
 	for _, name := range []string{deploystate.Env, tasks.AdmittedEnv, tasks.HeldScopeEnv, tasks.ExecHeavyEnv, tasks.GateBaseEnv} {
 		if getenv(name) != "" {
 			return true
 		}
 	}
-	return false
+	return getenv(tasks.HeavyOriginEnv) == "host"
+}
+
+// execRunsGraft tells whether the command of graft exec is graft itself.
+func execRunsGraft(class string) bool {
+	program, _, _ := strings.Cut(class, " ")
+	return program == "graft"
 }
 
 // graftFlags are the arguments before the -- that starts the command of
