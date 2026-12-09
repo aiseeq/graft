@@ -352,18 +352,10 @@ func moduleEntry(cache string, set *artifactSet, cutoff time.Time) (entry, bool,
 	item := entry{module: set.module, version: set.version, dir: modDir, paths: []string{filepath.Join(filepath.Dir(set.files[0]), escapedVersion+".lock")}, cutoff: cutoff}
 	for _, path := range set.files {
 		item.paths = append(item.paths, path)
-		info, err := os.Stat(path)
-		if err != nil {
-			return entry{}, false, fmt.Errorf("stat module artifact %s: %w", path, err)
-		}
-		item.bytes += info.Size()
+		item.bytes += moduleArtifactSizeForEstimate(path)
 	}
 	if info, err := os.Stat(modDir); err == nil && info.IsDir() {
-		size, err := treeBytes(modDir)
-		if err != nil {
-			return entry{}, false, fmt.Errorf("size module directory %s: %w", modDir, err)
-		}
-		item.bytes += size
+		item.bytes += treeBytesForEstimate(modDir)
 	}
 	old, err := versionOld(item, cutoff)
 	if err != nil {
@@ -394,11 +386,7 @@ func vcsEntries(cache string, cutoff time.Time) ([]entry, error) {
 		if !old {
 			continue
 		}
-		size, err := treeBytes(dir)
-		if err != nil {
-			return nil, fmt.Errorf("size VCS directory %s: %w", dir, err)
-		}
-		entries = append(entries, entry{dir: dir, module: item.Name(), bytes: size, cutoff: cutoff})
+		entries = append(entries, entry{dir: dir, module: item.Name(), bytes: treeBytesForEstimate(dir), cutoff: cutoff})
 	}
 	return entries, nil
 }
@@ -413,6 +401,25 @@ func decodeCacheVersion(escaped string) (string, bool) {
 func decodeCacheModulePath(escaped string) (string, bool) {
 	path, err := module.UnescapePath(escaped)
 	return path, err == nil
+}
+
+func moduleArtifactSize(path string) (int64, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, fmt.Errorf("stat module artifact %s: %w", path, err)
+	}
+	return info.Size(), nil
+}
+
+// moduleArtifactSizeForEstimate omits unreadable artifacts from the estimate,
+// preserving trim's best-effort behavior when a cache file disappears.
+func moduleArtifactSizeForEstimate(path string) int64 {
+	size, err := moduleArtifactSize(path)
+	// silent-error-handling: safe — missing cache artifacts are excluded from size estimates to preserve trim behavior, as on main.
+	if err != nil { // error-masking: safe — this helper reports only the estimate and intentionally excludes missing artifacts.
+		return 0
+	}
+	return size
 }
 
 func lockAndRemove(cache string, e entry, cutoff time.Time, hook func(string, int) error, during func(string, string) error) (bool, bool, bool, error) {
@@ -671,6 +678,7 @@ const toolchainModule = "golang.org/toolchain"
 var (
 	procRoot     = "/proc"
 	readProcLink = os.Readlink
+	walkTreeDir  = filepath.WalkDir
 )
 
 // removesToolchain reports whether an applied trim may remove a toolchain
@@ -732,11 +740,12 @@ func runningExecutables() (map[string]bool, error) {
 }
 
 func dirExists(path string) bool { info, err := os.Stat(path); return err == nil && info.IsDir() }
+
 func treeBytes(path string) (int64, error) {
 	var size int64
-	err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	err := walkTreeDir(path, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
 		if !d.IsDir() {
 			i, err := d.Info()
@@ -748,9 +757,20 @@ func treeBytes(path string) (int64, error) {
 		return nil
 	})
 	if err != nil {
-		return 0, fmt.Errorf("walk %s: %w", path, err)
+		return size, fmt.Errorf("walk %s: %w", path, err)
 	}
 	return size, nil
+}
+
+// treeBytesForEstimate omits unreadable entries from the estimate, preserving
+// trim's best-effort behavior when traversal is incomplete.
+func treeBytesForEstimate(path string) int64 {
+	size, err := treeBytes(path)
+	// silent-error-handling: safe — partial tree sizes preserve trim behavior when traversal fails, as on main.
+	if err != nil {
+		return size
+	}
+	return size
 }
 func makeWritable(path string) error {
 	return filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {

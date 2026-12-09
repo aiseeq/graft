@@ -28,27 +28,27 @@ func openParent(cache, path string) (int, string, error) {
 	for _, part := range parts[:len(parts)-1] {
 		next, openErr := unix.Openat(fd, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 		if openErr != nil {
-			if errors.Is(openErr, unix.ELOOP) {
-				unix.Close(fd)
-				return -1, "", errSymlinkPath
-			}
+			var statErr error
+			var st unix.Stat_t
 			if errors.Is(openErr, unix.ENOTDIR) {
-				var st unix.Stat_t
-				if statErr := unix.Fstatat(fd, part, &st, unix.AT_SYMLINK_NOFOLLOW); statErr == nil && st.Mode&unix.S_IFMT == unix.S_IFLNK {
-					unix.Close(fd)
-					return -1, "", errSymlinkPath
-				} else if statErr != nil {
-					unix.Close(fd)
-					return -1, "", fmt.Errorf("inspect cache component %s: %w", part, statErr)
-				}
+				statErr = unix.Fstatat(fd, part, &st, unix.AT_SYMLINK_NOFOLLOW)
 			}
 			unix.Close(fd)
-			return -1, "", fmt.Errorf("open cache component %s: %w", part, openErr)
+			return -1, "", cacheComponentOpenError(part, openErr, statErr, st.Mode)
 		}
 		unix.Close(fd)
 		fd = next
 	}
 	return fd, parts[len(parts)-1], nil
+}
+
+// cacheComponentOpenError preserves openat's error when the follow-up lstat
+// races with a changing cache path; only a confirmed symlink changes the result.
+func cacheComponentOpenError(part string, openErr, statErr error, mode uint32) error {
+	if errors.Is(openErr, unix.ELOOP) || (errors.Is(openErr, unix.ENOTDIR) && statErr == nil && mode&unix.S_IFMT == unix.S_IFLNK) {
+		return errSymlinkPath
+	}
+	return fmt.Errorf("open cache component %s: %w", part, openErr)
 }
 
 func cachePathHasSymlink(cache, path string) (bool, error) {

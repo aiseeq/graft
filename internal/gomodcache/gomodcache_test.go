@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1084,6 +1085,236 @@ func TestGoModCacheVCSFetchedAfterScanIsKept(t *testing.T) {
 	}
 	if r.Kept != 1 {
 		t.Fatalf("kept = %d, want 1", r.Kept)
+	}
+}
+
+func TestGoModCacheTrimSkipsDanglingFreshArtifactSize(t *testing.T) {
+	for _, apply := range []bool{false, true} {
+		t.Run(fmt.Sprintf("apply_%t", apply), func(t *testing.T) {
+			fx := newGoFixture(t)
+			root := filepath.Join(fx.base, "rootA")
+			if err := os.MkdirAll(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeSyntheticVersion(t, fx.cache, "example.com/old", "v1.0.0")
+			oldCacheArtifacts(t, fx.cache)
+			writeSyntheticVersion(t, fx.cache, "example.com/linked", "v1.0.0")
+			info := cacheFile(fx.cache, "example.com/linked", "v1.0.0.info")
+			if err := os.Symlink(filepath.Join(fx.base, "missing"), info); err != nil {
+				t.Fatal(err)
+			}
+			r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: apply, BatchSync: "none"})
+			if err != nil {
+				t.Fatalf("trim stopped on an unreadable artifact: %v", err)
+			}
+			if r.Removed != 1 {
+				t.Fatalf("removed = %d, want 1", r.Removed)
+			}
+			if apply {
+				assertRemoved(t, fx.cache, "example.com/old", "v1.0.0")
+			} else if _, err := os.Stat(cacheFile(fx.cache, "example.com/old", "v1.0.0.mod")); err != nil {
+				t.Fatalf("dry-run removed the old artifact: %v", err)
+			}
+			assertKept(t, fx.cache, "example.com/linked", "v1.0.0")
+		})
+	}
+}
+
+func TestGoModCacheTrimSkipsUnreadableFreshModuleTreeSize(t *testing.T) {
+	for _, apply := range []bool{false, true} {
+		t.Run(fmt.Sprintf("apply_%t", apply), func(t *testing.T) {
+			fx := newGoFixture(t)
+			root := filepath.Join(fx.base, "rootA")
+			if err := os.MkdirAll(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeSyntheticVersion(t, fx.cache, "example.com/old", "v1.0.0")
+			oldCacheArtifacts(t, fx.cache)
+			writeSyntheticVersion(t, fx.cache, "example.com/fresh", "v1.0.0")
+			sub := filepath.Join(fx.cache, "example.com", "fresh@v1.0.0", "sub")
+			if err := os.MkdirAll(sub, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(sub, 0); err != nil {
+				t.Fatal(err)
+			}
+			originalWalk := walkTreeDir
+			walkTreeDir = func(path string, walkFn fs.WalkDirFunc) error {
+				return filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+					if p == sub && err == nil {
+						return walkFn(p, d, fs.ErrPermission)
+					}
+					return walkFn(p, d, err)
+				})
+			}
+			t.Cleanup(func() {
+				walkTreeDir = originalWalk
+				_ = os.Chmod(sub, 0o755)
+			})
+			r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: apply, BatchSync: "none"})
+			if err != nil {
+				t.Fatalf("trim stopped on an unreadable module tree: %v", err)
+			}
+			if r.Removed != 1 {
+				t.Fatalf("removed = %d, want 1", r.Removed)
+			}
+			if apply {
+				assertRemoved(t, fx.cache, "example.com/old", "v1.0.0")
+			} else if _, err := os.Stat(cacheFile(fx.cache, "example.com/old", "v1.0.0.mod")); err != nil {
+				t.Fatalf("dry-run removed the old artifact: %v", err)
+			}
+			assertKept(t, fx.cache, "example.com/fresh", "v1.0.0")
+		})
+	}
+}
+
+func TestGoModCacheTrimToleratesVCSFileDisappearingDuringSizeWalk(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "rootA")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vcs := filepath.Join(fx.cache, "cache", "vcs", strings.Repeat("c", 40))
+	fetchHead := filepath.Join(vcs, "FETCH_HEAD")
+	disappearing := filepath.Join(vcs, "tmp_pack", "synthetic.pack")
+	if err := os.MkdirAll(filepath.Dir(disappearing), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string]string{fetchHead: "synthetic revision\n", disappearing: "temporary pack\n"} {
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldCacheArtifacts(t, fx.cache)
+	originalWalk := walkTreeDir
+	walkTreeDir = func(path string, walkFn fs.WalkDirFunc) error {
+		return filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+			if path == vcs && p == disappearing && err == nil {
+				if removeErr := os.Remove(p); removeErr != nil {
+					return removeErr
+				}
+			}
+			return walkFn(p, d, err)
+		})
+	}
+	t.Cleanup(func() { walkTreeDir = originalWalk })
+	r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"})
+	if err != nil {
+		t.Fatalf("trim stopped when a VCS file disappeared during sizing: %v", err)
+	}
+	if r.Removed != 1 {
+		t.Fatalf("removed = %d, want 1", r.Removed)
+	}
+	if _, err := os.Stat(vcs); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old VCS directory still exists or cannot be checked: %v", err)
+	}
+}
+
+func TestGoModCacheModuleEntriesAreSorted(t *testing.T) {
+	cache := t.TempDir()
+	artifact := filepath.Join(cache, "v1.0.0.zip")
+	if err := os.WriteFile(artifact, []byte("synthetic"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(artifact, old, old); err != nil {
+		t.Fatal(err)
+	}
+	sets := make(map[string]*artifactSet, 64)
+	want := make([]string, 64)
+	for i := range want {
+		mod := fmt.Sprintf("example.com/m%02d", i)
+		want[i] = mod
+		sets[mod+"@v1.0.0"] = &artifactSet{module: mod, version: "v1.0.0", files: []string{artifact}}
+	}
+	entries, err := moduleEntries(cache, sets, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(want) {
+		t.Fatalf("entries = %d, want %d", len(entries), len(want))
+	}
+	for i, entry := range entries {
+		if entry.module != want[i] {
+			t.Fatalf("entry %d module = %q, want %q", i, entry.module, want[i])
+		}
+	}
+}
+
+func TestGoModCacheSymlinkInDownloadLockPathIsSkipped(t *testing.T) {
+	fx, root := newScanFixture(t)
+	lockPath := filepath.Join(fx.cache, "cache", "download", "example.com", "other", "@v", "v1.0.0.lock")
+	if err := os.Remove(lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	external := filepath.Join(fx.base, "outside-lock")
+	if err := os.WriteFile(external, []byte("synthetic lock target"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, lockPath); err != nil {
+		t.Fatal(err)
+	}
+	locked, symlink, _, err := withCacheLock(fx.cache, lockPath, func() (bool, bool, bool, error) {
+		t.Fatal("a symlink lock path reached the removal callback")
+		return false, false, false, nil
+	})
+	if err != nil || !locked || !symlink {
+		t.Fatalf("withCacheLock = (%t, %t, err %v), want symlink refusal", locked, symlink, err)
+	}
+	r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{Apply: true, BatchSync: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.SkippedSymlink != 1 {
+		t.Fatalf("symlink skips = %d, want 1", r.SkippedSymlink)
+	}
+	assertKept(t, fx.cache, "example.com/other", "v1.0.0")
+	if _, err := os.Stat(external); err != nil {
+		t.Fatalf("outside lock target changed: %v", err)
+	}
+}
+
+func TestGoModCacheVCSUsesTwiceModuleAgeThreshold(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "rootA")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vcs := filepath.Join(fx.cache, "cache", "vcs", strings.Repeat("d", 40))
+	fetchHead := filepath.Join(vcs, "FETCH_HEAD")
+	if err := os.MkdirAll(vcs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fetchHead, []byte("synthetic revision\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	ninetyMinutesAgo := now.Add(-90 * time.Minute)
+	if err := os.Chtimes(fetchHead, ninetyMinutesAgo, ninetyMinutesAgo); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Trim(fx.cache, []string{root}, time.Hour, now, Options{Apply: true, BatchSync: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Removed != 0 {
+		t.Fatalf("removed = %d, want 0 for a VCS entry younger than twice the module age", r.Removed)
+	}
+	if r.Kept != 0 {
+		t.Fatalf("kept = %d, want 0 because a VCS entry younger than twice the module age is not selected", r.Kept)
+	}
+	if _, err := os.Stat(vcs); err != nil {
+		t.Fatalf("recent VCS entry was removed: %v", err)
+	}
+}
+
+func TestGoModCacheComponentOpenErrorPreservesENOTDIRAfterStatRace(t *testing.T) {
+	err := cacheComponentOpenError("changing", unix.ENOTDIR, unix.ENOENT, 0)
+	if !errors.Is(err, unix.ENOTDIR) {
+		t.Fatalf("component error = %v, want wrapped ENOTDIR", err)
+	}
+	if errors.Is(err, unix.ENOENT) {
+		t.Fatalf("component error = %v, unexpectedly reports follow-up ENOENT", err)
 	}
 }
 
