@@ -70,7 +70,7 @@ func TestExecForm(t *testing.T) {
 		{[]string{"jest", "--testNamePattern", "y", "-c", "jest.config.js", "src"}, "jest", "jest --testNamePattern src"},
 		{[]string{"npx", "jest", "-t", "some name", "src"}, "jest", "jest -t src"},
 		{[]string{"npx", "jest", "--grep", "Foo", "test"}, "jest", "jest --grep test"},
-		{[]string{"npx", "--yes", "jest", "test"}, "jest test", "jest test"},
+		{[]string{"npx", "--yes", "jest", "test"}, "jest", "jest test"},
 		{[]string{"npx", "playwright", "test", "-g", "Login", "--project", "chromium", "e2e/login.spec.ts"}, "playwright test", "playwright test -g e2e/login.spec.ts"},
 		{[]string{"pytest", "-k", "z"}, "pytest", "pytest -k"},
 		{[]string{"pytest", "-k", "login", "-m", "slow", "tests"}, "pytest", "pytest -k tests"},
@@ -98,7 +98,7 @@ func TestExecForm(t *testing.T) {
 		{[]string{"sh", "-c", "cd /tmp && env FOO=bar exec npx --yes go test -run Foo ./x"}, "go test", "go test -run ./x"},
 		{[]string{"bash", "-c", "FOO=bar cd /tmp && go test ./x"}, "go test", "go test ./x"},
 		{[]string{"sh", "-c", "export A=1 && B=2 && true && : && timeout 60 nice go vet ./..."}, "go vet", "go vet ./..."},
-		{[]string{"sh", "-c", "false || go test ./x"}, "false", "false"},
+		{[]string{"sh", "-c", "false || go test ./x"}, "go test", "go test ./x"},
 		{[]string{"sh", "-c", "# setup\ncd /srv/projectA\ngo test ./x"}, "go test", "go test ./x"},
 		{[]string{"sh", "-c", "sh -c 'go build ./...'"}, "go build", "go build ./..."},
 		{[]string{"bash", "-c", "cd /srv/projectA; set -e"}, "sh", "sh"},
@@ -108,14 +108,44 @@ func TestExecForm(t *testing.T) {
 		{[]string{"sh", "-c", "cd \"/srv/a|b\" && go test ./x"}, "go test", "go test ./x"},
 		{[]string{"bash", "-c", wrapperScript, "bash", "label", "go test ./x", "out.log"}, "go test", "go test ./x"},
 		{[]string{"bash", "-c", "cd x && go test ./x"}, "go test", "go test ./x"},
-		{[]string{"command", "-v", "go"}, "command", "command"},
+		{[]string{"command", "-v", "go"}, "", ""},
+		{[]string{"sh", "-c", "echo start; go test ./x"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "date; go test ./x"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "command -v go >/dev/null && go test ./x"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "if go test ./x; then echo ok; fi"}, "go test", "go test ./x"},
+		{[]string{"sh", "-c", "if ! go vet ./x; then exit 1; fi"}, "go vet", "go vet ./x"},
+		{[]string{"npx", "jest", "unit"}, "jest", "jest unit"},
+		{[]string{"bash", "-c", wrapperScript, "bash", "label", "npm run test", "out.log"}, "npm run", "npm run test"},
+		{[]string{"sh", "-c", "for p in a b; do go vet $p; done"}, "go vet", "go vet $p"},
+		{[]string{"sh", "-c", "while read p; do go test $p; done"}, "go test", "go test $p"},
 		{[]string{"stdbuf", "--output", "L", "go", "test", "./x"}, "go test", "go test ./x"},
 		{[]string{"./time", "go", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"./time", "./run.sh"}, "run.sh", "run.sh"},
 	} {
 		class, form := execForm(tc.argv)
 		if class != tc.class || form != tc.form {
 			t.Errorf("execForm(%q) = %q, %q; want %q, %q", tc.argv, class, form, tc.class, tc.form)
 		}
+	}
+}
+
+func TestExecFormPrefersHeavyHistoricalClassInsideWrapper(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		if err := stats.AppendHeavySample(path, "exec", "npm run", stats.HeavySample{
+			Time: time.Now().Add(-time.Duration(5-i) * time.Minute), OwnS: 12, CPUS: 11,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	argv := []string{"bash", "-c", `node setup.js; bash -c "$2"`, "bash", "label", "npm run test"}
+	class, form := execFormWithHistory(argv)
+	if class != "npm run" || form != "npm run test" {
+		t.Fatalf("historical wrapper class = %q, %q; want npm run", class, form)
 	}
 }
 
@@ -177,7 +207,7 @@ func TestWriteCommandRecordStoresOwnTimeAndCPU(t *testing.T) {
 
 func TestLightOverLimitLineNamesFutureBehaviorAndLimit(t *testing.T) {
 	line := lightOverLimitLine("build", 1.25, 500*time.Millisecond)
-	for _, want := range []string{"light over the limit", "1.2s without waits", "user config limits.light", "will need --heavy after the next update of graft"} {
+	for _, want := range []string{"light over the limit", "1.2s without waits", "user config limits.light", "if this goes on, its next runs need --heavy"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("line %q missing %q", line, want)
 		}

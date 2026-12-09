@@ -77,3 +77,19 @@ func TestProjectHelpListsGoTestHintsOnOneLine(t *testing.T) {
 		t.Fatalf("help = %q, want one sorted hint containing %q", out.String(), want)
 	}
 }
+
+func TestProjectHelpNamesTasksWithUnskippableHeavyDependencies(t *testing.T) {
+	var out bytes.Buffer
+	cfg := &config.Config{Tasks: map[string]*config.Task{
+		"check": {Run: []config.Step{{Task: "unit"}}},
+		"unit":  {Heavy: true},
+	}}
+	if err := (&App{Stdout: &out}).ProjectHelp(cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"tasks check always run a heavy dependency that cannot be skipped", "add heavy: true to the task"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("help missing %q:\n%s", want, out.String())
+		}
+	}
+}

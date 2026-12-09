@@ -150,7 +150,7 @@ func writeCommandRecord(a *app.App, wd string, args []string, started time.Time,
 	rec := stats.CommandRecord(time.Now(), root, task, command, commandTop(commandArgs), os.Getenv(stats.EnvRun), wall, user, sys, exit, interrupted)
 	if len(commandArgs) > 0 && commandArgs[0] == "exec" {
 		argv := execCommandArgs(args)
-		rec.ExecClass, rec.ExecForm = execForm(argv)
+		rec.ExecClass, rec.ExecForm = execFormWithHistory(argv)
 		if matchedTask {
 			rec.Repo = taskRecord.Repo
 		} else if repo, repoErr := gitx.Open(root); repoErr == nil {
@@ -261,6 +261,9 @@ func appendExecHistory(path string, rec stats.Record, wall, cpu float64, interru
 	if err := stats.AppendHeavySample(path, "exec", repo+"\x00"+rec.ExecClass+"\x00"+rec.ExecForm, stats.HeavySample{Time: rec.Time, OwnS: wall, CPUS: cpu, Host: !local}); err != nil {
 		fmt.Fprintf(os.Stderr, "graft: exec history not recorded: %v\n", err)
 	}
+	if err := stats.AppendHeavySample(path, "exec", rec.ExecClass, stats.HeavySample{Time: rec.Time, OwnS: wall, CPUS: cpu, Host: !local}); err != nil {
+		fmt.Fprintf(os.Stderr, "graft: exec class history not recorded: %v\n", err)
+	}
 }
 
 func commandTaskCandidate(name string) string {
@@ -276,14 +279,14 @@ func commandTaskCandidate(name string) string {
 }
 
 func lightOverLimitLine(command string, wall float64, limit time.Duration) string {
-	return fmt.Sprintf("graft: light over the limit: %s took %.1fs without waits, above %s (user config limits.light); will need --heavy after the next update of graft; mark it heavy: true or split it", command, wall, limit)
+	return fmt.Sprintf("graft: light over the limit: %s took %.1fs without waits, above %s (user config limits.light); if this goes on, its next runs need --heavy; mark it heavy: true or split it", command, wall, limit)
 }
 
 // lightExecOverLimitLine is the line of an exec command, named by its class
 // so that no argument reaches the line: graft exec has no mark in a config,
 // only its --heavy flag.
 func lightExecOverLimitLine(class string, wall float64, limit time.Duration) string {
-	return fmt.Sprintf("graft: light over the limit: exec %s took %.1fs without waits, above %s (user config limits.light); will need --heavy after the next update of graft; run it as graft exec --heavy -- …", class, wall, limit)
+	return fmt.Sprintf("graft: light over the limit: exec %s took %.1fs without waits, above %s (user config limits.light); if this goes on, its next runs need --heavy; run it as graft exec --heavy -- …", class, wall, limit)
 }
 
 func isMarkedTask(root, task string) bool {
@@ -1285,7 +1288,7 @@ func execCmd(ctx context.Context, a *app.App, args []string) error {
 		return err
 	}
 	opts.Local = local
-	opts.Class, opts.Form = execForm(args[1:])
+	opts.Class, opts.Form = execFormWithHistory(args[1:])
 	return a.Exec(ctx, args[1:], opts)
 }
 

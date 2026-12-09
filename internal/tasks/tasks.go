@@ -102,6 +102,7 @@ type Runner struct {
 	LightLimit            time.Duration
 	ForceHeavyTask        string
 	LightByHistory        map[string]bool
+	HeavyRefusalAllowed   bool
 	// Rush tracks work already admitted by this command.
 	Rush        *loadgate.RushRun
 	gateHistory *gateHistory
@@ -2385,17 +2386,17 @@ func (r *Runner) Run(ctx context.Context, name string, args []string) (err error
 	}
 	parent := os.Getenv(LightParentEnv)
 	if err := r.admitTaskByHistory(name, t); err != nil {
-		return nestedRefusal(parent, err)
+		return nestedRefusal(r, parent, err)
 	}
-	if parent != "" && os.Getenv(AdmittedEnv) == "" && os.Getenv(GateBaseEnv) == "" && t.Heavy && !r.LightByHistory[name] && r.ForceHeavyTask != name && !execHeavy {
+	if parent != "" && !r.HeavyRefusalBypassed() && t.Heavy && !r.LightByHistory[name] && r.ForceHeavyTask != name && !execHeavy {
 		if parent == ExecTask {
-			return fmt.Errorf("graft: refused: nested task %s is heavy under graft exec; run it as graft exec --heavy -- graft %s", name, name)
+			return fmt.Errorf("refused: nested task %s is heavy under graft exec; run it as graft exec --heavy -- graft %s", name, name)
 		}
-		return fmt.Errorf("graft: refused: nested task %s is heavy under light task %s; run the parent as graft %s --heavy", name, parent, parent)
+		return fmt.Errorf("refused: nested task %s is heavy under light task %s; run the parent as graft %s --heavy", name, parent, parent)
 	}
-	if !t.Heavy && r.ForceHeavyTask != name && !execHeavy {
+	if (!t.Heavy || r.LightByHistory[name]) && r.ForceHeavyTask != name && !execHeavy {
 		if err := r.refuseHeavyGraph(ctx, name, args, t); err != nil {
-			return nestedRefusal(parent, err)
+			return nestedRefusal(r, parent, err)
 		}
 	}
 	return r.run(ctx, name, args)
@@ -2411,11 +2412,11 @@ func validateRunArgs(name string, t *config.Task, args []string) error {
 	return checkArgs(name, t, args)
 }
 
-func nestedRefusal(parent string, err error) error {
-	if parent == "" || err == nil || os.Getenv(AdmittedEnv) != "" || os.Getenv(GateBaseEnv) != "" {
+func nestedRefusal(r *Runner, parent string, err error) error {
+	if parent == "" || err == nil || r.HeavyRefusalBypassed() {
 		return err
 	}
-	return fmt.Errorf("graft: refused under light task %s: %w", parent, err)
+	return fmt.Errorf("refused under light task %s: %w", parent, err)
 }
 
 func (r *Runner) admitTaskByHistory(name string, t *config.Task) error {
@@ -2430,18 +2431,24 @@ func (r *Runner) admitTaskByHistory(name string, t *config.Task) error {
 		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
 		return nil
 	}
-	local := stats.LocalHeavySamples(rows)
-	own, cpu, recent, count := taskHistoryMeasure(local, r.LightLimit)
-	return r.applyTaskHistoryAdmission(name, t, own, cpu, recent, count)
+	own, cpu, recent, count := taskHistoryMeasure(rows, r.LightLimit)
+	localOwn, localCPU, localRecent, localCount := taskHistoryMeasure(stats.LocalHeavySamples(rows), r.LightLimit)
+	return r.applyTaskHistoryAdmission(name, t, own, cpu, recent, count, localOwn, localCPU, localRecent, localCount)
 }
 
 func (r *Runner) taskHistoryAdmissionBypassed() bool {
-	return r.heavy > 0 || os.Getenv(GateBaseEnv) != "" || len(r.frames) > 0 && r.frames[0].task == "deploy"
+	return r.HeavyRefusalBypassed()
 }
 
-func (r *Runner) applyTaskHistoryAdmission(name string, t *config.Task, own, cpu float64, recent, count int) error {
+// HeavyRefusalBypassed unifies the inherited and local contexts which already
+// authorize heavy work. Every refusal path consults this predicate.
+func (r *Runner) HeavyRefusalBypassed() bool {
+	return r.heavy > 0 || r.HeavyRefusalAllowed || os.Getenv(AdmittedEnv) != "" || os.Getenv(ExecHeavyEnv) != "" || os.Getenv(deploystate.Env) != "" || os.Getenv(GateBaseEnv) != "" || os.Getenv(HeavyRefusalEnv) != "" || len(r.frames) > 0 && (r.frames[0].task == "deploy" || r.frames[0].task == "merge.after" || r.frames[0].task == "worktree.setup")
+}
+
+func (r *Runner) applyTaskHistoryAdmission(name string, t *config.Task, own, cpu float64, recent, count int, localOwn, localCPU float64, localRecent, localCount int) error {
 	heavy := count >= 5 && (own > r.LightLimit.Seconds() || cpu > r.LightLimit.Seconds() || recent >= 3)
-	light := count >= 5 && own < .8*r.LightLimit.Seconds() && cpu < .8*r.LightLimit.Seconds() && recent < 3
+	light := localCount >= 5 && localOwn < .8*r.LightLimit.Seconds() && localCPU < .8*r.LightLimit.Seconds() && localRecent < 3
 	switch {
 	case r.ForceHeavyTask == name:
 		return nil
@@ -2450,9 +2457,15 @@ func (r *Runner) applyTaskHistoryAdmission(name string, t *config.Task, own, cpu
 			r.LightByHistory = map[string]bool{}
 		}
 		r.LightByHistory[name] = true
-		fmt.Fprintf(r.Stderr, "graft: %s: light by its history (%s by p90, cpu %s, %d runs); runs without the queue; heavy: true can go\n", name, historyDuration(own), historyDuration(cpu), count)
+		fmt.Fprintf(r.Stderr, "graft: %s: light by its history (%s by p90, cpu %s, %d runs); runs without the queue; heavy: true can go\n", name, historyDuration(localOwn), historyDuration(localCPU), localCount)
 	case !t.Heavy && heavy:
-		return fmt.Errorf("graft: refused: %s is heavy by its history (%s by p90 without waits, %d runs) and has no heavy mark; run it as graft %s --heavy, and mark it heavy: true in .graft.yaml", name, historyDuration(own), count, name)
+		reason := fmt.Sprintf("%s by p90 without waits", historyDuration(own))
+		if recent >= 3 && own <= r.LightLimit.Seconds() && cpu <= r.LightLimit.Seconds() {
+			reason = "3 of the latest 5 runs were over the light limit"
+		} else if own <= r.LightLimit.Seconds() && cpu > r.LightLimit.Seconds() {
+			reason = historyDuration(cpu).String() + " CPU by p90"
+		}
+		return fmt.Errorf("refused: %s is heavy by its history (%s, %d runs) and has no heavy mark; run it as graft %s --heavy, and mark it heavy: true in .graft.yaml", name, reason, count, name)
 	}
 	return nil
 }
@@ -2472,7 +2485,7 @@ func taskHistoryMeasure(rows []stats.HeavySample, limit time.Duration) (own, cpu
 }
 
 func (r *Runner) refuseHeavyGraph(ctx context.Context, parent string, args []string, top *config.Task) error {
-	if os.Getenv(GateBaseEnv) != "" || r.heavy > 0 {
+	if r.HeavyRefusalBypassed() {
 		return nil
 	}
 	if hit, err := r.cacheProbe(ctx, parent, args, top); err != nil {
@@ -2545,14 +2558,18 @@ func (w *heavyGraphWalker) visitServiceBuilds(step config.Step) {
 }
 
 func (w *heavyGraphWalker) heavyByMarkOrHistory(name string, t *config.Task) (bool, error) {
-	if t.Heavy || w.runner.HeavyHistoryPath == "" || w.runner.LightLimit <= 0 {
+	if t.Heavy && !w.runner.LightByHistory[name] || w.runner.HeavyHistoryPath == "" || w.runner.LightLimit <= 0 {
 		return t.Heavy, nil
 	}
 	rows, err := stats.LoadHeavyHistory(w.runner.HeavyHistoryPath, "task", w.runner.HeavyHistoryKeyPrefix+"\x00"+name, time.Now())
 	if err != nil {
 		return false, err
 	}
-	own, cpu, recent, count := taskHistoryMeasure(stats.LocalHeavySamples(rows), w.runner.LightLimit)
+	own, cpu, recent, count := taskHistoryMeasure(rows, w.runner.LightLimit)
+	if t.Heavy {
+		localOwn, localCPU, localRecent, localCount := taskHistoryMeasure(stats.LocalHeavySamples(rows), w.runner.LightLimit)
+		return !(localCount >= 5 && localOwn < .8*w.runner.LightLimit.Seconds() && localCPU < .8*w.runner.LightLimit.Seconds() && localRecent < 3), nil
+	}
 	return count >= 5 && (own > w.runner.LightLimit.Seconds() || cpu > w.runner.LightLimit.Seconds() || recent >= 3), nil
 }
 
@@ -2567,9 +2584,9 @@ func formatHeavyGraphRefusal(cfg *config.Config, parent string, misses []heavyGr
 		}
 	}
 	if firstUnskippable != "" {
-		return fmt.Errorf("graft: refused: %s is light; its heavy dependency %s cannot be skipped. Run all of it as heavy: graft %s --heavy", parent, firstUnskippable, parent)
+		return fmt.Errorf("refused: %s is light; its heavy dependency %s cannot be skipped. Run all of it as heavy: graft %s --heavy", parent, firstUnskippable, parent)
 	}
-	lines := []string{fmt.Sprintf("graft: refused: %s is light; its dep %s is heavy and has no pass on this tree. Run it explicitly, then %s again:", parent, misses[0].name, parent)}
+	lines := []string{fmt.Sprintf("refused: %s is light; its dep %s is heavy and has no pass on this tree. Run it explicitly, then %s again:", parent, misses[0].name, parent)}
 	for _, miss := range misses {
 		lines = append(lines, heavyGraphCommand(cfg, parent, miss))
 	}
@@ -3046,8 +3063,13 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 	if !t.Heavy {
 		return none, nil
 	}
+	if r.LightByHistory[name] {
+		f.heavy = false
+		f.here = "here"
+		return none, nil
+	}
 	f.heavy = true
-	if r.LightByHistory[name] || name == r.ForceHeavyTask {
+	if name == r.ForceHeavyTask {
 		f.here = "here"
 		return r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
 	}
@@ -4167,7 +4189,7 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 	if env, err = r.heavyEnv(env, own, t, threads); err != nil {
 		return nil, err
 	}
-	if len(r.frames) > 0 && r.heavy == 0 && !r.frames[0].heavy && os.Getenv(AdmittedEnv) == "" && os.Getenv(GateBaseEnv) == "" && r.frames[0].task != "deploy" {
+	if !innerGraft && len(r.frames) > 0 && r.heavy == 0 && !r.frames[0].heavy && !r.HeavyRefusalBypassed() {
 		env = append(env, LightParentEnv+"="+r.frames[0].task)
 	}
 	if innerGraft {
@@ -4184,6 +4206,9 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 		if held := os.Getenv(HeldScopeEnv); held != "" && !remote {
 			env = append(env, HeldScopeEnv+"="+held)
 		}
+	}
+	if r.HeavyRefusalAllowed {
+		env = append(env, HeavyRefusalEnv+"=1")
 	}
 	commandArgv, env, err := trimRun(ctx, dir, s.Argv, env, remote)
 	if err != nil {
@@ -5489,7 +5514,8 @@ func (r *Runner) heavyStartLine(name string) (string, error) {
 	}
 	rows, err := stats.LoadHeavyHistory(r.HeavyHistoryPath, "task", r.HeavyHistoryKeyPrefix+"\x00"+name, time.Now())
 	if err != nil {
-		return line, fmt.Errorf("loading heavy history for %s: %w", name, err)
+		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
+		return line, nil
 	}
 	if len(rows) == 0 {
 		return line, nil
@@ -5729,6 +5755,10 @@ func (r *Runner) enterLightGate(ctx context.Context) (func() error, error) {
 // they start was admitted with them and does not queue again.
 const AdmittedEnv = "GRAFT_ADMITTED"
 
+// HeavyRefusalEnv marks built-in lifecycle tasks whose callers cannot ask
+// the user to rerun them with --heavy, while retaining their normal queue.
+const HeavyRefusalEnv = "GRAFT_HEAVY_REFUSAL_BYPASS"
+
 // admit waits until the machine takes a heavy task and returns how long it
 // waited, by why, and the release the task calls when it ends.
 func (r *Runner) admit(ctx context.Context, name string) (loadgate.Admission, func() error, error) {
@@ -5812,33 +5842,58 @@ func LoadSettleLock() (string, error) {
 // only fills GOMAXPROCS the environment leaves unset. AdmittedEnv is set when
 // the task runs on this machine.
 func (r *Runner) heavyEnv(env, own []string, t *config.Task, threads string) ([]string, error) {
+	if r.HeavyRefusalAllowed {
+		env = append(env, HeavyRefusalEnv+"=1")
+	}
 	if threads != "" {
-		heavy := t.Heavy || r.heavy > 0
-		_, ownProcs := lookupEnv(own, "GOMAXPROCS")
-		_, procs := lookupEnv(env, "GOMAXPROCS")
-		if heavy {
-			env = append(env, ThreadsEnv+"="+threads)
-		}
-		_, inheritedProcs := lookupEnv(r.base, "GOMAXPROCS")
-		local := len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote
-		if r.halfProcs > 0 && local && !ownProcs {
-			if !inheritedProcs {
-				env = append(env, "GOMAXPROCS="+strconv.Itoa(r.halfProcs))
-			}
-		} else if !ownProcs && (heavy || !procs) {
-			env = append(env, "GOMAXPROCS="+threads)
-		}
-		if flags, set := lookupEnv(own, goFlagsEnv); heavy && set && strings.TrimSpace(flags) == "" {
-			// An empty GOFLAGS of the task, as go has it, is none: the user's
-			// hold.
-			user, err := r.goFlags("")
-			if err != nil {
-				return nil, err
-			}
-			env = append(env, goFlagsEnv+"="+user)
+		var err error
+		env, err = r.heavyThreadEnv(env, own, t, threads)
+		if err != nil {
+			return nil, err
 		}
 	}
-	if r.heavy > 0 && !r.frames[len(r.frames)-1].remote {
+	return r.heavyAdmissionEnv(env)
+}
+
+func (r *Runner) heavyThreadEnv(env, own []string, t *config.Task, threads string) ([]string, error) {
+	explicitUnmarked := r.explicitUnmarkedHeavyTask()
+	heavy := (t.Heavy || r.heavy > 0) && !explicitUnmarked
+	_, ownProcs := lookupEnv(own, "GOMAXPROCS")
+	_, procs := lookupEnv(env, "GOMAXPROCS")
+	if heavy {
+		env = append(env, ThreadsEnv+"="+threads)
+	}
+	_, inheritedProcs := lookupEnv(r.base, "GOMAXPROCS")
+	local := len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote
+	if r.halfProcs > 0 && local && !ownProcs {
+		if !inheritedProcs {
+			env = append(env, "GOMAXPROCS="+strconv.Itoa(r.halfProcs))
+		}
+	} else if !ownProcs && !explicitUnmarked && (heavy || !procs) {
+		env = append(env, "GOMAXPROCS="+threads)
+	}
+	if flags, set := lookupEnv(own, goFlagsEnv); heavy && set && strings.TrimSpace(flags) == "" {
+		// An empty GOFLAGS of the task, as go has it, is none: the user's
+		// hold.
+		user, err := r.goFlags("")
+		if err != nil {
+			return nil, err
+		}
+		env = append(env, goFlagsEnv+"="+user)
+	}
+	return env, nil
+}
+
+func (r *Runner) explicitUnmarkedHeavyTask() bool {
+	if len(r.frames) == 0 || r.frames[len(r.frames)-1].task != r.ForceHeavyTask || r.Config == nil {
+		return false
+	}
+	task := r.Config.Tasks[r.ForceHeavyTask]
+	return task != nil && !task.Heavy
+}
+
+func (r *Runner) heavyAdmissionEnv(env []string) ([]string, error) {
+	if r.heavy > 0 && len(r.frames) > 0 && !r.frames[len(r.frames)-1].remote {
 		env = append(env, AdmittedEnv+"=1")
 		if r.heavyPlace.Scope != "" {
 			env = append(env, HeldScopeEnv+"="+r.heavyPlace.Scope)

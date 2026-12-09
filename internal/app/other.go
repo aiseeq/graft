@@ -1439,6 +1439,9 @@ func (a *App) Check(ctx context.Context) error {
 	if err := runChecks(ctx, repo, cfg, "", "HEAD", a.Stderr); err != nil {
 		return err
 	}
+	if names := tasksWithUnskippableHeavyDep(cfg); len(names) > 0 {
+		a.warn("tasks %s always run a heavy dependency that cannot be skipped; add heavy: true to the task", strings.Join(names, ", "))
+	}
 	a.printf("checks passed")
 	return nil
 }

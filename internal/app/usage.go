@@ -105,6 +105,9 @@ func (a *App) ProjectHelp(cfg *config.Config) error {
 	if len(goTests) > 0 {
 		fmt.Fprintf(&b, "\ngraft: tasks %s use tests: go without heavy: true; add heavy: true to wait for the machine and get the Go test environment\n", strings.Join(goTests, ", "))
 	}
+	if names := tasksWithUnskippableHeavyDep(cfg); len(names) > 0 {
+		fmt.Fprintf(&b, "\ngraft: tasks %s always run a heavy dependency that cannot be skipped; add heavy: true to the task\n", strings.Join(names, ", "))
+	}
 	if len(cfg.Tasks) > 0 {
 		var rows [][2]string
 		for _, name := range slices.Sorted(maps.Keys(cfg.Tasks)) {
@@ -135,6 +138,63 @@ func (a *App) ProjectHelp(cfg *config.Config) error {
 	}
 	_, err := io.WriteString(a.Stdout, b.String())
 	return err
+}
+
+func tasksWithUnskippableHeavyDep(cfg *config.Config) []string {
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(cfg.Tasks)) {
+		seen := map[string]bool{name: true}
+		var walk func(string) bool
+		walk = func(parent string) bool {
+			t := cfg.Tasks[parent]
+			if t == nil {
+				return false
+			}
+			for _, depName := range t.Refs() {
+				if seen[depName] {
+					continue
+				}
+				seen[depName] = true
+				dep := cfg.Tasks[depName]
+				if dep == nil {
+					continue
+				}
+				if dep.Heavy && (dep.Cache == nil || taskGraphInstalls(cfg, depName, map[string]bool{})) {
+					return true
+				}
+				if walk(depName) {
+					return true
+				}
+			}
+			return false
+		}
+		if walk(name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func taskGraphInstalls(cfg *config.Config, name string, seen map[string]bool) bool {
+	if seen[name] {
+		return false
+	}
+	seen[name] = true
+	t := cfg.Tasks[name]
+	if t == nil {
+		return false
+	}
+	for _, step := range t.Run {
+		if step.Install != nil || step.Task != "" && taskGraphInstalls(cfg, step.Task, seen) {
+			return true
+		}
+	}
+	for _, dep := range t.Deps {
+		if taskGraphInstalls(cfg, dep, seen) {
+			return true
+		}
+	}
+	return false
 }
 
 // nameColumn caps the width of the name column: one long task syntax must not

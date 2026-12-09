@@ -169,6 +169,7 @@ func (a *App) runWorktreeSetups(ctx context.Context, repo *gitx.Repo, cfg *confi
 		err := func() error {
 			runner := a.runner(repo, cfg)
 			defer runner.Close()
+			runner.HeavyRefusalAllowed = true
 			if capture {
 				runner.Stdout = io.MultiWriter(runner.Stdout, &output)
 				runner.Stderr = io.MultiWriter(runner.Stderr, &output)

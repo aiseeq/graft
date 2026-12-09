@@ -381,7 +381,7 @@ func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.
 			continue
 		}
 		if !taskConfig.Heavy && (p90Own > limit.Seconds() || p90CPU > limit.Seconds() || overRecent >= 3) {
-			a.printf("unmarked over %s: %s in %s takes %.1fs by p90 own time (%.1fs CPU, %d runs); will need --heavy after the next update of graft; mark it heavy: true (user config limits.light)", limit, key.task, heavyRepoName(key.repo), p90Own, p90CPU, runs)
+			a.printf("unmarked over %s: %s in %s takes %.1fs by p90 own time (%.1fs CPU, %d runs); refused without --heavy; mark it heavy: true (user config limits.light)", limit, key.task, heavyRepoName(key.repo), p90Own, p90CPU, runs)
 		} else if taskConfig.Heavy && heavyMarkedUnder(rows, limit) {
 			a.printf("marked under %s: %s in %s takes %.1fs by p90 own time (%.1fs CPU, %d runs); runs without the queue after the next update of graft; heavy: true can go", time.Duration(float64(limit)*.8), key.task, heavyRepoName(key.repo), p90Own, p90CPU, runs)
 		}

@@ -4,6 +4,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
 // execForm names the command of graft exec for its history. The class is
@@ -18,14 +22,55 @@ import (
 // word counts as an argument. For sh -c and bash -c both come from the first
 // segment of the script that does work.
 func execForm(argv []string) (class, form string) {
-	words := execWords(argv, 0)
+	return execFormPick(execWordCandidates(argv, 0), nil)
+}
+
+// execFormWithHistory selects a command hidden in a shell wrapper when its
+// class has already proved heavy on this machine. Known runners keep priority.
+func execFormWithHistory(argv []string) (class, form string) {
+	rowsByClass := map[string]bool{}
+	limit := userconfig.DefaultLimits.Light.Seconds()
+	if user, _, err := userconfig.Load(); err == nil {
+		limit = user.Limits.Light.Seconds()
+	}
+	if path, err := stats.Path(); err == nil {
+		for _, candidate := range execWordCandidates(argv, 0) {
+			candidateClass, _ := formFromWords(candidate)
+			if candidateClass == "" || rowsByClass[candidateClass] {
+				continue
+			}
+			rows, loadErr := stats.LoadHeavyHistory(path, "exec", candidateClass, time.Now())
+			if loadErr == nil {
+				own, cpu, count := stats.HeavyHistoryP90(rows)
+				rowsByClass[candidateClass] = count >= 5 && (own > limit || cpu > limit)
+			}
+		}
+	}
+	return execFormPick(execWordCandidates(argv, 0), rowsByClass)
+}
+
+func execFormPick(candidates [][]string, heavyHistory map[string]bool) (class, form string) {
+	if len(candidates) == 0 {
+		return "", ""
+	}
+	chosen := candidates[0]
+	for _, words := range candidates {
+		candidateClass, candidateForm := formFromWords(words)
+		if knownRunner(words) || heavyHistory[candidateClass] {
+			return candidateClass, candidateForm
+		}
+	}
+	return formFromWords(chosen)
+}
+
+func formFromWords(words []string) (class, form string) {
 	if len(words) == 0 {
 		return "", ""
 	}
 	program := filepath.Base(words[0])
 	words = dropGoChdir(program, words)
 	classWords := []string{program}
-	if len(words) > 1 && subcommandWord.MatchString(words[1]) {
+	if len(words) > 1 && !noSubcommandClass(program) && subcommandWord.MatchString(words[1]) {
 		classWords = append(classWords, words[1])
 	}
 	class = strings.Join(classWords, " ")
@@ -115,48 +160,48 @@ var subcommandWord = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._:-]*$`)
 // shellScriptDepth bounds sh -c nested in sh -c.
 const shellScriptDepth = 4
 
-// execWords is the command that does the work: prefixes such as env,
-// timeout and nice taken off, launchers such as npx too, and for a shell
-// script the first segment that is not shell setup. A script with nothing
-// else is sh.
-func execWords(argv []string, depth int) []string {
-	if len(argv) >= 2 && filepath.Base(argv[0]) == "command" && argv[1] == "-v" {
-		return []string{"command", "-v"}
+// execWordCandidates returns executable commands in shell order, with
+// prefixes and no-op setup commands removed. Class selection prefers a
+// known runner or a class with heavy history from this list.
+func execWordCandidates(argv []string, depth int) [][]string {
+	if commandV(argv) {
+		return nil
 	}
 	words := stripCommandPrefixes(argv)
 	if len(words) == 0 {
 		return nil
 	}
+	if commandV(words) || isExecNoop(words) {
+		return nil
+	}
 	script, ok := shellScript(words)
 	if !ok || depth >= shellScriptDepth {
-		return stripExecLaunchers(words)
+		return [][]string{stripExecLaunchers(words)}
 	}
 	args := shellPositionals(words)
 	script = expandShellPositionals(script, args)
-	var first []string
-	preferRunner := false
+	var candidates [][]string
 	for _, segment := range shellSegments(script) {
-		segment = stripCommandPrefixes(dropRedirections(segment))
-		for len(segment) > 1 && shellSetup[segment[0]] && (segment[0] == "then" || segment[0] == "else" || segment[0] == "do") {
-			segment = segment[1:]
-		}
-		if len(segment) == 0 || shellSetup[segment[0]] {
+		segment = dropRedirections(segment)
+		if len(segment) > 0 && segment[0] == "for" {
 			continue
 		}
-		if command := execWords(segment, depth+1); len(command) > 0 {
-			if first == nil {
-				first = command
-				preferRunner = filepath.Base(command[0]) == "printf"
-			}
-			if preferRunner && knownRunner(command) {
-				return command
+		for len(segment) > 0 && shellControl[segment[0]] {
+			segment = segment[1:]
+		}
+		if len(segment) == 0 || shellSetup[segment[0]] || isExecNoop(segment) {
+			continue
+		}
+		for _, command := range execWordCandidates(segment, depth+1) {
+			if len(command) > 0 {
+				candidates = append(candidates, command)
 			}
 		}
 	}
-	if first != nil {
-		return first
+	if len(candidates) > 0 {
+		return candidates
 	}
-	return []string{"sh"}
+	return [][]string{{"sh"}}
 }
 
 func shellPositionals(words []string) []string {
@@ -222,6 +267,27 @@ func knownRunner(words []string) bool {
 	return program == "jest" || program == "go" && len(words) > 1 && strings.Contains(" test build vet ", " "+words[1]+" ") || program == "playwright" && len(words) > 1 && words[1] == "test"
 }
 
+func noSubcommandClass(program string) bool {
+	return program == "jest"
+}
+
+func commandV(words []string) bool {
+	return len(words) >= 2 && filepath.Base(words[0]) == "command" && words[1] == "-v"
+}
+
+func isExecNoop(words []string) bool {
+	if len(words) == 0 {
+		return true
+	}
+	switch filepath.Base(words[0]) {
+	case "echo", "printf", "date", "true", "false", ":", "exit", "command", "test", "[", "which", "type", "read":
+		return true
+	}
+	return false
+}
+
+var shellControl = map[string]bool{"if": true, "then": true, "elif": true, "else": true, "fi": true, "while": true, "until": true, "for": true, "do": true, "done": true, "!": true}
+
 // redirection is a shell redirection word: its operator, with the target
 // attached (>out, 2>&1) or in the next word (> out).
 var redirection = regexp.MustCompile(`^[0-9]*(&>>?|>>?&?|<<?&?|<>)`)
@@ -245,7 +311,7 @@ func dropRedirections(words []string) []string {
 
 // shellSetup are the commands of a script segment that prepare the shell and
 // do no work of their own.
-var shellSetup = map[string]bool{"cd": true, "set": true, "unset": true, "export": true, "true": true, ":": true, "if": true, "then": true, "elif": true, "else": true, "fi": true, "for": true, "while": true, "do": true, "done": true}
+var shellSetup = map[string]bool{"cd": true, "set": true, "unset": true, "export": true}
 
 // shellScript returns the script of sh -c or bash -c, with the shell's own
 // options before it (-e, -l, -o pipefail, --login) taken off.
@@ -426,7 +492,8 @@ func skipOptions(words []string, takesValue map[string]bool) []string {
 		if option == "--" {
 			break
 		}
-		if takesValue[option] && len(words) > 0 {
+		name, _, hasValue := strings.Cut(option, "=")
+		if takesValue[name] && !hasValue && len(words) > 0 {
 			words = words[1:]
 		}
 	}

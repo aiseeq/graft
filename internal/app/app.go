@@ -189,6 +189,8 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 	}
 	if user, _, err := userconfig.Load(); err == nil {
 		r.LightLimit = user.Limits.Light
+	} else {
+		r.LightLimit = userconfig.DefaultLimits.Light
 	}
 	r.Repo, r.LockDir = repo, lockDir(repo)
 	r.InstallGate = func(ctx context.Context) error {

@@ -103,8 +103,14 @@ func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 	if opts.TestDB && cfg.TestDB == nil {
 		return errors.New("exec --test-db: the config has no test_db section")
 	}
-	if !heavy && repo != nil && opts.Class != "" && opts.Form != "" {
-		if err := refuseHeavyExec(opts, repo.CommonDir, argv, a.Stderr); err != nil {
+	r := a.newRunner(root, cfg)
+	defer r.Close()
+	if !heavy && opts.Class != "" && opts.Form != "" && !r.HeavyRefusalBypassed() {
+		repoKey := ""
+		if repo != nil {
+			repoKey = repo.CommonDir
+		}
+		if err := refuseHeavyExec(opts, repoKey, argv, a.Stderr); err != nil {
 			return err
 		}
 	}
@@ -115,8 +121,6 @@ func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 	if localWarning != "" {
 		fmt.Fprintf(a.Stderr, "graft: exec --local keeps %s on this machine; remote_heavy is set — drop --local unless it needs something only this machine has\n", localWarning)
 	}
-	r := a.newRunner(root, cfg)
-	defer r.Close()
 	r.ExecLocalWarning = localWarning != ""
 	r.NoTree = repo == nil
 	if err := a.configureExecRunner(r, repo, cfg, opts); err != nil {
@@ -199,7 +203,7 @@ func refuseHeavyExec(opts ExecOptions, repo string, argv []string, stderr io.Wri
 	if user, _, loadErr := userconfig.Load(); loadErr == nil {
 		limit = user.Limits.Light
 	}
-	classRows, err := stats.LoadHeavyHistory(path, "exec", repo+"\x00"+opts.Class, time.Now())
+	classRows, err := stats.LoadHeavyHistory(path, "exec", opts.Class, time.Now())
 	if err != nil {
 		fmt.Fprintf(stderr, "graft: exec class history unavailable for %s: %v\n", opts.Class, err)
 		return nil
@@ -209,19 +213,19 @@ func refuseHeavyExec(opts ExecOptions, repo string, argv []string, stderr io.Wri
 		fmt.Fprintf(stderr, "graft: exec form history unavailable for %s: %v\n", opts.Form, err)
 		return nil
 	}
-	classRows, formRows = stats.LocalHeavySamples(classRows), stats.LocalHeavySamples(formRows)
+	formRows = stats.LocalHeavySamples(formRows)
 	classOwn, classCPU, classN := stats.HeavyHistoryP90(classRows)
 	formOwn, formCPU, formN := stats.HeavyHistoryP90(formRows)
 	known := map[string]bool{"go test": true, "go build": true, "go vet": true, "playwright test": true, "jest": true}[opts.Class]
 	heavy := known || classN >= 5 && (classOwn > limit.Seconds() || classCPU > limit.Seconds())
-	if formN >= 5 && formOwn < .8*limit.Seconds() && formCPU < .8*limit.Seconds() {
+	if repo != "" && formN >= 5 && formOwn < .8*limit.Seconds() && formCPU < .8*limit.Seconds() {
 		heavy = false
 	}
 	if !heavy {
 		return nil
 	}
 	command := envs.QuoteArgs(argv)
-	return &ExitCodeError{Code: 1, Err: fmt.Errorf("graft: refused: exec %q is a %s run, heavy until this form has a light history here; run it as graft exec --heavy -- %s, or run it as graft exec --heavy --local -- %s to keep it here, for what only this machine has", opts.Form, opts.Class, command, command)}
+	return &ExitCodeError{Code: 1, Err: fmt.Errorf("refused: exec %q is a %s run, heavy until this form has a light history here; run it as graft exec --heavy -- %s, or with --heavy --local to keep it here, for what only this machine has", opts.Form, opts.Class, command)}
 }
 
 // projectConfig is the work tree's config, an empty one when it has none:

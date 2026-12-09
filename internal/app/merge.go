@@ -243,6 +243,7 @@ func (a *App) runMergeAfterTask(ctx context.Context, repo *gitx.Repo, cfg *confi
 	defer r.Close()
 	r.NoCache = true
 	r.LocalOnly = true
+	r.HeavyRefusalAllowed = true
 	var taskStderr bytes.Buffer
 	r.Stderr = &taskStderr
 	err := r.Run(ctx, name, nil)
