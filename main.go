@@ -32,6 +32,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/crashlog"
 	"github.com/aiseeq/graft/v2/internal/envs"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/gocache"
 	"github.com/aiseeq/graft/v2/internal/hooks"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
@@ -149,19 +150,38 @@ func writeCommandRecord(a *app.App, wd string, args []string, started time.Time,
 	if len(commandArgs) > 0 && commandArgs[0] == "exec" {
 		argv := execCommandArgs(args)
 		rec.ExecClass, rec.ExecForm = execForm(argv)
+		if matchedTask {
+			rec.Repo = taskRecord.Repo
+		} else if repo, repoErr := gitx.Open(root); repoErr == nil {
+			rec.Repo = repo.CommonDir
+		}
 	}
 	if err := stats.Append(path, rec, stats.MaxSize); err != nil {
 		fmt.Fprintf(os.Stderr, "graft: command stats not recorded: %v\n", err)
 	}
 	appendExecHistory(path, rec, wall, user+sys, interrupted, localSample)
+	warnLightCommand(a, commandArgs, rec, root, task, wall, interrupted)
+}
+
+func warnLightCommand(a *app.App, commandArgs []string, rec stats.Record, root, task string, wall float64, interrupted bool) {
 	limits := userconfig.DefaultLimits
 	if cfg, _, loadErr := userconfig.Load(); loadErr == nil {
 		limits = cfg.Limits
 	}
-	marked := task != "" && wall > limits.Light.Seconds() && isMarkedTask(root, task)
-	light := !slices.Contains(commandArgs, "--heavy") && (task == "" || !marked)
-	if light && !interrupted && wall > limits.Light.Seconds() {
-		fmt.Fprintln(os.Stderr, lightOverLimitLine(command, wall, limits.Light))
+	heavyFlag := slices.Contains(commandArgs, "--heavy")
+	markableTask := task != "" && isConfiguredTask(root, task)
+	markableExec := len(commandArgs) > 0 && commandArgs[0] == "exec" && rec.ExecForm != ""
+	marked := markableTask && isMarkedTask(root, task)
+	if !heavyFlag && !interrupted && wall > limits.Light.Seconds() && (markableExec || markableTask && !marked) {
+		label := task
+		if markableExec {
+			label = "exec " + rec.ExecClass
+		}
+		stderr := io.Writer(os.Stderr)
+		if a != nil && a.Stderr != nil {
+			stderr = a.Stderr
+		}
+		fmt.Fprintln(stderr, lightOverLimitLine(label, wall, limits.Light))
 	}
 }
 
@@ -193,10 +213,17 @@ func commandUsage(root string, taskRecord stats.Record, matchedTask bool, starte
 }
 
 func appendExecHistory(path string, rec stats.Record, wall, cpu float64, interrupted, local bool) {
-	if rec.ExecForm == "" || interrupted || !local {
+	if rec.ExecForm == "" || interrupted {
 		return
 	}
-	if err := stats.AppendHeavySample(path, "exec", rec.ExecClass+"\x00"+rec.ExecForm, stats.HeavySample{Time: rec.Time, OwnS: wall, CPUS: cpu}); err != nil {
+	if !local {
+		cpu = 0
+	}
+	repo := rec.Repo
+	if repo == "" {
+		repo = rec.Project
+	}
+	if err := stats.AppendHeavySample(path, "exec", repo+"\x00"+rec.ExecClass+"\x00"+rec.ExecForm, stats.HeavySample{Time: rec.Time, OwnS: wall, CPUS: cpu, Host: !local}); err != nil {
 		fmt.Fprintf(os.Stderr, "graft: exec history not recorded: %v\n", err)
 	}
 }
@@ -222,6 +249,11 @@ func isMarkedTask(root, task string) bool {
 	return err == nil && cfg.Tasks[task] != nil && cfg.Tasks[task].Heavy
 }
 
+func isConfiguredTask(root, task string) bool {
+	cfg, err := config.Load(root)
+	return err == nil && cfg.Tasks[task] != nil
+}
+
 func execCommandArgs(args []string) []string {
 	for i, arg := range args {
 		if arg == "--" {
@@ -237,18 +269,20 @@ func execForm(argv []string) (class, form string) {
 		return "", ""
 	}
 	classWords := words[:execClassLength(words)]
+	classWords[0] = filepath.Base(classWords[0])
 	class = strings.Join(classWords, " ")
 	parts := append([]string(nil), classWords...)
-	selectFlags := map[string]bool{"-run": true, "--grep": true}
+	selectFlags := map[string]bool{"-run": true, "--grep": true, "-skip": true}
+	valueFlags := map[string]bool{"-timeout": true, "-count": true, "-bench": true, "-cpu": true, "-parallel": true, "-coverprofile": true, "-outputdir": true, "-args": true}
 	for i := len(classWords); i < len(words); i++ {
 		w := words[i]
 		if strings.HasPrefix(w, "-") {
 			name, _, hasValue := strings.Cut(w, "=")
 			if selectFlags[name] {
 				parts = append(parts, name)
-				if !hasValue && i+1 < len(words) && !strings.HasPrefix(words[i+1], "-") {
-					i++
-				}
+			}
+			if !hasValue && (selectFlags[name] || valueFlags[name]) && i+1 < len(words) {
+				i++
 			}
 			continue
 		}
@@ -262,14 +296,43 @@ func normalizeExecWords(argv []string) []string {
 		return nil
 	}
 	words := append([]string(nil), argv...)
-	words = stripExecLaunchers(words)
-	if len(words) == 0 {
-		return nil
-	}
 	if (words[0] == "sh" || words[0] == "bash") && len(words) > 2 && words[1] == "-c" {
 		words = strings.Fields(words[2])
 	}
-	return words
+	return commandAfterShellSetup(words)
+}
+
+func commandAfterShellSetup(words []string) []string {
+	for len(words) > 0 {
+		switch {
+		case words[0] == "cd":
+			words = words[1:]
+			for len(words) > 0 && words[0] != "&&" {
+				words = words[1:]
+			}
+			if len(words) > 0 {
+				words = words[1:]
+			}
+		case words[0] == "&&":
+			words = words[1:]
+		case words[0] == "env":
+			words = words[1:]
+			for len(words) > 0 && strings.HasPrefix(words[0], "-") {
+				flag := words[0]
+				words = words[1:]
+				if (flag == "-u" || flag == "--unset" || flag == "-C" || flag == "--chdir") && len(words) > 0 {
+					words = words[1:]
+				}
+			}
+		case strings.Contains(words[0], "=") && !strings.HasPrefix(words[0], "="):
+			words = words[1:]
+		case words[0] == "exec":
+			words = words[1:]
+		default:
+			return stripExecLaunchers(words)
+		}
+	}
+	return nil
 }
 
 func stripExecLaunchers(words []string) []string {

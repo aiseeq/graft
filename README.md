@@ -66,7 +66,7 @@ load:                            # heavy tasks on a shared machine (heavy: true 
   mean_candidate: true           # estimate a task class from its mean/last CPU use; default true
   no_first_measure: true         # do not hold the queue for a new reserve's first CPU sample; default true
   la1_impact: true               # scale the LA1 forecast by expected task duration; default true
-limits:                          # graft stats marks the tasks over them, by median without the waits; a run over says so when it ends; a project's .graft.yaml limits override these
+limits:                          # graft stats marks the tasks over them, by median without the waits; a run over says so when it ends; project .graft.yaml limits override these except machine-wide light
   gate: 1m                       # default 1m: the gate of a commit as a whole
   task: 8m                       # default 8m: any other task, a test run before a deploy, merge or release
   light: 10s                     # default 10s: machine-wide heavy boundary; only this user config may set it
@@ -1844,23 +1844,29 @@ deps and inner tasks included.
 Every graft invocation also writes a `kind: command` row, including
 built-ins such as `stats` and `leaks`. Its `command`, optional `task`, own
 `wall_s`, `user_s` and `sys_s` fields identify the invocation. Task histories
-are recorded from task rows at every nesting level; interrupted tasks and CPU
-reported by a `remote_heavy` host do not contribute. Exec forms use the command
+are recorded from task rows at every nesting level; interrupted tasks do not
+contribute. Host runs retain their own time and record zero CPU. Exec forms use the command
 class and non-flag arguments, plus test selector flag names without values:
 `go test -run Foo ./x` and `go test -run Bar ./x` share the form `go test -run
 ./x`.
 
 The rolling fourteen-day samples live in small JSONL files under
 `<user cache dir>/graft/heavy-history/{task,exec}/`, named by a hash of the
-project/task or exec class/form. For example, project `projectA` task `build`
-has a separate history from task `test`; `go test ./x` has its own exec-form
-history. The files hold each sample's time, own seconds and CPU seconds.
+repository/task or repository/exec class/form. Worktrees of one repository
+share task history. For example, synthetic repository `repoA` has separate
+histories for tasks `build` and `test`; `go test ./x` has its own exec-form
+history. Each file holds JSON lines with run time, own seconds, CPU seconds,
+and whether the run was on a remote host. Writes keep the last 14 days; host
+runs have zero CPU and do not count toward the five local runs required to
+suggest removing a heavy mark.
 
 `limits.light` is the user's machine-wide threshold, defaulting to `10s`.
 Setting it in a project's `.graft.yaml` is a config error because this
 machine-wide threshold belongs in the user's config. `graft stats` reports an unmarked
-task over the limit and a marked task under 80% of it once there are five
-local runs. Those lines describe behavior that will apply after the next update of graft.
+task over the limit after five runs, or when three of its last five runs exceed
+the threshold. It reports a marked task under 80% of the threshold only after
+five runs on this machine. Those lines describe behavior that will apply after
+the next update of graft.
 A light command that runs beyond the limit prints at the end:
 
 ```text

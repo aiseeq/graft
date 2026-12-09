@@ -198,6 +198,10 @@ type Record struct {
 	Parent string `json:"parent,omitempty"`
 }
 
+func validRecordKindAndTask(rec Record) bool {
+	return rec.Kind != "" && (rec.Task != "" || rec.Kind == KindCommand)
+}
+
 // CommandRecord creates the journal row for one graft invocation.
 func CommandRecord(now time.Time, project, task, command, run string, wall, user, sys float64, exit int, interrupted bool) Record {
 	return Record{Time: now, Kind: KindCommand, Project: project, Task: task, Command: command, Top: command, WallS: wall, UserS: user, SysS: sys, Exit: exit, Run: run, Interrupted: interrupted}

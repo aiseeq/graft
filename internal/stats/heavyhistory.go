@@ -4,22 +4,26 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/gofrs/flock"
+
+	"github.com/aiseeq/graft/v2/internal/atomicfile"
 )
 
 const HeavyHistoryWindow = 14 * 24 * time.Hour
 
-// HeavySample is one completed, uninterrupted local run used by the explicit
-// heavy rollout report.
+// HeavySample is one completed, uninterrupted run used by the explicit heavy
+// rollout report. Host runs retain their own time and have zero CPU.
 type HeavySample struct {
 	Time time.Time `json:"time"`
 	OwnS float64   `json:"own_s"`
 	CPUS float64   `json:"cpu_s"`
+	Host bool      `json:"host,omitempty"`
 }
 
 // HeavyHistoryPath returns the private file for one task or exec form.
@@ -31,30 +35,68 @@ func HeavyHistoryPath(statsPath, kind, key string) string {
 // AppendHeavySample keeps only the rolling fourteen-day window for a key.
 func AppendHeavySample(statsPath, kind, key string, sample HeavySample) error {
 	path := HeavyHistoryPath(statsPath, kind, key)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("creating heavy history directory: %w", err)
 	}
-	line, err := json.Marshal(sample)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("making heavy history directory private: %w", err)
+	}
+	historyRoot := filepath.Dir(dir)
+	if err := os.Chmod(historyRoot, 0o700); err != nil {
+		return fmt.Errorf("making heavy history root private: %w", err)
+	}
+	lock := flock.New(filepath.Join(historyRoot, ".lock"))
+	if err := lock.Lock(); err != nil {
+		return fmt.Errorf("locking heavy history: %w", err)
+	}
+	defer lock.Unlock()
+	rows, err := readHeavySamples(path)
 	if err != nil {
-		return fmt.Errorf("encoding heavy history sample: %w", err)
+		return err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return fmt.Errorf("opening heavy history: %w", err)
+	cutoff := sample.Time.Add(-HeavyHistoryWindow)
+	kept := rows[:0]
+	for _, row := range rows {
+		if row.Time.After(cutoff) && !row.Time.After(sample.Time) {
+			kept = append(kept, row)
+		}
 	}
-	_, writeErr := f.Write(append(line, '\n'))
-	if writeErr != nil {
-		writeErr = fmt.Errorf("appending heavy history: %w", writeErr)
+	kept = append(kept, sample)
+	sort.Slice(kept, func(i, j int) bool { return kept[i].Time.Before(kept[j].Time) })
+	var data []byte
+	for _, row := range kept {
+		line, err := json.Marshal(row)
+		if err != nil {
+			return fmt.Errorf("encoding heavy history sample: %w", err)
+		}
+		data = append(data, line...)
+		data = append(data, '\n')
 	}
-	if closeErr := f.Close(); closeErr != nil {
-		return fmt.Errorf("closing heavy history: %w", errors.Join(writeErr, closeErr))
+	if err := atomicfile.Write(path, data, 0o600); err != nil {
+		return fmt.Errorf("writing heavy history: %w", err)
 	}
-	return writeErr
+	return pruneHeavyHistoryFiles(historyRoot, sample.Time.Add(-HeavyHistoryWindow))
 }
 
 // LoadHeavyHistory reads the unexpired samples for a key.
 func LoadHeavyHistory(statsPath, kind, key string, now time.Time) ([]HeavySample, error) {
 	path := HeavyHistoryPath(statsPath, kind, key)
+	rows, err := readHeavySamples(path)
+	if err != nil {
+		return nil, err
+	}
+	var recent []HeavySample
+	for _, row := range rows {
+		if row.Time.After(now.Add(-HeavyHistoryWindow)) && !row.Time.After(now) {
+			recent = append(recent, row)
+		}
+	}
+	sort.Slice(recent, func(i, j int) bool { return recent[i].Time.Before(recent[j].Time) })
+	return recent, nil
+}
+
+func readHeavySamples(path string) ([]HeavySample, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -65,12 +107,39 @@ func LoadHeavyHistory(statsPath, kind, key string, now time.Time) ([]HeavySample
 	var rows []HeavySample
 	for _, line := range bytesLines(data) {
 		var row HeavySample
-		if json.Unmarshal(line, &row) == nil && row.Time.After(now.Add(-HeavyHistoryWindow)) && !row.Time.After(now) {
+		if json.Unmarshal(line, &row) == nil && !row.Time.IsZero() {
 			rows = append(rows, row)
 		}
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Time.Before(rows[j].Time) })
 	return rows, nil
+}
+
+func pruneHeavyHistoryFiles(dir string, cutoff time.Time) error {
+	for _, kind := range []string{"task", "exec"} {
+		entries, err := os.ReadDir(filepath.Join(dir, kind))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("reading heavy history files: %w", err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || filepath.Ext(entry.Name()) != ".jsonl" {
+				continue
+			}
+			path := filepath.Join(dir, kind, entry.Name())
+			info, err := entry.Info()
+			if err != nil {
+				return fmt.Errorf("checking heavy history file: %w", err)
+			}
+			if info.ModTime().Before(cutoff) {
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					return fmt.Errorf("pruning heavy history file: %w", err)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func bytesLines(data []byte) [][]byte {

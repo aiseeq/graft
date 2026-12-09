@@ -43,6 +43,23 @@ func loadGateHistoryWithoutIndex(t *testing.T, path, project string, since time.
 	return records, nil
 }
 
+func TestGateHistoryReadersAcceptCommandWithoutTask(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	line := `{"time":"2026-11-24T12:00:00Z","kind":"command","project":"projectA","command":"leaks"}` + "\n"
+	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unindexed, err := loadGateHistoryWithoutIndex(t, path, "projectA", time.Time{})
+	if err != nil || len(unindexed) != 1 || unindexed[0].Kind != KindCommand || unindexed[0].Task != "" {
+		t.Fatalf("unindexed gate history = %+v, %v", unindexed, err)
+	}
+	t.Setenv("GRAFT_GATE_INDEX_DIR", filepath.Join(t.TempDir(), "index"))
+	indexed, err := LoadGateHistory(path, "projectA", time.Time{})
+	if err != nil || len(indexed) != 1 || indexed[0].Kind != KindCommand || indexed[0].Task != "" {
+		t.Fatalf("indexed gate history = %+v, %v", indexed, err)
+	}
+}
+
 func TestLoadGateHistoryMatchesFullJournal(t *testing.T) {
 	const project = `projectA/<&"`
 	now := time.Now()

@@ -367,6 +367,31 @@ func TestLoadWindowMatchingCountsMalformedJournalShapedRow(t *testing.T) {
 	}
 }
 
+func TestCommandRecordWithoutTaskIsValidForEveryWindowReader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	line := `{"time":"2026-11-24T12:00:00Z","kind":"command","project":"projectA","command":"stats"}` + "\n"
+	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, load := range map[string]func() ([]Record, int, error){
+		"full":   func() ([]Record, int, error) { return Load(path, time.Time{}) },
+		"window": func() ([]Record, int, error) { return LoadWindow(path, time.Time{}, "projectA", int64(len(line))) },
+		"matching": func() ([]Record, int, error) {
+			return LoadWindowMatching(path, time.Time{}, []RecordMatch{{Project: "projectA"}}, int64(len(line)))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rows, malformed, err := load()
+			if err != nil || malformed != 0 || len(rows) != 1 || rows[0].Kind != KindCommand || rows[0].Task != "" {
+				t.Fatalf("reader returned rows=%+v malformed=%d err=%v", rows, malformed, err)
+			}
+		})
+	}
+	if _, valid := decodeIndexedGateRecord([]byte(strings.TrimSpace(line))); !valid {
+		t.Fatal("indexed gate decoder rejected command row without task")
+	}
+}
+
 func TestLoadWindowMatchingCountsMalformedForeignRecords(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stats.jsonl")
 	data := "{\"time\":\"2026-11-24T12:00:00Z\",\"kind\":\"\",\"task\":\"other\",\"profile\":\"foreign:gate\"}\n" +

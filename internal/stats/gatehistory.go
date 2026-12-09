@@ -79,7 +79,7 @@ func loadGateHistoryWithIndexStatus(path, project string, since time.Time, betwe
 			return
 		}
 		var rec Record
-		if json.Unmarshal(line, &rec) == nil && rec.Kind != "" && rec.Task != "" {
+		if json.Unmarshal(line, &rec) == nil && validRecordKindAndTask(rec) {
 			recs = append(recs, rec)
 		}
 	})
@@ -201,7 +201,7 @@ func loadGateHistoryRecords(files []gateFile, project string, encodedProject, pl
 				return
 			}
 			var rec Record
-			if json.Unmarshal(line, &rec) == nil && rec.Kind != "" && rec.Task != "" {
+			if json.Unmarshal(line, &rec) == nil && validRecordKindAndTask(rec) {
 				out = append(out, rec)
 			}
 		}); err != nil {
@@ -493,7 +493,7 @@ func appendGateRecords(out []Record, lines []indexedGateLineData) ([]Record, err
 			continue
 		}
 		var rec Record
-		if err := json.Unmarshal(line.Bytes, &rec); err != nil || rec.Kind == "" || rec.Task == "" {
+		if err := json.Unmarshal(line.Bytes, &rec); err != nil || !validRecordKindAndTask(rec) {
 			return nil, errGateIndexFallback
 		}
 		out = append(out, rec)

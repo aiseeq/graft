@@ -372,7 +372,7 @@ func decodeMatchedWindowReaderUnindexed(reader *bufio.Reader, matches []encodedR
 			line = bytes.TrimSuffix(line, []byte{'\n'})
 			if lineMatchesRecord(line, matches) {
 				var rec Record
-				if json.Unmarshal(line, &rec) != nil || rec.Kind == "" || rec.Task == "" || rec.Time.IsZero() {
+				if json.Unmarshal(line, &rec) != nil || !validRecordKindAndTask(rec) || rec.Time.IsZero() {
 					malformed++
 				} else {
 					rows = append(rows, rec)
@@ -411,7 +411,7 @@ func lineMatchesRecord(line []byte, matches []encodedRecordMatch) bool {
 func decodeMatchedWindowCandidate(line []byte, candidate, countForeign bool) (Record, bool, bool) {
 	if candidate {
 		var rec Record
-		if json.Unmarshal(line, &rec) != nil || rec.Kind == "" || rec.Task == "" || rec.Time.IsZero() {
+		if json.Unmarshal(line, &rec) != nil || !validRecordKindAndTask(rec) || rec.Time.IsZero() {
 			return Record{}, false, countForeign
 		}
 		return rec, true, false
@@ -828,7 +828,7 @@ func decodeRecordsMatchingWithStart(reader io.Reader, needle []byte) (recs []Rec
 			continue
 		}
 		var r Record
-		if json.Unmarshal(line, &r) != nil || r.Kind == "" || r.Task == "" && r.Kind != KindCommand {
+		if json.Unmarshal(line, &r) != nil || !validRecordKindAndTask(r) {
 			malformed++
 			continue
 		}
@@ -852,7 +852,7 @@ func decodeRecordsMatchingWithStart(reader io.Reader, needle []byte) (recs []Rec
 // Record, so both count the same lines as malformed.
 func foreignRecordTime(line []byte) (time.Time, bool) {
 	var r Record
-	if json.Unmarshal(line, &r) != nil || r.Kind == "" || r.Task == "" && r.Kind != KindCommand || r.Time.IsZero() {
+	if json.Unmarshal(line, &r) != nil || !validRecordKindAndTask(r) || r.Time.IsZero() {
 		return time.Time{}, false
 	}
 	return r.Time, true

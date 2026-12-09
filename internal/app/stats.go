@@ -349,39 +349,76 @@ func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.
 	if user, _, err := userconfig.Load(); err == nil {
 		limit = user.Limits.Light
 	}
-	type item struct{ project, task string }
+	type item struct{ repo, task string }
 	seen := map[item]bool{}
+	type projectConfig struct {
+		cfg *config.Config
+		err error
+	}
+	configs := map[string]projectConfig{}
+	failedProjects := map[string]bool{}
 	for i := range recs {
 		rec := &recs[i]
-		if rec.Kind != stats.KindTask || rec.Task == "" || filter.Project != "" && rec.Project != filter.Project || seen[item{rec.Project, rec.Task}] {
+		if !heavyMismatchCandidate(string(rec.Kind), rec.Task, rec.Project, filter.Project) {
 			continue
 		}
-		key := item{rec.Project, rec.Task}
+		repo := rec.Repo
+		if repo == "" {
+			repo = rec.Project
+		}
+		key := item{repo, rec.Task}
+		if seen[key] {
+			continue
+		}
 		seen[key] = true
-		rows, err := stats.LoadHeavyHistory(path, "task", rec.Project+"\x00"+rec.Task, time.Now())
+		loaded, ok := configs[rec.Project]
+		if !ok {
+			loaded.cfg, loaded.err = config.Load(rec.Project)
+			configs[rec.Project] = loaded
+		}
+		if loaded.err != nil {
+			if !failedProjects[rec.Project] {
+				a.printf("heavy mismatch lines skipped for %s: cannot read project .graft.yaml (%v)", filepath.Base(rec.Project), loaded.err)
+				failedProjects[rec.Project] = true
+			}
+			continue
+		}
+		// Only declared project tasks can be marked. Pseudo-tasks such as exec
+		// and gate are journal commands, not heavy-setting recommendations.
+		taskConfig := loaded.cfg.Tasks[rec.Task]
+		if taskConfig == nil {
+			continue
+		}
+		rows, err := stats.LoadHeavyHistory(path, "task", repo+"\x00"+rec.Task, time.Now())
 		if err != nil {
 			return err
 		}
 		if len(rows) < 5 {
 			continue
 		}
-		cfg, err := config.Load(rec.Project)
-		if err != nil {
-			return fmt.Errorf("loading project config for heavy history: %w", err)
-		}
-		marked := cfg.Tasks[rec.Task] != nil && cfg.Tasks[rec.Task].Heavy
+		marked := taskConfig.Heavy
 		p90Own, p90CPU, overRecent := heavyMeasure(rows, limit)
 		if !marked && (p90Own > limit.Seconds() || p90CPU > limit.Seconds() || overRecent >= 3) {
-			a.printf("unmarked over %s: %s takes %.3gs by p90 own time (%.3gs CPU, %d runs); will need --heavy after the next update of graft; mark it heavy: true (user config limits.light)", limit, rec.Task, p90Own, p90CPU, len(rows))
+			a.printf("unmarked over %s: %s takes %.1fs by p90 own time (%.1fs CPU, %d runs); will need --heavy after the next update of graft; mark it heavy: true (user config limits.light)", limit, rec.Task, p90Own, p90CPU, len(rows))
 		} else if marked && heavyMarkedUnder(rows, limit) {
-			a.printf("marked under %s: %s takes %.3gs by p90 own time (%.3gs CPU, %d runs); runs without the queue after the next update of graft; heavy: true can go", time.Duration(float64(limit)*.8), rec.Task, p90Own, p90CPU, len(rows))
+			a.printf("marked under %s: %s takes %.1fs by p90 own time (%.1fs CPU, %d runs); runs without the queue after the next update of graft; heavy: true can go", time.Duration(float64(limit)*.8), rec.Task, p90Own, p90CPU, len(rows))
 		}
 	}
 	return nil
 }
 
+func heavyMismatchCandidate(kind, task, project, selectedProject string) bool {
+	return kind == string(stats.KindTask) && task != "" && (selectedProject == "" || project == selectedProject)
+}
+
 func heavyMarkedUnder(rows []stats.HeavySample, limit time.Duration) bool {
-	if len(rows) < 5 {
+	localRuns := 0
+	for _, row := range rows {
+		if !row.Host {
+			localRuns++
+		}
+	}
+	if localRuns < 5 {
 		return false
 	}
 	p90Own, p90CPU, overRecent := heavyMeasure(rows, limit)
@@ -392,11 +429,13 @@ func heavyMeasure(rows []stats.HeavySample, limit time.Duration) (p90Own, p90CPU
 	own, cpu := make([]float64, 0, len(rows)), make([]float64, 0, len(rows))
 	for _, row := range rows {
 		own = append(own, row.OwnS)
-		cpu = append(cpu, row.CPUS)
+		if !row.Host {
+			cpu = append(cpu, row.CPUS)
+		}
 	}
 	p90Own, p90CPU = percentile90(own), percentile90(cpu)
 	for _, row := range rows[max(0, len(rows)-5):] {
-		if row.OwnS > limit.Seconds() || row.CPUS > limit.Seconds() {
+		if row.OwnS > limit.Seconds() || !row.Host && row.CPUS > limit.Seconds() {
 			overRecent++
 		}
 	}

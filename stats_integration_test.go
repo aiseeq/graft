@@ -106,6 +106,28 @@ func resourceStats(lines []statsLine) []statsLine {
 	return resources
 }
 
+func TestBuiltinStatsAndLeaksWriteCommandRecords(t *testing.T) {
+	f, statsFile := statsRepo(t, "tasks:\n  one:\n    run: ["+helperStep("ok")+"]\n")
+	if _, code := f.graft("", "stats"); code != 0 {
+		t.Fatalf("graft stats exit = %d", code)
+	}
+	_, _ = f.graft("", "leaks")
+	var commands []statsLine
+	for _, row := range readStats(t, statsFile) {
+		if row.Kind == "command" {
+			commands = append(commands, row)
+		}
+	}
+	if len(commands) != 2 {
+		t.Fatalf("stats and leaks command records = %+v, want two", commands)
+	}
+	for _, row := range commands {
+		if row.Task != "" || row.WallS <= 0 || row.UserS < 0 || row.SysS < 0 {
+			t.Errorf("built-in command record lacks its own time/CPU: %+v", row)
+		}
+	}
+}
+
 // realRoot is the project root as git reports it: symlinks resolved.
 func realRoot(t *testing.T, f *fixture) string {
 	t.Helper()
@@ -133,6 +155,16 @@ tasks:
 	f.mustGraft("pair")
 	lines := readStats(t, statsFile)
 	resourceLines := resourceStats(lines)
+	var commandLine *statsLine
+	for i := range lines {
+		if lines[i].Kind == "command" && lines[i].Task == "pair" {
+			commandLine = &lines[i]
+			break
+		}
+	}
+	if commandLine == nil {
+		t.Fatalf("task invocation has no command record: %+v", lines)
+	}
 	if len(resourceLines) != 3 {
 		t.Fatalf("want 2 step lines and the task line, got %d: %+v", len(resourceLines), lines)
 	}
@@ -164,6 +196,9 @@ tasks:
 	if total.WallS < steps[0].WallS+steps[1].WallS-0.002 ||
 		!near(total.UserS, steps[0].UserS+steps[1].UserS) || !near(total.SysS, steps[0].SysS+steps[1].SysS) {
 		t.Errorf("task line does not sum its steps: %+v\nsteps: %+v", total, steps)
+	}
+	if commandLine.WallS != total.WallS-total.WaitS || commandLine.UserS != total.UserS || commandLine.SysS != total.SysS {
+		t.Errorf("command record does not use the task's own time and CPU: command %+v, task %+v", commandLine, total)
 	}
 	if *total.MaxRSSMB != max(*steps[0].MaxRSSMB, *steps[1].MaxRSSMB) {
 		t.Errorf("task peak %.1f, steps %.1f and %.1f", *total.MaxRSSMB, *steps[0].MaxRSSMB, *steps[1].MaxRSSMB)

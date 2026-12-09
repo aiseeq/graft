@@ -703,7 +703,7 @@ func indexGateLine(idx *gateFileIndex, edges map[[2]string]int, line []byte, at 
 
 func decodeIndexedGateRecord(line []byte) (Record, bool) {
 	var rec Record
-	decoded := json.Unmarshal(line, &rec) == nil && rec.Kind != "" && rec.Task != ""
+	decoded := json.Unmarshal(line, &rec) == nil && validRecordKindAndTask(rec)
 	return rec, decoded
 }
 

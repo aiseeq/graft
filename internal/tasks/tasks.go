@@ -4803,14 +4803,24 @@ func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
 	rec.Top = r.top(outermost)
 	use.Fill(&rec)
 	r.Stats.Write(rec)
-	if rec.Kind == stats.KindTask && !rec.Interrupted {
+	if rec.Kind == stats.KindTask && rec.Task != "" && !rec.Interrupted {
 		path, err := stats.Path()
 		if err != nil {
 			r.Stats.Warn(err)
-		} else if rec.Host == "" {
+		} else {
 			own := max(use.Wall-use.Wait, 0)
-			cpu := use.User + use.Sys
-			if err := stats.AppendHeavySample(path, "task", rec.Project+"\x00"+rec.Task, stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds()}); err != nil {
+			cpu := time.Duration(0)
+			if rec.Host == "" {
+				cpu = use.User + use.Sys
+			}
+			repo := rec.Repo
+			if repo == "" && r.Repo != nil {
+				repo = r.Repo.CommonDir
+			}
+			if repo == "" {
+				repo = rec.Project
+			}
+			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: rec.Host != ""}); err != nil {
 				r.Stats.Warn(err)
 			}
 		}
