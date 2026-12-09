@@ -1087,6 +1087,71 @@ func TestGoModCacheVCSFetchedAfterScanIsKept(t *testing.T) {
 	}
 }
 
+func TestGoModCacheTrimRemovesOldVCSDirectoryAndKeepsFreshVCS(t *testing.T) {
+	fx := newGoFixture(t)
+	root := filepath.Join(fx.base, "rootA")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldVCS := filepath.Join(fx.cache, "cache", "vcs", strings.Repeat("a", 40))
+	freshVCS := filepath.Join(fx.cache, "cache", "vcs", strings.Repeat("b", 40))
+	oldFetchHead := filepath.Join(oldVCS, "FETCH_HEAD")
+	freshFetchHead := filepath.Join(freshVCS, "FETCH_HEAD")
+	oldInfo := oldVCS + ".info"
+	freshInfo := freshVCS + ".info"
+	for _, vcs := range []struct {
+		dir, fetchHead, info string
+	}{{oldVCS, oldFetchHead, oldInfo}, {freshVCS, freshFetchHead, freshInfo}} {
+		if err := os.MkdirAll(vcs.dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(vcs.fetchHead, []byte("synthetic revision\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(vcs.info, []byte("synthetic VCS info\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	for _, path := range []string{oldFetchHead, oldInfo, oldVCS, freshFetchHead, freshInfo, freshVCS} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := Trim(fx.cache, []string{root}, time.Hour, time.Now(), Options{
+		Apply:     true,
+		BatchSync: "none",
+		BeforeBatch: func() (bool, error) {
+			// Model a fetch after the scan: FETCH_HEAD is rewritten in place.
+			now := time.Now()
+			return true, os.Chtimes(freshFetchHead, now, now)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Removed != 1 || r.Kept != 1 {
+		t.Fatalf("removed = %d, kept = %d; want 1 each", r.Removed, r.Kept)
+	}
+	for _, path := range []string{oldVCS, oldInfo} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("trimmed VCS path %s still exists or cannot be checked: %v", path, err)
+		}
+	}
+	for _, path := range []string{freshVCS, freshFetchHead, freshInfo} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("fresh VCS path %s was removed: %v", path, err)
+		}
+	}
+	// Go cache lock files persist after unlocking so concurrent users share
+	// the same inode; trimming removes the clone and its .info sidecar.
+	for _, dir := range []string{oldVCS, freshVCS} {
+		if _, err := os.Stat(dir + ".lock"); err != nil {
+			t.Errorf("VCS lock file %s is missing: %v", dir+".lock", err)
+		}
+	}
+}
+
 func TestGoModCacheToolchainNamedByGoModIsKept(t *testing.T) {
 	for _, tc := range []struct {
 		name, goMod, kept, removed string
