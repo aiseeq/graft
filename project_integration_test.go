@@ -57,6 +57,21 @@ func TestVersionDescribeAndTaskVersion(t *testing.T) {
 	}
 }
 
+func TestVersionDescribeIgnoresTicketJournalDirt(t *testing.T) {
+	f := tasksRepo(t, "", map[string]string{"a.txt": "a\n", "docs/tasks/x.md": "note\n"})
+	f.git("add", "-A")
+	f.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "init")
+	short := f.git("rev-parse", "--short=7", "HEAD")
+	f.write("docs/tasks/x.md", "note\nupdated\n")
+	if got, want := strings.TrimSpace(f.mustGraft("version", "--describe")), "v0.0.0-1-g"+short; got != want {
+		t.Fatalf("journal dirty describe = %q, want %q", got, want)
+	}
+	f.write("a.txt", "changed\n")
+	if got, want := strings.TrimSpace(f.mustGraft("version", "--describe")), "v0.0.0-1-g"+short+"-dirty"; got != want {
+		t.Fatalf("code dirty describe = %q, want %q", got, want)
+	}
+}
+
 func TestGlobalPreCommit(t *testing.T) {
 	runs, version, err := hooks.GitRunsConfigHooks()
 	if err != nil {

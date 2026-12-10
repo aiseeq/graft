@@ -1531,9 +1531,10 @@ dotenv_sets:                   # key lists several tasks and services share
   another directory, absolute or starting with `~/`. A file is installed
   only from what is committed: a Go program's build info must say HEAD and
   no uncommitted changes outside `docs/tasks` (so a stale build in `bin/` is
-  refused too), and a
-  file without it needs a clean work tree. A Go binary without
-  `vcs.revision` built in a linked worktree is refused because `go build`
+  refused too). Journal edits may accompany a build made after the gate
+  started if no visible file outside `docs/tasks` changed later. A file
+  without Go build info needs a clean work tree, except for journal edits.
+  A Go binary without `vcs.revision` built in a linked worktree is refused because `go build`
   does not embed VCS metadata there; install it from the main worktree after
   merging.
 

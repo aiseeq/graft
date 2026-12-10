@@ -87,14 +87,60 @@ func TestPrepareInstallAllowsOnlyJournalModifiedGoBinary(t *testing.T) {
 	}
 	to := t.TempDir()
 	writeFile(t, filepath.Join(root, "docs/tasks/PROJ-123.md"), "journal entry\n")
+	gateTime := time.Now()
 	build()
-	if _, err := prepareInstall(context.Background(), repo, head, bin, to); err != nil {
+	if _, err := prepareInstall(context.Background(), repo, head, bin, to, gateTime); err != nil {
 		t.Fatalf("journal-modified binary refused: %v", err)
 	}
 	writeFile(t, filepath.Join(root, "main.go"), "package main\n\nfunc main() { println(\"edited\") }\n")
 	build()
-	if _, err := prepareInstall(context.Background(), repo, head, bin, to); err == nil || !strings.Contains(err.Error(), "refusing uncommitted binary") {
+	if _, err := prepareInstall(context.Background(), repo, head, bin, to, gateTime); err == nil || !strings.Contains(err.Error(), "refusing uncommitted binary") {
 		t.Fatalf("source-modified binary error = %v, want refusal", err)
+	}
+}
+
+func TestInstallTreeCleanJournalBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		move [2]string
+		file string
+		want bool
+	}{
+		{name: "rename out", move: [2]string{"docs/tasks/x.md", "outside.md"}, want: false},
+		{name: "rename in", move: [2]string{"main.go", "docs/tasks/main.go"}, want: false},
+		{name: "tasks old", file: "docs/tasks-old/x", want: false},
+		{name: "tasks suffix", file: "docs/tasksX", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _, _, _ := snapshotProject(t, nil)
+			if tc.move[0] != "" {
+				gittest.Run(t, root, "mv", tc.move[0], tc.move[1])
+			} else {
+				writeFile(t, filepath.Join(root, tc.file), "outside\n")
+			}
+			repo, err := gitx.Open(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.move[0] != "" {
+				paths, err := repo.ChangedFiles()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, want := range tc.move {
+					if !slices.Contains(paths, want) {
+						t.Errorf("ChangedFiles() = %q, missing rename path %q", paths, want)
+					}
+				}
+			}
+			got, err := installTreeClean(repo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("installTreeClean = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

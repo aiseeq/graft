@@ -1298,7 +1298,7 @@ func describeVersion(repo *gitx.Repo, cfg *config.Config) (string, error) {
 	case err == nil && cfg.Version.Mode == config.ModeFile:
 		return v + suffix, nil
 	case err == nil:
-		return v, nil // git describe --dirty has added the suffix
+		return v + suffix, nil
 	case !errors.Is(err, errNoVersionTags) && cfg.Version.Mode != config.ModeNone:
 		return "", err
 	}
@@ -1316,7 +1316,7 @@ func describeVersion(repo *gitx.Repo, cfg *config.Config) (string, error) {
 // trackedChanges reports uncommitted changes to tracked files, the way git
 // describe --dirty sees them.
 func trackedChanges(repo *gitx.Repo) (bool, error) {
-	out, err := repo.Git("status", "--porcelain", "--untracked-files=no")
+	out, err := repo.Git("diff", "--name-only", "HEAD", "--", ".", ":(exclude)docs/tasks/**")
 	if err != nil {
 		return false, err
 	}
@@ -1343,7 +1343,7 @@ func projectVersion(repo *gitx.Repo, cfg *config.Config) (string, error) {
 		}
 		// Describe from the highest version tag by name: with several tags on
 		// one commit, git describe alone may pick a lower one.
-		out, err := repo.Git("describe", "--tags", "--match", cfg.Version.TagPrefix+latest.String(), "--dirty")
+		out, err := repo.Git("describe", "--tags", "--match", cfg.Version.TagPrefix+latest.String())
 		if err != nil {
 			return "", err
 		}
