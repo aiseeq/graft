@@ -209,29 +209,56 @@ func TestHeavyMismatchCountsUnreadableHistory(t *testing.T) {
 	}
 }
 
-// Runs on the host take no part in the line: slow runs here among many fast
-// host runs still report an unmarked task.
-func TestHeavyMismatchMeasuresOnlyRunsOnThisMachine(t *testing.T) {
-	project := t.TempDir()
-	writeHeavyStatsConfig(t, project)
-	repo := filepath.Join(project, ".git")
-	statsPath := filepath.Join(t.TempDir(), "stats.jsonl")
-	now := time.Now()
-	for i := range 55 {
-		sample := stats.HeavySample{Time: now.Add(-time.Duration(60-i) * time.Minute), OwnS: 20, CPUS: 10}
-		if i >= 5 {
-			sample = stats.HeavySample{Time: sample.Time, OwnS: 2, Host: true}
-		}
-		if err := stats.AppendHeavySample(statsPath, "task", repo+"\x00build", sample); err != nil {
-			t.Fatal(err)
-		}
+// The lines follow the rule a run is admitted by: toward heavy every run
+// counts, host runs by their time, so three latest slow host runs report an
+// unmarked task and keep a marked one off the light line, while slow runs
+// here among many quick host runs report nothing.
+func TestHeavyMismatchLinesFollowTheAdmissionRule(t *testing.T) {
+	type series struct {
+		own, cpu float64
+		n        int
+		host     bool
 	}
-	var out bytes.Buffer
-	if err := (&App{Stdout: &out}).heavyMismatchLines([]stats.Record{{Kind: stats.KindTask, Project: project, Repo: repo, Task: "build"}}, statsPath, stats.Filter{}); err != nil {
-		t.Fatal(err)
-	}
-	if got := out.String(); !strings.Contains(got, "unmarked over 10s: build in "+filepath.Base(project)+" takes 20.0s by p90 own time (10.0s CPU, 5 runs)") {
-		t.Fatalf("output = %q", got)
+	for _, tc := range []struct {
+		name, task string
+		runs       []series
+		want, not  string
+	}{
+		{"slow host runs refuse an unmarked task", "build", []series{{1, 1, 5, false}, {12, 0, 3, true}},
+			"unmarked over 10s: build in PROJECT takes 12.0s by p90 own time (1.0s CPU, 8 runs); refused without --heavy", ""},
+		{"quick host runs outweigh slow runs here", "build", []series{{20, 10, 5, false}, {2, 0, 50, true}},
+			"", "unmarked over"},
+		{"slow host runs keep a marked task queued", "test", []series{{1, 1, 5, false}, {12, 0, 3, true}},
+			"", "marked under"},
+		{"quick runs here make a marked task light", "test", []series{{1, 1, 5, false}},
+			"marked under 8s: test in PROJECT takes 1.0s by p90 own time (1.0s CPU, 5 runs); runs without the queue", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project := t.TempDir()
+			writeHeavyStatsConfig(t, project)
+			repo := filepath.Join(project, ".git")
+			statsPath := filepath.Join(t.TempDir(), "stats.jsonl")
+			at := time.Now().Add(-time.Hour)
+			for _, s := range tc.runs {
+				for range s.n {
+					at = at.Add(time.Second)
+					if err := stats.AppendHeavySample(statsPath, "task", repo+"\x00"+tc.task, stats.HeavySample{Time: at, OwnS: s.own, CPUS: s.cpu, Host: s.host}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var out bytes.Buffer
+			if err := (&App{Stdout: &out}).heavyMismatchLines([]stats.Record{{Kind: stats.KindTask, Project: project, Repo: repo, Task: tc.task}}, statsPath, stats.Filter{}); err != nil {
+				t.Fatal(err)
+			}
+			got := out.String()
+			if want := strings.ReplaceAll(tc.want, "PROJECT", filepath.Base(project)); want != "" && !strings.Contains(got, want) {
+				t.Fatalf("output = %q, want %q", got, want)
+			}
+			if tc.not != "" && strings.Contains(got, tc.not) {
+				t.Fatalf("output = %q, want no %q line", got, tc.not)
+			}
+		})
 	}
 }
 

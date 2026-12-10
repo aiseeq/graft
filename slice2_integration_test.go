@@ -258,3 +258,61 @@ func TestSlice2DependencyAdmission(t *testing.T) {
 		t.Fatalf("marked dependency light by its runs: exit %d\n%s", code, out)
 	}
 }
+
+// graft stats says "refused without --heavy" exactly when a run without
+// --heavy refuses, and "runs without the queue" exactly when a marked task
+// runs without it, with slow runs on the remote_heavy host in the history.
+func TestSlice2StatsLinesMatchAdmission(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n" +
+			"  slowhost:\n    run: [{sh: 'true'}]\n" +
+			"  slowhere:\n    run: [{sh: 'true'}]\n" +
+			"  markedhost:\n    heavy: true\n    run: [{sh: 'true'}]\n",
+	})
+	cacheHome, userHome := filepath.Join(f.base, "cache"), filepath.Join(f.base, "user")
+	writeUserConfig(t, userHome, "")
+	f.env = append(f.env, "XDG_CACHE_HOME="+cacheHome, "XDG_CONFIG_HOME="+userHome)
+	// One real run of each puts the task in the journal graft stats reads.
+	for _, task := range []string{"slowhost", "slowhere", "markedhost"} {
+		if out, code := f.graft("", task, "--heavy"); code != 0 {
+			t.Fatalf("seed run of %s: exit %d\n%s", task, code, out)
+		}
+	}
+	common := filepath.Join(f.work, strings.TrimSpace(f.git("rev-parse", "--git-common-dir")))
+	historyPath := filepath.Join(cacheHome, "graft", "stats.jsonl")
+	add := func(task string, own, cpu float64, n int, host bool) {
+		t.Helper()
+		for range n {
+			if err := stats.AppendHeavySample(historyPath, "task", common+"\x00"+task, stats.HeavySample{Time: time.Now(), OwnS: own, CPUS: cpu, Host: host}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Quick here, the three latest slow on the host: heavy by all runs.
+	add("slowhost", 1, 1, 5, false)
+	add("slowhost", 12, 0, 3, true)
+	add("markedhost", 1, 1, 5, false)
+	add("markedhost", 12, 0, 3, true)
+	// Slow here among many quick host runs: not heavy by all runs.
+	add("slowhere", 20, 10, 5, false)
+	add("slowhere", 2, 0, 50, true)
+
+	report, code := f.graft("", "stats")
+	if code != 0 {
+		t.Fatalf("graft stats: exit %d\n%s", code, report)
+	}
+	for _, task := range []string{"slowhost", "slowhere"} {
+		out, code := f.graft("", task)
+		refused := code == 1 && strings.Contains(out, "refused: "+task+" is heavy by its history")
+		reported := strings.Contains(report, "unmarked over 10s: "+task+" ") && strings.Contains(report, "refused without --heavy")
+		if refused != reported || refused != (task == "slowhost") {
+			t.Fatalf("%s: run refused=%v (exit %d), stats reports refusal=%v\nrun:\n%s\nstats:\n%s", task, refused, code, reported, out, report)
+		}
+	}
+	out, code := f.graft("", "markedhost")
+	light := strings.Contains(out, "markedhost: light by its history")
+	reported := strings.Contains(report, "marked under 8s: markedhost ")
+	if code != 0 || light || reported {
+		t.Fatalf("markedhost: exit %d, ran light=%v, stats reports light=%v\nrun:\n%s\nstats:\n%s", code, light, reported, out, report)
+	}
+}

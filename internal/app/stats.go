@@ -347,8 +347,8 @@ func (a *App) renderStatsTaskRows(recs []stats.Record, path string, f stats.Filt
 }
 
 // heavyMismatchLines prints under the stats table the tasks whose heavy mark
-// disagrees with their history on this machine, and one line counting the
-// tasks that could not be told.
+// disagrees with their history by the admission rule of tasks, and one line
+// counting the tasks that could not be told.
 func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.Filter) error {
 	limit := userconfig.DefaultLimits.Light
 	if user, _, err := userconfig.Load(); err == nil {
@@ -365,8 +365,10 @@ func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.
 			historyErr = cmp.Or(historyErr, err)
 			continue
 		}
-		p90Own, p90CPU, overRecent, runs := heavyMeasure(rows, limit)
-		if runs < 5 {
+		// The rule a run of the task is admitted by, so that a line says
+		// what the next run does.
+		h := tasks.MeasureTaskHistory(rows, limit)
+		if h.Count < 5 {
 			continue
 		}
 		cfg, err := configs.newest(projects[key])
@@ -380,10 +382,10 @@ func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.
 		if taskConfig == nil {
 			continue
 		}
-		if !taskConfig.Heavy && (p90Own > limit.Seconds() || p90CPU > limit.Seconds() || overRecent >= 3) {
-			a.printf("unmarked over %s: %s in %s takes %.1fs by p90 own time (%.1fs CPU, %d runs); refused without --heavy; mark it heavy: true (user config limits.light)", limit, key.task, heavyRepoName(key.repo), p90Own, p90CPU, runs)
-		} else if taskConfig.Heavy && heavyMarkedUnder(rows, limit) {
-			a.printf("marked under %s: %s in %s takes %.1fs by p90 own time (%.1fs CPU, %d runs); runs without the queue; heavy: true can go", time.Duration(float64(limit)*.8), key.task, heavyRepoName(key.repo), p90Own, p90CPU, runs)
+		if !taskConfig.Heavy && h.Heavy(limit) {
+			a.printf("unmarked over %s: %s in %s takes %.1fs by p90 own time (%.1fs CPU, %d runs); refused without --heavy; mark it heavy: true (user config limits.light)", limit, key.task, heavyRepoName(key.repo), h.Own, h.CPU, h.Count)
+		} else if taskConfig.Heavy && h.Light(limit) {
+			a.printf("marked under %s: %s in %s takes %.1fs by p90 own time (%.1fs CPU, %d runs); runs without the queue; heavy: true can go", time.Duration(float64(limit)*.8), key.task, heavyRepoName(key.repo), h.LocalOwn, h.LocalCPU, h.LocalCount)
 		}
 	}
 	if line := heavySkippedLine(noConfig, noHistory, historyErr); line != "" {
@@ -478,43 +480,6 @@ func heavySkippedLine(noConfig, noHistory int, historyErr error) string {
 // could mark; exec and gate are graft's own pseudo-tasks.
 func heavyMismatchCandidate(kind, task, project, selectedProject string) bool {
 	return kind == string(stats.KindTask) && task != "" && task != tasks.ExecTask && task != stats.GateTask && (selectedProject == "" || project == selectedProject)
-}
-
-// heavyMarkedUnder tells whether a marked task is light by its history: at
-// least five runs on this machine, all of the measure below 0.8 of the limit.
-func heavyMarkedUnder(rows []stats.HeavySample, limit time.Duration) bool {
-	p90Own, p90CPU, overRecent, runs := heavyMeasure(rows, limit)
-	if runs < 5 {
-		return false
-	}
-	return p90Own < .8*limit.Seconds() && p90CPU < .8*limit.Seconds() && overRecent < 3
-}
-
-// heavyMeasure measures a task by its runs on this machine only: a run on the
-// remote_heavy host has a short own time here and no CPU, so it would pull a
-// task toward light. runs is the number of runs measured.
-func heavyMeasure(rows []stats.HeavySample, limit time.Duration) (p90Own, p90CPU float64, overRecent, runs int) {
-	local := stats.LocalHeavySamples(rows)
-	own, cpu := make([]float64, 0, len(local)), make([]float64, 0, len(local))
-	for _, row := range local {
-		own = append(own, row.OwnS)
-		cpu = append(cpu, row.CPUS)
-	}
-	p90Own, p90CPU = percentile90(own), percentile90(cpu)
-	for _, row := range local[max(0, len(local)-5):] {
-		if row.OwnS > limit.Seconds() || row.CPUS > limit.Seconds() {
-			overRecent++
-		}
-	}
-	return p90Own, p90CPU, overRecent, len(local)
-}
-
-func percentile90(values []float64) float64 {
-	if len(values) == 0 {
-		return 0
-	}
-	sort.Float64s(values)
-	return values[(len(values)*90+99)/100-1]
 }
 
 func (a *App) statsHostNote(recs []stats.Record, f stats.Filter) {

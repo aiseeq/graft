@@ -1899,15 +1899,18 @@ days and temporary files left for more than a day; the file `.pruned` in
 
 `limits.light` is the user's machine-wide threshold, defaulting to `10s`.
 Setting it in a project's `.graft.yaml` is a config error, since a project
-that raised it would take its own tasks out of the machine's queue. Only runs
-on this machine count: host runs have no CPU and a short own time here.
-`graft stats` reports an unmarked task over the limit when, over at least
-five runs, its p90 own time or p90 CPU is above the limit or three of its
-last five runs were. It reports a marked task under 80% of the limit by the
-same measure. The task's config comes from the newest worktree of its
-repository that still has a readable `.graft.yaml`; tasks with five runs and
-no such worktree are counted on one line under the table. Each line names
-the task and its repository, and what graft now does with the task:
+that raised it would take its own tasks out of the machine's queue.
+`graft stats` reports a task by the rule its runs are admitted by. An
+unmarked task is over the limit when, over at least five runs, its p90 own
+time or p90 CPU is above the limit or three of its last five runs were; runs
+on the `remote_heavy` host count here by their own time, with no CPU. A
+marked task is under 80% of the limit when at least five runs on this machine
+have both p90 below it and fewer than three of the last five runs anywhere
+were over the limit: host runs have no CPU and a short own time, so they
+would pull a task toward light. The task's config comes from the newest
+worktree of its repository that still has a readable `.graft.yaml`; tasks with
+five runs and no such worktree are counted on one line under the table. Each
+line names the task and its repository, and what graft now does with the task:
 
 ```text
 graft: unmarked over 10s: test in projectA takes 12.4s by p90 own time (11.8s CPU, 5 runs); refused without --heavy; mark it heavy: true (user config limits.light)

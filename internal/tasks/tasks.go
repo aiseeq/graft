@@ -2431,26 +2431,42 @@ func (r *Runner) admitTaskByHistory(name string, t *config.Task) error {
 		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
 		return nil
 	}
-	h := measureTaskHistory(rows, r.LightLimit)
-	return r.applyTaskHistoryAdmission(name, t, h.own, h.cpu, h.recent, h.count, h.localOwn, h.localCPU, h.localCount)
+	h := MeasureTaskHistory(rows, r.LightLimit)
+	return r.applyTaskHistoryAdmission(name, t, h.Own, h.CPU, h.Recent, h.Count, h.LocalOwn, h.LocalCPU, h.LocalCount)
 }
 
-// taskHistory is a task's history as the admission rule reads it: toward
+// TaskHistory is a task's history as the admission rule reads it: toward
 // heavy every run counts, runs on the remote_heavy host by their time only;
 // toward light only the runs on this machine (docs/heavy-explicit.md, "The
-// measure").
-type taskHistory struct {
-	own, cpu           float64
-	recent, count      int
-	localOwn, localCPU float64
-	localCount         int
+// measure"). graft stats reads it too, so that its lines say what a run
+// does.
+type TaskHistory struct {
+	// Own and CPU are the p90 over all runs, Recent how many of the latest
+	// 5 were over the limit, Count how many runs there are.
+	Own, CPU      float64
+	Recent, Count int
+	// LocalOwn, LocalCPU and LocalCount are the same over the runs on this
+	// machine.
+	LocalOwn, LocalCPU float64
+	LocalCount         int
 }
 
-func measureTaskHistory(rows []stats.HeavySample, limit time.Duration) taskHistory {
-	var h taskHistory
-	h.own, h.cpu, h.recent, h.count = taskHistoryMeasure(rows, limit)
-	h.localOwn, h.localCPU, _, h.localCount = taskHistoryMeasure(stats.LocalHeavySamples(rows), limit)
+// MeasureTaskHistory measures a task's runs against the light limit.
+func MeasureTaskHistory(rows []stats.HeavySample, limit time.Duration) TaskHistory {
+	var h TaskHistory
+	h.Own, h.CPU, h.Recent, h.Count = taskHistoryMeasure(rows, limit)
+	h.LocalOwn, h.LocalCPU, _, h.LocalCount = taskHistoryMeasure(stats.LocalHeavySamples(rows), limit)
 	return h
+}
+
+// Heavy tells whether an unmarked task is refused without --heavy.
+func (h TaskHistory) Heavy(limit time.Duration) bool {
+	return historyHeavy(limit, h.Own, h.CPU, h.Recent, h.Count)
+}
+
+// Light tells whether a marked task runs without the queue.
+func (h TaskHistory) Light(limit time.Duration) bool {
+	return historyLight(limit, h.LocalOwn, h.LocalCPU, h.Recent, h.LocalCount)
 }
 
 // historyHeavy: at least 5 runs and p90 own time or CPU over the limit, or 3
@@ -2599,16 +2615,16 @@ func (w *heavyGraphWalker) heavyByMarkOrHistory(name string, t *config.Task) (bo
 		return false, err
 	}
 	limit := w.runner.LightLimit
-	h := measureTaskHistory(rows, limit)
+	h := MeasureTaskHistory(rows, limit)
 	if !t.Heavy {
-		return historyHeavy(limit, h.own, h.cpu, h.recent, h.count), nil
+		return h.Heavy(limit), nil
 	}
-	if !historyLight(limit, h.localOwn, h.localCPU, h.recent, h.localCount) {
+	if !h.Light(limit) {
 		return true, nil
 	}
 	// The dependency then runs as a light one, without the queue, as it
 	// would on its own.
-	w.runner.noteLightByHistory(name, h.localOwn, h.localCPU, h.localCount)
+	w.runner.noteLightByHistory(name, h.LocalOwn, h.LocalCPU, h.LocalCount)
 	return false, nil
 }
 
