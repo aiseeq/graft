@@ -753,7 +753,8 @@ under the admitted task. Project configuration keeps its existing rule: every
 heavy task can go to its host except tasks that need local files or data.
 The gate's built-in `go vet` and `go fix -diff` follow the project's
 `remote_heavy` placement too, including its local fallback on transport failure.
-With `graft exec --heavy --local -- graft gate`, those built-in checks stay here
+With `graft exec --heavy --local -- graft gate` (for a gate that needs something
+only this machine has), those built-in checks stay here
 as part of exec's own command, while project heavy tasks follow their own
 `remote_heavy` rule.
 The host's command gets the task's `env`, `GRAFT_HEAVY=local`, the threads
@@ -765,8 +766,9 @@ environment: `FLAG=1 graft exec --heavy -- go test ./...` does not see
 `FLAG` there. Pass such a variable with `graft exec --heavy --env FLAG --
 …` (repeatable; it sets `GRAFT_PASS_ENV`, a comma-separated list the grafts
 the command starts read too), or keep the run here with `graft exec --heavy
---local` or `GRAFT_HEAVY=local`. `graft exec` names both choices, and when the
-second one applies, on the line that sends the run: `graft: exec: heavy, on pc
+--local` or `GRAFT_HEAVY=local` when the command needs something only this
+machine has. `graft exec` prints both choices on the line that sends the run:
+`graft: exec: heavy, on pc
 (the caller's variables, TMPDIR too, stay here: --env NAME passes one, --local
 runs here, for what only this machine has)`; a test that depends on the file
 system of `TMPDIR` is such a case.
@@ -840,7 +842,8 @@ says where it runs, `graft: build: heavy, on pc`, or why it stays here and
 queues as before, `graft: build: heavy, on this machine: <why>`:
 
 - `GRAFT_HEAVY=local` from the caller or from a remote_heavy host (any other
-  value is an error); `graft exec --heavy --local` keeps its command here, but
+  value is an error); `graft exec --heavy --local`, for what only this machine
+  has, keeps its command here, but
   nested project tasks follow their own `remote_heavy` rule. Set `remote: false`
   on a task that needs this machine's data; a graft on the remote host keeps
   nested heavy work there;
