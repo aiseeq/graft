@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -474,26 +475,94 @@ func (c *Client) doQuery(ctx context.Context, method, path string, body any, wan
 		}
 		reader = bytes.NewReader(payload)
 	}
+	if method != http.MethodGet {
+		data, _, err := c.once(ctx, method, path, reader, body != nil, want)
+		return data, err
+	}
+	// A read is repeated while Jira answers with a passing failure (429, 502,
+	// 503, 504 or a broken connection), with a growing pause, Retry-After
+	// honoured, until readRetryBudget is spent. A write is sent once: a
+	// repeated comment or transition is a duplicate.
+	deadline := time.Now().Add(readRetryBudget)
+	pause := readRetryPause
+	for {
+		data, wait, err := c.once(ctx, method, path, nil, false, want)
+		if err == nil {
+			return data, nil
+		}
+		// once returns wait >= 0 for a failed send and for a passing status
+		// alike; -1 means the failure must not be repeated.
+		if wait < 0 {
+			return nil, err
+		}
+		wait = max(wait, pause)
+		if time.Now().Add(wait).After(deadline) {
+			return nil, err
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, errors.Join(err, ctx.Err())
+		case <-timer.C:
+		}
+		pause = min(pause*2, readRetryPauseMax)
+	}
+}
+
+// readRetryBudget bounds the retries of one read; readRetryPause is the first
+// pause, doubled up to readRetryPauseMax. Tests shorten them.
+var (
+	readRetryBudget   = time.Minute
+	readRetryPause    = 500 * time.Millisecond
+	readRetryPauseMax = 8 * time.Second
+)
+
+// once sends one request. retry is the pause Jira asked for (Retry-After, or 0)
+// when the failure is passing and the request may be repeated, and -1 when it
+// may not.
+func (c *Client) once(ctx context.Context, method, path string, reader io.Reader, hasBody bool, want int) (_ []byte, retry time.Duration, _ error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.creds.BaseURL+path, reader)
 	if err != nil {
-		return nil, fmt.Errorf("building %s %s: %w", method, path, err)
+		return nil, -1, fmt.Errorf("building %s %s: %w", method, path, err)
 	}
 	req.SetBasicAuth(c.creds.Email, c.creds.Token)
 	req.Header.Set("Accept", "application/json")
-	if body != nil {
+	if hasBody {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("jira %s %s: %w", method, path, err)
+		if ctx.Err() != nil {
+			return nil, -1, fmt.Errorf("jira %s %s: %w", method, path, err)
+		}
+		return nil, 0, fmt.Errorf("jira %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, fmt.Errorf("jira %s %s: reading the response: %w", method, path, err)
+		return nil, 0, fmt.Errorf("jira %s %s: reading the response: %w", method, path, err)
 	}
 	if resp.StatusCode != want {
-		return nil, &APIError{Method: method, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(data[:min(len(data), 300)]))}
+		apiErr := &APIError{Method: method, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(data[:min(len(data), 300)]))}
+		switch resp.StatusCode {
+		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return nil, retryAfter(resp.Header.Get("Retry-After")), apiErr
+		}
+		return nil, -1, apiErr
 	}
-	return data, nil
+	return data, 0, nil
+}
+
+// retryAfter reads a Retry-After header, in seconds or as an HTTP date; an
+// absent or unreadable header asks for no particular pause.
+func retryAfter(header string) time.Duration {
+	header = strings.TrimSpace(header)
+	if seconds, err := strconv.Atoi(header); err == nil {
+		return time.Duration(max(seconds, 0)) * time.Second
+	}
+	if at, err := http.ParseTime(header); err == nil {
+		return max(time.Until(at), 0)
+	}
+	return 0
 }
