@@ -36,6 +36,15 @@ func TestInstallGateGraphFindsDepsAndNestedTasks(t *testing.T) {
 }
 
 func TestInstallGateDirtyRunnerSharesCheckedCloneAcrossInstalls(t *testing.T) {
+	testInstallGateRunnerSharesInstallSnapshot(t, false)
+}
+
+func TestInstallGateJournalRunnerSharesMainTreeAcrossInstalls(t *testing.T) {
+	testInstallGateRunnerSharesInstallSnapshot(t, true)
+}
+
+func testInstallGateRunnerSharesInstallSnapshot(t *testing.T, journal bool) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("builds synthetic Go binaries")
 	}
@@ -82,7 +91,11 @@ tasks:
 	gittest.Run(t, root, "init", "-q", "-b", "main")
 	gittest.Run(t, root, "add", ".")
 	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "fixture")
-	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty\n")
+	if journal {
+		writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "journal note\n")
+	} else {
+		writeFile(t, filepath.Join(root, "local.txt"), "dirty outside the journal\n")
+	}
 	cfg, err := config.Load(root)
 	if err != nil {
 		t.Fatal(err)
@@ -101,8 +114,12 @@ tasks:
 		t.Fatal(err)
 	}
 	lines := strings.Fields(string(gotPaths))
-	if len(lines) != 2 || lines[0] != root || lines[1] != root {
-		t.Fatalf("build roots = %q, want the main tree for journal-only changes", gotPaths)
+	wantRoot := root
+	if !journal {
+		wantRoot = ""
+	}
+	if len(lines) != 2 || lines[0] != lines[1] || (journal && lines[0] != wantRoot) || (!journal && lines[0] == root) {
+		t.Fatalf("build roots = %q, journal=%t", gotPaths, journal)
 	}
 	for _, dest := range []string{destA, destB} {
 		if _, err := os.Stat(filepath.Join(dest, "a")); dest == destA && err != nil {
@@ -163,6 +180,15 @@ func TestInstallGateCleanTreeRunsOnceBeforeInstall(t *testing.T) {
 }
 
 func TestInstallGateCleanThenJournalDirtyRunsAgainInPlace(t *testing.T) {
+	testInstallGateCleanThenDirtyRunsAgain(t, true)
+}
+
+func TestInstallGateCleanThenCodeDirtyRunsAgainInClone(t *testing.T) {
+	testInstallGateCleanThenDirtyRunsAgain(t, false)
+}
+
+func testInstallGateCleanThenDirtyRunsAgain(t *testing.T, journal bool) {
+	t.Helper()
 	base := t.TempDir()
 	count, paths := filepath.Join(base, "gate-count"), filepath.Join(base, "gate-paths")
 	configText := strings.Replace(installConfig, "version: {mode: none}", "version: {mode: none}\ngate: [{sh: \"printf x >> 'COUNT'; pwd >> 'PATHS'\"}]", 1)
@@ -183,7 +209,11 @@ func TestInstallGateCleanThenJournalDirtyRunsAgainInPlace(t *testing.T) {
 	if err := r.Run(context.Background(), "install", nil); err != nil {
 		t.Fatalf("first install: %v", err)
 	}
-	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty after first install\n")
+	if journal {
+		writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty after first install\n")
+	} else {
+		writeFile(t, filepath.Join(root, "local.txt"), "dirty after first install\n")
+	}
 	if err := r.Run(context.Background(), "install-two", nil); err != nil {
 		t.Fatalf("second install: %v", err)
 	}
@@ -196,8 +226,8 @@ func TestInstallGateCleanThenJournalDirtyRunsAgainInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Fields(string(got))
-	if len(lines) != 2 || lines[0] != root || lines[1] != root {
-		t.Fatalf("gate roots = %q, want main tree for journal-only changes", got)
+	if len(lines) != 2 || lines[0] != root || (journal && lines[1] != root) || (!journal && lines[1] == root) {
+		t.Fatalf("gate roots = %q, journal=%v", got, journal)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "tool-two")); err != nil {
 		t.Fatalf("second install did not run: %v", err)

@@ -124,6 +124,7 @@ type Runner struct {
 	installGateMu     sync.Mutex
 	installGateResult map[string]error
 	installGateHead   string
+	installGateTime   time.Time
 	installGateKey    string
 	installCacheMu    sync.Mutex
 	installCacheNoted map[string]bool
@@ -3022,6 +3023,7 @@ func (r *Runner) runInstallGate(ctx context.Context) error {
 	r.installGateMu.Lock()
 	if result, ok := r.installGateResult[key]; ok {
 		r.installGateHead = head
+		r.installGateTime = time.Now()
 		r.installGateMu.Unlock()
 		return result
 	}
@@ -3030,7 +3032,11 @@ func (r *Runner) runInstallGate(ctx context.Context) error {
 	r.installGateHead = ""
 	r.installGateMu.Unlock()
 	resultKey, resultHead := key, head
+	gateStarted := time.Now()
 	if r.snapshotHead == "" && r.InstallGate != nil {
+		r.installGateMu.Lock()
+		r.installGateTime = gateStarted
+		r.installGateMu.Unlock()
 		err = r.InstallGate(r.installGateContext(ctx))
 		r.installGateMu.Lock()
 		if r.installGateKey != "" {
@@ -3046,6 +3052,9 @@ func (r *Runner) runInstallGate(ctx context.Context) error {
 			if r.GateBase == "" {
 				r.GateBase = head
 			}
+			r.installGateMu.Lock()
+			r.installGateTime = time.Now()
+			r.installGateMu.Unlock()
 			err = r.Gate(ctx)
 			r.GateBase = previousBase
 		}
@@ -3056,6 +3065,9 @@ func (r *Runner) runInstallGate(ctx context.Context) error {
 	}
 	r.installGateResult[resultKey] = err
 	r.installGateHead = resultHead
+	if r.installGateTime.IsZero() {
+		r.installGateTime = gateStarted
+	}
 	r.installGateMu.Unlock()
 	return err
 }
@@ -3120,6 +3132,7 @@ func (r *Runner) MarkInstallGateHead() error {
 	r.installGateMu.Lock()
 	r.installGateKey = key
 	r.installGateHead = strings.TrimSpace(head)
+	r.installGateTime = time.Now()
 	r.installGateMu.Unlock()
 	return nil
 }
@@ -6368,41 +6381,53 @@ func (r *Runner) repo() (*gitx.Repo, error) {
 // to the ticket journal. Rename and copy records include both paths, and both
 // must stay inside docs/tasks.
 func installTreeClean(repo *gitx.Repo) (bool, error) {
-	status, err := repo.Git("status", "--porcelain=v1", "-z", "--untracked-files=all")
+	paths, err := repo.ChangedFiles()
 	if err != nil {
 		return false, err
 	}
-	for status != "" {
-		end := strings.IndexByte(status, '\x00')
-		if end < 0 || end < 3 {
-			return false, fmt.Errorf("invalid git status output")
-		}
-		record := status[:end]
-		status = status[end+1:]
-		path := record[3:]
+	for _, path := range paths {
 		if path != "docs/tasks" && !strings.HasPrefix(path, "docs/tasks/") {
 			return false, nil
-		}
-		if record[0] == 'R' || record[0] == 'C' || record[1] == 'R' || record[1] == 'C' {
-			end = strings.IndexByte(status, '\x00')
-			if end < 0 {
-				return false, fmt.Errorf("invalid git status rename output")
-			}
-			path = status[:end]
-			status = status[end+1:]
-			if path != "docs/tasks" && !strings.HasPrefix(path, "docs/tasks/") {
-				return false, nil
-			}
 		}
 	}
 	return true, nil
 }
 
-func installModifiedBuildAllowed(repo *gitx.Repo, head, revision string) (bool, error) {
+func installJournalBuildAllowed(repo *gitx.Repo, head, revision string, stamp time.Time, file string, requireNew bool) (bool, error) {
 	if revision != head {
 		return false, nil
 	}
-	return installTreeClean(repo)
+	clean, err := installTreeClean(repo)
+	if err != nil || !clean {
+		return false, err
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		return false, fmt.Errorf("stat candidate %s: %w", file, err)
+	}
+	if requireNew && (stamp.IsZero() || info.ModTime().Before(stamp)) {
+		return false, nil
+	}
+	visible, err := repo.Git("ls-files", "-co", "--exclude-standard", "-z")
+	if err != nil {
+		return false, err
+	}
+	for _, path := range strings.Split(visible, "\x00") {
+		if path == "" {
+			continue
+		}
+		if path == "docs/tasks" || strings.HasPrefix(path, "docs/tasks/") {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(repo.Root, filepath.FromSlash(path)))
+		if err == nil && info.ModTime().After(stamp) {
+			return false, nil
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // install expands source patterns, validates each binary, then installs it.
@@ -6422,6 +6447,7 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 	head = strings.TrimSpace(head)
 	r.installGateMu.Lock()
 	gateHead := r.installGateHead
+	gateTime := r.installGateTime
 	r.installGateMu.Unlock()
 	if gateHead != "" {
 		clean, statusErr := installTreeClean(repo)
@@ -6434,7 +6460,7 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 	}
 	candidates := make([]installCandidate, 0, len(files))
 	for _, file := range files {
-		candidate, err := prepareInstall(ctx, repo, head, file, s.Install.To)
+		candidate, err := prepareInstall(ctx, repo, head, file, s.Install.To, gateTime)
 		if err != nil {
 			return err
 		}
@@ -6545,7 +6571,7 @@ type installCandidate struct {
 	unchanged                           bool
 }
 
-func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string) (installCandidate, error) {
+func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string, gateTime time.Time) (installCandidate, error) {
 	name := filepath.Base(file)
 	info, err := os.Stat(file)
 	if err != nil {
@@ -6559,7 +6585,7 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string)
 	rev := head
 	if buildErr == nil && hasRevision {
 		if modified, ok := installSetting(build, "vcs.modified"); ok && modified == "true" {
-			allowed, err := installModifiedBuildAllowed(repo, head, revision)
+			allowed, err := installJournalBuildAllowed(repo, head, revision, gateTime, file, true)
 			if err != nil {
 				return installCandidate{}, fmt.Errorf("install %s: checking tree for modified binary: %w", name, err)
 			}
@@ -6573,22 +6599,20 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string)
 		rev = revision
 	} else {
 		if buildErr == nil && filepath.Clean(repo.GitDir) != filepath.Clean(repo.CommonDir) {
-			worktrees, err := repo.Git("worktree", "list", "--porcelain")
-			if err != nil {
-				return installCandidate{}, fmt.Errorf("install %s: listing worktrees: %w", name, err)
-			}
-			mainWorktree := strings.TrimPrefix(strings.SplitN(worktrees, "\n", 2)[0], "worktree ")
-			if mainWorktree == worktrees || mainWorktree == "" {
-				return installCandidate{}, fmt.Errorf("install %s: unexpected git worktree list output: %q", name, worktrees)
-			}
-			return installCandidate{}, fmt.Errorf("install %s: refusing Go binary without vcs.revision from linked worktree; go build does not embed VCS metadata there, install from the main worktree (%s) after merging", name, filepath.FromSlash(mainWorktree))
+			return installCandidate{}, refusingLinkedWorktreeBinary(repo, name)
 		}
 		clean, err := repo.IsClean()
 		if err != nil {
 			return installCandidate{}, fmt.Errorf("install %s: checking clean tree: %w", name, err)
 		}
 		if !clean {
-			return installCandidate{}, fmt.Errorf("install %s: refusing binary without Go revision; working tree must be clean", name)
+			allowed, allowErr := installJournalBuildAllowed(repo, head, head, gateTime, file, false)
+			if allowErr != nil {
+				return installCandidate{}, fmt.Errorf("install %s: checking tree for unversioned file: %w", name, allowErr)
+			}
+			if !allowed {
+				return installCandidate{}, fmt.Errorf("install %s: refusing binary without Go revision; working tree must be clean", name)
+			}
 		}
 	}
 	destination, err := installDestination(ctx, to)
@@ -6606,6 +6630,18 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string)
 		return installCandidate{}, fmt.Errorf("install destination %s: %w", dest, err)
 	}
 	return installCandidate{name: name, revision: rev, destination: dest, source: file, data: data, mode: mode, unchanged: unchanged}, nil
+}
+
+func refusingLinkedWorktreeBinary(repo *gitx.Repo, name string) error {
+	worktrees, err := repo.Git("worktree", "list", "--porcelain")
+	if err != nil {
+		return fmt.Errorf("install %s: listing worktrees: %w", name, err)
+	}
+	mainWorktree := strings.TrimPrefix(strings.SplitN(worktrees, "\n", 2)[0], "worktree ")
+	if mainWorktree == worktrees || mainWorktree == "" {
+		return fmt.Errorf("install %s: unexpected git worktree list output: %q", name, worktrees)
+	}
+	return fmt.Errorf("install %s: refusing Go binary without vcs.revision from linked worktree; go build does not embed VCS metadata there, install from the main worktree (%s) after merging", name, filepath.FromSlash(mainWorktree))
 }
 
 // installMode is the mode a file is installed with: executable for a file
