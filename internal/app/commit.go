@@ -3,6 +3,8 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -24,6 +26,29 @@ const (
 	sha1ObjectIDHexLength   = 40
 	sha256ObjectIDHexLength = 64
 )
+
+func writeCheckedLeakMarker(repo *gitx.Repo, sha string) (string, string, error) {
+	tokenBytes := make([]byte, 16)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return "", "", err
+	}
+	token := hex.EncodeToString(tokenBytes)
+	path := filepath.Join(repo.CommonDir, "graft-leak-check-"+token)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := f.WriteString(sha); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", "", err
+	}
+	return token, path, nil
+}
 
 // CommitOptions are the arguments of graft commit.
 type CommitOptions struct {
@@ -329,8 +354,21 @@ func (a *App) commit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, p
 			return undo(err)
 		}
 	}
-	if err := createLightCommit(repo, tree, plan.head, msg, false, "", nil, false); err != nil {
+	created, err := createLightCommit(repo, tree, plan.head, msg, false, "", nil, false)
+	if err != nil {
 		return undo(err)
+	}
+	if len(plan.remotes) > 0 {
+		token, marker, markerErr := writeCheckedLeakMarker(repo, created)
+		if markerErr != nil {
+			a.warn("pre-push will repeat the leak check because its one-use proof could not be written: %v", markerErr)
+		} else {
+			a.checkedLeakToken = token
+			defer func() {
+				a.checkedLeakToken = ""
+				_ = os.Remove(marker)
+			}()
+		}
 	}
 	a.takeCommitPaths(repo, snap)
 	if a.lightStats != nil {
@@ -341,26 +379,29 @@ func (a *App) commit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, p
 
 // createLightCommit writes the selected tree directly and advances HEAD with
 // compare-and-swap; it never opens or changes the work tree index.
-func createLightCommit(repo *gitx.Repo, tree string, head headState, message string, amend bool, old string, parents []string, resetAuthor bool) error {
+func createLightCommit(repo *gitx.Repo, tree string, head headState, message string, amend bool, old string, parents []string, resetAuthor bool) (string, error) {
 	args, merge, err := lightCommitArgs(repo, tree, head, amend, parents)
 	if err != nil {
-		return err
+		return "", err
 	}
 	env, err := lightCommitAuthor(repo, amend, old, resetAuthor)
 	if err != nil {
-		return err
+		return "", err
 	}
 	created, err := repo.GitInput(strings.NewReader(message), env, args...)
 	if err != nil {
-		return fmt.Errorf("creating commit from checked tree: %w", err)
+		return "", fmt.Errorf("creating commit from checked tree: %w", err)
 	}
-	if err := advanceLightHead(repo, head, message, amend, merge, strings.TrimSpace(created)); err != nil {
-		return err
+	created = strings.TrimSpace(created)
+	if err := advanceLightHead(repo, head, message, amend, merge, created); err != nil {
+		return "", err
 	}
 	if !amend {
-		return clearMergeHead(repo)
+		if err := clearMergeHead(repo); err != nil {
+			return "", err
+		}
 	}
-	return nil
+	return created, nil
 }
 
 // lightCommitArgs builds commit-tree's arguments; merge says the commit
@@ -700,9 +741,6 @@ func (a *App) finishCommit(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		postCommitErrs = append(postCommitErrs, fmt.Errorf("commit made, but reading it back failed: %w", err))
 	} else {
 		a.printf("committed %s on %s%s", strings.TrimSpace(head), plan.branch, plan.bump.describe())
-		if checked, checkErr := repo.Git("rev-parse", "HEAD"); checkErr == nil {
-			a.checkedLeakCommit = strings.TrimSpace(checked)
-		}
 	}
 	pushed := len(plan.remotes) == 0
 	if err := a.pushCommit(repo, cfg, plan, refs); err != nil {

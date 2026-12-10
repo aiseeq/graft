@@ -3,6 +3,8 @@ package leaks
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -91,6 +93,37 @@ func LoadCorpus(cacheDir string, exclude []string, log io.Writer) (*Corpus, erro
 		return nil, err
 	}
 	return &Corpus{words: merged}, nil
+}
+
+// CorpusFingerprint describes the inputs LoadCorpus uses to decide which
+// public module directories are indexed, without reading module contents.
+func CorpusFingerprint(cacheDir string, exclude []string) (string, error) {
+	roots, err := corpusRoots(exclude)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	for _, path := range []string{filepath.Join(cacheDir, corpusDirsFile), filepath.Join(cacheDir, corpusWordsFile)} {
+		info, err := os.Stat(path)
+		if err == nil {
+			fmt.Fprintf(h, "%s\x00%d:%d:%d\x00", path, info.Size(), info.ModTime().UnixNano(), info.Mode())
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		} else {
+			fmt.Fprintf(h, "%s\x00missing\x00", path)
+		}
+	}
+	for _, root := range roots {
+		info, err := os.Stat(root.path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return "", err
+		}
+		fmt.Fprintf(h, "%s\x00%d:%d:%d\x00", root.key, info.Size(), info.ModTime().UnixNano(), info.Mode())
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // corpusRoot is a directory of public Go code; key names it in the index.

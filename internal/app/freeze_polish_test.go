@@ -164,7 +164,7 @@ func TestAppFreezePolishAmendWithoutRemotesRecordsHere(t *testing.T) {
 	}
 	tree := strings.TrimSpace(freezePolishGit(t, repo.Root, "write-tree"))
 	parents := strings.Fields(freezePolishGit(t, repo.Root, "rev-list", "--parents", "-n", "1", "HEAD"))
-	if err := createLightCommit(repo, tree, head, "base, amended\n", true, oldHead, parents[1:], false); err != nil {
+	if _, err := createLightCommit(repo, tree, head, "base, amended\n", true, oldHead, parents[1:], false); err != nil {
 		t.Fatal(err)
 	}
 	err = a.replaceAmendAdvisoryRecord(repo, cfg, f, oldHead, []string{"lint"})

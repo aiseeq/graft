@@ -14,6 +14,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/graft/v2/internal/leaks"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
@@ -44,7 +45,101 @@ func TestLeakRulesKeyTracksPrivateSourceChanges(t *testing.T) {
 	}
 }
 
-func TestLeakRulesCacheSurvivesProcessMemoryAndUsesStatFingerprint(t *testing.T) {
+func TestLeakRulesKeyIncludesMinimumLengthAndGraftVersion(t *testing.T) {
+	settings := &userconfig.Leaks{MinNameLength: 5}
+	base, err := leakRulesKey(settings, "version-one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedLength := *settings
+	changedLength.MinNameLength = 6
+	lengthKey, err := leakRulesKey(&changedLength, "version-one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	versionKey, err := leakRulesKey(settings, "version-two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base == lengthKey || base == versionKey {
+		t.Fatal("minimum length or graft version did not affect the cache key")
+	}
+}
+
+func TestLeakRulesCacheRejectsDifferentGraftVersion(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	rules, err := leaks.Load(leaks.Options{MinNameLength: 1, Allow: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "version-check"
+	if err := writeLeakRulesCache(key, "old-version", rules); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readLeakRulesCache(key, "old-version"); err != nil {
+		t.Fatalf("control cache was not valid: %v", err)
+	}
+	if _, err := readLeakRulesCache(key, "new-version"); err == nil {
+		t.Fatal("cache from a different graft version was accepted")
+	}
+}
+
+func TestLeakRulesCacheRefiltersWhenPublicModuleAppears(t *testing.T) {
+	root := t.TempDir()
+	setEmptyLeakCorpusEnv(t, root)
+	source := filepath.Join(root, "private")
+	if err := os.MkdirAll(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "names.go"), []byte("package private\nfunc SharedPublicIdentifier() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
+	settings := &userconfig.Leaks{PrivateSources: []string{source}, MinNameLength: 9}
+	first, err := loadLeakRules(settings, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstData, err := first.MarshalCache()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var firstRules struct {
+		Names map[string]string `json:"names"`
+	}
+	if err := json.Unmarshal(firstData, &firstRules); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := firstRules.Names["SharedPublicIdentifier"]; !ok {
+		t.Fatal("private identifier missing before public module was indexed")
+	}
+	module := filepath.Join(root, "modcache", "example.org", "public@v1.0.0")
+	if err := os.MkdirAll(module, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(module, "public.go"), []byte("package public\nfunc SharedPublicIdentifier() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second, err := loadLeakRules(settings, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondData, err := second.MarshalCache()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secondRules struct {
+		Names map[string]string `json:"names"`
+	}
+	if err := json.Unmarshal(secondData, &secondRules); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := secondRules.Names["SharedPublicIdentifier"]; ok {
+		t.Fatal("new public module did not remove the common identifier from private rules")
+	}
+}
+
+func TestLeakRulesCacheDetectsRenameWithPreservedSizeAndMtime(t *testing.T) {
 	root := t.TempDir()
 	setEmptyLeakCorpusEnv(t, root)
 	source := filepath.Join(root, "private")
@@ -85,14 +180,19 @@ func TestLeakRulesCacheSurvivesProcessMemoryAndUsesStatFingerprint(t *testing.T)
 	if len(changed) != len(original) {
 		t.Fatal("test identifiers must have the same length")
 	}
-	if err := os.WriteFile(file, changed, 0o600); err != nil {
+	replacement := filepath.Join(source, "replacement.go")
+	if err := os.WriteFile(replacement, changed, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(file, info.ModTime(), info.ModTime()); err != nil {
+	if err := os.Chtimes(replacement, info.ModTime(), info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	// A fresh process has no memory entry; same stat metadata selects the disk
-	// entry and avoids recollecting the changed source contents.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, file); err != nil {
+		t.Fatal(err)
+	}
 	leakRulesCache.Lock()
 	leakRulesCache.key, leakRulesCache.rules = "", nil
 	leakRulesCache.Unlock()
@@ -110,11 +210,11 @@ func TestLeakRulesCacheSurvivesProcessMemoryAndUsesStatFingerprint(t *testing.T)
 	if err := json.Unmarshal(secondData, &secondRules); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := secondRules.Names["FirstPrivateName"]; !ok {
-		t.Fatalf("second process did not restore the cached synthetic rules")
+	if _, ok := secondRules.Names["FirstPrivateName"]; ok {
+		t.Fatalf("stale cache retained the old synthetic identifier")
 	}
-	if _, ok := secondRules.Names["OtherPrivateName"]; ok {
-		t.Fatalf("second process unexpectedly recollected source contents")
+	if _, ok := secondRules.Names["OtherPrivateName"]; !ok {
+		t.Fatalf("replacement identifier was not collected")
 	}
 }
 
@@ -131,7 +231,7 @@ func TestLeakRulesCacheCorruptionRebuilds(t *testing.T) {
 	}
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
 	settings := &userconfig.Leaks{PrivateSources: []string{source}, MinNameLength: 9}
-	version := "test-version"
+	version := leakRulesGraftVersion()
 	key, err := leakRulesKey(settings, version)
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +243,12 @@ func TestLeakRulesCacheCorruptionRebuilds(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
+	corruptPayload := []byte(`{"names":{},"allow":{},"terms":[],"modules":[]}`)
+	corruptHeader, err := json.Marshal(leakRulesCacheFile{Format: leakRulesCacheFormat, GraftVersion: version, Key: key, Checksum: "invalid", Rules: corruptPayload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, corruptHeader, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	leakRulesCache.Lock()
@@ -202,7 +307,7 @@ func TestHookPrePushScansCommitWithoutGraftMarker(t *testing.T) {
 	}
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
-	t.Setenv("GRAFT_LEAKS_CHECKED_COMMIT", "")
+	t.Setenv("GRAFT_LEAKS_CHECKED_COMMIT", strings.Repeat("a", 32))
 
 	repoDir := filepath.Join(root, "repo")
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
@@ -229,6 +334,8 @@ func TestHookPrePushScansCommitWithoutGraftMarker(t *testing.T) {
 	}
 	targetURL := "https://example.com/projectA/repo"
 	git("config", "url.file://"+remoteDir+".insteadOf", targetURL)
+	otherTargetURL := "https://example.com/another/repo"
+	git("config", "--add", "url.file://"+remoteDir+".insteadOf", otherTargetURL)
 	git("remote", "add", "origin", targetURL)
 	if err := os.WriteFile(filepath.Join(repoDir, "base.txt"), []byte("base\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -248,6 +355,27 @@ func TestHookPrePushScansCommitWithoutGraftMarker(t *testing.T) {
 	err := a.HookPrePush(context.Background(), "origin", targetURL)
 	if err == nil || !strings.Contains(err.Error(), "leak") {
 		t.Fatalf("pre-push without graft marker did not reject the pushed commit: %v", err)
+	}
+	opened, err := gitx.Open(repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Repeat("a", 32)
+	marker := filepath.Join(opened.CommonDir, "graft-leak-check-"+token)
+	if err := os.WriteFile(marker, []byte(localSHA), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&App{Dir: repoDir, Stdin: strings.NewReader(refInput), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}).HookPrePush(context.Background(), "origin", targetURL); err != nil {
+		t.Fatalf("pre-push did not accept the commit with its proof file: %v", err)
+	}
+	// A proof token left in the environment cannot authorize another remote
+	// after graft removed the one-use file.
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	err = (&App{Dir: repoDir, Stdin: strings.NewReader(refInput), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}).HookPrePush(context.Background(), "other", otherTargetURL)
+	if err == nil || !strings.Contains(err.Error(), "leak") {
+		t.Fatalf("pre-push on another remote skipped the commit without its proof file: %v", err)
 	}
 }
 

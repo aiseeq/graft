@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -51,8 +53,7 @@ func (a *App) HookPrePush(ctx context.Context, _ string, targetURL string) error
 	if err != nil {
 		return err
 	}
-	checked := strings.TrimSpace(os.Getenv("GRAFT_LEAKS_CHECKED_COMMIT"))
-	if checked != "" {
+	if checked, ok := checkedLeakCommit(repo); ok && checked != "" {
 		commits = withoutCheckedCommit(commits, checked)
 	}
 	if len(commits) == 0 && len(tags) == 0 {
@@ -70,6 +71,30 @@ func (a *App) HookPrePush(ctx context.Context, _ string, targetURL string) error
 		return fmt.Errorf("%w; knowingly bypass with git push --no-verify", errors.Join(err, tagFindings(found)))
 	}
 	return nil
+}
+
+func checkedLeakCommit(repo *gitx.Repo) (string, bool) {
+	token := os.Getenv("GRAFT_LEAKS_CHECKED_COMMIT")
+	if len(token) != 32 {
+		return "", false
+	}
+	if _, err := hex.DecodeString(token); err != nil {
+		return "", false
+	}
+	data, err := os.ReadFile(filepath.Join(repo.CommonDir, "graft-leak-check-"+token))
+	if err != nil || (len(data) != 40 && len(data) != 64) {
+		return "", false
+	}
+	for _, c := range data {
+		if !isHexByte(c) {
+			return "", false
+		}
+	}
+	return string(data), true
+}
+
+func isHexByte(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
 func withoutCheckedCommit(commits []string, checked string) []string {

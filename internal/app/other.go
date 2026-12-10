@@ -140,7 +140,7 @@ func (a *App) commitAmendCapture(ctx context.Context, repo *gitx.Repo, cfg *conf
 			return err
 		}
 	}
-	if err := createLightCommit(repo, capture.snap.tree, capture.head, capture.message, true, strings.TrimSpace(previousHead), fields[1:], resetAuthor); err != nil {
+	if _, err := createLightCommit(repo, capture.snap.tree, capture.head, capture.message, true, strings.TrimSpace(previousHead), fields[1:], resetAuthor); err != nil {
 		return err
 	}
 	a.takeCommitPaths(repo, capture.snap)

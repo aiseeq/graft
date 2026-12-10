@@ -44,9 +44,9 @@ type App struct {
 	// the stats record tasks as run under it. Empty for graft <task>.
 	Command    string
 	lightStats *lightTaskStats
-	// checkedLeakCommit is set only between graft commit's content check and
-	// its push; the pre-push hook uses it to avoid scanning that same commit.
-	checkedLeakCommit string
+	// checkedLeakToken names a one-use proof file written after the checked
+	// commit is created and removed after its push attempt.
+	checkedLeakToken string
 	// Nested reports that this process was started by another graft.
 	Nested bool
 	// Rush is shared by all runners of the CLI command.
@@ -514,8 +514,8 @@ func (a *App) pushWithUpstreamRemote(repo *gitx.Repo, remotes, refs, gitConfig [
 		args := append(slices.Clone(gitConfig), push...)
 		args = append(args, refs...)
 		var pushEnv []string
-		if a.checkedLeakCommit != "" {
-			pushEnv = []string{"GRAFT_LEAKS_CHECKED_COMMIT=" + a.checkedLeakCommit}
+		if a.checkedLeakToken != "" {
+			pushEnv = []string{"GRAFT_LEAKS_CHECKED_COMMIT=" + a.checkedLeakToken}
 		}
 		pushErr := a.gitPushWaitingEnv(repo, remote, pushEnv, args...)
 		if pushErr != nil {
