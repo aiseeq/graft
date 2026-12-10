@@ -35,6 +35,8 @@ func trackedJournalFixtureWithTicket(t *testing.T, filename string) *syncPushFix
 	return f
 }
 
+// trackedJournalTK stubs tk: its note goes to TK_TICKET_FILE, which, when
+// relative, is the ticket in the root tk runs in, as with the real tk.
 func trackedJournalTK(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -53,7 +55,7 @@ func trackedJournalTK(t *testing.T) string {
 func trackedJournalCommit(t *testing.T, f *syncPushFixture, subject string) (string, error) {
 	t.Helper()
 	trackedJournalTK(t)
-	t.Setenv("TK_TICKET_FILE", filepath.Join(f.work, "docs", "tasks", "proj-123-fix.md"))
+	t.Setenv("TK_TICKET_FILE", filepath.Join("docs", "tasks", "proj-123-fix.md"))
 	if err := os.WriteFile(filepath.Join(f.work, "change"), []byte("change\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +91,7 @@ func TestCommitJournalTrackedTasksSelectsTicketByID(t *testing.T) {
 	f := trackedJournalFixtureWithTicket(t, filename)
 	log := trackedJournalTK(t)
 	t.Setenv("TICKETS_JSON", `[{"path":"docs/tasks/`+filename+`","slug":"proj-123-fix","status":"в работе"}]`)
-	t.Setenv("TK_TICKET_FILE", filepath.Join(f.work, "docs", "tasks", filename))
+	t.Setenv("TK_TICKET_FILE", filepath.Join("docs", "tasks", filename))
 	if err := os.WriteFile(filepath.Join(f.work, "change"), []byte("change\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +131,7 @@ func TestCommitThenInstallTrackedTasks(t *testing.T) {
 		}
 	}
 	trackedJournalTK(t)
-	t.Setenv("TK_TICKET_FILE", filepath.Join(f.work, "docs", "tasks", "proj-123-fix.md"))
+	t.Setenv("TK_TICKET_FILE", filepath.Join("docs", "tasks", "proj-123-fix.md"))
 	var commitOut, commitErr bytes.Buffer
 	if err := (&App{Dir: f.work, Stdout: &commitOut, Stderr: &commitErr}).Commit(context.Background(), CommitOptions{Message: message.Source{Parts: []string{"fix: proj-123-fix install"}}}); err != nil {
 		t.Fatalf("commit: %v\nstdout: %s\nstderr: %s", err, commitOut.String(), commitErr.String())
@@ -253,7 +255,7 @@ func TestCommitJournalRollbackOnRunChecksFailure(t *testing.T) {
 	}
 }
 
-func TestCommitJournalRollbackOnGitCommitFailure(t *testing.T) {
+func TestCommitJournalDoesNotRunConsumerCommitMsgHook(t *testing.T) {
 	f := trackedJournalFixture(t)
 	hooks := filepath.Join(f.root, "reject-hooks")
 	if err := os.MkdirAll(hooks, 0o700); err != nil {
@@ -263,23 +265,21 @@ func TestCommitJournalRollbackOnGitCommitFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.git(f.work, "config", "core.hooksPath", hooks)
+	beforeHead := f.git(f.work, "rev-parse", "HEAD")
 	before, err := os.ReadFile(filepath.Join(f.work, "docs", "tasks", "proj-123-fix.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = trackedJournalCommit(t, f, "fix: proj-123-fix thing")
-	if err == nil {
-		t.Fatal("commit-msg hook failure was ignored")
+	if err != nil {
+		t.Fatalf("light commit unexpectedly ran commit-msg hook: %v", err)
 	}
 	after, readErr := os.ReadFile(filepath.Join(f.work, "docs", "tasks", "proj-123-fix.md"))
-	if readErr != nil || !bytes.Equal(after, before) {
-		t.Fatalf("ticket bytes changed after git commit refusal: %q, %v", after, readErr)
+	if readErr != nil || bytes.Equal(after, before) {
+		t.Fatalf("successful light commit did not retain its ticket note: %q, %v", after, readErr)
 	}
-	if got := f.git(f.work, "diff", "--cached", "--", "docs/tasks/proj-123-fix.md"); got != "" {
-		t.Fatalf("ticket note remains staged after refusal:\n%s", got)
-	}
-	if got := f.git(f.work, "rev-parse", "HEAD"); got != f.git(f.remote, "rev-parse", "refs/heads/main") {
-		t.Fatalf("HEAD moved after rejected commit: %s", got)
+	if got := f.git(f.work, "rev-parse", "HEAD"); got == beforeHead {
+		t.Fatal("HEAD did not move after consumer hook was skipped")
 	}
 }
 

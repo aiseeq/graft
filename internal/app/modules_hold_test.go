@@ -94,20 +94,6 @@ func modulesHoldProject(t *testing.T) (string, *httptest.Server) {
 	return root, proxy
 }
 
-func runCommitModuleRaise(t *testing.T, root string, output, warnings *bytes.Buffer) error {
-	t.Helper()
-	a := &App{Dir: root, Stdout: output, Stderr: warnings}
-	repo, cfg, err := a.open()
-	if err != nil {
-		return err
-	}
-	branch, err := repo.Branch()
-	if err != nil {
-		return err
-	}
-	return a.raiseCommitModules(context.Background(), repo, cfg, branch)
-}
-
 func useNewerModuleTags(t *testing.T, npmScript ...string) {
 	t.Helper()
 	realGit, err := exec.LookPath("git")
@@ -230,14 +216,23 @@ func TestGateIgnoresInvalidModulesHold(t *testing.T) {
 func TestCommitIgnoresInvalidModulesHold(t *testing.T) {
 	root, _ := modulesHoldProject(t)
 	useNewerModuleTags(t)
+	beforeMod, beforeSum := moduleFiles(t, root)
 	t.Setenv("GRAFT_MODULES_HOLD", "not-a-bool")
-	var out, stderr bytes.Buffer
-	if err := runCommitModuleRaise(t, root, &out, &stderr); err != nil {
-		t.Fatalf("commit module raise: %v\nstdout: %s\nstderr: %s", err, out.String(), stderr.String())
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("new work\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	goMod, _ := moduleFiles(t, root)
-	if !bytes.Contains(goMod, []byte("example.com/own/lib v1.1.0")) {
-		t.Fatalf("commit go.mod = %q, want raised module v1.1.0", goMod)
+	var out, stderr bytes.Buffer
+	a := &App{Dir: root, Stdout: &out, Stderr: &stderr}
+	opts := CommitOptions{Message: message.Source{Parts: []string{"chore: add notes"}}}
+	if err := a.Commit(context.Background(), opts); err != nil {
+		t.Fatalf("commit: %v\nstdout: %s\nstderr: %s", err, out.String(), stderr.String())
+	}
+	goMod, goSum := moduleFiles(t, root)
+	if !bytes.Equal(goMod, beforeMod) || !bytes.Equal(goSum, beforeSum) {
+		t.Fatalf("commit changed modules: go.mod %q, go.sum %q", goMod, goSum)
+	}
+	if got := gittest.Run(t, root, "show", "HEAD:notes.txt"); strings.TrimSpace(got) != "new work" {
+		t.Fatalf("committed notes: %q", got)
 	}
 	if !strings.Contains(stderr.String(), "graft: warning: GRAFT_MODULES_HOLD is ignored by commit\n") {
 		t.Fatalf("commit warning = %q", stderr.String())

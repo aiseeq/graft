@@ -186,6 +186,16 @@ func modulesRepo(t *testing.T, goproxy, userConfig, call string) *fixture {
 	return f
 }
 
+// prepareModuleInstall commits the fixture and adds an install task that
+// copies a tracked artifact. The gate still checks every Go module.
+func (f *fixture) prepareModuleInstall() {
+	f.t.Helper()
+	dest := filepath.Join(f.base, "installed")
+	f.write("module-check.sh", "#!/bin/sh\nexit 0\n")
+	f.write(".graft.yaml", f.read(".graft.yaml")+"\ntasks:\n  install:\n    run: [{install: module-check.sh, to: "+yamlQuote(dest)+"}]\n")
+	f.mustPlainCommit("test: configure install")
+}
+
 func requireLine(t *testing.T, gomod, module string) string {
 	t.Helper()
 	for line := range strings.SplitSeq(gomod, "\n") {
@@ -197,16 +207,61 @@ func requireLine(t *testing.T, gomod, module string) string {
 	return ""
 }
 
-// TestCommitRaisesOwnModulesToTheirLatest: under modules.latest, graft
-// commit raises every own module required by any go.mod of the repository
-// to its latest version before the gate, tidies, and commits it; a foreign
-// module and a replaced one stay as they are.
-func TestCommitRaisesOwnModulesToTheirLatest(t *testing.T) {
+// TestLightCommitLeavesModulesAtTheirStagedVersions: module raising belongs
+// to install and release, so a light commit preserves the checked module files.
+func TestLightCommitLeavesModulesAtTheirStagedVersions(t *testing.T) {
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
 	out, code := f.graft("", "commit", "-m", "feat: x")
 	if code != 0 {
 		t.Fatalf("commit: exit %d\n%s", code, out)
+	}
+	if strings.Contains(out, "raised modules:") {
+		t.Errorf("light commit raised modules:\n%s", out)
+	}
+	root := f.git("show", "HEAD:go.mod")
+	for module, want := range map[string]string{ownLib: "v0.1.0", ownUntagged: oldPseudo, otherDep: "v1.0.0", ownLocal: "v0.0.0-00010101000000-000000000000"} {
+		if line := requireLine(t, root, module); !strings.HasSuffix(line, " "+want) {
+			t.Errorf("committed go.mod: %q, want %s", line, want)
+		}
+	}
+	if !strings.Contains(root, "replace "+ownLocal+" => ./local") {
+		t.Errorf("the replace is gone:\n%s", root)
+	}
+	if line := requireLine(t, f.git("show", "HEAD:tool/go.mod"), ownLib); !strings.HasSuffix(line, " v0.1.0") {
+		t.Errorf("committed tool/go.mod: %q", line)
+	}
+	sum := f.git("show", "HEAD:go.sum")
+	if !strings.Contains(sum, ownLib+" v0.1.0 ") || strings.Contains(sum, ownLib+" v0.2.0 ") {
+		t.Errorf("go.sum changed during light commit:\n%s", sum)
+	}
+	if status := f.git("status", "--porcelain"); status != "" {
+		t.Errorf("left uncommitted:\n%s", status)
+	}
+
+	// Another light commit also leaves the requirements alone.
+	f.write("main.go", consumerMain("New")+"\n// again\n")
+	out = f.mustGraft("commit", "-m", "feat: y")
+	if strings.Contains(out, "raised modules:") {
+		t.Errorf("raised again:\n%s", out)
+	}
+}
+
+// TestInstallRaisesOwnModulesToTheirLatest covers tagged and untagged
+// dependencies in every module and a second install at the same versions.
+func TestInstallRaisesOwnModulesToTheirLatest(t *testing.T) {
+	skipGoToolchainInShort(t)
+	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
+	f.prepareModuleInstall()
+	head := f.git("rev-parse", "HEAD")
+	statusBefore := f.git("status", "--porcelain", "--untracked-files=all")
+	filesBefore := map[string]string{}
+	for _, path := range []string{"main.go", "app.yaml", ".graft.yaml"} {
+		filesBefore[path] = f.read(path)
+	}
+	out, code := f.graft("", "install")
+	if code != 0 {
+		t.Fatalf("install: exit %d\n%s", code, out)
 	}
 	for _, want := range []string{
 		"graft: go.mod: raised modules: " + ownLib + " v0.1.0 -> v0.2.0, " + ownUntagged + " " + oldPseudo + " -> " + newPseudo,
@@ -216,37 +271,52 @@ func TestCommitRaisesOwnModulesToTheirLatest(t *testing.T) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
 	}
-	root := f.git("show", "HEAD:go.mod")
+	root := f.read("go.mod")
 	for module, want := range map[string]string{ownLib: "v0.2.0", ownUntagged: newPseudo, otherDep: "v1.0.0", ownLocal: "v0.0.0-00010101000000-000000000000"} {
 		if line := requireLine(t, root, module); !strings.HasSuffix(line, " "+want) {
-			t.Errorf("committed go.mod: %q, want %s", line, want)
+			t.Errorf("raised go.mod: %q, want %s", line, want)
 		}
 	}
 	if !strings.Contains(root, "replace "+ownLocal+" => ./local") {
 		t.Errorf("the replace is gone:\n%s", root)
 	}
-	if line := requireLine(t, f.git("show", "HEAD:tool/go.mod"), ownLib); !strings.HasSuffix(line, " v0.2.0") {
-		t.Errorf("committed tool/go.mod: %q", line)
+	if line := requireLine(t, f.read("tool/go.mod"), ownLib); !strings.HasSuffix(line, " v0.2.0") {
+		t.Errorf("raised tool/go.mod: %q", line)
 	}
-	sum := f.git("show", "HEAD:go.sum")
+	sum := f.read("go.sum")
 	if !strings.Contains(sum, ownLib+" v0.2.0 ") || strings.Contains(sum, ownLib+" v0.1.0 ") {
 		t.Errorf("go.sum is not tidied to v0.2.0:\n%s", sum)
 	}
-	if status := f.git("status", "--porcelain"); status != "" {
-		t.Errorf("left uncommitted:\n%s", status)
+	if after := f.git("status", "--porcelain", "--untracked-files=all"); after != statusBefore {
+		t.Errorf("install changed the tree's file list:\nbefore\n%s\nafter\n%s", statusBefore, after)
+	}
+	for _, path := range []string{"main.go", "app.yaml", ".graft.yaml"} {
+		if got := f.read(path); got != filesBefore[path] {
+			t.Errorf("install changed %s beyond the module files", path)
+		}
 	}
 
+	if parent := f.git("rev-parse", "HEAD^"); parent != head {
+		t.Errorf("raise parent = %s, want %s", parent, head)
+	}
+	raised := f.git("rev-parse", "HEAD")
+
 	// At the latest already: nothing to say, nothing changes.
-	f.write("main.go", consumerMain("New")+"\n// again\n")
-	out = f.mustGraft("commit", "-m", "feat: y")
-	if strings.Contains(out, " -> ") {
+	before := f.read("go.mod") + f.read("go.sum") + f.read("tool/go.mod")
+	out = f.mustGraft("install")
+	if strings.Contains(out, "raised modules:") {
 		t.Errorf("raised again:\n%s", out)
+	}
+	if got := f.git("rev-parse", "HEAD"); got != raised {
+		t.Errorf("second install changed HEAD to %s, want %s", got, raised)
+	}
+	if after := f.read("go.mod") + f.read("go.sum") + f.read("tool/go.mod"); after != before {
+		t.Errorf("an install at the latest changed the module files")
 	}
 }
 
-// TestReleaseRaisesOwnModules: release raises the own modules in a commit of
-// their own, gates that commit outside the work tree before it advances the
-// branch to it, and makes the release commit over it.
+// TestReleaseRaisesOwnModules checks the preparatory gate and provenance of
+// the dependency update that precedes the version commit.
 func TestReleaseRaisesOwnModules(t *testing.T) {
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
@@ -276,68 +346,70 @@ func TestReleaseRaisesOwnModules(t *testing.T) {
 	}
 }
 
-// TestOwnModulesStayWithoutTheSetting: without modules.latest graft leaves
-// every go.mod alone.
+// TestOwnModulesStayWithoutTheSetting exercises install's raising path
+// with no module settings.
 func TestOwnModulesStayWithoutTheSetting(t *testing.T) {
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), "", "Old")
-	out := f.mustGraft("commit", "-m", "feat: x")
-	if strings.Contains(out, " -> ") {
+	f.prepareModuleInstall()
+	head := f.git("rev-parse", "HEAD")
+	out := f.mustGraft("install")
+	if strings.Contains(out, "raised modules:") {
 		t.Errorf("raised without the setting:\n%s", out)
 	}
-	if line := requireLine(t, f.git("show", "HEAD:go.mod"), ownLib); !strings.HasSuffix(line, " v0.1.0") {
-		t.Errorf("committed go.mod: %q", line)
+	if line := requireLine(t, f.read("go.mod"), ownLib); !strings.HasSuffix(line, " v0.1.0") {
+		t.Errorf("go.mod after install: %q", line)
+	}
+	if got := f.git("rev-parse", "HEAD"); got != head {
+		t.Errorf("install changed HEAD to %s, want %s", got, head)
 	}
 }
 
-// TestBrokenLatestFailsTheCommitAndStaysRaised: a latest release the project
-// does not build with fails the gate; graft does not go back to the old one,
-// the work tree keeps the raised go.mod for the fix.
-func TestBrokenLatestFailsTheCommitAndStaysRaised(t *testing.T) {
+func TestBrokenLatestFailsPreparatoryGateAndIsDiscarded(t *testing.T) {
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "Old")
-	out, code := f.graft("", "commit", "-m", "feat: x")
-	if code == 0 {
-		t.Fatalf("a commit that does not build at the latest lib went in:\n%s", out)
+	f.prepareModuleInstall()
+	head := f.git("rev-parse", "HEAD")
+	before := f.read("go.mod")
+	out := f.mustGraft("install")
+	if !strings.Contains(out, "graft: go.mod: raised modules: "+ownLib+" v0.1.0 -> v0.2.0") ||
+		!strings.Contains(out, "modules not raised: build(deps)") || !strings.Contains(out, "fails the gate") {
+		t.Errorf("raise was not rejected by its gate:\n%s", out)
 	}
-	if !strings.Contains(out, "graft: go.mod: raised modules: "+ownLib+" v0.1.0 -> v0.2.0") || !strings.Contains(out, "gate failed") {
-		t.Errorf("output:\n%s", out)
+	if got := f.git("rev-parse", "HEAD"); got != head {
+		t.Errorf("broken raise advanced HEAD to %s, want %s", got, head)
 	}
-	if n := f.commitCount(); n != 0 {
-		t.Errorf("%d commits made", n)
+	if got := f.read("go.mod"); got != before {
+		t.Errorf("rejected raise changed go.mod:\n%s", got)
 	}
-	if line := requireLine(t, f.read("go.mod"), ownLib); !strings.HasSuffix(line, " v0.2.0") {
-		t.Errorf("go.mod went back: %q", line)
+	if status := f.git("status", "--porcelain"); status != "" {
+		t.Errorf("install left changes:\n%s", status)
 	}
 }
 
-// TestUnreachableProxyWarnsAndCommits: when the latest versions cannot be
-// learned (offline), the commit goes on at the versions it has, with a
-// warning naming the module.
-func TestUnreachableProxyWarnsAndCommits(t *testing.T) {
+func TestUnreachableProxyWarnsAndInstalls(t *testing.T) {
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "Old")
+	f.prepareModuleInstall()
 	f.env = append(f.env, "GOPROXY=off")
-	out, code := f.graft("", "commit", "-m", "feat: x")
-	if code != 0 {
-		t.Fatalf("commit offline: exit %d\n%s", code, out)
-	}
+	out := f.mustGraft("install")
 	if !strings.Contains(out, "graft: warning: go.mod: ") || !strings.Contains(out, ownLib) {
 		t.Errorf("no warning naming %s:\n%s", ownLib, out)
 	}
-	if line := requireLine(t, f.git("show", "HEAD:go.mod"), ownLib); !strings.HasSuffix(line, " v0.1.0") {
-		t.Errorf("committed go.mod: %q", line)
+	if line := requireLine(t, f.read("go.mod"), ownLib); !strings.HasSuffix(line, " v0.1.0") {
+		t.Errorf("go.mod after install: %q", line)
 	}
 }
 
 func TestForeignGoRaisesWithoutModulesLatest(t *testing.T) {
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), foreignConfig, "New")
-	out := f.mustGraft("commit", "-m", "feat: foreign update")
+	f.prepareModuleInstall()
+	out := f.mustGraft("install")
 	if !strings.Contains(out, otherDep+" v1.0.0 -> v1.1.0") {
 		t.Errorf("foreign raise was not reported:\n%s", out)
 	}
-	root := f.git("show", "HEAD:go.mod")
+	root := f.read("go.mod")
 	if line := requireLine(t, root, otherDep); !strings.HasSuffix(line, " v1.1.0") {
 		t.Errorf("foreign dependency: %q", line)
 	}
@@ -349,8 +421,9 @@ func TestForeignGoRaisesWithoutModulesLatest(t *testing.T) {
 func TestForeignGoDisabledLeavesDependencyAlone(t *testing.T) {
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
-	f.mustGraft("commit", "-m", "feat: unchanged")
-	root := f.git("show", "HEAD:go.mod")
+	f.prepareModuleInstall()
+	f.mustGraft("install")
+	root := f.read("go.mod")
 	if line := requireLine(t, root, otherDep); !strings.HasSuffix(line, " v1.0.0") {
 		t.Errorf("foreign dependency raised without foreign_go: %q", line)
 	}
@@ -372,11 +445,12 @@ func TestForeignGoSkipsIncompatibleMajor(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(f.work, "tool")); err != nil {
 		t.Fatal(err)
 	}
-	out := f.mustGraft("commit", "-m", "feat: keep incompatible major")
+	f.prepareModuleInstall()
+	out := f.mustGraft("install")
 	if strings.Contains(out, otherDep+" v1.0.0 ->") {
 		t.Errorf("incompatible major was raised:\n%s", out)
 	}
-	if line := requireLine(t, f.git("show", "HEAD:go.mod"), otherDep); !strings.HasSuffix(line, " v1.0.0") {
+	if line := requireLine(t, f.read("go.mod"), otherDep); !strings.HasSuffix(line, " v1.0.0") {
 		t.Errorf("incompatible major changed requirement: %q", line)
 	}
 }
@@ -395,11 +469,12 @@ func TestForeignGoDoesNotRaiseRetractedLatest(t *testing.T) {
 	if out, code := f.exec(f.work, "", "go", "mod", "download", "all"); code != 0 {
 		t.Fatalf("download current retracted version: exit %d\n%s", code, out)
 	}
-	out := f.mustGraft("commit", "-m", "feat: ignore retracted release")
+	f.prepareModuleInstall()
+	out := f.mustGraft("install")
 	if strings.Contains(out, otherDep+" v1.1.0 -> v1.0.0") {
 		t.Errorf("retracted current version was downgraded:\n%s", out)
 	}
-	if line := requireLine(t, f.git("show", "HEAD:go.mod"), otherDep); !strings.HasSuffix(line, " v1.1.0") {
+	if line := requireLine(t, f.read("go.mod"), otherDep); !strings.HasSuffix(line, " v1.1.0") {
 		t.Errorf("retracted current version was not retained: %q", line)
 	}
 }
@@ -415,10 +490,12 @@ func TestForeignGoFailureRollsBackOnlyForeignStep(t *testing.T) {
 		proxyModule{path: otherDep, version: "v1.1.0", src: "package dep\nconst X = 1\n", invalidZip: true},
 	)
 	control := modulesRepo(t, proxy, latestConfig, "New")
-	control.mustGraft("commit", "-m", "feat: own update")
+	control.prepareModuleInstall()
+	control.mustGraft("install")
 	wantMod, wantSum := control.read("go.mod"), control.read("go.sum")
 	f := modulesRepo(t, proxy, "modules:\n  latest: [example.com/own/]\n  foreign_go: true\n", "New")
-	out := f.mustGraft("commit", "-m", "feat: own and foreign")
+	f.prepareModuleInstall()
+	out := f.mustGraft("install")
 	if !strings.Contains(out, "foreign modules "+otherDep+" were rolled back") {
 		t.Errorf("missing foreign rollback warning naming module:\n%s", out)
 	}
@@ -439,11 +516,12 @@ func TestForeignGoVendorSkipsWithWarning(t *testing.T) {
 	if out, code := f.exec(filepath.Join(f.work, "tool"), "", "go", "mod", "vendor"); code != 0 {
 		t.Fatalf("tool go mod vendor: exit %d\n%s", code, out)
 	}
-	out := f.mustGraft("commit", "-m", "feat: vendor")
+	f.prepareModuleInstall()
+	out := f.mustGraft("install")
 	if !strings.Contains(out, "foreign Go module raises skipped because vendor/modules.txt is present") {
 		t.Errorf("vendor skip was not reported:\n%s", out)
 	}
-	if line := requireLine(t, f.git("show", "HEAD:go.mod"), otherDep); !strings.HasSuffix(line, " v1.0.0") {
+	if line := requireLine(t, f.read("go.mod"), otherDep); !strings.HasSuffix(line, " v1.0.0") {
 		t.Errorf("vendor dependency raised: %q", line)
 	}
 }
@@ -463,7 +541,8 @@ func TestForeignGoDirectiveChangeRollsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantMod, wantSum := f.read("go.mod"), f.read("go.sum")
-	out := f.mustGraft("commit", "-m", "feat: unchanged directives")
+	f.prepareModuleInstall()
+	out := f.mustGraft("install")
 	if !strings.Contains(out, "rolled back because go/toolchain directive changed") {
 		t.Errorf("directive change was not reported:\n%s", out)
 	}
@@ -475,12 +554,13 @@ func TestForeignGoDirectiveChangeRollsBack(t *testing.T) {
 	}
 }
 
-func TestForeignGoOfflineWarnsAndCommits(t *testing.T) {
+func TestForeignGoOfflineWarnsAndInstalls(t *testing.T) {
 	skipGoToolchainInShort(t)
 	proxy := modulesProxyWithoutForeignLatest(t)
 	f := modulesRepo(t, proxy, "modules: {latest: [example.com/own/], foreign_go: true}\n", "New")
 	wantMod := f.read("go.mod")
-	out := f.mustGraft("commit", "-m", "feat: offline")
+	f.prepareModuleInstall()
+	out := f.mustGraft("install")
 	if !strings.Contains(out, "foreign module latest version is unknown") || !strings.Contains(out, otherDep) {
 		t.Errorf("offline warning did not name dependency:\n%s", out)
 	}
@@ -498,19 +578,19 @@ func TestForeignGoOfflineWarnsAndCommits(t *testing.T) {
 func TestForeignGoGOPROXYOffPreservesOwnRaise(t *testing.T) {
 	skipGoToolchainInShort(t)
 	f := modulesRepo(t, modulesProxy(t), latestConfig, "New")
-	out := f.mustGraft("commit", "-m", "feat: raise own modules")
+	f.prepareModuleInstall()
+	out := f.mustGraft("install")
 	if !strings.Contains(out, ownLib+" v0.1.0 -> v0.2.0") {
-		t.Fatalf("own raise did not happen before offline commit:\n%s", out)
+		t.Fatalf("own raise did not happen before the offline install:\n%s", out)
 	}
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "modules: {latest: [example.com/own/], foreign_go: true}\n")
 	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir, "GOPROXY=off")
-	f.write("main.go", f.read("main.go")+"\n// offline foreign lookup\n")
-	out = f.mustGraft("commit", "-m", "feat: foreign lookup offline")
+	out = f.mustGraft("install")
 	if !strings.Contains(out, "foreign module latest version is unknown") || !strings.Contains(out, otherDep) {
 		t.Errorf("GOPROXY=off warning did not name foreign dependency:\n%s", out)
 	}
-	root := f.git("show", "HEAD:go.mod")
+	root := f.read("go.mod")
 	if line := requireLine(t, root, ownLib); !strings.HasSuffix(line, " v0.2.0") {
 		t.Errorf("own raise was not preserved offline: %q", line)
 	}
@@ -565,7 +645,7 @@ func TestToolsInstallTakesOwnToolsAtLatest(t *testing.T) {
 	}
 }
 
-// TestReleaseBranchKeepsItsModules: a commit and a gate on a
+// TestReleaseBranchKeepsItsModules: install and gate on a
 // version.build_branches branch leave the own modules where they are: the
 // branch carries an approved candidate, and a raise would ship a change
 // outside the approval. The code still builds only at the old release.
@@ -574,7 +654,8 @@ func TestReleaseBranchKeepsItsModules(t *testing.T) {
 	f := modulesRepo(t, modulesProxy(t), "modules:\n  latest: [example.com/own/]\n  foreign_go: true\n", "Old")
 	f.write(".graft.yaml", strings.Replace(f.read(".graft.yaml"), "  mode: file\n", "  mode: file\n  build_branches: ['release/*']\n", 1))
 	f.git("checkout", "-q", "-b", "release/1.2")
-	out := f.mustGraft("commit", "-m", "fix: x")
+	f.prepareModuleInstall()
+	out := f.mustGraft("install")
 	if !strings.Contains(out, "graft: modules.latest: release/1.2 keeps its module versions (version.build_branches); the trunk raises them") {
 		t.Errorf("no line on the held modules:\n%s", out)
 	}
@@ -597,7 +678,7 @@ func TestReleaseBranchKeepsItsModules(t *testing.T) {
 	}
 }
 
-// TestHoldBranchesKeepsItsModules: a commit and a gate on a
+// TestHoldBranchesKeepsItsModules: install and gate on a
 // modules.hold_branches branch leave the own modules where they are, without
 // the side effects of deploy.hotfix or version.build_branches.
 func TestHoldBranchesKeepsItsModules(t *testing.T) {
@@ -605,7 +686,8 @@ func TestHoldBranchesKeepsItsModules(t *testing.T) {
 	f := modulesRepo(t, modulesProxy(t), "modules:\n  latest: [example.com/own/]\n  foreign_go: true\n", "Old")
 	f.write(".graft.yaml", f.read(".graft.yaml")+"\nmodules:\n  hold_branches: ['fix/*-hotfix']\n")
 	f.git("checkout", "-q", "-b", "fix/PROJ-123-hotfix")
-	out := f.mustGraft("commit", "-m", "fix: x")
+	f.prepareModuleInstall()
+	out := f.mustGraft("install")
 	if !strings.Contains(out, "graft: modules.latest: fix/PROJ-123-hotfix keeps its module versions (modules.hold_branches); the trunk raises them") {
 		t.Errorf("no line on the held modules:\n%s", out)
 	}
@@ -628,12 +710,14 @@ func TestHoldBranchesKeepsItsModules(t *testing.T) {
 	}
 }
 
-func TestCommitRaisesPinnedNPMGitDependency(t *testing.T) {
+func TestLightCommitLeavesPinnedNPMGitDependency(t *testing.T) {
 	skipNPMInShort(t)
 	f := newRepo(t, map[string]string{
 		".graft.yaml": `schema: 1
 version: {mode: none}
 gate: []
+go_vet: {enabled: false, reason: no Go sources in this fixture}
+go_fmt: {enabled: false, reason: no Go sources in this fixture}
 `,
 		"package.json": `{
   "name": "consumer",
@@ -675,18 +759,37 @@ gate: []
 	if oldLock == "" {
 		t.Fatalf("initial lock does not pin the old release: %s", oldLock)
 	}
-	out, code := f.graft("", "commit", "-m", "feat: raise dependency")
+	out, code := f.graft("", "commit", "-m", "feat: record dependencies")
 	if code != 0 {
 		t.Fatalf("commit: exit %d\n%s", code, out)
 	}
+	if got := f.read("package.json"); got != originalPackage {
+		t.Errorf("light commit changed package.json:\n%s", got)
+	}
+	if strings.Contains(out, "graft: package.json: @scope/shared") {
+		t.Errorf("light commit raised a package dependency:\n%s", out)
+	}
+	lock := f.read("package-lock.json")
+	if lock != oldLock {
+		t.Errorf("light commit changed package-lock.json:\n%s", lock)
+	}
+	// The gate checks the original pins. Install raises the tag and lock.
+	f.mustGraft("gate")
+	if f.read("package.json") != originalPackage || f.read("package-lock.json") != oldLock {
+		t.Fatal("gate changed the pinned dependency or lockfile")
+	}
+	// The raise transaction only accepts dependency files at a module root.
+	f.write("go.mod", "module example.com/consumer\n\ngo 1.21\n")
+	f.prepareModuleInstall()
+	installConfig := f.read(".graft.yaml")
+	out = f.mustGraft("install")
 	if got, want := f.read("package.json"), strings.Replace(originalPackage, "#v0.1.0", "#v0.2.0", 1); got != want {
-		t.Errorf("package.json changed beyond the raised tag:\n%s", got)
+		t.Errorf("package.json differs from the expected raise:\n%s\ninstall output:\n%s", got, out)
 	}
 	if !strings.Contains(out, "graft: package.json: @scope/shared v0.1.0 -> v0.2.0") {
 		t.Errorf("raise was not logged:\n%s", out)
 	}
-	lock := f.read("package-lock.json")
-	if !strings.Contains(lock, newCommit) {
+	if lock := f.read("package-lock.json"); !strings.Contains(lock, newCommit) {
 		t.Errorf("lock does not resolve the new commit %s:\n%s", newCommit, lock)
 	}
 	for _, unchanged := range []string{"git+ssh://git@example.org/other/dep.git#v0.1.0", "git+ssh://git@example.org/projectA/dep.git#main"} {
@@ -694,16 +797,16 @@ gate: []
 			t.Errorf("unexpectedly changed %q:\n%s", unchanged, f.read("package.json"))
 		}
 	}
-	f.write(".graft.yaml", `schema: 1
-version: {mode: file, build_branches: ['hotfix/*']}
-gate: []
-`)
+	f.write(".graft.yaml", strings.Replace(installConfig, "version: {mode: none}", "version: {mode: file, build_branches: ['hotfix/*']}", 1))
 	f.write("VERSION", "1.0.0\n")
 	f.git("checkout", "-q", "-b", "hotfix/1")
-	f.write("package.json", strings.Replace(f.read("package.json"), "#v0.2.0", "#v0.1.0", 1))
-	out, code = f.graft("", "gate")
-	if code != 0 || !strings.Contains(f.read("package.json"), "#v0.1.0") {
-		t.Errorf("hotfix gate raised the dependency: exit %d\n%s\n%s", code, out, f.read("package.json"))
+	f.write("package.json", originalPackage)
+	f.write("package-lock.json", oldLock)
+	f.mustPlainCommit("test: pin the approved dependency")
+	out = f.mustGraft("install")
+	if !strings.Contains(out, "hotfix/1 keeps its module versions") ||
+		f.read("package.json") != originalPackage || f.read("package-lock.json") != oldLock {
+		t.Errorf("hotfix install did not preserve the approved dependency:\n%s\n%s", out, f.read("package.json"))
 	}
 
 	// Without npm a raise that needs the lock fails and names the dependency.
@@ -720,17 +823,16 @@ gate: []
 		t.Fatal(err)
 	}
 	f.git("checkout", "-q", "-b", "trunk-again")
-	f.write(".graft.yaml", "schema: 1\nversion: {mode: file}\ngate: []\n")
-	f.write("VERSION", "1.0.0\n")
-	f.mustPlainCommit("test: prepare release without npm")
+	f.write(".graft.yaml", installConfig)
+	f.mustPlainCommit("test: prepare install without npm")
 	saved := f.env
 	f.env = append(slices.Clone(f.env), "PATH="+onlyGit)
-	out, code = f.graft("", "release", "--patch")
+	out, code = f.graft("", "install")
 	f.env = saved
 	if code != 0 || !strings.Contains(out, "modules not raised:") || !strings.Contains(out, "npm is required to raise @scope/shared v0.1.0 -> v0.2.0") {
-		t.Errorf("release without npm: exit %d\n%s", code, out)
+		t.Errorf("install without npm: exit %d\n%s", code, out)
 	}
 	if !strings.Contains(f.read("package.json"), "#v0.1.0") {
-		t.Errorf("release without npm changed package.json:\n%s", f.read("package.json"))
+		t.Errorf("install without npm changed package.json:\n%s", f.read("package.json"))
 	}
 }

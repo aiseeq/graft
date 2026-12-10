@@ -26,7 +26,11 @@ func TestFreezeReportsEveryRefusedCommitAndJournalsAll(t *testing.T) {
 	}
 }
 
-func TestFreezeCommitPushFailureStillRecordsAdvisory(t *testing.T) {
+// TestFreezeCommitPushFailureRecordsNoAdvisory: a commit runs no gate since
+// graft gate took it over, so a failing advisory task neither stops it nor
+// is journaled, whether its push goes or not; the deploy of the commit, once
+// pushed, journals it.
+func TestFreezeCommitPushFailureRecordsNoAdvisory(t *testing.T) {
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
@@ -38,11 +42,21 @@ func TestFreezeCommitPushFailureStillRecordsAdvisory(t *testing.T) {
 	}
 	d.write("fix.txt", "fix\n")
 	out, code := d.graft("", "commit", "-m", "fix: PROJ-8 push fails")
-	if code == 0 || !strings.Contains(out, "recorded freeze advisory") || !strings.Contains(out, "lint failed, advisory") {
-		t.Fatalf("push failure did not report the missing advisory journal record: exit %d\n%s", code, out)
+	if code == 0 || !strings.Contains(out, "push failed") || strings.Contains(out, "advisory") {
+		t.Fatalf("a commit whose push failed: exit %d\n%s", code, out)
+	}
+	if tags := d.git("tag", "--list", "freeze-log/*"); tags != "" || len(d.remoteTags("freeze-log/prod/1.2.10/")) != 0 {
+		t.Fatalf("a commit journaled an advisory: local %q", tags)
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	d.git("push", "-q", "origin", "HEAD")
+	if out := d.mustGraft("deploy", "acc"); !strings.Contains(out, "lint failed, advisory") {
+		t.Errorf("the deploy does not say lint is advisory:\n%s", out)
 	}
 	if len(d.remoteTags("freeze-log/prod/1.2.10/")) == 0 {
-		t.Fatal("advisory record was lost after the branch push failed")
+		t.Fatal("the deploy of the pushed commit journaled no advisory")
 	}
 }
 
@@ -51,8 +65,12 @@ func TestFreezeThawRetainsFreezeWhenJournalDeletionFails(t *testing.T) {
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
 	writeFile(t, filepath.Join(d.state, "lint-fails"), "")
-	d.write("fix.txt", "fix\n")
-	d.mustGraft("commit", "-m", "fix: PROJ-8 advisory record")
+	// The deploy journals the advisory failure, a commit runs no gate.
+	d.commitFile("fix.txt", "fix: PROJ-8 advisory record")
+	d.mustGraft("deploy", "acc")
+	if len(d.remoteTags("freeze-log/prod/1.2.10/")) == 0 {
+		t.Fatal("no journal for the thaw to delete")
+	}
 	hook := filepath.Join(d.remote("origin"), "hooks", "update")
 	writeFile(t, hook, "#!/bin/sh\ncase \"$1\" in refs/tags/freeze-log/*) exit 1;; esac\n")
 	if err := os.Chmod(hook, 0o755); err != nil {
@@ -74,7 +92,10 @@ func TestFreezeThawRetainsFreezeWhenJournalDeletionFails(t *testing.T) {
 	}
 }
 
-func TestFreezeAmendKeepsAdvisoryTagLocal(t *testing.T) {
+// TestFreezeAmendLeavesTheJournalAlone: amend runs no gate since graft gate
+// took it over, so it neither journals an advisory failure nor takes back a
+// record; the commit it amends made none.
+func TestFreezeAmendLeavesTheJournalAlone(t *testing.T) {
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
@@ -88,21 +109,17 @@ func TestFreezeAmendKeepsAdvisoryTagLocal(t *testing.T) {
 	if out, code := d.graft("", "commit", "-m", "fix: PROJ-8 first"); code == 0 || !strings.Contains(out, "push failed") {
 		t.Fatalf("initial unpublished commit push unexpectedly succeeded: exit %d\n%s", code, out)
 	}
-	before := d.remoteTags("freeze-log/prod/1.2.10/")
 	d.write("fix.txt", "second\n")
 	d.git("add", "fix.txt")
 	out := d.mustGraft("amend")
 	if !strings.Contains(out, "not pushed") {
 		t.Fatalf("amend output does not explain that the commit was not pushed:\n%s", out)
 	}
-	after := d.remoteTags("freeze-log/prod/1.2.10/")
-	if len(after) != len(before)-1 {
-		t.Fatalf("amend did not remove the previous commit's advisory tag: before=%v after=%v", before, after)
+	if strings.Contains(out, "advisory") {
+		t.Errorf("amend ran the advisory gate:\n%s", out)
 	}
-	local := d.git("tag", "--list", "freeze-log/prod/1.2.10/*")
-	short := d.git("rev-parse", "--short", "HEAD")
-	if !strings.Contains(local, strings.TrimSpace(short)) {
-		t.Fatalf("amend did not keep its advisory record for %s locally; before=%v after=%q output=%s", short, before, local, out)
+	if local, remote := d.git("tag", "--list", "freeze-log/*"), d.remoteTags("freeze-log/prod/1.2.10/"); local != "" || len(remote) != 0 {
+		t.Fatalf("journal after amend: local %q, remote %v; want none", local, remote)
 	}
 }
 

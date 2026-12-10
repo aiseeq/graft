@@ -152,7 +152,11 @@ func TestRound9FailedDeployJournalIsRetriedBeforeFreezeEnds(t *testing.T) {
 	}
 }
 
-func TestRound9CommitTagFailureStillRecordsAdvisory(t *testing.T) {
+// TestRound9CommitIgnoresTagOnCommitAndRecordsNoAdvisory: graft release tags
+// and a commit runs no gate since graft gate took it over, so a commit with
+// version.tag_on_commit makes no tag, which the wrapper would fail, and
+// journals no advisory.
+func TestRound9CommitIgnoresTagOnCommitAndRecordsNoAdvisory(t *testing.T) {
 	d := freezeRepo(t)
 	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
 	d.freeze()
@@ -183,10 +187,13 @@ func TestRound9CommitTagFailureStillRecordsAdvisory(t *testing.T) {
 	}
 	d.env = append(d.env, "PATH="+wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	out, code := d.graft("", "commit", "-m", "feat: PROJ-1 commit with advisory")
-	if code == 0 {
-		t.Fatal("commit succeeded despite failed version tag")
+	if code != 0 || !strings.Contains(out, "version.tag_on_commit is ignored: graft release tags") {
+		t.Fatalf("commit with version.tag_on_commit: exit %d\n%s", code, out)
 	}
-	if tags := d.remoteTags("freeze-log/"); len(tags) == 0 {
-		t.Errorf("commit tag failure lost the advisory record; tags:\n%s\noutput:\n%s", tags, out)
+	if tags := d.git("tag", "--list", "v1.0.2.1"); tags != "" {
+		t.Errorf("the commit tagged %s", tags)
+	}
+	if tags := d.remoteTags("freeze-log/"); len(tags) != 0 {
+		t.Errorf("the commit journaled an advisory: %q\n%s", tags, out)
 	}
 }

@@ -7,6 +7,77 @@ import (
 	"testing"
 )
 
+func TestLightReleaseGateRefusesChangesAndRestoresVersion(t *testing.T) {
+	f := fileReleaseRepo(t, false, "gate:\n  - sh: 'printf gate-edit > tracked.txt'\n")
+	f.write("tracked.txt", "before\n")
+	f.git("add", "tracked.txt")
+	f.mustPlainCommit("chore: add tracked file")
+	f.git("push", "-q", "origin", "main")
+	version := f.read("VERSION")
+	out, code := f.graft("", "release", "--patch")
+	if code == 0 || !strings.Contains(out, "graft release: the gate changed tracked.txt") {
+		t.Fatalf("release after gate edit: exit %d\n%s", code, out)
+	}
+	if got := f.read("VERSION"); got != version {
+		t.Errorf("VERSION = %q, want restored %q", got, version)
+	}
+	if got := f.read("tracked.txt"); got != "gate-edit" {
+		t.Errorf("gate edit = %q, want preserved in worktree", got)
+	}
+	if _, code := f.tryGit("show-ref", "--verify", "--quiet", "refs/tags/v0.7.1"); code == 0 {
+		t.Error("release created a tag after the gate changed a tracked file")
+	}
+}
+
+// TestLightReleaseRefusalKeepsLateVersionEdit: a refused release takes its
+// bump back only from the version files that still hold it. One another
+// writer changed in the meantime, here a gate step, keeps that change, in the
+// work tree and in the index, and one line names it; the rest go back.
+func TestLightReleaseRefusalKeepsLateVersionEdit(t *testing.T) {
+	for _, tc := range []struct {
+		name, step, places, status string
+	}{
+		{"in the work tree", `printf "9.9.9\n" > VERSION; exit 1`, "the work tree keeps", "M VERSION"},
+		{"in the work tree and the index", `printf "9.9.9\n" > VERSION && git add VERSION; exit 1`, "the work tree and the index keep", "M  VERSION"},
+		{"in the index", `printf "9.9.9\n" > VERSION && git add VERSION && printf "0.7.1\n" > VERSION; exit 1`, "the index keeps", "MM VERSION"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fileReleaseRepo(t, false, "gate:\n  - sh: '"+tc.step+"'\n")
+			out, code := f.graft("", "release", "--patch")
+			if code == 0 {
+				t.Fatalf("release went on over a failing gate:\n%s", out)
+			}
+			if want := "graft: VERSION: the bump was not taken back, " + tc.places + " another change made meanwhile; left as it is"; !strings.Contains(out, want) {
+				t.Errorf("no line %q:\n%s", want, out)
+			}
+			if strings.Contains(out, "package.json: the bump was not taken back") {
+				t.Errorf("the file the bump still held is named:\n%s", out)
+			}
+			wantTree := "9.9.9\n"
+			if tc.places == "the index keeps" {
+				wantTree = "0.7.0\n"
+			}
+			if got := f.read("VERSION"); got != wantTree {
+				t.Errorf("VERSION = %q, want %q", got, wantTree)
+			}
+			if got := f.git("show", ":VERSION"); tc.places != "the work tree keeps" && got != "9.9.9" {
+				t.Errorf("staged VERSION = %q, want the late edit kept", got)
+			}
+			if got := f.read("package.json"); got != "{\"version\":\"0.7.0\"}\n" {
+				t.Errorf("package.json = %q, want the bump taken back", got)
+			}
+			// The status is trimmed: " M VERSION", a change in the work tree
+			// alone, reads "M VERSION".
+			if got := f.git("status", "--porcelain"); got != tc.status {
+				t.Errorf("status = %q, want %q", got, tc.status)
+			}
+			if _, code := f.tryGit("show-ref", "--verify", "--quiet", "refs/tags/v0.7.1"); code == 0 {
+				t.Error("a refused release made a tag")
+			}
+		})
+	}
+}
+
 func fileReleaseRepo(t *testing.T, tagOnCommit bool, gate string) *fixture {
 	t.Helper()
 	config := "schema: 1\nversion:\n  mode: file\n  skip_branches: ['feature/*', 'fix/*']\n  build_branches: ['build/*']\n  sync: [{path: package.json, format: json, key: [version]}]\n"

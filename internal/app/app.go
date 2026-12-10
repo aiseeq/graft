@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -41,7 +42,8 @@ type App struct {
 	Stderr     io.Writer
 	// Command is the graft command being run (commit, gate, deploy, ...):
 	// the stats record tasks as run under it. Empty for graft <task>.
-	Command string
+	Command    string
+	lightStats *lightTaskStats
 	// Nested reports that this process was started by another graft.
 	Nested bool
 	// Rush is shared by all runners of the CLI command.
@@ -50,6 +52,17 @@ type App struct {
 	stats *stats.Recorder
 	// runCommitGate overrides the task runner in focused commit tests.
 	runCommitGate func(context.Context, *gitx.Repo, *config.Config, string, string) error
+	// afterLightTree is a deterministic seam for writes racing checks.
+	afterLightTree func(*gitx.Repo, string) error
+	// beforeLightRef is a deterministic seam for HEAD races at ref update.
+	beforeLightRef func(*gitx.Repo) error
+	// inIndexLock is a deterministic seam for another git acting while graft
+	// holds the index lock, its entries read and not yet written.
+	inIndexLock func(*gitx.Repo) error
+	// beforeWorkTreeSwap is a deterministic seam for another writer acting
+	// on a work tree file graft is about to compare and replace.
+	beforeWorkTreeSwap func(path string)
+	beforeOpen         func()
 }
 
 // lockFile is the lock's name inside the common git directory, shared by all
@@ -57,6 +70,9 @@ type App struct {
 const lockFile = "graft.lock"
 
 func (a *App) open() (*gitx.Repo, *config.Config, error) {
+	if a.beforeOpen != nil {
+		a.beforeOpen()
+	}
 	repo, err := gitx.Open(a.Dir)
 	if err != nil {
 		return nil, nil, err
@@ -487,18 +503,21 @@ func (a *App) pushWithUpstreamRemote(repo *gitx.Repo, remotes, refs, gitConfig [
 	var failed []string
 	var failedErrors []error
 	for _, remote := range remotes {
+		pushStarted := time.Now()
 		push := pushArgs(remote, lease, noFollowTags)
 		if remote == upstreamRemote {
 			push = append(push[:len(push)-1], append([]string{"--set-upstream"}, push[len(push)-1:]...)...)
 		}
 		args := append(slices.Clone(gitConfig), push...)
 		args = append(args, refs...)
-		if _, err := repo.Git(args...); err != nil {
+		if err := a.gitPushWaiting(repo, remote, args...); err != nil {
+			a.recordLightStep("push "+remote, time.Since(pushStarted))
 			failed = append(failed, remote)
 			failedErrors = append(failedErrors, err)
 			fmt.Fprintf(a.Stderr, "graft: push to %s FAILED: %v\n", remote, err)
 			continue
 		}
+		a.recordLightStep("push "+remote, time.Since(pushStarted))
 		a.printf("pushed to %s", remote)
 	}
 	if len(failed) > 0 {
@@ -513,6 +532,26 @@ func (a *App) pushWithUpstreamRemote(repo *gitx.Repo, remotes, refs, gitConfig [
 		return pushErr
 	}
 	return nil
+}
+
+var pushSlowAfter = 60 * time.Second
+
+// gitPushWaiting leaves a slow push running and reports once after a minute.
+func (a *App) gitPushWaiting(repo *gitx.Repo, remote string, args ...string) error {
+	done := make(chan error, 1)
+	go func() {
+		_, err := repo.Git(args...)
+		done <- err
+	}()
+	timer := time.NewTimer(pushSlowAfter)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		fmt.Fprintf(a.Stderr, "graft: push to %s is taking longer than 60s; still waiting\n", remote)
+		return <-done
+	}
 }
 
 // rebasedUpstreamPushAdvice replaces the generic retry command only for
@@ -690,4 +729,3 @@ func requireNormalContext(repo *gitx.Repo) error {
 
 var errNothingToCommit = errors.New("nothing to commit: the work tree is clean")
 var errGateLeftHead = errors.New("nothing to commit: the gate left the work tree as HEAD has it")
-var errGateEmptiedAmend = errors.New("nothing to amend: the gate left the amended commit as its parent has it")

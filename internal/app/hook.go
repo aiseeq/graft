@@ -56,16 +56,8 @@ func (a *App) HookPreCommit(ctx context.Context) error {
 		a.printf("commit on %s, a local branch (commit.local_branches of the user config): the checks only, no gate, version or push", local)
 		return runChecks(ctx, repo, cfg, "", "HEAD", a.Stderr)
 	}
-	a.printf("%s commit: running the checks and the gate", kind)
-	if err := runChecks(ctx, repo, cfg, "", "HEAD", a.Stderr); err != nil {
-		return err
-	}
-	// Git has already started the operation that calls this hook.
-	a.rushRun().Start()
-	if err := a.gate(ctx, repo, cfg); err != nil {
-		return fmt.Errorf("%w\nresolve the %s so that the gate passes, then continue", err, kind)
-	}
-	return nil
+	fmt.Fprintf(a.Stderr, "%s commit: running the checks (the gate runs in graft gate)\n", kind)
+	return runChecks(ctx, repo, cfg, "", "HEAD", a.Stderr)
 }
 
 // HookGlobalPreCommit applies the project pre-commit hook to projects that
@@ -237,12 +229,8 @@ func (a *App) withWorkers(repo *gitx.Repo, cfg *config.Config, msg string) (stri
 	return workers.WithTrailers(repo, msg, models)
 }
 
-// HookPostMerge runs the gate after a real merge commit. A merge without text
-// conflicts never runs pre-commit, and that is exactly how a semantic conflict
-// lands: one side changes a signature, the other keeps calling the old one,
-// no line overlaps and the tree stops compiling. The merge is already made, so
-// this can only report it, loudly, while the cause is still obvious.
-func (a *App) HookPostMerge(ctx context.Context) error {
+// HookPostMerge reminds the user to run the gate after a Git merge.
+func (a *App) HookPostMerge() error {
 	own, err := graftsOwn()
 	if err != nil {
 		return err
@@ -250,29 +238,6 @@ func (a *App) HookPostMerge(ctx context.Context) error {
 	if own {
 		return nil
 	}
-	repo, cfg, err := a.open()
-	if err != nil {
-		return err
-	}
-	// A fast-forward brings commits already gated on their own branch; only
-	// a commit with a second parent combines two lines of work here.
-	merged, err := repo.RevExists("HEAD^2")
-	if err != nil {
-		return err
-	}
-	if !merged {
-		return nil
-	}
-	a.printf("merge commit: checking that the merged code passes the gate")
-	// Git has already started the operation that calls this hook.
-	a.rushRun().Start()
-	if err := a.gate(ctx, repo, cfg); err != nil {
-		return fmt.Errorf(`%w
-
-the merge had no text conflicts, but the result fails the gate: a semantic conflict.
-The merge commit is already made. Fix the code and fold the fix into it:
-  graft amend
-Do not push until the gate passes`, err)
-	}
+	fmt.Fprintln(a.Stderr, "merge commit is not checked: run graft gate before push and before graft merge")
 	return nil
 }

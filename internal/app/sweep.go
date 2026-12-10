@@ -23,8 +23,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/jira"
 )
 
-// sweepEvery is how often graft commit sweeps a target, a reminder beside
-// the commit and not part of it.
+// sweepEvery is how often eligible commands run the daily reminder sweep.
 const sweepEvery = 24 * time.Hour
 
 // sweepTimeout bounds that reminder's sweep; tests can shorten it.
@@ -139,6 +138,19 @@ func (a *App) dailySweep(ctx context.Context, repo *gitx.Repo, cfg *config.Confi
 	}
 }
 
+// DailySweep runs the project's daily sweep after a successful command.
+func (a *App) DailySweep(ctx context.Context) {
+	if a.Nested {
+		return
+	}
+	repo, cfg, err := a.open()
+	if err != nil {
+		a.warn("sweep: %v", err)
+		return
+	}
+	a.dailySweep(ctx, repo, cfg)
+}
+
 func (a *App) dailySweepTarget(ctx context.Context, r *deployRun) {
 	stamp, err := sweepPath(r.repo, "sweep", r.name)
 	if err != nil {
@@ -169,7 +181,7 @@ func (a *App) dailySweepTarget(ctx context.Context, r *deployRun) {
 	}
 	if err := a.sweep(ctx, r, snapshot, r.target.ReleaseNotes.Sweep.Apply, false); err != nil {
 		// Not marked swept: the next commit sweeps again.
-		a.warn("sweep %s: %v; the daily sweep is not done, the next commit tries it again", r.name, err)
+		a.warn("sweep %s: %v; the daily sweep is not done, the next eligible command tries it again", r.name, err)
 		return
 	}
 	if err := writeSweepStamp(stamp, r.target.ReleaseNotes.Sweep.Apply); err != nil {

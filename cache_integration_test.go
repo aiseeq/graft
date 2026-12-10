@@ -248,29 +248,69 @@ func TestTaskCacheRefusesSideEffects(t *testing.T) {
 	}
 }
 
-// TestTaskCacheInTheGate: the gate of a commit skips a check that passed on
-// the tree being committed; a task that reads the commit message runs for a
-// new message.
-func TestTaskCacheInTheGate(t *testing.T) {
+// TestTaskCacheInTheMessageGate checks that a release gate reuses a check
+// from the same base and tree, and that a message-aware task runs for the new
+// message. A result from a standalone task or an older base cannot be reused.
+func TestTaskCacheInTheMessageGate(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out.txt")
-	f, _ := statsRepo(t, "cache_exclude: [notes.txt]\ngate:\n  - task: verify\n  - task: message\ntasks:\n"+
+	stop := out + ".stop"
+	f, _ := statsRepo(t, "cache_exclude: [VERSION, notes.txt]\ngate:\n  - task: verify\n  - task: message\n"+
+		"  - sh: "+yamlQuote("test ! -f '"+stop+"'")+"\ntasks:\n"+
 		"  verify:\n    cache: tree\n    run: ["+helperStep("append", out, "verify")+"]\n"+
 		"  message:\n    cache: tree\n    run: ["+helperStep("copyenv", "GRAFT_COMMIT_MESSAGE_FILE", out+".msg")+"]\n")
-	f.write("a.txt", "a\n")
+	releasable(t, f)
 	f.mustGraft("verify")
-	got := f.mustGraft("commit", "-m", "feat: one")
-	if !strings.Contains(got, "graft: verify:") || strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
-		t.Errorf("first commit:\n%s", got)
+	writeFile(t, stop, "stop\n")
+	got, code := f.graft("", "release", "--minor")
+	if code == 0 || !strings.Contains(got, "graft: verify:") || strings.Contains(got, "graft: verify: passed on this tree") {
+		t.Fatalf("first release should run verify with its own base, then fail:\n%s", got)
 	}
+	if data, _ := os.ReadFile(out + ".msg"); !strings.Contains(string(data), "chore(release): v0.2.0") {
+		t.Errorf("first release message = %q", data)
+	}
+
+	if err := os.Remove(stop); err != nil {
+		t.Fatal(err)
+	}
+	got = f.mustGraft("release", "--patch")
+	if !strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
+		t.Errorf("release with the same base and a different message:\n%s", got)
+	}
+	if data, _ := os.ReadFile(out + ".msg"); !strings.Contains(string(data), "chore(release): v0.1.1") {
+		t.Errorf("second release message = %q", data)
+	}
+
+	// A release needs new work. Leave it out of the tree cache to isolate
+	// the effect of the new base.
 	f.write("notes.txt", "n\n")
-	got = f.mustGraft("commit", "-m", "feat: two")
+	f.mustPlainCommit("docs: notes")
+	f.git("push", "-q", "origin", "main")
+	got = f.mustGraft("release", "--patch")
 	if !strings.Contains(got, "graft: verify:") || strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
-		t.Errorf("second commit, a new message on the same tree:\n%s", got)
+		t.Errorf("release with a new base but the same cache inputs:\n%s", got)
 	}
 	if data, _ := os.ReadFile(out); string(data) != "verify\nverify\nverify\n" {
 		t.Errorf("verify ran %q", data)
 	}
-	if data, _ := os.ReadFile(out + ".msg"); !strings.Contains(string(data), "feat: two") {
-		t.Errorf("message saw %q", data)
+	if data, _ := os.ReadFile(out + ".msg"); !strings.Contains(string(data), "chore(release): v0.1.2") {
+		t.Errorf("third release message = %q", data)
+	}
+}
+
+func TestLightTaskCacheInTheGate(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out.txt")
+	f, _ := statsRepo(t, "gate:\n  - task: verify\ntasks:\n"+
+		"  verify:\n    cache: tree\n    run: ["+helperStep("append", out, "verify")+"]\n")
+	f.write("a.txt", "a\n")
+	first := f.mustGraft("gate")
+	if !strings.Contains(first, "verify") {
+		t.Fatalf("first gate did not run verify:\n%s", first)
+	}
+	second := f.mustGraft("gate")
+	if !strings.Contains(second, "passed on this tree") {
+		t.Fatalf("second gate did not use task cache:\n%s", second)
+	}
+	if data, err := os.ReadFile(out); err != nil || string(data) != "verify\n" {
+		t.Fatalf("verify ran repeatedly: output=%q err=%v", data, err)
 	}
 }

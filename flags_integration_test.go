@@ -117,23 +117,35 @@ func (s *journalServer) listings() int {
 	return s.reads
 }
 
-func TestCommitShowsTheFlagOnceADay(t *testing.T) {
+func TestLightCommitAndAmendLeaveTheDailyFlagForTheNextTask(t *testing.T) {
 	f, api := flagsRepo(t)
-	out := f.mustGraft("commit", "-m", "feat: base")
-	if !strings.Contains(out, "graft: flag RAISED (local): 2 events to review, 1 muted by exceptions: graft flags --env local") {
-		t.Errorf("first commit of the day:\n%s", out)
+	f.write(".graft.yaml", f.read(".graft.yaml")+"tasks:\n  ok:\n    run: [[true]]\n")
+	out := withoutCommitAdds(f.mustGraft("commit", "-m", "feat: base"))
+	if strings.Contains(out, "flag RAISED") || api.listings() != 0 {
+		t.Errorf("commit read the daily flag (%d listings):\n%s", api.listings(), out)
 	}
+	// Amend needs an unpublished commit.
+	f.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "chore: setup amend")
 	f.write("a.txt", "a\n")
-	if out := withoutCommitAdds(f.mustGraft("commit", "-m", "feat: a")); strings.Contains(out, "flag") || api.listings() != 1 {
+	out = f.mustGraft("amend")
+	if strings.Contains(out, "flag RAISED") || api.listings() != 0 {
+		t.Errorf("amend read the daily flag (%d listings):\n%s", api.listings(), out)
+	}
+	out = f.mustGraft("ok")
+	if !strings.Contains(out, "graft: flag RAISED (local): 2 events to review, 1 muted by exceptions: graft flags --env local") {
+		t.Errorf("first task of the day:\n%s", out)
+	}
+	if out := f.mustGraft("ok"); strings.Contains(out, "flag") || api.listings() != 1 {
 		t.Errorf("the flag read again within the day (%d listings):\n%s", api.listings(), out)
 	}
 }
 
 func TestFlagsStatusCountsAsTheDailyLook(t *testing.T) {
 	f, api := flagsRepo(t)
+	f.write(".graft.yaml", f.read(".graft.yaml")+"tasks:\n  ok:\n    run: [[true]]\n")
 	f.mustGraft("flags")
-	if out := withoutCommitAdds(f.mustGraft("commit", "-m", "feat: base")); strings.Contains(out, "flag") || api.listings() != 1 {
-		t.Errorf("commit read the flag graft flags had just read (%d listings):\n%s", api.listings(), out)
+	if out := f.mustGraft("ok"); strings.Contains(out, "flag") || api.listings() != 1 {
+		t.Errorf("task read the flag graft flags had just read (%d listings):\n%s", api.listings(), out)
 	}
 }
 
@@ -238,18 +250,17 @@ func graftSeparate(f *fixture, args ...string) (stdout, stderr string, code int)
 	return string(out), errOut.String(), 0
 }
 
-func TestCommitSurvivesAnUnreadableJournal(t *testing.T) {
+func TestTaskSurvivesAnUnreadableJournal(t *testing.T) {
 	f, api := flagsRepo(t)
+	f.write(".graft.yaml", f.read(".graft.yaml")+"tasks:\n  ok:\n    run: [[true]]\n")
 	api.mu.Lock()
 	api.broken = true
 	api.mu.Unlock()
-	out := f.mustGraft("commit", "-m", "feat: base")
+	out := f.mustGraft("ok")
 	if !strings.Contains(out, "graft: warning: flags (local) not read:") || !strings.Contains(out, "graft flags --env local reads them") {
 		t.Errorf("unreadable journal:\n%s", out)
 	}
-	// Without the network a commit does not wait for the journal each time.
-	f.write("a.txt", "a\n")
-	if out := f.mustGraft("commit", "-m", "feat: a"); strings.Contains(out, "flags") || api.listings() != 1 {
+	if out := f.mustGraft("ok"); strings.Contains(out, "flags") || api.listings() != 1 {
 		t.Errorf("tried again within the day (%d listings):\n%s", api.listings(), out)
 	}
 }

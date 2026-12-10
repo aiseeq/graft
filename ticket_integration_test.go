@@ -97,7 +97,7 @@ func TestTicketRequiredFirstCommitWithoutHead(t *testing.T) {
 
 func TestTicketRequiredHint(t *testing.T) {
 	const refusal = "graft: the commit names no work item (ticket.required): put a key matching PROJ-[0-9]+ in the message or commit from a branch named for the item; only a revert and changes ignored by every approved_release target need none\n"
-	const prelude = "graft: warning: the hooks are out of date (core.hooksPath is \"\", not \".githooks\"; .githooks/pre-commit is missing; .githooks/prepare-commit-msg is missing; .githooks/post-merge is missing); run graft init\ngraft: gate is empty, nothing to run\n"
+	const prelude = "graft: warning: the hooks are out of date (core.hooksPath is \"\", not \".githooks\"; .githooks/pre-commit is missing; .githooks/prepare-commit-msg is missing; .githooks/post-merge is missing); run graft init\n"
 	for _, tc := range []struct {
 		name string
 		hint string
@@ -258,20 +258,24 @@ release_notes: {jira: {project_keys: [PROJ]}}
 	}
 }
 
-func TestGateListsNewCommitFile(t *testing.T) {
+func TestCommitDoesNotRunGateForNewFiles(t *testing.T) {
+	const marker = "GRAFT_GATE_RAN"
 	f := newRepo(t, map[string]string{
-		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate: [[sh, -c, 'test ! -e new.txt || git ls-files | grep -qx new.txt']]\n",
+		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate:\n" + gateStep("print", marker),
 	}, "origin")
 	f.git("checkout", "-q", "-b", "main")
 	f.mustPlainCommit("chore: base")
 	f.write("new.txt", "new\n")
-	f.mustGraft("commit", "-m", "feat: add file")
+	out := f.mustGraft("commit", "-m", "feat: add file")
+	if strings.Contains(out, marker) {
+		t.Fatalf("light commit ran configured gate:\n%s", out)
+	}
 	if !strings.Contains(f.git("show", "--name-only", "--format=", "HEAD"), "new.txt") {
 		t.Fatal("new file was not included in the commit")
 	}
 }
 
-func TestFailedGateRestoresIndex(t *testing.T) {
+func TestLightCommitIgnoresFailingGateAndKeepsIndexClean(t *testing.T) {
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate: []\n",
 	}, "origin")
@@ -279,8 +283,8 @@ func TestFailedGateRestoresIndex(t *testing.T) {
 	f.mustPlainCommit("chore: base")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none}\ngate: [[sh, -c, 'exit 1']]\n")
 	f.write("new.txt", "new\n")
-	if out, code := f.graft("", "commit", "-m", "feat: fail gate"); code == 0 {
-		t.Fatalf("commit passed the failing gate: %s", out)
+	if out, code := f.graft("", "commit", "-m", "feat: light commit"); code != 0 {
+		t.Fatalf("light commit ran the failing gate: %s", out)
 	}
 	if _, code := f.tryGit("diff", "--cached", "--quiet"); code != 0 {
 		t.Fatalf("failed gate left staged changes: %s", f.git("diff", "--cached", "--name-only"))
@@ -295,6 +299,36 @@ func TestTicketRequiredKeyAfterFalseKey(t *testing.T) {
 	f.mustGraft("commit", "-m", "fix: SHA-256 digest for PROJ-12")
 	f.write("b.txt", "b\n")
 	f.mustGraft("commit", "-m", "fix(PROJ-13): b")
+}
+
+func TestLightCommitNamesStagedAndUnstagedNewFiles(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
+	}, "origin")
+	f.git("checkout", "-q", "-b", "main")
+	f.mustPlainCommit("chore: base")
+	f.write("staged.txt", "staged\n")
+	f.git("add", "staged.txt")
+	f.write("unstaged.txt", "unstaged\n")
+	out := f.mustGraft("commit", "-m", "feat: add files")
+	for _, name := range []string{"staged.txt", "unstaged.txt"} {
+		if !strings.Contains(out, name) {
+			t.Errorf("commit output does not name %s: %s", name, out)
+		}
+	}
+}
+
+func TestLightGateSeesStagedNewFiles(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate: [[sh, -c, 'test ! -e new.txt || git ls-files | grep -qx new.txt']]\n",
+	}, "origin")
+	f.git("checkout", "-q", "-b", "main")
+	f.mustPlainCommit("chore: base")
+	f.write("new.txt", "new\n")
+	f.git("add", "new.txt")
+	if out, code := f.graft("", "gate"); code != 0 {
+		t.Fatalf("gate did not see the staged new file (exit %d):\n%s", code, out)
+	}
 }
 
 // graft amend checks the amended commit whole, against its parent: docs added

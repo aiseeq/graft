@@ -579,6 +579,9 @@ func TestGitHubVisibilityDecidesTheCheck(t *testing.T) {
 		t.Fatalf("pre-push to a private repository: exit %d\n%s", code, out)
 	}
 
+	// Visibility is cached by repository for 24 hours. Use a second repository
+	// to exercise a public response instead of changing the cached answer.
+	f.git("remote", "set-url", "origin", "git@github.com:someone/other-tool.git")
 	writeFile(t, answer, "public\n")
 	f.write("main.go", "package main\n\n// SettleInvoice again\nfunc main() {}\n")
 	if out, code := f.graft("", "commit", "-m", "feat: public one"); code == 0 || !strings.Contains(out, "private name SettleInvoice") {

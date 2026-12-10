@@ -47,7 +47,7 @@ func commitWithDeps(t *testing.T, f *syncPushFixture, opts CommitOptions) (strin
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	err := (&App{Dir: f.work, Stdout: &out, Stderr: io.Discard}).Commit(context.Background(), opts)
+	err := (&App{Dir: f.work, Stdout: &out, Stderr: &out}).Commit(context.Background(), opts)
 	return out.String(), err
 }
 
@@ -55,41 +55,40 @@ func commitOptions() CommitOptions {
 	return CommitOptions{Message: message.Source{Parts: []string{"feat: change"}}}
 }
 
-func TestCommitTrunkDepsFailureKeepsCommitLocal(t *testing.T) {
+func TestLightCommitSkipsMergeDepsFailure(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	configureFixtureCommitDeps(t, f, "echo projecta-failed >&2; exit 7")
 	before := f.git(f.remote, "rev-parse", "refs/heads/main")
 	out, err := commitWithDeps(t, f, commitOptions())
-	if err == nil || !strings.Contains(err.Error(), "projecta") || !strings.Contains(err.Error(), f.work) {
-		t.Fatalf("commit output %q, error %v; want failed task and project path", out, err)
+	if err != nil || strings.Contains(out, "projecta-failed") {
+		t.Fatalf("commit output %q, error %v; want merge.deps skipped", out, err)
 	}
 	if got := f.git(f.work, "rev-parse", "HEAD"); got == before {
-		t.Fatal("failed deps did not leave a local commit")
+		t.Fatal("commit did not advance HEAD")
 	}
-	if got := f.git(f.remote, "rev-parse", "refs/heads/main"); got != before {
-		t.Fatalf("remote advanced to %s after failed deps; want %s", got, before)
+	if got := f.git(f.remote, "rev-parse", "refs/heads/main"); got != f.git(f.work, "rev-parse", "HEAD") {
+		t.Fatalf("remote main = %s, want committed HEAD", got)
 	}
 }
 
-func TestCommitTrunkDepsCommitGeneratedRefusesPush(t *testing.T) {
+func TestLightCommitSkipsMergeDepsGeneratedCommit(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	script := `echo generated > generated && git add generated && tree=$(git write-tree) && parent=$(git rev-parse HEAD) && commit=$(git -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit-tree "$tree" -p "$parent" -m generated) && git update-ref HEAD "$commit"`
 	configureFixtureCommitDeps(t, f, script)
-	before := f.git(f.remote, "rev-parse", "refs/heads/main")
 	if err := os.WriteFile(filepath.Join(f.work, "change"), []byte("change\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var stderr bytes.Buffer
 	var stdout bytes.Buffer
 	err := (&App{Dir: f.work, Stdout: &stdout, Stderr: &stderr}).Commit(context.Background(), commitOptions())
-	if err == nil || !strings.Contains(err.Error(), "merge.deps changed HEAD") || !strings.Contains(err.Error(), "generated") {
-		t.Fatalf("output = %s\nstderr = %s\nerror = %v; want changed HEAD and generated path", stdout.String(), stderr.String(), err)
+	if err != nil {
+		t.Fatalf("output = %s\nstderr = %s\nerror = %v; merge.deps must not run during commit", stdout.String(), stderr.String(), err)
 	}
-	if got := f.git(f.work, "log", "-1", "--format=%s"); got != "generated" {
-		t.Fatalf("local HEAD subject = %q, want generated task commit", got)
+	if got := f.git(f.work, "log", "-1", "--format=%s"); got != "feat: change" {
+		t.Fatalf("local HEAD subject = %q, want ordinary commit", got)
 	}
-	if got := f.git(f.remote, "rev-parse", "refs/heads/main"); got != before {
-		t.Fatalf("remote advanced to %s after deps changed HEAD; want %s", got, before)
+	if got := f.git(f.remote, "rev-parse", "refs/heads/main"); got != f.git(f.work, "rev-parse", "HEAD") {
+		t.Fatalf("remote main = %s, want committed HEAD", got)
 	}
 }
 
@@ -104,13 +103,16 @@ func TestCommitTrunkDepsPassPushes(t *testing.T) {
 	}
 }
 
-func TestCommitNoDepsRequiresReasonAndReasonIsPrinted(t *testing.T) {
+func TestLightCommitNoDepsFlagsAreIgnoredWithNotice(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	configureFixtureCommitDeps(t, f, "echo should-not-run >&2; exit 9")
 	withoutReason := commitOptions()
 	withoutReason.NoDeps = true
-	if out, err := commitWithDeps(t, f, withoutReason); err == nil || !strings.Contains(err.Error(), "--reason") {
+	if out, err := commitWithDeps(t, f, withoutReason); err != nil || !strings.Contains(out, "graft commit no longer runs merge.deps") {
 		t.Fatalf("--no-deps without reason: output %q, error %v", out, err)
+	}
+	if err := os.WriteFile(filepath.Join(f.work, "second-change"), []byte("second change\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	withReason := commitOptions()
 	withReason.NoDeps, withReason.NoDepsReason = true, "incident response"
@@ -118,8 +120,8 @@ func TestCommitNoDepsRequiresReasonAndReasonIsPrinted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "incident response") || strings.Contains(out, "should-not-run") {
-		t.Fatalf("bypass output = %q; want printed reason and no deps", out)
+	if !strings.Contains(out, "graft commit no longer runs merge.deps") || strings.Contains(out, "should-not-run") {
+		t.Fatalf("bypass output = %q; want deprecation notice and no deps", out)
 	}
 	if got, want := f.git(f.remote, "rev-parse", "refs/heads/main"), f.git(f.work, "rev-parse", "HEAD"); got != want {
 		t.Fatalf("remote main = %s, want committed HEAD %s", got, want)
@@ -139,14 +141,14 @@ func TestCommitOnNonTrunkDoesNotRunMergeDeps(t *testing.T) {
 	}
 }
 
-func TestCommitRefusesFeatureWithoutRemoteHead(t *testing.T) {
+func TestLightCommitFeatureWithoutRemoteHeadSkipsMergeDeps(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	configureFixtureCommitDeps(t, f, "echo should-not-run >&2; exit 9")
 	f.git(f.work, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
 	f.git(f.work, "checkout", "-q", "-b", "feature")
 	_, err := commitWithDeps(t, f, commitOptions())
-	if err == nil || !strings.Contains(err.Error(), "the trunk of origin is unknown") {
-		t.Fatalf("feature commit error = %v; want missing remote HEAD refusal", err)
+	if err != nil {
+		t.Fatalf("feature commit error = %v; lightweight commit must not inspect the remote trunk", err)
 	}
 }
 
@@ -162,21 +164,21 @@ func TestCommitWithoutMergeDepsIgnoresMissingRemoteHead(t *testing.T) {
 	}
 }
 
-func TestCommitMainWithoutOriginHeadStillRunsDeps(t *testing.T) {
+func TestLightCommitMainWithoutOriginHeadSkipsMergeDeps(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	configureFixtureCommitDeps(t, f, "exit 7")
 	f.git(f.work, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
 	before := f.git(f.remote, "rev-parse", "refs/heads/main")
 	_, err := commitWithDeps(t, f, commitOptions())
-	if err == nil || !strings.Contains(err.Error(), "the trunk of origin is unknown") || !strings.Contains(err.Error(), "then commit again") {
-		t.Fatalf("commit error = %v; want missing remote HEAD refusal", err)
+	if err != nil {
+		t.Fatalf("commit error = %v; lightweight commit must not inspect the remote trunk", err)
 	}
-	if got := f.git(f.remote, "rev-parse", "refs/heads/main"); got != before {
-		t.Fatalf("remote advanced to %s after failed deps; want %s", got, before)
+	if got := f.git(f.remote, "rev-parse", "refs/heads/main"); got == before {
+		t.Fatal("remote did not advance after the successful lightweight commit")
 	}
 }
 
-func TestCommitUsesPrimaryPushRemoteTrunk(t *testing.T) {
+func TestLightCommitDoesNotInspectPushRemoteTrunk(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	mirror := filepath.Join(f.root, "mirror.git")
 	f.git(f.root, "init", "--bare", "-q", "-b", "main", mirror)
@@ -188,15 +190,16 @@ func TestCommitUsesPrimaryPushRemoteTrunk(t *testing.T) {
 	f.git(f.work, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
 	f.git(f.work, "symbolic-ref", "refs/remotes/mirror/HEAD", "refs/remotes/mirror/main")
 	before := f.git(mirror, "rev-parse", "refs/heads/main")
-	if _, err := commitWithDeps(t, f, commitOptions()); err == nil || !strings.Contains(err.Error(), "projecta") {
-		t.Fatalf("commit error = %v; want primary remote trunk deps to fail", err)
+	out, err := commitWithDeps(t, f, commitOptions())
+	if err != nil || strings.Contains(out, "projecta") {
+		t.Fatalf("commit output %q, error %v; want deps skipped", out, err)
 	}
-	if got := f.git(mirror, "rev-parse", "refs/heads/main"); got != before {
-		t.Fatalf("mirror main advanced to %s after failed deps; want %s", got, before)
+	if got := f.git(mirror, "rev-parse", "refs/heads/main"); got == before {
+		t.Fatal("commit did not push to configured mirror")
 	}
 }
 
-func TestCommitRefusesMirrorWithoutLocalHead(t *testing.T) {
+func TestLightCommitDoesNotInspectUnknownMirrorHead(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	mirror := filepath.Join(f.root, "mirror.git")
 	f.git(f.root, "init", "--bare", "-q", "-b", "main", mirror)
@@ -206,23 +209,16 @@ func TestCommitRefusesMirrorWithoutLocalHead(t *testing.T) {
 	f.git(f.work, "fetch", "-q", "origin", "dev")
 	f.git(f.work, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
 	localBefore := f.git(f.work, "rev-parse", "HEAD")
-	before := f.git(mirror, "rev-parse", "refs/heads/main")
 	out, err := commitWithDeps(t, f, commitOptions())
-	if err == nil || !strings.Contains(err.Error(), "the trunk of mirror is unknown") || !strings.Contains(err.Error(), "git remote set-head mirror --auto") {
-		t.Fatalf("commit output %q, error %v; want mirror HEAD refusal", out, err)
-	}
-	if strings.Contains(out, "merge deps: projecta") {
-		t.Fatalf("deps ran despite unknown mirror HEAD: %s", out)
-	}
-	if got := f.git(mirror, "rev-parse", "refs/heads/main"); got != before {
-		t.Fatalf("mirror main advanced to %s; want %s", got, before)
+	if err != nil || strings.Contains(out, "merge deps") {
+		t.Fatalf("commit output %q, error %v; want merge.deps skipped", out, err)
 	}
 	if got := f.git(f.work, "rev-parse", "HEAD"); got == localBefore {
-		t.Fatal("commit was not kept locally after missing mirror HEAD")
+		t.Fatal("commit did not advance local HEAD")
 	}
 }
 
-func TestCommitRefusesDanglingMirrorHead(t *testing.T) {
+func TestLightCommitDoesNotInspectDanglingMirrorHead(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	mirror := filepath.Join(f.root, "mirror.git")
 	f.git(f.root, "init", "--bare", "-q", "-b", "main", mirror)
@@ -230,16 +226,16 @@ func TestCommitRefusesDanglingMirrorHead(t *testing.T) {
 	setFixtureCommitDepsConfig(t, f, commitDepsFixtureConfig("exit 7", "", "mirror"), "main", "origin", "mirror")
 	f.git(f.work, "symbolic-ref", "refs/remotes/mirror/HEAD", "refs/remotes/mirror/missing")
 	before := f.git(mirror, "rev-parse", "refs/heads/main")
-	_, err := commitWithDeps(t, f, commitOptions())
-	if err == nil || !strings.Contains(err.Error(), "the trunk of mirror is unknown") {
-		t.Fatalf("commit error = %v; want dangling mirror HEAD refusal", err)
+	out, err := commitWithDeps(t, f, commitOptions())
+	if err != nil || strings.Contains(out, "merge deps") {
+		t.Fatalf("commit output %q, error %v; want merge.deps skipped", out, err)
 	}
-	if got := f.git(mirror, "rev-parse", "refs/heads/main"); got != before {
-		t.Fatalf("mirror main advanced to %s; want %s", got, before)
+	if got := f.git(mirror, "rev-parse", "refs/heads/main"); got == before {
+		t.Fatal("commit did not push to mirror")
 	}
 }
 
-func TestCommitRefusesDeployRemoteWithoutLocalHead(t *testing.T) {
+func TestLightCommitDoesNotInspectDeployRemoteHead(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	mirror := filepath.Join(f.root, "mirror.git")
 	f.git(f.root, "init", "--bare", "-q", "-b", "stable", mirror)
@@ -249,21 +245,13 @@ func TestCommitRefusesDeployRemoteWithoutLocalHead(t *testing.T) {
 	f.git(f.work, "push", "-q", "origin", "stable:dev")
 	f.git(f.work, "fetch", "-q", "origin", "dev")
 	f.git(f.work, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/dev")
-	originBefore := f.git(f.remote, "rev-parse", "refs/heads/stable")
-	mirrorBefore := f.git(mirror, "rev-parse", "refs/heads/stable")
 	localBefore := f.git(f.work, "rev-parse", "HEAD")
-	_, err := commitWithDeps(t, f, commitOptions())
-	if err == nil || !strings.Contains(err.Error(), "the trunk of mirror is unknown") {
-		t.Fatalf("commit error = %v; want deploy remote HEAD refusal", err)
-	}
-	if got := f.git(f.remote, "rev-parse", "refs/heads/stable"); got != originBefore {
-		t.Fatalf("origin stable advanced to %s; want %s", got, originBefore)
-	}
-	if got := f.git(mirror, "rev-parse", "refs/heads/stable"); got != mirrorBefore {
-		t.Fatalf("mirror stable advanced to %s; want %s", got, mirrorBefore)
+	out, err := commitWithDeps(t, f, commitOptions())
+	if err != nil || strings.Contains(out, "merge deps") {
+		t.Fatalf("commit output %q, error %v; want merge.deps skipped", out, err)
 	}
 	if got := f.git(f.work, "rev-parse", "HEAD"); got == localBefore {
-		t.Fatal("commit was not kept locally after missing deploy remote HEAD")
+		t.Fatal("commit did not advance local HEAD")
 	}
 }
 

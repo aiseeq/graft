@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -50,24 +49,29 @@ func TestCommitAllowEmptyCreatesEmptyCommit(t *testing.T) {
 	}
 }
 
-func TestCommitRejectsOrdinaryCommitWhenGateRemovesAllChanges(t *testing.T) {
+func TestLightCommitDoesNotRunGate(t *testing.T) {
 	root, git := newAllowEmptyCommitRepo(t)
 	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("candidate work\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	before := git("rev-parse", "HEAD")
 	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
+	gateRan := false
 	app.runCommitGate = func(_ context.Context, repo *gitx.Repo, _ *config.Config, _, _ string) error {
+		gateRan = true
 		_, err := repo.Git("checkout", "HEAD", "--", "tracked.txt")
 		return err
 	}
 	err := app.Commit(context.Background(), CommitOptions{
 		Message: message.Source{Parts: []string{"chore: PROJ-123 ordinary commit"}},
 	})
-	if err == nil || !strings.Contains(err.Error(), "nothing to commit: the gate left the work tree as HEAD has it") {
-		t.Fatalf("Commit error = %v; want rejection after gate removes all changes", err)
+	if err != nil {
+		t.Fatalf("light commit: %v", err)
 	}
-	if after := git("rev-parse", "HEAD"); after != before {
-		t.Fatalf("HEAD changed after rejected empty result: %s -> %s", before, after)
+	if gateRan {
+		t.Fatal("light commit ran the gate")
+	}
+	if after := git("rev-parse", "HEAD"); after == before {
+		t.Fatal("light commit did not create a commit")
 	}
 }

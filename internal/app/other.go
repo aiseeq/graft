@@ -27,76 +27,132 @@ import (
 	"github.com/aiseeq/graft/v2/internal/version"
 )
 
-// Amend folds the work tree into the last commit through the same gate and
-// checks as a new commit, keeping its message. With resetAuthor it also allows
+const amendCompletionTimeout = 2 * time.Minute
+
+// Amend folds the work tree into the last commit after content checks, keeping
+// its message. With resetAuthor it also allows
 // an author-only amend on a clean tree. It does not push: the commit it rewrites
 // is unpublished, or published only on branches rewritten by design
 // (push.force_with_lease).
-func (a *App) Amend(ctx context.Context, resetAuthor bool) error {
+func (a *App) Amend(ctx context.Context, resetAuthor bool) (retErr error) {
+	commandStarted := time.Now()
 	repo, cfg, err := a.open()
 	if err != nil {
 		return err
 	}
-	if err := a.waitRush(ctx, repo.Root, "amend"); err != nil {
+	light := a.startLightStatsAt("amend", repo, commandStarted)
+	defer func() { light.finish(retErr) }()
+	err = a.withLock(ctx, commitLock(repo, cfg), cfg, "graft amend", func() error {
+		light.mark("lock")
+		return a.amendLightLocked(ctx, repo, cfg, resetAuthor)
+	})
+	return err
+}
+
+type amendCapture struct {
+	message  string
+	ticketed bool
+	base     string
+	snap     lightTree
+	head     headState
+}
+
+func (a *App) amendLightLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Config, resetAuthor bool) error {
+	if err := checkAmendable(repo, cfg, resetAuthor); err != nil {
 		return err
 	}
-	return a.withLock(ctx, commitLock(repo, cfg), cfg, "graft amend", func() error {
-		if err := checkAmendable(repo, cfg, resetAuthor); err != nil {
+	capture, err := a.captureAmendTree(repo, cfg)
+	if err != nil {
+		return err
+	}
+	defer capture.snap.close()
+	completionCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), amendCompletionTimeout)
+	defer cancel()
+	return a.commitAmendCapture(completionCtx, repo, cfg, capture, resetAuthor)
+}
+
+func (a *App) captureAmendTree(repo *gitx.Repo, cfg *config.Config) (amendCapture, error) {
+	message, ticketed, _, err := amendMessage(repo, cfg)
+	if err != nil {
+		return amendCapture{}, err
+	}
+	base, err := repo.ParentTree("HEAD")
+	if err != nil {
+		return amendCapture{}, err
+	}
+	head, err := currentHead(repo)
+	if err != nil {
+		return amendCapture{}, err
+	}
+	snap, err := snapshotWorkTree(repo, nil)
+	if err != nil {
+		return amendCapture{}, err
+	}
+	if a.lightStats != nil {
+		a.lightStats.mark("stage")
+	}
+	// The Worker trailers come from what the amend stages: its own index.
+	message, err = a.withWorkers(snap.checked(repo), cfg, message)
+	if err != nil {
+		snap.close()
+		return amendCapture{}, err
+	}
+	if a.afterLightTree != nil {
+		if err := a.afterLightTree(repo, snap.tree); err != nil {
+			snap.close()
+			return amendCapture{}, err
+		}
+	}
+	return amendCapture{message: message, ticketed: ticketed, base: base, snap: snap, head: head}, nil
+}
+
+func (a *App) commitAmendCapture(ctx context.Context, repo *gitx.Repo, cfg *config.Config, capture amendCapture, resetAuthor bool) error {
+	if capture.snap.tree == capture.base {
+		return errors.New("nothing to amend: the staged tree matches the amended commit's parent")
+	}
+	// Up to the new HEAD the amend writes neither the live index nor the
+	// work tree after the snapshot: a refusal has nothing to take back.
+	checkedRepo := capture.snap.checked(repo)
+	parent, err := repo.Parent("HEAD")
+	if err != nil {
+		return err
+	}
+	if err := a.checkAmended(ctx, checkedRepo, cfg, capture.message, capture.ticketed, capture.base, parent, capture.head); err != nil {
+		return err
+	}
+	if err := checkHeadStayed(repo, capture.head, amendAgain); err != nil {
+		return err
+	}
+	previousHead, err := repo.Git("rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	parentsOut, err := repo.Git("rev-list", "--parents", "-n", "1", "HEAD")
+	if err != nil {
+		return err
+	}
+	fields := strings.Fields(parentsOut)
+	if len(fields) == 0 {
+		return errors.New("reading parents of amended commit")
+	}
+	if a.beforeLightRef != nil {
+		if err := a.beforeLightRef(repo); err != nil {
 			return err
 		}
-		message, ticketed, branch, err := amendMessage(repo, cfg)
-		if err != nil {
-			return err
-		}
-		base, err := repo.ParentTree("HEAD")
-		if err != nil {
-			return err
-		}
-		head, err := currentHead(repo)
-		if err != nil {
-			return err
-		}
-		index, start, err := stageCommitStart(repo, base, head)
-		if err != nil {
-			return err
-		}
-		// The amended commit follows HEAD's parent: undoing part of HEAD is
-		// no revert.
-		parent, err := repo.Parent("HEAD")
-		if err != nil {
-			return errors.Join(err, restoreIndex(index))
-		}
-		if err := checksBeforeGate(ctx, repo, cfg, message, parent, index.head, amendAgain, a.Stderr); err != nil {
-			return errors.Join(err, restoreIndex(index))
-		}
-		frozen, advisoryFailed, err := a.gateForMessage(ctx, repo, cfg, branch, message, "HEAD")
-		if err != nil {
-			return errors.Join(err, restoreIndex(index))
-		}
-		if err := a.stageGateChanges(repo, start, "amend", index.head, amendAgain); err != nil {
-			return errors.Join(err, restoreIndex(index))
-		}
-		if empty, err := stagedIs(repo, base); err != nil || empty {
-			if err == nil {
-				err = errGateEmptiedAmend
-			}
-			return errors.Join(err, restoreIndex(index))
-		}
-		if err := a.checkAmended(ctx, repo, cfg, message, ticketed, base, parent, index.head); err != nil {
-			return errors.Join(err, restoreIndex(index))
-		}
-		if message, err = a.withWorkers(repo, cfg, message); err != nil {
-			return errors.Join(err, restoreIndex(index))
-		}
-		if err := checkHeadStayed(repo, index.head, amendAgain); err != nil {
-			return errors.Join(err, restoreIndex(index))
-		}
-		previousHead, err := repo.Git("rev-parse", "HEAD")
-		if err != nil {
-			return errors.Join(err, restoreIndex(index))
-		}
-		return a.finishAmend(repo, cfg, message, frozen, strings.TrimSpace(previousHead), advisoryFailed, index, resetAuthor)
-	})
+	}
+	if err := createLightCommit(repo, capture.snap.tree, capture.head, capture.message, true, strings.TrimSpace(previousHead), fields[1:], resetAuthor); err != nil {
+		return err
+	}
+	a.takeCommitPaths(repo, capture.snap)
+	amended, err := repo.Git("rev-parse", "--short", "HEAD")
+	if err != nil {
+		return err
+	}
+	a.printf("amended the last commit, now %s (not pushed)", strings.TrimSpace(amended))
+	if a.lightStats != nil {
+		a.lightStats.mark("commit")
+	}
+	return nil
 }
 
 // checkAmended checks the amended commit whole, against its parent.
@@ -112,27 +168,31 @@ func (a *App) checkAmended(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	if err := checkHeadStayed(repo, head, amendAgain); err != nil {
 		return err
 	}
-	return checksErr
-}
-
-func (a *App) finishAmend(repo *gitx.Repo, cfg *config.Config, message string, frozen *activeFreeze, previousHead string, advisoryFailed []string, index savedIndex, resetAuthor bool) error {
-	args := []string{"commit", "--amend", "--cleanup=verbatim", "-F", "-"}
-	if resetAuthor {
-		args = append(args, "--reset-author")
+	if checksErr != nil {
+		return checksErr
 	}
-	if _, err := repo.GitInput(strings.NewReader(message), markerEnv, args...); err != nil {
-		return errors.Join(err, restoreIndex(index))
+	if a.lightStats != nil {
+		a.lightStats.mark("checks")
 	}
-	if frozen != nil {
-		if err := a.replaceAmendAdvisoryRecord(repo, cfg, frozen, previousHead, advisoryFailed); err != nil {
-			return fmt.Errorf("amend is made, but %w", err)
-		}
-	}
-	head, err := repo.Git("rev-parse", "--short", "HEAD")
+	changed, err := repo.Git("diff", "--cached", "--name-only", "--diff-filter=d")
 	if err != nil {
 		return err
 	}
-	a.printf("amended the last commit, now %s (not pushed)", strings.TrimSpace(head))
+	var markdown []string
+	for path := range strings.SplitSeq(changed, "\n") {
+		if strings.HasSuffix(strings.ToLower(path), ".md") {
+			markdown = append(markdown, path)
+		}
+	}
+	if len(markdown) > 0 {
+		ran, err := a.runner(repo, cfg).CheckLexOutputsTree(ctx, repo, repo.Tree, markdown)
+		if err != nil {
+			return err
+		}
+		if ran && a.lightStats != nil {
+			a.lightStats.mark("lex check")
+		}
+	}
 	return nil
 }
 
@@ -150,7 +210,7 @@ func (a *App) replaceAmendAdvisoryRecord(repo *gitx.Repo, cfg *config.Config, fr
 		return fmt.Errorf("the freeze advisory record for %s failed: %w", checks, err)
 	}
 	if removeErr != nil {
-		return fmt.Errorf("the freeze advisory record for %s is made, while the replaced commit's could not be removed: %w", checks, removeErr)
+		return fmt.Errorf("amend is made, but the freeze advisory record for %s is made, while the replaced commit's could not be removed: %w", checks, removeErr)
 	}
 	return nil
 }
@@ -907,7 +967,7 @@ func (a *App) releaseFileCommitLocked(ctx context.Context, repo *gitx.Repo, cfg 
 		msg = commitmessage.WithKey(msg, commitmessage.BranchKey(branch, cfg.Ticket.Regexp))
 	}
 	// Module raises are committed and gated before the release commit.
-	commit := commitPlan{branch: branch, remotes: remotes, message: msg, bump: plan, bumpBeforeGate: true, release: true}
+	commit := commitPlan{branch: branch, remotes: remotes, message: msg, bump: plan, release: true}
 	return a.commit(ctx, repo, cfg, commit)
 }
 

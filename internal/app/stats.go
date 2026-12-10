@@ -564,6 +564,9 @@ func (a *App) overLimits(rows []stats.Row, filter stats.Filter, o StatsOptions) 
 		if row.Label == stats.GateTask {
 			return selection.Values.Gate, selection.GateSource
 		}
+		if row.Label == "commit" || row.Label == "amend" {
+			return selection.Values.Commit, selection.CommitSource
+		}
 		return selection.Values.Task, selection.TaskSource
 	}), nil
 }

@@ -619,6 +619,38 @@ func (r *Runner) checkLexOutputs(ctx context.Context, codices map[string]bool) e
 	return joined
 }
 
+// CheckLexOutputsTree checks Markdown headers from an immutable git tree.
+func (r *Runner) CheckLexOutputsTree(ctx context.Context, repo *gitx.Repo, tree string, markdown []string) (bool, error) {
+	codices := map[string]bool{}
+	specs := make([]string, len(markdown))
+	for i, path := range markdown {
+		specs[i] = tree + ":" + path
+	}
+	blobs, err := repo.ReadBlobs(specs, 16<<20)
+	if err != nil {
+		return false, fmt.Errorf("reading Markdown from checked tree: %w", err)
+	}
+	for i, blob := range blobs {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("checking lex outputs: %w", err)
+		}
+		codex, found, err := lexHeaderForFile(markdown[i], bytes.NewReader(blob.Content))
+		if err != nil {
+			return false, err
+		}
+		if found {
+			codices[codex] = true
+		}
+	}
+	if len(codices) == 0 {
+		return false, nil
+	}
+	if err := r.checkLexOutputs(ctx, codices); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
 func lexMainCheckout(repo *gitx.Repo) (string, error) {
 	if repo == nil || repo.Root == "" || repo.GitDir == "" || repo.CommonDir == "" {
 		return "", errors.New("cannot determine the main checkout from git worktree list")

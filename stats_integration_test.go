@@ -60,6 +60,34 @@ func statsRepo(t *testing.T, config string) (*fixture, string) {
 	return f, filepath.Join(cache, "graft", "stats.jsonl")
 }
 
+func TestLightStatsMarksCommitAndAmendAgainstCommitLimit(t *testing.T) {
+	f, _ := statsRepo(t, "limits: {commit: 1ns}\ncommit: {conventional: false}\n")
+	if out, code := f.graft("", "commit", "-m", "chore: PROJ-123 synthetic"); code != 0 {
+		t.Fatalf("commit: exit %d\n%s", code, out)
+	}
+	f.write("note.txt", "synthetic amend\n")
+	if out, code := f.graft("", "amend"); code != 0 {
+		t.Fatalf("amend: exit %d\n%s", code, out)
+	}
+	out, code := f.graft("", "stats")
+	if code != 0 || !strings.Contains(out, "over the limit: commit ") || !strings.Contains(out, "over the limit: amend ") ||
+		!strings.Contains(out, "project .graft.yaml limits.commit") {
+		t.Fatalf("stats did not mark commit and amend by limits.commit: exit %d\n%s", code, out)
+	}
+
+	f, _ = statsRepo(t, "commit: {conventional: false}\n")
+	configDir := t.TempDir()
+	writeUserConfig(t, configDir, "limits: {commit: 1ns}\n")
+	f.env = append(f.env, "XDG_CONFIG_HOME="+configDir)
+	if out, code := f.graft("", "commit", "-m", "chore: PROJ-123 synthetic"); code != 0 {
+		t.Fatalf("commit with user limit: exit %d\n%s", code, out)
+	}
+	out, code = f.graft("", "stats")
+	if code != 0 || !strings.Contains(out, "user config limits.commit") {
+		t.Fatalf("stats did not use user limits.commit: exit %d\n%s", code, out)
+	}
+}
+
 func TestStatsByRepoRejectsReportModeFlags(t *testing.T) {
 	f, _ := statsRepo(t, "")
 	for _, args := range [][]string{
@@ -789,9 +817,12 @@ func TestStatsMarkTasksOverTheLimits(t *testing.T) {
 	if out := f.mustGraft("stats", "--task", "slow"); strings.Contains(out, "over the limit") {
 		t.Errorf("a broken down task is marked:\n%s", out)
 	}
-	writeUserConfig(t, cfgDir, "limits: {gate: -1s}\n")
-	if out, code := f.graft("", "stats"); code == 0 || !strings.Contains(out, "limits: gate and task must be positive") {
-		t.Errorf("a negative limit: exit %d\n%s", code, out)
+	// limits.commit joined gate and task: the message names all three.
+	for _, limit := range []string{"gate", "commit"} {
+		writeUserConfig(t, cfgDir, "limits: {"+limit+": -1s}\n")
+		if out, code := f.graft("", "stats"); code == 0 || !strings.Contains(out, "limits: gate, task and commit must be positive") {
+			t.Errorf("a negative limits.%s: exit %d\n%s", limit, code, out)
+		}
 	}
 }
 

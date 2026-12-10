@@ -551,6 +551,11 @@ func TestSweepReadsTheTargetUnderTheLockOfTheMoves(t *testing.T) {
 }
 
 // A daily sweep waits for its target lock and completes after it is released.
+// A daily sweep that reaches its three-minute lock deadline warns and leaves
+// the old stamp so a later commit will try it again.
+// A daily sweep that cannot record what it held stays due: no handover
+// would find the item, so the next commit sweeps again.
+
 func TestDailySweepWaitsForTheLock(t *testing.T) {
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(sweepConfig(state, q), "sweep: {}}", "sweep: {apply: true}}", 1) + "\nlock:\n  timeout: 300ms\n"
@@ -571,7 +576,7 @@ func TestDailySweepWaitsForTheLock(t *testing.T) {
 	}
 	release := holdMoves(t, d, "swept")
 	d.write("k.txt", "x\n")
-	cmd, out := d.start(d.work, "commit", "-m", "feat: PROJ-10 more")
+	cmd, out := d.start(d.work, "tasks")
 	waitFor(t, func() bool {
 		return strings.Count(out.String(), "still waiting for the write lock moves-swept.lock") >= 2
 	})
@@ -589,7 +594,7 @@ func TestDailySweepWaitsForTheLock(t *testing.T) {
 }
 
 // A daily sweep that reaches its three-minute lock deadline warns and leaves
-// the old stamp so a later commit will try it again.
+// the old stamp so a later eligible command will try it again.
 func TestDailySweepLockDeadlineStaysDue(t *testing.T) {
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		return strings.Replace(sweepConfig(state, q), "sweep: {}}", "sweep: {apply: true}}", 1) + "\nlock:\n  timeout: 200ms\n"
@@ -611,13 +616,13 @@ func TestDailySweepLockDeadlineStaysDue(t *testing.T) {
 	release := holdMoves(t, d, "swept")
 	defer release()
 	d.write("k.txt", "x\n")
-	cmd, out := d.start(d.work, "commit", "-m", "feat: PROJ-10 more")
+	cmd, out := d.start(d.work, "tasks")
 	started := time.Now()
 	deadline := time.Now().Add(4 * time.Second)
-	for !strings.Contains(out.String(), "the daily sweep is not done, the next commit tries it again") && time.Now().Before(deadline) {
+	for !strings.Contains(out.String(), "the daily sweep is not done, the next eligible command tries it again") && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 	}
-	if !strings.Contains(out.String(), "the daily sweep is not done, the next commit tries it again") {
+	if !strings.Contains(out.String(), "the daily sweep is not done, the next eligible command tries it again") {
 		t.Fatalf("daily sweep did not report its timeout\n%s", out.String())
 	}
 	if elapsed := time.Since(started); elapsed > 4*time.Second {
@@ -663,8 +668,8 @@ func TestDailySweepWithoutTheHeldRecordStaysDue(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(cache, "graft", "held"), "not a directory\n")
 	d.write("k.txt", "x\n")
-	out := d.mustGraft("commit", "-m", "chore: tidy up")
-	wantLines(t, out, []string{"graft: PROJ-10: NOT MOVED to Done", "the daily sweep is not done, the next commit tries it again"}, nil)
+	out := d.mustGraft("tasks")
+	wantLines(t, out, []string{"graft: PROJ-10: NOT MOVED to Done", "the daily sweep is not done, the next eligible command tries it again"}, nil)
 	fi, err := os.Stat(stamps[0])
 	if err != nil {
 		t.Fatal(err)

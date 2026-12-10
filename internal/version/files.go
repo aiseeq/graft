@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -185,11 +186,26 @@ func locateJSON(content []byte, key []string) ([]span, error) {
 type Backup struct {
 	root  string
 	files []savedFile
+	// Staged is, by path, the index entry the caller staged the bump as;
+	// the backup only carries it.
+	Staged map[string]string
 }
 
 type savedFile struct {
 	path    string
 	content []byte
+	// written is what the bump wrote over content.
+	written []byte
+}
+
+// File gives what the backup puts back for path and what the bump wrote there.
+func (b *Backup) File(path string) (saved, written []byte, ok bool) {
+	for _, f := range b.files {
+		if f.path == path {
+			return f.content, f.written, true
+		}
+	}
+	return nil, nil, false
 }
 
 // Paths lists the files the backup covers.
@@ -237,10 +253,14 @@ func (b *Backup) Rebase(asBase func(path string, saved []byte) (bool, error), ne
 	return nil
 }
 
-// Restore writes the original content back.
-func (b *Backup) Restore() error {
+// Restore writes the original content back over the files named, or over
+// every file when none is named.
+func (b *Backup) Restore(paths ...string) error {
 	var errs []error
 	for _, f := range b.files {
+		if len(paths) > 0 && !slices.Contains(paths, f.path) {
+			continue
+		}
 		if err := writeKeepingMode(filepath.Join(b.root, filepath.FromSlash(f.path)), f.content); err != nil {
 			errs = append(errs, err)
 		}
@@ -258,36 +278,37 @@ func Current(root string, v config.Version) (Semver, error) {
 	return target.Parse(content)
 }
 
-// Write sets every target in the work tree to next. Nothing is written unless
-// every target can be rewritten; a failed write restores the files already
-// written.
-func Write(root string, v config.Version, next Semver) (*Backup, error) {
-	type pending struct {
-		path     string
-		original []byte
-		updated  []byte
-	}
-	// Several targets may share a file (package-lock.json keeps the version
-	// twice): each file is read once, every target's replacement applies to
-	// the same buffer in turn, and the file is written once.
-	var plan []*pending
-	byPath := map[string]*pending{}
+// Change is one file a bump rewrites: its content before and after.
+type Change struct {
+	// Path is slash-separated and relative to the work tree root.
+	Path     string
+	Original []byte
+	Updated  []byte
+}
+
+// Plan works out what a bump to next makes of every target, reading each file
+// once through read and writing nothing. Several targets may share a file
+// (package-lock.json keeps the version twice): every target's replacement
+// applies to the same buffer in turn. It refuses targets that disagree.
+func Plan(read func(path string) ([]byte, error), v config.Version, next Semver) ([]Change, error) {
+	var plan []*Change
+	byPath := map[string]*Change{}
 	current, currentPath := "", ""
 	for i, t := range Targets(v) {
 		p, ok := byPath[t.Path]
 		if !ok {
-			content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(t.Path)))
+			content, err := read(t.Path)
 			if err != nil {
 				return nil, fmt.Errorf("reading a version target: %w", err)
 			}
-			p = &pending{path: t.Path, original: content, updated: content}
+			p = &Change{Path: t.Path, Original: content, Updated: content}
 			byPath[t.Path] = p
 			plan = append(plan, p)
 		}
 		// Every sync target holds the version the version file has: one
 		// that differs was edited by hand or merged wrong, and the bump
 		// would overwrite it unseen.
-		has, err := t.Extract(p.original)
+		has, err := t.Extract(p.Original)
 		if err != nil {
 			return nil, err
 		}
@@ -296,21 +317,38 @@ func Write(root string, v config.Version, next Semver) (*Backup, error) {
 		} else if has != current {
 			return nil, fmt.Errorf("%s has version %s, %s has %s: make them agree before the bump", t.Path, has, currentPath, current)
 		}
-		updated, err := t.Replace(p.updated, next.String())
+		updated, err := t.Replace(p.Updated, next.String())
 		if err != nil {
 			return nil, err
 		}
-		p.updated = updated
+		p.Updated = updated
+	}
+	changes := make([]Change, 0, len(plan))
+	for _, p := range plan {
+		changes = append(changes, *p)
+	}
+	return changes, nil
+}
+
+// Write sets every target in the work tree to next. Nothing is written unless
+// every target can be rewritten; a failed write restores the files already
+// written.
+func Write(root string, v config.Version, next Semver) (*Backup, error) {
+	plan, err := Plan(func(path string) ([]byte, error) {
+		return os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
+	}, v, next)
+	if err != nil {
+		return nil, err
 	}
 	backup := &Backup{root: root}
 	for _, p := range plan {
-		if err := writeKeepingMode(filepath.Join(root, filepath.FromSlash(p.path)), p.updated); err != nil {
+		if err := writeKeepingMode(filepath.Join(root, filepath.FromSlash(p.Path)), p.Updated); err != nil {
 			if restoreErr := backup.Restore(); restoreErr != nil {
 				return nil, errors.Join(err, fmt.Errorf("restoring version files: %w", restoreErr))
 			}
 			return nil, err
 		}
-		backup.files = append(backup.files, savedFile{p.path, p.original})
+		backup.files = append(backup.files, savedFile{p.Path, p.Original, p.Updated})
 	}
 	return backup, nil
 }

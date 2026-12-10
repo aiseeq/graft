@@ -27,6 +27,17 @@ import (
 	"github.com/gofrs/flock"
 )
 
+func TestLightDailyChecksSkipCommitAndAmend(t *testing.T) {
+	for _, command := range []string{"commit", "amend"} {
+		if dailyFlagsCommand([]string{command}) {
+			t.Errorf("daily flags and sweep enabled after %s", command)
+		}
+	}
+	if !dailyFlagsCommand([]string{"task"}) {
+		t.Fatal("daily flags and sweep disabled after a task")
+	}
+}
+
 // The integration tests drive the built graft binary against throwaway
 // repositories with bare remotes, the way a user's shell would.
 
@@ -867,8 +878,9 @@ func TestFirstCommitNoRemoteEmailAndResetAuthor(t *testing.T) {
 	}
 	warningAt := strings.Index(out, "user.email is author-a@example.com")
 	gateAt := strings.Index(out, gateMarker)
-	if warningAt < 0 || gateAt < 0 || warningAt >= gateAt {
-		t.Fatalf("first commit warning must name the configured author before the gate; warning=%d gate=%d\n%s", warningAt, gateAt, out)
+	committedAt := strings.Index(out, "graft: committed ")
+	if warningAt < 0 || gateAt >= 0 || committedAt < 0 || warningAt >= committedAt {
+		t.Fatalf("first commit warning must name the configured author before commit and must not run the gate; warning=%d gate=%d commit=%d\n%s", warningAt, gateAt, committedAt, out)
 	}
 	if got := git("show", "-s", "--format=%ae", "HEAD"); got != "author-a@example.com" {
 		t.Fatalf("first commit author = %q, want author-a@example.com", got)
@@ -1117,23 +1129,6 @@ func TestPushFailureOnOneRemoteStillPushesTheOthers(t *testing.T) {
 	}
 }
 
-func TestGateFailureLeavesVersionAlone(t *testing.T) {
-	f := fileModeRepo(t, gateStep("fail"))
-	out, code := f.graft("", "commit", "-m", "feat: x")
-	if code == 0 {
-		t.Fatalf("gate failure must fail the commit:\n%s", out)
-	}
-	if !strings.Contains(out, "gate failed") {
-		t.Errorf("output:\n%s", out)
-	}
-	if v := f.read("VERSION"); v != "1.2.3\n" {
-		t.Errorf("VERSION bumped despite the failed gate: %q", v)
-	}
-	if n := f.commitCount(); n != 0 {
-		t.Errorf("%d commits made", n)
-	}
-}
-
 func TestNothingToCommit(t *testing.T) {
 	f := fileModeRepo(t, gateStep("ok"))
 	f.write("VERSION", "1.2.4\n")
@@ -1218,53 +1213,6 @@ func TestAbsoluteSymlinkBlocked(t *testing.T) {
 	f.mustGraft("commit", "-m", "feat: x")
 }
 
-func TestConcurrentCommitsTakeTurns(t *testing.T) {
-	state := t.TempDir()
-	logFile, release := filepath.Join(state, "gate.log"), filepath.Join(state, "release")
-	f := fileModeRepo(t, gateStep("await", logFile, release), "origin")
-	f.mustPlainCommit("feat: base")
-	// A second worktree shares the repository and therefore the lock, but has
-	// its own changes, so both commits have something to do.
-	other := filepath.Join(f.base, "other")
-	f.git("worktree", "add", "-q", "-b", "feature/PROJ-43-other", other)
-	f.write("a.txt", "a\n")
-	writeFile(t, filepath.Join(other, "b.txt"), "b\n")
-
-	// The first gate holds until one commit waits for the other's lock.
-	type run struct {
-		cmd *exec.Cmd
-		out *syncBuffer
-	}
-	var runs []run
-	for i, dir := range []string{f.work, other} {
-		cmd, out := f.start(dir, "commit", "-m", fmt.Sprintf("feat: parallel %d", i))
-		runs = append(runs, run{cmd, out})
-	}
-	waitFor(t, func() bool {
-		return strings.Contains(runs[0].out.String()+runs[1].out.String(), "waiting for the write lock graft.lock")
-	})
-	writeFile(t, release, "")
-	for i, r := range runs {
-		if err := r.cmd.Wait(); err != nil {
-			t.Fatalf("commit %d: %v\n%s", i, err, r.out.String())
-		}
-	}
-
-	data, err := os.ReadFile(logFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Fields(string(data))
-	// Four lines of "event pid nanos": the gates ran one after the other.
-	var events []string
-	for i := 0; i+2 < len(lines); i += 3 {
-		events = append(events, lines[i])
-	}
-	if !slices.Equal(events, []string{"start", "end", "start", "end"}) {
-		t.Errorf("gates overlapped: %v\n%s", events, data)
-	}
-}
-
 func hookRepo(t *testing.T, gate string) *fixture {
 	return newHookRepo(t, gate, false)
 }
@@ -1303,17 +1251,13 @@ func TestHookRefusesPlainCommit(t *testing.T) {
 	}
 }
 
-// TestHookLetsLocalBranchCommit: on a branch of the user's
-// commit.local_branches a plain git commit passes after the checks, without
-// the gate; a secret is still refused, and other branches still refuse it.
-func TestHookLetsLocalBranchCommit(t *testing.T) {
+func TestLightHookLetsLocalBranchCommitAfterChecks(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "gate-ran")
 	f := hookRepoWithGraftedBase(t, gateStep("touch", marker))
 	cfgDir := t.TempDir()
 	writeUserConfig(t, cfgDir, "commit: {local_branches: ['nightly/*']}\n")
 	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir)
-	// The base commit ran the gate.
-	if err := os.Remove(marker); err != nil {
+	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 
@@ -1321,27 +1265,19 @@ func TestHookLetsLocalBranchCommit(t *testing.T) {
 	f.write("shared.txt", "nightly\n")
 	f.git("add", "-A")
 	if out, code := f.tryGit("commit", "-q", "-m", "notes of the night"); code != 0 {
-		t.Fatalf("a commit on a local branch: exit %d\n%s", code, out)
+		t.Fatalf("local branch commit: exit %d\n%s", code, out)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Errorf("the gate ran on a local branch: %v", err)
+		t.Errorf("the gate ran for a local branch: %v", err)
 	}
 	f.write("config.go", "package main\n\nconst id = \"AKIA"+strings.Repeat("Q", 16)+"\"\n")
 	f.git("add", "-A")
 	if out, code := f.tryGit("commit", "-q", "-m", "a key"); code == 0 {
-		t.Errorf("a secret went in on a local branch:\n%s", out)
-	}
-	f.git("reset", "-q", "--hard")
-
-	f.git("switch", "-q", "-c", "nightlyish")
-	f.write("shared.txt", "other\n")
-	f.git("add", "-A")
-	if out, code := f.tryGit("commit", "-q", "-m", "raw"); code == 0 {
-		t.Errorf("a plain commit on another branch went through:\n%s", out)
+		t.Errorf("a secret passed hook checks:\n%s", out)
 	}
 }
 
-func TestHookGatesConflictResolution(t *testing.T) {
+func TestLightHookChecksResolvedMergeConflictWithoutGate(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "gate-ran")
 	f := hookRepoWithGraftedBase(t, gateStep("touch", marker))
 	f.git("switch", "-q", "-c", "side")
@@ -1350,24 +1286,23 @@ func TestHookGatesConflictResolution(t *testing.T) {
 	f.git("switch", "-q", "feature/PROJ-42-thing")
 	f.write("shared.txt", "main\n")
 	f.mustPlainCommit("feat: main")
-	if err := os.Remove(marker); err != nil {
+	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-
 	if _, code := f.tryGit("merge", "side"); code == 0 {
-		t.Fatal("expected a conflict")
+		t.Fatal("expected a merge conflict")
 	}
 	f.write("shared.txt", "resolved\n")
 	f.git("add", "-A")
 	out, code := f.tryGit("commit", "--no-edit")
 	if code != 0 {
-		t.Fatalf("merge commit refused:\n%s", out)
+		t.Fatalf("resolved merge commit: exit %d\n%s", code, out)
 	}
-	if !strings.Contains(out, "merge commit: running the checks and the gate") {
-		t.Errorf("hook output:\n%s", out)
+	if want := "merge commit: running the checks (the gate runs in graft gate)"; !strings.Contains(out, want) {
+		t.Errorf("hook output lacks %q:\n%s", want, out)
 	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Error("gate did not run for the merge commit")
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("the hook ran the gate: %v", err)
 	}
 	if parents := strings.Fields(f.git("log", "-1", "--format=%P")); len(parents) != 2 {
 		t.Errorf("not a merge commit: %v", parents)
@@ -1409,8 +1344,8 @@ func TestCommitFinishesAMerge(t *testing.T) {
 	if parents := strings.Fields(f.git("log", "-1", "--format=%P")); len(parents) != 2 {
 		t.Errorf("not a merge commit: %v\n%s", parents, out)
 	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Errorf("the gate did not run:\n%s", out)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("the light commit ran the gate: %v\n%s", err, out)
 	}
 	if got := f.read("VERSION"); got != "1.0.3\n" {
 		t.Errorf("VERSION = %q", got)
@@ -1431,62 +1366,6 @@ func TestCommitFinishesAMerge(t *testing.T) {
 	f.mustGraft("commit", "-m", "merge: side again")
 	if parents := strings.Fields(f.git("log", "-1", "--format=%P")); len(parents) != 2 {
 		t.Errorf("not a merge commit: %v", parents)
-	}
-}
-
-func TestHookBlocksConflictResolutionWithFailingGate(t *testing.T) {
-	flag := filepath.Join(t.TempDir(), "broken")
-	f := hookRepo(t, gateStep("failif", flag))
-	f.git("switch", "-q", "-c", "side")
-	f.write("shared.txt", "side\n")
-	f.mustPlainCommit("feat: side")
-	f.git("switch", "-q", "feature/PROJ-42-thing")
-	f.write("shared.txt", "main\n")
-	f.mustPlainCommit("feat: main")
-	if _, code := f.tryGit("merge", "side"); code == 0 {
-		t.Fatal("expected a conflict")
-	}
-	f.write("shared.txt", "resolved\n")
-	f.git("add", "-A")
-	if err := os.WriteFile(flag, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if out, code := f.tryGit("commit", "--no-edit"); code == 0 {
-		t.Errorf("merge with a failing gate went through:\n%s", out)
-	}
-}
-
-func TestPostMergeReportsSemanticConflict(t *testing.T) {
-	flag := filepath.Join(t.TempDir(), "broken")
-	f := hookRepo(t, gateStep("failif", flag))
-	f.git("switch", "-q", "-c", "side")
-	f.write("side.txt", "side\n")
-	f.mustPlainCommit("feat: side")
-	f.git("switch", "-q", "feature/PROJ-42-thing")
-	f.write("main.txt", "main\n")
-	f.mustPlainCommit("feat: main")
-	if err := os.WriteFile(flag, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out, _ := f.tryGit("merge", "--no-edit", "side")
-	if !strings.Contains(out, "semantic conflict") || !strings.Contains(out, "graft amend") {
-		t.Errorf("post-merge did not report the failing gate:\n%s", out)
-	}
-	if parents := strings.Fields(f.git("log", "-1", "--format=%P")); len(parents) != 2 {
-		t.Fatalf("merge commit missing: %v", parents)
-	}
-
-	// The documented way out: fix, then fold the fix into the merge commit.
-	if err := os.Remove(flag); err != nil {
-		t.Fatal(err)
-	}
-	f.write("fix.txt", "fixed\n")
-	f.mustGraft("amend")
-	if parents := strings.Fields(f.git("log", "-1", "--format=%P")); len(parents) != 2 {
-		t.Errorf("amend lost the merge parents: %v", parents)
-	}
-	if files := f.git("show", "--name-only", "--format=", "HEAD", "--", "fix.txt"); files != "fix.txt" {
-		t.Errorf("fix not folded in: %q", files)
 	}
 }
 
@@ -1606,20 +1485,18 @@ func TestFileModeReleaseAndTagOnCommit(t *testing.T) {
 		".graft.yaml": "schema: 1\nversion:\n  mode: file\n  tag_on_commit: true\ngate: []\n",
 		"VERSION":     "0.9.0\n",
 	}, "origin")
-	f.mustGraft("commit", "-m", "feat: x")
-	if got := f.gitIn(f.remote("origin"), "tag", "--list"); got != "v0.9.1" {
-		t.Errorf("tag_on_commit: remote tags %q", got)
+	out := f.mustGraft("commit", "-m", "feat: x")
+	if !strings.Contains(out, "version.tag_on_commit is ignored") {
+		t.Errorf("missing tag_on_commit notice:\n%s", out)
 	}
-	if out, code := f.graft("", "release"); code == 0 || !strings.Contains(out, "HEAD is already released as v0.9.1") {
-		t.Errorf("release of a tagged version: exit %d\n%s", code, out)
+	if got := f.gitIn(f.remote("origin"), "tag", "--list"); got != "" {
+		t.Errorf("ordinary commit made remote tags %q", got)
 	}
-	// Every commit is released already under tag_on_commit: a step is
-	// taken by the commit of the change (graft commit --minor).
-	if out, code := f.graft("", "release", "--minor"); code == 0 || !strings.Contains(out, "HEAD is already released as v0.9.1") {
-		t.Errorf("release --minor of a tagged commit: exit %d\n%s", code, out)
+	if out, code := f.graft("", "release"); code != 0 {
+		t.Errorf("release after an untagged commit: exit %d\n%s", code, out)
 	}
 	if got := f.gitIn(f.remote("origin"), "tag", "--list"); got != "v0.9.1" {
-		t.Errorf("remote tags after the refusal = %q", got)
+		t.Errorf("release remote tags = %q", got)
 	}
 }
 

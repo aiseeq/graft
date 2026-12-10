@@ -257,7 +257,9 @@ func TestFrozenTargetTakesOnlyTheFrozenVersion(t *testing.T) {
 
 // TestAdvisoryTaskWarnsOnTheFrozenBranch: while prod is frozen, a failing
 // advisory task does not stop a deploy of the release branch to acc or to
-// prod, nor a commit on it, and is journaled; on the trunk it stops both.
+// prod, and is journaled on the commit deployed; on the trunk it stops the
+// gate. A commit runs no gate since graft gate took it over, so it neither
+// stops on lint nor journals it: deploy and merge write the record.
 func TestAdvisoryTaskWarnsOnTheFrozenBranch(t *testing.T) {
 	d := freezeRepo(t)
 	d.commitFile("one.txt", "feat: PROJ-1 accepted work")
@@ -265,27 +267,27 @@ func TestAdvisoryTaskWarnsOnTheFrozenBranch(t *testing.T) {
 	writeFile(t, filepath.Join(d.state, "lint-fails"), "")
 
 	d.write("fix.txt", "fix\n")
-	if out := d.mustGraft("commit", "-m", "fix: PROJ-8 committed through the gate"); !strings.Contains(out, "advisory while Product v1.2.10 is frozen") {
-		t.Errorf("the gate on the release branch does not say lint is advisory:\n%s", out)
+	if out := d.mustGraft("commit", "-m", "fix: PROJ-8 committed without the gate"); strings.Contains(out, "advisory") {
+		t.Errorf("a commit ran the advisory gate:\n%s", out)
 	}
-	logs := d.remoteTags("freeze-log/prod/1.2.10/")
-	if len(logs) != 1 || !strings.HasSuffix(logs[0], "-advisory") {
-		t.Fatalf("freeze-log after the advisory failure on the gate = %q", logs)
-	}
-	d.git("fetch", "-q", "origin", "refs/tags/freeze-log/*:refs/tags/freeze-log/*")
-	if got, head := d.git("rev-parse", logs[0]+"^{commit}"), d.git("rev-parse", "HEAD"); got != head {
-		t.Errorf("the gate's advisory record is on %s, want the commit it made %s", got, head)
+	if logs := d.remoteTags("freeze-log/prod/1.2.10/"); len(logs) != 0 {
+		t.Fatalf("freeze-log after a commit = %q, want none: a commit runs no gate", logs)
 	}
 	if out := d.mustGraft("deploy", "acc"); !strings.Contains(out, "lint failed, advisory while Product v1.2.10 is frozen") {
 		t.Errorf("the acc deploy does not say lint is advisory:\n%s", out)
 	}
-	if logs := d.remoteTags("freeze-log/prod/1.2.10/"); len(logs) == 0 || !strings.HasSuffix(logs[len(logs)-1], "-advisory") {
-		t.Errorf("freeze-log after the advisory failure = %q", logs)
+	logs := d.remoteTags("freeze-log/prod/1.2.10/")
+	if len(logs) == 0 || !strings.HasSuffix(logs[len(logs)-1], "-advisory") {
+		t.Fatalf("freeze-log after the advisory failure = %q", logs)
+	}
+	d.git("fetch", "-q", "origin", "refs/tags/freeze-log/*:refs/tags/freeze-log/*")
+	if got, head := d.git("rev-parse", logs[len(logs)-1]+"^{commit}"), d.git("rev-parse", "HEAD"); got != head {
+		t.Errorf("the deploy's advisory record is on %s, want the commit it deployed %s", got, head)
 	}
 
 	d.git("switch", "-q", trunk)
 	d.write("trunk.txt", "trunk\n")
-	if out, code := d.graft("", "commit", "-m", "feat: PROJ-1 on the trunk"); code == 0 {
+	if out, code := d.graft("", "gate"); code == 0 {
 		t.Errorf("the gate on the trunk passed a failing lint:\n%s", out)
 	}
 }

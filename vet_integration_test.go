@@ -15,26 +15,28 @@ const vetBad = "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Printf(\"%d\
 
 const vetGood = "package main\n\nfunc main() {}\n"
 
+func TestLightGoProjectGateRunsVetAndItsFailureFailsTheGate(t *testing.T) {
+	f := vetRepo(t, "", map[string]string{"go.mod": vetGoMod, "main.go": vetBad})
+	out, code := f.graft("", "gate")
+	if code == 0 || !strings.Contains(out, "go vet ./...") || !strings.Contains(out, "gate failed") {
+		t.Fatalf("vet failure must fail graft gate: exit %d\n%s", code, out)
+	}
+}
+
+func TestLightGateVetsModuleBelowRootWithoutRootGoMod(t *testing.T) {
+	f := vetRepo(t, "", map[string]string{"backend/go.mod": vetGoMod, "backend/main.go": vetBad})
+	out, code := f.graft("", "gate")
+	if code == 0 || !strings.Contains(out, "go vet ./... (backend)") || !strings.Contains(out, "gate failed") {
+		t.Fatalf("failing backend vet must fail graft gate: exit %d\n%s", code, out)
+	}
+}
+
 func vetRepo(t *testing.T, config string, files map[string]string) *fixture {
 	files[".graft.yaml"] = fileModeConfig + gateStep("ok") + config
 	files["VERSION"] = "1.2.3\n"
 	files["web/package.json"] = "{\n  \"version\": \"1.2.3\"\n}\n"
 	files["app.yaml"] = "name: app\nversion: \"1.2.3\"\n"
 	return newRepo(t, files, "origin")
-}
-
-func TestGoProjectGateRunsVetAndItsFailureFailsTheGate(t *testing.T) {
-	f := vetRepo(t, "", map[string]string{"go.mod": vetGoMod, "main.go": vetBad})
-	out, code := f.graft("", "commit", "-m", "feat: x")
-	if code == 0 {
-		t.Fatalf("vet failure must fail the commit:\n%s", out)
-	}
-	if !strings.Contains(out, "go vet ./...") || !strings.Contains(out, "gate failed") {
-		t.Errorf("output:\n%s", out)
-	}
-	if n := f.commitCount(); n != 0 {
-		t.Errorf("%d commits made", n)
-	}
 }
 
 // TestBuiltinVetTrimpathShowsThisTreesPaths is the measurement the change
@@ -169,17 +171,6 @@ func TestGoVetOffWithoutReasonIsRefused(t *testing.T) {
 	out, code := f.graft("", "gate")
 	if code == 0 || !strings.Contains(out, "go_vet.reason") {
 		t.Errorf("exit %d:\n%s", code, out)
-	}
-}
-
-func TestGateVetsAModuleBelowTheRootWithoutRootGoMod(t *testing.T) {
-	f := vetRepo(t, "", map[string]string{"backend/go.mod": vetGoMod, "backend/main.go": vetBad})
-	out, code := f.graft("", "commit", "-m", "feat: x")
-	if code == 0 || !strings.Contains(out, "go vet ./... (backend)") || !strings.Contains(out, "gate failed") {
-		t.Errorf("a failing vet in backend/ must fail the gate: exit %d\n%s", code, out)
-	}
-	if n := f.commitCount(); n != 0 {
-		t.Errorf("%d commits made", n)
 	}
 }
 

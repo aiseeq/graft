@@ -8,44 +8,32 @@ import (
 // fmtBad is a file gofmt would change.
 const fmtBad = "package main\n\nfunc main()  {}\n"
 
-// TestGofmtFailsTheGateWithTheFiles: after the vet steps the gate checks that
-// every Go file git lists in the modules is as gofmt leaves it, and fails
-// with the files and what to do. Files under testdata and ignored files are
-// not checked; line endings are not formatting.
-func TestGofmtFailsTheGateWithTheFiles(t *testing.T) {
+func TestLightGofmtFailsTheGateWithTheFiles(t *testing.T) {
 	f := vetRepo(t, "checks: {ignored_sources: {exceptions: [{path: 'gen/**', reason: generated fixture}]}}\n", map[string]string{
 		"go.mod": vetGoMod, "main.go": fmtBad,
-		"crlf.go":            "package main\r\n\r\nfunc f() {}\r\n",
-		"testdata/bad.go":    fmtBad,
-		".gitignore":         "gen/\n",
-		"gen/x.go":           fmtBad,
-		"tools/a/go.mod":     vetGoMod,
-		"tools/a/x.go":       fmtBad,
-		"tools/a/formed.go":  "package main\n\nfunc g() {}\n",
+		"crlf.go": "package main\r\n\r\nfunc f() {}\r\n", "testdata/bad.go": fmtBad,
+		".gitignore": "gen/\n", "gen/x.go": fmtBad,
+		"tools/a/go.mod": vetGoMod, "tools/a/x.go": fmtBad, "tools/a/formed.go": "package main\n\nfunc g() {}\n",
 		"notes/plain.go.txt": fmtBad,
 	})
-	out, code := f.graft("", "commit", "-m", "feat: x")
-	if code == 0 {
-		t.Fatalf("unformatted files must fail the commit:\n%s", out)
+	out, code := f.graft("", "gate")
+	if code == 0 || !strings.Contains(out, `gate failed at "gofmt -l"`) {
+		t.Fatalf("unformatted Go files must fail graft gate: exit %d\n%s", code, out)
 	}
-	for _, want := range []string{"gate 1/4: go vet ./...", "gate 2/4: go vet ./... (tools/a)", "gate 3/4: gofmt -l",
-		`gate failed at "gofmt -l"`, "main.go", "tools/a/x.go", "gofmt -w"} {
+	for _, want := range []string{"main.go", "tools/a/x.go", "gofmt -w"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("no %q in:\n%s", want, out)
+			t.Errorf("missing %q from gate output:\n%s", want, out)
 		}
 	}
 	for _, unwanted := range []string{"testdata/bad.go", "gen/x.go", "crlf.go", "formed.go", "plain.go.txt"} {
-		if strings.Contains(withoutCommitAdds(out), unwanted) {
-			t.Errorf("%s listed:\n%s", unwanted, withoutCommitAdds(out))
+		if strings.Contains(out, unwanted) {
+			t.Errorf("%s listed by gofmt gate:\n%s", unwanted, out)
 		}
 	}
-	if n := f.commitCount(); n != 0 {
-		t.Errorf("%d commits made", n)
-	}
-	f.run(f.work, "gofmt", "-w", "main.go", "tools/a/x.go")
-	f.mustGraft("commit", "-m", "feat: x")
 }
 
+// TestGofmtRunsWithoutVetAndSkipsExcludedModules: the check takes the
+// modules go vet would, go_vet.exclude included, and runs with vet off.
 // TestGofmtRunsWithoutVetAndSkipsExcludedModules: the check takes the
 // modules go vet would, go_vet.exclude included, and runs with vet off.
 func TestGofmtRunsWithoutVetAndSkipsExcludedModules(t *testing.T) {

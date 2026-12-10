@@ -155,34 +155,37 @@ func CommitSettings() (Commit, error) {
 	return cfg.Commit, nil
 }
 
-// Limits are the times graft stats marks a gate or a task over, measured
-// without the waits for the load and the locks: the median run of the
-// period.
+// Limits are the durations reported by stats and the machine-wide boundary
+// for heavy work. Commit and amend include waits and pushes in their duration.
 type Limits struct {
-	Gate  time.Duration `yaml:"gate"`
-	Task  time.Duration `yaml:"task"`
-	Light time.Duration `yaml:"light"`
-	// gateSet and taskSet say the user config gave the key, not the default.
-	gateSet, taskSet bool
+	Gate   time.Duration `yaml:"gate"`
+	Task   time.Duration `yaml:"task"`
+	Commit time.Duration `yaml:"commit"`
+	Light  time.Duration `yaml:"light"`
+	// These flags identify limits explicitly set in the user config.
+	gateSet, taskSet, commitSet bool
 }
 
-// DefaultLimits keep the gate of a commit under a minute and a test run
-// before a deploy, merge or release under 8 minutes.
-var DefaultLimits = Limits{Gate: time.Minute, Task: 8 * time.Minute, Light: 10 * time.Second}
+// DefaultLimits set the reporting limits and the machine-wide heavy boundary.
+var DefaultLimits = Limits{Gate: time.Minute, Task: 8 * time.Minute, Commit: 10 * time.Second, Light: 10 * time.Second}
 
 func (l *Limits) normalize(path string) error {
-	if l.Gate < 0 || l.Task < 0 {
-		return fmt.Errorf("%s: limits: gate and task must be positive", path)
+	if l.Gate < 0 || l.Task < 0 || l.Commit < 0 {
+		return fmt.Errorf("%s: limits: gate, task and commit must be positive", path)
 	}
 	if l.Light < 0 {
 		return fmt.Errorf("%s: limits: light must be positive", path)
 	}
 	l.gateSet, l.taskSet = l.Gate != 0, l.Task != 0
+	l.commitSet = l.Commit != 0
 	if l.Gate == 0 {
 		l.Gate = DefaultLimits.Gate
 	}
 	if l.Task == 0 {
 		l.Task = DefaultLimits.Task
+	}
+	if l.Commit == 0 {
+		l.Commit = DefaultLimits.Commit
 	}
 	if l.Light == 0 {
 		l.Light = DefaultLimits.Light
@@ -192,15 +195,16 @@ func (l *Limits) normalize(path string) error {
 
 // LimitSelection includes the effective values and the config source of each.
 type LimitSelection struct {
-	Values     Limits
-	GateSource string
-	TaskSource string
+	Values       Limits
+	GateSource   string
+	TaskSource   string
+	CommitSource string
 }
 
 // LimitSettingsFor applies project settings over user settings and built-ins.
 func LimitSettingsFor(project config.ProjectLimits) (LimitSelection, error) {
 	cfg, _, err := Load()
-	selection := LimitSelection{Values: DefaultLimits, GateSource: "built-in limits.gate", TaskSource: "built-in limits.task"}
+	selection := LimitSelection{Values: DefaultLimits, GateSource: "built-in limits.gate", TaskSource: "built-in limits.task", CommitSource: "built-in limits.commit"}
 	switch {
 	case errors.Is(err, ErrNotFound):
 	case err != nil:
@@ -213,6 +217,9 @@ func LimitSettingsFor(project config.ProjectLimits) (LimitSelection, error) {
 		if cfg.Limits.taskSet {
 			selection.TaskSource = "user config limits.task"
 		}
+		if cfg.Limits.commitSet {
+			selection.CommitSource = "user config limits.commit"
+		}
 	}
 	// config.Parse has refused a project limit that is not positive.
 	if project.Gate != nil {
@@ -220,6 +227,9 @@ func LimitSettingsFor(project config.ProjectLimits) (LimitSelection, error) {
 	}
 	if project.Task != nil {
 		selection.Values.Task, selection.TaskSource = *project.Task, "project .graft.yaml limits.task"
+	}
+	if project.Commit != nil {
+		selection.Values.Commit, selection.CommitSource = *project.Commit, "project .graft.yaml limits.commit"
 	}
 	return selection, nil
 }

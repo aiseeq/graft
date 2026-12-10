@@ -954,7 +954,7 @@ func TestTicketJournalSharesOneTimeoutAndStopsChildren(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "note-started")
 	stub := filepath.Join(dir, "tk")
-	script := "#!/bin/sh\nif [ \"$1\" = ls ]; then sleep 3; printf '%s' '[{\"path\":\"docs/tasks/ticket.md\",\"slug\":\"proj-123-fix\",\"status\":\"в работе\"}]'; exit 0; fi\nprintf started > \"$NOTE_STARTED\"\nsleep 30\n"
+	script := "#!/bin/sh\nif [ \"$1\" = ls ]; then sleep 1; printf '%s' '[{\"path\":\"docs/tasks/ticket.md\",\"slug\":\"proj-123-fix\",\"status\":\"в работе\"}]'; exit 0; fi\nprintf started > \"$NOTE_STARTED\"\nsleep 30\n"
 	if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -964,7 +964,7 @@ func TestTicketJournalSharesOneTimeoutAndStopsChildren(t *testing.T) {
 	started := time.Now()
 	(&App{Stderr: &stderr}).ticketJournal(context.Background(), repo, "proj-123-fix", "commit abc")
 	elapsed := time.Since(started)
-	if elapsed > 7500*time.Millisecond {
+	if elapsed > 4500*time.Millisecond {
 		t.Fatalf("tk ls + note exceeded one shared timeout: %s", elapsed)
 	}
 	if _, err := os.Stat(log); err != nil {

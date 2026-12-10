@@ -447,6 +447,7 @@ func runArgs(ctx context.Context, a *app.App, args []string, fail func(error) in
 	err := dispatch(ctx, a, args)
 	if err == nil && dailyFlagsCommand(args) {
 		a.DailyFlags(ctx)
+		a.DailySweep(ctx)
 	}
 	return fail(err)
 }
@@ -476,7 +477,7 @@ func dailyFlagsCommand(args []string) bool {
 		return false
 	}
 	switch cmd {
-	case "help", "-h", "--help", "guide", "--version", "-v", "flags", "hook", "commit", "deploy":
+	case "help", "-h", "--help", "guide", "--version", "-v", "flags", "hook", "commit", "amend", "deploy":
 		return false
 	}
 	for _, arg := range args[1:] {
@@ -1637,7 +1638,7 @@ func hookCmd(ctx context.Context, a *app.App, args []string) error {
 		}
 		return a.HookPrepareCommitMsg(args[1])
 	case hooks.PostMerge:
-		return a.HookPostMerge(ctx)
+		return a.HookPostMerge()
 	case "pre-push":
 		if len(args) != 3 {
 			return usageOf("hook", "graft hook pre-push")

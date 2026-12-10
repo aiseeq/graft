@@ -49,14 +49,11 @@ func CommitSyntax(cfg *config.Config) string {
 
 // CommitSummary says what graft commit does in the project.
 func CommitSummary(cfg *config.Config) string {
-	steps := []string{"gate"}
+	steps := []string{}
 	if bumps(cfg) {
 		steps = append(steps, "bump the version")
 	}
 	steps = append(steps, "stage all", "check")
-	if cfg != nil && len(cfg.Merge.Deps) > 0 {
-		steps = append(steps, "run merge.deps before pushing a trunk commit")
-	}
 	switch {
 	case cfg == nil:
 		steps = append(steps, "commit with the work item key from the branch name")

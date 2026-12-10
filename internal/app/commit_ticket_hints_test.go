@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,7 +20,6 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/jira"
 	"github.com/aiseeq/graft/v2/internal/message"
-	"github.com/aiseeq/graft/v2/internal/tasks"
 )
 
 // commitTicketHints runs the advisory path without a repository for tests that
@@ -298,7 +296,7 @@ func TestCommitTicketHintsCheckAllKeysInParallelAndLimitFive(t *testing.T) {
 	}
 }
 
-func TestCommitContinuesWhenJiraIsUnavailable(t *testing.T) {
+func TestLightCommitSkipsJiraHints(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		handler http.HandlerFunc
@@ -309,7 +307,14 @@ func TestCommitContinuesWhenJiraIsUnavailable(t *testing.T) {
 		{name: "timeout", handler: func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			setupCommitHintJira(t, test.handler)
+			var mu sync.Mutex
+			calls := 0
+			setupCommitHintJira(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				calls++
+				mu.Unlock()
+				test.handler(w, r)
+			}))
 			root := t.TempDir()
 			git := func(args ...string) string { return gittest.Run(t, root, args...) }
 			git("init", "-q", "-b", "main")
@@ -336,246 +341,16 @@ func TestCommitContinuesWhenJiraIsUnavailable(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Commit: %v (stderr: %s)", err, stderr.String())
 			}
-			if !strings.Contains(stderr.String(), "graft: PROJ-123 not checked in Jira:") {
-				t.Fatalf("missing Jira advisory: %q", stderr.String())
-			}
-			if test.name == "timeout" && time.Since(start) > commitTicketHintTimeout+1500*time.Millisecond {
-				t.Fatalf("commit took %s, want at most timeout plus 1.5s", time.Since(start))
-			}
-		})
-	}
-}
-
-func TestGraftCommitNonReleaseParentHintsUseFinalIndexPaths(t *testing.T) {
-	for _, test := range []struct {
-		name              string
-		branch            string
-		files             map[string]string
-		remove            []string
-		renameFrom        string
-		renameTo          string
-		message           string
-		wantKeys          []string
-		wantWarning       bool
-		versionBump       bool
-		versionDependency bool
-	}{
-		{
-			name:        "deleted code path",
-			files:       map[string]string{"src/gone.go": "package gone\n"},
-			remove:      []string{"src/gone.go"},
-			message:     "feat: remove work PROJ-2",
-			wantKeys:    []string{"PROJ-2"},
-			wantWarning: true,
-		},
-		{
-			name:        "rename ignored path outward",
-			files:       map[string]string{"ignored/guide.md": "guide\n"},
-			renameFrom:  "ignored/guide.md",
-			renameTo:    "src/guide.go",
-			message:     "feat: move work PROJ-2",
-			wantKeys:    []string{"PROJ-2"},
-			wantWarning: true,
-		},
-		{
-			name:        "rename code path into ignored paths",
-			files:       map[string]string{"src/guide.go": "guide\n"},
-			renameFrom:  "src/guide.go",
-			renameTo:    "ignored/guide.md",
-			message:     "feat: hide code PROJ-2",
-			wantKeys:    []string{"PROJ-2"},
-			wantWarning: true,
-		},
-		{
-			name:        "key from branch",
-			branch:      "PROJ-2-work",
-			files:       map[string]string{"src/branch.go": "package branch\n"},
-			message:     "feat: branch work",
-			wantKeys:    []string{"PROJ-2"},
-			wantWarning: true,
-		},
-		{
-			name:        "second of two message keys is subtask",
-			files:       map[string]string{"src/two.go": "package two\n"},
-			message:     "feat: PROJ-123 and PROJ-2",
-			wantKeys:    []string{"PROJ-123", "PROJ-2"},
-			wantWarning: true,
-		},
-		{
-			name:        "only ignored paths",
-			files:       map[string]string{"ignored/only.md": "notes\n"},
-			message:     "feat: docs PROJ-2",
-			wantKeys:    []string{"PROJ-2"},
-			wantWarning: false,
-		},
-		{
-			name: "gate removes code path from final index",
-			files: map[string]string{
-				"src/gate-remove.go": "package gate\n",
-				"ignored/side.md":    "notes\n",
-			},
-			message:     "feat: gated paths PROJ-2",
-			wantKeys:    []string{"PROJ-2"},
-			wantWarning: false,
-		},
-		{
-			name:              "version file with dependency change warns",
-			files:             map[string]string{"ignored/only.md": "before\n"},
-			message:           "feat: dependency work PROJ-2",
-			wantKeys:          []string{"PROJ-2"},
-			wantWarning:       true,
-			versionBump:       true,
-			versionDependency: true,
-		},
-		{
-			name:        "version bump in final paths is not release code",
-			files:       map[string]string{"ignored/only.md": "before\n"},
-			message:     "feat: ignored work PROJ-2",
-			wantKeys:    []string{"PROJ-2"},
-			wantWarning: false,
-			versionBump: true,
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("GRAFT_PROC", t.TempDir())
-			t.Setenv(tasks.AdmittedEnv, "1")
-			var mu sync.Mutex
-			seen := map[string]int{}
-			setupCommitHintJira(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case strings.HasPrefix(r.URL.Path, "/rest/api/3/issue/"):
-					key := strings.TrimPrefix(r.URL.Path, "/rest/api/3/issue/")
-					mu.Lock()
-					seen[key]++
-					mu.Unlock()
-					if key == "PROJ-2" {
-						fmt.Fprint(w, `{"fields":{"status":{"name":"Open","statusCategory":{"key":"new"}},"issuetype":{"name":"Sub-task","subtask":true},"parent":{"key":"PROJ-1"}}}`)
-					} else {
-						fmt.Fprint(w, `{"fields":{"status":{"name":"Open","statusCategory":{"key":"new"}},"issuetype":{"name":"Task","subtask":false}}}`)
-					}
-				case r.URL.Path == "/rest/api/3/myself":
-					fmt.Fprint(w, `{"accountId":"token-user"}`)
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			root := t.TempDir()
-			git := func(args ...string) string { return gittest.Run(t, root, args...) }
-			git("init", "-q", "-b", "main")
-			git("config", "user.name", "Commit Hint Test")
-			git("config", "user.email", "commit-hint@example.invalid")
-			for name, contents := range test.files {
-				path := filepath.Join(root, name)
-				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			versionConfig := "version: {mode: none}\n"
-			if test.versionBump {
-				versionConfig = "version: {mode: file, file: VERSION}\n"
-				if err := os.WriteFile(filepath.Join(root, "VERSION"), []byte("1.0.0\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if test.versionDependency {
-				versionConfig = "version: {mode: file, file: VERSION, sync: [{path: package.json, format: json, key: [version]}]}\n"
-				if err := os.WriteFile(filepath.Join(root, "package.json"), []byte(`{"version":"1.0.0","dependencies":{"projectA":"1.0.0"}}`+"\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			projectConfig := `schema: 1
-` + versionConfig + `
-commit: {conventional: false}
-ticket: {pattern: 'PROJ-[0-9]+'}
-envs: {local: {}}
-release_notes:
-  jira: {project_keys: [PROJ]}
-deploy:
-  remote: origin
-  targets:
-    prod:
-      env: local
-      run: [sh, deploy.sh]
-      deployed_sha: {path: /tmp/graft-commit-hints-deployed-sha}
-      approved_release:
-        prefix: Product
-        ignore_paths: ["ignored/**"]
-        non_release_parents: [PROJ-1]
-gate: [{task: mark}]
-tasks:
-  mark:
-    desc: marker for commit hint ordering
-    run: [[sh, gate-marker.sh]]
-`
-			if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(projectConfig), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			gateScript := "#!/bin/sh\nif [ -f src/gate-remove.go ]; then git show HEAD:src/gate-remove.go > src/gate-remove.go; fi\necho gate-marker >&2\n"
-			if err := os.WriteFile(filepath.Join(root, "gate-marker.sh"), []byte(gateScript), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			git("add", ".")
-			git("commit", "-q", "-m", "base")
-			if test.branch != "" {
-				git("checkout", "-q", "-b", test.branch)
-			}
-			for _, name := range test.remove {
-				if err := os.Remove(filepath.Join(root, name)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if test.renameFrom != "" {
-				if err := os.MkdirAll(filepath.Dir(filepath.Join(root, test.renameTo)), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Rename(filepath.Join(root, test.renameFrom), filepath.Join(root, test.renameTo)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for name, contents := range test.files {
-				if slices.Contains(test.remove, name) || name == test.renameFrom {
-					continue
-				}
-				if err := os.WriteFile(filepath.Join(root, name), []byte(contents+"updated\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if test.renameTo != "" {
-				if err := os.WriteFile(filepath.Join(root, test.renameTo), []byte(test.files[test.renameFrom]), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if test.versionDependency {
-				if err := os.WriteFile(filepath.Join(root, "package.json"), []byte(`{"version":"1.0.0","dependencies":{"projectA":"2.0.0"}}`+"\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			git("add", "-A")
-			var output bytes.Buffer
-			err := (&App{Dir: root, Stdout: &output, Stderr: &output}).Commit(context.Background(), CommitOptions{
-				Message: message.Source{Parts: []string{test.message}},
-			})
-			if err != nil {
-				t.Fatalf("Commit: %v (output: %s)", err, output.String())
-			}
-			warning := strings.Contains(output.String(), "graft: PROJ-2 is a subtask of PROJ-1, which does not go to release")
-			if warning != test.wantWarning {
-				t.Fatalf("release parent warning = %t, want %t; output: %q", warning, test.wantWarning, output.String())
-			}
-			legacyHintAt := strings.Index(output.String(), "PROJ-2 has no assignee")
-			gateAt := strings.Index(output.String(), "gate-marker")
-			if legacyHintAt < 0 || gateAt < 0 || legacyHintAt > gateAt {
-				t.Fatalf("legacy Jira hint must precede gate output: %q", output.String())
+			if strings.Contains(stderr.String(), "PROJ-123 not checked in Jira") {
+				t.Fatalf("light commit wrote Jira advisory: %q", stderr.String())
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			for _, key := range test.wantKeys {
-				if seen[key] != 1 {
-					t.Errorf("Jira read count for %s = %d, want one", key, seen[key])
-				}
+			if calls != 0 {
+				t.Fatalf("light commit made %d Jira requests", calls)
+			}
+			if time.Since(start) > time.Second {
+				t.Fatalf("light commit took %s; Jira lookup should not run", time.Since(start))
 			}
 		})
 	}

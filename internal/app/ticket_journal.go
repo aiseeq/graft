@@ -18,7 +18,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
 
-const ticketJournalTimeout = 5 * time.Second
+const ticketJournalTimeout = 3 * time.Second
 
 type journalTicket struct {
 	Slug     string `json:"slug"`
@@ -71,10 +71,14 @@ func (a *App) writeTicketJournal(ctx context.Context, repo *gitx.Repo, msg, kind
 	}
 }
 
-// prepareCommitTicketJournal writes a tracked ticket note into the index so it
-// becomes part of the commit. The returned rollback restores both file bytes
-// and the index entry if git commit fails.
-func (a *App) prepareCommitTicketJournal(ctx context.Context, repo *gitx.Repo, plan commitPlan) (func() error, error) {
+// commitTicketNote writes the commit's note into the tracked ticket as base,
+// the snapshot of the live index, holds it: tk notes a copy in a scratch
+// root, and the result is one of the commit's own paths. The ticket in the
+// work tree and the index is not written here.
+func (a *App) commitTicketNote(ctx context.Context, repo *gitx.Repo, plan commitPlan, base string) (*ownPath, error) {
+	if plan.release {
+		return nil, nil
+	}
 	root, skipped, err := ticketJournalRoot(repo)
 	if err != nil || skipped {
 		return nil, err
@@ -85,7 +89,16 @@ func (a *App) prepareCommitTicketJournal(ctx context.Context, repo *gitx.Repo, p
 	ctx, cancel := context.WithTimeout(ctx, ticketJournalTimeout)
 	defer cancel()
 	target, _, err := a.findTicketJournalTarget(ctx, repo, plan.message, true)
-	if err != nil || target == nil || !target.inTree || target.id == "" || plan.release {
+	if err != nil || target == nil || !target.inTree || target.id == "" {
+		return nil, err
+	}
+	rel, err := filepath.Rel(repo.Root, target.path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("ticket %s is outside the work tree", target.path)
+	}
+	rel = filepath.ToSlash(rel)
+	mode, blob, content, err := baseFile(repo, base, rel)
+	if err != nil {
 		return nil, err
 	}
 	first, _, _ := strings.Cut(plan.message, "\n")
@@ -93,32 +106,33 @@ func (a *App) prepareCommitTicketJournal(ctx context.Context, repo *gitx.Repo, p
 	if plan.head.sha != "" {
 		line = fmt.Sprintf("graft commit after %s on %s: %s", gitx.Short(plan.head.sha), plan.branch, strings.TrimSpace(first))
 	}
-	file, err := os.ReadFile(target.path)
+	scratch, err := os.MkdirTemp("", "graft-ticket-")
 	if err != nil {
-		return nil, fmt.Errorf("reading ticket before note: %w", err)
+		return nil, fmt.Errorf("a directory for the ticket note: %w", err)
 	}
-	info, err := os.Stat(target.path)
+	defer os.RemoveAll(scratch)
+	copyPath := filepath.Join(scratch, "docs", "tasks", filepath.Base(target.path))
+	if err := os.MkdirAll(filepath.Dir(copyPath), 0o700); err != nil {
+		return nil, fmt.Errorf("a directory for the ticket note: %w", err)
+	}
+	if err := os.WriteFile(copyPath, content, 0o600); err != nil {
+		return nil, fmt.Errorf("copying the ticket for its note: %w", err)
+	}
+	if _, err := runTicketCommand(ctx, scratch, target.env, target.tk, "note", target.tkID, line, "--by", "graft"); err != nil {
+		return nil, fmt.Errorf("tk note: %w", err)
+	}
+	noted, err := os.ReadFile(copyPath)
 	if err != nil {
-		return nil, fmt.Errorf("checking ticket before note: %w", err)
+		return nil, fmt.Errorf("reading the noted ticket: %w", err)
 	}
-	index, err := saveIndex(repo, plan.head)
+	if bytes.Equal(noted, content) {
+		return nil, nil
+	}
+	next, err := writeBlob(repo, noted)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := runTicketCommand(ctx, target.root, target.env, target.tk, "note", target.tkID, line, "--by", "graft"); err != nil {
-		return nil, errors.Join(fmt.Errorf("tk note: %w", err), restoreJournalFile(target.path, file, info.Mode()))
-	}
-	if _, err := repo.Git("add", "--", target.path); err != nil {
-		return nil, errors.Join(err, restoreJournalFile(target.path, file, info.Mode()), restoreIndex(index))
-	}
-	rollback := func() error {
-		return errors.Join(restoreJournalFile(target.path, file, info.Mode()), restoreIndex(index))
-	}
-	return rollback, nil
-}
-
-func restoreJournalFile(path string, contents []byte, mode os.FileMode) error {
-	return os.WriteFile(path, contents, mode.Perm())
+	return &ownPath{path: rel, mode: mode, base: blob, next: next}, nil
 }
 
 func (a *App) findTicketJournalTarget(ctx context.Context, repo *gitx.Repo, msg string, includeBranch bool) (*ticketJournalTarget, bool, error) {

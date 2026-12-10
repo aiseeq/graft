@@ -683,8 +683,33 @@ func TestRemoteThreadsLeftToHost(t *testing.T) {
 	}
 }
 
+// releasable makes f a file mode project at 0.1.0 on main, pushed to
+// origin: graft release --patch then runs the gate of its release commit, the
+// gate that gets the commit message since a commit runs none.
+func releasable(t *testing.T, f *fixture) {
+	t.Helper()
+	origin := filepath.Join(f.base, "origin.git")
+	if err := os.CopyFS(origin, os.DirFS(bareTemplate)); err != nil {
+		t.Fatal(err)
+	}
+	f.addRemote("origin", origin)
+	config := f.read(".graft.yaml")
+	for _, from := range []string{"version: {mode: none}\n", "version:\n  mode: git-tag\n"} {
+		config = strings.Replace(config, from, "version: {mode: file, file: VERSION}\n", 1)
+	}
+	if !strings.Contains(config, "version: {mode: file, file: VERSION}\n") {
+		t.Fatalf("no version mode to replace in:\n%s", config)
+	}
+	f.write(".graft.yaml", config)
+	f.write("VERSION", "0.1.0\n")
+	f.mustPlainCommit("chore: projectA setup")
+	f.git("branch", "-M", "main")
+	f.git("push", "-q", "-u", "origin", "main")
+}
+
 // TestGateTaskReadingMessageStaysHere: a heavy gate task that reads the
-// commit message file stays here, where the file is.
+// commit message file stays here, where the file is: the gate of a release
+// commit, which gets the release's message.
 func TestGateTaskReadingMessageStaysHere(t *testing.T) {
 	state := t.TempDir()
 	out := filepath.Join(state, "out")
@@ -693,12 +718,12 @@ func TestGateTaskReadingMessageStaysHere(t *testing.T) {
     run: [[sh, -c, 'cat "$GRAFT_COMMIT_MESSAGE_FILE" >> `+out+`']]
 `)
 	f.write(".graft.yaml", f.read(".graft.yaml")+"gate: [{task: msg}]\n")
+	releasable(t, f)
 	calm(t, host)
-	f.write("a.txt", "a\n")
-	if got := f.mustGraft("commit", "-m", "feat: a"); !strings.Contains(got, "graft: msg: heavy, on this machine: the commit message file is on this machine") {
-		t.Errorf("commit:\n%s", got)
+	if got := f.mustGraft("release", "--patch"); !strings.Contains(got, "graft: msg: heavy, on this machine: the commit message file is on this machine") {
+		t.Errorf("release:\n%s", got)
 	}
-	if got := readFile(t, out); !strings.HasPrefix(got, "feat: a") {
+	if got := readFile(t, out); !strings.HasPrefix(got, "chore(release): v0.1.1") {
 		t.Errorf("the gate read %q", got)
 	}
 }
