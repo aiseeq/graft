@@ -2,14 +2,20 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 
+	"github.com/aiseeq/graft/v2/internal/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/leaks"
@@ -32,28 +38,255 @@ func leakSettings() (*userconfig.Leaks, bool, error) {
 	return ucfg.Leaks, true, nil
 }
 
+var leakRulesCache = struct {
+	sync.Mutex
+	key   string
+	rules *leaks.Rules
+}{}
+
+const leakRulesCacheFormat = 1
+const leakRulesCacheDirMode = 0o700
+const leakRulesCacheFileMode = 0o600
+
+type leakRulesCacheFile struct {
+	Format       int    `json:"format"`
+	GraftVersion string `json:"graft_version"`
+	Key          string `json:"key"`
+	Rules        []byte `json:"rules"`
+}
+
 func loadLeakRules(l *userconfig.Leaks, log io.Writer) (*leaks.Rules, error) {
-	allow := map[string]string{}
-	for _, a := range l.Allow {
-		allow[a.Term] = a.Reason
-	}
-	rules, err := leaks.Load(leaks.Options{Sources: l.PrivateSources, TermsFile: l.TermsFile, MinNameLength: l.MinNameLength, Allow: allow})
+	version := leakRulesGraftVersion()
+	key, err := leakRulesKey(l, version)
 	if err != nil {
-		return nil, fmt.Errorf("leak check (user config leaks): %w", err)
+		return nil, err
+	}
+	leakRulesCache.Lock()
+	defer leakRulesCache.Unlock()
+	var rules *leaks.Rules
+	if leakRulesCache.rules != nil && leakRulesCache.key == key {
+		rules = leakRulesCache.rules
+	} else {
+		rules, _ = readLeakRulesCache(key, version)
+	}
+	if rules == nil {
+		allow := map[string]string{}
+		for _, a := range l.Allow {
+			allow[a.Term] = a.Reason
+		}
+		rules, err = leaks.Load(leaks.Options{Sources: l.PrivateSources, TermsFile: l.TermsFile, MinNameLength: l.MinNameLength, Allow: allow})
+		if err != nil {
+			return nil, fmt.Errorf("leak check (user config leaks): %w", err)
+		}
+		_ = writeLeakRulesCache(key, version, rules)
+	}
+	leakRulesCache.key, leakRulesCache.rules = key, rules
+	// DropCommon mutates Rules; work on a copy so the in-memory cache keeps
+	// unfiltered rules if the public corpus grows later.
+	rawRules, err := rules.MarshalCache()
+	if err != nil {
+		return nil, err
+	}
+	rules, err = leaks.UnmarshalCache(rawRules)
+	if err != nil {
+		return nil, err
 	}
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
 		return nil, fmt.Errorf("leak check: locating the cache: %w", err)
 	}
+	corpusDir := filepath.Join(cacheDir, "graft", "leaks")
+	if corpusKey, ok := leakCorpusKey(corpusDir); ok {
+		if filtered, err := readLeakRulesCache(key+"-corpus-"+corpusKey, version); err == nil {
+			return filtered, nil
+		}
+	}
 	// The user's own modules, public or private, are not the public code
 	// that makes a name common.
 	own := slices.Concat(l.PublicRemotes, l.PrivateRemotes, rules.Modules())
-	corpus, err := leaks.LoadCorpus(filepath.Join(cacheDir, "graft", "leaks"), own, log)
+	corpus, err := leaks.LoadCorpus(corpusDir, own, log)
 	if err != nil {
 		return nil, fmt.Errorf("leak check: %w", err)
 	}
 	rules.DropCommon(corpus)
+	if corpusKey, ok := leakCorpusKey(corpusDir); ok {
+		_ = writeLeakRulesCache(key+"-corpus-"+corpusKey, version, rules)
+	}
 	return rules, nil
+}
+
+// leakCorpusKey fingerprints the already-built public identifier index. A
+// hit lets a new graft process reuse the filtered rules without rereading and
+// filtering the full vocabulary. An index change forces filtering again.
+func leakCorpusKey(dir string) (string, bool) {
+	h := sha256.New()
+	for _, name := range []string{"public-go-dirs.txt", "public-go-words.txt"} {
+		path := filepath.Join(dir, name)
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return "", false
+		}
+		_, _ = io.WriteString(h, path+"\x00")
+		_, _ = io.WriteString(h, fmt.Sprintf("%d:%d:%d\x00", info.Size(), info.ModTime().UnixNano(), info.Mode()))
+	}
+	return hex.EncodeToString(h.Sum(nil)), true
+}
+
+func leakRulesGraftVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		version := info.Main.Version
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				version += "@" + setting.Value
+			}
+		}
+		if version != "" {
+			return version
+		}
+	}
+	return "unknown"
+}
+
+// leakRulesKey changes when a rule input changes. It only stats inputs, so a
+// hit avoids reading the private source contents as well as parsing them.
+func leakRulesKey(l *userconfig.Leaks, version string) (string, error) {
+	h := sha256.New()
+	write := func(s string) { _, _ = io.WriteString(h, s+"\x00") }
+	write(fmt.Sprint(leakRulesCacheFormat))
+	write(version)
+	write(fmt.Sprint(l.MinNameLength))
+	allow := slices.Clone(l.Allow)
+	slices.SortFunc(allow, func(a, b userconfig.LeakAllow) int {
+		if c := strings.Compare(a.Term, b.Term); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Reason, b.Reason)
+	})
+	for _, a := range allow {
+		write(a.Term)
+		write(a.Reason)
+	}
+	sources := slices.Clone(l.PrivateSources)
+	slices.Sort(sources)
+	for _, src := range sources {
+		write(src)
+		err := walkLeakRuleInputs(src, func(path string, info os.FileInfo) {
+			write(path)
+			write(fmt.Sprintf("%d:%d:%d", info.Size(), info.ModTime().UnixNano(), info.Mode()))
+		})
+		if err != nil {
+			return "", fmt.Errorf("fingerprinting private source %s: %w", src, err)
+		}
+	}
+	if l.TermsFile != "" {
+		info, err := os.Stat(l.TermsFile)
+		if err != nil {
+			return "", fmt.Errorf("fingerprinting private terms: %w", err)
+		}
+		write(l.TermsFile)
+		write(fmt.Sprintf("%d:%d:%d", info.Size(), info.ModTime().UnixNano(), info.Mode()))
+	}
+	for _, module := range slices.Concat(l.PublicRemotes, l.PrivateRemotes) {
+		write(module)
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum), nil
+}
+
+// walkLeakRuleInputs reads directories in filesystem order. WalkDir sorts
+// every directory, which dominates the stat-only fingerprint on large source
+// trees even though the ordering has no meaning to the hash.
+func walkLeakRuleInputs(root string, visit func(string, os.FileInfo)) error {
+	var walk func(string) error
+	walk = func(dir string) error {
+		f, err := os.Open(dir)
+		if err != nil {
+			return err
+		}
+		entries, readErr := f.ReadDir(-1)
+		closeErr := f.Close()
+		if readErr != nil {
+			return readErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			path := dir + string(os.PathSeparator) + name
+			if entry.IsDir() {
+				if strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" {
+					continue
+				}
+				if err := walk(path); err != nil {
+					return err
+				}
+				continue
+			}
+			if entry.Type().IsRegular() && (name == "go.mod" || strings.HasSuffix(name, ".go")) {
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				visit(path, info)
+			}
+		}
+		return nil
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		if info.Mode().IsRegular() && (filepath.Base(root) == "go.mod" || strings.HasSuffix(root, ".go")) {
+			visit(root, info)
+		}
+		return nil
+	}
+	return walk(root)
+}
+
+func leakRulesCachePath(key string) (string, error) {
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(cacheDir, "graft", "leak-rules", key+".json"), nil
+}
+
+func readLeakRulesCache(key, version string) (*leaks.Rules, error) {
+	path, err := leakRulesCachePath(key)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var cached leakRulesCacheFile
+	if err := json.Unmarshal(data, &cached); err != nil || cached.Format != leakRulesCacheFormat || cached.GraftVersion != version || cached.Key != key {
+		return nil, errors.New("invalid or incompatible leak rules cache")
+	}
+	return leaks.UnmarshalCache(cached.Rules)
+}
+
+func writeLeakRulesCache(key, version string, rules *leaks.Rules) error {
+	path, err := leakRulesCachePath(key)
+	if err != nil {
+		return err
+	}
+	rawRules, err := rules.MarshalCache()
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(leakRulesCacheFile{Format: leakRulesCacheFormat, GraftVersion: version, Key: key, Rules: rawRules})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), leakRulesCacheDirMode); err != nil {
+		return err
+	}
+	return atomicfile.Write(path, data, leakRulesCacheFileMode)
 }
 
 // publicRemote returns the first remote of repo under a public prefix.

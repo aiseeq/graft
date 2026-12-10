@@ -44,6 +44,9 @@ type App struct {
 	// the stats record tasks as run under it. Empty for graft <task>.
 	Command    string
 	lightStats *lightTaskStats
+	// checkedLeakCommit is set only between graft commit's content check and
+	// its push; the pre-push hook uses it to avoid scanning that same commit.
+	checkedLeakCommit string
 	// Nested reports that this process was started by another graft.
 	Nested bool
 	// Rush is shared by all runners of the CLI command.
@@ -510,11 +513,16 @@ func (a *App) pushWithUpstreamRemote(repo *gitx.Repo, remotes, refs, gitConfig [
 		}
 		args := append(slices.Clone(gitConfig), push...)
 		args = append(args, refs...)
-		if err := a.gitPushWaiting(repo, remote, args...); err != nil {
+		var pushEnv []string
+		if a.checkedLeakCommit != "" {
+			pushEnv = []string{"GRAFT_LEAKS_CHECKED_COMMIT=" + a.checkedLeakCommit}
+		}
+		pushErr := a.gitPushWaitingEnv(repo, remote, pushEnv, args...)
+		if pushErr != nil {
 			a.recordLightStep("push "+remote, time.Since(pushStarted))
 			failed = append(failed, remote)
-			failedErrors = append(failedErrors, err)
-			fmt.Fprintf(a.Stderr, "graft: push to %s FAILED: %v\n", remote, err)
+			failedErrors = append(failedErrors, pushErr)
+			fmt.Fprintf(a.Stderr, "graft: push to %s FAILED: %v\n", remote, pushErr)
 			continue
 		}
 		a.recordLightStep("push "+remote, time.Since(pushStarted))
@@ -538,9 +546,18 @@ var pushSlowAfter = 60 * time.Second
 
 // gitPushWaiting leaves a slow push running and reports once after a minute.
 func (a *App) gitPushWaiting(repo *gitx.Repo, remote string, args ...string) error {
+	return a.gitPushWaitingEnv(repo, remote, nil, args...)
+}
+
+func (a *App) gitPushWaitingEnv(repo *gitx.Repo, remote string, env []string, args ...string) error {
 	done := make(chan error, 1)
 	go func() {
-		_, err := repo.Git(args...)
+		var err error
+		if len(env) == 0 {
+			_, err = repo.Git(args...)
+		} else {
+			_, err = repo.GitEnv(env, args...)
+		}
 		done <- err
 	}()
 	timer := time.NewTimer(pushSlowAfter)

@@ -7,6 +7,7 @@ package leaks
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -17,6 +18,53 @@ import (
 	"strings"
 	"unicode"
 )
+
+// CacheRule is one compiled term rule in the persistent leak-rule cache.
+type CacheRule struct {
+	Kind    string `json:"kind"`
+	Pattern string `json:"pattern"`
+}
+
+// CacheData is the serializable form of collected rules. It contains private
+// names, so callers must keep it in a user-only cache file.
+type CacheData struct {
+	Names   map[string]string `json:"names"`
+	Terms   []CacheRule       `json:"terms"`
+	Allow   map[string]string `json:"allow"`
+	Modules []string          `json:"modules"`
+}
+
+// MarshalCache serializes collected rules without the public corpus filter.
+func (r *Rules) MarshalCache() ([]byte, error) {
+	data := CacheData{Names: r.names, Allow: r.allow, Modules: r.modules}
+	for _, term := range r.terms {
+		data.Terms = append(data.Terms, CacheRule{Kind: term.Kind, Pattern: term.Re.String()})
+	}
+	return json.Marshal(data)
+}
+
+// UnmarshalCache validates and restores collected rules from a cache file.
+func UnmarshalCache(data []byte) (*Rules, error) {
+	var cached CacheData
+	if err := json.Unmarshal(data, &cached); err != nil {
+		return nil, err
+	}
+	if cached.Names == nil || cached.Allow == nil {
+		return nil, errors.New("incomplete leak rules cache")
+	}
+	r := &Rules{names: cached.Names, allow: cached.Allow, modules: cached.Modules}
+	for _, term := range cached.Terms {
+		if term.Kind == "" || term.Pattern == "" {
+			return nil, errors.New("incomplete leak term in cache")
+		}
+		re, err := regexp.Compile(term.Pattern)
+		if err != nil {
+			return nil, err
+		}
+		r.terms = append(r.terms, Term{Kind: term.Kind, Re: re})
+	}
+	return r, nil
+}
 
 // Term is one entry of the private terms file.
 type Term struct {

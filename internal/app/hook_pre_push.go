@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -50,6 +51,10 @@ func (a *App) HookPrePush(ctx context.Context, _ string, targetURL string) error
 	if err != nil {
 		return err
 	}
+	checked := strings.TrimSpace(os.Getenv("GRAFT_LEAKS_CHECKED_COMMIT"))
+	if checked != "" {
+		commits = withoutCheckedCommit(commits, checked)
+	}
 	if len(commits) == 0 && len(tags) == 0 {
 		return nil
 	}
@@ -65,6 +70,13 @@ func (a *App) HookPrePush(ctx context.Context, _ string, targetURL string) error
 		return fmt.Errorf("%w; knowingly bypass with git push --no-verify", errors.Join(err, tagFindings(found)))
 	}
 	return nil
+}
+
+func withoutCheckedCommit(commits []string, checked string) []string {
+	return slices.DeleteFunc(commits, func(entry string) bool {
+		fields := strings.Fields(entry)
+		return len(fields) > 0 && fields[0] == checked
+	})
 }
 
 // pushedTag is an annotated tag a push brings, with its message.

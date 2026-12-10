@@ -700,6 +700,9 @@ func (a *App) finishCommit(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		postCommitErrs = append(postCommitErrs, fmt.Errorf("commit made, but reading it back failed: %w", err))
 	} else {
 		a.printf("committed %s on %s%s", strings.TrimSpace(head), plan.branch, plan.bump.describe())
+		if checked, checkErr := repo.Git("rev-parse", "HEAD"); checkErr == nil {
+			a.checkedLeakCommit = strings.TrimSpace(checked)
+		}
 	}
 	pushed := len(plan.remotes) == 0
 	if err := a.pushCommit(repo, cfg, plan, refs); err != nil {
