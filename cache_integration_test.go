@@ -259,6 +259,9 @@ func TestTaskCacheInTheMessageGate(t *testing.T) {
 		"  verify:\n    cache: tree\n    run: ["+helperStep("append", out, "verify")+"]\n"+
 		"  message:\n    cache: tree\n    run: ["+helperStep("copyenv", "GRAFT_COMMIT_MESSAGE_FILE", out+".msg")+"]\n")
 	releasable(t, f)
+	// The trunk must be known, or every release gate falls back to the
+	// empty tree and the base change after a release goes untested.
+	f.git("remote", "set-head", "origin", "main")
 	f.mustGraft("verify")
 	writeFile(t, stop, "stop\n")
 	got, code := f.graft("", "release", "--minor")
@@ -280,16 +283,16 @@ func TestTaskCacheInTheMessageGate(t *testing.T) {
 		t.Errorf("second release message = %q", data)
 	}
 
-	// A release needs new work. The latest version tag remains the selected
-	// base, so the same tree cache entry is reusable when notes are excluded.
+	// A release needs new work. The previous release tagged v0.1.1, so the
+	// gate base moves there and the tree cache entry from v0.1.0 is not reused.
 	f.write("notes.txt", "n\n")
 	f.mustPlainCommit("docs: notes")
 	f.git("push", "-q", "origin", "main")
 	got = f.mustGraft("release", "--patch")
-	if !strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
-		t.Errorf("release with the same historical base and cache inputs:\n%s", got)
+	if !strings.Contains(got, "graft: verify:") || strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
+		t.Errorf("release with a new base but the same cache inputs:\n%s", got)
 	}
-	if data, _ := os.ReadFile(out); string(data) != "verify\nverify\n" {
+	if data, _ := os.ReadFile(out); string(data) != "verify\nverify\nverify\n" {
 		t.Errorf("verify ran %q", data)
 	}
 	if data, _ := os.ReadFile(out + ".msg"); !strings.Contains(string(data), "chore(release): v0.1.2") {
