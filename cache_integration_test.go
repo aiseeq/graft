@@ -280,16 +280,16 @@ func TestTaskCacheInTheMessageGate(t *testing.T) {
 		t.Errorf("second release message = %q", data)
 	}
 
-	// A release needs new work. Leave it out of the tree cache to isolate
-	// the effect of the new base.
+	// A release needs new work. The latest version tag remains the selected
+	// base, so the same tree cache entry is reusable when notes are excluded.
 	f.write("notes.txt", "n\n")
 	f.mustPlainCommit("docs: notes")
 	f.git("push", "-q", "origin", "main")
 	got = f.mustGraft("release", "--patch")
-	if !strings.Contains(got, "graft: verify:") || strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
-		t.Errorf("release with a new base but the same cache inputs:\n%s", got)
+	if !strings.Contains(got, "graft: verify: passed on this tree") || strings.Contains(got, "graft: message: passed") {
+		t.Errorf("release with the same historical base and cache inputs:\n%s", got)
 	}
-	if data, _ := os.ReadFile(out); string(data) != "verify\nverify\nverify\n" {
+	if data, _ := os.ReadFile(out); string(data) != "verify\nverify\n" {
 		t.Errorf("verify ran %q", data)
 	}
 	if data, _ := os.ReadFile(out + ".msg"); !strings.Contains(string(data), "chore(release): v0.1.2") {

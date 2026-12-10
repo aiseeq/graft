@@ -29,6 +29,26 @@ func TestLightReleaseGateRefusesChangesAndRestoresVersion(t *testing.T) {
 	}
 }
 
+func TestLightReleaseGateUsesHistoricalBase(t *testing.T) {
+	step := `git diff --name-only "$GRAFT_GATE_BASE" | grep -qx bad.txt && exit 1; exit 0`
+	f := fileReleaseRepo(t, false, "gate:\n  - sh: "+yamlQuote(step)+"\n")
+	f.git("tag", "v0.7.0")
+	f.write("bad.txt", "bad change\n")
+	f.mustPlainCommit("feat: change code")
+	f.git("push", "-q", "origin", "main")
+	version := f.read("VERSION")
+	out, code := f.graft("", "release", "--patch")
+	if code == 0 {
+		t.Fatalf("release published despite bad.txt after previous tag:\n%s", out)
+	}
+	if got := f.read("VERSION"); got != version {
+		t.Errorf("VERSION = %q, want unchanged %q", got, version)
+	}
+	if _, code := f.tryGit("show-ref", "--verify", "--quiet", "refs/tags/v0.7.1"); code == 0 {
+		t.Error("release created a tag despite the changed file")
+	}
+}
+
 // TestLightReleaseRefusalKeepsLateVersionEdit: a refused release takes its
 // bump back only from the version files that still hold it. One another
 // writer changed in the meantime, here a gate step, keeps that change, in the

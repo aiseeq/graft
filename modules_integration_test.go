@@ -727,6 +727,7 @@ go_fmt: {enabled: false, reason: no Go sources in this fixture}
     "branch": "git+ssh://git@example.org/projectA/dep.git#main"
   }
 }
+
 `,
 	})
 	dep, source := filepath.Join(f.base, "dep.git"), filepath.Join(f.base, "dep-source")
@@ -834,5 +835,83 @@ go_fmt: {enabled: false, reason: no Go sources in this fixture}
 	}
 	if !strings.Contains(f.read("package.json"), "#v0.1.0") {
 		t.Errorf("install without npm changed package.json:\n%s", f.read("package.json"))
+	}
+}
+
+func TestReleaseWithoutNPMKeepsDependencyAndPublishes(t *testing.T) {
+	skipNPMInShort(t)
+	f := newRepo(t, map[string]string{
+		".graft.yaml": `schema: 1
+version:
+  mode: file
+  sync: [{path: package.json, format: json, key: [version]}]
+gate: []
+go_vet: {enabled: false, reason: no Go sources in this fixture}
+go_fmt: {enabled: false, reason: no Go sources in this fixture}
+`,
+		"VERSION": "1.0.0\n",
+		"package.json": `{"name":"consumer","version":"1.0.0","dependencies":{"@scope/shared":"git+ssh://git@example.org/projectA/dep.git#v0.1.0"}}
+`,
+	}, "origin")
+	dep, source := filepath.Join(f.base, "dep.git"), filepath.Join(f.base, "dep-source")
+	f.run(f.base, "git", "init", "--bare", "-q", dep)
+	f.run(f.base, "git", "init", "-q", source)
+	f.run(source, "git", "config", "user.name", "Test")
+	f.run(source, "git", "config", "user.email", "test@example.org")
+	writeFile(t, filepath.Join(source, "package.json"), `{"name":"shared","version":"0.1.0"}`)
+	f.run(source, "git", "add", "package.json")
+	f.run(source, "git", "commit", "-q", "-m", "first")
+	f.run(source, "git", "tag", "v0.1.0")
+	writeFile(t, filepath.Join(source, "package.json"), `{"name":"shared","version":"0.2.0"}`)
+	f.run(source, "git", "commit", "-qam", "second")
+	f.run(source, "git", "tag", "v0.2.0")
+	f.run(f.base, "git", "--git-dir="+dep, "fetch", "-q", source, "+refs/*:refs/*")
+	config := filepath.Join(f.base, "gitconfig")
+	if err := gittest.WriteGlobalConfig(config, fmt.Sprintf("[user]\n\tname = Test\n\temail = test@example.org\n[url %q]\n\tinsteadOf = ssh://git@example.org/projectA/dep.git\n", filepath.ToSlash(dep))); err != nil {
+		t.Fatal(err)
+	}
+	userDir := t.TempDir()
+	writeUserConfig(t, userDir, "modules: {latest: [example.org/projectA/]}\n")
+	f.env = append(f.env, "GIT_CONFIG_GLOBAL="+config, "GIT_CONFIG_NOSYSTEM=1", "XDG_CONFIG_HOME="+userDir, "APPDATA="+userDir)
+	if out, code := f.exec(f.work, "", "npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"); code != 0 {
+		t.Fatalf("initial npm lock: exit %d\n%s", code, out)
+	}
+	f.mustPlainCommit("test: configure release")
+	f.git("branch", "-M", "main")
+	f.git("push", "-u", "origin", "main")
+	f.git("tag", "v1.0.0")
+	f.write("release-note.txt", "release after the previous tag\n")
+	f.mustPlainCommit("docs: prepare release")
+	f.git("push", "-q", "origin", "main")
+
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	onlyGit := filepath.Join(f.base, "only-git")
+	if err := os.MkdirAll(onlyGit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(gitPath, filepath.Join(onlyGit, "git")); err != nil {
+		t.Fatal(err)
+	}
+	saved := f.env
+	f.env = append(slices.Clone(f.env), "PATH="+onlyGit)
+	out, code := f.graft("", "release", "--patch")
+	f.env = saved
+	if code != 0 {
+		t.Fatalf("release without npm: exit %d\n%s", code, out)
+	}
+	if !strings.Contains(out, "modules not raised:") || !strings.Contains(out, "npm is required to raise @scope/shared v0.1.0 -> v0.2.0") {
+		t.Errorf("release without npm lacks the module warning:\n%s", out)
+	}
+	if got := f.read("VERSION"); got != "1.0.1\n" {
+		t.Errorf("VERSION = %q, want released version 1.0.1", got)
+	}
+	if _, code := f.tryGit("show-ref", "--verify", "--quiet", "refs/tags/v1.0.1"); code != 0 {
+		t.Error("release without npm did not create its version tag")
+	}
+	if got := f.read("package.json"); !strings.Contains(got, `"version":"1.0.1"`) || !strings.Contains(got, "#v0.1.0") {
+		t.Errorf("release without npm did not bump the package version while keeping its dependency:\n%s", got)
 	}
 }
