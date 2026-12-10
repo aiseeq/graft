@@ -472,11 +472,11 @@ func TestServiceStalePIDFile(t *testing.T) {
 	// A matching PID with a different start time proves it was reused.
 	f.write("tmp/web.pid.start", fmt.Sprintf("%d 0\n", os.Getpid()))
 	out := f.mustGraft("status")
-	if !strings.Contains(out, "removing stale pid file") || !strings.Contains(out, "web: stopped") {
+	if strings.Contains(out, "removing stale pid file") || !strings.Contains(out, "web: stopped") {
 		t.Errorf("status:\n%s", out)
 	}
-	if _, err := os.Stat(f.path("tmp/web.pid")); !os.IsNotExist(err) {
-		t.Errorf("stale pid file kept: %v", err)
+	if _, err := os.Stat(f.path("tmp/web.pid")); err != nil {
+		t.Fatalf("status removed stale pid file: %v", err)
 	}
 }
 

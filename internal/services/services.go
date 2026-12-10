@@ -191,6 +191,9 @@ func (m *Manager) start(ctx context.Context, name string) error {
 		m.logf("graft: %s is already running (pid %d)\n", name, pid)
 		return nil
 	}
+	if err := m.removeStalePID(name, s); err != nil {
+		return err
+	}
 	addr, err := m.prepareStart(ctx, name, s)
 	if err != nil {
 		return err
@@ -452,6 +455,9 @@ func (m *Manager) stop(ctx context.Context, name string) error {
 		return err
 	}
 	if pid == 0 {
+		if err := m.removeStalePID(name, s); err != nil {
+			return err
+		}
 		m.logf("graft: %s is not running\n", name)
 		return nil
 	}
@@ -851,8 +857,8 @@ func copyFrom(path string, offset int64, w io.Writer) (int64, error) {
 	return io.Copy(w, f)
 }
 
-// running returns the pid of the running service or 0. A pid file naming a
-// dead process or a different process is removed.
+// running reads the pid of the running service or returns 0. It never mutates
+// PID files because callers such as the heavy graph check hold no service lock.
 func (m *Manager) running(name string) (int, error) {
 	s := m.Config.Services[name]
 	path := m.path(s.PIDFile)
@@ -884,8 +890,19 @@ func (m *Manager) running(name string) (int, error) {
 			return pid, nil
 		}
 	}
-	m.logf("graft: %s: removing stale pid file (process %d is gone)\n", name, pid)
-	return 0, errors.Join(fsx.Remove(path), fsx.Remove(path+".start"))
+	return 0, nil
+}
+
+// removeStalePID is called by start and stop while holding the service lock.
+func (m *Manager) removeStalePID(name string, s *config.Service) error {
+	path := m.path(s.PIDFile)
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("%s: checking the pid file: %w", name, err)
+	}
+	m.logf("graft: %s: removing stale pid file\n", name)
+	return errors.Join(fsx.Remove(path), fsx.Remove(path+".start"))
 }
 
 // isService uses a matching start record, or checks the command line if

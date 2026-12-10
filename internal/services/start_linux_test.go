@@ -679,12 +679,10 @@ func TestLegacyStartRecordRejectsReusedPID(t *testing.T) {
 		t.Fatal(err)
 	}
 	if pid, err := m.running("svc"); err != nil || pid != 0 {
-		t.Fatalf("running = %d, %v, want stale PID removed", pid, err)
+		t.Fatalf("running = %d, %v, want stale PID ignored", pid, err)
 	}
-	for _, path := range []string{m.path(s.PIDFile), m.path(s.PIDFile) + ".start"} {
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("stale record %s remains: %v", path, err)
-		}
+	if _, err := os.Stat(m.path(s.PIDFile)); err != nil {
+		t.Fatalf("read-only state check removed stale PID file: %v", err)
 	}
 	if !serviceTestRunning(cmd.Process.Pid) {
 		t.Fatal("unrelated process was signaled")
@@ -704,12 +702,10 @@ func TestRunningRejectsReusedPIDWithMatchingArgv(t *testing.T) {
 		t.Fatal(err)
 	}
 	if pid, err := m.running("svc"); err != nil || pid != 0 {
-		t.Fatalf("running = %d, %v, want stale PID removed", pid, err)
+		t.Fatalf("running = %d, %v, want stale PID ignored", pid, err)
 	}
-	for _, path := range []string{m.path(s.PIDFile), m.path(s.PIDFile) + ".start"} {
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("stale record %s remains: %v", path, err)
-		}
+	if _, err := os.Stat(m.path(s.PIDFile)); err != nil {
+		t.Fatalf("read-only state check removed stale PID file: %v", err)
 	}
 	if !serviceTestRunning(cmd.Process.Pid) {
 		t.Fatal("unrelated process was stopped")
@@ -727,6 +723,23 @@ func TestRunningRejectsReusedPIDWithMatchingArgv(t *testing.T) {
 		t.Fatal("stop signaled the unrelated process")
 	}
 	t.Run("legacy PID file", checkRunningLegacyPIDFileChecksArgv)
+}
+
+func TestIsRunningLeavesDeadPIDFileForLockedCleanup(t *testing.T) {
+	dir := t.TempDir()
+	s := &config.Service{Run: config.Command{Argv: []string{"sleep", "1"}}, PIDFile: "service.pid"}
+	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
+	path := m.path(s.PIDFile)
+	if err := os.WriteFile(path, []byte("99999999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	running, err := m.IsRunning(t.Context(), "svc")
+	if err != nil || running {
+		t.Fatalf("IsRunning = %v, %v; want false", running, err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("IsRunning removed dead PID file: %v", err)
+	}
 }
 
 func checkRunningLegacyPIDFileChecksArgv(t *testing.T) {
@@ -774,10 +787,10 @@ func TestRunningLegacyPIDExitsBeforeCmdline(t *testing.T) {
 	}
 	t.Cleanup(func() { readServiceCmdline = old })
 	if pid, err := m.running("svc"); err != nil || pid != 0 {
-		t.Fatalf("running after exit = %d, %v, want stale PID removed", pid, err)
+		t.Fatalf("running after exit = %d, %v, want stale PID ignored", pid, err)
 	}
-	if _, err := os.Stat(m.path(s.PIDFile)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stale PID file remains: %v", err)
+	if _, err := os.Stat(m.path(s.PIDFile)); err != nil {
+		t.Fatalf("read-only state check removed stale PID file: %v", err)
 	}
 }
 

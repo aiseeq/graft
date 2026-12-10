@@ -2387,15 +2387,15 @@ func (r *Runner) Run(ctx context.Context, name string, args []string) (err error
 		r.execHeavyTask = name
 		defer func() { r.execHeavyTask = "" }()
 	}
-	parent := os.Getenv(LightParentEnv)
+	parent := lightParentTask(r)
 	if err := r.admitTaskByHistory(name, t); err != nil {
+		if parent != "" {
+			return nestedTaskHeavyRefusal(name, parent)
+		}
 		return nestedRefusal(r, parent, err)
 	}
 	if parent != "" && !r.HeavyRefusalBypassed() && t.Heavy && !r.LightByHistory[name] && r.ForceHeavyTask != name && !execHeavy {
-		if parent == ExecTask {
-			return fmt.Errorf("refused: nested task %s is heavy under graft exec; run it as graft exec --heavy -- graft %s", name, name)
-		}
-		return fmt.Errorf("refused: nested task %s is heavy under light task %s; run the parent as graft %s --heavy", name, parent, parent)
+		return nestedTaskHeavyRefusal(name, parent)
 	}
 	if (!t.Heavy || r.LightByHistory[name]) && r.ForceHeavyTask != name && !execHeavy {
 		if err := r.refuseHeavyGraph(ctx, name, args, t); err != nil {
@@ -2403,6 +2403,25 @@ func (r *Runner) Run(ctx context.Context, name string, args []string) (err error
 		}
 	}
 	return r.run(ctx, name, args)
+}
+
+func lightParentTask(r *Runner) string {
+	if parent := os.Getenv(LightParentEnv); parent != "" {
+		return parent
+	}
+	if len(r.frames) > 0 && !r.frames[0].heavy {
+		// Service builds call Runner.Run in this process, so they do not
+		// inherit the environment that step subprocesses receive.
+		return r.frames[0].task
+	}
+	return ""
+}
+
+func nestedTaskHeavyRefusal(name, parent string) error {
+	if parent == ExecTask {
+		return fmt.Errorf("refused: nested task %s is heavy under graft exec; run it as graft exec --heavy -- graft %s", name, name)
+	}
+	return fmt.Errorf("refused: nested task %s is heavy under light task %s; run the parent as graft %s --heavy", name, parent, parent)
 }
 
 func validateRunArgs(name string, t *config.Task, args []string) error {

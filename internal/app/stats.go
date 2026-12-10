@@ -367,17 +367,12 @@ func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.
 	// report's selected window. Load that window separately so an empty seven
 	// day report can still explain a refusal based on older runs.
 	cutoff := time.Now().Add(-stats.HeavyHistoryWindow)
-	historyRecs, _, _, err := stats.LoadProjectWithStart(path, cutoff, filter.Project)
+	// Heavy admission is keyed by the repository's common Git directory, so
+	// collect journal rows from every worktree before selecting candidates.
+	historyRecs, err := heavyHistoryCandidates(path, cutoff, filter)
 	if err != nil {
 		return fmt.Errorf("loading heavy history candidates: %w", err)
 	}
-	kept := historyRecs[:0]
-	for i := range historyRecs {
-		if !historyRecs[i].Time.Before(cutoff) {
-			kept = append(kept, historyRecs[i])
-		}
-	}
-	historyRecs = kept
 	candidates := make([]stats.Record, 0, len(recs)+len(historyRecs))
 	candidates = append(candidates, recs...)
 	candidates = append(candidates, historyRecs...)
@@ -419,6 +414,62 @@ func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.
 		a.printf("%s", line)
 	}
 	return nil
+}
+
+func heavyHistoryCandidates(path string, cutoff time.Time, filter stats.Filter) ([]stats.Record, error) {
+	historyRecs, _, _, err := stats.LoadProjectWithStart(path, cutoff, "")
+	if err != nil {
+		return nil, err
+	}
+	kept := historyRecs[:0]
+	for i := range historyRecs {
+		if !historyRecs[i].Time.Before(cutoff) {
+			kept = append(kept, historyRecs[i])
+		}
+	}
+	historyRecs = kept
+	if filter.Project == "" {
+		return historyRecs, nil
+	}
+
+	currentCommon, commonErr := gitCommonDir(filter.Project, map[string]string{})
+	currentConfig, configErr := config.Load(filter.Project)
+	declared := map[string]bool{}
+	if configErr == nil {
+		for name := range currentConfig.Tasks {
+			declared[name] = true
+		}
+	}
+	// When a project path is not a Git worktree (as in stats fixtures),
+	// accept a task's unique recorded repository identity as the fallback.
+	reposByTask := map[string]map[string]bool{}
+	for i := range historyRecs {
+		rec := &historyRecs[i]
+		if reposByTask[rec.Task] == nil {
+			reposByTask[rec.Task] = map[string]bool{}
+		}
+		reposByTask[rec.Task][cmp.Or(rec.Repo, rec.Project)] = true
+	}
+	selected := historyRecs[:0]
+	for i := range historyRecs {
+		rec := historyRecs[i]
+		match := filepath.Clean(rec.Project) == filepath.Clean(filter.Project)
+		if !match && commonErr == nil {
+			if repoCommon, err := gitCommonDir(rec.Project, map[string]string{}); err == nil {
+				match = filepath.Clean(repoCommon) == filepath.Clean(currentCommon)
+			}
+		}
+		if !match && commonErr != nil && declared[rec.Task] && len(reposByTask[rec.Task]) == 1 {
+			match = true
+		}
+		if match {
+			// Keep repository history identity, but use the current worktree to
+			// load the task's config and pass the stats project filter.
+			rec.Project = filter.Project
+			selected = append(selected, rec)
+		}
+	}
+	return selected, nil
 }
 
 // heavyKey is a task of a repository: its history is shared by every

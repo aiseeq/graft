@@ -310,6 +310,44 @@ func TestTaskHistoryKeyUsesRepositoryAcrossWorktrees(t *testing.T) {
 	}
 }
 
+func TestReview4SharedHistoryOtherWorktree(t *testing.T) {
+	for _, tc := range []struct {
+		name, task, want string
+		seconds          float64
+	}{
+		{name: "unmarked", task: "build", want: "refused without --heavy", seconds: 12},
+		{name: "marked under", task: "test", want: "marked under 8s: test", seconds: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			projectA, projectB := filepath.Join(root, "projectA"), filepath.Join(root, "projectB")
+			writeHeavyStatsConfig(t, projectA)
+			writeHeavyStatsConfig(t, projectB)
+			repo, path := filepath.Join(projectA, ".git"), filepath.Join(root, "stats.jsonl")
+			now := time.Now()
+			row, err := json.Marshal(stats.Record{Time: now, Kind: stats.KindTask, Project: projectA, Repo: repo, Task: tc.task, Top: tc.task})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(row, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for range 5 {
+				if err := stats.AppendHeavySample(path, "task", repo+"\x00"+tc.task, stats.HeavySample{Time: now, OwnS: tc.seconds}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			if err := (&App{Stdout: &out}).heavyMismatchLines(nil, path, stats.Filter{Project: projectB}); err != nil {
+				t.Fatal(err)
+			}
+			if got := out.String(); !strings.Contains(got, tc.want) {
+				t.Fatalf("shared history from projectA missing for projectB: want %q in %q", tc.want, got)
+			}
+		})
+	}
+}
+
 // The lines name the repository, so that tasks of the same name in different
 // repositories differ under graft stats --all.
 func TestHeavyMismatchLinesNameTheRepository(t *testing.T) {
