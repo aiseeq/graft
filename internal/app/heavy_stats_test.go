@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -52,6 +53,33 @@ func TestHeavyMismatchReportUsesRunCountP90RecentAndMarkedThreshold(t *testing.T
 	}
 	if strings.Contains(got, "e+") {
 		t.Fatalf("numeric output uses exponent: %q", got)
+	}
+}
+
+func TestHeavyMismatchUsesAdmissionWindowWhenStatsWindowIsEmpty(t *testing.T) {
+	project := t.TempDir()
+	writeHeavyStatsConfig(t, project)
+	repo := filepath.Join(project, ".git")
+	statsPath := filepath.Join(t.TempDir(), "stats.jsonl")
+	now := time.Now()
+	journalRow, err := json.Marshal(stats.Record{Time: now.Add(-8 * 24 * time.Hour), Kind: stats.KindTask, Project: project, Repo: repo, Task: "build", Top: "build"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statsPath, append(journalRow, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if err := stats.AppendHeavySample(statsPath, "task", repo+"\x00build", stats.HeavySample{Time: now.Add(-8 * 24 * time.Hour), OwnS: 12}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := (&App{Stdout: &out}).renderStatsTaskRows(nil, statsPath, stats.Filter{Project: project}, StatsOptions{}, "TASK", nil, stats.Saved{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.Contains(got, "unmarked over 10s: build") || !strings.Contains(got, "refused without --heavy") {
+		t.Fatalf("empty selected stats window hid the admission mismatch: %q", got)
 	}
 }
 

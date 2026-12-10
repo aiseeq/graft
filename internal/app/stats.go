@@ -301,8 +301,7 @@ func (a *App) statsTasks(recs []stats.Record, path string, f stats.Filter, o Sta
 
 func (a *App) renderStatsTaskRows(recs []stats.Record, path string, f stats.Filter, o StatsOptions, label string, rows []stats.Row, saved stats.Saved) error {
 	if len(rows) == 0 && saved.Hits == 0 {
-		a.printf("nothing recorded (%s)", path)
-		return nil
+		return a.renderEmptyStatsTaskRows(recs, path, f, o)
 	}
 	if err := stats.Render(a.Stdout, rows, label, o.All); err != nil {
 		return err
@@ -346,6 +345,16 @@ func (a *App) renderStatsTaskRows(recs []stats.Record, path string, f stats.Filt
 	return nil
 }
 
+func (a *App) renderEmptyStatsTaskRows(recs []stats.Record, path string, f stats.Filter, o StatsOptions) error {
+	if o.Task == "" {
+		if err := a.heavyMismatchLines(recs, path, f); err != nil {
+			return err
+		}
+	}
+	a.printf("nothing recorded (%s)", path)
+	return nil
+}
+
 // heavyMismatchLines prints under the stats table the tasks whose heavy mark
 // disagrees with their history by the admission rule of tasks, and one line
 // counting the tasks that could not be told.
@@ -354,7 +363,25 @@ func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.
 	if user, _, err := userconfig.Load(); err == nil {
 		limit = user.Limits.Light
 	}
-	order, projects := heavyMismatchKeys(recs, filter)
+	// Admission always measures a rolling fourteen days, independent of the
+	// report's selected window. Load that window separately so an empty seven
+	// day report can still explain a refusal based on older runs.
+	cutoff := time.Now().Add(-stats.HeavyHistoryWindow)
+	historyRecs, _, _, err := stats.LoadProjectWithStart(path, cutoff, filter.Project)
+	if err != nil {
+		return fmt.Errorf("loading heavy history candidates: %w", err)
+	}
+	kept := historyRecs[:0]
+	for i := range historyRecs {
+		if !historyRecs[i].Time.Before(cutoff) {
+			kept = append(kept, historyRecs[i])
+		}
+	}
+	historyRecs = kept
+	candidates := make([]stats.Record, 0, len(recs)+len(historyRecs))
+	candidates = append(candidates, recs...)
+	candidates = append(candidates, historyRecs...)
+	order, projects := heavyMismatchKeys(candidates, stats.Filter{Project: filter.Project})
 	configs := heavyProjectConfigs{}
 	noConfig, noHistory := 0, 0
 	var historyErr error

@@ -55,7 +55,7 @@ func unitState(ctx context.Context, unit string) (int, string, error) {
 }
 
 func (m *Manager) startUnit(ctx context.Context, name string, s *config.Service) error {
-	pid, state, err := unitState(ctx, s.SystemdUnit)
+	pid, state, err := m.serviceState(ctx, name, s)
 	if err != nil {
 		return err
 	}

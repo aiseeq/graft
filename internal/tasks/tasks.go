@@ -150,6 +150,9 @@ type Runner struct {
 	// Service starts, stops or restarts a service (every service when name
 	// is empty) for {service: ...} steps.
 	Service func(ctx context.Context, action, name string) error
+	// ServiceRunning reports whether start would leave a configured service
+	// running without building it.
+	ServiceRunning func(ctx context.Context, name string) (bool, error)
 	// Version returns the project version (graft version --describe) and
 	// whether there is one: a repository without commits has none.
 	Version func() (string, bool, error)
@@ -2599,8 +2602,15 @@ func (w *heavyGraphWalker) visitServiceBuilds(step config.Step) {
 	if step.ServiceAction != "start" && step.ServiceAction != "restart" {
 		return
 	}
-	for serviceName, service := range w.runner.Config.Services {
+	for _, serviceName := range slices.Sorted(maps.Keys(w.runner.Config.Services)) {
+		service := w.runner.Config.Services[serviceName]
 		if step.ServiceName == "" || step.ServiceName == serviceName {
+			if step.ServiceAction == "start" && w.runner.ServiceRunning != nil {
+				running, err := w.runner.ServiceRunning(w.ctx, serviceName)
+				if err == nil && running {
+					continue
+				}
+			}
 			w.visit(service.Build)
 		}
 	}

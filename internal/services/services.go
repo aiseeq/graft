@@ -176,12 +176,16 @@ func (m *Manager) locked(ctx context.Context, name string, fn func() error) erro
 
 func (m *Manager) start(ctx context.Context, name string) error {
 	s := m.Config.Services[name]
-	if s.SystemdUnit != "" {
-		return m.startUnit(ctx, name, s)
-	}
-	pid, err := m.running(name)
+	pid, state, err := m.serviceState(ctx, name, s)
 	if err != nil {
 		return err
+	}
+	if state == "active" {
+		m.logf("graft: %s is already running (%s, pid %d)\n", name, s.SystemdUnit, pid)
+		return nil
+	}
+	if s.SystemdUnit != "" {
+		return m.startUnit(ctx, name, s)
 	}
 	if pid != 0 {
 		m.logf("graft: %s is already running (pid %d)\n", name, pid)
@@ -245,6 +249,26 @@ func (m *Manager) start(ctx context.Context, name string) error {
 	}()
 	m.logf("graft: started %s (pid %d), log %s\n", name, pid, s.Log)
 	return nil
+}
+
+// IsRunning reports the state that start uses to decide whether a build is
+// needed. Systemd services use the same ActiveState check as startUnit.
+func (m *Manager) IsRunning(ctx context.Context, name string) (bool, error) {
+	s := m.Config.Services[name]
+	pid, state, err := m.serviceState(ctx, name, s)
+	if s.SystemdUnit != "" {
+		return state == "active", err
+	}
+	return pid != 0, err
+}
+
+func (m *Manager) serviceState(ctx context.Context, name string, s *config.Service) (int, string, error) {
+	if s.SystemdUnit != "" {
+		pid, state, err := unitState(ctx, s.SystemdUnit)
+		return pid, state, err
+	}
+	pid, err := m.running(name)
+	return pid, "", err
 }
 
 // prepareStart refuses an address something else listens on and runs the

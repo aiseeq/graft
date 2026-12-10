@@ -208,6 +208,9 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 	r.Service = func(ctx context.Context, action, name string) error {
 		return a.serviceAction(ctx, services.New(repo.Root, cfg, r, a.Stdout), ServiceAction(action), name)
 	}
+	r.ServiceRunning = func(ctx context.Context, name string) (bool, error) {
+		return services.New(repo.Root, cfg, r, a.Stdout).IsRunning(ctx, name)
+	}
 	r.Version = func() (string, bool, error) {
 		// r.Repo: a task with an install step may run in a clean clone of
 		// HEAD, whose version has no -dirty.
