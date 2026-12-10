@@ -174,3 +174,31 @@ func TestReadReturnsJiraAnswerBeforeTheCallerDeadline(t *testing.T) {
 		t.Fatalf("err = %v, ctx = %v; want Jira's 503 before the caller deadline", err, ctx.Err())
 	}
 }
+
+func TestReadEndsWithinTheBudgetAndKeepsJiraAnswer(t *testing.T) {
+	shortRetries(t, 300*time.Millisecond)
+	var calls atomic.Int32
+	release := make(chan struct{})
+	defer close(release)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		// The retry hangs past the budget.
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	start := time.Now()
+	_, err := New(Credentials{BaseURL: srv.URL}).Myself(context.Background())
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("read took %s, budget 300ms", elapsed)
+	}
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("err = %v; want Jira's 503 kept", err)
+	}
+}

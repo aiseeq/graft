@@ -467,28 +467,35 @@ func (c *Client) doQuery(ctx context.Context, method, path string, body any, wan
 	if query != "" {
 		path += "?" + query
 	}
-	var reader io.Reader
+	var payload []byte
 	if body != nil {
-		payload, err := json.Marshal(body)
-		if err != nil {
+		var err error
+		if payload, err = json.Marshal(body); err != nil {
 			return nil, fmt.Errorf("encoding the %s %s body: %w", method, path, err)
 		}
-		reader = bytes.NewReader(payload)
 	}
 	if method != http.MethodGet {
-		data, _, err := c.once(ctx, method, path, reader, body != nil, want)
+		data, _, err := c.once(ctx, method, path, payload, want)
 		return data, err
 	}
 	// A read is repeated while Jira answers with a passing failure (429, 502,
 	// 503, 504 or a broken connection), with a growing pause, Retry-After
-	// honoured, until readRetryBudget is spent. A write is sent once: a
-	// repeated comment or transition is a duplicate.
-	deadline := time.Now().Add(readRetryBudget)
+	// honoured, until readRetryBudget is spent: every attempt ends by then. A
+	// write is sent once: a repeated comment or transition is a duplicate.
+	readCtx, cancel := context.WithTimeout(ctx, readRetryBudget)
+	defer cancel()
+	deadline, _ := readCtx.Deadline()
 	pause := readRetryPause
+	var previous error
 	for {
-		data, wait, err := c.once(ctx, method, path, nil, false, want)
+		data, wait, err := c.once(readCtx, method, path, payload, want)
 		if err == nil {
 			return data, nil
+		}
+		// An attempt cut by the budget or the caller keeps Jira's earlier
+		// answer in the error.
+		if previous != nil && readCtx.Err() != nil {
+			return nil, errors.Join(previous, err)
 		}
 		// once returns wait >= 0 for a failed send and for a passing status
 		// alike; -1 means the failure must not be repeated.
@@ -501,12 +508,10 @@ func (c *Client) doQuery(ctx context.Context, method, path string, body any, wan
 		if time.Now().Add(wait).After(deadline) {
 			return nil, err
 		}
-		if callerDeadline, ok := ctx.Deadline(); ok && time.Now().Add(wait).After(callerDeadline) {
-			return nil, err
-		}
+		previous = err
 		timer := time.NewTimer(wait)
 		select {
-		case <-ctx.Done():
+		case <-readCtx.Done():
 			timer.Stop()
 			return nil, errors.Join(err, ctx.Err())
 		case <-timer.C:
@@ -526,14 +531,18 @@ var (
 // once sends one request. retry is the pause Jira asked for (Retry-After, or 0)
 // when the failure is passing and the request may be repeated, and -1 when it
 // may not.
-func (c *Client) once(ctx context.Context, method, path string, reader io.Reader, hasBody bool, want int) (_ []byte, retry time.Duration, _ error) {
+func (c *Client) once(ctx context.Context, method, path string, payload []byte, want int) (_ []byte, retry time.Duration, _ error) {
+	var reader io.Reader
+	if payload != nil {
+		reader = bytes.NewReader(payload)
+	}
 	req, err := http.NewRequestWithContext(ctx, method, c.creds.BaseURL+path, reader)
 	if err != nil {
 		return nil, -1, fmt.Errorf("building %s %s: %w", method, path, err)
 	}
 	req.SetBasicAuth(c.creds.Email, c.creds.Token)
 	req.Header.Set("Accept", "application/json")
-	if hasBody {
+	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.http.Do(req)
