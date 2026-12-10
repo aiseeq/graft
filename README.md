@@ -765,11 +765,11 @@ environment: `FLAG=1 graft exec --heavy -- go test ./...` does not see
 `FLAG` there. Pass such a variable with `graft exec --heavy --env FLAG --
 …` (repeatable; it sets `GRAFT_PASS_ENV`, a comma-separated list the grafts
 the command starts read too), or keep the run here with `graft exec --heavy
---local` or `GRAFT_HEAVY=local` only when the command needs something this
-machine has that the host does not. `graft exec` says so on the line that sends
-it: `graft: exec: heavy, on pc (the caller's variables, TMPDIR too, stay
-here: --env NAME passes one, --local runs here, for what only this machine has)`;
-a test that depends on the file system of `TMPDIR` belongs with `--local`.
+--local` or `GRAFT_HEAVY=local`. `graft exec` names both choices, and when the
+second one applies, on the line that sends the run: `graft: exec: heavy, on pc
+(the caller's variables, TMPDIR too, stay here: --env NAME passes one, --local
+runs here, for what only this machine has)`; a test that depends on the file
+system of `TMPDIR` is such a case.
 A nested project task still follows its own `remote_heavy` rule; set
 `remote: false` when it needs data only this machine has. A graft running on a
 `remote_heavy` host keeps nested heavy work there to prevent forwarding it again.
