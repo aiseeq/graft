@@ -400,6 +400,11 @@ func TestExecHistoryRecordsHostRunsWithoutCPUAndSkipsInterrupted(t *testing.T) {
 	if rows[1].OwnS != 5 || rows[1].CPUS != 0 || !rows[1].Host {
 		t.Errorf("host row = %+v, want own 5s, CPU 0s, a host run", rows[1])
 	}
+	// The class is kept for the whole machine too: no repository, no form.
+	classRows, err := stats.LoadHeavyHistory(path, "exec", "go test", now.Add(time.Minute))
+	if err != nil || len(classRows) != 2 || classRows[0].OwnS != 4 || classRows[1].OwnS != 5 || !classRows[1].Host {
+		t.Fatalf("exec class history = %+v, %v; want the same two rows", classRows, err)
+	}
 }
 
 // The usage of an exec command comes from its exec task row: own time without

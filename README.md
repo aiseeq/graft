@@ -1907,12 +1907,11 @@ last five runs were. It reports a marked task under 80% of the limit by the
 same measure. The task's config comes from the newest worktree of its
 repository that still has a readable `.graft.yaml`; tasks with five runs and
 no such worktree are counted on one line under the table. Each line names
-the task and its repository. These lines describe behavior that will apply
-after the next update of graft:
+the task and its repository, and what graft now does with the task:
 
 ```text
-graft: unmarked over 10s: test in projectA takes 12.4s by p90 own time (11.8s CPU, 5 runs); will need --heavy after the next update of graft; mark it heavy: true (user config limits.light)
-graft: marked under 8s: build in projectA takes 5.1s by p90 own time (4.8s CPU, 5 runs); runs without the queue after the next update of graft; heavy: true can go
+graft: unmarked over 10s: test in projectA takes 12.4s by p90 own time (11.8s CPU, 5 runs); refused without --heavy; mark it heavy: true (user config limits.light)
+graft: marked under 8s: build in projectA takes 5.1s by p90 own time (4.8s CPU, 5 runs); runs without the queue; heavy: true can go
 graft: 2 task(s) skipped: no readable .graft.yaml
 ```
 
@@ -1925,8 +1924,8 @@ under `graft exec --heavy`, inside the gate or in a step of heavy work on the
 the task.
 
 ```text
-graft: light over the limit: build took 12.0s without waits, above 10s (user config limits.light); will need --heavy after the next update of graft; mark it heavy: true or split it
-graft: light over the limit: exec go test took 14.2s without waits, above 10s (user config limits.light); will need --heavy after the next update of graft; run it as graft exec --heavy -- …
+graft: light over the limit: build took 12.0s without waits, above 10s (user config limits.light); if this goes on, its next runs need --heavy; mark it heavy: true or split it
+graft: light over the limit: exec go test took 14.2s without waits, above 10s (user config limits.light); if this goes on, its next runs need --heavy; run it as graft exec --heavy -- …
 ```
 
 Light gate history and deepen price windows read closed rotated files through

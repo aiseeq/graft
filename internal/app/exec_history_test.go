@@ -75,3 +75,27 @@ func TestExecCPUClassHistoryAndStrictLocalOverrideBoundary(t *testing.T) {
 		t.Fatal("form at exactly 0.8 of the local light limit overrode heavy class history")
 	}
 }
+
+// Known test and build runners are heavy before any history; a class that is
+// neither known nor heavy by history is not.
+func TestExecKnownRunnersRefuseWithoutHistory(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	for _, tc := range []struct {
+		class, form string
+		refused     bool
+	}{
+		{"go test", "go test ./x", true},
+		{"go build", "go build ./cmd/a", true},
+		{"go vet", "go vet ./x", true},
+		{"playwright test", "playwright test e2e/a.spec.ts", true},
+		{"jest", "jest unit", true},
+		{"go run", "go run ./cmd/a", false},
+	} {
+		argv := strings.Fields(tc.form)
+		err := refuseHeavyExec(ExecOptions{Class: tc.class, Form: tc.form}, "repoA", argv, io.Discard)
+		if refused := err != nil && strings.Contains(err.Error(), "graft exec --heavy -- "+tc.form); refused != tc.refused {
+			t.Errorf("%s without history: refusal %v, want refused=%v", tc.class, err, tc.refused)
+		}
+	}
+}

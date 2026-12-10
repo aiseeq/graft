@@ -93,3 +93,17 @@ func TestProjectHelpNamesTasksWithUnskippableHeavyDependencies(t *testing.T) {
 		}
 	}
 }
+
+func TestUnskippableHeavyDependencyHintsAvoidMarkedParentsAndCacheableIntermediates(t *testing.T) {
+	cfg := &config.Config{Tasks: map[string]*config.Task{
+		"marked": {Heavy: true, Deps: []string{"unit"}},
+		"check":  {Run: []config.Step{{Task: "cached"}}},
+		"cached": {Cache: &config.TaskCache{}, Run: []config.Step{{Task: "unit"}}},
+		"always": {Run: []config.Step{{Task: "unit"}}},
+		"unit":   {Heavy: true},
+	}}
+	got := strings.Join(tasksWithUnskippableHeavyDep(cfg), ",")
+	if got != "always" {
+		t.Fatalf("unskippable dependency hints = %q, want only always", got)
+	}
+}

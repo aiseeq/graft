@@ -2431,9 +2431,48 @@ func (r *Runner) admitTaskByHistory(name string, t *config.Task) error {
 		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
 		return nil
 	}
-	own, cpu, recent, count := taskHistoryMeasure(rows, r.LightLimit)
-	localOwn, localCPU, localRecent, localCount := taskHistoryMeasure(stats.LocalHeavySamples(rows), r.LightLimit)
-	return r.applyTaskHistoryAdmission(name, t, own, cpu, recent, count, localOwn, localCPU, localRecent, localCount)
+	h := measureTaskHistory(rows, r.LightLimit)
+	return r.applyTaskHistoryAdmission(name, t, h.own, h.cpu, h.recent, h.count, h.localOwn, h.localCPU, h.localCount)
+}
+
+// taskHistory is a task's history as the admission rule reads it: toward
+// heavy every run counts, runs on the remote_heavy host by their time only;
+// toward light only the runs on this machine (docs/heavy-explicit.md, "The
+// measure").
+type taskHistory struct {
+	own, cpu           float64
+	recent, count      int
+	localOwn, localCPU float64
+	localCount         int
+}
+
+func measureTaskHistory(rows []stats.HeavySample, limit time.Duration) taskHistory {
+	var h taskHistory
+	h.own, h.cpu, h.recent, h.count = taskHistoryMeasure(rows, limit)
+	h.localOwn, h.localCPU, _, h.localCount = taskHistoryMeasure(stats.LocalHeavySamples(rows), limit)
+	return h
+}
+
+// historyHeavy: at least 5 runs and p90 own time or CPU over the limit, or 3
+// of the latest 5 runs over it.
+func historyHeavy(limit time.Duration, own, cpu float64, recent, count int) bool {
+	return count >= 5 && (own > limit.Seconds() || cpu > limit.Seconds() || recent >= 3)
+}
+
+// historyLight: at least 5 runs on this machine with both p90 under 0.8 of
+// the limit, and fewer than 3 of the latest 5 runs anywhere over it.
+func historyLight(limit time.Duration, localOwn, localCPU float64, recent, localCount int) bool {
+	return localCount >= 5 && localOwn < .8*limit.Seconds() && localCPU < .8*limit.Seconds() && recent < 3
+}
+
+// noteLightByHistory lets a marked task light by its history run without
+// the queue, and says so.
+func (r *Runner) noteLightByHistory(name string, localOwn, localCPU float64, localCount int) {
+	if r.LightByHistory == nil {
+		r.LightByHistory = map[string]bool{}
+	}
+	r.LightByHistory[name] = true
+	fmt.Fprintf(r.Stderr, "graft: %s: light by its history (%s by p90, cpu %s, %d runs); runs without the queue; heavy: true can go\n", name, historyDuration(localOwn), historyDuration(localCPU), localCount)
 }
 
 func (r *Runner) taskHistoryAdmissionBypassed() bool {
@@ -2443,22 +2482,16 @@ func (r *Runner) taskHistoryAdmissionBypassed() bool {
 // HeavyRefusalBypassed unifies the inherited and local contexts which already
 // authorize heavy work. Every refusal path consults this predicate.
 func (r *Runner) HeavyRefusalBypassed() bool {
-	return r.heavy > 0 || r.HeavyRefusalAllowed || os.Getenv(AdmittedEnv) != "" || os.Getenv(ExecHeavyEnv) != "" || os.Getenv(deploystate.Env) != "" || os.Getenv(GateBaseEnv) != "" || os.Getenv(HeavyRefusalEnv) != "" || len(r.frames) > 0 && (r.frames[0].task == "deploy" || r.frames[0].task == "merge.after" || r.frames[0].task == "worktree.setup")
+	return r.heavy > 0 || r.HeavyRefusalAllowed || os.Getenv(AdmittedEnv) != "" || os.Getenv(ExecHeavyEnv) != "" || os.Getenv(deploystate.Env) != "" || os.Getenv(GateBaseEnv) != "" || os.Getenv(HeavyRefusalEnv) != "" || os.Getenv(HeavyOriginEnv) == "host" || len(r.frames) > 0 && (r.frames[0].task == "deploy" || r.frames[0].task == "merge.after" || r.frames[0].task == "worktree.setup")
 }
 
-func (r *Runner) applyTaskHistoryAdmission(name string, t *config.Task, own, cpu float64, recent, count int, localOwn, localCPU float64, localRecent, localCount int) error {
-	heavy := count >= 5 && (own > r.LightLimit.Seconds() || cpu > r.LightLimit.Seconds() || recent >= 3)
-	light := localCount >= 5 && localOwn < .8*r.LightLimit.Seconds() && localCPU < .8*r.LightLimit.Seconds() && localRecent < 3
+func (r *Runner) applyTaskHistoryAdmission(name string, t *config.Task, own, cpu float64, recent, count int, localOwn, localCPU float64, localCount int) error {
 	switch {
 	case r.ForceHeavyTask == name:
 		return nil
-	case t.Heavy && light:
-		if r.LightByHistory == nil {
-			r.LightByHistory = map[string]bool{}
-		}
-		r.LightByHistory[name] = true
-		fmt.Fprintf(r.Stderr, "graft: %s: light by its history (%s by p90, cpu %s, %d runs); runs without the queue; heavy: true can go\n", name, historyDuration(localOwn), historyDuration(localCPU), localCount)
-	case !t.Heavy && heavy:
+	case t.Heavy && historyLight(r.LightLimit, localOwn, localCPU, recent, localCount):
+		r.noteLightByHistory(name, localOwn, localCPU, localCount)
+	case !t.Heavy && historyHeavy(r.LightLimit, own, cpu, recent, count):
 		reason := fmt.Sprintf("%s by p90 without waits", historyDuration(own))
 		if recent >= 3 && own <= r.LightLimit.Seconds() && cpu <= r.LightLimit.Seconds() {
 			reason = "3 of the latest 5 runs were over the light limit"
@@ -2558,19 +2591,25 @@ func (w *heavyGraphWalker) visitServiceBuilds(step config.Step) {
 }
 
 func (w *heavyGraphWalker) heavyByMarkOrHistory(name string, t *config.Task) (bool, error) {
-	if t.Heavy && !w.runner.LightByHistory[name] || w.runner.HeavyHistoryPath == "" || w.runner.LightLimit <= 0 {
+	if w.runner.HeavyHistoryPath == "" || w.runner.LightLimit <= 0 || w.runner.HeavyHistoryKeyPrefix == "" {
 		return t.Heavy, nil
 	}
 	rows, err := stats.LoadHeavyHistory(w.runner.HeavyHistoryPath, "task", w.runner.HeavyHistoryKeyPrefix+"\x00"+name, time.Now())
 	if err != nil {
 		return false, err
 	}
-	own, cpu, recent, count := taskHistoryMeasure(rows, w.runner.LightLimit)
-	if t.Heavy {
-		localOwn, localCPU, localRecent, localCount := taskHistoryMeasure(stats.LocalHeavySamples(rows), w.runner.LightLimit)
-		return !(localCount >= 5 && localOwn < .8*w.runner.LightLimit.Seconds() && localCPU < .8*w.runner.LightLimit.Seconds() && localRecent < 3), nil
+	limit := w.runner.LightLimit
+	h := measureTaskHistory(rows, limit)
+	if !t.Heavy {
+		return historyHeavy(limit, h.own, h.cpu, h.recent, h.count), nil
 	}
-	return count >= 5 && (own > w.runner.LightLimit.Seconds() || cpu > w.runner.LightLimit.Seconds() || recent >= 3), nil
+	if !historyLight(limit, h.localOwn, h.localCPU, h.recent, h.localCount) {
+		return true, nil
+	}
+	// The dependency then runs as a light one, without the queue, as it
+	// would on its own.
+	w.runner.noteLightByHistory(name, h.localOwn, h.localCPU, h.localCount)
+	return false, nil
 }
 
 func formatHeavyGraphRefusal(cfg *config.Config, parent string, misses []heavyGraphMiss) error {
@@ -5865,7 +5904,7 @@ func (r *Runner) heavyThreadEnv(env, own []string, t *config.Task, threads strin
 	}
 	_, inheritedProcs := lookupEnv(r.base, "GOMAXPROCS")
 	local := len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote
-	if r.halfProcs > 0 && local && !ownProcs {
+	if r.halfProcs > 0 && local && !ownProcs && !explicitUnmarked {
 		if !inheritedProcs {
 			env = append(env, "GOMAXPROCS="+strconv.Itoa(r.halfProcs))
 		}

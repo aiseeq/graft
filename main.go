@@ -160,7 +160,9 @@ func writeCommandRecord(a *app.App, wd string, args []string, started time.Time,
 	if err := stats.Append(path, rec, stats.MaxSize); err != nil {
 		fmt.Fprintf(os.Stderr, "graft: command stats not recorded: %v\n", err)
 	}
-	appendExecHistory(path, rec, wall, user+sys, interrupted, localSample)
+	if matchedTask && taskRecord.Steps > 0 {
+		appendExecHistory(path, rec, wall, user+sys, interrupted, localSample)
+	}
 	warnLightCommand(a, commandArgs, rec, root, task, wall, interrupted)
 }
 

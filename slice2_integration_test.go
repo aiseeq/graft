@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,10 +19,13 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n" +
 			"  unit:\n    cache: tree\n    run: [{sh: " + yamlQuote("touch "+marker) + "}]\n" +
 			"  cachedheavy:\n    heavy: true\n    cache: tree\n    run: [{sh: 'true'}]\n" +
+			"  uncachedheavy:\n    heavy: true\n    run: [{sh: 'true'}]\n" +
 			"  nestedheavy:\n    heavy: true\n    run: [{sh: 'true'}]\n" +
 			"  markedlight:\n    heavy: true\n    run: [{sh: 'graft nestedheavy'}]\n" +
-			"  checkmarked:\n    deps: [markedlight]\n    cache: tree\n    run: [{sh: 'true'}]\n" +
+			"  markedlightdep:\n    heavy: true\n    run: [{task: nestedheavy}]\n" +
+			"  checkmarked:\n    deps: [markedlightdep]\n    run: [{sh: 'true'}]\n" +
 			"  checkcached:\n    deps: [cachedheavy]\n    cache: tree\n    run: [{sh: " + yamlQuote("touch "+depHitMarker) + "}]\n" +
+			"  checkuncached:\n    deps: [uncachedheavy]\n    run: [{sh: 'true'}]\n" +
 			"  preflight:\n    deps: [unit]\n    cache: tree\n    run: [{sh: " + yamlQuote("touch "+parentMarker) + "}]\n",
 		"go.mod":      "module projectA\n\ngo 1.23\n",
 		"x/x_test.go": "package x\nimport \"testing\"\nfunc TestPROJ123(t *testing.T) {}\n",
@@ -41,6 +45,11 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 	}
 	for i := range 5 {
 		if err := stats.AppendHeavySample(historyPath, "task", common+"\x00markedlight", stats.HeavySample{
+			Time: time.Now().Add(-time.Duration(5-i) * time.Minute), OwnS: 1, CPUS: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := stats.AppendHeavySample(historyPath, "task", common+"\x00markedlightdep", stats.HeavySample{
 			Time: time.Now().Add(-time.Duration(5-i) * time.Minute), OwnS: 1, CPUS: 1,
 		}); err != nil {
 			t.Fatal(err)
@@ -80,6 +89,14 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 	if code != 0 || !fileExists(depHitMarker) {
 		t.Fatalf("cached heavy dependency should pass: exit %d\n%s", code, out)
 	}
+	out, code = f.graft("", "checkuncached")
+	if code != 1 || !strings.Contains(out, "heavy dependency uncachedheavy cannot be skipped") || !strings.Contains(out, "graft checkuncached --heavy") {
+		t.Fatalf("uncacheable heavy dependency refusal: exit %d\n%s", code, out)
+	}
+	out, code = f.graft("", "checkuncached", "--heavy")
+	if code != 0 {
+		t.Fatalf("printed uncacheable dependency command: exit %d\n%s", code, out)
+	}
 
 	out, code = f.graft("", "exec", "--", "go", "test", "./x")
 	if code != 1 || !strings.Contains(out, "graft exec --heavy -- go test ./x") {
@@ -105,7 +122,7 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "nested task nestedheavy is heavy under light task markedlight") || !strings.Contains(out, "graft markedlight --heavy") {
 		t.Fatalf("marked light nested refusal: exit %d\n%s", code, out)
 	}
-	out, code = f.graft("", "checkmarked")
+	out, code = f.graft("", "checkmarked", "--no-cache")
 	if code != 1 || !strings.Contains(out, "checkmarked --heavy") {
 		t.Fatalf("marked light dependency refusal: exit %d\n%s", code, out)
 	}
@@ -149,5 +166,95 @@ func TestExecClassHistoryIsMachineWideAndLightFormOverrides(t *testing.T) {
 	out, code = f.graft("", "exec", "--", "sh", "-c", "true")
 	if code != 0 || strings.Contains(out, "refused") {
 		t.Fatalf("light local form did not override class history: exit %d\n%s", code, out)
+	}
+}
+
+func TestExecRefusalsDoNotCreateLightHistory(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
+		"go.mod":      "module projectA\n\ngo 1.23\n",
+	})
+	cacheHome, userHome := filepath.Join(f.base, "cache"), filepath.Join(f.base, "user")
+	writeUserConfig(t, userHome, "")
+	bin := filepath.Join(f.base, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	goShim := filepath.Join(bin, "go")
+	goPath, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(goShim, []byte("#!/bin/sh\nif [ \"$1\" = env ]; then exec '"+strings.ReplaceAll(goPath, "'", "'\\''")+"' \"$@\"; fi\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.env = append(f.env, "XDG_CACHE_HOME="+cacheHome, "XDG_CONFIG_HOME="+userHome, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, code := f.graft("", "exec", "--heavy", "--", "go", "test", "./x"); code != 0 {
+		t.Fatalf("seed exec did not run: exit %d\n%s", code, out)
+	}
+	for i := range 4 {
+		out, code := f.graft("", "exec", "--", "go", "test", "./x")
+		if code != 1 || !strings.Contains(out, "refused:") {
+			t.Fatalf("refusal %d: exit %d\n%s", i+1, code, out)
+		}
+	}
+	out, code := f.graft("", "exec", "--", "go", "test", "./x")
+	if code != 1 || !strings.Contains(out, "refused:") {
+		t.Fatalf("refused execs became light history: exit %d\n%s", code, out)
+	}
+}
+
+func TestExecRefusalIsBypassedOnHeavyRemoteHost(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
+		"go.mod":      "module projectA\n\ngo 1.23\n",
+	})
+	bin := filepath.Join(f.base, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.env = append(f.env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "GRAFT_HEAVY_ORIGIN=host")
+	out, code := f.graft("", "exec", "--", "go", "vet", "./x")
+	if code != 0 || strings.Contains(out, "refused:") {
+		t.Fatalf("remote heavy host refused exec: exit %d\n%s", code, out)
+	}
+}
+
+// A marked parent admits before its dependencies run: a graft nested in one of
+// them is inside admitted heavy work and is not refused as under a light
+// parent (docs/heavy-explicit.md, rule 3). A marked dependency light by the
+// history of its own runs lets a light command through and runs without the
+// queue.
+func TestSlice2DependencyAdmission(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n" +
+			"  nestedheavy:\n    heavy: true\n    run: [{sh: 'true'}]\n" +
+			"  prep:\n    run: [{sh: 'graft nestedheavy'}]\n" +
+			"  outer:\n    heavy: true\n    deps: [prep]\n    run: [{sh: 'true'}]\n" +
+			"  lightmarked:\n    heavy: true\n    run: [{sh: 'true'}]\n" +
+			"  usesld:\n    deps: [lightmarked]\n    run: [{sh: 'true'}]\n",
+	})
+	cacheHome, userHome := filepath.Join(f.base, "cache"), filepath.Join(f.base, "user")
+	writeUserConfig(t, userHome, "")
+	f.env = append(f.env, "XDG_CACHE_HOME="+cacheHome, "XDG_CONFIG_HOME="+userHome)
+	out, code := f.graft("", "outer")
+	if code != 0 || strings.Contains(out, "refused") {
+		t.Fatalf("graft nested in a dependency of a marked parent: exit %d\n%s", code, out)
+	}
+	out, code = f.graft("", "usesld")
+	if code != 1 || !strings.Contains(out, "its heavy dependency lightmarked cannot be skipped") {
+		t.Fatalf("marked dependency without history: exit %d\n%s", code, out)
+	}
+	for i := range 5 {
+		if out, code := f.graft("", "lightmarked"); code != 0 {
+			t.Fatalf("run %d of lightmarked: exit %d\n%s", i+1, code, out)
+		}
+	}
+	out, code = f.graft("", "usesld")
+	if code != 0 || strings.Contains(out, "refused") || !strings.Contains(out, "lightmarked: light by its history") || strings.Contains(out, "lightmarked: heavy") {
+		t.Fatalf("marked dependency light by its runs: exit %d\n%s", code, out)
 	}
 }
