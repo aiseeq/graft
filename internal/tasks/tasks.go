@@ -5798,6 +5798,47 @@ func (r *Runner) repo() (*gitx.Repo, error) {
 	return r.Repo, nil
 }
 
+// installTreeClean reports whether every change in the work tree is confined
+// to the ticket journal. Rename and copy records include both paths, and both
+// must stay inside docs/tasks.
+func installTreeClean(repo *gitx.Repo) (bool, error) {
+	status, err := repo.Git("status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
+		return false, err
+	}
+	for status != "" {
+		end := strings.IndexByte(status, '\x00')
+		if end < 0 || end < 3 {
+			return false, fmt.Errorf("invalid git status output")
+		}
+		record := status[:end]
+		status = status[end+1:]
+		path := record[3:]
+		if path != "docs/tasks" && !strings.HasPrefix(path, "docs/tasks/") {
+			return false, nil
+		}
+		if record[0] == 'R' || record[0] == 'C' || record[1] == 'R' || record[1] == 'C' {
+			end = strings.IndexByte(status, '\x00')
+			if end < 0 {
+				return false, fmt.Errorf("invalid git status rename output")
+			}
+			path = status[:end]
+			status = status[end+1:]
+			if path != "docs/tasks" && !strings.HasPrefix(path, "docs/tasks/") {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
+func installModifiedBuildAllowed(repo *gitx.Repo, head, revision string) (bool, error) {
+	if revision != head {
+		return false, nil
+	}
+	return installTreeClean(repo)
+}
+
 // install expands source patterns, validates each binary, then installs it.
 func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) error {
 	files, err := r.installFiles(s, t)
@@ -5817,11 +5858,11 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 	gateHead := r.installGateHead
 	r.installGateMu.Unlock()
 	if gateHead != "" {
-		status, statusErr := repo.Git("status", "--porcelain", "--untracked-files=normal")
+		clean, statusErr := installTreeClean(repo)
 		if statusErr != nil {
 			return fmt.Errorf("install: checking tree after gate: %w", statusErr)
 		}
-		if head != gateHead || strings.TrimSpace(status) != "" {
+		if head != gateHead || !clean {
 			return errors.New("install: the tree changed after the gate")
 		}
 	}
@@ -5952,7 +5993,13 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string)
 	rev := head
 	if buildErr == nil && hasRevision {
 		if modified, ok := installSetting(build, "vcs.modified"); ok && modified == "true" {
-			return installCandidate{}, fmt.Errorf("install %s: refusing uncommitted binary (revision %s)", name, shortRevision(revision))
+			allowed, err := installModifiedBuildAllowed(repo, head, revision)
+			if err != nil {
+				return installCandidate{}, fmt.Errorf("install %s: checking tree for modified binary: %w", name, err)
+			}
+			if !allowed {
+				return installCandidate{}, fmt.Errorf("install %s: refusing uncommitted binary (revision %s)", name, shortRevision(revision))
+			}
 		}
 		if revision != head {
 			return installCandidate{}, fmt.Errorf("install %s: binary revision %s does not match HEAD %s", name, shortRevision(revision), shortRevision(head))

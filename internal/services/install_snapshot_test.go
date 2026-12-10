@@ -77,8 +77,8 @@ tasks:
 		t.Fatal(err)
 	}
 	lines := strings.Fields(string(gotPaths))
-	if len(lines) != 2 || lines[0] != lines[1] || strings.Contains(lines[0], root) {
-		t.Fatalf("service build roots = %q, want the same checked clone", gotPaths)
+	if len(lines) != 2 || lines[0] != lines[1] || lines[0] != root {
+		t.Fatalf("service build roots = %q, want both builds in the main tree %s", gotPaths, root)
 	}
 	gotCount, err := os.ReadFile(count)
 	if err != nil || string(gotCount) != "x" {

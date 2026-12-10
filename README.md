@@ -1530,7 +1530,8 @@ dotenv_sets:                   # key lists several tasks and services share
   where `go install` puts binaries; `{install: paths, to: dir}` names
   another directory, absolute or starting with `~/`. A file is installed
   only from what is committed: a Go program's build info must say HEAD and
-  no uncommitted changes (so a stale build in `bin/` is refused too), and a
+  no uncommitted changes outside `docs/tasks` (so a stale build in `bin/` is
+  refused too), and a
   file without it needs a clean work tree. A Go binary without
   `vcs.revision` built in a linked worktree is refused because `go build`
   does not embed VCS metadata there; install it from the main worktree after
@@ -1540,13 +1541,14 @@ dotenv_sets:                   # key lists several tasks and services share
   its dependency graph that includes an install step does not use that cache;
   it prints `graft: <task>: cache ignored: install always runs the gate`.
   After the gate, graft checks that the build tree still has the same HEAD and
-  no uncommitted changes. If a step changed it, install fails with
+  no uncommitted changes outside `docs/tasks`; ticket journal edits there do
+  not stop the install. If a step changed it, install fails with
   `install: the tree changed after the gate` and leaves the installed files
   untouched.
 
-  When the main worktree has uncommitted changes, untracked files among
-  them, the task that has the install step and the dependencies and nested
-  tasks it needs run in a clean local clone of HEAD under the temporary
+  When the main worktree has uncommitted changes outside `docs/tasks`,
+  untracked files among them, the task that has the install step and the
+  dependencies and nested tasks it needs run in a clean local clone of HEAD under the temporary
   directory (its objects hard links, or copies on another file system: some
   35 MB and a tenth of a second for graft itself). Other tasks in the outer
   task's graph run in the main tree. The clone is shared by install tasks and

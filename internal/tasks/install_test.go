@@ -67,6 +67,37 @@ func TestInstallFreshnessSkipsBinaryWithoutVCSRevision(t *testing.T) {
 	}
 }
 
+func TestPrepareInstallAllowsOnlyJournalModifiedGoBinary(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds synthetic Go binaries")
+	}
+	root, _, _, head := snapshotProject(t, nil)
+	bin := filepath.Join(root, "bin", "tool")
+	build := func() {
+		t.Helper()
+		cmd := exec.Command("go", "build", "-buildvcs=true", "-o", bin, ".")
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("go build: %v\n%s", err, out)
+		}
+	}
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := t.TempDir()
+	writeFile(t, filepath.Join(root, "docs/tasks/PROJ-123.md"), "journal entry\n")
+	build()
+	if _, err := prepareInstall(context.Background(), repo, head, bin, to); err != nil {
+		t.Fatalf("journal-modified binary refused: %v", err)
+	}
+	writeFile(t, filepath.Join(root, "main.go"), "package main\n\nfunc main() { println(\"edited\") }\n")
+	build()
+	if _, err := prepareInstall(context.Background(), repo, head, bin, to); err == nil || !strings.Contains(err.Error(), "refusing uncommitted binary") {
+		t.Fatalf("source-modified binary error = %v, want refusal", err)
+	}
+}
+
 func TestHasInstallRevision(t *testing.T) {
 	for _, tc := range []struct {
 		revision string
