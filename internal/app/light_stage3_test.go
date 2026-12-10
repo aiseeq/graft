@@ -41,7 +41,7 @@ func TestLightPushWaitsAfterWarning(t *testing.T) {
 	old := pushSlowAfter
 	pushSlowAfter = 25 * time.Millisecond
 	t.Cleanup(func() { pushSlowAfter = old })
-	var stderr bytes.Buffer
+	var stderr safeAppBuffer
 	a := &App{Stderr: &stderr}
 	done := make(chan error, 1)
 	go func() { done <- a.gitPushWaiting(&gitx.Repo{Root: root}, "origin", "push") }()
@@ -109,7 +109,8 @@ func TestLightCommitWaitsForSlowPushAndFinishes(t *testing.T) {
 	old := pushSlowAfter
 	pushSlowAfter = 25 * time.Millisecond
 	t.Cleanup(func() { pushSlowAfter = old })
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr safeAppBuffer
 	app := &App{Dir: root, Stdout: &stdout, Stderr: &stderr, Command: "commit"}
 	done := make(chan error, 1)
 	go func() {

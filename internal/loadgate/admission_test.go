@@ -533,18 +533,21 @@ func TestAdmissionJournalRefusedBeforeMeasure(t *testing.T) {
 
 func TestAdmissionJournalRefusesAtDeadline(t *testing.T) {
 	fakeMachine(t)
+	// The context ends on the meter's third check rather than on a clock, so
+	// a slow machine (race detector, a busy host) cannot end it while the
+	// queue lock is still being taken, before any wait was journaled.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	oldFactory := pressureMeterFactory
 	pressureMeterFactory = func(string) machineMeter {
-		return &admissionMeter{verdicts: []pressure.Verdict{{
+		return &cancelingMeter{admissionMeter: admissionMeter{verdicts: []pressure.Verdict{{
 			Measure: pressure.Writeback, Value: 200, Limit: 64,
 			Load: pressure.Load{Runnable: 1, Threads: 22, DirtyMB: 200, DirtyLimitMB: 64},
-		}}}
+		}}}, cancel: cancel, after: 3}
 	}
 	defer func() { pressureMeterFactory = oldFactory }()
 	l := testLoad
 	l.Poll = time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
 	_, _, err := WaitWithSettle(ctx, "synthetic", "projectA:exec:go", nil, l, filepath.Join(t.TempDir(), "load.lock"), "", 0, 0, io.Discard, "")
 	if err == nil {
 		t.Fatal("wait passed its context deadline")
@@ -655,4 +658,18 @@ func TestAdmissionRecordGraftCPUZero(t *testing.T) {
 	if !bytes.Contains(raw, []byte(`"graft_cpu_s":0,`)) || !bytes.Contains(raw, []byte(`"graft_cpu_set":"`)) {
 		t.Fatalf("journal = %s; want graft_cpu_s 0 with its set", raw)
 	}
+}
+
+// cancelingMeter ends the wait's context on its after-th check.
+type cancelingMeter struct {
+	admissionMeter
+	cancel context.CancelFunc
+	after  int
+}
+
+func (m *cancelingMeter) Check(ctx context.Context, l pressure.Limits, kind string, priority bool) (pressure.Verdict, error) {
+	if m.index+1 >= m.after {
+		m.cancel()
+	}
+	return m.admissionMeter.Check(ctx, l, kind, priority)
 }
