@@ -202,3 +202,29 @@ func TestReadEndsWithinTheBudgetAndKeepsJiraAnswer(t *testing.T) {
 		t.Fatalf("err = %v; want Jira's 503 kept", err)
 	}
 }
+
+func TestReadKeepsJiraAnswerAcrossABrokenConnection(t *testing.T) {
+	shortRetries(t, 400*time.Millisecond)
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			// A fresh connection next: net/http itself repeats a GET that
+			// breaks on a reused one, and the loop would not see the break.
+			w.Header().Set("Connection", "close")
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+		case 2:
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		default:
+			<-r.Context().Done()
+		}
+	}))
+	defer srv.Close()
+	_, err := New(Credentials{BaseURL: srv.URL}).Myself(context.Background())
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("err = %v; want Jira's 503 kept past the broken connection", err)
+	}
+}

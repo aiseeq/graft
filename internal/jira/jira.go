@@ -492,8 +492,8 @@ func (c *Client) doQuery(ctx context.Context, method, path string, body any, wan
 		if err == nil {
 			return data, nil
 		}
-		// An attempt cut by the budget or the caller keeps Jira's earlier
-		// answer in the error.
+		// An attempt cut by the budget or the caller keeps Jira's last
+		// answer in the error, even when a broken connection came between.
 		if previous != nil && readCtx.Err() != nil {
 			return nil, errors.Join(previous, err)
 		}
@@ -508,7 +508,9 @@ func (c *Client) doQuery(ctx context.Context, method, path string, body any, wan
 		if time.Now().Add(wait).After(deadline) {
 			return nil, err
 		}
-		previous = err
+		if apiErr := (*APIError)(nil); errors.As(err, &apiErr) || previous == nil {
+			previous = err
+		}
 		timer := time.NewTimer(wait)
 		select {
 		case <-readCtx.Done():

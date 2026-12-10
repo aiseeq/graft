@@ -16,6 +16,10 @@ import (
 )
 
 const commitTicketHintTimeout = 3 * time.Second
+
+// commitHintGrace is how long past the deadline the hint waits for reads the
+// deadline has just cut.
+const commitHintGrace = 250 * time.Millisecond
 const commitTicketHintMaxKeys = 5
 
 type commitHintRead struct {
@@ -96,6 +100,15 @@ func readCommitHintBatch(ctx context.Context, client *jira.Client, keys []string
 		myself <- commitHintMyself{account: account, err: err}
 	}()
 
+	// A read cut by the deadline returns right after it with Jira's earlier
+	// answer; the batch waits that moment so the hint names the answer, not a
+	// timeout.
+	done := ctx.Done()
+	if deadline, ok := ctx.Deadline(); ok {
+		late, cancelLate := context.WithDeadline(context.WithoutCancel(ctx), deadline.Add(commitHintGrace))
+		defer cancelLate()
+		done = late.Done()
+	}
 	issues := make(map[string]commitHintRead, len(keys))
 	var me commitHintMyself
 	gotMyself := false
@@ -105,7 +118,7 @@ func readCommitHintBatch(ctx context.Context, client *jira.Client, keys []string
 			issues[read.key] = read
 		case me = <-myself:
 			gotMyself = true
-		case <-ctx.Done():
+		case <-done:
 			goto collectReady
 		}
 	}

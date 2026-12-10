@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -428,5 +429,24 @@ func TestNonReleaseParentHintsLoadVersionFilesOnlyWhenNeeded(t *testing.T) {
 				t.Fatalf("version comparison called %d times, want %d", calls, tc.want)
 			}
 		})
+	}
+}
+
+func TestCommitHintNamesJiraAnswerWhenTheRetryHangs(t *testing.T) {
+	var calls sync.Map
+	setupCommitHintJira(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := calls.LoadOrStore(r.URL.Path, new(atomic.Int32))
+		if n.(*atomic.Int32).Add(1) == 1 {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		// Every retry hangs past the hint deadline.
+		<-r.Context().Done()
+	}))
+	var stderr bytes.Buffer
+	a := &App{Stderr: &stderr, Stdout: io.Discard}
+	a.commitTicketHints(context.Background(), commitHintConfig(), "feat: PROJ-123 change", nil)
+	if !strings.Contains(stderr.String(), "PROJ-123 not checked in Jira: HTTP 503") {
+		t.Fatalf("hint = %q; want Jira's 503, not a timeout", stderr.String())
 	}
 }
