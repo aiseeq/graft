@@ -982,7 +982,9 @@ func TestLightMergeReadsJiraHintsBeforePushPath(t *testing.T) {
 	if err := s.push(); err != nil {
 		t.Fatalf("merge push after Jira reader failure: %v", err)
 	}
-	if calls != 2 || !strings.Contains(stderr.String(), "PROJ-123 not checked in Jira: HTTP 503") {
+	// A failing read is repeated within the hint deadline, then reported with
+	// Jira's own answer rather than as a timeout.
+	if calls < 3 || !strings.Contains(stderr.String(), "PROJ-123 not checked in Jira: HTTP 503") {
 		t.Fatalf("reader failure calls=%d, warning missing from %q", calls, stderr.String())
 	}
 }

@@ -496,7 +496,12 @@ func (c *Client) doQuery(ctx context.Context, method, path string, body any, wan
 			return nil, err
 		}
 		wait = max(wait, pause)
+		// A pause that would end past the budget or the caller's deadline is
+		// not started: the caller gets Jira's answer, not its own timeout.
 		if time.Now().Add(wait).After(deadline) {
+			return nil, err
+		}
+		if callerDeadline, ok := ctx.Deadline(); ok && time.Now().Add(wait).After(callerDeadline) {
 			return nil, err
 		}
 		timer := time.NewTimer(wait)

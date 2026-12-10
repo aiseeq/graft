@@ -125,10 +125,11 @@ func TestReadStopsWhenTheContextEnds(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	time.AfterFunc(50*time.Millisecond, cancel)
 	start := time.Now()
-	if _, err := New(Credentials{BaseURL: srv.URL}).Myself(ctx); err == nil || !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := New(Credentials{BaseURL: srv.URL}).Myself(ctx); err == nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
 	if time.Since(start) > 5*time.Second {
@@ -155,5 +156,21 @@ func TestReadRetriesABrokenConnection(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Errorf("%d requests, want 2", calls.Load())
+	}
+}
+
+func TestReadReturnsJiraAnswerBeforeTheCallerDeadline(t *testing.T) {
+	shortRetries(t, time.Minute)
+	readRetryPause, readRetryPauseMax = 400*time.Millisecond, 400*time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := New(Credentials{BaseURL: srv.URL}).Myself(ctx)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("err = %v, ctx = %v; want Jira's 503 before the caller deadline", err, ctx.Err())
 	}
 }
