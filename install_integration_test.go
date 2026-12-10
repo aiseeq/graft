@@ -809,9 +809,9 @@ func TestInstallStepRefusesLinkedWorktreeGoBinary(t *testing.T) {
 	}
 }
 
-// From a dirty tree the build runs in a clean clone of HEAD: its
-// GRAFT_VERSION is HEAD's tag, without -dirty.
-func TestInstallFromDirtyTreeStampsHeadVersion(t *testing.T) {
+// A tree dirty only in the ticket journal builds in place, where GRAFT_VERSION
+// includes the journal-only dirty marker.
+func TestInstallFromJournalDirtyTreeBuildsInPlace(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := tasksRepo(t, `tasks:
   build:
@@ -830,10 +830,10 @@ func TestInstallFromDirtyTreeStampsHeadVersion(t *testing.T) {
 	f.git("tag", "-a", "v1.0.0", "-m", "v1.0.0")
 	f.write("docs/tasks/x.md", "# PROJ-123\n- note\n")
 	out := f.mustGraft("install")
-	if !strings.Contains(out, "in a clean clone") {
-		t.Errorf("install did not build in a clean clone:\n%s", out)
+	if strings.Contains(out, "in a clean clone") {
+		t.Errorf("journal-only changes must build in place:\n%s", out)
 	}
-	if ran, err := exec.Command(filepath.Join(dest, "tool")).CombinedOutput(); err != nil || strings.TrimSpace(string(ran)) != "v1.0.0" {
-		t.Errorf("the installed binary's version is not HEAD's: %v %q", err, ran)
+	if ran, err := exec.Command(filepath.Join(dest, "tool")).CombinedOutput(); err != nil || strings.TrimSpace(string(ran)) != "v1.0.0-dirty" {
+		t.Errorf("the installed binary's version does not reflect journal-only dirt: %v %q", err, ran)
 	}
 }

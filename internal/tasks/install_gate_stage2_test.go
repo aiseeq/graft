@@ -101,8 +101,8 @@ tasks:
 		t.Fatal(err)
 	}
 	lines := strings.Fields(string(gotPaths))
-	if len(lines) != 2 || lines[0] != lines[1] || strings.Contains(lines[0], root) {
-		t.Fatalf("build roots = %q, want same checked clone", gotPaths)
+	if len(lines) != 2 || lines[0] != root || lines[1] != root {
+		t.Fatalf("build roots = %q, want the main tree for journal-only changes", gotPaths)
 	}
 	for _, dest := range []string{destA, destB} {
 		if _, err := os.Stat(filepath.Join(dest, "a")); dest == destA && err != nil {
@@ -118,6 +118,7 @@ func TestInstallGateDirtyCloneRefusesLocalReplaceOutsideRoot(t *testing.T) {
 	root, dest, tmp, _ := snapshotProject(t, map[string]string{"go.mod": "module example.org/projecta\n\ngo 1.22\n\nreplace example.com/m => ../outside\n"})
 	writeFile(t, filepath.Join(filepath.Dir(root), "outside/go.mod"), "module example.com/m\n\ngo 1.22\n")
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty\n")
+	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	out, err := runInstall(t, root)
 	if err == nil || !strings.Contains(err.Error(), "cannot be built in a clean clone") || !strings.Contains(err.Error(), "outside the repository") {
 		t.Fatalf("local replace refusal = %v\n%s", err, out)
@@ -161,7 +162,7 @@ func TestInstallGateCleanTreeRunsOnceBeforeInstall(t *testing.T) {
 	}
 }
 
-func TestInstallGateCleanThenDirtyRunsAgainInClone(t *testing.T) {
+func TestInstallGateCleanThenJournalDirtyRunsAgainInPlace(t *testing.T) {
 	base := t.TempDir()
 	count, paths := filepath.Join(base, "gate-count"), filepath.Join(base, "gate-paths")
 	configText := strings.Replace(installConfig, "version: {mode: none}", "version: {mode: none}\ngate: [{sh: \"printf x >> 'COUNT'; pwd >> 'PATHS'\"}]", 1)
@@ -195,8 +196,8 @@ func TestInstallGateCleanThenDirtyRunsAgainInClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Fields(string(got))
-	if len(lines) != 2 || lines[0] != root || lines[1] == root {
-		t.Fatalf("gate roots = %q, want main tree then clean clone", got)
+	if len(lines) != 2 || lines[0] != root || lines[1] != root {
+		t.Fatalf("gate roots = %q, want main tree for journal-only changes", got)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "tool-two")); err != nil {
 		t.Fatalf("second install did not run: %v", err)
@@ -619,6 +620,34 @@ func TestInstallGateRejectsTreeChangedAfterGate(t *testing.T) {
 	}
 }
 
+func TestInstallGateAllowsJournalWriteAfterGate(t *testing.T) {
+	t.Setenv(loadgate.ProcEnv, t.TempDir())
+	root, dest, _, head := snapshotProject(t, map[string]string{
+		".graft.yaml": withGate(installConfig, "printf '\\n- note\\n' >> docs/tasks/x.md"),
+	})
+	out, err := runInstall(t, root)
+	if err != nil {
+		t.Fatalf("install after journal write: %v\n%s", err, out)
+	}
+	if revision, modified := installedRevision(t, dest); revision != head || modified != "true" {
+		t.Errorf("installed revision %s modified %s, want %s true", revision, modified, head)
+	}
+}
+
+func TestInstallGateAllowsJournalRenameAfterGate(t *testing.T) {
+	t.Setenv(loadgate.ProcEnv, t.TempDir())
+	root, dest, _, head := snapshotProject(t, map[string]string{
+		".graft.yaml": withGate(installConfig, "mv docs/tasks/x.md docs/tasks/PROJ-123.md"),
+	})
+	out, err := runInstall(t, root)
+	if err != nil {
+		t.Fatalf("install after journal rename: %v\n%s", err, out)
+	}
+	if revision, modified := installedRevision(t, dest); revision != head || modified != "true" {
+		t.Errorf("installed revision %s modified %s, want %s true", revision, modified, head)
+	}
+}
+
 func TestInstallGateInCloneGetsHeadAsGateBase(t *testing.T) {
 	base := filepath.Join(t.TempDir(), "gate-base")
 	configText := strings.Replace(installConfig, "version: {mode: none}", "version: {mode: none}\ngate: [{sh: \"printf '%s' \\\"$GRAFT_GATE_BASE\\\" > 'OUTFILE'\"}]", 1)
@@ -629,6 +658,7 @@ func TestInstallGateInCloneGetsHeadAsGateBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty: install builds HEAD in a clone\n")
+	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	r := NewRunner(root, cfg, os.Stdout, os.Stderr)
 	defer r.Close()
 	if err := r.Run(context.Background(), "install", nil); err != nil {
