@@ -271,8 +271,8 @@ tasks:
 	gittest.Run(t, root, "add", "-A")
 	gittest.Run(t, root, "commit", "-q", "-m", "add submodule")
 	out, runErr := runInstall(t, root)
-	if runErr == nil || !strings.Contains(runErr.Error(), "submodules") {
-		t.Fatalf("install error = %v, want clone refusal naming submodules\n%s", runErr, out)
+	if runErr == nil || !strings.Contains(runErr.Error(), "tree changed after the gate") {
+		t.Fatalf("install error = %v, want the post-gate retry refusal\n%s", runErr, out)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
 		t.Fatalf("install wrote a binary despite clone refusal: %v", err)
