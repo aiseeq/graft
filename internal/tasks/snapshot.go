@@ -111,17 +111,30 @@ func (r *Runner) enterInstallSnapshot(ctx context.Context, name string, t *confi
 }
 
 func (r *Runner) enterInstallSnapshotContext(ctx context.Context, name string, t *config.Task, withinSnapshot bool) (leave func(error) error, err error) {
+	return r.enterInstallSnapshotContextAtHead(ctx, name, t, withinSnapshot, "")
+}
+
+// enterInstallSnapshotContextAtHead is also used by the post-build retry,
+// which must clone the gated commit even when the main tree has become clean.
+func (r *Runner) enterInstallSnapshotContextAtHead(ctx context.Context, name string, t *config.Task, withinSnapshot bool, requiredHead string) (leave func(error) error, err error) {
 	none := func(err error) error { return err }
 	inGate, _ := ctx.Value(inGateContextKey{}).(bool)
-	if withinSnapshot || inGate || !hasInstallStep(t) {
+	if requiredHead == "" && (withinSnapshot || inGate || !hasInstallStep(t)) {
 		return none, nil
 	}
 	r.installSnapshots.mu.Lock()
 	if r.snapshotHead != "" {
 		r.installSnapshots.mu.Unlock()
+		if requiredHead != "" {
+			return nil, errors.New("install: the tree changed after the gate")
+		}
 		return none, nil
 	}
 	if r.installSnapshots.snapshot != nil {
+		if requiredHead != "" {
+			r.installSnapshots.mu.Unlock()
+			return nil, errors.New("install: the tree changed after the gate")
+		}
 		return r.activateInstallSnapshot(name, r.installSnapshots.snapshot)
 	}
 	repo, err := r.repo()
@@ -136,16 +149,21 @@ func (r *Runner) enterInstallSnapshotContext(ctx context.Context, name string, t
 	}
 	if !hasHead {
 		r.installSnapshots.mu.Unlock()
+		if requiredHead != "" {
+			return nil, errors.New("install: the tree changed after the gate")
+		}
 		return none, nil
 	}
-	clean, err := repo.IsClean()
-	if err != nil {
-		r.installSnapshots.mu.Unlock()
-		return nil, fmt.Errorf("install: checking clean tree: %w", err)
-	}
-	if clean {
-		r.installSnapshots.mu.Unlock()
-		return none, nil
+	if requiredHead == "" {
+		clean, err := repo.IsClean()
+		if err != nil {
+			r.installSnapshots.mu.Unlock()
+			return nil, fmt.Errorf("install: checking clean tree: %w", err)
+		}
+		if clean {
+			r.installSnapshots.mu.Unlock()
+			return none, nil
+		}
 	}
 	head, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
@@ -153,6 +171,13 @@ func (r *Runner) enterInstallSnapshotContext(ctx context.Context, name string, t
 		return nil, fmt.Errorf("install: reading HEAD: %w", err)
 	}
 	head = strings.TrimSpace(head)
+	if requiredHead != "" {
+		if head != requiredHead {
+			r.installSnapshots.mu.Unlock()
+			return nil, errors.New("install: the tree changed after the gate")
+		}
+		head = requiredHead
+	}
 	why, err := noCloneReason(repo)
 	if err != nil {
 		r.installSnapshots.mu.Unlock()

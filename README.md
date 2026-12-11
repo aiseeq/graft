@@ -1542,7 +1542,9 @@ dotenv_sets:                   # key lists several tasks and services share
   After the gate, graft requires the same HEAD and a clean tree for the build
   it installs. If only `docs/tasks` changes after an in-place build, graft
   repeats that task's deps and steps once in a clean clone of the gated HEAD;
-  if a clean clone cannot be made, it refuses the install with the reason.
+  the retry runs only on this machine, even for a `heavy` task with
+  `remote_heavy`; if a clean clone cannot be made, it refuses the install
+  with the reason.
   Any other tree change after the gate refuses the install.
 
   When the main worktree has uncommitted changes, including untracked files,

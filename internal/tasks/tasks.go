@@ -109,8 +109,6 @@ type Runner struct {
 	InstallGate       func(context.Context) error
 	installGateRunMu  chan struct{}
 	installGateMu     sync.Mutex
-	installRetryMu    sync.Mutex
-	installRetry      bool
 	installGateResult map[string]error
 	installGateHead   string
 	installGateKey    string
@@ -2566,26 +2564,32 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		return err
 	}
 	defer func() { err = errors.Join(err, leave()) }()
-	r.installRetryMu.Lock()
-	r.installRetry = false
-	r.installRetryMu.Unlock()
 	err = r.runTaskSteps(ctx, name, args, t)
-	r.installRetryMu.Lock()
-	retryInstall := r.installRetry
-	r.installRetry = false
-	r.installRetryMu.Unlock()
-	if !retryInstall || r.snapshotHead != "" {
+	if !errors.Is(err, errRetryInstallInClone) || r.snapshotHead != "" {
 		return err
 	}
 	r.installGateMu.Lock()
 	gateHead := r.installGateHead
 	r.installGateMu.Unlock()
-	fmt.Fprintf(r.Stderr, "graft: %s: the ticket journal changed during the build; repeating deps and steps in a clean clone of HEAD %s\n", name, shortRevision(gateHead))
-	leaveClone, cloneErr := r.enterInstallSnapshotContext(ctx, name, t, false)
-	if cloneErr != nil {
-		return cloneErr
+	if gateHead == "" {
+		return errors.New("install: the tree changed after the gate")
 	}
-	defer func() { err = errors.Join(err, leaveClone(err)) }()
+	fmt.Fprintf(r.Stderr, "graft: %s: the ticket journal changed during the build; repeating deps and steps in a clean clone of HEAD %s\n", name, shortRevision(gateHead))
+	leaveClone, cloneErr := r.enterInstallSnapshotContextAtHead(ctx, name, t, false, gateHead)
+	if cloneErr != nil {
+		return errors.New("install: the tree changed after the gate")
+	}
+	defer func() { err = leaveClone(err) }()
+	restorePlacement, retryLeave, placeErr := r.enterInstallRetryHere(ctx, name, t)
+	if placeErr != nil {
+		return placeErr
+	}
+	if retryLeave != nil {
+		defer func() { err = errors.Join(err, retryLeave()) }()
+	}
+	if restorePlacement != nil {
+		defer restorePlacement()
+	}
 	cloneCtx := context.WithValue(ctx, installSnapshotContextKey{}, true)
 	cloneTask := r.task(name)
 	if err := r.RunDeps(cloneCtx, cloneTask.Deps); err != nil {
@@ -2593,6 +2597,24 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	}
 	r.done[name] = false
 	return r.runTaskSteps(cloneCtx, name, args, cloneTask)
+}
+
+// enterInstallRetryHere moves a retry away from remote_heavy, whose host
+// cannot see the clean clone created by this runner.
+func (r *Runner) enterInstallRetryHere(ctx context.Context, name string, t *config.Task) (restore func(), leave func() error, err error) {
+	if len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
+		return nil, nil, nil
+	}
+	f := r.frames[len(r.frames)-1]
+	wasRemote, wasHere := f.remote, f.here
+	f.remote, f.here = false, "install retry in a clean clone"
+	restore = func() { f.remote, f.here = wasRemote, wasHere }
+	leave, err = r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
+	if err != nil {
+		restore()
+		return nil, nil, err
+	}
+	return restore, leave, nil
 }
 
 var errRetryInstallInClone = errors.New("install: retry task in a clean clone")
@@ -3025,6 +3047,9 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 					continue
 				}
 			}
+		}
+		if errors.Is(err, errRetryInstallInClone) {
+			return err
 		}
 		if !t.KeepGoing || errors.Is(err, errHostWrote) {
 			if s.Task != "" {
@@ -5917,9 +5942,6 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 		}
 		if !clean || journalChanged {
 			if r.snapshotHead == "" && clean && journalChanged {
-				r.installRetryMu.Lock()
-				r.installRetry = true
-				r.installRetryMu.Unlock()
 				return errRetryInstallInClone
 			}
 			return errors.New("install: the tree changed after the gate")
