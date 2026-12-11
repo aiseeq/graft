@@ -128,25 +128,26 @@ func noClone(t *testing.T, root, tmp string) {
 	}
 }
 
-// Ticket journal changes do not make the build tree dirty for install.
-func TestInstallDirtyJournalBuildsInPlace(t *testing.T) {
+// A ticket journal written after the commit makes the tree dirty: install
+// builds HEAD in a clean clone and installs a binary of HEAD, not modified.
+func TestInstallDirtyJournalBuildsHeadInACleanClone(t *testing.T) {
 	root, dest, tmp, head := snapshotProject(t, nil)
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
 	out, err := runInstall(t, root)
 	if err != nil {
 		t.Fatalf("install: %v\n%s", err, out)
 	}
-	if strings.Contains(out, snapshotLine) {
-		t.Errorf("journal-only changes sent install to a clean clone:\n%s", out)
+	if !strings.Contains(out, "graft: install: "+snapshotLine+shortRevision(head)+" in a clean clone") {
+		t.Errorf("install did not say it builds HEAD in a clean clone:\n%s", out)
 	}
-	if revision, modified := installedRevision(t, dest); revision != head || modified != "true" {
-		t.Errorf("installed revision %s modified %s, want %s true", revision, modified, head)
+	if revision, modified := installedRevision(t, dest); revision != head || modified != "false" {
+		t.Errorf("installed revision %s modified %s, want %s false", revision, modified, head)
 	}
 	if got := gittest.Run(t, root, "status", "--porcelain"); got != "M docs/tasks/x.md" {
 		t.Errorf("the tree's own changes moved: %q", got)
 	}
-	if _, err := os.Stat(filepath.Join(root, "bin", "tool")); err != nil {
-		t.Errorf("the build did not run in the tree: %v", err)
+	if _, err := os.Stat(filepath.Join(root, "bin", "tool")); !os.IsNotExist(err) {
+		t.Errorf("the build ran in the tree, not in the clone: %v", err)
 	}
 	noClone(t, root, tmp)
 }
@@ -201,7 +202,6 @@ func TestInstallCleanCloneWithoutIgnoredInputFails(t *testing.T) {
 	})
 	writeFile(t, filepath.Join(root, "gen.txt"), "generated\n")
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	out, err := runInstall(t, root)
 	if err == nil {
 		t.Fatalf("install passed without the ignored input:\n%s", out)
@@ -250,7 +250,6 @@ func TestInstallSubmodulesRefuseCleanClone(t *testing.T) {
 		".gitmodules": "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib\n",
 	})
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	refusesCleanClone(t, root, dest, tmp, "it has submodules")
 }
 
@@ -266,7 +265,6 @@ func TestInstallSurvivesPruneOfTheRepository(t *testing.T) {
 `, 1),
 	})
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	out, err := runInstall(t, root)
 	if err != nil {
 		t.Fatalf("install: %v\n%s", err, out)
@@ -305,7 +303,6 @@ func TestInstallSweepsTheCloneOfADeadGraft(t *testing.T) {
 	}
 	defer live.Unlock()
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	if out, err := runInstall(t, root); err != nil {
 		t.Fatalf("install: %v\n%s", err, out)
 	}
@@ -340,7 +337,6 @@ func TestInstallCloneStepsStayHere(t *testing.T) {
 				t.Setenv(name, value)
 			}
 			writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-			writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 			var out bytes.Buffer
 			r := snapshotRunner(t, root, &out)
 			defer func() { _ = r.Close() }()
@@ -385,7 +381,6 @@ func TestInstallCloneStepsStayHere(t *testing.T) {
 func TestInstallSnapshotStatsKeepOriginalRepositoryIdentity(t *testing.T) {
 	root, _, _, _ := snapshotProject(t, nil)
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	var out bytes.Buffer
 	r := snapshotRunner(t, root, &out)
 	defer func() { _ = r.Close() }()
@@ -421,7 +416,6 @@ func TestInstallCloneLockOutlivesGraft(t *testing.T) {
 		".graft.yaml": installConfig + "  wait:\n    run:\n      - sh: 'echo started > ROOT.started; for f in /proc/self/fd/*; do readlink \"$f\"; done > ROOT.fds; echo graft-fds-complete >> ROOT.fds; exec sleep 60'\n",
 	})
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	var out bytes.Buffer
 	r := snapshotRunner(t, root, &out)
 	if _, err := r.enterInstallSnapshot(context.Background(), "install", r.Config.Tasks["install"]); err != nil {
@@ -502,7 +496,6 @@ func TestInstallCloneOnAnotherFileSystem(t *testing.T) {
 	t.Cleanup(func() { os.RemoveAll(tmp) })
 	t.Setenv("TMPDIR", tmp)
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	out, err := runInstall(t, root)
 	if err != nil {
 		t.Fatalf("install: %v\n%s", err, out)
@@ -519,7 +512,6 @@ func TestInstallLFSRefusesCleanClone(t *testing.T) {
 		"assets/.gitattributes": "*.bin filter=lfs diff=lfs merge=lfs -text\n",
 	})
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	refusesCleanClone(t, root, dest, tmp, "it has LFS files")
 }
 
@@ -532,7 +524,6 @@ func TestInstallShallowRefusesCleanClone(t *testing.T) {
 	root := filepath.Join(filepath.Dir(full), "shallow", "projectA")
 	gittest.Run(t, filepath.Dir(full), "clone", "-q", "--depth", "1", "file://"+full, root)
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	refusesCleanClone(t, root, dest, tmp, "the repository is shallow")
 }
 
@@ -542,7 +533,6 @@ func TestInstallSparseCheckoutRefusesCleanClone(t *testing.T) {
 	root, dest, tmp, _ := snapshotProject(t, nil)
 	gittest.Run(t, root, "config", "core.sparseCheckout", "true")
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	refusesCleanClone(t, root, dest, tmp, "the work tree is a sparse checkout")
 }
 
@@ -565,7 +555,6 @@ remote_heavy:
 `,
 	})
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	var out bytes.Buffer
 	r := snapshotRunner(t, root, &out)
 	err := r.Run(context.Background(), "all", nil)
@@ -596,7 +585,6 @@ func TestInstallCloneStatsNameTheTree(t *testing.T) {
 	root, dest, _, _ := snapshotProject(t, nil)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	var out bytes.Buffer
 	r := snapshotRunner(t, root, &out)
 	defer func() { _ = r.Close() }()

@@ -809,8 +809,9 @@ func TestInstallStepRefusesLinkedWorktreeGoBinary(t *testing.T) {
 	}
 }
 
-// A tree dirty only in the ticket journal builds in place and keeps HEAD's version.
-func TestInstallFromJournalDirtyTreeStampsCleanVersion(t *testing.T) {
+// From a dirty tree the build runs in a clean clone of HEAD: its
+// GRAFT_VERSION is HEAD's tag, without -dirty.
+func TestInstallFromDirtyTreeStampsHeadVersion(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := tasksRepo(t, `tasks:
   build:
@@ -829,34 +830,8 @@ func TestInstallFromJournalDirtyTreeStampsCleanVersion(t *testing.T) {
 	f.git("tag", "-a", "v1.0.0", "-m", "v1.0.0")
 	f.write("docs/tasks/x.md", "# PROJ-123\n- note\n")
 	out := f.mustGraft("install")
-	if strings.Contains(out, "in a clean clone") {
-		t.Errorf("journal-only changes must build in place:\n%s", out)
-	}
-	if ran, err := exec.Command(filepath.Join(dest, "tool")).CombinedOutput(); err != nil || strings.TrimSpace(string(ran)) != "v1.0.0" {
-		t.Errorf("journal-only dirt changed the installed version: %v %q", err, ran)
-	}
-}
-
-// A source tree dirty outside docs/tasks builds in a clean clone and stamps HEAD.
-func TestInstallFromDirtyTreeStampsHeadVersion(t *testing.T) {
-	dest := filepath.Join(t.TempDir(), "bin")
-	f := tasksRepo(t, `tasks:
-  build:
-    run: [[go, build, -ldflags, '-X main.version=${GRAFT_VERSION}', -o, bin/tool, .]]
-  install:
-    deps: [build]
-    run: [{install: bin/tool, to: `+yamlQuote(dest)+`}]
-`, map[string]string{
-		".gitignore": "bin/\n",
-		"go.mod":     "module example.com/tool\n\ngo 1.22\n",
-		"main.go":    "package main\n\nvar version string\n\nfunc main() { println(version) }\n",
-	})
-	f.mustPlainCommit("tool")
-	f.git("tag", "-a", "v1.0.0", "-m", "v1.0.0")
-	f.write("local.txt", "outside journal\n")
-	out := f.mustGraft("install")
 	if !strings.Contains(out, "in a clean clone") {
-		t.Errorf("dirty source tree did not build in a clean clone:\n%s", out)
+		t.Errorf("install did not build in a clean clone:\n%s", out)
 	}
 	if ran, err := exec.Command(filepath.Join(dest, "tool")).CombinedOutput(); err != nil || strings.TrimSpace(string(ran)) != "v1.0.0" {
 		t.Errorf("the installed binary's version is not HEAD's: %v %q", err, ran)
