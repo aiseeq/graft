@@ -453,10 +453,11 @@ func heavyHistoryCandidates(path string, cutoff time.Time, filter stats.Filter) 
 	selected := historyRecs[:0]
 	for i := range historyRecs {
 		rec := historyRecs[i]
-		match := filepath.Clean(rec.Project) == filepath.Clean(filter.Project)
-		if !match && commonErr == nil {
-			if repoCommon, err := gitCommonDir(rec.Project, map[string]string{}); err == nil {
-				match = filepath.Clean(repoCommon) == filepath.Clean(currentCommon)
+		match := false
+		if rec.Repo == "" || commonErr == nil {
+			match, err = heavyHistoryRecordMatchesProject(rec, filter.Project, currentCommon)
+			if err != nil {
+				return nil, err
 			}
 		}
 		if !match && commonErr != nil && declared[rec.Task] && len(reposByTask[rec.Task]) == 1 {
@@ -470,6 +471,23 @@ func heavyHistoryCandidates(path string, cutoff time.Time, filter stats.Filter) 
 		}
 	}
 	return selected, nil
+}
+
+// heavyHistoryRecordMatchesProject shares records by their recorded common Git
+// directory. Old records without Repo retain their historical path matching.
+func heavyHistoryRecordMatchesProject(record stats.Record, project, commonDir string) (bool, error) {
+	if record.Repo == "" {
+		return filepath.Clean(record.Project) == filepath.Clean(project), nil
+	}
+	recordedCommon, err := resolveStatsCommonDir(record.Repo, nil)
+	if err != nil {
+		return false, err
+	}
+	currentCommon, err := resolveStatsCommonDir(commonDir, nil)
+	if err != nil {
+		return false, err
+	}
+	return recordedCommon == currentCommon, nil
 }
 
 // heavyKey is a task of a repository: its history is shared by every

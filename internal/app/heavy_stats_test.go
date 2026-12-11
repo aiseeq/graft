@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,6 +33,29 @@ func appendTaskHistory(t *testing.T, path, repo, task string, values []float64) 
 			t.Fatal(err)
 		}
 	}
+}
+
+func heavyStatsGit(t *testing.T, root string) string {
+	t.Helper()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+	}
+	run("init", "-q", "-b", "main")
+	run("config", "user.email", "test@example.com")
+	run("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(root, "README"), []byte("test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "README")
+	run("commit", "-q", "-m", "initial")
+	return filepath.Join(root, ".git")
 }
 
 func TestHeavyMismatchReportUsesRunCountP90RecentAndMarkedThreshold(t *testing.T) {
@@ -345,6 +369,127 @@ func TestReview4SharedHistoryOtherWorktree(t *testing.T) {
 				t.Fatalf("shared history from projectA missing for projectB: want %q in %q", tc.want, got)
 			}
 		})
+	}
+}
+
+func TestHeavyHistoryUsesRecordedCommonDirAfterWorktreeRemoval(t *testing.T) {
+	root := t.TempDir()
+	repoRoot := filepath.Join(root, "repo")
+	repo := heavyStatsGit(t, repoRoot)
+	projectA, projectB := filepath.Join(root, "projectA"), filepath.Join(root, "projectB")
+	cmd := exec.Command("git", "-C", repoRoot, "worktree", "add", "-q", "--detach", projectA, "HEAD")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add projectA: %v\n%s", err, output)
+	}
+	cmd = exec.Command("git", "-C", repoRoot, "worktree", "add", "-q", "--detach", projectB, "HEAD")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add projectB: %v\n%s", err, output)
+	}
+	writeHeavyStatsConfig(t, projectB)
+	if err := os.RemoveAll(projectA); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "stats.jsonl")
+	now := time.Now()
+	for _, tc := range []struct {
+		task, want string
+		seconds    float64
+	}{{"build", "refused without --heavy", 12}, {"test", "marked under 8s: test", 1}} {
+		row, err := json.Marshal(stats.Record{Time: now, Kind: stats.KindTask, Project: projectA, Repo: repo, Task: tc.task, Top: tc.task})
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := file.Write(append(row, '\n')); err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for range 5 {
+			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+tc.task, stats.HeavySample{Time: now, OwnS: tc.seconds}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		selected, err := heavyHistoryCandidates(path, now.Add(-time.Hour), stats.Filter{Project: projectB})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(selected) == 0 {
+			t.Fatalf("deleted worktree history for %s was not selected via common Git dir", tc.task)
+		}
+		var out bytes.Buffer
+		if err := (&App{Stdout: &out}).heavyMismatchLines(nil, path, stats.Filter{Project: projectB}); err != nil {
+			t.Fatal(err)
+		}
+		if got := out.String(); !strings.Contains(got, tc.want) {
+			t.Fatalf("stats verdict differs from admission for %s history: want %q in %q", tc.task, tc.want, got)
+		}
+	}
+}
+
+func TestHeavyHistoryRejectsReusedProjectPathFromDifferentRepo(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "projectA")
+	repo := heavyStatsGit(t, filepath.Join(root, "current-repo"))
+	cmd := exec.Command("git", "-C", filepath.Dir(repo), "worktree", "add", "-q", "--detach", project, "HEAD")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add project: %v\n%s", err, output)
+	}
+	writeHeavyStatsConfig(t, project)
+	foreignRepo := heavyStatsGit(t, filepath.Join(root, "foreign-repo"))
+	path := filepath.Join(root, "stats.jsonl")
+	now := time.Now()
+	row, err := json.Marshal(stats.Record{Time: now, Kind: stats.KindTask, Project: project, Repo: foreignRepo, Task: "build", Top: "build"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(row, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if err := stats.AppendHeavySample(path, "task", foreignRepo+"\x00build", stats.HeavySample{Time: now, OwnS: 12}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := (&App{Stdout: &out}).heavyMismatchLines(nil, path, stats.Filter{Project: project}); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); strings.Contains(got, "refused without --heavy") {
+		t.Fatalf("foreign repository history leaked through reused path: %q", got)
+	}
+}
+
+func TestHeavyHistoryKeepsLegacyRecordAtMatchingPath(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	heavyStatsGit(t, project)
+	writeHeavyStatsConfig(t, project)
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	now := time.Now()
+	row, err := json.Marshal(stats.Record{Time: now, Kind: stats.KindTask, Project: project, Task: "build", Top: "build"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(row, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if err := stats.AppendHeavySample(path, "task", project+"\x00build", stats.HeavySample{Time: now, OwnS: 12}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selected, err := heavyHistoryCandidates(path, now.Add(-time.Hour), stats.Filter{Project: project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(selected) != 1 {
+		t.Fatalf("legacy history record at matching project path was dropped: %+v", selected)
 	}
 }
 
