@@ -101,8 +101,6 @@ type Runner struct {
 	cacheHitMu     sync.Mutex
 	gateCacheHit   bool
 	linkTreesMu    sync.Mutex
-	linkTreesFile  string
-	linkTreesEnv   string
 	linkTreesTemps []string
 	// stepStarted is a test hook called after cmd.Start has returned.
 	stepStarted func()

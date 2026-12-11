@@ -533,6 +533,13 @@ func (r *Runner) glintPackagesHere(t *config.Task) (string, error) {
 	if !runsGlint {
 		return "", nil
 	}
+	if r.remoteHeavy == nil || r.remoteHeavy.TreesEnv == "" {
+		path, err := r.linkOut()
+		if err != nil || path == "" {
+			return "", err
+		}
+		return "worktree.link links out of the work tree", nil
+	}
 	paths, err := r.linkOutTrees()
 	if err != nil {
 		return "worktree.link target cannot be carried to the host: " + err.Error(), nil
@@ -540,28 +547,118 @@ func (r *Runner) glintPackagesHere(t *config.Task) (string, error) {
 	if len(paths) == 0 {
 		return "", nil
 	}
-	if r.remoteHeavy != nil && r.remoteHeavy.TreesEnv != "" {
-		if err := r.writeLinkTreesFile(paths); err != nil {
-			return "worktree.link targets cannot be listed for the host: " + err.Error(), nil
-		}
-		return "", nil
+	if err := r.validateLinkTrees(paths, r.taskTreeList(t, r.remoteHeavy.TreesEnv)); err != nil {
+		return "worktree.link targets cannot be listed for the host: " + err.Error(), nil
 	}
-	return "worktree.link links out of the work tree, and glint on the host would not have it; set remote_heavy.trees_env to the environment variable used by run to carry those trees", nil
+	return "", nil
 }
 
-func (r *Runner) writeLinkTreesFile(targets []string) error {
-	name := r.remoteHeavy.TreesEnv
+func (r *Runner) taskTreeList(t *config.Task, name string) string {
+	if value, ok := t.Env[name]; ok {
+		if expanded, err := dotenv.Expand(value, r.lookup); err == nil {
+			return expanded
+		}
+	}
+	for _, key := range t.Keys {
+		if key.Name == name {
+			if values, err := KeyValues(r.lookup, []config.DotEnvKey{key}); err == nil && len(values) > 0 {
+				_, value, _ := strings.Cut(values[0], "=")
+				return value
+			}
+		}
+	}
+	return os.Getenv(name)
+}
+
+func (r *Runner) validateLinkTrees(targets []string, listFile string) error {
+	paths := make([]string, 0, len(targets)+8)
+	if strings.TrimSpace(listFile) != "" {
+		data, err := os.ReadFile(strings.TrimSpace(listFile))
+		if err != nil {
+			return fmt.Errorf("reading caller list %s: %w", listFile, err)
+		}
+		paths = append(paths, strings.Split(string(data), "\n")...)
+	}
+	paths = append(paths, targets...)
+	root, err := filepath.EvalSymlinks(r.Root)
+	if err != nil {
+		return fmt.Errorf("resolving work tree: %w", err)
+	}
+	seen := map[string]bool{}
+	clean := make([]string, 0, len(paths))
+	for i, line := range paths {
+		path, err := validateTreeEntry(line, i+1, root, seen)
+		if err != nil {
+			return err
+		}
+		if path == "" {
+			continue
+		}
+		clean = append(clean, path)
+		if len(clean) > 64 {
+			return fmt.Errorf("line %d: more than 64 entries", i+1)
+		}
+	}
+	for i, a := range clean {
+		for _, b := range clean[i+1:] {
+			if treePathsOverlap(a, b) {
+				return fmt.Errorf("entries are nested: %s and %s", a, b)
+			}
+		}
+	}
+	return nil
+}
+
+func validateTreeEntry(line string, number int, root string, seen map[string]bool) (string, error) {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return "", nil
+	}
+	if strings.HasPrefix(line, "~") || !filepath.IsAbs(line) {
+		return "", fmt.Errorf("line %d: requires an absolute path without ~: %q", number, line)
+	}
+	path := filepath.Clean(line)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", fmt.Errorf("line %d %s: %w", number, path, err)
+	}
+	if !info.IsDir() && !info.Mode().IsRegular() {
+		return "", fmt.Errorf("line %d %s: requires a directory or regular file", number, path)
+	}
+	if seen[path] {
+		return "", fmt.Errorf("line %d: duplicate %s", number, path)
+	}
+	seen[path] = true
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return "", fmt.Errorf("checking line %d against work tree: %w", number, err)
+	}
+	if rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("line %d %s intersects the work tree", number, path)
+	}
+	if treePathsOverlap(root, path) {
+		return "", fmt.Errorf("line %d %s intersects the work tree", number, path)
+	}
+	return path, nil
+}
+
+func treePathsOverlap(a, b string) bool {
+	within := func(root, path string) bool {
+		rel, err := filepath.Rel(root, path)
+		return err == nil && (rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
+	}
+	return within(a, b) || within(b, a)
+}
+
+func (r *Runner) writeLinkTreesFile(targets []string, callerList string) (string, error) {
 	r.linkTreesMu.Lock()
 	defer r.linkTreesMu.Unlock()
-	if r.linkTreesFile != "" && r.linkTreesEnv == name {
-		return nil
-	}
 	lines := make([]string, 0)
 	seen := map[string]bool{}
-	if current, ok := os.LookupEnv(name); ok && current != "" {
+	if current := strings.TrimSpace(callerList); current != "" {
 		data, err := os.ReadFile(current)
 		if err != nil {
-			return fmt.Errorf("reading %s list %s: %w", name, current, err)
+			return "", fmt.Errorf("reading caller list %s: %w", current, err)
 		}
 		for _, line := range strings.Split(string(data), "\n") {
 			line = strings.TrimSpace(line)
@@ -579,24 +676,17 @@ func (r *Runner) writeLinkTreesFile(targets []string) error {
 	}
 	dir, err := os.MkdirTemp("", "graft-run-trees-")
 	if err != nil {
-		return fmt.Errorf("creating remote tree list directory: %w", err)
+		return "", fmt.Errorf("creating remote tree list directory: %w", err)
 	}
 	file := filepath.Join(dir, "trees.txt")
 	if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		if cleanupErr := os.RemoveAll(dir); cleanupErr != nil {
 			err = errors.Join(err, fmt.Errorf("removing incomplete remote tree list: %w", cleanupErr))
 		}
-		return fmt.Errorf("writing remote tree list: %w", err)
+		return "", fmt.Errorf("writing remote tree list: %w", err)
 	}
-	r.linkTreesFile, r.linkTreesEnv = file, name
 	r.linkTreesTemps = append(r.linkTreesTemps, dir)
-	return nil
-}
-
-func (r *Runner) linkTreesEnvFile() string {
-	r.linkTreesMu.Lock()
-	defer r.linkTreesMu.Unlock()
-	return r.linkTreesFile
+	return file, nil
 }
 
 func (r *Runner) cleanupLinkTreesFiles() error {
@@ -609,7 +699,6 @@ func (r *Runner) cleanupLinkTreesFiles() error {
 		}
 	}
 	r.linkTreesTemps = nil
-	r.linkTreesFile, r.linkTreesEnv = "", ""
 	return errors.Join(errs...)
 }
 
@@ -668,13 +757,73 @@ func (r *Runner) linkOutTrees() ([]string, error) {
 			if !info.IsDir() && !info.Mode().IsRegular() {
 				return nil, fmt.Errorf("worktree.link %s target is not a file or directory", path)
 			}
-			if !seen[target] {
-				seen[target] = true
-				targets = append(targets, target)
+			chain, err := linkTargetChain(linkPath)
+			if err != nil {
+				return nil, fmt.Errorf("resolving worktree.link %s chain: %w", path, err)
+			}
+			for _, tree := range append(chain, target) {
+				tree, err = filepath.Abs(tree)
+				if err != nil {
+					return nil, fmt.Errorf("resolving worktree.link target %s: %w", tree, err)
+				}
+				if !seen[tree] {
+					seen[tree] = true
+					targets = append(targets, tree)
+				}
 			}
 		}
 	}
 	return targets, nil
+}
+
+func linkTargetChain(link string) ([]string, error) {
+	info, err := os.Lstat(link)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("examining worktree.link %s: %w", link, err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return nil, nil
+	}
+	value, err := os.Readlink(link)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", link, err)
+	}
+	if !filepath.IsAbs(value) {
+		value = filepath.Join(filepath.Dir(link), value)
+	}
+	current, err := filepath.Abs(value)
+	if err != nil {
+		return nil, fmt.Errorf("resolving %s: %w", value, err)
+	}
+	var chain []string
+	for range 64 {
+		chain = append(chain, current)
+		info, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("resolving symlink target %s: %w", current, err)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("examining symlink target %s: %w", current, err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return chain, nil
+		}
+		value, err := os.Readlink(current)
+		if err != nil {
+			return nil, fmt.Errorf("reading %s: %w", current, err)
+		}
+		if !filepath.IsAbs(value) {
+			value = filepath.Join(filepath.Dir(current), value)
+		}
+		current, err = filepath.Abs(value)
+		if err != nil {
+			return nil, fmt.Errorf("resolving %s: %w", value, err)
+		}
+	}
+	return nil, errors.New("symlink chain exceeds 64 links")
 }
 
 // linkOut is the first path of worktree.link that links out of the work
@@ -713,11 +862,27 @@ func linksOutOf(root, path string) (bool, error) {
 		return false, fmt.Errorf("reading the link: %w", err)
 	}
 	if filepath.IsAbs(target) {
-		return true, nil
+		resolved, err := filepath.EvalSymlinks(target)
+		if err != nil {
+			return errors.Is(err, os.ErrNotExist), linkResolutionError(target, err)
+		}
+		root = filepath.Clean(root)
+		rel, err := filepath.Rel(root, resolved)
+		if err != nil {
+			return false, fmt.Errorf("checking the link target: %w", err)
+		}
+		return rel != "." && (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))), nil
 	}
 	root = filepath.Clean(root)
 	target = filepath.Join(filepath.Dir(path), target)
 	return target != root && !strings.HasPrefix(target, root+string(filepath.Separator)), nil
+}
+
+func linkResolutionError(target string, err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return fmt.Errorf("resolving absolute link target %s: %w", target, err)
 }
 
 // taskStaysHere is why the task's own settings keep it on this machine, ""
@@ -857,6 +1022,18 @@ const remoteStopGrace = 30 * time.Second
 // cancelled step is asked to stop first: killed, run could not clear the
 // host.
 func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, vars map[string]string, threads string) *exec.Cmd {
+	linkTreesFile := ""
+	linkTreesName := ""
+	if file, name, err := r.remoteLinkTrees(cmd, t, vars); err != nil {
+		fmt.Fprintf(r.Stderr, "graft: preparing remote worktree.link trees: %v\n", err)
+	} else {
+		linkTreesFile, linkTreesName = file, name
+	}
+	hostVars := vars
+	if linkTreesName != "" {
+		hostVars = maps.Clone(vars)
+		delete(hostVars, linkTreesName)
+	}
 	words := make([]string, 0, len(r.remoteHeavy.Run)+len(vars)+len(cmd.Args)+4)
 	for _, w := range r.remoteHeavy.Run {
 		words = append(words, strings.ReplaceAll(w, config.RootPlaceholder, r.Root))
@@ -868,14 +1045,14 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	// GOFLAGS goes as the task's, else the caller's (an empty one of the
 	// task is none, as go has it), -p included: graft adds none, the host's
 	// threads come as GOMAXPROCS. None sent, the host's go env file holds.
-	flags, ownFlags := vars[goFlagsEnv]
+	flags, ownFlags := hostVars[goFlagsEnv]
 	if !ownFlags || strings.TrimSpace(flags) == "" {
 		flags = os.Getenv(goFlagsEnv)
 	}
-	words = appendPassedEnv(words, vars, r.wrapsHostWrites(t) || r.wrapsHostGit(t), r.remoteHeavy.Host)
-	for _, k := range slices.Sorted(maps.Keys(vars)) {
+	words = appendPassedEnv(words, hostVars, r.wrapsHostWrites(t) || r.wrapsHostGit(t), r.remoteHeavy.Host)
+	for _, k := range slices.Sorted(maps.Keys(hostVars)) {
 		if k != goFlagsEnv {
-			words = append(words, k+"="+vars[k])
+			words = append(words, k+"="+hostVars[k])
 		}
 	}
 	if flags != "" {
@@ -891,8 +1068,8 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	words = append(words, HeavyOriginEnv+"=host")
 	remote := r.hostCommand(ctx, words, cmd, t)
 	remote.Dir, remote.Env = r.Root, cmd.Env
-	if treesFile := r.linkTreesEnvFile(); r.remoteHeavy.TreesEnv != "" && treesFile != "" {
-		remote.Env = envWith(remote.Env, r.remoteHeavy.TreesEnv, treesFile)
+	if linkTreesName != "" {
+		remote.Env = envWith(remote.Env, linkTreesName, linkTreesFile)
 	}
 	if r.runNamesRoot() {
 		remote.Dir = cmd.Dir
@@ -901,6 +1078,31 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		fmt.Fprintf(r.Stderr, "graft: stopping %s on %s: %v\n", strings.Join(cmd.Args, " "), r.remoteHeavy.Host, err)
 	})
 	return remote
+}
+
+func (r *Runner) remoteLinkTrees(cmd *exec.Cmd, t *config.Task, vars map[string]string) (string, string, error) {
+	if r.remoteHeavy == nil || r.remoteHeavy.TreesEnv == "" || !glintCheckNoOutput(cmd.Args, nil) {
+		return "", "", nil
+	}
+	targets, err := r.linkOutTrees()
+	if err != nil {
+		return "", "", err
+	}
+	if len(targets) == 0 {
+		return "", "", nil
+	}
+	list := r.taskTreeList(t, r.remoteHeavy.TreesEnv)
+	if value, ok := vars[r.remoteHeavy.TreesEnv]; ok {
+		list = value
+	}
+	if err := r.validateLinkTrees(targets, list); err != nil {
+		return "", "", err
+	}
+	file, err := r.writeLinkTreesFile(targets, list)
+	if err != nil {
+		return "", "", err
+	}
+	return file, r.remoteHeavy.TreesEnv, nil
 }
 
 // hostOf is the host the frame's steps run on, "" for this machine.

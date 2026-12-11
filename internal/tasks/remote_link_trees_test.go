@@ -28,7 +28,8 @@ func TestGlintLinkTreesArePassedToRemoteRun(t *testing.T) {
 		}
 	}
 	ownList := filepath.Join(t.TempDir(), "own-trees")
-	if err := os.WriteFile(ownList, []byte("/already/shared\n"), 0o600); err != nil {
+	shared := t.TempDir()
+	if err := os.WriteFile(ownList, []byte(shared+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	outputEnv, outputList := filepath.Join(t.TempDir(), "env"), filepath.Join(t.TempDir(), "list")
@@ -67,9 +68,223 @@ func TestGlintLinkTreesArePassedToRemoteRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "/already/shared\n" + targetDir + "\n" + targetFile + "\n"
+	want := shared + "\n" + targetDir + "\n" + targetFile + "\n"
 	if string(got) != want {
 		t.Fatalf("tree list = %q, want %q", got, want)
+	}
+}
+
+func TestGlintLinkTreesRejectIntermediateAliases(t *testing.T) {
+	p := newPCFirst(t)
+	final := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(final, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(alias, filepath.Join(p.root, "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	rh := &config.RemoteHeavy{TreesEnv: "WORKER_PC_TREES"}
+	cfg := &config.Config{RemoteHeavy: rh, Worktree: config.Worktree{Link: []config.WorktreeLink{{Paths: []string{"node_modules"}}}}}
+	r := p.runner(cfg, nil, nil)
+	r.remoteHeavy = rh
+	why, err := r.glintPackagesHere(&config.Task{Run: []config.Step{{Argv: []string{"glint", "check", "."}}}})
+	if err != nil || why == "" || !strings.Contains(why, "regular file") {
+		t.Fatalf("symlink chain placement = %q, %v; want worker pc boundary rejection", why, err)
+	}
+}
+
+func TestGlintAbsoluteLinkIntoTreeKeepsLegacyPlacement(t *testing.T) {
+	p := newPCFirst(t)
+	target := filepath.Join(p.root, "inside")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(p.root, "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	rh := &config.RemoteHeavy{Host: "hostA"}
+	cfg := &config.Config{RemoteHeavy: rh, Worktree: config.Worktree{Link: []config.WorktreeLink{{Paths: []string{"node_modules"}}}}}
+	r := p.runner(cfg, nil, nil)
+	r.remoteHeavy = rh
+	why, err := r.glintPackagesHere(&config.Task{Run: []config.Step{{Argv: []string{"glint", "check", "."}}}})
+	if err != nil || why != "" {
+		t.Fatalf("legacy placement = %q, %v", why, err)
+	}
+}
+
+func TestGlintLinkTreesRejectWorkerPCInvalidLists(t *testing.T) {
+	p := newPCFirst(t)
+	parent := filepath.Join(t.TempDir(), "parent")
+	child := filepath.Join(parent, "nested")
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(child, filepath.Join(p.root, "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	rh := &config.RemoteHeavy{Host: "hostA", TreesEnv: "WORKER_PC_TREES"}
+	cfg := &config.Config{RemoteHeavy: rh, Worktree: config.Worktree{Link: []config.WorktreeLink{{Paths: []string{"node_modules"}}}}}
+	r := p.runner(cfg, nil, nil)
+	r.remoteHeavy = rh
+	list := filepath.Join(t.TempDir(), "trees")
+	cases := []struct{ name, body string }{
+		{"nested", parent + "\n"},
+		{"missing", filepath.Join(t.TempDir(), "missing") + "\n"},
+		{"relative", "relative\n"},
+		{"overlap root", p.root + "\n"},
+	}
+	var tooMany []string
+	for range 65 {
+		tooMany = append(tooMany, t.TempDir())
+	}
+	cases = append(cases, struct{ name, body string }{"over 64 entries", strings.Join(tooMany, "\n")})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(list, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("WORKER_PC_TREES", list)
+			task := &config.Task{Run: []config.Step{{Argv: []string{"glint", "check", "."}}}}
+			why, err := r.stayHere(task, p.root, false)
+			if err != nil || why == "" {
+				t.Fatalf("invalid worker pc list would be sent to host: stayHere = %q, %v", why, err)
+			}
+			if tc.name == "nested" && !strings.Contains(why, "entries are nested") {
+				t.Fatalf("nested worker pc entries were not rejected as nested: %q", why)
+			}
+		})
+	}
+}
+
+func TestGlintLinkTreesRefreshesChangedTargets(t *testing.T) {
+	p := newPCFirst(t)
+	first, second := t.TempDir(), t.TempDir()
+	link := filepath.Join(p.root, "node_modules")
+	if err := os.Symlink(first, link); err != nil {
+		t.Fatal(err)
+	}
+	rh := &config.RemoteHeavy{Host: "hostA", TreesEnv: "WORKER_PC_TREES"}
+	cfg := &config.Config{RemoteHeavy: rh, Worktree: config.Worktree{Link: []config.WorktreeLink{{Paths: []string{"node_modules"}}}}}
+	r := p.runner(cfg, nil, nil)
+	r.remoteHeavy = rh
+	task := &config.Task{Run: []config.Step{{Argv: []string{"glint", "check", "."}}}}
+	readTargets := func() string {
+		t.Helper()
+		cmd := exec.Command("glint", "check", ".")
+		file, _, err := r.remoteLinkTrees(cmd, task, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if got := readTargets(); !strings.Contains(got, first+"\n") {
+		t.Fatalf("first target missing from list: %q", got)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(second, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := readTargets(); !strings.Contains(got, second+"\n") || strings.Contains(got, first+"\n") {
+		t.Fatalf("updated targets = %q; want only %s", got, second)
+	}
+	if err := r.cleanupLinkTreesFiles(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGlintLinkTreesPlacementUsesTaskEnvironment(t *testing.T) {
+	p := newPCFirst(t)
+	if err := os.Symlink(t.TempDir(), filepath.Join(p.root, "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	rh := &config.RemoteHeavy{Host: "hostA", TreesEnv: "WORKER_PC_TREES"}
+	cfg := &config.Config{RemoteHeavy: rh, Worktree: config.Worktree{Link: []config.WorktreeLink{{Paths: []string{"node_modules"}}}}}
+	r := p.runner(cfg, nil, nil)
+	r.remoteHeavy = rh
+	valid := filepath.Join(t.TempDir(), "valid")
+	if err := os.WriteFile(valid, []byte(t.TempDir()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	invalid := filepath.Join(t.TempDir(), "invalid")
+	if err := os.WriteFile(invalid, []byte("relative\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WORKER_PC_TREES", valid)
+	task := &config.Task{
+		Env: map[string]string{"WORKER_PC_TREES": invalid},
+		Run: []config.Step{{Argv: []string{"glint", "check", "."}}},
+	}
+	why, err := r.stayHere(task, p.root, false)
+	if err != nil || why == "" {
+		t.Fatalf("task's invalid list was ignored in favor of process environment: %q, %v", why, err)
+	}
+}
+
+func TestRemoteTreesEnvIsTaskScopedAndTaskValueStaysLocal(t *testing.T) {
+	p := newPCFirst(t)
+	target := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(p.root, "node_modules")); err != nil {
+		t.Fatal(err)
+	}
+	rh := &config.RemoteHeavy{Host: "hostA", Run: []string{"true"}, TreesEnv: "WORKER_PC_TREES"}
+	cfg := &config.Config{RemoteHeavy: rh, Worktree: config.Worktree{Link: []config.WorktreeLink{{Paths: []string{"node_modules"}}}}}
+	r := p.runner(cfg, nil, nil)
+	r.remoteHeavy = rh
+	own := filepath.Join(t.TempDir(), "own")
+	shared := t.TempDir()
+	if err := os.WriteFile(own, []byte(shared+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	task := &config.Task{Env: map[string]string{"WORKER_PC_TREES": own}, Run: []config.Step{{Argv: []string{"glint", "check", "."}}}}
+	if why, err := r.glintPackagesHere(task); err != nil || why != "" {
+		t.Fatalf("placement: %q %v", why, err)
+	}
+	cmd := exec.Command("glint", "check", ".")
+	cmd.Env = os.Environ()
+	remote := r.remoteCmd(context.Background(), cmd, task, map[string]string{"WORKER_PC_TREES": own}, "")
+	var generated string
+	for _, env := range remote.Env {
+		if name, value, ok := strings.Cut(env, "="); ok && name == "WORKER_PC_TREES" {
+			generated = value
+		}
+	}
+	if generated == "" || generated == own {
+		t.Fatalf("run list = %q, want a generated task list", generated)
+	}
+	data, err := os.ReadFile(generated)
+	if err != nil || !strings.Contains(string(data), shared+"\n") || !strings.Contains(string(data), target+"\n") {
+		t.Fatalf("generated list %q = %q, %v; want caller and link targets", generated, data, err)
+	}
+	for _, arg := range remote.Args {
+		if arg == "WORKER_PC_TREES="+own {
+			t.Fatalf("local list path passed to host: %v", remote.Args)
+		}
+	}
+	other := &config.Task{}
+	remote = r.remoteCmd(context.Background(), exec.Command("true"), other, nil, "")
+	for _, env := range remote.Env {
+		if strings.HasPrefix(env, "WORKER_PC_TREES=") && env != "WORKER_PC_TREES=" {
+			t.Fatalf("unrelated task receives generated list: %v", remote.Env)
+		}
+	}
+	var dirs []string
+	for _, dir := range r.linkTreesTemps {
+		dirs = append(dirs, dir)
+	}
+	if err := r.cleanupLinkTreesFiles(); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range dirs {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("temporary list directory remains: %s", dir)
+		}
 	}
 }
 
@@ -83,8 +298,8 @@ func TestGlintLinkTreesRequireTreesEnv(t *testing.T) {
 	r := p.runner(cfg, nil, nil)
 	r.remoteHeavy = rh
 	why, err := r.glintPackagesHere(&config.Task{Run: []config.Step{{Argv: []string{"glint", "check", "./..."}}}})
-	if err != nil || !strings.Contains(why, "remote_heavy.trees_env") {
-		t.Fatalf("glintPackagesHere = %q, %v; want trees_env explanation", why, err)
+	if err != nil || why != "worktree.link links out of the work tree" {
+		t.Fatalf("glintPackagesHere = %q, %v; want legacy stay reason", why, err)
 	}
 }
 
