@@ -533,11 +533,148 @@ func (r *Runner) glintPackagesHere(t *config.Task) (string, error) {
 	if !runsGlint {
 		return "", nil
 	}
-	path, err := r.linkOut()
-	if err != nil || path == "" {
-		return "", err
+	paths, err := r.linkOutTrees()
+	if err != nil {
+		return "worktree.link target cannot be carried to the host: " + err.Error(), nil
 	}
-	return path + " links out of the work tree, and glint on the host would not have it", nil
+	if len(paths) == 0 {
+		return "", nil
+	}
+	if r.remoteHeavy != nil && r.remoteHeavy.TreesEnv != "" {
+		if err := r.writeLinkTreesFile(paths); err != nil {
+			return "worktree.link targets cannot be listed for the host: " + err.Error(), nil
+		}
+		return "", nil
+	}
+	return "worktree.link links out of the work tree, and glint on the host would not have it; set remote_heavy.trees_env to the environment variable used by run to carry those trees", nil
+}
+
+func (r *Runner) writeLinkTreesFile(targets []string) error {
+	name := r.remoteHeavy.TreesEnv
+	r.linkTreesMu.Lock()
+	defer r.linkTreesMu.Unlock()
+	if r.linkTreesFile != "" && r.linkTreesEnv == name {
+		return nil
+	}
+	lines := make([]string, 0)
+	seen := map[string]bool{}
+	if current, ok := os.LookupEnv(name); ok && current != "" {
+		data, err := os.ReadFile(current)
+		if err != nil {
+			return fmt.Errorf("reading %s list %s: %w", name, current, err)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" && !seen[line] {
+				seen[line] = true
+				lines = append(lines, line)
+			}
+		}
+	}
+	for _, target := range targets {
+		if !seen[target] {
+			seen[target] = true
+			lines = append(lines, target)
+		}
+	}
+	dir, err := os.MkdirTemp("", "graft-run-trees-")
+	if err != nil {
+		return fmt.Errorf("creating remote tree list directory: %w", err)
+	}
+	file := filepath.Join(dir, "trees.txt")
+	if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		if cleanupErr := os.RemoveAll(dir); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("removing incomplete remote tree list: %w", cleanupErr))
+		}
+		return fmt.Errorf("writing remote tree list: %w", err)
+	}
+	r.linkTreesFile, r.linkTreesEnv = file, name
+	r.linkTreesTemps = append(r.linkTreesTemps, dir)
+	return nil
+}
+
+func (r *Runner) linkTreesEnvFile() string {
+	r.linkTreesMu.Lock()
+	defer r.linkTreesMu.Unlock()
+	return r.linkTreesFile
+}
+
+func (r *Runner) cleanupLinkTreesFiles() error {
+	r.linkTreesMu.Lock()
+	defer r.linkTreesMu.Unlock()
+	var errs []error
+	for _, dir := range r.linkTreesTemps {
+		if err := os.RemoveAll(dir); err != nil {
+			errs = append(errs, fmt.Errorf("removing remote tree list directory %s: %w", dir, err))
+		}
+	}
+	r.linkTreesTemps = nil
+	r.linkTreesFile, r.linkTreesEnv = "", ""
+	return errors.Join(errs...)
+}
+
+func envWith(env []string, name, value string) []string {
+	result := make([]string, 0, len(env)+1)
+	prefix := name + "="
+	for _, item := range env {
+		if !strings.HasPrefix(item, prefix) {
+			result = append(result, item)
+		}
+	}
+	return append(result, prefix+value)
+}
+
+// linkOutTrees resolves every existing file or directory targeted by a
+// worktree.link path outside the work tree.
+func (r *Runner) linkOutTrees() ([]string, error) {
+	var targets []string
+	seen := map[string]bool{}
+	root, err := filepath.EvalSymlinks(r.Root)
+	if err != nil {
+		return nil, fmt.Errorf("resolving work tree: %w", err)
+	}
+	for _, group := range r.Config.Worktree.Link {
+		for _, path := range group.Paths {
+			linkPath := filepath.Join(r.Root, filepath.FromSlash(path))
+			info, err := os.Lstat(linkPath)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("examining worktree.link %s: %w", path, err)
+			}
+			if info.Mode()&os.ModeSymlink == 0 {
+				continue
+			}
+			target, err := filepath.EvalSymlinks(linkPath)
+			if err != nil {
+				return nil, fmt.Errorf("resolving worktree.link %s: %w", path, err)
+			}
+			rel, err := filepath.Rel(root, target)
+			if err != nil {
+				return nil, fmt.Errorf("checking worktree.link %s target: %w", path, err)
+			}
+			if rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			target, err = filepath.Abs(target)
+			if err != nil {
+				return nil, fmt.Errorf("resolving worktree.link %s: %w", path, err)
+			}
+			info, err = os.Stat(target)
+			if err != nil {
+				return nil, fmt.Errorf("checking worktree.link %s target: %w", path, err)
+			}
+			if !info.IsDir() && !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("worktree.link %s target is not a file or directory", path)
+			}
+			if !seen[target] {
+				seen[target] = true
+				targets = append(targets, target)
+			}
+		}
+	}
+	return targets, nil
 }
 
 // linkOut is the first path of worktree.link that links out of the work
@@ -754,6 +891,9 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	words = append(words, HeavyOriginEnv+"=host")
 	remote := r.hostCommand(ctx, words, cmd, t)
 	remote.Dir, remote.Env = r.Root, cmd.Env
+	if treesFile := r.linkTreesEnvFile(); r.remoteHeavy.TreesEnv != "" && treesFile != "" {
+		remote.Env = envWith(remote.Env, r.remoteHeavy.TreesEnv, treesFile)
+	}
 	if r.runNamesRoot() {
 		remote.Dir = cmd.Dir
 	}

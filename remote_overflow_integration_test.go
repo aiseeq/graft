@@ -129,9 +129,9 @@ func TestGlintStaysWhenPackagesAreLinkedOutOfTheTree(t *testing.T) {
 			if err := os.Symlink(filepath.Join(f.work, "packages"), link); err != nil {
 				t.Fatal(err)
 			}
-		}, true},
+		}, false},
 		{"link inside the tree", "", func(t *testing.T, f *fixture, link string) {
-			if err := os.Symlink("packages", link); err != nil {
+			if err := os.Symlink(filepath.Join("..", "packages"), link); err != nil {
 				t.Fatal(err)
 			}
 		}, false},
@@ -149,11 +149,16 @@ func TestGlintStaysWhenPackagesAreLinkedOutOfTheTree(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(f.work, "web"), 0o755); err != nil {
 				t.Fatal(err)
 			}
+			for _, dir := range []string{filepath.Join(f.work, "packages"), filepath.Join(f.base, "main-packages")} {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			c.packages(t, f, filepath.Join(f.work, "web", "node_modules"))
 			loaded(t, state)
 			want := "heavy, on pc"
 			if c.stays {
-				want = "heavy, on this machine: web/node_modules links out of the work tree"
+				want = "heavy, on this machine: worktree.link links out of the work tree"
 			}
 			cmd, out := f.start(f.work, "lint")
 			waitFor(t, func() bool { return strings.Contains(out.String(), want) })

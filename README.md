@@ -650,8 +650,15 @@ remote_heavy:
   up: [scripts/remote.sh, up]
   run: [scripts/remote.sh, run, --with-git, --tree, "{root}", --]
   git: true
+  trees_env: WORKER_PC_TREES  # optional: run reads this variable as a file of extra absolute tree paths, one per line
   when: always
 ```
+
+For a `glint check` task in a worktree with `worktree.link` paths that point
+outside the tree, `trees_env` lets graft add the resolved link targets to that
+file so `run` can carry them too. Any existing list named by the same caller
+environment variable is retained, with duplicate paths removed. Without this
+setting, glint stays on this machine when a link points outside the tree.
 
 Graft then skips the checks for `git` and `.git` in script text, leaves the
 step's Git on `PATH` as provided by the host, and ignores remembered Git

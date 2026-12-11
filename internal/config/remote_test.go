@@ -21,12 +21,12 @@ func TestParseRemoteHeavy(t *testing.T) {
 }
 
 func TestParseRemoteHeavyGit(t *testing.T) {
-	cfg, err := Parse([]byte(minimal + "remote_heavy: {host: pc, up: [a], run: [b], git: true}\n"))
+	cfg, err := Parse([]byte(minimal + "remote_heavy: {host: pc, up: [a], run: [b], git: true, trees_env: WORKER_PC_TREES}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.RemoteHeavy.Git {
-		t.Fatal("remote_heavy.git did not enable Git metadata")
+	if !cfg.RemoteHeavy.Git || cfg.RemoteHeavy.TreesEnv != "WORKER_PC_TREES" {
+		t.Fatalf("remote_heavy: %+v", cfg.RemoteHeavy)
 	}
 }
 

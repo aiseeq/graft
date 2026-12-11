@@ -97,9 +97,13 @@ type Runner struct {
 	gateHistory *gateHistory
 	gateKey     string
 	// GateBase is the commit or tree changed-line checks use during a gate.
-	GateBase     string
-	cacheHitMu   sync.Mutex
-	gateCacheHit bool
+	GateBase       string
+	cacheHitMu     sync.Mutex
+	gateCacheHit   bool
+	linkTreesMu    sync.Mutex
+	linkTreesFile  string
+	linkTreesEnv   string
+	linkTreesTemps []string
 	// stepStarted is a test hook called after cmd.Start has returned.
 	stepStarted func()
 	// admitTask overrides heavy-task admission in tests.
@@ -2355,6 +2359,7 @@ func reportAdvisoryFailure(task string, err error, report func(string, error)) e
 
 // Run runs a task with its deps. args replace {args} in its steps.
 func (r *Runner) Run(ctx context.Context, name string, args []string) (err error) {
+	defer func() { err = errors.Join(err, r.cleanupLinkTreesFiles()) }()
 	t, ok := r.Config.Tasks[name]
 	if !ok {
 		return fmt.Errorf("unknown task %q (see graft help)", name)
@@ -2444,6 +2449,7 @@ func (r *Runner) RunDeps(ctx context.Context, deps []string) error {
 // RunDepsWithAdvisory runs dependencies in order and lets onAdvisory handle
 // selected task failures without stopping later dependencies.
 func (r *Runner) RunDepsWithAdvisory(ctx context.Context, deps []string, onAdvisory func(string, error) bool) (err error) {
+	defer func() { err = errors.Join(err, r.cleanupLinkTreesFiles()) }()
 	for _, d := range deps {
 		if err := r.run(ctx, d, nil); err != nil && (onAdvisory == nil || !onAdvisory(d, err)) {
 			return err

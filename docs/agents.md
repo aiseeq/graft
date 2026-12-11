@@ -74,6 +74,9 @@ keeps that command on this machine; use it only when the command needs
 something this machine has and the host does not.
 The remote receives selected environment variables, not the caller's entire
 environment; use `--env` to pass another.
+For `glint check` in a worktree with links outside the tree, configure
+`remote_heavy.trees_env` with the variable name that `remote_heavy.run` reads
+as a file of additional absolute tree paths, one per line.
 
 ## Tests
 

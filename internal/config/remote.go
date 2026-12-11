@@ -23,6 +23,9 @@ type RemoteHeavy struct {
 	Run []string `yaml:"run"`
 	// Git says Run carries the work tree's Git metadata with the tree.
 	Git bool `yaml:"git"`
+	// TreesEnv names the environment variable Run reads for a file listing
+	// additional absolute tree paths to carry to the host.
+	TreesEnv string `yaml:"trees_env"`
 	// Load prints the host's /proc/loadavg line; nil leaves host load unknown.
 	Load []string `yaml:"load"`
 	// Threads fills {threads} and GRAFT_THREADS of a step run there; 0
