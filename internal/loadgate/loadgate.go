@@ -1596,7 +1596,7 @@ func (m *machine) exitHatchBusy(candidate, unseen float64) busyness {
 		// measures break.
 		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f is at or above %.0f", m.runnable, m.runnableLimit), key: reasonRunnableOver}
 	}
-	la1Candidate := m.la1Impact(candidate)
+	la1Candidate := m.la1Impact(candidate, unseen)
 	if float64(m.runnable)+candidate < m.runnableLimit && m.avg1+unseen+la1Candidate < m.runnableLimit {
 		m.resetExitHatchSeries("fits")
 		return busyness{}
@@ -1642,7 +1642,7 @@ func (m *machine) reserveForecastBusy(sum, unseen, candidate float64) busyness {
 		// apart from free room without it, as in the exit hatch.
 		return busyness{why: WhyReserve, text: "load average 1m is unknown", key: reasonLA1Unknown}
 	}
-	la1Candidate := m.la1Impact(candidate)
+	la1Candidate := m.la1Impact(candidate, unseen)
 	if m.avg1+unseen+la1Candidate < m.runnableLimit {
 		return busyness{}
 	}
@@ -1657,10 +1657,20 @@ func warnTrialHistory(err error) {
 	}
 }
 
+// la1ImpactCalm is the share of the runnable limit below which the load
+// average and the admitted tasks it does not show yet leave room for the
+// scaled LA1 term. Over three days of the trial (08.12–11.12) the scaled term
+// let tasks in at a higher load more often than the full one under-counted
+// them; below 10 of a limit of 12 it kept a quarter of its early admissions
+// with 1 of 565 over 13.2 (ticket admission-queue-saturated-idle-cpu).
+const la1ImpactCalm = 10.0 / 12
+
 // la1Impact is the candidate's LA1 term with la1_impact on: it is scaled by
-// the active duration read with the candidate, not by a later history.
-func (m *machine) la1Impact(candidate float64) float64 {
-	if !m.l.LA1ImpactOn() {
+// the active duration read with the candidate, not by a later history, and
+// only while the load average and the unseen admitted cores are below
+// la1ImpactCalm of the limit; above it the term is the full candidate.
+func (m *machine) la1Impact(candidate, unseen float64) float64 {
+	if !m.l.LA1ImpactOn() || m.avg1+unseen >= la1ImpactCalm*m.runnableLimit {
 		return candidate
 	}
 	return m.trial.la1Term(candidate)

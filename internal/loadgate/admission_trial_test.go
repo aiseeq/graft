@@ -66,7 +66,8 @@ func TestAdmissionTrialLA1ImpactScalesByActiveDuration(t *testing.T) {
 			if _, err := m.setTrialCandidate(tc.profile, 0, m.l); err != nil {
 				t.Fatal(err)
 			}
-			got := m.la1Impact(4)
+			m.runnableLimit, m.avg1 = 12, 0
+			got := m.la1Impact(4, 0)
 			if math.Abs(got-tc.want) > .01 {
 				t.Fatalf("LA1 impact = %v; want about %v", got, tc.want)
 			}
@@ -101,7 +102,8 @@ func TestAdmissionTrialFlagsOffUsesPreviousP90CandidateAndLA1(t *testing.T) {
 	if _, err := m.setTrialCandidate("repo:p90", 0, load); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.la1Impact(2.5); got != 2.5 {
+	m.runnableLimit, m.avg1 = 12, 0
+	if got := m.la1Impact(2.5, 0); got != 2.5 {
 		t.Fatalf("LA1 with flag off = %v", got)
 	}
 }
@@ -232,7 +234,8 @@ func TestAdmissionJournalUsesCandidatesFromDecisionSnapshot(t *testing.T) {
 		t.Fatal("history change hook did not run")
 	}
 	wantTerm := 2 * (1 - math.Exp(-30.0/60))
-	if got := m.la1Impact(candidate); math.Abs(got-wantTerm) > 1e-9 {
+	m.runnableLimit, m.avg1 = 12, 0
+	if got := m.la1Impact(candidate, 0); math.Abs(got-wantTerm) > 1e-9 {
 		t.Fatalf("decision LA1 term = %v; want %v from active duration 30", got, wantTerm)
 	}
 	m.runnableLimit = 12
@@ -484,4 +487,28 @@ func setTrialLoadHistory(t *testing.T, profile string, activeS, cores float64, c
 
 func yamlUnmarshalTrial(data []byte, out any) error {
 	return yaml.Unmarshal(data, out)
+}
+
+func TestAdmissionTrialLA1ImpactOnlyBelowCalmLoad(t *testing.T) {
+	setTrialLoadHistory(t, "repo:calm", 3, 1, 20)
+	flag := true
+	m := newMachine(userconfig.MachineLoad{LA1Impact: &flag}, nil, "calm", "repo:calm")
+	if _, err := m.setTrialCandidate(m.kind, 0, m.l); err != nil {
+		t.Fatal(err)
+	}
+	m.runnableLimit = 12
+	scaled := 4 * (1 - math.Exp(-3.0/60))
+	for _, tc := range []struct {
+		avg1, unseen, want float64
+	}{
+		{avg1: 6, unseen: 3.9, want: scaled},
+		{avg1: 6, unseen: 4, want: 4},
+		{avg1: 10, unseen: 0, want: 4},
+		{avg1: 9.9, unseen: 0, want: scaled},
+	} {
+		m.avg1 = tc.avg1
+		if got := m.la1Impact(4, tc.unseen); math.Abs(got-tc.want) > .01 {
+			t.Errorf("LA1 term at load %v plus unseen %v = %v; want %v (scaled below %v of the limit 12)", tc.avg1, tc.unseen, got, tc.want, la1ImpactCalm)
+		}
+	}
 }
