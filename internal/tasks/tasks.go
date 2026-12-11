@@ -2565,6 +2565,9 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	}
 	defer func() { err = errors.Join(err, leave()) }()
 	err = r.runTaskSteps(ctx, name, args, t)
+	// install signals a retry only outside a clone, so snapshotHead is empty
+	// here; the check keeps a broken invariant from waiting on the active
+	// clone's lock instead of failing.
 	if !errors.Is(err, errRetryInstallInClone) || r.snapshotHead != "" {
 		return err
 	}
@@ -2577,7 +2580,7 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	fmt.Fprintf(r.Stderr, "graft: %s: the ticket journal changed during the build; repeating deps and steps in a clean clone of HEAD %s\n", name, shortRevision(gateHead))
 	leaveClone, cloneErr := r.enterInstallSnapshotContextAtHead(ctx, name, t, false, gateHead)
 	if cloneErr != nil {
-		return errors.New("install: the tree changed after the gate")
+		return fmt.Errorf("install: the tree changed after the gate and a clean clone of HEAD %s cannot be made: %w", shortRevision(gateHead), cloneErr)
 	}
 	defer func() { err = leaveClone(err) }()
 	restorePlacement, retryLeave, placeErr := r.enterInstallRetryHere(ctx, name, t)
@@ -2595,7 +2598,6 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	if err := r.RunDeps(cloneCtx, cloneTask.Deps); err != nil {
 		return err
 	}
-	r.done[name] = false
 	return r.runTaskSteps(cloneCtx, name, args, cloneTask)
 }
 
