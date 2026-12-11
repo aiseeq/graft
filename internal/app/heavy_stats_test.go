@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/tasks"
 )
 
 func writeHeavyStatsConfig(t *testing.T, project string) {
@@ -82,8 +83,8 @@ func TestHeavyMismatchReportUsesRunCountP90RecentAndMarkedThreshold(t *testing.T
 
 func TestHeavyMismatchUsesAdmissionWindowWhenStatsWindowIsEmpty(t *testing.T) {
 	project := t.TempDir()
+	repo := heavyStatsGit(t, project)
 	writeHeavyStatsConfig(t, project)
-	repo := filepath.Join(project, ".git")
 	statsPath := filepath.Join(t.TempDir(), "stats.jsonl")
 	now := time.Now()
 	journalRow, err := json.Marshal(stats.Record{Time: now.Add(-8 * 24 * time.Hour), Kind: stats.KindTask, Project: project, Repo: repo, Task: "build", Top: "build"})
@@ -344,10 +345,18 @@ func TestReview4SharedHistoryOtherWorktree(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
+			repoRoot := filepath.Join(root, "repo")
+			repo := heavyStatsGit(t, repoRoot)
 			projectA, projectB := filepath.Join(root, "projectA"), filepath.Join(root, "projectB")
+			for _, project := range []string{projectA, projectB} {
+				cmd := exec.Command("git", "-C", repoRoot, "worktree", "add", "-q", "--detach", project, "HEAD")
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git worktree add: %v\n%s", err, output)
+				}
+			}
 			writeHeavyStatsConfig(t, projectA)
 			writeHeavyStatsConfig(t, projectB)
-			repo, path := filepath.Join(projectA, ".git"), filepath.Join(root, "stats.jsonl")
+			path := filepath.Join(root, "stats.jsonl")
 			now := time.Now()
 			row, err := json.Marshal(stats.Record{Time: now, Kind: stats.KindTask, Project: projectA, Repo: repo, Task: tc.task, Top: tc.task})
 			if err != nil {
@@ -415,13 +424,6 @@ func TestHeavyHistoryUsesRecordedCommonDirAfterWorktreeRemoval(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		selected, err := heavyHistoryCandidates(path, now.Add(-time.Hour), stats.Filter{Project: projectB})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(selected) == 0 {
-			t.Fatalf("deleted worktree history for %s was not selected via common Git dir", tc.task)
-		}
 		var out bytes.Buffer
 		if err := (&App{Stdout: &out}).heavyMismatchLines(nil, path, stats.Filter{Project: projectB}); err != nil {
 			t.Fatal(err)
@@ -465,10 +467,10 @@ func TestHeavyHistoryRejectsReusedProjectPathFromDifferentRepo(t *testing.T) {
 	}
 }
 
-func TestHeavyHistoryKeepsLegacyRecordAtMatchingPath(t *testing.T) {
+func TestHeavyHistoryWithoutRepoRecordUsesAdmissionKey(t *testing.T) {
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
-	heavyStatsGit(t, project)
+	repo := heavyStatsGit(t, project)
 	writeHeavyStatsConfig(t, project)
 	path := filepath.Join(t.TempDir(), "stats.jsonl")
 	now := time.Now()
@@ -480,16 +482,121 @@ func TestHeavyHistoryKeepsLegacyRecordAtMatchingPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 5 {
-		if err := stats.AppendHeavySample(path, "task", project+"\x00build", stats.HeavySample{Time: now, OwnS: 12}); err != nil {
+		if err := stats.AppendHeavySample(path, "task", repo+"\x00build", stats.HeavySample{Time: now, OwnS: 12}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	selected, err := heavyHistoryCandidates(path, now.Add(-time.Hour), stats.Filter{Project: project})
+	var out bytes.Buffer
+	if err := (&App{Stdout: &out}).heavyMismatchLines(nil, path, stats.Filter{Project: project}); err != nil {
+		t.Fatal(err)
+	}
+	_, refused, _, err := tasks.TaskHistoryByKey(path, repo+"\x00build", 10*time.Second, time.Now(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(selected) != 1 {
-		t.Fatalf("legacy history record at matching project path was dropped: %+v", selected)
+	if got := strings.Contains(out.String(), "refused without --heavy"); got != refused {
+		t.Fatalf("stats verdict %v differs from admission %v: %q", got, refused, out.String())
+	}
+}
+
+func TestStatsTaskVerdictMatchesAdmissionKey(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		record     func(root, current, repo string) stats.Record
+		sampleRepo func(root, current, repo string) string
+	}{
+		{name: "other worktree", record: func(_, other, repo string) stats.Record {
+			return stats.Record{Time: time.Now(), Kind: stats.KindTask, Project: other, Repo: repo, Task: "build", Top: "build"}
+		}, sampleRepo: func(_, _, repo string) string { return repo }},
+		{name: "deleted worktree", record: func(root, _, repo string) stats.Record {
+			return stats.Record{Time: time.Now(), Kind: stats.KindTask, Project: filepath.Join(root, "removed"), Repo: repo, Task: "build", Top: "build"}
+		}, sampleRepo: func(_, _, repo string) string { return repo }},
+		{name: "reused path", record: func(root, current, _ string) stats.Record {
+			foreign := heavyStatsGit(t, filepath.Join(root, "foreign"))
+			return stats.Record{Time: time.Now(), Kind: stats.KindTask, Project: current, Repo: foreign, Task: "build", Top: "build"}
+		}, sampleRepo: func(root, _, _ string) string { return filepath.Join(root, "foreign", ".git") }},
+		{name: "missing Repo", record: func(_, current, _ string) stats.Record {
+			return stats.Record{Time: time.Now(), Kind: stats.KindTask, Project: current, Task: "build", Top: "build"}
+		}, sampleRepo: func(_, _, repo string) string { return repo }},
+		{name: "Repo cycle", record: func(root, current, _ string) stats.Record {
+			loop := filepath.Join(root, "loop")
+			if err := os.Symlink("loop", loop); err != nil {
+				t.Fatal(err)
+			}
+			return stats.Record{Time: time.Now(), Kind: stats.KindTask, Project: current, Repo: loop, Task: "build", Top: "build"}
+		}, sampleRepo: func(_, _, repo string) string { return repo }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			repoRoot := filepath.Join(root, "repo")
+			repo := heavyStatsGit(t, repoRoot)
+			current, other := filepath.Join(root, "current"), filepath.Join(root, "other")
+			for _, project := range []string{current, other} {
+				cmd := exec.Command("git", "-C", repoRoot, "worktree", "add", "-q", "--detach", project, "HEAD")
+				if output, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git worktree add: %v\n%s", err, output)
+				}
+			}
+			writeHeavyStatsConfig(t, current)
+			path := filepath.Join(root, "stats.jsonl")
+			rec := tc.record(root, current, repo)
+			row, err := json.Marshal(rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(row, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			keyRepo := tc.sampleRepo(root, current, repo)
+			for range 5 {
+				if err := stats.AppendHeavySample(path, "task", keyRepo+"\x00build", stats.HeavySample{Time: time.Now(), OwnS: 12}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, admissionRefused, _, err := tasks.TaskHistoryByKey(path, repo+"\x00build", 10*time.Second, time.Now(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			if err := (&App{Stdout: &out}).heavyMismatchLines(nil, path, stats.Filter{Project: current}); err != nil {
+				t.Fatal(err)
+			}
+			reportedRefusal := strings.Contains(out.String(), "refused without --heavy")
+			if reportedRefusal != admissionRefused {
+				t.Fatalf("stats refusal %v differs from admission %v: %q", reportedRefusal, admissionRefused, out.String())
+			}
+
+			configPath := filepath.Join(current, ".graft.yaml")
+			configData, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			markedConfig := strings.Replace(string(configData), "  build:\n    run:", "  build:\n    heavy: true\n    run:", 1)
+			if markedConfig == string(configData) {
+				t.Fatal("could not mark build task heavy")
+			}
+			if err := os.WriteFile(configPath, []byte(markedConfig), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			markedPath := filepath.Join(root, "marked-stats.jsonl")
+			for range 5 {
+				if err := stats.AppendHeavySample(markedPath, "task", repo+"\x00build", stats.HeavySample{Time: time.Now(), OwnS: 1}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, admissionRefused, admissionLight, err := tasks.TaskHistoryByKey(markedPath, repo+"\x00build", 10*time.Second, time.Now(), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out.Reset()
+			if err := (&App{Stdout: &out}).heavyMismatchLines(nil, markedPath, stats.Filter{Project: current}); err != nil {
+				t.Fatal(err)
+			}
+			reportedLight := strings.Contains(out.String(), "marked under 8s: build")
+			if reportedLight != admissionLight || admissionRefused {
+				t.Fatalf("stats light verdict %v differs from admission (%v, refused %v): %q", reportedLight, admissionLight, admissionRefused, out.String())
+			}
+		})
 	}
 }
 

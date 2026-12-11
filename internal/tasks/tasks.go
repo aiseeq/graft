@@ -2448,13 +2448,26 @@ func (r *Runner) admitTaskByHistory(name string, t *config.Task) error {
 	if r.HeavyHistoryPath == "" || r.HeavyHistoryKeyPrefix == "" || r.LightLimit <= 0 {
 		return nil
 	}
-	rows, err := stats.LoadHeavyHistory(r.HeavyHistoryPath, "task", r.HeavyHistoryKeyPrefix+"\x00"+name, time.Now())
+	h, refused, light, err := TaskHistoryByKey(r.HeavyHistoryPath, r.HeavyHistoryKeyPrefix+"\x00"+name, r.LightLimit, time.Now(), t.Heavy)
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
 		return nil
 	}
-	h := MeasureTaskHistory(rows, r.LightLimit)
-	return r.applyTaskHistoryAdmission(name, t, h.Own, h.CPU, h.Recent, h.Count, h.LocalOwn, h.LocalCPU, h.LocalCount)
+	return r.applyTaskHistoryAdmissionVerdict(name, t, h, refused, light)
+}
+
+// TaskHistoryByKey reads task history and applies the same admission verdict
+// for a keyed task history used by both graft and graft stats.
+func TaskHistoryByKey(path, key string, limit time.Duration, now time.Time, marked bool) (history TaskHistory, refused, light bool, err error) {
+	rows, err := stats.LoadHeavyHistory(path, "task", key, now)
+	if err != nil {
+		return TaskHistory{}, false, false, err
+	}
+	history = MeasureTaskHistory(rows, limit)
+	if marked {
+		return history, false, history.Light(limit), nil
+	}
+	return history, history.Heavy(limit), false, nil
 }
 
 // TaskHistory is a task's history as the admission rule reads it: toward
@@ -2524,19 +2537,35 @@ func (r *Runner) HeavyRefusalBypassed() bool {
 }
 
 func (r *Runner) applyTaskHistoryAdmission(name string, t *config.Task, own, cpu float64, recent, count int, localOwn, localCPU float64, localCount int) error {
+	history := TaskHistory{Own: own, CPU: cpu, Recent: recent, Count: count, LocalOwn: localOwn, LocalCPU: localCPU, LocalCount: localCount}
+	refused, light := false, false
+	if t != nil {
+		refused, light = taskHistoryVerdict(history, t.Heavy, r.LightLimit)
+	}
+	return r.applyTaskHistoryAdmissionVerdict(name, t, history, refused, light)
+}
+
+func taskHistoryVerdict(history TaskHistory, marked bool, limit time.Duration) (refused, light bool) {
+	if marked {
+		return false, history.Light(limit)
+	}
+	return history.Heavy(limit), false
+}
+
+func (r *Runner) applyTaskHistoryAdmissionVerdict(name string, t *config.Task, history TaskHistory, refused, light bool) error {
 	switch {
 	case r.ForceHeavyTask == name:
 		return nil
-	case t.Heavy && historyLight(r.LightLimit, localOwn, localCPU, recent, localCount):
-		r.noteLightByHistory(name, localOwn, localCPU, localCount)
-	case !t.Heavy && historyHeavy(r.LightLimit, own, cpu, recent, count):
-		reason := fmt.Sprintf("%s by p90 without waits", historyDuration(own))
-		if recent >= 3 && own <= r.LightLimit.Seconds() && cpu <= r.LightLimit.Seconds() {
+	case t.Heavy && light:
+		r.noteLightByHistory(name, history.LocalOwn, history.LocalCPU, history.LocalCount)
+	case !t.Heavy && refused:
+		reason := fmt.Sprintf("%s by p90 without waits", historyDuration(history.Own))
+		if history.Recent >= 3 && history.Own <= r.LightLimit.Seconds() && history.CPU <= r.LightLimit.Seconds() {
 			reason = "3 of the latest 5 runs were over the light limit"
-		} else if own <= r.LightLimit.Seconds() && cpu > r.LightLimit.Seconds() {
-			reason = historyDuration(cpu).String() + " CPU by p90"
+		} else if history.Own <= r.LightLimit.Seconds() && history.CPU > r.LightLimit.Seconds() {
+			reason = historyDuration(history.CPU).String() + " CPU by p90"
 		}
-		return fmt.Errorf("refused: %s is heavy by its history (%s, %d runs) and has no heavy mark; run it as graft %s --heavy, and mark it heavy: true in .graft.yaml", name, reason, count, name)
+		return fmt.Errorf("refused: %s is heavy by its history (%s, %d runs) and has no heavy mark; run it as graft %s --heavy, and mark it heavy: true in .graft.yaml", name, reason, history.Count, name)
 	}
 	return nil
 }
@@ -2639,16 +2668,14 @@ func (w *heavyGraphWalker) heavyByMarkOrHistory(name string, t *config.Task) (bo
 	if w.runner.HeavyHistoryPath == "" || w.runner.LightLimit <= 0 || w.runner.HeavyHistoryKeyPrefix == "" {
 		return t.Heavy, nil
 	}
-	rows, err := stats.LoadHeavyHistory(w.runner.HeavyHistoryPath, "task", w.runner.HeavyHistoryKeyPrefix+"\x00"+name, time.Now())
+	h, refused, light, err := TaskHistoryByKey(w.runner.HeavyHistoryPath, w.runner.HeavyHistoryKeyPrefix+"\x00"+name, w.runner.LightLimit, time.Now(), t.Heavy)
 	if err != nil {
 		return false, err
 	}
-	limit := w.runner.LightLimit
-	h := MeasureTaskHistory(rows, limit)
 	if !t.Heavy {
-		return h.Heavy(limit), nil
+		return refused, nil
 	}
-	if !h.Light(limit) {
+	if !light {
 		return true, nil
 	}
 	// The dependency then runs as a light one, without the queue, as it
@@ -5596,12 +5623,17 @@ func (r *Runner) heavyStartLine(name string) (string, error) {
 	if r.HeavyHistoryPath == "" || r.HeavyHistoryKeyPrefix == "" {
 		return line, nil
 	}
-	rows, err := stats.LoadHeavyHistory(r.HeavyHistoryPath, "task", r.HeavyHistoryKeyPrefix+"\x00"+name, time.Now())
+	h, _, _, err := TaskHistoryByKey(r.HeavyHistoryPath, r.HeavyHistoryKeyPrefix+"\x00"+name, r.LightLimit, time.Now(), false)
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
 		return line, nil
 	}
-	if len(rows) == 0 {
+	if h.Count == 0 {
+		return line, nil
+	}
+	rows, err := stats.LoadHeavyHistory(r.HeavyHistoryPath, "task", r.HeavyHistoryKeyPrefix+"\x00"+name, time.Now())
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
 		return line, nil
 	}
 	own := make([]float64, 0, len(rows))
