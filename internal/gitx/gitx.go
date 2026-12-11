@@ -388,11 +388,59 @@ func (r *Repo) ChangedFiles() ([]string, error) {
 // ChangedFilesIncludingSubmodules ignores user submodule.ignore settings when
 // reporting paths changed in the index or work tree.
 func (r *Repo) ChangedFilesIncludingSubmodules() ([]string, error) {
-	out, err := r.Git("status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none")
+	files, _, err := r.ChangedFilesAndGitlinks()
+	return files, err
+}
+
+// ChangedFilesAndGitlinks lists changed paths and the changed paths whose
+// index or worktree mode is a gitlink (160000).
+func (r *Repo) ChangedFilesAndGitlinks() ([]string, []string, error) {
+	out, err := r.Git("status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return parseChangedFiles(out), nil
+	return parseChangedFilesV2(out)
+}
+
+func parseChangedFilesV2(out string) ([]string, []string, error) {
+	var files, gitlinks []string
+	entries := strings.Split(out, "\x00")
+	for i := 0; i < len(entries); i++ {
+		e := entries[i]
+		if e == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(e, "1 ") && len(strings.SplitN(e, " ", 9)) == 9:
+			fields := strings.SplitN(e, " ", 9)
+			files = append(files, fields[8])
+			if fields[3] == "160000" || fields[4] == "160000" || fields[5] == "160000" {
+				gitlinks = append(gitlinks, fields[8])
+			}
+		case strings.HasPrefix(e, "2 ") && len(strings.SplitN(e, " ", 10)) == 10:
+			fields := strings.SplitN(e, " ", 10)
+			files = append(files, fields[9])
+			if fields[3] == "160000" || fields[4] == "160000" || fields[5] == "160000" {
+				gitlinks = append(gitlinks, fields[9])
+			}
+			i++ // The next NUL-delimited field is the original rename path.
+			if i < len(entries) && entries[i] != "" {
+				files = append(files, entries[i])
+			}
+		case strings.HasPrefix(e, "u ") && len(strings.SplitN(e, " ", 11)) == 11:
+			fields := strings.SplitN(e, " ", 11)
+			files = append(files, fields[10])
+			if fields[3] == "160000" || fields[4] == "160000" || fields[5] == "160000" || fields[6] == "160000" {
+				gitlinks = append(gitlinks, fields[10])
+			}
+		case strings.HasPrefix(e, "? "):
+			files = append(files, strings.TrimPrefix(e, "? "))
+		case strings.HasPrefix(e, "! "):
+		default:
+			return nil, nil, fmt.Errorf("unexpected git status porcelain v2 record %q", e)
+		}
+	}
+	return files, gitlinks, nil
 }
 
 // ChangedFilesReadOnly lists changed paths without asking Git to refresh the

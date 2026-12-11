@@ -5824,11 +5824,11 @@ func (r *Runner) repo() (*gitx.Repo, error) {
 	return r.Repo, nil
 }
 
-// installTreeClean reports whether every change in the work tree is confined
-// to an existing docs/tasks directory. Rename and copy records include both
-// paths, and a change to docs/tasks itself is outside the journal.
+// installTreeClean reports whether every change in the work tree is under
+// docs/tasks/. Rename and copy records include both paths, and a change to
+// docs/tasks itself or a gitlink under it is outside the journal.
 func installTreeClean(repo *gitx.Repo) (bool, bool, error) {
-	paths, err := repo.ChangedFilesIncludingSubmodules()
+	paths, gitlinks, err := repo.ChangedFilesAndGitlinks()
 	if err != nil {
 		return false, false, err
 	}
@@ -5836,18 +5836,24 @@ func installTreeClean(repo *gitx.Repo) (bool, bool, error) {
 		return true, false, nil
 	}
 	info, err := os.Lstat(filepath.Join(repo.Root, "docs/tasks"))
-	if err != nil || !info.IsDir() {
-		if err != nil && !os.IsNotExist(err) {
-			return false, false, err
-		}
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return false, false, nil
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return false, false, err
+	}
+	linkSet := make(map[string]bool, len(gitlinks))
+	for _, path := range gitlinks {
+		linkSet[path] = true
 	}
 	journalChanged, outsideChanged := false, false
 	for _, path := range paths {
-		if path == "docs/tasks" || !strings.HasPrefix(path, "docs/tasks/") {
-			outsideChanged = true
-		} else {
+		insideJournal := path != "docs/tasks" && strings.HasPrefix(path, "docs/tasks/")
+		if insideJournal {
 			journalChanged = true
+		}
+		if !insideJournal || linkSet[path] {
+			outsideChanged = true
 		}
 	}
 	return !outsideChanged, journalChanged && !outsideChanged, nil
@@ -5872,20 +5878,17 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 	gateHead := r.installGateHead
 	r.installGateMu.Unlock()
 	if gateHead != "" {
-		clean, journalChanged, statusErr := installTreeClean(repo)
+		clean, _, statusErr := installTreeClean(repo)
 		if statusErr != nil {
 			return fmt.Errorf("install: checking tree after gate: %w", statusErr)
 		}
 		if head != gateHead || !clean {
-			if head == gateHead && journalChanged {
-				return errors.New("install: the tree changed after the gate; only the ticket journal changed, so retry install to build the binary in a clean clone")
-			}
 			return errors.New("install: the tree changed after the gate")
 		}
 	}
 	candidates := make([]installCandidate, 0, len(files))
 	for _, file := range files {
-		candidate, err := prepareInstall(ctx, repo, head, file, s.Install.To)
+		candidate, err := prepareInstall(ctx, repo, head, gateHead, file, s.Install.To)
 		if err != nil {
 			return err
 		}
@@ -5996,8 +5999,15 @@ type installCandidate struct {
 	unchanged                           bool
 }
 
-func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string) (installCandidate, error) {
+func prepareInstall(ctx context.Context, repo *gitx.Repo, head, gateHead, file, to string) (installCandidate, error) {
 	name := filepath.Base(file)
+	fileAbs, absErr := filepath.Abs(file)
+	if absErr != nil {
+		return installCandidate{}, fmt.Errorf("install %s: resolving source: %w", name, absErr)
+	}
+	if rel, relErr := filepath.Rel(repo.Root, fileAbs); relErr == nil && (rel == "docs/tasks" || strings.HasPrefix(filepath.ToSlash(rel), "docs/tasks/")) {
+		return installCandidate{}, fmt.Errorf("install %s: refusing to install a file from docs/tasks", name)
+	}
 	info, err := os.Stat(file)
 	if err != nil {
 		return installCandidate{}, fmt.Errorf("install %s: %w", name, err)
@@ -6031,6 +6041,19 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string)
 		clean, err := repo.IsClean()
 		if err != nil {
 			return installCandidate{}, fmt.Errorf("install %s: checking clean tree: %w", name, err)
+		}
+		if gateHead != "" {
+			currentHead, headErr := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
+			if headErr != nil {
+				return installCandidate{}, fmt.Errorf("install %s: reading HEAD: %w", name, headErr)
+			}
+			journalOnly, journalChanged, checkErr := installTreeClean(repo)
+			if checkErr != nil {
+				return installCandidate{}, fmt.Errorf("install %s: checking tree: %w", name, checkErr)
+			}
+			if strings.TrimSpace(currentHead) == gateHead && journalOnly && journalChanged {
+				clean = true
+			}
 		}
 		if !clean {
 			return installCandidate{}, fmt.Errorf("install %s: refusing binary without Go revision; working tree must be clean", name)

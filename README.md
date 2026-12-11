@@ -1545,15 +1545,17 @@ dotenv_sets:                   # key lists several tasks and services share
   decides whether to build in a clean clone after admission. If another step
   changed the tree, install fails with
   `install: the tree changed after the gate` and leaves the installed files
-  untouched.
+  untouched. A journal note written after this check but before `go build`
+  makes the binary report uncommitted changes; install refuses it and advises
+  retrying so graft can build in a clean clone.
 
-  When the main worktree has uncommitted changes, untracked files among them,
-  the task that has the install step and the
-  dependencies and nested tasks it needs run in a clean local clone of HEAD under the temporary
-  directory (its objects hard links, or copies on another file system: some
-  35 MB and a tenth of a second for graft itself). Other tasks in the outer
-  task's graph run in the main tree. The clone is shared by install tasks and
-  later `Runner.Run` calls until the Runner finishes:
+  When the main worktree has uncommitted changes, including untracked files,
+  the task that has the install step and the dependencies and nested tasks it
+  needs run in a clean local clone of HEAD under the temporary directory (its
+  objects are hard links, or copies on another file system: about 35 MB and a
+  tenth of a second for graft itself). Other tasks in the outer task's graph
+  run in the main tree. The clone is shared by install tasks and later
+  `Runner.Run` calls until the Runner finishes:
   graft
   prints `graft: <task>: the tree has uncommitted changes; building HEAD
   <sha> in a clean clone (what its steps write there goes with it)`, and
@@ -1568,8 +1570,7 @@ dotenv_sets:                   # key lists several tasks and services share
   commit what it needs or clean the tree. The install task's deps run in the
   clone without the task cache and only on this machine, whatever `GRAFT_HEAVY`
   says (the `remote_heavy` host has no clone; a graft a step starts, a
-  pilot's gate, places its own tasks as it would without the clone); the
-  task's
+  pilot's gate, places its own tasks as it would without the clone); the task's
   `dotenv` keys still come from the tree's `.env`, and `GRAFT_VERSION` is
   HEAD's, without `-dirty`. Where a plain clone would not build what HEAD
   builds, install refuses before the gate or build and says why: a

@@ -619,6 +619,87 @@ func TestInstallGateRejectsTreeChangedAfterGate(t *testing.T) {
 	}
 }
 
+func TestInstallGateRefusesHeadMovedByJournalCommit(t *testing.T) {
+	for _, tc := range []struct{ name, tail string }{
+		{name: "journal only", tail: "printf note >> docs/tasks/x.md"},
+		{name: "outside too", tail: "printf note >> docs/tasks/x.md; printf x > outside.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfgText := strings.Replace(installConfig, "deps: [build]", "deps: [build, journal]", 1) + "  journal:\n    run: [{sh: \"printf note >> docs/tasks/x.md && git add docs/tasks/x.md && git -c user.name=Test -c user.email=test@example.invalid commit -q -m journal && printf more >> docs/tasks/x.md; " + tc.tail + "\"}]\n"
+			// The dependency runs after the gate and advances HEAD in the journal.
+			root, dest, _, _ := snapshotProject(t, map[string]string{".graft.yaml": cfgText, "docs/tasks/x.md": "# PROJ-123\n"})
+			out, err := runInstall(t, root)
+			if err == nil || !strings.Contains(err.Error(), "tree changed after the gate") {
+				t.Fatalf("install = %v\n%s", err, out)
+			}
+			if _, statErr := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(statErr) {
+				t.Fatalf("installed after gate refusal: %v", statErr)
+			}
+		})
+	}
+}
+
+func TestInstallModifiedBinaryJournalRetryHint(t *testing.T) {
+	for _, tc := range []struct {
+		name, change string
+		hint         bool
+	}{
+		{name: "journal only", change: "printf note >> docs/tasks/x.md", hint: true},
+		{name: "outside too", change: "printf note >> docs/tasks/x.md; printf x > outside.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _, _, head := snapshotProject(t, nil)
+			writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\nnote\n")
+			if strings.Contains(tc.change, "outside.txt") {
+				writeFile(t, filepath.Join(root, "outside.txt"), "x")
+			}
+			cmd := exec.Command("go", "build", "-o", filepath.Join(root, "bin/tool"), ".")
+			cmd.Dir = root
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("go build: %v\n%s", err, output)
+			}
+			repo, err := gitx.Open(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = prepareInstall(context.Background(), repo, head, head, filepath.Join(root, "bin/tool"), t.TempDir())
+			if err == nil || !strings.Contains(err.Error(), "refusing uncommitted binary") {
+				t.Fatalf("prepareInstall = %v", err)
+			}
+			got := strings.Contains(err.Error(), "retry install to build the binary in a clean clone")
+			if got != tc.hint {
+				t.Fatalf("error %q, retry hint=%v want %v", err, got, tc.hint)
+			}
+		})
+	}
+}
+
+func TestInstallJournalAfterBuildBeforeNonGoCandidateDoesNotPartiallyInstall(t *testing.T) {
+	const cfgText = `schema: 1
+version: {mode: none}
+tasks:
+  build:
+    run: [[go, build, -o, bin/tool, .]]
+  journal:
+    run: [{sh: "printf note >> docs/tasks/x.md"}]
+  install:
+    deps: [build, journal]
+    run:
+      - {install: bin/tool, to: 'DEST'}
+      - {install: units/projectA.slice, to: 'DEST'}
+`
+	root, dest, _, _ := snapshotProject(t, map[string]string{".graft.yaml": cfgText, "units/projectA.slice": "[Slice]\n"})
+	_, err := runInstall(t, root)
+	if err != nil {
+		t.Fatalf("journal-only change refused install: %v", err)
+	}
+	for _, name := range []string{"tool", "projectA.slice"} {
+		if _, statErr := os.Stat(filepath.Join(dest, name)); statErr != nil {
+			t.Errorf("%s missing: %v", name, statErr)
+		}
+	}
+}
+
 func TestInstallJournalAppearingDuringAdmissionBuildsInClone(t *testing.T) {
 	root, dest, _, head := snapshotProject(t, map[string]string{
 		".graft.yaml": withGate(installConfig, "true"),
