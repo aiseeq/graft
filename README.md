@@ -644,6 +644,18 @@ that reads the tree's metadata directly, calls Git by absolute path, or
 launches a script in a form the text filter cannot follow may give a
 different result on the host. This includes Go tests that read `.git`.
 
+For a user `remote_heavy` that uses `when: always`, `run_git` may name a
+second host command that transfers the tree's Git metadata, using the same
+`{root}` substitution and working-directory rule as `run`. Graft uses it for
+steps whose text contains `git` as a whole word (case-insensitive) or `.git`
+as a path component, and for steps previously remembered as needing Git on
+the host. Thus `digit`, `glint`, `gitleaks` and `.github` do not select it.
+Other steps keep using `run`. If a fresh step uses Git in a way the text scan
+did not find, graft retries that step once with `run_git` and remembers the
+result. If that retry cannot reach the host, graft runs the step here. A step
+that writes in the tree or `.git` runs here with either command. `run_git`
+cannot be combined with `git: true`.
+
 Set `remote_heavy.git: true` when `run` carries the tree's Git metadata.
 For example, if the project's transfer script accepts a flag to include
 that metadata:
@@ -709,6 +721,7 @@ remote_heavy:
   host: pc                       # the machine, in graft's lines and in stats
   up: [scripts/remote.sh, up]          # exits 0 when the host takes commands, within 30s
   run: [scripts/remote.sh, run]        # runs the appended argv on the host from the work tree root; with {root}, from the step's directory
+  run_git: [scripts/remote.sh, run, --with-git, --tree, "{root}", --] # optional user command for steps that need Git metadata
   git: false                     # set true when run carries the tree's Git metadata
   load: [ssh, -o, BatchMode=yes, pc, cat, /proc/loadavg] # optional: host 1-minute load, read at the start and every 5s
   threads: 16                    # {threads}, GRAFT_THREADS and GOMAXPROCS there; 0 leaves them unset and refuses {threads}

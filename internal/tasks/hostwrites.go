@@ -308,15 +308,15 @@ func (r *Runner) wrapsHostGit(t *config.Task) bool {
 
 // hostCommand is words, run's and its env's, with cmd's command line for the
 // host appended, under hostWrapScript when wrapsHostWrites.
-func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task) *exec.Cmd {
-	detectGit := r.wrapsHostGit(t)
+func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task, gitMetadata bool) *exec.Cmd {
+	detectGit := r.wrapsHostGit(t) && !gitMetadata
 	if r.wrapsHostWrites(t) {
 		git := "no"
 		if detectGit {
 			git = "yes"
 		}
 		ignoreGitIndex := "no"
-		if r.hostHasGit() {
+		if gitMetadata {
 			ignoreGitIndex = "yes"
 		}
 		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, git, ignoreGitIndex)
@@ -580,6 +580,9 @@ func (r *Runner) hostWroteBefore(s config.Step, t *config.Task) string {
 	if why == "" {
 		return ""
 	}
+	if rh := r.remoteHeavy; rh != nil && len(rh.RunGit) != 0 && !rh.Git {
+		return ""
+	}
 	rh := r.remoteHeavy
 	if rh == nil {
 		// An exec checks memory before placing its step, and a gate that
@@ -592,6 +595,9 @@ func (r *Runner) hostWroteBefore(s config.Step, t *config.Task) string {
 		}
 	}
 	if rh != nil && rh.Git {
+		return ""
+	}
+	if rh != nil && len(rh.RunGit) != 0 {
 		return ""
 	}
 	if r.hostGitMemoryUsed == nil {
@@ -648,4 +654,24 @@ func (r *Runner) rememberHostWrote(key, why string) {
 		return
 	}
 	r.hostWroteMemory[key] = why
+}
+
+func (r *Runner) rememberHostGitRetry(source string) {
+	if r.Stats == nil || len(r.frames) == 0 || r.remoteHeavy == nil {
+		return
+	}
+	frame := r.frames[len(r.frames)-1]
+	key := frame.hostWroteKey
+	if key == "" {
+		key = r.hostWroteMemoryKey(config.Step{Source: source}, r.hostWroteTaskName(nil))
+	}
+	rec := r.recordForFrame(stats.KindStep, frame)
+	rec.Step, rec.Host, rec.Here = stats.StepText(source), r.remoteHeavy.Host, WhyHostGit+"retry used Git metadata"
+	rec.HostWroteKey, rec.HostGitRule = key, hostGitRule
+	rec.Time = time.Now()
+	r.Stats.Write(rec)
+	if r.hostGitMemory == nil {
+		r.hostGitMemory = map[string]string{}
+	}
+	r.hostGitMemory[key] = rec.Here
 }

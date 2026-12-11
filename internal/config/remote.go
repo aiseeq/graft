@@ -21,6 +21,8 @@ type RemoteHeavy struct {
 	// root filled in; without {root} a task run in a subdirectory stays
 	// on this machine.
 	Run []string `yaml:"run"`
+	// RunGit runs a step on the host with the work tree's Git metadata.
+	RunGit []string `yaml:"run_git"`
 	// Git says Run carries the work tree's Git metadata with the tree.
 	Git bool `yaml:"git"`
 	// Load prints the host's /proc/loadavg line; nil leaves host load unknown.
@@ -71,6 +73,10 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 		return errors.New("remote_heavy.up: a command that exits 0 when the host takes commands")
 	case len(r.Run) == 0 || r.Run[0] == "":
 		return errors.New("remote_heavy.run: the command that runs a step on the host")
+	case r.RunGit != nil && (len(r.RunGit) == 0 || r.RunGit[0] == ""):
+		return errors.New("remote_heavy.run_git: a command that runs a step with Git metadata on the host")
+	case r.RunGit != nil && r.Git:
+		return errors.New("remote_heavy.run_git cannot be used with remote_heavy.git: true")
 	case r.Load != nil && (len(r.Load) == 0 || r.Load[0] == ""):
 		return errors.New("remote_heavy.load: a command that prints the host's /proc/loadavg line")
 	case r.Threads < 0:

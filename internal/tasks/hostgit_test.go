@@ -77,6 +77,141 @@ func enablePCFirstGit(t *testing.T) {
 	writeTestFile(t, path, data)
 }
 
+func setPCFirstRunGit(t *testing.T, p *pcFirst) string {
+	t.Helper()
+	state := filepath.Dir(p.snapshotRun)
+	markers := filepath.Join(state, "commands")
+	run, runGit := filepath.Join(state, "run-only.sh"), filepath.Join(state, "run-git.sh")
+	writeTestFile(t, run, "printf 'run\\n' >> '"+markers+"'\nexec bash '"+p.snapshotRun+"' \"$@\"\n")
+	writeTestFile(t, runGit, "printf 'run_git\\n' >> '"+markers+"'\nexec bash '"+p.run+"' \"$@\"\n")
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml")
+	data := "remote_heavy:\n  host: hostA\n  up: [/bin/true]\n  run: [bash, '" + run + "', --tree, '{root}', --]\n  run_git: [bash, '" + runGit + "', --tree, '{root}', --]\n  threads: 4\n  when: always\n"
+	writeTestFile(t, path, data)
+	return markers
+}
+
+func TestExecHeavySelectsRunGitByText(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want string
+	}{
+		{"echo git", "run_git"},
+		{"echo .git/index", "run_git"},
+		{"echo digit glint gitleaks .github", "run"},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			p := newPCFirst(t)
+			markers := setPCFirstRunGit(t, p)
+			r := p.runner(&config.Config{}, io.Discard, io.Discard)
+			if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", tc.text}, true, false); err != nil {
+				t.Fatalf("exec: %v", err)
+			}
+			if got := strings.TrimSpace(readTestFile(t, markers)); got != tc.want || p.callCount(t) != 1 {
+				t.Fatalf("commands=%q host calls=%d, want %q/1", got, p.callCount(t), tc.want)
+			}
+		})
+	}
+}
+
+func TestRemoteCmdWithGitMetadataSkipsGitDetection(t *testing.T) {
+	p := newPCFirst(t)
+	setPCFirstRunGit(t, p)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.remoteHeavy = &config.RemoteHeavy{
+		Run:    []string{"bash", "--tree", config.RootPlaceholder},
+		RunGit: []string{"bash", "--tree", config.RootPlaceholder},
+		When:   "always",
+	}
+	r.userRemote = true
+
+	cmd := r.remoteCmd(context.Background(), exec.Command("git", "status"), nil, map[string]string{}, "")
+	w := r.hostLists[cmd]
+	if w == nil {
+		t.Fatal("remote command did not install the write wrapper")
+	}
+	if w.detectGit {
+		t.Fatal("run_git command detects Git calls")
+	}
+	if got := cmd.Args[len(cmd.Args)-3]; got != "yes" {
+		t.Fatalf("run_git wrapper does not ignore Git index writes: %q", cmd.Args)
+	}
+}
+
+func TestExecHeavyHostGitMemorySelectsRunGit(t *testing.T) {
+	p := newPCFirst(t)
+	markers := setPCFirstRunGit(t, p)
+	step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "sh -c echo clean"}
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	seedPrices(t, p.root, []stats.Record{{
+		Kind: stats.KindStep, Task: ExecTask, Step: step.Source, Project: p.root,
+		Here: WhyHostGit + "status", HostGitRule: hostGitRule,
+		HostWroteKey: r.hostWroteMemoryKey(step, ""), Time: time.Now(),
+	}})
+	var stderr bytes.Buffer
+	r = p.runner(&config.Config{}, io.Discard, &stderr)
+	if err := r.Exec(context.Background(), p.root, step.Argv, true, false); err != nil {
+		t.Fatalf("exec: %v\n%s", err, stderr.String())
+	}
+	data, readErr := os.ReadFile(markers)
+	if readErr != nil {
+		t.Fatalf("marker file: %v admissions=%d stderr=%q", readErr, p.admitted, stderr.String())
+	}
+	if got := strings.TrimSpace(string(data)); got != "run_git" || p.admitted != 0 {
+		t.Fatalf("commands=%q admissions=%d stderr=%q, want run_git/0", got, p.admitted, stderr.String())
+	}
+}
+
+func TestExecHeavyHostGitMarkerRetriesOnRunGitAndRemembers(t *testing.T) {
+	p := newPCFirst(t)
+	seedGitHEAD(t, p.root)
+	markers := setPCFirstRunGit(t, p)
+	argv := []string{"sh", "-c", `a=gi; b=t; "$a$b" status --short`}
+	var stderr bytes.Buffer
+	for i := range 2 {
+		r := p.runner(&config.Config{}, io.Discard, &stderr)
+		if err := r.Exec(context.Background(), p.root, argv, true, false); err != nil {
+			t.Fatalf("exec %d: %v\n%s", i+1, err, stderr.String())
+		}
+	}
+	if got := strings.Fields(readTestFile(t, markers)); len(got) != 3 || strings.Join(got, ",") != "run,run_git,run_git" || p.admitted != 0 {
+		t.Fatalf("commands=%q admissions=%d stderr=%q, want run,run_git,run_git / 0", got, p.admitted, stderr.String())
+	}
+}
+
+func TestExecHeavyRunGitRetryBrokenFallsBackHere(t *testing.T) {
+	p := newPCFirst(t)
+	seedGitHEAD(t, p.root)
+	markers := setPCFirstRunGit(t, p)
+	runGit := filepath.Join(filepath.Dir(p.snapshotRun), "run-git.sh")
+	writeTestFile(t, runGit, "printf 'run_git\\n' >> '"+markers+"'\nprintf '%s\\n' \"$*\" >> '"+p.calls+"'\necho 'hostA queue longer than 3m' >&2\nexit 125\n")
+	argv := []string{"sh", "-c", `a=gi; b=t; "$a$b" status --short`}
+	var stderr bytes.Buffer
+	r := p.runner(&config.Config{}, io.Discard, &stderr)
+	if err := r.Exec(context.Background(), p.root, argv, true, false); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if got := strings.Fields(readTestFile(t, markers)); len(got) != 2 || strings.Join(got, ",") != "run,run_git" || p.admitted != 1 {
+		t.Fatalf("commands=%q admissions=%d stderr=%q, want run,run_git / 1", got, p.admitted, stderr.String())
+	}
+}
+
+func TestExecHeavyRunGitTreeWriteRunsHere(t *testing.T) {
+	p := newPCFirst(t)
+	markers := setPCFirstRunGit(t, p)
+	var stderr bytes.Buffer
+	r := p.runner(&config.Config{}, io.Discard, &stderr)
+	if err := r.Exec(context.Background(), p.root, []string{"python3", "-c", `import pathlib; pathlib.Path("output.txt").write_text("git")`}, true, false); err != nil {
+		t.Fatalf("exec: %v\n%s", err, stderr.String())
+	}
+	data, readErr := os.ReadFile(markers)
+	if readErr != nil {
+		t.Fatalf("marker file: %v admissions=%d stderr=%q", readErr, p.admitted, stderr.String())
+	}
+	if got := strings.TrimSpace(string(data)); got != "run_git" || p.admitted != 1 || !strings.Contains(stderr.String(), "wrote files there: output.txt") {
+		t.Fatalf("commands=%q admissions=%d stderr=%q, want run_git and local fallback for the write", got, p.admitted, stderr.String())
+	}
+}
+
 func TestExecHeavyHostGitMetadata(t *testing.T) {
 	p := newPCFirst(t)
 	head := seedGitHEAD(t, p.root)

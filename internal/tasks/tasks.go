@@ -239,6 +239,7 @@ type Runner struct {
 	remoteLoadWarned   bool
 	userRemote         bool
 	remoteBrokenReason string
+	retryingHostGit    bool
 	// hostLists are the steps wrapped on the host to list what they write,
 	// hostWrote the last one that wrote files there, hostWroteMemory the
 	// steps known to write them (wrapsHostWrites).
@@ -3648,18 +3649,36 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	if r.frames[len(r.frames)-1].remote {
 		cmd.Stderr = io.MultiWriter(r.Stderr, &remoteStderr)
 	}
+	finishRemoteStep := func(cmd *exec.Cmd, err error) error {
+		err = r.noteHostWrites(cmd, s.Source, t, err)
+		if r.retryingHostGit && err != nil && cmd.Process == nil {
+			r.remoteBrokenReason = "run could not start: " + err.Error()
+		}
+		if !r.retryingHostGit && r.remoteHeavy != nil && len(r.remoteHeavy.RunGit) != 0 && errors.Is(err, errHostWrote) && strings.HasPrefix(r.hostWrote.why, WhyHostGit) {
+			r.hostWrote = hostWrote{}
+			r.remoteBrokenReason = ""
+			r.retryingHostGit = true
+			retryErr := r.placedStep(ctx, s, t, args, threads, builtin)
+			r.retryingHostGit = false
+			if retryErr == nil {
+				r.rememberHostGitRetry(s.Source)
+			}
+			return retryErr
+		}
+		return err
+	}
 	switch t.Tests {
 	case config.TestsGo:
 		err := r.goTestStep(ctx, cmd, s.Source, t.Tests, words, directGoTest, &remoteStderr)
-		return r.noteHostWrites(cmd, s.Source, t, err)
+		return finishRemoteStep(cmd, err)
 	case config.TestsJest, config.TestsPlaywright:
 		err := r.reportFileStep(ctx, cmd, s.Source, t.Tests, report, &remoteStderr)
 		r.noteBrokenRemote(cmd, err, remoteStderr.String())
-		return r.noteHostWrites(cmd, s.Source, t, err)
+		return finishRemoteStep(cmd, err)
 	}
 	_, err = r.measureWithCapture(ctx, cmd, s.Source, true, &remoteStderr)
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
-	return r.noteHostWrites(cmd, s.Source, t, err)
+	return finishRemoteStep(cmd, err)
 }
 
 // builtinTrimPath adds -trimpath to the local built-in vet and go fix diff
@@ -4401,6 +4420,25 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	_, err = r.measureWithCapture(ctx, cmd, source, true, &remoteStderr)
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
 	err = r.noteHostWrites(cmd, source, t, err)
+	if !r.retryingHostGit && r.remoteHeavy != nil && len(r.remoteHeavy.RunGit) != 0 && errors.Is(err, errHostWrote) && strings.HasPrefix(r.hostWrote.why, WhyHostGit) {
+		r.hostWrote = hostWrote{}
+		r.remoteBrokenReason = ""
+		r.retryingHostGit = true
+		retryCmd, retryErr := r.execCommand(ctx, dir, argv, t, source, f.remote, false, &remoteStderr)
+		if retryErr == nil {
+			_, retryErr = r.measureWithCapture(ctx, retryCmd, source, true, &remoteStderr)
+			r.noteBrokenRemote(retryCmd, retryErr, remoteStderr.String())
+			retryErr = r.noteHostWrites(retryCmd, source, t, retryErr)
+		}
+		if retryErr != nil && (retryCmd == nil || retryCmd.Process == nil) {
+			r.remoteBrokenReason = "run could not start: " + retryErr.Error()
+		}
+		r.retryingHostGit = false
+		err = retryErr
+		if err == nil {
+			r.rememberHostGitRetry(source)
+		}
+	}
 	if leave, fallback, herr := r.fallbackBrokenRemote(ctx, ExecTask, r.ExecMemoryMax, r.ExecMemoryHigh); fallback {
 		if herr != nil {
 			return errors.Join(err, herr)

@@ -45,7 +45,7 @@ var machineCommands = map[string]string{
 }
 
 func (r *Runner) machineCommandReason(command string) string {
-	if command == "git" && !r.hostHasGit() {
+	if command == "git" && !r.hostHasGit() && (r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0) {
 		return "the host's copy of the tree has no .git"
 	}
 	return machineCommands[command]
@@ -484,7 +484,7 @@ func (r *Runner) boundArgvText(name string, argv []string) string {
 
 func (r *Runner) boundTextReferences(name, text string) string {
 	text = shellComment.ReplaceAllString(text, "$1")
-	if !r.hostHasGit() && shellGit.MatchString(text) {
+	if !r.hostHasGit() && (r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0) && shellGit.MatchString(text) {
 		return name + " names .git, which the host's copy of the tree does not have"
 	}
 	for _, m := range shellWrite.FindAllStringSubmatch(text, -1) {

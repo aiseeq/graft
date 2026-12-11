@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +23,29 @@ import (
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
+
+var gitWord = regexp.MustCompile(`(?i)\bgit\b`)
+
+func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
+	if r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0 || r.hostHasGit() {
+		return false
+	}
+	if r.retryingHostGit || gitWord.MatchString(strings.Join(argv, " ")) || shellGit.MatchString(strings.Join(argv, " ")) {
+		return true
+	}
+	step := config.Step{Argv: argv, Source: strings.Join(argv, " ")}
+	if len(r.frames) > 0 && r.frames[len(r.frames)-1].hostWroteKey != "" {
+		step = config.Step{}
+	}
+	if why := r.hostWroteBefore(step, t); strings.HasPrefix(why, WhyHostGit) {
+		return true
+	}
+	key := r.hostWroteKey(step, t)
+	if len(r.frames) > 0 && r.frames[len(r.frames)-1].hostWroteKey != "" {
+		key = r.frames[len(r.frames)-1].hostWroteKey
+	}
+	return r.hostGitMemory[key] != ""
+}
 
 // HeavyEnv set to "local" keeps this graft's heavy work here unless its
 // origin is exec and this is a nested project task that may place itself.
@@ -661,7 +685,11 @@ func (r *Runner) remoteUp(ctx context.Context) string {
 // runNamesRoot says whether remote_heavy's run takes the work tree root as
 // {root}, so it can start from the task's directory.
 func (r *Runner) runNamesRoot() bool {
-	return slices.ContainsFunc(r.remoteHeavy.Run, func(w string) bool { return strings.Contains(w, config.RootPlaceholder) })
+	return r.commandNamesRoot(r.remoteHeavy.Run)
+}
+
+func (r *Runner) commandNamesRoot(command []string) bool {
+	return slices.ContainsFunc(command, func(w string) bool { return strings.Contains(w, config.RootPlaceholder) })
 }
 
 func (r *Runner) hostHasGit() bool {
@@ -720,8 +748,14 @@ const remoteStopGrace = 30 * time.Second
 // cancelled step is asked to stop first: killed, run could not clear the
 // host.
 func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, vars map[string]string, threads string) *exec.Cmd {
-	words := make([]string, 0, len(r.remoteHeavy.Run)+len(vars)+len(cmd.Args)+4)
-	for _, w := range r.remoteHeavy.Run {
+	command := r.remoteHeavy.Run
+	gitMetadata := r.hostHasGit()
+	if r.shouldRunGit(cmd.Args, t) {
+		command = r.remoteHeavy.RunGit
+		gitMetadata = true
+	}
+	words := make([]string, 0, len(command)+len(vars)+len(cmd.Args)+4)
+	for _, w := range command {
 		words = append(words, strings.ReplaceAll(w, config.RootPlaceholder, r.Root))
 	}
 	if r.wrapsHostWrites(t) || r.wrapsHostGit(t) {
@@ -752,9 +786,9 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	}
 	// Host provenance wins over --env, task env and every forwarded variable.
 	words = append(words, HeavyOriginEnv+"=host")
-	remote := r.hostCommand(ctx, words, cmd, t)
+	remote := r.hostCommand(ctx, words, cmd, t, gitMetadata)
 	remote.Dir, remote.Env = r.Root, cmd.Env
-	if r.runNamesRoot() {
+	if r.commandNamesRoot(command) {
 		remote.Dir = cmd.Dir
 	}
 	proc.StopOnCancel(remote, remoteStopGrace, func(err error) {

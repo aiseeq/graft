@@ -30,6 +30,16 @@ func TestParseRemoteHeavyGit(t *testing.T) {
 	}
 }
 
+func TestParseRemoteHeavyRunGit(t *testing.T) {
+	cfg, err := Parse([]byte(minimal + "remote_heavy: {host: pc, up: [a], run: [b], run_git: [c, --git] }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.RemoteHeavy.RunGit, []string{"c", "--git"}) {
+		t.Fatalf("remote_heavy.run_git = %q", cfg.RemoteHeavy.RunGit)
+	}
+}
+
 func TestParseRemoteHeavyErrors(t *testing.T) {
 	cases := map[string]struct{ data, want string }{
 		"empty load":       {"remote_heavy: {host: pc, up: [a], run: [b], load: []}\n", "remote_heavy.load"},
@@ -39,6 +49,8 @@ func TestParseRemoteHeavyErrors(t *testing.T) {
 		"no run":           {"remote_heavy: {host: pc, up: [a]}\n", "remote_heavy.run"},
 		"negative threads": {"remote_heavy: {host: pc, up: [a], run: [b], threads: -1}\n", "remote_heavy.threads"},
 		"nonboolean git":   {"remote_heavy: {host: pc, up: [a], run: [b], git: copy}\n", "bool"},
+		"empty run_git":    {"remote_heavy: {host: pc, up: [a], run: [b], run_git: []}\n", "remote_heavy.run_git"},
+		"run_git with git": {"remote_heavy: {host: pc, up: [a], run: [b], run_git: [c], git: true}\n", "run_git cannot be used"},
 
 		"unknown key": {"remote_heavy: {host: pc, up: [a], run: [b], dir: x}\n", "dir"},
 	}
