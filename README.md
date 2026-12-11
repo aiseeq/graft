@@ -1544,8 +1544,8 @@ dotenv_sets:                   # key lists several tasks and services share
   repeats that task's deps and steps once in a clean clone of the gated HEAD;
   the retry runs only on this machine, even for a `heavy` task with
   `remote_heavy`; if a clean clone cannot be made, it refuses the install
-  with the reason. A task whose own steps or deps write the ticket journal
-  inside the tree write it again in the clone, so such an install refuses.
+  with the reason. If a task's own steps or deps write the ticket journal
+  inside the tree, they write it again in the clone, and the install refuses.
   Any other tree change after the gate refuses the install.
 
   When the main worktree has uncommitted changes, including untracked files,
