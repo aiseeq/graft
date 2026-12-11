@@ -125,14 +125,15 @@ func loadLeakRules(l *userconfig.Leaks, log io.Writer) (*leaks.Rules, error) {
 
 func leakRulesGraftVersion() string {
 	if info, ok := debug.ReadBuildInfo(); ok {
-		version := info.Main.Version
+		var version strings.Builder
+		version.WriteString(info.Main.Version)
 		for _, setting := range info.Settings {
 			if setting.Key == "vcs.revision" {
-				version += "@" + setting.Value
+				version.WriteString("@" + setting.Value)
 			}
 		}
-		if version != "" {
-			return version
+		if version.String() != "" {
+			return version.String()
 		}
 	}
 	return "unknown"
@@ -340,7 +341,7 @@ func publicRemote(ctx context.Context, repo *gitx.Repo, l *userconfig.Leaks, log
 			if err != nil {
 				return "", nil, err
 			}
-			for _, url := range strings.Split(strings.TrimSpace(out), "\n") {
+			for url := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
 				if url == "" || slices.Contains(checked, url) {
 					continue
 				}
