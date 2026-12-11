@@ -2318,11 +2318,20 @@ func TestZeroCPUQueueWaitEndsAfterFirstWindowGrace(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("reserve CPU was not sampled")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	// The deadline only stops a hung test; the order of events, not wall time,
+	// decides the verdict, so a loaded machine under -race cannot fail it.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	busy := make(chan struct{}, 1)
 	resume := make(chan struct{})
 	m := newMachine(testLoad, io.Discard, "next-idle", "projectA:next-idle")
+	// The reserve wait is read from the poll's fake clock, so the bound below
+	// checks the grace itself, not how fast a loaded machine resumes the test.
+	m.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return pollAt
+	}
 	m.sleep = func(ctx context.Context, _ time.Duration) error {
 		select {
 		case busy <- struct{}{}:
@@ -2347,8 +2356,10 @@ func TestZeroCPUQueueWaitEndsAfterFirstWindowGrace(t *testing.T) {
 	}()
 	select {
 	case <-busy:
+	case r := <-resultC:
+		t.Fatalf("next admission did not observe the unmeasured zero-CPU reserve: admitted %+v, err %v", r.adm, r.err)
 	case <-ctx.Done():
-		t.Fatal("next admission did not observe the unmeasured zero-CPU reserve")
+		t.Fatal("next admission neither waited nor returned")
 	}
 	clockMu.Lock()
 	pollAt = base.Add(reserveWindow + reservePollInterval)

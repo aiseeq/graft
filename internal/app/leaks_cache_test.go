@@ -20,6 +20,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/leaks"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
+	"github.com/gofrs/flock"
 )
 
 func TestLeakRulesKeyTracksPrivateSourceChanges(t *testing.T) {
@@ -765,4 +766,45 @@ func BenchmarkLeakChecks25k(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestLeakRulesCacheWriteWaitsForWriteLock(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	rules, err := leaks.Load(leaks.Options{MinNameLength: 1, Allow: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("e", 64)
+	path, err := leakRulesCachePath(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), leakRulesCacheDirMode); err != nil {
+		t.Fatal(err)
+	}
+	held := flock.New(filepath.Join(filepath.Dir(path), ".write.lock"))
+	if err := held.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- writeLeakRulesCache(key, "test-version", rules) }()
+	select {
+	case err := <-done:
+		_ = held.Unlock()
+		t.Fatalf("cache write finished while another writer held the lock (err %v); writers would remove each other's files", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		_ = held.Unlock()
+		t.Fatalf("cache file written while another writer held the lock: %v", err)
+	}
+	if err := held.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("cache write after the lock was released: %v", err)
+	}
+	if _, err := readLeakRulesCache(key, "test-version"); err != nil {
+		t.Fatalf("cache written after the lock was released is unreadable: %v", err)
+	}
 }
