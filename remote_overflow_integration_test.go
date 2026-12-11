@@ -125,11 +125,11 @@ func TestGlintStaysWhenPackagesAreLinkedOutOfTheTree(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, true},
-		{"absolute link into the tree", "", func(t *testing.T, f *fixture, link string) {
+		{"absolute link into the tree without trees_env", "", func(t *testing.T, f *fixture, link string) {
 			if err := os.Symlink(filepath.Join(f.work, "packages"), link); err != nil {
 				t.Fatal(err)
 			}
-		}, false},
+		}, true},
 		{"link inside the tree", "", func(t *testing.T, f *fixture, link string) {
 			if err := os.Symlink(filepath.Join("..", "packages"), link); err != nil {
 				t.Fatal(err)

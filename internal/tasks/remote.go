@@ -496,6 +496,8 @@ func (r *Runner) stayHere(t *config.Task, dir string, allowInheritedExecLocal bo
 const (
 	WhyNoTree   = "it runs outside a git work tree, and only a project's work tree is sent to the host"
 	WhyHomeTree = "its work tree is the home directory, which is never sent to the host"
+	// worker pc refuses a tree whose transferred files exceed this limit.
+	workerPCTreeMaxBytes int64 = 4 << 30
 )
 
 // noTreeHere is why the task stays here for the tree the host would get, ""
@@ -523,9 +525,8 @@ func sameDir(a, b string) bool {
 }
 
 // glintPackagesHere is why a task that runs glint stays on this machine for
-// the packages it reads, "" when it need not: a path of worktree.link that is
-// a link out of the work tree reaches the host as a link to nothing, and
-// glint there would report the project's packages as not installed.
+// the packages it reads, "" when it need not: linked paths unavailable to
+// the host leave glint unable to find the project's packages.
 func (r *Runner) glintPackagesHere(t *config.Task) (string, error) {
 	runsGlint := slices.ContainsFunc(t.Run, func(s config.Step) bool {
 		return len(s.Argv) > 1 && filepath.Base(s.Argv[0]) == "glint" && s.Argv[1] == "check"
@@ -540,20 +541,16 @@ func (r *Runner) glintPackagesHere(t *config.Task) (string, error) {
 		}
 		return "worktree.link links out of the work tree", nil
 	}
-	paths, err := r.linkOutTrees()
-	if err != nil {
-		return "worktree.link target cannot be carried to the host: " + err.Error(), nil
-	}
-	if len(paths) == 0 {
-		return "", nil
-	}
-	if err := r.validateLinkTrees(paths, r.taskTreeList(t, r.remoteHeavy.TreesEnv)); err != nil {
-		return "worktree.link targets cannot be listed for the host: " + err.Error(), nil
+	if _, _, err := r.prepareLinkTrees(t); err != nil {
+		return "worktree.link targets cannot be prepared for the host: " + err.Error(), nil
 	}
 	return "", nil
 }
 
 func (r *Runner) taskTreeList(t *config.Task, name string) string {
+	if value, ok := r.Extra[name]; ok {
+		return value
+	}
 	if value, ok := t.Env[name]; ok {
 		if expanded, err := dotenv.Expand(value, r.lookup); err == nil {
 			return expanded
@@ -587,6 +584,9 @@ func (r *Runner) validateLinkTrees(targets []string, listFile string) error {
 	seen := map[string]bool{}
 	clean := make([]string, 0, len(paths))
 	for i, line := range paths {
+		if strings.ContainsAny(line, "\r\n") || strings.TrimSpace(line) != line || strings.HasPrefix(line, "#") {
+			return fmt.Errorf("line %d: path cannot be represented in the worker pc tree list", i+1)
+		}
 		path, err := validateTreeEntry(line, i+1, root, seen)
 		if err != nil {
 			return err
@@ -606,7 +606,47 @@ func (r *Runner) validateLinkTrees(targets []string, listFile string) error {
 			}
 		}
 	}
+	if err := validateWorkerPCTreeSize(root, true); err != nil {
+		return err
+	}
+	for _, tree := range clean {
+		if err := validateWorkerPCTreeSize(tree, false); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func validateWorkerPCTreeSize(root string, excludeWorkerRootDirs bool) error {
+	var total int64
+	add := func(info os.FileInfo) error {
+		if info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			total += info.Size()
+			if total > workerPCTreeMaxBytes {
+				return fmt.Errorf("tree %s exceeds worker pc's %d GiB transfer limit", root, workerPCTreeMaxBytes>>30)
+			}
+		}
+		return nil
+	}
+	info, err := os.Lstat(root)
+	if err != nil {
+		return fmt.Errorf("checking tree size %s: %w", root, err)
+	}
+	if !info.IsDir() {
+		return add(info)
+	}
+	return filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if excludeWorkerRootDirs && filepath.Dir(path) == root && info.IsDir() {
+			switch filepath.Base(path) {
+			case "out", "pc-out", ".git":
+				return filepath.SkipDir
+			}
+		}
+		return add(info)
+	})
 }
 
 func validateTreeEntry(line string, number int, root string, seen map[string]bool) (string, error) {
@@ -699,6 +739,7 @@ func (r *Runner) cleanupLinkTreesFiles() error {
 		}
 	}
 	r.linkTreesTemps = nil
+	r.linkTreesPlans = nil
 	return errors.Join(errs...)
 }
 
@@ -826,8 +867,8 @@ func linkTargetChain(link string) ([]string, error) {
 	return nil, errors.New("symlink chain exceeds 64 links")
 }
 
-// linkOut is the first path of worktree.link that links out of the work
-// tree, "" when none does.
+// linkOut is the first path of worktree.link that cannot be carried to the
+// host as a link, "" when none does.
 func (r *Runner) linkOut() (string, error) {
 	for _, group := range r.Config.Worktree.Link {
 		for _, path := range group.Paths {
@@ -843,9 +884,9 @@ func (r *Runner) linkOut() (string, error) {
 	return "", nil
 }
 
-// linksOutOf reports whether path is a symbolic link that does not lead into
-// the tree wherever it is carried: an absolute one keeps naming this
-// machine's path, one relative to a place outside root leaves the tree.
+// linksOutOf reports whether path is a symbolic link that cannot be carried
+// to the host: an absolute one keeps naming this machine's path, one relative
+// to a place outside root leaves the tree.
 func linksOutOf(root, path string) (bool, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -862,16 +903,13 @@ func linksOutOf(root, path string) (bool, error) {
 		return false, fmt.Errorf("reading the link: %w", err)
 	}
 	if filepath.IsAbs(target) {
-		resolved, err := filepath.EvalSymlinks(target)
+		_, err := filepath.EvalSymlinks(target)
 		if err != nil {
 			return errors.Is(err, os.ErrNotExist), linkResolutionError(target, err)
 		}
-		root = filepath.Clean(root)
-		rel, err := filepath.Rel(root, resolved)
-		if err != nil {
-			return false, fmt.Errorf("checking the link target: %w", err)
-		}
-		return rel != "." && (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))), nil
+		// An absolute link names this machine's work tree even when its target
+		// happens to be inside it; the remote copy has a different path.
+		return true, nil
 	}
 	root = filepath.Clean(root)
 	target = filepath.Join(filepath.Dir(path), target)
@@ -994,7 +1032,14 @@ func passedEnv() []string {
 // appendPassedEnv appends the caller's passedEnv the task's vars do not set,
 // but GOFLAGS, which remoteCmd sends itself.
 func appendPassedEnv(words []string, vars map[string]string, wrapped bool, host string) []string {
+	return appendPassedEnvExcept(words, vars, wrapped, host, "")
+}
+
+func appendPassedEnvExcept(words []string, vars map[string]string, wrapped bool, host, excluded string) []string {
 	for _, k := range passedEnv() {
+		if k == excluded {
+			continue
+		}
 		v, set := os.LookupEnv(k)
 		if !set {
 			continue
@@ -1024,10 +1069,10 @@ const remoteStopGrace = 30 * time.Second
 func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, vars map[string]string, threads string) *exec.Cmd {
 	linkTreesFile := ""
 	linkTreesName := ""
-	if file, name, err := r.remoteLinkTrees(cmd, t, vars); err != nil {
-		fmt.Fprintf(r.Stderr, "graft: preparing remote worktree.link trees: %v\n", err)
-	} else {
-		linkTreesFile, linkTreesName = file, name
+	if glintCheckNoOutput(cmd.Args, nil) {
+		if plan, ok := r.linkTreesPlan(t); ok {
+			linkTreesFile, linkTreesName = plan.file, plan.name
+		}
 	}
 	hostVars := vars
 	if linkTreesName != "" {
@@ -1049,7 +1094,11 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	if !ownFlags || strings.TrimSpace(flags) == "" {
 		flags = os.Getenv(goFlagsEnv)
 	}
-	words = appendPassedEnv(words, hostVars, r.wrapsHostWrites(t) || r.wrapsHostGit(t), r.remoteHeavy.Host)
+	excludedEnv := ""
+	if r.remoteHeavy != nil {
+		excludedEnv = r.remoteHeavy.TreesEnv
+	}
+	words = appendPassedEnvExcept(words, hostVars, r.wrapsHostWrites(t) || r.wrapsHostGit(t), r.remoteHeavy.Host, excludedEnv)
 	for _, k := range slices.Sorted(maps.Keys(hostVars)) {
 		if k != goFlagsEnv {
 			words = append(words, k+"="+hostVars[k])
@@ -1080,8 +1129,16 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	return remote
 }
 
-func (r *Runner) remoteLinkTrees(cmd *exec.Cmd, t *config.Task, vars map[string]string) (string, string, error) {
-	if r.remoteHeavy == nil || r.remoteHeavy.TreesEnv == "" || !glintCheckNoOutput(cmd.Args, nil) {
+type linkTreesPlan struct {
+	file string
+	name string
+}
+
+func (r *Runner) prepareLinkTrees(t *config.Task) (string, string, error) {
+	r.linkTreesMu.Lock()
+	delete(r.linkTreesPlans, t)
+	r.linkTreesMu.Unlock()
+	if r.remoteHeavy == nil || r.remoteHeavy.TreesEnv == "" {
 		return "", "", nil
 	}
 	targets, err := r.linkOutTrees()
@@ -1092,8 +1149,8 @@ func (r *Runner) remoteLinkTrees(cmd *exec.Cmd, t *config.Task, vars map[string]
 		return "", "", nil
 	}
 	list := r.taskTreeList(t, r.remoteHeavy.TreesEnv)
-	if value, ok := vars[r.remoteHeavy.TreesEnv]; ok {
-		list = value
+	if strings.TrimSpace(list) != "" && !filepath.IsAbs(strings.TrimSpace(list)) {
+		list = filepath.Join(r.taskDir(t), strings.TrimSpace(list))
 	}
 	if err := r.validateLinkTrees(targets, list); err != nil {
 		return "", "", err
@@ -1102,7 +1159,20 @@ func (r *Runner) remoteLinkTrees(cmd *exec.Cmd, t *config.Task, vars map[string]
 	if err != nil {
 		return "", "", err
 	}
+	r.linkTreesMu.Lock()
+	if r.linkTreesPlans == nil {
+		r.linkTreesPlans = make(map[*config.Task]linkTreesPlan)
+	}
+	r.linkTreesPlans[t] = linkTreesPlan{file: file, name: r.remoteHeavy.TreesEnv}
+	r.linkTreesMu.Unlock()
 	return file, r.remoteHeavy.TreesEnv, nil
+}
+
+func (r *Runner) linkTreesPlan(t *config.Task) (linkTreesPlan, bool) {
+	r.linkTreesMu.Lock()
+	defer r.linkTreesMu.Unlock()
+	plan, ok := r.linkTreesPlans[t]
+	return plan, ok
 }
 
 // hostOf is the host the frame's steps run on, "" for this machine.

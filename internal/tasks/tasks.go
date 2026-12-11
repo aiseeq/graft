@@ -102,6 +102,7 @@ type Runner struct {
 	gateCacheHit   bool
 	linkTreesMu    sync.Mutex
 	linkTreesTemps []string
+	linkTreesPlans map[*config.Task]linkTreesPlan
 	// stepStarted is a test hook called after cmd.Start has returned.
 	stepStarted func()
 	// admitTask overrides heavy-task admission in tests.
