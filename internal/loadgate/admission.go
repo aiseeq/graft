@@ -55,6 +55,8 @@ type admissionRecord struct {
 	CandidateNew        *float64           `json:"candidate_new,omitempty"`
 	LA1TermOld          *float64           `json:"la1_term_old,omitempty"`
 	LA1TermNew          *float64           `json:"la1_term_new,omitempty"`
+	LA1ImpactCalmBelow  *float64           `json:"la1_impact_calm_below,omitempty"`
+	LA1TermUsed         *float64           `json:"la1_term_used,omitempty"`
 	GraftCPUS           *float64           `json:"graft_cpu_s,omitempty"`
 	GraftCPUSet         string             `json:"graft_cpu_set,omitempty"`
 	ExitHatch           bool               `json:"exit_hatch"`
@@ -144,6 +146,13 @@ func (m *machine) addTrialFields(rec *admissionRecord) {
 	oldTerm, newTerm := old, m.trial.la1Term(next)
 	rec.CandidateOld, rec.CandidateNew = &old, &next
 	rec.LA1TermOld, rec.LA1TermNew = &oldTerm, &newTerm
+	// la1_term_new stays the scaled term of the unlimited rule, for the
+	// comparison; la1_term_used is the term the decision took, scaled only
+	// while the load and the unseen cores are below la1_impact_calm_below.
+	if rec.TrialLA1Impact && m.decision.Unseen != nil {
+		below, used := la1ImpactCalm*m.runnableLimit, m.la1Impact(next, *m.decision.Unseen)
+		rec.LA1ImpactCalmBelow, rec.LA1TermUsed = &below, &used
+	}
 }
 
 // addLoadView adds what the last pressure view measured; a reading it skipped

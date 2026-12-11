@@ -512,3 +512,56 @@ func TestAdmissionTrialLA1ImpactOnlyBelowCalmLoad(t *testing.T) {
 		}
 	}
 }
+
+// A load and unseen cores at the calm bound take the full term on both
+// decision paths, so the unseen cores passed to la1Impact are the decision's.
+func TestAdmissionTrialLA1ImpactCalmUsesTheDecisionUnseen(t *testing.T) {
+	setTrialLoadHistory(t, "repo:calm-paths", 3, 1, 20)
+	flag := true
+	m := newMachine(userconfig.MachineLoad{LA1Impact: &flag}, nil, "calm-paths", "repo:calm-paths")
+	if _, err := m.setTrialCandidate(m.kind, 0, m.l); err != nil {
+		t.Fatal(err)
+	}
+	m.runnable, m.runnableLimit, m.runnableKnown = 0, 12, true
+	m.avg1, m.avg1Known = 6, true
+	if b := m.reserveForecastBusy(0, 4.1, 2); b.key != reasonLA1Forecast {
+		t.Fatalf("reserve forecast at load 6 plus unseen 4.1 = %+v; want the full term to reach the limit", b)
+	}
+	if b := m.exitHatchBusy(2, 4.1); b.key != reasonCandidateDoesNotFit {
+		t.Fatalf("exit hatch at load 6 plus unseen 4.1 = %+v; want the full term not to fit", b)
+	}
+}
+
+// The journal tells the calm-limited rule from the unlimited one: it names
+// the bound and the term the decision used next to the unlimited shadow.
+func TestAdmissionTrialJournalRecordsCalmBoundAndUsedTerm(t *testing.T) {
+	setTrialLoadHistory(t, "repo:calm-journal", 3, 1, 20)
+	flag := true
+	m := newMachine(userconfig.MachineLoad{LA1Impact: &flag}, nil, "calm-journal", "repo:calm-journal")
+	if _, err := m.setTrialCandidate(m.kind, 0, m.l); err != nil {
+		t.Fatal(err)
+	}
+	m.runnableLimit, m.avg1 = 12, 9.8
+	unseen := 0.3
+	m.decision.Unseen = &unseen
+	rec := m.admissionRecord(false)
+	if rec.LA1ImpactCalmBelow == nil || *rec.LA1ImpactCalmBelow != 10 {
+		t.Fatalf("calm bound = %v; want 10 at the limit 12", rec.LA1ImpactCalmBelow)
+	}
+	if rec.LA1TermUsed == nil || rec.CandidateNew == nil || *rec.LA1TermUsed != *rec.CandidateNew {
+		t.Fatalf("used term = %v, candidate %v; want the full candidate at load 9.8 plus unseen 0.3", rec.LA1TermUsed, rec.CandidateNew)
+	}
+	if rec.LA1TermNew == nil || *rec.LA1TermNew >= *rec.LA1TermUsed {
+		t.Fatalf("shadow term = %v; want the scaled term of the unlimited rule below the used %v", rec.LA1TermNew, *rec.LA1TermUsed)
+	}
+	m.avg1 = 6
+	rec = m.admissionRecord(false)
+	if rec.LA1TermUsed == nil || rec.LA1TermNew == nil || *rec.LA1TermUsed != *rec.LA1TermNew {
+		t.Fatalf("used term below the bound = %v; want the scaled %v", rec.LA1TermUsed, rec.LA1TermNew)
+	}
+	off := false
+	m.l.LA1Impact = &off
+	if rec = m.admissionRecord(false); rec.LA1ImpactCalmBelow != nil || rec.LA1TermUsed != nil {
+		t.Fatalf("flag off records calm fields: %v, %v", rec.LA1ImpactCalmBelow, rec.LA1TermUsed)
+	}
+}
