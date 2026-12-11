@@ -1716,6 +1716,10 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	if strings.HasPrefix(stepHere, WhyHostGit) && !r.hostGitMemoryUsed[inner.hostWroteKey] {
 		rec.HostGitRule = hostGitRule
 	}
+	if r.retryingHostGit && stepHost != "" {
+		rec.Here = WhyHostGit + "retry used Git metadata"
+		rec.HostWroteKey, rec.HostGitRule = inner.hostWroteKey, hostGitRule
+	}
 	rec.Builtin, rec.BuiltinCostKnown = isBuiltin, builtinCostKnown
 	r.write(rec, use, r.frames[0].task)
 }
@@ -3654,15 +3658,9 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		if r.retryingHostGit && err != nil && cmd.Process == nil {
 			r.remoteBrokenReason = "run could not start: " + err.Error()
 		}
-		if !r.retryingHostGit && r.remoteHeavy != nil && len(r.remoteHeavy.RunGit) != 0 && errors.Is(err, errHostWrote) && strings.HasPrefix(r.hostWrote.why, WhyHostGit) {
-			r.hostWrote = hostWrote{}
-			r.remoteBrokenReason = ""
-			r.retryingHostGit = true
-			retryErr := r.placedStep(ctx, s, t, args, threads, builtin)
-			r.retryingHostGit = false
-			if retryErr == nil {
-				r.rememberHostGitRetry(s.Source)
-			}
+		if retried, retryErr := r.retryHostGit(s.Source, err, func() error {
+			return r.placedStep(ctx, s, t, args, threads, builtin)
+		}); retried {
 			return retryErr
 		}
 		return err
@@ -3679,6 +3677,26 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	_, err = r.measureWithCapture(ctx, cmd, s.Source, true, &remoteStderr)
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
 	return finishRemoteStep(cmd, err)
+}
+
+// retryHostGit retries a host step that lacked Git metadata through run_git.
+// The retry is the step's result, including when it fails.
+func (r *Runner) retryHostGit(source string, err error, retry func() error) (bool, error) {
+	if r.retryingHostGit || r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0 ||
+		!errors.Is(err, errHostWrote) || !strings.HasPrefix(r.hostWrote.why, WhyHostGit) {
+		return false, err
+	}
+	fmt.Fprintf(r.Stderr, "graft: repeating step via run_git because it used Git on the host: %s\n", source)
+	r.hostWrote = hostWrote{}
+	r.remoteBrokenReason = ""
+	for _, f := range r.frames {
+		f.exit, f.reason = 0, ""
+	}
+	r.retryingHostGit = true
+	defer func() { r.retryingHostGit = false }()
+	retryErr := retry()
+	r.rememberHostGitRetry(source)
+	return true, retryErr
 }
 
 // builtinTrimPath adds -trimpath to the local built-in vet and go fix diff
@@ -4420,24 +4438,21 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	_, err = r.measureWithCapture(ctx, cmd, source, true, &remoteStderr)
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
 	err = r.noteHostWrites(cmd, source, t, err)
-	if !r.retryingHostGit && r.remoteHeavy != nil && len(r.remoteHeavy.RunGit) != 0 && errors.Is(err, errHostWrote) && strings.HasPrefix(r.hostWrote.why, WhyHostGit) {
-		r.hostWrote = hostWrote{}
-		r.remoteBrokenReason = ""
-		r.retryingHostGit = true
-		retryCmd, retryErr := r.execCommand(ctx, dir, argv, t, source, f.remote, false, &remoteStderr)
-		if retryErr == nil {
-			_, retryErr = r.measureWithCapture(ctx, retryCmd, source, true, &remoteStderr)
-			r.noteBrokenRemote(retryCmd, retryErr, remoteStderr.String())
-			retryErr = r.noteHostWrites(retryCmd, source, t, retryErr)
+	if retried, retryErr := r.retryHostGit(source, err, func() error {
+		retryCmd, runErr := r.execCommand(ctx, dir, argv, t, source, f.remote, false, &remoteStderr)
+		if runErr != nil {
+			r.remoteBrokenReason = "run could not start: " + runErr.Error()
+			return runErr
 		}
-		if retryErr != nil && (retryCmd == nil || retryCmd.Process == nil) {
-			r.remoteBrokenReason = "run could not start: " + retryErr.Error()
+		_, runErr = r.measureWithCapture(ctx, retryCmd, source, true, &remoteStderr)
+		r.noteBrokenRemote(retryCmd, runErr, remoteStderr.String())
+		runErr = r.noteHostWrites(retryCmd, source, t, runErr)
+		if runErr != nil && retryCmd.Process == nil {
+			r.remoteBrokenReason = "run could not start: " + runErr.Error()
 		}
-		r.retryingHostGit = false
+		return runErr
+	}); retried {
 		err = retryErr
-		if err == nil {
-			r.rememberHostGitRetry(source)
-		}
 	}
 	if leave, fallback, herr := r.fallbackBrokenRemote(ctx, ExecTask, r.ExecMemoryMax, r.ExecMemoryHigh); fallback {
 		if herr != nil {

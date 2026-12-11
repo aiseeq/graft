@@ -3,6 +3,7 @@ package tasks
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -97,6 +98,7 @@ func TestExecHeavySelectsRunGitByText(t *testing.T) {
 	}{
 		{"echo git", "run_git"},
 		{"echo .git/index", "run_git"},
+		{"GIT_DIR=elsewhere sh -c 'echo clean'", "run_git"},
 		{"echo digit glint gitleaks .github", "run"},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
@@ -137,6 +139,28 @@ func TestRemoteCmdWithGitMetadataSkipsGitDetection(t *testing.T) {
 	}
 }
 
+func TestRemoteCmdUsesRunGitRootPlaceholder(t *testing.T) {
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.remoteHeavy = &config.RemoteHeavy{
+		Run:    []string{"bash", "--tree"},
+		RunGit: []string{"bash", "--tree", config.RootPlaceholder},
+		When:   "always",
+	}
+	r.userRemote = true
+	r.frames = []*frame{{remote: true, heavy: true}}
+	stepDir := filepath.Join(p.root, "nested")
+	if err := os.MkdirAll(stepDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "status")
+	cmd.Dir = stepDir
+	remote := r.remoteCmd(context.Background(), cmd, nil, nil, "")
+	if remote.Dir != stepDir {
+		t.Fatalf("run_git root placeholder used Dir %q, want step dir %q", remote.Dir, stepDir)
+	}
+}
+
 func TestExecHeavyHostGitMemorySelectsRunGit(t *testing.T) {
 	p := newPCFirst(t)
 	markers := setPCFirstRunGit(t, p)
@@ -161,6 +185,23 @@ func TestExecHeavyHostGitMemorySelectsRunGit(t *testing.T) {
 	}
 }
 
+func TestExecHeavyLegacyHostGitMemorySelectsRunGit(t *testing.T) {
+	p := newPCFirst(t)
+	markers := setPCFirstRunGit(t, p)
+	step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "sh -c echo clean"}
+	seedPrices(t, p.root, []stats.Record{{
+		Kind: stats.KindStep, Task: ExecTask, Step: step.Source, Project: p.root,
+		Here: WhyHostGit + "status", HostGitRule: hostGitRule, Time: time.Now(),
+	}})
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	if err := r.Exec(context.Background(), p.root, step.Argv, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(readTestFile(t, markers)); got != "run_git" || p.admitted != 0 {
+		t.Fatalf("commands=%q admissions=%d, want run_git/0", got, p.admitted)
+	}
+}
+
 func TestExecHeavyHostGitMarkerRetriesOnRunGitAndRemembers(t *testing.T) {
 	p := newPCFirst(t)
 	seedGitHEAD(t, p.root)
@@ -175,6 +216,107 @@ func TestExecHeavyHostGitMarkerRetriesOnRunGitAndRemembers(t *testing.T) {
 	}
 	if got := strings.Fields(readTestFile(t, markers)); len(got) != 3 || strings.Join(got, ",") != "run,run_git,run_git" || p.admitted != 0 {
 		t.Fatalf("commands=%q admissions=%d stderr=%q, want run,run_git,run_git / 0", got, p.admitted, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "repeating step via run_git because it used Git on the host") {
+		t.Fatalf("missing retry explanation: %q", stderr.String())
+	}
+	var actual []stats.Record
+	for _, rec := range stepRecords(t) {
+		if rec.Step == strings.Join(argv, " ") {
+			actual = append(actual, rec)
+		}
+	}
+	if len(actual) != 3 { // first attempt, its retry, then the remembered run
+		t.Fatalf("want three real step records across two execs, got %+v", actual)
+	}
+	for _, rec := range actual {
+		if rec.Host == "" {
+			t.Errorf("host step record missing host placement: %+v", rec)
+		}
+	}
+}
+
+func TestPlacedStepHostGitMarkerRetriesOnRunGit(t *testing.T) {
+	p := newPCFirst(t)
+	seedGitHEAD(t, p.root)
+	markers := setPCFirstRunGit(t, p)
+	var stderr bytes.Buffer
+	r := p.runner(&config.Config{}, io.Discard, &stderr)
+	r.remoteHeavy = &config.RemoteHeavy{
+		Host: "hostA", Run: []string{"bash", filepath.Join(filepath.Dir(p.snapshotRun), "run-only.sh"), "--tree", "{root}", "--"},
+		RunGit: []string{"bash", filepath.Join(filepath.Dir(p.snapshotRun), "run-git.sh"), "--tree", "{root}", "--"}, When: "always",
+	}
+	r.userRemote = true
+	step := config.Step{Argv: []string{"sh", "-c", `a=gi; b=t; "$a$b" status --short`}, Source: "sh -c indirect git"}
+	task := &config.Task{}
+	r.frames = []*frame{{task: "probe", remote: true, heavy: true, hostWroteKey: r.hostWroteKey(step, task)}}
+	if err := r.placedStep(context.Background(), step, task, nil, "", false); err != nil {
+		t.Fatalf("placed step: %v\n%s", err, stderr.String())
+	}
+	if got := strings.Join(strings.Fields(readTestFile(t, markers)), ","); got != "run,run_git" || r.retryingHostGit {
+		t.Fatalf("commands=%s retrying=%v, want run,run_git and reset flag", got, r.retryingHostGit)
+	}
+	if !strings.Contains(stderr.String(), "repeating step via run_git because it used Git on the host") {
+		t.Fatalf("missing retry explanation: %q", stderr.String())
+	}
+}
+
+func TestExecHeavyTreeWriteWinsOverHostGitMarker(t *testing.T) {
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	r.hostLists = map[*exec.Cmd]*hostWrites{}
+	r.hostLists[cmd] = &hostWrites{files: []string{filepath.Join(p.root, "result.txt")}, git: []string{"status"}}
+	err := r.noteHostWrites(cmd, "step", &config.Task{}, nil)
+	if !errors.Is(err, errHostWrote) {
+		t.Fatalf("noteHostWrites error = %v, want tree-write fallback", err)
+	}
+	if !strings.HasPrefix(r.hostWrote.why, WhyHostWrote) || strings.HasPrefix(r.hostWrote.why, WhyHostGit) {
+		t.Fatalf("reason = %q, want file-write reason to win", r.hostWrote.why)
+	}
+}
+
+func TestExecHeavyFailedRunGitRetryIsRemembered(t *testing.T) {
+	p := newPCFirst(t)
+	seedGitHEAD(t, p.root)
+	markers := setPCFirstRunGit(t, p)
+	runGit := filepath.Join(filepath.Dir(p.snapshotRun), "run-git.sh")
+	writeTestFile(t, runGit, "printf 'run_git\\n' >> '"+markers+"'\nexec bash '"+p.run+"' \"$@\"\n")
+	argv := []string{"sh", "-c", `a=gi; b=t; "$a$b" status --short; exit 7`}
+	var stderr bytes.Buffer
+	r := p.runner(&config.Config{}, io.Discard, &stderr)
+	for i := range 2 {
+		if err := r.Exec(context.Background(), p.root, argv, true, false); err == nil {
+			t.Fatalf("exec %d unexpectedly succeeded", i+1)
+		}
+		if i == 0 && len(r.hostGitMemory) == 0 {
+			t.Fatal("failed run_git retry was not remembered in this runner")
+		}
+	}
+	if got := strings.Join(strings.Fields(readTestFile(t, markers)), ","); got != "run,run_git,run_git" {
+		t.Fatalf("commands=%s, want run,run_git,run_git", got)
+	}
+}
+
+func TestRetryHostGitFailureIsRemembered(t *testing.T) {
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.remoteHeavy = &config.RemoteHeavy{RunGit: []string{"run_git"}}
+	r.frames = []*frame{{hostWroteKey: "retry-key"}}
+	r.hostWrote = hostWrote{why: WhyHostGit + "git status"}
+	wantErr := errors.New("run_git failed")
+	retried, err := r.retryHostGit("git status", errHostWrote, func() error { return wantErr })
+	if !retried || !errors.Is(err, wantErr) {
+		t.Fatalf("retry = %v, %v; want true and %v", retried, err, wantErr)
+	}
+	if r.hostGitMemory["retry-key"] == "" {
+		t.Fatal("failed run_git retry was not remembered")
+	}
+	if r.retryingHostGit {
+		t.Fatal("retryingHostGit was not reset")
 	}
 }
 

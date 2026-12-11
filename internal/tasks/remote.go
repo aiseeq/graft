@@ -25,15 +25,17 @@ import (
 )
 
 var gitWord = regexp.MustCompile(`(?i)\bgit\b`)
+var gitEnvAssignment = regexp.MustCompile(`(?i)(?:^|[\s;])GIT_[A-Z0-9_]*\s*=`)
 
 func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
 	if r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0 || r.hostHasGit() {
 		return false
 	}
-	if r.retryingHostGit || gitWord.MatchString(strings.Join(argv, " ")) || shellGit.MatchString(strings.Join(argv, " ")) {
+	if r.retryingHostGit || gitWord.MatchString(strings.Join(argv, " ")) || gitEnvAssignment.MatchString(strings.Join(argv, " ")) || shellGit.MatchString(strings.Join(argv, " ")) {
 		return true
 	}
 	step := config.Step{Argv: argv, Source: strings.Join(argv, " ")}
+	legacyStep := step
 	if len(r.frames) > 0 && r.frames[len(r.frames)-1].hostWroteKey != "" {
 		step = config.Step{}
 	}
@@ -44,7 +46,8 @@ func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
 	if len(r.frames) > 0 && r.frames[len(r.frames)-1].hostWroteKey != "" {
 		key = r.frames[len(r.frames)-1].hostWroteKey
 	}
-	return r.hostGitMemory[key] != ""
+	legacy := r.stepTextHostWroteMemoryKey(legacyStep, r.hostWroteTaskName(t))
+	return r.hostGitMemory[key] != "" || r.hostGitMemory[legacy] != ""
 }
 
 // HeavyEnv set to "local" keeps this graft's heavy work here unless its

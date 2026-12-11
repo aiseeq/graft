@@ -445,7 +445,9 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 	if w == nil || len(w.files) == 0 && len(w.git) == 0 || cmd.ProcessState == nil {
 		return err
 	}
-	if len(w.git) > 0 {
+	// A tree write cannot be transferred back from the host. It takes
+	// precedence even when the same step also called Git.
+	if len(w.files) == 0 && len(w.git) > 0 {
 		why := WhyHostGit + w.git[0]
 		r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode()}
 		key := ""
@@ -657,7 +659,7 @@ func (r *Runner) rememberHostWrote(key, why string) {
 }
 
 func (r *Runner) rememberHostGitRetry(source string) {
-	if r.Stats == nil || len(r.frames) == 0 || r.remoteHeavy == nil {
+	if len(r.frames) == 0 || r.remoteHeavy == nil {
 		return
 	}
 	frame := r.frames[len(r.frames)-1]
@@ -665,13 +667,8 @@ func (r *Runner) rememberHostGitRetry(source string) {
 	if key == "" {
 		key = r.hostWroteMemoryKey(config.Step{Source: source}, r.hostWroteTaskName(nil))
 	}
-	rec := r.recordForFrame(stats.KindStep, frame)
-	rec.Step, rec.Host, rec.Here = stats.StepText(source), r.remoteHeavy.Host, WhyHostGit+"retry used Git metadata"
-	rec.HostWroteKey, rec.HostGitRule = key, hostGitRule
-	rec.Time = time.Now()
-	r.Stats.Write(rec)
 	if r.hostGitMemory == nil {
 		r.hostGitMemory = map[string]string{}
 	}
-	r.hostGitMemory[key] = rec.Here
+	r.hostGitMemory[key] = WhyHostGit + "retry used Git metadata"
 }
