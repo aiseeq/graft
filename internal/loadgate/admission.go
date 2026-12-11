@@ -55,6 +55,7 @@ type admissionRecord struct {
 	CandidateNew        *float64           `json:"candidate_new,omitempty"`
 	LA1TermOld          *float64           `json:"la1_term_old,omitempty"`
 	LA1TermNew          *float64           `json:"la1_term_new,omitempty"`
+	LA1Rule             string             `json:"la1_rule"`
 	LA1ImpactCalmBelow  *float64           `json:"la1_impact_calm_below,omitempty"`
 	LA1TermUsed         *float64           `json:"la1_term_used,omitempty"`
 	GraftCPUS           *float64           `json:"graft_cpu_s,omitempty"`
@@ -76,6 +77,9 @@ type waitReasonIdentity struct {
 
 type admissionDecision struct {
 	LA1, Runnable, Limit, Unseen, LiveReserve, Candidate, CandidateCapped *float64
+	// LA1Term is the candidate's LA1 term a decision path computed; nil
+	// when the decision ended before it.
+	LA1Term *float64
 }
 
 var admissionWriteWarning atomic.Bool
@@ -136,6 +140,14 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 // of both rules, from the snapshot the decision used, capped by its limit.
 func (m *machine) addTrialFields(rec *admissionRecord) {
 	rec.TrialMeanCandidate, rec.TrialNoFirstMeasure, rec.TrialLA1Impact = m.l.MeanCandidateOn(), m.l.NoFirstMeasureOn(), m.l.LA1ImpactOn()
+	// The rule version goes into every record, whatever the flags and the
+	// path, so a recount tells these records from the earlier ones; the
+	// term is the one a decision path computed, absent when none did.
+	rec.LA1Rule, rec.LA1TermUsed = la1RuleCalm, m.decision.LA1Term
+	if m.runnableLimit > 0 {
+		below := la1ImpactCalm * m.runnableLimit
+		rec.LA1ImpactCalmBelow = &below
+	}
 	if rec.TrialMeanCandidate || rec.TrialNoFirstMeasure || rec.TrialLA1Impact {
 		rec.Class = m.kind
 	}
@@ -145,14 +157,9 @@ func (m *machine) addTrialFields(rec *admissionRecord) {
 	old, next := capCandidate(m.trial.old, m.runnableLimit), capCandidate(m.trial.next, m.runnableLimit)
 	oldTerm, newTerm := old, m.trial.la1Term(next)
 	rec.CandidateOld, rec.CandidateNew = &old, &next
-	rec.LA1TermOld, rec.LA1TermNew = &oldTerm, &newTerm
 	// la1_term_new stays the scaled term of the unlimited rule, for the
-	// comparison; la1_term_used is the term the decision took, scaled only
-	// while the load and the unseen cores are below la1_impact_calm_below.
-	if rec.TrialLA1Impact && m.decision.Unseen != nil {
-		below, used := la1ImpactCalm*m.runnableLimit, m.la1Impact(next, *m.decision.Unseen)
-		rec.LA1ImpactCalmBelow, rec.LA1TermUsed = &below, &used
-	}
+	// comparison with la1_term_used.
+	rec.LA1TermOld, rec.LA1TermNew = &oldTerm, &newTerm
 }
 
 // addLoadView adds what the last pressure view measured; a reading it skipped

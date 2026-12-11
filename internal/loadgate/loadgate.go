@@ -1597,6 +1597,7 @@ func (m *machine) exitHatchBusy(candidate, unseen float64) busyness {
 		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f is at or above %.0f", m.runnable, m.runnableLimit), key: reasonRunnableOver}
 	}
 	la1Candidate := m.la1Impact(candidate, unseen)
+	m.decision.LA1Term = &la1Candidate
 	if float64(m.runnable)+candidate < m.runnableLimit && m.avg1+unseen+la1Candidate < m.runnableLimit {
 		m.resetExitHatchSeries("fits")
 		return busyness{}
@@ -1643,6 +1644,7 @@ func (m *machine) reserveForecastBusy(sum, unseen, candidate float64) busyness {
 		return busyness{why: WhyReserve, text: "load average 1m is unknown", key: reasonLA1Unknown}
 	}
 	la1Candidate := m.la1Impact(candidate, unseen)
+	m.decision.LA1Term = &la1Candidate
 	if m.avg1+unseen+la1Candidate < m.runnableLimit {
 		return busyness{}
 	}
@@ -1664,6 +1666,10 @@ func warnTrialHistory(err error) {
 // them; below 10 of a limit of 12 it kept a quarter of its early admissions
 // with 1 of 565 over 13.2 (ticket admission-queue-saturated-idle-cpu).
 const la1ImpactCalm = 10.0 / 12
+
+// la1RuleCalm names the LA1 rule in the admission journal: the candidate's
+// term is scaled by its active duration only below la1ImpactCalm.
+const la1RuleCalm = "calm-10/12"
 
 // la1Impact is the candidate's LA1 term with la1_impact on: it is scaled by
 // the active duration read with the candidate, not by a later history, and
