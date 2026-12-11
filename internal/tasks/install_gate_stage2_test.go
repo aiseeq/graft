@@ -36,15 +36,6 @@ func TestInstallGateGraphFindsDepsAndNestedTasks(t *testing.T) {
 }
 
 func TestInstallGateDirtyRunnerSharesCheckedCloneAcrossInstalls(t *testing.T) {
-	testInstallGateRunnerSharesInstallSnapshot(t, false)
-}
-
-func TestInstallGateJournalRunnerSharesMainTreeAcrossInstalls(t *testing.T) {
-	testInstallGateRunnerSharesInstallSnapshot(t, true)
-}
-
-func testInstallGateRunnerSharesInstallSnapshot(t *testing.T, journal bool) {
-	t.Helper()
 	if testing.Short() {
 		t.Skip("builds synthetic Go binaries")
 	}
@@ -91,11 +82,7 @@ tasks:
 	gittest.Run(t, root, "init", "-q", "-b", "main")
 	gittest.Run(t, root, "add", ".")
 	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "fixture")
-	if journal {
-		writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "journal note\n")
-	} else {
-		writeFile(t, filepath.Join(root, "local.txt"), "dirty outside the journal\n")
-	}
+	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty\n")
 	cfg, err := config.Load(root)
 	if err != nil {
 		t.Fatal(err)
@@ -114,12 +101,8 @@ tasks:
 		t.Fatal(err)
 	}
 	lines := strings.Fields(string(gotPaths))
-	wantRoot := root
-	if !journal {
-		wantRoot = ""
-	}
-	if len(lines) != 2 || lines[0] != lines[1] || (journal && lines[0] != wantRoot) || (!journal && lines[0] == root) {
-		t.Fatalf("build roots = %q, journal=%t", gotPaths, journal)
+	if len(lines) != 2 || lines[0] != lines[1] || strings.Contains(lines[0], root) {
+		t.Fatalf("build roots = %q, want same checked clone", gotPaths)
 	}
 	for _, dest := range []string{destA, destB} {
 		if _, err := os.Stat(filepath.Join(dest, "a")); dest == destA && err != nil {
@@ -135,7 +118,6 @@ func TestInstallGateDirtyCloneRefusesLocalReplaceOutsideRoot(t *testing.T) {
 	root, dest, tmp, _ := snapshotProject(t, map[string]string{"go.mod": "module example.org/projecta\n\ngo 1.22\n\nreplace example.com/m => ../outside\n"})
 	writeFile(t, filepath.Join(filepath.Dir(root), "outside/go.mod"), "module example.com/m\n\ngo 1.22\n")
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	out, err := runInstall(t, root)
 	if err == nil || !strings.Contains(err.Error(), "cannot be built in a clean clone") || !strings.Contains(err.Error(), "outside the repository") {
 		t.Fatalf("local replace refusal = %v\n%s", err, out)
@@ -179,16 +161,7 @@ func TestInstallGateCleanTreeRunsOnceBeforeInstall(t *testing.T) {
 	}
 }
 
-func TestInstallGateCleanThenJournalDirtyRunsAgainInPlace(t *testing.T) {
-	testInstallGateCleanThenDirtyRunsAgain(t, true)
-}
-
-func TestInstallGateCleanThenCodeDirtyRunsAgainInClone(t *testing.T) {
-	testInstallGateCleanThenDirtyRunsAgain(t, false)
-}
-
-func testInstallGateCleanThenDirtyRunsAgain(t *testing.T, journal bool) {
-	t.Helper()
+func TestInstallGateCleanThenDirtyRunsAgainInClone(t *testing.T) {
 	base := t.TempDir()
 	count, paths := filepath.Join(base, "gate-count"), filepath.Join(base, "gate-paths")
 	configText := strings.Replace(installConfig, "version: {mode: none}", "version: {mode: none}\ngate: [{sh: \"printf x >> 'COUNT'; pwd >> 'PATHS'\"}]", 1)
@@ -209,11 +182,7 @@ func testInstallGateCleanThenDirtyRunsAgain(t *testing.T, journal bool) {
 	if err := r.Run(context.Background(), "install", nil); err != nil {
 		t.Fatalf("first install: %v", err)
 	}
-	if journal {
-		writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty after first install\n")
-	} else {
-		writeFile(t, filepath.Join(root, "local.txt"), "dirty after first install\n")
-	}
+	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty after first install\n")
 	if err := r.Run(context.Background(), "install-two", nil); err != nil {
 		t.Fatalf("second install: %v", err)
 	}
@@ -226,8 +195,8 @@ func testInstallGateCleanThenDirtyRunsAgain(t *testing.T, journal bool) {
 		t.Fatal(err)
 	}
 	lines := strings.Fields(string(got))
-	if len(lines) != 2 || lines[0] != root || (journal && lines[1] != root) || (!journal && lines[1] == root) {
-		t.Fatalf("gate roots = %q, journal=%v", got, journal)
+	if len(lines) != 2 || lines[0] != root || lines[1] == root {
+		t.Fatalf("gate roots = %q, want main tree then clean clone", got)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "tool-two")); err != nil {
 		t.Fatalf("second install did not run: %v", err)
@@ -650,31 +619,127 @@ func TestInstallGateRejectsTreeChangedAfterGate(t *testing.T) {
 	}
 }
 
-func TestInstallGateAllowsJournalWriteAfterGate(t *testing.T) {
-	t.Setenv(loadgate.ProcEnv, t.TempDir())
+func TestInstallJournalAppearingDuringAdmissionBuildsInClone(t *testing.T) {
 	root, dest, _, head := snapshotProject(t, map[string]string{
-		".graft.yaml": withGate(installConfig, "printf '\\n- note\\n' >> docs/tasks/x.md"),
+		".graft.yaml": withGate(installConfig, "true"),
 	})
-	out, err := runInstall(t, root)
+	cfg, err := config.Load(root)
 	if err != nil {
-		t.Fatalf("install after journal write: %v\n%s", err, out)
+		t.Fatal(err)
 	}
-	if revision, modified := installedRevision(t, dest); revision != head || modified != "true" {
-		t.Errorf("installed revision %s modified %s, want %s true", revision, modified, head)
+	r := NewRunner(root, cfg, os.Stdout, os.Stderr)
+	defer r.Close()
+	called := false
+	r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+		called = true // This is the simulated end of the queue wait.
+		writeFile(t, filepath.Join(root, "docs/tasks/PROJ-123.md"), "queued note\n")
+		return loadgate.Admission{}, func() error { return nil }, nil
+	}
+	if err := r.Run(context.Background(), "install", nil); err != nil {
+		t.Fatalf("install after admission journal write: %v", err)
+	}
+	if !called {
+		t.Fatal("gate did not reach admission")
+	}
+	if got, modified := installedRevision(t, dest); got != head || modified != "false" {
+		t.Fatalf("installed build info = revision %q modified %q; want HEAD %q and clean clone", got, modified, head)
 	}
 }
 
-func TestInstallGateAllowsJournalRenameAfterGate(t *testing.T) {
-	t.Setenv(loadgate.ProcEnv, t.TempDir())
-	root, dest, _, head := snapshotProject(t, map[string]string{
-		".graft.yaml": withGate(installConfig, "mv docs/tasks/x.md docs/tasks/PROJ-123.md"),
-	})
+func TestInstallJournalWrittenAfterBuildPassesGateCheck(t *testing.T) {
+	configText := strings.Replace(installConfig, "deps: [build]", "deps: [build, journal]", 1)
+	configText += `  journal:
+    run: [{sh: "printf note >> docs/tasks/PROJ-123.md"}]
+`
+	root, dest, _, _ := snapshotProject(t, map[string]string{".graft.yaml": configText})
 	out, err := runInstall(t, root)
 	if err != nil {
-		t.Fatalf("install after journal rename: %v\n%s", err, out)
+		t.Fatalf("install after post-build journal write: %v\n%s", err, out)
 	}
-	if revision, modified := installedRevision(t, dest); revision != head || modified != "true" {
-		t.Errorf("installed revision %s modified %s, want %s true", revision, modified, head)
+	if _, err := os.Stat(filepath.Join(dest, "tool")); err != nil {
+		t.Fatalf("install did not create binary: %v", err)
+	}
+}
+
+func TestInstallGateRejectsDocsTasksSymlinkReplacement(t *testing.T) {
+	configText := withGate(installConfig, "rm -rf docs/tasks; mkdir -p docs/tasks; printf replacement > docs/tasks/x.md")
+	root, dest, _, _ := snapshotProject(t, map[string]string{".graft.yaml": configText})
+	// Make docs/tasks itself a tracked symlink, then let the gate replace it
+	// with a directory. The changed path is the boundary, not a journal file.
+	gittest.Run(t, root, "rm", "-r", "docs/tasks")
+	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../elsewhere", filepath.Join(root, "docs/tasks")); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "-A")
+	gittest.Run(t, root, "commit", "-q", "-m", "journal symlink")
+	out, err := runInstall(t, root)
+	if err == nil || !strings.Contains(err.Error(), "tree changed after the gate") {
+		t.Fatalf("symlink replacement result = %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
+		t.Fatalf("installed after docs/tasks boundary replacement: %v", err)
+	}
+}
+
+func TestInstallGateRejectsDocsTasksSymlinkSwitch(t *testing.T) {
+	const configText = `schema: 1
+version: {mode: none}
+gate: [{sh: "ln -sfn ../B docs/tasks"}]
+tasks:
+  build:
+    run: [{sh: 'mkdir -p bin; cat docs/tasks/input > bin/tool'}]
+  install:
+    deps: [build]
+    run: [{install: bin/tool, to: 'DEST'}]
+`
+	root, dest, _, _ := snapshotProject(t, map[string]string{
+		".graft.yaml": configText,
+		"A/input":     "checked\n",
+		"B/input":     "not checked\n",
+	})
+	gittest.Run(t, root, "rm", "-r", "docs/tasks")
+	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../A", filepath.Join(root, "docs/tasks")); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "-A")
+	gittest.Run(t, root, "commit", "-q", "-m", "projectA journal symlink")
+	out, err := runInstall(t, root)
+	if err == nil || !strings.Contains(err.Error(), "tree changed after the gate") {
+		t.Fatalf("symlink switch result = %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
+		t.Fatalf("installed after docs/tasks symlink switch: %v", err)
+	}
+}
+
+func TestInstallTreeCleanSeesIgnoredDirtySubmodule(t *testing.T) {
+	root, _, _, _ := snapshotProject(t, nil)
+	module := filepath.Join(t.TempDir(), "vendorlib")
+	writeFile(t, filepath.Join(module, "lib.go"), "package vendorlib\n")
+	gittest.Run(t, module, "init", "-q", "-b", "main")
+	gittest.Run(t, module, "add", "-A")
+	gittest.Run(t, module, "commit", "-q", "-m", "vendorlib")
+	gittest.Run(t, root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", module, "vendorlib")
+	gittest.Run(t, root, "add", "-A")
+	gittest.Run(t, root, "commit", "-q", "-m", "add vendorlib")
+	writeFile(t, filepath.Join(root, "vendorlib/lib.go"), "package vendorlib\n// dirty\n")
+	gittest.Run(t, root, "config", "submodule.vendorlib.ignore", "all")
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean, journalChanged, err := installTreeClean(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clean || journalChanged {
+		t.Fatalf("ignored dirty submodule returned clean=%v journalChanged=%v; want both false", clean, journalChanged)
 	}
 }
 
@@ -688,7 +753,6 @@ func TestInstallGateInCloneGetsHeadAsGateBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty: install builds HEAD in a clone\n")
-	writeFile(t, filepath.Join(root, "local.txt"), "outside the ticket journal\n")
 	r := NewRunner(root, cfg, os.Stdout, os.Stderr)
 	defer r.Close()
 	if err := r.Run(context.Background(), "install", nil); err != nil {

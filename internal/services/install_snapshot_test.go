@@ -14,16 +14,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/tasks"
 )
 
-func TestManagerRunTwiceSharesJournalInstallSnapshot(t *testing.T) {
-	testManagerRunTwiceSharesInstallSnapshot(t, true)
-}
-
 func TestManagerRunTwiceSharesCheckedInstallSnapshot(t *testing.T) {
-	testManagerRunTwiceSharesInstallSnapshot(t, false)
-}
-
-func testManagerRunTwiceSharesInstallSnapshot(t *testing.T, journal bool) {
-	t.Helper()
 	t.Setenv(loadgate.ProcEnv, t.TempDir())
 	base := t.TempDir()
 	root, tmp := filepath.Join(base, "projectA"), filepath.Join(base, "tmp")
@@ -64,11 +55,7 @@ tasks:
 	gittest.Run(t, root, "init", "-q", "-b", "main")
 	gittest.Run(t, root, "add", ".")
 	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "fixture")
-	if journal {
-		writeServiceFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty\n")
-	} else {
-		writeServiceFile(t, filepath.Join(root, "local.txt"), "dirty outside journal\n")
-	}
+	writeServiceFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty\n")
 	t.Setenv("TMPDIR", tmp)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
 	cfg, err := config.Load(root)
@@ -90,8 +77,8 @@ tasks:
 		t.Fatal(err)
 	}
 	lines := strings.Fields(string(gotPaths))
-	if len(lines) != 2 || lines[0] != lines[1] || (journal && lines[0] != root) || (!journal && lines[0] == root) {
-		t.Fatalf("service build roots = %q, journal=%v", gotPaths, journal)
+	if len(lines) != 2 || lines[0] != lines[1] || strings.Contains(lines[0], root) {
+		t.Fatalf("service build roots = %q, want the same checked clone", gotPaths)
 	}
 	gotCount, err := os.ReadFile(count)
 	if err != nil || string(gotCount) != "x" {

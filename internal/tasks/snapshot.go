@@ -92,7 +92,7 @@ func hasInstallInGraph(cfg *config.Config, name string) bool {
 }
 
 // enterInstallSnapshot runs a task with its own install step in a clean clone
-// of HEAD when the main worktree has uncommitted changes outside docs/tasks,
+// of HEAD when the main worktree has uncommitted changes,
 // untracked files among them: what it builds and installs then comes from
 // HEAD alone, whatever is written to the tree before or during the build (a
 // ticket journal, an edit undone before the install). A clone and not a
@@ -138,7 +138,7 @@ func (r *Runner) enterInstallSnapshotContext(ctx context.Context, name string, t
 		r.installSnapshots.mu.Unlock()
 		return none, nil
 	}
-	clean, err := installTreeClean(repo)
+	clean, err := repo.IsClean()
 	if err != nil {
 		r.installSnapshots.mu.Unlock()
 		return nil, fmt.Errorf("install: checking clean tree: %w", err)
