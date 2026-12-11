@@ -101,21 +101,23 @@ tasks:
   build:
     run: [{sh: "mkdir -p bin; printf tool > bin/tool"}]
   journal:
-    run: [{sh: "printf note >> docs/tasks/x.md"}]
+    run: [{sh: "printf note >> ../docs/tasks/x.md"}]
+    dir: units
   install:
+    dir: units
     deps: [build, journal]
-    run: [{install: units/projectA.slice, to: 'DEST'}]
+    run: [{install: projectA.slice, to: 'DEST'}]
 `
 	root, dest, _, _ := snapshotProject(t, map[string]string{
 		".graft.yaml":          cfg,
 		"units/projectA.slice": "[Slice]\n",
 	})
 	out, err := runInstall(t, root)
-	if err != nil {
-		t.Fatalf("journal-only change after build refused the install: %v\n%s", err, out)
+	if err == nil {
+		t.Fatalf("install accepted the journal-dirty clone\n%s", out)
 	}
-	if got, err := os.ReadFile(filepath.Join(dest, "projectA.slice")); err != nil || string(got) != "[Slice]\n" {
-		t.Fatalf("installed slice = %q, %v", got, err)
+	if _, err := os.Stat(filepath.Join(dest, "projectA.slice")); !os.IsNotExist(err) {
+		t.Fatalf("non-Go file was installed from a dirty build: %v", err)
 	}
 }
 
@@ -133,3 +135,146 @@ func TestInstallWithShowStashPassesGate(t *testing.T) {
 }
 
 const journalEmbedMain = "package main\n\nimport _ \"embed\"\n\n//go:embed docs/tasks/x.md\nvar content string\n\nfunc main() { print(content) }\n"
+
+const r5EmbedDirMain = `package main
+
+import (
+	"embed"
+	"io/fs"
+)
+
+//go:embed docs/tasks
+var journal embed.FS
+
+func main() {
+	_ = fs.WalkDir(journal, ".", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			b, _ := journal.ReadFile(p)
+			print(string(b))
+		}
+		return nil
+	})
+}
+`
+
+func TestInstallJournalEmbedFromUntrackedFileNeverInstallsUngatedBytes(t *testing.T) {
+	counter := filepath.Join(t.TempDir(), "build-count")
+	const cfg = `schema: 1
+version: {mode: none}
+tasks:
+  build:
+    run: [{sh: "printf x >> 'COUNTER'; printf UNGATED > docs/tasks/PROJ-124.md; go build -o bin/tool ."}]
+  install:
+    deps: [build]
+    run: [{install: bin/tool, to: 'DEST'}]
+`
+	root, dest, _, _ := snapshotProject(t, map[string]string{".graft.yaml": strings.ReplaceAll(cfg, "COUNTER", counter), "main.go": r5EmbedDirMain})
+	gittest.Run(t, root, "config", "status.showUntrackedFiles", "no")
+	out, err := runInstall(t, root)
+	if err == nil || !strings.Contains(err.Error(), "tree changed after the gate") {
+		t.Fatalf("install error = %v, want dirty clone refusal\n%s", err, out)
+	}
+	if got, readErr := os.ReadFile(counter); readErr != nil || string(got) != "xx" {
+		t.Fatalf("build count = %q, %v; want one original build and one clone build", got, readErr)
+	}
+	if strings.Count(out, "repeating deps and steps in a clean clone") != 1 {
+		t.Fatalf("retry message count != 1:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
+		t.Fatalf("installed binary despite dirty clone refusal: %v", err)
+	}
+}
+
+func TestInstallJournalNoteAfterGoStatusRetriesInClone(t *testing.T) {
+	wrap := t.TempDir()
+	root, dest, _, head := snapshotProject(t, map[string]string{
+		".graft.yaml": strings.ReplaceAll(`schema: 1
+version: {mode: none}
+tasks:
+  build:
+    run: [{sh: "PATH=WRAP:$PATH go build -o bin/tool ."}]
+  install:
+    deps: [build]
+    run: [{install: bin/tool, to: 'DEST'}]
+`, "WRAP", wrap),
+		"main.go": r5EmbedDirMain,
+	})
+	script := "#!/bin/sh\n/usr/bin/git \"$@\"\nrc=$?\ncase \"$*\" in *'status --porcelain'*) printf UNGATED >> '" + filepath.Join(root, "docs/tasks/x.md") + "';; esac\nexit $rc\n"
+	if err := os.WriteFile(filepath.Join(wrap, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runInstall(t, root)
+	if err != nil {
+		t.Fatalf("install after journal note during build: %v\n%s", err, out)
+	}
+	if strings.Count(out, "repeating deps and steps in a clean clone") != 1 {
+		t.Fatalf("retry message count != 1:\n%s", out)
+	}
+	got, err := exec.Command(filepath.Join(dest, "tool")).CombinedOutput()
+	if err != nil || strings.Contains(string(got), "UNGATED") {
+		t.Fatalf("installed binary includes journal note: %q, %v\n%s", got, err, out)
+	}
+	if revision, modified := installedRevision(t, dest); revision != head || modified != "false" {
+		t.Fatalf("installed build info = %q, %q; want %q and false", revision, modified, head)
+	}
+}
+
+func TestInstallHostsCopyCandidateBytes(t *testing.T) {
+	const cfg = `schema: 1
+version: {mode: none}
+tasks:
+  install:
+    run: [{install: docs/tasks/units.md, to: 'DEST'}]
+`
+	root, dest, _, _ := snapshotProject(t, map[string]string{".graft.yaml": cfg, "docs/tasks/units.md": "units\n"})
+	bin := t.TempDir()
+	hostCopy := filepath.Join(t.TempDir(), "host-units.md")
+	rsSync := "#!/bin/sh\nfor a; do src=$prev; prev=$a; done\nprintf UNGATED >> '" + filepath.Join(root, "docs/tasks/units.md") + "'\ncp \"$src\" '" + hostCopy + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "rsync"), []byte(rsSync), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml"), "install:\n  hosts: [projectA-host]\n")
+	if out, err := runInstall(t, root); err != nil {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+	local, err := os.ReadFile(filepath.Join(dest, "units.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := os.ReadFile(hostCopy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(local) != "units\n" || string(host) != string(local) {
+		t.Fatalf("local=%q host=%q, want identical candidate bytes", local, host)
+	}
+}
+
+func TestInstallJournalDuringBuildRefusesWhenSubmodulePreventsClone(t *testing.T) {
+	const cfg = `schema: 1
+version: {mode: none}
+tasks:
+  build:
+    run: [{sh: "printf note >> 'ROOT/docs/tasks/x.md'; go build -o bin/tool ."}]
+  install:
+    deps: [build]
+    run: [{install: bin/tool, to: 'DEST'}]
+`
+	module := filepath.Join(t.TempDir(), "vendorlib")
+	writeFile(t, filepath.Join(module, "lib.go"), "package vendorlib\n")
+	gittest.Run(t, module, "init", "-q", "-b", "main")
+	gittest.Run(t, module, "add", "-A")
+	gittest.Run(t, module, "commit", "-q", "-m", "vendorlib")
+	root, dest, _, _ := snapshotProject(t, map[string]string{".graft.yaml": cfg})
+	gittest.Run(t, root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", module, "vendorlib")
+	gittest.Run(t, root, "add", "-A")
+	gittest.Run(t, root, "commit", "-q", "-m", "add submodule")
+	out, runErr := runInstall(t, root)
+	if runErr == nil || !strings.Contains(runErr.Error(), "submodules") {
+		t.Fatalf("install error = %v, want clone refusal naming submodules\n%s", runErr, out)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
+		t.Fatalf("install wrote a binary despite clone refusal: %v", err)
+	}
+}
