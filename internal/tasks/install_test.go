@@ -157,15 +157,19 @@ func TestInstallTreeCleanRejectsGitlinkInJournal(t *testing.T) {
 	}
 }
 
-func TestPrepareInstallRefusesJournalFile(t *testing.T) {
-	root, _, _, head := snapshotProject(t, nil)
+func TestPrepareInstallAllowsHeadJournalBlobWithJournalChanges(t *testing.T) {
+	root, _, _, head := snapshotProject(t, map[string]string{"docs/tasks/units.md": "# PROJ-123\nunit\n"})
+	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\nnote\n")
 	repo, err := gitx.Open(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = prepareInstall(context.Background(), repo, head, head, filepath.Join(root, "docs/tasks/x.md"), t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "refusing to install a file from docs/tasks") {
-		t.Fatalf("prepareInstall() = %v, want journal path refusal", err)
+	candidate, err := prepareInstall(context.Background(), repo, head, head, filepath.Join(root, "docs/tasks/units.md"), t.TempDir())
+	if err != nil {
+		t.Fatalf("prepareInstall() refused HEAD journal blob: %v", err)
+	}
+	if string(candidate.data) != "# PROJ-123\nunit\n" {
+		t.Fatalf("installed journal bytes %q, want unchanged HEAD blob", candidate.data)
 	}
 }
 

@@ -6005,9 +6005,6 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, gateHead, file, 
 	if absErr != nil {
 		return installCandidate{}, fmt.Errorf("install %s: resolving source: %w", name, absErr)
 	}
-	if rel, relErr := filepath.Rel(repo.Root, fileAbs); relErr == nil && (rel == "docs/tasks" || strings.HasPrefix(filepath.ToSlash(rel), "docs/tasks/")) {
-		return installCandidate{}, fmt.Errorf("install %s: refusing to install a file from docs/tasks", name)
-	}
 	info, err := os.Stat(file)
 	if err != nil {
 		return installCandidate{}, fmt.Errorf("install %s: %w", name, err)
@@ -6015,6 +6012,9 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, gateHead, file, 
 	if !info.Mode().IsRegular() {
 		return installCandidate{}, fmt.Errorf("install %s: not a regular file", name)
 	}
+	// verified holds the bytes a journal-only tree let through as HEAD's
+	// blob; the install copies only those bytes.
+	var verified []byte
 	build, buildErr := buildinfo.ReadFile(file)
 	revision, hasRevision := installSetting(build, "vcs.revision")
 	rev := head
@@ -6052,7 +6052,18 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, gateHead, file, 
 				return installCandidate{}, fmt.Errorf("install %s: checking tree: %w", name, checkErr)
 			}
 			if strings.TrimSpace(currentHead) == gateHead && journalOnly && journalChanged {
-				clean = true
+				data, readErr := os.ReadFile(file)
+				if readErr != nil {
+					return installCandidate{}, fmt.Errorf("install %s: reading file: %w", name, readErr)
+				}
+				matchesHead, matchErr := installFileMatchesHeadBlob(repo, fileAbs, data)
+				if matchErr != nil {
+					return installCandidate{}, fmt.Errorf("install %s: checking file against HEAD: %w", name, matchErr)
+				}
+				clean = matchesHead
+				if matchesHead {
+					verified = data
+				}
 			}
 		}
 		if !clean {
@@ -6067,6 +6078,9 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, gateHead, file, 
 	if err != nil {
 		return installCandidate{}, fmt.Errorf("install %s: reading file: %w", name, err)
 	}
+	if verified != nil && !bytes.Equal(data, verified) {
+		return installCandidate{}, fmt.Errorf("install %s: the file changed after it was checked against HEAD", name)
+	}
 	dest := filepath.Join(destination, name)
 	mode := installMode(info.Mode().Perm(), data, to)
 	unchanged, err := sameFile(dest, data, mode)
@@ -6074,6 +6088,44 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, gateHead, file, 
 		return installCandidate{}, fmt.Errorf("install destination %s: %w", dest, err)
 	}
 	return installCandidate{name: name, revision: rev, destination: dest, source: file, data: data, mode: mode, unchanged: unchanged}, nil
+}
+
+// installFileMatchesHeadBlob permits a non-Go install through a journal-only
+// tree change only when the source is an ordinary tracked file with HEAD's bytes.
+func installFileMatchesHeadBlob(repo *gitx.Repo, file string, data []byte) (bool, error) {
+	info, err := os.Lstat(file)
+	if err != nil {
+		return false, fmt.Errorf("stat install source: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	rel, err := filepath.Rel(repo.Root, file)
+	if err != nil {
+		return false, fmt.Errorf("resolve install source path: %w", err)
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false, nil
+	}
+	rel = filepath.ToSlash(rel)
+	entry, err := repo.Git("ls-tree", "-z", "HEAD", "--", ":(literal)"+rel)
+	if err != nil {
+		return false, err
+	}
+	entry = strings.TrimSuffix(entry, "\x00")
+	fields := strings.SplitN(entry, "\t", 2)
+	if len(fields) != 2 || fields[1] != rel {
+		return false, nil
+	}
+	metadata := strings.Fields(fields[0])
+	if len(metadata) != 3 || metadata[0] != "100644" && metadata[0] != "100755" || metadata[1] != "blob" {
+		return false, nil
+	}
+	headData, err := repo.Git("cat-file", "blob", metadata[2])
+	if err != nil {
+		return false, err
+	}
+	return headData == string(data), nil
 }
 
 func refusingLinkedWorktreeBinary(repo *gitx.Repo, name string) error {

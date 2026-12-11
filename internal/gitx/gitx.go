@@ -410,6 +410,9 @@ func parseChangedFilesV2(out string) ([]string, []string, error) {
 		if e == "" {
 			continue
 		}
+		if strings.HasPrefix(e, "# ") {
+			continue
+		}
 		switch {
 		case strings.HasPrefix(e, "1 ") && len(strings.SplitN(e, " ", 9)) == 9:
 			fields := strings.SplitN(e, " ", 9)
