@@ -111,6 +111,64 @@ func TestInstallTreeCleanJournalBoundary(t *testing.T) {
 	}
 }
 
+func TestInstallTreeCleanAllowsDeletingLastTicket(t *testing.T) {
+	root, _, _, _ := snapshotProject(t, nil)
+	gittest.Run(t, root, "rm", "docs/tasks/x.md")
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clean, journalChanged, err := installTreeClean(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !clean || !journalChanged {
+		t.Fatalf("installTreeClean = (%v, %v), want (true, true)", clean, journalChanged)
+	}
+}
+
+func TestInstallTreeCleanRejectsGitlinkInJournal(t *testing.T) {
+	root, _, _, _ := snapshotProject(t, nil)
+	module := filepath.Join(t.TempDir(), "vendorlib")
+	writeFile(t, filepath.Join(module, "lib.go"), "package vendorlib\n")
+	gittest.Run(t, module, "init", "-q", "-b", "main")
+	gittest.Run(t, module, "add", "-A")
+	gittest.Run(t, module, "commit", "-q", "-m", "vendorlib")
+	gittest.Run(t, root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", module, "docs/tasks/vendorlib")
+	gittest.Run(t, root, "commit", "-q", "-m", "add journal submodule")
+	writeFile(t, filepath.Join(root, "docs/tasks/vendorlib/lib.go"), "package vendorlib\n// dirty\n")
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, gitlinks, err := repo.ChangedFilesAndGitlinks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(paths, "docs/tasks/vendorlib") || !slices.Contains(gitlinks, "docs/tasks/vendorlib") {
+		t.Fatalf("ChangedFilesAndGitlinks() = (%q, %q), want changed gitlink path", paths, gitlinks)
+	}
+	clean, journalChanged, err := installTreeClean(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clean || journalChanged {
+		t.Fatalf("installTreeClean = (%v, %v), want (false, false)", clean, journalChanged)
+	}
+}
+
+func TestPrepareInstallRefusesJournalFile(t *testing.T) {
+	root, _, _, head := snapshotProject(t, nil)
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = prepareInstall(context.Background(), repo, head, head, filepath.Join(root, "docs/tasks/x.md"), t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "refusing to install a file from docs/tasks") {
+		t.Fatalf("prepareInstall() = %v, want journal path refusal", err)
+	}
+}
+
 func TestHasInstallRevision(t *testing.T) {
 	for _, tc := range []struct {
 		revision string
