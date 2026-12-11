@@ -50,6 +50,8 @@ const leakRulesCacheFormat = 1
 const leakRulesCacheDirMode = 0o700
 const leakRulesCacheFileMode = 0o600
 
+type checkedLeakURLsContextKey struct{}
+
 type leakRulesCacheFile struct {
 	Format       int    `json:"format"`
 	GraftVersion string `json:"graft_version"`
@@ -369,7 +371,8 @@ func leakFindings(ctx context.Context, repo *gitx.Repo, message string, log io.W
 	if err != nil || !ok {
 		return nil, err
 	}
-	if _, publicURLs, err := publicRemote(ctx, repo, settings, log); err != nil || len(publicURLs) == 0 {
+	_, publicURLs, err := publicRemote(ctx, repo, settings, log)
+	if err != nil || len(publicURLs) == 0 {
 		return nil, err
 	}
 	rules, err := loadLeakRules(settings, log)
@@ -391,6 +394,9 @@ func leakFindings(ctx context.Context, repo *gitx.Repo, message string, log io.W
 	found, err := rules.Scan(repo, base, lines, message)
 	if err != nil {
 		return nil, err
+	}
+	if checkedURLs, ok := ctx.Value(checkedLeakURLsContextKey{}).(*[]string); ok {
+		*checkedURLs = slices.Clone(publicURLs)
 	}
 	findings := make([]checks.Finding, 0, len(found))
 	for _, f := range found {

@@ -355,7 +355,9 @@ func (a *App) commit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, p
 		}
 	}
 	plan.message = msg
-	if err := a.checkCommitContents(ctx, checkedRepo, cfg, plan, undo); err != nil {
+	var checkedURLs []string
+	checkCtx := context.WithValue(ctx, checkedLeakURLsContextKey{}, &checkedURLs)
+	if err := a.checkCommitContents(checkCtx, checkedRepo, cfg, plan, undo); err != nil {
 		return err
 	}
 	if err := checkHeadStayed(repo, plan.head, commitAgain); err != nil {
@@ -371,24 +373,15 @@ func (a *App) commit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, p
 		return undo(err)
 	}
 	if len(plan.remotes) > 0 && !plan.release {
-		settings, configured, settingsErr := leakSettings()
-		var checkedURLs []string
-		if settingsErr == nil && configured {
-			_, checkedURLs, settingsErr = publicRemote(ctx, repo, settings, a.Stderr)
-		}
-		if settingsErr != nil {
-			a.warn("pre-push will repeat the leak check because checked remote URLs could not be read: %v", settingsErr)
-		} else {
-			token, marker, markerErr := writeCheckedLeakProof(repo, created, checkedURLs)
-			if markerErr != nil {
-				a.warn("pre-push will repeat the leak check because its one-use proof could not be written: %v", markerErr)
-			} else if token != "" {
-				a.checkedLeakToken = token
-				defer func() {
-					a.checkedLeakToken = ""
-					_ = os.Remove(marker)
-				}()
-			}
+		token, marker, markerErr := writeCheckedLeakProof(repo, created, checkedURLs)
+		if markerErr != nil {
+			a.warn("pre-push will repeat the leak check because its one-use proof could not be written: %v", markerErr)
+		} else if token != "" {
+			a.checkedLeakToken = token
+			defer func() {
+				a.checkedLeakToken = ""
+				_ = os.Remove(marker)
+			}()
 		}
 	}
 	a.takeCommitPaths(repo, snap)

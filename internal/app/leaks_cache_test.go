@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/leaks"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
@@ -145,6 +148,150 @@ func TestLeakRulesCacheKeepsOnlyLatestKeyPerKind(t *testing.T) {
 	}
 	if _, err := readLeakRulesCache(secondCorpusKey, "test-version"); err != nil {
 		t.Fatalf("latest corpus key is unreadable: %v", err)
+	}
+}
+
+func TestLeakRulesCacheUsesPrivatePermissions(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", cache)
+	rules, err := leaks.Load(leaks.Options{MinNameLength: 1, Allow: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLeakRulesCache("permission-check", "test-version", rules); err != nil {
+		t.Fatal(err)
+	}
+	path, err := leakRulesCachePath("permission-check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirInfo, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o700 {
+		t.Errorf("cache directory mode = %04o, want 0700", got)
+	}
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fileInfo.Mode().Perm(); got != 0o600 {
+		t.Errorf("cache file mode = %04o, want 0600", got)
+	}
+}
+
+func TestLeakFindingsReturnsOnlyURLsItScanned(t *testing.T) {
+	root := t.TempDir()
+	setEmptyLeakCorpusEnv(t, root)
+	privateSource := filepath.Join(root, "private")
+	if err := os.MkdirAll(privateSource, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(privateSource, "names.go"), []byte("package private\nfunc ProjectASecret() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configDir := filepath.Join(root, "config", "graft")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configText := fmt.Sprintf("leaks:\n  github_visibility: true\n  public_remotes: [github.com/owner/]\n  private_sources: [%q]\n  min_name_length: 9\n", privateSource)
+	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(configText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
+	oldRun, oldValues := runGitHubVisibility, visibilityCache.values
+	t.Cleanup(func() { runGitHubVisibility, visibilityCache.values = oldRun, oldValues })
+	visibilityCache.values = map[string]string{}
+	calls := 0
+	runGitHubVisibility = func(context.Context, string, string) (string, error) {
+		calls++
+		if calls == 1 {
+			return "private", nil
+		}
+		return "public", nil
+	}
+
+	repoDir := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repoDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string { return gittest.Run(t, repoDir, args...) }
+	git("init", "-q", "-b", "main")
+	git("config", "user.name", "Synthetic Test")
+	git("config", "user.email", "synthetic@example.invalid")
+	if err := os.WriteFile(filepath.Join(repoDir, "tracked.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "tracked.txt")
+	git("commit", "-q", "-m", "base")
+	privateName := "ProjectA" + "Secret"
+	if err := os.WriteFile(filepath.Join(repoDir, "tracked.txt"), []byte(privateName+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "tracked.txt")
+	targetURL := "https://github.com/owner/projectA"
+	remoteDir := filepath.Join(root, "remote.git")
+	if output, err := exec.Command("git", "init", "--bare", "-q", remoteDir).CombinedOutput(); err != nil {
+		t.Fatalf("initialize bare remote: %v: %s", err, output)
+	}
+	git("remote", "add", "origin", targetURL)
+	repo, err := gitx.Open(repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var checkedURLs []string
+	findings, err := leakFindings(context.WithValue(context.Background(), checkedLeakURLsContextKey{}, &checkedURLs), repo, "feat: PROJ-123 ordinary", &bytes.Buffer{})
+	if err != nil || len(findings) != 0 {
+		t.Fatalf("private remote scan: findings=%v err=%v", findings, err)
+	}
+	if checkedURLs != nil {
+		t.Fatalf("unchecked URL evidence = %v, want none", checkedURLs)
+	}
+	if calls != 1 {
+		t.Fatalf("visibility checks = %d, want one check during scan", calls)
+	}
+	if token, path, err := writeCheckedLeakProof(repo, strings.Repeat("a", 40), checkedURLs); err != nil || token != "" || path != "" {
+		t.Fatalf("unchecked remote proof: token=%q path=%q err=%v", token, path, err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "tracked.txt"), []byte("ordinary\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "tracked.txt")
+	visibilityCache.values = map[string]string{}
+	if err := os.Remove(filepath.Join(root, "cache", "graft", "visibility.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	var publicURLs []string
+	findings, err = leakFindings(context.WithValue(context.Background(), checkedLeakURLsContextKey{}, &publicURLs), repo, "feat: PROJ-123 ordinary", &bytes.Buffer{})
+	if err != nil || len(findings) != 0 || !slices.Equal(publicURLs, []string{targetURL}) {
+		t.Fatalf("public clean scan: findings=%v checked URLs=%v err=%v", findings, publicURLs, err)
+	}
+	token, proofPath, err := writeCheckedLeakProof(repo, strings.Repeat("b", 40), publicURLs)
+	if err != nil || token == "" || proofPath == "" {
+		t.Fatalf("public clean scan proof: token=%q path=%q err=%v", token, proofPath, err)
+	}
+	if err := os.Remove(proofPath); err != nil {
+		t.Fatal(err)
+	}
+	git("config", "url.file://"+remoteDir+".insteadOf", targetURL)
+	git("push", "-q", "origin", "HEAD:refs/heads/main")
+	if err := os.WriteFile(filepath.Join(repoDir, "tracked.txt"), []byte(privateName+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "tracked.txt")
+	git("commit", "-q", "-m", "feat: PROJ-123 ordinary")
+	visibilityCache.values = map[string]string{}
+	if err := os.Remove(filepath.Join(root, "cache", "graft", "visibility.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	localSHA, baseSHA := git("rev-parse", "HEAD"), git("rev-parse", "HEAD^")
+	refs := fmt.Sprintf("refs/heads/main %s refs/heads/main %s\n", localSHA, baseSHA)
+	app := &App{Dir: repoDir, Stdin: strings.NewReader(refs), Stdout: io.Discard, Stderr: &bytes.Buffer{}}
+	if err := app.HookPrePush(context.Background(), "origin", targetURL); err == nil || !strings.Contains(err.Error(), "leak") {
+		t.Fatalf("pre-push did not rescan and reject the now-public commit: %v", err)
 	}
 }
 
