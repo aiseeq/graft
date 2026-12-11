@@ -146,18 +146,21 @@ tasks:
 	return root, remote, dest
 }
 
-func TestInstallGateRaisesModulesWithoutPushingRaise(t *testing.T) {
+func TestInstallGateRaisesModulesPushesTrunkAndAllowsMerge(t *testing.T) {
 	root, remote, dest := installRaiseProject(t, "none", "[]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	h := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
-	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Run(context.Background(), nil, "install", nil); err != nil {
+	var stderr bytes.Buffer
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: &stderr}
+	if err := app.Run(context.Background(), nil, "install", nil); err != nil {
 		t.Fatalf("install: %v", err)
 	}
 	r := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
 	if r == h {
 		t.Fatal("install did not raise modules")
 	}
-	if pushed := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); pushed != h {
-		t.Fatalf("install pushed raised commit %s; remote remains %s", r, pushed)
+	if pushed := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); pushed != r {
+		t.Fatalf("install left raised commit %s ahead of remote %s", r, pushed)
 	}
 	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	if err != nil || !bytes.Contains(mod, []byte("example.com/own/lib v1.1.0")) {
@@ -165,5 +168,75 @@ func TestInstallGateRaisesModulesWithoutPushingRaise(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dest, "tool")); err != nil {
 		t.Fatalf("install did not write binary: %v", err)
+	}
+	gittest.Run(t, root, "checkout", "-q", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(root, "feature.txt"), []byte("feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "feature.txt")
+	gittest.Run(t, root, "commit", "-q", "-m", "feature change")
+	gittest.Run(t, root, "push", "-q", "-u", "origin", "feature")
+	gittest.Run(t, root, "checkout", "-q", "main")
+	if err := app.Merge(context.Background(), MergeOptions{Branch: "feature"}); err != nil {
+		t.Fatalf("merge after published install raise: %v\n%s", err, stderr.String())
+	}
+}
+
+func TestMergeStillRejectsManualUnpushedTrunkCommit(t *testing.T) {
+	root, _, _ := installRaiseProject(t, "none", "[]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	gittest.Run(t, root, "checkout", "-q", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(root, "feature.txt"), []byte("feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "feature.txt")
+	gittest.Run(t, root, "commit", "-q", "-m", "feature change")
+	gittest.Run(t, root, "push", "-q", "-u", "origin", "feature")
+	gittest.Run(t, root, "checkout", "-q", "main")
+	if err := os.WriteFile(filepath.Join(root, "local.txt"), []byte("local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "local.txt")
+	gittest.Run(t, root, "commit", "-q", "-m", "manual local trunk commit")
+	err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Merge(context.Background(), MergeOptions{Branch: "feature"})
+	if err == nil || !strings.Contains(err.Error(), "local trunk has commits absent from its remote") {
+		t.Fatalf("merge with manual unpushed trunk commit = %v, want remote history refusal", err)
+	}
+}
+
+func TestInstallRaiseDoesNotPushFeatureOrDetachedHead(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*testing.T, string)
+	}{
+		{name: "feature", prepare: func(t *testing.T, root string) {
+			gittest.Run(t, root, "checkout", "-q", "-b", "feature")
+			gittest.Run(t, root, "push", "-q", "-u", "origin", "feature")
+		}},
+		{name: "detached", prepare: func(t *testing.T, root string) {
+			gittest.Run(t, root, "checkout", "-q", "--detach", "HEAD")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, remote, _ := installRaiseProject(t, "none", "[]")
+			gittest.Run(t, root, "remote", "set-head", "origin", "main")
+			tc.prepare(t, root)
+			before := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+			app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
+			if err := app.Run(context.Background(), nil, "install", nil); err != nil {
+				t.Fatalf("install: %v", err)
+			}
+			if after := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD")); after == before {
+				t.Fatal("install did not raise modules")
+			}
+			if got := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); got != before {
+				t.Fatalf("install pushed non-trunk raise to main: %s -> %s", before, got)
+			}
+			if tc.name == "feature" {
+				if got := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/feature")); got != before {
+					t.Fatalf("install pushed feature raise: %s -> %s", before, got)
+				}
+			}
+		})
 	}
 }

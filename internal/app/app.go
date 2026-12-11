@@ -194,8 +194,15 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 	}
 	r.Repo, r.LockDir = repo, lockDir(repo)
 	r.InstallGate = func(ctx context.Context) error {
+		before, _ := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
+		branch, branchErr := repo.Branch()
 		if err := a.raiseModulesBeforeGate(ctx, repo, cfg, false); err != nil {
 			return err
+		}
+		if branchErr == nil && strings.TrimSpace(before) != "" {
+			if after, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}"); err == nil && strings.TrimSpace(after) != strings.TrimSpace(before) {
+				a.pushRaisedInstallTrunk(repo, cfg, branch)
+			}
 		}
 		if err := r.MarkInstallGateHead(); err != nil {
 			return err
@@ -224,6 +231,32 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 		return v, true, nil
 	}
 	return r
+}
+
+// pushRaisedInstallTrunk publishes a dependency commit made by the install
+// gate when it advanced the local trunk. A failed push leaves the raise in
+// place and is advisory, like other best-effort publication after a raise.
+func (a *App) pushRaisedInstallTrunk(repo *gitx.Repo, cfg *config.Config, branch string) {
+	remotes, err := repo.Remotes()
+	if err != nil {
+		a.warn("raised modules on trunk %s but could not resolve remotes: %v", branch, err)
+		return
+	}
+	trunk, err := trunkRef(repo, cfg, "", remotes)
+	if err != nil {
+		return
+	}
+	trunkBranch, isBranch, err := worktreeSyncResolvedTrunkBranch(repo, trunk, remotes)
+	if err != nil || !isBranch || trunkBranch != branch {
+		return
+	}
+	pushTo, err := pushRemotes(repo, cfg)
+	if err == nil {
+		err = a.push(repo, pushTo, []string{"refs/heads/" + branch}, false, hasConfiguredFreeze(cfg))
+	}
+	if err != nil {
+		a.warn("raised modules on trunk %s but push failed: %v", branch, err)
+	}
 }
 
 func (a *App) gate(ctx context.Context, repo *gitx.Repo, cfg *config.Config) error {

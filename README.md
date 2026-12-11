@@ -152,7 +152,8 @@ On matching branches graft leaves module requirements alone and reports
 `modules.hold_branches` as the reason.
 Offline or otherwise unknown latest versions produce a warning and leave that
 dependency alone. Release and install raise modules in a temporary worktree
-and gate the resulting dependency commit before advancing the main branch. If
+and gate the resulting dependency commit before advancing the main branch;
+install pushes a raised trunk to its configured push remotes. If
 that gate fails, the raise is discarded, `graft: modules not raised` is
 reported, and the operation continues on the original commit; a release then
 runs its full gate on that commit before publishing. Without
