@@ -644,7 +644,7 @@ func TestInstallModifiedBinaryJournalRetryHint(t *testing.T) {
 		name, change string
 		hint         bool
 	}{
-		{name: "journal only", change: "printf note >> docs/tasks/x.md", hint: true},
+		{name: "journal only", change: "printf note >> docs/tasks/x.md"},
 		{name: "outside too", change: "printf note >> docs/tasks/x.md; printf x > outside.txt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -662,7 +662,7 @@ func TestInstallModifiedBinaryJournalRetryHint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = prepareInstall(context.Background(), repo, head, head, filepath.Join(root, "bin/tool"), t.TempDir())
+			_, err = prepareInstall(context.Background(), repo, head, filepath.Join(root, "bin/tool"), t.TempDir())
 			if err == nil || !strings.Contains(err.Error(), "refusing uncommitted binary") {
 				t.Fatalf("prepareInstall = %v", err)
 			}
@@ -674,7 +674,7 @@ func TestInstallModifiedBinaryJournalRetryHint(t *testing.T) {
 	}
 }
 
-func TestInstallJournalAfterBuildBeforeNonGoCandidateDoesNotPartiallyInstall(t *testing.T) {
+func TestInstallJournalAfterBuildBeforeNonGoCandidateRefusesWithoutPartialInstall(t *testing.T) {
 	const cfgText = `schema: 1
 version: {mode: none}
 tasks:
@@ -689,13 +689,13 @@ tasks:
       - {install: units/projectA.slice, to: 'DEST'}
 `
 	root, dest, _, _ := snapshotProject(t, map[string]string{".graft.yaml": cfgText, "units/projectA.slice": "[Slice]\n"})
-	_, err := runInstall(t, root)
-	if err != nil {
-		t.Fatalf("journal-only change refused install: %v", err)
+	out, err := runInstall(t, root)
+	if err == nil {
+		t.Fatalf("install accepted dirty clone: %s", out)
 	}
 	for _, name := range []string{"tool", "projectA.slice"} {
-		if _, statErr := os.Stat(filepath.Join(dest, name)); statErr != nil {
-			t.Errorf("%s missing: %v", name, statErr)
+		if _, statErr := os.Stat(filepath.Join(dest, name)); !os.IsNotExist(statErr) {
+			t.Errorf("%s was partially installed: %v", name, statErr)
 		}
 	}
 }
@@ -727,18 +727,28 @@ func TestInstallJournalAppearingDuringAdmissionBuildsInClone(t *testing.T) {
 	}
 }
 
-func TestInstallJournalWrittenAfterBuildPassesGateCheck(t *testing.T) {
-	configText := strings.Replace(installConfig, "deps: [build]", "deps: [build, journal]", 1)
-	configText += `  journal:
-    run: [{sh: "printf note >> docs/tasks/PROJ-123.md"}]
-`
-	root, dest, _, _ := snapshotProject(t, map[string]string{".graft.yaml": configText})
+func TestInstallJournalWrittenDuringBuildRepeatsOnceInCleanClone(t *testing.T) {
+	count := filepath.Join(t.TempDir(), "build-count")
+	configText := strings.Replace(installConfig, "[[go, build, -o, bin/tool, .]]",
+		"[{sh: \"printf x >> 'COUNT'; printf UNGATED >> 'ROOT/docs/tasks/x.md'; go build -o bin/tool .\"}]", 1)
+	configText = strings.ReplaceAll(configText, "COUNT", count)
+	root, dest, _, head := snapshotProject(t, map[string]string{".graft.yaml": configText, "main.go": r5EmbedDirMain})
 	out, err := runInstall(t, root)
 	if err != nil {
-		t.Fatalf("install after post-build journal write: %v\n%s", err, out)
+		t.Fatalf("install after build journal write: %v\n%s", err, out)
 	}
-	if _, err := os.Stat(filepath.Join(dest, "tool")); err != nil {
-		t.Fatalf("install did not create binary: %v", err)
+	if strings.Count(out, "repeating deps and steps in a clean clone") != 1 {
+		t.Fatalf("retry message count = %d, want one:\n%s", strings.Count(out, "repeating deps and steps in a clean clone"), out)
+	}
+	if got, err := os.ReadFile(count); err != nil || string(got) != "xx" {
+		t.Fatalf("build count = %q, %v, want exactly two", got, err)
+	}
+	got, err := exec.Command(filepath.Join(dest, "tool")).CombinedOutput()
+	if err != nil || strings.Contains(string(got), "UNGATED") {
+		t.Fatalf("installed clone binary includes journal bytes: %q, %v", got, err)
+	}
+	if revision, modified := installedRevision(t, dest); revision != head || modified != "false" {
+		t.Fatalf("installed build info = %q, %q; want %q, false", revision, modified, head)
 	}
 }
 

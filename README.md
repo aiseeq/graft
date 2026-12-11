@@ -1539,15 +1539,11 @@ dotenv_sets:                   # key lists several tasks and services share
   Before an install step, graft runs the full gate. A task with `cache:` in
   its dependency graph that includes an install step does not use that cache;
   it prints `graft: <task>: cache ignored: install always runs the gate`.
-  After the gate, graft checks that the build tree still has the same HEAD and
-  no changes outside paths under `docs/tasks`; ticket journal edits there do
-  not stop the install. If the tree was clean before the gate's queue, graft
-  decides whether to build in a clean clone after admission. If another step
-  changed the tree, install fails with
-  `install: the tree changed after the gate` and leaves the installed files
-  untouched. A journal note written after this check but before `go build`
-  makes the binary report uncommitted changes; install refuses it and advises
-  retrying so graft can build in a clean clone.
+  After the gate, graft requires the same HEAD and a clean tree for the build
+  it installs. If only `docs/tasks` changes after an in-place build, graft
+  repeats that task's deps and steps once in a clean clone of the gated HEAD;
+  if a clean clone cannot be made, it refuses the install with the reason.
+  Any other tree change after the gate refuses the install.
 
   When the main worktree has uncommitted changes, including untracked files,
   the task that has the install step and the dependencies and nested tasks it

@@ -109,6 +109,8 @@ type Runner struct {
 	InstallGate       func(context.Context) error
 	installGateRunMu  chan struct{}
 	installGateMu     sync.Mutex
+	installRetryMu    sync.Mutex
+	installRetry      bool
 	installGateResult map[string]error
 	installGateHead   string
 	installGateKey    string
@@ -2564,8 +2566,36 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		return err
 	}
 	defer func() { err = errors.Join(err, leave()) }()
-	return r.runTaskSteps(ctx, name, args, t)
+	r.installRetryMu.Lock()
+	r.installRetry = false
+	r.installRetryMu.Unlock()
+	err = r.runTaskSteps(ctx, name, args, t)
+	r.installRetryMu.Lock()
+	retryInstall := r.installRetry
+	r.installRetry = false
+	r.installRetryMu.Unlock()
+	if !retryInstall || r.snapshotHead != "" {
+		return err
+	}
+	r.installGateMu.Lock()
+	gateHead := r.installGateHead
+	r.installGateMu.Unlock()
+	fmt.Fprintf(r.Stderr, "graft: %s: the ticket journal changed during the build; repeating deps and steps in a clean clone of HEAD %s\n", name, shortRevision(gateHead))
+	leaveClone, cloneErr := r.enterInstallSnapshotContext(ctx, name, t, false)
+	if cloneErr != nil {
+		return cloneErr
+	}
+	defer func() { err = errors.Join(err, leaveClone(err)) }()
+	cloneCtx := context.WithValue(ctx, installSnapshotContextKey{}, true)
+	cloneTask := r.task(name)
+	if err := r.RunDeps(cloneCtx, cloneTask.Deps); err != nil {
+		return err
+	}
+	r.done[name] = false
+	return r.runTaskSteps(cloneCtx, name, args, cloneTask)
 }
+
+var errRetryInstallInClone = errors.New("install: retry task in a clean clone")
 
 func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *config.Task) (string, bool, error) {
 	installGraph := hasInstallInGraph(r.Config, name)
@@ -5878,17 +5908,26 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 	gateHead := r.installGateHead
 	r.installGateMu.Unlock()
 	if gateHead != "" {
-		clean, _, statusErr := installTreeClean(repo)
+		clean, journalChanged, statusErr := installTreeClean(repo)
 		if statusErr != nil {
 			return fmt.Errorf("install: checking tree after gate: %w", statusErr)
 		}
-		if head != gateHead || !clean {
+		if head != gateHead {
+			return errors.New("install: the tree changed after the gate")
+		}
+		if !clean || journalChanged {
+			if r.snapshotHead == "" && clean && journalChanged {
+				r.installRetryMu.Lock()
+				r.installRetry = true
+				r.installRetryMu.Unlock()
+				return errRetryInstallInClone
+			}
 			return errors.New("install: the tree changed after the gate")
 		}
 	}
 	candidates := make([]installCandidate, 0, len(files))
 	for _, file := range files {
-		candidate, err := prepareInstall(ctx, repo, head, gateHead, file, s.Install.To)
+		candidate, err := prepareInstall(ctx, repo, head, file, s.Install.To)
 		if err != nil {
 			return err
 		}
@@ -5957,11 +5996,29 @@ func (r *Runner) copyInstallToHosts(ctx context.Context, hosts []string, candida
 
 func copyInstallToHost(ctx context.Context, host string, candidates []installCandidate, record func(installCandidate) error) (missed []string, reason string, err error) {
 	for i, candidate := range candidates {
-		cmd, err := execx.CommandContext(ctx, execx.ShortGrace, "rsync", "--archive", "--mkpath", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10", candidate.source, host+":"+candidate.destination)
+		tmp, err := os.CreateTemp("", "graft-install-*")
 		if err != nil {
+			return nil, "", fmt.Errorf("creating host install copy: %w", err)
+		}
+		tmpName := tmp.Name()
+		if _, err := tmp.Write(candidate.data); err == nil {
+			err = tmp.Chmod(candidate.mode)
+		}
+		closeErr := tmp.Close()
+		if err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			_ = os.Remove(tmpName)
+			return nil, "", fmt.Errorf("preparing host install copy: %w", err)
+		}
+		cmd, err := execx.CommandContext(ctx, execx.ShortGrace, "rsync", "--archive", "--mkpath", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10", tmpName, host+":"+candidate.destination)
+		if err != nil {
+			_ = os.Remove(tmpName)
 			return installCandidateNames(candidates[i:]), err.Error(), nil
 		}
 		out, err := cmd.CombinedOutput()
+		_ = os.Remove(tmpName)
 		if err != nil {
 			// rsync's last line is its own summary ("unexplained error");
 			// ssh's reason comes before it, so every line is kept.
@@ -5999,12 +6056,8 @@ type installCandidate struct {
 	unchanged                           bool
 }
 
-func prepareInstall(ctx context.Context, repo *gitx.Repo, head, gateHead, file, to string) (installCandidate, error) {
+func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string) (installCandidate, error) {
 	name := filepath.Base(file)
-	fileAbs, absErr := filepath.Abs(file)
-	if absErr != nil {
-		return installCandidate{}, fmt.Errorf("install %s: resolving source: %w", name, absErr)
-	}
 	info, err := os.Stat(file)
 	if err != nil {
 		return installCandidate{}, fmt.Errorf("install %s: %w", name, err)
@@ -6012,23 +6065,12 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, gateHead, file, 
 	if !info.Mode().IsRegular() {
 		return installCandidate{}, fmt.Errorf("install %s: not a regular file", name)
 	}
-	// verified holds the bytes a journal-only tree let through as HEAD's
-	// blob; the install copies only those bytes.
-	var verified []byte
 	build, buildErr := buildinfo.ReadFile(file)
 	revision, hasRevision := installSetting(build, "vcs.revision")
 	rev := head
 	if buildErr == nil && hasRevision {
 		if modified, ok := installSetting(build, "vcs.modified"); ok && modified == "true" {
-			message := fmt.Sprintf("install %s: refusing uncommitted binary (revision %s)", name, shortRevision(revision))
-			journalOnly, journalChanged, checkErr := installTreeClean(repo)
-			if checkErr != nil {
-				return installCandidate{}, fmt.Errorf("install %s: checking tree for modified binary: %w", name, checkErr)
-			}
-			if journalOnly && journalChanged {
-				message += "; only the ticket journal changed, so retry install to build the binary in a clean clone"
-			}
-			return installCandidate{}, errors.New(message)
+			return installCandidate{}, fmt.Errorf("install %s: refusing uncommitted binary (revision %s)", name, shortRevision(revision))
 		}
 		if revision != head {
 			return installCandidate{}, fmt.Errorf("install %s: binary revision %s does not match HEAD %s", name, shortRevision(revision), shortRevision(head))
@@ -6042,30 +6084,6 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, gateHead, file, 
 		if err != nil {
 			return installCandidate{}, fmt.Errorf("install %s: checking clean tree: %w", name, err)
 		}
-		if gateHead != "" {
-			currentHead, headErr := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
-			if headErr != nil {
-				return installCandidate{}, fmt.Errorf("install %s: reading HEAD: %w", name, headErr)
-			}
-			journalOnly, journalChanged, checkErr := installTreeClean(repo)
-			if checkErr != nil {
-				return installCandidate{}, fmt.Errorf("install %s: checking tree: %w", name, checkErr)
-			}
-			if strings.TrimSpace(currentHead) == gateHead && journalOnly && journalChanged {
-				data, readErr := os.ReadFile(file)
-				if readErr != nil {
-					return installCandidate{}, fmt.Errorf("install %s: reading file: %w", name, readErr)
-				}
-				matchesHead, matchErr := installFileMatchesHeadBlob(repo, fileAbs, data)
-				if matchErr != nil {
-					return installCandidate{}, fmt.Errorf("install %s: checking file against HEAD: %w", name, matchErr)
-				}
-				clean = matchesHead
-				if matchesHead {
-					verified = data
-				}
-			}
-		}
 		if !clean {
 			return installCandidate{}, fmt.Errorf("install %s: refusing binary without Go revision; working tree must be clean", name)
 		}
@@ -6078,9 +6096,6 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, gateHead, file, 
 	if err != nil {
 		return installCandidate{}, fmt.Errorf("install %s: reading file: %w", name, err)
 	}
-	if verified != nil && !bytes.Equal(data, verified) {
-		return installCandidate{}, fmt.Errorf("install %s: the file changed after it was checked against HEAD", name)
-	}
 	dest := filepath.Join(destination, name)
 	mode := installMode(info.Mode().Perm(), data, to)
 	unchanged, err := sameFile(dest, data, mode)
@@ -6088,44 +6103,6 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, gateHead, file, 
 		return installCandidate{}, fmt.Errorf("install destination %s: %w", dest, err)
 	}
 	return installCandidate{name: name, revision: rev, destination: dest, source: file, data: data, mode: mode, unchanged: unchanged}, nil
-}
-
-// installFileMatchesHeadBlob permits a non-Go install through a journal-only
-// tree change only when the source is an ordinary tracked file with HEAD's bytes.
-func installFileMatchesHeadBlob(repo *gitx.Repo, file string, data []byte) (bool, error) {
-	info, err := os.Lstat(file)
-	if err != nil {
-		return false, fmt.Errorf("stat install source: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return false, nil
-	}
-	rel, err := filepath.Rel(repo.Root, file)
-	if err != nil {
-		return false, fmt.Errorf("resolve install source path: %w", err)
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return false, nil
-	}
-	rel = filepath.ToSlash(rel)
-	entry, err := repo.Git("ls-tree", "-z", "HEAD", "--", ":(literal)"+rel)
-	if err != nil {
-		return false, err
-	}
-	entry = strings.TrimSuffix(entry, "\x00")
-	fields := strings.SplitN(entry, "\t", 2)
-	if len(fields) != 2 || fields[1] != rel {
-		return false, nil
-	}
-	metadata := strings.Fields(fields[0])
-	if len(metadata) != 3 || metadata[0] != "100644" && metadata[0] != "100755" || metadata[1] != "blob" {
-		return false, nil
-	}
-	headData, err := repo.Git("cat-file", "blob", metadata[2])
-	if err != nil {
-		return false, err
-	}
-	return headData == string(data), nil
 }
 
 func refusingLinkedWorktreeBinary(repo *gitx.Repo, name string) error {
