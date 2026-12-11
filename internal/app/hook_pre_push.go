@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -53,7 +52,11 @@ func (a *App) HookPrePush(ctx context.Context, _ string, targetURL string) error
 	if err != nil {
 		return err
 	}
-	if checked, ok := checkedLeakCommit(repo); ok && checked != "" {
+	checked, urls, proofOK, err := checkedLeakCommit(repo)
+	if err != nil {
+		return fmt.Errorf("reading pre-push leak proof: %w", err)
+	}
+	if proofOK && checked != "" && slices.Contains(urls, targetURL) {
 		commits = withoutCheckedCommit(commits, checked)
 	}
 	if len(commits) == 0 && len(tags) == 0 {
@@ -73,24 +76,33 @@ func (a *App) HookPrePush(ctx context.Context, _ string, targetURL string) error
 	return nil
 }
 
-func checkedLeakCommit(repo *gitx.Repo) (string, bool) {
+func checkedLeakCommit(repo *gitx.Repo) (string, []string, bool, error) {
 	token := os.Getenv("GRAFT_LEAKS_CHECKED_COMMIT")
 	if len(token) != 32 {
-		return "", false
+		return "", nil, false, nil
 	}
-	if _, err := hex.DecodeString(token); err != nil {
-		return "", false
-	}
-	data, err := os.ReadFile(filepath.Join(repo.CommonDir, "graft-leak-check-"+token))
-	if err != nil || (len(data) != 40 && len(data) != 64) {
-		return "", false
-	}
-	for _, c := range data {
-		if !isHexByte(c) {
-			return "", false
+	for i := range len(token) {
+		if !isHexByte(token[i]) {
+			return "", nil, false, nil
 		}
 	}
-	return string(data), true
+	data, err := os.ReadFile(filepath.Join(repo.CommonDir, "graft-leak-check-"+token))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil, false, nil
+		}
+		return "", nil, false, err
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) < 2 || (len(lines[0]) != 40 && len(lines[0]) != 64) {
+		return "", nil, false, nil
+	}
+	for i := range len(lines[0]) {
+		if !isHexByte(lines[0][i]) {
+			return "", nil, false, nil
+		}
+	}
+	return lines[0], lines[1:], true, nil
 }
 
 func isHexByte(c byte) bool {

@@ -112,9 +112,11 @@ func loadLeakRules(l *userconfig.Leaks, log io.Writer) (*leaks.Rules, error) {
 		return nil, fmt.Errorf("leak check: %w", err)
 	}
 	rules.DropCommon(corpus)
-	if corpusKey, err := leaks.CorpusFingerprint(corpusDir, slices.Concat(l.PublicRemotes, l.PrivateRemotes, rules.Modules())); err == nil {
-		_ = writeLeakRulesCache(key+"-corpus-"+corpusKey, version, rules)
+	corpusKey, err = leaks.CorpusFingerprint(corpusDir, slices.Concat(l.PublicRemotes, l.PrivateRemotes, rules.Modules()))
+	if err != nil {
+		return nil, fmt.Errorf("fingerprint leak corpus: %w", err)
 	}
+	_ = writeLeakRulesCache(key+"-corpus-"+corpusKey, version, rules)
 	return rules, nil
 }
 
@@ -288,26 +290,42 @@ func leakRulesChecksum(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// publicRemote returns the first remote of repo under a public prefix.
-func publicRemote(ctx context.Context, repo *gitx.Repo, l *userconfig.Leaks, log io.Writer) (string, bool, error) {
+// publicRemote returns the first remote with any public fetch or push URL,
+// together with the public URLs that were considered for leak checking.
+func publicRemote(ctx context.Context, repo *gitx.Repo, l *userconfig.Leaks, log io.Writer) (string, []string, error) {
 	remotes, err := repo.Remotes()
 	if err != nil {
-		return "", false, err
+		return "", nil, err
 	}
 	for _, r := range remotes {
-		url, err := repo.Git("remote", "get-url", r)
-		if err != nil {
-			return "", false, err
+		var checked []string
+		for _, args := range [][]string{{"remote", "get-url", "--all", r}, {"remote", "get-url", "--push", "--all", r}} {
+			out, err := repo.Git(args...)
+			if err != nil {
+				return "", nil, err
+			}
+			for _, url := range strings.Split(strings.TrimSpace(out), "\n") {
+				if url == "" || slices.Contains(checked, url) {
+					continue
+				}
+				checked = append(checked, url)
+			}
 		}
-		public, err := remoteIsPublic(ctx, strings.TrimSpace(url), l, log)
-		if err != nil {
-			return "", false, err
+		var publicURLs []string
+		for _, url := range checked {
+			public, err := remoteIsPublic(ctx, url, l, log)
+			if err != nil {
+				return "", nil, err
+			}
+			if public {
+				publicURLs = append(publicURLs, url)
+			}
 		}
-		if public {
-			return r, true, nil
+		if len(publicURLs) > 0 {
+			return r, publicURLs, nil
 		}
 	}
-	return "", false, nil
+	return "", nil, nil
 }
 
 // leakFindings scans the staged lines and the message of a commit to a public
@@ -317,7 +335,7 @@ func leakFindings(ctx context.Context, repo *gitx.Repo, message string, log io.W
 	if err != nil || !ok {
 		return nil, err
 	}
-	if _, public, err := publicRemote(ctx, repo, settings, log); err != nil || !public {
+	if _, publicURLs, err := publicRemote(ctx, repo, settings, log); err != nil || len(publicURLs) == 0 {
 		return nil, err
 	}
 	rules, err := loadLeakRules(settings, log)

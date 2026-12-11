@@ -92,6 +92,41 @@ func TestCommitRefusesPrivateNamesInPublicRepo(t *testing.T) {
 	}
 }
 
+func TestCommitChecksPublicPushURLWithPrivateFetchURL(t *testing.T) {
+	f := leakRepo(t, "github.com/someone/", "")
+	publicPush := "git@github.com:someone/tool.git"
+	f.git("remote", "set-url", "origin", f.remote("origin"))
+	f.git("remote", "set-url", "--push", "origin", publicPush)
+	f.write("main.go", "package main\n\n// SettleInvoice\nfunc main() {}\n")
+	out, code := f.graft("", "commit", "-m", "feat: ordinary change")
+	if code == 0 || !strings.Contains(out, "private name") {
+		t.Fatalf("commit with public push URL passed leak check: exit %d\n%s", code, out)
+	}
+}
+
+func TestCommitChecksSecondPublicPushURL(t *testing.T) {
+	f := leakRepo(t, "github.com/someone/", "")
+	secondPublicPush := "git@github.com:someone/mirror.git"
+	f.git("remote", "set-url", "origin", f.remote("origin"))
+	f.git("remote", "set-url", "--push", "origin", f.remote("origin"))
+	f.git("remote", "set-url", "--add", "--push", "origin", secondPublicPush)
+	f.write("main.go", "package main\n\n// SettleInvoice\nfunc main() {}\n")
+	out, code := f.graft("", "commit", "-m", "feat: ordinary change")
+	if code == 0 || !strings.Contains(out, "private name") {
+		t.Fatalf("commit with second public push URL passed leak check: exit %d\n%s", code, out)
+	}
+}
+
+func TestCommitOnPrivateRemotePasses(t *testing.T) {
+	f := leakRepo(t, "github.com/someone/", "")
+	f.git("remote", "set-url", "origin", f.remote("origin"))
+	f.git("remote", "set-url", "--push", "origin", f.remote("origin"))
+	f.write("main.go", "package main\n\n// SettleInvoice\nfunc main() {}\n")
+	if out, code := f.graft("", "commit", "-m", "feat: ordinary change"); code != 0 {
+		t.Fatalf("private remote commit was rejected: exit %d\n%s", code, out)
+	}
+}
+
 func TestPrePushScansNewlyOutgoingCommit(t *testing.T) {
 	f := leakRepo(t, "/", "")
 	f.git("push", "origin", "HEAD:refs/heads/main")

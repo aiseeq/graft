@@ -27,7 +27,7 @@ const (
 	sha256ObjectIDHexLength = 64
 )
 
-func writeCheckedLeakMarker(repo *gitx.Repo, sha string) (string, string, error) {
+func writeCheckedLeakMarker(repo *gitx.Repo, sha string, urls []string) (string, string, error) {
 	tokenBytes := make([]byte, 16)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		return "", "", err
@@ -38,7 +38,12 @@ func writeCheckedLeakMarker(repo *gitx.Repo, sha string) (string, string, error)
 	if err != nil {
 		return "", "", err
 	}
-	if _, err := f.WriteString(sha); err != nil {
+	if _, err := fmt.Fprintln(f, sha); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", "", err
+	}
+	if _, err := f.WriteString(strings.Join(urls, "\n")); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
 		return "", "", err
@@ -48,6 +53,13 @@ func writeCheckedLeakMarker(repo *gitx.Repo, sha string) (string, string, error)
 		return "", "", err
 	}
 	return token, path, nil
+}
+
+func writeCheckedLeakProof(repo *gitx.Repo, sha string, urls []string) (string, string, error) {
+	if len(urls) == 0 {
+		return "", "", nil
+	}
+	return writeCheckedLeakMarker(repo, sha, urls)
 }
 
 // CommitOptions are the arguments of graft commit.
@@ -358,16 +370,25 @@ func (a *App) commit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, p
 	if err != nil {
 		return undo(err)
 	}
-	if len(plan.remotes) > 0 {
-		token, marker, markerErr := writeCheckedLeakMarker(repo, created)
-		if markerErr != nil {
-			a.warn("pre-push will repeat the leak check because its one-use proof could not be written: %v", markerErr)
+	if len(plan.remotes) > 0 && !plan.release {
+		settings, configured, settingsErr := leakSettings()
+		var checkedURLs []string
+		if settingsErr == nil && configured {
+			_, checkedURLs, settingsErr = publicRemote(ctx, repo, settings, a.Stderr)
+		}
+		if settingsErr != nil {
+			a.warn("pre-push will repeat the leak check because checked remote URLs could not be read: %v", settingsErr)
 		} else {
-			a.checkedLeakToken = token
-			defer func() {
-				a.checkedLeakToken = ""
-				_ = os.Remove(marker)
-			}()
+			token, marker, markerErr := writeCheckedLeakProof(repo, created, checkedURLs)
+			if markerErr != nil {
+				a.warn("pre-push will repeat the leak check because its one-use proof could not be written: %v", markerErr)
+			} else if token != "" {
+				a.checkedLeakToken = token
+				defer func() {
+					a.checkedLeakToken = ""
+					_ = os.Remove(marker)
+				}()
+			}
 		}
 	}
 	a.takeCommitPaths(repo, snap)

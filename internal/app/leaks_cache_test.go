@@ -287,6 +287,24 @@ func TestWithoutCheckedCommitSkipsOnlyCheckedSHA(t *testing.T) {
 	}
 }
 
+func TestPrivateRemoteDoesNotWriteLeakProof(t *testing.T) {
+	repo := &gitx.Repo{CommonDir: t.TempDir()}
+	token, path, err := writeCheckedLeakProof(repo, strings.Repeat("a", 40), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "" || path != "" {
+		t.Fatalf("proof for unchecked remote = token %q, path %q", token, path)
+	}
+	entries, err := os.ReadDir(repo.CommonDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("unchecked remote wrote proof files: %v", entries)
+	}
+}
+
 func TestHookPrePushScansCommitWithoutGraftMarker(t *testing.T) {
 	root := t.TempDir()
 	setEmptyLeakCorpusEnv(t, root)
@@ -362,11 +380,15 @@ func TestHookPrePushScansCommitWithoutGraftMarker(t *testing.T) {
 	}
 	token := strings.Repeat("a", 32)
 	marker := filepath.Join(opened.CommonDir, "graft-leak-check-"+token)
-	if err := os.WriteFile(marker, []byte(localSHA), 0o600); err != nil {
+	if err := os.WriteFile(marker, []byte(localSHA+"\n"+targetURL), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := (&App{Dir: repoDir, Stdin: strings.NewReader(refInput), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}).HookPrePush(context.Background(), "origin", targetURL); err != nil {
 		t.Fatalf("pre-push did not accept the commit with its proof file: %v", err)
+	}
+	err = (&App{Dir: repoDir, Stdin: strings.NewReader(refInput), Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}).HookPrePush(context.Background(), "other", otherTargetURL)
+	if err == nil || !strings.Contains(err.Error(), "leak") {
+		t.Fatalf("pre-push to a different URL skipped the checked commit: %v", err)
 	}
 	// A proof token left in the environment cannot authorize another remote
 	// after graft removed the one-use file.
@@ -477,6 +499,12 @@ func BenchmarkLeakChecks25k(b *testing.B) {
 	}
 	sha := git("rev-parse", "HEAD")
 	refInput := fmt.Sprintf("refs/heads/main %s refs/heads/main %s\n", sha, baseSHA)
+	proofToken := strings.Repeat("b", 32)
+	proofPath := filepath.Join(repo.CommonDir, "graft-leak-check-"+proofToken)
+	if err := os.WriteFile(proofPath, []byte(sha+"\nhttps://example.com/projectA/repo"), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = os.Remove(proofPath) })
 
 	b.Run("contentFindings", func(b *testing.B) {
 		b.ResetTimer()
@@ -499,7 +527,7 @@ func BenchmarkLeakChecks25k(b *testing.B) {
 		}
 	})
 	b.Run("prePushAfter", func(b *testing.B) {
-		b.Setenv("GRAFT_LEAKS_CHECKED_COMMIT", sha)
+		b.Setenv("GRAFT_LEAKS_CHECKED_COMMIT", proofToken)
 		b.ResetTimer()
 		for range b.N {
 			a := &App{Dir: repoDir, Stdin: strings.NewReader(refInput), Stdout: &log, Stderr: &log}
