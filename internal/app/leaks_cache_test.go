@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,87 @@ func TestLeakRulesKeyIncludesMinimumLengthAndGraftVersion(t *testing.T) {
 	}
 	if base == lengthKey || base == versionKey {
 		t.Fatal("minimum length or graft version did not affect the cache key")
+	}
+}
+
+func TestLeakRulesKeyTracksAllowTerms(t *testing.T) {
+	settings := &userconfig.Leaks{Allow: []userconfig.LeakAllow{{Term: "ProjectA", Reason: "fixture"}}}
+	first, err := leakRulesKey(settings, "test-version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := *settings
+	changed.Allow = []userconfig.LeakAllow{{Term: "ProjectB", Reason: "fixture"}}
+	second, err := leakRulesKey(&changed, "test-version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("changing an allowed term kept the same rule cache key")
+	}
+}
+
+func TestLeakRulesKeyTracksTermsFile(t *testing.T) {
+	terms := filepath.Join(t.TempDir(), "terms.yaml")
+	if err := os.WriteFile(terms, []byte("counterparty: ProjectA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings := &userconfig.Leaks{TermsFile: terms}
+	first, err := leakRulesKey(settings, "test-version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(terms, []byte("counterparty: ProjectB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second, err := leakRulesKey(settings, "test-version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("changing the terms file kept the same rule cache key")
+	}
+}
+
+func TestLeakRulesCacheKeepsOnlyLatestKeyPerKind(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	rules, err := leaks.Load(leaks.Options{MinNameLength: 1, Allow: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstKey, secondKey := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	firstCorpusKey := firstKey + "-corpus-" + strings.Repeat("c", 64)
+	secondCorpusKey := secondKey + "-corpus-" + strings.Repeat("d", 64)
+	for _, key := range []string{firstKey, firstCorpusKey, secondKey, secondCorpusKey} {
+		if err := writeLeakRulesCache(key, "test-version", rules); err != nil {
+			t.Fatalf("write key %q: %v", key, err)
+		}
+	}
+	path, err := leakRulesCachePath(secondKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".json") {
+			got = append(got, entry.Name())
+		}
+	}
+	want := []string{secondKey + ".json", secondCorpusKey + ".json"}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("cache files = %v, want latest key of each kind %v", got, want)
+	}
+	if _, err := readLeakRulesCache(secondKey, "test-version"); err != nil {
+		t.Fatalf("latest rules key is unreadable: %v", err)
+	}
+	if _, err := readLeakRulesCache(secondCorpusKey, "test-version"); err != nil {
+		t.Fatalf("latest corpus key is unreadable: %v", err)
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/leaks"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
+	"github.com/gofrs/flock"
 )
 
 // leakSettings returns the user's leak settings; ok is false when the user
@@ -266,7 +267,7 @@ func readLeakRulesCache(key, version string) (*leaks.Rules, error) {
 	return leaks.UnmarshalCache(cached.Rules)
 }
 
-func writeLeakRulesCache(key, version string, rules *leaks.Rules) error {
+func writeLeakRulesCache(key, version string, rules *leaks.Rules) (retErr error) {
 	path, err := leakRulesCachePath(key)
 	if err != nil {
 		return err
@@ -279,10 +280,43 @@ func writeLeakRulesCache(key, version string, rules *leaks.Rules) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), leakRulesCacheDirMode); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, leakRulesCacheDirMode); err != nil {
 		return err
 	}
-	return atomicfile.Write(path, data, leakRulesCacheFileMode)
+	writeLock := flock.New(filepath.Join(dir, ".write.lock"))
+	if err := writeLock.Lock(); err != nil {
+		return fmt.Errorf("locking leak rules cache: %w", err)
+	}
+	defer func() { retErr = errors.Join(retErr, writeLock.Unlock()) }()
+	if err := atomicfile.Write(path, data, leakRulesCacheFileMode); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	wantKind := leakRulesCacheKind(key)
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".json") || name == filepath.Base(path) {
+			continue
+		}
+		oldKey := strings.TrimSuffix(name, ".json")
+		if leakRulesCacheKind(oldKey) == wantKind {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("removing stale leak rules cache: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+func leakRulesCacheKind(key string) string {
+	if strings.Contains(key, "-corpus-") {
+		return "corpus"
+	}
+	return "rules"
 }
 
 func leakRulesChecksum(data []byte) string {

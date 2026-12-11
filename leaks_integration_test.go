@@ -127,6 +127,39 @@ func TestCommitOnPrivateRemotePasses(t *testing.T) {
 	}
 }
 
+func TestCommitRemovesLeakProofAfterPushResult(t *testing.T) {
+	for _, failPush := range []bool{false, true} {
+		name := "success"
+		if failPush {
+			name = "refusal"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := leakRepo(t, "github.com/someone/", "")
+			if failPush {
+				hook := filepath.Join(f.remote("origin"), "hooks", "pre-receive")
+				if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.write("ordinary.go", "package main\n\nconst syntheticValue = 1\n")
+			out, code := f.graft("", "commit", "-m", "feat: ordinary")
+			if failPush && code == 0 {
+				t.Fatalf("commit unexpectedly passed a remote push refusal:\n%s", out)
+			}
+			if !failPush && code != 0 {
+				t.Fatalf("commit push failed: exit %d\n%s", code, out)
+			}
+			proofs, err := filepath.Glob(filepath.Join(f.work, ".git", "graft-leak-check-*"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(proofs) != 0 {
+				t.Fatalf("one-use leak proof files remain after push: %v", proofs)
+			}
+		})
+	}
+}
+
 func TestPrePushScansNewlyOutgoingCommit(t *testing.T) {
 	f := leakRepo(t, "/", "")
 	f.git("push", "origin", "HEAD:refs/heads/main")
