@@ -19,7 +19,7 @@ import (
 func TestInstallRaiseDoesNotPushConcurrentForeignCommit(t *testing.T) {
 	root, remote, _ := installRaiseProject(t, "none", "[]")
 	gate := fmt.Sprintf("[{sh: %q}]", "git -C "+root+" commit --allow-empty -m foreign-during-raise")
-	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(fmt.Sprintf(`schema: 1
+	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), fmt.Appendf(nil, `schema: 1
 version: {mode: none}
 gate: %s
 go_vet: {enabled: false, reason: fixture}
@@ -30,7 +30,7 @@ tasks:
   install:
     deps: [build]
     run: [{install: bin/tool, to: %q}]
-`, gate, filepath.Join(t.TempDir(), "bin"))), 0o644); err != nil {
+`, gate, filepath.Join(t.TempDir(), "bin")), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	gittest.Run(t, root, "add", ".graft.yaml")
