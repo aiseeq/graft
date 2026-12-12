@@ -655,10 +655,13 @@ remote_heavy:
 ```
 
 For a `glint check` task in a worktree with `worktree.link` paths that point
-outside the tree, `trees_env` lets graft add the resolved link targets to that
-file so `run` can carry them too. Any existing list named by the same caller
-environment variable is retained, with duplicate paths removed. Without this
-setting, glint stays on this machine when a link points outside the tree.
+outside the tree, `trees_env` lets graft write a generated list of resolved
+link targets for that run step. If the task already sets `trees_env`, graft
+leaves it untouched and keeps glint here when a link points outside the tree.
+For links into `node_modules`, graft also checks package and scoped package
+symlinks at the first two levels. Deeper package symlinks are not followed.
+Without `trees_env`, glint stays on this machine when a link points outside
+the tree.
 
 Graft then skips the checks for `git` and `.git` in script text, leaves the
 step's Git on `PATH` as provided by the host, and ignores remembered Git

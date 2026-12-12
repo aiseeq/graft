@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -30,7 +31,7 @@ func review3Runner(t *testing.T, target string) (*Runner, *config.Task) {
 	return r, &config.Task{Run: []config.Step{{Argv: []string{"glint", "check", "."}}}}
 }
 
-func TestReview3OtherStepDoesNotSendListToHost(t *testing.T) {
+func TestReview3OtherStepPreservesCallerList(t *testing.T) {
 	t.Setenv("WORKER_PC_TREES", "")
 	r, task := review3Runner(t, t.TempDir())
 	own := filepath.Join(t.TempDir(), "trees")
@@ -38,7 +39,7 @@ func TestReview3OtherStepDoesNotSendListToHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	task.Env = map[string]string{"WORKER_PC_TREES": own}
-	if why, err := r.glintPackagesHere(task); why != "" || err != nil {
+	if why, err := r.glintPackagesHere(task); why != "the task has its own tree list" || err != nil {
 		t.Fatalf("%q %v", why, err)
 	}
 	vars, env, err := r.stepEnv(context.Background(), task, "", "")
@@ -48,16 +49,13 @@ func TestReview3OtherStepDoesNotSendListToHost(t *testing.T) {
 	cmd := exec.Command("true")
 	cmd.Env = env
 	remote := r.remoteCmd(context.Background(), cmd, task, vars, "")
-	for _, arg := range remote.Args {
-		if arg == "WORKER_PC_TREES="+own {
-			t.Fatalf("other step forwards local list to host: %v", remote.Args)
-		}
+	if slices.Contains(remote.Args, "WORKER_PC_TREES="+own) {
+		return
 	}
-	for _, item := range remote.Env {
-		if item == "WORKER_PC_TREES="+own {
-			t.Fatalf("other step keeps local list in remote command environment: %v", remote.Env)
-		}
+	if containsEnv(remote.Env, "WORKER_PC_TREES="+own) {
+		return
 	}
+	t.Fatalf("other step lost caller list: args %v env %v", remote.Args, remote.Env)
 }
 
 func TestReview3CallerListCommentsAllowed(t *testing.T) {
@@ -68,8 +66,8 @@ func TestReview3CallerListCommentsAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	task.Env = map[string]string{"WORKER_PC_TREES": own}
-	if why, err := r.glintPackagesHere(task); why == "" || err != nil || !strings.Contains(why, "line 1") {
-		t.Fatalf("comment entry must stay local with its list line in the reason: %q %v", why, err)
+	if why, err := r.glintPackagesHere(task); why != "the task has its own tree list" || err != nil {
+		t.Fatalf("caller list must stay untouched: %q %v", why, err)
 	}
 }
 
@@ -78,7 +76,7 @@ func TestReview3GitCannotAdd65thTree(t *testing.T) {
 	r, task := review3Runner(t, t.TempDir())
 	r.remoteHeavy.Git = true
 	var lines []string
-	for i := 0; i < 63; i++ {
+	for i := range 63 {
 		p := filepath.Join(t.TempDir(), fmt.Sprint(i))
 		if err := os.Mkdir(p, 0700); err != nil {
 			t.Fatal(err)
@@ -90,8 +88,8 @@ func TestReview3GitCannotAdd65thTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	task.Env = map[string]string{"WORKER_PC_TREES": own}
-	if why, err := r.glintPackagesHere(task); why == "" || err != nil {
-		t.Fatalf("64 records plus --git root exceed worker pc limit: placement %q %v", why, err)
+	if why, err := r.glintPackagesHere(task); why != "the task has its own tree list" || err != nil {
+		t.Fatalf("caller list must stay untouched: placement %q %v", why, err)
 	}
 }
 
@@ -104,8 +102,8 @@ func TestReview3DuplicateCallerTargetAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	task.Env = map[string]string{"WORKER_PC_TREES": own}
-	if why, err := r.glintPackagesHere(task); why == "" || err != nil || !strings.Contains(why, "line 1") {
-		t.Fatalf("caller target duplicate must stay local with its list line in the reason: %q %v", why, err)
+	if why, err := r.glintPackagesHere(task); why != "the task has its own tree list" || err != nil {
+		t.Fatalf("caller list must stay untouched: %q %v", why, err)
 	}
 }
 
@@ -121,8 +119,8 @@ func TestReview3RelativeListUsesActualRunDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	task.Env = map[string]string{"WORKER_PC_TREES": "trees"}
-	if why, err := r.glintPackagesHere(task); why != "" || err != nil {
-		t.Fatalf("run without {root} starts in %s, placement %q %v", r.Root, why, err)
+	if why, err := r.glintPackagesHere(task); why != "the task has its own tree list" || err != nil {
+		t.Fatalf("relative caller list must stay untouched: %q %v", why, err)
 	}
 }
 
@@ -197,8 +195,8 @@ func TestReview3WorkerRefusesCallerHomeTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	task.Env = map[string]string{"WORKER_PC_TREES": own}
-	if why, err := r.glintPackagesHere(task); why == "" || err != nil {
-		t.Fatalf("worker pc rejects HOME as tree; placement %q %v", why, err)
+	if why, err := r.glintPackagesHere(task); why != "the task has its own tree list" || err != nil {
+		t.Fatalf("caller list must stay untouched: placement %q %v", why, err)
 	}
 }
 
@@ -210,8 +208,8 @@ func TestReview3CallerMayIncludeRootAsGitTree(t *testing.T) {
 		t.Fatal(err)
 	}
 	task.Env = map[string]string{"WORKER_PC_TREES": own}
-	if why, err := r.glintPackagesHere(task); why == "" || err != nil || !strings.Contains(why, "line 1") {
-		t.Fatalf("root entry must stay local with its list line in the reason: %q %v", why, err)
+	if why, err := r.glintPackagesHere(task); why != "the task has its own tree list" || err != nil {
+		t.Fatalf("caller list must stay untouched: %q %v", why, err)
 	}
 }
 

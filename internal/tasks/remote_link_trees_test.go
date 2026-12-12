@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,15 +29,10 @@ func TestGlintLinkTreesArePassedToRemoteRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ownList := filepath.Join(t.TempDir(), "own-trees")
-	shared := t.TempDir()
-	if err := os.WriteFile(ownList, []byte(shared+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	outputEnv, outputList := filepath.Join(t.TempDir(), "env"), filepath.Join(t.TempDir(), "list")
 	bin := t.TempDir()
 	writeTestFile(t, filepath.Join(bin, "glint"), "#!/bin/sh\nprintf '%s' \"$WORKER_PC_TREES\" > '"+outputEnv+"'\ncat \"$WORKER_PC_TREES\" > '"+outputList+"'\n")
-	t.Setenv("WORKER_PC_TREES", ownList)
+	t.Setenv("WORKER_PC_TREES", "")
 	rh := &config.RemoteHeavy{Host: "hostA", Up: []string{"/bin/true"}, Run: []string{"sh", p.run, "--tree", "{root}", "--"}, When: "always", TreesEnv: "WORKER_PC_TREES"}
 	cfg := &config.Config{RemoteHeavy: rh, Worktree: config.Worktree{Link: []config.WorktreeLink{{Key: []string{"package-lock.json"}, Paths: []string{"node_modules", "package.json", "alias"}, Setup: "install"}}}}
 	task := &config.Task{Run: []config.Step{{Argv: []string{"glint", "check", "./..."}}}}
@@ -62,14 +58,14 @@ func TestGlintLinkTreesArePassedToRemoteRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	listPath := strings.TrimSpace(string(gotEnv))
-	if listPath == ownList || listPath == "" {
+	if listPath == "" {
 		t.Fatalf("run got trees list path %q, want generated list", listPath)
 	}
 	got, err := os.ReadFile(outputList)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := shared + "\n" + targetDir + "\n" + targetFile + "\n"
+	want := targetDir + "\n" + targetFile + "\n"
 	if string(got) != want {
 		t.Fatalf("tree list = %q, want %q", got, want)
 	}
@@ -128,31 +124,29 @@ func TestGlintLinkTreesRejectWorkerPCInvalidLists(t *testing.T) {
 	cfg := &config.Config{RemoteHeavy: rh, Worktree: config.Worktree{Link: []config.WorktreeLink{{Paths: []string{"node_modules"}}}}}
 	r := p.runner(cfg, nil, nil)
 	r.remoteHeavy = rh
-	list := filepath.Join(t.TempDir(), "trees")
-	cases := []struct{ name, body string }{
-		{"nested", parent + "\n"},
-		{"missing", filepath.Join(t.TempDir(), "missing") + "\n"},
-		{"relative", "relative\n"},
-		{"overlap root", p.root + "\n"},
-	}
 	var tooMany []string
-	for range 65 {
+	for range workerPCTreeMaxCount + 1 {
 		tooMany = append(tooMany, t.TempDir())
 	}
-	cases = append(cases, struct{ name, body string }{"over 64 entries", strings.Join(tooMany, "\n")})
+	cases := []struct {
+		name    string
+		targets []string
+	}{
+		{"nested", []string{parent, child}},
+		{"missing", []string{filepath.Join(t.TempDir(), "missing")}},
+		{"relative", []string{"."}},
+		{"overlap root", []string{p.root}},
+		{"over 64 entries", tooMany},
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := os.WriteFile(list, []byte(tc.body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("WORKER_PC_TREES", list)
-			task := &config.Task{Run: []config.Step{{Argv: []string{"glint", "check", "."}}}}
-			why, err := r.stayHere(task, p.root, false)
-			if err != nil || why == "" {
-				t.Fatalf("invalid worker pc list would be sent to host: stayHere = %q, %v", why, err)
-			}
-			if tc.name == "nested" && !strings.Contains(why, "entries are nested") {
-				t.Fatalf("nested worker pc entries were not rejected as nested: %q", why)
+			err := r.validateLinkTrees(tc.targets)
+			if err == nil {
+				t.Fatalf("invalid generated paths accepted: %v", tc.targets)
+			} else if tc.name == "nested" && !strings.Contains(err.Error(), "entries are nested") {
+				t.Fatalf("nested generated entries were not reported: %v", err)
+			} else if tc.name == "relative" && !strings.Contains(err.Error(), "requires an absolute path") {
+				t.Fatalf("relative generated path was not rejected as relative: %v", err)
 			}
 		})
 	}
@@ -227,7 +221,7 @@ func TestGlintLinkTreesPlacementUsesTaskEnvironment(t *testing.T) {
 	}
 }
 
-func TestRemoteTreesEnvIsTaskScopedAndTaskValueStaysLocal(t *testing.T) {
+func TestRemoteTreesEnvOwnValueStaysLocalAndUnchanged(t *testing.T) {
 	p := newPCFirst(t)
 	target := t.TempDir()
 	if err := os.Symlink(target, filepath.Join(p.root, "node_modules")); err != nil {
@@ -243,29 +237,25 @@ func TestRemoteTreesEnvIsTaskScopedAndTaskValueStaysLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := &config.Task{Env: map[string]string{"WORKER_PC_TREES": own}, Run: []config.Step{{Argv: []string{"glint", "check", "."}}}}
-	if why, err := r.glintPackagesHere(task); err != nil || why != "" {
+	if why, err := r.glintPackagesHere(task); err != nil || why != "the task has its own tree list" {
 		t.Fatalf("placement: %q %v", why, err)
 	}
 	cmd := exec.Command("glint", "check", ".")
 	cmd.Env = os.Environ()
 	remote := r.remoteCmd(context.Background(), cmd, task, map[string]string{"WORKER_PC_TREES": own}, "")
 	var generated string
+	for _, arg := range remote.Args {
+		if arg == "WORKER_PC_TREES="+own {
+			generated = own
+		}
+	}
 	for _, env := range remote.Env {
 		if name, value, ok := strings.Cut(env, "="); ok && name == "WORKER_PC_TREES" {
 			generated = value
 		}
 	}
-	if generated == "" || generated == own {
-		t.Fatalf("run list = %q, want a generated task list", generated)
-	}
-	data, err := os.ReadFile(generated)
-	if err != nil || !strings.Contains(string(data), shared+"\n") || !strings.Contains(string(data), target+"\n") {
-		t.Fatalf("generated list %q = %q, %v; want caller and link targets", generated, data, err)
-	}
-	for _, arg := range remote.Args {
-		if arg == "WORKER_PC_TREES="+own {
-			t.Fatalf("local list path passed to host: %v", remote.Args)
-		}
+	if generated != own {
+		t.Fatalf("run list = %q, want caller list %q", generated, own)
 	}
 	other := &config.Task{}
 	remote = r.remoteCmd(context.Background(), exec.Command("true"), other, nil, "")
@@ -318,7 +308,7 @@ func TestBrokenGlintLinkStaysHere(t *testing.T) {
 	}
 }
 
-func TestGlintLinkTreesExtraInvalidListStaysHere(t *testing.T) {
+func TestGlintLinkTreesExtraListStaysHereWithoutReading(t *testing.T) {
 	p := newPCFirst(t)
 	if err := os.Symlink(t.TempDir(), filepath.Join(p.root, "node_modules")); err != nil {
 		t.Fatal(err)
@@ -329,12 +319,12 @@ func TestGlintLinkTreesExtraInvalidListStaysHere(t *testing.T) {
 	r.remoteHeavy = rh
 	r.Extra = map[string]string{"WORKER_PC_TREES": "relative-list"}
 	why, err := r.glintPackagesHere(&config.Task{Run: []config.Step{{Argv: []string{"glint", "check", "."}}}})
-	if err != nil || why == "" {
+	if err != nil || why != "the task has its own tree list" {
 		t.Fatalf("Extra invalid list placement = %q, %v; want local", why, err)
 	}
 }
 
-func TestGlintLinkTreesRelativeCallerListUsesActualRunDirectory(t *testing.T) {
+func TestGlintLinkTreesOwnRelativeListStaysHereWithoutReading(t *testing.T) {
 	p := newPCFirst(t)
 	if err := os.Mkdir(filepath.Join(p.root, "run"), 0o700); err != nil {
 		t.Fatal(err)
@@ -351,8 +341,8 @@ func TestGlintLinkTreesRelativeCallerListUsesActualRunDirectory(t *testing.T) {
 	r.remoteHeavy = rh
 	t.Setenv("WORKER_PC_TREES", "")
 	task := &config.Task{Dir: "run", Env: map[string]string{"WORKER_PC_TREES": "trees"}, Run: []config.Step{{Argv: []string{"glint", "check", "."}}}}
-	if why, err := r.glintPackagesHere(task); err != nil || why != "" {
-		t.Fatalf("relative task list placement = %q, %v; want remote", why, err)
+	if why, err := r.glintPackagesHere(task); err != nil || why != "the task has its own tree list" {
+		t.Fatalf("relative task list placement = %q, %v; want local without reading list", why, err)
 	}
 }
 
@@ -420,7 +410,7 @@ func TestGlintLinkTreesRejectWorkerPCTreeOverLimit(t *testing.T) {
 	}
 }
 
-func TestRemotePassEnvDoesNotForwardWorkerPCTreesPath(t *testing.T) {
+func TestRemotePassEnvForwardsCallerTreesPathUnchanged(t *testing.T) {
 	p := newPCFirst(t)
 	rh := &config.RemoteHeavy{Host: "hostA", Run: []string{"true"}, TreesEnv: "WORKER_PC_TREES"}
 	r := p.runner(&config.Config{RemoteHeavy: rh}, nil, nil)
@@ -429,9 +419,8 @@ func TestRemotePassEnvDoesNotForwardWorkerPCTreesPath(t *testing.T) {
 	t.Setenv("WORKER_PC_TREES", localList)
 	t.Setenv(PassEnvEnv, "WORKER_PC_TREES")
 	cmd := r.remoteCmd(context.Background(), exec.Command("glint", "check", "."), &config.Task{}, nil, "")
-	for _, arg := range cmd.Args {
-		if arg == "WORKER_PC_TREES="+localList {
-			t.Fatalf("local caller list path forwarded to host: %v", cmd.Args)
-		}
+	if slices.Contains(cmd.Args, "WORKER_PC_TREES="+localList) {
+		return
 	}
+	t.Fatalf("caller trees path was removed from host environment: %v", cmd.Args)
 }
