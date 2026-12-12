@@ -40,6 +40,9 @@ func gateBaseRepo(t *testing.T) (*gitx.Repo, string) {
 	if err := os.WriteFile(filepath.Join(root, "source.txt"), []byte("A\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.invalid/graft-test\n\ngo 1.26.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	run("add", ".")
 	run("commit", "-m", "A")
 	base := run("rev-parse", "HEAD")

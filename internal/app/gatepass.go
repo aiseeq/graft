@@ -350,7 +350,7 @@ func passGit(repo *gitx.Repo, args ...string) (string, error) {
 }
 
 func goEnvironmentEligible(ctx context.Context, repo *gitx.Repo) error {
-	cmd := exec.CommandContext(ctx, "go", "env", "-json", "GOWORK", "GOFLAGS")
+	cmd := exec.CommandContext(ctx, "go", "env", "-json", "GOMOD", "GOWORK", "GOFLAGS")
 	cmd.Dir = repo.Root
 	out, err := cmd.Output()
 	if err != nil {
@@ -362,6 +362,22 @@ func goEnvironmentEligible(ctx context.Context, repo *gitx.Repo) error {
 	}
 	if work := goValues["GOWORK"]; work != "" && work != "off" {
 		return fmt.Errorf("%w: GOWORK is active", errGatePassIneligible)
+	}
+	rootMod := filepath.Join(repo.Root, "go.mod")
+	moduleFile := goValues["GOMOD"]
+	if moduleFile == "" || moduleFile == os.DevNull {
+		return fmt.Errorf("%w: repository has no root go.mod", errGatePassIneligible)
+	}
+	rootModAbs, err := filepath.Abs(rootMod)
+	if err != nil {
+		return fmt.Errorf("resolving repository go.mod: %w", err)
+	}
+	moduleFileAbs, err := filepath.Abs(moduleFile)
+	if err != nil {
+		return fmt.Errorf("resolving active go.mod: %w", err)
+	}
+	if filepath.Clean(rootModAbs) != filepath.Clean(moduleFileAbs) {
+		return fmt.Errorf("%w: Go packages inherit a go.mod outside the repository", errGatePassIneligible)
 	}
 	flags := strings.FieldsSeq(goValues["GOFLAGS"])
 	for flag := range flags {
@@ -601,12 +617,23 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 			if gatePassAfterLookupHook != nil {
 				gatePassAfterLookupHook()
 			}
-			tree, treeErr := repo.WorkTreeID()
-			if treeErr != nil {
-				a.passNotUsed(treeErr)
+			if err := gatePassEligible(ctx, repo, cfg); err != nil {
+				if !errors.Is(err, errGatePassIneligible) {
+					a.passNotUsed(err)
+				}
 				return run()
 			}
-			if tree != state.tree {
+			configBytes, err := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
+			if err != nil {
+				a.passNotUsed(fmt.Errorf("reading final .graft.yaml: %w", err))
+				return run()
+			}
+			key, parts, err := gatePassKey(ctx, repo, cfg, r, base, configBytes)
+			if err != nil {
+				a.passNotUsed(fmt.Errorf("rechecking gate pass key: %w", err))
+				return run()
+			}
+			if key != state.key || parts["tree"] != state.tree || string(configBytes) != string(state.config) {
 				return errGatePassRestart
 			}
 			a.writeGatePassHit(repo, p)
@@ -633,9 +660,24 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 func (a *App) markGatePassFailure(state gatePassState, base string, started time.Time) {
 	failedAt := time.Now()
 	p := gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: base, Parts: map[string]string{}, Time: failedAt, Passed: false}
+	lk, err := lock.Acquire(context.Background(), gatePassMarkerLockPath(state.dir, state.key), 0, "graft gate pass marker", os.Stderr)
+	if err != nil {
+		a.passNotKept(fmt.Errorf("locking gate pass marker: %w", err))
+		return
+	}
+	defer lk.Release()
+	if data, err := os.ReadFile(filepath.Join(state.dir, state.key+".json")); err == nil {
+		if previous, valid := decodeGatePass(data); valid && !previous.Passed && previous.Time.After(failedAt) {
+			return
+		}
+	}
 	if err := storeGatePass(state.dir, state.key, p); err != nil {
 		a.passNotKept(err)
 	}
+}
+
+func gatePassMarkerLockPath(dir, key string) string {
+	return filepath.Join(dir, key+".marker.lock")
 }
 
 func removeGatePass(dir, key string) error {
@@ -673,6 +715,15 @@ func ineligibleReason(err error) string {
 }
 
 func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState, started time.Time) {
+	lk, err := lock.Acquire(ctx, gatePassMarkerLockPath(state.dir, state.key), 0, "graft gate pass marker", a.Stderr)
+	if err != nil {
+		a.passNotKept(fmt.Errorf("locking gate pass marker: %w", err))
+		return
+	}
+	defer lk.Release()
+	if err := gatePassEligible(ctx, repo, cfg); err != nil {
+		return
+	}
 	configBytes, err := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
 	if err != nil {
 		a.passNotKept(fmt.Errorf("reading final .graft.yaml: %w", err))
