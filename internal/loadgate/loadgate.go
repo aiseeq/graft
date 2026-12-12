@@ -1138,6 +1138,8 @@ func (m *machine) yieldToPriority(ctx context.Context, p *Priority, mark *time.T
 }
 
 func (m *machine) measureOrReserve(ctx context.Context, fresh bool, lockPath string) (busyness, error) {
+	// A poll that ends before busy records no decision of an earlier one.
+	m.decision = admissionDecision{}
 	if err := m.readRushState(ctx, lockPath); err != nil {
 		return busyness{}, err
 	}

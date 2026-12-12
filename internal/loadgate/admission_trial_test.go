@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/pressure"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
@@ -578,5 +580,36 @@ func TestAdmissionTrialJournalRecordsRuleAndDecisionTerm(t *testing.T) {
 	m.l.LA1Impact = &off
 	if rec = m.admissionRecord(false); rec.LA1Rule != la1RuleCalm {
 		t.Fatalf("rule with the flag off = %q; want %q in every record", rec.LA1Rule, la1RuleCalm)
+	}
+}
+
+// A poll that ends before its own LA1 term, early in the rush read or on
+// the limits, records no term of an earlier poll.
+func TestAdmissionTrialEarlyEndRecordsNoEarlierTerm(t *testing.T) {
+	old := readRush
+	readRush = func(string, time.Time) (pressure.RushDecision, pressure.Rush, error) {
+		return pressure.RushEligible, pressure.Rush{}, nil
+	}
+	t.Cleanup(func() { readRush = old })
+	off := false
+	m := newMachine(userconfig.MachineLoad{LA1Impact: &off}, io.Discard, "early-end", "repo:early-end")
+	m.runnable, m.runnableLimit, m.avg1, m.avg1Known = 0, 12, 9.8, true
+	if b := m.reserveForecastBusy(1, 0.3, 4); b.key != reasonLA1Forecast {
+		t.Fatalf("first poll = %+v", b)
+	}
+	m.rush = &rushWatch{dir: t.TempDir(), log: io.Discard}
+	if _, err := m.measureOrReserve(context.Background(), false, filepath.Join(t.TempDir(), "[", "load.lock")); err == nil {
+		t.Fatal("want the rush read to fail")
+	}
+	if rec := m.admissionRecord(true); rec.LA1TermUsed != nil {
+		t.Fatalf("a poll that failed in the rush read records the earlier term %v", *rec.LA1TermUsed)
+	}
+	term := 4.0
+	m.decision.LA1Term, m.limitsErr = &term, errors.New("limits unreadable")
+	if _, err := m.busy(context.Background(), false); err == nil {
+		t.Fatal("want the limits error")
+	}
+	if rec := m.admissionRecord(true); rec.LA1TermUsed != nil {
+		t.Fatalf("a poll that failed on the limits records the earlier term %v", *rec.LA1TermUsed)
 	}
 }
