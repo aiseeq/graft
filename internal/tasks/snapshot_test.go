@@ -26,7 +26,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
-const snapshotLine = "the tree has uncommitted changes; building HEAD "
+const snapshotLine = "building HEAD "
 
 // installConfig is projectA's .graft.yaml: install builds bin/tool and puts
 // it into DEST. ROOT and DEST in any file of snapshotProject are replaced.

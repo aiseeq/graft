@@ -212,7 +212,7 @@ func (r *Runner) enterInstallSnapshotContextAtHead(ctx context.Context, name str
 		_ = owner.Close()
 		return nil, errors.Join(fmt.Errorf("install: HEAD %s has no task %s", shortRevision(head), name), remove())
 	}
-	fmt.Fprintf(r.Stderr, "graft: %s: the tree has uncommitted changes; building HEAD %s in a clean clone (what its steps write there goes with it)\n", name, shortRevision(head))
+	fmt.Fprintf(r.Stderr, "graft: %s: building HEAD %s in a clean clone (what its steps write there goes with it)\n", name, shortRevision(head))
 	// The main tree's golangci-lint cache: the clone's path is new each time.
 	r.lookLintCache()
 	snapshot := &installSnapshot{root: root, path: filepath.Dir(root), head: head, tree: r.Root, repo: repo.CommonDir, owner: owner, remove: remove, cfg: cfg, done: map[string]bool{}, version: r.version, noCache: true}

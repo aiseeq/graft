@@ -125,3 +125,48 @@ func TestSnapshotRequiredHeadRejectsDifferentHead(t *testing.T) {
 		t.Fatalf("different HEAD error = %v; want gate-change refusal", err)
 	}
 }
+
+func TestInstallRetryNestedInstallReusesActiveClone(t *testing.T) {
+	t.Setenv(HeavyEnv, "")
+	root, dest, tmp, _ := snapshotProject(t, map[string]string{
+		".graft.yaml": `schema: 1
+version: {mode: none}
+tasks:
+  build:
+    run:
+      - sh: "mkdir -p bin; printf '%s' \"$PWD\" > bin/where; printf tool > bin/tool; if [ \"$PWD\" = 'ROOT' ]; then printf note >> 'ROOT/docs/tasks/x.md'; fi"
+  nested:
+    run: [{install: bin/where, to: 'DEST'}]
+  install:
+    deps: [build]
+    run:
+      - {install: bin/tool, to: 'DEST'}
+      - {task: nested}
+`,
+	})
+	var out bytes.Buffer
+	r := snapshotRunner(t, root, &out)
+	defer func() { _ = r.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx, "install", nil) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("install retry with nested install: %v\n%s", err, out.String())
+		}
+	case <-ctx.Done():
+		t.Fatalf("nested install did not finish before the active-clone deadline; likely re-locked installSnapshots.mu")
+	}
+
+	got, err := os.ReadFile(filepath.Join(dest, "where"))
+	if err != nil {
+		t.Fatalf("nested install did not put its artifact in DEST: %v\n%s", err, out.String())
+	}
+	cloneRoot := strings.TrimSpace(string(got))
+	if cloneRoot == root || !strings.HasPrefix(cloneRoot, tmp+string(os.PathSeparator)) {
+		t.Fatalf("nested install used build root %q; want the clean clone under %q\n%s", cloneRoot, tmp, out.String())
+	}
+}

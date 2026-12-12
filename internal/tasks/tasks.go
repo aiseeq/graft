@@ -2941,7 +2941,10 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	fmt.Fprintf(r.Stderr, "graft: %s: the ticket journal changed during the build; repeating deps and steps in a clean clone of HEAD %s\n", name, shortRevision(gateHead))
 	leaveClone, cloneErr := r.enterInstallSnapshotContextAtHead(ctx, name, t, false, gateHead)
 	if cloneErr != nil {
-		return fmt.Errorf("install: the tree changed after the gate and a clean clone of HEAD %s cannot be made: %w", shortRevision(gateHead), cloneErr)
+		if strings.Contains(cloneErr.Error(), "the tree changed after the gate") {
+			return cloneErr
+		}
+		return fmt.Errorf("install: the tree changed after the gate; retry requires a clean clone of HEAD %s: %s", shortRevision(gateHead), strings.TrimPrefix(cloneErr.Error(), "install: "))
 	}
 	defer func() { err = leaveClone(err) }()
 	restorePlacement, retryLeave, placeErr := r.enterInstallRetryHere(ctx, name, t)
@@ -2958,7 +2961,7 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	// entry therefore returns without making a second clone for its deps.
 	// The clean-clone check rejects an uncommitted .graft.yaml, so t's task
 	// definition is the same one config.Load selected from HEAD for the clone.
-	cloneCtx := ctx
+	cloneCtx := context.WithValue(ctx, installSnapshotContextKey{}, true)
 	if err := r.RunDeps(cloneCtx, t.Deps); err != nil {
 		return err
 	}
