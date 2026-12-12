@@ -2595,12 +2595,13 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	}
 	// snapshotHead is already set for this retry; prepareTaskRun's snapshot
 	// entry therefore returns without making a second clone for its deps.
+	// The clean-clone check rejects an uncommitted .graft.yaml, so t's task
+	// definition is the same one config.Load selected from HEAD for the clone.
 	cloneCtx := ctx
-	cloneTask := r.task(name)
-	if err := r.RunDeps(cloneCtx, cloneTask.Deps); err != nil {
+	if err := r.RunDeps(cloneCtx, t.Deps); err != nil {
 		return err
 	}
-	return r.runTaskSteps(cloneCtx, name, args, cloneTask)
+	return r.runTaskSteps(cloneCtx, name, args, t)
 }
 
 // enterInstallRetryHere moves a retry away from remote_heavy, whose host

@@ -3,6 +3,7 @@ package gitx
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/gittest"
@@ -16,6 +17,21 @@ func TestChangedFilesV2SkipsStashHeader(t *testing.T) {
 	}
 	if len(files) != 1 || files[0] != "docs/tasks/x.md" || len(links) != 0 {
 		t.Fatalf("files=%q links=%q", files, links)
+	}
+}
+
+func TestChangedFilesV2RecognizesWorktreeGitlinkMode(t *testing.T) {
+	const path = "docs/tasks/vendorlib"
+	out := "u UU N... 100644 100644 100644 160000 " +
+		"1111111111111111111111111111111111111111 " +
+		"2222222222222222222222222222222222222222 " +
+		"3333333333333333333333333333333333333333 " + path + "\x00"
+	files, gitlinks, err := parseChangedFilesV2(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(files, path) || !slices.Contains(gitlinks, path) {
+		t.Fatalf("parseChangedFilesV2() = (%q, %q), want worktree gitlink %q", files, gitlinks, path)
 	}
 }
 

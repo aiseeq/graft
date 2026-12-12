@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 )
 
@@ -59,7 +61,18 @@ tasks:
 
 func TestInstallRetryStaysLocalWithRemoteHeavy(t *testing.T) {
 	t.Setenv(loadgate.ProcEnv, t.TempDir())
-	r := &Runner{Stderr: io.Discard, heavy: 1, frames: []*frame{{remote: true, here: "remote_heavy"}}}
+	oldConfigure, oldHalf := configureHeavy, halfMode
+	configureHeavy = func(context.Context, int, string, iosched.Request) (iosched.Placement, error) {
+		return iosched.Placement{}, nil
+	}
+	halfMode = func() (int64, int, time.Time, error) { return 0, 0, time.Time{}, nil }
+	t.Cleanup(func() { configureHeavy, halfMode = oldConfigure, oldHalf })
+	var admitted, released int
+	r := &Runner{Stderr: io.Discard, frames: []*frame{{remote: true, here: "remote_heavy"}}}
+	r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+		admitted++
+		return loadgate.Admission{}, func() error { released++; return nil }, nil
+	}
 	restore, leave, err := r.enterInstallRetryHere(context.Background(), "install", &config.Task{Heavy: true})
 	if err != nil {
 		t.Fatal(err)
@@ -71,8 +84,8 @@ func TestInstallRetryStaysLocalWithRemoteHeavy(t *testing.T) {
 		t.Fatal(err)
 	}
 	restore()
-	if !r.frames[0].remote || r.frames[0].here != "remote_heavy" || r.heavy != 1 {
-		t.Fatalf("placement was not restored: frame=%+v heavy=%d", r.frames[0], r.heavy)
+	if !r.frames[0].remote || r.frames[0].here != "remote_heavy" || r.heavy != 0 || admitted != 1 || released != 1 {
+		t.Fatalf("placement/admission was not restored: frame=%+v heavy=%d admissions=%d releases=%d", r.frames[0], r.heavy, admitted, released)
 	}
 }
 
