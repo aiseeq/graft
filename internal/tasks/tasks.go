@@ -2911,9 +2911,10 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	}
 	defer func() { err = leaveSnapshot(err) }()
 	confirmed := false
-	if t.Heavy && t.Confirm == "sudo" {
+	if t.Heavy && t.Confirm == "sudo" && len(t.Deps) == 0 {
 		// Placement checks a remote host before dependencies run. Confirm first
-		// so a host check cannot proceed before the task's sudo approval.
+		// so a host check cannot proceed before the task's sudo approval. When
+		// deps exist, wait for them before asking so their failure needs no sudo.
 		if err := r.Confirm(ctx, name, false); err != nil {
 			return err
 		}
@@ -3288,6 +3289,7 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 	if r.gateSplit {
 		return none, nil
 	}
+	// Placement precedes deps so a local admission covers them and host changes during deps do not revise it.
 	remote, here, err := r.chooseHeavyPlacement(ctx, name, taskMemoryMax(t), taskMemoryHigh(t), func() (bool, string, error) {
 		return r.placeHeavy(ctx, name, t, r.Root, args)
 	})
