@@ -6598,7 +6598,8 @@ func copyInstallToHost(ctx context.Context, host string, candidates []installCan
 			return nil, "", fmt.Errorf("creating host install copy: %w", err)
 		}
 		tmpName := tmp.Name()
-		if _, err := tmp.Write(candidate.data); err == nil {
+		_, err = tmp.Write(candidate.data)
+		if err == nil {
 			err = tmp.Chmod(candidate.mode)
 		}
 		closeErr := tmp.Close()
