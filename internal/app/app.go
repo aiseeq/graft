@@ -68,6 +68,7 @@ type App struct {
 	// on a work tree file graft is about to compare and replace.
 	beforeWorkTreeSwap func(path string)
 	beforeOpen         func()
+	beforeLockRelease  func() error
 }
 
 // lockFile is the lock's name inside the common git directory, shared by all
@@ -138,10 +139,25 @@ func (a *App) withLock(ctx context.Context, path string, cfg *config.Config, hol
 	a.rushRun().Start()
 	err = fn()
 	if releaseErr := lk.Release(); releaseErr != nil {
-		err = errors.Join(err, fmt.Errorf("releasing the lock %s: %w", filepath.Base(path), releaseErr))
+		err = errors.Join(err, &lockReleaseError{path: filepath.Base(path), err: releaseErr})
+	}
+	if a.beforeLockRelease != nil {
+		if releaseErr := a.beforeLockRelease(); releaseErr != nil {
+			err = errors.Join(err, &lockReleaseError{path: filepath.Base(path), err: releaseErr})
+		}
 	}
 	return err
 }
+
+type lockReleaseError struct {
+	path string
+	err  error
+}
+
+func (e *lockReleaseError) Error() string {
+	return fmt.Sprintf("releasing the lock %s: %v", e.path, e.err)
+}
+func (e *lockReleaseError) Unwrap() error { return e.err }
 
 // repoLock is the lock shared by every worktree of the repository.
 func repoLock(repo *gitx.Repo) string { return filepath.Join(repo.CommonDir, lockFile) }
@@ -237,6 +253,9 @@ func (a *App) pushRaisedInstallTrunk(repo *gitx.Repo, cfg *config.Config, revisi
 	warn := func(reason string, args ...any) {
 		a.warn("raised modules on branch %s at %s; trunk may be ahead of remote: "+reason, append([]any{branch, revision}, args...)...)
 	}
+	warnUnpublishedAncestors := func(reason string, args ...any) {
+		a.warn("raised modules on branch %s at %s; trunk has unpublished commits besides the raise, which the normal commit/merge/release path will publish: "+reason, append([]any{branch, revision}, args...)...)
+	}
 	remotes, err := repo.Remotes()
 	if err != nil {
 		warn("could not resolve remotes: %v", err)
@@ -264,6 +283,46 @@ func (a *App) pushRaisedInstallTrunk(repo *gitx.Repo, cfg *config.Config, revisi
 	if len(pushTo) == 0 {
 		warn("no push remotes are configured")
 		return
+	}
+	parent, err := repo.Git("rev-parse", "--verify", revision+"^1^{commit}")
+	if err != nil {
+		warn("could not resolve the raise parent: %v", err)
+		return
+	}
+	parent = strings.TrimSpace(parent)
+	for _, remote := range pushTo {
+		urls, err := repo.Git("remote", "get-url", "--push", "--all", remote)
+		if err != nil {
+			warn("could not resolve push URLs for %s: %v", remote, err)
+			return
+		}
+		pushURLs := strings.Fields(urls)
+		if len(pushURLs) == 0 {
+			warn("no push URL is configured for %s", remote)
+			return
+		}
+		for _, url := range pushURLs {
+			out, err := repo.Git("ls-remote", "--heads", url, "refs/heads/"+branch)
+			if err != nil {
+				warn("could not check remote branch %s on %s: %v", branch, remote, err)
+				return
+			}
+			remoteHead := ""
+			for line := range strings.SplitSeq(out, "\n") {
+				fields := strings.Fields(line)
+				if len(fields) == 2 && fields[1] == "refs/heads/"+branch {
+					remoteHead = fields[0]
+					break
+				}
+			}
+			if remoteHead != parent {
+				if remoteHead == "" {
+					remoteHead = "missing"
+				}
+				warnUnpublishedAncestors("remote %s is at %s, expected parent %s", remote, remoteHead, parent)
+				return
+			}
+		}
 	}
 	err = a.push(repo, pushTo, []string{revision + ":refs/heads/" + branch}, false, true)
 	if err != nil {

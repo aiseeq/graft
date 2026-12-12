@@ -24,7 +24,16 @@ func (a *App) raiseModulesBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *
 	revision, branch, err = a.raiseModules(ctx, repo, cfg, alreadyLocked)
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", "", err
+			return revision, branch, err
+		}
+		if revision != "" {
+			var releaseErr *lockReleaseError
+			if errors.As(err, &releaseErr) {
+				fmt.Fprintf(a.Stderr, "graft: warning: modules raised on branch %s at %s, but releasing the lock failed: %v\n", branch, revision, err)
+				return revision, branch, nil
+			}
+			fmt.Fprintf(a.Stderr, "graft: warning: modules raised on branch %s at %s, but finalizing the raise failed: %v\n", branch, revision, err)
+			return revision, branch, err
 		}
 		fmt.Fprintf(a.Stderr, "graft: modules not raised: %v\n", err)
 		return "", "", errModulesNotRaised
@@ -68,7 +77,7 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	var advancedRevision, advancedBranch string
 	advance := func() error {
 		var advanceErr error
-		advancedRevision, advancedBranch, advanceErr = advanceRaisedModules(repo, head, r, a.Stderr)
+		advancedRevision, advancedBranch, advanceErr = advanceRaisedModules(repo, head, branch, r, a.Stderr)
 		return advanceErr
 	}
 	if alreadyLocked {
@@ -77,7 +86,7 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		err = a.withLock(ctx, repoLock(repo), cfg, "dependency update", advance)
 	}
 	if err != nil {
-		return "", "", err
+		return advancedRevision, advancedBranch, err
 	}
 	return advancedRevision, advancedBranch, nil
 }
@@ -191,7 +200,16 @@ func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string
 	return nil
 }
 
-func advanceRaisedModules(repo *gitx.Repo, head, revision string, warnings io.Writer) (string, string, error) {
+func advanceRaisedModules(repo *gitx.Repo, head, branch, revision string, warnings io.Writer) (string, string, error) {
+	currentBranch, err := repo.Git("symbolic-ref", "--quiet", "--short", "HEAD")
+	if gitx.ExitCode(err) == 1 {
+		currentBranch = ""
+	} else if err != nil {
+		return "", "", fmt.Errorf("reading current branch: %w", err)
+	}
+	if strings.TrimSpace(currentBranch) != branch {
+		return "", "", fmt.Errorf("the branch changed during the raise (was %q, now %q)", branch, strings.TrimSpace(currentBranch))
+	}
 	current, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return "", "", fmt.Errorf("reading HEAD: %w", err)
@@ -202,10 +220,6 @@ func advanceRaisedModules(repo *gitx.Repo, head, revision string, warnings io.Wr
 	}
 	if strings.TrimSpace(current) != head || !clean {
 		return "", "", errors.New("the tree changed during the raise")
-	}
-	branch, err := repo.Branch()
-	if err != nil && !errors.Is(err, gitx.ErrDetachedHead) {
-		return "", "", fmt.Errorf("reading raised branch: %w", err)
 	}
 	if _, err := repo.GitEnv(markerEnv, "merge", "--ff-only", "--no-overwrite-ignore", revision); err != nil {
 		return "", "", fmt.Errorf("advancing to raised modules: %w", err)

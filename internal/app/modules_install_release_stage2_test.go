@@ -119,7 +119,7 @@ func TestReleaseGateHoldLeavesModulesAtHead(t *testing.T) {
 // modules have newer versions; gate is the YAML value of its gate list.
 func installRaiseProject(t *testing.T, versionMode, gate string) (root, remote, dest string) {
 	t.Helper()
-	useNewerModuleTags(t)
+	realBranchLookups(t)
 	dest = filepath.Join(t.TempDir(), "bin")
 	text := fmt.Sprintf(`schema: 1
 version: {mode: %s}
@@ -160,7 +160,7 @@ func TestInstallGateRaisesModulesPushesTrunkAndAllowsMerge(t *testing.T) {
 		t.Fatal("install did not raise modules")
 	}
 	if pushed := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); pushed != r {
-		t.Fatalf("install left raised commit %s ahead of remote %s", r, pushed)
+		t.Fatalf("install left raised commit %s ahead of remote %s\n%s", r, pushed, stderr.String())
 	}
 	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	if err != nil || !bytes.Contains(mod, []byte("example.com/own/lib v1.1.0")) {
