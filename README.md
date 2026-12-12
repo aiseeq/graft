@@ -989,7 +989,11 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 
 `graft gate` chooses a change base for changed-only checks: a supplied base, otherwise the merge base with the local trunk on a work branch, otherwise the highest reachable plain version tag (`v` prefix by default), or the empty tree when history has no base. Shallow clones also use the empty tree. The gate for a file-mode release commit uses the same base selection as `graft gate`; merge gates use the trunk tip from before the merge. The chosen id is passed to every gate task and dependency as `GRAFT_GATE_BASE`. Changed-line and changed-file checks compare against it, so code before the base is not rechecked.
 
-A clean direct `graft gate` may reuse a successful full-gate pass for the same `git add -A` work tree contents, base, config, Go environment, tools, and declared task inputs for up to 12 hours, whether the tree is clean or dirty. A commit of the same contents keeps the key. Gitlinks, skip-worktree or assume-unchanged index entries, sparse checkout, active `filter` or `ident` attributes, ignored source files, active `go.work`, external local `replace` paths or symlinks, `GOFLAGS` overlays/modfiles, and mechanical errors bypass pass reuse. A red or interrupted gate invalidates its key until a later green run completes. The key does not see ignored non-source files, undeclared `.env` keys, the network, external environment, or tools outside the tree; declared `.env` keys used by task inputs are included. After changing anything the key does not see, run `graft gate --no-cache`. `graft gate --no-cache` and `GRAFT_NO_CACHE=1` run the full gate and remove the matching pass; `GRAFT_NO_CACHE=0` disables that setting. Other gate callers do not read or write these passes. A task cache hit inside the gate does not create a full-gate pass.
+A direct `graft gate` can reuse a successful full-gate pass for up to 12 hours on a clean or dirty tree. The key covers the work tree, base, config, Go environment, tools and declared task inputs. Git lists tracked and non-ignored untracked paths. Graft hashes the mode and raw bytes on disk at each path, using the link text for symlinks. Git filters, line-ending conversion and `core.fileMode` cannot hide an edit. Committing the same files keeps the key.
+
+Gitlinks, nested repositories, skip-worktree or assume-unchanged entries, sparse checkout, ignored source files, active Go workspaces, external local `replace` paths or symlinks, `GOFLAGS` overlays or modfiles, and errors during cache checks bypass reuse. Trees with Go sources or a `go.work` file need an active `go.mod` at the root because a parent module can change outside the tree.
+
+A red or interrupted gate invalidates its key until a later green run completes. The key includes declared `.env` inputs and the path, size and modification time of executables named directly in gate or dependency steps. It can miss changes to external tools, ignored non-source files, undeclared environment variables and network resources. After changing anything the key does not see, run `graft gate --no-cache`. `graft gate --no-cache` and `GRAFT_NO_CACHE=1` run the full gate and remove the matching pass. `GRAFT_NO_CACHE=0` disables that setting. Other gate callers do not read or write these passes. A task cache hit inside the gate does not create a full-gate pass.
 
 ### graft merge
 
@@ -1776,9 +1780,9 @@ dotenv_sets:                   # key lists several tasks and services share
   either.
 - `cache: tree` skips a task that already passed on the same inputs, its
   deps and inner tasks with it: `graft: lint: passed on this tree
-  2026-10-16 10:12, skipped`. The key covers the work tree by content (every
-  file `git add -A` would commit; a rebase or a commit of the same changes
-  keeps it), less `cache_exclude` and the version file graft commit bumps;
+  2026-10-16 10:12, skipped`. The key covers raw work tree bytes and modes
+  for tracked and non-ignored untracked files, less `cache_exclude` and
+  the version file graft commit bumps;
   a sync file the tree holds counts with every version field it keeps
   masked (a bump alone keeps the key, a change beside the version does not;
   a sync file whose version key is missing runs the task without the cache);

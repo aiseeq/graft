@@ -109,8 +109,8 @@ func TestReview1C1EditAfterLookup(t *testing.T) {
 	}
 }
 
-// C2: a clean filter hides a change from WorkTreeID; in each attributes
-// location the gate must not reuse the pass.
+// C2: a clean filter hides a change from git add. The raw ID must see
+// the change regardless of where the attribute is set.
 func TestReview1C2CleanFilterLocations(t *testing.T) {
 	for _, where := range []string{"tree", "info", "global"} {
 		t.Run(where, func(t *testing.T) {
@@ -142,7 +142,9 @@ func TestReview1C2CleanFilterLocations(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("WorkTreeID equal across DEBUG change: %v", id0 == id1)
+			if id0 == id1 {
+				t.Fatal("clean filter hid a DEBUG change from WorkTreeID")
+			}
 			if err, n := Review1Gate(t, app, counter); err == nil || n != 1 {
 				t.Fatalf("gate after filtered change: err=%v runs=%d, want red run", err, n)
 			}
@@ -159,6 +161,9 @@ func TestReview1IdentAttribute(t *testing.T) {
 	Review1Write(t, filepath.Join(repo.Root, "conf.txt"), "$Id: good $\n")
 	if err, n := Review1Gate(t, app, counter); err != nil || n != 1 {
 		t.Fatalf("first gate: err=%v runs=%d", err, n)
+	}
+	if err, n := Review1Gate(t, app, counter); err != nil || n != 0 {
+		t.Fatalf("unchanged ident file: err=%v runs=%d, want hit", err, n)
 	}
 	Review1Write(t, filepath.Join(repo.Root, "conf.txt"), "$Id: bad $\n")
 	if err, n := Review1Gate(t, app, counter); err == nil || n != 1 {
@@ -242,8 +247,7 @@ func TestReview1LiteralIgnoredSource(t *testing.T) {
 	}
 }
 
-// An untracked nested git repository is a gitlink for git add -A, but
-// gitlinksEligible reads only the index.
+// An untracked nested repository has no gitlink in the index yet.
 func TestReview1UntrackedNestedRepository(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	counter := filepath.Join(t.TempDir(), "runs")

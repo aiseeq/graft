@@ -122,8 +122,21 @@ func TestGatePassCleanFilterChangesVisibleBytes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo.Root, "source.txt"), []byte("text\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := filtersEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
-		t.Fatalf("configured clean filter error = %v", err)
+	runGateTestGit(t, repo.Root, "config", "filter.contractA.clean", "sed s/text/clean/g")
+	t.Setenv("GOWORK", "off")
+	if err := gatePassEligible(t.Context(), repo, &config.Config{}); err != nil {
+		t.Fatalf("configured clean filter must allow raw keys: %v", err)
+	}
+	before, err := repo.WorkTreeID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo.Root, "source.txt"), []byte("clean\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := repo.WorkTreeID()
+	if err != nil || before == after {
+		t.Fatalf("filter hid visible bytes: before=%q after=%q err=%v", before, after, err)
 	}
 }
 
@@ -187,7 +200,7 @@ func TestGatePassSymlinkBeforeAfterCommit(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(repo.Root, "portal")); err != nil {
 		t.Fatal(err)
 	}
-	if err := trackedSymlinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+	if err := workTreeLinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
 		t.Fatalf("untracked outside symlink error = %v", err)
 	}
 }
@@ -205,7 +218,7 @@ func TestGatePassIneligibleIndexAndIgnoredSources(t *testing.T) {
 		if _, err := repo.Git("update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(empty)+",submodule"); err != nil {
 			t.Fatal(err)
 		}
-		if err := gitlinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+		if err := indexFlagsEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
 			t.Fatalf("gitlink error = %v", err)
 		}
 	})
@@ -370,7 +383,7 @@ func TestGatePassEligibilityParsesQuotedReplaceAndResolvesSymlinks(t *testing.T)
 	if _, err := repo.Git("add", "portal"); err != nil {
 		t.Fatal(err)
 	}
-	if err := trackedSymlinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+	if err := workTreeLinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
 		t.Fatalf("outside symlink error = %v", err)
 	}
 	if err := os.Remove(filepath.Join(repo.Root, "portal")); err != nil {
@@ -385,7 +398,7 @@ func TestGatePassEligibilityParsesQuotedReplaceAndResolvesSymlinks(t *testing.T)
 	if _, err := repo.Git("add", "portal"); err != nil {
 		t.Fatal(err)
 	}
-	if err := trackedSymlinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+	if err := workTreeLinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
 		t.Fatalf("chained outside symlink error = %v", err)
 	}
 	if _, err := repo.Git("rm", "--cached", "portal"); err != nil {
@@ -404,7 +417,7 @@ func TestGatePassEligibilityParsesQuotedReplaceAndResolvesSymlinks(t *testing.T)
 	if _, err := repo.Git("add", "portal"); err != nil {
 		t.Fatal(err)
 	}
-	if err := trackedSymlinksEligible(repo); err != nil {
+	if err := workTreeLinksEligible(repo); err != nil {
 		t.Fatalf("inside symlink rejected: %v", err)
 	}
 }
@@ -505,6 +518,10 @@ func TestGatePassAppGateContract(t *testing.T) {
 		t.Fatalf("dirty tree step runs = %d, want 4", count())
 	}
 	if _, err := repo.Git("checkout", "--", "source.txt"); err != nil {
+		t.Fatal(err)
+	}
+	// Checkout restores Git's executable bit but the fixture was private.
+	if err := os.Chmod(filepath.Join(repo.Root, "source.txt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	call(true)

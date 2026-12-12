@@ -62,3 +62,75 @@ func TestWorkTreeIDAcrossFirstCommitAndChanges(t *testing.T) {
 		t.Errorf("excluding the new file: got %s, want %s", excluded, changed)
 	}
 }
+
+func TestWorkTreeIDRawEntries(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", "--template=", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	repo, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := func() string {
+		t.Helper()
+		got, err := repo.WorkTreeID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	write(".gitignore", "/ignored\n")
+	empty := id()
+	write("ignored", "scratch")
+	if id() != empty {
+		t.Fatal("ignored untracked file changed the key")
+	}
+	const name = "tab\tand\nnewline"
+	write(name, "ignored")
+	file := id()
+	if file == empty {
+		t.Fatal("untracked path with a newline was lost")
+	}
+	if _, err := repo.Git("add", "--", name); err != nil {
+		t.Fatal(err)
+	}
+	if id() != file {
+		t.Fatal("staging changed the key")
+	}
+	path := filepath.Join(dir, name)
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if id() == file {
+		t.Fatal("permission change was lost")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if id() != empty {
+		t.Fatal("deleted tracked path remains in key")
+	}
+	if err := os.Symlink("ignored", path); err != nil {
+		t.Fatal(err)
+	}
+	link := id()
+	if link == file || link == empty {
+		t.Fatal("symlink must differ from a missing file and a file with the link text")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("./ignored", path); err != nil {
+		t.Fatal(err)
+	}
+	if id() == link {
+		t.Fatal("link text change was lost")
+	}
+}

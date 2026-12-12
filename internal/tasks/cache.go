@@ -299,8 +299,8 @@ func namesMessage(def []byte) bool {
 	return strings.Contains(string(def), MessageFileEnv)
 }
 
-// treeKey adds the work tree to a task's cache key: its content as git would
-// commit it, less cache_exclude, the version file and what the task's
+// treeKey adds the work tree's raw contents and modes to a task's cache
+// key, less cache_exclude, the version file and what the task's
 // cache.paths leave out, and every sync file the tree holds with its version
 // fields masked.
 func (r *Runner) treeKey(name string, add func(parts ...string)) error {
