@@ -2593,7 +2593,9 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	if restorePlacement != nil {
 		defer restorePlacement()
 	}
-	cloneCtx := context.WithValue(ctx, installSnapshotContextKey{}, true)
+	// snapshotHead is already set for this retry; prepareTaskRun's snapshot
+	// entry therefore returns without making a second clone for its deps.
+	cloneCtx := ctx
 	cloneTask := r.task(name)
 	if err := r.RunDeps(cloneCtx, cloneTask.Deps); err != nil {
 		return err

@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"os"
@@ -72,6 +73,71 @@ func TestInstallRetryStaysLocalWithRemoteHeavy(t *testing.T) {
 	restore()
 	if !r.frames[0].remote || r.frames[0].here != "remote_heavy" || r.heavy != 1 {
 		t.Fatalf("placement was not restored: frame=%+v heavy=%d", r.frames[0], r.heavy)
+	}
+}
+
+func TestInstallRetryLeavesRemoteHeavyAndRestoresFrame(t *testing.T) {
+	const taskConfig = `schema: 1
+version: {mode: none}
+tasks:
+  build:
+    run: [{sh: "printf note >> ROOT/docs/tasks/x.md; go build -o bin/tool ."}]
+  install:
+    heavy: true
+    remote: true
+    deps: [build]
+    run: [{install: bin/tool, to: 'DEST'}]
+`
+	root, _, _, _ := snapshotProject(t, map[string]string{".graft.yaml": taskConfig})
+	state := t.TempDir()
+	calls := filepath.Join(state, "remote-calls")
+	remoteRun := filepath.Join(state, "remote.sh")
+	writeTestFile(t, remoteRun, "#!/bin/sh\nshift 3\nprintf x >> '"+calls+"'\nexec \"$@\"\n")
+	cfgHome := t.TempDir()
+	writeTestFile(t, filepath.Join(cfgHome, "graft", "config.yaml"),
+		"remote_heavy: {host: hostA, up: [/bin/true], run: [/bin/sh, '"+remoteRun+"', --tree, '{root}', --], threads: 4, when: always}\n")
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv(HeavyEnv, "")
+	t.Setenv(HeavyByEnv, "")
+	t.Setenv(HeavyOriginEnv, "")
+	cfg, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	r := NewRunner(root, cfg, &out, &out)
+	defer func() { _ = r.Close() }()
+	var admitted, released int
+	var retryFrame *frame
+	r.admitTask = func(_ context.Context, name string) (loadgate.Admission, func() error, error) {
+		if name == "install" {
+			admitted++
+			if n := len(r.frames); n == 0 || r.frames[n-1].remote || r.frames[n-1].here != "install retry in a clean clone" {
+				t.Errorf("retry admission frame = %+v; want local clean-clone retry", r.frames)
+			} else {
+				retryFrame = r.frames[n-1]
+			}
+		}
+		return loadgate.Admission{}, func() error {
+			if name == "install" {
+				released++
+			}
+			return nil
+		}, nil
+	}
+	if err := r.Run(context.Background(), "install", nil); err != nil {
+		t.Fatalf("install retry: %v\n%s", err, out.String())
+	}
+	if admitted != 1 || released != 1 {
+		t.Errorf("retry queue admission/release = %d/%d; want 1/1\n%s", admitted, released, out.String())
+	}
+	if retryFrame == nil || !retryFrame.remote || retryFrame.here != "" {
+		t.Errorf("remote placement frame was not restored after retry: %+v\n%s", retryFrame, out.String())
+	}
+	if got, err := os.ReadFile(calls); err != nil || string(got) != "x" {
+		t.Errorf("remote host calls = %q, %v; want only the original install, retry should run here", got, err)
 	}
 }
 
