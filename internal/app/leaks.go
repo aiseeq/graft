@@ -39,13 +39,9 @@ func leakSettings() (*userconfig.Leaks, bool, error) {
 	return ucfg.Leaks, true, nil
 }
 
-var leakRulesCache = struct {
-	sync.Mutex
-	key   string
-	rules *leaks.Rules
-}{}
+var leakCorpusMu sync.Mutex
 
-const leakRulesCacheFormat = 2
+const leakRulesCacheFormat = 3
 const leakRulesCacheDirMode = 0o700
 const leakRulesCacheFileMode = 0o600
 
@@ -65,23 +61,6 @@ func loadLeakRules(l *userconfig.Leaks, log io.Writer) (*leaks.Rules, error) {
 	if err != nil {
 		return nil, err
 	}
-	leakRulesCache.Lock()
-	defer leakRulesCache.Unlock()
-	var rules *leaks.Rules
-	if leakRulesCache.rules != nil && leakRulesCache.key == key {
-		rules = leakRulesCache.rules
-	} else {
-		rules, _ = readLeakRulesCache(key, version)
-	}
-	if rules == nil {
-		rules, err = inputs.Rules()
-		if err != nil {
-			return nil, fmt.Errorf("leak check (user config leaks): %w", err)
-		}
-		_ = writeLeakRulesCache(key, version, rules)
-	}
-	leakRulesCache.key, leakRulesCache.rules = key, rules
-
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
 		return nil, fmt.Errorf("leak check: locating the cache: %w", err)
@@ -89,22 +68,18 @@ func loadLeakRules(l *userconfig.Leaks, log io.Writer) (*leaks.Rules, error) {
 	corpusDir := filepath.Join(cacheDir, "graft", "leaks")
 	// The user's own modules, public or private, are not the public code
 	// that makes a name common.
-	own := slices.Concat(l.PublicRemotes, l.PrivateRemotes, rules.Modules())
+	own := slices.Concat(l.PublicRemotes, l.PrivateRemotes, inputs.Modules())
+	leakCorpusMu.Lock()
+	defer leakCorpusMu.Unlock()
 	corpusKey, corpusKeyErr := leaks.CorpusFingerprint(corpusDir, own)
 	if corpusKeyErr == nil {
 		if filtered, err := readLeakRulesCache(key+"-corpus-"+corpusKey, version); err == nil {
 			return filtered, nil
 		}
 	}
-	// DropCommon mutates Rules; work on a copy so the in-memory cache keeps
-	// unfiltered rules if the public corpus grows later.
-	rawRules, err := rules.MarshalCache()
+	rules, err := inputs.Rules()
 	if err != nil {
-		return nil, err
-	}
-	rules, err = leaks.UnmarshalCache(rawRules)
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("leak check (user config leaks): %w", err)
 	}
 	corpus, err := leaks.LoadCorpus(corpusDir, own, log)
 	if err != nil {
@@ -225,27 +200,16 @@ func writeLeakRulesCache(key, version string, rules *leaks.Rules) (retErr error)
 	if err != nil {
 		return err
 	}
-	wantKind := leakRulesCacheKind(key)
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".json") || name == filepath.Base(path) {
 			continue
 		}
-		oldKey := strings.TrimSuffix(name, ".json")
-		if leakRulesCacheKind(oldKey) == wantKind {
-			if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("removing stale leak rules cache: %w", err)
-			}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("removing stale leak rules cache: %w", err)
 		}
 	}
 	return nil
-}
-
-func leakRulesCacheKind(key string) string {
-	if strings.Contains(key, "-corpus-") {
-		return "corpus"
-	}
-	return "rules"
 }
 
 func leakRulesChecksum(data []byte) string {

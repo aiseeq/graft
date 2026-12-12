@@ -142,21 +142,30 @@ func TestLeakRulesKeyTracksTermsFile(t *testing.T) {
 	}
 }
 
-func TestLeakRulesCacheKeepsOnlyLatestKeyPerKind(t *testing.T) {
+func TestLeakRulesCacheKeepsOnlyLatestFilteredKey(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	rules, err := leaks.Load(leaks.Options{MinNameLength: 1, Allow: map[string]string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	firstKey, secondKey := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	firstKey := strings.Repeat("a", 64)
 	firstCorpusKey := firstKey + "-corpus-" + strings.Repeat("c", 64)
-	secondCorpusKey := secondKey + "-corpus-" + strings.Repeat("d", 64)
-	for _, key := range []string{firstKey, firstCorpusKey, secondKey, secondCorpusKey} {
-		if err := writeLeakRulesCache(key, "test-version", rules); err != nil {
-			t.Fatalf("write key %q: %v", key, err)
-		}
+	secondCorpusKey := strings.Repeat("b", 64) + "-corpus-" + strings.Repeat("d", 64)
+	if err := writeLeakRulesCache(firstCorpusKey, "test-version", rules); err != nil {
+		t.Fatal(err)
 	}
-	path, err := leakRulesCachePath(secondKey)
+	// A filtered cache write also removes raw rules left by older versions.
+	legacyPath, err := leakRulesCachePath(firstKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLeakRulesCache(secondCorpusKey, "test-version", rules); err != nil {
+		t.Fatal(err)
+	}
+	path, err := leakRulesCachePath(secondCorpusKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,14 +179,11 @@ func TestLeakRulesCacheKeepsOnlyLatestKeyPerKind(t *testing.T) {
 			got = append(got, entry.Name())
 		}
 	}
-	want := []string{secondKey + ".json", secondCorpusKey + ".json"}
+	want := []string{secondCorpusKey + ".json"}
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
-		t.Fatalf("cache files = %v, want latest key of each kind %v", got, want)
-	}
-	if _, err := readLeakRulesCache(secondKey, "test-version"); err != nil {
-		t.Fatalf("latest rules key is unreadable: %v", err)
+		t.Fatalf("cache files = %v, want latest filtered key %v", got, want)
 	}
 	if _, err := readLeakRulesCache(secondCorpusKey, "test-version"); err != nil {
 		t.Fatalf("latest corpus key is unreadable: %v", err)
@@ -455,9 +461,6 @@ func TestLeakRulesCacheDetectsRenameWithPreservedSizeAndMtime(t *testing.T) {
 	if err := os.Rename(replacement, file); err != nil {
 		t.Fatal(err)
 	}
-	leakRulesCache.Lock()
-	leakRulesCache.key, leakRulesCache.rules = "", nil
-	leakRulesCache.Unlock()
 	second, err := loadLeakRules(settings, &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)
@@ -494,15 +497,23 @@ func TestLeakRulesCacheCorruptionRebuilds(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
 	settings := &userconfig.Leaks{PrivateSources: []string{source}, MinNameLength: 9}
 	version := leakRulesGraftVersion()
-	key, _, err := leakRuleInputs(settings, version)
+	if _, err := loadLeakRules(settings, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	key, inputs, err := leakRuleInputs(settings, version)
 	if err != nil {
 		t.Fatal(err)
 	}
+	corpusKey, err := leaks.CorpusFingerprint(filepath.Join(root, "cache", "graft", "leaks"), inputs.Modules())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key += "-corpus-" + corpusKey
 	path, err := leakRulesCachePath(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if _, err := readLeakRulesCache(key, version); err != nil {
 		t.Fatal(err)
 	}
 	corruptPayload := []byte(`{"names":{},"allow":{},"terms":[],"modules":[]}`)
@@ -513,9 +524,6 @@ func TestLeakRulesCacheCorruptionRebuilds(t *testing.T) {
 	if err := os.WriteFile(path, corruptHeader, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	leakRulesCache.Lock()
-	leakRulesCache.key, leakRulesCache.rules = "", nil
-	leakRulesCache.Unlock()
 	rules, err := loadLeakRules(settings, &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)
@@ -810,9 +818,6 @@ func BenchmarkLeakChecks25k(b *testing.B) {
 	b.Run("prePushBefore", func(b *testing.B) {
 		b.ResetTimer()
 		for range b.N {
-			leakRulesCache.Lock()
-			leakRulesCache.key, leakRulesCache.rules = "", nil
-			leakRulesCache.Unlock()
 			a := &App{Dir: repoDir, Stdin: strings.NewReader(refInput), Stdout: &log, Stderr: &log}
 			if err := a.HookPrePush(context.Background(), "origin", "https://example.com/projectA/repo"); err != nil {
 				b.Fatal(err)

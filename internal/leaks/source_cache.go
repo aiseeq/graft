@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
 )
@@ -43,6 +44,8 @@ type fileStamp struct {
 	Modified      syscall.Timespec
 	Changed       syscall.Timespec
 }
+
+const sourceStampWindow = 2 * time.Second
 
 func sourceStamp(info fs.FileInfo) fileStamp {
 	// A filesystem reporting only whole seconds cannot distinguish quick
@@ -103,9 +106,9 @@ func ReadRuleInputs(o Options, cachePath, version string) (*RuleInputs, error) {
 	if cachePath != "" {
 		previous = readSourceCache(cachePath, version)
 	}
-	sources, files, changed, err := collectSources(o.Sources, previous)
+	sources, files, changed, err := collectSources(o.Sources, previous, time.Now())
 	if errors.Is(err, errSourceChanged) || errors.Is(err, fs.ErrNotExist) {
-		sources, files, changed, err = collectSources(o.Sources, nil)
+		sources, files, changed, err = collectSources(o.Sources, nil, time.Now())
 	}
 	if err != nil {
 		return nil, err
@@ -125,10 +128,11 @@ func ReadRuleInputs(o Options, cachePath, version string) (*RuleInputs, error) {
 	return &RuleInputs{options: o, sources: sources, terms: terms}, nil
 }
 
-func collectSources(roots []string, previous map[string]sourceFile) ([]sourceInput, map[string]sourceFile, bool, error) {
+func collectSources(roots []string, previous map[string]sourceFile, walkStarted time.Time) ([]sourceInput, map[string]sourceFile, bool, error) {
 	var sources []sourceInput
 	files := make(map[string]sourceFile, len(previous))
 	var changed bool
+	cutoff := walkStarted.Add(-sourceStampWindow)
 	for _, src := range roots {
 		root, err := filepath.EvalSymlinks(src)
 		if err != nil {
@@ -156,13 +160,19 @@ func collectSources(roots []string, previous map[string]sourceFile) ([]sourceInp
 				return err
 			}
 			stamp := sourceStamp(info)
-			file, ok := previous[path]
-			if !ok || stamp == (fileStamp{}) || file.Stamp != stamp {
+			// A second write can share a recent ctime. Keep the stamp
+			// unusable in the cache even after the file ages out of the window.
+			if !time.Unix(stamp.Changed.Unix()).Before(cutoff) {
+				stamp = fileStamp{}
+			}
+			cached, ok := previous[path]
+			file := cached
+			if !ok || stamp == (fileStamp{}) || cached.Stamp != stamp {
 				file, err = readSourceFile(path, info, stamp)
 				if err != nil {
 					return err
 				}
-				changed = true
+				changed = changed || !ok || cached.Stamp != stamp || cached.Module != file.Module || !slices.Equal(cached.Declarations, file.Declarations)
 			}
 			files[path] = file
 			sources = append(sources, sourceInput{project, path, file})
@@ -223,7 +233,8 @@ func sameSourceFile(before, after fs.FileInfo) bool {
 func (i *RuleInputs) Fingerprint() string {
 	h := sha256.New()
 	write := func(s string) { _, _ = io.WriteString(h, s+"\x00") }
-	for _, source := range i.sources {
+	for j := range i.sources {
+		source := &i.sources[j]
 		write(source.project)
 		write(source.path)
 		write(source.Module)
@@ -237,21 +248,29 @@ func (i *RuleInputs) Fingerprint() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// Modules lists the module paths declared by these private sources.
+func (i *RuleInputs) Modules() []string {
+	var modules []string
+	for j := range i.sources {
+		source := &i.sources[j]
+		if filepath.Base(source.path) == "go.mod" {
+			modules = append(modules, source.Module)
+		}
+	}
+	return modules
+}
+
 // Rules combines the declarations with the configured terms and allowances.
 func (i *RuleInputs) Rules() (*Rules, error) {
-	r := &Rules{names: map[string]string{}, allow: i.options.Allow}
-	for _, source := range i.sources {
-		if filepath.Base(source.path) == "go.mod" {
-			r.modules = append(r.modules, source.Module)
-		}
+	r := &Rules{names: map[string]string{}, allow: i.options.Allow, modules: i.Modules()}
+	for j := range i.sources {
+		source := &i.sources[j]
 		for _, name := range source.Declarations {
 			// Names like TestRepo_UpdateStatus_Keeps carry names of what
 			// they test, which may be gone from the code.
 			for part := range strings.SplitSeq(name, "_") {
-				if distinctive(part, i.options.MinNameLength) && !isTestName(part) {
-					if _, seen := r.names[part]; !seen {
-						r.names[part] = source.project
-					}
+				if _, seen := r.names[part]; !seen && distinctive(part, i.options.MinNameLength) && !isTestName(part) {
+					r.names[part] = source.project
 				}
 			}
 		}

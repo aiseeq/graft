@@ -73,6 +73,12 @@ func TestPublicCommitSeesUpdatedPrivateNames(t *testing.T) {
 			if code == 0 || !strings.Contains(out, "private name "+name+" (declared in projectA)") {
 				t.Fatalf("next public commit did not catch the new name: exit %d\n%s", code, out)
 			}
+			installGlobalPrePush(f, filepath.Join(f.base, "global-stdin"))
+			f.mustPlainCommit("feat: route invoice")
+			out, code = f.tryGit("push", "origin", "HEAD:refs/heads/main")
+			if code == 0 || !strings.Contains(out, "private name "+name+" (declared in projectA)") {
+				t.Fatalf("push did not catch the new name: exit %d\n%s", code, out)
+			}
 		})
 	}
 }
@@ -209,12 +215,10 @@ func TestPrePushScansNewlyOutgoingCommit(t *testing.T) {
 	}
 }
 
-func TestPrePushUsesInputWithoutRemoteLookup(t *testing.T) {
+func TestPrePushDoesNotRescanPublishedAncestors(t *testing.T) {
 	f := leakRepo(t, "/", "")
 	f.git("push", "origin", "HEAD:refs/heads/main")
 	installGlobalPrePush(f, filepath.Join(f.base, "global-stdin"))
-	trace := filepath.Join(f.base, "git-trace")
-	setFixtureEnv(f, "GIT_TRACE="+trace)
 
 	f.write("main.go", "package main\n\n// SettleInvoice\nfunc main() {}\n")
 	f.mustPlainCommit("feat: synthetic leak")
@@ -226,20 +230,103 @@ func TestPrePushUsesInputWithoutRemoteLookup(t *testing.T) {
 		}
 	}
 	assertRejected("HEAD:refs/heads/main")
+	assertRejected("HEAD:refs/heads/new")
 
-	// Even a leak already reachable through one target ref is checked when
-	// a clean child brings it into a new branch in the same push.
+	// The same history is outside the scan once it is on the target.
 	f.git("push", "--no-verify", "origin", "HEAD:refs/heads/main")
 	f.write("ordinary.go", "package main\n\nconst ordinary = 1\n")
 	f.mustPlainCommit("feat: ordinary child")
-	assertRejected("HEAD:refs/heads/main", "HEAD:refs/heads/new")
-	if out, code := f.tryGit("push", "origin", "HEAD:refs/heads/main"); code != 0 {
-		t.Fatalf("existing branch scanned already published ancestor: exit %d\n%s", code, out)
+	if out, code := f.tryGit("push", "origin", "HEAD:refs/heads/new"); code != 0 {
+		t.Errorf("new branch scanned an already published ancestor: exit %d\n%s", code, out)
 	}
-	assertRejected("HEAD:refs/heads/new")
+	if out, code := f.tryGit("push", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/another"); code != 0 {
+		t.Errorf("mixed push scanned an already published ancestor: exit %d\n%s", code, out)
+	}
+}
+
+func TestGraftCommitPushUsesProofWithoutRemoteLookup(t *testing.T) {
+	f := leakRepo(t, "/", "")
+	// The global-hook fixture supplies its own Git config to the graft process.
+	f.git("config", "user.name", "Test Commit")
+	f.git("config", "user.email", "commit-test@example.com")
+	target := "refs/heads/" + f.git("branch", "--show-current")
+	f.git("push", "origin", "HEAD:"+target)
+	installGlobalPrePush(f, filepath.Join(f.base, "global-stdin"))
+	trace := filepath.Join(f.base, "git-trace")
+	setFixtureEnv(f, "GIT_TRACE="+trace)
+	f.write("ordinary.go", "package main\n\nconst ordinary = 1\n")
+	if out, code := f.graft("", "commit", "-m", "feat: ordinary child"); code != 0 {
+		t.Fatalf("public graft commit: exit %d\n%s", code, out)
+	}
 	gitTrace := readFile(t, trace)
 	if !strings.Contains(gitTrace, "built-in: git push ") || strings.Contains(gitTrace, "built-in: git ls-remote ") {
 		t.Fatalf("expected pushes without ls-remote:\n%s", gitTrace)
+	}
+	if local, remote := f.git("rev-parse", "HEAD"), f.gitIn(f.remote("origin"), "rev-parse", target); local != remote {
+		t.Fatalf("commit did not reach %s: local %s, remote %s", target, local, remote)
+	}
+
+	f.write("earlier.txt", "SettleInvoice\n")
+	f.mustPlainCommit("feat: earlier unchecked change")
+	f.write("child.txt", "ordinary\n")
+	out, code := f.graft("", "commit", "-m", "feat: clean child")
+	if code == 0 || !strings.Contains(out, "push to origin FAILED") || !strings.Contains(out, "private names or terms found") {
+		t.Fatalf("graft proof hid the earlier unchecked commit: exit %d\n%s", code, out)
+	}
+}
+
+func TestPrePushProofDoesNotCoverAnnotatedTag(t *testing.T) {
+	f := leakRepo(t, "/", "")
+	f.git("push", "origin", "HEAD:refs/heads/main")
+	installGlobalPrePush(f, filepath.Join(f.base, "global-stdin"))
+	f.write("ordinary.txt", "ordinary\n")
+	f.mustPlainCommit("feat: checked change")
+	f.git("tag", "-a", "v1", "-m", "release for AcmePay")
+	token := strings.Repeat("a", 32)
+	writeFile(t, filepath.Join(f.work, ".git", "graft-leak-check-"+token), f.git("rev-parse", "HEAD")+"\n"+f.remote("origin")+"\n")
+	setFixtureEnv(f, "GRAFT_LEAKS_CHECKED_COMMIT="+token)
+	out, code := f.tryGit("push", "origin", "HEAD:refs/heads/main", "refs/tags/v1")
+	if code == 0 || !strings.Contains(out, "tag message:1: private term (counterparty)") {
+		t.Fatalf("graft proof hid the annotated tag: exit %d\n%s", code, out)
+	}
+}
+
+func TestPrePushShallowNewBranchOverPublishedBase(t *testing.T) {
+	f := leakRepo(t, "/", "")
+	installGlobalPrePush(f, filepath.Join(f.base, "global-stdin"))
+	f.write("published.txt", "SettleInvoice\n")
+	f.mustPlainCommit("feat: published base")
+	f.git("push", "--no-verify", "origin", "HEAD:refs/heads/main")
+	shallow := filepath.Join(f.base, "shallow")
+	f.git("clone", "--depth=1", "--branch=main", "file://"+f.remote("origin"), shallow)
+	if f.gitIn(shallow, "rev-parse", "--is-shallow-repository") != "true" {
+		t.Fatal("expected a shallow clone")
+	}
+	writeFile(t, filepath.Join(shallow, "ordinary.txt"), "ordinary\n")
+	f.gitIn(shallow, "add", "ordinary.txt")
+	f.gitIn(shallow, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "feat: clean child")
+	out, code := f.exec(shallow, "", "git", "push", "origin", "HEAD:refs/heads/new")
+	if code != 0 {
+		t.Fatalf("shallow push scanned the published base: exit %d\n%s", code, out)
+	}
+}
+
+func TestPrePushUpdateAfterMergingPublishedMain(t *testing.T) {
+	f := leakRepo(t, "/", "")
+	installGlobalPrePush(f, filepath.Join(f.base, "global-stdin"))
+	main := f.git("branch", "--show-current")
+	f.git("switch", "-qc", "merge-probe")
+	f.write("ordinary.txt", "ordinary\n")
+	f.mustPlainCommit("feat: feature branch")
+	f.git("push", "--no-verify", "origin", "HEAD:refs/heads/merge-probe")
+	f.git("switch", "-q", main)
+	f.write("published.txt", "SettleInvoice\n")
+	f.mustPlainCommit("feat: published main")
+	f.git("push", "--no-verify", "origin", "HEAD:refs/heads/main")
+	f.git("switch", "-q", "merge-probe")
+	f.git("merge", "--no-edit", main)
+	if out, code := f.tryGit("push", "origin", "HEAD:refs/heads/merge-probe"); code != 0 {
+		t.Fatalf("push after merge scanned a commit already on main: exit %d\n%s", code, out)
 	}
 }
 

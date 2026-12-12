@@ -40,27 +40,32 @@ func (a *App) HookPrePush(ctx context.Context, _ string, targetURL string) error
 	if err != nil {
 		return err
 	}
-	if len(pushed.updates) == 0 && len(pushed.newBranches) == 0 {
+	if len(pushed.local) == 0 {
 		return nil
-	}
-	exclusions, err := pushExclusions(repo, targetURL, pushed)
-	if err != nil {
-		return err
-	}
-	tags, err := pushedTags(repo, slices.Concat(pushed.updates, pushed.newBranches), exclusions)
-	if err != nil {
-		return err
-	}
-	commits, err := commitsForPush(repo, pushed, exclusions)
-	if err != nil {
-		return err
 	}
 	checked, urls, proofOK, err := checkedLeakCommit(repo)
 	if err != nil {
 		return fmt.Errorf("reading pre-push leak proof: %w", err)
 	}
-	if proofOK && checked != "" && slices.Contains(urls, targetURL) {
-		commits = withoutCheckedCommit(commits, checked)
+	if !proofOK || !slices.Contains(urls, targetURL) {
+		checked = ""
+	}
+	done, previewErr := pushAlreadyChecked(repo, pushed, checked)
+	if previewErr == nil && done {
+		return nil
+	}
+
+	exclusions, err := targetObjects(repo, targetURL, pushed.remote)
+	if err != nil {
+		return errors.Join(previewErr, err)
+	}
+	tags, err := pushedTags(repo, pushed.local, exclusions)
+	if err != nil {
+		return err
+	}
+	commits, err := pushedCommits(repo, pushed.local, exclusions, checked, nil)
+	if err != nil {
+		return err
 	}
 	if len(commits) == 0 && len(tags) == 0 {
 		return nil
@@ -212,13 +217,11 @@ func tagFindings(n int) error {
 }
 
 type pushRefs struct {
-	updates, newBranches, remote []string
-	lookup                       bool
+	local, remote []string
 }
 
 func readPushedRefs(input string) (pushRefs, error) {
-	updates, newBranches, remote := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	var lookup bool
+	local, remote := map[string]bool{}, map[string]bool{}
 	for line := range strings.SplitSeq(input, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
@@ -230,23 +233,12 @@ func readPushedRefs(input string) (pushRefs, error) {
 		if allZero(fields[1]) {
 			continue
 		}
-		if validPushSHA(fields[3]) && allZero(fields[3]) && strings.HasPrefix(fields[2], "refs/heads/") {
-			newBranches[fields[1]] = true
-			continue
+		local[fields[1]] = true
+		if validPushSHA(fields[3]) && !allZero(fields[3]) {
+			remote[fields[3]] = true
 		}
-		updates[fields[1]] = true
-		if !validPushSHA(fields[3]) || allZero(fields[3]) {
-			lookup = true
-			continue
-		}
-		remote[fields[3]] = true
 	}
-	return pushRefs{
-		updates:     slices.Sorted(maps.Keys(updates)),
-		newBranches: slices.Sorted(maps.Keys(newBranches)),
-		remote:      slices.Sorted(maps.Keys(remote)),
-		lookup:      lookup,
-	}, nil
+	return pushRefs{local: slices.Sorted(maps.Keys(local)), remote: slices.Sorted(maps.Keys(remote))}, nil
 }
 
 func validPushSHA(sha string) bool {
@@ -261,17 +253,27 @@ func validPushSHA(sha string) bool {
 	return true
 }
 
-func pushExclusions(repo *gitx.Repo, targetURL string, pushed pushRefs) ([]string, error) {
-	if !pushed.lookup {
-		available, err := localTargetObjects(repo, pushed.remote)
-		if err != nil {
-			return nil, err
-		}
-		if len(available) == len(pushed.remote) {
-			return available, nil
-		}
+// The remote tips Git supplied can only exclude commits already published.
+// An empty result is conclusive. With work left, other refs at the target
+// may exclude more of the history, including the base of a new branch. A
+// failed local check also leaves the decision to the scan with all refs.
+func pushAlreadyChecked(repo *gitx.Repo, pushed pushRefs, checked string) (bool, error) {
+	available, err := localTargetObjects(repo, pushed.remote)
+	if err != nil {
+		return false, err
 	}
-	return targetObjects(repo, targetURL, pushed.remote)
+	commits, err := pushedCommits(repo, pushed.local, available, checked, []string{"GIT_NO_LAZY_FETCH=1"})
+	if err != nil {
+		return false, err
+	}
+	if len(commits) != 0 {
+		return false, nil
+	}
+	tags, err := pushedTags(repo, pushed.local, available)
+	if err != nil {
+		return false, err
+	}
+	return len(tags) == 0, nil
 }
 
 func targetObjects(repo *gitx.Repo, targetURL string, fromInput []string) ([]string, error) {
@@ -311,45 +313,14 @@ func localTargetObjects(repo *gitx.Repo, shas []string) ([]string, error) {
 	return localObjects, nil
 }
 
-func commitsForPush(repo *gitx.Repo, pushed pushRefs, exclusions []string) ([]string, error) {
-	full, err := pushedCommits(repo, pushed.newBranches, nil)
-	if err != nil {
-		return nil, err
-	}
-	updates, err := pushedCommits(repo, pushed.updates, exclusions)
-	if err != nil {
-		return nil, err
-	}
-	if len(full) == 0 {
-		return updates, nil
-	}
-	// A new branch needs its entire history, even when another ref in the
-	// same push supplies a remote base. Scan shared commits only once.
-	seen := make(map[string]bool, len(full))
-	for _, entry := range full {
-		sha, _, _ := strings.Cut(entry, " ")
-		seen[sha] = true
-	}
-	for _, entry := range updates {
-		sha, _, _ := strings.Cut(entry, " ")
-		if !seen[sha] {
-			full = append(full, entry)
-		}
-	}
-	return full, nil
-}
-
-func pushedCommits(repo *gitx.Repo, local, exclusions []string) ([]string, error) {
-	if len(local) == 0 {
-		return nil, nil
-	}
+func pushedCommits(repo *gitx.Repo, local, exclusions []string, checked string, env []string) ([]string, error) {
 	// The revisions go on stdin: a target with thousands of refs is past
 	// the command line length Windows allows.
 	input := strings.Join(local, "\n") + "\n"
 	if len(exclusions) > 0 {
 		input += "--not\n" + strings.Join(exclusions, "\n") + "\n"
 	}
-	out, err := repo.GitInput(strings.NewReader(input), nil, "rev-list", "--reverse", "--parents", "--stdin")
+	out, err := repo.GitInput(strings.NewReader(input), env, "rev-list", "--reverse", "--parents", "--stdin")
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +328,11 @@ func pushedCommits(repo *gitx.Repo, local, exclusions []string) ([]string, error
 	if out == "" {
 		return nil, nil
 	}
-	return strings.Split(out, "\n"), nil
+	commits := strings.Split(out, "\n")
+	if checked != "" {
+		commits = withoutCheckedCommit(commits, checked)
+	}
+	return commits, nil
 }
 
 func allZero(s string) bool {
