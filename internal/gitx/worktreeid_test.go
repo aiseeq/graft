@@ -108,8 +108,14 @@ func TestWorkTreeIDRawEntries(t *testing.T) {
 	if err := os.Chmod(path, 0o640); err != nil {
 		t.Fatal(err)
 	}
+	if id() != file {
+		t.Fatal("group read permission changed the key")
+	}
+	if err := os.Chmod(path, 0o740); err != nil {
+		t.Fatal(err)
+	}
 	if id() == file {
-		t.Fatal("permission change was lost")
+		t.Fatal("executable permission change was lost")
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)

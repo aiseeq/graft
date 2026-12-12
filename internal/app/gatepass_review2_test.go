@@ -25,12 +25,12 @@ func TestGatePassFailureMarkerRace(t *testing.T) {
 		t.Fatalf("fixture eligibility: %v", err)
 	}
 	dir := t.TempDir()
-	state := gatePassState{dir: dir, key: "marker-race", tree: "tree", config: configBytes}
+	state := gatePassState{dir: dir, key: "marker-race", tree: strings.Repeat("x", 16<<20), config: configBytes}
 	app := &App{Stderr: os.Stderr}
 	previous := gatePassKeyHook
 	t.Cleanup(func() { gatePassKeyHook = previous })
 	gatePassKeyHook = func(context.Context, *gitx.Repo, *config.Config, *tasks.Runner, string, []byte) (string, map[string]string, error) {
-		return state.key, map[string]string{"tree": state.tree, "large": strings.Repeat("x", 16<<20)}, nil
+		return state.key, map[string]string{"tree": state.tree}, nil
 	}
 	started := time.Now()
 	app.keepGatePass(context.Background(), repo, cfg, runner, "base", state, started)
@@ -71,7 +71,7 @@ func TestGatePassEligibilityChangedAfterPrepare(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := gatePassState{key: key, tree: parts["tree"], dir: t.TempDir(), config: configBytes}
-	if err := storeGatePass(state.dir, key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Parts: map[string]string{}, Passed: true, Time: time.Now()}); err != nil {
+	if err := storeGatePass(state.dir, key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Passed: true, Time: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	if _, hit, err := lookupGatePass(state.dir, key, state.tree, "base", time.Now()); err != nil || !hit {
@@ -86,7 +86,7 @@ func TestGatePassEligibilityChangedAfterPrepare(t *testing.T) {
 	runErr := errors.New("gate ran after eligibility changed")
 	runs := 0
 	app := &App{Stderr: os.Stderr}
-	err = app.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, func() error {
+	err = app.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, true, func() error {
 		runs++
 		return runErr
 	})

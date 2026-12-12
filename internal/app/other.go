@@ -1541,16 +1541,7 @@ func (a *App) Gate(ctx context.Context) error {
 			a.printf("gate passed")
 			return nil
 		}
-		if attempt == 2 {
-			state, stateErr := prepareGatePass(ctx, repo, cfg, runner, base)
-			started := time.Now()
-			err = run()
-			if err != nil && stateErr == nil {
-				a.markGatePassFailure(state, base, started)
-			}
-		} else {
-			err = a.cachedGate(ctx, repo, cfg, runner, base, run)
-		}
+		err = a.cachedGate(ctx, repo, cfg, runner, base, attempt < 2, run)
 		_ = runner.Close()
 		if errors.Is(err, errGatePassRestart) {
 			continue

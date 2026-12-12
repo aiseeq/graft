@@ -117,7 +117,7 @@ func TestReview3HitRechecksAfterLookup(t *testing.T) {
 		t.Fatal(e)
 	}
 	state := gatePassState{dir: t.TempDir(), key: key, tree: parts["tree"], config: cb}
-	if e := storeGatePass(state.dir, key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Parts: map[string]string{}, Passed: true, Time: time.Now()}); e != nil {
+	if e := storeGatePass(state.dir, key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Passed: true, Time: time.Now()}); e != nil {
 		t.Fatal(e)
 	}
 	prev := gatePassAfterLookupHook
@@ -129,7 +129,7 @@ func TestReview3HitRechecksAfterLookup(t *testing.T) {
 	}
 	ran := false
 	a := &App{Stderr: io.Discard}
-	e = a.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, func() error { ran = true; return errors.New("run") })
+	e = a.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, true, func() error { ran = true; return errors.New("run") })
 	if !ran || e == nil {
 		t.Fatalf("stale eligibility hit: ran=%v err=%v", ran, e)
 	}
@@ -160,7 +160,7 @@ func TestReview3FailureDuringHitRecheck(t *testing.T) {
 		t.Fatal(e)
 	}
 	state := gatePassState{dir: t.TempDir(), key: key, tree: parts["tree"], config: cb}
-	if e := storeGatePass(state.dir, key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Parts: map[string]string{}, Passed: true, Time: time.Now().Add(-time.Second)}); e != nil {
+	if e := storeGatePass(state.dir, key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Passed: true, Time: time.Now().Add(-time.Second)}); e != nil {
 		t.Fatal(e)
 	}
 	a := &App{Stderr: io.Discard}
@@ -177,7 +177,7 @@ func TestReview3FailureDuringHitRecheck(t *testing.T) {
 		<-redDone
 	}
 	ran := false
-	e = a.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, func() error { ran = true; return errors.New("red") })
+	e = a.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, true, func() error { ran = true; return errors.New("red") })
 	_, hit, readErr := lookupGatePass(state.dir, key, state.tree, "base", time.Now())
 	t.Logf("fallback red persisted before hit returned: ran=%v err=%v subsequent_hit=%v readErr=%v", ran, e, hit, readErr)
 	if !ran || e == nil || hit || readErr != nil {
@@ -200,7 +200,7 @@ func TestReview3ExternalModuleRunsFull(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	ran := 0
 	a := &App{Stderr: io.Discard}
-	e := a.cachedGate(t.Context(), repo, cfg, runner, "base", func() error { ran++; return nil })
+	e := a.cachedGate(t.Context(), repo, cfg, runner, "base", true, func() error { ran++; return nil })
 	if e != nil || ran != 1 {
 		t.Fatalf("external module must run full gate: runs=%d err=%v", ran, e)
 	}
@@ -217,7 +217,7 @@ func TestReview3KeyChangedAfterLookup(t *testing.T) {
 		t.Fatal(e)
 	}
 	state := gatePassState{dir: t.TempDir(), key: key, tree: parts["tree"], config: cb}
-	if e := storeGatePass(state.dir, key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Parts: map[string]string{}, Passed: true, Time: time.Now()}); e != nil {
+	if e := storeGatePass(state.dir, key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Passed: true, Time: time.Now()}); e != nil {
 		t.Fatal(e)
 	}
 	prev := gatePassAfterLookupHook
@@ -228,7 +228,7 @@ func TestReview3KeyChangedAfterLookup(t *testing.T) {
 		}
 	}
 	a := &App{Stderr: io.Discard}
-	e = a.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, func() error { t.Error("should restart before gate"); return nil })
+	e = a.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, true, func() error { t.Error("should restart before gate"); return nil })
 	if !errors.Is(e, errGatePassRestart) {
 		t.Fatalf("changed key must restart: %v", e)
 	}

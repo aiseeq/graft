@@ -35,7 +35,7 @@ func r4State(t *testing.T) (*gitx.Repo, *config.Config, *tasks.Runner, gatePassS
 // a red written by the lock holder while the hit waits must win.
 func TestR4HitRereadAfterMarkerLock(t *testing.T) {
 	repo, cfg, runner, state := r4State(t)
-	if err := storeGatePass(state.dir, state.key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Parts: map[string]string{}, Passed: true, Time: time.Now().Add(-time.Second)}); err != nil {
+	if err := storeGatePass(state.dir, state.key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Passed: true, Time: time.Now().Add(-time.Second)}); err != nil {
 		t.Fatal(err)
 	}
 	held, err := lock.Acquire(t.Context(), gatePassMarkerLockPath(state.dir, state.key), 0, "review4", io.Discard)
@@ -47,7 +47,7 @@ func TestR4HitRereadAfterMarkerLock(t *testing.T) {
 	done := make(chan error, 1)
 	a := &App{Stderr: &log}
 	go func() {
-		done <- a.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, func() error { ran = true; return errors.New("red") })
+		done <- a.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, true, func() error { ran = true; return errors.New("red") })
 	}()
 	// Wait for the lock waiter itself, so a read before Acquire would
 	// already have happened when we install the red marker.
@@ -65,7 +65,7 @@ func TestR4HitRereadAfterMarkerLock(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err := storeGatePass(state.dir, state.key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Parts: map[string]string{}, Passed: false, Time: time.Now()}); err != nil {
+	if err := storeGatePass(state.dir, state.key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Passed: false, Time: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := held.Release(); err != nil {
@@ -166,6 +166,10 @@ func TestR4GoEligibilityMatrix(t *testing.T) {
 // Work tree bytes change, the git add -A blob does not: line endings under
 // text=auto / core.autocrlf, executable bit under core.fileMode=false.
 func r4FalseHit(t *testing.T, step string, prepare func(t *testing.T, root string), mutate func(t *testing.T, root string)) {
+	checkGateAfterEdit(t, true, step, prepare, mutate)
+}
+
+func checkGateAfterEdit(t *testing.T, wantHit bool, step string, prepare, mutate func(*testing.T, string)) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	app, repo := newGatePassAppFixture(t, gatePassShellConfig(step))
 	prepare(t, repo.Root)
@@ -173,8 +177,8 @@ func r4FalseHit(t *testing.T, step string, prepare func(t *testing.T, root strin
 		t.Fatalf("first gate: %v\n%s", err, app.stderr.String())
 	}
 	unchanged := newGatePassAppForRoot(repo.Root)
-	if err := unchanged.Gate(t.Context()); err != nil || !strings.Contains(unchanged.stderr.String(), "skipped (cache") {
-		t.Fatalf("expected a hit before editing: %v, %s", err, unchanged.stderr.String())
+	if err := unchanged.Gate(t.Context()); err != nil || strings.Contains(unchanged.stderr.String(), "skipped (cache") != wantHit {
+		t.Errorf("expected hit=%v before editing: %v, %s", wantHit, err, unchanged.stderr.String())
 	}
 	mutate(t, repo.Root)
 	status := runGateTestGit(t, repo.Root, "status", "--porcelain")
@@ -210,7 +214,7 @@ func TestR4FalseHitFileModeFalse(t *testing.T) {
 // A red run reached through a recheck error must invalidate the old pass.
 func TestR4RedAfterRecheckErrorKeepsGreen(t *testing.T) {
 	repo, cfg, runner, state := r4State(t)
-	if err := storeGatePass(state.dir, state.key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Parts: map[string]string{}, Passed: true, Time: time.Now().Add(-time.Minute)}); err != nil {
+	if err := storeGatePass(state.dir, state.key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Passed: true, Time: time.Now().Add(-time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	previous := gatePassKeyHook
@@ -221,7 +225,7 @@ func TestR4RedAfterRecheckErrorKeepsGreen(t *testing.T) {
 	}
 	a := &App{Stderr: io.Discard}
 	ran1 := false
-	e1 := a.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, func() error { ran1 = true; return errors.New("red: flaky test") })
+	e1 := a.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, true, func() error { ran1 = true; return errors.New("red: flaky test") })
 	data, err := os.ReadFile(filepath.Join(state.dir, state.key+".json"))
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +234,7 @@ func TestR4RedAfterRecheckErrorKeepsGreen(t *testing.T) {
 		t.Errorf("missing red marker after recheck error: %s", data)
 	}
 	ran2 := false
-	e2 := a.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, func() error { ran2 = true; return nil })
+	e2 := a.runWithGatePass(t.Context(), repo, cfg, runner, "base", state, true, func() error { ran2 = true; return nil })
 	t.Logf("first: ran=%v err=%v; second on the same key: ran=%v err=%v", ran1, e1, ran2, e2)
 	if !ran1 || e1 == nil || !ran2 || e2 != nil {
 		t.Errorf("green kept after a red run of the same key: the next gate hit")

@@ -200,12 +200,31 @@ func TestGatePassSymlinkBeforeAfterCommit(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(repo.Root, "portal")); err != nil {
 		t.Fatal(err)
 	}
-	if err := workTreeLinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+	if err := gatePassEligible(t.Context(), repo, &config.Config{}); err == nil || !errors.Is(err, errGatePassIneligible) {
 		t.Fatalf("untracked outside symlink error = %v", err)
 	}
 }
 
+func gatePassEligible(ctx context.Context, repo *gitx.Repo, cfg *config.Config) error {
+	_, _, err := gatePassInputs(ctx, repo, cfg)
+	return err
+}
+
 func TestGatePassIneligibleIndexAndIgnoredSources(t *testing.T) {
+	checkEdit := func(t *testing.T, repo *gitx.Repo) {
+		t.Helper()
+		before, _, err := gatePassInputs(t.Context(), repo, &config.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo.Root, "source.txt"), []byte("edited\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		after, _, err := gatePassInputs(t.Context(), repo, &config.Config{})
+		if err != nil || after == before {
+			t.Fatalf("index setting hid an edit: before=%s after=%s err=%v", before, after, err)
+		}
+	}
 	t.Run("gitlink", func(t *testing.T) {
 		repo, _ := gateBaseRepo(t)
 		if err := os.Mkdir(filepath.Join(repo.Root, "submodule"), 0o700); err != nil {
@@ -218,7 +237,7 @@ func TestGatePassIneligibleIndexAndIgnoredSources(t *testing.T) {
 		if _, err := repo.Git("update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(empty)+",submodule"); err != nil {
 			t.Fatal(err)
 		}
-		if err := indexFlagsEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+		if err := gatePassEligible(t.Context(), repo, &config.Config{}); err == nil || !errors.Is(err, errGatePassIneligible) {
 			t.Fatalf("gitlink error = %v", err)
 		}
 	})
@@ -227,27 +246,21 @@ func TestGatePassIneligibleIndexAndIgnoredSources(t *testing.T) {
 		if _, err := repo.Git("update-index", "--skip-worktree", "source.txt"); err != nil {
 			t.Fatal(err)
 		}
-		if err := indexFlagsEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
-			t.Fatalf("skip-worktree error = %v", err)
-		}
+		checkEdit(t, repo)
 	})
 	t.Run("assume-unchanged", func(t *testing.T) {
 		repo, _ := gateBaseRepo(t)
 		if _, err := repo.Git("update-index", "--assume-unchanged", "source.txt"); err != nil {
 			t.Fatal(err)
 		}
-		if err := indexFlagsEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
-			t.Fatalf("assume-unchanged error = %v", err)
-		}
+		checkEdit(t, repo)
 	})
 	t.Run("sparse", func(t *testing.T) {
 		repo, _ := gateBaseRepo(t)
 		if _, err := repo.Git("config", "core.sparseCheckout", "true"); err != nil {
 			t.Fatal(err)
 		}
-		if err := indexFlagsEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
-			t.Fatalf("sparse checkout error = %v", err)
-		}
+		checkEdit(t, repo)
 	})
 	t.Run("ignored Go source", func(t *testing.T) {
 		repo, _ := gateBaseRepo(t)
@@ -383,7 +396,7 @@ func TestGatePassEligibilityParsesQuotedReplaceAndResolvesSymlinks(t *testing.T)
 	if _, err := repo.Git("add", "portal"); err != nil {
 		t.Fatal(err)
 	}
-	if err := workTreeLinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+	if err := gatePassEligible(t.Context(), repo, &config.Config{}); err == nil || !errors.Is(err, errGatePassIneligible) {
 		t.Fatalf("outside symlink error = %v", err)
 	}
 	if err := os.Remove(filepath.Join(repo.Root, "portal")); err != nil {
@@ -398,7 +411,7 @@ func TestGatePassEligibilityParsesQuotedReplaceAndResolvesSymlinks(t *testing.T)
 	if _, err := repo.Git("add", "portal"); err != nil {
 		t.Fatal(err)
 	}
-	if err := workTreeLinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+	if err := gatePassEligible(t.Context(), repo, &config.Config{}); err == nil || !errors.Is(err, errGatePassIneligible) {
 		t.Fatalf("chained outside symlink error = %v", err)
 	}
 	if _, err := repo.Git("rm", "--cached", "portal"); err != nil {
@@ -417,7 +430,7 @@ func TestGatePassEligibilityParsesQuotedReplaceAndResolvesSymlinks(t *testing.T)
 	if _, err := repo.Git("add", "portal"); err != nil {
 		t.Fatal(err)
 	}
-	if err := workTreeLinksEligible(repo); err != nil {
+	if err := gatePassEligible(t.Context(), repo, &config.Config{}); err != nil {
 		t.Fatalf("inside symlink rejected: %v", err)
 	}
 }
@@ -945,12 +958,12 @@ func TestGatePassEntryExpiryAndAtomicStore(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	dir := t.TempDir()
 	now := time.Now()
-	p := gatePassEntry{Schema: 2, Kind: "full-gate", Head: "synthetic-head", Tree: "synthetic-tree", Base: "synthetic-base", Parts: map[string]string{"tree": "synthetic"}, Time: now, Passed: true}
+	p := gatePassEntry{Schema: 2, Kind: "full-gate", Tree: "synthetic-tree", Base: "synthetic-base", Time: now, Passed: true}
 	if err := storeGatePass(dir, "synthetic-key", p); err != nil {
 		t.Fatal(err)
 	}
 	got, ok, err := lookupGatePass(dir, "synthetic-key", p.Tree, p.Base, now)
-	if err != nil || !ok || got.Head != p.Head {
+	if err != nil || !ok || got.Tree != p.Tree || got.Base != p.Base || !got.Time.Equal(p.Time) {
 		t.Fatalf("lookup = %+v, %v, %v", got, ok, err)
 	}
 	if _, ok, err := lookupGatePass(dir, "synthetic-key", p.Tree, p.Base, now.Add(13*time.Hour)); err != nil || ok {
@@ -1001,10 +1014,10 @@ func TestGatePassHitSkipsRun(t *testing.T) {
 	runner := &tasks.Runner{GraftVersion: "synthetic"}
 	runs := 0
 	run := func() error { runs++; return nil }
-	if err := a.cachedGate(context.Background(), repo, cfg, runner, base, run); err != nil {
+	if err := a.cachedGate(context.Background(), repo, cfg, runner, base, true, run); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.cachedGate(context.Background(), repo, cfg, runner, base, run); err != nil {
+	if err := a.cachedGate(context.Background(), repo, cfg, runner, base, true, run); err != nil {
 		t.Fatal(err)
 	}
 	if runs != 1 || !strings.Contains(stderr.String(), "skipped (cache; --no-cache runs it)") {
@@ -1038,7 +1051,7 @@ func TestGatePassHitConcurrentEdit(t *testing.T) {
 	a := &App{Stderr: &stderr}
 	runner := app.runner(opened, cfg)
 	runs := 0
-	err = a.cachedGate(context.Background(), opened, cfg, runner, base, func() error { runs++; return nil })
+	err = a.cachedGate(context.Background(), opened, cfg, runner, base, true, func() error { runs++; return nil })
 	if !errors.Is(err, errGatePassRestart) || runs != 0 {
 		t.Fatalf("cached gate = %v, runs=%d; want restart without treating hit as pass", err, runs)
 	}
@@ -1125,7 +1138,7 @@ func TestGatePassTimeoutFailureAndInterruptedRun(t *testing.T) {
 		return state.key, map[string]string{"tree": state.tree}, nil
 	}
 	runErr := errors.New("synthetic gate failure")
-	err = a.cachedGate(ctx, opened, cfg, runner, base, func() error { return runErr })
+	err = a.cachedGate(ctx, opened, cfg, runner, base, true, func() error { return runErr })
 	gatePassKeyHook = previousHook
 	cancel()
 	_ = held.Release()

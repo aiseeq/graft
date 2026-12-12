@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -410,15 +411,21 @@ func TestReview1HookEnvironment(t *testing.T) {
 	if err := gatePassEligible(t.Context(), repo, cfg); err != nil {
 		t.Fatalf("eligibility under hook env: %v", err)
 	}
-	// The real index marks skip-worktree; the hook's index does not.
+	// Only the real index has a gitlink. A hook index must not hide it.
 	t.Setenv("GIT_DIR", "")
 	os.Unsetenv("GIT_DIR")
 	os.Unsetenv("GIT_WORK_TREE")
 	os.Unsetenv("GIT_INDEX_FILE")
 	Review1Git(t, repo.Root, "update-index", "--skip-worktree", "source.txt")
+	Review1Write(t, filepath.Join(repo.Root, "source.txt"), "edited\n")
+	if edited, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes); err != nil || edited == k1 {
+		t.Fatalf("skip-worktree edit: key=%q err=%v", edited, err)
+	}
+	head := strings.TrimSpace(runGateTestGit(t, repo.Root, "rev-parse", "HEAD"))
+	Review1Git(t, repo.Root, "update-index", "--add", "--cacheinfo", "160000,"+head+",submodule")
 	t.Setenv("GIT_DIR", filepath.Join(repo.Root, ".git"))
 	t.Setenv("GIT_INDEX_FILE", other)
 	if err := gatePassEligible(t.Context(), repo, cfg); !errors.Is(err, errGatePassIneligible) {
-		t.Fatalf("skip-worktree in the real index under hook GIT_INDEX_FILE: err = %v, want ineligible", err)
+		t.Fatalf("gitlink in the real index under hook GIT_INDEX_FILE: err = %v, want ineligible", err)
 	}
 }
