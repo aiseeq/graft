@@ -24,13 +24,14 @@ import (
 )
 
 func TestLeakRulesKeyTracksPrivateSourceChanges(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	source := t.TempDir()
 	file := filepath.Join(source, "names.go")
 	if err := os.WriteFile(file, []byte("package private\nfunc FirstPrivateName() {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	settings := &userconfig.Leaks{PrivateSources: []string{source}, MinNameLength: 9}
-	first, err := leakRulesKey(settings, "test-version")
+	first, _, err := leakRuleInputs(settings, "test-version")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,7 @@ func TestLeakRulesKeyTracksPrivateSourceChanges(t *testing.T) {
 	if err := os.Chtimes(file, updated, updated); err != nil {
 		t.Fatal(err)
 	}
-	second, err := leakRulesKey(settings, "test-version")
+	second, _, err := leakRuleInputs(settings, "test-version")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,19 +51,48 @@ func TestLeakRulesKeyTracksPrivateSourceChanges(t *testing.T) {
 	}
 }
 
+func TestLeakRulesKeyIgnoresMetadataAndBodyEdits(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	source := t.TempDir()
+	path := filepath.Join(source, "names.go")
+	settings := &userconfig.Leaks{PrivateSources: []string{source}, MinNameLength: 9}
+	var key string
+	for _, body := range []string{"return 1", "return 22"} {
+		if err := os.WriteFile(path, []byte("package projectA\nfunc RouteInvoice() int { "+body+" }\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		current, _, err := leakRuleInputs(settings, "test-version")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if key != "" && current != key {
+			t.Fatal("editing a function body changed the rule cache key")
+		}
+		key = current
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	current, _, err := leakRuleInputs(settings, "test-version")
+	if err != nil || current != key {
+		t.Fatalf("changing file permissions invalidated rules: %v", err)
+	}
+}
+
 func TestLeakRulesKeyIncludesMinimumLengthAndGraftVersion(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	settings := &userconfig.Leaks{MinNameLength: 5}
-	base, err := leakRulesKey(settings, "version-one")
+	base, _, err := leakRuleInputs(settings, "version-one")
 	if err != nil {
 		t.Fatal(err)
 	}
 	changedLength := *settings
 	changedLength.MinNameLength = 6
-	lengthKey, err := leakRulesKey(&changedLength, "version-one")
+	lengthKey, _, err := leakRuleInputs(&changedLength, "version-one")
 	if err != nil {
 		t.Fatal(err)
 	}
-	versionKey, err := leakRulesKey(settings, "version-two")
+	versionKey, _, err := leakRuleInputs(settings, "version-two")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,14 +102,15 @@ func TestLeakRulesKeyIncludesMinimumLengthAndGraftVersion(t *testing.T) {
 }
 
 func TestLeakRulesKeyTracksAllowTerms(t *testing.T) {
-	settings := &userconfig.Leaks{Allow: []userconfig.LeakAllow{{Term: "ProjectA", Reason: "fixture"}}}
-	first, err := leakRulesKey(settings, "test-version")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	settings := &userconfig.Leaks{MinNameLength: 9, Allow: []userconfig.LeakAllow{{Term: "ProjectA", Reason: "fixture"}}}
+	first, _, err := leakRuleInputs(settings, "test-version")
 	if err != nil {
 		t.Fatal(err)
 	}
 	changed := *settings
 	changed.Allow = []userconfig.LeakAllow{{Term: "ProjectB", Reason: "fixture"}}
-	second, err := leakRulesKey(&changed, "test-version")
+	second, _, err := leakRuleInputs(&changed, "test-version")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,19 +120,20 @@ func TestLeakRulesKeyTracksAllowTerms(t *testing.T) {
 }
 
 func TestLeakRulesKeyTracksTermsFile(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	terms := filepath.Join(t.TempDir(), "terms.yaml")
 	if err := os.WriteFile(terms, []byte("counterparty: ProjectA\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	settings := &userconfig.Leaks{TermsFile: terms}
-	first, err := leakRulesKey(settings, "test-version")
+	settings := &userconfig.Leaks{MinNameLength: 9, TermsFile: terms}
+	first, _, err := leakRuleInputs(settings, "test-version")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(terms, []byte("counterparty: ProjectB\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	second, err := leakRulesKey(settings, "test-version")
+	second, _, err := leakRuleInputs(settings, "test-version")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +494,7 @@ func TestLeakRulesCacheCorruptionRebuilds(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
 	settings := &userconfig.Leaks{PrivateSources: []string{source}, MinNameLength: 9}
 	version := leakRulesGraftVersion()
-	key, err := leakRulesKey(settings, version)
+	key, _, err := leakRuleInputs(settings, version)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -632,27 +664,34 @@ func TestHookPrePushScansCommitWithoutGraftMarker(t *testing.T) {
 }
 
 // BenchmarkLeakChecks25k uses generated identifiers only. Its sub-benchmarks
-// measure the repeat content check and the commit scan used by pre-push.
+// measure the content check with or without a private edit and the pre-push scan.
 func BenchmarkLeakChecks25k(b *testing.B) {
 	root := b.TempDir()
 	source := filepath.Join(root, "private")
 	if err := os.MkdirAll(source, 0o755); err != nil {
 		b.Fatal(err)
 	}
-	var declarations strings.Builder
-	declarations.WriteString("package private\n")
-	for i := range 25000 {
-		fmt.Fprintf(&declarations, "func ProjectAName%05d() {}\n", i)
-	}
-	if err := os.WriteFile(filepath.Join(source, "names.go"), []byte(declarations.String()), 0o600); err != nil {
-		b.Fatal(err)
+	const files, namesPerFile = 500, 50
+	var firstFile string
+	for file := range files {
+		var declarations strings.Builder
+		declarations.WriteString("package private\n")
+		for i := range namesPerFile {
+			fmt.Fprintf(&declarations, "func ProjectAName%05d() {}\n", file*namesPerFile+i)
+		}
+		if file == 0 {
+			firstFile = declarations.String()
+		}
+		if err := os.WriteFile(filepath.Join(source, fmt.Sprintf("names%03d.go", file)), []byte(declarations.String()), 0o600); err != nil {
+			b.Fatal(err)
+		}
 	}
 	configHome, cacheHome := filepath.Join(root, "config"), filepath.Join(root, "cache")
 	userConfigDir := filepath.Join(configHome, "graft")
 	if err := os.MkdirAll(userConfigDir, 0o755); err != nil {
 		b.Fatal(err)
 	}
-	userYAML := fmt.Sprintf("leaks:\n  public_remotes: [example.com/]\n  private_sources: [%q]\n  min_name_length: 9\n", source)
+	userYAML := fmt.Sprintf("leaks:\n  public_remotes: [example.com/, /]\n  private_sources: [%q]\n  min_name_length: 9\n", source)
 	if err := os.WriteFile(filepath.Join(userConfigDir, "config.yaml"), []byte(userYAML), 0o600); err != nil {
 		b.Fatal(err)
 	}
@@ -723,7 +762,11 @@ func BenchmarkLeakChecks25k(b *testing.B) {
 	cfg.Checks.IgnoredSources.Enabled = &disabled
 	cfg.Checks.Reverts.Enabled = &disabled
 	var log bytes.Buffer
-	_, err = loadLeakRules(&userconfig.Leaks{PublicRemotes: []string{"example.com/"}, PrivateSources: []string{source}, MinNameLength: 9}, &log)
+	settings, ok, err := leakSettings()
+	if err != nil || !ok {
+		b.Fatalf("leak settings: %v", err)
+	}
+	_, err = loadLeakRules(settings, &log)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -744,6 +787,26 @@ func BenchmarkLeakChecks25k(b *testing.B) {
 			}
 		}
 	})
+	for _, edit := range []string{"body", "declaration"} {
+		b.Run("afterPrivateEdit/"+edit, func(b *testing.B) {
+			for i := 0; b.Loop(); i++ {
+				b.StopTimer()
+				name := fmt.Sprintf("ProjectAChanged%05d", i)
+				content := strings.Replace(firstFile, "{}", fmt.Sprintf("{ /* update %d */ }", i), 1)
+				if edit == "declaration" {
+					content = firstFile + "func " + name + "() {}\n"
+				}
+				if err := os.WriteFile(filepath.Join(source, "names000.go"), []byte(content), 0o600); err != nil {
+					b.Fatal(err)
+				}
+				b.StartTimer()
+				findings, err := contentFindings(context.Background(), repo, cfg, name, "", &log)
+				if err != nil || (len(findings) > 0) != (edit == "declaration") {
+					b.Fatalf("contentFindings after edit %d: %v, %v", i, findings, err)
+				}
+			}
+		})
+	}
 	b.Run("prePushBefore", func(b *testing.B) {
 		b.ResetTimer()
 		for range b.N {

@@ -10,11 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
+	"io"
 	"os"
-	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 )
@@ -97,23 +95,11 @@ type Options struct {
 
 // Load collects the private names and reads the terms.
 func Load(o Options) (*Rules, error) {
-	if o.MinNameLength < 1 {
-		return nil, fmt.Errorf("the minimum name length must be positive, got %d", o.MinNameLength)
+	inputs, err := ReadRuleInputs(o, "", "")
+	if err != nil {
+		return nil, err
 	}
-	r := &Rules{names: map[string]string{}, allow: o.Allow}
-	for _, src := range o.Sources {
-		if err := r.collect(src, o.MinNameLength); err != nil {
-			return nil, err
-		}
-	}
-	if o.TermsFile != "" {
-		terms, err := ReadTerms(o.TermsFile)
-		if err != nil {
-			return nil, err
-		}
-		r.terms = terms
-	}
-	return r, nil
+	return inputs.Rules()
 }
 
 // ReadTerms parses the terms file: "kind: regexp" per line, # comments.
@@ -123,8 +109,12 @@ func ReadTerms(path string) ([]Term, error) {
 		return nil, fmt.Errorf("reading the private terms: %w", err)
 	}
 	defer f.Close()
+	return readTerms(path, f)
+}
+
+func readTerms(path string, input io.Reader) ([]Term, error) {
 	var terms []Term
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(input)
 	for n := 1; sc.Scan(); n++ {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -160,51 +150,6 @@ var (
 
 // skipDirs are never private code of the project itself.
 var skipDirs = []string{"vendor", "node_modules"}
-
-func (r *Rules) collect(src string, minLen int) error {
-	info, err := os.Stat(src)
-	if err != nil {
-		return fmt.Errorf("private source: %w", err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("private source %s is not a directory", src)
-	}
-	project := filepath.Base(src)
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if path != src && (strings.HasPrefix(d.Name(), ".") || slices.Contains(skipDirs, d.Name())) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.Type().IsRegular() && d.Name() == "go.mod" {
-			return r.readModule(path)
-		}
-		if !d.Type().IsRegular() || !strings.HasSuffix(path, ".go") {
-			return nil
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		for _, name := range declarations(string(data)) {
-			// A test name such as TestRepo_UpdateStatus_Keeps carries the
-			// names of what it tests, which may be gone from the code; the
-			// test's own name is a sentence anybody may write.
-			for part := range strings.SplitSeq(name, "_") {
-				if distinctive(part, minLen) && !isTestName(part) {
-					if _, seen := r.names[part]; !seen {
-						r.names[part] = project
-					}
-				}
-			}
-		}
-		return nil
-	})
-}
 
 // ownDeclarations returns the names a repository's own Go source declares at
 // the top level: what declarations finds and its variables and constants. A
@@ -273,20 +218,6 @@ func isTestName(s string) bool {
 		}
 	}
 	return false
-}
-
-func (r *Rules) readModule(path string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("a private module: %w", err)
-	}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
-			r.modules = append(r.modules, strings.Trim(strings.TrimSpace(rest), `"`))
-			return nil
-		}
-	}
-	return fmt.Errorf("%s: no module line", path)
 }
 
 // Modules lists the module paths of the private sources.

@@ -14,6 +14,13 @@ import (
 // declares SettleInvoice; the terms name a counterparty.
 // extra is appended to the leaks section of the user config.
 func leakRepo(t *testing.T, publicPrefix, extra string) *fixture {
+	t.Helper()
+	f, _ := leakRepoWithSource(t, publicPrefix, extra)
+	return f
+}
+
+func leakRepoWithSource(t *testing.T, publicPrefix, extra string) (*fixture, string) {
+	t.Helper()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion:\n  mode: none\ngate: []\n",
 		"main.go":     "package main\n\nfunc main() {}\n",
@@ -40,7 +47,34 @@ func leakRepo(t *testing.T, publicPrefix, extra string) *fixture {
 		"XDG_CACHE_HOME="+filepath.Join(root, "cache"), "LOCALAPPDATA="+filepath.Join(root, "cache"),
 		"GOROOT="+goroot, "GOMODCACHE="+filepath.Join(root, "mod"))
 	f.mustPlainCommit("feat: base")
-	return f
+	return f, private
+}
+
+func TestPublicCommitSeesUpdatedPrivateNames(t *testing.T) {
+	for _, state := range []string{"committed", "working tree"} {
+		t.Run(state, func(t *testing.T) {
+			f, private := leakRepoWithSource(t, "/", "")
+			f.gitIn(private, "init", "-q")
+			f.gitIn(private, "add", ".")
+			f.gitIn(private, "commit", "-qm", "initial private source")
+			f.write("ordinary.txt", "warm the rules\n")
+			if out, code := f.graft("", "commit", "-m", "feat: warm the rules"); code != 0 {
+				t.Fatalf("warming the rules: exit %d\n%s", code, out)
+			}
+
+			name := "ProjectA" + "RouteInvoice"
+			writeFile(t, filepath.Join(private, "pay.go"), "package pay\n\nfunc "+name+"() {}\n")
+			if state == "committed" {
+				f.gitIn(private, "add", "pay.go")
+				f.gitIn(private, "commit", "-qm", "add private route")
+			}
+			f.write("ordinary.txt", name+"\n")
+			out, code := f.graft("", "commit", "-m", "feat: route invoice")
+			if code == 0 || !strings.Contains(out, "private name "+name+" (declared in projectA)") {
+				t.Fatalf("next public commit did not catch the new name: exit %d\n%s", code, out)
+			}
+		})
+	}
 }
 
 func TestCommitRefusesPrivateNamesInPublicRepo(t *testing.T) {
@@ -172,6 +206,40 @@ func TestPrePushScansNewlyOutgoingCommit(t *testing.T) {
 	out, code := f.exec(f.work, input, graftBin, "hook", "pre-push", "origin", f.remote("origin"))
 	if code == 0 || !strings.Contains(out, "main.go:3: private name SettleInvoice") || !strings.Contains(out, "git push --no-verify") {
 		t.Fatalf("pre-push exit %d:\n%s", code, out)
+	}
+}
+
+func TestPrePushUsesInputWithoutRemoteLookup(t *testing.T) {
+	f := leakRepo(t, "/", "")
+	f.git("push", "origin", "HEAD:refs/heads/main")
+	installGlobalPrePush(f, filepath.Join(f.base, "global-stdin"))
+	trace := filepath.Join(f.base, "git-trace")
+	setFixtureEnv(f, "GIT_TRACE="+trace)
+
+	f.write("main.go", "package main\n\n// SettleInvoice\nfunc main() {}\n")
+	f.mustPlainCommit("feat: synthetic leak")
+	assertRejected := func(refs ...string) {
+		t.Helper()
+		out, code := f.tryGit(append([]string{"push", "origin"}, refs...)...)
+		if code == 0 || !strings.Contains(out, "main.go:3: private name SettleInvoice") {
+			t.Fatalf("push %v: exit %d\n%s", refs, code, out)
+		}
+	}
+	assertRejected("HEAD:refs/heads/main")
+
+	// Even a leak already reachable through one target ref is checked when
+	// a clean child brings it into a new branch in the same push.
+	f.git("push", "--no-verify", "origin", "HEAD:refs/heads/main")
+	f.write("ordinary.go", "package main\n\nconst ordinary = 1\n")
+	f.mustPlainCommit("feat: ordinary child")
+	assertRejected("HEAD:refs/heads/main", "HEAD:refs/heads/new")
+	if out, code := f.tryGit("push", "origin", "HEAD:refs/heads/main"); code != 0 {
+		t.Fatalf("existing branch scanned already published ancestor: exit %d\n%s", code, out)
+	}
+	assertRejected("HEAD:refs/heads/new")
+	gitTrace := readFile(t, trace)
+	if !strings.Contains(gitTrace, "built-in: git push ") || strings.Contains(gitTrace, "built-in: git ls-remote ") {
+		t.Fatalf("expected pushes without ls-remote:\n%s", gitTrace)
 	}
 }
 
@@ -420,6 +488,18 @@ func TestPrePushExistingTargetTagSkipsCommitScan(t *testing.T) {
 	out, code := f.graft(input, "hook", "pre-push", "origin", f.remote("origin"))
 	if code != 0 || strings.Contains(out, "commits scanned") {
 		t.Fatalf("published tag hook: exit %d, output %q", code, out)
+	}
+}
+
+func TestPrePushFallsBackWhenRemoteObjectIsMissing(t *testing.T) {
+	f := leakRepo(t, "/", "")
+	f.git("push", "origin", "HEAD:refs/heads/main")
+	local := f.git("rev-parse", "HEAD")
+	missing := strings.Repeat("f", len(local))
+	input := "refs/heads/main " + local + " refs/heads/main " + missing + "\n"
+	out, code := f.graft(input, "hook", "pre-push", "origin", f.remote("origin"))
+	if code != 0 || strings.Contains(out, "commits scanned") {
+		t.Fatalf("pre-push did not find the published commit using the remote: exit %d\n%s", code, out)
 	}
 }
 

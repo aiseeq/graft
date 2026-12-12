@@ -1,0 +1,267 @@
+package leaks
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/aiseeq/graft/v2/internal/atomicfile"
+)
+
+// RuleInputs captures the declarations and terms read for a leak check.
+type RuleInputs struct {
+	options Options
+	sources []sourceInput
+	terms   []byte
+}
+
+type sourceInput struct {
+	project, path string
+	sourceFile
+}
+
+type sourceFile struct {
+	Stamp        fileStamp
+	Declarations []string `json:",omitempty"`
+	Module       string   `json:",omitempty"`
+}
+
+type fileStamp struct {
+	Device, Inode uint64
+	Size          int64
+	Mode          fs.FileMode
+	Modified      syscall.Timespec
+	Changed       syscall.Timespec
+}
+
+func sourceStamp(info fs.FileInfo) fileStamp {
+	// A filesystem reporting only whole seconds cannot distinguish quick
+	// same-size writes, so read those files on every check.
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && stat.Ctim.Nsec != 0 {
+		return fileStamp{uint64(stat.Dev), stat.Ino, info.Size(), info.Mode(), stat.Mtim, stat.Ctim}
+	}
+	return fileStamp{}
+}
+
+type sourceCacheFile struct {
+	Version  string
+	Checksum [sha256.Size]byte
+	Files    json.RawMessage
+}
+
+func readSourceCache(path, version string) map[string]sourceFile {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var cache sourceCacheFile
+	if json.Unmarshal(data, &cache) != nil || cache.Version != version || cache.Checksum != sha256.Sum256(cache.Files) {
+		return nil
+	}
+	var files map[string]sourceFile
+	if json.Unmarshal(cache.Files, &files) != nil {
+		return nil
+	}
+	return files
+}
+
+func writeSourceCache(path, version string, files map[string]sourceFile) error {
+	raw, err := json.Marshal(files)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(sourceCacheFile{version, sha256.Sum256(raw), raw})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return atomicfile.Write(path, data, 0o600)
+}
+
+var errSourceChanged = errors.New("private source changed while reading it")
+
+// ReadRuleInputs walks the current working files, including untracked and
+// ignored files. The optional cache only avoids opening files whose identity
+// and change times still match. A missing or invalid cache triggers a full read.
+func ReadRuleInputs(o Options, cachePath, version string) (*RuleInputs, error) {
+	if o.MinNameLength < 1 {
+		return nil, fmt.Errorf("the minimum name length must be positive, got %d", o.MinNameLength)
+	}
+	var previous map[string]sourceFile
+	if cachePath != "" {
+		previous = readSourceCache(cachePath, version)
+	}
+	sources, files, changed, err := collectSources(o.Sources, previous)
+	if errors.Is(err, errSourceChanged) || errors.Is(err, fs.ErrNotExist) {
+		sources, files, changed, err = collectSources(o.Sources, nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if cachePath != "" && changed {
+		// The cache is optional. The declarations used for this check came
+		// from the walk, even if another process writes its own cache first.
+		_ = writeSourceCache(cachePath, version, files)
+	}
+	var terms []byte
+	if o.TermsFile != "" {
+		terms, err = os.ReadFile(o.TermsFile)
+		if err != nil {
+			return nil, fmt.Errorf("reading the private terms: %w", err)
+		}
+	}
+	return &RuleInputs{options: o, sources: sources, terms: terms}, nil
+}
+
+func collectSources(roots []string, previous map[string]sourceFile) ([]sourceInput, map[string]sourceFile, bool, error) {
+	var sources []sourceInput
+	files := make(map[string]sourceFile, len(previous))
+	var changed bool
+	for _, src := range roots {
+		root, err := filepath.EvalSymlinks(src)
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("private source: %w", err)
+		}
+		project := filepath.Base(src)
+		err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				if path != root && (strings.HasPrefix(entry.Name(), ".") || slices.Contains(skipDirs, entry.Name())) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if path == root {
+				return fmt.Errorf("private source %s is not a directory", src)
+			}
+			if !entry.Type().IsRegular() || (entry.Name() != "go.mod" && !strings.HasSuffix(path, ".go")) {
+				return nil
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			stamp := sourceStamp(info)
+			file, ok := previous[path]
+			if !ok || stamp == (fileStamp{}) || file.Stamp != stamp {
+				file, err = readSourceFile(path, info, stamp)
+				if err != nil {
+					return err
+				}
+				changed = true
+			}
+			files[path] = file
+			sources = append(sources, sourceInput{project, path, file})
+			return nil
+		})
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("reading private source %s: %w", src, err)
+		}
+	}
+	return sources, files, changed || len(files) != len(previous), nil
+}
+
+func readSourceFile(path string, before fs.FileInfo, stamp fileStamp) (sourceFile, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return sourceFile{}, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return sourceFile{}, err
+	}
+	if !sameSourceFile(before, opened) {
+		return sourceFile{}, fmt.Errorf("%w: %s", errSourceChanged, path)
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return sourceFile{}, err
+	}
+	after, err := os.Lstat(path)
+	if err != nil {
+		return sourceFile{}, err
+	}
+	if !sameSourceFile(before, after) {
+		return sourceFile{}, fmt.Errorf("%w: %s", errSourceChanged, path)
+	}
+	file := sourceFile{Stamp: stamp}
+	if filepath.Base(path) != "go.mod" {
+		file.Declarations = declarations(string(data))
+		return file, nil
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
+			file.Module = strings.Trim(strings.TrimSpace(rest), `"`)
+			return file, nil
+		}
+	}
+	return sourceFile{}, fmt.Errorf("%s: no module line", path)
+}
+
+func sameSourceFile(before, after fs.FileInfo) bool {
+	return after.Mode().IsRegular() && os.SameFile(before, after) && sourceStamp(before) == sourceStamp(after) &&
+		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
+}
+
+// Fingerprint identifies the source and term contents that contribute to
+// rules. Changes to file metadata or function bodies keep the same key.
+func (i *RuleInputs) Fingerprint() string {
+	h := sha256.New()
+	write := func(s string) { _, _ = io.WriteString(h, s+"\x00") }
+	for _, source := range i.sources {
+		write(source.project)
+		write(source.path)
+		write(source.Module)
+		for _, name := range source.Declarations {
+			write(name)
+		}
+		write("")
+	}
+	sum := sha256.Sum256(i.terms)
+	_, _ = h.Write(sum[:])
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Rules combines the declarations with the configured terms and allowances.
+func (i *RuleInputs) Rules() (*Rules, error) {
+	r := &Rules{names: map[string]string{}, allow: i.options.Allow}
+	for _, source := range i.sources {
+		if filepath.Base(source.path) == "go.mod" {
+			r.modules = append(r.modules, source.Module)
+		}
+		for _, name := range source.Declarations {
+			// Names like TestRepo_UpdateStatus_Keeps carry names of what
+			// they test, which may be gone from the code.
+			for part := range strings.SplitSeq(name, "_") {
+				if distinctive(part, i.options.MinNameLength) && !isTestName(part) {
+					if _, seen := r.names[part]; !seen {
+						r.names[part] = source.project
+					}
+				}
+			}
+		}
+	}
+	if i.options.TermsFile != "" {
+		terms, err := readTerms(i.options.TermsFile, bytes.NewReader(i.terms))
+		if err != nil {
+			return nil, err
+		}
+		r.terms = terms
+	}
+	return r, nil
+}

@@ -36,19 +36,22 @@ func (a *App) HookPrePush(ctx context.Context, _ string, targetURL string) error
 	if err != nil {
 		return fmt.Errorf("reading pre-push refs: %w", err)
 	}
-	local, remoteSHAs := pushedSHAs(string(refs))
-	if len(local) == 0 {
+	pushed, err := readPushedRefs(string(refs))
+	if err != nil {
+		return err
+	}
+	if len(pushed.updates) == 0 && len(pushed.newBranches) == 0 {
 		return nil
 	}
-	exclusions, err := targetObjects(repo, targetURL, remoteSHAs)
+	exclusions, err := pushExclusions(repo, targetURL, pushed)
 	if err != nil {
 		return err
 	}
-	tags, err := pushedTags(repo, local, exclusions)
+	tags, err := pushedTags(repo, slices.Concat(pushed.updates, pushed.newBranches), exclusions)
 	if err != nil {
 		return err
 	}
-	commits, err := pushedCommits(repo, local, exclusions)
+	commits, err := commitsForPush(repo, pushed, exclusions)
 	if err != nil {
 		return err
 	}
@@ -208,27 +211,67 @@ func tagFindings(n int) error {
 	return fmt.Errorf("%d private names or terms found in tag messages", n)
 }
 
-func pushedSHAs(input string) (local, remote []string) {
-	localSet, remoteSet := map[string]bool{}, map[string]bool{}
+type pushRefs struct {
+	updates, newBranches, remote []string
+	lookup                       bool
+}
+
+func readPushedRefs(input string) (pushRefs, error) {
+	updates, newBranches, remote := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	var lookup bool
 	for line := range strings.SplitSeq(input, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 4 || allZero(fields[1]) {
+		if len(fields) == 0 {
 			continue
 		}
-		localSet[fields[1]] = true
-		if !allZero(fields[3]) {
-			remoteSet[fields[3]] = true
+		if len(fields) != 4 || !validPushSHA(fields[1]) {
+			return pushRefs{}, errors.New("invalid pre-push ref update")
+		}
+		if allZero(fields[1]) {
+			continue
+		}
+		if validPushSHA(fields[3]) && allZero(fields[3]) && strings.HasPrefix(fields[2], "refs/heads/") {
+			newBranches[fields[1]] = true
+			continue
+		}
+		updates[fields[1]] = true
+		if !validPushSHA(fields[3]) || allZero(fields[3]) {
+			lookup = true
+			continue
+		}
+		remote[fields[3]] = true
+	}
+	return pushRefs{
+		updates:     slices.Sorted(maps.Keys(updates)),
+		newBranches: slices.Sorted(maps.Keys(newBranches)),
+		remote:      slices.Sorted(maps.Keys(remote)),
+		lookup:      lookup,
+	}, nil
+}
+
+func validPushSHA(sha string) bool {
+	if len(sha) != 40 && len(sha) != 64 {
+		return false
+	}
+	for i := range len(sha) {
+		if !isHexByte(sha[i]) {
+			return false
 		}
 	}
-	for sha := range localSet {
-		local = append(local, sha)
+	return true
+}
+
+func pushExclusions(repo *gitx.Repo, targetURL string, pushed pushRefs) ([]string, error) {
+	if !pushed.lookup {
+		available, err := localTargetObjects(repo, pushed.remote)
+		if err != nil {
+			return nil, err
+		}
+		if len(available) == len(pushed.remote) {
+			return available, nil
+		}
 	}
-	for sha := range remoteSet {
-		remote = append(remote, sha)
-	}
-	slices.Sort(local)
-	slices.Sort(remote)
-	return local, remote
+	return targetObjects(repo, targetURL, pushed.remote)
 }
 
 func targetObjects(repo *gitx.Repo, targetURL string, fromInput []string) ([]string, error) {
@@ -246,26 +289,60 @@ func targetObjects(repo *gitx.Repo, targetURL string, fromInput []string) ([]str
 			objects[fields[0]] = true
 		}
 	}
-	shas := slices.Sorted(maps.Keys(objects))
+	return localTargetObjects(repo, slices.Sorted(maps.Keys(objects)))
+}
+
+func localTargetObjects(repo *gitx.Repo, shas []string) ([]string, error) {
 	if len(shas) == 0 {
 		return nil, nil
 	}
 	input := strings.Join(shas, "\n") + "\n"
-	checked, err := repo.GitInput(strings.NewReader(input), nil, "cat-file", "--batch-check")
+	checked, err := repo.GitInput(strings.NewReader(input), []string{"GIT_NO_LAZY_FETCH=1"}, "cat-file", "--batch-check")
 	if err != nil {
 		return nil, fmt.Errorf("checking target objects locally: %w", err)
 	}
 	var localObjects []string
 	for line := range strings.SplitSeq(strings.TrimSpace(checked), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[1] != "missing" {
+		if len(fields) == 3 {
 			localObjects = append(localObjects, fields[0])
 		}
 	}
 	return localObjects, nil
 }
 
+func commitsForPush(repo *gitx.Repo, pushed pushRefs, exclusions []string) ([]string, error) {
+	full, err := pushedCommits(repo, pushed.newBranches, nil)
+	if err != nil {
+		return nil, err
+	}
+	updates, err := pushedCommits(repo, pushed.updates, exclusions)
+	if err != nil {
+		return nil, err
+	}
+	if len(full) == 0 {
+		return updates, nil
+	}
+	// A new branch needs its entire history, even when another ref in the
+	// same push supplies a remote base. Scan shared commits only once.
+	seen := make(map[string]bool, len(full))
+	for _, entry := range full {
+		sha, _, _ := strings.Cut(entry, " ")
+		seen[sha] = true
+	}
+	for _, entry := range updates {
+		sha, _, _ := strings.Cut(entry, " ")
+		if !seen[sha] {
+			full = append(full, entry)
+		}
+	}
+	return full, nil
+}
+
 func pushedCommits(repo *gitx.Repo, local, exclusions []string) ([]string, error) {
+	if len(local) == 0 {
+		return nil, nil
+	}
 	// The revisions go on stdin: a target with thousands of refs is past
 	// the command line length Windows allows.
 	input := strings.Join(local, "\n") + "\n"
