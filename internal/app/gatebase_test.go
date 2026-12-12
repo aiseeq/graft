@@ -11,23 +11,28 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
 
+func runGateTestGit(t *testing.T, root string, args ...string) string {
+	t.Helper()
+	c := exec.Command("git", args...)
+	c.Dir = root
+	drop, err := gitx.LocalEnvVars()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Env = gitx.Without(os.Environ(), drop)
+	b, err := c.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, b)
+	}
+	return strings.TrimSpace(string(b))
+}
+
 func gateBaseRepo(t *testing.T) (*gitx.Repo, string) {
 	t.Helper()
 	root := t.TempDir()
 	run := func(args ...string) string {
 		t.Helper()
-		c := exec.Command("git", args...)
-		c.Dir = root
-		drop, err := gitx.LocalEnvVars()
-		if err != nil {
-			t.Fatal(err)
-		}
-		c.Env = gitx.Without(os.Environ(), drop)
-		b, err := c.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, b)
-		}
-		return strings.TrimSpace(string(b))
+		return runGateTestGit(t, root, args...)
 	}
 	run("init", "-b", "main")
 	run("config", "user.name", "Synthetic")

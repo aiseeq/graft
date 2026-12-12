@@ -114,6 +114,9 @@ func vetCopy(t *testing.T, f *fixture) string {
 	if err := os.CopyFS(second, os.DirFS(f.work)); err != nil {
 		t.Fatalf("copying the project: %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(second, ".vet-copy-marker"), []byte("second copy\n"), 0o600); err != nil {
+		t.Fatalf("marking the second copy: %v", err)
+	}
 	return second
 }
 

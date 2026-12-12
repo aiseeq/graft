@@ -86,7 +86,7 @@ func TestGatePassKeyNormalizesBuildParallelismAndKeepsOtherFlags(t *testing.T) {
 	}
 }
 
-func TestGatePassKeyIncludesModulesHold(t *testing.T) {
+func TestGatePassKeyIgnoresModulesHold(t *testing.T) {
 	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
 	t.Setenv("GRAFT_MODULES_HOLD", "1")
 	first, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes)
@@ -95,8 +95,8 @@ func TestGatePassKeyIncludesModulesHold(t *testing.T) {
 	}
 	t.Setenv("GRAFT_MODULES_HOLD", "0")
 	second, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes)
-	if err != nil || second == first {
-		t.Fatalf("GRAFT_MODULES_HOLD did not change key: %q %q (%v)", first, second, err)
+	if err != nil || second != first {
+		t.Fatalf("GRAFT_MODULES_HOLD changed key: %q %q (%v)", first, second, err)
 	}
 }
 
@@ -195,6 +195,9 @@ func TestGatePassSymlinkBeforeAfterCommit(t *testing.T) {
 func TestGatePassIneligibleIndexAndIgnoredSources(t *testing.T) {
 	t.Run("gitlink", func(t *testing.T) {
 		repo, _ := gateBaseRepo(t)
+		if err := os.Mkdir(filepath.Join(repo.Root, "submodule"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 		empty, err := repo.Git("hash-object", "-t", "tree", "/dev/null")
 		if err != nil {
 			t.Fatal(err)
@@ -972,7 +975,7 @@ func TestGatePassHitSkipsRun(t *testing.T) {
 	}
 	previous := gatePassKeyHook
 	gatePassKeyHook = func(context.Context, *gitx.Repo, *config.Config, *tasks.Runner, string, []byte) (string, map[string]string, error) {
-		return "synthetic-key", map[string]string{"tree": "tree-part", "base": "base-part"}, nil
+		return "synthetic-key", map[string]string{"tree": tree, "base": "base-part"}, nil
 	}
 	t.Cleanup(func() { gatePassKeyHook = previous })
 	cfg := &config.Config{}
@@ -1071,7 +1074,7 @@ func TestGatePassTimeoutFailureAndInterruptedRun(t *testing.T) {
 	time.Sleep(time.Millisecond)
 	a := &App{Stderr: &strings.Builder{}}
 	a.markGatePassFailure(state, base, time.Now())
-	a.keepGatePass(context.Background(), opened, cfg, runner, base, state)
+	a.keepGatePass(context.Background(), opened, cfg, runner, base, state, started)
 	readEntry := func() gatePassEntry {
 		t.Helper()
 		data, err := os.ReadFile(filepath.Join(state.dir, state.key+".json"))
@@ -1090,15 +1093,24 @@ func TestGatePassTimeoutFailureAndInterruptedRun(t *testing.T) {
 	}
 
 	// A lock timeout followed by a failed fallback run also records failure.
+	if err := os.Remove(filepath.Join(state.dir, state.key+".json")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	lockPath := filepath.Join(state.dir, state.key+".lock")
 	held, err := lock.Acquire(context.Background(), lockPath, time.Second, "synthetic holder", &strings.Builder{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	previousHook := gatePassKeyHook
+	gatePassKeyHook = func(context.Context, *gitx.Repo, *config.Config, *tasks.Runner, string, []byte) (string, map[string]string, error) {
+		cancel()
+		return state.key, map[string]string{"tree": state.tree}, nil
+	}
 	runErr := errors.New("synthetic gate failure")
 	err = a.cachedGate(ctx, opened, cfg, runner, base, func() error { return runErr })
+	gatePassKeyHook = previousHook
+	cancel()
 	_ = held.Release()
 	if !errors.Is(err, runErr) {
 		t.Fatalf("fallback result = %v, want %v", err, runErr)

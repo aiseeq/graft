@@ -22,20 +22,8 @@ func (r *Repo) WorkTreeID() (string, error) {
 
 // ContentID is WorkTreeID with the paths exclude takes left out.
 func (r *Repo) ContentID(exclude func(path string) bool) (string, error) {
-	_, err := InOtherStrict(r.Root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-	hasHead := err == nil
-	if err != nil && ExitCode(err) != 1 {
-		return "", err
-	}
-	entries, err := r.worktreeHeadEntries(hasHead)
+	entries, err := r.WorkTreeEntries()
 	if err != nil {
-		return "", err
-	}
-	changed, err := r.worktreeChangedPaths(hasHead)
-	if err != nil {
-		return "", err
-	}
-	if err := r.hashChanged(entries, changed); err != nil {
 		return "", err
 	}
 	paths := make([]string, 0, len(entries))
@@ -50,6 +38,28 @@ func (r *Repo) ContentID(exclude func(path string) bool) (string, error) {
 		fmt.Fprintf(h, "%s\x00%s\n", p, entries[p])
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// WorkTreeEntries returns the paths and Git modes/objects represented by
+// WorkTreeID, including staged, unstaged, and untracked content.
+func (r *Repo) WorkTreeEntries() (map[string]string, error) {
+	_, err := InOtherStrict(r.Root, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	hasHead := err == nil
+	if err != nil && ExitCode(err) != 1 {
+		return nil, err
+	}
+	entries, err := r.worktreeHeadEntries(hasHead)
+	if err != nil {
+		return nil, err
+	}
+	changed, err := r.worktreeChangedPaths(hasHead)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.hashChanged(entries, changed); err != nil {
+		return nil, err
+	}
+	return entries, nil
 }
 
 func (r *Repo) worktreeGit(args ...string) (string, error) {
@@ -91,52 +101,6 @@ func (r *Repo) worktreeChangedPaths(hasHead bool) ([]string, error) {
 	var paths []string
 	for _, args := range [][]string{tracked, {"ls-files", "--others", "--exclude-standard", "-z"}} {
 		out, err := r.worktreeGit(args...)
-		if err != nil {
-			return nil, err
-		}
-		for p := range strings.SplitSeq(out, "\x00") {
-			if p != "" {
-				paths = append(paths, p)
-			}
-		}
-	}
-	return paths, nil
-}
-
-// headEntries are the files of HEAD, path to "mode object".
-func (r *Repo) headEntries(hasHead bool) (map[string]string, error) {
-	entries := map[string]string{}
-	if !hasHead {
-		return entries, nil
-	}
-	out, err := r.Git("ls-tree", "-r", "-z", "--full-tree", "HEAD")
-	if err != nil {
-		return nil, err
-	}
-	for rec := range strings.SplitSeq(out, "\x00") {
-		meta, path, found := strings.Cut(rec, "\t")
-		if !found {
-			continue
-		}
-		f := strings.Fields(meta) // mode type object
-		if len(f) != 3 {
-			return nil, fmt.Errorf("git ls-tree: unexpected line %q", rec)
-		}
-		entries[path] = f[0] + " " + f[2]
-	}
-	return entries, nil
-}
-
-// changedPaths are the files that differ from HEAD (all tracked files
-// before the first commit) and the untracked files that are not ignored.
-func (r *Repo) changedPaths(hasHead bool) ([]string, error) {
-	tracked := []string{"diff", "HEAD", "--name-only", "-z", "--no-renames", "--no-ext-diff"}
-	if !hasHead {
-		tracked = []string{"ls-files", "-z"}
-	}
-	var paths []string
-	for _, args := range [][]string{tracked, {"ls-files", "--others", "--exclude-standard", "-z"}} {
-		out, err := r.Git(args...)
 		if err != nil {
 			return nil, err
 		}
