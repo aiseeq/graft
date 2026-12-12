@@ -109,7 +109,7 @@ func TestReviewRetryBrokenReasonIgnoresFirstAttempt(t *testing.T) {
 	if !strings.Contains(stderr.String(), "path broken: run exited 125") {
 		t.Fatalf("retry did not report its broken-exit reason: %s", stderr.String())
 	}
-	for _, line := range strings.Split(stderr.String(), "\n") {
+	for line := range strings.SplitSeq(stderr.String(), "\n") {
 		if strings.Contains(line, "path broken: run exited 125:") {
 			t.Errorf("retry reason uses first attempt stderr: %s", line)
 		}
