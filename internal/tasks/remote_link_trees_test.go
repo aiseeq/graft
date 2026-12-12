@@ -334,7 +334,7 @@ func TestGlintLinkTreesExtraInvalidListStaysHere(t *testing.T) {
 	}
 }
 
-func TestGlintLinkTreesRelativeCallerListUsesTaskDirectory(t *testing.T) {
+func TestGlintLinkTreesRelativeCallerListUsesActualRunDirectory(t *testing.T) {
 	p := newPCFirst(t)
 	if err := os.Mkdir(filepath.Join(p.root, "run"), 0o700); err != nil {
 		t.Fatal(err)
@@ -342,7 +342,7 @@ func TestGlintLinkTreesRelativeCallerListUsesTaskDirectory(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), filepath.Join(p.root, "node_modules")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(p.root, "run", "trees"), []byte(t.TempDir()+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(p.root, "trees"), []byte(t.TempDir()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	rh := &config.RemoteHeavy{TreesEnv: "WORKER_PC_TREES"}

@@ -496,8 +496,10 @@ func (r *Runner) stayHere(t *config.Task, dir string, allowInheritedExecLocal bo
 const (
 	WhyNoTree   = "it runs outside a git work tree, and only a project's work tree is sent to the host"
 	WhyHomeTree = "its work tree is the home directory, which is never sent to the host"
-	// worker pc refuses a tree whose transferred files exceed this limit.
+	// worker pc pcTreeMaxBytes, llmark/tool/cmd/worker/pctreeguard.go:14,
+	// refuses a tree whose transferred files exceed this limit.
 	workerPCTreeMaxBytes int64 = 4 << 30
+	workerPCTreeMaxCount       = 64 // llmark/tool/cmd/worker/pc.go:449
 )
 
 // noTreeHere is why the task stays here for the tree the host would get, ""
@@ -576,48 +578,82 @@ func (r *Runner) validateLinkTrees(targets []string, listFile string) error {
 		}
 		paths = append(paths, strings.Split(string(data), "\n")...)
 	}
-	paths = append(paths, targets...)
 	root, err := filepath.EvalSymlinks(r.Root)
 	if err != nil {
 		return fmt.Errorf("resolving work tree: %w", err)
 	}
 	seen := map[string]bool{}
+	seenLines := map[string]int{}
 	clean := make([]string, 0, len(paths))
 	for i, line := range paths {
-		if strings.ContainsAny(line, "\r\n") || strings.TrimSpace(line) != line || strings.HasPrefix(line, "#") {
-			return fmt.Errorf("line %d: path cannot be represented in the worker pc tree list", i+1)
+		if line == "" {
+			continue
 		}
-		path, err := validateTreeEntry(line, i+1, root, seen)
+		if strings.ContainsAny(line, "\r\n") || strings.TrimSpace(line) != line || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			return fmt.Errorf("line %d: caller list entry cannot be represented by worker pc", i+1)
+		}
+		path, err := validateTreeEntry(line, i+1, root, seen, false)
 		if err != nil {
 			return err
 		}
-		if path == "" {
-			continue
-		}
 		clean = append(clean, path)
-		if len(clean) > 64 {
+		seenLines[path] = i + 1
+		if len(clean) > workerPCTreeMaxCount {
 			return fmt.Errorf("line %d: more than 64 entries", i+1)
 		}
 	}
+	for _, target := range targets {
+		target = filepath.Clean(target)
+		line := len(clean) + 1
+		if strings.ContainsAny(target, "\r\n") || strings.TrimSpace(target) != target || strings.HasPrefix(strings.TrimSpace(target), "#") {
+			return fmt.Errorf("line %d: linked target cannot be represented by worker pc", line)
+		}
+		if seen[target] {
+			return fmt.Errorf("line %d: caller list already includes linked target %s", seenLines[target], target)
+		}
+		path, err := validateTreeEntry(target, line, root, seen, false)
+		if err != nil {
+			return err
+		}
+		clean = append(clean, path)
+		seenLines[path] = len(clean)
+		if len(clean) > workerPCTreeMaxCount {
+			return fmt.Errorf("line %d: more than 64 entries", len(clean))
+		}
+	}
+	rootListed := seen[filepath.Clean(root)]
+	if r.remoteHeavy != nil && r.remoteHeavy.Git && !rootListed && len(clean) >= workerPCTreeMaxCount {
+		return fmt.Errorf("line %d: --git adds a 65th tree (maximum 64)", len(clean)+1)
+	}
 	for i, a := range clean {
 		for _, b := range clean[i+1:] {
+			if a == root && b == root || a == b {
+				continue
+			}
 			if treePathsOverlap(a, b) {
 				return fmt.Errorf("entries are nested: %s and %s", a, b)
 			}
 		}
 	}
-	if err := validateWorkerPCTreeSize(root, true); err != nil {
+	includeGit := r.remoteHeavy != nil && r.remoteHeavy.Git || rootListed
+	if err := validateWorkerPCTreeSize(root, true, includeGit); err != nil {
 		return err
 	}
 	for _, tree := range clean {
-		if err := validateWorkerPCTreeSize(tree, false); err != nil {
+		if tree == root {
+			continue
+		}
+		if err := validateWorkerPCTreeSize(tree, false, false); err != nil {
 			return err
 		}
+	}
+	if err := validateWorkerPCTreeHome(root, clean); err != nil {
+		return err
 	}
 	return nil
 }
 
-func validateWorkerPCTreeSize(root string, excludeWorkerRootDirs bool) error {
+func validateWorkerPCTreeSize(root string, excludeWorkerRootDirs, includeGit bool) error {
 	var total int64
 	add := func(info os.FileInfo) error {
 		if info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
@@ -639,21 +675,28 @@ func validateWorkerPCTreeSize(root string, excludeWorkerRootDirs bool) error {
 		if err != nil {
 			return err
 		}
-		if excludeWorkerRootDirs && filepath.Dir(path) == root && info.IsDir() {
+		if excludeWorkerRootDirs && path != root && filepath.Dir(path) == root {
 			switch filepath.Base(path) {
-			case "out", "pc-out", ".git":
-				return filepath.SkipDir
+			case "out", "pc-out":
+				if info.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			case ".git":
+				if !includeGit {
+					if info.IsDir() {
+						return filepath.SkipDir
+					}
+					return nil
+				}
 			}
 		}
 		return add(info)
 	})
 }
 
-func validateTreeEntry(line string, number int, root string, seen map[string]bool) (string, error) {
+func validateTreeEntry(line string, number int, root string, seen map[string]bool, allowRoot bool) (string, error) {
 	line = strings.TrimSpace(line)
-	if line == "" || strings.HasPrefix(line, "#") {
-		return "", nil
-	}
 	if strings.HasPrefix(line, "~") || !filepath.IsAbs(line) {
 		return "", fmt.Errorf("line %d: requires an absolute path without ~: %q", number, line)
 	}
@@ -673,6 +716,10 @@ func validateTreeEntry(line string, number int, root string, seen map[string]boo
 	if err != nil {
 		return "", fmt.Errorf("checking line %d against work tree: %w", number, err)
 	}
+	if rel == "." && allowRoot {
+		seen[path] = true
+		return path, nil
+	}
 	if rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("line %d %s intersects the work tree", number, path)
 	}
@@ -680,6 +727,37 @@ func validateTreeEntry(line string, number int, root string, seen map[string]boo
 		return "", fmt.Errorf("line %d %s intersects the work tree", number, path)
 	}
 	return path, nil
+}
+
+func validateWorkerPCTreeHome(root string, trees []string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("checking worker pc $HOME: %w", err)
+	}
+	home, err = filepath.EvalSymlinks(home)
+	if err != nil {
+		return fmt.Errorf("checking worker pc $HOME: %w", err)
+	}
+	paths := append([]string{root}, trees...)
+	seen := map[string]bool{}
+	for _, path := range paths {
+		path, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return fmt.Errorf("checking worker pc tree %s: %w", path, err)
+		}
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		rel, err := filepath.Rel(path, home)
+		if err != nil {
+			return fmt.Errorf("checking worker pc $HOME against %s: %w", path, err)
+		}
+		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return fmt.Errorf("tree %s includes $HOME (%s), which worker pc refuses", path, home)
+		}
+	}
+	return nil
 }
 
 func treePathsOverlap(a, b string) bool {
@@ -743,6 +821,43 @@ func (r *Runner) cleanupLinkTreesFiles() error {
 	return errors.Join(errs...)
 }
 
+type linkTreesScope struct {
+	dirs  map[string]bool
+	plans map[*config.Task]linkTreesPlan
+}
+
+func (r *Runner) linkTreesScope() linkTreesScope {
+	r.linkTreesMu.Lock()
+	defer r.linkTreesMu.Unlock()
+	scope := linkTreesScope{dirs: make(map[string]bool, len(r.linkTreesTemps)), plans: make(map[*config.Task]linkTreesPlan, len(r.linkTreesPlans))}
+	for _, dir := range r.linkTreesTemps {
+		scope.dirs[dir] = true
+	}
+	for task, plan := range r.linkTreesPlans {
+		scope.plans[task] = plan
+	}
+	return scope
+}
+
+func (r *Runner) cleanupLinkTreesSince(scope linkTreesScope) error {
+	r.linkTreesMu.Lock()
+	defer r.linkTreesMu.Unlock()
+	var errs []error
+	kept := r.linkTreesTemps[:0]
+	for _, dir := range r.linkTreesTemps {
+		if scope.dirs[dir] {
+			kept = append(kept, dir)
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			errs = append(errs, fmt.Errorf("removing remote tree list directory %s: %w", dir, err))
+		}
+	}
+	r.linkTreesTemps = kept
+	r.linkTreesPlans = scope.plans
+	return errors.Join(errs...)
+}
+
 func envWith(env []string, name, value string) []string {
 	result := make([]string, 0, len(env)+1)
 	prefix := name + "="
@@ -752,6 +867,20 @@ func envWith(env []string, name, value string) []string {
 		}
 	}
 	return append(result, prefix+value)
+}
+
+func envWithout(env []string, name string) []string {
+	if name == "" {
+		return env
+	}
+	prefix := name + "="
+	result := make([]string, 0, len(env))
+	for _, item := range env {
+		if !strings.HasPrefix(item, prefix) {
+			result = append(result, item)
+		}
+	}
+	return result
 }
 
 // linkOutTrees resolves every existing file or directory targeted by a
@@ -780,6 +909,19 @@ func (r *Runner) linkOutTrees() ([]string, error) {
 			if err != nil {
 				return nil, fmt.Errorf("resolving worktree.link %s: %w", path, err)
 			}
+			chain, err := linkTargetChain(linkPath)
+			if err != nil {
+				return nil, fmt.Errorf("resolving worktree.link %s chain: %w", path, err)
+			}
+			for _, item := range chain[:max(0, len(chain)-1)] {
+				relItem, err := filepath.Rel(root, item)
+				if err != nil {
+					return nil, fmt.Errorf("checking worktree.link %s chain item %s: %w", path, item, err)
+				}
+				if relItem == ".." || strings.HasPrefix(relItem, ".."+string(filepath.Separator)) || filepath.IsAbs(relItem) {
+					return nil, fmt.Errorf("worktree.link %s chain has an external alias %s, which is not a regular file or directory entry", path, item)
+				}
+			}
 			rel, err := filepath.Rel(root, target)
 			if err != nil {
 				return nil, fmt.Errorf("checking worktree.link %s target: %w", path, err)
@@ -797,10 +939,6 @@ func (r *Runner) linkOutTrees() ([]string, error) {
 			}
 			if !info.IsDir() && !info.Mode().IsRegular() {
 				return nil, fmt.Errorf("worktree.link %s target is not a file or directory", path)
-			}
-			chain, err := linkTargetChain(linkPath)
-			if err != nil {
-				return nil, fmt.Errorf("resolving worktree.link %s chain: %w", path, err)
 			}
 			for _, tree := range append(chain, target) {
 				tree, err = filepath.Abs(tree)
@@ -1074,10 +1212,9 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 			linkTreesFile, linkTreesName = plan.file, plan.name
 		}
 	}
-	hostVars := vars
-	if linkTreesName != "" {
-		hostVars = maps.Clone(vars)
-		delete(hostVars, linkTreesName)
+	hostVars := maps.Clone(vars)
+	if r.remoteHeavy != nil {
+		delete(hostVars, r.remoteHeavy.TreesEnv)
 	}
 	words := make([]string, 0, len(r.remoteHeavy.Run)+len(vars)+len(cmd.Args)+4)
 	for _, w := range r.remoteHeavy.Run {
@@ -1117,6 +1254,9 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	words = append(words, HeavyOriginEnv+"=host")
 	remote := r.hostCommand(ctx, words, cmd, t)
 	remote.Dir, remote.Env = r.Root, cmd.Env
+	if r.remoteHeavy != nil {
+		remote.Env = envWithout(remote.Env, r.remoteHeavy.TreesEnv)
+	}
 	if linkTreesName != "" {
 		remote.Env = envWith(remote.Env, linkTreesName, linkTreesFile)
 	}
@@ -1150,7 +1290,11 @@ func (r *Runner) prepareLinkTrees(t *config.Task) (string, string, error) {
 	}
 	list := r.taskTreeList(t, r.remoteHeavy.TreesEnv)
 	if strings.TrimSpace(list) != "" && !filepath.IsAbs(strings.TrimSpace(list)) {
-		list = filepath.Join(r.taskDir(t), strings.TrimSpace(list))
+		base := r.Root
+		if r.runNamesRoot() {
+			base = r.taskDir(t)
+		}
+		list = filepath.Join(base, strings.TrimSpace(list))
 	}
 	if err := r.validateLinkTrees(targets, list); err != nil {
 		return "", "", err

@@ -378,17 +378,18 @@ func NewRunner(root string, cfg *config.Config, stdout, stderr io.Writer) *Runne
 
 // Close removes the clean install snapshot, if this runner made one.
 func (r *Runner) Close() error {
+	treeErr := r.cleanupLinkTreesFiles()
 	r.installSnapshots.mu.Lock()
 	defer r.installSnapshots.mu.Unlock()
 	if r.installSnapshots.snapshot == nil {
-		return nil
+		return treeErr
 	}
 	snapshot := r.installSnapshots.snapshot
 	r.installSnapshots.snapshot = nil
 	if err := snapshot.remove(); err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s not removed: %v\n", snapshot.path, err)
 	}
-	return nil
+	return treeErr
 }
 
 // GoVetSource is how the implicit go vet step of a Go project's gate reads in
@@ -2448,7 +2449,8 @@ func (r *Runner) RunDeps(ctx context.Context, deps []string) error {
 // RunDepsWithAdvisory runs dependencies in order and lets onAdvisory handle
 // selected task failures without stopping later dependencies.
 func (r *Runner) RunDepsWithAdvisory(ctx context.Context, deps []string, onAdvisory func(string, error) bool) (err error) {
-	defer func() { err = errors.Join(err, r.cleanupLinkTreesFiles()) }()
+	scope := r.linkTreesScope()
+	defer func() { err = errors.Join(err, r.cleanupLinkTreesSince(scope)) }()
 	for _, d := range deps {
 		if err := r.run(ctx, d, nil); err != nil && (onAdvisory == nil || !onAdvisory(d, err)) {
 			return err
@@ -3999,6 +4001,8 @@ func (r *Runner) stopLocalCommand(cmd *exec.Cmd, local bool) {
 // exec. A heavy one queues for the machine as a heavy task does and gets
 // {threads} filled and GRAFT_THREADS.
 func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, usesTestDB bool) (err error) {
+	scope := r.linkTreesScope()
+	defer func() { err = errors.Join(err, r.cleanupLinkTreesSince(scope)) }()
 	if !heavy {
 		if heavy, err = execHeavyAsked(); err != nil {
 			return err
