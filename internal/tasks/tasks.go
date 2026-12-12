@@ -263,9 +263,6 @@ type Runner struct {
 	// frames are the tasks running now, outermost first; every process a
 	// step runs counts in all of them.
 	frames []*frame
-	// waitObserver forwards waits from a nested runner whose work is part of
-	// one of this runner's task steps.
-	waitObserver func(stats.WaitSpan)
 	// failureHistory is read once from the newest journal tail when a task
 	// fails; nested failed frames share that snapshot.
 	failureHistory       []stats.Record
@@ -1699,7 +1696,13 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 		if stepHost != "" {
 			f.pcSteps++
 		}
-		f.use.Add(use)
+		stepUse := use
+		if len(use.WaitSpans) > 0 {
+			stepUse.Wait = 0
+			stepUse.WaitWhy = nil
+			stepUse.WaitSpans = nil
+		}
+		f.use.Add(stepUse)
 		f.stepLoads.Add(use)
 		if !use.LoadKnown {
 			f.loadStepUnknown = true
@@ -1710,6 +1713,9 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 		if code != 0 && f.reason == "" {
 			f.reason = reason
 		}
+	}
+	for _, span := range use.WaitSpans {
+		r.recordWaitSpan(span, nil)
 	}
 	isBuiltin := len(builtin) > 0 && builtin[0]
 	builtinCostKnown := len(builtin) > 1 && builtin[1]
@@ -1935,11 +1941,6 @@ func (r *Runner) GateUsedTaskCache() bool {
 // GateWithAdvisory runs the configured gate in order, reporting failures of
 // steps selected by advisory.
 func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) bool, onAdvisory func(string, error)) (err error) {
-	previousWaitObserver := r.waitObserver
-	if observer := waitObserverFrom(ctx); observer != nil {
-		r.waitObserver = observer
-	}
-	defer func() { r.waitObserver = previousWaitObserver }()
 	steps, err := r.gateSteps(ctx)
 	if err != nil {
 		return err
@@ -2889,7 +2890,7 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	if r.heavyGraph(name, t) && !r.LightByHistory[name] {
 		spans, err = r.waitRush(ctx, r.project(), name, nil)
 		if err != nil {
-			r.recordRushWait(spans)
+			r.recordRushWait(ctx, spans)
 			return err
 		}
 	}
@@ -3282,7 +3283,7 @@ func (r *Runner) chooseHeavyPlacement(ctx context.Context, name, memoryMax, memo
 	}
 	if remote {
 		spans, err := r.waitRush(ctx, r.project(), name, nil)
-		r.recordRushWait(spans)
+		r.recordRushWait(ctx, spans)
 		if err != nil {
 			return false, "", err
 		}
@@ -4431,7 +4432,7 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	if heavy {
 		spans, err = r.waitRush(ctx, dir, ExecTask, nil)
 		if err != nil {
-			r.recordRushWait(spans)
+			r.recordRushWait(ctx, spans)
 			return err
 		}
 	}
@@ -6189,17 +6190,24 @@ func (r *Runner) Waited(why string, d time.Duration) {
 }
 
 func (r *Runner) waitedBetween(why string, start, end time.Time) {
-	d := end.Sub(start)
-	span := stats.NewWaitSpan(start, end, why)
+	r.recordWaitSpan(stats.NewWaitSpan(start, end, why), nil)
+}
+
+func (r *Runner) waitedBetweenContext(ctx context.Context, span stats.WaitSpan) {
+	r.recordWaitSpan(span, waitObserverFrom(ctx))
+}
+
+func (r *Runner) recordWaitSpan(span stats.WaitSpan, fallback func(stats.WaitSpan)) {
+	d := span.End.Sub(span.Start)
 	for _, f := range r.frames {
 		f.use.Wait += d
 		f.use.WaitSpans = append(f.use.WaitSpans, span)
 		if f.use.WaitWhy == nil {
 			f.use.WaitWhy = map[string]time.Duration{}
 		}
-		f.use.WaitWhy[why] += d
+		f.use.WaitWhy[span.Why] += d
 	}
-	observer := r.waitObserver
+	observer := fallback
 	for i := len(r.frames) - 1; i >= 0; i-- {
 		if r.frames[i].waitObserver != nil {
 			observer = r.frames[i].waitObserver
@@ -6221,7 +6229,7 @@ func waitObserverFrom(ctx context.Context) func(stats.WaitSpan) {
 
 func (r *Runner) installGateContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, waitObserverKey{}, func(span stats.WaitSpan) {
-		r.waitedBetween(span.Why, span.Start, span.End)
+		r.waitedBetweenContext(ctx, span)
 	})
 }
 

@@ -12,6 +12,10 @@ import (
 // WaitGateRush is the gate's entry check before the CLI raises modules.
 // The runner plans the gate again when it runs, after any module changes.
 func (r *Runner) WaitGateRush(ctx context.Context) (bool, error) {
+	return r.waitGateRush(ctx, r.waitRush)
+}
+
+func (r *Runner) waitGateRush(ctx context.Context, wait func(context.Context, string, string, func() (bool, error)) ([]stats.WaitSpan, error)) (bool, error) {
 	steps, err := r.gateSteps(ctx)
 	if err != nil || len(steps) == 0 {
 		return false, err
@@ -25,7 +29,8 @@ func (r *Runner) WaitGateRush(ctx context.Context) (bool, error) {
 	if r.lightGate(ctx, key, true) {
 		return false, nil
 	}
-	spans, err := r.waitRush(ctx, r.project(), stats.GateTask, nil)
+	spans, err := wait(ctx, r.project(), stats.GateTask, nil)
+	r.recordRushWait(ctx, spans)
 	return len(spans) > 0, err
 }
 
@@ -55,7 +60,7 @@ func (r *Runner) WaitTaskRush(ctx context.Context, name string) error {
 		return nil
 	}
 	spans, err := r.waitRush(ctx, r.project(), name, nil)
-	r.recordRushWait(spans)
+	r.recordRushWait(ctx, spans)
 	return err
 }
 
@@ -90,9 +95,9 @@ func (r *Runner) visitServiceBuilds(step config.Step, visit func(string)) {
 	}
 }
 
-func (r *Runner) recordRushWait(spans []stats.WaitSpan) {
+func (r *Runner) recordRushWait(ctx context.Context, spans []stats.WaitSpan) {
 	for _, span := range spans {
-		r.waitedBetween(span.Why, span.Start, span.End)
+		r.waitedBetweenContext(ctx, span)
 	}
 }
 
@@ -108,6 +113,6 @@ func (r *Runner) startRushRun() { r.rushRun().Start() }
 func (r *Runner) recordRushEntry(f *frame, spans []stats.WaitSpan) {
 	if len(spans) > 0 {
 		f.start = spans[0].Start
-		r.recordRushWait(spans)
+		r.recordRushWait(f.ctx, spans)
 	}
 }
