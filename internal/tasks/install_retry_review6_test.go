@@ -115,6 +115,7 @@ tasks:
 	t.Setenv(HeavyEnv, "")
 	t.Setenv(HeavyByEnv, "")
 	t.Setenv(HeavyOriginEnv, "")
+	t.Setenv(LightParentEnv, "")
 	cfg, err := config.Load(root)
 	if err != nil {
 		t.Fatal(err)

@@ -2902,16 +2902,6 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 			r.keep(ctx, key, name, args, use)
 		}
 	}()
-	// A local heavy parent admits before its dependencies run. Its heavy
-	// dependencies then share this admission instead of taking another ticket.
-	var leaveParent func() error
-	if (t.Heavy || r.ForceHeavyTask == name) && len(t.Deps) > 0 && !(t.Remote != nil && *t.Remote) && r.remoteHeavy == nil && !r.gateSplit && !r.LightByHistory[name] {
-		leaveParent, err = r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
-		if err != nil {
-			return err
-		}
-		defer func() { err = errors.Join(err, leaveParent()) }()
-	}
 	ctx, t, leaveSnapshot, err := r.prepareTaskRun(ctx, name, t)
 	if err != nil {
 		if leaveSnapshot != nil {
@@ -2920,11 +2910,28 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		return err
 	}
 	defer func() { err = leaveSnapshot(err) }()
+	confirmed := false
+	if t.Heavy && t.Confirm == "sudo" {
+		// Placement checks a remote host before dependencies run. Confirm first
+		// so a host check cannot proceed before the task's sudo approval.
+		if err := r.Confirm(ctx, name, false); err != nil {
+			return err
+		}
+		confirmed = true
+	}
 	leave, err := r.placeTask(ctx, f, name, t, args)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, leave()) }()
+	if err := r.RunDeps(ctx, t.Deps); err != nil {
+		return err
+	}
+	if t.Confirm == "sudo" && !confirmed {
+		if err := r.Confirm(ctx, name, false); err != nil {
+			return err
+		}
+	}
 	err = r.runTaskSteps(ctx, name, args, t)
 	// install signals a retry only outside a clone, so snapshotHead is empty
 	// here; the check keeps a broken invariant from waiting on the active
@@ -3057,14 +3064,6 @@ func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task
 	}
 	if err := r.unlinkWorktreeLinks(name); err != nil {
 		return ctx, t, leaveSnapshot, err
-	}
-	if err := r.RunDeps(ctx, t.Deps); err != nil {
-		return ctx, t, leaveSnapshot, err
-	}
-	if t.Confirm == "sudo" {
-		if err := r.Confirm(ctx, name, false); err != nil {
-			return ctx, t, leaveSnapshot, err
-		}
 	}
 	return ctx, t, leaveSnapshot, nil
 }
