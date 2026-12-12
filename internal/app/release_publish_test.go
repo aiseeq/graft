@@ -86,7 +86,7 @@ func TestAdvanceRaisedModulesDoesNotRecordFailedFastForward(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := advanceRaisedModules(repo, head, revision, io.Discard); err == nil || !strings.Contains(err.Error(), "advancing to raised modules") {
+	if _, _, err := advanceRaisedModules(repo, head, revision, io.Discard); err == nil || !strings.Contains(err.Error(), "advancing to raised modules") {
 		t.Fatalf("divergent raise fast-forward error = %v", err)
 	}
 	if _, err := repo.Git("show-ref", "--verify", raiseOriginRef(revision)); err == nil {
@@ -257,7 +257,7 @@ func TestAdvanceRaisedModulesWarnsIfOriginRefCannotBeRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	var warnings bytes.Buffer
-	if err := advanceRaisedModules(repo, head, revision, &warnings); err != nil {
+	if _, _, err := advanceRaisedModules(repo, head, revision, &warnings); err != nil {
 		t.Fatalf("raise failed after successful fast-forward: %v", err)
 	}
 	if !strings.Contains(warnings.String(), "provenance ref was not recorded") {

@@ -16,26 +16,30 @@ import (
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
+var errModulesNotRaised = errors.New("modules were not raised")
+
 // raiseModulesBeforeGate builds a dependency update as a commit in a detached
 // worktree, gates it, then fast-forwards the caller's checkout to that commit.
-func (a *App) raiseModulesBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, alreadyLocked bool) error {
-	if err := a.raiseModules(ctx, repo, cfg, alreadyLocked); err != nil {
+func (a *App) raiseModulesBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, alreadyLocked bool) (revision, branch string, err error) {
+	revision, branch, err = a.raiseModules(ctx, repo, cfg, alreadyLocked)
+	if err != nil {
 		if ctx.Err() != nil {
-			return err
+			return "", "", err
 		}
 		fmt.Fprintf(a.Stderr, "graft: modules not raised: %v\n", err)
+		return "", "", errModulesNotRaised
 	}
-	return nil
+	return revision, branch, nil
 }
 
-func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Config, alreadyLocked bool) error {
+func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Config, alreadyLocked bool) (string, string, error) {
 	branch, head, needed, err := moduleRaiseBase(ctx, repo)
 	if err != nil || !needed {
-		return err
+		return "", "", err
 	}
 	tmp, err := os.MkdirTemp("", "graft-raise-*")
 	if err != nil {
-		return fmt.Errorf("creating temporary directory: %w", err)
+		return "", "", fmt.Errorf("creating temporary directory: %w", err)
 	}
 	wtPath := filepath.Join(tmp, "worktree")
 	added := false
@@ -50,22 +54,32 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		}
 	}()
 	if _, err := repo.Git("worktree", "add", "--detach", "--quiet", wtPath, head); err != nil {
-		return fmt.Errorf("creating temporary worktree: %w", err)
+		return "", "", fmt.Errorf("creating temporary worktree: %w", err)
 	}
 	added = true
 	w, err := gitx.Open(wtPath)
 	if err != nil {
-		return fmt.Errorf("opening temporary worktree: %w", err)
+		return "", "", fmt.Errorf("opening temporary worktree: %w", err)
 	}
 	r, changed, err := a.commitAndGateRaise(ctx, w, wtPath, cfg, branch)
 	if err != nil || !changed {
-		return err
+		return "", "", err
 	}
-	advance := func() error { return advanceRaisedModules(repo, head, r, a.Stderr) }
+	var advancedRevision, advancedBranch string
+	advance := func() error {
+		var advanceErr error
+		advancedRevision, advancedBranch, advanceErr = advanceRaisedModules(repo, head, r, a.Stderr)
+		return advanceErr
+	}
 	if alreadyLocked {
-		return advance()
+		err = advance()
+	} else {
+		err = a.withLock(ctx, repoLock(repo), cfg, "dependency update", advance)
 	}
-	return a.withLock(ctx, repoLock(repo), cfg, "dependency update", advance)
+	if err != nil {
+		return "", "", err
+	}
+	return advancedRevision, advancedBranch, nil
 }
 
 func moduleRaiseBase(ctx context.Context, repo *gitx.Repo) (branch, head string, needed bool, err error) {
@@ -177,20 +191,24 @@ func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string
 	return nil
 }
 
-func advanceRaisedModules(repo *gitx.Repo, head, revision string, warnings io.Writer) error {
+func advanceRaisedModules(repo *gitx.Repo, head, revision string, warnings io.Writer) (string, string, error) {
 	current, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return fmt.Errorf("reading HEAD: %w", err)
+		return "", "", fmt.Errorf("reading HEAD: %w", err)
 	}
 	clean, err := repo.IsClean()
 	if err != nil {
-		return fmt.Errorf("checking clean tree: %w", err)
+		return "", "", fmt.Errorf("checking clean tree: %w", err)
 	}
 	if strings.TrimSpace(current) != head || !clean {
-		return errors.New("the tree changed during the raise")
+		return "", "", errors.New("the tree changed during the raise")
+	}
+	branch, err := repo.Branch()
+	if err != nil && !errors.Is(err, gitx.ErrDetachedHead) {
+		return "", "", fmt.Errorf("reading raised branch: %w", err)
 	}
 	if _, err := repo.GitEnv(markerEnv, "merge", "--ff-only", "--no-overwrite-ignore", revision); err != nil {
-		return fmt.Errorf("advancing to raised modules: %w", err)
+		return "", "", fmt.Errorf("advancing to raised modules: %w", err)
 	}
 	if _, err := repo.Git("update-ref", raiseOriginRef(revision), revision); err != nil {
 		if warnings == nil {
@@ -198,7 +216,7 @@ func advanceRaisedModules(repo *gitx.Repo, head, revision string, warnings io.Wr
 		}
 		fmt.Fprintf(warnings, "graft: warning: raised modules advanced to %s but provenance ref was not recorded: %v\n", revision, err)
 	}
-	return nil
+	return revision, branch, nil
 }
 
 func raisedModuleRoots(repo *gitx.Repo) ([]string, error) {

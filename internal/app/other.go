@@ -381,8 +381,10 @@ func (a *App) releaseGatedHead(ctx context.Context, repo *gitx.Repo, cfg *config
 			return err
 		}
 		if raise {
-			if err := a.raiseModulesBeforeGate(ctx, repo, cfg, false); err != nil {
-				return err
+			if _, _, err := a.raiseModulesBeforeGate(ctx, repo, cfg, false); err != nil {
+				if !errors.Is(err, errModulesNotRaised) {
+					return err
+				}
 			}
 		}
 		for range 3 {
@@ -996,8 +998,10 @@ func (a *App) raiseOverPublishedHead(ctx context.Context, repo *gitx.Repo, cfg *
 			return nil, err
 		}
 	}
-	if err := a.raiseModulesBeforeGate(ctx, repo, cfg, true); err != nil {
-		return nil, err
+	if _, _, err := a.raiseModulesBeforeGate(ctx, repo, cfg, true); err != nil {
+		if !errors.Is(err, errModulesNotRaised) {
+			return nil, err
+		}
 	}
 	return remotes, nil
 }

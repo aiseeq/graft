@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -252,7 +253,7 @@ func TestRaiseModulesCreatesAndGatesDependencyCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.raiseModules(context.Background(), repo, cfg, false); err != nil {
+	if _, _, err := app.raiseModules(context.Background(), repo, cfg, false); err != nil {
 		t.Fatalf("raise modules: %v", err)
 	}
 	if got, err := repo.Git("log", "-1", "--format=%s"); err != nil || strings.TrimSpace(got) != "build(deps): raise modules" {
@@ -282,7 +283,7 @@ func TestRaiseModulesAllowsNestedModuleFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.raiseModules(context.Background(), repo, cfg, false); err != nil {
+	if _, _, err := app.raiseModules(context.Background(), repo, cfg, false); err != nil {
 		t.Fatalf("raise nested module: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(root, "sub/go.mod"))
@@ -306,7 +307,7 @@ func TestRaiseModulesRejectsUnexpectedChangedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = app.raiseModules(context.Background(), repo, cfg, false)
+	_, _, err = app.raiseModules(context.Background(), repo, cfg, false)
 	if err == nil || !strings.Contains(err.Error(), "raise changed unexpected files: README.md") {
 		t.Fatalf("raise result = %v", err)
 	}
@@ -330,7 +331,7 @@ func TestRaiseModulesRefreshesVendorTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.raiseModules(context.Background(), repo, cfg, false); err != nil {
+	if _, _, err := app.raiseModules(context.Background(), repo, cfg, false); err != nil {
 		t.Fatalf("raise with vendor: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(root, "vendor/modules.txt"))
@@ -378,7 +379,7 @@ func TestRaiseModulesRejectsAbsoluteAndSymlinkLocalReplaces(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = app.raiseModules(context.Background(), repo, cfg, false)
+			_, _, err = app.raiseModules(context.Background(), repo, cfg, false)
 			if err == nil || !strings.Contains(err.Error(), "outside the repository") {
 				t.Fatalf("raise result = %v", err)
 			}
@@ -401,7 +402,7 @@ func TestRaiseModulesRedGateLeavesOriginalHeadClean(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.raiseModulesBeforeGate(context.Background(), repo, cfg, false); err != nil {
+	if _, _, err := app.raiseModulesBeforeGate(context.Background(), repo, cfg, false); !errors.Is(err, errModulesNotRaised) {
 		t.Fatalf("raise wrapper: %v", err)
 	}
 	if strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD")) != h || gittest.Run(t, root, "status", "--porcelain") != "" {
@@ -426,7 +427,7 @@ func TestRaiseModulesRejectsMainTreeChangeDuringGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = app.raiseModules(context.Background(), repo, cfg, false)
+	_, _, err = app.raiseModules(context.Background(), repo, cfg, false)
 	if err == nil || !strings.Contains(err.Error(), "tree changed during the raise") {
 		t.Fatalf("raise result = %v", err)
 	}

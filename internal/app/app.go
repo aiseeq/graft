@@ -194,15 +194,12 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 	}
 	r.Repo, r.LockDir = repo, lockDir(repo)
 	r.InstallGate = func(ctx context.Context) error {
-		before, _ := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
-		branch, branchErr := repo.Branch()
-		if err := a.raiseModulesBeforeGate(ctx, repo, cfg, false); err != nil {
+		revision, branch, err := a.raiseModulesBeforeGate(ctx, repo, cfg, false)
+		if err != nil && !errors.Is(err, errModulesNotRaised) {
 			return err
 		}
-		if branchErr == nil && strings.TrimSpace(before) != "" {
-			if after, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}"); err == nil && strings.TrimSpace(after) != strings.TrimSpace(before) {
-				a.pushRaisedInstallTrunk(repo, cfg, branch)
-			}
+		if revision != "" {
+			a.pushRaisedInstallTrunk(repo, cfg, revision, branch)
 		}
 		if err := r.MarkInstallGateHead(); err != nil {
 			return err
@@ -236,26 +233,41 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 // pushRaisedInstallTrunk publishes a dependency commit made by the install
 // gate when it advanced the local trunk. A failed push leaves the raise in
 // place and is advisory, like other best-effort publication after a raise.
-func (a *App) pushRaisedInstallTrunk(repo *gitx.Repo, cfg *config.Config, branch string) {
+func (a *App) pushRaisedInstallTrunk(repo *gitx.Repo, cfg *config.Config, revision, branch string) {
+	warn := func(reason string, args ...any) {
+		a.warn("raised modules on branch %s at %s; trunk may be ahead of remote: "+reason, append([]any{branch, revision}, args...)...)
+	}
 	remotes, err := repo.Remotes()
 	if err != nil {
-		a.warn("raised modules on trunk %s but could not resolve remotes: %v", branch, err)
+		warn("could not resolve remotes: %v", err)
 		return
 	}
 	trunk, err := trunkRef(repo, cfg, "", remotes)
 	if err != nil {
+		warn("could not determine trunk: %v", err)
 		return
 	}
 	trunkBranch, isBranch, err := worktreeSyncResolvedTrunkBranch(repo, trunk, remotes)
-	if err != nil || !isBranch || trunkBranch != branch {
+	if err != nil {
+		warn("could not resolve trunk branch: %v", err)
+		return
+	}
+	if !isBranch || trunkBranch != branch {
+		warn("the raised branch could not be confirmed as trunk %s", trunk)
 		return
 	}
 	pushTo, err := pushRemotes(repo, cfg)
-	if err == nil {
-		err = a.push(repo, pushTo, []string{"refs/heads/" + branch}, false, hasConfiguredFreeze(cfg))
-	}
 	if err != nil {
-		a.warn("raised modules on trunk %s but push failed: %v", branch, err)
+		warn("could not resolve push remotes: %v", err)
+		return
+	}
+	if len(pushTo) == 0 {
+		warn("no push remotes are configured")
+		return
+	}
+	err = a.push(repo, pushTo, []string{revision + ":refs/heads/" + branch}, false, true)
+	if err != nil {
+		warn("push failed: %v", err)
 	}
 }
 
