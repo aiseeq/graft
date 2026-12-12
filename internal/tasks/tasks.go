@@ -1717,6 +1717,7 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 		rec.HostGitRule = hostGitRule
 	}
 	if r.retryingHostGit && stepHost != "" {
+		rec.Host = ""
 		rec.Here = WhyHostGit + "retry used Git metadata"
 		rec.HostWroteKey, rec.HostGitRule = inner.hostWroteKey, hostGitRule
 	}
@@ -3653,12 +3654,13 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	if r.frames[len(r.frames)-1].remote {
 		cmd.Stderr = io.MultiWriter(r.Stderr, &remoteStderr)
 	}
+	priorResults := r.snapshotFrameResults()
 	finishRemoteStep := func(cmd *exec.Cmd, err error) error {
 		err = r.noteHostWrites(cmd, s.Source, t, err)
 		if r.retryingHostGit && err != nil && cmd.Process == nil {
 			r.remoteBrokenReason = "run could not start: " + err.Error()
 		}
-		if retried, retryErr := r.retryHostGit(s.Source, err, func() error {
+		if retried, retryErr := r.retryHostGit(s.Source, err, priorResults, func() error {
 			return r.placedStep(ctx, s, t, args, threads, builtin)
 		}); retried {
 			return retryErr
@@ -3681,7 +3683,21 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 
 // retryHostGit retries a host step that lacked Git metadata through run_git.
 // The retry is the step's result, including when it fails.
-func (r *Runner) retryHostGit(source string, err error, retry func() error) (bool, error) {
+type frameResult struct {
+	frame  *frame
+	exit   int
+	reason string
+}
+
+func (r *Runner) snapshotFrameResults() []frameResult {
+	results := make([]frameResult, 0, len(r.frames))
+	for _, f := range r.frames {
+		results = append(results, frameResult{frame: f, exit: f.exit, reason: f.reason})
+	}
+	return results
+}
+
+func (r *Runner) retryHostGit(source string, err error, prior []frameResult, retry func() error) (bool, error) {
 	if r.retryingHostGit || r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0 ||
 		!errors.Is(err, errHostWrote) || !strings.HasPrefix(r.hostWrote.why, WhyHostGit) {
 		return false, err
@@ -3689,8 +3705,8 @@ func (r *Runner) retryHostGit(source string, err error, retry func() error) (boo
 	fmt.Fprintf(r.Stderr, "graft: repeating step via run_git because it used Git on the host: %s\n", source)
 	r.hostWrote = hostWrote{}
 	r.remoteBrokenReason = ""
-	for _, f := range r.frames {
-		f.exit, f.reason = 0, ""
+	for _, result := range prior {
+		result.frame.exit, result.frame.reason = result.exit, result.reason
 	}
 	r.retryingHostGit = true
 	defer func() { r.retryingHostGit = false }()
@@ -4435,17 +4451,19 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	if err != nil {
 		return err
 	}
+	priorResults := r.snapshotFrameResults()
 	_, err = r.measureWithCapture(ctx, cmd, source, true, &remoteStderr)
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
 	err = r.noteHostWrites(cmd, source, t, err)
-	if retried, retryErr := r.retryHostGit(source, err, func() error {
-		retryCmd, runErr := r.execCommand(ctx, dir, argv, t, source, f.remote, false, &remoteStderr)
+	if retried, retryErr := r.retryHostGit(source, err, priorResults, func() error {
+		var retryStderr bytes.Buffer
+		retryCmd, runErr := r.execCommand(ctx, dir, argv, t, source, f.remote, false, &retryStderr)
 		if runErr != nil {
 			r.remoteBrokenReason = "run could not start: " + runErr.Error()
 			return runErr
 		}
-		_, runErr = r.measureWithCapture(ctx, retryCmd, source, true, &remoteStderr)
-		r.noteBrokenRemote(retryCmd, runErr, remoteStderr.String())
+		_, runErr = r.measureWithCapture(ctx, retryCmd, source, true, &retryStderr)
+		r.noteBrokenRemote(retryCmd, runErr, retryStderr.String())
 		runErr = r.noteHostWrites(retryCmd, source, t, runErr)
 		if runErr != nil && retryCmd.Process == nil {
 			r.remoteBrokenReason = "run could not start: " + runErr.Error()

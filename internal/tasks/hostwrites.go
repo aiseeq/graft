@@ -297,7 +297,11 @@ type hostWrote struct {
 // task without remote: (remote: true vouches for its steps), when run names
 // the tree's root the host copies the tree to.
 func (r *Runner) wrapsHostWrites(t *config.Task) bool {
-	return r.userRemote && r.pcFirst() && (t == nil || t.Remote == nil) && r.runNamesRoot()
+	return r.wrapsHostWritesCommand(t, r.remoteHeavy.Run)
+}
+
+func (r *Runner) wrapsHostWritesCommand(t *config.Task, command []string) bool {
+	return r.userRemote && r.pcFirst() && (t == nil || t.Remote == nil) && r.commandNamesRoot(command)
 }
 
 // wrapsHostGit reports whether git calls from this user's PC step must be
@@ -308,9 +312,9 @@ func (r *Runner) wrapsHostGit(t *config.Task) bool {
 
 // hostCommand is words, run's and its env's, with cmd's command line for the
 // host appended, under hostWrapScript when wrapsHostWrites.
-func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task, gitMetadata bool) *exec.Cmd {
+func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task, gitMetadata, wrapWrites bool) *exec.Cmd {
 	detectGit := r.wrapsHostGit(t) && !gitMetadata
-	if r.wrapsHostWrites(t) {
+	if wrapWrites {
 		git := "no"
 		if detectGit {
 			git = "yes"

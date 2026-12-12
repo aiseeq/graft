@@ -229,10 +229,14 @@ func TestExecHeavyHostGitMarkerRetriesOnRunGitAndRemembers(t *testing.T) {
 	if len(actual) != 3 { // first attempt, its retry, then the remembered run
 		t.Fatalf("want three real step records across two execs, got %+v", actual)
 	}
-	for _, rec := range actual {
-		if rec.Host == "" {
-			t.Errorf("host step record missing host placement: %+v", rec)
-		}
+	if actual[0].Host == "" || actual[0].Here != "" {
+		t.Errorf("first attempt placement = host %q here %q; want host only", actual[0].Host, actual[0].Here)
+	}
+	if actual[1].Host != "" || !strings.HasPrefix(actual[1].Here, WhyHostGit) {
+		t.Errorf("retry placement = host %q here %q; want Here with Git retry reason", actual[1].Host, actual[1].Here)
+	}
+	if actual[2].Host == "" || actual[2].Here != "" {
+		t.Errorf("remembered placement = host %q here %q; want run_git on host", actual[2].Host, actual[2].Here)
 	}
 }
 
@@ -308,7 +312,7 @@ func TestRetryHostGitFailureIsRemembered(t *testing.T) {
 	r.frames = []*frame{{hostWroteKey: "retry-key"}}
 	r.hostWrote = hostWrote{why: WhyHostGit + "git status"}
 	wantErr := errors.New("run_git failed")
-	retried, err := r.retryHostGit("git status", errHostWrote, func() error { return wantErr })
+	retried, err := r.retryHostGit("git status", errHostWrote, r.snapshotFrameResults(), func() error { return wantErr })
 	if !retried || !errors.Is(err, wantErr) {
 		t.Fatalf("retry = %v, %v; want true and %v", retried, err, wantErr)
 	}
