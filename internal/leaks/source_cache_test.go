@@ -2,9 +2,13 @@ package leaks
 
 import (
 	"bytes"
+	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -43,7 +47,7 @@ func TestReadRuleInputsRebuildsCorruptSourceCache(t *testing.T) {
 	}
 }
 
-func TestCollectSourcesRereadsRecentChangeTime(t *testing.T) {
+func TestLeakSourcesRereadRecentChangeTime(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "names.go")
 	name := "ProjectA" + "SelectedRoute"
@@ -58,15 +62,112 @@ func TestCollectSourcesRereadsRecentChangeTime(t *testing.T) {
 	}
 	started := time.Unix(stamp.Changed.Unix())
 	previous := map[string]sourceFile{path: {Stamp: stamp, Declarations: []string{"ProjectA" + "AlternateRoute"}}}
-	_, files, changed, err := collectSources([]string{root}, previous, started)
+	for _, age := range []time.Duration{time.Second, 2 * time.Second} {
+		_, files, changed, err := collectSources([]string{root}, previous, started.Add(age))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file := files[path]; !changed || file.Stamp != (fileStamp{}) || !slices.Equal(file.Declarations, []string{name}) {
+			t.Fatalf("age %v: recent file reused or saved a trustworthy stamp: %+v", age, file)
+		}
+		_, aged, _, err := collectSources([]string{root}, files, started.Add(4*time.Second))
+		if err != nil || aged[path].Stamp != stamp || !slices.Equal(aged[path].Declarations, []string{name}) {
+			t.Fatalf("aged file was not revalidated: %+v, %v", aged[path], err)
+		}
+	}
+}
+
+func TestLeakSourcesRereadAgedFileWithSameSizeAndMtime(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "names.go")
+	initial := "ProjectA" + "InitialRoute"
+	updated := "ProjectA" + "UpdatedRoute"
+	write(t, path, "package projectA\nfunc "+initial+"() {}\n")
+	before, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if file := files[path]; !changed || file.Stamp != (fileStamp{}) || !slices.Equal(file.Declarations, []string{name}) {
-		t.Fatalf("recent file reused or saved a trustworthy stamp: %+v", file)
+	oldStamp := sourceStamp(before)
+	if oldStamp == (fileStamp{}) {
+		t.Skip("filesystem does not report a subsecond change time")
 	}
-	_, aged, _, err := collectSources([]string{root}, files, started.Add(2*sourceStampWindow))
-	if err != nil || aged[path].Stamp != stamp || !slices.Equal(aged[path].Declarations, []string{name}) {
-		t.Fatalf("aged file was not revalidated: %+v, %v", aged[path], err)
+	_, previous, _, err := collectSources([]string{root}, nil, time.Unix(oldStamp.Changed.Unix()).Add(4*time.Second))
+	if err != nil || previous[path].Stamp != oldStamp {
+		t.Fatalf("initial file did not have a reusable stamp: %+v, %v", previous[path], err)
+	}
+
+	write(t, path, "package projectA\nfunc "+updated+"() {}\n")
+	var newStamp fileStamp
+	for range 10 {
+		if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		after, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+			t.Fatal("the edit must preserve the inode, size and mtime")
+		}
+		newStamp = sourceStamp(after)
+		if newStamp != (fileStamp{}) && newStamp.Changed != oldStamp.Changed {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if newStamp == (fileStamp{}) || newStamp.Changed == oldStamp.Changed {
+		t.Fatal("edit did not produce a different, usable ctime")
+	}
+	_, files, changed, err := collectSources([]string{root}, previous, time.Unix(newStamp.Changed.Unix()).Add(4*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if file := files[path]; !changed || file.Stamp != newStamp || !slices.Equal(file.Declarations, []string{updated}) {
+		t.Fatalf("aged edit did not replace the cached contribution: %+v", file)
+	}
+}
+
+func TestLeakSourceFileRefusesReplacementAfterRead(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "names.go")
+	write(t, path, "package projectA\nfunc InitialRoute() {}\n")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(root, "replacement.go")
+	write(t, replacement, "package projectA\nfunc UpdatedRoute() {}\n")
+	_, err = readSourceFile(path, before, sourceStamp(before), func(r io.Reader) ([]byte, error) {
+		data, err := io.ReadAll(r)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.Rename(replacement, path); err != nil {
+			return nil, err
+		}
+		return data, nil
+	})
+	if !errors.Is(err, errSourceChanged) {
+		t.Fatalf("file replaced after reading: got %v, want %v", err, errSourceChanged)
+	}
+}
+
+type wholeSecondChangeTime struct{ fs.FileInfo }
+
+func (i wholeSecondChangeTime) Sys() any {
+	stat := *i.FileInfo.Sys().(*syscall.Stat_t)
+	stat.Ctim.Nsec = 0
+	return &stat
+}
+
+func TestLeakSourceStampRejectsWholeSecondChangeTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "names.go")
+	write(t, path, "package projectA\n")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stamp := sourceStamp(wholeSecondChangeTime{info}); stamp != (fileStamp{}) {
+		t.Fatalf("a whole-second ctime yielded a reusable stamp: %+v", stamp)
 	}
 }

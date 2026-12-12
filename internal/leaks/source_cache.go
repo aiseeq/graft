@@ -138,27 +138,16 @@ func collectSources(roots []string, previous map[string]sourceFile, walkStarted 
 		if err != nil {
 			return nil, nil, false, fmt.Errorf("private source: %w", err)
 		}
+		info, err := os.Stat(root)
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("private source: %w", err)
+		}
+		if !info.IsDir() {
+			return nil, nil, false, fmt.Errorf("private source %s is not a directory", src)
+		}
 		project := filepath.Base(src)
-		err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() {
-				if path != root && (strings.HasPrefix(entry.Name(), ".") || slices.Contains(skipDirs, entry.Name())) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if path == root {
-				return fmt.Errorf("private source %s is not a directory", src)
-			}
-			if !entry.Type().IsRegular() || (entry.Name() != "go.mod" && !strings.HasSuffix(path, ".go")) {
-				return nil
-			}
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
+		first := len(sources)
+		err = walkSourceFiles(root, func(path string, info fs.FileInfo) error {
 			stamp := sourceStamp(info)
 			// A second write can share a recent ctime. Keep the stamp
 			// unusable in the cache even after the file ages out of the window.
@@ -168,7 +157,8 @@ func collectSources(roots []string, previous map[string]sourceFile, walkStarted 
 			cached, ok := previous[path]
 			file := cached
 			if !ok || stamp == (fileStamp{}) || cached.Stamp != stamp {
-				file, err = readSourceFile(path, info, stamp)
+				var err error
+				file, err = readSourceFile(path, info, stamp, io.ReadAll)
 				if err != nil {
 					return err
 				}
@@ -181,11 +171,54 @@ func collectSources(roots []string, previous map[string]sourceFile, walkStarted 
 		if err != nil {
 			return nil, nil, false, fmt.Errorf("reading private source %s: %w", src, err)
 		}
+		// Canonicalize only the collected rule inputs, keeping the order
+		// of configured projects for names declared in several sources.
+		slices.SortFunc(sources[first:], func(a, b sourceInput) int { return strings.Compare(a.path, b.path) })
 	}
 	return sources, files, changed || len(files) != len(previous), nil
 }
 
-func readSourceFile(path string, before fs.FileInfo, stamp fileStamp) (sourceFile, error) {
+// Read directories in filesystem order. Only paths that contribute to the
+// rules need an ordering for the fingerprint.
+func walkSourceFiles(dir string, visit func(string, fs.FileInfo) error) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	entries, readErr := f.ReadDir(-1)
+	if err := errors.Join(readErr, f.Close()); err != nil {
+		return err
+	}
+	prefix := dir
+	if !strings.HasSuffix(dir, string(os.PathSeparator)) {
+		prefix += string(os.PathSeparator)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() {
+			if strings.HasPrefix(name, ".") || slices.Contains(skipDirs, name) {
+				continue
+			}
+			if err := walkSourceFiles(prefix+name, visit); err != nil {
+				return err
+			}
+			continue
+		}
+		if !entry.Type().IsRegular() || (name != "go.mod" && !strings.HasSuffix(name, ".go")) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if err := visit(prefix+name, info); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readSourceFile(path string, before fs.FileInfo, stamp fileStamp, read func(io.Reader) ([]byte, error)) (sourceFile, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return sourceFile{}, err
@@ -198,7 +231,7 @@ func readSourceFile(path string, before fs.FileInfo, stamp fileStamp) (sourceFil
 	if !sameSourceFile(before, opened) {
 		return sourceFile{}, fmt.Errorf("%w: %s", errSourceChanged, path)
 	}
-	data, err := io.ReadAll(f)
+	data, err := read(f)
 	if err != nil {
 		return sourceFile{}, err
 	}

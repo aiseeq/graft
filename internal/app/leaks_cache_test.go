@@ -407,6 +407,31 @@ func TestLeakRulesCacheRefiltersWhenPublicModuleAppears(t *testing.T) {
 	}
 }
 
+func TestLeakRulesCacheTracksPrivateModuleChange(t *testing.T) {
+	root := t.TempDir()
+	setEmptyLeakCorpusEnv(t, root)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
+	source := filepath.Join(root, "projectA")
+	if err := os.Mkdir(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settings := &userconfig.Leaks{PrivateSources: []string{source}, MinNameLength: 9}
+	for _, module := range []string{"example.com/projectA", "example.com/projectB"} {
+		if err := os.WriteFile(filepath.Join(source, "go.mod"), []byte("module "+module+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rules, err := loadLeakRules(settings, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Both module paths select the same empty public module cache, so
+		// the filtered cache must also key the declared private module itself.
+		if !slices.Equal(rules.Modules(), []string{module}) {
+			t.Fatalf("go.mod declares %q, cached rules list %v", module, rules.Modules())
+		}
+	}
+}
+
 func TestLeakRulesCacheDetectsRenameWithPreservedSizeAndMtime(t *testing.T) {
 	root := t.TempDir()
 	setEmptyLeakCorpusEnv(t, root)

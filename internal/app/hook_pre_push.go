@@ -50,7 +50,8 @@ func (a *App) HookPrePush(ctx context.Context, _ string, targetURL string) error
 	if !proofOK || !slices.Contains(urls, targetURL) {
 		checked = ""
 	}
-	done, previewErr := pushAlreadyChecked(repo, pushed, checked)
+	revisions := strings.Join(pushed.local, "\n") + "\n"
+	done, previewErr := pushAlreadyChecked(repo, pushed, revisions, checked)
 	if previewErr == nil && done {
 		return nil
 	}
@@ -63,7 +64,7 @@ func (a *App) HookPrePush(ctx context.Context, _ string, targetURL string) error
 	if err != nil {
 		return err
 	}
-	commits, err := pushedCommits(repo, pushed.local, exclusions, checked, nil)
+	commits, err := pushedCommits(repo, revisions, exclusions, checked, nil)
 	if err != nil {
 		return err
 	}
@@ -257,12 +258,14 @@ func validPushSHA(sha string) bool {
 // An empty result is conclusive. With work left, other refs at the target
 // may exclude more of the history, including the base of a new branch. A
 // failed local check also leaves the decision to the scan with all refs.
-func pushAlreadyChecked(repo *gitx.Repo, pushed pushRefs, checked string) (bool, error) {
+func pushAlreadyChecked(repo *gitx.Repo, pushed pushRefs, revisions, checked string) (bool, error) {
 	available, err := localTargetObjects(repo, pushed.remote)
 	if err != nil {
 		return false, err
 	}
-	commits, err := pushedCommits(repo, pushed.local, available, checked, []string{"GIT_NO_LAZY_FETCH=1"})
+	// One proof can remove at most one commit. Two commits are enough to
+	// tell that this preview cannot cover the entire push.
+	commits, err := pushedCommits(repo, revisions, available, checked, []string{"GIT_NO_LAZY_FETCH=1"}, "--max-count=2")
 	if err != nil {
 		return false, err
 	}
@@ -313,14 +316,14 @@ func localTargetObjects(repo *gitx.Repo, shas []string) ([]string, error) {
 	return localObjects, nil
 }
 
-func pushedCommits(repo *gitx.Repo, local, exclusions []string, checked string, env []string) ([]string, error) {
+func pushedCommits(repo *gitx.Repo, revisions string, exclusions []string, checked string, env []string, options ...string) ([]string, error) {
 	// The revisions go on stdin: a target with thousands of refs is past
 	// the command line length Windows allows.
-	input := strings.Join(local, "\n") + "\n"
 	if len(exclusions) > 0 {
-		input += "--not\n" + strings.Join(exclusions, "\n") + "\n"
+		revisions += "--not\n" + strings.Join(exclusions, "\n") + "\n"
 	}
-	out, err := repo.GitInput(strings.NewReader(input), env, "rev-list", "--reverse", "--parents", "--stdin")
+	args := append([]string{"rev-list", "--reverse", "--parents", "--stdin"}, options...)
+	out, err := repo.GitInput(strings.NewReader(revisions), env, args...)
 	if err != nil {
 		return nil, err
 	}
