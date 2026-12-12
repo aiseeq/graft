@@ -1821,7 +1821,8 @@ func (r *Runner) gateCostStepText(step config.Step, task *config.Task) string {
 // recordForFrame centralizes the fields shared by every task, step, and cache
 // record so profile metadata is present consistently.
 func (r *Runner) recordForFrame(kind string, f *frame) stats.Record {
-	record := stats.Record{Kind: kind, Task: f.task, Profile: r.profile(f), PastLoad: r.pastLoad()}
+	record := stats.NewRecord(kind)
+	record.Task, record.Profile, record.PastLoad = f.task, r.profile(f), r.pastLoad()
 	if r.snapshotHead != "" && r.snapshotRepo != "" {
 		record.Repo = r.snapshotRepo
 	} else if r.Repo != nil {

@@ -92,6 +92,7 @@ type Record struct {
 	Profile string `json:"profile,omitempty"`
 	Task    string `json:"task"`
 	GateKey string `json:"gate_key,omitempty"`
+	Pass    string `json:"pass,omitempty"`
 	// CacheChanged names the key components that differ from the last pass.
 	CacheChanged []string `json:"cache_changed,omitempty"`
 	// WaitedBehind names the command and task holding the queue or lock.
@@ -202,6 +203,11 @@ func validRecordKindAndTask(rec Record) bool {
 	return rec.Kind != "" && (rec.Task != "" || rec.Kind == KindCommand)
 }
 
+// NewRecord creates a journal row with its kind set before callers add fields.
+func NewRecord(kind string) Record {
+	return Record{Kind: kind}
+}
+
 // CommandRecord creates the journal row for one graft invocation. top names
 // the command and its subcommand only; parent is the graft that started this
 // one, as on the other rows.
@@ -211,7 +217,7 @@ func CommandRecord(now time.Time, project, task, command, top, run string, wall,
 
 // CacheHitRecord creates the journal row for a cached gate pass.
 func CacheHitRecord(now time.Time, project string) Record {
-	return Record{Kind: KindCacheHit, Task: GateTask, Project: project, Exit: 0, Time: now}
+	return Record{Kind: KindCacheHit, Task: GateTask, Project: project, Pass: "hit", Exit: 0, Time: now}
 }
 
 // CacheMiss returns a stats line naming the key components that changed.

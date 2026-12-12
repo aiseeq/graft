@@ -503,7 +503,7 @@ func TestLightGateDoesNotWaitForTheMachine(t *testing.T) {
 		"      - [" + yamlQuote(helperBin) + ", ok]\n"
 	f := newRepo(t, map[string]string{".graft.yaml": config})
 	proc := filepath.Join(t.TempDir(), "proc")
-	f.env = append(f.env, "XDG_CACHE_HOME="+t.TempDir(), fakeMachine(t, proc, 1))
+	f.env = append(f.env, "XDG_CACHE_HOME="+t.TempDir(), "GRAFT_NO_CACHE=1", fakeMachine(t, proc, 1))
 	for range stats.LightGateRuns {
 		f.mustGraft("gate")
 	}

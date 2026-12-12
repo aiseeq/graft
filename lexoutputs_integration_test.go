@@ -243,6 +243,7 @@ func TestLexOutputsDoesNotListAdditionalWorktreesWithoutHeaders(t *testing.T) {
 		"PATH=" + shimDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"GIT_CALLS_FILE=" + callFile,
 		"REAL_GIT=" + realGit,
+		"GRAFT_NO_CACHE=1",
 	}
 	out, code := f.graft("", "gate")
 	if code != 0 {

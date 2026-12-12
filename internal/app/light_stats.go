@@ -49,9 +49,15 @@ func (r *lightTaskStats) finish(err error) {
 	exit := lightStatsExit(err)
 	for _, name := range slices.Sorted(maps.Keys(r.steps)) {
 		elapsed := r.steps[name]
-		r.a.stats.Write(stats.Record{Time: now, Kind: stats.KindStep, Task: r.task, Step: name, Top: r.a.Command, Project: r.project, Repo: r.repo, WallS: elapsed.Seconds(), Exit: exit})
+		rec := stats.NewRecord(stats.KindStep)
+		rec.Time, rec.Task, rec.Step, rec.Top = now, r.task, name, r.a.Command
+		rec.Project, rec.Repo, rec.WallS, rec.Exit = r.project, r.repo, elapsed.Seconds(), exit
+		r.a.stats.Write(rec)
 	}
-	r.a.stats.Write(stats.Record{Time: now, Kind: stats.KindTask, Task: r.task, Top: r.a.Command, Project: r.project, Repo: r.repo, Steps: len(r.steps), WallS: wall.Seconds(), Exit: exit})
+	rec := stats.NewRecord(stats.KindTask)
+	rec.Time, rec.Task, rec.Top = now, r.task, r.a.Command
+	rec.Project, rec.Repo, rec.Steps, rec.WallS, rec.Exit = r.project, r.repo, len(r.steps), wall.Seconds(), exit
+	r.a.stats.Write(rec)
 	if r.a.lightStats == r {
 		r.a.lightStats = nil
 	}

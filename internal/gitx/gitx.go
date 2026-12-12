@@ -531,11 +531,16 @@ func (r *Repo) RemotesContaining(rev string) ([]string, error) {
 // this repository (GIT_DIR, GIT_INDEX_FILE, ...). Child processes that may run
 // git against other repositories must not inherit them.
 func LocalEnvVars() ([]string, error) {
-	out, err := run("", nil, nil, "rev-parse", "--local-env-vars")
+	// Discover the variable names outside any hook's repository binding.
+	// Otherwise an inherited GIT_DIR can make this discovery fail before the
+	// variables that need clearing are known.
+	cmd := exec.Command("git", "rev-parse", "--local-env-vars")
+	cmd.Env = Without(os.Environ(), []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"})
+	outBytes, err := cmd.Output()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("git rev-parse --local-env-vars: %w", err)
 	}
-	return splitLines(out), nil
+	return splitLines(string(outBytes)), nil
 }
 
 // SameEnvName reports whether a and b name one environment variable.

@@ -27,6 +27,7 @@ func newGateCostFixture(t *testing.T, cfg string) gateCostFixture {
 	t.Helper()
 
 	f, state := userRemoteRepo(t, "")
+	f.env = append(f.env, "GRAFT_NO_CACHE=1")
 	f.write(".graft.yaml", cfg)
 	statsFile := filepath.Join(state, "cache", "graft", "stats.jsonl")
 	// A calm run supplies the exact profile, project and normalized step text.

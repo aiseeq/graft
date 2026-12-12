@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/tasks"
 )
 
@@ -63,6 +65,193 @@ func TestGatePassKeyChangesWithGoFlags(t *testing.T) {
 	if err != nil || second == first {
 		t.Fatalf("key after GOFLAGS change = %q, first = %q; err = %v", second, first, err)
 	}
+}
+
+func TestGatePassKeyNormalizesBuildParallelismAndKeepsOtherFlags(t *testing.T) {
+	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
+	t.Setenv("GOFLAGS", "-p=1 -modcacherw")
+	first, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOFLAGS", "-p=8 -modcacherw")
+	second, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes)
+	if err != nil || second != first {
+		t.Fatalf("different -p changed key: %q %q (%v)", first, second, err)
+	}
+	t.Setenv("GOFLAGS", "-p=8 -modcacherw -tags=contractA")
+	third, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes)
+	if err != nil || third == first {
+		t.Fatalf("other GOFLAGS did not change key: %q %q (%v)", first, third, err)
+	}
+}
+
+func TestGatePassKeyIncludesModulesHold(t *testing.T) {
+	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
+	t.Setenv("GRAFT_MODULES_HOLD", "1")
+	first, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GRAFT_MODULES_HOLD", "0")
+	second, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes)
+	if err != nil || second == first {
+		t.Fatalf("GRAFT_MODULES_HOLD did not change key: %q %q (%v)", first, second, err)
+	}
+}
+
+func TestGatePassKeyIgnoresHookGitEnvironment(t *testing.T) {
+	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
+	first, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "foreign.git"))
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(t.TempDir(), "foreign.index"))
+	second, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes)
+	if err != nil || second != first {
+		t.Fatalf("hook git environment changed key: %q %q (%v)", first, second, err)
+	}
+}
+
+func TestGatePassCleanFilterChangesVisibleBytes(t *testing.T) {
+	repo, _ := gateBaseRepo(t)
+	if err := os.WriteFile(filepath.Join(repo.Root, ".gitattributes"), []byte("*.txt filter=contractA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo.Root, "source.txt"), []byte("text\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := filtersEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+		t.Fatalf("configured clean filter error = %v", err)
+	}
+}
+
+func TestGatePassDirtyContentsSurviveCommit(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	counter := filepath.Join(t.TempDir(), "runs")
+	app, repo := newGatePassAppFixture(t, gatePassShellConfig("printf 'run\\n' >> '"+counter+"'"))
+	path := filepath.Join(repo.Root, "source.txt")
+	if err := os.WriteFile(path, []byte("same content\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := repo.WorkTreeID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Gate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("add", "source.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("commit", "-m", "same synthetic content"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := repo.WorkTreeID()
+	if err != nil || after != before {
+		t.Fatalf("work tree id changed after commit: %q %q (%v)", before, after, err)
+	}
+	if err := app.Gate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if countGatePassRuns(t, counter) != 1 {
+		t.Fatalf("gate step runs after commit of cached contents = %d, want 1", countGatePassRuns(t, counter))
+	}
+}
+
+func TestGatePassSymlinkBeforeAfterCommit(t *testing.T) {
+	repo, _ := gateBaseRepo(t)
+	target := filepath.Join(repo.Root, "link")
+	if err := os.Symlink("source.txt", target); err != nil {
+		t.Fatal(err)
+	}
+	before, err := repo.WorkTreeID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("add", "link"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("commit", "-m", "synthetic symlink"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := repo.WorkTreeID()
+	if err != nil || after != before {
+		t.Fatalf("symlink work tree id changed after commit: %q %q (%v)", before, after, err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(repo.Root, "portal")); err != nil {
+		t.Fatal(err)
+	}
+	if err := trackedSymlinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+		t.Fatalf("untracked outside symlink error = %v", err)
+	}
+}
+
+func TestGatePassIneligibleIndexAndIgnoredSources(t *testing.T) {
+	t.Run("gitlink", func(t *testing.T) {
+		repo, _ := gateBaseRepo(t)
+		empty, err := repo.Git("hash-object", "-t", "tree", "/dev/null")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.Git("update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(empty)+",submodule"); err != nil {
+			t.Fatal(err)
+		}
+		if err := gitlinksEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+			t.Fatalf("gitlink error = %v", err)
+		}
+	})
+	t.Run("skip-worktree", func(t *testing.T) {
+		repo, _ := gateBaseRepo(t)
+		if _, err := repo.Git("update-index", "--skip-worktree", "source.txt"); err != nil {
+			t.Fatal(err)
+		}
+		if err := indexFlagsEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+			t.Fatalf("skip-worktree error = %v", err)
+		}
+	})
+	t.Run("assume-unchanged", func(t *testing.T) {
+		repo, _ := gateBaseRepo(t)
+		if _, err := repo.Git("update-index", "--assume-unchanged", "source.txt"); err != nil {
+			t.Fatal(err)
+		}
+		if err := indexFlagsEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+			t.Fatalf("assume-unchanged error = %v", err)
+		}
+	})
+	t.Run("sparse", func(t *testing.T) {
+		repo, _ := gateBaseRepo(t)
+		if _, err := repo.Git("config", "core.sparseCheckout", "true"); err != nil {
+			t.Fatal(err)
+		}
+		if err := indexFlagsEligible(repo); err == nil || !errors.Is(err, errGatePassIneligible) {
+			t.Fatalf("sparse checkout error = %v", err)
+		}
+	})
+	t.Run("ignored Go source", func(t *testing.T) {
+		repo, _ := gateBaseRepo(t)
+		name := "gatepass-hidden-source-" + strings.ReplaceAll(t.Name(), "/", "-") + ".go"
+		if err := os.WriteFile(filepath.Join(repo.Root, ".gitignore"), []byte("/gatepass-hidden-source-*.go\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo.Root, name), []byte("package projectA\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg := &config.Config{}
+		cfg.Checks.IgnoredSources.Extensions = config.DefaultSourceExtensions
+		findings, err := checks.IgnoredSources(repo, cfg.Checks.IgnoredSources)
+		if err != nil || len(findings) == 0 {
+			t.Fatalf("ignored source findings = %v, err = %v", findings, err)
+		}
+		if err := gatePassEligible(context.Background(), repo, cfg); err == nil || !errors.Is(err, errGatePassIneligible) {
+			t.Fatalf("ignored source eligibility error = %v", err)
+		}
+	})
 }
 
 func TestGatePassKeyChangesWithGoEnvironment(t *testing.T) {
@@ -127,7 +316,7 @@ func TestGatePassKeyChangesWithGraftVersion(t *testing.T) {
 func TestGatePassEntryRejectsFarFutureTime(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
-	p := gatePassEntry{Schema: 1, Kind: "full-gate", Tree: "tree", Base: "base", Time: now.Add(2 * time.Minute)}
+	p := gatePassEntry{Schema: 2, Kind: "full-gate", Tree: "tree", Base: "base", Time: now.Add(2 * time.Minute), Passed: true}
 	if err := storeGatePass(dir, "future", p); err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +493,7 @@ func TestGatePassAppGateContract(t *testing.T) {
 	t.Setenv("GOFLAGS", "")
 	call(true)
 
-	// A dirty tracked edit cannot use the clean-tree pass.
+	// A dirty tracked edit has its own content key and can be cached.
 	if err := os.WriteFile(filepath.Join(repo.Root, "source.txt"), []byte("dirty\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +506,7 @@ func TestGatePassAppGateContract(t *testing.T) {
 	}
 	call(true)
 
-	// Untracked files also disable reading and writing passes.
+	// Untracked files are part of the content key too.
 	if err := os.WriteFile(filepath.Join(repo.Root, "untracked.txt"), []byte("new\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -411,9 +600,14 @@ func TestGatePassAppGateDoesNotStoreFailedGate(t *testing.T) {
 	if err := a.Gate(t.Context()); err == nil {
 		t.Fatal("failing gate passed")
 	}
-	files, err := filepath.Glob(filepath.Join(mustPassDir(t), "*.json"))
-	if err != nil || len(files) != 0 {
-		t.Fatalf("failed gate pass files = %v, err = %v", files, err)
+	files := gatePassFiles(t)
+	if len(files) != 1 {
+		t.Fatalf("failed gate marker files = %v, want one", files)
+	}
+	if data, err := os.ReadFile(files[0]); err != nil {
+		t.Fatal(err)
+	} else if entry, ok := decodeGatePass(data); !ok || entry.Passed {
+		t.Fatalf("failed gate marker = %s; valid=%v", data, ok)
 	}
 }
 
@@ -488,8 +682,14 @@ func TestGatePassAppGateCancellationDoesNotStorePass(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("cancelled gate did not return")
 	}
-	if files := gatePassFiles(t); len(files) != 0 {
-		t.Fatalf("cancelled gate stored pass files: %v", files)
+	files := gatePassFiles(t)
+	if len(files) != 1 {
+		t.Fatalf("cancelled gate marker files = %v, want one failed marker", files)
+	}
+	if data, err := os.ReadFile(files[0]); err != nil {
+		t.Fatal(err)
+	} else if entry, ok := decodeGatePass(data); !ok || entry.Passed {
+		t.Fatalf("cancelled gate marker = %s; valid=%v", data, ok)
 	}
 }
 
@@ -725,7 +925,7 @@ func TestGatePassEntryExpiryAndAtomicStore(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	dir := t.TempDir()
 	now := time.Now()
-	p := gatePassEntry{Schema: 1, Kind: "full-gate", Head: "synthetic-head", Tree: "synthetic-tree", Base: "synthetic-base", Parts: map[string]string{"tree": "synthetic"}, Time: now}
+	p := gatePassEntry{Schema: 2, Kind: "full-gate", Head: "synthetic-head", Tree: "synthetic-tree", Base: "synthetic-base", Parts: map[string]string{"tree": "synthetic"}, Time: now, Passed: true}
 	if err := storeGatePass(dir, "synthetic-key", p); err != nil {
 		t.Fatal(err)
 	}
@@ -747,7 +947,7 @@ func TestGatePassEntryExpiryAndAtomicStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	var decoded gatePassEntry
-	if err := json.Unmarshal(data, &decoded); err != nil || decoded.Schema != 1 {
+	if err := json.Unmarshal(data, &decoded); err != nil || decoded.Schema != 2 {
 		t.Fatalf("stored entry = %s; err=%v", data, err)
 	}
 }
@@ -766,7 +966,7 @@ func TestGatePassHitSkipsRun(t *testing.T) {
 	}
 	base, _ := gateBase(repo, &config.Config{}, "")
 	base = strings.TrimSpace(base)
-	tree, err := repo.Git("rev-parse", "HEAD^{tree}")
+	tree, err := repo.WorkTreeID()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -790,9 +990,124 @@ func TestGatePassHitSkipsRun(t *testing.T) {
 	if runs != 1 || !strings.Contains(stderr.String(), "skipped (cache; --no-cache runs it)") {
 		t.Fatalf("runs = %d, stderr = %q", runs, stderr.String())
 	}
-	if _, ok, err := lookupGatePass(mustPassDir(t), "synthetic-key", strings.TrimSpace(tree), base, time.Now()); err != nil || !ok {
+	if _, ok, err := lookupGatePass(mustPassDir(t), "synthetic-key", tree, base, time.Now()); err != nil || !ok {
 		t.Fatalf("stored pass valid = %v, err = %v", ok, err)
 	}
+}
+
+func TestGatePassHitConcurrentEdit(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	app, repo := newGatePassAppFixture(t, gatePassShellConfig("true"))
+	if err := app.Gate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	previous := gatePassAfterLookupHook
+	gatePassAfterLookupHook = func() {
+		gatePassAfterLookupHook = nil
+		if err := os.WriteFile(filepath.Join(repo.Root, "source.txt"), []byte("edited after pass lookup\n"), 0o600); err != nil {
+			panic(err)
+		}
+	}
+	t.Cleanup(func() { gatePassAfterLookupHook = previous })
+	opened, cfg, err := app.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := gateBase(opened, cfg, "")
+	var stderr strings.Builder
+	a := &App{Stderr: &stderr}
+	runner := app.runner(opened, cfg)
+	runs := 0
+	err = a.cachedGate(context.Background(), opened, cfg, runner, base, func() error { runs++; return nil })
+	if !errors.Is(err, errGatePassRestart) || runs != 0 {
+		t.Fatalf("cached gate = %v, runs=%d; want restart without treating hit as pass", err, runs)
+	}
+}
+
+func TestGatePassGateEditDuringRunDoesNotStore(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	app, repo := newGatePassAppFixture(t, gatePassShellConfig("printf 'changed during gate\\n' > source.txt"))
+	path := filepath.Join(repo.Root, "source.txt")
+	if err := os.WriteFile(path, []byte("before gate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opened, cfg, err := app.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := gateBase(opened, cfg, "")
+	runner := app.runner(opened, cfg)
+	state, err := prepareGatePass(context.Background(), opened, cfg, runner, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Gate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(state.dir, state.key+".json")); !os.IsNotExist(err) {
+		t.Fatalf("pass for pre-gate tree was stored: data=%s err=%v", data, err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "changed during gate\n" {
+		t.Fatalf("gate step did not edit source: %q (%v)", got, err)
+	}
+}
+
+func TestGatePassTimeoutFailureAndInterruptedRun(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	app, repo := newGatePassAppFixture(t, gatePassShellConfig("true"))
+	opened, cfg, err := app.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := gateBase(opened, cfg, "")
+	runner := app.runner(opened, cfg)
+	state, err := prepareGatePass(context.Background(), opened, cfg, runner, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	// A later failed attempt must win over an earlier run that finishes late.
+	time.Sleep(time.Millisecond)
+	a := &App{Stderr: &strings.Builder{}}
+	a.markGatePassFailure(state, base, time.Now())
+	a.keepGatePass(context.Background(), opened, cfg, runner, base, state)
+	readEntry := func() gatePassEntry {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(state.dir, state.key+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, ok := decodeGatePass(data)
+		if !ok {
+			t.Fatalf("invalid gate marker: %s", data)
+		}
+		return entry
+	}
+	entry := readEntry()
+	if entry.Passed || entry.Time.Before(started) {
+		t.Fatalf("late success replaced failed marker: %+v", entry)
+	}
+
+	// A lock timeout followed by a failed fallback run also records failure.
+	lockPath := filepath.Join(state.dir, state.key+".lock")
+	held, err := lock.Acquire(context.Background(), lockPath, time.Second, "synthetic holder", &strings.Builder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	runErr := errors.New("synthetic gate failure")
+	err = a.cachedGate(ctx, opened, cfg, runner, base, func() error { return runErr })
+	_ = held.Release()
+	if !errors.Is(err, runErr) {
+		t.Fatalf("fallback result = %v, want %v", err, runErr)
+	}
+	entry = readEntry()
+	if entry.Passed {
+		t.Fatalf("fallback failure marker = %+v", entry)
+	}
+	_ = repo
 }
 
 func mustPassDir(t *testing.T) string {
