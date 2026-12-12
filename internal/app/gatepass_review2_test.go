@@ -17,21 +17,29 @@ import (
 func TestGatePassFailureMarkerRace(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
+	configBytes, err := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := gatePassEligible(t.Context(), repo, cfg); err != nil {
 		t.Fatalf("fixture eligibility: %v", err)
 	}
 	dir := t.TempDir()
 	state := gatePassState{dir: dir, key: "marker-race", tree: "tree", config: configBytes}
 	app := &App{Stderr: os.Stderr}
-	if err := storeGatePass(dir, state.key, gatePassEntry{Schema: 2, Kind: "full-gate", Tree: state.tree, Base: "base", Time: time.Now().Add(-time.Minute)}); err != nil {
-		t.Fatal(err)
-	}
 	previous := gatePassKeyHook
 	t.Cleanup(func() { gatePassKeyHook = previous })
 	gatePassKeyHook = func(context.Context, *gitx.Repo, *config.Config, *tasks.Runner, string, []byte) (string, map[string]string, error) {
 		return state.key, map[string]string{"tree": state.tree, "large": strings.Repeat("x", 16<<20)}, nil
 	}
 	started := time.Now()
+	app.keepGatePass(context.Background(), repo, cfg, runner, "base", state, started)
+	if _, hit, err := lookupGatePass(dir, state.key, state.tree, "base", time.Now()); err != nil || !hit {
+		t.Fatalf("green writer did not create a valid pass before the race: hit=%v err=%v", hit, err)
+	}
+	if err := os.Remove(filepath.Join(dir, state.key+".json")); err != nil {
+		t.Fatal(err)
+	}
 	startTogether := make(chan struct{})
 	greenDone := make(chan struct{})
 	redDone := make(chan struct{})

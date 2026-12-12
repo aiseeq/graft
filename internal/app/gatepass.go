@@ -217,11 +217,21 @@ func appendToolVersion(ctx context.Context, root string, fields []string, tool, 
 }
 
 func gatePassEligible(ctx context.Context, repo *gitx.Repo, cfg *config.Config) error {
-	if err := goEnvironmentEligible(ctx, repo); err != nil {
+	hasGo, err := hasGoInputs(repo)
+	if err != nil {
 		return err
 	}
-	if err := trackedGoModulesEligible(repo); err != nil {
+	hasModules, err := hasGoModules(repo)
+	if err != nil {
 		return err
+	}
+	if err := goEnvironmentEligible(ctx, repo, hasGo); err != nil {
+		return err
+	}
+	if hasGo || hasModules {
+		if err := trackedGoModulesEligible(repo); err != nil {
+			return err
+		}
 	}
 	for _, check := range []func(*gitx.Repo) error{workTreeLinksEligible, indexFlagsEligible, filtersEligible} {
 		if err := check(repo); err != nil {
@@ -242,6 +252,32 @@ func gatePassEligible(ctx context.Context, repo *gitx.Repo, cfg *config.Config) 
 		}
 	}
 	return nil
+}
+
+func hasGoInputs(repo *gitx.Repo) (bool, error) {
+	paths, err := passGit(repo, "ls-files", "-z", "--cached", "--others", "--", "*.go", "**/*.go", "go.work", "**/go.work")
+	if err != nil {
+		return false, fmt.Errorf("listing Go sources and workspaces: %w", err)
+	}
+	return paths != "", nil
+}
+
+func hasGoModules(repo *gitx.Repo) (bool, error) {
+	paths, err := passGit(repo, "ls-files", "-z", "--cached", "--others", "--", "go.mod", "**/go.mod")
+	if err != nil {
+		return false, fmt.Errorf("listing Go modules: %w", err)
+	}
+	for name := range strings.SplitSeq(paths, "\x00") {
+		if name == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(repo.Root, filepath.FromSlash(name))); err == nil {
+			return true, nil
+		} else if !os.IsNotExist(err) {
+			return false, fmt.Errorf("checking Go module %s: %w", name, err)
+		}
+	}
+	return false, nil
 }
 
 func indexFlagsEligible(repo *gitx.Repo) error {
@@ -349,7 +385,7 @@ func passGit(repo *gitx.Repo, args ...string) (string, error) {
 	return gitx.InOtherStrict(repo.Root, args...)
 }
 
-func goEnvironmentEligible(ctx context.Context, repo *gitx.Repo) error {
+func goEnvironmentEligible(ctx context.Context, repo *gitx.Repo, requireRootModule bool) error {
 	cmd := exec.CommandContext(ctx, "go", "env", "-json", "GOMOD", "GOWORK", "GOFLAGS")
 	cmd.Dir = repo.Root
 	out, err := cmd.Output()
@@ -366,18 +402,21 @@ func goEnvironmentEligible(ctx context.Context, repo *gitx.Repo) error {
 	rootMod := filepath.Join(repo.Root, "go.mod")
 	moduleFile := goValues["GOMOD"]
 	if moduleFile == "" || moduleFile == os.DevNull {
-		return fmt.Errorf("%w: repository has no root go.mod", errGatePassIneligible)
-	}
-	rootModAbs, err := filepath.Abs(rootMod)
-	if err != nil {
-		return fmt.Errorf("resolving repository go.mod: %w", err)
-	}
-	moduleFileAbs, err := filepath.Abs(moduleFile)
-	if err != nil {
-		return fmt.Errorf("resolving active go.mod: %w", err)
-	}
-	if filepath.Clean(rootModAbs) != filepath.Clean(moduleFileAbs) {
-		return fmt.Errorf("%w: Go packages inherit a go.mod outside the repository", errGatePassIneligible)
+		if requireRootModule {
+			return fmt.Errorf("%w: repository has no root go.mod", errGatePassIneligible)
+		}
+	} else {
+		rootModAbs, err := filepath.Abs(rootMod)
+		if err != nil {
+			return fmt.Errorf("resolving repository go.mod: %w", err)
+		}
+		moduleFileAbs, err := filepath.Abs(moduleFile)
+		if err != nil {
+			return fmt.Errorf("resolving active go.mod: %w", err)
+		}
+		if requireRootModule && filepath.Clean(rootModAbs) != filepath.Clean(moduleFileAbs) {
+			return fmt.Errorf("%w: Go packages inherit a go.mod outside the repository", errGatePassIneligible)
+		}
 	}
 	flags := strings.FieldsSeq(goValues["GOFLAGS"])
 	for flag := range flags {
@@ -636,8 +675,23 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 			if key != state.key || parts["tree"] != state.tree || string(configBytes) != string(state.config) {
 				return errGatePassRestart
 			}
-			a.writeGatePassHit(repo, p)
-			return nil
+			markerLock, err := lock.Acquire(ctx, gatePassMarkerLockPath(state.dir, state.key), 0, "graft gate pass marker", a.Stderr)
+			if err != nil {
+				a.passNotUsed(fmt.Errorf("locking gate pass marker for hit: %w", err))
+				return run()
+			}
+			latest, stillHit, readErr := lookupGatePass(state.dir, state.key, state.tree, base, time.Now())
+			if readErr == nil && stillHit && latest.Time.Equal(p.Time) {
+				a.writeGatePassHit(repo, latest)
+				markerLock.Release()
+				return nil
+			}
+			markerLock.Release()
+			if readErr != nil {
+				a.passNotUsed(readErr)
+			}
+			a.recordGatePass(repo, "miss")
+			return run()
 		}
 		a.recordGatePass(repo, "miss")
 	}
@@ -715,12 +769,6 @@ func ineligibleReason(err error) string {
 }
 
 func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState, started time.Time) {
-	lk, err := lock.Acquire(ctx, gatePassMarkerLockPath(state.dir, state.key), 0, "graft gate pass marker", a.Stderr)
-	if err != nil {
-		a.passNotKept(fmt.Errorf("locking gate pass marker: %w", err))
-		return
-	}
-	defer lk.Release()
 	if err := gatePassEligible(ctx, repo, cfg); err != nil {
 		return
 	}
@@ -740,6 +788,12 @@ func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	if key != state.key {
 		return
 	}
+	lk, err := lock.Acquire(ctx, gatePassMarkerLockPath(state.dir, state.key), 0, "graft gate pass marker", a.Stderr)
+	if err != nil {
+		a.passNotKept(fmt.Errorf("locking gate pass marker: %w", err))
+		return
+	}
+	defer lk.Release()
 	if old, err := os.ReadFile(filepath.Join(state.dir, state.key+".json")); err == nil {
 		if prev, valid := decodeGatePass(old); valid && !prev.Passed && prev.Time.After(started) {
 			return
