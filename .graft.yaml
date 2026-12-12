@@ -52,6 +52,7 @@ tasks:
       - [go, build, -ldflags, '-X main.buildVersion=${GRAFT_VERSION}', -o, bin/graft, .]
   pilot-gate:
     desc: run the pilot gate with the already built bin/graft
+    heavy: true
     usage: '[--no-pilot]'
     dotenv: ['GRAFT_PILOT?']
     run:
@@ -81,6 +82,7 @@ tasks:
       - sh: 'out=$(gofmt -l .); test -z "$out" || { echo "not formatted, run graft fmt:"; echo "$out"; exit 1; }'
   vet:
     desc: go vet for the host
+    heavy: true
     run: [go vet ./...]
   test:
     desc: all tests, the PostgreSQL and docker ones included
@@ -133,6 +135,7 @@ tasks:
     run: ['go test -json -p {threads} -short -timeout 0 ./internal/flags/ ./internal/testdb/ ./testdb/']
   smoke:
     desc: the commit gate
+    heavy: true
     run: [{task: fmt-check}, {task: vet}, {task: glint}, {task: test-gate}, {task: test-gate-db}]
   glint:
     desc: static analysis
