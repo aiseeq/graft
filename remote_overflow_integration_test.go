@@ -332,7 +332,8 @@ func TestRemoteHeavyPCQueueTimeoutWaitIsInStepAndTaskStats(t *testing.T) {
 		"if [ ! -e "+yamlQuote(marker)+" ]; then\n"+
 			"  touch "+yamlQuote(marker)+"\n"+
 			"  sleep 0.6\n"+
-			"  echo 'graft: sent: ждёт очереди PC 1 с; очередь PC дольше 500ms' >&2\n"+
+			"  echo 'graft: sent: heavy, admitted after 0.500s' >&2\n"+
+			"  echo 'worker: очередь PC дольше 500ms' >&2\n"+
 			"  exit 125\n"+
 			"fi\n"+
 			"exec \"$@\"\n")
@@ -356,6 +357,159 @@ func TestRemoteHeavyPCQueueTimeoutWaitIsInStepAndTaskStats(t *testing.T) {
 		}
 		if own := rec.WallS - rec.WaitS; own > 0.35 {
 			t.Errorf("%s counts PC queue time as work: wall=%.3fs wait=%.3fs own=%.3fs", name, rec.WallS, rec.WaitS, own)
+		}
+	}
+	if task.Task != "" {
+		paths, err := filepath.Glob(filepath.Join(state, "cache", "graft", "heavy-history", "task", "*.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantOwn := task.WallS - task.WaitS
+		matched := false
+		for _, path := range paths {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+				var sample struct {
+					OwnS float64 `json:"own_s"`
+				}
+				if err := json.Unmarshal([]byte(line), &sample); err != nil {
+					t.Fatalf("decode heavy history sample %q: %v", line, err)
+				}
+				if near(sample.OwnS, wantOwn) {
+					matched = true
+				}
+			}
+		}
+		if !matched {
+			t.Errorf("heavy history has no sample with own time wall-wait %.3fs", wantOwn)
+		}
+	}
+}
+
+func TestReviewQueueTextFromActualCommand(t *testing.T) {
+	for _, code := range []string{"0", "1", "125"} {
+		t.Run(code, func(t *testing.T) {
+			f, statsFile, state := remoteWaitRepo(t,
+				"sleep 0.6\necho 'application: очередь PC дольше 3m0s' >&2\nexit "+code, "")
+			loaded(t, state)
+			if code == "125" {
+				runUntilMachineWait(t, f, state, "sent")
+			} else {
+				f.graft("", "sent")
+			}
+			for _, rec := range readStats(t, statsFile) {
+				if rec.Kind == "step" && rec.Task == "sent" && rec.Host == "pc" {
+					if rec.WaitWhy["host"] > 0.1 {
+						t.Errorf("code=%s actual PC work classified as wait: %+v", code, rec)
+					}
+					return
+				}
+			}
+			t.Fatal("remote step missing")
+		})
+	}
+}
+
+func TestRemotePCQueueWorkerTextFromCommandRequires125(t *testing.T) {
+	for _, code := range []string{"0", "1"} {
+		t.Run(code, func(t *testing.T) {
+			f, statsFile, state := remoteWaitRepo(t,
+				"sleep 0.6\necho 'worker: очередь PC дольше 3m0s' >&2\nexit "+code, "")
+			loaded(t, state)
+			f.graft("", "sent")
+			for _, rec := range readStats(t, statsFile) {
+				if rec.Kind == "step" && rec.Task == "sent" && rec.Host == "pc" {
+					if rec.WaitWhy["host"] != 0 {
+						t.Errorf("code=%s command's worker-like text counted as queue wait: %+v", code, rec)
+					}
+					return
+				}
+			}
+			t.Fatal("remote step missing")
+		})
+	}
+}
+
+func TestRemoteHeavyPCQueueTimeoutRequiresWorkerLastLine(t *testing.T) {
+	f, statsFile, state := remoteWaitRepo(t, "", "")
+	marker := filepath.Join(state, "refused")
+	writeFile(t, filepath.Join(state, "run.sh"),
+		"if [ ! -e "+yamlQuote(marker)+" ]; then\n"+
+			"  touch "+yamlQuote(marker)+"\n"+
+			"  sleep 0.6\n"+
+			"  echo 'worker: очередь PC дольше 500ms' >&2\n"+
+			"  echo 'application: command continued' >&2\n"+
+			"  exit 125\n"+
+			"fi\n"+
+			"exec \"$@\"\n")
+	loaded(t, state)
+	runUntilMachineWait(t, f, state, "sent")
+	for _, rec := range readStats(t, statsFile) {
+		if rec.Kind == "step" && rec.Task == "sent" && rec.Host == "pc" {
+			if rec.WaitWhy["host"] != 0 {
+				t.Errorf("queue marker before final stderr line counted as wait: %+v", rec)
+			}
+			return
+		}
+	}
+	t.Fatal("remote step missing")
+}
+
+func TestRemoteHeavyGateQueueTimeoutWaitIsExcludedFromLimit(t *testing.T) {
+	f, state := busyGateHostWaitRepo(t, false)
+	cfg, err := os.ReadFile(filepath.Join(f.work, ".graft.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(".graft.yaml", strings.Replace(string(cfg), "limits: {gate: 3s}", "limits: {gate: 300ms}", 1))
+	writeFile(t, filepath.Join(state, "run.sh"), "sleep 0.6\necho 'worker: очередь PC дольше 500ms' >&2\nexit 125\n")
+	loaded(t, state)
+	out := runUntilMachineWait(t, f, state, "gate")
+	if strings.Contains(out, "over the limit") {
+		t.Errorf("PC queue wait counted against limits.gate:\n%s", out)
+	}
+	for _, rec := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {
+		if rec.Kind == "task" && rec.Task == "gate" {
+			if rec.WaitWhy["host"] < 0.5 || rec.WallS-rec.WaitS >= 0.3 {
+				t.Errorf("gate stats do not exclude PC queue wait from own time: %+v", rec)
+			}
+			return
+		}
+	}
+	t.Fatal("gate stats were not recorded")
+}
+
+func TestRemoteHeavyExecQueueTimeoutWaitIsInStats(t *testing.T) {
+	f, statsFile, state := remoteWaitRepo(t, "", "")
+	marker := filepath.Join(state, "refused")
+	writeFile(t, filepath.Join(state, "run.sh"),
+		"if [ ! -e "+yamlQuote(marker)+" ]; then\n"+
+			"  touch "+yamlQuote(marker)+"\n"+
+			"  sleep 0.6\n"+
+			"  echo 'worker: очередь PC дольше 500ms' >&2\n"+
+			"  exit 125\n"+
+			"fi\n"+
+			"exec \"$@\"\n")
+	loaded(t, state)
+	runUntilMachineWait(t, f, state, "exec", "--heavy", "--", "go", "test", "-count=1", "./...")
+	var execTask, remoteStep statsLine
+	for _, rec := range readStats(t, statsFile) {
+		if rec.Kind == "task" && rec.Task == "exec" {
+			execTask = rec
+		}
+		if rec.Kind == "step" && rec.Task == "exec" && rec.Host == "pc" {
+			remoteStep = rec
+		}
+	}
+	for name, rec := range map[string]statsLine{"exec task": execTask, "remote exec step": remoteStep} {
+		if rec.Task == "" {
+			t.Fatalf("%s stats were not recorded", name)
+		}
+		if rec.WaitWhy["host"] < 0.5 || rec.WallS-rec.WaitS > 0.35 {
+			t.Errorf("%s did not account for PC queue refusal: %+v", name, rec)
 		}
 	}
 }

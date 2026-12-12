@@ -4868,7 +4868,7 @@ func (r *Runner) measureWithReason(ctx context.Context, cmd *exec.Cmd, source st
 		// The host's wait is part of the step's wall time: a line claiming
 		// more counts no more than that.
 		waited := remoteAdmissionWait(remoteStderr.String())
-		if remotePCQueueTimeout(remoteStderr.String()) {
+		if remotePCQueueTimeout(remoteStderr.String(), cmd.ProcessState.ExitCode()) {
 			waited = use.Wall
 		}
 		if waited = min(waited, use.Wall); waited > 0 {
@@ -6146,23 +6146,24 @@ func remoteAdmissionWait(stderr string) time.Duration {
 
 // remotePCQueueTimeout recognizes the worker's explicit queue timeout reason.
 // Exit status 125 alone also covers failures after work has started.
-func remotePCQueueTimeout(stderr string) bool {
-	const marker = "очередь PC дольше "
+func remotePCQueueTimeout(stderr string, code int) bool {
+	const prefix = "worker: очередь PC дольше "
+	if code != 125 {
+		return false
+	}
+	var last string
 	for line := range strings.SplitSeq(stderr, "\n") {
-		_, rest, ok := strings.Cut(line, marker)
-		if !ok {
-			continue
-		}
-		fields := strings.Fields(rest)
-		if len(fields) == 0 {
-			continue
-		}
-		value := strings.TrimRight(fields[0], ",;:.)]")
-		if _, err := time.ParseDuration(value); err == nil {
-			return true
+		line = strings.TrimSuffix(line, "\r")
+		if strings.TrimSpace(line) != "" {
+			last = line
 		}
 	}
-	return false
+	value, ok := strings.CutPrefix(last, prefix)
+	if !ok {
+		return false
+	}
+	_, err := time.ParseDuration(value)
+	return err == nil
 }
 
 // Waited adds a wait before steps (the load, a lock, a confirmation) to
