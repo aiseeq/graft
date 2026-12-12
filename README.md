@@ -152,11 +152,14 @@ On matching branches graft leaves module requirements alone and reports
 `modules.hold_branches` as the reason.
 Offline or otherwise unknown latest versions produce a warning and leave that
 dependency alone. Release and install raise modules in a temporary worktree
-and gate the resulting dependency commit before advancing the main branch;
-install pushes a raised trunk to its configured push remotes. If
-that gate fails, the raise is discarded, `graft: modules not raised` is
-reported, and the operation continues on the original commit; a release then
-runs its full gate on that commit before publishing. Without
+and gate the resulting dependency commit before advancing the main branch.
+Install pushes a raised trunk only when every configured push URL has that
+branch exactly at the raise commit's parent; otherwise it warns and leaves the
+raise unpublished. Publish local commits with `git push <URL> <branch>` after
+reconciling any remote changes. A failed gate discards the raise, reports
+`graft: modules not raised`, and
+continues on the original commit; a release then runs its full gate on that
+commit before publishing. Without
 `modules.latest` or `modules.foreign_go`, module versions are left alone.
 
 A gate whose last 5 runs that really ran their steps each stayed under 2 s CPU

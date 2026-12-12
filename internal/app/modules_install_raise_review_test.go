@@ -117,7 +117,7 @@ func TestInstallRaiseDoesNotPublishUnpushedParent(t *testing.T) {
 		t.Fatalf("install: %v", err)
 	}
 	revision := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
-	for _, want := range []string{"raised modules on branch main", revision, "trunk has unpublished commits besides the raise", "commit/merge/release"} {
+	for _, want := range []string{"raised modules on branch main", revision, "local trunk has commits absent from URL", "git push"} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Fatalf("warning %q missing %q", stderr.String(), want)
 		}
@@ -193,7 +193,6 @@ func TestInstallRaiseWarnsForTrunkBranchResolutionFailures(t *testing.T) {
 		{name: "trunk branch resolution error", setup: func(t *testing.T, root string, _ *config.Config) {
 			gittest.Run(t, root, "symbolic-ref", "refs/remotes/origin/main", "refs/remotes/origin/missing")
 		}, branch: "main", want: "could not resolve trunk branch"},
-		{name: "branch mismatch", setup: func(*testing.T, string, *config.Config) {}, branch: "feature", want: "could not be confirmed as trunk"},
 		{name: "push remotes resolution error", setup: func(_ *testing.T, _ string, cfg *config.Config) { cfg.Push.Remotes = []string{"missing"} }, branch: "main", want: "could not resolve push remotes"},
 		{name: "no push remotes", setup: func(t *testing.T, root string, _ *config.Config) { gittest.Run(t, root, "remote", "remove", "origin") }, branch: "main", want: "no push remotes are configured"},
 	} {
@@ -217,4 +216,266 @@ func TestInstallRaiseWarnsForTrunkBranchResolutionFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInstallRaiseR3MultiPushURLOneBehind(t *testing.T) {
+	root, remote, _ := installRaiseProject(t, "none", "[]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	missingURL := installRaiseBareRemote(t)
+	gittest.Run(t, root, "remote", "set-url", "--add", "--push", "origin", remote)
+	gittest.Run(t, root, "remote", "set-url", "--add", "--push", "origin", missingURL)
+	before := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main"))
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Run(context.Background(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	for _, want := range []string{missingURL, "has no branch refs/heads/main"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("warning %q missing %q", stderr.String(), want)
+		}
+	}
+	if got := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); got != before {
+		t.Fatalf("pushed to first URL although second URL had no branch: %s", got)
+	}
+	if _, err := exec.Command("git", "--git-dir", missingURL, "show-ref", "--verify", "refs/heads/main").Output(); err == nil {
+		t.Fatal("pushed to URL without the parent branch")
+	}
+}
+
+func TestInstallRaiseR3MultiPushURLBothOnParent(t *testing.T) {
+	root, remote, _ := installRaiseProject(t, "none", "[]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	mirror := installRaiseBareRemote(t)
+	gittest.Run(t, root, "push", "-q", mirror, "main")
+	gittest.Run(t, root, "remote", "set-url", "--add", "--push", "origin", remote)
+	gittest.Run(t, root, "remote", "set-url", "--add", "--push", "origin", mirror)
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Run(context.Background(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v\n%s", err, stderr.String())
+	}
+	head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	for _, url := range []string{remote, mirror} {
+		if got := strings.TrimSpace(gittest.Run(t, url, "rev-parse", "refs/heads/main")); got != head {
+			t.Fatalf("%s at %s, want raised revision %s", url, got, head)
+		}
+	}
+}
+
+func TestInstallRaiseR3UnreachablePushURL(t *testing.T) {
+	root, remote, _ := installRaiseProject(t, "none", "[]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	unreachable := filepath.Join(t.TempDir(), "unreachable.git")
+	gittest.Run(t, root, "remote", "set-url", "--push", "origin", unreachable)
+	before := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main"))
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Run(context.Background(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	for _, want := range []string{"could not check branch main at URL " + unreachable, "raised modules on branch main"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("warning %q missing %q", stderr.String(), want)
+		}
+	}
+	if strings.Contains(stderr.String(), "push failed") {
+		t.Fatalf("continued to push after ls-remote failed: %s", stderr.String())
+	}
+	if got := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); got != before {
+		t.Fatalf("unexpected push to fetch URL: %s", got)
+	}
+}
+
+func TestInstallRaiseMatchesFullRemoteRefName(t *testing.T) {
+	root, remote, _ := installRaiseProject(t, "none", "[]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	clone := filepath.Join(t.TempDir(), "other")
+	gittest.Run(t, filepath.Dir(clone), "clone", "-q", remote, clone)
+	gittest.Run(t, clone, "-c", "user.email=other@example.com", "-c", "user.name=Other", "commit", "-q", "--allow-empty", "-m", "lookalike branch")
+	gittest.Run(t, clone, "push", "-q", "origin", "HEAD:refs/heads/a/refs/heads/main")
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Run(context.Background(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v\n%s", err, stderr.String())
+	}
+	want := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	if got := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); got != want {
+		t.Fatalf("main has %s, want raised revision %s; warning: %s", got, want, stderr.String())
+	}
+}
+
+func TestInstallRaisePushesAllConfiguredRemotes(t *testing.T) {
+	root, origin, _ := installRaiseProject(t, "none", "[]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	second := installRaiseBareRemote(t)
+	configPath := filepath.Join(root, ".graft.yaml")
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, append(data, []byte("\npush: {remotes: [origin, second]}\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", ".graft.yaml")
+	gittest.Run(t, root, "commit", "-q", "-m", "configure two push remotes")
+	gittest.Run(t, root, "push", "-q", "origin", "main")
+	gittest.Run(t, root, "remote", "add", "second", second)
+	gittest.Run(t, root, "push", "-q", "second", "main")
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Run(context.Background(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v\n%s", err, stderr.String())
+	}
+	head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	for _, url := range []string{origin, second} {
+		if got := strings.TrimSpace(gittest.Run(t, url, "rev-parse", "refs/heads/main")); got != head {
+			t.Fatalf("%s at %s, want raised revision %s", url, got, head)
+		}
+	}
+}
+
+func TestInstallRaiseChecksEveryConfiguredRemoteBeforePushing(t *testing.T) {
+	root, origin, _ := installRaiseProject(t, "none", "[]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	second := installRaiseBareRemote(t)
+	configPath := filepath.Join(root, ".graft.yaml")
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, append(data, []byte("\npush: {remotes: [origin, second]}\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", ".graft.yaml")
+	gittest.Run(t, root, "commit", "-q", "-m", "configure two push remotes")
+	gittest.Run(t, root, "push", "-q", "origin", "main")
+	gittest.Run(t, root, "remote", "add", "second", second)
+	before := strings.TrimSpace(gittest.Run(t, origin, "rev-parse", "refs/heads/main"))
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Run(context.Background(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v\n%s", err, stderr.String())
+	}
+	for _, want := range []string{second, "has no branch refs/heads/main"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("warning %q missing %q", stderr.String(), want)
+		}
+	}
+	if got := strings.TrimSpace(gittest.Run(t, origin, "rev-parse", "refs/heads/main")); got != before {
+		t.Fatalf("pushed to first remote although second remote was behind: %s", got)
+	}
+	if _, err := exec.Command("git", "--git-dir", second, "show-ref", "--verify", "refs/heads/main").Output(); err == nil {
+		t.Fatal("pushed to second remote without its parent branch")
+	}
+}
+
+func TestInstallRaisePushesRaisedRevisionInsteadOfHEAD(t *testing.T) {
+	root, remote, _ := installRaiseProject(t, "none", "[]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	parent := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	gittest.Run(t, root, "commit", "-q", "--allow-empty", "-m", "raised revision")
+	revision := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	gittest.Run(t, root, "checkout", "-q", "--detach", parent)
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
+	repo, cfg, err := app.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.pushRaisedInstallTrunk(repo, cfg, revision, "main")
+	if got := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); got != revision {
+		t.Fatalf("remote has %s, want requested raised revision %s", got, revision)
+	}
+	if got := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD")); got != parent {
+		t.Fatalf("test HEAD moved unexpectedly: %s, want %s", got, parent)
+	}
+}
+
+func TestInstallRaiseWarnsWhenRaisedParentCannotResolve(t *testing.T) {
+	root, _, _ := installRaiseProject(t, "none", "[]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
+	repo, cfg, err := app.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	app.Stderr = &stderr
+	app.pushRaisedInstallTrunk(repo, cfg, strings.Repeat("f", 40), "main")
+	for _, want := range []string{"raised modules on branch main", "could not resolve the raise parent"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("warning %q missing %q", stderr.String(), want)
+		}
+	}
+}
+
+func TestInstallRaiseWarnsWhenPushURLResolutionFails(t *testing.T) {
+	root, remote, _ := installRaiseProject(t, "none", "[]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	gittest.Run(t, root, "commit", "-q", "--allow-empty", "-m", "raised revision")
+	revision := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
+	repo, cfg, err := app.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	wrapper := filepath.Join(bin, "git")
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = remote ] && [ \"$2\" = get-url ]; then\n  %q -C %q config --file %q --remove-section remote.origin\nfi\nexec %q \"$@\"\n", gitPath, root, filepath.Join(root, ".git", "config"), gitPath)
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stderr bytes.Buffer
+	app.Stderr = &stderr
+	app.pushRaisedInstallTrunk(repo, cfg, revision, "main")
+	for _, want := range []string{"raised modules on branch main", "could not resolve push URLs for origin"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("warning %q missing %q", stderr.String(), want)
+		}
+	}
+	if got := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); got != strings.TrimSpace(gittest.Run(t, root, "rev-parse", revision+"^1")) {
+		t.Fatalf("remote moved despite unresolved push URL: %s", got)
+	}
+}
+
+func TestInstallRaiseOnFeatureBranchDoesNotWarnTrunkMayBeAhead(t *testing.T) {
+	root, _, _ := installRaiseProject(t, "none", "[]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	gittest.Run(t, root, "checkout", "-q", "-b", "feature")
+	gittest.Run(t, root, "push", "-q", "-u", "origin", "feature")
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Run(context.Background(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v\n%s", err, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "trunk may be ahead of remote") || strings.Contains(stderr.String(), "could not be confirmed as trunk") {
+		t.Fatalf("feature install emitted a false trunk warning: %s", stderr.String())
+	}
+}
+
+func TestInstallRaiseWarnsWhenRemoteIsAhead(t *testing.T) {
+	root, remote, _ := installRaiseProject(t, "none", "[]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	clone := filepath.Join(t.TempDir(), "other")
+	gittest.Run(t, filepath.Dir(clone), "clone", "-q", remote, clone)
+	gittest.Run(t, clone, "-c", "user.email=other@example.com", "-c", "user.name=Other", "commit", "-q", "--allow-empty", "-m", "remote advance")
+	gittest.Run(t, clone, "push", "-q", "origin", "main")
+	remoteHead := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main"))
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Run(context.Background(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	for _, want := range []string{"remote URL " + remote + " is ahead at " + remoteHead, "Fetch and reconcile"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Fatalf("warning %q missing %q", stderr.String(), want)
+		}
+	}
+	if got := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); got != remoteHead {
+		t.Fatalf("remote moved from its concurrent commit %s to %s", remoteHead, got)
+	}
+}
+
+func installRaiseBareRemote(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "remote.git")
+	gittest.Run(t, filepath.Dir(path), "init", "-q", "--bare", path)
+	return path
 }

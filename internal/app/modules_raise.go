@@ -32,7 +32,6 @@ func (a *App) raiseModulesBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *
 				fmt.Fprintf(a.Stderr, "graft: warning: modules raised on branch %s at %s, but releasing the lock failed: %v\n", branch, revision, err)
 				return revision, branch, nil
 			}
-			fmt.Fprintf(a.Stderr, "graft: warning: modules raised on branch %s at %s, but finalizing the raise failed: %v\n", branch, revision, err)
 			return revision, branch, err
 		}
 		fmt.Fprintf(a.Stderr, "graft: modules not raised: %v\n", err)
