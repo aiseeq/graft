@@ -325,6 +325,77 @@ func TestRemoteHeavyHostAdmissionWaitIsInStepAndTaskStats(t *testing.T) {
 	}
 }
 
+func TestRemoteHeavyPCQueueTimeoutWaitIsInStepAndTaskStats(t *testing.T) {
+	f, statsFile, state := remoteWaitRepo(t, "", "")
+	marker := filepath.Join(state, "refused")
+	writeFile(t, filepath.Join(state, "run.sh"),
+		"if [ ! -e "+yamlQuote(marker)+" ]; then\n"+
+			"  touch "+yamlQuote(marker)+"\n"+
+			"  sleep 0.6\n"+
+			"  echo 'graft: sent: ждёт очереди PC 1 с; очередь PC дольше 500ms' >&2\n"+
+			"  exit 125\n"+
+			"fi\n"+
+			"exec \"$@\"\n")
+	loaded(t, state)
+	runUntilMachineWait(t, f, state, "sent")
+	var remoteStep, task statsLine
+	for _, rec := range readStats(t, statsFile) {
+		if rec.Kind == "step" && rec.Task == "sent" && rec.Host == "pc" {
+			remoteStep = rec
+		}
+		if rec.Kind == "task" && rec.Task == "sent" {
+			task = rec
+		}
+	}
+	for name, rec := range map[string]statsLine{"remote step": remoteStep, "task": task} {
+		if rec.Task == "" {
+			t.Fatalf("%s stats were not recorded", name)
+		}
+		if rec.WaitS < 0.5 || rec.WaitWhy["host"] < 0.5 {
+			t.Errorf("%s missed PC queue wait: wall=%.3fs wait=%.3fs why=%v; want >=0.5s", name, rec.WallS, rec.WaitS, rec.WaitWhy)
+		}
+		if own := rec.WallS - rec.WaitS; own > 0.35 {
+			t.Errorf("%s counts PC queue time as work: wall=%.3fs wait=%.3fs own=%.3fs", name, rec.WallS, rec.WaitS, own)
+		}
+	}
+}
+
+func TestRemoteHeavyOther125FailureRemainsWork(t *testing.T) {
+	f, statsFile, state := remoteWaitRepo(t, "", "")
+	marker := filepath.Join(state, "refused")
+	writeFile(t, filepath.Join(state, "run.sh"),
+		"if [ ! -e "+yamlQuote(marker)+" ]; then\n"+
+			"  touch "+yamlQuote(marker)+"\n"+
+			"  sleep 0.6\n"+
+			"  echo 'worker: connection to pc lost' >&2\n"+
+			"  exit 125\n"+
+			"fi\n"+
+			"exec \"$@\"\n")
+	loaded(t, state)
+	runUntilMachineWait(t, f, state, "sent")
+	var remoteStep, task statsLine
+	for _, rec := range readStats(t, statsFile) {
+		if rec.Kind == "step" && rec.Task == "sent" && rec.Host == "pc" {
+			remoteStep = rec
+		}
+		if rec.Kind == "task" && rec.Task == "sent" {
+			task = rec
+		}
+	}
+	if remoteStep.Task == "" || remoteStep.WallS < 0.5 {
+		t.Fatalf("remote failed attempt was not recorded as work: %+v", remoteStep)
+	}
+	if remoteStep.WaitS != 0 || remoteStep.WaitWhy["host"] != 0 {
+		t.Errorf("non-queue exit 125 was counted as host wait: %+v", remoteStep)
+	}
+	if task.Task == "" {
+		t.Fatal("task stats were not recorded")
+	}
+	if task.WaitWhy["host"] != 0 {
+		t.Errorf("non-queue exit 125 was counted as task host wait: %+v", task)
+	}
+}
+
 func TestRemoteHeavyWithoutHostAdmissionNoticeHasNoHostWait(t *testing.T) {
 	f, statsFile, state := remoteWaitRepo(t, "", "")
 	loaded(t, state)

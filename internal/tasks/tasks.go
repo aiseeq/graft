@@ -4867,7 +4867,11 @@ func (r *Runner) measureWithReason(ctx context.Context, cmd *exec.Cmd, source st
 	if remoteStderr != nil {
 		// The host's wait is part of the step's wall time: a line claiming
 		// more counts no more than that.
-		if waited := min(remoteAdmissionWait(remoteStderr.String()), use.Wall); waited > 0 {
+		waited := remoteAdmissionWait(remoteStderr.String())
+		if remotePCQueueTimeout(remoteStderr.String()) {
+			waited = use.Wall
+		}
+		if waited = min(waited, use.Wall); waited > 0 {
 			use.Wait += waited
 			if use.WaitWhy == nil {
 				use.WaitWhy = map[string]time.Duration{}
@@ -6138,6 +6142,27 @@ func remoteAdmissionWait(stderr string) time.Duration {
 		}
 	}
 	return 0
+}
+
+// remotePCQueueTimeout recognizes the worker's explicit queue timeout reason.
+// Exit status 125 alone also covers failures after work has started.
+func remotePCQueueTimeout(stderr string) bool {
+	const marker = "очередь PC дольше "
+	for line := range strings.SplitSeq(stderr, "\n") {
+		_, rest, ok := strings.Cut(line, marker)
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(rest)
+		if len(fields) == 0 {
+			continue
+		}
+		value := strings.TrimRight(fields[0], ",;:.)]")
+		if _, err := time.ParseDuration(value); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Waited adds a wait before steps (the load, a lock, a confirmation) to
