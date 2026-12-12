@@ -2905,7 +2905,7 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	// A local heavy parent admits before its dependencies run. Its heavy
 	// dependencies then share this admission instead of taking another ticket.
 	var leaveParent func() error
-	if (t.Heavy || r.ForceHeavyTask == name) && len(t.Deps) > 0 && r.remoteHeavy == nil && !r.gateSplit && !r.LightByHistory[name] {
+	if (t.Heavy || r.ForceHeavyTask == name) && len(t.Deps) > 0 && !(t.Remote != nil && *t.Remote) && r.remoteHeavy == nil && !r.gateSplit && !r.LightByHistory[name] {
 		leaveParent, err = r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
 		if err != nil {
 			return err
