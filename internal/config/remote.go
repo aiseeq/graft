@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // RemoteHeavy sends the steps of heavy tasks and graft exec --heavy to
@@ -75,6 +76,8 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 		return errors.New("remote_heavy.run: the command that runs a step on the host")
 	case r.RunGit != nil && (len(r.RunGit) == 0 || r.RunGit[0] == ""):
 		return errors.New("remote_heavy.run_git: a command that runs a step with Git metadata on the host")
+	case r.RunGit != nil && commandNamesRoot(r.Run) != commandNamesRoot(r.RunGit):
+		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {root} or both omit it")
 	case r.RunGit != nil && r.Git:
 		return errors.New("remote_heavy.run_git cannot be used with remote_heavy.git: true")
 	case r.Load != nil && (len(r.Load) == 0 || r.Load[0] == ""):
@@ -87,6 +90,15 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 		return fmt.Errorf("remote_heavy.broken_exit: %d is not an exit code", r.BrokenExit)
 	}
 	return nil
+}
+
+func commandNamesRoot(command []string) bool {
+	for _, arg := range command {
+		if strings.Contains(arg, RootPlaceholder) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Config) validateRemoteHeavy() error {

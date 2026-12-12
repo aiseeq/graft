@@ -80,29 +80,6 @@ func TestReviewRetryStats(t *testing.T) {
 	}
 }
 
-func TestReviewGitEnvFalsePositives(t *testing.T) {
-	r := &Runner{remoteHeavy: &config.RemoteHeavy{RunGit: []string{"git-transport"}}}
-	for _, source := range []string{`echo ' GIT_DIR=/tmp/example'`, `echo ok # GIT_DIR=/tmp/example`, `echo " GIT_DIR=/tmp/example"`, `printf '%s' ' GIT_CONFIG_COUNT=0'`} {
-		if r.shouldRunGit([]string{"sh", "-c", source}, nil) {
-			t.Errorf("non-assignment selected run_git: %s", source)
-		}
-	}
-}
-
-func TestReviewGitEnvAssignmentsSelectRunGit(t *testing.T) {
-	r := &Runner{remoteHeavy: &config.RemoteHeavy{RunGit: []string{"git-transport"}}}
-	for _, argv := range [][]string{
-		{"sh", "-c", `GIT_DIR=/tmp/example cmd`},
-		{"sh", "-c", `export GIT_DIR='/tmp/example'; cmd`},
-		{"sh", "-c", `env GIT_DIR=/tmp/example cmd`},
-		{"env", "GIT_DIR=/tmp/example", "cmd"},
-	} {
-		if !r.shouldRunGit(argv, nil) {
-			t.Errorf("Git environment assignment did not select run_git: %q", argv)
-		}
-	}
-}
-
 func TestReviewRetryPreservesEarlierFailure(t *testing.T) {
 	r := &Runner{remoteHeavy: &config.RemoteHeavy{RunGit: []string{"x"}}, Stderr: io.Discard, frames: []*frame{{exit: 42, reason: "earlier failed step"}, {exit: 128, reason: "missing repo"}}, hostWrote: hostWrote{why: WhyHostGit + "status"}}
 	prior := r.snapshotFrameResults()

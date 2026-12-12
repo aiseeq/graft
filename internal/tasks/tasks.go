@@ -1710,16 +1710,14 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	rec := r.recordForFrame(stats.KindStep, inner)
 	rec.Step, rec.Exit, rec.Reason = stats.StepText(source), code, reason
 	rec.Host, rec.Here, rec.Heavy = r.hostOf(inner), stepHere, heavy
-	if rememberedHostReason(stepHere) {
+	if rememberedHostReason(stepHere) || r.retryingHostGit {
 		rec.HostWroteKey = inner.hostWroteKey
 	}
 	if strings.HasPrefix(stepHere, WhyHostGit) && !r.hostGitMemoryUsed[inner.hostWroteKey] {
 		rec.HostGitRule = hostGitRule
 	}
-	if r.retryingHostGit && stepHost != "" {
-		rec.Host = ""
-		rec.Here = WhyHostGit + "retry used Git metadata"
-		rec.HostWroteKey, rec.HostGitRule = inner.hostWroteKey, hostGitRule
+	if r.retryingHostGit {
+		rec.HostGitRule = hostGitRule
 	}
 	rec.Builtin, rec.BuiltinCostKnown = isBuiltin, builtinCostKnown
 	r.write(rec, use, r.frames[0].task)

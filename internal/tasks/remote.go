@@ -25,13 +25,12 @@ import (
 )
 
 var gitWord = regexp.MustCompile(`(?i)\bgit\b`)
-var gitEnvAssignment = regexp.MustCompile(`(?i)^GIT_[A-Z0-9_]*=`)
 
 func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
 	if r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0 || r.hostHasGit() {
 		return false
 	}
-	if r.retryingHostGit || gitWord.MatchString(strings.Join(argv, " ")) || shellHasGitEnvAssignment(argv) || shellGit.MatchString(strings.Join(argv, " ")) {
+	if r.retryingHostGit || gitWord.MatchString(strings.Join(argv, " ")) || shellGit.MatchString(strings.Join(argv, " ")) {
 		return true
 	}
 	step := config.Step{Argv: argv, Source: strings.Join(argv, " ")}
@@ -48,105 +47,6 @@ func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
 	}
 	legacy := r.stepTextHostWroteMemoryKey(legacyStep, r.hostWroteTaskName(t))
 	return r.hostGitMemory[key] != "" || r.hostGitMemory[legacy] != ""
-}
-
-// shellHasGitEnvAssignment recognizes assignment words in shell syntax while
-// ignoring quoted strings and comments. It also handles env's assignment
-// prefix when the command is invoked directly.
-func shellHasGitEnvAssignment(argv []string) bool {
-	for i, arg := range argv {
-		if shellName(arg) && i+2 < len(argv) && argv[i+1] == "-c" {
-			for _, word := range shellWords(argv[i+2]) {
-				if gitEnvAssignment.MatchString(word) {
-					return true
-				}
-			}
-		}
-	}
-	if len(argv) > 0 && filepath.Base(argv[0]) == "env" {
-		for _, arg := range argv[1:] {
-			if gitEnvAssignment.MatchString(arg) {
-				return true
-			}
-			if arg == "--" {
-				break
-			}
-			if !strings.HasPrefix(arg, "-") {
-				break
-			}
-		}
-	}
-	return false
-}
-
-func shellName(arg string) bool {
-	return slices.Contains(shells, filepath.Base(arg))
-}
-
-func shellWords(source string) []string {
-	var words []string
-	var word strings.Builder
-	quote := byte(0)
-	escaped, active := false, false
-	flush := func() {
-		if active {
-			words = append(words, word.String())
-			word.Reset()
-			active = false
-		}
-	}
-	for i := 0; i < len(source); i++ {
-		c := source[i]
-		if escaped {
-			word.WriteByte(c)
-			escaped, active = false, true
-			continue
-		}
-		if quote == '\'' {
-			if c == '\'' {
-				word.WriteByte(c)
-				quote = 0
-			} else {
-				word.WriteByte(c)
-			}
-			active = true
-			continue
-		}
-		if quote == '"' {
-			switch c {
-			case '"':
-				word.WriteByte(c)
-				quote = 0
-			case '\\':
-				escaped = true
-			default:
-				word.WriteByte(c)
-			}
-			active = true
-			continue
-		}
-		if c == '#' && !active {
-			for i < len(source) && source[i] != '\n' {
-				i++
-			}
-			flush()
-			continue
-		}
-		switch c {
-		case '\'', '"':
-			word.WriteByte(c)
-			quote, active = c, true
-		case '\\':
-			escaped, active = true, true
-		case ' ', '\t', '\r', '\n', ';', '|', '&', '(', ')', '<', '>':
-			flush()
-		default:
-			word.WriteByte(c)
-			active = true
-		}
-	}
-	flush()
-	return words
 }
 
 // HeavyEnv set to "local" keeps this graft's heavy work here unless its

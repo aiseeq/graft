@@ -98,7 +98,7 @@ func TestExecHeavySelectsRunGitByText(t *testing.T) {
 	}{
 		{"echo git", "run_git"},
 		{"echo .git/index", "run_git"},
-		{"GIT_DIR=elsewhere sh -c 'echo clean'", "run_git"},
+		{"printf plain text", "run"},
 		{"echo digit glint gitleaks .github", "run"},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
@@ -232,8 +232,8 @@ func TestExecHeavyHostGitMarkerRetriesOnRunGitAndRemembers(t *testing.T) {
 	if actual[0].Host == "" || actual[0].Here != "" {
 		t.Errorf("first attempt placement = host %q here %q; want host only", actual[0].Host, actual[0].Here)
 	}
-	if actual[1].Host != "" || !strings.HasPrefix(actual[1].Here, WhyHostGit) {
-		t.Errorf("retry placement = host %q here %q; want Here with Git retry reason", actual[1].Host, actual[1].Here)
+	if actual[1].Host != "hostA" || actual[1].Here != "" || actual[1].WallS <= 0 {
+		t.Errorf("retry placement = host %q here %q wall=%v; want host with its time", actual[1].Host, actual[1].Here, actual[1].WallS)
 	}
 	if actual[2].Host == "" || actual[2].Here != "" {
 		t.Errorf("remembered placement = host %q here %q; want run_git on host", actual[2].Host, actual[2].Here)

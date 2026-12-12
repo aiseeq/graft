@@ -627,7 +627,7 @@ func (r *Runner) loadHostWroteMemory() {
 		// unfilled source, and older records fall back to their recorded text.
 		for i := range records {
 			rec := &records[i]
-			if rec.Kind != stats.KindStep || !rememberedHostReason(rec.Here) {
+			if rec.Kind != stats.KindStep || (!rememberedHostReason(rec.Here) && rec.HostGitRule != hostGitRule) {
 				continue
 			}
 			key := rec.HostWroteKey
@@ -640,7 +640,11 @@ func (r *Runner) loadHostWroteMemory() {
 			if strings.HasPrefix(rec.Here, WhyHostWrote) {
 				r.hostWroteMemory[key] = rec.Here
 			} else if rec.HostGitRule == hostGitRule && !rec.Time.IsZero() && time.Since(rec.Time) <= stats.Retention {
-				r.hostGitMemory[key] = rec.Here
+				why := rec.Here
+				if !strings.HasPrefix(why, WhyHostGit) {
+					why = WhyHostGit + "retry used Git metadata"
+				}
+				r.hostGitMemory[key] = why
 			}
 		}
 	}

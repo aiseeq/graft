@@ -40,6 +40,18 @@ func TestParseRemoteHeavyRunGit(t *testing.T) {
 	}
 }
 
+func TestReview3RunGitWithoutRootMustNotEscapeGuard(t *testing.T) {
+	for _, data := range []string{
+		`remote_heavy: {host: pc, up: [a], run: [b, "{root}"], run_git: [c]}` + "\n",
+		`remote_heavy: {host: pc, up: [a], run: [b], run_git: [c, "{root}"]}` + "\n",
+	} {
+		_, err := Parse([]byte(minimal + data))
+		if err == nil || !strings.Contains(err.Error(), "remote_heavy.run and remote_heavy.run_git must both name {root} or both omit it") {
+			t.Errorf("Parse(%q) error = %v", data, err)
+		}
+	}
+}
+
 func TestParseRemoteHeavyErrors(t *testing.T) {
 	cases := map[string]struct{ data, want string }{
 		"empty load":       {"remote_heavy: {host: pc, up: [a], run: [b], load: []}\n", "remote_heavy.load"},
