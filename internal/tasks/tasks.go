@@ -93,6 +93,8 @@ type gateHistory struct {
 	loaded  bool
 }
 
+type waitObserverKey struct{}
+
 // Runner runs tasks of one project.
 type Runner struct {
 	// HeavyHistoryPath and HeavyHistoryKeyPrefix select this machine's
@@ -261,6 +263,9 @@ type Runner struct {
 	// frames are the tasks running now, outermost first; every process a
 	// step runs counts in all of them.
 	frames []*frame
+	// waitObserver forwards waits from a nested runner whose work is part of
+	// one of this runner's task steps.
+	waitObserver func(stats.WaitSpan)
 	// failureHistory is read once from the newest journal tail when a task
 	// fails; nested failed frames share that snapshot.
 	failureHistory       []stats.Record
@@ -312,6 +317,7 @@ type frame struct {
 	// hostWroteKey is the unfilled source key for the running step.
 	hostWroteKey string
 	ctx          context.Context
+	waitObserver func(stats.WaitSpan)
 	// in is the task or unit it runs in; "" for the outermost.
 	in      string
 	start   time.Time
@@ -1929,6 +1935,11 @@ func (r *Runner) GateUsedTaskCache() bool {
 // GateWithAdvisory runs the configured gate in order, reporting failures of
 // steps selected by advisory.
 func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) bool, onAdvisory func(string, error)) (err error) {
+	previousWaitObserver := r.waitObserver
+	if observer := waitObserverFrom(ctx); observer != nil {
+		r.waitObserver = observer
+	}
+	defer func() { r.waitObserver = previousWaitObserver }()
 	steps, err := r.gateSteps(ctx)
 	if err != nil {
 		return err
@@ -3019,7 +3030,7 @@ func (r *Runner) runInstallGate(ctx context.Context) error {
 	r.installGateMu.Unlock()
 	resultKey, resultHead := key, head
 	if r.snapshotHead == "" && r.InstallGate != nil {
-		err = r.InstallGate(ctx)
+		err = r.InstallGate(r.installGateContext(ctx))
 		r.installGateMu.Lock()
 		if r.installGateKey != "" {
 			resultKey, resultHead = r.installGateKey, r.installGateHead
@@ -5094,7 +5105,7 @@ func (c *tailCapture) hasOutput() bool {
 
 // begin opens the stats frame of a task.
 func (r *Runner) begin(ctx context.Context, task string) *frame {
-	f := &frame{task: task, ctx: ctx, start: time.Now()}
+	f := &frame{task: task, ctx: ctx, start: time.Now(), waitObserver: waitObserverFrom(ctx)}
 	if task == ExecTask && r.ExecLocalWarning {
 		f.mark = "--local with remote_heavy"
 	}
@@ -6179,14 +6190,39 @@ func (r *Runner) Waited(why string, d time.Duration) {
 
 func (r *Runner) waitedBetween(why string, start, end time.Time) {
 	d := end.Sub(start)
+	span := stats.NewWaitSpan(start, end, why)
 	for _, f := range r.frames {
 		f.use.Wait += d
-		f.use.WaitSpans = append(f.use.WaitSpans, stats.NewWaitSpan(start, end, why))
+		f.use.WaitSpans = append(f.use.WaitSpans, span)
 		if f.use.WaitWhy == nil {
 			f.use.WaitWhy = map[string]time.Duration{}
 		}
 		f.use.WaitWhy[why] += d
 	}
+	observer := r.waitObserver
+	for i := len(r.frames) - 1; i >= 0; i-- {
+		if r.frames[i].waitObserver != nil {
+			observer = r.frames[i].waitObserver
+			break
+		}
+	}
+	if observer != nil {
+		observer(span)
+	}
+}
+
+func waitObserverFrom(ctx context.Context) func(stats.WaitSpan) {
+	if ctx == nil {
+		return nil
+	}
+	observer, _ := ctx.Value(waitObserverKey{}).(func(stats.WaitSpan))
+	return observer
+}
+
+func (r *Runner) installGateContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, waitObserverKey{}, func(span stats.WaitSpan) {
+		r.waitedBetween(span.Why, span.Start, span.End)
+	})
 }
 
 // waitedFor adds the waits of a heavy task's admission.
