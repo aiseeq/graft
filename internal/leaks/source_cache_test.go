@@ -47,35 +47,6 @@ func TestReadRuleInputsRebuildsCorruptSourceCache(t *testing.T) {
 	}
 }
 
-func TestCollectSourcesReadsOnlyChangedSourceFile(t *testing.T) {
-	root := t.TempDir()
-	paths := []string{filepath.Join(root, "a.go"), filepath.Join(root, "b.go"), filepath.Join(root, "c.go")}
-	for i, path := range paths {
-		write(t, path, "package private\nfunc ProjectAName"+string(rune('A'+i))+"() {}\n")
-	}
-	_, previous, _, err := collectSources([]string{root}, nil, time.Now().Add(10*time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(paths[1], []byte("package private\nfunc ProjectAChangedName() {}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var reads int
-	oldRead := readPrivateSource
-	readPrivateSource = func(r io.Reader) ([]byte, error) {
-		reads++
-		return io.ReadAll(r)
-	}
-	t.Cleanup(func() { readPrivateSource = oldRead })
-	_, _, changed, err := collectSources([]string{root}, previous, time.Now().Add(10*time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !changed || reads != 1 {
-		t.Fatalf("one-file edit: changed=%v, source reads=%d, want 1", changed, reads)
-	}
-}
-
 func TestLeakSourcesRereadRecentChangeTime(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "names.go")

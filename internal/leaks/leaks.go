@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 )
@@ -229,12 +228,13 @@ func (r *Rules) Modules() []string { return r.modules }
 // private project's own, and a private SendResponse is the public
 // sendResponse exported.
 func (r *Rules) DropCommon(c *Corpus) {
-	folded := c.foldedWords
-	if folded == nil {
-		folded = makeFoldedWords(c.words)
-	}
+	byLower := map[string][]string{}
 	for name := range r.names {
-		if _, found := slices.BinarySearch(folded, strings.ToLower(name)); found {
+		lower := strings.ToLower(name)
+		byLower[lower] = append(byLower[lower], name)
+	}
+	for _, w := range c.words {
+		for _, name := range byLower[strings.ToLower(w)] {
 			delete(r.names, name)
 		}
 	}
