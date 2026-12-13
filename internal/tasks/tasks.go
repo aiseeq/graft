@@ -4902,18 +4902,17 @@ func (r *Runner) remoteStepLoad(ctx context.Context) (*remoteLoadWatch, bool) {
 	return watchRemoteLoad(ctx, r.remoteHeavy.Load), false
 }
 
-func (r *Runner) finishRemoteStepLoad(sample stats.Sample, watch *remoteLoadWatch, failed bool) stats.Sample {
+func finishRemoteStepLoad(sample stats.Sample, watch *remoteLoadWatch, failed bool) (stats.Sample, error) {
 	if watch != nil {
 		remote := watch.stopAndSample()
 		sample.LoadStart, sample.LoadMax, sample.LoadKnown = remote.LoadStart, remote.LoadMax, remote.LoadKnown
-		if remote.LoadErr != nil {
-			r.warnRemoteLoad(remote.LoadErr)
-		}
 		sample.LoadErr = nil
-	} else if failed {
+		return sample, remote.LoadErr
+	}
+	if failed {
 		sample.LoadKnown, sample.LoadErr = false, nil
 	}
-	return sample
+	return sample, nil
 }
 
 // measureWithCapture is measure; with capture the step's output also goes to
@@ -4940,7 +4939,10 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	if len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
 		remoteStderr = nil
 	}
-	output := stepOutput{independent: owner != nil, notices: stepLog{dst: r.notices}}
+	output := stepOutput{
+		independent: owner != nil, unframed: len(r.frames) == 0,
+		notices: stepLog{dst: r.notices}, warnings: r.Stderr,
+	}
 	err := output.prepare(cmd, wantStderr, wantStdout, r.hostLists[cmd], remoteStderr)
 	if err != nil {
 		return stats.Usage{}, err
@@ -4960,6 +4962,7 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	watch := stats.WatchProcess(cmd.Process.Pid)
 	remoteLoad, remoteLoadFailed := r.remoteStepLoad(ctx)
 	err = cmd.Wait()
+	wall := time.Since(start)
 	if owner != nil && owner.releaseAdmission != nil {
 		// leave returns the memoized result to Exec and reports diagnostics
 		// only once output has drained, even on a failed command.
@@ -4969,19 +4972,25 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	if output.piped && errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
 		err = nil
 	}
-	stopNotice()
-	if outputErr := output.finish(); outputErr != nil {
-		err = errors.Join(err, outputErr)
-	}
-	seen := r.finishRemoteStepLoad(watch.Stop(), remoteLoad, remoteLoadFailed)
+	// A descendant or a slow destination can keep the relay alive after
+	// exit. Stop sampling now, but wait for both streams before reporting.
+	seen, loadErr := finishRemoteStepLoad(watch.Stop(), remoteLoad, remoteLoadFailed)
 	memoryErr := r.memoryFailure(before, source)
+	stopNotice()
+	// Like Cmd.Wait, return a copy error only if the command succeeded.
+	if outputErr := output.finish(); err == nil {
+		err = outputErr
+	}
+	if loadErr != nil {
+		r.warnRemoteLoad(loadErr)
+	}
 	if memoryErr != nil {
 		err = errors.Join(err, memoryErr)
 	}
 	if len(r.frames) == 0 {
 		return stats.Usage{}, err
 	}
-	use := stats.FromProcess(cmd.ProcessState, time.Since(start))
+	use := stats.FromProcess(cmd.ProcessState, wall)
 	waits.addTo(&use, r.Stderr)
 	if remoteStderr != nil {
 		// The host's wait is part of the step's wall time: a line claiming
@@ -5142,12 +5151,14 @@ func stepFailureReason(sourceReason string, stderr, stdout *tailCapture, code in
 }
 
 // stepOutput groups the original destinations before adding any filters.
-// A shared destination gets one pipe unless stderr needs separate handling.
+// A common sink can share a pipe only when no consumer needs stream identity.
 type stepOutput struct {
 	independent, piped bool
+	unframed           bool
 	stdout, stderr     *tailCapture
 	host               *hostWrites
 	notices            stepLog
+	warnings           io.Writer
 	drains             []func() error
 }
 
@@ -5157,11 +5168,13 @@ func sameOutputWriter(a, b io.Writer) bool {
 
 func (o *stepOutput) prepare(cmd *exec.Cmd, wantStderr, wantStdout bool, host *hostWrites, remote *bytes.Buffer) error {
 	shared := sameOutputWriter(cmd.Stdout, cmd.Stderr)
-	merge := shared && host == nil && remote == nil
-	if shared && !merge {
-		// Keep stdout out of the host filter and remote transcript. The
-		// two pipes can race, so serialize writes as they reach the sink,
-		// using the notice lock too if it writes to the same sink.
+	// With no open frame measureCommand never reads a failure reason.
+	merge := shared && host == nil && remote == nil && (o.unframed || !wantStderr && !wantStdout)
+	_, file := cmd.Stdout.(*os.File)
+	if shared && !merge && !file {
+		// Join only at the sink, after keeping the two failure tails,
+		// host markers and remote transcript separate. Files already
+		// serialize writes and terminals must stay direct.
 		dst := &o.notices
 		if !sameOutputWriter(cmd.Stdout, dst.dst) {
 			dst = &stepLog{dst: cmd.Stdout}
@@ -5243,7 +5256,9 @@ func (o *stepOutput) finish() error {
 		err = errors.Join(err, drain())
 	}
 	if o.host != nil {
-		err = errors.Join(err, o.host.flush())
+		if flushErr := o.host.flush(); flushErr != nil && o.warnings != nil {
+			fmt.Fprintf(o.warnings, "graft: %v\n", flushErr)
+		}
 	}
 	return err
 }
