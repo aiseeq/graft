@@ -23,7 +23,7 @@ func TestReview2GateNestedWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := &Runner{Root: root, Repo: repo, Config: &config.Config{}, Stderr: io.Discard, Stdout: io.Discard, noRepoName: true, installGateRunMu: make(chan struct{}, 1)}
-	parent.InstallGate = func(ctx context.Context, _ *gitx.Repo) error {
+	parent.InstallGate = func(ctx context.Context) error {
 		child := NewRunner(root, &config.Config{Tasks: map[string]*config.Task{"child": {Run: []config.Step{{ServiceAction: "start"}}}}}, io.Discard, io.Discard)
 		defer child.Close()
 		child.Service = func(context.Context, string, string) error {

@@ -209,20 +209,9 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 		r.LightLimit = userconfig.DefaultLimits.Light
 	}
 	r.Repo, r.LockDir = repo, lockDir(repo)
-	r.InstallGate = func(ctx context.Context, gateRepo *gitx.Repo) error {
-		if gateRepo.Root != repo.Root {
-			gateRunner := a.runner(gateRepo, cfg)
-			base, _ := gateBase(gateRepo, cfg, "")
-			gateRunner.GateBase = base
-			defer gateRunner.Close()
-			return a.cachedGate(ctx, gateRepo, cfg, gateRunner, base, func() error {
-				if _, err := gateRunner.WaitGateRush(ctx); err != nil {
-					return err
-				}
-				return gateRunner.Gate(ctx)
-			})
-		}
-		revision, branch, err := a.raiseModulesBeforeGate(ctx, repo, cfg, false)
+	r.InstallGate = func(ctx context.Context) error {
+		var raised installRaiseGate
+		revision, branch, err := a.raiseModulesBeforeGate(ctx, repo, cfg, raiseOptions{installGate: &raised})
 		if err != nil && !errors.Is(err, errModulesNotRaised) {
 			return err
 		}
@@ -231,6 +220,14 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 		}
 		if err := r.MarkInstallGateHead(); err != nil {
 			return err
+		}
+		// Only the fast-forward to the checked commit can save this gate.
+		// A rejected raise, a later edit or a different base needs its own.
+		if revision != "" && raised.head == revision {
+			base, _ := gateBase(repo, cfg, "")
+			if installGateKey(ctx, r, base) == raised {
+				return nil
+			}
 		}
 		return a.Gate(ctx)
 	}
@@ -418,6 +415,12 @@ func (a *App) gateForMessage(ctx context.Context, repo *gitx.Repo, cfg *config.C
 	if baseNote != "" {
 		fmt.Fprintln(a.Stdout, baseNote)
 	}
+	defer r.Close()
+	// Merge supplies the old trunk as its base. All of its checks must
+	// run, even tasks that read the message indirectly.
+	if base != "" {
+		r.NoCache = true
+	}
 	r.Extra = map[string]string{tasks.MessageFileEnv: f.Name()}
 	var gateErr error
 	if frozen != nil {
@@ -432,12 +435,7 @@ func (a *App) gateForMessage(ctx context.Context, repo *gitx.Repo, cfg *config.C
 	} else if a.runCommitGate != nil {
 		gateErr = a.runCommitGate(ctx, repo, cfg, branch, message)
 	} else {
-		currentBase, _ := gateBase(repo, cfg, "")
-		if currentBase == r.GateBase {
-			gateErr = a.cachedGate(ctx, repo, cfg, r, r.GateBase, func() error { return r.Gate(ctx) })
-		} else {
-			gateErr = r.Gate(ctx)
-		}
+		gateErr = r.Gate(ctx)
 	}
 	if gateErr != nil {
 		return nil, nil, gateErr

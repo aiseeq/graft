@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/tasks"
@@ -100,7 +101,7 @@ func TestGatePassKeyChangesWithGoEnvironment(t *testing.T) {
 	}
 }
 
-func TestGatePassKeyIsStableAcrossCopies(t *testing.T) {
+func TestGatePassKeyIsScopedToCheckout(t *testing.T) {
 	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
 	if err := os.WriteFile(filepath.Join(repo.Root, "go.mod"), []byte("module example.test/pass\n\ngo 1.24\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -133,8 +134,8 @@ func TestGatePassKeyIsStableAcrossCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first != second {
-		t.Fatalf("same tree in separate copies has different gate pass keys: %s != %s", first, second)
+	if first == second {
+		t.Fatalf("separate copies share gate pass key %s", first)
 	}
 }
 
@@ -432,62 +433,79 @@ func TestGatePassAppGateContract(t *testing.T) {
 }
 
 func TestGatePassMergeGateIsReusedByGate(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	counter := filepath.Join(t.TempDir(), "runs")
-	configText := gatePassShellConfig("printf 'run\\n' >> '" + counter + "'")
-	a, repo := newGatePassAppFixture(t, configText)
-	cfg, err := config.Load(repo.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	branch, err := repo.Branch()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := a.gateForMessage(t.Context(), repo, cfg, branch, "synthetic merge", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.Gate(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if got := countGatePassRuns(t, counter); got != 1 {
-		t.Fatalf("gate command ran %d times after merge gate and gate", got)
+	for _, tc := range []struct {
+		name              string
+		sameBase, ignored bool
+	}{
+		{"same base", true, false},
+		{"different base", false, false},
+		{"ignored source", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			count := filepath.Join(t.TempDir(), "runs")
+			data := gatePassShellConfig("printf 'run\\n' >> '"+count+"'") +
+				fmt.Sprintf("tasks:\n  install:\n    run: [{install: source.txt, to: %q}]\n", t.TempDir())
+			a, repo := newGatePassAppFixture(t, data)
+			writeTestFile(t, filepath.Join(repo.Root, "go.mod"), "module example.test/merge\n\ngo 1.24\n")
+			gittest.Run(t, repo.Root, "add", "go.mod")
+			gittest.Run(t, repo.Root, "commit", "-m", "add module")
+			if tc.sameBase {
+				gittest.Run(t, repo.Root, "tag", "v1.0.0")
+			}
+			gittest.Run(t, repo.Root, "checkout", "-qb", "feature")
+			writeTestFile(t, filepath.Join(repo.Root, "source.txt"), "B\n")
+			gittest.Run(t, repo.Root, "commit", "-am", "feat: change source")
+			gittest.Run(t, repo.Root, "checkout", "-q", "main")
+			if tc.ignored {
+				writeTestFile(t, filepath.Join(repo.GitDir, "info/exclude"), "bad.go\n")
+				writeTestFile(t, filepath.Join(repo.Root, "bad.go"), "package main\n")
+			}
+			if err := a.Merge(t.Context(), MergeOptions{Branch: "feature"}); err != nil {
+				t.Fatalf("merge: %v\n%s", err, a.stderr.String())
+			}
+			reusable := tc.sameBase && !tc.ignored
+			if files := gatePassFiles(t); (len(files) == 1) != reusable {
+				t.Fatalf("merge passes = %v, reusable = %v\n%s\n%s", files, reusable, a.stdout.String(), a.stderr.String())
+			}
+			if err := a.Gate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			want := 2
+			if reusable {
+				want = 1
+				if err := a.Run(t.Context(), nil, "install", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if n := countGatePassRuns(t, count); n != want {
+				t.Fatalf("merge then gate ran %d times, want %d\n%s", n, want, a.stderr.String())
+			}
+		})
 	}
 }
 
-func TestGatePassInstallSnapshotGateIsReusedByGate(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+func TestGatePassInstallSnapshotGateIsNotReusedByGate(t *testing.T) {
 	counter := filepath.Join(t.TempDir(), "runs")
-	app, repo := newGatePassAppFixture(t, gatePassShellConfig("printf 'run\\n' >> '"+counter+"'"))
-	cloneRoot := filepath.Join(t.TempDir(), "snapshot")
-	cmd := exec.Command("git", "clone", "--quiet", repo.Root, cloneRoot)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git clone: %v\n%s", err, out)
-	}
-	clone, err := gitx.Open(cloneRoot)
-	if err != nil {
+	app, repo := reviewSnapshot(t, "touch .gate-ok && printf 'run\\n' >> '"+counter+"'", "")
+	if err := app.Run(t.Context(), nil, "install", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := clone.Git("remote", "remove", "origin"); err != nil {
+	writeTestFile(t, filepath.Join(repo.Root, "source.txt"), "A\n")
+	if err := app.Gate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.Load(repo.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner := app.runner(repo, cfg)
-	defer runner.Close()
-	if err := runner.InstallGate(t.Context(), clone); err != nil {
-		t.Fatalf("install snapshot gate: %v", err)
+	if got := countGatePassRuns(t, counter); got != 2 || strings.Contains(app.stderr.String(), "skipped (cache;") {
+		t.Fatalf("expected snapshot and independent main gate, got %d runs: %s", got, app.stderr.String())
 	}
 	if err := app.Gate(t.Context()); err != nil {
-		t.Fatalf("App.Gate after install snapshot gate: %v", err)
+		t.Fatal(err)
 	}
-	if got := countGatePassRuns(t, counter); got != 1 {
-		t.Fatalf("gate command ran %d times after install snapshot gate and App.Gate", got)
+	if got := countGatePassRuns(t, counter); got != 2 {
+		t.Fatalf("gate command ran %d times after main pass", got)
 	}
 	if !strings.Contains(app.stderr.String(), "passed on this tree") || !strings.Contains(app.stderr.String(), "skipped (cache; --no-cache runs it)") {
-		t.Fatalf("App.Gate did not reuse the install snapshot pass: %s", app.stderr.String())
+		t.Fatalf("App.Gate did not reuse its own pass: %s", app.stderr.String())
 	}
 }
 

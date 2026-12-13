@@ -120,7 +120,7 @@ type Runner struct {
 	admitTask func(context.Context, string) (loadgate.Admission, func() error, error)
 	Root      string
 	// InstallGate runs the full application gate before an in-place install.
-	InstallGate       func(context.Context, *gitx.Repo) error
+	InstallGate       func(context.Context) error
 	installGateRunMu  chan struct{}
 	installGateMu     sync.Mutex
 	installGateResult map[string]error
@@ -3117,8 +3117,8 @@ func (r *Runner) runInstallGate(ctx context.Context) error {
 	r.installGateHead = ""
 	r.installGateMu.Unlock()
 	resultKey, resultHead := key, head
-	if r.InstallGate != nil {
-		err = r.InstallGate(r.installGateContext(ctx), repo)
+	if r.snapshotHead == "" && r.InstallGate != nil {
+		err = r.InstallGate(r.installGateContext(ctx))
 		r.installGateMu.Lock()
 		if r.installGateKey != "" {
 			resultKey, resultHead = r.installGateKey, r.installGateHead

@@ -13,15 +13,37 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/gomods"
+	"github.com/aiseeq/graft/v2/internal/tasks"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
 var errModulesNotRaised = errors.New("modules were not raised")
 
+type raiseOptions struct {
+	alreadyLocked bool
+	installGate   *installRaiseGate
+}
+
+// Only an install can consume the gate of its own dependency update.
+type installRaiseGate struct {
+	head, base, inputs string
+}
+
+func installGateKey(ctx context.Context, r *tasks.Runner, base string) installRaiseGate {
+	if err := gatePassEligible(ctx, r.Repo); err != nil {
+		return installRaiseGate{}
+	}
+	inputs, err := gateInputsDigest(ctx, r)
+	if err != nil {
+		return installRaiseGate{}
+	}
+	return installRaiseGate{head: cleanGateHead(r.Repo, r.Config), base: base, inputs: inputs}
+}
+
 // raiseModulesBeforeGate builds a dependency update as a commit in a detached
 // worktree, gates it, then fast-forwards the caller's checkout to that commit.
-func (a *App) raiseModulesBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, alreadyLocked bool) (revision, branch string, err error) {
-	revision, branch, err = a.raiseModules(ctx, repo, cfg, alreadyLocked)
+func (a *App) raiseModulesBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, opts raiseOptions) (revision, branch string, err error) {
+	revision, branch, err = a.raiseModules(ctx, repo, cfg, opts)
 	if err != nil {
 		if ctx.Err() != nil {
 			return revision, branch, err
@@ -40,7 +62,7 @@ func (a *App) raiseModulesBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *
 	return revision, branch, nil
 }
 
-func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Config, alreadyLocked bool) (string, string, error) {
+func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Config, opts raiseOptions) (string, string, error) {
 	branch, head, needed, err := moduleRaiseBase(ctx, repo)
 	if err != nil || !needed {
 		return "", "", err
@@ -69,8 +91,11 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	if err != nil {
 		return "", "", fmt.Errorf("opening temporary worktree: %w", err)
 	}
-	r, changed, err := a.commitAndGateRaise(ctx, w, wtPath, cfg, branch)
+	r, changed, err := a.commitRaise(ctx, w, cfg, branch)
 	if err != nil || !changed {
+		return "", "", err
+	}
+	if err := a.gateRaisedModules(ctx, w, wtPath, cfg, r, opts.installGate); err != nil {
 		return "", "", err
 	}
 	var advancedRevision, advancedBranch string
@@ -79,7 +104,7 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		advancedRevision, advancedBranch, advanceErr = advanceRaisedModules(repo, head, branch, r, a.Stderr)
 		return advanceErr
 	}
-	if alreadyLocked {
+	if opts.alreadyLocked {
 		err = advance()
 	} else {
 		err = a.withLock(ctx, repoLock(repo), cfg, "dependency update", advance)
@@ -127,7 +152,7 @@ func moduleRaiseBase(ctx context.Context, repo *gitx.Repo) (branch, head string,
 	return branch, strings.TrimSpace(h), true, nil
 }
 
-func (a *App) commitAndGateRaise(ctx context.Context, w *gitx.Repo, wtPath string, cfg *config.Config, branch string) (string, bool, error) {
+func (a *App) commitRaise(ctx context.Context, w *gitx.Repo, cfg *config.Config, branch string) (string, bool, error) {
 	if err := a.raiseOwnModules(ctx, w, cfg, branch); err != nil {
 		return "", false, err
 	}
@@ -156,9 +181,6 @@ func (a *App) commitAndGateRaise(ctx context.Context, w *gitx.Repo, wtPath strin
 	if err != nil {
 		return "", false, err
 	}
-	if err := a.gateRaisedModules(ctx, w, wtPath, cfg, r); err != nil {
-		return "", false, err
-	}
 	return r, true, nil
 }
 
@@ -178,7 +200,7 @@ func commitRaisedModules(w *gitx.Repo, files []string) (string, error) {
 	return strings.TrimSpace(r), nil
 }
 
-func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string, cfg *config.Config, revision string) error {
+func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string, cfg *config.Config, revision string, install *installRaiseGate) error {
 	internal := a.runner(w, cfg)
 	defer func() { _ = internal.Close() }()
 	waited, err := internal.WaitGateRush(ctx)
@@ -193,8 +215,20 @@ func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string
 		}
 		internal = a.runner(w, cfg)
 	}
+	if install != nil {
+		internal.GateBase, _ = gateBase(w, cfg, "")
+		internal.NoCache = true
+		*install = installGateKey(ctx, internal, internal.GateBase)
+	}
 	if err := internal.Gate(ctx); err != nil {
 		return fmt.Errorf("build(deps) %s fails the gate: %w", revision, err)
+	}
+	if install != nil {
+		// Generated gate outputs would be left behind in this worktree.
+		extra, err := w.GitStrict("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+		if err != nil || extra != "" || cleanGateHead(w, cfg) != revision {
+			*install = installRaiseGate{}
+		}
 	}
 	return nil
 }

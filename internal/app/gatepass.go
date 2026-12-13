@@ -49,6 +49,12 @@ func passDir() (string, error) {
 }
 
 func gatePassKey(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, configBytes []byte) (string, map[string]string, error) {
+	return gatePassKeyForRoot(ctx, repo, cfg, r, base, configBytes, repo.Root)
+}
+
+// A merge prepares a key for the checkout it will advance. It can only
+// publish it if recomputing the whole key there gives the same result.
+func gatePassKeyForRoot(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, configBytes []byte, root string) (string, map[string]string, error) {
 	if gatePassKeyHook != nil {
 		return gatePassKeyHook(ctx, repo, cfg, r, base, configBytes)
 	}
@@ -63,16 +69,9 @@ func gatePassKey(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *ta
 		return "", nil, fmt.Errorf("go env -json: %w", err)
 	}
 	parts := map[string]string{}
-	hashPart := func(fields ...string) string {
-		h := sha256.New()
-		for _, v := range fields {
-			fmt.Fprintf(h, "%d:%s\n", len(v), v)
-		}
-		return hex.EncodeToString(h.Sum(nil))
-	}
-	parts["tree"] = hashPart(strings.TrimSpace(head))
-	parts["base"] = hashPart(base)
-	parts["config"] = hashPart(string(configBytes))
+	parts["tree"] = hashGatePart(strings.TrimSpace(head))
+	parts["base"] = hashGatePart(base)
+	parts["config"] = hashGatePart(string(configBytes))
 	var goValues map[string]any
 	if err := json.Unmarshal(goEnv, &goValues); err != nil {
 		return "", nil, fmt.Errorf("decoding go env -json: %w", err)
@@ -82,19 +81,14 @@ func gatePassKey(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *ta
 	// paths, so omit only those unstable fields.
 	delete(goValues, "GOGCCFLAGS")
 	delete(goValues, "GOTMPDIR")
-	for _, name := range []string{"GOMOD", "GOWORK"} {
-		if value, ok := goValues[name].(string); ok && filepath.IsAbs(value) {
-			rel, err := filepath.Rel(repo.Root, value)
-			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				goValues[name] = "$REPO/" + filepath.ToSlash(rel)
-			}
-		}
+	if root != repo.Root && goValues["GOMOD"] == filepath.Join(repo.Root, "go.mod") {
+		goValues["GOMOD"] = filepath.Join(root, "go.mod")
 	}
 	stableGoEnv, err := json.Marshal(goValues)
 	if err != nil {
 		return "", nil, fmt.Errorf("encoding stable go env: %w", err)
 	}
-	envFields := []string{string(stableGoEnv)}
+	envFields := []string{root, string(stableGoEnv)}
 	for _, name := range slices.Sorted(maps.Keys(cfg.GoVet.Env)) {
 		envFields = append(envFields, name, cfg.GoVet.Env[name])
 	}
@@ -113,7 +107,7 @@ func gatePassKey(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *ta
 		}
 		envFields = append(envFields, strings.SplitN(string(v), "\n", 2)[0])
 	}
-	parts["env"] = hashPart(envFields...)
+	parts["env"] = hashGatePart(envFields...)
 	toolFields := []string{r.GraftVersion}
 	if cfg.Staticcheck.Enabled {
 		toolFields, err = appendToolVersion(ctx, repo.Root, toolFields, "staticcheck", "-version")
@@ -131,17 +125,32 @@ func gatePassKey(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *ta
 	if len(toolFields) == 0 || toolFields[0] == "" {
 		return "", nil, fmt.Errorf("missing graft version")
 	}
-	parts["tools"] = hashPart(toolFields...)
-	inputFields := []string{}
-	if err := r.GateInputs(ctx, func(fields ...string) { inputFields = append(inputFields, fields...) }); err != nil {
+	parts["tools"] = hashGatePart(toolFields...)
+	parts["inputs"], err = gateInputsDigest(ctx, r)
+	if err != nil {
 		return "", nil, err
 	}
-	parts["inputs"] = hashPart(inputFields...)
 	h := sha256.New()
 	for _, name := range []string{"tree", "base", "config", "env", "tools", "inputs"} {
 		fmt.Fprintf(h, "%d:%s\n%d:%s\n", len(name), name, len(parts[name]), parts[name])
 	}
 	return hex.EncodeToString(h.Sum(nil)), parts, nil
+}
+
+func hashGatePart(fields ...string) string {
+	h := sha256.New()
+	for _, v := range fields {
+		fmt.Fprintf(h, "%d:%s\n", len(v), v)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func gateInputsDigest(ctx context.Context, r *tasks.Runner) (string, error) {
+	var fields []string
+	if err := r.GateInputs(ctx, func(values ...string) { fields = append(fields, values...) }); err != nil {
+		return "", err
+	}
+	return hashGatePart(fields...), nil
 }
 
 func appendToolVersion(ctx context.Context, root string, fields []string, tool, flag string) ([]string, error) {
@@ -387,8 +396,79 @@ type gatePassState struct {
 	config               []byte
 }
 
+// Only a clean checkout can use its commit as a content key. A build
+// directory or a ticket journal need not be present in a disposable
+// worktree, but an ignored source can change the program being checked.
+func cleanGateHead(repo *gitx.Repo, cfg *config.Config) string {
+	dirty, err := repo.ChangedFilesIncludingSubmodules()
+	if err != nil || len(dirty) != 0 {
+		return ""
+	}
+	hidden, err := hiddenTrackedPaths(repo)
+	if err != nil || len(hidden) != 0 {
+		return ""
+	}
+	args := []string{"ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", "go.mod", "go.sum", "go.work", "*.go"}
+	for _, ext := range cfg.Checks.IgnoredSources.Extensions {
+		args = append(args, "*."+ext)
+	}
+	ignored, err := repo.GitStrict(args...)
+	if err != nil || ignored != "" {
+		return ""
+	}
+	head, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(head)
+}
+
+// Never read a pass for a merge. Its gate checks the proposed message as
+// well as the candidate. Remember only enough to validate the local tree
+// after the fast-forward, while the disposable worktree still exists.
+func (s *mergeState) prepareMergePass() {
+	if s.a.NoCache || s.a.NoCacheEnv || s.a.runCommitGate != nil || cleanGateHead(s.w, s.resultCfg) != s.R {
+		return
+	}
+	r := s.a.runner(s.w, s.resultCfg)
+	defer r.Close()
+	state, err := prepareGatePass(s.ctx, s.w, s.resultCfg, r, s.A, s.repo.Root)
+	if err != nil {
+		if !errors.Is(err, errGatePassIneligible) {
+			s.a.passNotUsed(err)
+		}
+		return
+	}
+	s.gatePass = state
+}
+
+func (s *mergeState) keepMergePass() {
+	state := s.gatePass
+	if state.key == "" || s.frozen != nil || state.head != s.R || cleanGateHead(s.w, s.resultCfg) != s.R {
+		return
+	}
+	lk, err := lock.Acquire(s.ctx, filepath.Join(state.dir, state.key+".lock"), s.resultCfg.Lock.Timeout, "graft gate pass", s.a.Stderr)
+	if err != nil {
+		s.a.passNotKept(err)
+		return
+	}
+	defer lk.Release()
+	if cleanGateHead(s.repo, s.resultCfg) != s.R {
+		return
+	}
+	r := s.a.runner(s.repo, s.resultCfg)
+	defer r.Close()
+	if err := validateGatePassState(s.ctx, s.repo, s.resultCfg, r, s.A, state); err != nil {
+		if !errors.Is(err, errGatePassRestart) {
+			s.a.passNotKept(err)
+		}
+		return
+	}
+	s.a.keepGatePass(s.ctx, s.repo, s.resultCfg, r, s.A, state)
+}
+
 func (a *App) cachedGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, run func() error) error {
-	state, err := prepareGatePass(ctx, repo, cfg, r, base)
+	state, err := prepareGatePass(ctx, repo, cfg, r, base, repo.Root)
 	if err != nil {
 		if !errors.Is(err, errGatePassIneligible) {
 			a.passNotUsed(err)
@@ -411,7 +491,7 @@ func (a *App) cachedGate(ctx context.Context, repo *gitx.Repo, cfg *config.Confi
 	return a.runWithGatePass(ctx, repo, cfg, r, base, state, run)
 }
 
-func prepareGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string) (gatePassState, error) {
+func prepareGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base, root string) (gatePassState, error) {
 	if err := gatePassEligible(ctx, repo); err != nil {
 		return gatePassState{}, err
 	}
@@ -423,7 +503,7 @@ func prepareGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r
 	if err != nil {
 		return gatePassState{}, fmt.Errorf("reading HEAD: %w", err)
 	}
-	key, _, err := gatePassKey(ctx, repo, cfg, r, base, configBytes)
+	key, _, err := gatePassKeyForRoot(ctx, repo, cfg, r, base, configBytes, root)
 	if err != nil {
 		return gatePassState{}, fmt.Errorf("calculating gate pass key: %w", err)
 	}

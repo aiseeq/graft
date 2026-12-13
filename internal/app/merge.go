@@ -52,6 +52,7 @@ type mergeState struct {
 	noRemotes           bool
 	primary             string
 	mirrorErr           error
+	gatePass            gatePassState
 	frozen              *activeFreeze
 	advisoryFailed      []string
 	moved               *string
@@ -369,6 +370,7 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 		}
 		return fmt.Errorf("published %s to %s; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.primary, st.trunk, st.local, err, st.R)
 	}
+	st.keepMergePass()
 	st.install()
 	return st.mirrorErr
 }
@@ -1212,6 +1214,7 @@ func (s *mergeState) runResultChecks() error {
 	} else {
 		s.a.printf("merge mode: %s", s.mode)
 	}
+	s.prepareMergePass()
 	frozen, failed, err := s.a.gateForMessage(s.ctx, s.w, s.resultCfg, s.trunk, s.message, s.A)
 	if err != nil {
 		return fmt.Errorf("merge gate failed; nothing published: %w", err)
@@ -1323,7 +1326,17 @@ func (s *mergeState) dirtyMergePaths() ([]string, error) {
 			dirty = append(dirty, path)
 		}
 	}
-	entries, err := s.repo.Git("ls-files", "-v", "-z")
+	hidden, err := hiddenTrackedPaths(s.repo)
+	if err != nil {
+		return nil, err
+	}
+	return append(dirty, hidden...), nil
+}
+
+// Git status omits skip-worktree and assume-unchanged files.
+func hiddenTrackedPaths(repo *gitx.Repo) ([]string, error) {
+	var dirty []string
+	entries, err := repo.Git("ls-files", "-v", "-z")
 	if err != nil {
 		return nil, err
 	}
