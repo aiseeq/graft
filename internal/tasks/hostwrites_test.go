@@ -1500,6 +1500,29 @@ func TestRemoteQueueWaitSpanStartsAtStepStart(t *testing.T) {
 	}
 }
 
+// The host's "admitted after" line and the worker status may report the same
+// queue wait: the step counts it once, never more than its wall time.
+func TestRemoteQueueWaitCountsOnceWithHostAdmissionLine(t *testing.T) {
+	stepStart := time.Now().Add(-150 * time.Millisecond)
+	hostWait := 100 * time.Millisecond
+	use := stats.Usage{
+		Wall:      150 * time.Millisecond,
+		Wait:      hostWait,
+		WaitWhy:   map[string]time.Duration{WhyHost: hostWait},
+		WaitSpans: []stats.WaitSpan{stats.NewWaitSpan(stepStart, stepStart.Add(hostWait), WhyHost)},
+	}
+	cmd := exec.Command("true")
+	r := &Runner{remoteStatuses: map[*exec.Cmd]remoteWorkerStatusResult{
+		cmd: {valid: true, status: remoteWorkerStatus{Reason: "ok", Started: true, QueueWaitMS: 100}},
+	}}
+	code, reason := 0, ""
+	var err error
+	r.applyRemoteWorkerStatus(cmd, &use, stepStart, &code, &reason, &err)
+	if use.Wait != hostWait || use.WaitWhy[WhyHost] != hostWait {
+		t.Fatalf("wait=%s host=%s; want the shared 100ms queue wait counted once (spans: %+v)", use.Wait, use.WaitWhy[WhyHost], use.WaitSpans)
+	}
+}
+
 func TestRemoteTaskFallbackReplaysWhenFirstStepWasRefused(t *testing.T) {
 	p := newPCFirst(t)
 	state := t.TempDir()

@@ -143,6 +143,8 @@ func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, stepSt
 		}
 		use.WaitWhy[WhyHost] += d
 		use.WaitSpans = append(use.WaitSpans, stats.NewWaitSpan(stepStart, stepStart.Add(d), WhyHost))
+		// The host's admission line may report the same queue wait: count it once.
+		use.UnionWaits()
 	}
 	if !s.Started {
 		*reason = s.Reason
