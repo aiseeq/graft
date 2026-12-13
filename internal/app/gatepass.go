@@ -82,6 +82,14 @@ func gatePassKey(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *ta
 	// paths, so omit only those unstable fields.
 	delete(goValues, "GOGCCFLAGS")
 	delete(goValues, "GOTMPDIR")
+	for _, name := range []string{"GOMOD", "GOWORK"} {
+		if value, ok := goValues[name].(string); ok && filepath.IsAbs(value) {
+			rel, err := filepath.Rel(repo.Root, value)
+			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				goValues[name] = "$REPO/" + filepath.ToSlash(rel)
+			}
+		}
+	}
 	stableGoEnv, err := json.Marshal(goValues)
 	if err != nil {
 		return "", nil, fmt.Errorf("encoding stable go env: %w", err)

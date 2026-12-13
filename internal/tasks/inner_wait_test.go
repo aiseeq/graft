@@ -25,7 +25,7 @@ func TestInstallGateNestedWaitIsInParentRecordAndHistory(t *testing.T) {
 		Stderr: io.Discard, Stdout: io.Discard, noRepoName: true,
 		installGateRunMu: make(chan struct{}, 1),
 	}
-	parent.InstallGate = func(ctx context.Context) error {
+	parent.InstallGate = func(ctx context.Context, _ *gitx.Repo) error {
 		var child *Runner
 		child = &Runner{
 			Root: root,

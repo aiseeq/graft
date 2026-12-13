@@ -209,7 +209,19 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 		r.LightLimit = userconfig.DefaultLimits.Light
 	}
 	r.Repo, r.LockDir = repo, lockDir(repo)
-	r.InstallGate = func(ctx context.Context) error {
+	r.InstallGate = func(ctx context.Context, gateRepo *gitx.Repo) error {
+		if gateRepo.Root != repo.Root {
+			gateRunner := a.runner(gateRepo, cfg)
+			base, _ := gateBase(gateRepo, cfg, "")
+			gateRunner.GateBase = base
+			defer gateRunner.Close()
+			return a.cachedGate(ctx, gateRepo, cfg, gateRunner, base, func() error {
+				if _, err := gateRunner.WaitGateRush(ctx); err != nil {
+					return err
+				}
+				return gateRunner.Gate(ctx)
+			})
+		}
 		revision, branch, err := a.raiseModulesBeforeGate(ctx, repo, cfg, false)
 		if err != nil && !errors.Is(err, errModulesNotRaised) {
 			return err
@@ -420,7 +432,12 @@ func (a *App) gateForMessage(ctx context.Context, repo *gitx.Repo, cfg *config.C
 	} else if a.runCommitGate != nil {
 		gateErr = a.runCommitGate(ctx, repo, cfg, branch, message)
 	} else {
-		gateErr = r.Gate(ctx)
+		currentBase, _ := gateBase(repo, cfg, "")
+		if currentBase == r.GateBase {
+			gateErr = a.cachedGate(ctx, repo, cfg, r, r.GateBase, func() error { return r.Gate(ctx) })
+		} else {
+			gateErr = r.Gate(ctx)
+		}
 	}
 	if gateErr != nil {
 		return nil, nil, gateErr

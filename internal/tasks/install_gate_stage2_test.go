@@ -446,7 +446,7 @@ func TestInstallGateCanceledWhileWaitingForGateLock(t *testing.T) {
 	r := NewRunner(root, cfg, &strings.Builder{}, &strings.Builder{})
 	defer r.Close()
 	started, release := make(chan struct{}), make(chan struct{})
-	r.InstallGate = func(context.Context) error {
+	r.InstallGate = func(context.Context, *gitx.Repo) error {
 		close(started)
 		<-release
 		return nil
