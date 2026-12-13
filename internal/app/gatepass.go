@@ -1,12 +1,16 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/scanner"
+	"go/token"
 	"maps"
 	"os"
 	"os/exec"
@@ -239,7 +243,8 @@ func gatePassTree(repo *gitx.Repo, cfg *config.Config, env map[string]any) (stri
 		return "", fmt.Errorf("resolving repository root: %w", err)
 	}
 	requireRootModule := false
-	tree, err := repo.CheckedWorkTreeID(func(name string, mode os.FileMode, ignored bool) error {
+	tree, err := repo.CheckedWorkTreeID(func(entry *gitx.WorkTreeEntry) error {
+		name, mode := entry.Name, entry.Mode
 		if mode.IsDir() {
 			return fmt.Errorf("%w: nested repository at %s", errGatePassIneligible, name)
 		}
@@ -247,34 +252,15 @@ func gatePassTree(repo *gitx.Repo, cfg *config.Config, env map[string]any) (stri
 			if err := checkWorkTreeSymlink(root, name); err != nil {
 				return err
 			}
-		}
-		if ignored {
-			ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")
-			if slices.Contains(cfg.Checks.IgnoredSources.Extensions, ext) {
-				return fmt.Errorf("%w: ignored source %s", errGatePassIneligible, name)
+			// A Go input can alias an ignored file with any extension.
+			if goBuildInput(name) {
+				return fmt.Errorf("%w: symlink at Go build input %s", errGatePassIneligible, name)
 			}
 		}
 		if strings.HasSuffix(name, ".go") || filepath.Base(name) == "go.work" {
 			requireRootModule = true
 		}
-		if filepath.Base(name) == "go.mod" {
-			path := filepath.Join(repo.Root, filepath.FromSlash(name))
-			if !mode.IsRegular() {
-				info, err := os.Stat(path)
-				if err != nil {
-					return err
-				}
-				if !info.Mode().IsRegular() {
-					return fmt.Errorf("%w: non-regular module file %s", errGatePassIneligible, name)
-				}
-			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return fmt.Errorf("reading %s: %w", name, err)
-			}
-			return checkLocalReplaces(repo.Root, filepath.Dir(path), string(data))
-		}
-		return nil
+		return checkGateGoInput(repo.Root, entry, cfg.Checks.IgnoredSources.Extensions)
 	})
 	if err != nil {
 		return "", err
@@ -289,6 +275,72 @@ func gatePassTree(repo *gitx.Repo, cfg *config.Config, env map[string]any) (stri
 		}
 	}
 	return tree, nil
+}
+
+func checkGateGoInput(root string, entry *gitx.WorkTreeEntry, extensions []string) error {
+	name := entry.Name
+	if entry.Ignored {
+		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")
+		if goBuildInput(name) || slices.Contains(extensions, ext) {
+			return fmt.Errorf("%w: ignored source %s", errGatePassIneligible, name)
+		}
+		return nil
+	}
+	module := filepath.Base(name) == "go.mod"
+	if !module && !(entry.HasIgnoredBelow && strings.HasSuffix(name, ".go")) {
+		return nil
+	}
+	if !entry.Mode.IsRegular() {
+		return fmt.Errorf("%w: non-regular Go input %s", errGatePassIneligible, name)
+	}
+	data, err := entry.ReadFile()
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", name, err)
+	}
+	if module {
+		dir := filepath.Dir(filepath.Join(root, filepath.FromSlash(name)))
+		return checkLocalReplaces(root, dir, string(data))
+	}
+	if hasEmbedDirective(data) {
+		return fmt.Errorf("%w: ignored files under the package embedding data in %s", errGatePassIneligible, name)
+	}
+	return nil
+}
+
+// Go reads these even when the project's ignored_sources list omits them.
+// Keep source extensions in sync with go/build.fileListForExt.
+func goBuildInput(name string) bool {
+	base := filepath.Base(name)
+	if isModuleFile(name) || base == "go.work" || base == "go.work.sum" {
+		return true
+	}
+	switch filepath.Ext(name) {
+	case ".go", ".c", ".cc", ".cpp", ".cxx", ".m", ".h", ".hh", ".hpp", ".hxx",
+		".f", ".F", ".for", ".f90", ".s", ".S", ".sx", ".swig", ".swigcxx", ".syso":
+		return true
+	}
+	return false
+}
+
+func hasEmbedDirective(data []byte) bool {
+	const prefix = "//go:embed"
+	if !bytes.Contains(data, []byte(prefix)) {
+		return false
+	}
+	// Ignore examples inside string literals and block comments.
+	var s scanner.Scanner
+	s.Init(token.NewFileSet().AddFile("", -1, len(data)), data, func(token.Position, string) {}, scanner.ScanComments)
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF {
+			return false
+		}
+		if tok == token.COMMENT && strings.HasPrefix(lit, prefix) {
+			if d, ok := ast.ParseDirective(pos, lit); ok && d.Name == "embed" {
+				return true
+			}
+		}
+	}
 }
 
 func checkWorkTreeSymlink(root, name string) error {

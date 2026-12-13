@@ -1,15 +1,14 @@
 package main
 
 import (
-	_ "embed"
 	"fmt"
 	"strings"
 
+	"github.com/aiseeq/graft/v2/docs"
 	"github.com/aiseeq/graft/v2/internal/app"
 )
 
-//go:embed docs/agents.md
-var agentGuide string
+var agentGuide = docs.AgentGuide
 
 func guideCmd(a *app.App, args []string) error {
 	if len(args) == 0 {

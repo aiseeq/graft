@@ -17,7 +17,7 @@ import (
 
 // Run red and green writers concurrently for the same key and verify red wins.
 func TestReview3ConcurrentRedGreen(t *testing.T) {
-	repo, cfg, runner, cb := newGatePassKeyFixture(t)
+	repo, cfg, runner, _ := newGatePassKeyFixture(t)
 	cb, errRead := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
 	if errRead != nil {
 		t.Fatal(errRead)
@@ -55,7 +55,7 @@ func TestReview3ConcurrentRedGreen(t *testing.T) {
 }
 
 func TestReview3MarkerLockScopeAndDifferentKeys(t *testing.T) {
-	repo, cfg, runner, cb := newGatePassKeyFixture(t)
+	repo, cfg, runner, _ := newGatePassKeyFixture(t)
 	cb, errRead := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
 	if errRead != nil {
 		t.Fatal(errRead)
@@ -103,7 +103,7 @@ func TestReview3MarkerLockScopeAndDifferentKeys(t *testing.T) {
 }
 
 func TestReview3HitRechecksAfterLookup(t *testing.T) {
-	repo, cfg, runner, cb := newGatePassKeyFixture(t)
+	repo, cfg, runner, _ := newGatePassKeyFixture(t)
 	cb, errRead := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
 	if errRead != nil {
 		t.Fatal(errRead)
@@ -150,7 +150,7 @@ func TestReview3NonGoProject(t *testing.T) {
 // A hit begins under the primary lock, then a fallback run completes red
 // before the hit finishes its eligibility and key rechecks.
 func TestReview3FailureDuringHitRecheck(t *testing.T) {
-	repo, cfg, runner, cb := newGatePassKeyFixture(t)
+	repo, cfg, runner, _ := newGatePassKeyFixture(t)
 	cb, errRead := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
 	if errRead != nil {
 		t.Fatal(errRead)
@@ -207,7 +207,7 @@ func TestReview3ExternalModuleRunsFull(t *testing.T) {
 }
 
 func TestReview3KeyChangedAfterLookup(t *testing.T) {
-	repo, cfg, runner, cb := newGatePassKeyFixture(t)
+	repo, cfg, runner, _ := newGatePassKeyFixture(t)
 	cb, errRead := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
 	if errRead != nil {
 		t.Fatal(errRead)

@@ -16,7 +16,7 @@ import (
 
 func TestGatePassFailureMarkerRace(t *testing.T) {
 	t.Setenv("GOWORK", "off")
-	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
+	repo, cfg, runner, _ := newGatePassKeyFixture(t)
 	configBytes, err := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
 	if err != nil {
 		t.Fatal(err)

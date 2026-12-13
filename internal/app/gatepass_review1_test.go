@@ -303,8 +303,7 @@ func TestReview1C5KeyParts(t *testing.T) {
 	if k := key(cfg, runner, []byte("schema: 1\n# other\n")); k == k1 {
 		t.Errorf(".graft.yaml bytes did not change the key")
 	}
-	other := *runner
-	other.GraftVersion = "synthetic-2"
+	other := tasks.Runner{Root: repo.Root, Config: cfg, Repo: repo, GraftVersion: "synthetic-2"}
 	if k := key(cfg, &other, configBytes); k == k1 {
 		t.Errorf("graft version did not change the key")
 	}
