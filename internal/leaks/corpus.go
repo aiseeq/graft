@@ -24,7 +24,8 @@ import (
 // distribution and of the modules in the module cache. A private project's
 // name that public code also uses is a common name, not a leak.
 type Corpus struct {
-	words []string // sorted
+	words       []string // sorted, original spelling
+	foldedWords []string // sorted lowercase words, for fast exact membership
 }
 
 // corpusMinLen bounds the words the index keeps, below any sensible
@@ -39,8 +40,9 @@ var readCorpusFile = os.ReadFile
 // Index files in the cache directory: the module directories already read,
 // and the sorted words.
 const (
-	corpusDirsFile  = "public-go-dirs.txt"
-	corpusWordsFile = "public-go-words.txt"
+	corpusDirsFile        = "public-go-dirs.txt"
+	corpusWordsFile       = "public-go-words.txt"
+	corpusFoldedWordsFile = "public-go-words-folded.txt"
 )
 
 // LoadCorpus reads the index in cacheDir and extends it with the module
@@ -56,10 +58,6 @@ func LoadCorpus(cacheDir string, exclude []string, log io.Writer) (*Corpus, erro
 	if err != nil {
 		return nil, err
 	}
-	words, err := readLines(filepath.Join(cacheDir, corpusWordsFile))
-	if err != nil {
-		return nil, err
-	}
 	var todo []corpusRoot
 	for _, r := range roots {
 		if !slices.Contains(done, r.key) {
@@ -67,7 +65,23 @@ func LoadCorpus(cacheDir string, exclude []string, log io.Writer) (*Corpus, erro
 		}
 	}
 	if len(todo) == 0 {
-		return &Corpus{words: words}, nil
+		folded, err := readFoldedWords(filepath.Join(cacheDir, corpusFoldedWordsFile))
+		if err == nil {
+			return &Corpus{foldedWords: folded}, nil
+		}
+		words, readErr := readLines(filepath.Join(cacheDir, corpusWordsFile))
+		if readErr != nil {
+			return nil, readErr
+		}
+		folded = makeFoldedWords(words)
+		if err := writeFoldedWords(filepath.Join(cacheDir, corpusFoldedWordsFile), folded); err != nil {
+			return nil, err
+		}
+		return &Corpus{words: words, foldedWords: folded}, nil
+	}
+	words, err := readLines(filepath.Join(cacheDir, corpusWordsFile))
+	if err != nil {
+		return nil, err
 	}
 	fmt.Fprintf(log, "graft: indexing the identifiers of %d public Go modules for the leak check (once per new module)\n", len(todo))
 	found, err := scanDirs(todo)
@@ -86,13 +100,65 @@ func LoadCorpus(cacheDir string, exclude []string, log io.Writer) (*Corpus, erro
 	if err := writeLines(filepath.Join(cacheDir, corpusWordsFile), merged); err != nil {
 		return nil, err
 	}
+	folded := makeFoldedWords(merged)
+	if err := writeFoldedWords(filepath.Join(cacheDir, corpusFoldedWordsFile), folded); err != nil {
+		return nil, err
+	}
 	for _, r := range todo {
 		done = append(done, r.key)
 	}
 	if err := writeLines(filepath.Join(cacheDir, corpusDirsFile), done); err != nil {
 		return nil, err
 	}
-	return &Corpus{words: merged}, nil
+	return &Corpus{words: merged, foldedWords: folded}, nil
+}
+
+func makeFoldedWords(words []string) []string {
+	folded := make([]string, 0, len(words))
+	for _, word := range words {
+		folded = append(folded, strings.ToLower(word))
+	}
+	slices.Sort(folded)
+	return slices.Compact(folded)
+}
+
+func readFoldedWords(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	split := bytes.IndexByte(data, '\n')
+	if split < 0 || string(data[:split]) != hex.EncodeToString(sha256Sum(data[split+1:])) {
+		return nil, errors.New("invalid folded leak corpus cache")
+	}
+	payload := string(data[split+1:])
+	if payload == "" {
+		return []string{}, nil
+	}
+	return strings.Split(strings.TrimSuffix(payload, "\n"), "\n"), nil
+}
+
+func writeFoldedWords(path string, words []string) error {
+	var payload strings.Builder
+	for _, word := range words {
+		payload.WriteString(word)
+		payload.WriteByte('\n')
+	}
+	data := []byte(payload.String())
+	content := append([]byte(hex.EncodeToString(sha256Sum(data))+"\n"), data...)
+	return writeLinesRaw(path, content)
+}
+
+func sha256Sum(data []byte) []byte {
+	sum := sha256.Sum256(data)
+	return sum[:]
+}
+
+func writeLinesRaw(path string, data []byte) error {
+	if err := atomicfile.Write(path, data, 0o644); err != nil {
+		return fmt.Errorf("the leak index: %w", err)
+	}
+	return nil
 }
 
 // CorpusFingerprint describes the inputs LoadCorpus uses to decide which

@@ -249,8 +249,25 @@ func TestParseDiffMoves(t *testing.T) {
 
 // has reports whether the corpus holds word exactly.
 func has(c *Corpus, word string) bool {
-	_, ok := slices.BinarySearch(c.words, word)
+	_, ok := slices.BinarySearch(c.foldedWords, strings.ToLower(word))
 	return ok
+}
+
+func TestFoldedCorpusCacheRejectsCorruption(t *testing.T) {
+	path := filepath.Join(t.TempDir(), corpusFoldedWordsFile)
+	if err := writeFoldedWords(path, []string{"alpha", "beta"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readFoldedWords(path)
+	if err != nil || !slices.Equal(got, []string{"alpha", "beta"}) {
+		t.Fatalf("read folded cache: %v, %v", got, err)
+	}
+	if err := os.WriteFile(path, []byte("0000\nbeta\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readFoldedWords(path); err == nil {
+		t.Fatal("corrupt folded corpus cache was accepted")
+	}
 }
 
 // A repository's own variables and constants are its vocabulary, alone or in

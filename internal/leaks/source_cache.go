@@ -47,6 +47,8 @@ type fileStamp struct {
 
 const sourceStampWindow = 2 * time.Second
 
+var readPrivateSource = io.ReadAll
+
 func sourceStamp(info fs.FileInfo) fileStamp {
 	// A filesystem reporting only whole seconds cannot distinguish quick
 	// same-size writes, so read those files on every check.
@@ -158,7 +160,7 @@ func collectSources(roots []string, previous map[string]sourceFile, walkStarted 
 			file := cached
 			if !ok || stamp == (fileStamp{}) || cached.Stamp != stamp {
 				var err error
-				file, err = readSourceFile(path, info, stamp, io.ReadAll)
+				file, err = readSourceFile(path, info, stamp, readPrivateSource)
 				if err != nil {
 					return err
 				}
