@@ -423,48 +423,19 @@ func cleanGateHead(repo *gitx.Repo, cfg *config.Config) string {
 	return strings.TrimSpace(head)
 }
 
-// Never read a pass for a merge. Its gate checks the proposed message as
-// well as the candidate. Remember only enough to validate the local tree
-// after the fast-forward, while the disposable worktree still exists.
-func (s *mergeState) prepareMergePass() {
-	if s.a.NoCache || s.a.NoCacheEnv || s.a.runCommitGate != nil || cleanGateHead(s.w, s.resultCfg) != s.R {
-		return
-	}
-	r := s.a.runner(s.w, s.resultCfg)
-	defer r.Close()
-	state, err := prepareGatePass(s.ctx, s.w, s.resultCfg, r, s.A, s.repo.Root)
+// Git status omits skip-worktree and assume-unchanged files.
+func hiddenTrackedPaths(repo *gitx.Repo) ([]string, error) {
+	var hidden []string
+	entries, err := repo.Git("ls-files", "-v", "-z")
 	if err != nil {
-		if !errors.Is(err, errGatePassIneligible) {
-			s.a.passNotUsed(err)
+		return nil, err
+	}
+	for entry := range strings.SplitSeq(entries, "\x00") {
+		if len(entry) > 2 && (entry[0] == 'S' || entry[0] == 'h') {
+			hidden = append(hidden, entry[2:])
 		}
-		return
 	}
-	s.gatePass = state
-}
-
-func (s *mergeState) keepMergePass() {
-	state := s.gatePass
-	if state.key == "" || s.frozen != nil || state.head != s.R || cleanGateHead(s.w, s.resultCfg) != s.R {
-		return
-	}
-	lk, err := lock.Acquire(s.ctx, filepath.Join(state.dir, state.key+".lock"), s.resultCfg.Lock.Timeout, "graft gate pass", s.a.Stderr)
-	if err != nil {
-		s.a.passNotKept(err)
-		return
-	}
-	defer lk.Release()
-	if cleanGateHead(s.repo, s.resultCfg) != s.R {
-		return
-	}
-	r := s.a.runner(s.repo, s.resultCfg)
-	defer r.Close()
-	if err := validateGatePassState(s.ctx, s.repo, s.resultCfg, r, s.A, state); err != nil {
-		if !errors.Is(err, errGatePassRestart) {
-			s.a.passNotKept(err)
-		}
-		return
-	}
-	s.a.keepGatePass(s.ctx, s.repo, s.resultCfg, r, s.A, state)
+	return hidden, nil
 }
 
 func (a *App) cachedGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, run func() error) error {

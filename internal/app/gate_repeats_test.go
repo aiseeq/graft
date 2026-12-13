@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
 func TestReview1MessageInput(t *testing.T) {
@@ -109,6 +111,7 @@ func TestReview1SnapshotGateBase(t *testing.T) {
 func TestInstallRaisedGateContent(t *testing.T) {
 	for _, different := range []bool{false, true} {
 		t.Run(fmt.Sprintf("different=%t", different), func(t *testing.T) {
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
 			count := filepath.Join(t.TempDir(), "runs")
 			root, _, _ := installRaiseProject(t, "none", fmt.Sprintf("[{sh: %q}]", "pwd >> '"+count+"' && test ! -f bad.go"))
 			// A previous build in the ignored output directory is normal.
@@ -134,6 +137,24 @@ func TestInstallRaisedGateContent(t *testing.T) {
 			}
 			if strings.Count(string(got), "\n") != 1 {
 				t.Errorf("install repeated gate: %s", got)
+			}
+			if !strings.Contains(a.stderr.String(), "passed in this install's module raise run on this tree") {
+				t.Errorf("install gate reuse was silent: %s", a.stderr.String())
+			}
+			data, err := os.ReadFile(filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "stats.jsonl"))
+			if err != nil {
+				t.Errorf("reading stats: %v", err)
+			} else {
+				var hits []stats.Record
+				for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+					var rec stats.Record
+					if json.Unmarshal([]byte(line), &rec) == nil && rec.Kind == stats.KindCacheHit && rec.Project == root {
+						hits = append(hits, rec)
+					}
+				}
+				if len(hits) != 1 {
+					t.Errorf("install gate reuse stats for %s = %d hits", root, len(hits))
+				}
 			}
 			if err := a.Gate(t.Context()); err != nil {
 				t.Fatal(err)

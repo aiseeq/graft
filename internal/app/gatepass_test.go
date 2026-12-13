@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
-	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/tasks"
@@ -430,59 +429,6 @@ func TestGatePassAppGateContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	call(false)
-}
-
-func TestGatePassMergeGateIsReusedByGate(t *testing.T) {
-	for _, tc := range []struct {
-		name              string
-		sameBase, ignored bool
-	}{
-		{"same base", true, false},
-		{"different base", false, false},
-		{"ignored source", true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("XDG_CACHE_HOME", t.TempDir())
-			count := filepath.Join(t.TempDir(), "runs")
-			data := gatePassShellConfig("printf 'run\\n' >> '"+count+"'") +
-				fmt.Sprintf("tasks:\n  install:\n    run: [{install: source.txt, to: %q}]\n", t.TempDir())
-			a, repo := newGatePassAppFixture(t, data)
-			writeTestFile(t, filepath.Join(repo.Root, "go.mod"), "module example.test/merge\n\ngo 1.24\n")
-			gittest.Run(t, repo.Root, "add", "go.mod")
-			gittest.Run(t, repo.Root, "commit", "-m", "add module")
-			if tc.sameBase {
-				gittest.Run(t, repo.Root, "tag", "v1.0.0")
-			}
-			gittest.Run(t, repo.Root, "checkout", "-qb", "feature")
-			writeTestFile(t, filepath.Join(repo.Root, "source.txt"), "B\n")
-			gittest.Run(t, repo.Root, "commit", "-am", "feat: change source")
-			gittest.Run(t, repo.Root, "checkout", "-q", "main")
-			if tc.ignored {
-				writeTestFile(t, filepath.Join(repo.GitDir, "info/exclude"), "bad.go\n")
-				writeTestFile(t, filepath.Join(repo.Root, "bad.go"), "package main\n")
-			}
-			if err := a.Merge(t.Context(), MergeOptions{Branch: "feature"}); err != nil {
-				t.Fatalf("merge: %v\n%s", err, a.stderr.String())
-			}
-			reusable := tc.sameBase && !tc.ignored
-			if files := gatePassFiles(t); (len(files) == 1) != reusable {
-				t.Fatalf("merge passes = %v, reusable = %v\n%s\n%s", files, reusable, a.stdout.String(), a.stderr.String())
-			}
-			if err := a.Gate(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			want := 2
-			if reusable {
-				want = 1
-				if err := a.Run(t.Context(), nil, "install", nil); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if n := countGatePassRuns(t, count); n != want {
-				t.Fatalf("merge then gate ran %d times, want %d\n%s", n, want, a.stderr.String())
-			}
-		})
-	}
 }
 
 func TestGatePassInstallSnapshotGateIsNotReusedByGate(t *testing.T) {
