@@ -114,12 +114,7 @@ func validRemoteWorkerStatus(s remoteWorkerStatus) bool {
 	if s.QueueWaitMS < 0 || s.Exit < 0 || s.Exit > 255 {
 		return false
 	}
-	switch s.Stage {
-	case "usage", "tree", "connect", "queue", "send", "run", "fetch", "cleanup":
-		return true
-	default:
-		return false
-	}
+	return true
 }
 
 func (r *Runner) remoteStatus(cmd *exec.Cmd) (remoteWorkerStatusResult, bool) {
@@ -135,6 +130,9 @@ func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, code *
 		return
 	}
 	if !result.valid {
+		if len(r.frames) > 0 {
+			r.frames[len(r.frames)-1].remoteStarted = true
+		}
 		r.remoteStatusBlocksFallback = true
 		*reason = "исход на PC неизвестен"
 		if *code == 0 {

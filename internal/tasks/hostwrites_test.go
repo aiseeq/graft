@@ -745,6 +745,7 @@ func TestRemoteWorkerStatusControlsFallback(t *testing.T) {
 		fallback                           bool
 	}{
 		{"not started queue timeout", `{"reason":"queue_timeout","stage":"queue","queue_wait_ms":37,"started":false,"exit":125}`, "refuse", "queue_timeout", true},
+		{"not started new stage", `{"reason":"queue_timeout","stage":"heal","queue_wait_ms":37,"started":false,"exit":125}`, "refuse", "queue_timeout", true},
 		{"not started unknown reason", `{"reason":"future_reason","stage":"queue","queue_wait_ms":37,"started":false,"exit":125}`, "refuse", "future_reason", true},
 		{"started ok exit 125", `{"reason":"ok","stage":"run","queue_wait_ms":0,"started":true,"exit":125}`, "started", "", false},
 		{"started transfer failure", `{"reason":"transfer","stage":"send","queue_wait_ms":0,"started":true,"exit":125}`, "started", "исход на PC: transfer", false},
@@ -1497,6 +1498,61 @@ exit 125
 	}
 	if stdout.String() != "FIRST\nSECOND\n" || p.admitted != 1 || p.callCount(t) != 1 {
 		t.Fatalf("stdout=%q local admissions=%d PC calls=%d; want full local replay after first-step refusal\n%s", stdout.String(), p.admitted, p.callCount(t), stderr.String())
+	}
+}
+
+func TestRemoteTaskKeepGoingUnknownStatusNeverReplays(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second string
+		wantOutput          string
+	}{
+		{name: "unknown then refused", first: "run-missing", second: "refuse", wantOutput: "FIRST\n"},
+		{name: "refused then partial", first: "refuse", second: "run-partial", wantOutput: "SECOND\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPCFirst(t)
+			state := t.TempDir()
+			script := filepath.Join(state, "task-status-run.sh")
+			writeTestFile(t, script, `status=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --tree) shift 2 ;;
+    --status-file) status=$2; shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'
+case "$*" in
+  *FIRST*) behavior='`+tc.first+`' ;;
+  *SECOND*) behavior='`+tc.second+`' ;;
+  *) exit 9 ;;
+esac
+case "$behavior" in
+  refuse) printf '%s\n' '{"reason":"queue_timeout","stage":"queue","queue_wait_ms":0,"started":false,"exit":125}' > "$status"; exit 125 ;;
+  run-missing) "$@"; exit $? ;;
+  run-partial) "$@"; code=$?; printf '%s\n' '{"reason":"ok"}' > "$status"; exit "$code" ;;
+esac
+`)
+			setPCFirstRemoteRun(t, []string{"sh", script, "--tree", config.RootPlaceholder, "--status-file", config.StatusPlaceholder, "--"})
+			remote := true
+			cfg := &config.Config{Tasks: map[string]*config.Task{"two": {
+				Heavy: true, Remote: &remote, KeepGoing: true,
+				Run: []config.Step{
+					{Argv: []string{"sh", "-c", "echo FIRST"}, Source: "FIRST"},
+					{Argv: []string{"sh", "-c", "echo SECOND"}, Source: "SECOND"},
+				},
+			}}}
+			var stdout, stderr bytes.Buffer
+			r := p.runner(cfg, &stdout, &stderr)
+			err := r.Run(context.Background(), "two", nil)
+			if err == nil || !strings.Contains(err.Error()+stderr.String(), "исход на PC неизвестен") {
+				t.Fatalf("Run error=%v; want task failure with unknown PC outcome\n%s", err, stderr.String())
+			}
+			if stdout.String() != tc.wantOutput || p.admitted != 0 || p.callCount(t) != 2 {
+				t.Fatalf("stdout=%q local admissions=%d PC calls=%d; want %q, no local replay, and two PC calls\n%s", stdout.String(), p.admitted, p.callCount(t), tc.wantOutput, stderr.String())
+			}
+		})
 	}
 }
 

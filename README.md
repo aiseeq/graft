@@ -719,7 +719,8 @@ run exits `broken_exit` and the step runs here, admitted, as any broken path.
 When `run` or `run_git` invokes `worker pc`, include `--status-file, "{status}"`
 in that command (both commands must either name `{status}` or omit it). Graft
 replaces `{status}` with a temporary local path and reads the worker's JSON
-result after the command. A status with `started: false` proves the command was
+result after the command; `stage` is informational and may name a new worker
+stage. A status with `started: false` proves the command was
 not sent: graft records `reason` and `queue_wait_ms`, then retries the step
 here. `started: true` with reason `ok` keeps the command's exit status as its
 result, including exit 125. `started: true` with another reason fails the step
