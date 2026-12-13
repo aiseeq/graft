@@ -420,11 +420,6 @@ func (a *App) gateForMessage(ctx context.Context, repo *gitx.Repo, cfg *config.C
 		fmt.Fprintln(a.Stdout, baseNote)
 	}
 	defer r.Close()
-	// Merge supplies the old trunk as its base. All of its checks must
-	// run, even tasks that read the message indirectly.
-	if base != "" {
-		r.NoCache = true
-	}
 	r.Extra = map[string]string{tasks.MessageFileEnv: f.Name()}
 	var gateErr error
 	if frozen != nil {

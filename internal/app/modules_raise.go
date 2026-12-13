@@ -95,7 +95,16 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	if err != nil || !changed {
 		return "", "", err
 	}
-	if err := a.gateRaisedModules(ctx, w, wtPath, cfg, r, opts.installGate); err != nil {
+	install := opts.installGate
+	if install != nil {
+		// The gate of the update is reused only when the checkout's own gate
+		// would take the same base; otherwise it runs as an ordinary gate.
+		mainBase, _ := gateBase(repo, cfg, "")
+		if rawBase, _ := gateBase(w, cfg, ""); rawBase != mainBase {
+			install = nil
+		}
+	}
+	if err := a.gateRaisedModules(ctx, w, wtPath, cfg, r, install); err != nil {
 		return "", "", err
 	}
 	var advancedRevision, advancedBranch string

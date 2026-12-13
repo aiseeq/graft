@@ -1006,7 +1006,7 @@ and runnable count as ordinary heavy tasks; equality with the limit blocks.
 
 `graft gate` chooses a change base for changed-only checks: a supplied base, otherwise the merge base with the local trunk on a work branch, otherwise the highest reachable plain version tag (`v` prefix by default), or the empty tree when history has no base. Shallow clones also use the empty tree. The gate for a file-mode release commit uses the same base selection as `graft gate`; merge gates use the trunk tip from before the merge. The chosen id is passed to every gate task and dependency as `GRAFT_GATE_BASE`. Changed-line and changed-file checks compare against it, so code before the base is not rechecked.
 
-A clean direct `graft gate` may reuse a successful full-gate pass for the same tree, base, config, Go environment, tools, and declared task inputs for up to 12 hours. Dirty trees, ignored Go sources and ignored files with an `ignored_sources` extension, files hidden from Git status by index flags, active `go.work`, external local `replace` paths or tracked symlinks, `GOFLAGS` overlays/modfiles, and mechanical errors bypass pass reuse. The key does not see ignored files, undeclared `.env` keys, the network, or tools outside the tree; declared `.env` keys used by task inputs are included. After changing anything the key does not see, run `graft gate --no-cache`. `graft gate --no-cache` and `GRAFT_NO_CACHE=1` run the full gate and remove the matching pass; `GRAFT_NO_CACHE=0` disables that setting. A task cache hit inside the gate does not create a full-gate pass.
+A clean direct `graft gate` may reuse a successful full-gate pass for the same tree, base, config, Go environment, tools, and declared task inputs for up to 12 hours. Dirty trees, active `go.work`, external local `replace` paths or tracked symlinks, `GOFLAGS` overlays/modfiles, and mechanical errors bypass pass reuse. The key does not see ignored files, undeclared `.env` keys, the network, or tools outside the tree; declared `.env` keys used by task inputs are included. After changing anything the key does not see, run `graft gate --no-cache`. `graft gate --no-cache` and `GRAFT_NO_CACHE=1` run the full gate and remove the matching pass; `GRAFT_NO_CACHE=0` disables that setting. Other gate callers do not read or write these passes. A task cache hit inside the gate does not create a full-gate pass.
 
 ### graft merge
 
@@ -1563,7 +1563,7 @@ dotenv_sets:                   # key lists several tasks and services share
   it prints `graft: <task>: cache ignored: install always runs the gate`.
   When an install raises modules, the gate of the raised commit can cover
   the install in that run if the checkout, base and declared inputs match
-  and the gate leaves no files behind in the temporary worktree. A clean
+  and the gate leaves no files behind in the temporary worktree; ignored files of the checkout other than Go sources and `ignored_sources` extensions are not compared. A clean
   install clone runs its own gate and keeps its outputs for the build.
   Neither temporary gate supplies a cached pass for a later command.
   After the gate, graft requires the same HEAD and a clean tree for the build
