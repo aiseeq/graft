@@ -4625,10 +4625,6 @@ func (r *Runner) Measure(ctx context.Context, source string, cmd *exec.Cmd) erro
 
 // measure runs cmd and records what it cost against every running task.
 // A command that never started records nothing: no process ran.
-func (r *Runner) measure(ctx context.Context, cmd *exec.Cmd, source string) (stats.Usage, error) {
-	return r.measureWithCapture(ctx, cmd, source, true, nil)
-}
-
 func (r *Runner) measureUnrecorded(ctx context.Context, cmd *exec.Cmd, source string) (stats.Usage, error) {
 	return r.measureWithReason(ctx, cmd, source, true, true, nil, nil, nil, false)
 }
@@ -4965,8 +4961,9 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	wall := time.Since(start)
 	if owner != nil && owner.releaseAdmission != nil {
 		// leave returns the memoized result to Exec and reports diagnostics
-		// only once output has drained, even on a failed command.
-		owner.releaseAdmission()
+		// only once output has drained, even on a failed command, so the
+		// error of this early call is read there, not here.
+		_ = owner.releaseAdmission()
 	}
 	// A successful step is not failed by a daemon holding its pipe.
 	if output.piped && errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {

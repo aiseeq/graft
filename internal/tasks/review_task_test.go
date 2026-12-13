@@ -8,23 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 )
 
 func TestReviewTaskAdmission(t *testing.T) {
 	m := newHeavyMachine(t, scopeRefused)
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	defer writer.Close()
-	if _, err := unix.FcntlInt(writer.Fd(), unix.F_SETPIPE_SZ, 4096); err != nil {
-		t.Fatal(err)
-	}
+	reader, writer := smallPipe(t)
 
 	marker := filepath.Join(t.TempDir(), "ended")
 	cfg := &config.Config{Tasks: map[string]*config.Task{"probe": {

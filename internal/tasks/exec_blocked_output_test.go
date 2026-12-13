@@ -18,15 +18,7 @@ import (
 
 func TestExecHeavyReleasesAdmissionWhenOutputPipeIsBlocked(t *testing.T) {
 	m := newHeavyMachine(t, scopeRefused)
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	defer writer.Close()
-	if _, err := unix.FcntlInt(writer.Fd(), unix.F_SETPIPE_SZ, 4096); err != nil {
-		t.Fatal(err)
-	}
+	reader, writer := smallPipe(t)
 
 	admitted := filepath.Join(t.TempDir(), "synthetic.admitted")
 	if err := os.WriteFile(admitted, []byte("exec"), 0o600); err != nil {
@@ -119,15 +111,7 @@ func TestExecHeavyFallbackReleasesAdmissionWhenOutputPipeIsBlocked(t *testing.T)
 	if err := os.WriteFile(p.broken, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	defer writer.Close()
-	if _, err := unix.FcntlInt(writer.Fd(), unix.F_SETPIPE_SZ, 4096); err != nil {
-		t.Fatal(err)
-	}
+	reader, writer := smallPipe(t)
 	var stderr bytes.Buffer
 	r := p.runner(&config.Config{}, writer, &stderr)
 	released := make(chan struct{})
@@ -169,4 +153,22 @@ func TestExecHeavyFallbackReleasesAdmissionWhenOutputPipeIsBlocked(t *testing.T)
 	case <-time.After(3 * time.Second):
 		t.Fatal("Exec did not finish after draining output")
 	}
+}
+
+// smallPipe returns a pipe whose buffer holds 4 KiB, so a writer of more
+// blocks until the reader drains it; both ends close when the test ends.
+func smallPipe(t *testing.T) (reader, writer *os.File) {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = reader.Close()
+		_ = writer.Close()
+	})
+	if _, err := unix.FcntlInt(writer.Fd(), unix.F_SETPIPE_SZ, 4096); err != nil {
+		t.Fatal(err)
+	}
+	return reader, writer
 }
