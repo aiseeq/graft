@@ -64,7 +64,21 @@ func (r *Runner) readRemoteStatus(cmd *exec.Cmd) (remoteWorkerStatusResult, bool
 		return result, true
 	}
 	var status remoteWorkerStatus
-	if err := json.Unmarshal(data, &status); err != nil || !validRemoteWorkerStatus(status) {
+	var fields map[string]json.RawMessage
+	fieldErr := json.Unmarshal(data, &fields)
+	if fieldErr == nil {
+		for _, key := range []string{"reason", "stage", "queue_wait_ms", "started", "exit"} {
+			if value, ok := fields[key]; !ok || string(value) == "null" {
+				fieldErr = fmt.Errorf("missing worker status field %q", key)
+				break
+			}
+		}
+	}
+	if fieldErr == nil {
+		fieldErr = json.Unmarshal(data, &status)
+	}
+	if fieldErr != nil || !validRemoteWorkerStatus(status) {
+		err := fieldErr
 		if err == nil {
 			err = fmt.Errorf("invalid worker status fields")
 		}
@@ -84,13 +98,20 @@ func (r *Runner) cacheRemoteStatus(cmd *exec.Cmd, result remoteWorkerStatusResul
 	r.remoteStatuses[cmd] = result
 }
 
-func validRemoteWorkerStatus(s remoteWorkerStatus) bool {
-	if s.QueueWaitMS < 0 || s.Exit < 0 || s.Exit > 255 {
+func (r *Runner) discardRemoteStatusPath(cmd *exec.Cmd) bool {
+	path, ok := r.remoteStatusPaths[cmd]
+	if !ok {
 		return false
 	}
-	switch s.Reason {
-	case "ok", "queue_timeout", "transfer", "connect", "cleanup", "usage", "tree", "worker":
-	default:
+	delete(r.remoteStatusPaths, cmd)
+	if path != "" {
+		_ = os.RemoveAll(filepath.Dir(path))
+	}
+	return true
+}
+
+func validRemoteWorkerStatus(s remoteWorkerStatus) bool {
+	if s.QueueWaitMS < 0 || s.Exit < 0 || s.Exit > 255 {
 		return false
 	}
 	switch s.Stage {
@@ -127,7 +148,7 @@ func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, code *
 		return
 	}
 	s := result.status
-	if !s.Started && s.QueueWaitMS > 0 {
+	if s.QueueWaitMS > 0 {
 		d := time.Duration(s.QueueWaitMS) * time.Millisecond
 		use.Wait += d
 		if use.WaitWhy == nil {
@@ -139,8 +160,22 @@ func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, code *
 	}
 	if !s.Started {
 		*reason = s.Reason
-		r.remoteBrokenReason = s.Reason
+		if len(r.frames) > 0 && r.frames[len(r.frames)-1].remoteStarted {
+			*reason = "PC отказал после начатых шагов: " + s.Reason
+			if *code == 0 {
+				*code = 1
+			}
+			if *errp == nil {
+				*errp = fmt.Errorf("%s", *reason)
+			} else {
+				*errp = fmt.Errorf("%s: %w", *reason, *errp)
+			}
+		}
+		r.remoteBrokenReason = *reason
 		return
+	}
+	if len(r.frames) > 0 {
+		r.frames[len(r.frames)-1].remoteStarted = true
 	}
 	r.remoteStatusBlocksFallback = true
 	if s.Reason == "ok" {

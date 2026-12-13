@@ -337,6 +337,9 @@ type frame struct {
 	remote bool
 	heavy  bool
 	here   string
+	// remoteStarted records whether any status-file step in this task frame
+	// proves that its command started on the host.
+	remoteStarted bool
 	// stepHere is why the running step of a busy gate stays here though it
 	// could go to the host.
 	stepHere string
@@ -3403,7 +3406,7 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 		if err == nil {
 			continue
 		}
-		if errors.Is(err, errHostWrote) {
+		if r.remoteHostWriteRetryAllowed(err) {
 			hw, line := r.takeHostWrote(name)
 			if hw.why != "" {
 				fmt.Fprintln(r.Stderr, line)
@@ -3803,7 +3806,7 @@ func (r *Runner) snapshotFrameResults() []frameResult {
 
 func (r *Runner) retryHostGit(source string, err error, prior []frameResult, retry func() error) (bool, error) {
 	if r.retryingHostGit || r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0 ||
-		!errors.Is(err, errHostWrote) || !strings.HasPrefix(r.hostWrote.why, WhyHostGit) {
+		!r.remoteHostWriteRetryAllowed(err) || !strings.HasPrefix(r.hostWrote.why, WhyHostGit) {
 		return false, err
 	}
 	fmt.Fprintf(r.Stderr, "graft: repeating step via run_git because it used Git on the host: %s\n", source)
@@ -3817,6 +3820,10 @@ func (r *Runner) retryHostGit(source string, err error, prior []frameResult, ret
 	retryErr := retry()
 	r.rememberHostGitRetry(source)
 	return true, retryErr
+}
+
+func (r *Runner) remoteHostWriteRetryAllowed(err error) bool {
+	return errors.Is(err, errHostWrote) && !r.remoteStatusBlocksFallback
 }
 
 // builtinTrimPath adds -trimpath to the local built-in vet and go fix diff
@@ -4160,6 +4167,10 @@ func (r *Runner) fallbackBrokenRemote(ctx context.Context, name, memoryMax, memo
 	}
 	reason := r.remoteBrokenReason
 	r.remoteBrokenReason = ""
+	if r.frames[len(r.frames)-1].remoteStarted {
+		r.remoteStatusBlocksFallback = false
+		return nil, false, nil
+	}
 	r.remoteStatusBlocksFallback = false
 	fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", name, r.remoteHeavy.Host, reason)
 	if err := r.journalRemoteBroken(name, reason); err != nil {
@@ -4966,6 +4977,9 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	before := r.memoryEventsBefore(source)
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
+		if r.discardRemoteStatusPath(cmd) {
+			r.remoteBrokenReason = "run could not start: " + err.Error()
+		}
 		return stats.Usage{}, errors.Join(fmt.Errorf("start %s: %w", cmd.Path, err), output.finish())
 	}
 	if r.stepStarted != nil {

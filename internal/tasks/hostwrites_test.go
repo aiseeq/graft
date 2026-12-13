@@ -745,8 +745,11 @@ func TestRemoteWorkerStatusControlsFallback(t *testing.T) {
 		fallback                           bool
 	}{
 		{"not started queue timeout", `{"reason":"queue_timeout","stage":"queue","queue_wait_ms":37,"started":false,"exit":125}`, "refuse", "queue_timeout", true},
+		{"not started unknown reason", `{"reason":"future_reason","stage":"queue","queue_wait_ms":37,"started":false,"exit":125}`, "refuse", "future_reason", true},
 		{"started ok exit 125", `{"reason":"ok","stage":"run","queue_wait_ms":0,"started":true,"exit":125}`, "started", "", false},
 		{"started transfer failure", `{"reason":"transfer","stage":"send","queue_wait_ms":0,"started":true,"exit":125}`, "started", "исход на PC: transfer", false},
+		{"started queue wait", `{"reason":"ok","stage":"run","queue_wait_ms":37,"started":true,"exit":0}`, "started", "", false},
+		{"missing started is unknown", `{"reason":"queue_timeout","stage":"queue","queue_wait_ms":37,"exit":125}`, "refuse", "исход на PC неизвестен", false},
 		{"missing status", "", "run", "исход на PC неизвестен", false},
 		{"unreadable status", "", "unreadable", "исход на PC неизвестен", false},
 	} {
@@ -796,7 +799,7 @@ done
 				if err != nil {
 					t.Fatalf("Exec: %v\n%s", err, stderr.String())
 				}
-				if p.admitted != 1 || stdout.String() != "here\n" || !strings.Contains(stderr.String(), "path broken: queue_timeout, running here") {
+				if p.admitted != 1 || stdout.String() != "here\n" || !strings.Contains(stderr.String(), "path broken: "+tc.wantReason+", running here") {
 					t.Fatalf("fallback admission=%d stdout=%q stderr=%q", p.admitted, stdout.String(), stderr.String())
 				}
 			} else {
@@ -825,6 +828,15 @@ done
 				}
 				if !foundWait || !foundReason {
 					t.Fatalf("remote stats omitted queue_wait_ms or reason %q: %+v", tc.wantReason, stepRecords(t))
+				}
+			}
+			if tc.name == "started queue wait" {
+				foundWait := false
+				for _, rec := range stepRecords(t) {
+					foundWait = foundWait || rec.Host == "hostA" && rec.WaitS >= 0.037 && rec.WaitWhy[WhyHost] >= 0.037
+				}
+				if !foundWait {
+					t.Fatalf("started status omitted queue_wait_ms: %+v", stepRecords(t))
 				}
 			}
 		})
@@ -1415,5 +1427,110 @@ func TestHostWroteMemory(t *testing.T) {
 	}
 	if why := r.hostWroteBefore(config.Step{Argv: []string{"other"}, Source: "other"}, task); why != "" {
 		t.Errorf("other: %q, want no reason", why)
+	}
+}
+
+func TestRemoteTaskFallbackDoesNotReplayEarlierStartedStep(t *testing.T) {
+	p := newPCFirst(t)
+	state := t.TempDir()
+	script := filepath.Join(state, "task-status-run.sh")
+	writeTestFile(t, script, `status=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --tree) shift 2 ;;
+    --status-file) status=$2; shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'
+case "$*" in
+  *FIRST*) printf '%s\n' '{"reason":"ok","stage":"run","queue_wait_ms":0,"started":true,"exit":0}' > "$status"; exec "$@" ;;
+  *SECOND*) printf '%s\n' '{"reason":"queue_timeout","stage":"queue","queue_wait_ms":0,"started":false,"exit":125}' > "$status"; exit 125 ;;
+esac
+exit 9
+`)
+	setPCFirstRemoteRun(t, []string{"sh", script, "--tree", config.RootPlaceholder, "--status-file", config.StatusPlaceholder, "--"})
+	remote := true
+	cfg := &config.Config{Tasks: map[string]*config.Task{"two": {Heavy: true, Remote: &remote, Run: []config.Step{
+		{Argv: []string{"sh", "-c", "echo FIRST"}, Source: "FIRST"},
+		{Argv: []string{"sh", "-c", "echo SECOND"}, Source: "SECOND"},
+	}}}}
+	var stdout, stderr bytes.Buffer
+	r := p.runner(cfg, &stdout, &stderr)
+	err := r.Run(context.Background(), "two", nil)
+	if err == nil || !strings.Contains(err.Error(), "PC отказал после начатых шагов: queue_timeout") {
+		t.Fatalf("Run error=%v; want refusal after a started step\n%s", err, stderr.String())
+	}
+	if stdout.String() != "FIRST\n" || p.admitted != 0 || p.callCount(t) != 2 {
+		t.Fatalf("stdout=%q local admissions=%d PC calls=%d; want FIRST once, no local task retry\n%s", stdout.String(), p.admitted, p.callCount(t), stderr.String())
+	}
+}
+
+func TestRemoteTaskFallbackReplaysWhenFirstStepWasRefused(t *testing.T) {
+	p := newPCFirst(t)
+	state := t.TempDir()
+	script := filepath.Join(state, "task-status-run.sh")
+	writeTestFile(t, script, `status=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --tree) shift 2 ;;
+    --status-file) status=$2; shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'
+printf '%s\n' '{"reason":"queue_timeout","stage":"queue","queue_wait_ms":0,"started":false,"exit":125}' > "$status"
+exit 125
+`)
+	setPCFirstRemoteRun(t, []string{"sh", script, "--tree", config.RootPlaceholder, "--status-file", config.StatusPlaceholder, "--"})
+	remote := true
+	cfg := &config.Config{Tasks: map[string]*config.Task{"two": {Heavy: true, Remote: &remote, Run: []config.Step{
+		{Argv: []string{"sh", "-c", "echo FIRST"}, Source: "FIRST"},
+		{Argv: []string{"sh", "-c", "echo SECOND"}, Source: "SECOND"},
+	}}}}
+	var stdout, stderr bytes.Buffer
+	r := p.runner(cfg, &stdout, &stderr)
+	if err := r.Run(context.Background(), "two", nil); err != nil {
+		t.Fatalf("Run: %v\n%s", err, stderr.String())
+	}
+	if stdout.String() != "FIRST\nSECOND\n" || p.admitted != 1 || p.callCount(t) != 1 {
+		t.Fatalf("stdout=%q local admissions=%d PC calls=%d; want full local replay after first-step refusal\n%s", stdout.String(), p.admitted, p.callCount(t), stderr.String())
+	}
+}
+
+func TestRemoteStatusBlocksHostWriteAndRunGitRetries(t *testing.T) {
+	r := &Runner{
+		remoteHeavy:                &config.RemoteHeavy{RunGit: []string{"run_git"}},
+		remoteStatusBlocksFallback: true,
+		hostWrote:                  hostWrote{why: WhyHostGit + "status"},
+		Stderr:                     io.Discard,
+	}
+	if r.remoteHostWriteRetryAllowed(errHostWrote) {
+		t.Fatal("host write status allowed a local retry after an unknown or started PC outcome")
+	}
+	called := false
+	if retried, _ := r.retryHostGit("git status", errHostWrote, nil, func() error { called = true; return nil }); retried || called {
+		t.Fatalf("run_git retried after a blocking PC status: retried=%v callback=%v", retried, called)
+	}
+}
+
+func TestRemoteStatusDirectoryIsRemovedWhenRunCannotStart(t *testing.T) {
+	path, dir, err := newRemoteStatusPath([]string{config.StatusPlaceholder})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(filepath.Join(t.TempDir(), "missing-runner"))
+	r := &Runner{Stderr: io.Discard, frames: []*frame{{remote: true}}, remoteStatusPaths: map[*exec.Cmd]string{cmd: path}}
+	_, err = r.measureCommand(context.Background(), cmd, "missing runner", false, false, nil, nil, nil, false, nil)
+	if err == nil {
+		t.Fatal("measureCommand unexpectedly started a missing executable")
+	}
+	if _, statErr := os.Stat(dir); !os.IsNotExist(statErr) {
+		t.Fatalf("status directory still exists after cmd.Start failure: stat err=%v", statErr)
+	}
+	if r.remoteBrokenReason == "" {
+		t.Fatal("cmd.Start failure was not recorded as a pre-send remote refusal")
 	}
 }
