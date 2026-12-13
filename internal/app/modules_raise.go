@@ -29,15 +29,24 @@ type installRaiseGate struct {
 	head, base, inputs string
 }
 
-func installGateKey(ctx context.Context, r *tasks.Runner, base string) installRaiseGate {
+// installGateKey gives an empty key with no error for a checkout that cannot
+// share its gate, and an error when the key could not be worked out.
+func installGateKey(ctx context.Context, r *tasks.Runner, base string) (installRaiseGate, error) {
 	if err := gatePassEligible(ctx, r.Repo); err != nil {
-		return installRaiseGate{}
+		if errors.Is(err, errGatePassIneligible) {
+			return installRaiseGate{}, nil
+		}
+		return installRaiseGate{}, err
 	}
 	inputs, err := gateInputsDigest(ctx, r)
 	if err != nil {
-		return installRaiseGate{}
+		return installRaiseGate{}, fmt.Errorf("digesting gate inputs: %w", err)
 	}
-	return installRaiseGate{head: cleanGateHead(r.Repo, r.Config), base: base, inputs: inputs}
+	head, err := cleanGateHead(r.Repo, r.Config)
+	if err != nil {
+		return installRaiseGate{}, err
+	}
+	return installRaiseGate{head: head, base: base, inputs: inputs}, nil
 }
 
 // raiseModulesBeforeGate builds a dependency update as a commit in a detached
@@ -227,7 +236,11 @@ func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string
 	if install != nil {
 		internal.GateBase, _ = gateBase(w, cfg, "")
 		internal.NoCache = true
-		*install = installGateKey(ctx, internal, internal.GateBase)
+		key, err := installGateKey(ctx, internal, internal.GateBase)
+		if err != nil {
+			fmt.Fprintf(a.Stderr, "graft: install: the module raise gate will not cover the install: %v\n", err)
+		}
+		*install = key
 	}
 	if err := internal.Gate(ctx); err != nil {
 		return fmt.Errorf("build(deps) %s fails the gate: %w", revision, err)
@@ -235,7 +248,14 @@ func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string
 	if install != nil {
 		// Generated gate outputs would be left behind in this worktree.
 		extra, err := w.GitStrict("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
-		if err != nil || extra != "" || cleanGateHead(w, cfg) != revision {
+		if err != nil {
+			fmt.Fprintf(a.Stderr, "graft: install: the module raise gate will not cover the install: listing its outputs: %v\n", err)
+		}
+		head, headErr := cleanGateHead(w, cfg)
+		if headErr != nil {
+			fmt.Fprintf(a.Stderr, "graft: install: the module raise gate will not cover the install: %v\n", headErr)
+		}
+		if err != nil || headErr != nil || extra != "" || head != revision {
 			*install = installRaiseGate{}
 		}
 	}

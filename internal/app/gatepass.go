@@ -399,28 +399,38 @@ type gatePassState struct {
 // Only a clean checkout can use its commit as a content key. A build
 // directory or a ticket journal need not be present in a disposable
 // worktree, but an ignored source can change the program being checked.
-func cleanGateHead(repo *gitx.Repo, cfg *config.Config) string {
+// An unclean checkout gives an empty head and no error.
+func cleanGateHead(repo *gitx.Repo, cfg *config.Config) (string, error) {
 	dirty, err := repo.ChangedFilesIncludingSubmodules()
-	if err != nil || len(dirty) != 0 {
-		return ""
+	if err != nil {
+		return "", fmt.Errorf("listing changed files: %w", err)
+	}
+	if len(dirty) != 0 {
+		return "", nil
 	}
 	hidden, err := hiddenTrackedPaths(repo)
-	if err != nil || len(hidden) != 0 {
-		return ""
+	if err != nil {
+		return "", fmt.Errorf("listing files hidden by index flags: %w", err)
+	}
+	if len(hidden) != 0 {
+		return "", nil
 	}
 	args := []string{"ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", "go.mod", "go.sum", "go.work", "*.go"}
 	for _, ext := range cfg.Checks.IgnoredSources.Extensions {
 		args = append(args, "*."+ext)
 	}
 	ignored, err := repo.GitStrict(args...)
-	if err != nil || ignored != "" {
-		return ""
+	if err != nil {
+		return "", fmt.Errorf("listing ignored sources: %w", err)
+	}
+	if ignored != "" {
+		return "", nil
 	}
 	head, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("resolving HEAD: %w", err)
 	}
-	return strings.TrimSpace(head)
+	return strings.TrimSpace(head), nil
 }
 
 // Git status omits skip-worktree and assume-unchanged files.

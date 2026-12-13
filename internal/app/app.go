@@ -225,7 +225,11 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 		// A rejected raise, a later edit or a different base needs its own.
 		if revision != "" && raised.head == revision {
 			base, _ := gateBase(repo, cfg, "")
-			if installGateKey(ctx, r, base) == raised {
+			key, err := installGateKey(ctx, r, base)
+			if err != nil {
+				fmt.Fprintf(a.Stderr, "graft: install: the module raise gate does not cover this checkout: %v\n", err)
+			}
+			if err == nil && key == raised {
 				fmt.Fprintf(a.Stderr, "graft: gate: passed in this install's module raise run on this tree %s, skipped\n", gitx.Short(revision))
 				if a.stats != nil {
 					a.stats.Write(stats.CacheHitRecord(time.Now(), repo.Root))
