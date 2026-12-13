@@ -716,6 +716,18 @@ true` goes as before; one with `remote: false`, `--local`, `GRAFT_HEAVY=local`,
 does not take the step within run's own limit (`worker pc --queue-timeout`),
 run exits `broken_exit` and the step runs here, admitted, as any broken path.
 
+When `run` or `run_git` invokes `worker pc`, include `--status-file, "{status}"`
+in that command (both commands must either name `{status}` or omit it). Graft
+replaces `{status}` with a temporary local path and reads the worker's JSON
+result after the command. A status with `started: false` proves the command was
+not sent: graft records `reason` and `queue_wait_ms`, then retries the step
+here. `started: true` with reason `ok` keeps the command's exit status as its
+result, including exit 125. `started: true` with another reason fails the step
+with `исход на PC: <reason>` and does not retry it here. If the file is missing
+or unreadable, the step fails with `исход на PC неизвестен` and is not retried.
+Without `{status}` in the selected command, the existing `broken_exit` and
+queue message handling applies.
+
 ```yaml
 remote_heavy:
   host: pc                       # the machine, in graft's lines and in stats

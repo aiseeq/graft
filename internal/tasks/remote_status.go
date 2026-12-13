@@ -1,0 +1,158 @@
+package tasks
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/stats"
+)
+
+type remoteWorkerStatus struct {
+	Reason      string `json:"reason"`
+	Stage       string `json:"stage"`
+	QueueWaitMS int64  `json:"queue_wait_ms"`
+	Started     bool   `json:"started"`
+	Exit        int    `json:"exit"`
+}
+
+type remoteWorkerStatusResult struct {
+	status  remoteWorkerStatus
+	valid   bool
+	readErr error
+}
+
+func newRemoteStatusPath(command []string) (string, string, error) {
+	if !commandNamesStatus(command) {
+		return "", "", nil
+	}
+	dir, err := os.MkdirTemp("", "graft-remote-status-")
+	if err != nil {
+		return "", "", fmt.Errorf("creating remote status directory: %w", err)
+	}
+	path := filepath.Join(dir, "status.json")
+	return path, dir, nil
+}
+
+func commandNamesStatus(command []string) bool {
+	for _, arg := range command {
+		if strings.Contains(arg, config.StatusPlaceholder) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runner) readRemoteStatus(cmd *exec.Cmd) (remoteWorkerStatusResult, bool) {
+	path, ok := r.remoteStatusPaths[cmd]
+	if !ok {
+		return remoteWorkerStatusResult{}, false
+	}
+	delete(r.remoteStatusPaths, cmd)
+	if path != "" {
+		defer os.RemoveAll(filepath.Dir(path))
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		result := remoteWorkerStatusResult{readErr: err}
+		r.cacheRemoteStatus(cmd, result)
+		return result, true
+	}
+	var status remoteWorkerStatus
+	if err := json.Unmarshal(data, &status); err != nil || !validRemoteWorkerStatus(status) {
+		if err == nil {
+			err = fmt.Errorf("invalid worker status fields")
+		}
+		result := remoteWorkerStatusResult{readErr: err}
+		r.cacheRemoteStatus(cmd, result)
+		return result, true
+	}
+	result := remoteWorkerStatusResult{status: status, valid: true}
+	r.cacheRemoteStatus(cmd, result)
+	return result, true
+}
+
+func (r *Runner) cacheRemoteStatus(cmd *exec.Cmd, result remoteWorkerStatusResult) {
+	if r.remoteStatuses == nil {
+		r.remoteStatuses = make(map[*exec.Cmd]remoteWorkerStatusResult)
+	}
+	r.remoteStatuses[cmd] = result
+}
+
+func validRemoteWorkerStatus(s remoteWorkerStatus) bool {
+	if s.QueueWaitMS < 0 || s.Exit < 0 || s.Exit > 255 {
+		return false
+	}
+	switch s.Reason {
+	case "ok", "queue_timeout", "transfer", "connect", "cleanup", "usage", "tree", "worker":
+	default:
+		return false
+	}
+	switch s.Stage {
+	case "usage", "tree", "connect", "queue", "send", "run", "fetch", "cleanup":
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *Runner) remoteStatus(cmd *exec.Cmd) (remoteWorkerStatusResult, bool) {
+	if result, ok := r.remoteStatuses[cmd]; ok {
+		return result, true
+	}
+	return r.readRemoteStatus(cmd)
+}
+
+func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, code *int, reason *string, errp *error) {
+	result, present := r.remoteStatus(cmd)
+	if !present {
+		return
+	}
+	if !result.valid {
+		r.remoteStatusBlocksFallback = true
+		*reason = "исход на PC неизвестен"
+		if *code == 0 {
+			*code = 1
+		}
+		if *errp == nil {
+			*errp = fmt.Errorf("исход на PC неизвестен")
+		} else {
+			*errp = fmt.Errorf("исход на PC неизвестен: %w", *errp)
+		}
+		return
+	}
+	s := result.status
+	if !s.Started && s.QueueWaitMS > 0 {
+		d := time.Duration(s.QueueWaitMS) * time.Millisecond
+		use.Wait += d
+		if use.WaitWhy == nil {
+			use.WaitWhy = make(map[string]time.Duration)
+		}
+		use.WaitWhy[WhyHost] += d
+		start := time.Now().Add(-d)
+		use.WaitSpans = append(use.WaitSpans, stats.NewWaitSpan(start, start.Add(d), WhyHost))
+	}
+	if !s.Started {
+		*reason = s.Reason
+		r.remoteBrokenReason = s.Reason
+		return
+	}
+	r.remoteStatusBlocksFallback = true
+	if s.Reason == "ok" {
+		return
+	}
+	*reason = "исход на PC: " + s.Reason
+	if *code == 0 {
+		*code = 1
+	}
+	if *errp == nil {
+		*errp = fmt.Errorf("%s", *reason)
+	} else {
+		*errp = fmt.Errorf("%s: %w", *reason, *errp)
+	}
+}

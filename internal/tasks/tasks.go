@@ -236,13 +236,16 @@ type Runner struct {
 	execHeavyTask string
 	// remoteDown is why remote_heavy's host did not answer, once asked:
 	// remoteAsked; "" when it did.
-	remoteAsked        bool
-	remoteDown         string
-	remoteHeavy        *config.RemoteHeavy
-	remoteLoadWarned   bool
-	userRemote         bool
-	remoteBrokenReason string
-	retryingHostGit    bool
+	remoteAsked                bool
+	remoteDown                 string
+	remoteHeavy                *config.RemoteHeavy
+	remoteLoadWarned           bool
+	userRemote                 bool
+	remoteBrokenReason         string
+	remoteStatusBlocksFallback bool
+	remoteStatusPaths          map[*exec.Cmd]string
+	remoteStatuses             map[*exec.Cmd]remoteWorkerStatusResult
+	retryingHostGit            bool
 	// hostLists are the steps wrapped on the host to list what they write,
 	// hostWrote the last one that wrote files there, hostWroteMemory the
 	// steps known to write them (wrapsHostWrites).
@@ -3589,12 +3592,15 @@ func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, re
 			r.gateCosts.fee, r.gateCosts.hasFee = elapsed, true
 		}
 	}
-	if hw, line := r.takeHostWrote(frame.task); hw.why != "" {
+	if hw, line := r.takeHostWrote(frame.task); hw.why != "" && !r.remoteStatusBlocksFallback {
 		hostWroteStep = true
 		// The host works: only this step runs here, the files it
 		// writes are wanted here.
 		fmt.Fprintln(r.Stderr, line)
 		stepErr = r.rerunGateStepHere(ctx, frame, hw.why, s, t, args, builtin)
+	}
+	if r.remoteStatusBlocksFallback {
+		r.remoteStatusBlocksFallback = false
 	}
 	if remote && r.remoteBrokenReason != "" {
 		reason := r.remoteBrokenReason
@@ -4117,6 +4123,12 @@ func isDirectGoTest(argv []string) bool {
 }
 
 func (r *Runner) noteBrokenRemote(cmd *exec.Cmd, err error, stderr string) {
+	if result, present := r.remoteStatuses[cmd]; present {
+		if result.valid && !result.status.Started {
+			r.remoteBrokenReason = result.status.Reason
+		}
+		return
+	}
 	if err == nil || cmd.ProcessState == nil || r.remoteHeavy == nil || r.remoteHeavy.BrokenExit == 0 || len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
 		return
 	}
@@ -4139,11 +4151,16 @@ func (r *Runner) fallbackBrokenRemote(ctx context.Context, name, memoryMax, memo
 	if len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
 		return nil, false, nil
 	}
+	if r.remoteStatusBlocksFallback && r.remoteBrokenReason == "" {
+		r.remoteStatusBlocksFallback = false
+		return nil, false, nil
+	}
 	if r.remoteBrokenReason == "" {
 		return r.fallbackHostWrote(ctx, name, memoryMax, memoryHigh)
 	}
 	reason := r.remoteBrokenReason
 	r.remoteBrokenReason = ""
+	r.remoteStatusBlocksFallback = false
 	fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", name, r.remoteHeavy.Host, reason)
 	if err := r.journalRemoteBroken(name, reason); err != nil {
 		return nil, true, err
@@ -4989,11 +5006,12 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	}
 	use := stats.FromProcess(cmd.ProcessState, wall)
 	waits.addTo(&use, r.Stderr)
+	_, hasRemoteStatus := r.remoteStatusPaths[cmd]
 	if remoteStderr != nil {
 		// The host's wait is part of the step's wall time: a line claiming
 		// more counts no more than that.
 		waited := remoteAdmissionWait(remoteStderr.String())
-		if remotePCQueueTimeout(remoteStderr.String(), cmd.ProcessState.ExitCode()) {
+		if !hasRemoteStatus && remotePCQueueTimeout(remoteStderr.String(), cmd.ProcessState.ExitCode()) {
 			waited = use.Wall
 		}
 		if waited = min(waited, use.Wall); waited > 0 {
@@ -5022,6 +5040,9 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		if code == 0 {
 			code = 1
 		}
+	}
+	if hasRemoteStatus {
+		r.applyRemoteWorkerStatus(cmd, &use, &code, &reason, &err)
 	}
 	if record {
 		r.recordStep(source, use, code, reason)

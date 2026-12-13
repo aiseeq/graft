@@ -44,6 +44,9 @@ type RemoteHeavy struct {
 // RootPlaceholder in remote_heavy's run is the work tree root.
 const RootPlaceholder = "{root}"
 
+// StatusPlaceholder in remote_heavy commands receives the worker status path.
+const StatusPlaceholder = "{status}"
+
 // DefaultBrokenExit is the status of a step remote_heavy's run could not
 // carry, when broken_exit names none: the one graft exec gives its own
 // failures.
@@ -78,6 +81,8 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 		return errors.New("remote_heavy.run_git: a command that runs a step with Git metadata on the host")
 	case r.RunGit != nil && commandNamesRoot(r.Run) != commandNamesRoot(r.RunGit):
 		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {root} or both omit it")
+	case r.RunGit != nil && commandNamesStatus(r.Run) != commandNamesStatus(r.RunGit):
+		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {status} or both omit it")
 	case r.RunGit != nil && r.Git:
 		return errors.New("remote_heavy.run_git cannot be used with remote_heavy.git: true")
 	case r.Load != nil && (len(r.Load) == 0 || r.Load[0] == ""):
@@ -95,6 +100,15 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 func commandNamesRoot(command []string) bool {
 	for _, arg := range command {
 		if strings.Contains(arg, RootPlaceholder) {
+			return true
+		}
+	}
+	return false
+}
+
+func commandNamesStatus(command []string) bool {
+	for _, arg := range command {
+		if strings.Contains(arg, StatusPlaceholder) {
 			return true
 		}
 	}

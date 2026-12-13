@@ -757,8 +757,22 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		gitMetadata = true
 	}
 	words := make([]string, 0, len(command)+len(vars)+len(cmd.Args)+4)
+	statusPath, _, statusErr := newRemoteStatusPath(command)
+	if statusErr != nil {
+		remote := exec.CommandContext(ctx, "/graft-status-path-unavailable")
+		remote.Dir, remote.Env = cmd.Dir, cmd.Env
+		if r.remoteStatusPaths == nil {
+			r.remoteStatusPaths = make(map[*exec.Cmd]string)
+		}
+		r.remoteStatusPaths[remote] = ""
+		return remote
+	}
 	for _, w := range command {
-		words = append(words, strings.ReplaceAll(w, config.RootPlaceholder, r.Root))
+		w = strings.ReplaceAll(w, config.RootPlaceholder, r.Root)
+		if statusPath != "" {
+			w = strings.ReplaceAll(w, config.StatusPlaceholder, statusPath)
+		}
+		words = append(words, w)
 	}
 	wrapWrites := r.wrapsHostWritesCommand(t, command)
 	if wrapWrites || r.wrapsHostGit(t) {
@@ -790,6 +804,12 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	// Host provenance wins over --env, task env and every forwarded variable.
 	words = append(words, HeavyOriginEnv+"=host")
 	remote := r.hostCommand(ctx, words, cmd, t, gitMetadata, wrapWrites)
+	if statusPath != "" {
+		if r.remoteStatusPaths == nil {
+			r.remoteStatusPaths = make(map[*exec.Cmd]string)
+		}
+		r.remoteStatusPaths[remote] = statusPath
+	}
 	remote.Dir, remote.Env = r.Root, cmd.Env
 	if r.commandNamesRoot(command) {
 		remote.Dir = cmd.Dir

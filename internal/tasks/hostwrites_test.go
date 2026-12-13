@@ -739,6 +739,116 @@ func TestUserRemoteWithoutRootKeepsUnobservableStepsHere(t *testing.T) {
 	}
 }
 
+func TestRemoteWorkerStatusControlsFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, behavior, wantReason string
+		fallback                           bool
+	}{
+		{"not started queue timeout", `{"reason":"queue_timeout","stage":"queue","queue_wait_ms":37,"started":false,"exit":125}`, "refuse", "queue_timeout", true},
+		{"started ok exit 125", `{"reason":"ok","stage":"run","queue_wait_ms":0,"started":true,"exit":125}`, "started", "", false},
+		{"started transfer failure", `{"reason":"transfer","stage":"send","queue_wait_ms":0,"started":true,"exit":125}`, "started", "исход на PC: transfer", false},
+		{"missing status", "", "run", "исход на PC неизвестен", false},
+		{"unreadable status", "", "unreadable", "исход на PC неизвестен", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPCFirst(t)
+			state := t.TempDir()
+			script := filepath.Join(state, "status-run.sh")
+			statusAction := `"$@"
+code=$?
+exit "$code"`
+			switch tc.behavior {
+			case "refuse":
+				statusAction = `printf '%s\n' '` + tc.status + `' > "$status"
+exit 125`
+			case "unreadable":
+				statusAction = `mkdir "$status"
+exit 125`
+			case "started":
+				statusAction = `printf '%s\n' '` + tc.status + `' > "$status"
+"$@"
+code=$?
+exit "$code"`
+			}
+			writeTestFile(t, script, `status=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --tree) shift 2 ;;
+    --status-file) status=$2; shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'
+`+statusAction+`
+`)
+			run := []string{"sh", script, "--tree", config.RootPlaceholder, "--status-file", config.StatusPlaceholder, "--"}
+			setPCFirstRemoteRun(t, run)
+			var stdout, stderr bytes.Buffer
+			r := p.runner(&config.Config{}, &stdout, &stderr)
+			command := "echo here"
+			if tc.behavior == "run" || tc.behavior == "started" {
+				command += "; exit 125"
+			}
+			argv := []string{"sh", "-c", command}
+			err := r.Exec(context.Background(), p.root, argv, true, false)
+			if tc.fallback {
+				if err != nil {
+					t.Fatalf("Exec: %v\n%s", err, stderr.String())
+				}
+				if p.admitted != 1 || stdout.String() != "here\n" || !strings.Contains(stderr.String(), "path broken: queue_timeout, running here") {
+					t.Fatalf("fallback admission=%d stdout=%q stderr=%q", p.admitted, stdout.String(), stderr.String())
+				}
+			} else {
+				wantOutput := ""
+				if tc.behavior == "started" || tc.behavior == "run" {
+					wantOutput = "here\n"
+				}
+				if err == nil || p.admitted != 0 || stdout.String() != wantOutput {
+					t.Fatalf("Exec err=%v admission=%d stdout=%q; want no local retry and stdout %q\n%s", err, p.admitted, stdout.String(), wantOutput, stderr.String())
+				}
+				if tc.wantReason != "" && !strings.Contains(err.Error(), tc.wantReason) && !strings.Contains(stderr.String(), tc.wantReason) {
+					t.Fatalf("missing status reason %q: err=%v stderr=%s", tc.wantReason, err, stderr.String())
+				}
+			}
+			if p.callCount(t) != 1 {
+				t.Fatalf("remote call count=%d, want 1", p.callCount(t))
+			}
+			if tc.fallback {
+				foundWait := false
+				foundReason := false
+				for _, rec := range stepRecords(t) {
+					foundReason = foundReason || rec.Host == "hostA" && rec.Reason == tc.wantReason
+					if rec.Host == "hostA" && rec.WaitS >= 0.037 && rec.WaitWhy[WhyHost] >= 0.037 {
+						foundWait = true
+					}
+				}
+				if !foundWait || !foundReason {
+					t.Fatalf("remote stats omitted queue_wait_ms or reason %q: %+v", tc.wantReason, stepRecords(t))
+				}
+			}
+		})
+	}
+}
+
+func TestRemoteWorkerStatusAbsentKeepsLegacyBrokenExitFallback(t *testing.T) {
+	p := newPCFirst(t)
+	state := t.TempDir()
+	localRuns := filepath.Join(state, "local-runs")
+	script := filepath.Join(state, "legacy-run.sh")
+	writeTestFile(t, script, `shift 3
+echo 'worker: очередь PC дольше 1s' >&2
+exit 125
+`)
+	setPCFirstRemoteRun(t, []string{"sh", script, "--tree", config.RootPlaceholder, "--"})
+	var stderr bytes.Buffer
+	r := p.runner(&config.Config{}, io.Discard, &stderr)
+	err := r.Exec(context.Background(), p.root, []string{"sh", "-c", "echo here >> '" + localRuns + "'"}, true, false)
+	if err != nil || p.admitted != 1 || readTestFile(t, localRuns) != "here\n" {
+		t.Fatalf("Exec=%v admission=%d local=%q stderr=%s", err, p.admitted, readTestFile(t, localRuns), stderr.String())
+	}
+}
+
 func TestUserRemoteTrueWithoutRootStillRunsOnHost(t *testing.T) {
 	p := newPCFirst(t)
 	yes := true
