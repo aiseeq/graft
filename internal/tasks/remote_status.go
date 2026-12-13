@@ -165,10 +165,10 @@ func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, stepSt
 	if len(r.frames) > 0 {
 		r.frames[len(r.frames)-1].remoteStarted = true
 	}
-	r.remoteStatusBlocksFallback = true
 	if s.Reason == "ok" {
 		return
 	}
+	r.remoteStatusBlocksFallback = true
 	*reason = "исход на PC: " + s.Reason
 	if *code == 0 {
 		*code = 1
