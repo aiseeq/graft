@@ -5056,7 +5056,7 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		}
 	}
 	if hasRemoteStatus {
-		r.applyRemoteWorkerStatus(cmd, &use, &code, &reason, &err)
+		r.applyRemoteWorkerStatus(cmd, &use, start, &code, &reason, &err)
 	}
 	if record {
 		r.recordStep(source, use, code, reason)

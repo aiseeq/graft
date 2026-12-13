@@ -113,7 +113,7 @@ func (r *Runner) remoteStatus(cmd *exec.Cmd) (remoteWorkerStatusResult, bool) {
 	return r.readRemoteStatus(cmd)
 }
 
-func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, code *int, reason *string, errp *error) {
+func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, stepStart time.Time, code *int, reason *string, errp *error) {
 	result, present := r.remoteStatus(cmd)
 	if !present {
 		return
@@ -142,23 +142,22 @@ func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, code *
 			use.WaitWhy = make(map[string]time.Duration)
 		}
 		use.WaitWhy[WhyHost] += d
-		start := time.Now().Add(-d)
-		use.WaitSpans = append(use.WaitSpans, stats.NewWaitSpan(start, start.Add(d), WhyHost))
+		use.WaitSpans = append(use.WaitSpans, stats.NewWaitSpan(stepStart, stepStart.Add(d), WhyHost))
 	}
 	if !s.Started {
 		*reason = s.Reason
 		if len(r.frames) > 0 && r.frames[len(r.frames)-1].remoteStarted {
-			*reason = "PC отказал после начатых шагов: " + s.Reason
+			failure := "PC отказал после начатых шагов: " + s.Reason
 			if *code == 0 {
 				*code = 1
 			}
 			if *errp == nil {
-				*errp = fmt.Errorf("%s", *reason)
+				*errp = fmt.Errorf("%s", failure)
 			} else {
-				*errp = fmt.Errorf("%s: %w", *reason, *errp)
+				*errp = fmt.Errorf("%s: %w", failure, *errp)
 			}
 		}
-		r.remoteBrokenReason = *reason
+		r.remoteBrokenReason = s.Reason
 		return
 	}
 	if len(r.frames) > 0 {

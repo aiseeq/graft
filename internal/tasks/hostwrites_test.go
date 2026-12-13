@@ -1463,8 +1463,40 @@ exit 9
 	if err == nil || !strings.Contains(err.Error(), "PC отказал после начатых шагов: queue_timeout") {
 		t.Fatalf("Run error=%v; want refusal after a started step\n%s", err, stderr.String())
 	}
+	var gotReason string
+	for _, rec := range stepRecords(t) {
+		if rec.Step == "SECOND" && rec.Host == "hostA" {
+			gotReason = rec.Reason
+		}
+	}
+	if gotReason != "queue_timeout" {
+		t.Fatalf("stats reason=%q; want worker reason queue_timeout", gotReason)
+	}
 	if stdout.String() != "FIRST\n" || p.admitted != 0 || p.callCount(t) != 2 {
 		t.Fatalf("stdout=%q local admissions=%d PC calls=%d; want FIRST once, no local task retry\n%s", stdout.String(), p.admitted, p.callCount(t), stderr.String())
+	}
+}
+
+func TestRemoteQueueWaitSpanStartsAtStepStart(t *testing.T) {
+	stepStart := time.Now().Add(-200 * time.Millisecond)
+	nestedWaitStart := stepStart.Add(100 * time.Millisecond)
+	nestedWaitEnd := nestedWaitStart.Add(100 * time.Millisecond)
+	use := stats.Usage{
+		Wall: 200 * time.Millisecond,
+		WaitSpans: []stats.WaitSpan{
+			stats.NewWaitSpan(nestedWaitStart, nestedWaitEnd, "child"),
+		},
+	}
+	cmd := exec.Command("true")
+	r := &Runner{remoteStatuses: map[*exec.Cmd]remoteWorkerStatusResult{
+		cmd: {valid: true, status: remoteWorkerStatus{QueueWaitMS: 100}},
+	}}
+	code, reason := 0, ""
+	var err error
+	r.applyRemoteWorkerStatus(cmd, &use, stepStart, &code, &reason, &err)
+	use.UnionWaits()
+	if use.Wait != 200*time.Millisecond {
+		t.Fatalf("union wait=%s; want 200ms from separate 100ms queue and child waits (spans: %+v)", use.Wait, use.WaitSpans)
 	}
 }
 
