@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -28,7 +27,7 @@ type remoteWorkerStatusResult struct {
 }
 
 func newRemoteStatusPath(command []string) (string, string, error) {
-	if !commandNamesStatus(command) {
+	if !config.CommandNamesStatus(command) {
 		return "", "", nil
 	}
 	dir, err := os.MkdirTemp("", "graft-remote-status-")
@@ -37,15 +36,6 @@ func newRemoteStatusPath(command []string) (string, string, error) {
 	}
 	path := filepath.Join(dir, "status.json")
 	return path, dir, nil
-}
-
-func commandNamesStatus(command []string) bool {
-	for _, arg := range command {
-		if strings.Contains(arg, config.StatusPlaceholder) {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *Runner) readRemoteStatus(cmd *exec.Cmd) (remoteWorkerStatusResult, bool) {
@@ -57,38 +47,37 @@ func (r *Runner) readRemoteStatus(cmd *exec.Cmd) (remoteWorkerStatusResult, bool
 	if path != "" {
 		defer os.RemoveAll(filepath.Dir(path))
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		result := remoteWorkerStatusResult{readErr: err}
-		r.cacheRemoteStatus(cmd, result)
-		return result, true
-	}
-	var status remoteWorkerStatus
-	var fields map[string]json.RawMessage
-	fieldErr := json.Unmarshal(data, &fields)
-	if fieldErr == nil {
-		for _, key := range []string{"reason", "stage", "queue_wait_ms", "started", "exit"} {
-			if value, ok := fields[key]; !ok || string(value) == "null" {
-				fieldErr = fmt.Errorf("missing worker status field %q", key)
-				break
-			}
-		}
-	}
-	if fieldErr == nil {
-		fieldErr = json.Unmarshal(data, &status)
-	}
-	if fieldErr != nil || !validRemoteWorkerStatus(status) {
-		err := fieldErr
-		if err == nil {
-			err = fmt.Errorf("invalid worker status fields")
-		}
-		result := remoteWorkerStatusResult{readErr: err}
-		r.cacheRemoteStatus(cmd, result)
-		return result, true
-	}
-	result := remoteWorkerStatusResult{status: status, valid: true}
+	status, err := readRemoteWorkerStatus(path)
+	// A status that cannot be read keeps its error for the step's reason.
+	result := remoteWorkerStatusResult{status: status, valid: err == nil, readErr: err}
 	r.cacheRemoteStatus(cmd, result)
 	return result, true
+}
+
+// readRemoteWorkerStatus reads the status worker pc wrote; a missing field,
+// a null or a value out of range is an error, so the outcome stays unknown.
+func readRemoteWorkerStatus(path string) (remoteWorkerStatus, error) {
+	var status remoteWorkerStatus
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return status, fmt.Errorf("reading worker status: %w", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return status, fmt.Errorf("parsing worker status: %w", err)
+	}
+	for _, key := range []string{"reason", "stage", "queue_wait_ms", "started", "exit"} {
+		if value, ok := fields[key]; !ok || string(value) == "null" {
+			return status, fmt.Errorf("missing worker status field %q", key)
+		}
+	}
+	if err := json.Unmarshal(data, &status); err != nil {
+		return status, fmt.Errorf("parsing worker status: %w", err)
+	}
+	if !validRemoteWorkerStatus(status) {
+		return status, fmt.Errorf("invalid worker status fields")
+	}
+	return status, nil
 }
 
 func (r *Runner) cacheRemoteStatus(cmd *exec.Cmd, result remoteWorkerStatusResult) {

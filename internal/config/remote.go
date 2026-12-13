@@ -81,7 +81,7 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 		return errors.New("remote_heavy.run_git: a command that runs a step with Git metadata on the host")
 	case r.RunGit != nil && commandNamesRoot(r.Run) != commandNamesRoot(r.RunGit):
 		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {root} or both omit it")
-	case r.RunGit != nil && commandNamesStatus(r.Run) != commandNamesStatus(r.RunGit):
+	case r.RunGit != nil && CommandNamesStatus(r.Run) != CommandNamesStatus(r.RunGit):
 		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {status} or both omit it")
 	case r.RunGit != nil && r.Git:
 		return errors.New("remote_heavy.run_git cannot be used with remote_heavy.git: true")
@@ -106,7 +106,8 @@ func commandNamesRoot(command []string) bool {
 	return false
 }
 
-func commandNamesStatus(command []string) bool {
+// CommandNamesStatus says whether a remote_heavy command names {status}.
+func CommandNamesStatus(command []string) bool {
 	for _, arg := range command {
 		if strings.Contains(arg, StatusPlaceholder) {
 			return true
