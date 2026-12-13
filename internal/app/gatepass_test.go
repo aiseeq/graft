@@ -127,14 +127,14 @@ func TestGatePassCleanFilterChangesVisibleBytes(t *testing.T) {
 	if err := gatePassEligible(t.Context(), repo, &config.Config{}); err != nil {
 		t.Fatalf("configured clean filter must allow raw keys: %v", err)
 	}
-	before, err := repo.WorkTreeID()
+	before, _, err := gatePassInputs(t.Context(), repo, &config.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repo.Root, "source.txt"), []byte("clean\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	after, err := repo.WorkTreeID()
+	after, _, err := gatePassInputs(t.Context(), repo, &config.Config{})
 	if err != nil || before == after {
 		t.Fatalf("filter hid visible bytes: before=%q after=%q err=%v", before, after, err)
 	}

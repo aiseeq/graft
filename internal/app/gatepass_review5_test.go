@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func r5Exclude(t *testing.T, root, line string) {
@@ -23,10 +24,20 @@ func r5Exclude(t *testing.T, root, line string) {
 	}
 }
 
-// Git lists only the ignored link, never the Go files behind it.
+// The gate task must declare the file it reads through the ignored link.
 func TestR5FalseHitIgnoredSymlinkOutside(t *testing.T) {
 	outside := t.TempDir()
-	checkGateAfterEdit(t, false, `if grep -q BAD ext/x.go; then echo BAD; exit 1; fi`,
+	checkGateConfigAfterEdit(t, true, `schema: 1
+version: {mode: none}
+go_vet: {enabled: false, reason: synthetic}
+go_fmt: {enabled: false, reason: synthetic}
+gate: [{task: inspect}]
+tasks:
+  inspect:
+    cache: {files: [ext/x.go]}
+    run:
+      - sh: 'if grep -q BAD ext/x.go; then echo BAD; exit 1; fi'
+`,
 		func(t *testing.T, root string) {
 			if err := os.WriteFile(filepath.Join(outside, "x.go"), []byte("package ext // ok\n"), 0o644); err != nil {
 				t.Fatal(err)
@@ -111,17 +122,23 @@ func TestR5IgnoredDirectoryEntries(t *testing.T) {
 		}
 		return key
 	}
-	Review1Write(t, filepath.Join(dir, "a"), "one")
+	before := key()
+	target := filepath.Join(dir, "a")
+	Review1Write(t, target, "one")
 	Review1Write(t, filepath.Join(dir, "b"), "two")
 	link := filepath.Join(dir, "input")
 	if err := os.Symlink("a", link); err != nil {
 		t.Fatal(err)
 	}
-	before := key()
-	Review1Write(t, filepath.Join(dir, "a"), "new")
-	after := key()
-	if before == after {
-		t.Fatal("ignored input changed without changing the gate key")
+	if key() != before {
+		t.Fatal("creating ignored files and link changed the key")
+	}
+	Review1Write(t, target, "different size")
+	if err := os.Chtimes(target, time.Unix(10, 0), time.Unix(10, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if key() != before {
+		t.Fatal("target bytes or metadata changed the key")
 	}
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
@@ -129,14 +146,21 @@ func TestR5IgnoredDirectoryEntries(t *testing.T) {
 	if err := os.Symlink("b", link); err != nil {
 		t.Fatal(err)
 	}
-	if key() == after {
-		t.Fatal("retargeting an ignored link did not change the gate key")
+	if key() != before {
+		t.Fatal("retargeting an ignored link changed the key")
 	}
-	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "outside")); err != nil {
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "outside")); err != nil {
+		t.Fatal(err)
+	}
+	if key() != before {
+		t.Fatal("ignored external symlink changed the key")
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "source.go")); err != nil {
 		t.Fatal(err)
 	}
 	if err := gatePassEligible(t.Context(), repo, cfg); !errors.Is(err, errGatePassIneligible) {
-		t.Fatalf("external symlink under ignored directory: %v", err)
+		t.Fatalf("ignored Go source link: %v", err)
 	}
 }
 

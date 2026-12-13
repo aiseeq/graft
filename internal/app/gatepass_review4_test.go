@@ -170,8 +170,14 @@ func r4FalseHit(t *testing.T, step string, prepare func(t *testing.T, root strin
 }
 
 func checkGateAfterEdit(t *testing.T, wantHit bool, step string, prepare, mutate func(*testing.T, string)) {
+	t.Helper()
+	checkGateConfigAfterEdit(t, wantHit, gatePassShellConfig(step), prepare, mutate)
+}
+
+func checkGateConfigAfterEdit(t *testing.T, wantHit bool, configText string, prepare, mutate func(*testing.T, string)) {
+	t.Helper()
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	app, repo := newGatePassAppFixture(t, gatePassShellConfig(step))
+	app, repo := newGatePassAppFixture(t, configText)
 	prepare(t, repo.Root)
 	if err := app.Gate(context.Background()); err != nil {
 		t.Fatalf("first gate: %v\n%s", err, app.stderr.String())

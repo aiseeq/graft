@@ -131,7 +131,7 @@ func TestReview1C2CleanFilterLocations(t *testing.T) {
 				Review1Git(t, repo.Root, "config", "core.attributesFile", attrs)
 			}
 			Review1Write(t, filepath.Join(repo.Root, "conf.txt"), "name=a\nDEBUG=0\n")
-			id0, err := repo.WorkTreeID()
+			id0, _, err := gatePassInputs(t.Context(), repo, &config.Config{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -139,12 +139,12 @@ func TestReview1C2CleanFilterLocations(t *testing.T) {
 				t.Fatalf("first gate: err=%v runs=%d", err, n)
 			}
 			Review1Write(t, filepath.Join(repo.Root, "conf.txt"), "name=a\nDEBUG=1\n")
-			id1, err := repo.WorkTreeID()
+			id1, _, err := gatePassInputs(t.Context(), repo, &config.Config{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if id0 == id1 {
-				t.Fatal("clean filter hid a DEBUG change from WorkTreeID")
+				t.Fatal("clean filter hid a DEBUG change from the gate tree")
 			}
 			if err, n := Review1Gate(t, app, counter); err == nil || n != 1 {
 				t.Fatalf("gate after filtered change: err=%v runs=%d, want red run", err, n)

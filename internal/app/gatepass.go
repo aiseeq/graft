@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/lock"
@@ -231,7 +232,7 @@ func gatePassTree(repo *gitx.Repo, cfg *config.Config, env map[string]any) (stri
 	// Even a gitlink absent from disk precludes reuse.
 	index, err := gitx.InOtherStrict(repo.Root, "ls-files", "--stage", "-z")
 	if err != nil {
-		return "", fmt.Errorf("listing index entries: %w", err)
+		return "", err
 	}
 	for rec := range strings.SplitSeq(index, "\x00") {
 		if strings.HasPrefix(rec, "160000 ") {
@@ -240,92 +241,100 @@ func gatePassTree(repo *gitx.Repo, cfg *config.Config, env map[string]any) (stri
 	}
 	root, err := filepath.EvalSymlinks(repo.Root)
 	if err != nil {
-		return "", fmt.Errorf("resolving repository root: %w", err)
+		return "", err
 	}
-	requireRootModule := false
-	tree, err := repo.CheckedWorkTreeID(func(entry *gitx.WorkTreeEntry) error {
-		name, mode := entry.Name, entry.Mode
-		if mode.IsDir() {
-			return fmt.Errorf("%w: nested repository at %s", errGatePassIneligible, name)
-		}
-		if mode&os.ModeSymlink != 0 {
-			if err := checkWorkTreeSymlink(root, name); err != nil {
-				return err
-			}
-			// A Go input can alias an ignored file with any extension.
-			if goBuildInput(name) {
-				return fmt.Errorf("%w: symlink at Go build input %s", errGatePassIneligible, name)
-			}
-		}
-		if strings.HasSuffix(name, ".go") || filepath.Base(name) == "go.work" {
-			requireRootModule = true
-		}
-		return checkGateGoInput(repo.Root, entry, cfg.Checks.IgnoredSources.Extensions)
-	})
+	module := env["GOMOD"] == filepath.Join(repo.Root, "go.mod")
+	out, err := gitx.InOtherStrict(repo.Root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
 	if err != nil {
 		return "", err
 	}
-	if requireRootModule {
-		moduleFile, _ := env["GOMOD"].(string)
-		if moduleFile == "" || moduleFile == os.DevNull {
-			return "", fmt.Errorf("%w: repository has no root go.mod", errGatePassIneligible)
-		}
-		if filepath.Clean(moduleFile) != filepath.Join(repo.Root, "go.mod") {
-			return "", fmt.Errorf("%w: Go packages inherit a go.mod outside the repository", errGatePassIneligible)
+	ignored := strings.Split(out, "\x00")
+	ignored = ignored[:len(ignored)-1] // ls-files -z terminates every path with NUL
+	slices.Sort(ignored)
+	var fixtures []string
+	for _, name := range ignored {
+		if strings.Contains("/"+name+"/", "/testdata/") {
+			info, err := os.Lstat(filepath.Join(root, name))
+			if err != nil {
+				return "", err
+			}
+			if info.Mode().IsRegular() {
+				fixtures = append(fixtures, name)
+			}
+		} else if goBuildInput(name, module) {
+			return "", fmt.Errorf("%w: ignored Go input %s", errGatePassIneligible, name)
 		}
 	}
-	return tree, nil
+	if rules := cfg.Checks.IgnoredSources; len(ignored) > 0 && rules.IsEnabled() {
+		sources, err := checks.IgnoredSources(repo, rules)
+		if err != nil {
+			return "", err
+		}
+		for _, src := range sources {
+			if _, fixture := slices.BinarySearch(fixtures, src.Path); !fixture {
+				return "", fmt.Errorf("%w: ignored source %s", errGatePassIneligible, src.Path)
+			}
+		}
+	}
+	return repo.RawWorkTreeID(fixtures, func(name string, mode os.FileMode) ([]byte, error) {
+		if mode.IsDir() {
+			return nil, fmt.Errorf("%w: nested repository at %s", errGatePassIneligible, name)
+		}
+		input := goBuildInput(name, module)
+		if mode&os.ModeSymlink != 0 {
+			if input {
+				return nil, fmt.Errorf("%w: symlink at Go build input %s", errGatePassIneligible, name)
+			}
+			return nil, checkWorkTreeSymlink(root, name)
+		}
+		if !input {
+			return nil, nil
+		}
+		goFile := strings.HasSuffix(name, ".go")
+		if !module && (goFile || filepath.Base(name) == "go.work") {
+			return nil, fmt.Errorf("%w: repository has no active root go.mod", errGatePassIneligible)
+		}
+		mod := filepath.Base(name) == "go.mod"
+		if !mod && (!goFile || len(ignored) == 0) {
+			return nil, nil
+		}
+		if !mode.IsRegular() {
+			return nil, fmt.Errorf("%w: non-regular Go input %s", errGatePassIneligible, name)
+		}
+		data, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			return nil, err
+		}
+		if mod {
+			return data, checkLocalReplaces(root, filepath.Dir(filepath.Join(root, name)), string(data))
+		}
+		return data, checkEmbed(name, data, ignored)
+	})
 }
 
-func checkGateGoInput(root string, entry *gitx.WorkTreeEntry, extensions []string) error {
-	name := entry.Name
-	if entry.Ignored {
-		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")
-		if goBuildInput(name) || slices.Contains(extensions, ext) {
-			return fmt.Errorf("%w: ignored source %s", errGatePassIneligible, name)
-		}
-		return nil
-	}
-	module := filepath.Base(name) == "go.mod"
-	if !module && !(entry.HasIgnoredBelow && strings.HasSuffix(name, ".go")) {
-		return nil
-	}
-	if !entry.Mode.IsRegular() {
-		return fmt.Errorf("%w: non-regular Go input %s", errGatePassIneligible, name)
-	}
-	data, err := entry.ReadFile()
-	if err != nil {
-		return fmt.Errorf("reading %s: %w", name, err)
-	}
-	if module {
-		dir := filepath.Dir(filepath.Join(root, filepath.FromSlash(name)))
-		return checkLocalReplaces(root, dir, string(data))
-	}
-	if hasEmbedDirective(data) {
-		return fmt.Errorf("%w: ignored files under the package embedding data in %s", errGatePassIneligible, name)
-	}
-	return nil
-}
-
-// Go reads these even when the project's ignored_sources list omits them.
 // Keep source extensions in sync with go/build.fileListForExt.
-func goBuildInput(name string) bool {
+func goBuildInput(name string, module bool) bool {
+	for part := range strings.SplitSeq(name, "/") {
+		if strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_") || part == "testdata" || part == "node_modules" {
+			return false
+		}
+	}
 	base := filepath.Base(name)
-	if isModuleFile(name) || base == "go.work" || base == "go.work.sum" {
+	if isModuleFile(name) || base == "go.work" || base == "go.work.sum" || strings.HasSuffix(name, ".go") {
 		return true
 	}
 	switch filepath.Ext(name) {
-	case ".go", ".c", ".cc", ".cpp", ".cxx", ".m", ".h", ".hh", ".hpp", ".hxx",
+	case ".c", ".cc", ".cpp", ".cxx", ".m", ".h", ".hh", ".hpp", ".hxx",
 		".f", ".F", ".for", ".f90", ".s", ".S", ".sx", ".swig", ".swigcxx", ".syso":
-		return true
+		return module
 	}
 	return false
 }
 
-func hasEmbedDirective(data []byte) bool {
+func checkEmbed(name string, data []byte, ignored []string) error {
 	const prefix = "//go:embed"
 	if !bytes.Contains(data, []byte(prefix)) {
-		return false
+		return nil
 	}
 	// Ignore examples inside string literals and block comments.
 	var s scanner.Scanner
@@ -333,11 +342,35 @@ func hasEmbedDirective(data []byte) bool {
 	for {
 		pos, tok, lit := s.Scan()
 		if tok == token.EOF {
-			return false
+			return nil
 		}
-		if tok == token.COMMENT && strings.HasPrefix(lit, prefix) {
-			if d, ok := ast.ParseDirective(pos, lit); ok && d.Name == "embed" {
-				return true
+		if tok != token.COMMENT || !strings.HasPrefix(lit, prefix) {
+			continue
+		}
+		d, ok := ast.ParseDirective(pos, lit)
+		if !ok || d.Name != "embed" {
+			continue
+		}
+		args, err := d.ParseArgs()
+		if err != nil {
+			return err
+		}
+		dir, _ := filepath.Split(name)
+		for _, arg := range args {
+			// A literal names a file or directory. A glob constrains
+			// only the prefix before its first metacharacter.
+			pattern := strings.TrimPrefix(arg.Arg, "all:")
+			if i := strings.IndexAny(pattern, `*?[\`); i >= 0 {
+				pattern = dir + pattern[:i]
+			} else {
+				pattern = dir + pattern
+				if _, ok := slices.BinarySearch(ignored, pattern); ok {
+					return fmt.Errorf("%w: ignored embed input %s", errGatePassIneligible, pattern)
+				}
+				pattern += "/"
+			}
+			if i, _ := slices.BinarySearch(ignored, pattern); i < len(ignored) && strings.HasPrefix(ignored[i], pattern) {
+				return fmt.Errorf("%w: ignored embed input %s", errGatePassIneligible, ignored[i])
 			}
 		}
 	}
@@ -348,14 +381,10 @@ func checkWorkTreeSymlink(root, name string) error {
 	if err != nil {
 		return fmt.Errorf("resolving symlink %s: %w", name, err)
 	}
-	rel, err := filepath.Rel(root, resolved)
-	if err != nil {
-		return fmt.Errorf("checking symlink %s: %w", name, err)
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if !pathWithin(root, resolved) {
 		return fmt.Errorf("%w: symlink %s points outside the repository", errGatePassIneligible, name)
 	}
-	if rel == ".git" || strings.HasPrefix(rel, ".git"+string(filepath.Separator)) {
+	if pathWithin(filepath.Join(root, ".git"), resolved) {
 		return fmt.Errorf("%w: symlink %s points into Git metadata", errGatePassIneligible, name)
 	}
 	return nil
@@ -365,10 +394,6 @@ func checkLocalReplaces(root, dir, data string) error {
 	parsed, err := modfile.Parse(filepath.Join(dir, "go.mod"), []byte(data), nil)
 	if err != nil {
 		return fmt.Errorf("parsing go.mod in %s: %w", dir, err)
-	}
-	root, err = filepath.EvalSymlinks(root)
-	if err != nil {
-		return fmt.Errorf("resolving repository root: %w", err)
 	}
 	for _, replacement := range parsed.Replace {
 		if replacement.New.Version != "" || (!filepath.IsAbs(replacement.New.Path) && !strings.HasPrefix(replacement.New.Path, ".")) {
@@ -382,11 +407,7 @@ func checkLocalReplaces(root, dir, data string) error {
 		if err != nil {
 			return fmt.Errorf("resolving replace target %s: %w", replacement.New.Path, err)
 		}
-		rel, err := filepath.Rel(root, resolved)
-		if err != nil {
-			return fmt.Errorf("checking replace target %s: %w", replacement.New.Path, err)
-		}
-		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if !pathWithin(root, resolved) {
 			return fmt.Errorf("%w: replace target %s is outside the repository", errGatePassIneligible, replacement.New.Path)
 		}
 	}

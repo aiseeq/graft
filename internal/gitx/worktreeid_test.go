@@ -64,6 +64,13 @@ func TestWorkTreeIDAcrossFirstCommitAndChanges(t *testing.T) {
 }
 
 func TestWorkTreeIDRawEntries(t *testing.T) {
+	t.Run("gate", func(t *testing.T) {
+		checkWorkTreeEntries(t, func(r *Repo) (string, error) { return r.RawWorkTreeID(nil, nil) })
+	})
+	t.Run("index", func(t *testing.T) { checkWorkTreeEntries(t, (*Repo).WorkTreeID) })
+}
+
+func checkWorkTreeEntries(t *testing.T, identify func(*Repo) (string, error)) {
 	dir := t.TempDir()
 	if out, err := exec.Command("git", "init", "-q", "--template=", dir).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
@@ -80,7 +87,7 @@ func TestWorkTreeIDRawEntries(t *testing.T) {
 	}
 	id := func() string {
 		t.Helper()
-		got, err := repo.WorkTreeID()
+		got, err := identify(repo)
 		if err != nil {
 			t.Fatal(err)
 		}
