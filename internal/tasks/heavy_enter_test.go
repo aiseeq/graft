@@ -337,14 +337,14 @@ func TestHeavyTaskPanicInReserveStartGivesAdmissionUp(t *testing.T) {
 func TestHeavyTaskRefusedAdmissionKeepsFrameReserve(t *testing.T) {
 	m := newHeavyMachine(t, lateStart)
 	r := m.runner(io.Discard)
-	earlier := &frame{task: ExecTask, reserveCores: 2, reserveRelease: func() error { return nil }}
+	earlier := &frame{task: ExecTask, reserveCores: 2, releaseAdmission: func() error { return nil }}
 	r.frames = append(r.frames, earlier)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := r.enterHeavy(ctx, ExecTask, "", ""); err == nil {
 		t.Fatal("entered with a cancelled context; want the admission refused")
 	}
-	if earlier.reserveRelease == nil {
+	if earlier.releaseAdmission == nil {
 		t.Fatal("the earlier step's reserve record is gone")
 	}
 }

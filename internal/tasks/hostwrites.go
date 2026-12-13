@@ -420,27 +420,6 @@ func (w *hostWrites) flush() error {
 	return w.pass(len(w.held))
 }
 
-// listsHostWrites wraps cmd's stderr when cmd is a step wrapped on the host,
-// which makes it a pipe (piped); the returned function ends the stream after
-// the step.
-func (r *Runner) listsHostWrites(cmd *exec.Cmd, piped *bool) func() {
-	w := r.hostLists[cmd]
-	if w == nil {
-		return func() {}
-	}
-	w.dst = cmd.Stderr
-	if w.dst == nil {
-		w.dst = io.Discard
-	}
-	cmd.Stderr = w
-	*piped = true
-	return func() {
-		if err := w.flush(); err != nil {
-			fmt.Fprintf(r.Stderr, "graft: %v\n", err)
-		}
-	}
-}
-
 // noteHostWrites, after cmd ran on the host, keeps why it must run here when
 // it wrote files there; err then fails the step, so its task stops there.
 func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task, err error) error {

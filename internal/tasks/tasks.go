@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -347,7 +348,7 @@ type frame struct {
 	reserveSince     time.Time
 	reserveEnd       func() string
 	reserveStoppedAt func() time.Time
-	reserveRelease   func() error
+	releaseAdmission func() error
 	loadMachine      string
 	loadMachineSet   bool
 	mixedLoadMachine bool
@@ -3751,9 +3752,6 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	}
 	cmd = prepare(cmd)
 	var remoteStderr bytes.Buffer
-	if r.frames[len(r.frames)-1].remote {
-		cmd.Stderr = io.MultiWriter(r.Stderr, &remoteStderr)
-	}
 	priorResults := r.snapshotFrameResults()
 	finishRemoteStep := func(cmd *exec.Cmd, err error) error {
 		err = r.noteHostWrites(cmd, s.Source, t, err)
@@ -4434,7 +4432,7 @@ func (r *Runner) prepareExec(ctx context.Context, f *frame, t *config.Task, dir 
 
 // execCommand builds the command of an exec, on the host when remote;
 // innerGraft marks a graft started by a heavy exec to admit its task itself.
-func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *config.Task, source string, remote, innerGraft bool, remoteStderr *bytes.Buffer) (*exec.Cmd, error) {
+func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *config.Task, source string, remote, innerGraft bool) (*exec.Cmd, error) {
 	s, threads, err := r.threads(config.Step{Argv: argv, Source: source}, t)
 	if err != nil {
 		return nil, err
@@ -4485,9 +4483,6 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 		cmd = r.remoteCmd(ctx, cmd, t, nil, threads)
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = r.Stdin, r.Stdout, r.Stderr
-	if remote {
-		cmd.Stderr = io.MultiWriter(r.Stderr, remoteStderr)
-	}
 	return cmd, nil
 }
 
@@ -4547,22 +4542,22 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	}
 	source := strings.Join(argv, " ")
 	var remoteStderr bytes.Buffer
-	cmd, err := r.execCommand(ctx, dir, argv, t, source, f.remote, heavy && innerGraft, &remoteStderr)
+	cmd, err := r.execCommand(ctx, dir, argv, t, source, f.remote, heavy && innerGraft)
 	if err != nil {
 		return err
 	}
 	priorResults := r.snapshotFrameResults()
-	_, err = r.measureWithCapture(ctx, cmd, source, true, &remoteStderr)
+	_, err = r.measureExec(ctx, cmd, source, &remoteStderr, f)
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
 	err = r.noteHostWrites(cmd, source, t, err)
 	if retried, retryErr := r.retryHostGit(source, err, priorResults, func() error {
 		var retryStderr bytes.Buffer
-		retryCmd, runErr := r.execCommand(ctx, dir, argv, t, source, f.remote, false, &retryStderr)
+		retryCmd, runErr := r.execCommand(ctx, dir, argv, t, source, f.remote, false)
 		if runErr != nil {
 			r.remoteBrokenReason = "run could not start: " + runErr.Error()
 			return runErr
 		}
-		_, runErr = r.measureWithCapture(ctx, retryCmd, source, true, &retryStderr)
+		_, runErr = r.measureExec(ctx, retryCmd, source, &retryStderr, f)
 		r.noteBrokenRemote(retryCmd, runErr, retryStderr.String())
 		runErr = r.noteHostWrites(retryCmd, source, t, runErr)
 		if runErr != nil && retryCmd.Process == nil {
@@ -4576,11 +4571,11 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 		if herr != nil {
 			return errors.Join(err, herr)
 		}
-		localCmd, runErr := r.execCommand(ctx, dir, argv, t, source, false, false, &remoteStderr)
+		localCmd, runErr := r.execCommand(ctx, dir, argv, t, source, false, false)
 		if runErr != nil {
 			return errors.Join(err, runErr, leave())
 		}
-		_, err = r.measure(ctx, localCmd, source)
+		_, err = r.measureExec(ctx, localCmd, source, nil, f)
 		return errors.Join(commandError(localCmd, err), leave())
 	}
 	switch {
@@ -4732,8 +4727,8 @@ const remoteLoadStopWait = 100 * time.Millisecond
 // watchLongStep says, every longStepPeriod until stop, that the step has not
 // finished: nothing ends a step for its time, so whoever waits for it is told
 // to look at it. The outermost graft alone speaks.
-func (r *Runner) watchLongStep(source string) (stop func()) {
-	if r.nested || len(r.frames) == 0 {
+func (r *Runner) watchLongStep(source string, notices io.Writer) (stop func()) {
+	if r.nested || len(r.frames) == 0 || r.notices == nil {
 		return func() {}
 	}
 	what := r.frames[0].task + ": " + source
@@ -4755,7 +4750,7 @@ func (r *Runner) watchLongStep(source string) (stop func()) {
 			case <-done:
 				return
 			case <-ticker.C:
-				fmt.Fprintf(r.notices, "graft: %s has not finished in %s, still waiting for it (its waits included)\n", what, time.Since(start).Round(time.Second))
+				fmt.Fprintf(notices, "graft: %s has not finished in %s, still waiting for it (its waits included)\n", what, time.Since(start).Round(time.Second))
 			}
 		}
 	}()
@@ -4927,34 +4922,56 @@ func (r *Runner) measureWithCapture(ctx context.Context, cmd *exec.Cmd, source s
 	return r.measureWithReason(ctx, cmd, source, capture, capture, remoteStderr, nil, nil, true)
 }
 
+// Only exec owns an admission for exactly one command. Task steps use
+// os/exec's normal output handling and leave admission to the whole task.
+func (r *Runner) measureExec(ctx context.Context, cmd *exec.Cmd, source string, remoteStderr *bytes.Buffer, f *frame) (stats.Usage, error) {
+	return r.measureCommand(ctx, cmd, source, true, true, remoteStderr, nil, nil, true, f)
+}
+
 // measureWithReason runs and records cmd; the reason of a failed step is the
 // first useful cleaned reason from reasonSource, stderr, or stdout.
-func (r *Runner) measureWithReason(ctx context.Context, cmd *exec.Cmd, source string, captureStderr, captureStdout bool, remoteStderr *bytes.Buffer, reasonSource func() string, missingRunNames func() bool, record bool) (stats.Usage, error) {
+func (r *Runner) measureWithReason(ctx context.Context, cmd *exec.Cmd, source string, wantStderr, wantStdout bool, remoteStderr *bytes.Buffer, reasonSource func() string, missingRunNames func() bool, record bool) (stats.Usage, error) {
+	return r.measureCommand(ctx, cmd, source, wantStderr, wantStdout, remoteStderr, reasonSource, missingRunNames, record, nil)
+}
+
+func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source string, wantStderr, wantStdout bool, remoteStderr *bytes.Buffer, reasonSource func() string, missingRunNames func() bool, record bool, owner *frame) (stats.Usage, error) {
 	waits := prepareChildWaits(cmd, r.Stderr)
 	defer waits.close(r.Stderr)
-	stdout, stderr, piped := captureStepOutput(cmd, captureStderr, captureStdout)
-	endHostList := r.listsHostWrites(cmd, &piped)
-	if piped && cmd.WaitDelay == 0 {
+	if len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
+		remoteStderr = nil
+	}
+	output := stepOutput{independent: owner != nil, notices: stepLog{dst: r.notices}}
+	err := output.prepare(cmd, wantStderr, wantStdout, r.hostLists[cmd], remoteStderr)
+	if err != nil {
+		return stats.Usage{}, err
+	}
+	if output.piped && cmd.WaitDelay == 0 {
 		cmd.WaitDelay = backgroundPipeWait
 	}
 	before := r.memoryEventsBefore(source)
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
-		return stats.Usage{}, fmt.Errorf("start %s: %w", cmd.Path, err)
+		return stats.Usage{}, errors.Join(fmt.Errorf("start %s: %w", cmd.Path, err), output.finish())
 	}
 	if r.stepStarted != nil {
 		r.stepStarted()
 	}
-	stopNotice := r.watchLongStep(source)
+	stopNotice := r.watchLongStep(source, &output.notices)
 	watch := stats.WatchProcess(cmd.Process.Pid)
 	remoteLoad, remoteLoadFailed := r.remoteStepLoad(ctx)
-	err := cmd.Wait()
-	endHostList()
-	stopNotice()
-	// A step that succeeded is not failed by a process that left its session
-	// and holds the step's output pipe.
-	if piped && errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+	err = cmd.Wait()
+	if owner != nil && owner.releaseAdmission != nil {
+		// leave returns the memoized result to Exec and reports diagnostics
+		// only once output has drained, even on a failed command.
+		owner.releaseAdmission()
+	}
+	// A successful step is not failed by a daemon holding its pipe.
+	if output.piped && errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
 		err = nil
+	}
+	stopNotice()
+	if outputErr := output.finish(); outputErr != nil {
+		err = errors.Join(err, outputErr)
 	}
 	seen := r.finishRemoteStepLoad(watch.Stop(), remoteLoad, remoteLoadFailed)
 	memoryErr := r.memoryFailure(before, source)
@@ -4991,7 +5008,7 @@ func (r *Runner) measureWithReason(ctx context.Context, cmd *exec.Cmd, source st
 	if reasonSource != nil {
 		sourceReason = reasonSource()
 	}
-	reason := stepFailureReason(sourceReason, stderr, stdout, code)
+	reason := stepFailureReason(sourceReason, output.stderr, output.stdout, code)
 	missing := successfulGoTestHasMissingRunNames(code, missingRunNames)
 	code, err = failGoTestStepOnMissingRunNames(missing, sourceReason, code, err)
 	if memoryErr != nil {
@@ -5124,34 +5141,111 @@ func stepFailureReason(sourceReason string, stderr, stdout *tailCapture, code in
 	return ""
 }
 
-// captureStepOutput tees the asked streams into tails; piped tells whether
-// one of them now goes through a pipe.
-func captureStepOutput(cmd *exec.Cmd, captureStderr, captureStdout bool) (stdout, stderr *tailCapture, piped bool) {
-	if captureStdout {
-		stdout = &tailCapture{}
-		var outPiped bool
-		cmd.Stdout, outPiped = teeWriter(cmd.Stdout, stdout)
-		piped = piped || outPiped
-	}
-	if captureStderr {
-		stderr = &tailCapture{}
-		var errPiped bool
-		cmd.Stderr, errPiped = teeWriter(cmd.Stderr, stderr)
-		piped = piped || errPiped
-	}
-	return stdout, stderr, piped
+// stepOutput groups the original destinations before adding any filters.
+// A shared destination gets one pipe unless stderr needs separate handling.
+type stepOutput struct {
+	independent, piped bool
+	stdout, stderr     *tailCapture
+	host               *hostWrites
+	notices            stepLog
+	drains             []func() error
 }
 
-// teeWriter copies output to capture while preserving the original receiver;
-// a terminal file stays direct so the child keeps its terminal behavior.
-func teeWriter(dst, capture io.Writer) (io.Writer, bool) {
-	if file, ok := dst.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
-		return dst, false
+func sameOutputWriter(a, b io.Writer) bool {
+	return a != nil && reflect.ValueOf(a).Comparable() && a == b
+}
+
+func (o *stepOutput) prepare(cmd *exec.Cmd, wantStderr, wantStdout bool, host *hostWrites, remote *bytes.Buffer) error {
+	shared := sameOutputWriter(cmd.Stdout, cmd.Stderr)
+	merge := shared && host == nil && remote == nil
+	if shared && !merge {
+		// Keep stdout out of the host filter and remote transcript. The
+		// two pipes can race, so serialize writes as they reach the sink,
+		// using the notice lock too if it writes to the same sink.
+		dst := &o.notices
+		if !sameOutputWriter(cmd.Stdout, dst.dst) {
+			dst = &stepLog{dst: cmd.Stdout}
+		}
+		cmd.Stdout, cmd.Stderr = dst, dst
+	}
+	o.host = host
+	var err error
+	cmd.Stderr, o.stderr, err = o.stream(cmd.Stderr, wantStderr || merge && wantStdout, host, remote)
+	if err != nil {
+		return err
+	}
+	if merge {
+		cmd.Stdout = cmd.Stderr
+	} else {
+		cmd.Stdout, o.stdout, err = o.stream(cmd.Stdout, wantStdout, nil, nil)
+	}
+	if err != nil {
+		return errors.Join(err, o.finish())
+	}
+	return nil
+}
+
+func (o *stepOutput) stream(dst io.Writer, capture bool, host *hostWrites, remote *bytes.Buffer) (io.Writer, *tailCapture, error) {
+	if host == nil && remote == nil {
+		if file, ok := dst.(*os.File); !capture || ok && term.IsTerminal(int(file.Fd())) {
+			return dst, nil, nil
+		}
 	}
 	if dst == nil {
-		return capture, true
+		dst = io.Discard
+	} else if sameOutputWriter(dst, o.notices.dst) {
+		// A periodic notice can arrive while the child is still writing.
+		dst = &o.notices
 	}
-	return io.MultiWriter(dst, capture), true
+	var tail *tailCapture
+	if capture {
+		tail = &tailCapture{}
+		dst = io.MultiWriter(dst, tail)
+	}
+	if remote != nil {
+		dst = io.MultiWriter(dst, remote)
+	}
+	if host != nil {
+		host.dst = dst
+		dst = host
+	}
+	writer, err := o.pipe(dst)
+	return writer, tail, err
+}
+
+func (o *stepOutput) pipe(dst io.Writer) (io.Writer, error) {
+	o.piped = true
+	if !o.independent {
+		return dst, nil
+	}
+	// A file keeps Cmd.Wait independent of the copy. Close our writer
+	// even on a failed Start and join the copy before using the tail.
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	done := make(chan error)
+	go func() {
+		_, err := io.Copy(dst, reader)
+		reader.Close()
+		done <- err
+	}()
+	o.drains = append(o.drains, func() error {
+		writer.Close()
+		return <-done
+	})
+	return writer, nil
+}
+
+func (o *stepOutput) finish() error {
+	var err error
+	for _, drain := range o.drains {
+		err = errors.Join(err, drain())
+	}
+	if o.host != nil {
+		err = errors.Join(err, o.host.flush())
+	}
+	return err
 }
 
 // tailCapture stores only the latest output bytes, so verbose steps use
@@ -5239,10 +5333,10 @@ func taskLoad(use stats.Usage, f *frame, host string) stats.Usage {
 // cores it held, for how long and how it ended; a frame without a reserve
 // leaves the record as it is.
 func (r *Runner) releaseReserve(f *frame, rec *stats.Record) {
-	if f.reserveRelease == nil {
+	if f.releaseAdmission == nil || f.reserveCores == 0 {
 		return
 	}
-	if err := f.reserveRelease(); err != nil {
+	if err := f.releaseAdmission(); err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: releasing reserve: %v\n", f.task, err)
 	}
 	rec.ReserveCores = f.reserveCores
@@ -5717,6 +5811,7 @@ func BaseEnv() ([]string, error) {
 // task ends, gives its admission up.
 func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh string) (leave func() error, err error) {
 	release := func() error { return nil }
+	log := &stepLog{dst: r.Stderr}
 	start := func() {}
 	// The admission's reserve is held whole until the work is in its heavy
 	// scope, however long systemd takes; it starts once the work is placed.
@@ -5731,7 +5826,7 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 			err = errors.Join(err, fmt.Errorf("release heavy admission: %w", releaseErr))
 		}
 		if admittedNow && len(r.frames) > 0 {
-			r.frames[len(r.frames)-1].reserveRelease = nil
+			r.frames[len(r.frames)-1].releaseAdmission = nil
 		}
 	}()
 	if r.heavy == 0 && !r.LightByHistory[name] {
@@ -5740,9 +5835,9 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 			return nil, err
 		}
 		fmt.Fprintln(r.Stderr, line)
-		adm, admitted, err := r.admit(ctx, name)
+		adm, admitted, err := r.admit(ctx, name, log)
 		if err == nil {
-			release, admittedNow = admitted, true
+			release, admittedNow = sync.OnceValue(admitted), true
 		}
 		r.waitedFor(adm)
 		r.recordGatePreQueue(adm.QueueAt)
@@ -5750,13 +5845,13 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 			return nil, err
 		}
 		fmt.Fprintf(r.Stderr, "graft: %s: heavy, admitted after %.3fs\n", name, adm.Waits.Total().Seconds())
-		if n := len(r.frames); n > 0 && adm.ReserveCores > 0 {
+		if n := len(r.frames); n > 0 {
 			f := r.frames[n-1]
+			f.releaseAdmission = release
 			f.reserveCores = adm.ReserveCores
 			f.reserveSince = adm.ReserveSince
 			f.reserveEnd = adm.ReserveEnd
 			f.reserveStoppedAt = adm.ReserveStoppedAt
-			f.reserveRelease = admitted
 		}
 		if adm.ReserveStart != nil {
 			start = adm.ReserveStart
@@ -5771,26 +5866,66 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 	}
 	start()
 	pidsBefore := r.pidsEventsBefore(name)
+	if name == ExecTask {
+		log.hold()
+	}
 	placed = true
 	r.heavy++
-	return func() error {
-		if r.heavy == 1 {
+	return sync.OnceValue(func() error {
+		err := release()
+		r.heavy--
+		err = errors.Join(err, log.flush())
+		if r.heavy == 0 {
 			procRoot := os.Getenv(loadgate.ProcEnv)
-			if len(r.frames) > 0 {
-				if r.heavyScopeOwned {
-					if mb, err := iosched.MemoryPeakMB(procRoot); err == nil {
-						r.frames[len(r.frames)-1].cgroupPeakMB = &mb
-					}
-					if peak, err := iosched.PIDsPeak(procRoot); err == nil {
-						r.frames[len(r.frames)-1].pidsPeak = &peak
-					}
+			if len(r.frames) > 0 && r.heavyScopeOwned {
+				f := r.frames[len(r.frames)-1]
+				if mb, err := iosched.MemoryPeakMB(procRoot); err == nil {
+					f.cgroupPeakMB = &mb
+				}
+				if peak, err := iosched.PIDsPeak(procRoot); err == nil {
+					f.pidsPeak = &peak
 				}
 			}
 			r.reportPIDsLimit(name, procRoot, pidsBefore)
 		}
-		r.heavy--
-		return release()
-	}, nil
+		return err
+	}), nil
+}
+
+// stepLog serializes diagnostics with writes to the same destination.
+// Queue messages are live. Once exec starts, even loadgate itself can
+// warn while dropping a reserve. Keep those diagnostics off the output
+// streams until both the admission and the command pipes are finished.
+type stepLog struct {
+	mu   sync.Mutex
+	dst  io.Writer
+	held *bytes.Buffer
+}
+
+func (l *stepLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.held != nil {
+		return l.held.Write(p)
+	}
+	return l.dst.Write(p)
+}
+
+func (l *stepLog) hold() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.held = new(bytes.Buffer)
+}
+
+func (l *stepLog) flush() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.held == nil {
+		return nil
+	}
+	_, err := l.held.WriteTo(l.dst)
+	l.held = nil
+	return err
 }
 
 func (r *Runner) heavyStartLine(name string) (string, error) {
@@ -6052,7 +6187,7 @@ const HeavyRefusalEnv = "GRAFT_HEAVY_REFUSAL_BYPASS"
 
 // admit waits until the machine takes a heavy task and returns how long it
 // waited, by why, and the release the task calls when it ends.
-func (r *Runner) admit(ctx context.Context, name string) (loadgate.Admission, func() error, error) {
+func (r *Runner) admit(ctx context.Context, name string, log io.Writer) (loadgate.Admission, func() error, error) {
 	if r.admitTask != nil {
 		return r.admitTask(ctx, name)
 	}
@@ -6078,9 +6213,9 @@ func (r *Runner) admit(ctx context.Context, name string) (loadgate.Admission, fu
 	}
 	options := []loadgate.Option{loadgate.HoldReserve(), loadgate.InRush(r.project(), r.rushRun())}
 	if name == ExecTask && (r.ExecSettle > 0 && r.ExecSettleLock != "" || r.ExecCores > 0) {
-		return loadgate.WaitWithSettle(ctx, name, r.kind(name), priority, l, lockPath, r.ExecSettleLock, r.ExecSettle, r.ExecCores, r.Stderr, r.pastLoad(), options...)
+		return loadgate.WaitWithSettle(ctx, name, r.kind(name), priority, l, lockPath, r.ExecSettleLock, r.ExecSettle, r.ExecCores, log, r.pastLoad(), options...)
 	}
-	return loadgate.Wait(ctx, name, r.kind(name), priority, l, lockPath, r.Stderr, r.pastLoad(), options...)
+	return loadgate.Wait(ctx, name, r.kind(name), priority, l, lockPath, log, r.pastLoad(), options...)
 }
 
 // pastLoad is the run's authorization to pass CPU load limits: the command's

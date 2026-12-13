@@ -80,7 +80,7 @@ func TestLongStepNotices(t *testing.T) {
 				r.nested = c.nested
 				r.frames = []*frame{{task: "outer", remote: c.remote}}
 				r.remoteHeavy = &config.RemoteHeavy{Host: "box"}
-				stop := r.watchLongStep("go test")
+				stop := r.watchLongStep("go test", r.notices)
 				time.Sleep(c.run)
 				stop()
 				time.Sleep(longStepPeriod)

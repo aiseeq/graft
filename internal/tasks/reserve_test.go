@@ -29,7 +29,7 @@ func TestTaskReserveSecondsEndAtCPURelease(t *testing.T) {
 	f.reserveSince = start
 	f.reserveEnd = func() string { return "cpu" }
 	f.reserveStoppedAt = func() time.Time { return stopped }
-	f.reserveRelease = func() error { return nil }
+	f.releaseAdmission = func() error { return nil }
 	time.Sleep(50 * time.Millisecond) // synthetic CPU release after the sample window
 	stopped = time.Now()
 	time.Sleep(80 * time.Millisecond) // the task keeps running after its reservation ends

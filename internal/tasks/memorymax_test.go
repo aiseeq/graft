@@ -172,8 +172,7 @@ func TestExecPassesTheHeldScopeToItsGraft(t *testing.T) {
 	r := &Runner{Root: t.TempDir(), Config: &config.Config{}, frames: []*frame{{}}, noRepoName: true}
 	held := func(inner, remote bool) bool {
 		t.Helper()
-		var remoteStderr bytes.Buffer
-		cmd, err := r.execCommand(context.Background(), r.Root, []string{"graft", "inner"}, &config.Task{}, "the test", remote, inner, &remoteStderr)
+		cmd, err := r.execCommand(context.Background(), r.Root, []string{"graft", "inner"}, &config.Task{}, "the test", remote, inner)
 		if err != nil {
 			t.Fatal(err)
 		}

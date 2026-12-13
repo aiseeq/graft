@@ -71,7 +71,7 @@ func TestRushDirOfTree(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			for _, task := range []string{ExecTask, "build"} {
-				_, release, err := r.admit(ctx, task)
+				_, release, err := r.admit(ctx, task, r.Stderr)
 				if err != nil {
 					t.Fatalf("%s: %v\n%s", task, err, stderr.String())
 				}
