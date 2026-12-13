@@ -72,9 +72,18 @@ func Reverts(repo *gitx.Repo, cfg config.Reverts, versionFiles []string, message
 		}
 	}
 	var findings []Finding
+	stagedDiffs := make(map[string]string)
 	for _, candidate := range candidates {
 		c, f := candidate.commit, candidate.file
-		back, err := takesBack(repo, c, f, now, before, base, linked[f])
+		stagedDiff, ok := stagedDiffs[f]
+		if !ok {
+			stagedDiff, err = repo.Git("diff", "--cached", "--no-renames", "--no-ext-diff", "--binary", base, "--", f)
+			if err != nil {
+				return nil, err
+			}
+			stagedDiffs[f] = stagedDiff
+		}
+		back, err := takesBack(repo, c, f, stagedDiff, now, before, linked[f])
 		if err != nil {
 			return nil, err
 		}
@@ -302,16 +311,12 @@ func recentCommits(repo *gitx.Repo, depth int, base string) ([]recentCommit, err
 // with no context after it is anchored at the end of the file, so appending
 // to a file whose end repeats what the commit appended after lets the
 // commit's patch apply again, with nothing taken back.
-func takesBack(repo *gitx.Repo, c recentCommit, file, now, before, base string, behindLink bool) (bool, error) {
+func takesBack(repo *gitx.Repo, c recentCommit, file, stagedDiff, now, before string, behindLink bool) (bool, error) {
 	diff, err := repo.Git("diff", "--no-renames", "--no-ext-diff", "--binary", c.parent, c.sha, "--", file)
 	if err != nil || diff == "" {
 		return false, err
 	}
-	staged, err := repo.Git("diff", "--cached", "--no-renames", "--no-ext-diff", "--binary", base, "--", file)
-	if err != nil {
-		return false, err
-	}
-	if !undoes(diff, staged) {
+	if !undoes(diff, stagedDiff) {
 		return false, nil
 	}
 	fits := func(index string) (bool, error) {
