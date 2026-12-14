@@ -3,6 +3,7 @@ package tasks
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 func TestExecHeavyReleasesAdmissionWhenOutputPipeIsBlocked(t *testing.T) {
 	m := newHeavyMachine(t, scopeRefused)
 	reader, writer := smallPipe(t)
+	blockedOutput := fillPipe(t, writer)
 
 	admitted := filepath.Join(t.TempDir(), "synthetic.admitted")
 	if err := os.WriteFile(admitted, []byte("exec"), 0o600); err != nil {
@@ -31,7 +33,7 @@ func TestExecHeavyReleasesAdmissionWhenOutputPipeIsBlocked(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- r.Exec(context.Background(), t.TempDir(), []string{"sh", "-c", "head -c 32768 /dev/zero"}, true, false)
+		done <- r.Exec(context.Background(), t.TempDir(), []string{"sh", "-c", "printf x"}, true, false)
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -73,8 +75,13 @@ func TestExecHeavyReleasesAdmissionWhenOutputPipeIsBlocked(t *testing.T) {
 	}
 	output := make(chan readResult, 1)
 	go func() {
-		data := make([]byte, 32768)
+		data := make([]byte, len(blockedOutput)+1)
 		n, err := io.ReadFull(reader, data)
+		if err == nil && !bytes.Equal(data[:len(blockedOutput)], blockedOutput) {
+			err = errors.New("blocked output prefix changed")
+		} else if err == nil && data[len(blockedOutput)] != 'x' {
+			err = errors.New("child output changed")
+		}
 		output <- readResult{n: n, err: err}
 	}()
 	if _, err := os.Stat(admitted); !os.IsNotExist(err) {
@@ -98,8 +105,8 @@ func TestExecHeavyReleasesAdmissionWhenOutputPipeIsBlocked(t *testing.T) {
 	}
 	select {
 	case result := <-output:
-		if result.err != nil || result.n != 32768 {
-			t.Fatalf("delivered output = %d bytes, err %v; want 32768", result.n, result.err)
+		if result.err != nil || result.n != len(blockedOutput)+1 {
+			t.Fatalf("delivered output = %d bytes, err %v; want %d", result.n, result.err, len(blockedOutput)+1)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("output relay did not finish after the reader closed")
@@ -112,6 +119,7 @@ func TestExecHeavyFallbackReleasesAdmissionWhenOutputPipeIsBlocked(t *testing.T)
 		t.Fatal(err)
 	}
 	reader, writer := smallPipe(t)
+	blockedOutput := fillPipe(t, writer)
 	var stderr bytes.Buffer
 	r := p.runner(&config.Config{}, writer, &stderr)
 	released := make(chan struct{})
@@ -121,7 +129,7 @@ func TestExecHeavyFallbackReleasesAdmissionWhenOutputPipeIsBlocked(t *testing.T)
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- r.Exec(context.Background(), p.root, []string{"sh", "-c", "printf '%032768d' 0"}, true, false)
+		done <- r.Exec(context.Background(), p.root, []string{"sh", "-c", "printf x"}, true, false)
 	}()
 
 	select {
@@ -142,8 +150,12 @@ func TestExecHeavyFallbackReleasesAdmissionWhenOutputPipeIsBlocked(t *testing.T)
 	if !strings.Contains(stderr.String(), "hostA path broken:") {
 		t.Fatalf("remote refusal did not trigger local fallback:\n%s", stderr.String())
 	}
-	if n, err := io.CopyN(io.Discard, reader, 32768); err != nil || n != 32768 {
-		t.Fatalf("drained %d output bytes, err %v; want 32768", n, err)
+	data := make([]byte, len(blockedOutput)+1)
+	if n, err := io.ReadFull(reader, data); err != nil || n != len(data) {
+		t.Fatalf("drained %d output bytes, err %v; want %d", n, err, len(data))
+	}
+	if !bytes.Equal(data[:len(blockedOutput)], blockedOutput) || data[len(blockedOutput)] != 'x' {
+		t.Fatalf("drained output = %q; want blocked prefix followed by child output", data)
 	}
 	select {
 	case err := <-done:
@@ -153,6 +165,17 @@ func TestExecHeavyFallbackReleasesAdmissionWhenOutputPipeIsBlocked(t *testing.T)
 	case <-time.After(3 * time.Second):
 		t.Fatal("Exec did not finish after draining output")
 	}
+}
+
+// fillPipe makes the relay block in its destination without depending on the
+// capacity of the separate pipe between exec.Cmd and the relay.
+func fillPipe(t *testing.T, writer *os.File) []byte {
+	t.Helper()
+	blocked := bytes.Repeat([]byte{'b'}, 4096)
+	if n, err := writer.Write(blocked); err != nil || n != len(blocked) {
+		t.Fatalf("fill output pipe: wrote %d bytes, err %v", n, err)
+	}
+	return blocked
 }
 
 // smallPipe returns a pipe whose buffer holds 4 KiB, so a writer of more
