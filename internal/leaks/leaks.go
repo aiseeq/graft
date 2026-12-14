@@ -228,6 +228,14 @@ func (r *Rules) Modules() []string { return r.modules }
 // private project's own, and a private SendResponse is the public
 // sendResponse exported.
 func (r *Rules) DropCommon(c *Corpus) {
+	if c.foldedData != nil {
+		for name := range r.names {
+			if c.containsFolded(name) {
+				delete(r.names, name)
+			}
+		}
+		return
+	}
 	byLower := map[string][]string{}
 	for name := range r.names {
 		lower := strings.ToLower(name)

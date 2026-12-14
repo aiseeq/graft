@@ -510,7 +510,11 @@ func checksBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, 
 // runChecks inspects the index: the content checks and the version files
 // agreeing with each other.
 func runChecks(ctx context.Context, repo *gitx.Repo, cfg *config.Config, message, revertBase string, log io.Writer) error {
-	findings, err := contentFindings(ctx, repo, cfg, message, revertBase, log)
+	return runChecksTimed(ctx, repo, cfg, message, revertBase, log, nil)
+}
+
+func runChecksTimed(ctx context.Context, repo *gitx.Repo, cfg *config.Config, message, revertBase string, log io.Writer, leaksTime func(time.Duration)) error {
+	findings, err := contentFindingsTimed(ctx, repo, cfg, message, revertBase, log, leaksTime)
 	if err != nil {
 		return err
 	}
@@ -529,6 +533,10 @@ func runChecks(ctx context.Context, repo *gitx.Repo, cfg *config.Config, message
 // private names in the added lines and in message. revertBase is what the
 // revert check holds the index to (checks.Reverts).
 func contentFindings(ctx context.Context, repo *gitx.Repo, cfg *config.Config, message, revertBase string, log io.Writer) ([]checks.Finding, error) {
+	return contentFindingsTimed(ctx, repo, cfg, message, revertBase, log, nil)
+}
+
+func contentFindingsTimed(ctx context.Context, repo *gitx.Repo, cfg *config.Config, message, revertBase string, log io.Writer, leaksTime func(time.Duration)) ([]checks.Finding, error) {
 	staged, err := checks.Staged(repo)
 	if err != nil {
 		return nil, err
@@ -571,7 +579,11 @@ func contentFindings(ctx context.Context, repo *gitx.Repo, cfg *config.Config, m
 		return nil, err
 	}
 	findings = append(findings, ruleFindings...)
+	leaksStarted := time.Now()
 	leakFound, err := leakFindings(ctx, repo, message, log)
+	if leaksTime != nil {
+		leaksTime(time.Since(leaksStarted))
+	}
 	if err != nil {
 		return nil, err
 	}

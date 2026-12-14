@@ -597,7 +597,14 @@ func stageLightCommitStart(repo *gitx.Repo) error {
 }
 
 func (a *App) checkCommitContents(ctx context.Context, repo *gitx.Repo, cfg *config.Config, plan commitPlan, undo func(error) error) error {
-	checksErr := runChecks(ctx, repo, cfg, plan.message, plan.head.sha, a.Stderr)
+	checksStarted := time.Now()
+	if a.lightStats != nil {
+		checksStarted = a.lightStats.last
+	}
+	var leaksElapsed time.Duration
+	checksErr := runChecksTimed(ctx, repo, cfg, plan.message, plan.head.sha, a.Stderr, func(elapsed time.Duration) {
+		leaksElapsed = elapsed
+	})
 	if err := checkHeadStayed(repo, plan.head, commitAgain); err != nil {
 		return undo(err)
 	}
@@ -605,7 +612,8 @@ func (a *App) checkCommitContents(ctx context.Context, repo *gitx.Repo, cfg *con
 		return undo(checksErr)
 	}
 	if a.lightStats != nil {
-		a.lightStats.mark("checks")
+		a.recordLightStep("checks", time.Since(checksStarted)-leaksElapsed)
+		a.recordLightStep("leaks", leaksElapsed)
 	}
 	if !plan.release && cfg.Ticket != nil && !config.BranchMatches(cfg.Ticket.Skip, plan.branch) {
 		if err := requireTicket(repo, cfg, plan.message, plan.head.sha); err != nil {

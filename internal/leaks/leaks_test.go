@@ -1,6 +1,7 @@
 package leaks
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,6 +101,114 @@ func TestDropCommon(t *testing.T) {
 	r.DropCommon(&Corpus{words: []string{"quoteBook", "settleinvoice"}})
 	if _, ok := r.names["QuoteBook"]; ok || r.Names() != 2 {
 		t.Errorf("names after dropping the common ones in any case: %v", r.names)
+	}
+}
+
+func TestDropCommonUsesFoldedIndex(t *testing.T) {
+	r := testRules(t)
+	r.DropCommon(&Corpus{foldedData: []byte("quotebook\nsettleinvoice\n")})
+	if _, ok := r.names["QuoteBook"]; ok || r.Names() != 2 {
+		t.Errorf("names after dropping common names from folded index: %v", r.names)
+	}
+}
+
+func TestContainsLine(t *testing.T) {
+	index := []byte("alpha\nbeta\ndelta\nomega\n")
+	for _, word := range []string{"alpha", "beta", "delta", "omega"} {
+		if !containsLine(index, word) {
+			t.Errorf("containsLine(%q) = false", word)
+		}
+	}
+	for _, word := range []string{"", "aardvark", "bet", "epsilon", "zulu"} {
+		if containsLine(index, word) {
+			t.Errorf("containsLine(%q) = true", word)
+		}
+	}
+}
+
+func TestLoadFoldedWordsRebuildsLegacyIndex(t *testing.T) {
+	dir := t.TempDir()
+	wordsPath := filepath.Join(dir, corpusWordsFile)
+	foldedPath := filepath.Join(dir, corpusFoldedFile)
+	write(t, wordsPath, "CurrentPublicName\n")
+	write(t, foldedPath, "legacy-index-header\nstaleprivateword\n")
+
+	got, err := loadFoldedWords(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "currentpublicname\n" {
+		t.Fatalf("folded index = %q, want current dictionary", got)
+	}
+	data, err := os.ReadFile(foldedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(data, []byte("sha256:")) {
+		t.Errorf("rebuilt index header = %q, want sha256 format", data[:min(len(data), 32)])
+	}
+}
+
+func TestLoadFoldedWordsRejectsStaleConcurrentWriter(t *testing.T) {
+	dir := t.TempDir()
+	wordsPath := filepath.Join(dir, corpusWordsFile)
+	// Writer A read and folded its dictionary. Writer B replaced the source
+	// before A's index reached disk. The index must remain bound to A's bytes.
+	wordDataA := []byte("SettleInvoice\n")
+	foldedA := foldedWords([]string{"SettleInvoice"})
+	write(t, wordsPath, "CurrentPublicName\n")
+	if err := writeFoldedWords(dir, wordDataA, foldedA); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := loadFoldedWords(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "currentpublicname\n" {
+		t.Fatalf("folded index = %q, want B's current dictionary", got)
+	}
+	rules := testRules(t)
+	rules.DropCommon(&Corpus{foldedData: got})
+	if _, ok := rules.names["SettleInvoice"]; !ok {
+		t.Fatal("stale writer's dictionary hid a private name")
+	}
+}
+
+func TestLoadFoldedWordsRebuildsCorruptBody(t *testing.T) {
+	for _, name := range []string{"truncated", "extra line", "wrong body"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			wordData := []byte("CurrentPublicName\n")
+			write(t, filepath.Join(dir, corpusWordsFile), string(wordData))
+			body := []byte("currentpublicname\n")
+			if err := writeFoldedWords(dir, wordData, body); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, corpusFoldedFile)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch name {
+			case "truncated":
+				data = data[:len(data)-4]
+			case "extra line":
+				data = append(data, []byte("settleinvoice\n")...)
+			case "wrong body":
+				data[len(data)-len(body)] = 'x'
+			}
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := loadFoldedWords(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, body) {
+				t.Fatalf("folded index = %q, want rebuilt %q", got, body)
+			}
+		})
 	}
 }
 
@@ -249,6 +358,9 @@ func TestParseDiffMoves(t *testing.T) {
 
 // has reports whether the corpus holds word exactly.
 func has(c *Corpus, word string) bool {
+	if c.foldedData != nil {
+		return c.containsFolded(word)
+	}
 	_, ok := slices.BinarySearch(c.words, word)
 	return ok
 }

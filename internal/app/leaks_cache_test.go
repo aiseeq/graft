@@ -51,6 +51,38 @@ func TestLeakRulesKeyTracksPrivateSourceChanges(t *testing.T) {
 	}
 }
 
+func TestLeakRulesCacheFindsNameAddedToPrivateSource(t *testing.T) {
+	root := t.TempDir()
+	setEmptyLeakCorpusEnv(t, root)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(root, "cache"))
+	source := filepath.Join(root, "private")
+	if err := os.MkdirAll(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(source, "names.go")
+	if err := os.WriteFile(file, []byte("package private\nfunc ExistingPrivateName() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings := &userconfig.Leaks{PrivateSources: []string{source}, MinNameLength: 9}
+	if _, err := loadLeakRules(settings, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("package private\nfunc ExistingPrivateName() {}\nfunc NewlyAddedPrivateName() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := loadLeakRules(settings, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits, err := rules.ScanLine("func NewlyAddedPrivateName() {}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || hits[0].Name != "NewlyAddedPrivateName" {
+		t.Fatalf("new private identifier was not checked on the next load: %+v", hits)
+	}
+}
+
 func TestLeakRulesKeyIgnoresMetadataAndBodyEdits(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	source := t.TempDir()
