@@ -1822,7 +1822,13 @@ func mergeAdmissionEstimate(byAdmission map[string]admittedEstimate, file lock.L
 		return err
 	}
 	observedAt, rateAt, hasEMA, malformedMeasurement := parseAdmissionMeasurements(d)
-	key := d.Admitted
+	// A resume can briefly leave both the waiting record and its replacement
+	// live. Group by the stable identity so readers count that as one
+	// admission throughout the replacement.
+	key := d.AdmissionID
+	if key == "" {
+		key = d.Admitted
+	}
 	if key == "" || unknownAdmission {
 		key = file.Path
 	}

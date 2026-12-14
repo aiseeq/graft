@@ -469,6 +469,24 @@ func TestPriorityWaitNamesResumingAdmissionOnce(t *testing.T) {
 	}
 }
 
+func TestUnseenCoresCountResumingAdmissionOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	// During resume both files exist briefly: the new record is written before
+	// the waiting record is removed. They are still one admission.
+	for _, admitted := range []string{"2026-01-01T10:00:00Z", "2026-01-01T10:05:00Z"} {
+		a := &admittedRecord{dir: filepath.Dir(path), pattern: admittedPattern(path), name: "projectA:gate", cores: 2, admissionID: "stable-admission-id", admitted: admitted}
+		rel, err := a.write(a.data(false), "admitted task")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = rel() }()
+	}
+	cores, err := unseenAdmittedCores(path, func(time.Time) float64 { return 1 })
+	if err != nil || cores != 2 {
+		t.Fatalf("unseen admitted cores during resume = %v, %v; want one 2-core admission", cores, err)
+	}
+}
+
 func mustJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	data, err := json.Marshal(value)

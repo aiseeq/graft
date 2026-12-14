@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -332,6 +333,33 @@ func TestHeavyTaskPanicInReserveStartGivesAdmissionUp(t *testing.T) {
 	}
 }
 
+type panicOnAdmissionNotice struct{ bytes.Buffer }
+
+func (w *panicOnAdmissionNotice) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "heavy, admitted after") {
+		panic("synthetic admission notice panic")
+	}
+	return w.Buffer.Write(p)
+}
+
+// The admission is owned as soon as admit returns, including while the
+// admission notice is written to stderr.
+func TestHeavyTaskPanicAfterAdmissionGivesAdmissionUp(t *testing.T) {
+	m := newHeavyMachine(t, scopeRefused)
+	r := m.runner(&panicOnAdmissionNotice{})
+	var caught any
+	func() {
+		defer func() { caught = recover() }()
+		_, _ = r.enterHeavy(context.Background(), ExecTask, "", "")
+	}()
+	if caught != "synthetic admission notice panic" {
+		t.Fatalf("recovered %v; want the admission notice panic", caught)
+	}
+	if reserves, admitted := m.records(t); len(reserves)+len(admitted) != 0 {
+		t.Fatalf("records after the panic: %q %q; want the admission given up", reserves, admitted)
+	}
+}
+
 // A step refused admission keeps the reserve record of an earlier heavy step
 // in the same frame: it took nothing that could be given up.
 func TestHeavyTaskRefusedAdmissionKeepsFrameReserve(t *testing.T) {
@@ -413,5 +441,44 @@ func TestHeavyExecRunsToItsEnd(t *testing.T) {
 				t.Fatalf("records after the task: %q %q; want none", reserves, admitted)
 			}
 		})
+	}
+}
+
+func TestHeavyExecLateScopeWithCPUCompletes(t *testing.T) {
+	m := newHeavyMachine(t, lateStart)
+	atMove := make(chan []string, 1)
+	late := time.AfterFunc(8*settle, func() {
+		reserves, _ := m.records(t)
+		atMove <- reserves
+		m.write(t, "self/cgroup", "0::"+m.moved+"\n")
+	})
+	defer late.Stop()
+	var stderr bytes.Buffer
+	r := m.runner(&stderr)
+	dir := t.TempDir()
+	done, cpu := filepath.Join(dir, "done"), filepath.Join(dir, "cpu")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := []string{"/usr/bin/time", "-f", "%U", "-o", cpu, "sh", "-c", `i=0; while [ "$i" -lt 1000000 ]; do i=$((i + 1)); done; cat "` + m.procRoot + `/self/cgroup" > "` + done + `"`}
+	if err := r.Exec(ctx, dir, cmd, true, false); err != nil {
+		t.Fatalf("Exec: %v\n%s", err, stderr.String())
+	}
+	reserves := <-atMove
+	if len(reserves) != 1 {
+		t.Fatalf("reserves when systemd moved the task: %q; want the reserve whole", reserves)
+	}
+	if got, err := os.ReadFile(done); err != nil || string(got) != "0::"+m.moved+"\n" {
+		t.Fatalf("command completion marker = %q, %v; want completion in the heavy scope", got, err)
+	}
+	cpuText, err := os.ReadFile(cpu)
+	if err != nil {
+		t.Fatalf("reading command CPU time: %v", err)
+	}
+	cpuSeconds, err := strconv.ParseFloat(strings.TrimSpace(string(cpuText)), 64)
+	if err != nil || cpuSeconds <= 0 {
+		t.Fatalf("command CPU time = %q, %v; want nonzero CPU", cpuText, err)
+	}
+	if reserves, admitted := m.records(t); len(reserves)+len(admitted) != 0 {
+		t.Fatalf("records after the task: %q %q; want none", reserves, admitted)
 	}
 }
