@@ -1140,7 +1140,7 @@ func (m *machine) yieldToPriority(ctx context.Context, p *Priority, mark *time.T
 func (m *machine) measureOrReserve(ctx context.Context, fresh bool, lockPath string) (busyness, error) {
 	// A poll that ends before busy records no decision of an earlier one.
 	m.decision = admissionDecision{}
-	if err := m.readRushState(ctx, lockPath); err != nil {
+	if err := m.readRushState(ctx); err != nil {
 		return busyness{}, err
 	}
 	b, err := m.busy(ctx, fresh)
@@ -1148,11 +1148,7 @@ func (m *machine) measureOrReserve(ctx context.Context, fresh bool, lockPath str
 		return m.finishSkippedLoadAvg(b, err)
 	}
 	if m.rushPass {
-		if b.why != "" {
-			return m.finishSkippedLoadAvg(b, nil)
-		}
-		b, err = unmeasuredBusy(lockPath)
-		return m.finishSkippedLoadAvg(b, err)
+		return m.finishSkippedLoadAvg(b, nil)
 	}
 	if m.passesCPU() {
 		return m.finishSkippedLoadAvg(b, nil)
@@ -1549,16 +1545,6 @@ func firstUnmeasuredNow(lockPath string) (task string, retryAt time.Time, pendin
 	return firstUnmeasuredAdmission(lockPath, time.Now(), reserveWindow+reservePollInterval)
 }
 
-// unmeasuredBusy is the wait for the first CPU measure of a task admitted
-// just now, empty when there is none.
-func unmeasuredBusy(lockPath string) (busyness, error) {
-	task, retryAt, pending, err := firstUnmeasuredNow(lockPath)
-	if err != nil || !pending {
-		return busyness{}, err
-	}
-	return waitsForMeasure(task, retryAt), nil
-}
-
 func waitsForMeasure(task string, retryAt time.Time) busyness {
 	return busyness{why: WhyReserve, text: fmt.Sprintf("waiting for the first CPU measure of %s", task), key: reasonFirstMeasure + ":" + task, retryAt: retryAt}
 }
@@ -1815,23 +1801,6 @@ func unseenAdmittedCores(lockPath string, share func(admitted time.Time) float64
 		}
 	}
 	return sum, nil
-}
-
-// expectedAdmittedCores counts the admitted tasks still running and the cores
-// expected of them, what the load average shows of them included.
-func expectedAdmittedCores(lockPath string) (records int, cores float64, err error) {
-	files, err := lock.LiveDataRaw(filepath.Dir(lockPath), admittedPattern(lockPath))
-	if err != nil {
-		return 0, 0, err
-	}
-	byAdmission, err := admittedEstimates(files)
-	if err != nil {
-		return 0, 0, err
-	}
-	for _, key := range slices.Sorted(maps.Keys(byAdmission)) {
-		cores += byAdmission[key].expected
-	}
-	return len(byAdmission), cores, nil
 }
 
 func admittedEstimates(files []lock.LiveFile) (map[string]admittedEstimate, error) {
@@ -2581,16 +2550,13 @@ type machine struct {
 	pastLoad    string
 	// rush reads akit's rush mode for the task's work tree; rushState is
 	// what it gave for the last reading of the machine. rushPass is set when
-	// that reading passed the CPU load limit by it, the machine's threads
-	// taking the task beside rushCores of the rushRecords tasks admitted.
-	rush        *rushWatch
-	rushState   rushState
-	rushPass    bool
-	rushRecords int
-	rushCores   float64
-	meter       machineMeter
-	lastView    pressure.Verdict
-	haveView    bool
+	// that reading passed the CPU load limit by it.
+	rush      *rushWatch
+	rushState rushState
+	rushPass  bool
+	meter     machineMeter
+	lastView  pressure.Verdict
+	haveView  bool
 
 	lastLoggedExitHatchSince time.Time
 	lastLoggedPriorityNames  string
@@ -2892,7 +2858,7 @@ func pressureReasonKey(v pressure.Verdict) string {
 }
 
 func (m *machine) withoutCPUPressure(v pressure.Verdict) pressure.Verdict {
-	m.rushPass = m.rushState.eligible() && m.rushFits(v.Load.Threads)
+	m.rushPass = m.rushState.eligible()
 	if !m.ignoreCPUPressure && !m.passesCPU() {
 		return v
 	}

@@ -395,55 +395,25 @@ func TestRushTicketThatCannotMoveKeepsItsTurn(t *testing.T) {
 	}
 }
 
-// TestRushLimitCountsAllLiveRuns: a task in rush passes the CPU load limit
-// while the cores of every admitted task, another project's, one that waits
-// for its scope and an unreadable record included, and its own fit the 22
-// threads; past them it waits by the usual rules, and is not refused.
-func TestRushLimitCountsAllLiveRuns(t *testing.T) {
-	setRunnable := busyCPU(t)
+// TestRushPassIgnoresAdmittedCoreTotal: a task in rush passes the CPU load
+// limit even when admitted tasks plus its own reservation exceed the threads.
+func TestRushPassIgnoresAdmittedCoreTotal(t *testing.T) {
+	busyCPU(t)
 	r := fakeRush(t)
 	r.on()
 	path := filepath.Join(t.TempDir(), "load.lock")
-	admittedRecordAt(t, path, runningRecord(10, ""))
-	release := admittedRecordAt(t, path, runningRecord(4, `,"waiting":true`))
+	admittedRecordAt(t, path, runningRecord(22, ""))
+	admittedRecordAt(t, path, runningRecord(4, `,"waiting":true`))
 	admittedRecordAt(t, path, "not a record")
 
-	fits := receiveOutcome(t, startIn(t.Context(), r.dir, "fits", path, "", "", 4, io.Discard), 5*time.Second, "a task of 4 cores beside 18 of 22")
-	if fits.err != nil {
-		t.Fatal(fits.err)
+	over := receiveOutcome(t, startIn(t.Context(), r.dir, "over", path, "", "", 5, io.Discard), 5*time.Second, "a task of 5 cores beside more than 22 admitted cores")
+	if over.err != nil {
+		t.Fatal(over.err)
 	}
-	releaseOutcome(t, fits)
-
-	log := &testWriter{}
-	over := startIn(t.Context(), r.dir, "over", path, "", "", 5, log)
-	notAdmitted(t, over, 200*time.Millisecond, "a task of 5 cores beside 18 of 22")
-	if !strings.Contains(log.String(), "runnable 12") {
-		t.Errorf("the task over the cap did not wait for the CPU load limit:\n%s", log)
-	}
-	if files, _ := filepath.Glob(path + ".queue.-*.lticket"); len(files) != 1 {
-		t.Errorf("the task over the cap lost its place among the priority ones: %v", files)
-	}
-	if err := release(); err != nil {
-		t.Fatal(err)
-	}
-	out := receiveOutcome(t, over, 5*time.Second, "the task once the cap has room")
-	if out.err != nil {
-		t.Fatal(out.err)
-	}
-	releaseOutcome(t, out)
-
-	// Without room a calm CPU admits it as any task, without the rush pass.
-	admittedRecordAt(t, path, runningRecord(4, `,"waiting":true`))
-	setRunnable(1)
-	setLoadavg(t, 0)
-	calm := receiveOutcome(t, startIn(t.Context(), r.dir, "calm", path, "", "", 5, io.Discard), 5*time.Second, "the task over the cap on a calm CPU")
-	if calm.err != nil {
-		t.Fatal(calm.err)
-	}
-	releaseOutcome(t, calm)
+	releaseOutcome(t, over)
 	recs := admissions(t)
-	if last := recs[len(recs)-1]; last.Verdict != "admitted" || last.Rush != "" || !last.Priority {
-		t.Errorf("the task admitted by the usual rules = %+v; want priority without a rush pass", last)
+	if last := recs[len(recs)-1]; last.Verdict != "admitted" || last.Rush != "pass" || !last.Priority {
+		t.Errorf("the task admitted beyond the former cap = %+v; want a priority rush pass", last)
 	}
 }
 
@@ -461,9 +431,9 @@ func TestRushFirstOwnRunPasses(t *testing.T) {
 	releaseOutcome(t, out)
 }
 
-// TestRushUnmeasuredAdmissionHoldsNextOwn: the next task of the project waits
-// for the first CPU measure of the one admitted before it.
-func TestRushUnmeasuredAdmissionHoldsNextOwn(t *testing.T) {
+// TestRushUnmeasuredAdmissionDoesNotHoldNextOwn: the next rush task does not
+// wait for the first CPU measure of the one admitted before it.
+func TestRushUnmeasuredAdmissionDoesNotHoldNextOwn(t *testing.T) {
 	busyCPU(t)
 	r := fakeRush(t)
 	r.on()
@@ -485,8 +455,8 @@ func TestRushUnmeasuredAdmissionHoldsNextOwn(t *testing.T) {
 		t.Fatal(second.err)
 	}
 	defer releaseOutcome(t, second)
-	if second.adm.Waits[WhyReserve] == 0 || !strings.Contains(log.String(), "waiting for the first CPU measure of first") {
-		t.Errorf("the second task = waits %v, log %q; want a wait for the first one's measure", second.adm.Waits, log)
+	if second.adm.Waits[WhyReserve] != 0 || strings.Contains(log.String(), "waiting for the first CPU measure of first") {
+		t.Errorf("the second task = waits %v, log %q; want no wait for the first one's measure", second.adm.Waits, log)
 	}
 }
 
@@ -798,7 +768,7 @@ func TestRushWaitReadsOncePerPoll(t *testing.T) {
 
 // TestRushAdmissionsRecord: the admission's record and its line name the rush
 // and its ticket, not the project's past_load key, whose field stays the
-// key's; the key does not lift the cap, and works as ever without the mode.
+// key's; the key works as ever without the mode.
 func TestRushAdmissionsRecord(t *testing.T) {
 	busyCPU(t)
 	r := fakeRush(t)
@@ -825,6 +795,15 @@ func TestRushAdmissionsRecord(t *testing.T) {
 	if rec := admit("rush"); rec.Verdict != "admitted" || rec.Rush != "pass" || rec.RushProject != common || rec.RushTicket != "proj-123" || rec.PastLoad != "" || !rec.Priority {
 		t.Errorf("admitted in rush = %+v", rec)
 	}
+	withKey := receiveOutcome(t, startIn(t.Context(), r.dir, "rush-key", path, "", pastLoadReason, 2, log), 5*time.Second, "rush with a project past_load key")
+	if withKey.err != nil {
+		t.Fatal(withKey.err)
+	}
+	releaseOutcome(t, withKey)
+	recs := admissions(t)
+	if last := recs[len(recs)-1]; last.Verdict != "admitted" || last.Rush != "pass" || last.PastLoad != "" {
+		t.Errorf("admitted in rush with the key = %+v; want the rush reason", last)
+	}
 	for _, want := range []string{
 		"graft: key: passed CPU load limit by --past-load (" + pastLoadReason + ")",
 		"graft: rush: passed CPU load limit by rush (projectA, ticket proj-123)",
@@ -835,16 +814,6 @@ func TestRushAdmissionsRecord(t *testing.T) {
 	}
 	if strings.Contains(log.String(), "graft: rush: passed CPU load limit by --past-load") {
 		t.Errorf("the rush pass is also told as --past-load:\n%s", log)
-	}
-	admittedRecordAt(t, path, runningRecord(21, ""))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	over := startIn(ctx, r.dir, "over", path, "", pastLoadReason, 2, io.Discard)
-	notAdmitted(t, over, 200*time.Millisecond, "a task over the cap with the key")
-	cancelWaiting(t, cancel, over, "the task over the cap")
-	recs := admissions(t)
-	if last := recs[len(recs)-1]; last.Verdict != "refused" || last.Rush != "" || last.PastLoad != "" {
-		t.Errorf("the task over the cap = %+v", last)
 	}
 }
 

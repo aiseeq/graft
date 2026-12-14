@@ -583,8 +583,8 @@ func TestAdmissionTrialJournalRecordsRuleAndDecisionTerm(t *testing.T) {
 	}
 }
 
-// A poll that ends before its own LA1 term, early in the rush read or on
-// the limits, records no term of an earlier poll.
+// A rush pass or a poll that ends on the limits records no LA1 term of an
+// earlier poll.
 func TestAdmissionTrialEarlyEndRecordsNoEarlierTerm(t *testing.T) {
 	old := readRush
 	readRush = func(string, time.Time) (pressure.RushDecision, pressure.Rush, error) {
@@ -598,8 +598,8 @@ func TestAdmissionTrialEarlyEndRecordsNoEarlierTerm(t *testing.T) {
 		t.Fatalf("first poll = %+v", b)
 	}
 	m.rush = &rushWatch{dir: t.TempDir(), log: io.Discard}
-	if _, err := m.measureOrReserve(context.Background(), false, filepath.Join(t.TempDir(), "[", "load.lock")); err == nil {
-		t.Fatal("want the rush read to fail")
+	if _, err := m.measureOrReserve(context.Background(), false, filepath.Join(t.TempDir(), "[", "load.lock")); err != nil {
+		t.Fatalf("rush pass = %v; want it to finish this poll", err)
 	}
 	if rec := m.admissionRecord(true); rec.LA1TermUsed != nil {
 		t.Fatalf("a poll that failed in the rush read records the earlier term %v", *rec.LA1TermUsed)

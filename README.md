@@ -358,17 +358,11 @@ key. Remove the key when the instruction ends.
 akit's rush mode (`busy --rush`, see akit) puts one project first until its
 ticket closes; graft reads it with no flag or key. A heavy run in a tree of
 that project (a linked work tree too, and a clean clone standing in for one)
-queues as a deploy's does and passes the CPU load limit, as with `--past-load`.
-What it adds is a cap: the run passes while the expected cores of every
-admitted task still running on the machine, whoever's, and its own fit the
-machine's threads, or no admitted task runs. Past the cap it waits by the usual
-rules, first in the queue, and is not refused; `--past-load` and `past_load` do
-not lift the cap. The cap counts CPU cores only, not memory. The pause until
-the first CPU measure of the task admitted before stays, and so do quiet mode
+queues as a deploy's does and passes CPU load limits without a core-count cap
+or waiting for the first CPU measure of an earlier admission. Quiet mode
 (which wins over rush), disk freeze, IO pressure, dirty/writeback limits,
-memory pressure while swapping and memory ceilings. An admission within the
-cap records `rush: "pass"`, `rush_project` and `rush_ticket`. Past the cap
-it uses the ordinary machine limits.
+memory pressure while swapping and memory ceilings still hold it. Every
+admission by rush records `rush: "pass"`, `rush_project` and `rush_ticket`.
 
 New heavy work from other projects waits for rush to end. This applies to
 commit and amend, file-mode `release --patch|--minor|--major`, merge, deploy,

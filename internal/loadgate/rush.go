@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,8 +29,7 @@ var errRushChanged = errors.New("the rush mode changed")
 
 // InRush gives the task what akit's rush mode gives the runs of its project:
 // dir is the task's work tree. While dir's project is the one in rush, the
-// task queues as a deploy's does and passes the CPU load limit, within the
-// machine's threads.
+// task queues as a deploy's does and passes the CPU load limit.
 func InRush(dir string, run *RushRun) Option {
 	return func(m *machine) {
 		if dir != "" {
@@ -224,7 +222,7 @@ func (s *seat) acquire(ctx context.Context, ticket *lock.Ticket, quiet func() (b
 func (m *machine) inPriority(p *Priority) bool { return p != nil || m.rushState.eligible() }
 
 // passesCPU reports whether the CPU load limit does not hold the task: by its
-// --past-load, or by the rush mode, whose cap --past-load does not lift.
+// --past-load or by the rush mode.
 func (m *machine) passesCPU() bool {
 	if m.rushState.eligible() {
 		return m.rushPass
@@ -233,8 +231,8 @@ func (m *machine) passesCPU() bool {
 }
 
 // readRushState reads what the rush mode gives the task for the reading of
-// the machine that follows, and what runs beside it.
-func (m *machine) readRushState(ctx context.Context, lockPath string) error {
+// the machine that follows.
+func (m *machine) readRushState(ctx context.Context) error {
 	m.rushPass = false
 	m.rushState = m.rush.now()
 	if m.seat != nil {
@@ -243,19 +241,7 @@ func (m *machine) readRushState(ctx context.Context, lockPath string) error {
 	if !m.rushState.eligible() {
 		return nil
 	}
-	var err error
-	m.rushRecords, m.rushCores, err = expectedAdmittedCores(lockPath)
-	return err
-}
-
-// rushFits reports whether the task's expected cores fit the machine's
-// threads beside those of every admitted task still running, whoever's; a
-// task alone fits.
-func (m *machine) rushFits(threads int) bool {
-	if threads <= 0 {
-		threads = runtime.NumCPU()
-	}
-	return m.rushRecords == 0 || m.rushCores+m.candidate <= float64(threads)
+	return nil
 }
 
 // movedFrom tells whether the admission was judged under another mode.
