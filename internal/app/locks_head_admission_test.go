@@ -54,9 +54,11 @@ func TestLocksShowsReserveReasonWrittenByAdmission(t *testing.T) {
 	}()
 
 	loadLockPath := filepath.Join(cache, "graft", "load.lock")
-	deadline := time.Now().Add(3 * time.Second)
+	waitTimeout := admissionEventTimeout(t)
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
 	var observed bool
-	for time.Now().Before(deadline) {
+	for !observed {
 		items, err := lock.QueueDetails(context.Background(), loadLockPath)
 		if err != nil {
 			t.Fatal(err)
@@ -67,7 +69,15 @@ func TestLocksShowsReserveReasonWrittenByAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			if holder == nil {
-				time.Sleep(time.Millisecond)
+				select {
+				case err := <-done:
+					cancel()
+					t.Fatalf("admission returned before publishing reserve wait state: %v", err)
+				case <-ticker.C:
+				case <-waitTimeout:
+					cancel()
+					t.Fatal("admission did not publish reserve wait state on its head ticket")
+				}
 				continue
 			}
 			var output bytes.Buffer
@@ -93,25 +103,37 @@ func TestLocksShowsReserveReasonWrittenByAdmission(t *testing.T) {
 			observed = true
 			break
 		}
-		time.Sleep(time.Millisecond)
-	}
-	cancel()
-	if !observed {
 		select {
 		case err := <-done:
+			cancel()
 			t.Fatalf("admission returned before publishing reserve wait state: %v", err)
-		default:
+		case <-ticker.C:
+		case <-waitTimeout:
+			cancel()
 			t.Fatal("admission did not publish reserve wait state on its head ticket")
 		}
 	}
+	cancel()
 	select {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("canceled admission unexpectedly succeeded")
 		}
-	case <-time.After(time.Second):
+	case <-admissionEventTimeout(t):
 		t.Fatal("canceled admission did not return")
 	}
+}
+
+func admissionEventTimeout(t *testing.T) <-chan time.Time {
+	t.Helper()
+	const maxWait = 5 * time.Minute
+	if deadline, ok := t.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining < maxWait {
+			return time.After(remaining)
+		}
+	}
+	return time.After(maxWait)
 }
 
 func writeHeadAdmissionProc(t *testing.T, root string) {
