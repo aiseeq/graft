@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -810,6 +811,9 @@ func TestStatsMarkTasksOverTheLimits(t *testing.T) {
 			marks = append(marks, l)
 		}
 	}
+	// The marks rank by how far over its limit each run went, which the
+	// machine's load moves: the test checks the set, not the order.
+	slices.Sort(marks)
 	if len(marks) != 2 || !strings.Contains(marks[0], "gate takes ") || !strings.Contains(marks[0], "above 200ms (user config limits.gate)") ||
 		!strings.Contains(marks[1], "slow takes ") || !strings.Contains(marks[1], "above 400ms (user config limits.task)") {
 		t.Errorf("marks %q:\n%s", marks, out)
