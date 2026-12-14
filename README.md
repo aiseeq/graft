@@ -741,8 +741,10 @@ Graft gives each attempt a fresh status path and a private socket on fd 3
 (`{control}`). The first attempt gets `GO` on `READY`. After a confirmed
 `started: false` with `queue_timeout` or `cancelled`, a portable step keeps
 its place in the local FIFO. Graft tries the PC again 60–75 seconds
-after each refusal, one attempt at a time. Without `{control}` the step
-stays in the local queue after the first refusal.
+after each refusal, one attempt at a time. If a retry fails before the
+worker starts, graft reports the error, keeps the local ticket and retries
+on the same schedule. Without `{control}` the step stays in the local queue
+after the first refusal.
 
 If local admission is available when graft handles `READY`, the local
 reservation wins. Graft holds it, sends `CANCEL` to any outstanding worker
@@ -753,8 +755,8 @@ Otherwise graft sends `GO` and leaves the local queue so other work can
 proceed. The worker's queue timeout can still expire before it accepts
 `GO`. If the worker confirms `started: false`, graft rejoins at the original
 FIFO position and continues trying both machines. Parent cancellation
-before `GO` sends `CANCEL`. After `GO` it stops the worker just as it would
-for a command without `{control}`.
+stops the worker in either phase just as it would for a command without
+`{control}`. Before `GO`, graft sends `CANCEL` first.
 
 Graft keeps the winner's output and exit code,
 records each refusal, and counts overlapping waits once. A task that has

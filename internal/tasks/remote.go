@@ -943,6 +943,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	statusPath, _, statusErr := newRemoteStatusPath(command)
 	if statusErr != nil {
 		remote := exec.CommandContext(ctx, "/graft-status-path-unavailable")
+		remote.Err = statusErr
 		remote.Dir, remote.Env = cmd.Dir, cmd.Env
 		if r.remoteStatusPaths == nil {
 			r.remoteStatusPaths = make(map[*exec.Cmd]string)
@@ -991,8 +992,8 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	hostCtx := ctx
 	var stopWorker context.CancelFunc
 	if controlled {
-		// Before GO the coordinator cancels via the socket. Only after GO
-		// does parent cancellation reach StopOnCancel through hostCtx.
+		// Let the coordinator send its reply before forwarding parent
+		// cancellation to StopOnCancel, even when the reply is CANCEL.
 		hostCtx, stopWorker = context.WithCancel(context.WithoutCancel(ctx))
 	}
 	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites)

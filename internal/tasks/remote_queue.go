@@ -81,15 +81,15 @@ func (c *workerControl) decide(ctx context.Context, socket *os.File) {
 	}
 	pc := choosePC(ctx, ready, local)
 	c.decision = time.Now()
+	reply := "CANCEL\n"
 	if pc && ctx.Err() == nil {
 		c.goSent.Store(true)
-		_, c.writeErr = io.WriteString(socket, "GO\n")
-		c.unwatch = context.AfterFunc(ctx, c.stopWorker)
-		if c.queue != nil {
-			c.queue.pause(c.decision)
-		}
-	} else {
-		_, c.writeErr = io.WriteString(socket, "CANCEL\n")
+		reply = "GO\n"
+	}
+	_, c.writeErr = io.WriteString(socket, reply)
+	c.unwatch = context.AfterFunc(ctx, c.stopWorker)
+	if c.goSent.Load() && c.queue != nil {
+		c.queue.pause(c.decision)
 	}
 }
 
@@ -225,6 +225,33 @@ func (c *workerControl) retryable(result remoteWorkerStatusResult) bool {
 	return result.valid && !result.status.Started && (c.goSent.Load() || result.status.Reason == "queue_timeout" || result.status.Reason == "cancelled")
 }
 
+// waitLocal returns false when the next PC attempt is due. Recheck the
+// local queue after the timer fires so a completed admission wins.
+func (q *localQueue) waitLocal(ctx context.Context, retry bool, delay time.Duration) (bool, error) {
+	var after <-chan time.Time
+	if retry {
+		if delay == 0 {
+			delay = time.Minute + rand.N(15*time.Second)
+		}
+		after = time.After(delay)
+	}
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-q.done:
+	case <-after:
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	select {
+	case <-q.done:
+		return true, q.err
+	default:
+		return false, nil
+	}
+}
+
 func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, repeat func() *exec.Cmd, prior []frameResult, run func(*exec.Cmd) error, reason string) (last *exec.Cmd, err error) {
 	top := r.frames[len(r.frames)-1]
 	remoteWon := false
@@ -238,33 +265,15 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 	}()
 	retry := true
 	for {
-		var after <-chan time.Time
-		if retry {
-			delay := r.remoteRetryDelay
-			if delay == 0 {
-				delay = time.Minute + rand.N(15*time.Second)
-			}
-			after = time.After(delay)
+		local, waitErr := q.waitLocal(ctx, retry, r.remoteRetryDelay)
+		if waitErr != nil {
+			return cmd, waitErr
 		}
-		select {
-		case <-ctx.Done():
-			return cmd, ctx.Err()
-		case <-q.done:
-		case <-after:
-		}
-		if ctx.Err() != nil {
-			return cmd, ctx.Err()
-		}
-		select {
-		case <-q.done:
-			if q.err != nil {
-				return cmd, q.err
-			}
+		if local {
 			q.cancel()
 			top.queued = q
 			r.remoteBrokenReason = reason
 			return cmd, fmt.Errorf("worker queue: %s", reason)
-		default:
 		}
 		// The queue and the worker can share stderr. Drain the worker
 		// live and serialize the queue diagnostics after this attempt.
@@ -282,6 +291,15 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		}
 		result := r.remoteStatuses[cmd]
 		r.remoteBrokenReason = ""
+		// Only a failure before Start succeeded is safe to retry without
+		// a status. Keep the existing reservation or pending FIFO ticket.
+		if err != nil && cmd.Process == nil {
+			if ctx.Err() != nil {
+				return cmd, ctx.Err()
+			}
+			fmt.Fprintf(q.log, "graft: %s: %s retry could not start: %v, keeping local queue position\n", top.task, r.remoteHeavy.Host, err)
+			continue
+		}
 		if c == nil || !result.valid || result.status.Started {
 			remoteWon = c != nil && result.valid && result.status.Started && c.goSent.Load()
 			return cmd, errors.Join(err, ctx.Err())

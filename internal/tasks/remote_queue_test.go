@@ -51,11 +51,18 @@ case "$mode" in
       [ -f "$ticket" ] && echo "$ticket" >> "$dir/tickets"
     done
     if [ "$attempt" = 2 ]; then finish cancelled false 125; fi ;;
-  local|started|missing|invalid|parent)
+  local|started|missing|invalid|parent|stuck)
+    # In the parent case StopOnCancel races our read. Keep recording
+    # the socket reply even if TERM arrives before the shell runs.
+    if [ "$mode" = parent ]; then trap '' TERM; fi
+    if [ "$mode" = stuck ]; then trap 'echo TERM >> "$dir/signals"; exit 143' TERM; fi
     touch "$dir/queued"
     IFS= read -r reply <&3 || exit 92
     echo "$reply" >> "$dir/replies"
     case "$mode" in
+      stuck)
+        while [ ! -e "$dir/rescue" ]; do sleep 0.02; done
+        exit 92 ;;
       started) finish ok true 0 ;;
       missing) exit 125 ;;
       invalid) echo '{}' > "$status"; exit 125 ;;
@@ -149,7 +156,7 @@ func TestRemoteQueueKeepsTicketUntilPCReady(t *testing.T) {
 }
 
 func TestRemoteQueueLocalAdmissionCancelsWorker(t *testing.T) {
-	for _, mode := range []string{"local", "started", "missing", "invalid", "parent"} {
+	for _, mode := range []string{"local", "started", "missing", "invalid", "parent", "stuck"} {
 		t.Run(mode, func(t *testing.T) {
 			p := newPCFirst(t)
 			dir := queueWorker(t, p, mode)
@@ -158,6 +165,15 @@ func TestRemoteQueueLocalAdmissionCancelsWorker(t *testing.T) {
 			r.remoteRetryDelay = time.Millisecond
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
+			if mode == "stuck" {
+				// Cancel only once the local reserve is held and the worker
+				// has read CANCEL. Let a broken implementation return too.
+				go cancelOnMarker(ctx, cancel, filepath.Join(dir, "replies"))
+				rescue := time.AfterFunc(4*time.Second, func() {
+					_ = os.WriteFile(filepath.Join(dir, "rescue"), nil, 0o600)
+				})
+				defer rescue.Stop()
+			}
 			var admissions, releases, starts int
 			r.admitTask = func(ctx context.Context, name string) (loadgate.Admission, func() error, error) {
 				admissions++
@@ -183,12 +199,71 @@ func TestRemoteQueueLocalAdmissionCancelsWorker(t *testing.T) {
 			if mode == "parent" && !errors.Is(err, context.Canceled) {
 				t.Fatalf("parent cancellation: %v", err)
 			}
+			if mode == "stuck" {
+				signals, readErr := os.ReadFile(filepath.Join(dir, "signals"))
+				if !errors.Is(err, context.Canceled) || readErr != nil || string(signals) != "TERM\n" {
+					t.Fatalf("after CANCEL err=%v signals=%q releases=%d\n%s", err, signals, releases, log.String())
+				}
+			}
 			if mode == "local" {
 				if err != nil || starts != 1 || out.String() != "1\n" || readTestFile(t, filepath.Join(dir, "starts")) != "x\n" {
 					t.Fatalf("starts %d stdout %q err %v\n%s", starts, out.String(), err, log.String())
 				}
 			} else if _, statErr := os.Stat(filepath.Join(dir, "starts")); err == nil || starts != 0 || out.Len() != 0 || !os.IsNotExist(statErr) {
 				t.Fatalf("unsafe fallback, starts %d stdout %q err %v\n%s", starts, out.String(), err, log.String())
+			}
+		})
+	}
+}
+
+func TestRemoteQueueRetryStartFailure(t *testing.T) {
+	for _, winner := range []string{"local", "pc"} {
+		t.Run(winner, func(t *testing.T) {
+			p := newPCFirst(t)
+			dir := queueWorker(t, p, "pc")
+			// Remove the launcher on the first refusal so the second
+			// attempt fails in Start, before a worker can run.
+			launcher := filepath.Join(dir, "launcher")
+			writeTestFile(t, launcher, "#!/bin/sh\nmv \"$0\" \"$0.saved\" || exit 91\nexec sh \"$@\"\n")
+			command := queueCommand(dir, "pc")
+			command[0] = launcher
+			setPCFirstRemoteRun(t, command)
+			var out, log bytes.Buffer
+			local, admit := context.WithCancel(t.Context())
+			defer admit()
+			observe := onWrite(func(line string) {
+				if strings.Contains(line, launcher) && strings.Contains(line, "start") {
+					if winner == "local" {
+						admit()
+					} else if err := os.Rename(launcher+".saved", launcher); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			r := p.runner(&config.Config{}, &out, io.MultiWriter(&log, observe))
+			r.remoteRetryDelay = 30 * time.Millisecond
+			var admissions, releases int
+			r.admitTask = func(ctx context.Context, _ string) (loadgate.Admission, func() error, error) {
+				admissions++
+				select {
+				case <-local.Done():
+					return loadgate.Admission{}, func() error { releases++; return nil }, nil
+				case <-ctx.Done():
+					return loadgate.Admission{}, nil, ctx.Err()
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			err := r.Exec(ctx, p.root, queuePayload(), true, false)
+			wantOut, wantReleases, workers := "1\n", 1, 1
+			if winner == "pc" {
+				wantOut, wantReleases, workers = "4\n", 0, 2
+			}
+			if err != nil || admissions != 1 || releases != wantReleases || out.String() != wantOut || !strings.Contains(log.String(), launcher) {
+				t.Fatalf("retry start failure: err=%v admissions=%d releases=%d stdout=%q\n%s", err, admissions, releases, out.String(), log.String())
+			}
+			if strings.Count(readTestFile(t, filepath.Join(dir, "paths")), "\n") != workers || readTestFile(t, filepath.Join(dir, "starts")) != "x\n" {
+				t.Fatalf("unexpected launch count\n%s", log.String())
 			}
 		})
 	}
