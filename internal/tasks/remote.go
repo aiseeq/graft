@@ -990,22 +990,24 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	words = append(words, HeavyOriginEnv+"=host")
 	controlled := config.CommandNamesControl(command)
 	hostCtx := ctx
-	var stopWorker context.CancelFunc
+	var control *workerControl
 	if controlled {
 		// Let the coordinator send its reply before forwarding parent
 		// cancellation to StopOnCancel, even when the reply is CANCEL.
-		hostCtx, stopWorker = context.WithCancel(context.WithoutCancel(ctx))
+		// The coordinator owns the cancel func through the control record.
+		control = &workerControl{repeat: func() *exec.Cmd {
+			next := r.remoteCmd(ctx, cmd, t, vars, threads)
+			next.Stdin, next.Stdout, next.Stderr = r.Stdin, r.Stdout, r.Stderr
+			return next
+		}}
+		hostCtx, control.stopWorker = context.WithCancel(context.WithoutCancel(ctx))
 	}
 	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites)
 	if controlled {
 		if r.remoteControls == nil {
 			r.remoteControls = make(map[*exec.Cmd]*workerControl)
 		}
-		r.remoteControls[remote] = &workerControl{stopWorker: stopWorker, repeat: func() *exec.Cmd {
-			next := r.remoteCmd(ctx, cmd, t, vars, threads)
-			next.Stdin, next.Stdout, next.Stderr = r.Stdin, r.Stdout, r.Stderr
-			return next
-		}}
+		r.remoteControls[remote] = control
 	}
 	if statusPath != "" || controlled {
 		if r.remoteStatusPaths == nil {
