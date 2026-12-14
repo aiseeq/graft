@@ -209,6 +209,19 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 		r.LightLimit = userconfig.DefaultLimits.Light
 	}
 	r.Repo, r.LockDir = repo, lockDir(repo)
+	r.InstallPrepare = func(ctx context.Context) error {
+		revision, branch, err := a.raiseModulesBeforeGate(ctx, repo, cfg, raiseOptions{})
+		if errors.Is(err, errModulesNotRaised) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if revision != "" {
+			a.pushRaisedInstallTrunk(repo, cfg, revision, branch)
+		}
+		return nil
+	}
 	r.InstallGate = func(ctx context.Context) error {
 		var raised installRaiseGate
 		revision, branch, err := a.raiseModulesBeforeGate(ctx, repo, cfg, raiseOptions{installGate: &raised})

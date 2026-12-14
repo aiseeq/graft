@@ -135,7 +135,25 @@ func (r *Runner) enterInstallSnapshotContextAtHead(ctx context.Context, name str
 			r.installSnapshots.mu.Unlock()
 			return nil, errors.New("install: the tree changed after the gate")
 		}
-		return r.activateInstallSnapshot(name, r.installSnapshots.snapshot)
+		repo, err := r.repo()
+		if err != nil {
+			r.installSnapshots.mu.Unlock()
+			return nil, fmt.Errorf("install: opening repository: %w", err)
+		}
+		head, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
+		if err != nil {
+			r.installSnapshots.mu.Unlock()
+			return nil, fmt.Errorf("install: reading HEAD: %w", err)
+		}
+		snapshot := r.installSnapshots.snapshot
+		if strings.TrimSpace(head) == snapshot.head {
+			return r.activateInstallSnapshot(name, snapshot)
+		}
+		r.installSnapshots.snapshot = nil
+		if err := snapshot.remove(); err != nil {
+			r.installSnapshots.mu.Unlock()
+			return nil, fmt.Errorf("install: removing clean clone of stale HEAD %s: %w", shortRevision(snapshot.head), err)
+		}
 	}
 	repo, err := r.repo()
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -65,6 +66,81 @@ func TestInstallRaiseWarnsWhenTrunkIsUnknown(t *testing.T) {
 		if !strings.Contains(stderr.String(), want) {
 			t.Fatalf("warning %q missing %q", stderr.String(), want)
 		}
+	}
+}
+
+func TestInstallRaisesWithUnrelatedDirtyTreeAndBuildsRaisedHead(t *testing.T) {
+	useNewerModuleTags(t)
+	root, _, dest := installRaiseProject(t, "none", "[]")
+	main := "package main\n\nimport (\"fmt\"; \"example.com/own/lib\")\n\nfunc main() { fmt.Print(lib.Value()) }\n"
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte(main), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "main.go")
+	gittest.Run(t, root, "commit", "-q", "-m", "print dependency version")
+	gittest.Run(t, root, "push", "-q", "origin", "main")
+	before := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	dirty := filepath.Join(root, "docs", "tasks", "PROJ-123.md")
+	if err := os.MkdirAll(filepath.Dir(dirty), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dirty, []byte("keep this local edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Run(context.Background(), nil, "install", nil); err != nil {
+		t.Fatalf("install with unrelated dirty file: %v\n%s", err, stderr.String())
+	}
+	got := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	if got == before || !strings.Contains(strings.TrimSpace(gittest.Run(t, root, "show", "-s", "--format=%s", got)), raiseSubject) {
+		t.Fatalf("HEAD = %s, want a raised commit after %s", got, before)
+	}
+	if body, err := os.ReadFile(dirty); err != nil || string(body) != "keep this local edit\n" {
+		t.Fatalf("dirty file = %q, err %v", body, err)
+	}
+	if status := gittest.Run(t, root, "status", "--porcelain", "--untracked-files=all"); !strings.Contains(status, "?? docs/tasks/PROJ-123.md") {
+		t.Fatalf("install changed or committed dirty file: %q", status)
+	}
+	output, err := exec.Command(filepath.Join(dest, "tool")).Output()
+	if err != nil || string(output) != "2" {
+		t.Fatalf("installed binary output = %q, err %v; want raised module's value 2", output, err)
+	}
+}
+
+func TestInstallRaiseRefusesDirtyGoModWithPathInStderr(t *testing.T) {
+	useNewerModuleTags(t)
+	root, _, _ := installRaiseProject(t, "none", "[]")
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projectA\n\ngo 1.24\n\n// local edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	_ = (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Run(context.Background(), nil, "install", nil)
+	if !strings.Contains(stderr.String(), "modules not raised") || !strings.Contains(stderr.String(), "go.mod") {
+		t.Fatalf("missing overlap refusal with go.mod path: %s", stderr.String())
+	}
+	if subject := strings.TrimSpace(gittest.Run(t, root, "show", "-s", "--format=%s", "HEAD")); subject == raiseSubject {
+		t.Fatalf("overlapping go.mod edit advanced to raise commit: %s", subject)
+	}
+}
+
+func TestShouldReportNoNewModuleVersionsOnlyWhenSearchRan(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	if shouldReportNoNewModuleVersions(&config.Config{}, "main") {
+		t.Fatal("reported no newer versions when modules.latest was not configured")
+	}
+	if err := os.MkdirAll(filepath.Join(configHome, "graft"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configHome, "graft", "config.yaml"), []byte("modules:\n  latest: [example.com/own]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !shouldReportNoNewModuleVersions(&config.Config{}, "main") {
+		t.Fatal("did not report when a modules.latest search ran without a raise")
+	}
+	hold := &config.Config{Modules: config.ProjectModules{Hold: []*regexp.Regexp{regexp.MustCompile(`^main$`)}}}
+	if shouldReportNoNewModuleVersions(hold, "main") {
+		t.Fatal("reported no newer versions on a modules.hold_branches branch")
 	}
 }
 

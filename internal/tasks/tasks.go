@@ -39,6 +39,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/golist"
+	"github.com/aiseeq/graft/v2/internal/gomods"
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/lintcache"
 	"github.com/aiseeq/graft/v2/internal/loadavg"
@@ -120,7 +121,10 @@ type Runner struct {
 	admitTask func(context.Context, string) (loadgate.Admission, func() error, error)
 	Root      string
 	// InstallGate runs the full application gate before an in-place install.
-	InstallGate       func(context.Context) error
+	InstallGate func(context.Context) error
+	// InstallPrepare may advance the source HEAD before a dirty-tree install
+	// takes its clean build snapshot.
+	InstallPrepare    func(context.Context) error
 	installGateRunMu  chan struct{}
 	installGateMu     sync.Mutex
 	installGateResult map[string]error
@@ -3030,6 +3034,26 @@ func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *c
 
 func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task) (context.Context, *config.Task, func(error) error, error) {
 	withinSnapshot, _ := ctx.Value(installSnapshotContextKey{}).(bool)
+	inGate, _ := ctx.Value(inGateContextKey{}).(bool)
+	if !withinSnapshot && !inGate && hasInstallStep(t) && r.InstallPrepare != nil {
+		if repo, err := r.repo(); err != nil {
+			return ctx, t, nil, fmt.Errorf("install: opening repository: %w", err)
+		} else if clean, err := repo.IsClean(); err != nil {
+			return ctx, t, nil, fmt.Errorf("install: checking clean tree: %w", err)
+		} else if !clean {
+			// Preserve the snapshot's existing refusal for trees whose task
+			// config or local replaces cannot be represented in a clone.
+			why, whyErr := noCloneReason(repo)
+			if whyErr != nil {
+				return ctx, t, nil, fmt.Errorf("install: checking clean clone: %w", whyErr)
+			}
+			if why == "" && gomods.CheckLocalReplacesOutsideRoot(repo) == nil && filepath.Clean(repo.GitDir) == filepath.Clean(repo.CommonDir) {
+				if err := r.InstallPrepare(ctx); err != nil {
+					return ctx, t, nil, err
+				}
+			}
+		}
+	}
 	leaveSnapshot, err := r.enterInstallSnapshotContext(ctx, name, t, withinSnapshot)
 	if err != nil {
 		return ctx, t, nil, err
@@ -3038,7 +3062,6 @@ func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task
 		ctx = context.WithValue(ctx, installSnapshotContextKey{}, true)
 	}
 	t = r.task(name)
-	inGate, _ := ctx.Value(inGateContextKey{}).(bool)
 	if hasInstallStep(t) && !inGate {
 		if err := r.runInstallGate(ctx); err != nil {
 			return ctx, t, leaveSnapshot, err

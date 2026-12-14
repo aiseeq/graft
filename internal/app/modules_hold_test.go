@@ -61,6 +61,10 @@ func modulesHoldProject(t *testing.T) (string, *httptest.Server) {
 			_, _ = io.WriteString(w, "{\"Version\":\"v1.1.0\",\"Time\":\"2026-01-01T00:00:00Z\"}")
 		case "v1.0.0.zip", "v1.1.0.zip":
 			v := strings.TrimSuffix(version, ".zip")
+			value := 1
+			if v == "v1.1.0" {
+				value = 2
+			}
 			var data bytes.Buffer
 			zw := zip.NewWriter(&data)
 			file, err := zw.Create(fmt.Sprintf("%s@%s/lib.go", modulesHoldPath, v))
@@ -68,7 +72,7 @@ func modulesHoldProject(t *testing.T) (string, *httptest.Server) {
 				t.Errorf("create proxy archive: %v", err)
 				return
 			}
-			_, _ = io.WriteString(file, "package lib\n\nfunc Value() int { return 1 }\n")
+			_, _ = fmt.Fprintf(file, "package lib\n\nfunc Value() int { return %d }\n", value)
 			if err := zw.Close(); err != nil {
 				t.Errorf("close proxy archive: %v", err)
 				return
@@ -428,7 +432,7 @@ func TestRaiseModulesRejectsMainTreeChangeDuringGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, err = app.raiseModules(context.Background(), repo, cfg, raiseOptions{})
-	if err == nil || !strings.Contains(err.Error(), "tree changed during the raise") {
+	if err == nil || !strings.Contains(err.Error(), "go.mod") || !strings.Contains(err.Error(), "overlap") {
 		t.Fatalf("raise result = %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(root, "go.mod"))

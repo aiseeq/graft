@@ -114,6 +114,79 @@ tasks:
 	}
 }
 
+func TestInstallSnapshotRebuildsAfterInstallPrepareAdvancesHead(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "projectA")
+	destA, destB := filepath.Join(base, "bin-a"), filepath.Join(base, "bin-b")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	text := fmt.Sprintf(`schema: 1
+version: {mode: none}
+go_vet: {enabled: false, reason: synthetic fixture}
+go_fmt: {enabled: false, reason: synthetic fixture}
+tasks:
+  build-a: {run: [[go, build, -o, bin/a, .]]}
+  install-a:
+    deps: [build-a]
+    run: [{install: bin/a, to: %q}]
+  build-b: {run: [[go, build, -o, bin/b, .]]}
+  install-b:
+    deps: [build-b]
+    run: [{install: bin/b, to: %q}]
+  all: {deps: [install-a, install-b]}
+`, destA, destB)
+	files := map[string]string{
+		".graft.yaml": text,
+		".gitignore":  "bin/\n",
+		"go.mod":      "module example.com/projecta\n\ngo 1.22\n",
+		"main.go":     "package main\nimport \"fmt\"\nfunc main() { fmt.Print(\"old\") }\n",
+	}
+	for name, body := range files {
+		writeFile(t, filepath.Join(root, name), body)
+	}
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "add", ".")
+	gittest.Run(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "fixture")
+	writeFile(t, filepath.Join(root, "docs/tasks/PROJ-123.md"), "local dirty file\n")
+	cfg, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRunner(root, cfg, os.Stdout, os.Stderr)
+	defer r.Close()
+	prepareCalls := 0
+	r.InstallPrepare = func(context.Context) error {
+		prepareCalls++
+		if prepareCalls != 2 {
+			return nil
+		}
+		writeFile(t, filepath.Join(root, "main.go"), "package main\nimport \"fmt\"\nfunc main() { fmt.Print(\"raised\") }\n")
+		gittest.Run(t, root, "add", "main.go")
+		gittest.Run(t, root, "commit", "-q", "-m", "raised head")
+		return nil
+	}
+	if err := r.Run(context.Background(), "all", nil); err != nil {
+		t.Fatalf("install graph: %v", err)
+	}
+	if prepareCalls != 2 {
+		t.Fatalf("InstallPrepare called %d times, want 2", prepareCalls)
+	}
+	for _, binary := range []string{filepath.Join(destA, "a"), filepath.Join(destB, "b")} {
+		got, err := exec.Command(binary).Output()
+		if err != nil {
+			t.Fatalf("run %s: %v", binary, err)
+		}
+		want := "old"
+		if filepath.Base(filepath.Dir(binary)) == "bin-b" {
+			want = "raised"
+		}
+		if string(got) != want {
+			t.Errorf("%s output = %q, want %q", binary, got, want)
+		}
+	}
+}
+
 func TestInstallGateDirtyCloneRefusesLocalReplaceOutsideRoot(t *testing.T) {
 	root, dest, tmp, _ := snapshotProject(t, map[string]string{"go.mod": "module example.org/projecta\n\ngo 1.22\n\nreplace example.com/m => ../outside\n"})
 	writeFile(t, filepath.Join(filepath.Dir(root), "outside/go.mod"), "module example.com/m\n\ngo 1.22\n")

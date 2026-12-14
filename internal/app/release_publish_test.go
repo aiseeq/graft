@@ -94,6 +94,79 @@ func TestAdvanceRaisedModulesDoesNotRecordFailedFastForward(t *testing.T) {
 	}
 }
 
+func TestAdvanceRaisedModulesPreservesUnrelatedDirtyFiles(t *testing.T) {
+	root := t.TempDir()
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "config", "user.name", "Test")
+	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projecta\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "go.mod")
+	gittest.Run(t, root, "commit", "-q", "-m", "base")
+	head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	wt := filepath.Join(t.TempDir(), "raise")
+	gittest.Run(t, root, "worktree", "add", "--detach", "-q", wt, head)
+	if err := os.WriteFile(filepath.Join(wt, "go.mod"), []byte("module example.com/projecta\n\ngo 1.22\n\nrequire example.com/own/lib v0.2.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, wt, "commit", "-q", "-am", "raise")
+	revision := strings.TrimSpace(gittest.Run(t, wt, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(root, "PROJ-123.md"), []byte("keep me dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, branch, err := advanceRaisedModules(repo, head, "main", revision, io.Discard)
+	if err != nil {
+		t.Fatalf("advance with unrelated dirty file: %v", err)
+	}
+	if got != revision || branch != "main" {
+		t.Fatalf("advanced = (%q, %q), want (%q, main)", got, branch, revision)
+	}
+	if body, err := os.ReadFile(filepath.Join(root, "PROJ-123.md")); err != nil || string(body) != "keep me dirty\n" {
+		t.Fatalf("dirty file = %q, err %v", body, err)
+	}
+	if status := gittest.Run(t, root, "status", "--porcelain"); !strings.Contains(status, "?? PROJ-123.md") {
+		t.Fatalf("dirty file was not left untracked: %q", status)
+	}
+}
+
+func TestAdvanceRaisedModulesRefusesOverlappingDirtyPath(t *testing.T) {
+	root := t.TempDir()
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "config", "user.name", "Test")
+	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projecta\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "go.mod")
+	gittest.Run(t, root, "commit", "-q", "-m", "base")
+	head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	wt := filepath.Join(t.TempDir(), "raise")
+	gittest.Run(t, root, "worktree", "add", "--detach", "-q", wt, head)
+	if err := os.WriteFile(filepath.Join(wt, "go.mod"), []byte("module example.com/projecta\n\ngo 1.22\n\nrequire example.com/own/lib v0.2.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, wt, "commit", "-q", "-am", "raise")
+	revision := strings.TrimSpace(gittest.Run(t, wt, "rev-parse", "HEAD"))
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("local edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := advanceRaisedModules(repo, head, "main", revision, io.Discard); err == nil || !strings.Contains(err.Error(), "go.mod") {
+		t.Fatalf("overlapping dirty path error = %v, want go.mod refusal", err)
+	}
+	if got := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD")); got != head {
+		t.Fatalf("HEAD advanced despite overlap: %s", got)
+	}
+}
+
 func TestForgetPublishedRaiseOriginsUsesOnlyMarkedRefs(t *testing.T) {
 	root := t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")

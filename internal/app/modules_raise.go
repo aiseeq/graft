@@ -63,12 +63,24 @@ func (a *App) raiseModulesBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *
 				fmt.Fprintf(a.Stderr, "graft: warning: modules raised on branch %s at %s, but releasing the lock failed: %v\n", branch, revision, err)
 				return revision, branch, nil
 			}
+			fmt.Fprintf(a.Stderr, "graft: modules not raised: %v\n", err)
 			return revision, branch, err
 		}
 		fmt.Fprintf(a.Stderr, "graft: modules not raised: %v\n", err)
 		return "", "", errModulesNotRaised
 	}
+	if revision == "" && shouldReportNoNewModuleVersions(cfg, branch) {
+		fmt.Fprintln(a.Stderr, "graft: modules not raised: no newer module versions found")
+	}
 	return revision, branch, nil
+}
+
+func shouldReportNoNewModuleVersions(cfg *config.Config, branch string) bool {
+	settings, err := userconfig.ModulesSettings()
+	if err != nil || (len(settings.Latest) == 0 && !settings.ForeignGo) {
+		return false
+	}
+	return modulesHeldBy(cfg, branch) == ""
 }
 
 func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Config, opts raiseOptions) (string, string, error) {
@@ -148,13 +160,6 @@ func moduleRaiseBase(ctx context.Context, repo *gitx.Repo) (branch, head string,
 		return "", "", false, err
 	} else if held {
 		return "", "", false, errors.New("held by GRAFT_MODULES_HOLD")
-	}
-	clean, err := repo.IsClean()
-	if err != nil {
-		return "", "", false, fmt.Errorf("checking clean tree: %w", err)
-	}
-	if !clean {
-		return "", "", false, errors.New("the tree is not clean")
 	}
 	branch, err = repo.Branch()
 	if err != nil && !errors.Is(err, gitx.ErrDetachedHead) {
@@ -276,12 +281,47 @@ func advanceRaisedModules(repo *gitx.Repo, head, branch, revision string, warnin
 	if err != nil {
 		return "", "", fmt.Errorf("reading HEAD: %w", err)
 	}
-	clean, err := repo.IsClean()
-	if err != nil {
-		return "", "", fmt.Errorf("checking clean tree: %w", err)
-	}
-	if strings.TrimSpace(current) != head || !clean {
+	if strings.TrimSpace(current) != head {
 		return "", "", errors.New("the tree changed during the raise")
+	}
+	changed, err := repo.Git("diff", "--name-only", "--no-renames", "-z", head, revision, "--")
+	if err != nil {
+		return "", "", fmt.Errorf("listing paths changed by raised modules: %w", err)
+	}
+	dirty, err := repo.Git("diff", "--name-only", "-z", "HEAD", "--")
+	if err != nil {
+		return "", "", fmt.Errorf("listing modified paths: %w", err)
+	}
+	untracked, err := repo.Git("ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return "", "", fmt.Errorf("listing untracked paths: %w", err)
+	}
+	changedSet := make(map[string]struct{})
+	for name := range strings.SplitSeq(changed, "\x00") {
+		if name != "" {
+			changedSet[filepath.ToSlash(name)] = struct{}{}
+		}
+	}
+	var overlap []string
+	dirtySet := make(map[string]struct{})
+	for _, names := range []string{dirty, untracked} {
+		for name := range strings.SplitSeq(names, "\x00") {
+			if name == "" {
+				continue
+			}
+			name = filepath.ToSlash(name)
+			if _, seen := dirtySet[name]; seen {
+				continue
+			}
+			dirtySet[name] = struct{}{}
+			if _, ok := changedSet[name]; ok {
+				overlap = append(overlap, name)
+			}
+		}
+	}
+	if len(overlap) > 0 {
+		slices.Sort(overlap)
+		return "", "", fmt.Errorf("local changes overlap paths changed by the raise: %s", strings.Join(overlap, ", "))
 	}
 	if _, err := repo.GitEnv(markerEnv, "merge", "--ff-only", "--no-overwrite-ignore", revision); err != nil {
 		return "", "", fmt.Errorf("advancing to raised modules: %w", err)

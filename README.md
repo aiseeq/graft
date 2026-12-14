@@ -153,6 +153,11 @@ On matching branches graft leaves module requirements alone and reports
 Offline or otherwise unknown latest versions produce a warning and leave that
 dependency alone. Release and install raise modules in a temporary worktree
 and gate the resulting dependency commit before advancing the main branch.
+An unrelated dirty file does not block that fast-forward and stays local; if
+a dirty path overlaps a path in the raise commit, graft reports
+`graft: modules not raised` with the conflicting path and leaves the raise
+unapplied. For install in a dirty tree, graft makes its build clone from the
+raised `HEAD`, so the installed binary includes the raised module versions.
 Install pushes a raised trunk only when every configured push URL has that
 branch exactly at the raise commit's parent; otherwise it warns and leaves the
 raise unpublished. Publish local commits with `git push <URL> <branch>` after
