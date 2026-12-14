@@ -1,0 +1,365 @@
+package tasks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"sync/atomic"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/stats"
+	"golang.org/x/sys/unix"
+)
+
+// Each worker has a private connection. Only the coordinator may answer
+// READY. Local admission never signals a running worker.
+type workerControl struct {
+	repeat     func() *exec.Cmd
+	stopWorker context.CancelFunc
+	unwatch    func() bool
+	queue      *localQueue // nil on the initial attempt
+	goSent     atomic.Bool
+	decision   time.Time
+	writeErr   error
+}
+
+func (c *workerControl) start(ctx context.Context, cmd *exec.Cmd) (func(), error) {
+	if c == nil {
+		return func() {}, cmd.Start()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("worker control socket: %w", err)
+	}
+	child := os.NewFile(uintptr(fds[1]), "worker")
+	defer child.Close()
+	// A pollable parent end lets Close interrupt a pending read even if
+	// another process inherited the worker end.
+	if err := unix.SetNonblock(fds[0], true); err != nil {
+		unix.Close(fds[0])
+		return nil, fmt.Errorf("worker control socket: %w", err)
+	}
+	parent := os.NewFile(uintptr(fds[0]), "graft")
+	cmd.ExtraFiles = append([]*os.File{child}, cmd.ExtraFiles...)
+	if err := cmd.Start(); err != nil {
+		parent.Close()
+		return nil, fmt.Errorf("starting worker: %w", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.decide(ctx, parent)
+	}()
+	return func() {
+		parent.Close()
+		<-done
+		if c.unwatch != nil {
+			c.unwatch()
+		}
+		c.stopWorker()
+	}, nil
+}
+
+func (c *workerControl) decide(ctx context.Context, socket *os.File) {
+	ready := make(chan bool, 1)
+	go func() {
+		var line [len("READY\n")]byte
+		_, err := io.ReadFull(socket, line[:])
+		ready <- err == nil && string(line[:]) == "READY\n"
+	}()
+	var local <-chan struct{}
+	if c.queue != nil {
+		local = c.queue.done
+	}
+	pc := choosePC(ctx, ready, local)
+	c.decision = time.Now()
+	if pc && ctx.Err() == nil {
+		c.goSent.Store(true)
+		_, c.writeErr = io.WriteString(socket, "GO\n")
+		c.unwatch = context.AfterFunc(ctx, c.stopWorker)
+		if c.queue != nil {
+			c.queue.pause(c.decision)
+		}
+	} else {
+		_, c.writeErr = io.WriteString(socket, "CANCEL\n")
+	}
+}
+
+// If local admission has completed by the time we handle READY, its
+// reservation wins even when select could have picked either channel.
+func choosePC(ctx context.Context, ready <-chan bool, local <-chan struct{}) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-local:
+		return false
+	case pc := <-ready:
+		select {
+		case <-local:
+			return false
+		default:
+			return pc
+		}
+	}
+}
+
+// localQueue owns one FIFO position across attempts. Only one local wait
+// may be active. A local winner holds its reservation through CANCEL.
+type localQueue struct {
+	wait       func(context.Context) (loadgate.Admission, func() error, error)
+	cancel     context.CancelFunc
+	done       chan struct{}
+	log        *stepLog
+	adm        loadgate.Admission
+	release    func() error
+	err        error
+	releaseErr error
+}
+
+func (r *Runner) joinLocal(ctx context.Context, name string) (*localQueue, error) {
+	line, err := r.heavyStartLine(name)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintln(r.Stderr, line)
+	log := &stepLog{dst: r.Stderr}
+	wait, err := r.prepareAdmission(name, log, loadgate.DeferVerdict())
+	if err != nil {
+		return nil, err
+	}
+	q := &localQueue{wait: wait, log: log}
+	q.resume(ctx)
+	return q, nil
+}
+
+func (q *localQueue) resume(ctx context.Context) {
+	ctx, q.cancel = context.WithCancel(ctx)
+	q.done = make(chan struct{})
+	go func() {
+		defer close(q.done)
+		q.adm, q.release, q.err = q.wait(ctx)
+	}()
+}
+
+// GO can still lose to the worker's queue timeout. Stop consuming local
+// resources now, but keep the FIFO position and defer the journal verdict
+// until the worker publishes its status.
+func (q *localQueue) pause(at time.Time) {
+	if q.cancel == nil {
+		return
+	}
+	q.cancel()
+	<-q.done
+	q.cancel = nil
+	if q.err == nil && q.release != nil {
+		q.releaseErr = q.release()
+		q.release = nil
+	}
+	clipWaits(q.adm.WaitSpans, at)
+}
+
+func (q *localQueue) finish(ctx context.Context, remoteWon bool, err error) {
+	q.pause(time.Now())
+	if q.adm.Resolve == nil {
+		return
+	}
+	// A failed payload can still have won placement. A parent cancellation
+	// ends the whole race, including when it arrived after GO.
+	if remoteWon {
+		err = nil
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	q.adm.Resolve(remoteWon, err)
+}
+
+// runQueued repeats just this step. The usual step machinery owns the
+// streams, test reports, host markers and stats of each attempt.
+func (r *Runner) runQueued(ctx context.Context, cmd *exec.Cmd, prior []frameResult, run func(*exec.Cmd) error) (*exec.Cmd, error) {
+	c := r.remoteControls[cmd]
+	err := run(cmd)
+	if c == nil || len(r.frames) == 0 {
+		return cmd, err
+	}
+	top := r.frames[len(r.frames)-1]
+	if ctx.Err() != nil {
+		r.remoteBrokenReason = ""
+		return cmd, errors.Join(err, ctx.Err())
+	}
+	name := top.task
+	if r.gateSplit {
+		name += "|split"
+	}
+	// A light split remainder holds a ceiling but no heavy admission.
+	// enterSplit drops it only if this fallback actually runs here.
+	nested := r.heavy > 0 && !(r.gateSplit && r.lightRemainder && r.heavy == 1)
+	if !c.retryable(r.remoteStatuses[cmd]) || top.remoteStarted || r.retryingHostGit || nested || os.Getenv(AdmittedEnv) != "" || r.LightByHistory[name] {
+		return cmd, err
+	}
+	reason := r.remoteBrokenReason
+	r.remoteBrokenReason = ""
+	restoreFrameResults(prior)
+	if err := r.journalRemoteBroken(top.task, reason); err != nil {
+		return cmd, err
+	}
+	fmt.Fprintf(r.Stderr, "graft: %s: %s: %s, waiting here and retrying on the host\n", top.task, r.remoteHeavy.Host, reason)
+	q, err := r.joinLocal(ctx, name)
+	if err != nil {
+		return cmd, err
+	}
+	return r.raceQueues(ctx, q, cmd, c.repeat, prior, run, reason)
+}
+
+// Before READY only a queue refusal is temporary. After GO any confirmed
+// non-start restores the same choice between local and remote admission.
+func (c *workerControl) retryable(result remoteWorkerStatusResult) bool {
+	return result.valid && !result.status.Started && (c.goSent.Load() || result.status.Reason == "queue_timeout" || result.status.Reason == "cancelled")
+}
+
+func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, repeat func() *exec.Cmd, prior []frameResult, run func(*exec.Cmd) error, reason string) (last *exec.Cmd, err error) {
+	top := r.frames[len(r.frames)-1]
+	remoteWon := false
+	defer func() {
+		if top.queued != q {
+			q.finish(ctx, remoteWon, err)
+			r.waitedFor(q.adm)
+			r.recordGatePreQueue(q.adm.QueueAt)
+			err = errors.Join(err, q.releaseErr)
+		}
+	}()
+	retry := true
+	for {
+		var after <-chan time.Time
+		if retry {
+			delay := r.remoteRetryDelay
+			if delay == 0 {
+				delay = time.Minute + rand.N(15*time.Second)
+			}
+			after = time.After(delay)
+		}
+		select {
+		case <-ctx.Done():
+			return cmd, ctx.Err()
+		case <-q.done:
+		case <-after:
+		}
+		if ctx.Err() != nil {
+			return cmd, ctx.Err()
+		}
+		select {
+		case <-q.done:
+			if q.err != nil {
+				return cmd, q.err
+			}
+			q.cancel()
+			top.queued = q
+			r.remoteBrokenReason = reason
+			return cmd, fmt.Errorf("worker queue: %s", reason)
+		default:
+		}
+		// The queue and the worker can share stderr. Drain the worker
+		// live and serialize the queue diagnostics after this attempt.
+		q.log.hold()
+		delete(r.hostLists, cmd)
+		delete(r.remoteStatuses, cmd)
+		cmd = repeat()
+		c := r.remoteControls[cmd]
+		if c != nil {
+			c.queue = q
+		}
+		err = run(cmd)
+		if logErr := q.log.flush(); logErr != nil {
+			fmt.Fprintf(r.Stderr, "graft: queue diagnostics: %v\n", logErr)
+		}
+		result := r.remoteStatuses[cmd]
+		r.remoteBrokenReason = ""
+		if c == nil || !result.valid || result.status.Started {
+			remoteWon = c != nil && result.valid && result.status.Started && c.goSent.Load()
+			return cmd, errors.Join(err, ctx.Err())
+		}
+		restoreFrameResults(prior)
+		if result.status.Reason != "" {
+			reason = result.status.Reason
+		}
+		if err := r.journalRemoteBroken(top.task, reason); err != nil {
+			return cmd, err
+		}
+		if c.goSent.Load() {
+			if q.releaseErr != nil || ctx.Err() != nil {
+				return cmd, errors.Join(err, ctx.Err())
+			}
+			q.resume(ctx)
+		}
+		retry = c.retryable(result)
+	}
+}
+
+func (r *Runner) journalFallback(f *frame, reason string) error {
+	if f.queued != nil {
+		return nil // already journalled on joining the queue
+	}
+	return r.journalRemoteBroken(f.task, reason)
+}
+
+// The worker owns stdout only after GO. Its queue diagnostics on stderr
+// remain visible even on refusals.
+type workerOutput struct {
+	control *workerControl
+	dst     io.Writer
+}
+
+func (w workerOutput) Write(p []byte) (int, error) {
+	if !w.control.goSent.Load() {
+		return len(p), nil
+	}
+	return w.dst.Write(p)
+}
+
+// The reported wait may include cancellation and cleanup after the choice.
+// Keep nested command waits intact.
+func clipWaits(spans []stats.WaitSpan, end time.Time) {
+	for i := range spans {
+		if spans[i].End.After(end) {
+			spans[i].End = end
+			if spans[i].Start.After(end) {
+				spans[i].Start = end
+			}
+		}
+	}
+}
+
+// checkStatus reports a contradiction between our decision and the
+// worker's result. Neither placement can be tried again in that case.
+func (c *workerControl) checkStatus(result remoteWorkerStatusResult, use *stats.Usage, code *int, reason *string, errp *error) bool {
+	for i, span := range use.WaitSpans {
+		if span.Why == WhyHost {
+			clipWaits(use.WaitSpans[i:i+1], c.decision)
+		}
+	}
+	use.UnionWaits()
+	// The worker can still time out before accepting GO.
+	if result.valid && (!result.status.Started || c.goSent.Load()) {
+		return false
+	}
+	if c.writeErr != nil {
+		*errp = errors.Join(*errp, fmt.Errorf("worker control reply: %w", c.writeErr))
+	}
+	if !result.valid {
+		return false
+	}
+	*reason = "worker reported started after CANCEL"
+	*errp = errors.Join(*errp, errors.New(*reason))
+	if *code == 0 {
+		*code = 1
+	}
+	return true
+}

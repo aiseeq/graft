@@ -315,7 +315,7 @@ ordinary ones. Its waits count each interval once: by what the machine
 reading found, or as the queue (or quiet mode) while it waited to take the
 lock back; a priority task spends its budget for the same wall time once, the
 pause before it waits to take the lock back included, so the budget left
-bounds that wait, and `admissions.jsonl` gets one `admitted` or `refused` line
+bounds that wait, and `admissions.jsonl` gets one `admitted`, `withdrawn` or `refused` line
 per admission. What this does not give: a steady stream of priority tasks can
 keep an ordinary one waiting, and its wait line for load or reserves names the
 priority admissions holding the room; between two steps of a deploy no priority
@@ -713,20 +713,52 @@ there: …)`. A task with `remote:
 true` goes as before; one with `remote: false`, `--local`, `GRAFT_HEAVY=local`,
 `--test-db` and the other reasons below stay here. When the host's queue
 does not take the step within run's own limit (`worker pc --queue-timeout`),
-run exits `broken_exit` and the step runs here, admitted, as any broken path.
+the default is to take the local queue after `broken_exit`.
 
 When `run` or `run_git` invokes `worker pc`, include `--status-file, "{status}"`
 in that command (both commands must either name `{status}` or omit it). Graft
 replaces `{status}` with a temporary local path and reads the worker's JSON
 result after the command; `stage` is informational and may name a new worker
 stage. A status with `started: false` proves the command was
-not sent: graft records `reason` and `queue_wait_ms`, then retries the step
-here. `started: true` with reason `ok` keeps the command's exit status as its
+not sent: graft records `reason` and `queue_wait_ms`, then tries the local
+queue. `started: true` with reason `ok` keeps the command's exit status as its
 result, including exit 125. `started: true` with another reason fails the step
 with `исход на PC: <reason>` and does not retry it here. If the file is missing
 or unreadable, the step fails with `исход на PC неизвестен` and is not retried.
-Without `{status}` in the selected command, the existing `broken_exit` and
-queue message handling applies.
+Without either placeholder, `broken_exit` and queue messages still govern
+fallback.
+
+To keep trying the PC while waiting here, use a two-phase `worker pc` in
+`run` and, if configured, `run_git`. Both must agree on `{control}`.
+Every command with `{control}` must also include `{status}`.
+
+```yaml
+run: [worker, pc, --queue-timeout, 3m, --status-file, "{status}", --control-fd, "{control}", --tree, "{root}", --]
+run_git: [worker, pc, --queue-timeout, 3m, --status-file, "{status}", --control-fd, "{control}", --tree, "{root}", --git, --]
+```
+
+Graft gives each attempt a fresh status path and a private socket on fd 3
+(`{control}`). The first attempt gets `GO` on `READY`. After a confirmed
+`started: false` with `queue_timeout` or `cancelled`, a portable step keeps
+its place in the local FIFO. Graft tries the PC again 60–75 seconds
+after each refusal, one attempt at a time. Without `{control}` the step
+stays in the local queue after the first refusal.
+
+If local admission is available when graft handles `READY`, the local
+reservation wins. Graft holds it, sends `CANCEL` to any outstanding worker
+and waits for it to exit. Only a valid final status with `started: false`
+permits a local launch. An uncertain outcome fails the step.
+
+Otherwise graft sends `GO` and leaves the local queue so other work can
+proceed. The worker's queue timeout can still expire before it accepts
+`GO`. If the worker confirms `started: false`, graft rejoins at the original
+FIFO position and continues trying both machines. Parent cancellation
+before `GO` sends `CANCEL`. After `GO` it stops the worker just as it would
+for a command without `{control}`.
+
+Graft keeps the winner's output and exit code,
+records each refusal, and counts overlapping waits once. A task that has
+already started on the host keeps its placement.
 
 ```yaml
 remote_heavy:
@@ -2212,7 +2244,7 @@ that hook, by an empty message, still shows). Lines are in
 `refused-commits.jsonl` next to `stats.jsonl`, one JSON object each, kept like
 it. `--since`, `--project` and `--all` work as below.
 
-`admissions.jsonl` beside `stats.jsonl` records each heavy-task admission decision. A `wait` line is written on the first busy measure and whenever its measure, reason key or the start of its exit-hatch series changes; a new measure and reason key pair is immediate, while a return to a pair already recorded in the same wait, such as a wait flapping between load and reserve, is written no sooner than one minute after the last `wait` line; repeated polls of the reason last written add no lines. An `admitted` line marks the single admission; `refused` records a deadline, priority-budget, measurement, queue or context failure. One process can admit several heavy tasks under one `run`: a line is keyed by `run` and `kind`. Exit-hatch wait lines also have `exit_hatch_since`; a `hatch_reset` line records the reset reason in `exit_hatch_reset` and `why`, the interrupted length through the last qualifying measurement in `exit_hatch_series_s`, and the time since that measurement in `exit_hatch_gap_s` for `gap` and `handover`. Each line has `time`, `run`, `kind`, `verdict`, `measure`, `why`, `waited_s` (from the start of the admission, the queue for the load lock included), `dirty_mb` and `dirty_limit_mb` of the measure the decision used (absent on a decision before the first measure), `blocked` (tasks in D state), `io_some` (PSI io some avg10, percent), and `io_full` (measured full IO pressure, percent). With a disk state source, `io_full` comes from its 5-second window and is recorded even when PSI is unavailable. Without that source, `io_full` is the PSI full-pressure delta over the measurement window. These load fields are omitted when the corresponding measure was not read. It also records `disk_fault` (why the disk state source gave no reading, when it gave none: no source, or its error), and `priority`; `admitted` and `refused` lines add `waits` (seconds by why, the queue too) and `behind` (the holder the task queued behind). Tasks that never reach the load gate, as a light gate, have no line. The file rotates like `stats.jsonl`; a write failure warns on stderr and does not stop the task.
+`admissions.jsonl` beside `stats.jsonl` records each heavy-task admission decision. A `wait` line is written on the first busy measure and whenever its measure, reason key or the start of its exit-hatch series changes; a new measure and reason key pair is immediate, while a return to a pair already recorded in the same wait, such as a wait flapping between load and reserve, is written no sooner than one minute after the last `wait` line; repeated polls of the reason last written add no lines. An `admitted` line marks the single admission. A `withdrawn` line records a local wait when the host won admission. Parent cancellation counts as `refused`. A `refused` line records a deadline, priority-budget, measurement, queue or context failure. One process can admit several heavy tasks under one `run`: a line is keyed by `run` and `kind`. Exit-hatch wait lines also have `exit_hatch_since`; a `hatch_reset` line records the reset reason in `exit_hatch_reset` and `why`, the interrupted length through the last qualifying measurement in `exit_hatch_series_s`, and the time since that measurement in `exit_hatch_gap_s` for `gap` and `handover`. Each line has `time`, `run`, `kind`, `verdict`, `measure`, `why`, `waited_s` (from the start of the admission, the queue for the load lock included), `dirty_mb` and `dirty_limit_mb` of the measure the decision used (absent on a decision before the first measure), `blocked` (tasks in D state), `io_some` (PSI io some avg10, percent), and `io_full` (measured full IO pressure, percent). With a disk state source, `io_full` comes from its 5-second window and is recorded even when PSI is unavailable. Without that source, `io_full` is the PSI full-pressure delta over the measurement window. These load fields are omitted when the corresponding measure was not read. It also records `disk_fault` (why the disk state source gave no reading, when it gave none: no source, or its error), and `priority`; `admitted`, `withdrawn` and `refused` lines add `waits` (seconds by why, the queue too) and `behind` (the holder the task queued behind). Tasks that never reach the load gate, as a light gate, have no line. The file rotates like `stats.jsonl`; a write failure warns on stderr and does not stop the task.
 
 The three `load:` trial switches above default to `true`; set any to `false`
 to restore that part of the previous admission behavior. `mean_candidate`

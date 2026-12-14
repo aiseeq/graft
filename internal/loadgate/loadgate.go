@@ -71,6 +71,9 @@ type Waits map[string]time.Duration
 // Admission is what a heavy task's admission saw: how long it waited, by
 // why.
 type Admission struct {
+	// Resolve records the final outcome of a wait with DeferVerdict.
+	// remote means confirmed host placement. A failure aborts both.
+	Resolve   func(remote bool, failure error)
 	Waits     Waits
 	WaitSpans []stats.WaitSpan
 	// QueueAt is the first instant the admission joined the load queue, if it did.
@@ -691,6 +694,14 @@ type Option func(*machine)
 // Admission.ReserveStart starts it then.
 func HoldReserve() Option { return func(m *machine) { m.holdReserve = true } }
 
+// DeferVerdict ties successive waits for the same step to one FIFO place
+// and one final verdict. Reuse the option only after the previous wait and
+// its release have finished. Call the last Admission.Resolve once.
+func DeferVerdict() Option {
+	d := &deferredAdmission{tickets: make(map[string]*lock.Ticket)}
+	return func(m *machine) { m.deferred = d }
+}
+
 // WaitWithSettle admits a heavy task and, when settleLockPath is set,
 // serializes tasks that requested their own settling period on that lock.
 // The ordinary queue writes a live reservation before releasing its lock:
@@ -714,6 +725,10 @@ func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l user
 	}
 	m.rushState = m.rush.fresh()
 	defer func() {
+		if m.deferred != nil {
+			m.deferred.finish(m, &admission, m.inPriority(p), retErr)
+			return
+		}
 		if retErr != nil {
 			m.recordRefused(retErr.Error(), admission, m.inPriority(p))
 		} else {
@@ -751,7 +766,7 @@ func acquireSettle(ctx context.Context, m *machine, p *Priority, s *seat, settle
 		return "", start, nil
 	}
 	queueJoining(s.settlePath)
-	ticket, err := lock.JoinFIFOWithTimeout(ctx, s.settlePath, holder+" with settle", s.first(), queueMessageInterval, log)
+	ticket, err := m.joinTicket(ctx, s.settlePath, holder+" with settle", s.first(), log)
 	if err != nil {
 		return "", start, err
 	}
@@ -913,7 +928,7 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 	s.quiet = quiet
 	queueJoining(lockPath)
 	queueAt := time.Now()
-	ticket, err := lock.JoinFIFOWithTimeout(ctx, lockPath, s.holder, s.first(), queueMessageInterval, log)
+	ticket, err := m.joinTicket(ctx, lockPath, s.holder, s.first(), log)
 	if err == nil && s.loadQueueAt.IsZero() {
 		s.loadQueueAt = queueAt
 	}
@@ -2546,6 +2561,7 @@ type machineMeter interface {
 
 // machine reads what makes the machine busy for one task.
 type machine struct {
+	deferred *deferredAdmission
 	// holdReserve makes the admission's reserve start held (HoldReserve).
 	holdReserve bool
 	l           userconfig.MachineLoad

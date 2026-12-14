@@ -951,6 +951,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		return remote
 	}
 	for _, w := range command {
+		w = strings.ReplaceAll(w, config.ControlPlaceholder, "3")
 		w = strings.ReplaceAll(w, config.RootPlaceholder, r.Root)
 		if statusPath != "" {
 			w = strings.ReplaceAll(w, config.StatusPlaceholder, statusPath)
@@ -986,8 +987,26 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	}
 	// Host provenance wins over --env, task env and every forwarded variable.
 	words = append(words, HeavyOriginEnv+"=host")
-	remote := r.hostCommand(ctx, words, cmd, t, gitMetadata, wrapWrites)
-	if statusPath != "" {
+	controlled := config.CommandNamesControl(command)
+	hostCtx := ctx
+	var stopWorker context.CancelFunc
+	if controlled {
+		// Before GO the coordinator cancels via the socket. Only after GO
+		// does parent cancellation reach StopOnCancel through hostCtx.
+		hostCtx, stopWorker = context.WithCancel(context.WithoutCancel(ctx))
+	}
+	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites)
+	if controlled {
+		if r.remoteControls == nil {
+			r.remoteControls = make(map[*exec.Cmd]*workerControl)
+		}
+		r.remoteControls[remote] = &workerControl{stopWorker: stopWorker, repeat: func() *exec.Cmd {
+			next := r.remoteCmd(ctx, cmd, t, vars, threads)
+			next.Stdin, next.Stdout, next.Stderr = r.Stdin, r.Stdout, r.Stderr
+			return next
+		}}
+	}
+	if statusPath != "" || controlled {
 		if r.remoteStatusPaths == nil {
 			r.remoteStatusPaths = make(map[*exec.Cmd]string)
 		}

@@ -2,7 +2,9 @@ package loadgate
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -201,6 +203,66 @@ func withWaits(rec admissionRecord, adm Admission) admissionRecord {
 	}
 	rec.Behind = adm.WaitedBehind
 	return rec
+}
+
+// Keep the original sequence numbers for both queues, without holding a
+// live ticket or a reservation while a worker may be running on the host.
+type deferredAdmission struct {
+	tickets map[string]*lock.Ticket
+	waitedS float64
+	waits   Waits
+	spans   []stats.WaitSpan
+	behind  string
+	queueAt time.Time
+}
+
+func (m *machine) joinTicket(ctx context.Context, path, holder string, priority bool, log io.Writer) (*lock.Ticket, error) {
+	d := m.deferred
+	if d != nil && d.tickets[path] != nil {
+		previous := d.tickets[path]
+		if err := previous.SetPriority(ctx, priority); err != nil {
+			return nil, err
+		}
+		return previous.Rejoin(ctx)
+	}
+	t, err := lock.JoinFIFOWithTimeout(ctx, path, holder, priority, queueMessageInterval, log)
+	if err == nil && d != nil {
+		d.tickets[path] = t
+	}
+	return t, err
+}
+
+func (d *deferredAdmission) finish(m *machine, adm *Admission, priority bool, waitErr error) {
+	if d.queueAt.IsZero() {
+		d.queueAt = adm.QueueAt
+	}
+	if d.behind == "" {
+		d.behind = adm.WaitedBehind
+	}
+	if d.waits == nil {
+		d.waits = make(Waits)
+	}
+	for why, duration := range adm.Waits {
+		d.waits[why] += duration
+	}
+	d.spans = append(d.spans, adm.WaitSpans...)
+	adm.QueueAt, adm.WaitedBehind, adm.Waits, adm.WaitSpans = d.queueAt, d.behind, d.waits, d.spans
+	rec := withWaits(m.admissionRecord(priority), *adm)
+	d.waitedS += rec.WaitedS
+	rec.WaitedS = d.waitedS
+	adm.Resolve = func(remote bool, failure error) {
+		switch {
+		case failure != nil:
+			rec.Verdict, rec.Why = "refused", failure.Error()
+		case waitErr != nil && !(remote && errors.Is(waitErr, context.Canceled)):
+			rec.Verdict, rec.Why = "refused", waitErr.Error()
+		case remote:
+			rec.Verdict, rec.Why = "withdrawn", "remote placement"
+		default:
+			rec.Verdict = "admitted"
+		}
+		m.appendAdmission(rec)
+	}
 }
 
 func (m *machine) recordAdmitted(adm Admission, priority bool) {

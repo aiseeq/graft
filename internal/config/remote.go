@@ -47,6 +47,9 @@ const RootPlaceholder = "{root}"
 // StatusPlaceholder in remote_heavy commands receives the worker status path.
 const StatusPlaceholder = "{status}"
 
+// ControlPlaceholder names the worker pc control descriptor.
+const ControlPlaceholder = "{control}"
+
 // DefaultBrokenExit is the status of a step remote_heavy's run could not
 // carry, when broken_exit names none: the one graft exec gives its own
 // failures.
@@ -70,6 +73,9 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 	if r == nil {
 		return nil
 	}
+	if err := validateRemoteHeavyCommands(r); err != nil {
+		return err
+	}
 	switch {
 	case r.Host == "":
 		return errors.New("remote_heavy.host: name the machine")
@@ -79,12 +85,6 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 		return errors.New("remote_heavy.run: the command that runs a step on the host")
 	case r.RunGit != nil && (len(r.RunGit) == 0 || r.RunGit[0] == ""):
 		return errors.New("remote_heavy.run_git: a command that runs a step with Git metadata on the host")
-	case r.RunGit != nil && commandNamesRoot(r.Run) != commandNamesRoot(r.RunGit):
-		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {root} or both omit it")
-	case r.RunGit != nil && CommandNamesStatus(r.Run) != CommandNamesStatus(r.RunGit):
-		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {status} or both omit it")
-	case r.RunGit != nil && r.Git:
-		return errors.New("remote_heavy.run_git cannot be used with remote_heavy.git: true")
 	case r.Load != nil && (len(r.Load) == 0 || r.Load[0] == ""):
 		return errors.New("remote_heavy.load: a command that prints the host's /proc/loadavg line")
 	case r.Threads < 0:
@@ -95,6 +95,30 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 		return fmt.Errorf("remote_heavy.broken_exit: %d is not an exit code", r.BrokenExit)
 	}
 	return nil
+}
+
+func validateRemoteHeavyCommands(r *RemoteHeavy) error {
+	if CommandNamesControl(r.Run) && !CommandNamesStatus(r.Run) {
+		return errors.New("remote_heavy.run: {control} requires {status} to confirm whether the command started")
+	}
+	if CommandNamesControl(r.RunGit) && !CommandNamesStatus(r.RunGit) {
+		return errors.New("remote_heavy.run_git: {control} requires {status} to confirm whether the command started")
+	}
+	if r.RunGit == nil {
+		return nil
+	}
+	switch {
+	case commandNamesRoot(r.Run) != commandNamesRoot(r.RunGit):
+		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {root} or both omit it")
+	case CommandNamesStatus(r.Run) != CommandNamesStatus(r.RunGit):
+		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {status} or both omit it")
+	case CommandNamesControl(r.Run) != CommandNamesControl(r.RunGit):
+		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {control} or both omit it")
+	case r.Git:
+		return errors.New("remote_heavy.run_git cannot be used with remote_heavy.git: true")
+	default:
+		return nil
+	}
 }
 
 func commandNamesRoot(command []string) bool {
@@ -110,6 +134,16 @@ func commandNamesRoot(command []string) bool {
 func CommandNamesStatus(command []string) bool {
 	for _, arg := range command {
 		if strings.Contains(arg, StatusPlaceholder) {
+			return true
+		}
+	}
+	return false
+}
+
+// CommandNamesControl says whether a remote_heavy command names {control}.
+func CommandNamesControl(command []string) bool {
+	for _, arg := range command {
+		if strings.Contains(arg, ControlPlaceholder) {
 			return true
 		}
 	}

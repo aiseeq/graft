@@ -248,6 +248,8 @@ type Runner struct {
 	remoteBrokenReason         string
 	remoteStatusBlocksFallback bool
 	remoteStatusPaths          map[*exec.Cmd]string
+	remoteRetryDelay           time.Duration // overrides the worker retry interval in tests
+	remoteControls             map[*exec.Cmd]*workerControl
 	remoteStatuses             map[*exec.Cmd]remoteWorkerStatusResult
 	retryingHostGit            bool
 	// hostLists are the steps wrapped on the host to list what they write,
@@ -344,6 +346,7 @@ type frame struct {
 	// remoteStarted records whether any status-file step in this task frame
 	// proves that its command started on the host.
 	remoteStarted bool
+	queued        *localQueue // local winner, consumed by enterHeavy
 	// stepHere is why the running step of a busy gate stays here though it
 	// could go to the host.
 	stepHere string
@@ -3417,7 +3420,11 @@ func (r *Runner) chooseHeavyPlacement(ctx context.Context, name, memoryMax, memo
 func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []string) (err error) {
 	var failed []string
 	ownFallbackAdmission := false
+	var queueLeave func() error
 	defer func() {
+		if queueLeave != nil {
+			err = errors.Join(err, queueLeave())
+		}
 		if ownFallbackAdmission && !r.gateSplit && r.splitLeave != nil {
 			err = errors.Join(err, r.splitLeave())
 			r.splitLeave = nil
@@ -3425,7 +3432,16 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 	}()
 	for _, original := range t.Run {
 		s := original
-		s, err := r.taskStep(ctx, name, s, t, args)
+		s, err = r.taskStep(ctx, name, s, t, args)
+		if r.frames[len(r.frames)-1].queued != nil {
+			// Continue locally from this step, including with keep_going.
+			var admitErr error
+			queueLeave, _, admitErr = r.fallbackBrokenRemote(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
+			if admitErr != nil {
+				return admitErr
+			}
+			err = r.stepHere(ctx, original, t, args, false)
+		}
 		if err == nil {
 			continue
 		}
@@ -3639,7 +3655,7 @@ func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, re
 			fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", frame.task, r.remoteHeavy.Host, reason)
 			r.markGateReason(frame.task)
 		}
-		if err := r.journalRemoteBroken(frame.task, reason); err != nil {
+		if err := r.journalFallback(frame, reason); err != nil {
 			stepErr = errors.Join(stepErr, err)
 		} else if !hostWroteStep {
 			stepErr = r.rerunGateStepHere(ctx, frame, r.remoteHeavy.Host+" path broken: "+reason, s, t, args, builtin)
@@ -3783,7 +3799,6 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		return r.builtinTrimmedGoStep(ctx, s, trimmed, words, command)
 	}
 	cmd = prepare(cmd)
-	var remoteStderr bytes.Buffer
 	priorResults := r.snapshotFrameResults()
 	finishRemoteStep := func(cmd *exec.Cmd, err error) error {
 		err = r.noteHostWrites(cmd, s.Source, t, err)
@@ -3797,17 +3812,20 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		}
 		return err
 	}
-	switch t.Tests {
-	case config.TestsGo:
-		err := r.goTestStep(ctx, cmd, s.Source, t.Tests, words, directGoTest, &remoteStderr)
-		return finishRemoteStep(cmd, err)
-	case config.TestsJest, config.TestsPlaywright:
-		err := r.reportFileStep(ctx, cmd, s.Source, t.Tests, report, &remoteStderr)
-		r.noteBrokenRemote(cmd, err, remoteStderr.String())
-		return finishRemoteStep(cmd, err)
-	}
-	_, err = r.measureWithCapture(ctx, cmd, s.Source, true, &remoteStderr)
-	r.noteBrokenRemote(cmd, err, remoteStderr.String())
+	cmd, err = r.runQueued(ctx, cmd, priorResults, func(attempt *exec.Cmd) error {
+		var remoteStderr bytes.Buffer
+		var runErr error
+		switch t.Tests {
+		case config.TestsGo:
+			return r.goTestStep(ctx, attempt, s.Source, t.Tests, words, directGoTest, &remoteStderr)
+		case config.TestsJest, config.TestsPlaywright:
+			runErr = r.reportFileStep(ctx, attempt, s.Source, t.Tests, report, &remoteStderr)
+		default:
+			_, runErr = r.measureWithCapture(ctx, attempt, s.Source, true, &remoteStderr)
+		}
+		r.noteBrokenRemote(attempt, runErr, remoteStderr.String())
+		return runErr
+	})
 	return finishRemoteStep(cmd, err)
 }
 
@@ -3827,6 +3845,12 @@ func (r *Runner) snapshotFrameResults() []frameResult {
 	return results
 }
 
+func restoreFrameResults(prior []frameResult) {
+	for _, result := range prior {
+		result.frame.exit, result.frame.reason = result.exit, result.reason
+	}
+}
+
 func (r *Runner) retryHostGit(source string, err error, prior []frameResult, retry func() error) (bool, error) {
 	if r.retryingHostGit || r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0 ||
 		!r.remoteHostWriteRetryAllowed(err) || !strings.HasPrefix(r.hostWrote.why, WhyHostGit) {
@@ -3835,9 +3859,7 @@ func (r *Runner) retryHostGit(source string, err error, prior []frameResult, ret
 	fmt.Fprintf(r.Stderr, "graft: repeating step via run_git because it used Git on the host: %s\n", source)
 	r.hostWrote = hostWrote{}
 	r.remoteBrokenReason = ""
-	for _, result := range prior {
-		result.frame.exit, result.frame.reason = result.exit, result.reason
-	}
+	restoreFrameResults(prior)
 	r.retryingHostGit = true
 	defer func() { r.retryingHostGit = false }()
 	retryErr := retry()
@@ -4196,7 +4218,7 @@ func (r *Runner) fallbackBrokenRemote(ctx context.Context, name, memoryMax, memo
 	}
 	r.remoteStatusBlocksFallback = false
 	fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", name, r.remoteHeavy.Host, reason)
-	if err := r.journalRemoteBroken(name, reason); err != nil {
+	if err := r.journalFallback(r.frames[len(r.frames)-1], reason); err != nil {
 		return nil, true, err
 	}
 	top := r.frames[len(r.frames)-1]
@@ -4592,14 +4614,17 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 		defer func() { err = errors.Join(err, leave()) }()
 	}
 	source := strings.Join(argv, " ")
-	var remoteStderr bytes.Buffer
 	cmd, err := r.execCommand(ctx, dir, argv, t, source, f.remote, heavy && innerGraft)
 	if err != nil {
 		return err
 	}
 	priorResults := r.snapshotFrameResults()
-	_, err = r.measureExec(ctx, cmd, source, &remoteStderr, f)
-	r.noteBrokenRemote(cmd, err, remoteStderr.String())
+	cmd, err = r.runQueued(ctx, cmd, priorResults, func(attempt *exec.Cmd) error {
+		var remoteStderr bytes.Buffer
+		_, runErr := r.measureExec(ctx, attempt, source, &remoteStderr, f)
+		r.noteBrokenRemote(attempt, runErr, remoteStderr.String())
+		return runErr
+	})
 	err = r.noteHostWrites(cmd, source, t, err)
 	if retried, retryErr := r.retryHostGit(source, err, priorResults, func() error {
 		var retryStderr bytes.Buffer
@@ -4981,17 +5006,20 @@ func (r *Runner) measureWithReason(ctx context.Context, cmd *exec.Cmd, source st
 }
 
 func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source string, wantStderr, wantStdout bool, remoteStderr *bytes.Buffer, reasonSource func() string, missingRunNames func() bool, record bool, owner *frame) (stats.Usage, error) {
+	control := r.remoteControls[cmd]
+	delete(r.remoteControls, cmd)
 	waits := prepareChildWaits(cmd, r.Stderr)
 	defer waits.close(r.Stderr)
 	if len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
 		remoteStderr = nil
 	}
 	output := stepOutput{
-		independent: owner != nil, unframed: len(r.frames) == 0,
+		control: control, independent: owner != nil, unframed: len(r.frames) == 0,
 		notices: stepLog{dst: r.notices}, warnings: r.Stderr,
 	}
 	err := output.prepare(cmd, wantStderr, wantStdout, r.hostLists[cmd], remoteStderr)
 	if err != nil {
+		r.discardRemoteStatusPath(cmd)
 		return stats.Usage{}, err
 	}
 	if output.piped && cmd.WaitDelay == 0 {
@@ -4999,7 +5027,8 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	}
 	before := r.memoryEventsBefore(source)
 	start := time.Now()
-	if err := cmd.Start(); err != nil {
+	stopControl, err := control.start(ctx, cmd)
+	if err != nil {
 		if r.discardRemoteStatusPath(cmd) {
 			r.remoteBrokenReason = "run could not start: " + err.Error()
 		}
@@ -5012,6 +5041,7 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	watch := stats.WatchProcess(cmd.Process.Pid)
 	remoteLoad, remoteLoadFailed := r.remoteStepLoad(ctx)
 	err = cmd.Wait()
+	stopControl()
 	wall := time.Since(start)
 	if owner != nil && owner.releaseAdmission != nil {
 		// leave returns the memoized result to Exec and reports diagnostics
@@ -5080,6 +5110,9 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	}
 	if hasRemoteStatus {
 		r.applyRemoteWorkerStatus(cmd, &use, start, &code, &reason, &err)
+		if control != nil && control.checkStatus(r.remoteStatuses[cmd], &use, &code, &reason, &err) {
+			r.remoteStatusBlocksFallback = true
+		}
 	}
 	if record {
 		r.recordStep(source, use, code, reason)
@@ -5208,6 +5241,7 @@ func stepFailureReason(sourceReason string, stderr, stdout *tailCapture, code in
 // stepOutput groups the original destinations before adding any filters.
 // A common sink can share a pipe only when no consumer needs stream identity.
 type stepOutput struct {
+	control            *workerControl
 	independent, piped bool
 	unframed           bool
 	stdout, stderr     *tailCapture
@@ -5245,6 +5279,9 @@ func (o *stepOutput) prepare(cmd *exec.Cmd, wantStderr, wantStdout bool, host *h
 	if merge {
 		cmd.Stdout = cmd.Stderr
 	} else {
+		if o.control != nil && cmd.Stdout != nil {
+			cmd.Stdout = workerOutput{o.control, cmd.Stdout}
+		}
 		cmd.Stdout, o.stdout, err = o.stream(cmd.Stdout, wantStdout, nil, nil)
 	}
 	if err != nil {
@@ -5875,6 +5912,27 @@ func BaseEnv() ([]string, error) {
 	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
 }
 
+// localAdmission consumes a winning reservation without rejoining the FIFO.
+// The same queue logger stays with the reservation until its release.
+func (r *Runner) localAdmission(ctx context.Context, name string) (loadgate.Admission, func() error, *stepLog, error) {
+	if n := len(r.frames); n > 0 && r.frames[n-1].queued != nil {
+		q := r.frames[n-1].queued
+		r.frames[n-1].queued = nil
+		if q.adm.Resolve != nil {
+			q.adm.Resolve(false, nil)
+		}
+		return q.adm, q.release, q.log, nil
+	}
+	log := &stepLog{dst: r.Stderr}
+	line, err := r.heavyStartLine(name)
+	if err != nil {
+		return loadgate.Admission{}, nil, log, err
+	}
+	fmt.Fprintln(r.Stderr, line)
+	adm, release, err := r.admit(ctx, name, log)
+	return adm, release, log, err
+}
+
 // enterHeavy admits a heavy task run on this machine, unless a running one
 // was admitted and took it in, counts it running, and holds it under the
 // memory ceiling memoryMax asks for ("" for the default); leave, when the
@@ -5900,12 +5958,8 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		}
 	}()
 	if r.heavy == 0 && !r.LightByHistory[name] {
-		line, err := r.heavyStartLine(name)
-		if err != nil {
-			return nil, err
-		}
-		fmt.Fprintln(r.Stderr, line)
-		adm, admitted, err := r.admit(ctx, name, log)
+		adm, admitted, admissionLog, err := r.localAdmission(ctx, name)
+		log = admissionLog
 		if err == nil {
 			release, admittedNow = sync.OnceValue(admitted), true
 		}
@@ -6258,34 +6312,53 @@ const HeavyRefusalEnv = "GRAFT_HEAVY_REFUSAL_BYPASS"
 // admit waits until the machine takes a heavy task and returns how long it
 // waited, by why, and the release the task calls when it ends.
 func (r *Runner) admit(ctx context.Context, name string, log io.Writer) (loadgate.Admission, func() error, error) {
-	if r.admitTask != nil {
-		return r.admitTask(ctx, name)
+	if r.admitTask == nil && (r.heavy > 0 || os.Getenv(AdmittedEnv) != "") {
+		return loadgate.Admission{}, func() error { return nil }, nil
 	}
-	none := func() error { return nil }
-	if r.heavy > 0 || os.Getenv(AdmittedEnv) != "" {
-		return loadgate.Admission{}, none, nil
+	wait, err := r.prepareAdmission(name, log)
+	if err != nil {
+		return loadgate.Admission{}, nil, err
+	}
+	return wait(ctx)
+}
+
+// Resolve the runner's mutable configuration and profile before starting
+// a wait concurrently with a remote command.
+func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.Option) (func(context.Context) (loadgate.Admission, func() error, error), error) {
+	if r.admitTask != nil {
+		admit := r.admitTask
+		return func(ctx context.Context) (loadgate.Admission, func() error, error) { return admit(ctx, name) }, nil
 	}
 	l, err := r.Load()
 	if err != nil {
-		return loadgate.Admission{}, none, err
+		return nil, err
 	}
 	lockPath, err := loadLock()
 	if err != nil {
-		return loadgate.Admission{}, none, err
+		return nil, err
 	}
 	var priority *loadgate.Priority
 	p, ok, err := loadgate.PriorityFromEnv()
 	if err != nil {
-		return loadgate.Admission{}, none, err
+		return nil, err
 	}
 	if ok {
 		priority = &p
 	}
-	options := []loadgate.Option{loadgate.HoldReserve(), loadgate.InRush(r.project(), r.rushRun())}
+	options := append([]loadgate.Option{loadgate.HoldReserve(), loadgate.InRush(r.project(), r.rushRun())}, extra...)
+	kind, past := r.kind(name), r.pastLoad()
+	var settle time.Duration
+	var settleLock string
+	var cores float64
 	if name == ExecTask && (r.ExecSettle > 0 && r.ExecSettleLock != "" || r.ExecCores > 0) {
-		return loadgate.WaitWithSettle(ctx, name, r.kind(name), priority, l, lockPath, r.ExecSettleLock, r.ExecSettle, r.ExecCores, log, r.pastLoad(), options...)
+		settleLock, settle, cores = r.ExecSettleLock, r.ExecSettle, r.ExecCores
 	}
-	return loadgate.Wait(ctx, name, r.kind(name), priority, l, lockPath, log, r.pastLoad(), options...)
+	return func(ctx context.Context) (loadgate.Admission, func() error, error) {
+		if settleLock == "" && cores == 0 {
+			return loadgate.Wait(ctx, name, kind, priority, l, lockPath, log, past, options...)
+		}
+		return loadgate.WaitWithSettle(ctx, name, kind, priority, l, lockPath, settleLock, settle, cores, log, past, options...)
+	}, nil
 }
 
 // pastLoad is the run's authorization to pass CPU load limits: the command's

@@ -1,0 +1,453 @@
+package tasks
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/stats"
+)
+
+// Every attempt logs its status path. The payload records launches separately,
+// outside the tree so the write detector sees only intentional host writes.
+func queueWorker(t *testing.T, p *pcFirst, mode string) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "pc")
+	writeTestFile(t, script, `dir=$(dirname "$0")
+mode=$1
+status=$2
+[ "$3" = "--control-fd=3" ] || exit 91
+shift 6
+echo "$status" >> "$dir/paths"
+attempt=$(wc -l < "$dir/paths")
+finish() {
+  printf '{"reason":"%s","stage":"queue","queue_wait_ms":1,"started":%s,"exit":%s}\n' "$1" "$2" "$3" > "$status"
+  exit "$3"
+}
+case "$mode" in
+  direct|late-first|stop) ;;
+  *) if [ "$attempt" = 1 ]; then echo refused; finish queue_timeout false 125; fi ;;
+esac
+case "$mode" in
+  late-first|late-retry)
+    if [ "$attempt" -gt 1 ]; then
+      for ticket in "$XDG_CACHE_HOME"/graft/load.lock.queue.*.lticket; do
+        [ -f "$ticket" ] && echo "$ticket" >> "$dir/tickets"
+      done
+    fi ;;
+  fifo)
+    for ticket in "$XDG_CACHE_HOME"/graft/load.lock.queue.*.lticket; do
+      [ -f "$ticket" ] && echo "$ticket" >> "$dir/tickets"
+    done
+    if [ "$attempt" = 2 ]; then finish cancelled false 125; fi ;;
+  local|started|missing|invalid|parent)
+    touch "$dir/queued"
+    IFS= read -r reply <&3 || exit 92
+    echo "$reply" >> "$dir/replies"
+    case "$mode" in
+      started) finish ok true 0 ;;
+      missing) exit 125 ;;
+      invalid) echo '{}' > "$status"; exit 125 ;;
+    esac
+    finish cancelled false 125 ;;
+esac
+printf 'READY\n' >&3
+IFS= read -r reply <&3 || exit 93
+echo "$reply" >> "$dir/replies"
+[ "$reply" = GO ] || finish cancelled false 125
+case "$mode" in
+  late-first|late-retry)
+    if [ "$attempt" -lt 3 ]; then finish queue_timeout false 125; fi ;;
+  stop)
+    trap 'echo TERM >> "$dir/signals"; finish ok true 143' TERM
+    touch "$dir/running"
+    i=0
+    while [ "$i" -lt 100 ]; do sleep 0.02; i=$((i+1)); done
+    finish ok true 0 ;;
+esac
+if [ "$mode" = direct ] && [ -e "$dir/git" ]; then
+  printf '\036graft-host-git:status\n' >&2
+  finish ok true 128
+fi
+"$@"
+code=$?
+[ "$mode" != lost ] || exit 125
+finish ok true "$code"
+`)
+	setPCFirstRemoteRun(t, queueCommand(dir, mode))
+	writeTestFile(t, filepath.Join(p.root, "count.sh"), "echo x >> '"+dir+"/starts'\n")
+	return dir
+}
+
+func queueCommand(dir, mode string) []string {
+	return []string{"sh", filepath.Join(dir, "pc"), mode, "{status}", "--control-fd={control}", "--tree", "{root}", "--"}
+}
+
+func queuePayload() []string {
+	return []string{"sh", "-c", `sh count.sh; echo "$GRAFT_THREADS"`}
+}
+
+func TestRemoteQueueKeepsTicketUntilPCReady(t *testing.T) {
+	p := newPCFirst(t)
+	dir := queueWorker(t, p, "fifo")
+	var out, log bytes.Buffer
+	r := p.runner(&config.Config{}, &out, &log)
+	r.remoteRetryDelay = 50 * time.Millisecond
+	r.admitTask = nil // real load.lock queue, held throughout both retries
+	path, err := loadLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	held, err := lock.Acquire(ctx, path, time.Second, "another task", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	if err := r.Exec(ctx, p.root, queuePayload(), true, false); err != nil {
+		t.Fatalf("exec: %v\n%s", err, log.String())
+	}
+	paths := strings.Fields(readTestFile(t, filepath.Join(dir, "paths")))
+	if len(paths) != 3 || paths[0] == paths[1] || paths[1] == paths[2] || paths[0] == paths[2] {
+		t.Fatalf("worker attempts: %v", paths)
+	}
+	for _, path := range paths {
+		if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+			t.Fatalf("status directory left for %s: %v", path, err)
+		}
+	}
+	tickets := strings.Fields(readTestFile(t, filepath.Join(dir, "tickets")))
+	if len(tickets) != 2 || tickets[0] != tickets[1] {
+		t.Fatalf("FIFO ticket changed: %v", tickets)
+	}
+	if left, err := filepath.Glob(path + ".queue.*.lticket"); err != nil || len(left) != 0 {
+		t.Fatalf("left tickets %v, %v", left, err)
+	}
+	if out.String() != "4\n" || readTestFile(t, filepath.Join(dir, "starts")) != "x\n" || readTestFile(t, filepath.Join(dir, "replies")) != "GO\n" {
+		t.Fatalf("stdout=%q log=%s", out.String(), log.String())
+	}
+	journal := readTestFile(t, filepath.Join(filepath.Dir(path), "admissions.jsonl"))
+	if strings.Count(journal, `"verdict":"withdrawn"`) != 1 || strings.Contains(journal, `"verdict":"admitted"`) {
+		t.Fatalf("local verdicts: %s", journal)
+	}
+	steps := stepRecords(t)
+	if len(steps) != 3 || steps[0].Reason != "queue_timeout" || steps[1].Reason != "cancelled" || steps[2].Host != "hostA" || steps[2].Exit != 0 {
+		t.Fatalf("steps: %+v", steps)
+	}
+}
+
+func TestRemoteQueueLocalAdmissionCancelsWorker(t *testing.T) {
+	for _, mode := range []string{"local", "started", "missing", "invalid", "parent"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newPCFirst(t)
+			dir := queueWorker(t, p, mode)
+			var out, log bytes.Buffer
+			r := p.runner(&config.Config{}, &out, &log)
+			r.remoteRetryDelay = time.Millisecond
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			var admissions, releases, starts int
+			r.admitTask = func(ctx context.Context, name string) (loadgate.Admission, func() error, error) {
+				admissions++
+				for {
+					if _, err := os.Stat(filepath.Join(dir, "queued")); err == nil {
+						break
+					}
+					select {
+					case <-ctx.Done():
+						return loadgate.Admission{}, nil, ctx.Err()
+					case <-time.After(time.Millisecond):
+					}
+				}
+				if mode == "parent" {
+					cancel()
+				}
+				return loadgate.Admission{ReserveStart: func() { starts++ }}, func() error { releases++; return nil }, nil
+			}
+			err := r.Exec(ctx, p.root, queuePayload(), true, false)
+			if admissions != 1 || releases != 1 || readTestFile(t, filepath.Join(dir, "replies")) != "CANCEL\n" {
+				t.Fatalf("admissions %d releases %d, err %v\n%s", admissions, releases, err, log.String())
+			}
+			if mode == "parent" && !errors.Is(err, context.Canceled) {
+				t.Fatalf("parent cancellation: %v", err)
+			}
+			if mode == "local" {
+				if err != nil || starts != 1 || out.String() != "1\n" || readTestFile(t, filepath.Join(dir, "starts")) != "x\n" {
+					t.Fatalf("starts %d stdout %q err %v\n%s", starts, out.String(), err, log.String())
+				}
+			} else if _, statErr := os.Stat(filepath.Join(dir, "starts")); err == nil || starts != 0 || out.Len() != 0 || !os.IsNotExist(statErr) {
+				t.Fatalf("unsafe fallback, starts %d stdout %q err %v\n%s", starts, out.String(), err, log.String())
+			}
+		})
+	}
+}
+
+func TestRemoteQueueTaskKeepsWinnerExit(t *testing.T) {
+	p := newPCFirst(t)
+	dir := queueWorker(t, p, "pc")
+	argv := queuePayload()
+	argv[2] += "; exit 125"
+	task := &config.Task{Heavy: true, Run: []config.Step{{Argv: argv, Source: "run checks"}}}
+	var out, log bytes.Buffer
+	r := p.runner(&config.Config{Tasks: map[string]*config.Task{"checks": task}}, &out, &log)
+	r.remoteRetryDelay = time.Millisecond
+	r.admitTask = func(ctx context.Context, _ string) (loadgate.Admission, func() error, error) {
+		<-ctx.Done()
+		// Simulate a reserve granted concurrently with READY.
+		return loadgate.Admission{ReserveStart: func() { t.Error("started losing reserve") }}, func() error { p.admitted++; return nil }, nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	err := r.Run(ctx, "checks", nil)
+	var exit *exec.ExitError
+	if p.admitted != 1 || !errors.As(err, &exit) || exit.ExitCode() != 125 || out.String() != "4\n" || readTestFile(t, filepath.Join(dir, "starts")) != "x\n" {
+		t.Fatalf("err=%v stdout=%q\n%s", err, out.String(), log.String())
+	}
+}
+
+func TestRemoteQueueWithoutControlFallsBackOnce(t *testing.T) {
+	p := newPCFirst(t)
+	dir := queueWorker(t, p, "pc")
+	setPCFirstRemoteRun(t, []string{"sh", filepath.Join(dir, "pc"), "legacy", "{status}", "--control-fd=3", "--tree", "{root}", "--"})
+	var out, log bytes.Buffer
+	r := p.runner(&config.Config{}, &out, &log)
+	r.remoteRetryDelay = time.Millisecond
+	r.admitTask = func(ctx context.Context, _ string) (loadgate.Admission, func() error, error) {
+		p.admitted++
+		select {
+		case <-ctx.Done():
+			return loadgate.Admission{}, nil, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+			return loadgate.Admission{}, func() error { return nil }, nil
+		}
+	}
+	if err := r.Exec(t.Context(), p.root, queuePayload(), true, false); err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	if p.admitted != 1 || out.String() != "refused\n1\n" || strings.Count(readTestFile(t, filepath.Join(dir, "paths")), "\n") != 1 {
+		t.Fatalf("stdout=%q admissions=%d\n%s", out.String(), p.admitted, log.String())
+	}
+}
+
+func TestRemoteQueueRunGitAndHostWrite(t *testing.T) {
+	t.Run("Git retry", func(t *testing.T) {
+		p := newPCFirst(t)
+		dir := queueWorker(t, p, "direct")
+		writeTestFile(t, filepath.Join(dir, "git"), "")
+		path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml")
+		data := readTestFile(t, path)
+		run, _, _ := strings.Cut(strings.Split(data, "  run: ")[1], "\n")
+		writeTestFile(t, path, data+"  run_git: "+strings.Replace(run, `"direct"`, `"with_git"`, 1)+"\n")
+		var out, log bytes.Buffer
+		r := p.runner(&config.Config{}, &out, &log)
+		if err := r.Exec(t.Context(), p.root, queuePayload(), true, false); err != nil {
+			t.Fatalf("%v\n%s", err, log.String())
+		}
+		if out.String() != "4\n" || p.admitted != 0 || readTestFile(t, filepath.Join(dir, "replies")) != "GO\nGO\n" || !strings.Contains(log.String(), "repeating step via run_git") {
+			t.Fatalf("stdout=%q admissions=%d\n%s", out.String(), p.admitted, log.String())
+		}
+	})
+	t.Run("tree write", func(t *testing.T) {
+		p := newPCFirst(t)
+		dir := queueWorker(t, p, "direct")
+		var log bytes.Buffer
+		r := p.runner(&config.Config{}, io.Discard, &log)
+		if err := r.Exec(t.Context(), p.root, []string{"sh", "-c", `out=result.txt; printf x >> "$out"`}, true, false); err != nil {
+			t.Fatalf("%v\n%s", err, log.String())
+		}
+		if p.admitted != 1 || readTestFile(t, filepath.Join(p.root, "result.txt")) != "xx" || readTestFile(t, filepath.Join(dir, "replies")) != "GO\n" {
+			t.Fatalf("admissions=%d\n%s", p.admitted, log.String())
+		}
+	})
+}
+
+func TestRemoteQueueLocalTaskKeepsAdmission(t *testing.T) {
+	p := newPCFirst(t)
+	dir := queueWorker(t, p, "pc")
+	step := config.Step{Argv: queuePayload(), Source: "run checks"}
+	task := &config.Task{Heavy: true, KeepGoing: true, Run: []config.Step{step, step}}
+	var out, log bytes.Buffer
+	r := p.runner(&config.Config{Tasks: map[string]*config.Task{"checks": task}}, &out, &log)
+	if err := r.Run(t.Context(), "checks", nil); err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	if p.admitted != 1 || out.String() != "1\n1\n" || readTestFile(t, filepath.Join(dir, "starts")) != "x\nx\n" || len(stepRecords(t)) != 3 {
+		t.Fatalf("admissions=%d stdout=%q\n%s", p.admitted, out.String(), log.String())
+	}
+}
+
+func TestRemoteQueueWaitEndsAtDecision(t *testing.T) {
+	start := time.Now()
+	at := start.Add(3 * time.Second)
+	c := workerControl{decision: at}
+	use := stats.Usage{WaitSpans: []stats.WaitSpan{
+		stats.NewWaitSpan(start, start.Add(2*time.Second), loadgate.WhyQueue),
+		stats.NewWaitSpan(start.Add(time.Second), at.Add(5*time.Second), WhyHost),
+	}}
+	var err error
+	code, reason := 125, "cancelled"
+	c.checkStatus(remoteWorkerStatusResult{valid: true}, &use, &code, &reason, &err)
+	if use.Wait != 3*time.Second || use.WaitWhy[WhyHost] != time.Second {
+		t.Fatalf("wait=%s causes=%v", use.Wait, use.WaitWhy)
+	}
+}
+
+func TestRemoteQueueSplitLightRemainder(t *testing.T) {
+	p := newPCFirst(t)
+	dir := queueWorker(t, p, "pc")
+	task := &config.Task{Heavy: true, Run: []config.Step{{Argv: queuePayload(), Source: "check"}}}
+	var out, log bytes.Buffer
+	r := p.runner(&config.Config{Tasks: map[string]*config.Task{"checks": task}}, &out, &log)
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", Run: queueCommand(dir, "pc"), When: "always", Threads: 4}
+	r.gateSplit, r.userRemote = true, true
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	leave, err := r.enterLightRemainder(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leave()
+	r.remoteRetryDelay = time.Millisecond
+	r.admitTask = func(ctx context.Context, _ string) (loadgate.Admission, func() error, error) {
+		<-ctx.Done()
+		return loadgate.Admission{}, nil, ctx.Err()
+	}
+	if err := r.Run(ctx, "checks", nil); err != nil || out.String() != "4\n" || !r.lightRemainder || r.splitLeave != nil || r.remoteDown != "" {
+		t.Fatalf("err=%v stdout=%q light=%t down=%q\n%s", err, out.String(), r.lightRemainder, r.remoteDown, log.String())
+	}
+}
+
+func TestRemoteQueueLostStatusAfterGO(t *testing.T) {
+	p := newPCFirst(t)
+	dir := queueWorker(t, p, "lost")
+	var out, log bytes.Buffer
+	r := p.runner(&config.Config{}, &out, &log)
+	r.remoteRetryDelay = time.Millisecond
+	r.admitTask = func(ctx context.Context, _ string) (loadgate.Admission, func() error, error) {
+		<-ctx.Done()
+		return loadgate.Admission{}, nil, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	err := r.Exec(ctx, p.root, queuePayload(), true, false)
+	if err == nil || !strings.Contains(err.Error(), "исход на PC неизвестен") || out.String() != "4\n" || readTestFile(t, filepath.Join(dir, "starts")) != "x\n" || readTestFile(t, filepath.Join(dir, "replies")) != "GO\n" {
+		t.Fatalf("err=%v stdout=%q\n%s", err, out.String(), log.String())
+	}
+}
+
+func TestRemoteQueueTimeoutAfterGO(t *testing.T) {
+	for _, mode := range []string{"late-first", "late-retry"} {
+		t.Run(mode, func(t *testing.T) {
+			p := newPCFirst(t)
+			dir := queueWorker(t, p, mode)
+			var out, log bytes.Buffer
+			r := p.runner(&config.Config{}, &out, &log)
+			r.remoteRetryDelay = 50 * time.Millisecond
+			r.admitTask = nil
+			path, err := loadLock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			held, err := lock.Acquire(ctx, path, time.Second, "another task", io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Release()
+			if err := r.Exec(ctx, p.root, queuePayload(), true, false); err != nil {
+				t.Fatalf("late timeout after GO: %v, replies=%q\n%s", err, readTestFile(t, filepath.Join(dir, "replies")), log.String())
+			}
+			tickets := strings.Fields(readTestFile(t, filepath.Join(dir, "tickets")))
+			if len(tickets) != 2 || strings.TrimSpace(readTestFile(t, path+".queue.next")) != "1" {
+				t.Fatalf("lost original FIFO position: %v", tickets)
+			}
+			if out.String() != "4\n" || readTestFile(t, filepath.Join(dir, "starts")) != "x\n" {
+				t.Fatalf("stdout %q, log=%s", out.String(), log.String())
+			}
+			journal := readTestFile(t, filepath.Join(filepath.Dir(path), "admissions.jsonl"))
+			if strings.Count(journal, `"verdict":"withdrawn"`) != 1 || strings.Contains(journal, `"verdict":"refused"`) {
+				t.Fatalf("local verdicts: %s", journal)
+			}
+		})
+	}
+}
+
+func cancelOnMarker(ctx context.Context, cancel context.CancelFunc, path string) {
+	for {
+		if _, err := os.Stat(path); err == nil {
+			cancel()
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
+func TestRemoteQueueParentStopsWorkerAfterGO(t *testing.T) {
+	p := newPCFirst(t)
+	dir := queueWorker(t, p, "stop")
+	var log bytes.Buffer
+	r := p.runner(&config.Config{}, io.Discard, &log)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go cancelOnMarker(ctx, cancel, filepath.Join(dir, "running"))
+	err := r.Exec(ctx, p.root, queuePayload(), true, false)
+	signals, readErr := os.ReadFile(filepath.Join(dir, "signals"))
+	if err == nil || readErr != nil || string(signals) != "TERM\n" || p.admitted != 0 {
+		t.Fatalf("after GO err=%v signals=%q admissions=%d\n%s", err, signals, p.admitted, log.String())
+	}
+}
+
+func TestRemoteQueueParentRefusesAdmission(t *testing.T) {
+	p := newPCFirst(t)
+	dir := queueWorker(t, p, "parent")
+	var log bytes.Buffer
+	r := p.runner(&config.Config{}, io.Discard, &log)
+	r.remoteRetryDelay = 50 * time.Millisecond
+	r.admitTask = nil
+	path, err := loadLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	held, err := lock.Acquire(ctx, path, time.Second, "another task", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	go cancelOnMarker(ctx, cancel, filepath.Join(dir, "queued"))
+	if err := r.Exec(ctx, p.root, queuePayload(), true, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v\n%s", err, log.String())
+	}
+	journal := readTestFile(t, filepath.Join(filepath.Dir(path), "admissions.jsonl"))
+	if strings.Contains(journal, "remote placement") || strings.Contains(journal, "withdrawn") || !strings.Contains(journal, `"verdict":"refused"`) || !strings.Contains(journal, "context canceled") {
+		t.Fatalf("parent cancellation: %s", journal)
+	}
+}
+
+func TestRemoteQueueLocalAlreadyAdmitted(t *testing.T) {
+	local := make(chan struct{})
+	close(local)
+	ready := make(chan bool, 1)
+	ready <- true
+	if choosePC(t.Context(), ready, local) {
+		t.Fatal("GO despite completed local admission, want CANCEL")
+	}
+}

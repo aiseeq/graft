@@ -40,6 +40,28 @@ func TestParseRemoteHeavyRunGit(t *testing.T) {
 	}
 }
 
+func TestParseRemoteHeavyControlParity(t *testing.T) {
+	for _, tc := range []struct {
+		name, run, runGit string
+		wantErr           bool
+	}{
+		{"both", "[b, '{status}', '{control}']", "[c, '{status}', '{control}']", false},
+		{"run only", "[b, '{status}', '{control}']", "[c, '{status}']", true},
+		{"git only", "[b, '{status}']", "[c, '{status}', '{control}']", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := "remote_heavy: {host: pc, up: [a], run: " + tc.run + ", run_git: " + tc.runGit + "}\n"
+			_, err := Parse([]byte(minimal + data))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Parse error = %v, want error %v", err, tc.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), "both name {control}") {
+				t.Fatalf("Parse error = %v, want control mismatch", err)
+			}
+		})
+	}
+}
+
 func TestReview3RunGitWithoutRootMustNotEscapeGuard(t *testing.T) {
 	for _, data := range []string{
 		`remote_heavy: {host: pc, up: [a], run: [b, "{root}"], run_git: [c]}` + "\n",
@@ -71,6 +93,19 @@ func TestParseRemoteHeavyErrors(t *testing.T) {
 		_, err := Parse([]byte(minimal + c.data))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want an error naming %s", name, err, c.want)
+		}
+	}
+}
+
+func TestRemoteHeavyControlRequiresStatus(t *testing.T) {
+	for _, commands := range []string{
+		"run: [b, '--control-fd={control}']",
+		"run: [b, '{control}'], run_git: [c, '{control}']",
+		"run: [b], run_git: [c, '{control}']",
+	} {
+		_, err := Parse([]byte(minimal + "remote_heavy: {host: pc, up: [a], " + commands + "}\n"))
+		if err == nil || !strings.Contains(err.Error(), "{control}") || !strings.Contains(err.Error(), "{status}") {
+			t.Errorf("%s: got %v, want control requiring status", commands, err)
 		}
 	}
 }
