@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -22,6 +23,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/proc"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
+	"golang.org/x/mod/modfile"
 )
 
 var gitWord = regexp.MustCompile(`(?i)\bgit\b`)
@@ -481,7 +483,7 @@ func (r *Runner) stayHere(t *config.Task, dir string, allowInheritedExecLocal bo
 	}
 	// Before the environment too: GRAFT_HEAVY=local or not, a directory that
 	// is no work tree of a project is never sent to the host.
-	if why, err := r.noTreeHere(); err != nil || why != "" {
+	if why, err := r.noTreeHere(t, dir); err != nil || why != "" {
 		return why, err
 	}
 	switch v := os.Getenv(HeavyEnv); v {
@@ -528,14 +530,195 @@ const (
 // when the tree may go: outside a git work tree (NoTree) the tree is the
 // directory graft runs in, the home directory say, and sending it would copy
 // all of it; the home directory is not sent even when it is a work tree.
-func (r *Runner) noTreeHere() (string, error) {
+func (r *Runner) noTreeHere(t *config.Task, dir string) (string, error) {
 	if r.NoTree {
+		if root, ok := outsideGoModuleRoot(t, dir); ok {
+			r.Root = root
+			return "", nil
+		}
 		return WhyNoTree, nil
 	}
 	if home, err := os.UserHomeDir(); err == nil && sameDir(filepath.Clean(r.Root), filepath.Clean(home)) {
 		return WhyHomeTree, nil
 	}
 	return "", nil
+}
+
+var (
+	outsideGoMaxBytes   int64 = 256 << 20
+	outsideGoMaxEntries       = 20_000
+)
+
+// outsideGoModuleRoot permits only a self-contained Go module copied below
+// the worker's private TMPDIR to use remote_heavy when there is no Git tree.
+// It returns the canonical cwd, which is the only tree sent to the host.
+func outsideGoModuleRoot(t *config.Task, dir string) (string, bool) {
+	job, hasJob := os.LookupEnv("WORKER_JOB")
+	tmp, hasTmp := os.LookupEnv("TMPDIR")
+	if !hasJob || job == "" || !hasTmp || tmp == "" || t == nil || len(t.Run) != 1 {
+		return "", false
+	}
+	argv := t.Run[0].Argv
+	if len(argv) < 2 || argv[0] != "go" {
+		return "", false
+	}
+	subAt := outsideGoSubcommandIndex(argv)
+	if subAt < 0 || argv[subAt] != "test" && argv[subAt] != "vet" {
+		return "", false
+	}
+	if gowork, set := os.LookupEnv("GOWORK"); set && gowork != "off" {
+		return "", false
+	}
+	if strings.Contains(os.Getenv("GOFLAGS"), "-modfile") {
+		return "", false
+	}
+	for _, arg := range argv {
+		if arg == "-modfile" || strings.HasPrefix(arg, "-modfile=") {
+			return "", false
+		}
+	}
+
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		//nolint:error-masked-as-false-bool // A cwd that cannot be canonicalized is not eligible for host transfer.
+		return "", false
+	}
+	tmp, err = filepath.EvalSymlinks(tmp)
+	if err != nil {
+		//nolint:error-masked-as-false-bool // A TMPDIR that cannot be canonicalized is not eligible for host transfer.
+		return "", false
+	}
+	tmpInfo, err := os.Stat(tmp)
+	if err != nil {
+		//nolint:error-masked-as-false-bool // An unreadable TMPDIR cannot authorize sending a tree.
+		return "", false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		//nolint:error-masked-as-false-bool // An unresolved HOME cannot authorize sending a tree.
+		return "", false
+	}
+	if !outsideGoPrivateTMP(tmp, tmpInfo, home) {
+		return "", false
+	}
+	rel, err := filepath.Rel(tmp, root)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		// masked-error-in-or-condition: safe — an invalid relative path fails the containment check closed.
+		return "", false
+	}
+
+	modPath := filepath.Join(root, "go.mod")
+	data, err := os.ReadFile(modPath)
+	if err != nil {
+		//nolint:error-masked-as-false-bool // A missing or unreadable go.mod makes the directory ineligible.
+		return "", false
+	}
+	mod, err := modfile.Parse(modPath, data, nil)
+	if err != nil {
+		//nolint:error-masked-as-false-bool // An invalid go.mod cannot authorize host transfer.
+		return "", false
+	}
+	for _, replace := range mod.Replace {
+		path := replace.New.Path
+		if strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../") || filepath.IsAbs(path) {
+			return "", false
+		}
+	}
+
+	for current := root; ; current = filepath.Dir(current) {
+		if _, err := os.Lstat(filepath.Join(current, "go.work")); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return "", false
+		}
+		next := filepath.Dir(current)
+		if next == current {
+			break
+		}
+	}
+	if !outsideGoTreeSafe(root) {
+		return "", false
+	}
+	return root, true
+}
+
+func outsideGoPrivateTMP(tmp string, info os.FileInfo, home string) bool {
+	if info == nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(stat.Uid) != os.Getuid() {
+		return false
+	}
+	if home == "" {
+		return false
+	}
+	home, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		//nolint:error-masked-as-false-bool // An unresolved HOME cannot authorize sending a tree.
+		return false
+	}
+	return !outsideGoContains(tmp, home) && !outsideGoContains(home, tmp)
+}
+
+func outsideGoContains(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && (rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
+}
+
+func outsideGoTreeSafe(root string) bool {
+	entries := 0
+	var total int64
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == root {
+			return nil
+		}
+		entries++
+		if entries > outsideGoMaxEntries {
+			return errors.New("outside Go tree has too many entries")
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if filepath.Dir(rel) == "." && (entry.Name() == "out" || entry.Name() == "pc-out") {
+			return errors.New("outside Go tree contains an excluded root entry")
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return errors.New("outside Go tree contains a symlink")
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() && entry.Type()&os.ModeSymlink == 0 {
+			return errors.New("outside Go tree contains a non-regular entry")
+		}
+		total += info.Size()
+		if total > outsideGoMaxBytes {
+			return errors.New("outside Go tree is too large")
+		}
+		return nil
+	})
+	return err == nil
+}
+
+func outsideGoSubcommandIndex(argv []string) int {
+	for i := 1; i < len(argv); i++ {
+		// -C runs go in another directory than the one sent to the host.
+		if argv[i] == "-C" || strings.HasPrefix(argv[i], "-C=") {
+			return -1
+		}
+		if strings.HasPrefix(argv[i], "-") {
+			continue
+		}
+		return i
+	}
+	return -1
 }
 
 // sameDir reports whether a and b name one directory, through symlinks.

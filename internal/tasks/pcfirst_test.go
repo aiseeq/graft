@@ -478,3 +478,204 @@ func TestExecHeavyWithoutProjectTreeStaysHere(t *testing.T) {
 		})
 	}
 }
+
+func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		command    []string
+		setup      func(*testing.T, string, string)
+		cwdIsTmp   bool
+		wantRemote bool
+		tmpMode    os.FileMode
+	}{
+		{name: "module under worker tmp", command: []string{"go", "test", "./..."}, wantRemote: true},
+		{name: "go vet module under worker tmp", command: []string{"go", "vet", "./..."}, wantRemote: true},
+		{name: "no worker job", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, _ string) { t.Setenv("WORKER_JOB", "") }},
+		{name: "no tmpdir", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, _ string) { t.Setenv("TMPDIR", "") }},
+		{name: "cwd is tmp", command: []string{"go", "test", "./..."}, cwdIsTmp: true},
+		{name: "cwd outside tmp including home", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { t.Setenv("HOME", cwd) }},
+		{name: "no go.mod", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { _ = os.Remove(filepath.Join(cwd, "go.mod")) }},
+		{name: "go.work above TMPDIR", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, tmp, _ string) {
+			work := filepath.Join(filepath.Dir(tmp), "go.work")
+			writeTestFile(t, work, "go 1.26\n")
+			t.Cleanup(func() { _ = os.Remove(work) })
+		}},
+		{name: "TMPDIR is HOME", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, tmp, _ string) {
+			info, err := os.Stat(tmp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outsideGoPrivateTMP(tmp, info, filepath.Dir(tmp)) {
+				t.Error("private TMPDIR inside a HOME-like ancestor was accepted")
+			}
+		}},
+		{name: "TMPDIR mode 1777", command: []string{"go", "test", "./..."}, tmpMode: 0o1777},
+		{name: "TMPDIR mode 0755", command: []string{"go", "test", "./..."}, tmpMode: 0o755},
+		{name: "symlink in tree", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			if err := os.Symlink("sample_test.go", filepath.Join(cwd, "linked_test.go")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "root out entry", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			if err := os.Mkdir(filepath.Join(cwd, "out"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "root pc-out entry", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			if err := os.Mkdir(filepath.Join(cwd, "pc-out"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "too many tree entries", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			old := outsideGoMaxEntries
+			outsideGoMaxEntries = 3
+			t.Cleanup(func() { outsideGoMaxEntries = old })
+			for i := range 2 {
+				writeTestFile(t, filepath.Join(cwd, "extra", string(rune('a'+i))), "x")
+			}
+		}},
+		{name: "too large tree", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			old := outsideGoMaxBytes
+			outsideGoMaxBytes = 1
+			t.Cleanup(func() { outsideGoMaxBytes = old })
+			writeTestFile(t, filepath.Join(cwd, "large.txt"), "xx")
+		}},
+		{name: "local replace", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "go.mod"), "module sample\n\ngo 1.26\n\nreplace example.com/dep => ../x\n")
+		}},
+		{name: "modfile flag", command: []string{"go", "test", "-modfile=alt.mod", "./..."}},
+		{name: "GOFLAGS modfile", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, _ string) { t.Setenv("GOFLAGS", "-modfile=alt.mod") }},
+		{name: "GOWORK enabled", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, _ string) { t.Setenv("GOWORK", "/some/work/go.work") }},
+		{name: "shell command", command: []string{"sh", "-c", "go test ./..."}},
+		{name: "go build", command: []string{"go", "build", "./..."}},
+		{name: "go -C elsewhere", command: []string{"go", "-C", "/elsewhere", "test", "./..."}},
+		{name: "go -C= elsewhere", command: []string{"go", "-C=/elsewhere", "test", "./..."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPCFirst(t)
+			tmp := t.TempDir()
+			if err := os.Chmod(tmp, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cwd := filepath.Join(tmp, "copy")
+			if err := os.MkdirAll(cwd, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "cwd outside tmp including home" {
+				cwd = filepath.Join(t.TempDir(), "copy")
+				if err := os.MkdirAll(cwd, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.cwdIsTmp {
+				cwd = tmp
+			}
+			writeTestFile(t, filepath.Join(cwd, "go.mod"), "module sample\n\ngo 1.26\n")
+			writeTestFile(t, filepath.Join(cwd, "sample_test.go"), "package sample\nimport \"testing\"\nfunc TestSample(t *testing.T) {}\n")
+			t.Setenv("TMPDIR", tmp)
+			t.Setenv("WORKER_JOB", "worker-123")
+			unsetTestEnv(t, "GOWORK")
+			unsetTestEnv(t, "GOFLAGS")
+			if tc.tmpMode != 0 {
+				if err := os.Chmod(tmp, tc.tmpMode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "TMPDIR is HOME" {
+				t.Setenv("TMPDIR", testHomeDir(t))
+			}
+			if tc.setup != nil {
+				tc.setup(t, tmp, cwd)
+			}
+			var stdout, stderr bytes.Buffer
+			r := p.runner(&config.Config{}, &stdout, &stderr)
+			r.Root, r.NoTree = cwd, true
+			if tc.wantRemote {
+				tmpInfo, statErr := os.Stat(tmp)
+				home := testHomeDir(t)
+				if statErr != nil || !outsideGoPrivateTMP(tmp, tmpInfo, home) {
+					t.Fatalf("test TMPDIR does not meet private worker policy: info=%#v statErr=%v home=%q", tmpInfo, statErr, home)
+				}
+				if err := r.Exec(context.Background(), cwd, tc.command, true, false); err != nil {
+					t.Fatalf("exec: %v\n%s", err, stderr.String())
+				}
+				sent := p.sent(t)
+				if !strings.Contains(sent, cwd) || !strings.Contains(sent, strings.Join(tc.command, " ")) || p.admitted != 0 {
+					t.Fatalf("sent %q, admitted %d; want host tree %q\n%s", sent, p.admitted, cwd, stderr.String())
+				}
+			} else {
+				task := &config.Task{Run: []config.Step{{Argv: tc.command}}}
+				remote, why, err := r.placeHeavy(context.Background(), ExecTask, task, cwd, nil)
+				if err != nil || remote || why != WhyNoTree || p.sent(t) != "" {
+					t.Fatalf("placement = (%v, %q, %v), sent %q; want here with %q\n%s", remote, why, err, p.sent(t), WhyNoTree, stderr.String())
+				}
+			}
+		})
+	}
+}
+
+func testHomeDir(t *testing.T) string {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func unsetTestEnv(t *testing.T, key string) {
+	t.Helper()
+	value, set := os.LookupEnv(key)
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatalf("unset %s: %v", key, err)
+	}
+	t.Cleanup(func() {
+		if set {
+			_ = os.Setenv(key, value)
+		} else {
+			_ = os.Unsetenv(key)
+		}
+	})
+}
+
+func TestExecHeavyOutsideGoModuleWriteRunsHere(t *testing.T) {
+	p := newPCFirst(t)
+	tmp := t.TempDir()
+	if err := os.Chmod(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cwd := filepath.Join(tmp, "copy")
+	if err := os.Mkdir(cwd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(cwd, "go.mod"), "module sample\n\ngo 1.26\n")
+	writeTestFile(t, filepath.Join(cwd, "sample_test.go"), `package sample
+import (
+	"os"
+	"testing"
+)
+func TestWrite(t *testing.T) {
+	f, err := os.OpenFile("output.txt", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil { t.Fatal(err) }
+	if _, err := f.WriteString("run\n"); err != nil { t.Fatal(err) }
+	if err := f.Close(); err != nil { t.Fatal(err) }
+}
+`)
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("WORKER_JOB", "worker-123")
+	unsetTestEnv(t, "GOWORK")
+	unsetTestEnv(t, "GOFLAGS")
+	var stdout, stderr bytes.Buffer
+	r := p.runner(&config.Config{}, &stdout, &stderr)
+	r.Root, r.NoTree = cwd, true
+	err := r.Exec(context.Background(), cwd, []string{"go", "test", "-count=1", "./..."}, true, false)
+	if err != nil {
+		t.Fatalf("exec: %v\n%s", err, stderr.String())
+	}
+	if got := p.sent(t); !strings.Contains(got, "go test -count=1 ./...") || p.admitted != 1 {
+		t.Fatalf("sent %q, admitted %d; want host run and local repeat\n%s", got, p.admitted, stderr.String())
+	}
+	if data, err := os.ReadFile(filepath.Join(cwd, "output.txt")); err != nil || string(data) != "run\nrun\n" {
+		t.Fatalf("local repeat output = %q, %v\n%s", data, err, stderr.String())
+	}
+}
