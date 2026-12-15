@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -493,6 +494,10 @@ func (r *Runner) hostWroteKey(s config.Step, t *config.Task) string {
 }
 
 func (r *Runner) hostWroteMemoryKey(step config.Step, task string) string {
+	return r.hostWroteMemoryKeyForProject(step, task, r.hostWroteMemoryProject())
+}
+
+func (r *Runner) hostWroteMemoryKeyForProject(step config.Step, task, project string) string {
 	var identity []byte
 	switch {
 	case step.Shell != "":
@@ -511,10 +516,40 @@ func (r *Runner) hostWroteMemoryKey(step config.Step, task string) string {
 		identity = append([]byte("source\x00"), step.Source...)
 	}
 	sum := sha256.Sum256(identity)
-	return r.project() + "\x00" + task + "\x00sha256:" + hex.EncodeToString(sum[:])
+	return project + "\x00" + task + "\x00sha256:" + hex.EncodeToString(sum[:])
 }
 
 func (r *Runner) stepTextHostWroteMemoryKey(step config.Step, task string) string {
+	source := step.Source
+	if source == "" {
+		source = strings.Join(step.Argv, " ")
+	}
+	key := r.hostWroteMemoryProject() + "\x00" + stats.StepText(source)
+	if task != "" {
+		key = r.hostWroteMemoryProject() + "\x00" + task + "\x00" + stats.StepText(source)
+	}
+	return key
+}
+
+// hostWroteMemoryProject names the repository shared by its worktrees. A
+// clean-clone snapshot records the source repository separately from the
+// temporary clone's Repo. Outside a Git repository, retain the project path.
+func (r *Runner) hostWroteMemoryProject() string {
+	if r.snapshotRepo != "" {
+		return r.snapshotRepo
+	}
+	if r.Repo != nil && r.Repo.CommonDir != "" {
+		return r.Repo.CommonDir
+	}
+	if repo, err := gitx.Open(r.Root); err == nil && repo.CommonDir != "" {
+		return repo.CommonDir
+	}
+	return r.project()
+}
+
+// pathStepTextHostWroteMemoryKey builds the path-based key used by existing
+// stats records from before host-write memory was shared across worktrees.
+func (r *Runner) pathStepTextHostWroteMemoryKey(step config.Step, task string) string {
 	source := step.Source
 	if source == "" {
 		source = strings.Join(step.Argv, " ")
@@ -524,6 +559,10 @@ func (r *Runner) stepTextHostWroteMemoryKey(step config.Step, task string) strin
 		key = r.project() + "\x00" + task + "\x00" + stats.StepText(source)
 	}
 	return key
+}
+
+func (r *Runner) pathHostWroteMemoryKey(step config.Step, task string) string {
+	return r.hostWroteMemoryKeyForProject(step, task, r.project())
 }
 
 func (r *Runner) hostWroteTaskName(task *config.Task) string {
@@ -554,13 +593,21 @@ func (r *Runner) hostWroteBefore(s config.Step, t *config.Task) string {
 	if why := r.hostWroteMemory[key]; why != "" {
 		return why
 	}
-	legacy := r.stepTextHostWroteMemoryKey(s, r.hostWroteTaskName(t))
-	if why := r.hostWroteMemory[legacy]; why != "" {
+	task := r.hostWroteTaskName(t)
+	pathHash := r.pathHostWroteMemoryKey(s, task)
+	if why := r.hostWroteMemory[pathHash]; why != "" {
+		return why
+	}
+	pathText := r.pathStepTextHostWroteMemoryKey(s, task)
+	if why := r.hostWroteMemory[pathText]; why != "" {
 		return why
 	}
 	why := r.hostGitMemory[key]
 	if why == "" {
-		why = r.hostGitMemory[legacy]
+		why = r.hostGitMemory[pathHash]
+	}
+	if why == "" {
+		why = r.hostGitMemory[pathText]
 	}
 	if why == "" {
 		return ""
@@ -618,12 +665,18 @@ func (r *Runner) loadHostWroteMemory() {
 			}
 			if strings.HasPrefix(rec.Here, WhyHostWrote) {
 				r.hostWroteMemory[key] = rec.Here
+				if rec.Project == r.project() && strings.HasPrefix(key, rec.Project+"\x00") {
+					r.hostWroteMemory[r.hostWroteMemoryProject()+strings.TrimPrefix(key, rec.Project)] = rec.Here
+				}
 			} else if rec.HostGitRule == hostGitRule && !rec.Time.IsZero() && time.Since(rec.Time) <= stats.Retention {
 				why := rec.Here
 				if !strings.HasPrefix(why, WhyHostGit) {
 					why = WhyHostGit + "retry used Git metadata"
 				}
 				r.hostGitMemory[key] = why
+				if rec.Project == r.project() && strings.HasPrefix(key, rec.Project+"\x00") {
+					r.hostGitMemory[r.hostWroteMemoryProject()+strings.TrimPrefix(key, rec.Project)] = why
+				}
 			}
 		}
 	}

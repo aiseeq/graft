@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -182,6 +183,83 @@ func TestExecHeavyHostGitMemorySelectsRunGit(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(data)); got != "run_git" || p.admitted != 0 {
 		t.Fatalf("commands=%q admissions=%d stderr=%q, want run_git/0", got, p.admitted, stderr.String())
+	}
+}
+
+func TestExecHeavyHostGitMemoryIsSharedByRepositoryWorktrees(t *testing.T) {
+	p := newPCFirst(t)
+	seedGitHEAD(t, p.root)
+	worktree := filepath.Join(t.TempDir(), "worktree")
+	cmd := exec.Command("git", "worktree", "add", "--detach", worktree, "HEAD")
+	cmd.Dir = p.root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v\n%s", err, out)
+	}
+	setPCFirstRunGit(t, p)
+	step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "sh -c echo clean"}
+	repo, err := gitx.Open(p.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := p.runner(&config.Config{}, io.Discard, io.Discard)
+	first.Repo = repo
+	seedPrices(t, p.root, []stats.Record{{
+		Kind: stats.KindStep, Task: ExecTask, Step: step.Source, Project: p.root,
+		Here: WhyHostGit + "status", HostGitRule: hostGitRule,
+		HostWroteKey: first.hostWroteMemoryKey(step, ""), Time: time.Now(),
+	}})
+	var stderr bytes.Buffer
+	second := p.runner(&config.Config{}, io.Discard, &stderr)
+	second.Root = worktree
+	second.Repo, err = gitx.Open(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Exec(context.Background(), worktree, step.Argv, true, false); err != nil {
+		t.Fatalf("second worktree exec: %v\n%s", err, stderr.String())
+	}
+	if got := strings.TrimSpace(readTestFile(t, filepath.Join(filepath.Dir(p.snapshotRun), "commands"))); got != "run_git" {
+		t.Fatalf("same repository worktree used %q; want run_git", got)
+	}
+
+	sharedCache := os.Getenv("XDG_CACHE_HOME")
+	other := newPCFirst(t)
+	t.Setenv("XDG_CACHE_HOME", sharedCache)
+	seedGitHEAD(t, other.root)
+	otherMarkers := setPCFirstRunGit(t, other)
+	otherRunner := other.runner(&config.Config{}, io.Discard, io.Discard)
+	otherRunner.Repo, err = gitx.Open(other.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := otherRunner.Exec(context.Background(), other.root, step.Argv, true, false); err != nil {
+		t.Fatalf("other repository exec: %v", err)
+	}
+	if got := strings.TrimSpace(readTestFile(t, otherMarkers)); got != "run" {
+		t.Fatalf("independent repository used %q; want run", got)
+	}
+}
+
+func TestHostWroteMemoryReadsLegacyTreeKey(t *testing.T) {
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	var err error
+	r.Repo, err = gitx.Open(p.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "sh -c echo clean"}
+	seedPrices(t, p.root, []stats.Record{{
+		Kind: stats.KindStep, Task: ExecTask, Step: step.Source, Project: p.root,
+		Here: WhyHostWrote + "legacy.out", HostWroteKey: r.pathHostWroteMemoryKey(step, ""),
+	}})
+	reader := p.runner(&config.Config{}, io.Discard, io.Discard)
+	reader.Repo, err = gitx.Open(p.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reader.hostWroteBefore(step, nil); got != WhyHostWrote+"legacy.out" {
+		t.Fatalf("legacy tree key reason = %q, want old reason", got)
 	}
 }
 

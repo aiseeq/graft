@@ -651,9 +651,9 @@ as a path component, and for steps previously remembered as needing Git on
 the host. Thus `digit`, `glint`, `gitleaks` and `.github` do not select it.
 Other steps keep using `run`. If a fresh step uses Git in a way the text scan
 did not find, graft retries that step once with `run_git` and remembers the
-result. If that retry cannot reach the host, graft runs the step here. A step
-that writes in the tree or `.git` runs here with either command. `run_git`
-cannot be combined with `git: true`.
+result for all worktrees of the repository. If that retry cannot reach the host,
+graft runs the step here. Steps that write in the tree or `.git` run here with
+either command. `run_git` cannot be combined with `git: true`.
 
 Set `remote_heavy.git: true` when `run` carries the tree's Git metadata.
 For example, if the project's transfer script accepts a flag to include
