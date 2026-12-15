@@ -595,7 +595,7 @@ func (t *Task) validateConfirm(where string) error {
 	if t.Confirm != "" && t.Confirm != "sudo" {
 		return fmt.Errorf("%s.confirm: only sudo is supported, got %q", where, t.Confirm)
 	}
-	if t.Confirm != "" && t.Cache != nil {
+	if t.Confirm != "" && t.Cache.CanSkip() {
 		return fmt.Errorf("%s: confirm cannot be combined with cache: cache hits skip the task and cache commands run before confirmation", where)
 	}
 	return nil

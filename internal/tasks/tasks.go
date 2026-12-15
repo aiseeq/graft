@@ -172,9 +172,9 @@ type Runner struct {
 	// Top names, in the stats, the command the tasks run under (commit,
 	// gate, deploy); empty names the outermost task instead.
 	Top string
-	// GraftVersion is this graft's version, part of every cache key.
+	// GraftVersion is this graft's version, part of ordinary task cache keys.
 	GraftVersion string
-	// NoCache runs the tasks with cache as if they had none.
+	// NoCache bypasses hits. Real checks still record their results.
 	NoCache bool
 	// LocalOnly keeps heavy tasks on this machine, including their deps.
 	LocalOnly bool
@@ -319,6 +319,8 @@ type gateStepCosts struct {
 
 // frame is a running task as the stats see it.
 type frame struct {
+	stack   *stackHold
+	check   *checkRun
 	task    string
 	gateKey string
 	// hostWroteKey is the unfilled source key for the running step.
@@ -1119,6 +1121,9 @@ func lastFloats(values []float64, n int) []float64 {
 }
 
 func (r *Runner) gateStepPlacement(s config.Step, t *config.Task, taskName string, builtin bool) (bool, string, error) {
+	if r.Config.StackTask(taskName) || r.Config.StackBuild(taskName) {
+		return false, stackHere, nil
+	}
 	if builtin {
 		why, err := r.stayHere(t, r.taskDir(t), true)
 		if err != nil || why != "" {
@@ -1851,13 +1856,17 @@ func (r *Runner) gateCostStepText(step config.Step, task *config.Task) string {
 // recordForFrame centralizes the fields shared by every task, step, and cache
 // record so profile metadata is present consistently.
 func (r *Runner) recordForFrame(kind string, f *frame) stats.Record {
-	record := stats.Record{Kind: kind, Task: f.task, Profile: r.profile(f), PastLoad: r.pastLoad()}
+	return stats.Record{Kind: kind, Task: f.task, Profile: r.profile(f), PastLoad: r.pastLoad(), Repo: r.recordRepo()}
+}
+
+func (r *Runner) recordRepo() string {
 	if r.snapshotHead != "" && r.snapshotRepo != "" {
-		record.Repo = r.snapshotRepo
-	} else if r.Repo != nil {
-		record.Repo = r.Repo.CommonDir
+		return r.snapshotRepo
 	}
-	return record
+	if r.Repo != nil {
+		return r.Repo.CommonDir
+	}
+	return ""
 }
 
 // profile is the kind of a run the admission of heavy tasks knows it by:
@@ -2634,10 +2643,11 @@ type heavyGraphMiss struct {
 }
 
 type heavyGraphWalker struct {
-	runner *Runner
-	ctx    context.Context
-	seen   map[string]bool
-	misses []heavyGraphMiss
+	noCache bool // the suggested --no-cache command must be admissible too
+	runner  *Runner
+	ctx     context.Context
+	seen    map[string]bool
+	misses  []heavyGraphMiss
 }
 
 func (w *heavyGraphWalker) visit(name string) {
@@ -2649,9 +2659,13 @@ func (w *heavyGraphWalker) visit(name string) {
 	if t == nil {
 		return
 	}
-	hit, cacheErr := w.runner.cacheProbe(w.ctx, name, nil, t)
-	if cacheErr == nil && hit {
-		return
+	var cacheErr error
+	if !w.noCache {
+		var hit bool
+		hit, cacheErr = w.runner.cacheProbe(w.ctx, name, nil, t)
+		if cacheErr == nil && hit {
+			return
+		}
 	}
 	w.visitTaskRefs(t)
 	heavy, historyErr := w.heavyByMarkOrHistory(name, t)
@@ -2662,7 +2676,7 @@ func (w *heavyGraphWalker) visit(name string) {
 	if !heavy {
 		return
 	}
-	unskippable := w.runner.NoCache || t.Cache == nil || cacheErr != nil || hasInstallInGraph(w.runner.Config, name)
+	unskippable := w.noCache || w.runner.NoCache || !t.Cache.CanSkip() || w.runner.Config.StackBuild(name) || cacheErr != nil || hasInstallInGraph(w.runner.Config, name)
 	w.misses = append(w.misses, heavyGraphMiss{name: name, unskippable: unskippable})
 }
 
@@ -2886,6 +2900,10 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	if r.done[name] {
 		return nil
 	}
+	request, err := r.stackRequest(name)
+	if err != nil {
+		return err
+	}
 	t := r.task(name)
 	key, hit, cacheErr := r.taskCache(ctx, name, args, t)
 	if cacheErr != nil {
@@ -2910,10 +2928,16 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 	}
 	f := r.begin(ctx, name)
 	r.recordRushEntry(f, spans)
+	var releaseStack func() error
 	defer func() {
 		use := r.end(f, err)
-		if err == nil && key != "" {
+		if f.check != nil {
+			r.finishCheck(ctx, f, args, use, err)
+		} else if !r.Config.RecordsRuns(name) && err == nil && key != "" {
 			r.keep(ctx, key, name, args, use)
+		}
+		if releaseStack != nil {
+			err = errors.Join(err, releaseStack())
 		}
 	}()
 	ctx, t, leaveSnapshot, err := r.prepareTaskRun(ctx, name, t)
@@ -2946,6 +2970,15 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		if err := r.Confirm(ctx, name, false); err != nil {
 			return err
 		}
+	}
+	if request != nil {
+		releaseStack, err = r.takeStack(ctx, f, request)
+		if err != nil {
+			return err
+		}
+	}
+	if r.Config.RecordsRuns(name) || r.Config.StackTask(name) {
+		f.check = r.startCheck(ctx, name, args, key)
 	}
 	err = r.runTaskSteps(ctx, name, args, t)
 	// install signals a retry only outside a clone, so snapshotHead is empty
@@ -3025,7 +3058,7 @@ func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *c
 		}
 		return "", false, nil
 	}
-	if t.Cache == nil || r.NoCache {
+	if !t.Cache.CanSkip() || r.NoCache || r.Config.StackBuild(name) {
 		return "", false, nil
 	}
 	key, hit, err := r.cached(ctx, name, args)
@@ -4458,7 +4491,13 @@ func goTestOverlay(words, env []string, dir string) ([]overlayFile, bool, error)
 
 // recordTests writes the package runs of a tests step to the tests file.
 func (r *Runner) recordTests(runs []stats.PackageRun, tree, runner string, use stats.Usage) {
-	if r.Stats == nil || len(r.frames) == 0 {
+	if len(r.frames) == 0 {
+		return
+	}
+	if check := r.frames[len(r.frames)-1].check; check != nil {
+		check.report(runner, runs)
+	}
+	if r.Stats == nil {
 		return
 	}
 	for i := range runs {

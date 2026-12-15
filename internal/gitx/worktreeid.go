@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,42 +23,73 @@ func (r *Repo) WorkTreeID() (string, error) {
 
 // ContentID is WorkTreeID with the paths exclude takes left out.
 func (r *Repo) ContentID(exclude func(path string) bool) (string, error) {
-	hasHead, err := r.HasHead()
+	tree, err := r.Content()
 	if err != nil {
 		return "", err
 	}
-	entries, err := r.headEntries(hasHead)
-	if err != nil {
-		return "", err
+	return tree.ID(exclude), nil
+}
+
+// Content is one reading of the work tree. Multiple keys made from this
+// snapshot see the same files and hash changed files just once.
+type Content struct {
+	entries map[string]string
+	paths   []string
+	Dirty   bool
+	Head    string
+}
+
+func (r *Repo) Content() (*Content, error) {
+	// Resolve HEAD once. A concurrent commit must not put the list of
+	// unchanged files and the diff on two different revisions.
+	head, err := r.Git("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil && ExitCode(err) != 1 {
+		return nil, err
 	}
-	changed, err := r.changedPaths(hasHead)
+	head = strings.TrimSpace(head)
+	entries, err := r.headEntries(head)
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+	changed, err := r.changedPaths(head)
+	if err != nil {
+		return nil, err
 	}
 	if err := r.hashChanged(entries, changed); err != nil {
-		return "", err
+		return nil, err
 	}
-	paths := make([]string, 0, len(entries))
-	for p := range entries {
-		if exclude == nil || !exclude(p) {
-			paths = append(paths, p)
+	return &Content{entries: entries, paths: slices.Sorted(maps.Keys(entries)), Dirty: len(changed) > 0, Head: head}, nil
+}
+
+// RegularFiles yields the repository paths of files in the snapshot,
+// excluding symbolic links and submodules.
+func (tree *Content) RegularFiles() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, p := range tree.paths {
+			if strings.HasPrefix(tree.entries[p], "100") && !yield(p) {
+				return
+			}
 		}
 	}
-	slices.Sort(paths)
+}
+
+func (tree *Content) ID(exclude func(path string) bool) string {
 	h := sha256.New()
-	for _, p := range paths {
-		fmt.Fprintf(h, "%s\x00%s\n", p, entries[p])
+	for _, p := range tree.paths {
+		if exclude == nil || !exclude(p) {
+			fmt.Fprintf(h, "%s\x00%s\n", p, tree.entries[p])
+		}
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // headEntries are the files of HEAD, path to "mode object".
-func (r *Repo) headEntries(hasHead bool) (map[string]string, error) {
+func (r *Repo) headEntries(head string) (map[string]string, error) {
 	entries := map[string]string{}
-	if !hasHead {
+	if head == "" {
 		return entries, nil
 	}
-	out, err := r.Git("ls-tree", "-r", "-z", "--full-tree", "HEAD")
+	out, err := r.Git("ls-tree", "-r", "-z", "--full-tree", head)
 	if err != nil {
 		return nil, err
 	}
@@ -76,9 +109,9 @@ func (r *Repo) headEntries(hasHead bool) (map[string]string, error) {
 
 // changedPaths are the files that differ from HEAD (all tracked files
 // before the first commit) and the untracked files that are not ignored.
-func (r *Repo) changedPaths(hasHead bool) ([]string, error) {
-	tracked := []string{"diff", "HEAD", "--name-only", "-z", "--no-renames", "--no-ext-diff"}
-	if !hasHead {
+func (r *Repo) changedPaths(head string) ([]string, error) {
+	tracked := []string{"diff", head, "--name-only", "-z", "--no-renames", "--no-ext-diff"}
+	if head == "" {
 		tracked = []string{"ls-files", "-z"}
 	}
 	var paths []string

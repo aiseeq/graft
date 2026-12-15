@@ -195,7 +195,7 @@ func (t *Ticket) Acquire(ctx context.Context, timeout time.Duration, log io.Writ
 	t.stateMu.Lock()
 	name := t.name
 	t.stateMu.Unlock()
-	return waitFIFO(ctx, t.path, timeout, name, t.holder, log, t.report.waits, quiet)
+	return waitFIFO(ctx, t.path, Exclusive, timeout, name, t.holder, log, t.report.waits, quiet)
 }
 
 // TryAcquire takes the lock without waiting when the ticket heads the queue
@@ -204,7 +204,7 @@ func (t *Ticket) TryAcquire(ctx context.Context) (lk *Lock, ok bool, err error) 
 	t.stateMu.Lock()
 	name := t.name
 	t.stateMu.Unlock()
-	return tryAcquireFIFOHead(ctx, t.path, name, t.holder, t.report)
+	return tryAcquireFIFOHead(ctx, t.path, name, t.holder, Exclusive, t.report)
 }
 
 // Head reports whether the ticket heads the queue, read under the queue

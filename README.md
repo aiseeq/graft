@@ -1019,6 +1019,7 @@ when the task ends and is not carried to another deploy.
 | `graft version bump [--minor\|--major]` | raise the version in the version file and its synced files without committing, for a script that folds the bump into its own commit or `graft amend`; `graft commit` raises it again, so a merged work branch is released with `graft release --minor` |
 | `graft version --describe` | the build identity for stamping binaries: `v1.4.0-3-gabc1234[-dirty]`, `1.4.0[-dirty]` in mode `file`, `v0.0.0-<commits>-g<hash>` without a tag |
 | `graft init` | install the hooks and set `core.hooksPath`, create the `.env` file from `dotenv_template` when it is missing, install pinned tools that fail their check; safe to repeat |
+| `graft verify [--full]` | show the latest run of each task in `verify.full` on matching inputs, where and when it ran, and the commands still needed. `--full` asks for full runs on the exact tree. Neither form starts tests or changes the task cache |
 | `graft check [--secrets \| --ignored-sources]` | check staged content and new ignore rules; `--secrets` scans secrets alone, `--ignored-sources` audits all ignored sources. Both work without `.graft.yaml` and use its settings when present |
 | `graft leaks <revision>…` | scan commits, including merge resolutions and messages (Git 2.36 or newer for merges), for the private names and terms of the user config (`leaks`) |
 | `graft gate` | run the gate commands (`go vet ./...` in every Go module first, see `go_vet`, then `go fix -diff ./...` with `go_fix`, `staticcheck` SA checks on changed lines with `staticcheck`, then `gofmt -l` with `go_fmt`) |
@@ -1533,6 +1534,79 @@ paths are relative to the repository root and use forward slashes.
 Exception paths are globs: `*` and `?` stay within one directory, `**` spans
 directories.
 
+### Checking tasks and run records
+
+Declare the checks that together test the project in `verify.full`.
+`graft check` names tasks with a `tests` report missing from both
+`verify.full` and `verify.subsets`. List a smoke test that runs part of a
+larger suite in `subsets`. These settings only record and report results.
+Deploys and the gate have no new prerequisites.
+
+```yaml
+verify:
+  full: [unit, e2e]
+  subsets: [smoke]
+  all: [go.mod, go.sum, 'common/**']
+  none: ['docs/**', '**/*.md']
+  stack:
+    id: [sh, scripts/stack-label.sh]
+    check: [sh, scripts/stack-check.sh]
+    build: [stack-up]
+    tasks: [e2e]
+
+tasks:
+  unit:
+    cache: {paths: ['api/**']}
+    tests: go
+    run: [[go, test, -json, ./api/..., '{args}']]
+  smoke:
+    tests: go
+    run: [[go, test, -json, -short, ./api/...]]
+  stack-up:
+    run: [[sh, scripts/stack-up.sh]]
+  e2e:
+    cache: {paths: ['api/**', 'web/**', 'e2e/**'], skip: false}
+    run: [[sh, scripts/e2e.sh]]
+```
+
+For each task in `full`, the key covers its `cache.paths`, including the
+paths of dependencies and inner tasks, plus `verify.all`. A file outside
+every declared set of paths belongs to every check unless it matches
+`verify.none`. For these tasks `verify.none` replaces `cache_exclude` and
+only affects unclaimed files. This catches a new directory as soon as
+someone adds a file to it. A task without paths reads the whole tree and
+claims no paths for other checks. The key includes the `verify` section and the stack label
+when applicable. It stays the same across graft upgrades and inside the
+gate regardless of the gate base or commit message.
+
+`cache.skip` defaults to true. Set it to false to keep the task's records
+and always run its steps. A task in `full` without `cache` also runs every
+time. Each real run, even with `--no-cache`, keeps its result for 30 days
+in the task cache shared by worktrees. Cached tasks with `tests` also keep
+these records. A cache hit adds no run. A newer failure supersedes a pass
+on the same key. Arguments make a run partial.
+
+`graft verify` shows which checks passed on the current inputs.
+`graft verify --full` also requires matching content of the entire tree,
+including uncommitted files and changes under `verify.none`, with the
+project version masked. It lists `--no-cache` commands for missing runs.
+A full run takes no arguments and covers at least 80% of the median
+package and test counts of the last nine full passes, discounting removed
+tests. The report names failed, skipped and flaky tests. A retry within
+a run that hid a failure counts against that run in `--full`. A fresh
+full pass supersedes the failure. Missing runs are informational.
+A project with a task called `verify` keeps its shortcut until it adds
+this section. Use `graft run verify` to keep calling the task afterwards.
+
+`stack.tasks` requires both commands. `stack.id` prints the label of the
+tree inputs used to build the running stack. `stack.check` exits with
+zero only when those inputs match this tree. Checks run before and after
+testing. A mismatch permits debugging but leaves no record. Shared test
+locks and exclusive rebuilds in `stack.build` take turns in FIFO order
+across worktrees. The lock covers the task's own steps after admission
+and dependencies. To rebuild first, put `stack-up` in `deps`. Calling
+`graft stack-up` inside a test step would wait for its parent and is refused.
+
 ## Tasks
 
 Tasks replace Makefile targets. `graft smoke` runs the task `smoke` (a task
@@ -1858,7 +1932,8 @@ dotenv_sets:                   # key lists several tasks and services share
   either.
 - `cache: tree` skips a task that already passed on the same inputs, its
   deps and inner tasks with it: `graft: lint: passed on this tree
-  2026-10-16 10:12, skipped`. The key covers the work tree by content (every
+  2026-10-16 10:12, skipped`. For tasks outside `verify.full`, the key
+  covers the work tree by content (every
   file `git add -A` would commit; a rebase or a commit of the same changes
   keeps it), less `cache_exclude` and the version file graft commit bumps;
   a sync file the tree holds counts with every version field it keeps
@@ -1887,7 +1962,8 @@ dotenv_sets:                   # key lists several tasks and services share
   outside those paths, such as source files, includes or a linter config in the
   tree, or a change to that file will not rerun the task.
 
-  Only passes are kept, under `<user cache dir>/graft/passed`, for 30 days,
+  Outside the [run records](#checking-tasks-and-run-records) above,
+  only passes are kept, under `<user cache dir>/graft/passed`, for 30 days,
   shared by every worktree and clone of the machine: one that holds the same
   content skips what another one passed. A pass is not kept when the tree
   or an input changed while the task ran. A command of `commands` that fails

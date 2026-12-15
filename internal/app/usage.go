@@ -143,7 +143,7 @@ func (a *App) ProjectHelp(cfg *config.Config) error {
 func tasksWithUnskippableHeavyDep(cfg *config.Config) []string {
 	var names []string
 	for _, name := range slices.Sorted(maps.Keys(cfg.Tasks)) {
-		if cfg.Tasks[name] == nil || cfg.Tasks[name].Heavy || cfg.Tasks[name].Cache != nil && !taskGraphInstalls(cfg, name, map[string]bool{}) {
+		if cfg.Tasks[name] == nil || cfg.Tasks[name].Heavy || cfg.Tasks[name].Cache.CanSkip() && !taskGraphInstalls(cfg, name, map[string]bool{}) {
 			continue
 		}
 		seen := map[string]bool{name: true}
@@ -163,11 +163,11 @@ func tasksWithUnskippableHeavyDep(cfg *config.Config) []string {
 					continue
 				}
 				installs := taskGraphInstalls(cfg, depName, map[string]bool{})
-				if dep.Heavy && (dep.Cache == nil || installs) {
+				if dep.Heavy && (!dep.Cache.CanSkip() || installs) {
 					return true
 				}
 				// A cached intermediate can skip its whole subtree on a hit.
-				if dep.Cache != nil && !installs {
+				if dep.Cache.CanSkip() && !installs {
 					continue
 				}
 				if walk(depName) {

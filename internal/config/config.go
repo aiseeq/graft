@@ -91,7 +91,8 @@ type Config struct {
 	ReleaseNotes *ReleaseNotes `yaml:"release_notes"`
 	Release      *Release      `yaml:"release"`
 
-	Tasks map[string]*Task `yaml:"tasks"`
+	Tasks  map[string]*Task `yaml:"tasks"`
+	Verify *Verify          `yaml:"verify" json:",omitempty"`
 	// CacheExclude are globs left out of the tree a task cache keys on.
 	CacheExclude []string `yaml:"cache_exclude"`
 	cacheExclude []*regexp.Regexp
@@ -470,6 +471,7 @@ func (c *Config) validate() error {
 		c.validateTestDB,
 		c.validateTasks,
 		c.validateCache,
+		c.validateVerify,
 		c.validateServices,
 		c.validateTools,
 		c.validateWorktree,

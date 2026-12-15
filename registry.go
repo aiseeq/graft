@@ -61,6 +61,8 @@ func recordedFlags(a *app.App, name string) (*flag.FlagSet, error) {
 	switch name {
 	case "commit":
 		err = commitCmd(ctx, &copyApp, nil)
+	case "verify":
+		err = verifyCmd(ctx, &copyApp, nil)
 	case "gate":
 		err = gateCmd(ctx, &copyApp, nil)
 	case "release":
@@ -112,6 +114,7 @@ var registrySpecs = []registrySpec{
 	{path: "version", rest: "none", source: "version"},
 	{path: "version bump", rest: "none", source: "version bump"},
 	{path: "init", rest: "none", manual: "--global"},
+	{path: "verify", rest: "none", source: "verify"},
 	{path: "check", rest: "none", manual: "--secrets --ignored-sources"}, {path: "leaks", rest: "args", manual: "--all"},
 	{path: "gate", rest: "none", source: "gate"}, {path: "hook", rest: "none"},
 	{path: "merge", rest: "args", manual: "--mode --no-deps --reason -m --past-load", values: "--mode --reason -m --past-load"},

@@ -1,6 +1,6 @@
 // Package taskcache keeps the tasks that passed, by the key of everything
 // their result depends on, so a task need not run again on the same inputs.
-// Only successes are kept: a failure always runs again.
+// Checking tasks keep failures too. A failure always runs again.
 package taskcache
 
 import (
@@ -36,9 +36,9 @@ func ChangedParts(previous, current map[string]string) []string {
 	return changed
 }
 
-// Entry is a pass: where and when the task passed and what that run cost,
-// which a skip saves.
+// Entry holds the result and cost of a run. Older passes have no Record.
 type Entry struct {
+	*Record
 	Project string    `json:"project"`
 	Task    string    `json:"task"`
 	Time    time.Time `json:"time"`
@@ -106,10 +106,13 @@ func lastName(project, task string) string {
 	return "last-" + hex.EncodeToString(h[:]) + ".json"
 }
 
-// Store keeps the pass of key and removes the passes older than keep.
+// Store replaces a regular pass or appends a run, then prunes old entries.
 func Store(dir, key string, e Entry) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("the task cache: %w", err)
+	}
+	if e.Record != nil {
+		e.Key = key
 	}
 	data, err := json.Marshal(e)
 	if err != nil {
@@ -124,10 +127,22 @@ func Store(dir, key string, e Entry) error {
 		os.Remove(tmp.Name())
 		return err
 	}
-	if err := os.Rename(tmp.Name(), filepath.Join(dir, key+".json")); err != nil {
+	name := key + ".json"
+	if e.Record != nil {
+		name = runName(e, tmp.Name())
+	}
+	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
 		return fmt.Errorf("the pass of %s: %w", key, err)
 	}
-	if len(e.Parts) > 0 {
+	if len(e.Parts) > 0 && (e.Record == nil || e.Result == "pass") {
+		if e.Record != nil {
+			// Only the key parts of a pass are needed to explain the next miss.
+			e.Record = nil
+			data, err = json.Marshal(e)
+			if err != nil {
+				return err
+			}
+		}
 		if err := storeLast(dir, lastName(e.Project, e.Task), data); err != nil {
 			return fmt.Errorf("the last pass of %s: %w", e.Task, err)
 		}

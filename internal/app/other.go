@@ -1440,6 +1440,7 @@ func (a *App) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	a.checkVerify(cfg)
 	if err := runChecks(ctx, repo, cfg, "", "HEAD", a.Stderr); err != nil {
 		return err
 	}

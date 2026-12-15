@@ -1,0 +1,147 @@
+package tasks
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/taskcache"
+)
+
+const stackHere = "the shared stack is on this machine"
+
+// checkRun belongs to the task frame. Only its own parsed reports count.
+type checkRun struct {
+	taskcache.Record
+	packages map[[2]string]bool
+}
+
+func (c *checkRun) report(runner string, runs []stats.PackageRun) {
+	for i := range runs {
+		pkg := &runs[i]
+		c.packages[[2]string{runner, pkg.Package}] = true
+		if pkg.Result == stats.ResultBuildFail || pkg.Result == stats.ResultFail {
+			c.Result = stats.ResultFail
+		}
+		for _, test := range pkg.Tests {
+			id := taskcache.Test{runner, pkg.Package, test.Name}
+			switch test.Result {
+			case stats.ResultSkip:
+				c.Skipped = append(c.Skipped, id)
+				continue
+			case stats.ResultFail:
+				c.Failed = append(c.Failed, id)
+				c.Result = stats.ResultFail
+			case stats.ResultFlaky:
+				c.Flaky = append(c.Flaky, id)
+			case stats.ResultPass:
+				c.Passed = append(c.Passed, id)
+			}
+			c.Tests++
+		}
+	}
+	c.Packages = len(c.packages)
+	c.SkipCount = len(c.Skipped)
+}
+
+func (r *Runner) startCheck(ctx context.Context, name string, args []string, prior string) *checkRun {
+	stack, err := r.stackID(ctx, name)
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: %v. Running for debugging, this run will not count. %s\n", name, err, r.rebuildHint(ctx))
+		return nil
+	}
+	check, err := r.checkInputs(ctx, name, args, stack)
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: cannot record this run: %v\n", name, err)
+		return nil
+	}
+	if stack == "" && prior != "" && prior != check.Key {
+		fmt.Fprintf(r.Stderr, "graft: %s: inputs changed during dependencies, not recorded\n", name)
+		return nil
+	}
+	return check
+}
+
+func (r *Runner) checkInputs(ctx context.Context, name string, args []string, stack string) (*checkRun, error) {
+	tree, err := r.content()
+	if err != nil {
+		return nil, err
+	}
+	key, _, err := r.cacheKeyOn(ctx, name, args, tree, stack)
+	if err != nil {
+		return nil, err
+	}
+	whole, err := r.wholeTree(tree)
+	if err != nil {
+		return nil, err
+	}
+	rec := taskcache.Record{
+		Key: key, Content: whole, Stack: stack, Head: tree.Head, Dirty: tree.Dirty,
+		Args: slices.Clone(args), Run: os.Getenv(stats.EnvRun), Repo: r.recordRepo(), Result: stats.ResultPass,
+	}
+	return &checkRun{Record: rec, packages: map[[2]string]bool{}}, nil
+}
+
+func (r *Runner) finishCheck(ctx context.Context, f *frame, args []string, use stats.Usage, runErr error) {
+	c := f.check
+	if runErr != nil {
+		c.Result = stats.ResultFail
+	}
+	c.Host = r.hostOf(f)
+	if f.mixedLoadMachine && r.remoteHeavy != nil {
+		c.Host = "local + " + r.remoteHeavy.Host
+	} else if f.loadMachineSet {
+		c.Host = f.loadMachine
+	}
+	if c.Host == "" {
+		c.Host = "local"
+	}
+	if err := r.keepCheck(ctx, f.task, args, c, use); err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: %v\n", f.task, err)
+	}
+}
+
+func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *checkRun, use stats.Usage) error {
+	stack, err := r.stackID(ctx, name)
+	if err != nil || stack != c.Stack {
+		return fmt.Errorf("stack changed during the run; not recorded")
+	}
+	if !r.Config.RecordsRuns(name) {
+		return nil
+	}
+	tree, err := r.content()
+	if err != nil {
+		return err
+	}
+	key, parts, err := r.cacheKeyOn(ctx, name, args, tree, stack)
+	if err != nil {
+		return err
+	}
+	whole, err := r.wholeTree(tree)
+	if err != nil {
+		return err
+	}
+	if c.Key != key || c.Content != whole {
+		return fmt.Errorf("the tree or its inputs changed while it ran; not recorded")
+	}
+	dir, err := taskcache.Dir()
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		history, err := taskcache.FullPasses(dir, name, c.Repo, 9)
+		if err != nil {
+			return err
+		}
+		c.Full = r.fullRun(name, c, tree, history)
+		if c.Full {
+			c.Passed = nil
+		}
+	}
+	e := taskcache.Entry{Record: &c.Record, Task: name, Project: r.project(), Time: time.Now(), Parts: parts,
+		WallS: use.Wall.Seconds(), UserS: use.User.Seconds(), SysS: use.Sys.Seconds()}
+	return taskcache.Store(dir, key, e)
+}

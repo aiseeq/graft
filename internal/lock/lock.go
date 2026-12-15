@@ -116,7 +116,14 @@ func TryAcquire(path, holder string) (*Lock, error) {
 // a Ticket. It refuses when an ancestor holds the lock. Tickets are shared by
 // processes through live files next to the lock, and the tickets no process
 // holds are removed while inspecting the queue.
-func AcquireFIFO(ctx context.Context, path string, timeout time.Duration, holder string, log io.Writer) (lk *Lock, retErr error) {
+func AcquireFIFO(ctx context.Context, path string, timeout time.Duration, holder string, log io.Writer) (*Lock, error) {
+	return AcquireFIFOMode(ctx, path, Exclusive, timeout, holder, log)
+}
+
+// AcquireFIFOMode removes the ticket only after acquiring the file lock.
+// Consecutive readers can therefore share it, but once a writer heads the
+// queue no later reader can take the file lock until the writer releases it.
+func AcquireFIFOMode(ctx context.Context, path string, mode Mode, timeout time.Duration, holder string, log io.Writer) (lk *Lock, retErr error) {
 	ticket, err := JoinFIFOWithTimeout(ctx, path, holder, false, timeout, log)
 	if err != nil {
 		return nil, err
@@ -130,7 +137,7 @@ func AcquireFIFO(ctx context.Context, path string, timeout time.Duration, holder
 			}
 		}
 	}()
-	lk, _, err = ticket.Acquire(ctx, timeout, log, nil)
+	lk, _, err = waitFIFO(ctx, path, mode, timeout, ticket.name, holder, log, nil, nil)
 	return lk, err
 }
 
@@ -141,7 +148,7 @@ type FIFOWait struct {
 	Quiet  time.Duration
 }
 
-func waitFIFO(waitCtx context.Context, path string, timeout time.Duration, ticket, holder string, log io.Writer, waits *GuardWaits, quiet func() (bool, error)) (*Lock, FIFOWait, error) {
+func waitFIFO(waitCtx context.Context, path string, mode Mode, timeout time.Duration, ticket, holder string, log io.Writer, waits *GuardWaits, quiet func() (bool, error)) (*Lock, FIFOWait, error) {
 	var said string
 	var behind string
 	var waitedOn string
@@ -159,7 +166,7 @@ func waitFIFO(waitCtx context.Context, path string, timeout time.Duration, ticke
 		}
 		return FIFOWait{Behind: waitedOn, Quiet: waitedQuiet}
 	}
-	checkAncestor := ancestorWaitChecker(path, Exclusive, log)
+	checkAncestor := ancestorWaitChecker(path, mode, log)
 	if err := checkAncestor(); err != nil {
 		return nil, seen(), err
 	}
@@ -179,11 +186,11 @@ func waitFIFO(waitCtx context.Context, path string, timeout time.Duration, ticke
 			if ahead := queueAhead(queue, ticket); len(ahead) > 0 {
 				who = "queue ahead: " + strings.Join(ahead, "; ") + "; " + who
 			}
-			fmt.Fprintf(log, "graft: still waiting for the %s lock %s (%s), waited %s\n", Exclusive, filepath.Base(path), who, time.Since(waitStart).Round(time.Millisecond))
+			fmt.Fprintf(log, "graft: still waiting for the %s lock %s (%s), waited %s\n", mode, filepath.Base(path), who, time.Since(waitStart).Round(time.Millisecond))
 			nextMessage = time.Now().Add(interval)
 		}
 		if queue[0].path == ticket {
-			lk, acquired, err := tryAcquireFIFOHead(waitCtx, path, ticket, holder, report)
+			lk, acquired, err := tryAcquireFIFOHead(waitCtx, path, ticket, holder, mode, report)
 			if err != nil {
 				return nil, seen(), err
 			}
@@ -198,7 +205,7 @@ func waitFIFO(waitCtx context.Context, path string, timeout time.Duration, ticke
 			if waitedOn == "" {
 				lockWaitStart = time.Now()
 				waitedOn = Describe(path)
-				fmt.Fprintf(log, "graft: waiting for the %s lock %s (%s)\n", Exclusive, filepath.Base(path), describeWait(path))
+				fmt.Fprintf(log, "graft: waiting for the %s lock %s (%s)\n", mode, filepath.Base(path), describeWait(path))
 			}
 		}
 		said, behind = logQueueAhead(queue, ticket, filepath.Base(path), said, behind, log)
@@ -280,7 +287,7 @@ func queueAhead(queue []queueEntry, ticket string) []string {
 // tryAcquireFIFOHead checks the queue and lock together under the queue guard.
 // A busy lock leaves the ticket queued so a later priority ticket can move
 // ahead before any waiter acquires the lock.
-func tryAcquireFIFOHead(ctx context.Context, path, ticket, holder string, report queueWaitReporter) (*Lock, bool, error) {
+func tryAcquireFIFOHead(ctx context.Context, path, ticket, holder string, mode Mode, report queueWaitReporter) (*Lock, bool, error) {
 	guard, err := queueGuardWithReport(ctx, path, report)
 	if err != nil {
 		return nil, false, fmt.Errorf("checking the queue for %s: %w", path, err)
@@ -293,7 +300,11 @@ func tryAcquireFIFOHead(ctx context.Context, path, ticket, holder string, report
 		return nil, false, guard.Close()
 	}
 	fl := flock.New(path)
-	ok, err := fl.TryLock()
+	try := fl.TryLock
+	if mode == Shared {
+		try = fl.TryRLock
+	}
+	ok, err := try()
 	if err != nil {
 		return nil, false, errors.Join(fmt.Errorf("locking %s: %w", path, err), guard.Close())
 	}
@@ -304,7 +315,7 @@ func tryAcquireFIFOHead(ctx context.Context, path, ticket, holder string, report
 	if report.log != nil {
 		log = report.log
 	}
-	text := holderNote(holder, Exclusive, log)
+	text := holderNote(holder, mode, log)
 	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", text)
 	if err != nil {
 		return nil, false, errors.Join(fmt.Errorf("writing lock holder note: %w", err), fl.Unlock(), guard.Close())

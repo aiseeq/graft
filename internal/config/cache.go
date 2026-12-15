@@ -15,6 +15,9 @@ import (
 // changed: the work tree, its definition and these inputs from outside the
 // tree.
 type TaskCache struct {
+	// Skip defaults to true. Omit the default from the serialized task
+	// definition to preserve existing cache keys.
+	Skip *bool `yaml:"skip" json:",omitempty"`
 	// Paths are the files in the work tree the task depends on.
 	Paths []string `yaml:"paths"`
 	paths []*regexp.Regexp
@@ -28,6 +31,9 @@ type TaskCache struct {
 	Commands []Command `yaml:"commands"`
 }
 
+// CanSkip reports whether a cache hit may replace a run.
+func (c *TaskCache) CanSkip() bool { return c != nil && (c.Skip == nil || *c.Skip) }
+
 // CacheTree is the scalar form: the tree and the definition only.
 const CacheTree = "tree"
 
@@ -35,7 +41,7 @@ const CacheTree = "tree"
 func (c *TaskCache) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind == yaml.ScalarNode {
 		if node.Value != CacheTree {
-			return fmt.Errorf("cache: want %q or a map of paths, env, files and commands, got %q", CacheTree, node.Value)
+			return fmt.Errorf("cache: want %q or a map of paths, skip, env, files and commands, got %q", CacheTree, node.Value)
 		}
 		*c = TaskCache{}
 		return nil
@@ -62,13 +68,6 @@ func (c *Config) VersionFiles() []string {
 	return files
 }
 
-// CacheExcluded tells whether path is left out of the tree a task cache
-// keys on: cache_exclude and the version files, which graft commit changes
-// itself.
-func (c *Config) CacheExcluded(path string) bool {
-	return slices.Contains(c.VersionFiles(), path) || c.CacheExcludeMatches(path)
-}
-
 // CacheExcludeMatches tells whether cache_exclude names path.
 func (c *Config) CacheExcludeMatches(path string) bool {
 	return slices.ContainsFunc(c.cacheExclude, func(re *regexp.Regexp) bool { return re.MatchString(path) })
@@ -89,7 +88,7 @@ func (c *Config) validateCache() error {
 		}
 		// Tasks that reach an install step always run the gate and bypass the
 		// task cache, so cache side effects cannot be skipped by a hit.
-		if !c.graphHasInstall(name, map[string]bool{}) {
+		if t.Cache.CanSkip() && !c.graphHasInstall(name, map[string]bool{}) {
 			if effect := c.sideEffect(name, map[string]bool{}); effect != "" {
 				return fmt.Errorf("tasks.%s.cache: %s; cache only checks that change nothing outside the work tree", name, effect)
 			}

@@ -13,6 +13,7 @@ import (
 )
 
 type ancestorIdentity struct {
+	mode    Mode
 	command string
 	pid     int
 	start   uint64
@@ -35,6 +36,13 @@ func heldByAncestor(path string) (string, error) {
 		return "", err
 	}
 	return holder.label(), nil
+}
+
+// AncestorMode identifies a lock inherited through a synchronous nested
+// command. It checks the live note against PID, start time and namespace.
+func AncestorMode(path string) (Mode, bool, error) {
+	h, ok, err := ancestorHolder(path)
+	return h.mode, ok, err
 }
 
 func ancestorHolder(path string) (ancestorIdentity, bool, error) {
@@ -130,7 +138,11 @@ func matchingAncestorHolder(holder string, parents map[int]ancestorProcessIdenti
 		return ancestorIdentity{}, nil
 	}
 	command, _, _ := strings.Cut(beforePID, " (")
-	return ancestorIdentity{command: command, pid: holderPID, start: holderStart, ns: holderNS}, nil
+	mode := Shared
+	if strings.HasSuffix(beforePID, " (write)") {
+		mode = Exclusive
+	}
+	return ancestorIdentity{mode: mode, command: command, pid: holderPID, start: holderStart, ns: holderNS}, nil
 }
 
 func (h ancestorIdentity) label() string {

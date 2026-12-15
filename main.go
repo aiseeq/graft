@@ -591,6 +591,16 @@ func dispatch(ctx context.Context, a *app.App, args []string) error {
 		return noArgs(a, cmd, rest, func() error { return a.Init(ctx) })
 	case "check":
 		return checkCmd(ctx, a, rest)
+	case "verify":
+		// Projects that already have a verify task keep their shortcut.
+		cfg, found, err := a.ProjectConfig()
+		if err != nil {
+			return err
+		}
+		if found && cfg.Verify == nil && cfg.Tasks["verify"] != nil {
+			return taskShortcut(ctx, a, cmd, rest)
+		}
+		return verifyCmd(ctx, a, rest)
 	case "leaks":
 		if len(rest) == 0 {
 			return usageOf("leaks", "")
@@ -1093,6 +1103,18 @@ func gocacheProbeCmd(ctx context.Context, a *app.App, args []string) error {
 		os.Exit(0)
 	}
 	return err
+}
+
+func verifyCmd(ctx context.Context, a *app.App, args []string) error {
+	fs := newFlags(a, "verify")
+	full := fs.Bool("full", false, "require full runs on the exact tree in this report")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return usageOf("verify", "")
+	}
+	return a.Verify(ctx, *full)
 }
 
 func checkCmd(ctx context.Context, a *app.App, args []string) error {

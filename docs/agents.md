@@ -7,6 +7,8 @@ and task descriptions decide which operations are available.
 
 Use `graft help` to see commands and the project's tasks and descriptions.
 Use `graft tasks` to list building blocks too. Read `.graft.yaml` for details.
+For projects with `verify.full`, use `graft verify` to see missing checks or
+`graft verify --full` to check full runs on the exact tree.
 Run `graft <task> -- args` to pass arguments to a task.
 Use `graft -C <directory> <task>` to select a directory before the command.
 If the project lacks a repeatable task, add one to `.graft.yaml` with a desc.

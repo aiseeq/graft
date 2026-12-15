@@ -19,6 +19,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
 	"github.com/aiseeq/graft/v2/internal/execx"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/proc"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/taskcache"
@@ -42,7 +43,7 @@ func (r *Runner) cached(ctx context.Context, name string, args []string) (key st
 	if err != nil {
 		return "", false, err
 	}
-	e, ok, err := taskcache.Lookup(dir, key)
+	e, ok, err := r.lookupPass(ctx, dir, name, key)
 	if err != nil {
 		return key, false, err
 	}
@@ -73,7 +74,7 @@ func (r *Runner) cached(ctx context.Context, name string, args []string) (key st
 // cacheProbe checks whether a task could be skipped without reporting or
 // recording a cache hit. Admission checks use it before the task starts.
 func (r *Runner) cacheProbe(ctx context.Context, name string, args []string, t *config.Task) (bool, error) {
-	if t == nil || t.Cache == nil || r.NoCache || hasInstallInGraph(r.Config, name) {
+	if t == nil || !t.Cache.CanSkip() || r.NoCache || r.Config.StackBuild(name) || hasInstallInGraph(r.Config, name) {
 		return false, nil
 	}
 	key, _, err := r.cacheKey(ctx, name, args)
@@ -84,7 +85,7 @@ func (r *Runner) cacheProbe(ctx context.Context, name string, args []string, t *
 	if err != nil {
 		return false, err
 	}
-	_, hit, err := taskcache.Lookup(dir, key)
+	_, hit, err := r.lookupPass(ctx, dir, name, key)
 	return hit, err
 }
 
@@ -111,35 +112,91 @@ func (r *Runner) keep(ctx context.Context, key, name string, args []string, use 
 	}
 }
 
-// cacheKey is the hash of everything the result of the task depends on: the
-// work tree without cache_exclude, the version file and normalised sync files,
-// the definition of the task with its deps and inner tasks, the values of
-// their env and .env keys, the commit message in the gate when they name its
-// file, the arguments, the cache inputs, and this graft. GRAFT_VERSION is left
-// out: it changes with every commit.
-func (r *Runner) cacheKey(ctx context.Context, name string, args []string) (string, map[string]string, error) {
-	hashes := map[string]hash.Hash{"tree": sha256.New(), "definition": sha256.New(), "inputs": sha256.New(), "graft": sha256.New()}
-	addTo := func(h hash.Hash, parts ...string) {
-		for _, p := range parts {
-			fmt.Fprintf(h, "%d:%s\n", len(p), p)
+func (r *Runner) lookupPass(ctx context.Context, dir, name, key string) (taskcache.Entry, bool, error) {
+	if r.Config.RecordsRuns(name) {
+		runs, err := taskcache.Runs(dir, name, key, 1)
+		if err != nil {
+			return taskcache.Entry{}, false, err
+		}
+		if len(runs) > 0 {
+			e := runs[0]
+			hit := e.Result == stats.ResultPass && (!r.Config.CheckingTask(name) || e.Full)
+			if hit && r.Config.StackTask(name) {
+				hit, err = r.stackHit(ctx, name, e.Stack)
+			}
+			return e, hit, err
 		}
 	}
+	return taskcache.Lookup(dir, key)
+}
+
+func (r *Runner) cacheKey(ctx context.Context, name string, args []string) (string, map[string]string, error) {
+	tree, err := r.content()
+	if err != nil {
+		return "", nil, err
+	}
+	var stack string
+	if r.Config.StackTask(name) {
+		stack, err = r.stackLabel(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	return r.cacheKeyOn(ctx, name, args, tree, stack)
+}
+
+func (r *Runner) content() (*gitx.Content, error) {
+	repo, err := r.repo()
+	if err != nil {
+		return nil, err
+	}
+	tree, err := repo.Content()
+	if err != nil {
+		return nil, fmt.Errorf("reading the work tree: %w", err)
+	}
+	return tree, nil
+}
+
+func addTo(h hash.Hash, parts ...string) {
+	for _, p := range parts {
+		fmt.Fprintf(h, "%d:%s\n", len(p), p)
+	}
+}
+
+// cacheKeyOn hashes the selected tree, task graph and declared inputs.
+// The gate's base and message belong to the gate, outside a check's key.
+func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tree *gitx.Content, stack string) (string, map[string]string, error) {
+	hashes := map[string]hash.Hash{"tree": sha256.New(), "definition": sha256.New(), "inputs": sha256.New(), "graft": sha256.New()}
 	addDefinition := func(p ...string) { addTo(hashes["definition"], p...) }
 	addInputs := func(p ...string) { addTo(hashes["inputs"], p...) }
-	if r.GateBase != "" {
+	checking := r.Config.CheckingTask(name)
+	if !checking && r.GateBase != "" {
 		addInputs("gate base", r.GateBase)
 	}
-	addTo(hashes["graft"], "graft task cache 1", r.GraftVersion, runtime.GOOS, runtime.GOARCH, name)
+	if checking {
+		addTo(hashes["graft"], "graft check cache 1", runtime.GOOS, runtime.GOARCH, name)
+		v, err := json.Marshal(r.Config.Verify)
+		if err != nil {
+			return "", nil, err
+		}
+		addDefinition("verify", string(v))
+	} else {
+		addTo(hashes["graft"], "graft task cache 1", r.GraftVersion, runtime.GOOS, runtime.GOARCH, name)
+	}
+	if stack != "" {
+		addInputs("stack", stack)
+	}
 	addTo(hashes["inputs"], "args", fmt.Sprint(len(args)))
 	addInputs(args...)
-	if err := r.treeKey(name, func(p ...string) { addTo(hashes["tree"], p...) }); err != nil {
+	if err := r.treeKey(tree, name, func(p ...string) { addTo(hashes["tree"], p...) }); err != nil {
 		return "", nil, err
 	}
 	readsMessage := false
-	if err := r.keyDefinitions(addDefinition, addInputs, name, map[string]bool{}, &readsMessage); err != nil {
+	seen := map[string]bool{}
+	if err := r.keyDefinitions(addDefinition, addInputs, name, seen, &readsMessage); err != nil {
 		return "", nil, err
 	}
-	if path, ok := r.Extra[MessageFileEnv]; ok && readsMessage {
+	if path, ok := r.Extra[MessageFileEnv]; ok && readsMessage && !checking {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return "", nil, fmt.Errorf("the commit message for the cache key: %w", err)
@@ -148,6 +205,17 @@ func (r *Runner) cacheKey(ctx context.Context, name string, args []string) (stri
 	}
 	if err := r.keyInputs(ctx, addInputs, r.Config.Tasks[name].Cache); err != nil {
 		return "", nil, err
+	}
+	if checking {
+		for _, ref := range slices.Sorted(maps.Keys(seen)) {
+			if ref == name {
+				continue
+			}
+			addInputs("task inputs", ref)
+			if err := r.keyInputs(ctx, addInputs, r.Config.Tasks[ref].Cache); err != nil {
+				return "", nil, err
+			}
+		}
 	}
 	parts := make(map[string]string, len(hashes))
 	h := sha256.New()
@@ -260,25 +328,31 @@ func (r *Runner) keyInputs(ctx context.Context, add func(...string), c *config.T
 		}
 	}
 	for _, c := range c.Commands {
-		// A command that may not start here leaves the task uncached:
-		// starting it would only raise an SELinux alert.
-		if err := proc.RefusedCommand(r.Root, c.Argv[0]); err != nil {
-			return fmt.Errorf("cache.commands %s: %w", c.Source, err)
-		}
-		cmd, err := execx.CommandContext(ctx, execx.ShortGrace, c.Argv[0], c.Argv[1:]...)
+		out, err := r.inputCommand(ctx, "cache.commands", c)
 		if err != nil {
 			return err
-		}
-		cmd.Dir = r.Root
-		var stderr strings.Builder
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			return fmt.Errorf("cache.commands %s: %w: %s", c.Source, err, strings.TrimSpace(stderr.String()))
 		}
 		add("command", c.Source, string(out))
 	}
 	return nil
+}
+
+func (r *Runner) inputCommand(ctx context.Context, field string, c config.Command) ([]byte, error) {
+	if err := proc.RefusedCommand(r.Root, c.Argv[0]); err != nil {
+		return nil, fmt.Errorf("%s %s: %w", field, c.Source, err)
+	}
+	cmd, err := execx.CommandContext(ctx, execx.ShortGrace, c.Argv[0], c.Argv[1:]...)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Dir = r.Root
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w: %s", field, c.Source, err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
 }
 
 // inputPath is a cache.files entry made absolute: ~/ is the home directory,
@@ -299,30 +373,13 @@ func namesMessage(def []byte) bool {
 	return strings.Contains(string(def), MessageFileEnv)
 }
 
-// treeKey adds the work tree to a task's cache key: its content as git would
-// commit it, less cache_exclude, the version file and what the task's
-// cache.paths leave out, and every sync file the tree holds with its version
-// fields masked.
-func (r *Runner) treeKey(name string, add func(parts ...string)) error {
-	repo, err := r.repo()
-	if err != nil {
-		return err
-	}
-	paths := r.Config.CachePaths(name)
-	includePath := func(path string) bool {
-		if len(paths) == 0 {
-			return true
-		}
-		for _, re := range paths {
-			if re.MatchString(path) {
-				return true
-			}
-		}
-		return false
-	}
+// treeKey uses the existing version masking for the whole-tree identity
+// (empty name) and for the subset selected by the task.
+func (r *Runner) treeKey(content *gitx.Content, name string, add func(...string)) error {
+	includePath := r.Config.CacheIncludes(name)
 	var syncTargets []version.Target
 	for _, target := range version.Targets(r.Config.Version) {
-		if target.Path != r.Config.Version.File {
+		if name == "" || target.Path != r.Config.Version.File {
 			syncTargets = append(syncTargets, target)
 		}
 	}
@@ -333,21 +390,18 @@ func (r *Runner) treeKey(name string, add func(parts ...string)) error {
 	// A sync file the key's tree would hold counts below by its content
 	// less the version, which graft commit bumps.
 	syncInTree := map[string]bool{}
-	tree, err := repo.ContentID(func(path string) bool {
+	tree := content.ID(func(path string) bool {
 		if isSync[path] {
-			if !r.Config.CacheExcludeMatches(path) && includePath(path) {
+			if name == "" || includePath(path) {
 				syncInTree[path] = true
 			}
 			return true
 		}
-		if r.Config.CacheExcluded(path) {
+		if path == r.Config.Version.File {
 			return true
 		}
-		return !includePath(path)
+		return name != "" && !includePath(path)
 	})
-	if err != nil {
-		return fmt.Errorf("reading the work tree: %w", err)
-	}
 	add(tree)
 	// Several targets may share a file (package-lock.json keeps the version
 	// twice): every target masks the same buffer, as Write bumps it, and the
@@ -377,4 +431,12 @@ func (r *Runner) treeKey(name string, add func(parts ...string)) error {
 		add("version.sync", path, string(normalized[path]))
 	}
 	return nil
+}
+
+func (r *Runner) wholeTree(tree *gitx.Content) (string, error) {
+	h := sha256.New()
+	if err := r.treeKey(tree, "", func(p ...string) { addTo(h, p...) }); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

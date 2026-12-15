@@ -144,6 +144,9 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on this machine: %s\n", name, why)
 		return false, why, nil
 	}
+	if r.Config.StackTask(name) || r.Config.StackBuild(name) {
+		return stay(stackHere)
+	}
 	why, err := r.stayHere(t, dir, name != ExecTask)
 	if err != nil {
 		return false, "", err
