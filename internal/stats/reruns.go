@@ -95,3 +95,37 @@ func renderReruns(tw *tabwriter.Writer, rows []RerunRow, withProject bool) {
 		fmt.Fprintf(tw, "%s\t%d\t%d\n", r.Task, r.Runs, r.Failed)
 	}
 }
+
+// singleTests summarizes explicit reruns on an existing report row. This
+// keeps the same selection and repository grouping as the task table.
+type singleTests struct {
+	task     string
+	priority int
+	own      []float64
+}
+
+func (row *Row) addRerun(r *Record) {
+	if row.singles == nil {
+		row.singles = &singleTests{task: r.Task}
+	}
+	g := row.singles
+	g.own = append(g.own, max(0, r.WallS-r.WaitS))
+	if r.RerunPriority {
+		g.priority++
+	}
+}
+
+func renderSingleTests(tw *tabwriter.Writer, rows []Row) {
+	for i := range rows {
+		g := rows[i].singles
+		if g == nil {
+			continue
+		}
+		name := g.task
+		if rows[i].Project != "" {
+			name = rows[i].Project + " " + name
+		}
+		fmt.Fprintf(tw, "reruns of %s: %d (%d priority), own time median %.3fs, p90 %.3fs\n",
+			name, len(g.own), g.priority, Median(slices.Clone(g.own)), Percentile(g.own, 0.9))
+	}
+}

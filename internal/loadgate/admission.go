@@ -36,6 +36,7 @@ type admissionRecord struct {
 	DirtyLimitMB        *float64           `json:"dirty_limit_mb,omitempty"`
 	DiskFault           string             `json:"disk_fault,omitempty"`
 	Priority            bool               `json:"priority"`
+	Rerun               bool               `json:"rerun,omitempty"`
 	PastLoad            string             `json:"past_load,omitempty"`
 	Rush                string             `json:"rush,omitempty"`
 	RushProject         string             `json:"rush_project,omitempty"`
@@ -108,7 +109,7 @@ func (m *machine) appendAdmission(rec admissionRecord) {
 // start of the admission, the queue for load.lock included, for every verdict.
 func (m *machine) admissionRecord(priority bool) admissionRecord {
 	rec := admissionRecord{Time: time.Now(), PID: os.Getpid(), Run: os.Getenv(stats.EnvRun), Kind: strings.TrimSuffix(m.kind, "|split"),
-		WaitedS: max(0, time.Since(m.admissionStart).Seconds()), Priority: priority,
+		WaitedS: max(0, time.Since(m.admissionStart).Seconds()), Priority: priority, Rerun: m.rerun,
 		LA1: m.decision.LA1, Runnable: m.decision.Runnable, Limit: m.decision.Limit,
 		Unseen: m.decision.Unseen, LiveReserve: m.decision.LiveReserve,
 		Candidate: m.decision.Candidate, CandidateCapped: m.decision.CandidateCapped, ExitHatch: m.exitHatch, ExitHatchAfter: m.exitHatchAfter}

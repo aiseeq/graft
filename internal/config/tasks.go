@@ -185,9 +185,44 @@ type Task struct {
 	// TestsJest and TestsPlaywright read the JSON report the runner writes
 	// to the file in TestReportEnv.
 	Tests string `yaml:"tests"`
+	Rerun *Rerun `yaml:"rerun" json:",omitempty"`
 	// Cache skips the task while nothing it depends on changed since it
 	// passed; nil runs it every time.
 	Cache *TaskCache `yaml:"cache"`
+}
+
+// Rerun selects one failed test. Its task may be a dedicated test runner.
+type Rerun struct {
+	Task string   `yaml:"task"`
+	Args []string `yaml:"args"`
+}
+
+var rerunField = regexp.MustCompile(`\{[a-zA-Z_][a-zA-Z_0-9]*\}`)
+
+func (c *Config) validateRerun(where string, spec *Rerun) error {
+	target := c.Tasks[spec.Task]
+	if target == nil {
+		return fmt.Errorf("%s.rerun: unknown task %q", where, spec.Task)
+	}
+	if !target.TakesArgs() {
+		return fmt.Errorf("%s.rerun: task %s needs {args} in a step", where, spec.Task)
+	}
+	selectsTest := false
+	for _, arg := range spec.Args {
+		for _, field := range rerunField.FindAllString(arg, -1) {
+			switch field {
+			case "{test}", "{test_re}":
+				selectsTest = true
+			case "{package}":
+			default:
+				return fmt.Errorf("%s.rerun: unknown placeholder %s", where, field)
+			}
+		}
+	}
+	if !selectsTest {
+		return fmt.Errorf("%s.rerun.args: need {test} or {test_re} to select a test", where)
+	}
+	return nil
 }
 
 // Refs are the tasks t runs: its deps, then its inner tasks in step order.
@@ -682,6 +717,11 @@ func validateTaskMemoryHighMax(name, high, ceiling string) error {
 
 // validateTaskRefs checks the tasks and services a task names.
 func (c *Config) validateTaskRefs(where string, t *Task) error {
+	if t.Rerun != nil {
+		if err := c.validateRerun(where, t.Rerun); err != nil {
+			return err
+		}
+	}
 	refs := slices.Clone(t.Deps)
 	for _, s := range t.Run {
 		if s.Task != "" {

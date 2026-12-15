@@ -355,6 +355,20 @@ in the project's trees. The admission's `past_load` field reads
 `.graft.yaml past_load: REASON`; a `--past-load` on the command wins over the
 key. Remove the key when the instruction ends.
 
+A heavy [rerun of a failed test](#checking-tasks-and-run-records) can get
+the same priority automatically. Its task and arguments must match one
+of the first five single-test commands for the latest failure on this line
+of work. A clean record qualifies on identical tree content or when its
+HEAD is an ancestor of the current HEAD. A dirty record qualifies only
+in its own worktree. A broad filter such as `-run .` gets no such priority.
+One rerun at a time on this machine may use it. A second rerun joins the
+ordinary queue immediately. The priority lasts up to ten minutes from
+joining the queue. A running test continues after that, and a test still
+waiting continues in the ordinary queue. Reruns wait behind earlier
+priority tickets and observe the same quiet, disk and memory limits as
+`--past-load`. `graft locks` shows locally admitted reruns and their elapsed
+time. `graft stats` reports their count, priority count and time without waits.
+
 akit's rush mode (`busy --rush`, see akit) puts one project first until its
 ticket closes; graft reads it with no flag or key. A heavy run in a tree of
 that project (a linked work tree too, and a clean clone standing in for one)
@@ -1540,7 +1554,7 @@ directories.
 Declare the checks that together test the project in `verify.full`.
 `graft check` names tasks with a `tests` report missing from both
 `verify.full` and `verify.subsets`. List a smoke test that runs part of a
-larger suite in `subsets`. These settings only record and report results.
+larger suite in `subsets`. Use `graft verify` to see what still needs a run.
 Deploys and the gate have no new prerequisites.
 
 ```yaml
@@ -1567,7 +1581,9 @@ tasks:
     run: [[sh, scripts/stack-up.sh]]
   e2e:
     cache: {paths: ['api/**', 'web/**', 'e2e/**'], skip: false}
-    run: [[sh, scripts/e2e.sh]]
+    tests: playwright
+    rerun: {task: e2e, args: ['{package}', --grep, '{test}']}
+    run: [[sh, scripts/e2e.sh, '{args}']]
 ```
 
 For each task in `full`, the key covers its `cache.paths`, including the
@@ -1608,6 +1624,31 @@ still omits cache hits.
 The report names failed, skipped and flaky tests. A retry within
 a run that hid a failure counts against that run in `--full`. A fresh
 full pass supersedes the failure. Missing runs are informational.
+
+After a failure on your line of work, `graft verify` lists the failed
+tests first, up to five distinct commands per task, with a count of the
+rest. Next come the whole failed tasks, then the other missing checks.
+For example, after fixing a login test you might see
+
+```text
+  1. graft e2e -- e2e/login.spec.ts --grep 'wrong code keeps status'
+  2. graft e2e
+  3. graft web-unit
+```
+
+If the first command passes on the current whole tree, the next report
+says `passed alone` and asks for the whole task. Only that task can prove
+its check. A test that now skips gets a `was failing, now skipped` line.
+
+Set `rerun.task` to the task that accepts a single test and `rerun.args`
+to the list of arguments it takes after `--`. Use `{package}` for a Go
+package or a Jest or Playwright file. Include `{test}` for the test name
+(top-level for Go, without the project for Playwright) or `{test_re}`
+for that name escaped and anchored as a regular expression. For
+`tests: go` with `{args}` in a `go test` step, the default is
+`graft <task> -- -run {test_re} {package}`. Without either form,
+`graft verify` says `rerun` is undeclared and lists the whole task.
+
 A project with a task called `verify` keeps its shortcut until it adds
 this section. Use `graft run verify` to keep calling the task afterwards.
 

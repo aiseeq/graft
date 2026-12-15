@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/taskcache"
 )
@@ -26,11 +27,11 @@ func (r *Runner) Verify(ctx context.Context, full bool) error {
 	if err != nil {
 		return err
 	}
-	whole, err := r.wholeTree(tree)
+	line, err := r.lineOn(dir, tree)
 	if err != nil {
 		return err
 	}
-	var missing []string
+	var missing, skipped []string
 	var stack string
 	var stackErr error
 	for _, name := range r.verifyTasks() {
@@ -67,14 +68,15 @@ func (r *Runner) Verify(ctx context.Context, full bool) error {
 		if err != nil {
 			return err
 		}
-		if !r.showRuns(name, whole, runs, full) && required {
+		if !r.showRuns(name, line.whole, runs, full) {
 			missing = append(missing, name)
+		} else if required && slices.ContainsFunc(runs, func(e taskcache.Entry) bool {
+			return e.Content == line.whole && len(e.Skipped) > 0
+		}) {
+			skipped = append(skipped, name)
 		}
 	}
-	for _, name := range missing {
-		fmt.Fprintln(r.Stdout, "  "+r.verifyCommand(ctx, name, full))
-	}
-	return nil
+	return line.showNext(ctx, missing, skipped, full)
 }
 
 // A dependency can fail before the parent starts. Report its own failure
@@ -178,4 +180,154 @@ func (r *Runner) verifyCommand(ctx context.Context, name string, full bool) stri
 		cmd += " --no-cache"
 	}
 	return cmd
+}
+
+// showNext puts failed checks ahead of other missing checks, preserving
+// declaration order within each group. A skip is worth reporting even if
+// the rest of a full run passed.
+func (l workLine) showNext(ctx context.Context, missing, skipped []string, full bool) error {
+	r := l.runner
+	var singles, tasks, others []string
+	for _, name := range slices.Concat(missing, skipped) {
+		needed := slices.Contains(missing, name)
+		failure, err := l.lastFailure(name)
+		if err != nil {
+			return err
+		}
+		if failure.Record == nil || len(failure.Failed) == 0 {
+			if needed && r.Config.CheckingTask(name) {
+				others = append(others, r.verifyCommand(ctx, name, full))
+			}
+			continue
+		}
+		whole := r.verifyCommand(ctx, name, full)
+		if needed {
+			rev := shortRevision(failure.Head)
+			if rev == "" {
+				rev = "unborn"
+			}
+			if failure.Dirty {
+				rev += " dirty"
+			}
+			fmt.Fprintf(r.Stdout, "%s failed on %s (%s ago) and has not passed on this tree:\n", name, rev, ago(failure.Time))
+			tasks = append(tasks, whole)
+		}
+		commands, err := l.retryCommands(ctx, failure, whole, full, needed)
+		if err != nil {
+			return err
+		}
+		singles = append(singles, commands...)
+	}
+	for i, cmd := range slices.Concat(singles, tasks, others) {
+		if len(tasks) > 0 {
+			fmt.Fprintf(r.Stdout, "  %d. %s\n", i+1, cmd)
+		} else {
+			fmt.Fprintln(r.Stdout, "  "+cmd)
+		}
+	}
+	return nil
+}
+
+func ago(at time.Time) string {
+	d := max(0, time.Since(at))
+	if d < time.Minute {
+		return d.Round(time.Second).String()
+	}
+	return fmt.Sprintf("%dm", int(d.Minutes()))
+}
+
+func (l workLine) retryCommands(ctx context.Context, failure taskcache.Entry, whole string, full, needed bool) ([]string, error) {
+	r, name := l.runner, failure.Task
+	spec := rerunTemplate(name, r.Config.Tasks[name])
+	target := name
+	if spec != nil {
+		target = spec.Task
+	}
+	status, err := l.testResults(failure, target)
+	if err != nil {
+		return nil, err
+	}
+	for _, test := range failure.Failed {
+		if status[test].result == stats.ResultSkip {
+			fmt.Fprintf(r.Stdout, "%s: %s was failing, now skipped\n", name, test[2])
+		}
+	}
+	if !needed {
+		return nil, nil
+	}
+	if spec == nil {
+		fmt.Fprintf(r.Stdout, "%s: rerun is not declared\n", name)
+		return nil, nil
+	}
+	runs, more := singleRuns(spec, failure.Failed)
+	if more > 0 {
+		fmt.Fprintf(r.Stdout, "%s: %d more failed tests\n", name, more)
+	}
+	var commands []string
+	base := whole
+	if target != name {
+		base = r.verifyCommand(ctx, target, full)
+	}
+	for _, run := range runs {
+		if at, passed := run.passedAlone(target, status); passed {
+			fmt.Fprintf(r.Stdout, "%s: %s passed alone %s ago; now the whole task: %s\n", name, run.title, ago(at), whole)
+			continue
+		}
+		commands = append(commands, base+" -- "+envs.QuoteArgs(run.args))
+	}
+	return commands, nil
+}
+
+type testResult struct {
+	at           time.Time
+	result, task string
+	args         []string
+}
+
+// Look for the latest observation of each failed ID on this exact content.
+// A successful process with a filter that selected nothing proves nothing.
+func (l workLine) testResults(failure taskcache.Entry, target string) (map[taskcache.Test]testResult, error) {
+	status := make(map[taskcache.Test]testResult)
+	for _, id := range failure.Failed {
+		status[id] = testResult{}
+	}
+	for _, task := range slices.Compact([]string{failure.Task, target}) {
+		err := taskcache.VisitRuns(l.dir, task, l.runner.recordRepo(), func(e taskcache.Entry) bool {
+			if !e.Time.After(failure.Time) {
+				return false
+			}
+			if e.Content != l.whole {
+				return true
+			}
+			note := func(ids []taskcache.Test, result string) {
+				for _, id := range ids {
+					if old, ok := status[id]; ok && old.at.Before(e.Time) {
+						status[id] = testResult{e.Time, result, e.Task, e.Args}
+					}
+				}
+			}
+			note(e.Skipped, stats.ResultSkip)
+			note(e.Failed, stats.ResultFail)
+			note(e.Flaky, stats.ResultFlaky)
+			note(e.Passed, e.Result)
+			return true
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return status, nil
+}
+
+func (run singleRun) passedAlone(target string, status map[taskcache.Test]testResult) (time.Time, bool) {
+	var at time.Time
+	for _, test := range run.tests {
+		e := status[test]
+		if e.task != target || e.result != stats.ResultPass || !slices.Equal(e.args, run.args) ||
+			!at.IsZero() && !at.Equal(e.at) {
+			return time.Time{}, false
+		}
+		at = e.at
+	}
+	return at, true
 }

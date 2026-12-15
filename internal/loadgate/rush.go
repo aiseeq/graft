@@ -218,16 +218,18 @@ func (s *seat) acquire(ctx context.Context, ticket *lock.Ticket, quiet func() (b
 }
 
 // inPriority reports whether the task queues among the priority ones: a
-// deploy's, or one of the project in rush.
-func (m *machine) inPriority(p *Priority) bool { return p != nil || m.rushState.eligible() }
+// deploy, an authorized CPU override, a rerun or a project in rush.
+func (m *machine) inPriority(p *Priority) bool {
+	return p != nil || m.rerunPriority || m.rushState.eligible()
+}
 
 // passesCPU reports whether the CPU load limit does not hold the task: by its
-// --past-load or by the rush mode.
+// --past-load, failed-test priority or rush mode.
 func (m *machine) passesCPU() bool {
 	if m.rushState.eligible() {
 		return m.rushPass
 	}
-	return m.pastLoad != ""
+	return m.pastLoad != "" || m.rerunPriority
 }
 
 // readRushState reads what the rush mode gives the task for the reading of

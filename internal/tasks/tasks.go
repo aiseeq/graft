@@ -335,10 +335,11 @@ type gateStepCosts struct {
 
 // frame is a running task as the stats see it.
 type frame struct {
-	stack   *stackHold
-	check   *checkRun
-	task    string
-	gateKey string
+	stack                *stackHold
+	check                *checkRun
+	rerun, rerunPriority bool
+	task                 string
+	gateKey              string
 	// hostWroteKey is the unfilled source key for the running step.
 	hostWroteKey string
 	ctx          context.Context
@@ -2974,6 +2975,7 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		}
 		confirmed = true
 	}
+	f.rerun = r.matchesRerun(name, args)
 	leave, err := r.placeTask(ctx, f, name, t, args)
 	if err != nil {
 		return err
@@ -5557,6 +5559,7 @@ func (r *Runner) releaseReserve(f *frame, rec *stats.Record) {
 func (r *Runner) end(f *frame, err error) stats.Usage {
 	r.frames = r.frames[:len(r.frames)-1]
 	rec := r.recordForFrame(stats.KindTask, f)
+	rec.Rerun, rec.RerunPriority = f.rerun, f.rerunPriority
 	rec.Interrupted = f.ctx != nil && f.ctx.Err() != nil
 	rec.In, rec.Steps, rec.Host, rec.Here, rec.PCSteps = f.in, f.steps, r.hostOf(f), f.here, f.pcSteps
 	rec.Mark, rec.WaitedBehind, rec.CgroupPeakMB, rec.PIDsPeak = f.mark, f.waitedBehind, f.cgroupPeakMB, f.pidsPeak
@@ -6065,6 +6068,7 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		if n := len(r.frames); n > 0 {
 			f := r.frames[n-1]
 			f.releaseAdmission = release
+			f.rerunPriority = adm.RerunPriority
 			f.reserveCores = adm.ReserveCores
 			f.reserveSince = adm.ReserveSince
 			f.reserveEnd = adm.ReserveEnd
@@ -6439,6 +6443,9 @@ func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.
 		priority = &p
 	}
 	options := append([]loadgate.Option{loadgate.HoldReserve(), loadgate.InRush(r.project(), r.rushRun())}, extra...)
+	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].rerun {
+		options = append(options, loadgate.Rerun())
+	}
 	kind, past := r.kind(name), r.pastLoad()
 	var settle time.Duration
 	var settleLock string

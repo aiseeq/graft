@@ -97,7 +97,9 @@ type Record struct {
 	// WaitedBehind names the command and task holding the queue or lock.
 	WaitedBehind string `json:"waited_behind,omitempty"`
 	// PastLoad records the user's explicit authorization to pass CPU load limits.
-	PastLoad string `json:"past_load,omitempty"`
+	PastLoad      string `json:"past_load,omitempty"`
+	Rerun         bool   `json:"rerun,omitempty"`
+	RerunPriority bool   `json:"rerun_priority,omitempty"`
 	// Top is what the task ran under: the graft command (commit, gate,
 	// deploy, ...) or, for graft <task>, the outermost task.
 	Top string `json:"top"`

@@ -71,6 +71,7 @@ type Waits map[string]time.Duration
 // Admission is what a heavy task's admission saw: how long it waited, by
 // why.
 type Admission struct {
+	RerunPriority bool
 	// Resolve records the final outcome of a wait with DeferVerdict.
 	// remote means confirmed host placement. A failure aborts both.
 	Resolve   func(remote bool, failure error)
@@ -119,6 +120,7 @@ type reserveData struct {
 	Admitted      string  `json:"admitted"`
 	Task          string  `json:"task"`
 	Priority      bool    `json:"priority,omitempty"`
+	Rerun         bool    `json:"rerun,omitempty"`
 	PastLoad      string  `json:"past_load,omitempty"`
 	// Waiting marks the record of a task that has not started its work
 	// (Admission.ReserveStart): its cores count in full, not decayed by age.
@@ -128,6 +130,7 @@ type reserveData struct {
 }
 
 type admissionIdentity struct {
+	rerun    bool
 	priority bool
 	pastLoad string
 	// admitted groups measurements for this admission before resume.
@@ -196,7 +199,7 @@ type Priority struct {
 	// Tests can refuse a budget lock or write while a task retains its debt.
 	takeBudgetLock  *func(context.Context, *flock.Flock) error
 	writeBudgetFile *func(string, []byte) error
-	// Unlimited is for a single explicit --past-load admission. It gets
+	// Unlimited is for one --past-load or failed-test admission. It gets
 	// queue ordering without spending a deploy's shared wait budget.
 	Unlimited bool
 }
@@ -587,7 +590,20 @@ func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l user
 			m.recordAdmitted(admission, m.inPriority(p))
 		}
 	}()
-	holder := "graft " + name + " (starting a heavy task)"
+	wait := func(ctx context.Context, priority *Priority) (Admission, func() error, error) {
+		return m.waitForSeat(ctx, priority, kind, l, lockPath, settleLockPath, settleDuration, cores, log)
+	}
+	if m.rerun && pastLoad == "" {
+		return m.waitRerun(ctx, lockPath, p, wait)
+	}
+	return wait(ctx, p)
+}
+
+func (m *machine) waitForSeat(ctx context.Context, p *Priority, kind string, l userconfig.MachineLoad, lockPath, settleLockPath string, settleDuration time.Duration, cores float64, log io.Writer) (Admission, func() error, error) {
+	holder := "graft " + m.name + " (starting a heavy task)"
+	if m.rerun {
+		holder = "graft " + m.name + " (rerun)"
+	}
 	priority := waitsOn(p)
 	var guardWaits *lock.GuardWaits
 	if priority {
@@ -766,7 +782,7 @@ func reserveQueued(ctx context.Context, m *machine, p *Priority, kind string, l 
 	if err != nil {
 		return Admission{}, nil, err
 	}
-	res, err := startAdmission(s.loadPath, m.name, cores, l.Settle, log, m.holdReserve, admissionIdentity{priority: m.inPriority(p), pastLoad: m.pastLoad})
+	res, err := startAdmission(s.loadPath, m.name, cores, l.Settle, log, m.holdReserve, admissionIdentity{priority: m.inPriority(p), pastLoad: m.pastLoad, rerun: m.rerun})
 	if err != nil {
 		return Admission{}, nil, err
 	}
@@ -865,6 +881,8 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 	switch {
 	case m.rushPass:
 		fmt.Fprintf(log, "graft: %s: passed CPU load limit by rush (%s)\n", m.name, m.rushState.note())
+	case m.rerunPriority && m.passesCPU():
+		fmt.Fprintf(log, "graft: %s: passed CPU load limit by rerun priority\n", m.name)
 	case m.passesCPU():
 		fmt.Fprintf(log, "graft: %s: passed CPU load limit by --past-load (%s)\n", m.name, m.pastLoad)
 	}
@@ -1703,6 +1721,7 @@ type admittedEstimate struct {
 	priority       bool
 	task           string
 	pastLoad       string
+	rerun          bool
 }
 
 // unseenAdmittedCores is how much load from running admitted tasks the load
@@ -1781,6 +1800,9 @@ func mergeAdmissionEstimate(byAdmission map[string]admittedEstimate, file lock.L
 	}
 	if d.Waiting {
 		old.waiting = true
+	}
+	if d.Rerun {
+		old.rerun, old.task = true, d.Task
 	}
 	if d.Priority {
 		old.priority = true
@@ -1963,7 +1985,7 @@ type reservation struct {
 func startAdmission(lockPath, name string, cores float64, cap time.Duration, log io.Writer, held bool, identity admissionIdentity) (reservation, error) {
 	identity.admitted = time.Now().Format(time.RFC3339Nano)
 	identity.id = identity.admitted
-	a := &admittedRecord{dir: filepath.Dir(lockPath), pattern: admittedPattern(lockPath), name: name, cores: cores, priority: identity.priority, pastLoad: identity.pastLoad, admissionID: identity.id}
+	a := &admittedRecord{dir: filepath.Dir(lockPath), pattern: admittedPattern(lockPath), name: name, cores: cores, priority: identity.priority, rerun: identity.rerun, pastLoad: identity.pastLoad, admissionID: identity.id}
 	a.admitted = identity.admitted
 	rel, err := a.write(a.data(held), "admitted task")
 	if err != nil {
@@ -1996,6 +2018,7 @@ type admittedRecord struct {
 	dir, pattern, name   string
 	cores                float64
 	priority             bool
+	rerun                bool
 	pastLoad             string
 	admissionID          string
 	admitted             string
@@ -2007,7 +2030,7 @@ type admittedRecord struct {
 }
 
 func (a *admittedRecord) data(waiting bool) reserveData {
-	return reserveData{Cores: a.cores, AdmissionID: a.admissionID, Admitted: a.admitted, Task: a.name, Waiting: waiting, Priority: a.priority, PastLoad: a.pastLoad}
+	return reserveData{Cores: a.cores, AdmissionID: a.admissionID, Admitted: a.admitted, Task: a.name, Waiting: waiting, Priority: a.priority, Rerun: a.rerun, PastLoad: a.pastLoad}
 }
 
 // write records d as a live file; what names it in the errors.
@@ -2481,13 +2504,14 @@ type machineMeter interface {
 type machine struct {
 	deferred *deferredAdmission
 	// holdReserve makes the admission's reserve start held (HoldReserve).
-	holdReserve bool
-	l           userconfig.MachineLoad
-	limits      pressure.Limits
-	limitsErr   error
-	log         io.Writer
-	name, kind  string
-	pastLoad    string
+	holdReserve          bool
+	l                    userconfig.MachineLoad
+	limits               pressure.Limits
+	limitsErr            error
+	log                  io.Writer
+	name, kind           string
+	pastLoad             string
+	rerun, rerunPriority bool
 	// rush reads akit's rush mode for the task's work tree; rushState is
 	// what it gave for the last reading of the machine. rushPass is set when
 	// that reading passed the CPU load limit by it.

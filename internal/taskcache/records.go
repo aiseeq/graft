@@ -68,22 +68,38 @@ func FullPasses(dir, task, repo string, limit int) ([]Entry, error) {
 }
 
 func readRuns(dir, task, key, baselineRepo string, limit int) ([]Entry, error) {
+	var entries []Entry
+	err := visitRuns(dir, task, key, baselineRepo, func(e Entry) bool {
+		if baselineRepo == "" || e.Full && e.Result == "pass" {
+			entries = append(entries, e)
+		}
+		return limit <= 0 || len(entries) < limit
+	})
+	return entries, err
+}
+
+// VisitRuns visits records of one repository newest first until visit returns
+// false. A rerun lookup usually needs only the few entries back to a failure.
+func VisitRuns(dir, task, repo string, visit func(Entry) bool) error {
+	return visitRuns(dir, task, "", repo, visit)
+}
+
+func visitRuns(dir, task, key, repo string, visit func(Entry) bool) error {
 	files, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	prefix := runPrefix(task)
 	filter := ""
 	if key != "" {
 		filter = "-" + key + "-"
 	}
-	if baselineRepo != "" {
-		filter = "-" + repoID(baselineRepo) + "-"
+	if repo != "" {
+		filter = "-" + repoID(repo) + "-"
 	}
-	var entries []Entry
 	for i := len(files) - 1; i >= 0; i-- {
 		name := files[i].Name()
 		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") || !strings.Contains(name[len(prefix):], filter) {
@@ -94,20 +110,19 @@ func readRuns(dir, task, key, baselineRepo string, limit int) ([]Entry, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if time.Since(e.Time) > keep {
 			break
 		}
-		if baselineRepo != "" && (e.Repo != baselineRepo || !e.Full || e.Result != "pass") {
+		if repo != "" && e.Repo != repo {
 			continue
 		}
-		entries = append(entries, e)
-		if len(entries) == limit {
+		if !visit(e) {
 			break
 		}
 	}
-	return entries, nil
+	return nil
 }
 
 func readRun(path, task, key string) (Entry, error) {

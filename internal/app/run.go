@@ -238,7 +238,14 @@ func (a *App) Locks(ctx context.Context) error {
 			}
 		}
 	}
-	if held == 0 {
+	reruns, err := loadgate.RunningReruns(loadLockPath, time.Now())
+	if err != nil {
+		a.printf("cannot read running reruns: %v", err)
+	}
+	for _, line := range reruns {
+		a.printf("%s", line)
+	}
+	if held == 0 && len(reruns) == 0 {
 		a.printf("no locks held")
 	}
 	return nil

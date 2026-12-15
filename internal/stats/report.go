@@ -916,6 +916,7 @@ const TaskLabel = "(task)"
 
 // Row is one line of a report: the runs of a task, or of a step.
 type Row struct {
+	singles *singleTests
 	Project string // set when the report covers every project
 	// LimitProject is the path used to read project limits after repo grouping.
 	LimitProject string
@@ -1236,6 +1237,9 @@ func summarize(project, label string, all []Record, indices []int, nestedWaits m
 				row.WaitWhy[why] += s
 			}
 		}
+		if r.Kind == KindTask && r.Rerun {
+			row.addRerun(r)
+		}
 		owns = append(owns, ownWallS(r.WallS, r.WaitS))
 		cpus = append(cpus, r.UserS+r.SysS)
 		row.WallMax = max(row.WallMax, r.WallS)
@@ -1447,6 +1451,7 @@ func Render(w io.Writer, rows []Row, labelHeader string, withProject bool) error
 		}
 		fmt.Fprintln(tw)
 	}
+	renderSingleTests(tw, rows)
 	return tw.Flush()
 }
 
