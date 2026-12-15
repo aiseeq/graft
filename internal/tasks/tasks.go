@@ -3856,10 +3856,27 @@ func (r *Runner) retryHostGit(source string, err error, prior []frameResult, ret
 		!r.remoteHostWriteRetryAllowed(err) || !strings.HasPrefix(r.hostWrote.why, WhyHostGit) {
 		return false, err
 	}
-	fmt.Fprintf(r.Stderr, "graft: repeating step via run_git because it used Git on the host: %s\n", source)
+	if r.NoTree {
+		fmt.Fprintf(r.Stderr, "graft: repeating step here because its tree has no Git repository: %s\n", source)
+	} else {
+		fmt.Fprintf(r.Stderr, "graft: repeating step via run_git because it used Git on the host: %s\n", source)
+	}
 	r.hostWrote = hostWrote{}
 	r.remoteBrokenReason = ""
 	restoreFrameResults(prior)
+	var remoteFrames []bool
+	if r.NoTree {
+		remoteFrames = make([]bool, len(r.frames))
+		for i, f := range r.frames {
+			remoteFrames[i] = f.remote
+			f.remote = false
+		}
+		defer func() {
+			for i, f := range r.frames {
+				f.remote = remoteFrames[i]
+			}
+		}()
+	}
 	r.retryingHostGit = true
 	defer func() { r.retryingHostGit = false }()
 	retryErr := retry()

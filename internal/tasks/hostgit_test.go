@@ -263,6 +263,87 @@ func TestHostWroteMemoryReadsLegacyTreeKey(t *testing.T) {
 	}
 }
 
+func TestHostWroteMemoryReadsLegacyTreeTextKey(t *testing.T) {
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	var err error
+	r.Repo, err = gitx.Open(p.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "sh -c echo clean"}
+	legacyTextKey := r.pathStepTextHostWroteMemoryKey(step, "")
+	r.hostWroteMemory = map[string]string{legacyTextKey: WhyHostWrote + "legacy-text.out"}
+	if got := r.hostWroteBefore(step, nil); got != WhyHostWrote+"legacy-text.out" {
+		t.Fatalf("legacy tree text key reason = %q, want old reason", got)
+	}
+}
+
+func TestNoTreeHostGitMarkerRetriesHereAndGitTreeUsesRunGit(t *testing.T) {
+	for _, noTree := range []bool{true, false} {
+		name := "git-tree"
+		if noTree {
+			name = "tree-without-git"
+		}
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			if !noTree {
+				seedGitHEAD(t, p.root)
+			}
+			markers := setPCFirstRunGit(t, p)
+			var stderr bytes.Buffer
+			r := p.runner(&config.Config{}, io.Discard, &stderr)
+			r.NoTree = noTree
+			r.remoteHeavy = &config.RemoteHeavy{
+				Host:   "hostA",
+				Run:    []string{"bash", filepath.Join(filepath.Dir(p.snapshotRun), "run-only.sh"), "--tree", "{root}", "--"},
+				RunGit: []string{"bash", filepath.Join(filepath.Dir(p.snapshotRun), "run-git.sh"), "--tree", "{root}", "--"},
+				When:   "always",
+			}
+			r.userRemote = true
+			step := config.Step{Argv: []string{"sh", "-c", `a=gi; b=t; "$a$b" status --short`}, Source: "sh -c indirect git"}
+			r.frames = []*frame{{task: "probe", remote: true, heavy: true, hostWroteKey: r.hostWroteKey(step, nil)}}
+			r.hostWrote = hostWrote{why: WhyHostGit + "git status"}
+			if noTree {
+				r.hostWroteMemory = map[string]string{}
+				r.hostGitMemory = map[string]string{r.hostWroteKey(step, nil): WhyHostGit + "git status"}
+				if got := r.hostWroteBefore(step, nil); got != WhyNoTreeGit {
+					t.Fatalf("remembered no-Git reason = %q, want %q", got, WhyNoTreeGit)
+				}
+				r.hostGitMemory = nil
+			}
+			retried, err := r.retryHostGit(step.Source, errHostWrote, r.snapshotFrameResults(), func() error {
+				if noTree {
+					if r.frames[0].remote || r.shouldRunGit(step.Argv, nil) {
+						t.Fatal("tree without Git retry stayed remote or selected run_git")
+					}
+					cmd := exec.Command("sh", "-c", `printf 'here\n' >> "$MARKERS"`)
+					cmd.Env = append(os.Environ(), "MARKERS="+markers)
+					return cmd.Run()
+				}
+				if !r.frames[0].remote || !r.shouldRunGit(step.Argv, nil) {
+					t.Fatal("Git tree retry did not select run_git remotely")
+				}
+				cmd := exec.Command("sh", "-c", `a=gi; b=t; "$a$b" status --short`)
+				cmd.Dir = p.root
+				cmd.Env = os.Environ()
+				cmd = r.remoteCmd(context.Background(), cmd, nil, nil, "")
+				return cmd.Run()
+			})
+			if !retried || err != nil {
+				t.Fatalf("retry = %v, %v; want successful retry", retried, err)
+			}
+			if noTree {
+				if got := strings.TrimSpace(readTestFile(t, markers)); got != "here" || !strings.Contains(stderr.String(), "tree has no Git repository") {
+					t.Fatalf("markers=%q stderr=%q; want local retry and no run_git", got, stderr.String())
+				}
+			} else if got := strings.TrimSpace(readTestFile(t, markers)); got != "run_git" || !strings.Contains(stderr.String(), "repeating step via run_git") {
+				t.Fatalf("markers=%q stderr=%q; want run_git retry", got, stderr.String())
+			}
+		})
+	}
+}
+
 func TestExecHeavyLegacyHostGitMemorySelectsRunGit(t *testing.T) {
 	p := newPCFirst(t)
 	markers := setPCFirstRunGit(t, p)

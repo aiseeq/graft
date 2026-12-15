@@ -29,7 +29,7 @@ import (
 var gitWord = regexp.MustCompile(`(?i)\bgit\b`)
 
 func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
-	if r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0 || r.hostHasGit() {
+	if r.NoTree || r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0 || r.hostHasGit() {
 		return false
 	}
 	if r.retryingHostGit || gitWord.MatchString(strings.Join(argv, " ")) || shellGit.MatchString(strings.Join(argv, " ")) {
@@ -522,8 +522,9 @@ func (r *Runner) stayHere(t *config.Task, dir string, allowInheritedExecLocal bo
 
 // Reasons a heavy task stays here because there is no project tree to send.
 const (
-	WhyNoTree   = "it runs outside a git work tree, and only a project's work tree is sent to the host"
-	WhyHomeTree = "its work tree is the home directory, which is never sent to the host"
+	WhyNoTree    = "it runs outside a git work tree, and only a project's work tree is sent to the host"
+	WhyNoTreeGit = "it used Git on the host, but its tree has no Git repository"
+	WhyHomeTree  = "its work tree is the home directory, which is never sent to the host"
 )
 
 // noTreeHere is why the task stays here for the tree the host would get, ""

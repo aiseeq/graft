@@ -612,6 +612,9 @@ func (r *Runner) hostWroteBefore(s config.Step, t *config.Task) string {
 	if why == "" {
 		return ""
 	}
+	if r.NoTree {
+		return WhyNoTreeGit
+	}
 	if rh := r.remoteHeavy; rh != nil && len(rh.RunGit) != 0 && !rh.Git {
 		return ""
 	}
