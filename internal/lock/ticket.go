@@ -145,10 +145,16 @@ func JoinFIFO(ctx context.Context, path, holder string, priority bool) (*Ticket,
 // JoinFIFOWithTimeout queues a ticket and reports waits for the queue guard
 // at timeout intervals to log. timeout controls messages, not the wait.
 func JoinFIFOWithTimeout(ctx context.Context, path, holder string, priority bool, timeout time.Duration, log io.Writer) (*Ticket, error) {
+	return JoinFIFOWithGuardWaits(ctx, path, holder, priority, timeout, log, nil)
+}
+
+// JoinFIFOWithGuardWaits also collects guard waits from joining and later
+// ticket operations. The caller drains waits after releasing its locks.
+func JoinFIFOWithGuardWaits(ctx context.Context, path, holder string, priority bool, timeout time.Duration, log io.Writer, waits *GuardWaits) (*Ticket, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("creating the lock directory: %w", err)
 	}
-	report := queueWaitReporter{interval: timeout, log: log}
+	report := queueWaitReporter{interval: timeout, log: log, waits: waits}
 	text := ticketText(holder)
 	fl, name, place, err := placeTicket(ctx, path, text, "", priority, report)
 	if err != nil {
@@ -189,7 +195,7 @@ func (t *Ticket) Acquire(ctx context.Context, timeout time.Duration, log io.Writ
 	t.stateMu.Lock()
 	name := t.name
 	t.stateMu.Unlock()
-	return waitFIFO(ctx, t.path, timeout, name, t.holder, log, quiet)
+	return waitFIFO(ctx, t.path, timeout, name, t.holder, log, t.report.waits, quiet)
 }
 
 // TryAcquire takes the lock without waiting when the ticket heads the queue

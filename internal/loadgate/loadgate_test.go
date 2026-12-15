@@ -361,8 +361,7 @@ func TestReservePriorityWritesItsReserve(t *testing.T) {
 	setRunnableLimit(t, 25)
 	setProfileHistory(t, "projectA:priority", 22)
 	path := filepath.Join(t.TempDir(), "load.lock")
-	p := &Priority{For: "deploy", Budget: filepath.Join(t.TempDir(), "budget")}
-	_ = os.WriteFile(p.Budget, []byte("1000000000"), 0o644)
+	p := &Priority{For: "deploy", Budget: newBudget(t, time.Second)}
 	adm, release, err := Wait(context.Background(), "priority", "projectA:priority", p, testLoad, path, io.Discard, "")
 	if err != nil {
 		t.Fatal(err)
@@ -829,10 +828,7 @@ func TestPriorityForeignLoadWaits(t *testing.T) {
 	if err != nil || b.why != WhyLoad || !strings.Contains(b.text, "load average 1m 29.00") {
 		t.Fatalf("foreign load verdict = %+v, %v; want LA1 reason", b, err)
 	}
-	p := &Priority{For: "projectA deploy", Budget: filepath.Join(t.TempDir(), "budget")}
-	if err := os.WriteFile(p.Budget, []byte("1"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	p := &Priority{For: "projectA deploy", Budget: newBudget(t, time.Nanosecond)}
 	log := newNoteLog()
 	m.log = log
 	done := make(chan error, 1)
@@ -854,7 +850,7 @@ func TestPriorityForeignLoadWaits(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("not admitted once the foreign load fell")
 	}
-	if _, readErr := os.ReadFile(p.Budget); readErr != nil {
+	if _, readErr := os.ReadFile(p.Budget + ".state"); readErr != nil {
 		t.Fatalf("read remaining wait budget: %v", readErr)
 	} else if state, parseErr := readBudgetState(p.Budget); parseErr != nil || state.Remaining != 0 {
 		t.Fatalf("remaining wait budget = %+v, %v; want spent budget 0", state, parseErr)
@@ -1324,6 +1320,14 @@ func TestSwappingAloneStarts(t *testing.T) {
 	}
 }
 
+// spend pays one wait as a separate task. Empty endpoints only read the balance.
+func (p *Priority) spend(ctx context.Context, from, to time.Time) (time.Duration, error) {
+	m := &machine{}
+	m.owe(from, to)
+	left, _, err := m.payOwed(ctx, p, false)
+	return left, err
+}
+
 func TestBudgetSpendsWallTimeOfParallelWaits(t *testing.T) {
 	p := &Priority{For: "projectA deploy", Budget: newBudget(t, 3*time.Minute)}
 	base := time.Unix(1_800_000_000, 0)
@@ -1371,6 +1375,93 @@ func TestBudgetSequentialWaitsAddUp(t *testing.T) {
 	}
 }
 
+func TestBudgetIntervalWriteFailureDoesNotChargeTwice(t *testing.T) {
+	p := &Priority{For: "deploy", Budget: newBudget(t, time.Minute)}
+	from := time.Now().Add(-time.Hour)
+	m := &machine{}
+	m.owe(from, from.Add(5*time.Second))
+	m.owe(from.Add(10*time.Second), from.Add(15*time.Second))
+	// Simulate a failed rename. Neither the remaining time nor any part
+	// of the interval set should have changed for another process.
+	writer := func(path string, data []byte) error {
+		return errors.New("injected write failure")
+	}
+	p.writeBudgetFile = &writer
+	if _, _, err := m.payOwed(t.Context(), p, false); err == nil || len(m.owed) != 2 {
+		t.Fatalf("failed payment: %v, owed %v; want both waits retained", err, m.owed)
+	}
+	other := &Priority{For: "deploy", Budget: p.Budget}
+	if left, err := other.spend(t.Context(), time.Time{}, time.Time{}); err != nil || left != time.Minute {
+		t.Fatalf("after failed payment: left %s, %v; want 1m", left, err)
+	}
+	if left, err := other.spend(t.Context(), from, from.Add(5*time.Second)); err != nil || left != 55*time.Second {
+		t.Fatalf("another task paid the first wait: left %s, %v; want 55s", left, err)
+	}
+	writes := 0
+	writer = func(path string, data []byte) error {
+		writes++
+		if writes > 1 {
+			return errors.New("partial payment: a second write was needed")
+		}
+		return writeAtomic(path, data)
+	}
+	if left, known, err := m.payOwed(t.Context(), p, false); err != nil || !known || left != 50*time.Second || len(m.owed) != 0 {
+		t.Fatalf("retry: left %s, known %v, err %v, owed %v; want 50s and no debt", left, known, err, m.owed)
+	}
+	if left, err := other.spend(t.Context(), from.Add(10*time.Second), from.Add(15*time.Second)); err != nil || left != 50*time.Second {
+		t.Fatalf("another task replayed the second wait: left %s, %v; want 50s", left, err)
+	}
+}
+
+func TestBudgetCommittedPairNeedsNoMirror(t *testing.T) {
+	p := &Priority{For: "deploy", Budget: newBudget(t, time.Minute)}
+	from := time.Now().Add(-time.Hour)
+	m := &machine{}
+	m.owe(from, from.Add(5*time.Second))
+	writes := 0
+	writer := func(path string, data []byte) error {
+		writes++
+		if path != p.Budget+".state" || writes != 1 {
+			return fmt.Errorf("unexpected budget write %d to %s", writes, path)
+		}
+		return writeAtomic(path, data)
+	}
+	p.writeBudgetFile = &writer
+	if left, known, err := m.payOwed(t.Context(), p, false); err != nil || !known || left != 55*time.Second || len(m.owed) != 0 || writes != 1 {
+		t.Fatalf("payment: left %s, known %v, err %v, owed %v, writes %d; want one atomic write", left, known, err, m.owed, writes)
+	}
+	state, err := readBudgetState(p.Budget)
+	if err != nil || time.Duration(state.Remaining) != 55*time.Second {
+		t.Fatalf("persisted state = %+v, %v; want 55s", state, err)
+	}
+}
+
+func TestSpentBudgetAttributionUsesThisTasksCharge(t *testing.T) {
+	fakeMachine(t)
+	budget := newBudget(t, time.Minute)
+	p := &Priority{For: "deploy", Budget: budget}
+	from := time.Now().Add(-time.Hour)
+	to := from.Add(time.Minute)
+	// Task A enters while the budget is intact and waits for this interval.
+	var log bytes.Buffer
+	m := newMachine(testLoad, &log, "deploy-step", "projectA:deploy-step")
+	m.readEntryBudget(t.Context(), p)
+	m.admissionStart = from
+	m.lastWaitText = "queued behind task B"
+	m.owe(from, to)
+	// Task B accounts the shared interval first, exhausting the budget while
+	// A is still waiting; A's later payment is covered by B's interval.
+	if left, err := p.spend(context.Background(), from, to); err != nil || left != 0 {
+		t.Fatalf("task B remaining budget = %s, %v; want 0", left, err)
+	}
+	if _, known, err := m.payOwed(context.Background(), p, true); err != nil || !known {
+		t.Fatalf("task A payOwed known %v: %v", known, err)
+	}
+	if !strings.Contains(log.String(), "spent by other tasks of this deploy while this task waited") || strings.Contains(log.String(), "before this task") {
+		t.Fatalf("spent note = %q; want other tasks attribution", log.String())
+	}
+}
+
 func TestNewBudgetKeepsConfiguredTotalWhenSpending(t *testing.T) {
 	p := &Priority{For: "projectA deploy", Budget: newBudget(t, 20*time.Second)}
 	base := time.Now().Add(time.Hour)
@@ -1383,65 +1474,68 @@ func TestNewBudgetKeepsConfiguredTotalWhenSpending(t *testing.T) {
 	}
 }
 
-func TestBudgetReadsLegacyRemainingValue(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "budget")
-	if err := os.WriteFile(path, []byte(strconv.FormatInt(int64(20*time.Second), 10)), 0o644); err != nil {
-		t.Fatal(err)
+func TestBudgetIgnoresLegacyRemainingValue(t *testing.T) {
+	p := &Priority{For: "projectA deploy", Budget: newBudget(t, 20*time.Second)}
+	legacy := []string{"", ".total", ".intervals", ".until"}
+	for _, suffix := range legacy {
+		if err := os.WriteFile(p.Budget+suffix, []byte("1"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	p := &Priority{For: "projectA deploy", Budget: path}
 	base := time.Now().Add(time.Hour)
-	if _, err := p.spend(context.Background(), base, base.Add(5*time.Second)); err != nil {
+	if _, err := p.spend(t.Context(), base, base.Add(5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	state, err := readBudgetState(path)
+	state, err := readBudgetState(p.Budget)
 	if err != nil || state.Total != int64(20*time.Second) || state.Remaining != int64(15*time.Second) {
-		t.Fatalf("upgraded legacy state = %+v, %v; want total 20s and remaining 15s", state, err)
+		t.Fatalf("state with legacy files = %+v, %v; want total 20s and remaining 15s", state, err)
+	}
+	for _, suffix := range legacy {
+		if data, err := os.ReadFile(p.Budget + suffix); err != nil || string(data) != "1" {
+			t.Fatalf("legacy file %q changed: %q, %v", suffix, data, err)
+		}
+	}
+	if err := os.Remove(p.Budget + ".state"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.spend(t.Context(), base, base.Add(time.Second)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing state: %v; want no fallback to legacy balance", err)
 	}
 }
 
-func TestNewBudgetFilesRemainReadableByOldGraft(t *testing.T) {
+func TestNewBudgetFilesContainOnlyAtomicStateAndLock(t *testing.T) {
 	p := &Priority{For: "projectA deploy", Budget: newBudget(t, 20*time.Second)}
 	base := time.Now().Add(time.Hour).Truncate(time.Second)
-	if _, err := p.spend(context.Background(), base, base.Add(5*time.Second)); err != nil {
+	if _, err := p.spend(t.Context(), base, base.Add(5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]int64{
-		p.Budget:            int64(15 * time.Second),
-		p.Budget + ".until": base.Add(5 * time.Second).UnixNano(),
-		p.Budget + ".total": int64(20 * time.Second),
-	} {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		got, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-		if err != nil || got != want {
-			t.Fatalf("old graft parses %s as %q: %d, %v; want %d", path, data, got, err, want)
-		}
+	files, err := filepath.Glob(p.Budget + "*")
+	if err != nil || len(files) != 2 || files[0] != p.Budget+".lock" || files[1] != p.Budget+".state" {
+		t.Fatalf("budget files = %v, %v; want just .lock and .state", files, err)
 	}
-	if _, err := os.Stat(p.Budget + ".intervals"); err != nil {
-		t.Fatalf("new interval sidecar missing: %v", err)
+	state, err := readBudgetState(p.Budget)
+	want := budgetInterval{From: base.UnixNano(), To: base.Add(5 * time.Second).UnixNano()}
+	if err != nil || state.Total != int64(20*time.Second) || state.Remaining != int64(15*time.Second) || len(state.Intervals) != 1 || state.Intervals[0] != want {
+		t.Fatalf("state = %+v, %v; want 15s of 20s with interval %+v", state, err, want)
 	}
 }
 
 func TestParseBudgetStateRejectsInvalidValues(t *testing.T) {
-	const path = "/tmp/test-budget"
-	tests := []struct {
-		name, remaining, total string
-	}{
-		{name: "missing total", remaining: `{"remaining":10}`},
-		{name: "remaining above total", remaining: "11", total: "10"},
-		{name: "negative remaining", remaining: "-1", total: "10"},
-		{name: "negative total", remaining: "1", total: "-1"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var total []byte
-			if tt.total != "" {
-				total = []byte(tt.total)
+	for name, data := range map[string]string{
+		"missing total":         `{"remaining":0,"intervals":[]}`,
+		"missing remaining":     `{"total":0,"intervals":[]}`,
+		"remaining above total": `{"remaining":11,"total":10,"intervals":[{"from":1,"to":2}]}`,
+		"negative remaining":    `{"remaining":-1,"total":10,"intervals":[{"from":1,"to":2}]}`,
+		"negative total":        `{"remaining":1,"total":-1,"intervals":[{"from":1,"to":2}]}`,
+		"missing intervals":     `{"remaining":1,"total":1}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "budget")
+			if err := os.WriteFile(path+".state", []byte(data), 0o644); err != nil {
+				t.Fatal(err)
 			}
-			if _, err := parseBudgetState([]byte(tt.remaining), total, path, tt.total != ""); err == nil || !strings.Contains(err.Error(), path) {
-				t.Fatalf("parse invalid state = %v; want error containing %s", err, path)
+			if _, err := readBudgetState(path); err == nil || !strings.Contains(err.Error(), path+".state") {
+				t.Fatalf("read invalid state = %v; want error containing %s.state", err, path)
 			}
 		})
 	}
@@ -1572,13 +1666,10 @@ func TestBudgetUnionsAcrossProcesses(t *testing.T) {
 	}
 }
 
-func TestBudgetLegacyWatermarkKeepsUnspentGap(t *testing.T) {
-	p := &Priority{For: "projectA deploy", Budget: filepath.Join(t.TempDir(), "budget")}
-	if err := os.WriteFile(p.Budget, []byte(strconv.FormatInt(int64(60*time.Second), 10)), 0o644); err != nil {
-		t.Fatal(err)
-	}
+func TestBudgetIgnoresLegacyWatermarkAndKeepsUnspentGap(t *testing.T) {
+	p := &Priority{For: "projectA deploy", Budget: newBudget(t, time.Minute)}
 	mark := time.Unix(1_800_000_000, 0)
-	if err := os.WriteFile(p.Budget+".until", []byte(strconv.FormatInt(mark.UnixNano(), 10)), 0o644); err != nil {
+	if err := os.WriteFile(p.Budget+".until", []byte(strconv.FormatInt(mark.Add(20*time.Second).UnixNano(), 10)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, interval := range [][2]time.Time{
@@ -1596,20 +1687,20 @@ func TestBudgetLegacyWatermarkKeepsUnspentGap(t *testing.T) {
 }
 
 func TestBudgetClockBackwards(t *testing.T) {
-	p := &Priority{For: "projectA deploy", Budget: newBudget(t, time.Minute)}
+	p := &Priority{For: "projectA deploy", Budget: newBudget(t, 61*time.Second)}
 	to := time.Now().Add(-2 * time.Second)
 	from := to.Add(-10 * time.Second)
-	if err := os.WriteFile(p.Budget+".until", []byte(strconv.FormatInt(to.Add(2*time.Minute).UnixNano(), 10)), 0o644); err != nil {
+	future := to.Add(2 * time.Minute)
+	if _, err := p.spend(t.Context(), future.Add(-time.Second), future); err != nil {
 		t.Fatal(err)
 	}
 	left, err := p.spend(context.Background(), from, to)
 	if err != nil || left != time.Minute-10*time.Second {
 		t.Fatalf("remaining budget after clock reversal = %s, %v; want 50s", left, err)
 	}
-	data, err := os.ReadFile(p.Budget + ".intervals")
-	var spans budgetIntervals
-	if err != nil || json.Unmarshal(data, &spans) != nil || len(spans) != 1 || spans[0] != (budgetInterval{From: from.UnixNano(), To: to.UnixNano()}) {
-		t.Fatalf("intervals after clock reversal = %q, %v; want [%d,%d]", data, err, from.UnixNano(), to.UnixNano())
+	state, err := readBudgetState(p.Budget)
+	if err != nil || len(state.Intervals) != 1 || state.Intervals[0] != (budgetInterval{From: from.UnixNano(), To: to.UnixNano()}) {
+		t.Fatalf("intervals after clock reversal = %v, %v; want [%d,%d]", state.Intervals, err, from.UnixNano(), to.UnixNano())
 	}
 }
 
@@ -1640,11 +1731,12 @@ func TestBudgetRejectsMalformedIntervalSets(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &Priority{For: "projectA deploy", Budget: newBudget(t, time.Minute)}
-			if err := os.WriteFile(p.Budget+".until", []byte(tt.data), 0o644); err != nil {
+			data := `{"total":10,"remaining":5,"intervals":` + tt.data + `}`
+			if err := os.WriteFile(p.Budget+".state", []byte(data), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			_, err := p.spend(context.Background(), time.Unix(0, base), time.Unix(0, base+time.Second.Nanoseconds()))
-			if err == nil || !strings.Contains(err.Error(), p.Budget+".until") {
+			if err == nil || !strings.Contains(err.Error(), p.Budget+".state") {
 				t.Fatalf("spend with invalid interval set = %v; want error containing interval file path", err)
 			}
 		})
@@ -1664,13 +1756,9 @@ func TestBudgetIntervalSetIsBoundedConservatively(t *testing.T) {
 	if _, err := p.spend(context.Background(), lateFrom, lateTo); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(p.Budget + ".intervals")
-	if err != nil {
-		t.Fatal(err)
-	}
-	spans, err := parseBudgetIntervals(data, p.Budget+".until")
-	if err != nil || len(spans) > budgetIntervalLimit {
-		t.Fatalf("stored intervals count = %d, %v; want at most %d", len(spans), err, budgetIntervalLimit)
+	state, err := readBudgetState(p.Budget)
+	if err != nil || len(state.Intervals) > budgetIntervalLimit {
+		t.Fatalf("stored intervals count = %d, %v; want at most %d", len(state.Intervals), err, budgetIntervalLimit)
 	}
 	left, err := p.spend(context.Background(), time.Time{}, time.Time{})
 	if err != nil || left > time.Hour-(budgetIntervalLimit+2)*time.Second {
@@ -1730,11 +1818,12 @@ func TestBudgetConcurrentSpendsKeepEveryWait(t *testing.T) {
 			}
 			return lockBudget(ctx, fl)
 		}
+		p.takeBudgetLock = &takeBudgetLock
 		for i := 1; i <= tasks; i++ {
 			wg.Go(func() {
 				<-start
 				for {
-					_, err := p.spendWithBudgetLock(context.Background(), base, base.Add(time.Duration(i)*time.Second), takeBudgetLock)
+					_, err := p.spend(context.Background(), base, base.Add(time.Duration(i)*time.Second))
 					if !errors.Is(err, context.DeadlineExceeded) {
 						errs <- err
 						return
@@ -1751,6 +1840,7 @@ func TestBudgetConcurrentSpendsKeepEveryWait(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		p.takeBudgetLock = nil
 		if retries.Load() == 0 {
 			t.Fatal("no spend was refused by the synthetic budget-lock deadline")
 		}
@@ -1761,14 +1851,14 @@ func TestBudgetConcurrentSpendsKeepEveryWait(t *testing.T) {
 	}
 }
 
-func TestBudgetInvalidWatermarkIsError(t *testing.T) {
+func TestBudgetInvalidStateIsError(t *testing.T) {
 	p := &Priority{For: "projectA deploy", Budget: newBudget(t, time.Minute)}
-	if err := os.WriteFile(p.Budget+".until", []byte("invalid"), 0o644); err != nil {
+	if err := os.WriteFile(p.Budget+".state", []byte("invalid"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	base := time.Unix(1_800_000_000, 0)
-	if _, err := p.spend(context.Background(), base, base.Add(time.Second)); err == nil || !strings.Contains(err.Error(), ".until") {
-		t.Fatalf("spend with malformed watermark error = %v; want an explicit .until error", err)
+	if _, err := p.spend(context.Background(), base, base.Add(time.Second)); err == nil || !strings.Contains(err.Error(), ".state") {
+		t.Fatalf("spend with malformed state error = %v; want an explicit .state error", err)
 	}
 }
 

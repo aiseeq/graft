@@ -141,7 +141,7 @@ type FIFOWait struct {
 	Quiet  time.Duration
 }
 
-func waitFIFO(waitCtx context.Context, path string, timeout time.Duration, ticket, holder string, log io.Writer, quiet func() (bool, error)) (*Lock, FIFOWait, error) {
+func waitFIFO(waitCtx context.Context, path string, timeout time.Duration, ticket, holder string, log io.Writer, waits *GuardWaits, quiet func() (bool, error)) (*Lock, FIFOWait, error) {
 	var said string
 	var behind string
 	var waitedOn string
@@ -164,7 +164,9 @@ func waitFIFO(waitCtx context.Context, path string, timeout time.Duration, ticke
 		return nil, seen(), err
 	}
 	for {
-		report := queueWaitReporter{interval: interval, log: log}
+		report := queueWaitReporter{interval: interval, log: log, waits: waits}
+		// After the first poll the caller counts the entire queue wait.
+		waits = nil
 		queue, err := queueForTicket(waitCtx, path, ticket, report)
 		if err != nil {
 			return nil, seen(), err
@@ -363,7 +365,12 @@ type queueEntry struct {
 // finding the guard held by it.
 const guardRetry = 20 * time.Millisecond
 
+// GuardWaits collects intervals spent retrying a busy queue guard. Tickets
+// used in sequence by one caller can share the same in-memory buffer.
+type GuardWaits [][2]time.Time
+
 type queueWaitReporter struct {
+	waits    *GuardWaits
 	interval time.Duration
 	log      io.Writer
 }
@@ -391,6 +398,7 @@ func queueGuardWithReport(ctx context.Context, path string, report queueWaitRepo
 		report.log = os.Stderr
 	}
 	started := time.Now()
+	var waitEnd *time.Time
 	nextMessage := started.Add(report.interval)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -420,6 +428,15 @@ func queueGuardWithReport(ctx context.Context, path string, report queueWaitRepo
 		case <-ctx.Done():
 			pause.Stop()
 		case <-pause.C:
+		}
+		// One interval per busy guard, updated before each retry. A
+		// successful first try never touches the ticket's buffer.
+		if waits := report.waits; waits != nil {
+			if waitEnd == nil {
+				*waits = append(*waits, [2]time.Time{started})
+				waitEnd = &(*waits)[len(*waits)-1][1]
+			}
+			*waitEnd = time.Now()
 		}
 	}
 }

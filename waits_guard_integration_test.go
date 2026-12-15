@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/deploystate"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/gofrs/flock"
 )
 
@@ -201,11 +202,9 @@ func testWaitGuardBudgetLock(t *testing.T) {
 	procDir := filepath.Join(d.state, "proc")
 	d.env = append(d.env, fakeMachine(t, procDir, 0), "XDG_CACHE_HOME="+cache)
 
-	budget := filepath.Join(t.TempDir(), "load-budget-synthetic")
-	for _, path := range []string{budget, budget + ".total"} {
-		if err := os.WriteFile(path, []byte("60000000000"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	budget, err := loadgate.NewBudget(t.TempDir(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
 	}
 	guard := flock.New(budget + ".lock")
 	if err := guard.Lock(); err != nil {

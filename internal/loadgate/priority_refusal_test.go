@@ -383,6 +383,63 @@ func TestPriorityBudgetLockFailureWarns(t *testing.T) {
 	}
 }
 
+func TestPriorityBudgetCountsGuardWaitOutsideLocks(t *testing.T) {
+	old := queueMessageInterval
+	queueMessageInterval = 30 * time.Millisecond
+	t.Cleanup(func() { queueMessageInterval = old })
+	for _, where := range []string{"join", "admission"} {
+		t.Run(where, func(t *testing.T) {
+			setRunnable, _, _ := fakeMachine(t)
+			setRunnable(1)
+			path := filepath.Join(t.TempDir(), "load.lock")
+			guard := flock.New(path + ".queue.lock")
+			t.Cleanup(func() { _ = guard.Unlock() })
+			hold := func(string) {
+				if err := guard.Lock(); err != nil {
+					t.Error(err)
+				}
+			}
+			if where == "join" {
+				old := queueJoining
+				queueJoining = hold
+				t.Cleanup(func() { queueJoining = old })
+			} else {
+				old := loadLockAcquired
+				loadLockAcquired = hold
+				t.Cleanup(func() { loadLockAcquired = old })
+			}
+			p := &Priority{For: "deploy", Budget: newBudget(t, time.Millisecond)}
+			take := func(ctx context.Context, fl *flock.Flock) error {
+				for _, name := range []string{path + ".queue.lock", path} {
+					probe := flock.New(name)
+					if ok, err := probe.TryLock(); err != nil || !ok {
+						t.Errorf("budget lock attempted with %s held: %v", filepath.Base(name), err)
+					} else if err := probe.Unlock(); err != nil {
+						t.Error(err)
+					}
+				}
+				return lockBudget(ctx, fl)
+			}
+			p.takeBudgetLock = &take
+			waiting := &signalWriter{text: "still waiting for the write lock load.lock.queue.lock", seen: make(chan struct{})}
+			log := newNoteLog()
+			done := startPriorityWait("guarded", p, io.MultiWriter(log, waiting), testLoad, path, "")
+			awaitSignal(t, waiting.seen, "the task to wait for the queue guard")
+			if err := guard.Unlock(); err != nil {
+				t.Fatal(err)
+			}
+			out := receiveOutcome(t, done, 5*time.Second, "the task after the queue guard")
+			defer releaseOutcome(t, out)
+			if out.err != nil {
+				t.Fatal(out.err)
+			}
+			if got := log.String(); strings.Count(got, spentNote) != 1 || !strings.Contains(got, "last wait: a queue guard stayed held") || !strings.Contains(got, "budget on entry 1ms") {
+				t.Errorf("expected one note naming the held guard and the entry budget, got %q", got)
+			}
+		})
+	}
+}
+
 // TestTasksWaitPastQueueMessageInterval keeps each task's ticket until it can
 // take the lock, regardless of priority.
 func TestTasksWaitPastQueueMessageInterval(t *testing.T) {
@@ -557,7 +614,8 @@ func TestPriorityTellsABudgetSpentAsItStarts(t *testing.T) {
 	if out.err != nil {
 		t.Fatalf("admission: %v", out.err)
 	}
-	if got := log.String(); strings.Count(got, spentNote) != 1 || !strings.Contains(got, "starts now, admitted under the limit past its budget") {
+	if got := log.String(); strings.Count(got, spentNote) != 1 || !strings.Contains(got, "starts now, admitted under the limit past its budget") ||
+		!strings.Contains(got, "spent by other tasks of this deploy while this task waited") {
 		t.Errorf("log = %q; want the budget told spent once as the task starts", got)
 	}
 }

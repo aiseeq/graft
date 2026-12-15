@@ -174,8 +174,7 @@ func (w Waits) Total() time.Duration {
 const (
 	// EnvPriority names what the heavy tasks run for.
 	EnvPriority = "GRAFT_LOAD_PRIORITY"
-	// EnvBudget is the file of what is left of the deploy's budget for
-	// waiting (NewBudget).
+	// EnvBudget is the base path for the deploy's .state and .lock files.
 	EnvBudget = "GRAFT_LOAD_BUDGET"
 	// EnvThen named what a task did once the budget was spent. It is read no
 	// more: a task waits for its admission whatever the budget. graft still
@@ -194,9 +193,9 @@ const (
 type Priority struct {
 	For    string
 	Budget string
-	// takeBudgetLock is nil in normal use. Tests can refuse budget-lock
-	// attempts deterministically while a queued task retains its owed wait.
-	takeBudgetLock *func(context.Context, *flock.Flock) error
+	// Tests can refuse a budget lock or write while a task retains its debt.
+	takeBudgetLock  *func(context.Context, *flock.Flock) error
+	writeBudgetFile *func(string, []byte) error
 	// Unlimited is for a single explicit --past-load admission. It gets
 	// queue ordering without spending a deploy's shared wait budget.
 	Unlimited bool
@@ -213,7 +212,7 @@ func (p Priority) Env() map[string]string {
 var thenWarning sync.Once
 
 // PriorityFromEnv reads the priority of this process; ok is false without
-// one. A priority without its budget file is an error.
+// one. A priority without its budget path is an error.
 func PriorityFromEnv() (p Priority, ok bool, err error) {
 	name := os.Getenv(EnvPriority)
 	if name == "" {
@@ -221,7 +220,7 @@ func PriorityFromEnv() (p Priority, ok bool, err error) {
 	}
 	budget := os.Getenv(EnvBudget)
 	if budget == "" {
-		return Priority{}, false, fmt.Errorf("%s=%s needs %s, the file of its budget for waiting", EnvPriority, name, EnvBudget)
+		return Priority{}, false, fmt.Errorf("%s=%s needs %s, the base path of its budget for waiting", EnvPriority, name, EnvBudget)
 	}
 	if then, set := os.LookupEnv(EnvThen); set && then != ThenFail {
 		thenWarning.Do(func() {
@@ -231,8 +230,8 @@ func PriorityFromEnv() (p Priority, ok bool, err error) {
 	return Priority{For: name, Budget: budget}, true, nil
 }
 
-// NewBudget writes a budget of d for waiting into a new file in dir and
-// returns its path; the deploy removes it when it ends.
+// NewBudget reserves a unique base path with the lock file and publishes
+// the initial state atomically. The deploy removes both files when it ends.
 func NewBudget(dir string, d time.Duration) (string, error) {
 	if d < 0 {
 		return "", fmt.Errorf("the budget for waiting must not be negative")
@@ -240,22 +239,19 @@ func NewBudget(dir string, d time.Duration) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("the budget for waiting: %w", err)
 	}
-	f, err := os.CreateTemp(dir, "load-budget-*")
+	f, err := os.CreateTemp(dir, "load-budget-*.lock")
 	if err != nil {
 		return "", fmt.Errorf("the budget for waiting: %w", err)
 	}
-	path := f.Name()
+	path := strings.TrimSuffix(f.Name(), ".lock")
 	if err := f.Close(); err != nil {
+		_ = os.Remove(f.Name())
 		return "", fmt.Errorf("the budget for waiting: %w", err)
 	}
-	amount := []byte(strconv.FormatInt(int64(d), 10))
-	if err := writeAtomic(path, amount); err != nil {
-		_ = os.Remove(path)
-		return "", fmt.Errorf("the budget for waiting: %w", err)
-	}
-	if err := writeAtomic(path+".total", amount); err != nil {
-		_ = os.Remove(path)
-		return "", fmt.Errorf("the budget total for waiting: %w", err)
+	state := budgetState{Total: int64(d), Remaining: int64(d), Intervals: budgetIntervals{}}
+	if err := state.write(path, writeAtomic); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
 	}
 	return path, nil
 }
@@ -288,71 +284,52 @@ func writeAtomic(path string, data []byte) error {
 	return nil
 }
 
-func parseBudgetState(remainingData, totalData []byte, path string, hasTotal bool) (budgetState, error) {
-	remaining, err := strconv.ParseInt(strings.TrimSpace(string(remainingData)), 10, 64)
-	if err != nil {
-		var oldJSON struct {
-			Total     *int64 `json:"total"`
-			Remaining *int64 `json:"remaining"`
-		}
-		if jsonErr := json.Unmarshal(remainingData, &oldJSON); jsonErr != nil || oldJSON.Total == nil || oldJSON.Remaining == nil {
-			return budgetState{}, fmt.Errorf("budget file %s: remaining is not a number of nanoseconds", path)
-		}
-		remaining = *oldJSON.Remaining
-		if !hasTotal {
-			totalData = []byte(strconv.FormatInt(*oldJSON.Total, 10))
-			hasTotal = true
-		}
-	}
-	if remaining < 0 {
-		return budgetState{}, fmt.Errorf("budget file %s: remaining budget is negative", path)
-	}
-	total := remaining
-	if hasTotal {
-		parsedTotal, err := strconv.ParseInt(strings.TrimSpace(string(totalData)), 10, 64)
-		if err != nil || parsedTotal < 0 {
-			return budgetState{}, fmt.Errorf("budget total file %s.total: invalid number of nanoseconds", path)
-		}
-		total = parsedTotal
-	}
-	if remaining > total {
-		return budgetState{}, fmt.Errorf("budget file %s: remaining budget exceeds total", path)
-	}
-	return budgetState{Total: total, Remaining: remaining}, nil
-}
-
+// The balance and the intervals it already covers must change together.
 type budgetState struct {
-	Total     int64
-	Remaining int64
+	Total     int64           `json:"total"`
+	Remaining int64           `json:"remaining"`
+	Intervals budgetIntervals `json:"intervals"`
 }
 
-func readBudgetState(path string) (budgetState, error) {
-	remainingData, err := os.ReadFile(path)
+func (state budgetState) write(base string, write func(string, []byte) error) error {
+	data, err := json.Marshal(state)
 	if err != nil {
-		return budgetState{}, fmt.Errorf("reading the budget for waiting %s: %w", path, err)
+		return fmt.Errorf("encoding budget state %s.state: %w", base, err)
 	}
-	totalData, err := os.ReadFile(path + ".total")
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return budgetState{}, fmt.Errorf("reading the budget total %s.total: %w", path, err)
+	if err := write(base+".state", data); err != nil {
+		return fmt.Errorf("writing budget state %s.state: %w", base, err)
 	}
-	hasTotal := !errors.Is(err, os.ErrNotExist)
-	return parseBudgetState(remainingData, totalData, path, hasTotal)
+	return nil
 }
 
-func (p *Priority) budgetTotal(ctx context.Context) (total time.Duration, err error) {
-	fl := flock.New(p.Budget + ".lock")
-	if err := lockBudget(ctx, fl); err != nil {
-		return 0, fmt.Errorf("locking the budget for waiting %s: %w", p.Budget, err)
+func readBudgetState(base string) (budgetState, error) {
+	path := base + ".state"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return budgetState{}, fmt.Errorf("reading budget state: %w", err)
 	}
-	defer func() { err = errors.Join(err, fl.Unlock()) }()
-	state, err := readBudgetState(p.Budget)
-	return time.Duration(state.Total), err
+	// Missing amounts are invalid, even when the other amount is zero.
+	state := budgetState{Total: -1, Remaining: -1}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return budgetState{}, fmt.Errorf("budget state %s: %w", path, err)
+	}
+	if state.Remaining < 0 || state.Remaining > state.Total {
+		return budgetState{}, fmt.Errorf("budget state %s: invalid total or remaining", path)
+	}
+	if state.Intervals == nil || len(state.Intervals) == 0 && state.Remaining != state.Total {
+		return budgetState{}, fmt.Errorf("budget state %s: missing intervals", path)
+	}
+	for i, span := range state.Intervals {
+		if span.To <= span.From || i > 0 && state.Intervals[i-1].To >= span.From {
+			return budgetState{}, fmt.Errorf("budget state %s: invalid or unmerged interval %d", path, i)
+		}
+	}
+	return state, nil
 }
 
 type budgetInterval struct {
-	From      int64 `json:"from"`
-	To        int64 `json:"to"`
-	OpenStart bool  `json:"open_start,omitempty"`
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
 }
 
 type budgetIntervals []budgetInterval
@@ -360,12 +337,6 @@ type budgetIntervals []budgetInterval
 func (spans budgetIntervals) merge(next budgetInterval) budgetIntervals {
 	spans = append(spans, next)
 	slices.SortFunc(spans, func(a, b budgetInterval) int {
-		if a.OpenStart != b.OpenStart {
-			if a.OpenStart {
-				return -1
-			}
-			return 1
-		}
 		if a.From < b.From {
 			return -1
 		}
@@ -376,9 +347,6 @@ func (spans budgetIntervals) merge(next budgetInterval) budgetIntervals {
 	})
 	merged := spans[:0]
 	for _, span := range spans {
-		if span.To <= span.From && !span.OpenStart {
-			continue
-		}
 		if len(merged) == 0 {
 			merged = append(merged, span)
 			continue
@@ -427,24 +395,11 @@ func saturatedDuration(n uint64) time.Duration {
 	return time.Duration(n)
 }
 
-func subtractBudget(left, spent time.Duration) time.Duration {
-	if spent > 0 && left < time.Duration(math.MinInt64)+spent {
-		return time.Duration(math.MinInt64)
-	}
-	return left - spent
-}
-
 func (spans budgetIntervals) uncovered(from, to int64) time.Duration {
 	var uncovered uint64
 	cursor := from
 	for _, span := range spans {
-		lo := span.From
-		if span.OpenStart {
-			lo = from
-		}
-		if lo < from {
-			lo = from
-		}
+		lo := max(span.From, from)
 		hi := min(span.To, to)
 		if hi <= cursor || hi <= lo {
 			continue
@@ -470,8 +425,7 @@ func wallClockMovedBack(spans budgetIntervals, toNS int64, observedAt time.Time)
 	if !atLeastDistance(latest, toNS, uint64(time.Minute)) {
 		return false
 	}
-	// The old watermark rule protected against a wall-clock jump. Require the
-	// measured end to be close to the current clock as well, so delayed
+	// Require the measured end to be close to the current clock so delayed
 	// out-of-order writes keep their intervals instead of looking like a jump.
 	now := observedAt.UnixNano()
 	if now >= toNS {
@@ -484,159 +438,57 @@ func atLeastDistance(high, low int64, threshold uint64) bool {
 	return high > low && distance(high, low) >= threshold
 }
 
-func parseBudgetIntervals(data []byte, path string) (budgetIntervals, error) {
-	if ns, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64); err == nil {
-		return budgetIntervals{{To: ns, OpenStart: true}}, nil
+func (state *budgetState) spend(from, to int64) {
+	if to <= from {
+		return
 	}
-	var spans budgetIntervals
-	if err := json.Unmarshal(data, &spans); err != nil {
-		return nil, fmt.Errorf("budget wall-time mark %s: invalid interval set: %w", path, err)
+	spans := state.Intervals
+	if wallClockMovedBack(spans, to, time.Now()) {
+		spans = nil // The wall clock moved backwards; begin a fresh accounting epoch.
 	}
-	if len(spans) == 0 {
-		return nil, fmt.Errorf("budget wall-time mark %s: interval set is empty", path)
-	}
-	openStarts := 0
-	for i, span := range spans {
-		if span.OpenStart {
-			openStarts++
-			if i != 0 {
-				return nil, fmt.Errorf("budget wall-time mark %s: open-start interval must be first", path)
-			}
-		} else if span.To <= span.From {
-			return nil, fmt.Errorf("budget wall-time mark %s: interval %d is empty or reversed", path, i)
-		}
-		if i > 0 && spans[i-1].To >= span.From {
-			return nil, fmt.Errorf("budget wall-time mark %s: intervals %d and %d overlap or are not merged", path, i-1, i)
-		}
-	}
-	if openStarts > 1 {
-		return nil, fmt.Errorf("budget wall-time mark %s: multiple open-start intervals", path)
-	}
-	return spans, nil
+	state.Remaining = max(0, state.Remaining-int64(spans.uncovered(from, to)))
+	var compressed time.Duration
+	state.Intervals, compressed = spans.merge(budgetInterval{From: from, To: to}).compact()
+	state.Remaining = max(0, state.Remaining-int64(compressed))
 }
 
-func readBudgetIntervals(budget string) (budgetIntervals, string, error) {
-	intervalsPath := budget + ".intervals"
-	path := intervalsPath
-	data, err := os.ReadFile(intervalsPath)
-	if errors.Is(err, os.ErrNotExist) {
-		// Older files have only the scalar watermark; an intermediate format
-		// stored ranges there as JSON. Both remain readable during upgrade.
-		path = budget + ".until"
-		data, err = os.ReadFile(path)
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, path, nil
-	}
-	if err != nil {
-		return nil, path, fmt.Errorf("reading budget intervals %s: %w", path, err)
-	}
-	spans, err := parseBudgetIntervals(data, path)
-	return spans, path, err
-}
-
-// countedError is a failure of the budget's write after its remaining part
-// was written: the wait is counted, so it is not owed again.
-type countedError struct{ err error }
-
-func (e countedError) Error() string { return e.err.Error() }
-func (e countedError) Unwrap() error { return e.err }
-
-func budgetCounted(err error) error { return countedError{err: err} }
-
-func writeBudgetSpend(budget string, state budgetState, left time.Duration, spans budgetIntervals) error {
-	if len(spans) == 0 {
-		return nil
-	}
-	intervalsPath := budget + ".intervals"
-	encoded, err := json.Marshal(spans)
-	if err != nil {
-		return fmt.Errorf("encoding budget intervals %s: %w", intervalsPath, err)
-	}
-	state.Remaining = int64(max(left, 0))
-	if err := writeAtomic(budget, []byte(strconv.FormatInt(state.Remaining, 10))); err != nil {
-		return fmt.Errorf("writing the remaining budget %s: %w", budget, err)
-	}
-	totalPath := budget + ".total"
-	if _, err := os.Stat(totalPath); errors.Is(err, os.ErrNotExist) {
-		if err := writeAtomic(totalPath, []byte(strconv.FormatInt(state.Total, 10))); err != nil {
-			return budgetCounted(fmt.Errorf("writing the budget total %s: %w", totalPath, err))
-		}
-	} else if err != nil {
-		return budgetCounted(fmt.Errorf("checking the budget total %s: %w", totalPath, err))
-	}
-	if err := writeAtomic(intervalsPath, encoded); err != nil {
-		return budgetCounted(fmt.Errorf("writing budget intervals %s: %w", intervalsPath, err))
-	}
-	watermark := spans[len(spans)-1].To
-	untilPath := budget + ".until"
-	if err := writeAtomic(untilPath, []byte(strconv.FormatInt(watermark, 10))); err != nil {
-		return budgetCounted(fmt.Errorf("writing budget wall-time mark %s: %w", untilPath, err))
-	}
-	return nil
-}
-
-// spend takes the part of [from, to] not already counted from the shared wall-time budget.
-// Empty endpoints read the remaining budget without changing its watermark.
-func (p *Priority) spend(ctx context.Context, from, to time.Time) (left time.Duration, err error) {
+// updateBudget reads the balance and commits all outstanding waits in one
+// rename. A failed write leaves them all owed. Once committed, even a failed
+// unlock must not put them back.
+func (m *machine) updateBudget(ctx context.Context, p *Priority) (left time.Duration, err error) {
 	takeLock := lockBudget
 	if p.takeBudgetLock != nil {
 		takeLock = *p.takeBudgetLock
-	}
-	return p.spendWithBudgetLock(ctx, from, to, takeLock)
-}
-
-// spendWithBudgetLock lets tests exercise a refused budget-lock attempt
-// without relying on machine load or the full guardWait deadline.
-func (p *Priority) spendWithBudgetLock(ctx context.Context, from, to time.Time, takeLock func(context.Context, *flock.Flock) error) (left time.Duration, err error) {
-	if p.Unlimited {
-		return unlimitedPriorityBudget, nil
 	}
 	fl := flock.New(p.Budget + ".lock")
 	if err := takeLock(ctx, fl); err != nil {
 		return 0, fmt.Errorf("locking the budget for waiting %s: %w", p.Budget, err)
 	}
-	written := false
-	defer func() {
-		if unlockErr := fl.Unlock(); unlockErr != nil {
-			if written {
-				// The wait is counted: only the lock's release failed.
-				unlockErr = budgetCounted(unlockErr)
-			}
-			err = errors.Join(err, unlockErr)
-		}
-	}()
+	defer func() { err = errors.Join(err, fl.Unlock()) }()
 	state, err := readBudgetState(p.Budget)
 	if err != nil {
 		return 0, err
 	}
-	left = time.Duration(state.Remaining)
-	if from.IsZero() && to.IsZero() {
-		return left, nil
+	m.budgetTotal = time.Duration(state.Total)
+	before := state.Remaining
+	if len(m.owed) == 0 {
+		return time.Duration(before), nil
 	}
-	from, to = time.Unix(0, from.UnixNano()), time.Unix(0, to.UnixNano())
-	spans, _, err := readBudgetIntervals(p.Budget)
-	if err != nil {
+	for _, w := range m.owed {
+		state.spend(w[0].UnixNano(), w[1].UnixNano())
+	}
+	write := writeAtomic
+	if p.writeBudgetFile != nil {
+		write = *p.writeBudgetFile
+	}
+	if err := state.write(p.Budget, write); err != nil {
 		return 0, err
 	}
-	fromNS, toNS := from.UnixNano(), to.UnixNano()
-	if toNS <= fromNS && len(spans) == 0 {
-		return left, nil
+	m.owed = nil
+	if before > 0 && state.Remaining == 0 {
+		m.exhaustedBudget = true
 	}
-	if toNS > fromNS && wallClockMovedBack(spans, toNS, time.Now()) {
-		spans = nil // The wall clock moved backwards; begin a fresh accounting epoch.
-	}
-	if toNS > fromNS {
-		left = subtractBudget(left, spans.uncovered(fromNS, toNS))
-		var compressed time.Duration
-		spans, compressed = spans.merge(budgetInterval{From: fromNS, To: toNS}).compact()
-		left = subtractBudget(left, compressed)
-	}
-	if err := writeBudgetSpend(p.Budget, state, left, spans); err != nil {
-		return 0, err
-	}
-	written = true
-	return left, nil
+	return time.Duration(state.Remaining), nil
 }
 
 func lockBudget(ctx context.Context, fl *flock.Flock) error {
@@ -755,6 +607,14 @@ func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l user
 // up, keeps its tickets and tries again, as when a ticket went ahead of it.
 const guardWait = time.Second
 
+func (m *machine) joinFIFO(ctx context.Context, s *seat, path, holder string, log io.Writer) (*lock.Ticket, error) {
+	var waits *lock.GuardWaits
+	if s.waitsOn {
+		waits = &m.guardWaits
+	}
+	return m.joinTicket(ctx, path, holder, s.first(), log, waits)
+}
+
 // acquireSettle queues for the settle lock and waits for its turn: its
 // ticket heads the queue and no settling period holds the lock. It gives the
 // lock up then and the seat keeps the ticket until the admission: the seat
@@ -766,7 +626,7 @@ func acquireSettle(ctx context.Context, m *machine, p *Priority, s *seat, settle
 		return "", start, nil
 	}
 	queueJoining(s.settlePath)
-	ticket, err := m.joinTicket(ctx, s.settlePath, holder+" with settle", s.first(), log)
+	ticket, err := m.joinFIFO(ctx, s, s.settlePath, holder+" with settle", log)
 	if err != nil {
 		return "", start, err
 	}
@@ -793,7 +653,7 @@ func acquireSettle(ctx context.Context, m *machine, p *Priority, s *seat, settle
 // is out already and the lock is not free, it says so once and waits on with
 // the same ticket, its wait counted from start.
 func (m *machine) waitTurn(ctx context.Context, p *Priority, s *seat, ticket *lock.Ticket, path string, start time.Time, quiet func() (bool, error)) (*lock.Lock, lock.FIFOWait, error) {
-	left, known, err := m.budgetLeft(ctx, p)
+	left, known, err := m.payOwed(ctx, p, len(m.guardWaits) > 0)
 	m.warnBudget(ctx, err)
 	if known && left <= 0 {
 		lk, ok, err := ticket.TryAcquire(ctx)
@@ -928,7 +788,7 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 	s.quiet = quiet
 	queueJoining(lockPath)
 	queueAt := time.Now()
-	ticket, err := m.joinTicket(ctx, lockPath, s.holder, s.first(), log)
+	ticket, err := m.joinFIFO(ctx, s, lockPath, s.holder, log)
 	if err == nil && s.loadQueueAt.IsZero() {
 		s.loadQueueAt = queueAt
 	}
@@ -1293,23 +1153,11 @@ func priorityAdmissionNames(lockPath string) ([]string, error) {
 // readEntryBudget reads the budget a priority task finds as it enters, before
 // it spends any: the budget on entry its note of a spent budget names.
 func (m *machine) readEntryBudget(ctx context.Context, p *Priority) {
-	left, known, err := m.budgetLeft(ctx, p)
+	left, known, err := m.payOwed(ctx, p, false)
 	m.warnBudget(ctx, err)
 	if known {
 		m.priorityBudget, m.entryBudgetKnown = left, true
 	}
-}
-
-// budgetLeft reads what is left of a priority task's budget; known is false
-// without a priority, and with err when the budget could not be read.
-func (m *machine) budgetLeft(ctx context.Context, p *Priority) (left time.Duration, known bool, err error) {
-	if p == nil {
-		return 0, false, nil
-	}
-	if left, err = p.spend(ctx, time.Time{}, time.Time{}); err != nil {
-		return 0, false, err
-	}
-	return left, true, nil
 }
 
 // payOnRelease has release count to the budget, after it releases, the wait
@@ -1339,7 +1187,7 @@ func (m *machine) spendWait(ctx context.Context, p *Priority, from, to time.Time
 // is spent if this task actually waited, including a wait already paid before
 // the admission boundary.
 func (m *machine) payAtStart(ctx context.Context, p *Priority) {
-	tell := len(m.owed) > 0 || m.waitedBehind != "" || m.waits[WhyQueue] > 0 || m.waits[WhyQuiet] > 0
+	tell := len(m.guardWaits) > 0 || len(m.owed) > 0 || m.waitedBehind != "" || m.waits[WhyQueue] > 0 || m.waits[WhyQuiet] > 0
 	m.payOwedWarned(ctx, p, tell)
 }
 
@@ -1378,30 +1226,25 @@ func (m *machine) payOwedWarned(ctx context.Context, p *Priority, tell bool) {
 // payOwed takes the waits owed from a priority task's budget and returns what
 // is left of it; known is false without a priority or when the budget could
 // not be counted, with err then. A wait it could not count stays owed for
-// the next payment; one whose count was written, and only a later write
-// failed, is not owed again. tell says, once, that the budget is spent.
+// the next payment. tell says, once, that the budget is spent.
 func (m *machine) payOwed(ctx context.Context, p *Priority, tell bool) (left time.Duration, known bool, err error) {
-	if p == nil {
+	if !waitsOn(p) {
 		m.owed = nil
-		return 0, false, nil
+		return unlimitedPriorityBudget, p != nil, nil
 	}
-	owed := m.owed
-	if len(owed) == 0 {
-		// Nothing owed: a read.
-		if left, err = p.spend(ctx, time.Time{}, time.Time{}); err != nil {
-			return 0, false, err
+	if len(m.guardWaits) > 0 {
+		if m.lastWaitText == "" {
+			m.lastWaitText = "a queue guard stayed held"
 		}
-	}
-	for i, w := range owed {
-		if left, err = p.spend(ctx, w[0], w[1]); err != nil {
-			if counted := (countedError{}); errors.As(err, &counted) {
-				i++
-			}
-			m.owed = owed[i:]
-			return 0, false, err
+		for _, w := range m.guardWaits {
+			m.owe(w[0], w[1])
 		}
+		m.guardWaits = nil
 	}
-	m.owed = nil
+	left, err = m.updateBudget(ctx, p)
+	if err != nil {
+		return 0, false, err
+	}
 	if tell && left <= 0 {
 		m.noteSpent(ctx, p)
 	}
@@ -1428,12 +1271,6 @@ func (m *machine) noteSpent(ctx context.Context, p *Priority) {
 		return
 	}
 	m.spentNoted = true
-	var amount string
-	if total, err := p.budgetTotal(ctx); err != nil {
-		amount = fmt.Sprintf("unknown: %v", err)
-	} else {
-		amount = total.String()
-	}
 	lastWait := m.lastWaitText
 	if lastWait == "" {
 		lastWait = "this task did not wait"
@@ -1441,9 +1278,13 @@ func (m *machine) noteSpent(ctx context.Context, p *Priority) {
 	entry, by := "unknown", ""
 	if m.entryBudgetKnown {
 		entry = m.priorityBudget.Round(time.Millisecond).String()
-		by = ", spent while this task waited"
-		if m.priorityBudget <= 0 {
+		switch {
+		case m.priorityBudget <= 0:
 			by = ", spent by other tasks of this deploy before this task"
+		case m.exhaustedBudget:
+			by = ", spent while this task waited"
+		default:
+			by = ", spent by other tasks of this deploy while this task waited"
 		}
 	}
 	// A failed sample still names what it read, and why it failed.
@@ -1455,7 +1296,7 @@ func (m *machine) noteSpent(ctx context.Context, p *Priority) {
 		then = "starts now, admitted under the limit past its budget"
 	}
 	line := fmt.Sprintf("deploy.load_wait: budget exhausted (budget %s)%s; last wait: %s; waited %s; budget on entry %s; %s; %s %s",
-		amount, by, lastWait, time.Since(m.admissionStart).Round(time.Millisecond), entry, m.priorityNow, m.name, then)
+		m.budgetTotal, by, lastWait, time.Since(m.admissionStart).Round(time.Millisecond), entry, m.priorityNow, m.name, then)
 	// The record goes first: a reader that sees the line finds the record.
 	m.recordBudgetSpent(line)
 	fmt.Fprintf(m.log, "graft: %s\n", line)
@@ -2622,6 +2463,9 @@ type machine struct {
 	// entryBudgetKnown.
 	priorityBudget   time.Duration
 	entryBudgetKnown bool
+	budgetTotal      time.Duration
+	// exhaustedBudget means this task took the balance from positive to zero.
+	exhaustedBudget bool
 	// spentNoted and budgetWarned keep the note of a spent budget and the
 	// warning of one not counted to once per task.
 	spentNoted   bool
@@ -2629,7 +2473,9 @@ type machine struct {
 	// starting is set once the task is admitted: a note of a spent budget
 	// then says it starts.
 	starting bool
-	// owed are the waits counted with the load lock held, for the budget.
+	// The tickets collect guard waits until the next payment outside the locks.
+	guardWaits lock.GuardWaits
+	// owed includes waits kept for retry after a failed payment.
 	owed         [][2]time.Time
 	priorityNow  string
 	waitedBehind string

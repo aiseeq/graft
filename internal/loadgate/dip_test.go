@@ -212,10 +212,7 @@ func TestPriorityCountsTheForecast(t *testing.T) {
 	release := admitOne(t, path, 4)
 	setLoadavg(t, 21)
 	defer release()
-	p := &Priority{For: "deploy", Budget: filepath.Join(t.TempDir(), "budget")}
-	if err := os.WriteFile(p.Budget, []byte("100000000"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	p := &Priority{For: "deploy", Budget: newBudget(t, 100*time.Millisecond)}
 	if adm, err := waitBriefly(path, p); err == nil || adm.Waits[WhyReserve] == 0 {
 		t.Fatalf("deploy task at load average 21 beside a task of 4 cores just admitted: %+v, %v", adm, err)
 	}
@@ -405,10 +402,7 @@ func TestPrioritySettleCountsTheForecast(t *testing.T) {
 	setLoadavg(t, 0)
 	dir := t.TempDir()
 	path, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
-	p := &Priority{For: "deploy", Budget: filepath.Join(dir, "budget")}
-	if err := os.WriteFile(p.Budget, []byte("100000000"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	p := &Priority{For: "deploy", Budget: newBudget(t, 100*time.Millisecond)}
 	_, release, err := WaitWithSettle(context.Background(), "deploy", "projectA:deploy", p, testLoad, path, settlePath, time.Hour, 8, io.Discard, "")
 	if err != nil {
 		t.Fatal(err)

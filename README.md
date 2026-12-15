@@ -970,26 +970,32 @@ settle, FIFO queue and load waits count once by wall time across parallel
 children. When the budget is exhausted, each task that waits says so once, in
 one line, and waits on exactly as before: the same ticket and place in the
 queue, the same pauses between readings, the same admission. The line names
-the budget, who spent it (this task, or other tasks of this deploy before
-it), the last reason that kept the task waiting (machine busyness, its FIFO
-queue holder or a ticket ahead, quiet mode, a held queue guard), the wait
-time, the budget the task found on entry, before it spent any, and the
-sample at that moment (`now: load average 1m …, runnable …, limit …`); the
-admission log records it as `budget_spent`. A budget that cannot be counted
+the budget and who used it up. If other tasks exhausted it, the line says
+whether that happened before this task entered or while it waited. It also
+reports the last reason for waiting (machine busyness, a FIFO lock holder
+or a ticket ahead, quiet mode, a held queue guard), the wait time, the
+balance on entry and the current sample (`now: load average 1m …, runnable …,
+limit …`). The admission log records it as `budget_spent`. A budget that cannot be counted
 (its lock held, its file unreadable) gets one warning and the task waits on.
 It waits for its queue turn past the 24 hours an ordinary heavy task waits
 at most, with the same ticket. A task that waits for a queue's guard, which
 a task holds for milliseconds to read or join the queue, with the load lock
 held (at its admission, or as it takes the settle lock beside the load
 lock) gives the lock up past a second, keeps its tickets, waits for the
-guard holding nothing and tries again. `deploy.load_wait.then` is read no
-more: any value, null, a list or a mapping too, warns and is ignored.
+guard holding nothing and tries again. A ticket records guard waits in memory.
+The task charges them once it holds neither the guard nor the load lock,
+so the message can come after the guard is released.
+`deploy.load_wait.then` is ignored with a warning for any value,
+including null, a list or a mapping.
 `graft deploy` still sets `GRAFT_LOAD_THEN=fail`, which older graft
 versions its script starts require; this version takes that value silently
-and warns of any other. An older version keeps its own behavior: it fails
-when the budget runs out, so the grafts a deploy runs are to be updated
-first. The budget lives in a file in the user cache
-(`graft/load-budget-*`) for as long as the deploy runs. The wait shows in
+and warns of any other. Update the grafts the deploy script runs before
+updating the one that starts the deploy. Older versions use a different
+file format, cannot share a wait budget with this version and may fail
+when their budget runs out. For the duration
+of the deploy, `GRAFT_LOAD_BUDGET` names the base path in the user cache.
+Graft stores the balance and charged intervals together in
+`graft/load-budget-*.state`. The wait shows in
 `graft stats` (`wait_s`). Priority tasks use the same 1-minute load average
 and runnable count as ordinary heavy tasks; equality with the limit blocks.
 

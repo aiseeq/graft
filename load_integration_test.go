@@ -2,17 +2,18 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/execx"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -349,8 +350,10 @@ func TestDeployPriorityWaitsInQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	priority.Dir = f.work
-	budget := filepath.Join(t.TempDir(), "budget")
-	writeFile(t, budget, fmt.Sprint(int64(300*time.Millisecond)))
+	budget, err := loadgate.NewBudget(t.TempDir(), 300*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
 	priority.Env = append(slices.Clone(testEnv), append(f.env, "GRAFT_LOAD_PRIORITY=graft deploy prod",
 		"GRAFT_LOAD_BUDGET="+budget, "GRAFT_LOAD_THEN=start")...)
 	var out syncBuffer
@@ -381,11 +384,13 @@ func TestDeployPriorityWaitsInQueue(t *testing.T) {
 	if err != nil || strings.Count(out.String(), "deploy.load_wait: budget exhausted") != 1 {
 		t.Errorf("the priority task did not run after its budget, once the load fell: %v\n%s", err, out.String())
 	}
-	if data, err := os.ReadFile(budget); err != nil {
+	if data, err := os.ReadFile(budget + ".state"); err != nil {
 		t.Errorf("read remaining budget: %v", err)
 	} else {
-		left, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-		if err != nil || left != 0 {
+		var state struct {
+			Remaining *int64 `json:"remaining"`
+		}
+		if err := json.Unmarshal(data, &state); err != nil || state.Remaining == nil || *state.Remaining != 0 {
 			t.Errorf("budget remaining: %s %v; want 0", data, err)
 		}
 	}

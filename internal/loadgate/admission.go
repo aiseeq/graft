@@ -216,7 +216,7 @@ type deferredAdmission struct {
 	queueAt time.Time
 }
 
-func (m *machine) joinTicket(ctx context.Context, path, holder string, priority bool, log io.Writer) (*lock.Ticket, error) {
+func (m *machine) joinTicket(ctx context.Context, path, holder string, priority bool, log io.Writer, waits *lock.GuardWaits) (*lock.Ticket, error) {
 	d := m.deferred
 	if d != nil && d.tickets[path] != nil {
 		previous := d.tickets[path]
@@ -225,7 +225,7 @@ func (m *machine) joinTicket(ctx context.Context, path, holder string, priority 
 		}
 		return previous.Rejoin(ctx)
 	}
-	t, err := lock.JoinFIFOWithTimeout(ctx, path, holder, priority, queueMessageInterval, log)
+	t, err := lock.JoinFIFOWithGuardWaits(ctx, path, holder, priority, queueMessageInterval, log, waits)
 	if err == nil && d != nil {
 		d.tickets[path] = t
 	}

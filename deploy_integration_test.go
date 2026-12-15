@@ -750,7 +750,7 @@ func newDeployFixture(t *testing.T, config func(state string, q func(string) str
 		// The stand-in deploy script records what it was given.
 		"deploy.sh": `set -e
 STATE=` + state + `
-{ echo "target=$GRAFT_DEPLOY_TARGET env=$GRAFT_DEPLOY_ENV version=$GRAFT_DEPLOY_VERSION"; echo "sha=$GRAFT_DEPLOY_SHA"; echo "prev=$GRAFT_DEPLOY_PREVIOUS_SHA"; echo "args=$*"; echo "priority=$GRAFT_LOAD_PRIORITY"; echo "budget=$(cat "$GRAFT_LOAD_BUDGET")"; echo "budget total=$(cat "$GRAFT_LOAD_BUDGET.total")"; echo "budget file=$GRAFT_LOAD_BUDGET"; } > "$STATE/$GRAFT_DEPLOY_TARGET-run"
+{ echo "target=$GRAFT_DEPLOY_TARGET env=$GRAFT_DEPLOY_ENV version=$GRAFT_DEPLOY_VERSION"; echo "sha=$GRAFT_DEPLOY_SHA"; echo "prev=$GRAFT_DEPLOY_PREVIOUS_SHA"; echo "args=$*"; echo "priority=$GRAFT_LOAD_PRIORITY"; echo "budget=$(cat "$GRAFT_LOAD_BUDGET.state")"; echo "budget file=$GRAFT_LOAD_BUDGET"; } > "$STATE/$GRAFT_DEPLOY_TARGET-run"
 if [ -n "$GRAFT_TEST_DEPLOY_RELEASE" ]; then
   echo ready > "$STATE/deploy-ready"
   # A test that fails before it lets the script go must not leave it
@@ -895,7 +895,7 @@ func TestDeployRunsScriptAndPostsReleaseNotes(t *testing.T) {
 	head := d.git("rev-parse", "HEAD")
 	run := d.stateFile("test-run")
 	for _, want := range []string{"target=test env=local version=1.0.1", "sha=" + head, "prev=\n", "args=--skip-tests two words", "priority=graft deploy test",
-		"budget=600000000000\n", "budget total=600000000000\n"} {
+		`"remaining":600000000000`, `"total":600000000000`} {
 		if !strings.Contains(run, want) {
 			t.Errorf("script did not get %q:\n%s", want, run)
 		}
@@ -905,7 +905,7 @@ func TestDeployRunsScriptAndPostsReleaseNotes(t *testing.T) {
 		t.Errorf("no budget file:\n%s", run)
 	} else {
 		budget := strings.TrimSpace(file)
-		for _, path := range []string{budget, budget + ".total", budget + ".intervals", budget + ".lock", budget + ".until"} {
+		for _, path := range []string{budget + ".state", budget, budget + ".total", budget + ".intervals", budget + ".lock", budget + ".until"} {
 			if _, err := os.Stat(path); !os.IsNotExist(err) {
 				t.Errorf("budget file outlived the deploy at %s: %v", path, err)
 			}
