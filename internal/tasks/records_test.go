@@ -393,3 +393,195 @@ tasks:
 		}
 	}
 }
+
+func goReportProject(t *testing.T) *checkProject {
+	t.Helper()
+	return newCheckProject(t, `verify: {full: [unit]}
+tasks:
+  unit:
+    tests: go
+    cache: tree
+    run: [[cat, .git/events]]
+`)
+}
+
+func TestReviewFirstRunNoTests(t *testing.T) {
+	p := goReportProject(t)
+	p.write(".git/events", `{"Action":"skip","Package":"projectA","Test":"TestNeedsDB"}
+{"Action":"pass","Package":"projectA"}
+`)
+	p.run("unit", false, nil)
+	e := p.records("unit")[0]
+	if e.Packages != 1 || e.Tests != 0 || e.SkipCount != 1 || e.Full {
+		t.Fatalf("packages=%d tests=%d skipped=%d full=%t", e.Packages, e.Tests, e.SkipCount, e.Full)
+	}
+}
+
+func goTestProject(t *testing.T, flags string) *checkProject {
+	t.Helper()
+	p := newCheckProject(t, fmt.Sprintf(`verify: {full: [unit]}
+tasks:
+  unit:
+    tests: go
+    cache: tree
+    run: ['go test -json %s .']
+`, flags))
+	p.write("go.mod", "module projectA\n\ngo 1.23\n")
+	// Give each fixture its own test binary, even across repeated test runs.
+	p.write("unit_test.go", fmt.Sprintf(`package projectA
+
+import "testing"
+
+func TestOne(t *testing.T) { t.Log(%q) }
+func TestTwo(t *testing.T) { t.Skip("offline") }
+`, p.root))
+	return p
+}
+
+func TestFirstRunGoSelection(t *testing.T) {
+	for _, tc := range []struct {
+		env, flags string
+		tests      int
+	}{
+		{"-run=TestMissing", "", 0},
+		{"-run=TestOne", "", 1},
+		{"-skip=TestTwo", "", 1},
+		{"-short", "", 1},
+		{"", "-run TestOne", 1},
+		{"", "-test.skip=TestTwo", 1},
+	} {
+		t.Run(tc.env+tc.flags, func(t *testing.T) {
+			t.Setenv("GOFLAGS", "-mod=readonly "+tc.env)
+			p := goTestProject(t, tc.flags)
+			p.run("unit", false, nil)
+			e := p.records("unit")[0]
+			if e.Tests != tc.tests || e.Full {
+				t.Fatalf("tests=%d full=%t", e.Tests, e.Full)
+			}
+		})
+	}
+}
+
+func TestReviewSkippedGoSubtests(t *testing.T) {
+	p := goReportProject(t)
+	run := func(n int) *taskcache.Record {
+		t.Helper()
+		var events strings.Builder
+		for i := range 10 {
+			action := "pass"
+			if i >= n {
+				action = "skip"
+			}
+			fmt.Fprintf(&events, "{\"Action\":%q,\"Package\":\"projectA\",\"Test\":\"TestTable/%d\"}\n", action, i)
+		}
+		events.WriteString(`{"Action":"pass","Package":"projectA","Test":"TestTable"}
+{"Action":"pass","Package":"projectA"}
+`)
+		p.write(".git/events", events.String())
+		p.run("unit", false, func(r *Runner) { r.NoCache = true })
+		return p.records("unit")[0].Record
+	}
+	base := run(10)
+	current := run(1)
+	if !base.Full || base.Tests != 10 || current.Full || current.Tests != 1 || current.SkipCount != 9 {
+		t.Fatalf("baseline tests=%d full=%t, current tests=%d skipped=%d full=%t", base.Tests, base.Full, current.Tests, current.SkipCount, current.Full)
+	}
+	if !slices.Equal(current.Passed, []taskcache.Test{{"go", "projectA", "TestTable/0"}}) {
+		t.Fatalf("partial pass: %v", current.Passed)
+	}
+}
+
+func TestReviewGoCacheNoCache(t *testing.T) {
+	t.Setenv("GOFLAGS", "-mod=readonly")
+	p := goTestProject(t, "")
+	noCache := func(r *Runner) { r.NoCache = true }
+	if out := p.run("unit", false, noCache); strings.Contains(out, "(cached)") {
+		t.Fatalf("first go test reused a package: %s", out)
+	}
+	out := p.run("unit", false, noCache)
+	if !strings.Contains(out, "(cached)") {
+		t.Fatalf("go test did not reuse the package: %s", out)
+	}
+	rows := p.records("unit")
+	if len(rows) != 2 {
+		t.Fatalf("got %d records", len(rows))
+	}
+	for i, e := range rows {
+		if !e.Full || e.Packages != 1 || e.Tests != 1 || e.SkipCount != 1 {
+			t.Fatalf("run %d: full=%t packages=%d tests=%d skipped=%d", 2-i, e.Full, e.Packages, e.Tests, e.SkipCount)
+		}
+	}
+	p.run("unit", true, nil)
+}
+
+func TestGoCachedPackageWithoutReplay(t *testing.T) {
+	p := goReportProject(t)
+	run := func(events string) *taskcache.Record {
+		t.Helper()
+		p.write(".git/events", events)
+		p.run("unit", false, func(r *Runner) { r.NoCache = true })
+		return p.records("unit")[0].Record
+	}
+	const cached = `{"Action":"output","Package":"projectA/a","Output":"ok  \tprojectA/a\t(cached)\n"}
+{"Action":"pass","Package":"projectA/a"}
+`
+	const other = `{"Action":"pass","Package":"projectA/b","Test":"TestB"}
+{"Action":"pass","Package":"projectA/b"}
+`
+	if e := run(cached); e.Full || e.Tests != 0 {
+		t.Fatalf("unknown package: %+v", e)
+	}
+	const tests = `{"Action":"pass","Package":"projectA/a","Test":"TestA/one"}
+{"Action":"pass","Package":"projectA/a","Test":"TestA/two"}
+{"Action":"skip","Package":"projectA/a","Test":"TestA/three"}
+{"Action":"pass","Package":"projectA/a","Test":"TestA"}
+`
+	if e := run(tests + cached + other); !e.Full || e.Packages != 2 || e.Tests != 3 || e.SkipCount != 1 {
+		t.Fatalf("replayed tests: %+v", e)
+	}
+	if e := run(cached + other); !e.Full || e.Packages != 2 || e.Tests != 3 || !slices.Equal(e.Skipped, []taskcache.Test{{"go", "projectA/a", "TestA/three"}}) {
+		t.Fatalf("missing replay: %+v", e)
+	}
+	if e := run(`{"Action":"skip","Package":"projectA/a","Test":"TestA"}
+` + cached + other); e.Full || e.Tests != 1 {
+		t.Fatalf("actual skips must supersede past passes: %+v", e)
+	}
+	if e := run(strings.Replace(cached, "(cached)", "(cached) [no tests to run]", 1)); e.Full || e.Tests != 0 {
+		t.Fatalf("explicitly empty selection: %+v", e)
+	}
+}
+
+func TestFirstRunWebSelection(t *testing.T) {
+	for _, tc := range []struct {
+		runner, flag, env, report string
+	}{
+		{"jest", "--testNamePattern=one", "JEST_ARGS", `{"testResults":[{"name":%q,"status":"passed","assertionResults":[{"fullName":"one","status":"passed"}]}]}`},
+		{"playwright", "--grep=one", "PLAYWRIGHT_ARGS", `{"suites":[{"file":"a.test.js","specs":[{"title":"one","tests":[{"status":"expected"}]}]}]}`},
+	} {
+		for _, viaEnv := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/env=%t", tc.runner, viaEnv), func(t *testing.T) {
+				flag := tc.flag
+				if viaEnv {
+					t.Setenv(tc.env, flag)
+					flag = "--json"
+				}
+				p := newCheckProject(t, fmt.Sprintf(`verify: {full: [web]}
+tasks:
+  web:
+    tests: %s
+    run: [[sh, run.sh, %q]]
+`, tc.runner, flag))
+				p.write("run.sh", "cp report \"$GRAFT_TEST_REPORT\"\n")
+				report := tc.report
+				if tc.runner == "jest" {
+					report = fmt.Sprintf(report, filepath.Join(p.root, "a.test.js"))
+				}
+				p.write("report", report)
+				p.run("web", false, nil)
+				if e := p.records("web")[0]; e.Full || e.Tests != 1 {
+					t.Fatalf("filtered first run: %+v", e.Record)
+				}
+			})
+		}
+	}
+}

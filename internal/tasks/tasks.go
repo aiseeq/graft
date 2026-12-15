@@ -3832,6 +3832,7 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		return r.builtinTrimmedGoStep(ctx, s, trimmed, words, command)
 	}
 	cmd = prepare(cmd)
+	r.noteTestSelection(t.Tests, words, cmd)
 	priorResults := r.snapshotFrameResults()
 	finishRemoteStep := func(cmd *exec.Cmd, err error) error {
 		err = r.noteHostWrites(cmd, s.Source, t, err)
@@ -4334,7 +4335,7 @@ func (r *Runner) reportFileStep(ctx context.Context, cmd *exec.Cmd, source, runn
 		fmt.Fprintf(r.Stderr, "graft: %v\n", rerr)
 		return err
 	}
-	r.recordTests(runs, tree, runner, use)
+	r.recordTests(runs, runs, tree, runner, use)
 	return err
 }
 
@@ -4490,12 +4491,12 @@ func goTestOverlay(words, env []string, dir string) ([]overlayFile, bool, error)
 }
 
 // recordTests writes the package runs of a tests step to the tests file.
-func (r *Runner) recordTests(runs []stats.PackageRun, tree, runner string, use stats.Usage) {
+func (r *Runner) recordTests(runs, checks []stats.PackageRun, tree, runner string, use stats.Usage) {
 	if len(r.frames) == 0 {
 		return
 	}
 	if check := r.frames[len(r.frames)-1].check; check != nil {
-		check.report(runner, runs)
+		check.report(runner, checks)
 	}
 	if r.Stats == nil {
 		return
@@ -4811,7 +4812,7 @@ func (r *Runner) goTestStep(ctx context.Context, cmd *exec.Cmd, source, runner s
 	}
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
 	r.reportGoTestDiagnostics(cmd, source, report, cerr, missingRunFailure)
-	r.recordTests(runs, tree, runner, use)
+	r.recordTests(runs, report.CheckRuns(), tree, runner, use)
 	return err
 }
 

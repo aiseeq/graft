@@ -1,7 +1,10 @@
 package taskcache
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -16,12 +19,27 @@ func TestRecordConcurrentWritersAndExpiry(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	store(-1, "projectA", "pass", now.Add(-31*24*time.Hour))
+	expired := now.Add(-31 * 24 * time.Hour)
+	store(-1, "projectA", "pass", expired)
+	if runs, err := Runs(dir, "unit", "key", 0); err != nil || len(runs) != 0 {
+		t.Fatalf("expired record before pruning: %v, %v", runs, err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("expected one record before pruning: %v, %v", files, err)
+	}
+	old := filepath.Join(dir, files[0].Name())
+	if err := os.Chtimes(old, expired, expired); err != nil {
+		t.Fatal(err)
+	}
 	var wg sync.WaitGroup
 	for i := range 12 {
 		wg.Go(func() { store(i, "projectA", "pass", now) })
 	}
 	wg.Wait()
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired record file still present or inaccessible: %v", err)
+	}
 	store(12, "another", "pass", now.Add(time.Nanosecond))
 	store(13, "projectA", "fail", now.Add(2*time.Nanosecond))
 	all, err := Runs(dir, "unit", "key", 0)

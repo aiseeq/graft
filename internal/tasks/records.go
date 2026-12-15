@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/taskcache"
 )
@@ -17,12 +18,25 @@ const stackHere = "the shared stack is on this machine"
 type checkRun struct {
 	taskcache.Record
 	packages map[[2]string]bool
+	cached   map[string]bool // Go packages without replayed results
+	filtered bool
 }
 
 func (c *checkRun) report(runner string, runs []stats.PackageRun) {
 	for i := range runs {
 		pkg := &runs[i]
-		c.packages[[2]string{runner, pkg.Package}] = true
+		key := [2]string{runner, pkg.Package}
+		if runner == config.TestsGo && pkg.Result == stats.ResultPass && len(pkg.Tests) == 0 {
+			if !c.packages[key] {
+				if c.cached == nil {
+					c.cached = make(map[string]bool)
+				}
+				c.cached[pkg.Package] = true
+			}
+		} else {
+			delete(c.cached, pkg.Package)
+		}
+		c.packages[key] = true
 		if pkg.Result == stats.ResultBuildFail || pkg.Result == stats.ResultFail {
 			c.Result = stats.ResultFail
 		}
@@ -45,6 +59,35 @@ func (c *checkRun) report(runner string, runs []stats.PackageRun) {
 	}
 	c.Packages = len(c.packages)
 	c.SkipCount = len(c.Skipped)
+}
+
+// Go normally replays test events on a cache hit. If only the package
+// summary survived, use that package's most recent full pass. A selected
+// run may have cached a different set of tests and cannot borrow it.
+func (c *checkRun) recoverCached(history []taskcache.Entry) {
+	for _, e := range history {
+		if len(c.cached) == 0 || c.filtered {
+			return
+		}
+		found := map[string]bool{}
+		for _, test := range e.Passed {
+			if test[0] == config.TestsGo && c.cached[test[1]] {
+				c.Passed = append(c.Passed, test)
+				c.Tests++
+				found[test[1]] = true
+			}
+		}
+		for _, test := range e.Skipped {
+			if test[0] == config.TestsGo && c.cached[test[1]] {
+				c.Skipped = append(c.Skipped, test)
+				c.SkipCount++
+				found[test[1]] = true
+			}
+		}
+		for pkg := range found {
+			delete(c.cached, pkg)
+		}
+	}
 }
 
 func (r *Runner) startCheck(ctx context.Context, name string, args []string, prior string) *checkRun {
@@ -132,12 +175,22 @@ func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *c
 		return err
 	}
 	if len(args) == 0 {
-		history, err := taskcache.FullPasses(dir, name, c.Repo, 9)
+		const window = 9
+		history, err := taskcache.FullPasses(dir, name, c.Repo, window)
 		if err != nil {
 			return err
 		}
-		c.Full = r.fullRun(name, c, tree, history)
-		if c.Full {
+		c.recoverCached(history)
+		if len(c.cached) > 0 && !c.filtered && len(history) == window {
+			older, err := taskcache.FullPasses(dir, name, c.Repo, 0)
+			if err != nil {
+				return err
+			}
+			c.recoverCached(older)
+		}
+		c.Full = len(c.cached) == 0 && r.fullRun(name, c, tree, history)
+		// Full Go passes also supply names for a later package cache hit.
+		if c.Full && r.Config.Tasks[name].Tests != config.TestsGo {
 			c.Passed = nil
 		}
 	}

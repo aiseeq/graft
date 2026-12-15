@@ -34,6 +34,7 @@ type GoTest struct {
 	pkgs           map[string]*goPackage
 	order          []string
 	runs           []stats.PackageRun
+	checks         []stats.PackageRun
 	events         int
 	runAlts        []runAlternative
 	// runSkip is the -skip of the command line the -run check read.
@@ -62,11 +63,14 @@ type goPackage struct {
 	// seen are the tests in the order they first appeared.
 	seen    []string
 	results []stats.TestResult
+	leaves  []stats.TestResult
+	parents map[string]bool
 	// skipped are the skipped tests, subtests included, as they ended.
 	skipped []stats.TestResult
 	build   []string
 	output  []string
 	cached  bool
+	noTests bool
 }
 
 type goTest struct {
@@ -338,6 +342,16 @@ func (g *GoTest) Close() ([]stats.PackageRun, error) {
 	return g.runs, g.err
 }
 
+// CheckRuns returns the leaf tests for run records after Close. Unlike the
+// timing journal, these include cached packages. An empty passing package
+// denotes a cache hit without replayed test events.
+func (g *GoTest) CheckRuns() []stats.PackageRun {
+	if g.truncated {
+		return nil
+	}
+	return g.checks
+}
+
 // Reason returns the failed packages and tests in the order their events ended.
 func (g *GoTest) Reason() string { return FailureReason(g.runs) }
 
@@ -475,6 +489,7 @@ func (g *GoTest) lineEvent(e event) {
 	switch e.Action {
 	case "run":
 		*t = goTest{}
+		delete(pkg.parents, e.Test)
 	case "output":
 		g.testOutput(e.Test, t, e.Output)
 	case stats.ResultPass, stats.ResultFail, stats.ResultSkip:
@@ -485,7 +500,7 @@ func (g *GoTest) lineEvent(e event) {
 func (g *GoTest) pkg(name string) *goPackage {
 	pkg := g.pkgs[name]
 	if pkg == nil {
-		pkg = &goPackage{tests: map[string]*goTest{}}
+		pkg = &goPackage{tests: map[string]*goTest{}, parents: map[string]bool{}}
 		g.pkgs[name] = pkg
 		g.order = append(g.order, name)
 	}
@@ -499,6 +514,12 @@ func (pkg *goPackage) test(name string) *goTest {
 		pkg.tests[name] = t
 		pkg.seen = append(pkg.seen, name)
 	}
+	// A subtest name can itself contain slashes.
+	for i, c := range name {
+		if c == '/' {
+			pkg.parents[name[:i]] = true
+		}
+	}
 	return t
 }
 
@@ -506,6 +527,10 @@ func (g *GoTest) packageOutput(pkg *goPackage, out string) {
 	pkg.output = append(pkg.output, out)
 	if strings.HasPrefix(out, "ok") && strings.Contains(out, "(cached)") {
 		pkg.cached = true
+		pkg.noTests = pkg.noTests || strings.Contains(out, "[no tests to run]")
+	}
+	if out == "testing: warning: no tests to run\n" {
+		pkg.noTests = true
 	}
 	if !g.verbose && (out == "PASS\n" || out == "testing: warning: no tests to run\n") {
 		return // plain go test does not print them
@@ -567,6 +592,9 @@ func (g *GoTest) result(pkg *goPackage, name string, elapsed float64, result str
 		pkg.skipped = append(pkg.skipped, res)
 	}
 	t.lines = nil
+	if !pkg.parents[name] {
+		pkg.leaves = append(pkg.leaves, res)
+	}
 	if !strings.Contains(name, "/") || t.failed || result == stats.ResultSkip {
 		pkg.results = append(pkg.results, res)
 	}
@@ -685,10 +713,17 @@ func (g *GoTest) finish(name string, e event) {
 		}
 	}
 	g.printSkipped(name, pkg.skipped)
-	if pkg.cached || run.Result == stats.ResultSkip || (run.Result == stats.ResultPass && len(run.Tests) == 0) {
+	if run.Result == stats.ResultSkip {
 		return
 	}
-	g.runs = append(g.runs, run)
+	if run.Result == stats.ResultPass && len(pkg.leaves) == 0 && (!pkg.cached || pkg.noTests) {
+		return
+	}
+	if !pkg.cached && (run.Result != stats.ResultPass || len(run.Tests) > 0) {
+		g.runs = append(g.runs, run)
+	}
+	run.Tests = pkg.leaves
+	g.checks = append(g.checks, run)
 }
 
 func packageReason(output []string) string {

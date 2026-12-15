@@ -1,7 +1,9 @@
 package tasks
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -92,6 +94,11 @@ func (s *testSources) has(pkg, title string) bool {
 
 func (s *testSources) title(test taskcache.Test) string {
 	pkg, title := test[1], test[2]
+	if s.runner == config.TestsGo {
+		// Each leaf has the weight of one test. Deleting the enclosing
+		// function removes all of its leaves from the baseline.
+		title, _, _ = strings.Cut(title, "/")
+	}
 	if s.runner == config.TestsPlaywright {
 		if _, rest, ok := strings.Cut(title, "] "); ok {
 			title = rest
@@ -117,7 +124,7 @@ func (r *Runner) fullRun(name string, c *checkRun, tree *gitx.Content, history [
 	if r.Config.Tasks[name].Tests == "" {
 		return true
 	}
-	if c.Packages == 0 {
+	if c.Packages == 0 || c.Tests == 0 {
 		return false
 	}
 	sources := r.testSources(name, tree)
@@ -148,5 +155,104 @@ func (r *Runner) fullRun(name string, c *checkRun, tree *gitx.Content, history [
 		packages = append(packages, float64(np))
 		tests = append(tests, float64(nt))
 	}
-	return len(tests) == 0 || float64(c.Packages) >= 0.8*stats.Median(packages) && float64(c.Tests) >= 0.8*stats.Median(tests)
+	if len(tests) == 0 {
+		return !c.filtered
+	}
+	return float64(c.Packages) >= 0.8*stats.Median(packages) && float64(c.Tests) >= 0.8*stats.Median(tests)
+}
+
+func (r *Runner) noteTestSelection(runner string, words []string, cmd *exec.Cmd) {
+	f := r.frames[len(r.frames)-1]
+	if f.check == nil || runner == "" || f.check.filtered {
+		return
+	}
+	filtered, err := testSelection(runner, words, cmd, f.remote)
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: cannot determine test selection from GOFLAGS: %v. Treating this run as filtered.\n", f.task, err)
+		filtered = true
+	}
+	f.check.filtered = filtered
+}
+
+// A filtered first run cannot establish the usual size of a suite.
+// Inspect the expanded step and the environment the runner receives.
+func testSelection(runner string, words []string, cmd *exec.Cmd, remote bool) (bool, error) {
+	if selectionFlags(runner, words) {
+		return true, nil
+	}
+	if len(words) >= 3 && words[1] == "-c" {
+		shell := filepath.Base(words[0])
+		if (shell == "sh" || shell == "bash") && selectionFlags(runner, strings.Fields(words[2])) {
+			return true, nil
+		}
+	}
+	env := cmd.Env
+	if remote {
+		// remoteCmd passes variables as arguments to env on the host.
+		env = cmd.Args
+	}
+	if runner == config.TestsGo {
+		var flags string
+		if remote {
+			flags = lookupEnvValue(env, goFlagsEnv)
+		} else {
+			var err error
+			flags, err = goFlags(env, cmd.Dir)
+			if err != nil {
+				return false, err
+			}
+		}
+		args, err := splitGoFlags(flags)
+		return selectionFlags(runner, args), err
+	}
+	prefix := strings.ToUpper(runner) + "_"
+	for _, name := range []string{"ARGS", "FLAGS", "OPTIONS"} {
+		if selectionFlags(runner, strings.Fields(lookupEnvValue(env, prefix+name))) {
+			return true, nil
+		}
+	}
+	selectors := []string{"GREP", "GREP_INVERT", "SHARD", "PROJECT"}
+	if runner == config.TestsJest {
+		selectors = []string{"TEST_NAME_PATTERN", "TEST_PATH_PATTERN", "TEST_PATH_PATTERNS", "SHARD"}
+	}
+	for _, name := range selectors {
+		if lookupEnvValue(env, prefix+name) != "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func selectionFlags(runner string, words []string) bool {
+	for _, word := range words {
+		word = strings.Trim(word, "'\"")
+		if runner == config.TestsGo {
+			word = strings.Trim(strings.TrimPrefix(word, "GOFLAGS="), "'\"")
+		}
+		if !strings.HasPrefix(word, "-") {
+			continue
+		}
+		name, value, _ := strings.Cut(word, "=")
+		if runner == config.TestsGo {
+			switch strings.TrimPrefix(strings.TrimLeft(name, "-"), "test.") {
+			case "run", "skip", "list", "fuzz":
+				return true
+			case "short":
+				if value != "false" && value != "0" {
+					return true
+				}
+			}
+			continue
+		}
+		// Accept both camelCase and dashed spellings in web runner flags.
+		switch strings.ToLower(strings.ReplaceAll(name, "-", "")) {
+		case "g", "grep", "grepinvert", "shard", "onlychanged", "k",
+			"t", "testnamepattern", "testpathpattern", "testpathpatterns", "testpathignorepatterns",
+			"testmatch", "testregex", "runtestsbypath", "findrelatedtests", "filter",
+			"o", "changedsince", "changedfileswithancestor", "lastcommit", "f", "onlyfailures",
+			"selectprojects", "ignoreprojects", "project", "lastfailed", "testlist", "testlistinvert":
+			return true
+		}
+	}
+	return false
 }

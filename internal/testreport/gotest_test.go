@@ -475,3 +475,21 @@ func TestRemoteTruncationDoesNotFinishPackagesFromTheTail(t *testing.T) {
 		t.Fatalf("tail test output was lost: %s", out.String())
 	}
 }
+
+func TestGoCheckRunsCountOnlyLeaves(t *testing.T) {
+	g := NewGoTest(&strings.Builder{}, false)
+	runs := feed(t, g, `{"Action":"pass","Package":"projectA","Test":"TestTree/branch/a"}
+{"Action":"fail","Package":"projectA","Test":"TestTree/branch/b"}
+{"Action":"fail","Package":"projectA","Test":"TestTree/branch"}
+{"Action":"skip","Package":"projectA","Test":"TestTree/other"}
+{"Action":"fail","Package":"projectA","Test":"TestTree"}
+{"Action":"pass","Package":"projectA","Test":"TestTreeExtra"}
+{"Action":"fail","Package":"projectA"}
+`)
+	if got := summary(g.CheckRuns()); got != `projectA fail [["TestTree/branch/a",0,"pass"],["TestTree/branch/b",0,"fail"],["TestTree/other",0,"skip"],["TestTreeExtra",0,"pass"]]`+"\n" {
+		t.Errorf("leaf tests: %s", got)
+	}
+	if got := summary(runs); got != `projectA fail [["TestTree/branch/b",0,"fail"],["TestTree/branch",0,"fail"],["TestTree/other",0,"skip"],["TestTree",0,"fail"],["TestTreeExtra",0,"pass"]]`+"\n" {
+		t.Errorf("journal: %s", got)
+	}
+}
