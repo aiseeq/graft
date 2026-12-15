@@ -384,8 +384,11 @@ func TestPriorityBudgetLockFailureWarns(t *testing.T) {
 }
 
 func TestPriorityBudgetCountsGuardWaitOutsideLocks(t *testing.T) {
+	// The guard stays held at least one message interval, well past the
+	// budget, while the queue wait before it stays far below the budget
+	// even on a loaded machine: the guard wait is the one that spends it.
 	old := queueMessageInterval
-	queueMessageInterval = 30 * time.Millisecond
+	queueMessageInterval = 400 * time.Millisecond
 	t.Cleanup(func() { queueMessageInterval = old })
 	for _, where := range []string{"join", "admission"} {
 		t.Run(where, func(t *testing.T) {
@@ -408,7 +411,7 @@ func TestPriorityBudgetCountsGuardWaitOutsideLocks(t *testing.T) {
 				loadLockAcquired = hold
 				t.Cleanup(func() { loadLockAcquired = old })
 			}
-			p := &Priority{For: "deploy", Budget: newBudget(t, time.Millisecond)}
+			p := &Priority{For: "deploy", Budget: newBudget(t, 200*time.Millisecond)}
 			take := func(ctx context.Context, fl *flock.Flock) error {
 				for _, name := range []string{path + ".queue.lock", path} {
 					probe := flock.New(name)
@@ -433,7 +436,7 @@ func TestPriorityBudgetCountsGuardWaitOutsideLocks(t *testing.T) {
 			if out.err != nil {
 				t.Fatal(out.err)
 			}
-			if got := log.String(); strings.Count(got, spentNote) != 1 || !strings.Contains(got, "last wait: a queue guard stayed held") || !strings.Contains(got, "budget on entry 1ms") {
+			if got := log.String(); strings.Count(got, spentNote) != 1 || !strings.Contains(got, "last wait: a queue guard stayed held") || !strings.Contains(got, "budget on entry 200ms") {
 				t.Errorf("expected one note naming the held guard and the entry budget, got %q", got)
 			}
 		})
