@@ -1475,7 +1475,7 @@ func reserveCounts(lockPath string, m *machine) (float64, float64, string, time.
 }
 
 func firstUnmeasuredNow(lockPath string) (task string, retryAt time.Time, pending bool, err error) {
-	return firstUnmeasuredAdmission(lockPath, time.Now(), reserveWindow+reservePollInterval)
+	return firstUnmeasuredAdmission(lockPath, reservePollNow(), reserveWindow+reservePollInterval)
 }
 
 func waitsForMeasure(task string, retryAt time.Time) busyness {

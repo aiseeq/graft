@@ -2408,6 +2408,18 @@ func TestZeroCPUQueueWaitEndsAfterFirstWindowGrace(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("reserve CPU was not sampled")
 	}
+	files, err := lock.LiveData(filepath.Dir(path), admittedPattern(path))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("admitted records = %d, %v; want the admitted idle task", len(files), err)
+	}
+	_, admittedAt, unknownAdmission, err := decodeAdmissionRecord(files[0])
+	if err != nil || unknownAdmission {
+		t.Fatalf("admitted time = %v, unknown=%v, err=%v", admittedAt, unknownAdmission, err)
+	}
+	grace := reserveWindow + reservePollInterval
+	clockMu.Lock()
+	pollAt = admittedAt.Add(grace - 10*time.Millisecond)
+	clockMu.Unlock()
 	// The deadline only stops a hung test; the order of events, not wall time,
 	// decides the verdict, so a loaded machine under -race cannot fail it.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -2452,7 +2464,7 @@ func TestZeroCPUQueueWaitEndsAfterFirstWindowGrace(t *testing.T) {
 		t.Fatal("next admission neither waited nor returned")
 	}
 	clockMu.Lock()
-	pollAt = base.Add(reserveWindow + reservePollInterval)
+	pollAt = admittedAt.Add(grace + time.Nanosecond)
 	clockMu.Unlock()
 	close(resume)
 	r := <-resultC
