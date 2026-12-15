@@ -58,10 +58,10 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 
 	start := time.Now()
 	out, code := f.graft("", "unit")
-	if elapsed := time.Since(start); code != 1 || elapsed >= time.Second || !strings.Contains(out, "graft unit --heavy") {
+	if elapsed := time.Since(start); code != 75 || elapsed >= time.Second || !strings.Contains(out, "graft unit --heavy") {
 		t.Fatalf("history refusal: exit %d after %s\n%s", code, elapsed, out)
 	}
-	if out, code = f.graft("", "preflight"); code != 1 || !strings.Contains(out, "graft unit --heavy") || !strings.Contains(out, "graft preflight --heavy") {
+	if out, code = f.graft("", "preflight"); code != 75 || !strings.Contains(out, "graft unit --heavy") || !strings.Contains(out, "graft preflight --heavy") {
 		t.Fatalf("light dependency refusal: exit %d\n%s", code, out)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -73,7 +73,7 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 
 	f.env = append(f.env, "GRAFT_NO_CACHE=1")
 	out, code = f.graft("", "preflight")
-	if code != 1 || strings.Count(out, "graft ") != 1 || !strings.Contains(out, "graft preflight --heavy") || strings.Contains(out, "graft unit") {
+	if code != 75 || strings.Count(out, "graft ") != 1 || !strings.Contains(out, "graft preflight --heavy") || strings.Contains(out, "graft unit") {
 		t.Fatalf("no-cache refusal: exit %d\n%s", code, out)
 	}
 	out, code = f.graft("", "preflight", "--heavy")
@@ -90,7 +90,7 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 		t.Fatalf("cached heavy dependency should pass: exit %d\n%s", code, out)
 	}
 	out, code = f.graft("", "checkuncached")
-	if code != 1 || !strings.Contains(out, "heavy dependency uncachedheavy cannot be skipped") || !strings.Contains(out, "graft checkuncached --heavy") {
+	if code != 75 || !strings.Contains(out, "heavy dependency uncachedheavy cannot be skipped") || !strings.Contains(out, "graft checkuncached --heavy") {
 		t.Fatalf("uncacheable heavy dependency refusal: exit %d\n%s", code, out)
 	}
 	out, code = f.graft("", "checkuncached", "--heavy")
@@ -99,11 +99,11 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 	}
 
 	out, code = f.graft("", "exec", "--", "go", "test", "./x")
-	if code != 1 || !strings.Contains(out, "graft exec --heavy -- go test ./x") {
+	if code != 75 || !strings.Contains(out, "graft exec --heavy -- go test ./x") {
 		t.Fatalf("new known runner form: exit %d\n%s", code, out)
 	}
 	out, code = f.graft("", "exec", "--", "graft", "nestedheavy")
-	if code != 1 || !strings.Contains(out, "graft exec --heavy -- graft nestedheavy") {
+	if code != 75 || !strings.Contains(out, "graft exec --heavy -- graft nestedheavy") {
 		t.Fatalf("nested graft refusal: exit %d\n%s", code, out)
 	}
 	for _, env := range []string{"GRAFT_ADMITTED=1", "GRAFT_EXEC_HEAVY=1", "GRAFT_DEPLOY_ACTIVE=1", "GRAFT_GATE_BASE=1"} {
@@ -119,11 +119,11 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 		f.env = f.env[:len(f.env)-1]
 	}
 	out, code = f.graft("", "markedlight")
-	if code != 1 || !strings.Contains(out, "nested task nestedheavy is heavy under light task markedlight") || !strings.Contains(out, "graft markedlight --heavy") {
+	if code != 75 || !strings.Contains(out, "nested task nestedheavy is heavy under light task markedlight") || !strings.Contains(out, "graft markedlight --heavy") {
 		t.Fatalf("marked light nested refusal: exit %d\n%s", code, out)
 	}
 	out, code = f.graft("", "checkmarked", "--no-cache")
-	if code != 1 || !strings.Contains(out, "checkmarked --heavy") {
+	if code != 75 || !strings.Contains(out, "checkmarked --heavy") {
 		t.Fatalf("marked light dependency refusal: exit %d\n%s", code, out)
 	}
 	for _, args := range [][]string{{"unit", "--heavy"}, {"markedlight", "--heavy"}, {"exec", "--heavy", "--", "go", "test", "./x"}, {"exec", "--heavy", "--", "graft", "nestedheavy"}} {
@@ -154,7 +154,7 @@ func TestExecClassHistoryIsMachineWideAndLightFormOverrides(t *testing.T) {
 		}
 	}
 	out, code := f.graft("", "exec", "--", "sh", "-c", "true")
-	if code != 1 || !strings.Contains(out, "graft exec --heavy -- sh -c true") {
+	if code != 75 || !strings.Contains(out, "graft exec --heavy -- sh -c true") {
 		t.Fatalf("machine wide class refusal: exit %d\n%s", code, out)
 	}
 	common := filepath.Join(f.work, strings.TrimSpace(f.git("rev-parse", "--git-common-dir")))
@@ -194,14 +194,63 @@ func TestExecRefusalsDoNotCreateLightHistory(t *testing.T) {
 	}
 	for i := range 4 {
 		out, code := f.graft("", "exec", "--", "go", "test", "./x")
-		if code != 1 || !strings.Contains(out, "refused:") {
+		if code != 75 || !strings.Contains(out, "refused:") {
 			t.Fatalf("refusal %d: exit %d\n%s", i+1, code, out)
 		}
 	}
 	out, code := f.graft("", "exec", "--", "go", "test", "./x")
-	if code != 1 || !strings.Contains(out, "refused:") {
+	if code != 75 || !strings.Contains(out, "refused:") {
 		t.Fatalf("refused execs became light history: exit %d\n%s", code, out)
 	}
+}
+
+func TestHeavyRefusalExitCode(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "exec-started")
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n" +
+			"  unit:\n    run: [{sh: 'true'}]\n",
+		"go.mod":      "module projectA\n\ngo 1.23\n",
+		"x/x_test.go": "package x\nimport (\"os\"; \"testing\")\nfunc TestStartMarker(t *testing.T) { if err := os.WriteFile(\"" + marker + "\", nil, 0600); err != nil { t.Fatal(err) } }\n",
+	})
+	cacheHome, userHome := filepath.Join(f.base, "cache"), filepath.Join(f.base, "user")
+	writeUserConfig(t, userHome, "")
+	f.env = append(f.env, "XDG_CACHE_HOME="+cacheHome, "XDG_CONFIG_HOME="+userHome)
+	common := filepath.Join(f.work, strings.TrimSpace(f.git("rev-parse", "--git-common-dir")))
+	historyPath := filepath.Join(cacheHome, "graft", "stats.jsonl")
+	for i := range 5 {
+		if err := stats.AppendHeavySample(historyPath, "exec", common+"\x00go test\x00go test ./x", stats.HeavySample{
+			Time: time.Now().Add(-time.Duration(5-i) * time.Minute), OwnS: 12, CPUS: 11,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := stats.AppendHeavySample(historyPath, "task", common+"\x00unit", stats.HeavySample{
+			Time: time.Now().Add(-time.Duration(5-i) * time.Minute), OwnS: 12, CPUS: 11,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("exec form history refuses before start", func(t *testing.T) {
+		out, code := f.graft("", "exec", "--", "go", "test", "./x")
+		if code != 75 || !strings.Contains(out, "refused:") {
+			t.Fatalf("history refusal: exit %d\n%s", code, out)
+		}
+		if fileExists(marker) {
+			t.Fatal("refused command started")
+		}
+	})
+	t.Run("heavy command keeps its own failure status", func(t *testing.T) {
+		out, code := f.graft("", "exec", "--heavy", "--", "sh", "-c", "exit 1")
+		if code != 1 || strings.Contains(out, "refused:") {
+			t.Fatalf("command failure: exit %d\n%s", code, out)
+		}
+	})
+	t.Run("unmarked heavy task uses refusal status", func(t *testing.T) {
+		out, code := f.graft("", "unit")
+		if code != 75 || !strings.Contains(out, "refused:") {
+			t.Fatalf("task history refusal: exit %d\n%s", code, out)
+		}
+	})
 }
 
 func TestExecRefusalIsBypassedOnHeavyRemoteHost(t *testing.T) {
@@ -245,7 +294,7 @@ func TestSlice2DependencyAdmission(t *testing.T) {
 		t.Fatalf("graft nested in a dependency of a marked parent: exit %d\n%s", code, out)
 	}
 	out, code = f.graft("", "usesld")
-	if code != 1 || !strings.Contains(out, "its heavy dependency lightmarked cannot be skipped") {
+	if code != 75 || !strings.Contains(out, "its heavy dependency lightmarked cannot be skipped") {
 		t.Fatalf("marked dependency without history: exit %d\n%s", code, out)
 	}
 	for i := range 5 {
@@ -303,7 +352,7 @@ func TestSlice2StatsLinesMatchAdmission(t *testing.T) {
 	}
 	for _, task := range []string{"slowhost", "slowhere"} {
 		out, code := f.graft("", task)
-		refused := code == 1 && strings.Contains(out, "refused: "+task+" is heavy by its history")
+		refused := code == 75 && strings.Contains(out, "refused: "+task+" is heavy by its history")
 		reported := strings.Contains(report, "unmarked over 10s: "+task+" ") && strings.Contains(report, "refused without --heavy")
 		if refused != reported || refused != (task == "slowhost") {
 			t.Fatalf("%s: run refused=%v (exit %d), stats reports refusal=%v\nrun:\n%s\nstats:\n%s", task, refused, code, reported, out, report)

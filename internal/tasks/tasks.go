@@ -98,6 +98,22 @@ type gateHistory struct {
 type waitObserverKey struct{}
 
 // Runner runs tasks of one project.
+// ExitHeavyRefusal is the status for work refused because its heavy use is
+// not explicit.
+const ExitHeavyRefusal = 75
+
+// HeavyRefusalError marks a refusal that callers can distinguish from the
+// command that was not started.
+type HeavyRefusalError struct{ Err error }
+
+func (e *HeavyRefusalError) Error() string { return e.Err.Error() }
+func (e *HeavyRefusalError) Unwrap() error { return e.Err }
+func (e *HeavyRefusalError) ExitCode() int { return ExitHeavyRefusal }
+
+func heavyRefusal(format string, args ...any) error {
+	return &HeavyRefusalError{Err: fmt.Errorf(format, args...)}
+}
+
 type Runner struct {
 	// HeavyHistoryPath and HeavyHistoryKeyPrefix select this machine's
 	// fourteen-day admission samples for the project.
@@ -2458,9 +2474,9 @@ func lightParentTask(r *Runner) string {
 
 func nestedTaskHeavyRefusal(name, parent string) error {
 	if parent == ExecTask {
-		return fmt.Errorf("refused: nested task %s is heavy under graft exec; run it as graft exec --heavy -- graft %s", name, name)
+		return heavyRefusal("refused: nested task %s is heavy under graft exec; run it as graft exec --heavy -- graft %s", name, name)
 	}
-	return fmt.Errorf("refused: nested task %s is heavy under light task %s; run the parent as graft %s --heavy", name, parent, parent)
+	return heavyRefusal("refused: nested task %s is heavy under light task %s; run the parent as graft %s --heavy", name, parent, parent)
 }
 
 func validateRunArgs(name string, t *config.Task, args []string) error {
@@ -2604,7 +2620,7 @@ func (r *Runner) applyTaskHistoryAdmissionVerdict(name string, t *config.Task, h
 		} else if history.Own <= r.LightLimit.Seconds() && history.CPU > r.LightLimit.Seconds() {
 			reason = historyDuration(history.CPU).String() + " CPU by p90"
 		}
-		return fmt.Errorf("refused: %s is heavy by its history (%s, %d runs) and has no heavy mark; run it as graft %s --heavy, and mark it heavy: true in .graft.yaml", name, reason, history.Count, name)
+		return heavyRefusal("refused: %s is heavy by its history (%s, %d runs) and has no heavy mark; run it as graft %s --heavy, and mark it heavy: true in .graft.yaml", name, reason, history.Count, name)
 	}
 	return nil
 }
@@ -2739,14 +2755,14 @@ func formatHeavyGraphRefusal(cfg *config.Config, parent string, misses []heavyGr
 		}
 	}
 	if firstUnskippable != "" {
-		return fmt.Errorf("refused: %s is light; its heavy dependency %s cannot be skipped. Run all of it as heavy: graft %s --heavy", parent, firstUnskippable, parent)
+		return heavyRefusal("refused: %s is light; its heavy dependency %s cannot be skipped. Run all of it as heavy: graft %s --heavy", parent, firstUnskippable, parent)
 	}
 	lines := []string{fmt.Sprintf("refused: %s is light; its dep %s is heavy and has no pass on this tree. Run it explicitly, then %s again:", parent, misses[0].name, parent)}
 	for _, miss := range misses {
 		lines = append(lines, heavyGraphCommand(cfg, parent, miss))
 	}
 	lines = append(lines, "or run all of it as heavy: graft "+parent+" --heavy")
-	return errors.New(strings.Join(lines, "\n"))
+	return heavyRefusal("%s", strings.Join(lines, "\n"))
 }
 
 func heavyGraphCommand(cfg *config.Config, parent string, miss heavyGraphMiss) string {

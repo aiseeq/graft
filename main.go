@@ -403,7 +403,8 @@ func run(ctx context.Context, a *app.App, args []string) int {
 		// Every failure of graft exec but the command's is graft's.
 		fail := func(err error) int {
 			var exitCode *app.ExitCodeError
-			if err != nil && !errors.As(err, &exitCode) {
+			var coded *tasks.HeavyRefusalError
+			if err != nil && !errors.As(err, &exitCode) && !errors.As(err, &coded) {
 				err = &app.ExitCodeError{Code: app.ExitGraft, Err: err}
 			}
 			return runError(a, err)
@@ -527,6 +528,7 @@ func misplacedDir(a *app.App, args []string) error {
 
 func runError(a *app.App, err error) int {
 	var exitCode *app.ExitCodeError
+	var coded *tasks.HeavyRefusalError
 	switch {
 	case err == nil:
 		return 0
@@ -541,6 +543,9 @@ func runError(a *app.App, err error) int {
 	case errors.As(err, &exitCode):
 		fmt.Fprintln(a.Stderr, "graft:", err)
 		return exitCode.Code
+	case errors.As(err, &coded):
+		fmt.Fprintln(a.Stderr, "graft:", err)
+		return coded.ExitCode()
 	default:
 		fmt.Fprintln(a.Stderr, "graft:", err)
 		return 1

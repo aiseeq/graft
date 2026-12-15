@@ -225,7 +225,7 @@ func refuseHeavyExec(opts ExecOptions, repo string, argv []string, stderr io.Wri
 		return nil
 	}
 	command := envs.QuoteArgs(argv)
-	return &ExitCodeError{Code: 1, Err: fmt.Errorf("refused: exec %q is a %s run, heavy until this form has a light history here; run it as graft exec --heavy -- %s, or with --heavy --local to keep it here, for what only this machine has", opts.Form, opts.Class, command)}
+	return &ExitCodeError{Code: tasks.ExitHeavyRefusal, Err: fmt.Errorf("refused: exec %q is a %s run, heavy until this form has a light history here; run it as graft exec --heavy -- %s, or with --heavy --local to keep it here, for what only this machine has", opts.Form, opts.Class, command)}
 }
 
 // projectConfig is the work tree's config, an empty one when it has none:
