@@ -2089,6 +2089,11 @@ graft: marked under 8s: build in projectA takes 5.1s by p90 own time (4.8s CPU, 
 graft: 2 task(s) skipped: no readable .graft.yaml
 ```
 
+A refusal of heavy work without `--heavy` exits 75, so a caller tells it from
+the command's own failure and can repeat the run with `--heavy`. A light task
+whose step exits 75 exits 75 too: the step is taken for a nested graft that
+refused.
+
 A light task or `graft exec` command that runs beyond the limit says so at
 its end, whether it failed or not, naming an exec command by its class. A
 graft that runs under a deploy, inside heavy work this machine admitted,

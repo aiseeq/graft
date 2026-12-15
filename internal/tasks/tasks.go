@@ -3529,7 +3529,7 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 			if s.Task != "" {
 				return err // the inner task already names its failing step
 			}
-			return fmt.Errorf("task %s failed at %q: %w", name, s.Source, err)
+			return r.stepFailure(name, s, err)
 		}
 		fmt.Fprintf(r.Stderr, "graft: %s: %q failed: %v (keep_going)\n", name, s.Source, err)
 		failed = append(failed, s.Source)
@@ -4170,13 +4170,33 @@ func (r *Runner) stepEnv(ctx context.Context, t *config.Task, report, threads st
 		return nil, nil, err
 	}
 	env, err = r.heavyEnv(env, own, t, threads)
-	if err == nil && len(r.frames) > 0 && r.heavy == 0 && !r.frames[0].heavy && os.Getenv(AdmittedEnv) == "" && os.Getenv(GateBaseEnv) == "" {
-		parent := r.frames[0].task
-		if parent != "deploy" {
-			env = append(env, LightParentEnv+"="+parent)
-		}
+	if parent := r.stepLightParent(); err == nil && parent != "" {
+		env = append(env, LightParentEnv+"="+parent)
 	}
 	return vars, env, err
+}
+
+// stepLightParent names the light task whose steps get LightParentEnv, or "".
+func (r *Runner) stepLightParent() string {
+	if len(r.frames) == 0 || r.heavy != 0 || r.frames[0].heavy || os.Getenv(AdmittedEnv) != "" || os.Getenv(GateBaseEnv) != "" {
+		return ""
+	}
+	if parent := r.frames[0].task; parent != "deploy" {
+		return parent
+	}
+	return ""
+}
+
+// stepFailure names the failing step of a task. A step of a light task that
+// exits with ExitHeavyRefusal is taken for a nested graft that refused, so the
+// task refuses with the same status and the caller can repeat it with --heavy.
+func (r *Runner) stepFailure(name string, s config.Step, err error) error {
+	failed := fmt.Errorf("task %s failed at %q: %w", name, s.Source, err)
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == ExitHeavyRefusal && r.stepLightParent() != "" {
+		return &HeavyRefusalError{Err: failed}
+	}
+	return failed
 }
 
 func (r *Runner) reportNestedGateReason(s config.Step, t *config.Task) {

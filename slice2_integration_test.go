@@ -22,6 +22,7 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 			"  uncachedheavy:\n    heavy: true\n    run: [{sh: 'true'}]\n" +
 			"  nestedheavy:\n    heavy: true\n    run: [{sh: 'true'}]\n" +
 			"  markedlight:\n    heavy: true\n    run: [{sh: 'graft nestedheavy'}]\n" +
+			"  tempfail:\n    heavy: true\n    run: [{sh: 'exit 75'}]\n" +
 			"  markedlightdep:\n    heavy: true\n    run: [{task: nestedheavy}]\n" +
 			"  checkmarked:\n    deps: [markedlightdep]\n    run: [{sh: 'true'}]\n" +
 			"  checkcached:\n    deps: [cachedheavy]\n    cache: tree\n    run: [{sh: " + yamlQuote("touch "+depHitMarker) + "}]\n" +
@@ -121,6 +122,12 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 	out, code = f.graft("", "markedlight")
 	if code != 75 || !strings.Contains(out, "nested task nestedheavy is heavy under light task markedlight") || !strings.Contains(out, "graft markedlight --heavy") {
 		t.Fatalf("marked light nested refusal: exit %d\n%s", code, out)
+	}
+	// A heavy run gives its steps no light parent, so a step's own 75 is an
+	// ordinary failure and not a refusal.
+	out, code = f.graft("", "tempfail", "--heavy")
+	if code != 1 || strings.Contains(out, "refused") {
+		t.Fatalf("heavy step exiting 75: exit %d\n%s", code, out)
 	}
 	out, code = f.graft("", "checkmarked", "--no-cache")
 	if code != 75 || !strings.Contains(out, "checkmarked --heavy") {
