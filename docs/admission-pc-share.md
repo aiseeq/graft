@@ -32,15 +32,16 @@ creating a laptop ticket when only coordination has to stay local.
 
 ## Evidence and reproduction
 
-Run from the repository root with Python 3.11 or newer.
+The admission calculation (`admission-pc-share.py`) and the placement
+replay (`admission_placement.py`) are kept outside this repository, next to
+the journals they read: graft's scripts are written in Go or shell. They
+use two anonymous traces (`admission-pc-share.csv`, PC pressure, and
+`admission-placement.csv`, queue events). Run with Python 3.11 or newer:
 
 ```sh
-python3 -B docs/admission-pc-share.py
+python3 -B admission-pc-share.py
 ```
 
-The [admission calculation](admission-pc-share.py) and [placement
-replay](admission_placement.py) use two anonymous traces
-([PC pressure](admission-pc-share.csv), [queue events](admission-placement.csv)).
 The command needs neither a live journal nor a connection to either machine.
 It prints the controls, the breakdown and the scenario results below.
 
@@ -593,8 +594,8 @@ concatenated PC admissions journal. The two commands below regenerate the
 anonymous inputs. They require the original records, which rotate.
 
 ```sh
-python3 -B docs/admission-pc-share.py --extract "$EXPORT_DIR" "$PC_ADMISSIONS" | cmp - docs/admission-pc-share.csv
-python3 -B docs/admission_placement.py "$EXPORT_DIR" "$LAPTOP_LOGS" "$PC_ADMISSIONS" | cmp - docs/admission-placement.csv
+python3 -B admission-pc-share.py --extract "$EXPORT_DIR" "$PC_ADMISSIONS" | cmp - admission-pc-share.csv
+python3 -B admission_placement.py "$EXPORT_DIR" "$LAPTOP_LOGS" "$PC_ADMISSIONS" | cmp - admission-placement.csv
 ```
 
 The placement file lists laptop rows in decision order with group, entry
