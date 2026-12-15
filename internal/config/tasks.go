@@ -199,13 +199,17 @@ type Rerun struct {
 
 var rerunField = regexp.MustCompile(`\{[a-zA-Z_][a-zA-Z_0-9]*\}`)
 
-func (c *Config) validateRerun(where string, spec *Rerun) error {
+func (c *Config) validateRerun(name string, spec *Rerun) error {
+	where := "tasks." + name
 	target := c.Tasks[spec.Task]
 	if target == nil {
 		return fmt.Errorf("%s.rerun: unknown task %q", where, spec.Task)
 	}
 	if !target.TakesArgs() {
 		return fmt.Errorf("%s.rerun: task %s needs {args} in a step", where, spec.Task)
+	}
+	if spec.Task != name && !c.RecordsRuns(spec.Task) {
+		return fmt.Errorf("%s.rerun.task: %s must record runs, add it to verify.full or configure cache and tests", where, spec.Task)
 	}
 	selectsTest := false
 	for _, arg := range spec.Args {
@@ -623,7 +627,7 @@ func (c *Config) validateTask(name string, t *Task) error {
 	if err := t.validateArgs(where); err != nil {
 		return err
 	}
-	return c.validateTaskRefs(where, t)
+	return c.validateTaskRefs(name, t)
 }
 
 func (t *Task) validateConfirm(where string) error {
@@ -716,12 +720,13 @@ func validateTaskMemoryHighMax(name, high, ceiling string) error {
 }
 
 // validateTaskRefs checks the tasks and services a task names.
-func (c *Config) validateTaskRefs(where string, t *Task) error {
+func (c *Config) validateTaskRefs(name string, t *Task) error {
 	if t.Rerun != nil {
-		if err := c.validateRerun(where, t.Rerun); err != nil {
+		if err := c.validateRerun(name, t.Rerun); err != nil {
 			return err
 		}
 	}
+	where := "tasks." + name
 	refs := slices.Clone(t.Deps)
 	for _, s := range t.Run {
 		if s.Task != "" {

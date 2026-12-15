@@ -49,6 +49,8 @@ func rerunTitle(test taskcache.Test) string {
 				title = plain
 			}
 		}
+		// Playwright joins describe titles with spaces for --grep.
+		title = strings.ReplaceAll(title, " › ", " ")
 	}
 	return title
 }

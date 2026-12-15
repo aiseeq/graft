@@ -1641,10 +1641,15 @@ says `passed alone` and asks for the whole task. Only that task can prove
 its check. A test that now skips gets a `was failing, now skipped` line.
 
 Set `rerun.task` to the task that accepts a single test and `rerun.args`
-to the list of arguments it takes after `--`. Use `{package}` for a Go
-package or a Jest or Playwright file. Include `{test}` for the test name
-(top-level for Go, without the project for Playwright) or `{test_re}`
-for that name escaped and anchored as a regular expression. For
+to the list of arguments it takes after `--`. A separate rerun task must
+record its runs. List it in `verify.full` or set `cache` and `tests` on it.
+Use the same test reporter so `graft verify` can match the result.
+
+Use `{package}` for a Go package or a Jest or Playwright file. Include
+`{test}` for the test name or `{test_re}` for that name escaped and
+anchored as a regular expression. Go uses the top-level test name.
+Playwright omits the project and joins nested `describe` titles and the
+test name with spaces, as in `--grep 'Login Recovery accepts a code'`. For
 `tests: go` with `{args}` in a `go test` step, the default is
 `graft <task> -- -run {test_re} {package}`. Without either form,
 `graft verify` says `rerun` is undeclared and lists the whole task.

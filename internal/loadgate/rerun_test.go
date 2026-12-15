@@ -2,6 +2,7 @@ package loadgate
 
 import (
 	"context"
+	"errors"
 	"io"
 	"path/filepath"
 	"testing"
@@ -58,6 +59,41 @@ func TestRerunExpiry(t *testing.T) {
 	})
 }
 
+func assertNextRerunPriority(t *testing.T, path string) {
+	t.Helper()
+	m := &machine{rerun: true, name: "e2e", kind: "projectA:e2e", log: io.Discard}
+	adm, done, err := m.waitRerun(t.Context(), path, nil, func(_ context.Context, p *Priority) (Admission, func() error, error) {
+		if p == nil || !p.Unlimited || !m.passesCPU() {
+			t.Fatal("next rerun did not get priority")
+		}
+		return Admission{}, released, nil
+	})
+	if err != nil || !adm.RerunPriority {
+		t.Fatalf("next admission %+v, %v", adm, err)
+	}
+	if err := done(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRerunCanceledInQueue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m := &machine{rerun: true, name: "e2e", kind: "projectA:e2e", log: io.Discard}
+	_, _, err := m.waitRerun(ctx, path, nil, func(limited context.Context, p *Priority) (Admission, func() error, error) {
+		if p == nil || !m.passesCPU() {
+			t.Fatal("expected only a priority wait")
+		}
+		cancel()
+		return Admission{}, nil, limited.Err()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled wait returned %v", err)
+	}
+	assertNextRerunPriority(t, path)
+}
+
 func TestRerunExpiryInQueue(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	synctest.Test(t, func(t *testing.T) {
@@ -75,6 +111,7 @@ func TestRerunExpiryInQueue(t *testing.T) {
 			if p != nil || m.passesCPU() || time.Since(at) != 10*time.Minute {
 				t.Fatalf("priority after waiting %v: %+v", time.Since(at), p)
 			}
+			assertNextRerunPriority(t, path)
 			return Admission{}, released, nil
 		})
 		if err != nil || calls != 2 {
