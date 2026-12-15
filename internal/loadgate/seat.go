@@ -375,7 +375,9 @@ func (m *machine) payBeforeResume(ctx context.Context, p *Priority, mark, from t
 	}
 	m.owe(mark, from)
 	left, known, err := m.payOwed(ctx, p, false)
-	m.warnBudget(ctx, err)
+	if err != nil && len(m.owed) == 0 {
+		m.warnBudget(ctx, err)
+	}
 	if known && left <= 0 && !m.spentNoted {
 		// The task says the budget is spent as it comes to wait for the
 		// locks, naming what they would wait for when it waited for

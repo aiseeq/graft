@@ -592,6 +592,11 @@ func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l user
 	m.readEntryBudget(ctx, p)
 	behind, start, err := acquireSettle(ctx, m, p, s, settleDuration, holder, log)
 	if err != nil {
+		payCtx := context.WithoutCancel(ctx)
+		_, _, payErr := m.payOwed(payCtx, p, false)
+		if payErr != nil {
+			m.dropUnpaidOwed(p, payErr)
+		}
 		return m.admission(), released, err
 	}
 	if p != nil && behind != "" {
@@ -654,7 +659,6 @@ func acquireSettle(ctx context.Context, m *machine, p *Priority, s *seat, settle
 // the same ticket, its wait counted from start.
 func (m *machine) waitTurn(ctx context.Context, p *Priority, s *seat, ticket *lock.Ticket, path string, start time.Time, quiet func() (bool, error)) (*lock.Lock, lock.FIFOWait, error) {
 	left, known, err := m.payOwed(ctx, p, len(m.guardWaits) > 0)
-	m.warnBudget(ctx, err)
 	if known && left <= 0 {
 		lk, ok, err := ticket.TryAcquire(ctx)
 		if err != nil || ok {
@@ -730,10 +734,15 @@ func untilSpent(ctx context.Context, left time.Duration, known bool) (context.Co
 	return context.WithTimeout(ctx, left)
 }
 
-func queuedFailure(m *machine, behind string, err error, s *seat) (Admission, func() error, error) {
+func queuedFailure(ctx context.Context, m *machine, p *Priority, behind string, err error, s *seat) (Admission, func() error, error) {
 	adm := m.behind(behind)
 	adm.QueueAt = s.loadQueueAt
-	return adm, released, errors.Join(err, s.close())
+	closeErr := s.close()
+	_, _, payErr := m.payOwed(context.WithoutCancel(ctx), p, false)
+	if payErr != nil {
+		m.dropUnpaidOwed(p, payErr)
+	}
+	return adm, released, errors.Join(err, closeErr)
 }
 
 func reserveQueued(ctx context.Context, m *machine, p *Priority, kind string, l userconfig.MachineLoad, s *seat, cores float64, behind string, log io.Writer) (Admission, func() error, error) {
@@ -837,7 +846,7 @@ func (m *machine) loadQueueResult(start time.Time, behind string, w lock.FIFOWai
 func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l userconfig.MachineLoad, s *seat, cores float64, settleDuration time.Duration, start time.Time, behind string, log io.Writer) (Admission, func() error, error) {
 	behind, queueWaited, err := acquireLoadQueue(ctx, m, p, s, start, behind, log)
 	if err != nil {
-		return queuedFailure(m, behind, err, s)
+		return queuedFailure(ctx, m, p, behind, err, s)
 	}
 	if p != nil && queueWaited {
 		// Counted once the load lock is given up: the budget's own lock is
@@ -846,7 +855,7 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 	}
 	adm, releaseFn, err := reserveQueued(ctx, m, p, kind, l, s, cores, behind, log)
 	if err != nil {
-		return queuedFailure(m, behind, err, s)
+		return queuedFailure(ctx, m, p, behind, err, s)
 	}
 	switch {
 	case m.rushPass:
@@ -865,7 +874,7 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 		if settleLock != nil {
 			settleErr = settleLock.Release()
 		}
-		return queuedFailure(m, behind, errors.Join(err, releaseFn(), settleErr), s)
+		return queuedFailure(ctx, m, p, behind, errors.Join(err, releaseFn(), settleErr), s)
 	}
 	// The wait the admission ended goes to the budget, now the load lock is
 	// given up; a budget that ran out in it is told as the task starts. A
@@ -1154,7 +1163,11 @@ func priorityAdmissionNames(lockPath string) ([]string, error) {
 // it spends any: the budget on entry its note of a spent budget names.
 func (m *machine) readEntryBudget(ctx context.Context, p *Priority) {
 	left, known, err := m.payOwed(ctx, p, false)
-	m.warnBudget(ctx, err)
+	if err != nil {
+		// payOwed retains the error so a later payment or final drop can
+		// report it without making budget I/O part of admission.
+		return
+	}
 	if known {
 		m.priorityBudget, m.entryBudgetKnown = left, true
 	}
@@ -1167,7 +1180,10 @@ func (m *machine) payOnRelease(ctx context.Context, p *Priority, release func() 
 	ctx = context.WithoutCancel(ctx)
 	return func() error {
 		err := release()
-		m.payOwedWarned(ctx, p, false)
+		_, _, payErr := m.payOwed(ctx, p, false)
+		if payErr != nil {
+			m.dropUnpaidOwed(p, payErr)
+		}
 		return err
 	}
 }
@@ -1188,7 +1204,22 @@ func (m *machine) spendWait(ctx context.Context, p *Priority, from, to time.Time
 // the admission boundary.
 func (m *machine) payAtStart(ctx context.Context, p *Priority) {
 	tell := len(m.guardWaits) > 0 || len(m.owed) > 0 || m.waitedBehind != "" || m.waits[WhyQueue] > 0 || m.waits[WhyQuiet] > 0
-	m.payOwedWarned(ctx, p, tell)
+	_, _, err := m.payOwed(ctx, p, tell)
+	if err != nil && len(m.owed) == 0 {
+		// A failed payment can leave no live debt when the wait was recorded
+		// in admission spans but its first budget write failed. Keep those
+		// intervals through release; the budget's interval union makes a
+		// retry safe if any part was already counted.
+		for _, span := range m.waitSpans {
+			m.owe(span.Start, span.End)
+		}
+		if len(m.owed) == 0 && (tell || m.waitObserved) {
+			m.owe(m.admissionStart, time.Now())
+		}
+		if len(m.owed) == 0 {
+			m.warnBudget(ctx, err)
+		}
+	}
 }
 
 // oweSince owes the wait from since to now to the budget and returns now.
@@ -1205,6 +1236,7 @@ func (m *machine) owe(from, to time.Time) {
 	if !to.After(from) {
 		return
 	}
+	m.waitObserved = true
 	if n := len(m.owed); n > 0 && !from.After(m.owed[n-1][1]) && !from.Before(m.owed[n-1][0]) {
 		// It goes on from the last wait owed: one wait.
 		if to.After(m.owed[n-1][1]) {
@@ -1220,7 +1252,34 @@ func (m *machine) owe(from, to time.Time) {
 // admission all the same.
 func (m *machine) payOwedWarned(ctx context.Context, p *Priority, tell bool) {
 	_, _, err := m.payOwed(ctx, p, tell)
-	m.warnBudget(ctx, err)
+	if err != nil && len(m.owed) == 0 {
+		m.warnBudget(ctx, err)
+	}
+}
+
+// dropUnpaidOwed reports and drops a debt after its final payment attempt.
+// Debt stays in memory between the admission and release attempts only.
+func (m *machine) dropUnpaidOwed(p *Priority, cause error) {
+	if !waitsOn(p) || len(m.owed) == 0 {
+		return
+	}
+	var unpaid time.Duration
+	for _, interval := range m.owed {
+		part := uint64(interval[1].Sub(interval[0]))
+		total := uint64(max(unpaid, 0))
+		if ^uint64(0)-total < part {
+			unpaid = time.Duration(1<<63 - 1)
+		} else {
+			unpaid = saturatedDuration(total + part)
+		}
+	}
+	if !m.budgetWarned {
+		m.budgetWarned = true
+		fmt.Fprintf(m.log, "graft: %s: warning: deploy.load_wait budget did not count %s of waiting after payment attempts failed; the wait budget debt is being dropped: %v\n", m.name, unpaid, cause)
+	}
+	m.owed = nil
+	m.guardWaits = nil
+	m.budgetPaymentErr = nil
 }
 
 // payOwed takes the waits owed from a priority task's budget and returns what
@@ -1243,7 +1302,11 @@ func (m *machine) payOwed(ctx context.Context, p *Priority, tell bool) (left tim
 	}
 	left, err = m.updateBudget(ctx, p)
 	if err != nil {
+		m.budgetPaymentErr = errors.Join(m.budgetPaymentErr, err)
 		return 0, false, err
+	}
+	if m.starting {
+		m.warnDeferredBudgetPayment(ctx)
 	}
 	if tell && left <= 0 {
 		m.noteSpent(ctx, p)
@@ -1259,6 +1322,15 @@ func (m *machine) warnBudget(ctx context.Context, err error) {
 	}
 	m.budgetWarned = true
 	fmt.Fprintf(m.log, "graft: %s: warning: deploy.load_wait budget not counted: %v; the task waits for its admission all the same\n", m.name, err)
+}
+
+func (m *machine) warnDeferredBudgetPayment(ctx context.Context) {
+	if m.budgetPaymentErr == nil {
+		return
+	}
+	err := m.budgetPaymentErr
+	m.budgetPaymentErr = nil
+	m.warnBudget(ctx, err)
 }
 
 // noteSpent tells, once per task, that its deploy's budget for waiting is
@@ -2459,6 +2531,7 @@ type machine struct {
 	exitHatchLast  time.Time
 	exitHatchAfter bool
 	lastWaitText   string
+	waitObserved   bool
 	// priorityBudget is the budget a priority task found on entry, when
 	// entryBudgetKnown.
 	priorityBudget   time.Duration
@@ -2476,9 +2549,10 @@ type machine struct {
 	// The tickets collect guard waits until the next payment outside the locks.
 	guardWaits lock.GuardWaits
 	// owed includes waits kept for retry after a failed payment.
-	owed         [][2]time.Time
-	priorityNow  string
-	waitedBehind string
+	owed             [][2]time.Time
+	budgetPaymentErr error
+	priorityNow      string
+	waitedBehind     string
 	// seat is the task's place in the queues while it waits for the
 	// machine; nil reads the machine alone.
 	seat *seat

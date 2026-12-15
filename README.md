@@ -998,6 +998,8 @@ Graft stores the balance and charged intervals together in
 `graft/load-budget-*.state`. The wait shows in
 `graft stats` (`wait_s`). Priority tasks use the same 1-minute load average
 and runnable count as ordinary heavy tasks; equality with the limit blocks.
+If a task cannot count its wait at admission or release, that debt is dropped
+when the task ends and is not carried to another deploy.
 
 ## Commands
 

@@ -2,6 +2,7 @@ package loadgate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -380,6 +381,86 @@ func TestPriorityBudgetLockFailureWarns(t *testing.T) {
 	}
 	if got := strings.Count(log.String(), "warning: deploy.load_wait budget not counted"); got != 1 {
 		t.Errorf("warnings = %d; want 1; log:\n%s", got, log.String())
+	}
+}
+
+func TestCancelledQueueGuardWaitIsPaid(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	oldInterval := queueMessageInterval
+	queueMessageInterval = 40 * time.Millisecond
+	t.Cleanup(func() { queueMessageInterval = oldInterval })
+	path := filepath.Join(t.TempDir(), "load.lock")
+	guard := flock.New(path + ".queue.lock")
+	if err := guard.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = guard.Unlock() })
+	p := &Priority{For: "deploy", Budget: newBudget(t, time.Minute)}
+	ctx, cancel := context.WithCancel(context.Background())
+	waiting := &signalWriter{text: "still waiting for the write lock load.lock.queue.lock", seen: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := Wait(ctx, "cancelled", "test", p, testLoad, path, io.MultiWriter(io.Discard, waiting), "")
+		done <- err
+	}()
+	awaitSignal(t, waiting.seen, "the task to wait for the queue guard")
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled admission error = %v; want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled admission did not return")
+	}
+	if err := guard.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	left, err := p.spend(context.Background(), time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spent := time.Minute - left; spent < 20*time.Millisecond {
+		t.Fatalf("budget spent %s; want the cancelled guard wait charged", spent)
+	}
+}
+
+func TestFailedStartAndReleasePaymentDropsDebtWithOneWarning(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(40)
+	p := &Priority{For: "deploy", Budget: newBudget(t, time.Minute)}
+	var failedWrites atomic.Int32
+	writeBudgetFile := func(string, []byte) error {
+		failedWrites.Add(1)
+		return errors.New("simulated budget write failure")
+	}
+	p.writeBudgetFile = &writeBudgetFile
+	l := testLoad
+	l.Poll = 50 * time.Millisecond
+	log := newNoteLog()
+	waiting := waitLog()
+	done := startPriorityWait("debt-drop", p, io.MultiWriter(log, waiting), l, filepath.Join(t.TempDir(), "load.lock"), "")
+	awaitSignal(t, waiting.seen, "the task to wait for the machine")
+	notAdmitted(t, done, 200*time.Millisecond, "the task with failed budget payments")
+	notAdmitted(t, done, 100*time.Millisecond, "the task while budget writes keep failing")
+	setRunnable(1)
+	out := receiveOutcome(t, done, 10*time.Second, "the task after the machine calms down")
+	if out.err != nil {
+		t.Fatalf("admission: %v", out.err)
+	}
+	releaseOutcome(t, out)
+	if got := log.String(); strings.Count(got, "warning: deploy.load_wait budget did not count") != 1 ||
+		!strings.Contains(got, "of waiting after payment attempts failed") || !strings.Contains(got, "being dropped") {
+		t.Fatalf("warnings = %q; want one warning describing dropped debt", got)
+	}
+	if failedWrites.Load() < 2 {
+		t.Errorf("failed budget writes = %d; want failed start and release attempts", failedWrites.Load())
+	}
+	p.writeBudgetFile = nil
+	left, err := p.spend(context.Background(), time.Time{}, time.Time{})
+	if err != nil || left != time.Minute {
+		t.Fatalf("budget after dropped debt = %s, %v; want unchanged 1m", left, err)
 	}
 }
 
