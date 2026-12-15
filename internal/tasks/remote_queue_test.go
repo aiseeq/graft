@@ -526,3 +526,26 @@ func TestRemoteQueueLocalAlreadyAdmitted(t *testing.T) {
 		t.Fatal("GO despite completed local admission, want CANCEL")
 	}
 }
+
+func TestWorkerControlRetryableReasons(t *testing.T) {
+	for _, tc := range []struct {
+		reason  string
+		started bool
+		goSent  bool
+		want    bool
+	}{
+		{"queue_timeout", false, false, true},
+		{"cancelled", false, false, true},
+		{"control", false, false, true},
+		{"control", true, false, false},
+		{"exec", false, false, false},
+		{"exec", false, true, true},
+	} {
+		c := &workerControl{}
+		c.goSent.Store(tc.goSent)
+		got := c.retryable(remoteWorkerStatusResult{valid: true, status: remoteWorkerStatus{Reason: tc.reason, Started: tc.started}})
+		if got != tc.want {
+			t.Fatalf("reason=%q started=%v go=%v: retryable=%v, want %v", tc.reason, tc.started, tc.goSent, got, tc.want)
+		}
+	}
+}

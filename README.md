@@ -741,7 +741,8 @@ run_git: [worker, pc, --queue-timeout, 3m, --status-file, "{status}", --control-
 
 Graft gives each attempt a fresh status path and a private socket on fd 3
 (`{control}`). The first attempt gets `GO` on `READY`. After a confirmed
-`started: false` with `queue_timeout` or `cancelled`, a portable step keeps
+`started: false` with `queue_timeout`, `cancelled` or `control` (the control
+channel broke before `GO`), a portable step keeps
 its place in the local FIFO. Graft tries the PC again 60–75 seconds
 after each refusal, one attempt at a time. If a retry fails before the
 worker starts, graft reports the error, keeps the local ticket and retries

@@ -219,10 +219,11 @@ func (r *Runner) runQueued(ctx context.Context, cmd *exec.Cmd, prior []frameResu
 	return r.raceQueues(ctx, q, cmd, c.repeat, prior, run, reason)
 }
 
-// Before READY only a queue refusal is temporary. After GO any confirmed
+// Before READY only a queue refusal, a CANCEL or a broken control channel is
+// temporary. After GO any confirmed
 // non-start restores the same choice between local and remote admission.
 func (c *workerControl) retryable(result remoteWorkerStatusResult) bool {
-	return result.valid && !result.status.Started && (c.goSent.Load() || result.status.Reason == "queue_timeout" || result.status.Reason == "cancelled")
+	return result.valid && !result.status.Started && (c.goSent.Load() || result.status.Reason == "queue_timeout" || result.status.Reason == "cancelled" || result.status.Reason == "control")
 }
 
 // waitLocal returns false when the next PC attempt is due. Recheck the
