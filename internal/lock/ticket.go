@@ -168,11 +168,26 @@ func JoinFIFOWithGuardWaits(ctx context.Context, path, holder string, priority b
 // it and are still queued. A task that steps out of the queue for a while
 // takes its turn back with it.
 func (t *Ticket) Rejoin(ctx context.Context) (*Ticket, error) {
+	return t.RejoinWithGuardWaits(ctx, t.queueWaits())
+}
+
+func (t *Ticket) queueWaits() *GuardWaits {
 	t.stateMu.Lock()
+	defer t.stateMu.Unlock()
+	return t.report.waits
+}
+
+// RejoinWithGuardWaits puts a new ticket back at the place of t and reports
+// queue guard waits to waits, which belongs to the caller performing this
+// rejoin. Tickets can outlive that caller, so their reporter must be rebound.
+func (t *Ticket) RejoinWithGuardWaits(ctx context.Context, waits *GuardWaits) (*Ticket, error) {
+	t.stateMu.Lock()
+	t.report.waits = waits
 	place := t.place
 	stateData := append([]byte(nil), t.stateData...)
+	report := t.report
 	t.stateMu.Unlock()
-	fl, name, place, err := placeTicket(ctx, t.path, t.text, place, false, t.report)
+	fl, name, place, err := placeTicket(ctx, t.path, t.text, place, false, report)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +198,7 @@ func (t *Ticket) Rejoin(ctx context.Context) (*Ticket, error) {
 			fmt.Fprintf(os.Stderr, "graft: restoring optional queue state after rejoining %s: %v\n", t.path, err)
 		}
 	}
-	return &Ticket{path: t.path, holder: t.holder, text: t.text, place: place, fl: fl, name: name, report: t.report, stateData: stateData}, nil
+	return &Ticket{path: t.path, holder: t.holder, text: t.text, place: place, fl: fl, name: name, report: report, stateData: stateData}, nil
 }
 
 // Acquire waits until the ticket heads the queue and the lock is free, and
@@ -194,8 +209,9 @@ func (t *Ticket) Rejoin(ctx context.Context) (*Ticket, error) {
 func (t *Ticket) Acquire(ctx context.Context, timeout time.Duration, log io.Writer, quiet func() (bool, error)) (*Lock, FIFOWait, error) {
 	t.stateMu.Lock()
 	name := t.name
+	waits := t.report.waits
 	t.stateMu.Unlock()
-	return waitFIFO(ctx, t.path, Exclusive, timeout, name, t.holder, log, t.report.waits, quiet)
+	return waitFIFO(ctx, t.path, Exclusive, timeout, name, t.holder, log, waits, quiet)
 }
 
 // TryAcquire takes the lock without waiting when the ticket heads the queue
@@ -203,8 +219,9 @@ func (t *Ticket) Acquire(ctx context.Context, timeout time.Duration, log io.Writ
 func (t *Ticket) TryAcquire(ctx context.Context) (lk *Lock, ok bool, err error) {
 	t.stateMu.Lock()
 	name := t.name
+	report := t.report
 	t.stateMu.Unlock()
-	return tryAcquireFIFOHead(ctx, t.path, name, t.holder, Exclusive, t.report)
+	return tryAcquireFIFOHead(ctx, t.path, name, t.holder, Exclusive, report)
 }
 
 // Head reports whether the ticket heads the queue, read under the queue
@@ -212,8 +229,9 @@ func (t *Ticket) TryAcquire(ctx context.Context) (lk *Lock, ok bool, err error) 
 func (t *Ticket) Head(ctx context.Context) (bool, error) {
 	t.stateMu.Lock()
 	name := t.name
+	report := t.report
 	t.stateMu.Unlock()
-	guard, err := queueGuardWithReport(ctx, t.path, t.report)
+	guard, err := queueGuardWithReport(ctx, t.path, report)
 	if err != nil {
 		return false, fmt.Errorf("checking the queue for %s: %w", t.path, err)
 	}
@@ -229,8 +247,9 @@ func (t *Ticket) Head(ctx context.Context) (bool, error) {
 func (t *Ticket) AheadOf(ctx context.Context) ([]string, error) {
 	t.stateMu.Lock()
 	name := t.name
+	report := t.report
 	t.stateMu.Unlock()
-	guard, err := queueGuardWithReport(ctx, t.path, t.report)
+	guard, err := queueGuardWithReport(ctx, t.path, report)
 	if err != nil {
 		return nil, fmt.Errorf("checking the queue for %s: %w", t.path, err)
 	}
@@ -264,8 +283,9 @@ func (t *Ticket) LeaveIfHead(ctx context.Context) (left bool, err error) {
 func (t *Ticket) LeaveIfHeadAnd(ctx context.Context, also func() (bool, error)) (left bool, err error) {
 	t.stateMu.Lock()
 	name := t.name
+	report := t.report
 	t.stateMu.Unlock()
-	guard, err := queueGuardWithReport(ctx, t.path, t.report)
+	guard, err := queueGuardWithReport(ctx, t.path, report)
 	if err != nil {
 		return false, fmt.Errorf("checking the queue for %s: %w", t.path, err)
 	}
@@ -304,6 +324,19 @@ func (t *Ticket) priorityLocked() bool {
 // was. A ticket that left the queue takes the class for its Rejoin. It is not
 // for use beside a wait of the same ticket.
 func (t *Ticket) SetPriority(ctx context.Context, priority bool) (retErr error) {
+	return t.setPriority(ctx, priority)
+}
+
+// SetPriorityWithGuardWaits uses the current caller's buffer for any queue
+// guard wait before the ticket is rejoined.
+func (t *Ticket) SetPriorityWithGuardWaits(ctx context.Context, priority bool, waits *GuardWaits) error {
+	t.stateMu.Lock()
+	t.report.waits = waits
+	t.stateMu.Unlock()
+	return t.setPriority(ctx, priority)
+}
+
+func (t *Ticket) setPriority(ctx context.Context, priority bool) (retErr error) {
 	t.stateMu.Lock()
 	defer t.stateMu.Unlock()
 	if t.priorityLocked() == priority {

@@ -25,7 +25,8 @@ type seat struct {
 	// waitsOn is set for a deploy's task: it waits for admission without
 	// letting another deployment jump it, and for the settle queue's guard
 	// beside the load lock no longer than guardWait.
-	waitsOn bool
+	waitsOn    bool
+	guardWaits *lock.GuardWaits
 	// rush is the task's rush mode, which moves its tickets among the
 	// priority ones and back while it waits; nil is a task without it.
 	rush         *rushWatch
@@ -181,7 +182,7 @@ func (s *seat) rejoinLoad(ctx context.Context) (*lock.Ticket, error) {
 	var t *lock.Ticket
 	var err error
 	if s.loadPlace != nil {
-		t, err = s.loadPlace.Rejoin(ctx)
+		t, err = s.loadPlace.RejoinWithGuardWaits(ctx, s.guardWaits)
 	} else {
 		t, err = lock.JoinFIFOWithTimeout(ctx, s.loadPath, s.holder, s.first(), queueMessageInterval, s.log)
 	}

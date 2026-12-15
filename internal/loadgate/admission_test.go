@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,7 +16,62 @@ import (
 
 	"github.com/aiseeq/akit/pressure"
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/gofrs/flock"
 )
+
+func TestCancelledQueueGuardWaitIsPaidOnRejoin(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(40)
+	oldInterval := queueMessageInterval
+	queueMessageInterval = 80 * time.Millisecond
+	t.Cleanup(func() { queueMessageInterval = oldInterval })
+	path := filepath.Join(t.TempDir(), "load.lock")
+	p := &Priority{For: "deploy", Budget: newBudget(t, time.Minute)}
+	deferred := DeferVerdict()
+
+	busy := waitLog()
+	guardWait := &signalWriter{text: "still waiting for the write lock load.lock.queue.lock", seen: make(chan struct{})}
+	sharedLog := io.MultiWriter(busy, guardWait)
+	run := func(signal *signalWriter) Admission {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan waitOutcome, 1)
+		go func() {
+			adm, release, err := Wait(ctx, "attempt", "test", p, testLoad, path, sharedLog, "", deferred)
+			done <- waitOutcome{adm: adm, release: release, err: err}
+		}()
+		awaitSignal(t, signal.seen, "queue event")
+		cancel()
+		out := receiveOutcome(t, done, 5*time.Second, "wait cancellation")
+		if !errors.Is(out.err, context.Canceled) {
+			t.Fatalf("wait error = %v, want context.Canceled", out.err)
+		}
+		return out.adm
+	}
+	first := run(busy)
+	first.Resolve(true, nil)
+
+	setRunnable(1)
+	before, err := p.spend(t.Context(), time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := flock.New(path + ".queue.lock")
+	if err := guard.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = guard.Unlock() })
+
+	last := run(guardWait)
+	last.Resolve(true, nil)
+	after, err := p.spend(t.Context(), time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after >= before {
+		t.Fatalf("budget after rejoined guard wait = %v, before = %v", after, before)
+	}
+}
 
 type admissionMeter struct {
 	verdicts []pressure.Verdict

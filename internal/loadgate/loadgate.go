@@ -588,7 +588,12 @@ func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l user
 		}
 	}()
 	holder := "graft " + name + " (starting a heavy task)"
-	s := &seat{holder: holder, priority: p != nil, rush: m.rush, waitsOn: waitsOn(p), log: log, settlePath: settleLockPath, loadPath: lockPath}
+	priority := waitsOn(p)
+	var guardWaits *lock.GuardWaits
+	if priority {
+		guardWaits = &m.guardWaits
+	}
+	s := &seat{holder: holder, priority: p != nil, rush: m.rush, waitsOn: priority, guardWaits: guardWaits, log: log, settlePath: settleLockPath, loadPath: lockPath}
 	m.readEntryBudget(ctx, p)
 	behind, start, err := acquireSettle(ctx, m, p, s, settleDuration, holder, log)
 	if err != nil {

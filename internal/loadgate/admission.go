@@ -220,10 +220,10 @@ func (m *machine) joinTicket(ctx context.Context, path, holder string, priority 
 	d := m.deferred
 	if d != nil && d.tickets[path] != nil {
 		previous := d.tickets[path]
-		if err := previous.SetPriority(ctx, priority); err != nil {
+		if err := previous.SetPriorityWithGuardWaits(ctx, priority, waits); err != nil {
 			return nil, err
 		}
-		return previous.Rejoin(ctx)
+		return previous.RejoinWithGuardWaits(ctx, waits)
 	}
 	t, err := lock.JoinFIFOWithGuardWaits(ctx, path, holder, priority, queueMessageInterval, log, waits)
 	if err == nil && d != nil {
