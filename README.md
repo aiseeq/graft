@@ -1592,16 +1592,18 @@ including uncommitted files and changes under `verify.none`, with the
 project version masked. It lists `--no-cache` commands for missing runs.
 A full run takes no arguments and covers at least 80% of the median
 package and test counts of the last nine full passes, discounting removed
-tests. A task with `tests` must run at least one test. Before it has a
-baseline, a selection flag such as Go's `-run`, `-skip` or `-short`
-(including in `GOFLAGS`), Jest's `-t` or Playwright's `--grep` makes
-the run partial. Graft sees the step arguments and common runner flags
-in the environment. A wrapper or runner config can hide a filter.
+tests. A task with `tests` must run at least one test. A selection flag
+such as Go's `-run`, `-skip` or `-short` (including in `GOFLAGS`), Jest's
+`-t` or Playwright's `--grep` makes the run partial even with a baseline.
+Graft sees the step arguments and common runner flags in the environment.
+A wrapper or runner config can hide a filter.
 
 Go counts leaf tests, including subtests. A package reused by `go test`
-counts towards the run even when the task uses `--no-cache`. Graft uses the
-replayed test events or, for an unfiltered cache hit without events,
-the package's last full pass. The timing journal still omits cache hits.
+counts towards the run even when the task uses `--no-cache`.
+The record and `graft verify` show how many packages came from the Go
+test cache. Graft uses the replayed test events or, for an unfiltered
+cache hit without events, the package's last full pass. The timing journal
+still omits cache hits.
 The report names failed, skipped and flaky tests. A retry within
 a run that hid a failure counts against that run in `--full`. A fresh
 full pass supersedes the failure. Missing runs are informational.

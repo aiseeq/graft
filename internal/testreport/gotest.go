@@ -723,6 +723,7 @@ func (g *GoTest) finish(name string, e event) {
 		g.runs = append(g.runs, run)
 	}
 	run.Tests = pkg.leaves
+	run.Cached = pkg.cached
 	g.checks = append(g.checks, run)
 }
 

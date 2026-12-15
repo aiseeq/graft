@@ -36,6 +36,8 @@ type Record struct {
 	Tests        int                 `json:"tests"`
 	SkipCount    int                 `json:"skip_count"`
 	Full         bool                `json:"full"`
+	// CachedPackages counts distinct packages replayed by go test.
+	CachedPackages int `json:"cached_packages"`
 }
 
 // The name lets a lookup open only the newest matching record. The random

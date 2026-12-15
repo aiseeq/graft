@@ -43,6 +43,9 @@ type PackageRun struct {
 	Runner  string `json:"runner"`
 	Package string `json:"package"`
 	Result  string `json:"result"`
+	// Cached marks a Go cache hit for run records. Such packages never
+	// enter the timing journal.
+	Cached bool `json:"-"`
 	// WallS is the run of the test binary, the build not included.
 	WallS float64 `json:"wall_s"`
 	// Tests are the top-level tests, and the subtests that failed.

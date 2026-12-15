@@ -124,7 +124,7 @@ func (r *Runner) fullRun(name string, c *checkRun, tree *gitx.Content, history [
 	if r.Config.Tasks[name].Tests == "" {
 		return true
 	}
-	if c.Packages == 0 || c.Tests == 0 {
+	if c.filtered || c.Packages == 0 || c.Tests == 0 {
 		return false
 	}
 	sources := r.testSources(name, tree)
@@ -143,7 +143,8 @@ func (r *Runner) fullRun(name string, c *checkRun, tree *gitx.Content, history [
 	for _, previous := range history {
 		np, nt := previous.Packages, previous.Tests
 		for pkg, titles := range previous.Declarations {
-			if len(sources.files[pkg]) == 0 && !c.packages[[2]string{sources.runner, pkg}] {
+			_, present := c.packages[[2]string{sources.runner, pkg}]
+			if len(sources.files[pkg]) == 0 && !present {
 				np--
 			}
 			for _, title := range titles {
@@ -156,7 +157,7 @@ func (r *Runner) fullRun(name string, c *checkRun, tree *gitx.Content, history [
 		tests = append(tests, float64(nt))
 	}
 	if len(tests) == 0 {
-		return !c.filtered
+		return true
 	}
 	return float64(c.Packages) >= 0.8*stats.Median(packages) && float64(c.Tests) >= 0.8*stats.Median(tests)
 }
@@ -174,7 +175,7 @@ func (r *Runner) noteTestSelection(runner string, words []string, cmd *exec.Cmd)
 	f.check.filtered = filtered
 }
 
-// A filtered first run cannot establish the usual size of a suite.
+// Selection makes a run partial even if it matches the usual test count.
 // Inspect the expanded step and the environment the runner receives.
 func testSelection(runner string, words []string, cmd *exec.Cmd, remote bool) (bool, error) {
 	if selectionFlags(runner, words) {

@@ -17,26 +17,30 @@ const stackHere = "the shared stack is on this machine"
 // checkRun belongs to the task frame. Only its own parsed reports count.
 type checkRun struct {
 	taskcache.Record
-	packages map[[2]string]bool
-	cached   map[string]bool // Go packages without replayed results
-	filtered bool
+	packages      map[[2]string]bool // all reported packages, true if ever served from Go's cache
+	missingReplay map[string]bool
+	filtered      bool
 }
 
 func (c *checkRun) report(runner string, runs []stats.PackageRun) {
 	for i := range runs {
 		pkg := &runs[i]
 		key := [2]string{runner, pkg.Package}
-		if runner == config.TestsGo && pkg.Result == stats.ResultPass && len(pkg.Tests) == 0 {
-			if !c.packages[key] {
-				if c.cached == nil {
-					c.cached = make(map[string]bool)
+		cached, seen := c.packages[key]
+		if pkg.Cached && !cached {
+			c.CachedPackages++
+		}
+		c.packages[key] = cached || pkg.Cached
+		if pkg.Cached && len(pkg.Tests) == 0 {
+			if !seen {
+				if c.missingReplay == nil {
+					c.missingReplay = make(map[string]bool)
 				}
-				c.cached[pkg.Package] = true
+				c.missingReplay[pkg.Package] = true
 			}
 		} else {
-			delete(c.cached, pkg.Package)
+			delete(c.missingReplay, pkg.Package)
 		}
-		c.packages[key] = true
 		if pkg.Result == stats.ResultBuildFail || pkg.Result == stats.ResultFail {
 			c.Result = stats.ResultFail
 		}
@@ -66,26 +70,26 @@ func (c *checkRun) report(runner string, runs []stats.PackageRun) {
 // run may have cached a different set of tests and cannot borrow it.
 func (c *checkRun) recoverCached(history []taskcache.Entry) {
 	for _, e := range history {
-		if len(c.cached) == 0 || c.filtered {
+		if len(c.missingReplay) == 0 || c.filtered {
 			return
 		}
 		found := map[string]bool{}
 		for _, test := range e.Passed {
-			if test[0] == config.TestsGo && c.cached[test[1]] {
+			if test[0] == config.TestsGo && c.missingReplay[test[1]] {
 				c.Passed = append(c.Passed, test)
 				c.Tests++
 				found[test[1]] = true
 			}
 		}
 		for _, test := range e.Skipped {
-			if test[0] == config.TestsGo && c.cached[test[1]] {
+			if test[0] == config.TestsGo && c.missingReplay[test[1]] {
 				c.Skipped = append(c.Skipped, test)
 				c.SkipCount++
 				found[test[1]] = true
 			}
 		}
 		for pkg := range found {
-			delete(c.cached, pkg)
+			delete(c.missingReplay, pkg)
 		}
 	}
 }
@@ -181,14 +185,14 @@ func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *c
 			return err
 		}
 		c.recoverCached(history)
-		if len(c.cached) > 0 && !c.filtered && len(history) == window {
+		if len(c.missingReplay) > 0 && !c.filtered && len(history) == window {
 			older, err := taskcache.FullPasses(dir, name, c.Repo, 0)
 			if err != nil {
 				return err
 			}
 			c.recoverCached(older)
 		}
-		c.Full = len(c.cached) == 0 && r.fullRun(name, c, tree, history)
+		c.Full = len(c.missingReplay) == 0 && r.fullRun(name, c, tree, history)
 		// Full Go passes also supply names for a later package cache hit.
 		if c.Full && r.Config.Tasks[name].Tests != config.TestsGo {
 			c.Passed = nil

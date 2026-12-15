@@ -81,6 +81,17 @@ func (p *checkProject) records(name string) []taskcache.Entry {
 	return slices.DeleteFunc(runs, func(e taskcache.Entry) bool { return e.Project != p.root })
 }
 
+func (p *checkProject) verify(full bool) string {
+	p.t.Helper()
+	var out bytes.Buffer
+	r := NewRunner(p.root, p.cfg, &out, &out)
+	r.GraftVersion = "1.0.0"
+	if err := errors.Join(r.Verify(p.t.Context(), full), r.Close()); err != nil {
+		p.t.Fatal(err)
+	}
+	return out.String()
+}
+
 const unitConfig = `verify:
   full: [unit, web, system]
   all: ['common/**']
@@ -462,6 +473,28 @@ func TestFirstRunGoSelection(t *testing.T) {
 	}
 }
 
+func TestFilteredAfterBaseline(t *testing.T) {
+	t.Setenv("GOFLAGS", "-mod=readonly")
+	p := goTestProject(t, "")
+	noCache := func(r *Runner) { r.NoCache = true }
+	p.run("unit", false, noCache)
+	base := p.records("unit")[0]
+	if !base.Full || base.Tests != 1 {
+		t.Fatalf("baseline: %+v", base.Record)
+	}
+	for _, flag := range []string{"-run=TestOne", "-skip=TestTwo"} {
+		t.Setenv("GOFLAGS", "-mod=readonly "+flag)
+		p.run("unit", false, noCache)
+		row := p.records("unit")[0]
+		if row.Full || row.Tests != base.Tests || row.Packages != base.Packages {
+			t.Fatalf("%s: full=%t tests=%d packages=%d", flag, row.Full, row.Tests, row.Packages)
+		}
+		if got := p.verify(true); !strings.Contains(got, "unit: pass (partial)") {
+			t.Fatalf("%s: %s", flag, got)
+		}
+	}
+}
+
 func TestReviewSkippedGoSubtests(t *testing.T) {
 	p := goReportProject(t)
 	run := func(n int) *taskcache.Record {
@@ -510,8 +543,22 @@ func TestReviewGoCacheNoCache(t *testing.T) {
 		if !e.Full || e.Packages != 1 || e.Tests != 1 || e.SkipCount != 1 {
 			t.Fatalf("run %d: full=%t packages=%d tests=%d skipped=%d", 2-i, e.Full, e.Packages, e.Tests, e.SkipCount)
 		}
+		if e.CachedPackages != 1-i {
+			t.Fatalf("run %d: cached packages=%d", 2-i, e.CachedPackages)
+		}
+	}
+	if got := p.verify(false); !strings.Contains(got, "1 from go test cache") {
+		t.Fatalf("cached package missing: %s", got)
 	}
 	p.run("unit", true, nil)
+	t.Setenv("GOFLAGS", "-mod=readonly -count=1")
+	p.run("unit", false, noCache)
+	if e := p.records("unit")[0]; !e.Full || e.Tests != 1 || e.CachedPackages != 0 {
+		t.Fatalf("-count=1: %+v", e.Record)
+	}
+	if got := p.verify(true); !strings.Contains(got, "0 from go test cache") {
+		t.Fatalf("fresh run: %s", got)
+	}
 }
 
 func TestGoCachedPackageWithoutReplay(t *testing.T) {
@@ -539,7 +586,7 @@ func TestGoCachedPackageWithoutReplay(t *testing.T) {
 	if e := run(tests + cached + other); !e.Full || e.Packages != 2 || e.Tests != 3 || e.SkipCount != 1 {
 		t.Fatalf("replayed tests: %+v", e)
 	}
-	if e := run(cached + other); !e.Full || e.Packages != 2 || e.Tests != 3 || !slices.Equal(e.Skipped, []taskcache.Test{{"go", "projectA/a", "TestA/three"}}) {
+	if e := run(cached + other); !e.Full || e.Packages != 2 || e.CachedPackages != 1 || e.Tests != 3 || !slices.Equal(e.Skipped, []taskcache.Test{{"go", "projectA/a", "TestA/three"}}) {
 		t.Fatalf("missing replay: %+v", e)
 	}
 	if e := run(`{"Action":"skip","Package":"projectA/a","Test":"TestA"}
@@ -583,5 +630,74 @@ tasks:
 				}
 			})
 		}
+	}
+}
+
+func TestVerifyFailedCheckDependency(t *testing.T) {
+	for _, tc := range []struct{ name, full, cache string }{
+		{"required", "unit, dep", ""},
+		{"cached tests", "unit", "cache: tree"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newCheckProject(t, fmt.Sprintf(`verify: {full: [%s]}
+tasks:
+  dep:
+    %s
+    tests: go
+    run: [[sh, -c, 'cat .git/events && test ! -f .git/broken']]
+  unit: {cache: tree, deps: [dep], run: [[true]]}
+`, tc.full, tc.cache))
+			events := func(result string) {
+				p.write(".git/events", fmt.Sprintf(`{"Action":%q,"Package":"projectA","Test":"TestDependency"}
+{"Action":%q,"Package":"projectA"}
+`, result, result))
+			}
+			events("pass")
+			p.run("unit", false, nil)
+			if tc.cache != "" {
+				if got := p.verify(false); strings.Contains(got, "dep:") || strings.Contains(got, "graft dep") {
+					t.Fatalf("optional dependency became a required check: %s", got)
+				}
+			}
+			events("fail")
+			p.write(".git/broken", "x")
+			var out bytes.Buffer
+			r := NewRunner(p.root, p.cfg, &out, &out)
+			r.NoCache = true
+			r.GraftVersion = "1.0.0"
+			err := r.Run(t.Context(), "unit", nil)
+			if closeErr := r.Close(); closeErr != nil {
+				t.Fatal(closeErr)
+			}
+			if err == nil {
+				t.Fatalf("expected dependency failure: %s", out.String())
+			}
+			if rows := p.records("unit"); len(rows) != 1 || rows[0].Result != stats.ResultPass {
+				t.Fatalf("parent did not run again: %+v", rows)
+			}
+			rows := p.records("dep")
+			if len(rows) != 2 || rows[0].Key != rows[1].Key || rows[0].Result != stats.ResultFail || rows[1].Result != stats.ResultPass {
+				t.Fatalf("dependency history: %+v", rows)
+			}
+			for _, full := range []bool{false, true} {
+				got := p.verify(full)
+				if !strings.Contains(got, "unit: pass") || strings.Count(got, "dep: fail") != 1 || !strings.Contains(got, "failed: go projectA TestDependency") {
+					t.Fatalf("verify full=%t: %s", full, got)
+				}
+			}
+		})
+	}
+}
+
+func TestCountDistinctGoCacheHits(t *testing.T) {
+	c := checkRun{packages: map[[2]string]bool{}}
+	for _, cached := range []bool{false, true, true} {
+		c.report(config.TestsGo, []stats.PackageRun{
+			{Package: "projectA/a", Result: stats.ResultPass, Cached: cached, Tests: []stats.TestResult{{Name: "TestOne", Result: stats.ResultPass}}},
+			{Package: "projectA/b", Result: stats.ResultPass, Tests: []stats.TestResult{{Name: "TestTwo", Result: stats.ResultPass}}},
+		})
+	}
+	if c.CachedPackages != 1 || c.Packages != 2 {
+		t.Fatalf("packages=%d cached=%d", c.Packages, c.CachedPackages)
 	}
 }
