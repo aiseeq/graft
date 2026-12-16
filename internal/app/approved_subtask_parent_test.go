@@ -78,25 +78,25 @@ func TestDormantParentDisablesSubtaskAndBypassesOpenSubtasks(t *testing.T) {
 	}
 }
 
-func TestDormantParentAdviceFollowsSubtaskCommitAndDoneWins(t *testing.T) {
+func TestDormantParentAdviceOnlyRemindsForDoneFeature(t *testing.T) {
 	conf := &config.ApprovedRelease{Statuses: []string{"Ready for release", "Done"}, Dormant: []config.DormantReleaseItem{{Key: "PROJ-123", Reason: "disabled parent"}}}
 	for _, tc := range []struct {
 		status string
 		done   bool
 		want   string
 	}{
-		{"Ready for release", false, "PROJ-123 is Ready for release: drop it from approved_release.dormant to let the deploy close it"},
-		{"Done", true, "PROJ-123 is Done: drop it from approved_release.dormant"},
+		{"Ready for release", false, ""},
+		{"Done", true, "PROJ-123 is Done: its dormant entry describes the disabled feature; remove it once the feature is enabled and checked"},
 	} {
 		var output bytes.Buffer
 		parent := jira.Issue{Key: "PROJ-123", Status: tc.status, Done: tc.done}
 		gate := &gateRun{app: &App{Stdout: &output}, conf: conf, gate: &approvalGate{conf: conf, issues: map[string]jira.Issue{"PROJ-124": {Key: "PROJ-124", Parent: parent.Key}, parent.Key: parent}}}
 		gate.dormantAdvice(t.Context(), []string{"PROJ-124"})
-		if !strings.Contains(output.String(), tc.want) {
+		if tc.want != "" && !strings.Contains(output.String(), tc.want) {
 			t.Errorf("advice = %q, want %q", output.String(), tc.want)
 		}
-		if tc.done && strings.Contains(output.String(), "to let the deploy close it") {
-			t.Errorf("Done item got ready advice: %s", output.String())
+		if !tc.done && output.Len() != 0 {
+			t.Errorf("Ready item got obsolete close advice: %s", output.String())
 		}
 	}
 }

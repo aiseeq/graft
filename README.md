@@ -3206,8 +3206,8 @@ already on that target. It excludes keys this deploy delivers, commits leaving
 an earlier hold included, and subtasks successfully moved after their parent, except for
 `release_notes.jira.skip_keys`. This follows commit classification, not the
 result of release note actions: a key can be excluded when release notes leave
-its task in place, as a task whose commits a deploy to a held target reverts or one dormant under
-`approved_release.dormant`, Jira fails, or the target has no
+its task in place, as a task whose commits a deploy to a held target reverts,
+Jira fails, or the target has no
 `release_notes`. Reverted, quiet-only and newly withheld work remains eligible
 for reminders. Tasks in the configured statuses assigned to another Jira
 account get a one-line reminder to record what changed in the task. Jira
@@ -3247,8 +3247,10 @@ out (from the Jira history) and gives an example entry per subtask the commits
 name, never one for their parent. No target's `fix_version` puts an item with
 an `outside_version` entry back into a version. This check does not support the `release_version` content list:
 that list can still reject dormant items without code in the range. Graft
-leaves dormant work and its subtasks open and reports the reason and disable
-mechanism. Use `release_notes.jira.skip_keys` for umbrella items that collect
+deploy, release notes and sweep move dormant work through configured status
+transitions just like other work. Its entry remains in the deploy summary and
+release notes to explain why the shipped feature is disabled. Use
+`release_notes.jira.skip_keys` for umbrella items that collect
 work from subtasks. Remove `outside_version` when the task enters its version;
 remove the dormant entry once the feature is enabled and checked.
 

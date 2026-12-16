@@ -97,9 +97,6 @@ func (a *App) retryHeldItem(ctx context.Context, sub *subtaskRun, h heldItem, do
 		a.warn("%s is still held: %v", h.key, err)
 		return []heldItem{h}
 	}
-	if m.leaveDormant(issue) {
-		return nil
-	}
 	if h.parent {
 		return a.retryHeldParent(ctx, sub, h, issue, named[h.key])
 	}
@@ -222,7 +219,7 @@ func (a *App) handoverMoves(ctx context.Context, r *deployRun, target string, ke
 	if err != nil {
 		return err
 	}
-	mover := &noteMover{app: a, client: client, conf: n, approved: r.target.ApprovedRelease, me: me, target: r.name, glint: r.glint, standing: r.cfg.ReleaseNotes.Jira.SkipKeys}
+	mover := &noteMover{app: a, client: client, conf: n, me: me, target: r.name, glint: r.glint, standing: r.cfg.ReleaseNotes.Jira.SkipKeys}
 	sub := &subtaskRun{mover: mover, notes: r.cfg.ReleaseNotes.Jira, me: me, reached: map[string]string{}, run: r, targetHead: deployedHead,
 		parents: a.heldParents(r, func(ctx context.Context) (string, []string, error) { return a.sweepHead(ctx, r) })}
 	named := make(map[string]bool, len(keys))

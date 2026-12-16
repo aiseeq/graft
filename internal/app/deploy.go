@@ -1259,7 +1259,7 @@ func (a *App) releaseNotes(ctx context.Context, r *deployRun) notesUnset {
 	if err != nil {
 		return skipAll("release notes skipped: whose items are whose is unknown: %v", err)
 	}
-	mover := &noteMover{app: a, client: client, conf: r.target.ReleaseNotes, approved: r.target.ApprovedRelease, me: me, target: r.name, glint: r.glint, standing: notes.SkipKeys}
+	mover := &noteMover{app: a, client: client, conf: r.target.ReleaseNotes, me: me, target: r.name, glint: r.glint, standing: notes.SkipKeys}
 	sub := &subtaskRun{mover: mover, notes: notes, me: me, reached: map[string]string{}, run: r,
 		targetHead: func(context.Context) (string, error) { return r.head, nil },
 		parents:    a.heldParents(r, func(context.Context) (string, []string, error) { return r.head, r.withheld, nil })}
@@ -1315,7 +1315,6 @@ const (
 	noteReverted noteStop = "reverted"
 	noteSkipped  noteStop = "skip_keys"
 	noteProject  noteStop = "project_keys"
-	noteDormant  noteStop = "dormant"
 	noteNotOurs  noteStop = "not_ours"
 )
 
@@ -1328,7 +1327,7 @@ type noteInspection struct {
 
 // inspectNote is the shared pre-comment path for committed items, quiet
 // parents, and the read-only deploy preview.
-func (a *App) inspectNote(ctx context.Context, run *deployRun, client *jira.Client, mover *noteMover, me, key string, beforeNoteable func(jira.Issue)) noteInspection {
+func (a *App) inspectNote(ctx context.Context, run *deployRun, client *jira.Client, me, key string, beforeNoteable func(jira.Issue)) noteInspection {
 	if run.moveOut != nil && slices.Contains(run.moveOut.keys, key) {
 		return noteInspection{stop: noteReverted}
 	}
@@ -1343,9 +1342,6 @@ func (a *App) inspectNote(ctx context.Context, run *deployRun, client *jira.Clie
 	issue, err := client.Issue(ctx, key)
 	if err != nil {
 		return noteInspection{err: err}
-	}
-	if mover.leaveDormant(issue) {
-		return noteInspection{issue: issue, stop: noteDormant}
 	}
 	if beforeNoteable != nil {
 		beforeNoteable(issue)
@@ -1376,7 +1372,7 @@ func (n *noteItems) notifyFallback(key string) {
 func (n *noteItems) post(ctx context.Context, key string) {
 	a := n.app
 	var learns bool
-	inspection := a.inspectNote(ctx, n.run, n.client, n.mover, n.me, key, func(issue jira.Issue) {
+	inspection := a.inspectNote(ctx, n.run, n.client, n.me, key, func(issue jira.Issue) {
 		learns = issue.Done
 		if !learns {
 			n.sub.delivered = append(n.sub.delivered, issue)
@@ -1392,7 +1388,7 @@ func (n *noteItems) post(ctx context.Context, key string) {
 		return
 	case noteProject:
 		return
-	case noteDormant, noteNotOurs:
+	case noteNotOurs:
 		return
 	}
 	if inspection.err != nil {
@@ -1465,7 +1461,7 @@ func (n *noteItems) noteQuietParent(ctx context.Context, key string) {
 	if n.parentSeen != nil && n.parentSeen[key] {
 		return
 	}
-	inspection := n.app.inspectNote(ctx, n.run, n.client, n.mover, n.me, key, nil)
+	inspection := n.app.inspectNote(ctx, n.run, n.client, n.me, key, nil)
 	if n.parentSeen == nil {
 		n.parentSeen = map[string]bool{}
 	}
@@ -1474,7 +1470,7 @@ func (n *noteItems) noteQuietParent(ctx context.Context, key string) {
 	case noteSkipped:
 		n.parentNotice("release note for %s not posted, %s left alone: release_notes.jira.skip_keys", key, key)
 		return
-	case noteReverted, noteProject, noteDormant, noteNotOurs:
+	case noteReverted, noteProject, noteNotOurs:
 		return
 	}
 	if inspection.err != nil {
@@ -1531,11 +1527,9 @@ type noteMover struct {
 	standing []string
 	// namedHandover identifies explicit keys whose assignment failures must
 	// keep the handover held and fail the command.
-	namedHandover   map[string]bool
-	approved        *config.ApprovedRelease
-	readOnly        bool
-	previewed       map[string]bool
-	dormantReported map[string]bool
+	namedHandover map[string]bool
+	readOnly      bool
+	previewed     map[string]bool
 }
 
 // errHeld is a move withheld for want of the comment require_comment asks
@@ -1543,41 +1537,6 @@ type noteMover struct {
 var errHeld = errors.New("held")
 
 var errTypeNotAllowed = errors.New("transition does not allow this issue type")
-var errDormant = errors.New("dormant item stays in place")
-
-func (m *noteMover) dormantEntry(issue jira.Issue) (config.DormantReleaseItem, bool) {
-	if m == nil {
-		return config.DormantReleaseItem{}, false
-	}
-	return m.approved.DormantFor(issue.Key, issue.Parent)
-}
-
-func (m *noteMover) leaveDormant(issue jira.Issue) bool {
-	item, ok := m.dormantEntry(issue)
-	if !ok {
-		return false
-	}
-	if m.dormantReported == nil {
-		m.dormantReported = map[string]bool{}
-	}
-	if m.dormantReported[issue.Key] {
-		return true
-	}
-	m.dormantReported[issue.Key] = true
-	m.app.printf("%s", dormantLeftMessage(item, issue))
-	return true
-}
-
-func dormantLeftMessage(item config.DormantReleaseItem, issue jira.Issue) string {
-	why := item.Reason
-	if item.DisabledBy != "" {
-		why += "; disabled by " + item.DisabledBy
-	}
-	if item.Key != issue.Key && issue.Parent == item.Key {
-		return fmt.Sprintf("%s ships dormant with its parent %s (%s): left in %s, not moved", issue.Key, item.Key, why, issue.Status)
-	}
-	return fmt.Sprintf("%s ships dormant (%s): left in %s, not moved", issue.Key, why, issue.Status)
-}
 
 func outsideDormantKeys(cfg *config.Config) map[string]bool {
 	keys := map[string]bool{}
@@ -1615,9 +1574,6 @@ func quietNoteReason(q *config.QuietNotes, issue jira.Issue) string {
 // names: a paused item stays paused whatever its commits say. It returns the
 // status the item is left in.
 func (m *noteMover) delivered(ctx context.Context, issue jira.Issue) string {
-	if m.leaveDormant(issue) {
-		return issue.Status
-	}
 	to, t := m.conf.DeliveredStatus(issue.Status, issue.Type)
 	switch {
 	case len(m.conf.Transitions) == 0 || m.conf.Leading(issue.Status) != nil:
@@ -1625,7 +1581,7 @@ func (m *noteMover) delivered(ctx context.Context, issue jira.Issue) string {
 		m.app.printf("%s stays %s: release_notes.transitions move only from %s", issue.Key, issue.Status, strings.Join(m.conf.FromStatuses(), ", "))
 	default:
 		if err := m.move(ctx, issue, t, ""); err != nil {
-			if !errors.Is(err, errHeld) && !errors.Is(err, errTypeNotAllowed) && !errors.Is(err, errDormant) {
+			if !errors.Is(err, errHeld) && !errors.Is(err, errTypeNotAllowed) {
 				m.app.warn("%v", err)
 			}
 			return issue.Status
@@ -1649,9 +1605,6 @@ func transitionTypeStayMessage(key, status, after string, t *config.NoteTransiti
 // over without the comment require_comment asks for, or any with the glint
 // findings release_notes.glint asks about, is not moved: errHeld.
 func (m *noteMover) move(ctx context.Context, issue jira.Issue, t *config.NoteTransition, after string) error {
-	if m.leaveDormant(issue) {
-		return errDormant
-	}
 	how := ""
 	if after != "" {
 		how = " after its parent " + after
@@ -1803,9 +1756,6 @@ func (s *subtaskRun) move(ctx context.Context, key, parent string, t *config.Not
 	issue, err := s.mover.client.Issue(ctx, key)
 	if err != nil {
 		app.warn("%s not moved after its parent %s: %v", key, parent, err)
-		return
-	}
-	if s.mover.leaveDormant(issue) {
 		return
 	}
 	if issue.Done || issue.Status == t.To {
@@ -3145,9 +3095,7 @@ func (g *gateRun) dormantAdvice(ctx context.Context, keys []string) {
 			advice = parent
 		}
 		if advice.Done {
-			g.app.printf("%s is %s: drop it from approved_release.dormant", item.Key, advice.Status)
-		} else if slices.Contains(g.gate.readyFor(advice), advice.Status) {
-			g.app.printf("%s is %s: drop it from approved_release.dormant to let the deploy close it", item.Key, advice.Status)
+			g.app.printf("%s is %s: its dormant entry describes the disabled feature; remove it once the feature is enabled and checked", item.Key, advice.Status)
 		}
 	}
 }

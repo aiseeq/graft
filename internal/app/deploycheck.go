@@ -288,7 +288,7 @@ func (a *App) previewNotes(ctx context.Context, r *deployRun) {
 			glint.err = errors.New("findings cannot be checked on a dirty work tree")
 		}
 	}
-	m := &noteMover{app: a, client: client, conf: r.target.ReleaseNotes, approved: r.target.ApprovedRelease, me: me, target: r.name, glint: glint, standing: r.cfg.ReleaseNotes.Jira.SkipKeys, readOnly: true}
+	m := &noteMover{app: a, client: client, conf: r.target.ReleaseNotes, me: me, target: r.name, glint: glint, standing: r.cfg.ReleaseNotes.Jira.SkipKeys, readOnly: true}
 	m.previewed = map[string]bool{}
 	for _, key := range keys {
 		m.previewed[key] = true
@@ -300,13 +300,10 @@ func (a *App) previewNotes(ctx context.Context, r *deployRun) {
 }
 
 func (a *App) previewNoteKey(ctx context.Context, r *deployRun, m *noteMover, key string) {
-	inspection := a.inspectNote(ctx, r, m.client, m, m.me, key, nil)
+	inspection := a.inspectNote(ctx, r, m.client, m.me, key, nil)
 	switch inspection.stop {
 	case noteSkipped, noteReverted:
 		a.printf("- %s: left alone", key)
-		return
-	case noteDormant:
-		a.previewDormant(r, inspection.issue)
 		return
 	case noteProject:
 		return
@@ -336,11 +333,7 @@ func (a *App) previewQuietParent(ctx context.Context, r *deployRun, m *noteMover
 		return
 	}
 	m.previewed[key] = true
-	inspection := a.inspectNote(ctx, r, m.client, m, m.me, key, nil)
-	if inspection.stop == noteDormant {
-		a.previewDormant(r, inspection.issue)
-		return
-	}
+	inspection := a.inspectNote(ctx, r, m.client, m.me, key, nil)
 	if inspection.err != nil {
 		a.printf("- %s: not checked: %v", key, inspection.err)
 		return
