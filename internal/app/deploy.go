@@ -1260,9 +1260,14 @@ func (a *App) releaseNotes(ctx context.Context, r *deployRun) notesUnset {
 		return skipAll("release notes skipped: whose items are whose is unknown: %v", err)
 	}
 	mover := &noteMover{app: a, client: client, conf: r.target.ReleaseNotes, me: me, target: r.name, glint: r.glint, standing: notes.SkipKeys}
+	delivery, deliveryErr := deliveredKeysAt(r, r.head, r.withheld)
+	if deliveryErr != nil {
+		a.warn("checking delivered work: %v", deliveryErr)
+		delivery = map[string]bool{}
+	}
 	sub := &subtaskRun{mover: mover, notes: notes, me: me, reached: map[string]string{}, run: r,
 		targetHead: func(context.Context) (string, error) { return r.head, nil },
-		parents:    a.heldParents(r, func(context.Context) (string, []string, error) { return r.head, r.withheld, nil })}
+		parents:    a.heldParents(r, func(context.Context) (string, []string, error) { return r.head, r.withheld, nil }), delivery: delivery}
 	items := &noteItems{app: a, run: r, client: client, me: me, text: text, fix: fix, mover: mover, sub: sub, heldParents: map[string]bool{}}
 	for _, h := range held {
 		if h.parent {
@@ -1728,6 +1733,9 @@ type subtaskRun struct {
 	// without release_notes.sweep: the transition it goes on by, nil for
 	// none, or the line why it stays.
 	parents func(context.Context, jira.Issue) (*config.NoteTransition, string, error)
+	// delivery classifies the target's deployed history once. A held item may
+	// be retried only while its work is still present on the target.
+	delivery map[string]bool
 }
 
 // follow moves the subtasks of the delivered items that are in a status a
@@ -1775,6 +1783,10 @@ func (s *subtaskRun) move(ctx context.Context, key, parent string, t *config.Not
 		return
 	}
 	if !yours {
+		return
+	}
+	if _, classified := s.delivery[key]; s.run != nil && s.delivery != nil && classified && !s.delivery[key] {
+		app.printf("%s stays %s after its parent %s: its work is not on %s", key, issue.Status, parent, s.mover.target)
 		return
 	}
 	if s.run != nil {
@@ -2032,6 +2044,7 @@ func (a *App) checkApproved(ctx context.Context, r *deployRun, skip bool) error 
 	}
 	if skip {
 		a.collectApproved(ctx, r)
+		a.printDormantSummary(r)
 		return nil
 	}
 	refuse := func(format string, args ...any) error {
@@ -4313,10 +4326,61 @@ func deliveredKeys(r *deployRun) (keys, reverted, quiet []string, err error) {
 	return keys, reverted, quiet, nil
 }
 
+// deliveredKeysAt classifies the complete deployed history with the same
+// revert and withheld rules used for the current release. This is used when
+// retrying old holds and when following a parent's deployed work.
+func deliveredKeysAt(r *deployRun, head string, withheld []string) (map[string]bool, error) {
+	if head == "" {
+		return map[string]bool{}, nil
+	}
+	copy := *r
+	copy.prev = ""
+	copy.head = head
+	copy.withheld = slices.Clone(withheld)
+	copy.released = nil
+	keys, reverted, quiet, err := deliveredKeys(&copy)
+	if err != nil {
+		return nil, err
+	}
+	// Keep classified-but-not-delivered keys distinguishable from keys that
+	// have no keyed work at all. Empty subtasks may still follow their parent;
+	// reverted, quiet, or withheld work must not.
+	delivered := make(map[string]bool, len(keys)+len(reverted)+len(quiet))
+	for _, key := range keys {
+		delivered[key] = true
+	}
+	for _, key := range reverted {
+		delivered[key] = false
+	}
+	for _, key := range quiet {
+		delivered[key] = false
+	}
+	commits, err := logCommits(r.repo, head)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range commits {
+		if slices.Contains(withheld, c.sha) || withholds(c.body, withheld) {
+			for _, key := range itemKeys(projectKeyRe(r.cfg), r.target.ApprovedRelease, c) {
+				if _, classified := delivered[key]; !classified {
+					delivered[key] = false
+				}
+			}
+		}
+	}
+	return delivered, nil
+}
+
 // goingOut lists the commits of prev..head and those withheld from an
 // earlier release that go out now.
 func goingOut(r *deployRun) ([]deliveredCommit, error) {
-	commits, err := logCommits(r.repo, r.prev+".."+r.head)
+	var commits []deliveredCommit
+	var err error
+	if r.prev == "" {
+		commits, err = logCommits(r.repo, r.head)
+	} else {
+		commits, err = logCommits(r.repo, r.prev+".."+r.head)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -4356,7 +4420,11 @@ func undoneBy(repo *gitx.Repo, commits []deliveredCommit) (func(deliveredCommit)
 // mergeChanges tells whether a merge brings a commit the target has not run
 // that changes it: neither of the quietTypes nor one taking work out.
 func mergeChanges(r *deployRun, merge deliveredCommit, isUndone func(deliveredCommit) bool) (bool, error) {
-	brought, err := logCommits(r.repo, "--no-merges", merge.sha+"^1.."+merge.sha, "^"+r.prev)
+	args := []string{"--no-merges", merge.sha + "^1.." + merge.sha}
+	if r.prev != "" {
+		args = append(args, "^"+r.prev)
+	}
+	brought, err := logCommits(r.repo, args...)
 	if err != nil {
 		return false, fmt.Errorf("the commits merge %s brings: %w", gitx.Short(merge.sha), err)
 	}

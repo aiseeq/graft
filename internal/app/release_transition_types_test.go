@@ -96,18 +96,6 @@ func TestDeploySummaryShowsDormantWithoutTargetReleaseNotes(t *testing.T) {
 	}
 }
 
-func TestPreviewDormantOnlyAddsListedTaskOrSubtask(t *testing.T) {
-	r := &deployRun{target: &config.DeployTarget{ApprovedRelease: &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-1", Reason: "disabled"}}}}}
-	(&App{}).previewDormant(r, jira.Issue{Key: "PROJ-2", Parent: "PROJ-1"})
-	if len(r.dormantItems) != 1 || r.dormantItems[0].Key != "PROJ-1" {
-		t.Fatalf("dormant summary entries = %+v, want only parent PROJ-1", r.dormantItems)
-	}
-	(&App{}).previewDormant(r, jira.Issue{Key: "PROJ-3"})
-	if len(r.dormantItems) != 1 {
-		t.Fatalf("unrelated task added dormant summary entry: %+v", r.dormantItems)
-	}
-}
-
 func TestTransitionTypesKeepNamedAndFollowingSubtasks(t *testing.T) {
 	var moved []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

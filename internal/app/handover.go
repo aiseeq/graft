@@ -97,6 +97,10 @@ func (a *App) retryHeldItem(ctx context.Context, sub *subtaskRun, h heldItem, do
 		a.warn("%s is still held: %v", h.key, err)
 		return []heldItem{h}
 	}
+	if sub.delivery != nil && !sub.delivery[h.key] && !h.parent {
+		a.printf("%s is held no more: its work is not on %s", h.key, m.target)
+		return nil
+	}
 	if h.parent {
 		return a.retryHeldParent(ctx, sub, h, issue, named[h.key])
 	}
@@ -220,8 +224,20 @@ func (a *App) handoverMoves(ctx context.Context, r *deployRun, target string, ke
 		return err
 	}
 	mover := &noteMover{app: a, client: client, conf: n, me: me, target: r.name, glint: r.glint, standing: r.cfg.ReleaseNotes.Jira.SkipKeys}
+	deployed, err := deployedHead(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the deployed commit of %s: %w", target, err)
+	}
+	withheld, err := r.readWithheld(ctx)
+	if err != nil {
+		return fmt.Errorf("reading withheld work of %s: %w", target, err)
+	}
+	delivery, err := deliveredKeysAt(r, deployed, withheld)
+	if err != nil {
+		return fmt.Errorf("classifying deployed work of %s: %w", target, err)
+	}
 	sub := &subtaskRun{mover: mover, notes: r.cfg.ReleaseNotes.Jira, me: me, reached: map[string]string{}, run: r, targetHead: deployedHead,
-		parents: a.heldParents(r, func(ctx context.Context) (string, []string, error) { return a.sweepHead(ctx, r) })}
+		parents: a.heldParents(r, func(ctx context.Context) (string, []string, error) { return a.sweepHead(ctx, r) }), delivery: delivery}
 	named := make(map[string]bool, len(keys))
 	for _, key := range keys {
 		named[key] = true
@@ -273,14 +289,20 @@ func namedHandoverItems(ctx context.Context, r *deployRun, target string, keys [
 			return nil, fmt.Errorf("reading commits of deployed %s: %w", target, err)
 		}
 	}
+	withheld, err := r.readWithheld(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading withheld work of %s: %w", target, err)
+	}
+	delivery, err := deliveredKeysAt(r, deployed, withheld)
+	if err != nil {
+		return nil, fmt.Errorf("classifying deployed work of %s: %w", target, err)
+	}
 	worked := make(map[string]bool)
 	for _, c := range commits {
-		// isRevert treats a double revert as restored work, matching release notes.
-		if c.merge || isRevert(c.subject) {
-			continue
-		}
 		for _, key := range itemKeys(keyRe, r.target.ApprovedRelease, c) {
-			worked[key] = true
+			if delivery[key] {
+				worked[key] = true
+			}
 		}
 	}
 	for _, key := range keys {

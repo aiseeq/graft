@@ -39,7 +39,7 @@ func TestDeployHandoverNamedDeployedItem(t *testing.T) {
 				tree := d.git("rev-parse", "HEAD^{tree}")
 				var deployed string
 				if kind == "merge" {
-					side := d.git("commit-tree", tree, "-p", head, "-m", "feat: unrelated side")
+					side := d.git("commit-tree", tree, "-p", head, "-m", "docs: unrelated side")
 					deployed = d.git("commit-tree", tree, "-p", head, "-p", side, "-m", "Merge PROJ-80")
 				} else {
 					deployed = d.git("commit-tree", tree, "-p", head, "-m", "revert: PROJ-80 remove change")
@@ -72,6 +72,58 @@ func TestDeployHandoverNamedDeployedItem(t *testing.T) {
 		out, code := d.graft("", "deploy", "handover", "sub", "PROJ-80")
 		if code != 0 || !strings.Contains(out, "PROJ-80 moved to Testing") || d.status("PROJ-80") != "Testing" {
 			t.Errorf("double revert did not restore work evidence; exit=%d status=%s\n%s", code, d.status("PROJ-80"), out)
+		}
+	})
+
+	t.Run("named handover rejects reverted and withheld work for live and dormant items", func(t *testing.T) {
+		for _, dormant := range []bool{false, true} {
+			for _, withheld := range []bool{false, true} {
+				name := "live"
+				if dormant {
+					name = "dormant"
+				}
+				if withheld {
+					name += " withheld"
+				} else {
+					name += " reverted"
+				}
+				t.Run(name, func(t *testing.T) {
+					configure := func(state string, q func(string) string) string {
+						c := deployConfig(state, q)
+						if dormant {
+							needle := "      deployed_sha: {path: " + q("sub-sha") + "}\n      release_notes:"
+							replacement := "      deployed_sha: {path: " + q("sub-sha") + "}\n      approved_release: {prefix: \"Product v\", dormant: [{key: PROJ-80, reason: disabled, disabled_by: FLAG}]}\n      release_notes:"
+							c = strings.Replace(c, needle, replacement, 1)
+						}
+						return c
+					}
+					d := newDeployFixture(t, configure)
+					d.env = append(d.env, "XDG_CACHE_HOME="+t.TempDir())
+					d.write("a.txt", "work\n")
+					d.mustFixtureCommit("feat: PROJ-80 deployed work")
+					work := d.git("rev-parse", "HEAD")
+					deployed := work
+					if withheld {
+						writeFile(t, filepath.Join(d.state, "sub-sha.withheld"), work+"\n")
+					} else {
+						d.run(d.work, "git", "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", work)
+						deployed = d.git("rev-parse", "HEAD")
+					}
+					writeFile(t, filepath.Join(d.state, "sub-sha"), deployed+"\n")
+					d.jira.mu.Lock()
+					d.jira.statuses["PROJ-80"] = "In Progress"
+					d.jira.requests = 0
+					d.jira.nonGET = nil
+					d.jira.mu.Unlock()
+					out, code := d.graft("", "deploy", "handover", "sub", "PROJ-80")
+					d.jira.mu.Lock()
+					requests := slices.Clone(d.jira.nonGET)
+					d.jira.mu.Unlock()
+					if code == 0 || !strings.Contains(out, "PROJ-80 has no work commit in the deployed history of sub") || len(requests) != 0 {
+						t.Fatalf("exit=%d Jira writes=%v\n%s", code, requests, out)
+					}
+				})
+			}
 		}
 	})
 
@@ -122,6 +174,67 @@ func TestDeployHandoverNamedDeployedItem(t *testing.T) {
 		d.jira.mu.Unlock()
 		if reads != 1 {
 			t.Errorf("Issue reads for already-held named key = %d, want 1", reads)
+		}
+	})
+
+	t.Run("held retry rejects reverted work for live and dormant items", func(t *testing.T) {
+		for _, dormant := range []bool{false, true} {
+			for _, withheld := range []bool{false, true} {
+				name := "live"
+				if dormant {
+					name = "dormant"
+				}
+				if withheld {
+					name += " withheld"
+				} else {
+					name += " reverted"
+				}
+				t.Run(name, func(t *testing.T) {
+					configure := func(state string, q func(string) string) string {
+						c := strings.Replace(deployConfig(state, q), "keep_assignee_labels: [internal]}", `keep_assignee_labels: [internal], require_comment: "How to check"}`, 1)
+						if dormant {
+							needle := "      deployed_sha: {path: " + q("sub-sha") + "}\n      release_notes:"
+							replacement := "      deployed_sha: {path: " + q("sub-sha") + "}\n      approved_release: {prefix: \"Product v\", dormant: [{key: PROJ-80, reason: disabled, disabled_by: FLAG}]}\n      release_notes:"
+							c = strings.Replace(c, needle, replacement, 1)
+						}
+						return c
+					}
+					d := newDeployFixture(t, configure)
+					d.env = append(d.env, "XDG_CACHE_HOME="+t.TempDir())
+					d.jira.mu.Lock()
+					d.jira.statuses["PROJ-80"] = "In Progress"
+					d.jira.entered = map[string]time.Time{"PROJ-80": time.Now().Add(-time.Hour)}
+					d.jira.mu.Unlock()
+					d.write("a.txt", "work\n")
+					d.mustFixtureCommit("feat: PROJ-80 deployed work")
+					work := d.git("rev-parse", "HEAD")
+					writeFile(t, filepath.Join(d.state, "sub-sha"), work+"\n")
+					hold, holdCode := d.graft("", "deploy", "handover", "sub", "PROJ-80")
+					if holdCode == 0 || !strings.Contains(hold, "NOT MOVED to Testing") {
+						t.Fatalf("expected named handover to hold work pending its comment: exit=%d\n%s", holdCode, hold)
+					}
+					deployed := work
+					if withheld {
+						writeFile(t, filepath.Join(d.state, "sub-sha.withheld"), work+"\n")
+					} else {
+						d.run(d.work, "git", "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", work)
+						deployed = d.git("rev-parse", "HEAD")
+					}
+					writeFile(t, filepath.Join(d.state, "sub-sha"), deployed+"\n")
+					d.jira.mu.Lock()
+					d.jira.written = map[string][]fakeComment{"PROJ-80": {{author: "me", created: time.Now(), text: "How to check: run it"}}}
+					d.jira.nonGET = nil
+					d.jira.mu.Unlock()
+					out, code := d.graft("", "deploy", "handover", "sub")
+					d.jira.mu.Lock()
+					writes := slices.Clone(d.jira.nonGET)
+					status := d.jira.statuses["PROJ-80"]
+					d.jira.mu.Unlock()
+					if code != 0 || status != "In Progress" || len(writes) != 0 || !strings.Contains(out, "work is not on sub") {
+						t.Errorf("held retry moved undelivered work: exit=%d status=%q writes=%v\n%s", code, status, writes, out)
+					}
+				})
+			}
 		}
 	})
 

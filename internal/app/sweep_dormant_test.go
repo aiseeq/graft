@@ -144,6 +144,41 @@ func TestSweepTransitionsDormantParentAndChildWithDoneStatus(t *testing.T) {
 	}
 }
 
+func TestSweepClosesLiveParentForDeployedDormantSubtask(t *testing.T) {
+	var moved []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			moved = append(moved, strings.Split(r.URL.Path, "/")[5])
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	var output bytes.Buffer
+	app := &App{Stdout: &output, Stderr: &output}
+	ar := &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-124", Reason: "child disabled", DisabledBy: "FLAG"}}}
+	target := &config.DeployTarget{ApprovedRelease: ar, ReleaseNotes: &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"Ready for release"}, To: "Done"}}}}
+	cfg := &config.Config{Deploy: &config.Deploy{Targets: map[string]*config.DeployTarget{"prod": target}}}
+	commits := map[string][]sweptCommit{
+		"PROJ-123": {{when: time.Now(), onTarget: true}},
+		"PROJ-124": {{when: time.Now(), onTarget: true}},
+	}
+	s := &sweepRun{app: app, r: &deployRun{name: "prod", target: target, cfg: cfg}, conf: &config.Sweep{Days: 30, StaleDays: 3, Done: "Done"}, notes: &config.JiraNotes{}, client: jira.New(jira.Credentials{BaseURL: server.URL}), me: "owner", now: time.Now(), apply: true, win: &sweepWindow{older: map[string]bool{}, local: map[string]bool{}, read: true}, items: commits,
+		issues: map[string]jira.Issue{
+			"PROJ-123": {Key: "PROJ-123", Status: "Ready for release", AssigneeID: "owner", Subtasks: []string{"PROJ-124"}, Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
+			"PROJ-124": {Key: "PROJ-124", Status: "Done", Done: true, AssigneeID: "owner", Parent: "PROJ-123"},
+		}, judged: map[string]bool{}, glint: &glintCheck{},
+	}
+	s.judge(context.Background(), commits)
+	if !slices.Equal(moved, []string{"PROJ-123"}) {
+		t.Fatalf("transition requests = %v, want live parent only; dormant completed child is already Done\n%s", moved, output.String())
+	}
+	if !s.issues["PROJ-123"].Done {
+		t.Fatalf("live parent was not marked Done: %+v", s.issues["PROJ-123"])
+	}
+}
+
 func TestHeldSubtaskMovesDuringHandoverRetry(t *testing.T) {
 	var requests []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -167,5 +202,31 @@ func TestHeldSubtaskMovesDuringHandoverRetry(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "PROJ-124 moved to Testing") {
 		t.Fatalf("missing dormant handover transition:\n%s", output.String())
+	}
+}
+
+func TestHeldItemWithoutDeliveredWorkIsNotRetried(t *testing.T) {
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			requests = append(requests, r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		fmt.Fprint(w, `{"key":"PROJ-123","fields":{"summary":"held item","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"owner"},"issuetype":{"name":"Task","subtask":false},"labels":[]},"transitions":[{"id":"1","to":{"name":"Testing"}}]}`)
+	}))
+	t.Cleanup(server.Close)
+	var output bytes.Buffer
+	app := &App{Stdout: &output, Stderr: &output}
+	mover := &noteMover{app: app, client: jira.New(jira.Credentials{BaseURL: server.URL}), conf: &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"In Progress"}, To: "Testing"}}}, me: "owner", glint: &glintCheck{}}
+	sub := &subtaskRun{mover: mover, reached: map[string]string{}, delivery: map[string]bool{}}
+	if unread := app.retryHeld(context.Background(), sub, []heldItem{{key: "PROJ-123"}}, nil); len(unread) != 0 {
+		t.Fatalf("undelivered held item remained held: %v", unread)
+	}
+	if len(requests) != 0 {
+		t.Fatalf("undelivered held item was retried: %v", requests)
+	}
+	if !strings.Contains(output.String(), "PROJ-123 is held no more: its work is not on") {
+		t.Fatalf("missing release of stale hold:\n%s", output.String())
 	}
 }

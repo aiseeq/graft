@@ -13,7 +13,6 @@ import (
 	"github.com/aiseeq/graft/v2/internal/deploy"
 	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/gitx"
-	"github.com/aiseeq/graft/v2/internal/jira"
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
@@ -296,7 +295,12 @@ func (a *App) previewNotes(ctx context.Context, r *deployRun) {
 	for _, key := range keys {
 		a.previewNoteKey(ctx, r, m, key)
 	}
-	a.retryHeld(ctx, &subtaskRun{mover: m, reached: map[string]string{}}, held, keys)
+	delivery, deliveryErr := deliveredKeysAt(r, r.head, r.withheld)
+	if deliveryErr != nil {
+		a.printf("- held items not checked: %v", deliveryErr)
+		return
+	}
+	a.retryHeld(ctx, &subtaskRun{mover: m, reached: map[string]string{}, delivery: delivery}, held, keys)
 }
 
 func (a *App) previewNoteKey(ctx context.Context, r *deployRun, m *noteMover, key string) {
@@ -342,15 +346,6 @@ func (a *App) previewQuietParent(ctx context.Context, r *deployRun, m *noteMover
 		return
 	}
 	a.printf("- %s: note only (from quiet subtask)", key)
-}
-
-func (a *App) previewDormant(r *deployRun, issue jira.Issue) {
-	if r.target.ApprovedRelease == nil || len(r.target.ApprovedRelease.Dormant) == 0 {
-		return
-	}
-	if item, dormant := r.target.ApprovedRelease.DormantFor(issue.Key, issue.Parent); dormant {
-		r.dormantItems = config.UniqueDormant(r.dormantItems, []config.DormantReleaseItem{shownDormant(item, linkedOutside(r.dormantItems))})
-	}
 }
 
 // DeployVersions is graft deploy versions: the version and the commit each

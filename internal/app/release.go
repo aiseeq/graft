@@ -53,6 +53,9 @@ func sibling(rec *config.DeployedSHA, suffix string) *config.DeployedSHA {
 }
 
 func (r *deployRun) readWithheld(ctx context.Context) ([]string, error) {
+	if r.target == nil || r.target.DeployedSHA == nil {
+		return nil, nil
+	}
 	out, err := r.readSHA(ctx, r.env, sibling(r.target.DeployedSHA, withheldSuffix))
 	if err != nil {
 		return nil, err

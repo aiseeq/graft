@@ -464,16 +464,6 @@ func (r *ApprovedRelease) DormantFor(key, parent string) (DormantReleaseItem, bo
 	return DormantReleaseItem{}, false
 }
 
-// DormantSubtask returns a configured dormant item among the given subtasks.
-func (r *ApprovedRelease) DormantSubtask(keys []string) (DormantReleaseItem, bool) {
-	for _, key := range keys {
-		if item, ok := r.dormant(key); ok {
-			return item, true
-		}
-	}
-	return DormantReleaseItem{}, false
-}
-
 func (r *ApprovedRelease) dormant(key string) (DormantReleaseItem, bool) {
 	if r != nil {
 		for _, item := range r.Dormant {
