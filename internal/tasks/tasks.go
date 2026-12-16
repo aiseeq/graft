@@ -270,6 +270,7 @@ type Runner struct {
 	goFlagsWarned              bool
 	userRemote                 bool
 	remoteBrokenReason         string
+	remoteBusyReason           string
 	remoteStatusBlocksFallback bool
 	remoteStatusPaths          map[*exec.Cmd]string
 	remoteRetryDelay           time.Duration // overrides the worker retry interval in tests
@@ -3771,9 +3772,26 @@ func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, re
 	if r.remoteStatusBlocksFallback {
 		r.remoteStatusBlocksFallback = false
 	}
-	if remote && r.remoteBrokenReason != "" {
+	if remote && (r.remoteBrokenReason != "" || r.remoteBusyReason != "") {
 		reason := r.remoteBrokenReason
 		r.remoteBrokenReason = ""
+		busy := reason == "queue_timeout" || r.remoteBusyReason != ""
+		if r.remoteBusyReason != "" {
+			reason = r.remoteBusyReason
+			r.remoteBusyReason = ""
+			busy = true
+		}
+		if busy {
+			fmt.Fprintf(r.Stderr, "graft: %s: %s busy: %s, running here\n", frame.task, r.remoteHeavy.Host, reason)
+			if err := r.journalFallback(frame, reason); err != nil {
+				stepErr = errors.Join(stepErr, err)
+			} else if !hostWroteStep {
+				stepErr = r.rerunGateStepHere(ctx, frame, r.remoteHeavy.Host+" busy: "+reason, s, t, args, builtin)
+			}
+			frame.remote = wasRemote
+			frame.stepHere = ""
+			return stepErr
+		}
 		// The gate's later go steps run here: the path is broken. A write
 		// already announced this step's local rerun, so do not print a
 		// second running-here notice for the same step.
@@ -4411,12 +4429,16 @@ func (r *Runner) fallbackBrokenRemote(ctx context.Context, name, memoryMax, memo
 		return nil, false, nil
 	}
 	r.remoteStatusBlocksFallback = false
-	fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", name, r.remoteHeavy.Host, reason)
+	label := "path broken"
+	if reason == "queue_timeout" {
+		label = "busy"
+	}
+	fmt.Fprintf(r.Stderr, "graft: %s: %s %s: %s, running here\n", name, r.remoteHeavy.Host, label, reason)
 	if err := r.journalFallback(r.frames[len(r.frames)-1], reason); err != nil {
 		return nil, true, err
 	}
 	top := r.frames[len(r.frames)-1]
-	top.remote, top.here = false, r.remoteHeavy.Host+" path broken: "+reason
+	top.remote, top.here = false, r.remoteHeavy.Host+" "+label+": "+reason
 	leave, err := r.enterHeavy(ctx, name, memoryMax, memoryHigh)
 	return leave, true, err
 }

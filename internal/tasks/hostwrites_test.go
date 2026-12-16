@@ -877,10 +877,14 @@ done
 			argv := []string{"sh", "-c", command}
 			err := r.Exec(context.Background(), p.root, argv, true, false)
 			if tc.fallback {
+				label := "path broken"
+				if tc.wantReason == "queue_timeout" {
+					label = "busy"
+				}
 				if err != nil {
 					t.Fatalf("Exec: %v\n%s", err, stderr.String())
 				}
-				if p.admitted != 1 || stdout.String() != "here\n" || !strings.Contains(stderr.String(), "path broken: "+tc.wantReason+", running here") {
+				if p.admitted != 1 || stdout.String() != "here\n" || !strings.Contains(stderr.String(), label+": "+tc.wantReason+", running here") {
 					t.Fatalf("fallback admission=%d stdout=%q stderr=%q", p.admitted, stdout.String(), stderr.String())
 				}
 			} else {
@@ -1435,6 +1439,54 @@ func TestGateHostRefusalMidGate(t *testing.T) {
 				t.Fatalf("next gate: sent %q, want every step\n%s", p.sent(t), stderr.String())
 			}
 		})
+	}
+}
+
+func TestGateQueueTimeoutRetriesPCForLaterStep(t *testing.T) {
+	p := newPCFirst(t)
+	script := filepath.Join(t.TempDir(), "queue-timeout-once.sh")
+	writeTestFile(t, script, `status=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --tree) shift 2 ;;
+    --status-file) status=$2; shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'
+if [ ! -e '`+filepath.Join(filepath.Dir(script), "refused")+`' ]; then
+  touch '`+filepath.Join(filepath.Dir(script), "refused")+`'
+  printf '%s\n' '{"reason":"queue_timeout","stage":"queue","queue_wait_ms":1,"started":false,"exit":125}' > "$status"
+  exit 125
+fi
+"$@"
+code=$?
+printf '{"reason":"ok","stage":"run","queue_wait_ms":0,"started":true,"exit":%s}\n' "$code" > "$status"
+exit "$code"
+`)
+	setPCFirstRemoteRun(t, []string{"sh", script, "--tree", config.RootPlaceholder, "--status-file", config.StatusPlaceholder, "--"})
+	cfg := &config.Config{
+		GoFmt: config.GoFmt{Enabled: new(false)},
+		GoVet: config.GoVet{Enabled: new(false)},
+		Gate:  []config.Step{{Task: "one"}, {Task: "two"}},
+		Tasks: map[string]*config.Task{
+			"one": {Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "echo FIRST"}, Source: "FIRST"}}},
+			"two": {Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "echo SECOND"}, Source: "SECOND"}}},
+		},
+	}
+	var stdout, stderr bytes.Buffer
+	if err := p.runner(cfg, &stdout, &stderr).Gate(context.Background()); err != nil {
+		t.Fatalf("gate: %v\n%s", err, stderr.String())
+	}
+	if p.callCount(t) != 2 || !strings.Contains(p.sent(t), "FIRST") || !strings.Contains(p.sent(t), "SECOND") {
+		t.Fatalf("PC calls=%d sent=%q; want both steps sent\n%s", p.callCount(t), p.sent(t), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "FIRST\n") || !strings.Contains(stdout.String(), "SECOND\n") || !strings.Contains(stderr.String(), "busy: queue_timeout, running here") {
+		t.Fatalf("output=%q stderr=%s", stdout.String(), stderr.String())
+	}
+	if strings.Contains(stderr.String(), "path broken: queue_timeout") {
+		t.Fatalf("queue timeout was reported as a broken path:\n%s", stderr.String())
 	}
 }
 

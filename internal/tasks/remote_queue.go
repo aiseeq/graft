@@ -279,7 +279,11 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		if local {
 			q.cancel()
 			top.queued = q
-			r.remoteBrokenReason = reason
+			if r.gateSplit {
+				r.remoteBusyReason = reason
+			} else {
+				r.remoteBrokenReason = reason
+			}
 			return cmd, fmt.Errorf("worker queue: %s", reason)
 		}
 		// The queue and the worker can share stderr. Drain the worker

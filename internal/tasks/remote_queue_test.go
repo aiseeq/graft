@@ -258,6 +258,46 @@ func TestRemoteQueueLocalAdmissionCancelsWorker(t *testing.T) {
 	}
 }
 
+func TestGateLocalQueueWinnerRetriesPCForLaterStep(t *testing.T) {
+	p := newPCFirst(t)
+	cfg := &config.Config{
+		GoFmt: config.GoFmt{Enabled: new(false)},
+		GoVet: config.GoVet{Enabled: new(false)},
+		Gate:  []config.Step{{Task: "one"}, {Task: "two"}},
+		Tasks: map[string]*config.Task{
+			"one": {Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "echo FIRST"}, Source: "FIRST"}}},
+			"two": {Heavy: true, Run: []config.Step{{Argv: []string{"sh", "-c", "echo SECOND"}, Source: "SECOND"}}},
+		},
+	}
+	remote := true
+	cfg.Tasks["one"].Remote = &remote
+	cfg.Tasks["two"].Remote = &remote
+	var out, log bytes.Buffer
+	r := p.runner(cfg, &out, &log)
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA"}
+	r.gateSplit = true
+	frame := &frame{task: "one", remote: true}
+	r.frames = append(r.frames, frame)
+	done := make(chan struct{})
+	close(done)
+	q := &localQueue{done: done, cancel: func() {}}
+	_, err := r.raceQueues(context.Background(), q, exec.Command("true"), nil, nil, nil, "control")
+	if err == nil || r.remoteBusyReason != "control" || r.remoteBrokenReason != "" {
+		t.Fatalf("local queue winner: err=%v busy=%q broken=%q", err, r.remoteBusyReason, r.remoteBrokenReason)
+	}
+	first := config.Step{Argv: []string{"sh", "-c", "echo FIRST"}, Source: "FIRST"}
+	if err := r.finishGateStep(context.Background(), frame, true, true, time.Now(), errors.New("worker queue: control"), first, cfg.Tasks["one"], nil, false); err != nil {
+		t.Fatalf("finish refused step: %v\n%s", err, log.String())
+	}
+	placeRemote, why, broken, err := r.chooseGateStepPlacement(context.Background(), cfg.Tasks["two"].Run[0], cfg.Tasks["two"], "two", false)
+	if err != nil || !placeRemote || broken || r.remoteDown != "" {
+		t.Fatalf("later step placement: remote=%t reason=%q broken=%t down=%q err=%v", placeRemote, why, broken, r.remoteDown, err)
+	}
+	if out.String() != "FIRST\n" || !strings.Contains(log.String(), "busy: control, running here") || strings.Contains(log.String(), "path broken") {
+		t.Fatalf("output=%q log=%s", out.String(), log.String())
+	}
+}
+
 func TestRemoteQueueRetryStartFailure(t *testing.T) {
 	for _, winner := range []string{"local", "pc"} {
 		t.Run(winner, func(t *testing.T) {
