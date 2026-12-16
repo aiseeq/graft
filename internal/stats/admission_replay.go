@@ -11,11 +11,37 @@ type queueHead struct {
 	entry, end time.Time
 	service    time.Duration
 	refused    bool
+	quiet      []WaitSpan
 }
 
 func (a *admission) head() queueHead {
 	v := a.totals()
-	return queueHead{entry: a.QueueAt, end: a.Time, service: v.Wait - v.Queue - v.Quiet, refused: a.Verdict == "refused"}
+	h := queueHead{entry: a.QueueAt, end: a.Time, service: v.Wait - v.Queue - v.Quiet, refused: a.Verdict == "refused"}
+	for _, span := range a.Spans {
+		if span.Why == "quiet" {
+			h.quiet = append(h.quiet, span)
+		}
+	}
+	return h
+}
+
+// Quiet closes the queue during fixed wall-clock intervals. Only pause
+// service for the part still ahead when this head gets its turn. A later
+// start can absorb a pause, unlike an increase in service duration.
+func (h queueHead) finish(start time.Time) time.Time {
+	remaining := h.service
+	for _, pause := range h.quiet {
+		if !pause.End.After(start) {
+			continue
+		}
+		work := max(0, pause.Start.Sub(start))
+		if work > remaining {
+			break
+		}
+		remaining -= work
+		start = pause.End
+	}
+	return start.Add(remaining)
 }
 
 // QueueReplay compares simulated and observed admissions. Missing entries
@@ -54,7 +80,7 @@ func replayQueue(heads []queueHead, busyUntil time.Time) QueueReplay {
 		if busyUntil.After(start) {
 			start = busyUntil
 		}
-		finish := start.Add(h.service)
+		finish := h.finish(start)
 		if h.refused {
 			if finish.After(h.end) {
 				finish = h.end

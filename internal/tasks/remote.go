@@ -923,7 +923,7 @@ func appendPassedEnv(words []string, vars map[string]string, wrapped bool, host 
 		if !set {
 			continue
 		}
-		if _, own := vars[k]; !own && k != goFlagsEnv {
+		if _, own := vars[k]; !own && k != goFlagsEnv && k != placementEnv {
 			words = append(words, k+"="+v)
 			if k == "TMPDIR" && wrapped {
 				words = append(words, "GRAFT_TMPDIR_PASSED=yes", "GRAFT_REMOTE_HOST="+host)
@@ -977,7 +977,9 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	if wrapWrites || r.wrapsHostGit(t) {
 		words = append(words, "sh", "-c", hostEnvScript, "graft-host-env")
 	}
-	words = append(words, "env", key, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
+	// The PC admission reads the staged prefix before either env runs.
+	// Remove the transport key before invoking any payload or wrapper.
+	words = append(words, "env", key, "env", "-u", placementEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
 	// GOFLAGS goes as the task's, else the caller's (an empty one of the
 	// task is none, as go has it), -p included: graft adds none, the host's
 	// threads come as GOMAXPROCS. None sent, the host's go env file holds.
@@ -987,7 +989,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	}
 	words = appendPassedEnv(words, vars, wrapWrites || r.wrapsHostGit(t), r.remoteHeavy.Host)
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
-		if k != goFlagsEnv {
+		if k != goFlagsEnv && k != placementEnv {
 			words = append(words, k+"="+vars[k])
 		}
 	}

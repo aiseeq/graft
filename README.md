@@ -2445,28 +2445,36 @@ for which the report could not identify a head. A head may have been present.
 FIFO replay models a single load-queue head. It orders tickets by
 `queue_at` and starts each at the later of entry and the preceding simulated
 finish. Service sums recorded wait reasons other than queue and quiet.
-Refusals with less than 10 ms of service occupy no head. Other refusals
+Recorded quiet intervals pause the head at their original times. If an
+earlier ticket already covered part of a pause, the head waits only for
+the remainder. Refusals with less than 10 ms of service occupy no head. Other refusals
 release it by their deadline. Displacement sums absolute differences
 between simulated and recorded admission times. A consistent synthetic
-trace gives zero. Real traces may differ because of handover time, quiet
-periods, priority changes and backlog before the window. Trace errors count
+trace gives zero. Real traces may differ because of handover time,
+priority changes and backlog before the window. Trace errors count
 arrival inversions in decision order and invalid intervals. Missing entry
 times are counted separately and skipped. Zero replayed admissions means
 there is no measurement.
 
 Caller wait counts overlapping local and PC intervals once **per step**,
 including withdrawals. A step completed only on the host is selected by
-its final step record. Both clocks must be synchronized for overlap to be
-meaningful. For a duration-only worker, supply a local copy of the PC
-`admissions.jsonl` with `--pc-admissions`. The report also reads its numbered
-rotations. It uses the matching terminal decision's `[queue_at, time)` for
-caller wait only. PC tickets never enter the local totals. No files are
-fetched from the host.
+its final step record. The coordinator timestamps receipt of READY or,
+when the payload never started, the worker's final reply. Caller wait uses
+that local end time and subtracts the duration measured on the PC. A fixed
+offset between the clocks cancels out. Delivery delay shifts the interval
+later by an unknown amount. The report makes no correction for this delay.
+
+Supply a local copy of the PC `admissions.jsonl` with `--pc-admissions`
+to use the matching terminal decision's duration (`time` minus `queue_at`).
+It takes precedence over the worker status duration, which can include
+handshake time. The report also reads numbered rotations. PC tickets never
+enter the local totals. No files are fetched from the host.
 
 If an attempt lacks reliable endpoints, the report counts the whole step
 under "unknown bounds" and excludes it from the union. This includes
-ambiguous PC decisions and older `host_waits` estimated from transport
-launch. Zero linked steps means no caller measurement is available.
+ambiguous PC decisions, older records without local receipt times and
+successful payloads with no observed READY. Payload completion cannot
+locate the end of the queue wait. Zero linked steps means no caller measurement is available.
 See [the placement study](docs/admission-pc-share.md#whose-laptop-wait-was-it)
 for the groups and the limits of follower attribution.
 
@@ -2490,13 +2498,15 @@ without matching timestamps or process IDs.
   attempted `answer` (GO or CANCEL) and any `write_failed`.
   `worker_status` preserves the validated `reason`, `stage`, `queue_wait_ms`,
   `started` and `exit`. Optional RFC3339 timestamps `queue_at` and `queue_end`
-  give the measured interval copied to `host_waits`. Duration alone is
-  insufficient for the caller union. GO alone cannot confirm a start.
+  give a PC duration. When both are absent, a positive `queue_wait_ms`
+  supplies it. `host_wait_end` records the local receipt time used to place
+  that duration in `host_waits`. GO alone cannot confirm a start.
 - The coordinator passes `GRAFT_PLACEMENT=<step_id>:<attempt>` to the
   worker and in the payload's leading `env` arguments. On the PC the outer
   heavy exec can read this key from its environment or from the staged
-  command prefix in `$J/cmd` before the payload starts. The key only labels
-  the admission. Missing or unsupported metadata leaves the journals
+  command prefix in `$J/cmd` before the payload starts. A second `env`
+  removes the key before running the command and its children. The key
+  only labels the admission. Missing or unsupported metadata leaves the journals
   unlinked and does not affect placement or admission.
 - `remote-broken.jsonl` includes the key on the failure record, including
   retries whose launcher failed before a process step could be recorded.

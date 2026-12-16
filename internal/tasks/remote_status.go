@@ -16,6 +16,7 @@ import (
 type remoteWorkerStatus = stats.WorkerStatus
 
 type remoteWorkerStatusResult struct {
+	waitEnd time.Time
 	status  remoteWorkerStatus
 	valid   bool
 	readErr error
@@ -108,6 +109,24 @@ func (r *Runner) remoteStatus(cmd *exec.Cmd) (remoteWorkerStatusResult, bool) {
 	return r.readRemoteStatus(cmd)
 }
 
+// Observe the local receipt before processing output. Completion of a
+// started payload is not evidence of when its queue wait ended.
+func (r *Runner) observeWorkerReply(cmd *exec.Cmd, control *workerControl, returned time.Time) {
+	result, present := r.remoteStatus(cmd)
+	if !present {
+		return
+	}
+	if result.valid && !result.status.Started {
+		result.waitEnd = returned
+	}
+	if control != nil {
+		if ready := control.readyAt.Load(); ready != nil {
+			result.waitEnd = *ready
+		}
+	}
+	r.cacheRemoteStatus(cmd, result)
+}
+
 func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, stepStart time.Time, code *int, reason *string, errp *error) {
 	result, present := r.remoteStatus(cmd)
 	if !present {
@@ -130,7 +149,7 @@ func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, stepSt
 		return
 	}
 	s := result.status
-	if span, known := s.QueueInterval(); known {
+	if span, known := s.QueueInterval(result.waitEnd); known {
 		// Replace the stderr estimate for this worker, preserving child waits.
 		use.WaitSpans = slices.DeleteFunc(use.WaitSpans, func(w stats.WaitSpan) bool {
 			return w.Why == WhyHost && w.Start.Equal(stepStart)

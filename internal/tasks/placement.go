@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"os/exec"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
@@ -12,6 +13,7 @@ type stepPlacement struct {
 	last, local stats.Placement
 	control     *stats.WorkerControl
 	status      *stats.WorkerStatus
+	waitEnd     time.Time
 }
 
 func (r *Runner) localPlacement() stats.Placement {
@@ -41,7 +43,9 @@ func (r *Runner) markLocalWinner(f *frame) {
 
 func (r *Runner) workerPlacement(cmd *exec.Cmd, control *workerControl) {
 	p := &r.frames[len(r.frames)-1].placement
-	if result := r.remoteStatuses[cmd]; result.valid {
+	result := r.remoteStatuses[cmd]
+	p.waitEnd = result.waitEnd
+	if result.valid {
 		p.status = &result.status
 	}
 	if control != nil {
@@ -49,7 +53,7 @@ func (r *Runner) workerPlacement(cmd *exec.Cmd, control *workerControl) {
 		if control.goSent.Load() {
 			answer = "GO"
 		}
-		p.control = &stats.WorkerControl{Ready: control.ready.Load(), Answer: answer, WriteFailed: control.writeErr != nil}
+		p.control = &stats.WorkerControl{Ready: control.readyAt.Load() != nil, Answer: answer, WriteFailed: control.writeErr != nil}
 	}
 }
 
@@ -64,7 +68,8 @@ func (p *stepPlacement) fill(rec *stats.Record) {
 		return
 	}
 	rec.Placement, rec.Control, rec.WorkerStatus = p.last, p.control, p.status
-	if span, ok := p.status.QueueInterval(); ok {
+	rec.HostWaitEnd = p.waitEnd
+	if span, ok := p.status.QueueInterval(p.waitEnd); ok {
 		rec.HostWaits = []stats.WaitSpan{span}
 	}
 }

@@ -84,7 +84,7 @@ func TestWorkerPlacementQueueBounds(t *testing.T) {
 	local := stats.NewWaitSpan(start.Add(10*time.Second), start.Add(20*time.Second), "queue")
 	s := stats.WorkerStatus{QueueWaitMS: 10000, Started: true, Reason: "ok", QueueAt: local.Start.Format(time.RFC3339Nano), QueueEnd: local.End.Format(time.RFC3339Nano)}
 	cmd := exec.Command("worker", "pc")
-	r := &Runner{remoteStatuses: map[*exec.Cmd]remoteWorkerStatusResult{cmd: {valid: true, status: s}}}
+	r := &Runner{remoteStatuses: map[*exec.Cmd]remoteWorkerStatusResult{cmd: {valid: true, status: s, waitEnd: local.End}}}
 	use := stats.Usage{WaitSpans: []stats.WaitSpan{local, stats.NewWaitSpan(start, local.Start, WhyHost)}}
 	var code int
 	var reason string
@@ -95,9 +95,41 @@ func TestWorkerPlacementQueueBounds(t *testing.T) {
 	}
 	s.QueueAt = ""
 	rec := stats.Record{Host: "pc"}
-	p := stepPlacement{status: &s}
+	p := stepPlacement{status: &s, waitEnd: local.End}
 	p.fill(&rec)
 	if len(rec.HostWaits) != 0 {
 		t.Fatal("exported a guessed interval")
+	}
+}
+
+func TestWorkerPlacementReceipt(t *testing.T) {
+	ready := time.Unix(20, 0).UTC()
+	returned := ready.Add(40 * time.Second)
+	for _, tc := range []struct {
+		ready, started bool
+		end            time.Time
+	}{{true, true, ready}, {true, false, ready}, {false, false, returned}, {false, true, time.Time{}}} {
+		c := &workerControl{}
+		if tc.ready {
+			c.readyAt.Store(&ready)
+		}
+		cmd := exec.Command("worker", "pc")
+		s := stats.WorkerStatus{Started: tc.started, QueueWaitMS: 10000}
+		f := &frame{remote: true}
+		r := &Runner{frames: []*frame{f}, remoteStatuses: map[*exec.Cmd]remoteWorkerStatusResult{cmd: {valid: true, status: s}}}
+		r.observeWorkerReply(cmd, c, returned)
+		r.workerPlacement(cmd, c)
+		rec := stats.Record{Host: "pc"}
+		f.placement.fill(&rec)
+		if !rec.HostWaitEnd.Equal(tc.end) || rec.Control.Ready != tc.ready {
+			t.Fatalf("receipt %+v: %+v", tc, rec)
+		}
+		if tc.end.IsZero() {
+			if len(rec.HostWaits) != 0 {
+				t.Fatalf("payload completion used as queue end: %+v", rec)
+			}
+		} else if len(rec.HostWaits) != 1 || !rec.HostWaits[0].End.Equal(tc.end) || !rec.HostWaits[0].Start.Equal(tc.end.Add(-10*time.Second)) {
+			t.Fatalf("wrong local span for %+v: %+v", tc, rec.HostWaits)
+		}
 	}
 }

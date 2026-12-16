@@ -40,6 +40,7 @@ func (a *App) statsAdmissions(path, pcPath string, since, until time.Time) error
 	}
 	a.printf("sums balanced, queue without an assigned head %.6f h", (total.Queue - total.Behind).Hours())
 	a.printf("FIFO replay displacement %s over %d admissions, %d trace errors, %d missing entries", r.Replay.Displacement, r.Replay.Admitted, r.Replay.Errors, r.Replay.Missing)
+	a.printf("PC intervals end at local READY or refusal receipt. Delivery delay shifts them later and is not subtracted.")
 	a.printf("caller union %.6f h over %d linked steps, %d steps with unknown bounds, %d unlinked local tickets, %d malformed lines", r.CallerWait.Hours(), r.CallerSteps, r.UnknownBounds, r.Unlinked, r.Malformed)
 	return nil
 }

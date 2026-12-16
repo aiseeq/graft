@@ -99,6 +99,7 @@ type placementStep struct {
 	Host         string         `json:"host"`
 	Control      *WorkerControl `json:"control"`
 	WorkerStatus *WorkerStatus  `json:"worker_status"`
+	HostWaitEnd  time.Time      `json:"host_wait_end"`
 	pcWait       *WaitSpan
 }
 

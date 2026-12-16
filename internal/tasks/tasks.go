@@ -5238,6 +5238,7 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	watch := stats.WatchProcess(cmd.Process.Pid)
 	remoteLoad, remoteLoadFailed := r.remoteStepLoad(ctx)
 	err = cmd.Wait()
+	returned := time.Now()
 	stopControl()
 	wall := time.Since(start)
 	if owner != nil && owner.releaseAdmission != nil {
@@ -5306,6 +5307,7 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		}
 	}
 	if hasRemoteStatus {
+		r.observeWorkerReply(cmd, control, returned)
 		r.applyRemoteWorkerStatus(cmd, &use, start, &code, &reason, &err)
 		if control != nil && control.checkStatus(r.remoteStatuses[cmd], &use, &code, &reason, &err) {
 			r.remoteStatusBlocksFallback = true

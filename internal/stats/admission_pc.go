@@ -51,12 +51,19 @@ func (t *placementTrace) callerWait(local []WaitSpan) (time.Duration, bool) {
 		if s.Host == "" {
 			continue
 		}
-		span, known := s.WorkerStatus.QueueInterval()
-		if !known {
-			if s.pcWait == nil || s.pcWait.Start.IsZero() {
+		if s.HostWaitEnd.IsZero() {
+			return 0, false
+		}
+		span, known := s.WorkerStatus.QueueInterval(s.HostWaitEnd)
+		if s.pcWait != nil {
+			// Prefer the actual PC admission duration to the transport's
+			// queue_wait_ms, which may include the READY handshake.
+			if s.pcWait.Start.IsZero() {
 				return 0, false
 			}
-			span = *s.pcWait
+			span = hostInterval(s.HostWaitEnd, s.pcWait.End.Sub(s.pcWait.Start))
+		} else if !known {
+			return 0, false
 		}
 		use.WaitSpans = append(use.WaitSpans, span)
 	}

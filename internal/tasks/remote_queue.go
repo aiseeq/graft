@@ -24,7 +24,7 @@ type workerControl struct {
 	unwatch    func() bool
 	queue      *localQueue // nil on the initial attempt
 	goSent     atomic.Bool
-	ready      atomic.Bool
+	readyAt    atomic.Pointer[time.Time]
 	decision   time.Time
 	writeErr   error
 }
@@ -75,7 +75,10 @@ func (c *workerControl) decide(ctx context.Context, socket *os.File) {
 		var line [len("READY\n")]byte
 		_, err := io.ReadFull(socket, line[:])
 		ok := err == nil && string(line[:]) == "READY\n"
-		c.ready.Store(ok)
+		if ok {
+			now := time.Now()
+			c.readyAt.Store(&now)
+		}
 		ready <- ok
 	}()
 	var local <-chan struct{}

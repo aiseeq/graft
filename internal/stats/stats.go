@@ -60,6 +60,7 @@ type Record struct {
 	Placement
 	Control      *WorkerControl `json:"control,omitempty"`
 	WorkerStatus *WorkerStatus  `json:"worker_status,omitempty"`
+	HostWaitEnd  time.Time      `json:"host_wait_end,omitzero"`
 	HostWaits    []WaitSpan     `json:"host_waits,omitempty"`
 
 	// Time is when the step or task finished.

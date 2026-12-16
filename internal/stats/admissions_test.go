@@ -32,7 +32,7 @@ func localStep(a admission, here string) Record {
 }
 
 func hostStep(id string, n int, reason string, start, end int64) Record {
-	return Record{Placement: Placement{id, n}, Run: "same", Time: decisionTime(end), Kind: KindStep, Task: "exec", Host: "pc", WorkerStatus: &WorkerStatus{Reason: reason, Started: reason == "ok", QueueWaitMS: (end - start) * 1000, QueueAt: decisionTime(start).Format(time.RFC3339Nano), QueueEnd: decisionTime(end).Format(time.RFC3339Nano)}, HostWaits: []WaitSpan{interval("host", start, end)}}
+	return Record{Placement: Placement{id, n}, Run: "same", Time: decisionTime(end), Kind: KindStep, Task: "exec", Host: "pc", HostWaitEnd: decisionTime(end), WorkerStatus: &WorkerStatus{Reason: reason, Started: reason == "ok", QueueWaitMS: (end - start) * 1000, QueueAt: decisionTime(start).Format(time.RFC3339Nano), QueueEnd: decisionTime(end).Format(time.RFC3339Nano)}, HostWaits: []WaitSpan{interval("host", start, end)}}
 }
 
 func admissionSample(rows []admission, steps ...Record) AdmissionReport {
@@ -40,7 +40,7 @@ func admissionSample(rows []admission, steps ...Record) AdmissionReport {
 	for _, s := range steps {
 		ts.record(placementStep{
 			Placement: s.Placement, Kind: s.Kind, Task: s.Task, Time: s.Time, Here: s.Here,
-			Host: s.Host, Control: s.Control, WorkerStatus: s.WorkerStatus,
+			Host: s.Host, Control: s.Control, WorkerStatus: s.WorkerStatus, HostWaitEnd: s.HostWaitEnd,
 		})
 	}
 	for _, a := range rows {
@@ -85,6 +85,9 @@ func TestAdmissionControlRetry(t *testing.T) {
 
 func TestAdmissionControlQuiet(t *testing.T) {
 	a := ticket("head", 1, interval("quiet", 1, 6), interval("load", 6, 8))
+	if got := admissionSample([]admission{a}).Replay; got.Displacement != 0 || got.Admitted != 1 || got.Errors != 0 {
+		t.Fatalf("quiet [1,6) followed by service [6,8): %+v", got)
+	}
 	b := ticket("behind", 1, interval("queue", 1, 9))
 	r := admissionSample([]admission{b, a}, localStep(a, "remote: false"), localStep(b, "here"))
 	v := r.Groups["C6"]
@@ -133,10 +136,10 @@ func TestAdmissionControlBalance(t *testing.T) {
 
 func TestAdmissionControlReplay(t *testing.T) {
 	heads := []queueHead{
-		{decisionTime(1), decisionTime(6), 5 * time.Second, false},
-		{decisionTime(2), decisionTime(7), 1 * time.Second, true},
-		{decisionTime(3), decisionTime(9), 2 * time.Second, false},
-		{decisionTime(15), decisionTime(20), 5 * time.Second, false},
+		{entry: decisionTime(1), end: decisionTime(6), service: 5 * time.Second, refused: false},
+		{entry: decisionTime(2), end: decisionTime(7), service: 1 * time.Second, refused: true},
+		{entry: decisionTime(3), end: decisionTime(9), service: 2 * time.Second, refused: false},
+		{entry: decisionTime(15), end: decisionTime(20), service: 5 * time.Second, refused: false},
 	}
 	if d := replayQueue(heads, time.Time{}).Displacement; d != 0 {
 		t.Fatalf("unchanged replay displaced %s", d)
@@ -232,22 +235,7 @@ func TestAdmissionActualPCBounds(t *testing.T) {
 		t.Fatalf("incomplete status: %+v", r)
 	}
 
-	dir := t.TempDir()
-	write := func(name string, rows ...any) string {
-		t.Helper()
-		path := filepath.Join(dir, name)
-		f, err := os.Create(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		for _, row := range rows {
-			if err := json.NewEncoder(f).Encode(row); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return path
-	}
+	write := admissionJournalWriter(t)
 	write("admissions.jsonl", local)
 	path := write("stats.jsonl", here, pc)
 	host := ticket("race", 1, interval("load", 10, 20))
@@ -298,5 +286,84 @@ func TestAdmissionReplayEvidence(t *testing.T) {
 	b.QueueAt = time.Time{}
 	if got := replay(); got.Missing != 1 || got.Admitted != 1 {
 		t.Fatalf("missing entry: %+v", got)
+	}
+}
+
+func TestAdmissionQuietReplayOverlap(t *testing.T) {
+	a := ticket("head", 1, interval("quiet", 1, 6), interval("load", 6, 8))
+	b := ticket("behind", 1, interval("queue", 2, 8), interval("reserve", 8, 9))
+	heads := []queueHead{a.head(), b.head()}
+	for _, tc := range []struct{ busy, delay int64 }{{0, 0}, {4, 0}, {6, 0}, {7, 2}} {
+		got := replayQueue(heads, decisionTime(tc.busy))
+		if got.Displacement != time.Duration(tc.delay)*time.Second || got.Admitted != 2 || got.Errors != 0 {
+			t.Fatalf("busy until %d: %+v", tc.busy, got)
+		}
+	}
+	mid := ticket("paused", 1, interval("load", 1, 3), interval("quiet", 3, 5), interval("load", 5, 6), interval("quiet", 6, 9), interval("reserve", 9, 10))
+	if r := admissionSample([]admission{mid}).Replay; r.Displacement != 0 || r.Admitted != 1 {
+		t.Fatalf("repeated quiet during service: %+v", r)
+	}
+}
+
+func TestAdmissionPCClockSkew(t *testing.T) {
+	local := ticket("race", 2, interval("queue", 10, 20))
+	for _, skew := range []int64{-10, 10} {
+		pc := hostStep("race", 1, "queue_timeout", 10+skew, 20+skew)
+		pc.HostWaitEnd = decisionTime(20)
+		pc.Time = decisionTime(55) // end of transport is not the READY receipt
+		check := func(source string, r AdmissionReport) {
+			t.Helper()
+			if r.CallerWait != 10*time.Second || r.CallerSteps != 1 || r.UnknownBounds != 0 {
+				t.Fatalf("%s clock offset %d: %+v", source, skew, r)
+			}
+		}
+		check("status", admissionSample([]admission{local}, localStep(local, "here"), pc))
+		pc.HostWaitEnd = decisionTime(21)
+		if r := admissionSample([]admission{local}, localStep(local, "here"), pc); r.CallerWait != 11*time.Second {
+			t.Fatalf("one second of delivery delay should shift the overlap: %+v", r)
+		}
+		pc.HostWaitEnd = decisionTime(20)
+		pc.WorkerStatus.QueueAt, pc.WorkerStatus.QueueEnd = "", ""
+		check("duration", admissionSample([]admission{local}, localStep(local, "here"), pc))
+		// The PC journal must supply its own duration, even when the
+		// transport's measurement includes some additional time.
+		pc.WorkerStatus.QueueWaitMS = 15000
+		write := admissionJournalWriter(t)
+		host := ticket("race", 1, interval("load", 10+skew, 20+skew))
+		host.Verdict = "refused"
+		write("admissions.jsonl", local)
+		path := write("stats.jsonl", pc, localStep(local, "here"))
+		pcPath := write("pc.jsonl", host)
+		r, err := LoadAdmissionsWithPC(path, pcPath, time.Time{}, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check("journal", r)
+		pc.HostWaitEnd = time.Time{}
+		write("stats.jsonl", pc, localStep(local, "here"))
+		r, err = LoadAdmissionsWithPC(path, pcPath, time.Time{}, time.Time{})
+		if err != nil || r.UnknownBounds != 1 || r.CallerSteps != 0 || r.CallerWait != 0 {
+			t.Fatalf("missing receipt: %+v (%v)", r, err)
+		}
+	}
+}
+
+func admissionJournalWriter(t *testing.T) func(string, ...any) string {
+	t.Helper()
+	dir := t.TempDir()
+	return func(name string, rows ...any) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		for _, row := range rows {
+			if err := json.NewEncoder(f).Encode(row); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return path
 	}
 }

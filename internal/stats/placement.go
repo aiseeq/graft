@@ -2,6 +2,7 @@ package stats
 
 import (
 	"crypto/rand"
+	"math"
 	"time"
 )
 
@@ -42,14 +43,25 @@ type WorkerControl struct {
 	WriteFailed bool   `json:"write_failed,omitempty"`
 }
 
-// QueueInterval returns only worker-observed endpoints. Duration-only
-// statuses cannot locate the queue relative to a concurrent local ticket.
-func (s *WorkerStatus) QueueInterval() (WaitSpan, bool) {
-	if s == nil || s.QueueAt == "" || s.QueueEnd == "" {
+// QueueInterval places the worker's duration on the coordinator clock.
+// Never mix a PC timestamp with a local one, even on synchronized hosts.
+func (s *WorkerStatus) QueueInterval(received time.Time) (WaitSpan, bool) {
+	if s == nil || received.IsZero() {
 		return WaitSpan{}, false
+	}
+	if s.QueueAt == "" && s.QueueEnd == "" {
+		// A duration-only status is usable with a recorded local receipt.
+		if s.QueueWaitMS <= 0 || s.QueueWaitMS > math.MaxInt64/int64(time.Millisecond) {
+			return WaitSpan{}, false
+		}
+		return hostInterval(received, time.Duration(s.QueueWaitMS)*time.Millisecond), true
 	}
 	from, firstErr := time.Parse(time.RFC3339Nano, s.QueueAt)
 	to, lastErr := time.Parse(time.RFC3339Nano, s.QueueEnd)
 	valid := firstErr == nil && lastErr == nil && !from.IsZero() && !to.Before(from)
-	return NewWaitSpan(from, to, "host"), valid
+	return hostInterval(received, to.Sub(from)), valid
+}
+
+func hostInterval(received time.Time, duration time.Duration) WaitSpan {
+	return NewWaitSpan(received.Add(-duration), received, "host")
 }

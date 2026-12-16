@@ -33,7 +33,7 @@ bad
 		t.Fatal(err)
 	}
 	text := strings.Join(strings.Fields(out.String()), " ")
-	for _, want := range []string{"C1 1 0.500000", "U 1 1.000000", "admitted 2 1.500000", "withdrawn 1 0.250000", "balanced", "1 malformed"} {
+	for _, want := range []string{"C1 1 0.500000", "U 1 1.000000", "admitted 2 1.500000", "withdrawn 1 0.250000", "balanced", "1 malformed", "local READY or refusal receipt", "Delivery delay"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in %s", want, text)
 		}
