@@ -141,17 +141,26 @@ func (g *glintCheck) count(ctx context.Context) (sha string, found int, err erro
 	if sha == "" {
 		return "", 0, errors.New("the deployed commit is unknown: the target has no record of it")
 	}
-	head, err := g.repo.Git("rev-parse", "HEAD")
+	trees, err := listWorktrees(g.repo)
 	if err != nil {
 		return sha, 0, err
 	}
-	clean, err := g.repo.IsClean()
-	if err != nil {
-		return sha, 0, err
-	}
-	if strings.TrimSpace(head) == sha && clean {
-		found, err = g.run(ctx, g.repo.Root)
-		return sha, found, err
+	for _, tree := range trees {
+		if tree.head != sha {
+			continue
+		}
+		repo, err := gitx.Open(tree.path)
+		if err != nil {
+			return sha, 0, err
+		}
+		clean, err := repo.IsClean()
+		if err != nil {
+			return sha, 0, err
+		}
+		if clean {
+			found, err = g.run(ctx, tree.path)
+			return sha, found, err
+		}
 	}
 	dir, err := os.MkdirTemp("", "graft-glint-")
 	if err != nil {
@@ -164,44 +173,40 @@ func (g *glintCheck) count(ctx context.Context) (sha string, found int, err erro
 	if _, err := g.repo.Git("worktree", "add", "--detach", dir, sha); err != nil {
 		return sha, 0, err
 	}
-	if err := g.link(ctx, dir); err != nil {
+	if err := g.prepare(ctx, dir); err != nil {
 		return sha, 0, err
 	}
 	found, err = g.run(ctx, dir)
 	return sha, found, err
 }
 
-// link gives glint's work tree at dir the worktree.link links of the main
-// tree, and runs the setups for groups that could not be linked.
-func (g *glintCheck) link(ctx context.Context, dir string) error {
+// prepare gives glint's work tree the same links, copies, and setups as a
+// worktree added by graft.
+func (g *glintCheck) prepare(ctx context.Context, dir string) error {
 	cfg, err := config.Load(dir)
 	if err != nil {
 		g.a.warn("glint runs without worktree.link links: %v", err)
-		return nil
-	}
-	if len(cfg.Worktree.Link) == 0 {
-		return nil
-	}
-	trees, err := listWorktrees(g.repo)
-	if err == nil && len(trees) == 0 {
-		err = errors.New("the main worktree is unknown")
-	}
-	var setups []string
-	if err == nil {
-		setups, err = g.a.linkWorktree(trees[0].path, dir)
-	}
-	if err != nil {
-		g.a.warn("glint runs without worktree.link links: %v", err)
-		return nil
-	}
-	if len(setups) == 0 {
 		return nil
 	}
 	repo, err := gitx.Open(dir)
 	if err != nil {
 		return fmt.Errorf("opening glint's temporary worktree: %w", err)
 	}
-	return g.a.runWorktreeSetups(ctx, repo, cfg, setups, true)
+	var setups []string
+	if len(cfg.Worktree.Link) > 0 {
+		trees, err := listWorktrees(g.repo)
+		if err == nil && len(trees) == 0 {
+			err = errors.New("the main worktree is unknown")
+		}
+		if err == nil {
+			setups, err = g.a.linkWorktree(trees[0].path, dir)
+		}
+		if err != nil {
+			g.a.warn("glint runs without worktree.link links: %v", err)
+			return nil
+		}
+	}
+	return g.a.prepareWorktreeWithConfig(ctx, g.repo.Root, dir, repo, cfg, setups, true)
 }
 
 // run is glint check in dir. glint exits non-zero on findings from its own

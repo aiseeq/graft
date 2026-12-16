@@ -67,6 +67,102 @@ func TestGlintOldCommitWithoutConfig(t *testing.T) {
 	}
 }
 
+func TestGlintTemporaryWorktreePreparesLikeWorktreeAdd(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) string { return gittest.Run(t, root, args...) }
+	git("init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("generated.ts\nlocal.cfg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "schema: 1\nversion: {mode: none}\nworktree:\n  copy: [local.cfg]\n  setup: [generate]\ntasks:\n  generate:\n    run: [{sh: 'cp local.cfg generated.ts'}]\n"
+	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".gitignore", ".graft.yaml", "tracked.txt")
+	git("commit", "-q", "-m", "old")
+	old := git("rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(root, "local.cfg"), []byte("generated from copied config\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "tracked.txt")
+	git("commit", "-q", "-m", "new")
+	bin := t.TempDir()
+	shim := "#!/bin/sh\nif test -f generated.ts && grep -q 'generated from copied config' generated.ts; then total=0; else total=1; fi\nprintf '{\"summary\":{\"total\":%s}}\\n' \"$total\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "glint"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &glintCheck{a: &App{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, repo: repo, severity: "low", sha: func(context.Context) (string, error) { return old, nil }}
+	sha, found, err := g.count(t.Context())
+	if err != nil || sha != old || found != 0 {
+		t.Fatalf("temporary worktree was not prepared: sha=%s found=%d err=%v", sha, found, err)
+	}
+}
+
+func TestGlintUsesCleanMatchingWorktree(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) string { return gittest.Run(t, root, args...) }
+	git("init", "-q", "-b", "main")
+	cfg := "schema: 1\nversion: {mode: none}\nworktree: {setup: [setup]}\ntasks:\n  setup:\n    run: [{sh: 'touch setup-ran'}]\n"
+	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".graft.yaml", "tracked.txt")
+	git("commit", "-q", "-m", "old")
+	old := git("rev-parse", "HEAD")
+	ready := filepath.Join(t.TempDir(), "projectA-ready")
+	git("worktree", "add", "--detach", ready, old)
+	if err := os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "tracked.txt")
+	git("commit", "-q", "-m", "new")
+	bin := t.TempDir()
+	seen := filepath.Join(t.TempDir(), "glint-dir")
+	shim := "#!/bin/sh\npwd > \"$GRAFT_TEST_GLINT_DIR\"\nprintf '{\"summary\":{\"total\":0}}\\n'\n"
+	if err := os.WriteFile(filepath.Join(bin, "glint"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GRAFT_TEST_GLINT_DIR", seen)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &glintCheck{a: &App{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, repo: repo, severity: "low", sha: func(context.Context) (string, error) { return old, nil }}
+	sha, found, err := g.count(t.Context())
+	if err != nil || sha != old || found != 0 {
+		t.Fatalf("count: sha=%s found=%d err=%v", sha, found, err)
+	}
+	got, err := os.ReadFile(seen)
+	if err != nil || strings.TrimSpace(string(got)) != ready {
+		t.Fatalf("glint ran in %q, want clean tree %q (read err %v)", strings.TrimSpace(string(got)), ready, err)
+	}
+	if _, err := os.Stat(filepath.Join(ready, "setup-ran")); !os.IsNotExist(err) {
+		t.Fatalf("setup ran in the already prepared tree: %v", err)
+	}
+	trees, err := listWorktrees(repo)
+	if err != nil || len(trees) != 2 {
+		t.Fatalf("temporary worktree was created: trees=%d err=%v", len(trees), err)
+	}
+}
+
 // Worktree add must give setup the terminal itself and print its output once.
 func TestWorktreeSetupKeepsTerminal(t *testing.T) {
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)

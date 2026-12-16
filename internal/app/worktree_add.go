@@ -145,6 +145,12 @@ func (a *App) prepareWorktree(ctx context.Context, main, dir string, linkSetups 
 	if err := a.requireGraft(cfg); err != nil {
 		return err
 	}
+	return a.prepareWorktreeWithConfig(ctx, main, dir, repo, cfg, linkSetups, false)
+}
+
+// prepareWorktreeWithConfig applies worktree.copy and worktree.setup from a
+// worktree's config, including setups needed by worktree.link groups.
+func (a *App) prepareWorktreeWithConfig(ctx context.Context, main, dir string, repo *gitx.Repo, cfg *config.Config, linkSetups []string, capture bool) error {
 	for _, p := range cfg.Worktree.Copy {
 		if err := copyLocal(main, dir, p); err != nil {
 			return fmt.Errorf("worktree.copy %s: %w", p, err)
@@ -152,7 +158,7 @@ func (a *App) prepareWorktree(ctx context.Context, main, dir string, linkSetups 
 		a.printf("copied %s from %s", p, main)
 	}
 	setups := append(linkSetups, cfg.Worktree.Setup...)
-	return a.runWorktreeSetups(ctx, repo, cfg, setups, false)
+	return a.runWorktreeSetups(ctx, repo, cfg, setups, capture)
 }
 
 // runWorktreeSetups runs each required setup once in the new worktree.
