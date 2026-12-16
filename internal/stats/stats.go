@@ -58,10 +58,13 @@ const (
 // Record is one line of the stats file.
 type Record struct {
 	Placement
-	Control      *WorkerControl `json:"control,omitempty"`
-	WorkerStatus *WorkerStatus  `json:"worker_status,omitempty"`
-	HostWaitEnd  time.Time      `json:"host_wait_end,omitzero"`
-	HostWaits    []WaitSpan     `json:"host_waits,omitempty"`
+	// GatePlacement links a local retry to a whole gate's ticket when
+	// Placement continues the worker's attempt sequence.
+	GatePlacement Placement      `json:"gate_placement,omitzero"`
+	Control       *WorkerControl `json:"control,omitempty"`
+	WorkerStatus  *WorkerStatus  `json:"worker_status,omitempty"`
+	HostWaitEnd   time.Time      `json:"host_wait_end,omitzero"`
+	HostWaits     []WaitSpan     `json:"host_waits,omitempty"`
 
 	// Time is when the step or task finished.
 	Time      time.Time `json:"time"`

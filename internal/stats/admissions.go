@@ -92,19 +92,21 @@ func (a *admission) totals() AdmissionTotals {
 // contain commands, paths, output and resource samples for other reports.
 type placementStep struct {
 	Placement
-	Time         time.Time      `json:"time"`
-	Kind         string         `json:"kind"`
-	Task         string         `json:"task"`
-	Here         string         `json:"here"`
-	Host         string         `json:"host"`
-	Control      *WorkerControl `json:"control"`
-	WorkerStatus *WorkerStatus  `json:"worker_status"`
-	HostWaitEnd  time.Time      `json:"host_wait_end"`
-	pcWait       *WaitSpan
+	GatePlacement Placement      `json:"gate_placement"`
+	Time          time.Time      `json:"time"`
+	Kind          string         `json:"kind"`
+	Task          string         `json:"task"`
+	Here          string         `json:"here"`
+	Host          string         `json:"host"`
+	Control       *WorkerControl `json:"control"`
+	WorkerStatus  *WorkerStatus  `json:"worker_status"`
+	HostWaitEnd   time.Time      `json:"host_wait_end"`
+	pcWait        *WaitSpan
 }
 
 type placementTrace struct {
 	steps         map[int]*placementStep
+	retry         *placementTrace
 	broken        map[int]string
 	gate          bool
 	ambiguous     bool
@@ -133,11 +135,23 @@ func (ts traces) record(s placementStep) {
 		t.gate = true
 	}
 	if s.Kind == KindStep {
-		if _, exists := t.steps[s.Attempt]; exists {
-			t.ambiguous = true
+		t.addStep(s.Attempt, &s)
+		// Index the same local winner by the gate ticket for attribution.
+		// Its host attempts stay under the ID sent to the worker.
+		if s.Host == "" && s.Attempt > 1 && s.GatePlacement.Attempt == 1 {
+			if gate := ts.get(s.GatePlacement); gate != nil && gate != t {
+				gate.addStep(s.GatePlacement.Attempt, &s)
+				gate.retry = t
+			}
 		}
-		t.steps[s.Attempt] = &s
 	}
+}
+
+func (t *placementTrace) addStep(attempt int, s *placementStep) {
+	if _, exists := t.steps[attempt]; exists {
+		t.ambiguous = true
+	}
+	t.steps[attempt] = s
 }
 
 // Count the distinct ordinals instead of iterating up to an untrusted
@@ -341,6 +355,9 @@ func (r *AdmissionReport) summarize(decisions []admission, ts traces, since, unt
 	for i := range decisions {
 		a := &decisions[i]
 		t := ts.get(a.Placement)
+		if t != nil && t.retry != nil && t.retry.ambiguous {
+			t.ambiguous = true
+		}
 		v := a.totals()
 		switch a.Verdict {
 		case "admitted":
@@ -362,6 +379,11 @@ func (r *AdmissionReport) summarize(decisions []admission, ts traces, since, unt
 		if !t.linked(a) {
 			r.Unlinked++
 			continue
+		}
+		// The gate and the retry paid for one step. Union both waits on
+		// the worker's trace, selected by the gate's decision time.
+		if t.retry != nil {
+			t = t.retry
 		}
 		if v.Wait > 0 && len(a.Spans) == 0 {
 			t.missingBounds = true
@@ -419,7 +441,7 @@ func (t *placementTrace) withoutTicket(since, until time.Time) bool {
 		n = max(n, attempt)
 	}
 	last := t.steps[n]
-	if last == nil {
+	if last == nil || last.GatePlacement.StepID != "" {
 		return false
 	}
 	// An already admitted gate can finish a later host step here. This

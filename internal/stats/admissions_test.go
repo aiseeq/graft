@@ -39,7 +39,7 @@ func admissionSample(rows []admission, steps ...Record) AdmissionReport {
 	ts := make(traces)
 	for _, s := range steps {
 		ts.record(placementStep{
-			Placement: s.Placement, Kind: s.Kind, Task: s.Task, Time: s.Time, Here: s.Here,
+			Placement: s.Placement, GatePlacement: s.GatePlacement, Kind: s.Kind, Task: s.Task, Time: s.Time, Here: s.Here,
 			Host: s.Host, Control: s.Control, WorkerStatus: s.WorkerStatus, HostWaitEnd: s.HostWaitEnd,
 		})
 	}
@@ -200,6 +200,44 @@ func TestAdmissionControlGateFallbackWithoutAnotherTicket(t *testing.T) {
 	r := admissionSample([]admission{a}, localStep(a, "here"), hostStep("later", 1, "queue_timeout", 5, 10), later)
 	if r.Groups["C2"].Tickets != 1 || r.Subtotal("A").Tickets != 0 || r.CallerWait != 8*time.Second || r.CallerSteps != 2 {
 		t.Fatalf("later host wait should count for its own step: %+v", r)
+	}
+}
+
+func TestAdmissionControlGateFirstRetry(t *testing.T) {
+	gate := ticket("gate", 1, interval("queue", 1, 6))
+	gate.Kind = "projectA:gate"
+	pc := hostStep("check", 1, "queue_timeout", 4, 9)
+	local := localStep(ticket("check", 2), "pc path broken: queue_timeout")
+	local.GatePlacement = gate.Placement
+	write := admissionJournalWriter(t)
+	write("admissions.jsonl", gate)
+	path := write("stats.jsonl", pc, local)
+	// The ticket selects the whole step, even across the window boundary.
+	// [1,6) and [4,9) contribute eight seconds to one caller.
+	r, err := LoadAdmissions(path, decisionTime(6), decisionTime(7))
+	if err != nil || r.Groups["C2"].Queue != 5*time.Second || r.Unlinked != 0 || r.CallerSteps != 1 || r.CallerWait != 8*time.Second {
+		t.Fatalf("first retry: %+v (%v)", r, err)
+	}
+	r, err = LoadAdmissions(path, decisionTime(7), time.Time{})
+	if err != nil || r.CallerSteps != 0 || r.CallerWait != 0 {
+		t.Fatalf("retry counted again at completion: %+v (%v)", r, err)
+	}
+	// The optional PC journal still joins by the original worker key.
+	host := ticket("check", 1, interval("load", 20, 22))
+	host.Verdict = "refused"
+	pcPath := write("pc.jsonl", host)
+	r, err = LoadAdmissionsWithPC(path, pcPath, time.Time{}, time.Time{})
+	if err != nil || r.CallerSteps != 1 || r.CallerWait != 7*time.Second {
+		t.Fatalf("worker bounds: %+v (%v)", r, err)
+	}
+	pc.HostWaitEnd = time.Time{}
+	r = admissionSample([]admission{gate}, pc, local)
+	if r.UnknownBounds != 1 || r.CallerSteps != 0 || r.CallerWait != 0 {
+		t.Fatalf("missing worker receipt must exclude both waits: %+v", r)
+	}
+	r = admissionSample([]admission{gate}, pc, pc, local)
+	if r.Groups["U"].Tickets != 1 || r.Unlinked != 1 || r.CallerSteps != 0 {
+		t.Fatalf("ambiguous retry: %+v", r)
 	}
 }
 

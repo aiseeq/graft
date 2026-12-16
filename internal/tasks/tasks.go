@@ -1779,12 +1779,16 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	rec := r.recordForFrame(stats.KindStep, inner)
 	rec.Step, rec.Exit, rec.Reason = stats.StepText(source), code, reason
 	rec.Host, rec.Here, rec.Heavy = stepHost, stepHere, heavy
+	inner.placement.fill(&rec)
 	if stepHost == "" && r.pendingGatePlacement.StepID != "" {
-		rec.Placement = r.pendingGatePlacement
-		inner.firstLocal = rec.Placement
+		// A retry already has a step ID shared with the worker.
+		if rec.StepID == "" {
+			rec.Placement = r.pendingGatePlacement
+		} else {
+			rec.GatePlacement = r.pendingGatePlacement
+		}
+		inner.firstLocal = r.pendingGatePlacement
 		r.pendingGatePlacement = stats.Placement{}
-	} else {
-		inner.placement.fill(&rec)
 	}
 	if rememberedHostReason(stepHere) || r.retryingHostGit {
 		rec.HostWroteKey = inner.hostWroteKey

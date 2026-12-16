@@ -2491,7 +2491,10 @@ without matching timestamps or process IDs.
   local admission, a host win with withdrawal and refusal.
 - In `stats.jsonl` the task key marks its first local ticket, including
   a gate that first queues inside a nested task. The local `step` with the
-  same key supplies `here`. Later gate steps cannot change the attribution.
+  same key supplies `here`. If the first local step retries a host attempt
+  under a whole gate's admission, it keeps the host's `step_id`, advances
+  `attempt` and records the gate's key in `gate_placement`. Both waits
+  count toward that one step. Later gate steps cannot change the attribution.
   Each host step records `host` and its attempt key.
   When available, `control` records `ready`, the
   attempted `answer` (GO or CANCEL) and any `write_failed`.

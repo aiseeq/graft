@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +111,8 @@ func gateAdmissionRunner(t *testing.T, name, gate, a string, log io.Writer) *Run
 	var pre string
 	if name == "split_deep" {
 		pre = "  pre: {" + gateHostTask + "}"
+	} else if name == "remote_retry_deep" {
+		pre = "  wrapper: {run: [{task: a}]}"
 	}
 	cfg, err := config.Parse(fmt.Appendf(nil, `schema: 1
 version: {mode: none}
@@ -130,10 +133,14 @@ tasks:
 	}
 	// A project host keeps the gate whole. A user host splits it.
 	if strings.HasPrefix(name, "remote_") || strings.HasPrefix(name, "split_") {
-		dir := queueWorker(t, p, "direct")
+		mode := "direct"
+		if strings.HasPrefix(name, "remote_retry_") {
+			mode = "late-first"
+		}
+		dir := queueWorker(t, p, mode)
 		writeTestFile(t, filepath.Join(p.root, "check.sh"), "test -f go.mod\n")
 		if strings.HasPrefix(name, "remote_") {
-			cfg.RemoteHeavy = &config.RemoteHeavy{Host: "hostA", Up: []string{"/bin/true"}, Run: queueCommand(dir, "direct"), Threads: 4, When: "always"}
+			cfg.RemoteHeavy = &config.RemoteHeavy{Host: "hostA", Up: []string{"/bin/true"}, Run: queueCommand(dir, mode), Threads: 4, When: "always"}
 		}
 	}
 	r := p.runner(cfg, io.Discard, log)
@@ -264,4 +271,139 @@ func checkGateAdmission(t *testing.T, scenario, wantOrder string, failed, refuse
 	if pairs != 1 || keyAt != first || c2 != 1 || u != 0 || report.Unlinked != 0 {
 		t.Errorf("first=%d keyAt=%d pairs=%d C2=%d U=%d unlinked=%d, want one pair on first local step, C2=1 U=0", first, keyAt, pairs, c2, u, report.Unlinked)
 	}
+}
+
+// Compare a gate admitted up front with a split gate that queues after A.
+func TestGateAdmissionLocalTaskBeforeArgv(t *testing.T) {
+	for _, c := range []struct{ name, gate, order string }{
+		{"whole", "[{task: b}, [test, -s, go.mod]]", "b gate"},
+		{"split_task", "[{task: a}, {task: b}, [test, -s, go.mod]]", "@a b gate"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var log bytes.Buffer
+			r := gateAdmissionRunner(t, c.name, c.gate, gateHostTask, &log)
+			defer r.Close()
+			if err := r.Gate(t.Context()); err != nil {
+				t.Fatalf("%v\n%s", err, log.String())
+			}
+			checkGateAdmission(t, c.name, c.order, false, false)
+		})
+	}
+}
+
+// A times out after GO and retries locally, or succeeds on the host in direct.
+// B always runs here. Only the first local step can take the gate ticket.
+func TestGateAdmissionRetry(t *testing.T) {
+	for _, c := range []struct {
+		name, gate                     string
+		hostIndex, firstLocal, callers int
+	}{
+		{"later", "[{task: b}, {task: a}]", 1, 0, 2},
+		{"first", "[{task: a}]", 0, 1, 1},
+		{"deep", "[{task: wrapper}]", 0, 1, 1},
+		{"direct", "[{task: a}, {task: b}]", 0, 1, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			scenario := "remote_retry_" + c.name
+			if c.name == "direct" {
+				scenario = "remote_direct"
+			}
+			var log bytes.Buffer
+			r := gateAdmissionRunner(t, scenario, c.gate, gateHostTask, &log)
+			defer r.Close()
+			if err := r.Gate(t.Context()); err != nil {
+				t.Fatalf("%v\n%s", err, log.String())
+			}
+
+			path, err := stats.Path()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gate struct {
+				stats.Placement
+				Verdict, Kind string
+				Spans         []stats.WaitSpan `json:"wait_spans"`
+			}
+			dir := filepath.Dir(path)
+			if err := json.Unmarshal([]byte(readTestFile(t, filepath.Join(dir, "admissions.jsonl"))), &gate); err != nil {
+				t.Fatalf("want one decision: %v", err)
+			}
+			if gate.Verdict != "admitted" || gate.Kind != "testrepo:gate" || gate.StepID == "" || gate.Attempt != 1 || readGateRecord(t).Placement != gate.Placement {
+				t.Fatalf("wrong gate ticket: %+v", gate)
+			}
+			steps := stepRecords(t)
+			if len(steps) != c.hostIndex+2 {
+				t.Fatalf("unexpected steps: %+v", steps)
+			}
+			for i, s := range steps {
+				linked := s.Placement == gate.Placement || s.GatePlacement == gate.Placement
+				if linked != (i == c.firstLocal) || (s.Host != "") != (i == c.hostIndex) {
+					t.Errorf("step %d: host=%q placement=%+v gate=%+v, want ticket %+v only on step %d", i, s.Host, s.Placement, s.GatePlacement, gate.Placement, c.firstLocal)
+				}
+			}
+			host, next := steps[c.hostIndex], steps[c.hostIndex+1]
+			if host.StepID == "" || host.Attempt != 1 || host.WorkerStatus == nil || host.HostWaitEnd.IsZero() || host.Control == nil || !host.Control.Ready || host.Control.Answer != "GO" || host.Control.WriteFailed || next.Exit != 0 {
+				t.Fatalf("expected READY/GO then local success: %+v", steps)
+			}
+			if c.name == "direct" {
+				if !host.WorkerStatus.Started || host.Exit != 0 || host.StepID == next.StepID || next.Task != "b" {
+					t.Fatal("successful host step and local task must be distinct")
+				}
+			} else {
+				var broken stats.Placement
+				if err := json.Unmarshal([]byte(readTestFile(t, filepath.Join(dir, "remote-broken.jsonl"))), &broken); err != nil {
+					t.Fatal(err)
+				}
+				if broken != host.Placement || host.WorkerStatus.Started || host.WorkerStatus.Reason != "queue_timeout" || host.Exit != 125 || host.Step != next.Step || host.Task != next.Task {
+					t.Fatalf("expected a retry of the timed out command: broken=%+v steps=%+v", broken, steps)
+				}
+				if next.StepID != host.StepID || next.Attempt != host.Attempt+1 {
+					t.Errorf("attempt chain broken: %+v -> %+v", host.Placement, next.Placement)
+				}
+			}
+
+			report, err := stats.LoadAdmissions(path, time.Time{}, time.Time{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := report.Check(); err != nil || report.Malformed != 0 || report.Admitted.Tickets != 1 || report.Groups["C2"].Tickets != 1 || report.Groups["U"].Tickets != 0 || report.Unlinked != 0 {
+				t.Errorf("gate accounting: %+v (%v)", report, err)
+			}
+			want := gateRetryWait(t, gate.Spans, host)
+			t.Logf("host=%+v local=%+v gate=%+v C2=%d U=%d callers=%d wait=%s want=%s", host.Placement, next.Placement, gate.Placement, report.Groups["C2"].Tickets, report.Groups["U"].Tickets, report.CallerSteps, report.CallerWait, want)
+			if report.CallerSteps != c.callers || report.UnknownBounds != 0 || report.CallerWait != want {
+				t.Errorf("caller wait=%s over %d steps (%d unknown), want %s over %d steps", report.CallerWait, report.CallerSteps, report.UnknownBounds, want, c.callers)
+			}
+		})
+	}
+}
+
+// Independently integrate the local spans. The worker's known millisecond
+// follows them, so none of it can disappear into a local overlap.
+func gateRetryWait(t *testing.T, spans []stats.WaitSpan, host stats.Record) time.Duration {
+	t.Helper()
+	start, err := time.Parse(time.RFC3339Nano, host.WorkerStatus.QueueAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := time.Parse(time.RFC3339Nano, host.WorkerStatus.QueueEnd)
+	if err != nil || end.Sub(start) != time.Millisecond {
+		t.Fatalf("worker fixture duration=%s (%v)", end.Sub(start), err)
+	}
+	slices.SortFunc(spans, func(a, b stats.WaitSpan) int { return a.Start.Compare(b.Start) })
+	wait := time.Millisecond
+	var high time.Time
+	for _, span := range spans {
+		if span.End.After(host.HostWaitEnd.Add(-time.Millisecond)) {
+			t.Fatal("expected disjoint gate and worker intervals")
+		}
+		if high.After(span.Start) {
+			span.Start = high
+		}
+		if span.End.After(span.Start) {
+			wait += span.End.Sub(span.Start)
+			high = span.End
+		}
+	}
+	return wait
 }
