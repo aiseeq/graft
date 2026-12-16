@@ -16,11 +16,11 @@ import (
 
 // TestWaitLimitsNeverFailARun exercises each wait through the built graft
 // binary. TestInstallWaitsForDeploy covers the install wait's basic behavior;
-// this case also holds it past the configured lock timeout.
+// this case also holds it past the configured lock timeout. It runs under
+// -short too: GATE_SCENARIOS keeps it out of the commit gate and in
+// test-scenarios, which install requires, so no graft that fails a run on a
+// spent wait gets installed.
 func TestWaitLimitsNeverFailARun(t *testing.T) {
-	if testing.Short() {
-		t.Skip("holds real waits past their configured timeout")
-	}
 	t.Run("commit waits for repository lock", testWaitGuardCommitLock)
 	t.Run("heavy task waits for load lock", testWaitGuardLoadLock)
 	t.Run("commit waits for a release waiting for the load lock", testWaitGuardQueuedCommitLock)
