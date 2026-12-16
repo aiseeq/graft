@@ -14,6 +14,7 @@ import (
 func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "unit-started")
 	parentMarker := filepath.Join(t.TempDir(), "check-started")
+	continuedMarker := filepath.Join(t.TempDir(), "continued")
 	depHitMarker := filepath.Join(t.TempDir(), "dependency-cache-hit")
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n" +
@@ -22,7 +23,10 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 			"  uncachedheavy:\n    heavy: true\n    run: [{sh: 'true'}]\n" +
 			"  nestedheavy:\n    heavy: true\n    run: [{sh: 'true'}]\n" +
 			"  markedlight:\n    heavy: true\n    run: [{sh: 'graft nestedheavy'}]\n" +
-			"  tempfail:\n    heavy: true\n    run: [{sh: 'exit 75'}]\n" +
+			"  tempfail:\n    run: [{sh: 'exit 75'}]\n" +
+			"  keeprefusal:\n    keep_going: true\n    run: [{sh: 'graft nestedheavy'}, {sh: " + yamlQuote("touch "+continuedMarker) + "}]\n" +
+			"  keepfailure:\n    keep_going: true\n    run: [{sh: 'exit 75'}, {sh: 'exit 3'}]\n" +
+			"  nestedexec:\n    run: [{sh: 'graft exec -- go test ./x'}]\n" +
 			"  markedlightdep:\n    heavy: true\n    run: [{task: nestedheavy}]\n" +
 			"  checkmarked:\n    deps: [markedlightdep]\n    run: [{sh: 'true'}]\n" +
 			"  checkcached:\n    deps: [cachedheavy]\n    cache: tree\n    run: [{sh: " + yamlQuote("touch "+depHitMarker) + "}]\n" +
@@ -122,6 +126,22 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 	out, code = f.graft("", "markedlight")
 	if code != 75 || !strings.Contains(out, "nested task nestedheavy is heavy under light task markedlight") || !strings.Contains(out, "graft markedlight --heavy") {
 		t.Fatalf("marked light nested refusal: exit %d\n%s", code, out)
+	}
+	out, code = f.graft("", "tempfail")
+	if code != 1 || strings.Contains(out, "refused") {
+		t.Fatalf("light step exiting 75: exit %d\n%s", code, out)
+	}
+	out, code = f.graft("", "keeprefusal")
+	if code != 75 || !strings.Contains(out, "nestedheavy") || !strings.Contains(out, "refused") || !fileExists(continuedMarker) {
+		t.Fatalf("keep going after refusal: exit %d\n%s", code, out)
+	}
+	out, code = f.graft("", "keepfailure")
+	if code != 1 || strings.Contains(out, "refused") {
+		t.Fatalf("keep going without refusal: exit %d\n%s", code, out)
+	}
+	out, code = f.graft("", "nestedexec")
+	if code != 75 || !strings.Contains(out, "refused") {
+		t.Fatalf("nested exec refusal: exit %d\n%s", code, out)
 	}
 	// A heavy run gives its steps no light parent, so a step's own 75 is an
 	// ordinary failure and not a refusal.

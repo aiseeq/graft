@@ -80,6 +80,9 @@ const HeldScopeEnv = "GRAFT_HEAVY_SCOPE"
 // LightParentEnv names the light task that started a nested graft.
 const LightParentEnv = "GRAFT_LIGHT_PARENT"
 
+// RefusalMarkerEnv points to the calling step’s private refusal marker.
+const RefusalMarkerEnv = "GRAFT_REFUSAL_MARKER"
+
 // longStepPeriod is how often the outermost graft says its step has not
 // finished.
 var longStepPeriod = 30 * time.Minute
@@ -3470,6 +3473,7 @@ func (r *Runner) chooseHeavyPlacement(ctx context.Context, name, memoryMax, memo
 
 func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []string) (err error) {
 	var failed []string
+	var refusal error
 	ownFallbackAdmission := false
 	var queueLeave func() error
 	defer func() {
@@ -3533,11 +3537,19 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 			}
 			return r.stepFailure(name, s, err)
 		}
+		var heavyRefusal *HeavyRefusalError
+		if errors.As(err, &heavyRefusal) && refusal == nil {
+			refusal = r.stepFailure(name, s, err)
+		}
 		fmt.Fprintf(r.Stderr, "graft: %s: %q failed: %v (keep_going)\n", name, s.Source, err)
 		failed = append(failed, s.Source)
 	}
 	if len(failed) > 0 {
-		return fmt.Errorf("task %s: %d of %d steps failed: %s", name, len(failed), len(t.Run), strings.Join(failed, "; "))
+		summary := fmt.Errorf("task %s: %d of %d steps failed: %s", name, len(failed), len(t.Run), strings.Join(failed, "; "))
+		if refusal != nil {
+			return &HeavyRefusalError{Err: errors.Join(summary, refusal)}
+		}
+		return summary
 	}
 	return nil
 }
@@ -3778,7 +3790,7 @@ func (r *Runner) step(ctx context.Context, s config.Step, t *config.Task, args [
 }
 
 // placedStep runs s where it was placed, its {threads} filled.
-func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, args []string, threads string, builtin bool) error {
+func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, args []string, threads string, builtin bool) (result error) {
 	if s.Task != "" {
 		r.reportNestedGateReason(s, t)
 		return r.run(ctx, s.Task, nil)
@@ -3804,6 +3816,24 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	vars, env, err := r.stepEnv(ctx, t, report, threads)
 	if err != nil {
 		return err
+	}
+	if r.stepLightParent() != "" {
+		dir, err := os.MkdirTemp("", "graft-refusal-")
+		if err != nil {
+			return fmt.Errorf("create refusal marker directory: %w", err)
+		}
+		defer os.RemoveAll(dir)
+		marker := filepath.Join(dir, "refused")
+		env = append(env, RefusalMarkerEnv+"="+marker)
+		defer func() {
+			if result != nil {
+				if _, err := os.Stat(marker); err == nil {
+					result = &HeavyRefusalError{Err: result}
+				} else if !errors.Is(err, os.ErrNotExist) {
+					result = errors.Join(result, fmt.Errorf("read refusal marker: %w", err))
+				}
+			}
+		}()
 	}
 	var cmd *exec.Cmd
 	var words []string
@@ -4189,16 +4219,9 @@ func (r *Runner) stepLightParent() string {
 	return ""
 }
 
-// stepFailure names the failing step of a task. A step of a light task that
-// exits with ExitHeavyRefusal is taken for a nested graft that refused, so the
-// task refuses with the same status and the caller can repeat it with --heavy.
+// stepFailure names the failing step while preserving a nested refusal.
 func (r *Runner) stepFailure(name string, s config.Step, err error) error {
-	failed := fmt.Errorf("task %s failed at %q: %w", name, s.Source, err)
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == ExitHeavyRefusal && r.stepLightParent() != "" {
-		return &HeavyRefusalError{Err: failed}
-	}
-	return failed
+	return fmt.Errorf("task %s failed at %q: %w", name, s.Source, err)
 }
 
 func (r *Runner) reportNestedGateReason(s config.Step, t *config.Task) {
@@ -4621,6 +4644,9 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 	}
 	if !innerGraft && len(r.frames) > 0 && r.heavy == 0 && !r.frames[0].heavy && !r.HeavyRefusalBypassed() {
 		env = append(env, LightParentEnv+"="+r.frames[0].task)
+		if marker := os.Getenv(RefusalMarkerEnv); marker != "" {
+			env = append(env, RefusalMarkerEnv+"="+marker)
+		}
 	}
 	if innerGraft {
 		env = append(env, ExecHeavyEnv+"=1")
@@ -6005,7 +6031,7 @@ func BaseEnv() ([]string, error) {
 	// it into the key of a test that calls os.Getwd, and the same code
 	// called from elsewhere would miss the test cache. A shell sets its own.
 	// Non-nil even when empty: the runner caches it and nil means not read yet.
-	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
+	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
 }
 
 // localAdmission consumes a winning reservation without rejoining the FIFO.

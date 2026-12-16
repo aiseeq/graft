@@ -544,6 +544,11 @@ func runError(a *app.App, err error) int {
 		fmt.Fprintln(a.Stderr, "graft:", err)
 		return exitCode.Code
 	case errors.As(err, &coded):
+		if marker := os.Getenv(tasks.RefusalMarkerEnv); marker != "" {
+			if writeErr := os.WriteFile(marker, []byte("refused\n"), 0o600); writeErr != nil {
+				fmt.Fprintln(a.Stderr, "graft: writing refusal marker:", writeErr)
+			}
+		}
 		fmt.Fprintln(a.Stderr, "graft:", err)
 		return coded.ExitCode()
 	default:
