@@ -2148,7 +2148,10 @@ graft: 2 task(s) skipped: no readable .graft.yaml
 
 A refusal of heavy work without `--heavy` exits 75, so a caller tells it from
 the command's own failure and can repeat the run with `--heavy`. A light task also exits 75 when a failed step contains a refusal from a nested graft,
-including with `keep_going`. A step’s own exit 75 remains an ordinary failure.
+including with `keep_going`. A step’s own exit 75 remains an ordinary failure;
+likewise, a light `graft exec` maps its command's own 75 to 1, while a heavy
+one passes it through. A nested refusal may follow other work in the run, so
+repeat with `--heavy` only when repeating the command is safe, as for checks.
 
 A light task or `graft exec` command that runs beyond the limit says so at
 its end, whether it failed or not, naming an exec command by its class. A

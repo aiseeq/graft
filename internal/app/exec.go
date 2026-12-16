@@ -48,7 +48,11 @@ func (a *App) Exec(ctx context.Context, argv []string, opts ExecOptions) error {
 		// Interrupted, graft ended the command itself.
 		return &ExitCodeError{Code: ExitGraft, Err: err}
 	case errors.As(cmdErr.Err, &exit):
-		return &ExitCodeError{Code: exitStatus(exit), Err: fmt.Errorf("exec: %s: %w", strings.Join(argv, " "), err)}
+		code := exitStatus(exit)
+		if !opts.Heavy && code == tasks.ExitHeavyRefusal {
+			return &ExitCodeError{Code: 1, Err: fmt.Errorf("exec: command exited 75; 75 is reserved for a refusal by graft")}
+		}
+		return &ExitCodeError{Code: code, Err: fmt.Errorf("exec: %s: %w", strings.Join(argv, " "), err)}
 	case cmdErr.Started:
 		return &ExitCodeError{Code: ExitGraft, Err: fmt.Errorf("exec: %s: %w", strings.Join(argv, " "), err)}
 	case errors.Is(cmdErr.Err, exec.ErrNotFound), errors.Is(cmdErr.Err, fs.ErrNotExist):

@@ -278,6 +278,56 @@ func TestHeavyRefusalExitCode(t *testing.T) {
 			t.Fatalf("task history refusal: exit %d\n%s", code, out)
 		}
 	})
+	t.Run("marker write failure reports error and retains refusal", func(t *testing.T) {
+		f.env = append(f.env, "GRAFT_REFUSAL_MARKER="+filepath.Join(f.base, "missing", "refused"))
+		defer func() { f.env = f.env[:len(f.env)-1] }()
+		out, code := f.graft("", "unit")
+		if code != 75 || !strings.Contains(out, "writing refusal marker:") {
+			t.Fatalf("marker write failure: exit %d\n%s", code, out)
+		}
+	})
+}
+
+func TestSlice2RefusalMarkerPathsAndExecStatus(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n" +
+			"  nestedheavy:\n    heavy: true\n    run: [{sh: 'true'}]\n" +
+			"  relative:\n    dir: x\n    run: [{sh: 'graft nestedheavy'}]\n" +
+			"  pass:\n    run: [{sh: 'true'}]\n" +
+			"  twice:\n    run: [{sh: 'true'}, {sh: 'true'}]\n" +
+			"  fail:\n    run: [{sh: 'exit 3'}]\n" +
+			"  nested:\n    run: [{sh: 'graft nestedheavy'}]\n",
+		"x/.keep": "",
+	})
+	userHome := filepath.Join(f.base, "user")
+	writeUserConfig(t, userHome, "")
+	f.env = append(f.env, "XDG_CACHE_HOME="+filepath.Join(f.base, "cache"), "XDG_CONFIG_HOME="+userHome)
+	if err := os.Mkdir(filepath.Join(f.work, "tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.env = append(f.env, "TMPDIR=tmp")
+	if out, code := f.graft("", "relative"); code != 75 || !strings.Contains(out, "refused") {
+		t.Fatalf("relative TMPDIR and task directory: exit %d\n%s", code, out)
+	}
+	f.env[len(f.env)-1] = "TMPDIR=" + filepath.Join(f.base, "missing")
+	for _, tc := range []struct {
+		task string
+		code int
+	}{{"pass", 0}, {"fail", 1}, {"nested", 1}} {
+		if out, code := f.graft("", tc.task); code != tc.code {
+			t.Errorf("unavailable TMPDIR, %s: exit %d, want %d\n%s", tc.task, code, tc.code, out)
+		}
+	}
+	if out, code := f.graft("", "twice"); code != 0 || strings.Count(out, "refusal marker unavailable") != 1 {
+		t.Fatalf("unavailable TMPDIR warning: exit %d\n%s", code, out)
+	}
+	f.env = f.env[:len(f.env)-1]
+	if out, code := f.graft("", "exec", "--", "sh", "-c", "exit 75"); code != 1 || !strings.Contains(out, "75 is reserved for a refusal by graft") {
+		t.Fatalf("light exec exit 75: exit %d\n%s", code, out)
+	}
+	if out, code := f.graft("", "exec", "--heavy", "--", "sh", "-c", "exit 75"); code != 75 {
+		t.Fatalf("heavy exec exit 75: exit %d\n%s", code, out)
+	}
 }
 
 func TestExecRefusalIsBypassedOnHeavyRemoteHost(t *testing.T) {

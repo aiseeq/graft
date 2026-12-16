@@ -131,9 +131,11 @@ type Runner struct {
 	gateHistory *gateHistory
 	gateKey     string
 	// GateBase is the commit or tree changed-line checks use during a gate.
-	GateBase     string
-	cacheHitMu   sync.Mutex
-	gateCacheHit bool
+	GateBase             string
+	cacheHitMu           sync.Mutex
+	gateCacheHit         bool
+	refusalMarkerWarning sync.Once
+	execRefusalMarker    string
 	// stepStarted is a test hook called after cmd.Start has returned.
 	stepStarted func()
 	// admitTask overrides heavy-task admission in tests.
@@ -3833,22 +3835,22 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		return err
 	}
 	if r.stepLightParent() != "" {
-		dir, err := os.MkdirTemp("", "graft-refusal-")
+		marker, cleanup, err := newRefusalMarker()
 		if err != nil {
-			return fmt.Errorf("create refusal marker directory: %w", err)
-		}
-		defer os.RemoveAll(dir)
-		marker := filepath.Join(dir, "refused")
-		env = append(env, RefusalMarkerEnv+"="+marker)
-		defer func() {
-			if result != nil {
-				if _, err := os.Stat(marker); err == nil {
-					result = &HeavyRefusalError{Err: result}
-				} else if !errors.Is(err, os.ErrNotExist) {
-					result = errors.Join(result, fmt.Errorf("read refusal marker: %w", err))
+			r.warnRefusalMarker(err)
+		} else {
+			defer cleanup()
+			env = append(env, RefusalMarkerEnv+"="+marker)
+			defer func() {
+				if result != nil {
+					if _, err := os.Stat(marker); err == nil {
+						result = &HeavyRefusalError{Err: result}
+					} else if !errors.Is(err, os.ErrNotExist) {
+						result = errors.Join(result, fmt.Errorf("read refusal marker: %w", err))
+					}
 				}
-			}
-		}()
+			}()
+		}
 	}
 	var cmd *exec.Cmd
 	var words []string
@@ -3924,6 +3926,24 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		return runErr
 	})
 	return finishRemoteStep(cmd, err)
+}
+
+func newRefusalMarker() (string, func(), error) {
+	tmp, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return "", nil, err
+	}
+	dir, err := os.MkdirTemp(tmp, "graft-refusal-")
+	if err != nil {
+		return "", nil, err
+	}
+	return filepath.Join(dir, "refused"), func() { os.RemoveAll(dir) }, nil
+}
+
+func (r *Runner) warnRefusalMarker(err error) {
+	r.refusalMarkerWarning.Do(func() {
+		fmt.Fprintf(r.Stderr, "graft: refusal marker unavailable; nested refusals may be reported as ordinary failures: %v\n", err)
+	})
 }
 
 // retryHostGit retries a host step that lacked Git metadata through run_git.
@@ -4659,7 +4679,7 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 	}
 	if !innerGraft && len(r.frames) > 0 && r.heavy == 0 && !r.frames[0].heavy && !r.HeavyRefusalBypassed() {
 		env = append(env, LightParentEnv+"="+r.frames[0].task)
-		if marker := os.Getenv(RefusalMarkerEnv); marker != "" {
+		if marker := r.execRefusalMarker; marker != "" {
 			env = append(env, RefusalMarkerEnv+"="+marker)
 		}
 	}
@@ -4720,6 +4740,24 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	if !heavy {
 		if heavy, err = execHeavyAsked(); err != nil {
 			return err
+		}
+	}
+	if !heavy {
+		marker, cleanup, markerErr := newRefusalMarker()
+		if markerErr != nil {
+			r.warnRefusalMarker(markerErr)
+		} else {
+			r.execRefusalMarker = marker
+			defer cleanup()
+			defer func() {
+				if err != nil {
+					if _, statErr := os.Stat(marker); statErr == nil {
+						err = &HeavyRefusalError{Err: err}
+					} else if !errors.Is(statErr, os.ErrNotExist) {
+						err = errors.Join(err, fmt.Errorf("read refusal marker: %w", statErr))
+					}
+				}
+			}()
 		}
 	}
 	var spans []stats.WaitSpan
