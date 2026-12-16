@@ -328,6 +328,11 @@ func TestSlice2RefusalMarkerPathsAndExecStatus(t *testing.T) {
 	if out, code := f.graft("", "exec", "--heavy", "--", "sh", "-c", "exit 75"); code != 75 {
 		t.Fatalf("heavy exec exit 75: exit %d\n%s", code, out)
 	}
+	// An exec without --heavy under a heavy exec runs in its admission, so
+	// it keeps the command's 75 as the heavy exec does.
+	if out, code := f.graft("", "exec", "--heavy", "--", graftBin, "exec", "--", "sh", "-c", "exit 75"); code != 75 {
+		t.Fatalf("exec inside a heavy exec, exit 75: exit %d\n%s", code, out)
+	}
 }
 
 func TestExecRefusalIsBypassedOnHeavyRemoteHost(t *testing.T) {

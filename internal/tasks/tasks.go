@@ -2791,6 +2791,13 @@ func (r *Runner) Skip(name string) {
 
 // execHeavyAsked tells whether graft exec --heavy started this graft to run
 // its top-level task or command as heavy (ExecHeavyEnv).
+// ExecHeavyInherited reports a graft exec run inside a heavy exec's
+// admission: it is heavy as that exec is, whatever its own flags.
+func ExecHeavyInherited() bool {
+	heavy, err := execHeavyAsked()
+	return err == nil && heavy
+}
+
 func execHeavyAsked() (bool, error) {
 	v := os.Getenv(ExecHeavyEnv)
 	if v == "" {
