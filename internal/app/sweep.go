@@ -473,7 +473,7 @@ func (s *sweepRun) noteMover() *noteMover {
 		if s.notes != nil {
 			standing = s.notes.SkipKeys
 		}
-		s.mover = &noteMover{app: s.app, client: s.client, conf: s.r.target.ReleaseNotes, approved: s.r.target.ApprovedRelease, me: s.me, target: s.r.name, glint: s.glint, standing: standing}
+		s.mover = &noteMover{app: s.app, client: s.client, conf: s.r.target.ReleaseNotes, me: s.me, target: s.r.name, glint: s.glint, standing: standing}
 	}
 	return s.mover
 }
@@ -516,15 +516,6 @@ func (s *sweepRun) judge(ctx context.Context, items map[string][]sweptCommit) {
 	s.parents(ctx, withReverted)
 	for _, key := range keys {
 		if issue, ok := s.issues[key]; ok && !s.judged[key] && !isSkipKey(s.notes.SkipKeys, key) {
-			if item, dormant := s.r.target.ApprovedRelease.DormantFor(key, issue.Parent); dormant {
-				if s.judged[item.Key] {
-					s.judged[key] = true
-					continue
-				}
-				s.judged[key] = true
-				s.lines = append(s.lines, dormantLeftMessage(item, issue))
-				continue
-			}
 			s.item(ctx, issue, items[key])
 		}
 	}
@@ -1056,13 +1047,7 @@ func (s *sweepRun) finishParent(ctx context.Context, parent jira.Issue) {
 // before any move.
 func (s *sweepRun) parentStays(ctx context.Context, parent jira.Issue) string {
 	key, status := parent.Key, parent.Status
-	if item, dormant := s.r.target.ApprovedRelease.DormantFor(key, ""); dormant {
-		return dormantLeftMessage(item, parent)
-	}
 	s.read(ctx, parent.Subtasks)
-	if item, dormant := s.r.target.ApprovedRelease.DormantSubtask(parent.Subtasks); dormant {
-		return fmt.Sprintf("%s stays %s: its subtask %s ships dormant", key, status, item.Key)
-	}
 	if slices.Contains(s.notes.SkipStatuses, status) {
 		return fmt.Sprintf("%s stays %s: status is configured to be skipped", key, status)
 	}
@@ -1226,11 +1211,6 @@ func (s *sweepRun) move(ctx context.Context, issue jira.Issue, why string, check
 // item over or holds it for its comment, as a deploy would.
 func (s *sweepRun) take(ctx context.Context, issue jira.Issue, why string, checked, ownershipAlready bool, t *config.NoteTransition) {
 	key := issue.Key
-	if item, dormant := s.r.target.ApprovedRelease.DormantFor(issue.Key, issue.Parent); dormant {
-		s.judged[key] = true
-		s.lines = append(s.lines, dormantLeftMessage(item, issue))
-		return
-	}
 	if slices.Contains(s.notes.SkipStatuses, issue.Status) {
 		return
 	}

@@ -30,8 +30,10 @@ and the version is unreleased, unarchived and approved; the freeze uses the
 same rule. An entry not linked follows the existing dormant rules: the item or
 its parent must be in the selected or an approved version. Graft tells to
 drop `outside_version` for every entry whose item has such a version among
-its fix versions, with or without commits in the release. Its status need not be approved. Deploy, notes
-and sweep leave dormant work open and report why and how it is disabled. The
+its fix versions, with or without commits in the release. Its status need not be approved. Deploy,
+release notes and sweep move dormant work through configured status
+transitions just like other work; the dormant entry remains in the deploy
+summary and release notes to explain why the shipped feature is disabled. The
 `release_version` content check is not covered by this exception and may still
 reject version items with no code in the range. Use `release_notes.jira.skip_keys`
 for umbrella items that collect work from subtasks. Remove `outside_version`

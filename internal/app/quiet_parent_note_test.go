@@ -299,17 +299,15 @@ func TestDoneIssueNoteableFailureDoesNotFailFixVersion(t *testing.T) {
 	}
 }
 
-func TestQuietSubtaskDormantParentMessagePrintedOnce(t *testing.T) {
+func TestQuietSubtaskDormantParentStillGetsReleaseNote(t *testing.T) {
 	f := newQuietParentFixture(t)
 	items, output := quietParentItems(t, f, []string{"PROJ"}, nil, false)
 	approved := &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-200", Reason: "disabled parent", OutsideVersion: "2.0"}}}
 	items.run.target.ApprovedRelease = approved
-	items.mover.approved = approved
 	items.post(t.Context(), "PROJ-123")
 	items.post(t.Context(), "PROJ-200")
-	want := "PROJ-200 ships dormant (disabled parent): left in In Progress, not moved"
-	if count := strings.Count(output.String(), want); count != 1 {
-		t.Fatalf("dormant parent message count = %d, output %q", count, output.String())
+	if f.comments["PROJ-200"] != 1 {
+		t.Fatalf("dormant parent note not posted: comments=%v output %q", f.comments, output.String())
 	}
 }
 
