@@ -249,6 +249,8 @@ type Runner struct {
 	Limits func() (userconfig.LimitSelection, error)
 	// heavy counts the heavy tasks running, admitted by the outermost.
 	heavy int
+	// pendingGatePlacement belongs to the first local step of a whole gate.
+	pendingGatePlacement stats.Placement
 	// gateSplit runs a busy user's gate one process step at a time.
 	gateSplit      bool
 	lightRemainder bool
@@ -1776,8 +1778,14 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	builtinCostKnown := len(builtin) > 1 && builtin[1]
 	rec := r.recordForFrame(stats.KindStep, inner)
 	rec.Step, rec.Exit, rec.Reason = stats.StepText(source), code, reason
-	rec.Host, rec.Here, rec.Heavy = r.hostOf(inner), stepHere, heavy
-	inner.placement.fill(&rec)
+	rec.Host, rec.Here, rec.Heavy = stepHost, stepHere, heavy
+	if stepHost == "" && r.pendingGatePlacement.StepID != "" {
+		rec.Placement = r.pendingGatePlacement
+		inner.firstLocal = rec.Placement
+		r.pendingGatePlacement = stats.Placement{}
+	} else {
+		inner.placement.fill(&rec)
+	}
 	if rememberedHostReason(stepHere) || r.retryingHostGit {
 		rec.HostWroteKey = inner.hostWroteKey
 	}
@@ -2062,6 +2070,13 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 	}
 	if leave != nil {
 		defer func() { err = errors.Join(err, leave()) }()
+	}
+	if !splitGate && f.firstLocal.StepID != "" {
+		// The first local step can be in any task or dependency. Keep the
+		// ticket separate from each step's worker attempts until then.
+		r.pendingGatePlacement = f.firstLocal
+		f.placement = stepPlacement{}
+		defer func() { r.pendingGatePlacement = stats.Placement{} }()
 	}
 	for i := range steps {
 		if i > 0 {
@@ -5622,7 +5637,6 @@ func (r *Runner) begin(ctx context.Context, task string) *frame {
 	if len(r.frames) > 0 {
 		f.in = r.frames[len(r.frames)-1].task
 	}
-	r.inheritGatePlacement(f)
 	r.frames = append(r.frames, f)
 	if r.Stats == nil {
 		return f
