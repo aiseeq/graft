@@ -8,8 +8,8 @@ import (
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
-func (a *App) statsAdmissions(path string, since, until time.Time) error {
-	r, err := stats.LoadAdmissions(path, since, until)
+func (a *App) statsAdmissions(path, pcPath string, since, until time.Time) error {
+	r, err := stats.LoadAdmissionsWithPC(path, pcPath, since, until)
 	if err != nil {
 		return err
 	}
@@ -38,7 +38,8 @@ func (a *App) statsAdmissions(path string, since, until time.Time) error {
 	if err := r.Check(); err != nil {
 		return err
 	}
-	a.printf("balanced, unassigned behind %.6f h, replay displacement %s", (total.Queue - total.Behind).Hours(), r.Displacement)
-	a.printf("caller union %.6f h over %d linked steps, %d unlinked local tickets, %d malformed lines", r.CallerWait.Hours(), r.CallerSteps, r.Unlinked, r.Malformed)
+	a.printf("sums balanced, queue without an assigned head %.6f h", (total.Queue - total.Behind).Hours())
+	a.printf("FIFO replay displacement %s over %d admissions, %d trace errors, %d missing entries", r.Replay.Displacement, r.Replay.Admitted, r.Replay.Errors, r.Replay.Missing)
+	a.printf("caller union %.6f h over %d linked steps, %d steps with unknown bounds, %d unlinked local tickets, %d malformed lines", r.CallerWait.Hours(), r.CallerSteps, r.UnknownBounds, r.Unlinked, r.Malformed)
 	return nil
 }

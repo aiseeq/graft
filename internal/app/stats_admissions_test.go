@@ -29,7 +29,7 @@ bad
 	var out bytes.Buffer
 	a := &App{Stdout: &out, Stderr: &out}
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	if err := a.statsAdmissions(filepath.Join(dir, "stats.jsonl"), start, start.Add(3*time.Minute)); err != nil {
+	if err := a.statsAdmissions(filepath.Join(dir, "stats.jsonl"), "", start, start.Add(3*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	text := strings.Join(strings.Fields(out.String()), " ")

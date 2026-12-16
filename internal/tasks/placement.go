@@ -20,7 +20,12 @@ func (r *Runner) localPlacement() stats.Placement {
 		return p.Next()
 	}
 	p := &r.frames[len(r.frames)-1].placement
-	p.local = p.last.Next()
+	if p.local.StepID != "" && p.last.StepID == "" {
+		// The outer PC admission belongs to the coordinator's attempt.
+		p.last = p.local
+	} else {
+		p.local = p.last.Next()
+	}
 	return p.local
 }
 
@@ -48,7 +53,7 @@ func (r *Runner) workerPlacement(cmd *exec.Cmd, control *workerControl) {
 	}
 }
 
-func (p *stepPlacement) fill(rec *stats.Record, use stats.Usage) {
+func (p *stepPlacement) fill(rec *stats.Record) {
 	if rec.Host == "" {
 		rec.Placement = p.local
 		if p.local.StepID == "" && p.last.StepID != "" {
@@ -59,9 +64,7 @@ func (p *stepPlacement) fill(rec *stats.Record, use stats.Usage) {
 		return
 	}
 	rec.Placement, rec.Control, rec.WorkerStatus = p.last, p.control, p.status
-	for _, span := range use.WaitSpans {
-		if span.Why == WhyHost {
-			rec.HostWaits = append(rec.HostWaits, span)
-		}
+	if span, ok := p.status.QueueInterval(); ok {
+		rec.HostWaits = []stats.WaitSpan{span}
 	}
 }

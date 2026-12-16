@@ -1,6 +1,9 @@
 package stats
 
-import "crypto/rand"
+import (
+	"crypto/rand"
+	"time"
+)
 
 // Placement identifies an attempt within one logical step. Local and
 // remote attempts share the sequence, even when their waits overlap.
@@ -25,6 +28,8 @@ type WorkerStatus struct {
 	Reason      string `json:"reason"`
 	Stage       string `json:"stage"`
 	QueueWaitMS int64  `json:"queue_wait_ms"`
+	QueueAt     string `json:"queue_at,omitempty"`
+	QueueEnd    string `json:"queue_end,omitempty"`
 	Started     bool   `json:"started"`
 	Exit        int    `json:"exit"`
 }
@@ -35,4 +40,16 @@ type WorkerControl struct {
 	Ready       bool   `json:"ready"`
 	Answer      string `json:"answer"`
 	WriteFailed bool   `json:"write_failed,omitempty"`
+}
+
+// QueueInterval returns only worker-observed endpoints. Duration-only
+// statuses cannot locate the queue relative to a concurrent local ticket.
+func (s *WorkerStatus) QueueInterval() (WaitSpan, bool) {
+	if s == nil || s.QueueAt == "" || s.QueueEnd == "" {
+		return WaitSpan{}, false
+	}
+	from, firstErr := time.Parse(time.RFC3339Nano, s.QueueAt)
+	to, lastErr := time.Parse(time.RFC3339Nano, s.QueueEnd)
+	valid := firstErr == nil && lastErr == nil && !from.IsZero() && !to.Before(from)
+	return NewWaitSpan(from, to, "host"), valid
 }

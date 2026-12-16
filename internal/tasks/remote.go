@@ -952,7 +952,8 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		command = r.remoteHeavy.RunGit
 		gitMetadata = true
 	}
-	words := make([]string, 0, len(command)+len(vars)+len(cmd.Args)+4)
+	key := r.workerKey()
+	words := make([]string, 0, len(command)+len(vars)+len(cmd.Args)+5)
 	statusPath, _, statusErr := newRemoteStatusPath(command)
 	if statusErr != nil {
 		remote := exec.CommandContext(ctx, "/graft-status-path-unavailable")
@@ -974,9 +975,9 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	}
 	wrapWrites := r.wrapsHostWritesCommand(t, command)
 	if wrapWrites || r.wrapsHostGit(t) {
-		words = append(words, "sh", "-c", `host_tmpdir=${TMPDIR:-}; export GRAFT_HOST_TMPDIR="$host_tmpdir"; exec "$@"`, "graft-host-env")
+		words = append(words, "sh", "-c", hostEnvScript, "graft-host-env")
 	}
-	words = append(words, "env", HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
+	words = append(words, "env", key, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
 	// GOFLAGS goes as the task's, else the caller's (an empty one of the
 	// task is none, as go has it), -p included: graft adds none, the host's
 	// threads come as GOMAXPROCS. None sent, the host's go env file holds.
@@ -1028,7 +1029,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		}
 		r.remoteStatusPaths[remote] = statusPath
 	}
-	remote.Dir, remote.Env = r.Root, cmd.Env
+	remote.Dir, remote.Env = r.Root, append(cmd.Environ(), key)
 	if r.commandNamesRoot(command) {
 		remote.Dir = cmd.Dir
 	}

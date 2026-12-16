@@ -5,47 +5,70 @@ import (
 	"time"
 )
 
-// Calibrate each head against the preceding decision. A queue-only
-// refusal leaves no service to delay the next ticket.
+// Service is observed separately from the terminal timestamp. A load
+// queue has one head, irrespective of how many jobs can run afterwards.
 type queueHead struct {
 	entry, end time.Time
+	service    time.Duration
 	refused    bool
 }
 
 func (a *admission) head() queueHead {
-	entry := a.QueueAt
-	if entry.IsZero() {
-		entry = a.Time.Add(-time.Duration(a.WaitedS * 1e9))
-	}
-	return queueHead{entry, a.Time, a.Verdict == "refused"}
+	v := a.totals()
+	return queueHead{entry: a.QueueAt, end: a.Time, service: v.Wait - v.Queue - v.Quiet, refused: a.Verdict == "refused"}
 }
 
-// replayQueue returns the total delay of admitted tickets if the queue
-// was initially occupied until busyUntil. With no change the recorded
-// starts must be reproduced exactly, including gaps and overlapping waits.
-func replayQueue(heads []queueHead, busyUntil time.Time) time.Duration {
+// QueueReplay compares simulated and observed admissions. Missing entries
+// in older logs are counted separately from contradictory timestamps.
+type QueueReplay struct {
+	Displacement              time.Duration
+	Admitted, Errors, Missing int
+}
+
+// Input is in decision order. Check that order before sorting by arrival.
+// A refusal has an absolute deadline and cannot hold a delayed head past it.
+func replayQueue(heads []queueHead, busyUntil time.Time) QueueReplay {
+	var r QueueReplay
 	var previous time.Time
-	var displacement time.Duration
+	fifo := make([]queueHead, 0, len(heads))
 	for _, h := range heads {
-		start := h.entry
-		if previous.After(start) {
-			start = previous
+		switch {
+		case h.entry.IsZero():
+			r.Missing++
+			continue
+		case h.end.Before(h.entry) || h.service < 0:
+			r.Errors++
+			continue
+		case h.refused && h.service < 10*time.Millisecond:
+			// Queue-only refusals never owned the head.
+			continue
+		case h.entry.Before(previous):
+			r.Errors++
 		}
-		if h.refused {
-			if h.end.After(busyUntil) {
-				busyUntil = h.end
-			}
-		} else {
-			service := h.end.Sub(start)
-			if busyUntil.Before(start) {
-				busyUntil = start
-			}
-			busyUntil = busyUntil.Add(service)
-			displacement += busyUntil.Sub(h.end)
-		}
-		previous = h.end
+		previous = h.entry
+		fifo = append(fifo, h)
 	}
-	return displacement
+	slices.SortStableFunc(fifo, func(a, b queueHead) int { return a.entry.Compare(b.entry) })
+	for _, h := range fifo {
+		start := h.entry
+		if busyUntil.After(start) {
+			start = busyUntil
+		}
+		finish := start.Add(h.service)
+		if h.refused {
+			if finish.After(h.end) {
+				finish = h.end
+			}
+			if finish.After(busyUntil) {
+				busyUntil = finish
+			}
+			continue
+		}
+		busyUntil = finish
+		r.Admitted++
+		r.Displacement += finish.Sub(h.end).Abs()
+	}
+	return r
 }
 
 // Sweep actual intervals. A queue second contributes to Behind only

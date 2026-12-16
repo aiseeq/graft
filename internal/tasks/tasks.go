@@ -1766,7 +1766,7 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	rec := r.recordForFrame(stats.KindStep, inner)
 	rec.Step, rec.Exit, rec.Reason = stats.StepText(source), code, reason
 	rec.Host, rec.Here, rec.Heavy = r.hostOf(inner), stepHere, heavy
-	inner.placement.fill(&rec, use)
+	inner.placement.fill(&rec)
 	if rememberedHostReason(stepHere) || r.retryingHostGit {
 		rec.HostWroteKey = inner.hostWroteKey
 	}
@@ -4669,6 +4669,13 @@ func (r *Runner) prepareExec(ctx context.Context, f *frame, t *config.Task, dir 
 	if remote {
 		return nil, nil
 	}
+	if len(t.Run) == 1 {
+		key, keyErr := workerTicket(t.Run[0].Argv)
+		if keyErr != nil {
+			fmt.Fprintln(r.Stderr, "graft: worker admission unlinked:", keyErr)
+		}
+		f.placement.local = key
+	}
 	return r.enterHeavy(ctx, ExecTask, r.ExecMemoryMax, r.ExecMemoryHigh)
 }
 
@@ -5198,11 +5205,6 @@ func (r *Runner) measureWithReason(ctx context.Context, cmd *exec.Cmd, source st
 func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source string, wantStderr, wantStdout bool, remoteStderr *bytes.Buffer, reasonSource func() string, missingRunNames func() bool, record bool, owner *frame) (stats.Usage, error) {
 	control := r.remoteControls[cmd]
 	delete(r.remoteControls, cmd)
-	if n := len(r.frames); n > 0 && r.frames[n-1].remote {
-		p := &r.frames[n-1].placement
-		p.last.Next()
-		p.control, p.status = nil, nil
-	}
 	waits := prepareChildWaits(cmd, r.Stderr)
 	defer waits.close(r.Stderr)
 	if len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
@@ -6109,7 +6111,7 @@ func BaseEnv() ([]string, error) {
 	// it into the key of a test that calls os.Getwd, and the same code
 	// called from elsewhere would miss the test cache. A shell sets its own.
 	// Non-nil even when empty: the runner caches it and nil means not read yet.
-	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
+	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
 }
 
 // localAdmission consumes a winning reservation without rejoining the FIFO.

@@ -33,7 +33,7 @@ shift 6
 echo "$status" >> "$dir/paths"
 attempt=$(wc -l < "$dir/paths")
 finish() {
-  printf '{"reason":"%s","stage":"queue","queue_wait_ms":1,"started":%s,"exit":%s}\n' "$1" "$2" "$3" > "$status"
+  printf '{"reason":"%s","stage":"queue","queue_wait_ms":1,"queue_at":"2026-01-01T00:00:00Z","queue_end":"2026-01-01T00:00:00.001Z","started":%s,"exit":%s}\n' "$1" "$2" "$3" > "$status"
   exit "$3"
 }
 case "$mode" in

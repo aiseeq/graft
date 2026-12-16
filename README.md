@@ -1060,7 +1060,7 @@ when the task ends and is not carried to another deploy.
 | `graft tasks` | every task, building blocks and deps included |
 | `graft start` / `stop` / `restart [service]` | background services, all of them without a name |
 | `graft logs <service> [--lines N] [-f]` | the end of a service's log, or its journal; `-f` follows until Ctrl-C |
-| `graft stats --admissions [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) on this machine across all projects |
+| `graft stats --admissions [--pc-admissions <file>] [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) on this machine across all projects |
 | `graft stats [--failures|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failure reasons (see [Resource stats](#resource-stats)) |
 | `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock for this long, waited on only by another `exec --settle`; `--cores` sets the live reservation instead of using history; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
 | `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see Install) |
@@ -2414,6 +2414,7 @@ it. `--since`, `--project` and `--all` work as below.
 
 ```sh
 graft stats --admissions --since 24h
+graft stats --admissions --since 24h --pc-admissions pc/admissions.jsonl
 graft stats --admissions --since 2026-12-14T12:00:00+01:00 --until 2026-12-15T12:00:00+01:00
 ```
 
@@ -2431,18 +2432,41 @@ default window is seven days.
 | U | Unlinked or ambiguous records, including older admissions without keys, or a step with no informative placement reason. |
 
 Indented rows explain their parent. A + B + C + U must equal the admitted
-count and durations before rounding. A mismatch reports the differences.
+count and durations before rounding. The balance check verifies only these
+sums. It cannot detect a ticket assigned to the wrong group. A mismatch
+reports the differences.
 Withdrawals and refusals are separate. WAIT sums all `waits` reasons,
 including QUEUE and QUIET. BEHIND attributes the same queue time to the
 admitted heads holding up followers, using recorded intervals clipped at
 the previous admission. Quiet time cannot own followers. Gaps and missing
-intervals remain unassigned. The replay checks how far recorded admissions
-move when the same queue is replayed without changes. Expect zero.
+intervals remain unassigned. "Queue without an assigned head" is the wait
+for which the report could not identify a head. A head may have been present.
 
-Caller wait counts overlapping local and host intervals once **per step**,
-including withdrawn waits. A step completed only on the host is selected by
-its final step record. The report gives the number of linked steps and
-unlinked tickets. Zero linked steps means no caller measurement is available.
+FIFO replay models a single load-queue head. It orders tickets by
+`queue_at` and starts each at the later of entry and the preceding simulated
+finish. Service sums recorded wait reasons other than queue and quiet.
+Refusals with less than 10 ms of service occupy no head. Other refusals
+release it by their deadline. Displacement sums absolute differences
+between simulated and recorded admission times. A consistent synthetic
+trace gives zero. Real traces may differ because of handover time, quiet
+periods, priority changes and backlog before the window. Trace errors count
+arrival inversions in decision order and invalid intervals. Missing entry
+times are counted separately and skipped. Zero replayed admissions means
+there is no measurement.
+
+Caller wait counts overlapping local and PC intervals once **per step**,
+including withdrawals. A step completed only on the host is selected by
+its final step record. Both clocks must be synchronized for overlap to be
+meaningful. For a duration-only worker, supply a local copy of the PC
+`admissions.jsonl` with `--pc-admissions`. The report also reads its numbered
+rotations. It uses the matching terminal decision's `[queue_at, time)` for
+caller wait only. PC tickets never enter the local totals. No files are
+fetched from the host.
+
+If an attempt lacks reliable endpoints, the report counts the whole step
+under "unknown bounds" and excludes it from the union. This includes
+ambiguous PC decisions and older `host_waits` estimated from transport
+launch. Zero linked steps means no caller measurement is available.
 See [the placement study](docs/admission-pc-share.md#whose-laptop-wait-was-it)
 for the groups and the limits of follower attribution.
 
@@ -2461,13 +2485,19 @@ without matching timestamps or process IDs.
 - In `stats.jsonl` the task key marks its first local ticket, including
   a gate that first queues inside a nested task. The local `step` with the
   same key supplies `here`. Later gate steps cannot change the attribution.
-  Each host step records `host`, its attempt key and the caller's
-  `host_waits` intervals. When available, `control` records `ready`, the
+  Each host step records `host` and its attempt key.
+  When available, `control` records `ready`, the
   attempted `answer` (GO or CANCEL) and any `write_failed`.
   `worker_status` preserves the validated `reason`, `stage`, `queue_wait_ms`,
-  `started` and `exit`. GO alone cannot confirm a start. These observations
-  belong to the coordinator. The worker's independent machine journal is
-  outside this report.
+  `started` and `exit`. Optional RFC3339 timestamps `queue_at` and `queue_end`
+  give the measured interval copied to `host_waits`. Duration alone is
+  insufficient for the caller union. GO alone cannot confirm a start.
+- The coordinator passes `GRAFT_PLACEMENT=<step_id>:<attempt>` to the
+  worker and in the payload's leading `env` arguments. On the PC the outer
+  heavy exec can read this key from its environment or from the staged
+  command prefix in `$J/cmd` before the payload starts. The key only labels
+  the admission. Missing or unsupported metadata leaves the journals
+  unlinked and does not affect placement or admission.
 - `remote-broken.jsonl` includes the key on the failure record, including
   retries whose launcher failed before a process step could be recorded.
 

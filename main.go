@@ -777,12 +777,16 @@ func statsCmd(a *app.App, args []string) error {
 	value := fs.String("value", "", "print one timing: wall-p50, wall-p95 or wait-p95")
 	minRuns := fs.Int("min-runs", 3, "minimum runs for --value")
 	failures := fs.Bool("failures", false, "show recent failed tasks and steps with their captured reason")
+	pcAdmissions := fs.String("pc-admissions", "", "copy of the PC admissions journal for --admissions")
 	admissions := fs.Bool("admissions", false, "report this machine's heavy queue and caller waits across all projects")
 	refused := fs.Bool("refused", false, "show the raw git commits the hook refused: when, where, which session")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
 	a.ReadOnlyStats = *admissions
+	if *pcAdmissions != "" && !*admissions {
+		return fmt.Errorf("%w: --pc-admissions requires --admissions", errUsage)
+	}
 	start, end, err := parseStatsWindow(*since, *until, visitedStatsFlags(fs).until)
 	if err != nil {
 		return err
@@ -791,7 +795,7 @@ func statsCmd(a *app.App, args []string) error {
 		var conflict string
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "admissions", "since", "until", "all":
+			case "admissions", "pc-admissions", "since", "until", "all":
 			default:
 				conflict = f.Name
 			}
@@ -799,7 +803,7 @@ func statsCmd(a *app.App, args []string) error {
 		if conflict != "" {
 			return fmt.Errorf("%w: --admissions cannot be combined with --%s", errUsage, conflict)
 		}
-		return a.Stats(app.StatsOptions{Since: start, Until: end, Admissions: true})
+		return a.Stats(app.StatsOptions{Since: start, Until: end, Admissions: true, PCAdmissions: *pcAdmissions})
 	}
 	if err := validateStatsFlags(fs, *by, *project, *all, *task, *in, *tests, *maxLoad, *value, *minRuns, *failures, *refused); err != nil {
 		return err

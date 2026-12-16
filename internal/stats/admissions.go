@@ -31,7 +31,9 @@ func (t *AdmissionTotals) add(v AdmissionTotals) {
 type AdmissionReport struct {
 	Admitted, Withdrawn, Refused     AdmissionTotals
 	Groups                           map[string]AdmissionTotals
-	CallerWait, Displacement         time.Duration
+	CallerWait                       time.Duration
+	Replay                           QueueReplay
+	UnknownBounds                    int
 	CallerSteps, Unlinked, Malformed int
 }
 
@@ -97,15 +99,16 @@ type placementStep struct {
 	Host         string         `json:"host"`
 	Control      *WorkerControl `json:"control"`
 	WorkerStatus *WorkerStatus  `json:"worker_status"`
-	HostWaits    []WaitSpan     `json:"host_waits"`
+	pcWait       *WaitSpan
 }
 
 type placementTrace struct {
-	steps     map[int]*placementStep
-	broken    map[int]string
-	gate      bool
-	ambiguous bool
-	tickets   map[int]bool
+	steps         map[int]*placementStep
+	broken        map[int]string
+	gate          bool
+	ambiguous     bool
+	missingBounds bool
+	tickets       map[int]bool
 }
 
 type traces map[string]*placementTrace
@@ -231,6 +234,12 @@ func localGroup(here, kind string) string {
 // attempt can be in any retained rotation and its step can finish after
 // until. Old lines without a placement key cannot supply links.
 func LoadAdmissions(path string, since, until time.Time) (AdmissionReport, error) {
+	return LoadAdmissionsWithPC(path, "", since, until)
+}
+
+// LoadAdmissionsWithPC also accepts an optional copy of the PC admission
+// journal for worker versions reporting only a duration.
+func LoadAdmissionsWithPC(path, pcPath string, since, until time.Time) (AdmissionReport, error) {
 	var report AdmissionReport
 	var decisions []admission
 	ts := make(traces)
@@ -290,6 +299,11 @@ func LoadAdmissions(path string, since, until time.Time) (AdmissionReport, error
 	if err != nil {
 		return report, err
 	}
+	if pcPath != "" {
+		if err := report.loadPC(pcPath, ts); err != nil {
+			return report, err
+		}
+	}
 	report.summarize(decisions, ts, since, until)
 	return report, nil
 }
@@ -342,31 +356,32 @@ func (r *AdmissionReport) summarize(decisions []admission, ts traces, since, unt
 			r.Refused.add(v)
 		}
 		if a.Verdict != "withdrawn" {
-			h := a.head()
-			if !h.refused || h.end.Sub(h.entry)-v.Queue >= 10*time.Millisecond {
-				heads = append(heads, h)
-			}
+			heads = append(heads, a.head())
 		}
-		if !t.linked(a) || v.Wait > 0 && len(a.Spans) == 0 {
+		if !t.linked(a) {
 			r.Unlinked++
 			continue
+		}
+		if v.Wait > 0 && len(a.Spans) == 0 {
+			t.missingBounds = true
+			r.Unlinked++
 		}
 		callers[t] = append(callers[t], a.Spans...)
 	}
 	r.attributeFollowers(queue)
-	r.Displacement = replayQueue(heads, time.Time{})
+	r.Replay = replayQueue(heads, time.Time{})
 	for _, t := range ts {
 		spans, selected := callers[t]
 		if !selected && !t.withoutTicket(since, until) {
 			continue
 		}
-		for _, s := range t.steps {
-			spans = append(spans, s.HostWaits...)
+		wait, known := t.callerWait(spans)
+		if !known {
+			r.UnknownBounds++
+			continue
 		}
-		use := Usage{WaitSpans: spans}
-		use.UnionWaits()
 		r.CallerSteps++
-		r.CallerWait += use.Wait
+		r.CallerWait += wait
 	}
 }
 

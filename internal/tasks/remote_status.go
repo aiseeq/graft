@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -129,7 +130,15 @@ func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, stepSt
 		return
 	}
 	s := result.status
-	if s.QueueWaitMS > 0 {
+	if span, known := s.QueueInterval(); known {
+		// Replace the stderr estimate for this worker, preserving child waits.
+		use.WaitSpans = slices.DeleteFunc(use.WaitSpans, func(w stats.WaitSpan) bool {
+			return w.Why == WhyHost && w.Start.Equal(stepStart)
+		})
+		use.WaitSpans = append(use.WaitSpans, span)
+		use.UnionWaits()
+	} else if s.QueueWaitMS > 0 {
+		// Legacy task cost only. Placement records never export this estimate.
 		d := time.Duration(s.QueueWaitMS) * time.Millisecond
 		use.Wait += d
 		if use.WaitWhy == nil {
