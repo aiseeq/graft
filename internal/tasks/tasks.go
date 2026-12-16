@@ -265,6 +265,7 @@ type Runner struct {
 	remoteDown                 string
 	remoteHeavy                *config.RemoteHeavy
 	remoteLoadWarned           bool
+	goFlagsWarned              bool
 	userRemote                 bool
 	remoteBrokenReason         string
 	remoteStatusBlocksFallback bool
@@ -1702,6 +1703,16 @@ func stepExit(err error) int {
 		return 0
 	}
 	return 1
+}
+
+// warnGoFlags reports once a run an inherited GOFLAGS graft could not
+// parse to drop its -p.
+func (r *Runner) warnGoFlags(err error) {
+	if r.goFlagsWarned {
+		return
+	}
+	r.goFlagsWarned = true
+	fmt.Fprintf(r.Stderr, "graft: inherited GOFLAGS not parsed, passed as is with its -p: %v\n", err)
 }
 
 // warnRemoteLoad reports the first failed remote load command in this run.
@@ -5991,9 +6002,12 @@ func (r *Runner) stepGoFlags(own []string, t *config.Task, threaded bool) (strin
 		return "", err
 	}
 	if threaded {
-		user, err = withoutGoP(user)
-		if err != nil {
-			return "", fmt.Errorf("parsing inherited GOFLAGS: %w", err)
+		// A GOFLAGS go cannot parse fails go commands by itself; the
+		// step may run no go at all, so it is passed on as is.
+		if kept, err := withoutGoP(user); err != nil {
+			r.warnGoFlags(err)
+		} else {
+			user = kept
 		}
 	}
 	if !threaded || strings.TrimSpace(task) != "" {

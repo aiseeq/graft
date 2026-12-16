@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,5 +141,26 @@ func TestInheritedGOFLAGS(t *testing.T) {
 	}
 	if _, err := withoutGoP(`"-p=1`); err == nil {
 		t.Error("accepted unterminated quote in GOFLAGS")
+	}
+}
+
+// An inherited GOFLAGS go cannot parse does not stop a heavy step that may
+// run no go: it is passed on as is, with one warning a run.
+func TestHeavyEnvUnparsedGoFlags(t *testing.T) {
+	const bad = `"-p=1 -race`
+	base := append(goEnvBase(t, ""), "GOFLAGS="+bad)
+	var stderr bytes.Buffer
+	r := &Runner{base: slices.Clone(base), Stderr: &stderr}
+	for range 2 {
+		env, err := r.heavyEnv(slices.Clone(base), nil, &config.Task{Heavy: true}, "4")
+		if err != nil {
+			t.Fatalf("heavy step with unparsed GOFLAGS: %v", err)
+		}
+		if got, _ := lookupEnv(env, goFlagsEnv); got != bad {
+			t.Errorf("GOFLAGS = %q, want %q as is", got, bad)
+		}
+	}
+	if n := strings.Count(stderr.String(), "inherited GOFLAGS not parsed"); n != 1 {
+		t.Errorf("warnings = %d, want 1:\n%s", n, stderr.String())
 	}
 }
