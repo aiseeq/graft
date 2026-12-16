@@ -34,6 +34,35 @@ func remoteRepo(t *testing.T, threads int, tasks string) (f *fixture, state stri
 	return f, state
 }
 
+// Inspect the environment after the transport's env commands have run.
+// Only the host launcher sees this PATH. The probe restores it before
+// executing the original program with all of its arguments.
+func observeRemotePayload(t *testing.T, state, program string) string {
+	t.Helper()
+	run := filepath.Join(state, "run.sh")
+	writeFile(t, run, `unset GRAFT_HEAVY GRAFT_HEAVY_BY GRAFT_HEAVY_ORIGIN
+export PATH="${0%/*}/probe:$PATH"
+`+readFile(t, run))
+	bin := filepath.Join(state, "probe")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const probe = `#!/bin/sh
+export PATH="${PATH#*:}"
+if [ "$GRAFT_HEAVY" != local ] || [ -z "$GRAFT_HEAVY_BY" ] || [ "$GRAFT_HEAVY_BY" != "$GRAFT_RUN_ID" ] ||
+   [ "$GRAFT_HEAVY_ORIGIN" != host ] || [ -n "${GRAFT_PLACEMENT+x}" ]; then
+    echo "bad host markers: heavy=$GRAFT_HEAVY by=$GRAFT_HEAVY_BY run=$GRAFT_RUN_ID origin=$GRAFT_HEAVY_ORIGIN placement=${GRAFT_PLACEMENT+set}" >&2
+    exit 91
+fi
+printf '%s\n' "MODE=$MODE GOFLAGS=$GOFLAGS GRAFT_THREADS=$GRAFT_THREADS GOMAXPROCS=$GOMAXPROCS ${0##*/} $*" >> "${0%/*}/payload"
+exec "${0##*/}" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, program), []byte(probe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(bin, "payload")
+}
+
 func remoteLoadRepo(t *testing.T, tasks string, load []string) (*fixture, string) {
 	t.Helper()
 	f, state := remoteRepo(t, 8, tasks)
@@ -268,6 +297,7 @@ const remoteTasks = `  build:
 // stats name the host.
 func TestHeavyTaskRunsOnRemoteHost(t *testing.T) {
 	f, state := remoteRepo(t, 8, remoteTasks)
+	payload := observeRemotePayload(t, state, "sh")
 	f.env = append(f.env, "GOFLAGS=-p=3")
 	out := f.mustGraft("build")
 	if !strings.Contains(out, "graft: build: heavy, on pc\n") {
@@ -278,9 +308,9 @@ func TestHeavyTaskRunsOnRemoteHost(t *testing.T) {
 	if got := f.read("out"); got != "threads=8 env=8 heavy=local mode=fast\n" {
 		t.Errorf("the step on the host: %q", got)
 	}
-	calls := readFile(t, filepath.Join(state, "calls"))
-	if want := "env GRAFT_HEAVY=local GRAFT_HEAVY_BY="; !strings.HasPrefix(calls, want) || !strings.Contains(calls, " MODE=fast GOFLAGS=-p=3 GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host sh -c echo threads=8") {
-		t.Errorf("run got %q, want it to start %q", calls, want)
+	const want = "MODE=fast GOFLAGS=-p=3 GRAFT_THREADS=8 GOMAXPROCS=8 sh -c echo threads=8 env=$GRAFT_THREADS heavy=$GRAFT_HEAVY mode=$MODE >> out\n"
+	if got := readFile(t, payload); got != want {
+		t.Errorf("host payload %q, want %q", got, want)
 	}
 	hosts := map[string]string{}
 	for _, l := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {
@@ -530,12 +560,14 @@ func TestRemoteCmdHostOriginCannotBeOverriddenByTaskEnv(t *testing.T) {
     run: ['go test -json {args} ./...']
 `)
 	calm(t, state)
+	writeFile(t, filepath.Join(state, "calls"), "")
 	writeFile(t, filepath.Join(state, "run.sh"), `#!/bin/sh
 n=$(wc -l < '`+filepath.Join(state, "calls")+`' 2>/dev/null || echo 0)
 [ "$n" = 0 ] || { echo recursive-forward >> '`+filepath.Join(state, "calls")+`'; exit 90; }
 echo "$*" >> '`+filepath.Join(state, "calls")+`'
 exec "$@"
 `)
+	payload := observeRemotePayload(t, state, "sh")
 	fakeBin := t.TempDir()
 	fakeGo := "#!/bin/sh\n[ \"$1\" = env ] && { if [ \"$2\" = -json ]; then printf '{\"GOFLAGS\":\"%s\",\"GOROOT\":\"/fake/goroot\"}\\n' \"$GOFLAGS\"; else printf '%s\\n' \"$GOFLAGS\"; fi; exit 0; }\n" +
 		`echo '{"Action":"run","Package":"projectA/pkg","Test":"TestReal"}'` + "\n" +
@@ -550,8 +582,11 @@ exec "$@"
 		t.Fatalf("build failed (%d):\n%s", code, out)
 	}
 	calls, err := os.ReadFile(filepath.Join(state, "calls"))
-	if err != nil || strings.Contains(string(calls), "recursive-forward") || strings.Count(string(calls), "env ") != 1 {
+	if err != nil || strings.Contains(string(calls), "recursive-forward") || strings.Count(string(calls), "\n") != 1 {
 		t.Errorf("host forwarded nested graft: calls=%q err=%v\n%s", calls, err, out)
+	}
+	if got := readFile(t, payload); !strings.HasSuffix(got, " sh -c "+graftBin+" test\n") {
+		t.Errorf("unexpected host payload %q", got)
 	}
 	var nestedLocal bool
 	for _, line := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {

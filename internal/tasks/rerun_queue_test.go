@@ -5,6 +5,7 @@ package tasks
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -190,15 +191,42 @@ printf '%s\n' '{"Action":"pass","Package":"projectA","Test":"TestX"}' '{"Action"
 	if err := <-done; err != nil {
 		t.Fatalf("first run: %v: %s", err, local.String())
 	}
-	if rec, ok := first.Stats.LastTask("e2e"); !ok || !rec.Rerun || !rec.RerunPriority || rec.Host != "" {
+	rec, ok := first.Stats.LastTask("e2e")
+	if !ok || !rec.Rerun || !rec.RerunPriority || rec.Host != "" || rec.StepID == "" || rec.Attempt != 1 {
 		t.Fatalf("first rerun: %+v", rec)
 	}
+	checkRerunAdmission(t, rec.Placement)
 	if rec, ok := second.Stats.LastTask("e2e"); !ok || !rec.Rerun || rec.RerunPriority || rec.Host != "pc" {
 		t.Fatalf("second rerun: %+v", rec)
 	}
 	if got, err := os.ReadFile(filepath.Join(p.root, ".git/placements")); err != nil || string(got) != "pc\nhere\n" {
 		t.Fatalf("placements: %q, %v", got, err)
 	}
+}
+
+// The priority rerun and its placement must survive on the same decision.
+func checkRerunAdmission(t *testing.T, want stats.Placement) {
+	t.Helper()
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := readTestFile(t, filepath.Join(filepath.Dir(path), "admissions.jsonl"))
+	for line := range strings.Lines(log) {
+		var row struct {
+			stats.Placement
+			Verdict  string `json:"verdict"`
+			Rerun    bool   `json:"rerun"`
+			Priority bool   `json:"priority"`
+		}
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		if row.Placement == want && row.Verdict == "admitted" && row.Rerun && row.Priority {
+			return
+		}
+	}
+	t.Fatalf("missing priority rerun admission for %+v in %s", want, log)
 }
 
 func rerunMachine(t *testing.T, entered chan<- struct{}, finish <-chan struct{}) {

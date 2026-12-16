@@ -115,6 +115,7 @@ func TestBusyGateWithoutEligibleStepsWaitsWhole(t *testing.T) {
 // as the environment has it.
 func TestBusyGateStepsGetTheirThreads(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
+	payload := observeRemotePayload(t, state, "go")
 	f.write(".graft.yaml", strings.Replace(splitGateConfig, "gate:\n",
 		"go_fmt: {enabled: false, reason: the test has no go files to format}\ngate:\n  - [sh, -c, 'echo first procs=$GOMAXPROCS flags=$GOFLAGS threads=$GRAFT_THREADS >> out']\n", 1))
 	seedGatePlacementCosts(t, f, state, map[string][]float64{
@@ -124,13 +125,10 @@ func TestBusyGateStepsGetTheirThreads(t *testing.T) {
 	f.env = append(f.env, "GOMAXPROCS=1", "GOFLAGS=-p=1")
 	loaded(t, state)
 	out := runUntilMachineWait(t, f, state, "gate")
-	calls := callsOf(t, state)
-	if !strings.Contains(calls, "env GRAFT_HEAVY=local GRAFT_HEAVY_BY=") {
-		t.Errorf("remote command missing heavy source marker: %q", calls)
-	}
+	calls := readFile(t, payload)
 	for _, want := range []string{
-		"GOFLAGS=-p=1 GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host go vet ./...",
-		"GOFLAGS=-p=1 GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host go test -count=1 ./...",
+		"GOFLAGS=-p=1 GRAFT_THREADS=8 GOMAXPROCS=8 go vet ./...",
+		"GOFLAGS=-p=1 GRAFT_THREADS=8 GOMAXPROCS=8 go test -count=1 ./...",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("run got %q, want %q\n%s", calls, want, out)
