@@ -1260,14 +1260,11 @@ func (a *App) releaseNotes(ctx context.Context, r *deployRun) notesUnset {
 		return skipAll("release notes skipped: whose items are whose is unknown: %v", err)
 	}
 	mover := &noteMover{app: a, client: client, conf: r.target.ReleaseNotes, me: me, target: r.name, glint: r.glint, standing: notes.SkipKeys}
-	delivery, deliveryErr := deliveredKeysAt(r, r.head, r.withheld)
-	if deliveryErr != nil {
-		a.warn("checking delivered work: %v", deliveryErr)
-		delivery = map[string]bool{}
-	}
 	sub := &subtaskRun{mover: mover, notes: notes, me: me, reached: map[string]string{}, run: r,
 		targetHead: func(context.Context) (string, error) { return r.head, nil },
-		parents:    a.heldParents(r, func(context.Context) (string, []string, error) { return r.head, r.withheld, nil }), delivery: delivery}
+		parents:    a.heldParents(r, func(context.Context) (string, []string, error) { return r.head, r.withheld, nil }),
+		delivery:   deliveryAt(r, r.head, r.withheld),
+	}
 	items := &noteItems{app: a, run: r, client: client, me: me, text: text, fix: fix, mover: mover, sub: sub, heldParents: map[string]bool{}}
 	for _, h := range held {
 		if h.parent {
@@ -1732,15 +1729,25 @@ type subtaskRun struct {
 	// parents judges a parent the sweep held as the sweep does, nil
 	// without release_notes.sweep: the transition it goes on by, nil for
 	// none, or the line why it stays.
-	parents func(context.Context, jira.Issue) (*config.NoteTransition, string, error)
-	// delivery classifies the target's deployed history once. A held item may
-	// be retried only while its work is still present on the target.
-	delivery map[string]bool
+	parents  func(context.Context, jira.Issue) (*config.NoteTransition, string, error)
+	delivery *targetDelivery
 }
 
 // follow moves the subtasks of the delivered items that are in a status a
 // transition leads to.
 func (s *subtaskRun) follow(ctx context.Context) {
+	if s.delivery != nil {
+		var keys []string
+		for _, issue := range s.delivered {
+			if s.mover.conf.Leading(s.reached[issue.Key]) != nil {
+				keys = append(keys, issue.Subtasks...)
+			}
+		}
+		if err := s.delivery.check(keys); err != nil {
+			s.mover.app.warn("%s not moved after their parents: %v", strings.Join(keys, ", "), err)
+			return
+		}
+	}
 	seen := map[string]bool{}
 	for i := range s.delivered {
 		issue := &s.delivered[i]
@@ -1785,7 +1792,7 @@ func (s *subtaskRun) move(ctx context.Context, key, parent string, t *config.Not
 	if !yours {
 		return
 	}
-	if _, classified := s.delivery[key]; s.run != nil && s.delivery != nil && classified && !s.delivery[key] {
+	if s.delivery != nil && s.delivery.state[key] != noWork && s.delivery.state[key] != workPresent {
 		app.printf("%s stays %s after its parent %s: its work is not on %s", key, issue.Status, parent, s.mover.target)
 		return
 	}
@@ -4276,99 +4283,21 @@ func deliveredKeys(r *deployRun) (keys, reverted, quiet []string, err error) {
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	isUndone, err := undoneBy(r.repo, commits)
-	if err != nil {
+	state := map[string]deliveryState{}
+	if err := classifyDelivery(r, commits, state); err != nil {
 		return nil, nil, nil, err
 	}
-	keyRe := projectKeyRe(r.cfg)
-	// merged are the keys merge commits name: a merge brings what its
-	// branch's commits do, so the commits naming the key decide, and when
-	// none does, whether the merge brings any change.
-	type mergedKey struct {
-		key     string
-		changes bool
-	}
-	var merged []mergedKey
-	for _, c := range commits {
-		if slices.Contains(r.withheld, c.sha) || withholds(c.body, r.withheld) {
-			continue
-		}
-		named := itemKeys(keyRe, r.target.ApprovedRelease, c)
-		switch {
-		case isUndone(c):
-			reverted = append(reverted, named...)
-		case c.merge:
-			changes, err := mergeChanges(r, c, isUndone)
-			if err != nil {
-				return nil, nil, nil, err
-			}
-			for _, k := range named {
-				merged = append(merged, mergedKey{k, changes})
-			}
-		case isQuiet(c):
-			quiet = append(quiet, named...)
-		default:
-			keys = append(keys, named...)
+	for _, key := range slices.Sorted(maps.Keys(state)) {
+		switch state[key] {
+		case workPresent:
+			keys = append(keys, key)
+		case workReverted:
+			reverted = append(reverted, key)
+		case workQuiet:
+			quiet = append(quiet, key)
 		}
 	}
-	for _, m := range merged {
-		switch {
-		case slices.Contains(keys, m.key) || slices.Contains(quiet, m.key) || slices.Contains(reverted, m.key):
-		case m.changes:
-			keys = append(keys, m.key)
-		default:
-			quiet = append(quiet, m.key)
-		}
-	}
-	keys = uniqueSorted(keys)
-	reverted = slices.DeleteFunc(uniqueSorted(reverted), func(k string) bool { return slices.Contains(keys, k) })
-	quiet = slices.DeleteFunc(uniqueSorted(quiet), func(k string) bool { return slices.Contains(keys, k) || slices.Contains(reverted, k) })
 	return keys, reverted, quiet, nil
-}
-
-// deliveredKeysAt classifies the complete deployed history with the same
-// revert and withheld rules used for the current release. This is used when
-// retrying old holds and when following a parent's deployed work.
-func deliveredKeysAt(r *deployRun, head string, withheld []string) (map[string]bool, error) {
-	if head == "" {
-		return map[string]bool{}, nil
-	}
-	copy := *r
-	copy.prev = ""
-	copy.head = head
-	copy.withheld = slices.Clone(withheld)
-	copy.released = nil
-	keys, reverted, quiet, err := deliveredKeys(&copy)
-	if err != nil {
-		return nil, err
-	}
-	// Keep classified-but-not-delivered keys distinguishable from keys that
-	// have no keyed work at all. Empty subtasks may still follow their parent;
-	// reverted, quiet, or withheld work must not.
-	delivered := make(map[string]bool, len(keys)+len(reverted)+len(quiet))
-	for _, key := range keys {
-		delivered[key] = true
-	}
-	for _, key := range reverted {
-		delivered[key] = false
-	}
-	for _, key := range quiet {
-		delivered[key] = false
-	}
-	commits, err := logCommits(r.repo, head)
-	if err != nil {
-		return nil, err
-	}
-	for _, c := range commits {
-		if slices.Contains(withheld, c.sha) || withholds(c.body, withheld) {
-			for _, key := range itemKeys(projectKeyRe(r.cfg), r.target.ApprovedRelease, c) {
-				if _, classified := delivered[key]; !classified {
-					delivered[key] = false
-				}
-			}
-		}
-	}
-	return delivered, nil
 }
 
 // goingOut lists the commits of prev..head and those withheld from an
@@ -4391,35 +4320,16 @@ func goingOut(r *deployRun) ([]deliveredCommit, error) {
 		}
 		commits = append(commits, c)
 	}
-	return commits, nil
-}
-
-// undoneBy tells which commits take work out: a revert, and the commits a
-// revert among commits reverts.
-func undoneBy(repo *gitx.Repo, commits []deliveredCommit) (func(deliveredCommit) bool, error) {
-	var undone []string
-	takingWork := map[string]bool{}
-	for _, c := range commits {
-		takesWork, err := isWorkRemovingRevert(repo, c, commits, unknownRevertTargetIsError)
-		if err != nil {
-			return nil, err
-		}
-		if !takesWork {
-			continue
-		}
-		takingWork[c.sha] = true
-		for _, m := range revertsRe.FindAllStringSubmatch(c.body, -1) {
-			undone = append(undone, m[1])
-		}
-	}
-	return func(c deliveredCommit) bool {
-		return takingWork[c.sha] || slices.ContainsFunc(undone, func(p string) bool { return strings.HasPrefix(c.sha, p) })
-	}, nil
+	return withRevertTargets(r.repo, commits)
 }
 
 // mergeChanges tells whether a merge brings a commit the target has not run
 // that changes it: neither of the quietTypes nor one taking work out.
 func mergeChanges(r *deployRun, merge deliveredCommit, isUndone func(deliveredCommit) bool) (bool, error) {
+	same, err := mergeTreesEqual(r.repo, merge.sha+"^1", merge.sha)
+	if err != nil || same {
+		return false, err
+	}
 	args := []string{"--no-merges", merge.sha + "^1.." + merge.sha}
 	if r.prev != "" {
 		args = append(args, "^"+r.prev)

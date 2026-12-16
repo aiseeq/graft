@@ -506,7 +506,7 @@ func (j *fakeJira) versionsAPI(w http.ResponseWriter, r *http.Request) bool {
 		case strings.HasPrefix(jql, "parent in ("):
 			parents := keysIn(strings.TrimPrefix(jql, "parent in "))
 			for key, parent := range j.parents {
-				if slices.Contains(parents, parent) && slices.Contains(statusValues, j.statuses[key]) {
+				if (slices.Contains(parents, parent) || slices.Contains(parents, strconv.Quote(parent))) && (len(statusValues) == 0 || slices.Contains(statusValues, j.statuses[key])) {
 					selected[key] = true
 				}
 			}

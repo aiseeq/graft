@@ -31,15 +31,19 @@ func TestDeployHandoverNamedDeployedItem(t *testing.T) {
 	})
 
 	t.Run("merge and revert messages do not prove work", func(t *testing.T) {
-		for _, kind := range []string{"merge", "revert"} {
+		for _, kind := range []string{"merge", "docs merge", "revert"} {
 			t.Run(kind, func(t *testing.T) {
 				d := newDeployFixture(t, deployConfig)
 				d.env = append(d.env, "XDG_CACHE_HOME="+t.TempDir())
 				head := d.git("rev-parse", "HEAD")
 				tree := d.git("rev-parse", "HEAD^{tree}")
 				var deployed string
-				if kind == "merge" {
-					side := d.git("commit-tree", tree, "-p", head, "-m", "docs: unrelated side")
+				if kind != "revert" {
+					subject := "feat: unrelated side"
+					if kind == "docs merge" {
+						subject = "docs: unrelated side"
+					}
+					side := d.git("commit-tree", tree, "-p", head, "-m", subject)
 					deployed = d.git("commit-tree", tree, "-p", head, "-p", side, "-m", "Merge PROJ-80")
 				} else {
 					deployed = d.git("commit-tree", tree, "-p", head, "-m", "revert: PROJ-80 remove change")

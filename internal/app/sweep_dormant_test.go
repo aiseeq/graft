@@ -219,7 +219,7 @@ func TestHeldItemWithoutDeliveredWorkIsNotRetried(t *testing.T) {
 	var output bytes.Buffer
 	app := &App{Stdout: &output, Stderr: &output}
 	mover := &noteMover{app: app, client: jira.New(jira.Credentials{BaseURL: server.URL}), conf: &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"In Progress"}, To: "Testing"}}}, me: "owner", glint: &glintCheck{}}
-	sub := &subtaskRun{mover: mover, reached: map[string]string{}, delivery: map[string]bool{}}
+	sub := &subtaskRun{mover: mover, reached: map[string]string{}, delivery: deliveryAt(&deployRun{}, "", nil)}
 	if unread := app.retryHeld(context.Background(), sub, []heldItem{{key: "PROJ-123"}}, nil); len(unread) != 0 {
 		t.Fatalf("undelivered held item remained held: %v", unread)
 	}

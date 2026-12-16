@@ -3410,9 +3410,14 @@ remove the dormant entry once the feature is enabled and checked.
    and assignee, the deploy prints `graft: KEY: NOT MOVED to Testing: …`
    and goes on with its exit status unchanged, and the item waits: the next
    deploy to the target, or `graft deploy handover <target> [KEY...]` once the
-   comment is written, moves it; named keys must have a work commit in the
-   deployed history; for handover, a deployed subtask commit counts for its
-   parent. An item that has left `from` by hand
+   comment is written, checks that its work is still on the target before
+   moving it. A named item needs a delivered work commit. A deployed
+   subtask commit counts for a parent without a commit of its own.
+   A revert takes work out and reverting the revert restores it, even
+   when only the original commit's body carries the key. Work listed in
+   `.withheld` stays out. If Git cannot verify delivery, graft reports
+   why, keeps the item held and skips the affected subtask moves.
+   An item that has left `from` by hand
    waits no more. `graft deploy handover` fails while any item still waits.
    With `glint` (a severity: `low`, `medium`, `high`, `critical`) no item
    moves by the transitions while `glint check . -s <severity> -o json`
@@ -3455,13 +3460,16 @@ remove the dormant entry once the feature is enabled and checked.
    ci: they change nothing the target runs, so the item is not delivered
    (no note, fix version or move). A merge commit delivers what the commits
    it brings do: an item the deploy's other commits name goes by them, and
-   one only the merge's message names is delivered when the merge brings a
-   commit of another type. A failed comment or move is printed
+   one only the merge's message names is delivered when the merge changes
+   the tree relative to its first parent and brings a commit of another
+   type. A failed comment or move is printed
    as a warning and does not change the exit status.
    With `subtasks: true` (it needs `transitions`), subtasks follow their
    parent: when a delivered item is in, or has just reached, the `to` of a
    transition, its subtasks in that transition's `from` move there by it,
-   `assign` included. A subtask with commits of its own on remote branches
+   `assign` included. A subtask with no commits can follow its parent.
+   A subtask whose only work was reverted or withheld stays in place.
+   A subtask with commits of its own on remote branches
    (its key in their message, or an `approved_release.attribute` to it, which
    overrides the message) follows only when each is on the target, by hash
    or by content; otherwise it stays and names them: `PROJ-12 stays In

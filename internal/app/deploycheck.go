@@ -295,12 +295,7 @@ func (a *App) previewNotes(ctx context.Context, r *deployRun) {
 	for _, key := range keys {
 		a.previewNoteKey(ctx, r, m, key)
 	}
-	delivery, deliveryErr := deliveredKeysAt(r, r.head, r.withheld)
-	if deliveryErr != nil {
-		a.printf("- held items not checked: %v", deliveryErr)
-		return
-	}
-	a.retryHeld(ctx, &subtaskRun{mover: m, reached: map[string]string{}, delivery: delivery}, held, keys)
+	a.retryHeld(ctx, &subtaskRun{mover: m, reached: map[string]string{}, delivery: deliveryAt(r, r.head, r.withheld)}, held, keys)
 }
 
 func (a *App) previewNoteKey(ctx context.Context, r *deployRun, m *noteMover, key string) {

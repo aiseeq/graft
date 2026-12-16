@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,6 +73,17 @@ func (a *App) retryHeld(ctx context.Context, sub *subtaskRun, held []heldItem, d
 }
 
 func (a *App) retryHeldNamed(ctx context.Context, sub *subtaskRun, held []heldItem, done []string, named map[string]bool) []heldItem {
+	if sub.delivery != nil {
+		var keys []string
+		for _, h := range held {
+			if !h.parent && !named[h.key] && !slices.Contains(done, h.key) && !isSkipKey(sub.mover.standing, h.key) {
+				keys = append(keys, h.key)
+			}
+		}
+		if err := sub.delivery.check(keys); err != nil {
+			a.warn("%s still held: %v", strings.Join(keys, ", "), err)
+		}
+	}
 	var unread []heldItem
 	for _, h := range held {
 		unread = append(unread, a.retryHeldItem(ctx, sub, h, done, named)...)
@@ -97,9 +109,16 @@ func (a *App) retryHeldItem(ctx context.Context, sub *subtaskRun, h heldItem, do
 		a.warn("%s is still held: %v", h.key, err)
 		return []heldItem{h}
 	}
-	if sub.delivery != nil && !sub.delivery[h.key] && !h.parent {
-		a.printf("%s is held no more: its work is not on %s", h.key, m.target)
-		return nil
+	// Named items were already checked, including a parent's evidence
+	// from its children. Sweep parents have their own stricter check.
+	if sub.delivery != nil && !named[h.key] && !h.parent {
+		if sub.delivery.err != nil {
+			return []heldItem{h}
+		}
+		if sub.delivery.state[h.key] != workPresent {
+			a.printf("%s is held no more: its work is not on %s", h.key, m.target)
+			return nil
+		}
 	}
 	if h.parent {
 		return a.retryHeldParent(ctx, sub, h, issue, named[h.key])
@@ -209,8 +228,17 @@ func (a *App) handoverMoves(ctx context.Context, r *deployRun, target string, ke
 		a.printf("no item of %s is held", target)
 		return nil
 	}
+	deployed, err := deployedHead(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the deployed commit of %s: %w", target, err)
+	}
+	withheld, err := r.readWithheld(ctx)
+	if err != nil {
+		return fmt.Errorf("reading withheld work of %s: %w", target, err)
+	}
+	delivery := deliveryAt(r, deployed, withheld)
 	if len(keys) > 0 {
-		held, err = namedHandoverItems(ctx, r, target, keys, deployedHead, held)
+		held, err = namedHandoverItems(ctx, delivery, target, keys, held)
 		if err != nil {
 			return err
 		}
@@ -224,20 +252,15 @@ func (a *App) handoverMoves(ctx context.Context, r *deployRun, target string, ke
 		return err
 	}
 	mover := &noteMover{app: a, client: client, conf: n, me: me, target: r.name, glint: r.glint, standing: r.cfg.ReleaseNotes.Jira.SkipKeys}
-	deployed, err := deployedHead(ctx)
-	if err != nil {
-		return fmt.Errorf("reading the deployed commit of %s: %w", target, err)
-	}
-	withheld, err := r.readWithheld(ctx)
-	if err != nil {
-		return fmt.Errorf("reading withheld work of %s: %w", target, err)
-	}
-	delivery, err := deliveredKeysAt(r, deployed, withheld)
-	if err != nil {
-		return fmt.Errorf("classifying deployed work of %s: %w", target, err)
-	}
 	sub := &subtaskRun{mover: mover, notes: r.cfg.ReleaseNotes.Jira, me: me, reached: map[string]string{}, run: r, targetHead: deployedHead,
-		parents: a.heldParents(r, func(ctx context.Context) (string, []string, error) { return a.sweepHead(ctx, r) }), delivery: delivery}
+		parents: a.heldParents(r, func(ctx context.Context) (string, []string, error) {
+			if deployed == "" {
+				return a.sweepHead(ctx, r)
+			}
+			return deployed, withheld, nil
+		}),
+		delivery: delivery,
+	}
 	named := make(map[string]bool, len(keys))
 	for _, key := range keys {
 		named[key] = true
@@ -276,47 +299,23 @@ func validateHandoverNotes(target string, n *config.TargetNotes, named bool) err
 
 // namedHandoverItems adds requested keys that have work commits in the
 // deployed history, preserving any parent relationship already held.
-func namedHandoverItems(ctx context.Context, r *deployRun, target string, keys []string, deployedHead func(context.Context) (string, error), held []heldItem) ([]heldItem, error) {
-	deployed, err := deployedHead(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("reading the deployed commit of %s: %w", target, err)
-	}
-	keyRe := projectKeyRe(r.cfg)
-	var commits []deliveredCommit
-	if deployed != "" {
-		commits, err = logCommits(r.repo, deployed)
-		if err != nil {
-			return nil, fmt.Errorf("reading commits of deployed %s: %w", target, err)
-		}
-	}
-	withheld, err := r.readWithheld(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("reading withheld work of %s: %w", target, err)
-	}
-	delivery, err := deliveredKeysAt(r, deployed, withheld)
-	if err != nil {
-		return nil, fmt.Errorf("classifying deployed work of %s: %w", target, err)
-	}
-	worked := make(map[string]bool)
-	for _, c := range commits {
-		for _, key := range itemKeys(keyRe, r.target.ApprovedRelease, c) {
-			if delivery[key] {
-				worked[key] = true
-			}
-		}
-	}
+func namedHandoverItems(ctx context.Context, delivery *targetDelivery, target string, keys []string, held []heldItem) ([]heldItem, error) {
+	keyRe := projectKeyRe(delivery.run.cfg)
 	for _, key := range keys {
 		if key == "" || keyRe.FindString(key) != key {
 			return nil, fmt.Errorf("%q is not a work item key for this project's release_notes.jira.project_keys", key)
 		}
 	}
-	parentWorked, err := namedParentWork(ctx, keys, worked)
+	if err := delivery.check(keys); err != nil {
+		return nil, err
+	}
+	parentWorked, err := namedParentWork(ctx, keys, delivery)
 	if err != nil {
 		return nil, fmt.Errorf("reading parents of deployed work items: %w", err)
 	}
 	seen := make(map[string]bool, len(keys))
 	for _, key := range keys {
-		if !worked[key] && !parentWorked[key] {
+		if delivery.state[key] != workPresent && !parentWorked[key] {
 			return nil, fmt.Errorf("%s has no work commit in the deployed history of %s", key, target)
 		}
 		if seen[key] {
@@ -330,15 +329,15 @@ func namedHandoverItems(ctx context.Context, r *deployRun, target string, keys [
 	return held, nil
 }
 
-func namedParentWork(ctx context.Context, keys []string, worked map[string]bool) (map[string]bool, error) {
+func namedParentWork(ctx context.Context, keys []string, delivery *targetDelivery) (map[string]bool, error) {
 	var missing []string
 	for _, key := range keys {
-		if !worked[key] {
+		if delivery.state[key] == noWork {
 			missing = append(missing, key)
 		}
 	}
 	parentWorked := map[string]bool{}
-	if len(missing) == 0 || len(worked) == 0 {
+	if len(missing) == 0 || delivery.run.head == "" {
 		return parentWorked, nil
 	}
 	client, err := jiraClient()
@@ -349,8 +348,11 @@ func namedParentWork(ctx context.Context, keys []string, worked map[string]bool)
 	if err != nil {
 		return nil, err
 	}
+	if err := delivery.check(slices.Collect(maps.Keys(children))); err != nil {
+		return nil, err
+	}
 	for child, parent := range children {
-		if worked[child] {
+		if delivery.state[child] == workPresent {
 			parentWorked[parent] = true
 		}
 	}
