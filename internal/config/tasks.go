@@ -199,6 +199,64 @@ type Rerun struct {
 
 var rerunField = regexp.MustCompile(`\{[a-zA-Z_][a-zA-Z_0-9]*\}`)
 
+// A raw name can match neighbours even when it contains no regexp syntax.
+// Check both flag value and flag=value, including a flag just before {args}.
+func (t *Task) checkRerunSelectors(args []string) error {
+	for i, arg := range args {
+		flag, value, inline := strings.Cut(arg, "=")
+		if t.Tests == TestsPlaywright && strings.HasPrefix(arg, "-g") ||
+			t.Tests == TestsJest && strings.HasPrefix(arg, "-t") {
+			flag, value, inline = arg[:2], strings.TrimPrefix(arg[2:], "="), len(arg) > 2
+		} else if !slices.Contains([]string{"-run", "--run", "-test.run", "--test.run", "--grep", "--testNamePattern", "--test-name-pattern"}, flag) {
+			continue
+		}
+		if !inline && i+1 < len(args) {
+			value = args[i+1]
+		}
+		if value != "{test_re}" {
+			return fmt.Errorf("%s takes a regular expression and requires exactly {test_re}", flag)
+		}
+	}
+	return nil
+}
+
+func (s Step) rerunWords() []string {
+	if s.Shell == "" {
+		return s.Argv
+	}
+	if words, err := SplitCommand(s.Shell); err == nil {
+		return words
+	}
+	// A compound shell step can still have a literal -run {args}.
+	words := strings.Fields(s.Shell)
+	for i, word := range words {
+		words[i] = strings.Trim(word, "'\";")
+	}
+	return words
+}
+
+func (t *Task) checkRerunArgs(args []string) error {
+	if err := t.checkRerunSelectors(args); err != nil {
+		return err
+	}
+	for _, step := range t.Run {
+		words := step.rerunWords()
+		for i, word := range words {
+			if !strings.Contains(word, ArgsPlaceholder) {
+				continue
+			}
+			filled := args
+			if word != ArgsPlaceholder {
+				filled = []string{strings.ReplaceAll(word, ArgsPlaceholder, args[0])}
+			}
+			if err := t.checkRerunSelectors(slices.Concat(words[:i], filled, words[i+1:])); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (c *Config) validateRerun(name string, spec *Rerun) error {
 	where := "tasks." + name
 	target := c.Tasks[spec.Task]
@@ -225,6 +283,9 @@ func (c *Config) validateRerun(name string, spec *Rerun) error {
 	}
 	if !selectsTest {
 		return fmt.Errorf("%s.rerun.args: need {test} or {test_re} to select a test", where)
+	}
+	if err := target.checkRerunArgs(spec.Args); err != nil {
+		return fmt.Errorf("%s.rerun.args: %w", where, err)
 	}
 	return nil
 }

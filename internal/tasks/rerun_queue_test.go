@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -133,6 +135,69 @@ tasks:
 	cancel()
 	if err := <-second; !errors.Is(err, context.Canceled) {
 		t.Fatalf("second didn't wait: %v", err)
+	}
+}
+
+func TestRerunRemoteAlways(t *testing.T) {
+	p := newCheckProject(t, `verify: {full: [e2e]}
+remote_heavy: {host: pc, when: always, up: [true], run: [sh, .git/pc]}
+tasks:
+  e2e:
+    heavy: true
+    tests: go
+    rerun: {task: e2e, args: [-run, '{test_re}', '{package}']}
+    run: [[sh, .git/run, '{args}']]
+`)
+	p.write(".git/pc", "export MACHINE=pc\nexec \"$@\"\n")
+	p.write(".git/run", `echo "${MACHINE:-here}" >> .git/placements
+printf '%s\n' '{"Action":"pass","Package":"projectA","Test":"TestX"}' '{"Action":"pass","Package":"projectA"}'
+`)
+	t.Setenv("MACHINE", "")
+	p.record("e2e", time.Minute, stats.ResultFail, nil, taskcache.Test{"go", "projectA", "TestX"})
+	args := []string{"-run", "^TestX$", "projectA"}
+	entered, finish := make(chan struct{}, 1), make(chan struct{})
+	rerunMachine(t, entered, finish)
+	newRunner := func(log *bytes.Buffer) *Runner {
+		r := NewRunner(p.root, p.cfg, log, log)
+		r.Stats = stats.NewRecorder(log)
+		r.Load = func() (userconfig.MachineLoad, error) {
+			return userconfig.MachineLoad{Threads: 2, Poll: time.Millisecond, Settle: time.Second}, nil
+		}
+		return r
+	}
+	var local, remote bytes.Buffer
+	first, second := newRunner(&local), newRunner(&remote)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- errors.Join(first.Run(ctx, "e2e", args), first.Close())
+		close(done)
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("expected local admission, got %v: %s", err, local.String())
+	}
+	// Hold the first admission until the other run has actually used the host.
+	second.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+		return loadgate.Admission{}, nil, errors.New("second rerun tried the local queue")
+	}
+	if err := errors.Join(second.Run(ctx, "e2e", args), second.Close()); err != nil {
+		t.Fatalf("second run: %v: %s", err, remote.String())
+	}
+	close(finish)
+	if err := <-done; err != nil {
+		t.Fatalf("first run: %v: %s", err, local.String())
+	}
+	if rec, ok := first.Stats.LastTask("e2e"); !ok || !rec.Rerun || !rec.RerunPriority || rec.Host != "" {
+		t.Fatalf("first rerun: %+v", rec)
+	}
+	if rec, ok := second.Stats.LastTask("e2e"); !ok || !rec.Rerun || rec.RerunPriority || rec.Host != "pc" {
+		t.Fatalf("second rerun: %+v", rec)
+	}
+	if got, err := os.ReadFile(filepath.Join(p.root, ".git/placements")); err != nil || string(got) != "pc\nhere\n" {
+		t.Fatalf("placements: %q, %v", got, err)
 	}
 }
 

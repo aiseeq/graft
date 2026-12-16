@@ -361,9 +361,12 @@ of the first five single-test commands for the latest failure on this line
 of work. A clean record qualifies on identical tree content or when its
 HEAD is an ancestor of the current HEAD. A dirty record qualifies only
 in its own worktree. A broad filter such as `-run .` gets no such priority.
-One rerun at a time on this machine may use it. A second rerun joins the
-ordinary queue immediately. The priority lasts up to ten minutes from
-joining the queue. A running test continues after that, and a test still
+One rerun at a time on this machine may use it. Graft tries to take the
+priority place before choosing a host. The holder runs here even with
+`remote_heavy.when: always`. If the place is taken, another rerun uses
+ordinary placement immediately and can run on the PC in its regular queue.
+The priority lasts up to ten minutes from taking the place.
+A running test continues after that, and a test still
 waiting continues in the ordinary queue. Reruns wait behind earlier
 priority tickets and observe the same quiet, disk and memory limits as
 `--past-load`. `graft locks` shows locally admitted reruns and their elapsed
@@ -1582,7 +1585,7 @@ tasks:
   e2e:
     cache: {paths: ['api/**', 'web/**', 'e2e/**'], skip: false}
     tests: playwright
-    rerun: {task: e2e, args: ['{package}', --grep, '{test}']}
+    rerun: {task: e2e, args: ['{package}', --grep, '{test_re}']}
     run: [[sh, scripts/e2e.sh, '{args}']]
 ```
 
@@ -1631,13 +1634,14 @@ rest. Next come the whole failed tasks, then the other missing checks.
 For example, after fixing a login test you might see
 
 ```text
-  1. graft e2e -- e2e/login.spec.ts --grep 'wrong code keeps status'
+  1. graft e2e -- e2e/login.spec.ts --grep '^wrong code keeps status$'
   2. graft e2e
   3. graft web-unit
 ```
 
-If the first command passes on the current whole tree, the next report
-says `passed alone` and asks for the whole task. Only that task can prove
+If the first command passes on the current whole tree and its report
+shows that exactly the selected tests ran, the next report says
+`passed alone` and asks for the whole task. Only that task can prove
 its check. A test that now skips gets a `was failing, now skipped` line.
 
 Set `rerun.task` to the task that accepts a single test and `rerun.args`
@@ -1649,8 +1653,15 @@ Use `{package}` for a Go package or a Jest or Playwright file. Include
 `{test}` for the test name or `{test_re}` for that name escaped and
 anchored as a regular expression. Go uses the top-level test name.
 Playwright omits the project and joins nested `describe` titles and the
-test name with spaces, as in `--grep 'Login Recovery accepts a code'`. For
-`tests: go` with `{args}` in a `go test` step, the default is
+test name with spaces. A regular expression selector such as Go's `-run`,
+Playwright's `--grep` or Jest's `--testNamePattern` requires exactly
+`{test_re}` as its value. A raw name such as `TestX` could also select
+`TestXNeighbor`. Use `{test}` for a runner that takes a literal name.
+The example's `scripts/e2e.sh` receives an anchored title. When passing it
+to Playwright, account for the project and file that Playwright includes
+in the string it searches.
+
+For `tests: go` with `{args}` in a `go test` step, the default is
 `graft <task> -- -run {test_re} {package}`. Without either form,
 `graft verify` says `rerun` is undeclared and lists the whole task.
 

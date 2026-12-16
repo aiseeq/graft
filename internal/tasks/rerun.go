@@ -9,11 +9,24 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/taskcache"
 )
 
 const maxReruns = 5
+
+func (r *Runner) tryRerunPlace(name string) *loadgate.RerunPlace {
+	var place *loadgate.RerunPlace
+	path, err := loadLock()
+	if err == nil {
+		place, err = loadgate.TryRerun(path, r.kind(name))
+	}
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: cannot take rerun priority: %v, using ordinary placement\n", name, err)
+	}
+	return place
+}
 
 func rerunTemplate(name string, t *config.Task) *config.Rerun {
 	if t.Rerun != nil {

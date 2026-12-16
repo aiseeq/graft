@@ -13,14 +13,25 @@ import (
 	"github.com/aiseeq/graft/v2/internal/lock"
 )
 
+func newRerunMachine(t *testing.T, path string) *machine {
+	t.Helper()
+	m := &machine{name: "e2e", kind: "projectA:e2e", log: io.Discard}
+	place, err := TryRerun(path, m.kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Rerun(place)(m)
+	return m
+}
+
 func TestRerunExpiry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	synctest.Test(t, func(t *testing.T) {
 		running := 0
 		start := func(want bool) func() error {
 			t.Helper()
-			m := &machine{rerun: true, name: "e2e", kind: "projectA:e2e", log: io.Discard}
-			adm, done, err := m.waitRerun(t.Context(), path, nil, func(_ context.Context, p *Priority) (Admission, func() error, error) {
+			m := newRerunMachine(t, path)
+			adm, done, err := m.waitRerun(t.Context(), nil, func(_ context.Context, p *Priority) (Admission, func() error, error) {
 				if (p != nil && p.Unlimited) != want || m.passesCPU() != want {
 					t.Fatalf("at %v: priority %+v, want %t", time.Now(), p, want)
 				}
@@ -61,8 +72,8 @@ func TestRerunExpiry(t *testing.T) {
 
 func assertNextRerunPriority(t *testing.T, path string) {
 	t.Helper()
-	m := &machine{rerun: true, name: "e2e", kind: "projectA:e2e", log: io.Discard}
-	adm, done, err := m.waitRerun(t.Context(), path, nil, func(_ context.Context, p *Priority) (Admission, func() error, error) {
+	m := newRerunMachine(t, path)
+	adm, done, err := m.waitRerun(t.Context(), nil, func(_ context.Context, p *Priority) (Admission, func() error, error) {
 		if p == nil || !p.Unlimited || !m.passesCPU() {
 			t.Fatal("next rerun did not get priority")
 		}
@@ -80,8 +91,8 @@ func TestRerunCanceledInQueue(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	m := &machine{rerun: true, name: "e2e", kind: "projectA:e2e", log: io.Discard}
-	_, _, err := m.waitRerun(ctx, path, nil, func(limited context.Context, p *Priority) (Admission, func() error, error) {
+	m := newRerunMachine(t, path)
+	_, _, err := m.waitRerun(ctx, nil, func(limited context.Context, p *Priority) (Admission, func() error, error) {
 		if p == nil || !m.passesCPU() {
 			t.Fatal("expected only a priority wait")
 		}
@@ -94,12 +105,37 @@ func TestRerunCanceledInQueue(t *testing.T) {
 	assertNextRerunPriority(t, path)
 }
 
+func TestRerunExpiryBeforeAdmission(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	synctest.Test(t, func(t *testing.T) {
+		m := newRerunMachine(t, path)
+		if m.rerunPlace == nil {
+			t.Fatal("expected to hold the place during setup")
+		}
+		<-time.After(10 * time.Minute)
+		synctest.Wait()
+		assertNextRerunPriority(t, path)
+		adm, done, err := m.waitRerun(t.Context(), nil, func(_ context.Context, p *Priority) (Admission, func() error, error) {
+			if p != nil || m.passesCPU() {
+				t.Fatal("expired place still gave priority")
+			}
+			return Admission{}, released, nil
+		})
+		if err != nil || adm.RerunPriority {
+			t.Fatalf("expired admission %+v, %v", adm, err)
+		}
+		if err := done(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestRerunExpiryInQueue(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	synctest.Test(t, func(t *testing.T) {
-		m := &machine{rerun: true, name: "e2e", kind: "projectA:e2e", log: io.Discard}
+		m := newRerunMachine(t, path)
 		at, calls := time.Now(), 0
-		_, _, err := m.waitRerun(t.Context(), path, nil, func(ctx context.Context, p *Priority) (Admission, func() error, error) {
+		_, _, err := m.waitRerun(t.Context(), nil, func(ctx context.Context, p *Priority) (Admission, func() error, error) {
 			calls++
 			if calls == 1 {
 				if p == nil || !m.passesCPU() {

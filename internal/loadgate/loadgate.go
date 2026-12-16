@@ -594,7 +594,7 @@ func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l user
 		return m.waitForSeat(ctx, priority, kind, l, lockPath, settleLockPath, settleDuration, cores, log)
 	}
 	if m.rerun && pastLoad == "" {
-		return m.waitRerun(ctx, lockPath, p, wait)
+		return m.waitRerun(ctx, p, wait)
 	}
 	return wait(ctx, p)
 }
@@ -2512,6 +2512,7 @@ type machine struct {
 	name, kind           string
 	pastLoad             string
 	rerun, rerunPriority bool
+	rerunPlace           *RerunPlace
 	// rush reads akit's rush mode for the task's work tree; rushState is
 	// what it gave for the last reading of the machine. rushPass is set when
 	// that reading passed the CPU load limit by it.

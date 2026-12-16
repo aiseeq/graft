@@ -335,7 +335,7 @@ graft: refused: e2e failed on 3f2a1c9 (12m ago) and has not passed on this tree:
 
 A test from F that passed alone on this tree (the whole-tree content) is marked so: `e2e: wrong code keeps status passed alone 2m ago; now the whole task: graft e2e`. Only a pass of the whole of T on the tree's key lets the deploy through, since the fix may have broken neighbouring tests of the task. A test of F that is now skipped is named separately: `was failing, now skipped`.
 
-The `rerun` template is a task and arguments with the placeholders `{package}` (a Go package, a jest or playwright file), `{test}` (the top-level test name; for playwright without the project) and `{test_re}` (the same as an anchored regular expression). For `tests: go` with `{args}` in a `go test` step the default template is `graft T -- -run {test_re} {package}`. With neither a template nor a default, only `graft T` is printed, with a line that `rerun` is not declared.
+The `rerun` template is a task and arguments with the placeholders `{package}` (a Go package, a jest or playwright file), `{test}` (the top-level test name; for playwright without the project) and `{test_re}` (the same as an anchored regular expression; an argument the runner reads as a regular expression, such as go test `-run` or playwright `--grep`, must use `{test_re}`). For `tests: go` with `{args}` in a `go test` step the default template is `graft T -- -run {test_re} {package}`. With neither a template nor a default, only `graft T` is printed, with a line that `rerun` is not declared.
 
 With `verify` on, this works while the tests are still in the deploy script: a `graft e2e` nested in the script writes a record with the failure, and the next deploy refuses with X first.
 
@@ -364,7 +364,7 @@ tasks:
       paths: ['api/**', 'web/**', 'e2e/**']   # what it reads; verify.all and unlisted files are added
       skip: false                 # recorded for deploys, never skipped: it depends on the stack
     tests: playwright
-    rerun: {task: e2e, args: ['{package}', --grep, '{test}']}   # a run of one test
+    rerun: {task: e2e, args: ['{package}', --grep, '{test_re}']}   # a run of one test
     run: [[env, 'PLAYWRIGHT_JSON_OUTPUT_FILE=${GRAFT_TEST_REPORT}', npx, playwright, test, '--reporter=dot,json', '{args}']]
 
 deploy:

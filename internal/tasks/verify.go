@@ -279,9 +279,8 @@ func (l workLine) retryCommands(ctx context.Context, failure taskcache.Entry, wh
 }
 
 type testResult struct {
-	at           time.Time
-	result, task string
-	args         []string
+	run    *taskcache.Entry
+	result string
 }
 
 // Look for the latest observation of each failed ID on this exact content.
@@ -301,8 +300,8 @@ func (l workLine) testResults(failure taskcache.Entry, target string) (map[taskc
 			}
 			note := func(ids []taskcache.Test, result string) {
 				for _, id := range ids {
-					if old, ok := status[id]; ok && old.at.Before(e.Time) {
-						status[id] = testResult{e.Time, result, e.Task, e.Args}
+					if old, ok := status[id]; ok && (old.run == nil || old.run.Time.Before(e.Time)) {
+						status[id] = testResult{&e, result}
 					}
 				}
 			}
@@ -320,14 +319,35 @@ func (l workLine) testResults(failure taskcache.Entry, target string) (map[taskc
 }
 
 func (run singleRun) passedAlone(target string, status map[taskcache.Test]testResult) (time.Time, bool) {
-	var at time.Time
+	var entry *taskcache.Entry
 	for _, test := range run.tests {
-		e := status[test]
-		if e.task != target || e.result != stats.ResultPass || !slices.Equal(e.args, run.args) ||
-			!at.IsZero() && !at.Equal(e.at) {
+		latest := status[test]
+		if latest.result != stats.ResultPass || entry != nil && latest.run != entry {
 			return time.Time{}, false
 		}
-		at = e.at
+		entry = latest.run
 	}
-	return at, true
+	if entry == nil || entry.Task != target || !slices.Equal(entry.Args, run.args) || !run.exactPass(entry.Record) {
+		return time.Time{}, false
+	}
+	return entry.Time, true
+}
+
+// Report order may differ. Compare the executed IDs, including repeated
+// names. Skipped neighbours did not run.
+func (run singleRun) exactPass(entry *taskcache.Record) bool {
+	if len(entry.Passed) != len(run.tests) || len(entry.Flaky)+len(entry.Failed) != 0 {
+		return false
+	}
+	want := make(map[taskcache.Test]int, len(run.tests))
+	for _, test := range run.tests {
+		want[test]++
+	}
+	for _, test := range entry.Passed {
+		if want[test] == 0 {
+			return false
+		}
+		want[test]--
+	}
+	return true
 }

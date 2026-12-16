@@ -341,6 +341,7 @@ type frame struct {
 	stack                *stackHold
 	check                *checkRun
 	rerun, rerunPriority bool
+	rerunPlace           *loadgate.RerunPlace
 	task                 string
 	gateKey              string
 	// hostWroteKey is the unfilled source key for the running step.
@@ -3349,7 +3350,7 @@ func (r *Runner) Confirm(ctx context.Context, name string, target bool) error {
 
 // placeTask places a heavy task, on the host or admitted here, and returns
 // what releases its admission; a split gate places each step instead.
-func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config.Task, args []string) (func() error, error) {
+func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config.Task, args []string) (leave func() error, err error) {
 	none := func() error { return nil }
 	if r.gateSplit {
 		f.heavy = t.Heavy
@@ -3369,6 +3370,17 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 		return none, nil
 	}
 	f.heavy = true
+	if f.rerun && r.heavy == 0 && os.Getenv(AdmittedEnv) == "" && r.pastLoad() == "" {
+		f.rerunPlace = r.tryRerunPlace(name)
+		defer func() {
+			// A successful priority admission owns the release. Placement
+			// and admission setup may fail before the queue sees the place.
+			if f.rerunPlace != nil && !f.rerunPriority {
+				err = errors.Join(err, f.rerunPlace.Release())
+			}
+			f.rerunPlace = nil
+		}()
+	}
 	if name == r.ForceHeavyTask {
 		f.here = "here"
 		return r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
@@ -3378,6 +3390,9 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 	}
 	// Placement precedes deps so a local admission covers them and host changes during deps do not revise it.
 	remote, here, err := r.chooseHeavyPlacement(ctx, name, taskMemoryMax(t), taskMemoryHigh(t), func() (bool, string, error) {
+		if f.rerunPlace != nil {
+			return false, "rerun priority", nil
+		}
 		return r.placeHeavy(ctx, name, t, r.Root, args)
 	})
 	if err != nil {
@@ -6470,7 +6485,7 @@ func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.
 	}
 	options := append([]loadgate.Option{loadgate.HoldReserve(), loadgate.InRush(r.project(), r.rushRun())}, extra...)
 	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].rerun {
-		options = append(options, loadgate.Rerun())
+		options = append(options, loadgate.Rerun(r.frames[n-1].rerunPlace))
 	}
 	kind, past := r.kind(name), r.pastLoad()
 	var settle time.Duration

@@ -15,18 +15,51 @@ import (
 
 const rerunLimit = 10 * time.Minute
 
-// Rerun requests the existing priority ticket for an exact match of a
-// recorded failure. The machine-wide limit applies only to this request.
-func Rerun() Option { return func(m *machine) { m.rerun = true } }
+// RerunPlace holds the right to request the existing priority ticket on
+// this machine. Its deadline includes the time spent preparing admission.
+type RerunPlace struct {
+	until   time.Time
+	timer   *time.Timer
+	release func()
+	err     error
+}
 
-// The nonblocking lock only decides who can ask for the existing priority
-// ticket. A deploy keeps its own budget and FIFO ordering.
-func (m *machine) waitRerun(ctx context.Context, path string, original *Priority, wait func(context.Context, *Priority) (Admission, func() error, error)) (Admission, func() error, error) {
-	place, err := lock.TryAcquire(path+".rerun", "rerun "+m.kind)
-	if err != nil {
-		fmt.Fprintf(m.log, "graft: %s: cannot take rerun priority: %v, using ordinary queue\n", m.name, err)
-	}
+// TryRerun decides placement before any remote dispatch. A nil place means
+// ordinary placement, even if the place opens up while choosing a host.
+func TryRerun(path, kind string) (*RerunPlace, error) {
+	place, err := lock.TryAcquire(path+".rerun", "rerun "+kind)
 	if place == nil {
+		return nil, err
+	}
+	p := &RerunPlace{until: time.Now().Add(rerunLimit)}
+	p.release = sync.OnceFunc(func() { p.err = place.Release() })
+	p.timer = time.AfterFunc(time.Until(p.until), p.release)
+	return p, nil
+}
+
+// Release also returns any error from an earlier expiry.
+func (p *RerunPlace) Release() error {
+	p.timer.Stop()
+	p.release()
+	return p.err
+}
+
+// Rerun marks the admission even if it received no priority place.
+func Rerun(place *RerunPlace) Option {
+	return func(m *machine) { m.rerun, m.rerunPlace = true, place }
+}
+
+func (m *machine) waitRerun(ctx context.Context, original *Priority, wait func(context.Context, *Priority) (Admission, func() error, error)) (Admission, func() error, error) {
+	place := m.rerunPlace
+	if place == nil {
+		return wait(ctx, original)
+	}
+	// The queue must withdraw the priority ticket before handing the place
+	// to the next arrival. Let the wait context own expiry while queued.
+	if !place.timer.Stop() || !time.Now().Before(place.until) {
+		if err := place.Release(); err != nil {
+			return Admission{}, nil, err
+		}
 		return wait(ctx, original)
 	}
 	p := original
@@ -34,13 +67,13 @@ func (m *machine) waitRerun(ctx context.Context, path string, original *Priority
 		p = &Priority{For: "graft " + m.name, Unlimited: true}
 	}
 	m.rerunPriority = true
-	until := time.Now().Add(rerunLimit)
-	limited, cancel := context.WithDeadline(ctx, until)
+	limited, cancel := context.WithDeadline(ctx, place.until)
 	defer cancel()
 	adm, done, err := wait(limited, p)
 	if err == nil {
 		adm.RerunPriority = true
-		return adm, releaseRerun(place, until, done), nil
+		place.timer.Reset(time.Until(place.until))
+		return adm, sync.OnceValue(func() error { return errors.Join(place.Release(), done()) }), nil
 	}
 	if releaseErr := place.Release(); releaseErr != nil {
 		return adm, done, errors.Join(err, releaseErr)
@@ -52,19 +85,6 @@ func (m *machine) waitRerun(ctx context.Context, path string, original *Priority
 	// restore the original policy for the rest of this admission.
 	m.rerunPriority = false
 	return wait(ctx, original)
-}
-
-// Expiry releases only the right to priority. The live admission and CPU
-// reservation follow the task until its normal release.
-func releaseRerun(place *lock.Lock, until time.Time, done func() error) func() error {
-	expired := make(chan error, 1)
-	timer := time.AfterFunc(time.Until(until), func() { expired <- place.Release() })
-	return sync.OnceValue(func() error {
-		if timer.Stop() {
-			return errors.Join(place.Release(), done())
-		}
-		return errors.Join(<-expired, done())
-	})
 }
 
 // RunningReruns reads the same live admissions as the CPU forecast. They
