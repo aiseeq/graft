@@ -41,6 +41,21 @@ func (r *Runner) markLocalWinner(f *frame) {
 	}
 }
 
+// The whole-gate admission belongs to the gate frame, while its first
+// configured task writes steps from its own frame. Pass the unused local
+// ticket into that task so its first local step can be linked to the gate.
+func (r *Runner) inheritGatePlacement(f *frame) {
+	if r.gateSplit || len(r.frames) == 0 {
+		return
+	}
+	gate := r.frames[len(r.frames)-1]
+	if gate.task != stats.GateTask || gate.firstLocal.StepID == "" || gate.placement.local != gate.firstLocal {
+		return
+	}
+	f.firstLocal = gate.firstLocal
+	f.placement.local = gate.firstLocal
+}
+
 func (r *Runner) workerPlacement(cmd *exec.Cmd, control *workerControl) {
 	p := &r.frames[len(r.frames)-1].placement
 	result := r.remoteStatuses[cmd]

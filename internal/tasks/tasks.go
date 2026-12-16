@@ -5620,6 +5620,7 @@ func (r *Runner) begin(ctx context.Context, task string) *frame {
 	if len(r.frames) > 0 {
 		f.in = r.frames[len(r.frames)-1].task
 	}
+	r.inheritGatePlacement(f)
 	r.frames = append(r.frames, f)
 	if r.Stats == nil {
 		return f
