@@ -2612,7 +2612,7 @@ func (r *Runner) taskHistoryAdmissionBypassed() bool {
 // HeavyRefusalBypassed unifies the inherited and local contexts which already
 // authorize heavy work. Every refusal path consults this predicate.
 func (r *Runner) HeavyRefusalBypassed() bool {
-	return r.heavy > 0 || r.HeavyRefusalAllowed || os.Getenv(AdmittedEnv) != "" || os.Getenv(ExecHeavyEnv) != "" || os.Getenv(deploystate.Env) != "" || os.Getenv(GateBaseEnv) != "" || os.Getenv(HeavyRefusalEnv) != "" || os.Getenv(HeavyOriginEnv) == "host" || len(r.frames) > 0 && (r.frames[0].task == "deploy" || r.frames[0].task == "merge.after" || r.frames[0].task == "worktree.setup")
+	return r.heavy > 0 || r.HeavyRefusalAllowed || os.Getenv(AdmittedEnv) != "" || execHeavyInherited() || os.Getenv(deploystate.Env) != "" || os.Getenv(GateBaseEnv) != "" || os.Getenv(HeavyRefusalEnv) != "" || os.Getenv(HeavyOriginEnv) == "host" || len(r.frames) > 0 && (r.frames[0].task == "deploy" || r.frames[0].task == "merge.after" || r.frames[0].task == "worktree.setup")
 }
 
 func (r *Runner) applyTaskHistoryAdmission(name string, t *config.Task, own, cpu float64, recent, count int, localOwn, localCPU float64, localCount int) error {
@@ -2804,6 +2804,13 @@ func heavyGraphCommand(cfg *config.Config, parent string, miss heavyGraphMiss) s
 // Skip marks a task complete without running it.
 func (r *Runner) Skip(name string) {
 	r.done[name] = true
+}
+
+// execHeavyInherited is ExecHeavyEnv set true by a graft exec --heavy above;
+// a value that does not parse or is false bypasses nothing.
+func execHeavyInherited() bool {
+	heavy, err := execHeavyAsked()
+	return err == nil && heavy
 }
 
 // execHeavyAsked tells whether graft exec --heavy started this graft to run
@@ -4706,9 +4713,13 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 	}
 	if !innerGraft && len(r.frames) > 0 && r.heavy == 0 && !r.frames[0].heavy && !r.HeavyRefusalBypassed() {
 		env = append(env, LightParentEnv+"="+r.frames[0].task)
-		if marker := r.execRefusalMarker; marker != "" {
-			env = append(env, RefusalMarkerEnv+"="+marker)
-		}
+	}
+	// A light exec's marker goes to its command even where this graft may
+	// run heavy work itself: a nested graft that runs without those markers
+	// may still refuse, and only the marker tells that refusal from the
+	// command's own 75.
+	if marker := r.execRefusalMarker; marker != "" && !innerGraft {
+		env = append(env, RefusalMarkerEnv+"="+marker)
 	}
 	if innerGraft {
 		env = append(env, ExecHeavyEnv+"=1")

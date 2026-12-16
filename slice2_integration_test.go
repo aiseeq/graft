@@ -111,6 +111,15 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 	if code != 75 || !strings.Contains(out, "graft exec --heavy -- graft nestedheavy") {
 		t.Fatalf("nested graft refusal: exit %d\n%s", code, out)
 	}
+	// A false GRAFT_EXEC_HEAVY is no heavy parent: a heavy task under it is refused.
+	for _, env := range []string{"GRAFT_EXEC_HEAVY=0", "GRAFT_EXEC_HEAVY=false"} {
+		f.env = append(f.env, env)
+		out, code = f.graft("", "exec", "--", "graft", "nestedheavy")
+		f.env = f.env[:len(f.env)-1]
+		if code != 75 || !strings.Contains(out, "graft exec --heavy -- graft nestedheavy") {
+			t.Fatalf("nested graft refusal with %s: exit %d\n%s", env, code, out)
+		}
+	}
 	for _, env := range []string{"GRAFT_ADMITTED=1", "GRAFT_EXEC_HEAVY=1", "GRAFT_DEPLOY_ACTIVE=1", "GRAFT_GATE_BASE=1"} {
 		f.env = append(f.env, env)
 		out, code = f.graft("", "unit")
@@ -264,6 +273,30 @@ func TestHeavyRefusalExitCode(t *testing.T) {
 		}
 		if fileExists(marker) {
 			t.Fatal("refused command started")
+		}
+		// a false GRAFT_EXEC_HEAVY is no heavy parent: the form is refused all the same
+		for _, env := range []string{"GRAFT_EXEC_HEAVY=0", "GRAFT_EXEC_HEAVY=false"} {
+			f.env = append(f.env, env)
+			out, code := f.graft("", "exec", "--", "go", "test", "./x")
+			f.env = f.env[:len(f.env)-1]
+			if code != 75 || !strings.Contains(out, "refused:") || fileExists(marker) {
+				t.Fatalf("history refusal with %s: exit %d\n%s", env, code, out)
+			}
+		}
+	})
+	t.Run("nested refusal survives false or dropped admission markers", func(t *testing.T) {
+		for _, tc := range []struct{ env, cmd string }{
+			{"GRAFT_EXEC_HEAVY=0", graftBin + " exec -- go test ./x"},
+			{"GRAFT_EXEC_HEAVY=false", "env " + graftBin + " exec -- go test ./x"},
+			{"GRAFT_ADMITTED=1", "env -u GRAFT_ADMITTED " + graftBin + " exec -- go test ./x"},
+			{"GRAFT_HEAVY_ORIGIN=host", "env -u GRAFT_HEAVY_ORIGIN " + graftBin + " exec -- go test ./x"},
+		} {
+			f.env = append(f.env, tc.env)
+			out, code := f.graft("", "exec", "--", "sh", "-c", tc.cmd)
+			f.env = f.env[:len(f.env)-1]
+			if code != 75 || !strings.Contains(out, "refused:") {
+				t.Errorf("light exec with %s, %s: exit %d\n%s", tc.env, tc.cmd, code, out)
+			}
 		}
 	})
 	t.Run("heavy command keeps its own failure status", func(t *testing.T) {
