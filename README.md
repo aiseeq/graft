@@ -356,11 +356,11 @@ in the project's trees. The admission's `past_load` field reads
 key. Remove the key when the instruction ends.
 
 A heavy [rerun of a failed test](#checking-tasks-and-run-records) can get
-the same priority automatically. Its task and arguments must match one
-of the first five single-test commands for the latest failure on this line
-of work. A clean record qualifies on identical tree content or when its
-HEAD is an ancestor of the current HEAD. A dirty record qualifies only
-in its own worktree. A broad filter such as `-run .` gets no such priority.
+the same priority with `graft <task> --rerun [TEST]`. Graft builds each
+command from the latest failure on this line of work. Arguments supplied
+after `--` use ordinary placement even if they match the generated arguments.
+A clean record qualifies on identical tree content or when its HEAD is an ancestor of the current HEAD. A dirty record qualifies only
+in its own worktree.
 One rerun at a time on this machine may use it. Graft tries to take the
 priority place before choosing a host. The holder runs here even with
 `remote_heavy.when: always`. If the place is taken, another rerun uses
@@ -1055,7 +1055,7 @@ when the task ends and is not carried to another deploy.
 | `graft deploy status <target>` / `logs <target> [--lines N] [--grep RE]` | the target's status and logs commands |
 | `graft deploy check-head` | for deploy scripts: HEAD is still the commit being deployed |
 | `graft deploy check-integrations [build]` | for deploy scripts: the uploaded build configures every integration the target from `requires` runs (see Integrations) |
-| `graft <task> [-- args]` / `graft run <task> [-- args]` | run a task with its deps |
+| `graft <task> [-- args]` / `graft run <task> [-- args]` | run a task with its deps. Use `--rerun [TEST]` to repeat failed tests individually |
 | `graft tasks` | every task, building blocks and deps included |
 | `graft start` / `stop` / `restart [service]` | background services, all of them without a name |
 | `graft logs <service> [--lines N] [-f]` | the end of a service's log, or its journal; `-f` follows until Ctrl-C |
@@ -1576,7 +1576,7 @@ tasks:
   unit:
     cache: {paths: ['api/**']}
     tests: go
-    run: [[go, test, -json, ./api/..., '{args}']]
+    run: [[go, test, -json, ./api/...]]
   smoke:
     tests: go
     run: [[go, test, -json, -short, ./api/...]]
@@ -1586,7 +1586,7 @@ tasks:
     cache: {paths: ['api/**', 'web/**', 'e2e/**'], skip: false}
     tests: playwright
     rerun: {task: e2e, args: ['{package}', --grep, '{test_re}']}
-    run: [[sh, scripts/e2e.sh, '{args}']]
+    run: [[env, 'PLAYWRIGHT_JSON_OUTPUT_FILE=${GRAFT_TEST_REPORT}', npx, playwright, test, '--reporter=dot,json', '{args}']]
 ```
 
 For each task in `full`, the key covers its `cache.paths`, including the
@@ -1634,7 +1634,7 @@ rest. Next come the whole failed tasks, then the other missing checks.
 For example, after fixing a login test you might see
 
 ```text
-  1. graft e2e -- e2e/login.spec.ts --grep '^wrong code keeps status$'
+  1. graft e2e --rerun 'wrong code keeps status'
   2. graft e2e
   3. graft web-unit
 ```
@@ -1644,26 +1644,31 @@ shows that exactly the selected tests ran, the next report says
 `passed alone` and asks for the whole task. Only that task can prove
 its check. A test that now skips gets a `was failing, now skipped` line.
 
-Set `rerun.task` to the task that accepts a single test and `rerun.args`
-to the list of arguments it takes after `--`. A separate rerun task must
-record its runs. List it in `verify.full` or set `cache` and `tests` on it.
-Use the same test reporter so `graft verify` can match the result.
+Use `graft e2e --rerun` to run the first five selections one at a time.
+Supply the exact name printed by `verify` to run just one. When packages
+share a test name, use the printed `package::name`. The command names
+the failed task even when `rerun.task` points to a dedicated runner.
+That runner must record runs through `verify.full` or `cache` with `tests`.
+Use the same test reporter so graft can match the result.
 
-Use `{package}` for a Go package or a Jest or Playwright file. Include
-`{test}` for the test name or `{test_re}` for that name escaped and
-anchored as a regular expression. Go uses the top-level test name.
-Playwright omits the project and joins nested `describe` titles and the
-test name with spaces. A regular expression selector such as Go's `-run`,
-Playwright's `--grep` or Jest's `--testNamePattern` requires exactly
-`{test_re}` as its value. A raw name such as `TestX` could also select
-`TestXNeighbor`. Use `{test}` for a runner that takes a literal name.
-The example's `scripts/e2e.sh` receives an anchored title. When passing it
-to Playwright, account for the project and file that Playwright includes
-in the string it searches.
+Set `rerun.args` to the arguments the runner receives at `{args}`.
+Use `{package}` for a Go package or a Jest or Playwright file. Leave fixed
+packages and paths out of that step when using `{package}`. The selector
+takes exactly `{test_re}`, the escaped test name. Go uses `-run` or
+`-test.run`, Playwright uses `--grep` or `-g`, and Jest uses `-t` or
+`--testNamePattern`. These flags interpret regular expressions, so a raw
+`{test}` could also select neighbours. Go matches the top-level name.
+Playwright allows the project prefix and matches the reported file path,
+`describe` titles and test name joined by spaces at the end of the full title.
 
-For `tests: go` with `{args}` in a `go test` step, the default is
-`graft <task> -- -run {test_re} {package}`. Without either form,
-`graft verify` says `rerun` is undeclared and lists the whole task.
+For `tests: go` with `{args}` in a `go test` step, the default arguments are
+`-run {test_re} {package}`. Without a template or default, `graft verify`
+reports that `rerun` is undeclared and lists the whole task.
+
+If a priority run executes zero tests or a different selection, graft
+warns and disables rerun priority for this task on this machine until its
+template or runner steps change. The next `--rerun` uses ordinary placement.
+An empty report leaves the original failure first in `graft verify`.
 
 A project with a task called `verify` keeps its shortcut until it adds
 this section. Use `graft run verify` to keep calling the task afterwards.

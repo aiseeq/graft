@@ -17,6 +17,8 @@ type Test [3]string
 // Record extends a cache entry for a real check, including failed runs.
 // Content covers the entire tree even when Key selects just a part.
 type Record struct {
+	RerunOf      string              `json:"rerun_of,omitempty"`
+	RerunMissed  []Test              `json:"rerun_missed,omitempty"`
 	Declarations map[string][]string `json:"declarations,omitempty"`
 	Repo         string              `json:"repo"`
 	Passed       []Test              `json:"passed,omitempty"`

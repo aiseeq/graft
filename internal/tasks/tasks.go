@@ -345,14 +345,15 @@ type gateStepCosts struct {
 
 // frame is a running task as the stats see it.
 type frame struct {
-	placement            stepPlacement
-	firstLocal           stats.Placement
-	stack                *stackHold
-	check                *checkRun
-	rerun, rerunPriority bool
-	rerunPlace           *loadgate.RerunPlace
-	task                 string
-	gateKey              string
+	placement     stepPlacement
+	firstLocal    stats.Placement
+	stack         *stackHold
+	check         *checkRun
+	rerun         *rerunRequest
+	rerunPriority bool
+	rerunPlace    *loadgate.RerunPlace
+	task          string
+	gateKey       string
 	// hostWroteKey is the unfilled source key for the running step.
 	hostWroteKey string
 	ctx          context.Context
@@ -2469,7 +2470,11 @@ func reportAdvisoryFailure(task string, err error, report func(string, error)) e
 }
 
 // Run runs a task with its deps. args replace {args} in its steps.
-func (r *Runner) Run(ctx context.Context, name string, args []string) (err error) {
+func (r *Runner) Run(ctx context.Context, name string, args []string) error {
+	return r.runChecked(ctx, name, args, nil)
+}
+
+func (r *Runner) runChecked(ctx context.Context, name string, args []string, rerun *rerunRequest) (err error) {
 	t, ok := r.Config.Tasks[name]
 	if !ok {
 		return fmt.Errorf("unknown task %q (see graft help)", name)
@@ -2489,7 +2494,11 @@ func (r *Runner) Run(ctx context.Context, name string, args []string) (err error
 		defer func() { r.execHeavyTask = "" }()
 	}
 	parent := lightParentTask(r)
-	if err := r.admitTaskByHistory(name, t); err != nil {
+	retry := "graft " + name + " --heavy"
+	if rerun != nil {
+		retry = taskCommand(rerun.source) + " --heavy --rerun " + envs.Quote(rerun.selector)
+	}
+	if err := r.admitTaskHistoryWithRetry(name, t, retry); err != nil {
 		if parent != "" {
 			return nestedTaskHeavyRefusal(name, parent)
 		}
@@ -2499,11 +2508,11 @@ func (r *Runner) Run(ctx context.Context, name string, args []string) (err error
 		return nestedTaskHeavyRefusal(name, parent)
 	}
 	if (!t.Heavy || r.LightByHistory[name]) && r.ForceHeavyTask != name && !execHeavy {
-		if err := r.refuseHeavyGraph(ctx, name, args, t); err != nil {
+		if err := r.refuseHeavyGraphWithRetry(ctx, name, args, t, retry); err != nil {
 			return nestedRefusal(r, parent, err)
 		}
 	}
-	return r.run(ctx, name, args)
+	return r.runSelected(ctx, name, args, rerun)
 }
 
 func lightParentTask(r *Runner) string {
@@ -2543,6 +2552,10 @@ func nestedRefusal(r *Runner, parent string, err error) error {
 }
 
 func (r *Runner) admitTaskByHistory(name string, t *config.Task) error {
+	return r.admitTaskHistoryWithRetry(name, t, "graft "+name+" --heavy")
+}
+
+func (r *Runner) admitTaskHistoryWithRetry(name string, t *config.Task, retry string) error {
 	if r.taskHistoryAdmissionBypassed() {
 		return nil
 	}
@@ -2554,7 +2567,7 @@ func (r *Runner) admitTaskByHistory(name string, t *config.Task) error {
 		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
 		return nil
 	}
-	return r.applyTaskHistoryAdmissionVerdict(name, t, h, refused, light)
+	return r.applyTaskHistoryAdmissionVerdict(name, t, h, refused, light, retry)
 }
 
 // TaskHistoryByKey reads task history and applies the same admission verdict
@@ -2643,7 +2656,7 @@ func (r *Runner) applyTaskHistoryAdmission(name string, t *config.Task, own, cpu
 	if t != nil {
 		refused, light = taskHistoryVerdict(history, t.Heavy, r.LightLimit)
 	}
-	return r.applyTaskHistoryAdmissionVerdict(name, t, history, refused, light)
+	return r.applyTaskHistoryAdmissionVerdict(name, t, history, refused, light, "graft "+name+" --heavy")
 }
 
 func taskHistoryVerdict(history TaskHistory, marked bool, limit time.Duration) (refused, light bool) {
@@ -2653,7 +2666,7 @@ func taskHistoryVerdict(history TaskHistory, marked bool, limit time.Duration) (
 	return history.Heavy(limit), false
 }
 
-func (r *Runner) applyTaskHistoryAdmissionVerdict(name string, t *config.Task, history TaskHistory, refused, light bool) error {
+func (r *Runner) applyTaskHistoryAdmissionVerdict(name string, t *config.Task, history TaskHistory, refused, light bool, retry string) error {
 	switch {
 	case r.ForceHeavyTask == name:
 		return nil
@@ -2666,7 +2679,7 @@ func (r *Runner) applyTaskHistoryAdmissionVerdict(name string, t *config.Task, h
 		} else if history.Own <= r.LightLimit.Seconds() && history.CPU > r.LightLimit.Seconds() {
 			reason = historyDuration(history.CPU).String() + " CPU by p90"
 		}
-		return heavyRefusal("refused: %s is heavy by its history (%s, %d runs) and has no heavy mark; run it as graft %s --heavy, and mark it heavy: true in .graft.yaml", name, reason, history.Count, name)
+		return heavyRefusal("refused: %s is heavy by its history (%s, %d runs) and has no heavy mark; run it as %s, and mark it heavy: true in .graft.yaml", name, reason, history.Count, retry)
 	}
 	return nil
 }
@@ -2686,6 +2699,10 @@ func taskHistoryMeasure(rows []stats.HeavySample, limit time.Duration) (own, cpu
 }
 
 func (r *Runner) refuseHeavyGraph(ctx context.Context, parent string, args []string, top *config.Task) error {
+	return r.refuseHeavyGraphWithRetry(ctx, parent, args, top, "graft "+parent+" --heavy")
+}
+
+func (r *Runner) refuseHeavyGraphWithRetry(ctx context.Context, parent string, args []string, top *config.Task, retry string) error {
 	if r.HeavyRefusalBypassed() {
 		return nil
 	}
@@ -2696,7 +2713,7 @@ func (r *Runner) refuseHeavyGraph(ctx context.Context, parent string, args []str
 	}
 	walker := heavyGraphWalker{runner: r, ctx: ctx, seen: map[string]bool{parent: true}}
 	walker.visitTaskRefs(top)
-	return formatHeavyGraphRefusal(r.Config, parent, walker.misses)
+	return heavyGraphRefusal(r.Config, parent, walker.misses, retry)
 }
 
 type heavyGraphMiss struct {
@@ -2791,6 +2808,10 @@ func (w *heavyGraphWalker) heavyByMarkOrHistory(name string, t *config.Task) (bo
 }
 
 func formatHeavyGraphRefusal(cfg *config.Config, parent string, misses []heavyGraphMiss) error {
+	return heavyGraphRefusal(cfg, parent, misses, "graft "+parent+" --heavy")
+}
+
+func heavyGraphRefusal(cfg *config.Config, parent string, misses []heavyGraphMiss, retry string) error {
 	if len(misses) == 0 {
 		return nil
 	}
@@ -2801,13 +2822,13 @@ func formatHeavyGraphRefusal(cfg *config.Config, parent string, misses []heavyGr
 		}
 	}
 	if firstUnskippable != "" {
-		return heavyRefusal("refused: %s is light; its heavy dependency %s cannot be skipped. Run all of it as heavy: graft %s --heavy", parent, firstUnskippable, parent)
+		return heavyRefusal("refused: %s is light; its heavy dependency %s cannot be skipped. Run all of it as heavy: %s", parent, firstUnskippable, retry)
 	}
 	lines := []string{fmt.Sprintf("refused: %s is light; its dep %s is heavy and has no pass on this tree. Run it explicitly, then %s again:", parent, misses[0].name, parent)}
 	for _, miss := range misses {
 		lines = append(lines, heavyGraphCommand(cfg, parent, miss))
 	}
-	lines = append(lines, "or run all of it as heavy: graft "+parent+" --heavy")
+	lines = append(lines, "or run all of it as heavy: "+retry)
 	return heavyRefusal("%s", strings.Join(lines, "\n"))
 }
 
@@ -2966,8 +2987,12 @@ func (r *Runner) missing(t *config.Task, steps []config.Step) []string {
 	return c.Problems()
 }
 
-func (r *Runner) run(ctx context.Context, name string, args []string) (err error) {
-	if r.done[name] {
+func (r *Runner) run(ctx context.Context, name string, args []string) error {
+	return r.runSelected(ctx, name, args, nil)
+}
+
+func (r *Runner) runSelected(ctx context.Context, name string, args []string, rerun *rerunRequest) (err error) {
+	if rerun == nil && r.done[name] {
 		return nil
 	}
 	request, err := r.stackRequest(name)
@@ -2975,7 +3000,14 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		return err
 	}
 	t := r.task(name)
-	key, hit, cacheErr := r.taskCache(ctx, name, args, t)
+	// Every selected test gets its own execution and report, even when
+	// another selector has already run this task in the same command.
+	var key string
+	var hit bool
+	var cacheErr error
+	if rerun == nil {
+		key, hit, cacheErr = r.taskCache(ctx, name, args, t)
+	}
 	if cacheErr != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: not looked up in the cache, running: %v\n", name, cacheErr)
 	}
@@ -3028,7 +3060,7 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		}
 		confirmed = true
 	}
-	f.rerun = r.matchesRerun(name, args)
+	f.rerun = rerun
 	leave, err := r.placeTask(ctx, f, name, t, args)
 	if err != nil {
 		return err
@@ -3052,6 +3084,7 @@ func (r *Runner) run(ctx context.Context, name string, args []string) (err error
 		f.check = r.startCheck(ctx, name, args, key)
 	}
 	err = r.runTaskSteps(ctx, name, args, t)
+	r.checkRerun(f)
 	// install signals a retry only outside a clone, so snapshotHead is empty
 	// here; the check keeps a broken invariant from waiting on the active
 	// clone's lock instead of failing.
@@ -3419,8 +3452,8 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 		return none, nil
 	}
 	f.heavy = true
-	if f.rerun && r.heavy == 0 && os.Getenv(AdmittedEnv) == "" && r.pastLoad() == "" {
-		f.rerunPlace = r.tryRerunPlace(name)
+	if f.rerun != nil && r.heavy == 0 && os.Getenv(AdmittedEnv) == "" && r.pastLoad() == "" {
+		f.rerunPlace = r.tryRerunPlace(name, f.rerun)
 		defer func() {
 			// A successful priority admission owns the release. Placement
 			// and admission setup may fail before the queue sees the place.
@@ -5736,7 +5769,7 @@ func (r *Runner) releaseReserve(f *frame, rec *stats.Record) {
 func (r *Runner) end(f *frame, err error) stats.Usage {
 	r.frames = r.frames[:len(r.frames)-1]
 	rec := r.recordForFrame(stats.KindTask, f)
-	rec.Rerun, rec.RerunPriority = f.rerun, f.rerunPriority
+	rec.Rerun, rec.RerunPriority = f.rerun != nil, f.rerunPriority
 	rec.Placement = f.firstLocal
 	rec.Interrupted = f.ctx != nil && f.ctx.Err() != nil
 	rec.In, rec.Steps, rec.Host, rec.Here, rec.PCSteps = f.in, f.steps, r.hostOf(f), f.here, f.pcSteps
@@ -6646,7 +6679,7 @@ func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.
 		priority = &p
 	}
 	options := append([]loadgate.Option{loadgate.ForPlacement(placement), loadgate.HoldReserve(), loadgate.InRush(r.project(), r.rushRun())}, extra...)
-	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].rerun {
+	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].rerun != nil {
 		options = append(options, loadgate.Rerun(r.frames[n-1].rerunPlace))
 	}
 	kind, past := r.kind(name), r.pastLoad()

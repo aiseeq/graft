@@ -191,10 +191,10 @@ Variants:
 
 D in detail:
 
-- graft gives the priority ticket only when the arguments are the task's `rerun` template filled with tests that failed in the task's last failed record on the agent's own line, at most five of them (section 6). The own line is a record on the same tree, or a record of a clean tree whose HEAD is an ancestor of this HEAD; a record of a dirty tree counts only in the same worktree, since its HEAD is often the trunk commit every branch starts from. A failure recorded in another worktree on an unrelated branch does not qualify. graft knows the arguments before the start, so `-run .` does not qualify.
+- Only `graft T --rerun [X]` can receive the rerun priority ticket. Graft builds the arguments from T's template and its last failed record on the agent's own line. It takes up to five selections (section 6). Arguments supplied by the caller after `--` never qualify, even if identical to those graft builds. The own line is a record on the same tree, or a record of a clean tree whose HEAD is an ancestor of this HEAD; a record of a dirty tree counts only in the same worktree, since its HEAD is often the trunk commit every branch starts from. A failure recorded in another worktree on an unrelated branch does not qualify.
 - It is the existing priority ticket, not a new kind of slot: like `--past-load`, it skips the load average, runnable, live-reservation and forecast checks, and quiet mode, disk freeze, IO pressure, writeback limits and memory pressure while swapping still block it.
 - Priority tickets stay first in, first out among themselves, so a rerun waits behind a deploy's priority ticket that is already queued, as `--past-load` does today.
-- At most one rerun holds the priority place at a time on the machine. When it is taken, another rerun takes an ordinary ticket instead of waiting for it. The place is held at most 10 minutes (an estimate: single runs of a task take 48 s by p90); a rerun that runs longer keeps running and frees the place, so a hung test does not hold it.
+- At most one rerun holds the priority place at a time on the machine. Graft tries to take the place before choosing a host. The holder runs here even with `remote_heavy.when: always`. When it is taken, another rerun uses ordinary placement and can go to the PC. The place is held at most 10 minutes (an estimate: single runs of a task take 48 s by p90); a rerun that runs longer keeps running and frees the place, so a hung test does not hold it.
 - This is the standing permission named at the top: today graft passes the CPU limits only when the user authorizes `--past-load` explicitly in the session, and D grants it without that word for this one narrow case.
 
 Why D: by the numbers, A leaves each fix round at 10 to 18 minutes, and B does not reach the bound tasks, which are the ones that wait. D admits exactly the rerun section 6 prints. One rerun at a time cannot fill the machine the way a stream of priority admissions did, and its load is one short run (20 s by median). A single run that is not the rerun of a recorded failure, such as a new test being written, stays in the common queue with the estimate. D goes beyond the requirement's minimum: running X alone instead of the pipeline is A; D also takes that run past the common queue.
@@ -321,21 +321,25 @@ Cost: a large slice (the cache extension, config, deploy, `graft verify`); on a 
 
 Records keep the failed tests. If task T failed on tests F on the agent's own line (section 2) and has not passed on this tree, the deploy's refusal and `graft deploy check` print, in order:
 
-1. A run of each test of F alone (at most five; the rest as a number), by T's `rerun` template. It gets the rerun priority ticket (section 2) instead of waiting in the common queue.
+1. `graft T --rerun X` for each failed selection X, up to five, with the rest as a number. Each can get the priority ticket in section 2.
 2. The whole task: `graft T`.
 3. The other missing tasks.
 
 Example:
 ```
 graft: refused: e2e failed on 3f2a1c9 (12m ago) and has not passed on this tree:
-  1. graft e2e -- e2e/login.spec.ts --grep 'wrong code keeps status'
+  1. graft e2e --rerun 'wrong code keeps status'
   2. graft e2e
   3. graft web-unit
 ```
 
 A test from F that passed alone on this tree (the whole-tree content) is marked so: `e2e: wrong code keeps status passed alone 2m ago; now the whole task: graft e2e`. Only a pass of the whole of T on the tree's key lets the deploy through, since the fix may have broken neighbouring tests of the task. A test of F that is now skipped is named separately: `was failing, now skipped`.
 
-The `rerun` template is a task and arguments with the placeholders `{package}` (a Go package, a jest or playwright file), `{test}` (the top-level test name; for playwright without the project) and `{test_re}` (the same as an anchored regular expression; an argument the runner reads as a regular expression, such as go test `-run` or playwright `--grep`, must use `{test_re}`). For `tests: go` with `{args}` in a `go test` step the default template is `graft T -- -run {test_re} {package}`. With neither a template nor a default, only `graft T` is printed, with a line that `rerun` is not declared.
+Without X, `graft T --rerun` runs the first five selections separately from a single snapshot of the failure. With X, it runs just that selection. `verify` qualifies equal names with the package or file as `package::name`. T is the failed task, even when `rerun.task` names another task.
+
+The template gives the target task and its arguments. Its step passes `{args}`. When `{package}` supplies the Go package or web test file, the step must leave out fixed packages and paths. Use `{test_re}` as the value of a positive test selector. Go accepts `-run` and `-test.run`, Playwright `--grep` and `-g`, Jest `-t` and `--testNamePattern`. They interpret regular expressions, so the raw `{test}` is unsafe. The expression matches an escaped top-level Go name or Jest title exactly. Playwright includes the project and file before the space-joined describe titles and test name, so its expression allows the project prefix and matches the escaped file path and titles through the end. For `tests: go` with `{args}` in a `go test` step the default arguments are `-run {test_re} {package}`. Without either form, only `graft T` is printed, with a line that `rerun` is undeclared.
+
+Only a record of the requested rerun with exactly the expected executed test IDs counts as `passed alone`. Each skipped ID gets one notice. A priority run that selects zero tests, extra tests or different tests warns and loses priority for future runs of the same task until the template or runner steps change. Graft remembers the definition hash across worktrees. A bad selection preserves the previous failure for the next `verify`.
 
 With `verify` on, this works while the tests are still in the deploy script: a `graft e2e` nested in the script writes a record with the failure, and the next deploy refuses with X first.
 

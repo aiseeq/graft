@@ -39,10 +39,10 @@ tasks:
 `)
 	p.record("e2e", time.Minute, stats.ResultFail, nil, taskcache.Test{"go", "projectA", "X"})
 	p.write("fix", "PROJ-123")
-	_, command, ok := strings.Cut(p.verify(false), "1. graft e2e -- ")
+	_, command, ok := strings.Cut(p.verify(false), "1. graft e2e --rerun ")
 	command, _, _ = strings.Cut(command, "\n")
 	args, err := config.SplitCommand(command)
-	if !ok || err != nil || command != "-run '^X$' projectA" {
+	if !ok || err != nil || command != "X" {
 		t.Fatalf("rerun command %q, %v", command, err)
 	}
 
@@ -76,7 +76,13 @@ tasks:
 		}
 		done := make(chan error, 1)
 		go func() {
-			err := errors.Join(r.Run(ctx, "e2e", argv), r.Close())
+			var err error
+			if argv == nil {
+				err = r.Rerun(ctx, "e2e", args[0])
+			} else {
+				err = r.Run(ctx, "e2e", argv)
+			}
+			err = errors.Join(err, r.Close())
 			if err != nil {
 				err = fmt.Errorf("%w: %s", err, log.String())
 			}
@@ -116,7 +122,13 @@ tasks:
 	if err := <-broad; !errors.Is(err, context.Canceled) {
 		t.Fatalf("broad run didn't wait: %v", err)
 	}
-	first, done := start(ctx, args, true)
+	rawCtx, stopRaw := context.WithCancel(ctx)
+	_, raw := start(rawCtx, []string{"-run", "^X$", "projectA"}, false)
+	stopRaw()
+	if err := <-raw; !errors.Is(err, context.Canceled) {
+		t.Fatalf("exact caller args didn't wait: %v", err)
+	}
+	first, done := start(ctx, nil, true)
 	select {
 	case <-entered:
 	case err := <-done:
@@ -125,7 +137,7 @@ tasks:
 	if lines, err := loadgate.RunningReruns(path, time.Now()); err != nil || len(lines) != 1 || !strings.Contains(lines[0], "rerun e2e admitted") {
 		t.Fatalf("live rerun: %v, %v", lines, err)
 	}
-	_, second := start(ctx, args, false)
+	_, second := start(ctx, nil, false)
 	close(finish)
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -155,7 +167,6 @@ printf '%s\n' '{"Action":"pass","Package":"projectA","Test":"TestX"}' '{"Action"
 `)
 	t.Setenv("MACHINE", "")
 	p.record("e2e", time.Minute, stats.ResultFail, nil, taskcache.Test{"go", "projectA", "TestX"})
-	args := []string{"-run", "^TestX$", "projectA"}
 	entered, finish := make(chan struct{}, 1), make(chan struct{})
 	rerunMachine(t, entered, finish)
 	newRunner := func(log *bytes.Buffer) *Runner {
@@ -171,7 +182,7 @@ printf '%s\n' '{"Action":"pass","Package":"projectA","Test":"TestX"}' '{"Action"
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- errors.Join(first.Run(ctx, "e2e", args), first.Close())
+		done <- errors.Join(first.Rerun(ctx, "e2e", "TestX"), first.Close())
 		close(done)
 	}()
 	defer func() { cancel(); <-done }()
@@ -184,7 +195,7 @@ printf '%s\n' '{"Action":"pass","Package":"projectA","Test":"TestX"}' '{"Action"
 	second.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
 		return loadgate.Admission{}, nil, errors.New("second rerun tried the local queue")
 	}
-	if err := errors.Join(second.Run(ctx, "e2e", args), second.Close()); err != nil {
+	if err := errors.Join(second.Rerun(ctx, "e2e", "TestX"), second.Close()); err != nil {
 		t.Fatalf("second run: %v: %s", err, remote.String())
 	}
 	close(finish)
@@ -254,5 +265,74 @@ func rerunMachine(t *testing.T, entered chan<- struct{}, finish <-chan struct{})
 		case <-ctx.Done():
 			return iosched.Placement{}, ctx.Err()
 		}
+	}
+}
+
+func TestRerunMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, report, warning string
+	}{
+		{"extra", `{"Action":"pass","Package":"projectA","Test":"X"}
+{"Action":"pass","Package":"projectA/other","Test":"X"}`, "than X: 2"},
+		{"different", `{"Action":"pass","Package":"projectA","Test":"Y"}`, "than X: 1"},
+		{"empty", "", "selected 0 tests"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newCheckProject(t, `verify: {full: [unit, e2e]}
+remote_heavy: {host: pc, when: always, up: [true], run: [sh, .git/pc]}
+tasks:
+  unit: {run: [[true]]}
+  e2e:
+    tests: go
+    heavy: true
+    rerun: {task: e2e, args: [-run, '{test_re}', '{package}']}
+    run: [[sh, .git/run, '{args}']]
+`)
+			x := taskcache.Test{"go", "projectA", "X"}
+			p.record("e2e", 2*time.Minute, stats.ResultFail, nil, x)
+			p.record("e2e", time.Minute, stats.ResultPass, []string{"-run", "^X$", "projectA"}, x)
+			if got := p.verify(false); !strings.Contains(got, "X passed alone") {
+				t.Fatalf("missing earlier single pass: %s", got)
+			}
+			p.write(".git/pc", "exec \"$@\"\n")
+			script := "cat <<'END'\n" + tc.report + "\n" + `{"Action":"pass","Package":"projectA"}` + "\nEND\n"
+			if tc.report == "" {
+				script += "exit 1\n"
+			}
+			p.write(".git/run", script)
+			finish := make(chan struct{})
+			close(finish)
+			rerunMachine(t, make(chan struct{}, 4), finish)
+			attempt := func(priority bool) string {
+				t.Helper()
+				var log bytes.Buffer
+				r := NewRunner(p.root, p.cfg, &log, &log)
+				r.Stats = stats.NewRecorder(&log)
+				r.Load = func() (userconfig.MachineLoad, error) {
+					return userconfig.MachineLoad{Threads: 2, Poll: time.Millisecond, Settle: time.Second}, nil
+				}
+				err := errors.Join(r.Rerun(t.Context(), "e2e", "X"), r.Close())
+				if (err != nil) != (tc.report == "") {
+					t.Fatalf("run: %v, %s", err, log.String())
+				}
+				if rec, ok := r.Stats.LastTask("e2e"); !ok || !rec.Rerun || rec.RerunPriority != priority || (rec.Host == "pc") == priority {
+					t.Fatalf("want priority %t: %+v, %s", priority, rec, log.String())
+				}
+				return log.String()
+			}
+			if got := attempt(true); !strings.Contains(got, "rerun template for e2e") || !strings.Contains(got, tc.warning) {
+				t.Errorf("missing selection warning: %s", got)
+			}
+			if got := p.verify(false); strings.Contains(got, "passed alone") || !strings.Contains(got, "1. graft e2e --rerun X") {
+				t.Errorf("lost original failure: %s", got)
+			}
+			p.write("fix", "PROJ-123")
+			attempt(false)
+			p.cfg.Tasks["e2e"].Rerun.Args[0] = "-test.run"
+			attempt(true)
+			p.cfg.Tasks["e2e"].Run[0].Argv[1] = ".git/changed"
+			p.write(".git/changed", script)
+			attempt(true)
+		})
 	}
 }

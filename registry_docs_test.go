@@ -212,8 +212,7 @@ func checkDocExampleMode(t *testing.T, entries []registryCommand, source, exampl
 				}
 				continue
 			}
-			// The first word names a task. Generic placeholders have no known
-			// command, but explicit task names still allow only --no-cache.
+			// The first word names a task, including the <task> placeholder.
 			used = 1
 		}
 		for i := used; i < len(tokens); i++ {
@@ -251,8 +250,8 @@ func checkDocExampleMode(t *testing.T, entries []registryCommand, source, exampl
 				continue // every command answers them with its help
 			}
 			if command == nil {
-				// graft <task> takes only --no-cache before --.
-				if name != "--no-cache" {
+				// The task shorthand shares the run parser up to --.
+				if !slices.Contains(entryFor(entries, "run").Flags, name) {
 					t.Errorf("%s: graft %s: unknown flag %s", source, strings.Join(tokens[:used], " "), name)
 				}
 				continue

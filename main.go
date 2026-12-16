@@ -736,6 +736,16 @@ func runTask(ctx context.Context, a *app.App, p *app.Project, name string, args 
 flags:
 	for len(args) > 0 && args[0] != "--" {
 		switch args[0] {
+		case "--rerun":
+			var selector string
+			if len(args) > 2 || len(args) == 2 && (args[1] == "" || args[1] == "--" || args[1] == "--rerun") {
+				return fmt.Errorf("%w: graft %s --rerun [TEST] takes no task arguments", errUsage, name)
+			}
+			if len(args) == 2 {
+				selector = args[1]
+			}
+			a.Command = ""
+			return a.Rerun(ctx, p, name, selector)
 		case "--heavy":
 			a.ForceHeavyTask = name
 			args = args[1:]
@@ -748,9 +758,6 @@ flags:
 			a.NoCache, args = true, args[1:]
 		default:
 			break flags
-		}
-		if len(args) > 0 && args[0] != "--" && args[0] != "--heavy" && args[0] != "--past-load" && args[0] != "--no-cache" {
-			break
 		}
 	}
 	if len(args) > 0 {

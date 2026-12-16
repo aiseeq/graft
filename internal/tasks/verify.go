@@ -158,10 +158,19 @@ func (r *Runner) showRuns(name, whole string, runs []taskcache.Entry, full bool)
 }
 
 func (r *Runner) verifyCommand(ctx context.Context, name string, full bool) string {
-	cmd := "graft " + name
+	return r.verifyInvocation(ctx, name, name, full)
+}
+
+func taskCommand(name string) string {
 	if name == "verify" {
-		cmd = "graft run verify"
+		return "graft run verify"
 	}
+	return "graft " + name
+}
+
+// A dedicated rerun uses the source name but the target's heavy policy.
+func (r *Runner) verifyInvocation(ctx context.Context, source, name string, full bool) string {
+	cmd := taskCommand(source)
 	t := r.Config.Tasks[name]
 	if !t.Heavy {
 		walk := heavyGraphWalker{runner: r, ctx: ctx, seen: map[string]bool{name: true}, noCache: full}
@@ -238,7 +247,7 @@ func ago(at time.Time) string {
 
 func (l workLine) retryCommands(ctx context.Context, failure taskcache.Entry, whole string, full, needed bool) ([]string, error) {
 	r, name := l.runner, failure.Task
-	spec := rerunTemplate(name, r.Config.Tasks[name])
+	spec := r.Config.Tasks[name].RerunTemplate(name)
 	target := name
 	if spec != nil {
 		target = spec.Task
@@ -247,8 +256,10 @@ func (l workLine) retryCommands(ctx context.Context, failure taskcache.Entry, wh
 	if err != nil {
 		return nil, err
 	}
+	shown := make(map[taskcache.Test]bool)
 	for _, test := range failure.Failed {
-		if status[test].result == stats.ResultSkip {
+		if status[test].result == stats.ResultSkip && !shown[test] {
+			shown[test] = true
 			fmt.Fprintf(r.Stdout, "%s: %s was failing, now skipped\n", name, test[2])
 		}
 	}
@@ -266,14 +277,14 @@ func (l workLine) retryCommands(ctx context.Context, failure taskcache.Entry, wh
 	var commands []string
 	base := whole
 	if target != name {
-		base = r.verifyCommand(ctx, target, full)
+		base = r.verifyInvocation(ctx, name, target, full)
 	}
 	for _, run := range runs {
-		if at, passed := run.passedAlone(target, status); passed {
+		if at, passed := run.passedAlone(name, target, status); passed {
 			fmt.Fprintf(r.Stdout, "%s: %s passed alone %s ago; now the whole task: %s\n", name, run.title, ago(at), whole)
 			continue
 		}
-		commands = append(commands, base+" -- "+envs.QuoteArgs(run.args))
+		commands = append(commands, base+" --rerun "+envs.Quote(run.selector))
 	}
 	return commands, nil
 }
@@ -309,6 +320,9 @@ func (l workLine) testResults(failure taskcache.Entry, target string) (map[taskc
 			note(e.Failed, stats.ResultFail)
 			note(e.Flaky, stats.ResultFlaky)
 			note(e.Passed, e.Result)
+			if e.RerunOf == failure.Task {
+				note(e.RerunMissed, stats.ResultFail)
+			}
 			return true
 		})
 		if err != nil {
@@ -318,7 +332,7 @@ func (l workLine) testResults(failure taskcache.Entry, target string) (map[taskc
 	return status, nil
 }
 
-func (run singleRun) passedAlone(target string, status map[taskcache.Test]testResult) (time.Time, bool) {
+func (run singleRun) passedAlone(source, target string, status map[taskcache.Test]testResult) (time.Time, bool) {
 	var entry *taskcache.Entry
 	for _, test := range run.tests {
 		latest := status[test]
@@ -327,7 +341,7 @@ func (run singleRun) passedAlone(target string, status map[taskcache.Test]testRe
 		}
 		entry = latest.run
 	}
-	if entry == nil || entry.Task != target || !slices.Equal(entry.Args, run.args) || !run.exactPass(entry.Record) {
+	if entry == nil || entry.Task != target || entry.RerunOf != source || len(entry.RerunMissed)+len(entry.Failed)+len(entry.Flaky) != 0 || !run.sameTests(entry.Passed) {
 		return time.Time{}, false
 	}
 	return entry.Time, true
@@ -335,15 +349,15 @@ func (run singleRun) passedAlone(target string, status map[taskcache.Test]testRe
 
 // Report order may differ. Compare the executed IDs, including repeated
 // names. Skipped neighbours did not run.
-func (run singleRun) exactPass(entry *taskcache.Record) bool {
-	if len(entry.Passed) != len(run.tests) || len(entry.Flaky)+len(entry.Failed) != 0 {
+func (run singleRun) sameTests(executed []taskcache.Test) bool {
+	if len(executed) != len(run.tests) {
 		return false
 	}
 	want := make(map[taskcache.Test]int, len(run.tests))
 	for _, test := range run.tests {
 		want[test]++
 	}
-	for _, test := range entry.Passed {
+	for _, test := range executed {
 		if want[test] == 0 {
 			return false
 		}

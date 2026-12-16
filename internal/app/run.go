@@ -30,7 +30,16 @@ type Project struct {
 
 // Run runs a task from .graft.yaml. p is the project the command opened
 // already, with no other code run since; nil opens it here.
-func (a *App) Run(ctx context.Context, p *Project, task string, args []string) (retErr error) {
+func (a *App) Run(ctx context.Context, p *Project, task string, args []string) error {
+	return a.runTask(ctx, p, task, args, nil)
+}
+
+// Rerun lets the runner build the target and arguments from a failure.
+func (a *App) Rerun(ctx context.Context, p *Project, task, selector string) error {
+	return a.runTask(ctx, p, task, nil, &selector)
+}
+
+func (a *App) runTask(ctx context.Context, p *Project, task string, args []string, selector *string) (retErr error) {
 	if p == nil {
 		repo, cfg, err := a.open()
 		if err != nil {
@@ -40,6 +49,9 @@ func (a *App) Run(ctx context.Context, p *Project, task string, args []string) (
 	}
 	r := a.runner(p.repo, p.cfg)
 	defer func() { retErr = errors.Join(retErr, r.Close()) }()
+	if selector != nil {
+		return r.Rerun(ctx, task, *selector)
+	}
 	return r.Run(ctx, task, args)
 }
 

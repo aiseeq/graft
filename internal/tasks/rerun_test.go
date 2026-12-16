@@ -24,6 +24,9 @@ func (p *checkProject) record(name string, ago time.Duration, result string, arg
 		p.t.Fatal(err)
 	}
 	check.Result = result
+	if len(args) > 0 {
+		check.RerunOf = name
+	}
 	switch result {
 	case stats.ResultFail:
 		check.Failed = tests
@@ -55,10 +58,10 @@ tasks:
 func TestRerunPlaywrightDescribe(t *testing.T) {
 	for _, tc := range []struct{ flag, field, want string }{
 		{"--title", "{test}", "Login Recovery v2.0 accepts a code"},
-		{"--grep", "{test_re}", `^Login Recovery v2\.0 accepts a code$`},
+		{"--grep", "{test_re}", `(?:^| )e2e/login\.spec\.ts Login Recovery v2\.0 accepts a code$`},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
-			p := newCheckProject(t, strings.NewReplacer("--grep", tc.flag, "{test_re}", tc.field).Replace(webRerun))
+			p := newCheckProject(t, webRerun)
 			p.write("run.sh", "cp report \"$GRAFT_TEST_REPORT\"\nexit 1\n")
 			p.write("report", `{"suites":[{"file":"e2e/login.spec.ts","suites":[
 				{"title":"Login","suites":[{"title":"Recovery v2.0","specs":[
@@ -71,14 +74,23 @@ func TestRerunPlaywrightDescribe(t *testing.T) {
 				t.Fatal("expected e2e failure")
 			}
 			got := p.verify(false)
-			_, cmd, ok := strings.Cut(got, "1. graft e2e -- ")
-			cmd, _, _ = strings.Cut(cmd, "\n")
-			args, err := config.SplitCommand(cmd)
-			if !ok || err != nil || !slices.Equal(args, []string{"e2e/login.spec.ts", tc.flag, tc.want}) {
-				t.Fatalf("wrong Playwright selector: %v, %v\n%s", args, err, got)
+			if !strings.Contains(got, "1. graft e2e --rerun 'Login Recovery v2.0 accepts a code'") {
+				t.Fatal(got)
 			}
-			if !r.matchesRerun("e2e", args) {
-				t.Fatal("printed selector did not get priority")
+			plan, err := r.rerunPlan("e2e", "Login Recovery v2.0 accepts a code")
+			if err != nil || len(plan) != 1 {
+				t.Fatalf("plan: %v %v", plan, err)
+			}
+			args := plan[0].args
+			if tc.field == "{test}" {
+				// Check raw title expansion separately from the config, where
+				// only the regexp selector is now allowed.
+				raw := &config.Rerun{Task: "e2e", Args: []string{"{package}", tc.flag, tc.field}}
+				runs, _ := singleRuns(raw, plan[0].tests)
+				args = runs[0].args
+			}
+			if !slices.Equal(args, []string{"e2e/login.spec.ts", tc.flag, tc.want}) {
+				t.Fatalf("wrong Playwright selector: %v", args)
 			}
 		})
 	}
@@ -87,10 +99,10 @@ func TestRerunPlaywrightDescribe(t *testing.T) {
 func TestRerunVerifyOrder(t *testing.T) {
 	p := newCheckProject(t, webRerun)
 	x := taskcache.Test{"playwright", "e2e/login.spec.ts", "[browser] wrong code keeps status"}
-	args := []string{x[1], "--grep", "^wrong code keeps status$"}
+	args := []string{x[1], "--grep", `(?:^| )e2e/login\.spec\.ts wrong code keeps status$`}
 	p.record("e2e", 12*time.Minute, stats.ResultFail, nil, x)
 	p.write("fix", "PROJ-123")
-	const commands = "  1. graft e2e -- e2e/login.spec.ts --grep '^wrong code keeps status$'\n  2. graft e2e\n  3. graft web-unit\n"
+	const commands = "  1. graft e2e --rerun 'wrong code keeps status'\n  2. graft e2e\n  3. graft web-unit\n"
 	if got := p.verify(false); !strings.HasSuffix(got, commands) || !strings.Contains(got, "and has not passed on this tree") {
 		t.Fatalf("expected failure first:\n%s", got)
 	}
@@ -102,7 +114,7 @@ func TestRerunVerifyOrder(t *testing.T) {
 	}
 	p.record("e2e", 2*time.Minute, stats.ResultPass, args, x)
 	if got := p.verify(false); !strings.Contains(got, "e2e: wrong code keeps status passed alone ") ||
-		!strings.Contains(got, "ago; now the whole task: graft e2e") || strings.Contains(got, "--grep") ||
+		!strings.Contains(got, "ago; now the whole task: graft e2e") || strings.Contains(got, "--rerun") ||
 		!strings.HasSuffix(got, "  1. graft e2e\n  2. graft web-unit\n") {
 		t.Fatalf("expected full task after single pass:\n%s", got)
 	}
@@ -129,8 +141,8 @@ func TestRerunDefaultAndLimit(t *testing.T) {
 	}
 	p.record("e2e", time.Minute, stats.ResultFail, nil, failed...)
 	got := p.verify(false)
-	if strings.Count(got, " -- -run ") != 5 || !strings.Contains(got, "2 more failed tests") ||
-		!strings.Contains(got, "1. graft e2e -- -run '^X$' projectA") || !strings.Contains(got, "5. graft e2e -- -run '^E$' projectA") ||
+	if strings.Count(got, " --rerun ") != 5 || !strings.Contains(got, "2 more failed tests") ||
+		!strings.Contains(got, "1. graft e2e --rerun X") || !strings.Contains(got, "5. graft e2e --rerun E") ||
 		!strings.Contains(got, "6. graft e2e\n") {
 		t.Fatalf("expected first five:\n%s", got)
 	}
@@ -138,12 +150,15 @@ func TestRerunDefaultAndLimit(t *testing.T) {
 	defer r.Close()
 	for _, name := range []string{"X", "E", "F"} {
 		args := []string{"-run", "^" + name + "$", "projectA"}
-		if r.matchesRerun("e2e", args) != (name != "F") || r.matchesRerun("e2e", append(args, "./...")) {
+		plan, err := r.rerunPlan("e2e", name)
+		if (err == nil) != (name != "F") || err == nil && (len(plan) != 1 || !slices.Equal(plan[0].args, args)) {
 			t.Errorf("wrong eligibility for %v", args)
 		}
 	}
 	p.record("e2e", 0, stats.ResultFail, []string{"-run", "B"}, failed[2])
-	if r.matchesRerun("e2e", []string{"-run", "^X$", "projectA"}) || !r.matchesRerun("e2e", []string{"-run", "^B$", "projectA"}) {
+	_, old := r.rerunPlan("e2e", "X")
+	latest, err := r.rerunPlan("e2e", "B")
+	if old == nil || err != nil || len(latest) != 1 || !slices.Equal(latest[0].args, []string{"-run", "^B$", "projectA"}) {
 		t.Error("only the latest failed record should count")
 	}
 }
@@ -189,7 +204,7 @@ func TestRerunPassedAloneExactTests(t *testing.T) {
 	}
 	p.record("e2e", time.Minute, stats.ResultPass, args, x, taskcache.Test{"go", "projectA", "TestXNeighbor"})
 	if got := p.verify(false); strings.Contains(got, "passed alone") ||
-		!strings.Contains(got, "1. graft e2e -- -run '^TestX$' projectA") {
+		!strings.Contains(got, "1. graft e2e --rerun TestX") {
 		t.Fatalf("a broader run counted as a single pass:\n%s", got)
 	}
 }
@@ -202,7 +217,7 @@ tasks:
   e2e:
     tests: jest
     run: [[sh, run.sh]]
-    rerun: {task: single, args: ['{test}']}
+    rerun: {task: single, args: [-t,'{test_re}']}
   single: {tests: jest, run: [[sh, run.sh, '{args}']]}
 `
 	_, err := config.Parse([]byte(body))
@@ -221,33 +236,34 @@ tasks:
   e2e:
     tests: jest
     run: [[sh, run.sh]]
-    rerun: {task: single, args: ['{package}', '--name={test_re}', '{test}']}
+    rerun: {task: single, args: ['{package}', '--testNamePattern={test_re}']}
   single: {cache: tree, tests: jest, run: [[sh, run.sh, '{args}']]}
 `)
-	p.write("run.sh", `printf '{"testResults":[{"name":"%s","status":"passed","assertionResults":[{"fullName":"%s","status":"passed"}]}]}\n' "$PWD/$1" "$3" > "$GRAFT_TEST_REPORT"
+	p.write("run.sh", `printf '{"testResults":[{"name":"%s","status":"passed","assertionResults":[{"fullName":"%s","status":"passed"}]}]}\n' "$PWD/$1" "user's [a.b] {package}" > "$GRAFT_TEST_REPORT"
 `)
 	x := taskcache.Test{"jest", "login.test.js", "user's [a.b] {package}"}
 	p.record("e2e", time.Minute, stats.ResultFail, nil, x)
 	got := p.verify(false)
-	_, cmd, ok := strings.Cut(got, "1. graft single -- ")
+	_, cmd, ok := strings.Cut(got, "1. graft e2e --rerun ")
 	cmd, _, _ = strings.Cut(cmd, "\n")
 	args, err := config.SplitCommand(cmd)
-	want := []string{x[1], `--name=^user's \[a\.b\] \{package\}$`, x[2]}
-	if !ok || err != nil || !slices.Equal(args, want) {
+	want := []string{x[1], `--testNamePattern=^user's \[a\.b\] \{package\}$`}
+	if !ok || err != nil || !slices.Equal(args, []string{x[2]}) {
 		t.Fatalf("command did not round-trip: %v, %v\n%s", args, err, got)
 	}
 	r := NewRunner(p.root, p.cfg, io.Discard, io.Discard)
 	defer r.Close()
-	if !r.matchesRerun("single", args) || r.matchesRerun("e2e", args) {
+	plan, err := r.rerunPlan("e2e", args[0])
+	if err != nil || len(plan) != 1 || plan[0].target != "single" || !slices.Equal(plan[0].args, want) {
 		t.Fatal("wrong target")
 	}
-	if err := r.Run(t.Context(), "single", args); err != nil {
+	if err := r.Rerun(t.Context(), "e2e", args[0]); err != nil {
 		t.Fatal(err)
 	}
-	if got := p.verify(false); !strings.Contains(got, x[2]+" passed alone ") || !strings.Contains(got, "now the whole task: graft e2e") || strings.Contains(got, "graft single --") {
+	if got := p.verify(false); !strings.Contains(got, x[2]+" passed alone ") || !strings.Contains(got, "now the whole task: graft e2e") || strings.Contains(got, "--rerun") {
 		t.Fatalf("separate task pass: %s", got)
 	}
-	if runs := p.records("single"); len(runs) != 1 || !slices.Equal(runs[0].Args, args) || !slices.Equal(runs[0].Passed, []taskcache.Test{x}) {
+	if runs := p.records("single"); len(runs) != 1 || !slices.Equal(runs[0].Args, want) || !slices.Equal(runs[0].Passed, []taskcache.Test{x}) {
 		t.Fatalf("wrong single run: %+v", runs)
 	}
 }
@@ -305,10 +321,10 @@ func TestRerunWorkLine(t *testing.T) {
 			}
 			r := NewRunner(p.root, p.cfg, io.Discard, io.Discard)
 			defer r.Close()
-			if r.matchesRerun("e2e", []string{"-run", "^X$", "projectA"}) != tc.want {
+			if _, err := r.rerunPlan("e2e", "X"); (err == nil) != tc.want {
 				t.Errorf("want priority %v", tc.want)
 			}
-			if got := p.verify(false); strings.Contains(got, " -- -run ") != tc.want {
+			if got := p.verify(false); strings.Contains(got, " --rerun ") != tc.want {
 				t.Errorf("wrong rerun advice:\n%s", got)
 			}
 		})
