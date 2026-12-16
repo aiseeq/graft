@@ -67,8 +67,12 @@ func TestGlintOldCommitWithoutConfig(t *testing.T) {
 	}
 }
 
-func TestGlintTemporaryWorktreePreparesLikeWorktreeAdd(t *testing.T) {
-	root := t.TempDir()
+// glintCopyFixture is a repository whose old commit needs worktree.copy of
+// the main tree's local.cfg and worktree.setup to generate an ignored file;
+// its glint shim finds 1 unless the generated file holds the copied value.
+func glintCopyFixture(t *testing.T) (root, old string) {
+	t.Helper()
+	root = t.TempDir()
 	git := func(args ...string) string { return gittest.Run(t, root, args...) }
 	git("init", "-q", "-b", "main")
 	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("generated.ts\nlocal.cfg\n"), 0o644); err != nil {
@@ -83,7 +87,7 @@ func TestGlintTemporaryWorktreePreparesLikeWorktreeAdd(t *testing.T) {
 	}
 	git("add", ".gitignore", ".graft.yaml", "tracked.txt")
 	git("commit", "-q", "-m", "old")
-	old := git("rev-parse", "HEAD")
+	old = git("rev-parse", "HEAD")
 	if err := os.WriteFile(filepath.Join(root, "local.cfg"), []byte("generated from copied config\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -101,14 +105,61 @@ func TestGlintTemporaryWorktreePreparesLikeWorktreeAdd(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	repo, err := gitx.Open(root)
-	if err != nil {
-		t.Fatal(err)
+	return root, old
+}
+
+// The temporary tree gets worktree.copy from the main tree and its setup,
+// whether the deploy runs from the main tree or from a linked one without
+// the copied file.
+func TestGlintTemporaryWorktreePreparesLikeWorktreeAdd(t *testing.T) {
+	for _, from := range []string{"main tree", "linked tree"} {
+		t.Run(from, func(t *testing.T) {
+			root, old := glintCopyFixture(t)
+			dir := root
+			if from == "linked tree" {
+				dir = filepath.Join(t.TempDir(), "projectA-caller")
+				gittest.Run(t, root, "worktree", "add", "-q", "--detach", dir, "HEAD")
+			}
+			repo, err := gitx.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			g := &glintCheck{a: &App{Stdout: &out, Stderr: &out}, repo: repo, severity: "low", sha: func(context.Context) (string, error) { return old, nil }}
+			sha, found, err := g.count(t.Context())
+			if err != nil || sha != old || found != 0 {
+				t.Fatalf("temporary worktree was not prepared from the main tree: sha=%s found=%d err=%v\n%s", sha, found, err, out.String())
+			}
+		})
 	}
-	g := &glintCheck{a: &App{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, repo: repo, severity: "low", sha: func(context.Context) (string, error) { return old, nil }}
-	sha, found, err := g.count(t.Context())
-	if err != nil || sha != old || found != 0 {
-		t.Fatalf("temporary worktree was not prepared: sha=%s found=%d err=%v", sha, found, err)
+}
+
+// A worktree at the deployed commit with changes or untracked files is not
+// glint's tree: glint runs in a prepared temporary one.
+func TestGlintSkipsDirtyMatchingWorktree(t *testing.T) {
+	for _, dirt := range []string{"untracked", "modified"} {
+		t.Run(dirt, func(t *testing.T) {
+			root, old := glintCopyFixture(t)
+			dirty := filepath.Join(t.TempDir(), "projectA-dirty")
+			gittest.Run(t, root, "worktree", "add", "-q", "--detach", dirty, old)
+			name := "stray.txt"
+			if dirt == "modified" {
+				name = "tracked.txt"
+			}
+			if err := os.WriteFile(filepath.Join(dirty, name), []byte("dirty\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			repo, err := gitx.Open(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			g := &glintCheck{a: &App{Stdout: &out, Stderr: &out}, repo: repo, severity: "low", sha: func(context.Context) (string, error) { return old, nil }}
+			sha, found, err := g.count(t.Context())
+			if err != nil || sha != old || found != 0 {
+				t.Fatalf("glint ran in the dirty tree: sha=%s found=%d err=%v\n%s", sha, found, err, out.String())
+			}
+		})
 	}
 }
 

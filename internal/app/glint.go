@@ -192,21 +192,25 @@ func (g *glintCheck) prepare(ctx context.Context, dir string) error {
 	if err != nil {
 		return fmt.Errorf("opening glint's temporary worktree: %w", err)
 	}
+	// Links and copies come from the main worktree, as for graft worktree
+	// add, whichever worktree the deploy runs from.
+	trees, err := listWorktrees(g.repo)
+	if err == nil && len(trees) == 0 {
+		err = errors.New("the main worktree is unknown")
+	}
+	if err != nil {
+		g.a.warn("glint runs without worktree.link links, worktree.copy files and setups: %v", err)
+		return nil
+	}
+	main := trees[0].path
 	var setups []string
 	if len(cfg.Worktree.Link) > 0 {
-		trees, err := listWorktrees(g.repo)
-		if err == nil && len(trees) == 0 {
-			err = errors.New("the main worktree is unknown")
-		}
-		if err == nil {
-			setups, err = g.a.linkWorktree(trees[0].path, dir)
-		}
-		if err != nil {
+		if setups, err = g.a.linkWorktree(main, dir); err != nil {
 			g.a.warn("glint runs without worktree.link links: %v", err)
 			return nil
 		}
 	}
-	return g.a.prepareWorktreeWithConfig(ctx, g.repo.Root, dir, repo, cfg, setups, true)
+	return g.a.prepareWorktreeWithConfig(ctx, main, dir, repo, cfg, setups, true)
 }
 
 // run is glint check in dir. glint exits non-zero on findings from its own
