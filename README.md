@@ -452,26 +452,23 @@ systemd. The command's exit status, or the signal that ended it, is the
 reaper's. `graft reap -- <command> [args]` runs any command so, without the
 config, the queue or the stats of `graft exec`.
 
-The steps of a heavy task, of the gate (each where it runs when the gate
-splits) and of `graft exec --heavy`, a graft such a step starts included, get
-`GOMAXPROCS` set to `threads`, over what the environment sets: one Go
-program does not take every thread of the machine, and the go command takes
-`GOMAXPROCS` for its default `-p`, the compiles it runs at once. The
-environment's `GOMAXPROCS` is the default of a command run without
-admission, which may keep a bare `go test` to one thread; an admitted task
-gets its threads. Graft puts no `-p` in `GOFLAGS`: a `-p` of the
-environment's `GOFLAGS`, of the go env file's or of the task's is the user's
-or the task's choice and reaches go as it is, and `GOFLAGS` stays the same
-across admissions of different threads, so a test that reads it keeps its
-cached result. The task's own `env` and `.env` keys win (a key the
-environment sets takes its value from there, so it is the environment's,
-unless the steps' environment drops it, as a local git variable): their
-`GOMAXPROCS` is left as it is; `${GOFLAGS}` there brings the user's flags.
-An empty `GOFLAGS` of the task is none, as go has it: the user's flags hold.
-A step with `{threads}` that is not heavy gets `GOMAXPROCS` only
-when the environment leaves it unset. `GOFLAGS` in a task's `env` comes after
-the user's, which it would otherwise replace; a later flag wins, so the
-task's still override them.
+Heavy tasks, gate steps and `graft exec --heavy` get the admitted thread
+count as `GOMAXPROCS` where they run. Go uses it as the default `-p`, the
+number of packages it can build or test at once. For steps with a thread
+count (including steps using `{threads}`), graft removes inherited `-p` and
+`--p` from the caller's `GOFLAGS`, reading the caller's go env file when the
+variable is empty or unset. If no flags remain, graft sets
+`GOFLAGS=-modcacherw=false` (Go's default) so an empty value cannot bring
+back the file's `-p`. The count stays out of `GOFLAGS`, so tests that read it
+can reuse cached results across admissions with different thread counts.
+
+A task's own `GOMAXPROCS` and `GOFLAGS` take precedence. Graft appends the
+task's expanded `env` flags unchanged, including any `-p` supplied through
+`${GOFLAGS}` or another variable. A requested `.env` key belongs to the task
+only when the caller's environment does not already supply it.
+A bare `go test` and light steps without a thread count keep the environment's
+defaults, which can limit them to one thread. A light step with `{threads}`
+gets `GOMAXPROCS` only when the environment leaves it unset.
 
 On Linux, when akit's `busy --half` mode is active, a newly started local heavy scope
 gets a CPU quota of half the machine's threads. Child commands get
@@ -840,10 +837,12 @@ With `graft exec --heavy --local -- graft gate` (for a gate that needs something
 only this machine has), those built-in checks stay here
 as part of exec's own command, while project heavy tasks follow their own
 `remote_heavy` rule.
+With host threads configured, graft sends the same explicit `GOFLAGS` it
+would set locally. This replaces the host's go env file's `GOFLAGS`, including
+any other flags in that file. Without host threads, the task's or caller's
+`GOFLAGS` goes as supplied.
 The host's command gets the task's `env`, `GRAFT_HEAVY=local`, the threads
-as `GOMAXPROCS` (`GOFLAGS`, the task's or else the caller's, goes as it is,
-`-p` included; a `GOFLAGS` sent replaces the host's go env file's)
-and the caller's `GOOS`, `GOARCH`, `GOFLAGS`, `CGO_ENABLED` and
+as `GOMAXPROCS` and the caller's `GOOS`, `GOARCH`, `GOFLAGS`, `CGO_ENABLED` and
 `GOEXPERIMENT` (the task's own value wins), not the rest of the caller's
 environment: `FLAG=1 graft exec --heavy -- go test ./...` does not see
 `FLAG` there. Pass such a variable with `graft exec --heavy --env FLAG --

@@ -980,11 +980,12 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	// The PC admission reads the staged prefix before either env runs.
 	// Remove the transport key before invoking any payload or wrapper.
 	words = append(words, "env", key, "env", "-u", placementEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
-	// GOFLAGS goes as the task's, else the caller's (an empty one of the
-	// task is none, as go has it), -p included: graft adds none, the host's
-	// threads come as GOMAXPROCS. None sent, the host's go env file holds.
-	flags, ownFlags := vars[goFlagsEnv]
-	if !ownFlags || strings.TrimSpace(flags) == "" {
+	// Send the same explicit GOFLAGS as a local step with threads.
+	// Without host threads keep the task's value or the caller's environment.
+	flags := vars[goFlagsEnv]
+	if threads != "" {
+		flags = lookupEnvValue(cmd.Env, goFlagsEnv)
+	} else if strings.TrimSpace(flags) == "" {
 		flags = os.Getenv(goFlagsEnv)
 	}
 	words = appendPassedEnv(words, vars, wrapWrites || r.wrapsHostGit(t), r.remoteHeavy.Host)

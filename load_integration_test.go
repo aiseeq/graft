@@ -119,13 +119,9 @@ tasks:
 	}
 }
 
-// TestHeavyTaskThreadsOverInherited: GOMAXPROCS of the environment is the
-// default of a command run without admission; an admitted heavy task, a
-// heavy exec and the gate get their threads over it, in a graft a step
-// starts too, while GOFLAGS, -p included, reaches them as the user or the
-// task set it: ${GOFLAGS} brings the user's flags, an empty GOFLAGS of the
-// task is none, and a .env key the environment sets is the environment's.
-// A task that is not heavy keeps the default.
+// A step with threads drops the caller's -p. A task can explicitly
+// request it again through its expanded env, including ${GOFLAGS}.
+// A dotenv key supplied by the caller still belongs to the caller.
 func TestHeavyTaskThreadsOverInherited(t *testing.T) {
 	state := t.TempDir()
 	out := filepath.Join(state, "out")
@@ -188,19 +184,41 @@ gate:
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "build procs=6 flags=-p=1\n" +
-		"own procs=2 flags=-p=1 -p=3\n" +
-		"ownflags procs=6 flags=-p=1 -race\n" +
-		"dollar procs=6 flags=-p=1 -p=1 -race\n" +
-		"empty procs=6 flags=-p=1\n" +
-		"keys procs=6 flags=-p=1\n" +
+	want := "build procs=6 flags=-modcacherw=false\n" +
+		"own procs=2 flags=-p=3\n" +
+		"ownflags procs=6 flags=-race\n" +
+		"dollar procs=6 flags=-p=1 -race\n" +
+		"empty procs=6 flags=-modcacherw=false\n" +
+		"keys procs=6 flags=-modcacherw=false\n" +
 		"light procs=1 flags=-p=1\n" +
-		"ownflags procs=6 flags=-p=1 -race\n" +
-		"ownflags procs=6 flags=-p=1 -race\n" +
-		"gate procs=6 flags=-p=1\n" +
-		"exec procs=6 flags=-p=1\n"
+		"ownflags procs=6 flags=-modcacherw=false -race\n" +
+		"ownflags procs=6 flags=-modcacherw=false -race\n" +
+		"gate procs=6 flags=-modcacherw=false\n" +
+		"exec procs=6 flags=-modcacherw=false\n"
 	if got := string(data); got != want {
 		t.Errorf("steps saw:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestExecHeavyGOFLAGS(t *testing.T) {
+	f := newRepo(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n  show:\n    run: [[sh, -c, 'echo threads={threads} flags=$(go env GOFLAGS)']]\n",
+	})
+	file := filepath.Join(f.base, "go.env")
+	writeFile(t, file, "GOFLAGS=-p=1\n")
+	f.env = append(f.env, "GOENV="+file, "GOFLAGS=-p=1", "GOMAXPROCS=1")
+	if out, code := f.exec(f.work, "", "go", "env", "GOFLAGS"); code != 0 || strings.TrimSpace(out) != "-p=1" {
+		t.Fatalf("bare go env GOFLAGS (exit %d): %q", code, out)
+	}
+	for _, flags := range []string{"-p=1", ""} {
+		f.env = append(f.env, "GOFLAGS="+flags)
+		out := f.mustGraft("exec", "--heavy", "--", "sh", "-c", "go env GOFLAGS")
+		if !slices.Contains(strings.Split(out, "\n"), "-modcacherw=false") {
+			t.Errorf("exec --heavy with GOFLAGS=%q: %s", flags, out)
+		}
+	}
+	if out := f.mustGraft("show"); !strings.Contains(out, " flags=-modcacherw=false\n") {
+		t.Errorf("step with {threads}: %s", out)
 	}
 }
 

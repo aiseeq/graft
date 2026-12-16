@@ -293,8 +293,7 @@ const remoteTasks = `  build:
 
 // TestHeavyTaskRunsOnRemoteHost: with remote_heavy a heavy task's steps go
 // to the host through its run, with graft's variables and the host's
-// threads as GOMAXPROCS and the caller's GOFLAGS as it is, skipping this machine's queue; the
-// stats name the host.
+// threads as GOMAXPROCS, skipping this machine's queue. The stats name the host.
 func TestHeavyTaskRunsOnRemoteHost(t *testing.T) {
 	f, state := remoteRepo(t, 8, remoteTasks)
 	payload := observeRemotePayload(t, state, "sh")
@@ -308,7 +307,7 @@ func TestHeavyTaskRunsOnRemoteHost(t *testing.T) {
 	if got := f.read("out"); got != "threads=8 env=8 heavy=local mode=fast\n" {
 		t.Errorf("the step on the host: %q", got)
 	}
-	const want = "MODE=fast GOFLAGS=-p=3 GRAFT_THREADS=8 GOMAXPROCS=8 sh -c echo threads=8 env=$GRAFT_THREADS heavy=$GRAFT_HEAVY mode=$MODE >> out\n"
+	const want = "MODE=fast GOFLAGS=-modcacherw=false GRAFT_THREADS=8 GOMAXPROCS=8 sh -c echo threads=8 env=$GRAFT_THREADS heavy=$GRAFT_HEAVY mode=$MODE >> out\n"
 	if got := readFile(t, payload); got != want {
 		t.Errorf("host payload %q, want %q", got, want)
 	}
@@ -351,9 +350,29 @@ func TestHeavyTaskLocalChildIsNotMarkedHeavy(t *testing.T) {
 	}
 }
 
-// TestHeavyTaskOnHostThreads: a host step gets GOFLAGS, -p included, as the
-// caller or the task set it, with or without the host's threads:
-// ${GOFLAGS} brings the caller's flags, and graft adds no -p.
+// The caller resolves the flags once. An explicit value replaces the
+// host's go env file, even when only the neutral default remains.
+func TestRemoteHeavyGOFLAGS(t *testing.T) {
+	f, state := remoteRepo(t, 8, "  build:\n    heavy: true\n    run: [[sh, -c, 'go env GOFLAGS > flags']]\n")
+	caller, host := filepath.Join(state, "caller.env"), filepath.Join(state, "host.env")
+	writeFile(t, host, "GOFLAGS=-race -p=1\n")
+	writeFile(t, filepath.Join(state, "run.sh"), "exec env -u GOFLAGS GOENV="+yamlQuote(host)+" \"$@\"\n")
+	f.env = append(f.env, "GOENV="+caller, "GOFLAGS=")
+	for _, c := range []struct{ file, want string }{
+		{"", "-modcacherw=false"},
+		{"GOFLAGS=-p=1\n", "-modcacherw=false"},
+		{"GOFLAGS=-tags=x \"--p=2\"\n", "-tags=x"},
+	} {
+		writeFile(t, caller, c.file)
+		f.mustGraft("build")
+		if got := strings.TrimSpace(f.read("flags")); got != c.want {
+			t.Errorf("caller file %q: host go env GOFLAGS = %q, want %q", c.file, got, c.want)
+		}
+	}
+}
+
+// Task flags survive expansion. A host without a thread count keeps
+// the caller's defaults.
 func TestHeavyTaskOnHostThreads(t *testing.T) {
 	for _, c := range []struct {
 		threads int
@@ -361,6 +380,7 @@ func TestHeavyTaskOnHostThreads(t *testing.T) {
 		want    string
 	}{
 		{8, "    env: {GOFLAGS: '${GOFLAGS} -race'}\n", "GOFLAGS=-p=1 -race GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host sh"},
+		{8, "    env: {CUSTOM_FLAGS: '-p=3 -race', GOFLAGS: '${CUSTOM_FLAGS}'}\n", "GOFLAGS=-p=3 -race GRAFT_THREADS=8 GOMAXPROCS=8 GRAFT_HEAVY_ORIGIN=host sh"},
 		{0, "", "GOFLAGS=-p=1 -tags=x GRAFT_HEAVY_ORIGIN=host sh"},
 		{0, "    env: {GOFLAGS: -p=3}\n", "GOFLAGS=-p=3 GRAFT_HEAVY_ORIGIN=host sh"},
 	} {
@@ -369,7 +389,7 @@ func TestHeavyTaskOnHostThreads(t *testing.T) {
 		if c.threads == 0 {
 			flags = "-p=1 -tags=x"
 		}
-		f.env = append(f.env, "GOMAXPROCS=1", "GOFLAGS="+flags)
+		f.env = append(f.env, "GOMAXPROCS=1", "CUSTOM_FLAGS=-p=3 -race", "GOFLAGS="+flags)
 		f.mustGraft("build")
 		run := ""
 		for _, line := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {

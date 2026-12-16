@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -71,8 +72,9 @@ func goPackages(words []string) []int {
 // build cache.
 var trimBuilds = []string{"build", "install", "run", "test"}
 
-// splitGoFlags follows cmd/internal/quoted.Split (src/cmd/internal/quoted/quoted.go).
-func splitGoFlags(s string) ([]string, error) {
+// rawGoFlags follows cmd/internal/quoted.Split but retains whole-field
+// quotes so forwarding a flag never changes its arguments.
+func rawGoFlags(s string) ([]string, error) {
 	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 	var fields []string
 	for len(s) > 0 {
@@ -84,13 +86,12 @@ func splitGoFlags(s string) ([]string, error) {
 		}
 		if s[0] == '\'' || s[0] == '"' {
 			quote := s[0]
-			s = s[1:]
-			i := strings.IndexByte(s, quote)
+			i := strings.IndexByte(s[1:], quote)
 			if i < 0 {
 				return nil, fmt.Errorf("unterminated %c string", quote)
 			}
-			fields = append(fields, s[:i])
-			s = s[i+1:]
+			fields = append(fields, s[:i+2])
+			s = s[i+2:]
 			continue
 		}
 		i := 0
@@ -101,6 +102,49 @@ func splitGoFlags(s string) ([]string, error) {
 		s = s[i:]
 	}
 	return fields, nil
+}
+
+func goFlagValue(raw string) string {
+	if raw[0] == '"' || raw[0] == '\'' {
+		return raw[1 : len(raw)-1]
+	}
+	return raw
+}
+
+func splitGoFlags(s string) ([]string, error) {
+	fields, err := rawGoFlags(s)
+	for i, field := range fields {
+		fields[i] = goFlagValue(field)
+	}
+	return fields, err
+}
+
+// withoutGoP drops inherited package parallelism, including a separate
+// numeric argument. Keep every other flag in order, even a later flag
+// that restores a Go default.
+func withoutGoP(flags string) (string, error) {
+	fields, err := rawGoFlags(flags)
+	if err != nil {
+		return "", err
+	}
+	kept := fields[:0]
+	for i := 0; i < len(fields); i++ {
+		value := goFlagValue(fields[i])
+		name := value
+		if sep := strings.IndexAny(value, "= \t\n\r"); sep >= 0 {
+			name = value[:sep]
+		}
+		if name != "-p" && name != "--p" {
+			kept = append(kept, fields[i])
+			continue
+		}
+		if name == value && i+1 < len(fields) {
+			if _, err := strconv.Atoi(goFlagValue(fields[i+1])); err == nil {
+				i++
+			}
+		}
+	}
+	return strings.Join(kept, " "), nil
 }
 
 // addTrimPath puts -trimpath after the selected go commands unless Go's

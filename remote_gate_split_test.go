@@ -111,8 +111,7 @@ func TestBusyGateWithoutEligibleStepsWaitsWhole(t *testing.T) {
 
 // TestBusyGateStepsGetTheirThreads: a gate that splits places each step
 // first, so a step here gets this machine's threads as GOMAXPROCS over the
-// environment's, and one on the host the host's; GOFLAGS, -p included, goes
-// as the environment has it.
+// environment's, and one on the host the host's. Neither keeps inherited -p.
 func TestBusyGateStepsGetTheirThreads(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	payload := observeRemotePayload(t, state, "go")
@@ -127,14 +126,14 @@ func TestBusyGateStepsGetTheirThreads(t *testing.T) {
 	out := runUntilMachineWait(t, f, state, "gate")
 	calls := readFile(t, payload)
 	for _, want := range []string{
-		"GOFLAGS=-p=1 GRAFT_THREADS=8 GOMAXPROCS=8 go vet ./...",
-		"GOFLAGS=-p=1 GRAFT_THREADS=8 GOMAXPROCS=8 go test -count=1 ./...",
+		"GOFLAGS=-modcacherw=false GRAFT_THREADS=8 GOMAXPROCS=8 go vet ./...",
+		"GOFLAGS=-modcacherw=false GRAFT_THREADS=8 GOMAXPROCS=8 go test -count=1 ./...",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("run got %q, want %q\n%s", calls, want, out)
 		}
 	}
-	if got := f.read("out"); !strings.Contains(got, "first procs=6 flags=-p=1 threads=6\n") {
+	if got := f.read("out"); !strings.Contains(got, "first procs=6 flags=-modcacherw=false threads=6\n") {
 		t.Errorf("the step here saw %q\n%s", got, out)
 	}
 }

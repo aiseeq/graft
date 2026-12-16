@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/dotenv"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
 
@@ -41,39 +42,45 @@ func goEnvGoFlags(t *testing.T, env []string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// TestHeavyEnvLeavesGoFlags: two steps of a heavy task admitted with
-// different threads give go the same GOFLAGS and their threads as
-// GOMAXPROCS; a -p of the inherited GOFLAGS, of the go env file or of the
-// task's own reaches go as it is.
-func TestHeavyEnvLeavesGoFlags(t *testing.T) {
+// The child Go command checks both the effective flags and the fallback
+// to GOENV that an empty value would allow.
+func TestHeavyEnvGoFlags(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("no go command")
 	}
 	for _, c := range []struct {
 		name, goenv string
 		env         []string
-		task        *config.Task
-		own         []string
-		want        string
+		task, want  string
 	}{
-		{"inherited", "", []string{"GOFLAGS=-modcacherw -p=16"}, &config.Task{Heavy: true}, nil, "-modcacherw -p=16"},
-		{"go env file", "GOFLAGS=-race -p=1\n", nil, &config.Task{Heavy: true}, nil, "-race -p=1"},
-		// own is GOFLAGS as env builds it: the user's flags, then the task's.
-		{"task", "", []string{"GOFLAGS=-p=16"}, &config.Task{Heavy: true, Env: map[string]string{goFlagsEnv: "-p=3"}},
-			[]string{"GOFLAGS=-p=16 -p=3"}, "-p=16 -p=3"},
+		{"inherited", "", []string{"GOFLAGS=-modcacherw -p=16"}, "", "-modcacherw"},
+		{"go env file", "GOFLAGS=-race -p=1\n", nil, "", "-race"},
+		{"file only p", "GOFLAGS=-p=1\n", nil, "", "-modcacherw=false"},
+		{"empty environment", "GOFLAGS=-p=1\n", []string{"GOFLAGS="}, "", "-modcacherw=false"},
+		{"environment wins", "GOFLAGS=-race -p=1\n", []string{"GOFLAGS=-p=1"}, "", "-modcacherw=false"},
+		{"no flags", "", nil, "", "-modcacherw=false"},
+		{"task", "", []string{"GOFLAGS=-p=16"}, "-p=3", "-p=3"},
+		{"task after file", "GOFLAGS=-tags=x --p=2\n", nil, "-p=3 -race", "-tags=x -p=3 -race"},
+		{"explicit default", "", []string{"GOFLAGS=-modcacherw -p=1 -modcacherw=false"}, "", "-modcacherw -modcacherw=false"},
 	} {
 		base := append(goEnvBase(t, c.goenv), c.env...)
+		task := &config.Task{Heavy: true}
+		var own []string
+		if c.task != "" {
+			task.Env = map[string]string{goFlagsEnv: c.task}
+			own = []string{"GOFLAGS=" + c.task}
+		}
 		var flags []string
 		for _, threads := range []string{"2", "12"} {
 			r := &Runner{base: slices.Clone(base)}
-			env, err := r.heavyEnv(append(slices.Clone(base), c.own...), c.own, c.task, threads)
+			env, err := r.heavyEnv(append(slices.Clone(base), own...), own, task, threads)
 			if err != nil {
 				t.Fatal(err)
 			}
 			value, _ := lookupEnv(env, goFlagsEnv)
 			flags = append(flags, value)
-			if got := goEnvGoFlags(t, env); got != c.want {
-				t.Errorf("%s, threads %s: go takes GOFLAGS %q, want %q", c.name, threads, got, c.want)
+			if got := goEnvGoFlags(t, env); got != c.want || value != c.want {
+				t.Errorf("%s, threads %s: step GOFLAGS %q, go takes %q, want %q", c.name, threads, value, got, c.want)
 			}
 			if procs, _ := lookupEnv(env, "GOMAXPROCS"); procs != threads {
 				t.Errorf("%s, threads %s: GOMAXPROCS = %q", c.name, threads, procs)
@@ -82,5 +89,56 @@ func TestHeavyEnvLeavesGoFlags(t *testing.T) {
 		if flags[0] != flags[1] {
 			t.Errorf("%s: GOFLAGS by threads = %q, want one value", c.name, flags)
 		}
+	}
+}
+
+func TestHeavyGoFlagsTaskExpansion(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, ".env")
+	if err := os.WriteFile(file, []byte("GOFLAGS=-p=5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unsetTestEnv(t, goFlagsEnv)
+	t.Setenv("N", "3")
+	t.Setenv("CUSTOM_FLAGS", "-p=3 -race")
+	r := &Runner{Root: root, lookup: dotenv.NewLookup(file), base: goEnvBase(t, "GOFLAGS=-p=1\n")}
+	for _, c := range []struct{ raw, want string }{
+		{"-p=${N} -race", "-p=3 -race"},
+		{"${CUSTOM_FLAGS}", "-p=3 -race"},
+		{"'-p=${N}' -modcacherw=false --p=7", "'-p=3' -modcacherw=false --p=7"},
+		{"", "-p=5"},
+	} {
+		task := &config.Task{Heavy: true}
+		if c.raw == "" {
+			task.Keys = []config.DotEnvKey{{Name: goFlagsEnv}}
+		} else {
+			task.Env = map[string]string{goFlagsEnv: c.raw}
+		}
+		_, env, err := r.stepEnv(t.Context(), task, "", "8")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := lookupEnvValue(env, goFlagsEnv); got != c.want {
+			t.Errorf("task GOFLAGS %q: got %q, want %q", c.raw, got, c.want)
+		}
+	}
+}
+
+func TestInheritedGOFLAGS(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`"-p=1" -modcacherw '--p=2'`, "-modcacherw"},
+		{"-mod=mod\t-p 4\n-race --p\r2", "-mod=mod -race"},
+		{`'-p' "3" --p '1' -tags=x`, "-tags=x"},
+		{`"-p 1" '--p 2' -race`, "-race"},
+		{`-tags=x '-ldflags=-s -p=1 -w' -p=3`, `-tags=x '-ldflags=-s -p=1 -w'`},
+		{`-parallel=2 --pgo=off -p -race`, "-parallel=2 --pgo=off -race"},
+		{`-modcacherw -modcacherw=false`, "-modcacherw -modcacherw=false"},
+	} {
+		if got, err := withoutGoP(c.in); err != nil || got != c.want {
+			t.Errorf("withoutGoP(%q) = %q, %v, want %q", c.in, got, err, c.want)
+		}
+	}
+	if _, err := withoutGoP(`"-p=1`); err == nil {
+		t.Error("accepted unterminated quote in GOFLAGS")
 	}
 }

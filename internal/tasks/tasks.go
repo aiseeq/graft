@@ -5891,8 +5891,8 @@ func (r *Runner) watchDB() {
 // env is the base environment (without graft's marker and git's hook
 // variables) plus the task's .env keys and vars, and the work tree's own
 // golangci-lint cache unless one is set (lintcache). own is what the task
-// sets itself: its .env keys the environment does not set, and its vars,
-// GOFLAGS after the user's flags.
+// sets itself, its .env keys the environment does not set and its expanded
+// vars. Keep these separate from inherited GOFLAGS until heavyEnv.
 func (r *Runner) env(t *config.Task, vars map[string]string) (env, own []string, err error) {
 	if r.base == nil {
 		base, err := BaseEnv()
@@ -5922,13 +5922,7 @@ func (r *Runner) env(t *config.Task, vars map[string]string) (env, own []string,
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
-		v := vars[k]
-		if k == goFlagsEnv && t.Env[k] != "" {
-			if v, err = r.goFlags(v); err != nil {
-				return nil, nil, err
-			}
-		}
-		own = append(own, k+"="+v)
+		own = append(own, k+"="+vars[k])
 	}
 	env = append(env, own...)
 	if v, set := lookupEnv(env, lintcache.Env); set {
@@ -5962,13 +5956,9 @@ func (r *Runner) lookLintCache() {
 
 const goFlagsEnv = "GOFLAGS"
 
-// goFlags is v, the GOFLAGS a task's env sets, after the user's: GOFLAGS in
-// the environment replaces the go env file's, and the task's would replace
-// both, dropping what the user set for every build (-p of a shared machine).
-// A later flag wins in GOFLAGS, so the task's flags still override the
-// user's, and a value with ${GOFLAGS}, which sees the environment only, just
-// repeats some of them.
-func (r *Runner) goFlags(v string) (string, error) {
+// inheritedGoFlags reads the caller's flags on this machine, even for a
+// remote step. A nonempty environment value takes precedence over the file.
+func (r *Runner) inheritedGoFlags() (string, error) {
 	// An empty GOFLAGS, as go has it, is none: the go env file's holds.
 	user, _ := lookupEnv(r.base, goFlagsEnv)
 	if user == "" {
@@ -5979,16 +5969,45 @@ func (r *Runner) goFlags(v string) (string, error) {
 			cmd.Dir, cmd.Env = r.Root, append(slices.Clone(r.base), "GOTOOLCHAIN=local")
 			out, err := cmd.Output()
 			if err != nil && !errors.Is(err, exec.ErrNotFound) {
-				return "", fmt.Errorf("go env GOFLAGS, the user's flags that env GOFLAGS keeps: %w", err)
+				return "", fmt.Errorf("go env GOFLAGS: %w", err)
 			}
 			r.goEnvFlags, r.goEnvRead = strings.TrimSpace(string(out)), true
 		}
 		user = r.goEnvFlags
 	}
-	if user = strings.TrimSpace(user); user == "" {
-		return v, nil
+	return strings.TrimSpace(user), nil
+}
+
+// stepGoFlags filters only the inherited flags, before appending the task's
+// expanded env value. A .env key supplied by the file replaces the caller's
+// flags, just as it does for a step without threads.
+func (r *Runner) stepGoFlags(own []string, t *config.Task, threaded bool) (string, error) {
+	task := lookupEnvValue(own, goFlagsEnv)
+	if t.Env[goFlagsEnv] == "" && strings.TrimSpace(task) != "" {
+		return task, nil
 	}
-	return user + " " + v, nil
+	user, err := r.inheritedGoFlags()
+	if err != nil {
+		return "", err
+	}
+	if threaded {
+		user, err = withoutGoP(user)
+		if err != nil {
+			return "", fmt.Errorf("parsing inherited GOFLAGS: %w", err)
+		}
+	}
+	if !threaded || strings.TrimSpace(task) != "" {
+		if user != "" {
+			return user + " " + task, nil
+		}
+		return task, nil
+	}
+	if user == "" {
+		// Go treats an empty GOFLAGS as unset and would read -p from
+		// the go env file again. Send an explicit Go default instead.
+		return "-modcacherw=false", nil
+	}
+	return user, nil
 }
 
 // lookupEnv is the last value of the variable in env, which is the one a
@@ -6612,29 +6631,26 @@ func LoadSettleLock() (string, error) {
 	return filepath.Join(filepath.Dir(path), "load.settle.lock"), nil
 }
 
-// heavyEnv adds to the environment of a step what an admitted heavy task
-// gives: GRAFT_THREADS and GOMAXPROCS of threads, which go takes for its
-// default -p. graft puts no -p in GOFLAGS: one the environment, the go env
-// file or the task sets is the user's or the task's choice and reaches go as
-// it is, and GOFLAGS stays the same across admissions of different threads,
-// so a test that reads it keeps its cached result. A step that is not heavy
-// only fills GOMAXPROCS the environment leaves unset. AdmittedEnv is set when
-// the task runs on this machine.
+// heavyEnv gives a step its threads through GOMAXPROCS, Go's default -p.
+// Keeping the count out of GOFLAGS preserves cached tests that read it.
 func (r *Runner) heavyEnv(env, own []string, t *config.Task, threads string) ([]string, error) {
 	if r.HeavyRefusalAllowed {
 		env = append(env, HeavyRefusalEnv+"=1")
 	}
 	if threads != "" {
-		var err error
-		env, err = r.heavyThreadEnv(env, own, t, threads)
+		env = r.heavyThreadEnv(env, own, t, threads)
+	}
+	if threads != "" || t.Env[goFlagsEnv] != "" {
+		flags, err := r.stepGoFlags(own, t, threads != "")
 		if err != nil {
 			return nil, err
 		}
+		env = append(env, goFlagsEnv+"="+flags)
 	}
 	return r.heavyAdmissionEnv(env)
 }
 
-func (r *Runner) heavyThreadEnv(env, own []string, t *config.Task, threads string) ([]string, error) {
+func (r *Runner) heavyThreadEnv(env, own []string, t *config.Task, threads string) []string {
 	explicitUnmarked := r.explicitUnmarkedHeavyTask()
 	heavy := (t.Heavy || r.heavy > 0) && !explicitUnmarked
 	_, ownProcs := lookupEnv(own, "GOMAXPROCS")
@@ -6651,16 +6667,7 @@ func (r *Runner) heavyThreadEnv(env, own []string, t *config.Task, threads strin
 	} else if !ownProcs && !explicitUnmarked && (heavy || !procs) {
 		env = append(env, "GOMAXPROCS="+threads)
 	}
-	if flags, set := lookupEnv(own, goFlagsEnv); heavy && set && strings.TrimSpace(flags) == "" {
-		// An empty GOFLAGS of the task, as go has it, is none: the user's
-		// hold.
-		user, err := r.goFlags("")
-		if err != nil {
-			return nil, err
-		}
-		env = append(env, goFlagsEnv+"="+user)
-	}
-	return env, nil
+	return env
 }
 
 func (r *Runner) explicitUnmarkedHeavyTask() bool {
