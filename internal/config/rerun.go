@@ -24,7 +24,7 @@ func (c *Config) validateRerun(name string, spec *Rerun) error {
 	for _, arg := range spec.Args {
 		for _, field := range rerunField.FindAllString(arg, -1) {
 			switch field {
-			case "{test}", "{test_re}", "{package}":
+			case "{test_re}", "{package}":
 			default:
 				return fmt.Errorf("%s.rerun: unknown placeholder %s", where, field)
 			}
@@ -76,7 +76,7 @@ func (t *Task) checkRerunSelectors(words []string) error {
 			flag, value, inline = word[:2], strings.TrimPrefix(word[2:], "="), true
 		}
 		if !slices.Contains(selectors, flag) {
-			if strings.Contains(word, "{test}") || strings.Contains(word, "{test_re}") || strings.HasPrefix(word, "-") {
+			if strings.Contains(word, "{test_re}") || strings.HasPrefix(word, "-") {
 				return fmt.Errorf("%s: use {test_re} only as the value of a %s test selector (%s)", strings.Join(words[max(0, i-1):i+1], " "), t.Tests, strings.Join(selectors, " or "))
 			}
 			continue

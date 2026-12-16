@@ -188,3 +188,37 @@ func TestRerunPressure(t *testing.T) {
 		})
 	}
 }
+
+func TestRerunPlaceHolderDoesNotLookLikeLoadLockHolder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	place, err := TryRerun(path, "projectA:e2e")
+	if err != nil || place == nil {
+		t.Fatalf("take rerun place: place=%v err=%v", place, err)
+	}
+	defer place.Release()
+	if holders, err := lock.Holders(path); err != nil || len(holders) != 0 {
+		t.Fatalf("rerun place appeared as load.lock holder: %v, %v", holders, err)
+	}
+
+	// A nested graft can take the ordinary lock while its parent owns only
+	// the rerun place.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	nested, err := lock.AcquireFIFO(ctx, path, time.Second, "nested graft", io.Discard)
+	if err != nil {
+		t.Fatalf("nested graft mistook rerun place for parent load.lock: %v", err)
+	}
+	if err := nested.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A second rerun sees the occupied place and falls back to ordinary
+	// placement; its holder still must not be reported as a load.lock owner.
+	other, err := TryRerun(path, "projectA:other")
+	if err != nil || other != nil {
+		t.Fatalf("occupied rerun place: place=%v err=%v", other, err)
+	}
+	if holders, err := lock.Holders(path); err != nil || len(holders) != 0 {
+		t.Fatalf("rerun place appeared after occupied probe: %v, %v", holders, err)
+	}
+}

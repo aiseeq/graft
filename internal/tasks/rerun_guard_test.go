@@ -242,6 +242,40 @@ tasks:
 	}
 }
 
+func TestRerunUnknownDependencyDisablesPriority(t *testing.T) {
+	guardMachine(t)
+	p := newCheckProject(t, `verify: {full: [unit, e2e]}
+tasks:
+  unit:
+    heavy: true
+    remote: false
+    cache: {skip: false}
+    run: [[go, test, -json, -count=1, -run, Neighbor, ./...]]
+  e2e:
+    deps: [unit]
+    heavy: true
+    remote: false
+    tests: go
+    rerun: {task: e2e, args: [-run, '{test_re}', '{package}']}
+    run: [[sh, .git/run, '{args}']]
+`)
+	p.write("go.mod", "module projectA\n\ngo 1.24\n")
+	for i := range 5 {
+		p.write(fmt.Sprintf("neighbor%d_test.go", i), "package projectA\nimport \"testing\"\nfunc TestNeighbor"+fmt.Sprint(i)+"(t *testing.T) {}\n")
+	}
+	p.write(".git/run", passX)
+	p.record("e2e", time.Minute, stats.ResultFail, nil, failedX)
+	if log := p.attemptRerun("unit", "e2e priority"); !strings.Contains(log, "dependency or nested tests") {
+		t.Fatalf("unknown dependency did not disable priority: %s", log)
+	}
+	if got := p.verify(false); strings.Contains(got, "passed alone") {
+		t.Fatalf("unknown dependency was reported as an alone pass: %s", got)
+	}
+	if log := p.attemptRerun("unit", "e2e"); strings.Contains(log, "passed CPU load limit by rerun priority") {
+		t.Fatalf("second call retained rerun priority: %s", log)
+	}
+}
+
 func TestRerunDuplicateResults(t *testing.T) {
 	const pass = `{"fullName":"TestX","status":"passed"}`
 	const skip = `{"fullName":"TestX","status":"skipped"}`

@@ -17,7 +17,6 @@ func TestRerunRejectsOtherSelectors(t *testing.T) {
 		{"go", "-run, '{test_re}', '{package}', '--skip=^TestX$'"},
 		{"go", "-run, '{test_re}', '--run=.'"},
 		{"go", "-skip, '{test_re}', '{package}'"},
-		{"go", "'-skip={test}'"},
 		{"go", "--grep, '{test_re}'"},
 		{"playwright", "--grep-invert, '{test_re}'"},
 		{"jest", "'--other={test_re}'"},

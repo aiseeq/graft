@@ -107,7 +107,7 @@ func rerunArgs(spec *config.Rerun, test taskcache.Test) []string {
 		// The grep title ends with any tags attached to the test.
 		pattern = "(?:^| )" + file + " " + regexp.QuoteMeta(title) + `(?: @\S+)*$`
 	}
-	fill := strings.NewReplacer("{package}", file, "{test}", title, "{test_re}", pattern)
+	fill := strings.NewReplacer("{package}", file, "{test_re}", pattern)
 	args := slices.Clone(spec.Args)
 	for i, arg := range args {
 		args[i] = fill.Replace(arg)
@@ -339,7 +339,7 @@ func (r *Runner) watchNestedTests(f *frame, t *config.Task) (func(), error) {
 	if len(r.frames) > 1 && r.frames[0].rerun != nil {
 		dir = r.frames[0].rerun.watch
 	}
-	if dir == "" || t.Tests == "" {
+	if dir == "" {
 		return nil, nil
 	}
 	marker, err := os.MkdirTemp(dir, "tests-")
@@ -347,7 +347,7 @@ func (r *Runner) watchNestedTests(f *frame, t *config.Task) (func(), error) {
 		return nil, fmt.Errorf("mark nested test run: %w", err)
 	}
 	return func() {
-		if f.check != nil && f.check.Tests == 0 && f.check.SkipCount > 0 {
+		if t.Tests != "" && f.check != nil && f.check.Tests == 0 && f.check.SkipCount > 0 {
 			if err := os.Remove(marker); err != nil {
 				fmt.Fprintf(r.Stderr, "graft: cannot clear nested skip marker: %v\n", err)
 			}

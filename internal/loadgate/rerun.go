@@ -27,7 +27,8 @@ type RerunPlace struct {
 // TryRerun decides placement before any remote dispatch. A nil place means
 // ordinary placement, even if the place opens up while choosing a host.
 func TryRerun(path, kind string) (*RerunPlace, error) {
-	place, err := lock.TryAcquire(path+".rerun", "rerun "+kind)
+	placePath := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".rerun")
+	place, err := lock.TryAcquire(placePath, "rerun "+kind)
 	if place == nil {
 		return nil, err
 	}

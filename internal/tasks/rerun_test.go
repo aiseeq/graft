@@ -57,7 +57,6 @@ tasks:
 
 func TestRerunPlaywrightDescribe(t *testing.T) {
 	for _, tc := range []struct{ flag, field, want string }{
-		{"--title", "{test}", "Login Recovery v2.0 accepts a code"},
 		{"--grep", "{test_re}", `(?:^| )e2e/login\.spec\.ts Login Recovery v2\.0 accepts a code(?: @\S+)*$`},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
@@ -82,13 +81,6 @@ func TestRerunPlaywrightDescribe(t *testing.T) {
 				t.Fatalf("plan: %v %v", plan, err)
 			}
 			args := plan[0].args
-			if tc.field == "{test}" {
-				// Check raw title expansion separately from the config, where
-				// only the regexp selector is now allowed.
-				raw := &config.Rerun{Task: "e2e", Args: []string{"{package}", tc.flag, tc.field}}
-				runs, _ := singleRuns(raw, plan[0].tests)
-				args = runs[0].args
-			}
 			if !slices.Equal(args, []string{`e2e/login\.spec\.ts`, tc.flag, tc.want}) {
 				t.Fatalf("wrong Playwright selector: %v", args)
 			}
@@ -165,17 +157,8 @@ func TestRerunDefaultAndLimit(t *testing.T) {
 
 func TestRerunRegexpSelectors(t *testing.T) {
 	for _, tc := range []struct{ runner, step, args, flag string }{
-		{"go", "[go, test, '{args}']", "-run, '{test}', '{package}'", "-run"},
-		{"go", "[go, test, '{args}']", "'-run={test}'", "-run"},
 		{"go", "[go, test, '{args}']", "'-test.run={test_re}|.*'", "-test.run"},
-		{"go", "{sh: 'set -e; go test -run {args}'}", "'{test}'", "-run"},
-		{"go", "[go, test, -run, '{args}']", "'{test}'", "-run"},
-		{"go", "[go, test, '-run={args}']", "'{test}'", "-run"},
-		{"playwright", "[sh, run.sh, '{args}']", "--grep, '{test}'", "--grep"},
-		{"playwright", "[sh, run.sh, '{args}']", "'--grep={test}'", "--grep"},
-		{"playwright", "[sh, run.sh, '{args}']", "'-g{test}'", "-g"},
 		{"playwright", "[sh, run.sh, '{args}']", "-g, '.*', '{test_re}'", "-g"},
-		{"jest", "[sh, run.sh, '{args}']", "--testNamePattern, '{test}'", "--testNamePattern"},
 	} {
 		body := fmt.Sprintf(`schema: 1
 version: {mode: file, file: VERSION}
