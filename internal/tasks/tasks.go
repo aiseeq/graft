@@ -256,8 +256,9 @@ type Runner struct {
 	lightRemainder bool
 	// splitLeave releases the admission the steps a split gate keeps here
 	// share, nil until the first of them takes it.
-	splitLeave         func() error
-	gateReasonsPrinted map[string]bool
+	splitLeave             func() error
+	splitFallbackAdmission bool
+	gateReasonsPrinted     map[string]bool
 	// execHeavyTask is the top-level task that graft exec --heavy of graft
 	// asked to run as heavy (ExecHeavyEnv), "" without it.
 	execHeavyTask string
@@ -2112,6 +2113,7 @@ func (r *Runner) enterSplitGateMode(ctx context.Context, steps []gateStep, neste
 	var remainderLeave func() error
 	cleanup := func() error {
 		r.gateSplit = false
+		r.splitFallbackAdmission = false
 		var errs error
 		if remainderLeave != nil {
 			errs = errors.Join(errs, remainderLeave())
@@ -3735,6 +3737,18 @@ func (r *Runner) admitGateStep(ctx context.Context, frame *frame, s config.Step,
 			r.reportGateReason(frame.task, fmt.Sprintf("graft: %s: %s, running here", frame.task, frame.stepHere))
 		}
 	}
+	if remote && r.gateSplit && r.splitLeave != nil && r.splitFallbackAdmission {
+		// A local rerun holds the split gate's admission until its end. Drop
+		// that slot before a later remote step can wait in the local queue;
+		// the local winner reacquires it in rerunGateStepHere.
+		leave := r.splitLeave
+		r.splitLeave = nil
+		r.splitFallbackAdmission = false
+		if err := leave(); err != nil {
+			frame.remote = wasRemote
+			return wasRemote, remote, time.Time{}, err
+		}
+	}
 	frame.remote = remote
 	if cheaperReason != "" && !remote {
 		frame.stepHere = cheaperReason
@@ -3819,6 +3833,7 @@ func (r *Runner) rerunGateStepHere(ctx context.Context, frame *frame, why string
 	if err := r.enterSplit(ctx, frame.task, taskMemoryMax(t), taskMemoryHigh(t), true); err != nil {
 		return err
 	}
+	r.splitFallbackAdmission = r.splitLeave != nil
 	split := r.gateSplit
 	r.gateSplit = false
 	defer func() { r.gateSplit = split }()

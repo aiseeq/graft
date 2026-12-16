@@ -258,8 +258,49 @@ func TestRemoteQueueLocalAdmissionCancelsWorker(t *testing.T) {
 	}
 }
 
-func TestGateLocalQueueWinnerRetriesPCForLaterStep(t *testing.T) {
-	p := newPCFirst(t)
+func gateRetryWorker(t *testing.T, p *pcFirst, mode string) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "pc")
+	writeTestFile(t, script, `dir=$(dirname "$0")
+mode=$1
+status=$2
+[ "$3" = "--control-fd=3" ] || exit 91
+shift 6
+case "$*" in *FIRST*) key=first ;; *SECOND*) key=second ;; *) exit 92 ;; esac
+{ printf '%s' "$*" | tr '\n' ' '; echo; } >> '`+p.calls+`'
+countfile="$dir/$key.count"
+attempt=0
+[ ! -f "$countfile" ] || attempt=$(cat "$countfile")
+attempt=$((attempt + 1))
+echo "$attempt" > "$countfile"
+finish() {
+  printf '{"reason":"%s","stage":"queue","queue_wait_ms":1,"started":%s,"exit":%s}\n' "$1" "$2" "$3" > "$status"
+  exit "$3"
+}
+if [ "$key" = first ] && [ "$mode" = control ]; then
+  touch "$dir/first-ready"
+  finish control false 125
+fi
+if [ "$key" = first ] && [ "$mode" = reason ]; then
+  if [ "$attempt" = 1 ]; then finish queue_timeout false 125; fi
+  if [ "$attempt" = 2 ]; then touch "$dir/first-exec"; finish exec false 125; fi
+fi
+if [ "$key" = second ] && [ "$attempt" -lt 3 ]; then finish queue_timeout false 125; fi
+printf 'READY\n' >&3
+IFS= read -r reply <&3 || exit 93
+echo "$reply" >> "$dir/replies"
+[ "$reply" = GO ] || finish cancelled false 125
+"$@"
+code=$?
+printf '{"reason":"ok","stage":"run","queue_wait_ms":0,"started":true,"exit":%s}\n' "$code" > "$status"
+exit "$code"
+`)
+	setPCFirstRemoteRun(t, []string{"sh", script, mode, "{status}", "--control-fd={control}", "--tree", "{root}", "--"})
+	return dir
+}
+
+func gateWithTwoRemoteSteps() *config.Config {
 	cfg := &config.Config{
 		GoFmt: config.GoFmt{Enabled: new(false)},
 		GoVet: config.GoVet{Enabled: new(false)},
@@ -272,30 +313,81 @@ func TestGateLocalQueueWinnerRetriesPCForLaterStep(t *testing.T) {
 	remote := true
 	cfg.Tasks["one"].Remote = &remote
 	cfg.Tasks["two"].Remote = &remote
+	return cfg
+}
+
+func TestGateLocalQueueWinnerRetriesPCForLaterStep(t *testing.T) {
+	p := newPCFirst(t)
+	dir := gateRetryWorker(t, p, "control")
 	var out, log bytes.Buffer
-	r := p.runner(cfg, &out, &log)
-	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA"}
-	r.gateSplit = true
-	frame := &frame{task: "one", remote: true}
-	r.frames = append(r.frames, frame)
-	done := make(chan struct{})
-	close(done)
-	q := &localQueue{done: done, cancel: func() {}}
-	_, err := r.raceQueues(context.Background(), q, exec.Command("true"), nil, nil, nil, "control")
-	if err == nil || r.remoteBusyReason != "control" || r.remoteBrokenReason != "" {
-		t.Fatalf("local queue winner: err=%v busy=%q broken=%q", err, r.remoteBusyReason, r.remoteBrokenReason)
+	r := p.runner(gateWithTwoRemoteSteps(), &out, &log)
+	r.remoteRetryDelay = 10 * time.Millisecond
+	var admissions int
+	r.admitTask = func(ctx context.Context, _ string) (loadgate.Admission, func() error, error) {
+		admissions++
+		if admissions == 1 {
+			return loadgate.Admission{}, func() error { return nil }, nil
+		}
+		<-ctx.Done()
+		return loadgate.Admission{}, nil, ctx.Err()
 	}
-	first := config.Step{Argv: []string{"sh", "-c", "echo FIRST"}, Source: "FIRST"}
-	if err := r.finishGateStep(context.Background(), frame, true, true, time.Now(), errors.New("worker queue: control"), first, cfg.Tasks["one"], nil, false); err != nil {
-		t.Fatalf("finish refused step: %v\n%s", err, log.String())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := r.Gate(ctx); err != nil {
+		t.Fatalf("gate: %v\n%s", err, log.String())
 	}
-	placeRemote, why, broken, err := r.chooseGateStepPlacement(context.Background(), cfg.Tasks["two"].Run[0], cfg.Tasks["two"], "two", false)
-	if err != nil || !placeRemote || broken || r.remoteDown != "" {
-		t.Fatalf("later step placement: remote=%t reason=%q broken=%t down=%q err=%v", placeRemote, why, broken, r.remoteDown, err)
+	if p.callCount(t) != 4 || readTestFile(t, filepath.Join(dir, "first.count")) != "1\n" || readTestFile(t, filepath.Join(dir, "second.count")) != "3\n" {
+		t.Fatalf("PC attempts first=%q second=%q calls=%d; want first control refusal and three second-step attempts\n%s", readMaybeTestFile(t, filepath.Join(dir, "first.count")), readMaybeTestFile(t, filepath.Join(dir, "second.count")), p.callCount(t), log.String())
 	}
-	if out.String() != "FIRST\n" || !strings.Contains(log.String(), "busy: control, running here") || strings.Contains(log.String(), "path broken") {
+	if !strings.Contains(out.String(), "FIRST\n") || !strings.Contains(out.String(), "SECOND\n") || !strings.Contains(log.String(), "busy: control, running here") || strings.Contains(log.String(), "path broken") {
 		t.Fatalf("output=%q log=%s", out.String(), log.String())
 	}
+}
+
+func TestGateRetryExecReasonBreaksPathAfterQueueTimeout(t *testing.T) {
+	p := newPCFirst(t)
+	dir := gateRetryWorker(t, p, "reason")
+	var out, log bytes.Buffer
+	r := p.runner(gateWithTwoRemoteSteps(), &out, &log)
+	r.remoteRetryDelay = 10 * time.Millisecond
+	var admissions int
+	r.admitTask = func(ctx context.Context, _ string) (loadgate.Admission, func() error, error) {
+		admissions++
+		if admissions == 1 {
+			for {
+				if _, err := os.Stat(filepath.Join(dir, "first-exec")); err == nil {
+					return loadgate.Admission{}, func() error { return nil }, nil
+				}
+				select {
+				case <-ctx.Done():
+					return loadgate.Admission{}, nil, ctx.Err()
+				case <-time.After(time.Millisecond):
+				}
+			}
+		}
+		<-ctx.Done()
+		return loadgate.Admission{}, nil, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := r.Gate(ctx); err != nil {
+		t.Fatalf("gate: %v\n%s", err, log.String())
+	}
+	if p.callCount(t) != 2 || readTestFile(t, filepath.Join(dir, "first.count")) != "2\n" || strings.Contains(p.sent(t), "SECOND") {
+		t.Fatalf("PC attempts=%d first=%q sent=%q; expected exec refusal to break path before step two\n%s", p.callCount(t), readMaybeTestFile(t, filepath.Join(dir, "first.count")), p.sent(t), log.String())
+	}
+	if !strings.Contains(out.String(), "FIRST\n") || !strings.Contains(out.String(), "SECOND\n") || !strings.Contains(log.String(), "path broken: exec, running here") {
+		t.Fatalf("output=%q log=%s", out.String(), log.String())
+	}
+}
+
+func readMaybeTestFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(data)
 }
 
 func TestRemoteQueueRetryStartFailure(t *testing.T) {

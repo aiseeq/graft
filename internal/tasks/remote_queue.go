@@ -279,7 +279,7 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		if local {
 			q.cancel()
 			top.queued = q
-			if r.gateSplit {
+			if r.gateSplit && (reason == "queue_timeout" || reason == "control") {
 				r.remoteBusyReason = reason
 			} else {
 				r.remoteBrokenReason = reason
