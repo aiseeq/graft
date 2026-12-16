@@ -19,14 +19,15 @@ import (
 // Each worker has a private connection. Only the coordinator may answer
 // READY. Local admission never signals a running worker.
 type workerControl struct {
-	repeat     func() *exec.Cmd
-	stopWorker context.CancelFunc
-	unwatch    func() bool
-	queue      *localQueue // nil on the initial attempt
-	goSent     atomic.Bool
-	readyAt    atomic.Pointer[time.Time]
-	decision   time.Time
-	writeErr   error
+	repeat           func() *exec.Cmd
+	stopWorker       context.CancelFunc
+	unwatch          func() bool
+	queue            *localQueue // nil on the initial attempt
+	goSent           atomic.Bool
+	readyAt          atomic.Pointer[time.Time]
+	cancelledByLocal atomic.Bool
+	decision         time.Time
+	writeErr         error
 }
 
 func (c *workerControl) start(ctx context.Context, cmd *exec.Cmd) (func(), error) {
@@ -91,6 +92,12 @@ func (c *workerControl) decide(ctx context.Context, socket *os.File) {
 	if pc && ctx.Err() == nil {
 		c.goSent.Store(true)
 		reply = "GO\n"
+	} else if ctx.Err() == nil && c.queue != nil {
+		select {
+		case <-c.queue.done:
+			c.cancelledByLocal.Store(true)
+		default:
+		}
 	}
 	_, c.writeErr = io.WriteString(socket, reply)
 	c.unwatch = context.AfterFunc(ctx, c.stopWorker)
@@ -271,7 +278,11 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		}
 	}()
 	retry := true
+	var c *workerControl
 	for {
+		if current := r.remoteControls[cmd]; current != nil {
+			c = current
+		}
 		local, waitErr := q.waitLocal(ctx, retry, r.remoteRetryDelay)
 		if waitErr != nil {
 			return cmd, waitErr
@@ -279,7 +290,7 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		if local {
 			q.cancel()
 			top.queued = q
-			if r.gateSplit && (reason == "queue_timeout" || reason == "control") {
+			if r.gateSplit && (reason == "queue_timeout" || reason == "control" || reason == "cancelled" && c != nil && c.cancelledByLocal.Load()) {
 				r.remoteBusyReason = reason
 			} else {
 				r.remoteBrokenReason = reason
@@ -292,7 +303,7 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		delete(r.hostLists, cmd)
 		delete(r.remoteStatuses, cmd)
 		cmd = repeat()
-		c := r.remoteControls[cmd]
+		c = r.remoteControls[cmd]
 		if c != nil {
 			c.queue = q
 		}
@@ -313,6 +324,7 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 				fmt.Fprintf(q.log, "graft: recording failed retry: %v\n", logErr)
 			}
 			fmt.Fprintf(q.log, "graft: %s: %s retry could not start: %v, keeping local queue position\n", top.task, r.remoteHeavy.Host, err)
+			reason = "run could not start: " + err.Error()
 			continue
 		}
 		if c == nil || !result.valid || result.status.Started {

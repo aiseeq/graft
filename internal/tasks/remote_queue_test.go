@@ -262,7 +262,7 @@ func gateRetryWorker(t *testing.T, p *pcFirst, mode string) string {
 	t.Helper()
 	dir := t.TempDir()
 	script := filepath.Join(dir, "pc")
-	writeTestFile(t, script, `dir=$(dirname "$0")
+	writeTestFile(t, script, "#!/bin/sh\n"+`dir=$(dirname "$0")
 mode=$1
 status=$2
 [ "$3" = "--control-fd=3" ] || exit 91
@@ -279,24 +279,39 @@ finish() {
   exit "$3"
 }
 if [ "$key" = first ] && [ "$mode" = control ]; then
-  touch "$dir/first-ready"
   finish control false 125
+fi
+if [ "$key" = first ] && [ "$mode" = cancel ] && [ "$attempt" = 1 ]; then
+  finish queue_timeout false 125
+fi
+if [ "$key" = first ] && [ "$mode" = cancel ]; then
+  touch "$dir/cancel-ready"
+  while [ ! -e "$dir/admission-returned" ]; do sleep 0.001; done
+  sleep 0.1
 fi
 if [ "$key" = first ] && [ "$mode" = reason ]; then
   if [ "$attempt" = 1 ]; then finish queue_timeout false 125; fi
   if [ "$attempt" = 2 ]; then touch "$dir/first-exec"; finish exec false 125; fi
 fi
-if [ "$key" = second ] && [ "$attempt" -lt 3 ]; then finish queue_timeout false 125; fi
+if [ "$key" = first ] && [ "$mode" = retry-start ] && [ "$attempt" = 1 ]; then
+  mv "$0" "$0.saved"
+  finish queue_timeout false 125
+fi
+if [ "$key" = second ] && [ "$mode" != cancel ] && [ "$attempt" -lt 3 ]; then finish queue_timeout false 125; fi
 printf 'READY\n' >&3
 IFS= read -r reply <&3 || exit 93
-echo "$reply" >> "$dir/replies"
+printf '%s:%s\n' "$key" "$reply" >> "$dir/replies"
 [ "$reply" = GO ] || finish cancelled false 125
 "$@"
 code=$?
 printf '{"reason":"ok","stage":"run","queue_wait_ms":0,"started":true,"exit":%s}\n' "$code" > "$status"
 exit "$code"
 `)
-	setPCFirstRemoteRun(t, []string{"sh", script, mode, "{status}", "--control-fd={control}", "--tree", "{root}", "--"})
+	command := []string{"sh", script, mode, "{status}", "--control-fd={control}", "--tree", "{root}", "--"}
+	if mode == "retry-start" {
+		command = []string{script, mode, "{status}", "--control-fd={control}", "--tree", "{root}", "--"}
+	}
+	setPCFirstRemoteRun(t, command)
 	return dir
 }
 
@@ -344,6 +359,46 @@ func TestGateLocalQueueWinnerRetriesPCForLaterStep(t *testing.T) {
 	}
 }
 
+func TestGateLocalQueueWinnerCancelKeepsLaterPCSteps(t *testing.T) {
+	p := newPCFirst(t)
+	dir := gateRetryWorker(t, p, "cancel")
+	var out, log bytes.Buffer
+	r := p.runner(gateWithTwoRemoteSteps(), &out, &log)
+	r.remoteRetryDelay = 10 * time.Millisecond
+	var admissions int
+	r.admitTask = func(ctx context.Context, _ string) (loadgate.Admission, func() error, error) {
+		admissions++
+		if admissions > 1 {
+			<-ctx.Done()
+			return loadgate.Admission{}, nil, ctx.Err()
+		}
+		for {
+			if _, err := os.Stat(filepath.Join(dir, "cancel-ready")); err == nil {
+				if err := os.WriteFile(filepath.Join(dir, "admission-returned"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return loadgate.Admission{}, func() error { return nil }, nil
+			}
+			select {
+			case <-ctx.Done():
+				return loadgate.Admission{}, nil, ctx.Err()
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := r.Gate(ctx); err != nil {
+		t.Fatalf("gate: %v PC=%q first=%q second=%q replies=%q\n%s", err, p.sent(t), readMaybeTestFile(t, filepath.Join(dir, "first.count")), readMaybeTestFile(t, filepath.Join(dir, "second.count")), readMaybeTestFile(t, filepath.Join(dir, "replies")), log.String())
+	}
+	if p.callCount(t) != 3 || readTestFile(t, filepath.Join(dir, "first.count")) != "2\n" || readTestFile(t, filepath.Join(dir, "second.count")) != "1\n" {
+		t.Fatalf("PC calls=%d first=%q second=%q\n%s", p.callCount(t), readMaybeTestFile(t, filepath.Join(dir, "first.count")), readMaybeTestFile(t, filepath.Join(dir, "second.count")), log.String())
+	}
+	if !strings.Contains(readTestFile(t, filepath.Join(dir, "replies")), "first:CANCEL\n") || !strings.Contains(log.String(), "busy: cancelled, running here") || strings.Contains(log.String(), "path broken") || !strings.Contains(out.String(), "SECOND\n") {
+		t.Fatalf("output=%q replies=%q log=%s", out.String(), readMaybeTestFile(t, filepath.Join(dir, "replies")), log.String())
+	}
+}
+
 func TestGateRetryExecReasonBreaksPathAfterQueueTimeout(t *testing.T) {
 	p := newPCFirst(t)
 	dir := gateRetryWorker(t, p, "reason")
@@ -378,6 +433,82 @@ func TestGateRetryExecReasonBreaksPathAfterQueueTimeout(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "FIRST\n") || !strings.Contains(out.String(), "SECOND\n") || !strings.Contains(log.String(), "path broken: exec, running here") {
 		t.Fatalf("output=%q log=%s", out.String(), log.String())
+	}
+}
+
+func TestGateRetryStartFailureBreaksPathAfterQueueTimeout(t *testing.T) {
+	p := newPCFirst(t)
+	dir := gateRetryWorker(t, p, "retry-start")
+	var out, log bytes.Buffer
+	r := p.runner(gateWithTwoRemoteSteps(), &out, &log)
+	r.remoteRetryDelay = 10 * time.Millisecond
+	r.admitTask = func(ctx context.Context, _ string) (loadgate.Admission, func() error, error) {
+		select {
+		case <-time.After(100 * time.Millisecond):
+			return loadgate.Admission{}, func() error { return nil }, nil
+		case <-ctx.Done():
+			return loadgate.Admission{}, nil, ctx.Err()
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := r.Gate(ctx); err != nil {
+		t.Fatalf("gate: %v\n%s", err, log.String())
+	}
+	if p.callCount(t) != 1 || readTestFile(t, filepath.Join(dir, "first.count")) != "1\n" || strings.Contains(p.sent(t), "SECOND") {
+		t.Fatalf("PC attempts=%d first=%q sent=%q; expected retry launch failure to break path before step two\n%s", p.callCount(t), readMaybeTestFile(t, filepath.Join(dir, "first.count")), p.sent(t), log.String())
+	}
+	if !strings.Contains(out.String(), "FIRST\n") || !strings.Contains(out.String(), "SECOND\n") || !strings.Contains(log.String(), "path broken: run could not start:") {
+		t.Fatalf("output=%q log=%s", out.String(), log.String())
+	}
+}
+
+func TestRemoteQueueRetryStartFailureBreaksQueueReason(t *testing.T) {
+	ctx := context.Background()
+	r := &Runner{
+		Stderr:           io.Discard,
+		remoteHeavy:      &config.RemoteHeavy{Host: "pc"},
+		frames:           []*frame{{task: "one"}},
+		remoteRetryDelay: time.Millisecond,
+		remoteControls:   map[*exec.Cmd]*workerControl{},
+		remoteStatuses:   map[*exec.Cmd]remoteWorkerStatusResult{},
+	}
+	initial := exec.Command("initial")
+	r.remoteControls[initial] = &workerControl{}
+	r.remoteStatuses[initial] = remoteWorkerStatusResult{valid: true, status: remoteWorkerStatus{Reason: "queue_timeout"}}
+	q := &localQueue{
+		wait: func(ctx context.Context) (loadgate.Admission, func() error, error) {
+			select {
+			case <-time.After(30 * time.Millisecond):
+				return loadgate.Admission{}, func() error { return nil }, nil
+			case <-ctx.Done():
+				return loadgate.Admission{}, nil, ctx.Err()
+			}
+		},
+		log: &stepLog{dst: io.Discard},
+	}
+	q.resume(ctx)
+	_, err := r.raceQueues(ctx, q, initial, func() *exec.Cmd { return exec.Command("missing-worker") }, nil, func(cmd *exec.Cmd) error {
+		return &exec.Error{Name: cmd.Path, Err: exec.ErrNotFound}
+	}, "queue_timeout")
+	if err == nil || !strings.Contains(r.remoteBrokenReason, "run could not start:") || r.remoteBusyReason != "" {
+		t.Fatalf("retry start error was not classified as a broken path: err=%v broken=%q busy=%q", err, r.remoteBrokenReason, r.remoteBusyReason)
+	}
+}
+
+func TestBusyRerunDoesNotClaimReusedSplitAdmission(t *testing.T) {
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.gateSplit = true
+	r.splitLeave = func() error { return nil }
+	frame := &frame{task: "one"}
+	r.frames = append(r.frames, frame)
+	step := config.Step{Argv: []string{"sh", "-c", ":"}, Source: "noop"}
+	if err := r.rerunGateStepHere(context.Background(), frame, "hostA busy: queue_timeout", step, &config.Task{}, nil, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if r.splitFallbackAdmission {
+		t.Fatal("reused split admission was marked as acquired by the rerun")
 	}
 }
 

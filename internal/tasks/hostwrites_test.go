@@ -246,6 +246,34 @@ func TestRemoteStatusOKGateStepHostWriteRunsHere(t *testing.T) {
 	}
 }
 
+func TestGateHostWriteReusesExistingSplitAdmission(t *testing.T) {
+	p := newPCFirst(t)
+	remote := true
+	here := false
+	configTask := func(argv []string, source string, remote *bool) *config.Task {
+		return &config.Task{Heavy: true, Remote: remote, Run: []config.Step{{Argv: argv, Source: source}}}
+	}
+	cfg := &config.Config{
+		GoFmt: config.GoFmt{Enabled: new(false)},
+		GoVet: config.GoVet{Enabled: new(false)},
+		Gate:  []config.Step{{Task: "pre"}, {Task: "writer"}, {Task: "tail"}, {Task: "post"}},
+		Tasks: map[string]*config.Task{
+			"pre":    configTask([]string{"sh", "-c", "echo PRE"}, "pre", &here),
+			"writer": configTask([]string{"sh", "-c", `out=host.txt; printf x >> "$out"`}, "write file", nil),
+			"tail":   configTask([]string{"sh", "-c", "echo TAIL"}, "tail", &remote),
+			"post":   configTask([]string{"sh", "-c", "echo POST"}, "post", &here),
+		},
+	}
+	var stderr bytes.Buffer
+	r := p.runner(cfg, io.Discard, &stderr)
+	if err := r.Gate(context.Background()); err != nil {
+		t.Fatalf("gate: %v\n%s", err, stderr.String())
+	}
+	if p.callCount(t) != 2 || p.admitted != 1 || readTestFile(t, filepath.Join(p.root, "host.txt")) != "xx" {
+		t.Fatalf("host calls=%d admissions=%d host.txt=%q; want writer and tail on PC under one local admission\n%s", p.callCount(t), p.admitted, readTestFile(t, filepath.Join(p.root, "host.txt")), stderr.String())
+	}
+}
+
 func TestExecHeavyMissingPassedTMPDIRStopsWithoutRemoteBroken(t *testing.T) {
 	p := newPCFirst(t)
 	tmp := filepath.Join(t.TempDir(), "missing")

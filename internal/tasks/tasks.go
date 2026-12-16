@@ -379,6 +379,9 @@ type frame struct {
 	// proves that its command started on the host.
 	remoteStarted bool
 	queued        *localQueue // local winner, consumed by enterHeavy
+	// busyRerunAdmission is set only while a busy remote step is acquiring
+	// its local fallback admission.
+	busyRerunAdmission bool
 	// stepHere is why the running step of a busy gate stays here though it
 	// could go to the host.
 	stepHere string
@@ -3781,7 +3784,7 @@ func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, re
 		// The host works: only this step runs here, the files it
 		// writes are wanted here.
 		fmt.Fprintln(r.Stderr, line)
-		stepErr = r.rerunGateStepHere(ctx, frame, hw.why, s, t, args, builtin)
+		stepErr = r.rerunGateStepHere(ctx, frame, hw.why, s, t, args, builtin, false)
 	}
 	if r.remoteStatusBlocksFallback {
 		r.remoteStatusBlocksFallback = false
@@ -3793,31 +3796,26 @@ func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, re
 		if r.remoteBusyReason != "" {
 			reason = r.remoteBusyReason
 			r.remoteBusyReason = ""
-			busy = true
 		}
+		where := "path broken"
 		if busy {
-			fmt.Fprintf(r.Stderr, "graft: %s: %s busy: %s, running here\n", frame.task, r.remoteHeavy.Host, reason)
-			if err := r.journalFallback(frame, reason); err != nil {
-				stepErr = errors.Join(stepErr, err)
-			} else if !hostWroteStep {
-				stepErr = r.rerunGateStepHere(ctx, frame, r.remoteHeavy.Host+" busy: "+reason, s, t, args, builtin)
-			}
-			frame.remote = wasRemote
-			frame.stepHere = ""
-			return stepErr
+			where = "busy"
+		} else {
+			// The gate's later go steps run here: the path is broken. A write
+			// already announced this step's local rerun, so do not print a
+			// second running-here notice for the same step.
+			r.remoteDown = reason
 		}
-		// The gate's later go steps run here: the path is broken. A write
-		// already announced this step's local rerun, so do not print a
-		// second running-here notice for the same step.
-		r.remoteDown = reason
 		if !hostWroteStep {
-			fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", frame.task, r.remoteHeavy.Host, reason)
-			r.markGateReason(frame.task)
+			fmt.Fprintf(r.Stderr, "graft: %s: %s %s: %s, running here\n", frame.task, r.remoteHeavy.Host, where, reason)
+			if !busy {
+				r.markGateReason(frame.task)
+			}
 		}
 		if err := r.journalFallback(frame, reason); err != nil {
 			stepErr = errors.Join(stepErr, err)
 		} else if !hostWroteStep {
-			stepErr = r.rerunGateStepHere(ctx, frame, r.remoteHeavy.Host+" path broken: "+reason, s, t, args, builtin)
+			stepErr = r.rerunGateStepHere(ctx, frame, r.remoteHeavy.Host+" "+where+": "+reason, s, t, args, builtin, busy)
 		}
 	}
 	frame.remote = wasRemote
@@ -3827,13 +3825,14 @@ func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, re
 
 // rerunGateStepHere runs the gate's step s here for why, admitted with the
 // gate's other steps here, after its run on the host did not stand.
-func (r *Runner) rerunGateStepHere(ctx context.Context, frame *frame, why string, s config.Step, t *config.Task, args []string, builtin bool) error {
+func (r *Runner) rerunGateStepHere(ctx context.Context, frame *frame, why string, s config.Step, t *config.Task, args []string, builtin, busy bool) error {
 	frame.remote, frame.stepHere = false, why
 	frame.here = frame.stepHere
+	frame.busyRerunAdmission = busy && r.gateSplit
+	defer func() { frame.busyRerunAdmission = false }()
 	if err := r.enterSplit(ctx, frame.task, taskMemoryMax(t), taskMemoryHigh(t), true); err != nil {
 		return err
 	}
-	r.splitFallbackAdmission = r.splitLeave != nil
 	split := r.gateSplit
 	r.gateSplit = false
 	defer func() { r.gateSplit = split }()
@@ -6214,8 +6213,12 @@ func BaseEnv() ([]string, error) {
 // The same queue logger stays with the reservation until its release.
 func (r *Runner) localAdmission(ctx context.Context, name string) (loadgate.Admission, func() error, *stepLog, error) {
 	if n := len(r.frames); n > 0 && r.frames[n-1].queued != nil {
-		q := r.frames[n-1].queued
-		r.frames[n-1].queued = nil
+		f := r.frames[n-1]
+		q := f.queued
+		f.queued = nil
+		if f.busyRerunAdmission && r.gateSplit {
+			r.splitFallbackAdmission = true
+		}
 		if q.adm.Resolve != nil {
 			q.adm.Resolve(false, nil)
 		}
