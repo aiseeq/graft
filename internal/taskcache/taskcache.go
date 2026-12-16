@@ -4,6 +4,7 @@
 package taskcache
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -133,6 +134,17 @@ func Store(dir, key string, e Entry) error {
 	}
 	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
 		return fmt.Errorf("the pass of %s: %w", key, err)
+	}
+	// The runner may restore priority only after the complete record is
+	// visible to other processes. An unsuccessful read keeps it disabled.
+	if e.Record != nil && e.RerunOf != "" {
+		stored, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return fmt.Errorf("read back rerun of %s: %w", e.Task, err)
+		}
+		if !bytes.Equal(stored, data) {
+			return fmt.Errorf("rerun record for %s changed during write", e.Task)
+		}
 	}
 	if len(e.Parts) > 0 && (e.Record == nil || e.Result == "pass") {
 		if e.Record != nil {

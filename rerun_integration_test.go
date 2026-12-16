@@ -1,8 +1,12 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
 func TestRerunCLI(t *testing.T) {
@@ -49,5 +53,70 @@ printf '{"testResults":[{"name":"%s/a.test.js","status":"passed","assertionResul
 	}
 	if out, code := f.graft("", "verify"); code != 0 || !strings.Contains(out, "X passed alone") || !strings.Contains(out, "Y passed alone") {
 		t.Errorf("both passed: %d %s", code, out)
+	}
+}
+
+func TestRerunNestedGraft(t *testing.T) {
+	f, path := statsRepo(t, `verify: {full: [unit, e2e]}
+tasks:
+  unit:
+    tests: go
+    heavy: true
+    remote: false
+    cache: {paths: ['**'], skip: false}
+    run: [[sh, unit.sh]]
+  e2e:
+    tests: go
+    heavy: true
+    remote: false
+    rerun: {task: e2e, args: [-run, '{test_re}', '{package}']}
+    run: [[sh, before.sh], [graft, unit], [sh, select.sh, '{args}']]
+`)
+	f.env = append(f.env, fakeMachine(t, t.TempDir(), 0))
+	f.write("before.sh", `echo "${GRAFT_ADMITTED:-ordinary}" >> .git/inherited`)
+	f.write("unit.sh", `echo '{"Action":"pass","Package":"projectA","Test":"TestXNeighbor"}'
+echo '{"Action":"pass","Package":"projectA"}'
+`)
+	f.write("select.sh", `if [ "$#" = 0 ]; then
+ echo '{"Action":"fail","Package":"projectA","Test":"TestX"}'
+ echo '{"Action":"fail","Package":"projectA"}'
+ exit 1
+fi
+echo '{"Action":"pass","Package":"projectA","Test":"TestX"}'
+echo '{"Action":"pass","Package":"projectA"}'
+`)
+	if out, code := f.graft("", "e2e"); code != 1 {
+		t.Fatalf("seed: %d %s", code, out)
+	}
+	for range 2 {
+		if out, code := f.graft("", "e2e", "--rerun", "TestX"); code != 0 {
+			t.Fatalf("rerun: %d %s", code, out)
+		}
+		if out, code := f.graft("", "verify"); code != 0 || strings.Contains(out, "passed alone") || !strings.Contains(out, "--rerun TestX") {
+			t.Fatalf("verify: %d %s", code, out)
+		}
+	}
+	if got := f.read(".git/inherited"); got != "1\nordinary\n1\n" {
+		t.Fatalf("unexpected inherited admissions: %q", got)
+	}
+	recs, _, err := stats.Load(path, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var priority []bool
+	var units int
+	for _, rec := range recs {
+		if rec.Kind != stats.KindTask {
+			continue
+		}
+		if rec.Task == "unit" {
+			units++
+		}
+		if rec.Task == "e2e" && rec.Rerun {
+			priority = append(priority, rec.RerunPriority)
+		}
+	}
+	if units != 3 || !slices.Equal(priority, []bool{true, false}) {
+		t.Fatalf("unit runs %d, priority %v", units, priority)
 	}
 }

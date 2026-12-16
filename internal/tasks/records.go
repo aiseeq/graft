@@ -148,6 +148,10 @@ func (r *Runner) finishCheck(ctx context.Context, f *frame, args []string, use s
 	}
 	if err := r.keepCheck(ctx, f.task, args, c, use); err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: %v\n", f.task, err)
+		return
+	}
+	if f.rerunPriority && c.RerunOf != "" && len(c.RerunMissed) == 0 {
+		f.rerun.releaseClaim(r)
 	}
 }
 

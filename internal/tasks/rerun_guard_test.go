@@ -1,0 +1,282 @@
+//go:build linux
+
+package tasks
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/taskcache"
+)
+
+// Observe admissions directly so an unwanted wait in a dependency fails
+// the test without relying on how fast the machine drains a queue.
+func (p *checkProject) attemptRerun(want ...string) string {
+	t := p.t
+	t.Helper()
+	var log bytes.Buffer
+	r := NewRunner(p.root, p.cfg, &log, &log)
+	r.Stats = stats.NewRecorder(&log)
+	var admissions []string
+	r.admitTask = func(_ context.Context, name string) (loadgate.Admission, func() error, error) {
+		place := r.frames[len(r.frames)-1].rerunPlace
+		if place != nil {
+			admissions = append(admissions, name+" priority")
+			return loadgate.Admission{RerunPriority: true}, place.Release, nil
+		}
+		admissions = append(admissions, name)
+		return loadgate.Admission{}, func() error { return nil }, nil
+	}
+	if err := errors.Join(r.Rerun(t.Context(), "e2e", "TestX"), r.Close()); err != nil {
+		t.Fatalf("rerun: %v\n%s", err, log.String())
+	}
+	if !slices.Equal(admissions, want) {
+		t.Fatalf("got admissions %q, want %q\n%s", admissions, want, log.String())
+	}
+	rec, ok := r.Stats.LastTask("e2e")
+	if !ok || !rec.Rerun || rec.RerunPriority != slices.Contains(want, "e2e priority") {
+		t.Fatalf("incorrect rerun stats: %+v", rec)
+	}
+	return log.String()
+}
+
+func guardMachine(t *testing.T) {
+	t.Helper()
+	finish := make(chan struct{})
+	close(finish)
+	rerunMachine(t, make(chan struct{}, 16), finish)
+}
+
+var failedX = taskcache.Test{"go", "projectA", "TestX"}
+
+func TestRerunWideStep(t *testing.T) {
+	for _, tc := range []struct{ name, step, args string }{
+		{"bool", "[go, test, -json, -v, -count=1, -test.v, ./..., '{args}']", "'{package}', -run, '{test_re}'"},
+		{"double", "[go, test, -json, -v, -count=1, '{args}', '--run=.']", "-run, '{test_re}', '{package}'"},
+		{"shellvar", `{sh: 'go test -json -v -count=1 {args} --run="$FILTER"'}`, "-run, '{test_re}', '{package}'"},
+		{"dotenv", `[go, test, -json, -v, -count=1, '{args}', '--run=${GRAFT_TEST_FILTER}']`, "-run, '{test_re}', '{package}'"},
+		{"steps", "[go, test, -json, -count=1, -run, Neighbor], [go, test, -json, -count=1, '{args}']", "-run, '{test_re}', '{package}'"},
+		{"loose", "[go, test, -json, -count=1, '{args}', ./...]", "-run, '{test_re}'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			guardMachine(t)
+			if tc.name == "shellvar" {
+				t.Setenv("FILTER", ".")
+			}
+			p := newCheckProject(t, fmt.Sprintf(`verify: {full: [e2e]}
+tasks:
+  e2e:
+    tests: go
+    heavy: true
+    remote: false
+    rerun: {task: e2e, args: [%s]}
+    run: [%s]
+`, tc.args, tc.step))
+			if tc.name == "dotenv" {
+				p.write(".env", "GRAFT_TEST_FILTER=.\n")
+			}
+			p.write("go.mod", "module projectA\n\ngo 1.24\n")
+			const source = "package projectA\nimport \"testing\"\nfunc TestX(t *testing.T) {}\n"
+			p.write("x_test.go", source+"func TestXNeighbor(t *testing.T) {}\n")
+			p.write("sub/x_test.go", source)
+			p.record("e2e", time.Minute, stats.ResultFail, nil, failedX)
+			if log := p.attemptRerun("e2e priority"); !strings.Contains(log, "than TestX: 2") {
+				t.Fatalf("expected two tests: %s", log)
+			}
+			p.attemptRerun("e2e")
+			if got := p.verify(false); strings.Contains(got, "passed alone") || !strings.Contains(got, "--rerun TestX") {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+const passX = `printf '%s\n' '{"Action":"pass","Package":"projectA","Test":"TestX"}' '{"Action":"pass","Package":"projectA"}'
+`
+
+func TestRerunRecordFailure(t *testing.T) {
+	for _, mode := range []string{"start", "finish", "unreadable", "exact"} {
+		t.Run(mode, func(t *testing.T) {
+			// Keep the deliberately corrupt record out of other tests' history.
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			guardMachine(t)
+			p := newCheckProject(t, `verify: {full: [e2e]}
+tasks:
+  e2e:
+    heavy: true
+    remote: false
+    tests: go
+    cache: {commands: [[cat, .git/input]], skip: false}
+    rerun: {task: e2e, args: [-run, '{test_re}', '{package}']}
+    run: [[sh, .git/run, '{args}']]
+`)
+			p.write(".git/input", "ok")
+			p.record("e2e", time.Minute, stats.ResultFail, nil, failedX)
+			script := passX
+			switch mode {
+			case "start":
+				if err := os.Remove(filepath.Join(p.root, ".git/input")); err != nil {
+					t.Fatal(err)
+				}
+				script = `echo '{"Action":"pass","Package":"projectA","Test":"TestXNeighbor"}'
+` + passX
+			case "finish":
+				script += "rm -f .git/input\n"
+			}
+			p.write(".git/run", script)
+			log := p.attemptRerun("e2e priority")
+			switch mode {
+			case "start", "finish":
+				if !strings.Contains(log, ".git/input") || len(p.records("e2e")) != 1 {
+					t.Fatalf("failed to trigger %s failure: %s", mode, log)
+				}
+				p.write(".git/input", "ok")
+			case "unreadable":
+				dir, err := taskcache.Dir()
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := p.records("e2e")[0].Key
+				files, err := filepath.Glob(filepath.Join(dir, "run-*-"+key+"-*.json"))
+				if err != nil || len(files) != 1 {
+					t.Fatalf("%v %v", files, err)
+				}
+				if err := os.WriteFile(files[0], []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "exact":
+				p.attemptRerun("e2e priority")
+				if got := p.verify(false); !strings.Contains(got, "TestX passed alone") {
+					t.Fatal(got)
+				}
+				return
+			}
+			p.attemptRerun("e2e")
+		})
+	}
+}
+
+func TestRerunClaimFailure(t *testing.T) {
+	dir := t.TempDir()
+	parent := filepath.Join(dir, "blocked")
+	if err := os.WriteFile(parent, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Stderr: &bytes.Buffer{}}
+	req := &rerunRequest{source: "e2e", block: filepath.Join(parent, "definition")}
+	if req.claim(r) {
+		t.Fatal("gave priority without a writable claim")
+	}
+	req.block = filepath.Join(dir, "definition")
+	if !req.claim(r) {
+		t.Fatal("can't reserve priority")
+	}
+	next := &rerunRequest{source: "e2e", block: req.block}
+	if next.claim(r) {
+		t.Fatal("granted priority with an unconfirmed result")
+	}
+	next.releaseClaim(r)
+	if next.claim(r) {
+		t.Fatal("non-owner released priority")
+	}
+	req.releaseClaim(r)
+	if !next.claim(r) {
+		t.Fatal("verified result didn't release priority")
+	}
+}
+
+func TestRerunDependencies(t *testing.T) {
+	for _, inline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("inline=%t", inline), func(t *testing.T) {
+			guardMachine(t)
+			deps, steps := "deps: [unit]", ""
+			order := []string{"unit", "e2e priority"}
+			if inline {
+				deps, steps = "", "{task: unit}, "
+				order = []string{"e2e priority", "unit"}
+			}
+			p := newCheckProject(t, fmt.Sprintf(`verify: {full: [unit,e2e]}
+tasks:
+  unit:
+    heavy: true
+    remote: false
+    tests: go
+    cache: {paths: ['**'], skip: false}
+    run: [[sh, .git/unit]]
+  e2e:
+    %s
+    heavy: true
+    remote: false
+    tests: go
+    rerun: {task: e2e, args: [-run, '{test_re}', '{package}']}
+    run: [%s[sh, .git/run, '{args}']]
+`, deps, steps))
+			p.write(".git/unit", strings.ReplaceAll(passX, "TestX", "TestXNeighbor"))
+			p.write(".git/run", passX)
+			p.record("e2e", time.Minute, stats.ResultFail, nil, failedX)
+			if log := p.attemptRerun(order...); !strings.Contains(log, "dependency or nested tests") {
+				t.Fatal(log)
+			}
+			if got := p.verify(false); strings.Contains(got, "passed alone") || !strings.Contains(got, "--rerun TestX") {
+				t.Fatal(got)
+			}
+			if !inline {
+				p.attemptRerun("unit", "e2e")
+			} else {
+				p.attemptRerun("e2e")
+			}
+			if len(p.records("unit")) != 2 || len(p.records("e2e")[0].RerunMissed) != 1 {
+				t.Fatal("lost nested tests")
+			}
+		})
+	}
+}
+
+func TestRerunDuplicateResults(t *testing.T) {
+	const pass = `{"fullName":"TestX","status":"passed"}`
+	const skip = `{"fullName":"TestX","status":"skipped"}`
+	const flaky = `{"fullName":"TestX","status":"passed","invocations":2}`
+	for _, tc := range []struct {
+		name            string
+		results         []string
+		single, skipped int
+	}{
+		{"match", []string{pass, pass}, 1, 0},
+		{"single", []string{pass}, 0, 0},
+		{"extra", []string{pass, pass, pass}, 0, 0},
+		{"flaky", []string{pass, pass, strings.Replace(flaky, "TestX", "Y", 1)}, 0, 0},
+		{"sameflaky", []string{pass, flaky}, 0, 0},
+		{"skip", []string{pass, skip}, 0, 1},
+		{"onlyskip", []string{skip}, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			guardMachine(t)
+			p := newCheckProject(t, `verify: {full: [e2e]}
+tasks:
+  e2e:
+    heavy: true
+    remote: false
+    tests: jest
+    rerun: {task: e2e, args: [-t, '{test_re}', '{package}']}
+    run: [[sh, .git/run, '{args}']]
+`)
+			x := taskcache.Test{"jest", "a.test.js", "TestX"}
+			p.record("e2e", time.Minute, stats.ResultFail, nil, x, x)
+			p.write(".git/run", `printf '{"testResults":[{"name":"%s/a.test.js","status":"passed","assertionResults":[`+strings.Join(tc.results, ",")+`]}]}' "$PWD" > "$GRAFT_TEST_REPORT"`)
+			p.attemptRerun("e2e priority")
+			if got := p.verify(false); strings.Count(got, "passed alone") != tc.single || strings.Count(got, "was failing, now skipped") != tc.skipped {
+				t.Fatal(got)
+			}
+		})
+	}
+}

@@ -27,8 +27,9 @@ func (r *Runner) tryRerunPlace(name string, req *rerunRequest) *loadgate.RerunPl
 	if err == nil {
 		place, err = loadgate.TryRerun(path, r.kind(name))
 	}
-	// Check the previous holder's result while we own the place.
-	if place != nil && !req.canPrioritize(r) {
+	// Reserve this definition before admission. The marker outlives both
+	// the ten-minute place and a process that dies before it can record.
+	if place != nil && !req.claim(r) {
 		err = place.Release()
 		place = nil
 	}
@@ -97,14 +98,16 @@ func singleRuns(spec *config.Rerun, failed []taskcache.Test) ([]singleRun, int) 
 }
 
 func rerunArgs(spec *config.Rerun, test taskcache.Test) []string {
-	title := test[2]
+	file, title := test[1], test[2]
 	pattern := "^" + regexp.QuoteMeta(title) + "$"
 	if test[0] == config.TestsPlaywright {
 		// Playwright also treats its file argument as a regexp. Match
 		// the reported path in the title to exclude same-named files.
-		pattern = "(?:^| )" + regexp.QuoteMeta(test[1]+" "+title) + "$"
+		file = regexp.QuoteMeta(file)
+		// The grep title ends with any tags attached to the test.
+		pattern = "(?:^| )" + file + " " + regexp.QuoteMeta(title) + `(?: @\S+)*$`
 	}
-	fill := strings.NewReplacer("{package}", test[1], "{test}", title, "{test_re}", pattern)
+	fill := strings.NewReplacer("{package}", file, "{test}", title, "{test_re}", pattern)
 	args := slices.Clone(spec.Args)
 	for i, arg := range args {
 		args[i] = fill.Replace(arg)
@@ -167,9 +170,11 @@ func (r *Runner) lineOn(dir string, tree *gitx.Content) (workLine, error) {
 // Only Rerun constructs this request. Ordinary task arguments never grant
 // priority, even if they happen to run exactly the same tests.
 type rerunRequest struct {
-	source string
-	target string
-	block  string
+	source  string
+	target  string
+	block   string
+	claimed bool
+	watch   string
 	singleRun
 }
 
@@ -189,9 +194,9 @@ func (r *Runner) rerunPlan(name, selector string) ([]rerunRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	failure, err := line.lastFailure(name)
-	if err != nil {
-		return nil, err
+	failure, historyErr := line.lastFailure(name)
+	if historyErr != nil && failure.Record == nil {
+		return nil, historyErr
 	}
 	if failure.Record == nil || len(failure.Failed) == 0 {
 		return nil, fmt.Errorf("%s: no failed tests on this line of work", name)
@@ -200,11 +205,20 @@ func (r *Runner) rerunPlan(name, selector string) ([]rerunRequest, error) {
 	if err != nil {
 		return nil, err
 	}
+	if spec.Task != name && historyErr == nil {
+		historyErr = taskcache.VisitRuns(line.dir, spec.Task, r.recordRepo(), func(e taskcache.Entry) bool {
+			return e.Time.After(failure.Time)
+		})
+	}
+	if historyErr != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: incomplete run history, using ordinary placement: %v\n", name, historyErr)
+		block = ""
+	}
 	runs, _ := singleRuns(spec, failure.Failed)
 	var plan []rerunRequest
 	for _, run := range runs {
 		if selector == "" || run.selector == selector {
-			plan = append(plan, rerunRequest{name, spec.Task, block, run})
+			plan = append(plan, rerunRequest{source: name, target: spec.Task, block: block, singleRun: run})
 		}
 	}
 	if len(plan) == 0 || selector != "" && len(plan) != 1 {
@@ -242,37 +256,61 @@ func (r *Runner) Rerun(ctx context.Context, name, selector string) error {
 // of individual run records. Only the definition, not the tree, is hashed.
 func (r *Runner) rerunBlockPath(dir, source string, spec *config.Rerun) (string, error) {
 	t := r.Config.Tasks[spec.Task]
-	data, err := json.Marshal([]any{r.recordRepo(), source, spec, t.Tests, t.Run})
+	data, err := json.Marshal([]any{r.recordRepo(), source, spec, t.Tests, t.Run, t.Deps, t.Dir, t.Env, t.Cache})
 	if err != nil {
 		return "", fmt.Errorf("encode %s rerun definition: %w", source, err)
 	}
 	return filepath.Join(filepath.Dir(dir), "rerun-blocked", fmt.Sprintf("%x", sha256.Sum256(data))), nil
 }
 
-func (req *rerunRequest) canPrioritize(r *Runner) bool {
-	_, err := os.Stat(req.block)
-	if errors.Is(err, os.ErrNotExist) {
+func (req *rerunRequest) claim(r *Runner) bool {
+	if req.block == "" {
+		return false
+	}
+	err := os.MkdirAll(filepath.Dir(req.block), 0o700)
+	if err == nil {
+		err = os.Mkdir(req.block, 0o700)
+	}
+	if err == nil {
+		req.claimed = true
 		return true
 	}
-	if err != nil {
-		fmt.Fprintf(r.Stderr, "graft: %s: cannot check rerun priority: %v\n", req.source, err)
+	if errors.Is(err, os.ErrExist) {
+		fmt.Fprintf(r.Stderr, "graft: %s: rerun priority disabled for this task definition\n", req.source)
 	} else {
-		fmt.Fprintf(r.Stderr, "graft: %s: rerun priority disabled until the template or steps change\n", req.source)
+		fmt.Fprintf(r.Stderr, "graft: %s: cannot reserve rerun priority, using ordinary placement: %v\n", req.source, err)
 	}
 	return false
+}
+
+func (req *rerunRequest) releaseClaim(r *Runner) {
+	if !req.claimed {
+		return
+	}
+	req.claimed = false
+	if err := os.Remove(req.block); err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: cannot restore rerun priority: %v\n", req.source, err)
+	}
 }
 
 // Check the actual report before releasing the priority place. A failing
 // test is a valid selection. Skips and empty reports are not executions.
 func (r *Runner) checkRerun(f *frame) {
 	req := f.rerun
-	if req == nil || f.check == nil {
+	if req == nil {
+		return
+	}
+	if f.check == nil {
+		if f.rerunPriority {
+			fmt.Fprintf(r.Stderr, "graft: %s: no run record, rerun priority disabled\n", req.source)
+		}
 		return
 	}
 	c := f.check
 	c.RerunOf = req.source
 	executed := slices.Concat(c.Passed, c.Failed, c.Flaky)
-	if req.sameTests(executed) {
+	nested := req.hasNestedTests(r)
+	if !nested && req.sameTests(executed) {
 		return
 	}
 	// Remember the requested IDs even if the report lists none of them.
@@ -280,19 +318,47 @@ func (r *Runner) checkRerun(f *frame) {
 	if !f.rerunPriority {
 		return
 	}
-	if len(executed) == 0 {
+	if nested {
+		fmt.Fprintf(r.Stderr, "graft: warning: rerun of %s also ran dependency or nested tests, rerun priority disabled\n", req.source)
+	} else if len(executed) == 0 {
 		fmt.Fprintf(r.Stderr, "graft: warning: rerun template for %s selected 0 tests for %s\n", req.source, req.title)
 	} else {
 		fmt.Fprintf(r.Stderr, "graft: warning: rerun template for %s selected more or different tests than %s: %d\n", req.source, req.title, len(executed))
 	}
-	if err := req.disablePriority(); err != nil {
-		fmt.Fprintf(r.Stderr, "graft: %s: cannot disable rerun priority: %v\n", req.source, err)
-	}
 }
 
-func (req *rerunRequest) disablePriority() error {
-	if err := os.MkdirAll(filepath.Dir(req.block), 0o755); err != nil {
-		return fmt.Errorf("create rerun priority directory: %w", err)
+// Reports stay with their own task. Share just the fact that another test
+// ran, including when a step starts a separate graft through a shell.
+const rerunWatchEnv = "GRAFT_RERUN_WATCH"
+
+// Leave evidence before running the first test step. A crash or missing
+// report must not let the parent claim a single pass. Cache hits never
+// reach this point. An observed run of only skips clears its own marker.
+func (r *Runner) watchNestedTests(f *frame, t *config.Task) (func(), error) {
+	dir := os.Getenv(rerunWatchEnv)
+	if len(r.frames) > 1 && r.frames[0].rerun != nil {
+		dir = r.frames[0].rerun.watch
 	}
-	return os.WriteFile(req.block, []byte("rerun selection mismatch\n"), 0o600)
+	if dir == "" || t.Tests == "" {
+		return nil, nil
+	}
+	marker, err := os.MkdirTemp(dir, "tests-")
+	if err != nil {
+		return nil, fmt.Errorf("mark nested test run: %w", err)
+	}
+	return func() {
+		if f.check != nil && f.check.Tests == 0 && f.check.SkipCount > 0 {
+			if err := os.Remove(marker); err != nil {
+				fmt.Fprintf(r.Stderr, "graft: cannot clear nested skip marker: %v\n", err)
+			}
+		}
+	}, nil
+}
+
+func (req *rerunRequest) hasNestedTests(r *Runner) bool {
+	files, err := os.ReadDir(req.watch)
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: cannot verify nested tests: %v\n", err)
+	}
+	return err != nil || len(files) > 0
 }

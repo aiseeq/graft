@@ -365,6 +365,8 @@ One rerun at a time on this machine may use it. Graft tries to take the
 priority place before choosing a host. The holder runs here even with
 `remote_heavy.when: always`. If the place is taken, another rerun uses
 ordinary placement immediately and can run on the PC in its regular queue.
+Dependencies use their usual cache and placement rules before the rerun
+asks for priority. Nested tasks and graft commands do not inherit it.
 The priority lasts up to ten minutes from taking the place.
 A running test continues after that, and a test still
 waiting continues in the ordinary queue. Reruns wait behind earlier
@@ -1652,23 +1654,32 @@ That runner must record runs through `verify.full` or `cache` with `tests`.
 Use the same test reporter so graft can match the result.
 
 Set `rerun.args` to the arguments the runner receives at `{args}`.
-Use `{package}` for a Go package or a Jest or Playwright file. Leave fixed
-packages and paths out of that step when using `{package}`. The selector
-takes exactly `{test_re}`, the escaped test name. Go uses `-run` or
+Use `{package}` for a Go package or a Jest or Playwright file. Put the
+selector flag in the template itself. It takes exactly `{test_re}`, the escaped test name. Go uses `-run` or
 `-test.run`, Playwright uses `--grep` or `-g`, and Jest uses `-t` or
 `--testNamePattern`. These flags interpret regular expressions, so a raw
 `{test}` could also select neighbours. Go matches the top-level name.
-Playwright allows the project prefix and matches the reported file path,
-`describe` titles and test name joined by spaces at the end of the full title.
+For Playwright, graft escapes the file path in both the file argument
+and `--grep`. The expression matches the file, `describe` titles and test
+name joined by spaces, allowing the project prefix and trailing tags
+such as `@fast`.
 
 For `tests: go` with `{args}` in a `go test` step, the default arguments are
 `-run {test_re} {package}`. Without a template or default, `graft verify`
 reports that `rerun` is undeclared and lists the whole task.
 
-If a priority run executes zero tests or a different selection, graft
-warns and disables rerun priority for this task on this machine until its
-template or runner steps change. The next `--rerun` uses ordinary placement.
-An empty report leaves the original failure first in `graft verify`.
+For each task definition on this machine, **at most one priority rerun
+can select anything other than the requested test**. Graft checks the
+reported tests after execution. Extra tests in dependencies or nested
+graft commands count too. A different selection, including zero tests,
+gets a warning and no `passed alone`. An empty report leaves the original
+failure first in `graft verify`.
+
+Graft reserves the definition before admission. Only an exact result
+that graft can save and read back restores priority. A failed reservation
+uses ordinary placement. A mismatch or a missing record leaves priority
+disabled across worktrees until the template or task definition changes.
+You can still use `--rerun` with an ordinary ticket.
 
 A project with a task called `verify` keeps its shortcut until it adds
 this section. Use `graft run verify` to keep calling the task afterwards.

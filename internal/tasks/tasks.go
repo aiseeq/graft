@@ -3061,13 +3061,27 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 		confirmed = true
 	}
 	f.rerun = rerun
+	// A rerun admission is for the selected task alone. Finish dependencies
+	// with normal cache and placement rules before asking for the ticket.
+	if rerun != nil {
+		rerun.watch, err = os.MkdirTemp("", "graft-rerun-")
+		if err != nil {
+			return fmt.Errorf("prepare rerun observation: %w", err)
+		}
+		defer os.RemoveAll(rerun.watch)
+		if err := r.RunDeps(ctx, t.Deps); err != nil {
+			return err
+		}
+	}
 	leave, err := r.placeTask(ctx, f, name, t, args)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, leave()) }()
-	if err := r.RunDeps(ctx, t.Deps); err != nil {
-		return err
+	if rerun == nil {
+		if err := r.RunDeps(ctx, t.Deps); err != nil {
+			return err
+		}
 	}
 	if t.Confirm == "sudo" && !confirmed {
 		if err := r.Confirm(ctx, name, false); err != nil {
@@ -3083,7 +3097,14 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 	if r.Config.RecordsRuns(name) || r.Config.StackTask(name) {
 		f.check = r.startCheck(ctx, name, args, key)
 	}
+	finishWatch, err := r.watchNestedTests(f, t)
+	if err != nil {
+		return err
+	}
 	err = r.runTaskSteps(ctx, name, args, t)
+	if finishWatch != nil {
+		finishWatch()
+	}
 	r.checkRerun(f)
 	// install signals a retry only outside a clone, so snapshotHead is empty
 	// here; the check keeps a broken invariant from waiting on the active
@@ -3459,6 +3480,7 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 			// and admission setup may fail before the queue sees the place.
 			if f.rerunPlace != nil && !f.rerunPriority {
 				err = errors.Join(err, f.rerunPlace.Release())
+				f.rerun.releaseClaim(r)
 			}
 			f.rerunPlace = nil
 		}()
@@ -3921,6 +3943,13 @@ func (r *Runner) step(ctx context.Context, s config.Step, t *config.Task, args [
 func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, args []string, threads string, builtin bool) (result error) {
 	if s.Task != "" {
 		r.reportNestedGateReason(s, t)
+		// An inline task, like an external graft, needs its own admission
+		// when the outer one was only for a single test.
+		if r.frames[len(r.frames)-1].rerunPriority {
+			outer := r.heavy
+			r.heavy = 0
+			defer func() { r.heavy = outer }()
+		}
 		return r.run(ctx, s.Task, nil)
 	}
 	if s.Install != nil {
@@ -4348,6 +4377,9 @@ func (r *Runner) stepEnv(ctx context.Context, t *config.Task, report, threads st
 		return nil, nil, err
 	}
 	env, err = r.heavyEnv(env, own, t, threads)
+	if len(r.frames) > 0 && r.frames[0].rerun != nil {
+		env = append(env, rerunWatchEnv+"="+r.frames[0].rerun.watch)
+	}
 	if parent := r.stepLightParent(); err == nil && parent != "" {
 		env = append(env, LightParentEnv+"="+parent)
 	}
@@ -6787,7 +6819,9 @@ func (r *Runner) explicitUnmarkedHeavyTask() bool {
 
 func (r *Runner) heavyAdmissionEnv(env []string) ([]string, error) {
 	if r.heavy > 0 && len(r.frames) > 0 && !r.frames[len(r.frames)-1].remote {
-		env = append(env, AdmittedEnv+"=1")
+		if !r.frames[len(r.frames)-1].rerunPriority {
+			env = append(env, AdmittedEnv+"=1")
+		}
 		if r.heavyPlace.Scope != "" {
 			env = append(env, HeldScopeEnv+"="+r.heavyPlace.Scope)
 		}

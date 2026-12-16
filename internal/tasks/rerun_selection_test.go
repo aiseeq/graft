@@ -14,6 +14,8 @@ import (
 
 func TestRerunRejectsOtherSelectors(t *testing.T) {
 	for _, tc := range []struct{ runner, args string }{
+		{"go", "-run, '{test_re}', '{package}', '--skip=^TestX$'"},
+		{"go", "-run, '{test_re}', '--run=.'"},
 		{"go", "-skip, '{test_re}', '{package}'"},
 		{"go", "'-skip={test}'"},
 		{"go", "--grep, '{test_re}'"},
@@ -35,7 +37,7 @@ tasks:
 	}
 }
 
-func TestRerunFixedPackage(t *testing.T) {
+func TestRerunAllowsFixedPackage(t *testing.T) {
 	for _, step := range []string{
 		"{sh: 'go test -json -v -count=1 {args} ./...'}",
 		"[go, test, -json, '{args}', ./...]",
@@ -50,7 +52,7 @@ tasks:
     run: [%s]
 `, step)
 		for _, extra := range []string{"", "    rerun: {task: e2e, args: [-run, '{test_re}', '{package}']}\n"} {
-			if _, err := config.Parse([]byte(body + extra)); err == nil || !strings.Contains(err.Error(), "{package}") {
+			if _, err := config.Parse([]byte(body + extra)); err != nil {
 				t.Errorf("fixed package in %s, rerun %q: %v", step, extra, err)
 			}
 		}
@@ -63,7 +65,7 @@ func TestRerunPlaywrightFullTitle(t *testing.T) {
 	runs, _ := singleRuns(p.cfg.Tasks["e2e"].Rerun, []taskcache.Test{x})
 	pattern := runs[0].args[2]
 	t.Logf("Playwright --grep %q", pattern)
-	if pattern != `(?:^| )login\.spec\.js Login Recovery v2\.0 accepts a code$` {
+	if pattern != `(?:^| )login\.spec\.js Login Recovery v2\.0 accepts a code(?: @\S+)*$` {
 		t.Fatalf("unexpected Playwright expression %q", pattern)
 	}
 	re := regexp.MustCompile(pattern)
@@ -100,7 +102,7 @@ tasks:
     rerun: {task: e2e, args: ['{package}', %s, '{test_re}']}
     run: [[%s, '{args}'%s]]
 `, tc.runner, tc.flag, tc.step, extra)
-			if _, err := config.Parse([]byte(body)); (err != nil) != (extra != "") {
+			if _, err := config.Parse([]byte(body)); err != nil {
 				t.Errorf("%s with extra %q: %v", tc.runner, extra, err)
 			}
 		}
@@ -154,4 +156,26 @@ func TestRerunRefusal(t *testing.T) {
 		}
 	}
 	check()
+}
+
+func TestRerunPlaywrightTagsAndPath(t *testing.T) {
+	for _, tc := range []struct{ file, title, tags string }{
+		{"login.spec.js", "accepts a code", " @fast"},
+		{"login(1).spec.js", "accepts a code", ""},
+		{"auth/[v2]+(1).spec.js", "accepts (a+b) [2] $5? @fast", " @fast @retry"},
+	} {
+		x := taskcache.Test{"playwright", tc.file, "[browser] Login › Recovery v2.0 › " + tc.title}
+		spec := &config.Rerun{Args: []string{"{package}", "--grep", "{test_re}"}}
+		runs, _ := singleRuns(spec, []taskcache.Test{x})
+		args := runs[0].args
+		t.Logf("Playwright %q --grep %q", args[0], args[2])
+		if args[0] != regexp.QuoteMeta(tc.file) {
+			t.Fatalf("unescaped file filter: %q", args[0])
+		}
+		re := regexp.MustCompile(args[2])
+		title := "browser " + tc.file + " Login Recovery v2.0 " + tc.title
+		if !re.MatchString(title+tc.tags) || re.MatchString(title+" twice"+tc.tags) || re.MatchString(strings.Replace(title, "v2.0", "v2X0", 1)+tc.tags) {
+			t.Fatal(args)
+		}
+	}
 }

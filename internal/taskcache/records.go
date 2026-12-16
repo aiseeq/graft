@@ -71,7 +71,7 @@ func FullPasses(dir, task, repo string, limit int) ([]Entry, error) {
 
 func readRuns(dir, task, key, baselineRepo string, limit int) ([]Entry, error) {
 	var entries []Entry
-	err := visitRuns(dir, task, key, baselineRepo, func(e Entry) bool {
+	err := visitRuns(dir, task, key, baselineRepo, false, func(e Entry) bool {
 		if baselineRepo == "" || e.Full && e.Result == "pass" {
 			entries = append(entries, e)
 		}
@@ -81,12 +81,13 @@ func readRuns(dir, task, key, baselineRepo string, limit int) ([]Entry, error) {
 }
 
 // VisitRuns visits records of one repository newest first until visit returns
-// false. A rerun lookup usually needs only the few entries back to a failure.
+// false. If a record is unreadable the visitor still sees older records,
+// but the error is returned. Callers must not grant priority on partial data.
 func VisitRuns(dir, task, repo string, visit func(Entry) bool) error {
-	return visitRuns(dir, task, "", repo, visit)
+	return visitRuns(dir, task, "", repo, true, visit)
 }
 
-func visitRuns(dir, task, key, repo string, visit func(Entry) bool) error {
+func visitRuns(dir, task, key, repo string, allowPartial bool, visit func(Entry) bool) error {
 	files, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -102,6 +103,7 @@ func visitRuns(dir, task, key, repo string, visit func(Entry) bool) error {
 	if repo != "" {
 		filter = "-" + repoID(repo) + "-"
 	}
+	var readErr error
 	for i := len(files) - 1; i >= 0; i-- {
 		name := files[i].Name()
 		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".json") || !strings.Contains(name[len(prefix):], filter) {
@@ -112,7 +114,13 @@ func visitRuns(dir, task, key, repo string, visit func(Entry) bool) error {
 			continue
 		}
 		if err != nil {
-			return err
+			if !allowPartial {
+				return err
+			}
+			if readErr == nil {
+				readErr = err
+			}
+			continue
 		}
 		if time.Since(e.Time) > keep {
 			break
@@ -124,7 +132,7 @@ func visitRuns(dir, task, key, repo string, visit func(Entry) bool) error {
 			break
 		}
 	}
-	return nil
+	return readErr
 }
 
 func readRun(path, task, key string) (Entry, error) {

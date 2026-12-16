@@ -58,7 +58,7 @@ tasks:
 func TestRerunPlaywrightDescribe(t *testing.T) {
 	for _, tc := range []struct{ flag, field, want string }{
 		{"--title", "{test}", "Login Recovery v2.0 accepts a code"},
-		{"--grep", "{test_re}", `(?:^| )e2e/login\.spec\.ts Login Recovery v2\.0 accepts a code$`},
+		{"--grep", "{test_re}", `(?:^| )e2e/login\.spec\.ts Login Recovery v2\.0 accepts a code(?: @\S+)*$`},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			p := newCheckProject(t, webRerun)
@@ -89,7 +89,7 @@ func TestRerunPlaywrightDescribe(t *testing.T) {
 				runs, _ := singleRuns(raw, plan[0].tests)
 				args = runs[0].args
 			}
-			if !slices.Equal(args, []string{"e2e/login.spec.ts", tc.flag, tc.want}) {
+			if !slices.Equal(args, []string{`e2e/login\.spec\.ts`, tc.flag, tc.want}) {
 				t.Fatalf("wrong Playwright selector: %v", args)
 			}
 		})
@@ -99,7 +99,7 @@ func TestRerunPlaywrightDescribe(t *testing.T) {
 func TestRerunVerifyOrder(t *testing.T) {
 	p := newCheckProject(t, webRerun)
 	x := taskcache.Test{"playwright", "e2e/login.spec.ts", "[browser] wrong code keeps status"}
-	args := []string{x[1], "--grep", `(?:^| )e2e/login\.spec\.ts wrong code keeps status$`}
+	args := []string{`e2e/login\.spec\.ts`, "--grep", `(?:^| )e2e/login\.spec\.ts wrong code keeps status(?: @\S+)*$`}
 	p.record("e2e", 12*time.Minute, stats.ResultFail, nil, x)
 	p.write("fix", "PROJ-123")
 	const commands = "  1. graft e2e --rerun 'wrong code keeps status'\n  2. graft e2e\n  3. graft web-unit\n"
