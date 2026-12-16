@@ -330,8 +330,15 @@ func TestSlice2RefusalMarkerPathsAndExecStatus(t *testing.T) {
 	}
 	// An exec without --heavy under a heavy exec runs in its admission, so
 	// it keeps the command's 75 as the heavy exec does.
-	if out, code := f.graft("", "exec", "--heavy", "--", graftBin, "exec", "--", "sh", "-c", "exit 75"); code != 75 {
-		t.Fatalf("exec inside a heavy exec, exit 75: exit %d\n%s", code, out)
+	for _, inner := range [][]string{
+		{graftBin, "exec", "--", "sh", "-c", "exit 75"},
+		{"env", graftBin, "exec", "--", "sh", "-c", "exit 75"},
+		{"sh", "-c", graftBin + " exec -- sh -c 'exit 75'"},
+	} {
+		args := append([]string{"exec", "--heavy", "--"}, inner...)
+		if out, code := f.graft("", args...); code != 75 {
+			t.Fatalf("exec inside a heavy exec %q, exit 75: exit %d\n%s", inner, code, out)
+		}
 	}
 }
 
