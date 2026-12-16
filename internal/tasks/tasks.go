@@ -2806,11 +2806,12 @@ func (r *Runner) Skip(name string) {
 	r.done[name] = true
 }
 
-// execHeavyInherited is ExecHeavyEnv set true by a graft exec --heavy above;
-// a value that does not parse or is false bypasses nothing.
+// execHeavyInherited is ExecHeavyEnv set true by a graft exec --heavy above.
+// A false value bypasses nothing; a value that does not parse bypasses the
+// refusal, so the command reports it as graft's own error (125).
 func execHeavyInherited() bool {
 	heavy, err := execHeavyAsked()
-	return err == nil && heavy
+	return err != nil || heavy
 }
 
 // execHeavyAsked tells whether graft exec --heavy started this graft to run

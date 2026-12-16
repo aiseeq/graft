@@ -283,6 +283,13 @@ func TestHeavyRefusalExitCode(t *testing.T) {
 				t.Fatalf("history refusal with %s: exit %d\n%s", env, code, out)
 			}
 		}
+		// a GRAFT_EXEC_HEAVY that does not parse is graft's own error, not a refusal
+		f.env = append(f.env, "GRAFT_EXEC_HEAVY=invalid")
+		out, code = f.graft("", "exec", "--", "go", "test", "./x")
+		f.env = f.env[:len(f.env)-1]
+		if code != 125 || strings.Contains(out, "refused:") {
+			t.Fatalf("invalid GRAFT_EXEC_HEAVY: exit %d\n%s", code, out)
+		}
 	})
 	t.Run("nested refusal survives false or dropped admission markers", func(t *testing.T) {
 		for _, tc := range []struct{ env, cmd string }{
