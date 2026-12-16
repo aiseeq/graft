@@ -2150,7 +2150,7 @@ A refusal of heavy work without `--heavy` exits 75, so a caller tells it from
 the command's own failure and can repeat the run with `--heavy`. A light task also exits 75 when a failed step contains a refusal from a nested graft,
 including with `keep_going`. A step’s own exit 75 remains an ordinary failure;
 likewise, a light `graft exec` maps its command's own 75 to 1, while a heavy
-one, and an exec run anywhere inside a heavy admission (under a heavy exec or step, through env or a shell, or on the remote host), pass it through. A nested refusal may follow other work in the run, so
+one passes it through. The mapping holds wherever a light exec runs, inside a heavy exec or an admitted step too: only a nested graft's refusal marker makes a light run exit 75. A nested refusal may follow other work in the run, so
 repeat with `--heavy` only when repeating the command is safe, as for checks.
 
 A light task or `graft exec` command that runs beyond the limit says so at

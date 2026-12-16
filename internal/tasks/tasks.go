@@ -2808,16 +2808,6 @@ func (r *Runner) Skip(name string) {
 
 // execHeavyAsked tells whether graft exec --heavy started this graft to run
 // its top-level task or command as heavy (ExecHeavyEnv).
-// ExecHeavyInherited reports a graft exec run inside a heavy admission:
-// a heavy exec's own nested graft, any command under an admitted heavy
-// step (through env, sh or deeper), or a step on the remote host.
-func ExecHeavyInherited() bool {
-	if heavy, err := execHeavyAsked(); err == nil && heavy {
-		return true
-	}
-	return os.Getenv(AdmittedEnv) != "" || os.Getenv(HeavyOriginEnv) == "host"
-}
-
 func execHeavyAsked() (bool, error) {
 	v := os.Getenv(ExecHeavyEnv)
 	if v == "" {

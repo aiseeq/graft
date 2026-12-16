@@ -49,7 +49,7 @@ func (a *App) Exec(ctx context.Context, argv []string, opts ExecOptions) error {
 		return &ExitCodeError{Code: ExitGraft, Err: err}
 	case errors.As(cmdErr.Err, &exit):
 		code := exitStatus(exit)
-		if code == tasks.ExitHeavyRefusal && !opts.Heavy && !tasks.ExecHeavyInherited() {
+		if code == tasks.ExitHeavyRefusal && !opts.Heavy {
 			return &ExitCodeError{Code: 1, Err: fmt.Errorf("exec: command exited 75; 75 is reserved for a refusal by graft")}
 		}
 		return &ExitCodeError{Code: code, Err: fmt.Errorf("exec: %s: %w", strings.Join(argv, " "), err)}

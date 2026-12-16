@@ -328,16 +328,26 @@ func TestSlice2RefusalMarkerPathsAndExecStatus(t *testing.T) {
 	if out, code := f.graft("", "exec", "--heavy", "--", "sh", "-c", "exit 75"); code != 75 {
 		t.Fatalf("heavy exec exit 75: exit %d\n%s", code, out)
 	}
-	// An exec without --heavy under a heavy exec runs in its admission, so
-	// it keeps the command's 75 as the heavy exec does.
+	// An exec without --heavy maps its command's own 75 to 1 wherever it
+	// runs: under a heavy exec, through env or a shell, or with admission
+	// markers in its environment. Only a nested graft's refusal marker
+	// makes a light run exit 75.
 	for _, inner := range [][]string{
 		{graftBin, "exec", "--", "sh", "-c", "exit 75"},
 		{"env", graftBin, "exec", "--", "sh", "-c", "exit 75"},
 		{"sh", "-c", graftBin + " exec -- sh -c 'exit 75'"},
 	} {
 		args := append([]string{"exec", "--heavy", "--"}, inner...)
-		if out, code := f.graft("", args...); code != 75 {
+		if out, code := f.graft("", args...); code != 1 || !strings.Contains(out, "75 is reserved for a refusal by graft") {
 			t.Fatalf("exec inside a heavy exec %q, exit 75: exit %d\n%s", inner, code, out)
+		}
+	}
+	for _, marker := range []string{"GRAFT_ADMITTED=1", "GRAFT_ADMITTED=0", "GRAFT_HEAVY_ORIGIN=host"} {
+		f.env = append(f.env, marker)
+		out, code := f.graft("", "exec", "--", "sh", "-c", "exit 75")
+		f.env = f.env[:len(f.env)-1]
+		if code != 1 {
+			t.Fatalf("light exec exit 75 with %s: exit %d\n%s", marker, code, out)
 		}
 	}
 }
