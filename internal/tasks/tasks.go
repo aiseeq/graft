@@ -340,6 +340,8 @@ type gateStepCosts struct {
 
 // frame is a running task as the stats see it.
 type frame struct {
+	placement            stepPlacement
+	firstLocal           stats.Placement
 	stack                *stackHold
 	check                *checkRun
 	rerun, rerunPriority bool
@@ -1764,6 +1766,7 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	rec := r.recordForFrame(stats.KindStep, inner)
 	rec.Step, rec.Exit, rec.Reason = stats.StepText(source), code, reason
 	rec.Host, rec.Here, rec.Heavy = r.hostOf(inner), stepHere, heavy
+	inner.placement.fill(&rec, use)
 	if rememberedHostReason(stepHere) || r.retryingHostGit {
 		rec.HostWroteKey = inner.hostWroteKey
 	}
@@ -2050,6 +2053,9 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 		defer func() { err = errors.Join(err, leave()) }()
 	}
 	for i := range steps {
+		if i > 0 {
+			f.placement = stepPlacement{}
+		}
 		if err := r.runGateStep(ctx, &steps[i], i+1, len(steps), advisory, onAdvisory); err != nil {
 			return err
 		}
@@ -3509,7 +3515,10 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 			r.splitLeave = nil
 		}
 	}()
-	for _, original := range t.Run {
+	for i, original := range t.Run {
+		if i > 0 {
+			r.frames[len(r.frames)-1].placement = stepPlacement{}
+		}
 		s := original
 		s, err = r.taskStep(ctx, name, s, t, args)
 		if r.frames[len(r.frames)-1].queued != nil {
@@ -5189,6 +5198,11 @@ func (r *Runner) measureWithReason(ctx context.Context, cmd *exec.Cmd, source st
 func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source string, wantStderr, wantStdout bool, remoteStderr *bytes.Buffer, reasonSource func() string, missingRunNames func() bool, record bool, owner *frame) (stats.Usage, error) {
 	control := r.remoteControls[cmd]
 	delete(r.remoteControls, cmd)
+	if n := len(r.frames); n > 0 && r.frames[n-1].remote {
+		p := &r.frames[n-1].placement
+		p.last.Next()
+		p.control, p.status = nil, nil
+	}
 	waits := prepareChildWaits(cmd, r.Stderr)
 	defer waits.close(r.Stderr)
 	if len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
@@ -5296,6 +5310,9 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		}
 	}
 	if record {
+		if r.frames[len(r.frames)-1].remote {
+			r.workerPlacement(cmd, control)
+		}
 		r.recordStep(source, use, code, reason)
 	}
 	return use, err
@@ -5646,6 +5663,7 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 	r.frames = r.frames[:len(r.frames)-1]
 	rec := r.recordForFrame(stats.KindTask, f)
 	rec.Rerun, rec.RerunPriority = f.rerun, f.rerunPriority
+	rec.Placement = f.firstLocal
 	rec.Interrupted = f.ctx != nil && f.ctx.Err() != nil
 	rec.In, rec.Steps, rec.Host, rec.Here, rec.PCSteps = f.in, f.steps, r.hostOf(f), f.here, f.pcSteps
 	rec.Mark, rec.WaitedBehind, rec.CgroupPeakMB, rec.PIDsPeak = f.mark, f.waitedBehind, f.cgroupPeakMB, f.pidsPeak
@@ -6153,6 +6171,7 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		fmt.Fprintf(r.Stderr, "graft: %s: heavy, admitted after %.3fs\n", name, adm.Waits.Total().Seconds())
 		if n := len(r.frames); n > 0 {
 			f := r.frames[n-1]
+			r.markLocalWinner(f)
 			f.releaseAdmission = release
 			f.rerunPriority = adm.RerunPriority
 			f.reserveCores = adm.ReserveCores
@@ -6508,6 +6527,7 @@ func (r *Runner) admit(ctx context.Context, name string, log io.Writer) (loadgat
 // Resolve the runner's mutable configuration and profile before starting
 // a wait concurrently with a remote command.
 func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.Option) (func(context.Context) (loadgate.Admission, func() error, error), error) {
+	placement := r.localPlacement()
 	if r.admitTask != nil {
 		admit := r.admitTask
 		return func(ctx context.Context) (loadgate.Admission, func() error, error) { return admit(ctx, name) }, nil
@@ -6528,7 +6548,7 @@ func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.
 	if ok {
 		priority = &p
 	}
-	options := append([]loadgate.Option{loadgate.HoldReserve(), loadgate.InRush(r.project(), r.rushRun())}, extra...)
+	options := append([]loadgate.Option{loadgate.ForPlacement(placement), loadgate.HoldReserve(), loadgate.InRush(r.project(), r.rushRun())}, extra...)
 	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].rerun {
 		options = append(options, loadgate.Rerun(r.frames[n-1].rerunPlace))
 	}

@@ -228,6 +228,22 @@ func TestGateGoesToHostByStep(t *testing.T) {
 			if err := r.Gate(context.Background()); err != nil {
 				t.Fatalf("gate: %v\n%s", err, stderr.String())
 			}
+			gate := readGateRecord(t)
+			if gate.StepID == "" || gate.Attempt != 1 {
+				t.Fatalf("gate ticket: %+v", gate)
+			}
+			matches := 0
+			for _, s := range stepRecords(t) {
+				if s.StepID == gate.StepID {
+					matches++
+					if s.Host != "" || s.Step != cfg.Gate[0].Source || s.Attempt != gate.Attempt {
+						t.Fatalf("gate ticket moved to %+v", s)
+					}
+				}
+			}
+			if matches != 1 {
+				t.Fatalf("gate ticket marked %d steps", matches)
+			}
 			// The gate's own steps run here; a refused step runs here too.
 			sent := p.sent(t)
 			if strings.Contains(sent, "echo own") || strings.Contains(sent, "own-git") || !strings.Contains(sent, "bash check.sh") || strings.Contains(sent, "local.out") {

@@ -21,6 +21,9 @@ import (
 // informed it, and why the disk state source gave no reading when it gave
 // none. A decision taken before the first measure has no dirty fields.
 type admissionRecord struct {
+	stats.Placement
+	QueueAt             time.Time          `json:"queue_at,omitzero"`
+	WaitSpans           []stats.WaitSpan   `json:"wait_spans,omitempty"`
 	Time                time.Time          `json:"time"`
 	PID                 int                `json:"pid,omitempty"`
 	Run                 string             `json:"run"`
@@ -108,7 +111,7 @@ func (m *machine) appendAdmission(rec admissionRecord) {
 // admissionRecord is a line for the decision now: waited_s counts from the
 // start of the admission, the queue for load.lock included, for every verdict.
 func (m *machine) admissionRecord(priority bool) admissionRecord {
-	rec := admissionRecord{Time: time.Now(), PID: os.Getpid(), Run: os.Getenv(stats.EnvRun), Kind: strings.TrimSuffix(m.kind, "|split"),
+	rec := admissionRecord{Placement: m.placement, Time: time.Now(), PID: os.Getpid(), Run: os.Getenv(stats.EnvRun), Kind: strings.TrimSuffix(m.kind, "|split"),
 		WaitedS: max(0, time.Since(m.admissionStart).Seconds()), Priority: priority, Rerun: m.rerun,
 		LA1: m.decision.LA1, Runnable: m.decision.Runnable, Limit: m.decision.Limit,
 		Unseen: m.decision.Unseen, LiveReserve: m.decision.LiveReserve,
@@ -203,6 +206,7 @@ func withWaits(rec admissionRecord, adm Admission) admissionRecord {
 		}
 	}
 	rec.Behind = adm.WaitedBehind
+	rec.QueueAt, rec.WaitSpans = adm.QueueAt, adm.WaitSpans
 	return rec
 }
 

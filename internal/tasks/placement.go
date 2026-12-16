@@ -1,0 +1,67 @@
+package tasks
+
+import (
+	"os/exec"
+
+	"github.com/aiseeq/graft/v2/internal/stats"
+)
+
+// A local ticket can outlive several worker attempts. Snapshot its number
+// before the wait starts, independently of the most recent worker.
+type stepPlacement struct {
+	last, local stats.Placement
+	control     *stats.WorkerControl
+	status      *stats.WorkerStatus
+}
+
+func (r *Runner) localPlacement() stats.Placement {
+	if len(r.frames) == 0 {
+		var p stats.Placement
+		return p.Next()
+	}
+	p := &r.frames[len(r.frames)-1].placement
+	p.local = p.last.Next()
+	return p.local
+}
+
+// The gate can acquire its first ticket inside a nested task. Mark it
+// only when consumed. An earlier withdrawal left the gate unadmitted.
+func (r *Runner) markLocalWinner(f *frame) {
+	for _, owner := range r.frames {
+		if (owner == f || owner.task == stats.GateTask) && owner.firstLocal.StepID == "" {
+			owner.firstLocal = f.placement.local
+		}
+	}
+}
+
+func (r *Runner) workerPlacement(cmd *exec.Cmd, control *workerControl) {
+	p := &r.frames[len(r.frames)-1].placement
+	if result := r.remoteStatuses[cmd]; result.valid {
+		p.status = &result.status
+	}
+	if control != nil {
+		answer := "CANCEL"
+		if control.goSent.Load() {
+			answer = "GO"
+		}
+		p.control = &stats.WorkerControl{Ready: control.ready.Load(), Answer: answer, WriteFailed: control.writeErr != nil}
+	}
+}
+
+func (p *stepPlacement) fill(rec *stats.Record, use stats.Usage) {
+	if rec.Host == "" {
+		rec.Placement = p.local
+		if p.local.StepID == "" && p.last.StepID != "" {
+			// A fallback under an existing gate admission has no new ticket.
+			rec.Placement = p.last.Next()
+		}
+		p.local = stats.Placement{}
+		return
+	}
+	rec.Placement, rec.Control, rec.WorkerStatus = p.last, p.control, p.status
+	for _, span := range use.WaitSpans {
+		if span.Why == WhyHost {
+			rec.HostWaits = append(rec.HostWaits, span)
+		}
+	}
+}

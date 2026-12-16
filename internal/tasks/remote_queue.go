@@ -24,6 +24,7 @@ type workerControl struct {
 	unwatch    func() bool
 	queue      *localQueue // nil on the initial attempt
 	goSent     atomic.Bool
+	ready      atomic.Bool
 	decision   time.Time
 	writeErr   error
 }
@@ -73,7 +74,9 @@ func (c *workerControl) decide(ctx context.Context, socket *os.File) {
 	go func() {
 		var line [len("READY\n")]byte
 		_, err := io.ReadFull(socket, line[:])
-		ready <- err == nil && string(line[:]) == "READY\n"
+		ok := err == nil && string(line[:]) == "READY\n"
+		c.ready.Store(ok)
+		ready <- ok
 	}()
 	var local <-chan struct{}
 	if c.queue != nil {
@@ -297,6 +300,10 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		if err != nil && cmd.Process == nil {
 			if ctx.Err() != nil {
 				return cmd, ctx.Err()
+			}
+			// There is no process step record when Start fails.
+			if logErr := r.journalRemoteBroken(top.task, "run could not start: "+err.Error()); logErr != nil {
+				fmt.Fprintf(q.log, "graft: recording failed retry: %v\n", logErr)
 			}
 			fmt.Fprintf(q.log, "graft: %s: %s retry could not start: %v, keeping local queue position\n", top.task, r.remoteHeavy.Host, err)
 			continue

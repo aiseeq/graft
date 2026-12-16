@@ -544,6 +544,11 @@ func Wait(ctx context.Context, name, kind string, p *Priority, l userconfig.Mach
 // Option changes how Wait admits a task.
 type Option func(*machine)
 
+// ForPlacement associates every poll and terminal decision with its caller.
+func ForPlacement(p stats.Placement) Option {
+	return func(m *machine) { m.placement = p }
+}
+
 // HoldReserve makes the admission's reserve start held, for a task that has a
 // step to take before its work starts (the move into its heavy scope):
 // Admission.ReserveStart starts it then.
@@ -2502,7 +2507,8 @@ type machineMeter interface {
 
 // machine reads what makes the machine busy for one task.
 type machine struct {
-	deferred *deferredAdmission
+	placement stats.Placement
+	deferred  *deferredAdmission
 	// holdReserve makes the admission's reserve start held (HoldReserve).
 	holdReserve          bool
 	l                    userconfig.MachineLoad

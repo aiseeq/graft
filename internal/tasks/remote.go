@@ -332,7 +332,16 @@ func (r *Runner) journalRemoteBroken(task, reason string) error {
 	if err != nil {
 		return fmt.Errorf("getting current directory for remote failure journal: %w", err)
 	}
+	var attempt stats.Placement
+	if len(r.frames) > 0 {
+		p := &r.frames[len(r.frames)-1].placement
+		if p.last.Attempt == 0 {
+			p.last.Next() // the host probe failed before dispatch
+		}
+		attempt = p.last
+	}
 	line, err := json.Marshal(struct {
+		stats.Placement
 		At        string `json:"at"`
 		Project   string `json:"project"`
 		Task      string `json:"task"`
@@ -343,7 +352,7 @@ func (r *Runner) journalRemoteBroken(task, reason string) error {
 		Cwd       string `json:"cwd"`
 		ClaudePID string `json:"claude_pid"`
 		Worker    string `json:"worker"`
-	}{time.Now().Format(time.RFC3339), r.Root, task, r.remoteHeavy.Host, reason, os.Getpid(), os.Getppid(), cwd, os.Getenv("CLAUDE_PID"), os.Getenv("WORKER_JOB")})
+	}{attempt, time.Now().Format(time.RFC3339), r.Root, task, r.remoteHeavy.Host, reason, os.Getpid(), os.Getppid(), cwd, os.Getenv("CLAUDE_PID"), os.Getenv("WORKER_JOB")})
 	if err != nil {
 		return fmt.Errorf("encoding remote failure journal entry: %w", err)
 	}

@@ -1,0 +1,414 @@
+package stats
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// AdmissionTotals separates time behind other tickets from all wait
+// reasons (including quiet). Behind is a second attribution of Queue.
+type AdmissionTotals struct {
+	Tickets                    int
+	Queue, Wait, Quiet, Behind time.Duration
+}
+
+func (t *AdmissionTotals) add(v AdmissionTotals) {
+	t.Tickets += v.Tickets
+	t.Queue += v.Queue
+	t.Wait += v.Wait
+	t.Quiet += v.Quiet
+	t.Behind += v.Behind
+}
+
+// AdmissionReport counts terminal decisions on this machine. CallerWait
+// counts the union of local and host waits for each linked step.
+type AdmissionReport struct {
+	Admitted, Withdrawn, Refused     AdmissionTotals
+	Groups                           map[string]AdmissionTotals
+	CallerWait, Displacement         time.Duration
+	CallerSteps, Unlinked, Malformed int
+}
+
+// AdmissionGroups lists the disjoint leaves in display order.
+var AdmissionGroups = []string{"A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2", "C3", "C4", "C5", "C6", "U"}
+
+// Subtotal sums only the leaves of a placement group.
+func (r AdmissionReport) Subtotal(prefix string) AdmissionTotals {
+	var total AdmissionTotals
+	for _, name := range AdmissionGroups {
+		if strings.HasPrefix(name, prefix) {
+			total.add(r.Groups[name])
+		}
+	}
+	return total
+}
+
+// Check compares the displayed partition to the independent journal sum.
+func (r AdmissionReport) Check() error {
+	sum := r.Subtotal("")
+	t := r.Admitted
+	if sum.Tickets != t.Tickets || sum.Queue != t.Queue || sum.Wait != t.Wait || sum.Quiet != t.Quiet {
+		return fmt.Errorf("admitted minus groups: tickets %+d, queue %s, wait %s, quiet %s", t.Tickets-sum.Tickets, t.Queue-sum.Queue, t.Wait-sum.Wait, t.Quiet-sum.Quiet)
+	}
+	return nil
+}
+
+// Read only the decision fields, leaving pressure samples to loadgate.
+type admission struct {
+	Placement
+	Time    time.Time          `json:"time"`
+	Kind    string             `json:"kind"`
+	Verdict string             `json:"verdict"`
+	QueueAt time.Time          `json:"queue_at"`
+	WaitedS float64            `json:"waited_s"`
+	Waits   map[string]float64 `json:"waits"`
+	Spans   []WaitSpan         `json:"wait_spans"`
+}
+
+func (a *admission) totals() AdmissionTotals {
+	t := AdmissionTotals{Tickets: 1}
+	for why, seconds := range a.Waits {
+		d := time.Duration(math.Round(seconds * 1e9))
+		t.Wait += d
+		switch why {
+		case "queue":
+			t.Queue = d
+		case "quiet":
+			t.Quiet = d
+		}
+	}
+	return t
+}
+
+// Keep only the fields needed for the join. The retained rotations also
+// contain commands, paths, output and resource samples for other reports.
+type placementStep struct {
+	Placement
+	Time         time.Time      `json:"time"`
+	Kind         string         `json:"kind"`
+	Task         string         `json:"task"`
+	Here         string         `json:"here"`
+	Host         string         `json:"host"`
+	Control      *WorkerControl `json:"control"`
+	WorkerStatus *WorkerStatus  `json:"worker_status"`
+	HostWaits    []WaitSpan     `json:"host_waits"`
+}
+
+type placementTrace struct {
+	steps     map[int]*placementStep
+	broken    map[int]string
+	gate      bool
+	ambiguous bool
+	tickets   map[int]bool
+}
+
+type traces map[string]*placementTrace
+
+func (ts traces) get(p Placement) *placementTrace {
+	if p.StepID == "" || p.Attempt < 1 {
+		return nil
+	}
+	if ts[p.StepID] == nil {
+		ts[p.StepID] = &placementTrace{steps: make(map[int]*placementStep), broken: make(map[int]string), tickets: make(map[int]bool)}
+	}
+	return ts[p.StepID]
+}
+
+func (ts traces) record(s placementStep) {
+	t := ts.get(s.Placement)
+	if t == nil {
+		return
+	}
+	if s.Kind == KindTask && s.Task == GateTask {
+		t.gate = true
+	}
+	if s.Kind == KindStep {
+		if _, exists := t.steps[s.Attempt]; exists {
+			t.ambiguous = true
+		}
+		t.steps[s.Attempt] = &s
+	}
+}
+
+// Count the distinct ordinals instead of iterating up to an untrusted
+// attempt number. A missing first attempt or a hole makes the step partial.
+func (t *placementTrace) complete() bool {
+	count, last := len(t.steps), 0
+	for n := range t.steps {
+		last = max(last, n)
+	}
+	for n := range t.tickets {
+		if _, ok := t.steps[n]; !ok {
+			count++
+		}
+		last = max(last, n)
+	}
+	for n := range t.broken {
+		if _, ok := t.steps[n]; !ok && !t.tickets[n] {
+			count++
+		}
+		last = max(last, n)
+	}
+	return count == last
+}
+
+// A host attempt must belong to the step that needed this ticket. Never
+// use the enclosing task's final Here, PCSteps, run, PID or timestamps.
+func (t *placementTrace) group(a *admission) string {
+	if t == nil || t.ambiguous {
+		return "U"
+	}
+	local, ok := t.steps[a.Attempt]
+	if !ok || local.Host != "" {
+		return "U"
+	}
+	if a.Attempt > 1 {
+		first := t.steps[1]
+		if first == nil || first.Host == "" {
+			// A failed host probe or launcher has no process step.
+			if t.broken[1] != "" {
+				return "A3"
+			}
+			return "U"
+		}
+		status := first.WorkerStatus
+		if status != nil && !status.Started && status.Reason == "queue_timeout" {
+			for n, s := range t.steps {
+				if n > a.Attempt && s.Host != "" {
+					return "A1"
+				}
+			}
+			for n := range t.broken {
+				if n > a.Attempt {
+					return "A1"
+				}
+			}
+			return "A2"
+		}
+		return "A3"
+	}
+	if t.gate || local.Task == GateTask || strings.HasSuffix(a.Kind, ":gate") {
+		return "C2"
+	}
+	return localGroup(local.Here, a.Kind)
+}
+
+func localGroup(here, kind string) string {
+	switch {
+	case here == "" || here == "here":
+		return "U"
+	case strings.HasPrefix(here, "this machine would not"), strings.HasPrefix(here, "cheaper here"), strings.HasPrefix(here, "price probe"):
+		return "B1"
+	case strings.HasPrefix(here, "GRAFT_HEAVY=local"):
+		return "C1"
+	case strings.Contains(here, "uses the test database"):
+		return "C3"
+	case strings.HasSuffix(kind, ":exec:python3") && strings.HasPrefix(here, `"python3 -c `) && (strings.Contains(here, " where it runs, and the host's files") || strings.Contains(here, " runs go ")):
+		return "B2"
+	case strings.HasPrefix(here, `"go test `) && strings.Contains(here, " -run ") && strings.Contains(here, " names /^"):
+		return "B3"
+	}
+	for _, part := range []string{"outside", "home directory", "links out", "cache.files", ".env", "clean clone"} {
+		if strings.Contains(here, part) {
+			return "C4"
+		}
+	}
+	for _, part := range []string{"writes", "report is a file", "install steps", "service steps", "runs docker", "runs psql"} {
+		if strings.Contains(here, part) {
+			return "C5"
+		}
+	}
+	return "C6"
+}
+
+// LoadAdmissions uses terminal times only for window selection. A first
+// attempt can be in any retained rotation and its step can finish after
+// until. Old lines without a placement key cannot supply links.
+func LoadAdmissions(path string, since, until time.Time) (AdmissionReport, error) {
+	var report AdmissionReport
+	var decisions []admission
+	ts := make(traces)
+	dir := filepath.Dir(path)
+	err := scanJournal(filepath.Join(dir, "admissions.jsonl"), since, func(line []byte) {
+		var a admission
+		if json.Unmarshal(line, &a) != nil || a.Time.IsZero() {
+			report.Malformed++
+			return
+		}
+		switch a.Verdict {
+		case "admitted", "withdrawn", "refused":
+			if t := ts.get(a.Placement); t != nil {
+				if t.tickets[a.Attempt] {
+					t.ambiguous = true
+				}
+				t.tickets[a.Attempt] = true
+			}
+			if inAdmissionWindow(a.Time, since, until) {
+				decisions = append(decisions, a)
+			}
+		}
+	})
+	if err != nil {
+		return report, err
+	}
+	err = scanJournal(path, time.Time{}, func(line []byte) {
+		if !bytes.Contains(line, []byte(`"step_id"`)) {
+			return
+		}
+		var s placementStep
+		if json.Unmarshal(line, &s) != nil {
+			report.Malformed++
+			return
+		}
+		ts.record(s)
+	})
+	if err != nil {
+		return report, err
+	}
+	err = scanJournal(filepath.Join(dir, "remote-broken.jsonl"), time.Time{}, func(line []byte) {
+		if !bytes.Contains(line, []byte(`"step_id"`)) {
+			return
+		}
+		var failure struct {
+			Placement
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(line, &failure) != nil {
+			report.Malformed++
+			return
+		}
+		if t := ts.get(failure.Placement); t != nil {
+			t.broken[failure.Attempt] = failure.Reason
+		}
+	})
+	if err != nil {
+		return report, err
+	}
+	report.summarize(decisions, ts, since, until)
+	return report, nil
+}
+
+func scanJournal(path string, since time.Time, visit func([]byte)) error {
+	paths, err := Files(path, since)
+	if err != nil {
+		return err
+	}
+	files, err := openGateFiles(paths)
+	if err != nil {
+		return err
+	}
+	defer closeGateFiles(files)
+	return scanGateFiles(files, visit)
+}
+
+func inAdmissionWindow(t, since, until time.Time) bool {
+	return !t.Before(since) && (until.IsZero() || t.Before(until))
+}
+
+func (r *AdmissionReport) summarize(decisions []admission, ts traces, since, until time.Time) {
+	r.Groups = make(map[string]AdmissionTotals)
+	for _, t := range ts {
+		if !t.complete() {
+			t.ambiguous = true
+		}
+	}
+	callers := make(map[*placementTrace][]WaitSpan)
+	sort.SliceStable(decisions, func(i, j int) bool { return decisions[i].Time.Before(decisions[j].Time) })
+	var queue []queueEvent
+	var previous time.Time
+	var heads []queueHead
+	for i := range decisions {
+		a := &decisions[i]
+		t := ts.get(a.Placement)
+		v := a.totals()
+		switch a.Verdict {
+		case "admitted":
+			r.Admitted.add(v)
+			group := t.group(a)
+			total := r.Groups[group]
+			total.add(v)
+			r.Groups[group] = total
+			queue = addQueueEvents(queue, a.Spans, previous, group)
+			previous = a.Time
+		case "withdrawn":
+			r.Withdrawn.add(v)
+		case "refused":
+			r.Refused.add(v)
+		}
+		if a.Verdict != "withdrawn" {
+			h := a.head()
+			if !h.refused || h.end.Sub(h.entry)-v.Queue >= 10*time.Millisecond {
+				heads = append(heads, h)
+			}
+		}
+		if !t.linked(a) || v.Wait > 0 && len(a.Spans) == 0 {
+			r.Unlinked++
+			continue
+		}
+		callers[t] = append(callers[t], a.Spans...)
+	}
+	r.attributeFollowers(queue)
+	r.Displacement = replayQueue(heads, time.Time{})
+	for _, t := range ts {
+		spans, selected := callers[t]
+		if !selected && !t.withoutTicket(since, until) {
+			continue
+		}
+		for _, s := range t.steps {
+			spans = append(spans, s.HostWaits...)
+		}
+		use := Usage{WaitSpans: spans}
+		use.UnionWaits()
+		r.CallerSteps++
+		r.CallerWait += use.Wait
+	}
+}
+
+func (t *placementTrace) linked(a *admission) bool {
+	if t == nil || t.ambiguous {
+		return false
+	}
+	if a.Verdict == "admitted" {
+		s, ok := t.steps[a.Attempt]
+		return ok && s.Host == ""
+	}
+	if a.Verdict == "withdrawn" {
+		for n, s := range t.steps {
+			if n > a.Attempt && hostWinner(s) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
+func hostWinner(s *placementStep) bool {
+	return s.Host != "" && s.WorkerStatus != nil && s.WorkerStatus.Started &&
+		(s.Control == nil || s.Control.Ready && s.Control.Answer == "GO" && !s.Control.WriteFailed)
+}
+
+func (t *placementTrace) withoutTicket(since, until time.Time) bool {
+	if t.ambiguous || len(t.tickets) != 0 {
+		return false
+	}
+	var n int
+	for attempt := range t.steps {
+		n = max(n, attempt)
+	}
+	last := t.steps[n]
+	if last == nil {
+		return false
+	}
+	// An already admitted gate can finish a later host step here. This
+	// step paid a host wait but took no second local ticket.
+	previous := t.steps[n-1]
+	fallback := last.Host == "" && previous != nil && previous.Host != ""
+	return (hostWinner(last) || fallback) && inAdmissionWindow(last.Time, since, until)
+}

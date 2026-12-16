@@ -57,6 +57,11 @@ const (
 
 // Record is one line of the stats file.
 type Record struct {
+	Placement
+	Control      *WorkerControl `json:"control,omitempty"`
+	WorkerStatus *WorkerStatus  `json:"worker_status,omitempty"`
+	HostWaits    []WaitSpan     `json:"host_waits,omitempty"`
+
 	// Time is when the step or task finished.
 	Time      time.Time `json:"time"`
 	Kind      string    `json:"kind"`

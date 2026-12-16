@@ -102,7 +102,8 @@ func TestAdmissionJournalMeasureChangesThenAdmits(t *testing.T) {
 	l := testLoad
 	l.Poll = time.Millisecond
 	path := filepath.Join(t.TempDir(), "load.lock")
-	_, release, err := WaitWithSettle(context.Background(), "synthetic", "projectA:exec:go", nil, l, path, "", 0, 0, io.Discard, "")
+	key := stats.Placement{StepID: "queue", Attempt: 2}
+	_, release, err := WaitWithSettle(context.Background(), "synthetic", "projectA:exec:go", nil, l, path, "", 0, 0, io.Discard, "", ForPlacement(key))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +120,13 @@ func TestAdmissionJournalMeasureChangesThenAdmits(t *testing.T) {
 	if lines[0].Verdict != "wait" || lines[0].Measure != WhyWriteback || lines[1].Verdict != "wait" || lines[1].Measure != WhyIO || lines[2].Verdict != "admitted" {
 		t.Fatalf("verdict sequence = %+v", lines)
 	}
+	if lines[2].QueueAt.IsZero() || len(lines[2].WaitSpans) < 2 {
+		t.Fatalf("missing entry or waits: %+v", lines[2])
+	}
 	for _, rec := range lines {
+		if rec.Placement != key {
+			t.Errorf("decision for wrong attempt: %+v", rec)
+		}
 		if rec.Kind != "projectA:exec:go" || rec.Run != "run-synthetic" {
 			t.Errorf("record identity = %+v", rec)
 		}

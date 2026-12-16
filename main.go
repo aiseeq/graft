@@ -110,7 +110,9 @@ func main() {
 	if commandWD, err := os.Getwd(); err == nil {
 		wd = commandWD
 	}
-	writeCommandRecord(a, wd, os.Args[1:], commandStarted, cpuUserStart, cpuSysStart, cpuStartErr, interrupted, code)
+	if !a.ReadOnlyStats {
+		writeCommandRecord(a, wd, os.Args[1:], commandStarted, cpuUserStart, cpuSysStart, cpuStartErr, interrupted, code)
+	}
 	if gateCommand(os.Args[1:]) {
 		if path, err := stats.Path(); err == nil {
 			if err := stats.RebuildOneMissingGateIndex(path, time.Now().Add(-30*24*time.Hour)); err != nil {
@@ -775,13 +777,29 @@ func statsCmd(a *app.App, args []string) error {
 	value := fs.String("value", "", "print one timing: wall-p50, wall-p95 or wait-p95")
 	minRuns := fs.Int("min-runs", 3, "minimum runs for --value")
 	failures := fs.Bool("failures", false, "show recent failed tasks and steps with their captured reason")
+	admissions := fs.Bool("admissions", false, "report this machine's heavy queue and caller waits across all projects")
 	refused := fs.Bool("refused", false, "show the raw git commits the hook refused: when, where, which session")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
+	a.ReadOnlyStats = *admissions
 	start, end, err := parseStatsWindow(*since, *until, visitedStatsFlags(fs).until)
 	if err != nil {
 		return err
+	}
+	if *admissions {
+		var conflict string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "admissions", "since", "until", "all":
+			default:
+				conflict = f.Name
+			}
+		})
+		if conflict != "" {
+			return fmt.Errorf("%w: --admissions cannot be combined with --%s", errUsage, conflict)
+		}
+		return a.Stats(app.StatsOptions{Since: start, Until: end, Admissions: true})
 	}
 	if err := validateStatsFlags(fs, *by, *project, *all, *task, *in, *tests, *maxLoad, *value, *minRuns, *failures, *refused); err != nil {
 		return err

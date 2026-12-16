@@ -3,6 +3,7 @@ package tasks
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -153,6 +154,43 @@ func TestRemoteQueueKeepsTicketUntilPCReady(t *testing.T) {
 	if len(steps) != 3 || steps[0].Reason != "queue_timeout" || steps[1].Reason != "cancelled" || steps[2].Host != "hostA" || steps[2].Exit != 0 {
 		t.Fatalf("steps: %+v", steps)
 	}
+	checkQueuePlacement(t, filepath.Dir(path), steps)
+}
+
+func checkQueuePlacement(t *testing.T, dir string, steps []stats.Record) {
+	t.Helper()
+	id := steps[0].StepID
+	for i, n := range []int{1, 3, 4} {
+		s := steps[i]
+		if id == "" || s.StepID != id || s.Attempt != n || s.WorkerStatus == nil || s.WorkerStatus.Started != (n == 4) || len(s.HostWaits) == 0 {
+			t.Fatalf("worker attempt %d: %+v", n, s)
+		}
+	}
+	if c := steps[2].Control; c == nil || !c.Ready || c.Answer != "GO" || c.WriteFailed {
+		t.Fatalf("winner control: %+v", c)
+	}
+	broken := strings.Split(strings.TrimSpace(readTestFile(t, filepath.Join(dir, "remote-broken.jsonl"))), "\n")
+	if len(broken) != 2 {
+		t.Fatalf("broken attempts: %q", broken)
+	}
+	for i, n := range []int{1, 3} {
+		var key stats.Placement
+		if err := json.Unmarshal([]byte(broken[i]), &key); err != nil || key.StepID != id || key.Attempt != n {
+			t.Fatalf("failure key: %+v (%v)", key, err)
+		}
+	}
+	var local struct {
+		stats.Placement
+		QueueAt time.Time `json:"queue_at"`
+	}
+	data := readTestFile(t, filepath.Join(dir, "admissions.jsonl"))
+	if err := json.Unmarshal([]byte(data), &local); err != nil || local.StepID != id || local.Attempt != 2 || local.QueueAt.IsZero() {
+		t.Fatalf("ticket: %+v (%v)", local, err)
+	}
+	report, err := stats.LoadAdmissions(filepath.Join(dir, "stats.jsonl"), time.Time{}, time.Time{})
+	if err != nil || report.Withdrawn.Tickets != 1 || report.Admitted.Tickets != 0 || report.CallerSteps != 1 || report.CallerWait <= 0 {
+		t.Fatalf("recorded race: %+v (%v)", report, err)
+	}
 }
 
 func TestRemoteQueueLocalAdmissionCancelsWorker(t *testing.T) {
@@ -206,6 +244,10 @@ func TestRemoteQueueLocalAdmissionCancelsWorker(t *testing.T) {
 				}
 			}
 			if mode == "local" {
+				steps := stepRecords(t)
+				if len(steps) != 3 || steps[0].StepID == "" || steps[0].StepID != steps[2].StepID || steps[2].Attempt != 2 || steps[1].Attempt != 3 || steps[1].Control == nil || steps[1].Control.Answer != "CANCEL" || steps[1].Control.Ready {
+					t.Fatalf("local winner: %+v", steps)
+				}
 				if err != nil || starts != 1 || out.String() != "1\n" || readTestFile(t, filepath.Join(dir, "starts")) != "x\n" {
 					t.Fatalf("starts %d stdout %q err %v\n%s", starts, out.String(), err, log.String())
 				}

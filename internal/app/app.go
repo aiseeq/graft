@@ -46,6 +46,8 @@ type App struct {
 	// the stats record tasks as run under it. Empty for graft <task>.
 	Command    string
 	lightStats *lightTaskStats
+	// ReadOnlyStats keeps the admission control measurement out of its inputs.
+	ReadOnlyStats bool
 	// checkedLeakToken names a one-use proof file written after the checked
 	// commit is created and removed after its push attempt.
 	checkedLeakToken string

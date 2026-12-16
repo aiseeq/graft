@@ -12,13 +12,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
-type remoteWorkerStatus struct {
-	Reason      string `json:"reason"`
-	Stage       string `json:"stage"`
-	QueueWaitMS int64  `json:"queue_wait_ms"`
-	Started     bool   `json:"started"`
-	Exit        int    `json:"exit"`
-}
+type remoteWorkerStatus = stats.WorkerStatus
 
 type remoteWorkerStatusResult struct {
 	status  remoteWorkerStatus

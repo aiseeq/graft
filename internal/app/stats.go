@@ -44,6 +44,8 @@ type StatsOptions struct {
 	Failures bool
 	// Refused reports the raw git commits the hook refused instead of the tasks.
 	Refused bool
+	// Admissions reports the shared machine queue across all projects.
+	Admissions bool
 }
 
 // overLimitsShown is how many tasks over their limits a report names, the
@@ -59,6 +61,9 @@ func (a *App) Stats(o StatsOptions) error {
 	path, err := stats.Path()
 	if err != nil {
 		return err
+	}
+	if o.Admissions {
+		return a.statsAdmissions(path, o.Since, o.Until)
 	}
 	since := o.Since
 	f, where, err := a.statsFilter(o, since)
