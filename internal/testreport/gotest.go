@@ -42,6 +42,7 @@ type GoTest struct {
 	// skipped and skippedPkgs count the skipped tests and their packages.
 	skipped, skippedPkgs int
 	err                  error
+	incomplete           bool
 	truncated            bool
 	truncatedBytes       string
 }
@@ -59,7 +60,8 @@ type runAlternative struct {
 }
 
 type goPackage struct {
-	tests map[string]*goTest
+	started bool
+	tests   map[string]*goTest
 	// seen are the tests in the order they first appeared.
 	seen    []string
 	results []stats.TestResult
@@ -316,6 +318,12 @@ func (g *GoTest) Write(p []byte) (int, error) {
 // Events is how many events the stream held.
 func (g *GoTest) Events() int { return g.events }
 
+// Complete reports after Close whether the stream accounts for every test.
+// A real failure ends a run. A failure inferred at EOF does not.
+func (g *GoTest) Complete() bool {
+	return len(g.order) > 0 && !g.incomplete && !g.truncated && g.err == nil
+}
+
 // TruncatedBytes reports whether worker pc marked this stream as truncated
 // and, when present, the number of omitted bytes as printed in its marker.
 func (g *GoTest) TruncatedBytes() (string, bool) { return g.truncatedBytes, g.truncated }
@@ -333,6 +341,7 @@ func (g *GoTest) Close() ([]stats.PackageRun, error) {
 	}
 	for _, name := range g.order {
 		if g.pkgs[name] != nil {
+			g.incomplete = true
 			g.finish(name, event{Action: stats.ResultFail})
 		}
 	}
@@ -432,7 +441,12 @@ func (g *GoTest) line(raw []byte) {
 		return
 	}
 	var e event
-	if raw[0] != '{' || json.Unmarshal(raw, &e) != nil || e.Action == "" {
+	if raw[0] != '{' {
+		g.print(string(raw))
+		return
+	}
+	if json.Unmarshal(raw, &e) != nil || e.Action == "" {
+		g.incomplete = true
 		g.print(string(raw))
 		return
 	}
@@ -466,11 +480,19 @@ func (g *GoTest) lineEvent(e event) {
 		return
 	}
 	if e.Package == "" {
+		if e.Action != "build-fail" {
+			g.incomplete = true
+		}
 		return // build-fail: the package's own fail event follows
 	}
 	pkg := g.pkg(e.Package)
 	if e.Test == "" {
 		switch e.Action {
+		case "start":
+			if pkg.started {
+				g.incomplete = true
+			}
+			pkg.started = true
 		case "output":
 			g.packageOutput(pkg, e.Output)
 		case stats.ResultPass, stats.ResultFail, stats.ResultSkip:
@@ -484,6 +506,9 @@ func (g *GoTest) lineEvent(e event) {
 				g.runAlts[i].match = true
 			}
 		}
+	}
+	if prior := pkg.tests[e.Test]; e.Action == "run" && prior != nil && !prior.done {
+		g.incomplete = true
 	}
 	t := pkg.test(e.Test)
 	switch e.Action {
@@ -685,12 +710,14 @@ func (g *GoTest) finish(name string, e event) {
 	if e.FailedBuild != "" {
 		run.Result = stats.ResultBuildFail
 	}
-	if run.Result != stats.ResultPass {
-		// Tests cut off by a panic, a timeout or a killed process failed.
-		for _, test := range pkg.seen {
-			if t := pkg.tests[test]; !t.done && !strings.HasPrefix(test, "Benchmark") {
-				g.result(pkg, test, 0, stats.ResultFail)
-			}
+	for _, test := range pkg.seen {
+		if pkg.tests[test].done {
+			continue
+		}
+		g.incomplete = true
+		// Keep inferring failures for the journal after a panic or timeout.
+		if run.Result != stats.ResultPass && !strings.HasPrefix(test, "Benchmark") {
+			g.result(pkg, test, 0, stats.ResultFail)
 		}
 	}
 	run.Tests = pkg.results

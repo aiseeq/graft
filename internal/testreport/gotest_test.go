@@ -324,6 +324,39 @@ func TestGoTestVerboseWaitNoticePrintedOnce(t *testing.T) {
 	}
 }
 
+func TestGoTestComplete(t *testing.T) {
+	const start = `{"Action":"start","Package":"p"}` + "\n"
+	const run = `{"Action":"run","Package":"p","Test":"TestX"}` + "\n"
+	const pass = `{"Action":"pass","Package":"p"}` + "\n"
+	const fail = `{"Action":"fail","Package":"p"}` + "\n"
+	const failed = `{"Action":"fail","Package":"p","Test":"TestX"}` + "\n"
+	for _, tc := range []struct {
+		name, stream string
+		complete     bool
+	}{
+		{"no events", "ok\n", false},
+		{"unfinished package", start, false},
+		{"unfinished parallel package", start + `{"Action":"pass","Package":"q"}`, false},
+		{"unfinished test", start + run + pass, false},
+		{"inferred failure", start + run + fail, false},
+		{"restarted package", start + start + pass, false},
+		{"restarted test", start + run + run + failed + fail, false},
+		{"broken event", start + `{"Action":` + "\n" + pass, false},
+		{"real failure", start + run + failed + fail, true},
+		{"empty package", start + pass, true},
+		{"skipped package", start + `{"Action":"skip","Package":"p"}`, true},
+		{"skipped test", start + run + `{"Action":"skip","Package":"p","Test":"TestX"}` + "\n" + pass, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := NewGoTest(&strings.Builder{}, false)
+			runs := feed(t, report, tc.stream)
+			if report.Complete() != tc.complete {
+				t.Fatalf("complete = %t, runs: %s", report.Complete(), summary(runs))
+			}
+		})
+	}
+}
+
 // TestGoTestBenchmarksAndCutStreams: a benchmark's results show though it
 // has no result event, and a stream cut mid-test (the process killed) fails
 // the package and the test that was running.
@@ -467,6 +500,9 @@ func TestRemoteTruncationDoesNotFinishPackagesFromTheTail(t *testing.T) {
 	g := NewRemoteGoTest(&out, false)
 	if runs := feed(t, g, stream); len(runs) != 0 {
 		t.Fatalf("truncated stream runs = %+v, want none", runs)
+	}
+	if g.Complete() {
+		t.Fatal("complete report after worker truncation")
 	}
 	if strings.Contains(out.String(), "TestMaybePass: fail") || strings.Contains(out.String(), "skipped 1 test in") {
 		t.Fatalf("truncated tail printed synthesized conclusions: %s", out.String())

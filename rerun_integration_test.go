@@ -120,3 +120,61 @@ echo '{"Action":"pass","Package":"projectA"}'
 		t.Fatalf("unit runs %d, priority %v", units, priority)
 	}
 }
+
+// The shell hides the nested command's output. The parent sees a complete
+// report for X, so only the nested task's marker can invalidate the pass.
+func TestRerunShellStepReports(t *testing.T) {
+	for _, tc := range []struct {
+		name, extra string
+		exact       bool
+	}{
+		{"skip", "", true},
+		{"unfinished", `echo '{"Action":"run","Package":"projectA","Test":"TestNeighbor"}'`, false},
+		{"exec", `graft exec -- sh -c 'echo TestNeighbor' >/dev/null || exit 2`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := statsRepo(t, `verify: {full: [unit, inner, e2e]}
+tasks:
+  inner:
+    remote: false
+    tests: go
+    cache: {skip: false}
+    run: [[sh, inner.sh]]
+  unit:
+    remote: false
+    tests: go
+    cache: {skip: false}
+    run: [{task: inner}, [sh, skip.sh]]
+  e2e:
+    tests: go
+    heavy: true
+    remote: false
+    rerun: {task: e2e, args: [-run, '{test_re}', '{package}']}
+    run: [[sh, select.sh, '{args}']]
+`)
+			f.env = append(f.env, fakeMachine(t, t.TempDir(), 0))
+			f.write("skip.sh", `echo '{"Action":"skip","Package":"projectA","Test":"TestSkipped"}'
+echo '{"Action":"pass","Package":"projectA"}'
+`)
+			f.write("inner.sh", tc.extra+"\nsh skip.sh\n")
+			f.write("select.sh", `if [ "$#" = 0 ]; then
+ echo '{"Action":"fail","Package":"projectA","Test":"TestX"}'
+ echo '{"Action":"fail","Package":"projectA"}'
+ exit 1
+fi
+graft unit >/dev/null || exit 2
+echo '{"Action":"pass","Package":"projectA","Test":"TestX"}'
+echo '{"Action":"pass","Package":"projectA"}'
+`)
+			if out, code := f.graft("", "e2e"); code != 1 {
+				t.Fatalf("seed: %d %s", code, out)
+			}
+			for range 2 {
+				f.mustGraft("e2e", "--rerun", "TestX")
+				if got := f.mustGraft("verify"); strings.Contains(got, "TestX passed alone") != tc.exact {
+					t.Fatal(got)
+				}
+			}
+		})
+	}
+}

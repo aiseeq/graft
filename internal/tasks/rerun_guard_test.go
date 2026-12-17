@@ -313,6 +313,122 @@ tasks:
 	}
 }
 
+func TestRerunStepReports(t *testing.T) {
+	for _, tc := range []struct {
+		name, unit, before string
+		exact              bool
+	}{
+		{"depskipplain", "[go, test, -v, -count=1, -run, Neighbor], ", "", false},
+		{"cutjson", "", "[sh, .git/cut], ", false},
+		{"skiponly", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			guardMachine(t)
+			p := newCheckProject(t, fmt.Sprintf(`verify: {full: [unit, e2e]}
+tasks:
+  unit:
+    heavy: true
+    remote: false
+    tests: go
+    cache: {paths: ['**'], skip: false}
+    run: [%s[go, test, -json, -count=1, -run, TestSkipped]]
+  e2e:
+    deps: [unit]
+    heavy: true
+    remote: false
+    tests: go
+    run: [%s[go, test, -json, -count=1, '{args}']]
+`, tc.unit, tc.before))
+			p.write("go.mod", "module projectA\n\ngo 1.24\n")
+			p.write("x_test.go", `package projectA
+import "testing"
+func TestX(t *testing.T) {}
+func TestNeighbor(t *testing.T) {}
+func TestSkipped(t *testing.T) { t.Skip("control") }
+`)
+			// Keep only the package start, without a worker truncation marker.
+			p.write(".git/cut", "go test -json -count=1 -run Neighbor > .git/events && sed -n '1p' .git/events\n")
+			p.record("e2e", time.Minute, stats.ResultFail, nil, failedX)
+			for i := range 2 {
+				ticket := "e2e priority"
+				if i == 1 && !tc.exact {
+					ticket = "e2e"
+				}
+				p.attemptRerun("unit", ticket)
+				if got := p.verify(false); strings.Contains(got, "TestX passed alone") != tc.exact {
+					t.Errorf("attempt %d: %s", i+1, got)
+				}
+				if rec := p.records("e2e")[0]; (len(rec.RerunMissed) == 0) != tc.exact {
+					t.Errorf("attempt %d: missed %v", i+1, rec.RerunMissed)
+				}
+			}
+		})
+	}
+}
+
+// An inner --rerun has its own watch. Its skips may clear its own marker
+// but must leave an unreported dependency visible to the calling shell.
+func TestRerunNestedWatch(t *testing.T) {
+	guardMachine(t)
+	parent := t.TempDir()
+	t.Setenv(rerunWatchEnv, parent)
+	p := newCheckProject(t, `verify: {full: [e2e]}
+tasks:
+  unit:
+    remote: false
+    run: [[sh, .git/plain]]
+  e2e:
+    deps: [unit]
+    heavy: true
+    remote: false
+    tests: go
+    rerun: {task: e2e, args: [-run, '{test_re}', '{package}']}
+    run: [[sh, .git/run, '{args}']]
+`)
+	p.write(".git/plain", "echo TestNeighbor\n")
+	p.write(".git/run", strings.Replace(passX, "pass", "skip", 1))
+	p.record("e2e", time.Minute, stats.ResultFail, nil, failedX)
+	p.attemptRerun("e2e priority")
+	if entries, err := os.ReadDir(parent); err != nil || len(entries) == 0 {
+		t.Fatalf("lost dependency marker: %v, %v", entries, err)
+	}
+}
+
+func TestRerunIncompleteReportFile(t *testing.T) {
+	for _, tc := range []struct{ runner, flag, first, pass string }{
+		{"jest", "-t", `echo '{"testResults":' > "$GRAFT_TEST_REPORT"`,
+			`printf '{"testResults":[{"name":"%s/a.js","assertionResults":[{"fullName":"TestX","status":"passed"}]}]}' "$PWD"`},
+		{"playwright", "--grep", "echo missing",
+			`echo '{"suites":[{"file":"a.js","specs":[{"title":"TestX","tests":[{"status":"expected"}]}]}]}'`},
+	} {
+		t.Run(tc.runner, func(t *testing.T) {
+			guardMachine(t)
+			p := newCheckProject(t, fmt.Sprintf(`verify: {full: [e2e]}
+tasks:
+  e2e:
+    heavy: true
+    remote: false
+    tests: %s
+    rerun: {task: e2e, args: [%s, '{test_re}', '{package}']}
+    run: [[sh, .git/first], [sh, .git/run, '{args}']]
+`, tc.runner, tc.flag))
+			p.write(".git/first", tc.first)
+			p.write(".git/run", tc.pass+` > "$GRAFT_TEST_REPORT"`)
+			x := taskcache.Test{tc.runner, "a.js", "TestX"}
+			p.record("e2e", time.Minute, stats.ResultFail, nil, x)
+			for _, ticket := range []string{"e2e priority", "e2e"} {
+				p.attemptRerun(ticket)
+				if rec := p.records("e2e")[0]; !slices.Equal(rec.Passed, []taskcache.Test{x}) || !slices.Equal(rec.RerunMissed, rec.Passed) {
+					t.Fatalf("passed %v, missed %v", rec.Passed, rec.RerunMissed)
+				}
+				if got := p.verify(false); strings.Contains(got, "passed alone") {
+					t.Fatal(got)
+				}
+			}
+		})
+	}
+}
+
 func TestRerunDuplicateResults(t *testing.T) {
 	const pass = `{"fullName":"TestX","status":"passed"}`
 	const skip = `{"fullName":"TestX","status":"skipped"}`

@@ -3065,11 +3065,18 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 	// A rerun admission is for the selected task alone. Finish dependencies
 	// with normal cache and placement rules before asking for the ticket.
 	if rerun != nil {
-		rerun.watch, err = os.MkdirTemp("", "graft-rerun-")
+		parentWatch := os.Getenv(rerunWatchEnv)
+		rerun.watch, err = os.MkdirTemp(parentWatch, "graft-rerun-")
 		if err != nil {
 			return fmt.Errorf("prepare rerun observation: %w", err)
 		}
-		defer os.RemoveAll(rerun.watch)
+		if parentWatch == "" {
+			defer os.RemoveAll(rerun.watch)
+		} else {
+			// A nested --rerun may itself run dependencies. Only remove an
+			// empty watch, leaving any evidence for the outermost rerun.
+			defer os.Remove(rerun.watch)
+		}
 		if err := r.RunDeps(ctx, t.Deps); err != nil {
 			return err
 		}
@@ -3098,7 +3105,7 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 	if r.Config.RecordsRuns(name) || r.Config.StackTask(name) {
 		f.check = r.startCheck(ctx, name, args, key)
 	}
-	finishWatch, err := r.watchNestedTests(f, t)
+	finishWatch, err := r.watchNestedTests(f)
 	if err != nil {
 		return err
 	}
@@ -3954,12 +3961,14 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		return r.run(ctx, s.Task, nil)
 	}
 	if s.Install != nil {
+		r.observeStepReport(nil, stepReport{})
 		return r.install(ctx, s, t)
 	}
 	if s.ServiceAction != "" {
 		if r.Service == nil {
 			return errors.New("service steps are not available here")
 		}
+		r.observeStepReport(nil, stepReport{})
 		return r.Service(ctx, s.ServiceAction, s.ServiceName)
 	}
 	var report string
@@ -4062,6 +4071,7 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 			runErr = r.reportFileStep(ctx, attempt, s.Source, t.Tests, report, &remoteStderr)
 		default:
 			_, runErr = r.measureWithCapture(ctx, attempt, s.Source, true, &remoteStderr)
+			r.observeStepReport(attempt, stepReport{})
 		}
 		r.noteBrokenRemote(attempt, runErr, remoteStderr.String())
 		return runErr
@@ -4569,19 +4579,14 @@ func (r *Runner) reportFileStep(ctx context.Context, cmd *exec.Cmd, source, runn
 	}
 	use, err := r.measureWithReason(ctx, cmd, source, true, true, remoteStderr, reason, nil, true)
 	once.Do(read)
+	r.observeStepReport(cmd, stepReport{file: path, readErr: rerr})
 	switch {
 	case errors.Is(rerr, os.ErrNotExist):
-		if cmd.ProcessState != nil {
-			r.frames[len(r.frames)-1].rerunUnknownReport = true
-		}
 		if strings.Contains(source, runner) {
 			fmt.Fprintf(r.Stderr, "graft: %s: the task has tests: %s, but the step wrote no report to %s; see README, Tasks\n", r.frames[len(r.frames)-1].task, runner, config.TestReportEnv)
 		}
 		return err
 	case rerr != nil:
-		if cmd.ProcessState != nil {
-			r.frames[len(r.frames)-1].rerunUnknownReport = true
-		}
 		fmt.Fprintf(r.Stderr, "graft: %v\n", rerr)
 		return err
 	}
@@ -4957,6 +4962,11 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	if err != nil {
 		return err
 	}
+	// A shell can hide the output of graft exec from its own reporter.
+	// Exec has no reporter of its own, so its marker always stays.
+	if _, err := r.watchNestedTests(f); err != nil {
+		return err
+	}
 	priorResults := r.snapshotFrameResults()
 	cmd, err = r.runQueued(ctx, cmd, priorResults, func(attempt *exec.Cmd) error {
 		var remoteStderr bytes.Buffer
@@ -5092,12 +5102,7 @@ func (r *Runner) goTestStep(ctx context.Context, cmd *exec.Cmd, source, runner s
 	if !closed {
 		runs, cerr = report.Close()
 	}
-	if cmd.ProcessState != nil {
-		_, truncated := report.TruncatedBytes()
-		if truncated || cerr != nil || report.Events() == 0 {
-			r.frames[len(r.frames)-1].rerunUnknownReport = true
-		}
-	}
+	r.observeStepReport(cmd, stepReport{stream: report})
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
 	r.reportGoTestDiagnostics(cmd, source, report, cerr, missingRunFailure)
 	r.recordTests(runs, report.CheckRuns(), tree, runner, use)
@@ -5341,6 +5346,7 @@ func (r *Runner) measureWithCapture(ctx context.Context, cmd *exec.Cmd, source s
 // Only exec owns an admission for exactly one command. Task steps use
 // os/exec's normal output handling and leave admission to the whole task.
 func (r *Runner) measureExec(ctx context.Context, cmd *exec.Cmd, source string, remoteStderr *bytes.Buffer, f *frame) (stats.Usage, error) {
+	defer r.observeStepReport(cmd, stepReport{})
 	return r.measureCommand(ctx, cmd, source, true, true, remoteStderr, nil, nil, true, f)
 }
 

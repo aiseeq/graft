@@ -1674,7 +1674,10 @@ reported tests after execution. Extra tests in dependencies or nested
 graft commands count too. A different selection, including zero tests,
 gets a warning and no `passed alone`. An empty report leaves the original
 failure first in `graft verify`.
-A task with an executed preparatory step that has no complete report also loses rerun priority.
+Each executed step, including preparation, needs a complete report to
+keep priority. Go JSON must include a `pass`, `fail` or `skip` event for
+every package and test it starts. Jest and Playwright must write a valid
+report file for each step. A task cache hit executes no steps.
 
 Graft reserves the definition before admission. Only an exact result
 that graft can save and read back restores priority. A failed reservation

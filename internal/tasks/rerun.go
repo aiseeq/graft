@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/taskcache"
+	"github.com/aiseeq/graft/v2/internal/testreport"
 )
 
 const maxReruns = 5
@@ -293,6 +295,33 @@ func (req *rerunRequest) releaseClaim(r *Runner) {
 	}
 }
 
+// A step reports through either stdout or a file. The zero value describes
+// a step without a reporter.
+type stepReport struct {
+	stream  *testreport.GoTest
+	file    string
+	readErr error
+}
+
+// Only a completed report accounts for a started step. A later report,
+// including one containing only skips, cannot fill an earlier gap.
+func (r *Runner) observeStepReport(cmd *exec.Cmd, report stepReport) {
+	if len(r.frames) == 0 {
+		return
+	}
+	if cmd != nil {
+		status := r.remoteStatuses[cmd]
+		if cmd.ProcessState == nil || status.valid && !status.status.Started {
+			return
+		}
+	}
+	complete := report.stream != nil && report.stream.Complete() ||
+		report.file != "" && report.readErr == nil
+	if !complete {
+		r.frames[len(r.frames)-1].rerunUnknownReport = true
+	}
+}
+
 // Check the actual report before releasing the priority place. A failing
 // test is a valid selection. Skips and empty reports are not executions.
 func (r *Runner) checkRerun(f *frame) {
@@ -320,7 +349,12 @@ func (r *Runner) checkRerun(f *frame) {
 	}
 	if f.rerunUnknownReport {
 		fmt.Fprintf(r.Stderr, "graft: warning: rerun of %s had a missing or incomplete step report, rerun priority disabled\n", req.source)
-	} else if nested {
+		// Even a partial report can prove that too many tests ran.
+		if len(executed) <= len(req.tests) {
+			return
+		}
+	}
+	if nested {
 		fmt.Fprintf(r.Stderr, "graft: warning: rerun of %s also ran dependency or nested tests, rerun priority disabled\n", req.source)
 	} else if len(executed) == 0 {
 		fmt.Fprintf(r.Stderr, "graft: warning: rerun template for %s selected 0 tests for %s\n", req.source, req.title)
@@ -336,7 +370,7 @@ const rerunWatchEnv = "GRAFT_RERUN_WATCH"
 // Leave evidence before running the first test step. A crash or missing
 // report must not let the parent claim a single pass. Cache hits never
 // reach this point. An observed run of only skips clears its own marker.
-func (r *Runner) watchNestedTests(f *frame, t *config.Task) (func(), error) {
+func (r *Runner) watchNestedTests(f *frame) (func(), error) {
 	dir := os.Getenv(rerunWatchEnv)
 	if len(r.frames) > 1 && r.frames[0].rerun != nil {
 		dir = r.frames[0].rerun.watch
@@ -349,7 +383,7 @@ func (r *Runner) watchNestedTests(f *frame, t *config.Task) (func(), error) {
 		return nil, fmt.Errorf("mark nested test run: %w", err)
 	}
 	return func() {
-		if t.Tests != "" && f.check != nil && f.check.Tests == 0 && f.check.SkipCount > 0 {
+		if !f.rerunUnknownReport && f.check != nil && f.check.Tests == 0 && f.check.SkipCount > 0 {
 			if err := os.Remove(marker); err != nil {
 				fmt.Fprintf(r.Stderr, "graft: cannot clear nested skip marker: %v\n", err)
 			}
