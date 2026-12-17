@@ -664,8 +664,10 @@ second host command that transfers the tree's Git metadata, using the same
 `{root}` substitution and working-directory rule as `run`. Graft uses it for
 steps whose text contains `git` as a whole word (case-insensitive) or `.git`
 as a path component, and for steps previously remembered as needing Git on
-the host. Thus `digit`, `glint`, `gitleaks` and `.github` do not select it.
-Other steps keep using `run`. If a fresh step uses Git in a way the text scan
+the host. A direct `glint check` also selects `run_git` when available,
+because glint can read the Git index and `info/exclude` directly. A mention
+of `glint` in text does not select it. Other steps keep using `run`. If a
+fresh step uses Git in a way the text scan
 did not find, graft retries that step once with `run_git` and remembers the
 result for all worktrees of the repository. A tree without a Git repository
 retries here with a message explaining that its tree has no Git repository;
@@ -817,10 +819,25 @@ absolute destination in `<user cache dir>/graft/hosts.json`; the host then
 runs that destination by its path, not what its `PATH` finds. Only the
 executable gets this exception. Before each offer, including a retry,
 graft checks the current binary and install record, the expanded arguments,
-the output format and the package roots in the work tree. An unknown
-option, a directory change with `-C`, a missing input or a link outside the
-tree keeps the original command here. `glint check` with `--cpuprofile` stays here; `-o` and
-`--output` select the report format and are allowed. The registry records what install copied, so a glint replaced
+the output format and the package roots. The original command stays here
+for global options before the subcommand, unknown check options, directory
+changes, absolute or missing inputs and `--cpuprofile`. Both `...` and `./...` select
+the current directory. Report formats such as `-ojson` and `--output=summary`
+are allowed.
+
+Graft walks the whole tree before dispatch, including untracked paths. A
+root `out` or `pc-out` entry, an absolute link or a link outside the copy
+(including links to `.git`) keeps the check here. Local module replacements,
+workspace members and the `extends` chain of each `.glint.yaml` or
+`glint.yaml` must resolve inside the copy. Graft checks for enclosing
+configuration, modules and workspaces above the tree, too. It keeps
+unverified inputs here, including custom category or rule settings,
+`package.json` and `tsconfig.json`. Without Git metadata, active Git
+excludes, `.gitignore` and directories whose coverage depends on the index
+also keep the command here. This check is repeated because a link or input may change
+while the command waits for another offer.
+
+The registry records what install copied, so a glint replaced
 by hand on the host is not detected, and the host has its own cold glint
 cache. A task with a `glint check` step, `remote: true` too, stays here and
 says why when a path of `worktree.link` is a link that does not stay inside

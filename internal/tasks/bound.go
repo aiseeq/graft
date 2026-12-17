@@ -167,6 +167,8 @@ func (r *Runner) boundCommand(name string, argv []string, dir string) string {
 			return name + " rewrites files where it runs"
 		}
 		return ""
+	case glintGlobalFlags(argv):
+		return name + " has a global glint option"
 	case isGlintCheck(argv):
 		if !glintCheckNoOutput(argv, nil) {
 			return name + " writes a profile where it runs"
@@ -562,7 +564,10 @@ func (r *Runner) boundWord(name string, words []string, sections []int, stepArgv
 			return "" // boundCommand checked the original executable.
 		}
 		commandArgv := sectionWords(words, sections, i)
-		if len(commandArgv) > 1 && commandArgv[1] == "check" {
+		if glintGlobalFlags(commandArgv) {
+			return name + " has a global glint option"
+		}
+		if isGlintCheck(commandArgv) {
 			if !glintCheckNoOutput(commandArgv, nil) {
 				return name + " writes a profile where it runs"
 			}

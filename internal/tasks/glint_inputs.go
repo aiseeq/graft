@@ -10,11 +10,20 @@ func isGlintCheck(argv []string) bool {
 	return len(argv) > 1 && filepath.Base(argv[0]) == "glint" && argv[1] == "check"
 }
 
+// Global options can move the working directory before glint even
+// selects a subcommand. Never pass them to the host as a generic program.
+func glintGlobalFlags(argv []string) bool {
+	return len(argv) > 1 && filepath.Base(argv[0]) == "glint" && strings.HasPrefix(argv[1], "-")
+}
+
 // glintOption counts the words of a known check option. Unknown options,
 // including directory changes, keep the command here. Only report formats
 // are allowed for -o, never a path.
 func glintOption(args []string) int {
 	flag, value, inline := strings.Cut(args[0], "=")
+	if !inline && strings.HasPrefix(flag, "-o") && len(flag) > 2 {
+		flag, value, inline = "-o", flag[2:], true
+	}
 	switch flag {
 	case "--no-color", "--no-cache", "--debug", "--timing", "--tolerate-broken-packages", "-v", "--verbose":
 		if !inline || value == "true" || value == "false" {
@@ -48,6 +57,9 @@ func (r *Runner) glintInputsHere(dir string, args []string) string {
 	if err != nil {
 		return "locating glint directory: " + err.Error()
 	}
+	if glintExcluded(cwd) {
+		return "glint starts in a directory missing from the host copy"
+	}
 	if _, err := root.Stat(cwd); err != nil {
 		return "checking glint directory: " + err.Error()
 	}
@@ -62,19 +74,20 @@ func (r *Runner) glintInputsHere(dir string, args []string) string {
 			continue
 		}
 		args = args[1:]
+		if arg == "..." {
+			arg = "."
+		}
 		path := strings.TrimSuffix(arg, "/...")
 		if path == "" || strings.Contains("/"+path+"/", "/../") {
 			return "unverified glint input " + arg
 		}
+		// A host can mount its copy elsewhere. Only the verified
+		// executable has an absolute destination there.
 		if filepath.IsAbs(path) {
-			path, err = filepath.Rel(r.Root, path)
-			if err != nil {
-				return "checking glint input: " + err.Error()
-			}
-		} else {
-			path = filepath.Join(cwd, path)
+			return "absolute glint input " + arg
 		}
-		if !filepath.IsLocal(path) {
+		path = filepath.Join(cwd, path)
+		if !filepath.IsLocal(path) || glintExcluded(path) {
 			return "glint input " + arg + " is outside the work tree"
 		}
 		if _, err := root.Stat(path); err != nil {

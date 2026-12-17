@@ -32,7 +32,8 @@ func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
 	if r.NoTree || r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0 || r.hostHasGit() {
 		return false
 	}
-	if r.retryingHostGit || gitWord.MatchString(strings.Join(argv, " ")) || shellGit.MatchString(strings.Join(argv, " ")) {
+	// glint reads the index and info/exclude without necessarily invoking Git.
+	if isGlintCheck(argv) || r.retryingHostGit || gitWord.MatchString(strings.Join(argv, " ")) || shellGit.MatchString(strings.Join(argv, " ")) {
 		return true
 	}
 	step := config.Step{Argv: argv, Source: strings.Join(argv, " ")}
@@ -1010,6 +1011,9 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	if flags != "" {
 		words = append(words, goFlagsEnv+"="+flags)
 	}
+	if isGlintCheck(cmd.Args) && lookupEnvValue(cmd.Environ(), "GOWORK") == "off" {
+		words = append(words, "GOWORK=off")
+	}
 	if threads != "" {
 		words = append(words, ThreadsEnv+"="+threads)
 		if _, set := vars["GOMAXPROCS"]; !set {
@@ -1068,6 +1072,9 @@ func (r *Runner) hostOf(f *frame) string {
 var errGlintLocal = errors.New("glint check needs this machine")
 
 func (r *Runner) hostArgs(cmd *exec.Cmd) ([]string, string) {
+	if glintGlobalFlags(cmd.Args) {
+		return nil, "global glint option"
+	}
 	if !isGlintCheck(cmd.Args) {
 		return cmd.Args, ""
 	}
@@ -1081,8 +1088,16 @@ func (r *Runner) hostArgs(cmd *exec.Cmd) ([]string, string) {
 	if why := r.glintInputsHere(cmd.Dir, cmd.Args[2:]); why != "" {
 		return nil, why
 	}
-	if why := r.glintPackagesHere(); why != "" {
-		return nil, why
+	env := cmd.Environ()
+	if work := lookupEnvValue(env, "GOWORK"); work != "" && work != "auto" && work != "off" {
+		return nil, "explicit GOWORK"
+	}
+	flags := lookupEnvValue(env, goFlagsEnv)
+	if strings.Contains(flags, "-modfile") || strings.Contains(flags, "-overlay") {
+		return nil, "GOFLAGS selects other source inputs"
+	}
+	if err := glintCopyTree(r.Root, r.hostHasGit() || r.shouldRunGit(cmd.Args, nil)); err != nil {
+		return nil, err.Error()
 	}
 	return append([]string{check.path}, cmd.Args[1:]...), ""
 }
