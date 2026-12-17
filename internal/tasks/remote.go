@@ -345,7 +345,7 @@ func (r *Runner) journalRemoteBroken(task, reason string) error {
 		Cwd       string `json:"cwd"`
 		ClaudePID string `json:"claude_pid"`
 		Worker    string `json:"worker"`
-	}{attempt, time.Now().Format(time.RFC3339), r.Root, task, r.remoteHeavy.Host, reason, os.Getpid(), os.Getppid(), cwd, os.Getenv("CLAUDE_PID"), os.Getenv("WORKER_JOB")})
+	}{attempt, time.Now().Format(time.RFC3339), r.Root, task, r.remoteHeavy.Host, reason, os.Getpid(), os.Getppid(), cwd, os.Getenv("CLAUDE_PID"), r.workerJob})
 	if err != nil {
 		return fmt.Errorf("encoding remote failure journal entry: %w", err)
 	}
@@ -541,7 +541,7 @@ const (
 // all of it; the home directory is not sent even when it is a work tree.
 func (r *Runner) noTreeHere(t *config.Task, dir string) (string, error) {
 	if r.NoTree {
-		if root, ok := outsideGoModuleRoot(t, dir); ok {
+		if root, ok := outsideGoModuleRoot(t, dir, r.workerJob); ok {
 			r.Root = root
 			return "", nil
 		}
@@ -561,10 +561,9 @@ var (
 // outsideGoModuleRoot permits only a self-contained Go module copied below
 // the worker's private TMPDIR to use remote_heavy when there is no Git tree.
 // It returns the canonical cwd, which is the only tree sent to the host.
-func outsideGoModuleRoot(t *config.Task, dir string) (string, bool) {
-	job, hasJob := os.LookupEnv("WORKER_JOB")
+func outsideGoModuleRoot(t *config.Task, dir, job string) (string, bool) {
 	tmp, hasTmp := os.LookupEnv("TMPDIR")
-	if !hasJob || job == "" || !hasTmp || tmp == "" || t == nil || len(t.Run) != 1 {
+	if job == "" || !hasTmp || tmp == "" || t == nil || len(t.Run) != 1 {
 		return "", false
 	}
 	argv := t.Run[0].Argv
@@ -1008,6 +1007,9 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 			words = append(words, "GOMAXPROCS="+threads)
 		}
 	}
+	// The coordinator's worker task owns the host records, regardless of the
+	// task environment or the host's own environment.
+	words = append(words, "WORKER_JOB="+r.workerJob)
 	// Host provenance wins over --env, task env and every forwarded variable.
 	words = append(words, HeavyOriginEnv+"=host")
 	controlled := config.CommandNamesControl(command)

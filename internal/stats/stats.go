@@ -59,6 +59,7 @@ type Record struct {
 	GatePlacement Placement      `json:"gate_placement,omitzero"`
 	Control       *WorkerControl `json:"control,omitempty"`
 	WorkerStatus  *WorkerStatus  `json:"worker_status,omitempty"`
+	WorkerJob     string         `json:"worker_job,omitempty"`
 	HostWaitEnd   time.Time      `json:"host_wait_end,omitzero"`
 	HostWaits     []WaitSpan     `json:"host_waits,omitempty"`
 

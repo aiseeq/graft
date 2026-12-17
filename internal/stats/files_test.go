@@ -35,6 +35,23 @@ func TestRecordWritesCgroupPeakMB(t *testing.T) {
 	}
 }
 
+func TestRecordReadsLegacyLineWithoutWorkerJob(t *testing.T) {
+	var rec Record
+	if err := json.Unmarshal([]byte(`{"kind":"step","task":"test","time":"2026-01-05T10:00:03Z"}`), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.WorkerJob != "" {
+		t.Fatalf("legacy worker_job = %q", rec.WorkerJob)
+	}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(line), `"worker_job"`) {
+		t.Fatalf("legacy record gained worker_job: %s", line)
+	}
+}
+
 // TestLoadReadsTheCopiesOldestFirst: the old copies come before the file,
 // the highest number first; a copy that ends before since is left out.
 func TestLoadReadsTheCopiesOldestFirst(t *testing.T) {

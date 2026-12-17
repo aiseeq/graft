@@ -2267,6 +2267,8 @@ graft's version, pid and command line. A
 - `step` is the step as written in `.graft.yaml`, on one line, cut to 200
   characters. `exit` is -1 when there is no exit status: killed by a signal,
   or a task that failed outside its processes.
+- `worker_job` is the caller's `WORKER_JOB`, including on records written
+  on the remote host; absent when it is unset or empty.
 - `max_rss_mb` is the peak memory of **one** process: the step's own or that
   of a descendant it waited for, whichever is largest (`ru_maxrss` of
   `wait4`). It is not the sum over the process tree: eight linters in
