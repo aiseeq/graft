@@ -101,6 +101,43 @@ tasks:
 	}
 }
 
+func TestRerunUnknownStepDisablesPriority(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps string
+	}{
+		{"plainstep", "[sh, .git/plain], [sh, .git/run, '{args}']"},
+		{"plainlast", "[sh, .git/run, '{args}'], [sh, .git/plain]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			guardMachine(t)
+			p := newCheckProject(t, fmt.Sprintf(`verify: {full: [e2e]}
+tasks:
+  e2e:
+    heavy: true
+    remote: false
+    tests: go
+    rerun: {task: e2e, args: [-run, '{test_re}', '{package}']}
+    run: [%s]
+`, tc.steps))
+			p.write("go.mod", "module projectA\n\ngo 1.24\n")
+			p.write("x_test.go", "package projectA\nimport \"testing\"\nfunc TestX(t *testing.T) {}\n")
+			p.write(".git/plain", "printf 'ok\\n'\n")
+			p.write(".git/run", passX)
+			p.record("e2e", time.Minute, stats.ResultFail, nil, failedX)
+			if log := p.attemptRerun("e2e priority"); !strings.Contains(log, "missing or incomplete step report") {
+				t.Fatalf("expected incomplete report diagnostic: %s", log)
+			}
+			if got := p.attemptRerun("e2e"); strings.Contains(got, "passed CPU load limit by rerun priority") {
+				t.Fatalf("unknown step retained priority: %s", got)
+			}
+			if got := p.verify(false); strings.Contains(got, "passed alone") || !strings.Contains(got, "--rerun TestX") {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
 const passX = `printf '%s\n' '{"Action":"pass","Package":"projectA","Test":"TestX"}' '{"Action":"pass","Package":"projectA"}'
 `
 

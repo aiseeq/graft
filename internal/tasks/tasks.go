@@ -345,15 +345,16 @@ type gateStepCosts struct {
 
 // frame is a running task as the stats see it.
 type frame struct {
-	placement     stepPlacement
-	firstLocal    stats.Placement
-	stack         *stackHold
-	check         *checkRun
-	rerun         *rerunRequest
-	rerunPriority bool
-	rerunPlace    *loadgate.RerunPlace
-	task          string
-	gateKey       string
+	placement          stepPlacement
+	firstLocal         stats.Placement
+	stack              *stackHold
+	check              *checkRun
+	rerun              *rerunRequest
+	rerunPriority      bool
+	rerunUnknownReport bool
+	rerunPlace         *loadgate.RerunPlace
+	task               string
+	gateKey            string
 	// hostWroteKey is the unfilled source key for the running step.
 	hostWroteKey string
 	ctx          context.Context
@@ -4570,11 +4571,17 @@ func (r *Runner) reportFileStep(ctx context.Context, cmd *exec.Cmd, source, runn
 	once.Do(read)
 	switch {
 	case errors.Is(rerr, os.ErrNotExist):
+		if cmd.ProcessState != nil {
+			r.frames[len(r.frames)-1].rerunUnknownReport = true
+		}
 		if strings.Contains(source, runner) {
 			fmt.Fprintf(r.Stderr, "graft: %s: the task has tests: %s, but the step wrote no report to %s; see README, Tasks\n", r.frames[len(r.frames)-1].task, runner, config.TestReportEnv)
 		}
 		return err
 	case rerr != nil:
+		if cmd.ProcessState != nil {
+			r.frames[len(r.frames)-1].rerunUnknownReport = true
+		}
 		fmt.Fprintf(r.Stderr, "graft: %v\n", rerr)
 		return err
 	}
@@ -5084,6 +5091,12 @@ func (r *Runner) goTestStep(ctx context.Context, cmd *exec.Cmd, source, runner s
 	})
 	if !closed {
 		runs, cerr = report.Close()
+	}
+	if cmd.ProcessState != nil {
+		_, truncated := report.TruncatedBytes()
+		if truncated || cerr != nil || report.Events() == 0 {
+			r.frames[len(r.frames)-1].rerunUnknownReport = true
+		}
 	}
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
 	r.reportGoTestDiagnostics(cmd, source, report, cerr, missingRunFailure)

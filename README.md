@@ -1674,6 +1674,7 @@ reported tests after execution. Extra tests in dependencies or nested
 graft commands count too. A different selection, including zero tests,
 gets a warning and no `passed alone`. An empty report leaves the original
 failure first in `graft verify`.
+A task with an executed preparatory step that has no complete report also loses rerun priority.
 
 Graft reserves the definition before admission. Only an exact result
 that graft can save and read back restores priority. A failed reservation

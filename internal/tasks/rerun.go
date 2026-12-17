@@ -310,7 +310,7 @@ func (r *Runner) checkRerun(f *frame) {
 	c.RerunOf = req.source
 	executed := slices.Concat(c.Passed, c.Failed, c.Flaky)
 	nested := req.hasNestedTests(r)
-	if !nested && req.sameTests(executed) {
+	if !f.rerunUnknownReport && !nested && req.sameTests(executed) {
 		return
 	}
 	// Remember the requested IDs even if the report lists none of them.
@@ -318,7 +318,9 @@ func (r *Runner) checkRerun(f *frame) {
 	if !f.rerunPriority {
 		return
 	}
-	if nested {
+	if f.rerunUnknownReport {
+		fmt.Fprintf(r.Stderr, "graft: warning: rerun of %s had a missing or incomplete step report, rerun priority disabled\n", req.source)
+	} else if nested {
 		fmt.Fprintf(r.Stderr, "graft: warning: rerun of %s also ran dependency or nested tests, rerun priority disabled\n", req.source)
 	} else if len(executed) == 0 {
 		fmt.Fprintf(r.Stderr, "graft: warning: rerun template for %s selected 0 tests for %s\n", req.source, req.title)
