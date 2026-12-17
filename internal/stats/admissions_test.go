@@ -405,3 +405,18 @@ func admissionJournalWriter(t *testing.T) func(string, ...any) string {
 		return path
 	}
 }
+
+// Two worker attempts before the local winner: the gate link holds on attempt 3.
+func TestAdmissionControlGateThirdAttempt(t *testing.T) {
+	gate := ticket("gate", 1, interval("queue", 1, 4))
+	gate.Kind = "projectA:gate"
+	local := localStep(ticket("check", 3), "pc path broken: queue_timeout")
+	local.GatePlacement = gate.Placement
+	report := admissionSample([]admission{gate},
+		hostStep("check", 1, "queue_timeout", 6, 7),
+		hostStep("check", 2, "queue_timeout", 8, 9), local)
+	if report.Groups["C2"].Tickets != 1 || report.Groups["U"].Tickets != 0 ||
+		report.Unlinked != 0 || report.CallerSteps != 1 || report.CallerWait != 5*time.Second {
+		t.Fatalf("two worker attempts before local winner: %+v", report)
+	}
+}
