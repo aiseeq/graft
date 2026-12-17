@@ -15,6 +15,13 @@ import (
 
 type remoteWorkerStatus = stats.WorkerStatus
 
+func (s remoteWorkerStatus) refusalReason() string {
+	if s.Reason == "" {
+		return "worker refused without a reason"
+	}
+	return s.Reason
+}
+
 type remoteWorkerStatusResult struct {
 	waitEnd time.Time
 	status  remoteWorkerStatus
@@ -169,9 +176,9 @@ func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, stepSt
 		use.UnionWaits()
 	}
 	if !s.Started {
-		*reason = s.Reason
+		*reason = s.refusalReason()
 		if len(r.frames) > 0 && r.frames[len(r.frames)-1].remoteStarted {
-			failure := "PC отказал после начатых шагов: " + s.Reason
+			failure := "PC отказал после начатых шагов: " + *reason
 			if *code == 0 {
 				*code = 1
 			}
@@ -181,7 +188,7 @@ func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, stepSt
 				*errp = fmt.Errorf("%s: %w", failure, *errp)
 			}
 		}
-		r.remoteBrokenReason = s.Reason
+		r.remoteBrokenReason = *reason
 		return
 	}
 	if len(r.frames) > 0 {

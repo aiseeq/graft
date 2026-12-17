@@ -329,10 +329,7 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 			return cmd, errors.Join(err, ctx.Err())
 		}
 		restoreFrameResults(prior)
-		reason = result.status.Reason
-		if reason == "" {
-			reason = "worker refused without a reason"
-		}
+		reason = result.status.refusalReason()
 		if err := r.journalRemoteBroken(top.task, reason); err != nil {
 			return cmd, err
 		}
