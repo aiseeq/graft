@@ -4402,7 +4402,7 @@ func isDirectGoTest(argv []string) bool {
 func (r *Runner) noteBrokenRemote(cmd *exec.Cmd, err error, stderr string) {
 	if result, present := r.remoteStatuses[cmd]; present {
 		if result.valid && !result.status.Started {
-			r.remoteBrokenReason = result.status.refusalReason()
+			r.remoteBrokenReason = refusalReason(result.status)
 		}
 		return
 	}
