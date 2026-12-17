@@ -104,7 +104,9 @@ tasks:
 	if got := read(); got != "light\n" {
 		t.Errorf("the heavy task ran at runnable 30: %q", got)
 	}
-	setRunnable(t, proc, 17)
+	// A window containing even one old reading still exceeds 22. This
+	// makes the first passing mean independent of the sampling phase.
+	setRunnable(t, proc, 20)
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("build: %v\n%s", err, log.String())
 	}
@@ -114,7 +116,7 @@ tasks:
 	if !strings.Contains(log.String(), "graft: build: sh -c echo threads=6 ") {
 		t.Errorf("the step is echoed without its thread count:\n%s", log.String())
 	}
-	if !strings.Contains(log.String(), "build: runnable 30 is at or above 22 (pressure.yaml runnable), waiting") || !strings.Contains(log.String(), "build: runnable 17, starting after ") {
+	if !strings.Contains(log.String(), "build: runnable 30 is at or above 22 (pressure.yaml runnable), waiting") || !strings.Contains(log.String(), "build: runnable 20, starting after ") {
 		t.Errorf("no wait reported:\n%s", log.String())
 	}
 }

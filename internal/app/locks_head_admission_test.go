@@ -16,7 +16,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
-func TestLocksShowsReserveReasonWrittenByAdmission(t *testing.T) {
+func TestLocksShowsLoadReasonWrittenByAdmission(t *testing.T) {
 	cache, state, configHome, proc := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
 	t.Setenv("XDG_STATE_HOME", state)
@@ -35,18 +35,12 @@ func TestLocksShowsReserveReasonWrittenByAdmission(t *testing.T) {
 	if out, err := exec.Command("git", "init", root).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
-	reserve, err := lock.Reserve(filepath.Join(cache, "graft"), "load.lock.*.reserve", []byte(`{"cores":1}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = reserve() }()
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
 		_, release, err := loadgate.WaitWithSettle(ctx, "synthetic", "projectA:exec", nil,
-			userconfig.MachineLoad{Threads: 3, Poll: time.Millisecond}, filepath.Join(cache, "graft", "load.lock"), "", 0, 1, &bytes.Buffer{}, "")
+			userconfig.MachineLoad{Threads: 3, Poll: time.Millisecond}, filepath.Join(cache, "graft", "load.lock"), "", 0, &bytes.Buffer{}, "")
 		if release != nil {
 			_ = release()
 		}
@@ -63,7 +57,7 @@ func TestLocksShowsReserveReasonWrittenByAdmission(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(items) == 1 && items[0].State != nil && items[0].State.Reason == loadgate.WhyReserve {
+		if len(items) == 1 && items[0].State != nil && items[0].State.Reason == loadgate.WhyLoad {
 			holder, err := lock.TryAcquire(loadLockPath, "synthetic observer")
 			if err != nil {
 				t.Fatal(err)
@@ -72,11 +66,11 @@ func TestLocksShowsReserveReasonWrittenByAdmission(t *testing.T) {
 				select {
 				case err := <-done:
 					cancel()
-					t.Fatalf("admission returned before publishing reserve wait state: %v", err)
+					t.Fatalf("admission returned before publishing load wait state: %v", err)
 				case <-ticker.C:
 				case <-waitTimeout:
 					cancel()
-					t.Fatal("admission did not publish reserve wait state on its head ticket")
+					t.Fatal("admission did not publish load wait state on its head ticket")
 				}
 				continue
 			}
@@ -92,9 +86,9 @@ func TestLocksShowsReserveReasonWrittenByAdmission(t *testing.T) {
 			for _, want := range []string{
 				"lock load held by synthetic observer",
 				"the load queue head graft synthetic (starting a heavy task)",
-				"candidate 1.00 cores",
-				"waits for reserve",
-				"runnable 1 plus 1.0 of the live reserves plus 1.0 of this task reaches 3",
+				"runnable 3.00", "LA1 0.00", "waited ",
+				"waits for load",
+				"runnable 3 is at or above 3",
 			} {
 				if !strings.Contains(output.String(), want) {
 					t.Fatalf("graft locks output = %q; want %q", output.String(), want)
@@ -106,11 +100,11 @@ func TestLocksShowsReserveReasonWrittenByAdmission(t *testing.T) {
 		select {
 		case err := <-done:
 			cancel()
-			t.Fatalf("admission returned before publishing reserve wait state: %v", err)
+			t.Fatalf("admission returned before publishing load wait state: %v", err)
 		case <-ticker.C:
 		case <-waitTimeout:
 			cancel()
-			t.Fatal("admission did not publish reserve wait state on its head ticket")
+			t.Fatal("admission did not publish load wait state on its head ticket")
 		}
 	}
 	cancel()
@@ -143,7 +137,7 @@ func writeHeadAdmissionProc(t *testing.T, root string) {
 	for i := range 22 {
 		fmt.Fprintf(&stat, "cpu%d 1 1 1 1\n", i)
 	}
-	stat.WriteString("procs_running 2\n")
+	stat.WriteString("procs_running 4\n")
 	files := map[string]string{
 		"stat":                          stat.String(),
 		"loadavg":                       "0.00 0.00 0.00 1/100 1\n",

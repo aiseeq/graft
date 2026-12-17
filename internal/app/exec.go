@@ -92,7 +92,7 @@ type ExecOptions struct {
 	TestDB bool
 	// Settle holds the exec settling lock for this duration after admission.
 	Settle time.Duration
-	// Cores is the requested live reservation for this heavy exec.
+	// Cores retains the validated legacy --cores argument for usage checks.
 	Cores float64
 	// MemoryMax overrides the default ceiling for this heavy command.
 	MemoryMax string
@@ -183,7 +183,7 @@ func (a *App) configureExecRunner(r *tasks.Runner, repo *gitx.Repo, cfg *config.
 		quiet.Stdout = a.Stderr
 		r.TestDB = func(ctx context.Context) (tasks.TestDB, error) { return quiet.testDB(ctx, repo, cfg) }
 	}
-	r.ExecCores = opts.Cores
+
 	if opts.PastLoad != "" && !opts.Heavy {
 		return errors.New("--past-load requires --heavy")
 	}

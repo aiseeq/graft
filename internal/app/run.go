@@ -270,7 +270,7 @@ func loadQueueLine(ctx context.Context, loadLockPath string) string {
 		return fmt.Sprintf("the load queue: cannot read its head ticket: %v", err)
 	}
 	if len(items) == 0 {
-		return "the load queue head candidate is unknown (no queue ticket metadata)"
+		return "the load queue head profile is unknown (no queue ticket metadata)"
 	}
 	return loadQueueItemLine(items[0])
 }
@@ -283,20 +283,28 @@ func loadQueueItemLine(item lock.QueueItem) string {
 }
 
 func loadQueueStateLine(state *lock.QueueState) string {
-	if state == nil || state.Profile == "" || state.Candidate == nil {
-		return "the load queue head candidate is unknown"
+	if state == nil || state.Profile == "" {
+		return "the load queue head profile is unknown"
 	}
-	line := fmt.Sprintf("the load queue head profile %s, candidate %.2f cores", state.Profile, *state.Candidate)
+	line := fmt.Sprintf("the load queue head profile %s", state.Profile)
+	if state.Runnable != nil {
+		line += fmt.Sprintf(", runnable %.2f", *state.Runnable)
+	}
+	if state.LA1 != nil {
+		line += fmt.Sprintf(", LA1 %.2f", *state.LA1)
+	}
+	if state.SinceLastS != nil {
+		line += fmt.Sprintf(", %.2fs since last admission", *state.SinceLastS)
+	}
+	if state.WaitedS > 0 {
+		line += fmt.Sprintf(", waited %.2fs", state.WaitedS)
+	}
 	if state.Reason == "" {
 		return line + ": the head is starting or settling"
 	}
 	line += ", waits for " + state.Reason
 	if state.ReasonText != "" {
 		line += ": " + state.ReasonText
-	}
-	if state.ExitHatchSince != nil {
-		remaining := max(time.Duration(0), loadgate.ExitHatchDelay-time.Since(*state.ExitHatchSince))
-		line += fmt.Sprintf("; exit hatch in %s", remaining.Round(time.Second))
 	}
 	return line
 }

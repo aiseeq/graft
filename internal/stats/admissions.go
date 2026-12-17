@@ -29,6 +29,7 @@ func (t *AdmissionTotals) add(v AdmissionTotals) {
 // AdmissionReport counts terminal decisions on this machine. CallerWait
 // counts the union of local and host waits for each linked step.
 type AdmissionReport struct {
+	Latest                           *AdmissionSample
 	Admitted, Withdrawn, Refused     AdmissionTotals
 	Groups                           map[string]AdmissionTotals
 	CallerWait                       time.Duration
@@ -61,14 +62,22 @@ func (r AdmissionReport) Check() error {
 	return nil
 }
 
-// Read only the decision fields, leaving pressure samples to loadgate.
+// AdmissionSample contains no identifying fields. Older records may
+// omit any measurement, including the interval on the first admission.
+type AdmissionSample struct {
+	Runnable   *float64 `json:"runnable"`
+	LA1        *float64 `json:"la1"`
+	SinceLastS *float64 `json:"since_last_s"`
+	WaitedS    float64  `json:"waited_s"`
+}
+
 type admission struct {
+	AdmissionSample
 	Placement
 	Time    time.Time          `json:"time"`
 	Kind    string             `json:"kind"`
 	Verdict string             `json:"verdict"`
 	QueueAt time.Time          `json:"queue_at"`
-	WaitedS float64            `json:"waited_s"`
 	Waits   map[string]float64 `json:"waits"`
 	Spans   []WaitSpan         `json:"wait_spans"`
 }
@@ -362,6 +371,8 @@ func (r *AdmissionReport) summarize(decisions []admission, ts traces, since, unt
 		switch a.Verdict {
 		case "admitted":
 			r.Admitted.add(v)
+			sample := a.AdmissionSample
+			r.Latest = &sample
 			group := t.group(a)
 			total := r.Groups[group]
 			total.add(v)

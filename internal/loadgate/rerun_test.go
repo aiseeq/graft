@@ -181,7 +181,7 @@ func TestRerunPressure(t *testing.T) {
 			m.limits = pressure.Limits{Runnable: 11, MaxIOFull: 10, MaxDirtyMB: 64, MaxMemSome: 10, MaxSwapKBs: 1024}
 			tc.load.Runnable, tc.load.Threads = 99, 22
 			m.meter = &admissionMeter{verdicts: []pressure.Verdict{{Load: tc.load, Measure: pressure.CPU}}}
-			got, err := m.measureOrReserve(t.Context(), true, path)
+			got, err := m.measure(t.Context(), true, path)
 			if err != nil || got.why != tc.why {
 				t.Fatalf("got %+v, %v, want %q", got, err, tc.why)
 			}

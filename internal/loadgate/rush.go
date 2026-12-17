@@ -234,16 +234,12 @@ func (m *machine) passesCPU() bool {
 
 // readRushState reads what the rush mode gives the task for the reading of
 // the machine that follows.
-func (m *machine) readRushState(ctx context.Context) error {
+func (m *machine) readRushState(ctx context.Context) {
 	m.rushPass = false
 	m.rushState = m.rush.now()
 	if m.seat != nil {
 		m.seat.reclass(ctx, nil)
 	}
-	if !m.rushState.eligible() {
-		return nil
-	}
-	return nil
 }
 
 // movedFrom tells whether the admission was judged under another mode.

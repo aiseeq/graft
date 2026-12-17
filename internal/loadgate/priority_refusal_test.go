@@ -62,7 +62,7 @@ func startPriorityWait(name string, p *Priority, l io.Writer, load userconfig.Ma
 		if settlePath == "" {
 			out.adm, out.release, out.err = Wait(context.Background(), name, "projectA:"+name, p, load, path, l, "")
 		} else {
-			out.adm, out.release, out.err = WaitWithSettle(context.Background(), name, "projectA:"+name, p, load, path, settlePath, time.Second, 0, l, "")
+			out.adm, out.release, out.err = WaitWithSettle(context.Background(), name, "projectA:"+name, p, load, path, settlePath, time.Second, l, "")
 		}
 		done <- out
 	}()

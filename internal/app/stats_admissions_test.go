@@ -12,8 +12,8 @@ import (
 func TestStatsAdmissionsWindowAndPrivacy(t *testing.T) {
 	dir := t.TempDir()
 	logs := map[string]string{
-		"admissions.jsonl": `{"time":"2026-01-01T00:00:00Z","verdict":"admitted","kind":"projectA:gate","waits":{"queue":3600}}
-{"time":"2026-01-01T00:01:00Z","step_id":"first","attempt":1,"verdict":"admitted","kind":"projectA:exec:go","waits":{"queue":1800}}
+		"admissions.jsonl": `{"time":"2026-01-01T00:00:00Z","verdict":"admitted","kind":"projectA:gate","candidate":3,"live_reserve":2,"waits":{"queue":3600}}
+{"time":"2026-01-01T00:01:00Z","step_id":"first","attempt":1,"verdict":"admitted","kind":"projectA:exec:go","runnable":15.333,"la1":0,"since_last_s":10,"waited_s":1800,"waits":{"queue":1800}}
 {"time":"2026-01-01T00:02:00Z","verdict":"withdrawn","waits":{"queue":900}}
 {"time":"2026-01-01T00:03:00Z","verdict":"admitted","waits":{"queue":3600}}
 bad
@@ -33,7 +33,7 @@ bad
 		t.Fatal(err)
 	}
 	text := strings.Join(strings.Fields(out.String()), " ")
-	for _, want := range []string{"C1 1 0.500000", "U 1 1.000000", "admitted 2 1.500000", "withdrawn 1 0.250000", "balanced", "1 malformed", "local READY or refusal receipt", "Delivery delay"} {
+	for _, want := range []string{"runnable 15.33, LA1 0.00, seconds since last admission 10.00, waited 1800.000s", "C1 1 0.500000", "U 1 1.000000", "admitted 2 1.500000", "withdrawn 1 0.250000", "balanced", "1 malformed", "local READY or refusal receipt", "Delivery delay"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in %s", want, text)
 		}

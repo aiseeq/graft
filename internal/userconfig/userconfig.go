@@ -236,26 +236,22 @@ func LimitSettingsFor(project config.ProjectLimits) (LimitSelection, error) {
 
 // MachineLoad tunes how heavy tasks run on this machine. Pressure limits
 // come from akit's pressure settings; graft keeps its task queue controls
-// here. Heavy tasks start one at a time, each giving its load Settle to show
-// before the next one measures the machine.
+// here. Settle is both the minimum interval between heavy admissions and
+// the length of the sliding window for runnable tasks.
 type MachineLoad struct {
-	Threads        int           `yaml:"threads"`
-	Settle         time.Duration `yaml:"settle"`
-	Poll           time.Duration `yaml:"poll"`
-	MeanCandidate  *bool         `yaml:"mean_candidate"`
-	NoFirstMeasure *bool         `yaml:"no_first_measure"`
-	LA1Impact      *bool         `yaml:"la1_impact"`
+	Threads int           `yaml:"threads"`
+	Settle  time.Duration `yaml:"settle"`
+	Poll    time.Duration `yaml:"poll"`
+	// Strict YAML decoding still accepts these retired keys in config.yaml.
+	LegacyMeanCandidate  bool `yaml:"mean_candidate"`
+	LegacyNoFirstMeasure bool `yaml:"no_first_measure"`
+	LegacyLA1Impact      bool `yaml:"la1_impact"`
 }
-
-func trialDefault() *bool                    { v := true; return &v }
-func (l MachineLoad) MeanCandidateOn() bool  { return l.MeanCandidate == nil || *l.MeanCandidate }
-func (l MachineLoad) NoFirstMeasureOn() bool { return l.NoFirstMeasure == nil || *l.NoFirstMeasure }
-func (l MachineLoad) LA1ImpactOn() bool      { return l.LA1Impact == nil || *l.LA1Impact }
 
 // DefaultLoad is a shared machine's: heavy tasks start while fewer tasks are
 // ready to run than it has threads, with the disk and the swap calm. The
-// count is of this moment, so a start shows to the next one within seconds.
-var DefaultLoad = MachineLoad{Threads: 4, Settle: 30 * time.Second, Poll: 5 * time.Second}
+// count is averaged over several readings.
+var DefaultLoad = MachineLoad{Threads: 4, Settle: 10 * time.Second, Poll: 5 * time.Second}
 
 // LoadSettings is the user's load settings over the defaults; without a user
 // config it is the defaults.
@@ -280,15 +276,6 @@ func (l *MachineLoad) normalize(path string) error {
 	}
 	if l.Poll == 0 {
 		l.Poll = d.Poll
-	}
-	if l.MeanCandidate == nil {
-		l.MeanCandidate = trialDefault()
-	}
-	if l.NoFirstMeasure == nil {
-		l.NoFirstMeasure = trialDefault()
-	}
-	if l.LA1Impact == nil {
-		l.LA1Impact = trialDefault()
 	}
 	switch {
 	case l.Threads < 0:

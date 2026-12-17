@@ -28,14 +28,14 @@ func (w queueSignalWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func TestReserveWrittenBeforeLoadLockHandover(t *testing.T) {
+func TestTimestampWrittenBeforeLoadLockHandover(t *testing.T) {
 	fakeMachine(t)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	enteredHandover := make(chan struct{})
 	allowRelease := make(chan struct{})
 	gotQueue := make(chan string, 1)
-	observedReserve := make(chan bool, 1)
-	reserveAtHandover := make(chan bool, 1)
+	observedTimestamp := make(chan bool, 1)
+	timestampAtHandover := make(chan bool, 1)
 	var watching atomic.Bool
 	var handoverCalled atomic.Bool
 	var blockOnce sync.Once
@@ -62,32 +62,36 @@ func TestReserveWrittenBeforeLoadLockHandover(t *testing.T) {
 			return
 		}
 		if !handoverCalled.Load() {
-			observedReserve <- false
+			observedTimestamp <- false
+			return
+		}
+		if _, err := os.Stat(lockPath + ".last"); err != nil {
+			observedTimestamp <- false
 			return
 		}
 		files, err := filepath.Glob(admittedFilesPattern(lockPath))
 		if err != nil || len(files) == 0 {
-			observedReserve <- false
+			observedTimestamp <- false
 			return
 		}
 		data, err := os.ReadFile(files[0])
 		if err != nil {
-			observedReserve <- false
+			observedTimestamp <- false
 			return
 		}
-		var record reserveData
+		var record liveAdmission
 		err = json.Unmarshal(data, &record)
-		observedReserve <- err == nil && record.Task == "first" && record.Cores > 0
+		observedTimestamp <- err == nil && record.Task == "first" && !record.Admitted.IsZero()
 	}
 	loadLockRelease = func(lk *lock.Lock) error {
 		files, err := filepath.Glob(admittedFilesPattern(path))
 		if err != nil || len(files) == 0 {
-			reserveAtHandover <- false
+			timestampAtHandover <- false
 		} else {
 			data, readErr := os.ReadFile(files[0])
-			var record reserveData
+			var record liveAdmission
 			readErr = errors.Join(readErr, json.Unmarshal(data, &record))
-			reserveAtHandover <- readErr == nil && record.Task == "first" && record.Cores > 0
+			timestampAtHandover <- readErr == nil && record.Task == "first" && !record.Admitted.IsZero()
 		}
 		handoverCalled.Store(true)
 		return lk.Release()
@@ -160,19 +164,19 @@ func TestReserveWrittenBeforeLoadLockHandover(t *testing.T) {
 	}
 	allow()
 	select {
-	case hasReserve := <-reserveAtHandover:
-		if !hasReserve {
-			t.Error("previous reserve was not written when load.lock was handed over")
+	case hasTimestamp := <-timestampAtHandover:
+		if !hasTimestamp {
+			t.Error("previous timestamp was not written when load.lock was handed over")
 		}
 	case <-time.After(3 * time.Second):
 		t.Error("load.lock handover was not observed")
 	}
 	select {
-	case hasReserve := <-observedReserve:
-		if !hasReserve {
-			t.Error("next admission acquired load.lock before seeing the previous reserve")
+	case hasTimestamp := <-observedTimestamp:
+		if !hasTimestamp {
+			t.Error("next admission acquired load.lock before seeing the previous timestamp")
 		}
 	case <-time.After(3 * time.Second):
-		t.Error("next admission did not report its reserve at lock acquisition")
+		t.Error("next admission did not report its timestamp at lock acquisition")
 	}
 }

@@ -206,9 +206,7 @@ type Runner struct {
 	// graft exec --settle.
 	ExecSettleLock string
 	ExecSettle     time.Duration
-	// ExecCores overrides the history estimate for graft exec's reservation.
-	ExecCores float64
-	PastLoad  string
+	PastLoad       string
 	// ExecMemoryMax is graft exec --memory-max, "" for the default ceiling.
 	ExecMemoryMax  string
 	ExecMemoryHigh string
@@ -388,13 +386,9 @@ type frame struct {
 	// program is the program a graft exec runs, which tells its kind.
 	program          string
 	waitedBehind     string
-	reserveCores     float64
 	preQueueS        float64
 	preQueueSet      bool
 	preQueueSkip     string
-	reserveSince     time.Time
-	reserveEnd       func() string
-	reserveStoppedAt func() time.Time
 	releaseAdmission func() error
 	loadMachine      string
 	loadMachineSet   bool
@@ -975,7 +969,7 @@ func (r *Runner) splitGateIfUp(ctx context.Context, rh, previousRemoteHeavy *con
 }
 
 // gateBusyNow checks only machine load for a gate inside an admitted task;
-// the parent owns the queue admission and its reservation must not count.
+// the parent already owns the queue admission.
 func (r *Runner) gateBusyNow(ctx context.Context, name string, nestedAdmitted bool) (bool, error) {
 	if !nestedAdmitted {
 		return r.wouldWait(ctx, name)
@@ -3731,8 +3725,7 @@ func (r *Runner) taskStep(ctx context.Context, name string, s config.Step, t *co
 
 // enterSplit admits the steps a split gate keeps here: the first of them
 // waits for this machine, the rest run under its admission to the gate's
-// end, so that a busy machine does not queue each cheap step again. Its
-// lock on the queue goes after load.settle as any admission's.
+// end, so that a busy machine does not queue each cheap step again.
 func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh string, fallback bool) error {
 	if r.splitLeave != nil {
 		// Admitted already: a task of the gate asking for more raises the
@@ -3750,7 +3743,7 @@ func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh str
 		r.heavy--
 		r.lightRemainder = false
 	}
-	leave, err := r.enterHeavy(ctx, name+"|split", memoryMax, memoryHigh)
+	leave, err := r.enterHeavy(ctx, name, memoryMax, memoryHigh)
 	if err != nil {
 		return err
 	}
@@ -5792,31 +5785,7 @@ func taskLoad(use stats.Usage, f *frame, host string) stats.Usage {
 	return use
 }
 
-// releaseReserve gives the frame's core reserve back and records how many
-// cores it held, for how long and how it ended; a frame without a reserve
-// leaves the record as it is.
-func (r *Runner) releaseReserve(f *frame, rec *stats.Record) {
-	if f.releaseAdmission == nil || f.reserveCores == 0 {
-		return
-	}
-	if err := f.releaseAdmission(); err != nil {
-		fmt.Fprintf(r.Stderr, "graft: %s: releasing reserve: %v\n", f.task, err)
-	}
-	rec.ReserveCores = f.reserveCores
-	stoppedAt := time.Now()
-	if f.reserveStoppedAt != nil {
-		if at := f.reserveStoppedAt(); !at.IsZero() {
-			stoppedAt = at
-		}
-	}
-	rec.ReserveS = stoppedAt.Sub(f.reserveSince).Seconds()
-	if f.reserveEnd != nil {
-		rec.ReserveEnd = f.reserveEnd()
-	}
-}
-
-// end closes the frame of a task and records the task as a whole, returning
-// what it cost; the task's error itself goes back to its caller.
+// end closes the task frame and records whole-task usage.
 func (r *Runner) end(f *frame, err error) stats.Usage {
 	r.frames = r.frames[:len(r.frames)-1]
 	rec := r.recordForFrame(stats.KindTask, f)
@@ -5833,7 +5802,11 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 	if f.task == stats.GateTask {
 		rec.PreQueueSkip = f.preQueueSkip
 	}
-	r.releaseReserve(f, &rec)
+	if f.releaseAdmission != nil {
+		if releaseErr := f.releaseAdmission(); releaseErr != nil {
+			fmt.Fprintf(r.Stderr, "graft: %s: releasing admission: %v\n", f.task, releaseErr)
+		}
+	}
 	if err != nil {
 		rec.Time = time.Now()
 		rec.Project = r.project()
@@ -6292,8 +6265,8 @@ func BaseEnv() ([]string, error) {
 	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
 }
 
-// localAdmission consumes a winning reservation without rejoining the FIFO.
-// The same queue logger stays with the reservation until its release.
+// localAdmission consumes a winning admission without rejoining the FIFO.
+// The same queue logger stays with the admission until its release.
 func (r *Runner) localAdmission(ctx context.Context, name string) (loadgate.Admission, func() error, *stepLog, error) {
 	if n := len(r.frames); n > 0 && r.frames[n-1].queued != nil {
 		f := r.frames[n-1]
@@ -6321,11 +6294,7 @@ func (r *Runner) localAdmission(ctx context.Context, name string) (loadgate.Admi
 func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh string) (leave func() error, err error) {
 	release := func() error { return nil }
 	log := &stepLog{dst: r.Stderr}
-	start := func() {}
-	// The admission's reserve is held whole until the work is in its heavy
-	// scope, however long systemd takes; it starts once the work is placed.
-	// Any other way out of here, a panic anywhere after the admission too,
-	// gives the admission up.
+	// Release even if scope placement panics.
 	admittedNow, placed := false, false
 	defer func() {
 		if placed {
@@ -6338,7 +6307,7 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 			r.frames[len(r.frames)-1].releaseAdmission = nil
 		}
 	}()
-	if r.heavy == 0 && !r.LightByHistory[name] {
+	if r.heavy == 0 && (r.gateSplit || !r.LightByHistory[name]) {
 		adm, admitted, admissionLog, err := r.localAdmission(ctx, name)
 		log = admissionLog
 		if err == nil {
@@ -6355,13 +6324,6 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 			r.markLocalWinner(f)
 			f.releaseAdmission = release
 			f.rerunPriority = adm.RerunPriority
-			f.reserveCores = adm.ReserveCores
-			f.reserveSince = adm.ReserveSince
-			f.reserveEnd = adm.ReserveEnd
-			f.reserveStoppedAt = adm.ReserveStoppedAt
-		}
-		if adm.ReserveStart != nil {
-			start = adm.ReserveStart
 		}
 	} else if r.heavy > 0 {
 		// A heavy task started inside another heavy task of this graft is
@@ -6371,7 +6333,6 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 	if err := r.holdCeiling(ctx, name, memoryMax, memoryHigh); err != nil {
 		return nil, err
 	}
-	start()
 	pidsBefore := r.pidsEventsBefore(name)
 	if name == ExecTask {
 		log.hold()
@@ -6400,8 +6361,7 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 }
 
 // stepLog serializes diagnostics with writes to the same destination.
-// Queue messages are live. Once exec starts, even loadgate itself can
-// warn while dropping a reserve. Keep those diagnostics off the output
+// Queue messages are live. Once exec starts, keep diagnostics off the output
 // streams until both the admission and the command pipes are finished.
 type stepLog struct {
 	mu   sync.Mutex
@@ -6729,22 +6689,18 @@ func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.
 	if ok {
 		priority = &p
 	}
-	options := append([]loadgate.Option{loadgate.ForPlacement(placement), loadgate.HoldReserve(), loadgate.InRush(r.project(), r.rushRun())}, extra...)
+	options := append([]loadgate.Option{loadgate.ForPlacement(placement), loadgate.InRush(r.project(), r.rushRun())}, extra...)
 	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].rerun != nil {
 		options = append(options, loadgate.Rerun(r.frames[n-1].rerunPlace))
 	}
 	kind, past := r.kind(name), r.pastLoad()
 	var settle time.Duration
 	var settleLock string
-	var cores float64
-	if name == ExecTask && (r.ExecSettle > 0 && r.ExecSettleLock != "" || r.ExecCores > 0) {
-		settleLock, settle, cores = r.ExecSettleLock, r.ExecSettle, r.ExecCores
+	if name == ExecTask {
+		settleLock, settle = r.ExecSettleLock, r.ExecSettle
 	}
 	return func(ctx context.Context) (loadgate.Admission, func() error, error) {
-		if settleLock == "" && cores == 0 {
-			return loadgate.Wait(ctx, name, kind, priority, l, lockPath, log, past, options...)
-		}
-		return loadgate.WaitWithSettle(ctx, name, kind, priority, l, lockPath, settleLock, settle, cores, log, past, options...)
+		return loadgate.WaitWithSettle(ctx, name, kind, priority, l, lockPath, settleLock, settle, log, past, options...)
 	}, nil
 }
 

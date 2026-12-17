@@ -431,8 +431,8 @@ func TestReviewBlockedExecReleasesLiveRecords(t *testing.T) {
 	r.Stdout = w
 	r.stepStarted = func() {
 		reserves, admitted := m.records(t)
-		if len(reserves) == 0 || len(admitted) == 0 {
-			t.Errorf("missing records at start: %v %v", reserves, admitted)
+		if len(reserves) != 0 || len(admitted) != 1 {
+			t.Errorf("at start: reserves %v, admissions %v; want only one live admission", reserves, admitted)
 		}
 	}
 	done := make(chan error, 1)

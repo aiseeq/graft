@@ -47,7 +47,7 @@ func TestLocksShowsLegacyLoadHolderAsUnknown(t *testing.T) {
 	if err := a.Locks(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "candidate is unknown") || strings.Contains(output.String(), "machine has room") {
+	if !strings.Contains(output.String(), "profile is unknown") || strings.Contains(output.String(), "machine has room") {
 		t.Fatalf("graft locks output = %q, want unknown candidate for legacy holder", output.String())
 	}
 }
@@ -88,7 +88,7 @@ func TestLocksReportsLoadMeasureErrorAndContinues(t *testing.T) {
 		t.Fatalf("Locks returned an error: %v\n%s", err, output.String())
 	}
 	for _, want := range []string{
-		"graft: the load queue head candidate is unknown",
+		"graft: the load queue head profile is unknown",
 		"lock load held by load head",
 		"lock load.settle held by settler",
 	} {
@@ -123,9 +123,9 @@ func TestLocksShowsAQueueHeadThatGaveTheLockUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ticket.Leave()
-	candidate := 2.5
-	since := time.Now().Add(-time.Minute)
-	if err := ticket.SetQueueState(context.Background(), lock.QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve", ReasonText: "candidate 2.5 does not fit without live reserves", ExitHatchSince: &since}); err != nil {
+	runnable := 2.5
+	since := 4.0
+	if err := ticket.SetQueueState(context.Background(), lock.QueueState{Profile: "projectA:exec", Runnable: &runnable, Reason: "settle", ReasonText: "waiting for interval", SinceLastS: &since, LA1: new(8.0), WaitedS: 3}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -137,10 +137,10 @@ func TestLocksShowsAQueueHeadThatGaveTheLockUp(t *testing.T) {
 	for _, want := range []string{
 		"lock load free, queue head graft exec (starting a heavy task), pid ",
 		"(1 queued)",
-		"candidate 2.50 cores",
-		"waits for reserve",
-		"candidate 2.5 does not fit without live reserves",
-		"exit hatch in 2m",
+		"runnable 2.50",
+		"waits for settle",
+		"waiting for interval",
+		"4.00s since last admission", "LA1 8.00", "waited 3.00s",
 	} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("graft locks output = %q, want %q", output.String(), want)
@@ -152,11 +152,11 @@ func TestLocksShowsAQueueHeadThatGaveTheLockUp(t *testing.T) {
 }
 
 func TestLocksHeadWithoutMetadataIsUnknownAndFreshHeadKeepsSettlingText(t *testing.T) {
-	if got := loadQueueStateLine(nil); !strings.Contains(got, "candidate is unknown") || strings.Contains(got, "machine has room") {
+	if got := loadQueueStateLine(nil); !strings.Contains(got, "profile is unknown") || strings.Contains(got, "machine has room") {
 		t.Fatalf("legacy head line = %q", got)
 	}
-	candidate := 1.0
-	if got := loadQueueStateLine(&lock.QueueState{Profile: "projectA:exec", Candidate: &candidate}); !strings.Contains(got, "starting or settling") {
+	runnable := 1.0
+	if got := loadQueueStateLine(&lock.QueueState{Profile: "projectA:exec", Runnable: &runnable}); !strings.Contains(got, "starting or settling") {
 		t.Fatalf("fresh head line = %q", got)
 	}
 }
@@ -168,12 +168,12 @@ func TestLoadQueueHeadReportsUnreadableState(t *testing.T) {
 	}
 }
 
-func TestLoadQueueStateShowsDistinctReserveExplanations(t *testing.T) {
-	candidate := 2.5
-	first := loadQueueStateLine(&lock.QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve", ReasonText: "candidate 2.5 does not fit without reserves"})
-	second := loadQueueStateLine(&lock.QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve", ReasonText: "runnable 10 plus 1.0 of live reserves reaches 11"})
-	if !strings.Contains(first, "candidate 2.5 does not fit without reserves") || !strings.Contains(second, "runnable 10 plus 1.0 of live reserves reaches 11") || first == second {
-		t.Fatalf("reserve explanations collapsed: first=%q second=%q", first, second)
+func TestLoadQueueStateShowsDistinctLoadExplanations(t *testing.T) {
+	runnable := 2.5
+	first := loadQueueStateLine(&lock.QueueState{Profile: "projectA:exec", Runnable: &runnable, Reason: "load", ReasonText: "load average 1m is unknown"})
+	second := loadQueueStateLine(&lock.QueueState{Profile: "projectA:exec", Runnable: &runnable, Reason: "load", ReasonText: "runnable 2.5 is at or above 2"})
+	if !strings.Contains(first, "load average 1m is unknown") || !strings.Contains(second, "runnable 2.5 is at or above 2") || first == second {
+		t.Fatalf("load explanations collapsed: first=%q second=%q", first, second)
 	}
 }
 
@@ -190,11 +190,11 @@ func TestLoadQueueHeadLineUsesStateFromTheNamedTicket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer second.Leave()
-	candidate := 1.5
-	if err := first.SetQueueState(ctx, lock.QueueState{Profile: "projectA:first", Candidate: &candidate, Reason: "reserve", ReasonText: "first ticket reason"}); err != nil {
+	runnable := 1.5
+	if err := first.SetQueueState(ctx, lock.QueueState{Profile: "projectA:first", Runnable: &runnable, Reason: "load", ReasonText: "first ticket reason"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := second.SetQueueState(ctx, lock.QueueState{Profile: "projectA:second", Candidate: &candidate, Reason: "load", ReasonText: "second ticket reason"}); err != nil {
+	if err := second.SetQueueState(ctx, lock.QueueState{Profile: "projectA:second", Runnable: &runnable, Reason: "load", ReasonText: "second ticket reason"}); err != nil {
 		t.Fatal(err)
 	}
 	items, err := lock.QueueDetails(ctx, path)

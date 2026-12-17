@@ -154,7 +154,7 @@ func TestPollTwoSecondsKeepsFiveSecondIOWithoutDiskSource(t *testing.T) {
 		l.Poll = poll
 		m := newMachine(l, io.Discard, "poll-floor", "projectA:poll-floor")
 		lockPath := filepath.Join(t.TempDir(), "load.lock")
-		b, err := m.measureOrReserve(context.Background(), true, lockPath)
+		b, err := m.measure(context.Background(), true, lockPath)
 		if err != nil || b.why == "" {
 			t.Fatalf("initial measure = %+v, %v; want busy", b, err)
 		}
@@ -164,14 +164,14 @@ func TestPollTwoSecondsKeepsFiveSecondIOWithoutDiskSource(t *testing.T) {
 	t.Run("source unavailable", func(t *testing.T) {
 		setFloor(t)
 		m, b, lockPath := busyMachine(t, floor/3, true)
-		pause := m.reserveWaitPause(context.Background(), b)
+		pause := m.waitPause(context.Background(), b)
 		if pause != floor {
 			t.Errorf("pause = %s; want the floor %s", pause, floor)
 		}
 		if err := m.pause(context.Background(), pause); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := m.measureOrReserve(context.Background(), false, lockPath); err != nil {
+		if _, err := m.measure(context.Background(), false, lockPath); err != nil {
 			t.Fatal(err)
 		}
 		if got := m.lastView.Load.IOWindow; got < floor {
@@ -182,7 +182,7 @@ func TestPollTwoSecondsKeepsFiveSecondIOWithoutDiskSource(t *testing.T) {
 	t.Run("source unavailable, poll above the floor", func(t *testing.T) {
 		setFloor(t)
 		m, b, _ := busyMachine(t, 2*floor, true)
-		pause := m.reserveWaitPause(context.Background(), b)
+		pause := m.waitPause(context.Background(), b)
 		if pause != 2*floor {
 			t.Errorf("pause = %s; want the poll %s", pause, 2*floor)
 		}
@@ -191,7 +191,7 @@ func TestPollTwoSecondsKeepsFiveSecondIOWithoutDiskSource(t *testing.T) {
 	t.Run("source available", func(t *testing.T) {
 		setFloor(t)
 		m, b, _ := busyMachine(t, floor/3, false)
-		pause := m.reserveWaitPause(context.Background(), b)
+		pause := m.waitPause(context.Background(), b)
 		if pause != floor/3 {
 			t.Errorf("pause = %s; want the poll %s", pause, floor/3)
 		}

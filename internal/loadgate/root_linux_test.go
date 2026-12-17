@@ -35,7 +35,7 @@ func TestRushAdmissionPublishesRoot(t *testing.T) {
 	dir := newProject(t, "projectB")
 	run := NewProcessRushRun(dir, false, true, io.Discard)
 	path := filepath.Join(t.TempDir(), "load.lock")
-	out := receiveOutcome(t, startIn(t.Context(), dir, "build", path, "", "", 1, io.Discard, InRush(dir, run)), 5*time.Second, "admission")
+	out := receiveOutcome(t, startIn(t.Context(), dir, "build", path, "", "", io.Discard, InRush(dir, run)), 5*time.Second, "admission")
 	releaseOutcome(t, out)
 	if out.err != nil {
 		t.Fatal(out.err)

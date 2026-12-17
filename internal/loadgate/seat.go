@@ -252,7 +252,7 @@ func (s *seat) awaitSettleTurn(ctx context.Context, r *resumed) error {
 // seat's tickets head their queues, and leaves both queues in that one
 // decision. False, with the tickets kept, means a priority ticket joined
 // ahead: it goes first. A ticket that joins after this decision finds the
-// reserve written when it takes the lock, and a settle ticket the settling
+// admission time when it takes the lock, and a settle ticket the settling
 // period it waits for.
 func (s *seat) admitHere(ctx context.Context) (bool, error) {
 	if s.loadTicket == nil {
@@ -438,9 +438,6 @@ func (m *machine) countResume(p *Priority, mark *time.Time, from time.Time, why 
 		}
 		return err
 	}
-	// A seat can miss reserve and load readings while it waits to rejoin
-	// either FIFO queue, so an exit-hatch streak cannot span this interval.
-	m.resetExitHatchSeriesWith("handover", m.inPriority(p), now.Sub(m.exitHatchLast))
 	if why != "" {
 		m.addWait(why, *mark, from)
 	}

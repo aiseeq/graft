@@ -107,7 +107,7 @@ func (c *workerControl) decide(ctx context.Context, socket *os.File) {
 }
 
 // If local admission has completed by the time we handle READY, its
-// reservation wins even when select could have picked either channel.
+// admission wins even when select could have picked either channel.
 func choosePC(ctx context.Context, ready <-chan bool, local <-chan struct{}) bool {
 	select {
 	case <-ctx.Done():
@@ -125,7 +125,7 @@ func choosePC(ctx context.Context, ready <-chan bool, local <-chan struct{}) boo
 }
 
 // localQueue owns one FIFO position across attempts. Only one local wait
-// may be active. A local winner holds its reservation through CANCEL.
+// may be active. A local winner holds its admission through CANCEL.
 type localQueue struct {
 	wait       func(context.Context) (loadgate.Admission, func() error, error)
 	cancel     context.CancelFunc
@@ -209,13 +209,10 @@ func (r *Runner) runQueued(ctx context.Context, cmd *exec.Cmd, prior []frameResu
 		return cmd, errors.Join(err, ctx.Err())
 	}
 	name := top.task
-	if r.gateSplit {
-		name += "|split"
-	}
 	// A light split remainder holds a ceiling but no heavy admission.
 	// enterSplit drops it only if this fallback actually runs here.
 	nested := r.heavy > 0 && !(r.gateSplit && r.lightRemainder && r.heavy == 1)
-	if !c.retryable(r.remoteStatuses[cmd]) || top.remoteStarted || r.retryingHostGit || nested || os.Getenv(AdmittedEnv) != "" || r.LightByHistory[name] {
+	if !c.retryable(r.remoteStatuses[cmd]) || top.remoteStarted || r.retryingHostGit || nested || os.Getenv(AdmittedEnv) != "" || !r.gateSplit && r.LightByHistory[name] {
 		return cmd, err
 	}
 	reason := r.remoteBrokenReason
@@ -311,7 +308,7 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		result := r.remoteStatuses[cmd]
 		r.remoteBrokenReason = ""
 		// Only a failure before Start succeeded is safe to retry without
-		// a status. Keep the existing reservation or pending FIFO ticket.
+		// a status. Keep the existing admission or pending FIFO ticket.
 		if err != nil && cmd.Process == nil {
 			if ctx.Err() != nil {
 				return cmd, ctx.Err()

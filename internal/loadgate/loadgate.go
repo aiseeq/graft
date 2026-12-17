@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/aiseeq/akit/pressure"
@@ -57,9 +56,8 @@ const (
 	WhyIO        = "io"
 	WhyWriteback = "writeback"
 	WhySwap      = "swap"
-	// WhyReserve is waiting for live expected-core reservations, and for the
-	// admitted tasks the load average does not show yet.
-	WhyReserve = "reserve"
+	// WhySettle is the minimum gap between admissions on this machine.
+	WhySettle = "settle"
 	// WhyQuiet is the wait for the quiet mode akit's busy --quiet-until
 	// sets to end.
 	WhyQuiet = "quiet"
@@ -78,20 +76,9 @@ type Admission struct {
 	Waits     Waits
 	WaitSpans []stats.WaitSpan
 	// QueueAt is the first instant the admission joined the load queue, if it did.
-	QueueAt          time.Time
-	WaitedBehind     string
-	ReserveCores     float64
-	ReserveSince     time.Time
-	ReserveEnd       func() string
-	ReserveStoppedAt func() time.Time
-	// ReserveStart starts the reserve of an admission made with HoldReserve
-	// when the task starts its work (in its heavy scope). Until then the
-	// reserve is held whole from its creation: it neither ends at its cap
-	// nor by the CPU the process uses, and its admitted cores count in full
-	// as load the load average does not show. Older grafts do not know the
-	// mark and let these cores decay with the age of the record. It does
-	// nothing to a reserve not held; nil without a reserve.
-	ReserveStart func()
+	QueueAt      time.Time
+	WaitedBehind string
+	AdmittedAt   time.Time
 }
 
 // Waited reports whether admission waited for a busy machine or another
@@ -108,46 +95,6 @@ func (a Admission) Waited() bool {
 	return false
 }
 
-type reserveData struct {
-	Cores         float64 `json:"cores"`
-	AdmissionID   string  `json:"admission_id,omitempty"`
-	Rate          float64 `json:"rate"`
-	EMA           float64 `json:"ema"`
-	At            string  `json:"at,omitempty"`
-	CPUError      string  `json:"cpu_error,omitempty"`
-	ObservedCores float64 `json:"observed_cores,omitempty"`
-	ObservedAt    string  `json:"observed_at,omitempty"`
-	Admitted      string  `json:"admitted"`
-	Task          string  `json:"task"`
-	Priority      bool    `json:"priority,omitempty"`
-	Rerun         bool    `json:"rerun,omitempty"`
-	PastLoad      string  `json:"past_load,omitempty"`
-	// Waiting marks the record of a task that has not started its work
-	// (Admission.ReserveStart): its cores count in full, not decayed by age.
-	// The record is written once: a graft that does not know Waiting decays
-	// it by its age like any admission, an accepted limit.
-	Waiting bool `json:"waiting,omitempty"`
-}
-
-type admissionIdentity struct {
-	rerun    bool
-	priority bool
-	pastLoad string
-	// admitted groups measurements for this admission before resume.
-	admitted string
-	// id ties the records together across resume, when admitted changes.
-	id string
-}
-
-var reservePollInterval = 250 * time.Millisecond
-var reserveWindow = 2 * time.Second
-var reserveCPUReader = treeCPU
-var reservePollNow = time.Now
-
-// reserveAgeNow is overridden by tests to hold the admitted-core forecast at
-// a fixed age; production uses the wall clock.
-var reserveAgeNow = time.Now
-var admittedRecordStat = os.Stat
 var pressureMeterFactory = func(root string) machineMeter { return pressure.NewMeter(root) }
 var loadLockAcquired = func(string) {}
 var loadLockBeforeRelease = func() {}
@@ -156,12 +103,6 @@ var loadLockRelease = func(lk *lock.Lock) error { return lk.Release() }
 // queueJoining runs as a task joins the settle or load queue at path, after
 // the check for what is ahead.
 var queueJoining = func(string) {}
-
-func reserveEstimateChanged(old, next float64) bool {
-	delta := math.Abs(next - old)
-	scale := max(math.Abs(old), math.Abs(next))
-	return delta >= 0.5 || scale > 0 && delta/scale >= 0.25
-}
 
 // Total is the whole wait.
 func (w Waits) Total() time.Duration {
@@ -533,12 +474,12 @@ func lockBudgetWithTryFor(ctx context.Context, fl *flock.Flock, wait time.Durati
 
 // Wait admits a heavy task and returns how long it waited and why, and the
 // release the task calls when it ends. Tasks queue under lockPath while
-// measuring the machine and writing their live expected-core reservation.
+// measuring the machine and publishing the time of admission.
 // A priority task uses the same FIFO queue and spends its shared wait budget.
 //
 // kind is the task's kind as the stats profile names it.
 func Wait(ctx context.Context, name, kind string, p *Priority, l userconfig.MachineLoad, lockPath string, log io.Writer, pastLoad string, opts ...Option) (Admission, func() error, error) {
-	return WaitWithSettle(ctx, name, kind, p, l, lockPath, "", 0, 0, log, pastLoad, opts...)
+	return WaitWithSettle(ctx, name, kind, p, l, lockPath, "", 0, log, pastLoad, opts...)
 }
 
 // Option changes how Wait admits a task.
@@ -548,11 +489,6 @@ type Option func(*machine)
 func ForPlacement(p stats.Placement) Option {
 	return func(m *machine) { m.placement = p }
 }
-
-// HoldReserve makes the admission's reserve start held, for a task that has a
-// step to take before its work starts (the move into its heavy scope):
-// Admission.ReserveStart starts it then.
-func HoldReserve() Option { return func(m *machine) { m.holdReserve = true } }
 
 // DeferVerdict ties successive waits for the same step to one FIFO place
 // and one final verdict. Reuse the option only after the previous wait and
@@ -564,23 +500,21 @@ func DeferVerdict() Option {
 
 // WaitWithSettle admits a heavy task and, when settleLockPath is set,
 // serializes tasks that requested their own settling period on that lock.
-// The ordinary queue writes a live reservation before releasing its lock:
-// cores when positive, else the profile's estimate.
-func WaitWithSettle(ctx context.Context, name, kind string, p *Priority, l userconfig.MachineLoad, lockPath, settleLockPath string, settleDuration time.Duration, cores float64, log io.Writer, pastLoad string, opts ...Option) (admission Admission, release func() error, retErr error) {
+func WaitWithSettle(ctx context.Context, name, kind string, p *Priority, l userconfig.MachineLoad, lockPath, settleLockPath string, settleDuration time.Duration, log io.Writer, pastLoad string, opts ...Option) (admission Admission, release func() error, retErr error) {
 	m := newMachine(l, log, name, kind)
 	for _, opt := range opts {
 		opt(m)
 	}
-	return waitWithMachine(ctx, name, kind, p, l, lockPath, settleLockPath, settleDuration, cores, log, pastLoad, m)
+	return waitWithMachine(ctx, p, lockPath, settleLockPath, settleDuration, log, pastLoad, m)
 }
 
 // waitWithMachine admits a task using m. Keeping machine construction outside
 // this function lets tests supply a deterministic clock and sleep.
-func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l userconfig.MachineLoad, lockPath, settleLockPath string, settleDuration time.Duration, cores float64, log io.Writer, pastLoad string, m *machine) (admission Admission, release func() error, retErr error) {
+func waitWithMachine(ctx context.Context, p *Priority, lockPath, settleLockPath string, settleDuration time.Duration, log io.Writer, pastLoad string, m *machine) (admission Admission, release func() error, retErr error) {
 	if pastLoad != "" {
 		m.pastLoad = pastLoad
 		if p == nil {
-			p = &Priority{For: "graft " + name, Unlimited: true}
+			p = &Priority{For: "graft " + m.name, Unlimited: true}
 		}
 	}
 	m.rushState = m.rush.fresh()
@@ -596,7 +530,7 @@ func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l user
 		}
 	}()
 	wait := func(ctx context.Context, priority *Priority) (Admission, func() error, error) {
-		return m.waitForSeat(ctx, priority, kind, l, lockPath, settleLockPath, settleDuration, cores, log)
+		return m.waitForSeat(ctx, priority, lockPath, settleLockPath, settleDuration, log)
 	}
 	if m.rerun && pastLoad == "" {
 		return m.waitRerun(ctx, p, wait)
@@ -604,7 +538,7 @@ func waitWithMachine(ctx context.Context, name, kind string, p *Priority, l user
 	return wait(ctx, p)
 }
 
-func (m *machine) waitForSeat(ctx context.Context, p *Priority, kind string, l userconfig.MachineLoad, lockPath, settleLockPath string, settleDuration time.Duration, cores float64, log io.Writer) (Admission, func() error, error) {
+func (m *machine) waitForSeat(ctx context.Context, p *Priority, lockPath, settleLockPath string, settleDuration time.Duration, log io.Writer) (Admission, func() error, error) {
 	holder := "graft " + m.name + " (starting a heavy task)"
 	if m.rerun {
 		holder = "graft " + m.name + " (rerun)"
@@ -628,7 +562,7 @@ func (m *machine) waitForSeat(ctx context.Context, p *Priority, kind string, l u
 	if p != nil && behind != "" {
 		m.spendWait(ctx, p, start, time.Now())
 	}
-	return waitQueued(ctx, m, p, kind, l, s, cores, settleDuration, start, behind, log)
+	return waitQueued(ctx, m, p, s, settleDuration, start, behind, log)
 }
 
 // guardWait bounds how long a priority task waits for the guard of a queue
@@ -771,45 +705,27 @@ func queuedFailure(ctx context.Context, m *machine, p *Priority, behind string, 
 	return adm, released, errors.Join(err, closeErr)
 }
 
-func reserveQueued(ctx context.Context, m *machine, p *Priority, kind string, l userconfig.MachineLoad, s *seat, cores float64, behind string, log io.Writer) (Admission, func() error, error) {
-	cores, err := m.setTrialCandidate(kind, cores, l)
-	if err != nil {
-		return Admission{}, nil, err
-	}
+func admitQueued(ctx context.Context, m *machine, p *Priority, s *seat, behind string) (Admission, func() error, error) {
 	m.seat = s
 	if s.loadTicket != nil {
 		if err := s.loadTicket.SetQueueState(ctx, m.queueState("")); err != nil && queueStateWriteWarning.CompareAndSwap(false, true) {
 			fmt.Fprintf(os.Stderr, "graft: load queue state not recorded: %v\n", err)
 		}
 	}
-	err = m.admitWithReserves(ctx, p, s.loadPath)
+	err := m.admit(ctx, p, s.loadPath)
 	m.seat = nil
 	if err != nil {
 		return Admission{}, nil, err
 	}
-	res, err := startAdmission(s.loadPath, m.name, cores, l.Settle, log, m.holdReserve, admissionIdentity{priority: m.inPriority(p), pastLoad: m.pastLoad, rerun: m.rerun})
+	adm := m.behind(behind)
+	adm.AdmittedAt = m.now()
+	m.admissionPriority = m.inPriority(p)
+	release, err := m.publishAdmission(s.loadPath, adm.AdmittedAt)
 	if err != nil {
 		return Admission{}, nil, err
 	}
-	adm := m.behind(behind)
-	adm.ReserveCores, adm.ReserveSince, adm.ReserveEnd, adm.ReserveStoppedAt = cores, res.since, res.end, res.stoppedAt
-	adm.ReserveStart = res.start
-	return adm, res.release, nil
-}
-
-// setTrialCandidate reads both candidates and the class's active duration
-// once and keeps them on the machine: the decision, its LA1 term and the
-// admission record all use this one snapshot.
-func (m *machine) setTrialCandidate(kind string, explicitCores float64, l userconfig.MachineLoad) (float64, error) {
-	tc, err := readTrialCandidates(kind, explicitCores)
-	if err != nil {
-		return 0, err
-	}
-	candidate := tc.selected(explicitCores, l)
-	m.candidate, m.candidateKnown = candidate, true
-	m.trial, m.trialKnown = tc, true
-	afterCandidateSnapshot()
-	return candidate, nil
+	loadLockBeforeRelease()
+	return adm, release, nil
 }
 
 // acquireLoadQueue queues for the load lock and takes it; the seat keeps the
@@ -869,7 +785,7 @@ func (m *machine) loadQueueResult(start time.Time, behind string, w lock.FIFOWai
 	return behind, queueWaited
 }
 
-func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l userconfig.MachineLoad, s *seat, cores float64, settleDuration time.Duration, start time.Time, behind string, log io.Writer) (Admission, func() error, error) {
+func waitQueued(ctx context.Context, m *machine, p *Priority, s *seat, settleDuration time.Duration, start time.Time, behind string, log io.Writer) (Admission, func() error, error) {
 	behind, queueWaited, err := acquireLoadQueue(ctx, m, p, s, start, behind, log)
 	if err != nil {
 		return queuedFailure(ctx, m, p, behind, err, s)
@@ -879,7 +795,7 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 		// never waited for with the load lock held.
 		m.owe(start, time.Now())
 	}
-	adm, releaseFn, err := reserveQueued(ctx, m, p, kind, l, s, cores, behind, log)
+	adm, releaseFn, err := admitQueued(ctx, m, p, s, behind)
 	if err != nil {
 		return queuedFailure(ctx, m, p, behind, err, s)
 	}
@@ -923,15 +839,14 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, kind string, l use
 	return adm, releaseFn, nil
 }
 
-// admitWithReserves waits for the machine to be calm and to have room beside
-// the reserves at lockPath and the admitted tasks the load average does not
-// show yet; a priority task spends its budget as it waits, and waits on past
-// it. The time between two readings goes to what the first of
+// admit waits for the machine and the minimum interval between admissions.
+// A priority task spends its budget as it waits and waits on past it.
+// The time between two readings goes to what the first of
 // them found busy, the first reading's own to what it found. With a seat,
 // the task gives its queue locks up for each pause and takes them back before
 // the next reading, and is admitted only while its tickets head their queues:
 // a priority ticket that joined ahead of it goes first.
-func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath string) error {
+func (m *machine) admit(ctx context.Context, p *Priority, lockPath string) error {
 	m.admissionPriority = m.inPriority(p)
 	start, mark := m.now(), m.now()
 	spent := start
@@ -943,7 +858,7 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 		return err
 	}
 	for {
-		b, err := m.measureOrReserve(ctx, !waited, lockPath)
+		b, err := m.measure(ctx, !waited, lockPath)
 		now := m.now()
 		if why == "" {
 			why = b.why
@@ -973,11 +888,11 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 				continue
 			}
 			if waited {
-				fmt.Fprintf(m.log, "graft: %s: runnable %.0f, starting after %s\n", m.name, m.runnable, m.now().Sub(start).Round(time.Second))
+				fmt.Fprintf(m.log, "graft: %s: runnable %g, starting after %s\n", m.name, m.runnable, m.now().Sub(start).Round(time.Second))
 			}
 			return nil
 		}
-		// The measure or the reserves beside it: either keeps the task waiting.
+
 		m.recordWait(ctx, b, m.inPriority(p))
 		m.lastWaitText = b.text
 		waited = true
@@ -1000,14 +915,14 @@ func (m *machine) admitWithReserves(ctx context.Context, p *Priority, lockPath s
 // given up for the pause and taken back after it. The wait owed to a
 // priority task's budget is counted once the locks are given up.
 func (m *machine) pauseInQueue(ctx context.Context, b busyness, p *Priority, mark *time.Time, why string) error {
-	pause := m.reserveWaitPause(ctx, b)
+	pause := m.waitPause(ctx, b)
 	if m.seat != nil {
 		if err := m.seat.yield(); err != nil {
 			return err
 		}
 	}
 	m.payOwedWarned(ctx, p, true)
-	if err := m.pause(ctx, pause); err != nil {
+	if err := m.pauseAndSample(ctx, pause); err != nil {
 		if why != "" {
 			m.addWait(why, *mark, m.now())
 		}
@@ -1049,38 +964,36 @@ func (m *machine) yieldToPriority(ctx context.Context, p *Priority, mark *time.T
 	return true, m.resumeSeat(ctx, p, mark, "")
 }
 
-func (m *machine) measureOrReserve(ctx context.Context, fresh bool, lockPath string) (busyness, error) {
+func (m *machine) measure(ctx context.Context, fresh bool, lockPath string) (busyness, error) {
 	// A poll that ends before busy records no decision of an earlier one.
 	m.decision = admissionDecision{}
-	if err := m.readRushState(ctx); err != nil {
-		return busyness{}, err
-	}
+	m.readRushState(ctx)
 	b, err := m.busy(ctx, fresh)
 	if err != nil {
 		return m.finishSkippedLoadAvg(b, err)
 	}
-	if m.rushPass {
-		return m.finishSkippedLoadAvg(b, nil)
-	}
-	if m.passesCPU() {
-		return m.finishSkippedLoadAvg(b, nil)
-	}
-	reserve, err := m.reservesBusy(lockPath)
-	if err != nil {
-		return m.finishSkippedLoadAvg(b, err)
-	}
-	if b.why != "" {
-		if (b.why == WhyLoad || b.why == WhyReserve) && !m.admissionPriority {
-			b, err = m.namePriorityWait(lockPath, b)
-			return m.finishSkippedLoadAvg(b, err)
+	return m.checkAdmission(lockPath, b)
+}
+
+// checkAdmission is shared by the queue head and the placement probe.
+// Only the queue head can publish a new timestamp, under the load lock.
+func (m *machine) checkAdmission(lockPath string, b busyness) (busyness, error) {
+	var err error
+	if lockPath != "" {
+		b, err = m.checkInterval(lockPath, b)
+		if err == nil && b.why == "" && !m.passesCPU() && m.runnableLimit > 0 {
+			switch {
+			case !m.runnableKnown:
+				b = busyness{why: WhyLoad, text: "runnable is unknown", key: reasonRunnableUnknown}
+			case !m.avg1Known:
+				b = busyness{why: WhyLoad, text: "load average 1m is unknown", key: reasonLA1Unknown}
+			}
 		}
-		return m.finishSkippedLoadAvg(b, nil)
+		if err == nil && !m.admissionPriority && (b.why == WhyLoad || b.why == WhySettle) {
+			b, err = m.namePriorityWait(lockPath, b)
+		}
 	}
-	if reserve.why == WhyReserve && !m.admissionPriority {
-		reserve, err = m.namePriorityWait(lockPath, reserve)
-		return m.finishSkippedLoadAvg(reserve, err)
-	}
-	return m.finishSkippedLoadAvg(reserve, nil)
+	return m.finishSkippedLoadAvg(b, err)
 }
 
 func (m *machine) finishSkippedLoadAvg(b busyness, err error) (busyness, error) {
@@ -1092,7 +1005,7 @@ func (m *machine) finishSkippedLoadAvg(b busyness, err error) (busyness, error) 
 }
 
 // namePriorityWait adds the live priority admissions behind an ordinary
-// candidate's load or reserve wait.
+// task's load or interval wait.
 func (m *machine) namePriorityWait(lockPath string, b busyness) (busyness, error) {
 	names, err := priorityAdmissionNames(lockPath)
 	if err != nil || len(names) == 0 {
@@ -1115,54 +1028,13 @@ func priorityAdmissionNames(lockPath string) ([]string, error) {
 		}
 		byPastLoad[pastLoad][task]++
 	}
-	files, err := lock.LiveDataRaw(filepath.Dir(lockPath), admittedPattern(lockPath))
+	active, err := liveAdmissions(lockPath)
 	if err != nil {
 		return nil, err
 	}
-	byAdmission, err := admittedEstimates(files)
-	if err != nil {
-		return nil, err
-	}
-	type admissionKey struct {
-		task     string
-		admitted string
-	}
-	seenAdmissions := make(map[admissionKey]struct{}, len(byAdmission))
-	// A resume writes the new admitted record before it removes the old one,
-	// both under one admission id: that admission is named once.
-	for key := range byAdmission {
-		if !byAdmission[key].priority {
-			continue
-		}
-		seen := admissionKey{task: byAdmission[key].task, admitted: key}
-		if id := byAdmission[key].admissionID; id != "" {
-			seen = admissionKey{admitted: id}
-		}
-		if _, ok := seenAdmissions[seen]; ok {
-			continue
-		}
-		seenAdmissions[seen] = struct{}{}
-		add(byAdmission[key].task, byAdmission[key].pastLoad)
-	}
-	reserveFiles, err := lock.LiveData(filepath.Dir(lockPath), filepath.Base(lockPath)+".*.reserve")
-	if err != nil {
-		return nil, err
-	}
-	for _, file := range reserveFiles {
-		var d reserveData
-		if err := json.Unmarshal(file.Data, &d); err != nil {
-			return nil, fmt.Errorf("decoding live reserve %s: %w", file.Path, err)
-		}
-		if d.Priority {
-			key := admissionKey{task: d.Task, admitted: d.Admitted}
-			if d.AdmissionID != "" {
-				key = admissionKey{admitted: d.AdmissionID}
-			}
-			if _, ok := seenAdmissions[key]; ok {
-				continue
-			}
-			seenAdmissions[key] = struct{}{}
-			add(d.Task, d.PastLoad)
+	for _, a := range active {
+		if a.Priority {
+			add(a.Task, a.PastLoad)
 		}
 	}
 	pastLoads := slices.Sorted(maps.Keys(byPastLoad))
@@ -1415,8 +1287,9 @@ func (m *machine) noteQueueHolder(path string) bool {
 }
 
 func (m *machine) refreshPriorityNow(ctx context.Context) error {
-	lastView, haveView, decision, exitHatch := m.lastView, m.haveView, m.decision, m.exitHatch
-	runnable, runnableLimit, avg1, avg1Known := m.runnable, m.runnableLimit, m.avg1, m.avg1Known
+	lastView, haveView, decision := m.lastView, m.haveView, m.decision
+	samples := m.samples
+	runnable, runnableLimit, avg1, avg1Known, runnableKnown := m.runnable, m.runnableLimit, m.avg1, m.avg1Known, m.runnableKnown
 	b, err := m.busy(ctx, true)
 	_, err = m.finishSkippedLoadAvg(b, err)
 	if m.avg1Known {
@@ -1424,17 +1297,18 @@ func (m *machine) refreshPriorityNow(ctx context.Context) error {
 	} else {
 		m.priorityNow = fmt.Sprintf("now: load average 1m unknown, runnable %.0f, limit %.0f", m.runnable, m.runnableLimit)
 	}
-	m.lastView, m.haveView, m.decision, m.exitHatch = lastView, haveView, decision, exitHatch
-	m.runnable, m.runnableLimit, m.avg1, m.avg1Known = runnable, runnableLimit, avg1, avg1Known
+	m.lastView, m.haveView, m.decision = lastView, haveView, decision
+	m.samples = samples
+	m.runnable, m.runnableLimit, m.avg1, m.avg1Known, m.runnableKnown = runnable, runnableLimit, avg1, avg1Known, runnableKnown
 	return err
 }
 
-// reserveWaitPause is the pause after the busy reading b: a poll, whatever
+// waitPause is the pause after the busy reading b: a poll, whatever
 // is left of a priority task's budget.
-func (m *machine) reserveWaitPause(ctx context.Context, b busyness) time.Duration {
+func (m *machine) waitPause(ctx context.Context, b busyness) time.Duration {
 	pause := m.pollInterval()
 	if !b.retryAt.IsZero() {
-		pause = min(pause, max(time.Until(b.retryAt), 0))
+		pause = min(pause, max(b.retryAt.Sub(m.now()), 0))
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		pause = min(pause, max(time.Until(deadline), 0))
@@ -1446,979 +1320,6 @@ func (m *machine) pause(ctx context.Context, d time.Duration) error {
 	return m.sleep(ctx, d)
 }
 
-// reservesBusy is why the machine m measured last has no room for the
-// candidate beside live reserves and the admitted tasks its load average does
-// not show yet, empty when it has. The candidate's expected cores are included
-// before its reservation is written under the queue lock. Without a runnable limit (no
-// /proc/stat to count the threads from, as on Windows, and no runnable in
-// pressure.yaml, a measure busy skips and tells) there is nothing to reach.
-func (m *machine) reservesBusy(lockPath string) (busyness, error) {
-	m.exitHatch = false
-	if m.runnableLimit <= 0 {
-		m.resetExitHatchSeries("runnable_limit_unknown")
-		return busyness{}, nil
-	}
-	sum, unseen, task, retryAt, err := reserveCounts(lockPath, m)
-	if err != nil {
-		return busyness{}, err
-	}
-	candidateCapped := capCandidate(m.candidate, m.runnableLimit)
-	m.decision.Unseen, m.decision.LiveReserve = new(unseen), new(sum)
-	m.decision.CandidateCapped = new(candidateCapped)
-	if task != "" {
-		if !m.l.NoFirstMeasureOn() {
-			m.resetExitHatchSeries("unmeasured_reserve")
-			return waitsForMeasure(task, retryAt), nil
-		}
-	}
-	if sum == 0 {
-		return m.exitHatchBusy(candidateCapped, unseen), nil
-	}
-	m.resetExitHatchSeries("live_reserve")
-	return m.reserveForecastBusy(sum, unseen, candidateCapped), nil
-}
-
-func reserveCounts(lockPath string, m *machine) (float64, float64, string, time.Time, error) {
-	sum, err := liveReserveCores(lockPath)
-	if err != nil {
-		return 0, 0, "", time.Time{}, err
-	}
-	unseen, err := unseenAdmittedCores(lockPath, m.unseenShare())
-	if err != nil {
-		return 0, 0, "", time.Time{}, err
-	}
-	task, retryAt, pending, err := firstUnmeasuredNow(lockPath)
-	if err != nil {
-		return 0, 0, "", time.Time{}, err
-	}
-	if pending {
-		return sum, unseen, task, retryAt, nil
-	}
-	return sum, unseen, "", time.Time{}, nil
-}
-
-func firstUnmeasuredNow(lockPath string) (task string, retryAt time.Time, pending bool, err error) {
-	return firstUnmeasuredAdmission(lockPath, reservePollNow(), reserveWindow+reservePollInterval)
-}
-
-func waitsForMeasure(task string, retryAt time.Time) busyness {
-	return busyness{why: WhyReserve, text: fmt.Sprintf("waiting for the first CPU measure of %s", task), key: reasonFirstMeasure + ":" + task, retryAt: retryAt}
-}
-
-const exitHatchDelay = 3 * time.Minute
-
-// ExitHatchDelay is the qualifying wait before the starvation exit hatch.
-const ExitHatchDelay = exitHatchDelay
-
-// exitHatchBusy judges a candidate when no reserve of ours is live: the load
-// average plus the unseen cores of admitted tasks is the load it sees. That
-// unseen part never reaches exactly zero while an admitted task runs (its share
-// decays as e^-age/τ, a fresh measure adds rate−EMA), so it is counted, not
-// required to be zero: a zero test kept the hatch shut beside any long task
-// and the queue stood for hours behind a candidate that could never fit.
-func (m *machine) exitHatchBusy(candidate, unseen float64) busyness {
-	m.exitHatch = true
-	if !m.runnableKnown {
-		m.resetExitHatchSeries("runnable_unknown")
-		return busyness{why: WhyReserve, text: "runnable is unknown", key: reasonRunnableUnknown}
-	}
-	if !m.avg1Known {
-		m.resetExitHatchSeries("la1_unknown")
-		return busyness{why: WhyReserve, text: "load average 1m is unknown", key: reasonLA1Unknown}
-	}
-	if m.avg1+unseen >= m.runnableLimit {
-		m.resetExitHatchSeries("la1_unseen")
-		if unseen > 0 {
-			return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f plus %.1f of the admitted tasks is at or above %.0f", m.avg1, unseen, m.runnableLimit), key: reasonLA1ExitHatch}
-		}
-		return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.2f is at or above %.0f", m.avg1, m.runnableLimit), key: reasonLA1ExitHatch}
-	}
-	if float64(m.runnable) >= m.runnableLimit {
-		// The instant count jumps between polls (2, 21, 2 at a load average
-		// of 6–9): a high reading holds this poll, not the series, which
-		// high readings lasting longer than the gap between qualifying
-		// measures break.
-		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f is at or above %.0f", m.runnable, m.runnableLimit), key: reasonRunnableOver}
-	}
-	la1Candidate := m.la1Impact(candidate, unseen)
-	m.decision.LA1Term = &la1Candidate
-	if float64(m.runnable)+candidate < m.runnableLimit && m.avg1+unseen+la1Candidate < m.runnableLimit {
-		m.resetExitHatchSeries("fits")
-		return busyness{}
-	}
-	now := m.now()
-	if !m.exitHatchSince.IsZero() {
-		maxGap := 3*m.pollInterval() + 10*time.Second
-		gap := now.Sub(m.exitHatchLast)
-		if gap < 0 || gap > maxGap {
-			m.resetExitHatchSeriesWith("gap", m.admissionPriority, gap)
-		}
-	}
-	if m.exitHatchSince.IsZero() {
-		m.exitHatchSince = now
-	}
-	m.exitHatchLast = now
-	if now.Sub(m.exitHatchSince) >= exitHatchDelay {
-		m.exitHatchAfter = true
-		return busyness{}
-	}
-	return busyness{why: WhyReserve, text: fmt.Sprintf("candidate %.1f does not fit without reserves; exit hatch after %s of continuous qualifying measurements", candidate, exitHatchDelay), key: reasonCandidateDoesNotFit}
-}
-
-func (m *machine) resetExitHatchSeries(reason string) {
-	m.resetExitHatchSeriesWith(reason, m.admissionPriority, 0)
-}
-
-func (m *machine) resetExitHatchSeriesWith(reason string, priority bool, gap time.Duration) {
-	if !m.exitHatchSince.IsZero() {
-		m.recordExitHatchReset(reason, priority, m.exitHatchSince, m.exitHatchLast.Sub(m.exitHatchSince), gap)
-	}
-	m.exitHatchSince = time.Time{}
-	m.exitHatchLast = time.Time{}
-	m.exitHatchAfter = false
-}
-
-func (m *machine) reserveForecastBusy(sum, unseen, candidate float64) busyness {
-	if float64(m.runnable)+sum+candidate >= m.runnableLimit {
-		return busyness{why: WhyReserve, text: fmt.Sprintf("runnable %.0f plus %.1f of the live reserves plus %.1f of this task reaches %.0f", m.runnable, sum, candidate, m.runnableLimit), key: reasonRunnableAndReservesOver}
-	}
-	if !m.avg1Known {
-		// Admitted tasks the load average does not show yet cannot be told
-		// apart from free room without it, as in the exit hatch.
-		return busyness{why: WhyReserve, text: "load average 1m is unknown", key: reasonLA1Unknown}
-	}
-	la1Candidate := m.la1Impact(candidate, unseen)
-	m.decision.LA1Term = &la1Candidate
-	if m.avg1+unseen+la1Candidate < m.runnableLimit {
-		return busyness{}
-	}
-	return busyness{why: WhyReserve, text: fmt.Sprintf("load average 1m %.1f plus %.1f of the admitted tasks plus %.1f of this task reaches %.0f", m.avg1, unseen, la1Candidate, m.runnableLimit), key: reasonLA1Forecast}
-}
-
-var trialHistoryWarning atomic.Bool
-
-func warnTrialHistory(err error) {
-	if trialHistoryWarning.CompareAndSwap(false, true) {
-		fmt.Fprintf(os.Stderr, "graft: CPU class history unavailable; using the previous P90 estimate: %v\n", err)
-	}
-}
-
-// la1ImpactCalm is the share of the runnable limit below which the load
-// average and the admitted tasks it does not show yet leave room for the
-// scaled LA1 term. Over three days of the trial (08.12–11.12) the scaled term
-// let tasks in at a higher load more often than the full one under-counted
-// them; below 10 of a limit of 12 it kept a quarter of its early admissions
-// with 1 of 565 over 13.2 (ticket admission-queue-saturated-idle-cpu).
-const la1ImpactCalm = 10.0 / 12
-
-// la1RuleCalm names the LA1 rule in the admission journal: the candidate's
-// term is scaled by its active duration only below la1ImpactCalm.
-const la1RuleCalm = "calm-10/12"
-
-// la1Impact is the candidate's LA1 term with la1_impact on: it is scaled by
-// the active duration read with the candidate, not by a later history, and
-// only while the load average and the unseen admitted cores are below
-// la1ImpactCalm of the limit; above it the term is the full candidate.
-func (m *machine) la1Impact(candidate, unseen float64) float64 {
-	if !m.l.LA1ImpactOn() || m.avg1+unseen >= la1ImpactCalm*m.runnableLimit {
-		return candidate
-	}
-	return m.trial.la1Term(candidate)
-}
-
-// capCandidate drops an estimate that could never fit under the limit: such a
-// task starts by the plain rule (load and live reserves below the limit), one
-// at a time, since the next candidate sees its reserve. Smaller estimates count
-// in full.
-func capCandidate(candidate, limit float64) float64 {
-	if limit > 0 && candidate >= limit {
-		return 0
-	}
-	return candidate
-}
-
-// firstUnmeasuredAdmission keeps the queue closed briefly after an admission,
-// until its first CPU window should have been sampled. After that grace period
-// the expected reserve continues to protect tasks whose CPU cannot be read.
-func firstUnmeasuredAdmission(lockPath string, now time.Time, grace time.Duration) (string, time.Time, bool, error) {
-	files, err := lock.LiveDataRaw(filepath.Dir(lockPath), admittedPattern(lockPath))
-	if err != nil {
-		return "", time.Time{}, false, err
-	}
-	var firstTask string
-	var retryAt time.Time
-	for _, file := range files {
-		d, at, unknownAdmission, err := decodeAdmissionRecord(file)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			return "", time.Time{}, false, err
-		}
-		_, _, hasEMA, malformedMeasurement := parseAdmissionMeasurements(d)
-		if !unknownAdmission && d.CPUError == "" && hasEMA && !malformedMeasurement {
-			continue
-		}
-		if d.Waiting && !unknownAdmission {
-			// No CPU of it to wait for yet: it counts in full meanwhile.
-			continue
-		}
-		if unknownAdmission {
-			at = notAfter(at, now)
-		}
-		until := at.Add(grace)
-		if now.Before(until) && (retryAt.IsZero() || until.Before(retryAt)) {
-			task := d.Task
-			if unknownAdmission || task == "" {
-				task = "unknown task"
-			}
-			firstTask, retryAt = task, until
-		}
-	}
-	return firstTask, retryAt, !retryAt.IsZero(), nil
-}
-
-// loadAvgTau is the time constant of the kernel's 1-minute load average: a
-// load of c that starts now shows in it as c·(1 − e^(−t/τ)).
-const loadAvgTau = time.Minute
-
-// admittedPattern names the live record of an admitted task that lives as
-// long as the task, past its reserve.
-func admittedPattern(lockPath string) string { return filepath.Base(lockPath) + ".*.admitted" }
-
-func liveRecordModTime(path string) (time.Time, error) {
-	info, err := admittedRecordStat(path)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("stat admitted record %s: %w", path, err)
-	}
-	return info.ModTime(), nil
-}
-
-func notAfter(at, now time.Time) time.Time {
-	if at.After(now) {
-		return time.Time{}
-	}
-	return at
-}
-
-// unseenShare is the share of an admitted task's cores the 1-minute load
-// average does not show yet, by the time of its admission.
-func (m *machine) unseenShare() func(admitted time.Time) float64 {
-	now := reserveAgeNow()
-	return func(admitted time.Time) float64 {
-		return math.Exp(-max(now.Sub(admitted), 0).Seconds() / loadAvgTau.Seconds())
-	}
-}
-
-type admittedEstimate struct {
-	admissionID    string
-	at             time.Time
-	expected       float64
-	observed       float64
-	observedAt     time.Time
-	hasObservation bool
-	rate           float64
-	ema            float64
-	rateAt         time.Time
-	hasEMA         bool
-	cpuError       bool
-	waiting        bool
-	priority       bool
-	task           string
-	pastLoad       string
-	rerun          bool
-}
-
-// unseenAdmittedCores is how much load from running admitted tasks the load
-// average does not show yet. Records without EMA and unreadable records use
-// the conservative candidate/observed forecast; measured records use rate minus EMA60.
-// A task that waits to start its work counts its expected cores in full.
-func unseenAdmittedCores(lockPath string, share func(admitted time.Time) float64) (float64, error) {
-	files, err := lock.LiveDataRaw(filepath.Dir(lockPath), admittedPattern(lockPath))
-	if err != nil {
-		return 0, err
-	}
-	byAdmission, err := admittedEstimates(files)
-	if err != nil {
-		return 0, err
-	}
-	var sum float64
-	for _, key := range slices.Sorted(maps.Keys(byAdmission)) {
-		estimate := byAdmission[key]
-		if estimate.waiting {
-			sum += estimate.expected
-			continue
-		}
-		expected := estimate.expected * share(estimate.at)
-		observed := estimate.observed * share(estimate.observedAt)
-		if estimate.hasEMA && !estimate.cpuError {
-			sum += max(0, estimate.rate-estimate.ema) * share(estimate.rateAt)
-		} else {
-			sum += max(expected, observed)
-		}
-	}
-	return sum, nil
-}
-
-func admittedEstimates(files []lock.LiveFile) (map[string]admittedEstimate, error) {
-	byAdmission := make(map[string]admittedEstimate, len(files))
-	for _, file := range files {
-		if err := mergeAdmissionEstimate(byAdmission, file); err != nil {
-			return nil, err
-		}
-	}
-	return byAdmission, nil
-}
-
-func mergeAdmissionEstimate(byAdmission map[string]admittedEstimate, file lock.LiveFile) error {
-	d, at, unknownAdmission, err := decodeAdmissionRecord(file)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	observedAt, rateAt, hasEMA, malformedMeasurement := parseAdmissionMeasurements(d)
-	// A resume can briefly leave both the waiting record and its replacement
-	// live. Group by the stable identity so readers count that as one
-	// admission throughout the replacement.
-	key := d.AdmissionID
-	if key == "" {
-		key = d.Admitted
-	}
-	if key == "" || unknownAdmission {
-		key = file.Path
-	}
-	old, ok := byAdmission[key]
-	if !ok {
-		old.at = at
-	}
-	old.expected = max(old.expected, d.Cores)
-	if d.AdmissionID != "" {
-		old.admissionID = d.AdmissionID
-	}
-	if unknownAdmission {
-		old.expected, old.cpuError = max(old.expected, 4), true
-	}
-	if d.CPUError != "" || malformedMeasurement {
-		old.cpuError = true
-	}
-	if d.Waiting {
-		old.waiting = true
-	}
-	if d.Rerun {
-		old.rerun, old.task = true, d.Task
-	}
-	if d.Priority {
-		old.priority = true
-		old.task = d.Task
-		old.pastLoad = d.PastLoad
-	}
-	if hasEMA && (!old.hasEMA || rateAt.After(old.rateAt)) {
-		old.rate, old.ema, old.rateAt, old.hasEMA = d.Rate, d.EMA, rateAt, true
-	}
-	if !observedAt.IsZero() && (!old.hasObservation || observedAt.After(old.observedAt)) {
-		old.observed, old.observedAt, old.hasObservation = d.ObservedCores, observedAt, true
-	}
-	byAdmission[key] = old
-	return nil
-}
-
-func decodeAdmissionRecord(file lock.LiveFile) (reserveData, time.Time, bool, error) {
-	var d reserveData
-	if err := json.Unmarshal(file.Data, &d); err != nil { //nolint:error-masking // Malformed live records conservatively become unknown reservations.
-		mtime, statErr := liveRecordModTime(file.Path)
-		if statErr != nil {
-			return d, time.Time{}, false, statErr
-		}
-		mtime = notAfter(mtime, reserveAgeNow())
-		d.Cores = 4
-		d.CPUError = "invalid admitted JSON"
-		d.Admitted = file.Path
-		return d, mtime, true, nil
-	}
-	at, err := time.Parse(time.RFC3339Nano, d.Admitted)
-	unknownAdmission := err != nil
-	if unknownAdmission {
-		at, err = liveRecordModTime(file.Path)
-		if err != nil {
-			return d, time.Time{}, true, err
-		}
-		at = notAfter(at, reserveAgeNow())
-	}
-	return d, at, unknownAdmission, nil
-}
-
-func parseAdmissionMeasurements(d reserveData) (observedAt, rateAt time.Time, hasEMA, malformed bool) {
-	malformedMeasurement := false
-	if d.ObservedAt != "" {
-		parsed, err := time.Parse(time.RFC3339Nano, d.ObservedAt)
-		if err != nil { //nolint:fallback-return,silent-error-handling // An invalid observation time disables measurement and keeps the candidate fallback.
-			malformedMeasurement = true
-		} else {
-			observedAt = parsed
-		}
-	}
-	if d.At != "" {
-		parsed, parseErr := time.Parse(time.RFC3339Nano, d.At)
-		if parseErr != nil { //nolint:silent-error-handling // An invalid rate timestamp disables measurement and keeps the candidate fallback.
-			malformedMeasurement = true
-		} else if !malformedMeasurement {
-			rateAt, hasEMA = parsed, true
-		}
-	}
-	if malformedMeasurement {
-		return observedAt, time.Time{}, false, true
-	}
-	return observedAt, rateAt, hasEMA, false
-}
-
-func liveReserveCores(lockPath string) (float64, error) {
-	dir, pattern := filepath.Dir(lockPath), filepath.Base(lockPath)+".*.reserve"
-	files, err := lock.LiveData(dir, pattern)
-	if err != nil {
-		return 0, err
-	}
-	var sum float64
-	for _, file := range files {
-		var d reserveData
-		if err := json.Unmarshal(file.Data, &d); err != nil {
-			return 0, fmt.Errorf("decoding live reserve %s: %w", file.Path, err)
-		}
-		sum += d.Cores
-	}
-	return sum, nil
-}
-
-func expectedReserveCoresForLoad(kind string, cores float64, l userconfig.MachineLoad) (float64, error) {
-	tc, err := readTrialCandidates(kind, cores)
-	if err != nil {
-		return 0, err
-	}
-	return tc.selected(cores, l), nil
-}
-
-// trialCandidates are the admission candidates of both rules and the class's
-// mean active duration, read once where the admission selects its candidate.
-// The candidates are uncapped; the runnable limit of the decision caps them.
-type trialCandidates struct {
-	old     float64 // the previous P90 estimate, or the explicit cores
-	next    float64 // the class-history estimate, or old until it has 20 samples
-	activeS float64 // the class's mean active seconds; 0 when unknown
-}
-
-// selected is the candidate the admission uses: the class-history one when
-// mean_candidate is on and no cores are explicit, else the previous P90 one.
-func (tc trialCandidates) selected(explicitCores float64, l userconfig.MachineLoad) float64 {
-	if l.MeanCandidateOn() && explicitCores <= 0 {
-		return tc.next
-	}
-	return tc.old
-}
-
-// la1Term is the candidate's share of the LA1 forecast after its active
-// duration: a short task does not reach its full cores in the 1-minute average.
-func (tc trialCandidates) la1Term(candidate float64) float64 {
-	if tc.activeS <= 0 {
-		return candidate
-	}
-	return candidate * (1 - math.Exp(-tc.activeS/60))
-}
-
-// readTrialCandidates reads both candidates once; only the previous P90
-// estimate failing fails the admission.
-func readTrialCandidates(kind string, explicitCores float64) (trialCandidates, error) {
-	old, err := previousP90Candidate(kind, explicitCores)
-	if err != nil {
-		return trialCandidates{}, err
-	}
-	return withClassCandidate(kind, explicitCores, old), nil
-}
-
-// withClassCandidate adds the class-history candidate to old. The class
-// history is a trial input, not a condition of admission: when it cannot be
-// read, the new candidate is the previous P90 estimate with no active
-// duration, and the process warns once.
-func withClassCandidate(kind string, explicitCores, old float64) trialCandidates {
-	next, activeS, err := classCandidate(kind, explicitCores, old)
-	if err != nil {
-		warnTrialHistory(err)
-		next, activeS = old, 0
-	}
-	return trialCandidates{old: old, next: next, activeS: activeS}
-}
-
-// previousP90Candidate is the candidate of the previous rule: explicit cores,
-// or the P90 of the profile's last 20 whole-task measures, split or not.
-func previousP90Candidate(kind string, explicitCores float64) (float64, error) {
-	if explicitCores > 0 {
-		return explicitCores, nil
-	}
-	return stats.ExpectedCores(strings.TrimSuffix(kind, "|split"))
-}
-
-// classCandidate reads the class history once: the new candidate, which stays
-// old while cores are explicit or the class has fewer than 20 samples, and the
-// class's mean active duration.
-func classCandidate(kind string, explicitCores, old float64) (next, activeS float64, err error) {
-	cores, activeS, count, ok, err := stats.ExpectedClass(kind)
-	if err != nil {
-		return 0, 0, fmt.Errorf("reading the CPU class history of %s: %w", kind, err)
-	}
-	if explicitCores <= 0 && ok && count >= 20 {
-		return cores, activeS, nil
-	}
-	return old, activeS, nil
-}
-
-// reservation is a live reserve: release gives it back, since is when it
-// began, end says how it ended and stoppedAt when; start starts a reserve
-// made held (Admission.ReserveStart), and does nothing to one already started.
-type reservation struct {
-	release   func() error
-	since     time.Time
-	end       func() string
-	stoppedAt func() time.Time
-	start     func()
-}
-
-// startAdmission writes the live record of an admitted task, which the
-// forecast counts until the task's release, and starts its reserve. A held
-// admission's task has not started its work: its reserve and record stay
-// whole from their creation until start, with no moment the reserve poll
-// could end them first.
-func startAdmission(lockPath, name string, cores float64, cap time.Duration, log io.Writer, held bool, identity admissionIdentity) (reservation, error) {
-	identity.admitted = time.Now().Format(time.RFC3339Nano)
-	identity.id = identity.admitted
-	a := &admittedRecord{dir: filepath.Dir(lockPath), pattern: admittedPattern(lockPath), name: name, cores: cores, priority: identity.priority, rerun: identity.rerun, pastLoad: identity.pastLoad, admissionID: identity.id}
-	a.admitted = identity.admitted
-	rel, err := a.write(a.data(held), "admitted task")
-	if err != nil {
-		return reservation{release: released, since: time.Now()}, err
-	}
-	a.baseRel = rel
-	loadLockBeforeRelease()
-	res, err := startReserve(lockPath, name, cores, cap, a.observed, a.cpuError, log, held, identity)
-	if err != nil {
-		return reservation{release: released, since: res.since}, errors.Join(err, a.baseRel())
-	}
-	startPoll, release := res.start, res.release
-	var once sync.Once
-	res.start = func() {
-		once.Do(func() {
-			if held {
-				a.resume(log)
-			}
-			startPoll()
-		})
-	}
-	res.release = func() error { return errors.Join(release(), a.release()) }
-	return res, nil
-}
-
-// admittedRecord is the live record of an admitted task and the measured one
-// that stands beside it; its methods hold mu.
-type admittedRecord struct {
-	mu                   sync.Mutex
-	dir, pattern, name   string
-	cores                float64
-	priority             bool
-	rerun                bool
-	pastLoad             string
-	admissionID          string
-	admitted             string
-	baseRel, observedRel func() error
-	released             bool
-	releaseErr           error
-	lastRate, lastEMA    float64
-	lastAt               time.Time
-}
-
-func (a *admittedRecord) data(waiting bool) reserveData {
-	return reserveData{Cores: a.cores, AdmissionID: a.admissionID, Admitted: a.admitted, Task: a.name, Waiting: waiting, Priority: a.priority, Rerun: a.rerun, PastLoad: a.pastLoad}
-}
-
-// write records d as a live file; what names it in the errors.
-func (a *admittedRecord) write(d reserveData, what string) (func() error, error) {
-	data, err := json.Marshal(d)
-	if err != nil {
-		return nil, fmt.Errorf("encoding %s: %w", what, err)
-	}
-	rel, err := lock.Reserve(a.dir, a.pattern, data)
-	if err != nil {
-		return nil, fmt.Errorf("recording %s: %w", what, err)
-	}
-	return rel, nil
-}
-
-// replaceObserved makes rel the measured record, in place of the last one.
-func (a *admittedRecord) replaceObserved(rel func() error) error {
-	if a.observedRel != nil {
-		if err := a.observedRel(); err != nil {
-			return errors.Join(err, rel())
-		}
-	}
-	a.observedRel = rel
-	return nil
-}
-
-// observed records a CPU measure of the task.
-func (a *admittedRecord) observed(rate, ema float64, observedAt time.Time) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.released {
-		return nil
-	}
-	d := a.data(false)
-	d.Rate, d.EMA, d.At = rate, ema, observedAt.Format(time.RFC3339Nano)
-	d.ObservedCores, d.ObservedAt = rate, observedAt.Format(time.RFC3339Nano)
-	rel, err := a.write(d,
-		"measured admitted cores")
-	if err != nil {
-		return err
-	}
-	if err := a.replaceObserved(rel); err != nil {
-		return err
-	}
-	a.lastRate, a.lastEMA, a.lastAt = rate, ema, observedAt
-	return nil
-}
-
-// cpuError records that the task's CPU could not be read, with its last
-// measure.
-func (a *admittedRecord) cpuError(readErr error) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.released {
-		return nil
-	}
-	d := a.data(false)
-	d.CPUError = readErr.Error()
-	if !a.lastAt.IsZero() {
-		d.Rate, d.EMA = a.lastRate, a.lastEMA
-		d.ObservedCores, d.ObservedAt = a.lastRate, a.lastAt.Format(time.RFC3339Nano)
-	}
-	rel, err := a.write(d, "CPU error for admitted task")
-	if err != nil {
-		return err
-	}
-	return a.replaceObserved(rel)
-}
-
-// resume starts the record again as at an admission now: the task starts its
-// work, and what was measured of its wait no longer stands for it.
-func (a *admittedRecord) resume(log io.Writer) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.released {
-		return
-	}
-	again := time.Now().Format(time.RFC3339Nano)
-	// A record not rewritten stays marked waiting: this graft counts its
-	// cores in full, more than the task may use, never less.
-	oldAdmitted := a.admitted
-	a.admitted = again
-	if rel, err := a.write(a.data(false), "admitted task"); err != nil {
-		a.admitted = oldAdmitted
-		fmt.Fprintf(log, "graft: %s: the reserve starts, but its admitted record stays marked waiting and counts in full: %v\n", a.name, err)
-	} else {
-		old := a.baseRel
-		a.baseRel, a.admitted = rel, again
-		if err := old(); err != nil {
-			fmt.Fprintf(log, "graft: %s: the reserve starts, but its record marked waiting stays beside the new one and counts in full: %v\n", a.name, err)
-		}
-	}
-	if a.observedRel != nil {
-		if err := a.observedRel(); err != nil {
-			fmt.Fprintf(log, "graft: %s: restarting the reserve: %v\n", a.name, err)
-		}
-		a.observedRel = nil
-	}
-	a.lastAt = time.Time{}
-}
-
-// release removes the records once; later calls say how that went.
-func (a *admittedRecord) release() error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.released {
-		return a.releaseErr
-	}
-	a.released = true
-	if a.observedRel != nil {
-		a.releaseErr = a.observedRel()
-	}
-	a.releaseErr = errors.Join(a.releaseErr, a.baseRel())
-	return a.releaseErr
-}
-
-type reserveSample struct {
-	at  time.Time
-	cpu float64
-}
-
-type reservePollState struct {
-	samples          []reserveSample
-	reserveDropped   bool
-	haveObserved     bool
-	observed         float64
-	readErrorLogged  bool
-	cpuErrorActive   bool
-	cpuErrorPending  bool
-	writeErrorLogged bool
-	lastEMAAt        time.Time
-	ema              float64
-	lastRate         float64
-	haveRate         bool
-	// now is reservePollNow as the reserve started: the goroutine outlives
-	// the call and must not read the package variable a test may swap.
-	now func() time.Time
-}
-
-func (state *reservePollState) readError(name string, err error, log io.Writer) {
-	if !state.readErrorLogged {
-		fmt.Fprintf(log, "graft: %s: reading reserved CPU: %v\n", name, err)
-		state.readErrorLogged = true
-	}
-	state.samples = nil
-}
-
-func (state *reservePollState) sampleSpeed(cpu float64, at time.Time, window time.Duration) (float64, bool) {
-	state.samples = append(state.samples, reserveSample{at: at, cpu: cpu})
-	for len(state.samples) > 1 && at.Sub(state.samples[1].at) >= window {
-		state.samples = state.samples[1:]
-	}
-	if len(state.samples) < 2 || at.Sub(state.samples[0].at) < window {
-		return 0, false
-	}
-	speed := max((cpu-state.samples[0].cpu)/at.Sub(state.samples[0].at).Seconds(), 0)
-	return speed, true
-}
-
-func (state *reservePollState) updateEMA(speed float64, at time.Time) {
-	if state.lastEMAAt.IsZero() {
-		state.lastEMAAt = at
-	}
-	dt := max(at.Sub(state.lastEMAAt), 0).Seconds()
-	if !state.haveRate {
-		state.ema = speed + (state.ema-speed)*math.Exp(-dt/loadAvgTau.Seconds())
-		state.haveRate = true
-	} else {
-		state.ema = state.lastRate + (state.ema-state.lastRate)*math.Exp(-dt/loadAvgTau.Seconds())
-	}
-	state.lastEMAAt = at
-	state.lastRate = speed
-}
-
-func (state *reservePollState) updateObservation(speed float64, at time.Time, onCPU func(float64, float64, time.Time) error, force bool) (bool, error) {
-	state.updateEMA(speed, at)
-	if !force && state.haveObserved && !reserveEstimateChanged(state.observed, speed) {
-		return true, nil
-	}
-	if onCPU != nil {
-		if err := onCPU(speed, state.ema, at); err != nil {
-			return false, err
-		}
-	}
-	state.observed, state.haveObserved = speed, true
-	return true, nil
-}
-
-func (state *reservePollState) logWriteError(name string, err error, log io.Writer) {
-	if !state.writeErrorLogged {
-		fmt.Fprintf(log, "graft: %s: recording measured reserved CPU: %v\n", name, err)
-		state.writeErrorLogged = true
-	}
-}
-
-func (state *reservePollState) handleTick(name string, cores float64, window time.Duration, readCPU func(int) (float64, error), onCPU func(float64, float64, time.Time) error, onError func(error) error, setEnd func(string), drop func(), log io.Writer) {
-	cpu, err := readCPU(os.Getpid())
-	if err != nil {
-		newEpisode := !state.cpuErrorActive
-		state.cpuErrorActive = true
-		state.cpuErrorPending = true
-		state.readError(name, err, log)
-		if newEpisode && onError != nil {
-			if recordErr := onError(err); recordErr != nil {
-				state.logWriteError(name, recordErr, log)
-			}
-		}
-		return
-	}
-	state.cpuErrorActive = false
-	now := state.now
-	if now == nil {
-		// A state built in place, as a test does, polls in its own goroutine.
-		now = reservePollNow
-	}
-	at := now()
-	speed, ready := state.sampleSpeed(cpu, at, window)
-	if !ready {
-		return
-	}
-	if !state.reserveDropped && speed < cores/2 {
-		if state.cpuErrorPending {
-			_, err := state.updateObservation(speed, at, onCPU, true)
-			if err != nil {
-				state.logWriteError(name, err, log)
-				return
-			}
-			state.cpuErrorPending = false
-			return
-		}
-		// Track the low-rate phase for EMA, but retain the expected reservation
-		// until the existing half-candidate release threshold is reached.
-		state.updateEMA(speed, at)
-		return
-	}
-	updated, err := state.updateObservation(speed, at, onCPU, state.cpuErrorPending)
-	if err != nil {
-		state.logWriteError(name, err, log)
-		return
-	}
-	if !updated {
-		return
-	}
-	state.cpuErrorPending = false
-	if state.reserveDropped {
-		return
-	}
-	state.reserveDropped = true
-	setEnd("cpu")
-	drop()
-}
-
-// pollStart starts a held reserve poll as at an admission at at; the poll
-// closes ack once it has.
-type pollStart struct {
-	at  time.Time
-	ack chan struct{}
-}
-
-func runReservePoll(name string, cores float64, cap, interval, window time.Duration, admitted time.Time, pollNow func() time.Time, readCPU func(int) (float64, error), onCPU func(float64, float64, time.Time) error, onError func(error) error, log io.Writer, done <-chan struct{}, held bool, ctl <-chan pollStart, setEnd func(string), drop func()) {
-	defer func() {
-		if r := recover(); r != nil {
-			fmt.Fprintf(log, "graft: %s: panic in reserve poll: %v\n", name, r)
-			setEnd("panic")
-			drop()
-		}
-	}()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	deadline := time.NewTimer(cap)
-	defer deadline.Stop()
-	tickC, deadlineC := ticker.C, deadline.C
-	if held {
-		// A held reserve neither ends at its cap nor by CPU until it starts.
-		ticker.Stop()
-		deadline.Stop()
-		tickC, deadlineC = nil, nil
-	}
-	state := reservePollState{lastEMAAt: admitted, now: pollNow}
-	for {
-		select {
-		case <-done:
-			return
-		case <-deadlineC:
-			deadlineC = nil
-			setEnd("cap")
-			drop()
-		case <-tickC:
-			state.handleTick(name, cores, window, readCPU, onCPU, onError, setEnd, drop, log)
-		case c := <-ctl:
-			if held {
-				held = false
-				state = reservePollState{lastEMAAt: c.at, now: pollNow}
-				ticker.Reset(interval)
-				deadline.Reset(cap)
-				tickC, deadlineC = ticker.C, deadline.C
-			}
-			close(c.ack)
-		}
-	}
-}
-
-func startReserve(lockPath, name string, cores float64, cap time.Duration, onCPU func(float64, float64, time.Time) error, onError func(error) error, log io.Writer, held bool, identity admissionIdentity) (reservation, error) {
-	now := time.Now()
-	since := now
-	if identity.admitted == "" {
-		identity.admitted = now.Format(time.RFC3339Nano)
-	}
-	raw, err := json.Marshal(reserveData{Cores: cores, AdmissionID: identity.id, Admitted: identity.admitted, Task: name, Priority: identity.priority, PastLoad: identity.pastLoad})
-	if err != nil {
-		return reservation{release: released, since: since}, fmt.Errorf("encoding reserve: %w", err)
-	}
-	rel, err := lock.Reserve(filepath.Dir(lockPath), filepath.Base(lockPath)+".*.reserve", raw)
-	if err != nil {
-		return reservation{release: released, since: since}, err
-	}
-	var mu sync.Mutex
-	end := ""
-	var stoppedAt time.Time
-	done := make(chan struct{})
-	var once sync.Once
-	setEnd := func(value string) {
-		mu.Lock()
-		if end == "" {
-			end = value
-		}
-		mu.Unlock()
-	}
-	setStoppedAt := func() {
-		mu.Lock()
-		if stoppedAt.IsZero() {
-			stoppedAt = time.Now()
-		}
-		mu.Unlock()
-	}
-	var dropOnce sync.Once
-	var dropErr error
-	drop := func() {
-		dropOnce.Do(func() {
-			dropErr = rel()
-			if dropErr != nil {
-				fmt.Fprintf(log, "graft: %s: releasing reserve: %v\n", name, dropErr)
-			}
-			setStoppedAt()
-		})
-	}
-	// The goroutine outlives the call: it reads its settings from here, not
-	// from the package variables a test may swap meanwhile.
-	interval, window, readCPU, pollNow := reservePollInterval, reserveWindow, reserveCPUReader, reservePollNow
-	ctl := make(chan pollStart)
-	exited := make(chan struct{})
-	go func() {
-		defer close(exited)
-		runReservePoll(name, cores, cap, interval, window, now, pollNow, readCPU, onCPU, onError, log, done, held, ctl, setEnd, drop)
-	}()
-	// start starts a held poll and waits until it has; a poll that has ended
-	// takes nothing.
-	start := func() {
-		c := pollStart{at: time.Now(), ack: make(chan struct{})}
-		select {
-		case ctl <- c:
-			select {
-			case <-c.ack:
-			case <-exited:
-			}
-		case <-exited:
-		}
-	}
-	return reservation{
-		release: func() error {
-			once.Do(func() { setEnd("done"); close(done) })
-			drop()
-			return dropErr
-		},
-		since:     since,
-		end:       func() string { mu.Lock(); defer mu.Unlock(); return end },
-		stoppedAt: func() time.Time { mu.Lock(); defer mu.Unlock(); return stoppedAt },
-		start:     start,
-	}, nil
-}
-
-// quietMode reads only akit's quiet-until state. Queue polling must not run
-// the machine meter: it reads procfs, disk state and pressure windows.
 func quietMode() (func() (bool, error), error) {
 	path, err := pressure.QuietPath()
 	if err != nil {
@@ -2507,10 +1408,11 @@ type machineMeter interface {
 
 // machine reads what makes the machine busy for one task.
 type machine struct {
-	placement stats.Placement
-	deferred  *deferredAdmission
-	// holdReserve makes the admission's reserve start held (HoldReserve).
-	holdReserve          bool
+	placement            stats.Placement
+	deferred             *deferredAdmission
+	proc                 string
+	sampleSleep          func(context.Context, time.Duration) error
+	samples              []runnableSample
 	l                    userconfig.MachineLoad
 	limits               pressure.Limits
 	limitsErr            error
@@ -2529,17 +1431,16 @@ type machine struct {
 	lastView  pressure.Verdict
 	haveView  bool
 
-	lastLoggedExitHatchSince time.Time
-	lastLoggedPriorityNames  string
-	loggedWaitKeys           map[waitReasonIdentity]struct{}
-	lastLoggedWaitAt         time.Time
-	lastLoggedWaitKey        waitReasonIdentity
-	admissionPriority        bool
+	lastLoggedPriorityNames string
+	loggedWaitKeys          map[waitReasonIdentity]struct{}
+	lastLoggedWaitAt        time.Time
+	lastLoggedWaitKey       waitReasonIdentity
+	admissionPriority       bool
 	// admissionStart is when the admission began, the queue included.
 	admissionStart time.Time
 	now            func() time.Time
 	sleep          func(context.Context, time.Duration) error
-	// runnable is the last count of the tasks ready to run.
+	// runnable is the mean count of the tasks ready to run.
 	runnable      float64
 	runnableLimit float64
 	runnableKnown bool
@@ -2555,19 +1456,11 @@ type machine struct {
 	// when akit's half mode caps the configured runnable limit.
 	ignoreCPUPressure bool
 	// waits is how long admit waited, by why.
-	waits          Waits
-	waitSpans      []stats.WaitSpan
-	candidate      float64
-	candidateKnown bool
-	trial          trialCandidates
-	trialKnown     bool
-	decision       admissionDecision
-	exitHatch      bool
-	exitHatchSince time.Time
-	exitHatchLast  time.Time
-	exitHatchAfter bool
-	lastWaitText   string
-	waitObserved   bool
+	waits        Waits
+	waitSpans    []stats.WaitSpan
+	decision     admissionDecision
+	lastWaitText string
+	waitObserved bool
 	// priorityBudget is the budget a priority task found on entry, when
 	// entryBudgetKnown.
 	priorityBudget   time.Duration
@@ -2600,7 +1493,7 @@ func newMachine(l userconfig.MachineLoad, log io.Writer, name, kind string) *mac
 		proc = dir
 	}
 	limits, limitsErr := pressure.UserLimits()
-	return &machine{l: l, limits: limits, limitsErr: limitsErr, log: log, name: name, kind: kind, now: time.Now, sleep: sleep, meter: pressureMeterFactory(proc), waits: Waits{}, admissionStart: time.Now()}
+	return &machine{proc: proc, sampleSleep: sleep, l: l, limits: limits, limitsErr: limitsErr, log: log, name: name, kind: kind, now: time.Now, sleep: sleep, meter: pressureMeterFactory(proc), waits: Waits{}, admissionStart: time.Now()}
 }
 
 func (m *machine) admission() Admission {
@@ -2641,35 +1534,18 @@ func (m *machine) behind(holder string) Admission {
 	return adm
 }
 
-// BusyNow tells whether Wait would wait now, without entering the queue: a
-// task holds the queue's lock at lockPath (starting, or settling after its
-// start), or the machine measures Wait uses, read once, say busy. A missing
-// measure is skipped and reported as it is in Wait. An empty lockPath leaves
-// out the queue and its reserves: the machine alone is checked.
+// BusyNow checks the machine and, with a lock path, the queue and interval.
 func BusyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, log io.Writer) (bool, error) {
-	return BusyNowWithReservesAndCores(ctx, name, kind, l, lockPath, lockPath != "", 0, log)
+	return busyNow(ctx, name, kind, l, lockPath, false, log)
 }
 
-// BusyNowWithReservesAndCores checks the same candidate Wait would reserve;
-// cores overrides its estimate when the caller supplies --cores.
-func BusyNowWithReservesAndCores(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, queue bool, cores float64, log io.Writer) (bool, error) {
-	return busyNow(ctx, name, kind, l, lockPath, queue, false, cores, log)
-}
-
-// BusyNowForPriority is BusyNowWithReserves with the queue for a priority
-// task: a holder of the load lock counts, and a priority ticket queued, which
-// it would queue behind, not an ordinary ticket, which it would go ahead of.
+// BusyNowForPriority counts only tickets that would precede a priority task.
 func BusyNowForPriority(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, log io.Writer) (bool, error) {
-	return busyNow(ctx, name, kind, l, lockPath, lockPath != "", true, 0, log)
+	return busyNow(ctx, name, kind, l, lockPath, true, log)
 }
 
-// BusyNowForPriorityWithCores is BusyNowForPriority with an explicit candidate.
-func BusyNowForPriorityWithCores(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, cores float64, log io.Writer) (bool, error) {
-	return busyNow(ctx, name, kind, l, lockPath, lockPath != "", true, cores, log)
-}
-
-func busyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, queue, priority bool, cores float64, log io.Writer) (bool, error) {
-	if queue {
+func busyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, lockPath string, priority bool, log io.Writer) (bool, error) {
+	if lockPath != "" {
 		holders, err := lock.Holders(lockPath)
 		if err != nil || len(holders) > 0 {
 			return err == nil, err
@@ -2680,16 +1556,12 @@ func busyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, l
 		}
 	}
 	m := newMachine(l, log, name, kind)
-	if _, err := m.setTrialCandidate(kind, cores, l); err != nil {
+	m.admissionPriority = priority
+	b, err := m.busy(ctx, true)
+	if err != nil {
 		return false, err
 	}
-	b, err := m.busy(ctx, true)
-	if err != nil || b.why != "" || lockPath == "" {
-		b, err = m.finishSkippedLoadAvg(b, err)
-		return b.why != "", err
-	}
-	b, err = m.reservesBusy(lockPath)
-	b, err = m.finishSkippedLoadAvg(b, err)
+	b, err = m.checkAdmission(lockPath, b)
 	return b.why != "", err
 }
 
@@ -2740,20 +1612,14 @@ type busyness struct {
 }
 
 const (
-	reasonFirstMeasure            = "first_measure"
-	reasonRunnableUnknown         = "runnable_unknown"
-	reasonLA1Unknown              = "la1_unknown"
-	reasonLA1ExitHatch            = "la1_unseen_exit_hatch"
-	reasonLA1Forecast             = "la1_unseen_forecast"
-	reasonRunnableOver            = "runnable_over"
-	reasonRunnableAndReservesOver = "runnable_and_reserves_over"
-	reasonCandidateDoesNotFit     = "candidate_does_not_fit"
+	reasonRunnableUnknown = "runnable_unknown"
+	reasonLA1Unknown      = "la1_unknown"
 )
 
 // measures are the rule's measures as the waits name them, with what sets
 // each limit.
 var measures = map[string]struct{ why, setting string }{
-	pressure.CPU:       {WhyLoad, "pressure.yaml runnable"},
+
 	pressure.IO:        {WhyIO, "pressure.yaml max_io_full"},
 	pressure.Writeback: {WhyWriteback, "pressure.yaml max_dirty_mb, else vm.dirty_background_bytes or _ratio"},
 	pressure.Swap:      {WhySwap, "pressure.yaml max_mem_some, max_swap_kbs"},
@@ -2761,8 +1627,8 @@ var measures = map[string]struct{ why, setting string }{
 }
 
 // busy says why the machine cannot take a heavy task now, nothing when it
-// can, by akit's rule: the tasks ready to run at or above runnable, read
-// once, a disk freeze going on or the IO pressure of the last 5 seconds at
+// can: smoothed runnable at its limit, LA1 at the thread count, a disk
+// freeze going on or the IO pressure of the last 5 seconds at
 // or above its limit, or the memory pressure above its limit while the
 // machine swaps. fresh measures the swapping, and without the disk state
 // source the IO pressure, over the configured swap window; otherwise since
@@ -2771,18 +1637,21 @@ var measures = map[string]struct{ why, setting string }{
 func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 	m.skippedLoadAvg = false
 	m.decision = admissionDecision{}
-	m.exitHatch = false
-	if m.candidateKnown {
-		m.decision.Candidate = new(m.candidate)
-	}
 	if m.limitsErr != nil {
 		return busyness{}, fmt.Errorf("reading pressure limits: %w", m.limitsErr)
 	}
+	if fresh {
+		if err := m.primeRunnable(ctx); err != nil {
+			return busyness{}, err
+		}
+	}
+	// Meter.Check reads /proc/stat before it waits for the IO window.
+	at := m.now()
 	v, err := m.meter.Check(ctx, m.limits, m.kind, fresh)
 	if err != nil {
 		return busyness{}, fmt.Errorf("measuring the machine: %w", err)
 	}
-	v = m.withoutCPUPressure(v)
+	v = m.applyCPU(v, at)
 	// A look that the wait's end cut short is no measure: its disk source
 	// failed for the deadline, not for the machine.
 	if err := ended(ctx); err != nil {
@@ -2799,15 +1668,16 @@ func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 	m.recordLoadDecision(v)
 	m.lastView, m.haveView = v, true
 	var b busyness
+	if v.Measure == pressure.CPU {
+		return m.cpuWait(v), nil
+	}
 	if v.Busy() {
 		// A measure graft does not know yet still makes the machine busy.
 		ms, known := measures[v.Measure]
 		b = busyness{why: v.Measure, text: v.Why(), key: pressureReasonKey(v)}
 		if known {
 			b.why = ms.why
-			if b.text == v.Why() {
-				b.text = fmt.Sprintf("%s (%s)", v.Why(), ms.setting)
-			}
+			b.text = fmt.Sprintf("%s (%s)", b.text, ms.setting)
 		}
 	}
 	return b, nil
@@ -2816,15 +1686,6 @@ func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 func pressureReasonKey(v pressure.Verdict) string {
 	key := "pressure:" + v.Measure
 	switch v.Measure {
-	case pressure.CPU:
-		cause := "runnable_over"
-		if float64(v.Load.Runnable) < v.Limit {
-			cause = "la1_over"
-		}
-		if !v.Load.HalfUntil.IsZero() {
-			cause += ":half"
-		}
-		return key + ":" + cause
 	case pressure.IO:
 		if v.Load.Disk != nil && v.Load.Disk.Open && !v.Load.Disk.OpenCapped {
 			return key + ":freeze"
@@ -2835,39 +1696,19 @@ func pressureReasonKey(v pressure.Verdict) string {
 	}
 }
 
-func (m *machine) withoutCPUPressure(v pressure.Verdict) pressure.Verdict {
-	m.rushPass = m.rushState.eligible()
-	if !m.ignoreCPUPressure && !m.passesCPU() {
-		return v
-	}
-	skipped := v.Skipped
-	v = pressure.Rule(v.Load, m.limits, append(slices.Clone(skipped), pressure.ErrNoRunnable, pressure.ErrNoLoadAvg))
-	v.Skipped = skipped
-	return v
-}
-
 func (m *machine) recordLoadDecision(v pressure.Verdict) {
-	m.runnable = float64(v.Load.Runnable)
 	m.runnableKnown = !slices.Contains(v.Skipped, pressure.ErrNoRunnable)
 	m.avg1, m.avg1Known = v.Load.Avg1, !slices.Contains(v.Skipped, pressure.ErrNoLoadAvg)
-	// The limit the reserves and the admitted tasks the load does not show
-	// yet are counted against: the rule's own, half the threads in half mode.
 	m.runnableLimit = m.limits.RunnableLimit(v.Load)
-	if v.Measure == pressure.CPU {
-		m.runnableLimit = v.Limit
-	}
 	m.decision = admissionDecision{}
-	if !slices.Contains(v.Skipped, pressure.ErrNoLoadAvg) {
+	if m.avg1Known {
 		m.decision.LA1 = new(v.Load.Avg1)
 	}
-	if !slices.Contains(v.Skipped, pressure.ErrNoRunnable) {
-		m.decision.Runnable = new(float64(v.Load.Runnable))
+	if m.runnableKnown {
+		m.decision.Runnable = new(m.runnable)
 	}
 	if m.runnableLimit > 0 {
 		m.decision.Limit = new(m.runnableLimit)
-	}
-	if m.candidateKnown {
-		m.decision.Candidate = new(m.candidate)
 	}
 }
 

@@ -143,12 +143,12 @@ func (m *heavyMachine) records(t *testing.T) (reserves, admitted []string) {
 	return reserves, admitted
 }
 
-// settle is the reserve cap of these runs: a reserve not held ends at it.
+// settle is the minimum gap between admissions.
 const settle = 50 * time.Millisecond
 
 func (m *heavyMachine) runner(stderr io.Writer) *Runner {
 	return &Runner{
-		Root: m.cache, Stderr: stderr, noRepoName: true, ExecCores: 2,
+		Root: m.cache, Stderr: stderr, noRepoName: true,
 		Load: func() (userconfig.MachineLoad, error) {
 			return userconfig.MachineLoad{Settle: settle, Poll: 10 * time.Millisecond}, nil
 		},
@@ -156,9 +156,7 @@ func (m *heavyMachine) runner(stderr io.Writer) *Runner {
 }
 
 // TestHeavyTaskWaitsForLateScopeEntry: systemd moves a heavy task into its
-// scope long after its admission and past the reserve cap; the real reserve
-// of the admission stays whole until then, and the task goes on in the
-// scope.
+// scope long after its admission. The task keeps its live marker until it ends.
 func TestHeavyTaskWaitsForLateScopeEntry(t *testing.T) {
 	m := newHeavyMachine(t, lateStart)
 	type seen struct {
@@ -191,11 +189,11 @@ func TestHeavyTaskWaitsForLateScopeEntry(t *testing.T) {
 		t.Fatalf("stderr %q, owned %v; want the move", stderr.String(), r.heavyScopeOwned)
 	}
 	s := <-atMove
-	if len(s.reserves) != 1 || len(s.admitted) == 0 {
-		t.Fatalf("records when systemd moved the task: reserves %q, admitted %q; want the reserve whole", s.reserves, s.admitted)
+	if len(s.reserves) != 0 || len(s.admitted) != 1 {
+		t.Fatalf("records when systemd moved the task: reserves %q, admitted %q; want one live admission", s.reserves, s.admitted)
 	}
-	if !strings.Contains(s.record, `"waiting":true`) {
-		t.Fatalf("admitted record while waiting %q; want it waiting", s.record)
+	if !strings.Contains(s.record, `"task":"exec"`) || strings.Contains(s.record, `"cores"`) {
+		t.Fatalf("admitted record while waiting %q; want the running task without a forecast", s.record)
 	}
 	if err := leave(); err != nil {
 		t.Fatal(err)
@@ -290,49 +288,6 @@ func TestHeavyTaskPanicInPlacementGivesAdmissionUp(t *testing.T) {
 	}
 }
 
-// panicOnResume is a log that panics at the line of a reserve whose record
-// could not be written again as it started, the queue's folder writable again.
-type panicOnResume struct{ dir string }
-
-func (w panicOnResume) Write(p []byte) (int, error) {
-	if strings.Contains(string(p), "stays marked waiting") {
-		if err := os.Chmod(w.dir, 0o700); err != nil {
-			return 0, fmt.Errorf("make the queue's folder writable: %w", err)
-		}
-		panic("synthetic reserve start panic")
-	}
-	return len(p), nil
-}
-
-// TestHeavyTaskPanicInReserveStartGivesAdmissionUp: the work is placed, and
-// the start of its real reserve panics; recovered above, no reserve or
-// admission is left behind.
-func TestHeavyTaskPanicInReserveStartGivesAdmissionUp(t *testing.T) {
-	m := newHeavyMachine(t, lateStart)
-	dir := filepath.Join(m.cache, "graft")
-	t.Cleanup(func() {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			t.Error(err)
-		}
-	})
-	configureHeavy = func(context.Context, int, string, iosched.Request) (iosched.Placement, error) {
-		// The record of the started reserve cannot be written from here on.
-		return iosched.Placement{}, os.Chmod(dir, 0o500)
-	}
-	r := m.runner(panicOnResume{dir: dir})
-	var caught any
-	func() {
-		defer func() { caught = recover() }()
-		_, _ = r.enterHeavy(context.Background(), ExecTask, "", "")
-	}()
-	if caught != "synthetic reserve start panic" {
-		t.Fatalf("recovered %v; want the reserve start's panic", caught)
-	}
-	if reserves, admitted := m.records(t); len(reserves)+len(admitted) != 0 {
-		t.Fatalf("records after the panic: %q %q; want the admission given up", reserves, admitted)
-	}
-}
-
 type panicOnAdmissionNotice struct{ bytes.Buffer }
 
 func (w *panicOnAdmissionNotice) Write(p []byte) (int, error) {
@@ -360,12 +315,12 @@ func TestHeavyTaskPanicAfterAdmissionGivesAdmissionUp(t *testing.T) {
 	}
 }
 
-// A step refused admission keeps the reserve record of an earlier heavy step
+// A step refused admission keeps the admission record of an earlier heavy step
 // in the same frame: it took nothing that could be given up.
-func TestHeavyTaskRefusedAdmissionKeepsFrameReserve(t *testing.T) {
+func TestHeavyTaskRefusedAdmissionKeepsFrameAdmission(t *testing.T) {
 	m := newHeavyMachine(t, lateStart)
 	r := m.runner(io.Discard)
-	earlier := &frame{task: ExecTask, reserveCores: 2, releaseAdmission: func() error { return nil }}
+	earlier := &frame{task: ExecTask, releaseAdmission: func() error { return nil }}
 	r.frames = append(r.frames, earlier)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -373,12 +328,12 @@ func TestHeavyTaskRefusedAdmissionKeepsFrameReserve(t *testing.T) {
 		t.Fatal("entered with a cancelled context; want the admission refused")
 	}
 	if earlier.releaseAdmission == nil {
-		t.Fatal("the earlier step's reserve record is gone")
+		t.Fatal("the earlier step's admission record is gone")
 	}
 }
 
 // TestHeavyExecRunsToItsEnd: graft exec --heavy whose scope systemd starts
-// late, past the reserve cap, fails or refuses, still runs its command to the
+// late, past the admission interval, fails or refuses, still runs its command to the
 // end, stops no unit and leaves no record behind.
 func TestHeavyExecRunsToItsEnd(t *testing.T) {
 	const moved = "moved from work.scope to graft-heavy-"
@@ -398,8 +353,8 @@ func TestHeavyExecRunsToItsEnd(t *testing.T) {
 			atMove := make(chan []string, 1)
 			if enters {
 				late := time.AfterFunc(8*settle, func() {
-					reserves, _ := m.records(t)
-					atMove <- reserves
+					_, admitted := m.records(t)
+					atMove <- admitted
 					m.write(t, "self/cgroup", "0::"+m.moved+"\n")
 				})
 				defer late.Stop()
@@ -419,7 +374,7 @@ func TestHeavyExecRunsToItsEnd(t *testing.T) {
 			}
 			if enters {
 				if reserves := <-atMove; len(reserves) != 1 {
-					t.Fatalf("reserves when systemd moved the task: %q; want the reserve whole", reserves)
+					t.Fatalf("admissions when systemd moved the task: %q; want one live admission", reserves)
 				}
 				if string(ranIn) != "0::"+m.moved+"\n" {
 					t.Fatalf("the command ran in %q; want it after the move to %q", ranIn, m.moved)
@@ -448,8 +403,8 @@ func TestHeavyExecLateScopeWithCPUCompletes(t *testing.T) {
 	m := newHeavyMachine(t, lateStart)
 	atMove := make(chan []string, 1)
 	late := time.AfterFunc(8*settle, func() {
-		reserves, _ := m.records(t)
-		atMove <- reserves
+		_, admitted := m.records(t)
+		atMove <- admitted
 		m.write(t, "self/cgroup", "0::"+m.moved+"\n")
 	})
 	defer late.Stop()
@@ -465,7 +420,7 @@ func TestHeavyExecLateScopeWithCPUCompletes(t *testing.T) {
 	}
 	reserves := <-atMove
 	if len(reserves) != 1 {
-		t.Fatalf("reserves when systemd moved the task: %q; want the reserve whole", reserves)
+		t.Fatalf("admissions when systemd moved the task: %q; want one live admission", reserves)
 	}
 	if got, err := os.ReadFile(done); err != nil || string(got) != "0::"+m.moved+"\n" {
 		t.Fatalf("command completion marker = %q, %v; want completion in the heavy scope", got, err)

@@ -228,7 +228,11 @@ func TestRemoteQueueLocalAdmissionCancelsWorker(t *testing.T) {
 				if mode == "parent" {
 					cancel()
 				}
-				return loadgate.Admission{ReserveStart: func() { starts++ }}, func() error { releases++; return nil }, nil
+				return loadgate.Admission{Resolve: func(remote bool, err error) {
+					if !remote && err == nil {
+						starts++
+					}
+				}}, func() error { releases++; return nil }, nil
 			}
 			err := r.Exec(ctx, p.root, queuePayload(), true, false)
 			if admissions != 1 || releases != 1 || readTestFile(t, filepath.Join(dir, "replies")) != "CANCEL\n" {
@@ -637,7 +641,11 @@ func TestRemoteQueueTaskKeepsWinnerExit(t *testing.T) {
 	r.admitTask = func(ctx context.Context, _ string) (loadgate.Admission, func() error, error) {
 		<-ctx.Done()
 		// Simulate a reserve granted concurrently with READY.
-		return loadgate.Admission{ReserveStart: func() { t.Error("started losing reserve") }}, func() error { p.admitted++; return nil }, nil
+		return loadgate.Admission{Resolve: func(remote bool, err error) {
+			if !remote && err == nil {
+				t.Error("started losing admission")
+			}
+		}}, func() error { p.admitted++; return nil }, nil
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()

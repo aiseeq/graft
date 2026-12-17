@@ -2,7 +2,6 @@ package loadgate
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -26,45 +25,34 @@ func setLoadavg(t *testing.T, avg1 float64) {
 	}
 }
 
-// TestQueueDipAdmitsOneAtATime: a queue that stood while the load average was
-// over the threshold, when it dips below for a while, lets in what the dip
-// has room for, not the whole queue: the load average shows a task it let in
-// a minute later, so the next counts what the ones before it will add.
+func admittedFilesPattern(path string) string { return path + ".*.admitted" }
+
+// A dip shorter than the admission interval lets only the queue head start.
 func TestQueueDipAdmitsOneAtATime(t *testing.T) {
 	for _, c := range []struct {
 		dip  float64
 		want int
 	}{
-		{19, 1},   // No reserves, and 19 + 2 < 22 lets one in.
-		{18.5, 1}, // 18.5 + 2 unseen + 2 candidate reaches 22.5
+		{19, 1},
+		{18.5, 1},
 	} {
 		t.Run(fmt.Sprint(c.dip), func(t *testing.T) {
-			if got := dipAdmits(t, c.dip, 2, c.want); got != c.want {
-				t.Errorf("a dip of the load average to %v let %d of the queued tasks of 2 cores in, want %d", c.dip, got, c.want)
+			if got := dipAdmits(t, c.dip, c.want); got != c.want {
+				t.Errorf("a dip of the load average to %v let %d of the queued tasks in, want %d", c.dip, got, c.want)
 			}
 		})
 	}
 }
 
-// dipAdmits queues five heavy tasks of the given cores at load average 30 and
+// dipAdmits queues five heavy tasks at load average 30 and
 // runnable 13, dips the load average and returns how many of them it let in.
-func dipAdmits(t *testing.T, dip, cores float64, want int) int {
+func dipAdmits(t *testing.T, dip float64, want int) int {
 	t.Helper()
 	setRunnable, _, _ := fakeMachine(t)
-	oldP, oldR := reservePollInterval, reserveCPUReader
-	oldW := reserveWindow
-	oldAgeNow := reserveAgeNow
-	reservePollInterval, reserveWindow = 5*time.Millisecond, 20*time.Millisecond
-	reserveCPUReader = func(int) (float64, error) { return 0, nil }
-	frozenAge := time.Now()
-	reserveAgeNow = func() time.Time { return frozenAge }
-	defer func() {
-		reservePollInterval, reserveWindow, reserveCPUReader, reserveAgeNow = oldP, oldW, oldR, oldAgeNow
-	}()
 	setRunnable(13)
 	setLoadavg(t, 30)
 	l := testLoad
-	l.Settle = time.Hour
+	l.Settle = 10 * time.Second
 	path := filepath.Join(t.TempDir(), "load.lock")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -75,7 +63,7 @@ func dipAdmits(t *testing.T, dip, cores float64, want int) int {
 	var wg sync.WaitGroup
 	for i := range 5 {
 		wg.Go(func() {
-			_, release, err := WaitWithSettle(ctx, fmt.Sprintf("task%d", i), "projectA:agent", nil, l, path, "", 0, cores, logw, "")
+			_, release, err := WaitWithSettle(ctx, fmt.Sprintf("task%d", i), "projectA:agent", nil, l, path, "", 0, logw, "")
 			if err != nil {
 				return
 			}
@@ -94,7 +82,6 @@ func dipAdmits(t *testing.T, dip, cores float64, want int) int {
 		t.Fatalf("%d admitted at load average 30", n)
 	}
 	setLoadavg(t, dip)
-	// Freeze reserve-age time so scheduling delays cannot age the forecast.
 	// Keep the original queue and dip open for a fixed second after want;
 	// any delayed extra admission is counted before the queue is canceled.
 	reached := waitUntil(10*time.Second, func() bool { return count() >= want })
@@ -132,124 +119,7 @@ func waitUntil(timeout time.Duration, cond func() bool) bool {
 	}
 }
 
-// admitOne admits a heavy task of the given cores at once and returns its
-// release.
-func admitOne(t *testing.T, path string, cores float64) func() error {
-	t.Helper()
-	_, release, err := WaitWithSettle(context.Background(), "first", "projectA:first", nil, testLoad, path, "", 0, cores, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// These tests model an already measured admission with new-format rate data;
-	// the production monitor has not necessarily completed a CPU window yet.
-	files, err := filepath.Glob(admittedFilesPattern(path))
-	if err != nil || len(files) != 1 {
-		t.Fatalf("admitted records = %v, %v; want one", files, err)
-	}
-	data, err := os.ReadFile(files[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var d reserveData
-	if err := json.Unmarshal(data, &d); err != nil {
-		t.Fatal(err)
-	}
-	d.Rate, d.EMA, d.At = cores, 0, time.Now().Format(time.RFC3339Nano)
-	d.ObservedCores = cores
-	d.ObservedAt = d.Admitted
-	data, err = json.Marshal(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(files[0], data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return release
-}
-
-func admittedFilesPattern(path string) string { return path + ".*.admitted" }
-
-// waitBriefly tries to admit a task for 150ms.
-func waitBriefly(path string, p *Priority) (Admission, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-	defer cancel()
-	adm, release, err := Wait(ctx, "next", "projectA:next", p, testLoad, path, io.Discard, "")
-	if err == nil {
-		_ = release()
-	}
-	return adm, err
-}
-
-// TestEndedAdmittedTaskLeavesTheForecast: the forecast counts running tasks
-// only; one that ended adds nothing to the load average from then on, and the
-// next is not held for the minute its share would take to fade.
-func TestEndedAdmittedTaskLeavesTheForecast(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setLoadavg(t, 0)
-	path := filepath.Join(t.TempDir(), "load.lock")
-	release := admitOne(t, path, 8)
-	setLoadavg(t, 20)
-	if adm, err := waitBriefly(path, nil); err == nil || adm.Waits[WhyReserve] == 0 {
-		t.Fatalf("next beside a running task of 8 cores at load average 20: %+v, %v", adm, err)
-	}
-	if err := release(); err != nil {
-		t.Fatal(err)
-	}
-	setLoadavg(t, 17)
-	if adm, err := waitBriefly(path, nil); err != nil {
-		t.Fatalf("next after the task of 8 cores ended: %+v, %v", adm, err)
-	}
-}
-
-// TestPriorityCountsTheForecast: a deploy task checks admitted work not yet
-// visible in the load average, as an ordinary queued task does.
-func TestPriorityCountsTheForecast(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setLoadavg(t, 0)
-	path := filepath.Join(t.TempDir(), "load.lock")
-	release := admitOne(t, path, 4)
-	setLoadavg(t, 21)
-	defer release()
-	p := &Priority{For: "deploy", Budget: newBudget(t, 100*time.Millisecond)}
-	if adm, err := waitBriefly(path, p); err == nil || adm.Waits[WhyReserve] == 0 {
-		t.Fatalf("deploy task at load average 21 beside a task of 4 cores just admitted: %+v, %v", adm, err)
-	}
-}
-
-// TestPriorityPastBudgetNamesReserveForecast: a deploy's task that spends its
-// budget beside a task just admitted names the forecast and the machine now,
-// in the log and the admission record, and starts once that task ends.
-func TestPriorityPastBudgetNamesReserveForecast(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	path := filepath.Join(t.TempDir(), "load.lock")
-	release := admitOne(t, path, 4)
-	setLoadavg(t, 21)
-	p := &Priority{For: "deploy", Budget: newBudget(t, 30*time.Millisecond)}
-	l := testLoad
-	l.Poll = time.Millisecond
-	log := newNoteLog()
-	done := startPriorityWait("forecast", p, log, l, path, "")
-	forecast := "load average 1m 21.0 plus 4.0 of the admitted tasks"
-	assertSpentNote(t, log.awaitNote(t), "forecast", forecast)
-	if rec := lastBudgetRecord(t); !strings.Contains(rec.Why, forecast) || !strings.Contains(rec.Why, "now:") {
-		t.Fatalf("budget record = %+v; want its reason to include the forecast and now sample", rec)
-	}
-	notAdmitted(t, done, 50*time.Millisecond, "the deploy task beside the task just admitted")
-	if err := release(); err != nil {
-		t.Fatal(err)
-	}
-	setLoadavg(t, 0)
-	out := receiveOutcome(t, done, 5*time.Second, "the deploy task after the admitted one ended")
-	defer releaseOutcome(t, out)
-	if out.err != nil {
-		t.Fatalf("admission past the budget: %v", out.err)
-	}
-}
-
-// An unknown load average cannot establish that a candidate fits, even when
+// An unknown load average cannot establish that the machine is calm, even when
 // runnable alone is below the limit: a deploy's task waits past its budget
 // until the load average is known.
 func TestNoLoadAverageDoesNotAdmitCandidate(t *testing.T) {
@@ -286,8 +156,8 @@ func TestBusyNowUnknownLoadAverageUsesAdmissionWaitMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	var log strings.Builder
-	busy, err := BusyNowWithReservesAndCores(context.Background(), "synthetic", "projectA:synthetic", testLoad,
-		filepath.Join(t.TempDir(), "load.lock"), false, 2, &log)
+	busy, err := BusyNow(context.Background(), "synthetic", "projectA:synthetic", testLoad,
+		filepath.Join(t.TempDir(), "load.lock"), &log)
 	if err != nil || !busy {
 		t.Fatalf("busy now = %v, %v; want unknown LA1 to hold the candidate", busy, err)
 	}
@@ -303,8 +173,8 @@ func TestBusyNowUnknownLoadAverageEmptyLockPathHasNeutralMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	var log strings.Builder
-	busy, err := BusyNowWithReservesAndCores(context.Background(), "synthetic", "projectA:synthetic", testLoad,
-		"", false, 2, &log)
+	busy, err := BusyNow(context.Background(), "synthetic", "projectA:synthetic", testLoad,
+		"", &log)
 	if err != nil || busy {
 		t.Fatalf("BusyNow without a lock path = %v, %v; want a neutral early return", busy, err)
 	}
@@ -375,64 +245,9 @@ func (l *lockedLog) String() string {
 	return string(l.b)
 }
 
-// TestBusyNowCountsTheForecast: the check that places a heavy task elsewhere
-// when this machine would make it wait counts the admitted tasks the load
-// average does not show yet, as the wait does.
-func TestBusyNowCountsTheForecast(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setLoadavg(t, 0)
-	path := filepath.Join(t.TempDir(), "load.lock")
-	release := admitOne(t, path, 4)
-	defer release()
-	setLoadavg(t, 21)
-	for _, queue := range []bool{true, false} {
-		busy, err := BusyNowWithReservesAndCores(context.Background(), "next", "projectA:next", testLoad, path, queue, 0, io.Discard)
-		if err != nil || !busy {
-			t.Errorf("queue %v: busy %v, %v at load average 21 beside a task of 4 cores just admitted", queue, busy, err)
-		}
-	}
-}
-
-// TestPrioritySettleCountsTheForecast: a deploy's task with a settling period
-// checks the forecast too, and its admission counts for the tasks after it.
-func TestPrioritySettleCountsTheForecast(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setLoadavg(t, 0)
-	dir := t.TempDir()
-	path, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
-	p := &Priority{For: "deploy", Budget: newBudget(t, 100*time.Millisecond)}
-	_, release, err := WaitWithSettle(context.Background(), "deploy", "projectA:deploy", p, testLoad, path, settlePath, time.Hour, 8, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	setLoadavg(t, 20)
-	if adm, err := waitBriefly(path, nil); err == nil || adm.Waits[WhyReserve] == 0 {
-		t.Errorf("next beside a deploy task of 8 cores with settle at load average 20: %+v, %v", adm, err)
-	}
-	if err := release(); err != nil {
-		t.Fatal(err)
-	}
-	setLoadavg(t, 0)
-	release = admitOne(t, path, 4)
-	defer release()
-	setLoadavg(t, 21)
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-	defer cancel()
-	adm, rel, err := WaitWithSettle(ctx, "deploy", "projectA:deploy", p, testLoad, path, settlePath, time.Hour, 1, io.Discard, "")
-	if err == nil {
-		_ = rel()
-	}
-	if err == nil || adm.Waits[WhyReserve] == 0 {
-		t.Errorf("deploy task with settle at load average 21 beside a task of 4 cores just admitted: %+v, %v", adm, err)
-	}
-}
-
 // TestNoStatAdmits: without /proc/stat (Windows, macOS) the machine's threads
 // are not known, nor, unless pressure.yaml sets runnable, a runnable limit:
-// the reserves and the forecast have nothing to reach, and the queue still
-// admits.
+// CPU checks are unavailable. The queue still admits.
 func TestNoStatAdmits(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
@@ -446,10 +261,10 @@ func TestNoStatAdmits(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	for _, name := range []string{"first", "next"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		adm, release, err := WaitWithSettle(ctx, name, "projectA:"+name, nil, testLoad, path, "", 0, 4, io.Discard, "")
+		adm, release, err := WaitWithSettle(ctx, name, "projectA:"+name, nil, testLoad, path, "", 0, io.Discard, "")
 		cancel()
 		if err != nil {
-			t.Fatalf("%s task of 4 cores, no /proc/stat: %+v, %v", name, adm, err)
+			t.Fatalf("%s task with no /proc/stat: %+v, %v", name, adm, err)
 		}
 		defer release()
 	}

@@ -40,14 +40,6 @@ func busyCPU(t *testing.T) func(int) {
 	return setRunnable
 }
 
-// quickReserves lets an admitted task's first CPU measure come within
-// milliseconds, so the next admission does not wait the default grace out.
-func quickReserves(t *testing.T) {
-	oldPoll, oldWindow := reservePollInterval, reserveWindow
-	reservePollInterval, reserveWindow = 5*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() { reservePollInterval, reserveWindow = oldPoll, oldWindow })
-}
-
 type waitOutcome struct {
 	name    string
 	adm     Admission
@@ -70,7 +62,7 @@ func startWaitLoad(ctx context.Context, name string, p *Priority, l userconfig.M
 		if settlePath == "" {
 			out.adm, out.release, out.err = Wait(ctx, name, "projectA:"+name, p, l, path, log, pastLoad)
 		} else {
-			out.adm, out.release, out.err = WaitWithSettle(ctx, name, "projectA:"+name, p, l, path, settlePath, time.Hour, 1, log, pastLoad)
+			out.adm, out.release, out.err = WaitWithSettle(ctx, name, "projectA:"+name, p, l, path, settlePath, time.Hour, log, pastLoad)
 		}
 		done <- out
 	}()
@@ -113,7 +105,7 @@ func releaseOutcome(t *testing.T, out waitOutcome) {
 }
 
 // admissionOrder receives both tasks and orders them by when each wrote its
-// reserve, which an admission does under load.lock: the order of admission,
+// timestamp, which an admission does under load.lock: the order of admission,
 // not of the returns.
 func admissionOrder(t *testing.T, a, b <-chan waitOutcome) (first, second waitOutcome) {
 	t.Helper()
@@ -124,7 +116,7 @@ func admissionOrder(t *testing.T, a, b <-chan waitOutcome) (first, second waitOu
 		releaseOutcome(t, second)
 		t.Fatalf("admissions: %s %v, %s %v", first.name, first.err, second.name, second.err)
 	}
-	if second.adm.ReserveSince.Before(first.adm.ReserveSince) {
+	if second.adm.AdmittedAt.Before(first.adm.AdmittedAt) {
 		first, second = second, first
 	}
 	return first, second
@@ -258,10 +250,9 @@ func awaitGlob(pattern string) error {
 
 // TestPriorityJoiningAtTheAdmissionGoesFirst: a priority ticket that joins
 // while the ordinary holder takes its calm reading, before it writes its
-// reserve, goes first, and does not wait for a reserve of the task it passed.
+// timestamp, goes first, and does not wait for a timestamp of the task it passed.
 func TestPriorityJoiningAtTheAdmissionGoesFirst(t *testing.T) {
 	setRunnable := busyCPU(t)
-	quickReserves(t)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	p := &Priority{For: "projectA deploy", Budget: newBudget(t, time.Minute)}
 	priorityCtx, cancelPriority := context.WithTimeout(context.Background(), 10*time.Second)
@@ -303,14 +294,14 @@ func TestPriorityJoiningAtTheAdmissionGoesFirst(t *testing.T) {
 	if first.name != "priority" || first.err != nil {
 		t.Fatalf("first admission = %s, %v; want the priority task", first.name, first.err)
 	}
-	if first.adm.Waits[WhyReserve] != 0 {
-		t.Errorf("the priority task waited for a reserve of the task it passed: %v", first.adm.Waits)
+	if first.adm.Waits[WhySettle] != 0 {
+		t.Errorf("the priority task waited for the interval of the task it passed: %v", first.adm.Waits)
 	}
 	if second.err != nil || second.adm.Waits[WhyQueue] == 0 {
 		t.Errorf("the ordinary task = %v, waits %v; want an admission after a queue wait", second.err, second.adm.Waits)
 	}
 	// The ordinary task reads the machine again after the priority one, with
-	// its reserve, and is admitted by that reading, leaving the queue.
+	// its timestamp, and is admitted by that reading, leaving the queue.
 	if n := calmReads.Load(); n < 2 {
 		t.Errorf("the ordinary task took %d calm readings; want one more after the priority task went first", n)
 	}
@@ -560,7 +551,6 @@ func slicesSortedSpans(adm Admission) []stats.WaitSpan {
 // task without a settling period.
 func TestSettleWaitYieldsToPrioritySettle(t *testing.T) {
 	setRunnable := busyCPU(t)
-	quickReserves(t)
 	dir := t.TempDir()
 	path, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
 	ordinaryCtx, cancelOrdinary := context.WithTimeout(context.Background(), 20*time.Second)
@@ -571,7 +561,7 @@ func TestSettleWaitYieldsToPrioritySettle(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, releaseAuthorized, err := WaitWithSettle(ctx, "authorized", "projectA:authorized", nil, testLoad, path, settlePath, time.Hour, 1, io.Discard, pastLoadReason)
+	_, releaseAuthorized, err := WaitWithSettle(ctx, "authorized", "projectA:authorized", nil, testLoad, path, settlePath, time.Hour, io.Discard, pastLoadReason)
 	if err != nil {
 		t.Fatalf("--past-load with settle behind an ordinary settle task waiting for the load: %v", err)
 	}
@@ -617,7 +607,6 @@ func TestSettleWaitYieldsToPrioritySettle(t *testing.T) {
 // both of them.
 func TestSettleTaskQueueingForLoadHoldsNoSettleLock(t *testing.T) {
 	busyCPU(t)
-	quickReserves(t)
 	dir := t.TempDir()
 	path, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
 	headCtx, cancelHead := context.WithCancel(context.Background())
@@ -637,7 +626,7 @@ func TestSettleTaskQueueingForLoadHoldsNoSettleLock(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, release, err := WaitWithSettle(ctx, "authorized", "projectA:authorized", nil, testLoad, path, settlePath, time.Hour, 1, io.Discard, pastLoadReason)
+	_, release, err := WaitWithSettle(ctx, "authorized", "projectA:authorized", nil, testLoad, path, settlePath, time.Hour, io.Discard, pastLoadReason)
 	if err != nil {
 		t.Errorf("--past-load settle task behind an ordinary settle task queueing for load: %v", err)
 	} else if err := release(); err != nil {
@@ -654,7 +643,6 @@ func TestSettleTaskQueueingForLoadHoldsNoSettleLock(t *testing.T) {
 // though the ordinary task heads the load queue.
 func TestPrioritySettleJoiningAtTheAdmissionGoesFirst(t *testing.T) {
 	setRunnable := busyCPU(t)
-	quickReserves(t)
 	dir := t.TempDir()
 	path, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
 	pctx, pcancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -841,57 +829,19 @@ func TestBusyNowCountsAHeadThatGaveTheLockUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	busy, err := BusyNowWithReservesAndCores(context.Background(), "next", "projectA:next", testLoad, path, true, 0, io.Discard)
+	busy, err := BusyNow(context.Background(), "next", "projectA:next", testLoad, path, io.Discard)
 	if err != nil || !busy {
 		t.Errorf("busy with a queued head that holds no lock = %v, %v; want busy", busy, err)
 	}
 	if err := ticket.Leave(); err != nil {
 		t.Fatal(err)
 	}
-	busy, err = BusyNowWithReservesAndCores(context.Background(), "next", "projectA:next", testLoad, path, true, 0, io.Discard)
+	busy, err = BusyNow(context.Background(), "next", "projectA:next", testLoad, path, io.Discard)
 	if err != nil || busy {
 		t.Errorf("busy after the head left = %v, %v; want free", busy, err)
 	}
 }
 
-func TestResumeAfterQueueWaitResetsExitHatchReadings(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "load.lock")
-	holder, err := lock.TryAcquire(path, "test holder")
-	if err != nil || holder == nil {
-		t.Fatalf("acquire holder: lock=%v err=%v", holder, err)
-	}
-	ticket, err := lock.JoinFIFO(context.Background(), path, "candidate", false)
-	if err != nil {
-		_ = holder.Release()
-		t.Fatal(err)
-	}
-	defer func() { _ = ticket.Leave() }()
-	m := newMachine(testLoad, io.Discard, "candidate", "projectA:candidate")
-	m.seat = &seat{holder: "candidate", loadPath: path, loadTicket: ticket}
-	m.seat.log = io.Discard
-	m.exitHatchSince = time.Now().Add(-time.Minute)
-	m.exitHatchLast = time.Now()
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		_ = holder.Release()
-	}()
-	mark := time.Now()
-	if err := m.resumeSeat(context.Background(), nil, &mark, WhyReserve); err != nil {
-		t.Fatal(err)
-	}
-	if !m.exitHatchSince.IsZero() || !m.exitHatchLast.IsZero() || m.exitHatchAfter {
-		t.Fatalf("queue resume retained hatch progress: since=%s last=%s after=%t", m.exitHatchSince, m.exitHatchLast, m.exitHatchAfter)
-	}
-	if m.seat.loadLock != nil {
-		if err := m.seat.loadLock.Release(); err != nil {
-			t.Fatal(err)
-		}
-		m.seat.loadLock = nil
-	}
-}
-
-// TestCancelledAdmissionFreesTheSettleLock: a settle task cancelled at its
-// calm reading, with both locks held, gives both up and leaves both queues.
 func TestCancelledAdmissionFreesTheSettleLock(t *testing.T) {
 	setRunnable := busyCPU(t)
 	dir := t.TempDir()
@@ -934,7 +884,6 @@ func TestExhaustedPriorityWaitsBehindAYieldedPriority(t *testing.T) {
 	for _, settle := range []bool{false, true} {
 		t.Run(map[bool]string{false: "load", true: "settle"}[settle], func(t *testing.T) {
 			setRunnable := busyCPU(t)
-			quickReserves(t)
 			dir := t.TempDir()
 			path, settlePath := filepath.Join(dir, "load.lock"), ""
 			if settle {
@@ -1026,7 +975,6 @@ func TestCancelledFirstQueueWaitCounts(t *testing.T) {
 // that joined meanwhile, and is admitted first.
 func TestSettleTaskRejoinsAtItsLoadPlace(t *testing.T) {
 	setRunnable := busyCPU(t)
-	quickReserves(t)
 	dir := t.TempDir()
 	path, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1038,7 +986,7 @@ func TestSettleTaskRejoinsAtItsLoadPlace(t *testing.T) {
 	// from its pause to a held settle lock and leaves the load queue.
 	authorizedCtx, cancelAuthorized := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancelAuthorized()
-	_, releaseAuthorized, err := WaitWithSettle(authorizedCtx, "authorized", "projectA:authorized", nil, testLoad, path, settlePath, time.Hour, 1, io.Discard, pastLoadReason)
+	_, releaseAuthorized, err := WaitWithSettle(authorizedCtx, "authorized", "projectA:authorized", nil, testLoad, path, settlePath, time.Hour, io.Discard, pastLoadReason)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1091,7 +1039,6 @@ func awaitNoFiles(t *testing.T, pattern string) {
 // ordinary settle task C joins after B. B is still admitted before C.
 func TestSettleOrderKeptAcrossTheSettleWait(t *testing.T) {
 	setRunnable := busyCPU(t)
-	quickReserves(t)
 	dir := t.TempDir()
 	path, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
 	l := testLoad
@@ -1103,7 +1050,7 @@ func TestSettleOrderKeptAcrossTheSettleWait(t *testing.T) {
 		go func() {
 			var out waitOutcome
 			out.name = name
-			out.adm, out.release, out.err = WaitWithSettle(ctx, name, "projectA:"+name, nil, l, path, settlePath, d, 1, log, past)
+			out.adm, out.release, out.err = WaitWithSettle(ctx, name, "projectA:"+name, nil, l, path, settlePath, d, log, past)
 			done <- out
 		}()
 		return done
@@ -1375,7 +1322,7 @@ func TestBusyNowForPriorityPassesOrdinaryTickets(t *testing.T) {
 	}
 	defer func() { _ = ordinary.Leave() }()
 	check("an ordinary ticket queued", false)
-	if busy, err := BusyNowWithReservesAndCores(context.Background(), "next", "projectA:next", testLoad, path, true, 0, io.Discard); err != nil || !busy {
+	if busy, err := BusyNow(context.Background(), "next", "projectA:next", testLoad, path, io.Discard); err != nil || !busy {
 		t.Errorf("ordinary busy with an ordinary ticket queued = %v, %v; want busy", busy, err)
 	}
 	priority, err := lock.JoinFIFO(context.Background(), path, "graft deploy (starting a heavy task)", true)

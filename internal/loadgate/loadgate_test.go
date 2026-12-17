@@ -3,7 +3,6 @@ package loadgate
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -88,236 +87,8 @@ func fakeMachine(t *testing.T) (setRunnable func(int), setIO func(string), setSw
 	return setRunnable, setIO, setSwap
 }
 
-func TestReserveLightTasksStartBackToBack(t *testing.T) {
+func TestHighRunnableBlocks(t *testing.T) {
 	fakeMachine(t)
-	oldPoll, oldWindow := reservePollInterval, reserveWindow
-	reservePollInterval = 5 * time.Millisecond
-	reserveWindow = 20 * time.Millisecond
-	defer func() { reservePollInterval, reserveWindow = oldPoll, oldWindow }()
-	l := testLoad
-	l.Settle = 300 * time.Millisecond
-	path := filepath.Join(t.TempDir(), "load.lock")
-	_, release, err := Wait(context.Background(), "first", "projectA:first", nil, l, path, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	started := time.Now()
-	_, release2, err := Wait(context.Background(), "second", "projectA:second", nil, l, path, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release2()
-	if time.Since(started) >= l.Settle {
-		t.Fatalf("second task waited %s", time.Since(started))
-	}
-}
-
-func TestReservePollPanicIsLoggedAndDropped(t *testing.T) {
-	fakeMachine(t)
-	oldPoll, oldReader := reservePollInterval, reserveCPUReader
-	reservePollInterval = time.Millisecond
-	reserveCPUReader = func(int) (float64, error) { panic("synthetic reserve panic") }
-	defer func() { reservePollInterval, reserveCPUReader = oldPoll, oldReader }()
-
-	var log strings.Builder
-	l := testLoad
-	l.Settle = time.Hour
-	path := filepath.Join(t.TempDir(), "load.lock")
-	adm, release, err := Wait(context.Background(), "panic-check", "projectA:panic-check", nil, l, path, &log, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if !adm.ReserveStoppedAt().IsZero() {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if adm.ReserveStoppedAt().IsZero() {
-		t.Fatal("reserve was not stopped after panic")
-	}
-	if got := log.String(); !strings.Contains(got, "graft: panic-check: panic in reserve poll: synthetic reserve panic") {
-		t.Fatalf("panic log = %q", got)
-	}
-	if sum, err := liveReserveCores(path); err != nil || sum != 0 {
-		t.Fatalf("live reserve cores = %v, %v; want 0", sum, err)
-	}
-}
-
-func TestReserveSumHoldsTheHead(t *testing.T) {
-	_, _, _ = fakeMachine(t)
-	setRunnable := func(n int) {
-		d := os.Getenv(ProcEnv)
-		var b strings.Builder
-		b.WriteString("cpu 1 1 1 1\n")
-		for i := range 22 {
-			fmt.Fprintf(&b, "cpu%d 1 1 1 1\n", i)
-		}
-		fmt.Fprintf(&b, "procs_running %d\n", n+1)
-		_ = os.WriteFile(filepath.Join(d, "stat"), []byte(b.String()), 0o644)
-	}
-	path := filepath.Join(t.TempDir(), "load.lock")
-	setRunnable(8)
-	rel, err := lock.Reserve(filepath.Dir(path), filepath.Base(path)+".*.reserve", []byte(`{"cores":14,"admitted":"x","task":"first"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Millisecond)
-	defer cancel()
-	adm, _, err := Wait(ctx, "head", "projectA:head", nil, testLoad, path, io.Discard, "")
-	if err == nil || adm.Waits[WhyReserve] == 0 {
-		t.Fatalf("admission = %+v, %v; want reserve wait", adm, err)
-	}
-	if err := rel(); err != nil {
-		t.Fatal(err)
-	}
-	_, release, err := Wait(context.Background(), "head", "projectA:head", nil, testLoad, path, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = release()
-	setRunnable(8)
-	rel, err = lock.Reserve(filepath.Dir(path), filepath.Base(path)+".*.reserve", []byte(`{"cores":9,"admitted":"x","task":"first"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// 8 runnable + 9 reserved + 4 of the candidate stays below 22.
-	_, release, err = Wait(context.Background(), "head", "projectA:head", nil, testLoad, path, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = release()
-	if err := rel(); err != nil {
-		t.Fatal(err)
-	}
-	setRunnable(8)
-	// 8 runnable + 13 reserved stays below 22; the candidate's 4 reaches it.
-	rel, err = lock.Reserve(filepath.Dir(path), filepath.Base(path)+".*.reserve", []byte(`{"cores":13,"admitted":"x","task":"first"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rel()
-	ctx, cancel = context.WithTimeout(context.Background(), 35*time.Millisecond)
-	defer cancel()
-	adm, _, err = Wait(ctx, "head", "projectA:head", nil, testLoad, path, io.Discard, "")
-	if err == nil || adm.Waits[WhyReserve] == 0 {
-		t.Fatalf("admission with candidate cores = %+v, %v; want reserve wait", adm, err)
-	}
-}
-
-func TestReserveDefaultRunnableIsThreads(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	path := filepath.Join(t.TempDir(), "load.lock")
-	noReserve := newMachine(testLoad, io.Discard, "head", "projectA:head")
-	noReserve.limits.Runnable = 0
-	if err := noReserve.admitWithReserves(context.Background(), nil, path); err != nil {
-		t.Fatalf("runnable 1 with no reserve: %v", err)
-	}
-
-	reserve, err := lock.Reserve(filepath.Dir(path), filepath.Base(path)+".*.reserve", []byte(`{"cores":22,"admitted":"x","task":"first"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reserve()
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
-	defer cancel()
-	withReserve := newMachine(testLoad, io.Discard, "head", "projectA:head")
-	withReserve.limits.Runnable = 0
-	err = withReserve.admitWithReserves(ctx, nil, path)
-	if err == nil || withReserve.waits[WhyReserve] == 0 {
-		t.Fatalf("admission wait = %v, %v; want wait at default thread limit", withReserve.waits, err)
-	}
-}
-
-func TestReserveReleasedOnCPU(t *testing.T) {
-	var n float64
-	testReserveEnd(t, "cpu", func() float64 {
-		n += .1
-		return n
-	})
-}
-func TestReserveReleasedAtTheCap(t *testing.T) { testReserveEnd(t, "cap", func() float64 { return 0 }) }
-func TestReserveReleasedWhenTheTaskEnds(t *testing.T) {
-	testReserveEnd(t, "done", func() float64 { return 0 })
-}
-func TestReserveReadErrorIsLoggedOnceAndPollingContinues(t *testing.T) {
-	oldPoll, oldWindow, oldReader := reservePollInterval, reserveWindow, reserveCPUReader
-	reservePollInterval, reserveWindow = 5*time.Millisecond, 20*time.Millisecond
-	var calls atomic.Int32
-	reserveCPUReader = func(int) (float64, error) {
-		calls.Add(1)
-		return 0, fmt.Errorf("synthetic proc read")
-	}
-	defer func() { reservePollInterval, reserveWindow, reserveCPUReader = oldPoll, oldWindow, oldReader }()
-	path := filepath.Join(t.TempDir(), "load.lock")
-	var log strings.Builder
-	res, err := startReserve(path, "task", 1, 60*time.Millisecond, nil, nil, &log, false, admissionIdentity{})
-	release, end := res.release, res.end
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(time.Second)
-	for end() == "" && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if got := end(); got != "cap" {
-		t.Fatalf("reserve end %q; want cap after continued read errors", got)
-	}
-	if calls.Load() < 2 || strings.Count(log.String(), "reading reserved CPU: synthetic proc read") != 1 {
-		t.Fatalf("reader calls=%d, log=%q; want retries with one warning", calls.Load(), log.String())
-	}
-	_ = release()
-}
-
-func testReserveEnd(t *testing.T, want string, reader func() float64) {
-	t.Helper()
-	oldP, oldW, oldR := reservePollInterval, reserveWindow, reserveCPUReader
-	reservePollInterval = 5 * time.Millisecond
-	if want == "cpu" {
-		reserveWindow = 100 * time.Millisecond
-	} else {
-		reserveWindow = 20 * time.Millisecond
-	}
-	defer func() { reservePollInterval, reserveWindow, reserveCPUReader = oldP, oldW, oldR }()
-	reserveCPUReader = func(int) (float64, error) { return reader(), nil }
-	path := filepath.Join(t.TempDir(), "load.lock")
-	cap := 60 * time.Millisecond
-	if want == "cpu" {
-		cap = 300 * time.Millisecond
-	}
-	if want == "done" {
-		cap = time.Second
-	}
-	res, err := startReserve(path, "task", 1, cap, nil, nil, io.Discard, false, admissionIdentity{})
-	release, end := res.release, res.end
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(300 * time.Millisecond)
-	for end() == "" && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if want == "done" {
-		if err := release(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for end() == "" && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if got := end(); got != want {
-		t.Fatalf("reserve end %q; want %q", got, want)
-	}
-	_ = release()
-}
-
-func TestReserveMissedHistoryStillMeetsRunnable(t *testing.T) {
-	fakeMachine(t)
-	setProfileHistory(t, "projectA:next", 1)
 	d := os.Getenv(ProcEnv)
 	b := fmt.Sprintf("cpu 1 1 1 1\nprocs_running %d\n", 25)
 	_ = os.WriteFile(filepath.Join(d, "stat"), []byte(b), 0o644)
@@ -333,48 +104,6 @@ func TestReserveMissedHistoryStillMeetsRunnable(t *testing.T) {
 	adm, _, err := Wait(ctx, "next", "projectA:next", nil, testLoad, filepath.Join(t.TempDir(), "load.lock"), waitLogWriter{observed: observed}, "")
 	if err == nil || adm.Waits[WhyLoad] == 0 {
 		t.Fatalf("high runnable admitted: %+v %v", adm, err)
-	}
-}
-
-func TestReserveHugeHeadRunsAlone(t *testing.T) {
-	fakeMachine(t)
-	setProfileHistory(t, "projectA:huge", 20)
-	path := filepath.Join(t.TempDir(), "load.lock")
-	adm, release, err := Wait(context.Background(), "huge", "projectA:huge", nil, testLoad, path, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	if adm.ReserveCores != 20 {
-		t.Fatalf("reserve = %v", adm.ReserveCores)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	_, _, err = Wait(ctx, "next", "projectA:next", nil, testLoad, path, io.Discard, "")
-	if err == nil {
-		t.Fatal("next passed huge live reservation")
-	}
-}
-
-func TestReservePriorityWritesItsReserve(t *testing.T) {
-	fakeMachine(t)
-	setRunnableLimit(t, 25)
-	setProfileHistory(t, "projectA:priority", 22)
-	path := filepath.Join(t.TempDir(), "load.lock")
-	p := &Priority{For: "deploy", Budget: newBudget(t, time.Second)}
-	adm, release, err := Wait(context.Background(), "priority", "projectA:priority", p, testLoad, path, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	if adm.ReserveCores != 22 {
-		t.Fatalf("priority reserve = %v", adm.ReserveCores)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
-	defer cancel()
-	next, _, err := Wait(ctx, "next", "projectA:next", nil, testLoad, path, io.Discard, "")
-	if err == nil || next.Waits[WhyReserve] == 0 {
-		t.Fatalf("next admission = %+v, %v", next, err)
 	}
 }
 
@@ -480,7 +209,7 @@ func TestPriorityQueuePassesFiveOrdinarySettleWaiters(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancels = append(cancels, cancel)
 		go func() {
-			_, release, err := WaitWithSettle(ctx, name, "projectA:"+name, p, testLoad, loadPath, settlePath, time.Hour, 0, io.Discard, "")
+			_, release, err := WaitWithSettle(ctx, name, "projectA:"+name, p, testLoad, loadPath, settlePath, time.Hour, io.Discard, "")
 			got <- result{name, release, err}
 		}()
 	}
@@ -573,104 +302,6 @@ func TestPriorityExhaustedBudgetWaitsBehindLoadLockHolder(t *testing.T) {
 	defer releaseOutcome(t, out)
 	if out.err != nil {
 		t.Fatalf("admission past the budget: %v", out.err)
-	}
-}
-
-func TestPriorityReservationConstrainsConcurrentPriorityAndOrdinary(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setRunnableLimit(t, 11)
-	setLoadavg(t, 7)
-	oldAgeNow := reserveAgeNow
-	measuredAt := time.Now()
-	reserveAgeNow = func() time.Time { return measuredAt }
-	defer func() { reserveAgeNow = oldAgeNow }()
-	forecastPath := filepath.Join(t.TempDir(), "forecast.lock")
-	releaseForecast := admitOne(t, forecastPath, 2)
-	forecast := newMachine(testLoad, io.Discard, "forecast", "projectA:forecast")
-	forecast.runnable, forecast.runnableLimit = 1, 11
-	forecast.avg1, forecast.avg1Known = 7, true
-	forecast.candidate, forecast.candidateKnown = 2, true
-	if b, err := forecast.reservesBusy(forecastPath); err != nil || b.why != WhyReserve {
-		t.Fatalf("LA1 7 + unseen 2 + candidate 2: %+v, %v; want reserve wait at limit 11", b, err)
-	}
-	if err := releaseForecast(); err != nil {
-		t.Fatal(err)
-	}
-	reserveAgeNow = oldAgeNow
-
-	path := filepath.Join(t.TempDir(), "load.lock")
-	p := &Priority{For: "deploy", Budget: newBudget(t, time.Minute)}
-	_, firstRelease, err := WaitWithSettle(context.Background(), "priority-one", "projectA:priority-one", p, testLoad, path, "", 0, 2, io.Discard, "")
-	if err != nil {
-		t.Fatalf("first priority admission: %v", err)
-	}
-	defer firstRelease()
-	type result struct {
-		release func() error
-		err     error
-	}
-	results := make(chan result, 2)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	for _, tc := range []struct {
-		name     string
-		priority *Priority
-	}{{"priority-two", p}, {"ordinary", nil}} {
-		go func() {
-			_, release, err := WaitWithSettle(ctx, tc.name, "projectA:"+tc.name, tc.priority, testLoad, path, "", 0, 2, io.Discard, "")
-			results <- result{release: release, err: err}
-		}()
-	}
-	for range 2 {
-		r := <-results
-		if r.err == nil {
-			if err := r.release(); err != nil {
-				t.Error(err)
-			}
-			t.Errorf("concurrent candidate admitted at LA1 7, unseen 1, with a 2-core reservation; want it to wait")
-		}
-	}
-}
-
-func setProfileHistory(t *testing.T, profile string, values ...float64) {
-	t.Helper()
-	dir := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := json.Marshal(map[string][]float64{profile: values})
-	if err := os.WriteFile(filepath.Join(dir, "load.cores.json"), data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-func TestTreeCPUCountsReapedChildren(t *testing.T) {
-	root := t.TempDir()
-	pid := os.Getpid()
-	dir := filepath.Join(root, fmt.Sprint(pid))
-	if err := os.MkdirAll(filepath.Join(dir, "task", "1"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	fields := make([]string, 15)
-	fields[0] = "S"
-	for i := 1; i < len(fields); i++ {
-		fields[i] = "0"
-	}
-	fields[11] = "0"
-	fields[12] = "0"
-	fields[13] = "25"
-	fields[14] = "25"
-	line := fmt.Sprintf("%d (synthetic) %s\n", pid, strings.Join(fields, " "))
-	if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(line), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "task", "1", "children"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(ProcEnv, root)
-	got, err := treeCPU(pid)
-	if err != nil || got != .5 {
-		t.Fatalf("treeCPU = %v, %v; want .5", got, err)
 	}
 }
 
@@ -809,11 +440,11 @@ func TestPriorityWaitUsesLA1InsteadOfKernelSampleMean(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := &Priority{For: "projectA deploy", Budget: budget}
-	if err := m.admitWithReserves(context.Background(), p, filepath.Join(t.TempDir(), "load.lock")); err != nil {
+	if err := m.admit(context.Background(), p, filepath.Join(t.TempDir(), "load.lock")); err != nil {
 		t.Fatalf("priority admission: %v", err)
 	}
-	if elapsed := now.Sub(start); elapsed < 20*time.Second || m.avg1 >= 23 {
-		t.Fatalf("admitted after %s at avg1 %.2f; want to wait until LA1 falls below 23", elapsed, m.avg1)
+	if elapsed := now.Sub(start); elapsed < 20*time.Second || m.avg1 >= 22 {
+		t.Fatalf("admitted after %s at avg1 %.2f; want to wait until LA1 falls below 22", elapsed, m.avg1)
 	}
 }
 
@@ -822,8 +453,6 @@ func TestPriorityForeignLoadWaits(t *testing.T) {
 	setRunnableLimit(t, 23)
 	setLoadavg(t, 29)
 	m := newMachine(testLoad, io.Discard, "sample-check", "projectA:sample-check")
-	m.runnable, m.runnableLimit = 1, 23
-	m.avg1, m.avg1Known = 29, true
 	b, err := m.busy(context.Background(), true)
 	if err != nil || b.why != WhyLoad || !strings.Contains(b.text, "load average 1m 29.00") {
 		t.Fatalf("foreign load verdict = %+v, %v; want LA1 reason", b, err)
@@ -832,7 +461,7 @@ func TestPriorityForeignLoadWaits(t *testing.T) {
 	log := newNoteLog()
 	m.log = log
 	done := make(chan error, 1)
-	go func() { done <- m.admitWithReserves(context.Background(), p, filepath.Join(t.TempDir(), "load.lock")) }()
+	go func() { done <- m.admit(context.Background(), p, filepath.Join(t.TempDir(), "load.lock")) }()
 	if note := log.awaitNote(t); !strings.Contains(note, "load average 1m 29.00") {
 		t.Fatalf("budget note = %q; want LA1 reason", note)
 	}
@@ -860,13 +489,11 @@ func TestPriorityForeignLoadWaits(t *testing.T) {
 func TestPriorityWithoutSamplesUsesAvg1(t *testing.T) {
 	fakeMachine(t)
 	setRunnableLimit(t, 23)
-	setLoadavg(t, 22)
+	setLoadavg(t, 21)
 	m := newMachine(testLoad, io.Discard, "sample-check", "projectA:sample-check")
-	m.runnable, m.runnableLimit = 1, 23
-	m.avg1, m.avg1Known = 22, true
 	b, err := m.busy(context.Background(), true)
 	if err != nil || b.why != "" {
-		t.Fatalf("avg1 22 without samples: %+v, %v; want admitted", b, err)
+		t.Fatalf("avg1 21 without samples: %+v, %v; want admitted", b, err)
 	}
 	setLoadavg(t, 25)
 	b, err = m.busy(context.Background(), false)
@@ -875,7 +502,6 @@ func TestPriorityWithoutSamplesUsesAvg1(t *testing.T) {
 	}
 	setLoadavg(t, 25)
 	withSamples := newMachine(testLoad, io.Discard, "stable-check", "projectA:stable-check")
-	withSamples.runnable, withSamples.runnableLimit = 1, 23
 	if b, err := withSamples.busy(context.Background(), true); err != nil || b.why != WhyLoad {
 		t.Fatalf("priority decision with samples 12, 12 and avg1 25: %+v, %v; want LA1 wait", b, err)
 	}
@@ -894,55 +520,8 @@ func TestPriorityRunnableStillBlocks(t *testing.T) {
 	setRunnable(1)
 	setLoadavg(t, 25)
 	withSamples := newMachine(testLoad, io.Discard, "sample-check", "projectA:sample-check")
-	withSamples.runnableLimit = 23
-	withSamples.avg1, withSamples.avg1Known = 25, true
 	if b, err := withSamples.busy(context.Background(), true); err != nil || b.why != WhyLoad {
 		t.Fatalf("samples 10, 10 with avg1 25 after runnable clears: %+v, %v; want LA1 wait", b, err)
-	}
-}
-
-func TestPriorityReservesUseSameLA1AsOrdinary(t *testing.T) {
-	fakeMachine(t)
-	setRunnableLimit(t, 23)
-	m := newMachine(testLoad, io.Discard, "sample-check", "projectA:sample-check")
-	m.runnable, m.runnableLimit = 1, 23
-	m.avg1, m.avg1Known = 25, true
-	lockPath := filepath.Join(t.TempDir(), "load.lock")
-	release := admitOne(t, lockPath, 5)
-	defer release()
-	b, err := m.reservesBusy(lockPath)
-	if err != nil || b.why != WhyReserve {
-		t.Fatalf("priority avg1 25 plus reserve 5: %+v, %v; want reserve wait", b, err)
-	}
-	b, err = m.reservesBusy(lockPath)
-	if err != nil || b.why != WhyReserve {
-		t.Fatalf("ordinary avg1 25 plus reserve 5: %+v, %v; want reserve wait", b, err)
-	}
-}
-
-func TestPriorityReservesUseSameForecastAsOrdinary(t *testing.T) {
-	fakeMachine(t)
-	setRunnableLimit(t, 23)
-	oldAgeNow := reserveAgeNow
-	defer func() { reserveAgeNow = oldAgeNow }()
-	lockPath := filepath.Join(t.TempDir(), "load.lock")
-	release := admitOne(t, lockPath, 8)
-	defer release()
-	later := time.Now().Add(10 * time.Second)
-	reserveAgeNow = func() time.Time { return later }
-	verdict := func() string {
-		m := newMachine(testLoad, io.Discard, "x", "projectA:x")
-		m.runnable, m.runnableLimit = 1, 23
-		m.now = func() time.Time { return later }
-		m.avg1, m.avg1Known = 19, true
-		b, err := m.reservesBusy(lockPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b.why
-	}
-	if got := verdict(); got != WhyReserve {
-		t.Fatalf("reserve verdict %q; want unseen reserve", got)
 	}
 }
 
@@ -964,58 +543,19 @@ func (w waitLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-var trialOff = false
-var testLoad = userconfig.MachineLoad{Settle: time.Hour, Poll: 10 * time.Millisecond, MeanCandidate: &trialOff, NoFirstMeasure: &trialOff, LA1Impact: &trialOff}
+var testLoad = userconfig.MachineLoad{Settle: time.Millisecond, Poll: 10 * time.Millisecond}
 
-// TestCalmMachineStartsBackToBack checks that a light task does not hold the
-// FIFO lock for the reservation cap.
-func TestCalmMachineStartsBackToBack(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setProfileHistory(t, "projectA:build", 1)
-	setProfileHistory(t, "projectA:test", 1)
-	lockPath := filepath.Join(t.TempDir(), "load.lock")
-	var log strings.Builder
-	waited, release, err := wait(context.Background(), "build", nil, testLoad, lockPath, &log)
-	if err != nil || waited.Total() > 100*time.Millisecond || log.Len() != 0 {
-		t.Fatalf("waited %s, %v:\n%s", waited, err, log.String())
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
-	defer cancel()
-	blocked, _, err := wait(ctx, "test", nil, testLoad, lockPath, &log)
-	if err == nil || blocked[WhyReserve] == 0 {
-		t.Fatalf("second task wait = %v, %v; want it held by first reserve", blocked, err)
-	}
-	if err := release(); err != nil {
-		t.Fatal(err)
-	}
-	_, release2, err := wait(context.Background(), "test", nil, testLoad, lockPath, &log)
-	if err != nil {
-		t.Fatalf("second task did not start after the first reserve was removed: %v", err)
-	}
-	if err := release2(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestWaitWithSettleReleasesSettleLockOnHistoryError(t *testing.T) {
+func TestWaitWithSettleReleasesSettleLockOnTimestampError(t *testing.T) {
 	fakeMachine(t)
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	history := filepath.Join(cache, "graft", "load.cores.json")
-	if err := os.MkdirAll(filepath.Dir(history), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(history, []byte("{broken"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
 	lockPath, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
-	_, _, err = WaitWithSettle(context.Background(), "head", "projectA:bad", nil, testLoad, lockPath, settlePath, time.Hour, 0, io.Discard, "")
-	if err == nil || !strings.Contains(err.Error(), history) {
-		t.Fatalf("WaitWithSettle error = %v; want corrupt history path %s", err, history)
+	stamp := lockPath + ".last"
+	if err := os.WriteFile(stamp, []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := WaitWithSettle(context.Background(), "head", "projectA:bad", nil, testLoad, lockPath, settlePath, time.Hour, io.Discard, "")
+	if err == nil || !strings.Contains(err.Error(), stamp) {
+		t.Fatalf("WaitWithSettle error = %v; want corrupt timestamp path %s", err, stamp)
 	}
 	next, err := lock.Acquire(context.Background(), settlePath, time.Second, "next settle", io.Discard)
 	if err != nil {
@@ -1030,7 +570,7 @@ func TestWaitNamesWhoHeldTheQueue(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	l := testLoad
-	l.Settle = time.Hour
+
 	setRunnable(22)
 	type result struct {
 		adm Admission
@@ -1077,7 +617,7 @@ func TestWaitWithSettleNamesWhoHeldTheSettleQueue(t *testing.T) {
 	fakeMachine(t)
 	dir := t.TempDir()
 	path, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
-	_, release, err := WaitWithSettle(context.Background(), "head", "projectA:head", nil, testLoad, path, settlePath, time.Hour, 0, io.Discard, "")
+	_, release, err := WaitWithSettle(context.Background(), "head", "projectA:head", nil, testLoad, path, settlePath, time.Hour, io.Discard, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1091,7 +631,7 @@ func TestWaitWithSettleNamesWhoHeldTheSettleQueue(t *testing.T) {
 	// lock fails; head is released only after the follower says it waits.
 	waiting := &signalWriter{text: "waiting for the write lock", seen: make(chan struct{})}
 	go func() {
-		adm, rel, err := WaitWithSettle(context.Background(), "follower", "projectA:follower", nil, testLoad, path, settlePath, time.Hour, 0, waiting, "")
+		adm, rel, err := WaitWithSettle(context.Background(), "follower", "projectA:follower", nil, testLoad, path, settlePath, time.Hour, waiting, "")
 		if err == nil {
 			err = rel()
 		}
@@ -1912,7 +1452,7 @@ func TestPriorityBudget(t *testing.T) {
 			}
 			return nil
 		}
-		adm, release, err := waitWithMachine(ctx, name, "projectA:"+name, p, load, lockPath, "", 0, 0, &log, "", m)
+		adm, release, err := waitWithMachine(ctx, p, lockPath, "", 0, &log, "", m)
 		return adm.Waits, release, err
 	}
 	p := &Priority{For: "graft deploy prod", Budget: newBudget(t, budget)}
@@ -1962,7 +1502,7 @@ func TestPriorityBudget(t *testing.T) {
 		sleepCalled = true
 		return context.Canceled
 	}
-	if _, _, err := waitWithMachine(context.Background(), "build", "projectA:build", nil, load, lockPath, "", 0, 0, &log, "", m); !errors.Is(err, context.Canceled) || !sleepCalled {
+	if _, _, err := waitWithMachine(context.Background(), nil, lockPath, "", 0, &log, "", m); !errors.Is(err, context.Canceled) || !sleepCalled {
 		t.Errorf("task without priority at load 30: err = %v, sleep called = %v; want context.Canceled from sleep", err, sleepCalled)
 	}
 }
@@ -1971,7 +1511,7 @@ func TestPriorityZeroBudgetDoesNotStartOverLA1(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
 	setRunnableLimit(t, 11)
-	setLoadavg(t, 12)
+	setLoadavg(t, 22)
 	p := &Priority{For: "graft deploy prod", Budget: newBudget(t, 10*time.Second)}
 	base := time.Now().Add(time.Hour)
 	if _, err := p.spend(context.Background(), base, base.Add(10*time.Second)); err != nil {
@@ -1980,7 +1520,7 @@ func TestPriorityZeroBudgetDoesNotStartOverLA1(t *testing.T) {
 	log := newNoteLog()
 	done := startPriorityWait("deploy-step", p, log, testLoad, filepath.Join(t.TempDir(), "load.lock"), "")
 	note := log.awaitNote(t)
-	assertSpentNote(t, note, "deploy-step", "budget exhausted (budget 10s), spent by other tasks of this deploy before this task", "last wait: ", "budget on entry 0s; now: load average 1m 12.00", "limit 11")
+	assertSpentNote(t, note, "deploy-step", "budget exhausted (budget 10s), spent by other tasks of this deploy before this task", "last wait: ", "budget on entry 0s; now: load average 1m 22.00", "limit 11")
 	if strings.Contains(note, "last wait: this task did not wait") {
 		t.Errorf("note without what the task waited for:\n%s", note)
 	}
@@ -2046,7 +1586,7 @@ func TestPriorityFromEnv(t *testing.T) {
 }
 
 // TestLoadAverageHoldsACalmMoment: a 1-minute load average at or above
-// runnable makes the machine busy even when few tasks are ready to run this
+// the thread count makes the machine busy even when few tasks are ready to run this
 // moment.
 func TestLoadAverageHoldsACalmMoment(t *testing.T) {
 	fakeMachine(t)
@@ -2080,15 +1620,12 @@ func TestLookPastTheDeadlineIsNoMeasure(t *testing.T) {
 	}
 }
 
-// TestHalfModeQueueDoesNotAdmitABurst: in half mode the admitted tasks the
-// load average does not show yet count against half the threads, not all of
-// them: with the load average at 8 of a half limit of 11, a queue lets in
-// one task, whose expected cores take it to the limit, not one after another up to 22.
 func TestHalfModeQueueDoesNotAdmitABurst(t *testing.T) {
+	load := testLoad
+	load.Settle = time.Hour
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
 	setLoadavg(t, 8)
-	setProfileHistory(t, "projectA:burst", 2)
 	dir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -2100,7 +1637,7 @@ func TestHalfModeQueueDoesNotAdmitABurst(t *testing.T) {
 	admitted := 0
 	for range 20 {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
-		_, release, err := Wait(ctx, "burst", "projectA:burst", nil, testLoad, path, io.Discard, "")
+		_, release, err := Wait(ctx, "burst", "projectA:burst", nil, load, path, io.Discard, "")
 		cancel()
 		if err != nil {
 			break
@@ -2113,395 +1650,11 @@ func TestHalfModeQueueDoesNotAdmitABurst(t *testing.T) {
 	}
 }
 
-func TestMeasuredCPUReplacesLowReservationInUnseenLoad(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setLoadavg(t, 0)
-	setRunnableLimit(t, 7)
-	setProfileHistory(t, "projectA:measured-eight", .5, .5, .5)
-	oldPoll, oldWindow, oldReader := reservePollInterval, reserveWindow, reserveCPUReader
-	reservePollInterval, reserveWindow = 5*time.Millisecond, 20*time.Millisecond
-	// Every admission's reserve poll reads through this one fake.
-	var cpuMu sync.Mutex
-	var readAt time.Time
-	var cpuSeconds float64
-	reserveCPUReader = func(int) (float64, error) {
-		cpuMu.Lock()
-		defer cpuMu.Unlock()
-		at := time.Now()
-		if !readAt.IsZero() {
-			cpuSeconds += 8 * at.Sub(readAt).Seconds()
-		}
-		readAt = at
-		return cpuSeconds, nil
-	}
-	defer func() { reservePollInterval, reserveWindow, reserveCPUReader = oldPoll, oldWindow, oldReader }()
-	path := filepath.Join(t.TempDir(), "load.lock")
-	var log strings.Builder
-	adm, release, err := Wait(context.Background(), "measured-eight", "projectA:measured-eight", nil, testLoad, path, &log, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	deadline := time.Now().Add(time.Second)
-	var cores float64
-	for time.Now().Before(deadline) {
-		cores, err = unseenAdmittedCores(path, func(time.Time) float64 { return 1 })
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cores >= 7.9 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	cores, err = unseenAdmittedCores(path, func(time.Time) float64 { return 1 })
-	if err != nil || cores < 7.9 {
-		files, _ := lock.LiveData(filepath.Dir(path), admittedPattern(path))
-		t.Fatalf("unseen admitted cores = %v, %v; reserve end %q, log %q, records %+v; want measured about 8 (expected %.1f)", cores, err, adm.ReserveEnd(), log.String(), files, adm.ReserveCores)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
-	defer cancel()
-	nextAdm, _, err := Wait(ctx, "next", "projectA:next", nil, testLoad, path, io.Discard, "")
-	if err == nil || nextAdm.Waits[WhyReserve] == 0 {
-		t.Fatalf("next admission = %+v, %v; want it held by measured 8-core task", nextAdm, err)
-	}
-}
-
-func TestWaitHoldsQueueUntilFirstCPUObservation(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setLoadavg(t, 8)
-	setRunnableLimit(t, 11) // half mode on a 22-thread machine
-	setProfileHistory(t, "projectA:first-measure", .5, .5, .5)
-	oldPoll, oldWindow, oldReader := reservePollInterval, reserveWindow, reserveCPUReader
-	// The window is wide and the waits below are a fraction of it: with 80ms
-	// and 25ms a race run on a busy machine spent the 25ms measuring (02.12).
-	reservePollInterval, reserveWindow = 5*time.Millisecond, time.Second
-	// Every admission's reserve poll reads through this one fake.
-	var cpuMu sync.Mutex
-	var readAt time.Time
-	var cpuSeconds float64
-	reserveCPUReader = func(int) (float64, error) {
-		cpuMu.Lock()
-		defer cpuMu.Unlock()
-		at := time.Now()
-		if !readAt.IsZero() {
-			cpuSeconds += 8 * at.Sub(readAt).Seconds()
-		}
-		readAt = at
-		return cpuSeconds, nil
-	}
-	defer func() { reservePollInterval, reserveWindow, reserveCPUReader = oldPoll, oldWindow, oldReader }()
-	path := filepath.Join(t.TempDir(), "load.lock")
-	_, release, err := Wait(context.Background(), "first-measure", "projectA:first-measure", nil, testLoad, path, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-
-	// The first admission is live but has not completed its CPU window. Check
-	// both the reason and the public Wait path before that window can finish.
-	m := newMachine(testLoad, io.Discard, "next", "projectA:next")
-	m.runnable, m.avg1, m.avg1Known, m.runnableLimit = 1, 8, true, 11
-	b, err := m.reservesBusy(path)
-	if err != nil || b.why != WhyReserve || !strings.Contains(b.text, "waiting for the first CPU measure of first-measure") {
-		t.Fatalf("before first CPU observation: %+v, %v; want first-measure wait", b, err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	firstNext, _, err := Wait(ctx, "next-before-measure", "projectA:next", nil, testLoad, path, io.Discard, "")
-	if err == nil || firstNext.Waits[WhyReserve] == 0 {
-		t.Fatalf("next admission before first CPU measure = %+v, %v; want it held", firstNext, err)
-	}
-
-	measured := waitObservedCores(t, path, func(d reserveData) bool { return d.ObservedCores >= 7.5 }, 10*time.Second)
-	ctxAfterMeasure, cancelAfterMeasure := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancelAfterMeasure()
-	secondNext, _, err := Wait(ctxAfterMeasure, "next-after-measure", "projectA:next", nil, testLoad, path, io.Discard, "")
-	if err == nil || secondNext.Waits[WhyReserve] == 0 {
-		t.Fatalf("next admission after %.2f measured cores = %+v, %v; want it held", measured.ObservedCores, secondNext, err)
-	}
-}
-
-func TestWaitJournalChangesFromFirstMeasureToUnknownLoadAverage(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setLoadavg(t, 0)
-	setProfileHistory(t, "projectA:first-measure", .5, .5, .5)
-	oldPoll, oldWindow := reservePollInterval, reserveWindow
-	reservePollInterval, reserveWindow = 5*time.Millisecond, 300*time.Millisecond
-	l := testLoad
-	l.Poll = 5 * time.Millisecond
-	defer func() {
-		reservePollInterval, reserveWindow = oldPoll, oldWindow
-	}()
-	path := filepath.Join(t.TempDir(), "load.lock")
-	res, err := startAdmission(path, "first-measure", .5, time.Hour, io.Discard, false, admissionIdentity{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.release()
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	journal := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, release, waitErr := Wait(ctx, "waiting", "projectA:waiting", nil, l, path, io.Discard, "")
-		if release != nil {
-			if releaseErr := release(); waitErr == nil {
-				waitErr = releaseErr
-			}
-		}
-		done <- waitErr
-	}()
-	waitAdmissionRows(t, journal, 1, 500*time.Millisecond)
-	if err := os.Remove(filepath.Join(os.Getenv(ProcEnv), "loadavg")); err != nil {
-		t.Fatal(err)
-	}
-	waitAdmissionRows(t, journal, 2, 1500*time.Millisecond)
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("Wait admitted while the load average was unknown")
-		}
-	default:
-	}
-	lines := readAdmissionLines(t, journal)
-	var waits []admissionRecord
-	for _, line := range lines {
-		if line.Verdict == "wait" {
-			waits = append(waits, line)
-		}
-	}
-	if len(waits) != 2 || !strings.Contains(waits[0].Why, "waiting for the first CPU measure") || waits[1].Why != "load average 1m is unknown" {
-		t.Fatalf("wait rows = %+v; want first-measure then unknown-load wait", waits)
-	}
-}
-
-func waitAdmissionRows(t *testing.T, path string, count int, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
-			data, readErr := os.ReadFile(path)
-			if readErr == nil && bytes.Count(data, []byte(`"verdict":"wait"`)) >= count {
-				return
-			}
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %d wait rows in %s", count, path)
-}
-
-func TestWaitRechecksAtFirstMeasureDeadline(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setLoadavg(t, 0)
-	setProfileHistory(t, "projectA:first-measure-deadline", .5, .5, .5)
-	oldPoll, oldWindow, oldReader := reservePollInterval, reserveWindow, reserveCPUReader
-	reservePollInterval, reserveWindow = 250*time.Millisecond, 2*time.Second
-	reserveCPUReader = func(int) (float64, error) { return 0, fmt.Errorf("synthetic unavailable CPU reader") }
-	defer func() { reservePollInterval, reserveWindow, reserveCPUReader = oldPoll, oldWindow, oldReader }()
-	path := filepath.Join(t.TempDir(), "load.lock")
-	l := testLoad
-	l.Poll, l.Settle = 5*time.Second, time.Hour
-	_, release, err := Wait(context.Background(), "first-measure", "projectA:first-measure-deadline", nil, l, path, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	started := time.Now()
-	adm, releaseNext, err := Wait(ctx, "next", "projectA:next", nil, l, path, io.Discard, "")
-	elapsed := time.Since(started)
-	if err != nil {
-		t.Fatalf("next admission after waiting %s: %+v, %v", elapsed, adm, err)
-	}
-	defer releaseNext()
-	if elapsed > 2500*time.Millisecond {
-		t.Fatalf("next admission waited %s; want recheck by the 2.25s first-measure deadline", elapsed)
-	}
-	if adm.Waits[WhyReserve] == 0 {
-		t.Fatalf("next admission waits = %+v; want time spent awaiting the first measurement", adm.Waits)
-	}
-}
-
-func TestReserveKeepsPollingAfterCap(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setProfileHistory(t, "projectA:after-cap", .5, .5, .5)
-	oldPoll, oldWindow, oldReader := reservePollInterval, reserveWindow, reserveCPUReader
-	reservePollInterval, reserveWindow = 5*time.Millisecond, 20*time.Millisecond
-	const capDuration = 120 * time.Millisecond
-	const highPhaseAfter = capDuration + 20*time.Millisecond
-	var started time.Time
-	var cpuSeconds float64
-	var readAt time.Time
-	reserveCPUReader = func(int) (float64, error) {
-		at := time.Now()
-		if started.IsZero() {
-			started = at
-		}
-		if !readAt.IsZero() {
-			rate := 0.5
-			if at.Sub(started) >= highPhaseAfter {
-				rate = 8
-			}
-			cpuSeconds += rate * at.Sub(readAt).Seconds()
-		}
-		readAt = at
-		return cpuSeconds, nil
-	}
-	defer func() { reservePollInterval, reserveWindow, reserveCPUReader = oldPoll, oldWindow, oldReader }()
-	path := filepath.Join(t.TempDir(), "load.lock")
-	l := testLoad
-	l.Settle = capDuration
-	_, release, err := Wait(context.Background(), "after-cap", "projectA:after-cap", nil, l, path, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	measured := waitObservedCores(t, path, func(d reserveData) bool { return d.ObservedCores >= 7.5 }, time.Second)
-	if measured.ObservedCores < 7.5 {
-		t.Fatalf("CPU after cap = %.2f; want about 8 cores", measured.ObservedCores)
-	}
-}
-
-func TestZeroCPUQueueWaitEndsAfterFirstWindowGrace(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setRunnableLimit(t, 7)
-	setProfileHistory(t, "projectA:idle", .5)
-	oldPoll, oldWindow, oldReader, oldPollNow := reservePollInterval, reserveWindow, reserveCPUReader, reservePollNow
-	reservePollInterval, reserveWindow = 5*time.Millisecond, 20*time.Millisecond
-	base := time.Now()
-	var clockMu sync.Mutex
-	pollAt := base
-	polled := make(chan struct{}, 1)
-	reservePollNow = func() time.Time {
-		clockMu.Lock()
-		at := pollAt
-		clockMu.Unlock()
-		select {
-		case polled <- struct{}{}:
-		default:
-		}
-		return at
-	}
-	reserveCPUReader = func(int) (float64, error) {
-		return 0, nil
-	}
-	defer func() {
-		reservePollInterval, reserveWindow, reserveCPUReader, reservePollNow = oldPoll, oldWindow, oldReader, oldPollNow
-	}()
-	path := filepath.Join(t.TempDir(), "load.lock")
-	_, release, err := Wait(context.Background(), "idle", "projectA:idle", nil, testLoad, path, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	select {
-	case <-polled:
-	case <-time.After(time.Second):
-		t.Fatal("reserve CPU was not sampled")
-	}
-	files, err := lock.LiveData(filepath.Dir(path), admittedPattern(path))
-	if err != nil || len(files) != 1 {
-		t.Fatalf("admitted records = %d, %v; want the admitted idle task", len(files), err)
-	}
-	_, admittedAt, unknownAdmission, err := decodeAdmissionRecord(files[0])
-	if err != nil || unknownAdmission {
-		t.Fatalf("admitted time = %v, unknown=%v, err=%v", admittedAt, unknownAdmission, err)
-	}
-	grace := reserveWindow + reservePollInterval
-	clockMu.Lock()
-	pollAt = admittedAt.Add(grace - 10*time.Millisecond)
-	clockMu.Unlock()
-	// The deadline only stops a hung test; the order of events, not wall time,
-	// decides the verdict, so a loaded machine under -race cannot fail it.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	busy := make(chan struct{}, 1)
-	resume := make(chan struct{})
-	m := newMachine(testLoad, io.Discard, "next-idle", "projectA:next-idle")
-	// The reserve wait is read from the poll's fake clock, so the bound below
-	// checks the grace itself, not how fast a loaded machine resumes the test.
-	m.now = func() time.Time {
-		clockMu.Lock()
-		defer clockMu.Unlock()
-		return pollAt
-	}
-	m.sleep = func(ctx context.Context, _ time.Duration) error {
-		select {
-		case busy <- struct{}{}:
-		default:
-		}
-		select {
-		case <-resume:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	type result struct {
-		adm     Admission
-		release func() error
-		err     error
-	}
-	resultC := make(chan result, 1)
-	go func() {
-		adm, release, err := waitWithMachine(ctx, "next-idle", "projectA:next-idle", nil, testLoad, path, "", 0, 0, io.Discard, "", m)
-		resultC <- result{adm: adm, release: release, err: err}
-	}()
-	select {
-	case <-busy:
-	case r := <-resultC:
-		t.Fatalf("next admission did not observe the unmeasured zero-CPU reserve: admitted %+v, err %v", r.adm, r.err)
-	case <-ctx.Done():
-		t.Fatal("next admission neither waited nor returned")
-	}
-	clockMu.Lock()
-	pollAt = admittedAt.Add(grace + time.Nanosecond)
-	clockMu.Unlock()
-	close(resume)
-	r := <-resultC
-	if r.err != nil {
-		t.Fatalf("zero-CPU task held the next admission: %+v, %v", r.adm, r.err)
-	}
-	adm, releaseNext := r.adm, r.release
-	if adm.Waits[WhyReserve] <= 0 || adm.Waits[WhyReserve] > reserveWindow+reservePollInterval+40*time.Millisecond {
-		t.Fatalf("reserve wait = %s; want only first-window grace (%s)", adm.Waits[WhyReserve], reserveWindow+reservePollInterval)
-	}
-	if err := releaseNext(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestWaitWithSettleHoldsNextAdmissionForDuration(t *testing.T) {
 	fakeMachine(t)
-	oldPoll, oldWindow, oldReader := reservePollInterval, reserveWindow, reserveCPUReader
-	reservePollInterval, reserveWindow = 5*time.Millisecond, 20*time.Millisecond
-	// Every admission's reserve poll reads through this one fake.
-	var cpuMu sync.Mutex
-	var readAt time.Time
-	var cpuSeconds float64
-	reserveCPUReader = func(int) (float64, error) {
-		cpuMu.Lock()
-		defer cpuMu.Unlock()
-		at := time.Now()
-		if !readAt.IsZero() {
-			cpuSeconds += .5 * at.Sub(readAt).Seconds()
-		}
-		readAt = at
-		return cpuSeconds, nil
-	}
-	defer func() { reservePollInterval, reserveWindow, reserveCPUReader = oldPoll, oldWindow, oldReader }()
 	path, settlePath := filepath.Join(t.TempDir(), "load.lock"), filepath.Join(t.TempDir(), "load.settle.lock")
 	duration := 80 * time.Millisecond
-	_, release, err := WaitWithSettle(context.Background(), "head", "projectA:head", nil, testLoad, path, settlePath, duration, .5, io.Discard, "")
+	_, release, err := WaitWithSettle(context.Background(), "head", "projectA:head", nil, testLoad, path, settlePath, duration, io.Discard, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2509,7 +1662,7 @@ func TestWaitWithSettleHoldsNextAdmissionForDuration(t *testing.T) {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	_, releaseNext, err := WaitWithSettle(ctx, "next", "projectA:next", nil, testLoad, path, settlePath, duration, .5, io.Discard, "")
+	_, releaseNext, err := WaitWithSettle(ctx, "next", "projectA:next", nil, testLoad, path, settlePath, duration, io.Discard, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2517,183 +1670,4 @@ func TestWaitWithSettleHoldsNextAdmissionForDuration(t *testing.T) {
 	if waited := time.Since(start); waited < duration-10*time.Millisecond {
 		t.Fatalf("next admission waited %s; want at least %s", waited, duration-10*time.Millisecond)
 	}
-}
-
-func TestReserveTracksLateCPUIncrease(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setProfileHistory(t, "projectA:late-phase", .5)
-	oldPoll, oldWindow, oldReader := reservePollInterval, reserveWindow, reserveCPUReader
-	reservePollInterval, reserveWindow = 5*time.Millisecond, 20*time.Millisecond
-	var started time.Time
-	const firstPhase = 2 * time.Second
-	reserveCPUReader = func(int) (float64, error) {
-		at := time.Now()
-		if started.IsZero() {
-			started = at
-		}
-		elapsed := at.Sub(started).Seconds()
-		if elapsed < firstPhase.Seconds() {
-			return .5 * elapsed, nil
-		}
-		return .5*firstPhase.Seconds() + 8*(elapsed-firstPhase.Seconds()), nil
-	}
-	defer func() { reservePollInterval, reserveWindow, reserveCPUReader = oldPoll, oldWindow, oldReader }()
-	path := filepath.Join(t.TempDir(), "load.lock")
-	_, release, err := Wait(context.Background(), "late-phase", "projectA:late-phase", nil, testLoad, path, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	measured := waitObservedCores(t, path, func(d reserveData) bool { return d.ObservedCores >= 7.5 }, 4*time.Second)
-	observedAt, err := time.Parse(time.RFC3339Nano, measured.ObservedAt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	virtualNow := observedAt.Add(30 * time.Second)
-	oldAgeNow := reserveAgeNow
-	reserveAgeNow = func() time.Time { return virtualNow }
-	defer func() { reserveAgeNow = oldAgeNow }()
-	m := newMachine(testLoad, io.Discard, "next", "projectA:next")
-	m.now = func() time.Time { return virtualNow }
-	m.runnable, m.runnableKnown, m.avg1, m.avg1Known, m.runnableLimit = 1, true, 3.2, true, 7
-	b, err := m.reservesBusy(path)
-	if err != nil || b.why != WhyReserve {
-		t.Fatalf("after 30s with late measured 8-core phase: %+v, %v; want next admission held", b, err)
-	}
-}
-
-func TestReserveKeepsObservationAfterReadError(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setProfileHistory(t, "projectA:read-error", .5)
-	oldPoll, oldWindow, oldReader := reservePollInterval, reserveWindow, reserveCPUReader
-	reservePollInterval, reserveWindow = 5*time.Millisecond, 20*time.Millisecond
-	var started time.Time
-	var failReads atomic.Bool
-	var errorsRead atomic.Int32
-	reserveCPUReader = func(int) (float64, error) {
-		if failReads.Load() {
-			errorsRead.Add(1)
-			return 0, fmt.Errorf("synthetic post-drop read")
-		}
-		at := time.Now()
-		if started.IsZero() {
-			started = at
-		}
-		return .5 * at.Sub(started).Seconds(), nil
-	}
-	defer func() { reservePollInterval, reserveWindow, reserveCPUReader = oldPoll, oldWindow, oldReader }()
-	path := filepath.Join(t.TempDir(), "load.lock")
-	var log strings.Builder
-	_, release, err := Wait(context.Background(), "read-error", "projectA:read-error", nil, testLoad, path, &log, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	first := waitObservedCores(t, path, func(d reserveData) bool { return d.ObservedAt != "" }, time.Second)
-	if first.ObservedCores < .45 || first.ObservedCores > .55 {
-		t.Fatalf("initial measured CPU = %.3f; want about .5", first.ObservedCores)
-	}
-	failReads.Store(true) // the task now uses 8 cores, but proc reads fail
-	deadline := time.Now().Add(time.Second)
-	for errorsRead.Load() < 3 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	last, ok := latestObservedCores(t, path)
-	if !ok || last.ObservedCores != first.ObservedCores || last.ObservedAt != first.ObservedAt {
-		t.Fatalf("observation after read errors = %+v, present=%v; want last successful sample %+v", last, ok, first)
-	}
-	if errorsRead.Load() < 3 || strings.Count(log.String(), "reading reserved CPU: synthetic post-drop read") != 1 {
-		t.Fatalf("read errors=%d, log=%q; want retries and one warning", errorsRead.Load(), log.String())
-	}
-}
-
-func TestReserveDropsMeasuredPeakAfterLoadFalls(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	setProfileHistory(t, "projectA:short-peak", .5)
-	oldPoll, oldWindow, oldReader := reservePollInterval, reserveWindow, reserveCPUReader
-	reservePollInterval, reserveWindow = 5*time.Millisecond, 20*time.Millisecond
-	var started time.Time
-	const peakDuration = 2 * time.Second
-	reserveCPUReader = func(int) (float64, error) {
-		at := time.Now()
-		if started.IsZero() {
-			started = at
-		}
-		elapsed := at.Sub(started).Seconds()
-		if elapsed < peakDuration.Seconds() {
-			return 20 * elapsed, nil
-		}
-		return 20*peakDuration.Seconds() + .2*(elapsed-peakDuration.Seconds()), nil
-	}
-	defer func() { reservePollInterval, reserveWindow, reserveCPUReader = oldPoll, oldWindow, oldReader }()
-	path := filepath.Join(t.TempDir(), "load.lock")
-	_, release, err := Wait(context.Background(), "short-peak", "projectA:short-peak", nil, testLoad, path, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	measured := waitObservedCores(t, path, func(d reserveData) bool { return d.ObservedCores <= .3 }, 4*time.Second)
-	if measured.ObservedCores > .3 {
-		t.Fatalf("latest measured CPU = %.3f; want low post-peak rate", measured.ObservedCores)
-	}
-	observedAt, err := time.Parse(time.RFC3339Nano, measured.ObservedAt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	virtualNow := observedAt.Add(31 * time.Second)
-	oldAgeNow := reserveAgeNow
-	reserveAgeNow = func() time.Time { return virtualNow }
-	defer func() { reserveAgeNow = oldAgeNow }()
-	m := newMachine(testLoad, io.Discard, "next", "projectA:next")
-	m.now = func() time.Time { return virtualNow }
-	m.runnable, m.runnableLimit, m.runnableKnown = 1, 11, true
-	m.avg1, m.avg1Known = .4, true
-	b, err := m.reservesBusy(path)
-	if err != nil || b.why != "" {
-		t.Fatalf("after 31s with current .2-core rate: %+v, %v; want candidate admitted", b, err)
-	}
-}
-
-func waitObservedCores(t *testing.T, path string, match func(reserveData) bool, timeout time.Duration) reserveData {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if d, ok := latestObservedCores(t, path); ok && match(d) {
-			return d
-		}
-		time.Sleep(time.Millisecond)
-	}
-	d, ok := latestObservedCores(t, path)
-	t.Fatalf("timed out waiting for observed CPU, latest=%+v present=%v", d, ok)
-	return reserveData{}
-}
-
-func latestObservedCores(t *testing.T, path string) (reserveData, bool) {
-	t.Helper()
-	files, err := lock.LiveData(filepath.Dir(path), admittedPattern(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var latest reserveData
-	var latestAt time.Time
-	for _, file := range files {
-		var d reserveData
-		if err := json.Unmarshal(file.Data, &d); err != nil {
-			t.Fatal(err)
-		}
-		if d.ObservedAt == "" {
-			continue
-		}
-		at, err := time.Parse(time.RFC3339Nano, d.ObservedAt)
-		if err != nil {
-			t.Fatalf("parsing observed CPU timestamp %q from %s: %v", d.ObservedAt, file.Path, err)
-		}
-		if latestAt.IsZero() || at.After(latestAt) {
-			latest, latestAt = d, at
-		}
-	}
-	return latest, !latestAt.IsZero()
 }

@@ -1050,29 +1050,15 @@ func TestUserRemoteHeavyStopsACancelledStepWithSIGTERM(t *testing.T) {
 	}
 }
 
-// TestUserRemoteHeavyOverflowsBehindALiveReserve: a live reservation makes
-// the next task wait here, so it goes to the host though the machine is calm.
-func TestUserRemoteHeavyOverflowsBehindALiveReserve(t *testing.T) {
+// A task at the runnable threshold overflows to the host.
+func TestUserRemoteHeavyOverflowsAtRunnableLimit(t *testing.T) {
 	f, state := userRemoteRepo(t, overflowTasks)
-	reserveData, err := json.Marshal(struct {
-		Cores    int    `json:"cores"`
-		Admitted string `json:"admitted"`
-		Task     string `json:"task"`
-	}{22, time.Now().Format(time.RFC3339Nano), "projectA"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	releaseReserve, err := lock.Reserve(filepath.Join(state, "cache", "graft"), "load.lock.*.reserve", reserveData)
-	if err != nil {
-		t.Fatal(err)
-	}
+	setRunnable(t, filepath.Join(state, "proc"), 22)
 	out := f.mustGraft("vet")
 	if !strings.Contains(out, "graft: vet: heavy, on pc") || !strings.Contains(callsOf(t, state), "go vet ./...") {
 		t.Errorf("behind a held queue vet stayed here:\n%s\ncalls: %q", out, callsOf(t, state))
 	}
-	if err := releaseReserve(); err != nil {
-		t.Fatal(err)
-	}
+	setRunnable(t, filepath.Join(state, "proc"), 0)
 	// A graft a step of an admitted task starts does not queue: it runs here.
 	admitted := *f
 	admitted.env = append(slices.Clone(f.env), "GRAFT_ADMITTED=1")

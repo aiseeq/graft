@@ -39,11 +39,13 @@ const queueStateTextInterval = 30 * time.Second
 
 // QueueState is the admission decision last made by the load queue head.
 type QueueState struct {
-	Profile        string     `json:"profile"`
-	Candidate      *float64   `json:"candidate,omitempty"`
-	Reason         string     `json:"reason,omitempty"`
-	ReasonText     string     `json:"reason_text,omitempty"`
-	ExitHatchSince *time.Time `json:"exit_hatch_since,omitempty"`
+	Profile    string   `json:"profile"`
+	Runnable   *float64 `json:"runnable,omitempty"`
+	LA1        *float64 `json:"la1,omitempty"`
+	SinceLastS *float64 `json:"since_last_s,omitempty"`
+	WaitedS    float64  `json:"waited_s,omitempty"`
+	Reason     string   `json:"reason,omitempty"`
+	ReasonText string   `json:"reason_text,omitempty"`
 }
 
 // QueueItem is a live queue ticket and its optional admission state. State is
@@ -84,13 +86,11 @@ func (t *Ticket) SetQueueState(ctx context.Context, state QueueState) error {
 }
 
 func sameQueueDecision(a, b QueueState) bool {
-	if a.Profile != b.Profile || a.Reason != b.Reason || (a.Candidate == nil) != (b.Candidate == nil) || (a.ExitHatchSince == nil) != (b.ExitHatchSince == nil) {
-		return false
-	}
-	if a.Candidate != nil && *a.Candidate != *b.Candidate {
-		return false
-	}
-	return a.ExitHatchSince == nil || a.ExitHatchSince.Equal(*b.ExitHatchSince)
+	return a.Profile == b.Profile && a.Reason == b.Reason && sameMeasure(a.Runnable, b.Runnable) && sameMeasure(a.LA1, b.LA1) && sameMeasure(a.SinceLastS, b.SinceLastS)
+}
+
+func sameMeasure(a, b *float64) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }
 
 func queueStatePath(ticket string) string { return ticket + ".state" }

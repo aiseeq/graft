@@ -23,9 +23,9 @@ func TestTicketQueueStateSurvivesRepeatedAcquireAndUpdatesOnlyOnChange(t *testin
 		t.Fatal(err)
 	}
 	defer ticket.Leave()
-	candidate := 2.5
-	since := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
-	state := QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve", ExitHatchSince: &since}
+	runnable := 2.5
+	since := 4.5
+	state := QueueState{Profile: "projectA:exec", Runnable: &runnable, Reason: "settle", SinceLastS: &since}
 	if err := ticket.SetQueueState(context.Background(), state); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestTicketQueueStateSurvivesRepeatedAcquireAndUpdatesOnlyOnChange(t *testin
 	if err != nil || len(items) != 1 {
 		t.Fatalf("QueueDetails = %+v, %v", items, err)
 	}
-	if items[0].State == nil || items[0].State.Profile != state.Profile || items[0].State.Candidate == nil || *items[0].State.Candidate != candidate || items[0].State.Reason != "reserve" || items[0].State.ExitHatchSince == nil || !items[0].State.ExitHatchSince.Equal(since) {
+	if items[0].State == nil || items[0].State.Profile != state.Profile || items[0].State.Runnable == nil || *items[0].State.Runnable != runnable || items[0].State.Reason != "settle" || items[0].State.SinceLastS == nil || *items[0].State.SinceLastS != since {
 		t.Fatalf("queue state = %+v", items[0].State)
 	}
 	name := ticket.name
@@ -85,7 +85,7 @@ func TestTicketQueueStateSurvivesRepeatedAcquireAndUpdatesOnlyOnChange(t *testin
 		t.Fatalf("reacquire changed ticket path: %s -> %s", name, ticket.name)
 	}
 	items, err = QueueDetails(context.Background(), path)
-	if err != nil || len(items) != 1 || items[0].State == nil || items[0].State.Reason != state.Reason || items[0].State.Candidate == nil || *items[0].State.Candidate != candidate {
+	if err != nil || len(items) != 1 || items[0].State == nil || items[0].State.Reason != state.Reason || items[0].State.Runnable == nil || *items[0].State.Runnable != runnable {
 		t.Fatalf("queue state after reacquiring holder ticket = %+v, %v", items, err)
 	}
 }
@@ -121,8 +121,8 @@ func TestQueueStateDoesNotChangeLegacyTicketFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate := 3.0
-	state := QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve"}
+	runnable := 3.0
+	state := QueueState{Profile: "projectA:exec", Runnable: &runnable, Reason: "settle"}
 	if err := ticket.SetQueueState(context.Background(), state); err != nil {
 		t.Fatal(err)
 	}
@@ -157,15 +157,15 @@ func TestQueueStateClearDoesNotWaitForQueueGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ticket.Leave()
-	candidate := 2.0
-	if err := ticket.SetQueueState(ctx, QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve"}); err != nil {
+	runnable := 2.0
+	if err := ticket.SetQueueState(ctx, QueueState{Profile: "projectA:exec", Runnable: &runnable, Reason: "settle"}); err != nil {
 		t.Fatal(err)
 	}
 	guard, err := queueGuard(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	clearErr := ticket.SetQueueState(ctx, QueueState{Profile: "projectA:exec", Candidate: &candidate})
+	clearErr := ticket.SetQueueState(ctx, QueueState{Profile: "projectA:exec", Runnable: &runnable})
 	guardErr := guard.Close()
 	if err := errors.Join(clearErr, guardErr); err != nil {
 		t.Fatalf("clearing state while queue guard is held: %v", err)
@@ -183,8 +183,8 @@ func TestQueueStateMovesAndLeavesWithTicket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate := 1.0
-	if err := ticket.SetQueueState(ctx, QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "load"}); err != nil {
+	runnable := 1.0
+	if err := ticket.SetQueueState(ctx, QueueState{Profile: "projectA:exec", Runnable: &runnable, Reason: "load"}); err != nil {
 		t.Fatal(err)
 	}
 	oldState := queueStatePath(ticket.name)
@@ -252,9 +252,9 @@ func TestQueueStateSurvivesLeaveAndRejoin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate := 2.25
-	since := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
-	want := QueueState{Profile: "projectA:exec", Candidate: &candidate, Reason: "reserve", ReasonText: "candidate blocked", ExitHatchSince: &since}
+	runnable := 2.25
+	since := 4.5
+	want := QueueState{Profile: "projectA:exec", Runnable: &runnable, Reason: "settle", ReasonText: "runnable blocked", SinceLastS: &since}
 	if err := ticket.SetQueueState(ctx, want); err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +271,7 @@ func TestQueueStateSurvivesLeaveAndRejoin(t *testing.T) {
 		t.Fatalf("QueueDetails after Rejoin = %+v, %v", items, err)
 	}
 	got := items[0].State
-	if got == nil || got.Profile != want.Profile || got.Candidate == nil || *got.Candidate != candidate || got.Reason != want.Reason || got.ReasonText != want.ReasonText || got.ExitHatchSince == nil || !got.ExitHatchSince.Equal(since) {
+	if got == nil || got.Profile != want.Profile || got.Runnable == nil || *got.Runnable != runnable || got.Reason != want.Reason || got.ReasonText != want.ReasonText || got.SinceLastS == nil || *got.SinceLastS != since {
 		t.Fatalf("state after Rejoin = %+v, want %+v", got, want)
 	}
 }
@@ -687,7 +687,7 @@ func TestRejoinKeepsTicketWhenStateRestoreFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ticket.SetQueueState(ctx, QueueState{Profile: "projectA:exec", Reason: "reserve"}); err != nil {
+	if err := ticket.SetQueueState(ctx, QueueState{Profile: "projectA:exec", Reason: "settle"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := ticket.Leave(); err != nil {

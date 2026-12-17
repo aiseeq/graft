@@ -16,7 +16,6 @@ import (
 
 	akitproc "github.com/aiseeq/akit/proc"
 	"github.com/aiseeq/graft/v2/internal/config"
-	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
@@ -114,30 +113,6 @@ func TestLoadCheckWaitAccounting(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestWouldWaitPassesExecCoresToBusyCheck(t *testing.T) {
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	t.Setenv(loadgate.EnvPriority, "")
-	old := checkMachineBusyWithCores
-	t.Cleanup(func() { checkMachineBusyWithCores = old })
-	var gotCores float64
-	checkMachineBusyWithCores = func(_ context.Context, _, _ string, _ userconfig.MachineLoad, _ string, queue bool, cores float64, _ io.Writer) (bool, error) {
-		if !queue {
-			t.Error("exec busy check omitted ordinary queue")
-		}
-		gotCores = cores
-		return true, nil
-	}
-	r := NewRunner(t.TempDir(), &config.Config{}, io.Discard, io.Discard)
-	defer r.Close()
-	r.ExecCores = 2.5
-	r.Load = func() (userconfig.MachineLoad, error) { return userconfig.MachineLoad{Threads: 1}, nil }
-	busy, err := r.wouldWait(context.Background(), ExecTask)
-	if err != nil || !busy || gotCores != 2.5 {
-		t.Fatalf("wouldWait busy=%t cores=%g err=%v; want candidate from --cores", busy, gotCores, err)
 	}
 }
 

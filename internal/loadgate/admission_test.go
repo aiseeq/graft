@@ -103,7 +103,7 @@ func TestAdmissionJournalMeasureChangesThenAdmits(t *testing.T) {
 	l.Poll = time.Millisecond
 	path := filepath.Join(t.TempDir(), "load.lock")
 	key := stats.Placement{StepID: "queue", Attempt: 2}
-	_, release, err := WaitWithSettle(context.Background(), "synthetic", "projectA:exec:go", nil, l, path, "", 0, 0, io.Discard, "", ForPlacement(key))
+	_, release, err := WaitWithSettle(context.Background(), "synthetic", "projectA:exec:go", nil, l, path, "", 0, io.Discard, "", ForPlacement(key))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,9 +216,9 @@ func TestAdmissionJournalRecordsPriorityNameChanges(t *testing.T) {
 	fakeMachine(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
-	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "waiting; priority admissions running: projectA:gate"}, false)
-	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "waiting; priority admissions running: projectA:exec:build"}, false)
-	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "waiting; priority admissions running: projectA:exec:build"}, false)
+	m.recordWait(context.Background(), busyness{why: WhyLoad, text: "waiting; priority admissions running: projectA:gate"}, false)
+	m.recordWait(context.Background(), busyness{why: WhyLoad, text: "waiting; priority admissions running: projectA:exec:build"}, false)
+	m.recordWait(context.Background(), busyness{why: WhyLoad, text: "waiting; priority admissions running: projectA:exec:build"}, false)
 	lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
 	if len(lines) != 2 {
 		t.Fatalf("wait records = %+v; want two rows for the change in named priority admissions", lines)
@@ -233,15 +233,15 @@ func TestAdmissionJournalRecordsWaitTextChangesWithinMeasure(t *testing.T) {
 	fakeMachine(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
-	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "waiting for the first CPU measure of task", key: reasonFirstMeasure + ":task"}, false)
-	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "load average 1m is unknown", key: reasonLA1Unknown}, false)
-	m.recordWait(context.Background(), busyness{why: WhyReserve, text: "load average 1m is unknown", key: reasonLA1Unknown}, false)
+	m.recordWait(context.Background(), busyness{why: WhyLoad, text: "runnable is unknown", key: reasonRunnableUnknown}, false)
+	m.recordWait(context.Background(), busyness{why: WhyLoad, text: "load average 1m is unknown", key: reasonLA1Unknown}, false)
+	m.recordWait(context.Background(), busyness{why: WhyLoad, text: "load average 1m is unknown", key: reasonLA1Unknown}, false)
 	lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
 	if len(lines) != 2 {
 		t.Fatalf("wait records = %+v; want rows only for the changed reason", lines)
 	}
-	if lines[0].Verdict != "wait" || lines[0].Measure != WhyReserve || lines[0].Why != "waiting for the first CPU measure of task" ||
-		lines[1].Verdict != "wait" || lines[1].Measure != WhyReserve || lines[1].Why != "load average 1m is unknown" {
+	if lines[0].Verdict != "wait" || lines[0].Measure != WhyLoad || lines[0].Why != "runnable is unknown" ||
+		lines[1].Verdict != "wait" || lines[1].Measure != WhyLoad || lines[1].Why != "load average 1m is unknown" {
 		t.Fatalf("wait records = %+v; want the two reasons for one measure", lines)
 	}
 }
@@ -373,11 +373,11 @@ func TestAdmissionJournalThrottlesRepeatedMeasures(t *testing.T) {
 	now := time.Now()
 	m.now = func() time.Time { return now }
 	load := busyness{why: WhyLoad, text: "runnable 21 is at or above 12", key: "pressure:cpu:runnable_over"}
-	reserve := busyness{why: WhyReserve, text: "candidate 3.0 does not fit", key: reasonCandidateDoesNotFit}
+	interval := busyness{why: WhySettle, text: "waiting for the interval"}
 	for i := range 20 {
 		b := load
 		if i%2 == 1 {
-			b = reserve
+			b = interval
 		}
 		m.recordWait(context.Background(), b, false)
 		now = now.Add(2 * time.Second)
@@ -397,33 +397,11 @@ func TestAdmissionJournalThrottlesRepeatedMeasures(t *testing.T) {
 		t.Fatalf("wait rows after 20 measure flaps = %d; want 2: %+v", len(waits), waits)
 	}
 	// Both pairs have been logged. Returning to load is eligible after a
-	// minute from the last wait row, because reserve was the last pair logged.
+	// minute from the last wait row, because settle was the last pair logged.
 	now = now.Add(repeatedWaitKeyInterval)
 	m.recordWait(context.Background(), load, false)
 	if waits := waitRows(); len(waits) != 3 || waits[2].Measure != WhyLoad {
 		t.Fatalf("wait rows after minute return = %+v; want one additional load row", waits)
-	}
-}
-
-func TestAdmissionJournalRecordsNewExitHatchSeriesImmediately(t *testing.T) {
-	fakeMachine(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
-	now := time.Now()
-	m.now = func() time.Time { return now }
-	b := busyness{why: WhyReserve, text: "waiting for reserve", key: reasonCandidateDoesNotFit}
-	m.recordWait(context.Background(), b, false)
-	m.exitHatchSince = now.Add(-time.Second)
-	now = now.Add(time.Second)
-	m.recordWait(context.Background(), b, false)
-	var waits []admissionRecord
-	for _, rec := range readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl")) {
-		if rec.Verdict == "wait" {
-			waits = append(waits, rec)
-		}
-	}
-	if len(waits) != 2 {
-		t.Fatalf("wait rows after a new exit-hatch series = %+v; want 2", waits)
 	}
 }
 
@@ -455,41 +433,6 @@ func TestAdmissionJournalSteadyReasonWritesOneRowAcrossMinutes(t *testing.T) {
 	}
 }
 
-func TestAdmissionJournalSeparatesExitHatchAndForecastReasons(t *testing.T) {
-	fakeMachine(t)
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
-	m.runnableKnown, m.runnable, m.avg1Known, m.avg1, m.runnableLimit = true, 1, true, 21, 22
-	for _, tc := range []struct {
-		name string
-		b    busyness
-	}{
-		{"exit hatch", m.exitHatchBusy(1, 1)},
-		{"exit hatch with changed values", m.exitHatchBusy(2, 2)},
-		{"live reserve forecast", m.reserveForecastBusy(1, 1, 1)},
-		{"forecast with changed values", m.reserveForecastBusy(2, 2, 2)},
-	} {
-		if tc.b.why == "" {
-			t.Fatalf("%s unexpectedly fits", tc.name)
-		}
-		m.recordWait(context.Background(), tc.b, false)
-	}
-	lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
-	if len(lines) != 2 || !strings.Contains(lines[0].Why, "is at or above") || !strings.Contains(lines[1].Why, "plus") {
-		t.Fatalf("wait rows = %+v; want one exit-hatch row and one live-reserve forecast row", lines)
-	}
-}
-
-func TestExitHatchUnknownLoadAverageHasItsOwnReasonKey(t *testing.T) {
-	fakeMachine(t)
-	m := newMachine(testLoad, io.Discard, "candidate", "ordinary:exec:candidate")
-	m.runnableKnown, m.runnable, m.avg1Known, m.runnableLimit = true, 1, false, 22
-	b := m.exitHatchBusy(1, 0)
-	if b.key != reasonLA1Unknown {
-		t.Fatalf("unknown-load exit hatch key = %q; want %q", b.key, reasonLA1Unknown)
-	}
-}
-
 func TestPressureReasonKeysSeparateDiskFreezeAndIOPressure(t *testing.T) {
 	freeze := pressure.Verdict{Measure: pressure.IO, Load: pressure.Load{Disk: &pressure.DiskNow{Open: true, OpenMs: 1200}}}
 	repeatedFreeze := pressure.Verdict{Measure: pressure.IO, Load: pressure.Load{Disk: &pressure.DiskNow{Open: true, OpenMs: 2400}}}
@@ -501,11 +444,12 @@ func TestPressureReasonKeysSeparateDiskFreezeAndIOPressure(t *testing.T) {
 }
 
 func TestPressureReasonKeyTracksHalfMode(t *testing.T) {
-	ordinary := pressure.Verdict{Measure: pressure.CPU, Limit: 22, Load: pressure.Load{Runnable: 1}}
+	m := machine{runnableKnown: true, runnable: 25, runnableLimit: 22}
+	ordinary := pressure.Verdict{Measure: pressure.CPU, Value: 25, Limit: 22}
 	half := ordinary
 	half.Load.HalfUntil = time.Now().Add(time.Minute)
-	if pressureReasonKey(ordinary) == pressureReasonKey(half) {
-		t.Fatalf("CPU reason key %q did not change in half mode", pressureReasonKey(half))
+	if m.cpuWait(ordinary).key == m.cpuWait(half).key {
+		t.Fatal("CPU reason key did not change in half mode")
 	}
 }
 
@@ -584,7 +528,7 @@ func TestAdmissionJournalRefusedBeforeMeasure(t *testing.T) {
 	defer func() { pressureMeterFactory = oldFactory }()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, err := WaitWithSettle(ctx, "synthetic", "projectA:exec:go", nil, testLoad, filepath.Join(t.TempDir(), "load.lock"), "", 0, 0, io.Discard, ""); err == nil {
+	if _, _, err := WaitWithSettle(ctx, "synthetic", "projectA:exec:go", nil, testLoad, filepath.Join(t.TempDir(), "load.lock"), "", 0, io.Discard, ""); err == nil {
 		t.Fatal("a cancelled wait was admitted")
 	}
 	lines := readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl"))
@@ -611,7 +555,7 @@ func TestAdmissionJournalRefusesAtDeadline(t *testing.T) {
 	defer func() { pressureMeterFactory = oldFactory }()
 	l := testLoad
 	l.Poll = time.Millisecond
-	_, _, err := WaitWithSettle(ctx, "synthetic", "projectA:exec:go", nil, l, filepath.Join(t.TempDir(), "load.lock"), "", 0, 0, io.Discard, "")
+	_, _, err := WaitWithSettle(ctx, "synthetic", "projectA:exec:go", nil, l, filepath.Join(t.TempDir(), "load.lock"), "", 0, io.Discard, "")
 	if err == nil {
 		t.Fatal("wait passed its context deadline")
 	}

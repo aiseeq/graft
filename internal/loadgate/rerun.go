@@ -88,22 +88,17 @@ func (m *machine) waitRerun(ctx context.Context, original *Priority, wait func(c
 	return wait(ctx, original)
 }
 
-// RunningReruns reads the same live admissions as the CPU forecast. They
-// outlive both the short CPU reservation and the rerun priority limit.
+// RunningReruns includes tasks that outlived the rerun priority limit.
 func RunningReruns(lockPath string, now time.Time) ([]string, error) {
-	files, err := lock.LiveDataRaw(filepath.Dir(lockPath), admittedPattern(lockPath))
-	if err != nil {
-		return nil, err
-	}
-	active, err := admittedEstimates(files)
+	active, err := liveAdmissions(lockPath)
 	if err != nil {
 		return nil, err
 	}
 	var lines []string
 	for _, id := range slices.Sorted(maps.Keys(active)) {
 		a := active[id]
-		if a.rerun {
-			lines = append(lines, fmt.Sprintf("rerun %s admitted %s ago", a.task, max(0, now.Sub(a.at)).Round(time.Second)))
+		if a.Rerun {
+			lines = append(lines, fmt.Sprintf("rerun %s admitted %s ago", a.Task, max(0, now.Sub(a.Admitted)).Round(time.Second)))
 		}
 	}
 	return lines, nil

@@ -15,17 +15,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gofrs/flock"
-
-	"github.com/aiseeq/graft/v2/internal/atomicfile"
 )
 
 // MaxSize is the size at which the file is moved to its newest old copy
@@ -169,7 +165,8 @@ type Record struct {
 	WaitS float64 `json:"wait_s,omitempty"`
 	// WaitWhy splits WaitS by what was waited for, in seconds: the queue of
 	// heavy tasks, the tasks ready to run, the IO pressure, the swapping
-	// (queue, load, io, swap; lines before graft 2.42.14 also have settle, the
+	// (queue, load, io, swap), the interval between admissions (settle,
+	// before graft 2.42.14 the
 	// hold after a wait, and load is the load average there), a task lock
 	// (lock), a remote_heavy host's queue (host) and a deploy's sudo
 	// confirmation (sudo), and preliminary machine and remote host checks
@@ -182,7 +179,8 @@ type Record struct {
 	// no value. It is not an admission wait.
 	PreQueueS *float64 `json:"pre_queue_s,omitempty"`
 	// PreQueueSkip is the short reason a gate skipped its pre-queue go fix check.
-	PreQueueSkip string  `json:"pre_queue_skip,omitempty"`
+	PreQueueSkip string `json:"pre_queue_skip,omitempty"`
+	// Older task lines included CPU reservations. Read them for historical reports.
 	ReserveCores float64 `json:"reserve_cores,omitempty"`
 	ReserveS     float64 `json:"reserve_s,omitempty"`
 	ReserveEnd   string  `json:"reserve_end,omitempty"`
@@ -500,11 +498,7 @@ func (r *Recorder) Write(rec Record) {
 	r.last[rec.Task] = rec
 	err := r.err
 	if err == nil {
-		if rec.Profile == "" {
-			err = Append(r.path, rec, MaxSize)
-		} else {
-			err = appendTaskAndHistory(r.path, rec)
-		}
+		err = Append(r.path, rec, MaxSize)
 	}
 	r.warnLocked(err)
 }
@@ -516,291 +510,6 @@ func (r *Recorder) LastTask(task string) (Record, bool) {
 	defer r.mu.Unlock()
 	rec, ok := r.last[task]
 	return rec, ok
-}
-
-type coreHistory map[string][]float64
-
-type CoreSample struct {
-	Cores   float64 `json:"cores"`
-	ActiveS float64 `json:"active_s"`
-}
-
-type classHistory struct {
-	Samples []CoreSample `json:"samples"`
-	P90Mode bool         `json:"p90_mode,omitempty"`
-}
-
-type classCoreHistory map[string]classHistory
-
-func historyPath(statsPath string) string {
-	return filepath.Join(filepath.Dir(statsPath), "load.cores.json")
-}
-
-func classHistoryPath(statsPath string) string {
-	return filepath.Join(filepath.Dir(statsPath), "load.cores.v2.json")
-}
-
-func appendTaskAndHistory(path string, rec Record) error {
-	return appendTaskAndHistoryWithLimit(path, rec, MaxSize)
-}
-
-func appendTaskAndHistoryWithLimit(path string, rec Record, maxSize int64) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("creating the stats directory %s: %w", filepath.Dir(path), err)
-	}
-	fl := flock.New(path + ".lock")
-	if err := fl.Lock(); err != nil {
-		return fmt.Errorf("locking %s: %w", fl.Path(), err)
-	}
-	appendErr := appendUnderLock(path, rec, maxSize)
-	if appendErr == nil {
-		appendErr = appendCoreHistory(path, rec)
-	}
-	if appendErr == nil {
-		if err := appendClassHistory(path, rec); err != nil {
-			warnClassHistory(err)
-		}
-	}
-	unlockErr := fl.Unlock()
-	if unlockErr != nil {
-		appendErr = errors.Join(appendErr, fmt.Errorf("unlocking %s: %w", fl.Path(), unlockErr))
-	}
-	if appendErr != nil {
-		return appendErr
-	}
-	return nil
-}
-
-var classHistoryWarning sync.Once
-
-func warnClassHistory(err error) {
-	classHistoryWarning.Do(func() { fmt.Fprintf(os.Stderr, "graft: CPU class history unavailable: %v\n", err) })
-}
-
-func appendCoreHistory(path string, rec Record) error {
-	hp := historyPath(path)
-	history := coreHistory{}
-	data, err := os.ReadFile(hp)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("reading %s: %w", hp, err)
-	}
-	if len(data) > 0 {
-		if err := json.Unmarshal(data, &history); err != nil {
-			return fmt.Errorf("decoding %s: %w", hp, err)
-		}
-	}
-	if history == nil {
-		history = coreHistory{}
-	}
-	activeWall := rec.WallS - rec.WaitS
-	if !rec.Interrupted && activeWall >= 1 {
-		history[rec.Profile] = append(history[rec.Profile], (rec.UserS+rec.SysS)/activeWall)
-	}
-	if len(history[rec.Profile]) > 20 {
-		history[rec.Profile] = slices.Clone(history[rec.Profile][len(history[rec.Profile])-20:])
-	}
-	data, err = json.Marshal(history)
-	if err != nil {
-		return fmt.Errorf("encoding the CPU history %s: %w", hp, err)
-	}
-	return atomicfile.Write(hp, append(data, '\n'), 0o644)
-}
-
-func appendClassHistory(path string, rec Record) error {
-	hp := classHistoryPath(path)
-	history := classCoreHistory{}
-	data, err := os.ReadFile(hp)
-	if err == nil {
-		history, err = decodeClassHistory(hp, data)
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	class := rec.Profile
-	if rec.PCSteps > 0 {
-		class += "|split"
-	}
-	active := rec.WallS - rec.WaitS
-	if rec.Interrupted || active < 1 || rec.Host == "pc" {
-		return nil
-	}
-	sample := CoreSample{Cores: (rec.UserS + rec.SysS) / active, ActiveS: active}
-	item := history[class]
-	item.Samples = append(item.Samples, sample)
-	if len(item.Samples) > 20 {
-		item.Samples = slices.Clone(item.Samples[len(item.Samples)-20:])
-	}
-	item.P90Mode = updateP90Mode(item.Samples, item.P90Mode)
-	history[class] = item
-	data, err = json.Marshal(history)
-	if err != nil {
-		return fmt.Errorf("encoding CPU class history %s: %w", hp, err)
-	}
-	return atomicfile.Write(hp, append(data, '\n'), 0o644)
-}
-
-func readClassHistory(path string) (classCoreHistory, error) {
-	hp := classHistoryPath(path)
-	data, err := os.ReadFile(hp)
-	if err == nil {
-		return decodeClassHistory(hp, data)
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("reading %s: %w", hp, err)
-	}
-	return classCoreHistory{}, nil
-}
-
-func decodeClassHistory(path string, data []byte) (classCoreHistory, error) {
-	var history classCoreHistory
-	if err := json.Unmarshal(data, &history); err != nil {
-		return nil, fmt.Errorf("decoding %s: %w", path, err)
-	}
-	if history == nil {
-		history = classCoreHistory{}
-	}
-	return history, nil
-}
-
-func updateP90Mode(samples []CoreSample, previous bool) bool {
-	if len(samples) < 20 {
-		return previous
-	}
-	values := make([]float64, len(samples))
-	mean := 0.0
-	for i, s := range samples {
-		values[i] = s.Cores
-		mean += s.Cores
-	}
-	if len(values) == 0 {
-		return previous
-	}
-	mean /= float64(len(values))
-	if mean <= 0 {
-		return previous
-	}
-	variance := 0.0
-	for _, v := range values {
-		variance += (v - mean) * (v - mean)
-	}
-	cv := math.Sqrt(variance/float64(len(values))) / mean
-	if previous {
-		return cv > 0.45
-	}
-	return cv > 0.55
-}
-
-func readClassHistoryEntry(profile string) (classHistory, bool, error) {
-	path, e := Path()
-	if e != nil {
-		return classHistory{}, false, e
-	}
-	if e = os.MkdirAll(filepath.Dir(path), 0o755); e != nil {
-		return classHistory{}, false, e
-	}
-	h, e := readClassHistory(path)
-	if e != nil {
-		return classHistory{}, false, e
-	}
-	item, ok := h[profile]
-	return item, ok, nil
-}
-
-// ExpectedClass reads one class history entry and returns its cores estimate,
-// mean active duration and sample count, all from that one read. The caller
-// uses the estimate as the new candidate only with at least twenty samples.
-func ExpectedClass(profile string) (cores, activeS float64, count int, ok bool, err error) {
-	item, ok, err := readClassHistoryEntry(profile)
-	if err != nil || !ok || len(item.Samples) == 0 {
-		return 0, 0, 0, ok, err
-	}
-	count = len(item.Samples)
-	for _, s := range item.Samples {
-		activeS += s.ActiveS
-	}
-	activeS /= float64(len(item.Samples))
-	values := make([]float64, len(item.Samples))
-	mean := 0.0
-	for i, s := range item.Samples {
-		values[i] = s.Cores
-		mean += s.Cores
-	}
-	if len(values) == 0 {
-		return 0, 0, count, false, nil
-	}
-	mean /= float64(len(values))
-	if len(values) < 20 {
-		sort.Float64s(values)
-		cores = values[(9*len(values)+9)/10-1]
-	} else if item.P90Mode {
-		sort.Float64s(values)
-		cores = values[17]
-	} else {
-		cores = max(mean, values[len(values)-1])
-	}
-	cores = math.Ceil(cores*2) / 2
-	cores = min(max(cores, .5), float64(runtime.NumCPU()))
-	return cores, activeS, count, true, nil
-}
-
-// appendUnderLock appends a stats record while the caller holds path.lock,
-// which also protects the matching CPU history update.
-func appendUnderLock(path string, v any, maxSize int64) error {
-	line, err := json.Marshal(v)
-	if err != nil {
-		return fmt.Errorf("encoding the stats line: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("creating the stats directory: %w", err)
-	}
-	rerr := rotateUnderLock(path, maxSize)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
-	if err != nil {
-		return errors.Join(rerr, fmt.Errorf("opening %s: %w", path, err))
-	}
-	_, err = f.Write(append(line, '\n'))
-	if err != nil {
-		err = fmt.Errorf("writing %s: %w", path, err)
-	}
-	if cerr := f.Close(); cerr != nil {
-		err = errors.Join(err, fmt.Errorf("closing %s: %w", path, cerr))
-	}
-	return errors.Join(rerr, err)
-}
-
-// ExpectedCores estimates the CPU cores a profile will use from its last 20
-// whole-task measurements, rounded up to half a core.
-func ExpectedCores(profile string) (float64, error) {
-	path, err := Path()
-	if err != nil {
-		return 0, err
-	}
-	hp := historyPath(path)
-	if err := os.MkdirAll(filepath.Dir(hp), 0o755); err != nil {
-		return 0, fmt.Errorf("creating the stats directory: %w", err)
-	}
-	// The P90 history is published atomically, so reading its snapshot does
-	// not need the stats append lock held by task writers.
-	data, err := os.ReadFile(hp)
-	if errors.Is(err, os.ErrNotExist) {
-		return min(4.0, float64(runtime.NumCPU())), nil
-	}
-	if err != nil {
-		return 0, fmt.Errorf("reading %s: %w", hp, err)
-	}
-	history := coreHistory{}
-	if err := json.Unmarshal(data, &history); err != nil {
-		return 0, fmt.Errorf("decoding %s: %w", hp, err)
-	}
-	values := history[profile]
-	if len(values) == 0 {
-		return min(4.0, float64(runtime.NumCPU())), nil
-	}
-	sort.Float64s(values)
-	n := min(len(values), 20)
-	p90 := values[(9*n+9)/10-1]
-	cores := math.Ceil(p90*2) / 2
-	return min(max(cores, 0.5), float64(runtime.NumCPU())), nil
 }
 
 // WriteTests appends a package run to the tests file, the same way.

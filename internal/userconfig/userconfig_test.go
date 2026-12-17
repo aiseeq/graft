@@ -263,3 +263,20 @@ func TestLimitsNormalize(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadAcceptsRetiredForecastSettings(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("APPDATA", dir)
+	path := filepath.Join(dir, "graft", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("load: {mean_candidate: true, no_first_measure: false, la1_impact: true}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := LoadSettings()
+	if err != nil || l.Settle != 10*time.Second || l.Poll != DefaultLoad.Poll || l.Threads != DefaultLoad.Threads {
+		t.Fatalf("load settings %+v, %v", l, err)
+	}
+}

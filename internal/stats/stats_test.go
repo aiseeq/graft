@@ -1,13 +1,11 @@
 package stats
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
+	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -28,39 +26,7 @@ func TestLegacyStatsLineWithShadowFieldsIsReadable(t *testing.T) {
 	}
 }
 
-func TestExpectedCoresP90(t *testing.T) {
-	cache := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", cache)
-	dir := filepath.Join(cache, "graft")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	values := make([]float64, 20)
-	for i := range values {
-		values[i] = float64(i+1) / 2
-	}
-	data, err := json.Marshal(coreHistory{"projectA:build": values})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "load.cores.json"), data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got, err := ExpectedCores("projectA:build")
-	want := min(9.0, float64(runtime.NumCPU()))
-	if err != nil || got != want {
-		t.Fatalf("ExpectedCores = %v, %v; want %v", got, err, want)
-	}
-	if err := os.Remove(filepath.Join(dir, "load.cores.json")); err != nil {
-		t.Fatal(err)
-	}
-	got, err = ExpectedCores("new")
-	if err != nil || got != 4 {
-		t.Fatalf("ExpectedCores without history = %v, %v; want 4", got, err)
-	}
-}
-
-func TestTaskCoreHistoryUsesActiveWallAndSkipsInterruptedOnly(t *testing.T) {
+func TestTaskRecordsIgnoreBrokenLegacyCPUHistory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stats.jsonl")
 	finished := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
 	rows := []Record{
@@ -69,27 +35,14 @@ func TestTaskCoreHistoryUsesActiveWallAndSkipsInterruptedOnly(t *testing.T) {
 		{Time: finished, Kind: KindTask, Task: "failed", Profile: "projectA:build", WallS: 8, WaitS: 3, UserS: 6, SysS: 1, Exit: 1},
 		{Time: finished, Kind: KindTask, Task: "too-short", Profile: "projectA:build", WallS: 4.9, WaitS: 4, UserS: 3, SysS: 1},
 	}
-	for _, row := range rows {
-		if err := appendTaskAndHistory(path, row); err != nil {
+	for _, name := range []string{"load.cores.json", "load.cores.v2.json"} {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(path), name), []byte("{broken"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	data, err := os.ReadFile(historyPath(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var history coreHistory
-	if err := json.Unmarshal(data, &history); err != nil {
-		t.Fatal(err)
-	}
-	want := []float64{(7.003 + 1.001) / (10.004 - 6.002), (6.0 + 1.0) / (8.0 - 3.0)}
-	if len(history["projectA:build"]) != len(want) {
-		t.Fatalf("CPU history = %v, want two eligible samples %v", history["projectA:build"], want)
-	}
-	for i := range want {
-		if math.Abs(history["projectA:build"][i]-want[i]) > 1e-12 {
-			t.Fatalf("CPU history = %v, want %v", history["projectA:build"], want)
-		}
+	r := &Recorder{path: path, warn: io.Discard}
+	for _, row := range rows {
+		r.Write(row)
 	}
 	records, malformed, err := Load(path, time.Time{})
 	if err != nil || malformed != 0 || len(records) != len(rows) {

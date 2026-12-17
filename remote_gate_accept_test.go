@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/tasks"
 )
@@ -97,38 +95,16 @@ func TestNestedCalmGateStaysHere(t *testing.T) {
 	script := "echo ready > " + yamlQuote(ready) + "; while [ ! -e " + yamlQuote(filepath.Join(state, "start-nested")) + "; do sleep 0.01; done; " + graftBin + " gate"
 	cmd, out := f.start(f.work, "exec", "--heavy", "--", "sh", "-c", script)
 	waitFor(t, func() bool { _, err := os.Stat(ready); return err == nil })
-	reserveData, err := json.Marshal(struct {
-		Cores    int    `json:"cores"`
-		Admitted string `json:"admitted"`
-		Task     string `json:"task"`
-	}{22, time.Now().Format(time.RFC3339Nano), "projectA"})
-	if err != nil {
-		t.Fatal(err)
+	markers, err := filepath.Glob(filepath.Join(state, "cache", "graft", "load.lock.*.admitted"))
+	if err != nil || len(markers) != 1 {
+		t.Fatalf("parent admission markers %v, %v", markers, err)
 	}
-	releaseReserve, err := lock.Reserve(filepath.Join(state, "cache", "graft"), "load.lock.*.reserve", reserveData)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := releaseReserve(); err != nil {
-			t.Error(err)
-		}
-	}()
 	writeFile(t, filepath.Join(state, "start-nested"), "")
 	if err := waitNestedCommand(cmd); err != nil {
 		t.Fatalf("nested calm gate: %v\n%s", err, out.String())
 	}
 	if callsOf(t, state) != "" {
 		t.Errorf("calm nested gate called remote run: %q", callsOf(t, state))
-	}
-	parentReserved := false
-	for _, rec := range readStats(t, statsFile) {
-		if rec.Kind == "task" && rec.Task == "exec" && rec.ReserveCores > 0 {
-			parentReserved = true
-		}
-	}
-	if !parentReserved {
-		t.Errorf("outer admitted task did not retain a live reservation: %+v", readStats(t, statsFile))
 	}
 	found := false
 	for _, rec := range readStats(t, statsFile) {

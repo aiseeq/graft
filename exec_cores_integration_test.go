@@ -8,68 +8,31 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
-func TestExecCoresReservesGivenCores(t *testing.T) {
-	skipWaitInShort(t)
-
-	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"})
-	cache := filepath.Join(f.base, "cache")
-	cfgDir, proc := t.TempDir(), t.TempDir()
-	writeFile(t, filepath.Join(cfgDir, "graft", "config.yaml"), "load: {settle: 20s, poll: 20ms}\n")
-	writeTestPressure(t, cfgDir)
-	f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir, "APPDATA="+cfgDir, fakeMachine(t, proc, 1), "XDG_CACHE_HOME="+cache, "LOCALAPPDATA="+cache)
-	statsDir := filepath.Join(cache, "graft")
-	if err := os.MkdirAll(statsDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(statsDir, "load.cores.json"), []byte(`{"work:exec:gatehelper":[4]}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	logPath := filepath.Join(f.base, "exec.log")
-	cmd, out := f.start(f.work, "exec", "--heavy", "--cores", "1.5", "--", helperBin, "log", logPath, "5000")
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
-			stopTestChild(cmd)
-			_ = cmd.Wait()
-		}
-	})
-	reserveDir := filepath.Join(cache, "graft")
-	var reserved float64
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		files, err := filepath.Glob(filepath.Join(reserveDir, "load.lock.*.reserve"))
-		if err == nil && len(files) > 0 {
-			data, err := os.ReadFile(files[0])
-			if err == nil {
-				var reserve struct {
-					Cores float64 `json:"cores"`
-				}
-				if json.Unmarshal(data, &reserve) == nil {
-					reserved = reserve.Cores
-					break
-				}
+func TestExecCoresUsesMeasuredLoad(t *testing.T) {
+	for _, args := range [][]string{nil, {"--cores", "0.5"}, {"--cores", "1"}} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"})
+			cache, cfg, proc := t.TempDir(), t.TempDir(), t.TempDir()
+			writeUserConfig(t, cfg, "")
+			f.env = append(f.env, "XDG_CONFIG_HOME="+cfg, "APPDATA="+cfg, fakeMachine(t, proc, 21), "XDG_CACHE_HOME="+cache, "LOCALAPPDATA="+cache)
+			cmd := append([]string{"exec", "--heavy"}, args...)
+			f.mustGraft(append(cmd, "--", helperBin, "ok")...)
+			dir := filepath.Join(cache, "graft")
+			data, err := os.ReadFile(filepath.Join(dir, "admissions.jsonl"))
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if reserved != 1.5 {
-		stopTestChild(cmd)
-		_ = cmd.Wait()
-		t.Fatalf("live reserve cores = %v, want 1.5; log: %q; output:\n%s", reserved, logPath, out.String())
-	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("exec: %v\n%s", err, out.String())
-	}
-	var reserveCores float64
-	for _, line := range readStats(t, filepath.Join(statsDir, "stats.jsonl")) {
-		if line.Kind == "task" && line.Task == "exec" {
-			reserveCores = line.ReserveCores
-		}
-	}
-	if reserveCores != 1.5 {
-		t.Errorf("stats reserve_cores = %v, want 1.5", reserveCores)
+			var decision map[string]any
+			if err := json.Unmarshal(data, &decision); err != nil || decision["verdict"] != "admitted" || decision["runnable"] != 21.0 || decision["limit"] != 22.0 || decision["candidate"] != nil || decision["live_reserve"] != nil {
+				t.Fatalf("admission with %v: %s (%v)", args, data, err)
+			}
+			history, err := filepath.Glob(filepath.Join(dir, "load.cores*.json"))
+			if err != nil || len(history) > 0 {
+				t.Fatalf("CPU histories %v, %v", history, err)
+			}
+		})
 	}
 }
 

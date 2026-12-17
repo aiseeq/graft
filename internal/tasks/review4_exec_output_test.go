@@ -185,11 +185,11 @@ func TestReview4NoReserveStats(t *testing.T) {
 	if err = leave(); err != nil {
 		t.Fatal(err)
 	}
-	var rec stats.Record
-	r.releaseReserve(f, &rec)
-	t.Logf("reserve cores=%v seconds=%v", rec.ReserveCores, rec.ReserveS)
-	if rec.ReserveS != 0 {
-		t.Error("nonzero duration without reserve")
+	r.Stats = stats.NewRecorder(io.Discard)
+	r.end(f, nil)
+	rec, ok := r.Stats.LastTask(f.task)
+	if !ok || rec.ReserveCores != 0 || rec.ReserveS != 0 || rec.ReserveEnd != "" {
+		t.Errorf("task without a reserve: %+v, recorded %t", rec, ok)
 	}
 }
 

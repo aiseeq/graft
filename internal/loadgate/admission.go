@@ -22,56 +22,37 @@ import (
 // none. A decision taken before the first measure has no dirty fields.
 type admissionRecord struct {
 	stats.Placement
-	QueueAt             time.Time          `json:"queue_at,omitzero"`
-	WaitSpans           []stats.WaitSpan   `json:"wait_spans,omitempty"`
-	Time                time.Time          `json:"time"`
-	PID                 int                `json:"pid,omitempty"`
-	Run                 string             `json:"run"`
-	Kind                string             `json:"kind"`
-	Class               string             `json:"class,omitempty"`
-	Verdict             string             `json:"verdict"`
-	Measure             string             `json:"measure"`
-	Why                 string             `json:"why"`
-	WaitedS             float64            `json:"waited_s"`
-	Waits               map[string]float64 `json:"waits,omitempty"`
-	Behind              string             `json:"behind,omitempty"`
-	DirtyMB             *float64           `json:"dirty_mb,omitempty"`
-	DirtyLimitMB        *float64           `json:"dirty_limit_mb,omitempty"`
-	DiskFault           string             `json:"disk_fault,omitempty"`
-	Priority            bool               `json:"priority"`
-	Rerun               bool               `json:"rerun,omitempty"`
-	PastLoad            string             `json:"past_load,omitempty"`
-	Rush                string             `json:"rush,omitempty"`
-	RushProject         string             `json:"rush_project,omitempty"`
-	RushTicket          string             `json:"rush_ticket,omitempty"`
-	LA1                 *float64           `json:"la1,omitempty"`
-	Runnable            *float64           `json:"runnable,omitempty"`
-	Blocked             *int               `json:"blocked,omitempty"`
-	IOSome              *float64           `json:"io_some,omitempty"`
-	IOFull              *float64           `json:"io_full,omitempty"`
-	Limit               *float64           `json:"limit,omitempty"`
-	Unseen              *float64           `json:"unseen,omitempty"`
-	LiveReserve         *float64           `json:"live_reserve,omitempty"`
-	Candidate           *float64           `json:"candidate,omitempty"`
-	CandidateCapped     *float64           `json:"candidate_capped,omitempty"`
-	TrialMeanCandidate  bool               `json:"trial_mean_candidate"`
-	TrialNoFirstMeasure bool               `json:"trial_no_first_measure"`
-	TrialLA1Impact      bool               `json:"trial_la1_impact"`
-	CandidateOld        *float64           `json:"candidate_old,omitempty"`
-	CandidateNew        *float64           `json:"candidate_new,omitempty"`
-	LA1TermOld          *float64           `json:"la1_term_old,omitempty"`
-	LA1TermNew          *float64           `json:"la1_term_new,omitempty"`
-	LA1Rule             string             `json:"la1_rule"`
-	LA1ImpactCalmBelow  *float64           `json:"la1_impact_calm_below,omitempty"`
-	LA1TermUsed         *float64           `json:"la1_term_used,omitempty"`
-	GraftCPUS           *float64           `json:"graft_cpu_s,omitempty"`
-	GraftCPUSet         string             `json:"graft_cpu_set,omitempty"`
-	ExitHatch           bool               `json:"exit_hatch"`
-	ExitHatchAfter      bool               `json:"exit_hatch_after"`
-	ExitHatchSince      *time.Time         `json:"exit_hatch_since,omitempty"`
-	ExitHatchReset      string             `json:"exit_hatch_reset,omitempty"`
-	ExitHatchSeriesS    *float64           `json:"exit_hatch_series_s,omitempty"`
-	ExitHatchGapS       *float64           `json:"exit_hatch_gap_s,omitempty"`
+	QueueAt   time.Time        `json:"queue_at,omitzero"`
+	WaitSpans []stats.WaitSpan `json:"wait_spans,omitempty"`
+	Time      time.Time        `json:"time"`
+	PID       int              `json:"pid,omitempty"`
+	Run       string           `json:"run"`
+	Kind      string           `json:"kind"`
+
+	Verdict      string             `json:"verdict"`
+	Measure      string             `json:"measure"`
+	Why          string             `json:"why"`
+	WaitedS      float64            `json:"waited_s"`
+	Waits        map[string]float64 `json:"waits,omitempty"`
+	Behind       string             `json:"behind,omitempty"`
+	DirtyMB      *float64           `json:"dirty_mb,omitempty"`
+	DirtyLimitMB *float64           `json:"dirty_limit_mb,omitempty"`
+	DiskFault    string             `json:"disk_fault,omitempty"`
+	Priority     bool               `json:"priority"`
+	Rerun        bool               `json:"rerun,omitempty"`
+	PastLoad     string             `json:"past_load,omitempty"`
+	Rush         string             `json:"rush,omitempty"`
+	RushProject  string             `json:"rush_project,omitempty"`
+	RushTicket   string             `json:"rush_ticket,omitempty"`
+	LA1          *float64           `json:"la1,omitempty"`
+	Runnable     *float64           `json:"runnable,omitempty"`
+	Blocked      *int               `json:"blocked,omitempty"`
+	IOSome       *float64           `json:"io_some,omitempty"`
+	IOFull       *float64           `json:"io_full,omitempty"`
+	Limit        *float64           `json:"limit,omitempty"`
+	SinceLastS   *float64           `json:"since_last_s,omitempty"`
+	GraftCPUS    *float64           `json:"graft_cpu_s,omitempty"`
+	GraftCPUSet  string             `json:"graft_cpu_set,omitempty"`
 }
 
 const repeatedWaitKeyInterval = time.Minute
@@ -82,14 +63,10 @@ type waitReasonIdentity struct {
 }
 
 type admissionDecision struct {
-	LA1, Runnable, Limit, Unseen, LiveReserve, Candidate, CandidateCapped *float64
-	// LA1Term is the candidate's LA1 term a decision path computed; nil
-	// when the decision ended before it.
-	LA1Term *float64
+	LA1, Runnable, Limit, SinceLastS *float64
 }
 
 var admissionWriteWarning atomic.Bool
-var afterCandidateSnapshot = func() {}
 
 var admissionGraftCPU = stats.NewGraftCPUSampler("")
 var admissionGraftCPUWarning atomic.Bool
@@ -111,12 +88,14 @@ func (m *machine) appendAdmission(rec admissionRecord) {
 // admissionRecord is a line for the decision now: waited_s counts from the
 // start of the admission, the queue for load.lock included, for every verdict.
 func (m *machine) admissionRecord(priority bool) admissionRecord {
-	rec := admissionRecord{Placement: m.placement, Time: time.Now(), PID: os.Getpid(), Run: os.Getenv(stats.EnvRun), Kind: strings.TrimSuffix(m.kind, "|split"),
-		WaitedS: max(0, time.Since(m.admissionStart).Seconds()), Priority: priority, Rerun: m.rerun,
+	now := time.Now()
+	if m.now != nil {
+		now = m.now()
+	}
+	rec := admissionRecord{Placement: m.placement, Time: now, PID: os.Getpid(), Run: os.Getenv(stats.EnvRun), Kind: m.kind,
+		WaitedS: max(0, now.Sub(m.admissionStart).Seconds()), Priority: priority, Rerun: m.rerun,
 		LA1: m.decision.LA1, Runnable: m.decision.Runnable, Limit: m.decision.Limit,
-		Unseen: m.decision.Unseen, LiveReserve: m.decision.LiveReserve,
-		Candidate: m.decision.Candidate, CandidateCapped: m.decision.CandidateCapped, ExitHatch: m.exitHatch, ExitHatchAfter: m.exitHatchAfter}
-	m.addTrialFields(&rec)
+		SinceLastS: m.decision.SinceLastS}
 	if cpu, ok, err := admissionGraftCPU.Sample(); err != nil {
 		if admissionGraftCPUWarning.CompareAndSwap(false, true) {
 			fmt.Fprintf(os.Stderr, "graft: admission CPU sample unavailable: %v\n", err)
@@ -125,10 +104,6 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 		seconds := cpu.Seconds
 		rec.GraftCPUS = &seconds
 		rec.GraftCPUSet = cpu.Set
-	}
-	if !m.exitHatchSince.IsZero() {
-		since := m.exitHatchSince
-		rec.ExitHatchSince = &since
 	}
 	switch {
 	case m.rushPass:
@@ -140,32 +115,6 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 		m.addLoadView(&rec)
 	}
 	return rec
-}
-
-// addTrialFields adds the trial flags and the shadow candidates and LA1 terms
-// of both rules, from the snapshot the decision used, capped by its limit.
-func (m *machine) addTrialFields(rec *admissionRecord) {
-	rec.TrialMeanCandidate, rec.TrialNoFirstMeasure, rec.TrialLA1Impact = m.l.MeanCandidateOn(), m.l.NoFirstMeasureOn(), m.l.LA1ImpactOn()
-	// The rule version goes into every record, whatever the flags and the
-	// path, so a recount tells these records from the earlier ones; the
-	// term is the one a decision path computed, absent when none did.
-	rec.LA1Rule, rec.LA1TermUsed = la1RuleCalm, m.decision.LA1Term
-	if m.runnableLimit > 0 {
-		below := la1ImpactCalm * m.runnableLimit
-		rec.LA1ImpactCalmBelow = &below
-	}
-	if rec.TrialMeanCandidate || rec.TrialNoFirstMeasure || rec.TrialLA1Impact {
-		rec.Class = m.kind
-	}
-	if !m.trialKnown {
-		return
-	}
-	old, next := capCandidate(m.trial.old, m.runnableLimit), capCandidate(m.trial.next, m.runnableLimit)
-	oldTerm, newTerm := old, m.trial.la1Term(next)
-	rec.CandidateOld, rec.CandidateNew = &old, &next
-	// la1_term_new stays the scaled term of the unlimited rule, for the
-	// comparison with la1_term_used.
-	rec.LA1TermOld, rec.LA1TermNew = &oldTerm, &newTerm
 }
 
 // addLoadView adds what the last pressure view measured; a reading it skipped
@@ -211,7 +160,7 @@ func withWaits(rec admissionRecord, adm Admission) admissionRecord {
 }
 
 // Keep the original sequence numbers for both queues, without holding a
-// live ticket or a reservation while a worker may be running on the host.
+// live ticket or an admission while a worker may be running on the host.
 type deferredAdmission struct {
 	tickets map[string]*lock.Ticket
 	waitedS float64
@@ -298,7 +247,6 @@ func (m *machine) recordBudgetSpent(why string) {
 
 func (m *machine) recordWait(ctx context.Context, b busyness, priority bool) {
 	m.recordQueueWait(ctx, b)
-	seriesChanged := !m.exitHatchSince.IsZero() && !m.exitHatchSince.Equal(m.lastLoggedExitHatchSince)
 	priorityNames := priorityWaitNames(b.text)
 	priorityNamesChanged := priorityNames != m.lastLoggedPriorityNames
 	key := b.key
@@ -311,14 +259,13 @@ func (m *machine) recordWait(ctx context.Context, b busyness, priority bool) {
 	identity := waitReasonIdentity{measure: b.why, key: key}
 	_, seen := m.loggedWaitKeys[identity]
 	now := m.now()
-	immediate := seriesChanged || priorityNamesChanged || !seen
+	immediate := priorityNamesChanged || !seen
 	if !immediate && (identity == m.lastLoggedWaitKey || now.Sub(m.lastLoggedWaitAt) < repeatedWaitKeyInterval) {
 		return
 	}
 	rec := m.admissionRecord(priority)
 	rec.Verdict, rec.Measure, rec.Why = "wait", b.why, b.text
 	m.appendAdmission(rec)
-	m.lastLoggedExitHatchSince = m.exitHatchSince
 	m.lastLoggedPriorityNames = priorityNames
 	if m.loggedWaitKeys == nil {
 		m.loggedWaitKeys = make(map[waitReasonIdentity]struct{})
@@ -350,29 +297,5 @@ func (m *machine) recordQueueWait(ctx context.Context, b busyness) {
 }
 
 func (m *machine) queueState(reason string) lock.QueueState {
-	state := lock.QueueState{Profile: m.kind, Reason: reason}
-	if m.candidateKnown {
-		candidate := m.candidate
-		state.Candidate = &candidate
-	}
-	if reason != "" && !m.exitHatchSince.IsZero() {
-		since := m.exitHatchSince
-		state.ExitHatchSince = &since
-	}
-	return state
-}
-
-func (m *machine) recordExitHatchReset(reason string, priority bool, since time.Time, duration, gap time.Duration) {
-	rec := m.admissionRecord(priority)
-	rec.Verdict = "hatch_reset"
-	rec.Why = reason
-	rec.ExitHatchReset = reason
-	rec.ExitHatchSince = &since
-	seconds := max(0, duration.Seconds())
-	rec.ExitHatchSeriesS = &seconds
-	if reason == "gap" || reason == "handover" {
-		gapSeconds := max(0, gap.Seconds())
-		rec.ExitHatchGapS = &gapSeconds
-	}
-	m.appendAdmission(rec)
+	return lock.QueueState{Profile: m.kind, Reason: reason, Runnable: m.decision.Runnable, LA1: m.decision.LA1, SinceLastS: m.decision.SinceLastS, WaitedS: max(0, m.now().Sub(m.admissionStart).Seconds())}
 }

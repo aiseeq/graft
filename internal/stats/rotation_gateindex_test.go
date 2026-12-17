@@ -63,7 +63,7 @@ func TestAppendTaskRotationBuildsStatsIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := Record{Kind: KindTask, Task: GateTask, Project: "projectA", Profile: "projectA:check", WallS: 1, Time: time.Now()}
-	if err := appendTaskAndHistoryWithLimit(path, rec, 1); err != nil {
+	if err := Append(path, rec, 1); err != nil {
 		t.Fatal(err)
 	}
 	assertRotatedStatsIndex(t, path)
@@ -357,7 +357,7 @@ func TestRotatedGateIndexFailureDoesNotFailStatsAppend(t *testing.T) {
 	if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendTaskAndHistoryWithLimit(path, Record{Kind: KindTask, Task: GateTask, Project: "projectA", Profile: "projectA:check", WallS: 1, Time: time.Now()}, 1); err != nil {
+	if err := Append(path, Record{Kind: KindTask, Task: GateTask, Project: "projectA", Profile: "projectA:check", WallS: 1, Time: time.Now()}, 1); err != nil {
 		t.Fatalf("index failure was returned as append failure: %v", err)
 	}
 	if _, err := os.Stat(path + ".1"); err != nil {

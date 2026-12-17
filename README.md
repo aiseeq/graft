@@ -61,12 +61,9 @@ worktree_clean:                  # what goes from the remotes by content (see Wo
     - {host: example.org, run: [list-open-prs, "{owner}", "{repo}"]}
 load:                            # heavy tasks on a shared machine (heavy: true in a task)
   threads: 4                     # default 4: {threads}, GRAFT_THREADS and GOMAXPROCS in heavy tasks
-  settle: 30s                    # default 30s: maximum lifetime of an expected CPU reservation
+  settle: 10s                    # minimum interval between heavy admissions on this machine
   poll: 5s                       # default 5s; 0 anywhere here means the default
                                  # without a disk state source a poll under 5s waits 5s, the IO pressure window; a retry or a deadline can still end it early
-  mean_candidate: true           # estimate a task class from its mean/last CPU use; default true
-  no_first_measure: true         # do not hold the queue for a new reserve's first CPU sample; default true
-  la1_impact: true               # scale the LA1 forecast by expected task duration; default true
 limits:                          # graft stats marks the tasks over them, by median without the waits; a run over says so when it ends; project .graft.yaml limits override these except machine-wide light
   gate: 1m                       # default 1m: the full graft gate
   task: 8m                       # default 8m: any other task, a test run before a deploy, merge or release
@@ -177,10 +174,26 @@ busy gate splits steps between this machine and its host, the local remainder
 can also skip the queue after five matching runs whose local steps stay under
 those limits. A heavy
 task, and any other gate as a whole, starts when the machine is not busy,
-by the rule of `github.com/aiseeq/akit/pressure`: both the tasks ready to run
-at this moment (`procs_running` of `/proc/stat`, one reading) and the
-1-minute load average below `runnable` (the instant count alone would let a
-short dip on an overloaded machine start more work), no disk freeze going on and
+using measurements from `github.com/aiseeq/akit/pressure`. The mean number
+of runnable tasks must be below `runnable` in `pressure.yaml` (the machine's
+thread count by default, halved in half mode). The 1-minute load average must
+be below the machine's thread count. Equality blocks in both checks.
+The queue head reads `procs_running` in `/proc/stat` once a second, subtracting
+the reader each time. It averages the readings over a sliding `load.settle`
+window (10 seconds by default). Sampling continues between pressure checks
+and across polls while the queue waits. Each second has equal weight even
+if pressure checks run more often. The count covers the whole machine,
+including processes in containers outside the command's process tree.
+
+When a task first reaches the head, it starts with the observations it can
+collect (normally three readings over two seconds). The initial sample
+spacing is capped at a quarter of `load.poll` and at `swap_window`. No samples
+are assumed for time before the task began watching the machine. With a
+backlog the next head samples throughout the interval between admissions.
+The window slides forward for as long as any pressure check keeps the head
+waiting.
+
+The machine must also be free of disk freezes, with
 the IO pressure of the last 5 seconds below `max_io_full`, no write-out
 going on (dirty and writeback memory of `/proc/meminfo` below
 `max_dirty_mb`, by default the machine's own background write-out threshold
@@ -200,86 +213,34 @@ whatever it measures: the wait says "quiet mode until HH:MM" (the date too
 when it is not today), and `busy --quiet-off` ends it sooner. A priority task
 of `graft deploy` waits for it as for any busy machine, as long as it lasts,
 using the same FIFO queue as ordinary heavy tasks; `deploy.load_wait` only
-measures that wait. A
-priority cannot pass an earlier ordinary waiter. A measure akit reports and
-graft does not know yet makes the machine busy too, by its own words. A
-measure the system lacks (no `/proc/stat`,
-no `/proc/loadavg`, a kernel without PSI) is skipped and said. Heavy tasks of
-all projects, on a calm machine too, queue under one lock in the user cache
-(`graft/load.lock`) in ticket order. After measuring the machine, a task
-writes a live reservation for its expected CPU use and releases the queue
-lock immediately. Later admissions include those reservations in the
-runnable threshold until the task reaches half its expected CPU rate over
-two seconds, ends, or `load.settle` expires (30 seconds by default). The last
-20 eligible whole-task CPU measurements estimate expected use: `(user_s +
-sys_s) / (wall_s - wait_s)` from the rounded fields in `stats.jsonl`; canceled
-runs and active intervals under one second do not count, while completed
-failures do. Existing history values are left as they are and age out as new
-measurements replace them. A new profile reserves four cores. The load average, IO, and swap checks still apply. The 1-minute load
-average shows a task's load only as it grows into it, c·(1 − e^(−t/60s)) for c
-cores t after its start. Once CPU is measured, unseen load is the positive
-difference between the latest rate and its EMA60, decayed from that measurement:
-max(0, rate − ema)·e^(−(now − at)/60s); before then it remains
-c·e^(−age/60s). If a record is from an older version or has `cpu_error`, the
-queue uses the greater of expected candidate load decayed from admission and
-observed CPU decayed from its observation; so does a record whose `at` or
-`observed_at` is invalid. A damaged record or invalid admission timestamp
-counts as at least four cores, or more when its observation shows more,
-decayed from the record file's modification time; it holds the first-CPU pause
-only through the grace window.
-The next admission adds unseen load to the measured load average and adds the
-candidate's expected cores to both the load-average forecast and the runnable
-count with live reserves. A candidate whose estimate reaches the limit is
-counted as 0 (`candidate_capped`) and starts by the plain rule, one at a time:
-the next candidate sees its reserve. With empty live reserves and unseen load,
-a candidate with runnable + candidate and la1 + unseen + candidate strictly
-below the limit is admitted at once; unseen is the part of admitted tasks'
-cores the load average does not show yet. One that does not fit waits for the
-exit hatch: it admits once 3 minutes have elapsed from the first qualifying
-sample. A measurement qualifies only when runnable and la1 are both known,
-runnable is below the limit, la1 + unseen is below the limit, there are no live
-reservations, and the candidate still does not fit. A runnable reading at or
-above the limit holds that poll without resetting the series (the instant count
-jumps between polls); such readings break it only when they last longer than
-the gap limit below. Unknown CPU values, la1 + unseen at the limit, a
-live reservation, or a fitting candidate reset it. The hatch can thus admit a
-candidate beside running graft tasks: load can reach the limit plus one
-candidate, below twice the limit, as with outside load. An
-interval between qualifying measurements longer than three times the current
-effective poll interval plus 10 seconds also resets it; changing the poll rate
-does not otherwise restart the timer. Sampled IO, swap, writeback, or quiet
-pressure still blocks admission but does not by itself reset a qualifying CPU
-series. An actual wait to resume the queue seat resets the series too. This avoids starvation
-but can put the forecast above the limit (for
-example, with a limit of 12, la1 11.5 + candidate 2.5 can be admitted after
-three minutes and forecast 14). A candidate at least as large as the
-limit is still capped to 0. A strict peak limit requires limiting concurrency
-of the processes themselves. Priority deploy tasks use the same rule and budget;
-`--past-load` bypasses the CPU forecast by explicit authorization. Each `wait` and `admitted` line in
-`admissions.jsonl` records the actual `candidate` and measured values among
-`la1`, `runnable`, `limit`, `unseen`, `live_reserve`, `candidate_capped`, `exit_hatch` and
-`exit_hatch_after`; the last field marks admission after the 3-minute
-qualifying series. While waiting in the exit hatch, a wait line also has
-`exit_hatch_since`, the start time of its current qualifying series. Every
-line also has `graft_cpu_s`, the summed `usage_usec` of all `*-graft.slice`
-cgroups under `user@<uid>.service` in seconds, and `graft_cpu_set`, an id of
-that set of slices; the difference of `graft_cpu_s` between two lines is the
-CPU graft heavy work used in between only when their `graft_cpu_set` is the
-same, since a slice created, removed or recreated changes the set. Both are
-absent without a user manager or a graft slice. A `hatch_reset` line is
-written whenever an active series is interrupted; its
-`exit_hatch_reset` and `why` contain the machine reason, and
-`exit_hatch_series_s` is the interrupted length through the last qualifying
-measurement in seconds. For `gap` and `handover`, `exit_hatch_gap_s` gives the
-time since that measurement in seconds. Reasons include
-`runnable_limit_unknown`, `unmeasured_reserve`, `live_reserve`,
-`runnable_unknown`, `la1_unknown`, `la1_unseen`, `fits`, `gap` and `handover`.
-A value not measured on that path is absent.
-A queue that stood while the load average was over the threshold lets in,
-when it dips below, what the dip has room for and not every waiting task
-(without `/proc/loadavg` there is no such part to add, and with a runnable threshold a heavy task waits until the load average reads again; without `/proc/stat`
-and `runnable` in `pressure.yaml` there is no threshold for the reservations
-or that part to reach). A heavy task inside
+measures that wait. A measure akit reports as busy also blocks work when
+graft does not recognize its name. Graft reports missing measurements.
+With a runnable limit, ordinary admissions wait for missing runnable or LA1
+readings. Without `/proc/stat` and without a configured runnable limit, the
+queue can still operate on systems without these measures.
+
+Heavy tasks of all projects share the machine's queue in the user cache
+(`graft/load.lock`). The queue head checks the time since the last admission
+and the current machine measurements. It records its admission time atomically
+in `load.lock.last` before releasing the queue lock. The minimum interval is
+`load.settle` (10 seconds by default), even when the previous command has
+already finished. The first task needs only the measurements. Later tasks can
+start while earlier ones are still running. At the default interval a busy
+queue can admit up to six tasks per minute. A task that starts using CPU late
+can still push the machine over the threshold. The queue delays subsequent
+starts when the readings show the overload. Task CPU history and `--cores`
+have no effect on this decision. Older settings `mean_candidate`,
+`no_first_measure` and `la1_impact` are accepted and ignored.
+
+`admissions.jsonl` records the mean `runnable`, its effective `limit`, `la1`,
+`since_last_s` (seconds since the previous admission on this machine) and
+`waited_s` (including the FIFO wait). Unavailable readings and the interval
+before the first admission are omitted. When available, `graft_cpu_s` sums
+the CPU seconds of all `*-graft.slice` cgroups under `user@<uid>.service`.
+Compare two readings only when `graft_cpu_set` matches across both lines,
+since creating, removing or recreating a slice changes the set.
+
+A heavy task inside
 a heavy task or the gate was admitted with it, and so is a graft that the
 steps of an admitted task start (they carry `GRAFT_ADMITTED`). Priority tasks
 from graft deploy use the same FIFO queue and move ahead of ordinary queued
@@ -289,7 +250,7 @@ keeps its ticket, its place in the queue; before the next reading it takes the
 lock back with that ticket and reads the machine again, quiet mode included. A
 priority ticket that joined meanwhile heads the queue and takes the lock
 first, so a priority task waits for a holder only while that holder reads the
-machine or writes its reservation, not while it waits for the load. A task of
+machine or records the admission time. A task of
 `exec --settle` keeps a ticket in the settle queue as well and holds the
 settle lock only beside `load.lock`, while it reads the machine: it joins the
 load queue once its settle ticket heads the settle queue and no settling
@@ -298,7 +259,7 @@ queue, so a `--past-load` settle task passes it there. A task is admitted only
 when, with the locks held, its tickets still head their queues, checked under
 the guard of the settle queue and, inside it, of the load queue, and it leaves
 both queues in that one check: a priority ticket that joined before it goes
-first, one that joins after it finds the reservation written, or, in the
+first, one that joins after it finds the admission time recorded, or, in the
 settle queue, the settling period it waits for. A settle task that finds the
 settle lock taken when it comes to read the machine, by a settle task that
 went first or by its settling period, leaves the load queue, so tasks without
@@ -317,8 +278,8 @@ lock back; a priority task spends its budget for the same wall time once, the
 pause before it waits to take the lock back included, so the budget left
 bounds that wait, and `admissions.jsonl` gets one `admitted`, `withdrawn` or `refused` line
 per admission. What this does not give: a steady stream of priority tasks can
-keep an ordinary one waiting, and its wait line for load or reserves names the
-priority admissions holding the room; between two steps of a deploy no priority
+keep an ordinary one waiting, and its wait line for load or the interval names the
+running priority tasks; between two steps of a deploy no priority
 ticket is queued, and an ordinary task that reaches its admission in that gap
 starts before the next step; priority tickets stay FIFO among themselves, so a
 `--past-load` task waits behind a deploy's priority task that waits for the
@@ -333,9 +294,8 @@ second, and reads the whole queue every 5 seconds, so a long queue does not
 load the machine it waits for.
 When the user explicitly authorizes runs to pass CPU limits, `--past-load
 REASON` gives each such run deploy-style queue priority: it moves ahead of ordinary
-queued tasks and passes a holder that waits for the load, as above. It skips the LA, runnable,
-live-reservation and unseen-core forecast checks, then writes its own normal
-live CPU reservation under the queue lock. Quiet mode, disk freeze, IO
+queued tasks and passes a holder that waits for the load, as above. It skips the CPU
+checks. The interval still applies. Quiet mode, disk freeze, IO
 pressure, dirty/writeback limits, and memory pressure while swapping still
 block it. The option is available on `graft commit`, `graft merge`, `graft <task>` and
 `graft run <task>`, `graft exec --heavy`, and `graft deploy <target>`. A
@@ -377,8 +337,7 @@ time. `graft stats` reports their count, priority count and time without waits.
 akit's rush mode (`busy --rush`, see akit) puts one project first until its
 ticket closes; graft reads it with no flag or key. A heavy run in a tree of
 that project (a linked work tree too, and a clean clone standing in for one)
-queues as a deploy's does and passes CPU load limits without a core-count cap
-or waiting for the first CPU measure of an earlier admission. Quiet mode
+queues as a deploy's does and passes CPU load limits. The admission interval still applies. Quiet mode
 (which wins over rush), disk freeze, IO pressure, dirty/writeback limits,
 memory pressure while swapping and memory ceilings still hold it. Every
 admission by rush records `rush: "pass"`, `rush_project` and `rush_ticket`.
@@ -498,10 +457,9 @@ and is only recorded. `--settle <duration>` holds a separate FIFO lock for
 that long after the command starts, or until it ends if sooner. Only another
 `exec --settle` waits for this lock; other heavy tasks use the ordinary queue
 and `load.settle`. This is for a command whose load comes later than its start,
-such as an agent that takes a minute to get going. `--cores <n>` makes the
-command's reservation n cores instead of the estimate from its history, for a
-command whose load runs outside its process tree, such as an admission that
-starts an agent elsewhere; it is released the same way.
+such as an agent that takes a minute to get going. `--cores <n>` remains available
+with `--heavy` for compatibility. The value must be positive and at most
+the machine's thread count. It has no effect on placement or admission.
 
 After admission, Linux graft moves heavy work from an unlimited user scope
 into a shared `*-graft.slice` with `IOWeight=10`: all heavy work of that slice
@@ -551,10 +509,8 @@ a scope with its own limits) is named as not applied.
 The move into a new heavy scope waits for systemd without a time limit: on a
 busy machine the user manager may run the start job of the scope long after it
 accepted it. While it waits, graft says every 60 seconds how long it has
-waited and what systemd holds of the unit. The task's core reserve is held
-whole from its admission and starts counting down only once the work is in its
-scope; older graft versions do not know the mark of a waiting admission and
-decay it by its age like any other, an accepted limit. A failed call to start
+waited and what systemd holds of the unit. The admission interval runs from admission,
+including any time spent waiting for systemd. A failed call to start
 the scope decides nothing by itself: graft reads the unit and waits on while
 its start job is queued or runs; an unread unit state or cgroup only adds a
 line to the wait. When systemd refuses the slice, busctl cannot reach the user
@@ -602,7 +558,7 @@ the steps of its heavy tasks and its `graft exec --heavy` go there first,
 skipping this machine's queue. A project's `when` defaults to `always`. The
 same fields may be set in the user config; a project's setting replaces the
 whole user setting. In user config, `when` defaults to `busy`: graft reads
-the load rule once, and whether another heavy task has a live CPU reservation,
+the machine measurements, queue and time since the last admission,
 and sends eligible work to the host only when this machine's heavy queue would
 wait. On a calm machine it runs locally and says so: `heavy, on this
 machine: this machine would not make it wait`, for a gate `heavy, on this
@@ -766,7 +722,7 @@ on the same schedule. Without `{control}` the step stays in the local queue
 after the first refusal.
 
 If local admission is available when graft handles `READY`, the local
-reservation wins. Graft holds it, sends `CANCEL` to any outstanding worker
+admission wins. Graft holds it, sends `CANCEL` to any outstanding worker
 and waits for it to exit. Only a valid final status with `started: false`
 permits a local launch. An uncertain outcome fails the step.
 
@@ -830,7 +786,7 @@ send any other heavy work. Output flags such as `-o`, `-coverprofile` and `-trac
 of an admitted heavy task starts, a heavy task inside another) does not
 overflow under `when: busy`. A gate started inside an admitted heavy task is an
 exception: under `when: busy` it checks machine load without queueing or
-counting reservations, then splits eligible steps to the host; the rest runs
+checking the admission interval, then splits eligible steps to the host; the rest runs
 under the admitted task. Project configuration keeps its existing rule: every
 heavy task can go to its host except tasks that need local files or data.
 The gate's built-in `go vet` and `go fix -diff` follow the project's
@@ -899,8 +855,7 @@ match. Built-in `go vet` and `go fix -diff` can still go to the host. The gofmt 
 installs, services and steps of tasks without `remote: true` run here under
 one admission: the first
 of them waits for this machine, the rest run under its admission to the
-gate's end, its reservation released when CPU use is visible, the task
-ends, or `load.settle` expires. A gate without such a step waits here whole. A host step
+gate's end. A gate without such a step waits here whole. A host step
 whose path breaks is said and rerun here under that admission, and the
 gate's later go steps run here too. A gate whose host does not answer waits
 here whole and says why; none of its steps says `cheaper here`.
@@ -977,14 +932,9 @@ tasks, ahead of ordinary tasks but after the current lock holder; a holder
 that waits for the load gives the lock up between its readings, so they wait
 for it only while it reads the machine (see the load queue above). A queue head
 already waiting for the lock in an older graft version may acquire it first.
-Priority does not bypass the load limit or the three-minute candidate rule.
-Deploy tasks use the same candidate checks and timer, and wait for their
-admission as long as it takes: a deploy's task neither starts over the limit
-nor fails for the time it waited, so the work the deploy did before it is
-not lost. `--past-load`
-skips CPU load, runnable, live-reservation and unseen-core forecast checks, so
-the candidate timer does not apply; its normal live reservation is still
-written, and IO, memory, disk-freeze and quiet-mode checks still apply. The deploy's
+Deploy tasks wait for the same measurements and admission interval as
+ordinary tasks, as long as needed. `--past-load` skips the CPU checks.
+The interval, IO, memory, disk-freeze and quiet-mode checks still apply. The deploy's
 heavy tasks and grafts its script starts share one `deploy.load_wait` budget,
 a measure of their wait;
 settle, FIFO queue and load waits count once by wall time across parallel
@@ -1063,10 +1013,10 @@ when the task ends and is not carried to another deploy.
 | `graft logs <service> [--lines N] [-f]` | the end of a service's log, or its journal; `-f` follows until Ctrl-C |
 | `graft stats --admissions [--pc-admissions <file>] [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) on this machine across all projects |
 | `graft stats [--failures|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failure reasons (see [Resource stats](#resource-stats)) |
-| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock for this long, waited on only by another `exec --settle`; `--cores` sets the live reservation instead of using history; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
+| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock for this long, waited on only by another `exec --settle`; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
 | `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see Install) |
 | `graft status` | services, the test database, held locks |
-| `graft locks` | who holds graft's locks; the load queue head's profile, candidate cores, latest wait reason and remaining exit-hatch time; older tickets without metadata say `candidate unknown`, and a head with no current wait says `starting or settling` |
+| `graft locks` | who holds graft's locks; the load queue head's profile, runnable mean, LA1, seconds since the last admission, elapsed wait and reason when available. Older tickets without metadata report an unknown profile, and a head with no current wait says `starting or settling` |
 | `graft testdb up` / `down` / `status` / `recreate` | the disposable test PostgreSQL |
 | `graft worktree add [--trunk <ref>] <branch> [<base>]` | a worktree under the user's cache, go.work's neighbours linked (see Worktrees) |
 | `graft worktree archive [--trunk <ref>] [--name <slug>] --reason <text> <branch>` / `graft worktree archive --list [<RE>]` | tag a rejected branch with its reason, push the tag, keep its uncommitted changes in a local ref, then remove its worktree and the branch here and on the remotes; list archived reasons |
@@ -2242,8 +2192,7 @@ graft's version, pid and command line. A
 - `wait_why` splits `wait_s` by what was waited for, in seconds: `queue`
   (behind other heavy tasks), `load`, `io`, `writeback`, `swap` (each over its limit;
   the time between two readings goes to what the first found), `quiet` (the
-  quiet mode of akit's busy), `reserve` (live expected CPU reservations, and the admitted
-  tasks the load average does not show yet), a
+  quiet mode of akit's busy), `settle` (the minimum interval between admissions), a
   measure graft does not know yet by its own name, `lock` (a task lock) and
   `host` (the heavy queue on `remote_heavy`'s host), `sudo` (a deploy's
   confirmation), `deploy` (another active deployment blocking install),
@@ -2296,12 +2245,8 @@ graft's version, pid and command line. A
   a fresh local price, when the host has a known fee, is tried here and says
   `price probe here: …`. A broken host path says
   `<host> path broken: …` on the fallback step and later eligible steps.
-- `reserve_cores`, `reserve_s` and `reserve_end` record expected CPU use, how
-  long the reservation lived, and whether it ended by CPU use (`cpu`), the
-  configured maximum (`cap`), task completion (`done`) or unreadable process
-  data (`unread`). The default stats report adds a line below the table with
-  the task count, CPU releases, cap releases and their share, and tasks that
-  ended before either release condition.
+- Old task records with `reserve_cores`, `reserve_s` or `reserve_end` remain
+  readable. Only those historical tasks contribute to the reserve summary.
 - `step` is the step as written in `.graft.yaml`, on one line, cut to 200
   characters. `exit` is -1 when there is no exit status: killed by a signal,
   or a task that failed outside its processes.
@@ -2533,38 +2478,12 @@ without matching timestamps or process IDs.
 - `remote-broken.jsonl` includes the key on the failure record, including
   retries whose launcher failed before a process step could be recorded.
 
-`admissions.jsonl` beside `stats.jsonl` records each heavy-task admission decision. A `wait` line is written on the first busy measure and whenever its measure, reason key or the start of its exit-hatch series changes; a new measure and reason key pair is immediate, while a return to a pair already recorded in the same wait, such as a wait flapping between load and reserve, is written no sooner than one minute after the last `wait` line; repeated polls of the reason last written add no lines. An `admitted` line marks the single admission. A `withdrawn` line records a local wait when the host won admission. Parent cancellation counts as `refused`. A `refused` line records a deadline, priority-budget, measurement, queue or context failure. One process can admit several heavy tasks of the same `kind` under one `run`. Join placement records by `step_id` and `attempt`. Exit-hatch wait lines also have `exit_hatch_since`; a `hatch_reset` line records the reset reason in `exit_hatch_reset` and `why`, the interrupted length through the last qualifying measurement in `exit_hatch_series_s`, and the time since that measurement in `exit_hatch_gap_s` for `gap` and `handover`. Each line has `time`, `run`, `kind`, `verdict`, `measure`, `why`, `waited_s` (from the start of the admission, the queue for the load lock included), `dirty_mb` and `dirty_limit_mb` of the measure the decision used (absent on a decision before the first measure), `blocked` (tasks in D state), `io_some` (PSI io some avg10, percent), and `io_full` (measured full IO pressure, percent). With a disk state source, `io_full` comes from its 5-second window and is recorded even when PSI is unavailable. Without that source, `io_full` is the PSI full-pressure delta over the measurement window. These load fields are omitted when the corresponding measure was not read. It also records `disk_fault` (why the disk state source gave no reading, when it gave none: no source, or its error), and `priority`; `admitted`, `withdrawn` and `refused` lines add `waits` (seconds by why, the queue too) and `behind` (the holder the task queued behind). Tasks that never reach the load gate, as a light gate, have no line. The file rotates like `stats.jsonl`; a write failure warns on stderr and does not stop the task.
+`admissions.jsonl` beside `stats.jsonl` records each heavy-task admission decision. A `wait` line is written on the first busy measure and whenever its measure, reason key or set of running priority names changes; a new measure and reason key pair is immediate, while a return to a pair already recorded in the same wait, such as a wait flapping between load and settle, is written no sooner than one minute after the last `wait` line; repeated polls of the reason last written add no lines. An `admitted` line marks the single admission. A `withdrawn` line records a local wait when the host won admission. Parent cancellation counts as `refused`. A `refused` line records a deadline, priority-budget, measurement, queue or context failure. One process can admit several heavy tasks of the same `kind` under one `run`. Join placement records by `step_id` and `attempt`. Each line has `time`, `run`, `kind`, `verdict`, `measure`, `why`, `waited_s` (from the start of the admission, the queue for the load lock included), `dirty_mb` and `dirty_limit_mb` of the measure the decision used (absent on a decision before the first measure), `blocked` (tasks in D state), `io_some` (PSI io some avg10, percent), and `io_full` (measured full IO pressure, percent). With a disk state source, `io_full` comes from its 5-second window and is recorded even when PSI is unavailable. Without that source, `io_full` is the PSI full-pressure delta over the measurement window. These load fields are omitted when the corresponding measure was not read. It also records `disk_fault` (why the disk state source gave no reading, when it gave none: no source, or its error), and `priority`; `admitted`, `withdrawn` and `refused` lines add `waits` (seconds by why, the queue too) and `behind` (the holder the task queued behind). Tasks that never reach the load gate, as a light gate, have no line. The file rotates like `stats.jsonl`; a write failure warns on stderr and does not stop the task.
 
-The three `load:` trial switches above default to `true`; set any to `false`
-to restore that part of the previous admission behavior. `mean_candidate`
-uses the last 20 CPU samples for the task class: at high variation it uses
-P90, and otherwise the greater of the mean and latest sample. With fewer than
-20 samples it keeps the previous P90 estimate. `no_first_measure` lets an
-ordinary queue head proceed without waiting for another admission's first
-CPU sample. `la1_impact` scales only the candidate's LA1 forecast by
-`1 - exp(-active_seconds/60)`, where `active_seconds` is the class's average
-active duration; runnable and core checks continue to use the full candidate.
-Class history is stored in `load.cores.v2.json` beside `stats.jsonl`. When it
-is missing, the first eligible task record creates it; interrupted tasks,
-tasks with less than one second of active time, and task records with
-`host=pc` are skipped. History grows only from new task records, with at most
-the latest 20 samples per class. Until a class has
-20 samples, admission uses the previous P90 estimate. A task with any step on
-PC uses the `<profile>|split` class; task records whose `host` is `pc` do not
-enter this history.
-
-Admission lines keep `kind` as the admission profile. While any trial flag
-is on they add `class` for the CPU history class (including the `|split`
-suffix), and once the decision has read its candidates they also include
-`candidate_old`, `candidate_new`, `la1_term_old` and `la1_term_new` to compare
-the previous P90 estimate and the class-history estimate on the same decision
-after the runnable-limit cap, plus
-`trial_mean_candidate`, `trial_no_first_measure` and `trial_la1_impact` to
-record which switches were active. The LA1 fields are the candidate
-contributions that enter the forecast after the duration adjustment. Both
-candidates and the active duration are read once, when the admission selects
-its candidate; the decision and its line use that read, so a history updated
-by another task meanwhile does not change them.
+`graft stats --admissions` includes the latest admission's runnable mean,
+LA1, time since the previous admission and wait in seconds for the selected
+window. In older journals `runnable` is an instantaneous reading. Missing
+values are displayed as unknown.
 
 `graft stats --failures` lists recent failed steps and task failures that
 happened before a step ran, newest first. Each row shows the time, project
