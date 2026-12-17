@@ -289,8 +289,6 @@ type Runner struct {
 	// refresh its expiry in the stats.
 	hostGitMemoryUsed map[string]bool
 	gateCosts         *gateStepCosts
-	glintMu           sync.Mutex
-	glintCopies       map[string]glintCopyCheck
 
 	// heldRecords, when set, takes the step records recordStep gets instead
 	// of the frames and the stats: those of the gate's trimmed go vet probe.
@@ -1388,8 +1386,8 @@ func remoteVouched(t *config.Task) bool {
 }
 
 type glintCopyCheck struct {
-	local, installed string
-	ok               bool
+	path, local, installed string
+	ok                     bool
 }
 
 func (r *Runner) glintEligible(argv, args []string) bool {
@@ -1399,49 +1397,40 @@ func (r *Runner) glintEligible(argv, args []string) bool {
 	return r.glintCopy(argv[0]).ok
 }
 
-// glintCopy compares the glint a step names (argv0, found as the step would
-// find it: a path as it is, a bare name by PATH) with the copy install
-// recorded on the host, once per process for each host and path.
+// A host offer must see both replacements of the caller's executable and
+// new install records, even on a retry within the same Runner.
 func (r *Runner) glintCopy(argv0 string) glintCopyCheck {
-	name, err := exec.LookPath(argv0)
-	if err != nil && !errors.Is(err, exec.ErrNotFound) {
-		fmt.Fprintf(r.Stderr, "graft: looking up glint: %v\n", err)
-	}
-	if err == nil {
-		abs, absErr := filepath.Abs(name)
-		if absErr != nil {
-			fmt.Fprintf(r.Stderr, "graft: resolving glint path %s: %v\n", name, absErr)
-		} else {
-			name = abs
+	check := glintCopyCheck{local: "none"}
+	path, err := exec.LookPath(argv0)
+	if err != nil {
+		if !errors.Is(err, exec.ErrNotFound) {
+			fmt.Fprintf(r.Stderr, "graft: looking up glint: %v\n", err)
 		}
+		return check
 	}
-	key := r.remoteHeavy.Host + "\x00" + name
-	r.glintMu.Lock()
-	defer r.glintMu.Unlock()
-	if r.glintCopies == nil {
-		r.glintCopies = map[string]glintCopyCheck{}
+	// Cleaning a path through a symlink and ".." can select a different file.
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return check
 	}
-	check, cached := r.glintCopies[key]
-	if !cached {
-		check.local = "none"
-		if err == nil {
-			data, readErr := os.ReadFile(name)
-			if readErr != nil {
-				fmt.Fprintf(r.Stderr, "graft: reading glint %s: %v\n", name, readErr)
-			} else {
-				sum := sha256.Sum256(data)
-				check.local = fmt.Sprintf("%x", sum)
-			}
-		}
-		var readErr error
-		check.installed, readErr = installedGlintSHA(r.remoteHeavy.Host, name)
-		if readErr != nil {
-			fmt.Fprintf(r.Stderr, "graft: reading installed glint record: %v\n", readErr)
-			check.installed = ""
-		}
-		check.ok = check.local != "none" && check.local == check.installed
-		r.glintCopies[key] = check
+	check.path = path
+	check.installed, err = installedGlintSHA(r.remoteHeavy.Host, path)
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: reading installed glint record: %v\n", err)
+		return check
 	}
+	f, err := os.Open(path)
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: opening glint %s: %v\n", path, err)
+		return check
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		fmt.Fprintf(r.Stderr, "graft: reading glint %s: %v\n", path, err)
+		return check
+	}
+	check.local = fmt.Sprintf("%x", h.Sum(nil))
+	check.ok = check.local == check.installed
 	return check
 }
 
@@ -3618,10 +3607,10 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 		}
 		s := original
 		s, err = r.taskStep(ctx, name, s, t, args)
-		if r.frames[len(r.frames)-1].queued != nil {
+		if r.frames[len(r.frames)-1].queued != nil || errors.Is(err, errGlintLocal) {
 			// Continue locally from this step, including with keep_going.
 			var admitErr error
-			queueLeave, _, admitErr = r.fallbackBrokenRemote(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
+			queueLeave, _, admitErr = r.fallbackStep(ctx, name, taskMemoryMax(t), taskMemoryHigh(t), err)
 			if admitErr != nil {
 				return admitErr
 			}
@@ -3832,6 +3821,12 @@ func (r *Runner) admitGateStep(ctx context.Context, frame *frame, s config.Step,
 }
 
 func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, remote bool, started time.Time, stepErr error, s config.Step, t *config.Task, args []string, builtin bool) error {
+	if remote && errors.Is(stepErr, errGlintLocal) {
+		fmt.Fprintf(r.Stderr, "graft: %s: %v, running here\n", frame.task, stepErr)
+		stepErr = r.rerunGateStepHere(ctx, frame, stepErr.Error(), s, t, args, builtin, true)
+		frame.remote, frame.stepHere = wasRemote, ""
+		return stepErr
+	}
 	hostWroteStep := false
 	if remote && stepErr == nil && r.gateCosts != nil {
 		elapsed := time.Since(started).Seconds()
@@ -4051,7 +4046,7 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	priorResults := r.snapshotFrameResults()
 	finishRemoteStep := func(cmd *exec.Cmd, err error) error {
 		err = r.noteHostWrites(cmd, s.Source, t, err)
-		if r.retryingHostGit && err != nil && cmd.Process == nil {
+		if r.retryingHostGit && err != nil && cmd.Process == nil && !errors.Is(err, errGlintLocal) {
 			r.remoteBrokenReason = "run could not start: " + err.Error()
 		}
 		if retried, retryErr := r.retryHostGit(s.Source, err, priorResults, func() error {
@@ -4494,6 +4489,19 @@ func (r *Runner) noteBrokenRemote(cmd *exec.Cmd, err error, stderr string) {
 		reason += ": " + line
 	}
 	r.remoteBrokenReason = reason
+}
+
+// An input that changed before dispatch is local to this step. No worker
+// started, so neither report a broken host nor repeat preceding steps.
+func (r *Runner) fallbackStep(ctx context.Context, name, memoryMax, memoryHigh string, err error) (func() error, bool, error) {
+	if !errors.Is(err, errGlintLocal) {
+		return r.fallbackBrokenRemote(ctx, name, memoryMax, memoryHigh)
+	}
+	top := r.frames[len(r.frames)-1]
+	top.remote, top.here = false, err.Error()
+	fmt.Fprintf(r.Stderr, "graft: %s: %v, running here\n", name, err)
+	leave, admitErr := r.enterHeavy(ctx, name, memoryMax, memoryHigh)
+	return leave, true, admitErr
 }
 
 // fallbackBrokenRemote, after the running task or exec was sent to the
@@ -4982,6 +4990,9 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 			r.remoteBrokenReason = "run could not start: " + runErr.Error()
 			return runErr
 		}
+		if errors.Is(retryCmd.Err, errGlintLocal) {
+			return retryCmd.Err
+		}
 		_, runErr = r.measureExec(ctx, retryCmd, source, &retryStderr, f)
 		r.noteBrokenRemote(retryCmd, runErr, retryStderr.String())
 		runErr = r.noteHostWrites(retryCmd, source, t, runErr)
@@ -4992,7 +5003,7 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	}); retried {
 		err = retryErr
 	}
-	if leave, fallback, herr := r.fallbackBrokenRemote(ctx, ExecTask, r.ExecMemoryMax, r.ExecMemoryHigh); fallback {
+	if leave, fallback, herr := r.fallbackStep(ctx, ExecTask, r.ExecMemoryMax, r.ExecMemoryHigh, err); fallback {
 		if herr != nil {
 			return errors.Join(err, herr)
 		}

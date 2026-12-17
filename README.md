@@ -814,8 +814,12 @@ that writes no output file can use the host. A `glint check` step (glint by name
 stays here) can use it too when that glint, found here as the step finds it,
 has the same SHA-256 as the file the install step recorded for that host and
 absolute destination in `<user cache dir>/graft/hosts.json`; the host then
-runs that destination by its path, not what its `PATH` finds. Otherwise the
-step stays here and says which hashes differ. `glint check` with `--cpuprofile` stays here; `-o` and
+runs that destination by its path, not what its `PATH` finds. Only the
+executable gets this exception. Before each offer, including a retry,
+graft checks the current binary and install record, the expanded arguments,
+the output format and the package roots in the work tree. An unknown
+option, a directory change with `-C`, a missing input or a link outside the
+tree keeps the original command here. `glint check` with `--cpuprofile` stays here; `-o` and
 `--output` select the report format and are allowed. The registry records what install copied, so a glint replaced
 by hand on the host is not detected, and the host has its own cold glint
 cache. A task with a `glint check` step, `remote: true` too, stays here and

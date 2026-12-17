@@ -511,8 +511,10 @@ func (r *Runner) stayHere(t *config.Task, dir string, allowInheritedExecLocal bo
 	if why := r.taskStaysHere(t, dir); why != "" {
 		return why, nil
 	}
-	if why, err := r.glintPackagesHere(t); err != nil || why != "" {
-		return why, err
+	if slices.ContainsFunc(t.Run, func(s config.Step) bool { return isGlintCheck(s.Argv) }) {
+		if why := r.glintPackagesHere(); why != "" {
+			return why, nil
+		}
 	}
 	if _, ok := r.Extra[MessageFileEnv]; ok {
 		def, err := json.Marshal(t)
@@ -748,18 +750,25 @@ func sameDir(a, b string) bool {
 // the packages it reads, "" when it need not: a path of worktree.link that is
 // a link out of the work tree reaches the host as a link to nothing, and
 // glint there would report the project's packages as not installed.
-func (r *Runner) glintPackagesHere(t *config.Task) (string, error) {
-	runsGlint := slices.ContainsFunc(t.Run, func(s config.Step) bool {
-		return len(s.Argv) > 1 && filepath.Base(s.Argv[0]) == "glint" && s.Argv[1] == "check"
-	})
-	if !runsGlint {
-		return "", nil
+func (r *Runner) glintPackagesHere() string {
+	if len(r.Config.Worktree.Link) == 0 {
+		return ""
 	}
-	path, err := r.linkOut()
-	if err != nil || path == "" {
-		return "", err
+	root, err := os.OpenRoot(r.Root)
+	if err != nil {
+		return "opening glint work tree: " + err.Error()
 	}
-	return path + " links out of the work tree, and glint on the host would not have it", nil
+	defer root.Close()
+	for _, group := range r.Config.Worktree.Link {
+		for _, path := range group.Paths {
+			// Follow the whole link chain. An absent optional dependency
+			// is absent on both machines.
+			if _, err := root.Stat(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return path + " links out of the work tree or cannot be checked: " + err.Error()
+			}
+		}
+	}
+	return ""
 }
 
 // linkOut is the first path of worktree.link that links out of the work
@@ -952,6 +961,10 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		command = r.remoteHeavy.RunGit
 		gitMetadata = true
 	}
+	argv, why := r.hostArgs(cmd)
+	if why != "" {
+		return &exec.Cmd{Path: cmd.Path, Err: fmt.Errorf("%w: %s", errGlintLocal, why)}
+	}
 	key := r.workerKey()
 	words := make([]string, 0, len(command)+len(vars)+len(cmd.Args)+5)
 	statusPath, _, statusErr := newRemoteStatusPath(command)
@@ -1019,7 +1032,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		}}
 		hostCtx, control.stopWorker = context.WithCancel(context.WithoutCancel(ctx))
 	}
-	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites)
+	remote := r.hostCommand(hostCtx, words, argv, t, gitMetadata, wrapWrites)
 	if controlled {
 		if r.remoteControls == nil {
 			r.remoteControls = make(map[*exec.Cmd]*workerControl)
@@ -1050,17 +1063,26 @@ func (r *Runner) hostOf(f *frame) string {
 	return r.remoteHeavy.Host
 }
 
-// hostArgs is the command line a step runs on the host. A glint check whose
-// copy install recorded there names that copy by its path: the host's PATH
-// may find another glint first.
-func (r *Runner) hostArgs(cmd *exec.Cmd) []string {
-	if !glintCheckNoOutput(cmd.Args, nil) || !r.glintCopy(cmd.Args[0]).ok {
-		return cmd.Args
+// Recheck the effective command at dispatch, including on each controlled
+// retry. An ineligible check must never fall through to the host's PATH.
+var errGlintLocal = errors.New("glint check needs this machine")
+
+func (r *Runner) hostArgs(cmd *exec.Cmd) ([]string, string) {
+	if !isGlintCheck(cmd.Args) {
+		return cmd.Args, ""
 	}
-	abs, err := filepath.Abs(cmd.Path)
-	if err != nil {
-		fmt.Fprintf(r.Stderr, "graft: resolving glint path %s: %v; the host finds glint by its PATH\n", cmd.Path, err)
-		return cmd.Args
+	if !glintCheckNoOutput(cmd.Args, nil) {
+		return nil, "relative tool or profile output"
 	}
-	return append([]string{abs}, cmd.Args[1:]...)
+	check := r.glintCopy(cmd.Args[0])
+	if !check.ok || check.path != cmd.Path {
+		return nil, "the executable no longer matches the installed copy"
+	}
+	if why := r.glintInputsHere(cmd.Dir, cmd.Args[2:]); why != "" {
+		return nil, why
+	}
+	if why := r.glintPackagesHere(); why != "" {
+		return nil, why
+	}
+	return append([]string{check.path}, cmd.Args[1:]...), ""
 }

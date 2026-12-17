@@ -311,9 +311,9 @@ func (r *Runner) wrapsHostGit(t *config.Task) bool {
 	return !r.hostHasGit() && r.userRemote && r.pcFirst() && (t == nil || t.Remote == nil)
 }
 
-// hostCommand is words, run's and its env's, with cmd's command line for the
+// hostCommand is words, run's and its env's, with the step's command line for the
 // host appended, under hostWrapScript when wrapsHostWrites.
-func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task, gitMetadata, wrapWrites bool) *exec.Cmd {
+func (r *Runner) hostCommand(ctx context.Context, words, argv []string, t *config.Task, gitMetadata, wrapWrites bool) *exec.Cmd {
 	detectGit := r.wrapsHostGit(t) && !gitMetadata
 	if wrapWrites {
 		git := "no"
@@ -328,10 +328,10 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 	} else if detectGit {
 		words = append(words, "sh", "-c", hostGitWrapScript, "graft-host-git")
 	} else {
-		words = append(words, r.hostArgs(cmd)...)
+		words = append(words, argv...)
 		return exec.CommandContext(ctx, words[0], words[1:]...)
 	}
-	words = append(words, r.hostArgs(cmd)...)
+	words = append(words, argv...)
 	remote := exec.CommandContext(ctx, words[0], words[1:]...)
 	if r.hostLists == nil {
 		r.hostLists = map[*exec.Cmd]*hostWrites{}

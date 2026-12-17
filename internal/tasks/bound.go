@@ -139,6 +139,11 @@ func (r *Runner) boundStep(s config.Step, dir string, args []string) string {
 	if why := r.boundCommand(name, argv, dir); why != "" {
 		return why
 	}
+	// Only the executable has a separately verified destination. Scan the
+	// arguments unchanged and do not treat that binary as a local script.
+	if isGlintCheck(argv) {
+		argv[0] = "glint"
+	}
 	// Arguments are scanned as shell words, as in the original conservative
 	// bound check: wrappers, inline code and commands embedded in arguments
 	// can still run machine-bound programs.
@@ -162,14 +167,14 @@ func (r *Runner) boundCommand(name string, argv []string, dir string) string {
 			return name + " rewrites files where it runs"
 		}
 		return ""
-	case len(argv) > 1 && base == "glint" && argv[1] == "check":
+	case isGlintCheck(argv):
 		if !glintCheckNoOutput(argv, nil) {
 			return name + " writes a profile where it runs"
 		}
 		if !r.glintEligible(argv, nil) {
 			return r.glintStayReason(argv[0])
 		}
-		return ""
+		return r.glintInputsHere(dir, argv[2:])
 	}
 	path, err := lookStep(argv[0], dir)
 	if err != nil {
@@ -553,10 +558,10 @@ func (r *Runner) boundWord(name string, words []string, sections []int, stepArgv
 			return name + " writes " + target + " by tee where it runs, and the host's files are not brought back"
 		}
 	case "glint":
-		commandArgv := sectionWords(words, sections, i)
 		if stepArgv != nil && i == 0 {
-			commandArgv = stepArgv
+			return "" // boundCommand checked the original executable.
 		}
+		commandArgv := sectionWords(words, sections, i)
 		if len(commandArgv) > 1 && commandArgv[1] == "check" {
 			if !glintCheckNoOutput(commandArgv, nil) {
 				return name + " writes a profile where it runs"

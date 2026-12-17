@@ -198,6 +198,9 @@ func (q *localQueue) finish(ctx context.Context, remoteWon bool, err error) {
 // runQueued repeats just this step. The usual step machinery owns the
 // streams, test reports, host markers and stats of each attempt.
 func (r *Runner) runQueued(ctx context.Context, cmd *exec.Cmd, prior []frameResult, run func(*exec.Cmd) error) (*exec.Cmd, error) {
+	if errors.Is(cmd.Err, errGlintLocal) {
+		return cmd, cmd.Err
+	}
 	c := r.remoteControls[cmd]
 	err := run(cmd)
 	if c == nil || len(r.frames) == 0 {
@@ -287,6 +290,9 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		if local {
 			q.cancel()
 			top.queued = q
+			if errors.Is(cmd.Err, errGlintLocal) {
+				return cmd, cmd.Err
+			}
 			if r.gateSplit && (reason == "queue_timeout" || reason == "control" || reason == "cancelled" && c != nil && c.cancelledByLocal.Load() && c.writeErr == nil) {
 				r.remoteBusyReason = reason
 			} else {
@@ -304,9 +310,17 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		if c != nil {
 			c.queue = q
 		}
-		err = run(cmd)
+		if errors.Is(cmd.Err, errGlintLocal) {
+			// No worker was started. Keep the original FIFO ticket.
+			retry = false
+		} else {
+			err = run(cmd)
+		}
 		if logErr := q.log.flush(); logErr != nil {
 			fmt.Fprintf(r.Stderr, "graft: queue diagnostics: %v\n", logErr)
+		}
+		if !retry {
+			continue
 		}
 		result := r.remoteStatuses[cmd]
 		r.remoteBrokenReason = ""

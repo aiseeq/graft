@@ -15,14 +15,9 @@ func TestBoundConservativeWords(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	root := t.TempDir()
-	bin := t.TempDir()
-	glint := filepath.Join(bin, "glint")
-	if err := os.WriteFile(glint, []byte("glint fixture\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin)
-	glint, err := filepath.Abs(glint)
-	if err != nil {
+	tool := recordedGlint(t, "glint fixture\n")
+	t.Setenv("PATH", filepath.Dir(tool))
+	if err := os.MkdirAll(filepath.Join(root, "cmd", "worker"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	files := map[string]string{
@@ -62,7 +57,7 @@ func TestBoundConservativeWords(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runner := &Runner{Root: root, Config: &config.Config{}, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{Host: "hostA"}, glintCopies: map[string]glintCopyCheck{"hostA\x00" + glint: {ok: true}}}
+	runner := &Runner{Root: root, Config: &config.Config{}, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{Host: "hostA"}}
 	cases := []struct {
 		kind, shell string
 		argv        []string
