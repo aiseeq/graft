@@ -324,6 +324,35 @@ func TestDeployCheckNamesParentNoteFromQuietSubtask(t *testing.T) {
 	}
 }
 
+func TestDeployCheckPreviewsDormantSubtaskTransition(t *testing.T) {
+	f := newQuietParentFixture(t)
+	items, output := quietParentItems(t, f, []string{"PROJ"}, nil, false)
+	items.run.target.ApprovedRelease = &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-200", Reason: "disabled parent"}}}
+	items.mover.conf.Subtasks = true
+	items.run.cfg.ReleaseNotes.Jira.Quiet = nil
+	items.mover.readOnly = true
+	items.mover.previewed = map[string]bool{}
+	items.app.previewNoteKey(t.Context(), items.run, items.mover, "PROJ-123")
+	if !strings.Contains(output.String(), "- PROJ-123: In Progress → Done") {
+		t.Fatalf("deploy check omitted dormant subtask transition:\n%s", output.String())
+	}
+}
+
+func TestDormantItemStillRunsFollowSetup(t *testing.T) {
+	f := newQuietParentFixture(t)
+	items, output := quietParentItems(t, f, []string{"PROJ"}, nil, false)
+	items.run.target.ApprovedRelease = &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-123", Reason: "disabled"}}}
+	items.mover.conf.Subtasks = true
+	items.run.cfg.ReleaseNotes.Jira.Quiet = nil
+	items.post(t.Context(), "PROJ-123")
+	if f.transitions["PROJ-123"] != 1 {
+		t.Fatalf("dormant item transition count = %d, output %q; want one", f.transitions["PROJ-123"], output.String())
+	}
+	if items.sub.reached["PROJ-123"] != "Done" {
+		t.Fatalf("dormant item reached status = %q; want Done", items.sub.reached["PROJ-123"])
+	}
+}
+
 func TestParentNoticeKeepsADifferentDecisionOnTheSameKey(t *testing.T) {
 	f := newQuietParentFixture(t)
 	items, output := quietParentItems(t, f, []string{"PROJ"}, nil, false)

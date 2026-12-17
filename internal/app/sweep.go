@@ -1072,9 +1072,6 @@ func (s *sweepRun) parentStays(ctx context.Context, parent jira.Issue) string {
 		case s.droppedWithoutWork(issue):
 			continue
 		case len(s.items[st]) == 0:
-			if _, dormant := s.r.target.ApprovedRelease.DormantExact(st); dormant {
-				continue
-			}
 			return fmt.Sprintf("%s stays %s: its subtask %s has no commit of the last %d days that %s or a remote branch has, so whether its work is on %[5]s is unknown", key, status, st, s.conf.Days, s.r.name)
 		}
 		if sha, off := s.offTarget(st); off {

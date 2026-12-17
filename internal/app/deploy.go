@@ -1186,6 +1186,25 @@ func (a *App) noteKeys(r *deployRun) []string {
 	return keys
 }
 
+// collectDeliveredDormant adds configured disabled items named by work that
+// this release delivers, including keys attributed to a nonempty merge.
+// Approval decisions are made separately and are not affected by this list.
+func (a *App) collectDeliveredDormant(r *deployRun) {
+	if r == nil || r.target == nil || r.target.ApprovedRelease == nil {
+		return
+	}
+	keys, _, _, err := deliveredKeys(r)
+	if err != nil {
+		a.warn("release notes: dormant items not checked: %v", err)
+		return
+	}
+	for _, key := range keys {
+		if item, ok := r.target.ApprovedRelease.DormantExact(key); ok {
+			r.dormantItems = config.UniqueDormant(r.dormantItems, []config.DormantReleaseItem{item.Plain()})
+		}
+	}
+}
+
 // noteText is the release note of the target filled in.
 func noteText(r *deployRun) (string, error) {
 	values := map[string]string{"target": r.name, "version": r.version, "short": gitx.Short(r.head), "sha": r.head}
@@ -2089,6 +2108,7 @@ func (a *App) checkApproved(ctx context.Context, r *deployRun, skip bool) error 
 		}
 	}
 	r.dormantItems = config.UniqueDormant(r.dormantItems, g.dormant)
+	a.collectDeliveredDormant(r)
 	if len(failures) > 0 {
 		return errors.Join(failures...)
 	}
@@ -2133,6 +2153,7 @@ func (a *App) collectApproved(ctx context.Context, r *deployRun) {
 	if r.approvalCollectionErr != nil {
 		a.warn("approved release collection failed (--unapproved): %v", r.approvalCollectionErr)
 	}
+	a.collectDeliveredDormant(r)
 }
 
 // approvalRun checks the commits from the deployed one to HEAD and those

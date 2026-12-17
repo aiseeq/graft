@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -99,7 +100,7 @@ func TestSubtaskFollowsParentTransition(t *testing.T) {
 	app := &App{Stdout: &output, Stderr: &output}
 	conf := &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"In Progress"}, To: "Testing"}}, Subtasks: true}
 	mover := &noteMover{app: app, client: jira.New(jira.Credentials{BaseURL: server.URL}), conf: conf, me: "owner", glint: &glintCheck{}}
-	sub := &subtaskRun{mover: mover, notes: &config.JiraNotes{}, me: "owner", reached: map[string]string{"PROJ-123": "Testing"}, delivered: []jira.Issue{{Key: "PROJ-123", Status: "In Progress", Subtasks: []string{"PROJ-124"}}}}
+	sub := &subtaskRun{mover: mover, notes: &config.JiraNotes{}, me: "owner", reached: map[string]string{"PROJ-123": "Testing"}, delivered: []jira.Issue{{Key: "PROJ-123", Status: "In Progress", Subtasks: []string{"PROJ-124"}}}, run: &deployRun{target: &config.DeployTarget{ApprovedRelease: &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-124", Reason: "disabled"}}}}}, targetHead: func(context.Context) (string, error) { return "synthetic-head", nil }, loaded: true, commits: map[string][]loggedCommit{}, landed: map[string]bool{}}
 	sub.follow(context.Background())
 	if len(requests) != 1 {
 		t.Fatalf("subtask did not follow parent: %v", requests)
@@ -158,7 +159,7 @@ func TestSweepFinishesOrdinaryParentWithDormantDoneSubtask(t *testing.T) {
 	var output bytes.Buffer
 	app := &App{Stdout: &output, Stderr: &output}
 	parent := "PROJ-130"
-	child := "PROJ-126"
+	child := "PROJ-124"
 	target := &config.DeployTarget{
 		ApprovedRelease: &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: child, Reason: "disabled"}}},
 		ReleaseNotes:    &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"Ready for release"}, To: "Done"}}},
@@ -166,6 +167,7 @@ func TestSweepFinishesOrdinaryParentWithDormantDoneSubtask(t *testing.T) {
 	cfg := &config.Config{Deploy: &config.Deploy{Targets: map[string]*config.DeployTarget{"prod": target}}}
 	commits := map[string][]sweptCommit{
 		parent: {{when: time.Now(), onTarget: true}},
+		child:  {{when: time.Now(), onTarget: true}},
 	}
 	s := &sweepRun{app: app, r: &deployRun{name: "prod", target: target, cfg: cfg}, conf: &config.Sweep{Days: 30, StaleDays: 3, Done: "Done"}, notes: &config.JiraNotes{}, client: jira.New(jira.Credentials{BaseURL: server.URL}), me: "owner", now: time.Now(), apply: true, win: &sweepWindow{older: map[string]bool{}, local: map[string]bool{}, read: true}, items: commits,
 		issues: map[string]jira.Issue{
@@ -179,6 +181,51 @@ func TestSweepFinishesOrdinaryParentWithDormantDoneSubtask(t *testing.T) {
 	}
 	if !s.issues[parent].Done {
 		t.Fatalf("ordinary parent was not marked Done: %+v\n%s", s.issues[parent], output.String())
+	}
+}
+
+func TestSweepKeepsOrdinaryParentWithoutSubtaskCommit(t *testing.T) {
+	for _, dormant := range []bool{false, true} {
+		name := "ordinary subtask"
+		if dormant {
+			name = "dormant subtask"
+		}
+		t.Run(name, func(t *testing.T) {
+			var moved []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					moved = append(moved, strings.Split(r.URL.Path, "/")[5])
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(server.Close)
+			parent, child := "PROJ-130", "PROJ-124"
+			var dormantItems []config.DormantReleaseItem
+			if dormant {
+				dormantItems = []config.DormantReleaseItem{{Key: child, Reason: "disabled"}}
+			}
+			target := &config.DeployTarget{
+				ApprovedRelease: &config.ApprovedRelease{Dormant: dormantItems},
+				ReleaseNotes:    &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"Ready for release"}, To: "Done"}}},
+			}
+			cfg := &config.Config{Deploy: &config.Deploy{Targets: map[string]*config.DeployTarget{"prod": target}}}
+			commits := map[string][]sweptCommit{parent: {{when: time.Now(), onTarget: true}}}
+			s := &sweepRun{app: &App{Stdout: io.Discard, Stderr: io.Discard}, r: &deployRun{name: "prod", target: target, cfg: cfg}, conf: &config.Sweep{Days: 30, StaleDays: 3, Done: "Done"}, notes: &config.JiraNotes{}, client: jira.New(jira.Credentials{BaseURL: server.URL}), me: "owner", now: time.Now(), apply: true, win: &sweepWindow{older: map[string]bool{}, local: map[string]bool{}, read: true}, items: commits,
+				issues: map[string]jira.Issue{
+					parent: {Key: parent, Status: "Ready for release", AssigneeID: "owner", Subtasks: []string{child}, Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
+					child:  {Key: child, Status: "Done", Done: true, AssigneeID: "owner", Parent: parent},
+				}, judged: map[string]bool{}, glint: &glintCheck{},
+			}
+			s.judge(context.Background(), commits)
+			if len(moved) != 0 {
+				t.Fatalf("sweep transitions = %v, want no POST without a subtask commit", moved)
+			}
+			if s.issues[parent].Done || s.issues[parent].Status != "Ready for release" {
+				t.Fatalf("parent changed without a subtask commit: %+v", s.issues[parent])
+			}
+		})
 	}
 }
 
@@ -196,7 +243,7 @@ func TestHeldSubtaskMovesDuringHandoverRetry(t *testing.T) {
 	var output bytes.Buffer
 	app := &App{Stdout: &output, Stderr: &output}
 	mover := &noteMover{app: app, client: jira.New(jira.Credentials{BaseURL: server.URL}), conf: &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"In Progress"}, To: "Testing"}}}, me: "owner", glint: &glintCheck{}}
-	sub := &subtaskRun{mover: mover, notes: &config.JiraNotes{}, reached: map[string]string{}}
+	sub := &subtaskRun{mover: mover, notes: &config.JiraNotes{}, reached: map[string]string{}, run: &deployRun{target: &config.DeployTarget{ApprovedRelease: &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-124", Reason: "disabled"}}}}}}
 	if unread := app.retryHeld(context.Background(), sub, []heldItem{{key: "PROJ-124", after: "PROJ-123"}}, nil); len(unread) != 0 {
 		t.Fatalf("unread held tasks: %v", unread)
 	}
