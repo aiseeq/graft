@@ -144,6 +144,44 @@ func TestSweepTransitionsDormantParentAndChildWithDoneStatus(t *testing.T) {
 	}
 }
 
+func TestSweepFinishesOrdinaryParentWithDormantDoneSubtask(t *testing.T) {
+	var moved []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			moved = append(moved, strings.Split(r.URL.Path, "/")[5])
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	var output bytes.Buffer
+	app := &App{Stdout: &output, Stderr: &output}
+	parent := "PROJ-130"
+	child := "PROJ-126"
+	target := &config.DeployTarget{
+		ApprovedRelease: &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: child, Reason: "disabled"}}},
+		ReleaseNotes:    &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"Ready for release"}, To: "Done"}}},
+	}
+	cfg := &config.Config{Deploy: &config.Deploy{Targets: map[string]*config.DeployTarget{"prod": target}}}
+	commits := map[string][]sweptCommit{
+		parent: {{when: time.Now(), onTarget: true}},
+	}
+	s := &sweepRun{app: app, r: &deployRun{name: "prod", target: target, cfg: cfg}, conf: &config.Sweep{Days: 30, StaleDays: 3, Done: "Done"}, notes: &config.JiraNotes{}, client: jira.New(jira.Credentials{BaseURL: server.URL}), me: "owner", now: time.Now(), apply: true, win: &sweepWindow{older: map[string]bool{}, local: map[string]bool{}, read: true}, items: commits,
+		issues: map[string]jira.Issue{
+			parent: {Key: parent, Status: "Ready for release", AssigneeID: "owner", Subtasks: []string{child}, Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
+			child:  {Key: child, Status: "Done", Done: true, AssigneeID: "owner", Parent: parent},
+		}, judged: map[string]bool{}, glint: &glintCheck{},
+	}
+	s.judge(context.Background(), commits)
+	if !slices.Equal(moved, []string{parent}) {
+		t.Fatalf("sweep transitions = %v, want ordinary parent with dormant completed subtask", moved)
+	}
+	if !s.issues[parent].Done {
+		t.Fatalf("ordinary parent was not marked Done: %+v\n%s", s.issues[parent], output.String())
+	}
+}
+
 func TestHeldSubtaskMovesDuringHandoverRetry(t *testing.T) {
 	var requests []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -2032,6 +2032,7 @@ func (a *App) checkApproved(ctx context.Context, r *deployRun, skip bool) error 
 	}
 	if skip {
 		a.collectApproved(ctx, r)
+		a.printDormantSummary(r)
 		return nil
 	}
 	refuse := func(format string, args ...any) error {

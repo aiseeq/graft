@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +14,46 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/envs"
 )
+
+func TestUnapprovedDeployPrintsDormantSummary(t *testing.T) {
+	setFreezeGitConfig(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/rest/api/3/issue/PROJ-11" {
+			t.Errorf("unexpected Jira request %s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `{"key":"PROJ-11","fields":{"summary":"synthetic","issuetype":{"name":"Task"},"status":{"name":"Testing","statusCategory":{"key":"indeterminate"}},"subtasks":[]}}`)
+	}))
+	defer server.Close()
+	setJiraTestEnv(t, server.URL)
+
+	repo, cfg, _ := freezeTrunkFixture(t)
+	prev := strings.TrimSpace(freezeGit(t, repo.Root, "rev-parse", "HEAD"))
+	writeFreezeCommit(t, repo.Root, "feat: PROJ-11 disabled work")
+	head := strings.TrimSpace(freezeGit(t, repo.Root, "rev-parse", "HEAD"))
+	cfg.Version = config.Version{Mode: config.ModeNone}
+	cfg.Envs = map[string]*config.Env{"local": {}}
+	cfg.ReleaseNotes = &config.ReleaseNotes{Jira: &config.JiraNotes{ProjectKeys: []string{"PROJ"}}}
+	deployed := filepath.Join(t.TempDir(), "sha")
+	if err := os.WriteFile(deployed, []byte(prev+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := &config.DeployTarget{Env: "local", DeployedSHA: &config.DeployedSHA{Path: deployed}, ApprovedRelease: &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-11", Reason: "disabled", DisabledBy: "flag"}}}}
+	cfg.Deploy.Targets["prod"] = target
+	env, err := envs.Get(cfg, repo.Root, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	r := &deployRun{name: "prod", cfg: cfg, repo: repo, target: target, env: env, prev: prev, head: head, branch: "main", dryRun: true}
+	if err := (&App{Stdout: &output, Stderr: io.Discard}).checkApproved(t.Context(), r, true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "ships dormant: PROJ-11 — disabled; disabled by flag") {
+		t.Fatalf("--unapproved omitted dormant summary:\n%s", output.String())
+	}
+}
 
 // Review finding 4: with version.match and no prefix, and no dormant entry,
 // the selected Jira version does not become one of the approved versions that
