@@ -233,8 +233,11 @@ func CacheMiss(task string, changed []string) Record {
 // among them records it as its parent.
 const EnvRun = "GRAFT_RUN_ID"
 
+// EnvWorkerJob carries a worker's job identity into grafts started by it.
+const EnvWorkerJob = "GRAFT_WORKER_JOB"
+
 // run and parent are this process's run and the run that started it.
-var run, parent string
+var run, parent, workerJob string
 
 // StartRun names this process's run and makes it the parent of every graft
 // the process starts; main calls it once, before anything is recorded.
@@ -243,9 +246,20 @@ func StartRun() error {
 	if _, err := rand.Read(b); err != nil {
 		return fmt.Errorf("naming the run: %w", err)
 	}
-	run, parent = hex.EncodeToString(b), os.Getenv(EnvRun)
+	job := os.Getenv(EnvWorkerJob)
+	if job == "" {
+		job = os.Getenv("WORKER_JOB")
+	}
+	run, parent, workerJob = hex.EncodeToString(b), os.Getenv(EnvRun), job
 	return os.Setenv(EnvRun, run)
 }
+
+// WorkerJob is this graft process's worker job identity, captured by StartRun.
+func WorkerJob() string { return workerJob }
+
+// SetWorkerJob updates this process's identity when a PC wrapper supplies
+// its staged value after StartRun but before this process records the command.
+func SetWorkerJob(job string) { workerJob = job }
 
 // Nested reports that another graft started this process's run.
 func Nested() bool { return parent != "" }
@@ -487,6 +501,7 @@ func NewRecorder(warn io.Writer) *Recorder {
 // Recorder.
 func (r *Recorder) Write(rec Record) {
 	rec.Run, rec.Parent = run, parent
+	rec.WorkerJob = workerJob
 	if rec.Kind != KindTask {
 		r.append(r.path, rec, MaxSize)
 		return

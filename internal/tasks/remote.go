@@ -345,7 +345,7 @@ func (r *Runner) journalRemoteBroken(task, reason string) error {
 		Cwd       string `json:"cwd"`
 		ClaudePID string `json:"claude_pid"`
 		Worker    string `json:"worker"`
-	}{attempt, time.Now().Format(time.RFC3339), r.Root, task, r.remoteHeavy.Host, reason, os.Getpid(), os.Getppid(), cwd, os.Getenv("CLAUDE_PID"), r.workerJob})
+	}{attempt, time.Now().Format(time.RFC3339), r.Root, task, r.remoteHeavy.Host, reason, os.Getpid(), os.Getppid(), cwd, os.Getenv("CLAUDE_PID"), stats.WorkerJob()})
 	if err != nil {
 		return fmt.Errorf("encoding remote failure journal entry: %w", err)
 	}
@@ -541,7 +541,7 @@ const (
 // all of it; the home directory is not sent even when it is a work tree.
 func (r *Runner) noTreeHere(t *config.Task, dir string) (string, error) {
 	if r.NoTree {
-		if root, ok := outsideGoModuleRoot(t, dir, r.workerJob); ok {
+		if root, ok := outsideGoModuleRoot(t, dir, stats.WorkerJob()); ok {
 			r.Root = root
 			return "", nil
 		}
@@ -974,7 +974,11 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	}
 	// The PC admission reads the staged prefix before either env runs.
 	// Remove the transport key before invoking any payload or wrapper.
-	words = append(words, "env", key, "env", "-u", placementEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
+	words = append(words, "env", key)
+	if job := stats.WorkerJob(); job != "" {
+		words = append(words, "env", stats.EnvWorkerJob+"="+job)
+	}
+	words = append(words, "env", "-u", placementEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
 	// Send the same explicit GOFLAGS as a local step with threads.
 	// Without host threads keep the task's value or the caller's environment.
 	flags := vars[goFlagsEnv]
@@ -1007,9 +1011,6 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 			words = append(words, "GOMAXPROCS="+threads)
 		}
 	}
-	// The coordinator's worker task owns the host records, regardless of the
-	// task environment or the host's own environment.
-	words = append(words, "WORKER_JOB="+r.workerJob)
 	// Host provenance wins over --env, task env and every forwarded variable.
 	words = append(words, HeavyOriginEnv+"=host")
 	controlled := config.CommandNamesControl(command)

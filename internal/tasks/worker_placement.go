@@ -32,54 +32,74 @@ func (r *Runner) workerKey() string {
 
 // The PC wrapper queues before the payload's env runs. Current workers
 // stage the NUL-delimited argv in $J/cmd before starting that wrapper.
-// Only accept graft's leading assignment, never search the user's command.
-func stagedWorkerKey(argv []string) (string, error) {
+// Only accept graft's leading assignments, never search the user's command.
+func stagedWorkerValues(argv []string) (placement, job string, err error) {
 	dir := os.Getenv("J")
 	if !filepath.IsAbs(dir) || len(argv) < 3 || argv[0] != "bash" || argv[1] != "-c" || !strings.Contains(argv[2], `"$J/cmd"`) {
-		return "", nil
+		return "", "", nil
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "cmd"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
+		return "", "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("opening worker arguments: %w", err)
+		return "", "", fmt.Errorf("opening worker arguments: %w", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", fmt.Errorf("checking worker arguments: %w", err)
+		return "", "", fmt.Errorf("checking worker arguments: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", nil
+		return "", "", nil
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 256))
 	if err != nil {
-		return "", fmt.Errorf("reading worker arguments: %w", err)
+		return "", "", fmt.Errorf("reading worker arguments: %w", err)
 	}
 	args := strings.TrimPrefix(string(data), "sh\x00-c\x00"+hostEnvScript+"\x00graft-host-env\x00")
-	key, ok := strings.CutPrefix(args, "env\x00"+placementEnv+"=")
+	var ok bool
+	args, ok = strings.CutPrefix(args, "env\x00"+placementEnv+"=")
 	if !ok {
-		return "", nil
+		return "", "", nil
 	}
-	value, _, terminated := strings.Cut(key, "\x00")
+	var terminated bool
+	placement, args, terminated = strings.Cut(args, "\x00")
 	if !terminated {
-		return "", nil
+		return "", "", nil
 	}
-	return value, nil
+	jobArg, ok := strings.CutPrefix(args, "env\x00"+stats.EnvWorkerJob+"=")
+	if !ok {
+		return placement, "", nil
+	}
+	job, _, terminated = strings.Cut(jobArg, "\x00")
+	if !terminated {
+		return placement, "", nil
+	}
+	return placement, job, nil
 }
 
 func workerTicket(argv []string) (stats.Placement, error) {
 	if os.Getenv(HeavyOriginEnv) == "host" {
 		return stats.Placement{}, nil
 	}
-	value := os.Getenv(placementEnv)
-	if value == "" {
+	stagedPlacement, job := "", ""
+	if os.Getenv(stats.EnvWorkerJob) == "" || os.Getenv(placementEnv) == "" {
 		var err error
-		value, err = stagedWorkerKey(argv)
+		stagedPlacement, job, err = stagedWorkerValues(argv)
 		if err != nil {
 			return stats.Placement{}, err
 		}
+	}
+	if os.Getenv(stats.EnvWorkerJob) == "" && job != "" {
+		if err := os.Setenv(stats.EnvWorkerJob, job); err != nil {
+			return stats.Placement{}, fmt.Errorf("setting worker job: %w", err)
+		}
+		stats.SetWorkerJob(job)
+	}
+	value := os.Getenv(placementEnv)
+	if value == "" {
+		value = stagedPlacement
 		if value == "" {
 			return stats.Placement{}, nil
 		}

@@ -568,7 +568,9 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 		{name: "go -C= elsewhere", command: []string{"go", "-C=/elsewhere", "test", "./..."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			resetStatsWorkerJobAfterTest(t)
 			p := newPCFirst(t)
+			t.Setenv(stats.EnvWorkerJob, "")
 			tmp := t.TempDir()
 			if err := os.Chmod(tmp, 0o700); err != nil {
 				t.Fatal(err)
@@ -603,6 +605,9 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, tmp, cwd)
 			}
+			if err := stats.StartRun(); err != nil {
+				t.Fatal(err)
+			}
 			var stdout, stderr bytes.Buffer
 			r := p.runner(&config.Config{}, &stdout, &stderr)
 			r.Root, r.NoTree = cwd, true
@@ -630,6 +635,17 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 	}
 }
 
+// Tests that change WORKER_JOB model a fresh graft process. Restore the stats
+// snapshot after t.Setenv has restored the parent environment.
+func resetStatsWorkerJobAfterTest(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := stats.StartRun(); err != nil {
+			t.Errorf("restore stats worker job: %v", err)
+		}
+	})
+}
+
 func testHomeDir(t *testing.T) string {
 	t.Helper()
 	home, err := os.UserHomeDir()
@@ -655,7 +671,9 @@ func unsetTestEnv(t *testing.T, key string) {
 }
 
 func TestExecHeavyOutsideGoModuleWriteRunsHere(t *testing.T) {
+	resetStatsWorkerJobAfterTest(t)
 	p := newPCFirst(t)
+	t.Setenv(stats.EnvWorkerJob, "")
 	tmp := t.TempDir()
 	if err := os.Chmod(tmp, 0o700); err != nil {
 		t.Fatal(err)
@@ -681,6 +699,9 @@ func TestWrite(t *testing.T) {
 	t.Setenv("WORKER_JOB", "worker-123")
 	unsetTestEnv(t, "GOWORK")
 	unsetTestEnv(t, "GOFLAGS")
+	if err := stats.StartRun(); err != nil {
+		t.Fatal(err)
+	}
 	var stdout, stderr bytes.Buffer
 	r := p.runner(&config.Config{}, &stdout, &stderr)
 	r.Root, r.NoTree = cwd, true

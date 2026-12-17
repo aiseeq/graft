@@ -141,7 +141,6 @@ type Runner struct {
 	// admitTask overrides heavy-task admission in tests.
 	admitTask func(context.Context, string) (loadgate.Admission, func() error, error)
 	Root      string
-	workerJob string
 	// InstallGate runs the full application gate before an in-place install.
 	InstallGate func(context.Context) error
 	// InstallPrepare may advance the source HEAD before a dirty-tree install
@@ -422,7 +421,7 @@ const MessageFileEnv = "GRAFT_COMMIT_MESSAGE_FILE"
 // NewRunner prepares a runner.
 func NewRunner(root string, cfg *config.Config, stdout, stderr io.Writer) *Runner {
 	return &Runner{
-		Root: root, Config: cfg, Stdout: stdout, Stderr: stderr, Rush: &loadgate.RushRun{}, workerJob: os.Getenv("WORKER_JOB"),
+		Root: root, Config: cfg, Stdout: stdout, Stderr: stderr, Rush: &loadgate.RushRun{},
 		installGateRunMu: make(chan struct{}, 1),
 		notices:          stderr,
 		nested:           stats.Nested() || os.Getenv(HeavyOriginEnv) == "host",
@@ -5909,7 +5908,6 @@ func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
 		return
 	}
 	rec.Time = time.Now()
-	rec.WorkerJob = r.workerJob
 	rec.Project = r.project()
 	rec.Top = r.top(outermost)
 	use.Fill(&rec)

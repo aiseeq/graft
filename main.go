@@ -159,9 +159,7 @@ func writeCommandRecord(a *app.App, wd string, args []string, started time.Time,
 			rec.Repo = repo.CommonDir
 		}
 	}
-	if err := stats.Append(path, rec, stats.MaxSize); err != nil {
-		fmt.Fprintf(os.Stderr, "graft: command stats not recorded: %v\n", err)
-	}
+	stats.NewRecorder(os.Stderr).Write(rec)
 	if matchedTask && taskRecord.Steps > 0 {
 		appendExecHistory(path, rec, wall, user+sys, interrupted, localSample)
 	}

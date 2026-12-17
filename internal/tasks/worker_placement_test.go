@@ -52,6 +52,61 @@ func TestWorkerPlacementCommand(t *testing.T) {
 	}
 }
 
+func TestRemoteCommandPassesGraftWorkerJobOnly(t *testing.T) {
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.remoteHeavy = &config.RemoteHeavy{Run: []string{"worker", "pc", "--tree", config.RootPlaceholder, "--"}}
+	r.userRemote = true
+	r.frames = []*frame{{remote: true}}
+	t.Cleanup(func() {
+		if err := stats.StartRun(); err != nil {
+			t.Errorf("restore stats environment: %v", err)
+		}
+	})
+	t.Setenv("WORKER_JOB", "HOST")
+	t.Setenv(stats.EnvWorkerJob, "X")
+	if err := stats.StartRun(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := r.remoteCmd(t.Context(), exec.Command("go", "vet", "./..."), nil, nil, "")
+	want := stats.EnvWorkerJob + "=X"
+	if !slices.Contains(cmd.Args, want) {
+		t.Fatalf("remote command lacks coordinator identity %q: %q", want, cmd.Args)
+	}
+	if slices.Contains(cmd.Args, "WORKER_JOB=X") || slices.Contains(cmd.Args, "WORKER_JOB=HOST") {
+		t.Fatalf("remote command exported host WORKER_JOB: %q", cmd.Args)
+	}
+}
+
+func TestStagedWorkerJob(t *testing.T) {
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.remoteHeavy = &config.RemoteHeavy{Run: []string{"worker", "pc", "--tree", config.RootPlaceholder, "--"}}
+	r.userRemote = true
+	r.frames = []*frame{{remote: true}}
+	outer := []string{"bash", "-c", `mapfile -d '' -t cmd <"$J/cmd"`}
+	t.Setenv("J", t.TempDir())
+	t.Setenv(placementEnv, "")
+	for _, tc := range []struct {
+		name          string
+		data          string
+		wantPlacement string
+		wantWorkerJob string
+	}{
+		{name: "present", data: "env\x00" + placementEnv + "=synthetic:1\x00env\x00GRAFT_WORKER_JOB=X\x00", wantPlacement: "synthetic:1", wantWorkerJob: "X"},
+		{name: "absent", data: "env\x00" + placementEnv + "=synthetic:1\x00env\x00GRAFT_HEAVY=local\x00", wantPlacement: "synthetic:1"},
+		{name: "truncated", data: "env\x00" + placementEnv + "=synthetic:1\x00env\x00GRAFT_WORKER_JOB=X", wantPlacement: "synthetic:1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeTestFile(t, filepath.Join(os.Getenv("J"), "cmd"), tc.data)
+			placement, job, err := stagedWorkerValues(outer)
+			if err != nil || placement != tc.wantPlacement || job != tc.wantWorkerJob {
+				t.Fatalf("staged values=(%q, %q), err=%v; want (%q, %q)", placement, job, err, tc.wantPlacement, tc.wantWorkerJob)
+			}
+		})
+	}
+}
+
 func TestWorkerPlacementAdmission(t *testing.T) {
 	p := newPCFirst(t)
 	t.Setenv(HeavyEnv, "local")

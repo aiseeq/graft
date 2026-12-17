@@ -186,6 +186,39 @@ func TestWriteCommandRecordIncludesFailureAndInterruptedCommand(t *testing.T) {
 	}
 }
 
+func TestWriteCommandRecordIncludesWorkerJob(t *testing.T) {
+	workerJob, hasWorkerJob := os.LookupEnv("WORKER_JOB")
+	graftWorkerJob, hasGraftWorkerJob := os.LookupEnv(stats.EnvWorkerJob)
+	t.Cleanup(func() {
+		if hasWorkerJob {
+			_ = os.Setenv("WORKER_JOB", workerJob)
+		} else {
+			_ = os.Unsetenv("WORKER_JOB")
+		}
+		if hasGraftWorkerJob {
+			_ = os.Setenv(stats.EnvWorkerJob, graftWorkerJob)
+		} else {
+			_ = os.Unsetenv(stats.EnvWorkerJob)
+		}
+		_ = stats.StartRun()
+	})
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("WORKER_JOB", "X")
+	t.Setenv("GRAFT_WORKER_JOB", "")
+	if err := stats.StartRun(); err != nil {
+		t.Fatal(err)
+	}
+	writeCommandRecord(&app.App{}, t.TempDir(), []string{"leaks"}, time.Now().Add(-time.Second), 0, 0, nil, false, 0)
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, malformed, err := stats.Load(path, time.Time{})
+	if err != nil || malformed != 0 || len(rows) != 1 || rows[0].WorkerJob != "X" {
+		t.Fatalf("command rows=%+v malformed=%d err=%v; want worker_job X", rows, malformed, err)
+	}
+}
+
 func TestWriteCommandRecordStoresOwnTimeAndCPU(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	wd := t.TempDir()

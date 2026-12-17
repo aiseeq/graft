@@ -828,6 +828,10 @@ machine has. `graft exec` prints both choices on the line that sends the run:
 (the caller's variables, TMPDIR too, stay here: --env NAME passes one, --local
 runs here, for what only this machine has)`; a test that depends on the file
 system of `TMPDIR` is such a case.
+A worker job identity goes to the host only as `GRAFT_WORKER_JOB`, and only
+when nonempty. It is staged with the placement key so the host graft can read
+it before starting the command, then passes it to nested grafts; the user's
+command does not receive `WORKER_JOB` from the coordinator.
 A nested project task still follows its own `remote_heavy` rule; set
 `remote: false` when it needs data only this machine has. A graft running on a
 `remote_heavy` host keeps nested heavy work there to prevent forwarding it again.
@@ -2267,8 +2271,10 @@ graft's version, pid and command line. A
 - `step` is the step as written in `.graft.yaml`, on one line, cut to 200
   characters. `exit` is -1 when there is no exit status: killed by a signal,
   or a task that failed outside its processes.
-- `worker_job` is the caller's `WORKER_JOB`, including on records written
-  on the remote host; absent when it is unset or empty.
+- `worker_job` is the worker job identity attached to every stats record. A
+  graft-specific `GRAFT_WORKER_JOB` takes precedence over the host's
+  `WORKER_JOB`; absent when the selected value is empty. Remote steps pass
+  this identity to graft processes on the host, including nested grafts.
 - `max_rss_mb` is the peak memory of **one** process: the step's own or that
   of a descendant it waited for, whichever is largest (`ru_maxrss` of
   `wait4`). It is not the sum over the process tree: eight linters in

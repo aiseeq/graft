@@ -440,8 +440,10 @@ func TestStatsFailureDoesNotFailTheTask(t *testing.T) {
 	// A directory where the cache directory should be: nothing can be written.
 	writeFile(t, filepath.Dir(filepath.Dir(statsFile)), "not a directory")
 	out := f.mustGraft("one")
-	if n := strings.Count(out, "resource stats not recorded"); n != 1 {
-		t.Errorf("want one warning, got %d:\n%s", n, out)
+	if n := strings.Count(out, "resource stats not recorded"); n != 2 ||
+		strings.Count(out, "reading the steps that wrote files on the host:") != 1 ||
+		strings.Count(out, "creating the stats directory:") != 1 {
+		t.Errorf("want one host-history warning and one write warning, got %d:\n%s", n, out)
 	}
 	// Nor does the lint cache, which lives there too.
 	if n := strings.Count(out, "no golangci-lint cache of this work tree"); n != 1 {
