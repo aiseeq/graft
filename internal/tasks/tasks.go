@@ -238,11 +238,12 @@ type Runner struct {
 	// ConfirmTask is replaceable by tests; nil uses sudo.
 	ConfirmTask func(context.Context, string, io.Writer) error
 	// ConfirmDeploy and RefuseSudo allow the same checks to be tested without sudo.
-	ConfirmDeploy func(context.Context, string, io.Writer) error
-	RefuseSudo    func() error
-	done          map[string]bool
-	skipDeploy    map[string]bool // heavy deps of a target checking run records
-	held          map[string]lock.Mode
+	ConfirmDeploy    func(context.Context, string, io.Writer) error
+	RefuseSudo       func() error
+	done             map[string]bool
+	skipDeploy       map[string]bool // heavy deps of a target checking run records
+	incompleteDeploy map[string]bool // tasks whose execution omitted such a dep
+	held             map[string]lock.Mode
 	// Load reads this machine's load settings for heavy tasks.
 	Load func() (userconfig.MachineLoad, error)
 	// Limits are the user's limits, which the outermost task's run is
@@ -2908,6 +2909,7 @@ func (r *Runner) LightDeployDeps(deps []string) ([]string, error) {
 	var historyErr error
 	walk := heavyGraphWalker{runner: r}
 	r.skipDeploy = map[string]bool{}
+	r.incompleteDeploy = map[string]bool{}
 	r.visitTaskGraph(nil, &config.Task{Deps: deps}, "", true, func(name string, t *config.Task, _ []config.Step) {
 		if name == "" || historyErr != nil {
 			return
@@ -3016,6 +3018,13 @@ func (r *Runner) run(ctx context.Context, name string, args []string) error {
 
 func (r *Runner) runSelected(ctx context.Context, name string, args []string, rerun *rerunRequest) (err error) {
 	if rerun == nil && (r.done[name] || r.skipDeploy[name]) {
+		// A dependency shared by two parents runs once. If its first
+		// execution was shortened, neither parent ran its whole graph.
+		if r.skipDeploy[name] || r.incompleteDeploy[name] {
+			for _, f := range r.frames {
+				r.incompleteDeploy[f.task] = true
+			}
+		}
 		return nil
 	}
 	request, err := r.stackRequest(name)
@@ -3056,7 +3065,9 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 	var releaseStack func() error
 	defer func() {
 		use := r.end(f, err)
-		if f.check != nil {
+		if r.incompleteDeploy[name] {
+			fmt.Fprintf(r.Stderr, "graft: %s: heavy dependency omitted during deploy, not recorded\n", name)
+		} else if f.check != nil {
 			r.finishCheck(ctx, f, args, use, err)
 		} else if !r.Config.RecordsRuns(name) && err == nil && key != "" {
 			r.keep(ctx, key, name, args, use)

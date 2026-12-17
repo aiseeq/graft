@@ -3172,6 +3172,12 @@ or the deploy script start. Both `graft deploy check prod` and
 and keep the light ones for the deploy. Targets without `verify` keep
 their usual dependencies and need no run records.
 
+After acquiring the target lock, graft reads the configuration for the
+commit it will deploy. A task that skipped a heavy dependency during
+deploy earns neither a full pass nor a cached success. Just before the
+script starts, graft checks the task inputs and run records again. A
+changed input or a newer flaky run can stop the deploy at this point.
+
 Even a docs-only commit under `verify.none` changes the whole tree. A
 task cache hit adds no record for that tree. Runs with arguments and
 tests that pass only on a retry within the run also fail the check.
@@ -3193,12 +3199,18 @@ failure on the same tree. The check still reports it, for example
 `e2e failed on this tree before it passed (1 of 2 full runs)`.
 
 For checks listed in `verify.stack.tasks`, the optional target `stack`
-command runs in the repository root and must print the tree-inputs label
-of the image to ship. With that command, the local stack can change
+command runs in the repository root with the same target environment
+and dotenv keys as the deploy script. It must print the tree-inputs
+label of the image to ship. With that command, the local stack can change
 independently. Without it, graft uses `verify.stack.check` and
 `verify.stack.id`. The script receives the verified label in
 `GRAFT_DEPLOY_STACK`. Graft compares it again before starting the script
-and when the script calls `graft deploy check-head`.
+and when the script calls `graft deploy check-head`. Keep
+`GRAFT_DEPLOY_TARGET` set alongside `GRAFT_DEPLOY_STACK` for that check.
+
+**Known limitation.** Deploy does not hold `@stack.lock`. A rebuild
+after `check-head` can still replace an image selected by a mutable tag.
+Pin the image by digest when the script ships it.
 
 `review_guard` is opt in per target and requires `jira_version`: an exact Jira
 version name template. `{version}` is replaced with the version reported by

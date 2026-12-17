@@ -16,17 +16,17 @@ import (
 
 // Verify reports on the cache without running tasks or recording hits.
 func (r *Runner) Verify(ctx context.Context, full bool) error {
-	_, err := r.verify(ctx, full, "")
+	_, err := r.verify(ctx, full, "", nil)
 	return err
 }
 
 // VerifyDeploy requires a full pass of every declared check and returns
 // the stack label those checks proved, if any.
-func (r *Runner) VerifyDeploy(ctx context.Context, target string) (string, error) {
-	return r.verify(ctx, true, target)
+func (r *Runner) VerifyDeploy(ctx context.Context, target string, env []string) (string, error) {
+	return r.verify(ctx, true, target, env)
 }
 
-func (r *Runner) verify(ctx context.Context, full bool, target string) (string, error) {
+func (r *Runner) verify(ctx context.Context, full bool, target string, env []string) (string, error) {
 	if r.Config.Verify == nil || len(r.Config.Verify.Full) == 0 {
 		return "", errors.New("no tasks in verify.full in .graft.yaml")
 	}
@@ -47,7 +47,7 @@ func (r *Runner) verify(ctx context.Context, full bool, target string) (string, 
 	if target == "" {
 		names = r.verifyTasks()
 	}
-	stack, stackErr := r.verifyStack(ctx, target, names)
+	stack, stackErr := r.verifyStack(ctx, target, env, names)
 	limit := 1
 	if full {
 		limit = 0
@@ -84,18 +84,18 @@ func (r *Runner) verify(ctx context.Context, full bool, target string) (string, 
 	}
 	err = line.showNext(ctx, missing, skipped, full)
 	if target != "" && len(missing) > 0 {
-		return "", errors.Join(fmt.Errorf("verify.full: missing full passes on this tree for %s", strings.Join(missing, ", ")), err)
+		return stack, errors.Join(fmt.Errorf("verify.full: missing full passes on this tree for %s", strings.Join(missing, ", ")), err)
 	}
 	return stack, err
 }
 
 // Read one label for all checks against the same image. A missing image
 // only blocks stack tasks, so the report still covers the other checks.
-func (r *Runner) verifyStack(ctx context.Context, target string, names []string) (string, error) {
+func (r *Runner) verifyStack(ctx context.Context, target string, env, names []string) (string, error) {
 	if !slices.ContainsFunc(names, r.Config.StackTask) {
 		return "", nil
 	}
-	stack, err := r.DeployStackID(ctx, target)
+	stack, err := r.DeployStackID(ctx, target, env)
 	if err != nil && (target == "" || len(r.Config.Deploy.Targets[target].Stack.Argv) == 0) {
 		return "", fmt.Errorf("%w. %s", err, r.rebuildHint(ctx))
 	}

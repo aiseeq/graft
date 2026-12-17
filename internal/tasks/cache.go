@@ -328,7 +328,7 @@ func (r *Runner) keyInputs(ctx context.Context, add func(...string), c *config.T
 		}
 	}
 	for _, c := range c.Commands {
-		out, err := r.inputCommand(ctx, "cache.commands", c)
+		out, err := r.inputCommand(ctx, "cache.commands", c, nil)
 		if err != nil {
 			return err
 		}
@@ -337,7 +337,7 @@ func (r *Runner) keyInputs(ctx context.Context, add func(...string), c *config.T
 	return nil
 }
 
-func (r *Runner) inputCommand(ctx context.Context, field string, c config.Command) ([]byte, error) {
+func (r *Runner) inputCommand(ctx context.Context, field string, c config.Command, env []string) ([]byte, error) {
 	if err := proc.RefusedCommand(r.Root, c.Argv[0]); err != nil {
 		return nil, fmt.Errorf("%s %s: %w", field, c.Source, err)
 	}
@@ -346,6 +346,7 @@ func (r *Runner) inputCommand(ctx context.Context, field string, c config.Comman
 		return nil, err
 	}
 	cmd.Dir = r.Root
+	cmd.Env = env
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

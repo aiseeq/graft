@@ -75,11 +75,11 @@ func (a *App) DeployCheck(ctx context.Context, target, reviewerAgreed string) er
 	}
 	defer a.printDeploySummary(ctx, r)
 	defer a.printVersionManual(r)
-	refuse(verifyDeploy(ctx, r))
 	refuse(a.requireDeployed(ctx, r))
 	if err := a.checkDeployed(ctx, r, sudoRefusal, refuse); err != nil {
 		return err
 	}
+	refuse(verifyDeploy(ctx, r))
 	// The check is that of graft deploy without flags but --reviewer-agreed:
 	// an active review guard refuses it as it refuses that deploy.
 	refuse(a.enforceReviewGuard(ctx, r, reviewerAgreed))

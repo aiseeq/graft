@@ -316,23 +316,25 @@ func (a *App) prepareDeploy(ctx context.Context, o DeployOptions) (*deployRun, e
 	if err != nil {
 		return nil, err
 	}
-	r.tasks.PastLoad = o.PastLoad
 	if err := refusedSudo(r.target, r.env); err != nil {
 		return nil, err
 	}
 	if err := a.waitRush(ctx, r.repo.Root, "deploy "+o.Target); err != nil {
 		return nil, err
 	}
+	return r, prepareDeployChecks(ctx, r, o)
+}
+
+func prepareDeployChecks(ctx context.Context, r *deployRun, o DeployOptions) error {
+	r.tasks.PastLoad = o.PastLoad
 	if err := deployPreflight(r); err != nil {
-		return nil, err
+		return err
 	}
+	var err error
 	if r.glint, err = newGlintCheck(r, o.GlintTicket, func(context.Context) (string, error) { return r.head, nil }); err != nil {
-		return nil, err
+		return err
 	}
-	if err := r.glint.checkTicket(ctx); err != nil {
-		return nil, err
-	}
-	return r, nil
+	return r.glint.checkTicket(ctx)
 }
 
 func (a *App) noteDeployJournal(ctx context.Context, r *deployRun, deployErr error) {
@@ -412,6 +414,10 @@ func (a *App) deployTarget(name string) (*deployRun, error) {
 	if err != nil {
 		return nil, err
 	}
+	return a.deployTargetFrom(repo, cfg, name)
+}
+
+func (a *App) deployTargetFrom(repo *gitx.Repo, cfg *config.Config, name string) (*deployRun, error) {
 	if cfg.Deploy == nil {
 		return nil, errors.New("deploy is not configured: add a deploy section to .graft.yaml")
 	}
@@ -440,17 +446,82 @@ func (a *App) deployTarget(name string) (*deployRun, error) {
 	return &deployRun{a: a, repo: repo, cfg: cfg, name: name, target: t, env: env, tasks: a.runner(repo, cfg)}, nil
 }
 
-func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr error) {
-	defer func() { retErr = errors.Join(retErr, r.tasks.Close()) }()
-	r.takeBackReason = o.TakeBackReason
+// The config can change while waiting for the target lock, even without
+// a new commit. Use the selected commit's publication policy, tasks and
+// script. A changed config also needs a fresh preflight.
+func (a *App) deployHead(ctx context.Context, r *deployRun, o DeployOptions) (string, error) {
+	head, err := r.repo.Git("rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	head = strings.TrimSpace(head)
+	if err := a.refreshDeployConfig(ctx, r, o, head); err != nil {
+		return "", err
+	}
 	if err := deploy.CheckTree(r.repo, r.cfg.Deploy); err != nil {
+		return "", err
+	}
+	published, err := deploy.PublishedHead(r.repo, r.cfg.Deploy)
+	if err != nil {
+		return "", err
+	}
+	if published != head {
+		return "", fmt.Errorf("HEAD changed while checking the deploy configuration, retry graft deploy %s", r.name)
+	}
+	return head, nil
+}
+
+func (a *App) refreshDeployConfig(ctx context.Context, r *deployRun, o DeployOptions, head string) error {
+	tracked, err := r.repo.RefExists(head + ":" + config.FileName)
+	if err != nil {
 		return err
 	}
-	head, err := deploy.PublishedHead(r.repo, r.cfg.Deploy)
+	var cfg *config.Config
+	if tracked {
+		data, err := r.repo.ShowFile(head, config.FileName)
+		if err != nil {
+			return err
+		}
+		cfg, err = config.Parse(data)
+		if err != nil {
+			return fmt.Errorf("%s at %s: %w", config.FileName, gitx.Short(head), err)
+		}
+	} else {
+		// Projects with a local config have no blob in the commit.
+		cfg, err = config.Load(r.repo.Root)
+		if errors.Is(err, config.ErrNotFound) && r.a == nil {
+			// A run constructed directly with an in-memory config.
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if reflect.DeepEqual(cfg, r.cfg) {
+		return nil
+	}
+	if err := a.requireGraft(cfg); err != nil {
+		return err
+	}
+	fresh, err := a.deployTargetFrom(r.repo, cfg, r.name)
+	if err != nil {
+		return err
+	}
+	if err := refusedSudo(fresh.target, fresh.env); err != nil {
+		return err
+	}
+	*r = *fresh
+	return prepareDeployChecks(ctx, r, o)
+}
+
+func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr error) {
+	defer func() { retErr = errors.Join(retErr, r.tasks.Close()) }()
+	head, err := a.deployHead(ctx, r, o)
 	if err != nil {
 		return err
 	}
 	r.head = head
+	r.takeBackReason = o.TakeBackReason
 	if r.cfg.Version.Mode != config.ModeNone {
 		if r.version, err = projectVersion(r.repo, r.cfg); err != nil {
 			return err
@@ -470,9 +541,9 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 	// requires is a quick read-only check: it fails before a long deps run.
 	// After a refusal no read asks for a sudo password, and the hold
 	// records its candidate only once none refused.
-	verifyErr := r.refused(verifyDeploy(ctx, r))
 	requiresErr := r.refused(a.requireDeployed(ctx, r))
 	targetErr := a.checkTargetWithReview(ctx, r, o)
+	verifyErr := r.refused(verifyDeploy(ctx, r))
 	blockers := errors.Join(
 		verifyErr,
 		requiresErr,
@@ -568,20 +639,36 @@ func verifyDeploy(ctx context.Context, r *deployRun) error {
 	if r.target.Verify != "full" {
 		return nil
 	}
-	var err error
-	r.stack, err = r.tasks.VerifyDeploy(ctx, r.name)
-	return err
-}
-
-func checkDeployStack(ctx context.Context, runner *tasks.Runner, target, want string) error {
-	got, err := runner.DeployStackID(ctx, target)
+	env, err := deployScriptEnv(r, dotenv.NewLookup(filepath.Join(r.repo.Root, r.cfg.DotEnv)))
 	if err != nil {
 		return err
 	}
-	if got != want {
-		return fmt.Errorf("deploy %s: stack changed from %q to %q", target, want, got)
+	r.stack, err = r.tasks.VerifyDeploy(ctx, r.name, env)
+	return err
+}
+
+// A light dependency can change external inputs or leave a newer result.
+// Use a fresh runner so even .env keys read during preflight are read again.
+// Print the second report only if the deploy can no longer proceed.
+func (a *App) recheckDeploy(ctx context.Context, r *deployRun, env []string) error {
+	runner := a.runner(r.repo, r.cfg)
+	var report bytes.Buffer
+	runner.Stdout = &report
+	stack, err := runner.VerifyDeploy(ctx, r.name, env)
+	err = errors.Join(err, runner.Close())
+	if stack != "" && stack != r.stack {
+		err = errors.Join(stackChanged(r.name, r.stack, stack), err)
 	}
-	return nil
+	if err != nil {
+		fmt.Fprint(a.Stdout, report.String())
+		return err
+	}
+	// Input and label commands may take time. Check the pinned commit last.
+	return deploy.CheckHead(r.repo, r.cfg.Deploy, r.head)
+}
+
+func stackChanged(target, want, got string) error {
+	return fmt.Errorf("deploy %s: stack changed from %q to %q", target, want, got)
 }
 
 func (r *deployRun) deployDeps() []string {
@@ -1058,37 +1145,54 @@ func (a *App) checkFreezeAdvisoryPreflight(r *deployRun) error {
 	return fmt.Errorf("deploy %s: nothing was done, missing:\n  %s", r.name, strings.Join(problems, "\n  "))
 }
 
-func (a *App) runDeployScript(ctx context.Context, r *deployRun, args []string) error {
-	if r.target.Verify == "full" {
-		if err := deploy.CheckHead(r.repo, r.cfg.Deploy, r.head); err != nil {
-			return err
-		}
-		if r.stack != "" {
-			if err := checkDeployStack(ctx, r.tasks, r.name, r.stack); err != nil {
-				return err
-			}
-		}
+// The label command and the script must see the same target keys. The
+// verified stack itself is an output, never an input to that command.
+func deployTargetEnv(t *config.DeployTarget, lookup *dotenv.Lookup) ([]string, error) {
+	keys, err := tasks.KeyValues(lookup, t.Keys)
+	if err != nil {
+		return nil, err
 	}
+	env := append(os.Environ(), keys...)
+	if t.Verify == "full" {
+		env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, EnvDeployStack+"=") })
+	}
+	return env, nil
+}
+
+func deployScriptEnv(r *deployRun, lookup *dotenv.Lookup) ([]string, error) {
+	env, err := deployTargetEnv(r.target, lookup)
+	if err != nil {
+		return nil, err
+	}
+	return append(env,
+		EnvDeployTarget+"="+r.name,
+		EnvDeployEnv+"="+r.env.Name,
+		EnvDeploySHA+"="+r.head,
+		EnvDeployVersion+"="+r.version,
+		EnvDeployPrevious+"="+r.prev,
+	), nil
+}
+
+func (a *App) runDeployScript(ctx context.Context, r *deployRun, args []string) error {
 	lookup := dotenv.NewLookup(filepath.Join(r.repo.Root, r.cfg.DotEnv))
 	argv, err := dotenv.ExpandAll(r.target.Run.Argv, lookup)
 	if err != nil {
 		return err
 	}
 	argv = append(argv, args...)
-	keys, err := tasks.KeyValues(lookup, r.target.Keys)
+	env, err := deployScriptEnv(r, lookup)
 	if err != nil {
 		return err
+	}
+	if r.target.Verify == "full" {
+		if err := a.recheckDeploy(ctx, r, env); err != nil {
+			return err
+		}
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = r.repo.Root
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, a.Stdout, a.Stderr
-	cmd.Env = append(append(os.Environ(), keys...),
-		EnvDeployTarget+"="+r.name,
-		EnvDeployEnv+"="+r.env.Name,
-		EnvDeploySHA+"="+r.head,
-		EnvDeployVersion+"="+r.version,
-		EnvDeployPrevious+"="+r.prev,
-	)
+	cmd.Env = env
 	if r.stack != "" {
 		cmd.Env = append(cmd.Env, EnvDeployStack+"="+r.stack)
 	}
@@ -4520,13 +4624,33 @@ func (a *App) DeployCheckHead(ctx context.Context) error {
 	if err := deploy.CheckHead(repo, cfg.Deploy, want); err != nil {
 		return err
 	}
-	name := os.Getenv(EnvDeployTarget)
-	if t := cfg.Deploy.Targets[name]; t != nil && t.Verify == "full" && slices.ContainsFunc(cfg.Verify.Full, cfg.StackTask) {
-		if err := checkDeployStack(ctx, a.runner(repo, cfg), name, os.Getenv(EnvDeployStack)); err != nil {
-			return err
-		}
+	if err := a.checkDeployStack(ctx, repo, cfg); err != nil {
+		return err
 	}
 	a.printf("HEAD is still %s and the tree is clean", gitx.Short(want))
+	return nil
+}
+
+func (a *App) checkDeployStack(ctx context.Context, repo *gitx.Repo, cfg *config.Config) error {
+	name, want := os.Getenv(EnvDeployTarget), os.Getenv(EnvDeployStack)
+	t := cfg.Deploy.Targets[name]
+	if t == nil || t.Verify != "full" || !slices.ContainsFunc(cfg.Verify.Full, cfg.StackTask) {
+		if want != "" {
+			return fmt.Errorf("%s must name a target with stack checks when %s is set", EnvDeployTarget, EnvDeployStack)
+		}
+		return nil
+	}
+	env, err := deployTargetEnv(t, dotenv.NewLookup(filepath.Join(repo.Root, cfg.DotEnv)))
+	if err != nil {
+		return err
+	}
+	got, err := a.runner(repo, cfg).DeployStackID(ctx, name, env)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return stackChanged(name, want, got)
+	}
 	return nil
 }
 

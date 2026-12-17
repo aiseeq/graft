@@ -267,3 +267,114 @@ func TestDeployVerifyStackChange(t *testing.T) {
 	f.write(".git/image", "Y")
 	f.mustGraft("deploy", "check-head")
 }
+
+func TestDeployFullSkippedStepRecord(t *testing.T) {
+	f := fullDeployRepo(t, `verify:
+  full: [suite]
+  stack:
+    tasks: [suite]
+    id: [cat, .git/local]
+    check: [test, -s, .git/local]
+tasks:
+  suite: {run: [{task: engine}]}
+  engine: {heavy: true, run: [[sh, -c, 'cat .git/local >> .git/tested']]}
+`, "      stack: [cat, .git/image]\n      deps: [suite]\n")
+	f.write(".git/local", "Y\n")
+	f.write(".git/image", "Y\n")
+	f.mustGraft("suite", "--heavy")
+	f.write(".git/local", "Z\n")
+	f.mustGraft("deploy", "prod")
+	if got := f.read(".git/tested"); got != "Y\n" {
+		t.Fatalf("engine ran during deploy: %q", got)
+	}
+	f.write(".git/image", "Z\n")
+	if out, code := f.graft("", "deploy", "check", "prod"); code != 1 || !strings.Contains(out, "graft suite --heavy --no-cache") {
+		t.Fatalf("skipped engine proved Z: exit %d\n%s", code, out)
+	}
+}
+
+func TestDeployFullSkippedStepCache(t *testing.T) {
+	f := fullDeployRepo(t, `verify: {full: [unit]}
+tasks:
+  unit: {run: [[true]]}
+  prepare: {cache: tree, deps: [shared], run: [[touch, .git/prepared]]}
+  shared: {cache: tree, run: [{task: engine}]}
+  engine: {heavy: true, run: [[touch, .git/tested]]}
+`, "      deps: [shared, prepare]\n")
+	f.mustGraft("unit")
+	f.mustGraft("deploy", "prod")
+	if !fileExists(f.path(".git/prepared")) || fileExists(f.path(".git/tested")) {
+		t.Fatal("expected only the light steps during deploy")
+	}
+	out := f.mustGraft("prepare", "--heavy")
+	if !fileExists(f.path(".git/tested")) {
+		t.Fatalf("a shortened dependency graph populated the cache:\n%s", out)
+	}
+}
+
+func TestDeployFullInputAfterDeps(t *testing.T) {
+	f := fullDeployRepo(t, `verify: {full: [unit]}
+tasks:
+  unit: {cache: {files: [.git/input]}, run: [[true]]}
+  prepare: {run: [[sh, -c, 'echo Z > .git/input']]}
+`, "      deps: [prepare]\n")
+	f.write(".git/input", "Y\n")
+	f.mustGraft("unit")
+	f.mustGraft("deploy", "check", "prod")
+	refusedFullDeploy(t, f, false, "unit")
+	if got := f.read(".git/input"); got != "Z\n" {
+		t.Fatalf("input after prepare: %q", got)
+	}
+	f.mustGraft("unit", "--no-cache")
+	f.mustGraft("deploy", "prod")
+}
+
+func TestDeployFullFlakyAfterDeps(t *testing.T) {
+	f := fullDeployRepo(t, `verify: {full: [web]}
+tasks:
+  web:
+    tests: jest
+    run: [{sh: 'cp .git/report "$GRAFT_TEST_REPORT"'}]
+`, "      deps: [web]\n")
+	report := `{"testResults":[{"name":"` + f.path("projectA.test.js") + `","status":"passed","assertionResults":[{"fullName":"retry","status":"passed","invocations":1}]}]}`
+	f.write(".git/report", report)
+	f.mustGraft("web")
+	f.write(".git/report", strings.Replace(report, `"invocations":1`, `"invocations":2`, 1))
+	f.mustGraft("deploy", "check", "prod")
+	if out := refusedFullDeploy(t, f, false, "web"); !strings.Contains(out, "flaky") {
+		t.Fatalf("missing flaky dependency report:\n%s", out)
+	}
+}
+
+func TestDeployFullStackEnvironment(t *testing.T) {
+	f := fullDeployRepo(t, fullStackChecks, `      dotenv: [PROJECTA_IMAGE]
+      stack: [sh, .git/label]
+`)
+	f.write(".git/info/exclude", ".env\n")
+	f.write(".env", "PROJECTA_IMAGE=prod\n")
+	f.write(".git/label", `cat ".git/${PROJECTA_IMAGE:-local}"`)
+	f.write(".git/current", "")
+	f.write(".git/local", "Y")
+	f.write(".git/prod", "Z")
+	f.mustGraft("e2e")
+	refusedFullDeploy(t, f, true, "e2e")
+	refusedFullDeploy(t, f, false, "e2e")
+	f.write(".git/local", "Z")
+	f.mustGraft("e2e")
+	f.write(".git/local", "Y")
+	f.mustGraft("deploy", "prod")
+	if got := f.read(".git/shipped"); got != "Z\n" {
+		t.Fatalf("script received %q", got)
+	}
+	f.env = append(f.env, "GRAFT_DEPLOY_TARGET=prod", "GRAFT_DEPLOY_STACK=Z", "GRAFT_DEPLOY_SHA="+f.git("rev-parse", "HEAD"))
+	f.mustGraft("deploy", "check-head")
+}
+
+func TestDeployFullCheckHeadMissingTarget(t *testing.T) {
+	f := fullDeployRepo(t, fullStackChecks, "      stack: [cat, .git/image]\n")
+	f.write(".git/image", "Z")
+	f.env = append(f.env, "GRAFT_DEPLOY_STACK=Y", "GRAFT_DEPLOY_SHA="+f.git("rev-parse", "HEAD"))
+	if out, code := f.graft("", "deploy", "check-head"); code != 1 || !strings.Contains(out, "GRAFT_DEPLOY_TARGET") {
+		t.Fatalf("lost target: exit %d\n%s", code, out)
+	}
+}
