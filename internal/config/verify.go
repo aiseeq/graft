@@ -84,6 +84,22 @@ func (c *Config) validateVerify() error {
 	return nil
 }
 
+func (c *Config) validateTargetVerify(where string, t *DeployTarget) error {
+	switch t.Verify {
+	case "":
+		if len(t.Stack.Argv) > 0 {
+			return fmt.Errorf("%s.stack: requires verify: full", where)
+		}
+	case "full":
+		if c.Verify == nil || len(c.Verify.Full) == 0 {
+			return fmt.Errorf("%s.verify: requires tasks in verify.full", where)
+		}
+	default:
+		return fmt.Errorf("%s.verify: expected full, got %q", where, t.Verify)
+	}
+	return nil
+}
+
 // CheckingTask uses a version-independent cache key.
 func (c *Config) CheckingTask(name string) bool {
 	return c != nil && c.Verify != nil && slices.Contains(c.Verify.Full, name)

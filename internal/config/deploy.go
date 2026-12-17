@@ -74,6 +74,10 @@ const DefaultLoadWait = 10 * time.Minute
 // DeployTarget is one place the project deploys to.
 type DeployTarget struct {
 	Env string `yaml:"env"`
+	// Verify requires recorded checks before the deploy. Stack prints the
+	// label of the image shipped by the target, from the repository root.
+	Verify string  `yaml:"verify"`
+	Stack  Command `yaml:"stack"`
 	// Deps are tasks run after the requires check and before the sudo
 	// prompt and the deploy script, the way a task's deps run.
 	Deps []string `yaml:"deps"`
@@ -688,6 +692,9 @@ func (c *Config) validateTarget(name string, t *DeployTarget) error {
 }
 
 func (c *Config) validateTargetOptions(where string, t *DeployTarget) error {
+	if err := c.validateTargetVerify(where, t); err != nil {
+		return err
+	}
 	if g := t.ReviewGuard; g != nil {
 		if len(g.Statuses) == 0 {
 			return fmt.Errorf("%s.review_guard.statuses: required", where)

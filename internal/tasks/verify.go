@@ -16,42 +16,52 @@ import (
 
 // Verify reports on the cache without running tasks or recording hits.
 func (r *Runner) Verify(ctx context.Context, full bool) error {
+	_, err := r.verify(ctx, full, "")
+	return err
+}
+
+// VerifyDeploy requires a full pass of every declared check and returns
+// the stack label those checks proved, if any.
+func (r *Runner) VerifyDeploy(ctx context.Context, target string) (string, error) {
+	return r.verify(ctx, true, target)
+}
+
+func (r *Runner) verify(ctx context.Context, full bool, target string) (string, error) {
 	if r.Config.Verify == nil || len(r.Config.Verify.Full) == 0 {
-		return errors.New("no tasks in verify.full in .graft.yaml")
+		return "", errors.New("no tasks in verify.full in .graft.yaml")
 	}
 	dir, err := taskcache.Dir()
 	if err != nil {
-		return err
+		return "", err
 	}
 	tree, err := r.content()
 	if err != nil {
-		return err
+		return "", err
 	}
 	line, err := r.lineOn(dir, tree)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var missing, skipped []string
-	var stack string
-	var stackErr error
-	for _, name := range r.verifyTasks() {
+	names := r.Config.Verify.Full
+	if target == "" {
+		names = r.verifyTasks()
+	}
+	stack, stackErr := r.verifyStack(ctx, target, names)
+	limit := 1
+	if full {
+		limit = 0
+	}
+	for _, name := range names {
 		required := r.Config.CheckingTask(name)
-		id := ""
+		var id, key string
+		var err error
 		if r.Config.StackTask(name) {
-			if stack == "" && stackErr == nil {
-				stack, stackErr = r.stackID(ctx, name)
-			}
-			if stackErr != nil {
-				if !required {
-					continue
-				}
-				fmt.Fprintf(r.Stdout, "%s: no pass (%v). %s\n", name, stackErr, r.rebuildHint(ctx))
-				missing = append(missing, name)
-				continue
-			}
-			id = stack
+			id, err = stack, stackErr
 		}
-		key, _, err := r.cacheKeyOn(ctx, name, nil, tree, id)
+		if err == nil {
+			key, _, err = r.cacheKeyOn(ctx, name, nil, tree, id)
+		}
 		if err != nil {
 			if !required {
 				continue
@@ -60,15 +70,11 @@ func (r *Runner) Verify(ctx context.Context, full bool) error {
 			missing = append(missing, name)
 			continue
 		}
-		limit := 1
-		if full {
-			limit = 0
-		}
 		runs, err := taskcache.Runs(dir, name, key, limit)
 		if err != nil {
-			return err
+			return "", err
 		}
-		if !r.showRuns(name, line.whole, runs, full) {
+		if !r.showRuns(name, line.whole, id, runs, full) {
 			missing = append(missing, name)
 		} else if required && slices.ContainsFunc(runs, func(e taskcache.Entry) bool {
 			return e.Content == line.whole && len(e.Skipped) > 0
@@ -76,7 +82,24 @@ func (r *Runner) Verify(ctx context.Context, full bool) error {
 			skipped = append(skipped, name)
 		}
 	}
-	return line.showNext(ctx, missing, skipped, full)
+	err = line.showNext(ctx, missing, skipped, full)
+	if target != "" && len(missing) > 0 {
+		return "", errors.Join(fmt.Errorf("verify.full: missing full passes on this tree for %s", strings.Join(missing, ", ")), err)
+	}
+	return stack, err
+}
+
+// Read one label for all checks against the same image. A missing image
+// only blocks stack tasks, so the report still covers the other checks.
+func (r *Runner) verifyStack(ctx context.Context, target string, names []string) (string, error) {
+	if !slices.ContainsFunc(names, r.Config.StackTask) {
+		return "", nil
+	}
+	stack, err := r.DeployStackID(ctx, target)
+	if err != nil && (target == "" || len(r.Config.Deploy.Targets[target].Stack.Argv) == 0) {
+		return "", fmt.Errorf("%w. %s", err, r.rebuildHint(ctx))
+	}
+	return stack, err
 }
 
 // A dependency can fail before the parent starts. Report its own failure
@@ -92,10 +115,10 @@ func (r *Runner) verifyTasks() []string {
 	return names
 }
 
-func (r *Runner) showRuns(name, whole string, runs []taskcache.Entry, full bool) bool {
+func (r *Runner) showRuns(name, whole, stack string, runs []taskcache.Entry, full bool) bool {
 	var current []taskcache.Entry
 	for _, e := range runs {
-		if len(e.Args) == 0 && (!full || e.Content == whole) {
+		if len(e.Args) == 0 && e.Stack == stack && (!full || e.Content == whole) {
 			current = append(current, e)
 		}
 	}

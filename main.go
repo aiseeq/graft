@@ -1922,7 +1922,7 @@ func trackerDeployCmd(ctx context.Context, a *app.App, args deployCommandArgs) f
 func readOnlyDeployCmd(ctx context.Context, a *app.App, pos, scriptArgs []string, reviewerAgreed string) func() error {
 	switch {
 	case pos[0] == "check-head" && len(pos) == 1:
-		return a.DeployCheckHead
+		return func() error { return a.DeployCheckHead(ctx) }
 	case pos[0] == "check-integrations" && len(pos) <= 2:
 		return func() error { return a.DeployCheckIntegrations(ctx, strings.Join(pos[1:], "")) }
 	case pos[0] == "status" && len(pos) == 2:

@@ -50,6 +50,7 @@ const (
 	EnvDeploySHA      = "GRAFT_DEPLOY_SHA"
 	EnvDeployVersion  = "GRAFT_DEPLOY_VERSION"
 	EnvDeployPrevious = "GRAFT_DEPLOY_PREVIOUS_SHA"
+	EnvDeployStack    = "GRAFT_DEPLOY_STACK"
 )
 
 // ExitCodeError carries the exit status of a child process graft stands in
@@ -104,7 +105,9 @@ type deployRun struct {
 	version string
 	prev    string
 	// tasks runs the target's deps.
-	tasks *tasks.Runner
+	tasks     *tasks.Runner
+	lightDeps []string
+	stack     string
 	// branch is the branch deployed; hotfix tells whether it is a hotfix
 	// branch.
 	branch string
@@ -467,9 +470,11 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 	// requires is a quick read-only check: it fails before a long deps run.
 	// After a refusal no read asks for a sudo password, and the hold
 	// records its candidate only once none refused.
+	verifyErr := r.refused(verifyDeploy(ctx, r))
 	requiresErr := r.refused(a.requireDeployed(ctx, r))
 	targetErr := a.checkTargetWithReview(ctx, r, o)
 	blockers := errors.Join(
+		verifyErr,
 		requiresErr,
 		targetErr,
 		a.checkFreeze(ctx, r, o),
@@ -559,12 +564,40 @@ func (a *App) checkTargetWithReview(ctx context.Context, r *deployRun, o DeployO
 	return errors.Join(a.checkTargetRuns(ctx, r, o), r.refused(a.enforceReviewGuard(ctx, r, o.ReviewerAgreed)))
 }
 
-func (a *App) runDeployDeps(ctx context.Context, r *deployRun) error {
-	if len(r.target.Deps) == 0 {
+func verifyDeploy(ctx context.Context, r *deployRun) error {
+	if r.target.Verify != "full" {
 		return nil
 	}
-	a.printf("deploy %s: running %s first", r.name, strings.Join(r.target.Deps, ", "))
-	if err := r.tasks.RunDepsWithAdvisory(ctx, r.target.Deps, func(task string, err error) bool {
+	var err error
+	r.stack, err = r.tasks.VerifyDeploy(ctx, r.name)
+	return err
+}
+
+func checkDeployStack(ctx context.Context, runner *tasks.Runner, target, want string) error {
+	got, err := runner.DeployStackID(ctx, target)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("deploy %s: stack changed from %q to %q", target, want, got)
+	}
+	return nil
+}
+
+func (r *deployRun) deployDeps() []string {
+	if r.target.Verify == "full" {
+		return r.lightDeps
+	}
+	return r.target.Deps
+}
+
+func (a *App) runDeployDeps(ctx context.Context, r *deployRun) error {
+	deps := r.deployDeps()
+	if len(deps) == 0 {
+		return nil
+	}
+	a.printf("deploy %s: running %s first", r.name, strings.Join(deps, ", "))
+	if err := r.tasks.RunDepsWithAdvisory(ctx, deps, func(task string, err error) bool {
 		frozen := r.freezeForBranch()
 		if !freezeAdvisory(frozen, task) {
 			return false
@@ -949,6 +982,13 @@ func (a *App) requireDeployed(ctx context.Context, r *deployRun) error {
 // else, that every required .env key and ${KEY} of the deploy script and of
 // the target's deps is set, and lists all that are not.
 func deployPreflight(r *deployRun) error {
+	if r.target.Verify == "full" {
+		var err error
+		r.lightDeps, err = r.tasks.LightDeployDeps(r.target.Deps)
+		if err != nil {
+			return err
+		}
+	}
 	lookup := dotenv.NewLookup(filepath.Join(r.repo.Root, r.cfg.DotEnv))
 	c := tasks.NewKeyCheck(lookup, nil)
 	c.Keys(r.target.Keys)
@@ -956,7 +996,7 @@ func deployPreflight(r *deployRun) error {
 	advisory := configuredFreezeAdvisoryForTarget(r)
 	var deps []string
 	r.freezePreflightDeps = nil
-	for _, task := range r.target.Deps {
+	for _, task := range r.deployDeps() {
 		if advisory[task] {
 			r.freezePreflightDeps = append(r.freezePreflightDeps, task)
 		} else {
@@ -1011,7 +1051,7 @@ func (a *App) checkFreezeAdvisoryPreflight(r *deployRun) error {
 		}
 		return nil
 	}
-	problems := r.tasks.DepsMissing(r.target.Deps)
+	problems := r.tasks.DepsMissing(r.deployDeps())
 	if len(problems) == 0 {
 		return nil
 	}
@@ -1019,6 +1059,16 @@ func (a *App) checkFreezeAdvisoryPreflight(r *deployRun) error {
 }
 
 func (a *App) runDeployScript(ctx context.Context, r *deployRun, args []string) error {
+	if r.target.Verify == "full" {
+		if err := deploy.CheckHead(r.repo, r.cfg.Deploy, r.head); err != nil {
+			return err
+		}
+		if r.stack != "" {
+			if err := checkDeployStack(ctx, r.tasks, r.name, r.stack); err != nil {
+				return err
+			}
+		}
+	}
 	lookup := dotenv.NewLookup(filepath.Join(r.repo.Root, r.cfg.DotEnv))
 	argv, err := dotenv.ExpandAll(r.target.Run.Argv, lookup)
 	if err != nil {
@@ -1039,6 +1089,9 @@ func (a *App) runDeployScript(ctx context.Context, r *deployRun, args []string) 
 		EnvDeployVersion+"="+r.version,
 		EnvDeployPrevious+"="+r.prev,
 	)
+	if r.stack != "" {
+		cmd.Env = append(cmd.Env, EnvDeployStack+"="+r.stack)
+	}
 	err = r.tasks.Measure(ctx, r.target.Run.Source, cmd)
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
@@ -4452,7 +4505,7 @@ func jiraClient() (*jira.Client, error) {
 
 // DeployCheckHead is graft deploy check-head: the deploy script calls it
 // between building and shipping.
-func (a *App) DeployCheckHead() error {
+func (a *App) DeployCheckHead(ctx context.Context) error {
 	repo, cfg, err := a.open()
 	if err != nil {
 		return err
@@ -4466,6 +4519,12 @@ func (a *App) DeployCheckHead() error {
 	}
 	if err := deploy.CheckHead(repo, cfg.Deploy, want); err != nil {
 		return err
+	}
+	name := os.Getenv(EnvDeployTarget)
+	if t := cfg.Deploy.Targets[name]; t != nil && t.Verify == "full" && slices.ContainsFunc(cfg.Verify.Full, cfg.StackTask) {
+		if err := checkDeployStack(ctx, a.runner(repo, cfg), name, os.Getenv(EnvDeployStack)); err != nil {
+			return err
+		}
 	}
 	a.printf("HEAD is still %s and the tree is clean", gitx.Short(want))
 	return nil

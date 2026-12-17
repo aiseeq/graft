@@ -1051,11 +1051,11 @@ when the task ends and is not carried to another deploy.
 | `graft deploy [--redeploy] [--take-back --reason TEXT] [--unapproved] [--past-freeze REASON] [--glint-ticket KEY] [--reviewer-agreed KEY@ACCOUNT,...] <target> [-- args]` | run the project's deploy script between graft's checks; `--redeploy` permits deploying again only when HEAD is the commit the target already runs (`deployed_sha`), `--take-back --reason` permits taking back deployed commits on targets without `approved_release` and records the reason, `--unapproved` collects approval results without refusing the deploy, `--past-freeze` records a reason for deploying through an active freeze, `--glint-ticket` names the item that takes the glint findings of the deployed commit (`release_notes.glint`), `--reviewer-agreed` records reviewer account IDs that answered yes |
 | `graft deploy freeze <target> [Jira version]` | cut and push the configured freeze branch and annotated freeze tag; without a version, show the active freeze |
 | `graft deploy thaw <target> --reason REASON` | end the active freeze and remove its freeze and journal tags from every remote |
-| `graft deploy check [--reviewer-agreed KEY@ACCOUNT,...] <target>` | what `graft deploy [--reviewer-agreed ...] <target>` would refuse now, read only: missing `.env` keys and deps, unpublished work, the window, `requires`, the hold, `approved_release` with the items of the commits outside it (summary, status, fix versions), the review guard, the integrations; exit 1 when it would refuse |
+| `graft deploy check [--reviewer-agreed KEY@ACCOUNT,...] <target>` | what `graft deploy [--reviewer-agreed ...] <target>` would refuse now, read only: missing `.env` keys and deps, unpublished work, the window, `verify: full`, `requires`, the hold, `approved_release` with the items of the commits outside it (summary, status, fix versions), the review guard, the integrations; exit 1 when it would refuse |
 | `graft deploy versions` | the version and the commit each target runs, with the remote branches at it, required targets first |
 | `graft deploy cutoff <target>` | the release candidate of the target's window: its unchecked commits and the commands that revert them on a release branch; with `test_db.migrations`, it compares migration numbers and file contents in the candidate and the tree after planned reverts |
 | `graft deploy status <target>` / `logs <target> [--lines N] [--grep RE]` | the target's status and logs commands |
-| `graft deploy check-head` | for deploy scripts: HEAD is still the commit being deployed |
+| `graft deploy check-head` | for deploy scripts: HEAD is still the commit being deployed and any verified stack label still matches |
 | `graft deploy check-integrations [build]` | for deploy scripts: the uploaded build configures every integration the target from `requires` runs (see Integrations) |
 | `graft <task> [-- args]` / `graft run <task> [-- args]` | run a task with its deps. Use `--rerun [TEST]` to repeat failed tests individually |
 | `graft tasks` | every task, building blocks and deps included |
@@ -1560,7 +1560,7 @@ Declare the checks that together test the project in `verify.full`.
 `graft check` names tasks with a `tests` report missing from both
 `verify.full` and `verify.subsets`. List a smoke test that runs part of a
 larger suite in `subsets`. Use `graft verify` to see what still needs a run.
-Deploys and the gate have no new prerequisites.
+A deploy target opts into these checks with [`verify: full`](#deploy).
 
 ```yaml
 verify:
@@ -1628,7 +1628,7 @@ cache hit without events, the package's last full pass. The timing journal
 still omits cache hits.
 The report names failed, skipped and flaky tests. A retry within
 a run that hid a failure counts against that run in `--full`. A fresh
-full pass supersedes the failure. Missing runs are informational.
+full pass supersedes the failure. Missing runs are informational in `graft verify`.
 
 After a failure on your line of work, `graft verify` lists the failed
 tests first, up to five distinct commands per task, with a count of the
@@ -3131,7 +3131,8 @@ deploy:
       logs: "docker logs --tail {lines} app-{args} 2>&1"   # graft deploy logs test -- blue
     prod:
       env: prod
-      deps: [test]              # the full test task before production
+      verify: full              # require every task in verify.full on this exact tree
+      stack: [bash, deploy/shipped-label.sh, prod]  # optional, prints the shipped image label
       run: [bash, deploy/deploy.sh, --env, prod]
       requires: test            # prod only gets the version test already runs
       confirm: sudo             # sudo -v before the run: password in a terminal, fingerprint without
@@ -3163,6 +3164,41 @@ release_notes:
     skip_keys: [PROJ-100]       # these too, and no subtask follows them; a subtask named by its own key goes as any item
     quiet: {subtasks: true, labels: [internal]} # suppress release note comments on subtasks and items with these labels; moves and other release work still run
 ```
+
+Set `verify: full` on a target to require a successful full run of each
+task in [`verify.full`](#checking-tasks-and-run-records) before dependencies
+or the deploy script start. Both `graft deploy check prod` and
+`graft deploy prod` read the run records. They skip heavy dependencies
+and keep the light ones for the deploy. Targets without `verify` keep
+their usual dependencies and need no run records.
+
+Even a docs-only commit under `verify.none` changes the whole tree. A
+task cache hit adds no record for that tree. Runs with arguments and
+tests that pass only on a retry within the run also fail the check.
+For example, with both runs missing, `graft deploy check prod` exits
+with 1 and prints
+
+```text
+unit: no pass on this tree
+e2e: no pass on this tree
+  graft unit --no-cache
+  graft e2e --no-cache
+
+graft deploy prod would refuse:
+- verify.full: missing full passes on this tree for unit, e2e
+```
+
+Run the commands and repeat the check. A fresh full pass clears a
+failure on the same tree. The check still reports it, for example
+`e2e failed on this tree before it passed (1 of 2 full runs)`.
+
+For checks listed in `verify.stack.tasks`, the optional target `stack`
+command runs in the repository root and must print the tree-inputs label
+of the image to ship. With that command, the local stack can change
+independently. Without it, graft uses `verify.stack.check` and
+`verify.stack.id`. The script receives the verified label in
+`GRAFT_DEPLOY_STACK`. Graft compares it again before starting the script
+and when the script calls `graft deploy check-head`.
 
 `review_guard` is opt in per target and requires `jira_version`: an exact Jira
 version name template. `{version}` is replaced with the version reported by
@@ -3364,7 +3400,8 @@ remove the dormant entry once the feature is enabled and checked.
    here; see Release windows below.
    With `integrations`, the target must configure every integration the
    target from `requires` runs; see Integrations below.
-4. Run the `deps` tasks, exactly as a task's deps run: in order, each at most
+   With `verify: full`, check the run records as described above.
+4. Run the `deps` tasks (only light ones with `verify: full`) in order, each at most
    once (deps of deps included), a `test_db: true` task with the test database
    up and its DSN. A failure ends the deploy before the deploy script runs or
    anything is written in the target environment. A `deps` entry that is not

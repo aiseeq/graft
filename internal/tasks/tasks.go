@@ -241,6 +241,7 @@ type Runner struct {
 	ConfirmDeploy func(context.Context, string, io.Writer) error
 	RefuseSudo    func() error
 	done          map[string]bool
+	skipDeploy    map[string]bool // heavy deps of a target checking run records
 	held          map[string]lock.Mode
 	// Load reads this machine's load settings for heavy tasks.
 	Load func() (userconfig.MachineLoad, error)
@@ -2900,6 +2901,27 @@ func (r *Runner) preflight(steps []config.Step, owner *config.Task, name string)
 	return nil
 }
 
+// LightDeployDeps omits heavy tasks from both preflight and execution,
+// including those reached through a light task. Keep the original graph
+// intact for the checking tasks' cache keys.
+func (r *Runner) LightDeployDeps(deps []string) ([]string, error) {
+	var historyErr error
+	walk := heavyGraphWalker{runner: r}
+	r.skipDeploy = map[string]bool{}
+	r.visitTaskGraph(nil, &config.Task{Deps: deps}, "", true, func(name string, t *config.Task, _ []config.Step) {
+		if name == "" || historyErr != nil {
+			return
+		}
+		heavy, err := walk.heavyByMarkOrHistory(name, t)
+		if err != nil {
+			historyErr = fmt.Errorf("checking whether deploy dependency %s is heavy: %w", name, err)
+			return
+		}
+		r.skipDeploy[name] = heavy
+	})
+	return slices.DeleteFunc(slices.Clone(deps), func(name string) bool { return r.skipDeploy[name] }), historyErr
+}
+
 // DepsMissing is the preflight of tasks run as deps of something that is not
 // a task (a deploy target): what they and their own deps need but do not find.
 func (r *Runner) DepsMissing(deps []string) []string {
@@ -2939,7 +2961,7 @@ func (r *Runner) visitTaskGraph(steps []config.Step, owner *config.Task, name st
 	seen := map[string]bool{name: true}
 	var visit func(name string, t *config.Task, steps []config.Step)
 	follow := func(name string) {
-		if name != "" && !seen[name] {
+		if name != "" && !seen[name] && !r.skipDeploy[name] {
 			seen[name] = true
 			task := r.Config.Tasks[name]
 			visit(name, task, task.Run)
@@ -2993,7 +3015,7 @@ func (r *Runner) run(ctx context.Context, name string, args []string) error {
 }
 
 func (r *Runner) runSelected(ctx context.Context, name string, args []string, rerun *rerunRequest) (err error) {
-	if rerun == nil && r.done[name] {
+	if rerun == nil && (r.done[name] || r.skipDeploy[name]) {
 		return nil
 	}
 	request, err := r.stackRequest(name)

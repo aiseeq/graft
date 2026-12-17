@@ -22,3 +22,27 @@ func TestVerifyStackRequiresCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestDeployVerifyConfig(t *testing.T) {
+	const base = `schema: 1
+version: {mode: none}
+envs: {local: {}}
+tasks: {unit: {run: [[true]]}}
+deploy:
+  remote: origin
+  targets:
+    prod:
+      env: local
+      run: [true]
+`
+	for _, tc := range []struct{ options, want string }{
+		{"verify: full", "verify.full"},
+		{"verify: full\nverify: {full: []}", "verify.full"},
+		{"verify: typo", "deploy.targets.prod.verify"},
+		{"stack: [echo, label]", "deploy.targets.prod.stack"},
+	} {
+		if _, err := Parse([]byte(base + "      " + tc.options + "\n")); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: want %s, got %v", tc.options, tc.want, err)
+		}
+	}
+}

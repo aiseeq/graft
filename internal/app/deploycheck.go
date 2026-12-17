@@ -75,6 +75,7 @@ func (a *App) DeployCheck(ctx context.Context, target, reviewerAgreed string) er
 	}
 	defer a.printDeploySummary(ctx, r)
 	defer a.printVersionManual(r)
+	refuse(verifyDeploy(ctx, r))
 	refuse(a.requireDeployed(ctx, r))
 	if err := a.checkDeployed(ctx, r, sudoRefusal, refuse); err != nil {
 		return err
@@ -162,10 +163,10 @@ func (a *App) checkDeployed(ctx context.Context, r *deployRun, sudoRefusal error
 func (a *App) printDeploySummary(ctx context.Context, r *deployRun) {
 	t := r.target
 	fmt.Fprintln(a.Stdout, "\nwhat the deploy will do:")
-	if len(t.Deps) == 0 {
+	if deps := r.deployDeps(); len(deps) == 0 {
 		a.printf("- deps: none")
 	} else {
-		a.printf("- deps before the script: %s", strings.Join(t.Deps, ", "))
+		a.printf("- deps before the script: %s", strings.Join(deps, ", "))
 	}
 	if t.Confirm == "" {
 		a.printf("- confirmation: none")

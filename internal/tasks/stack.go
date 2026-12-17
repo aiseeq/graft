@@ -2,12 +2,12 @@ package tasks
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
@@ -16,6 +16,22 @@ func (r *Runner) stackID(ctx context.Context, name string) (string, error) {
 	if !r.Config.StackTask(name) {
 		return "", nil
 	}
+	return r.localStackID(ctx)
+}
+
+// DeployStackID reads the shipped image independently of the local stack
+// when the target provides a label command.
+func (r *Runner) DeployStackID(ctx context.Context, target string) (string, error) {
+	if target != "" {
+		cmd := r.Config.Deploy.Targets[target].Stack
+		if len(cmd.Argv) > 0 {
+			return r.readLabel(ctx, "deploy.targets."+target+".stack", cmd)
+		}
+	}
+	return r.localStackID(ctx)
+}
+
+func (r *Runner) localStackID(ctx context.Context) (string, error) {
 	s := r.Config.Verify.Stack
 	if _, err := r.inputCommand(ctx, "verify.stack.check", s.Check); err != nil {
 		return "", err
@@ -24,13 +40,17 @@ func (r *Runner) stackID(ctx context.Context, name string) (string, error) {
 }
 
 func (r *Runner) stackLabel(ctx context.Context) (string, error) {
-	data, err := r.inputCommand(ctx, "verify.stack.id", r.Config.Verify.Stack.ID)
+	return r.readLabel(ctx, "verify.stack.id", r.Config.Verify.Stack.ID)
+}
+
+func (r *Runner) readLabel(ctx context.Context, field string, cmd config.Command) (string, error) {
+	data, err := r.inputCommand(ctx, field, cmd)
 	if err != nil {
 		return "", err
 	}
 	id := strings.TrimSpace(string(data))
 	if id == "" {
-		return "", errors.New("verify.stack.id printed an empty label")
+		return "", fmt.Errorf("%s printed an empty label", field)
 	}
 	return id, nil
 }
