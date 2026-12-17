@@ -280,9 +280,6 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 	retry := true
 	var c *workerControl
 	for {
-		if current := r.remoteControls[cmd]; current != nil {
-			c = current
-		}
 		local, waitErr := q.waitLocal(ctx, retry, r.remoteRetryDelay)
 		if waitErr != nil {
 			return cmd, waitErr
@@ -290,7 +287,7 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		if local {
 			q.cancel()
 			top.queued = q
-			if r.gateSplit && (reason == "queue_timeout" || reason == "control" || reason == "cancelled" && c != nil && c.cancelledByLocal.Load()) {
+			if r.gateSplit && (reason == "queue_timeout" || reason == "control" || reason == "cancelled" && c != nil && c.cancelledByLocal.Load() && c.writeErr == nil) {
 				r.remoteBusyReason = reason
 			} else {
 				r.remoteBrokenReason = reason
@@ -332,8 +329,9 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 			return cmd, errors.Join(err, ctx.Err())
 		}
 		restoreFrameResults(prior)
-		if result.status.Reason != "" {
-			reason = result.status.Reason
+		reason = result.status.Reason
+		if reason == "" {
+			reason = "worker refused without a reason"
 		}
 		if err := r.journalRemoteBroken(top.task, reason); err != nil {
 			return cmd, err

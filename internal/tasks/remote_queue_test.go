@@ -436,6 +436,57 @@ func TestGateRetryExecReasonBreaksPathAfterQueueTimeout(t *testing.T) {
 	}
 }
 
+func TestRemoteQueueLocalWinnerWithUnwrittenCancelBreaksPath(t *testing.T) {
+	ctx := context.Background()
+	q := &localQueue{done: make(chan struct{}), cancel: func() {}, log: &stepLog{dst: io.Discard}}
+	cmd := exec.Command("worker")
+	retryCmd := exec.Command("retry")
+	r := &Runner{
+		Stderr:           io.Discard,
+		remoteHeavy:      &config.RemoteHeavy{Host: "pc"},
+		gateSplit:        true,
+		remoteRetryDelay: time.Millisecond,
+		frames:           []*frame{{task: "one"}},
+		remoteControls:   map[*exec.Cmd]*workerControl{retryCmd: {writeErr: io.ErrClosedPipe}},
+		remoteStatuses:   map[*exec.Cmd]remoteWorkerStatusResult{},
+	}
+	c := r.remoteControls[retryCmd]
+	c.cancelledByLocal.Store(true)
+	_, _ = r.raceQueues(ctx, q, cmd, func() *exec.Cmd { return retryCmd }, nil, func(*exec.Cmd) error {
+		r.remoteStatuses[retryCmd] = remoteWorkerStatusResult{valid: true, status: remoteWorkerStatus{Started: false, Reason: "cancelled"}}
+		close(q.done)
+		return nil
+	}, "cancelled")
+	if r.remoteBusyReason != "" || r.remoteBrokenReason != "cancelled" {
+		t.Fatalf("unwritten CANCEL was treated as busy: busy=%q broken=%q", r.remoteBusyReason, r.remoteBrokenReason)
+	}
+}
+
+func TestGateRetryEmptyReasonBreaksPathAfterQueueTimeout(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	ctx := context.Background()
+	q := &localQueue{done: make(chan struct{}), cancel: func() {}, log: &stepLog{dst: io.Discard}}
+	initial, retryCmd := exec.Command("initial"), exec.Command("retry")
+	r := &Runner{
+		Stderr:           io.Discard,
+		remoteHeavy:      &config.RemoteHeavy{Host: "pc"},
+		gateSplit:        true,
+		frames:           []*frame{{task: "one"}},
+		remoteRetryDelay: time.Millisecond,
+		remoteControls:   map[*exec.Cmd]*workerControl{retryCmd: {}},
+		remoteStatuses:   map[*exec.Cmd]remoteWorkerStatusResult{},
+	}
+	r.remoteControls[initial] = &workerControl{}
+	_, _ = r.raceQueues(ctx, q, initial, func() *exec.Cmd { return retryCmd }, nil, func(cmd *exec.Cmd) error {
+		r.remoteStatuses[cmd] = remoteWorkerStatusResult{valid: true, status: remoteWorkerStatus{Started: false, Reason: ""}}
+		close(q.done)
+		return nil
+	}, "queue_timeout")
+	if r.remoteBusyReason != "" || r.remoteBrokenReason != "worker refused without a reason" {
+		t.Fatalf("empty refusal inherited prior reason: busy=%q broken=%q", r.remoteBusyReason, r.remoteBrokenReason)
+	}
+}
+
 func TestGateRetryStartFailureBreaksPathAfterQueueTimeout(t *testing.T) {
 	p := newPCFirst(t)
 	dir := gateRetryWorker(t, p, "retry-start")

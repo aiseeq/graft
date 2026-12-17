@@ -379,9 +379,6 @@ type frame struct {
 	// proves that its command started on the host.
 	remoteStarted bool
 	queued        *localQueue // local winner, consumed by enterHeavy
-	// busyRerunAdmission is set only while a busy remote step is acquiring
-	// its local fallback admission.
-	busyRerunAdmission bool
 	// stepHere is why the running step of a busy gate stays here though it
 	// could go to the host.
 	stepHere string
@@ -3828,10 +3825,12 @@ func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, re
 func (r *Runner) rerunGateStepHere(ctx context.Context, frame *frame, why string, s config.Step, t *config.Task, args []string, builtin, busy bool) error {
 	frame.remote, frame.stepHere = false, why
 	frame.here = frame.stepHere
-	frame.busyRerunAdmission = busy && r.gateSplit
-	defer func() { frame.busyRerunAdmission = false }()
+	queued := frame.queued != nil
 	if err := r.enterSplit(ctx, frame.task, taskMemoryMax(t), taskMemoryHigh(t), true); err != nil {
 		return err
+	}
+	if busy && queued && frame.queued == nil && r.gateSplit {
+		r.splitFallbackAdmission = true
 	}
 	split := r.gateSplit
 	r.gateSplit = false
@@ -6216,9 +6215,6 @@ func (r *Runner) localAdmission(ctx context.Context, name string) (loadgate.Admi
 		f := r.frames[n-1]
 		q := f.queued
 		f.queued = nil
-		if f.busyRerunAdmission && r.gateSplit {
-			r.splitFallbackAdmission = true
-		}
 		if q.adm.Resolve != nil {
 			q.adm.Resolve(false, nil)
 		}
