@@ -2153,7 +2153,7 @@ func (r *Runner) enterSplitGateMode(ctx context.Context, steps []gateStep, neste
 	} else if nestedAdmitted {
 		fmt.Fprintf(r.Stderr, "graft: gate: %s%s on %s, the rest runs under the admitted task\n", busy, description, r.remoteHeavy.Host)
 	} else {
-		fmt.Fprintf(r.Stderr, "graft: gate: %s%s on %s, the rest waits for this machine once\n", busy, description, r.remoteHeavy.Host)
+		fmt.Fprintf(r.Stderr, "graft: gate: %s%s on %s, the rest waits for this machine, not held over host steps\n", busy, description, r.remoteHeavy.Host)
 	}
 	ready = true
 	return cleanup, nil
@@ -3723,9 +3723,11 @@ func (r *Runner) taskStep(ctx context.Context, name string, s config.Step, t *co
 	return s, finish(r.placedStep(ctx, s, t, args, threads, false))
 }
 
-// enterSplit admits the steps a split gate keeps here: the first of them
-// waits for this machine, the rest run under its admission to the gate's
-// end, so that a busy machine does not queue each cheap step again.
+// enterSplit admits the steps a split gate keeps here: the first of a run
+// of them waits for this machine, the rest of the run share its admission,
+// so that a busy machine does not queue each cheap step again. The
+// admission lasts until the gate's next host step (leaveSplitForHost) or
+// its end, not to the end of the task that took it.
 func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh string, fallback bool) error {
 	if r.splitLeave != nil {
 		// Admitted already: a task of the gate asking for more raises the
@@ -3743,12 +3745,37 @@ func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh str
 		r.heavy--
 		r.lightRemainder = false
 	}
+	var owner *frame
+	var ownerRelease func() error
+	if n := len(r.frames); n > 0 {
+		owner = r.frames[n-1]
+		ownerRelease = owner.releaseAdmission
+	}
 	leave, err := r.enterHeavy(ctx, name, memoryMax, memoryHigh)
 	if err != nil {
 		return err
 	}
+	if r.gateSplit && owner != nil {
+		// splitLeave owns this admission: the end of the step's task must
+		// not give it back under the later local steps of the run.
+		owner.releaseAdmission = ownerRelease
+	}
 	r.splitLeave = leave
 	return nil
+}
+
+// leaveSplitForHost gives back the admission of the split gate's local steps
+// before a step goes to the host: the host step neither waits for this
+// machine nor holds it, and the next local step queues here again. A nested
+// heavy task still running under that admission keeps it.
+func (r *Runner) leaveSplitForHost() error {
+	if !r.gateSplit || r.splitLeave == nil || (r.heavy != 1 && !r.splitFallbackAdmission) {
+		return nil
+	}
+	leave := r.splitLeave
+	r.splitLeave = nil
+	r.splitFallbackAdmission = false
+	return leave()
 }
 
 // placeGateStep places the gate's step s as prepareGateStep does and fills
@@ -3791,18 +3818,6 @@ func (r *Runner) admitGateStep(ctx context.Context, frame *frame, s config.Step,
 		frame.here = frame.stepHere
 		if r.gateTaskMayGo(t) {
 			r.reportGateReason(frame.task, fmt.Sprintf("graft: %s: %s, running here", frame.task, frame.stepHere))
-		}
-	}
-	if remote && r.gateSplit && r.splitLeave != nil && r.splitFallbackAdmission {
-		// A local rerun holds the split gate's admission until its end. Drop
-		// that slot before a later remote step can wait in the local queue;
-		// the local winner reacquires it in rerunGateStepHere.
-		leave := r.splitLeave
-		r.splitLeave = nil
-		r.splitFallbackAdmission = false
-		if err := leave(); err != nil {
-			frame.remote = wasRemote
-			return wasRemote, remote, time.Time{}, err
 		}
 	}
 	frame.remote = remote
@@ -3901,6 +3916,11 @@ func (r *Runner) chooseGateStepPlacement(ctx context.Context, s config.Step, t *
 		if remote && r.remoteDown != "" {
 			remoteBroken = true
 			return false, r.remoteHeavy.Host + " path broken: " + r.remoteDown, err
+		}
+		if remote && err == nil {
+			// Before the rush wait: a host step waits as any host step. A
+			// failed host step queues here again in rerunGateStepHere.
+			err = r.leaveSplitForHost()
 		}
 		return remote, reason, err
 	})

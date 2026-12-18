@@ -246,7 +246,11 @@ func TestRemoteStatusOKGateStepHostWriteRunsHere(t *testing.T) {
 	}
 }
 
-func TestGateHostWriteReusesExistingSplitAdmission(t *testing.T) {
+// TestGateHostWriteRerunAdmittedBetweenHostSteps: pre's admission is given
+// back before writer goes to the host; writer's rerun here after it wrote
+// files there waits for this machine again, gives that admission back before
+// tail goes to the host, and post waits once more.
+func TestGateHostWriteRerunAdmittedBetweenHostSteps(t *testing.T) {
 	p := newPCFirst(t)
 	remote := true
 	here := false
@@ -269,8 +273,8 @@ func TestGateHostWriteReusesExistingSplitAdmission(t *testing.T) {
 	if err := r.Gate(context.Background()); err != nil {
 		t.Fatalf("gate: %v\n%s", err, stderr.String())
 	}
-	if p.callCount(t) != 2 || p.admitted != 1 || readTestFile(t, filepath.Join(p.root, "host.txt")) != "xx" {
-		t.Fatalf("host calls=%d admissions=%d host.txt=%q; want writer and tail on PC under one local admission\n%s", p.callCount(t), p.admitted, readTestFile(t, filepath.Join(p.root, "host.txt")), stderr.String())
+	if p.callCount(t) != 2 || p.admitted != 3 || readTestFile(t, filepath.Join(p.root, "host.txt")) != "xx" {
+		t.Fatalf("host calls=%d admissions=%d host.txt=%q; want writer and tail on PC, three local admissions: pre, writer's rerun, post\n%s", p.callCount(t), p.admitted, readTestFile(t, filepath.Join(p.root, "host.txt")), stderr.String())
 	}
 }
 

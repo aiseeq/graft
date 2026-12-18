@@ -247,7 +247,7 @@ func TestBusyGateSendsItsGoStepsToTheHost(t *testing.T) {
 	if got := readFile(t, f.path("out")); got != "here\n" {
 		t.Errorf("the script step did not run here: out = %q\n%s", got, out)
 	}
-	if !strings.Contains(out, "graft: gate: busy here: built-in go vet and go test and go vet steps of remote: true tasks on pc, the rest waits for this machine once") {
+	if !strings.Contains(out, "graft: gate: busy here: built-in go vet and go test and go vet steps of remote: true tasks on pc, the rest waits for this machine, not held over host steps") {
 		t.Errorf("the gate does not say it split:\n%s", out)
 	}
 	// The steps kept here waited for this machine.
@@ -409,10 +409,9 @@ func TestBusyGateBuiltinVetStaysWithProjectRemoteHeavy(t *testing.T) {
 	}
 }
 
-// TestBusyGateWaitsForThisMachineOnce: the steps a split gate keeps here
-// share one admission, taken by the first of them and held to the gate's
-// end: a busy machine does not hold each cheap step of the gate in the queue
-// again.
+// TestBusyGateWaitsForThisMachineOnce: the steps a split gate keeps here in
+// a row share one admission, taken by the first of them: a busy machine does
+// not hold each cheap step of the gate in the queue again.
 func TestBusyGateWaitsForThisMachineOnce(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	proc := filepath.Join(state, "proc")

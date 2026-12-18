@@ -187,7 +187,10 @@ func TestBoundWorkStaysHere(t *testing.T) {
 // without waiting here first: its own step and a heavy task's script go to
 // the host, though the stats price the script cheaper here; its own step
 // that writes a file of the tree, a remote: false task and a task whose step
-// writes one stay here, under one admission.
+// writes one stay here, admitted twice: once for the gate's own steps
+// before the host step, and once again after it, its admission not held
+// while check runs on the host (or, refused there, for check's rerun here
+// and the steps after it).
 func TestGateGoesToHostByStep(t *testing.T) {
 	for _, refused := range []bool{false, true} {
 		name := "host takes"
@@ -254,13 +257,13 @@ func TestGateGoesToHostByStep(t *testing.T) {
 					t.Fatalf("%s: the step did not run here (%v), or went: %q\n%s", file, err, sent, stderr.String())
 				}
 			}
-			if p.admitted != 1 {
-				t.Errorf("admitted here %d times, want once for what stays here\n%s", p.admitted, stderr.String())
+			if p.admitted != 2 {
+				t.Errorf("admitted here %d times, want twice: before and after the host step\n%s", p.admitted, stderr.String())
 			}
 			if refused && !strings.Contains(stderr.String(), "hostA path broken: run exited 125") {
 				t.Errorf("refusal not said:\n%s", stderr.String())
 			}
-			if !refused && !strings.Contains(stderr.String(), "graft: gate: single-step process and shell steps of its tasks on hostA, the rest waits for this machine once") {
+			if !refused && !strings.Contains(stderr.String(), "graft: gate: single-step process and shell steps of its tasks on hostA, the rest waits for this machine, not held over host steps") {
 				t.Errorf("split line missing:\n%s", stderr.String())
 			}
 		})

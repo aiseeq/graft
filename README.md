@@ -875,10 +875,10 @@ fix -diff` and the steps of its tasks without `remote: false` that need
 nothing of this machine (the list above; other steps of a multi-step task
 stay here, as below), at no price comparison: the price here leaves out the
 wait for this machine. Its line reads `graft: gate: <what> on pc, the rest
-waits for this machine once`. The gate's own process and shell steps
+waits for this machine, not held over host steps`. The gate's own process and shell steps
 (`gate:` of `.graft.yaml`) run here as under `when: busy` to check the
 local tree. The built-in gofmt, staticcheck and lex checks,
-install and service steps and bound steps run here under one admission, as
+install and service steps and bound steps run here admitted, as
 below. A gate's step that wrote files on the host runs again here at once,
 and the gate's later steps still go; a step the host refused (`broken_exit`)
 runs here, and so does every later step of the gate.
@@ -898,12 +898,17 @@ service in a task does not hold its eligible Go checks here. A multi-step
 task's shell steps therefore remain together here, while a single shell step
 may run on the host. A one-step glint still needs its recorded host copy to
 match. Built-in `go vet` and `go fix -diff` can still go to the host. The gofmt check,
-installs, services and steps of tasks without `remote: true` run here under
-one admission: the first
-of them waits for this machine, the rest run under its admission to the
-gate's end. A gate without such a step waits here whole. A host step
-whose path breaks is said and rerun here under that admission, and the
-gate's later go steps run here too. A gate whose host does not answer waits
+installs, services and steps of tasks without `remote: true` run here
+admitted: the first of a run of such steps in a row waits for this machine,
+the rest of the run, in the same task or the next, share its admission, so a
+busy machine does not queue each cheap step again. The gate gives that
+admission back before its next host step: a step on the host neither waits
+for this machine nor holds it, and waits only in the host's queue, and the
+next local step waits here again; each such wait is counted in the gate's
+`wait_s` and journaled in admissions. The gate's start line says so, `the
+rest waits for this machine, not held over host steps`. A gate without such
+a step waits here whole. A host step whose path breaks is said and rerun
+here admitted the same way, and the gate's later go steps run here too. A gate whose host does not answer waits
 here whole and says why; none of its steps says `cheaper here`.
 For each step eligible for the host, graft compares the median wall time of
 its last up to five successful local runs of the same profile and step, from
