@@ -507,6 +507,9 @@ func (r *Runner) stayHere(t *config.Task, dir string, allowInheritedExecLocal bo
 	if why, err := r.glintPackagesHere(t); err != nil || why != "" {
 		return why, err
 	}
+	if why := r.glintExternalInputs(t); why != "" {
+		return why, nil
+	}
 	if _, ok := r.Extra[MessageFileEnv]; ok {
 		def, err := json.Marshal(t)
 		if err != nil {
@@ -982,6 +985,15 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		flags = os.Getenv(goFlagsEnv)
 	}
 	words = appendPassedEnv(words, vars, wrapWrites || r.wrapsHostGit(t), r.remoteHeavy.Host)
+	// A local GOWORK=off or auto overrides GOENV. Preserve that choice on
+	// the host, where the user's Go configuration may differ.
+	if glintCheckNoOutput(cmd.Args, nil) {
+		if _, set := vars["GOWORK"]; !set {
+			if work := os.Getenv("GOWORK"); work == "off" || work == "auto" {
+				words = append(words, "GOWORK="+work)
+			}
+		}
+	}
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
 		if k != goFlagsEnv && k != placementEnv {
 			words = append(words, k+"="+vars[k])

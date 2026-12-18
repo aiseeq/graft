@@ -41,6 +41,33 @@ const hostWroteMarker = "\x1egraft-host-wrote:"
 
 const hostGitMarker = "\x1egraft-host-git:"
 
+const hostGlintInputMarker = "\x1egraft-glint-input:"
+
+// The host's own configuration is not part of the transferred tree. Check it
+// inside the host environment, before glint starts, so a refusal is safe to
+// execute here even when the worker had already started its wrapper.
+const hostGlintInputScript = `deny() { printf '\036graft-glint-input:%s\n' "$1" >&2; exit 1; }
+c=${XDG_CONFIG_HOME:-${HOME:+$HOME/.config}}
+case "$c" in /*) ;; *) deny 'cannot locate host user configuration';; esac
+if [ -e "$c/glint/config.yaml" ] || [ -L "$c/glint/config.yaml" ]; then
+  deny 'glint user configuration on the host'
+fi
+case "${GOWORK:-}" in ''|auto|off) ;; *) deny 'GOWORK on the host';; esac
+if [ -z "${GOWORK:-}" ] && [ "${GOENV:-}" != off ]; then
+  e=${GOENV:-$c/go/env}
+  if [ -e "$e" ] || [ -L "$e" ]; then
+    [ -r "$e" ] || deny 'unreadable GOENV on the host'
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in GOWORK=*)
+        v=${line#GOWORK=}
+        case "$v" in ''|auto|off) ;; *) deny 'GOWORK in host GOENV';; esac;;
+      esac
+    done < "$e"
+  fi
+fi
+exec "$@"
+`
+
 // hostWroteShown is how many written files the wrapper names; it counts the
 // rest.
 const hostWroteShown = 20
@@ -315,6 +342,7 @@ func (r *Runner) wrapsHostGit(t *config.Task) bool {
 // host appended, under hostWrapScript when wrapsHostWrites.
 func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task, gitMetadata, wrapWrites bool) *exec.Cmd {
 	detectGit := r.wrapsHostGit(t) && !gitMetadata
+	guardGlint := glintCheckNoOutput(cmd.Args, nil)
 	if wrapWrites {
 		git := "no"
 		if detectGit {
@@ -327,16 +355,18 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, git, ignoreGitIndex)
 	} else if detectGit {
 		words = append(words, "sh", "-c", hostGitWrapScript, "graft-host-git")
-	} else {
-		words = append(words, r.hostArgs(cmd)...)
-		return exec.CommandContext(ctx, words[0], words[1:]...)
+	}
+	if guardGlint {
+		words = append(words, "sh", "-c", hostGlintInputScript, "graft-glint-input")
 	}
 	words = append(words, r.hostArgs(cmd)...)
 	remote := exec.CommandContext(ctx, words[0], words[1:]...)
-	if r.hostLists == nil {
-		r.hostLists = map[*exec.Cmd]*hostWrites{}
+	if wrapWrites || detectGit || guardGlint {
+		if r.hostLists == nil {
+			r.hostLists = map[*exec.Cmd]*hostWrites{}
+		}
+		r.hostLists[remote] = &hostWrites{detectGit: detectGit, detectGlint: guardGlint}
 	}
-	r.hostLists[remote] = &hostWrites{detectGit: detectGit}
 	return remote
 }
 
@@ -344,11 +374,13 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 // files they name. A line may come in pieces: the bytes that may start one
 // wait for the next write.
 type hostWrites struct {
-	dst       io.Writer
-	held      []byte
-	files     []string
-	git       []string
-	detectGit bool
+	dst         io.Writer
+	held        []byte
+	files       []string
+	git         []string
+	detectGit   bool
+	detectGlint bool
+	glintInput  string
 }
 
 func (w *hostWrites) Write(p []byte) (int, error) {
@@ -364,13 +396,16 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 			}
 			continue
 		}
-		if len(w.held) < len(hostWroteMarker) && (strings.HasPrefix(hostWroteMarker, string(w.held)) ||
-			w.detectGit && strings.HasPrefix(hostGitMarker, string(w.held))) {
+		if len(w.held) < len(hostWroteMarker) && strings.HasPrefix(hostWroteMarker, string(w.held)) ||
+			w.detectGit && len(w.held) < len(hostGitMarker) && strings.HasPrefix(hostGitMarker, string(w.held)) ||
+			w.detectGlint && len(w.held) < len(hostGlintInputMarker) && strings.HasPrefix(hostGlintInputMarker, string(w.held)) {
 			return len(p), nil // the rest of a marker may come
 		}
 		marker := hostWroteMarker
 		if w.detectGit && bytes.HasPrefix(w.held, []byte(hostGitMarker)) {
 			marker = hostGitMarker
+		} else if w.detectGlint && bytes.HasPrefix(w.held, []byte(hostGlintInputMarker)) {
+			marker = hostGlintInputMarker
 		}
 		if !bytes.HasPrefix(w.held, []byte(marker)) {
 			if err := w.pass(1); err != nil {
@@ -382,7 +417,9 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 		if end < 0 {
 			return len(p), nil
 		}
-		if marker == hostGitMarker {
+		if marker == hostGlintInputMarker {
+			w.glintInput = string(w.held[len(marker):end])
+		} else if marker == hostGitMarker {
 			w.git = append(w.git, string(w.held[len(marker):end]))
 		} else {
 			w.files = append(w.files, string(w.held[len(marker):end]))
@@ -426,7 +463,16 @@ func (w *hostWrites) flush() error {
 func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task, err error) error {
 	w := r.hostLists[cmd]
 	delete(r.hostLists, cmd)
-	if w == nil || len(w.files) == 0 && len(w.git) == 0 || cmd.ProcessState == nil {
+	if w == nil || cmd.ProcessState == nil {
+		return err
+	}
+	if w.glintInput != "" {
+		// The wrapper refused before starting glint; do not remember this as
+		// a host write, because its configuration may change on the next run.
+		r.hostWrote = hostWrote{why: w.glintInput, code: cmd.ProcessState.ExitCode()}
+		return errors.Join(err, errHostWrote)
+	}
+	if len(w.files) == 0 && len(w.git) == 0 {
 		return err
 	}
 	// A tree write cannot be transferred back from the host. It takes
