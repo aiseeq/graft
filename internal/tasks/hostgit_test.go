@@ -228,6 +228,32 @@ func TestExecHeavyHostGitMemoryBeyondTail(t *testing.T) {
 	}
 }
 
+// A line written by a graft that kept no index (an older binary) after the
+// index was built reaches it from the tail, so the memory outlives the tail.
+func TestExecHeavyHostGitMemoryOfAGraftWithoutIndex(t *testing.T) {
+	p := newPCFirst(t)
+	markers := setPCFirstRunGit(t, p)
+	step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "sh -c echo clean"}
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.loadHostWroteMemory() // builds the index before the line is there
+	seedPrices(t, p.root, []stats.Record{{
+		Kind: stats.KindStep, Task: ExecTask, Step: step.Source, Project: p.root,
+		Here: WhyHostGit + "status", HostGitRule: hostGitRule,
+		HostWroteKey: r.hostWroteMemoryKey(step, ""), Time: time.Now(),
+	}})
+	var stderr bytes.Buffer
+	r = p.runner(&config.Config{}, io.Discard, &stderr)
+	r.loadHostWroteMemory() // a run while the line is in the tail
+	appendForeignHostMemoryStats(t)
+	r = p.runner(&config.Config{}, io.Discard, &stderr)
+	if err := r.Exec(context.Background(), p.root, step.Argv, true, false); err != nil {
+		t.Fatalf("exec: %v\n%s", err, stderr.String())
+	}
+	if got := strings.TrimSpace(readTestFile(t, markers)); got != "run_git" {
+		t.Fatalf("commands=%q, want run_git; stderr=%s", got, stderr.String())
+	}
+}
+
 func TestHostWroteMemoryBeyondTail(t *testing.T) {
 	p := newPCFirst(t)
 	step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "sh -c echo clean"}

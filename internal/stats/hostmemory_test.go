@@ -3,6 +3,7 @@ package stats
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -94,5 +95,152 @@ func TestHostMemoryRecoversCorruptIndex(t *testing.T) {
 	records, err := LoadHostMemory(path)
 	if err != nil || len(records) != 1 || records[0].HostWroteKey != rec.HostWroteKey {
 		t.Fatalf("records=%+v err=%v", records, err)
+	}
+}
+
+func hostMemoryKeys(t *testing.T, path string) map[string]time.Time {
+	t.Helper()
+	records, err := LoadHostMemory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]time.Time{}
+	for _, r := range records {
+		got[r.HostWroteKey] = r.Time
+	}
+	return got
+}
+
+// A line of a graft without the index, written after the index was built,
+// reaches the index from the tail; a newer one replaces the indexed one.
+func TestHostMemoryMergesLinesOfAGraftWithoutIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	now := time.Now().Truncate(time.Second)
+	if err := Append(path, Record{Kind: KindStep, Time: now.Add(-time.Hour), HostGitRule: 3, HostWroteKey: "renewed"}, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadHostMemory(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []Record{
+		{Kind: KindStep, Time: now, Run: "r1", Task: "t", HostGitRule: 3, HostWroteKey: "old-binary"},
+		{Kind: KindStep, Time: now, Run: "r2", Task: "t", HostGitRule: 3, HostWroteKey: "renewed"},
+		{Kind: KindStep, Time: now.Add(-Retention - time.Hour), Run: "r3", Task: "t", HostGitRule: 3, HostWroteKey: "expired"},
+	} {
+		if err := appendLine(path, rec, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := hostMemoryKeys(t, path); got["old-binary"] != (time.Time{}) {
+		t.Fatalf("the index has the line before the merge: %v", got)
+	}
+	indexed, err := LoadHostMemory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail, _, err := LoadTailMatching(path, 8<<20, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MergeHostMemory(path, indexed, tail); err != nil {
+		t.Fatal(err)
+	}
+	got := hostMemoryKeys(t, path)
+	if len(got) != 2 || !got["old-binary"].Equal(now) || !got["renewed"].Equal(now) {
+		t.Fatalf("index after the merge: %v", got)
+	}
+	// Only a newer line of an indexed key: it replaces the indexed one.
+	later := now.Add(time.Second)
+	if err := appendLine(path, Record{Kind: KindStep, Time: later, Run: "r4", Task: "t", HostGitRule: 3, HostWroteKey: "renewed"}, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if indexed, err = LoadHostMemory(path); err != nil {
+		t.Fatal(err)
+	}
+	if tail, _, err = LoadTailMatching(path, 8<<20, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := MergeHostMemory(path, indexed, tail); err != nil {
+		t.Fatal(err)
+	}
+	if got := hostMemoryKeys(t, path); !got["renewed"].Equal(later) {
+		t.Fatalf("index after a newer line: %v", got)
+	}
+	// Nothing new in the tail: the index is not written again.
+	before, err := os.Stat(path + ".host-memory.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexed, err = LoadHostMemory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MergeHostMemory(path, indexed, tail); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path + ".host-memory.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatal("the index was rewritten with nothing to add")
+	}
+}
+
+// An index of another version, or none at all, is built again from the
+// journal instead of failing every read and write.
+func TestHostMemoryRebuildsOtherVersion(t *testing.T) {
+	for _, index := range []string{`{"version":2,"records":[]}`, `null`} {
+		path := filepath.Join(t.TempDir(), "stats.jsonl")
+		rec := Record{Kind: KindStep, Time: time.Now(), HostGitRule: 3, HostWroteKey: "kept"}
+		if err := Append(path, rec, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path+".host-memory.json", []byte(index), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		next := Record{Kind: KindStep, Time: time.Now(), HostGitRule: 3, HostWroteKey: "next"}
+		if err := Append(path, next, 1<<20); err != nil {
+			t.Fatalf("%s: append: %v", index, err)
+		}
+		if got := hostMemoryKeys(t, path); len(got) != 2 {
+			t.Fatalf("%s: index %v, want kept and next", index, got)
+		}
+		idx, err := readHostMemory(path)
+		if err != nil || idx.Version != hostMemoryVersion {
+			t.Fatalf("%s: rebuilt index version %d: %v", index, idx.Version, err)
+		}
+	}
+}
+
+// One step key in several work trees is one memory.
+func TestHostMemoryKeyLeavesOutTheWorkTree(t *testing.T) {
+	now := time.Now()
+	rows := compactHostMemory([]Record{
+		{Kind: KindStep, Time: now.Add(-time.Minute), Project: "/w/one", HostGitRule: 3, HostWroteKey: "k"},
+		{Kind: KindStep, Time: now, Project: "/w/two", HostGitRule: 3, HostWroteKey: "k"},
+		{Kind: KindStep, Time: now, Project: "/w/one", Step: "s", HostGitRule: 3},
+		{Kind: KindStep, Time: now, Project: "/w/two", Step: "s", HostGitRule: 3},
+	}, now)
+	if len(rows) != 3 {
+		t.Fatalf("records=%+v, want one keyed and two legacy", rows)
+	}
+}
+
+// A failed index update is said as such: the line itself is written.
+func TestRecorderSaysTheIndexNotTheLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	if err := os.MkdirAll(path+".host-memory.json", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var warn strings.Builder
+	r := &Recorder{warn: &warn, path: path}
+	r.Write(Record{Kind: KindStep, Time: time.Now(), HostGitRule: 3, HostWroteKey: "k"})
+	out := warn.String()
+	if !strings.Contains(out, "memory of steps that need the host not updated") || strings.Contains(out, "resource stats not recorded") {
+		t.Fatalf("warning: %q", out)
+	}
+	if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), `"host_wrote_key":"k"`) {
+		t.Fatalf("journal %q: %v", data, err)
 	}
 }

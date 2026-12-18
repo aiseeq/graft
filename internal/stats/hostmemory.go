@@ -2,6 +2,7 @@ package stats
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +22,23 @@ import (
 const hostMemoryVersion = 1
 const hostWrotePrefix = "wrote files on the host: "
 
-var errCorruptHostMemory = errors.New("corrupt host memory index")
+// errRebuildHostMemory marks an index this graft cannot use as it is: damaged,
+// or kept by another version. The next reader builds it again from the journal.
+var errRebuildHostMemory = errors.New("host memory index to rebuild")
+
+// hostMemoryMarkers are the texts a journal line of host memory holds: the
+// Git rule field (omitted when zero) or the host-write reason. A line without
+// either is skipped before it is decoded.
+var hostMemoryMarkers = [][]byte{[]byte(`"host_git_rule":`), []byte(hostWrotePrefix)}
+
+func hostMemoryCandidate(line []byte) bool {
+	for _, m := range hostMemoryMarkers {
+		if bytes.Contains(line, m) {
+			return true
+		}
+	}
+	return false
+}
 
 type hostMemoryIndex struct {
 	Version int      `json:"version"`
@@ -50,31 +67,42 @@ func readHostMemory(path string) (hostMemoryIndex, error) {
 		return idx, err
 	}
 	if err = json.Unmarshal(data, &idx); err != nil {
-		return idx, fmt.Errorf("%w: %v", errCorruptHostMemory, err)
+		return idx, fmt.Errorf("%w: corrupt: %v", errRebuildHostMemory, err)
 	}
 	if idx.Version != hostMemoryVersion {
-		return idx, fmt.Errorf("unsupported host memory version %d", idx.Version)
+		return idx, fmt.Errorf("%w: version %d, this graft keeps %d", errRebuildHostMemory, idx.Version, hostMemoryVersion)
 	}
 	return idx, nil
+}
+
+func hostMemoryLive(r Record, now time.Time) bool {
+	return hostMemoryRelevant(r) && !r.Time.IsZero() && now.Sub(r.Time) <= Retention
+}
+
+// hostMemoryKey names what a record remembers. Git rules and host-write
+// reasons are kept apart; a record with a step key is the same memory in
+// every work tree of the repository, so the tree's path is not part of it,
+// while a legacy record without one is told apart by project, task and step.
+func hostMemoryKey(r Record) string {
+	kind := fmt.Sprintf("git:%d", r.HostGitRule)
+	if strings.HasPrefix(r.Here, hostWrotePrefix) {
+		kind = "wrote"
+	}
+	identity := []string{kind, r.HostWroteKey}
+	if r.HostWroteKey == "" {
+		identity = append(identity, r.Project, r.Task, r.Step)
+	}
+	keyBytes, _ := json.Marshal(identity)
+	return string(keyBytes)
 }
 
 func compactHostMemory(records []Record, now time.Time) []Record {
 	latest := make(map[string]Record)
 	for _, r := range records {
-		if !hostMemoryRelevant(r) || r.Time.IsZero() || now.Sub(r.Time) > Retention {
+		if !hostMemoryLive(r, now) {
 			continue
 		}
-		// Keep Git rules and host-write reasons independently, including legacy keys.
-		kind := fmt.Sprintf("git:%d", r.HostGitRule)
-		if strings.HasPrefix(r.Here, hostWrotePrefix) {
-			kind = "wrote"
-		}
-		identity := []string{kind, r.Project, r.HostWroteKey}
-		if r.HostWroteKey == "" {
-			identity = append(identity, r.Task, r.Step)
-		}
-		keyBytes, _ := json.Marshal(identity)
-		key := string(keyBytes)
+		key := hostMemoryKey(r)
 		if old, ok := latest[key]; ok && old.Time.After(r.Time) {
 			continue
 		}
@@ -109,7 +137,7 @@ func LoadHostMemory(path string) ([]Record, error) {
 	if err == nil {
 		return compactHostMemory(idx.Records, time.Now()), nil
 	}
-	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errCorruptHostMemory) {
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errRebuildHostMemory) {
 		return nil, fmt.Errorf("reading host memory index: %w", err)
 	}
 	// Prevent renames during the initial scan. Relevant writers hold the
@@ -136,7 +164,7 @@ func LoadHostMemory(path string) ([]Record, error) {
 		for {
 			line, readErr := reader.ReadBytes('\n')
 			var rec Record
-			if len(line) > 0 && json.Unmarshal(line, &rec) == nil && hostMemoryRelevant(rec) {
+			if hostMemoryCandidate(line) && json.Unmarshal(line, &rec) == nil && hostMemoryRelevant(rec) {
 				records = append(records, rec)
 			}
 			if readErr != nil {
@@ -159,14 +187,64 @@ func LoadHostMemory(path string) ([]Record, error) {
 }
 
 // appendHostMemory updates an initialized index while its caller holds the
-// memory lock. A missing index is left for the first reader to initialize.
+// memory lock. A missing or unusable index is left for the next reader to
+// build again from the journal, which the caller writes the record to.
 func appendHostMemory(path string, rec Record) error {
 	idx, err := readHostMemory(path)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errRebuildHostMemory) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	return writeHostMemory(path, append(idx.Records, rec))
+}
+
+// hostMemoryMissing reports whether tail holds live memory that indexed has
+// not, or has only older.
+func hostMemoryMissing(indexed, tail []Record, now time.Time) bool {
+	latest := make(map[string]time.Time, len(indexed))
+	for _, r := range indexed {
+		if t, ok := latest[hostMemoryKey(r)]; !ok || r.Time.After(t) {
+			latest[hostMemoryKey(r)] = r.Time
+		}
+	}
+	for _, r := range tail {
+		if !hostMemoryLive(r, now) {
+			continue
+		}
+		if t, ok := latest[hostMemoryKey(r)]; !ok || r.Time.After(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// MergeHostMemory adds to the index the memory of the journal tail it lacks:
+// lines written by a graft that kept no index (an older binary, a run from an
+// older checkout) would otherwise never reach it. indexed is what
+// LoadHostMemory returned; when tail holds nothing newer, the index is not
+// locked or written.
+func MergeHostMemory(path string, indexed, tail []Record) error {
+	now := time.Now()
+	if !hostMemoryMissing(indexed, tail, now) {
+		return nil
+	}
+	lock, err := hostMemoryLock(path)
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	idx, err := readHostMemory(path)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errRebuildHostMemory) {
+		// The next reader builds it from the journal, the tail included.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !hostMemoryMissing(idx.Records, tail, now) {
+		return nil
+	}
+	return writeHostMemory(path, append(idx.Records, tail...))
 }

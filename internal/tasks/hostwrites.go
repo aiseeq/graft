@@ -725,10 +725,14 @@ func (r *Runner) loadHostWroteMemory() {
 		// Preserve the bounded journal fallback even if the index is damaged or
 		// unavailable, and still report the index error to the caller.
 		tail, _, tailErr := stats.LoadTailMatching(path, gateStatsTailBytes, "")
-		records = append(records, tail...)
+		if err == nil && tailErr == nil {
+			// Lines of a graft that kept no index reach it from the tail.
+			err = stats.MergeHostMemory(path, records, tail)
+		}
 		if err == nil {
 			err = tailErr
 		}
+		records = append(records, tail...)
 		// Only a run here has a here reason; new records carry the key of the
 		// unfilled source, and older records fall back to their recorded text.
 		for i := range records {

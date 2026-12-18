@@ -487,7 +487,10 @@ type Recorder struct {
 	path   string
 	err    error // locating the file failed
 	warned bool
-	last   map[string]Record
+	// memoryWarned: the host memory index was not updated though the line
+	// was written; said once per run, apart from a failed write.
+	memoryWarned bool
+	last         map[string]Record
 }
 
 // NewRecorder prepares a recorder of the user's stats file; warn receives
@@ -544,10 +547,15 @@ func (r *Recorder) append(path string, v any, maxSize int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	err := r.err
+	var memErr error
 	if err == nil {
-		err = Append(path, v, maxSize)
+		err, memErr = appendRecord(path, v, maxSize)
 	}
 	r.warnLocked(err)
+	if memErr != nil && !r.memoryWarned {
+		r.memoryWarned = true
+		fmt.Fprintf(r.warn, "graft: the memory of steps that need the host not updated (the task goes on): %v\n", memErr)
+	}
 }
 
 func (r *Recorder) warnLocked(err error) {
@@ -561,18 +569,29 @@ func (r *Recorder) warnLocked(err error) {
 // when it has reached maxSize. The line goes out in a single write to a file
 // opened with O_APPEND, so lines of concurrent grafts never interleave.
 func Append(path string, v any, maxSize int64) error {
-	if rec, ok := v.(Record); ok && hostMemoryRelevant(rec) {
-		lock, err := hostMemoryLock(path)
-		if err != nil {
-			return err
-		}
-		defer lock.Unlock()
-		// Persist the memory first, so a crash after the journal append cannot
-		// leave an initialized index missing the new rule.
-		indexErr := appendHostMemory(path, rec)
-		return errors.Join(indexErr, appendLine(path, v, maxSize))
+	lineErr, memErr := appendRecord(path, v, maxSize)
+	return errors.Join(lineErr, memErr)
+}
+
+// appendRecord writes the line and, for a record of host memory, updates the
+// memory index; the two errors come apart, so a failed index update is not
+// reported as a lost line.
+func appendRecord(path string, v any, maxSize int64) (lineErr, memErr error) {
+	rec, ok := v.(Record)
+	if !ok || !hostMemoryRelevant(rec) {
+		return appendLine(path, v, maxSize), nil
 	}
-	return appendLine(path, v, maxSize)
+	lock, err := hostMemoryLock(path)
+	if err != nil {
+		return appendLine(path, v, maxSize), fmt.Errorf("locking the host memory index: %w", err)
+	}
+	defer lock.Unlock()
+	// Persist the memory first, so a crash after the journal append cannot
+	// leave an initialized index missing the new rule.
+	if err := appendHostMemory(path, rec); err != nil {
+		memErr = fmt.Errorf("updating the host memory index: %w", err)
+	}
+	return appendLine(path, v, maxSize), memErr
 }
 
 func appendLine(path string, v any, maxSize int64) error {
