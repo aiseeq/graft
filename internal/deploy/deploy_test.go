@@ -57,6 +57,27 @@ esac`)
 	}
 }
 
+func TestConfirmTaskSudoFingerprintAttemptLimit(t *testing.T) {
+	calls := fakeSudoForConfirmation(t, `echo "$*" >> "$CALLS"
+case "$*" in
+  -k) exit 0 ;;
+  "-n -v") exit 1 ;;
+  -v\ -p\ *) echo 'Failed to match fingerprint' >&2; exit 1 ;;
+esac`)
+	t.Setenv("CALLS", calls)
+	err := ConfirmTaskSudo(context.Background(), "projectA", &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "10 requests") || !strings.Contains(err.Error(), "until the user responds") {
+		t.Fatalf("confirmation error = %v", err)
+	}
+	got, readErr := os.ReadFile(calls)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if n := strings.Count(string(got), "-v -p "); n != 10 {
+		t.Fatalf("reader requests = %d, want 10", n)
+	}
+}
+
 func TestConfirmSudoInvalidatesCachedCredentialsBeforeChecking(t *testing.T) {
 	calls := fakeSudoForConfirmation(t, `echo "$*" >> "$CALLS"
 case "$*" in
@@ -209,6 +230,24 @@ func TestConfirmByFingerprintAsksAgainWhileTheReaderRefuses(t *testing.T) {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("log %q lacks %q", log.String(), want)
 		}
+	}
+}
+
+func TestConfirmByFingerprintBusyDoesNotCountTowardLimit(t *testing.T) {
+	var steps []step
+	for range 12 {
+		steps = append(steps, step{out: notAsked})
+	}
+	for range 9 {
+		steps = append(steps, step{out: noMatch})
+	}
+	steps = append(steps, step{ok: true})
+	attempt, calls := scripted(steps...)
+	if err := confirmByFingerprint(context.Background(), confirmTo, limitsOf(time.Minute), &bytes.Buffer{}, enrolledOK, attempt); err != nil {
+		t.Fatalf("confirmation: %v", err)
+	}
+	if *calls != 22 {
+		t.Fatalf("sudo calls = %d, want 22", *calls)
 	}
 }
 
