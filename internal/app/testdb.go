@@ -88,7 +88,7 @@ func (a *App) TestDB(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	db := &testdb.DB{Cfg: cfg.TestDB, Log: a.Stdout, Source: source}
+	db := testdb.New(cfg.TestDB, a.Stdout, source)
 	if !action.locked {
 		return action.run(a, ctx, repo, cfg, db)
 	}
@@ -214,7 +214,7 @@ func (a *App) testDB(ctx context.Context, root string, cfg *config.Config) (task
 		}
 		return tasks.TestDB{DSN: dsn}, nil
 	}
-	db := &testdb.DB{Cfg: cfg.TestDB, Log: a.Stderr, Source: source}
+	db := testdb.New(cfg.TestDB, a.Stderr, source)
 	syncEnv := os.Getenv(tasks.HeavyOriginEnv) != "host"
 	hold := func(fn func() error) error { return a.withTestDBLock(ctx, cfg, fn) }
 	outside, err := hostServer(cfg.TestDB)
@@ -275,7 +275,7 @@ func (a *App) TestDBServer(ctx context.Context, in io.Reader) error {
 		return err
 	}
 	cfg := &config.Config{TestDB: tdb, Lock: config.Lock{Timeout: config.DefaultLockTimeout}}
-	db := &testdb.DB{Cfg: tdb, Log: a.Stderr, Source: tdb.Database}
+	db := testdb.New(tdb, a.Stderr, tdb.Database)
 	if err := a.withTestDBLock(ctx, cfg, func() error { return db.UpServer(ctx) }); err != nil {
 		return err
 	}

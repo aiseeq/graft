@@ -37,6 +37,12 @@ type DB struct {
 	Outside bool
 }
 
+// New is the test database cfg asks for, whose tests copy source; log gets
+// what is done with it.
+func New(cfg *config.TestDB, log io.Writer, source string) *DB {
+	return &DB{Cfg: cfg, Log: log, Source: source}
+}
+
 // outsideRefusal is why docker is not asked about a server brought up
 // outside the sandbox.
 var outsideRefusal = &proc.RefusedError{Path: "docker", Message: "the server was brought up outside this sandbox (remote_heavy.test_db), docker is not asked here"}

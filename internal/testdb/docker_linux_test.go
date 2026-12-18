@@ -64,17 +64,7 @@ func TestServerWithoutDocker(t *testing.T) {
 	source := sandboxTestSource(t, cfg)
 	db := &DB{Cfg: cfg, Log: &log, Source: source}
 	ctx := t.Context()
-	t.Cleanup(func() {
-		conn, err := db.connect(context.Background())
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer conn.Close(context.Background())
-		if _, err := query(context.Background(), conn, "DROP DATABASE IF EXISTS "+source+" WITH (FORCE)"); err != nil {
-			t.Error(err)
-		}
-	})
+	dropSourceAfter(t, db)
 	migrated := false
 	if err := db.Up(ctx, func(context.Context) error { migrated = true; return nil }); err != nil {
 		t.Fatalf("up: %v\n%s", err, log.String())
@@ -122,6 +112,22 @@ func sandboxTestSource(t *testing.T, cfg *config.TestDB) string {
 		t.Fatal(err)
 	}
 	return source
+}
+
+// dropSourceAfter drops db's source database at the end of the test.
+func dropSourceAfter(t *testing.T, db *DB) {
+	t.Helper()
+	t.Cleanup(func() {
+		conn, err := db.connect(context.Background())
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close(context.Background())
+		if _, err := query(context.Background(), conn, "DROP DATABASE IF EXISTS "+db.Source+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func TestSandboxTestSourcesAreDistinct(t *testing.T) {
