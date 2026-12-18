@@ -21,7 +21,8 @@ func TestReviewRealWindow(t *testing.T) {
 		m.l.Interval = 10 * time.Second
 		a, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
 		if done != nil {
-			defer done()
+			// The task runs on: the interval after it holds the next head.
+			t.Cleanup(func() { _ = done() })
 		}
 		return a, err
 	}
@@ -80,7 +81,8 @@ func TestReviewRealClock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer done()
+			// The task runs on: the interval after it holds the next one.
+			t.Cleanup(func() { _ = done() })
 			return a.AdmittedAt
 		}
 		first := run()

@@ -85,8 +85,20 @@ type bootStamp struct {
 	At     time.Duration `json:"boottime_ns"`
 }
 
+// lastAdmission is load.lock.last: the boot time of the last admission and
+// the base name of its live admission marker beside the lock. The marker
+// is gone once that task released its admission or its process exited.
+type lastAdmission struct {
+	bootStamp
+	Admitted string `json:"admitted,omitempty"`
+}
+
 func writeStamp(path string, stamp bootStamp) error {
-	data, err := json.Marshal(stamp)
+	return writeLast(path, lastAdmission{bootStamp: stamp})
+}
+
+func writeLast(path string, last lastAdmission) error {
+	data, err := json.Marshal(last)
 	if err != nil {
 		return fmt.Errorf("encoding admission timestamp: %w", err)
 	}
@@ -96,7 +108,10 @@ func writeStamp(path string, stamp bootStamp) error {
 // Only a queue head holding load.lock repairs an unreadable timestamp.
 // A placement probe never writes. A valid stamp from another boot means
 // there has been no local admission this boot, even if every probe so far
-// has sent the task elsewhere.
+// has sent the task elsewhere. The interval lets the load of the last
+// admitted task show in the readings; once that task has ended, by its
+// released or dead admission marker, there is no load left to show and the
+// interval does not hold the next one. The load measures still do.
 func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	data, err := os.ReadFile(path + ".last")
 	if errors.Is(err, os.ErrNotExist) {
@@ -109,22 +124,22 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	if err != nil {
 		return b, err
 	}
-	var last bootStamp
+	var last lastAdmission
 	valid := json.Unmarshal(data, &last) == nil && last.BootID != "" && last.At > 0
 	if m.seat == nil && valid && last.BootID != now.BootID {
 		return b, nil
 	}
 	if !valid || last.BootID != now.BootID || last.At > now.At {
-		last = now
+		last = lastAdmission{bootStamp: now}
 		if m.seat != nil && m.seat.loadLock != nil {
-			if err := writeStamp(path, last); err != nil {
+			if err := writeLast(path, last); err != nil {
 				return b, err
 			}
 		}
 	}
 	elapsed := now.At - last.At
 	m.decision.SinceLastS = new(elapsed.Seconds())
-	if elapsed < m.l.Interval {
+	if elapsed < m.l.Interval && !lastEnded(path, last.Admitted) {
 		if b.why == "" {
 			b = busyness{why: WhySettle, text: fmt.Sprintf("less than %s since the last admission", m.l.Interval)}
 		}
@@ -133,6 +148,20 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 		}
 	}
 	return b, nil
+}
+
+// lastEnded reports whether the marker of the last admission is known to be
+// gone. A stamp without a marker, a name that is not an admission marker of
+// this lock, or a failed probe keeps the interval.
+func lastEnded(path, marker string) bool {
+	if marker == "" || filepath.Base(marker) != marker {
+		return false
+	}
+	if ok, err := filepath.Match(admittedPattern(path), marker); err != nil || !ok {
+		return false
+	}
+	alive, err := lock.Alive(filepath.Join(filepath.Dir(path), marker))
+	return err == nil && !alive
 }
 
 // Live markers serve diagnostics (running reruns and priority names) only.
@@ -153,13 +182,13 @@ func (m *machine) publishAdmission(path string, at time.Time) (func() error, err
 	if err != nil {
 		return nil, fmt.Errorf("encoding the live admission: %w", err)
 	}
-	release, err := lock.Reserve(filepath.Dir(path), admittedPattern(path), data)
+	marker, release, err := lock.ReserveNamed(filepath.Dir(path), admittedPattern(path), data)
 	if err != nil {
 		return nil, err
 	}
 	stamp, err := m.bootNow()
 	if err == nil {
-		err = writeStamp(path, stamp)
+		err = writeLast(path, lastAdmission{bootStamp: stamp, Admitted: filepath.Base(marker)})
 	}
 	if err != nil {
 		return nil, errors.Join(err, release())

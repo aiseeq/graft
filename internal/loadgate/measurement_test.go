@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -58,13 +59,9 @@ func TestMeasuredAdmissionInterval(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Keep the first one running. Completion of later tasks must neither
-		// shorten the interval nor require the earlier command to finish.
-		if i == 0 {
-			defer release()
-		} else if err := release(); err != nil {
-			t.Fatal(err)
-		}
+		// Every task keeps running: the interval waits for the load of the
+		// last one to show, and none of them has to finish first.
+		defer release()
 		if i == 0 {
 			if m.decision.SinceLastS != nil || adm.Waits[WhySettle] != m.l.Settle || !adm.AdmittedAt.Equal(m.admissionStart.Add(m.l.Settle)) {
 				t.Fatalf("first admission %+v", adm)
@@ -312,6 +309,54 @@ func TestRunnableSettleWindow(t *testing.T) {
 			defer release()
 			if gap := adm.AdmittedAt.Sub(start); gap != time.Duration(tc.admitAt)*time.Second || field(m.decision.Runnable) != tc.mean {
 				t.Fatalf("admitted at %s, mean %g, want %ds and %g", gap, field(m.decision.Runnable), tc.admitAt, tc.mean)
+			}
+		})
+	}
+}
+
+// The interval waits for the load of the last admitted task to show in the
+// readings. Once that task has ended there is nothing left to show: the next
+// one is admitted at once while the load is below the limits. While it still
+// runs, the next one waits out the interval as before.
+func TestIntervalEndsWithLastTask(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		ended bool
+		gap   time.Duration
+	}{
+		{"last task ended", true, time.Second},
+		{"last task running", false, 5 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeMachine(t)
+			path := filepath.Join(t.TempDir(), "load.lock")
+			now := time.Unix(1_800_000_000, 0)
+			first, release, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", measuredMachine(t, &now, path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			if tc.ended {
+				if err := release(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now = now.Add(time.Second)
+			m := measuredMachine(t, &now, path)
+			next, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer done()
+			var said []string
+			for _, rec := range admissions(t) {
+				if rec.Verdict == "wait" {
+					said = append(said, rec.Why)
+				}
+			}
+			waited := slices.Contains(said, "less than 5s since the last admission")
+			if got := next.AdmittedAt.Sub(first.AdmittedAt); got != tc.gap || waited == tc.ended || next.Waits[WhySettle] != tc.gap-time.Second || field(m.decision.SinceLastS) != tc.gap.Seconds() {
+				t.Fatalf("admitted %s after the last one (want %s), settle waits %s, since last %v, wait reasons %q", got, tc.gap, next.Waits[WhySettle], field(m.decision.SinceLastS), said)
 			}
 		})
 	}

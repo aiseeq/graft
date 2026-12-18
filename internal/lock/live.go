@@ -68,19 +68,33 @@ func createLive(dir, pattern string, data []byte) (*flock.Flock, string, error) 
 // Reserve creates a live file with data and keeps it until release is called
 // or the owner process exits.
 func Reserve(dir, pattern string, data []byte) (release func() error, err error) {
+	_, release, err = ReserveNamed(dir, pattern, data)
+	return release, err
+}
+
+// ReserveNamed is Reserve that also returns the live file's path, so that
+// others can ask Alive whether this reservation still stands.
+func ReserveNamed(dir, pattern string, data []byte) (name string, release func() error, err error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("creating reserve directory: %w", err)
+		return "", nil, fmt.Errorf("creating reserve directory: %w", err)
 	}
 	fl, name, err := createLive(dir, pattern, data)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	var once sync.Once
 	var releaseErr error
-	return func() error {
+	return name, func() error {
 		once.Do(func() { releaseErr = releaseLive(fl, name) })
 		return releaseErr
 	}, nil
+}
+
+// Alive reports whether a process still holds the live file at name: false
+// once its owner released it or exited. A dead file is removed.
+func Alive(name string) (bool, error) {
+	dead, err := gone(name)
+	return !dead && err == nil, err
 }
 
 // LiveFile is the path and contents of one live file.

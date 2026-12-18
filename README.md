@@ -239,13 +239,23 @@ then waits one interval, collecting samples during that wait. A read-only
 placement probe for `when: busy` ignores a valid timestamp from another
 boot, so it can choose the local queue after a reboot.
 
-The minimum interval is `load.interval` (5 seconds by default), even when
-the previous command has already finished. The first task needs a full
+The interval is `load.interval` (5 seconds by default) after the last
+admission, so that the load of that task shows in the readings before the
+next one starts. `load.lock.last` also names the live admission marker of
+that task (`load.lock.*.admitted`); the marker is gone once the task releases
+its admission or its process exits. Then the task has no load left to show,
+and the next head does not wait out the rest of the interval: it is admitted
+as soon as the runnable mean, LA1 and the other measures are below their
+limits. A timestamp without a marker (an older graft, or one the head
+replaced) keeps the whole interval. The first task needs a full
 `load.settle` window. With the defaults and a steady queue below the limits,
-the first task starts after 10 seconds of sampling and the next two can
-start at 15 and 20 seconds. The queue can then admit up to 12 tasks per
-minute. To keep the previous spacing, set `load.interval` to the same
-duration as `load.settle`. A task that starts using CPU late
+the first task starts after 10 seconds of sampling and, while it and the
+next ones still run, the next two can start at 15 and 20 seconds: up to 12
+tasks per minute. Tasks shorter than the interval do not cap the queue this
+way. The runnable window carries over to the next head only while sampling
+goes on, with no gap over 1.5 seconds: a head that finds the queue idle
+longer collects a full `load.settle` window again. To keep the previous
+spacing, set `load.interval` to the same duration as `load.settle`. A task that starts using CPU late
 can still push the machine over the threshold. The queue delays subsequent
 starts when the readings show the overload. Task CPU history and `--cores`
 have no effect on this decision. Older settings `mean_candidate`,
