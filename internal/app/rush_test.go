@@ -23,7 +23,7 @@ func shortGateWindow(t *testing.T) string {
 	if err := os.Mkdir(filepath.Join(cfgHome, "graft"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgHome, "graft", "config.yaml"), []byte("load: {settle: 10ms, poll: 20ms}\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(cfgHome, "graft", "config.yaml"), []byte("load: {settle: 10ms, interval: 10ms, poll: 20ms}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return cfgHome

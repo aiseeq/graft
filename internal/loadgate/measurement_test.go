@@ -48,8 +48,11 @@ func TestMeasuredAdmissionInterval(t *testing.T) {
 	var previous time.Time
 	for i := range 4 {
 		m := measuredMachine(t, &now, path)
-		if i == 3 {
-			m.l.Settle = 13 * time.Second
+		switch i {
+		case 2:
+			m.l.Interval = 3 * time.Second
+		case 3:
+			m.l.Interval = 13 * time.Second
 		}
 		adm, release, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
 		if err != nil {
@@ -67,10 +70,7 @@ func TestMeasuredAdmissionInterval(t *testing.T) {
 				t.Fatalf("first admission %+v", adm)
 			}
 		} else {
-			want := 10 * time.Second
-			if i == 3 {
-				want = 13 * time.Second
-			}
+			want := m.l.Interval
 			if got := adm.AdmittedAt.Sub(previous); got != want || field(m.decision.SinceLastS) != want.Seconds() || adm.Waits[WhySettle] != want {
 				t.Fatalf("gap %s, decision %+v, waits %v, want %s", got, m.decision, adm.Waits, want)
 			}
@@ -81,6 +81,36 @@ func TestMeasuredAdmissionInterval(t *testing.T) {
 	last := lines[len(lines)-1]
 	if last.Verdict != "admitted" || field(last.SinceLastS) != 13 || field(last.Runnable) != 1 || field(last.LA1) != 0 || last.WaitedS != 13 || last.Waits[WhySettle] != 13 {
 		t.Fatalf("last decision %+v", last)
+	}
+}
+
+// Five busy readings after a calm admission bring the shared ten-second
+// mean to exactly 16. Reaching the next interval must not admit a task.
+func TestMeasuredThresholdAtInterval(t *testing.T) {
+	set, _, _ := fakeMachine(t)
+	setRunnableLimit(t, 16)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	now := time.Unix(1_800_000_000, 0)
+	r3Seed(t, path, "synthetic", now, 1)
+	m := measuredMachine(t, &now, path)
+	stamp, _ := m.bootNow()
+	if err := writeStamp(path, stamp); err != nil {
+		t.Fatal(err)
+	}
+	advance := m.sleep
+	m.sleep = func(ctx context.Context, d time.Duration) error {
+		if now.Sub(m.admissionStart) >= 5*time.Second {
+			return context.Canceled
+		}
+		set(31)
+		return advance(ctx, d)
+	}
+	_, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+	if done != nil {
+		defer done()
+	}
+	if !errors.Is(err, context.Canceled) || field(m.decision.SinceLastS) != 5 || field(m.decision.Runnable) != 16 {
+		t.Fatalf("at interval: %+v, %v", m.decision, err)
 	}
 }
 
@@ -171,6 +201,7 @@ func TestRunnableSettleWindow(t *testing.T) {
 			now := start
 			m := measuredMachine(t, &now, path)
 			m.l.Settle = time.Duration(tc.window) * time.Second
+			m.l.Interval = m.l.Settle
 			m.l.Poll = 4 * time.Second
 			update := func() {
 				sec := int(now.Sub(start) / time.Second)

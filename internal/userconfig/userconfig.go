@@ -236,12 +236,13 @@ func LimitSettingsFor(project config.ProjectLimits) (LimitSelection, error) {
 
 // MachineLoad tunes how heavy tasks run on this machine. Pressure limits
 // come from akit's pressure settings; graft keeps its task queue controls
-// here. Settle is both the minimum interval between heavy admissions and
-// the length of the sliding window for runnable tasks.
+// here. Settle sets the sliding window for runnable tasks. Interval sets
+// the minimum time between admissions, even if the previous task finished.
 type MachineLoad struct {
-	Threads int           `yaml:"threads"`
-	Settle  time.Duration `yaml:"settle"`
-	Poll    time.Duration `yaml:"poll"`
+	Threads  int           `yaml:"threads"`
+	Settle   time.Duration `yaml:"settle"`
+	Interval time.Duration `yaml:"interval"`
+	Poll     time.Duration `yaml:"poll"`
 	// Strict YAML decoding still accepts these retired keys in config.yaml.
 	LegacyMeanCandidate  bool `yaml:"mean_candidate"`
 	LegacyNoFirstMeasure bool `yaml:"no_first_measure"`
@@ -251,7 +252,7 @@ type MachineLoad struct {
 // DefaultLoad is a shared machine's: heavy tasks start while fewer tasks are
 // ready to run than it has threads, with the disk and the swap calm. The
 // count is averaged over several readings.
-var DefaultLoad = MachineLoad{Threads: 4, Settle: 10 * time.Second, Poll: 5 * time.Second}
+var DefaultLoad = MachineLoad{Threads: 4, Settle: 10 * time.Second, Interval: 5 * time.Second, Poll: 5 * time.Second}
 
 // LoadSettings is the user's load settings over the defaults; without a user
 // config it is the defaults.
@@ -274,12 +275,17 @@ func (l *MachineLoad) normalize(path string) error {
 	if l.Settle == 0 {
 		l.Settle = d.Settle
 	}
+	if l.Interval == 0 {
+		l.Interval = d.Interval
+	}
 	if l.Poll == 0 {
 		l.Poll = d.Poll
 	}
 	switch {
 	case l.Threads < 0:
 		return fmt.Errorf("%s: load.threads: %d is negative", path, l.Threads)
+	case l.Interval < 0:
+		return fmt.Errorf("%s: load.interval: %s is negative", path, l.Interval)
 	case l.Settle < 0 || l.Poll < 0:
 		return fmt.Errorf("%s: load: settle and poll must be positive", path)
 	}

@@ -543,7 +543,7 @@ func (w waitLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-var testLoad = userconfig.MachineLoad{Settle: time.Millisecond, Poll: 10 * time.Millisecond}
+var testLoad = userconfig.MachineLoad{Settle: time.Millisecond, Interval: time.Millisecond, Poll: 10 * time.Millisecond}
 
 func TestWaitWithSettleReleasesSettleLockOnTimestampError(t *testing.T) {
 	fakeMachine(t)
@@ -1625,6 +1625,7 @@ func TestLookPastTheDeadlineIsNoMeasure(t *testing.T) {
 func TestHalfModeQueueDoesNotAdmitABurst(t *testing.T) {
 	load := testLoad
 	load.Settle = 10 * time.Second
+	load.Interval = 5 * time.Second
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
 	setLoadavg(t, 8)

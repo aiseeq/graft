@@ -277,9 +277,9 @@ func (l *testDiskListener) Close() error {
 	return err
 }
 
-// testLoadConfig keeps the tests' heavy tasks and gates from settling for
-// 10s each; machine pressure thresholds live in testPressureConfig instead.
-const testLoadConfig = "load: {settle: 10ms, poll: 20ms}\n"
+// Keep both initial sampling and subsequent admissions short in tests.
+const testLoadConfig = "load: {settle: 10ms, interval: 10ms, poll: 20ms}\n"
+const testLoadConfigSixThreads = "load: {threads: 6, settle: 10ms, interval: 10ms, poll: 20ms}\n"
 
 const testPressureConfig = "swap_window: 10ms\n"
 

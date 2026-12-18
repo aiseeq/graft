@@ -53,6 +53,7 @@ func dipAdmits(t *testing.T, dip float64, want int) int {
 	setLoadavg(t, 30)
 	l := testLoad
 	l.Settle = 10 * time.Second
+	l.Interval = 5 * time.Second
 	path := filepath.Join(t.TempDir(), "load.lock")
 	seedCalmWindow(t, path, l.Settle, 13)
 	ctx, cancel := context.WithCancel(context.Background())

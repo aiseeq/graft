@@ -168,6 +168,7 @@ func TestRound3OneSecond(t *testing.T) {
 	now := time.Unix(1800000000, 0)
 	m := measuredMachine(t, &now, path)
 	m.l.Settle = time.Second
+	m.l.Interval = time.Second
 	stamp, _ := m.bootNow()
 	if err := writeStamp(path, stamp); err != nil {
 		t.Fatal(err)
@@ -195,6 +196,7 @@ func TestRound3OneSecond(t *testing.T) {
 	now = now.Add(time.Second)
 	next := measuredMachine(t, &now, path)
 	next.l.Settle = time.Second
+	next.l.Interval = time.Second
 	a, done, err = waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", next)
 	if err != nil {
 		t.Fatal(err)

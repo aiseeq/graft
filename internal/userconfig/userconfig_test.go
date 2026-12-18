@@ -109,12 +109,39 @@ func TestLeaksNormalize(t *testing.T) {
 
 func TestLoadNormalize(t *testing.T) {
 	l := MachineLoad{Threads: 8}
-	if err := l.normalize("cfg"); err != nil || l.Threads != 8 || l.Settle != DefaultLoad.Settle {
+	if err := l.normalize("cfg"); err != nil || l.Threads != 8 || l.Settle != DefaultLoad.Settle || l.Interval != 5*time.Second {
 		t.Errorf("defaults: %+v, %v", l, err)
 	}
-	for _, bad := range []MachineLoad{{Threads: -1}, {Poll: -1}, {Settle: -1}} {
+	for _, bad := range []MachineLoad{{Threads: -1}, {Poll: -1}, {Settle: -1}, {Interval: -1}} {
 		if err := bad.normalize("cfg"); err == nil {
 			t.Errorf("%+v: want an error", bad)
+		}
+	}
+}
+
+func TestLoadInterval(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("APPDATA", dir)
+	if l, err := LoadSettings(); err != nil || l.Interval != 5*time.Second || l.Settle != 10*time.Second {
+		t.Fatalf("without config: %+v, %v", l, err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "graft"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		config           string
+		interval, window time.Duration
+	}{
+		{"settle: 8s", 5 * time.Second, 8 * time.Second},
+		{"interval: 2500ms", 2500 * time.Millisecond, 10 * time.Second},
+		{"interval: 0s, settle: 0s", 5 * time.Second, 10 * time.Second},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "graft", "config.yaml"), []byte("load: {"+tc.config+"}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if l, err := LoadSettings(); err != nil || l.Interval != tc.interval || l.Settle != tc.window {
+			t.Errorf("%s: %+v, %v", tc.config, l, err)
 		}
 	}
 }

@@ -56,7 +56,7 @@ const (
 	WhyIO        = "io"
 	WhyWriteback = "writeback"
 	WhySwap      = "swap"
-	// WhySettle is the minimum gap between admissions on this machine.
+	// WhySettle covers the admission interval and filling the runnable window.
 	WhySettle = "settle"
 	// WhyQuiet is the wait for the quiet mode akit's busy --quiet-until
 	// sets to end.

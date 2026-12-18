@@ -111,12 +111,12 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	}
 	elapsed := now.At - last.At
 	m.decision.SinceLastS = new(elapsed.Seconds())
-	if elapsed < m.l.Settle {
+	if elapsed < m.l.Interval {
 		if b.why == "" {
-			b = busyness{why: WhySettle, text: fmt.Sprintf("less than %s since the last admission", m.l.Settle)}
+			b = busyness{why: WhySettle, text: fmt.Sprintf("less than %s since the last admission", m.l.Interval)}
 		}
 		if b.why == WhySettle || b.why == WhyLoad {
-			b.retryAt = m.now().Add(m.l.Settle - elapsed)
+			b.retryAt = m.now().Add(m.l.Interval - elapsed)
 		}
 	}
 	return b, nil

@@ -17,6 +17,8 @@ func TestReviewRealWindow(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	now := time.Unix(1800000000, 0)
 	run := func(m *machine) (Admission, error) {
+		// Cancel the head eight seconds into a ten-second interval.
+		m.l.Interval = 10 * time.Second
 		a, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
 		if done != nil {
 			defer done()
@@ -85,8 +87,8 @@ func TestReviewRealClock(t *testing.T) {
 		wallOffset = shift
 		now = now.Add(shift)
 		second := run()
-		if gap := second.Sub(first) - shift; gap != 10*time.Second {
-			t.Errorf("clock step %v: elapsed=%v, want exactly 10s", shift, gap)
+		if gap := second.Sub(first) - shift; gap != 5*time.Second {
+			t.Errorf("clock step %v: elapsed=%v, want exactly 5s", shift, gap)
 		}
 	}
 }
@@ -201,6 +203,7 @@ func TestRepairSurvivesCancelledHead(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	start := now
 	m := measuredMachine(t, &now, path)
+	m.l.Interval = 12 * time.Second
 	if b, err := m.checkInterval(path, busyness{}); err != nil || b.why != WhySettle {
 		t.Fatalf("probe: %+v, %v", b, err)
 	}
@@ -221,12 +224,13 @@ func TestRepairSurvivesCancelledHead(t *testing.T) {
 		t.Fatalf("head: %v", err)
 	}
 	next := measuredMachine(t, &now, path)
+	next.l.Interval = m.l.Interval
 	adm, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", next)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer done()
-	if adm.AdmittedAt.Sub(start) != m.l.Settle || adm.Waits[WhySettle] != 4*time.Second {
+	if adm.AdmittedAt.Sub(start) != m.l.Interval || adm.Waits[WhySettle] != 6*time.Second {
 		t.Fatalf("replacement head: %+v", adm)
 	}
 }

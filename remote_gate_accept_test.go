@@ -169,7 +169,7 @@ func TestNestedGateWhenAlways(t *testing.T) {
 	// userRemoteRepo's user config, with when: always.
 	for _, kv := range f.env {
 		if dir, ok := strings.CutPrefix(kv, "XDG_CONFIG_HOME="); ok {
-			writeFile(t, filepath.Join(dir, "graft", "config.yaml"), "load: {threads: 6, poll: 20ms, settle: 10ms}\nremote_heavy: {host: pc, up: [sh, "+yamlQuote(filepath.Join(state, "up.sh"))+"], run: [sh, "+yamlQuote(filepath.Join(state, "run.sh"))+"], threads: 8, when: always}\n")
+			writeFile(t, filepath.Join(dir, "graft", "config.yaml"), testLoadConfigSixThreads+"remote_heavy: {host: pc, up: [sh, "+yamlQuote(filepath.Join(state, "up.sh"))+"], run: [sh, "+yamlQuote(filepath.Join(state, "run.sh"))+"], threads: 8, when: always}\n")
 			writeTestPressure(t, dir)
 		}
 	}

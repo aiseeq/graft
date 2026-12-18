@@ -143,14 +143,14 @@ func (m *heavyMachine) records(t *testing.T) (reserves, admitted []string) {
 	return reserves, admitted
 }
 
-// settle is the minimum gap between admissions.
+// Use the same short duration for sampling and spacing admissions.
 const settle = 50 * time.Millisecond
 
 func (m *heavyMachine) runner(stderr io.Writer) *Runner {
 	return &Runner{
 		Root: m.cache, Stderr: stderr, noRepoName: true,
 		Load: func() (userconfig.MachineLoad, error) {
-			return userconfig.MachineLoad{Settle: settle, Poll: 10 * time.Millisecond}, nil
+			return userconfig.MachineLoad{Settle: settle, Interval: settle, Poll: 10 * time.Millisecond}, nil
 		},
 	}
 }

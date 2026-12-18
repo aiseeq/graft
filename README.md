@@ -61,7 +61,8 @@ worktree_clean:                  # what goes from the remotes by content (see Wo
     - {host: example.org, run: [list-open-prs, "{owner}", "{repo}"]}
 load:                            # heavy tasks on a shared machine (heavy: true in a task)
   threads: 4                     # default 4: {threads}, GRAFT_THREADS and GOMAXPROCS in heavy tasks
-  settle: 10s                    # minimum interval between heavy admissions on this machine
+  settle: 10s                    # sliding window for the mean runnable count
+  interval: 5s                   # minimum gap between heavy admissions on this machine
   poll: 5s                       # default 5s; 0 anywhere here means the default
                                  # without a disk state source a poll under 5s waits 5s, the IO pressure window; a retry or a deadline can still end it early
 limits:                          # graft stats marks the tasks over them, by median without the waits; a run over says so when it ends; project .graft.yaml limits override these except machine-wide light
@@ -234,11 +235,13 @@ then waits one interval, collecting samples during that wait. A read-only
 placement probe for `when: busy` ignores a valid timestamp from another
 boot, so it can choose the local queue after a reboot.
 
-The minimum interval is `load.settle` (10 seconds by default), even when
+The minimum interval is `load.interval` (5 seconds by default), even when
 the previous command has already finished. The first task needs a full
-window of measurements. Later tasks can start while earlier ones are still
-running. At the default interval a busy
-queue can admit up to six tasks per minute. A task that starts using CPU late
+`load.settle` window. With the defaults and a steady queue below the limits,
+the first task starts after 10 seconds of sampling and the next two can
+start at 15 and 20 seconds. The queue can then admit up to 12 tasks per
+minute. To keep the previous spacing, set `load.interval` to the same
+duration as `load.settle`. A task that starts using CPU late
 can still push the machine over the threshold. The queue delays subsequent
 starts when the readings show the overload. Task CPU history and `--cores`
 have no effect on this decision. Older settings `mean_candidate`,
@@ -467,8 +470,9 @@ host of `remote_heavy` the status is the one its `run` gives, so a failing
 around (`--task exec` lists the commands); without `--heavy` it runs at once
 and is only recorded. `--settle <duration>` holds a separate FIFO lock for
 that long from admission, or until the command ends if sooner. Only another
-`exec --settle` waits for this lock; other heavy tasks use the ordinary queue
-and `load.settle`. This is for a command whose load comes later than its start,
+`exec --settle` waits for this lock. All heavy tasks still use the ordinary
+queue with `load.interval` and the `load.settle` window. The extra lock is
+for a command whose load comes later than its start,
 such as an agent that takes a minute to get going. `--cores <n>` remains available
 with `--heavy` for compatibility. The value must be positive and at most
 the machine's thread count. It has no effect on placement or admission.
@@ -2204,7 +2208,8 @@ graft's version, pid and command line. A
 - `wait_why` splits `wait_s` by what was waited for, in seconds: `queue`
   (behind other heavy tasks), `load`, `io`, `writeback`, `swap` (each over its limit;
   the time between two readings goes to what the first found), `quiet` (the
-  quiet mode of akit's busy), `settle` (the minimum interval between admissions), a
+  quiet mode of akit's busy), `settle` (waiting for the admission interval
+  or filling the runnable window), a
   measure graft does not know yet by its own name, `lock` (a task lock) and
   `host` (the heavy queue on `remote_heavy`'s host), `sudo` (a deploy's
   confirmation), `deploy` (another active deployment blocking install),

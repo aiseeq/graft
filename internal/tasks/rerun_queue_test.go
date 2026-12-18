@@ -72,7 +72,7 @@ tasks:
 		r := NewRunner(p.root, p.cfg, &log, &log)
 		r.Stats = stats.NewRecorder(&log)
 		r.Load = func() (userconfig.MachineLoad, error) {
-			return userconfig.MachineLoad{Threads: 2, Poll: time.Millisecond, Settle: time.Second}, nil
+			return userconfig.MachineLoad{Threads: 2, Poll: time.Millisecond, Settle: time.Second, Interval: time.Second}, nil
 		}
 		done := make(chan error, 1)
 		go func() {
@@ -173,7 +173,7 @@ printf '%s\n' '{"Action":"pass","Package":"projectA","Test":"TestX"}' '{"Action"
 		r := NewRunner(p.root, p.cfg, log, log)
 		r.Stats = stats.NewRecorder(log)
 		r.Load = func() (userconfig.MachineLoad, error) {
-			return userconfig.MachineLoad{Threads: 2, Poll: time.Millisecond, Settle: time.Second}, nil
+			return userconfig.MachineLoad{Threads: 2, Poll: time.Millisecond, Settle: time.Second, Interval: time.Second}, nil
 		}
 		return r
 	}
@@ -309,7 +309,7 @@ tasks:
 				r := NewRunner(p.root, p.cfg, &log, &log)
 				r.Stats = stats.NewRecorder(&log)
 				r.Load = func() (userconfig.MachineLoad, error) {
-					return userconfig.MachineLoad{Threads: 2, Poll: time.Millisecond, Settle: time.Second}, nil
+					return userconfig.MachineLoad{Threads: 2, Poll: time.Millisecond, Settle: time.Second, Interval: time.Second}, nil
 				}
 				err := errors.Join(r.Rerun(t.Context(), "e2e", "X"), r.Close())
 				if (err != nil) != (tc.report == "") {

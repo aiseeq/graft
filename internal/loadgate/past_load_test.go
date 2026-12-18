@@ -47,6 +47,7 @@ func TestPastLoadPriorityStartsBeforeOrdinaryWaiter(t *testing.T) {
 	setLoadavg(t, 12)
 	load := testLoad
 	load.Settle = 10 * time.Second
+	load.Interval = 5 * time.Second
 	path := filepath.Join(t.TempDir(), "load.lock")
 	seedCalmWindow(t, path, load.Settle, 1)
 	holder, err := lock.Acquire(context.Background(), path, time.Second, "current holder", io.Discard)
