@@ -316,7 +316,10 @@ func CheckHead(repo *gitx.Repo, d *config.Deploy, want string) error {
 
 // fingerprintReportInterval controls how often a long fingerprint wait is
 // reported. The confirmation itself waits until success, refusal or cancel.
-const fingerprintReportInterval = 10 * time.Minute
+const (
+	fingerprintReportInterval = 10 * time.Minute
+	fingerprintMaxAttempts    = 10
+)
 
 // While another sudo holds the reader, sudo without a terminal does not get to
 // ask it, and is run again after fingerprintBusyPause for as long as that
@@ -343,8 +346,7 @@ var fingerprintRefusals = []string{"Verification timed out", "Failed to match fi
 // and checks that non-interactive authentication does not silently succeed
 // before asking for confirmation. In a terminal it asks until the password is
 // given; Ctrl-C stops. Without a terminal it asks again while the fingerprint
-// reader refuses, waiting until confirmation, cancellation or a refusal that
-// cannot be retried ends the deploy, since nobody can type a password there.
+// reader refuses, up to fingerprintMaxAttempts; a busy reader is waited out.
 func ConfirmSudo(ctx context.Context, target string, log io.Writer) error {
 	return confirmSudo(ctx, "the deploy to "+target, "deploying to "+target, "graft deploy", log)
 }
@@ -471,6 +473,7 @@ func confirmFingerprint(ctx context.Context, subject, command string, limits fin
 		return fmt.Errorf("%s was not confirmed: without a terminal sudo takes only a fingerprint, and the fingerprint reader did not answer%s; run %s in a terminal to type the password", subject, reason, command)
 	}
 	var busySaid time.Time
+	refusals := 0
 	for n := 1; ; n++ {
 		ok, out, err := attempt(ctx)
 		if err := ctx.Err(); err != nil {
@@ -485,7 +488,11 @@ func confirmFingerprint(ctx context.Context, subject, command string, limits fin
 		reportWaiting()
 		if fingerprintRefused(out) {
 			busySaid = time.Time{}
-			fmt.Fprintf(log, "graft: fingerprint attempt %d refused, asking again (Ctrl-C to stop)\n", n)
+			refusals++
+			if refusals >= fingerprintMaxAttempts {
+				return fmt.Errorf("%s was not confirmed: the fingerprint reader refused %d requests; do not restart %s until the user responds, or the fingerprint requests will start again", subject, refusals, command)
+			}
+			fmt.Fprintf(log, "graft: fingerprint attempt %d refused, asking again (Ctrl-C to stop)\n", refusals)
 			continue
 		}
 		if !bytes.Contains(out, []byte(fingerprintNotAsked)) {

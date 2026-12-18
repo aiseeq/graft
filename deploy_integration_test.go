@@ -1733,6 +1733,37 @@ func TestDeployConfirmWithoutTerminalAsksTheReaderAgain(t *testing.T) {
 	}
 }
 
+func TestDeployFingerprintAttemptLimit(t *testing.T) {
+	for _, accept := range []bool{false, true} {
+		name := "refused"
+		if accept {
+			name = "accepted on tenth"
+		}
+		t.Run(name, func(t *testing.T) {
+			d := deployRepo(t)
+			d.mustGraft("deploy", "test")
+			script := `if [ "$n" -le 10 ]; then echo "Verification timed out"; exit 1; fi; exit 0`
+			if accept {
+				script = `if [ "$n" -lt 10 ]; then echo "Verification timed out"; exit 1; fi; exit 0`
+			}
+			calls := d.fakeSudoScript(t, script)
+			out, code := d.graft("", "deploy", "prod")
+			if (code == 0) != accept {
+				t.Errorf("exit %d, accepted = %v:\n%s", code, accept, out)
+			}
+			if got := strings.Count(readFile(t, calls), "-v -p "); got != 10 {
+				t.Errorf("reader requests = %d, want 10", got)
+			}
+			if got := d.stateExists("prod-run"); got != accept {
+				t.Errorf("deploy script ran = %v, want %v", got, accept)
+			}
+			if !accept && (!strings.Contains(out, "10") || !strings.Contains(out, "until the user")) {
+				t.Errorf("missing limit or instruction to wait for the user:\n%s", out)
+			}
+		})
+	}
+}
+
 func TestDeployConfirmWithoutTerminalAsksAgainForRefusalOnStderr(t *testing.T) {
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
