@@ -15,9 +15,9 @@ import (
 )
 
 // The pressure meter compares both instantaneous CPU measures with the
-// runnable limit. Use the mean for runnable and the hardware thread count
-// for overload. If CPU hid a disk or swap verdict, recover it from this
-// same reading, including the meter's unrounded IO counters.
+// runnable limit. Use the mean for runnable and la1Limit for LA1. If CPU hid
+// a disk or swap verdict, recover it from this same reading, including the
+// meter's unrounded IO counters.
 func (m *machine) applyCPU(v pressure.Verdict) pressure.Verdict {
 	m.rushPass = m.rushState.eligible()
 	m.runnable = 0
@@ -35,9 +35,8 @@ func (m *machine) applyCPU(v pressure.Verdict) pressure.Verdict {
 			v.Measure, v.Value, v.Limit = pressure.CPU, m.runnable, limit
 			return v
 		}
-		threads := float64(v.Load.Threads)
-		if threads > 0 && !slices.Contains(v.Skipped, pressure.ErrNoLoadAvg) && v.Load.Avg1 >= threads {
-			v.Measure, v.Value, v.Limit = pressure.CPU, v.Load.Avg1, threads
+		if la1, _ := la1Limit(m.limits, v.Load); la1 > 0 && !slices.Contains(v.Skipped, pressure.ErrNoLoadAvg) && v.Load.Avg1 >= la1 {
+			v.Measure, v.Value, v.Limit = pressure.CPU, v.Load.Avg1, la1
 			return v
 		}
 	}
@@ -49,9 +48,23 @@ func (m *machine) applyCPU(v pressure.Verdict) pressure.Verdict {
 	return v
 }
 
+// la1Limit is the LA1 stop and its source: the runnable limit of
+// pressure.yaml, not lowered by half mode, or the machine's thread count
+// when that limit is unset or higher. The ten-second runnable mean can fall
+// into the gaps between the bursts of a multi-process task; LA1 still holds
+// such a load.
+func la1Limit(l pressure.Limits, load pressure.Load) (float64, string) {
+	threads := float64(load.Threads)
+	if l.Runnable > 0 && (threads <= 0 || l.Runnable <= threads) {
+		return l.Runnable, "pressure.yaml runnable"
+	}
+	return threads, "machine threads"
+}
+
 func (m *machine) cpuWait(v pressure.Verdict) busyness {
 	key := "pressure:cpu:la1_over"
-	text := fmt.Sprintf("load average 1m %.2f is at or above %g (machine threads)", v.Value, v.Limit)
+	_, source := la1Limit(m.limits, v.Load)
+	text := fmt.Sprintf("load average 1m %.2f is at or above %g (%s)", v.Value, v.Limit, source)
 	if m.runnableKnown && m.runnable >= m.runnableLimit && m.runnableLimit > 0 {
 		key = "pressure:cpu:runnable_over"
 		text = fmt.Sprintf("runnable %g is at or above %g (pressure.yaml runnable)", m.runnable, v.Limit)

@@ -133,13 +133,97 @@ func TestMeasuredThreshold(t *testing.T) {
 		t.Fatalf("refusal updated last admission: %v", err)
 	}
 	setRunnable(15)
-	setLoadavg(t, 21)
+	setLoadavg(t, 15.99)
 	if b, err := m.measure(t.Context(), true, path); err != nil || b.why != "" {
-		t.Fatalf("LA1 below 22 threads: %+v, %v", b, err)
+		t.Fatalf("LA1 below limit 16: %+v, %v", b, err)
+	}
+	setLoadavg(t, 16)
+	if b, err := m.measure(t.Context(), true, path); err != nil || b.why != WhyLoad {
+		t.Fatalf("LA1 at limit 16: %+v, %v", b, err)
+	}
+}
+
+// A ten-second runnable mean below the pressure.yaml limit can miss the gaps
+// between bursts of a multi-process task. LA1 at or above that same limit
+// holds the task even while it is below the machine's 22 threads.
+func TestLA1StopsAtPressureLimit(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnableLimit(t, 12)
+	setRunnable(11)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	now := time.Unix(1_800_000_000, 0)
+	m := measuredMachine(t, &now, path)
+	setLoadavg(t, 21.53)
+	b, err := m.measure(t.Context(), true, path)
+	want := "load average 1m 21.53 is at or above 12 (pressure.yaml runnable)"
+	if err != nil || b.why != WhyLoad || b.key != "pressure:cpu:la1_over" || b.text != want {
+		t.Fatalf("runnable 11, LA1 21.53 under limit 12 and 22 threads: %+v, %v; want wait %q", b, err, want)
+	}
+	setLoadavg(t, 12)
+	if b, err := m.measure(t.Context(), true, path); err != nil || b.why != WhyLoad {
+		t.Fatalf("LA1 at limit 12: %+v, %v; want wait", b, err)
+	}
+	setLoadavg(t, 11.99)
+	if b, err := m.measure(t.Context(), true, path); err != nil || b.why != "" {
+		t.Fatalf("LA1 11.99 under limit 12: %+v, %v; want admission", b, err)
+	}
+}
+
+// Half mode halves the runnable limit only: the LA1 stop stays at the
+// pressure.yaml limit.
+func TestLA1StopInHalfMode(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnableLimit(t, 12)
+	dir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "half-until"), []byte(time.Now().Add(time.Hour).Format(time.RFC3339)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "load.lock")
+	now := time.Unix(1_800_000_000, 0)
+	m := measuredMachine(t, &now, path)
+	setRunnable(6)
+	setLoadavg(t, 0)
+	b, err := m.measure(t.Context(), true, path)
+	if err != nil || b.why != WhyLoad || b.key != "pressure:cpu:runnable_over:half" || m.runnableLimit != 6 {
+		t.Fatalf("runnable 6 at half limit 6: %+v, limit %v, %v; want runnable wait", b, m.runnableLimit, err)
+	}
+	setRunnable(5)
+	setLoadavg(t, 11.5)
+	if b, err := m.measure(t.Context(), true, path); err != nil || b.why != "" {
+		t.Fatalf("runnable 5, LA1 11.5 under limit 12 in half mode: %+v, %v; want admission", b, err)
+	}
+	setLoadavg(t, 12)
+	b, err = m.measure(t.Context(), true, path)
+	want := "load average 1m 12.00 is at or above 12 (pressure.yaml runnable)"
+	if err != nil || b.why != WhyLoad || b.text != want {
+		t.Fatalf("LA1 12 in half mode: %+v, %v; want wait %q", b, err, want)
+	}
+}
+
+// Without a runnable limit in pressure.yaml the LA1 stop stays at the
+// machine's thread count.
+func TestLA1StopsAtThreadsWithoutPressureLimit(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "akit", "pressure.yaml")
+	if err := os.WriteFile(path, []byte("max_io_full: 10\nmax_swap_kbs: 1024\nswap_window: 20ms\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setRunnable(11)
+	lock := filepath.Join(t.TempDir(), "load.lock")
+	now := time.Unix(1_800_000_000, 0)
+	m := measuredMachine(t, &now, lock)
+	setLoadavg(t, 21.99)
+	if b, err := m.measure(t.Context(), true, lock); err != nil || b.why != "" {
+		t.Fatalf("LA1 21.99 under 22 threads: %+v, %v; want admission", b, err)
 	}
 	setLoadavg(t, 22)
-	if b, err := m.measure(t.Context(), true, path); err != nil || b.why != WhyLoad {
-		t.Fatalf("LA1 at 22 threads: %+v, %v", b, err)
+	b, err := m.measure(t.Context(), true, lock)
+	want := "load average 1m 22.00 is at or above 22 (machine threads)"
+	if err != nil || b.why != WhyLoad || b.text != want {
+		t.Fatalf("LA1 at 22 threads: %+v, %v; want wait %q", b, err, want)
 	}
 }
 

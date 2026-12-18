@@ -431,6 +431,26 @@ func TestRushFirstOwnRunPasses(t *testing.T) {
 	releaseOutcome(t, out)
 }
 
+// TestRushPassesLA1AtPressureLimit: the LA1 stop at the pressure.yaml limit
+// holds an ordinary task but not a rush pass.
+func TestRushPassesLA1AtPressureLimit(t *testing.T) {
+	setRunnable := busyCPU(t)
+	setRunnable(1)
+	setLoadavg(t, 15)
+	r := fakeRush(t)
+	r.on()
+	path := filepath.Join(t.TempDir(), "load.lock")
+	out := receiveOutcome(t, startIn(t.Context(), r.dir, "own", path, "", "", io.Discard), 5*time.Second, "a rush task at LA1 15 over limit 11")
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	releaseOutcome(t, out)
+	recs := admissions(t)
+	if last := recs[len(recs)-1]; last.Verdict != "admitted" || last.Rush != "pass" {
+		t.Errorf("rush task at LA1 15 = %+v; want a rush pass", last)
+	}
+}
+
 // TestRushUnmeasuredAdmissionDoesNotHoldNextOwn: the next rush task does not
 // wait for the first CPU measure of the one admitted before it.
 func TestRushUnmeasuredAdmissionDoesNotHoldNextOwn(t *testing.T) {

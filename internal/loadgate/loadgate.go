@@ -1650,7 +1650,7 @@ var measures = map[string]struct{ why, setting string }{
 }
 
 // busy says why the machine cannot take a heavy task now, nothing when it
-// can: smoothed runnable at its limit, LA1 at the thread count, a disk
+// can: smoothed runnable at its limit, LA1 at la1Limit, a disk
 // freeze going on or the IO pressure of the last 5 seconds at
 // or above its limit, or the memory pressure above its limit while the
 // machine swaps. fresh measures the swapping, and without the disk state
