@@ -132,7 +132,7 @@ func TestTestDBServerOutsideTree(t *testing.T) {
 	server := `{"image":"postgres:16-alpine","container":"projecta-test","port":5433,"database":"projecta_test","user":"projecta","password":"` +
 		password + `","settings":["fsync=off"],"ready_timeout":60000000000}`
 	stdout, stderr, err := run(server)
-	if err != nil || stdout != "5433\n" {
+	if err != nil || stdout != "5433\n" || strings.Contains(stderr, "warning") {
 		t.Fatalf("graft testdb server = %q, %v, want the port\n%s", stdout, err, stderr)
 	}
 	calls := readFile(t, log)
@@ -144,8 +144,8 @@ func TestTestDBServerOutsideTree(t *testing.T) {
 		t.Errorf("the container's lock is not the user's: %v", err)
 	}
 	writeFile(t, created, `{"HostIp":"127.0.0.1","HostPort":"55999"}`)
-	if stdout, stderr, err := run(server); err != nil || stdout != "55999\n" {
-		t.Errorf("graft testdb server = %q, %v for a container created on 55999, want its port\n%s", stdout, err, stderr)
+	if stdout, stderr, err := run(server); err != nil || stdout != "55999\n" || !strings.Contains(stderr, "port 55999, the config asks for 127.0.0.1:5433") {
+		t.Errorf("graft testdb server = %q, %v for a container created on 55999, want its port and a warning\n%s", stdout, err, stderr)
 	}
 	writeFile(t, created, "")
 	if stdout, stderr, err := run(server); err == nil || stdout != "" || !strings.Contains(stderr, "projecta-test publishes no port on 127.0.0.1, test_db.port asks for 5433") {

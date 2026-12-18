@@ -716,7 +716,8 @@ then runs on the host as `graft exec --test-db -- <step>`, without a second
 admission there (`run` admitted it, as any step), with `GRAFT_TREE_ROOT` naming the work tree root, so that graft finds the tree's
 `.graft.yaml` in a copy without Git metadata, and `GRAFT_TESTDB_PORT` the
 port. That graft asks no docker: it reaches the server at `127.0.0.1:<port>`
-(the sandbox shares the host's network), creates the source database, runs
+(the sandbox shares the host's network; a port that does not answer in a
+minute fails the step), creates the source database, runs
 `test_db.migrate` from the tree, one graft at a time under a PostgreSQL
 advisory lock that every sandbox sees (graft waits for it, with a line every
 `lock.timeout`), and hands the step the DSN as a
@@ -735,8 +736,10 @@ the host that could not migrate the server or reach it once the step has
 started fails the task: with a `{status}` file a started step is not run
 again here. The container stays up after the task
 on the host as it does here; `db_cpu_s` and `db_mem_mb` are absent for a
-task whose steps ran there. graft on the host must be one that knows `graft
-testdb server` and `GRAFT_TESTDB_PORT`: install it there (`install.hosts`).
+task whose steps ran there. graft on the host must be no older than the
+graft that sends the step: an older one may not know the commands it gets
+(`graft testdb server`, `exec --test-db` without `--heavy`) or
+`GRAFT_TESTDB_PORT`. Install it there (`install.hosts`).
 
 A step's writes stay on the host. For an exec or a task without `remote:`,
 the wrapper lists files in the tree whose status changed since a stamp
@@ -2835,9 +2838,12 @@ tests against (a migrate tool that finds a version it has no file for
 refuses to run). graft creates the database on the first `up` of a set and
 marks it used on every `up`; the database of another set unused for 7 days
 is dropped, with the template and copies the testdb package made from it
-(`app_test_<hash>_template`, `app_test_<hash>_*`). `database` itself stays:
-it is the one the container starts with, and a DSN from the environment (a
-CI service container) may still name it.
+(`app_test_<hash>_template`, `app_test_<hash>_*`). A `database` whose name
+ends in `_source` is a set of its own: unused for 7 days, or never used by
+graft since the container created it, it is dropped with its
+`app_test_template` too, unless one of its copies is in use, and the next
+run that uses it creates it again. Under another name `database` itself
+stays. A DSN from the environment (a CI service container) may still name it.
 
 `socket: true` serves the database on a unix socket instead of a port. The
 container runs without a network (`docker run --network none`): a published

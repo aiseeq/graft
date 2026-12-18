@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -214,6 +215,23 @@ func TestHostTestDBAskedOncePerRun(t *testing.T) {
 				t.Errorf("remote_heavy.test_db ran %d times, want once\n%s", strings.Count(asks, "\n"), stderr.String())
 			}
 		})
+	}
+}
+
+// TestHostTestDBPortWithChildLeftBehind: a remote_heavy.test_db command that
+// printed the port and exited has answered, though a child of it still holds
+// its output, as an ssh kept for later connections does.
+func TestHostTestDBPortWithChildLeftBehind(t *testing.T) {
+	childDone := filepath.Join(t.TempDir(), "child-done")
+	var log bytes.Buffer
+	r := NewRunner(t.TempDir(), testDBConfig(), &log, &log)
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", TestDB: []string{"sh", "-c", "{ sleep 10; : > '" + childDone + "'; } 2>/dev/null & echo " + hostPort}}
+	port, down := r.bringHostTestDB(t.Context())
+	if strconv.Itoa(port) != hostPort || down != "" {
+		t.Errorf("port %d, down %q, want port %s\n%s", port, down, hostPort, log.String())
+	}
+	if _, err := os.Stat(childDone); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the run waited for the command's child: %v", err)
 	}
 }
 

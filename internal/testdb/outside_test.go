@@ -1,7 +1,9 @@
 package testdb
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -48,5 +50,25 @@ func TestReadServer(t *testing.T) {
 		if got, err := ReadServer(strings.NewReader(input)); err == nil {
 			t.Errorf("%s: %+v, want an error", name, got)
 		}
+	}
+}
+
+// TestHoldGivesUpOnASilentPort: a port that takes connections and says
+// nothing is a server that does not answer once ready_timeout is over.
+func TestHoldGivesUpOnASilentPort(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	limit := holdConnectLimit
+	t.Cleanup(func() { holdConnectLimit = limit })
+	holdConnectLimit = 200 * time.Millisecond
+	cfg := &config.TestDB{Container: "projecta-test", Port: ln.Addr().(*net.TCPAddr).Port, Database: "projecta_test", User: "projecta"}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err = (&DB{Cfg: cfg, Outside: true}).Hold(ctx, time.Minute)
+	if err == nil || !strings.Contains(err.Error(), "projecta-test does not answer on "+cfg.Where()) || !strings.Contains(err.Error(), "no answer in 200ms") {
+		t.Errorf("Hold on a silent port: %v, want the server, where it is and how long it was asked", err)
 	}
 }

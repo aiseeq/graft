@@ -8,9 +8,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/lock"
@@ -112,6 +115,76 @@ func TestServerBroughtUpOutside(t *testing.T) {
 	_, err = (&DB{Cfg: &gone, Log: &log, Source: gone.Database, Outside: true}).Hold(ctx, time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "does not answer") || !strings.Contains(err.Error(), "where remote_heavy.test_db brought it up") {
 		t.Errorf("Hold with no server: %v", err)
+	}
+}
+
+// TestEachStepOutsideWithDroppedDatabase: two steps of a migration set in a
+// row on a fresh server whose configured database ends in _source: the first
+// drops that database, unused, and the second still finds the server.
+func TestEachStepOutsideWithDroppedDatabase(t *testing.T) {
+	dsn := os.Getenv("GRAFT_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
+	}
+	cfg := socketConfig(t, dsn)
+	admin, err := pgx.Connect(t.Context(), cfg.DSN("postgres"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stem := "steps" + strconv.Itoa(os.Getpid()) + "_test"
+	cfg.Database = stem + config.SourceSuffix
+	source := stem + "_aaaaaaaa" + config.SourceSuffix
+	t.Cleanup(func() {
+		for _, name := range []string{cfg.Database, source} {
+			if _, err := admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
+				t.Error(err)
+			}
+		}
+		_ = admin.Close(context.Background())
+	})
+	// As the image's entrypoint creates POSTGRES_DB: without graft's mark.
+	if _, err := admin.Exec(t.Context(), "CREATE DATABASE "+cfg.Database); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	for step := 1; step <= 2; step++ {
+		db := &DB{Cfg: cfg, Log: &log, Source: source, Outside: true}
+		release, err := db.Hold(t.Context(), time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(db.Up(t.Context(), nil), release()); err != nil {
+			t.Fatalf("step %d: %v\n%s", step, err, log.String())
+		}
+	}
+	if !strings.Contains(log.String(), "dropping "+cfg.Database+":") {
+		t.Errorf("the configured database was not dropped, the second step proves nothing:\n%s", log.String())
+	}
+}
+
+// TestHoldLockTimeoutBounds: an interval under a millisecond does not turn
+// the server's timeout off, and one past its largest is cut to it.
+func TestHoldLockTimeoutBounds(t *testing.T) {
+	dsn := os.Getenv("GRAFT_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
+	}
+	db := &DB{Cfg: socketConfig(t, dsn), Log: &bytes.Buffer{}, Outside: true}
+	for interval, want := range map[time.Duration]string{
+		0: "1ms", 500 * time.Microsecond: "1ms", 1500 * time.Millisecond: "1500ms", 600 * time.Hour: "2147483647ms",
+	} {
+		conn, err := pgx.Connect(t.Context(), db.Cfg.DSN("postgres"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.waitHoldLock(t.Context(), conn, interval); err != nil {
+			t.Errorf("interval %s: %v", interval, err)
+		} else if rows, err := query(t.Context(), conn, "SHOW lock_timeout"); err != nil || rows[0][0] != want {
+			t.Errorf("interval %s: lock_timeout %v (%v), want %s", interval, rows, err, want)
+		}
+		if err := conn.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

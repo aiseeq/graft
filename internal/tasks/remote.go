@@ -898,7 +898,9 @@ var hostTestDBPull = 5 * time.Minute
 // bringHostTestDB runs remote_heavy.test_db for at most ready_timeout, which
 // a server here is expected to be ready in, and hostTestDBPull: a command
 // that hangs, as an ssh whose host went away does, is stopped and the task
-// stays here. What it started on the host may go on there.
+// stays here. What it started on the host may go on there. A child the
+// command left with its output open does not hold the run either: the port
+// printed before the command exited counts.
 func (r *Runner) bringHostTestDB(ctx context.Context) (int, string) {
 	command := r.remoteHeavy.TestDB
 	limit := r.Config.TestDB.ReadyTimeout + hostTestDBPull
@@ -913,9 +915,11 @@ func (r *Runner) bringHostTestDB(ctx context.Context) (int, string) {
 		return 0, fmt.Sprintf("%s: %v", strings.Join(command, " "), err)
 	}
 	cmd.Dir = r.Root
+	cmd.WaitDelay = time.Second
 	var out, stderr bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(spec), &out, io.MultiWriter(r.Stderr, &stderr)
-	if err := cmd.Run(); err != nil {
+	// ErrWaitDelay: the command exited 0 and only its output stayed open.
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		if limitCtx.Err() != nil && ctx.Err() == nil {
 			return 0, fmt.Sprintf("%s did not finish in %s", strings.Join(command, " "), limit)
 		}

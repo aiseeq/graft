@@ -10,10 +10,11 @@ import (
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
-// connect opens a connection to the configured database, the one the
-// server is created with.
+// connect opens a connection to postgres, the database initdb creates:
+// cleaning may drop the configured one (prepareSource), and what is asked
+// here, settings and locks, is the server's, the same in every database.
 func (d *DB) connect(ctx context.Context) (*pgx.Conn, error) {
-	conn, err := pgx.Connect(ctx, d.Cfg.DSN(d.Cfg.Database))
+	conn, err := pgx.Connect(ctx, d.Cfg.DSN("postgres"))
 	if err != nil {
 		return nil, fmt.Errorf("connecting to %s on %s: %w", d.Cfg.Container, d.Cfg.Where(), err)
 	}

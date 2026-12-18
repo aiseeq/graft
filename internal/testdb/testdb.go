@@ -169,10 +169,11 @@ func (d *DB) socketBind() string {
 }
 
 // networkMatches tells whether the container listens where the config
-// asks: a published port, or no network and the socket directory.
+// asks: the published port, which docker names while it runs, or no network
+// and the socket directory.
 func (d *DB) networkMatches(s State) bool {
 	if !d.Cfg.Socket {
-		return s.Network != "none"
+		return s.Network != "none" && (!s.Running || s.Port == d.Cfg.Port)
 	}
 	return s.Network == "none" && slices.Contains(s.Binds, d.socketBind())
 }
@@ -214,6 +215,9 @@ func (d *DB) Drift(s State) string {
 	}
 	if !d.networkMatches(s) {
 		have := "network " + cmp.Or(s.Network, "default")
+		if s.Running && s.Port != 0 {
+			have += ", port " + strconv.Itoa(s.Port)
+		}
 		if len(s.Binds) > 0 {
 			have += ", binds " + strings.Join(s.Binds, " ")
 		}
