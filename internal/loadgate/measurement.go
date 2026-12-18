@@ -81,7 +81,9 @@ func writeStamp(path string, stamp bootStamp) error {
 }
 
 // Only a queue head holding load.lock repairs an unreadable timestamp.
-// Placement probes see the same conservative wait without changing the file.
+// A placement probe never writes. A valid stamp from another boot means
+// there has been no local admission this boot, even if every probe so far
+// has sent the task elsewhere.
 func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	data, err := os.ReadFile(path + ".last")
 	if errors.Is(err, os.ErrNotExist) {
@@ -95,7 +97,11 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 		return b, err
 	}
 	var last bootStamp
-	if json.Unmarshal(data, &last) != nil || last.BootID != now.BootID || last.At <= 0 || last.At > now.At {
+	valid := json.Unmarshal(data, &last) == nil && last.BootID != "" && last.At > 0
+	if m.seat == nil && valid && last.BootID != now.BootID {
+		return b, nil
+	}
+	if !valid || last.BootID != now.BootID || last.At > now.At {
 		last = now
 		if m.seat != nil && m.seat.loadLock != nil {
 			if err := writeStamp(path, last); err != nil {

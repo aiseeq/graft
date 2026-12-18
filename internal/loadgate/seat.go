@@ -249,32 +249,25 @@ func (s *seat) awaitSettleTurn(ctx context.Context, r *resumed) error {
 
 // admitHere is the admission's boundary: with the locks held, it checks
 // under each queue's guard, the settle queue's taken first and kept, that the
-// seat's tickets head their queues, and leaves both queues in that one
-// decision. False, with the tickets kept, means a priority ticket joined
-// ahead: it goes first. A ticket that joins after this decision finds the
-// admission time when it takes the lock, and a settle ticket the settling
-// period it waits for.
-func (s *seat) admitHere(ctx context.Context) (bool, error) {
+// seat's tickets head their queues and the measurement is still fresh.
+// If either check fails, both tickets stay in place for the next reading.
+// A ticket that joins after this decision finds the admission time when
+// it takes the lock, and a settle ticket the settling period it waits for.
+func (s *seat) admitHere(ctx context.Context, fresh func() (bool, error)) (bool, error) {
 	if s.loadTicket == nil {
 		return false, errors.New("the admission has no ticket in the load queue")
 	}
-	if s.settleTicket == nil {
-		left, err := s.loadTicket.LeaveIfHead(ctx)
-		if err != nil || !left {
-			return false, err
+	leaveLoad := func() (bool, error) {
+		left, err := s.loadTicket.LeaveIfHeadAnd(ctx, fresh)
+		if left {
+			s.loadTicket = nil
 		}
-		s.loadTicket = nil
-		return true, nil
+		return left, err
 	}
-	loadLeft := false
-	left, err := s.settleTicket.LeaveIfHeadAnd(ctx, func() (bool, error) {
-		ok, err := s.loadTicket.LeaveIfHead(ctx)
-		loadLeft = ok
-		return ok, err
-	})
-	if loadLeft {
-		s.loadTicket = nil
+	if s.settleTicket == nil {
+		return leaveLoad()
 	}
+	left, err := s.settleTicket.LeaveIfHeadAnd(ctx, leaveLoad)
 	if err != nil || !left {
 		return false, err
 	}

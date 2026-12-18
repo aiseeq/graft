@@ -178,20 +178,23 @@ using measurements from `github.com/aiseeq/akit/pressure`. The mean number
 of runnable tasks must be below `runnable` in `pressure.yaml` (the machine's
 thread count by default, halved in half mode). The 1-minute load average must
 be below the machine's thread count. Equality blocks in both checks.
-The queue head reads `procs_running` in `/proc/stat` once a second, subtracting
-the reader each time. It averages the readings over a sliding `load.settle`
-window (10 seconds by default). Sampling continues between pressure checks
-and across polls while the queue waits. Each second has equal weight even
-if pressure checks run more often. The count covers the whole machine,
+The queue head reads `procs_running` in `/proc/stat`, subtracting the reader
+each time. It averages the readings over a sliding `load.settle` window
+(10 seconds by default). It samples once a second, or more often for windows
+shorter than three seconds. Sampling continues between pressure checks and
+across polls while the queue waits. The count covers the whole machine,
 including processes in containers outside the command's process tree.
 
 Heads share observations in `load.lock.runnable` in the user cache. The
 next head can use a full window immediately, including after a cancellation.
 If the window is incomplete it waits for the remaining coverage. With no
 observations, or a gap of more than 1.5 seconds between samples, it collects
-a fresh window before admission. Faster polls contribute to the mean of
-their second. A placement probe may use a short initial sample to choose
-where to queue. Only the head can admit a task.
+a fresh window before admission. Each sampling interval carries equal
+weight even if pressure checks run more often. Just before leaving the
+queue, the head checks the age of the last sample under the queue guard.
+If it is over 1.5 seconds old, the head keeps its tickets and checks all
+pressure measures again. A placement probe may use a short initial sample
+to choose where to queue. Only the head can admit a task.
 
 The machine must also be free of disk freezes, with
 the IO pressure of the last 5 seconds below `max_io_full`, no write-out
@@ -227,7 +230,9 @@ and samples use `CLOCK_BOOTTIME` and the kernel boot ID, so changing the wall
 clock cannot shorten the interval. Other systems use the wall clock. The
 head replaces a malformed timestamp, a timestamp from a previous boot or
 an old-format timestamp with the current time under the lock. The queue
-then waits one interval, collecting samples during that wait.
+then waits one interval, collecting samples during that wait. A read-only
+placement probe for `when: busy` ignores a valid timestamp from another
+boot, so it can choose the local queue after a reboot.
 
 The minimum interval is `load.settle` (10 seconds by default), even when
 the previous command has already finished. The first task needs a full

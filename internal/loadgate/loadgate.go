@@ -931,12 +931,11 @@ func (m *machine) pauseInQueue(ctx context.Context, b busyness, p *Priority, mar
 	return m.resumeSeat(ctx, p, mark, why)
 }
 
-// yieldToPriority is the admission boundary of a task with a seat on a calm
-// reading: true when a ticket joined ahead of it, a priority one or one
-// that came back to its place, which then took the locks and went first, and
-// this task took them back to read again. A priority task waits for a queue
-// guard here, with the locks held, no longer than guardWait: past it, it
-// gives the locks up keeping its tickets, and takes them back to read again.
+// yieldToPriority returns true to measure again if another ticket went
+// first or the reading expired before we could leave the queues.
+// A priority task holds the locks for at most guardWait while waiting
+// for a queue guard. After that it gives up the locks, keeps its tickets
+// and takes the locks back to read again.
 func (m *machine) yieldToPriority(ctx context.Context, p *Priority, mark *time.Time) (bool, error) {
 	if m.seat == nil {
 		return false, nil
@@ -945,7 +944,20 @@ func (m *machine) yieldToPriority(ctx context.Context, p *Priority, mark *time.T
 	if p != nil {
 		admitCtx, cancel = context.WithTimeout(ctx, guardWait)
 	}
-	admitted, err := m.seat.admitHere(admitCtx)
+	// Writing the window and waiting for either guard may take seconds.
+	// Check under the last guard, immediately before removing any ticket.
+	stale := false
+	admitted, err := m.seat.admitHere(admitCtx, func() (bool, error) {
+		if len(m.window.Samples) == 0 {
+			return true, nil
+		}
+		now, err := m.bootNow()
+		if err != nil {
+			return false, err
+		}
+		stale = !m.window.current(now)
+		return !stale, nil
+	})
 	cancel()
 	guardHeld := p != nil && boundedWaitEnded(ctx, err)
 	if guardHeld {
@@ -955,7 +967,9 @@ func (m *machine) yieldToPriority(ctx context.Context, p *Priority, mark *time.T
 	if err != nil || admitted {
 		return false, err
 	}
-	if !guardHeld {
+	if stale {
+		m.lastWaitText = "machine measurements expired before admission"
+	} else if !guardHeld {
 		fmt.Fprintf(m.log, "graft: %s: a task queued ahead of this one, letting it start first\n", m.name)
 	}
 	if err := m.seat.yield(); err != nil {

@@ -112,9 +112,9 @@ func (m *machine) capture(ctx context.Context, initial bool) (err error) {
 	if err != nil {
 		return err
 	}
-	// A subsecond window can expire inside the normal scheduling tolerance.
+	// A short window can expire inside the normal scheduling tolerance.
 	// Refill it when no observation from the last poll is still usable.
-	if initial && m.l.Settle < time.Second && now.At-w.Updated >= m.l.Settle {
+	if initial && now.At-w.Updated >= m.l.Settle {
 		w = runnableWindow{}
 	}
 	w.add(now, n, m.l.Settle)
@@ -214,7 +214,9 @@ func (m *machine) pauseAndSample(ctx context.Context, d time.Duration) error {
 	if err != nil {
 		return err
 	}
-	next := max(0, time.Second-(now.At-m.window.Updated))
+	// Keep multiple readings even when the whole window is one second.
+	step := min(time.Second, m.l.Settle/3)
+	next := max(0, step-(now.At-m.window.Updated))
 	for next < d {
 		if next > 0 {
 			if err := m.pause(ctx, next); err != nil {
@@ -225,7 +227,7 @@ func (m *machine) pauseAndSample(ctx context.Context, d time.Duration) error {
 			return err
 		}
 		d -= next
-		next = time.Second
+		next = step
 	}
 	return m.pause(ctx, d)
 }
