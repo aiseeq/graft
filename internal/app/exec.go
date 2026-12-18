@@ -190,11 +190,11 @@ func hostTreeRoot(dir string) string {
 	if root == "" || os.Getenv(tasks.HeavyOriginEnv) != "host" {
 		return ""
 	}
-	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(dir))
-	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+	root = filepath.Clean(root)
+	if dir = filepath.Clean(dir); dir != root && !strings.HasPrefix(dir, root+"/") {
 		return ""
 	}
-	return filepath.Clean(root)
+	return root
 }
 
 func (a *App) configureExecRunner(r *tasks.Runner, root string, cfg *config.Config, opts ExecOptions) error {

@@ -151,7 +151,7 @@ func TestTestDBTaskStaysWhenHostCannot(t *testing.T) {
 		"run without the root":   {hostTestDB: true, noRoot: true, why: "the task uses the test database, and remote_heavy.run names no {root} to carry its .graft.yaml to the host"},
 		"socket":                 {hostTestDB: true, socket: true, why: "the task uses the test database on a unix socket (test_db.socket), which a step on the host does not reach"},
 		"server not brought up":  {hostTestDB: true, fail: hostFails, why: "hostA did not bring the test database up (docker: cannot connect to the docker daemon)"},
-		"no port printed":        {hostTestDB: true, fail: hostNoPort, why: "hostA did not bring the test database up (sh SSH hostA graft testdb server printed no port: \"started\")"},
+		"no port printed":        {hostTestDB: true, fail: hostNoPort, why: "hostA did not bring the test database up (sh SSH hostA graft testdb server printed no port: strconv.Atoi: parsing \"started\": invalid syntax)"},
 		"server command hangs":   {hostTestDB: true, fail: hostHangs, why: "hostA did not bring the test database up (sh SSH hostA graft testdb server did not finish in 300ms)"},
 	} {
 		t.Run(name, func(t *testing.T) {

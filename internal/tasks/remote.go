@@ -929,8 +929,11 @@ func (r *Runner) bringHostTestDB(ctx context.Context) (int, string) {
 		return 0, fmt.Sprintf("%s: %v", strings.Join(command, " "), err)
 	}
 	port, err := strconv.Atoi(lastLine(out.String()))
-	if err != nil || port < 1 || port > 65535 {
-		return 0, fmt.Sprintf("%s printed no port: %q", strings.Join(command, " "), lastLine(out.String()))
+	if err != nil {
+		return 0, fmt.Sprintf("%s printed no port: %v", strings.Join(command, " "), err)
+	}
+	if port < 1 || port > 65535 {
+		return 0, fmt.Sprintf("%s printed no port: %d", strings.Join(command, " "), port)
 	}
 	return port, ""
 }

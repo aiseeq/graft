@@ -57,17 +57,7 @@ func TestServerBroughtUpOutside(t *testing.T) {
 	source := sandboxTestSource(t, cfg)
 	db := &DB{Cfg: cfg, Log: &log, Source: source, Outside: true}
 	ctx := t.Context()
-	t.Cleanup(func() {
-		conn, err := db.connect(context.Background())
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer conn.Close(context.Background())
-		if _, err := query(context.Background(), conn, "DROP DATABASE IF EXISTS "+source+" WITH (FORCE)"); err != nil {
-			t.Error(err)
-		}
-	})
+	dropSourceAfter(t, db)
 	release, err := db.Hold(ctx, time.Minute)
 	if err != nil {
 		t.Fatal(err)
