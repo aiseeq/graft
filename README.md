@@ -4839,7 +4839,7 @@ past the CPU load limit has `rush`, `rush_project` and `rush_ticket` in
 graft builds, tests and commits itself through its own `.graft.yaml`:
 
 ```sh
-go run . smoke     # the gate: gofmt check, vet, glint, the tests but the docker container ones
+go run . smoke     # the gate's task: gofmt check, glint, the tests but the docker container ones; go vet is the gate's own step (go run . vet alone)
 go run . all       # the gate (go vet, go fix, smoke) + race, the docker tests included
 go run . install   # ~/bin/graft, after the pilot's gate (see Install)
 go run . commit -m "..."
