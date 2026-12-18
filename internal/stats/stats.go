@@ -561,6 +561,21 @@ func (r *Recorder) warnLocked(err error) {
 // when it has reached maxSize. The line goes out in a single write to a file
 // opened with O_APPEND, so lines of concurrent grafts never interleave.
 func Append(path string, v any, maxSize int64) error {
+	if rec, ok := v.(Record); ok && hostMemoryRelevant(rec) {
+		lock, err := hostMemoryLock(path)
+		if err != nil {
+			return err
+		}
+		defer lock.Unlock()
+		// Persist the memory first, so a crash after the journal append cannot
+		// leave an initialized index missing the new rule.
+		indexErr := appendHostMemory(path, rec)
+		return errors.Join(indexErr, appendLine(path, v, maxSize))
+	}
+	return appendLine(path, v, maxSize)
+}
+
+func appendLine(path string, v any, maxSize int64) error {
 	line, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("encoding the stats line: %w", err)

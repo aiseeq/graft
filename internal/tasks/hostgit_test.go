@@ -186,6 +186,61 @@ func TestExecHeavyHostGitMemorySelectsRunGit(t *testing.T) {
 	}
 }
 
+func appendForeignHostMemoryStats(t *testing.T) {
+	t.Helper()
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := []byte("{\"kind\":\"other\",\"padding\":\"" + strings.Repeat("x", 1024) + "\"}\n")
+	for n := 0; n < (8<<20)/len(line)+1; n++ {
+		if _, err := f.Write(line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExecHeavyHostGitMemoryBeyondTail(t *testing.T) {
+	p := newPCFirst(t)
+	markers := setPCFirstRunGit(t, p)
+	step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "sh -c echo clean"}
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	seedPrices(t, p.root, []stats.Record{{
+		Kind: stats.KindStep, Task: ExecTask, Step: step.Source, Project: p.root,
+		Here: WhyHostGit + "status", HostGitRule: hostGitRule,
+		HostWroteKey: r.hostWroteMemoryKey(step, ""), Time: time.Now(),
+	}})
+	appendForeignHostMemoryStats(t)
+	var stderr bytes.Buffer
+	r = p.runner(&config.Config{}, io.Discard, &stderr)
+	if err := r.Exec(context.Background(), p.root, step.Argv, true, false); err != nil {
+		t.Fatalf("exec: %v\n%s", err, stderr.String())
+	}
+	if got := strings.TrimSpace(readTestFile(t, markers)); got != "run_git" {
+		t.Fatalf("commands=%q, want run_git; stderr=%s", got, stderr.String())
+	}
+}
+
+func TestHostWroteMemoryBeyondTail(t *testing.T) {
+	p := newPCFirst(t)
+	step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "sh -c echo clean"}
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	want := WhyHostWrote + "output.txt"
+	seedPrices(t, p.root, []stats.Record{{Kind: stats.KindStep, Task: ExecTask, Step: step.Source,
+		Project: p.root, Here: want, HostWroteKey: r.hostWroteMemoryKey(step, ""), Time: time.Now()}})
+	appendForeignHostMemoryStats(t)
+	if got := r.hostWroteBefore(step, nil); got != want {
+		t.Fatalf("host write memory=%q, want %q", got, want)
+	}
+}
+
 func TestExecHeavyHostGitMemoryIsSharedByRepositoryWorktrees(t *testing.T) {
 	p := newPCFirst(t)
 	seedGitHEAD(t, p.root)

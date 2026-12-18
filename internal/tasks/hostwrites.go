@@ -721,7 +721,14 @@ func (r *Runner) loadHostWroteMemory() {
 	path, err := stats.Path()
 	if err == nil {
 		var records []stats.Record
-		records, _, err = stats.LoadTailMatching(path, gateStatsTailBytes, "")
+		records, err = stats.LoadHostMemory(path)
+		// Preserve the bounded journal fallback even if the index is damaged or
+		// unavailable, and still report the index error to the caller.
+		tail, _, tailErr := stats.LoadTailMatching(path, gateStatsTailBytes, "")
+		records = append(records, tail...)
+		if err == nil {
+			err = tailErr
+		}
 		// Only a run here has a here reason; new records carry the key of the
 		// unfilled source, and older records fall back to their recorded text.
 		for i := range records {
