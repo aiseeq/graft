@@ -564,6 +564,11 @@ func releaseTag(repo *gitx.Repo, cfg *config.Config, opts ReleaseOptions) (strin
 		return "", err
 	}
 	if !exists {
+		// Before any push, raise or tag: a major the module path does not
+		// carry is a version Go refuses.
+		if err := requireModuleMajor(repo, cfg.Version.TagPrefix, next); err != nil {
+			return "", err
+		}
 		return tag, nil
 	}
 	if cfg.Version.Mode == config.ModeFile {
@@ -923,6 +928,15 @@ func (a *App) releaseFileCommitLocked(ctx context.Context, repo *gitx.Repo, cfg 
 	}
 	if config.BranchMatches(cfg.Version.Build, branch) {
 		return fmt.Errorf("cannot release on %s: version.build_branches count builds in the fourth part there; release on the trunk", branch)
+	}
+	// A major the module path does not carry is refused before the raise
+	// commits anything. The raise changes neither the version file nor the
+	// module line, so the plan below comes to the same version; a plan that
+	// fails here fails there with its own error.
+	if early, err := planBump(repo, cfg, opts.Level, branch); err == nil && early.next != nil {
+		if err := requireModuleMajor(repo, cfg.Version.TagPrefix, *early.next); err != nil {
+			return err
+		}
 	}
 	remotes, err := a.raiseOverPublishedHead(ctx, repo, cfg)
 	if err != nil {

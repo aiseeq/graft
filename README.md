@@ -4121,6 +4121,19 @@ deploy:
   to a different object without force.
 - **none**: no version at all.
 
+`graft release` keeps to Go's major version rule for a Go module: a version
+v2 or later is taken only from a module path ending in `/vN` (`.vN` for
+`gopkg.in`), a v0 or v1 version only from a path without it. The module is the
+`go.mod` at HEAD that Go reads the tag from: the root one for the tag prefix
+`v`, `dir/go.mod` for `dir/v`. When the release version does not match the
+module line (`module example.com/proj` and v2.0.0, or v2.0.1 after a v2.0.0
+tag was already pushed), release refuses before the raise, the release commit
+and the tag, in both modes and with `--version`, and names the version, the
+current path and the one it needs (`example.com/proj/v2`): change the module
+line and the imports of the module's packages to that path, commit, then
+release again. Without a `go.mod` there, with another tag prefix or a
+four-part version, nothing is checked.
+
 `graft release` only tags a HEAD that every push remote already has. On a
 branch, it first pushes that branch to the remotes whose branch lacks HEAD
 (a branch fast-forwarded to pushed work), asking the remote when the clone has
