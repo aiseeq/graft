@@ -875,8 +875,9 @@ parsed, is not a regular file or sits in a linked directory, when
 `tickets_dir` is relative or not a directory, or when either path overlaps the
 work tree or holds the home directory. A bare `glint check` also stays here
 for inputs the host copy lacks: an explicit `GOWORK` or one from `GOENV`, a
-`go.work` module outside the tree or behind a link, a linked
-`.git/info/exclude`, and a Markdown link leading outside the copy. A task with a `glint check` step, `remote: true` too, stays here and
+`go.work` module outside the tree or behind a link (not under `GOWORK=off`,
+from the environment or `GOENV`, when go.work is not read), a linked Git excludes file
+(`.git/info/exclude`, or the common Git directory's in a linked worktree), and a Markdown link leading outside the copy. A task with a `glint check` step, `remote: true` too, stays here and
 says why when a path of `worktree.link` is a link that does not stay inside
 the work tree, absolute or leading out of it: the packages it points to are
 not on the host. glint started from a shell or a nested graft is not seen, so

@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"golang.org/x/mod/modfile"
 )
 
@@ -38,6 +40,9 @@ func (r *Runner) glintExternalInputs(t *config.Task) string {
 		return why
 	}
 	work := env("GOWORK")
+	// With GOWORK=off neither Go nor glint loads go.work, so its modules
+	// are no input.
+	workOff := work == "off"
 	if work != "" && work != "auto" && work != "off" {
 		return "glint uses an explicit GOWORK"
 	}
@@ -53,7 +58,14 @@ func (r *Runner) glintExternalInputs(t *config.Task) string {
 			}
 			for line := range strings.Lines(string(data)) {
 				key, value, ok := strings.Cut(line, "=")
-				if ok && strings.TrimSpace(key) == "GOWORK" && strings.TrimSpace(value) != "" && strings.TrimSpace(value) != "auto" && strings.TrimSpace(value) != "off" {
+				if !ok || strings.TrimSpace(key) != "GOWORK" {
+					continue
+				}
+				switch strings.TrimSpace(value) {
+				case "", "auto":
+				case "off":
+					workOff = true
+				default:
 					return "GOENV selects an external GOWORK"
 				}
 			}
@@ -64,34 +76,52 @@ func (r *Runner) glintExternalInputs(t *config.Task) string {
 		return "cannot inspect glint inputs: " + err.Error() //nolint:fallback-return // An unknown input must keep the check here.
 	}
 	defer root.Close()
-	if info, err := root.Lstat(".git/info/exclude"); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	info, err := root.Lstat(".git/info/exclude")
+	if errors.Is(err, syscall.ENOTDIR) {
+		// A linked worktree: .git is a file, and the excludes live in the
+		// common Git directory.
+		// --git-path with --path-format=absolute resolves the link itself,
+		// so the common directory is asked for and joined here.
+		var dir string
+		if dir, err = gitx.InOther(r.Root, nil, "rev-parse", "--git-common-dir"); err == nil {
+			dir = strings.TrimSpace(dir)
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(r.Root, dir)
+			}
+			info, err = os.Lstat(filepath.Join(dir, "info", "exclude"))
+		}
+	}
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return "Git excludes are a link"
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "cannot inspect Git excludes"
 	}
-	if data, err := root.ReadFile("go.work"); err == nil {
-		work, err := modfile.ParseWork("go.work", data, nil)
-		if err != nil {
-			return "cannot inspect Go workspace: " + err.Error() //nolint:fallback-return // An unparseable workspace must keep the check here.
-		}
-		for _, use := range work.Use {
-			if !filepath.IsLocal(use.Path) && use.Path != "." {
-				return "Go workspace uses a module outside the host copy"
+	// go.work is not read under GOWORK=off.
+	if !workOff {
+		if data, err := root.ReadFile("go.work"); err == nil {
+			work, err := modfile.ParseWork("go.work", data, nil)
+			if err != nil {
+				return "cannot inspect Go workspace: " + err.Error() //nolint:fallback-return // An unparseable workspace must keep the check here.
 			}
-			path := filepath.Clean(use.Path)
-			for path != "." {
-				info, err := root.Lstat(path)
-				if err != nil {
-					return "cannot inspect Go workspace module: " + err.Error() //nolint:fallback-return // An unknown module must keep the check here.
+			for _, use := range work.Use {
+				if !filepath.IsLocal(use.Path) && use.Path != "." {
+					return "Go workspace uses a module outside the host copy"
 				}
-				if info.Mode()&os.ModeSymlink != 0 {
-					return "Go workspace uses a linked module"
+				path := filepath.Clean(use.Path)
+				for path != "." {
+					info, err := root.Lstat(path)
+					if err != nil {
+						return "cannot inspect Go workspace module: " + err.Error() //nolint:fallback-return // An unknown module must keep the check here.
+					}
+					if info.Mode()&os.ModeSymlink != 0 {
+						return "Go workspace uses a linked module"
+					}
+					path = filepath.Dir(path)
 				}
-				path = filepath.Dir(path)
 			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "cannot inspect Go workspace"
 		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "cannot inspect Go workspace"
 	}
 	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {

@@ -13,7 +13,7 @@ import (
 )
 
 func TestGlintExternalInputs(t *testing.T) {
-	for _, name := range []string{"user_config", "host_config", "host_goenv", "host_goenv_off", "workspace_link", "goenv", "git_link", "markdown", "markdown_encoded", "markdown_balanced", "markdown_git_link", "clean"} {
+	for _, name := range []string{"user_config", "host_config", "host_goenv", "host_goenv_off", "workspace_link", "goenv", "git_link", "markdown", "markdown_encoded", "markdown_balanced", "markdown_git_link", "gowork_off", "goenv_gowork_off", "worktree", "worktree_git_link", "clean"} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)
 			root := filepath.Join(t.TempDir(), "projectA")
@@ -77,6 +77,41 @@ func TestGlintExternalInputs(t *testing.T) {
 				file("../projectA-lib/lib.go", "package lib\nconst A=1\n")
 				file("go.mod", "module projectA\n\ngo 1.26\nrequire example.org/lib v0.0.0\n")
 				file("ok.go", "package projectA\nimport \"example.org/lib\"\nconst OK=lib.A\n")
+			case "gowork_off", "goenv_gowork_off":
+				// Go and glint ignore go.work under GOWORK=off, so a module
+				// outside the copy is no input.
+				rule = "never-assigned-func-var"
+				file("go.work", "go 1.26\nuse (\n .\n ../projectA-lib\n)\n")
+				file("../projectA-lib/go.mod", "module example.org/lib\n\ngo 1.26\n")
+				file("go.mod", "module projectA\n\ngo 1.26\n")
+				if name == "goenv_gowork_off" {
+					file("../goenv", "GOWORK=off\n")
+					t.Setenv("GOENV", filepath.Join(root, "../goenv"))
+					t.Setenv("GOWORK", "")
+				}
+			case "worktree", "worktree_git_link":
+				// A linked worktree has a .git file, not a directory.
+				rule = "never-assigned-func-var"
+				git := func(args ...string) {
+					if out, err := exec.Command("git", append([]string{"-C", root, "-c", "user.name=t", "-c", "user.email=t@example.org"}, args...)...).CombinedOutput(); err != nil {
+						t.Fatalf("git %v: %s: %v", args, out, err)
+					}
+				}
+				git("add", ".")
+				git("commit", "-qm", "init")
+				wt := filepath.Join(filepath.Dir(root), "projectA-wt")
+				git("worktree", "add", "-q", wt)
+				if name == "worktree_git_link" {
+					// The common excludes are a link outside the copy.
+					file("../projectA-exclude", "pkg/a.go\n")
+					if err := os.Remove(filepath.Join(root, ".git/info/exclude")); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink("../../../projectA-exclude", filepath.Join(root, ".git/info/exclude")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				root, p.root = wt, wt
 			case "goenv":
 				rule = "never-assigned-func-var"
 				file("../external.work", "go 1.26\nuse ./missing\n")
@@ -130,7 +165,7 @@ func TestGlintExternalInputs(t *testing.T) {
 			// user_config: the configuration goes with the step, but this
 			// host does not have it where its glint looks, so the wrapper hands
 			// the step back.
-			if name == "clean" || name == "user_config" || name == "host_config" || name == "host_goenv" || name == "host_goenv_off" {
+			if name == "clean" || name == "gowork_off" || name == "goenv_gowork_off" || name == "worktree" || name == "user_config" || name == "host_config" || name == "host_goenv" || name == "host_goenv_off" {
 				wantCalls = 1
 			}
 			if p.callCount(t) != wantCalls || local != remote || localErr != remoteErr || (name == "user_config" || name == "host_config" || name == "host_goenv") && p.admitted != 2 {
