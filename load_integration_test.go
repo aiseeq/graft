@@ -346,7 +346,7 @@ func TestDeployPriorityWaitsInQueue(t *testing.T) {
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n  build:\n    heavy: true\n    run: [" + helperStep("ok") + "]\n",
 	})
 	cfgDir := t.TempDir()
-	writeFile(t, filepath.Join(cfgDir, "graft", "config.yaml"), "load: {poll: 20ms, settle: 1h}\n")
+	writeFile(t, filepath.Join(cfgDir, "graft", "config.yaml"), "load: {poll: 20ms, settle: 200ms}\n")
 	writeTestPressure(t, cfgDir)
 	cache := t.TempDir()
 	proc := t.TempDir()

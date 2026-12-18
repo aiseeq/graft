@@ -46,8 +46,9 @@ func TestPastLoadPriorityStartsBeforeOrdinaryWaiter(t *testing.T) {
 	setRunnableLimit(t, 5)
 	setLoadavg(t, 12)
 	load := testLoad
-	load.Settle = time.Hour
+	load.Settle = 10 * time.Second
 	path := filepath.Join(t.TempDir(), "load.lock")
+	seedCalmWindow(t, path, load.Settle, 1)
 	holder, err := lock.Acquire(context.Background(), path, time.Second, "current holder", io.Discard)
 	if err != nil {
 		t.Fatal(err)

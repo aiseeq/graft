@@ -989,6 +989,12 @@ func (m *machine) checkAdmission(lockPath string, b busyness) (busyness, error) 
 				b = busyness{why: WhyLoad, text: "load average 1m is unknown", key: reasonLA1Unknown}
 			}
 		}
+		// Priority can lift CPU limits but cannot shorten a sampling window.
+		if err == nil && b.why == "" && m.seat != nil && m.runnableKnown {
+			if remaining := m.window.remaining(m.l.Settle); remaining > 0 {
+				b = busyness{why: WhySettle, text: fmt.Sprintf("collecting %s of runnable measurements", m.l.Settle), retryAt: m.now().Add(remaining)}
+			}
+		}
 		if err == nil && !m.admissionPriority && (b.why == WhyLoad || b.why == WhySettle) {
 			b, err = m.namePriorityWait(lockPath, b)
 		}
@@ -1288,7 +1294,7 @@ func (m *machine) noteQueueHolder(path string) bool {
 
 func (m *machine) refreshPriorityNow(ctx context.Context) error {
 	lastView, haveView, decision := m.lastView, m.haveView, m.decision
-	samples := m.samples
+	window := m.window
 	runnable, runnableLimit, avg1, avg1Known, runnableKnown := m.runnable, m.runnableLimit, m.avg1, m.avg1Known, m.runnableKnown
 	b, err := m.busy(ctx, true)
 	_, err = m.finishSkippedLoadAvg(b, err)
@@ -1298,7 +1304,7 @@ func (m *machine) refreshPriorityNow(ctx context.Context) error {
 		m.priorityNow = fmt.Sprintf("now: load average 1m unknown, runnable %.0f, limit %.0f", m.runnable, m.runnableLimit)
 	}
 	m.lastView, m.haveView, m.decision = lastView, haveView, decision
-	m.samples = samples
+	m.window = window
 	m.runnable, m.runnableLimit, m.avg1, m.avg1Known, m.runnableKnown = runnable, runnableLimit, avg1, avg1Known, runnableKnown
 	return err
 }
@@ -1412,7 +1418,8 @@ type machine struct {
 	deferred             *deferredAdmission
 	proc                 string
 	sampleSleep          func(context.Context, time.Duration) error
-	samples              []runnableSample
+	window               runnableWindow
+	probePath            string
 	l                    userconfig.MachineLoad
 	limits               pressure.Limits
 	limitsErr            error
@@ -1439,6 +1446,7 @@ type machine struct {
 	// admissionStart is when the admission began, the queue included.
 	admissionStart time.Time
 	now            func() time.Time
+	bootNow        func() (bootStamp, error)
 	sleep          func(context.Context, time.Duration) error
 	// runnable is the mean count of the tasks ready to run.
 	runnable      float64
@@ -1493,7 +1501,7 @@ func newMachine(l userconfig.MachineLoad, log io.Writer, name, kind string) *mac
 		proc = dir
 	}
 	limits, limitsErr := pressure.UserLimits()
-	return &machine{proc: proc, sampleSleep: sleep, l: l, limits: limits, limitsErr: limitsErr, log: log, name: name, kind: kind, now: time.Now, sleep: sleep, meter: pressureMeterFactory(proc), waits: Waits{}, admissionStart: time.Now()}
+	return &machine{proc: proc, bootNow: bootNow, sampleSleep: sleep, l: l, limits: limits, limitsErr: limitsErr, log: log, name: name, kind: kind, now: time.Now, sleep: sleep, meter: pressureMeterFactory(proc), waits: Waits{}, admissionStart: time.Now()}
 }
 
 func (m *machine) admission() Admission {
@@ -1557,6 +1565,7 @@ func busyNow(ctx context.Context, name, kind string, l userconfig.MachineLoad, l
 	}
 	m := newMachine(l, log, name, kind)
 	m.admissionPriority = priority
+	m.probePath = lockPath
 	b, err := m.busy(ctx, true)
 	if err != nil {
 		return false, err
@@ -1640,18 +1649,28 @@ func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 	if m.limitsErr != nil {
 		return busyness{}, fmt.Errorf("reading pressure limits: %w", m.limitsErr)
 	}
-	if fresh {
-		if err := m.primeRunnable(ctx); err != nil {
+	if m.seat == nil && fresh {
+		if err := m.probeRunnable(ctx); err != nil {
 			return busyness{}, err
 		}
 	}
-	// Meter.Check reads /proc/stat before it waits for the IO window.
-	at := m.now()
 	v, err := m.meter.Check(ctx, m.limits, m.kind, fresh)
 	if err != nil {
 		return busyness{}, fmt.Errorf("measuring the machine: %w", err)
 	}
-	v = m.applyCPU(v, at)
+	if m.seat != nil {
+		// Meter.Check can take a full swap window. Sample at the decision.
+		if err := m.sampleForAdmission(ctx); err != nil {
+			return busyness{}, err
+		}
+	} else if !m.ignoreCPUPressure && !slices.Contains(v.Skipped, pressure.ErrNoRunnable) {
+		at, err := m.bootNow()
+		if err != nil {
+			return busyness{}, err
+		}
+		m.window.add(at, v.Load.Runnable, m.l.Settle)
+	}
+	v = m.applyCPU(v)
 	// A look that the wait's end cut short is no measure: its disk source
 	// failed for the deadline, not for the machine.
 	if err := ended(ctx); err != nil {
@@ -1697,7 +1716,7 @@ func pressureReasonKey(v pressure.Verdict) string {
 }
 
 func (m *machine) recordLoadDecision(v pressure.Verdict) {
-	m.runnableKnown = !slices.Contains(v.Skipped, pressure.ErrNoRunnable)
+	m.runnableKnown = len(m.window.Samples) > 0 && !slices.Contains(v.Skipped, pressure.ErrNoRunnable)
 	m.avg1, m.avg1Known = v.Load.Avg1, !slices.Contains(v.Skipped, pressure.ErrNoLoadAvg)
 	m.runnableLimit = m.limits.RunnableLimit(v.Load)
 	m.decision = admissionDecision{}

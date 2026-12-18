@@ -54,6 +54,7 @@ func dipAdmits(t *testing.T, dip float64, want int) int {
 	l := testLoad
 	l.Settle = 10 * time.Second
 	path := filepath.Join(t.TempDir(), "load.lock")
+	seedCalmWindow(t, path, l.Settle, 13)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	logw := &lockedLog{}

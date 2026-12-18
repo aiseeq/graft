@@ -1,7 +1,6 @@
 package loadgate
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,109 +14,19 @@ import (
 	"github.com/aiseeq/graft/v2/internal/lock"
 )
 
-type runnableSample struct {
-	at            time.Time
-	sum, readings int
-}
-
-// Keep one value per second in (now-settle, now]. Average extra readings
-// within a second so fast pressure polls cannot overweight it. Shorter
-// windows use smaller buckets so they can still contain several values.
-func (m *machine) addRunnable(at time.Time, count int) {
-	step := min(time.Second, m.l.Settle/3)
-	for len(m.samples) > 0 && at.Sub(m.samples[0].at) >= m.l.Settle {
-		m.samples = m.samples[1:]
-	}
-	if n := len(m.samples); n > 0 && step > 0 {
-		last := &m.samples[n-1]
-		if last.at.Sub(m.admissionStart)/step == at.Sub(m.admissionStart)/step {
-			last.sum += count
-			last.readings++
-			return
-		}
-	}
-	m.samples = append(m.samples, runnableSample{at: at, sum: count, readings: 1})
-}
-
-// Extra pressure.Meter checks would shorten the swap and IO windows.
-// Only sample procs_running between them.
-func (m *machine) sampleRunnable() error {
-	data, err := os.ReadFile(filepath.Join(m.proc, "stat"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("sampling runnable: %w", err)
-	}
-	n, _, err := pressure.ParseStat(string(data))
-	if err != nil {
-		return fmt.Errorf("sampling runnable: %w", err)
-	}
-	m.addRunnable(m.now(), n)
-	return nil
-}
-
-// With no earlier observations, prime the window with two points before
-// the first pressure reading. An idle machine need not wait a whole settle
-// interval for its first task.
-func (m *machine) primeRunnable(ctx context.Context) error {
-	m.samples = nil
-	// Keep cold probes short when the pressure meter is configured for
-	// quick checks. Once waiting, the queue samples every second.
-	step := min(time.Second, m.l.Settle/3, m.l.Poll/4, m.limits.SwapWindow)
-	if m.ignoreCPUPressure || step <= 0 {
-		return nil
-	}
-	for range 2 {
-		if err := m.sampleRunnable(); err != nil {
-			return err
-		}
-		if len(m.samples) == 0 {
-			return nil
-		}
-		if err := m.sampleSleep(ctx, step); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// The queue locks are released throughout this pause. Sample all the way
-// to the next pressure reading, which supplies the final point itself.
-func (m *machine) pauseAndSample(ctx context.Context, d time.Duration) error {
-	if m.l.Settle < time.Second || len(m.samples) == 0 {
-		return m.pause(ctx, d)
-	}
-	next := max(0, time.Second-m.now().Sub(m.samples[len(m.samples)-1].at))
-	for next < d {
-		if next > 0 {
-			if err := m.pause(ctx, next); err != nil {
-				return err
-			}
-		}
-		if err := m.sampleRunnable(); err != nil {
-			return err
-		}
-		d -= next
-		next = time.Second
-	}
-	return m.pause(ctx, d)
-}
-
 // The pressure meter compares both instantaneous CPU measures with the
 // runnable limit. Use the mean for runnable and the hardware thread count
 // for overload. If CPU hid a disk or swap verdict, recover it from this
 // same reading, including the meter's unrounded IO counters.
-func (m *machine) applyCPU(v pressure.Verdict, at time.Time) pressure.Verdict {
+func (m *machine) applyCPU(v pressure.Verdict) pressure.Verdict {
 	m.rushPass = m.rushState.eligible()
 	m.runnable = 0
 	if !m.ignoreCPUPressure && !slices.Contains(v.Skipped, pressure.ErrNoRunnable) {
-		m.addRunnable(at, v.Load.Runnable)
-		for _, sample := range m.samples {
-			m.runnable += float64(sample.sum) / float64(sample.readings)
+		for _, sample := range m.window.Samples {
+			m.runnable += float64(sample.Sum) / float64(sample.Readings)
 		}
-		if len(m.samples) > 1 {
-			m.runnable /= float64(len(m.samples))
+		if len(m.window.Samples) > 1 {
+			m.runnable /= float64(len(m.window.Samples))
 		}
 	}
 	if !m.ignoreCPUPressure && !m.passesCPU() && v.Measure != pressure.Quiet {
@@ -157,8 +66,22 @@ func (m *machine) cpuWait(v pressure.Verdict) busyness {
 	return busyness{why: WhyLoad, key: key, text: text}
 }
 
-// The timestamp survives task exit. Only the queue head updates it, after
-// its final priority check and before handing off load.lock.
+// Both the samples and the admission timestamp are scoped to one boot.
+type bootStamp struct {
+	BootID string        `json:"boot_id"`
+	At     time.Duration `json:"boottime_ns"`
+}
+
+func writeStamp(path string, stamp bootStamp) error {
+	data, err := json.Marshal(stamp)
+	if err != nil {
+		return fmt.Errorf("encoding admission timestamp: %w", err)
+	}
+	return writeAtomic(path+".last", data)
+}
+
+// Only a queue head holding load.lock repairs an unreadable timestamp.
+// Placement probes see the same conservative wait without changing the file.
 func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	data, err := os.ReadFile(path + ".last")
 	if errors.Is(err, os.ErrNotExist) {
@@ -167,23 +90,27 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	if err != nil {
 		return b, fmt.Errorf("reading last admission %s.last: %w", path, err)
 	}
-	var last time.Time
-	if err := last.UnmarshalText(data); err != nil {
-		return b, fmt.Errorf("reading last admission %s.last: %w", path, err)
+	now, err := m.bootNow()
+	if err != nil {
+		return b, err
 	}
-	now := m.now()
-	// A wall-clock step backwards must not strand the queue.
-	if last.After(now) {
-		return b, nil
+	var last bootStamp
+	if json.Unmarshal(data, &last) != nil || last.BootID != now.BootID || last.At <= 0 || last.At > now.At {
+		last = now
+		if m.seat != nil && m.seat.loadLock != nil {
+			if err := writeStamp(path, last); err != nil {
+				return b, err
+			}
+		}
 	}
-	elapsed := now.Sub(last)
+	elapsed := now.At - last.At
 	m.decision.SinceLastS = new(elapsed.Seconds())
 	if elapsed < m.l.Settle {
 		if b.why == "" {
 			b = busyness{why: WhySettle, text: fmt.Sprintf("less than %s since the last admission", m.l.Settle)}
 		}
 		if b.why == WhySettle || b.why == WhyLoad {
-			b.retryAt = last.Add(m.l.Settle)
+			b.retryAt = m.now().Add(m.l.Settle - elapsed)
 		}
 	}
 	return b, nil
@@ -211,7 +138,11 @@ func (m *machine) publishAdmission(path string, at time.Time) (func() error, err
 	if err != nil {
 		return nil, err
 	}
-	if err := writeAtomic(path+".last", []byte(at.Format(time.RFC3339Nano))); err != nil {
+	stamp, err := m.bootNow()
+	if err == nil {
+		err = writeStamp(path, stamp)
+	}
+	if err != nil {
 		return nil, errors.Join(err, release())
 	}
 	return release, nil

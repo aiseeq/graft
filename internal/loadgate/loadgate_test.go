@@ -550,12 +550,14 @@ func TestWaitWithSettleReleasesSettleLockOnTimestampError(t *testing.T) {
 	dir := t.TempDir()
 	lockPath, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
 	stamp := lockPath + ".last"
-	if err := os.WriteFile(stamp, []byte("{broken"), 0600); err != nil {
+	// Invalid contents are repaired. An actual read failure still releases
+	// both locks and reports the failed path.
+	if err := os.Mkdir(stamp, 0700); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err := WaitWithSettle(context.Background(), "head", "projectA:bad", nil, testLoad, lockPath, settlePath, time.Hour, io.Discard, "")
 	if err == nil || !strings.Contains(err.Error(), stamp) {
-		t.Fatalf("WaitWithSettle error = %v; want corrupt timestamp path %s", err, stamp)
+		t.Fatalf("WaitWithSettle error = %v; want unreadable timestamp path %s", err, stamp)
 	}
 	next, err := lock.Acquire(context.Background(), settlePath, time.Second, "next settle", io.Discard)
 	if err != nil {
@@ -1622,7 +1624,7 @@ func TestLookPastTheDeadlineIsNoMeasure(t *testing.T) {
 
 func TestHalfModeQueueDoesNotAdmitABurst(t *testing.T) {
 	load := testLoad
-	load.Settle = time.Hour
+	load.Settle = 10 * time.Second
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
 	setLoadavg(t, 8)
@@ -1634,6 +1636,7 @@ func TestHalfModeQueueDoesNotAdmitABurst(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "load.lock")
+	seedCalmWindow(t, path, load.Settle, 1)
 	admitted := 0
 	for range 20 {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)

@@ -21,6 +21,9 @@ func measuredMachine(t *testing.T, now *time.Time, path string) *machine {
 	m.limits.SwapWindow = time.Second
 	m.admissionStart = *now
 	m.now = func() time.Time { return *now }
+	m.bootNow = func() (bootStamp, error) {
+		return bootStamp{BootID: "synthetic", At: time.Duration(now.UnixNano())}, nil
+	}
 	advance := func(_ context.Context, d time.Duration) error {
 		if d < 0 || now.Sub(m.admissionStart) > time.Minute {
 			t.Fatalf("unbounded wait at %v for %s", *now, d)
@@ -60,7 +63,7 @@ func TestMeasuredAdmissionInterval(t *testing.T) {
 			t.Fatal(err)
 		}
 		if i == 0 {
-			if m.decision.SinceLastS != nil || adm.Waited() || !adm.AdmittedAt.Equal(m.admissionStart.Add(2*time.Second)) {
+			if m.decision.SinceLastS != nil || adm.Waits[WhySettle] != m.l.Settle || !adm.AdmittedAt.Equal(m.admissionStart.Add(m.l.Settle)) {
 				t.Fatalf("first admission %+v", adm)
 			}
 		} else {
@@ -88,7 +91,10 @@ func TestMeasuredThreshold(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	now := time.Unix(1_800_000_000, 0)
 	m := measuredMachine(t, &now, path)
-	m.sleep = func(context.Context, time.Duration) error { return context.Canceled }
+	m.sleep = func(context.Context, time.Duration) error {
+		now = now.Add(time.Second)
+		return context.Canceled
+	}
 	adm, _, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
 	if !errors.Is(err, context.Canceled) || adm.Waits[WhyLoad] <= 0 || field(m.decision.Runnable) != 16 {
 		t.Fatalf("at threshold: %+v, %v", adm, err)

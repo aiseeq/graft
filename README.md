@@ -185,13 +185,13 @@ and across polls while the queue waits. Each second has equal weight even
 if pressure checks run more often. The count covers the whole machine,
 including processes in containers outside the command's process tree.
 
-When a task first reaches the head, it starts with the observations it can
-collect (normally three readings over two seconds). The initial sample
-spacing is capped at a quarter of `load.poll` and at `swap_window`. No samples
-are assumed for time before the task began watching the machine. With a
-backlog the next head samples throughout the interval between admissions.
-The window slides forward for as long as any pressure check keeps the head
-waiting.
+Heads share observations in `load.lock.runnable` in the user cache. The
+next head can use a full window immediately, including after a cancellation.
+If the window is incomplete it waits for the remaining coverage. With no
+observations, or a gap of more than 1.5 seconds between samples, it collects
+a fresh window before admission. Faster polls contribute to the mean of
+their second. A placement probe may use a short initial sample to choose
+where to queue. Only the head can admit a task.
 
 The machine must also be free of disk freezes, with
 the IO pressure of the last 5 seconds below `max_io_full`, no write-out
@@ -222,10 +222,17 @@ queue can still operate on systems without these measures.
 Heavy tasks of all projects share the machine's queue in the user cache
 (`graft/load.lock`). The queue head checks the time since the last admission
 and the current machine measurements. It records its admission time atomically
-in `load.lock.last` before releasing the queue lock. The minimum interval is
-`load.settle` (10 seconds by default), even when the previous command has
-already finished. The first task needs only the measurements. Later tasks can
-start while earlier ones are still running. At the default interval a busy
+in `load.lock.last` before releasing the queue lock. On Linux the timestamp
+and samples use `CLOCK_BOOTTIME` and the kernel boot ID, so changing the wall
+clock cannot shorten the interval. Other systems use the wall clock. The
+head replaces a malformed timestamp, a timestamp from a previous boot or
+an old-format timestamp with the current time under the lock. The queue
+then waits one interval, collecting samples during that wait.
+
+The minimum interval is `load.settle` (10 seconds by default), even when
+the previous command has already finished. The first task needs a full
+window of measurements. Later tasks can start while earlier ones are still
+running. At the default interval a busy
 queue can admit up to six tasks per minute. A task that starts using CPU late
 can still push the machine over the threshold. The queue delays subsequent
 starts when the readings show the overload. Task CPU history and `--cores`
@@ -454,7 +461,7 @@ host of `remote_heavy` the status is the one its `run` gives, so a failing
 `ssh` says 255. `graft stats` records it as the task `exec` of the work tree
 around (`--task exec` lists the commands); without `--heavy` it runs at once
 and is only recorded. `--settle <duration>` holds a separate FIFO lock for
-that long after the command starts, or until it ends if sooner. Only another
+that long from admission, or until the command ends if sooner. Only another
 `exec --settle` waits for this lock; other heavy tasks use the ordinary queue
 and `load.settle`. This is for a command whose load comes later than its start,
 such as an agent that takes a minute to get going. `--cores <n>` remains available
@@ -1013,7 +1020,7 @@ when the task ends and is not carried to another deploy.
 | `graft logs <service> [--lines N] [-f]` | the end of a service's log, or its journal; `-f` follows until Ctrl-C |
 | `graft stats --admissions [--pc-admissions <file>] [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) on this machine across all projects |
 | `graft stats [--failures|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failure reasons (see [Resource stats](#resource-stats)) |
-| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock for this long, waited on only by another `exec --settle`; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
+| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock from admission for this long or until the command ends, whichever comes first, and only another `exec --settle` waits for it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
 | `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see Install) |
 | `graft status` | services, the test database, held locks |
 | `graft locks` | who holds graft's locks; the load queue head's profile, runnable mean, LA1, seconds since the last admission, elapsed wait and reason when available. Older tickets without metadata report an unknown profile, and a head with no current wait says `starting or settling` |

@@ -16,10 +16,23 @@ import (
 	"github.com/aiseeq/graft/v2/internal/tasks"
 )
 
+// Keep the cold sampling window inside the deadlines of gate concurrency tests.
+func shortGateWindow(t *testing.T) string {
+	t.Helper()
+	cfgHome := quietConfigHome(t)
+	if err := os.Mkdir(filepath.Join(cfgHome, "graft"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgHome, "graft", "config.yaml"), []byte("load: {settle: 10ms, poll: 20ms}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return cfgHome
+}
+
 func TestRushGateContinuesUnderCommitLock(t *testing.T) {
 	trimProc(t, 0, 0)
 	serveTrimDisk(t, 0)
-	pressureDir := filepath.Join(quietConfigHome(t), "akit")
+	pressureDir := filepath.Join(shortGateWindow(t), "akit")
 	if err := os.Mkdir(pressureDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
