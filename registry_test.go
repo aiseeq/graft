@@ -337,3 +337,32 @@ func TestRegistryGroupRest(t *testing.T) {
 		}
 	}
 }
+
+// heavy_tasks names the tasks that take the heavy admission themselves when
+// run as graft <name>: those marked heavy. A light task with a heavy dep or
+// task step is refused when run so, and is not listed.
+func TestRegistryHeavyTasks(t *testing.T) {
+	f := tasksRepo(t, "tasks:\n"+
+		"  build:\n    heavy: true\n    run: [true]\n"+
+		"  unit:\n    deps: [build]\n    run: [true]\n"+
+		"  suite:\n    run:\n      - task: build\n      - [true]\n"+
+		"  lint:\n    run: [true]\n", nil)
+	out, code := f.exec(f.base, "", graftBin, "-C", f.work, "help", "--json")
+	if code != 0 {
+		t.Fatalf("help --json: exit %d: %s", code, out)
+	}
+	var doc struct {
+		Tasks      []string `json:"tasks"`
+		HeavyTasks []string `json:"heavy_tasks"`
+		TasksError string   `json:"tasks_error"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(doc.Tasks, []string{"build", "lint", "suite", "unit"}) {
+		t.Fatalf("tasks: %v, error %q", doc.Tasks, doc.TasksError)
+	}
+	if !slices.Equal(doc.HeavyTasks, []string{"build"}) {
+		t.Fatalf("heavy_tasks: %v, want [build]", doc.HeavyTasks)
+	}
+}

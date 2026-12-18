@@ -29,6 +29,7 @@ type registryDocument struct {
 	GlobalValueFlags []string          `json:"global_value_flags"`
 	Commands         []registryCommand `json:"commands"`
 	Tasks            []string          `json:"tasks"`
+	HeavyTasks       []string          `json:"heavy_tasks"`
 	TasksError       string            `json:"tasks_error,omitempty"`
 }
 
@@ -208,7 +209,7 @@ func helpJSON(a *app.App) error {
 	if err != nil {
 		return err
 	}
-	doc := registryDocument{Tool: "graft", Version: toolVersion(), GlobalFlags: []string{"-C", "--help", "-h", "--version", "-v"}, GlobalValueFlags: []string{"-C"}, Commands: entries, Tasks: []string{}}
+	doc := registryDocument{Tool: "graft", Version: toolVersion(), GlobalFlags: []string{"-C", "--help", "-h", "--version", "-v"}, GlobalValueFlags: []string{"-C"}, Commands: entries, Tasks: []string{}, HeavyTasks: []string{}}
 	cfg, found, configErr := a.ProjectConfig()
 	switch {
 	case configErr != nil:
@@ -217,6 +218,14 @@ func helpJSON(a *app.App) error {
 		doc.TasksError = "no project or .graft.yaml found"
 	default:
 		doc.Tasks = slices.Sorted(maps.Keys(cfg.Tasks))
+		// A task marked heavy takes the admission itself when run as graft
+		// <name>; one light by its history runs unqueued by graft's own
+		// verdict. A light task with a heavy graph is refused when run so.
+		for _, name := range doc.Tasks {
+			if cfg.Tasks[name].Heavy {
+				doc.HeavyTasks = append(doc.HeavyTasks, name)
+			}
+		}
 	}
 	return json.NewEncoder(a.Stdout).Encode(doc)
 }
