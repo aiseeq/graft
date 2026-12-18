@@ -35,10 +35,48 @@ func TestRushEntryPassesQuietWithoutRush(t *testing.T) {
 	}
 }
 
+// TestRushForeignEntryDoesNotWait: rush puts its project first and holds no
+// other: projectB's entry passes at once, leaves no rush-held marker and
+// starts its run, which then queues by the usual rules.
+func TestRushForeignEntryDoesNotWait(t *testing.T) {
+	fakeMachine(t)
+	r := fakeRush(t)
+	r.on()
+	dir := newProject(t, "projectB")
+	if got := (&rushWatch{dir: dir, log: io.Discard}).fresh(); got.decision != pressure.RushOtherProject {
+		t.Fatalf("projectB: decision %v, want foreign", got.decision)
+	}
+	var run RushRun
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	log := &testWriter{}
+	if spans, err := run.Wait(ctx, dir, "commit", log, nil); err != nil || len(spans) != 0 || log.String() != "" {
+		t.Fatalf("rush of projectA delayed projectB's entry: waits %v, error %v, log %q", spans, err, log)
+	}
+	if !run.started.Load() {
+		t.Fatal("projectB passed the entry without starting its run")
+	}
+	marker := fmt.Sprintf("rush-held.%d", os.Getpid())
+	if live, err := lock.LiveData(filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft"), marker); err != nil || len(live) != 0 {
+		t.Fatalf("projectB left a rush-held marker: %v, %v", live, err)
+	}
+	path := filepath.Join(t.TempDir(), "load.lock")
+	out := receiveOutcome(t, startIn(t.Context(), dir, "foreign", path, "", "", io.Discard, InRush(dir, &run)), 5*time.Second, "projectB's admission during rush")
+	releaseOutcome(t, out)
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	recs := admissions(t)
+	if last := recs[len(recs)-1]; last.Verdict != "admitted" || last.Rush != "" || last.Priority {
+		t.Errorf("projectB's admission during rush = %+v; want an ordinary one", last)
+	}
+}
+
 func TestRushHoldLineOncePerMinute(t *testing.T) {
 	fakeMachine(t)
 	r := fakeRush(t)
 	r.on()
+	setQuiet(t, time.Now().Add(time.Hour))
 	dir := newProject(t, "projectB")
 	log := &testWriter{}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -57,15 +95,19 @@ func TestRushHoldLineOncePerMinute(t *testing.T) {
 	if _, err := run.Wait(ctx, dir, "check", log, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("hold ended after %d polls with %v", polls, err)
 	}
-	if n := strings.Count(log.String(), "waits for the end of rush projectA"); n != 1 {
+	if n := strings.Count(log.String(), "check: quiet mode, waiting; `busy --quiet-off` ends it"); n != 1 || strings.Contains(log.String(), "rush-off") {
 		t.Fatalf("got %d hold lines across %d polls within a minute:\n%s", n, polls, log)
 	}
 }
 
-func TestRushRetainsForeignDecisionDuringReadError(t *testing.T) {
+// TestRushRetainsQuietDecisionDuringReadError: a quiet hold during rush keeps
+// its last decision while the rush state cannot be read, even after quiet
+// ends, and ends once the state reads again.
+func TestRushRetainsQuietDecisionDuringReadError(t *testing.T) {
 	fakeMachine(t)
 	r := fakeRush(t)
 	r.on()
+	setQuiet(t, time.Now().Add(time.Hour))
 	dir := newProject(t, "projectB")
 	brokenRead := make(chan struct{})
 	realRead := readRush
@@ -78,7 +120,7 @@ func TestRushRetainsForeignDecisionDuringReadError(t *testing.T) {
 		return decision, rush, err
 	}
 	t.Cleanup(func() { readRush = realRead })
-	held := &signalWriter{text: "waits for the end of rush ", seen: make(chan struct{})}
+	held := &signalWriter{text: "quiet mode, waiting", seen: make(chan struct{})}
 	done := make(chan error, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -87,9 +129,10 @@ func TestRushRetainsForeignDecisionDuringReadError(t *testing.T) {
 		_, err := run.Wait(ctx, dir, "check", held, nil)
 		done <- err
 	}()
-	awaitSignal(t, held.seen, "an entry wait after reading active rush")
+	awaitSignal(t, held.seen, "an entry wait after reading quiet during rush")
 	r.broken()
 	awaitSignal(t, brokenRead, "a failed read during the hold")
+	unquiet(t)
 	select {
 	case err := <-done:
 		t.Fatalf("read error ended the hold: %v", err)
@@ -102,10 +145,13 @@ func TestRushRetainsForeignDecisionDuringReadError(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("rush-off did not end the hold")
+		t.Fatal("a readable state without quiet did not end the hold")
 	}
 }
 
+// TestRushQuietThenClosedTicket: quiet during rush holds projectB's entry,
+// still holds it once the rush ticket closes, and releases it when quiet
+// ends; rush never holds it.
 func TestRushQuietThenClosedTicket(t *testing.T) {
 	fakeMachine(t)
 	r := fakeRush(t)
@@ -123,20 +169,24 @@ func TestRushQuietThenClosedTicket(t *testing.T) {
 	}()
 	awaitRushLog(t, log, "quiet mode, waiting")
 	assertLiveRushMarker(t)
-	if strings.Contains(log.String(), "waits for the end of rush") {
-		t.Fatal(log.String())
-	}
-	unquiet(t)
-	awaitRushLog(t, log, "waits for the end of rush projectA (proj-123)")
-	assertLiveRushMarker(t)
 	r.ticket("готово")
+	select {
+	case err := <-done:
+		t.Fatalf("closing the ticket ended a quiet hold: %v", err)
+	case <-time.After(4 * rushHoldPoll):
+	}
+	assertLiveRushMarker(t)
+	unquiet(t)
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatal(err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("closing the ticket did not end the hold")
+		t.Fatal("quiet-off did not end the hold")
+	}
+	if strings.Contains(log.String(), "rush") {
+		t.Fatalf("projectB was told to wait for rush:\n%s", log)
 	}
 }
 
@@ -173,6 +223,7 @@ func TestRushEntryStartsRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.on()
+	setQuiet(t, time.Now().Add(time.Hour))
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	if spans, err := run.Wait(ctx, dir, "next step", io.Discard, nil); err != nil || len(spans) != 0 {
@@ -180,28 +231,17 @@ func TestRushEntryStartsRun(t *testing.T) {
 	}
 }
 
+// TestRushOffStillWaitsForQuiet: rush-off does not end a quiet hold that
+// began during rush; quiet-off does, and the whole hold is one quiet wait.
 func TestRushOffStillWaitsForQuiet(t *testing.T) {
 	fakeMachine(t)
 	r := fakeRush(t)
 	r.on()
+	setQuiet(t, time.Now().Add(time.Hour))
 	dir := newProject(t, "projectB")
-	changed := make(chan struct{})
 	log := &testWriter{}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	realRead := readRush
-	reads := 0
-	readRush = func(dir string, now time.Time) (pressure.RushDecision, pressure.Rush, error) {
-		reads++
-		if reads == 2 {
-			select {
-			case <-changed:
-			case <-ctx.Done():
-			}
-		}
-		return realRead(dir, now)
-	}
-	t.Cleanup(func() { readRush = realRead })
 	type outcome struct {
 		reasons []string
 		err     error
@@ -222,21 +262,18 @@ func TestRushOffStillWaitsForQuiet(t *testing.T) {
 		cancel()
 		<-joined
 	}()
-	awaitRushLog(t, log, "waits for the end of rush projectA (proj-123)")
-	setQuiet(t, time.Now().Add(time.Hour))
-	r.off()
-	close(changed)
 	awaitRushLog(t, log, "quiet mode, waiting")
-	assertLiveRushMarker(t)
+	r.off()
 	select {
 	case got := <-done:
 		t.Fatalf("released while quiet was still active: %+v", got)
-	default:
+	case <-time.After(4 * rushHoldPoll):
 	}
+	assertLiveRushMarker(t)
 	unquiet(t)
 	select {
 	case got := <-done:
-		if got.err != nil || !slices.Equal(got.reasons, []string{WhyRush, WhyQuiet}) {
+		if got.err != nil || !slices.Equal(got.reasons, []string{WhyQuiet}) {
 			t.Fatalf("finished the hold with %+v", got)
 		}
 	case <-time.After(3 * time.Second):
@@ -248,6 +285,7 @@ func TestRushHeldMarkerRecoversOnNextPoll(t *testing.T) {
 	fakeMachine(t)
 	r := fakeRush(t)
 	r.on()
+	setQuiet(t, time.Now().Add(time.Hour))
 	dir := newProject(t, "projectB")
 	cache := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft")
 	if err := os.MkdirAll(cache, 0o700); err != nil {
@@ -305,7 +343,7 @@ func TestRushHeldMarkerRecoversOnNextPoll(t *testing.T) {
 		case resume := <-polls:
 			return resume
 		case err := <-done:
-			t.Fatalf("hold ended before rush-off: %v", err)
+			t.Fatalf("hold ended before quiet-off: %v", err)
 		case <-time.After(3 * time.Second):
 			t.Fatal("held run did not reach its next poll")
 		}
@@ -340,7 +378,7 @@ func TestRushHeldMarkerRecoversOnNextPoll(t *testing.T) {
 	close(resume)
 	resume = nextPoll()
 	assertLive()
-	r.off()
+	unquiet(t)
 	close(resume)
 	select {
 	case err := <-done:
@@ -348,9 +386,9 @@ func TestRushHeldMarkerRecoversOnNextPoll(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("rush-off did not release the hold")
+		t.Fatal("quiet-off did not release the hold")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Errorf("marker remains after rush-off: %v", err)
+		t.Errorf("marker remains after quiet-off: %v", err)
 	}
 }

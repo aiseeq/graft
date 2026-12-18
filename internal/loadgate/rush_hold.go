@@ -20,14 +20,13 @@ import (
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
-// WhyRush is the wait for the other project's rush to end.
-const WhyRush = "rush"
-
 var rushHoldPoll = 5 * time.Second
 
 // Wait checks rush before a command starts work and marks it started after
-// the check passes. The light callback can exempt a gate from a hold
-// without marking it started.
+// the check passes. Rush holds no project: its own runs pass the CPU load
+// limit and queue first, the others are admitted as without it. Only quiet
+// mode during rush holds a command here, whatever its project. The light
+// callback can exempt a gate from a hold without marking it started.
 func (r *RushRun) Wait(ctx context.Context, dir, name string, log io.Writer, light func() (bool, error)) ([]stats.WaitSpan, error) {
 	if r.continues(log) {
 		return nil, nil
@@ -54,49 +53,30 @@ func (r *RushRun) Wait(ctx context.Context, dir, name string, log io.Writer, lig
 }
 
 func (w *rushWatch) waits(s rushState) bool {
-	return (s.decision == pressure.RushOtherProject || s.decision == pressure.RushQuiet) && !w.run.continues(w.log)
+	return s.decision == pressure.RushQuiet && !w.run.continues(w.log)
 }
 
 func (w *rushWatch) wait(ctx context.Context, name string, state rushState) ([]stats.WaitSpan, error) {
-	w.holdQuiet = state.decision == pressure.RushQuiet
-	var spans []stats.WaitSpan
-	var from, said time.Time
-	var why, rushID string
+	w.holdQuiet = true
 	release := joinRushHold(w.log)
 	defer release()
+	from := time.Now()
+	var said time.Time
 	for w.waits(state) {
 		now := time.Now()
-		reason := WhyRush
-		if state.decision == pressure.RushQuiet {
-			reason = WhyQuiet
-		}
-		if why != reason || rushID != state.rush.ID {
-			if why != "" {
-				spans = append(spans, stats.NewWaitSpan(from, now, why))
-			}
-			why, rushID, from, said = reason, state.rush.ID, now, time.Time{}
-		}
 		refreshRushHeld(w.log, state.rush, now)
 		if now.Sub(said) >= time.Minute {
-			if why == WhyQuiet {
-				fmt.Fprintf(w.log, "graft: %s: quiet mode, waiting; `busy --quiet-off` ends it\n", name)
-			} else {
-				fmt.Fprintf(w.log, "graft: %s: waits for the end of rush %s (%s); `busy --rush-off` ends it\n",
-					name, filepath.Base(state.rush.Root), state.rush.Ticket)
-			}
+			fmt.Fprintf(w.log, "graft: %s: quiet mode, waiting; `busy --quiet-off` ends it\n", name)
 			said = now
 		}
 		// The jitter spreads reads when several processes are held at once.
 		poll := rushHoldPoll - rushHoldPoll/5 + rand.N(rushHoldPoll*2/5)
 		if err := sleep(ctx, poll); err != nil {
-			return append(spans, stats.NewWaitSpan(from, time.Now(), why)), err
+			return []stats.WaitSpan{stats.NewWaitSpan(from, time.Now(), WhyQuiet)}, err
 		}
 		state = w.freshHold(state.rush)
 	}
-	if why != "" {
-		spans = append(spans, stats.NewWaitSpan(from, time.Now(), why))
-	}
-	return spans, nil
+	return []stats.WaitSpan{stats.NewWaitSpan(from, time.Now(), WhyQuiet)}, nil
 }
 
 // freshHold is for a wait already in progress. It checks quiet even if rush

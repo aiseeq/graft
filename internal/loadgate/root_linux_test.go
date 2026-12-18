@@ -17,6 +17,7 @@ func TestRushLockStartsRunWithoutPublishingRoot(t *testing.T) {
 	fakeMachine(t)
 	rush := fakeRush(t)
 	rush.on()
+	setQuiet(t, time.Now().Add(time.Hour))
 	dir := newProject(t, "projectB")
 	run := NewProcessRushRun(dir, false, true, io.Discard)
 	run.Start()
@@ -47,23 +48,24 @@ func TestRushHeldEntryPublishesRootForChildren(t *testing.T) {
 	fakeMachine(t)
 	rush := fakeRush(t)
 	rush.on()
+	setQuiet(t, time.Now().Add(time.Hour))
 	dir := newProject(t, "projectB")
 	run := NewProcessRushRun(dir, false, false, io.Discard)
-	log := &signalWriter{text: "waits for the end of rush ", seen: make(chan struct{})}
+	log := &signalWriter{text: "quiet mode, waiting", seen: make(chan struct{})}
 	done := make(chan error, 1)
 	go func() {
 		_, err := run.Wait(t.Context(), dir, "commit", log, nil)
 		done <- err
 	}()
-	awaitSignal(t, log.seen, "a rush-held entry")
-	rush.off()
+	awaitSignal(t, log.seen, "a quiet-held entry")
+	unquiet(t)
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatal(err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("rush-off did not release the entry")
+		t.Fatal("quiet-off did not release the entry")
 	}
 
 	stat, err := proc.ReadProcessStat(os.Getpid())

@@ -361,55 +361,57 @@ queues as a deploy's does and passes CPU load limits. The admission interval sti
 memory pressure while swapping and memory ceilings still hold it. Every
 admission by rush records `rush: "pass"`, `rush_project` and `rush_ticket`.
 
-New heavy work from other projects waits for rush to end. This applies to
-commit and amend, file-mode `release --patch|--minor|--major`, merge, deploy,
-a heavy gate, tasks with heavy work in their graph, and `exec --heavy`
-(including outside a Git repository). A heavy service build is part of the
-task graph, including for `start` and `restart`. These commands check rush
-before taking locks or starting the work. Deploy handover and sweep with
-`--apply` also check before the moves lock when `release_notes.glint` is
-configured, since glint can need a heavy setup from the deployed worktree.
-Empty gates and gates with confirmed light history can proceed. A CLI gate
-that becomes heavy when its plan is read again checks rush at that point.
-A task's own cache hit skips its entry check. Entry checks for a task graph
-or a service build before taking its outer lock use the configured graph,
-regardless of cached dependencies or build results.
-Quiet mode takes precedence during rush, including when quiet begins as rush
-ends while a command is already held. Without rush, quiet mode applies in
-the load queue as usual. An entry wait ends when quiet is off and no foreign
-rush holds the command. Turning rush on or off sends no signals.
+Rush affects only its own project. Heavy work from other projects does not
+wait for rush to end on any host: it is placed and admitted as without rush,
+under the load limits and the queue. In the queue of this machine it stands
+behind the rush project's tickets.
+
+Quiet mode during rush holds every new heavy run, of any project, at its
+entry. This applies to commit and amend, file-mode
+`release --patch|--minor|--major`, merge, deploy, a heavy gate, tasks with
+heavy work in their graph, and `exec --heavy` (including outside a Git
+repository). A heavy service build is part of the task graph, including for
+`start` and `restart`. These commands check before taking locks or starting
+the work. Deploy handover and sweep with `--apply` also check before the moves
+lock when `release_notes.glint` is configured, since glint can need a heavy
+setup from the deployed worktree. Empty gates and gates with confirmed light
+history can proceed. A CLI gate that becomes heavy when its plan is read again
+checks at that point. A task's own cache hit skips its entry check. Entry
+checks for a task graph or a service build before taking its outer lock use
+the configured graph, regardless of cached dependencies or build results.
+A held command keeps waiting while quiet lasts, even if rush ends meanwhile,
+and goes on when quiet is off. Without rush, quiet mode applies in the load
+queue as usual. Turning rush or quiet on or off sends no signals.
 
 A held process polls about every five seconds and reports its wait once a
-minute. Its `~/.cache/graft/rush-held.<pid>` contains the PID, project and
-ticket. It stays locked through quiet while the entry is held. Each poll
-checks the marker and takes its flock again if
-the file disappears or another process had it locked. A marker failure is
-reported at most once a minute while the wait continues. If a rush read
-fails, graft warns once per process and keeps the last successful decision.
-With no successful read, the usual admission rules apply. SIGKILL can leave
-the marker file behind. Observers check its flock to identify a live hold.
+minute. Its `~/.cache/graft/rush-held.<pid>` contains the PID and the rush's
+project and ticket, and stays locked while the entry is held, so llmark's
+worker pauses its deadlines. Each poll checks the marker and takes its flock
+again if the file disappears or another process had it locked. A marker
+failure is reported at most once a minute while the wait continues. If a rush
+read fails, graft warns once per process and keeps the last successful
+decision. With no successful read, the usual admission rules apply. SIGKILL
+can leave the marker file behind. Observers check its flock to identify a
+live hold.
 
 A command that passed the entry check, took a project or task lock, obtained
 local admission or got permission to send a step to the remote host can
-continue its later steps during rush. This includes `merge.after` and a
-command already waiting in the load queue when rush begins.
+continue its later steps during the hold. This includes `merge.after` and a
+command already waiting in the load queue when quiet begins.
 Git hooks, including post-merge, continue the Git operation that launched
 them. Holding a hook can leave Git's index locked, for example during
 `git commit -a` or a commit with paths, and make other Git commands in the
 repository fail.
 
-Children inherit `GRAFT_ROOT` from a command that passed the rush entry check,
+Children inherit `GRAFT_ROOT` from a command that passed the entry check,
 obtained local admission, belongs to the active rush project with priority,
 or runs as a Git hook. A project or task lock lets the current command
 continue its own steps. A heavy child of a light wrapper without a live
-root checks rush on entry. A wrapper that passed the entry check or obtained
-admission before rush can launch more graft commands while its root lives.
+root checks on entry. A wrapper that passed the entry check or obtained
+admission before the hold can launch more graft commands while its root lives.
 If the root exits or a container clears the inherited environment, a new
 graft enters as an external process.
 The usual `remote_heavy` placement still applies to work that can proceed.
-Until llmark's `worker-rush-held-wait` is deployed, a worker using
-`--accept-light` can time out while graft is held. If the rush project
-depends on a held project, `busy --rush-off` releases the hold.
 
 Ctrl-C, SIGTERM, or an unignored SIGHUP stops the wait and command. If both
 caller output pipes close, graft stops them too; deploy keeps its existing

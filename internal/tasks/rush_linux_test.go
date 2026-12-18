@@ -157,7 +157,7 @@ func TestRushSecondAdmissionContinues(t *testing.T) {
 	if err := leave(); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(stderr.String(), "waits for the end of rush") {
+	if strings.Contains(stderr.String(), "rush") {
 		t.Fatal(stderr.String())
 	}
 }
@@ -168,6 +168,7 @@ func TestRushGateRechecksAfterLightEntry(t *testing.T) {
 			r, enableRush := newRushTaskRunner(t)
 			if entry != "before rush" {
 				enableRush()
+				enableQuiet(t)
 			}
 			history := make([]stats.Record, stats.LightGateRuns)
 			for i := range history {
@@ -185,6 +186,7 @@ func TestRushGateRechecksAfterLightEntry(t *testing.T) {
 			}
 			if entry == "before rush" {
 				enableRush()
+				enableQuiet(t)
 			}
 			// Module changes can invalidate the light history between the two
 			// gate plans. Model a plan with no matching historical records.
@@ -206,7 +208,7 @@ func TestRushGateRechecksAfterLightEntry(t *testing.T) {
 			}
 			held := false
 			r.Stderr = gateLineObserver{observe: func(line string) {
-				if strings.Contains(line, "waits for the end of rush projectA") {
+				if strings.Contains(line, "quiet mode, waiting") {
 					held = true
 					cancel()
 				}
@@ -214,22 +216,51 @@ func TestRushGateRechecksAfterLightEntry(t *testing.T) {
 			err := r.Gate(ctx)
 			if entry == "with a lock" {
 				if held || !errors.Is(err, admission) {
-					t.Fatalf("gate under a lock: reached rush hold %t, error %v", held, err)
+					t.Fatalf("gate under a lock: reached quiet hold %t, error %v", held, err)
 				}
 			} else if !held || !errors.Is(err, context.Canceled) {
-				t.Fatalf("replanned heavy gate: reached rush hold %t, error %v", held, err)
+				t.Fatalf("replanned heavy gate: reached quiet hold %t, error %v", held, err)
 			}
 		})
 	}
 }
 
+// TestRushForeignExecRunsDuringRush: projectA's rush does not hold a heavy
+// exec of projectB; it runs through the usual admission, with no wait.
+func TestRushForeignExecRunsDuringRush(t *testing.T) {
+	r, enableRush := newRushTaskRunner(t)
+	// The fake systemd leaves a scope's start job queued; run in place.
+	configureHeavy = func(context.Context, int, string, iosched.Request) (iosched.Placement, error) {
+		return iosched.Placement{}, nil
+	}
+	enableRush()
+	var stderr bytes.Buffer
+	r.Stderr = &stderr
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	parent := &frame{}
+	r.frames = append(r.frames, parent)
+	if err := r.Exec(ctx, r.Root, []string{"touch", "ran"}, true, false); err != nil {
+		t.Fatalf("projectB's heavy exec during projectA's rush: %v\n%s", err, &stderr)
+	}
+	if _, err := os.Stat(filepath.Join(r.Root, "ran")); err != nil {
+		t.Fatalf("the exec did not run: %v\n%s", err, &stderr)
+	}
+	if len(parent.use.WaitWhy) != 0 || strings.Contains(stderr.String(), "rush") {
+		t.Fatalf("projectB waited during projectA's rush: waits %v\n%s", parent.use.WaitWhy, &stderr)
+	}
+}
+
+// TestRushExecRecordsCanceledWait: quiet mode during rush holds the entry,
+// and the canceled wait is recorded as quiet.
 func TestRushExecRecordsCanceledWait(t *testing.T) {
 	r, enableRush := newRushTaskRunner(t)
 	enableRush()
+	enableQuiet(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	r.Stderr = gateLineObserver{observe: func(line string) {
-		if strings.Contains(line, "waits for the end of rush projectA") {
+		if strings.Contains(line, "quiet mode, waiting") {
 			cancel()
 		}
 	}}
@@ -238,8 +269,8 @@ func TestRushExecRecordsCanceledWait(t *testing.T) {
 	if err := r.Exec(ctx, r.Root, []string{"touch", "ran"}, true, false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("exec: %v", err)
 	}
-	if parent.use.WaitWhy[loadgate.WhyRush] <= 0 {
-		t.Fatalf("parent did not record the canceled rush wait: %+v", parent.use)
+	if parent.use.WaitWhy[loadgate.WhyQuiet] <= 0 {
+		t.Fatalf("parent did not record the canceled quiet wait: %+v", parent.use)
 	}
 }
 
@@ -302,6 +333,18 @@ func TestRushRemotePlacementContinuesAfterRootExits(t *testing.T) {
 	spans, err := r.waitRush(ctx, r.Root, "next step", nil)
 	if err != nil || len(spans) != 0 {
 		t.Fatalf("after remote dispatch and root exit: waits %v, error %v", spans, err)
+	}
+}
+
+// enableQuiet turns on akit's quiet mode for an hour in the test's state.
+func enableQuiet(t *testing.T) {
+	t.Helper()
+	path, err := pressure.QuietPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pressure.SetQuiet(path, pressure.QuietNote{Until: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
 	}
 }
 

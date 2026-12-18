@@ -703,6 +703,7 @@ func TestRushAdmissionStartsRun(t *testing.T) {
 		t.Fatal(out.err)
 	}
 	rush.on()
+	setQuiet(t, time.Now().Add(time.Hour))
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	if spans, err := run.Wait(ctx, dir, "next step", io.Discard, nil); err != nil || len(spans) != 0 {
@@ -850,7 +851,7 @@ func TestRushQueuedAfterEntryAdmittedDuringRush(t *testing.T) {
 	close(finish)
 	out := receiveOutcome(t, foreign, 4*time.Second, "projectB admitted during rush")
 	defer releaseOutcome(t, out)
-	if out.err != nil || out.adm.Waits[WhyRush] > 0 || strings.Contains(log.String(), "waits for the end of rush") {
+	if out.err != nil || strings.Contains(log.String(), "rush") {
 		t.Fatalf("queued projectB waited for rush: error %v, waits %v, log %q", out.err, out.adm.Waits, log)
 	}
 	assertQueueEmpty(t, load)
@@ -881,7 +882,7 @@ func TestRushStartedRunContinuesBehindEarlierTicket(t *testing.T) {
 	releaseOutcome(t, head)
 	tail := receiveOutcome(t, behind, 5*time.Second, "started run admitted behind the head during rush")
 	releaseOutcome(t, tail)
-	if head.err != nil || tail.err != nil || head.adm.Waits[WhyRush] > 0 || tail.adm.Waits[WhyRush] > 0 {
+	if head.err != nil || tail.err != nil {
 		t.Fatalf("rush stalled the queue: first error %v, waits %v; second error %v, waits %v",
 			head.err, head.adm.Waits, tail.err, tail.adm.Waits)
 	}

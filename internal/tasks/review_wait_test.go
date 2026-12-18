@@ -12,6 +12,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/iosched"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -177,11 +178,11 @@ func TestReviewEntryRushAcrossRunner(t *testing.T) {
 	ctx := p.installGateContext(context.Background())
 	waited, err := c.waitGateRush(ctx, func(context.Context, string, string, func() (bool, error)) ([]stats.WaitSpan, error) {
 		start := time.Now()
-		return []stats.WaitSpan{stats.NewWaitSpan(start, start.Add(30*time.Millisecond), "rush")}, nil
+		return []stats.WaitSpan{stats.NewWaitSpan(start, start.Add(30*time.Millisecond), loadgate.WhyQuiet)}, nil
 	})
 	u := p.end(f, err)
-	t.Logf("stubbed rush waited=%v err=%v parent wait=%s", waited, err, u.Wait)
+	t.Logf("stubbed quiet hold waited=%v err=%v parent wait=%s", waited, err, u.Wait)
 	if err != nil || !waited || u.Wait < 29*time.Millisecond {
-		t.Error("entry rush wait did not reach parent")
+		t.Error("entry quiet wait did not reach parent")
 	}
 }

@@ -86,7 +86,7 @@ func TestRushGateContinuesUnderCommitLock(t *testing.T) {
 	if holders, lockErr := lock.Holders(path); lockErr != nil || len(holders) != 0 {
 		t.Errorf("commit lock after the gate: holders %v, error %v", holders, lockErr)
 	}
-	if err != nil || strings.Contains(output.String(), "waits for the end of rush") {
+	if err != nil || strings.Contains(output.String(), "rush") {
 		t.Fatalf("gate under commit lock: %v\n%s", err, &output)
 	}
 	if _, err := os.Stat(filepath.Join(foreign, "gate-ran")); err != nil {

@@ -52,6 +52,26 @@ func (r *rushFixture) off() {
 	}
 }
 
+// hold turns on projectA's rush and quiet mode with it: rush alone holds no
+// other project, quiet during rush holds every new heavy run at its entry.
+func (r *rushFixture) hold() {
+	r.t.Helper()
+	r.on()
+	if err := pressure.SetQuiet(r.quietPath(), pressure.QuietNote{Until: time.Now().Add(time.Hour)}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// release turns quiet mode off and leaves projectA's rush on.
+func (r *rushFixture) release() {
+	r.t.Helper()
+	if err := os.Remove(r.quietPath()); err != nil && !os.IsNotExist(err) {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rushFixture) quietPath() string { return filepath.Join(filepath.Dir(r.path), "quiet-until") }
+
 func newRushRepo(t *testing.T, body string) *fixture {
 	t.Helper()
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none, reason: 'no version'}\n" + body})
@@ -90,10 +110,11 @@ func (r *rushFixture) watch(cmd *exec.Cmd, out *syncBuffer) *rushCommand {
 	}()
 	r.t.Cleanup(func() {
 		r.off()
+		r.release()
 		select {
 		case <-run.done:
 		case <-time.After(20 * time.Second):
-			r.t.Errorf("process %d still running after rush-off: %s", run.cmd.Process.Pid, run.out.String())
+			r.t.Errorf("process %d still running after rush and quiet off: %s", run.cmd.Process.Pid, run.out.String())
 		}
 	})
 	return run
@@ -119,12 +140,12 @@ func (r *rushFixture) awaitHeld(pid int, run *rushCommand) {
 		if run != nil {
 			select {
 			case <-run.done:
-				r.t.Fatalf("process %d finished before rush-off: %v\n%s", pid, run.err, run.out)
+				r.t.Fatalf("process %d finished before quiet-off: %v\n%s", pid, run.err, run.out)
 			default:
 			}
 		}
 		// Read only after the diagnostic, which follows writing the marker.
-		if run != nil && !strings.Contains(run.out.String(), "waits for the end of rush projectA (proj-123)") {
+		if run != nil && !strings.Contains(run.out.String(), "quiet mode, waiting") {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(r.cache, marker))
@@ -156,16 +177,44 @@ func (r *rushFixture) awaitHeld(pid int, run *rushCommand) {
 		return
 	}
 	if run != nil {
-		r.t.Fatalf("process %d did not enter rush hold:\n%s", pid, run.out)
+		r.t.Fatalf("process %d did not enter the quiet hold:\n%s", pid, run.out)
 	}
-	r.t.Fatalf("process %d did not enter rush hold", pid)
+	r.t.Fatalf("process %d did not enter the quiet hold", pid)
+}
+
+// TestRushForeignHeavyRunsDuringRush: projectA's rush holds no heavy work of
+// projectB; it is admitted by the usual rules while rush stays on.
+func TestRushForeignHeavyRunsDuringRush(t *testing.T) {
+	for _, args := range [][]string{
+		{"exec", "--heavy", "--", "touch", "ran.txt"},
+		{"gate"},
+		{"verify"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			t.Parallel()
+			f := newRushRepo(t, "gate: [{task: verify}]\ntasks:\n  verify:\n    heavy: true\n    run: [[touch, ran.txt]]\n")
+			r := newRushFixture(t, f)
+			r.on()
+			run := r.start(f, args...)
+			out := run.success(t)
+			if strings.Contains(out, "rush") {
+				t.Errorf("projectB waited during projectA's rush:\n%s", out)
+			}
+			if _, err := os.Stat(f.path("ran.txt")); err != nil {
+				t.Errorf("heavy work did not run: %v\n%s", err, out)
+			}
+			if _, err := os.Stat(filepath.Join(r.cache, fmt.Sprintf("rush-held.%d", run.cmd.Process.Pid))); !os.IsNotExist(err) {
+				t.Errorf("projectB left a rush-held marker: %v", err)
+			}
+		})
+	}
 }
 
 func TestRushAllowsLightAndCachedWork(t *testing.T) {
 	t.Run("empty gate", func(t *testing.T) {
 		f := newRushRepo(t, "gate: []\n")
 		r := newRushFixture(t, f)
-		r.on()
+		r.hold()
 		if out := r.start(f, "gate").success(t); !strings.Contains(out, "gate is empty") {
 			t.Fatal(out)
 		}
@@ -187,8 +236,8 @@ func TestRushAllowsLightAndCachedWork(t *testing.T) {
 			}
 		}
 		writeFile(t, journal, rows.String())
-		r.on()
-		if out := r.start(f, "gate").success(t); !strings.Contains(out, "gate: light") || strings.Contains(out, "waits for the end of rush") {
+		r.hold()
+		if out := r.start(f, "gate").success(t); !strings.Contains(out, "gate: light") || strings.Contains(out, "quiet mode, waiting") {
 			t.Fatal(out)
 		}
 	})
@@ -196,8 +245,8 @@ func TestRushAllowsLightAndCachedWork(t *testing.T) {
 		f := newRushRepo(t, "tasks:\n  verify:\n    heavy: true\n    cache: tree\n    run: [["+yamlQuote(helperBin)+", ok]]\n")
 		r := newRushFixture(t, f)
 		r.start(f, "verify").success(t)
-		r.on()
-		if out := r.start(f, "verify").success(t); !strings.Contains(out, "skipped (cache") || strings.Contains(out, "waits for the end of rush") {
+		r.hold()
+		if out := r.start(f, "verify").success(t); !strings.Contains(out, "skipped (cache") || strings.Contains(out, "quiet mode, waiting") {
 			t.Fatal(out)
 		}
 	})
@@ -215,20 +264,20 @@ func TestRushReleaseGateDuringRush(t *testing.T) {
 			nameRushProjectB(t, f)
 			head := f.git("rev-parse", "HEAD")
 			rush := newRushFixture(t, f)
-			rush.on()
+			rush.hold()
 			run := rush.start(f, "release", tc.flag)
 			rush.awaitHeld(run.cmd.Process.Pid, run)
 			assertRushLocksFree(t, f.path(".git/graft.lock"), filepath.Join(rush.cache, "load.lock"))
 			if n := gateRuns(); n != 0 {
-				t.Errorf("release ran its gate during rush %d times", n)
+				t.Errorf("release ran its gate during the hold %d times", n)
 			}
 			if got := f.git("rev-parse", "HEAD"); got != head || strings.TrimSpace(f.read("VERSION")) != "1.0.0" {
-				t.Errorf("release changed HEAD or VERSION during rush, HEAD %s", got)
+				t.Errorf("release changed HEAD or VERSION during the hold, HEAD %s", got)
 			}
-			rush.off()
+			rush.release()
 			run.success(t)
 			if n, got := gateRuns(), strings.TrimSpace(f.read("VERSION")); n != 1 || got != tc.version {
-				t.Errorf("release after rush ran %d gates and wrote version %q, want one gate and %s", n, got, tc.version)
+				t.Errorf("release after the hold ran %d gates and wrote version %q, want one gate and %s", n, got, tc.version)
 			}
 		})
 	}
@@ -281,18 +330,18 @@ func TestRushDeployMovesWaitBeforeGlint(t *testing.T) {
 			glintRuns := d.stateFile("glint-runs")
 
 			rush := newRushFixture(t, d.fixture)
-			rush.on()
+			rush.hold()
 			run := rush.start(d.fixture, tc.args...)
 			rush.awaitHeld(run.cmd.Process.Pid, run)
 			assertRushLocksFree(t, d.path(".git/graft-locks/moves-"+tc.target+".lock"), filepath.Join(rush.cache, "load.lock"))
 			if _, err := os.Stat(setup); !os.IsNotExist(err) || d.stateFile("glint-runs") != glintRuns {
-				t.Errorf("setup or glint ran during rush: %v", err)
+				t.Errorf("setup or glint ran during the hold: %v", err)
 			}
 
-			rush.off()
+			rush.release()
 			out := run.success(t)
 			if _, err := os.Stat(setup); err != nil || !strings.Contains(out, "PROJ-123 moved to "+tc.transition) {
-				t.Fatalf("setup or transition failed after rush-off: %v\n%s", err, out)
+				t.Fatalf("setup or transition failed after quiet-off: %v\n%s", err, out)
 			}
 		})
 	}
@@ -355,29 +404,29 @@ services:
 `)
 			rush := newRushFixture(t, f)
 			t.Cleanup(func() { f.mustGraft("stop") })
-			rush.on()
+			rush.hold()
 			run := rush.start(f, entry.args...)
 			rush.awaitHeld(run.cmd.Process.Pid, run)
 
 			for _, name := range []string{"service-helper", "service-web", "web-build", "launch"} {
 				path := f.path(".git/graft-locks/" + name + ".lock")
 				if holders, err := lock.Holders(path); err != nil || len(holders) > 0 {
-					t.Errorf("lock %s during rush: %v, %v", name, holders, err)
+					t.Errorf("lock %s during the hold: %v, %v", name, holders, err)
 				}
 				if tickets, err := filepath.Glob(path + ".queue.*.lticket"); err != nil || len(tickets) > 0 {
-					t.Errorf("tickets for %s during rush: %v, %v", name, tickets, err)
+					t.Errorf("tickets for %s during the hold: %v, %v", name, tickets, err)
 				}
 			}
 			for _, name := range []string{"built.txt", "prepared.txt", "tmp/helper.pid", "tmp/web.pid"} {
 				if _, err := os.Stat(f.path(name)); !os.IsNotExist(err) {
-					t.Errorf("%s exists during rush: %v", name, err)
+					t.Errorf("%s exists during the hold: %v", name, err)
 				}
 			}
 
-			rush.off()
+			rush.release()
 			log := run.success(t)
 			if _, err := os.Stat(f.path("built.txt")); err != nil || !strings.Contains(log, "started web") {
-				t.Fatalf("build and start after rush-off: %v\n%s", err, log)
+				t.Fatalf("build and start after quiet-off: %v\n%s", err, log)
 			}
 		})
 	}
@@ -398,15 +447,15 @@ func TestRushLightRootStartedDuringRush(t *testing.T) {
 				"    run: [[sh, record-child.sh, "+yamlQuote(graftBin)+entry.childArgs+"]]\n")
 			f.write("record-child.sh", "echo \"$$\" > child.pid\nexec \"$@\"\n")
 			rush := newRushFixture(t, f)
-			rush.on()
+			rush.hold()
 			run := rush.start(f, "wrap")
 			pid := rushChildPID(t, f)
 			rush.awaitHeld(pid, run)
 			assertRushLocksFree(t, filepath.Join(rush.cache, "load.lock"), filepath.Join(rush.cache, "load.settle.lock"))
 			if _, err := os.Stat(f.path("heavy-ran")); !os.IsNotExist(err) {
-				t.Errorf("the child ran during rush: %v", err)
+				t.Errorf("the child ran during the hold: %v", err)
 			}
-			rush.off()
+			rush.release()
 			run.success(t)
 			if got := f.read("heavy-ran"); !strings.HasPrefix(got, fmt.Sprintf("%d:", pid)) {
 				t.Errorf("admitted child's root = %q, want PID %d", got, pid)
@@ -473,6 +522,7 @@ func TestRushRootLiveOrDead(t *testing.T) {
 		root := r.start(f, "exec", "--heavy", "--", "sh", "-c", script, "sh", setsid, base, graftBin, helperBin)
 		defer func() {
 			r.off()
+			r.release()
 			writeFile(t, start, "")
 			daemon, err := os.ReadFile(filepath.Join(base, "daemon"))
 			if err != nil {
@@ -493,7 +543,7 @@ func TestRushRootLiveOrDead(t *testing.T) {
 		if err != nil || !strings.HasPrefix(string(data), fmt.Sprintf("%d:", root.cmd.Process.Pid)) {
 			t.Fatalf("descendant inherited root %q, %v", data, err)
 		}
-		r.on()
+		r.hold()
 		writeFile(t, start, "")
 		waitFor(t, func() bool {
 			data, err := os.ReadFile(pidFile)
@@ -508,7 +558,7 @@ func TestRushRootLiveOrDead(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.awaitHeld(pid, nil)
-		r.off()
+		r.release()
 		waitFor(t, func() bool {
 			data, err := os.ReadFile(done)
 			return err == nil && strings.HasSuffix(string(data), "\n")
@@ -522,7 +572,7 @@ func TestRushRootLiveOrDead(t *testing.T) {
 	t.Run("wrong start time", func(t *testing.T) {
 		f := newRushRepo(t, "gate: []\n")
 		r := newRushFixture(t, f)
-		r.on()
+		r.hold()
 		pid := os.Getpid()
 		stat, err := proc.ReadProcessStat(pid)
 		if err != nil {
@@ -531,7 +581,7 @@ func TestRushRootLiveOrDead(t *testing.T) {
 		f.env = append(f.env, fmt.Sprintf("GRAFT_ROOT=%d:%d", pid, stat.StartTime+1))
 		run := r.start(f, "exec", "--heavy", "--", helperBin, "ok")
 		r.awaitHeld(run.cmd.Process.Pid, run)
-		r.off()
+		r.release()
 		run.success(t)
 	})
 }
@@ -539,11 +589,11 @@ func TestRushRootLiveOrDead(t *testing.T) {
 func TestRushGateRefreshesPlan(t *testing.T) {
 	f := newRushRepo(t, "gate:\n"+gateStep("ok"))
 	r := newRushFixture(t, f)
-	r.on()
+	r.hold()
 	run := r.start(f, "gate")
 	r.awaitHeld(run.cmd.Process.Pid, run)
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none, reason: 'no version'}\ngate: []\n")
-	r.off()
+	r.release()
 	if out := run.success(t); !strings.Contains(out, "gate is empty") {
 		t.Fatal(out)
 	}
@@ -594,7 +644,7 @@ func TestRushEntryPointsWaitBeforeLocks(t *testing.T) {
 				outside = true
 			}
 			rush := newRushFixture(t, f)
-			rush.on()
+			rush.hold()
 			repo := f.work
 			if outside {
 				f.work = t.TempDir()
@@ -623,10 +673,10 @@ func TestRushEntryPointsWaitBeforeLocks(t *testing.T) {
 					}
 				}
 			}
-			rush.off()
+			rush.release()
 			out := run.success(t)
-			if !strings.Contains(out, "`busy --rush-off` ends it") {
-				t.Errorf("missing rush-off help:\n%s", out)
+			if !strings.Contains(out, "`busy --quiet-off` ends it") || strings.Contains(out, "rush-off") {
+				t.Errorf("want the quiet-off help alone:\n%s", out)
 			}
 			if _, err := os.Stat(filepath.Join(rush.cache, fmt.Sprintf("rush-held.%d", run.cmd.Process.Pid))); !os.IsNotExist(err) {
 				t.Errorf("marker remains after completion: %v", err)
@@ -659,9 +709,9 @@ func TestRushNestedHeavyContinuesAfterEntry(t *testing.T) {
 				_, err := os.Stat(f.path("parent-ready"))
 				return err == nil
 			})
-			rush.on()
+			rush.hold()
 			f.write("child-go", "")
-			if log := run.success(t); strings.Contains(log, "waits for the end of rush") {
+			if log := run.success(t); strings.Contains(log, "quiet mode, waiting") {
 				t.Fatal(log)
 			}
 			if got := f.read("heavy-ran"); !strings.HasPrefix(got, fmt.Sprintf("%d:", run.cmd.Process.Pid)) {
