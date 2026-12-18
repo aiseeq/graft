@@ -425,6 +425,40 @@ func TestMemoryHighNotAppliedWithoutScope(t *testing.T) {
 	}
 }
 
+// TestEnterWithoutHierarchy: a process whose cgroup file names a scope, in
+// a sandbox that mounts no cgroup hierarchy (worker pc's bwrap), is not
+// moved and does not fail; a hierarchy that is mounted but lacks the scope
+// still fails, and memory high says it is not applied.
+func TestEnterWithoutHierarchy(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "self"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "self", "cgroup"), []byte("0::/user.slice/user-1000.slice/session-1.scope\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "meminfo"), []byte("MemTotal: 8388608 kB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	place, err := Configure(context.Background(), os.Getpid(), root, Request{})
+	if err != nil || place != (Placement{}) {
+		t.Fatalf("Configure = %+v, %v; want nothing", place, err)
+	}
+	place, err = Configure(context.Background(), os.Getpid(), root, Request{High: "2G", HighSource: "--memory-high"})
+	if err != nil || place.HighMessage != "memory high 2.0 GiB not applied: no cgroup hierarchy here" {
+		t.Fatalf("Configure with high = %+v, %v", place, err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "cgroup"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "cgroup", "cgroup.controllers"), []byte("cpu memory\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Configure(context.Background(), os.Getpid(), root, Request{}); err == nil || !strings.Contains(err.Error(), "read the processes of the scope") {
+		t.Fatalf("Configure with the hierarchy but not the scope: %v, want the read error", err)
+	}
+}
+
 func TestMemoryHighAboveDefaultFailsBeforePlacement(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "self"), 0o700); err != nil {

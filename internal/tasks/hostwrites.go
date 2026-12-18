@@ -377,6 +377,12 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 		words = append(words, "sh", "-c", hostGlintInputScript, "graft-glint-input")
 		words = append(words, glintArgs...)
 	}
+	if t != nil && t.TestDB {
+		// The graft there brings the test database up on the host, from the
+		// tree's .graft.yaml, and runs the step with its DSN; GRAFT_HEAVY=local
+		// keeps the step there.
+		words = append(words, "graft", "exec", "--heavy", "--test-db", "--")
+	}
 	words = append(words, r.hostArgs(cmd)...)
 	remote := exec.CommandContext(ctx, words[0], words[1:]...)
 	if wrapWrites || detectGit || guardGlint {

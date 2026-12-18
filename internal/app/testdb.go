@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -43,7 +45,7 @@ type testDBAction struct {
 // testDBActions is the one list of graft testdb actions, in the order the usage line shows them.
 var testDBActions = []testDBAction{
 	{name: "up", locked: true, run: func(a *App, ctx context.Context, repo *gitx.Repo, cfg *config.Config, db *testdb.DB) error {
-		return a.testDBUp(ctx, repo, cfg, db)
+		return a.testDBUp(ctx, repo.Root, cfg, db, true)
 	}},
 	{name: "down", locked: true, run: func(_ *App, ctx context.Context, _ *gitx.Repo, _ *config.Config, db *testdb.DB) error {
 		return db.Down(ctx)
@@ -55,7 +57,7 @@ var testDBActions = []testDBAction{
 		if err := db.Down(ctx); err != nil {
 			return err
 		}
-		return a.testDBUp(ctx, repo, cfg, db)
+		return a.testDBUp(ctx, repo.Root, cfg, db, true)
 	}},
 }
 
@@ -133,17 +135,21 @@ func (a *App) testDBStatus(ctx context.Context, db *testdb.DB) error {
 	return nil
 }
 
-// testDBUp brings the database up, migrates it and keeps the DSN in .env in
-// step, so tests started outside graft (an IDE) reach the same database.
-func (a *App) testDBUp(ctx context.Context, repo *gitx.Repo, cfg *config.Config, db *testdb.DB) error {
+// testDBUp brings the database up and migrates it from the work tree at root;
+// with syncEnv it keeps the DSN in .env in step, so tests started outside
+// graft (an IDE) reach the same database.
+func (a *App) testDBUp(ctx context.Context, root string, cfg *config.Config, db *testdb.DB, syncEnv bool) error {
 	dsn := db.DSN()
-	if err := db.Up(ctx, func(ctx context.Context) error { return a.migrate(ctx, repo, cfg, dsn) }); err != nil {
+	if err := db.Up(ctx, func(ctx context.Context) error { return a.migrate(ctx, root, cfg, dsn) }); err != nil {
 		return err
 	}
-	return a.syncDotEnvDSN(repo, cfg, dsn)
+	if !syncEnv {
+		return nil
+	}
+	return a.syncDotEnvDSN(root, cfg, dsn)
 }
 
-func (a *App) migrate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, dsn string) error {
+func (a *App) migrate(ctx context.Context, root string, cfg *config.Config, dsn string) error {
 	m := cfg.TestDB.Migrate
 	if len(m.Argv) == 0 {
 		return nil
@@ -151,7 +157,7 @@ func (a *App) migrate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, 
 	a.printf("migrating: %s", m.Source)
 	// ${dsn_var} is the database just brought up, not what .env (or the
 	// environment) held before: that one is stale, or absent in a fresh clone.
-	lookup := dotenv.NewLookup(filepath.Join(repo.Root, cfg.DotEnv)).With(map[string]string{cfg.TestDB.DSNVar: dsn})
+	lookup := dotenv.NewLookup(filepath.Join(root, cfg.DotEnv)).With(map[string]string{cfg.TestDB.DSNVar: dsn})
 	argv, err := dotenv.ExpandAll(m.Argv, lookup)
 	if err != nil {
 		return fmt.Errorf("test_db.migrate: %w", err)
@@ -164,7 +170,7 @@ func (a *App) migrate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, 
 	if err != nil {
 		return err
 	}
-	cmd.Dir = repo.Root
+	cmd.Dir = root
 	cmd.Env = append(env, cfg.TestDB.DSNVar+"="+dsn)
 	cmd.Stdout, cmd.Stderr = a.Stdout, a.Stderr
 	if err := cmd.Run(); err != nil {
@@ -173,8 +179,8 @@ func (a *App) migrate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, 
 	return nil
 }
 
-func (a *App) syncDotEnvDSN(repo *gitx.Repo, cfg *config.Config, dsn string) error {
-	path := filepath.Join(repo.Root, cfg.DotEnv)
+func (a *App) syncDotEnvDSN(root string, cfg *config.Config, dsn string) error {
+	path := filepath.Join(root, cfg.DotEnv)
 	f, err := dotenv.Load(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -195,9 +201,10 @@ func (a *App) syncDotEnvDSN(repo *gitx.Repo, cfg *config.Config, dsn string) err
 // testDB is the database a test_db task gets. A DSN already in the
 // environment (a CI service container) is used as is once it is shown to
 // name the test database; otherwise the local container is brought up and
-// migrated, and its cgroup found for the stats.
-func (a *App) testDB(ctx context.Context, repo *gitx.Repo, cfg *config.Config) (tasks.TestDB, error) {
-	source, err := testdb.SourceFor(cfg.TestDB, repo.Root)
+// migrated, and its cgroup found for the stats. On remote_heavy's host the
+// .env there is not kept in step: it is a copy whose changes stay there.
+func (a *App) testDB(ctx context.Context, root string, cfg *config.Config) (tasks.TestDB, error) {
+	source, err := testdb.SourceFor(cfg.TestDB, root)
 	if err != nil {
 		return tasks.TestDB{}, err
 	}
@@ -208,7 +215,26 @@ func (a *App) testDB(ctx context.Context, repo *gitx.Repo, cfg *config.Config) (
 		return tasks.TestDB{DSN: dsn}, nil
 	}
 	db := &testdb.DB{Cfg: cfg.TestDB, Log: a.Stderr, Source: source}
-	if err := a.withTestDBLock(ctx, cfg, func() error { return a.testDBUp(ctx, repo, cfg, db) }); err != nil {
+	syncEnv := os.Getenv(tasks.HeavyOriginEnv) != "host"
+	hold := func(fn func() error) error { return a.withTestDBLock(ctx, cfg, fn) }
+	outside, err := hostServer(cfg.TestDB)
+	if err != nil {
+		return tasks.TestDB{}, err
+	}
+	if outside != nil {
+		// remote_heavy.test_db brought the server up outside this sandbox:
+		// only the source database and the tree's migrations are left, under
+		// a lock the other sandboxes see.
+		db.Cfg, db.Outside = outside, true
+		hold = func(fn func() error) error {
+			release, err := db.Hold(ctx)
+			if err != nil {
+				return err
+			}
+			return errors.Join(fn(), release())
+		}
+	}
+	if err := hold(func() error { return a.testDBUp(ctx, root, cfg, db, syncEnv) }); err != nil {
 		return tasks.TestDB{}, err
 	}
 	got := tasks.TestDB{DSN: db.DSN()}
@@ -217,6 +243,44 @@ func (a *App) testDB(ctx context.Context, repo *gitx.Repo, cfg *config.Config) (
 		got.CgroupErr = nil
 	}
 	return got, nil
+}
+
+// hostServer is the test_db section of a step on remote_heavy's host whose
+// server remote_heavy.test_db brought up outside run's sandbox, listening on
+// the port in TestDBPortEnv; nil elsewhere.
+func hostServer(t *config.TestDB) (*config.TestDB, error) {
+	v := os.Getenv(tasks.TestDBPortEnv)
+	if v == "" || os.Getenv(tasks.HeavyOriginEnv) != "host" {
+		return nil, nil
+	}
+	port, err := strconv.Atoi(v)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("%s: %q is not a port", tasks.TestDBPortEnv, v)
+	}
+	if t.Socket {
+		return nil, fmt.Errorf("%s: test_db.socket: true has no port on the host", tasks.TestDBPortEnv)
+	}
+	outside := *t
+	outside.Port = port
+	return &outside, nil
+}
+
+// TestDBServer brings up the server of the test database a testdb.Server on
+// in names, without a work tree, and prints its port: remote_heavy.test_db
+// runs it on the host, outside run's sandbox, where docker and the user's
+// own lock of the container are. The step migrates it in the sandbox.
+func (a *App) TestDBServer(ctx context.Context, in io.Reader) error {
+	tdb, err := testdb.ReadServer(in)
+	if err != nil {
+		return err
+	}
+	cfg := &config.Config{TestDB: tdb, Lock: config.Lock{Timeout: config.DefaultLockTimeout}}
+	db := &testdb.DB{Cfg: tdb, Log: a.Stderr, Source: tdb.Database}
+	if err := a.withTestDBLock(ctx, cfg, func() error { return db.UpServer(ctx) }); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(a.Stdout, tdb.Port)
+	return err
 }
 
 // lockDir holds the named locks, shared by all worktrees.

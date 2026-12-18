@@ -50,6 +50,91 @@ func TestExecTestDBStaysHere(t *testing.T) {
 	}
 }
 
+// TestExecTestDBGoesToHostWithTestDB: with remote_heavy's test_db command
+// and a run that names {root}, graft exec --heavy --test-db brings the
+// server up on the host with that command and goes there, where a graft
+// takes the test database (the host's DSN, as a CI service container gives
+// it) and runs the command with it, the tree root and the server's port
+// named: the DSN of this machine does not travel.
+func TestExecTestDBGoesToHostWithTestDB(t *testing.T) {
+	f, state := remoteRepo(t, 8, "")
+	calm(t, state)
+	host := filepath.Join(state, "host.sh")
+	writeFile(t, host, "shift 3\n"+`echo "$*" >> "`+filepath.Join(state, "calls")+`"`+"\n"+
+		"export TEST_DB_DSN=postgres://projecta:projecta@hostdb/projecta_test\nexec \"$@\"\n")
+	server := filepath.Join(state, "server.sh")
+	writeFile(t, server, "cat > /dev/null\necho 54321\n")
+	cfg := strings.Replace(f.read(".graft.yaml"), yamlQuote(filepath.Join(state, "run.sh"))+"]",
+		yamlQuote(host)+", --tree, '{root}', --], test_db: [sh, "+yamlQuote(server)+"]", 1)
+	f.write(".graft.yaml", strings.Replace(cfg, "tasks:\n", "test_db: {image: postgres:16-alpine, container: projecta-test, port: 5432, database: projecta_test, user: projecta, password: projecta}\ntasks:\n", 1))
+	f.env = append(f.env, "TEST_DB_DSN=postgres://projecta:projecta@localhost/projecta_test",
+		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd := exec.Command(graftBin, "exec", "--heavy", "--test-db", "--", "sh", "-c", `echo "dsn=$TEST_DB_DSN"`)
+	cmd.Dir, cmd.Env = f.work, append(slices.Clone(testEnv), f.env...)
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("exec: %v\nstderr: %s", err, stderr.String())
+	}
+	if want := "dsn=postgres://projecta:projecta@hostdb/projecta_test\n"; stdout.String() != want {
+		t.Errorf("stdout = %q, want %q\nstderr: %s", stdout.String(), want, stderr.String())
+	}
+	calls := readFile(t, filepath.Join(state, "calls"))
+	if !strings.Contains(calls, "GRAFT_TREE_ROOT=") || !strings.Contains(calls, "GRAFT_TESTDB_PORT=54321") || !strings.Contains(calls, "graft exec --heavy --test-db -- sh -c") {
+		t.Errorf("the host did not get the command under its graft with the server's port: %q\nstderr: %s", calls, stderr.String())
+	}
+}
+
+// TestTestDBServerOutsideTree: graft testdb server, which remote_heavy.test_db
+// runs on the host, needs no work tree: it brings up the server the JSON on
+// its stdin names, under the user's lock of the container, the password
+// handed to docker by name only, and prints the port; input that is no test
+// database is refused before docker is asked.
+func TestTestDBServerOutsideTree(t *testing.T) {
+	dir, bin, cache := t.TempDir(), t.TempDir(), t.TempDir()
+	log, created := filepath.Join(dir, "docker.log"), filepath.Join(dir, "created")
+	writeFile(t, filepath.Join(bin, "docker"), "#!/bin/sh\n"+
+		`echo "$* POSTGRES_PASSWORD=${POSTGRES_PASSWORD:+set}" >> '`+log+"'\n"+
+		`case "$1" in`+"\n"+
+		`inspect) [ -e '`+created+`' ] || { echo "Error: No such object: $4" >&2; exit 1; }`+"\n"+
+		`  echo '[{"State":{"Running":true,"Pid":0},"Config":{"Cmd":["-c","fsync=off"]},"HostConfig":{"NetworkMode":"bridge"}}]';;`+"\n"+
+		`run) touch '`+created+`';;`+"\n"+
+		"esac\n")
+	if err := os.Chmod(filepath.Join(bin, "docker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := append(slices.Clone(testEnv), "XDG_CACHE_HOME="+cache, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	password := "syn" + "thetic-pw"
+	run := func(input string) (string, string, error) {
+		cmd := exec.Command(graftBin, "testdb", "server")
+		cmd.Dir, cmd.Env, cmd.Stdin = dir, env, strings.NewReader(input)
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		return stdout.String(), stderr.String(), err
+	}
+	if _, stderr, err := run(`{"image":"postgres:16-alpine","container":"projecta-test","port":5433,"database":"projecta_test","user":"projecta"}`); err == nil ||
+		!strings.Contains(stderr, "test_db.password: required") {
+		t.Errorf("a server without a password: %v\n%s", err, stderr)
+	}
+	if _, err := os.Stat(log); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("docker asked about input that is no test database: %v", err)
+	}
+	stdout, stderr, err := run(`{"image":"postgres:16-alpine","container":"projecta-test","port":5433,"database":"projecta_test","user":"projecta","password":"` +
+		password + `","settings":["fsync=off"],"ready_timeout":60000000000}`)
+	if err != nil || stdout != "5433\n" {
+		t.Fatalf("graft testdb server = %q, %v, want the port\n%s", stdout, err, stderr)
+	}
+	calls := readFile(t, log)
+	if !strings.Contains(calls, "run -d --name projecta-test --restart unless-stopped") || !strings.Contains(calls, "-p 127.0.0.1:5433:5432 postgres:16-alpine -c fsync=off POSTGRES_PASSWORD=set") ||
+		!strings.Contains(calls, "exec projecta-test pg_isready") || strings.Contains(calls, password) {
+		t.Errorf("docker calls:\n%s", calls)
+	}
+	if _, err := os.Stat(filepath.Join(cache, "graft", "testdb", "projecta-test.lock")); err != nil {
+		t.Errorf("the container's lock is not the user's: %v", err)
+	}
+}
+
 // TestExecTestDBBringsUpTheDatabase: with no DSN in the environment graft
 // exec --test-db brings the container up as a test_db task does and hands
 // the command its DSN, the command's stdout left as it is.
@@ -86,4 +171,26 @@ func TestExecTestDBBringsUpTheDatabase(t *testing.T) {
 		t.Errorf("stdout = %q, want %q\nstderr: %s", stdout.String(), want, stderr.String())
 	}
 	f.mustGraft("testdb", "down")
+}
+
+// TestHostGraftSkipsDailyChecks: a graft a step on remote_heavy's host
+// starts, in a copy of the tree without Git metadata, runs no daily sweep:
+// it would only warn that the copy is no work tree.
+func TestHostGraftSkipsDailyChecks(t *testing.T) {
+	dir := t.TempDir()
+	run := func(env ...string) string {
+		cmd := exec.Command(graftBin, "exec", "--", "true")
+		cmd.Dir, cmd.Env = dir, append(slices.Clone(testEnv), append(env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("exec: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+	if out := run(); !strings.Contains(out, "warning: sweep:") {
+		t.Fatalf("a graft here outside a work tree did not warn, the check below proves nothing:\n%s", out)
+	}
+	if out := run("GRAFT_HEAVY_ORIGIN=host"); strings.Contains(out, "sweep") {
+		t.Errorf("a graft on the host ran the daily sweep:\n%s", out)
+	}
 }

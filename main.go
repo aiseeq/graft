@@ -77,7 +77,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "graft:", err)
 		os.Exit(failed)
 	}
-	nested := os.Getenv(stats.EnvRun) != ""
+	// A graft a step on remote_heavy's host starts runs in a copy of the
+	// tree there: the daily checks belong to the graft that sent the step.
+	nested := os.Getenv(stats.EnvRun) != "" || os.Getenv(tasks.HeavyOriginEnv) == "host"
 	if err := stats.StartRun(); err != nil {
 		fmt.Fprintln(os.Stderr, "graft:", err)
 		os.Exit(failed)
@@ -485,6 +487,11 @@ func dailyFlagsCommand(args []string) bool {
 	switch cmd {
 	case "help", "-h", "--help", "guide", "--version", "-v", "flags", "hook", "commit", "amend", "deploy":
 		return false
+	case "testdb":
+		// graft testdb server runs on remote_heavy's host, outside any project.
+		if len(args) > 1 && args[1] == "server" {
+			return false
+		}
 	}
 	for _, arg := range args[1:] {
 		if arg == "--" {
@@ -1011,6 +1018,10 @@ func logsCmd(ctx context.Context, a *app.App, args []string) error {
 func testDBCmd(ctx context.Context, a *app.App, args []string) error {
 	if len(args) != 1 {
 		return usageOf("testdb", "")
+	}
+	if args[0] == "server" {
+		// remote_heavy.test_db on the host: the server part of test_db on stdin.
+		return a.TestDBServer(ctx, a.Stdin)
 	}
 	err := a.TestDB(ctx, args[0])
 	if errors.Is(err, app.ErrUnknownTestDBAction) {

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -131,7 +133,7 @@ func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 	}
 	r.ExecLocalWarning = localWarning != ""
 	r.NoTree = repo == nil
-	if err := a.configureExecRunner(r, repo, cfg, opts); err != nil {
+	if err := a.configureExecRunner(r, root, cfg, opts); err != nil {
 		return err
 	}
 	return r.Exec(ctx, a.Dir, argv, heavy, opts.TestDB)
@@ -141,6 +143,18 @@ func (a *App) execProject(opts ExecOptions) (string, *config.Config, *gitx.Repo,
 	root, cfg := a.Dir, &config.Config{}
 	repo, err := gitx.Open(a.Dir)
 	if errors.Is(err, gitx.ErrNotRepo) {
+		if tree := hostTreeRoot(a.Dir); tree != "" && opts.TestDB {
+			// A test_db step graft sent to remote_heavy's host: its tree
+			// may come without Git metadata, its root named.
+			cfg, err := projectConfig(tree)
+			if err != nil {
+				return "", nil, nil, err
+			}
+			if err := a.requireGraft(cfg); err != nil {
+				return "", nil, nil, err
+			}
+			return tree, cfg, nil, nil
+		}
 		return root, cfg, nil, nil
 	}
 	if err != nil {
@@ -168,20 +182,28 @@ func (a *App) execProject(opts ExecOptions) (string, *config.Config, *gitx.Repo,
 	return root, cfg, repo, nil
 }
 
-func (a *App) configureExecRunner(r *tasks.Runner, repo *gitx.Repo, cfg *config.Config, opts ExecOptions) error {
+// hostTreeRoot is the work tree root a graft on remote_heavy's host was
+// given for its test_db step, "" outside such a step or when dir is not
+// under it.
+func hostTreeRoot(dir string) string {
+	root := os.Getenv(tasks.TreeRootEnv)
+	if root == "" || os.Getenv(tasks.HeavyOriginEnv) != "host" {
+		return ""
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(dir))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return ""
+	}
+	return filepath.Clean(root)
+}
+
+func (a *App) configureExecRunner(r *tasks.Runner, root string, cfg *config.Config, opts ExecOptions) error {
 	if opts.TestDB {
-		if repo == nil {
-			var err error
-			repo, err = gitx.Open(a.Dir)
-			if err != nil {
-				return err
-			}
-		}
 		// The command's stdout is its own (go test -json): bringing the
 		// database up, migrations too, reports to stderr.
 		quiet := *a
 		quiet.Stdout = a.Stderr
-		r.TestDB = func(ctx context.Context) (tasks.TestDB, error) { return quiet.testDB(ctx, repo, cfg) }
+		r.TestDB = func(ctx context.Context) (tasks.TestDB, error) { return quiet.testDB(ctx, root, cfg) }
 	}
 
 	if opts.PastLoad != "" && !opts.Heavy {

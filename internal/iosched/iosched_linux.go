@@ -272,6 +272,12 @@ func configure(ctx context.Context, pid int, procRoot string, req Request) (Plac
 		return Placement{}, err
 	}
 	procs, err := os.ReadFile(path.Join(base, "cgroup.procs"))
+	if errors.Is(err, os.ErrNotExist) && !hierarchyMounted(procRoot) {
+		// A sandbox that mounts no cgroup hierarchy (worker pc's bwrap on
+		// remote_heavy's host) has no scope to read or move into: the work
+		// stays where what started the sandbox placed it.
+		return highUnavailable(procRoot, req, "no cgroup hierarchy here")
+	}
 	if err != nil {
 		return Placement{}, fmt.Errorf("read the processes of the scope: %w", err)
 	}
@@ -549,6 +555,13 @@ func unifiedCgroup(data string) string {
 
 // cgroupBase is the directory of cgroup cg: under /sys/fs/cgroup, or under
 // procRoot/cgroup on a test's machine.
+// hierarchyMounted says whether the cgroup v2 hierarchy is mounted where
+// cgroupBase looks: its root has cgroup.controllers.
+func hierarchyMounted(procRoot string) bool {
+	_, err := os.Stat(filepath.Join(cgroupBase(procRoot, "/"), "cgroup.controllers"))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
 func cgroupBase(procRoot, cg string) string {
 	root := "/sys/fs/cgroup"
 	if procRoot != "" {

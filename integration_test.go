@@ -36,6 +36,9 @@ func TestLightDailyChecksSkipCommitAndAmend(t *testing.T) {
 	if !dailyFlagsCommand([]string{"task"}) {
 		t.Fatal("daily flags and sweep disabled after a task")
 	}
+	if dailyFlagsCommand([]string{"testdb", "server"}) || !dailyFlagsCommand([]string{"testdb", "up"}) {
+		t.Error("daily flags and sweep after graft testdb server, which runs outside a project, or not after testdb up")
+	}
 }
 
 // The integration tests drive the built graft binary against throwaway

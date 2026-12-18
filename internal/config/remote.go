@@ -26,6 +26,14 @@ type RemoteHeavy struct {
 	RunGit []string `yaml:"run_git"`
 	// Git says Run carries the work tree's Git metadata with the tree.
 	Git bool `yaml:"git"`
+	// TestDB brings the project's test database server up on the host,
+	// outside Run's sandbox, where docker and the user's own home are: it
+	// gets the server part of test_db as JSON on stdin (graft testdb server
+	// there reads it) and prints the port the server listens on at the
+	// host's 127.0.0.1. A test_db task then goes to the host, and a graft
+	// there migrates that server from the tree and gives the step its DSN.
+	// nil keeps such a task here.
+	TestDB []string `yaml:"test_db"`
 	// Load prints the host's /proc/loadavg line; nil leaves host load unknown.
 	Load []string `yaml:"load"`
 	// Threads fills {threads} and GRAFT_THREADS of a step run there; 0
@@ -85,6 +93,8 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 		return errors.New("remote_heavy.run: the command that runs a step on the host")
 	case r.RunGit != nil && (len(r.RunGit) == 0 || r.RunGit[0] == ""):
 		return errors.New("remote_heavy.run_git: a command that runs a step with Git metadata on the host")
+	case r.TestDB != nil && (len(r.TestDB) == 0 || r.TestDB[0] == ""):
+		return errors.New("remote_heavy.test_db: a command that brings the test database up on the host and prints its port, such as [ssh, -o, BatchMode=yes, pc, graft, testdb, server]")
 	case r.Load != nil && (len(r.Load) == 0 || r.Load[0] == ""):
 		return errors.New("remote_heavy.load: a command that prints the host's /proc/loadavg line")
 	case r.Threads < 0:
