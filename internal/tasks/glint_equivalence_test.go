@@ -127,10 +127,13 @@ func TestGlintExternalInputs(t *testing.T) {
 			local, localErr, localLog := run(true)
 			remote, remoteErr, remoteLog := run(false)
 			wantCalls := 0
-			if name == "clean" || name == "host_config" || name == "host_goenv" || name == "host_goenv_off" {
+			// user_config: the configuration goes with the step, but this
+			// host does not have it where its glint looks, so the wrapper hands
+			// the step back.
+			if name == "clean" || name == "user_config" || name == "host_config" || name == "host_goenv" || name == "host_goenv_off" {
 				wantCalls = 1
 			}
-			if p.callCount(t) != wantCalls || local != remote || localErr != remoteErr || (name == "host_config" || name == "host_goenv") && p.admitted != 2 {
+			if p.callCount(t) != wantCalls || local != remote || localErr != remoteErr || (name == "user_config" || name == "host_config" || name == "host_goenv") && p.admitted != 2 {
 				t.Errorf("host calls=%d local=(%q,%v) auto=(%q,%v)\nlocal log=%s\nauto log=%s", p.callCount(t), local, localErr, remote, remoteErr, localLog, remoteLog)
 			}
 		})
@@ -158,8 +161,12 @@ func TestGlintTaskConfigOverride(t *testing.T) {
 	writeTestFile(t, filepath.Join(cfg, "glint", "config.yaml"), "tickets_dir: /missing\n")
 	r := &Runner{Root: t.TempDir()}
 	task := &config.Task{Env: map[string]string{"XDG_CONFIG_HOME": cfg}, Run: []config.Step{{Argv: []string{"glint", "check", "."}}}}
+	if in, why := r.glintUserInputs(task); why != "" || in.dir != filepath.Join(cfg, "glint") || in.tickets != "/missing" || in.present {
+		t.Fatalf("task's glint user config: %+v, %q", in, why)
+	}
+	writeTestFile(t, filepath.Join(cfg, "glint", "config.yaml"), "tickets_dir: missing\n")
 	if got := r.glintExternalInputs(task); got == "" {
-		t.Fatal("task's glint user config did not keep the check here")
+		t.Fatal("task's glint user config with a relative tickets_dir did not keep the check here")
 	}
 }
 

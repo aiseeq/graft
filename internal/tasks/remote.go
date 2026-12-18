@@ -1027,7 +1027,18 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		}}
 		hostCtx, control.stopWorker = context.WithCancel(context.WithoutCancel(ctx))
 	}
-	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites)
+	// glint reads its user configuration and the tickets_dir it names:
+	// worker pc sends them as WORKER_PC_TREES entries, and the host wrapper
+	// checks it got the same before glint starts.
+	var glintArgs, glintTrees []string
+	if glintCheckNoOutput(cmd.Args, nil) {
+		in, why := r.glintUserInputs(t)
+		glintArgs, glintTrees = in.hostArgs(why), in.trees()
+		if why != "" {
+			glintTrees = nil
+		}
+	}
+	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites, glintArgs)
 	if controlled {
 		if r.remoteControls == nil {
 			r.remoteControls = make(map[*exec.Cmd]*workerControl)
@@ -1043,6 +1054,15 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	remote.Dir, remote.Env = r.Root, append(cmd.Environ(), key)
 	if r.commandNamesRoot(command) {
 		remote.Dir = cmd.Dir
+	}
+	if len(glintTrees) > 0 {
+		env, err := addPCTrees(remote.Env, remote.Dir, glintTrees)
+		if err != nil {
+			// Without the entries the host lacks the configuration, and its
+			// wrapper hands the step back.
+			fmt.Fprintf(r.Stderr, "graft: glint user configuration not sent to %s: %v\n", r.remoteHeavy.Host, err)
+		}
+		remote.Env = env
 	}
 	proc.StopOnCancel(remote, remoteStopGrace, func(err error) {
 		fmt.Fprintf(r.Stderr, "graft: stopping %s on %s: %v\n", strings.Join(cmd.Args, " "), r.remoteHeavy.Host, err)

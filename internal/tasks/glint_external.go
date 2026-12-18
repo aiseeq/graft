@@ -29,25 +29,13 @@ func (r *Runner) glintExternalInputs(t *config.Task) string {
 	if !hasGlint {
 		return ""
 	}
-	env := func(name string) string {
-		if v, ok := t.Env[name]; ok {
-			return v
-		}
-		return os.Getenv(name)
+	env := glintTaskEnv(t)
+	configDir, why := glintUserConfigDir(env)
+	if why != "" {
+		return why
 	}
-	configDir := env("XDG_CONFIG_HOME")
-	if configDir == "" {
-		home := env("HOME")
-		if home == "" {
-			return "cannot locate glint user configuration"
-		}
-		configDir = filepath.Join(home, ".config")
-	}
-	if !filepath.IsAbs(configDir) || strings.Contains(configDir, "$") {
-		return "cannot verify glint user configuration directory"
-	}
-	if _, err := os.Lstat(filepath.Join(configDir, "glint", "config.yaml")); !errors.Is(err, fs.ErrNotExist) {
-		return "glint reads user configuration outside the host copy"
+	if _, why := r.glintUserInputs(t); why != "" {
+		return why
 	}
 	work := env("GOWORK")
 	if work != "" && work != "auto" && work != "off" {

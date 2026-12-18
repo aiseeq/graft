@@ -790,7 +790,27 @@ runs that destination by its path, not what its `PATH` finds. Otherwise the
 step stays here and says which hashes differ. `glint check` with `--cpuprofile` stays here; `-o` and
 `--output` select the report format and are allowed. The registry records what install copied, so a glint replaced
 by hand on the host is not detected, and the host has its own cold glint
-cache. A task with a `glint check` step, `remote: true` too, stays here and
+cache. glint also reads its user configuration, `glint/config.yaml` under
+`$XDG_CONFIG_HOME` (else `~/.config`), and the `tickets_dir` it names (rule
+`exception-ticket-closed`). graft sends both with the step: it lists the
+configuration's directory and an existing `tickets_dir` in a file under
+`<user cache dir>/graft/pc-trees/` and names that file in `WORKER_PC_TREES`
+of `run` (worker pc mounts these paths on the host at the same places),
+merged with the list the task or the caller already names there, an entry
+inside another folded. Before glint starts, the host wrapper checks that the
+configuration glint finds there has the same SHA-256 as here, and that
+`tickets_dir` is a directory there when it is one here and is missing when it
+is missing here; otherwise it hands the step back, and that step runs here. A
+`run` that does not read `WORKER_PC_TREES` passes only when the host has the
+same configuration itself; the wrapper does not compare the files inside
+`tickets_dir`. With no configuration here, one on the host hands the step
+back too. The step stays here when the configuration cannot be read or
+parsed, is not a regular file or sits in a linked directory, when
+`tickets_dir` is relative or not a directory, or when either path overlaps the
+work tree or holds the home directory. A bare `glint check` also stays here
+for inputs the host copy lacks: an explicit `GOWORK` or one from `GOENV`, a
+`go.work` module outside the tree or behind a link, a linked
+`.git/info/exclude`, and a Markdown link leading outside the copy. A task with a `glint check` step, `remote: true` too, stays here and
 says why when a path of `worktree.link` is a link that does not stay inside
 the work tree, absolute or leading out of it: the packages it points to are
 not on the host. glint started from a shell or a nested graft is not seen, so

@@ -45,13 +45,30 @@ const hostGlintInputMarker = "\x1egraft-glint-input:"
 
 // The host's own configuration is not part of the transferred tree. Check it
 // inside the host environment, before glint starts, so a refusal is safe to
-// execute here even when the worker had already started its wrapper.
+// execute here even when the worker had already started its wrapper. The
+// arguments (glintUserInputs.hostArgs) say which configuration glint reads
+// here: none, so there must be none on the host, or the one sent with
+// WORKER_PC_TREES, which the host must have with the same SHA-256, and its
+// tickets_dir, there as a directory or missing as here.
 const hostGlintInputScript = `deny() { printf '\036graft-glint-input:%s\n' "$1" >&2; exit 1; }
+want=$1 tickets=$2 mode=$3
+shift 3
 c=${XDG_CONFIG_HOME:-${HOME:+$HOME/.config}}
 case "$c" in /*) ;; *) deny 'cannot locate host user configuration';; esac
-if [ -e "$c/glint/config.yaml" ] || [ -L "$c/glint/config.yaml" ]; then
-  deny 'glint user configuration on the host'
-fi
+f=$c/glint/config.yaml
+case "$want" in
+  none)
+    if [ -e "$f" ] || [ -L "$f" ]; then deny 'glint user configuration on the host'; fi;;
+  '!'*) deny "${want#!}";;
+  *)
+    [ -f "$f" ] || deny 'glint user configuration of this machine is not on the host'
+    s=$(sha256sum < "$f") || deny 'cannot read glint user configuration on the host'
+    [ "${s%% *}" = "$want" ] || deny 'glint user configuration on the host differs from this machine'
+    case "$mode" in
+      dir) [ -d "$tickets" ] || deny 'tickets_dir of glint user configuration is not on the host';;
+      absent) if [ -e "$tickets" ] || [ -L "$tickets" ]; then deny 'tickets_dir of glint user configuration is on the host, not here'; fi;;
+    esac;;
+esac
 case "${GOWORK:-}" in ''|auto|off) ;; *) deny 'GOWORK on the host';; esac
 if [ -z "${GOWORK:-}" ] && [ "${GOENV:-}" != off ]; then
   e=${GOENV:-$c/go/env}
@@ -340,7 +357,7 @@ func (r *Runner) wrapsHostGit(t *config.Task) bool {
 
 // hostCommand is words, run's and its env's, with cmd's command line for the
 // host appended, under hostWrapScript when wrapsHostWrites.
-func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task, gitMetadata, wrapWrites bool) *exec.Cmd {
+func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd, t *config.Task, gitMetadata, wrapWrites bool, glintArgs []string) *exec.Cmd {
 	detectGit := r.wrapsHostGit(t) && !gitMetadata
 	guardGlint := glintCheckNoOutput(cmd.Args, nil)
 	if wrapWrites {
@@ -358,6 +375,7 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 	}
 	if guardGlint {
 		words = append(words, "sh", "-c", hostGlintInputScript, "graft-glint-input")
+		words = append(words, glintArgs...)
 	}
 	words = append(words, r.hostArgs(cmd)...)
 	remote := exec.CommandContext(ctx, words[0], words[1:]...)
