@@ -710,9 +710,10 @@ the key, with a `run` that names no `{root}`, with `test_db.socket: true`
 (the socket would be in a directory of the host the step does not see), and
 when the command fails or prints no port (`hostA did not bring the test
 database up (<its last stderr line>)`). A `run` that could not carry the
-step (`broken_exit`) runs the task here with the database here; so does a
-graft on the host that could not migrate the server or reach it, as it exits
-125, the user's default `broken_exit`. The container stays up after the task
+step (`broken_exit`) runs the task here with the database here. A graft on
+the host that could not migrate the server or reach it once the step has
+started fails the task: with a `{status}` file a started step is not run
+again here. The container stays up after the task
 on the host as it does here; `db_cpu_s` and `db_mem_mb` are absent for a
 task whose steps ran there. graft on the host must be one that knows `graft
 testdb server` and `GRAFT_TESTDB_PORT`: install it there (`install.hosts`).
