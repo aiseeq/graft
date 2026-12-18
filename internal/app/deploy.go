@@ -314,7 +314,7 @@ func (a *App) prepareDeploy(ctx context.Context, o DeployOptions) (*deployRun, e
 		return nil, err
 	}
 	r.tasks.PastLoad = o.PastLoad
-	if err := refusedSudo(r.target, r.env); err != nil {
+	if err := a.refusedSudo(r.target, r.env); err != nil {
 		return nil, err
 	}
 	if err := a.waitRush(ctx, r.repo.Root, "deploy "+o.Target); err != nil {
@@ -397,11 +397,14 @@ func recordUsesSudo(rec *config.DeployedSHA, env *envs.Env) bool {
 	return rec != nil && rec.Sudo && !env.IsRemote()
 }
 
-func refusedSudo(target *config.DeployTarget, env *envs.Env) error {
-	if targetUsesSudo(target, env) {
-		return proc.RefusedSudo()
+func (a *App) refusedSudo(target *config.DeployTarget, env *envs.Env) error {
+	if !targetUsesSudo(target, env) {
+		return nil
 	}
-	return nil
+	if a.refuseSudo != nil {
+		return a.refuseSudo()
+	}
+	return proc.RefusedSudo()
 }
 
 func (a *App) deployTarget(name string) (*deployRun, error) {
@@ -434,7 +437,14 @@ func (a *App) deployTarget(name string) (*deployRun, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &deployRun{a: a, repo: repo, cfg: cfg, name: name, target: t, env: env, tasks: a.runner(repo, cfg)}, nil
+	runner := a.runner(repo, cfg)
+	if a.refuseSudo != nil {
+		runner.RefuseSudo = a.refuseSudo
+	}
+	if a.confirmDeploy != nil {
+		runner.ConfirmDeploy = a.confirmDeploy
+	}
+	return &deployRun{a: a, repo: repo, cfg: cfg, name: name, target: t, env: env, tasks: runner}, nil
 }
 
 func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr error) {
@@ -563,6 +573,11 @@ func (a *App) runDeployDeps(ctx context.Context, r *deployRun) error {
 	if len(r.target.Deps) == 0 {
 		return nil
 	}
+	pass := a.depsPass(r)
+	if at, ok := pass.passed(r); ok {
+		a.printf("%s", skipMessage(r, at))
+		return nil
+	}
 	a.printf("deploy %s: running %s first", r.name, strings.Join(r.target.Deps, ", "))
 	if err := r.tasks.RunDepsWithAdvisory(ctx, r.target.Deps, func(task string, err error) bool {
 		frozen := r.freezeForBranch()
@@ -574,6 +589,11 @@ func (a *App) runDeployDeps(ctx context.Context, r *deployRun) error {
 		return true
 	}); err != nil {
 		return fmt.Errorf("deploy %s: nothing was deployed: %w", r.name, err)
+	}
+	// A dep that failed under a freeze's advisory passed only for this run:
+	// the next one judges it again.
+	if len(r.freezeAdvisoryFailed) == 0 {
+		pass.keep(r)
 	}
 	return nil
 }

@@ -42,7 +42,7 @@ func (a *App) DeployCheck(ctx context.Context, target, reviewerAgreed string) er
 	}
 	refuse(deployPreflight(r))
 	refuse(deploy.CheckTree(r.repo, r.cfg.Deploy))
-	sudoRefusal := refusedSudo(r.target, r.env)
+	sudoRefusal := a.refusedSudo(r.target, r.env)
 	refuse(sudoRefusal)
 	if r.head, err = deploy.PublishedHead(r.repo, r.cfg.Deploy); err != nil {
 		refuse(err)

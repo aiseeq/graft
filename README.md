@@ -3307,6 +3307,18 @@ remove the dormant entry once the feature is enabled and checked.
    up and its DSN. A failure ends the deploy before the deploy script runs or
    anything is written in the target environment. A `deps` entry that is not
    a task is a config error.
+   Deps that passed are kept for the target (in the task cache, as task
+   `deploy <target>`), so a deploy that stops after them (a refused
+   confirmation, the review guard, a failed script) does not lose them: the
+   next `graft deploy <target>` on the same commit and tree prints `deploy
+   <target>: <deps> passed on this commit and tree <time>, not run again` and
+   goes on to the confirmation. They run again when the commit, any file git
+   would commit (untracked ones included), the deps, the `.env` file or graft
+   changed, when HEAD moved meanwhile (a checkout away and back: the ignored
+   files the deps built may be another commit's), after 24 hours (the deps may
+   read state outside the tree: a test database, a module proxy, a service),
+   and with `--no-cache`. A dep that failed under a freeze's advisory keeps
+   nothing.
 5. With `confirm: sudo`, run `sudo -k` first, so credentials cached by a sudo
    run a moment ago do not stand for this confirmation (with
    `timestamp_type=global` this clears them in the user's other sessions too;

@@ -71,6 +71,10 @@ type App struct {
 	beforeWorkTreeSwap func(path string)
 	beforeOpen         func()
 	beforeLockRelease  func() error
+	// refuseSudo and confirmDeploy stand for sudo in deploy tests: whether
+	// it can run here, and the confirmation of a target.
+	refuseSudo    func() error
+	confirmDeploy func(context.Context, string, io.Writer) error
 }
 
 // lockFile is the lock's name inside the common git directory, shared by all
