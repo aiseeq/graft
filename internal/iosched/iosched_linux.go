@@ -553,8 +553,6 @@ func unifiedCgroup(data string) string {
 	return ""
 }
 
-// cgroupBase is the directory of cgroup cg: under /sys/fs/cgroup, or under
-// procRoot/cgroup on a test's machine.
 // hierarchyMounted says whether the cgroup v2 hierarchy is mounted where
 // cgroupBase looks: its root has cgroup.controllers.
 func hierarchyMounted(procRoot string) bool {
@@ -562,6 +560,8 @@ func hierarchyMounted(procRoot string) bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+// cgroupBase is the directory of cgroup cg: under /sys/fs/cgroup, or under
+// procRoot/cgroup on a test's machine.
 func cgroupBase(procRoot, cg string) string {
 	root := "/sys/fs/cgroup"
 	if procRoot != "" {
