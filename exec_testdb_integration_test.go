@@ -80,8 +80,15 @@ func TestExecTestDBGoesToHostWithTestDB(t *testing.T) {
 		t.Errorf("stdout = %q, want %q\nstderr: %s", stdout.String(), want, stderr.String())
 	}
 	calls := readFile(t, filepath.Join(state, "calls"))
-	if !strings.Contains(calls, "GRAFT_TREE_ROOT=") || !strings.Contains(calls, "GRAFT_TESTDB_PORT=54321") || !strings.Contains(calls, "graft exec --heavy --test-db -- sh -c") {
+	if !strings.Contains(calls, "GRAFT_TREE_ROOT=") || !strings.Contains(calls, "GRAFT_TESTDB_PORT=54321") || !strings.Contains(calls, "graft exec --test-db -- sh -c") {
 		t.Errorf("the host did not get the command under its graft with the server's port: %q\nstderr: %s", calls, stderr.String())
+	}
+	if out, code := f.graft("", "exec", "--test-db", "--", "true"); code != 125 || !strings.Contains(out, "graft exec [--heavy") {
+		t.Errorf("exec --test-db without --heavy off the host: exit %d, want the usage refusal:\n%s", code, out)
+	}
+	// The host's run admitted the step: its graft does not queue it again.
+	if strings.Contains(stderr.String(), "admitted after") {
+		t.Errorf("the graft on the host admitted the step a second time:\n%s", stderr.String())
 	}
 }
 

@@ -710,8 +710,8 @@ testdb server` needs no work tree: it checks that section as `.graft.yaml`'s
 is checked, creates or starts the container under the lock (`--restart
 unless-stopped`, published on the host's `127.0.0.1`, as here), waits for
 it to answer and prints its port, all the command has to print. The step
-then runs on the host as `graft exec --heavy --test-db -- <step>`, with
-`GRAFT_TREE_ROOT` naming the work tree root, so that graft finds the tree's
+then runs on the host as `graft exec --test-db -- <step>`, without a second
+admission there (`run` admitted it, as any step), with `GRAFT_TREE_ROOT` naming the work tree root, so that graft finds the tree's
 `.graft.yaml` in a copy without Git metadata, and `GRAFT_TESTDB_PORT` the
 port. That graft asks no docker: it reaches the server at `127.0.0.1:<port>`
 (the sandbox shares the host's network), creates the source database, runs

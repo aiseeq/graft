@@ -1353,7 +1353,10 @@ func execCmd(ctx context.Context, a *app.App, args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(args) < 2 || (!opts.Heavy && (local || opts.TestDB || opts.Settle > 0 || opts.Cores > 0 || opts.MemoryMax != "" || opts.MemoryHigh != "" || opts.PastLoad != "" || len(pass) > 0)) {
+	// graft runs a test_db step on remote_heavy's host without --heavy: the
+	// host's run has admitted it.
+	lightTestDB := opts.TestDB && os.Getenv(tasks.HeavyOriginEnv) != "host"
+	if len(args) < 2 || (!opts.Heavy && (local || lightTestDB || opts.Settle > 0 || opts.Cores > 0 || opts.MemoryMax != "" || opts.MemoryHigh != "" || opts.PastLoad != "" || len(pass) > 0)) {
 		return execUsage()
 	}
 	if err := exportExecEnv(pass, local); err != nil {

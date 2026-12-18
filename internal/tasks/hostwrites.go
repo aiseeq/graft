@@ -378,10 +378,12 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 		words = append(words, glintArgs...)
 	}
 	if t != nil && t.TestDB {
-		// The graft there brings the test database up on the host, from the
-		// tree's .graft.yaml, and runs the step with its DSN; GRAFT_HEAVY=local
-		// keeps the step there.
-		words = append(words, "graft", "exec", "--heavy", "--test-db", "--")
+		// The graft there prepares the test database on the host's server,
+		// from the tree's .graft.yaml, and runs the step with its DSN. Not
+		// --heavy: the run command has admitted the step already, as it
+		// admits any other, and a second admission would hold its place
+		// while measuring the load again.
+		words = append(words, "graft", "exec", "--test-db", "--")
 	}
 	words = append(words, r.hostArgs(cmd)...)
 	remote := exec.CommandContext(ctx, words[0], words[1:]...)

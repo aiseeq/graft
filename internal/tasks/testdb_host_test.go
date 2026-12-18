@@ -25,7 +25,7 @@ const hostDSN = "postgres://projecta@127.0.0.1:" + hostPort + "/projecta_test"
 // server up with a stand-in ssh (test_db), run as given, and returns the
 // file the stand-in writes: its arguments on the first line, then what it
 // got on stdin; it answers as fail says. A graft standing in for the host's is put on PATH:
-// it takes graft exec --heavy --test-db --, refuses to run before the server
+// it takes graft exec --test-db --, refuses to run before the server
 // is up, and runs the rest with the DSN of the port it got in TEST_DB_DSN,
 // noting the tree root.
 func testDBHost(t *testing.T, p *pcFirst, run string, fail hostFailure) string {
@@ -42,9 +42,9 @@ func testDBHost(t *testing.T, p *pcFirst, run string, fail hostFailure) string {
 		"remote_heavy: {host: hostA, up: [/bin/true], run: "+run+", threads: 4, when: always, test_db: [sh, '"+ssh+"', hostA, graft, testdb, server]}\n")
 	bin := t.TempDir()
 	writeTestFile(t, filepath.Join(bin, "graft"), `#!/bin/sh
-[ "$1 $2 $3 $4" = "exec --heavy --test-db --" ] || { echo "host graft: unexpected $*" >&2; exit 2; }
+[ "$1 $2 $3" = "exec --test-db --" ] || { echo "host graft: unexpected $*" >&2; exit 2; }
 [ -s '`+server+`' ] || { echo "host graft: no server brought up" >&2; exit 2; }
-shift 4
+shift 3
 echo "host graft: tree $GRAFT_TREE_ROOT, from $GRAFT_HEAVY_ORIGIN" >&2
 TEST_DB_DSN="postgres://projecta@127.0.0.1:$`+TestDBPortEnv+`/projecta_test" exec "$@"
 `)
@@ -104,7 +104,7 @@ func TestTestDBTaskGoesToHost(t *testing.T) {
 				t.Fatalf("step output %q, want the DSN of the host's server\n%s", stdout.String(), stderr.String())
 			}
 			sent := p.sent(t)
-			if !strings.Contains(sent, "graft exec --heavy --test-db -- sh -c") || !strings.Contains(sent, TreeRootEnv+"="+p.root) ||
+			if !strings.Contains(sent, "graft exec --test-db -- sh -c") || !strings.Contains(sent, TreeRootEnv+"="+p.root) ||
 				!strings.Contains(sent, TestDBPortEnv+"="+hostPort) || strings.Contains(sent, testDBPassword) || p.admitted != 0 {
 				t.Fatalf("sent %q, admitted here %d: want the step under the host's graft with the tree root and the port, not here\n%s", sent, p.admitted, stderr.String())
 			}
