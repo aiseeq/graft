@@ -70,7 +70,7 @@ func readHostMemory(path string) (hostMemoryIndex, error) {
 		return idx, fmt.Errorf("%w: corrupt: %v", errRebuildHostMemory, err)
 	}
 	if idx.Version != hostMemoryVersion {
-		return idx, fmt.Errorf("%w: version %d, this graft keeps %d", errRebuildHostMemory, idx.Version, hostMemoryVersion)
+		return idx, fmt.Errorf("%w: version %d, want %d", errRebuildHostMemory, idx.Version, hostMemoryVersion)
 	}
 	return idx, nil
 }
