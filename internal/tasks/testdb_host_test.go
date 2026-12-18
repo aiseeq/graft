@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 )
@@ -24,7 +25,8 @@ const hostDSN = "postgres://projecta@127.0.0.1:" + hostPort + "/projecta_test"
 // testDBHost makes the user's remote_heavy of p bring the test database
 // server up with a stand-in ssh (test_db), run as given, and returns the
 // file the stand-in writes: its arguments on the first line, then what it
-// got on stdin; it answers as fail says. A graft standing in for the host's is put on PATH:
+// got on stdin, adding a line to that file's .asks each time; it answers as
+// fail says. A graft standing in for the host's is put on PATH:
 // it takes graft exec --test-db --, refuses to run before the server
 // is up, and runs the rest with the DSN of the port it got in TEST_DB_DSN,
 // noting the tree root.
@@ -36,8 +38,9 @@ func testDBHost(t *testing.T, p *pcFirst, run string, fail hostFailure) string {
 		hostUp:     "echo 'graft: creating projecta-test' >&2\necho " + hostPort,
 		hostFails:  "echo 'docker: cannot connect to the docker daemon' >&2\nexit 1",
 		hostNoPort: "echo started",
+		hostHangs:  "exec sleep 5",
 	}[fail]
-	writeTestFile(t, ssh, "echo \"$*\" > '"+server+"'\ncat >> '"+server+"'\n"+answer+"\n")
+	writeTestFile(t, ssh, "echo asked >> '"+server+".asks'\necho \"$*\" > '"+server+"'\ncat >> '"+server+"'\n"+answer+"\n")
 	writeTestFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml"),
 		"remote_heavy: {host: hostA, up: [/bin/true], run: "+run+", threads: 4, when: always, test_db: [sh, '"+ssh+"', hostA, graft, testdb, server]}\n")
 	bin := t.TempDir()
@@ -59,6 +62,7 @@ const (
 	hostUp     hostFailure = iota // prints hostPort
 	hostFails                     // fails as a host whose docker does not answer
 	hostNoPort                    // exits 0 printing no port
+	hostHangs                     // does not answer, as an ssh whose host went away
 )
 
 // testDBPassword is the synthetic password of testDBConfig, built so it
@@ -132,8 +136,11 @@ func TestTestDBTaskGoesToHost(t *testing.T) {
 // TestTestDBTaskStaysWhenHostCannot: a test_db task stays here, its database
 // brought up here, when remote_heavy names no test_db command, when run
 // names no {root} to carry .graft.yaml, for a database on a socket, and when
-// the test_db command did not bring the server up.
+// the test_db command did not bring the server up, or not within
+// ready_timeout and the time to pull the image.
 func TestTestDBTaskStaysWhenHostCannot(t *testing.T) {
+	saved := hostTestDBPull
+	t.Cleanup(func() { hostTestDBPull = saved })
 	for name, c := range map[string]struct {
 		hostTestDB, noRoot, socket bool
 		fail                       hostFailure
@@ -144,6 +151,7 @@ func TestTestDBTaskStaysWhenHostCannot(t *testing.T) {
 		"socket":                 {hostTestDB: true, socket: true, why: "the task uses the test database on a unix socket (test_db.socket), which a step on the host does not reach"},
 		"server not brought up":  {hostTestDB: true, fail: hostFails, why: "hostA did not bring the test database up (docker: cannot connect to the docker daemon)"},
 		"no port printed":        {hostTestDB: true, fail: hostNoPort, why: "hostA did not bring the test database up (sh SSH hostA graft testdb server printed no port: \"started\")"},
+		"server command hangs":   {hostTestDB: true, fail: hostHangs, why: "hostA did not bring the test database up (sh SSH hostA graft testdb server did not finish in 300ms)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)
@@ -158,6 +166,10 @@ func TestTestDBTaskStaysWhenHostCannot(t *testing.T) {
 			}
 			cfg := testDBConfig()
 			cfg.TestDB.Socket = c.socket
+			hostTestDBPull = saved
+			if c.fail == hostHangs {
+				cfg.TestDB.ReadyTimeout, hostTestDBPull = 100*time.Millisecond, 200*time.Millisecond
+			}
 			var stdout, stderr bytes.Buffer
 			r := p.runner(cfg, &stdout, &stderr)
 			r.TestDB = func(context.Context) (TestDB, error) { return TestDB{DSN: "postgres://here/projecta_test"}, nil }
@@ -169,6 +181,37 @@ func TestTestDBTaskStaysWhenHostCannot(t *testing.T) {
 			}
 			if !strings.Contains(stderr.String(), "heavy, on this machine: "+why+"\n") {
 				t.Errorf("reason missing, want %q:\n%s", why, stderr.String())
+			}
+		})
+	}
+}
+
+// TestHostTestDBAskedOncePerRun: the test_db tasks of one run share the
+// server remote_heavy.test_db brought up, and its failure: the command runs
+// once, whichever way it ended.
+func TestHostTestDBAskedOncePerRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		fail hostFailure
+		dsn  string
+	}{"up": {hostUp, hostDSN}, "fails": {hostFails, "postgres://here/projecta_test"}} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			server := testDBHost(t, p, "[sh, '"+p.run+"', --tree, '{root}', --]", c.fail)
+			cfg := testDBConfig()
+			second := *cfg.Tasks["itest"]
+			cfg.Tasks["itest2"] = &second
+			cfg.Tasks["all"] = &config.Task{Heavy: true, Run: []config.Step{{Task: "itest"}, {Task: "itest2"}}}
+			var stdout, stderr bytes.Buffer
+			r := p.runner(cfg, &stdout, &stderr)
+			r.TestDB = func(context.Context) (TestDB, error) { return TestDB{DSN: "postgres://here/projecta_test"}, nil }
+			if err := r.Run(context.Background(), "all", nil); err != nil {
+				t.Fatalf("run: %v\n%s", err, stderr.String())
+			}
+			if want := strings.Repeat("dsn="+c.dsn+"\n", 2); stdout.String() != want {
+				t.Fatalf("output %q, want %q\n%s", stdout.String(), want, stderr.String())
+			}
+			if asks := readTestFile(t, server+".asks"); asks != "asked\n" {
+				t.Errorf("remote_heavy.test_db ran %d times, want once\n%s", strings.Count(asks, "\n"), stderr.String())
 			}
 		})
 	}

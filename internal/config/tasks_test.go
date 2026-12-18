@@ -244,6 +244,7 @@ func TestParseTasksErrors(t *testing.T) {
 		"service bad build": strings.Replace(tasksBase, "build: lint", "build: nosuch", 1),
 		"service dotenv":    strings.Replace(tasksBase, "dotenv: all", "dotenv: some", 1),
 		"db name":           strings.Replace(tasksBase, "database: app_test", "database: app-test", 1),
+		"image is a flag":   strings.Replace(tasksBase, "image: postgres:18-alpine", "image: --privileged", 1),
 		"no password":       strings.Replace(tasksBase, "  password: app\n", "", 1),
 		"no port":           strings.Replace(tasksBase, "  port: 55432\n", "", 1),
 		"socket and port":   strings.Replace(tasksBase, "  port: 55432\n", "  port: 55432\n  socket: true\n", 1),

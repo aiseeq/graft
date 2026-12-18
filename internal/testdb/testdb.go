@@ -66,6 +66,9 @@ type State struct {
 	// Network is the container's network mode; Binds are its bind mounts.
 	Network string
 	Binds   []string
+	// Port is where the server is reached at 127.0.0.1: the port the
+	// running container publishes there, 0 when it publishes none.
+	Port int
 	// Refused is set when docker may not start in this process: the state
 	// is then what the server answered on the DSN, and Settings the
 	// values of the configured settings, by name. Unreachable is why the
@@ -106,13 +109,38 @@ func (d *DB) Inspect(ctx context.Context) (State, error) {
 			NetworkMode string
 			Binds       []string
 		}
+		NetworkSettings struct {
+			Ports map[string][]struct{ HostIP, HostPort string }
+		}
 	}
 	if err := json.Unmarshal(out, &info); err != nil || len(info) != 1 {
 		return State{}, fmt.Errorf("docker inspect %s: unexpected output", d.Cfg.Container)
 	}
 	host := info[0].HostConfig
+	port := 0
+	for _, b := range info[0].NetworkSettings.Ports["5432/tcp"] {
+		if b.HostIP == "127.0.0.1" || b.HostIP == "0.0.0.0" {
+			if port, err = strconv.Atoi(b.HostPort); err != nil {
+				return State{}, fmt.Errorf("docker inspect %s: published port: %w", d.Cfg.Container, err)
+			}
+			break
+		}
+	}
 	return State{Exists: true, Running: info[0].State.Running, Cmd: info[0].Config.Cmd, Tmpfs: host.Tmpfs, Pid: info[0].State.Pid,
-		Network: host.NetworkMode, Binds: host.Binds}, nil
+		Network: host.NetworkMode, Binds: host.Binds, Port: port}, nil
+}
+
+// PublishedPort is the port the running server is reached on at 127.0.0.1,
+// which is not the config's for a container created with another one.
+func (d *DB) PublishedPort(ctx context.Context) (int, error) {
+	s, err := d.Inspect(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if s.Port == 0 {
+		return 0, fmt.Errorf("%s publishes no port on 127.0.0.1, test_db.port asks for %d; graft testdb recreate applies the config", d.Cfg.Container, d.Cfg.Port)
+	}
+	return s.Port, nil
 }
 
 // socketMount is where the container sees the socket directory of a socket

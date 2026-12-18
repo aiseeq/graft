@@ -709,14 +709,17 @@ every process list; what the command writes to stderr is shown. `graft
 testdb server` needs no work tree: it checks that section as `.graft.yaml`'s
 is checked, creates or starts the container under the lock (`--restart
 unless-stopped`, published on the host's `127.0.0.1`, as here), waits for
-it to answer and prints its port, all the command has to print. The step
+it to answer and prints the port it publishes, all the command has to
+print: that of a container created with another `port` is the one printed,
+and one that publishes none on `127.0.0.1` is an error. The step
 then runs on the host as `graft exec --test-db -- <step>`, without a second
 admission there (`run` admitted it, as any step), with `GRAFT_TREE_ROOT` naming the work tree root, so that graft finds the tree's
 `.graft.yaml` in a copy without Git metadata, and `GRAFT_TESTDB_PORT` the
 port. That graft asks no docker: it reaches the server at `127.0.0.1:<port>`
 (the sandbox shares the host's network), creates the source database, runs
 `test_db.migrate` from the tree, one graft at a time under a PostgreSQL
-advisory lock that every sandbox sees, and hands the step the DSN as a
+advisory lock that every sandbox sees (graft waits for it, with a line every
+`lock.timeout`), and hands the step the DSN as a
 `test_db` task here does (see `test_db`). A DSN already in the host's
 environment is used as is, `.env` there is not kept in step, and nothing is
 brought up on this machine.
@@ -724,8 +727,9 @@ brought up on this machine.
 The task stays here, its database brought up here, and says why: without
 the key, with a `run` that names no `{root}`, with `test_db.socket: true`
 (the socket would be in a directory of the host the step does not see), and
-when the command fails or prints no port (`hostA did not bring the test
-database up (<its last stderr line>)`). A `run` that could not carry the
+when the command fails, prints no port (`hostA did not bring the test
+database up (<its last stderr line>)`) or does not finish in `ready_timeout`
+and 5 minutes, left for pulling the image: graft then stops it. A `run` that could not carry the
 step (`broken_exit`) runs the task here with the database here. A graft on
 the host that could not migrate the server or reach it once the step has
 started fails the task: with a `{status}` file a started step is not run

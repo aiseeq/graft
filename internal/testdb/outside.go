@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 )
@@ -57,17 +58,51 @@ func ReadServer(in io.Reader) (*config.TestDB, error) {
 // of testDBLock is in that sandbox's own home, which no other run sees.
 const holdLock = "SELECT pg_advisory_lock(1735551604, 2)"
 
+// holdLockHolder is the server process that holds holdLock and the name its
+// client gave, if any.
+const holdLockHolder = "SELECT concat_ws(' ', a.pid, nullif(a.application_name, '')) FROM pg_locks l JOIN pg_stat_activity a USING (pid)" +
+	" WHERE l.locktype = 'advisory' AND l.classid = 1735551604 AND l.objid = 2 AND l.objsubid = 2 AND l.granted"
+
+// lockNotAvailable is the SQLSTATE of a statement lock_timeout ended.
+const lockNotAvailable = "55P03"
+
 // Hold takes holdLock on the server and returns what releases it: grafts in
 // different sandboxes then migrate one at a time, as they do under the
-// file lock here.
-func (d *DB) Hold(ctx context.Context) (func() error, error) {
+// file lock here. It waits as for that one, until ctx ends, saying so every
+// interval.
+func (d *DB) Hold(ctx context.Context, interval time.Duration) (func() error, error) {
 	conn, err := pgx.Connect(ctx, d.Cfg.DSN("postgres"))
 	if err != nil {
-		return nil, fmt.Errorf("connecting to %s for its migration lock: %w", d.Cfg.Container, err)
+		return nil, fmt.Errorf("%s does not answer on %s, where remote_heavy.test_db brought it up: %w", d.Cfg.Container, d.Cfg.Where(), err)
 	}
-	if _, err := query(ctx, conn, holdLock); err != nil {
+	if err := d.waitHoldLock(ctx, conn, interval); err != nil {
 		return nil, errors.Join(fmt.Errorf("the migration lock of %s: %w", d.Cfg.Container, err), conn.Close(context.WithoutCancel(ctx)))
 	}
 	// Closing the connection releases the lock.
 	return func() error { return conn.Close(context.WithoutCancel(ctx)) }, nil
+}
+
+// waitHoldLock takes holdLock on conn. The server ends the wait every
+// interval (lock_timeout), for a line about it, and the wait starts again.
+func (d *DB) waitHoldLock(ctx context.Context, conn *pgx.Conn, interval time.Duration) error {
+	if _, err := query(ctx, conn, fmt.Sprintf("SET lock_timeout = %d", interval.Milliseconds())); err != nil {
+		return err
+	}
+	start := time.Now()
+	for {
+		_, err := query(ctx, conn, holdLock)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != lockNotAvailable {
+			return err
+		}
+		rows, err := query(ctx, conn, holdLockHolder)
+		if err != nil {
+			return err
+		}
+		held := ""
+		if len(rows) > 0 {
+			held = " (held by server process " + rows[0][0] + ")"
+		}
+		fmt.Fprintf(d.Log, "graft: still waiting for the migration lock of %s%s, waited %s\n", d.Cfg.Container, held, time.Since(start).Round(time.Millisecond))
+	}
 }

@@ -65,7 +65,7 @@ func (d *DB) serverStateCheck(ctx context.Context, r *proc.RefusedError) (State,
 	if err := conn.QueryRow(ctx, "SELECT current_setting('listen_addresses')").Scan(&listen); err != nil {
 		return State{}, fmt.Errorf("asking %s where it listens: %w", d.Cfg.Container, err)
 	}
-	s.Exists, s.Running = true, listen != ""
+	s.Exists, s.Running, s.Port = true, listen != "", d.Cfg.Port
 	s.Settings = map[string]string{}
 	for _, setting := range d.Cfg.Settings {
 		name, _, _ := strings.Cut(setting, "=")
@@ -101,9 +101,6 @@ func (d *DB) Unreachable(s State) error {
 	why := "is still initializing"
 	if s.Unreachable != nil {
 		why = "does not answer (" + s.Unreachable.Error() + ")"
-	}
-	if d.Outside {
-		return fmt.Errorf("%s %s on %s, where remote_heavy.test_db brought it up", d.Cfg.Container, why, d.Cfg.Where())
 	}
 	return fmt.Errorf("%s %s, and %w; bring the database up outside the sandbox: graft testdb up", d.Cfg.Container, why, s.Refused)
 }

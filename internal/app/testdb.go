@@ -227,7 +227,7 @@ func (a *App) testDB(ctx context.Context, root string, cfg *config.Config) (task
 		// a lock the other sandboxes see.
 		db.Cfg, db.Outside = outside, true
 		hold = func(fn func() error) error {
-			release, err := db.Hold(ctx)
+			release, err := db.Hold(ctx, cfg.Lock.Timeout)
 			if err != nil {
 				return err
 			}
@@ -266,9 +266,10 @@ func hostServer(t *config.TestDB) (*config.TestDB, error) {
 }
 
 // TestDBServer brings up the server of the test database a testdb.Server on
-// in names, without a work tree, and prints its port: remote_heavy.test_db
-// runs it on the host, outside run's sandbox, where docker and the user's
-// own lock of the container are. The step migrates it in the sandbox.
+// in names, without a work tree, and prints the port its container publishes:
+// remote_heavy.test_db runs it on the host, outside run's sandbox, where
+// docker and the user's own lock of the container are. The step migrates it
+// in the sandbox.
 func (a *App) TestDBServer(ctx context.Context, in io.Reader) error {
 	tdb, err := testdb.ReadServer(in)
 	if err != nil {
@@ -276,10 +277,17 @@ func (a *App) TestDBServer(ctx context.Context, in io.Reader) error {
 	}
 	cfg := &config.Config{TestDB: tdb, Lock: config.Lock{Timeout: config.DefaultLockTimeout}}
 	db := &testdb.DB{Cfg: tdb, Log: a.Stderr, Source: tdb.Database}
-	if err := a.withTestDBLock(ctx, cfg, func() error { return db.UpServer(ctx) }); err != nil {
+	var port int
+	if err := a.withTestDBLock(ctx, cfg, func() error {
+		if err := db.UpServer(ctx); err != nil {
+			return err
+		}
+		port, err = db.PublishedPort(ctx)
+		return err
+	}); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(a.Stdout, tdb.Port)
+	_, err = fmt.Fprintln(a.Stdout, port)
 	return err
 }
 

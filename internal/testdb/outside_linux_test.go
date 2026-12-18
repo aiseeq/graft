@@ -19,8 +19,10 @@ import (
 // TestServerBroughtUpOutside: a server remote_heavy.test_db brought up
 // outside the sandbox is asked on the DSN, docker never: Up creates the
 // source and migrates as a refused docker's does, the cgroup is out of
-// reach, and a server that does not answer is said to be where
-// remote_heavy.test_db brought it up. Hold lets one graft at a time migrate.
+// reach. Hold lets one graft at a time migrate: while another holds the lock
+// it says so every interval and waits on, until the lock is free or ctx
+// ends. A server that does not answer is said to be where
+// remote_heavy.test_db brought it up.
 func TestServerBroughtUpOutside(t *testing.T) {
 	dsn := os.Getenv("GRAFT_TEST_PG_DSN")
 	if dsn == "" {
@@ -63,28 +65,40 @@ func TestServerBroughtUpOutside(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	release, err := db.Hold(ctx)
+	release, err := db.Hold(ctx, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	canceled, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if second, err := db.Hold(short); err == nil {
-		_ = second()
-		t.Fatal("a second Hold got the lock the first holds")
+	// With an hour to the next line only the wait itself can notice cancel.
+	waiter := holdBehind(canceled, t, db, time.Hour)
+	holdLockAwaited(t, db)
+	cancel()
+	select {
+	case got := <-waiter.done:
+		if !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("a Hold whose context ended while it waited: %v", got.err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("a Hold went on waiting after its context ended")
 	}
 	migrated := false
 	if err := db.Up(ctx, func(context.Context) error { migrated = true; return nil }); err != nil {
 		t.Fatalf("up: %v\n%s", err, log.String())
 	}
+	waiter = holdBehind(ctx, t, db, 50*time.Millisecond)
+	// The second line shows that the wait went on after the first.
+	waiter.waits(t)
+	waiter.waits(t)
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
-	second, err := db.Hold(ctx)
-	if err != nil {
-		t.Fatalf("Hold after release: %v", err)
+	got := <-waiter.done
+	if got.err != nil {
+		t.Fatalf("Hold after release: %v", got.err)
 	}
-	if err := second(); err != nil {
+	if err := got.release(); err != nil {
 		t.Fatal(err)
 	}
 	if !migrated || !strings.Contains(log.String(), "answers on") || !strings.Contains(log.String(), "creating "+source) {
@@ -95,8 +109,76 @@ func TestServerBroughtUpOutside(t *testing.T) {
 	}
 	gone := *cfg
 	gone.SocketDir = t.TempDir()
-	err = (&DB{Cfg: &gone, Log: &log, Source: gone.Database, Outside: true}).Up(ctx, nil)
+	_, err = (&DB{Cfg: &gone, Log: &log, Source: gone.Database, Outside: true}).Hold(ctx, time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "does not answer") || !strings.Contains(err.Error(), "where remote_heavy.test_db brought it up") {
-		t.Errorf("up with no server: %v", err)
+		t.Errorf("Hold with no server: %v", err)
+	}
+}
+
+// heldResult is what a Hold returned.
+type heldResult struct {
+	release func() error
+	err     error
+}
+
+// lockWaiter is a Hold behind another holder: the lines it logs and, once it
+// returns, its result.
+type lockWaiter struct {
+	lines chan string
+	done  chan heldResult
+}
+
+func (w *lockWaiter) Write(p []byte) (int, error) {
+	w.lines <- string(p)
+	return len(p), nil
+}
+
+// holdBehind starts a Hold on db's server that says every interval it waits.
+func holdBehind(ctx context.Context, t *testing.T, db *DB, interval time.Duration) *lockWaiter {
+	t.Helper()
+	w := &lockWaiter{lines: make(chan string, 1024), done: make(chan heldResult, 1)}
+	waiting := *db
+	waiting.Log = w
+	go func() {
+		release, err := waiting.Hold(ctx, interval)
+		w.done <- heldResult{release, err}
+	}()
+	return w
+}
+
+// waits returns once the Hold has said it waits, with the lock and who holds
+// it; the minute only bounds a Hold that never does.
+func (w *lockWaiter) waits(t *testing.T) {
+	t.Helper()
+	select {
+	case line := <-w.lines:
+		if !strings.HasPrefix(line, "graft: still waiting for the migration lock of graft-test-pg (held by server process ") || !strings.Contains(line, "), waited ") {
+			t.Errorf("waiting line %q, want the lock, its holder and how long", line)
+		}
+	case got := <-w.done:
+		t.Fatalf("Hold returned (%v) while another held the lock", got.err)
+	case <-time.After(time.Minute):
+		t.Fatal("Hold said nothing while another held the lock")
+	}
+}
+
+// holdLockAwaited returns once the server has a process waiting for holdLock.
+func holdLockAwaited(t *testing.T, db *DB) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	conn, err := db.connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	for {
+		rows, err := query(ctx, conn, "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND classid = 1735551604 AND objid = 2 AND NOT granted")
+		if err != nil {
+			t.Fatalf("no Hold waits for the lock: %v", err)
+		}
+		if len(rows) > 0 {
+			return
+		}
 	}
 }

@@ -889,13 +889,26 @@ func (r *Runner) hostTestDBDown(ctx context.Context, t *config.Task) string {
 	return r.remoteHeavy.Host + " did not bring the test database up (" + r.hostDB.down + ")"
 }
 
+// hostTestDBPull is what bringHostTestDB leaves the host, besides
+// ready_timeout, to pull the image the first time: a postgres image is
+// 120-180 MB compressed, three minutes at 1 MB/s, with room to unpack it and
+// create the container.
+var hostTestDBPull = 5 * time.Minute
+
+// bringHostTestDB runs remote_heavy.test_db for at most ready_timeout, which
+// a server here is expected to be ready in, and hostTestDBPull: a command
+// that hangs, as an ssh whose host went away does, is stopped and the task
+// stays here. What it started on the host may go on there.
 func (r *Runner) bringHostTestDB(ctx context.Context) (int, string) {
 	command := r.remoteHeavy.TestDB
+	limit := r.Config.TestDB.ReadyTimeout + hostTestDBPull
+	limitCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	spec, err := json.Marshal(testdb.ServerOf(r.Config.TestDB))
 	if err != nil {
 		return 0, err.Error()
 	}
-	cmd, err := execx.CommandContext(ctx, execx.ShortGrace, command[0], command[1:]...)
+	cmd, err := execx.CommandContext(limitCtx, execx.ShortGrace, command[0], command[1:]...)
 	if err != nil {
 		return 0, fmt.Sprintf("%s: %v", strings.Join(command, " "), err)
 	}
@@ -903,6 +916,9 @@ func (r *Runner) bringHostTestDB(ctx context.Context) (int, string) {
 	var out, stderr bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(spec), &out, io.MultiWriter(r.Stderr, &stderr)
 	if err := cmd.Run(); err != nil {
+		if limitCtx.Err() != nil && ctx.Err() == nil {
+			return 0, fmt.Sprintf("%s did not finish in %s", strings.Join(command, " "), limit)
+		}
 		if line := lastLine(stderr.String()); line != "" {
 			return 0, line
 		}
