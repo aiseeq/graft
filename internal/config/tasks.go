@@ -892,6 +892,12 @@ func (s *Service) validateRunner(where string) error {
 	return nil
 }
 
+// ValidateTestDB checks t as the test_db section of .graft.yaml is checked
+// and fills its defaults.
+func ValidateTestDB(t *TestDB) error {
+	return (&Config{TestDB: t}).validateTestDB()
+}
+
 func (c *Config) validateTestDB() error {
 	t := c.TestDB
 	if t == nil {

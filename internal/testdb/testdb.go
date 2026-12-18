@@ -31,6 +31,22 @@ type DB struct {
 	// Source is the database the tests copy (SourceFor): the configured one,
 	// or that of the work tree's migration set.
 	Source string
+	// Outside says the server was brought up outside this process's
+	// sandbox (remote_heavy.test_db): docker is not asked about it, the
+	// server is asked on the DSN, as when docker may not start here.
+	Outside bool
+}
+
+// outsideRefusal is why docker is not asked about a server brought up
+// outside the sandbox.
+var outsideRefusal = &proc.RefusedError{Path: "docker", Message: "the server was brought up outside this sandbox (remote_heavy.test_db), docker is not asked here"}
+
+// refused is why docker is not asked about the server, nil when it is.
+func (d *DB) refused() *proc.RefusedError {
+	if d.Outside {
+		return outsideRefusal
+	}
+	return refused()
 }
 
 // DSN is the DSN of the source database.
@@ -61,7 +77,7 @@ type State struct {
 
 // Inspect asks docker about the container.
 func (d *DB) Inspect(ctx context.Context) (State, error) {
-	if r := refused(); r != nil {
+	if r := d.refused(); r != nil {
 		return d.serverState(ctx, r)
 	}
 	cmd, err := dockerCommand(ctx, "inspect", "--type", "container", d.Cfg.Container)
@@ -197,6 +213,23 @@ func (d *DB) tmpfsMatches(got map[string]string) bool {
 
 // Up makes sure the container runs, is ready and is migrated.
 func (d *DB) Up(ctx context.Context, migrate func(context.Context) error) error {
+	if err := d.UpServer(ctx); err != nil {
+		return err
+	}
+	if err := d.prepareSource(ctx, d.Source); err != nil {
+		return err
+	}
+	// Always, not only after create: a container on tmpfs comes back from a
+	// restart with an empty cluster.
+	if migrate != nil {
+		return migrate(ctx)
+	}
+	return nil
+}
+
+// UpServer makes sure the container runs and is ready, without the source
+// database and its migrations, which come from a work tree.
+func (d *DB) UpServer(ctx context.Context) error {
 	s, err := d.Inspect(ctx)
 	if err != nil {
 		return err
@@ -225,17 +258,7 @@ func (d *DB) Up(ctx context.Context, migrate func(context.Context) error) error 
 	}
 	// A server that answered without docker is ready: serverState asked.
 	if s.Refused == nil {
-		if err := d.waitReady(ctx); err != nil {
-			return err
-		}
-	}
-	if err := d.prepareSource(ctx, d.Source); err != nil {
-		return err
-	}
-	// Always, not only after create: a container on tmpfs comes back from a
-	// restart with an empty cluster.
-	if migrate != nil {
-		return migrate(ctx)
+		return d.waitReady(ctx)
 	}
 	return nil
 }

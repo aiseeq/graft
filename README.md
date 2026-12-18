@@ -80,6 +80,7 @@ remote_heavy:
   up: [scripts/remote.sh, up]
   run: [scripts/remote.sh, run]
   git: false                    # set true when run carries the tree's Git metadata
+  test_db: [ssh, -o, BatchMode=yes, pc, graft, testdb, server] # optional: brings the test database server up on the host, outside run's sandbox
   load: [ssh, -o, BatchMode=yes, pc, cat, /proc/loadavg] # optional: prints the host's load average
   threads: 16
   when: busy                    # default for user config; also: always
@@ -491,7 +492,10 @@ parent holds the work. Graft leaves services,
 scopes with memory or CPU limits (a swap limit alone does not keep work: the
 heavy scope allows no swap), a scope graft is alone in
 (`systemd-run --scope graft …`: the move would empty it and take the caller's
-handle away), and systems without a user systemd manager in place. An agent's session scope,
+handle away), systems without a user systemd manager in place, and sandboxes
+that mount no cgroup hierarchy (`worker pc`'s on the host of `remote_heavy`,
+which placed the work itself): there a memory high says `not applied: no
+cgroup hierarchy here`. An agent's session scope,
 `agent-<name>-<pid>[-r<n>].scope` in `agents.slice`, is moved out of even with a memory ceiling:
 its ceiling is the session's, and the heavy scope has its own; a `cpu.max` on
 it keeps the work there. For other
@@ -667,6 +671,51 @@ and make the step run here. A `.git` file that points to a Git directory
 outside the copied tree is the boundary: writes in that external directory
 are not visible to host write detection. Steps that read the metadata follow
 the ordinary placement rules.
+
+`remote_heavy.test_db` is the command that brings the project's test
+database server up on the host, outside `run`'s sandbox: there docker answers
+and the user's own home holds the container's lock (`~/.cache/graft/testdb/<container>.lock`)
+that `graft testdb up` and every `test_db` task on the host take, while a
+sandbox such as `worker pc` has neither docker nor that home. Usually it is
+ssh to the host running `graft testdb server`:
+
+```yaml
+remote_heavy:
+  test_db: [ssh, -o, BatchMode=yes, pc, graft, testdb, server]
+```
+
+With it, a task with `test_db: true` and `graft exec --heavy --test-db` go to
+the host like other heavy work. Before the first such step graft runs the
+command once, from the work tree root, and writes the server part of
+`test_db` (image, container, port, database, user, password, settings,
+tmpfs, ready_timeout) to its stdin as JSON, so the password stays out of
+every process list; what the command writes to stderr is shown. `graft
+testdb server` needs no work tree: it checks that section as `.graft.yaml`'s
+is checked, creates or starts the container under the lock (`--restart
+unless-stopped`, published on the host's `127.0.0.1`, as here), waits for
+it to answer and prints its port, all the command has to print. The step
+then runs on the host as `graft exec --heavy --test-db -- <step>`, with
+`GRAFT_TREE_ROOT` naming the work tree root, so that graft finds the tree's
+`.graft.yaml` in a copy without Git metadata, and `GRAFT_TESTDB_PORT` the
+port. That graft asks no docker: it reaches the server at `127.0.0.1:<port>`
+(the sandbox shares the host's network), creates the source database, runs
+`test_db.migrate` from the tree, one graft at a time under a PostgreSQL
+advisory lock that every sandbox sees, and hands the step the DSN as a
+`test_db` task here does (see `test_db`). A DSN already in the host's
+environment is used as is, `.env` there is not kept in step, and nothing is
+brought up on this machine.
+
+The task stays here, its database brought up here, and says why: without
+the key, with a `run` that names no `{root}`, with `test_db.socket: true`
+(the socket would be in a directory of the host the step does not see), and
+when the command fails or prints no port (`hostA did not bring the test
+database up (<its last stderr line>)`). A `run` that could not carry the
+step (`broken_exit`) runs the task here with the database here; so does a
+graft on the host that could not migrate the server or reach it, as it exits
+125, the user's default `broken_exit`. The container stays up after the task
+on the host as it does here; `db_cpu_s` and `db_mem_mb` are absent for a
+task whose steps ran there. graft on the host must be one that knows `graft
+testdb server` and `GRAFT_TESTDB_PORT`: install it there (`install.hosts`).
 
 A step's writes stay on the host. For an exec or a task without `remote:`,
 the wrapper lists files in the tree whose status changed since a stamp
@@ -927,7 +976,12 @@ queues as before, `graft: build: heavy, on this machine: <why>`:
   on a task that needs this machine's data; a graft on the remote host keeps
   nested heavy work there;
 - `remote: false` in the task: its steps write files needed here;
-- the task uses the test database, a jest or playwright report file, `.env`
+- the task uses the test database and `remote_heavy` has no `test_db`
+  command (`the task uses the test database`), or has it but its `run` names
+  no `{root}`, the database is on a socket (`test_db.socket`) or the command
+  did not bring the server up, the reason says which (see
+  `remote_heavy.test_db` below);
+- the task uses a jest or playwright report file, `.env`
   keys (`dotenv`, `dotenv_sets`) or a `${KEY}` that is no variable of the
   task, or names `GRAFT_COMMIT_MESSAGE_FILE` in a gate: none of these is on
   the host;
@@ -1053,11 +1107,12 @@ when the task ends and is not carried to another deploy.
 | `graft logs <service> [--lines N] [-f]` | the end of a service's log, or its journal; `-f` follows until Ctrl-C |
 | `graft stats --admissions [--pc-admissions <file>] [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) on this machine across all projects |
 | `graft stats [--failures|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failure reasons (see [Resource stats](#resource-stats)) |
-| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock from admission for this long or until the command ends, whichever comes first, and only another `exec --settle` waits for it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
+| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine unless `remote_heavy` has a `test_db` command, which brings the database server up on the host; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock from admission for this long or until the command ends, whichever comes first, and only another `exec --settle` waits for it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
 | `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see Install) |
 | `graft status` | services, the test database, held locks |
 | `graft locks` | who holds graft's locks; the load queue head's profile, runnable mean, LA1, seconds since the last admission, elapsed wait and reason when available. Older tickets without metadata report an unknown profile, and a head with no current wait says `starting or settling` |
 | `graft testdb up` / `down` / `status` / `recreate` | the disposable test PostgreSQL |
+| `graft testdb server` | bring up the server of the test database whose `test_db` part comes as JSON on stdin, without a work tree, and print its port: `remote_heavy.test_db` runs it on the host |
 | `graft worktree add [--trunk <ref>] <branch> [<base>]` | a worktree under the user's cache, go.work's neighbours linked (see Worktrees) |
 | `graft worktree archive [--trunk <ref>] [--name <slug>] --reason <text> <branch>` / `graft worktree archive --list [<RE>]` | tag a rejected branch with its reason, push the tag, keep its uncommitted changes in a local ref, then remove its worktree and the branch here and on the remotes; list archived reasons |
 | `graft worktree check [--trunk <ref>] [--json] <path>` | whether removing one linked worktree would lose data `git status` does not show; removes nothing (see Worktrees) |
@@ -2724,7 +2779,10 @@ test_db:
   ready_timeout: 60s             # default; readiness report interval, not a failure deadline
 ```
 
-A task with `test_db: true` gets the DSN in `dsn_var`. If that variable is
+A task with `test_db: true` gets the DSN in `dsn_var`; when its steps go to
+the host of a `remote_heavy` with a `test_db` command, that command brings
+the container up on the host and graft on the host does the rest of the
+below there (see `remote_heavy`). If that variable is
 already set (a CI service container) graft uses it, after checking that it
 names `database`; a DSN left over from real work never reaches the tests.
 Otherwise graft starts the container (creating it if needed), waits for

@@ -58,6 +58,7 @@ var notForAgents = map[string]string{
 	"testdb down":               "test tasks manage their configured database",
 	"testdb status":             "test tasks manage their configured database",
 	"testdb recreate":           "test tasks manage their configured database",
+	"testdb server":             "remote_heavy.test_db runs it on the host",
 	"tools":                     "pinned tools are described by project configuration",
 	"tools install-dir":         "prints the pinned tool installation directory",
 	"tools install":             "tool installation is project-specific",

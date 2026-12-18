@@ -255,7 +255,7 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 		return a.Gate(ctx)
 	}
 	if cfg.TestDB != nil {
-		r.TestDB = func(ctx context.Context) (tasks.TestDB, error) { return a.testDB(ctx, repo, cfg) }
+		r.TestDB = func(ctx context.Context) (tasks.TestDB, error) { return a.testDB(ctx, repo.Root, cfg) }
 	}
 	r.Service = func(ctx context.Context, action, name string) error {
 		return a.serviceAction(ctx, services.New(repo.Root, cfg, r, a.Stdout), ServiceAction(action), name)

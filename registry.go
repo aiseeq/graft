@@ -148,7 +148,7 @@ var registrySpecs = []registrySpec{
 	{path: "status", rest: "none"}, {path: "locks", rest: "none"},
 	{path: "testdb", rest: "none"}, {path: "testdb up", rest: "none"},
 	{path: "testdb down", rest: "none"}, {path: "testdb status", rest: "none"},
-	{path: "testdb recreate", rest: "none"},
+	{path: "testdb recreate", rest: "none"}, {path: "testdb server", rest: "none"},
 	{path: "tools", rest: "none"}, {path: "tools install", rest: "none"}, {path: "tools install-dir", rest: "none"},
 	{path: "worktree", rest: "none"},
 	{path: "worktree add", rest: "args", source: "worktree add"},

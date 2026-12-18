@@ -102,5 +102,8 @@ func (d *DB) Unreachable(s State) error {
 	if s.Unreachable != nil {
 		why = "does not answer (" + s.Unreachable.Error() + ")"
 	}
+	if d.Outside {
+		return fmt.Errorf("%s %s on %s, where remote_heavy.test_db brought it up", d.Cfg.Container, why, d.Cfg.Where())
+	}
 	return fmt.Errorf("%s %s, and %w; bring the database up outside the sandbox: graft testdb up", d.Cfg.Container, why, s.Refused)
 }

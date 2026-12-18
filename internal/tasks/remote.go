@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/proc"
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/testdb"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 	"golang.org/x/mod/modfile"
 )
@@ -185,6 +188,9 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 			return false, rh.Host + " path broken: " + r.remoteDown, nil
 		}
 		return stay(rh.Host + " did not answer (" + r.remoteDown + ")")
+	}
+	if why := r.hostTestDBDown(ctx, t); why != "" {
+		return stay(why)
 	}
 	if name == ExecTask {
 		// The command line is the caller's: say what of its environment does
@@ -803,11 +809,13 @@ func linksOutOf(root, path string) (bool, error) {
 // taskStaysHere is why the task's own settings keep it on this machine, ""
 // when they do not.
 func (r *Runner) taskStaysHere(t *config.Task, dir string) string {
-	switch {
-	case t.Remote != nil && !*t.Remote:
+	if t.Remote != nil && !*t.Remote {
 		return "the task has remote: false"
-	case t.TestDB:
-		return "the task uses the test database"
+	}
+	if why := r.testDBHere(t); why != "" {
+		return why
+	}
+	switch {
 	case reportFile(t):
 		return "the " + t.Tests + " report is a file on this machine"
 	case len(t.Keys) > 0:
@@ -820,6 +828,98 @@ func (r *Runner) taskStaysHere(t *config.Task, dir string) string {
 		return "the task reads " + t.Cache.Files[0] + " (cache.files), which the host does not have"
 	}
 	return ""
+}
+
+// TreeRootEnv carries the work tree root to a graft a test_db step on
+// remote_heavy's host runs under: the tree there may have no Git metadata
+// to find it by, and its .graft.yaml names the test database.
+const TreeRootEnv = "GRAFT_TREE_ROOT"
+
+// testDBHere is why the task's test database keeps it here, "" when it uses
+// none or it may be on the host: remote_heavy names the command that brings
+// its server up there (test_db), run carries the tree with its .graft.yaml
+// ({root}) for the graft there that migrates it, and the database listens
+// on a port, which the step there reaches, not on a socket in this
+// machine's directory.
+func (r *Runner) testDBHere(t *config.Task) string {
+	const why = "the task uses the test database"
+	switch {
+	case !t.TestDB:
+		return ""
+	case r.remoteHeavy == nil || len(r.remoteHeavy.TestDB) == 0:
+		return why
+	case !r.runNamesRoot():
+		return why + ", and remote_heavy.run names no " + config.RootPlaceholder + " to carry its .graft.yaml to the host"
+	case r.Config.TestDB != nil && r.Config.TestDB.Socket:
+		return why + " on a unix socket (test_db.socket), which a step on the host does not reach"
+	}
+	return ""
+}
+
+// TestDBPortEnv carries to the graft a test_db step on remote_heavy's host
+// runs under the port of the server remote_heavy.test_db brought up there,
+// at the host's 127.0.0.1, outside run's sandbox: that graft asks no docker,
+// it migrates the server and gives the step its DSN.
+const TestDBPortEnv = "GRAFT_TESTDB_PORT"
+
+// hostDB is what remote_heavy.test_db answered: the port of the server, or
+// why it did not bring one up.
+type hostDB struct {
+	asked bool
+	port  int
+	down  string
+}
+
+// hostTestDBDown brings the test database server of a test_db task up on
+// remote_heavy's host, once per run, and returns why the task stays here
+// when that failed, "" when it is up or the task has none. The command gets
+// the server part of test_db as JSON on stdin, the password out of the
+// process list, and prints the port; what it writes to stderr is shown.
+func (r *Runner) hostTestDBDown(ctx context.Context, t *config.Task) string {
+	if !t.TestDB || r.remoteHeavy == nil || len(r.remoteHeavy.TestDB) == 0 || r.Config.TestDB == nil {
+		return ""
+	}
+	if !r.hostDB.asked {
+		r.hostDB.asked = true
+		r.hostDB.port, r.hostDB.down = r.bringHostTestDB(ctx)
+	}
+	if r.hostDB.down == "" {
+		return ""
+	}
+	return r.remoteHeavy.Host + " did not bring the test database up (" + r.hostDB.down + ")"
+}
+
+func (r *Runner) bringHostTestDB(ctx context.Context) (int, string) {
+	command := r.remoteHeavy.TestDB
+	spec, err := json.Marshal(testdb.ServerOf(r.Config.TestDB))
+	if err != nil {
+		return 0, err.Error()
+	}
+	cmd, err := execx.CommandContext(ctx, execx.ShortGrace, command[0], command[1:]...)
+	if err != nil {
+		return 0, fmt.Sprintf("%s: %v", strings.Join(command, " "), err)
+	}
+	cmd.Dir = r.Root
+	var out, stderr bytes.Buffer
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(spec), &out, io.MultiWriter(r.Stderr, &stderr)
+	if err := cmd.Run(); err != nil {
+		if line := lastLine(stderr.String()); line != "" {
+			return 0, line
+		}
+		return 0, fmt.Sprintf("%s: %v", strings.Join(command, " "), err)
+	}
+	port, err := strconv.Atoi(lastLine(out.String()))
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Sprintf("%s printed no port: %q", strings.Join(command, " "), lastLine(out.String()))
+	}
+	return port, ""
+}
+
+// hostTestDB says the running task's steps go to the host with test_db: a
+// graft there migrates the server remote_heavy.test_db brought up and gives
+// them its DSN.
+func (r *Runner) hostTestDB(t *config.Task) bool {
+	return t.TestDB && len(r.frames) > 0 && r.frames[len(r.frames)-1].remote
 }
 
 // dotenvRef is the first ${KEY} of the task's env and argv that is no
@@ -1013,6 +1113,12 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	}
 	// Host provenance wins over --env, task env and every forwarded variable.
 	words = append(words, HeavyOriginEnv+"=host")
+	if t != nil && t.TestDB {
+		words = append(words, TreeRootEnv+"="+r.Root)
+		if r.hostDB.port != 0 {
+			words = append(words, TestDBPortEnv+"="+strconv.Itoa(r.hostDB.port))
+		}
+	}
 	controlled := config.CommandNamesControl(command)
 	hostCtx := ctx
 	var control *workerControl

@@ -1,0 +1,227 @@
+package tasks
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/aiseeq/graft/v2/internal/config"
+)
+
+// hostPort is the port the stand-in ssh of remote_heavy.test_db says the
+// server it brought up on the host listens on.
+const hostPort = "54321"
+
+// hostDSN is the DSN the stand-in graft of the host gives its step: the
+// server on the port it got, at the host's 127.0.0.1.
+const hostDSN = "postgres://projecta@127.0.0.1:" + hostPort + "/projecta_test"
+
+// testDBHost makes the user's remote_heavy of p bring the test database
+// server up with a stand-in ssh (test_db), run as given, and returns the
+// file the stand-in writes: its arguments on the first line, then what it
+// got on stdin; it answers as fail says. A graft standing in for the host's is put on PATH:
+// it takes graft exec --heavy --test-db --, refuses to run before the server
+// is up, and runs the rest with the DSN of the port it got in TEST_DB_DSN,
+// noting the tree root.
+func testDBHost(t *testing.T, p *pcFirst, run string, fail hostFailure) string {
+	t.Helper()
+	state := t.TempDir()
+	server, ssh := filepath.Join(state, "server"), filepath.Join(state, "ssh.sh")
+	answer := map[hostFailure]string{
+		hostUp:     "echo 'graft: creating projecta-test' >&2\necho " + hostPort,
+		hostFails:  "echo 'docker: cannot connect to the docker daemon' >&2\nexit 1",
+		hostNoPort: "echo started",
+	}[fail]
+	writeTestFile(t, ssh, "echo \"$*\" > '"+server+"'\ncat >> '"+server+"'\n"+answer+"\n")
+	writeTestFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml"),
+		"remote_heavy: {host: hostA, up: [/bin/true], run: "+run+", threads: 4, when: always, test_db: [sh, '"+ssh+"', hostA, graft, testdb, server]}\n")
+	bin := t.TempDir()
+	writeTestFile(t, filepath.Join(bin, "graft"), `#!/bin/sh
+[ "$1 $2 $3 $4" = "exec --heavy --test-db --" ] || { echo "host graft: unexpected $*" >&2; exit 2; }
+[ -s '`+server+`' ] || { echo "host graft: no server brought up" >&2; exit 2; }
+shift 4
+echo "host graft: tree $GRAFT_TREE_ROOT, from $GRAFT_HEAVY_ORIGIN" >&2
+TEST_DB_DSN="postgres://projecta@127.0.0.1:$`+TestDBPortEnv+`/projecta_test" exec "$@"
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return server
+}
+
+// hostFailure is how the stand-in ssh of testDBHost answers.
+type hostFailure int
+
+const (
+	hostUp     hostFailure = iota // prints hostPort
+	hostFails                     // fails as a host whose docker does not answer
+	hostNoPort                    // exits 0 printing no port
+)
+
+// testDBPassword is the synthetic password of testDBConfig, built so it
+// reads as no secret.
+var testDBPassword = "syn" + "thetic-pw"
+
+func testDBConfig() *config.Config {
+	return &config.Config{
+		TestDB: &config.TestDB{Image: "postgres:16-alpine", Container: "projecta-test", DSNVar: "TEST_DB_DSN", Port: 5432,
+			Database: "projecta_test", User: "projecta", Password: testDBPassword, Settings: []string{"fsync=off"}},
+		Tasks: map[string]*config.Task{
+			"itest": {Heavy: true, TestDB: true, Run: []config.Step{{Argv: []string{"sh", "-c", `echo "dsn=$TEST_DB_DSN"`}, Source: "itest"}}},
+		},
+	}
+}
+
+var errBroughtUpHere = errors.New("the test database was brought up here")
+
+// TestTestDBTaskGoesToHost: with remote_heavy's test_db under when: always,
+// a test_db task and graft exec --heavy --test-db bring the server up on the
+// host with that command before run, outside it, the server part of test_db
+// on its stdin and the password not among its arguments; their step goes to
+// the host under a graft there, with the tree's root and the port the
+// command printed, and sees the DSN of that port; nothing is brought up here.
+func TestTestDBTaskGoesToHost(t *testing.T) {
+	for _, name := range []string{"task", "exec"} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			server := testDBHost(t, p, "[sh, '"+p.run+"', --tree, '{root}', --]", hostUp)
+			var stdout, stderr bytes.Buffer
+			r := p.runner(testDBConfig(), &stdout, &stderr)
+			r.TestDB = func(context.Context) (TestDB, error) { return TestDB{}, errBroughtUpHere }
+			var err error
+			if name == "task" {
+				err = r.Run(context.Background(), "itest", nil)
+			} else {
+				err = r.Exec(context.Background(), p.root, []string{"sh", "-c", `echo "dsn=$TEST_DB_DSN"`}, true, true)
+			}
+			if err != nil {
+				t.Fatalf("%s: %v\n%s", name, err, stderr.String())
+			}
+			if stdout.String() != "dsn="+hostDSN+"\n" {
+				t.Fatalf("step output %q, want the DSN of the host's server\n%s", stdout.String(), stderr.String())
+			}
+			sent := p.sent(t)
+			if !strings.Contains(sent, "graft exec --heavy --test-db -- sh -c") || !strings.Contains(sent, TreeRootEnv+"="+p.root) ||
+				!strings.Contains(sent, TestDBPortEnv+"="+hostPort) || strings.Contains(sent, testDBPassword) || p.admitted != 0 {
+				t.Fatalf("sent %q, admitted here %d: want the step under the host's graft with the tree root and the port, not here\n%s", sent, p.admitted, stderr.String())
+			}
+			args, input, _ := strings.Cut(readTestFile(t, server), "\n")
+			if args != "hostA graft testdb server" {
+				t.Errorf("remote_heavy.test_db got %q, want its own arguments only", args)
+			}
+			var got struct {
+				Image, Container, Database, User, Password string
+				Port                                       int
+				Settings                                   []string
+			}
+			if err := json.Unmarshal([]byte(input), &got); err != nil || got.Image != "postgres:16-alpine" || got.Container != "projecta-test" ||
+				got.Port != 5432 || got.Database != "projecta_test" || got.User != "projecta" || got.Password != testDBPassword ||
+				len(got.Settings) != 1 || got.Settings[0] != "fsync=off" {
+				t.Errorf("remote_heavy.test_db stdin %q (%v), want the server part of test_db", input, err)
+			}
+			if !strings.Contains(stderr.String(), "graft: creating projecta-test\n") || !strings.Contains(stderr.String(), "host graft: tree "+p.root+", from host") {
+				t.Errorf("the server's progress or the host graft's root and origin missing:\n%s", stderr.String())
+			}
+		})
+	}
+}
+
+// TestTestDBTaskStaysWhenHostCannot: a test_db task stays here, its database
+// brought up here, when remote_heavy names no test_db command, when run
+// names no {root} to carry .graft.yaml, for a database on a socket, and when
+// the test_db command did not bring the server up.
+func TestTestDBTaskStaysWhenHostCannot(t *testing.T) {
+	for name, c := range map[string]struct {
+		hostTestDB, noRoot, socket bool
+		fail                       hostFailure
+		why                        string
+	}{
+		"no test_db on the host": {why: "the task uses the test database"},
+		"run without the root":   {hostTestDB: true, noRoot: true, why: "the task uses the test database, and remote_heavy.run names no {root} to carry its .graft.yaml to the host"},
+		"socket":                 {hostTestDB: true, socket: true, why: "the task uses the test database on a unix socket (test_db.socket), which a step on the host does not reach"},
+		"server not brought up":  {hostTestDB: true, fail: hostFails, why: "hostA did not bring the test database up (docker: cannot connect to the docker daemon)"},
+		"no port printed":        {hostTestDB: true, fail: hostNoPort, why: "hostA did not bring the test database up (sh SSH hostA graft testdb server printed no port: \"started\")"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			run := "[sh, '" + p.run + "', --tree, '{root}', --]"
+			if c.noRoot {
+				run = "[sh, '" + p.noRootRun + "']"
+			}
+			why := c.why
+			if c.hostTestDB {
+				server := testDBHost(t, p, run, c.fail)
+				why = strings.ReplaceAll(why, "SSH", filepath.Join(filepath.Dir(server), "ssh.sh"))
+			}
+			cfg := testDBConfig()
+			cfg.TestDB.Socket = c.socket
+			var stdout, stderr bytes.Buffer
+			r := p.runner(cfg, &stdout, &stderr)
+			r.TestDB = func(context.Context) (TestDB, error) { return TestDB{DSN: "postgres://here/projecta_test"}, nil }
+			if err := r.Run(context.Background(), "itest", nil); err != nil {
+				t.Fatalf("run: %v\n%s", err, stderr.String())
+			}
+			if stdout.String() != "dsn=postgres://here/projecta_test\n" || p.sent(t) != "" {
+				t.Fatalf("output %q, sent %q: want it here with the DSN here\n%s", stdout.String(), p.sent(t), stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "heavy, on this machine: "+why+"\n") {
+				t.Errorf("reason missing, want %q:\n%s", why, stderr.String())
+			}
+		})
+	}
+}
+
+// TestTestDBTaskBrokenHostRunsHere: a run that could not carry the step
+// (125) runs the task here, its database brought up here.
+func TestTestDBTaskBrokenHostRunsHere(t *testing.T) {
+	p := newPCFirst(t)
+	testDBHost(t, p, "[sh, '"+p.run+"', --tree, '{root}', --]", hostUp)
+	writeTestFile(t, p.broken, "")
+	var stdout, stderr bytes.Buffer
+	r := p.runner(testDBConfig(), &stdout, &stderr)
+	r.TestDB = func(context.Context) (TestDB, error) { return TestDB{DSN: "postgres://here/projecta_test"}, nil }
+	if err := r.Run(context.Background(), "itest", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if stdout.String() != "dsn=postgres://here/projecta_test\n" || p.admitted != 1 {
+		t.Fatalf("output %q, admitted %d: want it here with the DSN here\n%s", stdout.String(), p.admitted, stderr.String())
+	}
+}
+
+// TestTestDBGateStepBringsServerUp: a step of a split gate that would go to
+// the host brings the server of its test_db task up there first, once, and
+// stays here when that failed.
+func TestTestDBGateStepBringsServerUp(t *testing.T) {
+	for name, fail := range map[string]hostFailure{"up": hostUp, "fails": hostFails} {
+		t.Run(name, func(t *testing.T) {
+			p := newPCFirst(t)
+			server := testDBHost(t, p, "[sh, '"+p.run+"', --tree, '{root}', --]", fail)
+			cfg := testDBConfig()
+			var stdout, stderr bytes.Buffer
+			r := p.runner(cfg, &stdout, &stderr)
+			rh, _, err := RemoteHeavySettings(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.remoteHeavy, r.userRemote = rh, true
+			r.frames = []*frame{{task: "itest"}}
+			task := cfg.Tasks["itest"]
+			remote, why, _, err := r.chooseGateStepPlacement(context.Background(), task.Run[0], task, "itest", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fail == hostUp {
+				if !remote || r.hostDB.port != 54321 || readTestFile(t, server) == "" {
+					t.Fatalf("remote %v (%q), port %d: want the step on the host with its server up\n%s", remote, why, r.hostDB.port, stderr.String())
+				}
+				return
+			}
+			if remote || why != "hostA did not bring the test database up (docker: cannot connect to the docker daemon)" {
+				t.Fatalf("remote %v, why %q: want the step here, said why\n%s", remote, why, stderr.String())
+			}
+		})
+	}
+}

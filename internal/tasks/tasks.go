@@ -264,6 +264,7 @@ type Runner struct {
 	// remoteAsked; "" when it did.
 	remoteAsked                bool
 	remoteDown                 string
+	hostDB                     hostDB // the server remote_heavy.test_db brought up, once asked
 	remoteHeavy                *config.RemoteHeavy
 	remoteLoadWarned           bool
 	goFlagsWarned              bool
@@ -3902,6 +3903,11 @@ func (r *Runner) chooseGateStepPlacement(ctx context.Context, s config.Step, t *
 			remoteBroken = true
 			return false, r.remoteHeavy.Host + " path broken: " + r.remoteDown, err
 		}
+		if remote && err == nil {
+			if why := r.hostTestDBDown(ctx, t); why != "" {
+				return false, why, nil
+			}
+		}
 		return remote, reason, err
 	})
 	return remote, reason, remoteBroken, err
@@ -4823,7 +4829,7 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 		return nil, err
 	}
 	var vars map[string]string
-	if t.TestDB {
+	if t.TestDB && !remote {
 		vars = map[string]string{}
 		if err := r.testDBVar(ctx, vars); err != nil {
 			return nil, err
@@ -5972,7 +5978,7 @@ func (r *Runner) vars(ctx context.Context, t *config.Task, report string) (map[s
 	if report != "" {
 		vars[config.TestReportEnv] = report
 	}
-	if t.TestDB {
+	if t.TestDB && !r.hostTestDB(t) {
 		if err := r.testDBVar(ctx, vars); err != nil {
 			return nil, err
 		}
