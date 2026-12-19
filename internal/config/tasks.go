@@ -924,7 +924,9 @@ func (c *Config) validateTestDB() error {
 	}
 	for field, v := range map[string]string{"database": t.Database, "user": t.User} {
 		if !dbIdentRe.MatchString(v) {
-			return fmt.Errorf("test_db.%s: %q is not a plain lowercase identifier", field, v)
+			// Not quoted: an address with its password may stand here by
+			// mistake, and graft help --json prints the error.
+			return fmt.Errorf("test_db.%s: not a plain lowercase identifier", field)
 		}
 	}
 	if t.Password == "" {
@@ -946,6 +948,9 @@ func (c *Config) validateTestDB() error {
 	}
 	if t.DSNVar == "" {
 		t.DSNVar = "TEST_DB_DSN"
+	}
+	if !envKeyRe.MatchString(t.DSNVar) {
+		return errors.New("test_db.dsn_var: not a name of an environment variable (letters, digits and underscores, no digit first)")
 	}
 	if t.ReadyTimeout == 0 {
 		t.ReadyTimeout = 60 * time.Second

@@ -375,10 +375,11 @@ func TestRegistryTestDBTasks(t *testing.T) {
 		"  store:\n    test_db: true\n    run: [true]\n" +
 		"  all:\n    deps: [store]\n    run: [true]\n"
 	const db = "test_db: {image: postgres:16-alpine, container: projecta-test, port: 5432, database: projecta_test, user: projecta, password: projecta"
-	for _, tc := range []struct{ name, config, want string }{
-		{"named variable", db + ", dsn_var: PROJECTA_DSN}\n" + tasks, `{"store":"PROJECTA_DSN"}`},
-		{"default variable", db + "}\n" + tasks, `{"store":"TEST_DB_DSN"}`},
-		{"no database", "tasks:\n  lint:\n    run: [true]\n", `{}`},
+	for _, tc := range []struct{ name, config, want, variable string }{
+		{"named variable", db + ", dsn_var: PROJECTA_DSN}\n" + tasks, `{"store":"PROJECTA_DSN"}`, "PROJECTA_DSN"},
+		{"default variable", db + "}\n" + tasks, `{"store":"TEST_DB_DSN"}`, "TEST_DB_DSN"},
+		{"a database for exec only", db + ", dsn_var: PROJECTA_DSN}\ntasks:\n  lint:\n    run: [true]\n", `{}`, "PROJECTA_DSN"},
+		{"no database", "tasks:\n  lint:\n    run: [true]\n", `{}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := tasksRepo(t, tc.config, nil)
@@ -388,6 +389,7 @@ func TestRegistryTestDBTasks(t *testing.T) {
 			}
 			var doc struct {
 				TestDBTasks json.RawMessage `json:"test_db_tasks"`
+				TestDBVar   *string         `json:"test_db_var"`
 				TasksError  string          `json:"tasks_error"`
 			}
 			if err := json.Unmarshal([]byte(out), &doc); err != nil {
@@ -395,6 +397,9 @@ func TestRegistryTestDBTasks(t *testing.T) {
 			}
 			if string(doc.TestDBTasks) != tc.want || doc.TasksError != "" {
 				t.Errorf("test_db_tasks = %s, error %q, want %s", doc.TestDBTasks, doc.TasksError, tc.want)
+			}
+			if doc.TestDBVar == nil || *doc.TestDBVar != tc.variable {
+				t.Errorf("test_db_var in %s, want %q", out, tc.variable)
 			}
 		})
 	}

@@ -33,7 +33,10 @@ type registryDocument struct {
 	// TestDBTasks is the variable of the test database address by the task
 	// marked test_db that gets it.
 	TestDBTasks map[string]string `json:"test_db_tasks"`
-	TasksError  string            `json:"tasks_error,omitempty"`
+	// TestDBVar is that variable for the project, empty without test_db:
+	// exec --test-db gives it to a command with no task marked test_db too.
+	TestDBVar  string `json:"test_db_var"`
+	TasksError string `json:"tasks_error,omitempty"`
 }
 
 // flagRecorder stops a handler immediately before parsing, after it has
@@ -221,6 +224,9 @@ func helpJSON(a *app.App) error {
 		doc.TasksError = "no project or .graft.yaml found"
 	default:
 		doc.Tasks = slices.Sorted(maps.Keys(cfg.Tasks))
+		if cfg.TestDB != nil {
+			doc.TestDBVar = cfg.TestDB.DSNVar
+		}
 		// A task marked heavy takes the admission itself when run as graft
 		// <name>; one light by its history runs unqueued by graft's own
 		// verdict. A light task with a heavy graph is refused when run so.

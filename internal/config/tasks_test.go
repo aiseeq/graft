@@ -196,6 +196,27 @@ func TestTaskMemoryHighDoesNotExceedExplicitMax(t *testing.T) {
 
 // TestParseTestDBSocket: a socket database has no port, its socket lives
 // under the user's cache and the DSN names that directory.
+func TestParseTestDBNames(t *testing.T) {
+	const db = "schema: 1\nversion: {mode: none}\ntest_db: {image: postgres:16-alpine, container: projecta-test, port: 5432, user: projecta, password: projecta, "
+	for _, name := range []string{"X Y", "X;Y", "9X", "X=Y", "X-Y", "$X"} {
+		_, err := Parse([]byte(db + "database: projecta_test, dsn_var: '" + name + "'}\n"))
+		if err == nil || !strings.Contains(err.Error(), "test_db.dsn_var: not a name of an environment variable") {
+			t.Errorf("dsn_var %q: %v", name, err)
+		}
+	}
+	if _, err := Parse([]byte(db + "database: projecta_test, dsn_var: _Projecta_DSN2}\n")); err != nil {
+		t.Errorf("a good dsn_var: %v", err)
+	}
+	// An address put in by mistake must not reach the error.
+	secret := "hid" + "den"
+	for _, field := range []string{"database: 'postgres://projecta:" + secret + "@db/projecta_test'",
+		"database: projecta_test, dsn_var: 'postgres://projecta:" + secret + "@db/projecta_test'"} {
+		if _, err := Parse([]byte(db + field + "}\n")); err == nil || strings.Contains(err.Error(), secret) {
+			t.Errorf("an address for a name: %v", err)
+		}
+	}
+}
+
 func TestParseTestDBSocket(t *testing.T) {
 	cache := filepath.Join(string(filepath.Separator), "cache")
 	t.Setenv("XDG_CACHE_HOME", cache)
