@@ -33,6 +33,8 @@ type WorkerStatus struct {
 	QueueEnd    string `json:"queue_end,omitempty"`
 	Started     bool   `json:"started"`
 	Exit        int    `json:"exit"`
+	// Error is the worker's own words about its refusal, if it has any.
+	Error string `json:"error,omitempty"`
 }
 
 // WorkerControl records what the coordinator saw and tried to send.

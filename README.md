@@ -2606,7 +2606,8 @@ without matching timestamps or process IDs.
   Each host step records `host` and its attempt key.
   When available, `control` records `ready`, the
   attempted `answer` (GO or CANCEL) and any `write_failed`.
-  `worker_status` preserves the validated `reason`, `stage`, `queue_wait_ms`,
+  `worker_status` preserves the validated `reason`, the worker's `error` text
+  when it gives one (shown after the reason of a refusal), `stage`, `queue_wait_ms`,
   `started` and `exit`. Optional RFC3339 timestamps `queue_at` and `queue_end`
   give a PC duration. When both are absent, a positive `queue_wait_ms`
   supplies it. `host_wait_end` records the local receipt time used to place
