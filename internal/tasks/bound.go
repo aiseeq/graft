@@ -11,10 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode"
 
-	"github.com/aiseeq/akit/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/envs"
 )
@@ -79,11 +77,12 @@ const scriptDepthLimit = 8
 var (
 	shellComment = regexp.MustCompile(`(?m)(^|\s)#.*$`)
 	shellPath    = regexp.MustCompile("(?:^|[\\s'\"=:(<>,`])(/[^\\s'\"`;&|()<>,]*)")
-	shellHome    = regexp.MustCompile("(?:^|[\\s'\"=:(<>,`])~(?:/|$|[\\s'\"`])|\\$\\{?HOME\\b")
+	shellHome    = regexp.MustCompile("(?:^|[\\s'\"=:(<>,`])~(?:/|$|[\\s'\"`;&|)])|\\$\\{?HOME\\b")
 	// shellGit names the tree's .git, which the host's copy does not have:
 	// a check of it passes or fails there for that alone.
 	shellGit = regexp.MustCompile("(?:^|[\\s'\"=:(/])\\.git(?:/|$|[\\s'\"`;&|)\\]])")
-	// shellWrite is a redirection to a file, its target in group 1.
+	// shellWrite is what may redirect to a file in text no parser reads here,
+	// its target in group 1.
 	shellWrite = regexp.MustCompile(`>>?\|?\s*([^\s&|;<>()]+)`)
 )
 
@@ -130,7 +129,7 @@ func (r *Runner) boundStep(s config.Step, dir string, args []string) string {
 	case s.ServiceAction != "":
 		return "service steps run on this machine"
 	case s.Shell != "":
-		if why := r.boundText(stepName(s), s.Shell); why != "" {
+		if why := r.boundShellText(stepName(s), s.Shell); why != "" {
 			return why
 		}
 		text, err := envs.ShellArgs(s.Shell, args, nil)
@@ -285,11 +284,11 @@ func leavesBuildInTree(words []string, sections []int, step bool) bool {
 	return true
 }
 
-// buildsInFile reports whether a script file builds a tree of packages. Such a
-// step stays here whatever else the file runs: the scripts it runs, and the
-// ones that run it, may take the program out of the tree.
+// buildsInFile reports whether a script file, its comments taken out, builds a
+// tree of packages. Such a step stays here whatever else the file runs: the
+// scripts it runs, and the ones that run it, may take the program out of the
+// tree.
 func buildsInFile(text string) bool {
-	text = shellComment.ReplaceAllString(text, "$1")
 	words := strings.FieldsFunc(text, shellDelimiter)
 	sections := shellWordSections(text, words)
 	for i, w := range words {
@@ -415,11 +414,28 @@ func readHead(path string) (data []byte, err error) {
 	return io.ReadAll(io.LimitReader(f, scriptReadLimit))
 }
 
-// boundText is why shell text names what binds it here: a machine command,
-// a command that writes files, a path outside the tree or the home
-// directory. Comments do not count.
+// boundText is why text of any language names what binds it here: what
+// boundWordsOf finds, or a > before a file's name. Comments do not count.
 func (r *Runner) boundText(name, text string) string {
 	text = shellComment.ReplaceAllString(text, "$1")
+	if why := r.boundWordsOf(name, text); why != "" {
+		return why
+	}
+	if target := textWriteTarget(text); target != "" {
+		return name + " writes " + target + " where it runs, and the host's files are not brought back"
+	}
+	return ""
+}
+
+// boundShellText is the same for shell text but for the files it writes, which
+// scriptScan finds where it reads the text.
+func (r *Runner) boundShellText(name, text string) string {
+	return r.boundWordsOf(name, shellCode(text))
+}
+
+// boundWordsOf is why the words of a text keep it here: a machine command, a
+// command that writes files, a path outside the tree or the home directory.
+func (r *Runner) boundWordsOf(name, text string) string {
 	words := strings.FieldsFunc(text, shellDelimiter)
 	sections := shellWordSections(text, words)
 	if why := r.boundWords(name, words, sections, nil, nil); why != "" {
@@ -441,19 +457,16 @@ func (r *Runner) boundArgvText(name string, argv []string) string {
 	if why := r.boundWords(name, words, sections, argv, wordArgv); why != "" {
 		return why
 	}
-	return r.boundTextReferences(name, text)
+	code := make([]string, len(argv))
+	for i, arg := range argv {
+		code[i] = shellComment.ReplaceAllString(arg, "$1")
+	}
+	return r.boundTextReferences(name, strings.Join(code, " "))
 }
 
 func (r *Runner) boundTextReferences(name, text string) string {
-	text = shellComment.ReplaceAllString(text, "$1")
 	if !r.hostHasGit() && (r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0) && shellGit.MatchString(text) {
 		return name + " names .git, which the host's copy of the tree does not have"
-	}
-	printed := printedWords(text)
-	for _, m := range shellWrite.FindAllStringSubmatchIndex(text, -1) {
-		if target := strings.Trim(text[m[2]:m[3]], `'"`); writesFile(target) && !printed(m[0]) {
-			return name + " writes " + target + " where it runs, and the host's files are not brought back"
-		}
 	}
 	if shellHome.MatchString(text) {
 		return name + " names the home directory, which the host hides"
@@ -464,37 +477,6 @@ func (r *Runner) boundTextReferences(name, text string) string {
 		}
 	}
 	return ""
-}
-
-// printedWords tells whether what stands at an offset of shell text is in a
-// word echo or printf prints: a > there redirects nothing, as in echo "usage:
-// x <name>". It parses the text when first asked.
-func printedWords(text string) func(at int) bool {
-	words := sync.OnceValue(func() (words [][2]int) {
-		calls, err := shellcmd.Calls(text)
-		if err != nil { //nolint:silent-error-handling // Text that does not parse has no words to leave out.
-			return nil
-		}
-		for i := range calls {
-			at := calls[i].Offset
-			if name := calls[i].Name; at < 0 || name != "echo" && name != "printf" {
-				continue
-			}
-			for at < len(text) {
-				end := at + wordEnd(text[at:])
-				if word := text[at:end]; word == "" && text[at] != ' ' && text[at] != '\t' {
-					break
-				} else if !strings.Contains(word, "$(") && !strings.Contains(word, "`") {
-					words = append(words, [2]int{at, end})
-				}
-				at = max(end, at+1)
-			}
-		}
-		return words
-	})
-	return func(at int) bool {
-		return slices.ContainsFunc(words(), func(word [2]int) bool { return word[0] <= at && at < word[1] })
-	}
 }
 
 func (r *Runner) boundPythonText(name, text string) string {

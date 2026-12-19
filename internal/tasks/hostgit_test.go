@@ -876,7 +876,7 @@ func TestExecHeavyGitLookupIntoTreeRunsHere(t *testing.T) {
 			setPCFirstRemoteRun(t, []string{"bash", p.snapshotRun, "--tree", "{root}", "--"})
 			var stderr bytes.Buffer
 			r := p.runner(&config.Config{}, io.Discard, &stderr)
-			cmd := `a=gi; b=t; tail=it; root=$PWD; cd /; ` + script + `; exit 0`
+			cmd := `a=$(printf gi); b=t; tail=it; root=$PWD; cd /; ` + script + `; exit 0`
 			if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", cmd}, true, false); err != nil {
 				t.Fatalf("exec: %v\n%s", err, &stderr)
 			}
@@ -929,7 +929,7 @@ func TestExecHeavyHostGitWithEmptyEnvironment(t *testing.T) {
 	t.Setenv("TMPDIR", dir)
 	setPCFirstRemoteRun(t, []string{"bash", p.snapshotRun, "--tree", "{root}", "--"})
 	writeTestFile(t, filepath.Join(p.root, "child.sh"),
-		`a=gi; b=t; env -i PATH="$PATH" "$a$b" -C "$TMPDIR/repo" rev-parse HEAD`+"\n")
+		`a=$(printf gi); b=t; env -i PATH="$PATH" "$a$b" -C "$TMPDIR/repo" rev-parse HEAD`+"\n")
 	var stdout, stderr bytes.Buffer
 	r := p.runner(&config.Config{}, &stdout, &stderr)
 	if err := r.Exec(context.Background(), p.root, []string{"sh", "child.sh"}, true, false); err != nil {

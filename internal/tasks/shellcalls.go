@@ -103,18 +103,27 @@ func (s *scriptScan) readText(t shellText) string {
 	calls, err := shellcmd.Calls(t.text)
 	var nested *shellcmd.NestedError
 	if err != nil && !errors.As(err, &nested) {
-		return s.unread(t, shortText(t.text), err.Error())
+		return s.refused(t, err)
 	}
 	scopes, err := shellcmd.Scopes(t.text)
 	if err != nil {
-		return s.unread(t, shortText(t.text), err.Error())
+		return s.refused(t, err)
 	}
 	assigns, err := shellcmd.Assigns(t.text)
 	if err != nil {
-		return s.unread(t, shortText(t.text), err.Error())
+		return s.refused(t, err)
 	}
-	c := &callReader{scriptScan: s, shellText: t, scopes: scopes, assigns: newShellAssigns(t.text, assigns), nested: nested != nil,
-		shifts: changesParams(t.text)}
+	tree, err := parseShell(t.text)
+	if err != nil {
+		return s.refused(t, err)
+	}
+	c := &callReader{scriptScan: s, shellText: t, scopes: scopes, tree: tree, assigns: newShellAssigns(tree, assigns), nested: nested != nil}
+	for i := range calls {
+		c.shifts = c.shifts || changesParams(&calls[i])
+	}
+	if why := c.writes(tree.writeTarget(calls)); why != "" {
+		return why
+	}
 	for i := 0; i < len(calls); i++ {
 		if why := c.call(calls[i]); why != "" {
 			return why
@@ -130,10 +139,21 @@ func (s *scriptScan) readText(t shellText) string {
 	return c.builds(calls)
 }
 
+// refused is why text the parser refuses stays here: what it writes as far as
+// its words tell, or that it is unread.
+func (s *scriptScan) refused(t shellText, err error) string {
+	c := &callReader{scriptScan: s, shellText: t}
+	if why := c.writes(shellWriteTarget(t.text)); why != "" {
+		return why
+	}
+	return s.unread(t, shortText(t.text), err.Error())
+}
+
 // callReader reads the commands of one text in their order.
 type callReader struct {
 	*scriptScan
 	shellText
+	tree    *shellTree
 	scopes  []shellcmd.Scope
 	assigns shellAssigns
 	nested  bool // a script within the text does not parse
@@ -148,7 +168,47 @@ func (c *callReader) call(call shellcmd.Call) string {
 		args[i] = c.value(arg, call.Offset)
 	}
 	program := c.program(call)
+	for _, filled := range c.filled(call, args) {
+		if why := c.run(call, program, filled); why != "" {
+			return why
+		}
+	}
+	return c.run(call, program, args)
+}
+
+// filled are the arguments with the values of a variable or an array put in
+// where they are split into words, as in "${cmd[@]}": one list for each value.
+// The variable may have others, which only the run knows.
+func (c *callReader) filled(call shellcmd.Call, args []string) [][]string {
+	var lists [][]string
+	for i, arg := range call.Args {
+		if !splitVariable.MatchString(arg) {
+			continue
+		}
+		name, _, _, _ := variableOf(arg)
+		for _, line := range c.lines(name, call.Offset) {
+			words := commandWords(": " + quoteWords(args[:i]) + " " + line + " " + quoteWords(args[i+1:]))
+			if len(words) == 0 {
+				continue // the value is no words
+			}
+			for at := range words {
+				words[at] = plainWord(words[at])
+			}
+			lists = append(lists, words[1:])
+		}
+	}
+	return lists
+}
+
+// splitVariable is a word that becomes several: $X, ${X}, "${X[@]}".
+var splitVariable = regexp.MustCompile(`^(?:\$\w+|\$\{\w+\}|"?\$\{\w+\[[@*]\]\}"?)$`)
+
+// run reads a command with its program and arguments.
+func (c *callReader) run(call shellcmd.Call, program string, args []string) string {
 	base := filepath.Base(program)
+	if why := c.direct(call, base, args); why != "" {
+		return why
+	}
 	switch {
 	case slices.Contains(shells, base):
 		return c.shell(call, base, args)
@@ -178,12 +238,38 @@ func (c *callReader) call(call shellcmd.Call) string {
 	return ""
 }
 
+// direct is why the command itself, without what it starts, stays here.
+func (c *callReader) direct(call shellcmd.Call, base string, args []string) string {
+	if why := c.r.machineCommandReason(base); why != "" {
+		return c.in(c.name + " runs " + base + ": " + why)
+	}
+	switch {
+	case base == "tee":
+		return c.tee(call.Args)
+	case base == "trap" && len(args) > 1:
+		if args[0] == "--" {
+			args = args[1:]
+		}
+		return c.ownText(args[0])
+	}
+	return ""
+}
+
 // eval is why the text of an eval is unread; its commands are among the calls.
 func (c *callReader) eval(call shellcmd.Call, args []string) string {
 	if len(args) > 0 && unknownWord(args[0]) || c.nested {
 		return c.unread(c.shellText, call.Raw, "its text is known only when it runs")
 	}
-	return ""
+	return c.ownText(strings.Join(args, " "))
+}
+
+// ownText is what the text of an eval or a trap writes here. Its commands are
+// among the calls of the text around it.
+func (c *callReader) ownText(text string) string {
+	if plain, ok := unquoted(text); ok {
+		text = plain
+	}
+	return c.writes(shellWriteTarget(text))
 }
 
 // otherProgram reads a command that is no shell's and no interpreter's: a
@@ -212,67 +298,40 @@ func (c *callReader) in(why string) string {
 // program is the word that names the program of call, with its directory: the
 // first word of the command, the whole of it.
 func (c *callReader) program(call shellcmd.Call) string {
-	if call.Offset >= 0 && call.Offset < len(c.text) {
-		rest := c.text[call.Offset:]
-		word := plainWord(rest[:wordEnd(rest)])
-		if filepath.Base(word) == call.Name {
-			return word
-		}
-		// The command stands in quotes, as that of eval: they end the word.
-		word = rest[:scanTo(rest, wordStops+"\"'`")]
-		if filepath.Base(word) == call.Name {
-			return word
-		}
-		return call.Name
+	if word := plainWord(c.tree.words[call.Offset]); word != "" && filepath.Base(word) == call.Name {
+		return word
 	}
-	// The word holds an expansion. Wrappers and assignments may stand before it.
+	// The command stands in a quoted text, as that of eval, or its program is
+	// an expansion. Wrappers may stand before it.
 	name := unquote.Replace(call.Name)
-	for rest := call.Raw; rest != ""; {
-		word := rest[:wordEnd(rest)]
-		if word == "" {
-			rest = rest[1:]
-			continue
+	for _, word := range commandWords(call.Raw) {
+		if wordAssign.MatchString(word) {
+			continue // env X=a/name ./name
 		}
-		rest = rest[len(word):]
-		found := unquote.Replace(filepath.Base(word)) == name || name == "" && unknownWord(word)
-		if found && !wordAssign.MatchString(word) {
-			return c.value(word, call.Offset)
+		plain := plainWord(word)
+		expands := name == "" && (strings.Contains(word, "$(") || strings.Contains(word, "`"))
+		if expands || name != "" && unquote.Replace(filepath.Base(plain)) == name {
+			return c.value(plain, call.Offset)
+		}
+		// shellcmd has put in the last value of the variable.
+		if variable, _, rest, ok := variableOf(word); ok && rest == "" && c.holds(variable, name) {
+			return word
 		}
 	}
 	return c.value(call.Name, call.Offset)
 }
 
-const wordStops = " \t\r\n;&|<>()"
+// holds reports whether a value of a variable names program.
+func (c *callReader) holds(variable, program string) bool {
+	return slices.ContainsFunc(c.lines(variable, -1), func(line string) bool {
+		return slices.ContainsFunc(strings.Fields(line), func(word string) bool { return filepath.Base(plainWord(word)) == program })
+	})
+}
 
 var (
 	wordAssign = regexp.MustCompile(`^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=`)
 	unquote    = strings.NewReplacer(`"`, "", "'", "", `\`, "")
 )
-
-// wordEnd is where the word at the start of text ends.
-func wordEnd(text string) int { return scanTo(text, wordStops) }
-
-// scanTo is where the first of stops stands in shell text, outside quotes and
-// expansions, len(text) without one.
-func scanTo(text, stops string) int {
-	for i := 0; i < len(text); i++ {
-		switch ch := text[i]; {
-		case strings.IndexByte(stops, ch) >= 0:
-			return i
-		case ch == '\\':
-			i++
-		case ch == '"' || ch == '`':
-			i += 1 + scanTo(text[i+1:], text[i:i+1])
-		case ch == '\'' && stops != `"`:
-			i += 1 + strings.IndexByte(text[i+1:]+"'", '\'')
-		case ch == '$' && i+1 < len(text) && (text[i+1] == '(' || text[i+1] == '{'):
-			i += 2 + scanTo(text[i+2:], closerOf(text[i+1]))
-		case ch == '(' && stops == ")":
-			i += 1 + scanTo(text[i+1:], ")")
-		}
-	}
-	return len(text)
-}
 
 // plainWord is a word of shell text without its quotes.
 func plainWord(word string) string {
@@ -292,24 +351,151 @@ func (c *callReader) unknownProgram(call shellcmd.Call, program string, args []s
 	switch strings.Trim(program, "\"{}$") {
 	case "@", "*":
 		// The caller's words: of a function its calls have them.
-		if c.inFunction(call.Offset) {
-			return ""
+		if !c.inFunction(call.Offset) {
+			if why := c.command(call); why != "" {
+				return why
+			}
 		}
-		return c.command(call)
+		return c.launched(call, args)
 	case "SHELL", "BASH":
 		return c.shell(call, "bash", args)
 	}
-	if slices.Contains([]string{".sh", ".bash", ".zsh", ".ksh"}, filepath.Ext(strings.Trim(program, `"`))) {
+	if shellNamed(strings.Trim(program, `"`)) && !leadsToTree(program) {
 		return c.unread(c.shellText, program, "its name is known only when it runs")
 	}
 	if slices.Contains(call.Via, "eval") {
 		return c.unread(c.shellText, call.Raw, "its text is known only when it runs")
 	}
-	if len(args) > 1 && slices.Contains(shells, filepath.Base(args[0])) {
-		// The variable may hold a wrapper, or nothing.
-		return c.asCommand(call, args, true)
+	name, fallback, rest, ok := variableOf(program)
+	if !ok {
+		return c.launched(call, args) // a substitution
+	}
+	if rest != "" {
+		return c.prefixed(call, rest, args)
+	}
+	for _, line := range append(c.lines(name, call.Offset), fallback) {
+		if line == "" {
+			continue
+		}
+		if why := c.within(call, line+" "+quoteWords(args), c.params); why != "" {
+			return why
+		}
+	}
+	return c.launched(call, args)
+}
+
+// leadsToTree reports whether a path follows the variables a word begins with,
+// as in $(Q)./x.sh: they are no directory then.
+func leadsToTree(word string) bool {
+	_, _, rest, ok := variableOf(word)
+	return ok && (strings.HasPrefix(rest, "./") || strings.HasPrefix(rest, "../"))
+}
+
+// prefixed reads a command whose first word begins with variables: make puts
+// @ or nothing there.
+func (c *callReader) prefixed(call shellcmd.Call, rest string, args []string) string {
+	return c.launched(call, append([]string{plainWord(rest)}, args...))
+}
+
+// lines are the commands a variable or an array holds, one for each value the
+// text gives it, with what the text appends. A value may be a part of the
+// command only: each appended part begins a line of its own.
+func (c *callReader) lines(name string, offset int) []string {
+	values := c.tree.values[name]
+	lines := make([]string, len(values))
+	for i, value := range values {
+		words := make([]string, len(value.words))
+		for at, word := range value.words {
+			words[at] = c.value(plainWord(word), offset)
+		}
+		if lines[i] = strings.Join(words, " "); value.array {
+			lines[i] = quoteWords(words)
+		}
+	}
+	whole := make([]string, len(lines))
+	for i := range lines {
+		var line strings.Builder
+		line.WriteString(lines[i])
+		for next := i + 1; next < len(lines) && values[next].append && line.Len() < lineLimit; next++ {
+			if values[next].array {
+				line.WriteByte(' ')
+			}
+			line.WriteString(lines[next])
+		}
+		whole[i] = line.String()
+	}
+	return whole
+}
+
+// lineLimit is how long a line grows by what is appended: the program and its
+// script stand at the beginning.
+const lineLimit = 1 << 9
+
+var (
+	// wrapperArg is an option or the number of a wrapper, as in -k 5 1m.
+	wrapperArg = regexp.MustCompile(`^(?:-.*|[0-9.]+[smhd]?)$`)
+	// shellTextOption is the option of a shell before its text, as in -ec.
+	shellTextOption = regexp.MustCompile(`^-[a-z]*c$`)
+)
+
+// launched reads the arguments of a program only the run knows. It may be a
+// wrapper, or nothing, so the first word after its options, after other such
+// words and after assignments is read as the program it starts. A word after an
+// option may be its value, so the next one is tried too.
+func (c *callReader) launched(call shellcmd.Call, args []string) string {
+	for i, arg := range args {
+		optionValue := i > 0 && strings.HasPrefix(args[i-1], "-")
+		switch {
+		case wrapperArg.MatchString(arg), wordAssign.MatchString(arg):
+		case i > 0 && shellTextOption.MatchString(args[i-1]):
+			// The program may be a shell, or an interpreter of another language.
+			t := *c
+			t.guess = true
+			return t.within(call, arg, nil)
+		case !unknownWord(arg):
+			if why := c.launch(call, args[i:]); why != "" || !optionValue {
+				return why
+			}
+		case !optionValue && shellNamed(strings.Trim(arg, `"`)):
+			return c.unread(c.shellText, call.Raw, "its name is known only when it runs")
+		}
 	}
 	return ""
+}
+
+// launch reads words as a command: a script by any name of its own, or a
+// program.
+func (c *callReader) launch(call shellcmd.Call, words []string) string {
+	kind := kindPath
+	if otherScripts[filepath.Ext(words[0])] {
+		kind = kindOther
+	}
+	switch {
+	case shellNamed(words[0]), kind == kindOther, c.namesScript(call, words[0]):
+		return c.start(call, words[0], kind, words[1:])
+	case strings.ContainsRune(words[0], filepath.Separator):
+		return "" // a file the program reads
+	}
+	return c.asCommand(call, words, c.guess)
+}
+
+var otherScripts = map[string]bool{".py": true, ".js": true, ".mjs": true, ".cjs": true, ".pl": true, ".rb": true}
+
+// namesScript reports whether word names a file that may be run: one that says
+// what runs it, or that is marked as a program.
+func (c *callReader) namesScript(call shellcmd.Call, word string) bool {
+	script, dirs := c.place(word, c.dirsAt(call.Offset))
+	return slices.ContainsFunc(dirs.paths(script), func(path string) bool {
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		if info.Mode()&0o111 != 0 {
+			return true
+		}
+		head, err := readHead(path)
+		return err == nil && bytes.HasPrefix(head, []byte("#!"))
+	})
 }
 
 // shell reads what a shell runs.
@@ -329,10 +515,10 @@ func (c *callReader) shell(call shellcmd.Call, shell string, args []string) stri
 		return ""
 	case shellRunsText:
 		text, ok := unquoted(run.script)
-		if !ok || onlyExpansion(text) {
+		if !ok || onlyExpansion(text) || text == "{}" {
 			return c.unread(c.shellText, call.Raw, "its text is known only when it runs")
 		}
-		if why := c.r.boundText(c.name, text); why != "" && !c.guess {
+		if why := c.r.boundShellText(c.name, text); why != "" {
 			return c.in(why)
 		}
 		// The first word after the text is $0.
@@ -753,9 +939,12 @@ func (c *callReader) value(word string, offset int) string {
 	return strings.ReplaceAll(filled, `"`, "")
 }
 
-var paramsChange = regexp.MustCompile(`(?m)(?:^|[;&|({\s])(?:shift|set\s+--)(?:[\s;&|)}]|$)`)
-
-func changesParams(text string) bool { return paramsChange.MatchString(text) }
+// changesParams reports whether a command gives the script other arguments.
+func changesParams(call *shellcmd.Call) bool {
+	return call.Name == "shift" || call.Name == "set" && slices.ContainsFunc(call.Args, func(arg string) bool {
+		return arg == "--" || !strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "+")
+	})
+}
 
 // variable is the value of name when the text assigns it once, before offset.
 func (c *callReader) variable(name string, offset int) (string, bool) {
@@ -802,22 +991,20 @@ func (c *callReader) assigned(a shellcmd.Assign) string {
 const assignedLimit = 1 << 12
 
 // shellAssigns are the assignments of a text by name, with what onlyValue
-// needs: where a name stands other than to be expanded, and the lines that
-// begin with an assignment. One pass over the text serves every name.
+// needs: how often a name stands other than to be expanded, and the assignment
+// the text makes on its own level. One pass over the text serves every name.
 type shellAssigns struct {
 	byName map[string][]shellcmd.Assign
 	values map[string]string // worked out so far
 	named  map[string]int
-	lines  map[string]string
+	sets   map[string]string
 }
 
-var (
-	shellWord    = regexp.MustCompile(`\w+`)
-	shellSetLine = regexp.MustCompile(`(?m)^(?:export |readonly )?([A-Za-z_]\w*)=.*$`)
-)
+var shellWord = regexp.MustCompile(`\w+`)
 
-func newShellAssigns(text string, assigns []shellcmd.Assign) shellAssigns {
-	all := shellAssigns{byName: map[string][]shellcmd.Assign{}, values: map[string]string{}}
+func newShellAssigns(tree *shellTree, assigns []shellcmd.Assign) shellAssigns {
+	text := tree.text
+	all := shellAssigns{byName: map[string][]shellcmd.Assign{}, values: map[string]string{}, sets: tree.sets}
 	unknown := false
 	for _, a := range assigns {
 		all.byName[a.Name] = append(all.byName[a.Name], a)
@@ -826,27 +1013,22 @@ func newShellAssigns(text string, assigns []shellcmd.Assign) shellAssigns {
 	if !unknown {
 		return all
 	}
-	all.named, all.lines = map[string]int{}, map[string]string{}
+	all.named = map[string]int{}
 	for _, at := range shellWord.FindAllStringIndex(text, -1) {
 		word := text[at[0]:at[1]]
 		if before := text[:at[0]]; all.byName[word] != nil && !strings.HasSuffix(before, "$") && !strings.HasSuffix(before, "${") {
 			all.named[word]++
 		}
 	}
-	for _, line := range shellSetLine.FindAllStringSubmatch(text, -1) {
-		if all.lines[line[1]] == "" {
-			all.lines[line[1]] = line[0]
-		}
-	}
 	return all
 }
 
-// onlyValue is the value of a name the text sets at the start of one line and
-// names nowhere else but to expand it. shellcmd takes every variable of a text
-// that sources a file or starts a shell for unknown, the script's own
-// directory among them; the line by itself has the value.
+// onlyValue is the value of a name the text sets once, outside branches and
+// functions, and names nowhere else but to expand it. shellcmd takes every
+// variable of a text that sources a file or starts a shell for unknown, the
+// script's own directory among them; the assignment by itself has the value.
 func (s shellAssigns) onlyValue(name string) (string, bool) {
-	line := s.lines[name]
+	line := s.sets[name]
 	if line == "" || s.named[name] != 1 {
 		return "", false
 	}
@@ -1003,18 +1185,18 @@ func (s *scriptScan) read(path string, kind scriptKind, t shellText) string {
 		return ""
 	}
 	text := string(data)
+	if kind == kindPath {
+		kind = shebangKind(text)
+	}
 	if strings.EqualFold(filepath.Ext(path), ".py") {
 		if why := s.r.boundPythonText(s.name, text); why != "" {
 			return why + " (in " + s.r.boundFileLabel(path) + ")"
 		}
 	}
-	if why := s.fileText(path, text); why != "" {
+	if why := s.fileText(path, text, kind == kindShell); why != "" {
 		return why
 	}
 	t.file = path
-	if kind == kindPath {
-		kind = shebangKind(text)
-	}
 	switch kind {
 	case kindOther:
 		return s.words(text, t)
@@ -1026,12 +1208,16 @@ func (s *scriptScan) read(path string, kind scriptKind, t shellText) string {
 }
 
 // fileText is why the words of a file alone keep the step here.
-func (s *scriptScan) fileText(path, text string) string {
+func (s *scriptScan) fileText(path, text string, shell bool) string {
 	in := " (in " + s.r.boundFileLabel(path) + ")"
-	if why := s.r.boundText(s.name, text); why != "" {
+	bound, code := s.r.boundText, shellComment.ReplaceAllString(text, "$1")
+	if shell {
+		bound, code = s.r.boundShellText, shellCode(text)
+	}
+	if why := bound(s.name, text); why != "" {
 		return why + in
 	}
-	if buildsInFile(text) {
+	if buildsInFile(code) {
 		return s.name + " runs go build in a script that may take its program out of the tree" + in
 	}
 	return ""

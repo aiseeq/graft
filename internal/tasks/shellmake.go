@@ -49,17 +49,14 @@ var (
 	makeAssign    = regexp.MustCompile(`^(?:(?:export|override|private)\s+)*([^\s:=+?!;#]+)\s*(\?|\+|!|:{1,3})?=\s*(.*)$`)
 	makeInclude   = regexp.MustCompile(`(?m)^ *(?:-include|sinclude|include)[ \t]+([^\n#]+)$`)
 	makeShell     = regexp.MustCompile(`\$[({]shell\s`)
-	// makeEmptyPrefix is a name no line sets before a command: make puts
-	// nothing there, as for $(Q)bash x.sh without Q.
-	makeEmptyPrefix = regexp.MustCompile(`^\$\{\w+\}(\.{1,2}/|\w+\s)`)
-	shellName       = regexp.MustCompile(`^[A-Za-z_]\w*$`)
+	shellName     = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 )
 
 // recipes reads the commands of a Makefile: its recipes, after a tab or after
 // the ; of a rule, with the variables and the defines of the text put in, and
 // what $(shell ...) runs. t.params are the variables of make's command line.
 func (s *scriptScan) recipes(text string, t shellText) string {
-	text, why := s.included(text, t, 0)
+	text, why := s.included(text, t, map[string]bool{t.file: true})
 	if why != "" {
 		return why
 	}
@@ -120,8 +117,7 @@ func (s *scriptScan) recipe(texts []string, t shellText, whole bool) string {
 			lines = strings.Split(text, "\n")
 		}
 		for _, line := range lines {
-			line = makeEmptyPrefix.ReplaceAllString(strings.TrimLeft(line, "@+- \t"), "$1")
-			t.text = s.knownPaths(line, "")
+			t.text = s.knownPaths(strings.TrimLeft(line, "@+- \t"), "")
 			read := s.readText
 			if _, err := shellcmd.Scopes(t.text); err != nil { //nolint:silent-error-handling // The words of a line the parser refuses are read instead.
 				read = func(t shellText) string { return s.words(t.text, t) }
@@ -136,11 +132,8 @@ func (s *scriptScan) recipe(texts []string, t shellText, whole bool) string {
 
 // included puts the files a Makefile includes by a plain name in its text.
 // One a variable or a function names is let go: mostly dependencies the build
-// writes.
-func (s *scriptScan) included(text string, t shellText, depth int) (all, stay string) {
-	if depth > scriptDepthLimit {
-		return text, ""
-	}
+// writes. A file is read once, by the first line that includes it.
+func (s *scriptScan) included(text string, t shellText, read map[string]bool) (all, stay string) {
 	all = makeInclude.ReplaceAllStringFunc(text, func(line string) string {
 		var content strings.Builder
 		for name := range strings.FieldsSeq(makeInclude.FindStringSubmatch(line)[1]) {
@@ -148,12 +141,13 @@ func (s *scriptScan) included(text string, t shellText, depth int) (all, stay st
 				continue
 			}
 			for _, path := range t.dirs.paths(name) {
-				if stay != "" {
-					return ""
+				if path = filepath.Clean(path); stay != "" || read[path] {
+					continue
 				}
+				read[path] = true
 				var file string
 				if file, stay = s.includedFile(path, t); stay == "" {
-					file, stay = s.included(file, t, depth+1)
+					file, stay = s.included(file, t, read)
 				}
 				content.WriteString(file + "\n")
 			}
@@ -178,7 +172,7 @@ func (s *scriptScan) includedFile(path string, t shellText) (text, why string) {
 	case err != nil:
 		return "", s.name + ": reading " + path + " for what it needs: " + err.Error()
 	}
-	return string(data), s.fileText(path, string(data))
+	return string(data), s.fileText(path, string(data), false)
 }
 
 // parse reads the lines of a Makefile, continued lines joined.

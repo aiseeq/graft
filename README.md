@@ -638,28 +638,40 @@ home directory outside the tree (the host hides the home directory: tools in
 install recorded for the host (otherwise it says which hashes differ); names
 `~`, `$HOME` or an absolute path outside the work tree
 other than the system's (`/usr/`, `/bin/`, `/etc/`, `/dev/null`, …);
-redirects output to a
-file (`> out`, `>> bin/log`; not to a device, `&2` or a `$variable`'s file);
-writes files where it runs: `go build` (unless `-o /dev/null`, or without `-o`
-on a pattern with `...`: Go drops the result, and the program of a pattern that
-matches one main package alone is seen on the host and built here again; shell
-text with such a build stays here when it runs more than `go` and a few words
-that write nothing, as `mv` may take that program away, and a script file with
-one always does), `go run`,
-`go install`, `go generate`, `go mod`, `go get`, `go fix` without `-diff`,
-`go test` or `go vet` with an output flag, `gofmt -w`, `goimports -w`,
-`glint check --cpuprofile`, or a `tee` to a file; a non-go step also stays
-when a `worktree.link` path links out of the tree.
+redirects output to a file by `>`, `>>`, `>|`, `&>`, `&>>`, `<>` or `>& out`
+(not to a device as `/dev/null`, to a descriptor as `&2` or `&-`, or to a file
+in a variable, `> "$log"`); writes files where it runs: `go build` (unless
+`-o /dev/null`, or without `-o` on a pattern with `...`: Go drops the result,
+and the program of a pattern that matches one main package alone is seen on the
+host and built here again; shell text with such a build stays here when it runs
+more than `go` and a few words that write nothing, as `mv` may take that
+program away, and a script file with one always does), `go run`, `go install`,
+`go generate`, `go mod`, `go get`, `go fix` without `-diff`, `go test` or
+`go vet` with an output flag, `gofmt -w`, `goimports -w`,
+`glint check --cpuprofile`, or a `tee` to a file under the same rule; a non-go
+step also stays when a `worktree.link` path links out of the tree.
 
 graft parses the shell text of a step, the text of `sh -c` (and `bash`, `dash`,
-`zsh`, `ksh`) or `eval`, a here-document of a shell and the lines of a script in
-one way, and reads every script they start: by a shell with any of its options
-(`bash -O extglob --rcfile rc x.sh`), by its path, from `< x.sh`, by `source`,
-under `env`, `timeout`, `nice`, `xargs` and other wrappers, after `cd` or
-`env -C`, with the script's own arguments and the variables the text sets once
-put in. The arguments of any other program are no command: `grep -n bash x.sh`
-starts nothing. It skips comments, follows scripts up to eight levels and does
-not repeat cycles.
+`zsh`, `ksh`) or `eval`, a here-document of a shell and the lines of a script
+in one way, and reads every script they start: by a shell with any of its
+options (`bash -O extglob --rcfile rc x.sh`), by its path, from `< x.sh`, by
+`source`, under `env`, `timeout`, `nice`, `xargs` and other wrappers, after
+`cd` or `env -C`, with the script's own arguments and the variables the text
+sets once put in. The arguments of any other program are no command:
+`grep -n bash x.sh` starts nothing. A `>` in a word is no redirection: printed,
+compared or searched for (`echo "a -> b"`, `[[ a > b ]]`, `grep '<x>'`) it
+writes nothing; in a word another program, a variable or a pipe to either gets
+it counts, as that program may run the text or write by it
+(`awk '{print > "out"}'`), and so it does in text graft cannot parse and in
+other languages.
+
+A program in a variable, an array or a substitution may be a wrapper or nothing
+(`$SUDO ./x.sh`, `$(command -v nice) bash x.sh`, `"${cmd[@]}"`, make's `$(Q)`):
+graft reads as a command each value the text gives the name, with what `+=`
+adds and the items of a `for`, and the first word after it that is no option,
+number, assignment or another such program, when it is a shell, a program graft
+knows or a script file that exists. It skips comments, follows scripts up to
+eight levels and does not repeat cycles.
 
 For `make` graft reads `GNUmakefile`, `makefile` and `Makefile` or the file of
 `-f FILE` (not of `--file=FILE` or `-fFILE`) and the files these include by a
@@ -674,11 +686,15 @@ its name or text is in a variable the text does not set (`bash "$X"`,
 `sh -c "$X"`), it comes from a pipe, a device or another command's descriptor,
 which graft never opens, it follows a `cd` to a directory only the run knows,
 the shell has an option graft does not know, the text does not parse, or it is
-more than eight scripts deep. Let go unread are a file sourced by a name or in a
-directory only the run knows (`. "$LIB/x.sh"`), a program in a variable
-(`"$GO" test`) unless its name ends as a shell script's does, what a Makefile
-includes by a variable, the code of `-c` and `-e`, what the words of another
-language do not show, and a script that does not exist yet.
+more than eight scripts deep. Let go unread are a file sourced by a name or in
+a directory only the run knows (`. "$LIB/x.sh"`), a program in a variable
+(`"$GO" test`) unless its name ends as a shell script's does or a script
+follows it as above, what a launcher graft does not know by name starts
+(`xvfb-run`, `chronic`, `hyperfine`, `parallel`, `gosu`), a command made by
+`set --` (`set -- bash x.sh; "$@"`), `read`, `mapfile` or `printf -v`, an
+alias, what a Makefile includes by a variable, the code of `-c` and `-e`, what
+the words of another language do not show, and a script that does not exist
+yet.
 
 With `remote_heavy.git: false` (the default), graft treats references to
 `git` and `.git` in the text it reads as a reason to run here. A host

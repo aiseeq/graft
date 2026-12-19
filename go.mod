@@ -13,6 +13,7 @@ require (
 	github.com/aiseeq/akit v1.107.0
 	github.com/jackc/pgx/v5 v5.13.0
 	golang.org/x/mod v0.44.0
+	mvdan.cc/sh/v3 v3.15.0
 )
 
 require (
@@ -21,5 +22,4 @@ require (
 	github.com/jackc/puddle/v2 v2.2.4 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
-	mvdan.cc/sh/v3 v3.15.0 // indirect
 )
