@@ -139,9 +139,10 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	}
 	elapsed := now.At - last.At
 	m.decision.SinceLastS = new(elapsed.Seconds())
-	if elapsed < m.l.Interval && !lastEnded(path, last.Admitted) {
+	m.lastEnded = lastEnded(path, last.Admitted)
+	if elapsed < m.l.Interval && !m.lastEnded {
 		if b.why == "" {
-			b = busyness{why: WhySettle, text: fmt.Sprintf("less than %s since the last admission", m.l.Interval)}
+			b = busyness{why: WhySettle, text: fmt.Sprintf("less than %s since the last admission", m.l.Interval), last: last.Admitted}
 		}
 		if b.why == WhySettle || b.why == WhyLoad {
 			b.retryAt = m.now().Add(m.l.Interval - elapsed)
@@ -164,8 +165,87 @@ func lastEnded(path, marker string) bool {
 	return err == nil && !alive
 }
 
-// Live markers serve diagnostics (running reruns and priority names) only.
+// loadAvgPeriod is the time LA1 averages the load over.
+const loadAvgPeriod = time.Minute
+
+// shortWindow is the runnable window that will do while LA1 vouches for the
+// rest, and shortMargin the share of the limit both must stay under then.
+const (
+	shortWindow = time.Second
+	shortMargin = 0.75
+)
+
+// shortWindowGrounds says why a head whose window is not full may go by
+// shortWindow, "" when it may not. The full window shows bursts and the load
+// of tasks just started. LA1 has seen the bursts of the last minute, so the
+// short one will do when LA1 and the runnable mean are well below the limit
+// and no task admitted within that minute still runs. One admitted this way
+// is such a task itself: the next head fills the window, unless it ended.
+// Anything unknown keeps the full window.
+func (m *machine) shortWindowGrounds(path string) (string, error) {
+	limit := m.runnableLimit
+	if la1, _ := la1Limit(m.limits, m.lastView.Load); la1 > 0 {
+		limit = min(limit, la1)
+	}
+	below := shortMargin * limit
+	since := m.decision.SinceLastS
+	if !m.avg1Known || m.avg1 >= below || m.runnable >= below || since == nil ||
+		*since < loadAvgPeriod.Seconds() && !m.lastEnded {
+		return "", nil
+	}
+	if shown, err := m.runningShown(path); err != nil || !shown {
+		return "", err
+	}
+	return fmt.Sprintf("%s of %s: runnable %g and load average 1m %.2f are below %g (%g of the limit %g), no task admitted in the last %s still runs",
+		shortWindow, m.l.Settle, m.runnable, m.avg1, below, shortMargin, limit, loadAvgPeriod), nil
+}
+
+// checkWindow holds the queue head until the runnable window is full, or
+// until shortWindow is when that will do.
+func (m *machine) checkWindow(path string) busyness {
+	if m.seat == nil || !m.runnableKnown || m.window.remaining(m.l.Settle) <= 0 {
+		return busyness{}
+	}
+	length := m.l.Settle
+	grounds, err := m.shortWindowGrounds(path)
+	if err != nil {
+		fmt.Fprintf(m.log, "graft: %s: running tasks not read, filling the whole runnable window: %v\n", m.name, err)
+	}
+	if grounds != "" {
+		length = min(length, shortWindow)
+	}
+	if remaining := m.window.remaining(length); remaining > 0 {
+		return busyness{why: WhySettle, text: fmt.Sprintf("collecting %s of runnable measurements", length), retryAt: m.now().Add(remaining)}
+	}
+	m.decision.ShortWindow = grounds
+	return busyness{}
+}
+
+// runningShown reports whether every admitted task that still runs was
+// admitted at least loadAvgPeriod ago. A marker without a boot time (an older
+// graft's) or a damaged one may be a fresh one.
+func (m *machine) runningShown(path string) (bool, error) {
+	now, err := m.bootNow()
+	if err != nil {
+		return false, err
+	}
+	files, err := lock.LiveDataRaw(filepath.Dir(path), admittedPattern(path))
+	if err != nil {
+		return false, err
+	}
+	for _, file := range files {
+		var a liveAdmission
+		if json.Unmarshal(file.Data, &a) != nil || a.BootID != now.BootID || now.At-a.At < loadAvgPeriod {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// Live markers name the running reruns and priority admissions, and say by
+// their boot time how long the admitted tasks still running have run.
 type liveAdmission struct {
+	bootStamp
 	Admitted    time.Time `json:"admitted"`
 	Task        string    `json:"task"`
 	Priority    bool      `json:"priority,omitempty"`
@@ -177,7 +257,11 @@ type liveAdmission struct {
 func admittedPattern(path string) string { return filepath.Base(path) + ".*.admitted" }
 
 func (m *machine) publishAdmission(path string, at time.Time) (func() error, error) {
-	a := liveAdmission{Admitted: at, Task: m.name, Priority: m.admissionPriority, Rerun: m.rerun, PastLoad: m.pastLoad}
+	stamp, err := m.bootNow()
+	if err != nil {
+		return nil, err
+	}
+	a := liveAdmission{bootStamp: stamp, Admitted: at, Task: m.name, Priority: m.admissionPriority, Rerun: m.rerun, PastLoad: m.pastLoad}
 	data, err := json.Marshal(a)
 	if err != nil {
 		return nil, fmt.Errorf("encoding the live admission: %w", err)
@@ -186,7 +270,7 @@ func (m *machine) publishAdmission(path string, at time.Time) (func() error, err
 	if err != nil {
 		return nil, err
 	}
-	stamp, err := m.bootNow()
+	stamp, err = m.bootNow()
 	if err == nil {
 		err = writeLast(path, lastAdmission{bootStamp: stamp, Admitted: filepath.Base(marker)})
 	}

@@ -51,6 +51,7 @@ type admissionRecord struct {
 	IOFull       *float64           `json:"io_full,omitempty"`
 	Limit        *float64           `json:"limit,omitempty"`
 	SinceLastS   *float64           `json:"since_last_s,omitempty"`
+	ShortWindow  string             `json:"short_window,omitempty"`
 	GraftCPUS    *float64           `json:"graft_cpu_s,omitempty"`
 	GraftCPUSet  string             `json:"graft_cpu_set,omitempty"`
 }
@@ -64,6 +65,8 @@ type waitReasonIdentity struct {
 
 type admissionDecision struct {
 	LA1, Runnable, Limit, SinceLastS *float64
+	// ShortWindow is why a window that was not full was enough.
+	ShortWindow string
 }
 
 var admissionWriteWarning atomic.Bool
@@ -95,7 +98,7 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 	rec := admissionRecord{Placement: m.placement, Time: now, PID: os.Getpid(), Run: os.Getenv(stats.EnvRun), Kind: m.kind,
 		WaitedS: max(0, now.Sub(m.admissionStart).Seconds()), Priority: priority, Rerun: m.rerun,
 		LA1: m.decision.LA1, Runnable: m.decision.Runnable, Limit: m.decision.Limit,
-		SinceLastS: m.decision.SinceLastS}
+		SinceLastS: m.decision.SinceLastS, ShortWindow: m.decision.ShortWindow}
 	if cpu, ok, err := admissionGraftCPU.Sample(); err != nil {
 		if admissionGraftCPUWarning.CompareAndSwap(false, true) {
 			fmt.Fprintf(os.Stderr, "graft: admission CPU sample unavailable: %v\n", err)
