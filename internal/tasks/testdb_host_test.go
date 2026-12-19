@@ -90,7 +90,7 @@ var errBroughtUpHere = errors.New("the test database was brought up here")
 // command printed, and sees the DSN of that port; nothing is brought up here.
 // A socket database asks the host for a free port instead of naming one.
 func TestTestDBTaskGoesToHost(t *testing.T) {
-	for _, name := range []string{"task", "exec", "socket"} {
+	for _, name := range []string{"task", "exec", "socket", "remote: true"} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)
 			server := testDBHost(t, p, "[sh, '"+p.run+"', --tree, '{root}', --]", hostUp)
@@ -98,6 +98,9 @@ func TestTestDBTaskGoesToHost(t *testing.T) {
 			cfg, port := testDBConfig(), 5432
 			if name == "socket" {
 				cfg.TestDB.Socket, cfg.TestDB.SocketDir, cfg.TestDB.Port, port = true, "/c/s", 0, 0
+			}
+			if name == "remote: true" {
+				cfg.TestDB.Remote = new(true)
 			}
 			r := p.runner(cfg, &stdout, &stderr)
 			r.TestDB = func(context.Context) (TestDB, error) { return TestDB{}, errBroughtUpHere }
