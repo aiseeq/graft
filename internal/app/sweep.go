@@ -144,6 +144,9 @@ func (a *App) DailySweep(ctx context.Context) {
 		return
 	}
 	repo, cfg, err := a.open()
+	if errors.Is(err, gitx.ErrNotRepo) {
+		return
+	}
 	if err != nil {
 		a.warn("sweep: %v", err)
 		return
