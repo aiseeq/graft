@@ -492,8 +492,8 @@ defaults, which can limit them to one thread. A light step with `{threads}`
 gets `GOMAXPROCS` only when the environment leaves it unset.
 
 On Linux, when akit's `busy --half` mode is active, a newly started local heavy scope
-gets a CPU quota of half the machine's threads. Child commands get
-`GOMAXPROCS` set to that half, rounded up to an integer, when the caller did
+gets a CPU quota of half the `runnable` limit of akit's `pressure.yaml`, or half
+the machine's threads without one. Child commands get `GOMAXPROCS` set to that half, rounded up to an integer, when the caller did
 not set it. The mode does not change tasks already running when enabled, and
 does not affect a `remote_heavy` host; off Linux it sets neither.
 

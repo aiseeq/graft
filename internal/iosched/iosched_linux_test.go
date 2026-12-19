@@ -22,13 +22,44 @@ func TestHalfMode(t *testing.T) {
 	halfPath = func() (string, error) { return "half-state", nil }
 	halfRead = func(string) (time.Time, error) { return until, nil }
 	halfNow = func() time.Time { return until.Add(-time.Minute) }
-	halfThreads = func() (int, error) { return 7, nil }
-	quota, procs, gotUntil, err := HalfMode()
-	if err != nil || quota != 3_500_000 || procs != 4 || !gotUntil.Equal(until) {
-		t.Fatalf("HalfMode = %d, %d, %s, %v; want 3500000, 4, %s", quota, procs, gotUntil, err, until)
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	limits := filepath.Join(config, "akit", "pressure.yaml")
+	if err := os.MkdirAll(filepath.Dir(limits), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, limits string
+		threads      int
+		quota        int64
+		procs        int
+	}{
+		{"no limits file", "", 7, 3_500_000, 4},
+		{"no runnable key", "max_io_full: 20\n", 22, 11_000_000, 11},
+		{"half the user's limit, not half the threads", "runnable: 12\n", 22, 6_000_000, 6},
+		{"a fraction of the user's limit", "runnable: 5\n", 22, 2_500_000, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.limits != "" {
+				if err := os.WriteFile(limits, []byte(tc.limits), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			halfThreads = func() (int, error) { return tc.threads, nil }
+			quota, procs, gotUntil, err := HalfMode()
+			if err != nil || quota != tc.quota || procs != tc.procs || !gotUntil.Equal(until) {
+				t.Fatalf("HalfMode = %d, %d, %s, %v; want %d, %d, %s", quota, procs, gotUntil, err, tc.quota, tc.procs, until)
+			}
+		})
+	}
+	if err := os.WriteFile(limits, []byte("runnable: many\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if quota, procs, _, err := HalfMode(); err == nil || quota != 0 || procs != 0 {
+		t.Errorf("HalfMode with unreadable limits = %d, %d, %v; want an error and no ceiling", quota, procs, err)
 	}
 	halfNow = func() time.Time { return until }
-	if quota, procs, gotUntil, err = HalfMode(); err != nil || quota != 0 || procs != 0 || !gotUntil.IsZero() {
+	if quota, procs, gotUntil, err := HalfMode(); err != nil || quota != 0 || procs != 0 || !gotUntil.IsZero() {
 		t.Errorf("expired HalfMode = %d, %d, %s, %v; want no mode", quota, procs, gotUntil, err)
 	}
 }
