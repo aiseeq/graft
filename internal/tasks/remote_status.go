@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -15,11 +16,20 @@ import (
 
 type remoteWorkerStatus = stats.WorkerStatus
 
+// refusalReason is the status's reason with the worker's text after it. The
+// reasons of the queue are compared as they are and get no text.
 func refusalReason(s remoteWorkerStatus) string {
-	if s.Reason == "" {
-		return "worker refused without a reason"
+	reason := s.Reason
+	switch reason {
+	case "queue_timeout", "cancelled", "control":
+		return reason
+	case "":
+		reason = "worker refused without a reason"
 	}
-	return s.Reason
+	if text := strings.Join(strings.Fields(s.Error), " "); text != "" {
+		reason += " (" + text + ")"
+	}
+	return reason
 }
 
 type remoteWorkerStatusResult struct {
