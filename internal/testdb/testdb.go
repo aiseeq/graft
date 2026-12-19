@@ -144,12 +144,21 @@ func (d *DB) PublishedPort(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	if s.Port == 0 && d.Cfg.FreePort {
-		return 0, fmt.Errorf("%s publishes no port on 127.0.0.1, as a container made for a socket; remove it with docker rm -f, the next run makes it anew", d.Cfg.Container)
+		return 0, fmt.Errorf("%s publishes no port on 127.0.0.1; %s", d.Cfg.Container, d.applyConfig())
 	}
 	if s.Port == 0 {
-		return 0, fmt.Errorf("%s publishes no port on 127.0.0.1, test_db.port asks for %d; graft testdb recreate applies the config", d.Cfg.Container, d.Cfg.Port)
+		return 0, fmt.Errorf("%s publishes no port on 127.0.0.1, test_db.port asks for %d; %s", d.Cfg.Container, d.Cfg.Port, d.applyConfig())
 	}
 	return s.Port, nil
+}
+
+// applyConfig says how to make the container anew as the config asks: a
+// container on a free port is of no config graft testdb recreate would read.
+func (d *DB) applyConfig() string {
+	if d.Cfg.FreePort {
+		return "docker rm -f -v " + d.Cfg.Container + " on this machine removes it, the next run makes it anew"
+	}
+	return "graft testdb recreate applies the config"
 }
 
 // socketMount is where the container sees the socket directory of a socket
@@ -294,8 +303,7 @@ func (d *DB) UpServer(ctx context.Context) error {
 		}
 	}
 	if drift := d.Drift(s); drift != "" {
-		fmt.Fprintf(d.Log, "graft: warning: %s was created with other %s; graft testdb recreate applies the config\n",
-			d.Cfg.Container, drift)
+		fmt.Fprintf(d.Log, "graft: warning: %s was created with other %s; %s\n", d.Cfg.Container, drift, d.applyConfig())
 	}
 	// A server that answered without docker is ready: serverState asked.
 	if s.Refused == nil {

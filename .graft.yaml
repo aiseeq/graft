@@ -89,6 +89,9 @@ tasks:
     desc: all tests, the PostgreSQL and docker ones included
     usage: <go test flags>
     test_db: true
+    # The database tasks stay here: their tests check the socket, create docker
+    # containers and run psql, a sandbox on the remote_heavy host has none.
+    remote: false
     heavy: true
     tests: go
     env: {GRAFT_TEST_DOCKER: '1'}
@@ -99,6 +102,7 @@ tasks:
   test-race:
     desc: all tests with the race detector
     test_db: true
+    remote: false
     heavy: true
     tests: go
     env: {GRAFT_TEST_DOCKER: '1'}
@@ -133,6 +137,7 @@ tasks:
   test-gate-db:
     desc: the gate's tests on the test database, the packages that read GRAFT_TEST_PG_DSN
     test_db: true
+    remote: false
     heavy: true
     tests: go
     run: ['go test -json -p {threads} -short -timeout 0 ./internal/flags/ ./internal/testdb/ ./testdb/']

@@ -122,13 +122,17 @@ func TestTestDBTaskGoesToHost(t *testing.T) {
 			if args != "hostA graft testdb server" {
 				t.Errorf("remote_heavy.test_db got %q, want its own arguments only", args)
 			}
+			container := "projecta-test"
+			if name == "socket" {
+				container += "-port"
+			}
 			var got struct {
 				Image, Container, Database, User, Password string
 				Port                                       int
 				FreePort                                   bool `json:"free_port"`
 				Settings                                   []string
 			}
-			if err := json.Unmarshal([]byte(input), &got); err != nil || got.Image != "postgres:16-alpine" || got.Container != "projecta-test" ||
+			if err := json.Unmarshal([]byte(input), &got); err != nil || got.Image != "postgres:16-alpine" || got.Container != container ||
 				got.Port != port || got.FreePort != (name == "socket") || got.Database != "projecta_test" || got.User != "projecta" || got.Password != testDBPassword ||
 				len(got.Settings) != 1 || got.Settings[0] != "fsync=off" {
 				t.Errorf("remote_heavy.test_db stdin %q (%v), want the server part of test_db", input, err)
