@@ -195,7 +195,22 @@ Heads share observations in `load.lock.runnable` in the user cache. The
 next head can use a full window immediately, including after a cancellation.
 If the window is incomplete it waits for the remaining coverage. With no
 observations, or a gap of more than 1.5 seconds between samples, it collects
-a fresh window before admission. One second of samples is enough when the
+a fresh window before admission, unless one of two other measurements covers
+it.
+
+The first is the kernel's own count. Each sample, and each admission, keeps
+the run and wait time of `/proc/schedstat` (format `version 17`) in the same
+file; its growth over a gap is the load of that gap, also while no graft
+sampled. A mean over the gap would hide a load that came at its end, so all
+the work counted is taken to have come within the last `load.settle`. While
+even that is below the `runnable` limit, and the current samples and LA1 are
+too, the head is admitted once `load.settle` has passed since the last sample
+before the gap. The count must not begin before the last admission. Without
+the file, in another format, after a change of the CPU set, a counter that
+went back or a reboot, it is not used. Where the kernel counts more than
+`procs_running` shows, the head just samples as usual.
+
+The second: one second of samples is enough when the
 load of the last minute is known to be low: LA1 and the mean of those samples
 are both below 0.75 of the limit (the lower of the `runnable` limit in force,
 halved in half mode, and the LA1 limit), and no heavy task admitted within
@@ -262,14 +277,15 @@ once the task has ended, but no sooner than `swap_window` of `pressure.yaml`
 after its last reading, as swapping and IO pressure are measured between the
 two. A timestamp without a marker (an older graft, or one the head
 replaced) keeps the whole interval. With the defaults and a steady queue
-below the limits, the first task on an idle machine starts after one second
-of sampling (or 10 when the full `load.settle` window is needed). While it
+below the limits, the first task on an idle machine starts at once or after one
+second of sampling (10 when the full `load.settle` window is needed). While it
 and the next ones still run, the second starts at 10 seconds, with the
 window full, and the next at 15 and 20 seconds: up to 12 tasks per minute.
 Tasks shorter than the interval do not cap the queue this way.
 The runnable window carries over to the next head only while sampling
 goes on, with no gap over 1.5 seconds: a head that finds the queue idle
-longer collects it again, in full or, as above, for one second. To keep the
+longer collects it again, unless the kernel's count or one second of samples
+will do, as above. To keep the
 previous spacing, set `load.interval` to the same duration as `load.settle`. A task that starts using CPU late
 can still push the machine over the threshold. The queue delays subsequent
 starts when the readings show the overload. Task CPU history and `--cores`

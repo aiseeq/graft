@@ -139,6 +139,7 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	}
 	elapsed := now.At - last.At
 	m.decision.SinceLastS = new(elapsed.Seconds())
+	m.lastAdmittedAt = last.At
 	m.lastEnded = lastEnded(path, last.Admitted)
 	if elapsed < m.l.Interval && !m.lastEnded {
 		if b.why == "" {
@@ -201,9 +202,14 @@ func (m *machine) shortWindowGrounds(path string) (string, error) {
 }
 
 // checkWindow holds the queue head until the runnable window is full, or
-// until shortWindow is when that will do.
+// until the kernel counters or shortWindow will do instead.
 func (m *machine) checkWindow(path string) busyness {
 	if m.seat == nil || !m.runnableKnown || m.window.remaining(m.l.Settle) <= 0 {
+		return busyness{}
+	}
+	counted, wait := m.counterGrounds()
+	if counted != "" && wait == 0 {
+		m.decision.ShortWindow = counted
 		return busyness{}
 	}
 	length := m.l.Settle
@@ -214,11 +220,15 @@ func (m *machine) checkWindow(path string) busyness {
 	if grounds != "" {
 		length = min(length, shortWindow)
 	}
-	if remaining := m.window.remaining(length); remaining > 0 {
-		return busyness{why: WhySettle, text: fmt.Sprintf("collecting %s of runnable measurements", length), retryAt: m.now().Add(remaining)}
+	remaining := m.window.remaining(length)
+	if remaining <= 0 {
+		m.decision.ShortWindow = grounds
+		return busyness{}
 	}
-	m.decision.ShortWindow = grounds
-	return busyness{}
+	if counted != "" {
+		remaining = min(remaining, wait)
+	}
+	return busyness{why: WhySettle, text: fmt.Sprintf("collecting %s of runnable measurements", length), retryAt: m.now().Add(remaining)}
 }
 
 // runningShown reports whether every admitted task that still runs was

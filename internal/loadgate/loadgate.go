@@ -724,6 +724,7 @@ func admitQueued(ctx context.Context, m *machine, p *Priority, s *seat, behind s
 	if err != nil {
 		return Admission{}, nil, err
 	}
+	m.countFromAdmission(ctx, s.loadPath)
 	loadLockBeforeRelease()
 	return adm, release, nil
 }
@@ -1468,6 +1469,11 @@ type machine struct {
 	// lastEnded says that the task of the last admission has ended, when
 	// decision.SinceLastS is known.
 	lastEnded bool
+	// lastAdmittedAt is the boot time of the last admission, when
+	// decision.SinceLastS is known.
+	lastAdmittedAt time.Duration
+	// counterTold keeps the note of kernel counters not read to once.
+	counterTold bool
 	// avg1 is the last 1-minute load average, when avg1Known.
 	avg1      float64
 	avg1Known bool

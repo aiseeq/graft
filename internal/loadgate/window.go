@@ -24,6 +24,9 @@ type runnableWindow struct {
 	BootID         string
 	Since, Updated time.Duration
 	Samples        []runnableSample
+	// Counter is the kernel's count at the last sample, Base the one at the
+	// last sample before the gap that Since follows.
+	Counter, Base *cpuCounter `json:",omitempty"`
 }
 
 // Allow scheduling jitter, but a missed second breaks coverage. After a
@@ -35,7 +38,11 @@ func (w runnableWindow) current(now bootStamp) bool {
 
 func (w *runnableWindow) add(now bootStamp, count int, length time.Duration) {
 	if !w.current(now) {
-		*w = runnableWindow{BootID: now.BootID, Since: now.At}
+		base := w.Counter
+		if w.BootID != now.BootID {
+			base = nil
+		}
+		*w = runnableWindow{BootID: now.BootID, Since: now.At, Base: base}
 	}
 	w.Updated = now.At
 	for len(w.Samples) > 0 && now.At-w.Samples[0].At >= length {
@@ -87,8 +94,8 @@ func readWindow(path string) (runnableWindow, error) {
 // capture runs between pressure checks too. A head that yields to a
 // priority ticket does not hold load.lock during those seconds. Serialize
 // just the sample update so that neither head can overwrite the other's data.
-func (m *machine) capture(ctx context.Context, initial bool) (err error) {
-	path := m.seat.loadPath + ".runnable"
+func (m *machine) capture(ctx context.Context, loadPath string, initial bool) (err error) {
+	path := loadPath + ".runnable"
 	guard := flock.New(path + ".lock")
 	if ok, err := guard.TryLockContext(ctx, 5*time.Millisecond); err != nil {
 		return fmt.Errorf("locking runnable window: %w", err)
@@ -115,9 +122,16 @@ func (m *machine) capture(ctx context.Context, initial bool) (err error) {
 	// A short window can expire inside the normal scheduling tolerance.
 	// Refill it when no observation from the last poll is still usable.
 	if initial && now.At-w.Updated >= m.l.Settle {
-		w = runnableWindow{}
+		w = runnableWindow{BootID: w.BootID, Counter: w.Counter}
 	}
 	w.add(now, n, m.l.Settle)
+	// Without the counters the head samples the whole window, as ever.
+	counter, err := m.readCounter(now)
+	if err != nil && !m.counterTold {
+		m.counterTold = true
+		fmt.Fprintf(m.log, "graft: %s: kernel counters not read, sampling the runnable window instead: %v\n", m.name, err)
+	}
+	w.Counter = counter
 	data, err := json.Marshal(w)
 	if err != nil {
 		return fmt.Errorf("encoding runnable window: %w", err)
@@ -146,7 +160,7 @@ func (m *machine) readRunnable() (int, bool, error) {
 }
 
 func (m *machine) sampleForAdmission(ctx context.Context) error {
-	if err := m.capture(ctx, true); err != nil {
+	if err := m.capture(ctx, m.seat.loadPath, true); err != nil {
 		return err
 	}
 	// Subsecond windows fit in an initial measurement. Longer windows
@@ -156,7 +170,7 @@ func (m *machine) sampleForAdmission(ctx context.Context) error {
 			if err := m.sampleSleep(ctx, delay); err != nil {
 				return err
 			}
-			if err := m.capture(ctx, false); err != nil {
+			if err := m.capture(ctx, m.seat.loadPath, false); err != nil {
 				return err
 			}
 		}
@@ -223,7 +237,7 @@ func (m *machine) pauseAndSample(ctx context.Context, d time.Duration) error {
 				return err
 			}
 		}
-		if err := m.capture(ctx, false); err != nil {
+		if err := m.capture(ctx, m.seat.loadPath, false); err != nil {
 			return err
 		}
 		d -= next
