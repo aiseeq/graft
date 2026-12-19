@@ -547,7 +547,7 @@ const (
 // all of it; the home directory is not sent even when it is a work tree.
 func (r *Runner) noTreeHere(t *config.Task, dir string) (string, error) {
 	if r.NoTree {
-		if root, ok := outsideGoModuleRoot(t, dir, stats.WorkerJob()); ok {
+		if root, ok := outsideGoModuleRoot(t, dir); ok {
 			r.Root = root
 			return "", nil
 		}
@@ -564,12 +564,12 @@ var (
 	outsideGoMaxEntries       = 20_000
 )
 
-// outsideGoModuleRoot permits only a self-contained Go module copied below
-// the worker's private TMPDIR to use remote_heavy when there is no Git tree.
-// It returns the canonical cwd, which is the only tree sent to the host.
-func outsideGoModuleRoot(t *config.Task, dir, job string) (string, bool) {
-	tmp, hasTmp := os.LookupEnv("TMPDIR")
-	if job == "" || !hasTmp || tmp == "" || t == nil || len(t.Run) != 1 {
+// outsideGoModuleRoot permits only a self-contained Go module, the user's own
+// and not the home directory or one above it, to use remote_heavy when there
+// is no Git tree. It returns the canonical cwd, which is the only tree sent to
+// the host.
+func outsideGoModuleRoot(t *config.Task, dir string) (string, bool) {
+	if t == nil || len(t.Run) != 1 {
 		return "", false
 	}
 	argv := t.Run[0].Argv
@@ -597,27 +597,7 @@ func outsideGoModuleRoot(t *config.Task, dir, job string) (string, bool) {
 		//nolint:error-masked-as-false-bool // A cwd that cannot be canonicalized is not eligible for host transfer.
 		return "", false
 	}
-	tmp, err = filepath.EvalSymlinks(tmp)
-	if err != nil {
-		//nolint:error-masked-as-false-bool // A TMPDIR that cannot be canonicalized is not eligible for host transfer.
-		return "", false
-	}
-	tmpInfo, err := os.Stat(tmp)
-	if err != nil {
-		//nolint:error-masked-as-false-bool // An unreadable TMPDIR cannot authorize sending a tree.
-		return "", false
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		//nolint:error-masked-as-false-bool // An unresolved HOME cannot authorize sending a tree.
-		return "", false
-	}
-	if !outsideGoPrivateTMP(tmp, tmpInfo, home) {
-		return "", false
-	}
-	rel, err := filepath.Rel(tmp, root)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		// masked-error-in-or-condition: safe — an invalid relative path fails the containment check closed.
+	if !outsideGoOwnDir(root) {
 		return "", false
 	}
 
@@ -654,23 +634,29 @@ func outsideGoModuleRoot(t *config.Task, dir, job string) (string, bool) {
 	return root, true
 }
 
-func outsideGoPrivateTMP(tmp string, info os.FileInfo, home string) bool {
-	if info == nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+// outsideGoOwnDir reports whether root belongs to the user and holds no home
+// directory: sending the home directory once copied 33 GB to the host.
+func outsideGoOwnDir(root string) bool {
+	info, err := os.Stat(root)
+	if err != nil {
+		//nolint:error-masked-as-false-bool // An unreadable directory cannot be sent.
 		return false
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || int(stat.Uid) != os.Getuid() {
 		return false
 	}
-	if home == "" {
-		return false
-	}
-	home, err := filepath.EvalSymlinks(home)
+	home, err := os.UserHomeDir()
 	if err != nil {
 		//nolint:error-masked-as-false-bool // An unresolved HOME cannot authorize sending a tree.
 		return false
 	}
-	return !outsideGoContains(tmp, home) && !outsideGoContains(home, tmp)
+	home, err = filepath.EvalSymlinks(home)
+	if err != nil {
+		//nolint:error-masked-as-false-bool // An unresolved HOME cannot authorize sending a tree.
+		return false
+	}
+	return !outsideGoContains(root, home)
 }
 
 func outsideGoContains(parent, child string) bool {
@@ -698,6 +684,10 @@ func outsideGoTreeSafe(root string) bool {
 		}
 		if filepath.Dir(rel) == "." && (entry.Name() == "out" || entry.Name() == "pc-out") {
 			return errors.New("outside Go tree contains an excluded root entry")
+		}
+		// No .gitignore keeps the keys of such a tree from the host.
+		if name := entry.Name(); name == ".env" || strings.HasPrefix(name, ".env.") {
+			return errors.New("outside Go tree contains an env file")
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return errors.New("outside Go tree contains a symlink")

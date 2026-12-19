@@ -509,33 +509,32 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 		name       string
 		command    []string
 		setup      func(*testing.T, string, string)
-		cwdIsTmp   bool
 		wantRemote bool
-		tmpMode    os.FileMode
 	}{
-		{name: "module under worker tmp", command: []string{"go", "test", "./..."}, wantRemote: true},
-		{name: "go vet module under worker tmp", command: []string{"go", "vet", "./..."}, wantRemote: true},
-		{name: "no worker job", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, _ string) { t.Setenv("WORKER_JOB", "") }},
-		{name: "no tmpdir", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, _ string) { t.Setenv("TMPDIR", "") }},
-		{name: "cwd is tmp", command: []string{"go", "test", "./..."}, cwdIsTmp: true},
-		{name: "cwd outside tmp including home", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { t.Setenv("HOME", cwd) }},
-		{name: "no go.mod", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { _ = os.Remove(filepath.Join(cwd, "go.mod")) }},
-		{name: "go.work above TMPDIR", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, tmp, _ string) {
-			work := filepath.Join(filepath.Dir(tmp), "go.work")
-			writeTestFile(t, work, "go 1.26\n")
-			t.Cleanup(func() { _ = os.Remove(work) })
-		}},
-		{name: "TMPDIR is HOME", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, tmp, _ string) {
-			info, err := os.Stat(tmp)
-			if err != nil {
+		{name: "module of a worker", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, _, _ string) { t.Setenv("WORKER_JOB", "worker-123") }},
+		{name: "module of a session inside home", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, parent, _ string) { t.Setenv("HOME", parent) }},
+		{name: "go vet module of a session", command: []string{"go", "vet", "./..."}, wantRemote: true},
+		{name: "cwd is home", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { t.Setenv("HOME", cwd) }},
+		{name: "cwd is home through a link", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, cwd string) {
+			link := filepath.Join(parent, "home-link")
+			if err := os.Symlink(cwd, link); err != nil {
 				t.Fatal(err)
 			}
-			if outsideGoPrivateTMP(tmp, info, filepath.Dir(tmp)) {
-				t.Error("private TMPDIR inside a HOME-like ancestor was accepted")
-			}
+			t.Setenv("HOME", link)
 		}},
-		{name: "TMPDIR mode 1777", command: []string{"go", "test", "./..."}, tmpMode: 0o1777},
-		{name: "TMPDIR mode 0755", command: []string{"go", "test", "./..."}, tmpMode: 0o755},
+		{name: "cwd holds home", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			home := filepath.Join(cwd, "users", "me")
+			if err := os.MkdirAll(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", home)
+		}},
+		{name: "env file in tree", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { writeTestFile(t, filepath.Join(cwd, "sub", ".env"), "A=1\n") }},
+		{name: "local env file in tree", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { writeTestFile(t, filepath.Join(cwd, ".env.local"), "A=1\n") }},
+		{name: "no go.mod", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { _ = os.Remove(filepath.Join(cwd, "go.mod")) }},
+		{name: "go.work above", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, _ string) {
+			writeTestFile(t, filepath.Join(parent, "go.work"), "go 1.26\n")
+		}},
 		{name: "symlink in tree", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
 			if err := os.Symlink("sample_test.go", filepath.Join(cwd, "linked_test.go")); err != nil {
 				t.Fatal(err)
@@ -580,39 +579,18 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 			resetStatsWorkerJobAfterTest(t)
 			p := newPCFirst(t)
 			t.Setenv(stats.EnvWorkerJob, "")
-			tmp := t.TempDir()
-			if err := os.Chmod(tmp, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			cwd := filepath.Join(tmp, "copy")
+			parent := t.TempDir()
+			cwd := filepath.Join(parent, "copy")
 			if err := os.MkdirAll(cwd, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "cwd outside tmp including home" {
-				cwd = filepath.Join(t.TempDir(), "copy")
-				if err := os.MkdirAll(cwd, 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.cwdIsTmp {
-				cwd = tmp
-			}
 			writeTestFile(t, filepath.Join(cwd, "go.mod"), "module sample\n\ngo 1.26\n")
 			writeTestFile(t, filepath.Join(cwd, "sample_test.go"), "package sample\nimport \"testing\"\nfunc TestSample(t *testing.T) {}\n")
-			t.Setenv("TMPDIR", tmp)
-			t.Setenv("WORKER_JOB", "worker-123")
+			t.Setenv("WORKER_JOB", "")
 			unsetTestEnv(t, "GOWORK")
 			unsetTestEnv(t, "GOFLAGS")
-			if tc.tmpMode != 0 {
-				if err := os.Chmod(tmp, tc.tmpMode); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.name == "TMPDIR is HOME" {
-				t.Setenv("TMPDIR", testHomeDir(t))
-			}
 			if tc.setup != nil {
-				tc.setup(t, tmp, cwd)
+				tc.setup(t, parent, cwd)
 			}
 			if err := stats.StartRun(); err != nil {
 				t.Fatal(err)
@@ -621,11 +599,6 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 			r := p.runner(&config.Config{}, &stdout, &stderr)
 			r.Root, r.NoTree = cwd, true
 			if tc.wantRemote {
-				tmpInfo, statErr := os.Stat(tmp)
-				home := testHomeDir(t)
-				if statErr != nil || !outsideGoPrivateTMP(tmp, tmpInfo, home) {
-					t.Fatalf("test TMPDIR does not meet private worker policy: info=%#v statErr=%v home=%q", tmpInfo, statErr, home)
-				}
 				if err := r.Exec(context.Background(), cwd, tc.command, true, false); err != nil {
 					t.Fatalf("exec: %v\n%s", err, stderr.String())
 				}
@@ -653,15 +626,6 @@ func resetStatsWorkerJobAfterTest(t *testing.T) {
 			t.Errorf("restore stats worker job: %v", err)
 		}
 	})
-}
-
-func testHomeDir(t *testing.T) string {
-	t.Helper()
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return home
 }
 
 func unsetTestEnv(t *testing.T, key string) {

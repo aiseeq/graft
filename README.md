@@ -610,7 +610,12 @@ go to the host unless one of their steps needs this machine, and a gate is
 split by step whether this machine is busy or not (see below). Only the
 top of a project's git work tree is sent: `graft exec --heavy` outside a
 git work tree stays here and says so, and so does any heavy task or
-gate step whose tree is the home directory. A step needs
+gate step whose tree is the home directory. The exception is a plain
+`go test` or `go vet` run outside git in the directory of a self-contained
+Go module of the user: that directory is sent. It stays here when it is or
+holds the home directory, has a `go.work` in it or above, a local `replace`,
+a `.env` or `.env.*` file, a symlink, `out` or `pc-out` at its top, more than
+20000 entries or 256 MiB, or when the command has `-C` or `-modfile`. A step needs
 this machine, and its task or exec stays here saying which step and why,
 when it is an install or service step; runs `docker`, `podman`,
 `docker-compose`, `nerdctl`, `systemctl`, `journalctl`, `sudo`, `graft` or `worker` (they place their
