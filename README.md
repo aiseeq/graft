@@ -195,7 +195,31 @@ Heads share observations in `load.lock.runnable` in the user cache. The
 next head can use a full window immediately, including after a cancellation.
 If the window is incomplete it waits for the remaining coverage. With no
 observations, or a gap of more than 1.5 seconds between samples, it collects
-a fresh window before admission. Each sampling interval carries equal
+a fresh window before admission, unless one of two other measurements covers
+it.
+
+The first is the kernel's own count. Each sample, and each admission, keeps
+the run and wait time of `/proc/schedstat` (format `version 17`) in the same
+file; its growth over a gap is the load of that gap, also while no graft
+sampled. A mean over the gap would hide a load that came at its end, so all
+the work counted is taken to have come within the last `load.settle`. While
+even that is below the `runnable` limit, and the current samples and LA1 are
+too, the head is admitted once `load.settle` has passed since the last sample
+before the gap. The count must not begin before the last admission. Without
+the file, in another format, after a change of the CPU set, a counter that
+went back, a reboot or a suspend, it is not used. Where the kernel counts more than
+`procs_running` shows, the head just samples as usual.
+
+The second: one second of samples is enough when the
+load of the last minute is known to be low: LA1 and the mean of those samples
+are both below 0.75 of the limit (the lower of the `runnable` limit in force,
+halved in half mode, and the LA1 limit), and no heavy task admitted within
+the last minute still runs, as LA1 may not show such a task yet. The task
+admitted this way is a fresh one itself, so while it runs the next head
+collects the full window: several tasks queued on an idle machine do not
+start together. An unknown LA1, no recorded last admission, or a live
+admission marker that cannot be read or has no boot time (written by an older
+graft) keeps the full window. Each sampling interval carries equal
 weight even if pressure checks run more often. Just before leaving the
 queue, the head checks the age of the last sample under the queue guard.
 If it is over 1.5 seconds old, the head keeps its tickets and checks all
@@ -247,16 +271,19 @@ that task (`load.lock.*.admitted`); the marker is gone once the task releases
 its admission or its process exits. Then the task has no load left to show,
 and the next head does not wait out the rest of the interval: it is admitted
 as soon as the runnable mean, LA1 and the other measures are below their
-limits. A timestamp without a marker (an older graft, or one the head
-replaced) keeps the whole interval. The first task needs a full
-`load.settle` window. With the defaults and a steady queue below the limits,
-the first task starts after 10 seconds of sampling and, while it and the
-next ones still run, the next two can start at 15 and 20 seconds: up to 12
-tasks per minute. Tasks shorter than the interval do not cap the queue this
-way. The runnable window carries over to the next head only while sampling
+limits. A head that already waits finds that out at its next reading, once
+the interval or `load.poll` has passed, whichever is sooner. A timestamp without a marker (an older graft, or one the head
+replaced) keeps the whole interval. With the defaults and a steady queue
+below the limits, the first task on an idle machine starts at once or after one
+second of sampling (10 when the full `load.settle` window is needed). While it
+and the next ones still run, the second starts at 10 seconds, with the
+window full, and the next at 15 and 20 seconds: up to 12 tasks per minute.
+Tasks shorter than the interval do not cap the queue this way.
+The runnable window carries over to the next head only while sampling
 goes on, with no gap over 1.5 seconds: a head that finds the queue idle
-longer collects a full `load.settle` window again. To keep the previous
-spacing, set `load.interval` to the same duration as `load.settle`. A task that starts using CPU late
+longer collects it again, unless the kernel's count or one second of samples
+will do, as above. To keep the
+previous spacing, set `load.interval` to the same duration as `load.settle`. A task that starts using CPU late
 can still push the machine over the threshold. The queue delays subsequent
 starts when the readings show the overload. Task CPU history and `--cores`
 have no effect on this decision. Older settings `mean_candidate`,
@@ -264,8 +291,9 @@ have no effect on this decision. Older settings `mean_candidate`,
 
 `admissions.jsonl` records the mean `runnable`, its effective `limit`, `la1`,
 `since_last_s` (seconds since the previous admission on this machine) and
-`waited_s` (including the FIFO wait). Unavailable readings and the interval
-before the first admission are omitted. When available, `graft_cpu_s` sums
+`waited_s` (including the FIFO wait). An admission without a full runnable
+window has `short_window`: the readings and the limit it went by.
+Unavailable readings and the interval before the first admission are omitted. When available, `graft_cpu_s` sums
 the CPU seconds of all `*-graft.slice` cgroups under `user@<uid>.service`.
 Compare two readings only when `graft_cpu_set` matches across both lines,
 since creating, removing or recreating a slice changes the set.
