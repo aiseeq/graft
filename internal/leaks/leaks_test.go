@@ -98,7 +98,7 @@ func TestScanLine(t *testing.T) {
 
 func TestDropCommon(t *testing.T) {
 	r := testRules(t)
-	r.DropCommon(&Corpus{words: []string{"quoteBook", "settleinvoice"}})
+	r.DropCommon(&Corpus{foldedData: foldedWords([]string{"quoteBook", "settleinvoice"})})
 	if _, ok := r.names["QuoteBook"]; ok || r.Names() != 2 {
 		t.Errorf("names after dropping the common ones in any case: %v", r.names)
 	}
@@ -356,13 +356,12 @@ func TestParseDiffMoves(t *testing.T) {
 	}
 }
 
-// has reports whether the corpus holds word exactly.
+// has reports whether the corpus holds word in any case.
 func has(c *Corpus, word string) bool {
 	if c.foldedData != nil {
 		return c.containsFolded(word)
 	}
-	_, ok := slices.BinarySearch(c.words, word)
-	return ok
+	return c.containsFolded(word)
 }
 
 // A repository's own variables and constants are its vocabulary, alone or in

@@ -45,36 +45,35 @@ func splitHoldTask(remote bool, step config.Step) *config.Task {
 	return &config.Task{Heavy: true, Remote: &remote, Run: []config.Step{step}}
 }
 
-// TestSplitGateFreesAdmissionDuringHostSteps: a split gate whose built-in
-// gofmt runs here first and whose next two heavy steps go to the host does
+// TestSplitGateFreesAdmissionDuringHostSteps: a split gate whose first
+// step runs here admitted and whose next two heavy steps go to the host does
 // not hold this machine's admission while they run there; a later local step
 // waits for this machine again.
 func TestSplitGateFreesAdmissionDuringHostSteps(t *testing.T) {
 	var out, log bytes.Buffer
 	cfg := &config.Config{
+		GoFmt: config.GoFmt{Enabled: new(false)},
 		GoVet: config.GoVet{Enabled: new(false)},
-		Gate:  []config.Step{{Task: "one"}, {Task: "two"}, {Task: "last"}},
+		Gate:  []config.Step{{Task: "first"}, {Task: "one"}, {Task: "two"}, {Task: "last"}},
 	}
 	r, p, admissions, held := splitHoldRunner(t, cfg, &out, &log)
 	cfg.Tasks = map[string]*config.Task{
-		"one":  splitHoldTask(true, heldProbe(held, "ONE")),
-		"two":  splitHoldTask(true, heldProbe(held, "TWO")),
-		"last": splitHoldTask(false, heldProbe(held, "LAST")),
+		"first": splitHoldTask(false, heldProbe(held, "FIRST")),
+		"one":   splitHoldTask(true, heldProbe(held, "ONE")),
+		"two":   splitHoldTask(true, heldProbe(held, "TWO")),
+		"last":  splitHoldTask(false, heldProbe(held, "LAST")),
 	}
 	if err := r.Gate(t.Context()); err != nil {
 		t.Fatalf("gate: %v\n%s", err, log.String())
 	}
-	if !strings.Contains(out.String(), "graft: gate 1/4: "+GoFmtSource) || !strings.Contains(log.String(), "graft: gate: heavy, admitted after") {
-		t.Fatalf("gofmt did not run here admitted first:\n%s", log.String())
+	if got := out.String(); !strings.Contains(got, "FIRST:HELD\n") || !strings.Contains(got, "ONE:FREE\n") || !strings.Contains(got, "TWO:FREE\n") || !strings.Contains(got, "LAST:HELD\n") {
+		t.Fatalf("host steps must run without this machine's admission, the local steps with it: output %q\n%s", got, log.String())
 	}
-	if got := out.String(); !strings.Contains(got, "ONE:FREE\n") || !strings.Contains(got, "TWO:FREE\n") || !strings.Contains(got, "LAST:HELD\n") {
-		t.Fatalf("host steps must run without this machine's admission, the last local step with it: output %q\n%s", got, log.String())
-	}
-	if sent := p.sent(t); !strings.Contains(sent, "echo ONE:") || !strings.Contains(sent, "echo TWO:") || strings.Contains(sent, "echo LAST:") {
-		t.Fatalf("want ONE and TWO on the host, LAST here; host got %q\n%s", sent, log.String())
+	if sent := p.sent(t); !strings.Contains(sent, "echo ONE:") || !strings.Contains(sent, "echo TWO:") || strings.Contains(sent, "echo FIRST:") || strings.Contains(sent, "echo LAST:") {
+		t.Fatalf("want ONE and TWO on the host, FIRST and LAST here; host got %q\n%s", sent, log.String())
 	}
 	if *admissions != 2 {
-		t.Fatalf("admissions here = %d, want 2: gofmt, then the local step after the host steps\n%s", *admissions, log.String())
+		t.Fatalf("admissions here = %d, want 2: the first step, then the local step after the host steps\n%s", *admissions, log.String())
 	}
 	if _, err := os.Stat(held); !os.IsNotExist(err) {
 		t.Fatalf("admission still held after the gate: %v", err)
@@ -111,35 +110,55 @@ func TestSplitGateLocalRunSharesAdmission(t *testing.T) {
 	}
 }
 
-// TestSplitGateLexSharesAdmissionOfLocalChecks: the built-in lex check runs
-// after the go vet sent to the host, under one admission here with gofmt.
-func TestSplitGateLexSharesAdmissionOfLocalChecks(t *testing.T) {
-	var out, log bytes.Buffer
-	cfg := &config.Config{Gate: []config.Step{{Task: "host"}}}
-	r, p, admissions, held := splitHoldRunner(t, cfg, &out, &log)
-	cfg.Tasks = map[string]*config.Task{"host": splitHoldTask(true, heldProbe(held, "HOST"))}
-	bin := t.TempDir()
-	lexRan := filepath.Join(bin, "ran")
-	script := "#!/bin/sh\nif [ -e '" + held + "' ]; then echo HELD; else echo FREE; fi >> '" + lexRan + "'\n"
-	if err := os.WriteFile(filepath.Join(bin, "lex"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	writeTestFile(t, filepath.Join(p.root, "built.md"), "<!-- lex: built from "+bin+"/manifest/built.yaml -->\ntext\n")
-	if err := r.Gate(t.Context()); err != nil {
-		t.Fatalf("gate: %v\n%s", err, log.String())
-	}
-	if got, err := os.ReadFile(lexRan); err != nil || string(got) != "HELD\n" {
-		t.Fatalf("lex ran %q, %v; want once under the admission here\n%s", got, err, log.String())
-	}
-	vet, lex, gofmt := strings.Index(out.String(), ": "+GoVetSource), strings.Index(out.String(), ": "+LexOutputsSource), strings.Index(out.String(), ": "+GoFmtSource)
-	if vet < 0 || lex < vet || gofmt < lex {
-		t.Fatalf("want go vet, lex, gofmt in this order: %q", out.String())
-	}
-	if sent := p.sent(t); !strings.Contains(sent, "vet") {
-		t.Fatalf("go vet did not go to the host: %q\n%s", sent, log.String())
-	}
-	if *admissions != 1 {
-		t.Fatalf("admissions here = %d, want 1 for lex and gofmt\n%s", *admissions, log.String())
+// TestSplitGateLightLocalChecksTakeNoAdmission: the built-in lex and gofmt
+// run after the go vet sent to the host, both light, so without an
+// admission here; lex over more codices than a light check takes waits for
+// one, which gofmt after it shares.
+func TestSplitGateLightLocalChecksTakeNoAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		codices    int
+		lex        string
+		admissions int
+	}{
+		{"light lex and gofmt", 1, "FREE\n", 0},
+		{"lex over its bound", lightLexCodices + 1, "HELD\n", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, log bytes.Buffer
+			cfg := &config.Config{Gate: []config.Step{{Task: "host"}}}
+			r, p, admissions, held := splitHoldRunner(t, cfg, &out, &log)
+			cfg.Tasks = map[string]*config.Task{"host": splitHoldTask(true, heldProbe(held, "HOST"))}
+			bin := t.TempDir()
+			lexRan := filepath.Join(bin, "ran")
+			script := "#!/bin/sh\nif [ -e '" + held + "' ]; then echo HELD; else echo FREE; fi >> '" + lexRan + "'\n"
+			if err := os.WriteFile(filepath.Join(bin, "lex"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			for i := range tc.codices {
+				codex := filepath.Join(bin, "codex"+string(rune('a'+i)))
+				if err := os.MkdirAll(filepath.Join(codex, "manifest"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				writeTestFile(t, filepath.Join(p.root, "built"+string(rune('a'+i))+".md"), "<!-- lex: built from "+codex+"/manifest/built.yaml -->\ntext\n")
+			}
+			if err := r.Gate(t.Context()); err != nil {
+				t.Fatalf("gate: %v\n%s", err, log.String())
+			}
+			if got, err := os.ReadFile(lexRan); err != nil || string(got) != strings.Repeat(tc.lex, tc.codices) {
+				t.Fatalf("lex ran %q, %v; want %q a codex\n%s", got, err, tc.lex, log.String())
+			}
+			vet, lex, gofmt := strings.Index(out.String(), ": "+GoVetSource), strings.Index(out.String(), ": "+LexOutputsSource), strings.Index(out.String(), ": "+GoFmtSource)
+			if vet < 0 || lex < vet || gofmt < lex {
+				t.Fatalf("want go vet, lex, gofmt in this order: %q", out.String())
+			}
+			if sent := p.sent(t); !strings.Contains(sent, "vet") {
+				t.Fatalf("go vet did not go to the host: %q\n%s", sent, log.String())
+			}
+			if *admissions != tc.admissions {
+				t.Fatalf("admissions here = %d, want %d\n%s", *admissions, tc.admissions, log.String())
+			}
+		})
 	}
 }

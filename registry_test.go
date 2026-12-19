@@ -366,3 +366,46 @@ func TestRegistryHeavyTasks(t *testing.T) {
 		t.Fatalf("heavy_tasks: %v, want [build]", doc.HeavyTasks)
 	}
 }
+
+// test_db_tasks names the tasks marked test_db with the variable of the
+// database address, the default one included; a project without them has an
+// empty object, not null.
+func TestRegistryTestDBTasks(t *testing.T) {
+	const tasks = "tasks:\n" +
+		"  store:\n    test_db: true\n    run: [true]\n" +
+		"  all:\n    deps: [store]\n    run: [true]\n"
+	const db = "test_db: {image: postgres:16-alpine, container: projecta-test, port: 5432, database: projecta_test, user: projecta, password: projecta"
+	for _, tc := range []struct{ name, config, want, variable string }{
+		{"named variable", db + ", dsn_var: PROJECTA_DSN}\n" + tasks, `{"store":"PROJECTA_DSN"}`, "PROJECTA_DSN"},
+		{"default variable", db + "}\n" + tasks, `{"store":"TEST_DB_DSN"}`, "TEST_DB_DSN"},
+		{"a database for exec only", db + ", dsn_var: PROJECTA_DSN}\ntasks:\n  lint:\n    run: [true]\n", `{}`, "PROJECTA_DSN"},
+		{"no database", "tasks:\n  lint:\n    run: [true]\n", `{}`, ""},
+		{"no tasks", db + "}\n", `{}`, "TEST_DB_DSN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tasksRepo(t, tc.config, nil)
+			out, code := f.exec(f.base, "", graftBin, "-C", f.work, "help", "--json")
+			if code != 0 {
+				t.Fatalf("help --json: exit %d: %s", code, out)
+			}
+			var doc struct {
+				Tasks       json.RawMessage `json:"tasks"`
+				TestDBTasks json.RawMessage `json:"test_db_tasks"`
+				TestDBVar   *string         `json:"test_db_var"`
+				TasksError  string          `json:"tasks_error"`
+			}
+			if err := json.Unmarshal([]byte(out), &doc); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(string(doc.Tasks), "[") {
+				t.Errorf("tasks = %s, want a list", doc.Tasks)
+			}
+			if string(doc.TestDBTasks) != tc.want || doc.TasksError != "" {
+				t.Errorf("test_db_tasks = %s, error %q, want %s", doc.TestDBTasks, doc.TasksError, tc.want)
+			}
+			if doc.TestDBVar == nil || *doc.TestDBVar != tc.variable {
+				t.Errorf("test_db_var in %s, want %q", out, tc.variable)
+			}
+		})
+	}
+}

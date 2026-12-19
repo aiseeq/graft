@@ -140,46 +140,40 @@ func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 }
 
 func (a *App) execProject(opts ExecOptions) (string, *config.Config, *gitx.Repo, error) {
-	root, cfg := a.Dir, &config.Config{}
+	if tree := HostTreeWithoutGit(a.Dir); tree != "" {
+		cfg, err := a.execConfig(tree, opts)
+		return tree, cfg, nil, err
+	}
 	repo, err := gitx.Open(a.Dir)
 	if errors.Is(err, gitx.ErrNotRepo) {
-		if tree := hostTreeRoot(a.Dir); tree != "" && opts.TestDB {
-			// A test_db step graft sent to remote_heavy's host: its tree
-			// may come without Git metadata, its root named.
-			cfg, err := projectConfig(tree)
-			if err != nil {
-				return "", nil, nil, err
-			}
-			if err := a.requireGraft(cfg); err != nil {
-				return "", nil, nil, err
-			}
-			return tree, cfg, nil, nil
-		}
-		return root, cfg, nil, nil
+		return a.Dir, &config.Config{}, nil, nil
 	}
 	if err != nil {
 		return "", nil, nil, err
 	}
-	root = repo.Root
+	cfg, err := a.execConfig(repo.Root, opts)
+	return repo.Root, cfg, repo, err
+}
+
+// execConfig is what an exec takes from the config of the project at root.
+func (a *App) execConfig(root string, opts ExecOptions) (*config.Config, error) {
 	if opts.Heavy || opts.TestDB {
-		cfg, err = projectConfig(root)
+		cfg, err := projectConfig(root)
 		if err != nil {
-			return "", nil, nil, err
+			return nil, err
 		}
-		if err := a.requireGraft(cfg); err != nil {
-			return "", nil, nil, err
-		}
-		return root, cfg, repo, nil
+		return cfg, a.requireGraft(cfg)
 	}
 	// A light command keeps no project setting but its limits, so its
 	// over-limit line and graft stats judge the run alike.
+	cfg := &config.Config{}
 	project, err := config.Load(root)
 	if err == nil {
 		cfg.Limits = project.Limits
 	} else if !errors.Is(err, config.ErrNotFound) {
 		fmt.Fprintf(a.Stderr, "graft: exec: %v; the run's limits are the user's\n", err)
 	}
-	return root, cfg, repo, nil
+	return cfg, nil
 }
 
 // hostTreeRoot is the work tree root a graft on remote_heavy's host was
@@ -195,6 +189,21 @@ func hostTreeRoot(dir string) string {
 		return ""
 	}
 	return root
+}
+
+// HostTreeWithoutGit is the root of the tree sent to remote_heavy's host for
+// a test_db step without its Git metadata, "" elsewhere. Graft does not ask
+// Git about such a tree: the host counts a refused call as the step using
+// Git and repeats the step with the metadata.
+func HostTreeWithoutGit(dir string) string {
+	tree := hostTreeRoot(dir)
+	if tree == "" {
+		return ""
+	}
+	if _, err := os.Lstat(filepath.Join(tree, ".git")); !errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	return tree
 }
 
 func (a *App) configureExecRunner(r *tasks.Runner, root string, cfg *config.Config, opts ExecOptions) error {

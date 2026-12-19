@@ -692,7 +692,9 @@ as a path component, and for steps previously remembered as needing Git on
 the host. Thus `digit`, `glint`, `gitleaks` and `.github` do not select it.
 Other steps keep using `run`. If a fresh step uses Git in a way the text scan
 did not find, graft retries that step once with `run_git` and remembers the
-result for all worktrees of the repository. A tree without a Git repository
+result for all worktrees of the repository. After one `go test` under
+`graft exec` used Git this way, every later `go test` under `graft exec` in
+that repository goes through `run_git`, whatever its flags and packages. A tree without a Git repository
 retries here with a message explaining that its tree has no Git repository;
 it never selects `run_git`. If that retry cannot reach the host, graft runs the
 step here. Steps that write in the tree or `.git` run here with
@@ -734,7 +736,8 @@ remote_heavy:
 ```
 
 With it, a task with `test_db: true` and `graft exec --heavy --test-db` go to
-the host like other heavy work. Before the first such step graft runs the
+the host like other heavy work, unless the project's `test_db` says `remote:
+false`. Before the first such step graft runs the
 command once, from the work tree root, and writes the server part of
 `test_db` (image, container, port or `free_port`, database, user, password,
 settings, tmpfs, ready_timeout) to its stdin as JSON, so the password stays out of
@@ -769,8 +772,8 @@ a change of `settings` or `tmpfs` remove it there (`docker rm -f -v
 not know `free_port` refuses the section, and the task stays here. A task that
 checks the socket itself, or runs docker, says `remote: false`.
 
-The task stays here, its database brought up here, and says why: without
-the key, with a `run` that names no `{root}`, and when the command fails, prints no port (`hostA did not bring the test
+The task stays here, its database brought up here, and says why: with
+`test_db.remote: false`, without the key, with a `run` that names no `{root}`, and when the command fails, prints no port (`hostA did not bring the test
 database up (<its last stderr line>)`) or does not finish in `ready_timeout`
 and 5 minutes, left for pulling the image: graft then stops it. A `run` that could not carry the
 step (`broken_exit`) runs the task here with the database here. A graft on
@@ -1007,9 +1010,9 @@ changed lines are still the same. Otherwise graft prints `graft: gate: <step>:
 staticcheck of <host> not used: <why>, running here`, runs the step here,
 admitted, and keeps the reason in `here` of its stats record. The gate's own
 process and shell steps (`gate:` of `.graft.yaml`) run here as under `when:
-busy` to check the local tree. The built-in gofmt and lex checks,
-install and service steps and bound steps run here admitted, as
-below. A gate's step that wrote files on the host runs again here at once
+busy` to check the local tree. The built-in gofmt and lex checks run here
+as below, light ones without an admission; install and service steps and
+bound steps run here admitted, as below. A gate's step that wrote files on the host runs again here at once
 (of `go vet` and `go fix -diff` sent as one command, as said above),
 and the gate's later steps still go; a step the host refused (`broken_exit`)
 runs here, and so does every later step of the gate.
@@ -1028,8 +1031,18 @@ host. Install, service and nested task steps stay here, but an install or
 service in a task does not hold its eligible Go checks here. A multi-step
 task's shell steps therefore remain together here, while a single shell step
 may run on the host. A one-step glint still needs its recorded host copy to
-match. Built-in `go vet` and `go fix -diff` can still go to the host. The gofmt check,
-installs, services and steps of tasks without `remote: true` run here
+match. Built-in `go vet` and `go fix -diff` can still go to the host. The
+built-in gofmt and lex checks run here; while what they read is small they
+are light and take no admission: gofmt over at most 20 MiB of the Go files
+it checks, none of them over 1 MiB (some 5 s of one thread, up to 15 s when
+it is all data literals), lex over at most 2 codices (0.2 to 2.2 s each). Each is sized again as it starts; `here` of its stats record
+says `gofmt is a light local gate check: <size> MiB of Go, …` or `lex is a
+light local gate check: <n> codex(es), …`. Over the bound, or when it cannot
+be sized, the check waits for this machine as below and its `here` is
+`gofmt is a local gate check` or `lex is a local gate check`. A gate whose
+steps here are only light checks says `the rest is built-in gofmt or lex
+within the bounds of a light check, not waiting for the machine`. Heavier
+checks, installs, services and steps of tasks without `remote: true` run here
 admitted: the first of a run of such steps in a row waits for this machine,
 the rest of the run, in the same task or the next, share its admission, so a
 busy machine does not queue each cheap step again. The gate gives that
@@ -1069,18 +1082,23 @@ queues as before, `graft: build: heavy, on this machine: <why>`:
   on a task that needs this machine's data; a graft on the remote host keeps
   nested heavy work there;
 - `remote: false` in the task: its steps write files needed here;
-- the task uses the test database and `remote_heavy` has no `test_db`
+- the task uses the test database and `test_db` says `remote: false`, or
+  `remote_heavy` has no `test_db`
   command (`the task uses the test database`), or has it but its `run` names
   no `{root}` or the command did not bring the server up, the reason says which (see
   `remote_heavy.test_db` below);
-- the task uses a jest or playwright report file, `.env`
-  keys (`dotenv`, `dotenv_sets`) or a `${KEY}` that is no variable of the
-  task, or names `GRAFT_COMMIT_MESSAGE_FILE` in a gate: none of these is on
-  the host;
+- the task uses a playwright report file (its tests need the stack of this
+  machine), `.env` keys (`dotenv`, `dotenv_sets`) or a `${KEY}` that is no
+  variable of the task, or names `GRAFT_COMMIT_MESSAGE_FILE` in a gate: none
+  of these is on the host. A `tests: jest` step does go: see below;
 - the task runs outside the work tree root (`dir`, `graft exec` in a
   subdirectory) and `run` names no `{root}`;
-- the task names `cache.files`: it reads files outside the tree or ignored
-  by git, and the host has none of them;
+- the task names a file outside the tree in `cache.files`, by its path or
+  through a link: the host has none of them. With files of the tree that git
+  ignores the task goes, and each step starts there only when the host has
+  every one of them with the same SHA-256, or none where there is none here.
+  Otherwise the step does not start there and runs here: `<file>
+  (cache.files) there is not the one here`. The next run tries the host again;
 - under `when: always`, a step that needs this machine (see above): `"<step>"
   runs docker: containers run on this machine`, `"<step>" names
   /var/tmp/x.sh, outside the work tree, which the host does not have`, and
@@ -1090,6 +1108,17 @@ queues as before, `graft: build: heavy, on this machine: <why>`:
   matching `glint check`: `only go test and go vet steps that write no file
   can use user remote_heavy`;
 - `up` failed or timed out; its first line of output is in the reason.
+
+A `tests: jest` step on the host writes its report to a file there, named in
+`GRAFT_TEST_REPORT`, and graft takes the file back through the step's stderr
+with the id of the run, its SHA-256 and the step's exit. The test
+files are named as a run here names them. The host's result, green or red,
+stands only with that report whole: when it is missing, cut short, of another
+run, lists no test file or one that is not here, or the exits differ, graft
+says `hostA exited 1 and its jest report is not used: <why>, running here` and
+runs the step here. Such a step is not remembered: the next run tries the host
+again. When the worker's status leaves the outcome unknown, or a project's
+`remote_heavy` has no `broken_exit`, the step fails instead of running twice.
 
 A `run` exit of `broken_exit`, and for a user-configured host an `up`
 failure too, means the transport path broke (a host queue that did not admit
@@ -1215,7 +1244,7 @@ when the task ends and is not carried to another deploy.
 | `graft gocache trim [--older 25h] [--apply] [--max-wait 2h] [--free-below SIZE]` | remove the Go build cache entries unused for longer than `--older`, optionally only when filesystem space is low (see [Go build cache](#go-build-cache)) |
 | `graft gomodcache trim --root DIR... [--older 14d] [--apply]` | remove old module cache versions unused by module files under the required roots (see [Go module cache](#go-module-cache)) |
 | `graft help` | the commands the project's `.graft.yaml` uses, its tasks (those with `desc`, with their arguments) and services |
-| `graft help --json` | the same for programs, as one JSON object: `tool`, `version`, `global_flags`, `global_value_flags`, `commands` (each with `path`, `flags`, `value_flags`, `desc`, `rest`), `tasks` (every task of the project, sorted), `heavy_tasks` (sorted: the tasks that take the heavy admission themselves, the machine's queue or the host of `remote_heavy`, when run as `graft <name>`, that is those marked `heavy: true`; one light by its history is listed too, graft itself lets it run without the queue; a light task with heavy deps or `task:` steps is not listed: run as `graft <name>` it is refused unless they hit the cache, so it runs as `graft <name> --heavy` or under `graft exec --heavy`) and `tasks_error` when the project's tasks could not be read (then `tasks` and `heavy_tasks` are empty). `graft gate` is no task and is not listed: when it has steps it takes the admission itself, whole or step by step, unless it is light by its history |
+| `graft help --json` | the same for programs, as one JSON object: `tool`, `version`, `global_flags`, `global_value_flags`, `commands` (each with `path`, `flags`, `value_flags`, `desc`, `rest`), `tasks` (every task of the project, sorted), `heavy_tasks` (sorted: the tasks that take the heavy admission themselves, the machine's queue or the host of `remote_heavy`, when run as `graft <name>`, that is those marked `heavy: true`; one light by its history is listed too, graft itself lets it run without the queue; a light task with heavy deps or `task:` steps is not listed: run as `graft <name>` it is refused unless they hit the cache, so it runs as `graft <name> --heavy` or under `graft exec --heavy`), `test_db_tasks` (an object: each task marked `test_db: true` and the variable it gets the test database address in, `test_db.dsn_var`), `test_db_var` (that variable whenever the project has `test_db`, for `graft exec --test-db` too; empty without) and `tasks_error` when the project's tasks could not be read (then `tasks`, `heavy_tasks`, `test_db_tasks` and `test_db_var` are empty). `graft gate` is no task and is not listed: when it has steps it takes the admission itself, whole or step by step, unless it is light by its history |
 | `graft help <command>`, `graft <command> -h` | one command's part of `graft help`, with details such as the exit codes of `exec`; a command with flags lists them after it |
 | `graft --version` | print graft's own version |
 
@@ -2231,7 +2260,8 @@ dotenv_sets:                   # key lists several tasks and services share
   such as configuration errors, fail the `.` package. Each step of a task
   configured with Jest or Playwright gets its own report path, task `env`
   included. A step that names the runner but writes no report gets a
-  warning.
+  warning. The report of a jest step that ran on the `remote_heavy` host
+  comes back from there (see `remote_heavy`).
 
   ```yaml
   jest-unit:
@@ -2879,8 +2909,9 @@ test_db:
   tmpfs: 2g                      # optional: keep the data in RAM (k, m or g; at least 64m)
   migrations: migrations          # optional: a source database per set of migration files
   migrate: [go, run, ./cmd/migrate, up]   # run after up with the DSN in dsn_var
-  dsn_var: TEST_DB_DSN           # default
+  dsn_var: TEST_DB_DSN           # default; letters, digits and underscores, no digit first
   ready_timeout: 60s             # default; readiness report interval, not a failure deadline
+  # remote: false                # every step with this database stays on this machine, graft exec --test-db too: migrate copies data only it has
 ```
 
 A task with `test_db: true` gets the DSN in `dsn_var`; when its steps go to

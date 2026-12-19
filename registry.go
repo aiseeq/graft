@@ -30,7 +30,13 @@ type registryDocument struct {
 	Commands         []registryCommand `json:"commands"`
 	Tasks            []string          `json:"tasks"`
 	HeavyTasks       []string          `json:"heavy_tasks"`
-	TasksError       string            `json:"tasks_error,omitempty"`
+	// TestDBTasks is the variable of the test database address by the task
+	// marked test_db that gets it.
+	TestDBTasks map[string]string `json:"test_db_tasks"`
+	// TestDBVar is that variable for the project, empty without test_db:
+	// exec --test-db gives it to a command with no task marked test_db too.
+	TestDBVar  string `json:"test_db_var"`
+	TasksError string `json:"tasks_error,omitempty"`
 }
 
 // flagRecorder stops a handler immediately before parsing, after it has
@@ -209,7 +215,7 @@ func helpJSON(a *app.App) error {
 	if err != nil {
 		return err
 	}
-	doc := registryDocument{Tool: "graft", Version: toolVersion(), GlobalFlags: []string{"-C", "--help", "-h", "--version", "-v"}, GlobalValueFlags: []string{"-C"}, Commands: entries, Tasks: []string{}, HeavyTasks: []string{}}
+	doc := registryDocument{Tool: "graft", Version: toolVersion(), GlobalFlags: []string{"-C", "--help", "-h", "--version", "-v"}, GlobalValueFlags: []string{"-C"}, Commands: entries, Tasks: []string{}, HeavyTasks: []string{}, TestDBTasks: map[string]string{}}
 	cfg, found, configErr := a.ProjectConfig()
 	switch {
 	case configErr != nil:
@@ -217,13 +223,19 @@ func helpJSON(a *app.App) error {
 	case !found:
 		doc.TasksError = "no project or .graft.yaml found"
 	default:
-		doc.Tasks = slices.Sorted(maps.Keys(cfg.Tasks))
+		doc.Tasks = append(doc.Tasks, slices.Sorted(maps.Keys(cfg.Tasks))...)
+		if cfg.TestDB != nil {
+			doc.TestDBVar = cfg.TestDB.DSNVar
+		}
 		// A task marked heavy takes the admission itself when run as graft
 		// <name>; one light by its history runs unqueued by graft's own
 		// verdict. A light task with a heavy graph is refused when run so.
 		for _, name := range doc.Tasks {
 			if cfg.Tasks[name].Heavy {
 				doc.HeavyTasks = append(doc.HeavyTasks, name)
+			}
+			if cfg.Tasks[name].TestDB {
+				doc.TestDBTasks[name] = cfg.TestDB.DSNVar
 			}
 		}
 	}

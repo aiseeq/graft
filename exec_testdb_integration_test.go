@@ -96,6 +96,74 @@ func TestExecTestDBGoesToHostWithTestDB(t *testing.T) {
 	}
 }
 
+// TestHostTestDBAsksNoGit: the graft that prepares the test database on the
+// host, in a tree sent without Git metadata, does not ask Git about it: the
+// host counts a refused call as the step using Git and the step runs twice.
+// A call of the step itself is still there to count, and a tree sent with
+// its metadata is asked for as anywhere.
+func TestHostTestDBAsksNoGit(t *testing.T) {
+	dir, bin := t.TempDir(), t.TempDir()
+	log := filepath.Join(t.TempDir(), "git.log")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(bin, "git"), "#!/bin/sh\necho \"$*\" >> '"+log+"'\nexec '"+realGit+"' \"$@\"\n")
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, ".graft.yaml"), "schema: 1\nversion: {mode: none}\n"+
+		"test_db: {image: postgres:16-alpine, container: projecta-test, port: 5432, database: projecta_test, user: projecta, password: projecta}\n")
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const dsn = "postgres://projecta:projecta@hostdb/projecta_test"
+	for _, tc := range []struct {
+		name, dir, step, want string
+		git                   bool // the tree came with its Git metadata
+	}{
+		{name: "the root", dir: dir, step: `echo "dsn=$TEST_DB_DSN"`},
+		{name: "a directory of the tree", dir: sub, step: `echo "dsn=$TEST_DB_DSN"`},
+		{name: "a step that asks Git", dir: dir, step: `git status --short 2>/dev/null; echo "dsn=$TEST_DB_DSN"`, want: "status --short"},
+		{name: "a light exec of graft in the step", dir: dir, step: "'" + graftBin + `' exec -- true && echo "dsn=$TEST_DB_DSN"`},
+		// Last: the repository stays in dir.
+		{name: "with Git metadata", dir: dir, step: `echo "dsn=$TEST_DB_DSN"`, git: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.git {
+				gittest.Run(t, dir, "init", "-q", "-b", "main")
+			}
+			writeFile(t, log, "")
+			cmd := exec.Command(graftBin, "exec", "--test-db", "--", "sh", "-c", tc.step)
+			cmd.Dir = tc.dir
+			cmd.Env = append(slices.Clone(testEnv), "GRAFT_HEAVY_ORIGIN=host", "GRAFT_TREE_ROOT="+dir, "TEST_DB_DSN="+dsn,
+				"GIT_CEILING_DIRECTORIES="+filepath.Dir(dir), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "dsn="+dsn+"\n") {
+				t.Fatalf("exec --test-db in a tree without Git: %v\n%s", err, out)
+			}
+			var asked []string
+			for line := range strings.Lines(readFile(t, log)) {
+				// The list of Git's variables is no question about the tree;
+				// the host does not count it.
+				if line = strings.TrimSpace(line); line != "rev-parse --local-env-vars" {
+					asked = append(asked, line)
+				}
+			}
+			if tc.git {
+				if len(asked) == 0 || !strings.Contains(asked[0], "--show-toplevel") {
+					t.Errorf("Git was asked %q in a tree with its metadata, want its root first\n%s", asked, out)
+				}
+				return
+			}
+			if got := strings.Join(asked, "\n"); got != tc.want {
+				t.Errorf("Git was asked %q, want %q\n%s", got, tc.want, out)
+			}
+		})
+	}
+}
+
 // TestTestDBServerOutsideTree: graft testdb server, which remote_heavy.test_db
 // runs on the host, needs no work tree: it brings up the server the JSON on
 // its stdin names, under the user's lock of the container, the password
@@ -249,5 +317,61 @@ func TestHostGraftSkipsDailyChecks(t *testing.T) {
 	}
 	if out := run("GRAFT_HEAVY_ORIGIN=host"); strings.Contains(out, "sweep") {
 		t.Errorf("a graft on the host ran the daily sweep:\n%s", out)
+	}
+}
+
+// A graft exec refused before its command started has no task record to take
+// the repository from: its line in the stats still names it.
+func TestRefusedExecRecordsItsRepository(t *testing.T) {
+	f, statsFile := statsRepo(t, "")
+	if out, code := f.graft("", "exec", "--heavy", "--test-db", "--", "true"); code == 0 || !strings.Contains(out, "no test_db section") {
+		t.Fatalf("exec --test-db without the section: exit %d\n%s", code, out)
+	}
+	lines := readStats(t, statsFile)
+	want := filepath.Join(f.work, ".git")
+	if len(lines) != 1 || lines[0].Kind != "command" || lines[0].Repo != want {
+		t.Errorf("stats = %+v, want one command line of %s", lines, want)
+	}
+}
+
+// TestHostTreeRefusalAsksNoGit: a graft on the host that refuses the tree's
+// config does not ask Git about the tree either, or the refusal would be
+// repeated with the metadata. Outside the host's step the variable of the
+// tree root alone changes nothing.
+func TestHostTreeRefusalAsksNoGit(t *testing.T) {
+	dir, bin := t.TempDir(), t.TempDir()
+	log := filepath.Join(t.TempDir(), "git.log")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(bin, "git"), "#!/bin/sh\necho \"$*\" >> '"+log+"'\nexec '"+realGit+"' \"$@\"\n")
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, ".graft.yaml"), "schema: 1\ngraft: \">=999.0.0\"\nversion: {mode: none}\n"+
+		"test_db: {image: postgres:16-alpine, container: projecta-test, port: 5432, database: projecta_test, user: projecta, password: projecta}\n")
+	for _, tc := range []struct {
+		name, origin, says string
+		flags              []string
+		asks               bool
+	}{
+		{"on the host", "host", "999.0.0", []string{"--test-db"}, false},
+		{"not on the host", "", "no test_db section", []string{"--heavy", "--test-db"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFile(t, log, "")
+			cmd := exec.Command(graftBin, slices.Concat([]string{"exec"}, tc.flags, []string{"--", "true"})...)
+			cmd.Dir = dir
+			cmd.Env = append(slices.Clone(testEnv), "GRAFT_HEAVY_ORIGIN="+tc.origin, "GRAFT_TREE_ROOT="+dir,
+				"GIT_CEILING_DIRECTORIES="+filepath.Dir(dir), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), tc.says) {
+				t.Fatalf("exec --test-db: %v, want a refusal with %q\n%s", err, tc.says, out)
+			}
+			if asked := strings.Contains(readFile(t, log), "--show-toplevel"); asked != tc.asks {
+				t.Errorf("Git was asked about the tree: %v, want %v: %s", asked, tc.asks, readFile(t, log))
+			}
+		})
 	}
 }
