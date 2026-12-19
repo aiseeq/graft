@@ -24,8 +24,7 @@ import (
 // distribution and of the modules in the module cache. A private project's
 // name that public code also uses is a common name, not a leak.
 type Corpus struct {
-	words      []string // sorted; populated for freshly scanned corpora
-	foldedData []byte   // sorted lowercase newline-delimited words
+	foldedData []byte // sorted lowercase newline-delimited words
 }
 
 // corpusMinLen bounds the words the index keeps, below any sensible
@@ -76,24 +75,26 @@ func LoadCorpus(cacheDir string, exclude []string, log io.Writer) (*Corpus, erro
 	if err != nil {
 		return nil, err
 	}
-	words, err := readLines(filepath.Join(cacheDir, corpusWordsFile))
+	old, err := readFileOrEmpty(filepath.Join(cacheDir, corpusWordsFile))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading the leak word index: %w", err)
 	}
-	for _, w := range words {
-		found[w] = true
+	oldFolded, err := readFileOrEmpty(filepath.Join(cacheDir, corpusFoldedFile))
+	if err != nil {
+		return nil, fmt.Errorf("reading the folded leak index: %w", err)
 	}
-	merged := slices.Sorted(maps.Keys(found))
+	wordData, foldedData, err := extendIndex(old, oldFolded, slices.Sorted(maps.Keys(found)))
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", filepath.Join(cacheDir, corpusWordsFile), err)
+	}
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return nil, fmt.Errorf("creating the leak index directory: %w", err)
 	}
 	// Words first: a crash between the writes leaves directories to read
 	// again, never directories counted without their words.
-	wordData := linesData(merged)
 	if err := atomicfile.Write(filepath.Join(cacheDir, corpusWordsFile), wordData, 0o644); err != nil {
 		return nil, fmt.Errorf("the leak index: %w", err)
 	}
-	foldedData := foldedWords(merged)
 	if err := writeFoldedWords(cacheDir, wordData, foldedData); err != nil {
 		return nil, err
 	}
@@ -103,7 +104,68 @@ func LoadCorpus(cacheDir string, exclude []string, log io.Writer) (*Corpus, erro
 	if err := writeLines(filepath.Join(cacheDir, corpusDirsFile), done); err != nil {
 		return nil, err
 	}
-	return &Corpus{words: merged, foldedData: foldedData}, nil
+	return &Corpus{foldedData: foldedData}, nil
+}
+
+// extendIndex adds the sorted words to the word index and to the folded index
+// derived from it. The indexes hold over a million words and a new module
+// brings a few thousand, so both are merged in one pass. An index out of
+// order, or a folded one not built from these words, is built anew.
+func extendIndex(wordData, foldedFile []byte, added []string) (words, folded []byte, err error) {
+	words, sorted := mergeLines(wordData, added)
+	if !sorted {
+		all, err := lines(wordData)
+		if err != nil {
+			return nil, nil, err
+		}
+		all = append(all, added...)
+		slices.Sort(all)
+		all = slices.Compact(all)
+		return linesData(all), foldedWords(all), nil
+	}
+	if body, ok := validFoldedIndex(foldedFile, sha256.Sum256(wordData)); ok {
+		if folded, sorted := mergeLines(body, foldedList(added)); sorted {
+			return words, folded, nil
+		}
+	}
+	all, err := lines(words)
+	if err != nil {
+		return nil, nil, err
+	}
+	return words, foldedWords(all), nil
+}
+
+// mergeLines merges sorted words without repeats into a newline-delimited
+// index; false says the index itself is not sorted or repeats a word.
+func mergeLines(index []byte, added []string) ([]byte, bool) {
+	size := len(index) + 1
+	for _, word := range added {
+		size += len(word) + 1
+	}
+	merged := make([]byte, 0, size)
+	var last []byte
+	for len(index) > 0 {
+		line, rest, _ := bytes.Cut(index, []byte("\n"))
+		index = rest
+		if len(line) == 0 {
+			continue
+		}
+		if last != nil && bytes.Compare(last, line) >= 0 {
+			return nil, false
+		}
+		last = line
+		for len(added) > 0 && added[0] <= string(line) {
+			if added[0] != string(line) {
+				merged = append(append(merged, added[0]...), '\n')
+			}
+			added = added[1:]
+		}
+		merged = append(append(merged, line...), '\n')
+	}
+	for _, word := range added {
+		merged = append(append(merged, word...), '\n')
+	}
+	return merged, true
 }
 
 // loadFoldedWords reads the derived case-insensitive index. Its header binds
@@ -153,19 +215,16 @@ func validFoldedIndex(data []byte, sourceSum [sha256.Size]byte) ([]byte, bool) {
 	return body, true
 }
 
-func foldedWords(words []string) []byte {
+func foldedWords(words []string) []byte { return linesData(foldedList(words)) }
+
+// foldedList lists the words in lower case, sorted and without repeats.
+func foldedList(words []string) []string {
 	folded := make([]string, 0, len(words))
 	for _, word := range words {
 		folded = append(folded, strings.ToLower(word))
 	}
 	slices.Sort(folded)
-	folded = slices.Compact(folded)
-	data := make([]byte, 0, len(folded)*10)
-	for _, word := range folded {
-		data = append(data, word...)
-		data = append(data, '\n')
-	}
-	return data
+	return slices.Compact(folded)
 }
 
 func writeFoldedWords(cacheDir string, wordData, folded []byte) error {
@@ -422,15 +481,37 @@ func scanDirs(roots []corpusRoot) (map[string]bool, error) {
 	return all, nil
 }
 
+// addWords collects the distinctive parts of the words wordRe matches. It
+// reads every public module, so it goes over the bytes itself: the regular
+// expression takes most of a minute on a few large modules.
 func addWords(into map[string]bool, data []byte) {
-	for _, word := range wordRe.FindAll(data, -1) {
-		for part := range bytes.SplitSeq(word, []byte("_")) {
-			if distinctive(string(part), corpusMinLen) {
+	for i := 0; i < len(data); {
+		if !isWordByte(data[i]) || isDigit(data[i]) {
+			i++
+			continue
+		}
+		// A word goes on to its last letter, digit or underscore.
+		for i < len(data) && isWordByte(data[i]) {
+			start, camel := i, false
+			for ; i < len(data) && isWordByte(data[i]) && data[i] != '_'; i++ {
+				camel = camel || i > start && isLower(data[i-1]) && isUpper(data[i])
+			}
+			part := data[start:i]
+			if camel && len(part) >= corpusMinLen && !isDigit(part[0]) && !into[string(part)] {
 				into[string(part)] = true
+			}
+			if i < len(data) && data[i] == '_' {
+				i++
 			}
 		}
 	}
 }
+
+func isLower(c byte) bool { return 'a' <= c && c <= 'z' }
+func isUpper(c byte) bool { return 'A' <= c && c <= 'Z' }
+func isDigit(c byte) bool { return '0' <= c && c <= '9' }
+
+func isWordByte(c byte) bool { return isLower(c) || isUpper(c) || isDigit(c) || c == '_' }
 
 func readLines(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
