@@ -690,19 +690,20 @@ func outsideGoKeeps(name string, dir bool) bool {
 	}
 	// A package, a source or a page about secrets holds none: secretmask/,
 	// secret.go, credentials.md.
-	if dir || !slices.ContainsFunc([]string{"secret", "credential", "token"}, func(word string) bool { return strings.Contains(name, word) }) {
-		return false
-	}
-	ext := filepath.Ext(strings.TrimPrefix(name, "."))
-	return ext == "" || slices.Contains([]string{".json", ".yml", ".yaml", ".toml", ".ini", ".txt", ".conf", ".cfg", ".xml"}, ext)
+	return !dir && !slices.Contains(outsideGoSources, filepath.Ext(name)) &&
+		slices.ContainsFunc([]string{"secret", "credential", "token", "passw"}, func(word string) bool { return strings.Contains(name, word) })
 }
+
+// outsideGoSources are the extensions of sources and pages: one named after
+// secrets is about them.
+var outsideGoSources = []string{".go", ".md", ".sh", ".py", ".js", ".jsx", ".ts", ".tsx", ".css", ".html", ".sql", ".proto", ".tmpl"}
 
 // outsideGoKeyNames are the names, beyond the ones a commit is checked for,
 // under which tools keep keys, passwords and tokens.
 var outsideGoKeyNames = []string{
 	".git", "*.env", "*.env.local", ".env-*", "env.local", ".envrc",
-	"id_dsa", "id_ecdsa", "id_ecdsa_sk", "*.jks", "*.keystore", "*.p8", "*.ppk", "*.kdbx", "*.kdb", "*.gpg", "*.asc",
-	".netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".docker", ".aws", ".ssh", ".gnupg", ".kube",
+	"id_dsa*", "id_ecdsa*", "*.jks", "*.keystore", "*.p8", "*.ppk", "*.kdbx", "*.kdb", "*.gpg", "*.asc",
+	".netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".docker", ".aws", "credentials", ".ssh", ".gnupg", ".kube",
 	"kubeconfig*", "*.kubeconfig", "*service*account*.json", "*.tfstate", "*.tfstate.*", "*.tfvars",
 }
 

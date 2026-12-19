@@ -338,6 +338,12 @@ func TestBoundStep(t *testing.T) {
 	writeTestFile(t, filepath.Join(root, "tools", "sources-unknown.sh"), "#!/bin/sh\n. \"$LIB/lib.sh\"\necho ok\n")
 	writeTestFile(t, filepath.Join(root, "outer.sh"), "#!/bin/sh\nsh child.sh\n")
 	writeTestFile(t, filepath.Join(root, "child.sh"), "#!/bin/sh\nif [ -d .git ]; then exit 1; fi\n")
+	writeTestFile(t, filepath.Join(root, "pack.sh"), "mv sample ../\n")
+	writeTestFile(t, filepath.Join(root, "build-pack.sh"), "go build ./...\nbash pack.sh\n")
+	writeTestFile(t, filepath.Join(root, "build-only.sh"), "go build ./...\n")
+	writeTestFile(t, filepath.Join(root, "build-child.sh"), "bash build-only.sh\nmv sample ../\n")
+	writeTestFile(t, filepath.Join(root, "says-build.sh"), "# go build ./...\ngo vet ./...\n")
+	writeTestFile(t, filepath.Join(root, "build-null.sh"), "go build -o /dev/null ./...\n")
 	writeTestFile(t, filepath.Join(root, "cycle-a.sh"), "#!/bin/sh\nsh cycle-b.sh\n")
 	writeTestFile(t, filepath.Join(root, "cycle-b.sh"), "#!/bin/sh\nsh cycle-a.sh\n")
 	writeTestFile(t, filepath.Join(root, "probe-dir.py"), "import os\nassert os.path.isdir('.git')\n")
@@ -365,6 +371,16 @@ func TestBoundStep(t *testing.T) {
 		{"go build moved away", config.Step{Shell: "go build ./... && mv sample ../"}, "may take its program out"},
 		{"go build moved away by sh -c", config.Step{Argv: []string{"sh", "-c", "go build ./... && mv sample ../"}}, "may take its program out"},
 		{"go build moved away under env", config.Step{Argv: []string{"env", "X=1", "sh", "-c", "go build ./... && mv sample ../"}}, "may take its program out"},
+		{"go build beside a script", config.Step{Shell: "go build ./... && sh pack.sh"}, "may take its program out"},
+		{"go build in a script beside another", config.Step{Argv: []string{"bash", "build-pack.sh"}}, "(in build-pack.sh)"},
+		{"go build in a child of a script that moves", config.Step{Argv: []string{"bash", "build-child.sh"}}, "(in build-only.sh)"},
+		{"go build beside a script under shell options", config.Step{Argv: []string{"bash", "-euo", "pipefail", "-c", "go build ./... && sh pack.sh"}}, "may take its program out"},
+		{"a script beside go build in a shell step", config.Step{Shell: "sh pack.sh && go build ./..."}, "may take its program out"},
+		{"go build in a comment of a script", config.Step{Argv: []string{"sh", "says-build.sh"}}, ""},
+		{"go build to null in a script", config.Step{Argv: []string{"sh", "build-null.sh"}}, ""},
+		{"go build under shell options", config.Step{Argv: []string{"bash", "-euo", "pipefail", "-c", "go build ./... && go vet ./..."}}, ""},
+		{"go build of another directory", config.Step{Shell: "cd ../other && go build ./..."}, "may take its program out"},
+		{"go build of a directory in a variable", config.Step{Shell: "go -C $D build ./..."}, "go build"},
 		{"go build to null and a move", config.Step{Shell: "go build -o /dev/null ./... && mv sample ../"}, ""},
 		{"go build with the shell's own words", config.Step{Argv: []string{"bash", "-c", "set -e; cd sub && go build ./... 2>&1 && go vet ./... && test -z \"$(gofmt -l .)\" && echo ok | tail -1"}}, ""},
 		{"go build of a tree into a directory", config.Step{Argv: []string{"go", "build", "-o", "bin", "./..."}}, "go build writes files"},
@@ -383,6 +399,10 @@ func TestBoundStep(t *testing.T) {
 		{"docker by path", config.Step{Argv: []string{"/usr/bin/docker", "ps"}}, "runs docker"},
 		{"long sh -c text", config.Step{Argv: []string{"sh", "-c", "echo " + strings.Repeat("x", 300)}}, ""},
 		{"set -o before the script", config.Step{Argv: []string{"bash", "-o", "pipefail", "uses-docker.sh"}}, "(in uses-docker.sh)"},
+		{"set -euo before the script", config.Step{Argv: []string{"bash", "-euo", "pipefail", "uses-docker.sh"}}, "(in uses-docker.sh)"},
+		{"set +e before the script", config.Step{Argv: []string{"bash", "+e", "uses-docker.sh"}}, "(in uses-docker.sh)"},
+		{"set -euo before sh -c", config.Step{Argv: []string{"bash", "-euo", "pipefail", "-c", "docker ps"}}, "runs docker"},
+		{"options in one word with -c", config.Step{Argv: []string{"bash", "-euoc", "pipefail", "docker ps"}}, "runs docker"},
 		{"curl in sh -c", config.Step{Argv: []string{"bash", "-ec", "curl -s x | wc -l"}}, "without network"},
 		{"script with docker", config.Step{Argv: []string{"./uses-docker.sh"}}, "runs docker: containers run on this machine (in uses-docker.sh)"},
 		{"bash script with docker", config.Step{Argv: []string{"bash", "uses-docker.sh"}}, "(in uses-docker.sh)"},
@@ -740,6 +760,7 @@ func TestOutsideGoKeeps(t *testing.T) {
 		"server.pem", "Server.KEY", "id_rsa", "ID_ECDSA", "id_dsa", "id_ed25519", "a.jks", "a.keystore", "a.p8", "a.ppk", "a.kdbx",
 		".netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".git-credentials", ".vault-token", ".docker", ".aws",
 		"credentials", "credentials.json", "token", "token.txt", "secrets.yaml", "secret.json", "client_secret_123.json",
+		"credentials.csv", "credentials.enc", "credentials.db", "secret.properties", "secrets.yaml.bak", "password.txt", "id_ecdsa_work",
 		"service-account.json", "application_default_credentials.json", "kubeconfig", "terraform.tfstate", "prod.tfvars",
 	} {
 		if !outsideGoKeeps(name, false) {
@@ -751,7 +772,7 @@ func TestOutsideGoKeeps(t *testing.T) {
 			t.Errorf("%s keeps the tree here", name)
 		}
 	}
-	for name, want := range map[string]bool{"secretmask": false, "secrets": false, "admin-token": false, ".git": true, ".aws": true} {
+	for name, want := range map[string]bool{"secretmask": false, "secrets": false, "admin-token": false, ".git": true, ".aws": true, "credentials": true} {
 		if outsideGoKeeps(name, true) != want {
 			t.Errorf("directory %s kept here = %t, want %t", name, !want, want)
 		}

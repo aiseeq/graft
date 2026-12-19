@@ -617,9 +617,10 @@ holds the home directory, has a `go.work` in it or above, a local `replace`,
 a symlink that is absolute or leads out of it, a file that is neither regular
 nor a directory, `out` or `pc-out` at
 its top, more than 20000 entries or 256 MiB, or a file named as keys, passwords
-and tokens are: `.env`, `*.env`, a private key or a key store, a settings file
-with `secret`, `credential` or `token` in its name, `.netrc`, `.npmrc`, a nested
-`.git` (`outsideGoKeeps` has the whole list; a key under another name is sent);
+and tokens are: `.env`, `*.env`, a private key or a key store, a file other than a
+source or a page with `secret`, `credential`, `token` or `passw` in its name,
+`.netrc`, `.npmrc`, a `credentials` directory, a nested `.git`
+(`outsideGoKeeps` has the whole list; a key under another name is sent);
 when the command has `-C`, `-modfile` or a package above
 the directory; and for `go test` when a string or a `Join` of strings in the Go
 source names a file above the module (`"../x"`, `"../*.json"`) that exists here:
@@ -640,9 +641,10 @@ redirects output to a
 file (`> out`, `>> bin/log`; not to a device, `&2` or a `$variable`'s file);
 writes files where it runs: `go build` (unless `-o /dev/null`, or without `-o`
 on a pattern with `...`: Go drops the result, and the program of a pattern that
-matches one main package alone is seen on the host and built here again; a
-script stays here when it runs more than `go` and a few words that write
-nothing, as `mv` may take that program away), `go run`,
+matches one main package alone is seen on the host and built here again; shell
+text with such a build stays here when it runs more than `go` and a few words
+that write nothing, as `mv` may take that program away, and a script file with
+one always does), `go run`,
 `go install`, `go generate`, `go mod`, `go get`, `go fix` without `-diff`,
 `go test` or `go vet` with an output flag, `gofmt -w`, `goimports -w`,
 `glint check --cpuprofile`, or a `tee` to a file; a non-go step also stays
