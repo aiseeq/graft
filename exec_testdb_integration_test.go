@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/aiseeq/graft/v2/internal/gittest"
 )
 
 func TestExecTestDB(t *testing.T) {
@@ -192,10 +194,12 @@ func TestExecTestDBBringsUpTheDatabase(t *testing.T) {
 }
 
 // TestHostGraftSkipsDailyChecks: a graft a step on remote_heavy's host
-// starts, in a copy of the tree without Git metadata, runs no daily sweep:
-// it would only warn that the copy is no work tree.
+// starts, in a copy of the tree, runs no daily sweep: this machine does it.
+// The broken config makes a sweep that runs say so.
 func TestHostGraftSkipsDailyChecks(t *testing.T) {
 	dir := t.TempDir()
+	gittest.Run(t, dir, "init", "-q", "-b", "main")
+	writeFile(t, filepath.Join(dir, ".graft.yaml"), "tasks: [")
 	run := func(env ...string) string {
 		cmd := exec.Command(graftBin, "exec", "--", "true")
 		cmd.Dir, cmd.Env = dir, append(slices.Clone(testEnv), append(env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir))...)
@@ -206,7 +210,7 @@ func TestHostGraftSkipsDailyChecks(t *testing.T) {
 		return string(out)
 	}
 	if out := run(); !strings.Contains(out, "warning: sweep:") {
-		t.Fatalf("a graft here outside a work tree did not warn, the check below proves nothing:\n%s", out)
+		t.Fatalf("a graft here did not warn of the config, the check below proves nothing:\n%s", out)
 	}
 	if out := run("GRAFT_HEAVY_ORIGIN=host"); strings.Contains(out, "sweep") {
 		t.Errorf("a graft on the host ran the daily sweep:\n%s", out)

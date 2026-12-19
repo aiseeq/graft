@@ -10,12 +10,18 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
 
-// outsideGoLinkInside is nil when the symlink at path is relative and leads to
-// a file of the tree under root: the host gets the link and what it names.
+// outsideGoVerb is a verb of a format, "%s" or "%02d".
+var outsideGoVerb = regexp.MustCompile(`%[-+# 0-9.]*[a-zA-Z]`)
+
+// outsideGoLinkInside is nil when the symlink at path is relative, never
+// leaves the tree under root on its way and leads to a file there: the host
+// gets the link and what it names. A link it passes is an entry of the tree
+// too and is checked on its own.
 func outsideGoLinkInside(root, path string) error {
 	target, err := os.Readlink(path)
 	if err != nil {
@@ -24,12 +30,15 @@ func outsideGoLinkInside(root, path string) error {
 	if filepath.IsAbs(target) {
 		return fmt.Errorf("outside Go tree links to the absolute path %s", target)
 	}
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	if !outsideGoContains(root, real) {
-		return fmt.Errorf("outside Go tree links out of it to %s", real)
+	at := filepath.Dir(path)
+	for word := range strings.SplitSeq(target, string(filepath.Separator)) {
+		// A link on the way counts from where it leads.
+		if at, err = filepath.EvalSymlinks(filepath.Join(at, word)); err != nil {
+			return err
+		}
+		if !outsideGoContains(root, at) {
+			return fmt.Errorf("outside Go tree links out of it to %s", at)
+		}
 	}
 	return nil
 }
@@ -49,8 +58,18 @@ func outsideGoNamesFile(root, path string, src []byte) string {
 	}
 	found := ""
 	look := func(name string) {
-		name = filepath.Join(filepath.Dir(path), name)
+		name = filepath.Join(filepath.Dir(path), outsideGoVerb.ReplaceAllString(name, "*"))
 		if found != "" || outsideGoContains(root, name) {
+			return
+		}
+		// A pattern of filepath.Glob or a format: what it matches here.
+		if strings.ContainsAny(name, "*?[") {
+			files, err := filepath.Glob(name)
+			if err != nil { // a broken pattern may still name a file
+				found = name
+			} else if len(files) > 0 {
+				found = files[0]
+			}
 			return
 		}
 		if _, err := os.Lstat(name); err == nil || !errors.Is(err, fs.ErrNotExist) {
@@ -68,7 +87,10 @@ func outsideGoNamesFile(root, path string, src []byte) string {
 				break
 			}
 			if sel.Sel.Name == "Join" {
-				look(outsideGoJoined(n.Args, joined))
+				name, fromSource := outsideGoJoined(n.Args, joined)
+				if fromSource || strings.Trim(name, "./") != "" {
+					look(name)
+				}
 				break
 			}
 			// filepath.Abs(".."), os.Chdir("../.."): the parent itself is read.
@@ -90,22 +112,26 @@ func outsideGoNamesFile(root, path string, src []byte) string {
 	return found
 }
 
-// outsideGoJoined is the path of the literal words a Join begins with. Literals
-// after another argument count from what it names, not from the source.
-func outsideGoJoined(args []ast.Expr, joined map[ast.Node]bool) string {
-	path, literal := "", true
-	for _, arg := range args {
+// outsideGoJoined is the path of the first literal words of a Join and whether
+// the Join begins with them. After another argument, the directory of the
+// source as runtime.Caller or os.Getwd gives it mostly, they are read from the
+// source's directory too; literals after a later argument are not.
+func outsideGoJoined(args []ast.Expr, joined map[ast.Node]bool) (string, bool) {
+	path, first, last := "", -1, -1
+	for i, arg := range args {
 		word, ok := outsideGoString(arg)
 		if !ok {
-			literal = false
 			continue
 		}
 		joined[arg] = true
-		if literal {
-			path = filepath.Join(path, word)
+		if first < 0 {
+			first = i
+		} else if last != i-1 {
+			continue
 		}
+		path, last = filepath.Join(path, word), i
 	}
-	return path
+	return path, first == 0
 }
 
 func outsideGoString(e ast.Node) (string, bool) {

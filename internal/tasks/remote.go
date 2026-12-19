@@ -680,10 +680,30 @@ func outsideGoLeadsOut(args []string) bool {
 
 // outsideGoKeeps reports whether an entry of a tree outside git may hold keys.
 // No .gitignore keeps them from the host there.
-func outsideGoKeeps(name string) bool {
+func outsideGoKeeps(name string, dir bool) bool {
 	name = strings.ToLower(name)
-	return checks.SecretFilename(name) || strings.HasSuffix(name, ".env") || strings.HasPrefix(name, "credentials") ||
-		slices.Contains([]string{".git", ".envrc", ".netrc", ".npmrc", ".pgpass"}, name)
+	if checks.SecretFilename(name) || slices.ContainsFunc(outsideGoKeyNames, func(pattern string) bool {
+		ok, err := filepath.Match(pattern, name)
+		return ok && err == nil
+	}) {
+		return true
+	}
+	// A package, a source or a page about secrets holds none: secretmask/,
+	// secret.go, credentials.md.
+	if dir || !slices.ContainsFunc([]string{"secret", "credential", "token"}, func(word string) bool { return strings.Contains(name, word) }) {
+		return false
+	}
+	ext := filepath.Ext(strings.TrimPrefix(name, "."))
+	return ext == "" || slices.Contains([]string{".json", ".yml", ".yaml", ".toml", ".ini", ".txt", ".conf", ".cfg", ".xml"}, ext)
+}
+
+// outsideGoKeyNames are the names, beyond the ones a commit is checked for,
+// under which tools keep keys, passwords and tokens.
+var outsideGoKeyNames = []string{
+	".git", "*.env", "*.env.local", ".env-*", "env.local", ".envrc",
+	"id_dsa", "id_ecdsa", "id_ecdsa_sk", "*.jks", "*.keystore", "*.p8", "*.ppk", "*.kdbx", "*.kdb", "*.gpg", "*.asc",
+	".netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".docker", ".aws", ".ssh", ".gnupg", ".kube",
+	"kubeconfig*", "*.kubeconfig", "*service*account*.json", "*.tfstate", "*.tfstate.*", "*.tfvars",
 }
 
 func outsideGoTreeSafe(root string, runsTests bool) bool {
@@ -707,7 +727,7 @@ func outsideGoTreeSafe(root string, runsTests bool) bool {
 		if filepath.Dir(rel) == "." && (entry.Name() == "out" || entry.Name() == "pc-out") {
 			return errors.New("outside Go tree contains an excluded root entry")
 		}
-		if outsideGoKeeps(entry.Name()) {
+		if outsideGoKeeps(entry.Name(), entry.IsDir()) {
 			return errors.New("outside Go tree may contain keys")
 		}
 		if entry.Type()&os.ModeSymlink != 0 {

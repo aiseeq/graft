@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -203,10 +204,19 @@ func boundGo(name string, argv []string) string {
 		return name + " writes an output file where it runs"
 	case slices.Contains(hostGoCommands, sub), sub == "fix" && printsFixDiff(args):
 		return ""
-	case sub == "build" && (buildsToNull(args) || discardsBuild(args)):
+	case sub == "build" && (buildsToNull(args) || !goLeavesTree(argv[1:subAt]) && discardsBuild(args)):
 		return ""
 	}
 	return name + ": go " + sub + " writes files where it runs, and the host's are not brought back"
+}
+
+// goLeavesTree reports whether -C among go's global flags leads up or to an
+// absolute directory, which the host's copy of the tree may lack.
+func goLeavesTree(flags []string) bool {
+	return slices.ContainsFunc(flags, func(w string) bool {
+		dir := filepath.Clean(strings.TrimPrefix(w, "-C="))
+		return filepath.IsAbs(dir) || dir == ".." || strings.HasPrefix(dir, "../")
+	})
 }
 
 // goSubcommandIndex returns the first word after go's global flags.
@@ -235,7 +245,8 @@ func printsFixDiff(args []string) bool {
 // discardsBuild reports whether go build compiles a tree of packages and keeps
 // no result: a pattern with "..." and no -o. Go writes a program there only
 // when the pattern matches one package and it is main; the host's writes are
-// then seen and the step is repeated here.
+// then seen and the step is repeated here, unless a script moved the program
+// out of the tree first: boundWord keeps such a script here.
 func discardsBuild(args []string) bool {
 	tree := false
 	for _, w := range args {
@@ -246,6 +257,28 @@ func discardsBuild(args []string) bool {
 	}
 	return tree
 }
+
+// leavesBuildInTree reports whether a script that builds a tree of packages
+// runs nothing but go and the shell's own words beside it. Another command may
+// carry the program of a single main package out of the tree, where the host's
+// writes are not seen.
+func leavesBuildInTree(words []string, sections []int) bool {
+	for i, w := range words {
+		if i > 0 && sections[i] == sections[i-1] {
+			continue
+		}
+		if _, err := strconv.Atoi(w); err != nil && !slices.Contains(buildScriptWords, w) {
+			return false
+		}
+	}
+	return true
+}
+
+// buildScriptWords begin the sections of a script leavesBuildInTree lets go: a
+// shell as the step's own program (its -c text is read on its own), "$" of a
+// command substitution, commands that write no file. A number is what follows
+// the & of a redirection.
+var buildScriptWords = []string{"go", "gofmt", "sh", "bash", "$", "echo", "printf", "test", "[", "true", "false", "exit", "set", "cd", "tail", "head", "grep", "wc"}
 
 func buildsToNull(words []string) bool {
 	for i, w := range words {
@@ -569,6 +602,10 @@ func (r *Runner) boundWord(name string, words []string, sections []int, stepArgv
 				return name + " runs go " + commandArgv[subAt] + ", which writes files"
 			}
 			return why
+		}
+		if subAt := goSubcommandIndex(commandArgv); (stepArgv == nil || i > 0) && subAt >= 0 && commandArgv[subAt] == "build" &&
+			!buildsToNull(commandArgv[subAt+1:]) && !leavesBuildInTree(words, sections) {
+			return name + " runs go build beside commands that may take its program out of the tree"
 		}
 	case "tee":
 		if target := teeTarget(words[i+1:]); writesFile(target) {
