@@ -1056,7 +1056,8 @@ queues as before, `graft: build: heavy, on this machine: <why>`:
   on a task that needs this machine's data; a graft on the remote host keeps
   nested heavy work there;
 - `remote: false` in the task: its steps write files needed here;
-- the task uses the test database and `remote_heavy` has no `test_db`
+- the task uses the test database and `test_db` says `remote: false`, or
+  `remote_heavy` has no `test_db`
   command (`the task uses the test database`), or has it but its `run` names
   no `{root}` or the command did not bring the server up, the reason says which (see
   `remote_heavy.test_db` below);
@@ -2868,6 +2869,7 @@ test_db:
   migrate: [go, run, ./cmd/migrate, up]   # run after up with the DSN in dsn_var
   dsn_var: TEST_DB_DSN           # default
   ready_timeout: 60s             # default; readiness report interval, not a failure deadline
+  # remote: false                # every step with this database stays on this machine, graft exec --test-db too: migrate copies data only it has
 ```
 
 A task with `test_db: true` gets the DSN in `dsn_var`; when its steps go to

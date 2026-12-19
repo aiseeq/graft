@@ -877,14 +877,17 @@ func (r *Runner) taskStaysHere(t *config.Task, dir string) string {
 const TreeRootEnv = "GRAFT_TREE_ROOT"
 
 // testDBHere is why the task's test database keeps it here, "" when it uses
-// none or it may be on the host: remote_heavy names the command that brings
-// its server up there (test_db), run carries the tree with its .graft.yaml
-// ({root}) for the graft there that migrates it.
+// none or it may be on the host: test_db does not say remote: false,
+// remote_heavy names the command that brings its server up there (test_db),
+// run carries the tree with its .graft.yaml ({root}) for the graft there
+// that migrates it.
 func (r *Runner) testDBHere(t *config.Task) string {
 	const why = "the task uses the test database"
 	switch {
 	case !t.TestDB:
 		return ""
+	case r.Config.TestDB != nil && r.Config.TestDB.Remote != nil && !*r.Config.TestDB.Remote:
+		return why + ", and test_db has remote: false"
 	case r.remoteHeavy == nil || len(r.remoteHeavy.TestDB) == 0:
 		return why
 	case !r.runNamesRoot():
