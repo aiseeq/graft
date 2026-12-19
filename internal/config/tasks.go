@@ -381,7 +381,7 @@ type TestDB struct {
 	// FreePort publishes the database on a port of 127.0.0.1 docker picks,
 	// Port is then 0: remote_heavy's host serves a Socket database so, a
 	// step in a sandbox there sees the host's network, not its directories.
-	FreePort bool `yaml:"-"`
+	FreePort bool `yaml:"-" json:"-"`
 	// Tmpfs is the size of the tmpfs the data volumes of the image are
 	// mounted in (512m, 2g), lowercased; empty keeps the data on disk.
 	Tmpfs string `yaml:"tmpfs"`

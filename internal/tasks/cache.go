@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -164,10 +165,15 @@ func addTo(h hash.Hash, parts ...string) {
 }
 
 // taskCacheFormat stands in the key for how graft runs a task. Raise its number
-// with a change after which a pass kept by an older graft may be wrong: a step
-// run another way, a failure seen that was taken for a pass. The version of
-// graft itself would rerun every check of every project at each release.
+// with a change after which a pass kept by an older graft may be wrong: how a
+// step, its ${…} or its place on another machine runs, how -run and -skip are
+// checked, a report that was read as a pass. The version of graft itself would
+// rerun every check of every project at each release.
 const taskCacheFormat = "graft task cache 2"
+
+// checkCacheFormat is taskCacheFormat for the checks of verify.full: such a
+// change raises both.
+const checkCacheFormat = "graft check cache 1"
 
 // cacheKeyOn hashes the selected tree, task graph and declared inputs.
 // The gate's base and message belong to the gate, outside a check's key.
@@ -177,7 +183,7 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 	addInputs := func(p ...string) { addTo(hashes["inputs"], p...) }
 	checking := r.Config.CheckingTask(name)
 	if checking {
-		addTo(hashes["graft"], "graft check cache 1", runtime.GOOS, runtime.GOARCH, name)
+		addTo(hashes["graft"], checkCacheFormat, runtime.GOOS, runtime.GOARCH, name)
 		v, err := json.Marshal(r.Config.Verify)
 		if err != nil {
 			return "", nil, err
@@ -199,8 +205,8 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 	if err := r.keyDefinitions(addDefinition, addInputs, name, seen, &reads); err != nil {
 		return "", nil, err
 	}
-	if reads.base && r.GateBase != "" && !checking {
-		addInputs("gate base", r.GateBase)
+	if base := cmp.Or(r.GateBase, os.Getenv(GateBaseEnv)); reads.base && base != "" && !checking {
+		addInputs("gate base", base) // a graft a gate's step started has it in its environment
 	}
 	if path, ok := r.Extra[MessageFileEnv]; ok && reads.message && !checking {
 		data, err := os.ReadFile(path)
@@ -298,8 +304,12 @@ func (r *Runner) keyDefinitions(addDefinition, addInputs func(...string), name s
 		}
 	}
 	for _, s := range t.Run {
+		inner := r.Config.GraftTasks(s)
 		if s.Task != "" {
-			if err := r.keyDefinitions(addDefinition, addInputs, s.Task, seen, reads); err != nil {
+			inner = []string{s.Task}
+		}
+		for _, name := range inner {
+			if err := r.keyDefinitions(addDefinition, addInputs, name, seen, reads); err != nil {
 				return err
 			}
 		}

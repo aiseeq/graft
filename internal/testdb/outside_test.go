@@ -25,6 +25,11 @@ func TestReadServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A graft on the host older than free_port refuses the field: a database
+	// on a port must not name it.
+	if strings.Contains(string(data), "free_port") {
+		t.Errorf("a database on a port names free_port: %s", data)
+	}
 	if strings.Contains(string(data), "migrations") || strings.Contains(string(data), "TEST_DB_DSN") {
 		t.Errorf("the server part carries the tree's part: %s", data)
 	}
@@ -46,8 +51,8 @@ func TestReadServer(t *testing.T) {
 	if data, err = json.Marshal(ServerOf(&socket)); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := ReadServer(strings.NewReader(string(data))); err != nil || !got.FreePort || got.Port != 0 || got.Socket {
-		t.Errorf("a socket database: %+v, %v, want a free port of the host", got, err)
+	if got, err := ReadServer(strings.NewReader(string(data))); err != nil || !got.FreePort || got.Port != 0 || got.Socket || got.Container != "projecta-test-port" {
+		t.Errorf("a socket database: %+v, %v, want a free port of the host and a container beside the socket's", got, err)
 	}
 	for name, input := range map[string]string{
 		"free and named port": `{"image":"postgres:16-alpine","container":"projecta-test","port":5433,"free_port":true,"database":"projecta_test","user":"projecta","password":"` + password + `"}`,

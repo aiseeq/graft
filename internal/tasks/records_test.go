@@ -111,7 +111,8 @@ tasks:
 `
 
 func TestRecordVersionAndGate(t *testing.T) {
-	p := newCheckProject(t, unitConfig)
+	// A run record is of the content alone, whatever of the gate the task names.
+	p := newCheckProject(t, strings.Replace(unitConfig, "run: [[true]]", `run: [{sh: 'true "$GRAFT_GATE_BASE" "$GRAFT_COMMIT_MESSAGE_FILE"'}]`, 1))
 	p.run("unit", false, nil)
 	newer := func(r *Runner) { r.GraftVersion = "2.0.0" }
 	p.run("unit", true, newer)

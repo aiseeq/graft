@@ -723,8 +723,8 @@ remote_heavy:
 With it, a task with `test_db: true` and `graft exec --heavy --test-db` go to
 the host like other heavy work. Before the first such step graft runs the
 command once, from the work tree root, and writes the server part of
-`test_db` (image, container, port or `free_port`, database, user, password, settings,
-tmpfs, ready_timeout) to its stdin as JSON, so the password stays out of
+`test_db` (image, container, port or `free_port`, database, user, password,
+settings, tmpfs, ready_timeout) to its stdin as JSON, so the password stays out of
 every process list; what the command writes to stderr is shown. `graft
 testdb server` needs no work tree: it checks that section as `.graft.yaml`'s
 is checked, creates or starts the container under the lock (`--restart
@@ -749,10 +749,12 @@ A database on a socket (`test_db.socket: true`) is on a port there: the
 step in the sandbox sees the host's network, not the directory of the
 socket. graft sends `free_port: true` instead of a port, the container is
 published on a port of `127.0.0.1` docker picks, and the DSN the step gets
-names that port, not a socket. A container of that name created on the host
-for a socket publishes none: the command fails until it is removed there
-(`docker rm -f <container>`). A graft on the host that does not know
-`free_port` refuses the section, and the task stays here.
+names that port, not a socket. Its name is `<container>-port`: `<container>`
+on that machine serves the socket to the project's runs started there. After
+a change of `settings` or `tmpfs` remove it there (`docker rm -f -v
+<container>-port`), the next run makes it anew. A graft on the host that does
+not know `free_port` refuses the section, and the task stays here. A task that
+checks the socket itself, or runs docker, says `remote: false`.
 
 The task stays here, its database brought up here, and says why: without
 the key, with a `run` that names no `{root}`, and when the command fails, prints no port (`hostA did not bring the test
@@ -2158,7 +2160,8 @@ dotenv_sets:                   # key lists several tasks and services share
   a sync file the tree holds counts with every version field it keeps
   masked (a bump alone keeps the key, a change beside the version does not;
   a sync file whose version key is missing runs the task without the cache);
-  the definition of the task, its deps and inner tasks; the values their
+  the definition of the task, its deps and inner tasks, `graft <task>` in a
+  step too; the values their
   `env` and `.env` keys take; the arguments; the
   platform; and, in the gate, the commit message when one of them names
   `GRAFT_COMMIT_MESSAGE_FILE` and the change base when one names
