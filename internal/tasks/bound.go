@@ -320,17 +320,17 @@ func (r *Runner) boundScript(name string, argv []string, dir string) string {
 	if slices.Contains(shells, base) {
 		for i := 1; i < len(argv); i++ {
 			w := argv[i]
-			if w == "-o" || w == "+o" {
-				i++
-				continue
+			flags := (strings.HasPrefix(w, "-") || strings.HasPrefix(w, "+")) && !strings.HasPrefix(w, "--")
+			if flags && strings.Contains(w, "o") {
+				i++ // the option's name: -o pipefail, -euo pipefail
 			}
-			if strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "c") {
+			if strings.HasPrefix(w, "-") && flags && strings.Contains(w, "c") {
 				if i+1 < len(argv) {
 					return r.boundText(name, argv[i+1])
 				}
 				return ""
 			}
-			if !strings.HasPrefix(w, "-") {
+			if !flags && !strings.HasPrefix(w, "--") {
 				return r.boundFile(name, w, dir)
 			}
 		}

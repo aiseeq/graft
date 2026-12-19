@@ -342,6 +342,7 @@ func TestBoundStep(t *testing.T) {
 	writeTestFile(t, filepath.Join(root, "build-pack.sh"), "go build ./...\nbash pack.sh\n")
 	writeTestFile(t, filepath.Join(root, "build-only.sh"), "go build ./...\n")
 	writeTestFile(t, filepath.Join(root, "build-child.sh"), "bash build-only.sh\nmv sample ../\n")
+	writeTestFile(t, filepath.Join(root, "says-build.sh"), "# go build ./...\ngo vet ./...\n")
 	writeTestFile(t, filepath.Join(root, "build-null.sh"), "go build -o /dev/null ./...\n")
 	writeTestFile(t, filepath.Join(root, "cycle-a.sh"), "#!/bin/sh\nsh cycle-b.sh\n")
 	writeTestFile(t, filepath.Join(root, "cycle-b.sh"), "#!/bin/sh\nsh cycle-a.sh\n")
@@ -373,6 +374,9 @@ func TestBoundStep(t *testing.T) {
 		{"go build beside a script", config.Step{Shell: "go build ./... && sh pack.sh"}, "may take its program out"},
 		{"go build in a script beside another", config.Step{Argv: []string{"bash", "build-pack.sh"}}, "(in build-pack.sh)"},
 		{"go build in a child of a script that moves", config.Step{Argv: []string{"bash", "build-child.sh"}}, "(in build-only.sh)"},
+		{"go build beside a script under shell options", config.Step{Argv: []string{"bash", "-euo", "pipefail", "-c", "go build ./... && sh pack.sh"}}, "may take its program out"},
+		{"a script beside go build in a shell step", config.Step{Shell: "sh pack.sh && go build ./..."}, "may take its program out"},
+		{"go build in a comment of a script", config.Step{Argv: []string{"sh", "says-build.sh"}}, ""},
 		{"go build to null in a script", config.Step{Argv: []string{"sh", "build-null.sh"}}, ""},
 		{"go build under shell options", config.Step{Argv: []string{"bash", "-euo", "pipefail", "-c", "go build ./... && go vet ./..."}}, ""},
 		{"go build of another directory", config.Step{Shell: "cd ../other && go build ./..."}, "may take its program out"},
@@ -395,6 +399,10 @@ func TestBoundStep(t *testing.T) {
 		{"docker by path", config.Step{Argv: []string{"/usr/bin/docker", "ps"}}, "runs docker"},
 		{"long sh -c text", config.Step{Argv: []string{"sh", "-c", "echo " + strings.Repeat("x", 300)}}, ""},
 		{"set -o before the script", config.Step{Argv: []string{"bash", "-o", "pipefail", "uses-docker.sh"}}, "(in uses-docker.sh)"},
+		{"set -euo before the script", config.Step{Argv: []string{"bash", "-euo", "pipefail", "uses-docker.sh"}}, "(in uses-docker.sh)"},
+		{"set +e before the script", config.Step{Argv: []string{"bash", "+e", "uses-docker.sh"}}, "(in uses-docker.sh)"},
+		{"set -euo before sh -c", config.Step{Argv: []string{"bash", "-euo", "pipefail", "-c", "docker ps"}}, "runs docker"},
+		{"options in one word with -c", config.Step{Argv: []string{"bash", "-euoc", "pipefail", "docker ps"}}, "runs docker"},
 		{"curl in sh -c", config.Step{Argv: []string{"bash", "-ec", "curl -s x | wc -l"}}, "without network"},
 		{"script with docker", config.Step{Argv: []string{"./uses-docker.sh"}}, "runs docker: containers run on this machine (in uses-docker.sh)"},
 		{"bash script with docker", config.Step{Argv: []string{"bash", "uses-docker.sh"}}, "(in uses-docker.sh)"},
