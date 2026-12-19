@@ -96,11 +96,12 @@ func jestRuns(t *testing.T) []string {
 		if err := json.Unmarshal([]byte(row), &rec); err != nil {
 			t.Fatal(err)
 		}
-		line := rec.Package + " " + rec.Result
+		var line strings.Builder
+		line.WriteString(rec.Package + " " + rec.Result)
 		for _, test := range rec.Tests {
-			line += " " + test.Name + "=" + test.Result
+			line.WriteString(" " + test.Name + "=" + test.Result)
 		}
-		runs = append(runs, line)
+		runs = append(runs, line.String())
 	}
 	return runs
 }
