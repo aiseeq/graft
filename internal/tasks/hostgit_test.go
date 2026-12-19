@@ -984,3 +984,52 @@ func TestExecHeavyHostGitMemoryRule(t *testing.T) {
 		})
 	}
 }
+
+// TestExecHeavyGoTestGitMemoryIgnoresFlags: one go test under graft exec that
+// used Git on the host sends every later one of the repository through
+// run_git, so a new -run or -timeout does not run the tests twice. What
+// another repository, a task or another command did says nothing about it.
+func TestExecHeavyGoTestGitMemoryIgnoresFlags(t *testing.T) {
+	goTest := []string{"go", "test", "-timeout", "25m", "./..."}
+	for _, tc := range []struct {
+		name, task, step, project string
+		rule                      int
+		argv                      []string
+		want                      string
+	}{
+		{"another timeout and packages", ExecTask, "go test -timeout 10m ./a", "", hostGitRule, goTest, "run_git"},
+		{"another repository", ExecTask, "go test -timeout 10m ./a", "/other/.git", hostGitRule, goTest, "run"},
+		{"a task's step", "unit", "go test -timeout 10m ./a", "", hostGitRule, goTest, "run"},
+		{"another command used Git", ExecTask, "go vet ./a", "", hostGitRule, goTest, "run"},
+		{"an older rule", ExecTask, "go test -timeout 10m ./a", "", hostGitRule - 1, goTest, "run"},
+		{"another command now", ExecTask, "go test -timeout 10m ./a", "", hostGitRule, []string{"go", "vet", "./..."}, "run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPCFirst(t)
+			markers := setPCFirstRunGit(t, p)
+			bin := t.TempDir()
+			writeTestFile(t, filepath.Join(bin, "go"), "#!/bin/sh\nexit 0\n")
+			if err := os.Chmod(filepath.Join(bin, "go"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			r := p.runner(&config.Config{}, io.Discard, io.Discard)
+			project := tc.project
+			if project == "" {
+				project = r.hostWroteMemoryProject()
+			}
+			seedPrices(t, p.root, []stats.Record{{
+				Kind: stats.KindStep, Task: tc.task, Step: tc.step, Project: project, HostGitRule: tc.rule, Time: time.Now(),
+				HostWroteKey: r.hostWroteMemoryKeyForProject(config.Step{Source: tc.step}, "", project),
+			}})
+			var stderr bytes.Buffer
+			r = p.runner(&config.Config{}, io.Discard, &stderr)
+			if err := r.Exec(context.Background(), p.root, tc.argv, true, false); err != nil {
+				t.Fatalf("exec: %v\n%s", err, &stderr)
+			}
+			if got := strings.TrimSpace(readTestFile(t, markers)); got != tc.want || p.admitted != 0 {
+				t.Fatalf("commands=%q admissions=%d, want %s/0\n%s", got, p.admitted, tc.want, &stderr)
+			}
+		})
+	}
+}

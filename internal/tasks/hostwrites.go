@@ -750,6 +750,7 @@ func (r *Runner) hostWroteBefore(s config.Step, t *config.Task) string {
 func (r *Runner) loadHostWroteMemory() {
 	r.hostWroteMemory = map[string]string{}
 	r.hostGitMemory = map[string]string{}
+	r.hostGitGoTest = false
 	path, err := stats.Path()
 	if err == nil {
 		var records []stats.Record
@@ -790,6 +791,11 @@ func (r *Runner) loadHostWroteMemory() {
 					why = WhyHostGit + "retry used Git metadata"
 				}
 				r.hostGitMemory[key] = why
+				project, _, _ := strings.Cut(key, "\x00")
+				if rec.Task == ExecTask && isDirectGoTest(strings.Fields(rec.Step)) &&
+					(project == r.hostWroteMemoryProject() || project == r.project()) {
+					r.hostGitGoTest = true
+				}
 				if rec.Project == r.project() && strings.HasPrefix(key, rec.Project+"\x00") {
 					r.hostGitMemory[r.hostWroteMemoryProject()+strings.TrimPrefix(key, rec.Project)] = why
 				}
