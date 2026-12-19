@@ -936,11 +936,20 @@ fix -diff` and the steps of its tasks without `remote: false` that need
 nothing of this machine (the list above; other steps of a multi-step task
 stay here, as below), at no price comparison: the price here leaves out the
 wait for this machine. Its line reads `graft: gate: <what> on pc, the rest
-waits for this machine, not held over host steps`. The gate's own process and shell steps
+waits for this machine, not held over host steps`. The built-in `go vet` and
+`go fix -diff` of all modules that go there in a row go as one command, so
+the gate waits in the host's queue once for them. The host runs them one
+after another and stops at the first that fails; each still has its `gate
+N/M` line as it starts and its own stats record, the wait in the record of
+the first. The output of such a command comes on stderr, the diff of `go fix`
+included. If the host does not start it, all its steps run here under one
+admission. A step that used Git there sends the whole command again through
+`run_git`, or here without `run_git`. The gate's own process and shell steps
 (`gate:` of `.graft.yaml`) run here as under `when: busy` to check the
 local tree. The built-in gofmt, staticcheck and lex checks,
 install and service steps and bound steps run here admitted, as
-below. A gate's step that wrote files on the host runs again here at once,
+below. A gate's step that wrote files on the host runs again here at once
+(of `go vet` and `go fix -diff` sent as one command, all of them),
 and the gate's later steps still go; a step the host refused (`broken_exit`)
 runs here, and so does every later step of the gate.
 A gate under the user config's `when: busy`, in a project without its own

@@ -292,8 +292,11 @@ type Runner struct {
 	glintCopies       map[string]glintCopyCheck
 
 	// heldRecords, when set, takes the step records recordStep gets instead
-	// of the frames and the stats: those of the gate's trimmed go vet probe.
+	// of the frames and the stats: those of the gate's trimmed go vet probe
+	// and of its go checks sent to the host as one command.
 	heldRecords *[]heldRecord
+	// goChecks is the group of the gate's go checks placedStep runs now.
+	goChecks *goCheckGroup
 
 	// frames are the tasks running now, outermost first; every process a
 	// step runs counts in all of them.
@@ -2081,13 +2084,24 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 		f.placement = stepPlacement{}
 		defer func() { r.pendingGatePlacement = stats.Placement{} }()
 	}
-	for i := range steps {
+	for i := 0; i < len(steps); {
 		if i > 0 {
 			f.placement = stepPlacement{}
 		}
-		if err := r.runGateStep(ctx, &steps[i], i+1, len(steps), advisory, onAdvisory); err != nil {
+		n, err := r.goCheckGroupSize(steps[i:])
+		if err != nil {
 			return err
 		}
+		if n > 1 {
+			err = r.runGoCheckGroup(ctx, steps[i:i+n], i+1, len(steps))
+		} else {
+			n = 1
+			err = r.runGateStep(ctx, &steps[i], i+1, len(steps), advisory, onAdvisory)
+		}
+		if err != nil {
+			return err
+		}
+		i += n
 	}
 	return nil
 }
@@ -2367,10 +2381,19 @@ func (r *Runner) runGateStep(ctx context.Context, gs *gateStep, number, total in
 	if advisory != nil && gs.step.Task != "" && advisory(gs.step.Task) {
 		return reportAdvisoryFailure(gs.step.Task, stepErr, onAdvisory)
 	}
+	return gateStepFailure(gs, s.Source, stepErr)
+}
+
+func gateStepFailure(gs *gateStep, source string, err error) error {
 	if gs.hint != "" {
-		return fmt.Errorf("gate failed at %q (see graft stats --failures): %w\n%s", s.Source, stepErr, gs.hint)
+		return fmt.Errorf("gate failed at %q (see graft stats --failures): %w\n%s", source, err, gs.hint)
 	}
-	return fmt.Errorf("gate failed at %q (see graft stats --failures): %w", s.Source, stepErr)
+	return fmt.Errorf("gate failed at %q (see graft stats --failures): %w", source, err)
+}
+
+// gateHeader is the line a gate step starts with.
+func gateHeader(source string, number, total int) string {
+	return fmt.Sprintf("graft: gate %d/%d: %s", number, total, source)
 }
 
 // projectBuiltinGoStep uses the project's ordinary heavy placement, without
@@ -2425,7 +2448,7 @@ func (r *Runner) runBuiltinGateStep(ctx context.Context, gs *gateStep, s config.
 }
 
 func (r *Runner) gateStepLine(gs *gateStep, s config.Step, number, total int) (string, func(), error) {
-	line := fmt.Sprintf("graft: gate %d/%d: %s", number, total, s.Source)
+	line := gateHeader(s.Source, number, total)
 	if r.gateSplit || !gs.builtin || len(r.frames) == 0 {
 		return line, func() {}, nil
 	}
@@ -3803,7 +3826,9 @@ func (r *Runner) prepareGateStep(ctx context.Context, s config.Step, t *config.T
 		return nil, err
 	}
 	return func(stepErr error) error {
-		return r.finishGateStep(ctx, frame, wasRemote, remote, started, stepErr, s, t, args, builtin)
+		return r.finishGateStep(ctx, frame, wasRemote, remote, started, stepErr, func(why string, busy bool) error {
+			return r.rerunGateStepHere(ctx, frame, why, s, t, args, builtin, busy)
+		})
 	}, nil
 }
 
@@ -3840,7 +3865,9 @@ func (r *Runner) admitGateStep(ctx context.Context, frame *frame, s config.Step,
 	return wasRemote, remote, started, nil
 }
 
-func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, remote bool, started time.Time, stepErr error, s config.Step, t *config.Task, args []string, builtin bool) error {
+// finishGateStep ends what admitGateStep placed; rerun runs it here for why
+// when its run on the host did not stand.
+func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, remote bool, started time.Time, stepErr error, rerun func(why string, busy bool) error) error {
 	hostWroteStep := false
 	if remote && stepErr == nil && r.gateCosts != nil {
 		elapsed := time.Since(started).Seconds()
@@ -3853,7 +3880,7 @@ func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, re
 		// The host works: only this step runs here, the files it
 		// writes are wanted here.
 		fmt.Fprintln(r.Stderr, line)
-		stepErr = r.rerunGateStepHere(ctx, frame, hw.why, s, t, args, builtin, false)
+		stepErr = rerun(hw.why, false)
 	}
 	if r.remoteStatusBlocksFallback {
 		r.remoteStatusBlocksFallback = false
@@ -3884,7 +3911,7 @@ func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, re
 		if err := r.journalFallback(frame, reason); err != nil {
 			stepErr = errors.Join(stepErr, err)
 		} else if !hostWroteStep {
-			stepErr = r.rerunGateStepHere(ctx, frame, r.remoteHeavy.Host+" "+where+": "+reason, s, t, args, builtin, busy)
+			stepErr = rerun(r.remoteHeavy.Host+" "+where+": "+reason, busy)
 		}
 	}
 	frame.remote = wasRemote
@@ -4087,7 +4114,11 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		case config.TestsJest, config.TestsPlaywright:
 			runErr = r.reportFileStep(ctx, attempt, s.Source, t.Tests, report, &remoteStderr)
 		default:
-			_, runErr = r.measureWithCapture(ctx, attempt, s.Source, true, &remoteStderr)
+			if r.goChecks != nil {
+				runErr = r.measureGoChecks(ctx, attempt, s.Source, &remoteStderr)
+			} else {
+				_, runErr = r.measureWithCapture(ctx, attempt, s.Source, true, &remoteStderr)
+			}
 			r.observeStepReport(attempt, stepReport{})
 		}
 		r.noteBrokenRemote(attempt, runErr, remoteStderr.String())
@@ -5649,6 +5680,9 @@ func (o *stepOutput) prepare(cmd *exec.Cmd, wantStderr, wantStdout bool, host *h
 	if err != nil {
 		return err
 	}
+	if host != nil {
+		host.tail = o.stderr
+	}
 	if merge {
 		cmd.Stdout = cmd.Stderr
 	} else {
@@ -5749,6 +5783,12 @@ func (c *tailCapture) Write(p []byte) (int, error) {
 		c.data = append([]byte(nil), c.data[len(c.data)-(64<<10):]...)
 	}
 	return len(p), nil
+}
+
+func (c *tailCapture) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.data = nil
 }
 
 func (c *tailCapture) reason() string {

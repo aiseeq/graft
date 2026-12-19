@@ -1043,7 +1043,7 @@ const remoteStopGrace = 30 * time.Second
 func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, vars map[string]string, threads string) *exec.Cmd {
 	command := r.remoteHeavy.Run
 	gitMetadata := r.hostHasGit()
-	if r.shouldRunGit(cmd.Args, t) {
+	if r.shouldRunGit(cmd.Args, t) || r.goChecks != nil && r.goChecks.git {
 		command = r.remoteHeavy.RunGit
 		gitMetadata = true
 	}

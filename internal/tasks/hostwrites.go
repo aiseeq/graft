@@ -385,11 +385,11 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 	}
 	words = append(words, r.hostArgs(cmd)...)
 	remote := exec.CommandContext(ctx, words[0], words[1:]...)
-	if wrapWrites || detectGit || guardGlint {
+	if wrapWrites || detectGit || guardGlint || r.goChecks != nil {
 		if r.hostLists == nil {
 			r.hostLists = map[*exec.Cmd]*hostWrites{}
 		}
-		r.hostLists[remote] = &hostWrites{detectGit: detectGit, detectGlint: guardGlint}
+		r.hostLists[remote] = &hostWrites{detectGit: detectGit, detectGlint: guardGlint, checks: r.goChecks}
 	}
 	return remote
 }
@@ -405,6 +405,8 @@ type hostWrites struct {
 	detectGit   bool
 	detectGlint bool
 	glintInput  string
+	checks      *goCheckGroup // told of each of its steps that starts
+	tail        *tailCapture
 }
 
 func (w *hostWrites) Write(p []byte) (int, error) {
@@ -422,7 +424,8 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 		}
 		if len(w.held) < len(hostWroteMarker) && strings.HasPrefix(hostWroteMarker, string(w.held)) ||
 			w.detectGit && len(w.held) < len(hostGitMarker) && strings.HasPrefix(hostGitMarker, string(w.held)) ||
-			w.detectGlint && len(w.held) < len(hostGlintInputMarker) && strings.HasPrefix(hostGlintInputMarker, string(w.held)) {
+			w.detectGlint && len(w.held) < len(hostGlintInputMarker) && strings.HasPrefix(hostGlintInputMarker, string(w.held)) ||
+			w.checks != nil && len(w.held) < len(gateStepMarker) && strings.HasPrefix(gateStepMarker, string(w.held)) {
 			return len(p), nil // the rest of a marker may come
 		}
 		marker := hostWroteMarker
@@ -430,6 +433,8 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 			marker = hostGitMarker
 		} else if w.detectGlint && bytes.HasPrefix(w.held, []byte(hostGlintInputMarker)) {
 			marker = hostGlintInputMarker
+		} else if w.checks != nil && bytes.HasPrefix(w.held, []byte(gateStepMarker)) {
+			marker = gateStepMarker
 		}
 		if !bytes.HasPrefix(w.held, []byte(marker)) {
 			if err := w.pass(1); err != nil {
@@ -441,7 +446,11 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 		if end < 0 {
 			return len(p), nil
 		}
-		if marker == hostGlintInputMarker {
+		if marker == gateStepMarker {
+			if err := w.checks.started(w); err != nil {
+				return len(p), err
+			}
+		} else if marker == hostGlintInputMarker {
 			w.glintInput = string(w.held[len(marker):end])
 		} else if marker == hostGitMarker {
 			w.git = append(w.git, string(w.held[len(marker):end]))
