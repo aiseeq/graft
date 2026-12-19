@@ -74,6 +74,14 @@ func TestGoFmtLightSizesTheFilesGofmtReads(t *testing.T) {
 	if why, err := r.goFmtLight(context.Background(), []string{"."}); err != nil || why != "" {
 		t.Errorf("gofmt over the bound and a file more = %q, %v; want it to wait", why, err)
 	}
+	for i := range lightGoFmtBytes / lightGoFmtFileBytes {
+		write(fmt.Sprintf("a%d.go", i), 1)
+	}
+	// The large file is neither the first nor the last of the list.
+	write("a1.go", lightGoFmtFileBytes+1)
+	if why, err := r.goFmtLight(context.Background(), []string{"."}); err != nil || why != "" {
+		t.Errorf("gofmt with one file over its bound among small ones = %q, %v; want it to wait", why, err)
+	}
 }
 
 // TestGoFmtLightFilesGoneFromTheTree: a tracked file deleted from the tree
