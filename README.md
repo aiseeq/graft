@@ -207,7 +207,7 @@ even that is below the `runnable` limit, and the current samples and LA1 are
 too, the head is admitted once `load.settle` has passed since the last sample
 before the gap. The count must not begin before the last admission. Without
 the file, in another format, after a change of the CPU set, a counter that
-went back or a reboot, it is not used. Where the kernel counts more than
+went back, a reboot or a suspend, it is not used. Where the kernel counts more than
 `procs_running` shows, the head just samples as usual.
 
 The second: one second of samples is enough when the
@@ -271,11 +271,8 @@ that task (`load.lock.*.admitted`); the marker is gone once the task releases
 its admission or its process exits. Then the task has no load left to show,
 and the next head does not wait out the rest of the interval: it is admitted
 as soon as the runnable mean, LA1 and the other measures are below their
-limits. A head that waits for the interval alone probes that marker every
-200 ms, without reading the rest of the machine, and takes the next reading
-once the task has ended, but no sooner than `swap_window` of `pressure.yaml`
-after its last reading, as swapping and IO pressure are measured between the
-two. A timestamp without a marker (an older graft, or one the head
+limits. A head that already waits finds that out at its next reading, once
+the interval or `load.poll` has passed, whichever is sooner. A timestamp without a marker (an older graft, or one the head
 replaced) keeps the whole interval. With the defaults and a steady queue
 below the limits, the first task on an idle machine starts at once or after one
 second of sampling (10 when the full `load.settle` window is needed). While it

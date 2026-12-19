@@ -83,6 +83,9 @@ func (m *machine) cpuWait(v pressure.Verdict) busyness {
 type bootStamp struct {
 	BootID string        `json:"boot_id"`
 	At     time.Duration `json:"boottime_ns"`
+	// asleep is how long the machine has been suspended since the boot: the
+	// boot clock counts that, the kernel's run and wait time does not.
+	asleep time.Duration
 }
 
 // lastAdmission is load.lock.last: the boot time of the last admission and
@@ -143,7 +146,7 @@ func (m *machine) checkInterval(path string, b busyness) (busyness, error) {
 	m.lastEnded = lastEnded(path, last.Admitted)
 	if elapsed < m.l.Interval && !m.lastEnded {
 		if b.why == "" {
-			b = busyness{why: WhySettle, text: fmt.Sprintf("less than %s since the last admission", m.l.Interval), last: last.Admitted}
+			b = busyness{why: WhySettle, text: fmt.Sprintf("less than %s since the last admission", m.l.Interval)}
 		}
 		if b.why == WhySettle || b.why == WhyLoad {
 			b.retryAt = m.now().Add(m.l.Interval - elapsed)
@@ -228,7 +231,7 @@ func (m *machine) checkWindow(path string) busyness {
 	if counted != "" {
 		remaining = min(remaining, wait)
 	}
-	return busyness{why: WhySettle, text: fmt.Sprintf("collecting %s of runnable measurements", length), retryAt: m.now().Add(remaining)}
+	return busyness{why: WhySettle, text: fmt.Sprintf("collecting runnable measurements for another %s", remaining.Round(time.Millisecond)), retryAt: m.now().Add(remaining)}
 }
 
 // runningShown reports whether every admitted task that still runs was

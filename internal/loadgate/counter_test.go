@@ -1,6 +1,8 @@
 package loadgate
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -16,6 +18,10 @@ import (
 type kernelWork struct {
 	version, cpus int
 	seconds       float64
+	// asleep is the part of the time passed the machine was suspended for.
+	asleep time.Duration
+	// paused runs as the waiting head starts each pause.
+	paused func()
 }
 
 func (k *kernelWork) write(t *testing.T) {
@@ -68,6 +74,19 @@ func after(t *testing.T, gap time.Duration, work float64, change func(k *kernelW
 		change(k, path, now)
 	}
 	m := measuredMachine(t, &now, path)
+	awake := m.bootNow
+	m.bootNow = func() (bootStamp, error) {
+		stamp, err := awake()
+		stamp.asleep = k.asleep
+		return stamp, err
+	}
+	if k.paused != nil {
+		sleep := m.sleep
+		m.sleep = func(ctx context.Context, d time.Duration) error {
+			k.paused()
+			return sleep(ctx, d)
+		}
+	}
 	var log strings.Builder
 	m.log = &log
 	adm, done, err := waitWithMachine(t.Context(), nil, path, "", 0, &log, "", m)
@@ -119,6 +138,44 @@ func TestKernelCountersCoverTheGap(t *testing.T) {
 		}},
 		{name: "an admission of a graft without counters since", gap: 20 * time.Second, work: 1, want: full, change: func(_ *kernelWork, path string, now time.Time) {
 			lastAdmittedAt(t, path, now.Add(-12*time.Second))
+		}},
+		{name: "no record of the last admission", gap: 12 * time.Second, work: 1, want: full, change: func(_ *kernelWork, path string, _ time.Time) {
+			if err := os.Remove(path + ".last"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// The boot before this one ran for about as long.
+		{name: "counters of another boot", gap: 12 * time.Second, work: 1, want: full, change: func(_ *kernelWork, path string, _ time.Time) {
+			w, err := readWindow(path + ".runnable")
+			if err != nil || w.Counter == nil {
+				t.Fatalf("%+v, %v; want a window with counters", w, err)
+			}
+			w.BootID = "before"
+			data, err := json.Marshal(w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path+".runnable", data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// Two seconds of forty runnable, then an hour of sleep. LA1 is too
+		// high for the short window.
+		{name: "asleep in the gap", gap: time.Hour, work: 80, want: full, change: func(k *kernelWork, _ string, _ time.Time) {
+			setLoadavg(t, 13)
+			k.asleep = time.Hour - 2*time.Second
+		}},
+		{name: "two clocks read apart", gap: 12 * time.Second, work: 1, change: func(k *kernelWork, _ string, _ time.Time) {
+			k.asleep = -sleepJitter
+		}},
+		// LA1 holds the head at first. By the next reading it does not, but
+		// what the kernel counted since the first one is not known.
+		{name: "counters lost while the head waits", gap: 12 * time.Second, work: 1, want: full, change: func(k *kernelWork, _ string, _ time.Time) {
+			setLoadavg(t, 17)
+			k.paused = func() {
+				setLoadavg(t, 1)
+				schedstat("version 17\ncpu0 0 0 0 0 0 0 many 1 7\n")(nil, "", time.Time{})
+			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

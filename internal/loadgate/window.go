@@ -245,27 +245,3 @@ func (m *machine) pauseAndSample(ctx context.Context, d time.Duration) error {
 	}
 	return m.pause(ctx, d)
 }
-
-// lastEndedPoll is how often a pause for the interval looks whether the last
-// admitted task has ended.
-const lastEndedPoll = 200 * time.Millisecond
-
-// pauseForLast pauses for d, sampling. A pause for the interval alone, after
-// the admission of marker, ends as that task ends: the next reading then
-// finds no interval. It lasts the swap window at least, as swapping and,
-// without the disk state source, the IO pressure are measured since the last
-// reading. Only the marker is probed meanwhile.
-func (m *machine) pauseForLast(ctx context.Context, d time.Duration, marker string) error {
-	if marker != "" && m.seat != nil {
-		for step := max(m.limits.SwapWindow, lastEndedPoll); step < d; step = lastEndedPoll {
-			if err := m.pauseAndSample(ctx, step); err != nil {
-				return err
-			}
-			if lastEnded(m.seat.loadPath, marker) {
-				return nil
-			}
-			d -= step
-		}
-	}
-	return m.pauseAndSample(ctx, d)
-}

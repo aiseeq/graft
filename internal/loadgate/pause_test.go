@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/aiseeq/akit/pressure"
 )
 
 // idleMachine is a machine with a limit of 16 whose last admission, with no
@@ -214,7 +212,7 @@ func TestUnreadableMarkerKeepsThePauses(t *testing.T) {
 	}
 	m.seat, m.window = &seat{}, runnableWindow{Since: 1, Updated: 1 + shortWindow}
 	b = m.checkWindow(path)
-	if b.text != "collecting 10s of runnable measurements" || !strings.Contains(log.String(), "running tasks not read, filling the whole runnable window: ") {
+	if b.text != "collecting runnable measurements for another 9s" || !strings.Contains(log.String(), "running tasks not read, filling the whole runnable window: ") {
 		t.Fatalf("%+v beside a marker that cannot be read, log %q; want the full window", b, log.String())
 	}
 }
@@ -231,29 +229,16 @@ func TestShortWindowBesideLongTask(t *testing.T) {
 	}
 }
 
-// countedMeter counts the full readings of the machine.
-type countedMeter struct {
-	machineMeter
-	checks int
-}
-
-func (c *countedMeter) Check(ctx context.Context, l pressure.Limits, kind string, fresh bool) (pressure.Verdict, error) {
-	c.checks++
-	return c.machineMeter.Check(ctx, l, kind, fresh)
-}
-
-// The head that waits for the interval alone starts as the last task ends,
-// in the middle of its pause, but not within the swap window of its last
-// reading. The machine is read again only then.
-func TestIntervalEndsInsideThePause(t *testing.T) {
+// A head that waits finds at its next reading, not before, that the last task
+// has ended: a task gone in the middle of a pause does not cut it short.
+func TestLastTaskEndsInsideThePause(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		endsAt      time.Duration // after the last admission; the head comes at 1s
-		from, until time.Duration
+		name                   string
+		interval, endsAt, want time.Duration // after the last admission; the head comes at 1s
 	}{
-		{"mid-pause", 2500 * time.Millisecond, 2500 * time.Millisecond, 2700 * time.Millisecond},
-		{"within the swap window", 1200 * time.Millisecond, 2 * time.Second, 2 * time.Second},
-		{"runs on", time.Hour, 5 * time.Second, 5 * time.Second},
+		{"the interval ends first", 5 * time.Second, 2500 * time.Millisecond, 5 * time.Second},
+		{"the poll ends first", 13 * time.Second, 2500 * time.Millisecond, 6 * time.Second},
+		{"runs on", 13 * time.Second, time.Hour, 13 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeMachine(t)
@@ -267,8 +252,7 @@ func TestIntervalEndsInsideThePause(t *testing.T) {
 			defer release()
 			now = now.Add(time.Second)
 			m := measuredMachine(t, &now, path)
-			meter := &countedMeter{machineMeter: m.meter}
-			m.meter = meter
+			m.l.Interval = tc.interval
 			advance, ended := m.sleep, false
 			m.sleep = func(ctx context.Context, d time.Duration) error {
 				if err := advance(ctx, d); err != nil {
@@ -285,8 +269,8 @@ func TestIntervalEndsInsideThePause(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer done()
-			if got := next.AdmittedAt.Sub(first.AdmittedAt); got < tc.from || got > tc.until || meter.checks != 2 {
-				t.Fatalf("started %s after the last admission, want %s to %s; %d readings of the machine, want 2", got, tc.from, tc.until, meter.checks)
+			if got := next.AdmittedAt.Sub(first.AdmittedAt); got != tc.want {
+				t.Fatalf("started %s after the last admission, want %s", got, tc.want)
 			}
 		})
 	}

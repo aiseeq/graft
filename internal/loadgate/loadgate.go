@@ -923,7 +923,7 @@ func (m *machine) pauseInQueue(ctx context.Context, b busyness, p *Priority, mar
 		}
 	}
 	m.payOwedWarned(ctx, p, true)
-	if err := m.pauseForLast(ctx, pause, b.last); err != nil {
+	if err := m.pauseAndSample(ctx, pause); err != nil {
 		if why != "" {
 			m.addWait(why, *mark, m.now())
 		}
@@ -1640,9 +1640,6 @@ func (c *BusyChecker) Why(ctx context.Context) (string, error) {
 type busyness struct {
 	why, text, key string
 	retryAt        time.Time
-	// last is the admission marker of the task whose interval alone holds
-	// this one.
-	last string
 }
 
 const (
