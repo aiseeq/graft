@@ -721,7 +721,8 @@ remote_heavy:
 ```
 
 With it, a task with `test_db: true` and `graft exec --heavy --test-db` go to
-the host like other heavy work. Before the first such step graft runs the
+the host like other heavy work, unless the project's `test_db` says `remote:
+false`. Before the first such step graft runs the
 command once, from the work tree root, and writes the server part of
 `test_db` (image, container, port or `free_port`, database, user, password,
 settings, tmpfs, ready_timeout) to its stdin as JSON, so the password stays out of
@@ -994,9 +995,9 @@ changed lines are still the same. Otherwise graft prints `graft: gate: <step>:
 staticcheck of <host> not used: <why>, running here`, runs the step here,
 admitted, and keeps the reason in `here` of its stats record. The gate's own
 process and shell steps (`gate:` of `.graft.yaml`) run here as under `when:
-busy` to check the local tree. The built-in gofmt and lex checks,
-install and service steps and bound steps run here admitted, as
-below. A gate's step that wrote files on the host runs again here at once
+busy` to check the local tree. The built-in gofmt and lex checks run here
+as below, light ones without an admission; install and service steps and
+bound steps run here admitted, as below. A gate's step that wrote files on the host runs again here at once
 (of `go vet` and `go fix -diff` sent as one command, as said above),
 and the gate's later steps still go; a step the host refused (`broken_exit`)
 runs here, and so does every later step of the gate.
@@ -1015,8 +1016,18 @@ host. Install, service and nested task steps stay here, but an install or
 service in a task does not hold its eligible Go checks here. A multi-step
 task's shell steps therefore remain together here, while a single shell step
 may run on the host. A one-step glint still needs its recorded host copy to
-match. Built-in `go vet` and `go fix -diff` can still go to the host. The gofmt check,
-installs, services and steps of tasks without `remote: true` run here
+match. Built-in `go vet` and `go fix -diff` can still go to the host. The
+built-in gofmt and lex checks run here; while what they read is small they
+are light and take no admission: gofmt over at most 20 MiB of the Go files
+it checks, none of them over 1 MiB (some 5 s of one thread, up to 15 s when
+it is all data literals), lex over at most 2 codices (0.2 to 2.2 s each). Each is sized again as it starts; `here` of its stats record
+says `gofmt is a light local gate check: <size> MiB of Go, …` or `lex is a
+light local gate check: <n> codex(es), …`. Over the bound, or when it cannot
+be sized, the check waits for this machine as below and its `here` is
+`gofmt is a local gate check` or `lex is a local gate check`. A gate whose
+steps here are only light checks says `the rest is built-in gofmt or lex
+within the bounds of a light check, not waiting for the machine`. Heavier
+checks, installs, services and steps of tasks without `remote: true` run here
 admitted: the first of a run of such steps in a row waits for this machine,
 the rest of the run, in the same task or the next, share its admission, so a
 busy machine does not queue each cheap step again. The gate gives that
@@ -1056,7 +1067,8 @@ queues as before, `graft: build: heavy, on this machine: <why>`:
   on a task that needs this machine's data; a graft on the remote host keeps
   nested heavy work there;
 - `remote: false` in the task: its steps write files needed here;
-- the task uses the test database and `remote_heavy` has no `test_db`
+- the task uses the test database and `test_db` says `remote: false`, or
+  `remote_heavy` has no `test_db`
   command (`the task uses the test database`), or has it but its `run` names
   no `{root}` or the command did not bring the server up, the reason says which (see
   `remote_heavy.test_db` below);
@@ -1202,7 +1214,7 @@ when the task ends and is not carried to another deploy.
 | `graft gocache trim [--older 25h] [--apply] [--max-wait 2h] [--free-below SIZE]` | remove the Go build cache entries unused for longer than `--older`, optionally only when filesystem space is low (see [Go build cache](#go-build-cache)) |
 | `graft gomodcache trim --root DIR... [--older 14d] [--apply]` | remove old module cache versions unused by module files under the required roots (see [Go module cache](#go-module-cache)) |
 | `graft help` | the commands the project's `.graft.yaml` uses, its tasks (those with `desc`, with their arguments) and services |
-| `graft help --json` | the same for programs, as one JSON object: `tool`, `version`, `global_flags`, `global_value_flags`, `commands` (each with `path`, `flags`, `value_flags`, `desc`, `rest`), `tasks` (every task of the project, sorted), `heavy_tasks` (sorted: the tasks that take the heavy admission themselves, the machine's queue or the host of `remote_heavy`, when run as `graft <name>`, that is those marked `heavy: true`; one light by its history is listed too, graft itself lets it run without the queue; a light task with heavy deps or `task:` steps is not listed: run as `graft <name>` it is refused unless they hit the cache, so it runs as `graft <name> --heavy` or under `graft exec --heavy`) and `tasks_error` when the project's tasks could not be read (then `tasks` and `heavy_tasks` are empty). `graft gate` is no task and is not listed: when it has steps it takes the admission itself, whole or step by step, unless it is light by its history |
+| `graft help --json` | the same for programs, as one JSON object: `tool`, `version`, `global_flags`, `global_value_flags`, `commands` (each with `path`, `flags`, `value_flags`, `desc`, `rest`), `tasks` (every task of the project, sorted), `heavy_tasks` (sorted: the tasks that take the heavy admission themselves, the machine's queue or the host of `remote_heavy`, when run as `graft <name>`, that is those marked `heavy: true`; one light by its history is listed too, graft itself lets it run without the queue; a light task with heavy deps or `task:` steps is not listed: run as `graft <name>` it is refused unless they hit the cache, so it runs as `graft <name> --heavy` or under `graft exec --heavy`), `test_db_tasks` (an object: each task marked `test_db: true` and the variable it gets the test database address in, `test_db.dsn_var`) and `tasks_error` when the project's tasks could not be read (then `tasks`, `heavy_tasks` and `test_db_tasks` are empty). `graft gate` is no task and is not listed: when it has steps it takes the admission itself, whole or step by step, unless it is light by its history |
 | `graft help <command>`, `graft <command> -h` | one command's part of `graft help`, with details such as the exit codes of `exec`; a command with flags lists them after it |
 | `graft --version` | print graft's own version |
 
@@ -2868,6 +2880,7 @@ test_db:
   migrate: [go, run, ./cmd/migrate, up]   # run after up with the DSN in dsn_var
   dsn_var: TEST_DB_DSN           # default
   ready_timeout: 60s             # default; readiness report interval, not a failure deadline
+  # remote: false                # every step with this database stays on this machine, graft exec --test-db too: migrate copies data only it has
 ```
 
 A task with `test_db: true` gets the DSN in `dsn_var`; when its steps go to

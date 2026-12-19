@@ -489,6 +489,10 @@ type gateStep struct {
 	// runs here, for here.
 	plan *staticcheckPlan
 	here string
+	// light is why a split gate runs this built-in check here without
+	// waiting for this machine, "" when what it reads is over the bound of
+	// a light check; nil for a step that always waits.
+	light func(context.Context) (string, error)
 }
 
 func isBuiltinGoVet(s config.Step) bool {
@@ -531,6 +535,7 @@ func (r *Runner) gateSteps(ctx context.Context) ([]gateStep, error) {
 		lex = append(lex, gateStep{
 			step: config.Step{Source: LexOutputsSource}, task: &config.Task{},
 			run: func(ctx context.Context) error { return r.checkLexOutputs(ctx, lexCodices) }, measured: true,
+			light: func(context.Context) (string, error) { return lexLightReason(len(lexCodices)), nil },
 		})
 	}
 	if !r.Config.GoVet.IsEnabled() && !r.Config.GoFix.Enabled && !r.Config.Staticcheck.Enabled && !r.Config.GoFmt.IsEnabled() {
@@ -577,6 +582,7 @@ func (r *Runner) gateSteps(ctx context.Context) ([]gateStep, error) {
 		steps = append(steps, gateStep{
 			step: config.Step{Source: GoFmtSource}, task: &config.Task{}, hint: goFmtHint,
 			run: func(ctx context.Context) error { return r.checkGoFmt(ctx, mods) }, builtinCost: true,
+			light: func(ctx context.Context) (string, error) { return r.goFmtLight(ctx, mods) },
 		})
 	}
 	return r.configSteps(steps), nil
@@ -1578,9 +1584,10 @@ func (r *Runner) checkGoFmt(ctx context.Context, modules []string) error {
 	return goFmtFailure(files)
 }
 
-// goFmtFiles are the files of the modules gofmt would change, sorted; only,
-// unless nil, limits them to its names.
-func (r *Runner) goFmtFiles(ctx context.Context, modules []string, only map[string]bool) ([]string, error) {
+// goFmtSources are the Go files of the modules gofmt checks, in git's
+// order, a file in a merge conflict once per stage; only, unless nil, limits
+// them to its names.
+func (r *Runner) goFmtSources(ctx context.Context, modules []string, only map[string]bool) ([]string, error) {
 	repo, err := r.repo()
 	if err != nil {
 		return nil, fmt.Errorf("listing Go files: %w", err)
@@ -1597,7 +1604,7 @@ func (r *Runner) goFmtFiles(ctx context.Context, modules []string, only map[stri
 	if err != nil {
 		return nil, err
 	}
-	var bad []string
+	var files []string
 	for file := range strings.SplitSeq(out, "\x00") {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("checking Go formatting: %w", err)
@@ -1611,6 +1618,23 @@ func (r *Runner) goFmtFiles(ctx context.Context, modules []string, only map[stri
 		}
 		if !goFmtInModule(file, moduleDirs, selected) {
 			continue
+		}
+		files = append(files, file)
+	}
+	return files, nil
+}
+
+// goFmtFiles are the files of the modules gofmt would change, sorted; only,
+// unless nil, limits them to its names.
+func (r *Runner) goFmtFiles(ctx context.Context, modules []string, only map[string]bool) ([]string, error) {
+	files, err := r.goFmtSources(ctx, modules, only)
+	if err != nil {
+		return nil, err
+	}
+	var bad []string
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("checking Go formatting: %w", err)
 		}
 		data, err := os.ReadFile(filepath.Join(r.Root, filepath.FromSlash(file)))
 		if errors.Is(err, os.ErrNotExist) {
@@ -2159,12 +2183,15 @@ func (r *Runner) enterSplitGateMode(ctx context.Context, steps []gateStep, neste
 	if err != nil {
 		return nil, err
 	}
-	restLight := false
+	restLight, restChecks := false, false
 	if !nestedAdmitted {
 		localSteps, stepErr := r.splitLocalStepNames(steps)
-		if stepErr != nil {
+		switch {
+		case stepErr != nil:
 			fmt.Fprintf(r.Stderr, "graft: gate: not checked for a light remainder, it waits for this machine: %v\n", stepErr)
-		} else {
+		case r.onlyLightChecks(ctx, steps, localSteps):
+			restChecks = true
+		default:
 			restLight = r.lightSplitRemainder(localSteps)
 		}
 	}
@@ -2173,7 +2200,9 @@ func (r *Runner) enterSplitGateMode(ctx context.Context, steps []gateStep, neste
 	if r.remoteHeavy.When == "busy" {
 		busy = "busy here: "
 	}
-	if restLight {
+	if restChecks {
+		fmt.Fprintf(r.Stderr, "graft: gate: %s%s on %s, the rest is built-in gofmt or lex within the bounds of a light check, not waiting for the machine\n", busy, description, r.remoteHeavy.Host)
+	} else if restLight {
 		remainderLeave, err = r.enterLightRemainder(ctx)
 		if err != nil {
 			return nil, err
@@ -2468,15 +2497,21 @@ func (r *Runner) runBuiltinGateStep(ctx context.Context, gs *gateStep, s config.
 		}
 	}
 	if r.gateSplit {
-		if err := r.enterSplit(ctx, stats.GateTask, "", "", false); err != nil {
-			return false, err
+		light, sizeErr := splitLight(ctx, gs)
+		if sizeErr != nil {
+			fmt.Fprintf(r.Stderr, "graft: gate: %v; it waits for this machine\n", sizeErr)
 		}
-	}
-	if r.gateSplit && s.Source == GoFmtSource && len(r.frames) > 0 {
-		frame := r.frames[len(r.frames)-1]
-		previous := frame.stepHere
-		frame.stepHere = "gofmt is a local gate check"
-		defer func() { frame.stepHere = previous }()
+		if light == "" {
+			if err := r.enterSplit(ctx, stats.GateTask, "", "", false); err != nil {
+				return false, err
+			}
+		}
+		if here := splitHere(light, gs); here != "" && len(r.frames) > 0 {
+			frame := r.frames[len(r.frames)-1]
+			previous := frame.stepHere
+			frame.stepHere = here
+			defer func() { frame.stepHere = previous }()
+		}
 	}
 	if gs.measured {
 		return true, run()
@@ -7161,9 +7196,13 @@ func (r *Runner) argv(s config.Step, t *config.Task, args []string, vars map[str
 	return envs.ExpandArgv(own, args, r.lookup.With(vars))
 }
 
-// repo is the repository at Root, opened once.
+// repo is the repository at Root, opened once. With NoTree Git is not asked
+// again: on remote_heavy's host its refusal counts as the step using Git.
 func (r *Runner) repo() (*gitx.Repo, error) {
 	if r.Repo == nil {
+		if r.NoTree {
+			return nil, gitx.ErrNotRepo
+		}
 		repo, err := gitx.Open(r.Root)
 		if err != nil {
 			return nil, err

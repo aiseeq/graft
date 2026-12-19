@@ -141,20 +141,18 @@ func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 
 func (a *App) execProject(opts ExecOptions) (string, *config.Config, *gitx.Repo, error) {
 	root, cfg := a.Dir, &config.Config{}
+	if tree := hostTreeWithoutGit(a.Dir); tree != "" && opts.TestDB {
+		cfg, err := projectConfig(tree)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		if err := a.requireGraft(cfg); err != nil {
+			return "", nil, nil, err
+		}
+		return tree, cfg, nil, nil
+	}
 	repo, err := gitx.Open(a.Dir)
 	if errors.Is(err, gitx.ErrNotRepo) {
-		if tree := hostTreeRoot(a.Dir); tree != "" && opts.TestDB {
-			// A test_db step graft sent to remote_heavy's host: its tree
-			// may come without Git metadata, its root named.
-			cfg, err := projectConfig(tree)
-			if err != nil {
-				return "", nil, nil, err
-			}
-			if err := a.requireGraft(cfg); err != nil {
-				return "", nil, nil, err
-			}
-			return tree, cfg, nil, nil
-		}
 		return root, cfg, nil, nil
 	}
 	if err != nil {
@@ -195,6 +193,21 @@ func hostTreeRoot(dir string) string {
 		return ""
 	}
 	return root
+}
+
+// hostTreeWithoutGit is the root of the tree sent to remote_heavy's host for
+// a test_db step without its Git metadata, "" elsewhere. Graft does not ask
+// Git about such a tree: the host counts a refused call as the step using
+// Git and repeats the step with the metadata.
+func hostTreeWithoutGit(dir string) string {
+	tree := hostTreeRoot(dir)
+	if tree == "" {
+		return ""
+	}
+	if _, err := os.Lstat(filepath.Join(tree, ".git")); !errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	return tree
 }
 
 func (a *App) configureExecRunner(r *tasks.Runner, root string, cfg *config.Config, opts ExecOptions) error {
