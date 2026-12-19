@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
 	"github.com/aiseeq/graft/v2/internal/execx"
@@ -199,6 +200,9 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		files := ""
 		if r.userRemote {
 			files = ", the files it writes stay there"
+		}
+		if r.NoTree {
+			files += ", only this directory is sent"
 		}
 		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s (the caller's variables, TMPDIR too, stay here%s: --env NAME passes one, --local runs here, for what only this machine has)\n", name, rh.Host, files)
 	} else {
@@ -586,10 +590,8 @@ func outsideGoModuleRoot(t *config.Task, dir string) (string, bool) {
 	if strings.Contains(os.Getenv("GOFLAGS"), "-modfile") {
 		return "", false
 	}
-	for _, arg := range argv {
-		if arg == "-modfile" || strings.HasPrefix(arg, "-modfile=") {
-			return "", false
-		}
+	if outsideGoLeadsOut(argv[subAt+1:]) {
+		return "", false
 	}
 
 	root, err := filepath.EvalSymlinks(dir)
@@ -613,8 +615,7 @@ func outsideGoModuleRoot(t *config.Task, dir string) (string, bool) {
 		return "", false
 	}
 	for _, replace := range mod.Replace {
-		path := replace.New.Path
-		if strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../") || filepath.IsAbs(path) {
+		if modfile.IsDirectoryPath(replace.New.Path) {
 			return "", false
 		}
 	}
@@ -628,7 +629,7 @@ func outsideGoModuleRoot(t *config.Task, dir string) (string, bool) {
 			break
 		}
 	}
-	if !outsideGoTreeSafe(root) {
+	if !outsideGoTreeSafe(root, argv[subAt] == "test") {
 		return "", false
 	}
 	return root, true
@@ -664,7 +665,28 @@ func outsideGoContains(parent, child string) bool {
 	return err == nil && (rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
 }
 
-func outsideGoTreeSafe(root string) bool {
+// outsideGoLeadsOut reports whether the words after go test or go vet name a
+// directory or go.mod other than the ones sent: -C, -modfile, a package above.
+func outsideGoLeadsOut(args []string) bool {
+	return slices.ContainsFunc(args, func(arg string) bool {
+		if arg == ".." || strings.HasPrefix(arg, "../") {
+			return true
+		}
+		flag, dash := strings.CutPrefix(arg, "-")
+		flag, _, _ = strings.Cut(strings.TrimPrefix(flag, "-"), "=")
+		return dash && (flag == "C" || flag == "modfile")
+	})
+}
+
+// outsideGoKeeps reports whether an entry of a tree outside git may hold keys.
+// No .gitignore keeps them from the host there.
+func outsideGoKeeps(name string) bool {
+	name = strings.ToLower(name)
+	return checks.SecretFilename(name) || strings.HasSuffix(name, ".env") || strings.HasPrefix(name, "credentials") ||
+		slices.Contains([]string{".git", ".envrc", ".netrc", ".npmrc", ".pgpass"}, name)
+}
+
+func outsideGoTreeSafe(root string, runsTests bool) bool {
 	entries := 0
 	var total int64
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
@@ -685,12 +707,11 @@ func outsideGoTreeSafe(root string) bool {
 		if filepath.Dir(rel) == "." && (entry.Name() == "out" || entry.Name() == "pc-out") {
 			return errors.New("outside Go tree contains an excluded root entry")
 		}
-		// No .gitignore keeps the keys of such a tree from the host.
-		if name := entry.Name(); name == ".env" || strings.HasPrefix(name, ".env.") {
-			return errors.New("outside Go tree contains an env file")
+		if outsideGoKeeps(entry.Name()) {
+			return errors.New("outside Go tree may contain keys")
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			return errors.New("outside Go tree contains a symlink")
+			return outsideGoLinkInside(root, path)
 		}
 		if entry.IsDir() {
 			return nil
@@ -699,12 +720,21 @@ func outsideGoTreeSafe(root string) bool {
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() && entry.Type()&os.ModeSymlink == 0 {
+		if !info.Mode().IsRegular() {
 			return errors.New("outside Go tree contains a non-regular entry")
 		}
 		total += info.Size()
 		if total > outsideGoMaxBytes {
 			return errors.New("outside Go tree is too large")
+		}
+		if runsTests && filepath.Ext(rel) == ".go" && !strings.HasPrefix(rel, "vendor"+string(filepath.Separator)) {
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if file := outsideGoNamesFile(root, path, src); file != "" {
+				return fmt.Errorf("outside Go tree names %s, which the host does not have", file)
+			}
 		}
 		return nil
 	})

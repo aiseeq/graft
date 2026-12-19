@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,7 +58,8 @@ func TestMain(m *testing.M) {
 		_ = user()
 		os.Exit(1)
 	}
-	if err := writeTestLoadConfig(os.Getenv("XDG_CONFIG_HOME")); err != nil {
+	// A test that runs this binary again hands it its own config: keep it.
+	if err := writeTestLoadConfigOnce(os.Getenv("XDG_CONFIG_HOME")); err != nil {
 		fmt.Fprintln(os.Stderr, "app test load window:", err)
 		_ = os.RemoveAll(cache)
 		_ = user()
@@ -89,6 +91,34 @@ func writeTestLoadConfig(configHome string) error {
 		return fmt.Errorf("test load config: %w", err)
 	}
 	return nil
+}
+
+func writeTestLoadConfigOnce(configHome string) error {
+	_, err := os.Lstat(filepath.Join(configHome, "graft", "config.yaml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return writeTestLoadConfig(configHome)
+	}
+	return err
+}
+
+func TestLoadConfigOfAParentTestIsKept(t *testing.T) {
+	home := t.TempDir()
+	if err := writeTestLoadConfigOnce(home); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "graft", "config.yaml")
+	if data, err := os.ReadFile(path); err != nil || string(data) != testLoadConfig {
+		t.Fatalf("config = %q, %v", data, err)
+	}
+	if err := os.WriteFile(path, []byte("modules: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTestLoadConfigOnce(home); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "modules: {}\n" {
+		t.Errorf("the parent's config = %q, %v", data, err)
+	}
 }
 
 func TestGateIndexCacheIsIsolated(t *testing.T) {

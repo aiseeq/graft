@@ -72,7 +72,7 @@ func Secrets(files []StagedFile, cfg config.Secrets) []Finding {
 		if config.Matches(cfg.Exceptions, f.Path) {
 			continue
 		}
-		if secretFilename(path.Base(f.Path)) {
+		if SecretFilename(path.Base(f.Path)) {
 			findings = append(findings, Finding{Path: f.Path, Reason: "secret filename"})
 			continue
 		}
@@ -94,10 +94,10 @@ func Secrets(files []StagedFile, cfg config.Secrets) []Finding {
 	return findings
 }
 
-// secretFilename recognizes common private-key and environment-file names.
+// SecretFilename recognizes common private-key and environment-file names.
 // Keep this independent of file contents so binary and oversized files are
 // covered without ever including their values in a finding.
-func secretFilename(name string) bool {
+func SecretFilename(name string) bool {
 	name = strings.ToLower(name)
 	if name == ".env" {
 		return true

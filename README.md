@@ -614,8 +614,14 @@ gate step whose tree is the home directory. The exception is a plain
 `go test` or `go vet` run outside git in the directory of a self-contained
 Go module of the user: that directory is sent. It stays here when it is or
 holds the home directory, has a `go.work` in it or above, a local `replace`,
-a `.env` or `.env.*` file, a symlink, `out` or `pc-out` at its top, more than
-20000 entries or 256 MiB, or when the command has `-C` or `-modfile`. A step needs
+a symlink that is absolute or leads out of it, a file that is neither regular
+nor a directory, `out` or `pc-out` at
+its top, more than 20000 entries or 256 MiB, or a name that may hold keys
+(`.env`, `*.env`, `*.pem`, `*.key`, `id_rsa`, `credentials*`, `.netrc`, a nested
+`.git` and the like); when the command has `-C`, `-modfile` or a package above
+the directory; and for `go test` when the Go source names a file above the
+module (`"../x"`) that exists here: the host does not have it, and a test would
+fail or be skipped there. A step needs
 this machine, and its task or exec stays here saying which step and why,
 when it is an install or service step; runs `docker`, `podman`,
 `docker-compose`, `nerdctl`, `systemctl`, `journalctl`, `sudo`, `graft` or `worker` (they place their
