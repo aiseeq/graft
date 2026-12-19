@@ -143,6 +143,9 @@ func (d *DB) PublishedPort(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if s.Port == 0 && d.Cfg.FreePort {
+		return 0, fmt.Errorf("%s publishes no port on 127.0.0.1, as a container made for a socket; remove it with docker rm -f, the next run makes it anew", d.Cfg.Container)
+	}
 	if s.Port == 0 {
 		return 0, fmt.Errorf("%s publishes no port on 127.0.0.1, test_db.port asks for %d; graft testdb recreate applies the config", d.Cfg.Container, d.Cfg.Port)
 	}
@@ -179,7 +182,7 @@ func (d *DB) socketBind() string {
 // and the socket directory.
 func (d *DB) networkMatches(s State) bool {
 	if !d.Cfg.Socket {
-		return s.Network != "none" && (!s.Running || s.Port == d.Cfg.Port)
+		return s.Network != "none" && (!s.Running || s.Port != 0 && (d.Cfg.FreePort || s.Port == d.Cfg.Port))
 	}
 	return s.Network == "none" && slices.Contains(s.Binds, d.socketBind())
 }
@@ -344,7 +347,11 @@ func (d *DB) runArgs(tmpfsVolumes []string) []string {
 	if d.Cfg.Socket {
 		args = append(args, "--network", "none", "-v", d.socketBind())
 	} else {
-		args = append(args, "-p", "127.0.0.1:"+strconv.Itoa(d.Cfg.Port)+":5432")
+		port := ""
+		if !d.Cfg.FreePort {
+			port = strconv.Itoa(d.Cfg.Port)
+		}
+		args = append(args, "-p", "127.0.0.1:"+port+":5432")
 	}
 	for _, v := range tmpfsVolumes {
 		args = append(args, "--tmpfs", v+":"+d.tmpfsOptions())

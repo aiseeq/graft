@@ -721,7 +721,7 @@ remote_heavy:
 With it, a task with `test_db: true` and `graft exec --heavy --test-db` go to
 the host like other heavy work. Before the first such step graft runs the
 command once, from the work tree root, and writes the server part of
-`test_db` (image, container, port, database, user, password, settings,
+`test_db` (image, container, port or `free_port`, database, user, password, settings,
 tmpfs, ready_timeout) to its stdin as JSON, so the password stays out of
 every process list; what the command writes to stderr is shown. `graft
 testdb server` needs no work tree: it checks that section as `.graft.yaml`'s
@@ -743,10 +743,17 @@ advisory lock that every sandbox sees (graft waits for it, with a line every
 environment is used as is, `.env` there is not kept in step, and nothing is
 brought up on this machine.
 
+A database on a socket (`test_db.socket: true`) is on a port there: the
+step in the sandbox sees the host's network, not the directory of the
+socket. graft sends `free_port: true` instead of a port, the container is
+published on a port of `127.0.0.1` docker picks, and the DSN the step gets
+names that port, not a socket. A container of that name created on the host
+for a socket publishes none: the command fails until it is removed there
+(`docker rm -f <container>`). A graft on the host that does not know
+`free_port` refuses the section, and the task stays here.
+
 The task stays here, its database brought up here, and says why: without
-the key, with a `run` that names no `{root}`, with `test_db.socket: true`
-(the socket would be in a directory of the host the step does not see), and
-when the command fails, prints no port (`hostA did not bring the test
+the key, with a `run` that names no `{root}`, and when the command fails, prints no port (`hostA did not bring the test
 database up (<its last stderr line>)`) or does not finish in `ready_timeout`
 and 5 minutes, left for pulling the image: graft then stops it. A `run` that could not carry the
 step (`broken_exit`) runs the task here with the database here. A graft on
@@ -1039,8 +1046,7 @@ queues as before, `graft: build: heavy, on this machine: <why>`:
 - `remote: false` in the task: its steps write files needed here;
 - the task uses the test database and `remote_heavy` has no `test_db`
   command (`the task uses the test database`), or has it but its `run` names
-  no `{root}`, the database is on a socket (`test_db.socket`) or the command
-  did not bring the server up, the reason says which (see
+  no `{root}` or the command did not bring the server up, the reason says which (see
   `remote_heavy.test_db` below);
 - the task uses a jest or playwright report file, `.env`
   keys (`dotenv`, `dotenv_sets`) or a `${KEY}` that is no variable of the

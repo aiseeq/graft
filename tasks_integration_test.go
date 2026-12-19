@@ -871,7 +871,7 @@ func testDBContainer(t *testing.T, stem string) string {
 	return container
 }
 
-var testDBContainerName = regexp.MustCompile(`^graft-it-testdb(?:-sets|-fresh|-tmpfs)?-(\d+)$`)
+var testDBContainerName = regexp.MustCompile(`^graft-it-testdb(?:-sets|-fresh|-tmpfs|-free)?-(\d+)$`)
 
 // deadTestDBContainers picks the containers of runs whose process is gone.
 func deadTestDBContainers(names []string, alive func(int) (bool, error)) ([]string, error) {

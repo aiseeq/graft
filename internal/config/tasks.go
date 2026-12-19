@@ -378,6 +378,10 @@ type TestDB struct {
 	// SocketDir is the host directory of the socket of a Socket database,
 	// under the user's cache; set by the config.
 	SocketDir string `yaml:"-"`
+	// FreePort publishes the database on a port of 127.0.0.1 docker picks,
+	// Port is then 0: remote_heavy's host serves a Socket database so, a
+	// step in a sandbox there sees the host's network, not its directories.
+	FreePort bool `yaml:"-"`
 	// Tmpfs is the size of the tmpfs the data volumes of the image are
 	// mounted in (512m, 2g), lowercased; empty keeps the data on disk.
 	Tmpfs string `yaml:"tmpfs"`
@@ -419,6 +423,9 @@ func (t *TestDB) DSN(database string) string {
 func (t *TestDB) Where() string {
 	if t.Socket {
 		return "a unix socket in " + t.SocketDir
+	}
+	if t.FreePort {
+		return "a free port of 127.0.0.1"
 	}
 	return fmt.Sprintf("127.0.0.1:%d", t.Port)
 }
@@ -964,6 +971,12 @@ func TestDBDir() (string, error) {
 // validateListen checks the port of a TCP database, or places the socket of
 // a Socket one.
 func (t *TestDB) validateListen() error {
+	if t.FreePort {
+		if t.Port != 0 || t.Socket {
+			return errors.New("free_port: not used with a port or a socket")
+		}
+		return nil
+	}
 	if !t.Socket {
 		if t.Port <= 0 || t.Port > 65535 {
 			return errors.New("test_db.port: required, 1-65535 (or socket: true)")

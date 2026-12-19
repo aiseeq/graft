@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/aiseeq/graft/v2/internal/gittest"
 )
 
@@ -152,6 +154,39 @@ func TestTestDBServerOutsideTree(t *testing.T) {
 	writeFile(t, created, "")
 	if stdout, stderr, err := run(server); err == nil || stdout != "" || !strings.Contains(stderr, "projecta-test publishes no port on 127.0.0.1, test_db.port asks for 5433") {
 		t.Errorf("graft testdb server = %q, %v for a container without a port, want a refusal\n%s", stdout, err, stderr)
+	}
+}
+
+// TestTestDBServerOnAFreePort: for a socket database graft testdb server
+// creates the container on a port docker picks, which the server answers
+// on, and the next run prints the same port without a warning.
+func TestTestDBServerOnAFreePort(t *testing.T) {
+	if os.Getenv("GRAFT_TEST_DOCKER") != "1" {
+		t.Skip("set GRAFT_TEST_DOCKER=1 to run against docker")
+	}
+	container := testDBContainer(t, "graft-it-testdb-free")
+	server := func() (string, string) {
+		cmd := exec.Command(graftBin, "testdb", "server")
+		cmd.Dir, cmd.Env = t.TempDir(), testEnv
+		cmd.Stdin = strings.NewReader(`{"image":"postgres:18-alpine","container":"` + container +
+			`","port":0,"free_port":true,"database":"app_test","user":"app","password":"app"}`)
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("graft testdb server: %v\n%s", err, stderr.String())
+		}
+		return stdout.String(), stderr.String()
+	}
+	port, _ := server()
+	conn, err := pgx.Connect(t.Context(), "postgres://app:app@127.0.0.1:"+strings.TrimSpace(port)+"/app_test?sslmode=disable")
+	if err != nil {
+		t.Fatalf("the server on port %q: %v", port, err)
+	}
+	if err := conn.Close(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if again, stderr := server(); again != port || strings.Contains(stderr, "warning") {
+		t.Errorf("the next run printed %q after %q:\n%s", again, port, stderr)
 	}
 }
 

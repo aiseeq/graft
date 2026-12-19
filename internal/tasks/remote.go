@@ -878,9 +878,7 @@ const TreeRootEnv = "GRAFT_TREE_ROOT"
 // testDBHere is why the task's test database keeps it here, "" when it uses
 // none or it may be on the host: remote_heavy names the command that brings
 // its server up there (test_db), run carries the tree with its .graft.yaml
-// ({root}) for the graft there that migrates it, and the database listens
-// on a port, which the step there reaches, not on a socket in this
-// machine's directory.
+// ({root}) for the graft there that migrates it.
 func (r *Runner) testDBHere(t *config.Task) string {
 	const why = "the task uses the test database"
 	switch {
@@ -890,8 +888,6 @@ func (r *Runner) testDBHere(t *config.Task) string {
 		return why
 	case !r.runNamesRoot():
 		return why + ", and remote_heavy.run names no " + config.RootPlaceholder + " to carry its .graft.yaml to the host"
-	case r.Config.TestDB != nil && r.Config.TestDB.Socket:
-		return why + " on a unix socket (test_db.socket), which a step on the host does not reach"
 	}
 	return ""
 }

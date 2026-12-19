@@ -61,7 +61,8 @@ func TestExecTestDBOnHostTreeWithoutGit(t *testing.T) {
 // TestHostServer: a test_db step on remote_heavy's host whose server
 // remote_heavy.test_db brought up takes the port it was given, the rest of
 // test_db as configured; elsewhere, or without the port, the configured
-// server stands; a port that is none, or a socket database, is refused.
+// server stands; a port that is none is refused. A socket database is
+// reached on the port too.
 func TestHostServer(t *testing.T) {
 	cfg := &config.TestDB{Image: "postgres:16-alpine", Container: "projecta-test", Port: 5432, Database: "projecta_test", User: "projecta"}
 	t.Setenv(tasks.HeavyOriginEnv, "host")
@@ -82,8 +83,10 @@ func TestHostServer(t *testing.T) {
 	t.Setenv(tasks.TestDBPortEnv, "54321")
 	socket := *cfg
 	socket.Socket, socket.Port = true, 0
-	if got, err := hostServer(&socket); err == nil {
-		t.Errorf("socket: %+v, want an error", got)
+	socket.SocketDir = "/c/s"
+	if got, err := hostServer(&socket); err != nil || got == nil ||
+		got.DSN(got.Database) != "postgres://projecta:@127.0.0.1:54321/projecta_test?sslmode=disable" || !socket.Socket {
+		t.Errorf("socket: %+v, %v, want the host's 127.0.0.1 on the port given, the config unchanged", got, err)
 	}
 	t.Setenv(tasks.HeavyOriginEnv, "")
 	if got, err := hostServer(cfg); got != nil || err != nil {
