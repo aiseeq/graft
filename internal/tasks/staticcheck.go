@@ -297,16 +297,53 @@ func (r *Runner) checkStaticcheck(ctx context.Context, module string) error {
 // checkStaticcheckMode keeps the forced full pass private to tests that compare
 // the narrowed run with a full ./... traversal.
 func (r *Runner) checkStaticcheckMode(ctx context.Context, module string, forceFull bool) error {
+	plan, err := r.planStaticcheck(ctx, module, forceFull)
+	if err != nil {
+		return err
+	}
+	if plan.notice != "" {
+		writeStaticcheckNotice(r, plan.notice)
+	}
+	if plan.skip {
+		return nil
+	}
+	return plan.recordPass(r.checkStaticcheckOutput(ctx, module, plan.selected, plan.changed))
+}
+
+// staticcheckPlan is what a staticcheck of a module is to run over, found
+// before it runs.
+type staticcheckPlan struct {
+	module string
+	// version is the tool's version with its pass key, recorded in
+	// versionPath by a full pass when record is set.
+	version, versionPath string
+	record               bool
+	changed              map[string]map[int]bool
+	selected             []string // none: the whole module
+	skip                 bool     // no package to check
+	notice               string
+}
+
+// recordPass records the plan's version when err is of a full pass that
+// finished, and returns err with the failure to record it.
+func (p *staticcheckPlan) recordPass(err error) error {
+	if recordErr := recordStaticcheckVersionAfterPass(p.versionPath, p.version, p.record, err); recordErr != nil {
+		return errors.Join(err, recordErr)
+	}
+	return err
+}
+
+func (r *Runner) planStaticcheck(ctx context.Context, module string, forceFull bool) (*staticcheckPlan, error) {
 	if _, err := exec.LookPath("staticcheck"); err != nil {
-		return fmt.Errorf("staticcheck is not in PATH: %w; install with go install honnef.co/go/tools/cmd/staticcheck@latest or use graft tools", err)
+		return nil, fmt.Errorf("staticcheck is not in PATH: %w; install with go install honnef.co/go/tools/cmd/staticcheck@latest or use graft tools", err)
 	}
 	version, versionPath, recordedVersion, err := r.staticcheckVersionState(ctx, module)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	changed, err := r.changedLines(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	configChanged, configErr := r.staticcheckConfigChanged()
 	env := os.Environ()
@@ -315,24 +352,21 @@ func (r *Runner) checkStaticcheckMode(ctx context.Context, module string, forceF
 	}
 	all, listErr := r.staticcheckPackages(ctx, module, env)
 	selected, fullReason := r.staticcheckRunSelection(module, changed, all, listErr, configChanged, configErr, recordedVersion, version, forceFull)
-	if fullReason != "" {
-		selected = nil
+	plan := &staticcheckPlan{module: module, version: version, versionPath: versionPath, changed: changed}
+	switch {
+	case fullReason != "":
+		plan.record = !configChanged
+		plan.notice = staticcheckFullPassNotice(len(all.Packages), listErr != nil, fullReason)
+	case len(selected) == 0:
+		plan.skip = true
+		plan.notice = fmt.Sprintf("graft: staticcheck skipped (0 of %d packages; no changed lines in module packages)", len(all.Packages))
+	default:
+		plan.selected = selected
+		if len(selected) < len(all.Packages) {
+			plan.notice = fmt.Sprintf("graft: staticcheck narrowed (%d of %d packages)", len(selected), len(all.Packages))
+		}
 	}
-	if fullReason == "" && len(selected) == 0 {
-		writeStaticcheckNotice(r, fmt.Sprintf("graft: staticcheck skipped (0 of %d packages; no changed lines in module packages)", len(all.Packages)))
-		return nil
-	}
-	if fullReason != "" {
-		writeStaticcheckFullPassNotice(r, len(all.Packages), listErr != nil, fullReason)
-	} else if len(selected) < len(all.Packages) {
-		writeStaticcheckNotice(r, fmt.Sprintf("graft: staticcheck narrowed (%d of %d packages)", len(selected), len(all.Packages)))
-	}
-	fullPass := fullReason != ""
-	runErr := r.checkStaticcheckOutput(ctx, module, selected, changed)
-	if err := recordStaticcheckVersionAfterPass(versionPath, version, fullPass && !configChanged, runErr); err != nil {
-		return errors.Join(runErr, err)
-	}
-	return runErr
+	return plan, nil
 }
 
 func (r *Runner) staticcheckRunSelection(module string, changed map[string]map[int]bool, all staticcheckPackageSet, listErr error, configChanged bool, configErr error, recordedVersion, version string, forceFull bool) ([]string, string) {
@@ -426,22 +460,11 @@ func (r *Runner) staticcheckPassFingerprint(ctx context.Context, module string) 
 	if err != nil {
 		return "", fmt.Errorf("getting Go toolchain and build tags for staticcheck: %w", err)
 	}
-	var goEnvValues struct {
-		GoVersion    string `json:"GOVERSION"`
-		GOOS         string `json:"GOOS"`
-		GOARCH       string `json:"GOARCH"`
-		CGOEnabled   string `json:"CGO_ENABLED"`
-		GoExperiment string `json:"GOEXPERIMENT"`
-		GOFLAGS      string `json:"GOFLAGS"`
-	}
+	var goEnvValues staticcheckGoEnv
 	if err := json.Unmarshal(goEnv, &goEnvValues); err != nil {
 		return "", fmt.Errorf("decoding Go environment for staticcheck: %w", err)
 	}
-	flags, err := splitGoFlags(goEnvValues.GOFLAGS)
-	if err != nil {
-		return "", fmt.Errorf("parsing Go build tags for staticcheck: %w", err)
-	}
-	tags, err := staticcheckBuildTags(flags)
+	key, err := goEnvValues.passKey()
 	if err != nil {
 		return "", err
 	}
@@ -487,12 +510,36 @@ func (r *Runner) staticcheckPassFingerprint(ctx context.Context, module string) 
 			return "", fmt.Errorf("separating staticcheck config fingerprint %s: %w", name, err)
 		}
 	}
-	key := staticcheckPassKey{GoVersion: goEnvValues.GoVersion, GOOS: goEnvValues.GOOS, GOARCH: goEnvValues.GOARCH, CGOEnabled: goEnvValues.CGOEnabled, GoExperiment: goEnvValues.GoExperiment, BuildTags: tags, ConfigHash: fmt.Sprintf("%x", h.Sum(nil))}
+	key.ConfigHash = fmt.Sprintf("%x", h.Sum(nil))
 	encoded, err := json.Marshal(key)
 	if err != nil {
 		return "", fmt.Errorf("encoding staticcheck pass key: %w", err)
 	}
 	return string(encoded), nil
+}
+
+// staticcheckGoEnv is the Go environment a staticcheck answers for, as go env
+// -json tells it.
+type staticcheckGoEnv struct {
+	GoVersion    string `json:"GOVERSION"`
+	GOOS         string `json:"GOOS"`
+	GOARCH       string `json:"GOARCH"`
+	CGOEnabled   string `json:"CGO_ENABLED"`
+	GoExperiment string `json:"GOEXPERIMENT"`
+	GOFLAGS      string `json:"GOFLAGS"`
+}
+
+// passKey is the pass key of the environment, without the configuration.
+func (e *staticcheckGoEnv) passKey() (staticcheckPassKey, error) {
+	flags, err := splitGoFlags(e.GOFLAGS)
+	if err != nil {
+		return staticcheckPassKey{}, fmt.Errorf("parsing Go build tags for staticcheck: %w", err)
+	}
+	tags, err := staticcheckBuildTags(flags)
+	if err != nil {
+		return staticcheckPassKey{}, err
+	}
+	return staticcheckPassKey{GoVersion: e.GoVersion, GOOS: e.GOOS, GOARCH: e.GOARCH, CGOEnabled: e.CGOEnabled, GoExperiment: e.GoExperiment, BuildTags: tags}, nil
 }
 
 func staticcheckBuildTags(flags []string) (string, error) {
@@ -646,13 +693,11 @@ func (r *Runner) staticcheckFullPassReason(module string, listErr error) (string
 	return "", nil
 }
 
-func writeStaticcheckFullPassNotice(r *Runner, packageCount int, countUnknown bool, reason string) {
+func staticcheckFullPassNotice(packageCount int, countUnknown bool, reason string) string {
 	if countUnknown {
-		writeStaticcheckNotice(r, fmt.Sprintf("graft: staticcheck full pass (package count unavailable): %s", reason))
-		return
+		return "graft: staticcheck full pass (package count unavailable): " + reason
 	}
-	count := strconv.Itoa(packageCount)
-	writeStaticcheckNotice(r, fmt.Sprintf("graft: staticcheck full pass (%s of %s packages): %s", count, count, reason))
+	return fmt.Sprintf("graft: staticcheck full pass (%d of %d packages): %s", packageCount, packageCount, reason)
 }
 
 func staticcheckChangedPackages(module string, changed map[string]map[int]bool, all staticcheckPackageSet) ([]string, error) {
@@ -842,19 +887,24 @@ func staticcheckWithListingError(listErr, runErr error, stderr string) error {
 const staticcheckRerunNotice = "graft: staticcheck reported a path outside this module's file list; rerun without -trimpath for this tree's paths"
 const staticcheckRerunUntranslatedError = "staticcheck still reported an untranslated path after rerunning with -trimpath=false"
 
-func (r *Runner) runStaticcheck(ctx context.Context, module string, trim bool, packages []string) ([]byte, string, error) {
-	args := []string{"-checks", "SA*", "-f", "json"}
+// staticcheckPackageArgs names packages on the command line, all of the
+// module for none.
+func staticcheckPackageArgs(packages []string) []string {
 	if len(packages) == 0 {
-		args = append(args, "./...")
-	} else {
-		for _, pkg := range packages {
-			if pkg == "." {
-				args = append(args, ".")
-			} else {
-				args = append(args, "./"+filepath.ToSlash(pkg))
-			}
-		}
+		return []string{"./..."}
 	}
+	args := make([]string, 0, len(packages))
+	for _, pkg := range packages {
+		if pkg != "." {
+			pkg = "./" + filepath.ToSlash(pkg)
+		}
+		args = append(args, pkg)
+	}
+	return args
+}
+
+func (r *Runner) runStaticcheck(ctx context.Context, module string, trim bool, packages []string) ([]byte, string, error) {
+	args := append([]string{"-checks", "SA*", "-f", "json"}, staticcheckPackageArgs(packages)...)
 	cmd := exec.CommandContext(ctx, "staticcheck", args...)
 	cmd.Dir = filepath.Join(r.Root, filepath.FromSlash(module))
 	cmd.Env = os.Environ()
