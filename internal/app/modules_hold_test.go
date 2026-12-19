@@ -88,7 +88,7 @@ func modulesHoldProject(t *testing.T) (string, *httptest.Server) {
 	if err := os.MkdirAll(filepath.Join(configHome, "graft"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(configHome, "graft", "config.yaml"), []byte("modules:\n  latest: [example.com/own, github.com/example/own-npm]\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(configHome, "graft", "config.yaml"), []byte(testLoadConfig+"modules:\n  latest: [example.com/own, github.com/example/own-npm]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", configHome)

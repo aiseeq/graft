@@ -120,12 +120,15 @@ func TestExecHeavyWritingOnHostRunsHere(t *testing.T) {
 		argv []string
 		file string
 	}{
-		"printf to a variable's file": {argv: []string{"sh", "-c", `out=result.txt; printf x >> "$out"`}, file: "result.txt"},
-		"cp keeping the time":         {argv: []string{"cp", "-p", "input.txt", "copy.txt"}, file: "copy.txt"},
+		"printf to a variable's file":              {argv: []string{"sh", "-c", `out=result.txt; printf x >> "$out"`}, file: "result.txt"},
+		"cp keeping the time":                      {argv: []string{"cp", "-p", "input.txt", "copy.txt"}, file: "copy.txt"},
+		"go build of a tree with one main package": {argv: []string{"go", "build", "-buildvcs=false", "./..."}, file: "sample"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)
 			writeTestFile(t, filepath.Join(p.root, "input.txt"), "x")
+			writeTestFile(t, filepath.Join(p.root, "go.mod"), "module example.com/sample\n\ngo 1.26\n")
+			writeTestFile(t, filepath.Join(p.root, "main.go"), "package main\n\nfunc main() {}\n")
 			var stderr bytes.Buffer
 			r := p.runner(&config.Config{}, io.Discard, &stderr)
 			if err := r.Exec(context.Background(), p.root, c.argv, true, false); err != nil {

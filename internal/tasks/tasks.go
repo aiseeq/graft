@@ -193,7 +193,8 @@ type Runner struct {
 	// Top names, in the stats, the command the tasks run under (commit,
 	// gate, deploy); empty names the outermost task instead.
 	Top string
-	// GraftVersion is this graft's version, part of ordinary task cache keys.
+	// GraftVersion is this graft's version, part of the key of a whole gate's
+	// pass; a task's key has taskCacheFormat instead.
 	GraftVersion string
 	// NoCache bypasses hits. Real checks still record their results.
 	NoCache bool
@@ -497,11 +498,13 @@ func builtinGateGoCheck(s config.Step) bool {
 	return isBuiltinGoVet(s) || isBuiltinGoFixDiff(s)
 }
 
-// gateSteps is the gate: when lex headers are present, lex checks generated
-// Markdown outputs against the main checkout from git worktree list,
-// then go vet ./... in every Go module of the tree first,
+// gateSteps is the gate: go vet ./... in every Go module of the tree first,
 // unless go_vet is turned off, then go fix -diff ./... in each with go_fix,
-// then the steps of the config. A module is the
+// then, when lex headers are present, lex checks generated Markdown outputs
+// against the main checkout from git worktree list, then staticcheck and
+// gofmt, then the steps of the config. The checks that run only on this
+// machine stand in a row after those that may go to remote_heavy's host: a
+// split gate admits a row of local steps once. A module is the
 // root when it has go.mod, and every directory below it with a go.mod that
 // git lists (tracked, or not ignored); testdata, vendor and node_modules are
 // skipped, and so are the directories of go_vet.exclude. The steps take
@@ -517,14 +520,15 @@ func (r *Runner) gateSteps(ctx context.Context) ([]gateStep, error) {
 	if err != nil {
 		return nil, err
 	}
+	var lex []gateStep
 	if len(lexCodices) > 0 {
-		steps = append(steps, gateStep{
+		lex = append(lex, gateStep{
 			step: config.Step{Source: LexOutputsSource}, task: &config.Task{},
 			run: func(ctx context.Context) error { return r.checkLexOutputs(ctx, lexCodices) }, measured: true,
 		})
 	}
 	if !r.Config.GoVet.IsEnabled() && !r.Config.GoFix.Enabled && !r.Config.Staticcheck.Enabled && !r.Config.GoFmt.IsEnabled() {
-		return r.configSteps(steps), nil
+		return r.configSteps(lex), nil
 	}
 	mods, err := r.goModules(goMods)
 	if err != nil {
@@ -554,6 +558,7 @@ func (r *Runner) gateSteps(ctx context.Context) ([]gateStep, error) {
 			})
 		}
 	}
+	steps = append(steps, lex...)
 	if r.Config.Staticcheck.Enabled {
 		for _, dir := range mods {
 			steps = append(steps, gateStep{

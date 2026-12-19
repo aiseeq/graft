@@ -226,7 +226,7 @@ func TestPilotGateRunsInstalledGraftInFreshHeadWorktree(t *testing.T) {
 	writePilotFile(t, pilot, "go.work", "go 1.23.0\n\nuse .\n")
 	newGraft := newPilotGraftScript(t, `#!/bin/sh
 set -eu
-test "$1" = gate
+test "$*" = "gate --no-cache"
 test -f .env
 grep -q PILOT_SETTING=present .env
 test "$GOWORK" = '`+filepath.Join(pilot, "go.work")+`'
@@ -241,7 +241,7 @@ exit 1
 	}
 	old := `#!/bin/sh
 set -eu
-test "$1" = gate
+test "$*" = "gate --no-cache"
 test -f .env
 grep -q PILOT_SETTING=present .env
 test "$GOWORK" = '` + filepath.Join(pilot, "go.work") + `'
@@ -282,7 +282,7 @@ func TestPilotGatePinsOnePilotCommitForBothRuns(t *testing.T) {
 	release := filepath.Join(t.TempDir(), "release-new-gate")
 	newGraft := newPilotGraftScript(t, `#!/bin/sh
 set -eu
-test "$1" = gate
+test "$*" = "gate --no-cache"
 printf started > '`+started+`'
 while [ ! -f '`+release+`' ]; do sleep 0.02; done
 printf 'graft: gate failed at "lint" (see graft stats --failures): step failed\n'
@@ -292,7 +292,7 @@ exit 1
 	oldRevision := filepath.Join(t.TempDir(), "installed-revision")
 	oldScript := `#!/bin/sh
 set -eu
-test "$1" = gate
+test "$*" = "gate --no-cache"
 cat revision > '` + oldRevision + `'
 if grep -qx A revision; then
 	printf 'graft: gate failed at "lint" (see graft stats --failures): step failed\n'
@@ -635,7 +635,8 @@ func newPilotGraftResult(t *testing.T, output string, exit int) string {
 		t.Fatal(err)
 	}
 	path := filepath.Join(bin, "graft")
-	script := "#!/bin/sh\nset -eu\ntest \"$1\" = gate\n"
+	// Passes kept by the installed graft must not answer for the new one.
+	script := "#!/bin/sh\nset -eu\ntest \"$*\" = 'gate --no-cache'\n"
 	if output != "" {
 		script += "cat <<'PILOT_GATE_OUTPUT'\n" + output
 		if !strings.HasSuffix(output, "\n") {

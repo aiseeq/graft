@@ -111,12 +111,13 @@ tasks:
 `
 
 func TestRecordVersionAndGate(t *testing.T) {
-	p := newCheckProject(t, unitConfig)
+	// A run record is of the content alone, whatever of the gate the task names.
+	p := newCheckProject(t, strings.Replace(unitConfig, "run: [[true]]", `run: [{sh: 'true "$GRAFT_GATE_BASE" "$GRAFT_COMMIT_MESSAGE_FILE"'}]`, 1))
 	p.run("unit", false, nil)
 	newer := func(r *Runner) { r.GraftVersion = "2.0.0" }
 	p.run("unit", true, newer)
 	p.run("plain", false, nil)
-	p.run("plain", false, newer)
+	p.run("plain", true, newer)
 	p.run("unit", true, func(r *Runner) { r.GateBase = "PROJ-123"; r.Extra = map[string]string{MessageFileEnv: "message"} })
 	p.write("VERSION", "2.0.0\n")
 	p.run("unit", true, nil)
@@ -283,9 +284,9 @@ func TestRecordCachedTestsWithoutVerify(t *testing.T) {
 `)
 	p.run("unit", false, nil)
 	p.run("unit", true, nil)
-	p.run("unit", false, func(r *Runner) { r.GraftVersion = "2.0.0" })
-	if rows := p.records("unit"); len(rows) != 2 || rows[0].Key == rows[1].Key || rows[0].Tests != 1 {
-		t.Fatalf("versioned reports: %+v", rows)
+	p.run("unit", true, func(r *Runner) { r.GraftVersion = "2.0.0" })
+	if rows := p.records("unit"); len(rows) != 1 || rows[0].Tests != 1 {
+		t.Fatalf("a pass on this tree ran again, reports: %+v", rows)
 	}
 }
 

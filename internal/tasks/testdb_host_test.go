@@ -88,19 +88,24 @@ var errBroughtUpHere = errors.New("the test database was brought up here")
 // on its stdin and the password not among its arguments; their step goes to
 // the host under a graft there, with the tree's root and the port the
 // command printed, and sees the DSN of that port; nothing is brought up here.
+// A socket database asks the host for a free port instead of naming one.
 func TestTestDBTaskGoesToHost(t *testing.T) {
-	for _, name := range []string{"task", "exec"} {
+	for _, name := range []string{"task", "exec", "socket"} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)
 			server := testDBHost(t, p, "[sh, '"+p.run+"', --tree, '{root}', --]", hostUp)
 			var stdout, stderr bytes.Buffer
-			r := p.runner(testDBConfig(), &stdout, &stderr)
+			cfg, port := testDBConfig(), 5432
+			if name == "socket" {
+				cfg.TestDB.Socket, cfg.TestDB.SocketDir, cfg.TestDB.Port, port = true, "/c/s", 0, 0
+			}
+			r := p.runner(cfg, &stdout, &stderr)
 			r.TestDB = func(context.Context) (TestDB, error) { return TestDB{}, errBroughtUpHere }
 			var err error
-			if name == "task" {
-				err = r.Run(context.Background(), "itest", nil)
-			} else {
+			if name == "exec" {
 				err = r.Exec(context.Background(), p.root, []string{"sh", "-c", `echo "dsn=$TEST_DB_DSN"`}, true, true)
+			} else {
+				err = r.Run(context.Background(), "itest", nil)
 			}
 			if err != nil {
 				t.Fatalf("%s: %v\n%s", name, err, stderr.String())
@@ -117,13 +122,18 @@ func TestTestDBTaskGoesToHost(t *testing.T) {
 			if args != "hostA graft testdb server" {
 				t.Errorf("remote_heavy.test_db got %q, want its own arguments only", args)
 			}
+			container := "projecta-test"
+			if name == "socket" {
+				container += "-port"
+			}
 			var got struct {
 				Image, Container, Database, User, Password string
 				Port                                       int
+				FreePort                                   bool `json:"free_port"`
 				Settings                                   []string
 			}
-			if err := json.Unmarshal([]byte(input), &got); err != nil || got.Image != "postgres:16-alpine" || got.Container != "projecta-test" ||
-				got.Port != 5432 || got.Database != "projecta_test" || got.User != "projecta" || got.Password != testDBPassword ||
+			if err := json.Unmarshal([]byte(input), &got); err != nil || got.Image != "postgres:16-alpine" || got.Container != container ||
+				got.Port != port || got.FreePort != (name == "socket") || got.Database != "projecta_test" || got.User != "projecta" || got.Password != testDBPassword ||
 				len(got.Settings) != 1 || got.Settings[0] != "fsync=off" {
 				t.Errorf("remote_heavy.test_db stdin %q (%v), want the server part of test_db", input, err)
 			}
@@ -136,20 +146,18 @@ func TestTestDBTaskGoesToHost(t *testing.T) {
 
 // TestTestDBTaskStaysWhenHostCannot: a test_db task stays here, its database
 // brought up here, when remote_heavy names no test_db command, when run
-// names no {root} to carry .graft.yaml, for a database on a socket, and when
-// the test_db command did not bring the server up, or not within
+// names no {root} to carry .graft.yaml, and when the test_db command did not bring the server up, or not within
 // ready_timeout and the time to pull the image.
 func TestTestDBTaskStaysWhenHostCannot(t *testing.T) {
 	saved := hostTestDBPull
 	t.Cleanup(func() { hostTestDBPull = saved })
 	for name, c := range map[string]struct {
-		hostTestDB, noRoot, socket bool
-		fail                       hostFailure
-		why                        string
+		hostTestDB, noRoot bool
+		fail               hostFailure
+		why                string
 	}{
 		"no test_db on the host": {why: "the task uses the test database"},
 		"run without the root":   {hostTestDB: true, noRoot: true, why: "the task uses the test database, and remote_heavy.run names no {root} to carry its .graft.yaml to the host"},
-		"socket":                 {hostTestDB: true, socket: true, why: "the task uses the test database on a unix socket (test_db.socket), which a step on the host does not reach"},
 		"server not brought up":  {hostTestDB: true, fail: hostFails, why: "hostA did not bring the test database up (docker: cannot connect to the docker daemon)"},
 		"no port printed":        {hostTestDB: true, fail: hostNoPort, why: "hostA did not bring the test database up (sh SSH hostA graft testdb server printed no port: strconv.Atoi: parsing \"started\": invalid syntax)"},
 		"server command hangs":   {hostTestDB: true, fail: hostHangs, why: "hostA did not bring the test database up (sh SSH hostA graft testdb server did not finish in 300ms)"},
@@ -166,7 +174,6 @@ func TestTestDBTaskStaysWhenHostCannot(t *testing.T) {
 				why = strings.ReplaceAll(why, "SSH", filepath.Join(filepath.Dir(server), "ssh.sh"))
 			}
 			cfg := testDBConfig()
-			cfg.TestDB.Socket = c.socket
 			hostTestDBPull = saved
 			if c.fail == hostHangs {
 				cfg.TestDB.ReadyTimeout, hostTestDBPull = 100*time.Millisecond, 200*time.Millisecond

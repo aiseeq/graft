@@ -143,10 +143,22 @@ func (d *DB) PublishedPort(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if s.Port == 0 && d.Cfg.FreePort {
+		return 0, fmt.Errorf("%s publishes no port on 127.0.0.1; %s", d.Cfg.Container, d.applyConfig())
+	}
 	if s.Port == 0 {
-		return 0, fmt.Errorf("%s publishes no port on 127.0.0.1, test_db.port asks for %d; graft testdb recreate applies the config", d.Cfg.Container, d.Cfg.Port)
+		return 0, fmt.Errorf("%s publishes no port on 127.0.0.1, test_db.port asks for %d; %s", d.Cfg.Container, d.Cfg.Port, d.applyConfig())
 	}
 	return s.Port, nil
+}
+
+// applyConfig says how to make the container anew as the config asks: a
+// container on a free port is of no config graft testdb recreate would read.
+func (d *DB) applyConfig() string {
+	if d.Cfg.FreePort {
+		return "docker rm -f -v " + d.Cfg.Container + " on this machine removes it, the next run makes it anew"
+	}
+	return "graft testdb recreate applies the config"
 }
 
 // socketMount is where the container sees the socket directory of a socket
@@ -179,7 +191,7 @@ func (d *DB) socketBind() string {
 // and the socket directory.
 func (d *DB) networkMatches(s State) bool {
 	if !d.Cfg.Socket {
-		return s.Network != "none" && (!s.Running || s.Port == d.Cfg.Port)
+		return s.Network != "none" && (!s.Running || s.Port != 0 && (d.Cfg.FreePort || s.Port == d.Cfg.Port))
 	}
 	return s.Network == "none" && slices.Contains(s.Binds, d.socketBind())
 }
@@ -291,8 +303,7 @@ func (d *DB) UpServer(ctx context.Context) error {
 		}
 	}
 	if drift := d.Drift(s); drift != "" {
-		fmt.Fprintf(d.Log, "graft: warning: %s was created with other %s; graft testdb recreate applies the config\n",
-			d.Cfg.Container, drift)
+		fmt.Fprintf(d.Log, "graft: warning: %s was created with other %s; %s\n", d.Cfg.Container, drift, d.applyConfig())
 	}
 	// A server that answered without docker is ready: serverState asked.
 	if s.Refused == nil {
@@ -344,7 +355,11 @@ func (d *DB) runArgs(tmpfsVolumes []string) []string {
 	if d.Cfg.Socket {
 		args = append(args, "--network", "none", "-v", d.socketBind())
 	} else {
-		args = append(args, "-p", "127.0.0.1:"+strconv.Itoa(d.Cfg.Port)+":5432")
+		port := ""
+		if !d.Cfg.FreePort {
+			port = strconv.Itoa(d.Cfg.Port)
+		}
+		args = append(args, "-p", "127.0.0.1:"+port+":5432")
 	}
 	for _, v := range tmpfsVolumes {
 		args = append(args, "--tmpfs", v+":"+d.tmpfsOptions())

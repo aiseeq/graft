@@ -110,3 +110,36 @@ func TestSplitGateLocalRunSharesAdmission(t *testing.T) {
 		t.Fatalf("admissions here = %d, want 1 for the two local steps\n%s", *admissions, log.String())
 	}
 }
+
+// TestSplitGateLexSharesAdmissionOfLocalChecks: the built-in lex check runs
+// after the go vet sent to the host, under one admission here with gofmt.
+func TestSplitGateLexSharesAdmissionOfLocalChecks(t *testing.T) {
+	var out, log bytes.Buffer
+	cfg := &config.Config{Gate: []config.Step{{Task: "host"}}}
+	r, p, admissions, held := splitHoldRunner(t, cfg, &out, &log)
+	cfg.Tasks = map[string]*config.Task{"host": splitHoldTask(true, heldProbe(held, "HOST"))}
+	bin := t.TempDir()
+	lexRan := filepath.Join(bin, "ran")
+	script := "#!/bin/sh\nif [ -e '" + held + "' ]; then echo HELD; else echo FREE; fi >> '" + lexRan + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "lex"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeTestFile(t, filepath.Join(p.root, "built.md"), "<!-- lex: built from "+bin+"/manifest/built.yaml -->\ntext\n")
+	if err := r.Gate(t.Context()); err != nil {
+		t.Fatalf("gate: %v\n%s", err, log.String())
+	}
+	if got, err := os.ReadFile(lexRan); err != nil || string(got) != "HELD\n" {
+		t.Fatalf("lex ran %q, %v; want once under the admission here\n%s", got, err, log.String())
+	}
+	vet, lex, gofmt := strings.Index(out.String(), ": "+GoVetSource), strings.Index(out.String(), ": "+LexOutputsSource), strings.Index(out.String(), ": "+GoFmtSource)
+	if vet < 0 || lex < vet || gofmt < lex {
+		t.Fatalf("want go vet, lex, gofmt in this order: %q", out.String())
+	}
+	if sent := p.sent(t); !strings.Contains(sent, "vet") {
+		t.Fatalf("go vet did not go to the host: %q\n%s", sent, log.String())
+	}
+	if *admissions != 1 {
+		t.Fatalf("admissions here = %d, want 1 for lex and gofmt\n%s", *admissions, log.String())
+	}
+}

@@ -82,6 +82,11 @@ func TestRunArgs(t *testing.T) {
 	if got := (&DB{Cfg: cfg}).runArgs(nil); !slices.Equal(got, want) {
 		t.Errorf("on disk:\n got %q\nwant %q", got, want)
 	}
+	free := *cfg
+	free.Port, free.FreePort = 0, true
+	if got := strings.Join((&DB{Cfg: &free}).runArgs(nil), " "); !strings.Contains(got, " -p 127.0.0.1::5432 postgres") {
+		t.Errorf("free port: %q, want docker to pick the port", got)
+	}
 	cfg.Tmpfs = "2g"
 	want = slices.Insert(want, 16, "--tmpfs", "/var/lib/postgresql:rw,size=2g", "--tmpfs", "/x:rw,size=2g")
 	if got := (&DB{Cfg: cfg}).runArgs([]string{"/var/lib/postgresql", "/x"}); !slices.Equal(got, want) {
@@ -164,6 +169,7 @@ func TestRunArgsSocket(t *testing.T) {
 
 func TestDriftListening(t *testing.T) {
 	tcp := &DB{Cfg: &config.TestDB{Port: 55432}}
+	free := &DB{Cfg: &config.TestDB{FreePort: true}}
 	sock := &DB{Cfg: &config.TestDB{Socket: true, SocketDir: "/c/s"}}
 	sockCmd := []string{"-c", "unix_socket_directories=/var/run/postgresql,/run/graft-testdb"}
 	for _, c := range []struct {
@@ -176,6 +182,9 @@ func TestDriftListening(t *testing.T) {
 		{tcp, State{Exists: true, Running: true, Network: "bridge", Port: 55999}, "listening (network bridge, port 55999, the config asks for 127.0.0.1:55432)"},
 		{tcp, State{Exists: true, Running: true, Network: "bridge"}, "listening (network bridge, the config asks for 127.0.0.1:55432)"},
 		{tcp, State{Exists: true, Running: true, Refused: outsideRefusal}, ""},
+		{free, State{Exists: true, Running: true, Network: "bridge", Port: 55999}, ""},
+		{free, State{Exists: true, Running: true, Network: "bridge"}, "listening (network bridge, the config asks for a free port of 127.0.0.1)"},
+		{free, State{Exists: true, Network: "none"}, "listening (network none, the config asks for a free port of 127.0.0.1)"},
 		{sock, State{Exists: true, Running: true, Cmd: sockCmd, Network: "none", Binds: []string{"/c/s:/run/graft-testdb:z"}}, ""},
 		{tcp, State{Exists: true, Network: "none"}, "listening (network none, the config asks for 127.0.0.1:55432)"},
 		{sock, State{Exists: true, Cmd: sockCmd, Network: "none", Binds: []string{"/c/s:/run/graft-testdb:z"}}, ""},
@@ -208,5 +217,17 @@ func TestUnifiedPath(t *testing.T) {
 	}
 	if _, err := unifiedPath("12:memory:/docker/c2\n1:name=systemd:/docker/c2\n"); !errors.Is(err, ErrNoCgroup) {
 		t.Errorf("v1: %v", err)
+	}
+}
+
+// The advice for a container on a free port names docker on the host: no
+// .graft.yaml there holds its config for graft testdb recreate.
+func TestApplyConfig(t *testing.T) {
+	free := &DB{Cfg: &config.TestDB{Container: "projecta-test-port", FreePort: true}}
+	if got := free.applyConfig(); !strings.Contains(got, "docker rm -f -v projecta-test-port") || strings.Contains(got, "recreate") {
+		t.Errorf("free port: %q", got)
+	}
+	if got := (&DB{Cfg: &config.TestDB{Container: "projecta-test", Port: 5433}}).applyConfig(); got != "graft testdb recreate applies the config" {
+		t.Errorf("a port of the config: %q", got)
 	}
 }

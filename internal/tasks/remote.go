@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
 	"github.com/aiseeq/graft/v2/internal/execx"
@@ -199,6 +200,9 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		files := ""
 		if r.userRemote {
 			files = ", the files it writes stay there"
+		}
+		if r.NoTree {
+			files += ", only this directory is sent"
 		}
 		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on %s (the caller's variables, TMPDIR too, stay here%s: --env NAME passes one, --local runs here, for what only this machine has)\n", name, rh.Host, files)
 	} else {
@@ -547,7 +551,7 @@ const (
 // all of it; the home directory is not sent even when it is a work tree.
 func (r *Runner) noTreeHere(t *config.Task, dir string) (string, error) {
 	if r.NoTree {
-		if root, ok := outsideGoModuleRoot(t, dir, stats.WorkerJob()); ok {
+		if root, ok := outsideGoModuleRoot(t, dir); ok {
 			r.Root = root
 			return "", nil
 		}
@@ -564,12 +568,12 @@ var (
 	outsideGoMaxEntries       = 20_000
 )
 
-// outsideGoModuleRoot permits only a self-contained Go module copied below
-// the worker's private TMPDIR to use remote_heavy when there is no Git tree.
-// It returns the canonical cwd, which is the only tree sent to the host.
-func outsideGoModuleRoot(t *config.Task, dir, job string) (string, bool) {
-	tmp, hasTmp := os.LookupEnv("TMPDIR")
-	if job == "" || !hasTmp || tmp == "" || t == nil || len(t.Run) != 1 {
+// outsideGoModuleRoot permits only a self-contained Go module, the user's own
+// and not the home directory or one above it, to use remote_heavy when there
+// is no Git tree. It returns the canonical cwd, which is the only tree sent to
+// the host.
+func outsideGoModuleRoot(t *config.Task, dir string) (string, bool) {
+	if t == nil || len(t.Run) != 1 {
 		return "", false
 	}
 	argv := t.Run[0].Argv
@@ -586,10 +590,8 @@ func outsideGoModuleRoot(t *config.Task, dir, job string) (string, bool) {
 	if strings.Contains(os.Getenv("GOFLAGS"), "-modfile") {
 		return "", false
 	}
-	for _, arg := range argv {
-		if arg == "-modfile" || strings.HasPrefix(arg, "-modfile=") {
-			return "", false
-		}
+	if outsideGoLeadsOut(argv[subAt+1:]) {
+		return "", false
 	}
 
 	root, err := filepath.EvalSymlinks(dir)
@@ -597,27 +599,7 @@ func outsideGoModuleRoot(t *config.Task, dir, job string) (string, bool) {
 		//nolint:error-masked-as-false-bool // A cwd that cannot be canonicalized is not eligible for host transfer.
 		return "", false
 	}
-	tmp, err = filepath.EvalSymlinks(tmp)
-	if err != nil {
-		//nolint:error-masked-as-false-bool // A TMPDIR that cannot be canonicalized is not eligible for host transfer.
-		return "", false
-	}
-	tmpInfo, err := os.Stat(tmp)
-	if err != nil {
-		//nolint:error-masked-as-false-bool // An unreadable TMPDIR cannot authorize sending a tree.
-		return "", false
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		//nolint:error-masked-as-false-bool // An unresolved HOME cannot authorize sending a tree.
-		return "", false
-	}
-	if !outsideGoPrivateTMP(tmp, tmpInfo, home) {
-		return "", false
-	}
-	rel, err := filepath.Rel(tmp, root)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		// masked-error-in-or-condition: safe — an invalid relative path fails the containment check closed.
+	if !outsideGoOwnDir(root) {
 		return "", false
 	}
 
@@ -633,8 +615,7 @@ func outsideGoModuleRoot(t *config.Task, dir, job string) (string, bool) {
 		return "", false
 	}
 	for _, replace := range mod.Replace {
-		path := replace.New.Path
-		if strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../") || filepath.IsAbs(path) {
+		if modfile.IsDirectoryPath(replace.New.Path) {
 			return "", false
 		}
 	}
@@ -648,29 +629,35 @@ func outsideGoModuleRoot(t *config.Task, dir, job string) (string, bool) {
 			break
 		}
 	}
-	if !outsideGoTreeSafe(root) {
+	if !outsideGoTreeSafe(root, argv[subAt] == "test") {
 		return "", false
 	}
 	return root, true
 }
 
-func outsideGoPrivateTMP(tmp string, info os.FileInfo, home string) bool {
-	if info == nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+// outsideGoOwnDir reports whether root belongs to the user and holds no home
+// directory: sending the home directory once copied 33 GB to the host.
+func outsideGoOwnDir(root string) bool {
+	info, err := os.Stat(root)
+	if err != nil {
+		//nolint:error-masked-as-false-bool // An unreadable directory cannot be sent.
 		return false
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || int(stat.Uid) != os.Getuid() {
 		return false
 	}
-	if home == "" {
-		return false
-	}
-	home, err := filepath.EvalSymlinks(home)
+	home, err := os.UserHomeDir()
 	if err != nil {
 		//nolint:error-masked-as-false-bool // An unresolved HOME cannot authorize sending a tree.
 		return false
 	}
-	return !outsideGoContains(tmp, home) && !outsideGoContains(home, tmp)
+	home, err = filepath.EvalSymlinks(home)
+	if err != nil {
+		//nolint:error-masked-as-false-bool // An unresolved HOME cannot authorize sending a tree.
+		return false
+	}
+	return !outsideGoContains(root, home)
 }
 
 func outsideGoContains(parent, child string) bool {
@@ -678,7 +665,49 @@ func outsideGoContains(parent, child string) bool {
 	return err == nil && (rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
 }
 
-func outsideGoTreeSafe(root string) bool {
+// outsideGoLeadsOut reports whether the words after go test or go vet name a
+// directory or go.mod other than the ones sent: -C, -modfile, a package above.
+func outsideGoLeadsOut(args []string) bool {
+	return slices.ContainsFunc(args, func(arg string) bool {
+		if arg == ".." || strings.HasPrefix(arg, "../") {
+			return true
+		}
+		flag, dash := strings.CutPrefix(arg, "-")
+		flag, _, _ = strings.Cut(strings.TrimPrefix(flag, "-"), "=")
+		return dash && (flag == "C" || flag == "modfile")
+	})
+}
+
+// outsideGoKeeps reports whether an entry of a tree outside git may hold keys.
+// No .gitignore keeps them from the host there.
+func outsideGoKeeps(name string, dir bool) bool {
+	name = strings.ToLower(name)
+	if checks.SecretFilename(name) || slices.ContainsFunc(outsideGoKeyNames, func(pattern string) bool {
+		ok, err := filepath.Match(pattern, name)
+		return ok && err == nil
+	}) {
+		return true
+	}
+	// A package, a source or a page about secrets holds none: secretmask/,
+	// secret.go, credentials.md.
+	return !dir && !slices.Contains(outsideGoSources, filepath.Ext(name)) &&
+		slices.ContainsFunc([]string{"secret", "credential", "token", "passw"}, func(word string) bool { return strings.Contains(name, word) })
+}
+
+// outsideGoSources are the extensions of sources and pages: one named after
+// secrets is about them.
+var outsideGoSources = []string{".go", ".md", ".sh", ".py", ".js", ".jsx", ".ts", ".tsx", ".css", ".html", ".sql", ".proto", ".tmpl"}
+
+// outsideGoKeyNames are the names, beyond the ones a commit is checked for,
+// under which tools keep keys, passwords and tokens.
+var outsideGoKeyNames = []string{
+	".git", "*.env", "*.env.local", ".env-*", "env.local", ".envrc",
+	"id_dsa*", "id_ecdsa*", "*.jks", "*.keystore", "*.p8", "*.ppk", "*.kdbx", "*.kdb", "*.gpg", "*.asc",
+	".netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".docker", ".aws", "credentials", ".ssh", ".gnupg", ".kube",
+	"kubeconfig*", "*.kubeconfig", "*service*account*.json", "*.tfstate", "*.tfstate.*", "*.tfvars",
+}
+
+func outsideGoTreeSafe(root string, runsTests bool) bool {
 	entries := 0
 	var total int64
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
@@ -699,8 +728,11 @@ func outsideGoTreeSafe(root string) bool {
 		if filepath.Dir(rel) == "." && (entry.Name() == "out" || entry.Name() == "pc-out") {
 			return errors.New("outside Go tree contains an excluded root entry")
 		}
+		if outsideGoKeeps(entry.Name(), entry.IsDir()) {
+			return errors.New("outside Go tree may contain keys")
+		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			return errors.New("outside Go tree contains a symlink")
+			return outsideGoLinkInside(root, path)
 		}
 		if entry.IsDir() {
 			return nil
@@ -709,12 +741,21 @@ func outsideGoTreeSafe(root string) bool {
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() && entry.Type()&os.ModeSymlink == 0 {
+		if !info.Mode().IsRegular() {
 			return errors.New("outside Go tree contains a non-regular entry")
 		}
 		total += info.Size()
 		if total > outsideGoMaxBytes {
 			return errors.New("outside Go tree is too large")
+		}
+		if runsTests && filepath.Ext(rel) == ".go" && !strings.HasPrefix(rel, "vendor"+string(filepath.Separator)) {
+			src, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if file := outsideGoNamesFile(root, path, src); file != "" {
+				return fmt.Errorf("outside Go tree names %s, which the host does not have", file)
+			}
 		}
 		return nil
 	})
@@ -838,9 +879,7 @@ const TreeRootEnv = "GRAFT_TREE_ROOT"
 // testDBHere is why the task's test database keeps it here, "" when it uses
 // none or it may be on the host: remote_heavy names the command that brings
 // its server up there (test_db), run carries the tree with its .graft.yaml
-// ({root}) for the graft there that migrates it, and the database listens
-// on a port, which the step there reaches, not on a socket in this
-// machine's directory.
+// ({root}) for the graft there that migrates it.
 func (r *Runner) testDBHere(t *config.Task) string {
 	const why = "the task uses the test database"
 	switch {
@@ -850,8 +889,6 @@ func (r *Runner) testDBHere(t *config.Task) string {
 		return why
 	case !r.runNamesRoot():
 		return why + ", and remote_heavy.run names no " + config.RootPlaceholder + " to carry its .graft.yaml to the host"
-	case r.Config.TestDB != nil && r.Config.TestDB.Socket:
-		return why + " on a unix socket (test_db.socket), which a step on the host does not reach"
 	}
 	return ""
 }

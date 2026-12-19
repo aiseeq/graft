@@ -610,7 +610,22 @@ go to the host unless one of their steps needs this machine, and a gate is
 split by step whether this machine is busy or not (see below). Only the
 top of a project's git work tree is sent: `graft exec --heavy` outside a
 git work tree stays here and says so, and so does any heavy task or
-gate step whose tree is the home directory. A step needs
+gate step whose tree is the home directory. The exception is a plain
+`go test` or `go vet` run outside git in the directory of a self-contained
+Go module of the user: that directory is sent. It stays here when it is or
+holds the home directory, has a `go.work` in it or above, a local `replace`,
+a symlink that is absolute or leads out of it, a file that is neither regular
+nor a directory, `out` or `pc-out` at
+its top, more than 20000 entries or 256 MiB, or a file named as keys, passwords
+and tokens are: `.env`, `*.env`, a private key or a key store, a file other than a
+source or a page with `secret`, `credential`, `token` or `passw` in its name,
+`.netrc`, `.npmrc`, a `credentials` directory, a nested `.git`
+(`outsideGoKeeps` has the whole list; a key under another name is sent);
+when the command has `-C`, `-modfile` or a package above
+the directory; and for `go test` when a string or a `Join` of strings in the Go
+source names a file above the module (`"../x"`, `"../*.json"`) that exists here:
+the host does not have it, and a test would fail or be skipped there. A path
+built another way (`"../" + name`) or an absolute one is not seen. A step needs
 this machine, and its task or exec stays here saying which step and why,
 when it is an install or service step; runs `docker`, `podman`,
 `docker-compose`, `nerdctl`, `systemctl`, `journalctl`, `sudo`, `graft` or `worker` (they place their
@@ -624,7 +639,12 @@ install recorded for the host (otherwise it says which hashes differ); names
 other than the system's (`/usr/`, `/bin/`, `/etc/`, `/dev/null`, …);
 redirects output to a
 file (`> out`, `>> bin/log`; not to a device, `&2` or a `$variable`'s file);
-writes files where it runs: `go build` (unless `-o /dev/null`), `go run`,
+writes files where it runs: `go build` (unless `-o /dev/null`, or without `-o`
+on a pattern with `...`: Go drops the result, and the program of a pattern that
+matches one main package alone is seen on the host and built here again; shell
+text with such a build stays here when it runs more than `go` and a few words
+that write nothing, as `mv` may take that program away, and a script file with
+one always does), `go run`,
 `go install`, `go generate`, `go mod`, `go get`, `go fix` without `-diff`,
 `go test` or `go vet` with an output flag, `gofmt -w`, `goimports -w`,
 `glint check --cpuprofile`, or a `tee` to a file; a non-go step also stays
@@ -703,8 +723,8 @@ remote_heavy:
 With it, a task with `test_db: true` and `graft exec --heavy --test-db` go to
 the host like other heavy work. Before the first such step graft runs the
 command once, from the work tree root, and writes the server part of
-`test_db` (image, container, port, database, user, password, settings,
-tmpfs, ready_timeout) to its stdin as JSON, so the password stays out of
+`test_db` (image, container, port or `free_port`, database, user, password,
+settings, tmpfs, ready_timeout) to its stdin as JSON, so the password stays out of
 every process list; what the command writes to stderr is shown. `graft
 testdb server` needs no work tree: it checks that section as `.graft.yaml`'s
 is checked, creates or starts the container under the lock (`--restart
@@ -725,10 +745,19 @@ advisory lock that every sandbox sees (graft waits for it, with a line every
 environment is used as is, `.env` there is not kept in step, and nothing is
 brought up on this machine.
 
+A database on a socket (`test_db.socket: true`) is on a port there: the
+step in the sandbox sees the host's network, not the directory of the
+socket. graft sends `free_port: true` instead of a port, the container is
+published on a port of `127.0.0.1` docker picks, and the DSN the step gets
+names that port, not a socket. Its name is `<container>-port`: `<container>`
+on that machine serves the socket to the project's runs started there. After
+a change of `settings` or `tmpfs` remove it there (`docker rm -f -v
+<container>-port`), the next run makes it anew. A graft on the host that does
+not know `free_port` refuses the section, and the task stays here. A task that
+checks the socket itself, or runs docker, says `remote: false`.
+
 The task stays here, its database brought up here, and says why: without
-the key, with a `run` that names no `{root}`, with `test_db.socket: true`
-(the socket would be in a directory of the host the step does not see), and
-when the command fails, prints no port (`hostA did not bring the test
+the key, with a `run` that names no `{root}`, and when the command fails, prints no port (`hostA did not bring the test
 database up (<its last stderr line>)`) or does not finish in `ready_timeout`
 and 5 minutes, left for pulling the image: graft then stops it. A `run` that could not carry the
 step (`broken_exit`) runs the task here with the database here. A graft on
@@ -1021,8 +1050,7 @@ queues as before, `graft: build: heavy, on this machine: <why>`:
 - `remote: false` in the task: its steps write files needed here;
 - the task uses the test database and `remote_heavy` has no `test_db`
   command (`the task uses the test database`), or has it but its `run` names
-  no `{root}`, the database is on a socket (`test_db.socket`) or the command
-  did not bring the server up, the reason says which (see
+  no `{root}` or the command did not bring the server up, the reason says which (see
   `remote_heavy.test_db` below);
 - the task uses a jest or playwright report file, `.env`
   keys (`dotenv`, `dotenv_sets`) or a `${KEY}` that is no variable of the
@@ -1628,7 +1656,10 @@ The gate checks generated Markdown files when the first body line begins
 the home directory, the form lex writes so public repositories carry no home
 path) and runs
 `lex check --codex <codex> --outputs-under <repository root>` once per codex,
-even when the project has all Go checks disabled. Files without such headers
+even when the project has all Go checks disabled. The step runs after the
+built-in `go vet` and `go fix`, next to `staticcheck` and `gofmt`: like them it
+runs only on this machine, and a split gate admits a row of local steps once.
+Files without such headers
 add no gate step. If lex reports an output edited by hand, follow its `lex
 absorb` suggestion and commit the result. In a linked git worktree, graft sets
 `--outputs-under` to the main checkout and adds `--tree` for the current tree,
@@ -2118,11 +2149,15 @@ dotenv_sets:                   # key lists several tasks and services share
   a sync file the tree holds counts with every version field it keeps
   masked (a bump alone keeps the key, a change beside the version does not;
   a sync file whose version key is missing runs the task without the cache);
-  the definition of the task, its deps and inner tasks; the values their
-  `env` and `.env` keys take; the arguments; this graft's version and
+  the definition of the task, its deps and inner tasks, `graft <task>` in a
+  step too; the values their
+  `env` and `.env` keys take; the arguments; the
   platform; and, in the gate, the commit message when one of them names
-  `GRAFT_COMMIT_MESSAGE_FILE`. `GRAFT_VERSION` is left out: it changes with
-  every commit. What else the result depends on goes in a map:
+  `GRAFT_COMMIT_MESSAGE_FILE` and the change base when one names
+  `GRAFT_GATE_BASE`: a script that reads the base must be told of in
+  `cache.env`, or a pass against another base skips it. A new graft keeps the
+  passes, unless it changes how a task runs. `GRAFT_VERSION` is left out: it
+  changes with every commit. What else the result depends on goes in a map:
 
   ```yaml
   lint:

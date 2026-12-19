@@ -661,7 +661,8 @@ func TestGocacheFreeBelowDryRunKeepsEntries(t *testing.T) {
 
 // quietConfigHome points XDG_CONFIG_HOME at a fresh directory with go
 // telemetry off: go writes its telemetry under the config directory from a
-// child that can outlive the command, racing the directory's cleanup.
+// child that can outlive the command, racing the directory's cleanup. The load
+// window is short there (testLoadConfig).
 func quietConfigHome(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -670,6 +671,9 @@ func quietConfigHome(t *testing.T) string {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(mode, []byte("off"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTestLoadConfig(dir); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", dir)

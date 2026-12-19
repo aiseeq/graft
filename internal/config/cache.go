@@ -237,22 +237,35 @@ func (c *Config) sideEffect(name string, seen map[string]bool) string {
 			if slices.Contains(sideEffects[words[i]], words[i+1]) {
 				return fmt.Sprintf("task %s runs %s %s", name, words[i], words[i+1])
 			}
-			// graft <task> and graft run <task> (graft exec -- graft <task>
-			// too) run that task like a dep: a hit skips its side effects.
-			if words[i] != "graft" {
-				continue
-			}
-			inner := words[i+1]
-			if inner == "run" && i+2 < len(words) {
-				inner = words[i+2]
-			}
-			if c.Tasks[inner] == nil {
-				continue
-			}
+		}
+		for _, inner := range c.GraftTasks(s) {
 			if e := c.sideEffect(inner, seen); e != "" {
 				return fmt.Sprintf("task %s runs graft %s: %s", name, inner, e)
 			}
 		}
 	}
 	return ""
+}
+
+// GraftTasks are the tasks step s runs through graft <task> and graft run
+// <task>, graft exec -- graft <task> too: they belong to the step as a dep does.
+func (c *Config) GraftTasks(s Step) []string {
+	words := s.Argv
+	if s.Shell != "" {
+		words = strings.Fields(s.Shell)
+	}
+	var names []string
+	for i := 0; i+1 < len(words); i++ {
+		if words[i] != "graft" {
+			continue
+		}
+		inner := words[i+1]
+		if inner == "run" && i+2 < len(words) {
+			inner = words[i+2]
+		}
+		if c.Tasks[inner] != nil {
+			names = append(names, inner)
+		}
+	}
+	return names
 }

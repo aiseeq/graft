@@ -250,19 +250,22 @@ func TestTaskCacheRefusesSideEffects(t *testing.T) {
 
 // TestTaskCacheInTheMessageGate checks that a release gate reuses a check
 // from the same base and tree, and that a message-aware task runs for the new
-// message. A result from a standalone task or an older base cannot be reused.
+// message. A check that reads the change base takes no result of a standalone
+// task or an older base; one that does not read it runs once for them all.
 func TestTaskCacheInTheMessageGate(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out.txt")
 	stop := out + ".stop"
-	f, _ := statsRepo(t, "cache_exclude: [VERSION, notes.txt]\ngate:\n  - task: verify\n  - task: message\n"+
+	f, _ := statsRepo(t, "cache_exclude: [VERSION, notes.txt]\ngate:\n  - task: verify\n  - task: plain\n  - task: message\n"+
 		"  - sh: "+yamlQuote("test ! -f '"+stop+"'")+"\ntasks:\n"+
-		"  verify:\n    cache: tree\n    run: ["+helperStep("append", out, "verify")+"]\n"+
+		"  verify:\n    cache: {env: [GRAFT_GATE_BASE]}\n    run: ["+helperStep("append", out, "verify")+"]\n"+
+		"  plain:\n    cache: tree\n    run: ["+helperStep("append", out+".plain", "plain")+"]\n"+
 		"  message:\n    cache: tree\n    run: ["+helperStep("copyenv", "GRAFT_COMMIT_MESSAGE_FILE", out+".msg")+"]\n")
 	releasable(t, f)
 	// The trunk must be known, or every release gate falls back to the
 	// empty tree and the base change after a release goes untested.
 	f.git("remote", "set-head", "origin", "main")
 	f.mustGraft("verify")
+	f.mustGraft("plain")
 	writeFile(t, stop, "stop\n")
 	got, code := f.graft("", "release", "--minor")
 	if code == 0 || !strings.Contains(got, "graft: verify:") || strings.Contains(got, "graft: verify: passed on this tree") {
@@ -294,6 +297,9 @@ func TestTaskCacheInTheMessageGate(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(out); string(data) != "verify\nverify\nverify\n" {
 		t.Errorf("verify ran %q", data)
+	}
+	if data, _ := os.ReadFile(out + ".plain"); string(data) != "plain\n" {
+		t.Errorf("plain, which reads no base, ran %q", data)
 	}
 	if data, _ := os.ReadFile(out + ".msg"); !strings.Contains(string(data), "chore(release): v0.1.2") {
 		t.Errorf("third release message = %q", data)

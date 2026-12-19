@@ -25,6 +25,11 @@ func TestReadServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A graft on the host older than free_port refuses the field: a database
+	// on a port must not name it.
+	if strings.Contains(string(data), "free_port") {
+		t.Errorf("a database on a port names free_port: %s", data)
+	}
 	if strings.Contains(string(data), "migrations") || strings.Contains(string(data), "TEST_DB_DSN") {
 		t.Errorf("the server part carries the tree's part: %s", data)
 	}
@@ -41,11 +46,20 @@ func TestReadServer(t *testing.T) {
 	if err != nil || !slices.Equal(bare.Settings, config.DefaultTestDBSettings) || bare.ReadyTimeout != 60*time.Second {
 		t.Errorf("defaults: %+v, %v", bare, err)
 	}
+	socket := *cfg
+	socket.Port, socket.Socket, socket.SocketDir = 0, true, "/c/s"
+	if data, err = json.Marshal(ServerOf(&socket)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadServer(strings.NewReader(string(data))); err != nil || !got.FreePort || got.Port != 0 || got.Socket || got.Container != "projecta-test-port" {
+		t.Errorf("a socket database: %+v, %v, want a free port of the host and a container beside the socket's", got, err)
+	}
 	for name, input := range map[string]string{
-		"unknown field": `{"image":"postgres:16-alpine","container":"projecta-test","port":5433,"database":"projecta_test","user":"projecta","password":"` + password + `","socket":true}`,
-		"bad container": `{"image":"postgres:16-alpine","container":"../x","port":5433,"database":"projecta_test","user":"projecta","password":"` + password + `"}`,
-		"no port":       `{"image":"postgres:16-alpine","container":"projecta-test","database":"projecta_test","user":"projecta","password":"` + password + `"}`,
-		"not json":      `image: postgres`,
+		"free and named port": `{"image":"postgres:16-alpine","container":"projecta-test","port":5433,"free_port":true,"database":"projecta_test","user":"projecta","password":"` + password + `"}`,
+		"unknown field":       `{"image":"postgres:16-alpine","container":"projecta-test","port":5433,"database":"projecta_test","user":"projecta","password":"` + password + `","socket":true}`,
+		"bad container":       `{"image":"postgres:16-alpine","container":"../x","port":5433,"database":"projecta_test","user":"projecta","password":"` + password + `"}`,
+		"no port":             `{"image":"postgres:16-alpine","container":"projecta-test","database":"projecta_test","user":"projecta","password":"` + password + `"}`,
+		"not json":            `image: postgres`,
 	} {
 		if got, err := ReadServer(strings.NewReader(input)); err == nil {
 			t.Errorf("%s: %+v, want an error", name, got)

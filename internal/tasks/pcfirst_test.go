@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -337,6 +338,12 @@ func TestBoundStep(t *testing.T) {
 	writeTestFile(t, filepath.Join(root, "tools", "sources-unknown.sh"), "#!/bin/sh\n. \"$LIB/lib.sh\"\necho ok\n")
 	writeTestFile(t, filepath.Join(root, "outer.sh"), "#!/bin/sh\nsh child.sh\n")
 	writeTestFile(t, filepath.Join(root, "child.sh"), "#!/bin/sh\nif [ -d .git ]; then exit 1; fi\n")
+	writeTestFile(t, filepath.Join(root, "pack.sh"), "mv sample ../\n")
+	writeTestFile(t, filepath.Join(root, "build-pack.sh"), "go build ./...\nbash pack.sh\n")
+	writeTestFile(t, filepath.Join(root, "build-only.sh"), "go build ./...\n")
+	writeTestFile(t, filepath.Join(root, "build-child.sh"), "bash build-only.sh\nmv sample ../\n")
+	writeTestFile(t, filepath.Join(root, "says-build.sh"), "# go build ./...\ngo vet ./...\n")
+	writeTestFile(t, filepath.Join(root, "build-null.sh"), "go build -o /dev/null ./...\n")
 	writeTestFile(t, filepath.Join(root, "cycle-a.sh"), "#!/bin/sh\nsh cycle-b.sh\n")
 	writeTestFile(t, filepath.Join(root, "cycle-b.sh"), "#!/bin/sh\nsh cycle-a.sh\n")
 	writeTestFile(t, filepath.Join(root, "probe-dir.py"), "import os\nassert os.path.isdir('.git')\n")
@@ -353,9 +360,32 @@ func TestBoundStep(t *testing.T) {
 	}{
 		{"go test", config.Step{Argv: []string{"go", "test", "./..."}}, ""},
 		{"go -C test", config.Step{Argv: []string{"go", "-C", "sub", "test", "./..."}}, ""},
-		{"go -C build", config.Step{Argv: []string{"go", "-C=sub", "build", "./..."}}, "go build writes files"},
+		{"go -C build", config.Step{Argv: []string{"go", "-C=sub", "build", "./cmd/x"}}, "go build writes files"},
 		{"go test -coverprofile", config.Step{Argv: []string{"go", "test", "-coverprofile=c.out", "./..."}}, "writes an output file"},
 		{"go build", config.Step{Argv: []string{"go", "build", "-o", "bin/x", "./cmd/x"}}, "go build writes files"},
+		{"go build of a tree", config.Step{Argv: []string{"go", "build", "./..."}}, ""},
+		{"go -C build of a tree", config.Step{Argv: []string{"go", "-C=sub", "build", "-race", "./..."}}, ""},
+		{"go build of a tree in shell", config.Step{Shell: "go build ./... && go vet ./..."}, ""},
+		{"go build of a tree above", config.Step{Argv: []string{"go", "-C", "../other", "build", "./..."}}, "go build writes files"},
+		{"go build of a tree elsewhere", config.Step{Argv: []string{"go", "-C=/srv/other", "build", "./..."}}, "go build writes files"},
+		{"go build moved away", config.Step{Shell: "go build ./... && mv sample ../"}, "may take its program out"},
+		{"go build moved away by sh -c", config.Step{Argv: []string{"sh", "-c", "go build ./... && mv sample ../"}}, "may take its program out"},
+		{"go build moved away under env", config.Step{Argv: []string{"env", "X=1", "sh", "-c", "go build ./... && mv sample ../"}}, "may take its program out"},
+		{"go build beside a script", config.Step{Shell: "go build ./... && sh pack.sh"}, "may take its program out"},
+		{"go build in a script beside another", config.Step{Argv: []string{"bash", "build-pack.sh"}}, "(in build-pack.sh)"},
+		{"go build in a child of a script that moves", config.Step{Argv: []string{"bash", "build-child.sh"}}, "(in build-only.sh)"},
+		{"go build beside a script under shell options", config.Step{Argv: []string{"bash", "-euo", "pipefail", "-c", "go build ./... && sh pack.sh"}}, "may take its program out"},
+		{"a script beside go build in a shell step", config.Step{Shell: "sh pack.sh && go build ./..."}, "may take its program out"},
+		{"go build in a comment of a script", config.Step{Argv: []string{"sh", "says-build.sh"}}, ""},
+		{"go build to null in a script", config.Step{Argv: []string{"sh", "build-null.sh"}}, ""},
+		{"go build under shell options", config.Step{Argv: []string{"bash", "-euo", "pipefail", "-c", "go build ./... && go vet ./..."}}, ""},
+		{"go build of another directory", config.Step{Shell: "cd ../other && go build ./..."}, "may take its program out"},
+		{"go build of a directory in a variable", config.Step{Shell: "go -C $D build ./..."}, "go build"},
+		{"go build to null and a move", config.Step{Shell: "go build -o /dev/null ./... && mv sample ../"}, ""},
+		{"go build with the shell's own words", config.Step{Argv: []string{"bash", "-c", "set -e; cd sub && go build ./... 2>&1 && go vet ./... && test -z \"$(gofmt -l .)\" && echo ok | tail -1"}}, ""},
+		{"go build of a tree into a directory", config.Step{Argv: []string{"go", "build", "-o", "bin", "./..."}}, "go build writes files"},
+		{"go build of a tree with -o=", config.Step{Argv: []string{"go", "build", "-o=bin/", "./..."}}, "go build writes files"},
+		{"go build of this package", config.Step{Argv: []string{"go", "build"}}, "go build writes files"},
 		{"go build to null", config.Step{Argv: []string{"go", "build", "-o", "/dev/null", "./cmd/x"}}, ""},
 		{"go fix -diff", config.Step{Argv: []string{"go", "fix", "-diff", "./..."}}, ""},
 		{"go generate", config.Step{Argv: []string{"go", "generate", "./..."}}, "go generate writes files"},
@@ -369,6 +399,10 @@ func TestBoundStep(t *testing.T) {
 		{"docker by path", config.Step{Argv: []string{"/usr/bin/docker", "ps"}}, "runs docker"},
 		{"long sh -c text", config.Step{Argv: []string{"sh", "-c", "echo " + strings.Repeat("x", 300)}}, ""},
 		{"set -o before the script", config.Step{Argv: []string{"bash", "-o", "pipefail", "uses-docker.sh"}}, "(in uses-docker.sh)"},
+		{"set -euo before the script", config.Step{Argv: []string{"bash", "-euo", "pipefail", "uses-docker.sh"}}, "(in uses-docker.sh)"},
+		{"set +e before the script", config.Step{Argv: []string{"bash", "+e", "uses-docker.sh"}}, "(in uses-docker.sh)"},
+		{"set -euo before sh -c", config.Step{Argv: []string{"bash", "-euo", "pipefail", "-c", "docker ps"}}, "runs docker"},
+		{"options in one word with -c", config.Step{Argv: []string{"bash", "-euoc", "pipefail", "docker ps"}}, "runs docker"},
 		{"curl in sh -c", config.Step{Argv: []string{"bash", "-ec", "curl -s x | wc -l"}}, "without network"},
 		{"script with docker", config.Step{Argv: []string{"./uses-docker.sh"}}, "runs docker: containers run on this machine (in uses-docker.sh)"},
 		{"bash script with docker", config.Step{Argv: []string{"bash", "uses-docker.sh"}}, "(in uses-docker.sh)"},
@@ -388,7 +422,7 @@ func TestBoundStep(t *testing.T) {
 		{".gitignore is no .git", config.Step{Shell: "cat .gitignore"}, ""},
 		{"go build in shell", config.Step{Shell: "cd sub && go build ./cmd/x"}, "runs go build, which writes files"},
 		{"go -C test in shell", config.Step{Shell: "go -C sub test ./..."}, ""},
-		{"go -C build in shell", config.Step{Shell: "go -C=sub build ./..."}, "runs go build, which writes files"},
+		{"go -C build in shell", config.Step{Shell: "go -C=sub build ./cmd/x"}, "runs go build, which writes files"},
 		{"package path is not a command", config.Step{Shell: "go test -count=1 ./cmd/worker/"}, ""},
 		{"glint package path is not a command", config.Step{Shell: "glint check ./cmd/worker/"}, "glint here"},
 		{"worker command by path", config.Step{Shell: "./bin/worker run"}, "runs worker"},
@@ -509,37 +543,44 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 		name       string
 		command    []string
 		setup      func(*testing.T, string, string)
-		cwdIsTmp   bool
 		wantRemote bool
-		tmpMode    os.FileMode
 	}{
-		{name: "module under worker tmp", command: []string{"go", "test", "./..."}, wantRemote: true},
-		{name: "go vet module under worker tmp", command: []string{"go", "vet", "./..."}, wantRemote: true},
-		{name: "no worker job", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, _ string) { t.Setenv("WORKER_JOB", "") }},
-		{name: "no tmpdir", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, _ string) { t.Setenv("TMPDIR", "") }},
-		{name: "cwd is tmp", command: []string{"go", "test", "./..."}, cwdIsTmp: true},
-		{name: "cwd outside tmp including home", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { t.Setenv("HOME", cwd) }},
+		{name: "module of a worker", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, _, _ string) { t.Setenv("WORKER_JOB", "worker-123") }},
+		{name: "module of a session inside home", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, parent, _ string) { t.Setenv("HOME", parent) }},
+		{name: "go vet module of a session", command: []string{"go", "vet", "./..."}, wantRemote: true},
+		{name: "cwd is home", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { t.Setenv("HOME", cwd) }},
+		{name: "cwd is home through a link", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, cwd string) {
+			link := filepath.Join(parent, "home-link")
+			if err := os.Symlink(cwd, link); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", link)
+		}},
+		{name: "cwd holds home", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			home := filepath.Join(cwd, "users", "me")
+			if err := os.MkdirAll(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", home)
+		}},
+		{name: "env file in tree", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { writeTestFile(t, filepath.Join(cwd, "sub", ".env"), "A=1\n") }},
+		{name: "local env file in tree", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { writeTestFile(t, filepath.Join(cwd, ".env.local"), "A=1\n") }},
 		{name: "no go.mod", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { _ = os.Remove(filepath.Join(cwd, "go.mod")) }},
-		{name: "go.work above TMPDIR", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, tmp, _ string) {
-			work := filepath.Join(filepath.Dir(tmp), "go.work")
-			writeTestFile(t, work, "go 1.26\n")
-			t.Cleanup(func() { _ = os.Remove(work) })
+		{name: "go.work above", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, _ string) {
+			writeTestFile(t, filepath.Join(parent, "go.work"), "go 1.26\n")
 		}},
-		{name: "TMPDIR is HOME", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, tmp, _ string) {
-			info, err := os.Stat(tmp)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if outsideGoPrivateTMP(tmp, info, filepath.Dir(tmp)) {
-				t.Error("private TMPDIR inside a HOME-like ancestor was accepted")
-			}
+		{name: "link inside the tree", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, _, cwd string) {
+			writeTestLink(t, "sample_test.go", filepath.Join(cwd, "linked.txt"))
 		}},
-		{name: "TMPDIR mode 1777", command: []string{"go", "test", "./..."}, tmpMode: 0o1777},
-		{name: "TMPDIR mode 0755", command: []string{"go", "test", "./..."}, tmpMode: 0o755},
-		{name: "symlink in tree", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
-			if err := os.Symlink("sample_test.go", filepath.Join(cwd, "linked_test.go")); err != nil {
-				t.Fatal(err)
-			}
+		{name: "link out of the tree", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, cwd string) {
+			writeTestFile(t, filepath.Join(parent, "data.txt"), "x")
+			writeTestLink(t, "../data.txt", filepath.Join(cwd, "linked.txt"))
+		}},
+		{name: "absolute link into the tree", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			writeTestLink(t, filepath.Join(cwd, "sample_test.go"), filepath.Join(cwd, "linked.txt"))
+		}},
+		{name: "link to nothing", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			writeTestLink(t, "absent.txt", filepath.Join(cwd, "linked.txt"))
 		}},
 		{name: "root out entry", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
 			if err := os.Mkdir(filepath.Join(cwd, "out"), 0o755); err != nil {
@@ -568,6 +609,96 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 		{name: "local replace", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
 			writeTestFile(t, filepath.Join(cwd, "go.mod"), "module sample\n\ngo 1.26\n\nreplace example.com/dep => ../x\n")
 		}},
+		{name: "local replace of the parent", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "go.mod"), "module sample\n\ngo 1.26\n\nreplace example.com/dep => ..\n")
+		}},
+		{name: "replace inside the module", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "go.mod"), "module sample\n\ngo 1.26\n\nreplace example.com/dep => ./dep\n")
+		}},
+		{name: "replace by an absolute path", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "go.mod"), "module sample\n\ngo 1.26\n\nreplace example.com/dep => "+parent+"/dep\n")
+		}},
+		{name: "replace by a version", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, _, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "go.mod"), "module sample\n\ngo 1.26\n\nreplace example.com/dep => example.com/fork v1.0.0\n")
+		}},
+		{name: "modfile word", command: []string{"go", "test", "-modfile", "alt.mod", "./..."}},
+		{name: "modfile with two dashes", command: []string{"go", "test", "--modfile=../alt.mod", "./..."}},
+		{name: "go test -C", command: []string{"go", "test", "-C", "sub", "./..."}},
+		{name: "go vet -C=", command: []string{"go", "vet", "-C=sub", "./..."}},
+		{name: "package above", command: []string{"go", "test", "../other/..."}},
+		{name: "package of the parent", command: []string{"go", "vet", ".."}},
+		{name: "socket-like entry", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			if err := syscall.Mkfifo(filepath.Join(cwd, "pipe"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "key file", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { writeTestFile(t, filepath.Join(cwd, "conf", "Server.PEM"), "x") }},
+		{name: "named env file", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { writeTestFile(t, filepath.Join(cwd, "prod.env"), "A=1\n") }},
+		{name: "credentials file", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { writeTestFile(t, filepath.Join(cwd, "credentials.json"), "{}") }},
+		{name: "netrc", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { writeTestFile(t, filepath.Join(cwd, ".netrc"), "x") }},
+		{name: "nested repository", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "nested", ".git", "config"), "x")
+		}},
+		{name: "example env file", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, _, cwd string) { writeTestFile(t, filepath.Join(cwd, ".env.example"), "A=\n") }},
+		{name: "test reads above the module", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "sub", "above_test.go"), "package sub\n\nvar file = \"../../shared/data.txt\"\n")
+			writeTestFile(t, filepath.Join(parent, "shared", "data.txt"), "x")
+		}},
+		{name: "test joins a path above the module", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "sub", "above_test.go"), "package sub\n\nimport \"path/filepath\"\n\nvar file = filepath.Join(\"..\", \"..\", \"data.txt\")\n")
+			writeTestFile(t, filepath.Join(parent, "data.txt"), "x")
+		}},
+		{name: "test opens the parent of the module", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "above_test.go"), "package sample\n\nimport \"path/filepath\"\n\nvar root, err = filepath.Abs(\"..\")\n")
+		}},
+		{name: "test compares with the parent", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, _, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "above_test.go"), "package sample\n\nimport \"strings\"\n\nfunc up(p string) bool { return p == \"..\" || strings.HasPrefix(p, \"../\") }\n")
+		}},
+		{name: "test globs above the module", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "sub", "above_test.go"), "package sub\n\nimport \"path/filepath\"\n\nvar files, err = filepath.Glob(\"../../shared/*.json\")\n")
+			writeTestFile(t, filepath.Join(parent, "shared", "data.json"), "x")
+		}},
+		{name: "test globs above the module and finds nothing", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, parent, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "sub", "above_test.go"), "package sub\n\nimport \"path/filepath\"\n\nvar files, err = filepath.Glob(\"../../shared/*.txt\")\n")
+			writeTestFile(t, filepath.Join(parent, "shared", "data.json"), "x")
+		}},
+		{name: "test formats a path above the module", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "sub", "above_test.go"), "package sub\n\nimport \"fmt\"\n\nfunc file(n string) string { return fmt.Sprintf(\"../../shared/%s.json\", n) }\n")
+			writeTestFile(t, filepath.Join(parent, "shared", "data.json"), "x")
+		}},
+		{name: "test joins a path above to its source's directory", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "sub", "above_test.go"), "package sub\n\nimport \"path/filepath\"\n\nfunc file(me string) string { return filepath.Join(filepath.Dir(me), \"..\", \"..\", \"shared\", \"data.json\") }\n")
+			writeTestFile(t, filepath.Join(parent, "shared", "data.json"), "x")
+		}},
+		{name: "test joins a path inside to its source's directory", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, parent, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "sub", "above_test.go"), "package sub\n\nimport \"path/filepath\"\n\nfunc file(me string) string { return filepath.Join(filepath.Dir(me), \"..\", \"shared\", \"data.json\") }\n")
+			writeTestFile(t, filepath.Join(parent, "shared", "data.json"), "x")
+		}},
+		{name: "link leaves the tree and returns", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, cwd string) {
+			writeTestLink(t, "copy/sample_test.go", filepath.Join(parent, "hop"))
+			writeTestLink(t, "../hop", filepath.Join(cwd, "linked.txt"))
+		}},
+		{name: "link names the tree from above", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, cwd string) {
+			writeTestLink(t, "../copy/sample_test.go", filepath.Join(cwd, "linked.txt"))
+		}},
+		{name: "link through a linked directory", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, parent, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "sub", "data.txt"), "x")
+			writeTestLink(t, "sub", filepath.Join(cwd, "dir"))
+			writeTestLink(t, "dir/data.txt", filepath.Join(cwd, "linked.txt"))
+		}},
+		{name: "test names an absent file above the module", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, _, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "sub", "above_test.go"), "package sub\n\nvar file = \"../../shared/data.txt\"\n")
+		}},
+		{name: "test joins a path above its own directory", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, _, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "above_test.go"), "package sample\n\nimport \"path/filepath\"\n\nfunc up(run string) string { return filepath.Join(run, \"../..\") }\n")
+		}},
+		{name: "test reads inside the module", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, _, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "sub", "in_test.go"), "package sub\n\nvar file, all = \"../testdata/x\", []string{\"./...\"}\n")
+		}},
+		{name: "vet of a test that reads above", command: []string{"go", "vet", "./..."}, wantRemote: true, setup: func(t *testing.T, parent, cwd string) {
+			writeTestFile(t, filepath.Join(cwd, "above_test.go"), "package sample\n\nvar file = \"../data.txt\"\n")
+			writeTestFile(t, filepath.Join(parent, "data.txt"), "x")
+		}},
 		{name: "modfile flag", command: []string{"go", "test", "-modfile=alt.mod", "./..."}},
 		{name: "GOFLAGS modfile", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, _ string) { t.Setenv("GOFLAGS", "-modfile=alt.mod") }},
 		{name: "GOWORK enabled", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, _ string) { t.Setenv("GOWORK", "/some/work/go.work") }},
@@ -580,39 +711,18 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 			resetStatsWorkerJobAfterTest(t)
 			p := newPCFirst(t)
 			t.Setenv(stats.EnvWorkerJob, "")
-			tmp := t.TempDir()
-			if err := os.Chmod(tmp, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			cwd := filepath.Join(tmp, "copy")
+			parent := t.TempDir()
+			cwd := filepath.Join(parent, "copy")
 			if err := os.MkdirAll(cwd, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "cwd outside tmp including home" {
-				cwd = filepath.Join(t.TempDir(), "copy")
-				if err := os.MkdirAll(cwd, 0o755); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.cwdIsTmp {
-				cwd = tmp
-			}
 			writeTestFile(t, filepath.Join(cwd, "go.mod"), "module sample\n\ngo 1.26\n")
 			writeTestFile(t, filepath.Join(cwd, "sample_test.go"), "package sample\nimport \"testing\"\nfunc TestSample(t *testing.T) {}\n")
-			t.Setenv("TMPDIR", tmp)
-			t.Setenv("WORKER_JOB", "worker-123")
+			t.Setenv("WORKER_JOB", "")
 			unsetTestEnv(t, "GOWORK")
 			unsetTestEnv(t, "GOFLAGS")
-			if tc.tmpMode != 0 {
-				if err := os.Chmod(tmp, tc.tmpMode); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc.name == "TMPDIR is HOME" {
-				t.Setenv("TMPDIR", testHomeDir(t))
-			}
 			if tc.setup != nil {
-				tc.setup(t, tmp, cwd)
+				tc.setup(t, parent, cwd)
 			}
 			if err := stats.StartRun(); err != nil {
 				t.Fatal(err)
@@ -621,15 +731,13 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 			r := p.runner(&config.Config{}, &stdout, &stderr)
 			r.Root, r.NoTree = cwd, true
 			if tc.wantRemote {
-				tmpInfo, statErr := os.Stat(tmp)
-				home := testHomeDir(t)
-				if statErr != nil || !outsideGoPrivateTMP(tmp, tmpInfo, home) {
-					t.Fatalf("test TMPDIR does not meet private worker policy: info=%#v statErr=%v home=%q", tmpInfo, statErr, home)
-				}
 				if err := r.Exec(context.Background(), cwd, tc.command, true, false); err != nil {
 					t.Fatalf("exec: %v\n%s", err, stderr.String())
 				}
 				sent := p.sent(t)
+				if !strings.Contains(stderr.String(), "only this directory is sent") {
+					t.Errorf("the run does not say what is sent:\n%s", stderr.String())
+				}
 				if !strings.Contains(sent, cwd) || !strings.Contains(sent, strings.Join(tc.command, " ")) || p.admitted != 0 {
 					t.Fatalf("sent %q, admitted %d; want host tree %q\n%s", sent, p.admitted, cwd, stderr.String())
 				}
@@ -644,6 +752,33 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 	}
 }
 
+// TestOutsideGoKeeps: every name under which tools keep keys stays here in any
+// case; a source or a page about them, or an example, goes.
+func TestOutsideGoKeeps(t *testing.T) {
+	for _, name := range []string{
+		".env", ".env.local", ".env-prod", "env.local", "Prod.ENV", ".envrc", ".git",
+		"server.pem", "Server.KEY", "id_rsa", "ID_ECDSA", "id_dsa", "id_ed25519", "a.jks", "a.keystore", "a.p8", "a.ppk", "a.kdbx",
+		".netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd", ".git-credentials", ".vault-token", ".docker", ".aws",
+		"credentials", "credentials.json", "token", "token.txt", "secrets.yaml", "secret.json", "client_secret_123.json",
+		"credentials.csv", "credentials.enc", "credentials.db", "secret.properties", "secrets.yaml.bak", "password.txt", "id_ecdsa_work",
+		"service-account.json", "application_default_credentials.json", "kubeconfig", "terraform.tfstate", "prod.tfvars",
+	} {
+		if !outsideGoKeeps(name, false) {
+			t.Errorf("%s would be sent", name)
+		}
+	}
+	for _, name := range []string{"secret.go", "secrets_test.go", "credentials.md", "tokenizer.go", "token.go", ".env.example", "environment.go", "id_rsa.pub", "data.json", "keys.go", ".gitignore"} {
+		if outsideGoKeeps(name, false) {
+			t.Errorf("%s keeps the tree here", name)
+		}
+	}
+	for name, want := range map[string]bool{"secretmask": false, "secrets": false, "admin-token": false, ".git": true, ".aws": true, "credentials": true} {
+		if outsideGoKeeps(name, true) != want {
+			t.Errorf("directory %s kept here = %t, want %t", name, !want, want)
+		}
+	}
+}
+
 // Tests that change WORKER_JOB model a fresh graft process. Restore the stats
 // snapshot after t.Setenv has restored the parent environment.
 func resetStatsWorkerJobAfterTest(t *testing.T) {
@@ -655,13 +790,11 @@ func resetStatsWorkerJobAfterTest(t *testing.T) {
 	})
 }
 
-func testHomeDir(t *testing.T) string {
+func writeTestLink(t *testing.T, target, path string) {
 	t.Helper()
-	home, err := os.UserHomeDir()
-	if err != nil {
+	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
-	return home
 }
 
 func unsetTestEnv(t *testing.T, key string) {

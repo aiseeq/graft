@@ -304,7 +304,7 @@ var goHintExceptions = []goHintException{
 	{"internal/proc/refused.go", "run graft outside the sandbox", "error text describing sandbox privilege limits"},
 	{"internal/services/services.go", "a process graft did not start", "error text describing process ownership"},
 	{"internal/stats/reruns.go", "the graft that ran them ran them again", "report prose describing flaky task reruns"},
-	{"internal/tasks/cache.go", "graft task cache 1", "cache hash version marker"},
+	{"internal/tasks/cache.go", "graft task cache 2", "cache hash version marker"},
 	{"internal/tasks/snapshot.go", "a graft that ended stays", "error text describing a leftover clone"},
 	{"internal/testdb/testdb.go", "graft does not know where its data lives", "error text describing a missing database volume"},
 	{"internal/testdb/testdb.go", "let graft bring up its own test database", "error text describing database startup"},
