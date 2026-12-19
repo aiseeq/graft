@@ -143,7 +143,8 @@ else
 	if [ -n "$gowork" ] && [ "$gowork" != off ]; then
 		export GOWORK=$gowork
 	fi
-	if run_gate sh -c 'cd "$1" && PATH="$2:$PATH" exec "$3" gate' sh "$new_worktree" "$new" "$new/graft"; then
+	# Without the cache: passes kept by the installed graft say nothing of the new one.
+	if run_gate sh -c 'cd "$1" && PATH="$2:$PATH" exec "$3" gate --no-cache' sh "$new_worktree" "$new" "$new/graft"; then
 		:
 	else
 		installed_graft=$installed_dir/graft
@@ -163,7 +164,7 @@ else
 			cp "$GRAFT_PILOT/.env" "$old_worktree/.env"
 		fi
 		echo "install: the gate of the pilot $GRAFT_PILOT with the installed graft ($installed_graft)"
-		if run_gate sh -c 'cd "$1" && PATH="$2:$PATH" exec "$3" gate' sh "$old_worktree" "$installed_dir" "$installed_graft"; then
+		if run_gate sh -c 'cd "$1" && PATH="$2:$PATH" exec "$3" gate --no-cache' sh "$old_worktree" "$installed_dir" "$installed_graft"; then
 			echo "install: refused: the gate of the pilot $GRAFT_PILOT failed with the new graft; ~/bin/graft is left as it was (install -- --no-pilot skips the pilot); the installed graft passes it: a regression of this graft" >&2
 		else
 			old_exit=$?

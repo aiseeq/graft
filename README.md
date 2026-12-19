@@ -2149,7 +2149,8 @@ dotenv_sets:                   # key lists several tasks and services share
   a sync file the tree holds counts with every version field it keeps
   masked (a bump alone keeps the key, a change beside the version does not;
   a sync file whose version key is missing runs the task without the cache);
-  the definition of the task, its deps and inner tasks; the values their
+  the definition of the task, its deps and inner tasks, `graft <task>` in a
+  step too; the values their
   `env` and `.env` keys take; the arguments; the
   platform; and, in the gate, the commit message when one of them names
   `GRAFT_COMMIT_MESSAGE_FILE` and the change base when one names
