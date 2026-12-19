@@ -859,7 +859,7 @@ func TestRemoteWorkerStatusControlsFallback(t *testing.T) {
 		{"not started queue timeout", `{"reason":"queue_timeout","stage":"queue","queue_wait_ms":37,"started":false,"exit":125}`, "refuse", "queue_timeout", true},
 		{"not started new stage", `{"reason":"queue_timeout","stage":"heal","queue_wait_ms":37,"started":false,"exit":125}`, "refuse", "queue_timeout", true},
 		{"not started unknown reason", `{"reason":"future_reason","stage":"queue","queue_wait_ms":37,"started":false,"exit":125}`, "refuse", "future_reason", true},
-		{"not started with the worker's text", `{"reason":"usage","stage":"usage","queue_wait_ms":0,"started":false,"exit":2,"error":"go.work names ../libA,\n  no such directory"}`, "refuse", "usage (go.work names ../libA, no such directory)", true},
+		{"not started with the worker's text", `{"reason":"usage","stage":"usage","queue_wait_ms":37,"started":false,"exit":2,"error":"go.work names ../libA,\n  no such directory"}`, "refuse", "usage (go.work names ../libA, no such directory)", true},
 		{"queue timeout with a text stays busy", `{"reason":"queue_timeout","stage":"queue","queue_wait_ms":37,"started":false,"exit":125,"error":"waited 3m"}`, "refuse", "queue_timeout", true},
 		{"started ok exit 125", `{"reason":"ok","stage":"run","queue_wait_ms":0,"started":true,"exit":125}`, "started", "", false},
 		{"started transfer failure", `{"reason":"transfer","stage":"send","queue_wait_ms":0,"started":true,"exit":125}`, "started", "исход на PC: transfer", false},
