@@ -2738,9 +2738,10 @@ func MeasureTaskHistory(rows []stats.HeavySample, limit time.Duration) TaskHisto
 }
 
 // awaitsClean is how many runs under the limit end the refusal of a task that
-// awaits another machine: it is refused while its last run was over, or 3 of
-// the latest 5 were. The first run has no history, so one run that worked
-// here refuses the next.
+// awaits another machine: it is refused while its last run was over, or 2 of
+// the latest 5 were, so that a light run that ends after one that worked here
+// hides only a single one. The first run has no history, so one run that
+// worked here refuses the next.
 func awaitsClean(over []bool) int {
 	clean := 0
 	if len(over) > 0 && over[len(over)-1] {
@@ -2753,7 +2754,7 @@ func awaitsClean(over []bool) int {
 				recent++
 			}
 		}
-		if recent < 3 {
+		if recent < 2 {
 			return clean
 		}
 	}
@@ -2826,9 +2827,9 @@ func (r *Runner) applyTaskHistoryAdmissionVerdict(name string, t *config.Task, h
 	case t.Awaits != "" && refused:
 		runs := "its last run"
 		if history.AwaitsCPU <= r.LightLimit.Seconds() {
-			runs = "3 or more of its last 5 runs"
+			runs = "2 or more of its last 5 runs"
 		}
-		return heavyRefusal("refused: %s awaits %s, but %s took more than %s of CPU on this machine (the last %.1fs, nested tasks included; user config limits.light); run it as %s: the refusal ends after %d such run(s) under the limit; work that belongs here needs heavy: true in place of awaits", name, t.Awaits, runs, r.LightLimit, history.AwaitsCPU, retry, history.AwaitsClean)
+		return heavyRefusal("refused: %s awaits %s, but %s took more than %s of CPU on this machine (the last %.1fs, nested tasks included; user config limits.light); run it as %s: the refusal ends after %d such run(s) that pass under the limit; work that belongs here needs heavy: true in place of awaits", name, t.Awaits, runs, r.LightLimit, history.AwaitsCPU, retry, history.AwaitsClean)
 	case !t.Heavy && refused:
 		reason := fmt.Sprintf("%s by p90 without waits", historyDuration(history.Own))
 		if history.Recent >= 3 && history.Own <= r.LightLimit.Seconds() && history.CPU <= r.LightLimit.Seconds() {
@@ -6139,16 +6140,23 @@ func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
 	r.Stats.Write(rec)
 	// The exec and gate pseudo-tasks are journal names, not tasks a project
 	// can mark: their history would be the largest files and nobody reads it.
-	if rec.Kind == stats.KindTask && rec.Task != "" && rec.Task != ExecTask && rec.Task != stats.GateTask && !rec.Interrupted {
+	if rec.Kind == stats.KindTask && rec.Task != "" && rec.Task != ExecTask && rec.Task != stats.GateTask {
+		cpu := time.Duration(0)
+		if rec.Host == "" {
+			cpu = use.User + use.Sys
+		}
+		// Of a task that awaits another machine, a run that did not pass says
+		// only that it worked here, never that it is light.
+		awaits := r.awaits(rec.Task)
+		unfinished := rec.Interrupted || awaits && rec.Exit != 0
+		if unfinished && (!awaits || cpu <= r.LightLimit) {
+			return
+		}
 		path, err := stats.Path()
 		if err != nil {
 			r.Stats.Warn(err)
 		} else {
 			own := max(use.Wall-use.Wait, 0)
-			cpu := time.Duration(0)
-			if rec.Host == "" {
-				cpu = use.User + use.Sys
-			}
 			repo := rec.Repo
 			if repo == "" && r.Repo != nil {
 				repo = r.Repo.CommonDir
@@ -6156,7 +6164,7 @@ func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
 			if repo == "" {
 				repo = rec.Project
 			}
-			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: rec.Host != "", Awaits: r.awaits(rec.Task)}); err != nil {
+			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: rec.Host != "", Awaits: awaits}); err != nil {
 				r.Stats.Warn(err)
 			}
 		}

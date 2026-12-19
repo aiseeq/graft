@@ -187,7 +187,7 @@ func warnLightCommand(a *app.App, commandArgs []string, rec stats.Record, root, 
 	if awaits != "" {
 		wall = rec.UserS + rec.SysS // a long wait is no work here
 	}
-	if !heavyFlag && !underHeavyWork(os.Getenv) && !interrupted && wall > limits.Light.Seconds() && (markableExec || markableTask && !marked) {
+	if !heavyFlag && !underHeavyWork(os.Getenv) && (!interrupted || awaits != "") && wall > limits.Light.Seconds() && (markableExec || markableTask && !marked) {
 		line := lightOverLimitLine(task, wall, limits.Light)
 		if markableExec {
 			line = lightExecOverLimitLine(rec.ExecClass, wall, limits.Light)

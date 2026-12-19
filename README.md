@@ -1956,15 +1956,19 @@ dotenv_sets:                   # key lists several tasks and services share
   in messages. The task takes no place in this machine's queue, and only the
   CPU its processes took here makes it heavy, not its own time. Runs before
   the field was set do not count. It is refused while its last run here took
-  more than `limits.light` of CPU, or three of its last five did; the first
-  run is not judged, and says at its end that the next will be refused.
-  `--heavy` queues the task whole, and such runs count: after one to three of
-  them under the limit it runs without the flag again, and the refusal says
-  how many. Work that belongs here needs `heavy: true` in place of `awaits`.
+  more than `limits.light` of CPU, or two of its last five did; the first run
+  is not judged, and says at its end that the next will be refused. `--heavy`
+  queues the task whole, and such runs count: after one to four of them that
+  pass under the limit it runs without the flag again, and the refusal says
+  how many. A run that failed or was interrupted counts only if it was over
+  the limit; one whose graft was killed by `SIGKILL` leaves no record. Work
+  that belongs here needs `heavy: true` in place of `awaits`.
   `limits.task` and `graft stats` still count the whole time.
   - `graft exec --heavy` and `graft <heavy task>` in a step queue for
     themselves; their CPU here still counts toward the task. A heavy task in
     `deps` or a task step is refused as under any light task.
+  - Runs of the task side by side are ordered by when they end, and those
+    already started are not refused.
   - `awaits` beside `heavy: true` or `test_db: true` is a config error.
   - A step is refused at the start if the first thing graft finds that binds
     it to this machine is `docker`, `docker-compose`, `podman` or `nerdctl`.

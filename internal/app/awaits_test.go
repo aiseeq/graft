@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -20,6 +21,7 @@ func TestStatsShowsAwaitingTasks(t *testing.T) {
 		cpu  float64
 		want string
 	}{
+		{"no runs with awaits", 0, 0, "awaits host-b: suite in projectA takes 1200.0s by p90 own time; no runs with awaits yet; runs without the queue\n"},
 		{"light here", 2, 2, "awaits host-b: suite in projectA takes 1200.0s by p90 own time; its last run took 2.0s CPU on this machine (2 runs with awaits); runs without the queue\n"},
 		{"heavy here", 1, 11, "awaits host-b: suite in projectA takes 1200.0s by p90 own time; its last run took 11.0s CPU on this machine (1 runs with awaits); refused without --heavy\n"},
 	} {
@@ -33,6 +35,9 @@ func TestStatsShowsAwaitingTasks(t *testing.T) {
 				t.Fatal(err)
 			}
 			repo, path := filepath.Join(project, ".git"), filepath.Join(t.TempDir(), "stats.jsonl")
+			if err := stats.AppendHeavySample(path, "task", repo+"\x00suite", stats.HeavySample{Time: time.Now(), OwnS: 1200, CPUS: 2}); err != nil {
+				t.Fatal(err)
+			}
 			for range tc.runs {
 				if err := stats.AppendHeavySample(path, "task", repo+"\x00suite", stats.HeavySample{Time: time.Now(), OwnS: 1200, CPUS: tc.cpu, Awaits: true}); err != nil {
 					t.Fatal(err)
@@ -47,5 +52,24 @@ func TestStatsShowsAwaitingTasks(t *testing.T) {
 				t.Fatalf("stats lines = %q\nwant %q", out.String(), tc.want)
 			}
 		})
+	}
+}
+
+// A heavy dep that cannot be skipped needs heavy: true in place of awaits: the
+// two together are a config error. Other tasks keep their advice.
+func TestHeavyDepAdviceOfAwaitingTask(t *testing.T) {
+	for field, want := range map[string]string{
+		"awaits: host-b\n    tests: go": "tasks suite use tests: go without heavy: true; add heavy: true in place of awaits to wait for the machine and get the Go test environment\n",
+		"awaits: host-b":                "tasks suite always run a heavy dependency that cannot be skipped; add heavy: true to the task in place of awaits\n",
+		"desc: waits":                   "tasks suite always run a heavy dependency that cannot be skipped; add heavy: true to the task\n",
+	} {
+		cfg, err := config.Parse([]byte("schema: 1\nversion: {mode: none}\ntasks:\n  build:\n    heavy: true\n    run: [[true]]\n  suite:\n    " + field + "\n    deps: [build]\n    run: ['ssh host-b make']\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := (&App{Stdout: &out}).ProjectHelp(cfg); err != nil || !strings.Contains(out.String(), want) {
+			t.Fatalf("%s: help = %q, %v\nwant %q", field, out.String(), err, want)
+		}
 	}
 }

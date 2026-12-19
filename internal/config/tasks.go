@@ -634,8 +634,12 @@ func (t *Task) validateAwaits(where string) error {
 	if t.AwaitsNode.Kind == 0 {
 		return nil
 	}
-	t.Awaits = strings.TrimSpace(t.AwaitsNode.Value)
-	if t.AwaitsNode.Tag != "!!str" || t.Awaits == "" {
+	node := &t.AwaitsNode
+	if node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	t.Awaits = strings.TrimSpace(node.Value)
+	if node.Tag != "!!str" || t.Awaits == "" {
 		return fmt.Errorf("%s: awaits needs the name of the machine that does the task's work", where)
 	}
 	if t.Heavy || t.TestDB {

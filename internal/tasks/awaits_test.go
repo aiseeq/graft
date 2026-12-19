@@ -55,11 +55,11 @@ func onHost(rows []stats.HeavySample) []stats.HeavySample {
 
 // A task that awaits another machine is refused by the CPU its runs took here
 // since it awaits, however long it waited: while the last run was over the
-// limit or three of the last five were. The refusal says how many runs under
+// limit or two of the last five were. The refusal says how many runs under
 // the limit end it, and they do.
 func TestAwaitsIsJudgedByCPUHere(t *testing.T) {
 	outsideHeavyWork(t)
-	last, three := "its last run", "3 or more of its last 5 runs"
+	last, two := "its last run", "2 or more of its last 5 runs"
 	for name, tc := range map[string]struct {
 		rows  []stats.HeavySample
 		clean int // runs under the limit that end the refusal
@@ -71,12 +71,12 @@ func TestAwaitsIsJudgedByCPUHere(t *testing.T) {
 		"CPU at the limit":               {cpuRuns(10, 10, 10, 10, 10), 0, "", ""},
 		"11 s of CPU":                    {cpuRuns(11), 1, last, "11.0"},
 		"then a run under the limit":     {cpuRuns(11, 2), 0, "", ""},
-		"five over":                      {cpuRuns(11, 11, 11, 11, 11), 3, last, "11.0"},
-		"five over, one under":           {cpuRuns(11, 11, 11, 11, 11, 2), 2, three, "2.0"},
-		"five over, two under":           {cpuRuns(11, 11, 11, 11, 11, 2, 2), 1, three, "2.0"},
-		"five over, three under":         {cpuRuns(11, 11, 11, 11, 11, 2, 2, 2), 0, "", ""},
-		"by turns, over last":            {cpuRuns(11, 2, 11, 2, 11), 1, last, "11.0"},
-		"by turns, under last":           {cpuRuns(2, 11, 2, 11, 2), 0, "", ""},
+		"five over":                      {cpuRuns(11, 11, 11, 11, 11), 4, last, "11.0"},
+		"five over, one under":           {cpuRuns(11, 11, 11, 11, 11, 2), 3, two, "2.0"},
+		"five over, three under":         {cpuRuns(11, 11, 11, 11, 11, 2, 2, 2), 1, two, "2.0"},
+		"five over, four under":          {cpuRuns(11, 11, 11, 11, 11, 2, 2, 2, 2), 0, "", ""},
+		"one over, then under":           {cpuRuns(2, 2, 11, 2), 0, "", ""},
+		"each over ended before a light": {cpuRuns(11, 2, 11, 2), 2, two, "2.0"},
 		"heavy before it awaited":        {samples(200, 1200, 300), 0, "", ""},
 		"and a run under the limit":      {slices.Concat(samples(200, 1200, 300), cpuRuns(2)), 0, "", ""},
 		"a run on the host does not end": {slices.Concat(cpuRuns(11), onHost(cpuRuns(0, 0, 0))), 1, last, "11.0"},
@@ -93,7 +93,7 @@ func TestAwaitsIsJudgedByCPUHere(t *testing.T) {
 				}
 				return
 			}
-			want := fmt.Sprintf("refused: suite awaits host-b, but %s took more than 10s of CPU on this machine (the last %ss, nested tasks included; user config limits.light); run it as graft suite --heavy: the refusal ends after %d such run(s) under the limit; work that belongs here needs heavy: true in place of awaits", tc.why, tc.cpu, tc.clean)
+			want := fmt.Sprintf("refused: suite awaits host-b, but %s took more than 10s of CPU on this machine (the last %ss, nested tasks included; user config limits.light); run it as graft suite --heavy: the refusal ends after %d such run(s) that pass under the limit; work that belongs here needs heavy: true in place of awaits", tc.why, tc.cpu, tc.clean)
 			if err == nil || err.Error() != want {
 				t.Fatalf("refusal = %v\nwant %s", err, want)
 			}
@@ -114,6 +114,90 @@ func TestAwaitsIsJudgedByCPUHere(t *testing.T) {
 			}
 			if err := r.admitTaskByHistory("suite", task); err != nil {
 				t.Fatalf("still refused: %v", err)
+			}
+		})
+	}
+}
+
+// The number of runs the refusal names is the least that ends it, for every
+// history of up to nine runs.
+func TestAwaitsCleanIsTheLeastThatEndsTheRefusal(t *testing.T) {
+	refused := func(over []bool) bool {
+		recent := 0
+		for _, o := range over[max(0, len(over)-5):] {
+			if o {
+				recent++
+			}
+		}
+		return recent >= 2 || len(over) > 0 && over[len(over)-1]
+	}
+	longest := 0
+	for n := range 10 {
+		for bits := range 1 << n {
+			over := make([]bool, n)
+			for i := range over {
+				over[i] = bits>>i&1 == 1
+			}
+			want := 0
+			for after := slices.Clone(over); refused(after); after = append(after, false) {
+				want++
+			}
+			if got := awaitsClean(over); got != want {
+				t.Fatalf("%v: %d runs end the refusal, want %d", over, got, want)
+			}
+			longest = max(longest, want)
+		}
+	}
+	if longest != 4 {
+		t.Fatalf("the longest way out is %d runs, want the 4 the README names", longest)
+	}
+}
+
+// A run of an awaiting task that was interrupted or failed counts only when it
+// took more CPU here than the limit: it is never a light one. Runs of other
+// tasks are recorded as they were.
+func TestAwaitsUnfinishedRunsCountOnlyOverTheLimit(t *testing.T) {
+	const burn = `i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done; `
+	const block = `: > ready; sleep 60`
+	for name, tc := range map[string]struct {
+		field, script string
+		rows          int
+	}{
+		"interrupted, over":        {"    awaits: host-b\n", burn + block, 1},
+		"interrupted, under":       {"    awaits: host-b\n", block, 0},
+		"interrupted, over, plain": {"", burn + block, 0},
+		"failed, over":             {"    awaits: host-b\n", burn + "exit 3", 1},
+		"failed, under":            {"    awaits: host-b\n", "exit 3", 0},
+		"failed, under, plain":     {"", "exit 3", 1},
+		"passed, under":            {"    awaits: host-b\n", "true", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _, out := awaitsRunner(t, "  suite:\n"+tc.field+"    run: [[true]]\n")
+			r.Config.Tasks["suite"].Run = []config.Step{{Shell: tc.script, Source: "step"}}
+			r.LightLimit = 100 * time.Millisecond
+			r.Repo, r.Stats = &gitx.Repo{Root: r.Root, CommonDir: "repo"}, stats.NewRecorder(io.Discard)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if strings.Contains(tc.script, block) {
+				go func() {
+					for ctx.Err() == nil {
+						if _, err := os.Stat(filepath.Join(r.Root, "ready")); err == nil {
+							cancel()
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+				}()
+			}
+			if err := r.Run(ctx, "suite", nil); (err == nil) != (tc.script == "true") {
+				t.Fatalf("run: %v\n%s", err, out)
+			}
+			path, err := stats.Path()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, err := stats.LoadHeavyHistory(path, "task", "repo\x00suite", time.Now())
+			if err != nil || len(rows) != tc.rows {
+				t.Fatalf("history = %+v, %v, want %d runs", rows, err, tc.rows)
 			}
 		})
 	}

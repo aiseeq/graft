@@ -457,7 +457,11 @@ func awaitsLine(key heavyKey, awaits string, h tasks.TaskHistory, refused bool) 
 	if refused {
 		verdict = "refused without --heavy"
 	}
-	return fmt.Sprintf("awaits %s: %s in %s takes %.1fs by p90 own time; its last run took %.1fs CPU on this machine (%d runs with awaits); %s", awaits, key.task, heavyRepoName(key.repo), h.LocalOwn, h.AwaitsCPU, h.AwaitsCount, verdict)
+	here := "no runs with awaits yet"
+	if h.AwaitsCount > 0 {
+		here = fmt.Sprintf("its last run took %.1fs CPU on this machine (%d runs with awaits)", h.AwaitsCPU, h.AwaitsCount)
+	}
+	return fmt.Sprintf("awaits %s: %s in %s takes %.1fs by p90 own time; %s; %s", awaits, key.task, heavyRepoName(key.repo), h.LocalOwn, here, verdict)
 }
 
 func openStatsProject(project string) (*gitx.Repo, bool, error) {

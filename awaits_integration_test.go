@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -71,5 +72,49 @@ func TestOverLimitLineOfAwaitingTaskCountsCPU(t *testing.T) {
 	want := "graft: suite awaits host-b, but took 11.0s of CPU on this machine, above 1ms (user config limits.light); its next run will be refused without --heavy; move that work off this machine, or mark it heavy: true in place of awaits\n"
 	if stderr.String() != want {
 		t.Fatalf("line = %q\nwant %q", stderr.String(), want)
+	}
+}
+
+// An interrupted run that worked on this machine is said at its end and
+// refuses the next one; one that only waited does neither, as before.
+func TestInterruptedAwaitingTaskIsJudged(t *testing.T) {
+	for name, tc := range map[string]struct {
+		field, script string
+		judged        bool
+	}{
+		"worked here":    {"    awaits: host-b\n", "i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done; ", true},
+		"waited":         {"    awaits: host-b\n", "", false},
+		"without awaits": {"", "i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done; ", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n" +
+				"  suite:\n" + tc.field + "    run:\n      - sh: " + yamlQuote(tc.script+`echo rea""dy; exec sleep "${NAP:-60}"`) + "\n"})
+			state := t.TempDir()
+			cfg := filepath.Join(state, "config")
+			writeUserConfig(t, cfg, "limits:\n  light: 200ms\n")
+			f.env = append(f.env, "XDG_CACHE_HOME="+filepath.Join(state, "cache"), "XDG_CONFIG_HOME="+cfg, fakeMachine(t, filepath.Join(state, "proc"), 1))
+			cmd, log := f.start(f.work, "suite")
+			for deadline := time.Now().Add(graftRunLimit); !strings.Contains(log.String(), "ready\n"); time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					stopTestChild(cmd)
+					t.Fatalf("the step did not get ready:\n%s", log.String())
+				}
+			}
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Wait(); err == nil {
+				t.Fatalf("the interrupted run passed:\n%s", log.String())
+			}
+			if said := strings.Contains(log.String(), "(user config limits.light)"); said != tc.judged {
+				t.Fatalf("line at the end: %v, want %v:\n%s", said, tc.judged, log.String())
+			}
+			f.env = append(f.env, "NAP=0")
+			next, log := f.start(f.work, "suite")
+			err := next.Wait()
+			if refused := strings.Contains(log.String(), "its last run took more than 200ms of CPU"); refused != tc.judged || (err != nil) != tc.judged {
+				t.Fatalf("next run: %v, refused %v, want %v:\n%s", err, refused, tc.judged, log.String())
+			}
+		})
 	}
 }
