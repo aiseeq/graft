@@ -953,8 +953,9 @@ included. If the host does not start it, all its steps run here under one
 admission; if it exits 0 without starting them all, the gate fails. A step
 that used Git there sends the whole command again through `run_git`. If one
 of them wrote files there, or used Git without `run_git`, each is run again
-as a step of its own, on the host first: only the one that does it again is
-kept here, and the next gate sends the others as one command. The gate's own
+as a step of its own, on the host first: only the command that does it again
+is kept here, in every module, and the next gate sends the others as one
+command. The gate's own
 process and shell steps (`gate:` of `.graft.yaml`) run here as under `when:
 busy` to check the local tree. The built-in gofmt, staticcheck and lex checks,
 install and service steps and bound steps run here admitted, as
