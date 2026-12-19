@@ -172,6 +172,11 @@ func TestDriftListening(t *testing.T) {
 		want string
 	}{
 		{tcp, State{Exists: true, Network: "bridge"}, ""},
+		{tcp, State{Exists: true, Running: true, Network: "bridge", Port: 55432}, ""},
+		{tcp, State{Exists: true, Running: true, Network: "bridge", Port: 55999}, "listening (network bridge, port 55999, the config asks for 127.0.0.1:55432)"},
+		{tcp, State{Exists: true, Running: true, Network: "bridge"}, "listening (network bridge, the config asks for 127.0.0.1:55432)"},
+		{tcp, State{Exists: true, Running: true, Refused: outsideRefusal}, ""},
+		{sock, State{Exists: true, Running: true, Cmd: sockCmd, Network: "none", Binds: []string{"/c/s:/run/graft-testdb:z"}}, ""},
 		{tcp, State{Exists: true, Network: "none"}, "listening (network none, the config asks for 127.0.0.1:55432)"},
 		{sock, State{Exists: true, Cmd: sockCmd, Network: "none", Binds: []string{"/c/s:/run/graft-testdb:z"}}, ""},
 		{sock, State{Exists: true, Cmd: sockCmd, Network: "bridge"}, "listening (network bridge, the config asks for a unix socket in /c/s)"},

@@ -10,10 +10,11 @@ import (
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
-// connect opens a connection to the configured database, the one the
-// server is created with.
+// connect opens a connection to postgres, the database initdb creates:
+// cleaning may drop the configured one (prepareSource), and what is asked
+// here, settings and locks, is the server's, the same in every database.
 func (d *DB) connect(ctx context.Context) (*pgx.Conn, error) {
-	conn, err := pgx.Connect(ctx, d.Cfg.DSN(d.Cfg.Database))
+	conn, err := pgx.Connect(ctx, d.Cfg.DSN("postgres"))
 	if err != nil {
 		return nil, fmt.Errorf("connecting to %s on %s: %w", d.Cfg.Container, d.Cfg.Where(), err)
 	}
@@ -65,7 +66,7 @@ func (d *DB) serverStateCheck(ctx context.Context, r *proc.RefusedError) (State,
 	if err := conn.QueryRow(ctx, "SELECT current_setting('listen_addresses')").Scan(&listen); err != nil {
 		return State{}, fmt.Errorf("asking %s where it listens: %w", d.Cfg.Container, err)
 	}
-	s.Exists, s.Running = true, listen != ""
+	s.Exists, s.Running, s.Port = true, listen != "", d.Cfg.Port
 	s.Settings = map[string]string{}
 	for _, setting := range d.Cfg.Settings {
 		name, _, _ := strings.Cut(setting, "=")
@@ -101,9 +102,6 @@ func (d *DB) Unreachable(s State) error {
 	why := "is still initializing"
 	if s.Unreachable != nil {
 		why = "does not answer (" + s.Unreachable.Error() + ")"
-	}
-	if d.Outside {
-		return fmt.Errorf("%s %s on %s, where remote_heavy.test_db brought it up", d.Cfg.Container, why, d.Cfg.Where())
 	}
 	return fmt.Errorf("%s %s, and %w; bring the database up outside the sandbox: graft testdb up", d.Cfg.Container, why, s.Refused)
 }

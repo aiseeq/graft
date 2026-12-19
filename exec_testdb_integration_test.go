@@ -80,16 +80,25 @@ func TestExecTestDBGoesToHostWithTestDB(t *testing.T) {
 		t.Errorf("stdout = %q, want %q\nstderr: %s", stdout.String(), want, stderr.String())
 	}
 	calls := readFile(t, filepath.Join(state, "calls"))
-	if !strings.Contains(calls, "GRAFT_TREE_ROOT=") || !strings.Contains(calls, "GRAFT_TESTDB_PORT=54321") || !strings.Contains(calls, "graft exec --heavy --test-db -- sh -c") {
+	if !strings.Contains(calls, "GRAFT_TREE_ROOT=") || !strings.Contains(calls, "GRAFT_TESTDB_PORT=54321") || !strings.Contains(calls, "graft exec --test-db -- sh -c") {
 		t.Errorf("the host did not get the command under its graft with the server's port: %q\nstderr: %s", calls, stderr.String())
+	}
+	if out, code := f.graft("", "exec", "--test-db", "--", "true"); code != 125 || !strings.Contains(out, "graft exec [--heavy") {
+		t.Errorf("exec --test-db without --heavy off the host: exit %d, want the usage refusal:\n%s", code, out)
+	}
+	// The host's run admitted the step: its graft does not queue it again.
+	if strings.Contains(stderr.String(), "admitted after") {
+		t.Errorf("the graft on the host admitted the step a second time:\n%s", stderr.String())
 	}
 }
 
 // TestTestDBServerOutsideTree: graft testdb server, which remote_heavy.test_db
 // runs on the host, needs no work tree: it brings up the server the JSON on
 // its stdin names, under the user's lock of the container, the password
-// handed to docker by name only, and prints the port; input that is no test
-// database is refused before docker is asked.
+// handed to docker by name only, and prints the port the container publishes,
+// the config's or the one it was created with; a container that publishes
+// none is an error, and input that is no test database is refused before
+// docker is asked.
 func TestTestDBServerOutsideTree(t *testing.T) {
 	dir, bin, cache := t.TempDir(), t.TempDir(), t.TempDir()
 	log, created := filepath.Join(dir, "docker.log"), filepath.Join(dir, "created")
@@ -97,8 +106,8 @@ func TestTestDBServerOutsideTree(t *testing.T) {
 		`echo "$* POSTGRES_PASSWORD=${POSTGRES_PASSWORD:+set}" >> '`+log+"'\n"+
 		`case "$1" in`+"\n"+
 		`inspect) [ -e '`+created+`' ] || { echo "Error: No such object: $4" >&2; exit 1; }`+"\n"+
-		`  echo '[{"State":{"Running":true,"Pid":0},"Config":{"Cmd":["-c","fsync=off"]},"HostConfig":{"NetworkMode":"bridge"}}]';;`+"\n"+
-		`run) touch '`+created+`';;`+"\n"+
+		`  echo '[{"State":{"Running":true,"Pid":0},"Config":{"Cmd":["-c","fsync=off"]},"HostConfig":{"NetworkMode":"bridge"},"NetworkSettings":{"Ports":{"5432/tcp":['"$(cat '`+created+`')"']}}}]';;`+"\n"+
+		`run) echo '{"HostIp":"127.0.0.1","HostPort":"5433"}' > '`+created+`';;`+"\n"+
 		"esac\n")
 	if err := os.Chmod(filepath.Join(bin, "docker"), 0o755); err != nil {
 		t.Fatal(err)
@@ -120,9 +129,10 @@ func TestTestDBServerOutsideTree(t *testing.T) {
 	if _, err := os.Stat(log); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("docker asked about input that is no test database: %v", err)
 	}
-	stdout, stderr, err := run(`{"image":"postgres:16-alpine","container":"projecta-test","port":5433,"database":"projecta_test","user":"projecta","password":"` +
-		password + `","settings":["fsync=off"],"ready_timeout":60000000000}`)
-	if err != nil || stdout != "5433\n" {
+	server := `{"image":"postgres:16-alpine","container":"projecta-test","port":5433,"database":"projecta_test","user":"projecta","password":"` +
+		password + `","settings":["fsync=off"],"ready_timeout":60000000000}`
+	stdout, stderr, err := run(server)
+	if err != nil || stdout != "5433\n" || strings.Contains(stderr, "warning") {
 		t.Fatalf("graft testdb server = %q, %v, want the port\n%s", stdout, err, stderr)
 	}
 	calls := readFile(t, log)
@@ -132,6 +142,14 @@ func TestTestDBServerOutsideTree(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cache, "graft", "testdb", "projecta-test.lock")); err != nil {
 		t.Errorf("the container's lock is not the user's: %v", err)
+	}
+	writeFile(t, created, `{"HostIp":"127.0.0.1","HostPort":"55999"}`)
+	if stdout, stderr, err := run(server); err != nil || stdout != "55999\n" || !strings.Contains(stderr, "port 55999, the config asks for 127.0.0.1:5433") {
+		t.Errorf("graft testdb server = %q, %v for a container created on 55999, want its port and a warning\n%s", stdout, err, stderr)
+	}
+	writeFile(t, created, "")
+	if stdout, stderr, err := run(server); err == nil || stdout != "" || !strings.Contains(stderr, "projecta-test publishes no port on 127.0.0.1, test_db.port asks for 5433") {
+		t.Errorf("graft testdb server = %q, %v for a container without a port, want a refusal\n%s", stdout, err, stderr)
 	}
 }
 

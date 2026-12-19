@@ -12,7 +12,7 @@ import (
 )
 
 // TestExecTestDBOnHostTreeWithoutGit: a graft that remote_heavy's host runs
-// a test_db step under (graft exec --heavy --test-db, GRAFT_HEAVY_ORIGIN=host)
+// a test_db step under (graft exec --test-db, GRAFT_HEAVY_ORIGIN=host)
 // finds the project by the tree root it is given, the copy there having no
 // Git metadata, and takes the test database there; elsewhere the root
 // variable is not read.

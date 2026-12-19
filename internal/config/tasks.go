@@ -906,6 +906,9 @@ func (c *Config) validateTestDB() error {
 	if t.Image == "" || !containerRe.MatchString(t.Container) {
 		return errors.New("test_db: image and container are required")
 	}
+	if strings.HasPrefix(t.Image, "-") {
+		return fmt.Errorf("test_db.image: %q would be an option of docker run, not an image", t.Image)
+	}
 	if err := t.validateListen(); err != nil {
 		return err
 	}
