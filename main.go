@@ -183,13 +183,16 @@ func warnLightCommand(a *app.App, commandArgs []string, rec stats.Record, root, 
 	// knows the task.
 	markableExec := len(commandArgs) > 0 && commandArgs[0] == "exec" && rec.ExecForm != "" && !execRunsGraft(rec.ExecClass)
 	marked := markableTask && isMarkedTask(root, task)
-	if awaits := awaitedMachine(root, task); awaits != "" {
-		task, wall = task+" (its CPU here, it awaits "+awaits+")", rec.UserS+rec.SysS
+	awaits := awaitedMachine(root, task)
+	if awaits != "" {
+		wall = rec.UserS + rec.SysS // a long wait is no work here
 	}
 	if !heavyFlag && !underHeavyWork(os.Getenv) && !interrupted && wall > limits.Light.Seconds() && (markableExec || markableTask && !marked) {
 		line := lightOverLimitLine(task, wall, limits.Light)
 		if markableExec {
 			line = lightExecOverLimitLine(rec.ExecClass, wall, limits.Light)
+		} else if awaits != "" {
+			line = awaitsOverLimitLine(task, awaits, wall, limits.Light)
 		}
 		stderr := io.Writer(os.Stderr)
 		if a != nil && a.Stderr != nil {
@@ -296,6 +299,12 @@ func lightOverLimitLine(command string, wall float64, limit time.Duration) strin
 // only its --heavy flag.
 func lightExecOverLimitLine(class string, wall float64, limit time.Duration) string {
 	return fmt.Sprintf("graft: light over the limit: exec %s took %.1fs without waits, above %s (user config limits.light); if this goes on, its next runs need --heavy; run it as graft exec --heavy -- …", class, wall, limit)
+}
+
+// awaitsOverLimitLine is the line of a task that awaits another machine, and
+// worked on this one.
+func awaitsOverLimitLine(task, awaits string, cpu float64, limit time.Duration) string {
+	return fmt.Sprintf("graft: %s awaits %s, but took %.1fs of CPU on this machine, above %s (user config limits.light); its next run will be refused without --heavy; move that work off this machine, or mark it heavy: true in place of awaits", task, awaits, cpu, limit)
 }
 
 // awaitedMachine is the awaits of a project's task, "" without one.

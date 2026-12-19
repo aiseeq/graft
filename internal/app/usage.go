@@ -143,7 +143,7 @@ func (a *App) ProjectHelp(cfg *config.Config) error {
 func tasksWithUnskippableHeavyDep(cfg *config.Config) []string {
 	var names []string
 	for _, name := range slices.Sorted(maps.Keys(cfg.Tasks)) {
-		if cfg.Tasks[name] == nil || cfg.Tasks[name].Heavy || cfg.Tasks[name].Awaits != "" || cfg.Tasks[name].Cache.CanSkip() && !taskGraphInstalls(cfg, name, map[string]bool{}) {
+		if cfg.Tasks[name] == nil || cfg.Tasks[name].Heavy || cfg.Tasks[name].Cache.CanSkip() && !taskGraphInstalls(cfg, name, map[string]bool{}) {
 			continue
 		}
 		seen := map[string]bool{name: true}

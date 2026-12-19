@@ -173,7 +173,7 @@ func (r *Runner) verifyInvocation(ctx context.Context, source, name string, full
 	cmd := taskCommand(source)
 	t := r.Config.Tasks[name]
 	if !t.Heavy {
-		walk := heavyGraphWalker{runner: r, ctx: ctx, seen: map[string]bool{name: true}, noCache: full, queues: t.Awaits != ""}
+		walk := heavyGraphWalker{runner: r, ctx: ctx, seen: map[string]bool{name: true}, noCache: full}
 		heavy, err := walk.heavyByMarkOrHistory(name, t)
 		if err != nil {
 			fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)

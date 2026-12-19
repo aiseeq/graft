@@ -173,7 +173,8 @@ type Task struct {
 	// the steps here only wait for it. The task takes no place in this
 	// machine's queue and is judged heavy by the CPU its processes took here,
 	// not by its own time. A task without it keeps its JSON, a cache key.
-	Awaits string `yaml:"awaits" json:",omitempty"`
+	Awaits     string    `yaml:"-" json:",omitempty"`
+	AwaitsNode yaml.Node `yaml:"awaits" json:"-"`
 	// MemoryMax sets the memory ceiling of heavy work started by this task.
 	MemoryMax yaml.Node `yaml:"memory_max"`
 	// MemoryHigh limits page cache reclaimed by heavy work.
@@ -626,11 +627,18 @@ func (t *Task) validateConfirm(where string) error {
 	return nil
 }
 
-// validateAwaits refuses awaits beside what makes the task work here: a heavy
-// mark asks for a place in this machine's queue, and the CPU of the test
-// database is outside the processes the task is judged by.
+// validateAwaits reads awaits, and refuses it beside what makes the task work
+// here: a heavy mark asks for a place in this machine's queue, and the CPU of
+// the test database is outside the processes the task is judged by.
 func (t *Task) validateAwaits(where string) error {
-	if t.Awaits != "" && (t.Heavy || t.TestDB) {
+	if t.AwaitsNode.Kind == 0 {
+		return nil
+	}
+	t.Awaits = strings.TrimSpace(t.AwaitsNode.Value)
+	if t.AwaitsNode.Tag != "!!str" || t.Awaits == "" {
+		return fmt.Errorf("%s: awaits needs the name of the machine that does the task's work", where)
+	}
+	if t.Heavy || t.TestDB {
 		return fmt.Errorf("%s: awaits cannot be combined with heavy: true or test_db: true: the task only waits here for %s", where, t.Awaits)
 	}
 	return nil

@@ -2610,10 +2610,12 @@ func (r *Runner) runChecked(ctx context.Context, name string, args []string, rer
 	return r.runSelected(ctx, name, args, rerun)
 }
 
-// awaiting tells whether the outer task awaits another machine. Heavy work in
-// it queues for itself, so it is no light parent that refuses it.
-func (r *Runner) awaiting() bool {
-	t := r.Config.Tasks[r.frames[0].task]
+// awaits tells whether the task awaits another machine.
+func (r *Runner) awaits(name string) bool {
+	if r.Config == nil {
+		return false
+	}
+	t := r.Config.Tasks[name]
 	return t != nil && t.Awaits != ""
 }
 
@@ -2621,7 +2623,7 @@ func lightParentTask(r *Runner) string {
 	if parent := os.Getenv(LightParentEnv); parent != "" {
 		return parent
 	}
-	if len(r.frames) > 0 && !r.frames[0].heavy && !r.awaiting() {
+	if len(r.frames) > 0 && !r.frames[0].heavy {
 		// Service builds call Runner.Run in this process, so they do not
 		// inherit the environment that step subprocesses receive.
 		return r.frames[0].task
@@ -2673,11 +2675,12 @@ func (r *Runner) admitTaskHistoryWithRetry(name string, t *config.Task, retry st
 }
 
 // TaskHistoryOf is TaskHistoryByKey for the task t as its config has it: one
-// that awaits another machine is judged by its CPU here.
+// that awaits another machine is judged by its CPU here, over its runs since
+// it awaits.
 func TaskHistoryOf(path, key string, limit time.Duration, now time.Time, t *config.Task) (history TaskHistory, refused, light bool, err error) {
 	history, refused, light, err = TaskHistoryByKey(path, key, limit, now, t.Heavy)
 	if err == nil && t.Awaits != "" {
-		refused = history.HeavyHere(limit)
+		refused = history.AwaitsClean > 0
 	}
 	return history, refused, light, err
 }
@@ -2707,11 +2710,14 @@ type TaskHistory struct {
 	Own, CPU      float64
 	Recent, Count int
 	// LocalOwn, LocalCPU and LocalCount are the same over the runs on this
-	// machine, LocalCPURecent how many of their latest 5 took more CPU than
-	// the limit.
+	// machine.
 	LocalOwn, LocalCPU float64
 	LocalCount         int
-	LocalCPURecent     int
+	// AwaitsCount is the number of runs here as a task that awaits another
+	// machine, AwaitsCPU the CPU of the last one, AwaitsClean how many runs
+	// under the limit it needs to run without --heavy again, 0 if none.
+	AwaitsCount, AwaitsClean int
+	AwaitsCPU                float64
 }
 
 // MeasureTaskHistory measures a task's runs against the light limit.
@@ -2720,21 +2726,37 @@ func MeasureTaskHistory(rows []stats.HeavySample, limit time.Duration) TaskHisto
 	h.Own, h.CPU, h.Recent, h.Count = taskHistoryMeasure(rows, limit)
 	local := stats.LocalHeavySamples(rows)
 	h.LocalOwn, h.LocalCPU, _, h.LocalCount = taskHistoryMeasure(local, limit)
-	for _, row := range local[max(0, len(local)-5):] {
-		if row.CPUS > limit.Seconds() {
-			h.LocalCPURecent++
+	var over []bool
+	for _, row := range local {
+		if row.Awaits {
+			h.AwaitsCPU = row.CPUS
+			over = append(over, row.CPUS > limit.Seconds())
 		}
 	}
+	h.AwaitsCount, h.AwaitsClean = len(over), awaitsClean(over)
 	return h
 }
 
-// HeavyHere tells whether a task that awaits another machine is refused
-// without --heavy: by p90 CPU here over the limit, or 3 of the latest 5 runs
-// over it. It needs no 5 runs: its mark takes away the own time a new task is
-// noticed by, and the p90 of a few runs is the largest, so one run that
-// worked here refuses the next.
-func (h TaskHistory) HeavyHere(limit time.Duration) bool {
-	return h.LocalCPU > limit.Seconds() || h.LocalCPURecent >= 3
+// awaitsClean is how many runs under the limit end the refusal of a task that
+// awaits another machine: it is refused while its last run was over, or 3 of
+// the latest 5 were. The first run has no history, so one run that worked
+// here refuses the next.
+func awaitsClean(over []bool) int {
+	clean := 0
+	if len(over) > 0 && over[len(over)-1] {
+		clean = 1
+	}
+	for ; ; clean++ {
+		recent := 0
+		for _, o := range over[max(0, len(over)-5+clean):] {
+			if o {
+				recent++
+			}
+		}
+		if recent < 3 {
+			return clean
+		}
+	}
 }
 
 // Heavy tells whether an unmarked task is refused without --heavy.
@@ -2802,11 +2824,11 @@ func (r *Runner) applyTaskHistoryAdmissionVerdict(name string, t *config.Task, h
 	case t.Heavy && light:
 		r.noteLightByHistory(name, history.LocalOwn, history.LocalCPU, history.LocalCount)
 	case t.Awaits != "" && refused:
-		reason := fmt.Sprintf("%s CPU by p90, %d runs here", historyDuration(history.LocalCPU), history.LocalCount)
-		if history.LocalCPU <= r.LightLimit.Seconds() {
-			reason = "3 of the latest 5 runs were over the light limit by CPU here"
+		runs := "its last run"
+		if history.AwaitsCPU <= r.LightLimit.Seconds() {
+			runs = "3 or more of its last 5 runs"
 		}
-		return heavyRefusal("refused: %s awaits %s, but its work is heavy on this machine (%s); run it as %s, and mark it heavy: true in place of awaits, or move that work off this machine", name, t.Awaits, reason, retry)
+		return heavyRefusal("refused: %s awaits %s, but %s took more than %s of CPU on this machine (the last %.1fs, nested tasks included; user config limits.light); run it as %s: the refusal ends after %d such run(s) under the limit; work that belongs here needs heavy: true in place of awaits", name, t.Awaits, runs, r.LightLimit, history.AwaitsCPU, retry, history.AwaitsClean)
 	case !t.Heavy && refused:
 		reason := fmt.Sprintf("%s by p90 without waits", historyDuration(history.Own))
 		if history.Recent >= 3 && history.Own <= r.LightLimit.Seconds() && history.CPU <= r.LightLimit.Seconds() {
@@ -2846,7 +2868,7 @@ func (r *Runner) refuseHeavyGraphWithRetry(ctx context.Context, parent string, a
 	} else if hit {
 		return nil
 	}
-	walker := heavyGraphWalker{runner: r, ctx: ctx, seen: map[string]bool{parent: true}, queues: top.Awaits != ""}
+	walker := heavyGraphWalker{runner: r, ctx: ctx, seen: map[string]bool{parent: true}}
 	walker.visitTaskRefs(top)
 	return heavyGraphRefusal(r.Config, parent, walker.misses, retry)
 }
@@ -2858,7 +2880,6 @@ type heavyGraphMiss struct {
 
 type heavyGraphWalker struct {
 	noCache bool // the suggested --no-cache command must be admissible too
-	queues  bool // under a task that awaits another machine, marked tasks queue for themselves
 	runner  *Runner
 	ctx     context.Context
 	seen    map[string]bool
@@ -2871,7 +2892,7 @@ func (w *heavyGraphWalker) visit(name string) {
 	}
 	w.seen[name] = true
 	t := w.runner.Config.Tasks[name]
-	if t == nil || w.queues && t.Heavy {
+	if t == nil {
 		return
 	}
 	var cacheErr error
@@ -4582,10 +4603,12 @@ func (r *Runner) stepEnv(ctx context.Context, t *config.Task, report, threads st
 
 // stepLightParent names the light task whose steps get LightParentEnv, or "".
 func (r *Runner) stepLightParent() string {
-	if len(r.frames) == 0 || r.heavy != 0 || r.frames[0].heavy || os.Getenv(AdmittedEnv) != "" || os.Getenv(GateBaseEnv) != "" || r.awaiting() {
+	if len(r.frames) == 0 || r.heavy != 0 || r.frames[0].heavy || os.Getenv(AdmittedEnv) != "" || os.Getenv(GateBaseEnv) != "" {
 		return ""
 	}
-	if parent := r.frames[0].task; parent != "deploy" {
+	// Heavy work started by a step of a task that awaits another machine
+	// queues for itself.
+	if parent := r.frames[0].task; parent != "deploy" && !r.awaits(parent) {
 		return parent
 	}
 	return ""
@@ -6133,7 +6156,7 @@ func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
 			if repo == "" {
 				repo = rec.Project
 			}
-			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: rec.Host != ""}); err != nil {
+			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: rec.Host != "", Awaits: r.awaits(rec.Task)}); err != nil {
 				r.Stats.Warn(err)
 			}
 		}

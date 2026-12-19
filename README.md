@@ -1954,22 +1954,28 @@ dotenv_sets:                   # key lists several tasks and services share
 - `awaits: host-b` marks a task whose heavy work another machine does, over
   `ssh` say, while its steps here wait for it. The value names that machine
   in messages. The task takes no place in this machine's queue, and only the
-  CPU its processes took here makes it heavy, not its own time: p90 above
-  `limits.light`, or three of the last five runs here. Five runs are not
-  needed: the first run says at its end if it was over, and the next is then
-  refused. Run it with `--heavy`, which queues it whole, and mark it
-  `heavy: true` in place of `awaits`, or move the work away. `limits.task`
-  and `graft stats` still count the whole time.
-  - Heavy work inside queues for itself: `graft exec --heavy` and `graft
-    <heavy task>` in a step, and marked tasks in `deps` and task steps. Its
-    CPU here counts toward the task too.
-  - `awaits` beside `heavy: true` or `test_db: true` is a config error, and a
-    step graft knows to run containers here is refused at the start.
+  CPU its processes took here makes it heavy, not its own time. Runs before
+  the field was set do not count. It is refused while its last run here took
+  more than `limits.light` of CPU, or three of its last five did; the first
+  run is not judged, and says at its end that the next will be refused.
+  `--heavy` queues the task whole, and such runs count: after one to three of
+  them under the limit it runs without the flag again, and the refusal says
+  how many. Work that belongs here needs `heavy: true` in place of `awaits`.
+  `limits.task` and `graft stats` still count the whole time.
+  - `graft exec --heavy` and `graft <heavy task>` in a step queue for
+    themselves; their CPU here still counts toward the task. A heavy task in
+    `deps` or a task step is refused as under any light task.
+  - `awaits` beside `heavy: true` or `test_db: true` is a config error.
+  - A step is refused at the start if the first thing graft finds that binds
+    it to this machine is `docker`, `docker-compose`, `podman` or `nerdctl`.
+    Behind another such command in the step, `ssh` above all, they are not
+    noticed.
   - The CPU is that of the steps' processes and their descendants that ended
     before the step did. Containers, `systemd-run` units, servers the step
     only talks to, processes still running when the step ends, in the
     background or detached, and children of one that ignores `SIGCHLD` are
     not in it: keep them out of such a task.
+  - Memory and disk load here are not judged.
 - A step is a string (split into words, no shell; pipes, `$VAR` and
   redirects are errors), a list (argv as is), `{sh: "..."}`, `{task: name}`,
   `{service: action [name]}` or `{install: paths}` (below). A string with
@@ -2376,7 +2382,7 @@ line names the task and its repository, and what graft now does with the task:
 ```text
 graft: unmarked over 10s: test in projectA takes 12.4s by p90 own time (11.8s CPU, 5 runs); refused without --heavy; mark it heavy: true (user config limits.light)
 graft: marked under 8s: build in projectA takes 5.1s by p90 own time (4.8s CPU, 5 runs); runs without the queue; heavy: true can go
-graft: awaits host-b: suite in projectA takes 1204.3s by p90 own time, 1.9s CPU on this machine (41 runs); runs without the queue
+graft: awaits host-b: suite in projectA takes 1204.3s by p90 own time; its last run took 1.9s CPU on this machine (41 runs with awaits); runs without the queue
 graft: 2 task(s) skipped: no readable .graft.yaml
 ```
 
@@ -2400,7 +2406,7 @@ the task.
 ```text
 graft: light over the limit: build took 12.0s without waits, above 10s (user config limits.light); if this goes on, its next runs need --heavy; mark it heavy: true or split it
 graft: light over the limit: exec go test took 14.2s without waits, above 10s (user config limits.light); if this goes on, its next runs need --heavy; run it as graft exec --heavy -- …
-graft: light over the limit: suite (its CPU here, it awaits host-b) took 14.2s without waits, above 10s (user config limits.light); if this goes on, its next runs need --heavy; mark it heavy: true or split it
+graft: suite awaits host-b, but took 14.2s of CPU on this machine, above 10s (user config limits.light); its next run will be refused without --heavy; move that work off this machine, or mark it heavy: true in place of awaits
 ```
 
 Light gate history and deepen price windows read closed rotated files through

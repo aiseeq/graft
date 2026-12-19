@@ -68,7 +68,7 @@ func TestOverLimitLineOfAwaitingTaskCountsCPU(t *testing.T) {
 		t.Fatalf("a long wait got a line: %q", stderr.String())
 	}
 	warnLightCommand(&app.App{Stderr: &stderr}, []string{"suite"}, stats.Record{UserS: 8, SysS: 3}, root, "suite", 1200, false)
-	want := "graft: light over the limit: suite (its CPU here, it awaits host-b) took 11.0s without waits, above 1ms (user config limits.light); if this goes on, its next runs need --heavy; mark it heavy: true or split it\n"
+	want := "graft: suite awaits host-b, but took 11.0s of CPU on this machine, above 1ms (user config limits.light); its next run will be refused without --heavy; move that work off this machine, or mark it heavy: true in place of awaits\n"
 	if stderr.String() != want {
 		t.Fatalf("line = %q\nwant %q", stderr.String(), want)
 	}

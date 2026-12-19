@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -21,8 +20,8 @@ func TestStatsShowsAwaitingTasks(t *testing.T) {
 		cpu  float64
 		want string
 	}{
-		{"light here", 2, 2, "awaits host-b: suite in projectA takes 1200.0s by p90 own time, 2.0s CPU on this machine (2 runs); runs without the queue\n"},
-		{"heavy here", 1, 11, "awaits host-b: suite in projectA takes 1200.0s by p90 own time, 11.0s CPU on this machine (1 runs); refused without --heavy\n"},
+		{"light here", 2, 2, "awaits host-b: suite in projectA takes 1200.0s by p90 own time; its last run took 2.0s CPU on this machine (2 runs with awaits); runs without the queue\n"},
+		{"heavy here", 1, 11, "awaits host-b: suite in projectA takes 1200.0s by p90 own time; its last run took 11.0s CPU on this machine (1 runs with awaits); refused without --heavy\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -35,7 +34,7 @@ func TestStatsShowsAwaitingTasks(t *testing.T) {
 			}
 			repo, path := filepath.Join(project, ".git"), filepath.Join(t.TempDir(), "stats.jsonl")
 			for range tc.runs {
-				if err := stats.AppendHeavySample(path, "task", repo+"\x00suite", stats.HeavySample{Time: time.Now(), OwnS: 1200, CPUS: tc.cpu}); err != nil {
+				if err := stats.AppendHeavySample(path, "task", repo+"\x00suite", stats.HeavySample{Time: time.Now(), OwnS: 1200, CPUS: tc.cpu, Awaits: true}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -48,18 +47,5 @@ func TestStatsShowsAwaitingTasks(t *testing.T) {
 				t.Fatalf("stats lines = %q\nwant %q", out.String(), tc.want)
 			}
 		})
-	}
-}
-
-// The heavy dep of an awaiting task queues for itself: help does not ask to
-// mark the task heavy.
-func TestUsageLeavesAwaitingTaskWithHeavyDep(t *testing.T) {
-	cfg := &config.Config{Tasks: map[string]*config.Task{
-		"unit":  {Heavy: true},
-		"suite": {Awaits: "host-b", Deps: []string{"unit"}},
-		"check": {Deps: []string{"unit"}},
-	}}
-	if got := strings.Join(tasksWithUnskippableHeavyDep(cfg), ","); got != "check" {
-		t.Fatalf("tasks to mark heavy = %s, want check", got)
 	}
 }

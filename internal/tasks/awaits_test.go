@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,33 +37,49 @@ func samples(n int, own, cpu float64) []stats.HeavySample {
 	return rows
 }
 
-func hostSamples(n int, own float64) []stats.HeavySample {
-	rows := samples(n, own, 0)
+// cpuRuns are runs of a task that awaits another machine, of 20 minutes each.
+func cpuRuns(cpus ...float64) []stats.HeavySample {
+	rows := make([]stats.HeavySample, len(cpus))
+	for i, cpu := range cpus {
+		rows[i] = stats.HeavySample{OwnS: 1200, CPUS: cpu, Awaits: true}
+	}
+	return rows
+}
+
+func onHost(rows []stats.HeavySample) []stats.HeavySample {
 	for i := range rows {
 		rows[i].Host = true
 	}
 	return rows
 }
 
-// A task that awaits another machine is refused by the CPU its runs took
-// here, however long it waited; from its first run on, since a p90 of a few
-// runs is their largest.
+// A task that awaits another machine is refused by the CPU its runs took here
+// since it awaits, however long it waited: while the last run was over the
+// limit or three of the last five were. The refusal says how many runs under
+// the limit end it, and they do.
 func TestAwaitsIsJudgedByCPUHere(t *testing.T) {
 	outsideHeavyWork(t)
+	last, three := "its last run", "3 or more of its last 5 runs"
 	for name, tc := range map[string]struct {
-		rows []stats.HeavySample
-		want string
+		rows  []stats.HeavySample
+		clean int // runs under the limit that end the refusal
+		why   string
+		cpu   string // of the last run
 	}{
-		"no runs":                      {nil, ""},
-		"twenty minutes, 2 s of CPU":   {samples(20, 1200, 2), ""},
-		"one long run":                 {samples(1, 1200, 2), ""},
-		"CPU at the limit":             {samples(5, 1200, 10), ""},
-		"11 s of CPU":                  {samples(5, 1200, 11), "11s CPU by p90, 5 runs"},
-		"one run of 11 s of CPU":       {samples(1, 1200, 11), "11s CPU by p90, 1 runs"},
-		"3 of the latest 5":            {append(samples(40, 1200, 1), samples(3, 1200, 11)...), "3 of the latest 5 runs were over the light limit by CPU"},
-		"2 of the latest 5":            {append(samples(40, 1200, 1), samples(2, 1200, 11)...), ""},
-		"host runs do not dilute":      {append(samples(5, 1200, 11), hostSamples(60, 1200)...), "11s CPU by p90, 5 runs"},
-		"long host runs are no reason": {hostSamples(20, 1200), ""},
+		"no runs":                        {nil, 0, "", ""},
+		"twenty minutes, 2 s of CPU":     {cpuRuns(2, 2, 2, 2, 2, 2), 0, "", ""},
+		"CPU at the limit":               {cpuRuns(10, 10, 10, 10, 10), 0, "", ""},
+		"11 s of CPU":                    {cpuRuns(11), 1, last, "11.0"},
+		"then a run under the limit":     {cpuRuns(11, 2), 0, "", ""},
+		"five over":                      {cpuRuns(11, 11, 11, 11, 11), 3, last, "11.0"},
+		"five over, one under":           {cpuRuns(11, 11, 11, 11, 11, 2), 2, three, "2.0"},
+		"five over, two under":           {cpuRuns(11, 11, 11, 11, 11, 2, 2), 1, three, "2.0"},
+		"five over, three under":         {cpuRuns(11, 11, 11, 11, 11, 2, 2, 2), 0, "", ""},
+		"by turns, over last":            {cpuRuns(11, 2, 11, 2, 11), 1, last, "11.0"},
+		"by turns, under last":           {cpuRuns(2, 11, 2, 11, 2), 0, "", ""},
+		"heavy before it awaited":        {samples(200, 1200, 300), 0, "", ""},
+		"and a run under the limit":      {slices.Concat(samples(200, 1200, 300), cpuRuns(2)), 0, "", ""},
+		"a run on the host does not end": {slices.Concat(cpuRuns(11), onHost(cpuRuns(0, 0, 0))), 1, last, "11.0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "stats.jsonl")
@@ -70,13 +87,13 @@ func TestAwaitsIsJudgedByCPUHere(t *testing.T) {
 			r := &Runner{HeavyHistoryPath: path, HeavyHistoryKeyPrefix: "repo", LightLimit: 10 * time.Second, Stderr: io.Discard}
 			task := &config.Task{Awaits: "host-b"}
 			err := r.admitTaskByHistory("suite", task)
-			if tc.want == "" {
+			if tc.clean == 0 {
 				if err != nil {
 					t.Fatalf("refused: %v", err)
 				}
 				return
 			}
-			want := "refused: suite awaits host-b, but its work is heavy on this machine (" + tc.want + " here); run it as graft suite --heavy, and mark it heavy: true in place of awaits, or move that work off this machine"
+			want := fmt.Sprintf("refused: suite awaits host-b, but %s took more than 10s of CPU on this machine (the last %ss, nested tasks included; user config limits.light); run it as graft suite --heavy: the refusal ends after %d such run(s) under the limit; work that belongs here needs heavy: true in place of awaits", tc.why, tc.cpu, tc.clean)
 			if err == nil || err.Error() != want {
 				t.Fatalf("refusal = %v\nwant %s", err, want)
 			}
@@ -84,7 +101,55 @@ func TestAwaitsIsJudgedByCPUHere(t *testing.T) {
 			if err := r.admitTaskByHistory("suite", task); err != nil {
 				t.Fatalf("--heavy refused: %v", err)
 			}
+			r.ForceHeavyTask = ""
+			for left := tc.clean; left > 0; left-- {
+				if err := r.admitTaskByHistory("suite", task); err == nil {
+					t.Fatalf("not refused with %d runs left", left)
+				}
+				row := cpuRuns(2)[0]
+				row.Time = time.Now()
+				if err := stats.AppendHeavySample(path, "task", "repo\x00suite", row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.admitTaskByHistory("suite", task); err != nil {
+				t.Fatalf("still refused: %v", err)
+			}
 		})
+	}
+}
+
+// Runs record that the task awaits, with --heavy too, so that a run over the
+// limit refuses the next one and a run under it with --heavy ends that.
+func TestAwaitsRefusalEndsByAHeavyRun(t *testing.T) {
+	r, admitted, out := awaitsRunner(t, "  suite:\n    awaits: host-b\n    run: [[true]]\n")
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.HeavyHistoryPath, r.LightLimit = path, 500*time.Millisecond
+	r.Repo, r.Stats = &gitx.Repo{Root: r.Root, CommonDir: "repo"}, stats.NewRecorder(io.Discard)
+	run := func(script string) error {
+		delete(r.done, "suite") // as another graft process
+		r.Config.Tasks["suite"].Run = []config.Step{{Shell: script, Source: "step"}}
+		return r.Run(context.Background(), "suite", nil)
+	}
+	if err := run(`i=0; while [ $i -lt 600000 ]; do i=$((i+1)); done`); err != nil {
+		t.Fatalf("first run: %v\n%s", err, out)
+	}
+	if err := run("true"); err == nil || !strings.Contains(err.Error(), "the refusal ends after 1 such run(s)") {
+		t.Fatalf("run after a heavy one: %v", err)
+	}
+	r.ForceHeavyTask = "suite"
+	if err := run("true"); err != nil || len(*admitted) != 1 {
+		t.Fatalf("--heavy: admitted %v, %v\n%s", *admitted, err, out)
+	}
+	r.ForceHeavyTask = ""
+	if err := run("true"); err != nil || len(*admitted) != 1 {
+		t.Fatalf("after a light run with --heavy: admitted %v, %v\n%s", *admitted, err, out)
+	}
+	if rows, err := stats.LoadHeavyHistory(path, "task", "repo\x00suite", time.Now()); err != nil || len(rows) != 3 {
+		t.Fatalf("history = %+v, %v, want the three runs", rows, err)
 	}
 }
 
@@ -131,29 +196,18 @@ func awaitsRunner(t *testing.T, tasksYAML string) (r *Runner, admitted *[]string
 	return r, admitted, out
 }
 
-// Heavy tasks in the graph of an awaiting task queue for themselves, with
-// what they run, and the awaiting task holds no place; one heavy by its
-// history without a mark would pass the queue by, and is refused.
-func TestAwaitsHeavyDepsQueueForThemselves(t *testing.T) {
-	r, admitted, out := awaitsRunner(t, "  suite:\n    awaits: host-b\n    deps: [unit]\n    run: [[true], {task: pack}]\n"+
-		"  unit:\n    heavy: true\n    deps: [slow]\n    run: [[true]]\n"+
-		"  slow:\n    run: [[true]]\n"+
-		"  pack:\n    heavy: true\n    run: [[true]]\n")
-	// slow has no mark, and runs inside the admission of unit.
-	appendSamples(t, r.HeavyHistoryPath, "slow", samples(5, 12, 12))
-	r.Config.Tasks["suite"].Run[0] = config.Step{Shell: `echo "parent=[$GRAFT_LIGHT_PARENT] admitted=[$GRAFT_ADMITTED]"`, Source: "echo"}
-	if err := r.Run(context.Background(), "suite", nil); err != nil {
-		t.Fatalf("%v\n%s", err, out)
-	}
-	if got := fmt.Sprint(*admitted); got != "[unit pack]" {
-		t.Fatalf("admitted %s, want unit and pack\n%s", got, out)
-	}
-	if !strings.Contains(out.String(), "parent=[] admitted=[]") {
-		t.Fatalf("the step got a light parent or an admission:\n%s", out)
-	}
-	r.Config.Tasks["suite"].Deps = []string{"slow"}
-	if err := r.Run(context.Background(), "suite", nil); err == nil || !strings.Contains(err.Error(), "its heavy dependency slow cannot be skipped") {
-		t.Fatalf("unmarked heavy dep: %v", err)
+// A step of an awaiting task has no light parent, so that graft <heavy task>
+// there queues for itself; a heavy dep is refused as under any light task.
+func TestAwaitsStepsHaveNoLightParent(t *testing.T) {
+	for field, want := range map[string]string{"    awaits: host-b\n": "parent=[]", "": "parent=[suite]"} {
+		r, _, out := awaitsRunner(t, "  suite:\n"+field+"    run: [{sh: 'echo \"parent=[$GRAFT_LIGHT_PARENT]\"'}]\n  unit:\n    heavy: true\n    run: [[true]]\n")
+		if err := r.Run(context.Background(), "suite", nil); err != nil || !strings.Contains(out.String(), want) {
+			t.Fatalf("%q: want %s: %v\n%s", field, want, err, out)
+		}
+		r.Config.Tasks["suite"].Deps = []string{"unit"}
+		if err := r.Run(context.Background(), "suite", nil); err == nil || !strings.Contains(err.Error(), "its heavy dependency unit cannot be skipped") {
+			t.Fatalf("%q: heavy dep: %v", field, err)
+		}
 	}
 }
 
@@ -187,6 +241,7 @@ func TestAwaitsCPUCoversTheProcessTree(t *testing.T) {
 
 // Containers run outside the step's processes, where their CPU is not seen: a
 // step graft knows to run them here is refused, unless the task queues whole.
+// A task without awaits starts as it did.
 func TestAwaitsRefusesContainersHere(t *testing.T) {
 	for step, refused := range map[string]bool{
 		"docker run img":                 true,
@@ -195,8 +250,12 @@ func TestAwaitsRefusesContainersHere(t *testing.T) {
 		"ssh host-b docker run img":      false,
 		"go vet ./...":                   false,
 	} {
-		for _, heavy := range []bool{false, true} {
-			r, admitted, _ := awaitsRunner(t, "  suite:\n    awaits: host-b\n    dir: sub\n    run: [[true], "+step+"]\n")
+		for _, mode := range []string{"awaits", "awaits --heavy", "plain"} {
+			heavy, field := mode == "awaits --heavy", "    awaits: host-b\n"
+			if mode == "plain" {
+				field = ""
+			}
+			r, admitted, _ := awaitsRunner(t, "  suite:\n"+field+"    dir: sub\n    run: [[true], "+step+"]\n")
 			if err := os.MkdirAll(filepath.Join(r.Root, "sub"), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -207,34 +266,13 @@ func TestAwaitsRefusesContainersHere(t *testing.T) {
 				r.ForceHeavyTask = "suite"
 			}
 			leave, err := r.placeTask(context.Background(), &frame{task: "suite"}, "suite", r.task("suite"), nil)
-			if refused && !heavy {
+			if refused && mode == "awaits" {
 				if err == nil || !strings.HasPrefix(err.Error(), "task suite awaits host-b, but ") || !strings.Contains(err.Error(), "containers run on this machine") {
 					t.Errorf("%s: error = %v", step, err)
 				}
 			} else if err != nil || leave() != nil || (len(*admitted) == 1) != heavy {
-				t.Errorf("%s, heavy %v: admitted %v, %v", step, heavy, *admitted, err)
+				t.Errorf("%s, %s: admitted %v, %v", step, mode, *admitted, err)
 			}
 		}
-	}
-}
-
-// graft verify prints the command that runs: no --heavy for a marked dep of
-// an awaiting task, which queues for itself.
-func TestAwaitsVerifyCommandHasNoHeavyFlag(t *testing.T) {
-	for field, want := range map[string]string{"    awaits: host-b\n": "graft suite", "": "graft suite --heavy"} {
-		r, _, _ := awaitsRunner(t, "  suite:\n"+field+"    deps: [unit]\n    run: [[true]]\n  unit:\n    heavy: true\n    run: [[true]]\n")
-		if got := r.verifyCommand(context.Background(), "suite", false); got != want {
-			t.Errorf("%q: %s, want %s", field, got, want)
-		}
-	}
-}
-
-// The heavy build of a service started below an awaiting task runs in this
-// process, and queues as any heavy task there.
-func TestAwaitsServiceBuildQueues(t *testing.T) {
-	r, admitted, out := awaitsRunner(t, "  suite:\n    awaits: host-b\n    run: [[true]]\n  build:\n    heavy: true\n    run: [[true]]\n")
-	r.frames = []*frame{{task: "suite"}}
-	if err := r.Run(context.Background(), "build", nil); err != nil || fmt.Sprint(*admitted) != "[build]" {
-		t.Fatalf("admitted %v, %v\n%s", *admitted, err, out)
 	}
 }
