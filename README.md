@@ -965,14 +965,14 @@ up to the step's wall time, to the step and task's wait statistics under
 `wait_why.host`.
 A gate under the user config's `when: always`, in a project without its own
 `remote_heavy`, is split by step every time, inside an admitted heavy task
-too, while the host answers and some step may go: built-in `go vet` and `go
-fix -diff` and the steps of its tasks without `remote: false` that need
+too, while the host answers and some step may go: built-in `go vet`, `go
+fix -diff` and `staticcheck` and the steps of its tasks without `remote: false` that need
 nothing of this machine (the list above; other steps of a multi-step task
 stay here, as below), at no price comparison: the price here leaves out the
 wait for this machine. Its line reads `graft: gate: <what> on pc, the rest
-waits for this machine, not held over host steps`. The built-in `go vet` and
-`go fix -diff` of all modules that go there in a row go as one command, so
-the gate waits in the host's queue once for them. The host runs them one
+waits for this machine, not held over host steps`. The built-in `go vet`,
+`go fix -diff` and `staticcheck` of all modules that go there in a row go as
+one command, so the gate waits in the host's queue once for them. The host runs them one
 after another and stops at the first that fails; each still has its `gate
 N/M` line as it starts and its own stats record, the wait in the record of
 the first. The output of such a command comes on stderr, the diff of `go fix`
@@ -982,9 +982,17 @@ that used Git there sends the whole command again through `run_git`. If one
 of them wrote files there, or used Git without `run_git`, each is run again
 as a step of its own, on the host first: only the command that does it again
 is kept here, in every module, and the next gate sends the others as one
-command. The gate's own
+command. What `staticcheck` is to check is found here before the gate waits
+for anything: with no changed lines it takes neither an admission here nor a
+place in the host's queue. Its answer from the host is used only whole: the
+host's `staticcheck -version` and Go (language version, as 1.26 of 1.26.3,
+target, `CGO_ENABLED`, `GOEXPERIMENT`, build tags) are those of this machine, its output came to the
+last byte and is read in full, every path in it is a file here, and the
+changed lines are still the same. Otherwise graft prints `graft: gate: <step>:
+staticcheck of <host> not used: <why>, running here`, runs the step here,
+admitted, and keeps the reason in `here` of its stats record. The gate's own
 process and shell steps (`gate:` of `.graft.yaml`) run here as under `when:
-busy` to check the local tree. The built-in gofmt, staticcheck and lex checks,
+busy` to check the local tree. The built-in gofmt and lex checks,
 install and service steps and bound steps run here admitted, as
 below. A gate's step that wrote files on the host runs again here at once
 (of `go vet` and `go fix -diff` sent as one command, as said above),
@@ -1563,6 +1571,9 @@ go_fix:
 # not recorded until the next full pass after that edit is committed.
 # Untranslated diagnostic paths trigger one rerun with `-trimpath=false` only
 # when the path names a `.go` file; config paths are reported directly.
+# Under the user config's `when: always` it runs on remote_heavy's host when the
+# host has the same staticcheck and Go 1.N, and here otherwise (see remote_heavy); a
+# full pass made there is recorded like one made here.
 # Requires staticcheck in PATH; install with go install
 # honnef.co/go/tools/cmd/staticcheck@latest. Off by default.
 staticcheck:
@@ -1655,8 +1666,8 @@ the home directory, the form lex writes so public repositories carry no home
 path) and runs
 `lex check --codex <codex> --outputs-under <repository root>` once per codex,
 even when the project has all Go checks disabled. The step runs after the
-built-in `go vet` and `go fix`, next to `staticcheck` and `gofmt`: like them it
-runs only on this machine, and a split gate admits a row of local steps once.
+built-in `go vet` and `go fix`, next to `staticcheck` and `gofmt`: like `gofmt`
+it runs only on this machine, and a split gate admits a row of local steps once.
 Files without such headers
 add no gate step. If lex reports an output edited by hand, follow its `lex
 absorb` suggestion and commit the result. In a linked git worktree, graft sets

@@ -335,7 +335,7 @@ var errHostWrote = errors.New("the step wrote files on the host")
 type hostWrote struct {
 	why   string
 	code  int
-	group bool // a goCheckGroup: which of its steps did it is not known
+	group bool // a goCheckGroup of several steps: which of them did it is not known
 }
 
 // wrapsHostWrites reports whether a step of t on the host is wrapped to list
@@ -409,6 +409,7 @@ type hostWrites struct {
 	detectGlint bool
 	glintInput  string
 	checks      *goCheckGroup // told of each of its steps that starts
+	told        *hostTold     // takes the stream while a staticcheck of checks tells its result
 	tail        *tailCapture
 }
 
@@ -432,6 +433,7 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 		if len(w.held) < len(hostWroteMarker) && strings.HasPrefix(hostWroteMarker, string(w.held)) ||
 			w.detectGit && len(w.held) < len(hostGitMarker) && strings.HasPrefix(hostGitMarker, string(w.held)) ||
 			w.detectGlint && len(w.held) < len(hostGlintInputMarker) && strings.HasPrefix(hostGlintInputMarker, string(w.held)) ||
+			w.told != nil && len(w.held) < len(gateToldMarker) && strings.HasPrefix(gateToldMarker, string(w.held)) ||
 			len(w.held) < len(step) && strings.HasPrefix(step, string(w.held)) {
 			return len(p), nil // the rest of a marker may come
 		}
@@ -440,6 +442,8 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 			marker = hostGitMarker
 		} else if w.detectGlint && bytes.HasPrefix(w.held, []byte(hostGlintInputMarker)) {
 			marker = hostGlintInputMarker
+		} else if w.told != nil && bytes.HasPrefix(w.held, []byte(gateToldMarker)) {
+			marker = gateToldMarker
 		} else if step != "" && bytes.HasPrefix(w.held, []byte(step)) {
 			marker = step
 		}
@@ -457,6 +461,9 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 			if err := w.checks.started(w); err != nil {
 				return len(p), err
 			}
+		} else if marker == gateToldMarker {
+			w.told.end(string(w.held[len(marker):end]), step)
+			w.told = nil
 		} else if marker == hostGlintInputMarker {
 			w.glintInput = string(w.held[len(marker):end])
 		} else if marker == hostGitMarker {
@@ -471,6 +478,11 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 
 // pass writes the first n held bytes on.
 func (w *hostWrites) pass(n int) error {
+	if w.told != nil {
+		w.told.data = append(w.told.data, w.held[:n]...)
+		w.held = w.held[n:]
+		return nil
+	}
 	_, err := w.dst.Write(w.held[:n])
 	w.held = w.held[n:]
 	if err != nil {
@@ -519,7 +531,7 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 	// precedence even when the same step also called Git.
 	if len(w.files) == 0 && len(w.git) > 0 {
 		why := WhyHostGit + w.git[0]
-		r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode(), group: w.checks != nil}
+		r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode(), group: w.checks != nil && len(w.checks.steps) > 1}
 		key := ""
 		if len(r.frames) > 0 {
 			key = r.frames[len(r.frames)-1].hostWroteKey
@@ -548,7 +560,7 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 		names = append(names, f)
 	}
 	why := WhyHostWrote + strings.Join(names, ", ")
-	r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode(), group: w.checks != nil}
+	r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode(), group: w.checks != nil && len(w.checks.steps) > 1}
 	taskName := r.hostWroteTaskName(task)
 	key := ""
 	if len(r.frames) > 0 {
@@ -792,7 +804,7 @@ func (r *Runner) loadHostWroteMemory() {
 // rememberHostWrote keeps why the step under key runs here for the rest of
 // this run; of a goCheckGroup the step is not known yet.
 func (r *Runner) rememberHostWrote(key, why string) {
-	if r.goChecks != nil {
+	if r.goChecks != nil && len(r.goChecks.steps) > 1 {
 		return
 	}
 	if r.hostWroteMemory == nil {

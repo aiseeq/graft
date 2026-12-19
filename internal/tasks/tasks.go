@@ -484,6 +484,11 @@ type gateStep struct {
 	measured    bool
 	builtinCost bool
 	builtin     bool
+	// plan is a staticcheck step prepared by a gate that sends its steps to
+	// the host first: it goes there, or has nothing to check. Without one it
+	// runs here, for here.
+	plan *staticcheckPlan
+	here string
 }
 
 func isBuiltinGoVet(s config.Step) bool {
@@ -504,7 +509,8 @@ func builtinGateGoCheck(s config.Step) bool {
 // against the main checkout from git worktree list, then staticcheck and
 // gofmt, then the steps of the config. The checks that run only on this
 // machine stand in a row after those that may go to remote_heavy's host: a
-// split gate admits a row of local steps once. A module is the
+// split gate admits a row of local steps once (planStaticchecks moves the
+// staticchecks that go there too). A module is the
 // root when it has go.mod, and every directory below it with a go.mod that
 // git lists (tracked, or not ignored); testdata, vendor and node_modules are
 // skipped, and so are the directories of go_vet.exclude. The steps take
@@ -1167,7 +1173,7 @@ func (r *Runner) gateStepPlacement(s config.Step, t *config.Task, taskName strin
 		if why := r.hostWroteBefore(s, t); why != "" {
 			return false, why, nil
 		}
-		if !builtinGateGoCheck(s) {
+		if !builtinGateGoCheck(s) && !(r.pcFirst() && isBuiltinStaticcheck(s)) {
 			return false, "gofmt is a local gate check", nil
 		}
 	} else {
@@ -1305,7 +1311,7 @@ func (r *Runner) markGateReason(task string) {
 func (r *Runner) gateHasEligible(gate []gateStep) (bool, error) {
 	for i := range gate {
 		gs := &gate[i]
-		if gs.builtin {
+		if gs.builtin || isBuiltinStaticcheck(gs.step) {
 			remote, _, err := r.gateStepPlacement(gs.step, gs.task, stats.GateTask, true)
 			if err != nil {
 				return false, err
@@ -2074,6 +2080,9 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 	}
 	f.here = why
 	defer func() { r.gateCosts = nil }()
+	if splitGate {
+		steps = r.planStaticchecks(ctx, steps)
+	}
 	leave, err := r.enterGateMode(ctx, steps, light, splitGate, why, nestedAdmitted)
 	r.gateHistory = previousHistory
 	if err != nil {
@@ -2097,7 +2106,7 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 		if err != nil {
 			return err
 		}
-		if n > 1 {
+		if n > 1 || n == 1 && steps[i].plan != nil {
 			err = r.runGoCheckGroup(ctx, steps[i:i+n], i+1, len(steps))
 		} else {
 			n = 1
@@ -2184,6 +2193,9 @@ func (r *Runner) splitLocalStepNames(gate []gateStep) ([]string, error) {
 	seen := map[string]bool{}
 	for i := range gate {
 		gs := &gate[i]
+		if gs.staticcheckToSend() {
+			continue
+		}
 		if gs.run != nil {
 			if err := r.appendLocalStepName(&names, gs.step, gs.task); err != nil {
 				return nil, err
@@ -2286,9 +2298,10 @@ func (r *Runner) enterLightRemainder(ctx context.Context) (func() error, error) 
 
 func (r *Runner) splitGateDescription(gate []gateStep) (string, error) {
 	var parts []string
-	vet, fix := false, false
+	vet, fix, staticcheck := false, false, false
 	for i := range gate {
 		gs := &gate[i]
+		staticcheck = staticcheck || gs.staticcheckToSend()
 		if !gs.builtin {
 			continue
 		}
@@ -2311,6 +2324,9 @@ func (r *Runner) splitGateDescription(gate []gateStep) (string, error) {
 	}
 	if fix {
 		parts = append(parts, "built-in go fix -diff")
+	}
+	if staticcheck {
+		parts = append(parts, "built-in staticcheck")
 	}
 	goSteps, glintSteps, singleSteps, err := r.remoteGateTaskKinds(gate)
 	if err != nil {
@@ -2335,7 +2351,10 @@ func (r *Runner) splitGateDescription(gate []gateStep) (string, error) {
 	if len(parts) > 2 {
 		return strings.Join(parts[:len(parts)-1], ", ") + ", and " + parts[len(parts)-1], nil
 	}
-	return strings.Join(parts, " and "), nil
+	if len(parts) == 0 {
+		return "nothing", nil // only a staticcheck could go, and it has nothing to check
+	}
+	return parts[0], nil
 }
 
 func (r *Runner) preflightGate(steps []gateStep, advisory func(string) bool) error {
@@ -2435,6 +2454,19 @@ func (r *Runner) projectBuiltinGoStep(ctx context.Context, gs *gateStep) error {
 // when the split gate could not be entered; err is then that failure.
 func (r *Runner) runBuiltinGateStep(ctx context.Context, gs *gateStep, s config.Step) (entered bool, err error) {
 	run := func() error { return gs.run(ctx) }
+	if r.gateSplit && isBuiltinStaticcheck(gs.step) {
+		free, done, err := r.splitStaticcheckHere(ctx, gs)
+		if err != nil {
+			return false, err
+		}
+		defer done()
+		if free {
+			return true, r.measureFunc(s.Source, func() error {
+				writeStaticcheckNotice(r, gs.plan.notice)
+				return nil
+			}, gs.builtinCost)
+		}
+	}
 	if r.gateSplit {
 		if err := r.enterSplit(ctx, stats.GateTask, "", "", false); err != nil {
 			return false, err
@@ -3927,6 +3959,10 @@ func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, re
 // rerunGateStepHere runs the gate's step s here for why, admitted with the
 // gate's other steps here, after its run on the host did not stand.
 func (r *Runner) rerunGateStepHere(ctx context.Context, frame *frame, why string, s config.Step, t *config.Task, args []string, builtin, busy bool) error {
+	return r.rerunHere(ctx, frame, why, t, busy, func() error { return r.stepHere(ctx, s, t, args, builtin) })
+}
+
+func (r *Runner) rerunHere(ctx context.Context, frame *frame, why string, t *config.Task, busy bool, run func() error) error {
 	frame.remote, frame.stepHere = false, why
 	frame.here = frame.stepHere
 	queued := frame.queued != nil
@@ -3939,7 +3975,7 @@ func (r *Runner) rerunGateStepHere(ctx context.Context, frame *frame, why string
 	split := r.gateSplit
 	r.gateSplit = false
 	defer func() { r.gateSplit = split }()
-	return r.stepHere(ctx, s, t, args, builtin)
+	return run()
 }
 
 func (r *Runner) chooseGateStepPlacement(ctx context.Context, s config.Step, t *config.Task, taskName string, builtin bool) (bool, string, bool, error) {
