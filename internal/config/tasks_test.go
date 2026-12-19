@@ -194,29 +194,68 @@ func TestTaskMemoryHighDoesNotExceedExplicitMax(t *testing.T) {
 	}
 }
 
-// TestParseTestDBSocket: a socket database has no port, its socket lives
-// under the user's cache and the DSN names that directory.
+// TestParseTestDBNames: dsn_var is a name of an environment variable.
 func TestParseTestDBNames(t *testing.T) {
-	const db = "schema: 1\nversion: {mode: none}\ntest_db: {image: postgres:16-alpine, container: projecta-test, port: 5432, user: projecta, password: projecta, "
+	const db = "schema: 1\nversion: {mode: none}\ntest_db: {image: postgres:16-alpine, container: projecta-test, port: 5432, database: projecta_test, user: projecta, password: projecta, "
 	for _, name := range []string{"X Y", "X;Y", "9X", "X=Y", "X-Y", "$X"} {
-		_, err := Parse([]byte(db + "database: projecta_test, dsn_var: '" + name + "'}\n"))
+		_, err := Parse([]byte(db + "dsn_var: '" + name + "'}\n"))
 		if err == nil || !strings.Contains(err.Error(), "test_db.dsn_var: not a name of an environment variable") {
 			t.Errorf("dsn_var %q: %v", name, err)
 		}
 	}
-	if _, err := Parse([]byte(db + "database: projecta_test, dsn_var: _Projecta_DSN2}\n")); err != nil {
+	if _, err := Parse([]byte(db + "dsn_var: _Projecta_DSN2}\n")); err != nil {
 		t.Errorf("a good dsn_var: %v", err)
-	}
-	// An address put in by mistake must not reach the error.
-	secret := "hid" + "den"
-	for _, field := range []string{"database: 'postgres://projecta:" + secret + "@db/projecta_test'",
-		"database: projecta_test, dsn_var: 'postgres://projecta:" + secret + "@db/projecta_test'"} {
-		if _, err := Parse([]byte(db + field + "}\n")); err == nil || strings.Contains(err.Error(), secret) {
-			t.Errorf("an address for a name: %v", err)
-		}
 	}
 }
 
+// TestParseTestDBErrorsHideValues: an address with its password put into a
+// field of test_db by mistake does not reach the error, which names the field.
+func TestParseTestDBErrorsHideValues(t *testing.T) {
+	secret := "hid" + "den"
+	address := "postgres://projecta:" + secret + "@db/x"
+	for _, tc := range []struct {
+		name, field string
+		db          TestDB
+	}{
+		{"image", "test_db.image", TestDB{Image: "-" + address}},
+		{"database", "test_db.database", TestDB{Database: address}},
+		{"a long database", "test_db.database", TestDB{Database: secret + strings.Repeat("a", 50), Migrations: "migrations"}},
+		{"user", "test_db.user", TestDB{User: address}},
+		{"dsn_var", "test_db.dsn_var", TestDB{DSNVar: address}},
+		{"tmpfs", "test_db.tmpfs", TestDB{Tmpfs: address}},
+		{"absolute migrations", "test_db.migrations", TestDB{Migrations: "/" + address}},
+		{"migrations outside", "test_db.migrations", TestDB{Migrations: "../" + address}},
+		{"migrations with a backslash", "test_db.migrations", TestDB{Migrations: `a\` + address}},
+		{"settings", "test_db.settings", TestDB{Socket: true, Settings: []string{"unix_socket_directories=" + address}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := tc.db
+			db.Container, db.Password = "projecta-test", "projecta"
+			if !db.Socket {
+				db.Port = 5432
+			}
+			for _, d := range []struct {
+				field *string
+				value string
+			}{{&db.Image, "postgres:16-alpine"}, {&db.Database, "projecta_test"}, {&db.User, "projecta"}} {
+				if *d.field == "" {
+					*d.field = d.value
+				}
+			}
+			err := ValidateTestDB(&db)
+			if err == nil || !strings.HasPrefix(err.Error(), tc.field+":") || strings.Contains(err.Error(), secret) {
+				t.Errorf("error = %v, want one of %s without the value", err, tc.field)
+			}
+		})
+	}
+	err := ValidateTestDB(&TestDB{Image: "postgres:16-alpine", Container: "projecta-test", Port: 5432, Database: "projecta_test", User: "projecta", Password: "projecta", Tmpfs: "12345k"})
+	if err == nil || !strings.HasPrefix(err.Error(), "test_db.tmpfs:") || strings.Contains(err.Error(), "12345") {
+		t.Errorf("a tmpfs too small: %v", err)
+	}
+}
+
+// TestParseTestDBSocket: a socket database has no port, its socket lives
+// under the user's cache and the DSN names that directory.
 func TestParseTestDBSocket(t *testing.T) {
 	cache := filepath.Join(string(filepath.Separator), "cache")
 	t.Setenv("XDG_CACHE_HOME", cache)

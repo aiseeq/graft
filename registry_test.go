@@ -380,6 +380,7 @@ func TestRegistryTestDBTasks(t *testing.T) {
 		{"default variable", db + "}\n" + tasks, `{"store":"TEST_DB_DSN"}`, "TEST_DB_DSN"},
 		{"a database for exec only", db + ", dsn_var: PROJECTA_DSN}\ntasks:\n  lint:\n    run: [true]\n", `{}`, "PROJECTA_DSN"},
 		{"no database", "tasks:\n  lint:\n    run: [true]\n", `{}`, ""},
+		{"no tasks", db + "}\n", `{}`, "TEST_DB_DSN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := tasksRepo(t, tc.config, nil)
@@ -388,12 +389,16 @@ func TestRegistryTestDBTasks(t *testing.T) {
 				t.Fatalf("help --json: exit %d: %s", code, out)
 			}
 			var doc struct {
+				Tasks       json.RawMessage `json:"tasks"`
 				TestDBTasks json.RawMessage `json:"test_db_tasks"`
 				TestDBVar   *string         `json:"test_db_var"`
 				TasksError  string          `json:"tasks_error"`
 			}
 			if err := json.Unmarshal([]byte(out), &doc); err != nil {
 				t.Fatal(err)
+			}
+			if !strings.HasPrefix(string(doc.Tasks), "[") {
+				t.Errorf("tasks = %s, want a list", doc.Tasks)
 			}
 			if string(doc.TestDBTasks) != tc.want || doc.TasksError != "" {
 				t.Errorf("test_db_tasks = %s, error %q, want %s", doc.TestDBTasks, doc.TasksError, tc.want)

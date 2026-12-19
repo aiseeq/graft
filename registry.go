@@ -223,7 +223,7 @@ func helpJSON(a *app.App) error {
 	case !found:
 		doc.TasksError = "no project or .graft.yaml found"
 	default:
-		doc.Tasks = slices.Sorted(maps.Keys(cfg.Tasks))
+		doc.Tasks = append(doc.Tasks, slices.Sorted(maps.Keys(cfg.Tasks))...)
 		if cfg.TestDB != nil {
 			doc.TestDBVar = cfg.TestDB.DSNVar
 		}
