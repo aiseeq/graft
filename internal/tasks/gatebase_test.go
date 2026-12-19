@@ -73,6 +73,9 @@ tasks:
 		t.Fatal(err)
 	}
 	r := &Runner{Root: root, Config: cfg}
+	// Empty, not unset, from the start: cache.env of script tells the two apart,
+	// and the map visits the tasks in any order.
+	t.Setenv(GateBaseEnv, "")
 	for name, reads := range map[string]bool{"plain": false, "named": true, "dep": true, "inner": true, "graft": true, "before": true, "script": true} {
 		key := func(base, graft string) string {
 			r.GateBase, r.GraftVersion = base, graft
