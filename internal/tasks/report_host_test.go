@@ -201,6 +201,23 @@ func TestJestReportNotUsed(t *testing.T) {
 	}
 }
 
+// TestJestReportNotUsedBeforeTheNextStep: the step whose report did not come
+// runs here before the next one starts, green or red there, keep_going too.
+func TestJestReportNotUsedBeforeTheNextStep(t *testing.T) {
+	for _, host := range []string{"true", "exit 7"} {
+		for _, keepGoing := range []bool{false, true} {
+			p, cfg := jestProject(t, host, jestPass)
+			task := cfg.Tasks["jest"]
+			task.KeepGoing = keepGoing
+			task.Run = append(task.Run, config.Step{Argv: []string{"sh", "jest.sh", "next"}, Source: "next"})
+			stdout, stderr, err := p.runJest(t, cfg)
+			if err != nil || stdout != "ran-there\nran-here\nran-there\nran-here\n" || p.callCount(t) != 2 {
+				t.Errorf("%q, keep_going %v: error %v, output %q, sent %d times\n%s", host, keepGoing, err, stdout, p.callCount(t), stderr)
+			}
+		}
+	}
+}
+
 // TestJestExitLostByRun: a run that exits 0 over a failed jest gives no
 // green: the script's exit does not match.
 func TestJestExitLostByRun(t *testing.T) {
