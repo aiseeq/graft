@@ -13,6 +13,7 @@ require (
 	github.com/aiseeq/akit v1.107.0
 	github.com/jackc/pgx/v5 v5.13.0
 	golang.org/x/mod v0.44.0
+	mvdan.cc/sh/v3 v3.15.0
 )
 
 require (

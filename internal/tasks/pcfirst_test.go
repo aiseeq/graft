@@ -762,12 +762,13 @@ func TestOutsideGoKeeps(t *testing.T) {
 		"credentials", "credentials.json", "token", "token.txt", "secrets.yaml", "secret.json", "client_secret_123.json",
 		"credentials.csv", "credentials.enc", "credentials.db", "secret.properties", "secrets.yaml.bak", "password.txt", "id_ecdsa_work",
 		"service-account.json", "application_default_credentials.json", "kubeconfig", "terraform.tfstate", "prod.tfvars",
+		"credentials.py", "secret.sh", "Secrets.py", "token.sh", "passwords.py",
 	} {
 		if !outsideGoKeeps(name, false) {
 			t.Errorf("%s would be sent", name)
 		}
 	}
-	for _, name := range []string{"secret.go", "secrets_test.go", "credentials.md", "tokenizer.go", "token.go", ".env.example", "environment.go", "id_rsa.pub", "data.json", "keys.go", ".gitignore"} {
+	for _, name := range []string{"secret.go", "secrets_test.go", "credentials.md", "tokenizer.go", "token.go", "tokenizer.py", "check_secrets.sh", "test_credentials.py", "token.ts", ".env.example", "environment.go", "id_rsa.pub", "data.json", "keys.go", ".gitignore"} {
 		if outsideGoKeeps(name, false) {
 			t.Errorf("%s keeps the tree here", name)
 		}
