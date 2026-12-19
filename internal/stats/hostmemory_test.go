@@ -244,3 +244,32 @@ func TestRecorderSaysTheIndexNotTheLine(t *testing.T) {
 		t.Fatalf("journal %q: %v", data, err)
 	}
 }
+
+// A writer that indexed its line after this process read the index is kept:
+// the merge adds the tail to the index of the disk, not to its old snapshot.
+func TestHostMemoryMergeKeepsWhatWasIndexedMeanwhile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	now := time.Now().Truncate(time.Second)
+	record := func(key string) Record {
+		return Record{Kind: KindStep, Time: now, Run: "r", Task: "t", HostGitRule: 3, HostWroteKey: key}
+	}
+	if err := Append(path, record("first"), 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := LoadHostMemory(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Append(path, record("meanwhile"), 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := MergeHostMemory(path, snapshot, []Record{record("tail")}); err != nil {
+		t.Fatal(err)
+	}
+	got := hostMemoryKeys(t, path)
+	for _, key := range []string{"first", "meanwhile", "tail"} {
+		if !got[key].Equal(now) {
+			t.Errorf("no %q in the index after the merge: %v", key, got)
+		}
+	}
+}

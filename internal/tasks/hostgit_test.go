@@ -984,3 +984,64 @@ func TestExecHeavyHostGitMemoryRule(t *testing.T) {
 		})
 	}
 }
+
+// TestExecHeavyGoTestGitMemoryIgnoresFlags: one go test under graft exec that
+// used Git on the host sends every later one of the repository through
+// run_git, so a new -run or -timeout does not run the tests twice. What
+// another repository, a task or another command did says nothing about it.
+func TestExecHeavyGoTestGitMemoryIgnoresFlags(t *testing.T) {
+	goTest := []string{"go", "test", "-timeout", "25m", "./..."}
+	for _, tc := range []struct {
+		name, task, step, project, host string
+		rule                            int
+		argv                            []string
+		now                             string
+		want                            string
+	}{
+		{"another timeout and packages", ExecTask, "go test -timeout 10m ./a", "", "hostA", hostGitRule, goTest, ExecTask, "run_git"},
+		{"another repository", ExecTask, "go test -timeout 10m ./a", "/other/.git", "hostA", hostGitRule, goTest, ExecTask, "run"},
+		{"a task's step", "unit", "go test -timeout 10m ./a", "", "hostA", hostGitRule, goTest, ExecTask, "run"},
+		{"another command used Git", ExecTask, "go vet ./a", "", "hostA", hostGitRule, goTest, ExecTask, "run"},
+		{"an older rule", ExecTask, "go test -timeout 10m ./a", "", "hostA", hostGitRule - 1, goTest, ExecTask, "run"},
+		{"a record by the tree's path", ExecTask, "go test -timeout 10m ./a", "tree", "hostA", hostGitRule, goTest, ExecTask, "run_git"},
+		{"the repeat did not start on the host", ExecTask, "go test -timeout 10m ./a", "", "", hostGitRule, goTest, ExecTask, "run"},
+		{"a task's step now", ExecTask, "go test -timeout 10m ./a", "", "hostA", hostGitRule, goTest, "unit", "run"},
+		{"another command now", ExecTask, "go test -timeout 10m ./a", "", "hostA", hostGitRule, []string{"go", "vet", "./..."}, ExecTask, "run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPCFirst(t)
+			markers := setPCFirstRunGit(t, p)
+			bin := t.TempDir()
+			writeTestFile(t, filepath.Join(bin, "go"), "#!/bin/sh\nexit 0\n")
+			if err := os.Chmod(filepath.Join(bin, "go"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cfg := &config.Config{Tasks: map[string]*config.Task{"unit": {Heavy: true, Run: []config.Step{{Argv: tc.argv, Source: strings.Join(tc.argv, " ")}}}}}
+			r := p.runner(cfg, io.Discard, io.Discard)
+			project := tc.project
+			switch project {
+			case "":
+				project = r.hostWroteMemoryProject()
+			case "tree":
+				project = r.project()
+			}
+			seedPrices(t, p.root, []stats.Record{{
+				Kind: stats.KindStep, Task: tc.task, Step: tc.step, Project: project, Host: tc.host, HostGitRule: tc.rule, Time: time.Now(),
+				HostWroteKey: r.hostWroteMemoryKeyForProject(config.Step{Source: tc.step}, "", project),
+			}})
+			var stderr bytes.Buffer
+			r = p.runner(cfg, io.Discard, &stderr)
+			run := func() error { return r.Exec(context.Background(), p.root, tc.argv, true, false) }
+			if tc.now != ExecTask {
+				run = func() error { return r.Run(context.Background(), tc.now, nil) }
+			}
+			if err := run(); err != nil {
+				t.Fatalf("%s: %v\n%s", tc.now, err, &stderr)
+			}
+			if got := strings.TrimSpace(readTestFile(t, markers)); got != tc.want || p.admitted != 0 {
+				t.Fatalf("commands=%q admissions=%d, want %s/0\n%s", got, p.admitted, tc.want, &stderr)
+			}
+		})
+	}
+}

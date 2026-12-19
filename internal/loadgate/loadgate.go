@@ -724,6 +724,7 @@ func admitQueued(ctx context.Context, m *machine, p *Priority, s *seat, behind s
 	if err != nil {
 		return Admission{}, nil, err
 	}
+	m.countFromAdmission(ctx, s.loadPath)
 	loadLockBeforeRelease()
 	return adm, release, nil
 }
@@ -1003,11 +1004,10 @@ func (m *machine) checkAdmission(lockPath string, b busyness) (busyness, error) 
 				b = busyness{why: WhyLoad, text: "load average 1m is unknown", key: reasonLA1Unknown}
 			}
 		}
-		// Priority can lift CPU limits but cannot shorten a sampling window.
-		if err == nil && b.why == "" && m.seat != nil && m.runnableKnown {
-			if remaining := m.window.remaining(m.l.Settle); remaining > 0 {
-				b = busyness{why: WhySettle, text: fmt.Sprintf("collecting %s of runnable measurements", m.l.Settle), retryAt: m.now().Add(remaining)}
-			}
+		// Priority can lift CPU limits but cannot shorten a sampling window:
+		// only the measured load can.
+		if err == nil && b.why == "" {
+			b = m.checkWindow(lockPath)
 		}
 		if err == nil && !m.admissionPriority && (b.why == WhyLoad || b.why == WhySettle) {
 			b, err = m.namePriorityWait(lockPath, b)
@@ -1466,6 +1466,14 @@ type machine struct {
 	runnable      float64
 	runnableLimit float64
 	runnableKnown bool
+	// lastEnded says that the task of the last admission has ended, when
+	// decision.SinceLastS is known.
+	lastEnded bool
+	// lastAdmittedAt is the boot time of the last admission, when
+	// decision.SinceLastS is known.
+	lastAdmittedAt time.Duration
+	// counterTold keeps the note of kernel counters not read to once.
+	counterTold bool
 	// avg1 is the last 1-minute load average, when avg1Known.
 	avg1      float64
 	avg1Known bool

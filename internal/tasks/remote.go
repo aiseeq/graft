@@ -47,6 +47,11 @@ func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
 	if why := r.hostWroteBefore(step, t); strings.HasPrefix(why, WhyHostGit) {
 		return true
 	}
+	// Each new -run or -timeout is a new text; running the tests twice to find
+	// out about Git again costs more than sending the metadata.
+	if r.hostGitGoTest && len(r.frames) > 0 && r.frames[len(r.frames)-1].task == ExecTask && isDirectGoTest(argv) {
+		return true
+	}
 	key := r.hostWroteKey(step, t)
 	if len(r.frames) > 0 && r.frames[len(r.frames)-1].hostWroteKey != "" {
 		key = r.frames[len(r.frames)-1].hostWroteKey
@@ -485,7 +490,7 @@ func goFixDiffNoOutput(argv []string) bool {
 }
 
 // stayHere is why the heavy task stays on this machine, "" when it goes to
-// the host: what it needs here, a test database, a report file, .env
+// the host: what it needs here, a test database, a playwright report, .env
 // values, the commit message file, or a host that does not answer.
 func (r *Runner) stayHere(t *config.Task, dir string, allowInheritedExecLocal bool) (string, error) {
 	// Before the environment: whatever GRAFT_HEAVY* came from outside, the
@@ -857,7 +862,8 @@ func (r *Runner) taskStaysHere(t *config.Task, dir string) string {
 		return why
 	}
 	switch {
-	case reportFile(t):
+	case t.Tests == config.TestsPlaywright:
+		// It needs the stack of this machine; jest's report comes back.
 		return "the " + t.Tests + " report is a file on this machine"
 	case len(t.Keys) > 0:
 		return "the task takes .env keys"
@@ -865,10 +871,8 @@ func (r *Runner) taskStaysHere(t *config.Task, dir string) string {
 		return "the task runs in " + t.Dir + ", not the work tree root, and remote_heavy.run names no " + config.RootPlaceholder
 	case dir != r.Root && !r.runNamesRoot():
 		return "it runs in a subdirectory, not the work tree root, and remote_heavy.run names no " + config.RootPlaceholder
-	case t.Cache != nil && len(t.Cache.Files) > 0:
-		return "the task reads " + t.Cache.Files[0] + " (cache.files), which the host does not have"
 	}
-	return ""
+	return r.cacheFilesHere(t)
 }
 
 // TreeRootEnv carries the work tree root to a graft a test_db step on
@@ -1006,7 +1010,7 @@ func dotenvRef(t *config.Task) (string, error) {
 		}
 	}
 	for _, key := range refs {
-		if _, own := t.Env[key]; !own && key != VersionEnv {
+		if _, own := t.Env[key]; !own && key != VersionEnv && (key != config.TestReportEnv || !reportFile(t)) {
 			return key, nil
 		}
 	}

@@ -65,7 +65,7 @@ func TestRound3Writers(t *testing.T) {
 		m := measuredMachine(t, &now, path)
 		m.seat = &seat{loadPath: path}
 		for range 7 {
-			if err := m.capture(t.Context(), false); err != nil {
+			if err := m.capture(t.Context(), m.seat.loadPath, false); err != nil {
 				t.Fatal(err)
 			}
 		}

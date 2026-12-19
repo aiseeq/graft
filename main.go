@@ -157,8 +157,10 @@ func writeCommandRecord(a *app.App, wd string, args []string, started time.Time,
 		rec.ExecClass, rec.ExecForm = execFormWithHistory(argv)
 		if matchedTask {
 			rec.Repo = taskRecord.Repo
-		} else if repo, repoErr := gitx.Open(root); repoErr == nil {
-			rec.Repo = repo.CommonDir
+		} else if app.HostTreeWithoutGit(root) == "" {
+			if repo, repoErr := gitx.Open(root); repoErr == nil {
+				rec.Repo = repo.CommonDir
+			}
 		}
 	}
 	stats.NewRecorder(os.Stderr).Write(rec)

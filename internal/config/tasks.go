@@ -908,6 +908,9 @@ func ValidateTestDB(t *TestDB) error {
 	return (&Config{TestDB: t}).validateTestDB()
 }
 
+// Its errors name the field and what it takes, not the value: an address
+// with its password may stand there by mistake, and graft help --json prints
+// the error.
 func (c *Config) validateTestDB() error {
 	t := c.TestDB
 	if t == nil {
@@ -917,14 +920,14 @@ func (c *Config) validateTestDB() error {
 		return errors.New("test_db: image and container are required")
 	}
 	if strings.HasPrefix(t.Image, "-") {
-		return fmt.Errorf("test_db.image: %q would be an option of docker run, not an image", t.Image)
+		return errors.New("test_db.image: a name starting with - would be an option of docker run, not an image")
 	}
 	if err := t.validateListen(); err != nil {
 		return err
 	}
 	for field, v := range map[string]string{"database": t.Database, "user": t.User} {
 		if !dbIdentRe.MatchString(v) {
-			return fmt.Errorf("test_db.%s: %q is not a plain lowercase identifier", field, v)
+			return fmt.Errorf("test_db.%s: not a plain lowercase identifier", field)
 		}
 	}
 	if t.Password == "" {
@@ -934,11 +937,11 @@ func (c *Config) validateTestDB() error {
 		return err
 	}
 	if t.Migrations != "" {
-		if err := checkRelPath("test_db.migrations", t.Migrations); err != nil {
-			return err
+		if checkRelPath("test_db.migrations", t.Migrations) != nil {
+			return errors.New("test_db.migrations: not a relative path inside the work tree with forward slashes")
 		}
 		if n := len(t.SourceName(strings.Repeat("0", MigrationHashLen))); n > 63 {
-			return fmt.Errorf("test_db.database: %q is too long to take the migration hash within 63 characters", t.Database)
+			return errors.New("test_db.database: too long to take the migration hash within 63 characters")
 		}
 	}
 	if t.Settings == nil {
@@ -946,6 +949,9 @@ func (c *Config) validateTestDB() error {
 	}
 	if t.DSNVar == "" {
 		t.DSNVar = "TEST_DB_DSN"
+	}
+	if !envKeyRe.MatchString(t.DSNVar) {
+		return errors.New("test_db.dsn_var: not a name of an environment variable (letters, digits and underscores, no digit first)")
 	}
 	if t.ReadyTimeout == 0 {
 		t.ReadyTimeout = 60 * time.Second
@@ -991,7 +997,7 @@ func (t *TestDB) validateListen() error {
 	}
 	for _, s := range t.Settings {
 		if strings.HasPrefix(s, "unix_socket_directories=") {
-			return fmt.Errorf("test_db.settings: %s: socket: true sets the socket directories", s)
+			return errors.New("test_db.settings: unix_socket_directories: socket: true sets the socket directories")
 		}
 	}
 	dir, err := TestDBDir()
@@ -1021,12 +1027,12 @@ func (t *TestDB) validateTmpfs() error {
 	size := strings.ToLower(t.Tmpfs)
 	m := tmpfsRe.FindStringSubmatch(size)
 	if m == nil {
-		return fmt.Errorf("test_db.tmpfs: %q is not a size such as 512m or 2g", t.Tmpfs)
+		return errors.New("test_db.tmpfs: not a size such as 512m or 2g")
 	}
 	n, err := strconv.ParseInt(m[1], 10, 64)
 	shift := map[string]uint{"k": 10, "m": 20, "g": 30}[m[2]]
 	if err != nil || n > math.MaxInt64>>shift || n<<shift < minTmpfs {
-		return fmt.Errorf("test_db.tmpfs: %q is out of range: at least 64m", t.Tmpfs)
+		return errors.New("test_db.tmpfs: out of range: at least 64m")
 	}
 	t.Tmpfs = size
 	return nil

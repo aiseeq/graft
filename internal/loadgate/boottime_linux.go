@@ -30,9 +30,12 @@ func bootNow() (bootStamp, error) {
 	if err != nil {
 		return bootStamp{}, err
 	}
-	var ts unix.Timespec
+	var awake, ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &awake); err != nil {
+		return bootStamp{}, fmt.Errorf("reading CLOCK_MONOTONIC: %w", err)
+	}
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &ts); err != nil {
 		return bootStamp{}, fmt.Errorf("reading CLOCK_BOOTTIME: %w", err)
 	}
-	return bootStamp{BootID: id, At: time.Duration(ts.Nano())}, nil
+	return bootStamp{BootID: id, At: time.Duration(ts.Nano()), asleep: time.Duration(ts.Nano() - awake.Nano())}, nil
 }

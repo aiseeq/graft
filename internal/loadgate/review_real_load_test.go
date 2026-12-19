@@ -181,8 +181,10 @@ func TestWarmWindowNoExtraWait(t *testing.T) {
 	if adm.Waited() || !adm.AdmittedAt.Equal(start.Add(m.l.Settle)) {
 		t.Fatalf("warm head waited: %+v", adm)
 	}
-	// No readings for an hour. The cold arrival must cover a whole window.
+	// No readings for an hour, and LA1 near the limit of 22. The cold arrival
+	// must cover a whole window.
 	now = now.Add(time.Hour)
+	setLoadavg(t, 17)
 	late := measuredMachine(t, &now, path)
 	adm, done, err = waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", late)
 	if err != nil {
