@@ -47,6 +47,11 @@ func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
 	if why := r.hostWroteBefore(step, t); strings.HasPrefix(why, WhyHostGit) {
 		return true
 	}
+	// Each new -run or -timeout is a new text; running the tests twice to find
+	// out about Git again costs more than sending the metadata.
+	if r.hostGitGoTest && len(r.frames) > 0 && r.frames[len(r.frames)-1].task == ExecTask && isDirectGoTest(argv) {
+		return true
+	}
 	key := r.hostWroteKey(step, t)
 	if len(r.frames) > 0 && r.frames[len(r.frames)-1].hostWroteKey != "" {
 		key = r.frames[len(r.frames)-1].hostWroteKey

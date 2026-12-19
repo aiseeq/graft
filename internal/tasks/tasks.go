@@ -285,6 +285,10 @@ type Runner struct {
 	hostWrote       hostWrote
 	hostWroteMemory map[string]string
 	hostGitMemory   map[string]string
+	// hostGitGoTest: a go test under graft exec in this repository used Git on
+	// the host, so the next one is sent with the metadata, whatever its flags
+	// and packages (shouldRunGit).
+	hostGitGoTest bool
 	// hostGitMemoryUsed marks a remembered local fallback so this run does not
 	// refresh its expiry in the stats.
 	hostGitMemoryUsed map[string]bool
