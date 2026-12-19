@@ -320,6 +320,20 @@ func TestHostGraftSkipsDailyChecks(t *testing.T) {
 	}
 }
 
+// A graft exec refused before its command started has no task record to take
+// the repository from: its line in the stats still names it.
+func TestRefusedExecRecordsItsRepository(t *testing.T) {
+	f, statsFile := statsRepo(t, "")
+	if out, code := f.graft("", "exec", "--heavy", "--test-db", "--", "true"); code == 0 || !strings.Contains(out, "no test_db section") {
+		t.Fatalf("exec --test-db without the section: exit %d\n%s", code, out)
+	}
+	lines := readStats(t, statsFile)
+	want := filepath.Join(f.work, ".git")
+	if len(lines) != 1 || lines[0].Kind != "command" || lines[0].Repo != want {
+		t.Errorf("stats = %+v, want one command line of %s", lines, want)
+	}
+}
+
 // TestHostTreeRefusalAsksNoGit: a graft on the host that refuses the tree's
 // config does not ask Git about the tree either, or the refusal would be
 // repeated with the metadata. Outside the host's step the variable of the
