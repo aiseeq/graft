@@ -2010,10 +2010,13 @@ dotenv_sets:                   # key lists several tasks and services share
   - Runs of the task side by side are ordered by when they end, and those
     already started are not refused.
   - `awaits` beside `heavy: true` or `test_db: true` is a config error.
-  - A step is refused at the start if the first thing graft finds that binds
-    it to this machine is `docker`, `docker-compose`, `podman` or `nerdctl`.
-    Behind another such command in the step, `ssh` above all, they are not
-    noticed.
+  - A step that starts `docker`, `docker-compose`, `podman` or `nerdctl` on
+    this machine is refused at the start, in its own text and in the scripts
+    and Makefiles it runs, wherever `ssh` stands beside them; what `ssh` runs
+    on the other machine is not. Scripts of other languages are read by their
+    words: one of these names refuses the step unless `ssh` stands before it
+    in the same statement. Not noticed: a name only the run knows, the
+    arguments of a program graft does not know and a nested `graft`.
   - The CPU is that of the steps' processes and their descendants that ended
     before the step did. Containers, `systemd-run` units, servers the step
     only talks to, processes still running when the step ends, in the

@@ -170,7 +170,7 @@ func (s *scriptScan) includedFile(path string, t shellText) (text, why string) {
 	case errors.Is(err, fs.ErrNotExist):
 		return "", ""
 	case err != nil:
-		return "", s.name + ": reading " + path + " for what it needs: " + err.Error()
+		return "", s.reason(s.name+": reading "+path+" for what it needs: "+err.Error(), "")
 	}
 	return string(data), s.fileText(path, string(data), false)
 }

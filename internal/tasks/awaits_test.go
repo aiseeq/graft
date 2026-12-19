@@ -324,15 +324,42 @@ func TestAwaitsCPUCoversTheProcessTree(t *testing.T) {
 }
 
 // Containers run outside the step's processes, where their CPU is not seen: a
-// step graft knows to run them here is refused, unless the task queues whole.
+// step that starts one here is refused wherever it stands in the step, unless
+// the task queues whole. One that ssh starts on the other machine is not here.
 // A task without awaits starts as it did.
 func TestAwaitsRefusesContainersHere(t *testing.T) {
 	for step, refused := range map[string]bool{
-		"docker run img":                 true,
-		"{sh: 'cd x && podman run img'}": true,
-		"sh up.sh":                       true,
-		"ssh host-b docker run img":      false,
-		"go vet ./...":                   false,
+		"docker run img":                                           true,
+		"{sh: 'cd x && podman run img'}":                           true,
+		"sh up.sh":                                                 true,
+		"{sh: 'ssh host-b make; docker run img'}":                  true,
+		"{sh: 'docker run img; ssh host-b make'}":                  true,
+		"{sh: 'ssh host-b docker pull img; docker run img'}":       true,
+		"{sh: 'rsync -a . host-b:x && sudo docker run img'}":       true,
+		"{sh: 'go build ./... > log && docker run img'}":           true,
+		"{sh: 'ssh host-b make; bash -c \"docker run img\"'}":      true,
+		"{sh: 'ssh host-b make $(docker ps -q)'}":                  true,
+		"sh ssh-first.sh":                                          true,
+		"sh docker-first.sh":                                       true,
+		"{sh: 'ssh host-b make; sh up.sh'}":                        true,
+		"make up":                                                  true,
+		"python3 lists.py":                                         true,
+		"python3 here.py":                                          true,
+		"[python3, -c, 'import os; os.system(\"docker ps\")']":     true,
+		"{sh: 'ssh host-b make; docker run \"unclosed'}":           true,
+		"ssh host-b docker run img":                                false,
+		"{sh: 'ssh host-b \"cd x && docker run img\"'}":            false,
+		"{sh: \"ssh host-b 'bash -s' < up.sh\"}":                   false,
+		"{sh: 'sudo ssh host-b docker run img; echo done'}":        false,
+		"{sh: 'echo no docker here; ssh host-b make'}":             false,
+		"{sh: 'ssh host-b make; bash -c \"echo no docker here\"'}": false,
+		"{sh: 'ssh host-b make; sh $UNKNOWN.sh'}":                  false,
+		"{sh: 'ssh host-b make; sh locked.sh'}":                    false,
+		"{sh: 'go build ./... > log && ssh host-b make'}":          false,
+		"{sh: 'go build ./... && ssh host-b make'}":                false,
+		"sh remote.sh":                                             false,
+		"python3 remote.py":                                        false,
+		"go vet ./...":                                             false,
 	} {
 		for _, mode := range []string{"awaits", "awaits --heavy", "plain"} {
 			heavy, field := mode == "awaits --heavy", "    awaits: host-b\n"
@@ -343,7 +370,21 @@ func TestAwaitsRefusesContainersHere(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(r.Root, "sub"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(r.Root, "sub", "up.sh"), []byte("docker compose up\n"), 0o644); err != nil {
+			for file, text := range map[string]string{
+				"up.sh":           "docker compose up\n",
+				"ssh-first.sh":    "# runs the suite\nssh host-b make\nif true; then\n  docker run img\nfi\n",
+				"docker-first.sh": "docker run img\nssh host-b make\n",
+				"remote.sh":       "ssh host-b docker run img\nssh host-b <<'EOF'\ndocker ps\nEOF\n",
+				"Makefile":        "up:\n\tssh host-b make\n\tdocker run img\n",
+				"here.py":         "import subprocess\nsubprocess.run(['ssh', 'host-b', 'make'])\nsubprocess.run(['docker', 'run', 'img'])\n",
+				"lists.py":        "build = ['ssh', 'host-b', 'make']\nrun = ['docker', 'run', 'img']\n",
+				"remote.py":       "import subprocess\nsubprocess.run([\n    'ssh', 'host-b',\n    'docker', 'run', 'img',\n])  # no docker here\n",
+			} {
+				if err := os.WriteFile(filepath.Join(r.Root, "sub", file), []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(r.Root, "sub", "locked.sh"), nil, 0o000); err != nil {
 				t.Fatal(err)
 			}
 			if heavy {
@@ -358,5 +399,21 @@ func TestAwaitsRefusesContainersHere(t *testing.T) {
 				t.Errorf("%s, %s: admitted %v, %v", step, mode, *admitted, err)
 			}
 		}
+	}
+}
+
+// The arguments of a task stand in the step that is read.
+func TestContainerHereReadsTheArguments(t *testing.T) {
+	r, _, _ := awaitsRunner(t, "  suite:\n    awaits: host-b\n    run: [[true]]\n")
+	for _, step := range []config.Step{{Shell: "sudo {args}"}, {Argv: []string{"sudo", "{args}"}}} {
+		for command, here := range map[string]bool{"docker": true, "make": false} {
+			why, err := r.containerHere(step, r.Root, []string{command, "x"})
+			if err != nil || strings.Contains(why, "containers run on this machine") != here {
+				t.Errorf("%+v %s: %q, %v", step, command, why, err)
+			}
+		}
+	}
+	if why, err := r.containerHere(config.Step{Shell: "x{args}"}, r.Root, nil); err == nil {
+		t.Errorf("arguments the step cannot take: %q, no error", why)
 	}
 }

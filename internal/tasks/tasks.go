@@ -3623,7 +3623,11 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 	if t.Awaits != "" && !t.Heavy {
 		// The CPU of a container is in no measure the task is judged by.
 		for _, s := range t.Run {
-			if why := r.boundStep(s, r.taskDir(t), args); strings.Contains(why, machineCommands["docker"]) {
+			why, err := r.containerHere(s, r.taskDir(t), args)
+			if err != nil {
+				return nil, err
+			}
+			if why != "" {
 				return nil, fmt.Errorf("task %s awaits %s, but %s, and their CPU would not be counted; mark the task heavy: true in place of awaits, or move that work off this machine", name, t.Awaits, why)
 			}
 		}
