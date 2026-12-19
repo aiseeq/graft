@@ -3,6 +3,7 @@ package tasks
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"os/exec"
@@ -14,15 +15,17 @@ import (
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
-// gateStepMarker is the line goCheckScript starts each step with.
+// gateStepMarker, the first argument of goCheckScript and a newline are the
+// line each step starts with.
 const gateStepMarker = "\x1egraft-gate-step:"
 
 // goCheckScript runs pairs of a module directory and a go check in turn up
 // to the first that fails, whose exit is its own. All output goes to stderr,
 // the stream of the markers, so that each line stays with its step.
 const goCheckScript = `exec >&2
+id=$1; shift
 while [ "$#" -gt 0 ]; do
-  printf '\036graft-gate-step:\n'
+  printf '\036graft-gate-step:%s\n' "$id"
   (CDPATH= cd -- "$1" && exec $2) || exit
   shift 2
 done`
@@ -33,6 +36,8 @@ type goCheckGroup struct {
 	steps         []gateStep
 	number, total int // of the first step in the gate
 	git           bool
+	marker        string      // random, so no check can print it
+	dirs          []string    // the script's pairs, sent as they are: a directory may hold ${
 	starts        []time.Time // of the steps the host has started
 	stdout        io.Writer
 	sameOutput    bool
@@ -61,8 +66,10 @@ func (r *Runner) goCheckGroupSize(steps []gateStep) (int, error) {
 }
 
 // runGoCheckGroup runs group, whose first step is the gate's number, on the
-// host. When the host does not run it, or its run there does not stand, each
-// step runs here as it would alone.
+// host. When the host does not run it, each step runs here as it would
+// alone. When a step wrote files there, or used Git without run_git, which
+// one did is not known: each goes again on its own, as a step outside a
+// group, and only the one that does it again stays here from then on.
 func (r *Runner) runGoCheckGroup(ctx context.Context, group []gateStep, number, total int) error {
 	frame := r.frames[len(r.frames)-1]
 	fmt.Fprintln(r.Stdout, gateHeader(group[0].step.Source, number, total))
@@ -80,6 +87,14 @@ func (r *Runner) runGoCheckGroup(ctx context.Context, group []gateStep, number, 
 		}
 		return nil
 	}
+	oneByOne := false
+	rerun := func(why string, busy bool) error {
+		if oneByOne = rememberedHostReason(why); oneByOne {
+			return nil
+		}
+		return here(why, busy)
+	}
+	prior := r.snapshotFrameResults()
 	wasRemote, remote, started, err := r.admitGateStep(ctx, frame, group[0].step, group[0].task, true)
 	if err != nil {
 		return gateStepFailure(&group[0], group[0].step.Source, err)
@@ -89,8 +104,18 @@ func (r *Runner) runGoCheckGroup(ctx context.Context, group []gateStep, number, 
 	} else {
 		err = here(frame.stepHere, false)
 	}
-	if err = r.finishGateStep(ctx, frame, wasRemote, remote, started, err, here); err != nil {
+	if err = r.finishGateStep(ctx, frame, wasRemote, remote, started, err, rerun); err != nil {
 		return gateStepFailure(&group[at], group[at].step.Source, err)
+	}
+	if !oneByOne {
+		return nil
+	}
+	restoreFrameResults(prior)
+	for i := range group {
+		frame.placement = stepPlacement{}
+		if err := r.runGateStep(ctx, &group[i], number+i, total, nil, nil); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -98,10 +123,13 @@ func (r *Runner) runGoCheckGroup(ctx context.Context, group []gateStep, number, 
 // goChecksOnHost sends group as one step and returns the index of the last
 // step that started.
 func (r *Runner) goChecksOnHost(ctx context.Context, group []gateStep, number, total int) (int, error) {
-	g := &goCheckGroup{steps: group, number: number, total: total, stdout: r.Stdout, sameOutput: sameOutputWriter(r.Stdout, r.Stderr)}
+	id := rand.Text()
+	g := &goCheckGroup{
+		steps: group, number: number, total: total, marker: gateStepMarker + id + "\n",
+		stdout: r.Stdout, sameOutput: sameOutputWriter(r.Stdout, r.Stderr),
+	}
 	// The group starts in the root; gateSteps gives all of them one env.
 	task := &config.Task{Env: group[0].task.Env}
-	argv := []string{"sh", "-c", goCheckScript, "graft-go-checks"}
 	var sources []string
 	for i := range group {
 		gs := &group[i]
@@ -109,11 +137,12 @@ func (r *Runner) goChecksOnHost(ctx context.Context, group []gateStep, number, t
 		if err != nil {
 			return 0, fmt.Errorf("module directory of %s: %w", gs.step.Source, err)
 		}
-		argv = append(argv, dir, strings.Join(gs.step.Argv, " "))
+		// "./": cd reads a bare - as the previous directory.
+		g.dirs = append(g.dirs, "./"+filepath.ToSlash(dir), strings.Join(gs.step.Argv, " "))
 		sources = append(sources, gs.step.Source)
 		g.git = g.git || r.shouldRunGit(gs.step.Argv, gs.task)
 	}
-	step := config.Step{Argv: argv, Source: strings.Join(sources, ", ")}
+	step := config.Step{Argv: []string{"sh", "-c", goCheckScript, "graft-go-checks", id}, Source: strings.Join(sources, ", ")}
 	_, threads, err := r.threads(step, task)
 	if err != nil {
 		return 0, err
@@ -152,7 +181,8 @@ func (g *goCheckGroup) started(w *hostWrites) error {
 func (g *goCheckGroup) last() int { return max(len(g.starts)-1, 0) }
 
 // measureGoChecks runs the group's command and records each step the host
-// started: the first with the wait for the host, the last with the exit.
+// started: the first with the wait for the host, the last with the exit. A
+// run whose steps go again is one record of them all.
 func (r *Runner) measureGoChecks(ctx context.Context, cmd *exec.Cmd, source string, remoteStderr *bytes.Buffer) error {
 	g := r.goChecks
 	g.starts = nil // of an earlier attempt
@@ -164,6 +194,15 @@ func (r *Runner) measureGoChecks(ctx context.Context, cmd *exec.Cmd, source stri
 		return err // it did not start
 	}
 	rec := held[0]
+	if w := r.hostLists[cmd]; w != nil && len(w.files)+len(w.git) > 0 {
+		r.recordStep(source, rec.use, rec.code, rec.reason)
+		return err
+	}
+	if err == nil && len(g.starts) < len(g.steps) {
+		err = fmt.Errorf("%s exited 0, but of %d go checks sent as one command it told of the start of %d: %q is not checked (the run command must pass on stderr)",
+			r.remoteHeavy.Host, len(g.steps), len(g.starts), g.steps[len(g.starts)].step.Source)
+		rec.code, rec.reason = 1, err.Error()
+	}
 	frame := r.frames[len(r.frames)-1]
 	placement, key := frame.placement, frame.hostWroteKey
 	defer func() { frame.placement, frame.hostWroteKey = placement, key }()

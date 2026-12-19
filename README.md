@@ -950,13 +950,16 @@ after another and stops at the first that fails; each still has its `gate
 N/M` line as it starts and its own stats record, the wait in the record of
 the first. The output of such a command comes on stderr, the diff of `go fix`
 included. If the host does not start it, all its steps run here under one
-admission. A step that used Git there sends the whole command again through
-`run_git`, or here without `run_git`. The gate's own process and shell steps
-(`gate:` of `.graft.yaml`) run here as under `when: busy` to check the
-local tree. The built-in gofmt, staticcheck and lex checks,
+admission; if it exits 0 without starting them all, the gate fails. A step
+that used Git there sends the whole command again through `run_git`. If one
+of them wrote files there, or used Git without `run_git`, each is run again
+as a step of its own, on the host first: only the one that does it again is
+kept here, and the next gate sends the others as one command. The gate's own
+process and shell steps (`gate:` of `.graft.yaml`) run here as under `when:
+busy` to check the local tree. The built-in gofmt, staticcheck and lex checks,
 install and service steps and bound steps run here admitted, as
 below. A gate's step that wrote files on the host runs again here at once
-(of `go vet` and `go fix -diff` sent as one command, all of them),
+(of `go vet` and `go fix -diff` sent as one command, as said above),
 and the gate's later steps still go; a step the host refused (`broken_exit`)
 runs here, and so does every later step of the gate.
 A gate under the user config's `when: busy`, in a project without its own

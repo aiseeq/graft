@@ -333,8 +333,9 @@ var errHostWrote = errors.New("the step wrote files on the host")
 // hostWrote is a step that wrote files on the host: why it runs here, and
 // the host's exit.
 type hostWrote struct {
-	why  string
-	code int
+	why   string
+	code  int
+	group bool // a goCheckGroup: which of its steps did it is not known
 }
 
 // wrapsHostWrites reports whether a step of t on the host is wrapped to list
@@ -412,6 +413,10 @@ type hostWrites struct {
 }
 
 func (w *hostWrites) Write(p []byte) (int, error) {
+	step := ""
+	if w.checks != nil {
+		step = w.checks.marker
+	}
 	w.held = append(w.held, p...)
 	for len(w.held) > 0 {
 		i := bytes.IndexByte(w.held, hostWroteMarker[0])
@@ -427,7 +432,7 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 		if len(w.held) < len(hostWroteMarker) && strings.HasPrefix(hostWroteMarker, string(w.held)) ||
 			w.detectGit && len(w.held) < len(hostGitMarker) && strings.HasPrefix(hostGitMarker, string(w.held)) ||
 			w.detectGlint && len(w.held) < len(hostGlintInputMarker) && strings.HasPrefix(hostGlintInputMarker, string(w.held)) ||
-			w.checks != nil && len(w.held) < len(gateStepMarker) && strings.HasPrefix(gateStepMarker, string(w.held)) {
+			len(w.held) < len(step) && strings.HasPrefix(step, string(w.held)) {
 			return len(p), nil // the rest of a marker may come
 		}
 		marker := hostWroteMarker
@@ -435,8 +440,8 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 			marker = hostGitMarker
 		} else if w.detectGlint && bytes.HasPrefix(w.held, []byte(hostGlintInputMarker)) {
 			marker = hostGlintInputMarker
-		} else if w.checks != nil && bytes.HasPrefix(w.held, []byte(gateStepMarker)) {
-			marker = gateStepMarker
+		} else if step != "" && bytes.HasPrefix(w.held, []byte(step)) {
+			marker = step
 		}
 		if !bytes.HasPrefix(w.held, []byte(marker)) {
 			if err := w.pass(1); err != nil {
@@ -448,7 +453,7 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 		if end < 0 {
 			return len(p), nil
 		}
-		if marker == gateStepMarker {
+		if marker == step {
 			if err := w.checks.started(w); err != nil {
 				return len(p), err
 			}
@@ -514,7 +519,7 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 	// precedence even when the same step also called Git.
 	if len(w.files) == 0 && len(w.git) > 0 {
 		why := WhyHostGit + w.git[0]
-		r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode()}
+		r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode(), group: w.checks != nil}
 		key := ""
 		if len(r.frames) > 0 {
 			key = r.frames[len(r.frames)-1].hostWroteKey
@@ -543,7 +548,7 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 		names = append(names, f)
 	}
 	why := WhyHostWrote + strings.Join(names, ", ")
-	r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode()}
+	r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode(), group: w.checks != nil}
 	taskName := r.hostWroteTaskName(task)
 	key := ""
 	if len(r.frames) > 0 {
@@ -561,7 +566,11 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 func (r *Runner) takeHostWrote(name string) (hostWrote, string) {
 	hw := r.hostWrote
 	r.hostWrote = hostWrote{}
-	return hw, fmt.Sprintf("graft: %s: %s exited %d and %s, running here", name, r.remoteHeavy.Host, hw.code, strings.Replace(hw.why, "wrote files on the host: ", "wrote files there: ", 1))
+	next := "running here"
+	if hw.group {
+		next = "running its go checks again one by one"
+	}
+	return hw, fmt.Sprintf("graft: %s: %s exited %d and %s, %s", name, r.remoteHeavy.Host, hw.code, strings.Replace(hw.why, "wrote files on the host: ", "wrote files there: ", 1), next)
 }
 
 // hostWroteKey includes the unfilled step source, where the caller still has
@@ -781,8 +790,11 @@ func (r *Runner) loadHostWroteMemory() {
 }
 
 // rememberHostWrote keeps why the step under key runs here for the rest of
-// this run.
+// this run; of a goCheckGroup the step is not known yet.
 func (r *Runner) rememberHostWrote(key, why string) {
+	if r.goChecks != nil {
+		return
+	}
 	if r.hostWroteMemory == nil {
 		r.loadHostWroteMemory()
 	}

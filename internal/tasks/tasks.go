@@ -4061,6 +4061,9 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		if err != nil {
 			return err
 		}
+		if r.goChecks != nil {
+			argv = append(argv, r.goChecks.dirs...)
+		}
 		if argv, env, err = trimRun(ctx, r.taskDir(t), argv, env, r.frames[len(r.frames)-1].remote); err != nil {
 			return err
 		}
