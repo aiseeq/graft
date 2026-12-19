@@ -219,3 +219,15 @@ func TestUnifiedPath(t *testing.T) {
 		t.Errorf("v1: %v", err)
 	}
 }
+
+// The advice for a container on a free port names docker on the host: no
+// .graft.yaml there holds its config for graft testdb recreate.
+func TestApplyConfig(t *testing.T) {
+	free := &DB{Cfg: &config.TestDB{Container: "projecta-test-port", FreePort: true}}
+	if got := free.applyConfig(); !strings.Contains(got, "docker rm -f -v projecta-test-port") || strings.Contains(got, "recreate") {
+		t.Errorf("free port: %q", got)
+	}
+	if got := (&DB{Cfg: &config.TestDB{Container: "projecta-test", Port: 5433}}).applyConfig(); got != "graft testdb recreate applies the config" {
+		t.Errorf("a port of the config: %q", got)
+	}
+}

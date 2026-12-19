@@ -17,8 +17,7 @@ import (
 
 // Server is the part of a test_db section that brings the server up, all
 // remote_heavy.test_db gets on stdin: the image, the container and how it
-// listens; a socket database listens on a free port there, the port of the
-// project's .graft.yaml names none. What comes from a work tree, the migrations and the source
+// listens. What comes from a work tree, the migrations and the source
 // database, stays with the step.
 type Server struct {
 	Image        string        `json:"image"`
@@ -33,9 +32,18 @@ type Server struct {
 	ReadyTimeout time.Duration `json:"ready_timeout"`
 }
 
-// ServerOf is the Server part of cfg.
+// freePortSuffix is of the container that serves a socket database on a port:
+// the one under the config's own name serves the socket to runs there.
+const freePortSuffix = "-port"
+
+// ServerOf is the Server part of cfg. A socket database listens on a free port
+// there: the config names none, and a sandbox does not see the socket.
 func ServerOf(cfg *config.TestDB) Server {
-	return Server{Image: cfg.Image, Container: cfg.Container, Port: cfg.Port, FreePort: cfg.Socket, Database: cfg.Database, User: cfg.User,
+	container := cfg.Container
+	if cfg.Socket {
+		container += freePortSuffix
+	}
+	return Server{Image: cfg.Image, Container: container, Port: cfg.Port, FreePort: cfg.Socket, Database: cfg.Database, User: cfg.User,
 		Password: cfg.Password, Settings: cfg.Settings, Tmpfs: cfg.Tmpfs, ReadyTimeout: cfg.ReadyTimeout}
 }
 
