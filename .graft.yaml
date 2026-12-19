@@ -119,7 +119,8 @@ tasks:
     heavy: true
     tests: go
     # The same tree passes once for the branch, its merge and the install.
-    cache: {commands: [[go, version], [git, --version], [staticcheck, -version]]}
+    # glint and tk: two tests run the real ones.
+    cache: {env: [GOFLAGS], commands: [[go, version], [git, --version], [staticcheck, -version], [glint, --version], [sh, -c, 'sha256sum "$(command -v tk)"']]}
     run:
       - [go, test, -json, -p, '{threads}', -short, -timeout, '0', -skip, '${GATE_SCENARIOS}', ./...]
   test-scenarios:
@@ -148,7 +149,14 @@ tasks:
     # A busy gate sends glint check to the remote_heavy host when the glint
     # here is the copy install recorded there (hosts.json).
     remote: true
-    cache: {commands: [[glint, --version]]}
+    # What glint reads outside the tree: go, shellcheck, its settings and the
+    # approved models. Not as cache.files: those keep a task on this machine.
+    cache:
+      commands:
+        - [glint, --version]
+        - [go, version]
+        - [shellcheck, --version]
+        - [sh, -c, 'cat ~/.config/models/approved ~/.shellcheckrc ~/.config/shellcheckrc 2>/dev/null; true']
     run: [glint check ./...]
   all:
     desc: everything, before install
