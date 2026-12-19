@@ -85,7 +85,7 @@ func TestBusyGateWithoutRemoteTasksSendsBuiltinVet(t *testing.T) {
 	foundFmtHere := false
 	for _, rec := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {
 		if rec.Kind == "step" && rec.Step == "gofmt -l" {
-			foundFmtHere = rec.Here == "gofmt is a local gate check"
+			foundFmtHere = strings.HasPrefix(rec.Here, "gofmt is a light local gate check: ")
 		}
 	}
 	if !foundFmtHere {
