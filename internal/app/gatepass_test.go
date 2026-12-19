@@ -672,7 +672,7 @@ func newGatePassAppForRoot(root string) *gatePassTestApp {
 
 func newGatePassAppFixture(t *testing.T, configText string) (*gatePassTestApp, *gitx.Repo) {
 	t.Helper()
-	shortGateWindow(t)
+	quietConfigHome(t)
 	t.Setenv("GRAFT_MODULES_HOLD", "1")
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOFLAGS", "")

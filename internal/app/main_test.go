@@ -57,6 +57,12 @@ func TestMain(m *testing.M) {
 		_ = user()
 		os.Exit(1)
 	}
+	if err := writeTestLoadConfig(os.Getenv("XDG_CONFIG_HOME")); err != nil {
+		fmt.Fprintln(os.Stderr, "app test load window:", err)
+		_ = os.RemoveAll(cache)
+		_ = user()
+		os.Exit(1)
+	}
 	code := m.Run()
 	if err := errors.Join(os.RemoveAll(cache), user()); err != nil {
 		fmt.Fprintln(os.Stderr, "remove app test cache:", err)
@@ -65,6 +71,24 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(code)
+}
+
+// testLoadConfig keeps heavy admission in these tests and shortens only the
+// time it samples the machine: with the default load.settle each cold gate
+// waited 10 seconds.
+const testLoadConfig = "load: {settle: 10ms, interval: 10ms, poll: 20ms}\n"
+
+// writeTestLoadConfig writes testLoadConfig as graft's config in a user
+// config directory.
+func writeTestLoadConfig(configHome string) error {
+	dir := filepath.Join(configHome, "graft")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("test config directory: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(testLoadConfig), 0o600); err != nil {
+		return fmt.Errorf("test load config: %w", err)
+	}
+	return nil
 }
 
 func TestGateIndexCacheIsIsolated(t *testing.T) {
