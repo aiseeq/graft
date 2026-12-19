@@ -394,6 +394,9 @@ type TestDB struct {
 	Migrate      Command       `yaml:"migrate"`
 	DSNVar       string        `yaml:"dsn_var"`
 	ReadyTimeout time.Duration `yaml:"ready_timeout"`
+	// Remote false keeps every step that takes the database, graft exec
+	// --test-db too, on this machine: Migrate copies data only it has.
+	Remote *bool `yaml:"remote"`
 }
 
 // DefaultTestDBSettings make a throwaway database fast: nothing it holds

@@ -7196,9 +7196,13 @@ func (r *Runner) argv(s config.Step, t *config.Task, args []string, vars map[str
 	return envs.ExpandArgv(own, args, r.lookup.With(vars))
 }
 
-// repo is the repository at Root, opened once.
+// repo is the repository at Root, opened once. With NoTree Git is not asked
+// again: on remote_heavy's host its refusal counts as the step using Git.
 func (r *Runner) repo() (*gitx.Repo, error) {
 	if r.Repo == nil {
+		if r.NoTree {
+			return nil, gitx.ErrNotRepo
+		}
 		repo, err := gitx.Open(r.Root)
 		if err != nil {
 			return nil, err
