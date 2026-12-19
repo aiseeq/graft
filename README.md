@@ -721,7 +721,8 @@ remote_heavy:
 ```
 
 With it, a task with `test_db: true` and `graft exec --heavy --test-db` go to
-the host like other heavy work. Before the first such step graft runs the
+the host like other heavy work, unless the project's `test_db` says `remote:
+false`. Before the first such step graft runs the
 command once, from the work tree root, and writes the server part of
 `test_db` (image, container, port or `free_port`, database, user, password,
 settings, tmpfs, ready_timeout) to its stdin as JSON, so the password stays out of

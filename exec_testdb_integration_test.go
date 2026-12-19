@@ -99,7 +99,8 @@ func TestExecTestDBGoesToHostWithTestDB(t *testing.T) {
 // TestHostTestDBAsksNoGit: the graft that prepares the test database on the
 // host, in a tree sent without Git metadata, does not ask Git about it: the
 // host counts a refused call as the step using Git and the step runs twice.
-// A call of the step itself is still there to count.
+// A call of the step itself is still there to count, and a tree sent with
+// its metadata is asked for as anywhere.
 func TestHostTestDBAsksNoGit(t *testing.T) {
 	dir, bin := t.TempDir(), t.TempDir()
 	log := filepath.Join(t.TempDir(), "git.log")
@@ -118,12 +119,20 @@ func TestHostTestDBAsksNoGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	const dsn = "postgres://projecta:projecta@hostdb/projecta_test"
-	for _, tc := range []struct{ name, dir, step, want string }{
-		{"the root", dir, `echo "dsn=$TEST_DB_DSN"`, ""},
-		{"a directory of the tree", sub, `echo "dsn=$TEST_DB_DSN"`, ""},
-		{"a step that asks Git", dir, `git status --short 2>/dev/null; echo "dsn=$TEST_DB_DSN"`, "status --short"},
+	for _, tc := range []struct {
+		name, dir, step, want string
+		git                   bool // the tree came with its Git metadata
+	}{
+		{name: "the root", dir: dir, step: `echo "dsn=$TEST_DB_DSN"`},
+		{name: "a directory of the tree", dir: sub, step: `echo "dsn=$TEST_DB_DSN"`},
+		{name: "a step that asks Git", dir: dir, step: `git status --short 2>/dev/null; echo "dsn=$TEST_DB_DSN"`, want: "status --short"},
+		// Last: the repository stays in dir.
+		{name: "with Git metadata", dir: dir, step: `echo "dsn=$TEST_DB_DSN"`, git: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.git {
+				gittest.Run(t, dir, "init", "-q", "-b", "main")
+			}
 			writeFile(t, log, "")
 			cmd := exec.Command(graftBin, "exec", "--test-db", "--", "sh", "-c", tc.step)
 			cmd.Dir = tc.dir
@@ -140,6 +149,12 @@ func TestHostTestDBAsksNoGit(t *testing.T) {
 				if line = strings.TrimSpace(line); line != "rev-parse --local-env-vars" {
 					asked = append(asked, line)
 				}
+			}
+			if tc.git {
+				if len(asked) == 0 || !strings.Contains(asked[0], "--show-toplevel") {
+					t.Errorf("Git was asked %q in a tree with its metadata, want its root first\n%s", asked, out)
+				}
+				return
 			}
 			if got := strings.Join(asked, "\n"); got != tc.want {
 				t.Errorf("Git was asked %q, want %q\n%s", got, tc.want, out)
