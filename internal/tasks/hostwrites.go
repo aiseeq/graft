@@ -326,12 +326,13 @@ c=$?
 cat "$gm" >&2
 exit $c`
 
-// errHostWrote fails a step that wrote files on the host: its task stops
-// there and runs here.
-var errHostWrote = errors.New("the step wrote files on the host")
+// errHostWrote fails a step whose run on the host does not stand, as it wrote
+// files there: its task stops there and runs here.
+var errHostWrote = errors.New("the step's run on the host does not stand")
 
-// hostWrote is a step that wrote files on the host: why it runs here, and
-// the host's exit.
+// hostWrote is a step whose run on the host does not stand, as it wrote files
+// there or its test report did not come back whole: why it runs here, and the
+// host's exit.
 type hostWrote struct {
 	why   string
 	code  int
@@ -378,6 +379,9 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 		words = append(words, "sh", "-c", hostGlintInputScript, "graft-glint-input")
 		words = append(words, glintArgs...)
 	}
+	files := r.hostFileWords(t, cmd)
+	reportWords, report := hostReportWords(t, cmd)
+	words = append(append(words, files...), reportWords...)
 	if t != nil && t.TestDB {
 		// The graft there prepares the test database on the host's server,
 		// from the tree's .graft.yaml, and runs the step with its DSN. Not
@@ -388,11 +392,11 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 	}
 	words = append(words, r.hostArgs(cmd)...)
 	remote := exec.CommandContext(ctx, words[0], words[1:]...)
-	if wrapWrites || detectGit || guardGlint || r.goChecks != nil {
+	if wrapWrites || detectGit || guardGlint || files != nil || report != nil || r.goChecks != nil {
 		if r.hostLists == nil {
 			r.hostLists = map[*exec.Cmd]*hostWrites{}
 		}
-		r.hostLists[remote] = &hostWrites{detectGit: detectGit, detectGlint: guardGlint, checks: r.goChecks}
+		r.hostLists[remote] = &hostWrites{detectGit: detectGit, detectGlint: guardGlint || files != nil, report: report, checks: r.goChecks}
 	}
 	return remote
 }
@@ -406,8 +410,9 @@ type hostWrites struct {
 	files       []string
 	git         []string
 	detectGit   bool
-	detectGlint bool
+	detectGlint bool // the command may refuse to start over what glint or the step reads there
 	glintInput  string
+	report      *hostReport   // nil for a step that sends no test report back
 	checks      *goCheckGroup // told of each of its steps that starts
 	told        *hostTold     // takes the stream while a staticcheck of checks tells its result
 	tail        *tailCapture
@@ -434,6 +439,7 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 			w.detectGit && len(w.held) < len(hostGitMarker) && strings.HasPrefix(hostGitMarker, string(w.held)) ||
 			w.detectGlint && len(w.held) < len(hostGlintInputMarker) && strings.HasPrefix(hostGlintInputMarker, string(w.held)) ||
 			w.told != nil && len(w.held) < len(gateToldMarker) && strings.HasPrefix(gateToldMarker, string(w.held)) ||
+			w.report != nil && len(w.held) < len(hostReportEndMarker) && (strings.HasPrefix(hostReportMarker, string(w.held)) || strings.HasPrefix(hostReportEndMarker, string(w.held))) ||
 			len(w.held) < len(step) && strings.HasPrefix(step, string(w.held)) {
 			return len(p), nil // the rest of a marker may come
 		}
@@ -444,6 +450,10 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 			marker = hostGlintInputMarker
 		} else if w.told != nil && bytes.HasPrefix(w.held, []byte(gateToldMarker)) {
 			marker = gateToldMarker
+		} else if w.report != nil && bytes.HasPrefix(w.held, []byte(hostReportMarker)) {
+			marker = hostReportMarker
+		} else if w.report != nil && bytes.HasPrefix(w.held, []byte(hostReportEndMarker)) {
+			marker = hostReportEndMarker
 		} else if step != "" && bytes.HasPrefix(w.held, []byte(step)) {
 			marker = step
 		}
@@ -464,6 +474,10 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 		} else if marker == gateToldMarker {
 			w.told.end(string(w.held[len(marker):end]), step)
 			w.told = nil
+		} else if marker == hostReportMarker {
+			w.report.begin(string(w.held[len(marker):end]))
+		} else if marker == hostReportEndMarker {
+			w.report.end(string(w.held[len(marker):end]))
 		} else if marker == hostGlintInputMarker {
 			w.glintInput = string(w.held[len(marker):end])
 		} else if marker == hostGitMarker {
@@ -480,6 +494,11 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 func (w *hostWrites) pass(n int) error {
 	if w.told != nil {
 		w.told.data = append(w.told.data, w.held[:n]...)
+		w.held = w.held[n:]
+		return nil
+	}
+	if w.report != nil && w.report.open {
+		w.report.data = append(w.report.data, w.held[:n]...)
 		w.held = w.held[n:]
 		return nil
 	}
@@ -519,8 +538,8 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 		return err
 	}
 	if w.glintInput != "" {
-		// The wrapper refused before starting glint; do not remember this as
-		// a host write, because its configuration may change on the next run.
+		// The wrapper refused before starting the step; do not remember this
+		// as a host write, because what it reads there may change by the next run.
 		r.hostWrote = hostWrote{why: w.glintInput, code: cmd.ProcessState.ExitCode()}
 		return errors.Join(err, errHostWrote)
 	}

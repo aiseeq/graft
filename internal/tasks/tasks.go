@@ -4099,6 +4099,9 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		}
 		defer os.RemoveAll(dir)
 		report = filepath.Join(dir, "report.json")
+		if r.frames[len(r.frames)-1].remote {
+			report = hostReportPath()
+		}
 	}
 	vars, env, err := r.stepEnv(ctx, t, report, threads)
 	if err != nil {
@@ -4693,6 +4696,9 @@ func reportFile(t *config.Task) bool {
 // failed tests in it are the step's reason, the runner's closing lines say
 // less.
 func (r *Runner) reportFileStep(ctx context.Context, cmd *exec.Cmd, source, runner, path string, remoteStderr *bytes.Buffer) error {
+	if w := r.hostLists[cmd]; w != nil && w.report != nil {
+		return r.hostReportStep(ctx, cmd, source, w.report, remoteStderr)
+	}
 	tree := r.treeID()
 	var (
 		runs []stats.PackageRun
