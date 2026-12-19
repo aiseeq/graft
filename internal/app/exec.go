@@ -102,6 +102,8 @@ type ExecOptions struct {
 	MemoryHigh string
 	Class      string
 	Form       string
+	// Again is the runner's ExecAgain.
+	Again string
 }
 
 func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
@@ -132,6 +134,7 @@ func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 		fmt.Fprintf(a.Stderr, "graft: exec --local keeps %s on this machine; remote_heavy is set — drop --local unless it needs something only this machine has\n", localWarning)
 	}
 	r.ExecLocalWarning = localWarning != ""
+	r.ExecAgain = opts.Again
 	r.NoTree = repo == nil
 	if err := a.configureExecRunner(r, root, cfg, opts); err != nil {
 		return err

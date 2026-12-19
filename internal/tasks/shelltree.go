@@ -221,12 +221,20 @@ func shellCode(text string) string {
 		}
 		return true
 	})
-	slices.SortFunc(cuts, func(a, b [2]int) int { return cmp.Compare(a[0], b[0]) })
-	var code strings.Builder
-	end := 0
-	for _, cut := range cuts {
-		code.WriteString(text[end:max(end, cut[0])])
-		end = max(end, cut[1])
+	return replaceSpans(text, cuts, "")
+}
+
+// replaceSpans puts with in place of the spans of text.
+func replaceSpans(text string, spans [][2]int, with string) string {
+	if len(spans) == 0 {
+		return text
 	}
-	return code.String() + text[end:]
+	slices.SortFunc(spans, func(a, b [2]int) int { return cmp.Compare(a[0], b[0]) })
+	var out strings.Builder
+	end := 0
+	for _, span := range spans {
+		out.WriteString(text[end:max(end, span[0])] + with)
+		end = max(end, span[1])
+	}
+	return out.String() + text[end:]
 }

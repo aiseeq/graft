@@ -153,6 +153,11 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		fmt.Fprintf(r.Stderr, "graft: %s: heavy, on this machine: %s\n", name, why)
 		return false, why, nil
 	}
+	stayBound := func(why string) (bool, string, error) {
+		remote, here, err := stay(why)
+		r.hintScriptText(t, dir)
+		return remote, here, err
+	}
 	if r.Config.StackTask(name) || r.Config.StackBuild(name) {
 		return stay(stackHere)
 	}
@@ -161,10 +166,10 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		return false, "", err
 	}
 	if why != "" {
-		return stay(why)
+		return stayBound(why)
 	}
 	if why := r.userHostStays(t, dir, args); why != "" {
-		return stay(why)
+		return stayBound(why)
 	}
 	if rh.When == "busy" {
 		if os.Getenv(AdmittedEnv) != "" || r.heavy > 0 {
@@ -516,6 +521,12 @@ func (r *Runner) stayHere(t *config.Task, dir string, allowInheritedExecLocal bo
 	default:
 		return "", fmt.Errorf("%s=%q: want local, or leave it unset", HeavyEnv, v)
 	}
+	return r.needsHere(t, dir)
+}
+
+// needsHere is stayHere for what the task itself needs, whatever the
+// environment says.
+func (r *Runner) needsHere(t *config.Task, dir string) (string, error) {
 	if why := r.taskStaysHere(t, dir); why != "" {
 		return why, nil
 	}
