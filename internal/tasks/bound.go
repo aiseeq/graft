@@ -1,11 +1,9 @@
 package tasks
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/envs"
 )
 
 // A step on the user's remote_heavy host runs in a copy of the work tree at
@@ -77,8 +76,6 @@ const scriptDepthLimit = 8
 
 var (
 	shellComment = regexp.MustCompile(`(?m)(^|\s)#.*$`)
-	shellSource  = regexp.MustCompile(`(?m)^[ \t]*(?:\.|source)[ \t]+"?([^\s"';&|)]+)"?`)
-	shellCommand = regexp.MustCompile(`(?:^|[;&|()\n]|\b(?:then|do|else|elif)\b)[ \t]*(?:exec[ \t]+)?([^\s;&|()]+)(?:[ \t]+([^\s;&|()]+))?`)
 	shellPath    = regexp.MustCompile("(?:^|[\\s'\"=:(<>,`])(/[^\\s'\"`;&|()<>,]*)")
 	shellHome    = regexp.MustCompile("(?:^|[\\s'\"=:(<>,`])~(?:/|$|[\\s'\"`])|\\$\\{?HOME\\b")
 	// shellGit names the tree's .git, which the host's copy does not have:
@@ -131,7 +128,14 @@ func (r *Runner) boundStep(s config.Step, dir string, args []string) string {
 	case s.ServiceAction != "":
 		return "service steps run on this machine"
 	case s.Shell != "":
-		return r.boundText(stepName(s), s.Shell)
+		if why := r.boundText(stepName(s), s.Shell); why != "" {
+			return why
+		}
+		text, err := envs.ShellArgs(s.Shell, args, nil)
+		if err != nil {
+			return stepName(s) + " refuses its arguments: " + err.Error()
+		}
+		return r.boundShell(stepName(s), text, dir)
 	case len(s.Argv) == 0:
 		return ""
 	}
@@ -312,51 +316,6 @@ func buildsToNull(words []string) bool {
 	return false
 }
 
-// boundScript reads the script file the step runs, by a shell, as make's
-// Makefile or as its program, for what binds it here; a shell's -c text is
-// read with the step's words.
-func (r *Runner) boundScript(name string, argv []string, dir string) string {
-	base := filepath.Base(argv[0])
-	if slices.Contains(shells, base) {
-		for i := 1; i < len(argv); i++ {
-			w := argv[i]
-			flags := (strings.HasPrefix(w, "-") || strings.HasPrefix(w, "+")) && !strings.HasPrefix(w, "--")
-			if flags && strings.Contains(w, "o") {
-				i++ // the option's name: -o pipefail, -euo pipefail
-			}
-			if strings.HasPrefix(w, "-") && flags && strings.Contains(w, "c") {
-				if i+1 < len(argv) {
-					return r.boundText(name, argv[i+1])
-				}
-				return ""
-			}
-			if !flags && !strings.HasPrefix(w, "--") {
-				return r.boundFile(name, w, dir)
-			}
-		}
-		return ""
-	}
-	if scriptInterpreters[base] || strings.HasPrefix(base, "python3.") {
-		file := interpreterScriptArg(base, argv[1:])
-		if file != "" {
-			return r.boundFile(name, file, dir)
-		}
-		return ""
-	}
-	if base == "make" {
-		for _, file := range []string{"GNUmakefile", "makefile", "Makefile"} {
-			if why := r.boundFile(name, file, dir); why != "" {
-				return why
-			}
-		}
-		return ""
-	}
-	if strings.ContainsRune(argv[0], filepath.Separator) {
-		return r.boundFile(name, argv[0], dir)
-	}
-	return ""
-}
-
 // interpreterScriptArg returns the script file passed to a common language
 // interpreter. Inline code and module execution do not name a file to inspect.
 func interpreterScriptArg(interpreter string, args []string) string {
@@ -422,106 +381,12 @@ func rubyOption(arg string) (inline, takesValue bool) {
 	return inline, takesValue
 }
 
-// scriptDirs are the ways a script names its own directory.
-var scriptDirs = []string{`"$(dirname "$0")"`, `$(dirname "$0")`, `$(dirname $0)`, `${0%/*}`,
-	`"$(dirname "${BASH_SOURCE[0]}")"`, `$(dirname "${BASH_SOURCE[0]}")`}
-
-// boundFile is boundText over the text file path names and the files it
-// sources by a path graft can tell, "" when there is no such file (the step
-// fails there as here) or it is a program, not text. A file graft cannot
-// read keeps the step here.
-func (r *Runner) boundFile(name, path, dir string) string {
-	return r.boundFileDepth(name, path, dir, 0, map[string]bool{})
-}
-
-func (r *Runner) boundFileDepth(name, path, dir string, depth int, seen map[string]bool) string {
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(dir, path)
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return name + ": resolving " + path + " for what it needs: " + err.Error()
-	}
-	path = absolute
-	path = filepath.Clean(path)
-	if seen[path] {
-		return ""
-	}
-	seen[path] = true
-	data, err := readHead(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return ""
-	case err != nil:
-		return name + ": reading " + path + " for what it needs: " + err.Error()
-	case bytes.IndexByte(data, 0) >= 0:
-		return ""
-	}
-	text := string(data)
-	if strings.EqualFold(filepath.Ext(path), ".py") {
-		if why := r.boundPythonText(name, text); why != "" {
-			return why + " (in " + r.boundFileLabel(path) + ")"
-		}
-	}
-	if why := r.boundText(name, text); why != "" {
-		return why + " (in " + r.boundFileLabel(path) + ")"
-	}
-	if buildsInFile(text) {
-		return name + " runs go build in a script that may take its program out of the tree (in " + r.boundFileLabel(path) + ")"
-	}
-	if depth >= scriptDepthLimit {
-		return ""
-	}
-	return r.boundFileChildren(name, path, text, dir, depth, seen)
-}
-
 func (r *Runner) boundFileLabel(path string) string {
 	rel, err := filepath.Rel(r.Root, path)
 	if err != nil || strings.HasPrefix(rel, "..") {
 		rel = path
 	}
 	return filepath.ToSlash(rel)
-}
-
-func (r *Runner) boundFileChildren(name, path, text, dir string, depth int, seen map[string]bool) string {
-	// Follow plainly sourced files and scripts the shell starts. Source
-	// paths are relative to the script; launched paths are relative to dir.
-	for _, d := range scriptDirs {
-		text = strings.ReplaceAll(text, d, filepath.Dir(path))
-	}
-	plain := shellComment.ReplaceAllString(text, "$1")
-	for _, m := range shellSource.FindAllStringSubmatch(plain, -1) {
-		if why := r.boundFileDepth(name, m[1], dir, depth+1, seen); why != "" {
-			return why
-		}
-	}
-	for _, m := range shellCommand.FindAllStringSubmatch(plain, -1) {
-		program, arg := strings.Trim(m[1], `"'`), strings.Trim(m[2], `"'`)
-		base := filepath.Base(program)
-		if slices.Contains(shells, base) {
-			if arg == "" || strings.HasPrefix(arg, "-") {
-				continue
-			}
-			if why := r.boundFileDepth(name, arg, dir, depth+1, seen); why != "" {
-				return why
-			}
-			continue
-		}
-		if scriptInterpreters[base] || strings.HasPrefix(base, "python3.") {
-			if script := interpreterScriptArg(base, []string{arg}); script != "" {
-				if why := r.boundFileDepth(name, script, dir, depth+1, seen); why != "" {
-					return why
-				}
-			}
-			continue
-		}
-		if strings.ContainsRune(program, filepath.Separator) {
-			if why := r.boundFileDepth(name, program, dir, depth+1, seen); why != "" {
-				return why
-			}
-		}
-	}
-	return ""
 }
 
 // readHead reads up to scriptReadLimit bytes of the file at path.

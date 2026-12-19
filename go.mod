@@ -21,4 +21,5 @@ require (
 	github.com/jackc/puddle/v2 v2.2.4 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
+	mvdan.cc/sh/v3 v3.15.0 // indirect
 )

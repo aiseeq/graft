@@ -618,7 +618,8 @@ a symlink that is absolute or leads out of it, a file that is neither regular
 nor a directory, `out` or `pc-out` at
 its top, more than 20000 entries or 256 MiB, or a file named as keys, passwords
 and tokens are: `.env`, `*.env`, a private key or a key store, a file other than a
-source or a page with `secret`, `credential`, `token` or `passw` in its name,
+source or a page with `secret`, `credential`, `token` or `passw` in its name, a
+`.py` or `.sh` named just so (`credentials.py`, `secret.sh`),
 `.netrc`, `.npmrc`, a `credentials` directory, a nested `.git`
 (`outsideGoKeeps` has the whole list; a key under another name is sent);
 when the command has `-C`, `-modfile` or a package above
@@ -648,13 +649,25 @@ one always does), `go run`,
 `go install`, `go generate`, `go mod`, `go get`, `go fix` without `-diff`,
 `go test` or `go vet` with an output flag, `gofmt -w`, `goimports -w`,
 `glint check --cpuprofile`, or a `tee` to a file; a non-go step also stays
-when a `worktree.link` path links out of the tree. graft reads the shell
-text of a `sh:` step and of `sh -c` (and `bash`, `dash`, `zsh`, `ksh`), the
-script a shell or a path runs, the Makefile `make` reads, and skips their
-comments; it follows sourced files named plainly or by the script's own
-directory (`. "$(dirname "$0")/lib.sh"`) and plainly launched shell scripts up to eight
-levels, without following cycles. It also reads a script file passed to
-Python, Node, Perl or Ruby.
+when a `worktree.link` path links out of the tree.
+
+graft parses the shell text of a step, the text of `sh -c` (and `bash`, `dash`,
+`zsh`, `ksh`) or `eval`, a here-document of a shell and the lines of a script in
+one way, and reads every script they start: by a shell with any of its options
+(`bash -O extglob --rcfile rc x.sh`), by its path, from `< x.sh`, by `source`,
+under `env`, `timeout`, `nice`, `xargs` and other wrappers, after `cd` or
+`env -C`, with the script's own arguments and the variables the text sets once
+put in. It also reads the Makefile `make` takes and the script file passed to
+Python, Node, Perl or Ruby; in those languages it looks for shell commands by
+their words only. It skips comments, follows scripts up to eight levels and
+does not repeat cycles. A step that starts a script graft cannot read stays
+here and says which: its name or text is in a variable the text does not set
+(`bash "$X"`, `sh -c "$X"`), it comes from a pipe, it follows a `cd` to such a
+directory, the shell has an option graft does not know, the text does not
+parse, or it is more than eight scripts deep. Three forms are let go: a file
+sourced by a variable (`. "$LIB/x.sh"`), a program in a variable (`"$GO" test`)
+unless its name ends as a shell script's does, and a script that does not exist
+yet.
 
 With `remote_heavy.git: false` (the default), graft treats references to
 `git` and `.git` in the text it reads as a reason to run here. A host
@@ -668,7 +681,7 @@ working directory; otherwise it checks the working directory after `-C` and
 `GIT_WORK_TREE`. Graft removes the wrapper's marker from the step output.
 Only records for the current Git detection rule are reused. A step
 that reads the tree's metadata directly, calls Git by absolute path, or
-launches a script in a form the text filter cannot follow may give a
+launches a script in one of the forms let go above may give a
 different result on the host. This includes Go tests that read `.git`.
 
 For a user `remote_heavy` that uses `when: always`, `run_git` may name a
