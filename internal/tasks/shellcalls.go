@@ -24,11 +24,13 @@ import (
 // host would lose what the script writes.
 
 // scriptScan is the reading of one step: name is the step in the reasons, seen
-// are the files read, with their arguments.
+// are the files read, with their arguments, currentDirs the directories the
+// pwd of a variable was taken in: pwdMark and the number stand for them.
 type scriptScan struct {
-	r    *Runner
-	name string
-	seen map[string]bool
+	r           *Runner
+	name        string
+	seen        map[string]bool
+	currentDirs []workDirs
 }
 
 // workDirs are the directories a command may run in: the step's and the ones
@@ -52,10 +54,11 @@ type shellText struct {
 	guess  bool
 }
 
-// shellCd is a cd in the text, in force until the offset end.
+// shellCd is a cd in the text, in force from its offset to the offset end.
 type shellCd struct {
 	dir     string
 	unknown bool
+	start   int
 	end     int
 }
 
@@ -110,7 +113,8 @@ func (s *scriptScan) readText(t shellText) string {
 	if err != nil {
 		return s.unread(t, shortText(t.text), err.Error())
 	}
-	c := &callReader{scriptScan: s, shellText: t, scopes: scopes, assigns: assigns, nested: nested != nil}
+	c := &callReader{scriptScan: s, shellText: t, scopes: scopes, assigns: newShellAssigns(t.text, assigns), nested: nested != nil,
+		shifts: changesParams(t.text)}
 	for i := 0; i < len(calls); i++ {
 		if why := c.call(calls[i]); why != "" {
 			return why
@@ -131,10 +135,11 @@ type callReader struct {
 	*scriptScan
 	shellText
 	scopes  []shellcmd.Scope
-	assigns []shellcmd.Assign
+	assigns shellAssigns
 	nested  bool // a script within the text does not parse
 	cds     []shellCd
 	inShell bool // the last command is a shell
+	shifts  bool // the text changes its own arguments
 }
 
 func (c *callReader) call(call shellcmd.Call) string {
@@ -148,11 +153,11 @@ func (c *callReader) call(call shellcmd.Call) string {
 	case slices.Contains(shells, base):
 		return c.shell(call, base, args)
 	case base == "." || base == "source":
-		return c.source(args, call.Offset)
+		return c.source(call, args)
 	case base == "eval":
 		return c.eval(call, args)
 	case base == "cd" || base == "pushd":
-		c.cd(args, c.scopeEnd(call.Offset))
+		c.cd(args, call.Offset, c.scopeEnd(call.Offset))
 	case base == "env":
 		c.env(call, args)
 	case scriptInterpreters[base] || strings.HasPrefix(base, "python3."):
@@ -182,15 +187,19 @@ func (c *callReader) eval(call shellcmd.Call, args []string) string {
 }
 
 // otherProgram reads a command that is no shell's and no interpreter's: a
-// script by its path, or a program whose arguments may be a command.
+// script by its path, or a program of its own, whose arguments are its.
 func (c *callReader) otherProgram(call shellcmd.Call, program string, args []string) string {
-	if strings.ContainsRune(program, filepath.Separator) {
-		if why := c.start(call, program, kindPath, args); why != "" {
-			return why
-		}
+	if onlyVariable.MatchString(call.Name) && strings.ContainsAny(program, " \t\n") {
+		// The variable holds a command with its arguments.
+		return c.within(call, program+" "+quoteWords(args), c.params)
 	}
-	return c.possible(call, args, false)
+	if strings.ContainsRune(program, filepath.Separator) {
+		return c.start(call, program, kindPath, args)
+	}
+	return ""
 }
+
+var onlyVariable = regexp.MustCompile(`^\$(?:\w+|\{\w+\})$`)
 
 // in names the file a reason comes from.
 func (c *callReader) in(why string) string {
@@ -200,22 +209,81 @@ func (c *callReader) in(why string) string {
 	return why + " (in " + c.r.boundFileLabel(c.file) + ")"
 }
 
-// program is the word that names the program of call, with its directory.
+// program is the word that names the program of call, with its directory: the
+// first word of the command, the whole of it.
 func (c *callReader) program(call shellcmd.Call) string {
-	if call.Offset < 0 || call.Offset >= len(c.text) {
-		// The word holds an expansion.
-		if at := strings.LastIndex(call.Raw, "/"+call.Name); at >= 0 && !strings.HasPrefix(call.Name, "$") {
-			from := strings.LastIndexAny(call.Raw[:at], " \t\n\"'=;&|(") + 1
-			return c.value(call.Raw[from:at]+"/"+call.Name, call.Offset)
+	if call.Offset >= 0 && call.Offset < len(c.text) {
+		rest := c.text[call.Offset:]
+		word := plainWord(rest[:wordEnd(rest)])
+		if filepath.Base(word) == call.Name {
+			return word
 		}
-		return c.value(call.Name, call.Offset)
-	}
-	rest := c.text[call.Offset:]
-	at := strings.Index(rest, call.Name)
-	if at <= 0 || strings.ContainsAny(rest[:at], " \t\n;&|()") {
+		// The command stands in quotes, as that of eval: they end the word.
+		word = rest[:scanTo(rest, wordStops+"\"'`")]
+		if filepath.Base(word) == call.Name {
+			return word
+		}
 		return call.Name
 	}
-	return strings.NewReplacer(`"`, "", "'", "", `\`, "").Replace(rest[:at]) + call.Name
+	// The word holds an expansion. Wrappers and assignments may stand before it.
+	name := unquote.Replace(call.Name)
+	for rest := call.Raw; rest != ""; {
+		word := rest[:wordEnd(rest)]
+		if word == "" {
+			rest = rest[1:]
+			continue
+		}
+		rest = rest[len(word):]
+		found := unquote.Replace(filepath.Base(word)) == name || name == "" && unknownWord(word)
+		if found && !wordAssign.MatchString(word) {
+			return c.value(word, call.Offset)
+		}
+	}
+	return c.value(call.Name, call.Offset)
+}
+
+const wordStops = " \t\r\n;&|<>()"
+
+var (
+	wordAssign = regexp.MustCompile(`^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=`)
+	unquote    = strings.NewReplacer(`"`, "", "'", "", `\`, "")
+)
+
+// wordEnd is where the word at the start of text ends.
+func wordEnd(text string) int { return scanTo(text, wordStops) }
+
+// scanTo is where the first of stops stands in shell text, outside quotes and
+// expansions, len(text) without one.
+func scanTo(text, stops string) int {
+	for i := 0; i < len(text); i++ {
+		switch ch := text[i]; {
+		case strings.IndexByte(stops, ch) >= 0:
+			return i
+		case ch == '\\':
+			i++
+		case ch == '"' || ch == '`':
+			i += 1 + scanTo(text[i+1:], text[i:i+1])
+		case ch == '\'' && stops != `"`:
+			i += 1 + strings.IndexByte(text[i+1:]+"'", '\'')
+		case ch == '$' && i+1 < len(text) && (text[i+1] == '(' || text[i+1] == '{'):
+			i += 2 + scanTo(text[i+2:], closerOf(text[i+1]))
+		case ch == '(' && stops == ")":
+			i += 1 + scanTo(text[i+1:], ")")
+		}
+	}
+	return len(text)
+}
+
+// plainWord is a word of shell text without its quotes.
+func plainWord(word string) string {
+	if !strings.ContainsAny(word, `"'\`) {
+		return word
+	}
+	calls, err := shellcmd.Calls(": " + word)
+	if err != nil || len(calls) != 1 || len(calls[0].Args) != 1 { //nolint:masked-error-in-or-condition // The word is then kept as it is written.
+		return word
+	}
+	return calls[0].Args[0]
 }
 
 // unknownProgram reads a command whose program is in a variable or a
@@ -227,7 +295,7 @@ func (c *callReader) unknownProgram(call shellcmd.Call, program string, args []s
 		if c.inFunction(call.Offset) {
 			return ""
 		}
-		return c.possible(call, c.params, true)
+		return c.command(call)
 	case "SHELL", "BASH":
 		return c.shell(call, "bash", args)
 	}
@@ -237,7 +305,11 @@ func (c *callReader) unknownProgram(call shellcmd.Call, program string, args []s
 	if slices.Contains(call.Via, "eval") {
 		return c.unread(c.shellText, call.Raw, "its text is known only when it runs")
 	}
-	return c.possible(call, args, false)
+	if len(args) > 1 && slices.Contains(shells, filepath.Base(args[0])) {
+		// The variable may hold a wrapper, or nothing.
+		return c.asCommand(call, args, true)
+	}
+	return ""
 }
 
 // shell reads what a shell runs.
@@ -271,7 +343,7 @@ func (c *callReader) shell(call shellcmd.Call, shell string, args []string) stri
 	return c.shellInput(call, run.params)
 }
 
-// shellInput reads the script a shell takes from its standard input.
+// shellInput reads the script a shell or source takes from its standard input.
 func (c *callReader) shellInput(call shellcmd.Call, params []string) string {
 	for _, redir := range slices.Backward(call.Redirs) {
 		if redir.N != "" && redir.N != "0" {
@@ -279,6 +351,9 @@ func (c *callReader) shellInput(call shellcmd.Call, params []string) string {
 		}
 		switch redir.Op {
 		case "<":
+			if standardInput(redir.Target) {
+				continue
+			}
 			return c.start(call, c.value(redir.Target, call.Offset), kindShell, params)
 		case "<<", "<<-":
 			return c.within(call, redir.Body, params)
@@ -326,41 +401,48 @@ var doubleQuoteEnds = regexp.MustCompile(`(?:^|[^\\])"`)
 
 // source reads a file sourced by a path graft can tell; one named by a
 // variable, mostly a library of the machine, is let go.
-func (c *callReader) source(args []string, offset int) string {
+func (c *callReader) source(call shellcmd.Call, args []string) string {
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
-	if len(args) == 0 || unknownWord(args[0]) {
+	switch {
+	case len(args) == 0 || unknownWord(args[0]):
 		return ""
+	case standardInput(args[0]):
+		c.inShell = true
+		return c.shellInput(call, args[1:])
 	}
-	return c.files(args[0], kindShell, args[1:], c.dirsAt(offset))
+	script, dirs := c.place(args[0], c.dirsAt(call.Offset))
+	return c.files(script, kindShell, args[1:], dirs)
+}
+
+// standardInput reports whether path is the standard input of the command that
+// opens it: graft's own is another one.
+func standardInput(path string) bool {
+	return slices.Contains([]string{"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}, path)
 }
 
 // start reads the script file a command names.
 func (c *callReader) start(call shellcmd.Call, script string, kind scriptKind, params []string) string {
-	dirs := c.dirsAt(call.Offset)
 	switch {
 	case script == "":
 		return ""
 	case unknownWord(script):
 		return c.unread(c.shellText, call.Raw, "its name is known only when it runs")
-	case script == "{}" || script == "/dev/stdin" || strings.HasPrefix(script, "/dev/fd/"):
+	case script == "{}":
 		return c.unread(c.shellText, call.Raw, "another command gives it")
-	case dirs.unknown && !filepath.IsAbs(script):
+	case standardInput(script):
+		return c.shellInput(call, params)
+	}
+	script, dirs := c.place(script, c.dirsAt(call.Offset))
+	if dirs.unknown && !filepath.IsAbs(script) {
 		return c.unread(c.shellText, call.Raw, "a cd before it leads where only the run knows")
 	}
 	return c.files(script, kind, params, dirs)
 }
 
 func (c *callReader) files(script string, kind scriptKind, params []string, dirs workDirs) string {
-	paths := []string{script}
-	if !filepath.IsAbs(script) {
-		paths = paths[:0]
-		for _, dir := range dirs.dirs {
-			paths = append(paths, filepath.Join(dir, script))
-		}
-	}
-	for _, path := range paths {
+	for _, path := range dirs.paths(script) {
 		found := []string{path}
 		if _, err := os.Lstat(path); err != nil && strings.ContainsAny(script, "*?[") {
 			matches, err := filepath.Glob(path)
@@ -369,8 +451,15 @@ func (c *callReader) files(script string, kind scriptKind, params []string, dirs
 			}
 			found = matches
 		}
-		for _, file := range found {
-			if why := c.read(file, kind, shellText{dirs: dirs, params: params, depth: c.depth + 1}); why != "" {
+		for _, path := range found {
+			file, unread := scriptFile(path)
+			if unread != "" {
+				return c.unread(c.shellText, script, unread)
+			}
+			if !file {
+				continue
+			}
+			if why := c.read(path, kind, shellText{dirs: dirs, params: params, depth: c.depth + 1}); why != "" {
 				return why
 			}
 		}
@@ -378,10 +467,35 @@ func (c *callReader) files(script string, kind scriptKind, params []string, dirs
 	return ""
 }
 
+// scriptFile reports whether graft may open path to read it: a regular file.
+// A pipe, a device and what /dev and /proc lead to have their data for the
+// command that opens them, and may keep graft waiting for it. A directory and
+// /dev/null hold no script.
+func scriptFile(path string) (file bool, unread string) {
+	path = filepath.Clean(path)
+	if path == os.DevNull {
+		return false, ""
+	}
+	if strings.HasPrefix(path, "/dev/") || strings.HasPrefix(path, "/proc/") {
+		return false, "another command gives it"
+	}
+	info, err := os.Stat(path)
+	switch {
+	case err != nil:
+		return true, "" // opening it says what is wrong
+	case info.IsDir():
+		return false, ""
+	case !info.Mode().IsRegular():
+		return false, "it is no regular file"
+	}
+	return true, ""
+}
+
 // makefile reads the files make takes its rules from.
 func (c *callReader) makefile(call shellcmd.Call, args []string) string {
 	names := []string{"GNUmakefile", "makefile", "Makefile"}
 	dirs := c.dirsAt(call.Offset)
+	var set []string
 	for i := 0; i < len(args); i++ {
 		value := ""
 		if i+1 < len(args) {
@@ -389,43 +503,50 @@ func (c *callReader) makefile(call shellcmd.Call, args []string) string {
 		}
 		switch arg := args[i]; {
 		case arg == "-C" || arg == "--directory":
-			dirs = dirs.cd(value)
+			dirs = c.enter(dirs, value)
 			i++
 		case strings.HasPrefix(arg, "-C") || strings.HasPrefix(arg, "--directory="):
-			dirs = dirs.cd(strings.TrimPrefix(strings.TrimPrefix(arg, "-C"), "--directory="))
+			dirs = c.enter(dirs, strings.TrimPrefix(strings.TrimPrefix(arg, "-C"), "--directory="))
 		case arg == "-f" || arg == "--file" || arg == "--makefile":
 			names = []string{value}
 			i++
+		case makeAssign.MatchString(arg):
+			set = append(set, arg)
 		}
 	}
 	for _, file := range names {
-		if why := c.files(file, kindMake, nil, dirs); why != "" {
+		if standardInput(file) || file == "-" {
+			return c.unread(c.shellText, call.Raw, "it comes from the standard input")
+		}
+		if why := c.files(file, kindMake, set, dirs); why != "" {
 			return why
 		}
 	}
 	return ""
 }
 
-// possible reads the arguments of a program graft does not know as the
-// commands they may be: a shell with its script, and for "$@" a script by its
-// path. shellcmd gives the body of a function the arguments of its calls.
-func (c *callReader) possible(call shellcmd.Call, args []string, paths bool) string {
-	for i, arg := range args {
-		base := filepath.Base(arg)
-		isShell := slices.Contains(shells, base) && i+1 < len(args)
-		isPath := paths && strings.ContainsRune(arg, filepath.Separator) && !unknownWord(arg)
-		if !isShell && !isPath {
-			continue
-		}
-		t := shellText{text: quoteWords(args[i:]), dirs: c.dirsAt(call.Offset), file: c.file, depth: c.depth + 1, guess: !paths || c.guess}
-		if why := c.scriptScan.readText(t); why != "" {
-			return why
-		}
-		if paths {
-			return ""
+// command reads "$@", the words of the caller, as the command they are. After
+// a shift or set -- it may begin at any of them: at a shell with its script or
+// at a script's path.
+func (c *callReader) command(call shellcmd.Call) string {
+	if !c.shifts {
+		return c.asCommand(call, c.params, c.guess)
+	}
+	for i, arg := range c.params {
+		isShell := slices.Contains(shells, filepath.Base(arg)) && i+1 < len(c.params)
+		if isShell || strings.ContainsRune(arg, filepath.Separator) && !unknownWord(arg) {
+			return c.asCommand(call, c.params[i:], c.guess)
 		}
 	}
 	return ""
+}
+
+// asCommand reads words as the command they are.
+func (c *callReader) asCommand(call shellcmd.Call, words []string, guess bool) string {
+	t := c.shellText
+	t.text, t.dirs, t.params, t.guess = quoteWords(words), c.dirsAt(call.Offset), nil, guess
+	t.depth++
+	return c.readText(t)
 }
 
 // builds is why the builds of a Go tree among calls may leave the tree: a
@@ -476,11 +597,11 @@ func (c *callReader) scopeEnd(offset int) int {
 	return end
 }
 
-func (c *callReader) cd(args []string, end int) {
+func (c *callReader) cd(args []string, start, end int) {
 	for len(args) > 0 && slices.Contains([]string{"--", "-P", "-L", "-e", "-n"}, args[0]) {
 		args = args[1:]
 	}
-	cd := shellCd{end: end}
+	cd := shellCd{start: start, end: end}
 	switch {
 	case len(args) == 0 || unknownWord(args[0]) || strings.HasPrefix(args[0], "~"):
 		cd.unknown = true
@@ -502,16 +623,61 @@ func (c *callReader) dirsAt(offset int) workDirs {
 		case cd.unknown:
 			dirs.unknown = true
 		default:
-			dirs = dirs.cd(cd.dir)
+			dirs = c.enter(dirs, cd.dir)
 		}
 	}
 	return dirs
 }
 
-func (w workDirs) cd(dir string) workDirs {
+// enter is dirs after a cd to dir.
+func (c *callReader) enter(dirs workDirs, dir string) workDirs {
 	if unknownWord(dir) {
-		return workDirs{dirs: w.dirs, unknown: true}
+		return workDirs{dirs: dirs.dirs, unknown: true}
 	}
+	to, from := c.place(dir, dirs)
+	moved := from.cd(to)
+	for _, old := range dirs.dirs {
+		if !slices.Contains(moved.dirs, old) {
+			moved.dirs = append(moved.dirs, old)
+		}
+	}
+	return moved
+}
+
+// pwdMark begins a path under the directories the script was in when it put
+// pwd in a variable; a later cd does not change them.
+const pwdMark = "@graft-pwd-"
+
+// markPwd is the name of the directories at offset.
+func (c *callReader) markPwd(offset int) string {
+	before := *c
+	before.cds = slices.DeleteFunc(slices.Clone(c.cds), func(cd shellCd) bool { return cd.start > offset })
+	dirs := before.dirsAt(offset)
+	same := func(d workDirs) bool { return d.unknown == dirs.unknown && slices.Equal(d.dirs, dirs.dirs) }
+	at := slices.IndexFunc(c.currentDirs, same)
+	if at < 0 {
+		at = len(c.currentDirs)
+		c.currentDirs = append(c.currentDirs, dirs)
+	}
+	return pwdMark + strconv.Itoa(at) + "@"
+}
+
+// place is path and the directories it begins at: the ones pwdMark names, or
+// those of the command.
+func (c *callReader) place(path string, dirs workDirs) (string, workDirs) {
+	mark, ok := strings.CutPrefix(path, pwdMark)
+	if !ok {
+		return path, dirs
+	}
+	number, rest, _ := strings.Cut(mark, "@")
+	at, err := strconv.Atoi(number)
+	if err != nil || at >= len(c.currentDirs) { //nolint:masked-error-in-or-condition // A name that only looks like the mark is an ordinary path.
+		return path, dirs
+	}
+	return "." + rest, c.currentDirs[at]
+}
+
+func (w workDirs) cd(dir string) workDirs {
 	moved := workDirs{dirs: slices.Clone(w.dirs), unknown: w.unknown && !filepath.IsAbs(dir)}
 	for _, from := range w.dirs {
 		to := dir
@@ -533,7 +699,7 @@ func (w workDirs) cd(dir string) workDirs {
 // env holds its -C for the command it starts.
 func (c *callReader) env(call shellcmd.Call, args []string) {
 	if dir, ok := envDir(args); ok {
-		c.cd([]string{dir}, call.Offset+len(call.Raw))
+		c.cd([]string{dir}, call.Offset, call.Offset+len(call.Raw))
 	}
 }
 
@@ -568,10 +734,13 @@ func (c *callReader) value(word string, offset int) string {
 	filled := shellVariable.ReplaceAllStringFunc(word, func(ref string) string {
 		name := strings.Trim(ref, "${}")
 		if at, err := strconv.Atoi(name); err == nil {
-			if at > 0 && at <= len(c.params) && !c.inFunction(offset) && !changesParams(c.text) {
+			if at > 0 && at <= len(c.params) && !c.inFunction(offset) && !c.shifts {
 				return strings.Trim(c.params[at-1], `"`)
 			}
 			return ref
+		}
+		if name == "PWD" {
+			return "."
 		}
 		if value, ok := c.variable(name, offset); ok {
 			return value
@@ -590,41 +759,99 @@ func changesParams(text string) bool { return paramsChange.MatchString(text) }
 
 // variable is the value of name when the text assigns it once, before offset.
 func (c *callReader) variable(name string, offset int) (string, bool) {
-	value, count := "", 0
-	for _, a := range c.assigns {
-		if a.Name != name {
-			continue
-		}
-		count++
-		if a.Unknown {
-			only, ok := onlyValue(c.text, name)
-			if !ok {
-				return "", false
-			}
-			a.Value = only
-		}
-		if a.Append || strings.ContainsAny(a.Value, "$`") || a.Tilde != 0 || offset >= 0 && !a.VisibleAt(offset) {
+	all := c.assigns.byName[name]
+	if len(all) != 1 {
+		return "", false
+	}
+	a := all[0]
+	if a.Unknown {
+		only, ok := c.assigns.onlyValue(name)
+		if !ok {
 			return "", false
 		}
-		value = a.Value
+		a.Value = only
 	}
-	return value, count == 1
+	if a.Append || a.Tilde != 0 || offset >= 0 && !a.VisibleAt(offset) {
+		return "", false
+	}
+	value, ok := c.assigns.values[name]
+	if !ok {
+		c.assigns.values[name] = a.Value // a value made of itself ends here
+		value = c.assigned(a)
+		c.assigns.values[name] = value
+	}
+	return value, !strings.ContainsAny(value, "$`")
+}
+
+// assigned is the value of a with the variables set before it put in. One too
+// long for a name or a command is left as it is.
+func (c *callReader) assigned(a shellcmd.Assign) string {
+	value := a.Value
+	if rest, ok := strings.CutPrefix(strings.TrimPrefix(value, `"`), "${PWD}"); ok {
+		value = c.markPwd(a.Offset) + strings.TrimSuffix(rest, `"`)
+	}
+	if strings.Contains(value, "${PWD}") {
+		return value
+	}
+	if filled := c.value(value, a.Offset); len(filled) <= assignedLimit {
+		return filled
+	}
+	return value
+}
+
+const assignedLimit = 1 << 12
+
+// shellAssigns are the assignments of a text by name, with what onlyValue
+// needs: where a name stands other than to be expanded, and the lines that
+// begin with an assignment. One pass over the text serves every name.
+type shellAssigns struct {
+	byName map[string][]shellcmd.Assign
+	values map[string]string // worked out so far
+	named  map[string]int
+	lines  map[string]string
+}
+
+var (
+	shellWord    = regexp.MustCompile(`\w+`)
+	shellSetLine = regexp.MustCompile(`(?m)^(?:export |readonly )?([A-Za-z_]\w*)=.*$`)
+)
+
+func newShellAssigns(text string, assigns []shellcmd.Assign) shellAssigns {
+	all := shellAssigns{byName: map[string][]shellcmd.Assign{}, values: map[string]string{}}
+	unknown := false
+	for _, a := range assigns {
+		all.byName[a.Name] = append(all.byName[a.Name], a)
+		unknown = unknown || a.Unknown
+	}
+	if !unknown {
+		return all
+	}
+	all.named, all.lines = map[string]int{}, map[string]string{}
+	for _, at := range shellWord.FindAllStringIndex(text, -1) {
+		word := text[at[0]:at[1]]
+		if before := text[:at[0]]; all.byName[word] != nil && !strings.HasSuffix(before, "$") && !strings.HasSuffix(before, "${") {
+			all.named[word]++
+		}
+	}
+	for _, line := range shellSetLine.FindAllStringSubmatch(text, -1) {
+		if all.lines[line[1]] == "" {
+			all.lines[line[1]] = line[0]
+		}
+	}
+	return all
 }
 
 // onlyValue is the value of a name the text sets at the start of one line and
 // names nowhere else but to expand it. shellcmd takes every variable of a text
 // that sources a file or starts a shell for unknown, the script's own
 // directory among them; the line by itself has the value.
-func onlyValue(text, name string) (string, bool) {
-	line := regexp.MustCompile(`(?m)^(?:export |readonly )?` + name + `=.*$`).FindString(text)
-	named := 0
-	for _, at := range regexp.MustCompile(`\b`+name+`\b`).FindAllStringIndex(text, -1) {
-		if before := text[:at[0]]; !strings.HasSuffix(before, "$") && !strings.HasSuffix(before, "${") {
-			named++
-		}
+func (s shellAssigns) onlyValue(name string) (string, bool) {
+	line := s.lines[name]
+	if line == "" || s.named[name] != 1 {
+		return "", false
 	}
 	assigns, err := shellcmd.Assigns(line)
-	if err == nil && named == 1 && len(assigns) == 1 && !assigns[0].Unknown {
+	if err == nil && len(assigns) == 1 && !assigns[0].Unknown {
 		return assigns[0].Value, true
 	}
 	return "", false
@@ -776,17 +1003,13 @@ func (s *scriptScan) read(path string, kind scriptKind, t shellText) string {
 		return ""
 	}
 	text := string(data)
-	in := " (in " + s.r.boundFileLabel(path) + ")"
 	if strings.EqualFold(filepath.Ext(path), ".py") {
 		if why := s.r.boundPythonText(s.name, text); why != "" {
-			return why + in
+			return why + " (in " + s.r.boundFileLabel(path) + ")"
 		}
 	}
-	if why := s.r.boundText(s.name, text); why != "" {
-		return why + in
-	}
-	if buildsInFile(text) {
-		return s.name + " runs go build in a script that may take its program out of the tree" + in
+	if why := s.fileText(path, text); why != "" {
+		return why
 	}
 	t.file = path
 	if kind == kindPath {
@@ -800,6 +1023,18 @@ func (s *scriptScan) read(path string, kind scriptKind, t shellText) string {
 	}
 	t.text = s.knownPaths(text, path)
 	return s.readText(t)
+}
+
+// fileText is why the words of a file alone keep the step here.
+func (s *scriptScan) fileText(path, text string) string {
+	in := " (in " + s.r.boundFileLabel(path) + ")"
+	if why := s.r.boundText(s.name, text); why != "" {
+		return why + in
+	}
+	if buildsInFile(text) {
+		return s.name + " runs go build in a script that may take its program out of the tree" + in
+	}
+	return ""
 }
 
 // shebangKind is what runs a script started by its path: a shell when it
@@ -819,53 +1054,38 @@ func shebangKind(text string) scriptKind {
 func (s *scriptScan) words(text string, t shellText) string {
 	t.guess = true
 	for part := range strings.FieldsFuncSeq(shellComment.ReplaceAllString(text, "$1"), func(r rune) bool { return strings.ContainsRune(";&|()\n", r) }) {
-		words := strings.FieldsFunc(part, func(r rune) bool { return strings.ContainsRune(" \t\r\"'`,[]", r) })
-		if !slices.ContainsFunc(words, func(word string) bool {
-			return slices.Contains(shells, filepath.Base(word)) || strings.ContainsRune(word, filepath.Separator)
-		}) {
-			continue
-		}
-		t.text = quoteWords(words)
-		if why := s.readText(t); why != "" {
-			return why
+		for i, command := range otherCommands(part) {
+			words := strings.FieldsFunc(command, func(r rune) bool { return strings.ContainsRune(" \t\r\"'`,[]", r) })
+			if !slices.ContainsFunc(words, func(word string) bool {
+				return slices.Contains(shells, filepath.Base(word)) || i == 0 && strings.ContainsRune(word, filepath.Separator)
+			}) {
+				continue
+			}
+			t.text = quoteWords(words)
+			if why := s.readText(t); why != "" {
+				return why
+			}
 		}
 	}
 	return ""
 }
 
 var (
-	makeContinued = regexp.MustCompile(`\\\r?\n\t?`)
-	makeVariable  = regexp.MustCompile(`\$[({]([A-Za-z_]\w*)[)}]`)
-	makeFunction  = regexp.MustCompile(`\$\([^()]*\)`)
+	// otherString is a string literal of several words.
+	otherString = regexp.MustCompile(`"[^"\s]+\s[^"]*"|'[^'\s]+\s[^']*'`)
+	// otherList is where a list or the arguments of a call without brackets
+	// begin with a shell: cmd = ["bash", system "bash",
+	otherList = regexp.MustCompile(`(?:[\[=:>{]\s*|^[\w.$@\s]*\s)(["'](?:[^"'\s]*/)?(?:bash|dash|zsh|ksh|sh)["'])`)
 )
 
-// recipes reads the recipe lines of a Makefile. A line whose make functions
-// leave no shell text is read by its words.
-func (s *scriptScan) recipes(text string, t shellText) string {
-	for line := range strings.Lines(makeContinued.ReplaceAllString(text, " ")) {
-		recipe, ok := strings.CutPrefix(line, "\t")
-		if !ok {
-			continue
-		}
-		recipe = strings.TrimLeft(strings.TrimSpace(recipe), "@+-")
-		// $$ is the shell's $, $(X) make's own variable.
-		recipe = strings.ReplaceAll(recipe, "$$", "\x00")
-		recipe = makeVariable.ReplaceAllString(recipe, "$${$1}")
-		for makeFunction.MatchString(recipe) {
-			recipe = makeFunction.ReplaceAllString(recipe, "$${MAKE_FUNCTION}")
-		}
-		t.text = s.knownPaths(strings.ReplaceAll(recipe, "\x00", "$"), "")
-		if _, err := shellcmd.Scopes(t.text); err != nil { //nolint:silent-error-handling // The words of a line the parser refuses are read instead.
-			if why := s.words(t.text, t); why != "" {
-				return why
-			}
-			continue
-		}
-		if why := s.readText(t); why != "" {
-			return why
-		}
+// otherCommands are the parts of a text of another language that may be one
+// command: the text itself, its string literals and its lists.
+func otherCommands(text string) []string {
+	commands := append([]string{text}, otherString.FindAllString(text, -1)...)
+	for _, at := range otherList.FindAllStringSubmatchIndex(text, -1) {
+		commands = append(commands, text[at[2]:])
 	}
-	return ""
+	return commands
 }
 
 const (
@@ -890,13 +1110,13 @@ func (s *scriptScan) knownPaths(text, path string) string {
 		text = selfDir.ReplaceAllLiteralString(text, filepath.Dir(path))
 	}
 	text = treeRoot.ReplaceAllLiteralString(text, s.r.Root)
+	text = currentDir.ReplaceAllLiteralString(text, "${PWD}")
 	text = dirOfPath.ReplaceAllStringFunc(text, func(m string) string { return filepath.Dir(dirOfPath.FindStringSubmatch(m)[1]) })
-	text = cdAndPwd.ReplaceAllStringFunc(text, func(m string) string {
+	return cdAndPwd.ReplaceAllStringFunc(text, func(m string) string {
 		dir := cdAndPwd.FindStringSubmatch(m)[1]
 		if !filepath.IsAbs(dir) {
 			return m
 		}
 		return filepath.Clean(dir)
 	})
-	return currentDir.ReplaceAllLiteralString(text, ".")
 }

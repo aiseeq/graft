@@ -11,8 +11,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
+	"github.com/aiseeq/akit/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/envs"
 )
@@ -344,41 +346,55 @@ func interpreterScriptArg(interpreter string, args []string) string {
 	return ""
 }
 
+// interpreterOptions are the options of an interpreter that say where its
+// program is. One-letter options may stand together, as in perl -lane.
+type interpreterOptions struct {
+	code  string // the rest of the argument, or the next one, is the program
+	takes string // the rest of the argument, or the next one, is a value
+	rest  string // the rest of the argument is a value
+	// longCode and longTakes are the same for --options.
+	longCode, longTakes []string
+}
+
+var (
+	pythonOptions = interpreterOptions{code: "cm", takes: "WX", longTakes: []string{"check-hash-based-pycs"}}
+	perlOptions   = interpreterOptions{code: "eE", takes: "I", rest: "CDFMVdimx"}
+	rubyOptions   = interpreterOptions{code: "e", takes: "CEIr", rest: "FKix",
+		longTakes: []string{"encoding", "external-encoding", "internal-encoding", "enable", "disable"}}
+	nodeOptions = interpreterOptions{code: "ep", takes: "Cr", longCode: []string{"eval", "print"},
+		longTakes: []string{"require", "import", "loader", "experimental-loader", "conditions", "input-type", "env-file", "title"}}
+)
+
 func interpreterOption(interpreter, arg string) (inline, takesValue bool) {
-	switch {
-	case interpreter == "python" || strings.HasPrefix(interpreter, "python"):
-		return pythonOption(arg)
-	case interpreter == "node":
-		return nodeOption(arg)
-	case interpreter == "perl":
-		return perlOption(arg)
-	case interpreter == "ruby":
-		return rubyOption(arg)
-	default:
-		return arg == "--eval" || arg == "--print", false
+	switch interpreter {
+	case "node":
+		return nodeOptions.read(arg)
+	case "perl":
+		return perlOptions.read(arg)
+	case "ruby":
+		return rubyOptions.read(arg)
 	}
+	return pythonOptions.read(arg)
 }
 
-func pythonOption(arg string) (inline, takesValue bool) {
-	return arg == "-c" || strings.HasPrefix(arg, "-c") || arg == "-m", arg == "-W" || arg == "-X"
-}
-
-func nodeOption(arg string) (inline, takesValue bool) {
-	inline = arg == "-e" || arg == "--eval" || arg == "-p" || arg == "--print"
-	takesValue = arg == "-r" || arg == "--require" || arg == "--import" || arg == "--loader" || arg == "--conditions"
-	return inline, takesValue
-}
-
-func perlOption(arg string) (inline, takesValue bool) {
-	inline = arg == "-e" || arg == "-E" || strings.HasPrefix(arg, "-e") || strings.HasPrefix(arg, "-E")
-	takesValue = arg == "-I" || arg == "-M" || arg == "-m" || arg == "-C" || arg == "-0" || arg == "-F"
-	return inline, takesValue
-}
-
-func rubyOption(arg string) (inline, takesValue bool) {
-	inline = arg == "-e" || strings.HasPrefix(arg, "-e")
-	takesValue = arg == "-I" || arg == "-r" || arg == "-C" || arg == "-E" || arg == "-F" || arg == "-W"
-	return inline, takesValue
+// read reports whether the program is in the arguments themselves, and whether
+// the next argument is the value of arg.
+func (o interpreterOptions) read(arg string) (inline, takesValue bool) {
+	if long, ok := strings.CutPrefix(arg, "--"); ok {
+		name, _, given := strings.Cut(long, "=")
+		return slices.Contains(o.longCode, name), !given && slices.Contains(o.longTakes, name)
+	}
+	for i, letter := range arg[1:] {
+		switch {
+		case strings.ContainsRune(o.code, letter):
+			return true, false
+		case strings.ContainsRune(o.takes, letter):
+			return false, i+2 == len(arg)
+		case strings.ContainsRune(o.rest, letter):
+			return false, false
+		}
+	}
+	return false, false
 }
 
 func (r *Runner) boundFileLabel(path string) string {
@@ -433,8 +449,9 @@ func (r *Runner) boundTextReferences(name, text string) string {
 	if !r.hostHasGit() && (r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0) && shellGit.MatchString(text) {
 		return name + " names .git, which the host's copy of the tree does not have"
 	}
-	for _, m := range shellWrite.FindAllStringSubmatch(text, -1) {
-		if target := strings.Trim(m[1], `'"`); writesFile(target) {
+	printed := printedWords(text)
+	for _, m := range shellWrite.FindAllStringSubmatchIndex(text, -1) {
+		if target := strings.Trim(text[m[2]:m[3]], `'"`); writesFile(target) && !printed(m[0]) {
 			return name + " writes " + target + " where it runs, and the host's files are not brought back"
 		}
 	}
@@ -447,6 +464,37 @@ func (r *Runner) boundTextReferences(name, text string) string {
 		}
 	}
 	return ""
+}
+
+// printedWords tells whether what stands at an offset of shell text is in a
+// word echo or printf prints: a > there redirects nothing, as in echo "usage:
+// x <name>". It parses the text when first asked.
+func printedWords(text string) func(at int) bool {
+	words := sync.OnceValue(func() (words [][2]int) {
+		calls, err := shellcmd.Calls(text)
+		if err != nil { //nolint:silent-error-handling // Text that does not parse has no words to leave out.
+			return nil
+		}
+		for i := range calls {
+			at := calls[i].Offset
+			if name := calls[i].Name; at < 0 || name != "echo" && name != "printf" {
+				continue
+			}
+			for at < len(text) {
+				end := at + wordEnd(text[at:])
+				if word := text[at:end]; word == "" && text[at] != ' ' && text[at] != '\t' {
+					break
+				} else if !strings.Contains(word, "$(") && !strings.Contains(word, "`") {
+					words = append(words, [2]int{at, end})
+				}
+				at = max(end, at+1)
+			}
+		}
+		return words
+	})
+	return func(at int) bool {
+		return slices.ContainsFunc(words(), func(word [2]int) bool { return word[0] <= at && at < word[1] })
+	}
 }
 
 func (r *Runner) boundPythonText(name, text string) string {

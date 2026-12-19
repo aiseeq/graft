@@ -657,17 +657,28 @@ one way, and reads every script they start: by a shell with any of its options
 (`bash -O extglob --rcfile rc x.sh`), by its path, from `< x.sh`, by `source`,
 under `env`, `timeout`, `nice`, `xargs` and other wrappers, after `cd` or
 `env -C`, with the script's own arguments and the variables the text sets once
-put in. It also reads the Makefile `make` takes and the script file passed to
-Python, Node, Perl or Ruby; in those languages it looks for shell commands by
-their words only. It skips comments, follows scripts up to eight levels and
-does not repeat cycles. A step that starts a script graft cannot read stays
-here and says which: its name or text is in a variable the text does not set
-(`bash "$X"`, `sh -c "$X"`), it comes from a pipe, it follows a `cd` to such a
-directory, the shell has an option graft does not know, the text does not
-parse, or it is more than eight scripts deep. Three forms are let go: a file
-sourced by a variable (`. "$LIB/x.sh"`), a program in a variable (`"$GO" test`)
-unless its name ends as a shell script's does, and a script that does not exist
-yet.
+put in. The arguments of any other program are no command: `grep -n bash x.sh`
+starts nothing. It skips comments, follows scripts up to eight levels and does
+not repeat cycles.
+
+For `make` graft reads `GNUmakefile`, `makefile` and `Makefile` or the file of
+`-f FILE` (not of `--file=FILE` or `-fFILE`) and the files these include by a
+plain name: the recipes after a tab or after the `;` of a rule, without the `@`,
+`-` and `+` before them, and `$(shell ...)`, with variables, `define` blocks,
+`$(call ...)` and `$(if ...)` put in; of a variable with several values it reads
+each. For Python, Node, Perl and Ruby it reads the script file, not the code of
+`-c` or `-e`, and looks in it for shell commands by their words only.
+
+A step that starts a shell script graft cannot read stays here and says which:
+its name or text is in a variable the text does not set (`bash "$X"`,
+`sh -c "$X"`), it comes from a pipe, a device or another command's descriptor,
+which graft never opens, it follows a `cd` to a directory only the run knows,
+the shell has an option graft does not know, the text does not parse, or it is
+more than eight scripts deep. Let go unread are a file sourced by a name or in a
+directory only the run knows (`. "$LIB/x.sh"`), a program in a variable
+(`"$GO" test`) unless its name ends as a shell script's does, what a Makefile
+includes by a variable, the code of `-c` and `-e`, what the words of another
+language do not show, and a script that does not exist yet.
 
 With `remote_heavy.git: false` (the default), graft treats references to
 `git` and `.git` in the text it reads as a reason to run here. A host
