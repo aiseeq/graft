@@ -792,7 +792,9 @@ func (r *Runner) loadHostWroteMemory() {
 				}
 				r.hostGitMemory[key] = why
 				project, _, _ := strings.Cut(key, "\x00")
-				if rec.Task == ExecTask && isDirectGoTest(strings.Fields(rec.Step)) &&
+				// A repeat that did not start on the host says nothing of the
+				// other go tests: they may still go without the metadata.
+				if rec.Host != "" && rec.Task == ExecTask && isDirectGoTest(strings.Fields(rec.Step)) &&
 					(project == r.hostWroteMemoryProject() || project == r.project()) {
 					r.hostGitGoTest = true
 				}
