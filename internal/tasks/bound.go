@@ -201,7 +201,7 @@ func boundGo(name string, argv []string) string {
 	switch {
 	case (sub == "test" || sub == "vet") && !goCheckNoOutput(argv, nil):
 		return name + " writes an output file where it runs"
-	case slices.Contains(hostGoCommands, sub), goFixDiffNoOutput(argv):
+	case slices.Contains(hostGoCommands, sub), sub == "fix" && printsFixDiff(args):
 		return ""
 	case sub == "build" && buildsToNull(args):
 		return ""
@@ -223,6 +223,13 @@ func goSubcommandIndex(argv []string) int {
 		return i
 	}
 	return -1
+}
+
+// printsFixDiff reports whether go fix only prints its diff: -diff is its one
+// flag. The words of a script go on past the packages, with a redirection
+// say; go reads no flag there.
+func printsFixDiff(args []string) bool {
+	return len(args) > 0 && args[0] == "-diff" && (len(args) == 1 || !strings.HasPrefix(args[1], "-") && !strings.ContainsAny(args[1], "$`"))
 }
 
 func buildsToNull(words []string) bool {
