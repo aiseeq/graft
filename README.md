@@ -1628,7 +1628,10 @@ The gate checks generated Markdown files when the first body line begins
 the home directory, the form lex writes so public repositories carry no home
 path) and runs
 `lex check --codex <codex> --outputs-under <repository root>` once per codex,
-even when the project has all Go checks disabled. Files without such headers
+even when the project has all Go checks disabled. The step runs after the
+built-in `go vet` and `go fix`, next to `staticcheck` and `gofmt`: like them it
+runs only on this machine, and a split gate admits a row of local steps once.
+Files without such headers
 add no gate step. If lex reports an output edited by hand, follow its `lex
 absorb` suggestion and commit the result. In a linked git worktree, graft sets
 `--outputs-under` to the main checkout and adds `--tree` for the current tree,
