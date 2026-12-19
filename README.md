@@ -994,9 +994,9 @@ changed lines are still the same. Otherwise graft prints `graft: gate: <step>:
 staticcheck of <host> not used: <why>, running here`, runs the step here,
 admitted, and keeps the reason in `here` of its stats record. The gate's own
 process and shell steps (`gate:` of `.graft.yaml`) run here as under `when:
-busy` to check the local tree. The built-in gofmt and lex checks,
-install and service steps and bound steps run here admitted, as
-below. A gate's step that wrote files on the host runs again here at once
+busy` to check the local tree. The built-in gofmt and lex checks run here
+as below, light ones without an admission; install and service steps and
+bound steps run here admitted, as below. A gate's step that wrote files on the host runs again here at once
 (of `go vet` and `go fix -diff` sent as one command, as said above),
 and the gate's later steps still go; a step the host refused (`broken_exit`)
 runs here, and so does every later step of the gate.
@@ -1015,8 +1015,18 @@ host. Install, service and nested task steps stay here, but an install or
 service in a task does not hold its eligible Go checks here. A multi-step
 task's shell steps therefore remain together here, while a single shell step
 may run on the host. A one-step glint still needs its recorded host copy to
-match. Built-in `go vet` and `go fix -diff` can still go to the host. The gofmt check,
-installs, services and steps of tasks without `remote: true` run here
+match. Built-in `go vet` and `go fix -diff` can still go to the host. The
+built-in gofmt and lex checks run here; while what they read is small they
+are light and take no admission: gofmt over at most 20 MiB of the Go files
+it checks, none of them over 1 MiB (some 5 s of one thread, up to 15 s when
+it is all data literals), lex over at most 2 codices (0.2 to 2.2 s each). Each is sized again as it starts; `here` of its stats record
+says `gofmt is a light local gate check: <size> MiB of Go, …` or `lex is a
+light local gate check: <n> codex(es), …`. Over the bound, or when it cannot
+be sized, the check waits for this machine as below and its `here` is
+`gofmt is a local gate check` or `lex is a local gate check`. A gate whose
+steps here are only light checks says `the rest is built-in gofmt or lex
+within the bounds of a light check, not waiting for the machine`. Heavier
+checks, installs, services and steps of tasks without `remote: true` run here
 admitted: the first of a run of such steps in a row waits for this machine,
 the rest of the run, in the same task or the next, share its admission, so a
 busy machine does not queue each cheap step again. The gate gives that
