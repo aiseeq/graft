@@ -163,6 +163,12 @@ func addTo(h hash.Hash, parts ...string) {
 	}
 }
 
+// taskCacheFormat stands in the key for how graft runs a task. Raise its number
+// with a change after which a pass kept by an older graft may be wrong: a step
+// run another way, a failure seen that was taken for a pass. The version of
+// graft itself would rerun every check of every project at each release.
+const taskCacheFormat = "graft task cache 2"
+
 // cacheKeyOn hashes the selected tree, task graph and declared inputs.
 // The gate's base and message belong to the gate, outside a check's key.
 func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tree *gitx.Content, stack string) (string, map[string]string, error) {
@@ -170,9 +176,6 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 	addDefinition := func(p ...string) { addTo(hashes["definition"], p...) }
 	addInputs := func(p ...string) { addTo(hashes["inputs"], p...) }
 	checking := r.Config.CheckingTask(name)
-	if !checking && r.GateBase != "" {
-		addInputs("gate base", r.GateBase)
-	}
 	if checking {
 		addTo(hashes["graft"], "graft check cache 1", runtime.GOOS, runtime.GOARCH, name)
 		v, err := json.Marshal(r.Config.Verify)
@@ -181,7 +184,7 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 		}
 		addDefinition("verify", string(v))
 	} else {
-		addTo(hashes["graft"], "graft task cache 1", r.GraftVersion, runtime.GOOS, runtime.GOARCH, name)
+		addTo(hashes["graft"], taskCacheFormat, runtime.GOOS, runtime.GOARCH, name)
 	}
 	if stack != "" {
 		addInputs("stack", stack)
@@ -191,12 +194,15 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 	if err := r.treeKey(tree, name, func(p ...string) { addTo(hashes["tree"], p...) }); err != nil {
 		return "", nil, err
 	}
-	readsMessage := false
+	var reads gateReads
 	seen := map[string]bool{}
-	if err := r.keyDefinitions(addDefinition, addInputs, name, seen, &readsMessage); err != nil {
+	if err := r.keyDefinitions(addDefinition, addInputs, name, seen, &reads); err != nil {
 		return "", nil, err
 	}
-	if path, ok := r.Extra[MessageFileEnv]; ok && readsMessage && !checking {
+	if reads.base && r.GateBase != "" && !checking {
+		addInputs("gate base", r.GateBase)
+	}
+	if path, ok := r.Extra[MessageFileEnv]; ok && reads.message && !checking {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return "", nil, fmt.Errorf("the commit message for the cache key: %w", err)
@@ -236,10 +242,10 @@ func (r *Runner) GateInputs(ctx context.Context, add func(...string)) error {
 		if step.Task == "" {
 			continue
 		}
-		readsMessage := false
+		var reads gateReads
 		if err := r.keyDefinitions(func(parts ...string) {
 			add(append([]string{"definition"}, parts...)...)
-		}, add, step.Task, seen, &readsMessage); err != nil {
+		}, add, step.Task, seen, &reads); err != nil {
 			return err
 		}
 	}
@@ -253,9 +259,9 @@ func (r *Runner) GateInputs(ctx context.Context, add func(...string)) error {
 }
 
 // keyDefinitions adds the task, its deps and inner tasks. Definitions and
-// configuration values go to their own key parts. readsMessage is set when
-// one names the commit message file: only then does the message count.
-func (r *Runner) keyDefinitions(addDefinition, addInputs func(...string), name string, seen map[string]bool, readsMessage *bool) error {
+// configuration values go to their own key parts. reads tells which values of
+// the gate one of them names: only those count in the key.
+func (r *Runner) keyDefinitions(addDefinition, addInputs func(...string), name string, seen map[string]bool, reads *gateReads) error {
 	if seen[name] {
 		return nil
 	}
@@ -266,9 +272,7 @@ func (r *Runner) keyDefinitions(addDefinition, addInputs func(...string), name s
 		return fmt.Errorf("task %s for the cache key: %w", name, err)
 	}
 	addDefinition("task", name, string(def))
-	if namesMessage(def) {
-		*readsMessage = true
-	}
+	reads.note(def)
 	for _, k := range slices.Sorted(maps.Keys(t.Env)) {
 		v, err := dotenv.Expand(t.Env[k], r.lookup)
 		if err != nil {
@@ -289,13 +293,13 @@ func (r *Runner) keyDefinitions(addDefinition, addInputs func(...string), name s
 		addDefinition("test_db", string(db))
 	}
 	for _, d := range t.Deps {
-		if err := r.keyDefinitions(addDefinition, addInputs, d, seen, readsMessage); err != nil {
+		if err := r.keyDefinitions(addDefinition, addInputs, d, seen, reads); err != nil {
 			return err
 		}
 	}
 	for _, s := range t.Run {
 		if s.Task != "" {
-			if err := r.keyDefinitions(addDefinition, addInputs, s.Task, seen, readsMessage); err != nil {
+			if err := r.keyDefinitions(addDefinition, addInputs, s.Task, seen, reads); err != nil {
 				return err
 			}
 		}
@@ -365,6 +369,15 @@ func (r *Runner) inputPath(f string) (string, error) {
 		return f, nil
 	}
 	return filepath.Join(r.Root, filepath.FromSlash(f)), nil
+}
+
+// gateReads says which values of the gate the JSON definitions of a task, its
+// deps and inner tasks name: a step may read them.
+type gateReads struct{ message, base bool }
+
+func (g *gateReads) note(def []byte) {
+	g.message = g.message || namesMessage(def)
+	g.base = g.base || strings.Contains(string(def), GateBaseEnv)
 }
 
 // namesMessage says whether a task's JSON definition names the commit

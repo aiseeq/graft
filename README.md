@@ -2140,10 +2140,13 @@ dotenv_sets:                   # key lists several tasks and services share
   masked (a bump alone keeps the key, a change beside the version does not;
   a sync file whose version key is missing runs the task without the cache);
   the definition of the task, its deps and inner tasks; the values their
-  `env` and `.env` keys take; the arguments; this graft's version and
+  `env` and `.env` keys take; the arguments; the
   platform; and, in the gate, the commit message when one of them names
-  `GRAFT_COMMIT_MESSAGE_FILE`. `GRAFT_VERSION` is left out: it changes with
-  every commit. What else the result depends on goes in a map:
+  `GRAFT_COMMIT_MESSAGE_FILE` and the change base when one names
+  `GRAFT_GATE_BASE`: a script that reads the base must be told of in
+  `cache.env`, or a pass against another base skips it. A new graft keeps the
+  passes, unless it changes how a task runs. `GRAFT_VERSION` is left out: it
+  changes with every commit. What else the result depends on goes in a map:
 
   ```yaml
   lint:

@@ -193,7 +193,8 @@ type Runner struct {
 	// Top names, in the stats, the command the tasks run under (commit,
 	// gate, deploy); empty names the outermost task instead.
 	Top string
-	// GraftVersion is this graft's version, part of ordinary task cache keys.
+	// GraftVersion is this graft's version, part of the key of a whole gate's
+	// pass; a task's key has taskCacheFormat instead.
 	GraftVersion string
 	// NoCache bypasses hits. Real checks still record their results.
 	NoCache bool

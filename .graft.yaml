@@ -78,6 +78,7 @@ tasks:
     run: [gofmt -w .]
   fmt-check:
     desc: fail on unformatted code
+    cache: {commands: [[go, version]]}
     run:
       - sh: 'out=$(gofmt -l .); test -z "$out" || { echo "not formatted, run graft fmt:"; echo "$out"; exit 1; }'
   vet:
@@ -117,6 +118,8 @@ tasks:
     remote: true
     heavy: true
     tests: go
+    # The same tree passes once for the branch, its merge and the install.
+    cache: {commands: [[go, version], [git, --version], [staticcheck, -version]]}
     run:
       - [go, test, -json, -p, '{threads}', -short, -timeout, '0', -skip, '${GATE_SCENARIOS}', ./...]
   test-scenarios:
@@ -145,6 +148,7 @@ tasks:
     # A busy gate sends glint check to the remote_heavy host when the glint
     # here is the copy install recorded there (hosts.json).
     remote: true
+    cache: {commands: [[glint, --version]]}
     run: [glint check ./...]
   all:
     desc: everything, before install
