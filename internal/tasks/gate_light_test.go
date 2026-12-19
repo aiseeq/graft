@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,11 +15,14 @@ import (
 )
 
 func TestGoFmtLightReasonBound(t *testing.T) {
-	if why := goFmtLightReason(lightGoFmtBytes); !strings.HasPrefix(why, "gofmt is a light local gate check: 20.0 MiB of Go") {
+	if why := goFmtLightReason(lightGoFmtBytes, lightGoFmtFileBytes); !strings.HasPrefix(why, "gofmt is a light local gate check: 20.0 MiB of Go") {
 		t.Errorf("gofmt over exactly the bound = %q, want light with its size", why)
 	}
-	if why := goFmtLightReason(lightGoFmtBytes + 1); why != "" {
+	if why := goFmtLightReason(lightGoFmtBytes+1, 1); why != "" {
 		t.Errorf("gofmt over the bound and a byte = %q, want it to wait", why)
+	}
+	if why := goFmtLightReason(lightGoFmtFileBytes+1, lightGoFmtFileBytes+1); why != "" {
+		t.Errorf("gofmt with a file over its bound = %q, want it to wait", why)
 	}
 }
 
@@ -51,8 +55,9 @@ func TestGoFmtLightSizesTheFilesGofmtReads(t *testing.T) {
 		}
 	}
 	write("go.mod", 64)
-	write("a.go", lightGoFmtBytes/2)
-	write("b.go", lightGoFmtBytes/2)
+	for i := range lightGoFmtBytes / lightGoFmtFileBytes {
+		write(fmt.Sprintf("a%d.go", i), lightGoFmtFileBytes)
+	}
 	write("generated/big.go", 2*lightGoFmtBytes)
 	write("notes.txt", 2*lightGoFmtBytes)
 	cmd := exec.Command("git", "init", "-q")
@@ -63,11 +68,43 @@ func TestGoFmtLightSizesTheFilesGofmtReads(t *testing.T) {
 	r := &Runner{Root: root, Config: &config.Config{GoVet: config.GoVet{Exclude: []string{"generated"}}}, Stdout: &bytes.Buffer{}}
 	why, err := r.goFmtLight(context.Background(), []string{"."})
 	if err != nil || !strings.HasPrefix(why, "gofmt is a light local gate check: 20.0 MiB") {
-		t.Fatalf("gofmt over two halves of the bound = %q, %v; want light, the excluded and other files not counted", why, err)
+		t.Fatalf("gofmt over files that make up the bound = %q, %v; want light, the excluded and other files not counted", why, err)
 	}
 	write("c.go", 1)
 	if why, err := r.goFmtLight(context.Background(), []string{"."}); err != nil || why != "" {
 		t.Errorf("gofmt over the bound and a file more = %q, %v; want it to wait", why, err)
+	}
+}
+
+// TestGoFmtLightFilesGoneFromTheTree: a tracked file deleted from the tree
+// counts nothing, as gofmt skips it; one that cannot be sized is an error,
+// not a light check.
+func TestGoFmtLightFilesGoneFromTheTree(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "go.mod"), "module a\n")
+	writeTestFile(t, filepath.Join(root, "gone.go"), "package a\n")
+	writeTestFile(t, filepath.Join(root, "d/x.go"), "package d\n")
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.Remove(filepath.Join(root, "gone.go")); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Root: root, Config: &config.Config{}, Stdout: &bytes.Buffer{}}
+	if why, err := r.goFmtLight(context.Background(), []string{"."}); err != nil || why == "" {
+		t.Fatalf("gofmt with a deleted file = %q, %v; want light", why, err)
+	}
+	// d/x.go stays tracked under what is now a file.
+	if err := os.RemoveAll(filepath.Join(root, "d")); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(root, "d"), "")
+	if why, err := r.goFmtLight(context.Background(), []string{"."}); err == nil || why != "" || !strings.Contains(err.Error(), "sizing Go file d/x.go") {
+		t.Errorf("gofmt with a file that cannot be sized = %q, %v; want the error", why, err)
 	}
 }
 

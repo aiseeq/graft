@@ -100,6 +100,21 @@ func TestBusySplitGateUnformattedFileFailsWithoutWaiting(t *testing.T) {
 	}
 }
 
+// TestBusySplitGateWaitsForALargeGoFile: one Go file over the bound of a
+// light gofmt, here in a nested module, makes gofmt wait, as before.
+func TestBusySplitGateWaitsForALargeGoFile(t *testing.T) {
+	f, state := userRemoteRepo(t, "")
+	f.write("sub/go.mod", "module example.com/sub\n\ngo 1.26\n")
+	f.write("sub/big.go", "package sub\n\n// "+strings.Repeat("x", 1<<20)+"\n")
+	out, code, waited := gateOnLoadedMachine(t, f, state)
+	if code != 0 || !waited {
+		t.Fatalf("exit %d, waited for this machine %v, want 0 after a wait:\n%s", code, waited, out)
+	}
+	if here, _ := stepHere(t, state, "gofmt -l"); here != "gofmt is a local gate check" {
+		t.Errorf("gofmt here = %q, want the local check", here)
+	}
+}
+
 // lexGateRepo is userRemoteRepo with Markdown outputs of the given number of
 // codices and a lex in PATH that exits with exit.
 func lexGateRepo(t *testing.T, codices int, exit string) (*fixture, string) {

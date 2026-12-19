@@ -21,20 +21,26 @@ import (
 const (
 	// lightGoFmtBytes bounds the Go source a light gofmt reads: gofmt takes
 	// some 0.25 CPU seconds a MB (7.3 MB in 1.7 s, 18.2 MB in 4.2 s by
-	// median), so 20 MiB is about 5 s of one thread.
+	// median), so 20 MiB is about 5 s of one thread, and up to some 15 s
+	// when it is all data literals.
 	lightGoFmtBytes = 20 << 20
+	// lightGoFmtFileBytes bounds one file of it: gofmt holds some 50 bytes a
+	// byte of a file of data literals, 931 MiB for one of 20 MiB and 113 MiB
+	// for the same in 20 files.
+	lightGoFmtFileBytes = 1 << 20
 	// lightLexCodices bounds the codices a light lex checks: one took 0.2 to
 	// 2.2 CPU seconds over 505 runs, whatever the outputs under the tree.
 	lightLexCodices = 2
 )
 
-// goFmtLight is why the gofmt of modules is light, "" over lightGoFmtBytes.
+// goFmtLight is why the gofmt of modules is light, "" over lightGoFmtBytes
+// or with a file over lightGoFmtFileBytes.
 func (r *Runner) goFmtLight(ctx context.Context, modules []string) (string, error) {
 	files, err := r.goFmtSources(ctx, modules, nil)
 	if err != nil {
 		return "", err
 	}
-	var size int64
+	var size, largest int64
 	for _, file := range files {
 		info, err := os.Stat(filepath.Join(r.Root, filepath.FromSlash(file)))
 		if errors.Is(err, os.ErrNotExist) {
@@ -44,14 +50,15 @@ func (r *Runner) goFmtLight(ctx context.Context, modules []string) (string, erro
 			return "", fmt.Errorf("sizing Go file %s: %w", file, err)
 		}
 		size += info.Size()
+		largest = max(largest, info.Size())
 	}
-	return goFmtLightReason(size), nil
+	return goFmtLightReason(size, largest), nil
 }
 
-// goFmtLightReason is why gofmt over size bytes of Go is light, "" when it
-// is not.
-func goFmtLightReason(size int64) string {
-	if size > lightGoFmtBytes {
+// goFmtLightReason is why gofmt over size bytes of Go, largest of them in
+// one file, is light, "" when it is not.
+func goFmtLightReason(size, largest int64) string {
+	if size > lightGoFmtBytes || largest > lightGoFmtFileBytes {
 		return ""
 	}
 	return fmt.Sprintf("gofmt is a light local gate check: %.1f MiB of Go, at most %d MiB without waiting for this machine",
