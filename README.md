@@ -757,8 +757,8 @@ a change of `settings` or `tmpfs` remove it there (`docker rm -f -v
 not know `free_port` refuses the section, and the task stays here. A task that
 checks the socket itself, or runs docker, says `remote: false`.
 
-The task stays here, its database brought up here, and says why: without
-the key, with a `run` that names no `{root}`, and when the command fails, prints no port (`hostA did not bring the test
+The task stays here, its database brought up here, and says why: with
+`test_db.remote: false`, without the key, with a `run` that names no `{root}`, and when the command fails, prints no port (`hostA did not bring the test
 database up (<its last stderr line>)`) or does not finish in `ready_timeout`
 and 5 minutes, left for pulling the image: graft then stops it. A `run` that could not carry the
 step (`broken_exit`) runs the task here with the database here. A graft on

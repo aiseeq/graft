@@ -126,6 +126,7 @@ func TestHostTestDBAsksNoGit(t *testing.T) {
 		{name: "the root", dir: dir, step: `echo "dsn=$TEST_DB_DSN"`},
 		{name: "a directory of the tree", dir: sub, step: `echo "dsn=$TEST_DB_DSN"`},
 		{name: "a step that asks Git", dir: dir, step: `git status --short 2>/dev/null; echo "dsn=$TEST_DB_DSN"`, want: "status --short"},
+		{name: "a light exec of graft in the step", dir: dir, step: "'" + graftBin + `' exec -- true && echo "dsn=$TEST_DB_DSN"`},
 		// Last: the repository stays in dir.
 		{name: "with Git metadata", dir: dir, step: `echo "dsn=$TEST_DB_DSN"`, git: true},
 	} {
@@ -316,5 +317,47 @@ func TestHostGraftSkipsDailyChecks(t *testing.T) {
 	}
 	if out := run("GRAFT_HEAVY_ORIGIN=host"); strings.Contains(out, "sweep") {
 		t.Errorf("a graft on the host ran the daily sweep:\n%s", out)
+	}
+}
+
+// TestHostTreeRefusalAsksNoGit: a graft on the host that refuses the tree's
+// config does not ask Git about the tree either, or the refusal would be
+// repeated with the metadata. Outside the host's step the variable of the
+// tree root alone changes nothing.
+func TestHostTreeRefusalAsksNoGit(t *testing.T) {
+	dir, bin := t.TempDir(), t.TempDir()
+	log := filepath.Join(t.TempDir(), "git.log")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(bin, "git"), "#!/bin/sh\necho \"$*\" >> '"+log+"'\nexec '"+realGit+"' \"$@\"\n")
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, ".graft.yaml"), "schema: 1\ngraft: \">=999.0.0\"\nversion: {mode: none}\n"+
+		"test_db: {image: postgres:16-alpine, container: projecta-test, port: 5432, database: projecta_test, user: projecta, password: projecta}\n")
+	for _, tc := range []struct {
+		name, origin, says string
+		flags              []string
+		asks               bool
+	}{
+		{"on the host", "host", "999.0.0", []string{"--test-db"}, false},
+		{"not on the host", "", "no test_db section", []string{"--heavy", "--test-db"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFile(t, log, "")
+			cmd := exec.Command(graftBin, slices.Concat([]string{"exec"}, tc.flags, []string{"--", "true"})...)
+			cmd.Dir = dir
+			cmd.Env = append(slices.Clone(testEnv), "GRAFT_HEAVY_ORIGIN="+tc.origin, "GRAFT_TREE_ROOT="+dir,
+				"GIT_CEILING_DIRECTORIES="+filepath.Dir(dir), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(out), tc.says) {
+				t.Fatalf("exec --test-db: %v, want a refusal with %q\n%s", err, tc.says, out)
+			}
+			if asked := strings.Contains(readFile(t, log), "--show-toplevel"); asked != tc.asks {
+				t.Errorf("Git was asked about the tree: %v, want %v: %s", asked, tc.asks, readFile(t, log))
+			}
+		})
 	}
 }
