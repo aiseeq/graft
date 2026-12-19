@@ -155,7 +155,7 @@ tasks:
     # here is the copy install recorded there (hosts.json).
     remote: true
     # What glint reads outside the tree: go, shellcheck, its settings and the
-    # approved models. Not as cache.files: those keep a task on this machine.
+    # approved models. Not as cache.files: outside the tree those keep a task here.
     cache:
       commands:
         - [glint, --version]

@@ -1074,14 +1074,18 @@ queues as before, `graft: build: heavy, on this machine: <why>`:
   command (`the task uses the test database`), or has it but its `run` names
   no `{root}` or the command did not bring the server up, the reason says which (see
   `remote_heavy.test_db` below);
-- the task uses a jest or playwright report file, `.env`
-  keys (`dotenv`, `dotenv_sets`) or a `${KEY}` that is no variable of the
-  task, or names `GRAFT_COMMIT_MESSAGE_FILE` in a gate: none of these is on
-  the host;
+- the task uses a playwright report file (its tests need the stack of this
+  machine), `.env` keys (`dotenv`, `dotenv_sets`) or a `${KEY}` that is no
+  variable of the task, or names `GRAFT_COMMIT_MESSAGE_FILE` in a gate: none
+  of these is on the host. A `tests: jest` step does go: see below;
 - the task runs outside the work tree root (`dir`, `graft exec` in a
   subdirectory) and `run` names no `{root}`;
-- the task names `cache.files`: it reads files outside the tree or ignored
-  by git, and the host has none of them;
+- the task names a file outside the tree in `cache.files`, by its path or
+  through a link: the host has none of them. With files of the tree that git
+  ignores the task goes, and each step starts there only when the host has
+  every one of them with the same SHA-256, or none where there is none here.
+  Otherwise the step does not start there and runs here: `<file>
+  (cache.files) there is not the one here`. The next run tries the host again;
 - under `when: always`, a step that needs this machine (see above): `"<step>"
   runs docker: containers run on this machine`, `"<step>" names
   /var/tmp/x.sh, outside the work tree, which the host does not have`, and
@@ -1091,6 +1095,17 @@ queues as before, `graft: build: heavy, on this machine: <why>`:
   matching `glint check`: `only go test and go vet steps that write no file
   can use user remote_heavy`;
 - `up` failed or timed out; its first line of output is in the reason.
+
+A `tests: jest` step on the host writes its report to a file there, named in
+`GRAFT_TEST_REPORT`, and graft takes the file back through the step's stderr
+with the id of the run, its SHA-256 and the step's exit. The test
+files are named as a run here names them. The host's result, green or red,
+stands only with that report whole: when it is missing, cut short, of another
+run, lists no test file or one that is not here, or the exits differ, graft
+says `hostA exited 1 and its jest report is not used: <why>, running here` and
+runs the step here. Such a step is not remembered: the next run tries the host
+again. When the worker's status leaves the outcome unknown, or a project's
+`remote_heavy` has no `broken_exit`, the step fails instead of running twice.
 
 A `run` exit of `broken_exit`, and for a user-configured host an `up`
 failure too, means the transport path broke (a host queue that did not admit
@@ -2232,7 +2247,8 @@ dotenv_sets:                   # key lists several tasks and services share
   such as configuration errors, fail the `.` package. Each step of a task
   configured with Jest or Playwright gets its own report path, task `env`
   included. A step that names the runner but writes no report gets a
-  warning.
+  warning. The report of a jest step that ran on the `remote_heavy` host
+  comes back from there (see `remote_heavy`).
 
   ```yaml
   jest-unit:
