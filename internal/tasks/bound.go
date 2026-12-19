@@ -203,7 +203,7 @@ func boundGo(name string, argv []string) string {
 		return name + " writes an output file where it runs"
 	case slices.Contains(hostGoCommands, sub), sub == "fix" && printsFixDiff(args):
 		return ""
-	case sub == "build" && buildsToNull(args):
+	case sub == "build" && (buildsToNull(args) || discardsBuild(args)):
 		return ""
 	}
 	return name + ": go " + sub + " writes files where it runs, and the host's are not brought back"
@@ -230,6 +230,21 @@ func goSubcommandIndex(argv []string) int {
 // say; go reads no flag there.
 func printsFixDiff(args []string) bool {
 	return len(args) > 0 && args[0] == "-diff" && (len(args) == 1 || !strings.HasPrefix(args[1], "-") && !strings.ContainsAny(args[1], "$`"))
+}
+
+// discardsBuild reports whether go build compiles a tree of packages and keeps
+// no result: a pattern with "..." and no -o. Go writes a program there only
+// when the pattern matches one package and it is main; the host's writes are
+// then seen and the step is repeated here.
+func discardsBuild(args []string) bool {
+	tree := false
+	for _, w := range args {
+		if w == "-o" || w == "--o" || strings.HasPrefix(w, "-o=") || strings.HasPrefix(w, "--o=") || strings.ContainsAny(w, "$`") {
+			return false
+		}
+		tree = tree || !strings.HasPrefix(w, "-") && strings.Contains(w, "...")
+	}
+	return tree
 }
 
 func buildsToNull(words []string) bool {

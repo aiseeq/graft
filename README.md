@@ -629,7 +629,8 @@ install recorded for the host (otherwise it says which hashes differ); names
 other than the system's (`/usr/`, `/bin/`, `/etc/`, `/dev/null`, …);
 redirects output to a
 file (`> out`, `>> bin/log`; not to a device, `&2` or a `$variable`'s file);
-writes files where it runs: `go build` (unless `-o /dev/null`), `go run`,
+writes files where it runs: `go build` (unless `-o /dev/null`, or without `-o`
+on a pattern with `...`, where Go drops the result), `go run`,
 `go install`, `go generate`, `go mod`, `go get`, `go fix` without `-diff`,
 `go test` or `go vet` with an output flag, `gofmt -w`, `goimports -w`,
 `glint check --cpuprofile`, or a `tee` to a file; a non-go step also stays
