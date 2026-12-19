@@ -169,6 +169,11 @@ type Task struct {
 	// Heavy holds the task back while the machine is loaded (the user
 	// config's load) and passes it GRAFT_THREADS.
 	Heavy bool `yaml:"heavy"`
+	// Awaits names the other machine that does the task's heavy work while
+	// the steps here only wait for it. The task takes no place in this
+	// machine's queue and is judged heavy by the CPU its processes took here,
+	// not by its own time. A task without it keeps its JSON, a cache key.
+	Awaits string `yaml:"awaits" json:",omitempty"`
 	// MemoryMax sets the memory ceiling of heavy work started by this task.
 	MemoryMax yaml.Node `yaml:"memory_max"`
 	// MemoryHigh limits page cache reclaimed by heavy work.
@@ -574,6 +579,9 @@ func (c *Config) validateTask(name string, t *Task) error {
 	if err := t.validateConfirm(where); err != nil {
 		return err
 	}
+	if err := t.validateAwaits(where); err != nil {
+		return err
+	}
 	if err := validateTaskMemoryMax(name, t); err != nil {
 		return err
 	}
@@ -614,6 +622,16 @@ func (t *Task) validateConfirm(where string) error {
 	}
 	if t.Confirm != "" && t.Cache.CanSkip() {
 		return fmt.Errorf("%s: confirm cannot be combined with cache: cache hits skip the task and cache commands run before confirmation", where)
+	}
+	return nil
+}
+
+// validateAwaits refuses awaits beside what makes the task work here: a heavy
+// mark asks for a place in this machine's queue, and the CPU of the test
+// database is outside the processes the task is judged by.
+func (t *Task) validateAwaits(where string) error {
+	if t.Awaits != "" && (t.Heavy || t.TestDB) {
+		return fmt.Errorf("%s: awaits cannot be combined with heavy: true or test_db: true: the task only waits here for %s", where, t.Awaits)
 	}
 	return nil
 }

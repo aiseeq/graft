@@ -183,6 +183,9 @@ func warnLightCommand(a *app.App, commandArgs []string, rec stats.Record, root, 
 	// knows the task.
 	markableExec := len(commandArgs) > 0 && commandArgs[0] == "exec" && rec.ExecForm != "" && !execRunsGraft(rec.ExecClass)
 	marked := markableTask && isMarkedTask(root, task)
+	if awaits := awaitedMachine(root, task); awaits != "" {
+		task, wall = task+" (its CPU here, it awaits "+awaits+")", rec.UserS+rec.SysS
+	}
 	if !heavyFlag && !underHeavyWork(os.Getenv) && !interrupted && wall > limits.Light.Seconds() && (markableExec || markableTask && !marked) {
 		line := lightOverLimitLine(task, wall, limits.Light)
 		if markableExec {
@@ -293,6 +296,15 @@ func lightOverLimitLine(command string, wall float64, limit time.Duration) strin
 // only its --heavy flag.
 func lightExecOverLimitLine(class string, wall float64, limit time.Duration) string {
 	return fmt.Sprintf("graft: light over the limit: exec %s took %.1fs without waits, above %s (user config limits.light); if this goes on, its next runs need --heavy; run it as graft exec --heavy -- …", class, wall, limit)
+}
+
+// awaitedMachine is the awaits of a project's task, "" without one.
+func awaitedMachine(root, task string) string {
+	cfg, err := config.Load(root)
+	if err == nil && cfg.Tasks[task] != nil {
+		return cfg.Tasks[task].Awaits
+	}
+	return ""
 }
 
 func isMarkedTask(root, task string) bool {
