@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/pressure"
+
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
@@ -166,8 +168,7 @@ func TestLA1StopsAtPressureLimit(t *testing.T) {
 	}
 }
 
-// Half mode halves the runnable limit only: the LA1 stop stays at the
-// pressure.yaml limit.
+// Half mode halves the LA1 stop as it does the runnable limit.
 func TestLA1StopInHalfMode(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnableLimit(t, 12)
@@ -188,15 +189,46 @@ func TestLA1StopInHalfMode(t *testing.T) {
 		t.Fatalf("runnable 6 at half limit 6: %+v, limit %v, %v; want runnable wait", b, m.runnableLimit, err)
 	}
 	setRunnable(5)
-	setLoadavg(t, 11.5)
+	setLoadavg(t, 5.99)
 	if b, err := m.measure(t.Context(), true, path); err != nil || b.why != "" {
-		t.Fatalf("runnable 5, LA1 11.5 under limit 12 in half mode: %+v, %v; want admission", b, err)
+		t.Fatalf("runnable 5, LA1 5.99 under half limit 6: %+v, %v; want admission", b, err)
 	}
-	setLoadavg(t, 12)
+	setLoadavg(t, 6)
 	b, err = m.measure(t.Context(), true, path)
-	want := "load average 1m 12.00 is at or above 12 (pressure.yaml runnable)"
+	want := "load average 1m 6.00 is at or above 6 (pressure.yaml runnable, halved in half mode)"
 	if err != nil || b.why != WhyLoad || b.text != want {
-		t.Fatalf("LA1 12 in half mode: %+v, %v; want wait %q", b, err, want)
+		t.Fatalf("LA1 6 in half mode: %+v, %v; want wait %q", b, err, want)
+	}
+}
+
+// The LA1 stop is the pressure.yaml limit or the thread count, the lower,
+// and half mode halves what that gives.
+func TestLA1LimitHalvesAfterThreads(t *testing.T) {
+	half := time.Unix(1_800_000_000, 0)
+	for _, c := range []struct {
+		runnable float64
+		threads  int
+		half     bool
+		want     float64
+		source   string
+	}{
+		{12, 22, false, 12, "pressure.yaml runnable"},
+		{12, 22, true, 6, "pressure.yaml runnable, halved in half mode"},
+		{12, 5, false, 5, "machine threads"},
+		{12, 5, true, 2.5, "machine threads, halved in half mode"},
+		{24, 22, false, 22, "machine threads"},
+		{24, 22, true, 11, "machine threads, halved in half mode"},
+		{0, 22, true, 11, "machine threads, halved in half mode"},
+		{0, 0, true, 0, "machine threads"},
+	} {
+		load := pressure.Load{Threads: c.threads}
+		if c.half {
+			load.HalfUntil = half
+		}
+		got, source := la1Limit(pressure.Limits{Runnable: c.runnable}, load)
+		if got != c.want || source != c.source {
+			t.Errorf("runnable %g, threads %d, half %v: %g (%s), want %g (%s)", c.runnable, c.threads, c.half, got, source, c.want, c.source)
+		}
 	}
 }
 
