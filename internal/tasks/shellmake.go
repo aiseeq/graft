@@ -294,7 +294,10 @@ func (m *makeText) expand(text string, auto map[string][]string, depth int) []st
 
 // reference gives the values of what stands between the brackets of $(...).
 func (m *makeText) reference(ref string, auto map[string][]string, depth int) []string {
-	if values, ok := auto[ref]; ok && !strings.ContainsAny(strings.Join(values, " "), "%$") {
+	if values, ok := auto[ref]; ok && !strings.Contains(strings.Join(values, " "), "%") {
+		if strings.Contains(strings.Join(values, " "), "$") {
+			return m.expandAll(values, auto, depth) // an argument of $(call ...)
+		}
 		return values
 	}
 	if m.left--; depth > makeExpandLimit || m.left < 0 {
@@ -337,7 +340,13 @@ func (m *makeText) function(name string, args []string, auto map[string][]string
 		given := map[string][]string{"0": args[:1]}
 		maps.Copy(given, auto)
 		for i, arg := range args[1:] {
-			given[string(rune('1'+i))] = m.expand(arg, auto, depth+1)
+			// Expanded once here, the argument keeps the $ make gave the
+			// shell when its value is put in.
+			values := m.expand(arg, auto, depth+1)
+			for at, value := range values {
+				values[at] = strings.ReplaceAll(value, "$", "$$")
+			}
+			given[string(rune('1'+i))] = values
 		}
 		return m.reference(args[0], given, depth+1)
 	}
