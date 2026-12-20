@@ -179,8 +179,8 @@ task, and any other gate as a whole, starts when the machine is not busy,
 using measurements from `github.com/aiseeq/akit/v2/pressure`. The mean number
 of runnable tasks must be below `runnable` in `pressure.yaml` (the machine's
 thread count by default, halved in half mode). The 1-minute load average must
-be below that same `runnable` (not halved in half mode), or below the machine's
-thread count when `runnable` is unset or higher: the ten-second mean can
+be below that same `runnable`, or below the machine's thread count when
+`runnable` is unset or higher, halved in half mode too: the ten-second mean can
 fall into the gaps between the bursts of a multi-process task, and LA1
 still sees that load. The wait names LA1 and its limit, `pressure.yaml
 runnable` or `machine threads`. Equality blocks in both checks.

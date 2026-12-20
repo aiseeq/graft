@@ -49,16 +49,23 @@ func (m *machine) applyCPU(v pressure.Verdict) pressure.Verdict {
 }
 
 // la1Limit is the LA1 stop and its source: the runnable limit of
-// pressure.yaml, not lowered by half mode, or the machine's thread count
-// when that limit is unset or higher. The ten-second runnable mean can fall
-// into the gaps between the bursts of a multi-process task; LA1 still holds
-// such a load.
+// pressure.yaml, or the machine's thread count when that limit is unset or
+// higher, then halved in half mode as the runnable limit is. The
+// ten-second runnable mean can fall into the gaps between the bursts of a
+// multi-process task; LA1 still holds such a load.
 func la1Limit(l pressure.Limits, load pressure.Load) (float64, string) {
 	threads := float64(load.Threads)
+	limit, source := threads, "machine threads"
 	if l.Runnable > 0 && (threads <= 0 || l.Runnable <= threads) {
-		return l.Runnable, "pressure.yaml runnable"
+		limit, source = l.Runnable, "pressure.yaml runnable"
 	}
-	return threads, "machine threads"
+	if limit <= 0 {
+		return 0, source
+	}
+	if !load.HalfUntil.IsZero() {
+		source += ", halved in half mode"
+	}
+	return pressure.Limits{Runnable: limit}.RunnableLimit(load), source
 }
 
 func (m *machine) cpuWait(v pressure.Verdict) busyness {
