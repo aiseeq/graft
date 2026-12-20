@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aiseeq/akit/shellcmd"
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/envs"
 	"mvdan.cc/sh/v3/syntax"
