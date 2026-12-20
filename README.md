@@ -176,7 +176,7 @@ busy gate splits steps between this machine and its host, the local remainder
 can also skip the queue after five matching runs whose local steps stay under
 those limits. A heavy
 task, and any other gate as a whole, starts when the machine is not busy,
-using measurements from `github.com/aiseeq/akit/pressure`. The mean number
+using measurements from `github.com/aiseeq/akit/v2/pressure`. The mean number
 of runnable tasks must be below `runnable` in `pressure.yaml` (the machine's
 thread count by default, halved in half mode). The 1-minute load average must
 be below that same `runnable` (not halved in half mode), or below the machine's
@@ -492,8 +492,8 @@ defaults, which can limit them to one thread. A light step with `{threads}`
 gets `GOMAXPROCS` only when the environment leaves it unset.
 
 On Linux, when akit's `busy --half` mode is active, a newly started local heavy scope
-gets a CPU quota of half the machine's threads. Child commands get
-`GOMAXPROCS` set to that half, rounded up to an integer, when the caller did
+gets a CPU quota of half the `runnable` limit of akit's `pressure.yaml`, or half
+the machine's threads without one. Child commands get `GOMAXPROCS` set to that half, rounded up to an integer, when the caller did
 not set it. The mode does not change tasks already running when enabled, and
 does not affect a `remote_heavy` host; off Linux it sets neither.
 
@@ -1963,6 +1963,7 @@ tasks:
     deps: [build]              # run first, each task at most once per invocation
     test_db: true              # pass the test database DSN (see below)
     heavy: true                # wait while the machine is loaded (user config load), GRAFT_THREADS set
+                               # (a task that only waits for another machine: awaits: host-b instead, see below)
     memory_max: 12G            # heavy only: scope memory ceiling; size in binary K/M/G or 1..100% of RAM
     memory_high: 8G            # heavy only: reclaim page cache sooner; at or below memory_max
     remote: false              # heavy: stay here with remote_heavy (true: busy gates can send eligible checks or one process/shell step with no deps)
@@ -2011,6 +2012,38 @@ dotenv_sets:                   # key lists several tasks and services share
   script run outside graft does not ask for confirmation. A task with `confirm`
   cannot also have `cache`, nor be reached from a task with `cache` (see Cache):
   a hit skips the task and cache commands run before confirmation.
+- `awaits: host-b` marks a task whose heavy work another machine does, over
+  `ssh` say, while its steps here wait for it. The value names that machine
+  in messages. The task takes no place in this machine's queue, and only the
+  CPU its processes took here makes it heavy, not its own time. Runs before
+  the field was set do not count. It is refused while its last run here took
+  more than `limits.light` of CPU, or two of its last five did; the first run
+  is not judged, and says at its end that the next will be refused. `--heavy`
+  queues the task whole, and such runs count: after one to four of them that
+  pass under the limit it runs without the flag again, and the refusal says
+  how many. A run that failed or was interrupted counts only if it was over
+  the limit; one whose graft was killed by `SIGKILL` leaves no record. Work
+  that belongs here needs `heavy: true` in place of `awaits`.
+  `limits.task` and `graft stats` still count the whole time.
+  - `graft exec --heavy` and `graft <heavy task>` in a step queue for
+    themselves; their CPU here still counts toward the task. A heavy task in
+    `deps` or a task step is refused as under any light task.
+  - Runs of the task side by side are ordered by when they end, and those
+    already started are not refused.
+  - `awaits` beside `heavy: true` or `test_db: true` is a config error.
+  - A step that starts `docker`, `docker-compose`, `podman` or `nerdctl` on
+    this machine is refused at the start, in its own text and in the scripts
+    and Makefiles it runs, wherever `ssh` stands beside them; what `ssh` runs
+    on the other machine is not. Scripts of other languages are read by their
+    words: one of these names refuses the step unless `ssh` stands before it
+    in the same statement. Not noticed: a name only the run knows, the
+    arguments of a program graft does not know and a nested `graft`.
+  - The CPU is that of the steps' processes and their descendants that ended
+    before the step did. Containers, `systemd-run` units, servers the step
+    only talks to, processes still running when the step ends, in the
+    background or detached, and children of one that ignores `SIGCHLD` are
+    not in it: keep them out of such a task.
+  - Memory and disk load here are not judged.
 - A step is a string (split into words, no shell; pipes, `$VAR` and
   redirects are errors), a list (argv as is), `{sh: "..."}`, `{task: name}`,
   `{service: action [name]}` or `{install: paths}` (below). A string with
@@ -2417,8 +2450,11 @@ line names the task and its repository, and what graft now does with the task:
 ```text
 graft: unmarked over 10s: test in projectA takes 12.4s by p90 own time (11.8s CPU, 5 runs); refused without --heavy; mark it heavy: true (user config limits.light)
 graft: marked under 8s: build in projectA takes 5.1s by p90 own time (4.8s CPU, 5 runs); runs without the queue; heavy: true can go
+graft: awaits host-b: suite in projectA takes 1204.3s by p90 own time; its last run took 1.9s CPU on this machine (41 runs with awaits); runs without the queue
 graft: 2 task(s) skipped: no readable .graft.yaml
 ```
+
+A task with `awaits` (see Tasks) is always listed, and judged by its CPU alone.
 
 A refusal of heavy work without `--heavy` exits 75, so a caller tells it from
 the command's own failure and can repeat the run with `--heavy`. A light task also exits 75 when a failed step contains a refusal from a nested graft,
@@ -2438,6 +2474,7 @@ the task.
 ```text
 graft: light over the limit: build took 12.0s without waits, above 10s (user config limits.light); if this goes on, its next runs need --heavy; mark it heavy: true or split it
 graft: light over the limit: exec go test took 14.2s without waits, above 10s (user config limits.light); if this goes on, its next runs need --heavy; run it as graft exec --heavy -- …
+graft: suite awaits host-b, but took 14.2s of CPU on this machine, above 10s (user config limits.light); its next run will be refused without --heavy; move that work off this machine, or mark it heavy: true in place of awaits
 ```
 
 Light gate history and deepen price windows read closed rotated files through

@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/aiseeq/akit/pressure"
+	"github.com/aiseeq/akit/v2/pressure"
 )
 
 var (
@@ -18,7 +18,7 @@ var (
 
 // statThreads counts the machine's threads the way akit/pressure does: the
 // cpuN lines of /proc/stat, not the CPU affinity of this process, so a graft
-// started under taskset still caps at half the machine akit measures.
+// started under taskset still counts the machine akit measures.
 func statThreads() (int, error) {
 	data, err := os.ReadFile("/proc/stat")
 	if err != nil {
@@ -32,9 +32,9 @@ func statThreads() (int, error) {
 }
 
 // HalfMode reports the active half-mode CPU allowance, if any: the runnable
-// limit akit/pressure applies in half mode (half the threads, at least 1, a
-// fraction kept on odd machines). The integer GOMAXPROCS rounds it up; the
-// quota keeps the fraction.
+// limit akit/pressure applies in half mode (half the runnable limit of the
+// user's pressure.yaml, half the threads without one, at least 1, a fraction
+// kept). The integer GOMAXPROCS rounds it up; the quota keeps the fraction.
 func HalfMode() (quotaUSec int64, gomaxprocs int, until time.Time, err error) {
 	p, err := halfPath()
 	if err != nil {
@@ -48,6 +48,10 @@ func HalfMode() (quotaUSec int64, gomaxprocs int, until time.Time, err error) {
 	if err != nil {
 		return 0, 0, time.Time{}, err
 	}
-	half := pressure.Limits{}.RunnableLimit(pressure.Load{Threads: threads, HalfUntil: until})
+	limits, err := pressure.UserLimits()
+	if err != nil {
+		return 0, 0, time.Time{}, fmt.Errorf("half-mode CPU ceiling: %w", err)
+	}
+	half := limits.RunnableLimit(pressure.Load{Threads: threads, HalfUntil: until})
 	return int64(half * 1_000_000), int(math.Ceil(half)), until, nil
 }

@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/aiseeq/akit/shellcmd"
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/envs"
 )
 
@@ -26,11 +26,14 @@ import (
 // scriptScan is the reading of one step: name is the step in the reasons, seen
 // are the files read, with their arguments, currentDirs the directories the
 // pwd of a variable was taken in: pwdMark and the number stand for them.
+// containers: only a container started on this machine is a reason, and the
+// reading goes on past the others.
 type scriptScan struct {
 	r           *Runner
 	name        string
 	seen        map[string]bool
 	currentDirs []workDirs
+	containers  bool
 }
 
 // workDirs are the directories a command may run in: the step's and the ones
@@ -81,11 +84,16 @@ func (r *Runner) boundScript(name string, argv []string, dir string) string {
 // boundShell is the same for shell text.
 func (r *Runner) boundShell(name, text, dir string) string {
 	s := &scriptScan{r: r, name: name, seen: map[string]bool{}}
+	return s.step(text, dir)
+}
+
+// step reads the shell text of a step that runs in dir.
+func (s *scriptScan) step(text, dir string) string {
 	return s.readText(shellText{text: s.knownPaths(text, ""), dirs: workDirs{dirs: []string{dir}}})
 }
 
 func (s *scriptScan) unread(t shellText, what, why string) string {
-	if t.guess {
+	if t.guess || s.containers {
 		return ""
 	}
 	reason := s.name + " starts a script left unread (" + strings.Join(strings.Fields(what), " ") + ": " + why + "), so what it writes on the host could be lost"
@@ -142,6 +150,9 @@ func (s *scriptScan) readText(t shellText) string {
 // refused is why text the parser refuses stays here: what it writes as far as
 // its words tell, or that it is unread.
 func (s *scriptScan) refused(t shellText, err error) string {
+	if s.containers {
+		return s.otherContainer(t.text, t.file)
+	}
 	c := &callReader{scriptScan: s, shellText: t}
 	if why := c.writes(shellWriteTarget(t.text)); why != "" {
 		return why
@@ -163,6 +174,9 @@ type callReader struct {
 }
 
 func (c *callReader) call(call shellcmd.Call) string {
+	if c.containers && slices.Contains(call.Via, "ssh") {
+		return "" // another machine runs it
+	}
 	args := make([]string, len(call.Args))
 	for i, arg := range call.Args {
 		args[i] = c.value(arg, call.Offset)
@@ -223,6 +237,9 @@ func (c *callReader) run(call shellcmd.Call, program string, args []string) stri
 	case scriptInterpreters[base] || strings.HasPrefix(base, "python3."):
 		if script := interpreterScriptArg(base, args); script != "" {
 			return c.start(call, script, kindOther, nil)
+		}
+		if c.containers {
+			return c.otherContainer(strings.Join(args, " "), c.file)
 		}
 	case base == "make" || base == "gmake":
 		return c.makefile(call, args)
@@ -288,11 +305,34 @@ func (c *callReader) otherProgram(call shellcmd.Call, program string, args []str
 var onlyVariable = regexp.MustCompile(`^\$(?:\w+|\{\w+\})$`)
 
 // in names the file a reason comes from.
-func (c *callReader) in(why string) string {
-	if c.file == "" {
+func (c *callReader) in(why string) string { return c.reason(why, c.file) }
+
+func (s *scriptScan) reason(why, file string) string {
+	switch {
+	case s.containers && !strings.HasSuffix(why, machineCommands["docker"]):
+		return ""
+	case file == "":
 		return why
 	}
-	return why + " (in " + c.r.boundFileLabel(c.file) + ")"
+	return why + " (in " + s.r.boundFileLabel(file) + ")"
+}
+
+// otherContainer is why text graft reads by its words only, that of another
+// language say, starts a container here. A command after ssh in the same
+// statement is the other machine's.
+func (s *scriptScan) otherContainer(text, file string) string {
+	for part := range strings.FieldsFuncSeq(shellComment.ReplaceAllString(text, "$1"), func(r rune) bool { return strings.ContainsRune(";()[]", r) }) {
+		for word := range strings.FieldsFuncSeq(part, func(r rune) bool { return strings.ContainsRune(" \t\r\n\"'`,", r) }) {
+			command := filepath.Base(word)
+			if command == "ssh" {
+				break
+			}
+			if why := machineCommands[command]; why == machineCommands["docker"] {
+				return s.reason(s.name+" runs "+command+": "+why, file)
+			}
+		}
+	}
+	return ""
 }
 
 // program is the word that names the program of call, with its directory: the
@@ -518,7 +558,7 @@ func (c *callReader) shell(call shellcmd.Call, shell string, args []string) stri
 		if !ok || onlyExpansion(text) || text == "{}" {
 			return c.unread(c.shellText, call.Raw, "its text is known only when it runs")
 		}
-		if why := c.r.boundShellText(c.name, text); why != "" {
+		if why := c.r.boundShellText(c.name, text); why != "" && !c.containers {
 			return c.in(why)
 		}
 		// The first word after the text is $0.
@@ -760,7 +800,7 @@ func (c *callReader) builds(calls []shellcmd.Call) string {
 	case c.file != "":
 		return c.in(c.name + " runs go build in a script that may take its program out of the tree")
 	case other:
-		return c.name + " runs go build beside commands that may take its program out of the tree"
+		return c.in(c.name + " runs go build beside commands that may take its program out of the tree")
 	}
 	return ""
 }
@@ -1180,7 +1220,7 @@ func (s *scriptScan) read(path string, kind scriptKind, t shellText) string {
 	case errors.Is(err, fs.ErrNotExist):
 		return ""
 	case err != nil:
-		return s.name + ": reading " + path + " for what it needs: " + err.Error()
+		return s.reason(s.name+": reading "+path+" for what it needs: "+err.Error(), "")
 	case bytes.IndexByte(data, 0) >= 0:
 		return ""
 	}
@@ -1188,7 +1228,7 @@ func (s *scriptScan) read(path string, kind scriptKind, t shellText) string {
 	if kind == kindPath {
 		kind = shebangKind(text)
 	}
-	if strings.EqualFold(filepath.Ext(path), ".py") {
+	if strings.EqualFold(filepath.Ext(path), ".py") && !s.containers {
 		if why := s.r.boundPythonText(s.name, text); why != "" {
 			return why + " (in " + s.r.boundFileLabel(path) + ")"
 		}
@@ -1209,6 +1249,9 @@ func (s *scriptScan) read(path string, kind scriptKind, t shellText) string {
 
 // fileText is why the words of a file alone keep the step here.
 func (s *scriptScan) fileText(path, text string, shell bool) string {
+	if s.containers {
+		return "" // its commands tell which machine runs them
+	}
 	in := " (in " + s.r.boundFileLabel(path) + ")"
 	bound, code := s.r.boundText, shellComment.ReplaceAllString(text, "$1")
 	if shell {
@@ -1238,6 +1281,9 @@ func shebangKind(text string) scriptKind {
 // between its brackets, without quotes and commas, as in
 // subprocess.run(["bash", "x.sh"]) and system("bash x.sh").
 func (s *scriptScan) words(text string, t shellText) string {
+	if s.containers {
+		return s.otherContainer(text, t.file)
+	}
 	t.guess = true
 	for part := range strings.FieldsFuncSeq(shellComment.ReplaceAllString(text, "$1"), func(r rune) bool { return strings.ContainsRune(";&|()\n", r) }) {
 		for i, command := range otherCommands(part) {

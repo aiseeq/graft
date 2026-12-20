@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	akitproc "github.com/aiseeq/akit/proc"
+	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/testutil"
 )

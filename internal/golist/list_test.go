@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	akitproc "github.com/aiseeq/akit/proc"
+	akitproc "github.com/aiseeq/akit/v2/proc"
 )
 
 func TestListKeepsDiagnosticsOffStdout(t *testing.T) {

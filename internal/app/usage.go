@@ -103,10 +103,10 @@ func (a *App) ProjectHelp(cfg *config.Config) error {
 		}
 	}
 	if len(goTests) > 0 {
-		fmt.Fprintf(&b, "\ngraft: tasks %s use tests: go without heavy: true; add heavy: true to wait for the machine and get the Go test environment\n", strings.Join(goTests, ", "))
+		fmt.Fprintf(&b, "\ngraft: tasks %s use tests: go without heavy: true; add heavy: true%s to wait for the machine and get the Go test environment\n", strings.Join(goTests, ", "), inPlaceOfAwaits(cfg, goTests))
 	}
 	if names := tasksWithUnskippableHeavyDep(cfg); len(names) > 0 {
-		fmt.Fprintf(&b, "\ngraft: tasks %s always run a heavy dependency that cannot be skipped; add heavy: true to the task\n", strings.Join(names, ", "))
+		fmt.Fprintf(&b, "\ngraft: tasks %s always run a heavy dependency that cannot be skipped; add heavy: true to the task%s\n", strings.Join(names, ", "), inPlaceOfAwaits(cfg, names))
 	}
 	if len(cfg.Tasks) > 0 {
 		var rows [][2]string
@@ -138,6 +138,15 @@ func (a *App) ProjectHelp(cfg *config.Config) error {
 	}
 	_, err := io.WriteString(a.Stdout, b.String())
 	return err
+}
+
+// inPlaceOfAwaits ends the advice to mark tasks heavy where one of them awaits
+// another machine: the two fields together are a config error.
+func inPlaceOfAwaits(cfg *config.Config, names []string) string {
+	if slices.ContainsFunc(names, func(name string) bool { return cfg.Tasks[name].Awaits != "" }) {
+		return " in place of awaits"
+	}
+	return ""
 }
 
 func tasksWithUnskippableHeavyDep(cfg *config.Config) []string {

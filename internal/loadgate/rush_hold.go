@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aiseeq/akit/pressure"
+	"github.com/aiseeq/akit/v2/pressure"
 	"golang.org/x/sys/unix"
 
 	"github.com/aiseeq/graft/v2/internal/fsx"

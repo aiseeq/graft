@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/pressure"
+	"github.com/aiseeq/akit/v2/pressure"
 )
 
 // diskSource is a disk state source on its socket in XDG_RUNTIME_DIR: it

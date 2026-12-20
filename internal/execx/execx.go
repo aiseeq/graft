@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/v2/proc"
 )
 
 // ShortGrace is the stop window for short utility commands.

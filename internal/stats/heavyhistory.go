@@ -24,6 +24,8 @@ type HeavySample struct {
 	OwnS float64   `json:"own_s"`
 	CPUS float64   `json:"cpu_s"`
 	Host bool      `json:"host,omitempty"`
+	// Awaits marks a run of a task that then awaited another machine.
+	Awaits bool `json:"awaits,omitempty"`
 }
 
 // HeavyHistoryPath returns the private file for one task or exec form.

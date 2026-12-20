@@ -154,6 +154,22 @@ func (r *Runner) boundStep(s config.Step, dir string, args []string) string {
 	return r.boundScript(name, argv, dir)
 }
 
+// containerHere is why step s, run in dir with args for {args}, starts a
+// container on this machine, "" when graft finds none. Unlike boundStep, which
+// ends at the first reason to stay, it reads the whole step, and leaves out
+// what ssh starts on another machine.
+func (r *Runner) containerHere(s config.Step, dir string, args []string) (string, error) {
+	scan := &scriptScan{r: r, name: stepName(s), seen: map[string]bool{}, containers: true}
+	if s.Shell == "" {
+		return scan.step(envs.QuoteArgs(expandArgs(s.Argv, args)), dir), nil
+	}
+	text, err := envs.ShellArgs(s.Shell, args, nil)
+	if err != nil {
+		return "", fmt.Errorf("step %s: %w", scan.name, err)
+	}
+	return scan.step(text, dir), nil
+}
+
 // boundCommand is why argv's own program keeps the step here.
 func (r *Runner) boundCommand(name string, argv []string, dir string) string {
 	base := filepath.Base(argv[0])

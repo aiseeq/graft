@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	akitproc "github.com/aiseeq/akit/proc"
+	akitproc "github.com/aiseeq/akit/v2/proc"
 )
 
 // Detach makes cmd start in its own session, so it outlives graft and a

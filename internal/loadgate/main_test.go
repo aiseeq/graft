@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/pressure"
+	"github.com/aiseeq/akit/v2/pressure"
+
+	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
 // defaultIOWindowFloor is ioWindowFloor as the package sets it, before
@@ -23,39 +25,47 @@ func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
 }
 
-// runTests runs the tests with a state directory of their own: a test that sets
-// none, as fakeMachine does, would read and write the user's modes. A helper
-// process keeps the directory of the test that started it.
+// runTests runs the tests with a state and a cache directory of their own: a
+// test that sets none, as fakeMachine does, would read and write the user's
+// modes, admission journal and statistics. A helper process keeps the
+// directories of the test that started it.
 func runTests(m *testing.M) int {
-	if inTempDir(os.Getenv("XDG_STATE_HOME")) {
-		return m.Run()
-	}
-	dir, err := os.MkdirTemp("", "graft-loadgate-state-")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	defer func() {
-		if err := os.RemoveAll(dir); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+	for _, name := range []string{"XDG_STATE_HOME", "XDG_CACHE_HOME"} {
+		if inTempDir(os.Getenv(name)) {
+			continue
 		}
-	}()
-	if err := os.Setenv("XDG_STATE_HOME", dir); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
+		dir, err := os.MkdirTemp("", "graft-loadgate-")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		defer func() {
+			if err := os.RemoveAll(dir); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+			}
+		}()
+		if err := os.Setenv(name, dir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
 	}
 	return m.Run()
 }
 
-// TestModesAreNotTheUsers: the state of a test that sets no directory of its
-// own is not the user's.
-func TestModesAreNotTheUsers(t *testing.T) {
-	path, err := pressure.RushPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !inTempDir(path) {
-		t.Errorf("the rush mode is %s", path)
+// TestUserFilesAreNotTouched: the modes and the admission journal of a test that
+// sets no directory of its own are not the user's.
+func TestUserFilesAreNotTouched(t *testing.T) {
+	for name, find := range map[string]func() (string, error){
+		"rush mode": pressure.RushPath,
+		"statistics, with the admission journal beside": stats.Path,
+	} {
+		path, err := find()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !inTempDir(path) {
+			t.Errorf("%s: %s is the user's", name, path)
+		}
 	}
 }
 
