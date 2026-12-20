@@ -1356,7 +1356,13 @@ var (
 // path being the script, the top of the tree and the current one.
 func (s *scriptScan) knownPaths(text, path string) string {
 	if path != "" {
-		text = selfPath.ReplaceAllLiteralString(text, path)
+		// readlink -f and realpath follow a link to the script; dirname "$0"
+		// stays beside it.
+		real := path
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			real = resolved
+		}
+		text = selfPath.ReplaceAllLiteralString(text, real)
 		text = selfDir.ReplaceAllLiteralString(text, filepath.Dir(path))
 	}
 	text = treeRoot.ReplaceAllLiteralString(text, s.r.Root)
