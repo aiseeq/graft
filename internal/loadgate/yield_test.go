@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/pressure"
-	akitproc "github.com/aiseeq/akit/proc"
+	"github.com/aiseeq/akit/v2/pressure"
+	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"

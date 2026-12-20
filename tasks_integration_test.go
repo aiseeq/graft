@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	akitproc "github.com/aiseeq/akit/proc"
+	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/proc"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/testutil"

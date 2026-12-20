@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	akitproc "github.com/aiseeq/akit/proc"
+	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/testutil"
 	"golang.org/x/sys/unix"

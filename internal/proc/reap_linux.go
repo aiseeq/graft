@@ -20,7 +20,7 @@ import (
 	"time"
 	"unsafe"
 
-	akitproc "github.com/aiseeq/akit/proc"
+	akitproc "github.com/aiseeq/akit/v2/proc"
 	"golang.org/x/sys/unix"
 )
 

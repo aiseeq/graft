@@ -176,7 +176,7 @@ busy gate splits steps between this machine and its host, the local remainder
 can also skip the queue after five matching runs whose local steps stay under
 those limits. A heavy
 task, and any other gate as a whole, starts when the machine is not busy,
-using measurements from `github.com/aiseeq/akit/pressure`. The mean number
+using measurements from `github.com/aiseeq/akit/v2/pressure`. The mean number
 of runnable tasks must be below `runnable` in `pressure.yaml` (the machine's
 thread count by default, halved in half mode). The 1-minute load average must
 be below that same `runnable` (not halved in half mode), or below the machine's

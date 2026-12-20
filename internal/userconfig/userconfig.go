@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aiseeq/akit/pressure"
+	"github.com/aiseeq/akit/v2/pressure"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/aiseeq/graft/v2/internal/config"
