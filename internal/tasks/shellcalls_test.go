@@ -323,6 +323,12 @@ func TestShellCallReading(t *testing.T) {
 		{"make -f mk-var/Makefile", "left unread"},
 		{"make -f mk-shell.mk", "(in d.sh)"},
 		{"make -f mk-shell-ok.mk", ""},
+		{"make --file=mk-shell.mk", "(in d.sh)"},
+		{"make --makefile=mk-shell.mk", "(in d.sh)"},
+		{"make -fmk-shell.mk", "(in d.sh)"},
+		{"make -f mk-shell-ok.mk -f mk-shell.mk", "(in d.sh)"},
+		{"make -f mk-shell.mk -f mk-shell-ok.mk", "(in d.sh)"},
+		{"make --file=mk-shell-ok.mk", ""},
 		// go build with a quoted directory.
 		{`go -C "$D" build ./cmd/x`, "go build"},
 		{`go -C "$D" build ./...`, "go build"},

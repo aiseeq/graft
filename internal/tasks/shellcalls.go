@@ -731,7 +731,7 @@ func scriptFile(path string) (file bool, unread string) {
 func (c *callReader) makefile(call shellcmd.Call, args []string) string {
 	names := []string{"GNUmakefile", "makefile", "Makefile"}
 	dirs := c.dirsAt(call.Offset)
-	var set []string
+	var set, given []string
 	for i := 0; i < len(args); i++ {
 		value := ""
 		if i+1 < len(args) {
@@ -744,11 +744,19 @@ func (c *callReader) makefile(call shellcmd.Call, args []string) string {
 		case strings.HasPrefix(arg, "-C") || strings.HasPrefix(arg, "--directory="):
 			dirs = c.enter(dirs, strings.TrimPrefix(strings.TrimPrefix(arg, "-C"), "--directory="))
 		case arg == "-f" || arg == "--file" || arg == "--makefile":
-			names = []string{value}
+			given = append(given, value)
 			i++
+		case strings.HasPrefix(arg, "--file=") || strings.HasPrefix(arg, "--makefile="):
+			_, file, _ := strings.Cut(arg, "=")
+			given = append(given, file)
+		case strings.HasPrefix(arg, "-f"):
+			given = append(given, arg[2:])
 		case makeAssign.MatchString(arg):
 			set = append(set, arg)
 		}
+	}
+	if given != nil {
+		names = given // make reads each file given
 	}
 	for _, file := range names {
 		if standardInput(file) || file == "-" {
