@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	akitproc "github.com/aiseeq/akit/proc"
+	akitproc "github.com/aiseeq/akit/v2/proc"
 )
 
 // deadClaudeSession says why the process pid, by its CLAUDE_PID, is what a

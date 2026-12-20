@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiseeq/akit/pressure"
+	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/gofrs/flock"
 
 	"github.com/aiseeq/graft/v2/internal/lock"

@@ -5,7 +5,7 @@ package main
 import (
 	"syscall"
 
-	akitproc "github.com/aiseeq/akit/proc"
+	akitproc "github.com/aiseeq/akit/v2/proc"
 )
 
 // signalProcessZero probes pid; a zombie counts as gone. On Linux TestMain

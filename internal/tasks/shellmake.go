@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aiseeq/akit/shellcmd"
+	"github.com/aiseeq/akit/v2/shellcmd"
 )
 
 // makeText is a Makefile as far as the shell commands in it go: every value a
