@@ -183,10 +183,12 @@ func (s *writeScan) onScreen(stmt *syntax.Stmt) bool {
 }
 
 // readsShell reports whether a shell gets the input of a statement: callReader
-// reads that text on its own.
+// reads that text on its own. Under xargs the input is the words of the
+// shell's commands, which nothing reads but this scan.
 func (s *writeScan) readsShell(stmt *syntax.Stmt) bool {
 	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	return ok && len(call.Args) > 0 && slices.Contains(shells, s.program(call))
+	return ok && len(call.Args) > 0 && slices.Contains(shells, s.program(call)) &&
+		!slices.ContainsFunc(call.Args, func(word *syntax.Word) bool { return s.programs[offsetOf(word)] == "xargs" })
 }
 
 // ownText reports whether a program runs the text in its arguments, which is
