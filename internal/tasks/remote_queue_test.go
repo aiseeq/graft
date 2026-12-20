@@ -94,7 +94,9 @@ code=$?
 finish ok true "$code"
 `)
 	setPCFirstRemoteRun(t, queueCommand(dir, mode))
-	writeTestFile(t, filepath.Join(p.root, "count.sh"), "echo x >> '"+dir+"/starts'\n")
+	// A path outside the tree in the script's text would keep the payload here.
+	writeTestFile(t, filepath.Join(p.root, "starts.path"), dir+"/starts\n")
+	writeTestFile(t, filepath.Join(p.root, "count.sh"), "echo x >> \"$(cat starts.path)\"\n")
 	return dir
 }
 

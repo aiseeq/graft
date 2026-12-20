@@ -693,8 +693,12 @@ func outsideGoKeeps(name string, dir bool) bool {
 	}) {
 		return true
 	}
+	// A script named just so is mostly the place where the values are set.
+	if stem, ok := strings.CutSuffix(name, filepath.Ext(name)); !dir && ok && slices.Contains([]string{".py", ".sh"}, filepath.Ext(name)) {
+		return slices.Contains([]string{"secret", "credential", "token", "password", "passwd"}, strings.TrimSuffix(stem, "s"))
+	}
 	// A package, a source or a page about secrets holds none: secretmask/,
-	// secret.go, credentials.md.
+	// secret.go, credentials.md, check_secrets.sh.
 	return !dir && !slices.Contains(outsideGoSources, filepath.Ext(name)) &&
 		slices.ContainsFunc([]string{"secret", "credential", "token", "passw"}, func(word string) bool { return strings.Contains(name, word) })
 }

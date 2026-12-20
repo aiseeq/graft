@@ -407,14 +407,15 @@ func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.
 	var historyErr error
 	for _, key := range order {
 		taskConfig, configErr := configs.newest(projects[key])
-		var marked bool
-		if configErr == nil && taskConfig.Tasks[key.task] != nil {
-			marked = taskConfig.Tasks[key.task].Heavy
-		}
-		h, refused, light, err := tasks.TaskHistoryByKey(path, key.repo+"\x00"+key.task, limit, time.Now(), marked)
+		task := declaredTask(taskConfig, key.task)
+		h, refused, light, err := tasks.TaskHistoryOf(path, key.repo+"\x00"+key.task, limit, time.Now(), task)
 		if err != nil {
 			noHistory++
 			historyErr = cmp.Or(historyErr, err)
+			continue
+		}
+		if task.Awaits != "" {
+			a.printf("%s", awaitsLine(key, task.Awaits, h, refused))
 			continue
 		}
 		if h.Count < 5 {
@@ -439,6 +440,28 @@ func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.
 		a.printf("%s", line)
 	}
 	return nil
+}
+
+// declaredTask is the task as cfg has it, an unmarked one without it.
+func declaredTask(cfg *config.Config, name string) *config.Task {
+	if cfg != nil && cfg.Tasks[name] != nil {
+		return cfg.Tasks[name]
+	}
+	return &config.Task{}
+}
+
+// awaitsLine shows a task that awaits another machine: its whole time and the
+// CPU here it is judged by.
+func awaitsLine(key heavyKey, awaits string, h tasks.TaskHistory, refused bool) string {
+	verdict := "runs without the queue"
+	if refused {
+		verdict = "refused without --heavy"
+	}
+	here := "no runs with awaits yet"
+	if h.AwaitsCount > 0 {
+		here = fmt.Sprintf("its last run took %.1fs CPU on this machine (%d runs with awaits)", h.AwaitsCPU, h.AwaitsCount)
+	}
+	return fmt.Sprintf("awaits %s: %s in %s takes %.1fs by p90 own time; %s; %s", awaits, key.task, heavyRepoName(key.repo), h.LocalOwn, here, verdict)
 }
 
 func openStatsProject(project string) (*gitx.Repo, bool, error) {

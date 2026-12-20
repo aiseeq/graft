@@ -2610,6 +2610,15 @@ func (r *Runner) runChecked(ctx context.Context, name string, args []string, rer
 	return r.runSelected(ctx, name, args, rerun)
 }
 
+// awaits tells whether the task awaits another machine.
+func (r *Runner) awaits(name string) bool {
+	if r.Config == nil {
+		return false
+	}
+	t := r.Config.Tasks[name]
+	return t != nil && t.Awaits != ""
+}
+
 func lightParentTask(r *Runner) string {
 	if parent := os.Getenv(LightParentEnv); parent != "" {
 		return parent
@@ -2657,12 +2666,23 @@ func (r *Runner) admitTaskHistoryWithRetry(name string, t *config.Task, retry st
 	if r.HeavyHistoryPath == "" || r.HeavyHistoryKeyPrefix == "" || r.LightLimit <= 0 {
 		return nil
 	}
-	h, refused, light, err := TaskHistoryByKey(r.HeavyHistoryPath, r.HeavyHistoryKeyPrefix+"\x00"+name, r.LightLimit, time.Now(), t.Heavy)
+	h, refused, light, err := TaskHistoryOf(r.HeavyHistoryPath, r.HeavyHistoryKeyPrefix+"\x00"+name, r.LightLimit, time.Now(), t)
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
 		return nil
 	}
 	return r.applyTaskHistoryAdmissionVerdict(name, t, h, refused, light, retry)
+}
+
+// TaskHistoryOf is TaskHistoryByKey for the task t as its config has it: one
+// that awaits another machine is judged by its CPU here, over its runs since
+// it awaits.
+func TaskHistoryOf(path, key string, limit time.Duration, now time.Time, t *config.Task) (history TaskHistory, refused, light bool, err error) {
+	history, refused, light, err = TaskHistoryByKey(path, key, limit, now, t.Heavy)
+	if err == nil && t.Awaits != "" {
+		refused = history.AwaitsClean > 0
+	}
+	return history, refused, light, err
 }
 
 // TaskHistoryByKey reads task history and applies the same admission verdict
@@ -2693,14 +2713,51 @@ type TaskHistory struct {
 	// machine.
 	LocalOwn, LocalCPU float64
 	LocalCount         int
+	// AwaitsCount is the number of runs here as a task that awaits another
+	// machine, AwaitsCPU the CPU of the last one, AwaitsClean how many runs
+	// under the limit it needs to run without --heavy again, 0 if none.
+	AwaitsCount, AwaitsClean int
+	AwaitsCPU                float64
 }
 
 // MeasureTaskHistory measures a task's runs against the light limit.
 func MeasureTaskHistory(rows []stats.HeavySample, limit time.Duration) TaskHistory {
 	var h TaskHistory
 	h.Own, h.CPU, h.Recent, h.Count = taskHistoryMeasure(rows, limit)
-	h.LocalOwn, h.LocalCPU, _, h.LocalCount = taskHistoryMeasure(stats.LocalHeavySamples(rows), limit)
+	local := stats.LocalHeavySamples(rows)
+	h.LocalOwn, h.LocalCPU, _, h.LocalCount = taskHistoryMeasure(local, limit)
+	var over []bool
+	for _, row := range local {
+		if row.Awaits {
+			h.AwaitsCPU = row.CPUS
+			over = append(over, row.CPUS > limit.Seconds())
+		}
+	}
+	h.AwaitsCount, h.AwaitsClean = len(over), awaitsClean(over)
 	return h
+}
+
+// awaitsClean is how many runs under the limit end the refusal of a task that
+// awaits another machine: it is refused while its last run was over, or 2 of
+// the latest 5 were, so that a light run that ends after one that worked here
+// hides only a single one. The first run has no history, so one run that
+// worked here refuses the next.
+func awaitsClean(over []bool) int {
+	clean := 0
+	if len(over) > 0 && over[len(over)-1] {
+		clean = 1
+	}
+	for ; ; clean++ {
+		recent := 0
+		for _, o := range over[max(0, len(over)-5+clean):] {
+			if o {
+				recent++
+			}
+		}
+		if recent < 2 {
+			return clean
+		}
+	}
 }
 
 // Heavy tells whether an unmarked task is refused without --heavy.
@@ -2767,6 +2824,12 @@ func (r *Runner) applyTaskHistoryAdmissionVerdict(name string, t *config.Task, h
 		return nil
 	case t.Heavy && light:
 		r.noteLightByHistory(name, history.LocalOwn, history.LocalCPU, history.LocalCount)
+	case t.Awaits != "" && refused:
+		runs := "its last run"
+		if history.AwaitsCPU <= r.LightLimit.Seconds() {
+			runs = "2 or more of its last 5 runs"
+		}
+		return heavyRefusal("refused: %s awaits %s, but %s took more than %s of CPU on this machine (the last %.1fs, nested tasks included; user config limits.light); run it as %s: the refusal ends after %d such run(s) that pass under the limit; work that belongs here needs heavy: true in place of awaits", name, t.Awaits, runs, r.LightLimit, history.AwaitsCPU, retry, history.AwaitsClean)
 	case !t.Heavy && refused:
 		reason := fmt.Sprintf("%s by p90 without waits", historyDuration(history.Own))
 		if history.Recent >= 3 && history.Own <= r.LightLimit.Seconds() && history.CPU <= r.LightLimit.Seconds() {
@@ -2886,7 +2949,7 @@ func (w *heavyGraphWalker) heavyByMarkOrHistory(name string, t *config.Task) (bo
 	if w.runner.HeavyHistoryPath == "" || w.runner.LightLimit <= 0 || w.runner.HeavyHistoryKeyPrefix == "" {
 		return t.Heavy, nil
 	}
-	h, refused, light, err := TaskHistoryByKey(w.runner.HeavyHistoryPath, w.runner.HeavyHistoryKeyPrefix+"\x00"+name, w.runner.LightLimit, time.Now(), t.Heavy)
+	h, refused, light, err := TaskHistoryOf(w.runner.HeavyHistoryPath, w.runner.HeavyHistoryKeyPrefix+"\x00"+name, w.runner.LightLimit, time.Now(), t)
 	if err != nil {
 		return false, err
 	}
@@ -3557,6 +3620,18 @@ func (r *Runner) Confirm(ctx context.Context, name string, target bool) error {
 // what releases its admission; a split gate places each step instead.
 func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config.Task, args []string) (leave func() error, err error) {
 	none := func() error { return nil }
+	if t.Awaits != "" && !t.Heavy {
+		// The CPU of a container is in no measure the task is judged by.
+		for _, s := range t.Run {
+			why, err := r.containerHere(s, r.taskDir(t), args)
+			if err != nil {
+				return nil, err
+			}
+			if why != "" {
+				return nil, fmt.Errorf("task %s awaits %s, but %s, and their CPU would not be counted; mark the task heavy: true in place of awaits, or move that work off this machine", name, t.Awaits, why)
+			}
+		}
+	}
 	if r.gateSplit {
 		f.heavy = t.Heavy
 		if t.Heavy {
@@ -4536,7 +4611,9 @@ func (r *Runner) stepLightParent() string {
 	if len(r.frames) == 0 || r.heavy != 0 || r.frames[0].heavy || os.Getenv(AdmittedEnv) != "" || os.Getenv(GateBaseEnv) != "" {
 		return ""
 	}
-	if parent := r.frames[0].task; parent != "deploy" {
+	// Heavy work started by a step of a task that awaits another machine
+	// queues for itself.
+	if parent := r.frames[0].task; parent != "deploy" && !r.awaits(parent) {
 		return parent
 	}
 	return ""
@@ -6067,16 +6144,23 @@ func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
 	r.Stats.Write(rec)
 	// The exec and gate pseudo-tasks are journal names, not tasks a project
 	// can mark: their history would be the largest files and nobody reads it.
-	if rec.Kind == stats.KindTask && rec.Task != "" && rec.Task != ExecTask && rec.Task != stats.GateTask && !rec.Interrupted {
+	if rec.Kind == stats.KindTask && rec.Task != "" && rec.Task != ExecTask && rec.Task != stats.GateTask {
+		cpu := time.Duration(0)
+		if rec.Host == "" {
+			cpu = use.User + use.Sys
+		}
+		// Of a task that awaits another machine, a run that did not pass says
+		// only that it worked here, never that it is light.
+		awaits := r.awaits(rec.Task)
+		unfinished := rec.Interrupted || awaits && rec.Exit != 0
+		if unfinished && (!awaits || cpu <= r.LightLimit) {
+			return
+		}
 		path, err := stats.Path()
 		if err != nil {
 			r.Stats.Warn(err)
 		} else {
 			own := max(use.Wall-use.Wait, 0)
-			cpu := time.Duration(0)
-			if rec.Host == "" {
-				cpu = use.User + use.Sys
-			}
 			repo := rec.Repo
 			if repo == "" && r.Repo != nil {
 				repo = r.Repo.CommonDir
@@ -6084,7 +6168,7 @@ func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
 			if repo == "" {
 				repo = rec.Project
 			}
-			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: rec.Host != ""}); err != nil {
+			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: rec.Host != "", Awaits: awaits}); err != nil {
 				r.Stats.Warn(err)
 			}
 		}

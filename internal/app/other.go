@@ -1459,7 +1459,7 @@ func (a *App) Check(ctx context.Context) error {
 		return err
 	}
 	if names := tasksWithUnskippableHeavyDep(cfg); len(names) > 0 {
-		a.warn("tasks %s always run a heavy dependency that cannot be skipped; add heavy: true to the task", strings.Join(names, ", "))
+		a.warn("tasks %s always run a heavy dependency that cannot be skipped; add heavy: true to the task%s", strings.Join(names, ", "), inPlaceOfAwaits(cfg, names))
 	}
 	a.printf("checks passed")
 	return nil

@@ -492,8 +492,8 @@ defaults, which can limit them to one thread. A light step with `{threads}`
 gets `GOMAXPROCS` only when the environment leaves it unset.
 
 On Linux, when akit's `busy --half` mode is active, a newly started local heavy scope
-gets a CPU quota of half the machine's threads. Child commands get
-`GOMAXPROCS` set to that half, rounded up to an integer, when the caller did
+gets a CPU quota of half the `runnable` limit of akit's `pressure.yaml`, or half
+the machine's threads without one. Child commands get `GOMAXPROCS` set to that half, rounded up to an integer, when the caller did
 not set it. The mode does not change tasks already running when enabled, and
 does not affect a `remote_heavy` host; off Linux it sets neither.
 
@@ -646,7 +646,8 @@ a symlink that is absolute or leads out of it, a file that is neither regular
 nor a directory, `out` or `pc-out` at
 its top, more than 20000 entries or 256 MiB, or a file named as keys, passwords
 and tokens are: `.env`, `*.env`, a private key or a key store, a file other than a
-source or a page with `secret`, `credential`, `token` or `passw` in its name,
+source or a page with `secret`, `credential`, `token` or `passw` in its name, a
+`.py` or `.sh` named just so (`credentials.py`, `secret.sh`),
 `.netrc`, `.npmrc`, a `credentials` directory, a nested `.git`
 (`outsideGoKeeps` has the whole list; a key under another name is sent);
 when the command has `-C`, `-modfile` or a package above
@@ -665,24 +666,63 @@ home directory outside the tree (the host hides the home directory: tools in
 install recorded for the host (otherwise it says which hashes differ); names
 `~`, `$HOME` or an absolute path outside the work tree
 other than the system's (`/usr/`, `/bin/`, `/etc/`, `/dev/null`, …);
-redirects output to a
-file (`> out`, `>> bin/log`; not to a device, `&2` or a `$variable`'s file);
-writes files where it runs: `go build` (unless `-o /dev/null`, or without `-o`
-on a pattern with `...`: Go drops the result, and the program of a pattern that
-matches one main package alone is seen on the host and built here again; shell
-text with such a build stays here when it runs more than `go` and a few words
-that write nothing, as `mv` may take that program away, and a script file with
-one always does), `go run`,
-`go install`, `go generate`, `go mod`, `go get`, `go fix` without `-diff`,
-`go test` or `go vet` with an output flag, `gofmt -w`, `goimports -w`,
-`glint check --cpuprofile`, or a `tee` to a file; a non-go step also stays
-when a `worktree.link` path links out of the tree. graft reads the shell
-text of a `sh:` step and of `sh -c` (and `bash`, `dash`, `zsh`, `ksh`), the
-script a shell or a path runs, the Makefile `make` reads, and skips their
-comments; it follows sourced files named plainly or by the script's own
-directory (`. "$(dirname "$0")/lib.sh"`) and plainly launched shell scripts up to eight
-levels, without following cycles. It also reads a script file passed to
-Python, Node, Perl or Ruby.
+redirects output to a file by `>`, `>>`, `>|`, `&>`, `&>>`, `<>` or `>& out`
+(not to a device as `/dev/null`, to a descriptor as `&2` or `&-`, or to a file
+in a variable, `> "$log"`); writes files where it runs: `go build` (unless
+`-o /dev/null`, or without `-o` on a pattern with `...`: Go drops the result,
+and the program of a pattern that matches one main package alone is seen on the
+host and built here again; shell text with such a build stays here when it runs
+more than `go` and a few words that write nothing, as `mv` may take that
+program away, and a script file with one always does), `go run`, `go install`,
+`go generate`, `go mod`, `go get`, `go fix` without `-diff`, `go test` or
+`go vet` with an output flag, `gofmt -w`, `goimports -w`,
+`glint check --cpuprofile`, or a `tee` to a file under the same rule; a non-go
+step also stays when a `worktree.link` path links out of the tree.
+
+graft parses the shell text of a step, the text of `sh -c` (and `bash`, `dash`,
+`zsh`, `ksh`) or `eval`, a here-document of a shell and the lines of a script
+in one way, and reads every script they start: by a shell with any of its
+options (`bash -O extglob --rcfile rc x.sh`), by its path, from `< x.sh`, by
+`source`, under `env`, `timeout`, `nice`, `xargs` and other wrappers, after
+`cd` or `env -C`, with the script's own arguments and the variables the text
+sets once put in. The arguments of any other program are no command:
+`grep -n bash x.sh` starts nothing. A `>` in a word is no redirection: printed,
+compared or searched for (`echo "a -> b"`, `[[ a > b ]]`, `grep '<x>'`) it
+writes nothing; in a word another program, a variable or a pipe to either gets
+it counts, as that program may run the text or write by it
+(`awk '{print > "out"}'`), and so it does in text graft cannot parse and in
+other languages.
+
+A program in a variable, an array or a substitution may be a wrapper or nothing
+(`$SUDO ./x.sh`, `$(command -v nice) bash x.sh`, `"${cmd[@]}"`, make's `$(Q)`):
+graft reads as a command each value the text gives the name, with what `+=`
+adds and the items of a `for`, and the first word after it that is no option,
+number, assignment or another such program, when it is a shell, a program graft
+knows or a script file that exists. It skips comments, follows scripts up to
+eight levels and does not repeat cycles.
+
+For `make` graft reads `GNUmakefile`, `makefile` and `Makefile` or the file of
+`-f FILE` (not of `--file=FILE` or `-fFILE`) and the files these include by a
+plain name: the recipes after a tab or after the `;` of a rule, without the `@`,
+`-` and `+` before them, and `$(shell ...)`, with variables, `define` blocks,
+`$(call ...)` and `$(if ...)` put in; of a variable with several values it reads
+each. For Python, Node, Perl and Ruby it reads the script file, not the code of
+`-c` or `-e`, and looks in it for shell commands by their words only.
+
+A step that starts a shell script graft cannot read stays here and says which:
+its name or text is in a variable the text does not set (`bash "$X"`,
+`sh -c "$X"`), it comes from a pipe, a device or another command's descriptor,
+which graft never opens, it follows a `cd` to a directory only the run knows,
+the shell has an option graft does not know, the text does not parse, or it is
+more than eight scripts deep. Let go unread are a file sourced by a name or in
+a directory only the run knows (`. "$LIB/x.sh"`), a program in a variable
+(`"$GO" test`) unless its name ends as a shell script's does or a script
+follows it as above, what a launcher graft does not know by name starts
+(`xvfb-run`, `chronic`, `hyperfine`, `parallel`, `gosu`), a command made by
+`set --` (`set -- bash x.sh; "$@"`), `read`, `mapfile` or `printf -v`, an
+alias, what a Makefile includes by a variable, the code of `-c` and `-e`, what
+the words of another language do not show, and a script that does not exist
+yet.
 
 With `remote_heavy.git: false` (the default), graft treats references to
 `git` and `.git` in the text it reads as a reason to run here. A host
@@ -696,7 +736,7 @@ working directory; otherwise it checks the working directory after `-C` and
 `GIT_WORK_TREE`. Graft removes the wrapper's marker from the step output.
 Only records for the current Git detection rule are reused. A step
 that reads the tree's metadata directly, calls Git by absolute path, or
-launches a script in a form the text filter cannot follow may give a
+launches a script in one of the forms let go above may give a
 different result on the host. This includes Go tests that read `.git`.
 
 For a user `remote_heavy` that uses `when: always`, `run_git` may name a
@@ -1902,6 +1942,7 @@ tasks:
     deps: [build]              # run first, each task at most once per invocation
     test_db: true              # pass the test database DSN (see below)
     heavy: true                # wait while the machine is loaded (user config load), GRAFT_THREADS set
+                               # (a task that only waits for another machine: awaits: host-b instead, see below)
     memory_max: 12G            # heavy only: scope memory ceiling; size in binary K/M/G or 1..100% of RAM
     memory_high: 8G            # heavy only: reclaim page cache sooner; at or below memory_max
     remote: false              # heavy: stay here with remote_heavy (true: busy gates can send eligible checks or one process/shell step with no deps)
@@ -1950,6 +1991,38 @@ dotenv_sets:                   # key lists several tasks and services share
   script run outside graft does not ask for confirmation. A task with `confirm`
   cannot also have `cache`, nor be reached from a task with `cache` (see Cache):
   a hit skips the task and cache commands run before confirmation.
+- `awaits: host-b` marks a task whose heavy work another machine does, over
+  `ssh` say, while its steps here wait for it. The value names that machine
+  in messages. The task takes no place in this machine's queue, and only the
+  CPU its processes took here makes it heavy, not its own time. Runs before
+  the field was set do not count. It is refused while its last run here took
+  more than `limits.light` of CPU, or two of its last five did; the first run
+  is not judged, and says at its end that the next will be refused. `--heavy`
+  queues the task whole, and such runs count: after one to four of them that
+  pass under the limit it runs without the flag again, and the refusal says
+  how many. A run that failed or was interrupted counts only if it was over
+  the limit; one whose graft was killed by `SIGKILL` leaves no record. Work
+  that belongs here needs `heavy: true` in place of `awaits`.
+  `limits.task` and `graft stats` still count the whole time.
+  - `graft exec --heavy` and `graft <heavy task>` in a step queue for
+    themselves; their CPU here still counts toward the task. A heavy task in
+    `deps` or a task step is refused as under any light task.
+  - Runs of the task side by side are ordered by when they end, and those
+    already started are not refused.
+  - `awaits` beside `heavy: true` or `test_db: true` is a config error.
+  - A step that starts `docker`, `docker-compose`, `podman` or `nerdctl` on
+    this machine is refused at the start, in its own text and in the scripts
+    and Makefiles it runs, wherever `ssh` stands beside them; what `ssh` runs
+    on the other machine is not. Scripts of other languages are read by their
+    words: one of these names refuses the step unless `ssh` stands before it
+    in the same statement. Not noticed: a name only the run knows, the
+    arguments of a program graft does not know and a nested `graft`.
+  - The CPU is that of the steps' processes and their descendants that ended
+    before the step did. Containers, `systemd-run` units, servers the step
+    only talks to, processes still running when the step ends, in the
+    background or detached, and children of one that ignores `SIGCHLD` are
+    not in it: keep them out of such a task.
+  - Memory and disk load here are not judged.
 - A step is a string (split into words, no shell; pipes, `$VAR` and
   redirects are errors), a list (argv as is), `{sh: "..."}`, `{task: name}`,
   `{service: action [name]}` or `{install: paths}` (below). A string with
@@ -2356,8 +2429,11 @@ line names the task and its repository, and what graft now does with the task:
 ```text
 graft: unmarked over 10s: test in projectA takes 12.4s by p90 own time (11.8s CPU, 5 runs); refused without --heavy; mark it heavy: true (user config limits.light)
 graft: marked under 8s: build in projectA takes 5.1s by p90 own time (4.8s CPU, 5 runs); runs without the queue; heavy: true can go
+graft: awaits host-b: suite in projectA takes 1204.3s by p90 own time; its last run took 1.9s CPU on this machine (41 runs with awaits); runs without the queue
 graft: 2 task(s) skipped: no readable .graft.yaml
 ```
+
+A task with `awaits` (see Tasks) is always listed, and judged by its CPU alone.
 
 A refusal of heavy work without `--heavy` exits 75, so a caller tells it from
 the command's own failure and can repeat the run with `--heavy`. A light task also exits 75 when a failed step contains a refusal from a nested graft,
@@ -2377,6 +2453,7 @@ the task.
 ```text
 graft: light over the limit: build took 12.0s without waits, above 10s (user config limits.light); if this goes on, its next runs need --heavy; mark it heavy: true or split it
 graft: light over the limit: exec go test took 14.2s without waits, above 10s (user config limits.light); if this goes on, its next runs need --heavy; run it as graft exec --heavy -- …
+graft: suite awaits host-b, but took 14.2s of CPU on this machine, above 10s (user config limits.light); its next run will be refused without --heavy; move that work off this machine, or mark it heavy: true in place of awaits
 ```
 
 Light gate history and deepen price windows read closed rotated files through
