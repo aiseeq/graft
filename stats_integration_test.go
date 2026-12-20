@@ -511,10 +511,10 @@ func TestStatsCommand(t *testing.T) {
 		t.Error("host resource note shown without a host record in the report")
 	}
 	want := []string{
-		"TASK RUNS WALL MED WALL MAX CPU MED TREE MEM MEM MAX FAILED SAVED",
-		"test 2 1m30s 2m0s 40s 2.5 GB 700 MB 0% -",
-		"lint 3 20s 30s 7s - 8.8 GB 33% -",
-		"remote 1 1s 1s 1s - - 0% -",
+		"TASK RUNS WALL MED WALL MAX CPU MED CPU SUM TREE MEM MEM MAX FAILED SAVED",
+		"test 2 1m30s 2m0s 40s 1m20s 2.5 GB 700 MB 0% -",
+		"lint 3 20s 30s 7s 21s - 8.8 GB 33% -",
+		"remote 1 1s 1s 1s 1s - - 0% -",
 	}
 	if got := rows(out); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("graft stats:\n%s", out)
@@ -523,7 +523,7 @@ func TestStatsCommand(t *testing.T) {
 		t.Errorf("the torn line is not reported:\n%s", out)
 	}
 	month := f.mustGraft("stats", "--since", "30d")
-	if got := rows(month); len(got) != 4 || got[2] != "lint 4 15s 30s 6s - 19.5 GB 25% -" || got[3] != "remote 1 1s 1s 1s - - 0% -" {
+	if got := rows(month); len(got) != 4 || got[2] != "lint 4 15s 30s 6s 22s - 19.5 GB 25% -" || got[3] != "remote 1 1s 1s 1s 1s - - 0% -" {
 		t.Errorf("30 days: %q", got)
 	}
 	// The log starts 10 days ago: the header says so, not 30 days.
@@ -534,18 +534,18 @@ func TestStatsCommand(t *testing.T) {
 		t.Errorf("a 7-day report of a 10-day log names its first line:\n%s", out)
 	}
 	if got := rows(f.mustGraft("stats", "--since", "90m", "--task", "lint")); strings.Join(got, "\n") != strings.Join([]string{
-		"STEP RUNS WALL MED WALL MAX CPU MED TREE MEM MEM MAX FAILED SAVED",
-		"(task) 1 10s 10s 5s - 8.8 GB 0% -",
-		"shellcheck *.sh 1 9s 9s 4s - 8.8 GB 0% -",
-		"go vet ./... 1 1s 1s 1s - 300 MB 0% -",
+		"STEP RUNS WALL MED WALL MAX CPU MED CPU SUM TREE MEM MEM MAX FAILED SAVED",
+		"(task) 1 10s 10s 5s 5s - 8.8 GB 0% -",
+		"shellcheck *.sh 1 9s 9s 4s 4s - 8.8 GB 0% -",
+		"go vet ./... 1 1s 1s 1s 1s - 300 MB 0% -",
 	}, "\n") {
 		t.Errorf("--task lint: %q", got)
 	}
-	if got := rows(f.mustGraft("stats", "--project", other)); len(got) != 2 || got[1] != "build 1 3s 3s 2s - 1000 MB 0% -" {
+	if got := rows(f.mustGraft("stats", "--project", other)); len(got) != 2 || got[1] != "build 1 3s 3s 2s 2s - 1000 MB 0% -" {
 		t.Errorf("--project: %q", got)
 	}
 	got := rows(f.mustGraft("stats", "--all"))
-	if len(got) != 5 || !strings.HasPrefix(got[0], "PROJECT TASK") || got[1] != root+" test 2 1m30s 2m0s 40s 2.5 GB 700 MB 0% -" || got[2] != root+" lint 3 20s 30s 7s - 8.8 GB 33% -" || got[4] != root+" remote 1 1s 1s 1s - - 0% -" {
+	if len(got) != 5 || !strings.HasPrefix(got[0], "PROJECT TASK") || got[1] != root+" test 2 1m30s 2m0s 40s 1m20s 2.5 GB 700 MB 0% -" || got[2] != root+" lint 3 20s 30s 7s 21s - 8.8 GB 33% -" || got[4] != root+" remote 1 1s 1s 1s 1s - - 0% -" {
 		t.Errorf("--all: %q", got)
 	}
 	if out, code := f.graft("", "stats", "--all", "--project", other); code != 2 {
@@ -680,7 +680,7 @@ func TestStatsAllByRepoCombinesCopiesFromRecords(t *testing.T) {
 	}
 	grouped := f.mustGraft("stats", "--all", "--by", "repo", "--since", "7d")
 	groupedRows := outputRows(grouped)
-	if len(groupedRows) != 3 || groupedRows[0] != "PROJECT TASK RUNS WALL MED WALL MAX CPU MED TREE MEM MEM MAX FAILED SAVED" {
+	if len(groupedRows) != 3 || groupedRows[0] != "PROJECT TASK RUNS WALL MED WALL MAX CPU MED CPU SUM TREE MEM MEM MAX FAILED SAVED" {
 		t.Fatalf("--by repo should produce two repository rows:\n%s", grouped)
 	}
 	if !strings.Contains(groupedRows[1], "projectA build 3 20s 1m40s") || !strings.Contains(groupedRows[1], "900 MB") {

@@ -38,10 +38,12 @@ type StatsOptions struct {
 	// Tests reports the tests instead of the tasks.
 	Tests bool
 	// MaxLoad, when set, takes only the runs whose load stayed below it.
-	MaxLoad  float64
-	Value    string
-	MinRuns  int
-	Failures bool
+	MaxLoad float64
+	// NestedCPU counts in a task's CPU the tasks run in it.
+	NestedCPU bool
+	Value     string
+	MinRuns   int
+	Failures  bool
 	// Refused reports the raw git commits the hook refused instead of the tasks.
 	Refused bool
 	// Admissions reports the shared machine queue across all projects.
@@ -280,7 +282,7 @@ func untilText(until time.Time) string {
 }
 
 func (a *App) statsFilter(o StatsOptions, since time.Time) (stats.Filter, string, error) {
-	f := stats.Filter{Since: since, Task: o.Task, In: o.In, MaxLoad: o.MaxLoad}
+	f := stats.Filter{Since: since, Task: o.Task, In: o.In, MaxLoad: o.MaxLoad, NestedCPU: o.NestedCPU}
 	where := "every project"
 	if !o.All {
 		project, err := a.statsProject(o.Project)

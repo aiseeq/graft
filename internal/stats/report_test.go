@@ -355,3 +355,47 @@ func TestSummarizeOwnMedSubtractsAllWait(t *testing.T) {
 		})
 	}
 }
+
+func TestSummarizeTaskCPUWithoutNested(t *testing.T) {
+	end := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	records := []Record{
+		// exec ran a step that started a graft running test, which ran
+		// build as a dep in the same graft.
+		{Time: end, Kind: KindTask, Project: "projectA", Task: "exec", Run: "outer", WallS: 100, UserS: 50, SysS: 10},
+		{Time: end.Add(-time.Second), Kind: KindTask, Project: "projectA", Task: "test", Run: "inner", Parent: "outer", WallS: 90, UserS: 30, SysS: 5},
+		{Time: end.Add(-2 * time.Second), Kind: KindTask, Project: "projectA", Task: "build", Run: "inner", In: "test", WallS: 20, UserS: 8, SysS: 2},
+		// A nested graft on another machine counts more than the step here.
+		{Time: end, Kind: KindTask, Project: "projectA", Task: "gate", Run: "light", WallS: 50, UserS: 1},
+		{Time: end.Add(-time.Second), Kind: KindTask, Project: "projectA", Task: "glint", Run: "host", Parent: "light", WallS: 40, UserS: 30},
+		// A child the report leaves out (another project, an earlier
+		// time) is still out of its parent's own CPU.
+		{Time: end.Add(-48 * time.Hour), Kind: KindTask, Project: "projectA", Task: "exec", Run: "old", WallS: 100, UserS: 20},
+		{Time: end.Add(-48*time.Hour - time.Second), Kind: KindTask, Project: "projectB", Task: "test", Run: "old-inner", Parent: "old", WallS: 90, UserS: 15},
+	}
+	cpu := func(f Filter) map[string][2]float64 {
+		rows, _ := Summarize(records, f)
+		got := map[string][2]float64{}
+		for _, r := range rows {
+			got[r.Label] = [2]float64{r.CPUMed, r.CPUSum}
+		}
+		return got
+	}
+	own := cpu(Filter{Since: end.Add(-time.Hour), Project: "projectA"})
+	want := map[string][2]float64{"exec": {25, 25}, "test": {25, 25}, "build": {10, 10}, "gate": {0, 0}, "glint": {30, 30}}
+	if !reflect.DeepEqual(own, want) {
+		t.Fatalf("own CPU = %v, want %v", own, want)
+	}
+	full := cpu(Filter{Since: end.Add(-time.Hour), Project: "projectA", NestedCPU: true})
+	want = map[string][2]float64{"exec": {60, 60}, "test": {35, 35}, "build": {10, 10}, "gate": {1, 1}, "glint": {30, 30}}
+	if !reflect.DeepEqual(full, want) {
+		t.Fatalf("CPU with nested = %v, want %v", full, want)
+	}
+	// A breakdown shows the whole task, its parts on rows below.
+	if got := cpu(Filter{Since: end.Add(-time.Hour), Project: "projectA", Task: "test"})[TaskLabel]; got != [2]float64{35, 35} {
+		t.Fatalf("broken down test = %v, want 35 with build", got)
+	}
+	// exec's runs: 25 and 20-15.
+	if got := cpu(Filter{Since: end.Add(-72 * time.Hour), Project: "projectA"})["exec"]; got != [2]float64{15, 30} {
+		t.Fatalf("exec with a child out of the report = %v, want median 15, sum 30", got)
+	}
+}

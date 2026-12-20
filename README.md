@@ -2867,7 +2867,11 @@ to stats.
 task, the heaviest in memory first: runs, median and maximum wall time,
 when some run waited the median and maximum wait within it (`WAIT MED`,
 `WAIT MAX`) and what the runs waited for, the longest first, with its total
-(`WAIT WHY`, from `wait_why`), median CPU time (user + system), peak process
+(`WAIT WHY`, from `wait_why`), median and total CPU time (user + system,
+`CPU MED`, `CPU SUM`) without the tasks run in the task (its deps and inner
+tasks, a graft its steps started: they have rows of their own, so the rows
+add up to the machine's CPU; `--nested-cpu` counts them in, as the task's
+line records them; `--task` breakdowns always do), peak process
 tree memory (`TREE MEM`) and single-process memory (`MEM MAX`), and, if any
 run recorded it, the largest cgroup peak across runs (`CGROUP PEAK`, `-` on
 rows without a value), the share of failed runs, and the wall time the cache
