@@ -621,3 +621,32 @@ func TestRemoteCmdDropsEnvWordWithoutVariables(t *testing.T) {
 		t.Fatalf("an --env word without variables: %q", remote.Args)
 	}
 }
+
+func TestRemoteCmdKeepsOwnNamesAndCase(t *testing.T) {
+	t.Setenv(PassEnvEnv, "GRAFT_TEST_CASE,"+pcTreesEnv+",host_tmpdir")
+	t.Setenv("GRAFT_TEST_CASE", "upper")
+	t.Setenv("graft_test_case", "lower")
+	t.Setenv(pcTreesEnv, "caller-trees")
+	t.Setenv("host_tmpdir", "caller-tmp")
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.remoteHeavy = &config.RemoteHeavy{Run: []string{"bash", "--env={env}", "--tree", config.RootPlaceholder, "--"}, When: "always"}
+	r.userRemote = true
+	remote := r.remoteCmd(context.Background(), exec.Command("true"), nil, nil, "")
+	for _, kv := range []string{"GRAFT_TEST_CASE=upper", "graft_test_case=lower"} {
+		if !slices.Contains(remote.Env, kv) {
+			t.Fatalf("run's environment lacks %s: %q", kv, remote.Env)
+		}
+	}
+	// Names graft or the host wrapper set go as words, as before {env}.
+	for _, word := range []string{pcTreesEnv + "=caller-trees", "host_tmpdir=caller-tmp"} {
+		if !slices.Contains(remote.Args, word) {
+			t.Fatalf("argv lacks %s: %q", word, remote.Args)
+		}
+	}
+	for _, word := range []string{"--env=" + pcTreesEnv, "--env=host_tmpdir"} {
+		if slices.Contains(remote.Args, word) {
+			t.Fatalf("argv has %s: %q", word, remote.Args)
+		}
+	}
+}

@@ -86,6 +86,7 @@ func TestParseRemoteHeavyErrors(t *testing.T) {
 		"empty run_git":           {"remote_heavy: {host: pc, up: [a], run: [b], run_git: []}\n", "remote_heavy.run_git"},
 		"run_git with git":        {"remote_heavy: {host: pc, up: [a], run: [b], run_git: [c], git: true}\n", "run_git cannot be used"},
 		"run_git status mismatch": {"remote_heavy: {host: pc, up: [a], run: [b, '{status}'], run_git: [c]}\n", "must both name {status}"},
+		"env after --":            {"remote_heavy: {host: pc, up: [a], run: [b, --, '--env={env}', c]}\n", "{env} after --"},
 		"run_git env mismatch":    {"remote_heavy: {host: pc, up: [a], run: [b, '--env={env}'], run_git: [c]}\n", "must both name {env}"},
 
 		"unknown key": {"remote_heavy: {host: pc, up: [a], run: [b], dir: x}\n", "dir"},

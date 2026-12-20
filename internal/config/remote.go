@@ -115,6 +115,11 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 }
 
 func validateRemoteHeavyCommands(r *RemoteHeavy) error {
+	for name, command := range map[string][]string{"run": r.Run, "run_git": r.RunGit} {
+		if i := slices.Index(command, "--"); i >= 0 && CommandNamesEnv(command[i:]) {
+			return fmt.Errorf("remote_heavy.%s: {env} after -- would be a word of the step, not of %s", name, command[0])
+		}
+	}
 	if CommandNamesControl(r.Run) && !CommandNamesStatus(r.Run) {
 		return errors.New("remote_heavy.run: {control} requires {status} to confirm whether the command started")
 	}

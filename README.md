@@ -1046,7 +1046,8 @@ the command starts read too), or keep the run here with `graft exec --heavy
 machine has. These go as `NAME=value` words of the host's command, which `ps`
 shows; a word of `run` and `run_git` with `{env}` in it, `--env={env}` for
 `worker pc`, takes them by name instead, one word each, and the values go in
-the environment of `run` (not `HOME`, `TMPDIR` or the variables above).
+the environment of `run` (not `HOME`, `TMPDIR`, the variables above or those
+graft sets there, such as `WORKER_PC_TREES`); `{env}` must come before a `--`.
 `graft exec` prints both choices on the line that sends the run:
 `graft: exec: heavy, on pc
 (the caller's variables, TMPDIR too, stay here: --env NAME passes one, --local
