@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -57,6 +58,12 @@ const StatusPlaceholder = "{status}"
 
 // ControlPlaceholder names the worker pc control descriptor.
 const ControlPlaceholder = "{control}"
+
+// EnvPlaceholder in a word of remote_heavy's run gives one word per caller's
+// variable graft passes, the placeholder replaced by its name, and none when
+// there is none: `--env={env}` for worker pc. The value then goes in run's
+// environment, not its command line.
+const EnvPlaceholder = "{env}"
 
 // DefaultBrokenExit is the status of a step remote_heavy's run could not
 // carry, when broken_exit names none: the one graft exec gives its own
@@ -124,6 +131,8 @@ func validateRemoteHeavyCommands(r *RemoteHeavy) error {
 		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {status} or both omit it")
 	case CommandNamesControl(r.Run) != CommandNamesControl(r.RunGit):
 		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {control} or both omit it")
+	case CommandNamesEnv(r.Run) != CommandNamesEnv(r.RunGit):
+		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {env} or both omit it")
 	case r.Git:
 		return errors.New("remote_heavy.run_git cannot be used with remote_heavy.git: true")
 	default:
@@ -148,6 +157,11 @@ func CommandNamesStatus(command []string) bool {
 		}
 	}
 	return false
+}
+
+// CommandNamesEnv says whether a remote_heavy command names {env}.
+func CommandNamesEnv(command []string) bool {
+	return slices.ContainsFunc(command, func(arg string) bool { return strings.Contains(arg, EnvPlaceholder) })
 }
 
 // CommandNamesControl says whether a remote_heavy command names {control}.

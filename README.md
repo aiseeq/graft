@@ -1043,7 +1043,11 @@ environment: `FLAG=1 graft exec --heavy -- go test ./...` does not see
 …` (repeatable; it sets `GRAFT_PASS_ENV`, a comma-separated list the grafts
 the command starts read too), or keep the run here with `graft exec --heavy
 --local` or `GRAFT_HEAVY=local` when the command needs something only this
-machine has. `graft exec` prints both choices on the line that sends the run:
+machine has. These go as `NAME=value` words of the host's command, which `ps`
+shows; a word of `run` and `run_git` with `{env}` in it, `--env={env}` for
+`worker pc`, takes them by name instead, one word each, and the values go in
+the environment of `run` (not `HOME`, `TMPDIR` or the variables above).
+`graft exec` prints both choices on the line that sends the run:
 `graft: exec: heavy, on pc
 (the caller's variables, TMPDIR too, stay here: --env NAME passes one, --local
 runs here, for what only this machine has)`; a test that depends on the file

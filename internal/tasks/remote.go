@@ -21,6 +21,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
+	"github.com/aiseeq/graft/v2/internal/envx"
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/proc"
@@ -1092,12 +1093,31 @@ func passedEnv() []string {
 	return names
 }
 
+// envByFlag are the caller's variables of PassEnvEnv that run takes by the
+// name in its {env} words: the caller chose them, and a value may be a
+// secret no command line should show. hostEnv holds none; TMPDIR and HOME
+// are the host's own, the wrapper there reads the caller's TMPDIR.
+func envByFlag(command []string, vars map[string]string) []string {
+	if !config.CommandNamesEnv(command) {
+		return nil
+	}
+	var names []string
+	for _, k := range passedEnv() {
+		_, own := vars[k]
+		_, set := os.LookupEnv(k)
+		if set && !own && !slices.Contains(hostEnv, k) && k != "TMPDIR" && k != "HOME" && k != goFlagsEnv && k != placementEnv {
+			names = append(names, k)
+		}
+	}
+	return names
+}
+
 // appendPassedEnv appends the caller's passedEnv the task's vars do not set,
-// but GOFLAGS, which remoteCmd sends itself.
-func appendPassedEnv(words []string, vars map[string]string, wrapped bool, host string) []string {
+// but GOFLAGS, which remoteCmd sends itself, and those run takes by name.
+func appendPassedEnv(words []string, vars map[string]string, wrapped bool, host string, byFlag []string) []string {
 	for _, k := range passedEnv() {
 		v, set := os.LookupEnv(k)
-		if !set {
+		if !set || slices.Contains(byFlag, k) {
 			continue
 		}
 		if _, own := vars[k]; !own && k != goFlagsEnv && k != placementEnv {
@@ -1137,7 +1157,8 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		gitMetadata = true
 	}
 	key := r.workerKey()
-	words := make([]string, 0, len(command)+len(vars)+len(cmd.Args)+5)
+	flagged := envByFlag(command, vars)
+	words := make([]string, 0, len(command)+len(vars)+len(cmd.Args)+len(flagged)+5)
 	statusPath, _, statusErr := newRemoteStatusPath(command)
 	if statusErr != nil {
 		remote := exec.CommandContext(ctx, "/graft-status-path-unavailable")
@@ -1154,6 +1175,12 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		w = strings.ReplaceAll(w, config.RootPlaceholder, r.Root)
 		if statusPath != "" {
 			w = strings.ReplaceAll(w, config.StatusPlaceholder, statusPath)
+		}
+		if strings.Contains(w, config.EnvPlaceholder) {
+			for _, name := range flagged {
+				words = append(words, strings.ReplaceAll(w, config.EnvPlaceholder, name))
+			}
+			continue
 		}
 		words = append(words, w)
 	}
@@ -1176,7 +1203,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	} else if strings.TrimSpace(flags) == "" {
 		flags = os.Getenv(goFlagsEnv)
 	}
-	words = appendPassedEnv(words, vars, wrapWrites || r.wrapsHostGit(t), r.remoteHeavy.Host)
+	words = appendPassedEnv(words, vars, wrapWrites || r.wrapsHostGit(t), r.remoteHeavy.Host, flagged)
 	// A local GOWORK=off or auto overrides GOENV. Preserve that choice on
 	// the host, where the user's Go configuration may differ.
 	if glintCheckNoOutput(cmd.Args, nil) {
@@ -1247,6 +1274,9 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		r.remoteStatusPaths[remote] = statusPath
 	}
 	remote.Dir, remote.Env = r.Root, append(cmd.Environ(), key)
+	for _, name := range flagged {
+		remote.Env = envx.Set(remote.Env, name, os.Getenv(name)) // the caller's value, as in argv before
+	}
 	if r.commandNamesRoot(command) {
 		remote.Dir = cmd.Dir
 	}

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -35,7 +37,7 @@ func TestAppendPassedEnvOmitsUnsetVariable(t *testing.T) {
 	})
 	t.Setenv(PassEnvEnv, name+",TMPDIR")
 	t.Setenv("TMPDIR", "")
-	words := appendPassedEnv(nil, map[string]string{}, false, "hostA")
+	words := appendPassedEnv(nil, map[string]string{}, false, "hostA", nil)
 	for _, word := range words {
 		if word == name+"=" || strings.HasPrefix(word, "GRAFT_TMPDIR_PASSED=") || strings.HasPrefix(word, "GRAFT_REMOTE_HOST=") {
 			t.Fatalf("unset or wrapper-only variable was forwarded: %q (all: %q)", word, words)
@@ -554,5 +556,68 @@ func TestFastRemoteCheckDoesNotAddWait(t *testing.T) {
 	use := r.end(f, nil)
 	if use.Wait != 0 || len(use.WaitWhy) != 0 {
 		t.Fatalf("fast check wait = %+v", use)
+	}
+}
+
+func TestRemoteCmdPassesCallerVariablesByName(t *testing.T) {
+	value := "s3cr" + "et-value with 'quote'"
+	t.Setenv(PassEnvEnv, "GRAFT_TEST_PASSED,GOOS,TMPDIR,GRAFT_TEST_OWN")
+	t.Setenv("GRAFT_TEST_PASSED", value)
+	t.Setenv("GRAFT_TEST_OWN", "caller")
+	t.Setenv("GOOS", "linux")
+	t.Setenv("TMPDIR", t.TempDir())
+	for _, c := range []struct {
+		name   string
+		run    []string
+		byName bool
+	}{
+		{"by name", []string{"bash", "--env={env}", "--tree", config.RootPlaceholder, "--"}, true},
+		{"in argv without {env}", []string{"bash", "--tree", config.RootPlaceholder, "--"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newPCFirst(t)
+			r := p.runner(&config.Config{}, io.Discard, io.Discard)
+			r.remoteHeavy = &config.RemoteHeavy{Run: c.run, When: "always"}
+			r.userRemote = true
+			// The value is the caller's, as it was in argv, whatever the
+			// step's own environment holds.
+			step := exec.Command("true")
+			step.Env = []string{"PATH=" + os.Getenv("PATH")}
+			remote := r.remoteCmd(context.Background(), step, nil, map[string]string{"GRAFT_TEST_OWN": "task"}, "")
+			args := strings.Join(remote.Args, "\x00")
+			if got := strings.Contains(args, value); got == c.byName {
+				t.Fatalf("value in argv = %v, want %v: %q", got, !c.byName, remote.Args)
+			}
+			if got := slices.Contains(remote.Args, "--env=GRAFT_TEST_PASSED"); got != c.byName {
+				t.Fatalf("--env=GRAFT_TEST_PASSED in argv = %v, want %v: %q", got, c.byName, remote.Args)
+			}
+			if c.byName && !slices.Contains(remote.Env, "GRAFT_TEST_PASSED="+value) {
+				t.Fatalf("run's environment lacks the passed value: %q", remote.Env)
+			}
+			// hostEnv and TMPDIR stay words of the command; the task's own
+			// value wins over the caller's and is no flag.
+			for _, word := range []string{"GOOS=linux", "GRAFT_TEST_OWN=task"} {
+				if !slices.Contains(remote.Args, word) {
+					t.Fatalf("argv lacks %s: %q", word, remote.Args)
+				}
+			}
+			for _, word := range []string{"--env=GOOS", "--env=TMPDIR", "--env=GRAFT_TEST_OWN", "GRAFT_TEST_OWN=caller", "--env={env}"} {
+				if slices.Contains(remote.Args, word) {
+					t.Fatalf("argv has %s: %q", word, remote.Args)
+				}
+			}
+		})
+	}
+}
+
+func TestRemoteCmdDropsEnvWordWithoutVariables(t *testing.T) {
+	t.Setenv(PassEnvEnv, "")
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.remoteHeavy = &config.RemoteHeavy{Run: []string{"bash", "--env={env}", "--tree", config.RootPlaceholder, "--"}, When: "always"}
+	r.userRemote = true
+	remote := r.remoteCmd(context.Background(), exec.Command("true"), nil, nil, "")
+	if slices.ContainsFunc(remote.Args, func(w string) bool { return strings.HasPrefix(w, "--env=") }) {
+		t.Fatalf("an --env word without variables: %q", remote.Args)
 	}
 }
