@@ -353,8 +353,10 @@ func (c *callReader) program(call shellcmd.Call) string {
 		if expands || name != "" && unquote.Replace(filepath.Base(plain)) == name {
 			return c.value(plain, call.Offset)
 		}
-		// shellcmd has put in the last value of the variable.
-		if variable, _, rest, ok := variableOf(word); ok && rest == "" && c.holds(variable, name) {
+		// shellcmd has put in the last value of the variable, or found no
+		// name in it, as in T=$(command -v timeout); "$T" 5 ./x.sh: then the
+		// values are read as the program.
+		if variable, _, rest, ok := variableOf(word); ok && rest == "" && (name == "" || c.holds(variable, name)) {
 			return word
 		}
 	}
