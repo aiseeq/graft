@@ -21,7 +21,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/checks"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
-	"github.com/aiseeq/graft/v2/internal/envx"
+
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/proc"
@@ -1093,6 +1093,11 @@ func passedEnv() []string {
 	return names
 }
 
+// runOwnEnv are the names a value by name could not reach the step under:
+// the host's own TMPDIR and HOME, GOFLAGS remoteCmd sends itself, and those
+// graft or its host wrapper set in run's environment.
+var runOwnEnv = []string{"TMPDIR", "HOME", goFlagsEnv, placementEnv, pcTreesEnv, "host_tmpdir", "GRAFT_HOST_TMPDIR"}
+
 // envByFlag are the caller's variables of PassEnvEnv that run takes by the
 // name in its {env} words: the caller chose them, and a value may be a
 // secret no command line should show. hostEnv holds none; TMPDIR and HOME
@@ -1105,7 +1110,7 @@ func envByFlag(command []string, vars map[string]string) []string {
 	for _, k := range passedEnv() {
 		_, own := vars[k]
 		_, set := os.LookupEnv(k)
-		if set && !own && !slices.Contains(hostEnv, k) && k != "TMPDIR" && k != "HOME" && k != goFlagsEnv && k != placementEnv {
+		if set && !own && !slices.Contains(hostEnv, k) && !slices.Contains(runOwnEnv, k) {
 			names = append(names, k)
 		}
 	}
@@ -1275,7 +1280,8 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	}
 	remote.Dir, remote.Env = r.Root, append(cmd.Environ(), key)
 	for _, name := range flagged {
-		remote.Env = envx.Set(remote.Env, name, os.Getenv(name)) // the caller's value, as in argv before
+		// The name as given: FOO and foo are two variables here.
+		remote.Env = append(slices.DeleteFunc(remote.Env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") }), name+"="+os.Getenv(name))
 	}
 	if r.commandNamesRoot(command) {
 		remote.Dir = cmd.Dir
