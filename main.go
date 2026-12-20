@@ -809,6 +809,7 @@ func statsCmd(a *app.App, args []string) error {
 	in := fs.String("in", "", "select task records run in this `task`; requires --task")
 	tests := fs.Bool("tests", false, "report tests instead of tasks: the slowest, and the flaky ones")
 	maxLoad := fs.Float64("max-load", 0, "count only the runs whose 1-minute load average stayed below this `load`")
+	nestedCPU := fs.Bool("nested-cpu", false, "count in a task's CPU the tasks it ran (its deps, the grafts its steps started), which also have rows of their own")
 	value := fs.String("value", "", "print one timing: wall-p50, wall-p95 or wait-p95")
 	minRuns := fs.Int("min-runs", 3, "minimum runs for --value")
 	failures := fs.Bool("failures", false, "show recent failed tasks and steps with their captured reason")
@@ -843,7 +844,7 @@ func statsCmd(a *app.App, args []string) error {
 	if err := validateStatsFlags(fs, *by, *project, *all, *task, *in, *tests, *maxLoad, *value, *minRuns, *failures, *refused); err != nil {
 		return err
 	}
-	return a.Stats(app.StatsOptions{Since: start, Until: end, By: *by, Project: *project, All: *all, Task: *task, In: *in, Tests: *tests, MaxLoad: *maxLoad, Value: *value, MinRuns: *minRuns, Failures: *failures, Refused: *refused})
+	return a.Stats(app.StatsOptions{Since: start, Until: end, By: *by, Project: *project, All: *all, Task: *task, In: *in, Tests: *tests, MaxLoad: *maxLoad, NestedCPU: *nestedCPU, Value: *value, MinRuns: *minRuns, Failures: *failures, Refused: *refused})
 }
 
 func parseStatsWindow(since, until string, untilSet bool) (time.Time, time.Time, error) {

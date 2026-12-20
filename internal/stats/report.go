@@ -902,6 +902,11 @@ type Filter struct {
 	// MaxLoad, when set, takes only the runs whose highest load stayed
 	// below it; runs without a load are left out.
 	MaxLoad float64
+	// NestedCPU keeps, in a report of tasks, the CPU of the tasks run in a
+	// task (a dep, a graft a step started) in that task's CPU too: its steps
+	// ran them. Without it a task's CPU is its own, so the rows add up to
+	// the machine's.
+	NestedCPU bool
 }
 
 // calm tells whether a run with peak load stays under maxLoad, 0 taking
@@ -932,7 +937,10 @@ type Row struct {
 	WaitWhy map[string]float64
 	// OwnMed is the median wall time without the waits.
 	OwnMed float64
+	// CPUMed and CPUSum are the median and the sum of the runs' CPU time,
+	// without the tasks nested in them unless Filter.NestedCPU.
 	CPUMed float64
+	CPUSum float64
 	// MaxRSSMB is the largest peak of a run; nil when none was reported.
 	MaxRSSMB *float64
 	// TreeMemMB is the largest peak of a run's process tree as a whole;
@@ -1043,9 +1051,13 @@ func summarizeFiltered(recs []Record, f Filter, projectKey func(*Record) string)
 		}
 	}
 	nestedWaits := NestedWaits(recs, selectedTasks)
+	var nestedCPU map[int]float64
+	if f.Task == "" && !f.NestedCPU {
+		nestedCPU = NestedCPU(recs)
+	}
 	rows := make([]Row, 0, len(order))
 	for _, k := range order {
-		row := summarize(k.project, k.label, recs, groups[k], nestedWaits)
+		row := summarize(k.project, k.label, recs, groups[k], nestedWaits, nestedCPU)
 		row.Hits, row.SavedS = hits[k].Hits, hits[k].WallS
 		rows = append(rows, row)
 	}
@@ -1063,6 +1075,41 @@ func summarizeFiltered(recs []Record, f Filter, projectKey func(*Record) string)
 // applying their report filters, so a parent omitted by time, project, task,
 // load or journal rotation does not hide its child's wait.
 func NestedWaits(recs []Record, selected []int) map[int]bool {
+	nested := make(map[int]bool)
+	for child := range nestedParents(recs, selected) {
+		nested[child] = true
+	}
+	return nested
+}
+
+// NestedCPU is, by task record, the CPU of the task records run in it: a
+// task's steps add to every task open around them, and a graft a step
+// started runs in the step, so the record's CPU holds theirs. The parents
+// are looked for among all the records, as a report leaving a child out
+// still shows its parent's own CPU.
+func NestedCPU(recs []Record) map[int]float64 {
+	var tasks []int
+	for i := range recs {
+		if recs[i].Kind == KindTask {
+			tasks = append(tasks, i)
+		}
+	}
+	nested := map[int]float64{}
+	for child, parent := range nestedParents(recs, tasks) {
+		nested[parent] += recs[child].UserS + recs[child].SysS
+	}
+	return nested
+}
+
+// ownCPU is a task record's CPU without nested's: never below 0, as a
+// nested graft on another machine counts that machine's CPU.
+func ownCPU(r *Record, nested float64) float64 {
+	return max(r.UserS+r.SysS-nested, 0)
+}
+
+// nestedParents maps each selected task record nested in another selected
+// one to that parent, as NestedWaits finds it.
+func nestedParents(recs []Record, selected []int) map[int]int {
 	byRun := map[string][]int{}
 	byRunTask := map[struct{ run, task string }][]int{}
 	for _, i := range selected {
@@ -1074,32 +1121,31 @@ func NestedWaits(recs []Record, selected []int) map[int]bool {
 		key := struct{ run, task string }{r.Run, r.Task}
 		byRunTask[key] = append(byRunTask[key], i)
 	}
-	nested := make(map[int]bool)
+	nested := make(map[int]int)
 	for _, i := range selected {
 		r := &recs[i]
 		if r.Kind != KindTask {
 			continue
 		}
-		parentFound := false
+		found := -1
 		for _, parent := range byRun[r.Parent] {
 			p := &recs[parent]
 			if r.Parent != "" && parent != i && (r.In == "" || p.Task == r.In) && containsInterval(p, r) {
-				parentFound = true
+				found = parent
 				break
 			}
 		}
-		inParentFound := false
-		if !parentFound && r.In != "" {
+		if found < 0 && r.In != "" {
 			key := struct{ run, task string }{r.Run, r.In}
 			for _, parent := range byRunTask[key] {
 				if parent != i && containsInterval(&recs[parent], r) {
-					inParentFound = true
+					found = parent
 					break
 				}
 			}
 		}
-		if parentFound || inParentFound {
-			nested[i] = true
+		if found >= 0 {
+			nested[i] = found
 		}
 	}
 	return nested
@@ -1216,7 +1262,7 @@ func compareRSS(a, b *float64) int {
 	return 0
 }
 
-func summarize(project, label string, all []Record, indices []int, nestedWaits map[int]bool) Row {
+func summarize(project, label string, all []Record, indices []int, nestedWaits map[int]bool, nestedCPU map[int]float64) Row {
 	row := Row{Project: project, Label: label, Runs: len(indices)}
 	walls := make([]float64, 0, len(indices))
 	waits := make([]float64, 0, len(indices))
@@ -1241,7 +1287,12 @@ func summarize(project, label string, all []Record, indices []int, nestedWaits m
 			row.addRerun(r)
 		}
 		owns = append(owns, ownWallS(r.WallS, r.WaitS))
-		cpus = append(cpus, r.UserS+r.SysS)
+		cpu := r.UserS + r.SysS
+		if r.Kind == KindTask {
+			cpu = ownCPU(r, nestedCPU[index])
+		}
+		cpus = append(cpus, cpu)
+		row.CPUSum += cpu
 		row.WallMax = max(row.WallMax, r.WallS)
 		row.MaxRSSMB = larger(row.MaxRSSMB, r.MaxRSSMB)
 		row.TreeMemMB = larger(row.TreeMemMB, r.TreeMemMB)
@@ -1404,7 +1455,7 @@ func Render(w io.Writer, rows []Row, labelHeader string, withProject bool) error
 	if withWait {
 		header += "\tWAIT MED\tWAIT MAX\tWAIT WHY"
 	}
-	header += "\tCPU MED\tTREE MEM"
+	header += "\tCPU MED\tCPU SUM\tTREE MEM"
 	header += cgroupPeakHeader(withCgroupPeak)
 	header += "\tMEM MAX\tFAILED\tSAVED"
 	if withProject {
@@ -1433,7 +1484,7 @@ func Render(w io.Writer, rows []Row, labelHeader string, withProject bool) error
 		if withWait {
 			fmt.Fprintf(tw, "\t%s\t%s\t%s", formatSeconds(r.WaitMed), formatSeconds(r.WaitMax), formatWhy(r.WaitWhy))
 		}
-		fmt.Fprintf(tw, "\t%s\t%s", formatSeconds(r.CPUMed), formatMB(r.TreeMemMB))
+		fmt.Fprintf(tw, "\t%s\t%s\t%s", formatSeconds(r.CPUMed), formatSeconds(r.CPUSum), formatMB(r.TreeMemMB))
 		writeCgroupPeak(tw, r, withCgroupPeak)
 		fmt.Fprintf(tw, "\t%s\t%d%%\t%s", formatMB(r.MaxRSSMB), (r.Failed*100+r.Runs/2)/r.Runs, saved)
 		if withDB {
