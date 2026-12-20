@@ -214,6 +214,10 @@ type Runner struct {
 	// ExecLocalWarning says the one-line --local warning was printed for this
 	// command; its task stats row carries the same annotation.
 	ExecLocalWarning bool
+	// ExecAgain is graft exec with the flags of this command but --local, for a
+	// command line graft prints to run in its place; empty when one would stay
+	// here whatever it runs.
+	ExecAgain string
 	// heavyPlace is where the heavy work of this process runs and under
 	// what memory ceiling; placeNoted holds the placement lines printed, so
 	// that each step of a split gate does not print them again.

@@ -434,7 +434,7 @@ func readHead(path string) (data []byte, err error) {
 // boundWordsOf finds, or a > before a file's name. Comments do not count.
 func (r *Runner) boundText(name, text string) string {
 	text = shellComment.ReplaceAllString(text, "$1")
-	if why := r.boundWordsOf(name, text); why != "" {
+	if why := r.boundWordsOf(name, text, text); why != "" {
 		return why
 	}
 	if target := textWriteTarget(text); target != "" {
@@ -446,18 +446,20 @@ func (r *Runner) boundText(name, text string) string {
 // boundShellText is the same for shell text but for the files it writes, which
 // scriptScan finds where it reads the text.
 func (r *Runner) boundShellText(name, text string) string {
-	return r.boundWordsOf(name, shellCode(text))
+	code := shellCode(text)
+	return r.boundWordsOf(name, code, withoutAddresses(code))
 }
 
 // boundWordsOf is why the words of a text keep it here: a machine command, a
 // command that writes files, a path outside the tree or the home directory.
-func (r *Runner) boundWordsOf(name, text string) string {
+// paths is the text to look for paths in.
+func (r *Runner) boundWordsOf(name, text, paths string) string {
 	words := strings.FieldsFunc(text, shellDelimiter)
 	sections := shellWordSections(text, words)
 	if why := r.boundWords(name, words, sections, nil, nil); why != "" {
 		return why
 	}
-	return r.boundTextReferences(name, text)
+	return r.boundTextReferences(name, text, paths)
 }
 
 func (r *Runner) boundArgvText(name string, argv []string) string {
@@ -473,21 +475,28 @@ func (r *Runner) boundArgvText(name string, argv []string) string {
 	if why := r.boundWords(name, words, sections, argv, wordArgv); why != "" {
 		return why
 	}
+	return r.boundTextReferences(name, argvCode(argv), argvCode(argvWithoutAddresses(argv)))
+}
+
+// argvCode is the words of a step without the comments in them.
+func argvCode(argv []string) string {
 	code := make([]string, len(argv))
 	for i, arg := range argv {
 		code[i] = shellComment.ReplaceAllString(arg, "$1")
 	}
-	return r.boundTextReferences(name, strings.Join(code, " "))
+	return strings.Join(code, " ")
 }
 
-func (r *Runner) boundTextReferences(name, text string) string {
+// boundTextReferences is why a name of .git or the home directory in text, or of
+// a path in paths, which is text without what only looks as one, keeps it here.
+func (r *Runner) boundTextReferences(name, text, paths string) string {
 	if !r.hostHasGit() && (r.remoteHeavy == nil || len(r.remoteHeavy.RunGit) == 0) && shellGit.MatchString(text) {
 		return name + " names .git, which the host's copy of the tree does not have"
 	}
 	if shellHome.MatchString(text) {
 		return name + " names the home directory, which the host hides"
 	}
-	for _, m := range shellPath.FindAllStringSubmatch(text, -1) {
+	for _, m := range shellPath.FindAllStringSubmatch(paths, -1) {
 		if outside := outsideTree(r.Root, m[1]); outside != "" {
 			return name + " names " + outside + ", outside the work tree, which the host does not have"
 		}

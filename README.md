@@ -679,6 +679,27 @@ program away, and a script file with one always does), `go run`, `go install`,
 `glint check --cpuprofile`, or a `tee` to a file under the same rule; a non-go
 step also stays when a `worktree.link` path links out of the tree.
 
+The address of a `sed` program and the pattern of an `awk` one (`sed -n '/a/,/b/p'`,
+`awk '$1~/a/ {...}'`) are no paths; the files such a program names are
+(`w /tmp/out`, `print > "/tmp/out"`). Every `/word/` counts as a path still in a
+program with a variable in it, read from a file or given by a long option,
+after an option graft does not know, after `sed`'s `a`, `i`, `c`, `r`, `w` or
+`e`, where a set of the regex holds the `/` (`[/]`), and in a Makefile or a
+script of another language; a `~` apart from the regex (`$1 ~ /a/`) counts as
+the home directory.
+
+A shell script from outside the tree goes to the host as the text of the
+command, `graft exec --heavy -- bash -c "$(cat /var/tmp/x.sh)"`, when it keeps
+its temporary files in `mktemp -d` and prints its result: the files it writes
+stay there. When `graft exec --heavy` keeps `bash /var/tmp/x.sh` or
+`/var/tmp/x.sh` here, with `--local` too, and the text would go, graft prints
+that command with the flags of `graft exec` but `--local` and the options of the
+shell. It prints none when the text would stay here as well, the script has
+arguments, uses `$0` or `BASH_SOURCE` to find itself or the files beside it,
+runs a program of the home directory, is for a shell other than `sh`, `bash` and
+`dash`, or is longer than the 131071 bytes Linux takes in one argument; nor for a
+script started under `env`, `timeout` or within `sh -c`.
+
 graft parses the shell text of a step, the text of `sh -c` (and `bash`, `dash`,
 `zsh`, `ksh`) or `eval`, a here-document of a shell and the lines of a script
 in one way, and reads every script they start: by a shell with any of its
