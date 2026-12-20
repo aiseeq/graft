@@ -685,6 +685,14 @@ func (c *callReader) files(script string, kind scriptKind, params []string, dirs
 			if !file {
 				continue
 			}
+			// A script named by a path up from the tree is no file of the
+			// host's copy, whose words do not say so as /path does. Of the
+			// directories a cd may leave it in, only one that has it counts.
+			if outside := outsideTree(c.r.Root, path); outside != "" && c.r.Root != "" {
+				if _, err := os.Stat(path); err == nil {
+					return c.reason(c.name+" runs "+outside+", outside the work tree, which the host does not have", c.file)
+				}
+			}
 			if why := c.read(path, kind, shellText{dirs: dirs, params: params, depth: c.depth + 1}); why != "" {
 				return why
 			}

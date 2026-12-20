@@ -352,6 +352,13 @@ func TestBoundStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	other := t.TempDir()
+	writeTestFile(t, filepath.Join(other, "x.sh"), "#!/bin/sh\necho ok\n")
+	relScript, err := filepath.Rel(root, filepath.Join(other, "x.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(root, "calls-out.sh"), "#!/bin/sh\nsh "+relScript+"\n")
 	r := &Runner{Root: root, Config: &config.Config{}, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{Host: "hostA"}}
 	for _, c := range []struct {
 		name  string
@@ -457,6 +464,11 @@ func TestBoundStep(t *testing.T) {
 		{"path outside the tree in shell", config.Step{Shell: "go test ./... -args /var/tmp/in"}, "names /var/tmp/in"},
 		{"flag value outside the tree", config.Step{Argv: []string{"go", "vet", "-vettool=/opt/tool", "./..."}}, "names /opt/tool"},
 		{"path in the tree", config.Step{Argv: []string{"sh", filepath.Join(root, "says-docker.sh")}}, ""},
+		{"script up from the tree", config.Step{Argv: []string{"sh", relScript}}, "runs " + filepath.Join(other, "x.sh") + ", outside the work tree"},
+		{"script up from the tree in shell", config.Step{Shell: "bash " + relScript}, "outside the work tree"},
+		{"script up from a directory of the tree", config.Step{Shell: "cd tools && sh ../" + relScript}, "outside the work tree"},
+		{"script up from the tree in a script", config.Step{Argv: []string{"sh", "calls-out.sh"}}, "outside the work tree, which the host does not have (in calls-out.sh)"},
+		{"script up and back into the tree", config.Step{Shell: "cd tools && sh ../says-docker.sh"}, ""},
 		{"system paths", config.Step{Shell: "cat /etc/os-release; /usr/bin/true"}, ""},
 		{"install", config.Step{Install: &config.InstallStep{Path: "bin/x"}}, "install steps run on this machine"},
 		{"service", config.Step{ServiceAction: "restart"}, "service steps run on this machine"},

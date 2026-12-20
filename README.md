@@ -665,7 +665,9 @@ home directory outside the tree (the host hides the home directory: tools in
 `~/go/bin` or `~/bin`), except `go`, `gofmt` and a `glint check` whose copy
 install recorded for the host (otherwise it says which hashes differ); names
 `~`, `$HOME` or an absolute path outside the work tree
-other than the system's (`/usr/`, `/bin/`, `/etc/`, `/dev/null`, …);
+other than the system's (`/usr/`, `/bin/`, `/etc/`, `/dev/null`, …); starts
+a script that a path up from the tree finds outside it (`bash ../../x.sh`, after
+the `cd` before it);
 redirects output to a file by `>`, `>>`, `>|`, `&>`, `&>>`, `<>` or `>& out`
 (not to a device as `/dev/null`, to a descriptor as `&2` or `&-`, or to a file
 in a variable, `> "$log"`); writes files where it runs: `go build` (unless
