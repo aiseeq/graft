@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -234,6 +235,11 @@ func TestShellCallReading(t *testing.T) {
 	} {
 		writeTestFile(t, filepath.Join(r.Root, file), text)
 	}
+	// A link elsewhere to a script that finds its directory by readlink -f.
+	writeTestFile(t, filepath.Join(r.Root, "links", "lib.sh"), "go vet ./...\n")
+	if err := os.Symlink(filepath.Join("..", "tools", "self3.sh"), filepath.Join(r.Root, "links", "run.sh")); err != nil {
+		t.Fatal(err)
+	}
 	for at := range scriptDepthLimit + 2 {
 		next := "bash -e deep" + strconv.Itoa(at+1) + ".sh\n"
 		if at == scriptDepthLimit+1 {
@@ -298,6 +304,7 @@ func TestShellCallReading(t *testing.T) {
 		{"bash tools/self.sh", "(in tools/lib.sh)"},
 		{"bash tools/self2.sh", "(in tools/lib.sh)"},
 		{"bash tools/self3.sh", "(in tools/lib.sh)"},
+		{"bash links/run.sh", "(in tools/lib.sh)"},
 		{"bash tools/self-ok.sh", ""},
 		// Variables.
 		{"S=ok.sh; S=d.sh; bash \"$S\"", "left unread"},
@@ -323,6 +330,12 @@ func TestShellCallReading(t *testing.T) {
 		{"make -f mk-var/Makefile", "left unread"},
 		{"make -f mk-shell.mk", "(in d.sh)"},
 		{"make -f mk-shell-ok.mk", ""},
+		{"make --file=mk-shell.mk", "(in d.sh)"},
+		{"make --makefile=mk-shell.mk", "(in d.sh)"},
+		{"make -fmk-shell.mk", "(in d.sh)"},
+		{"make -f mk-shell-ok.mk -f mk-shell.mk", "(in d.sh)"},
+		{"make -f mk-shell.mk -f mk-shell-ok.mk", "(in d.sh)"},
+		{"make --file=mk-shell-ok.mk", ""},
 		// go build with a quoted directory.
 		{`go -C "$D" build ./cmd/x`, "go build"},
 		{`go -C "$D" build ./...`, "go build"},

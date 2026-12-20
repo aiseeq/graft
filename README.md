@@ -727,8 +727,8 @@ number, assignment or another such program, when it is a shell, a program graft
 knows or a script file that exists. It skips comments, follows scripts up to
 eight levels and does not repeat cycles.
 
-For `make` graft reads `GNUmakefile`, `makefile` and `Makefile` or the file of
-`-f FILE` (not of `--file=FILE` or `-fFILE`) and the files these include by a
+For `make` graft reads `GNUmakefile`, `makefile` and `Makefile` or each file of
+`-f FILE`, `-fFILE` and `--file=FILE` and the files these include by a
 plain name: the recipes after a tab or after the `;` of a rule, without the `@`,
 `-` and `+` before them, and `$(shell ...)`, with variables, `define` blocks,
 `$(call ...)` and `$(if ...)` put in; of a variable with several values it reads
