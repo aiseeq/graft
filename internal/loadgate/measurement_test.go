@@ -232,8 +232,46 @@ func TestLA1LimitHalvesAfterThreads(t *testing.T) {
 	}
 }
 
-// Without a runnable limit in pressure.yaml the LA1 stop stays at the
-// machine's thread count.
+// A pressure.yaml limit above the thread count leaves the LA1 stop at the
+// thread count, 22, and half mode halves that, to 11.
+func TestLA1StopAtThreadsHalvedInHalfMode(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnableLimit(t, 24)
+	setRunnable(1)
+	lock := filepath.Join(t.TempDir(), "load.lock")
+	now := time.Unix(1_800_000_000, 0)
+	m := measuredMachine(t, &now, lock)
+	for _, c := range []struct {
+		half      bool
+		under, at float64
+		want      string
+	}{
+		{false, 21.99, 22, "load average 1m 22.00 is at or above 22 (machine threads)"},
+		{true, 10.99, 11, "load average 1m 11.00 is at or above 11 (machine threads, halved in half mode)"},
+	} {
+		if c.half {
+			dir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "half-until"), []byte(time.Now().Add(time.Hour).Format(time.RFC3339)+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		setLoadavg(t, c.under)
+		if b, err := m.measure(t.Context(), true, lock); err != nil || b.why != "" {
+			t.Fatalf("half %v, LA1 %g under the stop: %+v, %v; want admission", c.half, c.under, b, err)
+		}
+		setLoadavg(t, c.at)
+		b, err := m.measure(t.Context(), true, lock)
+		if err != nil || b.why != WhyLoad || b.text != c.want {
+			t.Fatalf("half %v, LA1 %g: %+v, %v; want wait %q", c.half, c.at, b, err, c.want)
+		}
+	}
+}
+
+// Without a runnable limit in pressure.yaml the LA1 stop is the machine's
+// thread count, halved in half mode.
 func TestLA1StopsAtThreadsWithoutPressureLimit(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "akit", "pressure.yaml")
