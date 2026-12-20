@@ -688,7 +688,10 @@ program with a variable in it, read from a file or given by a long option,
 after an option graft does not know, after `sed`'s `a`, `i`, `c`, `r`, `w` or
 `e`, where a set of the regex holds the `/` (`[/]`), and in a Makefile or a
 script of another language; a `~` apart from the regex (`$1 ~ /a/`) counts as
-the home directory.
+the home directory. A `>` of awk writes a file only after `print` or `printf` in
+the same statement: `NR > 1` compares. What goes on after a quote or an
+expansion, `/*` in `"${TMPDIR:-/tmp}"/*` or `/x` in `"$d"/x`, is no path by
+itself; a quoted path before it still is.
 
 A shell script from outside the tree goes to the host as the text of the
 command, `graft exec --heavy -- bash -c "$(cat /var/tmp/x.sh)"`, when it keeps

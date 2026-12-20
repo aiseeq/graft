@@ -41,6 +41,10 @@ var (
 	textPrograms = map[string]textProgram{"sed": sedProgram, "awk": awkProgram, "gawk": awkProgram, "mawk": awkProgram}
 
 	namesTextProgram = regexp.MustCompile(`\b(?:sed|[gm]?awk)\b`)
+
+	// continuedPath is a / right after a quote or an expansion, as in
+	// "$d"/x: what follows goes on with that word, and is no path by itself.
+	continuedPath = regexp.MustCompile("[\"'})`]/")
 )
 
 // commandAddresses are the addresses in the words after a command's program.
@@ -261,14 +265,23 @@ func withoutAddresses(text string) string {
 	return replaceSpans(text, textAddresses(text), " ")
 }
 
-// textAddresses are the addresses in the commands of shell text.
+// textAddresses are the addresses in the commands of shell text, and the
+// words that go on after a quote or an expansion with a /.
 func textAddresses(text string) [][2]int {
-	if !namesTextProgram.MatchString(text) {
+	named, continued := namesTextProgram.MatchString(text), continuedPath.MatchString(text)
+	if !named && !continued {
 		return nil
 	}
 	tree, err := parseShell(text)
 	if err != nil { //nolint:silent-error-handling // readText names the error; every path of the text counts then.
 		return nil
+	}
+	var spans [][2]int
+	if continued {
+		spans = continuedPaths(tree)
+	}
+	if !named {
+		return spans
 	}
 	programs := programOffsets(text)
 	var calls []*syntax.CallExpr
@@ -284,7 +297,6 @@ func textAddresses(text string) [][2]int {
 		}
 		return true
 	})
-	var spans [][2]int
 	for _, call := range calls {
 		words, starts := make([]commandWord, len(call.Args)), make([]int, len(call.Args))
 		for i, arg := range call.Args {
@@ -299,6 +311,27 @@ func textAddresses(text string) [][2]int {
 			}
 		}
 	}
+	return spans
+}
+
+// continuedPaths are the parts of words that begin with a / after a quoted
+// part or an expansion, as /* in "${TMPDIR:-/tmp}"/*. A quoted path before it
+// still counts.
+func continuedPaths(tree *shellTree) [][2]int {
+	var spans [][2]int
+	syntax.Walk(tree.file, func(node syntax.Node) bool {
+		word, ok := node.(*syntax.Word)
+		if !ok {
+			return true
+		}
+		for i, part := range word.Parts {
+			// The parser gives one part for what follows a part of another kind.
+			if lit, ok := part.(*syntax.Lit); ok && i > 0 && strings.HasPrefix(lit.Value, "/") {
+				spans = append(spans, [2]int{offsetOf(lit), int(lit.End().Offset())})
+			}
+		}
+		return true
+	})
 	return spans
 }
 
@@ -340,7 +373,7 @@ func programOffsets(text string) map[int]string {
 
 // argvWithoutAddresses are the words of a step with a space for each address.
 func argvWithoutAddresses(argv []string) []string {
-	if !slices.ContainsFunc(argv, namesTextProgram.MatchString) {
+	if !slices.ContainsFunc(argv, func(arg string) bool { return namesTextProgram.MatchString(arg) || continuedPath.MatchString(arg) }) {
 		return argv
 	}
 	programs := programOffsets(envs.QuoteArgs(argv))
