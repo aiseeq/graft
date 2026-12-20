@@ -86,6 +86,7 @@ type writeScan struct {
 	functions map[string]bool // the functions of the text
 	piped     map[string]bool // those whose output goes elsewhere
 	target    string
+	awk       bool // the words are those of awk
 }
 
 func (s *writeScan) walk(node syntax.Node, screen bool) {
@@ -223,7 +224,10 @@ func (s *writeScan) call(call *syntax.CallExpr, screen bool) {
 		s.piped[program] = true
 	}
 	screen = screen && slices.Contains(screenPrograms, program) && !s.functions[program]
+	awk := s.awk
+	s.awk = slices.Contains(awkNames, program) && !s.functions[program]
 	s.words(call.Args, screen || ownText(program), screen)
+	s.awk = awk
 }
 
 func (s *writeScan) word(word *syntax.Word, screen bool) {
@@ -239,7 +243,11 @@ func (s *writeScan) words(words []*syntax.Word, harmless, screen bool) {
 		texts[i] = s.literal(word.Parts)
 	}
 	if s.target == "" && !harmless {
-		s.target = textWriteTarget(strings.Join(texts, " "))
+		text := strings.Join(texts, " ")
+		if s.awk {
+			text = awkOutputs(text)
+		}
+		s.target = textWriteTarget(text)
 	}
 	for _, word := range words {
 		syntax.Walk(word, func(node syntax.Node) bool {
@@ -305,4 +313,40 @@ func (c *callReader) tee(args []string) string {
 // shellNamed reports whether path has the suffix of a shell script.
 func shellNamed(path string) bool {
 	return slices.Contains([]string{".sh", ".bash", ".zsh", ".ksh"}, filepath.Ext(path))
+}
+
+// awkNames are the programs that read the text of awk.
+var awkNames = []string{"awk", "gawk", "mawk"}
+
+// awkPrint begins a statement of awk whose > sends its output to a file.
+var awkPrint = regexp.MustCompile(`^printf?\b`)
+
+// awkOutputs is the text of awk with a space for each > that compares, as in
+// NR > 1: one sends output to a file only after print or printf in the same
+// statement. A > in a string stays, and so does one after a string graft took
+// for one, a regex with a " say, which keeps the step here at worst.
+func awkOutputs(text string) string {
+	out := []byte(text)
+	inPrint, inString := false, false
+	for i := 0; i < len(out); i++ {
+		switch c := out[i]; {
+		case inString && c == '\\':
+			i++
+		case c == '"':
+			inString = !inString
+		case inString:
+		case c == ';' || c == '{' || c == '}' || c == '\n':
+			inPrint = false
+		case c == '>' && !inPrint:
+			out[i] = ' '
+		case (i == 0 || !wordByte(out[i-1])) && awkPrint.MatchString(text[i:]):
+			inPrint = true
+		}
+	}
+	return string(out)
+}
+
+// wordByte is a letter, digit or _ of a name.
+func wordByte(c byte) bool {
+	return c == '_' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }
