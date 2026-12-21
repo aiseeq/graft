@@ -80,17 +80,7 @@ func (r *Runner) planStaticcheckStep(ctx context.Context, gs *gateStep) (*static
 // here, until done; free when it has nothing to check and needs no admission.
 func (r *Runner) splitStaticcheckHere(ctx context.Context, gs *gateStep) (free bool, done func(), err error) {
 	if !r.pcFirst() {
-		frame := r.frames[len(r.frames)-1]
-		why := frame.here
-		if why == "" {
-			why, err = r.stayHere(gs.task, r.taskDir(gs.task), true)
-			if err != nil {
-				return false, nil, err
-			}
-		}
-		previous := frame.stepHere
-		frame.stepHere = why
-		return false, func() { frame.stepHere = previous }, nil
+		return false, func() {}, nil
 	}
 	why := gs.here
 	switch {
