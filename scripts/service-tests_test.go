@@ -137,12 +137,11 @@ func TestMissingSkippedSubtest(t *testing.T) {
 	}
 }
 
-// A package the host skipped whole and this machine lists no tests for
-// is no rerun at all: the task fails.
-func TestWholeSkippedPackageUnknownHere(t *testing.T) {
+// The host reports a package without test files as null: no test results.
+// It has no test files here either, so there is nothing to rerun.
+func TestPackageWithoutTestsNeedsNoRerun(t *testing.T) {
 	serviceModule(t, `func TestA(t *testing.T) {}`)
-	err := retryPackages(io.Discard, map[string][]string{examplePkg: {}, "example.org/other": nil}, nil)
-	if err == nil || !strings.Contains(err.Error(), "example.org/other: no local test files") {
-		t.Fatalf("whole skipped package unknown here: %v", err)
+	if err := retryPackages(io.Discard, map[string][]string{examplePkg: {}, "example.org/notests": nil}, nil); err != nil {
+		t.Fatalf("package without tests: %v", err)
 	}
 }

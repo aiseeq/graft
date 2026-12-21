@@ -81,8 +81,9 @@ func retryPackages(out io.Writer, report map[string][]string, flags []string) er
 		}
 	}
 	for _, pkg := range slices.Sorted(maps.Keys(report)) {
-		// null: the host skipped the package whole or saw no test events.
-		if names := report[pkg]; names == nil || len(names) != 0 {
+		// null: the host's package had no test results, as it has no test
+		// files here; skipped names with no local tests to run them fail.
+		if len(report[pkg]) != 0 {
 			errs = append(errs, fmt.Errorf("%s: no local test files for skipped tests", pkg))
 		}
 	}
