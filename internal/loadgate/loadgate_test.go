@@ -1622,6 +1622,47 @@ func TestLookPastTheDeadlineIsNoMeasure(t *testing.T) {
 	}
 }
 
+func TestLA1StopIsShownAndRecordedAsDecisionLimit(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		half          bool
+		load          float64
+		limit         float64
+		runnableLimit float64
+	}{
+		{name: "normal", load: 22, limit: 22, runnableLimit: 24},
+		{name: "half", half: true, load: 11, limit: 11, runnableLimit: 12},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			setRunnable, _, _ := fakeMachine(t)
+			setRunnableLimit(t, 24)
+			setRunnable(1)
+			setLoadavg(t, c.load)
+			if c.half {
+				dir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "half-until"), []byte(time.Now().Add(time.Hour).Format(time.RFC3339)+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := newMachine(testLoad, io.Discard, "build", "projectA:build")
+			b, err := m.busy(t.Context(), true)
+			if err != nil || b.why != WhyLoad || m.decision.Limit == nil || *m.decision.Limit != c.limit {
+				t.Fatalf("LA1 wait: %+v, decision %+v, error %v; want limit %g", b, m.decision, err, c.limit)
+			}
+			if err := m.refreshPriorityNow(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("now: load average 1m %.2f (stop %.0f), runnable 1 (limit %.0f)", c.load, c.limit, c.runnableLimit)
+			if m.priorityNow != want {
+				t.Fatalf("priorityNow = %q, want %q", m.priorityNow, want)
+			}
+		})
+	}
+}
+
 func TestHalfModeQueueDoesNotAdmitABurst(t *testing.T) {
 	load := testLoad
 	load.Settle = 10 * time.Second
