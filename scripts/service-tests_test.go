@@ -1,26 +1,41 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
+	"strings"
 	"testing"
+
+	"github.com/aiseeq/graft/v2/internal/testreport"
 )
 
 func TestServiceTests(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "testutil"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	files := map[string]string{
-		"helpers_test.go": `package example
-func admin() string { return os.Getenv("GRAFT_TEST_PG_DSN") }
-func source() string { return admin() }
-func TestMain(m *testing.M) { cleanup(admin()) }
+		"go.mod": "module example.org/project\n\ngo 1.26\n",
+		"testutil/helper.go": `package testutil
+import "os"
+const DSN = "GRAFT_TEST_PG_DSN"
+func Ready() bool { return os.Getenv(DSN) != "" }
 `,
-		"example_test.go": `package example
-func TestDatabase(t *testing.T) { use(source(), source()) }
-func TestContainer(t *testing.T) {
-	if os.Getenv("GRAFT_TEST_DOCKER") != "1" { t.Skip() }
+		"service_test.go": `package example
+import (
+	"testing"
+	"example.org/project/testutil"
+)
+func TestCases(t *testing.T) {
+	t.Run("db.+|read", func(t *testing.T) {
+		if !testutil.Ready() { t.Skip("needs service") }
+	})
+	t.Run("dbX", func(t *testing.T) {
+		if testutil.Ready() { t.Fatal("ordinary sibling ran twice") }
+	})
 }
-func TestOrdinary(t *testing.T) { t.Log("GRAFT_TEST_PG_DSN", os.Getenv("OTHER")) }
 `,
 	}
 	for name, source := range files {
@@ -28,9 +43,41 @@ func TestOrdinary(t *testing.T) { t.Log("GRAFT_TEST_PG_DSN", os.Getenv("OTHER"))
 			t.Fatal(err)
 		}
 	}
-	got := serviceTests(dir, []string{"example_test.go", "helpers_test.go"})
-	slices.Sort(got)
-	if want := []string{"TestContainer", "TestDatabase"}; !slices.Equal(got, want) {
-		t.Fatalf("service tests = %v, want %v", got, want)
+	t.Chdir(dir)
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GRAFT_TEST_PG_DSN", "")
+	const pkg = "example.org/project"
+	var out bytes.Buffer
+	if err := rerun(&out, pkg, []string{"TestCases"}, nil); err == nil || !strings.Contains(err.Error(), "still skipped") {
+		t.Fatalf("expected an unexpected skip, got %v\n%s", err, &out)
+	}
+	report := testreport.NewRemoteGoTest(&bytes.Buffer{}, false)
+	if _, err := report.Write(out.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := report.Close()
+	if err != nil || !report.Complete() || len(runs) != 1 {
+		t.Fatalf("report: %v, %v\n%s", runs, err, &out)
+	}
+	names := report.SkippedTests()[pkg]
+	if len(names) != 1 || names[0] != "TestCases/db.+|read" {
+		t.Fatalf("skips: %v", names)
+	}
+	t.Setenv("GRAFT_TEST_PG_DSN", "synthetic")
+	out.Reset()
+	if err := rerun(&out, pkg, names, nil); err != nil {
+		t.Fatalf("rerun: %v\n%s", err, &out)
+	}
+}
+
+func TestMissingSkipResult(t *testing.T) {
+	for _, test := range []string{"TestCases", "TestCases/other"} {
+		data, err := json.Marshal(map[string]string{"Package": "example", "Test": test, "Action": "pass"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := verify(bytes.NewReader(data), "example", []string{"TestCases/db"}); err == nil {
+			t.Fatalf("%s passing hid a missing subtest", test)
+		}
 	}
 }

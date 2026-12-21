@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -156,6 +157,9 @@ type Task struct {
 	Keys []DotEnvKey `yaml:"-"`
 	// Env sets variables; ${KEY} in values is expanded.
 	Env map[string]string `yaml:"env"`
+	// WithArgs is the other target of a command alias. The task itself
+	// has the settings of the no-argument target, including for inline use.
+	WithArgs string `yaml:"-" json:",omitempty"`
 	// Args is required when the task refuses to run without arguments.
 	Args string `yaml:"args"`
 	// Usage describes the arguments, for help and errors.
@@ -542,7 +546,40 @@ var (
 	containerRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]+$`)
 )
 
+// resolveTaskAliases expands a single [{task}, plain, selected, {args}]
+// before validating the task graph. An alias can supply help text, but
+// must never bypass a lock, a confirmation or dependencies of its own.
+func (c *Config) resolveTaskAliases() error {
+	aliases := make(map[string]*Task)
+	for _, name := range slices.Sorted(maps.Keys(c.Tasks)) {
+		t := c.Tasks[name]
+		if !t.isAlias() {
+			continue
+		}
+		a := t.Run[0].Argv
+		if len(a) != 4 || a[3] != ArgsPlaceholder || !reflect.DeepEqual(t, &Task{Run: t.Run, Desc: t.Desc, Usage: t.Usage}) {
+			return fmt.Errorf("tasks.%s: use [{task}, plain, selected, {args}] alone, optionally with desc and usage", name)
+		}
+		plain, selected := c.Tasks[a[1]], c.Tasks[a[2]]
+		if plain == nil || selected == nil || plain.isAlias() || selected.isAlias() || plain.Args == ArgsRequired || !selected.TakesArgs() {
+			return fmt.Errorf("tasks.%s: need two ordinary tasks, %q accepting no arguments and %q taking {args}", name, a[1], a[2])
+		}
+		resolved := *plain
+		resolved.WithArgs, resolved.Desc, resolved.Usage = a[2], t.Desc, t.Usage
+		aliases[name] = &resolved
+	}
+	maps.Copy(c.Tasks, aliases)
+	return nil
+}
+
+func (t *Task) isAlias() bool {
+	return t != nil && len(t.Run) == 1 && len(t.Run[0].Argv) > 0 && t.Run[0].Argv[0] == "{task}"
+}
+
 func (c *Config) validateTasks() error {
+	if err := c.resolveTaskAliases(); err != nil {
+		return err
+	}
 	for _, d := range c.Merge.Deps {
 		if _, ok := c.Tasks[d]; !ok {
 			return fmt.Errorf("merge.deps: unknown task %q", d)
@@ -892,7 +929,7 @@ func (t *Task) UsageText() string {
 
 // TakesArgs reports whether any step of the task receives {args}.
 func (t *Task) TakesArgs() bool {
-	return slices.ContainsFunc(t.Run, func(s Step) bool { return takesArgs(s.Shell, s.Argv) })
+	return t.WithArgs != "" || slices.ContainsFunc(t.Run, func(s Step) bool { return takesArgs(s.Shell, s.Argv) })
 }
 
 // takesArgs reports whether a command has an {args} placeholder.

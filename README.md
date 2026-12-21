@@ -2015,6 +2015,17 @@ dotenv_sets:                   # key lists several tasks and services share
   db: [DB_HOST, DB_NAME, 'DB_POOL?']
 ```
 
+- A task with `run: [['{task}', full, selected, '{args}']]` uses the
+  definition of `full` by default. With arguments after `--` graft runs
+  `selected` with those arguments instead. Both targets must be ordinary
+  tasks. Only `desc` and `usage` may accompany this form. The choice
+  precedes admission so each target uses its own queue and placement.
+- In a local inline task an argv word `{go_skips}` names a temporary JSON
+  file mapping package paths to arrays of skipped Go test and subtest names.
+  It comes from the parent task's latest `tests: go` step in this invocation,
+  including output sent back from a host. Use `-count=1` to avoid cached
+  packages. A missing, incomplete or cached report fails the step. The file
+  is removed when the step finishes.
 - `confirm: sudo` asks for human confirmation after the task's deps and before
   its run, with the same terminal, fingerprint and cache rules as a deploy
   target (see below). A task chain and its deploy share one confirmation.
@@ -5086,24 +5097,20 @@ go run . install   # ~/bin/graft, after the pilot's gate (see Install)
 go run . commit -m "..."
 ```
 
-The full `test` and `test-race` tasks run the suite with
-`GRAFT_TEST_PG_DSN` and `GRAFT_TEST_DOCKER` empty first. This step has
-`remote: true`, so the user's `remote_heavy` policy can send it to a host
-whose sandbox has neither the PostgreSQL socket nor the Docker socket.
-The tests that skip for those services run here with `remote: false`,
-`test_db: true` and `GRAFT_TEST_DOCKER=1`. Plain `go test` skips them.
+Run `go run . test` or `go run . test-race` from this checkout. The first
+step sets `GRAFT_TEST_PG_DSN` and `GRAFT_TEST_DOCKER` to empty strings.
+With `remote: true` the user's `remote_heavy` policy can send that step to
+a host without PostgreSQL or Docker. The local step uses `remote: false`,
+`test_db: true` and `GRAFT_TEST_DOCKER=1`.
 
-For a new service test, read one of those variables by its literal name
-with `os.Getenv` or `os.LookupEnv` in the test or a helper called directly
-by name in the same test package. `scripts/service-tests.go` follows those
-calls through helpers to build the local package list and `-run` expression.
-It also includes the tests that skip on the host for lack of SELinux, a user
-systemd manager or disk-backed storage. The separate `sandboxSkips` list
-gives the reason for each exception.
+The local step reruns every skipped test and subtest from `{go_skips}` with
+an exact `-run` filter per package. A missing result or another skip fails
+the suite. The only exceptions are helper processes and scope checks listed
+with their exact skip reasons in `scripts/service-tests.go`. For a new test
+that needs a service, call `t.Skip` when the service is unavailable.
 
-`graft test -- <go test flags>` runs the caller's selection once here with
-both services available, so package arguments and `-run` keep their usual
-meaning.
+`graft test -- <go test flags>` runs that selection once locally with both
+services. The full task chooses its host before taking any local admission.
 
 ## License
 

@@ -1,137 +1,126 @@
-// Command service-tests prints the go test arguments for the local part
-// of the suite. Run from the module root with the suite's build flags so
-// go list sees the same test files as go test.
+// Command service-tests reruns the tests and subtests skipped by the
+// portable part of this invocation. Its stdout remains a go test JSON stream.
 package main
 
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
 
-// These tests skip in the remote_heavy sandbox even without a database
-// dependency. Keep the reasons here and discover their packages below.
-var sandboxSkips = []string{
-	// No SELinux.
-	"TestCacheCommandRefusedInASandbox",
-	"TestDockerRefusedUnderNoNewPrivs",
-	"TestRefusedCommandInASandbox",
-	// No user systemd manager.
-	"TestReadUnit",
-	// Both temporary and cache directories are on tmpfs.
-	"TestStepDiskIO",
-}
-
-type testPackage struct {
-	Dir, ImportPath           string
-	TestGoFiles, XTestGoFiles []string
-}
-
-func fatal(reason any) {
-	fmt.Fprintln(os.Stderr, "service-tests:", reason)
-	os.Exit(1)
+// These tests also skipped in the original, unsplit suite. Still run them
+// locally and require the specific reason, since the environment can change.
+var allowedSkips = map[string]string{
+	"github.com/aiseeq/graft/v2/internal/iosched.TestEnterSystemd":      "test process is not in a scope under a user manager",
+	"github.com/aiseeq/graft/v2.TestExecHeavyRecordsCgroupPeak":         "GRAFT_PROC test fixture has no self/cgroup; test-gate runs inside heavy and cannot create a real heavy scope",
+	"github.com/aiseeq/graft/v2/internal/loadgate.TestYieldCrashHelper": "the helper process of TestOrdinaryCrashDuringYieldFreesTheQueue",
+	"github.com/aiseeq/graft/v2/internal/proc.TestReapAbortCommand":     "a command of TestReapExitStatus",
+	"github.com/aiseeq/graft/v2/internal/proc.TestReapSignalRecorder":   "a command of TestReapPassesSIGTERMNotSIGINT",
+	"github.com/aiseeq/graft/v2/internal/testinputs.TestInputsChild":    "run by TestCacheMissesOnChildInputs",
 }
 
 func main() {
-	args := append([]string{"list", "-json=Dir,ImportPath,TestGoFiles,XTestGoFiles"}, os.Args[1:]...)
-	cmd := exec.Command("go", append(args, "./...")...)
-	cmd.Stderr = os.Stderr
-	out, err := cmd.Output()
-	if err != nil {
-		fatal(err)
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "service-tests:", err)
+		os.Exit(1)
 	}
-	dec := json.NewDecoder(bytes.NewReader(out))
-	var names, packages []string
+}
+
+func run(args []string) error {
+	if len(args) < 1 {
+		return errors.New("missing skip report")
+	}
+	data, err := os.ReadFile(args[0])
+	if err != nil {
+		return err
+	}
+	var skipped map[string][]string
+	if err := json.Unmarshal(data, &skipped); err != nil {
+		return err
+	}
+	if skipped == nil {
+		return errors.New("missing skip report")
+	}
+	var errs []error
+	for _, pkg := range slices.Sorted(maps.Keys(skipped)) {
+		if err := rerun(os.Stdout, pkg, skipped[pkg], args[1:]); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", pkg, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Go splits -run at unescaped slashes and top-level pipes. Anchor every
+// component separately so a skipped branch cannot select a sibling.
+func pattern(names []string) string {
+	var paths []string
+	for _, name := range names {
+		parts := strings.Split(name, "/")
+		for i, part := range parts {
+			parts[i] = "^" + regexp.QuoteMeta(part) + "$"
+		}
+		paths = append(paths, strings.Join(parts, "/"))
+	}
+	return strings.Join(paths, "|")
+}
+
+func rerun(out io.Writer, pkg string, names, flags []string) error {
+	if pkg == "" || strings.HasPrefix(pkg, "-") || strings.Contains(pkg, "...") || len(names) == 0 {
+		return fmt.Errorf("invalid package or empty test selection")
+	}
+	args := append([]string{"test", "-json", "-count=1", "-timeout=0"}, flags...)
+	cmd := exec.Command("go", append(args, "-run", pattern(names), pkg)...)
+	var report bytes.Buffer
+	cmd.Stdout = io.MultiWriter(out, &report)
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	return verify(&report, pkg, names)
+}
+
+func verify(report io.Reader, pkg string, names []string) error {
+	pending := make(map[string]bool)
+	for _, name := range names {
+		pending[name] = true
+	}
+	last := make(map[string]string)
+	dec := json.NewDecoder(report)
 	for {
-		var pkg testPackage
-		if err := dec.Decode(&pkg); err == io.EOF {
+		var e struct{ Action, Package, Test, Output string }
+		if err := dec.Decode(&e); err == io.EOF {
 			break
 		} else if err != nil {
-			fatal(err)
+			return err
 		}
-		tests := serviceTests(pkg.Dir, pkg.TestGoFiles)
-		tests = append(tests, serviceTests(pkg.Dir, pkg.XTestGoFiles)...)
-		if len(tests) > 0 {
-			packages = append(packages, pkg.ImportPath)
-			names = append(names, tests...)
-		}
-	}
-	for _, test := range sandboxSkips {
-		if !slices.Contains(names, test) {
-			fatal("unknown sandbox exception " + test)
-		}
-	}
-	if len(names) == len(sandboxSkips) {
-		fatal("found no PostgreSQL or Docker tests")
-	}
-	slices.Sort(names)
-	fmt.Printf("-run=^(%s)$ %s\n", strings.Join(names, "|"), strings.Join(packages, " "))
-}
-
-// Follow calls backwards within the test package, including helpers that
-// wrap other helpers (e.g. richSource calls source). TestMain's cleanup
-// reads the DSN too, but does not select the rest of its package.
-func serviceTests(dir string, files []string) []string {
-	callers := make(map[string][]string)
-	var queue []string
-	for _, name := range files {
-		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(dir, name), nil, parser.SkipObjectResolution)
-		if err != nil {
-			fatal(err)
-		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Recv != nil || fn.Body == nil {
-				continue
-			}
-			if slices.Contains(sandboxSkips, fn.Name.Name) {
-				queue = append(queue, fn.Name.Name)
-			}
-			for node := range ast.Preorder(fn.Body) {
-				call, ok := node.(*ast.CallExpr)
-				if !ok {
-					continue
-				}
-				if id, ok := call.Fun.(*ast.Ident); ok {
-					callers[id.Name] = append(callers[id.Name], fn.Name.Name)
-				}
-				if readsServiceEnv(call) {
-					queue = append(queue, fn.Name.Name)
-				}
-			}
-		}
-	}
-	seen := make(map[string]bool)
-	var tests []string
-	for len(queue) > 0 {
-		name := queue[0]
-		queue = queue[1:]
-		if seen[name] {
+		if e.Package != pkg || e.Test == "" {
 			continue
 		}
-		seen[name] = true
-		if strings.HasPrefix(name, "Test") && name != "TestMain" {
-			tests = append(tests, name)
+		switch e.Action {
+		case "output":
+			if line := strings.TrimSpace(e.Output); !strings.HasPrefix(line, "--- SKIP:") {
+				last[e.Test] = line
+			}
+		case "skip":
+			reason := allowedSkips[pkg+"."+e.Test]
+			if reason == "" || !strings.HasSuffix(last[e.Test], ": "+reason) {
+				return fmt.Errorf("%s still skipped locally: %s", e.Test, last[e.Test])
+			}
+			delete(pending, e.Test)
+		case "pass":
+			delete(pending, e.Test)
 		}
-		queue = append(queue, callers[name]...)
 	}
-	return tests
-}
-
-func readsServiceEnv(call *ast.CallExpr) bool {
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || len(call.Args) != 1 || (sel.Sel.Name != "Getenv" && sel.Sel.Name != "LookupEnv") {
-		return false
+	if len(pending) != 0 {
+		return fmt.Errorf("missing local results for %v", slices.Sorted(maps.Keys(pending)))
 	}
-	arg, ok := call.Args[0].(*ast.BasicLit)
-	return ok && (arg.Value == `"GRAFT_TEST_PG_DSN"` || arg.Value == `"GRAFT_TEST_DOCKER"`)
+	return nil
 }

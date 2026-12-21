@@ -88,32 +88,9 @@ tasks:
   test:
     desc: all tests, the PostgreSQL and docker ones included
     usage: <go test flags>
-    heavy: true
-    remote: false
-    # Inline tasks take no arguments. Keep an explicit selection as one
-    # go test with the services available, including graft's package
-    # replacement and checks for unmatched -run alternatives.
-    run:
-      - sh: |
-          set -ef
-          set -- {args}
-          if [ "$#" -eq 0 ]; then
-            go run . test-portable
-            selection=$(go run ./scripts)
-            set -- $selection
-          fi
-          exec go run . test-services -- "$@"
-  test-portable:
-    desc: all tests that can run without PostgreSQL or docker
-    heavy: true
-    remote: true
-    tests: go
-    # Skip service tests even on a local fallback with a DSN in the environment.
-    env: &no-services {GRAFT_TEST_PG_DSN: '', GRAFT_TEST_DOCKER: ''}
-    # -timeout 0 here and below: a limit throws away what has run.
-    run: ['go test -json -p {threads} -count=1 -timeout 0 ./...']
-  test-services:
-    desc: run selected tests with PostgreSQL and docker
+    run: [['{task}', test-full, test-selected, '{args}']]
+  test-selected:
+    desc: run a caller's selection once with PostgreSQL and docker
     usage: <go test flags>
     args: required
     test_db: true
@@ -122,6 +99,17 @@ tasks:
     tests: go
     env: {GRAFT_TEST_DOCKER: '1'}
     run: ['go test -json -p {threads} -count=1 -timeout 0 {args} ./...']
+  test-full:
+    desc: run the full suite and retry skips with local services
+    heavy: true
+    remote: true
+    tests: go
+    # Skip service tests even on a local fallback with a DSN in the environment.
+    env: &no-services {GRAFT_TEST_PG_DSN: '', GRAFT_TEST_DOCKER: ''}
+    # -timeout 0 here and below: a limit throws away what has run.
+    run:
+      - go test -json -p {threads} -count=1 -timeout 0 ./...
+      - task: test-services
   test-race:
     desc: all tests with the race detector
     heavy: true
@@ -131,18 +119,18 @@ tasks:
     run:
       - go test -json -p {threads} -race -count=1 -timeout 0 ./...
       - task: test-race-services
-  test-race-services:
-    desc: tests needing PostgreSQL, docker or other local facilities, with the race detector
+  test-services: &services
+    desc: rerun skipped tests and subtests with local services
     test_db: true
     remote: false
     heavy: true
     tests: go
     env: {GRAFT_TEST_DOCKER: '1'}
-    run:
-      - sh: |
-          set -ef
-          selection=$(go run ./scripts -race)
-          exec go test -json -p {threads} -race -count=1 -timeout 0 $selection
+    run: ['go run ./scripts {go_skips} -p {threads}']
+  test-race-services:
+    <<: *services
+    desc: rerun skipped tests and subtests locally with the race detector
+    run: ['go run ./scripts {go_skips} -p {threads} -race']
   test-gate:
     desc: the gate's tests, all but the ones that create docker containers, run the go command against modules, wait on purpose or play the release, freeze, deploy, worktree and remote host scenarios (test-race in all runs those); the PostgreSQL ones skip here and run in test-gate-db
     # They pass on the user's remote_heavy host too (01.11: go test -short on

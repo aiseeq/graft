@@ -520,3 +520,32 @@ func TestTaskCacheWrappingConfirmRefused(t *testing.T) {
 		t.Errorf("cache over a chain without confirm: %v", err)
 	}
 }
+
+func TestTaskAliasTargets(t *testing.T) {
+	const base = `schema: 1
+version: {mode: none}
+tasks:
+  full: {heavy: true, remote: true, run: [true]}
+  selected: {heavy: true, remote: false, run: [[echo, '{args}']]}
+  suite:
+    run: [['{task}', full, selected, '{args}']]
+`
+	cfg, err := Parse([]byte(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := cfg.Tasks["suite"]
+	if !task.Heavy || task.Remote == nil || !*task.Remote || task.WithArgs != "selected" || !task.TakesArgs() {
+		t.Fatalf("wrong alias settings: %+v", task)
+	}
+	for _, data := range []string{
+		strings.Replace(base, "full, selected", "missing, selected", 1),
+		strings.Replace(base, "full, selected", "full, full", 1),
+		strings.Replace(base, "full, selected", "suite, selected", 1),
+		base + "    confirm: sudo\n",
+	} {
+		if _, err := Parse([]byte(data)); err == nil {
+			t.Errorf("accepted invalid alias: %s", data)
+		}
+	}
+}
