@@ -649,3 +649,51 @@ tasks:
 		})
 	}
 }
+
+// A gate that did not split runs its own steps here for its reason, the
+// built-in ones and the gate's run alike (the gate of an install in a clean
+// clone wrote go vet, go fix, staticcheck, gofmt and lex with no here); a
+// split gate, a step on the host and a task's step take nothing from it.
+func TestUnsplitGateStepsRecordTheGatesReason(t *testing.T) {
+	root, _, _, _ := snapshotProject(t, nil)
+	var out bytes.Buffer
+	r := snapshotRunner(t, root, &out)
+	defer func() { _ = r.Close() }()
+	r.Stats = stats.NewRecorder(&out)
+	record := func(f *frame, split bool, source string, builtin bool) stats.Record {
+		t.Helper()
+		r.frames, r.gateSplit = []*frame{f}, split
+		defer func() { r.frames, r.gateSplit = nil, false }()
+		before := len(stepRecords(t))
+		r.recordStep(source, stats.Usage{LoadKnown: true}, 0, "", builtin)
+		records := stepRecords(t)
+		if len(records) != before+1 {
+			t.Fatalf("step records = %d, want %d", len(records), before+1)
+		}
+		return records[len(records)-1]
+	}
+	for _, step := range []struct {
+		source  string
+		builtin bool
+	}{{GoVetSource, true}, {GoFixSource, true}, {"gofmt -l", false}} {
+		for _, why := range []string{WhyClone, WhyGateNoStepForHost} {
+			if rec := record(&frame{task: stats.GateTask, here: why}, false, step.source, step.builtin); rec.Here != why || rec.Host != "" {
+				t.Errorf("%s of a gate kept here for %q: here %q host %q", step.source, why, rec.Here, rec.Host)
+			}
+		}
+		if rec := record(&frame{task: stats.GateTask, here: WhyGateSplit}, true, step.source, step.builtin); rec.Here != "" {
+			t.Errorf("%s of a split gate took the gate's reason: %q", step.source, rec.Here)
+		}
+	}
+	if rec := record(&frame{task: stats.GateTask, here: WhyGateNoStepForHost, stepHere: WhyNotBusy}, false, "gofmt -l", false); rec.Here != WhyNotBusy {
+		t.Errorf("the step's own reason was replaced by the gate's: %q", rec.Here)
+	}
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA"}
+	if rec := record(&frame{task: stats.GateTask, here: WhyGateNoStepForHost, remote: true}, false, GoVetSource, true); rec.Host != "hostA" || rec.Here != "" {
+		t.Errorf("a gate step on the host recorded here: host %q here %q", rec.Host, rec.Here)
+	}
+	r.remoteHeavy = nil
+	if rec := record(&frame{task: "test", here: WhyClone}, false, "go test ./...", false); rec.Here != "" {
+		t.Errorf("a task's step took a reason: %q", rec.Here)
+	}
+}

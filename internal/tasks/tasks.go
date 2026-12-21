@@ -1787,6 +1787,12 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	inner := r.frames[len(r.frames)-1]
 	stepHost := r.hostOf(inner)
 	stepHere, heavyFrame := r.recordedStepPlacement(inner, source, len(builtin) > 0 && builtin[0])
+	if stepHere == "" && stepHost == "" && !r.gateSplit && inner.task == stats.GateTask {
+		// A gate that did not split runs its own steps here for the gate's
+		// reason (a clean clone, no step that may go to the host, a host
+		// that did not answer); a split gate places each step itself.
+		stepHere = inner.here
+	}
 	heavy := heavyFrame != nil && heavyFrame.remote == (stepHost != "")
 	for _, f := range r.frames {
 		if f.loadMachineSet && f.loadMachine != stepHost {

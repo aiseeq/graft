@@ -2588,7 +2588,8 @@ graft's version, pid and command line. A
   to the host is cheaper here or being tried here`, `the project's remote_heavy places the gate's heavy tasks,
   not its steps`. Absent for a task the host ran and without a host. On a
   step line, a heavy task that stayed here gives its `here` to each step;
-  a gate step's own placement reason takes priority. A heavy task sent to
+  a gate step's own placement reason takes priority; a step of a gate that
+  did not split and ran here without one takes the gate's. A heavy task sent to
   the host gives no `here` to its steps. In a busy gate, each step records
   its own local reason, including why a step of a multi-step `remote: true`
   task stays here. Built-in checks and steps of tasks without `remote: true`
