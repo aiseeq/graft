@@ -43,7 +43,7 @@ func refusalWorkerScript(twoBody string) string {
 dir=$(dirname "$0")
 status=$1; first=$2; why=$3; code=$4
 shift 8
-case "$*" in *one-*) k=one;; *two-*) k=two;; *three-*) k=three;; *) exit 97;; esac
+case "$*" in *'echo one-'*) k=one;; *'echo two-'*) k=two;; *'echo three-'*) k=three;; *) exit 97;; esac
 echo "$k" >> "$dir/calls"
 finish() {
  printf '{"stage":"queue","reason":"%s","started":%s,"queue_wait_ms":1,"exit":%s}\n' "$1" "$2" "$3" > "$status"

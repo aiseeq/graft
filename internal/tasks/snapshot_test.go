@@ -616,6 +616,45 @@ func TestInstallCloneStatsNameTheTree(t *testing.T) {
 	}
 }
 
+func TestInstallCloneStaticcheckGateStepRecordsHere(t *testing.T) {
+	root, _, _, _ := snapshotProject(t, nil)
+	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
+	var out bytes.Buffer
+	r := snapshotRunner(t, root, &out)
+	defer func() { _ = r.Close() }()
+	r.Stats = stats.NewRecorder(&out)
+	leave, err := r.enterInstallSnapshot(context.Background(), "install", r.Config.Tasks["install"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := leave(nil); err != nil {
+			t.Error(err)
+		}
+	}()
+	if r.snapshotHead == "" {
+		t.Fatal("install did not enter a clean clone")
+	}
+
+	gate := &frame{task: stats.GateTask}
+	r.frames = append(r.frames, gate)
+	defer func() { r.frames = nil }()
+	gs := &gateStep{step: config.Step{Source: StaticcheckSource}, task: &config.Task{}}
+	done, err := func() (func(), error) {
+		_, done, err := r.splitStaticcheckHere(context.Background(), gs)
+		return done, err
+	}()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.recordStep(gs.step.Source, stats.Usage{LoadKnown: true}, 0, "", true)
+	done()
+	records := stepRecords(t)
+	if len(records) != 1 || records[0].Here != WhyClone {
+		t.Fatalf("staticcheck step records = %+v, want here %q", records, WhyClone)
+	}
+}
+
 // A GRAFT_REAP_HOLD_FD graft gets from its caller names no descriptor for a
 // step's reaper: a step outside a clean clone runs, junk in it or not, and
 // gets the descriptor it names, inherited from graft's caller.
