@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,7 +81,8 @@ func retryPackages(out io.Writer, report map[string][]string, flags []string) er
 		}
 	}
 	for _, pkg := range slices.Sorted(maps.Keys(report)) {
-		if len(report[pkg]) != 0 {
+		// null: the host skipped the package whole or saw no test events.
+		if names := report[pkg]; names == nil || len(names) != 0 {
 			errs = append(errs, fmt.Errorf("%s: no local test files for skipped tests", pkg))
 		}
 	}
@@ -88,24 +90,27 @@ func retryPackages(out io.Writer, report map[string][]string, flags []string) er
 }
 
 // A slash in -run filters subtests. Select only their parents so all
-// branches of a selected test run, including ones unseen on the host.
+// branches of a selected test run, including ones unseen on the host;
+// each name skipped there, a subtest too, must have a result here.
 func rerun(out io.Writer, pkg string, names, flags []string) error {
 	args := append([]string{"test", "-json", "-count=1", "-timeout=0"}, flags...)
 	pending := make(map[string]bool)
+	tops := make(map[string]bool)
 	for _, name := range names {
 		top, _, _ := strings.Cut(name, "/")
-		pending[top] = true
+		pending[name], pending[top], tops[top] = true, true, true
 	}
-	if len(pending) != 0 {
+	if len(tops) != 0 {
 		var patterns []string
-		for _, name := range slices.Sorted(maps.Keys(pending)) {
+		for _, name := range slices.Sorted(maps.Keys(tops)) {
 			patterns = append(patterns, regexp.QuoteMeta(name))
 		}
 		args = append(args, "-run", "^("+strings.Join(patterns, "|")+")$")
 	}
 	cmd := exec.Command("go", append(args, pkg)...)
 	report := testreport.NewGoTest(io.Discard, false)
-	cmd.Stdout = io.MultiWriter(out, report)
+	var stream bytes.Buffer
+	cmd.Stdout = io.MultiWriter(out, report, &stream)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("running local tests: %w", err)
@@ -125,6 +130,23 @@ func rerun(out io.Writer, pkg string, names, flags []string) error {
 			}
 		}
 		delete(pending, test.Name)
+	}
+	// The report keeps top-level tests; a subtest's result is in the stream.
+	dec := json.NewDecoder(&stream)
+	for {
+		var ev struct{ Action, Test string }
+		if err := dec.Decode(&ev); err != nil {
+			break
+		}
+		if !strings.Contains(ev.Test, "/") || !pending[ev.Test] {
+			continue
+		}
+		switch ev.Action {
+		case "pass", "fail":
+			delete(pending, ev.Test)
+		case "skip":
+			return fmt.Errorf("%s still skipped locally", ev.Test)
+		}
 	}
 	if len(pending) != 0 {
 		return fmt.Errorf("missing local results for %v", slices.Sorted(maps.Keys(pending)))

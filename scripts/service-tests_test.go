@@ -97,7 +97,7 @@ func TestAnother(t *testing.T) {
 func TestMissingSkipResult(t *testing.T) {
 	serviceModule(t, `func TestPresent(t *testing.T) { _ = testutil.Ready() }`)
 	err := rerun(io.Discard, examplePkg, []string{"TestPresent", "TestMissing/db"}, nil)
-	if err == nil || !strings.Contains(err.Error(), "missing local results for [TestMissing]") {
+	if err == nil || !strings.Contains(err.Error(), "missing local results for [TestMissing TestMissing/db]") {
 		t.Fatalf("missing parent: %v", err)
 	}
 }
@@ -124,5 +124,25 @@ func TestDatabase(t *testing.T) {}
 	}
 	if err := retryPackages(io.Discard, map[string][]string{"example.org/other": {}}, nil); err == nil || !strings.Contains(err.Error(), "missing package result") {
 		t.Fatalf("absent package: %v", err)
+	}
+}
+
+// A subtest skipped on the host must run here: its parent passing without
+// creating it again is no result for it.
+func TestMissingSkippedSubtest(t *testing.T) {
+	serviceModule(t, `func TestA(t *testing.T) { _ = testutil.Ready() }`)
+	err := rerun(io.Discard, examplePkg, []string{"TestA/db"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "missing local results for [TestA/db]") {
+		t.Fatalf("missing subtest: %v", err)
+	}
+}
+
+// A package the host skipped whole and this machine lists no tests for
+// is no rerun at all: the task fails.
+func TestWholeSkippedPackageUnknownHere(t *testing.T) {
+	serviceModule(t, `func TestA(t *testing.T) {}`)
+	err := retryPackages(io.Discard, map[string][]string{examplePkg: {}, "example.org/other": nil}, nil)
+	if err == nil || !strings.Contains(err.Error(), "example.org/other: no local test files") {
+		t.Fatalf("whole skipped package unknown here: %v", err)
 	}
 }
