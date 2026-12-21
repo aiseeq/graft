@@ -655,6 +655,57 @@ func TestInstallCloneStaticcheckGateStepRecordsHere(t *testing.T) {
 	}
 }
 
+func TestInstallCloneBuiltinGoGateStepsRecordHere(t *testing.T) {
+	root, _, _, _ := snapshotProject(t, nil)
+	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
+	var out bytes.Buffer
+	r := snapshotRunner(t, root, &out)
+	defer func() { _ = r.Close() }()
+	r.Stats = stats.NewRecorder(&out)
+	leave, err := r.enterInstallSnapshot(context.Background(), "install", r.Config.Tasks["install"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := leave(nil); err != nil {
+			t.Error(err)
+		}
+	}()
+	if r.snapshotHead == "" {
+		t.Fatal("install did not enter a clean clone")
+	}
+
+	gate := &frame{task: stats.GateTask, here: WhyClone}
+	r.frames = append(r.frames, gate)
+	defer func() { r.frames = nil }()
+	r.gateSplit = true
+	defer func() { r.gateSplit = false }()
+	for _, check := range []struct {
+		source string
+		argv   []string
+	}{
+		{GoVetSource, []string{"go", "vet", "./..."}},
+		{GoFixSource, []string{"go", "fix", "-diff", "./..."}},
+	} {
+		gs := &gateStep{step: config.Step{Source: check.source, Argv: check.argv}, task: &config.Task{}, builtin: true}
+		done, err := r.splitBuiltinGateGoCheckHere(gs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.recordStep(check.source, stats.Usage{LoadKnown: true}, 0, "", true)
+		done()
+	}
+	records := stepRecords(t)
+	if len(records) != 2 {
+		t.Fatalf("Go check step records = %+v, want go vet and go fix", records)
+	}
+	for i, source := range []string{GoVetSource, GoFixSource} {
+		if records[i].Step != source || records[i].Here != WhyClone {
+			t.Errorf("step record = %+v, want %q here %q", records[i], source, WhyClone)
+		}
+	}
+}
+
 // A GRAFT_REAP_HOLD_FD graft gets from its caller names no descriptor for a
 // step's reaper: a step outside a clean clone runs, junk in it or not, and
 // gets the descriptor it names, inherited from graft's caller.

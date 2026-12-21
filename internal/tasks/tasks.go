@@ -2417,6 +2417,11 @@ func (r *Runner) runGateStep(ctx context.Context, gs *gateStep, number, total in
 	}
 	defer clearHere()
 	fmt.Fprintln(r.Stdout, line)
+	if done, hereErr := r.splitBuiltinGateGoCheckHere(gs); hereErr != nil {
+		return fmt.Errorf("gate: %w", hereErr)
+	} else if done != nil {
+		defer done()
+	}
 	if advisory != nil && gs.step.Task != "" && advisory(gs.step.Task) {
 		if err := r.preflight([]config.Step{gs.step}, &config.Task{}, "gate"); err != nil {
 			return reportAdvisoryFailure(gs.step.Task, err, onAdvisory)
@@ -2443,6 +2448,32 @@ func (r *Runner) runGateStep(ctx context.Context, gs *gateStep, number, total in
 		return reportAdvisoryFailure(gs.step.Task, stepErr, onAdvisory)
 	}
 	return gateStepFailure(gs, s.Source, stepErr)
+}
+
+// splitBuiltinGateGoCheckHere records why a built-in Go check of a split gate
+// stays here, without changing where the check runs.
+func (r *Runner) splitBuiltinGateGoCheckHere(gs *gateStep) (func(), error) {
+	if !r.gateSplit || !gs.builtin || !builtinGateGoCheck(gs.step) {
+		return nil, nil
+	}
+	frame := r.frames[len(r.frames)-1]
+	why := ""
+	if frame.here == WhyClone || frame.here == WhyGateNoStepForHost {
+		why = frame.here
+	}
+	if why == "" && r.snapshotHead != "" {
+		var err error
+		why, err = r.stayHere(gs.task, r.taskDir(gs.task), true)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if why == "" {
+		return nil, nil
+	}
+	previous := frame.stepHere
+	frame.stepHere = why
+	return func() { frame.stepHere = previous }, nil
 }
 
 func gateStepFailure(gs *gateStep, source string, err error) error {
