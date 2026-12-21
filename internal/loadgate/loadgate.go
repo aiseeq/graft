@@ -1312,10 +1312,11 @@ func (m *machine) refreshPriorityNow(ctx context.Context) error {
 	runnable, runnableLimit, avg1, avg1Known, runnableKnown := m.runnable, m.runnableLimit, m.avg1, m.avg1Known, m.runnableKnown
 	b, err := m.busy(ctx, true)
 	_, err = m.finishSkippedLoadAvg(b, err)
+	la1Stop, _ := la1Limit(m.limits, m.lastView.Load)
 	if m.avg1Known {
-		m.priorityNow = fmt.Sprintf("now: load average 1m %.2f, runnable %.0f, limit %.0f", m.avg1, m.runnable, m.runnableLimit)
+		m.priorityNow = fmt.Sprintf("now: load average 1m %.2f (stop %g), runnable %.0f (limit %g)", m.avg1, la1Stop, m.runnable, m.runnableLimit)
 	} else {
-		m.priorityNow = fmt.Sprintf("now: load average 1m unknown, runnable %.0f, limit %.0f", m.runnable, m.runnableLimit)
+		m.priorityNow = fmt.Sprintf("now: load average 1m unknown (stop %g), runnable %.0f (limit %g)", la1Stop, m.runnable, m.runnableLimit)
 	}
 	m.lastView, m.haveView, m.decision = lastView, haveView, decision
 	m.window = window
@@ -1748,8 +1749,15 @@ func (m *machine) recordLoadDecision(v pressure.Verdict) {
 	if m.runnableKnown {
 		m.decision.Runnable = new(m.runnable)
 	}
-	if m.runnableLimit > 0 {
-		m.decision.Limit = new(m.runnableLimit)
+	// The limit is a count of tasks, as runnable and LA1 are: a CPU wait
+	// records the stop it hit, by runnable or by LA1, and any other decision
+	// the runnable limit, not a threshold of its own measure in its own unit.
+	limit := m.runnableLimit
+	if v.Measure == pressure.CPU && v.Limit > 0 {
+		limit = v.Limit
+	}
+	if limit > 0 {
+		m.decision.Limit = new(limit)
 	}
 }
 

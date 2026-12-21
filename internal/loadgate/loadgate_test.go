@@ -1622,6 +1622,66 @@ func TestLookPastTheDeadlineIsNoMeasure(t *testing.T) {
 	}
 }
 
+func TestLA1StopIsShownAndRecordedAsDecisionLimit(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		half          bool
+		load          float64
+		limit         float64
+		runnableLimit float64
+	}{
+		{name: "normal", load: 22, limit: 22, runnableLimit: 24},
+		{name: "half", half: true, load: 11, limit: 11, runnableLimit: 12},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			setRunnable, _, _ := fakeMachine(t)
+			setRunnableLimit(t, 24)
+			setRunnable(1)
+			setLoadavg(t, c.load)
+			if c.half {
+				dir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "half-until"), []byte(time.Now().Add(time.Hour).Format(time.RFC3339)+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := newMachine(testLoad, io.Discard, "build", "projectA:build")
+			b, err := m.busy(t.Context(), true)
+			if err != nil || b.why != WhyLoad || m.decision.Limit == nil || *m.decision.Limit != c.limit {
+				t.Fatalf("LA1 wait: %+v, decision %+v, error %v; want limit %g", b, m.decision, err, c.limit)
+			}
+			if err := m.refreshPriorityNow(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("now: load average 1m %.2f (stop %g), runnable 1 (limit %g)", c.load, c.limit, c.runnableLimit)
+			if m.priorityNow != want {
+				t.Fatalf("priorityNow = %q, want %q", m.priorityNow, want)
+			}
+		})
+	}
+}
+
+// A wait by another measure records the runnable limit, a count of tasks,
+// not that measure's threshold in its own unit.
+func TestIOWaitRecordsTheRunnableLimit(t *testing.T) {
+	setRunnable, setIO, _ := fakeMachine(t)
+	setRunnableLimit(t, 24)
+	setRunnable(1)
+	setLoadavg(t, 1)
+	setIO("35.00")
+	m := newMachine(testLoad, io.Discard, "build", "projectA:build")
+	b, err := m.busy(t.Context(), true)
+	if err != nil || b.why != "io" || m.decision.Limit == nil || *m.decision.Limit != 24 {
+		limit := -1.0
+		if m.decision.Limit != nil {
+			limit = *m.decision.Limit
+		}
+		t.Fatalf("IO wait: %+v, limit %g, error %v; want the runnable limit 24", b, limit, err)
+	}
+}
+
 func TestHalfModeQueueDoesNotAdmitABurst(t *testing.T) {
 	load := testLoad
 	load.Settle = 10 * time.Second
