@@ -48,8 +48,53 @@ func TestRemoteGoSkipsAndSelectedTask(t *testing.T) {
 	if !strings.Contains(got, "<a b><><c>") || callsOf(t, state) != calls || strings.Contains(got, "cat report") {
 		t.Fatalf("selected task: %s", got)
 	}
+	if got, code := f.graft("", "suite", "--rerun"); code == 0 || !strings.Contains(got, "--rerun is not supported for task aliases") {
+		t.Fatalf("alias rerun: exit %d\n%s", code, got)
+	}
 	f.write("report", strings.TrimSuffix(events, "{\"Action\":\"pass\",\"Package\":\"example/pkg\"}\n"))
 	if got, code := f.graft("", "suite"); code == 0 || !strings.Contains(got, "no complete go test report") {
 		t.Fatalf("incomplete report: exit %d\n%s", code, got)
+	}
+}
+
+// A child that doesn't run still separates the producer from the reader.
+// Neither a cached task nor a second reference can leave the old report live.
+func TestGoSkipsCannotCrossChildTask(t *testing.T) {
+	const events = `{"Action":"start","Package":"example/pkg"}
+{"Action":"run","Package":"example/pkg","Test":"TestOld"}
+{"Action":"skip","Package":"example/pkg","Test":"TestOld"}
+{"Action":"pass","Package":"example/pkg"}
+`
+	for _, tc := range []struct {
+		name, deps, cache string
+	}{
+		{"already done", "deps: [child]", ""},
+		{"cached", "", "cache: tree"},
+		{"executed", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tasksRepo(t, `tasks:
+  suite:
+    tests: go
+    `+tc.deps+`
+    run: [[cat, report], {task: child}, {task: retry}]
+  child:
+    tests: go
+    `+tc.cache+`
+    run: [[cat, report]]
+  retry:
+    run: [[cat, '{go_skips}']]
+`, map[string]string{"report": events})
+			if tc.cache != "" {
+				f.mustGraft("child")
+			}
+			got, code := f.graft("", "suite")
+			if tc.cache != "" && !strings.Contains(got, "child: passed on this tree") {
+				t.Fatalf("expected a cache hit:\n%s", got)
+			}
+			if code == 0 || !strings.Contains(got, "no complete go test report") {
+				t.Fatalf("accepted stale report: exit %d\n%s", code, got)
+			}
+		})
 	}
 }

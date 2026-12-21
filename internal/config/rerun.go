@@ -15,6 +15,9 @@ func (c *Config) validateRerun(name string, spec *Rerun) error {
 	if target == nil {
 		return fmt.Errorf("%s.rerun: unknown task %q", where, spec.Task)
 	}
+	if target.WithArgs != "" {
+		return fmt.Errorf("%s.rerun: name an ordinary task instead of alias %q", where, spec.Task)
+	}
 	if !target.TakesArgs() {
 		return fmt.Errorf("%s.rerun: task %s needs {args} in a step", where, spec.Task)
 	}
@@ -39,6 +42,9 @@ func (c *Config) validateRerun(name string, spec *Rerun) error {
 // RerunTemplate is shared by validation, verify and execution. Only a
 // direct Go test command has an implicit selector.
 func (t *Task) RerunTemplate(name string) *Rerun {
+	if t.WithArgs != "" {
+		return nil
+	}
 	if t.Rerun != nil || t.Tests != TestsGo {
 		return t.Rerun
 	}

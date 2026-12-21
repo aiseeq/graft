@@ -185,6 +185,9 @@ func (r *Runner) rerunPlan(name, selector string) ([]rerunRequest, error) {
 	if t == nil {
 		return nil, fmt.Errorf("unknown task %q", name)
 	}
+	if t.WithArgs != "" {
+		return nil, fmt.Errorf("%s: --rerun is not supported for task aliases", name)
+	}
 	if !r.Config.RecordsRuns(name) {
 		return nil, fmt.Errorf("%s: no run records, configure verify.full or cache with tests", name)
 	}

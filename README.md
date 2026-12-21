@@ -2020,10 +2020,14 @@ dotenv_sets:                   # key lists several tasks and services share
   `selected` with those arguments instead. Both targets must be ordinary
   tasks. Only `desc` and `usage` may accompany this form. The choice
   precedes admission so each target uses its own queue and placement.
+  Aliases cannot be used with `--rerun` or as a `rerun.task` target.
 - In a local inline task an argv word `{go_skips}` names a temporary JSON
   file mapping package paths to arrays of skipped Go test and subtest names.
-  It comes from the parent task's latest `tests: go` step in this invocation,
-  including output sent back from a host. Use `-count=1` to avoid cached
+  An empty array means tests ran without skips. A null value marks a
+  skipped package or one that completed without test results. The report
+  must come from the immediately preceding step of the parent task,
+  including output sent back from a host. An intervening inline task
+  consumes the report even on a cache hit. Use `-count=1` to avoid cached
   packages. A missing, incomplete or cached report fails the step. The file
   is removed when the step finishes.
 - `confirm: sudo` asks for human confirmation after the task's deps and before
@@ -5103,14 +5107,17 @@ With `remote: true` the user's `remote_heavy` policy can send that step to
 a host without PostgreSQL or Docker. The local step uses `remote: false`,
 `test_db: true` and `GRAFT_TEST_DOCKER=1`.
 
-The local step reruns every skipped test and subtest from `{go_skips}` with
-an exact `-run` filter per package. A missing result or another skip fails
-the suite. The only exceptions are helper processes and scope checks listed
-with their exact skip reasons in `scripts/service-tests.go`. For a new test
-that needs a service, call `t.Skip` when the service is unavailable.
+The local step checks `{go_skips}` against the packages with test files
+reported by `go list`. A missing package result fails the suite. A skipped
+package or one with no test results runs in full here. Otherwise a skip
+anywhere in a test selects the entire top-level test, including its other
+subtests. A missing top-level result, an empty local package result or
+another skip fails the suite. The only permitted skips are helper processes
+and scope checks listed with their exact reasons in `scripts/service-tests.go`.
 
-`graft test -- <go test flags>` runs that selection once locally with both
-services. The full task chooses its host before taking any local admission.
+`graft test -- <go test flags>` and `graft test-race -- <go test flags>`
+run the selection once locally with both services. Full runs choose their
+host before taking any local admission.
 
 ## License
 

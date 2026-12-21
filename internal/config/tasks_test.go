@@ -543,6 +543,12 @@ tasks:
 		strings.Replace(base, "full, selected", "full, full", 1),
 		strings.Replace(base, "full, selected", "suite, selected", 1),
 		base + "    confirm: sudo\n",
+		strings.Replace(base, "['{task}'", "[echo, '{task}'", 1),
+		strings.Replace(base, "'{task}'", "'prefix{task}'", 1),
+		base + "gate: [[echo, '{task}']]\n",
+		strings.Replace(base, "[['{task}'", "[true, ['{task}'", 1),
+		strings.Replace(base, "selected, '{args}']]", "selected, '{args}'], true]", 1),
+		base + "  other: {tests: go, run: [true], rerun: {task: suite, args: [-run, '{test_re}']}}\n",
 	} {
 		if _, err := Parse([]byte(data)); err == nil {
 			t.Errorf("accepted invalid alias: %s", data)

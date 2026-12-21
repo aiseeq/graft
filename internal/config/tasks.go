@@ -557,7 +557,7 @@ func (c *Config) resolveTaskAliases() error {
 			continue
 		}
 		a := t.Run[0].Argv
-		if len(a) != 4 || a[3] != ArgsPlaceholder || !reflect.DeepEqual(t, &Task{Run: t.Run, Desc: t.Desc, Usage: t.Usage}) {
+		if len(t.Run) != 1 || len(a) != 4 || a[0] != "{task}" || a[3] != ArgsPlaceholder || !reflect.DeepEqual(t, &Task{Run: t.Run, Desc: t.Desc, Usage: t.Usage}) {
 			return fmt.Errorf("tasks.%s: use [{task}, plain, selected, {args}] alone, optionally with desc and usage", name)
 		}
 		plain, selected := c.Tasks[a[1]], c.Tasks[a[2]]
@@ -572,8 +572,13 @@ func (c *Config) resolveTaskAliases() error {
 	return nil
 }
 
+func hasTaskPlaceholder(s Step) bool {
+	return strings.Contains(s.Shell, "{task}") ||
+		slices.ContainsFunc(s.Argv, func(w string) bool { return strings.Contains(w, "{task}") })
+}
+
 func (t *Task) isAlias() bool {
-	return t != nil && len(t.Run) == 1 && len(t.Run[0].Argv) > 0 && t.Run[0].Argv[0] == "{task}"
+	return t != nil && slices.ContainsFunc(t.Run, hasTaskPlaceholder)
 }
 
 func (c *Config) validateTasks() error {
@@ -591,6 +596,9 @@ func (c *Config) validateTasks() error {
 		}
 	}
 	for _, s := range c.Gate {
+		if hasTaskPlaceholder(s) {
+			return errors.New("gate: {task} is only valid in a task alias")
+		}
 		if s.Task != "" {
 			if _, ok := c.Tasks[s.Task]; !ok {
 				return fmt.Errorf("gate: unknown task %q", s.Task)

@@ -89,7 +89,7 @@ tasks:
     desc: all tests, the PostgreSQL and docker ones included
     usage: <go test flags>
     run: [['{task}', test-full, test-selected, '{args}']]
-  test-selected:
+  test-selected: &selected
     desc: run a caller's selection once with PostgreSQL and docker
     usage: <go test flags>
     args: required
@@ -112,6 +112,14 @@ tasks:
       - task: test-services
   test-race:
     desc: all tests with the race detector
+    usage: <go test flags>
+    run: [['{task}', test-race-full, test-race-selected, '{args}']]
+  test-race-selected:
+    <<: *selected
+    desc: run a caller's selection once with services and the race detector
+    run: ['go test -json -p {threads} -race -count=1 -timeout 0 {args} ./...']
+  test-race-full:
+    desc: run the full race suite and retry skips with local services
     heavy: true
     remote: true
     tests: go

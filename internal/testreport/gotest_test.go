@@ -543,7 +543,10 @@ func TestGoTestSkippedTests(t *testing.T) {
 		want         map[string][]string
 	}{
 		{"subtest", test + pass, map[string][]string{"example/p": {"TestParent/child"}}},
-		{"no skips", strings.Replace(test, "skip", "pass", 1) + pass, map[string][]string{}},
+		{"no skips", strings.Replace(test, "skip", "pass", 1) + pass, map[string][]string{"example/p": {}}},
+		{"empty package", pass, map[string][]string{"example/p": nil}},
+		{"skipped package alongside tests", test + pass + `{"Action":"skip","Package":"example/q"}`,
+			map[string][]string{"example/p": {"TestParent/child"}, "example/q": nil}},
 		{"incomplete", test, nil},
 		{"truncated", test + "[вывод обрезан: пропущено 10 байт из 20, предел 10 байт]\n" + pass, nil},
 		{"cached", test + `{"Action":"output","Package":"example/p","Output":"ok  example/p (cached)\n"}` + "\n" + pass, nil},

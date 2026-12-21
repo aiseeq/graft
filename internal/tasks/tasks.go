@@ -356,7 +356,7 @@ type gateStepCosts struct {
 
 // frame is a running task as the stats see it.
 type frame struct {
-	// goSkips belongs to the latest go test attempt in this task only.
+	// goSkips is available only to the immediately following inline task.
 	// A nil map means there is no complete report for an inline task.
 	goSkips            map[string][]string
 	placement          stepPlacement
@@ -3798,11 +3798,20 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 		}
 	}()
 	for i, original := range t.Run {
+		f := r.frames[len(r.frames)-1]
 		if i > 0 {
-			r.frames[len(r.frames)-1].placement = stepPlacement{}
+			f.placement = stepPlacement{}
+		}
+		// Only an inline task can consume the preceding step's report.
+		// It consumes it even on a cache hit or an already completed task.
+		if original.Task == "" {
+			f.goSkips = nil
 		}
 		s := original
 		s, err = r.taskStep(ctx, name, s, t, args)
+		if original.Task != "" || err != nil {
+			f.goSkips = nil
+		}
 		if r.frames[len(r.frames)-1].queued != nil {
 			// Continue locally from this step, including with keep_going.
 			var admitErr error

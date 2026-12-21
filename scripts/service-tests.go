@@ -1,9 +1,8 @@
-// Command service-tests reruns the tests and subtests skipped by the
+// Command service-tests reruns the top-level tests with skips in the
 // portable part of this invocation. Its stdout remains a go test JSON stream.
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +13,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/testreport"
 )
 
 // These tests also skipped in the original, unsplit suite. Still run them
@@ -40,87 +42,95 @@ func run(args []string) error {
 	}
 	data, err := os.ReadFile(args[0])
 	if err != nil {
-		return err
+		return fmt.Errorf("reading skip report: %w", err)
 	}
 	var skipped map[string][]string
 	if err := json.Unmarshal(data, &skipped); err != nil {
-		return err
+		return fmt.Errorf("decoding skip report: %w", err)
 	}
 	if skipped == nil {
 		return errors.New("missing skip report")
 	}
+	return retryPackages(os.Stdout, skipped, args[1:])
+}
+
+// A package with test files must have a result, even when TestMain
+// returns before calling m.Run. Use the same build flags as the suite.
+func retryPackages(out io.Writer, report map[string][]string, flags []string) error {
+	args := append([]string{"list", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}"}, flags...)
+	cmd := exec.Command("go", append(args, "./...")...)
+	cmd.Stderr = os.Stderr
+	data, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("listing packages with tests: %w", err)
+	}
 	var errs []error
-	for _, pkg := range slices.Sorted(maps.Keys(skipped)) {
-		if err := rerun(os.Stdout, pkg, skipped[pkg], args[1:]); err != nil {
+	for pkg := range strings.FieldsSeq(string(data)) {
+		names, ok := report[pkg]
+		if !ok {
+			errs = append(errs, fmt.Errorf("%s: missing package result", pkg))
+			continue
+		}
+		delete(report, pkg)
+		if names != nil && len(names) == 0 {
+			continue // tests ran and none skipped
+		}
+		if err := rerun(out, pkg, names, flags); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", pkg, err))
+		}
+	}
+	for _, pkg := range slices.Sorted(maps.Keys(report)) {
+		if len(report[pkg]) != 0 {
+			errs = append(errs, fmt.Errorf("%s: no local test files for skipped tests", pkg))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// Go splits -run at unescaped slashes and top-level pipes. Anchor every
-// component separately so a skipped branch cannot select a sibling.
-func pattern(names []string) string {
-	var paths []string
-	for _, name := range names {
-		parts := strings.Split(name, "/")
-		for i, part := range parts {
-			parts[i] = "^" + regexp.QuoteMeta(part) + "$"
-		}
-		paths = append(paths, strings.Join(parts, "/"))
-	}
-	return strings.Join(paths, "|")
-}
-
+// A slash in -run filters subtests. Select only their parents so all
+// branches of a selected test run, including ones unseen on the host.
 func rerun(out io.Writer, pkg string, names, flags []string) error {
-	if pkg == "" || strings.HasPrefix(pkg, "-") || strings.Contains(pkg, "...") || len(names) == 0 {
-		return fmt.Errorf("invalid package or empty test selection")
-	}
 	args := append([]string{"test", "-json", "-count=1", "-timeout=0"}, flags...)
-	cmd := exec.Command("go", append(args, "-run", pattern(names), pkg)...)
-	var report bytes.Buffer
-	cmd.Stdout = io.MultiWriter(out, &report)
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return err
-	}
-	return verify(&report, pkg, names)
-}
-
-func verify(report io.Reader, pkg string, names []string) error {
 	pending := make(map[string]bool)
 	for _, name := range names {
-		pending[name] = true
+		top, _, _ := strings.Cut(name, "/")
+		pending[top] = true
 	}
-	last := make(map[string]string)
-	dec := json.NewDecoder(report)
-	for {
-		var e struct{ Action, Package, Test, Output string }
-		if err := dec.Decode(&e); err == io.EOF {
-			break
-		} else if err != nil {
-			return err
+	if len(pending) != 0 {
+		var patterns []string
+		for _, name := range slices.Sorted(maps.Keys(pending)) {
+			patterns = append(patterns, regexp.QuoteMeta(name))
 		}
-		if e.Package != pkg || e.Test == "" {
-			continue
-		}
-		switch e.Action {
-		case "output":
-			if line := strings.TrimSpace(e.Output); !strings.HasPrefix(line, "--- SKIP:") {
-				last[e.Test] = line
+		args = append(args, "-run", "^("+strings.Join(patterns, "|")+")$")
+	}
+	cmd := exec.Command("go", append(args, pkg)...)
+	report := testreport.NewGoTest(io.Discard, false)
+	cmd.Stdout = io.MultiWriter(out, report)
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("running local tests: %w", err)
+	}
+	runs, err := report.Close()
+	if err != nil {
+		return err
+	}
+	if !report.Complete() || len(runs) != 1 || runs[0].Package != pkg || runs[0].Result != stats.ResultPass {
+		return errors.New("missing or incomplete local package result")
+	}
+	for _, test := range runs[0].Tests {
+		if test.Result == stats.ResultSkip {
+			reason := allowedSkips[pkg+"."+test.Name]
+			if reason == "" || sourceLocation.ReplaceAllString(test.Reason, "") != reason {
+				return fmt.Errorf("%s still skipped locally: %s", test.Name, test.Reason)
 			}
-		case "skip":
-			reason := allowedSkips[pkg+"."+e.Test]
-			if reason == "" || !strings.HasSuffix(last[e.Test], ": "+reason) {
-				return fmt.Errorf("%s still skipped locally: %s", e.Test, last[e.Test])
-			}
-			delete(pending, e.Test)
-		case "pass":
-			delete(pending, e.Test)
 		}
+		delete(pending, test.Name)
 	}
 	if len(pending) != 0 {
 		return fmt.Errorf("missing local results for %v", slices.Sorted(maps.Keys(pending)))
 	}
 	return nil
 }
+
+// Strip only the file and line added by testing, leaving the message intact.
+var sourceLocation = regexp.MustCompile(`^[^:]+\.go:[0-9]+: `)
