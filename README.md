@@ -5086,9 +5086,24 @@ go run . install   # ~/bin/graft, after the pilot's gate (see Install)
 go run . commit -m "..."
 ```
 
-Tests of the SQL adapter need PostgreSQL and psql, the test database tests
-need docker: the `test` task brings up the test database and passes its DSN
-in `GRAFT_TEST_PG_DSN`. Plain `go test` skips those tests and says so.
+The full `test` and `test-race` tasks run the suite with
+`GRAFT_TEST_PG_DSN` and `GRAFT_TEST_DOCKER` empty first. This step has
+`remote: true`, so the user's `remote_heavy` policy can send it to a host
+whose sandbox has neither the PostgreSQL socket nor the Docker socket.
+The tests that skip for those services run here with `remote: false`,
+`test_db: true` and `GRAFT_TEST_DOCKER=1`. Plain `go test` skips them.
+
+For a new service test, read one of those variables by its literal name
+with `os.Getenv` or `os.LookupEnv` in the test or a helper called directly
+by name in the same test package. `scripts/service-tests.go` follows those
+calls through helpers to build the local package list and `-run` expression.
+It also includes the tests that skip on the host for lack of SELinux, a user
+systemd manager or disk-backed storage. The separate `sandboxSkips` list
+gives the reason for each exception.
+
+`graft test -- <go test flags>` runs the caller's selection once here with
+both services available, so package arguments and `-run` keep their usual
+meaning.
 
 ## License
 
