@@ -88,25 +88,57 @@ tasks:
   test:
     desc: all tests, the PostgreSQL and docker ones included
     usage: <go test flags>
+    run: [['{task}', test-full, test-selected, '{args}']]
+  test-selected: &selected
+    desc: run a caller's selection once with PostgreSQL and docker
+    usage: <go test flags>
+    args: required
     test_db: true
-    # The database tasks stay here: their tests check the socket, create docker
-    # containers and run psql, a sandbox on the remote_heavy host has none.
     remote: false
     heavy: true
     tests: go
     env: {GRAFT_TEST_DOCKER: '1'}
-    # -timeout 0 here and in the test tasks below: a limit throws away what has
-    # run. A long step is told every 30m; whoever waits decides after looking.
-    # The caller's -timeout in {args} wins.
     run: ['go test -json -p {threads} -count=1 -timeout 0 {args} ./...']
+  test-full:
+    desc: run the full suite and retry skips with local services
+    heavy: true
+    remote: true
+    tests: go
+    # Skip service tests even on a local fallback with a DSN in the environment.
+    env: &no-services {GRAFT_TEST_PG_DSN: '', GRAFT_TEST_DOCKER: ''}
+    # -timeout 0 here and below: a limit throws away what has run.
+    run:
+      - go test -json -p {threads} -count=1 -timeout 0 ./...
+      - task: test-services
   test-race:
     desc: all tests with the race detector
+    usage: <go test flags>
+    run: [['{task}', test-race-full, test-race-selected, '{args}']]
+  test-race-selected:
+    <<: *selected
+    desc: run a caller's selection once with services and the race detector
+    run: ['go test -json -p {threads} -race -count=1 -timeout 0 {args} ./...']
+  test-race-full:
+    desc: run the full race suite and retry skips with local services
+    heavy: true
+    remote: true
+    tests: go
+    env: *no-services
+    run:
+      - go test -json -p {threads} -race -count=1 -timeout 0 ./...
+      - task: test-race-services
+  test-services: &services
+    desc: rerun skipped tests and subtests with local services
     test_db: true
     remote: false
     heavy: true
     tests: go
     env: {GRAFT_TEST_DOCKER: '1'}
-    run: ['go test -json -p {threads} -race -count=1 -timeout 0 ./...']
+    run: ['go run ./scripts {go_skips} -p {threads}']
+  test-race-services:
+    <<: *services
+    desc: rerun skipped tests and subtests locally with the race detector
+    run: ['go run ./scripts {go_skips} -p {threads} -race']
   test-gate:
     desc: the gate's tests, all but the ones that create docker containers, run the go command against modules, wait on purpose or play the release, freeze, deploy, worktree and remote host scenarios (test-race in all runs those); the PostgreSQL ones skip here and run in test-gate-db
     # They pass on the user's remote_heavy host too (01.11: go test -short on

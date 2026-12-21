@@ -529,3 +529,34 @@ func TestGoCheckRunsCountOnlyLeaves(t *testing.T) {
 		t.Errorf("journal: %s", got)
 	}
 }
+
+func TestGoTestSkippedTests(t *testing.T) {
+	const test = `{"Action":"start","Package":"example/p"}
+{"Action":"run","Package":"example/p","Test":"TestParent"}
+{"Action":"run","Package":"example/p","Test":"TestParent/child"}
+{"Action":"skip","Package":"example/p","Test":"TestParent/child"}
+{"Action":"pass","Package":"example/p","Test":"TestParent"}
+`
+	const pass = `{"Action":"pass","Package":"example/p"}` + "\n"
+	for _, tc := range []struct {
+		name, stream string
+		want         map[string][]string
+	}{
+		{"subtest", test + pass, map[string][]string{"example/p": {"TestParent/child"}}},
+		{"no skips", strings.Replace(test, "skip", "pass", 1) + pass, map[string][]string{"example/p": {}}},
+		{"empty package", pass, map[string][]string{"example/p": nil}},
+		{"skipped package alongside tests", test + pass + `{"Action":"skip","Package":"example/q"}`,
+			map[string][]string{"example/p": {"TestParent/child"}, "example/q": nil}},
+		{"incomplete", test, nil},
+		{"truncated", test + "[вывод обрезан: пропущено 10 байт из 20, предел 10 байт]\n" + pass, nil},
+		{"cached", test + `{"Action":"output","Package":"example/p","Output":"ok  example/p (cached)\n"}` + "\n" + pass, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := NewRemoteGoTest(&strings.Builder{}, false)
+			feed(t, report, tc.stream)
+			if got := report.SkippedTests(); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("skips = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}

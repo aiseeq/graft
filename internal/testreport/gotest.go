@@ -324,6 +324,34 @@ func (g *GoTest) Complete() bool {
 	return len(g.order) > 0 && !g.incomplete && !g.truncated && g.err == nil
 }
 
+// SkippedTests returns the skipped tests and subtests after Close.
+// A nil map means the report is unusable. Within a valid map, nil marks a
+// package with no test results (including a package skip), an empty slice
+// means tests ran without skips. The timing journal omits empty packages.
+func (g *GoTest) SkippedTests() map[string][]string {
+	if !g.Complete() || len(g.runs) != len(g.checks) {
+		return nil
+	}
+	skips := make(map[string][]string, len(g.order))
+	for _, name := range g.order {
+		skips[name] = nil
+	}
+	for _, pkg := range g.runs {
+		if pkg.Result != stats.ResultPass {
+			return nil
+		}
+		if skips[pkg.Package] == nil {
+			skips[pkg.Package] = []string{}
+		}
+		for _, test := range pkg.Tests {
+			if test.Result == stats.ResultSkip {
+				skips[pkg.Package] = append(skips[pkg.Package], test.Name)
+			}
+		}
+	}
+	return skips
+}
+
 // TruncatedBytes reports whether worker pc marked this stream as truncated
 // and, when present, the number of omitted bytes as printed in its marker.
 func (g *GoTest) TruncatedBytes() (string, bool) { return g.truncatedBytes, g.truncated }

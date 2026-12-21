@@ -2015,6 +2015,21 @@ dotenv_sets:                   # key lists several tasks and services share
   db: [DB_HOST, DB_NAME, 'DB_POOL?']
 ```
 
+- A task with `run: [['{task}', full, selected, '{args}']]` uses the
+  definition of `full` by default. With arguments after `--` graft runs
+  `selected` with those arguments instead. Both targets must be ordinary
+  tasks. Only `desc` and `usage` may accompany this form. The choice
+  precedes admission so each target uses its own queue and placement.
+  Aliases cannot be used with `--rerun` or as a `rerun.task` target.
+- In a local inline task an argv word `{go_skips}` names a temporary JSON
+  file mapping package paths to arrays of skipped Go test and subtest names.
+  An empty array means tests ran without skips. A null value marks a
+  skipped package or one that completed without test results. The report
+  must come from the immediately preceding step of the parent task,
+  including output sent back from a host. An intervening inline task
+  consumes the report even on a cache hit. Use `-count=1` to avoid cached
+  packages. A missing, incomplete or cached report fails the step. The file
+  is removed when the step finishes.
 - `confirm: sudo` asks for human confirmation after the task's deps and before
   its run, with the same terminal, fingerprint and cache rules as a deploy
   target (see below). A task chain and its deploy share one confirmation.
@@ -5087,9 +5102,23 @@ go run . install   # ~/bin/graft, after the pilot's gate (see Install)
 go run . commit -m "..."
 ```
 
-Tests of the SQL adapter need PostgreSQL and psql, the test database tests
-need docker: the `test` task brings up the test database and passes its DSN
-in `GRAFT_TEST_PG_DSN`. Plain `go test` skips those tests and says so.
+Run `go run . test` or `go run . test-race` from this checkout. The first
+step sets `GRAFT_TEST_PG_DSN` and `GRAFT_TEST_DOCKER` to empty strings.
+With `remote: true` the user's `remote_heavy` policy can send that step to
+a host without PostgreSQL or Docker. The local step uses `remote: false`,
+`test_db: true` and `GRAFT_TEST_DOCKER=1`.
+
+The local step checks `{go_skips}` against the packages with test files
+reported by `go list`. A missing package result fails the suite. A skipped
+package or one with no test results runs in full here. Otherwise a skip
+anywhere in a test selects the entire top-level test, including its other
+subtests. A missing top-level result, an empty local package result or
+another skip fails the suite. The only permitted skips are helper processes
+and scope checks listed with their exact reasons in `scripts/service-tests.go`.
+
+`graft test -- <go test flags>` and `graft test-race -- <go test flags>`
+run the selection once locally with both services. Full runs choose their
+host before taking any local admission.
 
 ## License
 

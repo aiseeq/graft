@@ -356,6 +356,9 @@ type gateStepCosts struct {
 
 // frame is a running task as the stats see it.
 type frame struct {
+	// goSkips is available only to the immediately following inline task.
+	// A nil map means there is no complete report for an inline task.
+	goSkips            map[string][]string
 	placement          stepPlacement
 	firstLocal         stats.Placement
 	stack              *stackHold
@@ -2576,6 +2579,15 @@ func reportAdvisoryFailure(task string, err error, report func(string, error)) e
 
 // Run runs a task with its deps. args replace {args} in its steps.
 func (r *Runner) Run(ctx context.Context, name string, args []string) error {
+	// Choose the target before admission. A selection can need services
+	// here even when the full suite starts on a remote host.
+	if t := r.Config.Tasks[name]; t != nil && t.WithArgs != "" && len(args) != 0 {
+		if r.ForceHeavyTask == name {
+			r.ForceHeavyTask = t.WithArgs
+			defer func(original string) { r.ForceHeavyTask = original }(name)
+		}
+		name = t.WithArgs
+	}
 	return r.runChecked(ctx, name, args, nil)
 }
 
@@ -3792,11 +3804,20 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 		}
 	}()
 	for i, original := range t.Run {
+		f := r.frames[len(r.frames)-1]
 		if i > 0 {
-			r.frames[len(r.frames)-1].placement = stepPlacement{}
+			f.placement = stepPlacement{}
+		}
+		// Only an inline task can consume the preceding step's report.
+		// It consumes it even on a cache hit or an already completed task.
+		if original.Task == "" {
+			f.goSkips = nil
 		}
 		s := original
 		s, err = r.taskStep(ctx, name, s, t, args)
+		if original.Task != "" || err != nil {
+			f.goSkips = nil
+		}
 		if r.frames[len(r.frames)-1].queued != nil {
 			// Continue locally from this step, including with keep_going.
 			var admitErr error
@@ -4179,6 +4200,34 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		}
 		r.observeStepReport(nil, stepReport{})
 		return r.Service(ctx, s.ServiceAction, s.ServiceName)
+	}
+	if slices.Contains(s.Argv, goSkipsPlaceholder) {
+		if len(r.frames) < 2 || r.frames[len(r.frames)-1].remote {
+			return fmt.Errorf("%s needs a local inline task after a go test step", goSkipsPlaceholder)
+		}
+		parent := r.frames[len(r.frames)-2]
+		if parent.goSkips == nil {
+			return fmt.Errorf("%s: no complete go test report in task %s", goSkipsPlaceholder, parent.task)
+		}
+		dir, err := os.MkdirTemp("", "graft-skips-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		path := filepath.Join(dir, "skips.json")
+		data, err := json.Marshal(parent.goSkips)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return err
+		}
+		s.Argv = slices.Clone(s.Argv)
+		for i, word := range s.Argv {
+			if word == goSkipsPlaceholder {
+				s.Argv[i] = path
+			}
+		}
 	}
 	var report string
 	if reportFile(t) {
@@ -5278,6 +5327,10 @@ func (r *Runner) measureUnrecorded(ctx context.Context, cmd *exec.Cmd, source st
 	return r.measureWithReason(ctx, cmd, source, true, true, nil, nil, nil, false)
 }
 
+// goSkipsPlaceholder hands the parent task's skipped test and subtest
+// names to a local command, keyed by package. No shared journal or host file.
+const goSkipsPlaceholder = "{go_skips}"
+
 // goTestStep runs a step of a tests: go task: its stdout is go test -json,
 // parsed into the tests journal and the reason of its stats line.
 func (r *Runner) goTestStep(ctx context.Context, cmd *exec.Cmd, source, runner string, words []string, directGoTest bool, remoteStderr *bytes.Buffer) error {
@@ -5325,6 +5378,13 @@ func (r *Runner) goTestStep(ctx context.Context, cmd *exec.Cmd, source, runner s
 	})
 	if !closed {
 		runs, cerr = report.Close()
+	}
+	if len(r.frames) > 0 {
+		f := r.frames[len(r.frames)-1]
+		f.goSkips = nil
+		if err == nil {
+			f.goSkips = report.SkippedTests()
+		}
 	}
 	r.observeStepReport(cmd, stepReport{stream: report})
 	r.noteBrokenRemote(cmd, err, remoteStderr.String())
