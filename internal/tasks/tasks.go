@@ -3556,10 +3556,6 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 			f.rerunPlace = nil
 		}()
 	}
-	if name == r.ForceHeavyTask {
-		f.here = "here"
-		return r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
-	}
 	if r.gateSplit {
 		return none, nil
 	}
