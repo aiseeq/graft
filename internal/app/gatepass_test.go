@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -381,7 +382,7 @@ func TestGatePassAppGateContract(t *testing.T) {
 	call(false)
 
 	// A ref-only base change keeps HEAD/tree fixed while changing the key.
-	if _, err := repo.Git("tag", "v1.0.0"); err != nil {
+	if _, err := repo.Git("tag", "v1.0.0", "HEAD~1"); err != nil {
 		t.Fatal(err)
 	}
 	call(false)
@@ -429,6 +430,88 @@ func TestGatePassAppGateContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	call(false)
+}
+
+// TestGatePassCoversTheReleaseTagOnItsCommit: a release tags the commit its
+// gate has passed, and the tag becomes the base of the install that follows.
+func TestGatePassCoversTheReleaseTagOnItsCommit(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GRAFT_NO_CACHE", "0")
+	useGatePassFakeProcRoot(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "lex"), []byte("#!/bin/sh\necho lex-test-1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	repo, _ := gateBaseRepo(t)
+	git := func(args ...string) {
+		t.Helper()
+		if _, err := repo.Git(args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("tag", "v1.0.0")
+	broken := filepath.Join(t.TempDir(), "broken")
+	counter := filepath.Join(t.TempDir(), "runs")
+	// The step reads the base, so the task inputs in the key depend on it.
+	config := fmt.Sprintf("schema: 1\nversion: {mode: none}\ngo_vet: {enabled: false, reason: synthetic}\ngo_fmt: {enabled: false, reason: synthetic}\n"+
+		"gate:\n  - sh: 'test -n \"$GRAFT_GATE_BASE\" && printf \"run\\n\" >> %s && test ! -e %s'\n", counter, broken)
+	if err := os.WriteFile(filepath.Join(repo.Root, ".graft.yaml"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	commitGatePassConfig(t, repo)
+	var stderr strings.Builder
+	rush := &loadgate.RushRun{}
+	rush.Start()
+	a := &App{Dir: repo.Root, ToolVersion: "1.0.0", Stdout: io.Discard, Stderr: &stderr, Rush: rush}
+	gate := func(wantRuns int) error {
+		t.Helper()
+		err := a.Gate(t.Context())
+		if got := countGatePassRuns(t, counter); got != wantRuns {
+			t.Fatalf("the gate step ran %d times, want %d: %v\n%s", got, wantRuns, err, stderr.String())
+		}
+		return err
+	}
+	if err := gate(1); err != nil {
+		t.Fatal(err)
+	}
+	git("tag", "v1.1.0")
+	if err := gate(1); err != nil {
+		t.Fatal(err)
+	}
+
+	// A gate that fails with the older base takes back what it covered.
+	git("tag", "-d", "v1.1.0")
+	if err := os.WriteFile(broken, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.NoCache = true
+	if err := gate(2); err == nil {
+		t.Fatal("the broken gate passed")
+	}
+	a.NoCache = false
+	git("tag", "v1.1.0")
+	if err := gate(3); err == nil {
+		t.Fatal("the broken gate passed on the tagged commit")
+	}
+
+	// A new commit is not covered.
+	if err := os.Remove(broken); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate(4); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo.Root, "source.txt"), []byte("B\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("commit", "-a", "-m", "change")
+	git("tag", "v1.2.0")
+	if err := gate(5); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestGatePassInstallSnapshotGateIsNotReusedByGate(t *testing.T) {
@@ -625,11 +708,13 @@ func TestGatePassAppGateCacheMechanismErrorsRunGate(t *testing.T) {
 			t.Fatalf("first App.Gate: %v", err)
 		}
 		files := gatePassFiles(t)
-		if len(files) != 1 {
-			t.Fatalf("pass files = %v, want one", files)
+		if len(files) != 2 {
+			t.Fatalf("pass files = %v, want one for the base and one for HEAD as the base", files)
 		}
-		if err := os.WriteFile(files[0], []byte("{"), 0o600); err != nil {
-			t.Fatal(err)
+		for _, file := range files {
+			if err := os.WriteFile(file, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := a.Gate(context.Background()); err != nil {
 			t.Fatalf("App.Gate with damaged entry: %v", err)
@@ -842,7 +927,7 @@ func TestGatePassHitSkipsRun(t *testing.T) {
 	cfg := &config.Config{}
 	var stderr strings.Builder
 	a := &App{Stderr: &stderr}
-	runner := &tasks.Runner{GraftVersion: "synthetic"}
+	runner := &tasks.Runner{GraftVersion: "synthetic", Config: cfg}
 	runs := 0
 	run := func() error { runs++; return nil }
 	if err := a.cachedGate(context.Background(), repo, cfg, runner, base, run); err != nil {
