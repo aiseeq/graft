@@ -94,6 +94,9 @@ func (a *App) retryHeldItem(ctx context.Context, sub *subtaskRun, h heldItem, do
 	}
 	issue, err := m.client.Issue(ctx, h.key)
 	if err != nil {
+		if m.preflight {
+			m.refusals = append(m.refusals, fmt.Errorf("%s: cannot check held transition for worklog: %w", h.key, err))
+		}
 		a.warn("%s is still held: %v", h.key, err)
 		return []heldItem{h}
 	}
@@ -124,6 +127,9 @@ func (a *App) retryHeldParent(ctx context.Context, sub *subtaskRun, h heldItem, 
 	t, line, err := sub.parents(ctx, issue)
 	switch {
 	case err != nil:
+		if m.preflight {
+			m.refusals = append(m.refusals, fmt.Errorf("%s: cannot check held parent for worklog: %w", h.key, err))
+		}
 		a.warn("%s is still held: its work is not judged: %v", h.key, err)
 		return []heldItem{h}
 	case line != "":
@@ -219,7 +225,7 @@ func (a *App) handoverMoves(ctx context.Context, r *deployRun, target string, ke
 	if err != nil {
 		return err
 	}
-	mover := &noteMover{app: a, client: client, conf: n, me: me, target: r.name, glint: r.glint, standing: r.cfg.ReleaseNotes.Jira.SkipKeys}
+	mover := &noteMover{app: a, client: client, cfg: r.cfg, conf: n, me: me, target: r.name, glint: r.glint, standing: r.cfg.ReleaseNotes.Jira.SkipKeys}
 	sub := &subtaskRun{mover: mover, notes: r.cfg.ReleaseNotes.Jira, me: me, reached: map[string]string{}, run: r, targetHead: deployedHead,
 		parents: a.heldParents(r, func(ctx context.Context) (string, []string, error) { return a.sweepHead(ctx, r) })}
 	named := make(map[string]bool, len(keys))

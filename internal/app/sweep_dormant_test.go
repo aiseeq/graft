@@ -19,6 +19,9 @@ import (
 func TestSweepMovesDormantAndOrdinaryItems(t *testing.T) {
 	var moved []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveLoggedWork(w, r) {
+			return
+		}
 
 		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/transitions") {
 			http.Error(w, "unexpected request", http.StatusNotFound)
@@ -36,8 +39,8 @@ func TestSweepMovesDormantAndOrdinaryItems(t *testing.T) {
 	client := jira.New(jira.Credentials{BaseURL: server.URL})
 	s := &sweepRun{app: app, r: run, conf: &config.Sweep{Days: 30, StaleDays: 3, Done: "Done"}, notes: &config.JiraNotes{}, client: client, me: "owner", now: time.Now(), apply: true,
 		issues: map[string]jira.Issue{
-			"PROJ-123": {Key: "PROJ-123", Status: "Testing", AssigneeID: "owner", Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
-			"PROJ-124": {Key: "PROJ-124", Status: "Ready for release", AssigneeID: "owner", Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
+			"PROJ-123": {Created: loggedIssueCreated, Key: "PROJ-123", Status: "Testing", AssigneeID: "owner", Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
+			"PROJ-124": {Created: loggedIssueCreated, Key: "PROJ-124", Status: "Ready for release", AssigneeID: "owner", Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
 		}, judged: map[string]bool{}, glint: &glintCheck{},
 	}
 	now := time.Now()
@@ -62,6 +65,9 @@ func TestSweepMovesDormantAndOrdinaryItems(t *testing.T) {
 func TestNoteMoverUsesConfiguredTransition(t *testing.T) {
 	var moved []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveLoggedWork(w, r) {
+			return
+		}
 		if r.Method == http.MethodPost {
 			moved = append(moved, r.URL.Path)
 			w.WriteHeader(http.StatusNoContent)
@@ -73,7 +79,7 @@ func TestNoteMoverUsesConfiguredTransition(t *testing.T) {
 	var output bytes.Buffer
 	app := &App{Stdout: &output, Stderr: &output}
 	mover := &noteMover{app: app, client: jira.New(jira.Credentials{BaseURL: server.URL}), conf: &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"Testing"}, To: "Done"}}}, me: "owner", glint: &glintCheck{}}
-	issue := jira.Issue{Key: "PROJ-123", Status: "Testing", AssigneeID: "owner", Transitions: []jira.Transition{{ID: "1", To: "Done"}}}
+	issue := jira.Issue{Created: loggedIssueCreated, Key: "PROJ-123", Status: "Testing", AssigneeID: "owner", Transitions: []jira.Transition{{ID: "1", To: "Done"}}}
 	if got := mover.delivered(context.Background(), issue); got != "Done" {
 		t.Fatalf("dormant item status = %q", got)
 	}
@@ -88,12 +94,15 @@ func TestNoteMoverUsesConfiguredTransition(t *testing.T) {
 func TestSubtaskFollowsParentTransition(t *testing.T) {
 	var requests []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveLoggedWork(w, r) {
+			return
+		}
 		if r.Method == http.MethodPost {
 			requests = append(requests, r.URL.Path)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		fmt.Fprint(w, `{"key":"PROJ-124","fields":{"summary":"synthetic subtask","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"owner"},"issuetype":{"name":"Sub-task","subtask":true},"parent":{"key":"PROJ-123"},"labels":[]},"transitions":[{"id":"1","to":{"name":"Testing"}}]}`)
+		fmt.Fprint(w, `{"key":"PROJ-124","fields":{"created":"2026-10-01T09:00:00.000+0000","summary":"synthetic subtask","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"owner"},"issuetype":{"name":"Sub-task","subtask":true},"parent":{"key":"PROJ-123"},"labels":[]},"transitions":[{"id":"1","to":{"name":"Testing"}}]}`)
 	}))
 	t.Cleanup(server.Close)
 	var output bytes.Buffer
@@ -113,6 +122,9 @@ func TestSubtaskFollowsParentTransition(t *testing.T) {
 func TestSweepTransitionsDormantParentAndChildWithDoneStatus(t *testing.T) {
 	var moved []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveLoggedWork(w, r) {
+			return
+		}
 		if r.Method == http.MethodPost {
 			moved = append(moved, strings.Split(r.URL.Path, "/")[5])
 			w.WriteHeader(http.StatusNoContent)
@@ -132,7 +144,7 @@ func TestSweepTransitionsDormantParentAndChildWithDoneStatus(t *testing.T) {
 	}
 	s := &sweepRun{app: app, r: &deployRun{name: "prod", target: target, cfg: cfg}, conf: &config.Sweep{Days: 30, StaleDays: 3, Done: "Done"}, notes: &config.JiraNotes{}, client: jira.New(jira.Credentials{BaseURL: server.URL}), me: "owner", now: time.Now(), apply: true, win: &sweepWindow{older: map[string]bool{}, local: map[string]bool{}, read: true}, items: commits,
 		issues: map[string]jira.Issue{
-			"PROJ-123": {Key: "PROJ-123", Status: "Ready for release", AssigneeID: "owner", Subtasks: []string{"PROJ-124"}, Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
+			"PROJ-123": {Created: loggedIssueCreated, Key: "PROJ-123", Status: "Ready for release", AssigneeID: "owner", Subtasks: []string{"PROJ-124"}, Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
 			"PROJ-124": {Key: "PROJ-124", Status: "Done", Done: true, AssigneeID: "owner", Parent: "PROJ-123"},
 		}, judged: map[string]bool{}, glint: &glintCheck{},
 	}
@@ -148,6 +160,9 @@ func TestSweepTransitionsDormantParentAndChildWithDoneStatus(t *testing.T) {
 func TestSweepFinishesOrdinaryParentWithDormantDoneSubtask(t *testing.T) {
 	var moved []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveLoggedWork(w, r) {
+			return
+		}
 		if r.Method == http.MethodPost {
 			moved = append(moved, strings.Split(r.URL.Path, "/")[5])
 			w.WriteHeader(http.StatusNoContent)
@@ -171,7 +186,7 @@ func TestSweepFinishesOrdinaryParentWithDormantDoneSubtask(t *testing.T) {
 	}
 	s := &sweepRun{app: app, r: &deployRun{name: "prod", target: target, cfg: cfg}, conf: &config.Sweep{Days: 30, StaleDays: 3, Done: "Done"}, notes: &config.JiraNotes{}, client: jira.New(jira.Credentials{BaseURL: server.URL}), me: "owner", now: time.Now(), apply: true, win: &sweepWindow{older: map[string]bool{}, local: map[string]bool{}, read: true}, items: commits,
 		issues: map[string]jira.Issue{
-			parent: {Key: parent, Status: "Ready for release", AssigneeID: "owner", Subtasks: []string{child}, Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
+			parent: {Created: loggedIssueCreated, Key: parent, Status: "Ready for release", AssigneeID: "owner", Subtasks: []string{child}, Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
 			child:  {Key: child, Status: "Done", Done: true, AssigneeID: "owner", Parent: parent},
 		}, judged: map[string]bool{}, glint: &glintCheck{},
 	}
@@ -193,6 +208,9 @@ func TestSweepKeepsOrdinaryParentWithoutSubtaskCommit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var moved []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveLoggedWork(w, r) {
+					return
+				}
 				if r.Method == http.MethodPost {
 					moved = append(moved, strings.Split(r.URL.Path, "/")[5])
 					w.WriteHeader(http.StatusNoContent)
@@ -232,12 +250,15 @@ func TestSweepKeepsOrdinaryParentWithoutSubtaskCommit(t *testing.T) {
 func TestHeldSubtaskMovesDuringHandoverRetry(t *testing.T) {
 	var requests []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveLoggedWork(w, r) {
+			return
+		}
 		if r.Method == http.MethodPost {
 			requests = append(requests, r.URL.Path)
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		fmt.Fprint(w, `{"key":"PROJ-124","fields":{"summary":"synthetic subtask","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"owner"},"issuetype":{"name":"Sub-task","subtask":true},"parent":{"key":"PROJ-123"},"labels":[]},"transitions":[{"id":"1","to":{"name":"Testing"}}]}`)
+		fmt.Fprint(w, `{"key":"PROJ-124","fields":{"created":"2026-10-01T09:00:00.000+0000","summary":"synthetic subtask","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"owner"},"issuetype":{"name":"Sub-task","subtask":true},"parent":{"key":"PROJ-123"},"labels":[]},"transitions":[{"id":"1","to":{"name":"Testing"}}]}`)
 	}))
 	t.Cleanup(server.Close)
 	var output bytes.Buffer

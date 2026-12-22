@@ -3469,6 +3469,7 @@ release_notes:
     project: Product            # optional: the product's name for {project}; a comment with {project} requires it
     skip_statuses: [On Hold]    # leave these items alone: no note, no move
     skip_keys: [PROJ-100]       # these too, and no subtask follows them; a subtask named by its own key goes as any item
+    require_time: true          # no test deploy without estimates, no transition without a worklog; default false
     quiet: {subtasks: true, labels: [internal]} # suppress release note comments on subtasks and items with these labels; moves and other release work still run
 ```
 
@@ -3847,6 +3848,53 @@ the file with `sudo -n` so that it never waits on a password prompt.
 
 Jira credentials are the user's, not the project's: `jira.env_file` in the
 user config (see Install).
+
+### Jira estimates and worklogs
+
+`release_notes.jira.require_time: true` turns these checks on; without it
+graft asks for neither. `graft deploy check test` and `graft deploy test`
+then check Jira before running dependencies or the deploy script. A missing estimate, a missing worklog for a planned transition, or a
+failed Jira read needed for either check refuses the test deploy.
+
+Each Task, Bug, Story and subtask named as work needs its own positive
+**Original estimate**. Set it with `PUT /rest/api/2/issue/PROJ-123` and
+`{"fields":{"timetracking":{"originalEstimate":"4h"}}}`. The check covers
+the commits from the previous deployed SHA to HEAD and previously withheld
+commits going out now. Without a known previous SHA, every commit reachable
+from HEAD might be new, so graft checks the whole history. If a shallow
+boundary cuts that range, fetch the missing history first. Version-only
+commits are exempt, as are commits whose other files every
+`approved_release` target ignores through `ignore_paths`.
+
+Graft only reads worklogs. Before a transition through release notes,
+handover or an applied sweep, graft requires a worklog on the issue being
+moved, including a subtask under its own key. Its `started` must be strictly
+later than the last transition into a working status in the Jira changelog.
+Graft collects the `from` names from `release_notes.transitions` across all
+targets, excluding transitions to a sweep's `done` status (default `Done`)
+unless a transition with `assign` hands items over in that status.
+Without a matching entry or any configured working statuses, graft uses the
+issue's creation time.
+
+A worklog during In Progress still counts after Testing, reassignment to a
+reviewer and Ready for release. A return to In Progress starts a new period
+and requires a new worklog. The test deploy checks planned moves in advance
+and checks again at the transition. A two-step sweep checks once before
+the first step.
+
+To log work, use the key and timestamp from the refusal. For example, run
+`tl --all --worktime --workweek --grep PROJ-123 --since 2026-10-01T10:00:00Z`.
+The single line `total<TAB>1h 15m` gives Jira time for an 8-hour day and
+5-day week, already rounded up to 15 minutes.
+Send `POST /rest/api/2/issue/PROJ-123/worklog`
+with your duration and actual start time, for example
+`{"timeSpent":"1h 15m","started":"2026-10-01T10:05:00.000+0000"}`.
+
+A prod deploy continues if the sweep cannot confirm a worklog. The issue
+stays in its current status and the warning lists the blocked keys. After
+logging time, run `graft deploy sweep prod --apply` or wait for the next
+applied sweep. Each pass checks eligible work again while its commits
+remain in the configured sweep window.
 
 ### Sweep
 

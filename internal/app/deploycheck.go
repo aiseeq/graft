@@ -78,6 +78,7 @@ func (a *App) DeployCheck(ctx context.Context, target, reviewerAgreed string) er
 	if err := a.checkDeployed(ctx, r, sudoRefusal, refuse); err != nil {
 		return err
 	}
+	refuse(a.checkTestIssues(ctx, r))
 	// The check is that of graft deploy without flags but --reviewer-agreed:
 	// an active review guard refuses it as it refuses that deploy.
 	refuse(a.enforceReviewGuard(ctx, r, reviewerAgreed))
@@ -287,7 +288,7 @@ func (a *App) previewNotes(ctx context.Context, r *deployRun) {
 			glint.err = errors.New("findings cannot be checked on a dirty work tree")
 		}
 	}
-	m := &noteMover{app: a, client: client, conf: r.target.ReleaseNotes, me: me, target: r.name, glint: glint, standing: r.cfg.ReleaseNotes.Jira.SkipKeys, readOnly: true}
+	m := &noteMover{app: a, client: client, cfg: r.cfg, conf: r.target.ReleaseNotes, me: me, target: r.name, glint: glint, standing: r.cfg.ReleaseNotes.Jira.SkipKeys, readOnly: true}
 	m.previewed = map[string]bool{}
 	for _, key := range keys {
 		m.previewed[key] = true
