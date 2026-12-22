@@ -3083,14 +3083,19 @@ files' names and contents. Branches and worktrees share the container, and a
 migration one of them applied no longer lands in the database another one
 tests against (a migrate tool that finds a version it has no file for
 refuses to run). graft creates the database on the first `up` of a set and
-marks it used on every `up`; the database of another set unused for 7 days
-is dropped, with the template and copies the testdb package made from it
-(`app_test_<hash>_template`, `app_test_<hash>_*`). A `database` whose name
-ends in `_source` is a set of its own: unused for 7 days, or never used by
-graft since the container created it, it is dropped with its
-`app_test_template` too, unless one of its copies is in use, and the next
-run that uses it creates it again. Under another name `database` itself
-stays. A DSN from the environment (a CI service container) may still name it.
+marks it used on every `up`. After 7 days without use, graft drops the set
+with its template and copies (`app_test_<hash>_template`, `app_test_<hash>_*`).
+The wait drops to 6 hours only if graft can list the repository's worktrees,
+read the migrations in every tree and confirm that none has that set.
+If a tree gains the set after this check, its next `up` recreates it as needed.
+
+The configured `database` ending in `_source` and its `app_test_template`
+form a separate set with the full 7-day wait. Under another name `database`
+itself stays. For either kind of set, a missing or unreadable `graft used`
+timestamp makes the set eligible for immediate cleanup. graft keeps a set
+while any of its databases has a connection or any copy has a live owner; a
+copy whose owner is gone is dropped on the next `up` either way.
+A DSN from the environment (a CI service container) may still name `database`.
 
 `socket: true` serves the database on a unix socket instead of a port. The
 container runs without a network (`docker run --network none`): a published

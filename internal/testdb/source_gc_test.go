@@ -3,11 +3,14 @@ package testdb
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -60,7 +63,8 @@ func TestMigrationSetStartupGC(t *testing.T) {
 		name := name
 		t.Cleanup(func() { _, _ = admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)") })
 	}
-	if _, err := admin.Exec(context.Background(), "COMMENT ON DATABASE "+aSource+" IS 'graft used "+time.Now().UTC().Format(time.RFC3339)+"'"); err != nil {
+	// Even a set past the full retention period keeps a live owner's copy.
+	if _, err := admin.Exec(context.Background(), "COMMENT ON DATABASE "+aSource+" IS 'graft used "+time.Now().Add(-8*24*time.Hour).UTC().Format(time.RFC3339)+"'"); err != nil {
 		t.Fatal(err)
 	}
 	db := &DB{Cfg: cfg, Log: os.Stderr, Source: bSource}
@@ -79,6 +83,220 @@ func TestMigrationSetStartupGC(t *testing.T) {
 			t.Errorf("%s exists=%v, want %v", name, count == 1, want)
 		}
 	}
+}
+
+type migrationGC struct {
+	db    *DB
+	admin *pgx.Conn
+}
+
+func newMigrationGC(t *testing.T) *migrationGC {
+	t.Helper()
+	dsn := os.Getenv("GRAFT_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
+	}
+	ctx := t.Context()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	parsed := admin.Config()
+	stem := "projecta_test_" + strconv.Itoa(os.Getpid())
+	cfg := &config.TestDB{Database: stem + config.SourceSuffix, Migrations: "migrations",
+		User: parsed.User, Password: parsed.Password, Port: int(parsed.Port),
+		Socket: filepath.IsAbs(parsed.Host), SocketDir: parsed.Host}
+	root := t.TempDir()
+	current := writeMigrationSet(t, cfg, root, "SELECT 1")
+	gc := &migrationGC{db: New(cfg, os.Stderr, current, root), admin: admin}
+	gc.create(t, current)
+	return gc
+}
+
+func writeMigrationSet(t *testing.T, cfg *config.TestDB, root, sql string) string {
+	t.Helper()
+	dir := filepath.Join(root, cfg.Migrations)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "1.sql"), []byte(sql), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src, err := SourceFor(cfg, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return src
+}
+
+func (gc *migrationGC) create(t *testing.T, name string) {
+	t.Helper()
+	if _, err := gc.admin.Exec(t.Context(), "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := gc.admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func templateName(src string) string {
+	return strings.TrimSuffix(src, config.SourceSuffix) + "_template"
+}
+
+func (gc *migrationGC) markUsed(t *testing.T, src string, age time.Duration) {
+	t.Helper()
+	used := time.Now().Add(-age).UTC().Format(time.RFC3339)
+	if _, err := gc.admin.Exec(t.Context(), "COMMENT ON DATABASE "+src+" IS 'graft used "+used+"'"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (gc *migrationGC) createSet(t *testing.T, src string, age time.Duration) {
+	t.Helper()
+	gc.create(t, src)
+	gc.create(t, templateName(src))
+	gc.markUsed(t, src, age)
+}
+
+func (gc *migrationGC) checkSet(t *testing.T, src string, want bool, copies ...string) {
+	t.Helper()
+	for _, name := range append([]string{src, templateName(src)}, copies...) {
+		if exists := gc.exists(t, name); exists != want {
+			t.Errorf("%s exists=%v, want %v", name, exists, want)
+		}
+	}
+}
+
+func (gc *migrationGC) exists(t *testing.T, name string) bool {
+	t.Helper()
+	var exists bool
+	if err := gc.admin.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_database WHERE datname=$1)", name).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	return exists
+}
+
+func (gc *migrationGC) run(t *testing.T) {
+	t.Helper()
+	if err := gc.db.prepareSource(t.Context(), gc.db.Source); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigrationSetWorktrees(t *testing.T) {
+	gc := newMigrationGC(t)
+	root, cfg := gc.db.Root, gc.db.Cfg
+	unused, recent, expired := cfg.SourceName("aaaaaaaa"), cfg.SourceName("bbbbbbbb"), cfg.SourceName("cccccccc")
+	gc.createSet(t, unused, 7*time.Hour)
+	gc.createSet(t, recent, 5*time.Hour)
+	gc.createSet(t, expired, 8*24*time.Hour)
+	gc.createSet(t, cfg.Database, 7*time.Hour)
+
+	// A tree copied without .git gives no evidence that a set is unused.
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+	gc.run(t)
+	gc.checkSet(t, unused, true)
+	gc.checkSet(t, expired, false)
+
+	gittest.Run(t, root, "init", "-q")
+	gittest.Run(t, root, "commit", "--allow-empty", "-m", "PROJ-123")
+	other := filepath.Join(t.TempDir(), "projectA linked")
+	gittest.Run(t, root, "worktree", "add", "--detach", other)
+	// Until the linked tree has its migrations, only the seven-day rule applies.
+	old := cfg.SourceName("dddddddd")
+	gc.createSet(t, old, 8*24*time.Hour)
+	gc.run(t)
+	gc.checkSet(t, unused, true)
+	gc.checkSet(t, old, false)
+
+	// Nor does a link in their place say which set the tree uses.
+	link := filepath.Join(other, cfg.Migrations)
+	if err := os.Symlink(filepath.Join(root, cfg.Migrations), link); err != nil {
+		t.Fatal(err)
+	}
+	gc.run(t)
+	gc.checkSet(t, unused, true)
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+
+	// A deleted tree that git still lists holds no set.
+	gone := filepath.Join(t.TempDir(), "gone")
+	gittest.Run(t, root, "worktree", "add", "--detach", gone)
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	live := writeMigrationSet(t, cfg, other, "SELECT 2")
+	gc.createSet(t, live, 7*time.Hour)
+	// An inherited hook environment must not redirect worktree discovery.
+	t.Setenv("GIT_DIR", filepath.Join(t.TempDir(), "missing"))
+	gc.run(t)
+	gc.checkSet(t, unused, false)
+	gc.checkSet(t, recent, true)
+	gc.checkSet(t, live, true)
+	gc.checkSet(t, cfg.Database, true)
+
+	gc.markUsed(t, live, 8*24*time.Hour)
+	gc.run(t)
+	gc.checkSet(t, live, false)
+}
+
+func TestMigrationSetConnections(t *testing.T) {
+	gc := newMigrationGC(t)
+	root, cfg := gc.db.Root, gc.db.Cfg
+	gittest.Run(t, root, "init", "-q")
+	src := cfg.SourceName("aaaaaaaa")
+	stem := strings.TrimSuffix(src, config.SourceSuffix)
+	orphan := stem + "_dead_000000000001" + "p00000000001"
+	legacy := stem + "_legacy"
+	gc.createSet(t, src, 7*time.Hour)
+	gc.create(t, legacy)
+	for _, tc := range []struct {
+		label, database string
+		age             time.Duration
+	}{
+		{"source", src, 7 * time.Hour},
+		{"template", templateName(src), 8 * 24 * time.Hour},
+		{"legacy", legacy, 8 * 24 * time.Hour},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			gc.markUsed(t, src, tc.age)
+			gc.create(t, orphan)
+			conn, err := pgx.Connect(t.Context(), cfg.DSN(tc.database))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(context.Background())
+			gc.run(t)
+			gc.checkSet(t, src, true, legacy)
+			// A connection elsewhere in the set does not keep a dead run's copy.
+			if gc.exists(t, orphan) {
+				t.Errorf("%s was kept", orphan)
+			}
+			if err := conn.Ping(t.Context()); err != nil {
+				t.Errorf("cleanup disconnected %s: %v", tc.database, err)
+			}
+		})
+	}
+	// The same set is dropped as soon as it is idle.
+	gc.markUsed(t, src, 7*time.Hour)
+	gc.run(t)
+	gc.checkSet(t, src, false, legacy)
+}
+
+func TestMigrationSetInvalidMark(t *testing.T) {
+	gc := newMigrationGC(t)
+	src := gc.db.Cfg.SourceName("aaaaaaaa")
+	gc.create(t, src)
+	gc.create(t, templateName(src))
+	if _, err := gc.admin.Exec(t.Context(), "COMMENT ON DATABASE "+src+" IS 'graft used invalid'"); err != nil {
+		t.Fatal(err)
+	}
+	gc.run(t)
+	gc.checkSet(t, src, false)
 }
 
 // TestConfiguredSourceIsMarkedUsed: a run without test_db.migrations uses the
