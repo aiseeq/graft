@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -38,6 +39,47 @@ func hostMemoryCandidate(line []byte) bool {
 		}
 	}
 	return false
+}
+
+// LoadHostMemoryTail reads the host memory in the newest maxBytes of the
+// journal: it decodes only the few lines that hold any, and leaves a damaged
+// one out.
+func LoadHostMemoryTail(path string, maxBytes int64) ([]Record, error) {
+	paths, err := Files(path, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	files, err := openWindowFiles(paths)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		for _, x := range files {
+			_ = x.f.Close()
+		}
+	}()
+	var newestFirst [][]Record
+	for i := len(files) - 1; i >= 0 && maxBytes > 0; i-- {
+		n := min(files[i].size, maxBytes)
+		data := make([]byte, n)
+		if _, err := files[i].f.ReadAt(data, files[i].size-n); err != nil {
+			return nil, fmt.Errorf("reading the stats tail: %w", err)
+		}
+		if n < files[i].size {
+			_, data, _ = bytes.Cut(data, []byte{'\n'})
+		}
+		var records []Record
+		for line := range bytes.Lines(data) {
+			var rec Record
+			if hostMemoryCandidate(line) && json.Unmarshal(line, &rec) == nil && hostMemoryRelevant(rec) {
+				records = append(records, rec)
+			}
+		}
+		newestFirst = append(newestFirst, records)
+		maxBytes -= n
+	}
+	slices.Reverse(newestFirst)
+	return slices.Concat(newestFirst...), nil
 }
 
 type hostMemoryIndex struct {
