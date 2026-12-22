@@ -119,10 +119,13 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	install := opts.installGate
 	if install != nil {
 		// The gate of the update is reused only when the checkout's own gate
-		// would take the same base; otherwise it runs as an ordinary gate.
-		mainBase, _ := gateBase(repo, cfg, "")
-		if rawBase, _ := gateBase(w, cfg, ""); rawBase != mainBase {
-			install = nil
+		// would take the same base; otherwise it runs as an ordinary gate. Off
+		// a branch point the checkout takes the version tag before the update,
+		// as this worktree does.
+		if branchBase, _, found := branchGateBase(repo, cfg); found {
+			if rawBase, _ := gateBase(w, cfg, ""); rawBase != branchBase {
+				install = nil
+			}
 		}
 	}
 	if err := a.gateRaisedModules(ctx, w, wtPath, cfg, r, install); err != nil {

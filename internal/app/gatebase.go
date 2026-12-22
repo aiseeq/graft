@@ -108,7 +108,8 @@ func branchGateBase(repo *gitx.Repo, cfg *config.Config) (string, string, bool) 
 // versionTagBase is the commit of the highest reachable version tag that is
 // not on HEAD: with a tag of HEAD as the base nothing would count as changed,
 // and an install right after a release would not find the release's gate pass,
-// which has the tag before it as the base.
+// which has the tag before it as the base. Without a tag before HEAD it is
+// HEAD: the empty tree would make every file of the project count as changed.
 func versionTagBase(repo *gitx.Repo, cfg *config.Config) (string, error) {
 	tags, _, found, err := versionTags(repo, cfg.Version.TagPrefix)
 	if err != nil {
@@ -121,20 +122,21 @@ func versionTagBase(repo *gitx.Repo, cfg *config.Config) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("listing the tags of HEAD: %w", err)
 	}
-	skip := strings.Fields(onHead)
+	headTags := strings.Fields(onHead)
 	var best version.Semver
 	bestName := ""
 	for _, name := range tags {
-		if slices.Contains(skip, name) {
+		v, err := version.Parse(strings.TrimPrefix(name, cfg.Version.TagPrefix))
+		if err != nil {
 			continue
 		}
-		v, err := version.Parse(strings.TrimPrefix(name, cfg.Version.TagPrefix))
-		if err == nil && (bestName == "" || best.Less(v)) {
+		before, bestBefore := !slices.Contains(headTags, name), !slices.Contains(headTags, bestName)
+		if bestName == "" || before && !bestBefore || before == bestBefore && best.Less(v) {
 			best, bestName = v, name
 		}
 	}
 	if bestName == "" {
-		return "", errors.New("no reachable tag before HEAD has a semantic version")
+		return "", errors.New("no reachable tag has a semantic version")
 	}
 	base, err := repo.Git("rev-parse", "--verify", bestName+"^{commit}")
 	if err != nil {

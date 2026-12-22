@@ -241,33 +241,19 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 }
 
 // GateInputs adds the declared inputs of tasks reached from configured gate
-// steps, including their dependencies and nested tasks, and the project
-// version when one of them names GRAFT_VERSION: a release tag changes it
-// without a new commit.
+// steps, including their dependencies and nested tasks.
 func (r *Runner) GateInputs(ctx context.Context, add func(...string)) error {
 	seen := map[string]bool{}
-	steps, err := json.Marshal(r.Config.Gate)
-	if err != nil {
-		return fmt.Errorf("the gate's steps for its key: %w", err)
-	}
-	var reads gateReads
-	reads.note(steps)
 	for _, step := range r.Config.Gate {
 		if step.Task == "" {
 			continue
 		}
+		var reads gateReads
 		if err := r.keyDefinitions(func(parts ...string) {
 			add(append([]string{"definition"}, parts...)...)
 		}, add, step.Task, seen, &reads); err != nil {
 			return err
 		}
-	}
-	if reads.version {
-		v, known, err := r.projectVersion()
-		if err != nil {
-			return err
-		}
-		add("version", fmt.Sprint(known), v)
 	}
 	for _, name := range slices.Sorted(maps.Keys(seen)) {
 		add("task inputs", name)
@@ -397,12 +383,11 @@ func (r *Runner) inputPath(f string) (string, error) {
 
 // gateReads says which values of the gate the JSON definitions of a task, its
 // deps and inner tasks name: a step may read them.
-type gateReads struct{ message, base, version bool }
+type gateReads struct{ message, base bool }
 
 func (g *gateReads) note(def []byte) {
 	g.message = g.message || namesMessage(def)
 	g.base = g.base || strings.Contains(string(def), GateBaseEnv)
-	g.version = g.version || strings.Contains(string(def), VersionEnv)
 }
 
 // namesMessage says whether a task's JSON definition names the commit
