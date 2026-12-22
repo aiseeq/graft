@@ -65,8 +65,9 @@ const ControlPlaceholder = "{control}"
 // environment, not its command line.
 const EnvPlaceholder = "{env}"
 
-// FirstPlaceholder expands to the reason for queue priority on the host.
-// Without a rush for this project the whole word disappears.
+// FirstPlaceholder expands to the reason for queue priority on the host: a
+// rush for this project, else the deploy the step belongs to. Without either
+// the whole word disappears.
 const FirstPlaceholder = "{first}"
 
 // DefaultBrokenExit is the status of a step remote_heavy's run could not
