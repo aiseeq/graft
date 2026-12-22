@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -433,10 +434,11 @@ func TestGatePassAppGateContract(t *testing.T) {
 	call(false)
 }
 
-// TestInstallAfterReleaseTakesTheGateOfTheRelease: the tag the release puts on
-// HEAD does not become the base, so the install finds the pass of the gate the
-// release ran. The step tells the two bases apart.
-func TestInstallAfterReleaseTakesTheGateOfTheRelease(t *testing.T) {
+// releasedProject is projectA with a tag, a commit after it and a release of
+// that commit. Its gate is the given step in YAML, install copies a file, and tasks is
+// more of the tasks map.
+func releasedProject(t *testing.T, gate, tasks string) (*App, string, *strings.Builder) {
+	t.Helper()
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOFLAGS", "")
 	t.Setenv("GRAFT_NO_CACHE", "0")
@@ -446,18 +448,19 @@ func TestInstallAfterReleaseTakesTheGateOfTheRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	counter := filepath.Join(t.TempDir(), "runs")
-	root, _ := releaseGateProject(t, fmt.Sprintf(`printf 'run\n' >> %q; test "$GRAFT_GATE_BASE" != "$(git rev-parse HEAD)"`, counter))
+	root, _ := releaseGateProject(t, "true")
+	gittest.Run(t, root, "tag", "v0.1.0")
 	config, err := os.ReadFile(filepath.Join(root, ".graft.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	config = fmt.Appendf(config, "tasks:\n  install:\n    run: [{install: source.txt, to: %q}]\n", t.TempDir())
+	config = bytes.Replace(config, []byte(`{sh: "true"}`), []byte(gate), 1)
+	config = fmt.Appendf(config, "tasks:\n  install:\n    run: [{install: source.txt, to: %q}]\n%s", t.TempDir(), tasks)
 	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), config, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	gittest.Run(t, root, "commit", "-q", "-a", "-m", "install task")
-	gittest.Run(t, root, "push", "-q", "origin", "main")
+	gittest.Run(t, root, "push", "-q", "origin", "main", "v0.1.0")
 	// The trunk is known, so the base is a tag and not the empty tree.
 	gittest.Run(t, root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 	var stderr strings.Builder
@@ -468,6 +471,15 @@ func TestInstallAfterReleaseTakesTheGateOfTheRelease(t *testing.T) {
 	if tags := gittest.Run(t, root, "tag", "--points-at", "HEAD"); strings.TrimSpace(tags) == "" {
 		t.Fatal("the release left no tag on HEAD")
 	}
+	return a, root, &stderr
+}
+
+// TestInstallAfterReleaseTakesTheGateOfTheRelease: the tag the release puts on
+// HEAD does not become the base, so the install finds the pass of the gate the
+// release ran. The step tells the two bases apart.
+func TestInstallAfterReleaseTakesTheGateOfTheRelease(t *testing.T) {
+	counter := filepath.Join(t.TempDir(), "runs")
+	a, root, stderr := releasedProject(t, fmt.Sprintf("{sh: %q}", fmt.Sprintf(`printf 'run\n' >> %q; test "$GRAFT_GATE_BASE" = "$(git rev-parse v0.1.0)"`, counter)), "")
 	install := func(wantRuns int) {
 		t.Helper()
 		if err := a.Run(t.Context(), nil, "install", nil); err != nil {
@@ -484,8 +496,28 @@ func TestInstallAfterReleaseTakesTheGateOfTheRelease(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "source.txt"), []byte("changed\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The base is now the release's tag, and the step fails with it.
 	gittest.Run(t, root, "commit", "-q", "-a", "-m", "change")
-	install(3)
+	if err := a.Run(t.Context(), nil, "install", nil); err == nil {
+		t.Fatalf("the install took the pass of another commit\n%s", stderr.String())
+	}
+}
+
+// The tag of a release changes GRAFT_VERSION, so the release's pass does not
+// cover a gate that names it, in its own step or in a task it runs.
+func TestInstallAfterReleaseRerunsAGateThatReadsTheVersion(t *testing.T) {
+	step := fmt.Sprintf("{sh: %q}", `test "$GRAFT_VERSION" != 0.1.1 && test "$GRAFT_VERSION" != v0.1.1`)
+	for name, gate := range map[string]struct{ step, tasks string }{
+		"step": {step: step},
+		"task": {step: "{task: versioned}", tasks: "  versioned:\n    run: [" + step + "]\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, _, stderr := releasedProject(t, gate.step, gate.tasks)
+			if err := a.Run(t.Context(), nil, "install", nil); err == nil {
+				t.Fatalf("the install took the pass of a gate that saw another version\n%s", stderr.String())
+			}
+		})
+	}
 }
 
 func TestGatePassInstallSnapshotGateIsNotReusedByGate(t *testing.T) {
