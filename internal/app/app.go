@@ -736,8 +736,10 @@ func (a *App) pushWithUpstreamRemote(repo *gitx.Repo, remotes, refs, gitConfig [
 var pushSlowAfter = 60 * time.Second
 
 // gitPushAll pushes to every remote at once and returns their errors in the
-// order of remotes. Each result is told as it comes, by this goroutine alone.
-// A slow push is left running and reported once after a minute.
+// order of remotes. A remote that shares a push URL with an earlier one waits
+// for it: two pushes of one ref to one repository refuse each other. Each
+// result is told as it comes, by this goroutine alone. A slow push is left
+// running and reported once after a minute.
 func (a *App) gitPushAll(repo *gitx.Repo, remotes, env []string, args func(remote string) []string) []error {
 	type result struct {
 		remote int
@@ -745,8 +747,17 @@ func (a *App) gitPushAll(repo *gitx.Repo, remotes, env []string, args func(remot
 	}
 	started := time.Now()
 	results := make(chan result, len(remotes))
+	earlier := samePushURL(repo, remotes)
+	pushed := make([]chan struct{}, len(remotes))
+	for i := range pushed {
+		pushed[i] = make(chan struct{})
+	}
 	for i, remote := range remotes {
 		go func() {
+			defer close(pushed[i])
+			for _, j := range earlier[i] {
+				<-pushed[j]
+			}
 			_, err := repo.GitEnv(env, args(remote)...)
 			results <- result{i, err}
 		}()
@@ -776,6 +787,28 @@ func (a *App) gitPushAll(repo *gitx.Repo, remotes, env []string, args func(remot
 		}
 	}
 	return errs
+}
+
+// samePushURL returns, for each remote, the earlier ones that share a push
+// URL with it. A remote whose URLs git cannot name shares none: its push tells
+// the error.
+func samePushURL(repo *gitx.Repo, remotes []string) [][]int {
+	earlier := make([][]int, len(remotes))
+	if len(remotes) < 2 {
+		return earlier
+	}
+	seen := map[string][]int{}
+	for i, remote := range remotes {
+		out, err := repo.Git("remote", "get-url", "--push", "--all", remote)
+		if err != nil {
+			continue
+		}
+		for url := range strings.Lines(out) {
+			earlier[i] = append(earlier[i], seen[url]...)
+			seen[url] = append(seen[url], i)
+		}
+	}
+	return earlier
 }
 
 // rebasedUpstreamPushAdvice replaces the generic retry command only for

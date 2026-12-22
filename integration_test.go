@@ -1117,7 +1117,6 @@ func TestCommitKeyGoesBeforeTrailers(t *testing.T) {
 
 func TestPushFailureOnOneRemoteStillPushesTheOthers(t *testing.T) {
 	f := fileModeRepo(t, gateStep("ok"), "zeta")
-	// git lists remotes alphabetically: the broken one is pushed first.
 	f.git("remote", "add", "alpha", filepath.Join(f.base, "missing.git"))
 
 	out, code := f.graft("", "commit", "-m", "feat: x")
