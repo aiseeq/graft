@@ -2383,7 +2383,7 @@ dotenv_sets:                   # key lists several tasks and services share
   lint:
     cache:
       paths: ['**/*.go', .golangci.yml]    # work tree files this task reads
-      env: [GOFLAGS]                       # values of these variables
+      env: [GOFLAGS]                       # values of these variables; GOFLAGS less its -p
       files: ['~/.config/linter.yaml']     # content of files outside the tree or ignored
       commands: [[go, version], [docker, image, inspect, -f, '{{.Id}}', 'postgres:18']]   # their stdout
     run: [golangci-lint run]

@@ -124,6 +124,9 @@ tasks:
     remote: true
     tests: go
     env: *no-services
+    # A tree that passed all is not raced again for its release. The image is
+    # what test-race-services runs; a deliberate repeat is --no-cache.
+    cache: {env: [GOFLAGS], commands: [[go, version], [git, --version], [staticcheck, -version], [glint, --version], [sh, -c, 'sha256sum "$(command -v tk)"'], [docker, image, inspect, -f, '{{.Id}}', 'postgres:18-alpine']]}
     run:
       - go test -json -p {threads} -race -count=1 -timeout 0 ./...
       - task: test-race-services

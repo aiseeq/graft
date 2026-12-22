@@ -132,3 +132,31 @@ version:
 	write("VERSION", "2.0.0\n")
 	return initial, dependencyChanged, key()
 }
+
+// A gate run by a task inherits GOFLAGS without the -p graft took out of
+// them: the pass it leaves must serve the next gate run by hand.
+func TestCacheKeyLeavesOutGoParallelism(t *testing.T) {
+	key := func(flags string) string {
+		t.Setenv("GOFLAGS", flags)
+		var parts []string
+		r := &Runner{Root: t.TempDir()}
+		if err := r.keyInputs(t.Context(), func(p ...string) { parts = append(parts, p...) }, &config.TaskCache{Env: []string{"GOFLAGS"}}); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(parts, "\x00")
+	}
+	inner := key("-modcacherw")
+	for _, same := range []string{"-p=1 -modcacherw", "-modcacherw -p=8", "--p=2 -modcacherw"} {
+		if got := key(same); got != inner {
+			t.Errorf("GOFLAGS=%q: key %q, want %q", same, got, inner)
+		}
+	}
+	for _, other := range []string{"", "-p=1", "-p=1 -modcacherw -tags=x", "'-p"} {
+		if key(other) == inner {
+			t.Errorf("GOFLAGS=%q has the key of -modcacherw", other)
+		}
+	}
+	if key("-p=1") != key("") {
+		t.Error("-p alone is not no flags at all")
+	}
+}
