@@ -174,18 +174,19 @@ func TestInstallDirtySourceInstallsHeadWithoutTheEdit(t *testing.T) {
 	noClone(t, root, tmp)
 }
 
-// A clean tree builds and installs in place, without a clone.
-func TestInstallCleanTreeBuildsInPlace(t *testing.T) {
+// A clean tree builds in a clean clone too: a commit or an edit made while it
+// builds does not reach the binary.
+func TestInstallCleanTreeBuildsInAClone(t *testing.T) {
 	root, dest, tmp, head := snapshotProject(t, nil)
 	out, err := runInstall(t, root)
 	if err != nil {
 		t.Fatalf("install: %v\n%s", err, out)
 	}
-	if strings.Contains(out, snapshotLine) {
-		t.Errorf("a clean tree went to a clone:\n%s", out)
+	if !strings.Contains(out, snapshotLine+shortRevision(head)) {
+		t.Errorf("a clean tree did not go to a clone:\n%s", out)
 	}
-	if _, err := os.Stat(filepath.Join(root, "bin", "tool")); err != nil {
-		t.Errorf("a clean tree did not build in place: %v", err)
+	if _, err := os.Stat(filepath.Join(root, "bin", "tool")); !os.IsNotExist(err) {
+		t.Errorf("a clean tree built in place: %v", err)
 	}
 	if revision, modified := installedRevision(t, dest); revision != head || modified != "false" {
 		t.Errorf("installed revision %s modified %s, want %s false", revision, modified, head)
@@ -206,7 +207,7 @@ func TestInstallCleanCloneWithoutIgnoredInputFails(t *testing.T) {
 	if err == nil {
 		t.Fatalf("install passed without the ignored input:\n%s", out)
 	}
-	for _, want := range []string{"clean clone of HEAD " + shortRevision(head), "commit what it needs or clean the tree"} {
+	for _, want := range []string{"clean clone of HEAD " + shortRevision(head), "commit what it needs or make it in a dep"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal lacks %q: %v", want, err)
 		}
@@ -319,12 +320,12 @@ func TestInstallSweepsTheCloneOfADeadGraft(t *testing.T) {
 	}
 }
 
-// The clone is only on this machine: its heavy tasks stay here whatever
+// The heavy tasks of the clone go to the host as the tree's do, whatever
 // GRAFT_HEAVY* came from outside (an exec --local leaves GRAFT_HEAVY=local
 // with origin exec, which a nested task would not take as its own), and a
 // graft a step starts (a pilot's gate) gets the environment it would get
 // without the clone.
-func TestInstallCloneStepsStayHere(t *testing.T) {
+func TestInstallCloneStepsArePlacedAsTheTrees(t *testing.T) {
 	for what, outside := range map[string]map[string]string{
 		"no GRAFT_HEAVY":     {HeavyEnv: "", HeavyOriginEnv: "", HeavyByEnv: ""},
 		"exec --local above": {HeavyEnv: "local", HeavyOriginEnv: "exec", HeavyByEnv: "run-parent", stats.EnvRun: "run-child"},
@@ -348,7 +349,7 @@ func TestInstallCloneStepsStayHere(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			leave, err := r.enterInstallSnapshot(context.Background(), "install", r.Config.Tasks["install"])
+			leave, err := r.enterInstallSnapshot(context.Background(), "install")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -357,12 +358,12 @@ func TestInstallCloneStepsStayHere(t *testing.T) {
 					t.Error(err)
 				}
 			}()
-			if r.snapshotHead == "" {
+			if r.snapshot == nil {
 				t.Fatalf("install did not move to a clean clone:\n%s", out.String())
 			}
 			remote, why, err := r.placeHeavy(context.Background(), "build", build, r.Root, nil)
-			if err != nil || remote || why != WhyClone {
-				t.Errorf("a heavy task of the clone went to the host: remote %t why %q err %v", remote, why, err)
+			if err != nil || !remote {
+				t.Errorf("a heavy task of the clone stayed here: remote %t why %q err %v", remote, why, err)
 			}
 			in, _, err := r.env(build, nil)
 			if err != nil {
@@ -389,7 +390,7 @@ func TestInstallSnapshotStatsKeepOriginalRepositoryIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	originalRepo := repo.CommonDir
-	leave, err := r.enterInstallSnapshot(context.Background(), "install", r.Config.Tasks["install"])
+	leave, err := r.enterInstallSnapshot(context.Background(), "install")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,14 +419,14 @@ func TestInstallCloneLockOutlivesGraft(t *testing.T) {
 	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "# PROJ-123\n- note\n")
 	var out bytes.Buffer
 	r := snapshotRunner(t, root, &out)
-	if _, err := r.enterInstallSnapshot(context.Background(), "install", r.Config.Tasks["install"]); err != nil {
+	if _, err := r.enterInstallSnapshot(context.Background(), "install"); err != nil {
 		t.Fatal(err)
 	}
 	clones, _ := filepath.Glob(filepath.Join(tmp, clonePattern+"*"))
 	if len(clones) != 1 {
 		t.Fatalf("clones in %s: %q\n%s", tmp, clones, out.String())
 	}
-	owner := r.snapshotOwner
+	owner := r.snapshot.owner
 	started := make(chan struct{})
 	r.stepStarted = func() { close(started) }
 	ctx, cancel := context.WithCancel(context.Background())
@@ -651,8 +652,7 @@ tasks:
 }
 
 // A gate that did not split runs its own steps here for its reason, the
-// built-in ones and the gate's run alike (the gate of an install in a clean
-// clone wrote go vet, go fix, staticcheck, gofmt and lex with no here); a
+// built-in ones and the gate's run alike; a
 // split gate, a step on the host and a task's step take nothing from it.
 func TestUnsplitGateStepsRecordTheGatesReason(t *testing.T) {
 	root, _, _, _ := snapshotProject(t, nil)
@@ -676,7 +676,7 @@ func TestUnsplitGateStepsRecordTheGatesReason(t *testing.T) {
 		source  string
 		builtin bool
 	}{{GoVetSource, true}, {GoFixSource, true}, {"gofmt -l", false}} {
-		for _, why := range []string{WhyClone, WhyGateNoStepForHost} {
+		for _, why := range []string{WhyNotBusy, WhyGateNoStepForHost} {
 			if rec := record(&frame{task: stats.GateTask, here: why}, false, step.source, step.builtin); rec.Here != why || rec.Host != "" {
 				t.Errorf("%s of a gate kept here for %q: here %q host %q", step.source, why, rec.Here, rec.Host)
 			}
@@ -693,7 +693,7 @@ func TestUnsplitGateStepsRecordTheGatesReason(t *testing.T) {
 		t.Errorf("a gate step on the host recorded here: host %q here %q", rec.Host, rec.Here)
 	}
 	r.remoteHeavy = nil
-	if rec := record(&frame{task: "test", here: WhyClone}, false, "go test ./...", false); rec.Here != "" {
+	if rec := record(&frame{task: "test", here: WhyGateNoStepForHost}, false, "go test ./...", false); rec.Here != "" {
 		t.Errorf("a task's step took a reason: %q", rec.Here)
 	}
 }

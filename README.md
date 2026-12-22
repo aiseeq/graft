@@ -155,8 +155,8 @@ and gate the resulting dependency commit before advancing the main branch.
 An unrelated dirty file does not block that fast-forward and stays local; if
 a dirty path overlaps a path in the raise commit, graft reports
 `graft: modules not raised` with the conflicting path and leaves the raise
-unapplied. For install in a dirty tree, graft makes its build clone from the
-raised `HEAD`, so the installed binary includes the raised module versions.
+unapplied. Install makes its build clone from the raised commit, so the
+installed binary includes the raised module versions.
 Install pushes a raised trunk only when every configured push URL has that
 branch exactly at the raise commit's parent; otherwise it warns and leaves the
 raise unpublished. Publish local commits with `git push <URL> <branch>` after
@@ -1353,7 +1353,7 @@ when the task ends and is not carried to another deploy.
 
 `graft gate` chooses a change base for changed-only checks: a supplied base, otherwise the merge base with the local trunk on a work branch, otherwise the highest reachable plain version tag before `HEAD`, or the one on `HEAD` without such a tag (`v` prefix by default; so the gate of an install right after a release has the base of the release's gate and may reuse its pass), or the empty tree when history has no base. Shallow clones also use the empty tree. The gate for a file-mode release commit uses the same base selection as `graft gate`; merge gates use the trunk tip from before the merge. The chosen id is passed to every gate task and dependency as `GRAFT_GATE_BASE`. Changed-line and changed-file checks compare against it, so code before the base is not rechecked.
 
-A clean direct `graft gate` may reuse a successful full-gate pass for the same tree, base, config, Go environment, tools, and declared task inputs for up to 12 hours. Dirty trees, active `go.work`, external local `replace` paths or tracked symlinks, `GOFLAGS` overlays/modfiles, and mechanical errors bypass pass reuse. The key does not see the project version (`GRAFT_VERSION`), tags or other Git refs: a release tag alone does not run the gate again, so a check of the tag or the version belongs in the release or install task, not in the gate. Nor does it see ignored files, undeclared `.env` keys, the network, or tools outside the tree; declared `.env` keys used by task inputs are included. After changing anything the key does not see, run `graft gate --no-cache`. `graft gate --no-cache` and `GRAFT_NO_CACHE=1` run the full gate and remove the matching pass; `GRAFT_NO_CACHE=0` disables that setting. Other gate callers do not read or write these passes. A task cache hit inside the gate does not create a full-gate pass.
+A clean direct `graft gate` may reuse a successful full-gate pass for the same tree, base, config, Go environment, tools, and declared task inputs for up to 12 hours. Dirty trees, active `go.work`, external local `replace` paths or tracked symlinks, `GOFLAGS` overlays/modfiles, and mechanical errors bypass pass reuse. The key does not see the project version (`GRAFT_VERSION`), tags or other Git refs: a release tag alone does not run the gate again, so a check of the tag or the version belongs in the release or install task, not in the gate. Nor does it see ignored files, undeclared `.env` keys, the network, or tools outside the tree; declared `.env` keys used by task inputs are included. After changing anything the key does not see, run `graft gate --no-cache`. `graft gate --no-cache` and `GRAFT_NO_CACHE=1` run the full gate and remove the matching pass; `GRAFT_NO_CACHE=0` disables that setting. An install's gate in its clean clone takes a pass of the main tree while that tree is clean and at the installed commit, and stores its own passes apart, for later installs of the commit. Other gate callers do not read or write these passes. A task cache hit inside the gate does not create a full-gate pass.
 
 ### graft merge
 
@@ -2095,9 +2095,9 @@ dotenv_sets:                   # key lists several tasks and services share
   nothing is an error. They go to `tools.bin_dir` of the user config, or
   where `go install` puts binaries; `{install: paths, to: dir}` names
   another directory, absolute or starting with `~/`. A file is installed
-  only from what is committed: a Go program's build info must say HEAD and
-  no uncommitted changes (so a stale build in `bin/` is refused too), and a
-  file without it needs a clean work tree. A Go binary without
+  only from what is committed: a Go program's build info must say the commit
+  being installed and no uncommitted changes, and a file without it needs a
+  clean work tree. A Go binary without
   `vcs.revision` built in a linked worktree is refused because `go build`
   does not embed VCS metadata there; install it from the main worktree after
   merging.
@@ -2105,56 +2105,72 @@ dotenv_sets:                   # key lists several tasks and services share
   Before an install step, graft runs the full gate. A task with `cache:` in
   its dependency graph that includes an install step does not use that cache;
   it prints `graft: <task>: cache ignored: install always runs the gate`.
-  When an install raises modules, the gate of the raised commit can cover
-  the install in that run if the checkout, base and declared inputs match
-  and the gate leaves no files behind in the temporary worktree; ignored files of the checkout other than Go sources and `ignored_sources` extensions are not compared. A clean
-  install clone runs its own gate and keeps its outputs for the build.
-  Neither temporary gate supplies a cached pass for a later command.
-  After the gate, graft requires the same HEAD and a clean tree for the build
-  it installs. If only `docs/tasks` changes after an in-place build, graft
-  repeats that task's deps and steps once in a clean clone of the gated HEAD;
-  the retry runs only on this machine, even for a `heavy` task with
-  `remote_heavy`; if a clean clone cannot be made, it refuses the install
-  with the reason. If the task or one of its dependencies writes the ticket
-  journal inside the tree, the retry runs it again in the clone; if it writes
-  the journal there, the install is refused.
-  Any other tree change after the gate refuses the install.
+  The install task takes one commit, `HEAD` once its module raise is done,
+  and runs its gate, its deps, nested tasks and steps in a clean local clone
+  of that commit under the temporary directory (its objects are hard links,
+  or copies on another file system: about 35 MB and a tenth of a second for
+  graft itself). A commit, a merge or an edit made in the main tree meanwhile
+  neither stops the install nor gets into it. Graft prints
+  `graft: <task>: building HEAD <sha> in a clean clone (what its steps write
+  there goes with it)`. Later install tasks of the same run take the same
+  clone and commit, even if `HEAD` has moved; only a module raise of their own
+  replaces it. Other tasks in the outer task's graph run in the main tree.
 
-  When the main worktree has uncommitted changes, including untracked files,
-  the task that has the install step and the dependencies and nested tasks it
-  needs run in a clean local clone of HEAD under the temporary directory (its
-  objects are hard links, or copies on another file system: about 35 MB and a
-  tenth of a second for graft itself). Other tasks in the outer task's graph
-  run in the main tree. The clone is shared by install tasks and later
-  `Runner.Run` calls until the Runner finishes:
-  graft
-  prints `graft: <task>: the tree has uncommitted changes; building HEAD
-  <sha> in a clean clone (what its steps write there goes with it)`, and
-  what it installs is HEAD's, whatever is written to the tree before or
-  during the build (a ticket journal, an edit). A clone, not a linked
-  worktree: `go build` stamps the revision only where `.git` is a
-  directory, so the binary passes the check above as built from HEAD. Its
-  tasks are the clone's `.graft.yaml`; the steps run there, `sh` steps with
-  the clone as `PWD`, and what they write relative to it is gone with the
-  clone. Files git ignores (generated ones, `.env`, `worktree.copy`) are not
-  in the clone: a build that needs them fails naming the clone of HEAD;
-  commit what it needs or clean the tree. The install task's deps run in the
-  clone without the task cache and only on this machine, whatever `GRAFT_HEAVY`
-  says (the `remote_heavy` host has no clone; a graft a step starts, a
-  pilot's gate, places its own tasks as it would without the clone); the task's
-  `dotenv` keys still come from the tree's `.env`, and `GRAFT_VERSION` is
-  HEAD's, without `-dirty`. Where a plain clone would not build what HEAD
-  builds, install refuses before the gate or build and says why: a
-  `.graft.yaml` with uncommitted changes, a local Go replace outside the
-  repository, submodules or LFS files at HEAD, a shallow repository, a sparse
-  checkout.
+  A clone, not a linked worktree: `go build` stamps the revision only where
+  `.git` is a directory. The tasks are the clone's `.graft.yaml`; the steps
+  run there, `sh` steps with the clone as `PWD`. Files git ignores (generated
+  ones, a `bin/tool` built earlier, `.env`, `worktree.copy`) are not in the
+  clone: a task that needs them fails naming the clone; commit what it needs
+  or make it in a dep. The deps run in the clone without the task cache; its
+  heavy tasks go to the `remote_heavy` host as the main tree's do, with the
+  clone as `{root}`, and the install step itself runs on this machine. The
+  task's `dotenv` keys come from the main tree's `.env`, and `GRAFT_VERSION`
+  is the commit's, without `-dirty`. A build without `-trimpath` holds the
+  clone's path, so installing the same commit again rewrites the file.
+
+  The gate in the clone compares with the base the main tree's gate would
+  take: the branch point, or the highest version tag. It is skipped, with a
+  line saying so, when a gate has already passed with the same base, config,
+  tools and inputs: while the main tree is clean and at the commit, the pass
+  of its `graft gate` or `graft release` and the gate of this run's module
+  raise; and for up to 12 hours the pass of an earlier install of the commit,
+  so an install repeated after a failed dep does not wait for the gate again.
+  A Go
+  source or an `ignored_sources` file that git ignores in the main tree, and
+  `--no-cache`, make the gate run. A gate that leaves files git ignores in the
+  clone, which the build may need, or in the worktree of the raise does not
+  count for a later one.
+
+  Some installs run in the main tree, and graft says so with the reason:
+  `graft: <task>: installs from the main tree, not from a clean clone: …`.
+  These are an install that runs `graft release` in its steps or deps, one
+  with a step that starts an install task by a `graft` command of its own, and
+  one from a clean tree whose plain clone would not build what it builds:
+  submodules or LFS files at `HEAD`, a shallow repository, a sparse checkout,
+  a local Go replace outside the repository, a linked worktree. There a
+  commit or an edit made after the gate refuses the install with `install:
+  the tree changed after the gate`. With uncommitted changes such a tree, or
+  one whose `.graft.yaml` has them, is refused before the gate.
+
+  Two installs into one directory replace files one at a time. An install that
+  ends after a later commit has been installed there leaves its files, here
+  and on the `install.hosts`, says `graft: install: <name> <revision> not
+  installed: <path> has the later commit <revision>`, does not run the steps
+  after it, nor those of the install task around it, and succeeds. The same
+  is checked before each step that follows an install step. When the later
+  commit is in only some of the binaries, those of the steps not run
+  included, or one of their files is missing, the install fails and asks to
+  be run again. What a step before the first install step has put in place
+  stays. A task cut short this way is recorded neither as passed nor as
+  failed. To install
+  an older commit on purpose, check it out and run the install: while `HEAD`
+  is the commit being installed, it replaces a later one.
+
   A graft killed with its clone (SIGKILL, or SIGTERM in `graft deploy`,
   which does not catch it) leaves it behind; the clone's lock file is held
-  by graft and by the reaper of each step (an inherited descriptor the
-  command and its daemons do not get), and the next clone removes it once
-  none of them lives. A clean tree, a linked
-  worktree and the gate,
-  which guards the changes of the tree, run in place as before.
+  by graft, by the reaper of each step and by the client of a step on the
+  `remote_heavy` host (an inherited descriptor the command and its daemons do
+  not get), and the next clone removes it once none of them lives.
 
   Each file is replaced atomically, but a set of two or more files is not
   replaced as one: a deploy whose step starts while install is writing may

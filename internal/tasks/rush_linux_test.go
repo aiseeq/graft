@@ -17,6 +17,7 @@ import (
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/proc"
@@ -64,7 +65,10 @@ func TestRushDirOfTree(t *testing.T) {
 			}
 			var stderr bytes.Buffer
 			r := m.runner(&stderr)
-			r.Root, r.snapshotTree = tc.root, tc.snapshotTree
+			r.Root = tc.root
+			if tc.snapshotTree != "" {
+				r.snapshot = &installSnapshot{main: &gitx.Repo{Root: tc.snapshotTree}}
+			}
 			// Check which project gets rush priority on a later admission,
 			// after the runner has already started work.
 			r.startRushRun()

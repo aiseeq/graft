@@ -333,7 +333,7 @@ func testWaitGuardInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = release() })
-	g := startGraft(t, f, "install-only")
+	g := startGraft(t, f, "install")
 	awaitSaid(t, g, "still waiting for deploy")
 	if err := release(); err != nil {
 		t.Fatal(err)

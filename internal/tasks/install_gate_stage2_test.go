@@ -156,15 +156,15 @@ tasks:
 	r := NewRunner(root, cfg, os.Stdout, os.Stderr)
 	defer r.Close()
 	prepareCalls := 0
-	r.InstallPrepare = func(context.Context) error {
+	r.InstallPrepare = func(context.Context) (string, error) {
 		prepareCalls++
 		if prepareCalls != 2 {
-			return nil
+			return "", nil
 		}
 		writeFile(t, filepath.Join(root, "main.go"), "package main\nimport \"fmt\"\nfunc main() { fmt.Print(\"raised\") }\n")
 		gittest.Run(t, root, "add", "main.go")
 		gittest.Run(t, root, "commit", "-q", "-m", "raised head")
-		return nil
+		return gittest.Run(t, root, "rev-parse", "HEAD"), nil
 	}
 	if err := r.Run(context.Background(), "all", nil); err != nil {
 		t.Fatalf("install graph: %v", err)
@@ -231,48 +231,6 @@ func TestInstallGateCleanTreeRunsOnceBeforeInstall(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dest, "tool")); err != nil {
 		t.Fatalf("install did not run after the gate: %v", err)
-	}
-}
-
-func TestInstallGateCleanThenDirtyRunsAgainInClone(t *testing.T) {
-	base := t.TempDir()
-	count, paths := filepath.Join(base, "gate-count"), filepath.Join(base, "gate-paths")
-	configText := strings.Replace(installConfig, "version: {mode: none}", "version: {mode: none}\ngate: [{sh: \"printf x >> 'COUNT'; pwd >> 'PATHS'\"}]", 1)
-	configText += `  build-two:
-    run: [[go, build, -o, bin/tool-two, .]]
-  install-two:
-    deps: [build-two]
-    run: [{install: bin/tool-two, to: 'DEST'}]
-`
-	configText = strings.NewReplacer("COUNT", count, "PATHS", paths).Replace(configText)
-	root, dest, _, _ := snapshotProject(t, map[string]string{".graft.yaml": configText})
-	cfg, err := config.Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := NewRunner(root, cfg, os.Stdout, os.Stderr)
-	defer r.Close()
-	if err := r.Run(context.Background(), "install", nil); err != nil {
-		t.Fatalf("first install: %v", err)
-	}
-	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty after first install\n")
-	if err := r.Run(context.Background(), "install-two", nil); err != nil {
-		t.Fatalf("second install: %v", err)
-	}
-	got, err := os.ReadFile(count)
-	if err != nil || string(got) != "xx" {
-		t.Fatalf("gate count = %q, err %v; want one gate per source tree", got, err)
-	}
-	got, err = os.ReadFile(paths)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Fields(string(got))
-	if len(lines) != 2 || lines[0] != root || lines[1] == root {
-		t.Fatalf("gate roots = %q, want main tree then clean clone", got)
-	}
-	if _, err := os.Stat(filepath.Join(dest, "tool-two")); err != nil {
-		t.Fatalf("second install did not run: %v", err)
 	}
 }
 
@@ -800,7 +758,8 @@ func TestInstallJournalAppearingDuringAdmissionBuildsInClone(t *testing.T) {
 	}
 }
 
-func TestInstallJournalWrittenDuringBuildRepeatsOnceInCleanClone(t *testing.T) {
+// A journal written to the main tree while the clone builds stays out of it.
+func TestInstallJournalWrittenDuringBuildStaysOut(t *testing.T) {
 	count := filepath.Join(t.TempDir(), "build-count")
 	configText := strings.Replace(installConfig, "[[go, build, -o, bin/tool, .]]",
 		"[{sh: \"printf x >> 'COUNT'; printf UNGATED >> 'ROOT/docs/tasks/x.md'; go build -o bin/tool .\"}]", 1)
@@ -810,11 +769,8 @@ func TestInstallJournalWrittenDuringBuildRepeatsOnceInCleanClone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install after build journal write: %v\n%s", err, out)
 	}
-	if strings.Count(out, "repeating deps and steps in a clean clone") != 1 {
-		t.Fatalf("retry message count = %d, want one:\n%s", strings.Count(out, "repeating deps and steps in a clean clone"), out)
-	}
-	if got, err := os.ReadFile(count); err != nil || string(got) != "xx" {
-		t.Fatalf("build count = %q, %v, want exactly two", got, err)
+	if got, err := os.ReadFile(count); err != nil || string(got) != "x" {
+		t.Fatalf("build count = %q, %v, want one", got, err)
 	}
 	got, err := exec.Command(filepath.Join(dest, "tool")).CombinedOutput()
 	if err != nil || strings.Contains(string(got), "UNGATED") {
@@ -882,7 +838,7 @@ tasks:
 	}
 }
 
-func TestInstallTreeCleanSeesIgnoredDirtySubmodule(t *testing.T) {
+func TestInstallTreeCheckSeesIgnoredDirtySubmodule(t *testing.T) {
 	root, _, _, _ := snapshotProject(t, nil)
 	module := filepath.Join(t.TempDir(), "vendorlib")
 	writeFile(t, filepath.Join(module, "lib.go"), "package vendorlib\n")
@@ -898,48 +854,11 @@ func TestInstallTreeCleanSeesIgnoredDirtySubmodule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clean, journalChanged, err := installTreeClean(repo)
+	changed, err := repo.ChangedFilesIncludingSubmodules()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if clean || journalChanged {
-		t.Fatalf("ignored dirty submodule returned clean=%v journalChanged=%v; want both false", clean, journalChanged)
-	}
-}
-
-func TestInstallGateInCloneGetsHeadAsGateBase(t *testing.T) {
-	base := filepath.Join(t.TempDir(), "gate-base")
-	configText := strings.Replace(installConfig, "version: {mode: none}", "version: {mode: none}\ngate: [{sh: \"printf '%s' \\\"$GRAFT_GATE_BASE\\\" > 'OUTFILE'\"}]", 1)
-	configText = strings.ReplaceAll(configText, "OUTFILE", base)
-	root, _, _, _ := snapshotProject(t, map[string]string{".graft.yaml": configText})
-	cfg, err := config.Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(root, "docs/tasks/x.md"), "dirty: install builds HEAD in a clone\n")
-	r := NewRunner(root, cfg, os.Stdout, os.Stderr)
-	defer r.Close()
-	if err := r.Run(context.Background(), "install", nil); err != nil {
-		t.Fatalf("install: %v", err)
-	}
-	drop, err := gitx.LocalEnvVars()
-	if err != nil {
-		t.Fatal(err)
-	}
-	headCmd := exec.Command("git", "-C", root, "rev-parse", "HEAD")
-	headCmd.Env = gitx.Without(os.Environ(), drop)
-	head, err := headCmd.Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := strings.TrimSpace(string(head)); string(got) != want {
-		t.Fatalf("GRAFT_GATE_BASE in the clone gate = %q, want HEAD %q", got, want)
-	}
-	if r.GateBase != "" {
-		t.Fatalf("GateBase after install = %q, want it restored to empty", r.GateBase)
+	if !slices.Contains(changed, "vendorlib") {
+		t.Fatalf("changed files %q miss the ignored dirty submodule", changed)
 	}
 }

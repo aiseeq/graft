@@ -122,7 +122,7 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 		// would take the same base; otherwise it runs as an ordinary gate. Off
 		// a branch point the checkout takes the version tag before the update,
 		// as this worktree does.
-		if branchBase, _, found := branchGateBase(repo, cfg); found {
+		if branchBase, _, found := branchGateBase(repo, cfg, head); found {
 			if rawBase, _ := gateBase(w, cfg, ""); rawBase != branchBase {
 				install = nil
 			}
@@ -255,15 +255,15 @@ func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string
 	}
 	if install != nil {
 		// Generated gate outputs would be left behind in this worktree.
-		extra, err := w.GitStrict("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+		left, err := leftIgnoredFiles(w)
 		if err != nil {
-			fmt.Fprintf(a.Stderr, "graft: install: the module raise gate will not cover the install: listing its outputs: %v\n", err)
+			fmt.Fprintf(a.Stderr, "graft: install: the module raise gate will not cover the install: %v\n", err)
 		}
 		head, headErr := cleanGateHead(w, cfg)
 		if headErr != nil {
 			fmt.Fprintf(a.Stderr, "graft: install: the module raise gate will not cover the install: %v\n", headErr)
 		}
-		if err != nil || headErr != nil || extra != "" || head != revision {
+		if err != nil || headErr != nil || left || head != revision {
 			*install = installRaiseGate{}
 		}
 	}

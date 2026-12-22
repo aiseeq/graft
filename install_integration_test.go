@@ -20,6 +20,7 @@ tasks:
   build:
     run: [[go, build, -o, bin/tool, .]]
   install:
+    deps: [build]
     run: [{install: bin/tool}]
 `, map[string]string{
 		".gitignore": "bin/\n",
@@ -65,6 +66,7 @@ tasks:
   build:
     run: [[go, build, -buildvcs=false, -o, bin/tool, .]]
   install:
+    deps: [build]
     run: [{install: bin/tool}]
 `, map[string]string{
 		".gitignore": "bin/\n",
@@ -86,7 +88,9 @@ tasks:
 
 // installRepo is a committed Go module whose task build writes bin/tool;
 // the install tasks put it into dest. Its long lock message interval keeps
-// output quiet while an install waits for a deploy under load.
+// output quiet while an install waits for a deploy under load. The build trims
+// paths, so the clone an install builds in gives the bytes the tree's own
+// build gives.
 func installRepo(t *testing.T, dest string) *fixture {
 	t.Helper()
 	return installRepoWaiting(t, dest, "1m")
@@ -100,12 +104,12 @@ func installRepoWaiting(t *testing.T, dest, timeout string) *fixture {
 tasks:
   build:
     run:
-      - [go, build, -o, bin/tool, .]
+      - [go, build, -trimpath, -o, bin/tool, .]
   install:
     deps: [build]
     run:
       - {install: bin/tool, to: `+yamlQuote(dest)+`}
-  install-only:
+  install-prebuilt:
     run:
       - {install: bin/tool, to: `+yamlQuote(dest)+`}
   install-script:
@@ -161,7 +165,7 @@ func TestInstallWaitsForDeploy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd, out := f.start(f.work, "install-only")
+	cmd, out := f.start(f.work, "install")
 	waitFor(t, func() bool { return strings.Contains(out.String(), "waiting for deploy") })
 	if _, err := os.Stat(installed); !os.IsNotExist(err) {
 		t.Fatalf("install wrote before deploy ended: %v", err)
@@ -197,6 +201,7 @@ tasks:
   build:
     run: [[go, build, -o, bin/tool, .]]
   install:
+    deps: [build]
     run:
       - {install: bin/tool, to: `+yamlQuote(dest)+`}
 `, map[string]string{
@@ -291,7 +296,7 @@ func TestInstallWaitsPastMessageIntervalForDeploy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd, out := f.start(f.work, "install-only")
+	cmd, out := f.start(f.work, "install")
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(out.String(), "still waiting for deploy") && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
@@ -333,7 +338,7 @@ func TestInstallInsideDeploySkipsItsOwnMarker(t *testing.T) {
 	}
 	defer release()
 	f.env = append(f.env, deploystate.Env+"="+identity)
-	out := f.mustGraft("install-only")
+	out := f.mustGraft("install")
 	if !bytes.Equal(readBytes(t, installed), readBytes(t, f.path("bin/tool"))) {
 		t.Fatal("install inside deploy did not write the binary")
 	}
@@ -369,7 +374,7 @@ func TestInstallWaitsForRealDeploy(t *testing.T) {
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
 	f.mustGraft("build")
 	installed := filepath.Join(dest, "tool")
-	install := startGraft(t, f, "install-only")
+	install := startGraft(t, f, "install")
 	waitFor(t, func() bool { return strings.Contains(install.out.String(), "waiting for deploy") })
 	if !strings.Contains(install.out.String(), "project "+d.work+" target test") {
 		t.Fatalf("install did not name the active deploy:\n%s", install.out.String())
@@ -415,7 +420,7 @@ exit 0`)
 	f := installRepo(t, dest)
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
 	f.mustGraft("build")
-	install := startGraft(t, f, "install-only")
+	install := startGraft(t, f, "install")
 	select {
 	case err := <-install.done:
 		if err != nil {
@@ -464,7 +469,7 @@ func TestInstallWaitsForDeployAfterConfirmation(t *testing.T) {
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
 	f.mustGraft("build")
 	installed := filepath.Join(dest, "tool")
-	install := startGraft(t, f, "install-only")
+	install := startGraft(t, f, "install")
 	waitFor(t, func() bool {
 		return strings.Contains(install.out.String(), "graft: install: waiting for deploy: project "+d.work+" target prod\n")
 	})
@@ -516,7 +521,7 @@ exit 0`)
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
 	f.mustGraft("build")
 	installed := filepath.Join(dest, "tool")
-	install := startGraft(t, f, "install-only")
+	install := startGraft(t, f, "install")
 	waitFor(t, func() bool {
 		return strings.Contains(install.out.String(), "graft: install: waiting for deploy: project "+d.work+" target test\n")
 	})
@@ -568,7 +573,7 @@ func TestDeployConfirmedDuringInstallHostCopyWaitsForIt(t *testing.T) {
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache, "XDG_CONFIG_HOME="+cfgDir, "PATH="+fake+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	f.mustGraft("build")
 	release := releaseDeployScript(t, letGo)
-	install := startGraft(t, f, "install-only")
+	install := startGraft(t, f, "install")
 	waitForFile(t, started)
 
 	deploy := startGraft(t, d.fixture, "deploy", "prod")
@@ -608,7 +613,7 @@ func TestInstallIgnoresKilledDeployProcess(t *testing.T) {
 	f := installRepo(t, filepath.Join(t.TempDir(), "bin"))
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache)
 	f.mustGraft("build")
-	out := f.mustGraft("install-only")
+	out := f.mustGraft("install")
 	letGo()
 	deploy.kill()
 	if strings.Contains(out, "waiting for deploy") {
@@ -639,6 +644,7 @@ func TestInstallStep(t *testing.T) {
 	installed := filepath.Join(dest, "tool")
 	head := f.git("rev-parse", "--short=7", "HEAD")
 
+	f.mustGraft("build")
 	out := f.mustGraft("install")
 	if !strings.Contains(out, "graft: install: tool "+head+" -> "+installed) {
 		t.Errorf("install output lacks the revision and the path:\n%s", out)
@@ -660,25 +666,26 @@ func TestInstallStep(t *testing.T) {
 		t.Errorf("second install does not say unchanged:\n%s", out)
 	}
 
-	// A new commit without a rebuild: bin/tool is of the old revision.
+	// A new commit: the bin/tool the tree holds is of the old revision, and
+	// the clean clone of HEAD has none.
 	before := readBytes(t, installed)
 	f.write("main.go", "package main\n\nfunc main() { println(\"two\") }\n")
 	f.git("commit", "-q", "-am", "two")
 	newHead := f.git("rev-parse", "--short=7", "HEAD")
-	out, code := f.graft("", "install-only")
-	if code == 0 || !strings.Contains(out, head) || !strings.Contains(out, newHead) {
-		t.Errorf("a stale build is installed or not named by both revisions: exit %d\n%s", code, out)
+	out, code := f.graft("", "install-prebuilt")
+	if code == 0 || !strings.Contains(out, "clean clone of HEAD "+newHead) {
+		t.Errorf("a stale build is installed or the clone is not named: exit %d\n%s", code, out)
 	}
 	if !bytes.Equal(readBytes(t, installed), before) {
 		t.Errorf("a refused install changed %s", installed)
 	}
 
 	// Uncommitted changes: a prebuilt bin/tool is not in the clean clone of
-	// HEAD, so install-only refuses and the installed one stays; install
+	// HEAD, so install-prebuilt refuses and the installed one stays; install
 	// builds HEAD there and installs it, without the change.
 	f.write("main.go", "package main\n\nfunc main() { println(\"three\") }\n")
 	f.mustGraft("build")
-	out, code = f.graft("", "install-only")
+	out, code = f.graft("", "install-prebuilt")
 	if code == 0 || !strings.Contains(out, "clean clone of HEAD "+newHead) {
 		t.Errorf("a build from uncommitted changes is installed: exit %d\n%s", code, out)
 	}
@@ -701,8 +708,7 @@ func TestInstallStep(t *testing.T) {
 }
 
 // A file without Go build info has no revision of its own: it installs
-// from a clean work tree and is named by HEAD; from a dirty one it is HEAD's
-// copy, taken from a clean clone of HEAD.
+// as HEAD's copy, taken from a clean clone of HEAD, and is named by HEAD.
 func TestInstallStepNonGoFile(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "bin")
 	f := installRepo(t, dest)

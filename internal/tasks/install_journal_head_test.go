@@ -174,18 +174,15 @@ tasks:
 	if err == nil || !strings.Contains(err.Error(), "tree changed after the gate") {
 		t.Fatalf("install error = %v, want dirty clone refusal\n%s", err, out)
 	}
-	if got, readErr := os.ReadFile(counter); readErr != nil || string(got) != "xx" {
-		t.Fatalf("build count = %q, %v; want one original build and one clone build", got, readErr)
-	}
-	if strings.Count(out, "repeating deps and steps in a clean clone") != 1 {
-		t.Fatalf("retry message count != 1:\n%s", out)
+	if got, readErr := os.ReadFile(counter); readErr != nil || string(got) != "x" {
+		t.Fatalf("build count = %q, %v; want one build", got, readErr)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
 		t.Fatalf("installed binary despite dirty clone refusal: %v", err)
 	}
 }
 
-func TestInstallJournalNoteAfterGoStatusRetriesInClone(t *testing.T) {
+func TestInstallJournalNoteAfterGoStatusStaysOut(t *testing.T) {
 	wrap := t.TempDir()
 	root, dest, _, head := snapshotProject(t, map[string]string{
 		".graft.yaml": strings.ReplaceAll(`schema: 1
@@ -206,9 +203,6 @@ tasks:
 	out, err := runInstall(t, root)
 	if err != nil {
 		t.Fatalf("install after journal note during build: %v\n%s", err, out)
-	}
-	if strings.Count(out, "repeating deps and steps in a clean clone") != 1 {
-		t.Fatalf("retry message count != 1:\n%s", out)
 	}
 	got, err := exec.Command(filepath.Join(dest, "tool")).CombinedOutput()
 	if err != nil || strings.Contains(string(got), "UNGATED") {
@@ -251,12 +245,14 @@ tasks:
 	}
 }
 
-func TestInstallJournalDuringBuildRefusesWhenSubmodulePreventsClone(t *testing.T) {
+// A clean tree that cannot be cloned installs from itself, and a commit or an
+// edit made after its gate refuses the install.
+func TestInstallWithoutCloneRefusesATreeChangedAfterTheGate(t *testing.T) {
 	const cfg = `schema: 1
 version: {mode: none}
 tasks:
   build:
-    run: [{sh: "printf note >> 'ROOT/docs/tasks/x.md'; go build -o bin/tool ."}]
+    run: [{sh: "CHANGE; go build -o bin/tool ."}]
   install:
     deps: [build]
     run: [{install: bin/tool, to: 'DEST'}]
@@ -266,15 +262,33 @@ tasks:
 	gittest.Run(t, module, "init", "-q", "-b", "main")
 	gittest.Run(t, module, "add", "-A")
 	gittest.Run(t, module, "commit", "-q", "-m", "vendorlib")
-	root, dest, _, _ := snapshotProject(t, map[string]string{".graft.yaml": cfg})
-	gittest.Run(t, root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", module, "vendorlib")
-	gittest.Run(t, root, "add", "-A")
-	gittest.Run(t, root, "commit", "-q", "-m", "add submodule")
-	out, runErr := runInstall(t, root)
-	if runErr == nil || !strings.Contains(runErr.Error(), "tree changed after the gate") || !strings.Contains(runErr.Error(), "submodules") {
-		t.Fatalf("install error = %v, want the post-gate retry refusal naming the submodules\n%s", runErr, out)
-	}
-	if _, err := os.Stat(filepath.Join(dest, "tool")); !os.IsNotExist(err) {
-		t.Fatalf("install wrote a binary despite clone refusal: %v", err)
+	for name, change := range map[string]string{
+		"unchanged": "true",
+		"edit":      "printf note >> 'ROOT/docs/tasks/x.md'",
+		"commit":    "git -c user.name=Test -c user.email=test@example.invalid commit -q --allow-empty -m C2",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dest, _, _ := snapshotProject(t, map[string]string{".graft.yaml": strings.ReplaceAll(cfg, "CHANGE", change)})
+			gittest.Run(t, root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", module, "vendorlib")
+			gittest.Run(t, root, "add", "-A")
+			gittest.Run(t, root, "commit", "-q", "-m", "add submodule")
+			out, runErr := runInstall(t, root)
+			if !strings.Contains(out, "installs from the main tree") || !strings.Contains(out, "it has submodules") {
+				t.Errorf("install did not say why it runs without a clone:\n%s", out)
+			}
+			_, statErr := os.Stat(filepath.Join(dest, "tool"))
+			if name == "unchanged" {
+				if runErr != nil || statErr != nil {
+					t.Fatalf("install of an unchanged tree: %v, %v\n%s", runErr, statErr, out)
+				}
+				return
+			}
+			if runErr == nil || !strings.Contains(runErr.Error(), "the tree changed after the gate") {
+				t.Fatalf("install = %v, want the refusal of a changed tree\n%s", runErr, out)
+			}
+			if !os.IsNotExist(statErr) {
+				t.Fatalf("a refused install wrote a binary: %v", statErr)
+			}
+		})
 	}
 }

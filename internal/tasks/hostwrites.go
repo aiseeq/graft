@@ -656,8 +656,8 @@ func (r *Runner) stepTextHostWroteMemoryKey(step config.Step, task string) strin
 // clean-clone snapshot records the source repository separately from the
 // temporary clone's Repo. Outside a Git repository, retain the project path.
 func (r *Runner) hostWroteMemoryProject() string {
-	if r.snapshotRepo != "" {
-		return r.snapshotRepo
+	if r.snapshot != nil {
+		return r.snapshot.main.CommonDir
 	}
 	if r.Repo != nil && r.Repo.CommonDir != "" {
 		return r.Repo.CommonDir

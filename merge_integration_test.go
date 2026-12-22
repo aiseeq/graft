@@ -2419,7 +2419,7 @@ func TestMergeRefusesDefaultReplaceRefsUnderOtherBase(t *testing.T) {
 // it moved and names an installed binary the new trunk left behind.
 func TestMergeWarnsForStaleInstalledGoBinary(t *testing.T) {
 	f := newRepo(t, map[string]string{
-		".graft.yaml": "schema: 1\nversion: {mode: none, reason: 'no version'}\ngate: []\ntasks:\n  build:\n    run: [[go, build, -o, bin/tool, .]]\n  install:\n    run: [{install: bin/tool}]\n",
+		".graft.yaml": "schema: 1\nversion: {mode: none, reason: 'no version'}\ngate: []\ntasks:\n  build:\n    run: [[go, build, -o, bin/tool, .]]\n  install:\n    deps: [build]\n    run: [{install: bin/tool}]\n",
 		".gitignore":  "bin/\n",
 		"go.mod":      "module example.org/tool\n\ngo 1.22\n",
 		"main.go":     "package main\n\nfunc main() { println(\"one\") }\n",

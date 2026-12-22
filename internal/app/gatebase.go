@@ -32,6 +32,11 @@ func gateBase(repo *gitx.Repo, cfg *config.Config, explicit string) (string, str
 	if explicit != "" {
 		return explicitGateBase(repo, explicit)
 	}
+	return gateBaseOf(repo, cfg, "HEAD")
+}
+
+// gateBaseOf is the base of a gate of head, a commit HEAD may have left.
+func gateBaseOf(repo *gitx.Repo, cfg *config.Config, head string) (string, string) {
 	shallow, err := repo.Git("rev-parse", "--is-shallow-repository")
 	if err != nil {
 		return noGateBase(repo, "trunk", err)
@@ -39,10 +44,10 @@ func gateBase(repo *gitx.Repo, cfg *config.Config, explicit string) (string, str
 	if strings.TrimSpace(shallow) == "true" {
 		return emptyTreeWithNote(repo, "graft: gate: shallow clone: every file counts as changed")
 	}
-	if base, note, found := branchGateBase(repo, cfg); found {
+	if base, note, found := branchGateBase(repo, cfg, head); found {
 		return base, note
 	}
-	if base, err := versionTagBase(repo, cfg); err == nil {
+	if base, err := versionTagBase(repo, cfg, head); err == nil {
 		return base, ""
 	} else {
 		return noGateBase(repo, "trunk", err)
@@ -66,7 +71,7 @@ func isCommitOrTree(kind string) bool {
 	return kind == "commit" || kind == "tree"
 }
 
-func branchGateBase(repo *gitx.Repo, cfg *config.Config) (string, string, bool) {
+func branchGateBase(repo *gitx.Repo, cfg *config.Config, head string) (string, string, bool) {
 	branch, err := repo.Branch()
 	if errors.Is(err, gitx.ErrDetachedHead) {
 		return "", "", false
@@ -97,7 +102,7 @@ func branchGateBase(repo *gitx.Repo, cfg *config.Config) (string, string, bool) 
 	if branch == trunkBranch {
 		return "", "", false
 	}
-	mergeBase, err := repo.Git("merge-base", "HEAD", trunk)
+	mergeBase, err := repo.Git("merge-base", head, trunk)
 	if err != nil { //nolint:error-masking // A failed merge-base selects the required empty-tree base and the note includes the git error.
 		fallback, note := noGateBase(repo, trunk, err)
 		return fallback, note, true //nolint:fallback-return // The required fallback is the empty tree, and the note preserves the git error.
@@ -105,22 +110,22 @@ func branchGateBase(repo *gitx.Repo, cfg *config.Config) (string, string, bool) 
 	return strings.TrimSpace(mergeBase), "", true
 }
 
-// versionTagBase is the commit of the highest reachable version tag that is
-// not on HEAD: with a tag of HEAD as the base nothing would count as changed,
+// versionTagBase is the commit of the highest version tag reachable from head
+// and not on it: with a tag of head as the base nothing would count as changed,
 // and an install right after a release would not find the release's gate pass,
-// which has the tag before it as the base. Without a tag before HEAD it is
-// HEAD: the empty tree would make every file of the project count as changed.
-func versionTagBase(repo *gitx.Repo, cfg *config.Config) (string, error) {
-	tags, _, found, err := versionTags(repo, cfg.Version.TagPrefix)
+// which has the tag before it as the base. Without a tag before head it is
+// head: the empty tree would make every file of the project count as changed.
+func versionTagBase(repo *gitx.Repo, cfg *config.Config, head string) (string, error) {
+	tags, _, found, err := versionTags(repo, cfg.Version.TagPrefix, head)
 	if err != nil {
 		return "", err
 	}
 	if !found {
 		return "", errors.New("no reachable version tag")
 	}
-	onHead, err := repo.Git("tag", "--points-at", "HEAD")
+	onHead, err := repo.Git("tag", "--points-at", head)
 	if err != nil {
-		return "", fmt.Errorf("listing the tags of HEAD: %w", err)
+		return "", fmt.Errorf("listing the tags of %s: %w", head, err)
 	}
 	headTags := strings.Fields(onHead)
 	var best version.Semver
