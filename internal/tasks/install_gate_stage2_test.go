@@ -524,7 +524,7 @@ func TestCloneHeadCanceledAfterCloneStartsRemovesPartialClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	fakeBin := t.TempDir()
-	writeFile(t, filepath.Join(fakeBin, "git"), "#!/bin/sh\nexec sleep 60\n")
+	writeFile(t, filepath.Join(fakeBin, "git"), "#!/bin/sh\nfor a; do [ \"$a\" = clone ] && exec sleep 60; done; exit 0\n")
 	if err := os.Chmod(filepath.Join(fakeBin, "git"), 0o755); err != nil {
 		t.Fatal(err)
 	}

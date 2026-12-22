@@ -5553,7 +5553,11 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		r.stepStarted()
 	}
 	stopNotice := r.watchLongStep(source, &output.notices)
-	watch := stats.WatchProcess(cmd.Process.Pid)
+	watchStep := stats.WatchProcess
+	if len(r.frames) > 0 && r.frames[len(r.frames)-1].remote {
+		watchStep = stats.WatchClient
+	}
+	watch := watchStep(cmd.Process.Pid)
 	remoteLoad, remoteLoadFailed := r.remoteStepLoad(ctx)
 	err = cmd.Wait()
 	returned := time.Now()
