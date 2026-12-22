@@ -1055,13 +1055,14 @@ graft sets there, such as `WORKER_PC_TREES`); `{env}` must come before a `--`.
 runs here, for what only this machine has)`; a test that depends on the file
 system of `TMPDIR` is such a case.
 
-To give the rush project priority in the host's queue, add
+To give the rush project and a deploy priority in the host's queue, add
 `--queue-first={first}` to `worker pc --tree` in `remote_heavy.run` and
 `run_git` (if configured). As with `{env}`, use `{first}` before `--` in
 both commands or omit it from both. Just before each dispatch, graft
-replaces `{first}` with `rush TICKET` in the same argument if the project
-qualifies for rush. Otherwise it drops the entire argument. Turning on
-rush after a step has joined the host's queue leaves that ticket ordinary.
+replaces `{first}` in the same argument: with `rush TICKET` if the project
+qualifies for rush, else with `graft deploy TARGET` for a step of a deploy.
+Otherwise it drops the entire argument. Turning on rush after a step has
+joined the host's queue leaves that ticket ordinary.
 
 `worker pc` sets `GRAFT_QUEUE_FIRST` for the host's outer `graft exec --heavy`.
 The ticket goes ahead of ordinary tickets. The host still checks CPU load,

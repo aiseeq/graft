@@ -1178,6 +1178,10 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	var first string
 	if config.CommandNamesFirst(command) {
 		first = loadgate.RushQueueFirst(r.project(), r.Stderr)
+		if first == "" {
+			// A deploy's step queues first on the host as it does here.
+			first = os.Getenv(loadgate.EnvPriority)
+		}
 	}
 	for _, w := range command {
 		if strings.Contains(w, config.FirstPlaceholder) {

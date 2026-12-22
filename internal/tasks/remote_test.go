@@ -18,6 +18,7 @@ import (
 
 	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
@@ -683,4 +684,37 @@ func TestRemoteQueueFirstPlaceholder(t *testing.T) {
 			check(false)
 		})
 	}
+}
+
+// TestRemoteQueueFirstDeploy: a deploy's step queues first on the host with
+// no rush on; with both, the rush ticket is the one reason.
+func TestRemoteQueueFirstDeploy(t *testing.T) {
+	r, enableRush := newRushTaskRunner(t, "projectA")
+	r.remoteHeavy = &config.RemoteHeavy{
+		Run:    []string{"worker", "pc", "--queue-first={first}", "--"},
+		RunGit: []string{"worker", "pc", "--git", "--queue-first={first}", "--"},
+	}
+	check := func(want ...string) {
+		t.Helper()
+		for _, step := range []string{"true", "git"} {
+			cmd := r.remoteCmd(t.Context(), exec.Command(step), nil, nil, "")
+			var got []string
+			for _, w := range cmd.Args[:slices.Index(cmd.Args, "--")] {
+				if strings.HasPrefix(w, "--queue-first") {
+					got = append(got, w)
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("%s: want %q, got %q in %q", step, want, got, cmd.Args)
+			}
+		}
+	}
+	t.Setenv(loadgate.EnvPriority, "")
+	t.Setenv(loadgate.EnvQueueFirst, "")
+	check()
+	t.Setenv(loadgate.EnvPriority, "graft deploy prod")
+	t.Setenv(loadgate.EnvBudget, filepath.Join(t.TempDir(), "budget"))
+	check("--queue-first=graft deploy prod")
+	enableRush()
+	check("--queue-first=rush proj-123")
 }
