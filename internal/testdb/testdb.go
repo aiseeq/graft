@@ -31,16 +31,18 @@ type DB struct {
 	// Source is the database the tests copy (SourceFor): the configured one,
 	// or that of the work tree's migration set.
 	Source string
+	// Root is the work tree whose repository shares migration sets.
+	Root string
 	// Outside says the server was brought up outside this process's
 	// sandbox (remote_heavy.test_db): docker is not asked about it, the
 	// server is asked on the DSN, as when docker may not start here.
 	Outside bool
 }
 
-// New is the test database cfg asks for, whose tests copy source; log gets
-// what is done with it.
-func New(cfg *config.TestDB, log io.Writer, source string) *DB {
-	return &DB{Cfg: cfg, Log: log, Source: source}
+// New is the test database for the work tree at root, whose tests copy
+// source. A server started without a work tree gets an empty root.
+func New(cfg *config.TestDB, log io.Writer, source, root string) *DB {
+	return &DB{Cfg: cfg, Log: log, Source: source, Root: root}
 }
 
 // outsideRefusal is why docker is not asked about a server brought up

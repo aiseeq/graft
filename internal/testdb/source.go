@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -13,17 +14,24 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/testdbowner"
 )
 
-// staleAfter is how long a source of another migration set may go unused
-// before it is dropped with the databases made from it.
+// staleAfter is the default lifetime of an unused migration set.
 const staleAfter = 7 * 24 * time.Hour
+
+// orphanAfter leaves time for a run queued between its up and its first
+// connection: its work tree may have changed its migrations or be gone, or be
+// in a separate clone that git worktree list cannot see.
+const orphanAfter = 6 * time.Hour
 
 // usedMark starts the comment a source carries: when graft last brought it
 // up.
@@ -66,11 +74,9 @@ func SourceFor(cfg *config.TestDB, root string) (string, error) {
 // again by the next run that uses it.
 const cleanupLock = "SELECT pg_advisory_lock(1735551604, 1)" // 1735551604 is "grft"
 
-// prepareSource drops the copies whose owner is gone and the sources of other
-// sets unused for staleAfter with every database made from them, first, so a
-// full disk has room for what follows; then creates the source this run uses
-// if it is missing, the configured one too, which the migrations fill, and
-// marks it used.
+// prepareSource drops orphan copies and stale migration sets first to make
+// room on a full disk. It then creates the source this run uses if missing
+// (even the configured one) and marks it used.
 func (d *DB) prepareSource(ctx context.Context, source string) error {
 	// Work through postgres so cleanup can drop the configured source database.
 	conn, err := pgx.Connect(ctx, d.Cfg.DSN("postgres"))
@@ -103,45 +109,78 @@ func (d *DB) prepareSource(ctx context.Context, source string) error {
 	return err
 }
 
-// dropStale drops orphan copies across migration sets and drops sets unused
-// for staleAfter when no copy still has a live owner.
+// dropStale removes orphan copies and unused sets. List the databases
+// before taking the lock snapshot so a new owner's copies are safe.
 func (d *DB) dropStale(ctx context.Context, conn *pgx.Conn, source string, comments map[string]string) error {
-	hash := "[0-9a-f]{" + fmt.Sprint(config.MigrationHashLen) + "}"
-	stem, derived := strings.CutSuffix(d.Cfg.Database, config.SourceSuffix)
-	family := "^(" + regexp.QuoteMeta(d.Cfg.Database) + "_" + hash + ")$"
-	if derived {
-		family = "^(" + regexp.QuoteMeta(stem) + "_" + hash + ")_"
-	}
-	sets := migrationSets(comments, regexp.MustCompile(family))
-	// Migration-set copies are shared across worktrees. Remove copies whose
-	// owner lock is gone, regardless of which set created them. Take the list
-	// before the lock snapshot so owners starting concurrently retain safety.
-	copies := migrationCopies(comments, stem)
+	sets := migrationSets(d.Cfg, comments)
 	held, err := ownerKeys(ctx, conn)
 	if err != nil {
 		return err
 	}
-	if err := d.dropOrphanCopies(ctx, conn, copies, held); err != nil {
-		return err
-	}
-	// The configured source and its template are a set of their own; its
-	// copies (stem_<test>_<owner>) were dropped above when their owner is
-	// gone, and a live one keeps the set.
-	baseSource := stem + config.SourceSuffix
-	if derived && !baseCopyLive(comments, stem, hash, held) {
-		if baseNames := baseSetNames(comments, stem); len(baseNames) != 0 {
-			sets[baseSource] = baseNames
+	// Hash other trees only if their contents can affect a decision.
+	worktrees := sync.OnceValue(d.worktreeSources)
+	for _, src := range slices.Sorted(maps.Keys(sets)) {
+		names := sets[src]
+		orphans, owned := orphanCopies(names, held)
+		// Whoever else uses the set, a copy is its owner's alone.
+		for _, name := range orphans {
+			fmt.Fprintf(d.Log, "graft: dropping %s: its owner is no longer running\n", name)
+			if _, err := query(ctx, conn, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)"); err != nil {
+				return fmt.Errorf("dropping test database %s: %w", name, err)
+			}
+		}
+		if src == source || owned {
+			continue
+		}
+		reason := d.staleReason(src, comments[src], worktrees)
+		if reason == "" {
+			continue
+		}
+		names = slices.DeleteFunc(names, func(name string) bool { return slices.Contains(orphans, name) })
+		targets := names
+		if src == d.Cfg.Database {
+			targets = baseSetNames(comments, src)
+		}
+		if err := d.dropIdle(ctx, conn, names, targets, reason); err != nil {
+			return err
 		}
 	}
-	return d.dropUnusedSets(ctx, conn, source, baseSource, sets, comments, held, derived)
+	return nil
 }
 
-// baseSetNames are the configured source and its template, those that exist:
-// only these two names, so no other database starting with the stem goes
-// with them.
-func baseSetNames(comments map[string]string, stem string) []string {
+// migrationSets groups databases by source. Keep even unrecognized names
+// under the stem for the connection check, but only drop known base names.
+func migrationSets(cfg *config.TestDB, comments map[string]string) map[string][]string {
+	stem, derived := strings.CutSuffix(cfg.Database, config.SourceSuffix)
+	end := "$"
+	if derived {
+		end = "_"
+	}
+	prefix := stem + "_"
+	family := regexp.MustCompile("^" + regexp.QuoteMeta(prefix) + "([0-9a-f]{" + fmt.Sprint(config.MigrationHashLen) + "})" + end)
+	sets := map[string][]string{}
+	for name := range comments {
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		src := cfg.Database
+		if match := family.FindStringSubmatch(name); match != nil {
+			src = cfg.SourceName(match[1])
+		}
+		sets[src] = append(sets[src], name)
+	}
+	return sets
+}
+
+// baseSetNames are the configured source and its template, those that exist.
+// A configured database without the source suffix is never dropped.
+func baseSetNames(comments map[string]string, src string) []string {
+	stem, derived := strings.CutSuffix(src, config.SourceSuffix)
+	if !derived {
+		return nil
+	}
 	var names []string
-	for _, name := range []string{stem + config.SourceSuffix, stem + "_template"} {
+	for _, name := range []string{src, stem + "_template"} {
 		if _, ok := comments[name]; ok {
 			names = append(names, name)
 		}
@@ -149,40 +188,20 @@ func baseSetNames(comments map[string]string, stem string) []string {
 	return names
 }
 
-// baseCopyLive says whether a copy of the configured source, one outside
-// every migration set, has an owner still running.
-func baseCopyLive(comments map[string]string, stem, hash string, held map[int64]bool) bool {
-	set := regexp.MustCompile("^" + regexp.QuoteMeta(stem) + "_" + hash + "_")
-	for name := range comments {
-		if !strings.HasPrefix(name, stem+"_") || set.MatchString(name) {
-			continue
-		}
-		if key, ok := testdbowner.Key(name); ok && held[key] {
-			return true
-		}
-	}
-	return false
-}
-
-func migrationSets(comments map[string]string, family *regexp.Regexp) map[string][]string {
-	sets := map[string][]string{}
-	for name := range comments {
-		if match := family.FindStringSubmatch(name); match != nil {
-			sets[match[1]] = append(sets[match[1]], name)
+// orphanCopies also reports whether a live owner keeps the rest of the set.
+func orphanCopies(names []string, held map[int64]bool) ([]string, bool) {
+	var orphans []string
+	owned := false
+	for _, name := range names {
+		if key, ok := testdbowner.Key(name); ok {
+			if held[key] {
+				owned = true
+			} else {
+				orphans = append(orphans, name)
+			}
 		}
 	}
-	return sets
-}
-
-func migrationCopies(comments map[string]string, stem string) []string {
-	var copies []string
-	for name := range comments {
-		if strings.HasPrefix(name, stem+"_") {
-			copies = append(copies, name)
-		}
-	}
-	slices.Sort(copies)
-	return copies
+	return orphans, owned
 }
 
 func ownerKeys(ctx context.Context, conn *pgx.Conn) (map[int64]bool, error) {
@@ -203,51 +222,95 @@ func ownerKeys(ctx context.Context, conn *pgx.Conn) (map[int64]bool, error) {
 	return held, nil
 }
 
-func (d *DB) dropOrphanCopies(ctx context.Context, conn *pgx.Conn, copies []string, held map[int64]bool) error {
-	for _, name := range copies {
-		key, ok := testdbowner.Key(name)
-		if !ok || held[key] {
-			continue
+// dropIdle drops targets unless something is connected to a database of the
+// set: a run in another clone can use the source directly, without an owner
+// lock.
+func (d *DB) dropIdle(ctx context.Context, conn *pgx.Conn, names, targets []string, reason string) error {
+	const activity = "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = ANY($1::text[]))"
+	var busy bool
+	if err := conn.QueryRow(ctx, activity, names).Scan(&busy); err != nil {
+		return fmt.Errorf("checking test database connections: %w", err)
+	}
+	if busy {
+		return nil
+	}
+	for _, name := range slices.Sorted(slices.Values(targets)) {
+		// A connection can arrive after the activity check. Let PostgreSQL
+		// refuse the drop and leave the rest of this set for a later run.
+		if _, err := query(ctx, conn, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()); err != nil {
+			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55006" { // object_in_use
+				fmt.Fprintf(d.Log, "graft: keeping %s: it is in use\n", name)
+				return nil
+			}
+			return fmt.Errorf("dropping test database %s: %w", name, err)
 		}
-		fmt.Fprintf(d.Log, "graft: dropping %s: its owner is no longer running\n", name)
-		if _, err := query(ctx, conn, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)"); err != nil {
-			return fmt.Errorf("dropping orphan test database %s: %w", name, err)
-		}
+		fmt.Fprintf(d.Log, "graft: dropping %s: %s\n", name, reason)
 	}
 	return nil
 }
 
-func (d *DB) dropUnusedSets(ctx context.Context, conn *pgx.Conn, source, baseSource string, sets map[string][]string, comments map[string]string, held map[int64]bool, derived bool) error {
-	setNames := slices.Sorted(maps.Keys(sets))
-	for _, set := range setNames {
-		names := sets[set]
-		src := set
-		if set != baseSource && derived {
-			src += config.SourceSuffix
-		}
-		if src == source {
-			continue
-		}
-		liveCopy := false
-		for _, name := range names {
-			if key, ok := testdbowner.Key(name); ok && held[key] {
-				liveCopy = true
-				break
-			}
-		}
-		if liveCopy {
-			continue
-		}
-		used, err := time.Parse(time.RFC3339, strings.TrimPrefix(comments[src], usedMark))
-		if err == nil && time.Since(used) < staleAfter {
-			continue
-		}
-		for _, db := range names {
-			fmt.Fprintf(d.Log, "graft: dropping %s: its migration set was not used for %s\n", db, staleAfter)
-			if _, err := query(ctx, conn, "DROP DATABASE IF EXISTS "+pgx.Identifier{db}.Sanitize()+" WITH (FORCE)"); err != nil {
-				return fmt.Errorf("dropping stale test database %s: %w", db, err)
-			}
-		}
+// worktreeSources returns nil when we cannot tell which sets are still in
+// use. In that case every set keeps the full staleAfter lifetime.
+func (d *DB) worktreeSources() map[string]bool {
+	if d.Cfg.Migrations == "" || d.Root == "" {
+		return nil
 	}
-	return nil
+	const skip = "graft: skipping early cleanup of migration sets: %v\n"
+	out, err := gitx.InOtherStrict(d.Root, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		fmt.Fprintf(d.Log, skip, err)
+		return nil
+	}
+	sources := map[string]bool{}
+	for field := range strings.SplitSeq(out, "\x00") {
+		root, ok := strings.CutPrefix(field, "worktree ")
+		if !ok {
+			continue
+		}
+		// git lists a tree whose directory was deleted until it is pruned.
+		if _, err := os.Lstat(root); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		// Another branch may use a different path or be switching branches.
+		// WalkDir in SourceFor would also skip a symlink at the root.
+		path := filepath.Join(root, filepath.FromSlash(d.Cfg.Migrations))
+		dir, err := os.Lstat(path)
+		if err != nil {
+			fmt.Fprintf(d.Log, skip, err)
+			return nil
+		}
+		if !dir.IsDir() {
+			fmt.Fprintf(d.Log, skip, path+" is not a migrations directory")
+			return nil
+		}
+		src, err := SourceFor(d.Cfg, root)
+		if err != nil {
+			fmt.Fprintf(d.Log, skip, err)
+			return nil
+		}
+		sources[src] = true
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+	return sources
+}
+
+// staleReason is empty while a migration set should be kept.
+func (d *DB) staleReason(src, comment string, worktrees func() map[string]bool) string {
+	used, err := time.Parse(time.RFC3339, strings.TrimPrefix(comment, usedMark))
+	age := time.Since(used)
+	switch {
+	case err != nil:
+		// Only a readable timestamp starts a retention period.
+		return "its migration set has no valid last-use timestamp"
+	case age >= staleAfter:
+		return fmt.Sprintf("its migration set was not used for %s", staleAfter)
+	case src == d.Cfg.Database || age < orphanAfter:
+		return ""
+	}
+	if live := worktrees(); live == nil || live[src] {
+		return ""
+	}
+	return fmt.Sprintf("its migration set was not used for %s", orphanAfter)
 }
