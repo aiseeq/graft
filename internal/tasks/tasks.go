@@ -6245,24 +6245,6 @@ func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
 	}
 }
 
-// projectVersion is the version the steps of this run see, read once; false
-// before the first commit.
-func (r *Runner) projectVersion() (string, bool, error) {
-	if r.version == nil && r.Version != nil {
-		v, ok, err := r.Version()
-		if err != nil {
-			return "", false, fmt.Errorf("project version: %w", err)
-		}
-		if ok {
-			r.version = &v
-		}
-	}
-	if r.version == nil {
-		return "", false, nil
-	}
-	return *r.version, true, nil
-}
-
 // vars are the variables graft sets for a task's steps: its env values, the
 // project version and the test database DSN. ${KEY} in argv sees them too.
 func (r *Runner) vars(ctx context.Context, t *config.Task, report string) (map[string]string, error) {
@@ -6278,10 +6260,17 @@ func (r *Runner) vars(ctx context.Context, t *config.Task, report string) (map[s
 		}
 		vars[k] = v
 	}
-	if v, known, err := r.projectVersion(); err != nil {
-		return nil, err
-	} else if known {
-		vars[VersionEnv] = v
+	if r.version == nil && r.Version != nil {
+		v, ok, err := r.Version()
+		if err != nil {
+			return nil, fmt.Errorf("project version: %w", err)
+		}
+		if ok {
+			r.version = &v
+		}
+	}
+	if r.version != nil {
+		vars[VersionEnv] = *r.version
 	}
 	maps.Copy(vars, r.Extra)
 	if r.GateBase != "" {
