@@ -65,6 +65,13 @@ func TestGateBaseVersionTagAndExplicitTree(t *testing.T) {
 	if note != "" || base != commit {
 		t.Fatalf("base = %q, note = %q; want %q", base, note, commit)
 	}
+	// A tag of HEAD itself is no base.
+	if _, err := repo.Git("tag", "v1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	if base, note := gateBase(repo, cfg, ""); note != "" || base != commit {
+		t.Fatalf("base with HEAD tagged = %q, note = %q; want %q", base, note, commit)
+	}
 	tree, err := repo.Git("rev-parse", "HEAD^{tree}")
 	if err != nil {
 		t.Fatal(err)
