@@ -52,6 +52,10 @@ func TestGateBaseVersionTagAndExplicitTree(t *testing.T) {
 	if _, err := repo.Git("tag", "v1.0.0"); err != nil {
 		t.Fatal(err)
 	}
+	// The only tag is the base even on HEAD.
+	if base, note := gateBase(repo, cfg, ""); note != "" || base != commit {
+		t.Fatalf("base with the only tag on HEAD = %q, note = %q; want %q", base, note, commit)
+	}
 	if err := os.WriteFile(filepath.Join(repo.Root, "bad.txt"), []byte("B\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -64,6 +68,13 @@ func TestGateBaseVersionTagAndExplicitTree(t *testing.T) {
 	base, note := gateBase(repo, cfg, "")
 	if note != "" || base != commit {
 		t.Fatalf("base = %q, note = %q; want %q", base, note, commit)
+	}
+	// A tag of HEAD itself is no base.
+	if _, err := repo.Git("tag", "v1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	if base, note := gateBase(repo, cfg, ""); note != "" || base != commit {
+		t.Fatalf("base with HEAD tagged = %q, note = %q; want %q", base, note, commit)
 	}
 	tree, err := repo.Git("rev-parse", "HEAD^{tree}")
 	if err != nil {

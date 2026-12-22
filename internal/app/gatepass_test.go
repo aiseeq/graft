@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/tasks"
@@ -381,7 +384,7 @@ func TestGatePassAppGateContract(t *testing.T) {
 	call(false)
 
 	// A ref-only base change keeps HEAD/tree fixed while changing the key.
-	if _, err := repo.Git("tag", "v1.0.0"); err != nil {
+	if _, err := repo.Git("tag", "v1.0.0", "HEAD~1"); err != nil {
 		t.Fatal(err)
 	}
 	call(false)
@@ -429,6 +432,74 @@ func TestGatePassAppGateContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	call(false)
+}
+
+// releasedProject is projectA with a tag, a commit after it and a release of
+// that commit. Its gate is the given step in YAML, install copies a file.
+func releasedProject(t *testing.T, gate string) (*App, string, *strings.Builder) {
+	t.Helper()
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GRAFT_NO_CACHE", "0")
+	useGatePassFakeProcRoot(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "lex"), []byte("#!/bin/sh\necho lex-test-1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	root, _ := releaseGateProject(t, "true")
+	gittest.Run(t, root, "tag", "v0.1.0")
+	config, err := os.ReadFile(filepath.Join(root, ".graft.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config = bytes.Replace(config, []byte(`{sh: "true"}`), []byte(gate), 1)
+	config = fmt.Appendf(config, "tasks:\n  install:\n    run: [{install: source.txt, to: %q}]\n", t.TempDir())
+	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "commit", "-q", "-a", "-m", "install task")
+	gittest.Run(t, root, "push", "-q", "origin", "main", "v0.1.0")
+	// The trunk is known, so the base is a tag and not the empty tree.
+	gittest.Run(t, root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	var stderr strings.Builder
+	a := &App{Dir: root, ToolVersion: "synthetic", Stdout: io.Discard, Stderr: &stderr}
+	if err := a.Release(t.Context(), ReleaseOptions{}); err != nil {
+		t.Fatalf("release: %v\n%s", err, stderr.String())
+	}
+	if tags := gittest.Run(t, root, "tag", "--points-at", "HEAD"); strings.TrimSpace(tags) == "" {
+		t.Fatal("the release left no tag on HEAD")
+	}
+	return a, root, &stderr
+}
+
+// TestInstallAfterReleaseTakesTheGateOfTheRelease: the tag the release puts on
+// HEAD does not become the base, so the install finds the pass of the gate the
+// release ran. The step tells the two bases apart.
+func TestInstallAfterReleaseTakesTheGateOfTheRelease(t *testing.T) {
+	counter := filepath.Join(t.TempDir(), "runs")
+	a, root, stderr := releasedProject(t, fmt.Sprintf("{sh: %q}", fmt.Sprintf(`printf 'run\n' >> %q; test "$GRAFT_GATE_BASE" = "$(git rev-parse v0.1.0)"`, counter)))
+	install := func(wantRuns int) {
+		t.Helper()
+		if err := a.Run(t.Context(), nil, "install", nil); err != nil {
+			t.Fatalf("install: %v\n%s", err, stderr.String())
+		}
+		if got := countGatePassRuns(t, counter); got != wantRuns {
+			t.Fatalf("the gate ran %d times, want %d\n%s", got, wantRuns, stderr.String())
+		}
+	}
+	install(1)
+	a.NoCache = true
+	install(2)
+	a.NoCache = false
+	if err := os.WriteFile(filepath.Join(root, "source.txt"), []byte("changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The base is now the release's tag, and the step fails with it.
+	gittest.Run(t, root, "commit", "-q", "-a", "-m", "change")
+	if err := a.Run(t.Context(), nil, "install", nil); err == nil {
+		t.Fatalf("the install took the pass of another commit\n%s", stderr.String())
+	}
 }
 
 func TestGatePassInstallSnapshotGateIsNotReusedByGate(t *testing.T) {
@@ -866,4 +937,26 @@ func mustPassDir(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// An install at a release's tag that raises a module runs one gate: the
+// update's, whose base is that tag, as the checkout's is after the update.
+func TestInstallRaiseAtAVersionTagRunsOneGate(t *testing.T) {
+	counter := filepath.Join(t.TempDir(), "runs")
+	root, _, _ := installRaiseProject(t, "git-tag", fmt.Sprintf("[{sh: %q}]", `echo "$GRAFT_GATE_BASE" >> '`+counter+`'`))
+	gittest.Run(t, root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	gittest.Run(t, root, "tag", "v0.1.0", "HEAD~1")
+	gittest.Run(t, root, "tag", "v0.2.0")
+	tagged := gittest.Run(t, root, "rev-parse", "HEAD")
+	a := newGatePassAppForRoot(root)
+	if err := a.Run(t.Context(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v\n%s", err, a.stderr.String())
+	}
+	bases, err := os.ReadFile(counter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(bases) != strings.TrimSpace(tagged)+"\n" {
+		t.Errorf("gate bases %q, want the release's tag %s once\n%s", bases, tagged, a.stderr.String())
+	}
 }

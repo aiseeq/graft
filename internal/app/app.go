@@ -682,9 +682,9 @@ func retryPushCommand(remote string, refs, gitConfig []string, lease, noFollowTa
 	return strings.Join(args, " ")
 }
 
-// push publishes refs to every remote, one at a time, and keeps going past a
-// failed remote: the others still get the commit, and the summary names each
-// one that did not.
+// push publishes refs to every remote at once. A failed remote stops none of
+// the others: they still get the commit, and the summary names each one that
+// did not.
 func (a *App) push(repo *gitx.Repo, remotes, refs []string, lease, noFollowTags bool) error {
 	return a.pushWithGitConfig(repo, remotes, refs, nil, lease, noFollowTags)
 }
@@ -694,36 +694,30 @@ func (a *App) pushWithGitConfig(repo *gitx.Repo, remotes, refs, gitConfig []stri
 }
 
 // pushWithUpstreamRemote adds --set-upstream only to the selected remote's
-// push, while retaining the normal order and failure handling for all remotes.
+// push, while retaining the failure handling for all remotes.
 func (a *App) pushWithUpstreamRemote(repo *gitx.Repo, remotes, refs, gitConfig []string, lease, noFollowTags bool, upstreamRemote string) error {
 	if len(remotes) == 0 {
 		a.printf("no remotes configured, nothing pushed")
 		return nil
 	}
-	var failed []string
-	var failedErrors []error
-	for _, remote := range remotes {
-		pushStarted := time.Now()
+	var pushEnv []string
+	if a.checkedLeakToken != "" {
+		pushEnv = []string{"GRAFT_LEAKS_CHECKED_COMMIT=" + a.checkedLeakToken}
+	}
+	pushErrors := a.gitPushAll(repo, remotes, pushEnv, func(remote string) []string {
 		push := pushArgs(remote, lease, noFollowTags)
 		if remote == upstreamRemote {
 			push = append(push[:len(push)-1], append([]string{"--set-upstream"}, push[len(push)-1:]...)...)
 		}
-		args := append(slices.Clone(gitConfig), push...)
-		args = append(args, refs...)
-		var pushEnv []string
-		if a.checkedLeakToken != "" {
-			pushEnv = []string{"GRAFT_LEAKS_CHECKED_COMMIT=" + a.checkedLeakToken}
+		return slices.Concat(gitConfig, push, refs)
+	})
+	var failed []string
+	var failedErrors []error
+	for i, err := range pushErrors {
+		if err != nil {
+			failed = append(failed, remotes[i])
+			failedErrors = append(failedErrors, err)
 		}
-		pushErr := a.gitPushWaitingEnv(repo, remote, pushEnv, args...)
-		if pushErr != nil {
-			a.recordLightStep("push "+remote, time.Since(pushStarted))
-			failed = append(failed, remote)
-			failedErrors = append(failedErrors, pushErr)
-			fmt.Fprintf(a.Stderr, "graft: push to %s FAILED: %v\n", remote, pushErr)
-			continue
-		}
-		a.recordLightStep("push "+remote, time.Since(pushStarted))
-		a.printf("pushed to %s", remote)
 	}
 	if len(failed) > 0 {
 		pushErr := &PushError{Failed: failed, Total: len(remotes), Refs: refs, GitConfig: gitConfig, Lease: lease, NoFollowTags: noFollowTags, UpstreamRemote: upstreamRemote}
@@ -741,31 +735,80 @@ func (a *App) pushWithUpstreamRemote(repo *gitx.Repo, remotes, refs, gitConfig [
 
 var pushSlowAfter = 60 * time.Second
 
-// gitPushWaiting leaves a slow push running and reports once after a minute.
-func (a *App) gitPushWaiting(repo *gitx.Repo, remote string, args ...string) error {
-	return a.gitPushWaitingEnv(repo, remote, nil, args...)
-}
-
-func (a *App) gitPushWaitingEnv(repo *gitx.Repo, remote string, env []string, args ...string) error {
-	done := make(chan error, 1)
-	go func() {
-		var err error
-		if len(env) == 0 {
-			_, err = repo.Git(args...)
-		} else {
-			_, err = repo.GitEnv(env, args...)
-		}
-		done <- err
-	}()
+// gitPushAll pushes to every remote at once and returns their errors in the
+// order of remotes. A remote that shares a push URL with an earlier one waits
+// for it: two pushes of one ref to one repository refuse each other. Each
+// result is told as it comes, by this goroutine alone. A slow push is left
+// running and reported once after a minute.
+func (a *App) gitPushAll(repo *gitx.Repo, remotes, env []string, args func(remote string) []string) []error {
+	type result struct {
+		remote int
+		err    error
+	}
+	started := time.Now()
+	results := make(chan result, len(remotes))
+	earlier := samePushURL(repo, remotes)
+	pushed := make([]chan struct{}, len(remotes))
+	for i := range pushed {
+		pushed[i] = make(chan struct{})
+	}
+	for i, remote := range remotes {
+		go func() {
+			defer close(pushed[i])
+			for _, j := range earlier[i] {
+				<-pushed[j]
+			}
+			_, err := repo.GitEnv(env, args(remote)...)
+			results <- result{i, err}
+		}()
+	}
 	timer := time.NewTimer(pushSlowAfter)
 	defer timer.Stop()
-	select {
-	case err := <-done:
-		return err
-	case <-timer.C:
-		fmt.Fprintf(a.Stderr, "graft: push to %s is taking longer than 60s; still waiting\n", remote)
-		return <-done
+	errs := make([]error, len(remotes))
+	done := make([]bool, len(remotes))
+	for left := len(remotes); left > 0; {
+		select {
+		case r := <-results:
+			left--
+			done[r.remote], errs[r.remote] = true, r.err
+			remote := remotes[r.remote]
+			a.recordLightStep("push "+remote, time.Since(started))
+			if r.err != nil {
+				fmt.Fprintf(a.Stderr, "graft: push to %s FAILED: %v\n", remote, r.err)
+			} else {
+				a.printf("pushed to %s", remote)
+			}
+		case <-timer.C:
+			for i, remote := range remotes {
+				if !done[i] {
+					fmt.Fprintf(a.Stderr, "graft: push to %s is taking longer than 60s; still waiting\n", remote)
+				}
+			}
+		}
 	}
+	return errs
+}
+
+// samePushURL returns, for each remote, the earlier ones that share a push
+// URL with it. A remote whose URLs git cannot name shares none: its push tells
+// the error.
+func samePushURL(repo *gitx.Repo, remotes []string) [][]int {
+	earlier := make([][]int, len(remotes))
+	if len(remotes) < 2 {
+		return earlier
+	}
+	seen := map[string][]int{}
+	for i, remote := range remotes {
+		out, err := repo.Git("remote", "get-url", "--push", "--all", remote)
+		if err != nil {
+			continue
+		}
+		for url := range strings.Lines(out) {
+			earlier[i] = append(earlier[i], seen[url]...)
+			seen[url] = append(seen[url], i)
+		}
+	}
+	return earlier
 }
 
 // rebasedUpstreamPushAdvice replaces the generic retry command only for

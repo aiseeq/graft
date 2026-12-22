@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -104,6 +105,11 @@ func branchGateBase(repo *gitx.Repo, cfg *config.Config) (string, string, bool) 
 	return strings.TrimSpace(mergeBase), "", true
 }
 
+// versionTagBase is the commit of the highest reachable version tag that is
+// not on HEAD: with a tag of HEAD as the base nothing would count as changed,
+// and an install right after a release would not find the release's gate pass,
+// which has the tag before it as the base. Without a tag before HEAD it is
+// HEAD: the empty tree would make every file of the project count as changed.
 func versionTagBase(repo *gitx.Repo, cfg *config.Config) (string, error) {
 	tags, _, found, err := versionTags(repo, cfg.Version.TagPrefix)
 	if err != nil {
@@ -112,11 +118,20 @@ func versionTagBase(repo *gitx.Repo, cfg *config.Config) (string, error) {
 	if !found {
 		return "", errors.New("no reachable version tag")
 	}
+	onHead, err := repo.Git("tag", "--points-at", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("listing the tags of HEAD: %w", err)
+	}
+	headTags := strings.Fields(onHead)
 	var best version.Semver
 	bestName := ""
 	for _, name := range tags {
 		v, err := version.Parse(strings.TrimPrefix(name, cfg.Version.TagPrefix))
-		if err == nil && (bestName == "" || best.Less(v)) {
+		if err != nil {
+			continue
+		}
+		before, bestBefore := !slices.Contains(headTags, name), !slices.Contains(headTags, bestName)
+		if bestName == "" || before && !bestBefore || before == bestBefore && best.Less(v) {
 			best, bestName = v, name
 		}
 	}
