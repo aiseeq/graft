@@ -104,7 +104,7 @@ func TestDeployWorklog(t *testing.T) {
 			if code == 0 || prev != d.stateFile("test-run") {
 				t.Fatalf("deployed with worklogs %v: exit %d\n%s", logs, code, out)
 			}
-			wantLines(t, out, []string{"PROJ-123: NOT MOVED to Testing", "tl --all --worktime --workweek --grep PROJ-123 --since 2026-10-01T11:12:13.456Z", `POST /rest/api/2/issue/PROJ-123/worklog {"timeSpent":"1h 15m","started":"…"}`}, []string{"4.2", "divide the total"})
+			wantLines(t, out, []string{"PROJ-123: NOT MOVED to Testing", "tl --all --worktime --workweek --grep PROJ-123 --since 2026-10-01T11:12:13.456Z", `POST /rest/api/2/issue/PROJ-123/worklog {"timeSpent":"1h 15m","started":"2026-12-31T10:05:00.000+0000"}`}, []string{"4.2", "divide the total"})
 		}
 	}
 	d.jira.mu.Lock()
