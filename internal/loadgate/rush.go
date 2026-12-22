@@ -141,16 +141,38 @@ func (w *rushWatch) warnReadLocked(err error, action string) {
 
 func (r rushReading) forDir(dir string) rushState {
 	state := r.state
-	if dir != r.dir && (state.eligible() || state.decision == pressure.RushOtherProject) {
+	if dir == r.dir || state.decision == pressure.RushInactive {
+		return state
+	}
+	// A cached quiet decision belongs only to the rush project. A reading
+	// for another project did not check quiet at all.
+	if common, err := pressure.RushCommonDir(dir); err != nil || common != state.rush.Project {
 		state.decision = pressure.RushOtherProject
-		if common, err := pressure.RushCommonDir(dir); err == nil && common == state.rush.Project {
-			state.decision = pressure.RushEligible
+	} else if state.decision == pressure.RushOtherProject {
+		quiet, err := readHoldQuiet()
+		if err != nil {
+			// Neither mode can be read. Keep ordinary admission.
+			return state
+		}
+		state.decision = pressure.RushEligible
+		if quiet {
+			state.decision = pressure.RushQuiet
 		}
 	}
 	return state
 }
 
 func (s rushState) eligible() bool { return s.decision == pressure.RushEligible }
+
+// RushQueueFirst reads the same decision as local admission just before
+// dispatch. The host gets only the reason to queue first.
+func RushQueueFirst(dir string, log io.Writer) string {
+	w := rushWatch{dir: dir, log: log}
+	if state := w.fresh(); state.eligible() {
+		return "rush " + state.rush.Ticket
+	}
+	return ""
+}
 
 // admitted starts the run when the queue grants admission. The queue can
 // take and release the load and settle locks earlier to measure resources.

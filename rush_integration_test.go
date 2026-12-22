@@ -28,11 +28,26 @@ type rushFixture struct {
 
 func newRushFixture(t *testing.T, f *fixture) *rushFixture {
 	t.Helper()
+	// Keep the synthetic ticket out of the release and merge checks.
+	f.write(".git/info/exclude", "/docs/tasks/"+rushTicketStamp+"-HIGH-ARCH-proj-123.md\n")
+	return rushFixtureFor(t, f, f.work)
+}
+
+func newForeignRushFixture(t *testing.T, f *fixture) *rushFixture {
+	t.Helper()
+	project := filepath.Join(t.TempDir(), "projectA")
+	if err := os.Mkdir(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.run(project, "git", "init", "-q")
+	return rushFixtureFor(t, f, project)
+}
+
+func rushFixtureFor(t *testing.T, f *fixture, project string) *rushFixture {
+	t.Helper()
 	base := t.TempDir()
-	project := filepath.Join(base, "projectA")
 	writeFile(t, filepath.Join(project, "docs", "tasks", rushTicketStamp+"-HIGH-ARCH-proj-123.md"),
 		"# PROJ-123\n\nСтатус: в работе\n## Журнал\n")
-	f.run(project, "git", "init", "-q")
 	state, cache := filepath.Join(base, "state"), filepath.Join(base, "cache")
 	f.env = append(f.env, "XDG_STATE_HOME="+state, "XDG_CACHE_HOME="+cache, "LOCALAPPDATA="+cache)
 	return &rushFixture{t: t, project: project, path: filepath.Join(state, "akit", "rush"), cache: filepath.Join(cache, "graft")}
@@ -52,8 +67,7 @@ func (r *rushFixture) off() {
 	}
 }
 
-// hold turns on projectA's rush and quiet mode with it: rush alone holds no
-// other project, quiet during rush holds every new heavy run at its entry.
+// hold enables quiet mode during rush for the fixture's project.
 func (r *rushFixture) hold() {
 	r.t.Helper()
 	r.on()
@@ -62,7 +76,7 @@ func (r *rushFixture) hold() {
 	}
 }
 
-// release turns quiet mode off and leaves projectA's rush on.
+// release turns quiet mode off and leaves rush on.
 func (r *rushFixture) release() {
 	r.t.Helper()
 	if err := os.Remove(r.quietPath()); err != nil && !os.IsNotExist(err) {
@@ -167,7 +181,7 @@ func (r *rushFixture) awaitHeld(pid int, run *rushCommand) {
 			r.t.Fatalf("invalid marker %q: %v", data, err)
 		}
 		markers, err := lock.LiveData(r.cache, marker)
-		if err != nil || len(markers) != 1 || row.PID != pid || row.Project != "projectA" || row.Ticket != "proj-123" {
+		if err != nil || len(markers) != 1 || row.PID != pid || row.Project != filepath.Base(r.project) || row.Ticket != "proj-123" {
 			r.t.Fatalf("invalid live marker %q: %v, %v", data, markers, err)
 		}
 		stat, err := proc.ReadProcessStat(pid)
@@ -193,7 +207,7 @@ func TestRushForeignHeavyRunsDuringRush(t *testing.T) {
 		t.Run(args[0], func(t *testing.T) {
 			t.Parallel()
 			f := newRushRepo(t, "gate: [{task: verify}]\ntasks:\n  verify:\n    heavy: true\n    run: [[touch, ran.txt]]\n")
-			r := newRushFixture(t, f)
+			r := newForeignRushFixture(t, f)
 			r.on()
 			run := r.start(f, args...)
 			out := run.success(t)
@@ -483,7 +497,7 @@ func rushChildPID(t *testing.T, f *fixture) int {
 func TestRushRootLiveOrDead(t *testing.T) {
 	t.Run("live root of the rush project", func(t *testing.T) {
 		f := newRushRepo(t, "gate: []\n")
-		r := newRushFixture(t, f)
+		r := newForeignRushFixture(t, f)
 		r.on()
 		// A light command in projectA qualifies as a root. Its child in
 		// projectB inherits that root even though it switches worktrees.
@@ -599,8 +613,21 @@ func TestRushGateRefreshesPlan(t *testing.T) {
 	}
 }
 
+func TestRushQuietExecOutsideGitUsesLoadQueue(t *testing.T) {
+	f := newRushRepo(t, "gate: []\n")
+	r := newRushFixture(t, f)
+	r.hold()
+	f.work = t.TempDir()
+	run := r.start(f, "exec", "--heavy", "--local", "--", helperBin, "ok")
+	waitFor(t, func() bool { return strings.Contains(run.out.String(), "quiet mode until") })
+	r.release()
+	if out := run.success(t); strings.Contains(out, "quiet mode, waiting") {
+		t.Fatalf("entry outside Git was held by rush:\n%s", out)
+	}
+}
+
 func TestRushEntryPointsWaitBeforeLocks(t *testing.T) {
-	for _, name := range []string{"merge", "deploy", "gate", "task", "task deps", "exec", "exec graft", "exec outside git"} {
+	for _, name := range []string{"merge", "deploy", "gate", "task", "task deps", "exec", "exec graft"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newRushRepo(t, "gate:\n"+gateStep("ok")+
@@ -609,7 +636,6 @@ func TestRushEntryPointsWaitBeforeLocks(t *testing.T) {
 				"  with-deps:\n    heavy: true\n    deps: [nested]\n    run: [[touch, prepared.txt]]\n")
 			args := []string{"exec", "--heavy", "--", helperBin, "ok"}
 			var deployed string
-			var outside bool
 			switch name {
 			case "commit":
 				f.write("work.txt", "change\n")
@@ -640,15 +666,10 @@ func TestRushEntryPointsWaitBeforeLocks(t *testing.T) {
 				args = []string{"with-deps"}
 			case "exec graft":
 				args = []string{"exec", "--heavy", "--", graftBin, "outer"}
-			case "exec outside git":
-				outside = true
 			}
 			rush := newRushFixture(t, f)
 			rush.hold()
 			repo := f.work
-			if outside {
-				f.work = t.TempDir()
-			}
 			run := rush.start(f, args...)
 			rush.awaitHeld(run.cmd.Process.Pid, run)
 			paths := []string{

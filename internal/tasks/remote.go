@@ -1086,7 +1086,7 @@ var hostEnv = []string{"GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED", "GOEXPERIMENT
 func passedEnv() []string {
 	names := slices.Clone(hostEnv)
 	for name := range strings.SplitSeq(os.Getenv(PassEnvEnv), ",") {
-		if name = strings.TrimSpace(name); name != "" && !slices.Contains(names, name) {
+		if name = strings.TrimSpace(name); name != "" && name != loadgate.EnvQueueFirst && !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}
@@ -1175,7 +1175,17 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		r.remoteStatusPaths[remote] = ""
 		return remote
 	}
+	var first string
+	if config.CommandNamesFirst(command) {
+		first = loadgate.RushQueueFirst(r.project(), r.Stderr)
+	}
 	for _, w := range command {
+		if strings.Contains(w, config.FirstPlaceholder) {
+			if first == "" {
+				continue
+			}
+			w = strings.ReplaceAll(w, config.FirstPlaceholder, first)
+		}
 		w = strings.ReplaceAll(w, config.ControlPlaceholder, "3")
 		w = strings.ReplaceAll(w, config.RootPlaceholder, r.Root)
 		if statusPath != "" {

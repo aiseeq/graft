@@ -23,9 +23,8 @@ import (
 var rushHoldPoll = 5 * time.Second
 
 // Wait checks rush before a command starts work and marks it started after
-// the check passes. Rush holds no project: its own runs pass the CPU load
-// limit and queue first, the others are admitted as without it. Only quiet
-// mode during rush holds a command here, whatever its project. The light
+// the check passes. Only quiet mode during the project's own rush holds
+// a command here. Other projects proceed to ordinary admission. The light
 // callback can exempt a gate from a hold without marking it started.
 func (r *RushRun) Wait(ctx context.Context, dir, name string, log io.Writer, light func() (bool, error)) ([]stats.WaitSpan, error) {
 	if r.continues(log) {
@@ -79,10 +78,13 @@ func (w *rushWatch) wait(ctx context.Context, name string, state rushState) ([]s
 	return []stats.WaitSpan{stats.NewWaitSpan(from, time.Now(), WhyQuiet)}, nil
 }
 
-// freshHold is for a wait already in progress. It checks quiet even if rush
-// ended between polls. At entry, quiet alone is handled by the load queue.
+// freshHold keeps a quiet hold when rush ends, even on ticket closure.
+// Moving rush to another project releases this entry to ordinary admission.
 func (w *rushWatch) freshHold(previous pressure.Rush) rushState {
 	state := w.fresh()
+	if state.decision == pressure.RushOtherProject {
+		return state
+	}
 	quiet, err := readHoldQuiet()
 	if err != nil {
 		rushReads.Lock()
