@@ -476,7 +476,7 @@ func (s *sweepRun) noteMover() *noteMover {
 		if s.notes != nil {
 			standing = s.notes.SkipKeys
 		}
-		s.mover = &noteMover{app: s.app, client: s.client, conf: s.r.target.ReleaseNotes, me: s.me, target: s.r.name, glint: s.glint, standing: standing}
+		s.mover = &noteMover{sweeping: true, cfg: s.r.cfg, app: s.app, client: s.client, conf: s.r.target.ReleaseNotes, me: s.me, target: s.r.name, glint: s.glint, standing: standing}
 	}
 	return s.mover
 }
@@ -521,6 +521,9 @@ func (s *sweepRun) judge(ctx context.Context, items map[string][]sweptCommit) {
 		if issue, ok := s.issues[key]; ok && !s.judged[key] && !isSkipKey(s.notes.SkipKeys, key) {
 			s.item(ctx, issue, items[key])
 		}
+	}
+	if s.mover != nil && len(s.mover.blocked) > 0 {
+		s.app.warn("sweep %s: WORKLOG REQUIRED, NOT MOVED: %s. After logging work run graft deploy sweep %s --apply", s.r.name, strings.Join(uniqueSorted(s.mover.blocked), ", "), s.r.name)
 	}
 	if len(s.lines) > 0 {
 		s.app.printf("sweep %s: to look at by hand:\n  %s", s.r.name, strings.Join(s.lines, "\n  "))
@@ -1363,6 +1366,10 @@ func transitionBetween(notes *config.TargetNotes, status, to string) *config.Not
 func (s *sweepRun) transitionDone(ctx context.Context, issue jira.Issue) error {
 	if s.typeStop(issue) != "" {
 		return errTypeNotAllowed
+	}
+	// Both steps finish the same work. Check it before either move.
+	if err := s.noteMover().requireWorklog(ctx, issue, s.conf.Done, ""); err != nil {
+		return err
 	}
 	if _, via, _ := s.doneRoute(issue); via != "" {
 		if err := s.client.Transition(ctx, issue, via); err != nil {

@@ -556,7 +556,7 @@ func (a *App) prepareDeployTarget(ctx context.Context, r *deployRun) (func() err
 
 func (a *App) checkTargetWithReview(ctx context.Context, r *deployRun, o DeployOptions) error {
 	// Each marks its own refusal at once, before the next read.
-	return errors.Join(a.checkTargetRuns(ctx, r, o), r.refused(a.enforceReviewGuard(ctx, r, o.ReviewerAgreed)))
+	return errors.Join(a.checkTargetRuns(ctx, r, o), r.refused(a.checkTestIssues(ctx, r)), r.refused(a.enforceReviewGuard(ctx, r, o.ReviewerAgreed)))
 }
 
 func (a *App) runDeployDeps(ctx context.Context, r *deployRun) error {
@@ -1278,7 +1278,7 @@ func (a *App) releaseNotes(ctx context.Context, r *deployRun) notesUnset {
 	if err != nil {
 		return skipAll("release notes skipped: whose items are whose is unknown: %v", err)
 	}
-	mover := &noteMover{app: a, client: client, conf: r.target.ReleaseNotes, me: me, target: r.name, glint: r.glint, standing: notes.SkipKeys}
+	mover := &noteMover{app: a, client: client, cfg: r.cfg, conf: r.target.ReleaseNotes, me: me, target: r.name, glint: r.glint, standing: notes.SkipKeys}
 	sub := &subtaskRun{mover: mover, notes: notes, me: me, reached: map[string]string{}, run: r,
 		targetHead: func(context.Context) (string, error) { return r.head, nil },
 		parents:    a.heldParents(r, func(context.Context) (string, []string, error) { return r.head, r.withheld, nil })}
@@ -1527,6 +1527,7 @@ func isSkipKey(keys []string, key string) bool { return slices.Contains(keys, ke
 // noteMover moves items by the target's transitions and hands them over to
 // the transition's assignee.
 type noteMover struct {
+	cfg    *config.Config
 	app    *App
 	client *jira.Client
 	conf   *config.TargetNotes
@@ -1549,6 +1550,11 @@ type noteMover struct {
 	namedHandover map[string]bool
 	readOnly      bool
 	previewed     map[string]bool
+	// preflight collects refusals before deploying to test. A sweep reports
+	// all keys whose transitions the worklog check blocked together.
+	preflight, sweeping bool
+	refusals            []error
+	blocked             []string
 }
 
 // errHeld is a move withheld for want of the comment require_comment asks
@@ -1649,10 +1655,16 @@ func (m *noteMover) move(ctx context.Context, issue jira.Issue, t *config.NoteTr
 	if err := m.requireInstruction(ctx, issue, t, after, handover, label, how); err != nil {
 		return err
 	}
+	if err := jira.TransitionAvailable(issue, t.To); err != nil {
+		return fmt.Errorf("%s not moved to %s%s: %w", issue.Key, t.To, how, err)
+	}
+	if err := m.requireWorklog(ctx, issue, t.To, after); err != nil {
+		return err
+	}
+	if m.preflight {
+		return nil
+	}
 	if m.readOnly {
-		if err := jira.TransitionAvailable(issue, t.To); err != nil {
-			return err
-		}
 		hand := ""
 		if handover && label == "" {
 			hand = "; assign " + t.Assign
@@ -1774,7 +1786,7 @@ func (s *subtaskRun) move(ctx context.Context, key, parent string, t *config.Not
 	app := s.mover.app
 	issue, err := s.mover.client.Issue(ctx, key)
 	if err != nil {
-		app.warn("%s not moved after its parent %s: %v", key, parent, err)
+		s.mover.subtaskError(key, parent, err)
 		return
 	}
 	if issue.Done || issue.Status == t.To {
@@ -1790,7 +1802,7 @@ func (s *subtaskRun) move(ctx context.Context, key, parent string, t *config.Not
 	}
 	yours, err := app.noteable(ctx, s.mover.client, s.notes, s.me, issue)
 	if err != nil {
-		app.warn("%s not moved after its parent %s: %v", key, parent, err)
+		s.mover.subtaskError(key, parent, err)
 		return
 	}
 	if !yours {
@@ -1799,7 +1811,7 @@ func (s *subtaskRun) move(ctx context.Context, key, parent string, t *config.Not
 	if s.run != nil {
 		missing, err := s.commitsOffTarget(ctx, key)
 		if err != nil {
-			app.warn("%s not moved after its parent %s: checking its commits: %v", key, parent, err)
+			s.mover.subtaskError(key, parent, fmt.Errorf("checking its commits: %w", err))
 			return
 		}
 		if len(missing) > 0 {

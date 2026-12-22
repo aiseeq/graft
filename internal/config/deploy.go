@@ -590,6 +590,9 @@ type JiraNotes struct {
 	// a commit names by its own key goes as any item.
 	SkipKeys []string    `yaml:"skip_keys"`
 	Quiet    *QuietNotes `yaml:"quiet"`
+	// RequireTime refuses a test deploy of work without an estimate, and any
+	// transition of an item without a worklog for its work.
+	RequireTime bool `yaml:"require_time"`
 }
 
 // QuietNotes suppresses release note comments for subtasks and selected labels.
@@ -1083,6 +1086,46 @@ func (t *DeployTarget) ReadyStatusesFor(labels []string, issueType string) []str
 		}
 	}
 	return ready
+}
+
+// RequiresTime reports release_notes.jira.require_time.
+func (c *Config) RequiresTime() bool {
+	return c != nil && c.ReleaseNotes != nil && c.ReleaseNotes.Jira != nil && c.ReleaseNotes.Jira.RequireTime
+}
+
+// WorkStatuses collects the sources of transitions into review across all
+// targets. A transition to a sweep's final status closes finished work,
+// unless that status hands the item to a reviewer: a sweep may end there.
+func (c *Config) WorkStatuses() []string {
+	if c == nil || c.Deploy == nil {
+		return nil
+	}
+	done := map[string]bool{}
+	for _, target := range c.Deploy.Targets {
+		if n := target.ReleaseNotes; n != nil && n.Sweep != nil {
+			done[n.Sweep.Done] = true
+		}
+	}
+	if len(done) == 0 {
+		done[DefaultSweepDone] = true
+	}
+	for _, review := range c.ReviewStatuses() {
+		delete(done, review)
+	}
+	working := map[string]bool{}
+	for _, target := range c.Deploy.Targets {
+		if target.ReleaseNotes == nil {
+			continue
+		}
+		for _, tr := range target.ReleaseNotes.Transitions {
+			if !done[tr.To] {
+				for _, from := range tr.From {
+					working[from] = true
+				}
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(working))
 }
 
 // ReviewStatuses are the statuses work waits in for a reviewer: the to of the

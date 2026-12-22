@@ -74,7 +74,10 @@ type fakeJira struct {
 	// manageVersions is the token's MANAGE_VERSIONS permission.
 	manageVersions bool
 	// types maps a key to its issue type, Task by default.
-	types map[string]string
+	types       map[string]string
+	unestimated []string
+	worklogs    map[string][]time.Time
+	failWorklog string
 	// pages are the Confluence pages by id; page 500 is the parent.
 	pages map[string]*fakePage
 	// written are the comments people wrote, beside graft's in comments;
@@ -188,6 +191,8 @@ func (j *fakeJira) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/rest/api/3/issue/"), "/")
 	key := parts[0]
 	switch {
+	case len(parts) == 2 && parts[1] == "worklog":
+		j.worklog(w, r, key)
 	case r.Method == http.MethodPut && len(parts) == 1:
 		j.edit(w, r, key)
 	case r.Method == http.MethodPut && len(parts) == 2 && parts[1] == "assignee":
@@ -246,7 +251,7 @@ func (j *fakeJira) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if slices.Contains(j.handedOver, key) {
-			values = append(values, map[string]any{"items": []any{map[string]any{"fieldId": "assignee", "from": "me", "to": j.assignees[key]}}})
+			values = append(values, map[string]any{"created": "2026-09-01T00:00:00.000+0000", "items": []any{map[string]any{"fieldId": "assignee", "from": "me", "to": j.assignees[key]}}})
 		}
 		if when, ok := j.entered[key]; ok {
 			values = append(values, map[string]any{"created": when.Format(fakeTimeLayout), "items": []any{map[string]any{"fieldId": "status", "fromString": "Testing", "toString": "In Progress"}}})
@@ -333,11 +338,16 @@ func (j *fakeJira) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"issuetype":   map[string]any{"name": issueType, "subtask": j.parents[key] != ""},
 			"labels":      append([]string{}, j.labels[key]...),
 		}
+		if !slices.Contains(j.unestimated, key) && strings.Contains(r.URL.Query().Get("fields"), "timetracking") {
+			fields["timetracking"] = map[string]int{"originalEstimateSeconds": 14400}
+		}
 		if p := j.parents[key]; p != "" {
 			fields["parent"] = map[string]string{"key": p}
 		}
 		if at, ok := j.created[key]; ok {
 			fields["created"] = at.Format(fakeTimeLayout)
+		} else if j.created == nil {
+			fields["created"] = "2026-01-01T00:00:00.000+0000"
 		}
 		subtasks := []any{}
 		for _, st := range slices.Sorted(maps.Keys(j.parents)) {
@@ -825,6 +835,7 @@ deploy:
 release_notes:
   jira:
     project_keys: [PROJ]
+    require_time: true
     skip_statuses: [Blocked]
     skip_keys: [PROJ-40]
 `
@@ -959,14 +970,14 @@ func TestDeployRunsScriptAndPostsReleaseNotes(t *testing.T) {
 	}
 }
 
-func TestDeployJiraFailureDoesNotFailTheDeploy(t *testing.T) {
+func TestDeployJiraFailureRefusesTest(t *testing.T) {
 	d := deployRepo(t)
 	d.mustGraft("deploy", "test")
 	d.write("a.txt", "a\n")
 	d.mustFixtureCommit("feat: PROJ-1 x")
 	d.jira.setFailing()
 	out, code := d.graft("", "deploy", "test")
-	if code != 0 || !strings.Contains(out, "release notes skipped") || !strings.Contains(out, "http 500") {
+	if code == 0 || !strings.Contains(out, "cannot check Original estimate") || !strings.Contains(out, "http 500") || strings.TrimSpace(d.stateFile("test-sha")) == d.git("rev-parse", "HEAD") {
 		t.Errorf("exit %d:\n%s", code, out)
 	}
 }
