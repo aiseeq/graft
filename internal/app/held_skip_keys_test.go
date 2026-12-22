@@ -25,13 +25,16 @@ func TestRetryHeldSkipKeyDropsRecordAndOrdinaryKeyStillMoves(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			moves := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveLoggedWork(w, r) {
+					return
+				}
 				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/transitions") {
 					moves++
 					w.WriteHeader(http.StatusNoContent)
 					return
 				}
 				if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/issue/PROJ-123") {
-					fmt.Fprint(w, `{"key":"PROJ-123","fields":{"status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"owner"},"issuetype":{"name":"Task","subtask":false},"labels":[]},"transitions":[{"id":"1","to":{"name":"Testing"}}]}`)
+					fmt.Fprint(w, `{"key":"PROJ-123","fields":{"created":"2026-10-01T09:00:00.000+0000","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"owner"},"issuetype":{"name":"Task","subtask":false},"labels":[]},"transitions":[{"id":"1","to":{"name":"Testing"}}]}`)
 					return
 				}
 				http.Error(w, "unexpected synthetic Jira request", http.StatusNotFound)

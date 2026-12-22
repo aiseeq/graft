@@ -55,6 +55,8 @@ func newQuietParentFixture(t *testing.T) *quietParentFixture {
 			fmt.Fprint(w, `[{"id":"v1","name":"Release 2"}]`)
 		case strings.HasPrefix(r.URL.Path, "/rest/api/3/version/"):
 			fmt.Fprint(w, `{"id":"v1","approvers":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/worklog"):
+			serveLoggedWork(w, r)
 		case strings.Contains(r.URL.Path, "/changelog"):
 			if f.failChangelog {
 				http.Error(w, "synthetic changelog failure", http.StatusInternalServerError)
@@ -94,7 +96,7 @@ func newQuietParentFixture(t *testing.T) *quietParentFixture {
 			if assignee == "" {
 				assignee = "owner"
 			}
-			fmt.Fprintf(w, `{"fields":{"status":{"name":%q,"statusCategory":{"key":%q}},"assignee":{"accountId":%q},"issuetype":{"name":"Task","subtask":%t}%s,"labels":%s},"transitions":[{"id":"1","to":{"name":"Done"}}]}`, status, category, assignee, subtask, parentJSON, labels)
+			fmt.Fprintf(w, `{"fields":{"created":"2026-10-01T00:00:00.000+0000","status":{"name":%q,"statusCategory":{"key":%q}},"assignee":{"accountId":%q},"issuetype":{"name":"Task","subtask":%t}%s,"labels":%s},"transitions":[{"id":"1","to":{"name":"Done"}}]}`, status, category, assignee, subtask, parentJSON, labels)
 		default:
 			http.NotFound(w, r)
 		}

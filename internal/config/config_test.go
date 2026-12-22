@@ -1010,3 +1010,33 @@ func TestParseDeployLoadWaitThenWarns(t *testing.T) {
 		t.Errorf("load_wait with a merge key: %+v, %v, warning %q", cfg.Deploy.LoadWait, err, out.String())
 	}
 }
+
+func TestWorkStatusesAcrossTargets(t *testing.T) {
+	cfg := &Config{Deploy: &Deploy{Targets: map[string]*DeployTarget{
+		"test": {ReleaseNotes: &TargetNotes{Transitions: []NoteTransition{
+			{From: []string{"Coding", "Fixing"}, To: "Review"},
+			{From: []string{"Approved"}, To: "Shipped"},
+		}}},
+		"stage": {ReleaseNotes: &TargetNotes{Transitions: []NoteTransition{
+			{From: []string{"Fixing", "Building"}, To: "Review"},
+		}}},
+		"prod": {ReleaseNotes: &TargetNotes{Sweep: &Sweep{Done: "Shipped"}, Transitions: []NoteTransition{
+			{From: []string{"Ready"}, To: "Shipped"},
+		}}},
+	}}}
+	if got := cfg.WorkStatuses(); !slices.Equal(got, []string{"Building", "Coding", "Fixing"}) {
+		t.Fatalf("working statuses = %v", got)
+	}
+	// A sweep may end where a reviewer takes over: work still precedes it.
+	cfg = &Config{Deploy: &Deploy{Targets: map[string]*DeployTarget{
+		"uat": {ReleaseNotes: &TargetNotes{Sweep: &Sweep{Done: "Review"}, Transitions: []NoteTransition{
+			{From: []string{"Coding"}, To: "Review", Assign: "qa"},
+		}}},
+		"prod": {ReleaseNotes: &TargetNotes{Sweep: &Sweep{Done: "Shipped"}, Transitions: []NoteTransition{
+			{From: []string{"Ready"}, To: "Shipped"},
+		}}},
+	}}}
+	if got := cfg.WorkStatuses(); !slices.Equal(got, []string{"Coding"}) {
+		t.Fatalf("working statuses with a sweep into review = %v", got)
+	}
+}

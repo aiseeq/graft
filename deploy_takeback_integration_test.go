@@ -152,22 +152,23 @@ func TestDeployTakeBackNoEffectDoesNotOpenJournal(t *testing.T) {
 	}
 }
 
+// Exercise take-back on sub. The Jira estimate check on test needs complete incoming history.
 func TestDeployTakeBackShallowCloneWarnsAndContinues(t *testing.T) {
 	d := deployRepo(t)
 	prev := d.git("rev-parse", "HEAD")
 	d.write("next.txt", "next\n")
 	d.mustFixtureCommit("feat: PROJ-1 next")
 	head := d.git("rev-parse", "HEAD")
-	writeFile(t, filepath.Join(d.state, "test-sha"), prev+"\n")
+	writeFile(t, filepath.Join(d.state, "sub-sha"), prev+"\n")
 	writeFile(t, filepath.Join(d.work, ".git", "shallow"), head+"\n")
-	out := d.mustGraft("deploy", "test")
+	out := d.mustGraft("deploy", "sub")
 	if !strings.Contains(out, "shallow clone: cannot tell whether this deploy takes commits back; git fetch --unshallow") {
 		t.Fatalf("shallow warning missing:\n%s", out)
 	}
 	if strings.Contains(out, "takes back 1 deployed commits") {
 		t.Fatalf("shallow history caused a false take-back refusal:\n%s", out)
 	}
-	if _, err := os.Stat(filepath.Join(d.state, "test-run")); err != nil {
+	if _, err := os.Stat(filepath.Join(d.state, "sub-run")); err != nil {
 		t.Fatalf("deploy command did not run: %v", err)
 	}
 }
@@ -176,22 +177,22 @@ func TestDeployShallowCloneWarnsWhenPreviousSHAIsUnknown(t *testing.T) {
 	d := deployRepo(t)
 	head := d.git("rev-parse", "HEAD")
 	writeFile(t, filepath.Join(d.work, ".git", "shallow"), head+"\n")
-	writeFile(t, filepath.Join(d.state, "test-sha"), strings.Repeat("f", 40)+"\n")
-	out := d.mustGraft("deploy", "test")
+	writeFile(t, filepath.Join(d.state, "sub-sha"), strings.Repeat("f", 40)+"\n")
+	out := d.mustGraft("deploy", "sub")
 	if !strings.Contains(out, "commit "+strings.Repeat("f", 12)+", not in the local repository (git fetch?)") ||
 		!strings.Contains(out, "shallow clone: cannot tell whether this deploy takes commits back; git fetch --unshallow") {
 		t.Fatalf("unknown previous SHA warning:\n%s", out)
 	}
-	if _, err := os.Stat(filepath.Join(d.state, "test-run")); err != nil {
+	if _, err := os.Stat(filepath.Join(d.state, "sub-run")); err != nil {
 		t.Fatalf("deploy did not continue: %v", err)
 	}
 }
 
 func TestDeployTakeBackRecordsReasonWhenShallowComparisonIsUnavailable(t *testing.T) {
-	d, head, _ := takeBackFixture(t, "test", "test-sha")
+	d, head, _ := takeBackFixture(t, "sub", "sub-sha")
 	writeFile(t, filepath.Join(d.work, ".git", "shallow"), head+"\n")
 	const reason = "audit shallow"
-	out := d.mustGraft("deploy", "--take-back", "--reason", reason, "test")
+	out := d.mustGraft("deploy", "--take-back", "--reason", reason, "sub")
 	for _, want := range []string{
 		"shallow clone: cannot tell whether this deploy takes commits back; git fetch --unshallow",
 		"take-back reason recorded: audit shallow (comparison unavailable: shallow clone)",
@@ -200,7 +201,7 @@ func TestDeployTakeBackRecordsReasonWhenShallowComparisonIsUnavailable(t *testin
 			t.Errorf("missing %q:\n%s", want, out)
 		}
 	}
-	if journal := readTakeBackJournal(t, d, "test-sha"); !strings.Contains(journal, "comparison unavailable: shallow clone") || !strings.Contains(journal, reason) {
+	if journal := readTakeBackJournal(t, d, "sub-sha"); !strings.Contains(journal, "comparison unavailable: shallow clone") || !strings.Contains(journal, reason) {
 		t.Fatalf("shallow take-back journal = %q", journal)
 	}
 }

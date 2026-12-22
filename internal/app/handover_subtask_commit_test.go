@@ -20,6 +20,9 @@ import (
 func subtaskCommitJira(t *testing.T, parent string, moved *bool) (*jira.Client, string) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveLoggedWork(w, r) {
+			return
+		}
 		switch {
 		case r.URL.Path == "/rest/api/3/search/jql":
 			if got := r.URL.Query().Get("jql"); got != `parent in ("PROJ-1")` {
@@ -27,9 +30,9 @@ func subtaskCommitJira(t *testing.T, parent string, moved *bool) (*jira.Client, 
 			}
 			fmt.Fprintf(w, `{"issues":[{"key":"PROJ-2","fields":{"status":{"name":"In Progress"},"issuetype":{"subtask":true},"parent":{"key":%q}}}],"isLast":true}`, parent)
 		case r.URL.Path == "/rest/api/3/issue/PROJ-1" && r.Method == http.MethodGet:
-			fmt.Fprint(w, `{"key":"PROJ-1","fields":{"status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"owner","displayName":"Owner"},"issuetype":{"name":"Task","subtask":false},"subtasks":[{"key":"PROJ-2"}]},"transitions":[{"id":"31","to":{"name":"Testing"}}]}`)
+			fmt.Fprint(w, `{"key":"PROJ-1","fields":{"created":"2026-10-01T09:00:00.000+0000","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"owner","displayName":"Owner"},"issuetype":{"name":"Task","subtask":false},"subtasks":[{"key":"PROJ-2"}]},"transitions":[{"id":"31","to":{"name":"Testing"}}]}`)
 		case r.URL.Path == "/rest/api/3/issue/PROJ-2" && r.Method == http.MethodGet:
-			fmt.Fprint(w, `{"key":"PROJ-2","fields":{"status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"owner","displayName":"Owner"},"issuetype":{"name":"Sub-task","subtask":true},"parent":{"key":"PROJ-1"}},"transitions":[{"id":"31","to":{"name":"Testing"}}]}`)
+			fmt.Fprint(w, `{"key":"PROJ-2","fields":{"created":"2026-10-01T09:00:00.000+0000","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"owner","displayName":"Owner"},"issuetype":{"name":"Sub-task","subtask":true},"parent":{"key":"PROJ-1"}},"transitions":[{"id":"31","to":{"name":"Testing"}}]}`)
 		case r.URL.Path == "/rest/api/3/myself":
 			fmt.Fprint(w, `{"accountId":"owner"}`)
 		case strings.HasSuffix(r.URL.Path, "/comment") && r.Method == http.MethodPost:

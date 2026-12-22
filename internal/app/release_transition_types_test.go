@@ -99,6 +99,9 @@ func TestDeploySummaryShowsDormantWithoutTargetReleaseNotes(t *testing.T) {
 func TestTransitionTypesKeepNamedAndFollowingSubtasks(t *testing.T) {
 	var moved []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveLoggedWork(w, r) {
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/transitions") {
 			key := strings.Split(r.URL.Path, "/")[5]
 			moved = append(moved, key)
@@ -124,7 +127,7 @@ func TestTransitionTypesKeepNamedAndFollowingSubtasks(t *testing.T) {
 	}
 
 	// The allowed parent moves, then its following subtask is filtered there too.
-	parent := jira.Issue{Key: "PROJ-1", Type: "task", Status: "In Progress", Transitions: []jira.Transition{{ID: "1", To: "Testing"}}, Subtasks: []string{"PROJ-3"}}
+	parent := jira.Issue{Created: loggedIssueCreated, Key: "PROJ-1", Type: "task", Status: "In Progress", Transitions: []jira.Transition{{ID: "1", To: "Testing"}}, Subtasks: []string{"PROJ-3"}}
 	if got := mover.delivered(context.Background(), parent); got != "Testing" {
 		t.Fatalf("parent reached %q", got)
 	}
@@ -254,6 +257,9 @@ func TestSweepTransitionDoneTakesTheCheckedRoute(t *testing.T) {
 func TestSweepTransitionDoneChecksTheStatusAfterTheHop(t *testing.T) {
 	var moves []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveLoggedWork(w, r) {
+			return
+		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/transitions"):
 			body, _ := io.ReadAll(r.Body)
@@ -276,7 +282,7 @@ func TestSweepTransitionDoneChecksTheStatusAfterTheHop(t *testing.T) {
 		client: jira.New(jira.Credentials{BaseURL: srv.URL}), conf: notes.Sweep, review: []string{"Testing"},
 		notes: &config.JiraNotes{}, glint: &glintCheck{}, judged: map[string]bool{}, issues: map[string]jira.Issue{}, apply: true,
 	}
-	issue := jira.Issue{Key: "PROJ-2", Type: "Sub-task", Status: "Testing", Parent: "PROJ-1",
+	issue := jira.Issue{Created: loggedIssueCreated, Key: "PROJ-2", Type: "Sub-task", Status: "Testing", Parent: "PROJ-1",
 		Transitions: []jira.Transition{{ID: "2", To: "Ready for Release"}}}
 	if err := run.transitionDone(t.Context(), issue); !errors.Is(err, errTypeNotAllowed) || len(moves) != 1 {
 		t.Fatalf("transitionDone = %v, requests %q, want the hop only and the type refusal", err, moves)
@@ -293,13 +299,19 @@ func TestSweepTransitionDoneChecksTheStatusAfterTheHop(t *testing.T) {
 func TestSweepTransitionDoneHopsWhenJiraOffersNoDirectMove(t *testing.T) {
 	var moves []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/worklog") {
+			moves = append(moves, "worklog")
+		}
+		if serveLoggedWork(w, r) {
+			return
+		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/transitions"):
 			body, _ := io.ReadAll(r.Body)
 			moves = append(moves, string(body))
 			w.WriteHeader(http.StatusNoContent)
-		case strings.HasPrefix(r.URL.Path, "/rest/api/3/issue/PROJ-2"):
-			fmt.Fprint(w, `{"fields":{"summary":"synthetic","status":{"name":"Ready for Release","statusCategory":{"key":"indeterminate"}},"issuetype":{"name":"Sub-task","subtask":true},"parent":{"key":"PROJ-1"},"labels":[]},"transitions":[{"id":"3","name":"Done","to":{"name":"Done"}}]}`)
+		case strings.HasPrefix(r.URL.Path, "/rest/api/3/issue/PROJ-123"):
+			fmt.Fprint(w, `{"fields":{"created":"2026-10-01T09:00:00.000+0000","summary":"synthetic","status":{"name":"Ready for Release","statusCategory":{"key":"indeterminate"}},"issuetype":{"name":"Sub-task","subtask":true},"parent":{"key":"PROJ-124"},"labels":[]},"transitions":[{"id":"3","name":"Done","to":{"name":"Done"}}]}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -310,17 +322,18 @@ func TestSweepTransitionDoneHopsWhenJiraOffersNoDirectMove(t *testing.T) {
 		{From: []string{"Testing"}, To: "Done"},
 	}, Sweep: &config.Sweep{Done: "Done"}}
 	run := &sweepRun{
-		app:    &App{Stdout: &strings.Builder{}, Stderr: &strings.Builder{}},
-		r:      &deployRun{name: "prod", target: &config.DeployTarget{ReleaseNotes: notes}},
+		app: &App{Stdout: &strings.Builder{}, Stderr: &strings.Builder{}},
+		r: &deployRun{name: "prod", target: &config.DeployTarget{ReleaseNotes: notes},
+			cfg: &config.Config{ReleaseNotes: &config.ReleaseNotes{Jira: &config.JiraNotes{RequireTime: true}}}},
 		client: jira.New(jira.Credentials{BaseURL: srv.URL}), conf: notes.Sweep, review: []string{"Testing"},
 	}
-	issue := jira.Issue{Key: "PROJ-2", Type: "Sub-task", Status: "Testing", Parent: "PROJ-1",
+	issue := jira.Issue{Created: loggedIssueCreated, Key: "PROJ-123", Type: "Sub-task", Status: "Testing", Parent: "PROJ-124",
 		Transitions: []jira.Transition{{ID: "2", To: "Ready for Release"}}}
 	if err := run.transitionDone(t.Context(), issue); err != nil {
 		t.Fatal(err)
 	}
-	if len(moves) != 2 || !strings.Contains(moves[0], `"2"`) || !strings.Contains(moves[1], `"3"`) {
-		t.Fatalf("transition requests = %q, want Ready for Release, then Done", moves)
+	if len(moves) != 3 || moves[0] != "worklog" || !strings.Contains(moves[1], `"2"`) || !strings.Contains(moves[2], `"3"`) {
+		t.Fatalf("transition requests = %q, want one worklog read, Ready for Release, then Done", moves)
 	}
 }
 
@@ -446,6 +459,9 @@ func TestQuietReleaseNotesSkipCommentsButStillMoveItems(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			comments, transitions := map[string]int{}, 0
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveLoggedWork(w, r) {
+					return
+				}
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/comment"):
 					key := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rest/api/3/issue/"), "/comment")
@@ -460,7 +476,7 @@ func TestQuietReleaseNotesSkipCommentsButStillMoveItems(t *testing.T) {
 					if key == "PROJ-2" {
 						label = []string{"internal"}
 					}
-					fmt.Fprintf(w, `{"fields":{"summary":"synthetic","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"token-owner","displayName":"Synthetic"},"issuetype":{"name":"Task","subtask":%t},"parent":{"key":"PROJ-10"},"labels":%s},"transitions":[{"id":"1","to":{"name":"Done"}}]}`, subtask, mustJSONLabels(label))
+					fmt.Fprintf(w, `{"fields":{"created":"2026-10-01T09:00:00.000+0000","summary":"synthetic","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"token-owner","displayName":"Synthetic"},"issuetype":{"name":"Task","subtask":%t},"parent":{"key":"PROJ-10"},"labels":%s},"transitions":[{"id":"1","to":{"name":"Done"}}]}`, subtask, mustJSONLabels(label))
 				default:
 					http.NotFound(w, r)
 				}
