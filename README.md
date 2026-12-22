@@ -1527,7 +1527,7 @@ the full gate is `graft gate`, and also runs as part of `graft install` and
    `Worker` ones (see [Worker trailers](#worker-trailers)). Projects with
    `ticket` refuse Jira Smart Commit commands in commit messages; change ticket
    transitions and comments in the ticket itself.
-8. Push to each remote in turn, with `--force-with-lease` on a branch in
+8. Push to all remotes at once, with `--force-with-lease` on a branch in
    `push.force_with_lease`. A push still running after 60 seconds prints `graft: push to <remote> is
    taking longer than 60s; still waiting` and continues to wait for completion. A failing remote does not stop the others; the
    summary names every failure with the command to retry, and the exit status

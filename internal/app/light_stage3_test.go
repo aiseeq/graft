@@ -42,9 +42,9 @@ func TestLightPushWaitsAfterWarning(t *testing.T) {
 	pushSlowAfter = 25 * time.Millisecond
 	t.Cleanup(func() { pushSlowAfter = old })
 	var stderr safeAppBuffer
-	a := &App{Stderr: &stderr}
+	a := &App{Stdout: io.Discard, Stderr: &stderr}
 	done := make(chan error, 1)
-	go func() { done <- a.gitPushWaiting(&gitx.Repo{Root: root}, "origin", "push") }()
+	go func() { done <- a.push(&gitx.Repo{Root: root}, []string{"origin"}, []string{"HEAD"}, false, false) }()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(started); err == nil {
