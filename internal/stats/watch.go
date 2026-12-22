@@ -22,6 +22,14 @@ var ErrNoTree = errors.New("the memory of a process tree is read only on Linux")
 // make up a peak are.
 const watchInterval = 200 * time.Millisecond
 
+// After briskPeriod a step is sampled every steadyInterval: nearly all the
+// time steps take is in the long ones, and what such a step holds, it holds
+// for seconds.
+const (
+	briskPeriod    = 10 * time.Second
+	steadyInterval = time.Second
+)
+
 // loadInterval: the kernel renews the load average every 5s.
 const loadInterval = time.Second
 
@@ -269,7 +277,7 @@ func (r *writeRate) add(at time.Time, now map[int]treeProc) {
 	r.points = append(r.points, writePoint{at, r.total})
 	from := -1
 	for i, p := range r.points {
-		if at.Sub(p.at) >= peakWindow {
+		if at.Sub(p.at) >= peakWindow-watchInterval/2 { // a ticker drifts
 			from = i
 		}
 	}
@@ -342,6 +350,7 @@ type sampler struct {
 func (p sampler) run(pid int, stop <-chan struct{}) (s Sample) {
 	t := time.NewTicker(p.treeEvery)
 	defer t.Stop()
+	start, tick := time.Now(), p.treeEvery
 	var writes writeRate
 	defer func() { s.PeakWrite, s.PeakKnown = writes.peak, writes.known }()
 	var loadAt time.Time
@@ -357,8 +366,8 @@ func (p sampler) run(pid int, stop <-chan struct{}) (s Sample) {
 				writes.add(time.Now(), now.procs)
 			}
 		}
-		// Half a tick early: a ticker's drift must not skip a turn.
-		if s.LoadErr == nil && p.loadEvery > 0 && (first || time.Since(loadAt) >= p.loadEvery-p.treeEvery/2) {
+		// A little early: a ticker's drift must not skip a turn.
+		if s.LoadErr == nil && p.loadEvery > 0 && (first || time.Since(loadAt) >= p.loadEvery-watchInterval/2) {
 			loadAt = time.Now()
 			load, err := p.load()
 			if first {
@@ -376,6 +385,10 @@ func (p sampler) run(pid int, stop <-chan struct{}) (s Sample) {
 		}
 		if s.TreeErr != nil && (s.LoadErr != nil || p.loadEvery == 0) {
 			return s
+		}
+		if tick < steadyInterval && time.Since(start) >= briskPeriod {
+			tick = steadyInterval
+			t.Reset(tick)
 		}
 		select {
 		case <-stop:

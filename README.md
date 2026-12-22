@@ -2663,14 +2663,16 @@ graft's version, pid and command line. A
 - `tree_mem_mb` is the peak of the memory the whole process tree held at
   once: the step's process and every descendant, summed, so four test
   binaries of 1 GB running side by side show 4 GB. graft reads it from
-  `/proc` every 200 ms while the step runs: per process `RssAnon` plus
+  `/proc` every 200 ms for the step's first 10 seconds and every second
+  after them: per process `RssAnon` plus
   `RssShmem` of `/proc/<pid>/status`, the memory that is not backed by
   files. Binaries, libraries and page cache are left out: processes share
   them and the kernel takes them back under pressure. A process that lives
   less than the interval may be missed; shared memory two processes map is
   counted in each. Processes that leave the tree (daemons, containers
   started through a docker daemon) are not counted. A task line has its
-  largest step's. Linux only; elsewhere the field is left out.
+  largest step's. For a step on another host it is the memory of its client
+  here, read every 5 seconds. Linux only; elsewhere the field is left out.
 - `cgroup_peak_mb` is `memory.peak` for the heavy cgroup scope this graft
   created, in MiB, read as the heavy work ends. It includes memory charged to
   the cgroup such as page cache and tmpfs. It is absent for an inherited
@@ -2681,8 +2683,8 @@ graft's version, pid and command line. A
   the page, before the kernel writes it out; reads from the page cache and
   writes to tmpfs count nothing. Linux only.
 - `peak_write_mbs` is the most the process tree wrote in a second, MB/s:
-  graft sums `write_bytes` of `/proc/<pid>/io` over the tree every 200 ms,
-  read with `tree_mem_mb`, and takes the fastest growth over a stretch of a
+  graft sums `write_bytes` of `/proc/<pid>/io` over the tree, read
+  with `tree_mem_mb`, and takes the fastest growth over a stretch of a
   second or more. A parent's `write_bytes` takes in those of the children
   it reaps; what a child gone from the tree was counted for comes off the
   growth of its nearest ancestor still there over the next two readings
@@ -2690,11 +2692,11 @@ graft's version, pid and command line. A
   What graft may not read (a process under `sudo`, while it is so) is left
   out, and so is that ancestor's growth over the two readings after such a
   process is gone; a step whose tree graft cannot read at all, and a step
-  shorter than a second, have no peak. Writes in the last 200 ms of a step
-  are not read. A task line has its largest step's. Linux only.
+  shorter than a second, have no peak. Writes after the last reading of a
+  step are not counted. A task line has its largest step's. Linux only.
 - `load_start` and `load_max` are the machine's 1-minute load average when
-  the step or task started and the highest seen while it ran, read with
-  `tree_mem_mb`. For a record with `host`, they are sampled on that host
+  the step or task started and the highest seen while it ran, read every
+  second. For a record with `host`, they are sampled on that host
   through `remote_heavy.load`; without that key the fields are absent. A task
   line with `host` aggregates its host steps' samples, so waits before its
   steps are not included. A task without `host` starts when it is called, so
