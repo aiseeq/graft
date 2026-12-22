@@ -1066,9 +1066,9 @@ joined the host's queue leaves that ticket ordinary.
 
 `worker pc` sets `GRAFT_QUEUE_FIRST` for the host's outer `graft exec --heavy`.
 The ticket goes ahead of ordinary tickets. The host still checks CPU load,
-the admission interval, IO, memory and quiet mode as usual. A deploy's
-`GRAFT_LOAD_PRIORITY` takes precedence. The command's children do not
-inherit `GRAFT_QUEUE_FIRST`.
+the admission interval, IO, memory and quiet mode as usual. Where a graft
+has both, `GRAFT_LOAD_PRIORITY` takes precedence over `GRAFT_QUEUE_FIRST`.
+The command's children do not inherit `GRAFT_QUEUE_FIRST`.
 
 A worker job identity goes to the host only as `GRAFT_WORKER_JOB`, and only
 when nonempty. It is staged with the placement key so the host graft can read
