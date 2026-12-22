@@ -130,32 +130,11 @@ func gatePassKeyForRoot(ctx context.Context, repo *gitx.Repo, cfg *config.Config
 	if err != nil {
 		return "", nil, err
 	}
-	return joinGateParts(parts), parts, nil
-}
-
-func joinGateParts(parts map[string]string) string {
 	h := sha256.New()
 	for _, name := range []string{"tree", "base", "config", "env", "tools", "inputs"} {
 		fmt.Fprintf(h, "%d:%s\n%d:%s\n", len(name), name, len(parts[name]), parts[name])
 	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-// headBaseKey is the key of the same gate with HEAD as its base. Nothing has
-// changed since HEAD, so a gate that passed with any other base covers it: an
-// install right after a release, whose tag has moved the base to HEAD, takes
-// the release's pass.
-func headBaseKey(ctx context.Context, r *tasks.Runner, parts map[string]string, head string) (string, map[string]string, error) {
-	parts = maps.Clone(parts)
-	parts["base"] = hashGatePart(head)
-	previous := r.GateBase
-	r.GateBase = head
-	defer func() { r.GateBase = previous }()
-	var err error
-	if parts["inputs"], err = gateInputsDigest(ctx, r); err != nil {
-		return "", nil, fmt.Errorf("the gate inputs with HEAD as the base: %w", err)
-	}
-	return joinGateParts(parts), parts, nil
+	return hex.EncodeToString(h.Sum(nil)), parts, nil
 }
 
 func hashGatePart(fields ...string) string {
@@ -414,8 +393,6 @@ func storeGatePass(dir, key string, p gatePassEntry) error {
 
 type gatePassState struct {
 	key, dir, head, tree string
-	headKey              string            // key with HEAD as the base
-	headParts            map[string]string // parts of headKey
 	config               []byte
 }
 
@@ -507,12 +484,7 @@ func prepareGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r
 	if err != nil {
 		return gatePassState{}, fmt.Errorf("reading HEAD: %w", err)
 	}
-	key, parts, err := gatePassKeyForRoot(ctx, repo, cfg, r, base, configBytes, root)
-	if err != nil {
-		return gatePassState{}, fmt.Errorf("calculating gate pass key: %w", err)
-	}
-	head = strings.TrimSpace(head)
-	headKey, headParts, err := headBaseKey(ctx, r, parts, head)
+	key, _, err := gatePassKeyForRoot(ctx, repo, cfg, r, base, configBytes, root)
 	if err != nil {
 		return gatePassState{}, fmt.Errorf("calculating gate pass key: %w", err)
 	}
@@ -524,7 +496,7 @@ func prepareGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r
 	if err != nil {
 		return gatePassState{}, fmt.Errorf("reading HEAD tree: %w", err)
 	}
-	return gatePassState{key: key, headKey: headKey, headParts: headParts, dir: dir, head: head, tree: strings.TrimSpace(tree), config: configBytes}, nil
+	return gatePassState{key: key, dir: dir, head: strings.TrimSpace(head), tree: strings.TrimSpace(tree), config: configBytes}, nil
 }
 
 func validateGatePassState(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState) error {
@@ -565,11 +537,9 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 			return nil
 		}
 	}
-	for _, key := range []string{state.key, state.headKey} {
-		if err := removeGatePass(state.dir, key); err != nil {
-			a.passNotUsed(err)
-			return run()
-		}
+	if err := removeGatePass(state.dir, state.key); err != nil {
+		a.passNotUsed(err)
+		return run()
 	}
 	if err := run(); err != nil {
 		return err
@@ -630,13 +600,6 @@ func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	}
 	p := gatePassEntry{Schema: 1, Kind: "full-gate", Head: state.head, Tree: state.tree, Base: base, Parts: parts, Time: time.Now()}
 	if err := storeGatePass(state.dir, state.key, p); err != nil {
-		a.passNotKept(err)
-	}
-	if base == state.head {
-		return
-	}
-	p.Base, p.Parts = state.head, state.headParts
-	if err := storeGatePass(state.dir, state.headKey, p); err != nil {
 		a.passNotKept(err)
 	}
 }
