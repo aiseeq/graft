@@ -393,7 +393,7 @@ priority tickets and observe the same quiet, disk and memory limits as
 time. `graft stats` reports their count, priority count and time without waits.
 
 akit's rush mode (`busy --rush`, see akit) puts one project first until its
-ticket closes; graft reads it with no flag or key. A heavy run in a tree of
+ticket closes. Graft reads it automatically. A local heavy run in a tree of
 that project (a linked work tree too, and a clean clone standing in for one)
 queues as a deploy's does and passes CPU load limits. The admission interval still applies. Quiet mode
 (which wins over rush), disk freeze, IO pressure, dirty/writeback limits,
@@ -402,14 +402,13 @@ admission by rush records `rush: "pass"`, `rush_project` and `rush_ticket`.
 
 Rush affects only its own project. Heavy work from other projects does not
 wait for rush to end on any host: it is placed and admitted as without rush,
-under the load limits and the queue. In the queue of this machine it stands
-behind the rush project's tickets.
+under the load limits and the queue. Ordinary tickets stand behind the rush
+project's tickets here and on hosts configured with `{first}` (see below).
 
-Quiet mode during rush holds every new heavy run, of any project, at its
-entry. This applies to commit and amend, file-mode
+Quiet mode during rush holds new heavy runs of the rush project at entry.
+This applies to commit and amend, file-mode
 `release --patch|--minor|--major`, merge, deploy, a heavy gate, tasks with
-heavy work in their graph, and `exec --heavy` (including outside a Git
-repository). A heavy service build is part of the task graph, including for
+heavy work in their graph, and `exec --heavy`. A heavy service build is part of the task graph, including for
 `start` and `restart`. These commands check before taking locks or starting
 the work. Deploy handover and sweep with `--apply` also check before the moves
 lock when `release_notes.glint` is configured, since glint can need a heavy
@@ -418,9 +417,11 @@ history can proceed. A CLI gate that becomes heavy when its plan is read again
 checks at that point. A task's own cache hit skips its entry check. Entry
 checks for a task graph or a service build before taking its outer lock use
 the configured graph, regardless of cached dependencies or build results.
-A held command keeps waiting while quiet lasts, even if rush ends meanwhile,
-and goes on when quiet is off. Without rush, quiet mode applies in the load
-queue as usual. Turning rush or quiet on or off sends no signals.
+A held command waits until quiet ends even if rush ends or its ticket closes.
+If rush moves to another project, the command leaves the entry hold and
+proceeds to ordinary placement. Other projects and commands outside Git
+check quiet mode in the load queue as usual. Turning rush or quiet on or
+off sends no signals.
 
 A held process polls about every five seconds and reports its wait once a
 minute. Its `~/.cache/graft/rush-held.<pid>` contains the PID and the rush's
@@ -1053,6 +1054,21 @@ graft sets there, such as `WORKER_PC_TREES`); `{env}` must come before a `--`.
 (the caller's variables, TMPDIR too, stay here: --env NAME passes one, --local
 runs here, for what only this machine has)`; a test that depends on the file
 system of `TMPDIR` is such a case.
+
+To give the rush project priority in the host's queue, add
+`--queue-first={first}` to `worker pc --tree` in `remote_heavy.run` and
+`run_git` (if configured). As with `{env}`, use `{first}` before `--` in
+both commands or omit it from both. Just before each dispatch, graft
+replaces `{first}` with `rush TICKET` in the same argument if the project
+qualifies for rush. Otherwise it drops the entire argument. Turning on
+rush after a step has joined the host's queue leaves that ticket ordinary.
+
+`worker pc` sets `GRAFT_QUEUE_FIRST` for the host's outer `graft exec --heavy`.
+The ticket goes ahead of ordinary tickets. The host still checks CPU load,
+the admission interval, IO, memory and quiet mode as usual. A deploy's
+`GRAFT_LOAD_PRIORITY` takes precedence. The command's children do not
+inherit `GRAFT_QUEUE_FIRST`.
+
 A worker job identity goes to the host only as `GRAFT_WORKER_JOB`, and only
 when nonempty. It is staged with the placement key so the host graft can read
 it before starting the command, then passes it to nested grafts; the user's

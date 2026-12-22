@@ -1539,6 +1539,7 @@ func TestPriorityZeroBudgetDoesNotStartOverLA1(t *testing.T) {
 // GRAFT_LOAD_THEN=fail for older grafts and takes it silently, warns of any
 // other value, and none changes what the task does.
 func TestPriorityFromEnv(t *testing.T) {
+	t.Setenv(EnvQueueFirst, "rush PROJ-123")
 	want := Priority{For: "graft deploy prod", Budget: "/tmp/budget"}
 	if then := want.Env()[EnvThen]; then != ThenFail {
 		t.Errorf("the priority's %s = %q; want %q for older grafts", EnvThen, then, ThenFail)
@@ -1582,8 +1583,36 @@ func TestPriorityFromEnv(t *testing.T) {
 		t.Error("a priority without a budget accepted")
 	}
 	t.Setenv(EnvPriority, "")
+	t.Setenv(EnvQueueFirst, "")
 	if p, ok, err := PriorityFromEnv(); ok || err != nil {
 		t.Errorf("no priority: %+v, %v", p, err)
+	}
+}
+
+func TestQueueFirstPassesOrdinaryTicketButWaitsForLoad(t *testing.T) {
+	fakeMachine(t)
+	setLoadavg(t, 30)
+	t.Setenv(EnvPriority, "")
+	t.Setenv("GRAFT_QUEUE_FIRST", "rush PROJ-123")
+	p, ok, err := PriorityFromEnv()
+	if err != nil || !ok || p != (Priority{For: "rush PROJ-123", Unlimited: true}) {
+		t.Fatalf("queue priority = %+v, %t, %v", p, ok, err)
+	}
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	waiting := &signalWriter{text: "load average 1m 30.00", seen: make(chan struct{})}
+	ordinary := startWait(ctx, "ordinary", nil, path, "", "", waiting)
+	awaitSignal(t, waiting.seen, "ordinary task to wait for LA1")
+	ahead := &signalWriter{text: "load average 1m 30.00", seen: make(chan struct{})}
+	priority := startWait(ctx, "priority", &p, path, "", "", ahead)
+	awaitSignal(t, ahead.seen, "priority task to wait for LA1")
+	setLoadavg(t, 0)
+	first, second := admissionOrder(t, ordinary, priority)
+	releaseOutcome(t, first)
+	releaseOutcome(t, second)
+	if first.name != "priority" || first.adm.Waits[WhyLoad] <= 0 {
+		t.Fatalf("first admission = %s, waits %v", first.name, first.adm.Waits)
 	}
 }
 

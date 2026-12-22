@@ -111,3 +111,21 @@ func TestRemoteHeavyControlRequiresStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteFirstPlaceholder(t *testing.T) {
+	const run = "[pc, '--queue-first={first}', --]"
+	const late = "[pc, --, '--queue-first={first}']"
+	for _, tc := range []struct{ run, runGit, want string }{
+		{run, run, ""},
+		{run, "[pc]", "must both name {first}"},
+		{"[pc]", run, "must both name {first}"},
+		{late, run, "remote_heavy.run: {first} after --"},
+		{run, late, "remote_heavy.run_git: {first} after --"},
+	} {
+		data := "remote_heavy: {host: pc, up: [a], run: " + tc.run + ", run_git: " + tc.runGit + "}\n"
+		_, err := Parse([]byte(minimal + data))
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Parse(%q) error = %v, want %q", data, err, tc.want)
+		}
+	}
+}

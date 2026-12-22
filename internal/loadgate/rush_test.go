@@ -691,10 +691,36 @@ func TestRushOwnProjectEligibleOnReadError(t *testing.T) {
 	}
 }
 
+func TestRushQuietReadErrorAcrossProjects(t *testing.T) {
+	fakeMachine(t)
+	rush := fakeRush(t)
+	setQuiet(t, time.Now().Add(time.Hour))
+	own := rushWatch{dir: rush.dir, log: io.Discard}
+	other := rushWatch{dir: newProject(t, "projectB"), log: io.Discard}
+	rush.on()
+	own.fresh()
+	rush.broken()
+	if got := other.fresh(); got.decision != pressure.RushOtherProject {
+		t.Fatalf("projectB inherited projectA's quiet hold: %v", got.decision)
+	}
+	rush.on()
+	other.fresh()
+	rush.broken()
+	if got := own.fresh(); got.decision != pressure.RushQuiet {
+		t.Fatalf("projectA lost its quiet hold: %v", got.decision)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "akit", "quiet-until"), []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := own.fresh(); got.decision != pressure.RushOtherProject {
+		t.Fatalf("both reads failed: decision %v, want ordinary admission", got.decision)
+	}
+}
+
 func TestRushAdmissionStartsRun(t *testing.T) {
 	fakeMachine(t)
 	rush := fakeRush(t)
-	dir := newProject(t, "projectB")
+	dir := rush.dir
 	var run RushRun
 	path := filepath.Join(t.TempDir(), "load.lock")
 	out := receiveOutcome(t, startIn(t.Context(), dir, "build", path, "", "", io.Discard, InRush(dir, &run)), 5*time.Second, "admission")

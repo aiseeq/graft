@@ -650,3 +650,37 @@ func TestRemoteCmdKeepsOwnNamesAndCase(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteQueueFirstPlaceholder(t *testing.T) {
+	for _, project := range []string{"projectA", "projectB"} {
+		t.Run(project, func(t *testing.T) {
+			r, enableRush := newRushTaskRunner(t, project)
+			r.remoteHeavy = &config.RemoteHeavy{
+				Run:    []string{"worker", "pc", "--queue-first={first}", "--"},
+				RunGit: []string{"worker", "pc", "--git", "--queue-first={first}", "--"},
+			}
+			check := func(first bool) {
+				t.Helper()
+				for _, step := range []string{"true", "git"} {
+					cmd := r.remoteCmd(t.Context(), exec.Command(step), nil, nil, "")
+					want := []string{"worker", "pc"}
+					if step == "git" {
+						want = append(want, "--git")
+					}
+					if first {
+						want = append(want, "--queue-first=rush proj-123")
+					}
+					want = append(want, "--")
+					if !slices.Equal(cmd.Args[:min(len(cmd.Args), len(want))], want) {
+						t.Fatalf("%s: want prefix %q, got %q", step, want, cmd.Args)
+					}
+				}
+			}
+			check(false)
+			enableRush()
+			check(project == "projectA")
+			enableQuiet(t)
+			check(false)
+		})
+	}
+}

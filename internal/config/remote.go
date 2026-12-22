@@ -65,6 +65,10 @@ const ControlPlaceholder = "{control}"
 // environment, not its command line.
 const EnvPlaceholder = "{env}"
 
+// FirstPlaceholder expands to the reason for queue priority on the host.
+// Without a rush for this project the whole word disappears.
+const FirstPlaceholder = "{first}"
+
 // DefaultBrokenExit is the status of a step remote_heavy's run could not
 // carry, when broken_exit names none: the one graft exec gives its own
 // failures.
@@ -116,8 +120,12 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 
 func validateRemoteHeavyCommands(r *RemoteHeavy) error {
 	for name, command := range map[string][]string{"run": r.Run, "run_git": r.RunGit} {
-		if i := slices.Index(command, "--"); i >= 0 && CommandNamesEnv(command[i:]) {
-			return fmt.Errorf("remote_heavy.%s: {env} after -- would be a word of the step, not of %s", name, command[0])
+		if i := slices.Index(command, "--"); i >= 0 {
+			for _, placeholder := range []string{EnvPlaceholder, FirstPlaceholder} {
+				if commandNames(command[i:], placeholder) {
+					return fmt.Errorf("remote_heavy.%s: %s after -- would be a word of the step, not of %s", name, placeholder, command[0])
+				}
+			}
 		}
 	}
 	if CommandNamesControl(r.Run) && !CommandNamesStatus(r.Run) {
@@ -129,54 +137,39 @@ func validateRemoteHeavyCommands(r *RemoteHeavy) error {
 	if r.RunGit == nil {
 		return nil
 	}
-	switch {
-	case commandNamesRoot(r.Run) != commandNamesRoot(r.RunGit):
-		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {root} or both omit it")
-	case CommandNamesStatus(r.Run) != CommandNamesStatus(r.RunGit):
-		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {status} or both omit it")
-	case CommandNamesControl(r.Run) != CommandNamesControl(r.RunGit):
-		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {control} or both omit it")
-	case CommandNamesEnv(r.Run) != CommandNamesEnv(r.RunGit):
-		return errors.New("remote_heavy.run and remote_heavy.run_git must both name {env} or both omit it")
-	case r.Git:
-		return errors.New("remote_heavy.run_git cannot be used with remote_heavy.git: true")
-	default:
-		return nil
-	}
-}
-
-func commandNamesRoot(command []string) bool {
-	for _, arg := range command {
-		if strings.Contains(arg, RootPlaceholder) {
-			return true
+	for _, placeholder := range []string{RootPlaceholder, StatusPlaceholder, ControlPlaceholder, EnvPlaceholder, FirstPlaceholder} {
+		if commandNames(r.Run, placeholder) != commandNames(r.RunGit, placeholder) {
+			return fmt.Errorf("remote_heavy.run and remote_heavy.run_git must both name %s or both omit it", placeholder)
 		}
 	}
-	return false
+	if r.Git {
+		return errors.New("remote_heavy.run_git cannot be used with remote_heavy.git: true")
+	}
+	return nil
+}
+
+func commandNames(command []string, placeholder string) bool {
+	return slices.ContainsFunc(command, func(arg string) bool { return strings.Contains(arg, placeholder) })
 }
 
 // CommandNamesStatus says whether a remote_heavy command names {status}.
 func CommandNamesStatus(command []string) bool {
-	for _, arg := range command {
-		if strings.Contains(arg, StatusPlaceholder) {
-			return true
-		}
-	}
-	return false
+	return commandNames(command, StatusPlaceholder)
 }
 
 // CommandNamesEnv says whether a remote_heavy command names {env}.
 func CommandNamesEnv(command []string) bool {
-	return slices.ContainsFunc(command, func(arg string) bool { return strings.Contains(arg, EnvPlaceholder) })
+	return commandNames(command, EnvPlaceholder)
+}
+
+// CommandNamesFirst says whether a remote_heavy command names {first}.
+func CommandNamesFirst(command []string) bool {
+	return commandNames(command, FirstPlaceholder)
 }
 
 // CommandNamesControl says whether a remote_heavy command names {control}.
 func CommandNamesControl(command []string) bool {
-	for _, arg := range command {
-		if strings.Contains(arg, ControlPlaceholder) {
-			return true
-		}
-	}
-	return false
+	return commandNames(command, ControlPlaceholder)
 }
 
 func (c *Config) validateRemoteHeavy() error {

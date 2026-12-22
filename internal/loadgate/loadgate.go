@@ -113,8 +113,11 @@ func (w Waits) Total() time.Duration {
 	return total
 }
 
-// The environment of a priority: graft deploy sets it for itself and every
-// graft its script starts.
+// EnvQueueFirst gives the host's outer graft exec a place ahead of ordinary
+// tickets for this command only.
+const EnvQueueFirst = "GRAFT_QUEUE_FIRST"
+
+// The environment of a deploy's priority is shared with its descendants.
 const (
 	// EnvPriority names what the heavy tasks run for.
 	EnvPriority = "GRAFT_LOAD_PRIORITY"
@@ -140,8 +143,8 @@ type Priority struct {
 	// Tests can refuse a budget lock or write while a task retains its debt.
 	takeBudgetLock  *func(context.Context, *flock.Flock) error
 	writeBudgetFile *func(string, []byte) error
-	// Unlimited is for one --past-load or failed-test admission. It gets
-	// queue ordering without spending a deploy's shared wait budget.
+	// Unlimited gives one admission queue priority without a shared wait
+	// budget. Permission to pass CPU limits is separate.
 	Unlimited bool
 }
 
@@ -155,11 +158,14 @@ func (p Priority) Env() map[string]string {
 // graft does not set itself.
 var thenWarning sync.Once
 
-// PriorityFromEnv reads the priority of this process; ok is false without
-// one. A priority without its budget path is an error.
+// PriorityFromEnv prefers a deploy's priority and required budget over a
+// request for queue ordering alone.
 func PriorityFromEnv() (p Priority, ok bool, err error) {
 	name := os.Getenv(EnvPriority)
 	if name == "" {
+		if reason := os.Getenv(EnvQueueFirst); reason != "" {
+			return Priority{For: reason, Unlimited: true}, true, nil
+		}
 		return Priority{}, false, nil
 	}
 	budget := os.Getenv(EnvBudget)

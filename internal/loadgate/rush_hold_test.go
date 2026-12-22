@@ -77,7 +77,7 @@ func TestRushHoldLineOncePerMinute(t *testing.T) {
 	r := fakeRush(t)
 	r.on()
 	setQuiet(t, time.Now().Add(time.Hour))
-	dir := newProject(t, "projectB")
+	dir := r.dir
 	log := &testWriter{}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -108,7 +108,7 @@ func TestRushRetainsQuietDecisionDuringReadError(t *testing.T) {
 	r := fakeRush(t)
 	r.on()
 	setQuiet(t, time.Now().Add(time.Hour))
-	dir := newProject(t, "projectB")
+	dir := r.dir
 	brokenRead := make(chan struct{})
 	realRead := readRush
 	var once sync.Once
@@ -149,7 +149,7 @@ func TestRushRetainsQuietDecisionDuringReadError(t *testing.T) {
 	}
 }
 
-// TestRushQuietThenClosedTicket: quiet during rush holds projectB's entry,
+// TestRushQuietThenClosedTicket: quiet during rush holds projectA's entry,
 // still holds it once the rush ticket closes, and releases it when quiet
 // ends; rush never holds it.
 func TestRushQuietThenClosedTicket(t *testing.T) {
@@ -157,7 +157,7 @@ func TestRushQuietThenClosedTicket(t *testing.T) {
 	r := fakeRush(t)
 	r.on()
 	setQuiet(t, time.Now().Add(time.Hour))
-	dir := newProject(t, "projectB")
+	dir := r.dir
 	log := &testWriter{}
 	done := make(chan error, 1)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -186,7 +186,43 @@ func TestRushQuietThenClosedTicket(t *testing.T) {
 		t.Fatal("quiet-off did not end the hold")
 	}
 	if strings.Contains(log.String(), "rush") {
-		t.Fatalf("projectB was told to wait for rush:\n%s", log)
+		t.Fatalf("projectA was told to wait for rush:\n%s", log)
+	}
+}
+
+func TestRushQuietForeignEntry(t *testing.T) {
+	fakeMachine(t)
+	r := fakeRush(t)
+	r.on()
+	setQuiet(t, time.Now().Add(time.Hour))
+	for _, dir := range []string{newProject(t, "projectB"), t.TempDir()} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		var run RushRun
+		spans, err := run.Wait(ctx, dir, "exec", io.Discard, nil)
+		cancel()
+		if err != nil || len(spans) != 0 || !run.started.Load() {
+			t.Fatalf("foreign entry in %s: waits %v, error %v, started %t", dir, spans, err, run.started.Load())
+		}
+	}
+}
+
+func TestRushQuietMovesToOtherProject(t *testing.T) {
+	fakeMachine(t)
+	r := fakeRush(t)
+	other := &rushProject{t: t, dir: newProject(t, "projectB")}
+	other.ticket("в работе")
+	r.on()
+	setQuiet(t, time.Now().Add(time.Hour))
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var run RushRun
+	// Move rush after the entry check, before the first poll of the hold.
+	spans, err := run.Wait(ctx, r.dir, "exec", io.Discard, func() (bool, error) {
+		other.on()
+		return false, nil
+	})
+	if err != nil || len(spans) != 1 || spans[0].Why != WhyQuiet || !run.started.Load() {
+		t.Fatalf("after rush moved: waits %v, error %v, started %t", spans, err, run.started.Load())
 	}
 }
 
@@ -217,7 +253,7 @@ func awaitRushLog(t *testing.T, log *testWriter, want string) {
 func TestRushEntryStartsRun(t *testing.T) {
 	fakeMachine(t)
 	r := fakeRush(t)
-	dir := newProject(t, "projectB")
+	dir := r.dir
 	var run RushRun
 	if _, err := run.Wait(t.Context(), dir, "first entry", io.Discard, nil); err != nil {
 		t.Fatal(err)
@@ -238,7 +274,7 @@ func TestRushOffStillWaitsForQuiet(t *testing.T) {
 	r := fakeRush(t)
 	r.on()
 	setQuiet(t, time.Now().Add(time.Hour))
-	dir := newProject(t, "projectB")
+	dir := r.dir
 	log := &testWriter{}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -286,7 +322,7 @@ func TestRushHeldMarkerRecoversOnNextPoll(t *testing.T) {
 	r := fakeRush(t)
 	r.on()
 	setQuiet(t, time.Now().Add(time.Hour))
-	dir := newProject(t, "projectB")
+	dir := r.dir
 	cache := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft")
 	if err := os.MkdirAll(cache, 0o700); err != nil {
 		t.Fatal(err)

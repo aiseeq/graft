@@ -18,7 +18,7 @@ func TestRushLockStartsRunWithoutPublishingRoot(t *testing.T) {
 	rush := fakeRush(t)
 	rush.on()
 	setQuiet(t, time.Now().Add(time.Hour))
-	dir := newProject(t, "projectB")
+	dir := rush.dir
 	run := NewProcessRushRun(dir, false, true, io.Discard)
 	run.Start()
 	if spans, err := run.Wait(t.Context(), dir, "next step", io.Discard, nil); err != nil || len(spans) != 0 {
@@ -49,7 +49,7 @@ func TestRushHeldEntryPublishesRootForChildren(t *testing.T) {
 	rush := fakeRush(t)
 	rush.on()
 	setQuiet(t, time.Now().Add(time.Hour))
-	dir := newProject(t, "projectB")
+	dir := rush.dir
 	run := NewProcessRushRun(dir, false, false, io.Discard)
 	log := &signalWriter{text: "quiet mode, waiting", seen: make(chan struct{})}
 	done := make(chan error, 1)
