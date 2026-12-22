@@ -197,7 +197,7 @@ func (r *Runner) enterInstallSnapshot(ctx context.Context, name string) (leave f
 		return func(err error) error { return err }, nil
 	}
 	r.installSnapshots.mu.Lock()
-	leave, err = r.activateInstallSnapshot(ctx, repo, name, raised)
+	leave, err = r.activateInstallSnapshotLocked(ctx, repo, name, raised)
 	if err != nil {
 		r.installSnapshots.mu.Unlock()
 		return nil, err
@@ -263,10 +263,10 @@ func (r *Runner) newInstallSnapshot(ctx context.Context, repo *gitx.Repo, name, 
 	return &installSnapshot{root: root, path: filepath.Dir(root), head: head, main: repo, owner: owner, remove: remove, cfg: cfg, done: map[string]bool{}}, nil
 }
 
-// activateInstallSnapshot points the runner at the retained clone, which it
+// activateInstallSnapshotLocked points the runner at the retained clone, which it
 // makes first when there is none or the modules were raised. The caller holds
 // installSnapshots.mu, and leave releases it.
-func (r *Runner) activateInstallSnapshot(ctx context.Context, repo *gitx.Repo, name, raised string) (leave func(error) error, err error) {
+func (r *Runner) activateInstallSnapshotLocked(ctx context.Context, repo *gitx.Repo, name, raised string) (leave func(error) error, err error) {
 	snapshot := r.installSnapshots.snapshot
 	if snapshot != nil && raised != "" && raised != snapshot.head {
 		r.installSnapshots.snapshot = nil

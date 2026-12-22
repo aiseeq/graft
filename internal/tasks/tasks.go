@@ -7484,17 +7484,20 @@ func (r *Runner) checkLeftInstalls(ctx context.Context, name string, t *config.T
 		return err
 	}
 	var stale []string
+	var failed []error
 	r.visitTaskGraph(steps, t, name, false, func(_ string, task *config.Task, steps []config.Step) {
 		for _, s := range steps {
-			if s.Install == nil || err != nil {
+			if s.Install == nil {
 				continue
 			}
-			var left []string
-			left, err = r.leftInstalls(ctx, repo, s, task)
+			left, err := r.leftInstalls(ctx, repo, s, task)
+			if err != nil {
+				failed = append(failed, err)
+			}
 			stale = append(stale, left...)
 		}
 	})
-	if err != nil {
+	if err := errors.Join(failed...); err != nil {
 		return err
 	}
 	if len(stale) > 0 {

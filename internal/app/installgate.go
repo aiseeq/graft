@@ -22,7 +22,11 @@ func (a *App) installGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner,
 		// A later edit, a different base or an ignored source needs its own
 		// gate.
 		base, _ := gateBase(main, r.Config, "")
-		if a.raiseGateCovers(ctx, r, base, raised) {
+		covered, err := raiseGateCovers(ctx, r, base, raised)
+		if err != nil {
+			a.passNotUsed(err)
+		}
+		if covered {
 			a.writeRaiseGateHit(main, raised)
 			return nil
 		}
@@ -72,7 +76,11 @@ func (a *App) cloneGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner, r
 		a.passNotUsed(err)
 	}
 	if mainHead == head {
-		if a.raiseGateCovers(ctx, r, base, raised) {
+		covered, err := raiseGateCovers(ctx, r, base, raised)
+		if err != nil {
+			a.passNotUsed(err)
+		}
+		if covered {
 			a.writeRaiseGateHit(main, raised)
 			a.keepGatePass(ctx, r.Repo, r.Config, r, base, state)
 			return nil
@@ -109,16 +117,15 @@ func (a *App) cloneGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner, r
 
 // raiseGateCovers reports whether the module raise of this run gated the
 // commit, the base and the inputs r stands at.
-func (a *App) raiseGateCovers(ctx context.Context, r *tasks.Runner, base string, raised installRaiseGate) bool {
+func raiseGateCovers(ctx context.Context, r *tasks.Runner, base string, raised installRaiseGate) (bool, error) {
 	if raised.head == "" {
-		return false
+		return false, nil
 	}
 	key, err := installGateKey(ctx, r, base)
 	if err != nil {
-		fmt.Fprintf(a.Stderr, "graft: install: the module raise gate does not cover this checkout: %v\n", err)
-		return false
+		return false, fmt.Errorf("the module raise's gate: %w", err)
 	}
-	return key == raised
+	return key == raised, nil
 }
 
 func (a *App) writeRaiseGateHit(main *gitx.Repo, raised installRaiseGate) {
