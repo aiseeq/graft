@@ -127,7 +127,7 @@ func (r *Runner) takeStack(ctx context.Context, f *frame, h *stackHold) (func() 
 		defer cancel()
 	}
 	start := time.Now()
-	lk, err := lock.AcquireFIFOMode(ctx, h.path, h.mode, time.Minute, "graft "+f.task, r.Stderr)
+	lk, err := lock.AcquireFIFOUnreadMode(ctx, h.path, h.mode, time.Minute, "graft "+f.task, r.Stderr)
 	if err != nil {
 		r.Waited(WhyLock, time.Since(start))
 		return nil, fmt.Errorf("waiting for the stack lock (%s): %w", lock.Describe(h.path), err)

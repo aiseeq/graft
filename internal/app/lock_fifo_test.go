@@ -144,6 +144,76 @@ func TestWithLockFIFOStillWaitingNamesQueueAndHolder(t *testing.T) {
 	}
 }
 
+type blockedOutput struct {
+	started chan struct{}
+	read    chan struct{}
+	once    sync.Once
+}
+
+func (w *blockedOutput) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.started) })
+	<-w.read
+	return len(p), nil
+}
+
+func TestWithLockUnreadOutputDoesNotHoldQueue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "graft.lock")
+	h, err := lock.Acquire(context.Background(), path, time.Second, "holder", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := &blockedOutput{started: make(chan struct{}), read: make(chan struct{})}
+	cfg := &config.Config{Lock: config.Lock{Timeout: 10 * time.Millisecond}}
+	firstHasLock := make(chan struct{})
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- (&App{Stderr: output}).withLock(context.Background(), path, cfg, "first", func() error {
+			close(firstHasLock)
+			_, err := output.Write([]byte("under lock\n"))
+			return err
+		})
+	}()
+	select {
+	case <-output.started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("first did not write its queue message")
+	}
+	secondHasLock := make(chan struct{})
+	secondDone := make(chan error, 1)
+	go func() {
+		secondDone <- (&App{Stderr: io.Discard}).withLock(context.Background(), path, cfg, "second", func() error {
+			close(secondHasLock)
+			return nil
+		})
+	}()
+	waitForAppTickets(t, path, 2)
+	if err := h.Release(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-secondHasLock:
+	case <-time.After(30 * time.Second):
+		t.Fatal("second did not take the lock while first output was unread")
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-firstHasLock:
+		t.Fatal("first took the lock before its output was read")
+	default:
+	}
+	close(output.read)
+	select {
+	case <-firstHasLock:
+	case <-time.After(30 * time.Second):
+		t.Fatal("first did not return to its place and take the lock")
+	}
+	if err := <-firstDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWithLockNestedProcessLeavesNoTicket(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "graft.lock")
 	h, err := lock.Acquire(context.Background(), path, time.Second, "ancestor holder", io.Discard)

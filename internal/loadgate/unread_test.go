@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/unreadlog"
 )
 
 // unreadPipe is a full pipe: a write to it returns only once it is read.
@@ -125,22 +126,22 @@ func TestUnreadTaskCanBeStopped(t *testing.T) {
 // somebody reads them; those past the bound are counted, not kept.
 func TestApartLogKeepsWhatIsRead(t *testing.T) {
 	pipe := &unreadPipe{read: make(chan struct{})}
-	l := &apartLog{dst: pipe}
+	l := unreadlog.New(pipe)
 	line := strings.Repeat("x", 1023) + "\n"
-	for range 2 * maxUnread / len(line) {
+	for range 2 * unreadlog.MaxPending / len(line) {
 		if n, err := l.Write([]byte(line)); n != len(line) || err != nil {
 			t.Fatal(n, err)
 		}
 	}
-	if l.readWithin(t.Context(), 10*time.Millisecond) {
+	if l.ReadWithin(t.Context(), 10*time.Millisecond) {
 		t.Fatal("unread messages count as read")
 	}
 	close(pipe.read)
-	if !l.readWithin(t.Context(), 10*time.Second) {
+	if !l.ReadWithin(t.Context(), 10*time.Second) {
 		t.Fatal("the messages were not written")
 	}
 	got := pipe.String()
-	if len(got) < maxUnread-len(line) || len(got) > maxUnread+2*len(line) || !strings.Contains(got, "messages of this wait were dropped") {
+	if len(got) < unreadlog.MaxPending-len(line) || len(got) > unreadlog.MaxPending+2*len(line) || !strings.Contains(got, "messages of this wait were dropped") {
 		t.Errorf("%d bytes, ending with %q", len(got), got[max(0, len(got)-120):])
 	}
 }
@@ -195,12 +196,12 @@ func (w *failingOnce) Write(p []byte) (int, error) {
 // alone.
 func TestApartLogOutlivesAFailedWrite(t *testing.T) {
 	w := &failingOnce{}
-	l := &apartLog{dst: w}
+	l := unreadlog.New(w)
 	for _, line := range []string{"first\n", "second\n"} {
 		if _, err := l.Write([]byte(line)); err != nil {
 			t.Fatal(err)
 		}
-		if !l.readWithin(t.Context(), 10*time.Second) {
+		if !l.ReadWithin(t.Context(), 10*time.Second) {
 			t.Fatal("the message is not passed on")
 		}
 	}
