@@ -5,8 +5,9 @@ schema: 1
 # scenarios moved to test-scenarios, fewer git runs, a CPU breakdown).
 # all (gate, then test-race) takes 10m49s by median with the load below 16
 # (19.11). Its root suite spends 46% of its CPU in 65 thousand git children of
-# the integration scenarios; shared fixtures would save a few percent and
-# -race costs no extra time (all-over-limit: a CPU and child-process profile).
+# the integration scenarios; shared fixtures would save a few percent
+# (all-over-limit: a CPU and child-process profile). A test binary that is the
+# reaper of the commands under test must not sleep at exit: testutil.IsolateUser.
 limits: {gate: 3m, task: 12m}
 version:
   mode: git-tag

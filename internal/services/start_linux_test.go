@@ -26,16 +26,19 @@ func TestMain(m *testing.M) {
 	if err := akitproc.BecomeChildSubreaper(); err != nil {
 		panic(err)
 	}
-	// The reaper of a stop command is this test binary. Built with -race it
-	// sleeps atexit_sleep_ms, 1s by default, before it exits with status 0
-	// (the runtime's racefini): as long as the stop grace, so a stop that
-	// waits past its deadline for a reaper whose command exited 0 (as in
-	// TestStopCommandEndedAloneSucceedsPastDeadline) would lose to the
-	// grace's SIGKILL. graft itself is not built with -race.
-	if err := os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0")); err != nil {
+	// It also ends the race detector's second of sleep at exit, which is as
+	// long as the stop grace: a stop that waits past its deadline for a reaper
+	// whose command exited 0 (as in
+	// TestStopCommandEndedAloneSucceedsPastDeadline) would lose to its SIGKILL.
+	user, err := testutil.IsolateUser()
+	if err != nil {
 		panic(err)
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	if err := user(); err != nil {
+		panic(err)
+	}
+	os.Exit(code)
 }
 
 func TestFailedStartStopsServiceAndChild(t *testing.T) {
@@ -333,7 +336,6 @@ func TestStopCommandTimeoutKillsItsProcessGroup(t *testing.T) {
 	go func() { stopDone <- m.stop(t.Context(), "svc") }()
 	gate := openReaperTestGate(t, reaperGate, stopDone)
 	defer gate.Close()
-	started := time.Now()
 	release()
 	select {
 	case err := <-stopDone:
@@ -343,11 +345,9 @@ func TestStopCommandTimeoutKillsItsProcessGroup(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("stop remained blocked while the reaper had not started the command")
 	}
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("stop took %s while the reaper was held before exec", elapsed)
-	}
-	// The SIGTERM may end the command before it started its child; a child
-	// it did start is ended before stop returns.
+	// The SIGTERM may end the command before it started its child; a command
+	// that started takes the grace too, and its child is ended before stop
+	// returns.
 	if data, err := os.ReadFile(filepath.Join(dir, "stop-child")); err == nil {
 		if child, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && serviceTestRunning(child) {
 			stopServiceTestProcess(t, child)
