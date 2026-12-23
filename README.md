@@ -4025,8 +4025,8 @@ excludes as named work:
   release and reviewer statuses remain open even when the reviewer accepted
   the subtask with its parent. A subtask is judged by its parent's status and
   labels, and under `prefix` by its parent's approved version; its own fix
-  version does not count. Either the parent or subtask key in `skip_keys`
-  exempts it;
+  version does not count. A key in `skip_keys` exempts neither the parent nor
+  the subtask;
 - the sweep counts such a commit for every item of its work;
 - a subtask moved by a transition with `assign` stays with its assignee, named
   in a commit or following its parent, and so needs no `require_comment`: the
@@ -4085,9 +4085,8 @@ Every such top-level item must be in that version, and every top-level item
 in the version, named by a commit or not, must be in its approved status
 (`statuses` plus any matching `label_statuses`). A subtask in the version is
 refused by `version-subtasks`. When a commit names a top-level item with
-subtasks or a subtask, all subtasks of that top-level item must be in Done;
-either the parent's or the subtask's key in `release_notes.jira.skip_keys`
-exempts that subtask from this check. A subtask's own approved status does
+subtasks or a subtask, all subtasks of that top-level item must be in Done, a
+key in `release_notes.jira.skip_keys` included. A subtask's own approved status does
 not close it. The version must have approvers and every one must have
 approved; when they have, check and deploy print `approved release: version
 <name> (<id>) approved by <names>`, an approver whose name does not read

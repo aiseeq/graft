@@ -705,9 +705,6 @@ func describeCurrentStatusEntry(status string, changes []jira.StatusChange) stri
 // it is linked to this release.
 func (v *releaseVersionCheck) checkUmbrellas(ctx context.Context) bool {
 	for _, key := range slices.Sorted(maps.Keys(v.umbrellas)) {
-		if slices.Contains(v.gate.gate.skipKeys, key) {
-			continue
-		}
 		parent, ok := v.tops[key]
 		if !ok {
 			continue
@@ -718,9 +715,6 @@ func (v *releaseVersionCheck) checkUmbrellas(ctx context.Context) bool {
 		}
 		var open []string
 		for _, subkey := range parent.Subtasks {
-			if slices.Contains(v.gate.gate.skipKeys, subkey) {
-				continue
-			}
 			sub, err := v.gate.gate.issue(ctx, subkey)
 			if err != nil {
 				v.gate.collectionErr = errors.Join(v.gate.collectionErr, err)
