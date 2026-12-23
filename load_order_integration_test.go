@@ -20,14 +20,14 @@ func TestLoadOrderKeepsWhatHeavyRunsCost(t *testing.T) {
 		name, load string
 		want       []string
 	}{
-		{"cost", "load: {settle: 10ms, interval: 10ms, poll: 20ms, order: cost}\n", []string{"none", "profile", "step"}},
+		{"cost", "order: cost", []string{"none", "profile", "step"}},
 		{"arrival", "", []string{"", "", ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, statsFile := statsRepo(t, "")
 			if tc.load != "" {
 				userConfig := filepath.Join(t.TempDir(), "user-config")
-				writeFile(t, filepath.Join(userConfig, "graft", "config.yaml"), tc.load)
+				writeFile(t, filepath.Join(userConfig, "graft", "config.yaml"), strings.Replace(testLoadConfig, "}", ", "+tc.load+"}", 1))
 				writeTestPressure(t, userConfig)
 				f.env = append(f.env, "XDG_CONFIG_HOME="+userConfig, "APPDATA="+userConfig)
 			}
