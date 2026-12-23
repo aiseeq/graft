@@ -131,7 +131,9 @@ or a change to the `go` or `toolchain` directive is rolled back with its
 `go.sum` changes and reported as a warning, while raises of `modules.latest`
 remain. A `vendor/modules.txt` tree skips the foreign Go raise with a warning.
 Set `GRAFT_MODULES_HOLD=1` to skip the raise during `graft release` and
-install. `graft gate` checks the current tree and does not raise modules.
+install. An install at a commit that carries a version tag installs that
+release as it is, and a `graft release` inside an install task keeps the
+modules the install has raised. `graft gate` checks the current tree and does not raise modules.
 Graft also
 raises npm dependencies in `package.json` whose
 git URL is under one of those prefixes and ends in a `#vX.Y.Z` semver tag; npm
