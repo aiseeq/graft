@@ -2474,7 +2474,8 @@ A task gets a line of its own when it ends, covering everything it ran,
 deps and inner tasks included.
 
 Every graft invocation also writes a `kind: command` row, including
-built-ins such as `stats` and `leaks`. Its `command`, optional `task`, own
+built-ins such as `stats` and `leaks`; only `help` and `hook pre-push`, which
+programs call all day, leave none when they succeed within a second. Its `command`, optional `task`, own
 `wall_s`, `user_s` and `sys_s` fields identify the invocation; its `top` is
 the command and its subcommand only (`commit`, `deploy check`), and `parent`
 names the graft that started it, as on other rows. Task histories are

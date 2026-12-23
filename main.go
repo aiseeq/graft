@@ -127,14 +127,30 @@ func main() {
 	os.Exit(code)
 }
 
+// quietCommandLimit is how long a quietCommand may take before its success
+// is worth a record.
+const quietCommandLimit = time.Second
+
+// quietCommand tells whether the arguments are of a command that programs
+// call all day and whose quick successes nobody reads: help and the pre-push
+// hook.
+func quietCommand(args []string) bool {
+	return len(args) > 0 && args[0] == "help" || len(args) > 1 && args[0] == "hook" && args[1] == "pre-push"
+}
+
+// writeCommandRecord records the command that ends, but for the quick
+// successes of a quietCommand.
 func writeCommandRecord(a *app.App, wd string, args []string, started time.Time, cpuUser, cpuSys float64, cpuErr error, interrupted bool, exit int) {
+	commandArgs := stripDirectoryArgs(args)
+	if exit == 0 && !interrupted && time.Since(started) < quietCommandLimit && quietCommand(commandArgs) {
+		return
+	}
 	path, err := stats.Path()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "graft: command stats not recorded: %v\n", err)
 		return
 	}
 	root, task := wd, ""
-	commandArgs := stripDirectoryArgs(args)
 	if len(commandArgs) > 0 && commandArgs[0] != "exec" {
 		task = commandTaskCandidate(commandArgs[0])
 	}

@@ -351,6 +351,52 @@ func TestWriteCommandRecordTopHasNoArguments(t *testing.T) {
 	}
 }
 
+// The quick successes of help and the pre-push hook leave no row; their
+// failures, their slow runs and other commands do.
+func TestWriteCommandRecordSkipsQuickQuietCommands(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		args        []string
+		took        time.Duration
+		interrupted bool
+		exit        int
+		want        string
+	}{
+		{name: "quick help", args: []string{"help", "--json"}},
+		{name: "quick help elsewhere", args: []string{"-C", "/srv/projectA", "help"}},
+		{name: "quick pre-push", args: []string{"hook", "pre-push", "origin", "url"}},
+		{name: "failed help", args: []string{"help", "missing"}, exit: 2, want: "help missing"},
+		{name: "failed pre-push", args: []string{"hook", "pre-push", "origin", "url"}, exit: 1, want: "hook pre-push"},
+		{name: "slow help", args: []string{"help"}, took: 2 * time.Second, want: "help"},
+		{name: "slow pre-push", args: []string{"hook", "pre-push", "origin", "url"}, took: 2 * time.Second, want: "hook pre-push"},
+		{name: "interrupted pre-push", args: []string{"hook", "pre-push", "origin", "url"}, interrupted: true, want: "hook pre-push"},
+		{name: "another hook", args: []string{"hook", "post-merge", "0"}, want: "hook post-merge"},
+		{name: "another command", args: []string{"leaks"}, want: "leaks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			writeCommandRecord(&app.App{}, t.TempDir(), tc.args, time.Now().Add(-tc.took), 0, 0, nil, tc.interrupted, tc.exit)
+			path, err := stats.Path()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, malformed, err := stats.Load(path, time.Time{})
+			if err != nil || malformed != 0 {
+				t.Fatalf("rows = %+v, malformed %d, %v", rows, malformed, err)
+			}
+			if tc.want == "" {
+				if len(rows) != 0 {
+					t.Fatalf("a quick success was recorded: %+v", rows)
+				}
+				return
+			}
+			if len(rows) != 1 || rows[0].Top != tc.want || rows[0].Exit != tc.exit {
+				t.Fatalf("rows = %+v, want one of %q with exit %d", rows, tc.want, tc.exit)
+			}
+		})
+	}
+}
+
 // Under a deploy, inside admitted heavy work, under graft exec --heavy and
 // inside the gate a light command over the limit will not be refused, so it
 // gets no line.
