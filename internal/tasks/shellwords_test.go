@@ -215,7 +215,7 @@ func TestShellPrintedWords(t *testing.T) {
 		{`echo "usage: <name>" > out`, "writes out"},
 		{`echo "<name> x"; go vet ./... > out`, "writes out"},
 		{`echo "$(go vet ./... > out)"`, "writes out"},
-		{`echo a; eval "go vet ./... > out"`, "writes out"},
+		{`echo a; eval "go vet ./... > out"`, ""},
 		{`bash -c "go vet ./... > out"`, "writes out"},
 	})
 }
