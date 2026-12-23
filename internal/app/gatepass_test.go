@@ -76,6 +76,14 @@ func TestGatePassKeyChangesWithGoFlags(t *testing.T) {
 	}
 }
 
+func TestGatePassKeyRefusesUnreadableGoFlags(t *testing.T) {
+	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
+	t.Setenv("GOFLAGS", `"-p=1`)
+	if key, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes); err == nil || key != "" || !strings.Contains(err.Error(), "GOFLAGS") {
+		t.Fatalf("key = %q, err = %v; want an error that names GOFLAGS", key, err)
+	}
+}
+
 func TestGatePassKeyChangesWithGoEnvironment(t *testing.T) {
 	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
 	key := func() string {

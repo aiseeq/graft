@@ -81,11 +81,10 @@ func gatePassKeyForRoot(ctx context.Context, repo *gitx.Repo, cfg *config.Config
 	// paths, so omit only those unstable fields.
 	delete(goValues, "GOGCCFLAGS")
 	delete(goValues, "GOTMPDIR")
-	// How many packages build at once changes no verdict; flags the go
-	// command could not read stay whole.
+	// How many packages build at once changes no verdict.
 	if flags, ok := goValues["GOFLAGS"].(string); ok {
-		if kept, err := tasks.WithoutGoP(flags); err == nil {
-			goValues["GOFLAGS"] = kept
+		if goValues["GOFLAGS"], err = tasks.WithoutGoP(flags); err != nil {
+			return "", nil, fmt.Errorf("reading GOFLAGS: %w", err)
 		}
 	}
 	if root != repo.Root && goValues["GOMOD"] == filepath.Join(repo.Root, "go.mod") {

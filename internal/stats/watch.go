@@ -384,7 +384,7 @@ func (p sampler) run(pid int, stop <-chan struct{}) (s Sample) {
 			}
 		}
 		if s.TreeErr != nil && (s.LoadErr != nil || p.loadEvery == 0) {
-			return s
+			return s //nolint:masked-error-in-or-condition // Both errors are fields of s: glint#masked-error-or-kept-in-field
 		}
 		if tick < steadyInterval && time.Since(start) >= briskPeriod {
 			tick = steadyInterval
