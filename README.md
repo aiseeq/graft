@@ -2721,7 +2721,8 @@ graft's version, pid and command line. A
   quiet mode of akit's busy), `settle` (waiting for the admission interval
   or filling the runnable window), `output` (out of the queue until
   somebody reads the task's own messages), a
-  measure graft does not know yet by its own name, `lock` (a task lock) and
+  measure graft does not know yet by its own name, `lock` (a task lock, or in
+  an install the repository's for a module raise) and
   `host` (the heavy queue on `remote_heavy`'s host), `sudo` (a deploy's
   confirmation), `deploy` (another active deployment blocking install),
   `install` (after a confirmation inside a deploy, an install already
