@@ -21,7 +21,7 @@ if [ "$#" = 0 ]; then
     printf '{"testResults":[{"name":"%s/a.test.js","status":"failed","assertionResults":[{"fullName":"X","status":"failed"},{"fullName":"Y","status":"failed"}]}]}' "$PWD" > "$GRAFT_TEST_REPORT"
     exit 1
 fi
-echo "selected $*"
+echo "selected $2 in ${3##*/}"
 case "$2" in '^X$') name=X;; '^Y$') name=Y;; *) exit 2;; esac
 printf '{"testResults":[{"name":"%s/a.test.js","status":"passed","assertionResults":[{"fullName":"%s","status":"passed"}]}]}' "$PWD" "$name" > "$GRAFT_TEST_REPORT"
 `})
@@ -42,13 +42,13 @@ printf '{"testResults":[{"name":"%s/a.test.js","status":"passed","assertionResul
 	if out, code := f.graft("", "verify"); code != 0 || strings.Contains(out, "passed alone") {
 		t.Errorf("raw args counted: %d %s", code, out)
 	}
-	if out, code := f.graft("", "run", "e2e", "--rerun", "X"); code != 0 || !strings.Contains(out, "selected -t ^X$ a.test.js") || strings.Contains(out, "selected -t ^Y$") {
+	if out, code := f.graft("", "run", "e2e", "--rerun", "X"); code != 0 || !strings.Contains(out, "selected ^X$ in .*(?:a.test.js|") || strings.Contains(out, "selected ^Y$") {
 		t.Errorf("one: %d %s", code, out)
 	}
 	if out, code := f.graft("", "verify"); code != 0 || !strings.Contains(out, "X passed alone") || !strings.Contains(out, "graft e2e --rerun Y") {
 		t.Errorf("one passed: %d %s", code, out)
 	}
-	if out, code := f.graft("", "e2e", "--rerun"); code != 0 || !strings.Contains(out, "selected -t ^X$ a.test.js") || !strings.Contains(out, "selected -t ^Y$ a.test.js") {
+	if out, code := f.graft("", "e2e", "--rerun"); code != 0 || !strings.Contains(out, "selected ^X$ in .*(?:a.test.js|") || !strings.Contains(out, "selected ^Y$ in .*(?:a.test.js|") {
 		t.Errorf("all: %d %s", code, out)
 	}
 	if out, code := f.graft("", "verify"); code != 0 || !strings.Contains(out, "X passed alone") || !strings.Contains(out, "Y passed alone") {
