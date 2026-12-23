@@ -809,54 +809,20 @@ func (r *Runner) glintPackagesHere(t *config.Task) (string, error) {
 	if !runsGlint {
 		return "", nil
 	}
-	path, err := r.linkOut()
-	if err != nil || path == "" {
+	targets, why, err := r.hostWorktreeLinks()
+	if err != nil {
 		return "", err
 	}
-	return path + " links out of the work tree, and glint on the host would not have it", nil
-}
-
-// linkOut is the first path of worktree.link that links out of the work
-// tree, "" when none does.
-func (r *Runner) linkOut() (string, error) {
-	for _, group := range r.Config.Worktree.Link {
-		for _, path := range group.Paths {
-			out, err := linksOutOf(r.Root, filepath.Join(r.Root, filepath.FromSlash(path)))
-			if err != nil {
-				return "", fmt.Errorf("reading worktree.link %s: %w", path, err)
-			}
-			if out {
-				return path, nil
-			}
-		}
+	if why != "" {
+		return why + ", and glint on the host would not have it", nil
+	}
+	if len(targets) > 0 && worktreeLinkEnvSet(t) {
+		return pcTreesEnv + " is already set", nil
+	}
+	if len(targets) == 0 {
+		return "", nil
 	}
 	return "", nil
-}
-
-// linksOutOf reports whether path is a symbolic link that does not lead into
-// the tree wherever it is carried: an absolute one keeps naming this
-// machine's path, one relative to a place outside root leaves the tree.
-func linksOutOf(root, path string) (bool, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("examining the path: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink == 0 {
-		return false, nil
-	}
-	target, err := os.Readlink(path)
-	if err != nil {
-		return false, fmt.Errorf("reading the link: %w", err)
-	}
-	if filepath.IsAbs(target) {
-		return true, nil
-	}
-	root = filepath.Clean(root)
-	target = filepath.Join(filepath.Dir(path), target)
-	return target != root && !strings.HasPrefix(target, root+string(filepath.Separator)), nil
 }
 
 // taskStaysHere is why the task's own settings keep it on this machine, ""
@@ -1273,7 +1239,20 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 			glintTrees = nil
 		}
 	}
-	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites, glintArgs)
+	worktreeLinks, _, linkErr := r.hostWorktreeLinks()
+	if linkErr != nil {
+		fmt.Fprintf(r.Stderr, "graft: worktree.link paths not sent to %s: %v\n", r.remoteHeavy.Host, linkErr)
+		worktreeLinks = nil
+	}
+	if value, _ := lookupEnv(cmd.Environ(), pcTreesEnv); value != "" || worktreeLinkEnvSet(t) {
+		worktreeLinks = nil
+	}
+	linkArgs := []string(nil)
+	if len(worktreeLinks) > 0 {
+		linkArgs = append(linkArgs, strconv.Itoa(len(worktreeLinks)))
+		linkArgs = append(linkArgs, worktreeLinks...)
+	}
+	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites, glintArgs, linkArgs)
 	if controlled {
 		if r.remoteControls == nil {
 			r.remoteControls = make(map[*exec.Cmd]*workerControl)
@@ -1300,8 +1279,9 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	if r.commandNamesRoot(command) {
 		remote.Dir = cmd.Dir
 	}
-	if len(glintTrees) > 0 {
-		env, err := addPCTrees(remote.Env, remote.Dir, glintTrees)
+	pcTrees := append(slices.Clone(glintTrees), worktreeLinks...)
+	if len(pcTrees) > 0 {
+		env, err := addPCTrees(remote.Env, remote.Dir, pcTrees)
 		if err != nil {
 			// Without the entries the host lacks the configuration, and its
 			// wrapper hands the step back.

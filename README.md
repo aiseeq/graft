@@ -1037,10 +1037,7 @@ work tree or holds the home directory. A bare `glint check` also stays here
 for inputs the host copy lacks: an explicit `GOWORK` or one from `GOENV`, a
 `go.work` module outside the tree or behind a link (not under `GOWORK=off`,
 from the environment or `GOENV`, when go.work is not read), a linked Git excludes file
-(`.git/info/exclude`, or the common Git directory's in a linked worktree), and a Markdown link leading outside the copy. A task with a `glint check` step, `remote: true` too, stays here and
-says why when a path of `worktree.link` is a link that does not stay inside
-the work tree, absolute or leading out of it: the packages it points to are
-not on the host. glint started from a shell or a nested graft is not seen, so
+(`.git/info/exclude`, or the common Git directory's in a linked worktree), and a Markdown link leading outside the copy. A `worktree.link` link to the matching directory in this repository's main worktree can go to the host with that directory when it has no linked parents, its first two package levels stay within the main tree, and no step-owned `WORKER_PC_TREES` list would be replaced; other links keep the step here. Relative package links into another main-tree directory resolve to that tree's copy, while absolute or outward links keep the step here, and `cache.files` under a sent directory is checked by SHA-256 on the host. A task with a `glint check` step, `remote: true` too, stays here and says why when a link cannot be sent. glint started from a shell or a nested graft is not seen, so
 such a task with `remote: true` is the project's to keep here. A task with `remote: true` can
 send any other heavy work. Output flags such as `-o`, `-coverprofile` and `-trace`
 (also as `-test.coverprofile`), `-fuzz` and `-mod=mod` keep the task here, in the step or in the arguments given for `{args}`: a

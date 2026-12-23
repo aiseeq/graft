@@ -526,7 +526,8 @@ func TestBoundStepTreeUnderHome(t *testing.T) {
 // tree leads nowhere on the host, so a step that may use it stays here; go
 // finds its modules there.
 func TestLinkOutKeepsNonGoStepsHere(t *testing.T) {
-	root := t.TempDir()
+	t.Setenv(pcTreesEnv, "")
+	root, _ := linkedWorktree(t)
 	if err := os.Symlink(t.TempDir(), filepath.Join(root, "node_modules")); err != nil {
 		t.Fatal(err)
 	}

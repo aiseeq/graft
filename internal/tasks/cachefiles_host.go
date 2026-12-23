@@ -41,10 +41,34 @@ func (r *Runner) cacheFilesHere(t *config.Task) string {
 			return "the task reads " + name + " (cache.files): " + err.Error()
 		}
 		if !inside {
+			if r.cacheFileInWorktreeLink(name) {
+				continue
+			}
 			return "the task reads " + name + " (cache.files), which the host does not have"
 		}
 	}
 	return ""
+}
+
+func (r *Runner) cacheFileInWorktreeLink(name string) bool {
+	path, err := r.inputPath(name)
+	if err != nil || r.Config == nil {
+		return false
+	}
+	for _, group := range r.Config.Worktree.Link {
+		for _, link := range group.Paths {
+			linkPath := filepath.Join(r.Root, filepath.FromSlash(link))
+			target, ok, err := r.hostWorktreeLink(linkPath)
+			if err != nil || !ok {
+				continue
+			}
+			rel, err := filepath.Rel(linkPath, path)
+			if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+				return pathWithin(filepath.Join(target, rel), target)
+			}
+		}
+	}
+	return false
 }
 
 // inTree reports whether the file name of cache.files lies in the work tree,

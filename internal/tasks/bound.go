@@ -91,7 +91,7 @@ var (
 // task step places its own task.
 func (r *Runner) boundTask(t *config.Task, dir string, args []string) string {
 	for _, s := range t.Run {
-		if why := r.hostStepHere(s, dir, args); why != "" {
+		if why := r.hostStepHere(s, dir, args, t); why != "" {
 			return why
 		}
 	}
@@ -101,19 +101,21 @@ func (r *Runner) boundTask(t *config.Task, dir string, args []string) string {
 // hostStepHere is boundStep, and for a step that is no go command, a path
 // of worktree.link that links out of the tree: on the host it leads nowhere
 // (node_modules linked from the main tree), while go finds its modules there.
-func (r *Runner) hostStepHere(s config.Step, dir string, args []string) string {
+func (r *Runner) hostStepHere(s config.Step, dir string, args []string, t *config.Task) string {
 	if why := r.boundStep(s, dir, args); why != "" {
 		return why
 	}
 	if s.Task != "" || len(s.Argv) > 0 && filepath.Base(s.Argv[0]) == "go" {
 		return ""
 	}
-	path, err := r.linkOut()
+	targets, why, err := r.hostWorktreeLinks()
 	switch {
 	case err != nil:
 		return stepName(s) + ": " + err.Error()
-	case path != "":
-		return stepName(s) + ": " + path + " links out of the work tree, and the host would not have it"
+	case why != "":
+		return stepName(s) + ": " + why
+	case len(targets) > 0 && worktreeLinkEnvSet(t):
+		return stepName(s) + ": " + pcTreesEnv + " is already set"
 	}
 	return ""
 }
