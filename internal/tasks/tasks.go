@@ -30,6 +30,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/aiseeq/akit/v2/shellcmd"
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/deploy"
@@ -4763,7 +4764,34 @@ func (r *Runner) stepGoflags(cmd *exec.Cmd, words []string) (string, error) {
 }
 
 func isDirectGoTest(argv []string) bool {
-	return len(argv) >= 2 && argv[0] == "go" && argv[1] == "test"
+	if len(argv) >= 2 && argv[0] == "go" && argv[1] == "test" {
+		return true
+	}
+	calls, err := shellcmd.Calls(envs.QuoteArgs(argv))
+	if err != nil {
+		return false
+	}
+	return callsIncludeGoTest(calls)
+}
+
+func isDirectGoTestText(text string) bool {
+	if words := strings.Fields(text); len(words) >= 2 && words[0] == "go" && words[1] == "test" {
+		return true
+	}
+	calls, err := shellcmd.Calls(text)
+	if err != nil {
+		return false
+	}
+	return callsIncludeGoTest(calls)
+}
+
+func callsIncludeGoTest(calls []shellcmd.Call) bool {
+	for _, call := range calls {
+		if call.Name == "go" && len(call.Args) > 0 && call.Args[0] == "test" {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runner) noteBrokenRemote(ctx context.Context, cmd *exec.Cmd, err error, stderr string) {

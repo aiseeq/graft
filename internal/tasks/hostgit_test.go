@@ -985,6 +985,62 @@ func TestExecHeavyHostGitMemoryRule(t *testing.T) {
 	}
 }
 
+func TestIsDirectGoTestRecognizesWrappersAndShells(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		argv []string
+		want bool
+	}{
+		{"direct", []string{"go", "test", "./..."}, true},
+		{"nice", []string{"nice", "go", "test", "./..."}, true},
+		{"nice priority", []string{"nice", "-n", "5", "go", "test", "./..."}, true},
+		{"env", []string{"env", "X=1", "go", "test", "./..."}, true},
+		{"shell", []string{"sh", "-c", "go test ./..."}, true},
+		{"shell cd and and", []string{"bash", "-c", "cd x && go test ./..."}, true},
+		{"unrelated", []string{"echo", "go test ./..."}, false},
+		{"unparsed shell", []string{"sh", "-c", "if then go test"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isDirectGoTest(tc.argv); got != tc.want {
+				t.Fatalf("isDirectGoTest(%q)=%v, want %v", tc.argv, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExecHeavyGoTestGitMemoryFromIndexRecognizesWrappers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		argv   []string
+		source string
+	}{
+		{"nice", []string{"nice", "go", "test", "./..."}, "nice go test ./..."},
+		{"nice priority", []string{"nice", "-n", "5", "go", "test", "./..."}, "nice -n 5 go test ./..."},
+		{"env", []string{"env", "X=1", "go", "test", "./..."}, "env X=1 go test ./..."},
+		{"shell cd", []string{"sh", "-c", "cd x && go test ./..."}, "sh -c 'cd x && go test ./...'"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPCFirst(t)
+			markers := setPCFirstRunGit(t, p)
+			writeTestFile(t, filepath.Join(p.root, "probe_test.go"), "package probe\n")
+			writeTestFile(t, filepath.Join(p.root, "x", "probe_test.go"), "package probe\n")
+			record := stats.Record{Kind: stats.KindStep, Task: ExecTask, Step: tc.source, Project: p.root, Host: "hostA", Here: WhyHostGit + "status", HostGitRule: hostGitRule, Time: time.Now()}
+			seedPrices(t, p.root, []stats.Record{record})
+			r := p.runner(&config.Config{}, io.Discard, io.Discard)
+			r.loadHostWroteMemory()         // compact the host record into the index
+			appendForeignHostMemoryStats(t) // make it unavailable in the bounded journal tail
+			var stderr bytes.Buffer
+			r = p.runner(&config.Config{}, io.Discard, &stderr)
+			if err := r.Exec(context.Background(), p.root, tc.argv, true, false); err != nil {
+				t.Fatalf("exec: %v\n%s", err, stderr.String())
+			}
+			if got := strings.TrimSpace(readTestFile(t, markers)); got != "run_git" {
+				t.Fatalf("commands=%q, want run_git; stderr=%s", got, stderr.String())
+			}
+		})
+	}
+}
+
 // TestExecHeavyGoTestGitMemoryIgnoresFlags: one go test under graft exec that
 // used Git on the host sends every later one of the repository through
 // run_git, so a new -run or -timeout does not run the tests twice. What

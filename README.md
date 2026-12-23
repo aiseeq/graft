@@ -826,8 +826,11 @@ Other steps keep using `run`. If a fresh step uses Git in a way the text scan
 did not find, graft retries that step once with `run_git` and remembers the
 result for all worktrees of the repository. After one `go test` under
 `graft exec` used Git this way, every later `go test` under `graft exec` in
-that repository goes through `run_git`, whatever its flags and packages. A tree without a Git repository
-retries here with a message explaining that its tree has no Git repository;
+that repository goes through `run_git`, whatever its flags and packages. This
+also applies when `go test` is wrapped by `nice` or `env`, or runs in parsed
+shell text such as `sh -c 'cd x && go test ./...'`. A tree without a Git
+repository retries here with a message explaining that its tree has no Git
+repository;
 it never selects `run_git`. If that retry cannot reach the host, graft runs the
 step here. Steps that write in the tree or `.git` run here with
 either command. `run_git` cannot be combined with `git: true`.
