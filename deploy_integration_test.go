@@ -29,19 +29,21 @@ import (
 // project PROJ, fixVersions the version ids each item has; failEdit lists keys
 // whose edit Jira refuses.
 type fakeJira struct {
-	mu         sync.Mutex
-	comments   map[string][]string
-	moved      []string
-	statuses   map[string]string
-	assignees  map[string]string
-	handedOver []string
-	failAll    bool
+	mu           sync.Mutex
+	comments     map[string][]string
+	moved        []string
+	statuses     map[string]string
+	descriptions map[string]any
+	assignees    map[string]string
+	handedOver   []string
+	failAll      bool
 	// noTransitionCategory leaves the category out of the statuses the
 	// transitions lead to.
 	noTransitionCategory bool
 	failMyself           int
 	failIssues           map[string]int
 	issueReads           map[string]int
+	issueFields          map[string]string
 	changeIssueRead      map[string]int
 	changeStatus         map[string]string
 	changeAssignee       map[string]string
@@ -292,6 +294,10 @@ func (j *fakeJira) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			j.issueReads = map[string]int{}
 		}
 		j.issueReads[key]++
+		if j.issueFields == nil {
+			j.issueFields = map[string]string{}
+		}
+		j.issueFields[key] = r.URL.Query().Get("fields")
 		if j.changeIssueRead[key] != 0 && j.issueReads[key] > j.changeIssueRead[key] {
 			if v := j.changeStatus[key]; v != "" {
 				j.statuses[key] = v
@@ -337,6 +343,11 @@ func (j *fakeJira) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"fixVersions": fixVersions,
 			"issuetype":   map[string]any{"name": issueType, "subtask": j.parents[key] != ""},
 			"labels":      append([]string{}, j.labels[key]...),
+		}
+		if strings.Contains(r.URL.Query().Get("fields"), "description") {
+			if description, ok := j.descriptions[key]; ok {
+				fields["description"] = description
+			}
 		}
 		if !slices.Contains(j.unestimated, key) && strings.Contains(r.URL.Query().Get("fields"), "timetracking") {
 			fields["timetracking"] = map[string]int{"originalEstimateSeconds": 14400}

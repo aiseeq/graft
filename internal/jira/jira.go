@@ -107,10 +107,12 @@ func (c *Client) Myself(ctx context.Context) (string, error) {
 
 // Issue is what release notes need to know about an item.
 type Issue struct {
-	Key       string
-	Summary   string
-	Created   time.Time
-	Estimated bool // the item itself has a positive Original estimate
+	Key              string
+	Summary          string
+	Description      string
+	DescriptionError error
+	Created          time.Time
+	Estimated        bool // the item itself has a positive Original estimate
 	// Type is the issue type's name, such as Bug.
 	Type   string
 	Status string
@@ -155,15 +157,25 @@ type Transition struct {
 // Issue reads an item's status, assignee, fix versions and available
 // transitions.
 func (c *Client) Issue(ctx context.Context, key string) (Issue, error) {
-	data, err := c.do(ctx, http.MethodGet, "/rest/api/3/issue/"+key+"?fields=summary,created,status,assignee,fixVersions,issuetype,parent,subtasks,labels,timeoriginalestimate,timetracking&expand=transitions", nil, http.StatusOK)
+	return c.IssueWithDescription(ctx, key, false)
+}
+
+// IssueWithDescription reads an item, including its description only when requested.
+func (c *Client) IssueWithDescription(ctx context.Context, key string, withDescription bool) (Issue, error) {
+	fields := "summary,created,status,assignee,fixVersions,issuetype,parent,subtasks,labels,timeoriginalestimate,timetracking"
+	if withDescription {
+		fields += ",description"
+	}
+	data, err := c.do(ctx, http.MethodGet, "/rest/api/3/issue/"+key+"?fields="+fields+"&expand=transitions", nil, http.StatusOK)
 	if err != nil {
 		return Issue{}, err
 	}
 	var raw struct {
 		Fields struct {
-			Summary          string `json:"summary"`
-			Created          string `json:"created"`
-			OriginalEstimate int64  `json:"timeoriginalestimate"`
+			Summary          string          `json:"summary"`
+			Description      json.RawMessage `json:"description"`
+			Created          string          `json:"created"`
+			OriginalEstimate int64           `json:"timeoriginalestimate"`
 			TimeTracking     struct {
 				OriginalSeconds int64 `json:"originalEstimateSeconds"`
 			} `json:"timetracking"`
@@ -213,7 +225,8 @@ func (c *Client) Issue(ctx context.Context, key string) (Issue, error) {
 			return Issue{}, fmt.Errorf("%s: invalid created time %q: %w", key, raw.Fields.Created, err)
 		}
 	}
-	issue := Issue{Key: key, Summary: raw.Fields.Summary, Created: created, Type: raw.Fields.IssueType.Name, Subtask: raw.Fields.IssueType.Subtask, Status: raw.Fields.Status.Name, Done: raw.Fields.Status.Category.Key == "done", NotStarted: raw.Fields.Status.Category.Key == "new", FixVersions: raw.Fields.FixVersions, Labels: raw.Fields.Labels}
+	description, descriptionErr := descriptionText(raw.Fields.Description)
+	issue := Issue{Key: key, Summary: raw.Fields.Summary, Description: description, DescriptionError: descriptionErr, Created: created, Type: raw.Fields.IssueType.Name, Subtask: raw.Fields.IssueType.Subtask, Status: raw.Fields.Status.Name, Done: raw.Fields.Status.Category.Key == "done", NotStarted: raw.Fields.Status.Category.Key == "new", FixVersions: raw.Fields.FixVersions, Labels: raw.Fields.Labels}
 	issue.Estimated = raw.Fields.OriginalEstimate > 0 || raw.Fields.TimeTracking.OriginalSeconds > 0
 	if a := raw.Fields.Assignee; a != nil {
 		if a.AccountID == "" {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // timeLayout is how Jira writes the time of a comment or a history entry.
@@ -92,6 +93,52 @@ func (n *adfNode) write(b *strings.Builder) {
 	case "paragraph", "heading", "codeBlock":
 		b.WriteString("\n")
 	}
+}
+
+// descriptionText extracts plain text from Jira's string or ADF description.
+func descriptionText(raw json.RawMessage) (string, error) {
+	raw = json.RawMessage(strings.TrimSpace(string(raw)))
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil
+	}
+	var plain string
+	if raw[0] == '"' {
+		if err := json.Unmarshal(raw, &plain); err != nil {
+			return "", fmt.Errorf("invalid string description: %w", err)
+		}
+		return plain, nil
+	}
+	var body adfNode
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return "", fmt.Errorf("invalid ADF description: %w", err)
+	}
+	if body.Type != "doc" {
+		return "", fmt.Errorf("invalid ADF description: expected document, got %q", body.Type)
+	}
+	var text strings.Builder
+	body.write(&text)
+	return strings.TrimSpace(text.String()), nil
+}
+
+// DescriptionWord finds root, one word or several, where a word of text starts,
+// whatever the case, and returns it up to the end of its last word.
+func DescriptionWord(text, root string) (string, bool) {
+	inWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+	letters, want := []rune(text), []rune(strings.TrimSpace(root))
+	for start := 0; start+len(want) <= len(letters); start++ {
+		if start > 0 && inWord(letters[start-1]) {
+			continue
+		}
+		end := start + len(want)
+		if !strings.EqualFold(string(letters[start:end]), string(want)) {
+			continue
+		}
+		for end < len(letters) && inWord(letters[end]) {
+			end++
+		}
+		return string(letters[start:end]), true
+	}
+	return "", false
 }
 
 // CameInto returns when the item last came into one of the statuses from a

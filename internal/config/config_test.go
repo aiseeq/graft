@@ -32,6 +32,23 @@ func TestReleaseAuthorsConfig(t *testing.T) {
 	}
 }
 
+func TestReleaseDescriptionWordsConfig(t *testing.T) {
+	base := `schema: 1
+version: {mode: none}
+envs: {local: {}}
+deploy: {remote: origin, targets: {test: {env: local, run: [sh, deploy.sh]}}}
+release_notes:
+  jira: {project_keys: [PROJ], description_words: [internal, Gate]}
+`
+	if _, err := Parse([]byte(base)); err != nil {
+		t.Fatal(err)
+	}
+	bad := strings.Replace(base, "[internal, Gate]", "[internal, '']", 1)
+	if _, err := Parse([]byte(bad)); err == nil || !strings.Contains(err.Error(), "release_notes.jira.description_words[1]: must not be empty") {
+		t.Fatalf("blank description word error = %v", err)
+	}
+}
+
 func TestSplitCommand(t *testing.T) {
 	cases := []struct {
 		in   string
