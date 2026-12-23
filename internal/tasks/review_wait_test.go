@@ -20,7 +20,7 @@ func TestReviewProcessWaitAcrossRunner(t *testing.T) {
 	parent := &Runner{Stdout: io.Discard, Stderr: io.Discard}
 	child := &Runner{Stdout: io.Discard, Stderr: io.Discard}
 	pf := parent.begin(context.Background(), "install")
-	ctx := parent.installGateContext(context.Background())
+	ctx := parent.waitsContext(context.Background())
 	cf := child.begin(ctx, "gate-child")
 	start := time.Now()
 	spans := []stats.WaitSpan{stats.NewWaitSpan(start, start.Add(30*time.Millisecond), WhyLock)}
@@ -44,9 +44,9 @@ func TestReviewTwoLevelsAndOverlap(t *testing.T) {
 	b := &Runner{Stdout: io.Discard, Stderr: io.Discard}
 	c := &Runner{Stdout: io.Discard, Stderr: io.Discard}
 	af := a.begin(context.Background(), "install")
-	bc := a.installGateContext(context.Background())
+	bc := a.waitsContext(context.Background())
 	bf := b.begin(bc, "gate")
-	cc := b.installGateContext(bc)
+	cc := b.waitsContext(bc)
 	cf := c.begin(cc, "task")
 	start := time.Now()
 	time.Sleep(30 * time.Millisecond)
@@ -135,7 +135,7 @@ func TestReviewRealGateNestedTask(t *testing.T) {
 		return nil
 	}
 	f := parent.begin(context.Background(), "install")
-	err = child.GateWithAdvisory(parent.installGateContext(context.Background()), nil, nil)
+	err = child.GateWithAdvisory(parent.waitsContext(context.Background()), nil, nil)
 	use := parent.end(f, err)
 	t.Logf("gate err=%v parent wait=%s", err, use.Wait)
 	if err != nil || use.Wait < 29*time.Millisecond {
@@ -175,7 +175,7 @@ func TestReviewEntryRushAcrossRunner(t *testing.T) {
 	c.Repo = repo
 	c.gateHistory = &gateHistory{loaded: true}
 	f := p.begin(context.Background(), "install")
-	ctx := p.installGateContext(context.Background())
+	ctx := p.waitsContext(context.Background())
 	waited, err := c.waitGateRush(ctx, func(context.Context, string, string, func() (bool, error)) ([]stats.WaitSpan, error) {
 		start := time.Now()
 		return []stats.WaitSpan{stats.NewWaitSpan(start, start.Add(30*time.Millisecond), loadgate.WhyQuiet)}, nil

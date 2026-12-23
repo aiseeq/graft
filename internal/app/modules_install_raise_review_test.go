@@ -11,10 +11,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/tasks"
 )
 
 func TestInstallRaiseDoesNotPushConcurrentForeignCommit(t *testing.T) {
@@ -39,8 +43,18 @@ tasks:
 	gittest.Run(t, root, "push", "-q", "origin", "main")
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	before := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main"))
+	// A raise the branch has left behind does not wait for the lock.
+	held, err := lock.Acquire(t.Context(), filepath.Join(root, ".git", lockFile), 0, "graft merge", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
 	var stderr bytes.Buffer
-	_ = (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Run(context.Background(), nil, "install", nil)
+	_ = (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Run(ctx, nil, "install", nil)
+	if err := errors.Join(ctx.Err(), held.Release()); err != nil {
+		t.Fatalf("%v\n%s", err, stderr.String())
+	}
 	for _, want := range []string{"modules not raised", "tree changed during the raise"} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Fatalf("freeze warning %q missing %q", stderr.String(), want)
@@ -201,6 +215,38 @@ func TestInstallRaiseDoesNotPublishUnpushedParent(t *testing.T) {
 	}
 	if got := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); got != before {
 		t.Fatalf("install published raise with its manual parent: remote %s, want %s", got, before)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// The raise waits inside the install: its row says for what.
+func TestInstallRecordsTheWaitsOfItsRaise(t *testing.T) {
+	root, _, _ := installRaiseProject(t, "none", "[]")
+	held, err := lock.Acquire(t.Context(), filepath.Join(root, ".git", lockFile), 0, "graft merge", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &App{Dir: root, Stdout: io.Discard}
+	const wait = 300 * time.Millisecond
+	var release sync.Once
+	var stderr bytes.Buffer
+	app.Stderr = writerFunc(func(p []byte) (int, error) {
+		if strings.Contains(string(p), "graft merge") {
+			release.Do(func() {
+				time.AfterFunc(wait, func() { _ = held.Release() })
+			})
+		}
+		return stderr.Write(p)
+	})
+	if err := app.Run(t.Context(), nil, "install", nil); err != nil {
+		t.Fatalf("%v\n%s", err, stderr.String())
+	}
+	rec, ok := app.LastTaskRecord("install")
+	if !ok || rec.WaitWhy[tasks.WhyLock] < wait.Seconds() || rec.WaitS < wait.Seconds() {
+		t.Errorf("recorded %t: waited %v s for %v; want the lock's\n%s", ok, rec.WaitS, rec.WaitWhy, stderr.String())
 	}
 }
 

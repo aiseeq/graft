@@ -151,6 +151,7 @@ func (a *App) withLock(ctx context.Context, path string, cfg *config.Config, hol
 	if err != nil {
 		return err
 	}
+	tasks.WaitedIn(ctx, tasks.WhyLock, lk.Waited)
 	a.rushRun().Start()
 	err = fn()
 	if releaseErr := lk.Release(); releaseErr != nil {

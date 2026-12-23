@@ -185,7 +185,7 @@ func (r *Runner) enterInstallSnapshot(ctx context.Context, name string) (leave f
 	}
 	raised := ""
 	if r.InstallPrepare != nil {
-		if raised, err = r.InstallPrepare(ctx); err != nil {
+		if raised, err = r.InstallPrepare(r.waitsContext(ctx)); err != nil {
 			return nil, err
 		}
 	}

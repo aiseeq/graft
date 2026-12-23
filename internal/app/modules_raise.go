@@ -146,7 +146,7 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	}
 	if opts.alreadyLocked {
 		err = advance()
-	} else {
+	} else if err = raiseStillFits(repo, head, branch); err == nil { // the lock can take long
 		err = a.withLock(ctx, repoLock(repo), cfg, "dependency update", advance)
 	}
 	if err != nil {
@@ -278,22 +278,31 @@ func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string
 	return nil
 }
 
-func advanceRaisedModules(repo *gitx.Repo, head, branch, revision string, warnings io.Writer) (string, string, error) {
+// raiseStillFits refuses a raise made for head of branch when the checkout has
+// moved from there.
+func raiseStillFits(repo *gitx.Repo, head, branch string) error {
 	currentBranch, err := repo.Git("symbolic-ref", "--quiet", "--short", "HEAD")
 	if gitx.ExitCode(err) == 1 {
 		currentBranch = ""
 	} else if err != nil {
-		return "", "", fmt.Errorf("reading current branch: %w", err)
+		return fmt.Errorf("reading current branch: %w", err)
 	}
 	if strings.TrimSpace(currentBranch) != branch {
-		return "", "", fmt.Errorf("the branch changed during the raise (was %q, now %q)", branch, strings.TrimSpace(currentBranch))
+		return fmt.Errorf("the branch changed during the raise (was %q, now %q)", branch, strings.TrimSpace(currentBranch))
 	}
 	current, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return "", "", fmt.Errorf("reading HEAD: %w", err)
+		return fmt.Errorf("reading HEAD: %w", err)
 	}
 	if strings.TrimSpace(current) != head {
-		return "", "", errors.New("the tree changed during the raise")
+		return errors.New("the tree changed during the raise")
+	}
+	return nil
+}
+
+func advanceRaisedModules(repo *gitx.Repo, head, branch, revision string, warnings io.Writer) (string, string, error) {
+	if err := raiseStillFits(repo, head, branch); err != nil {
+		return "", "", err
 	}
 	changed, err := repo.Git("diff", "--name-only", "--no-renames", "-z", head, revision, "--")
 	if err != nil {

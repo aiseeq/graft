@@ -3409,7 +3409,7 @@ func (r *Runner) runInstallGate(ctx context.Context) error {
 		// It runs on this runner, which counts its own waits.
 		err = r.InstallGate(ctx)
 	default:
-		err = r.InstallGate(r.installGateContext(ctx))
+		err = r.InstallGate(r.waitsContext(ctx))
 	}
 	r.installGateMu.Lock()
 	if r.installGateResult == nil {
@@ -7168,7 +7168,8 @@ func (r *Runner) heavyAdmissionEnv(env []string) ([]string, error) {
 const (
 	// WhyHost is the admission wait reported by remote_heavy's host.
 	WhyHost = "host"
-	// WhyLock is the wait for a task lock another graft holds.
+	// WhyLock is the wait for a task lock or the repository's, held by another
+	// graft.
 	WhyLock = "lock"
 	// WhySudo is the wait for a deploy's sudo confirmation.
 	WhySudo = "sudo"
@@ -7287,7 +7288,17 @@ func waitObserverFrom(ctx context.Context) func(stats.WaitSpan) {
 	return observer
 }
 
-func (r *Runner) installGateContext(ctx context.Context) context.Context {
+// WaitedIn adds a wait of d that ends now to the tasks ctx was made for, if any.
+func WaitedIn(ctx context.Context, why string, d time.Duration) {
+	if observe := waitObserverFrom(ctx); observe != nil && d > 0 {
+		end := time.Now()
+		observe(stats.NewWaitSpan(end.Add(-d), end, why))
+	}
+}
+
+// waitsContext is ctx for work of the running tasks outside this runner: its
+// waits are theirs.
+func (r *Runner) waitsContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, waitObserverKey{}, func(span stats.WaitSpan) {
 		r.waitedBetweenContext(ctx, span)
 	})
