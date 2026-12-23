@@ -3556,6 +3556,37 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 		}
 	}
 	if !t.Heavy {
+		if r.gateSplit || len(r.frames) < 2 || !r.frames[len(r.frames)-2].remote {
+			return none, nil
+		}
+		light, err := r.taskLightByHistory(name, t)
+		if err != nil {
+			return nil, err
+		}
+		if light {
+			return none, nil
+		}
+		// An unmarked child of a task placed on the host follows it unless
+		// its own runs here have proved it light. Treat the inherited work
+		// as heavy for placement and stats, but let the ordinary heavy
+		// placement rules keep machine-bound work here.
+		f.heavy = true
+		remote, here, err := r.chooseHeavyPlacement(ctx, name, taskMemoryMax(t), taskMemoryHigh(t), func() (bool, string, error) {
+			return r.placeHeavy(ctx, name, t, r.Root, args)
+		})
+		if err != nil {
+			return nil, err
+		}
+		f.remote, f.here = remote, here
+		if !remote {
+			heavy, err := r.taskHeavyByHistory(name, t)
+			if err != nil {
+				return nil, err
+			}
+			if f.heavy = heavy; heavy {
+				return r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
+			}
+		}
 		return none, nil
 	}
 	if r.LightByHistory[name] {
@@ -3594,6 +3625,32 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 		return none, nil
 	}
 	return r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
+}
+
+// taskLightByHistory reports whether this unmarked task has enough cheap
+// runs on this machine to stay local inside a host task.
+func (r *Runner) taskLightByHistory(name string, t *config.Task) (bool, error) {
+	if r.HeavyHistoryPath == "" || r.HeavyHistoryKeyPrefix == "" || r.LightLimit <= 0 {
+		return false, nil
+	}
+	h, _, _, err := TaskHistoryOf(r.HeavyHistoryPath, r.HeavyHistoryKeyPrefix+"\x00"+name, r.LightLimit, time.Now(), t)
+	if err != nil {
+		return false, fmt.Errorf("reading light history for task %s: %w", name, err)
+	}
+	return h.Light(r.LightLimit), nil
+}
+
+// taskHeavyByHistory reports whether an unmarked task needs this machine's
+// heavy queue when its parent host cannot take it.
+func (r *Runner) taskHeavyByHistory(name string, t *config.Task) (bool, error) {
+	if r.HeavyHistoryPath == "" || r.HeavyHistoryKeyPrefix == "" || r.LightLimit <= 0 {
+		return false, nil
+	}
+	_, heavy, _, err := TaskHistoryOf(r.HeavyHistoryPath, r.HeavyHistoryKeyPrefix+"\x00"+name, r.LightLimit, time.Now(), t)
+	if err != nil {
+		return false, fmt.Errorf("reading heavy history for task %s: %w", name, err)
+	}
+	return heavy, nil
 }
 
 func taskMemoryHigh(t *config.Task) string {
