@@ -18,10 +18,22 @@ import (
 
 // The fake clock advances only on a sample or a queue pause. Every call
 // starts a new machine, as independent graft processes do.
+// setLimits gives m limits of its own instead of the user's file.
+func setLimits(m *machine, limits pressure.Limits) {
+	m.limits, m.limitsErr = limits, nil
+	m.readLimits = func() (pressure.Limits, error) { return limits, nil }
+}
+
+func setSwapWindow(m *machine, window time.Duration) {
+	limits := m.limits
+	limits.SwapWindow = window
+	setLimits(m, limits)
+}
+
 func measuredMachine(t *testing.T, now *time.Time, path string) *machine {
 	t.Helper()
 	m := newMachine(userconfig.DefaultLoad, io.Discard, "build", "projectA:build")
-	m.limits.SwapWindow = time.Second
+	setSwapWindow(m, time.Second)
 	m.admissionStart = *now
 	m.now = func() time.Time { return *now }
 	m.bootNow = func() (bootStamp, error) {

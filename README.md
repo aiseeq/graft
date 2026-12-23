@@ -101,6 +101,7 @@ merge:
 Machine pressure limits are shared with akit's `busy` command. Set them in
 `<user config dir>/akit/pressure.yaml` (Linux: `~/.config/akit/pressure.yaml`),
 using the [akit pressure keys and defaults](https://github.com/aiseeq/akit/blob/main/pressure/limits.go).
+A waiting task takes a change at its next measurement.
 The keys are `runnable`, `max_io_full`, `max_dirty_mb`, `max_mem_some`,
 `max_swap_kbs` and `swap_window`; graft's `load:` holds only its task queue
 settings.

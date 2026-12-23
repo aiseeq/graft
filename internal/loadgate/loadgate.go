@@ -1414,6 +1414,8 @@ type machine struct {
 	l                    userconfig.MachineLoad
 	limits               pressure.Limits
 	limitsErr            error
+	limitsWarned         bool
+	readLimits           func() (pressure.Limits, error)
 	log                  io.Writer
 	name, kind           string
 	pastLoad             string
@@ -1511,7 +1513,20 @@ func newMachine(l userconfig.MachineLoad, log io.Writer, name, kind string) *mac
 		proc = dir
 	}
 	limits, limitsErr := pressure.UserLimits()
-	return &machine{proc: proc, bootNow: bootNow, sampleSleep: sleep, l: l, limits: limits, limitsErr: limitsErr, log: log, name: name, kind: kind, now: time.Now, sleep: sleep, meter: pressureMeterFactory(proc), waits: Waits{}, admissionStart: time.Now()}
+	return &machine{proc: proc, bootNow: bootNow, sampleSleep: sleep, l: l, limits: limits, limitsErr: limitsErr, readLimits: pressure.UserLimits, log: log, name: name, kind: kind, now: time.Now, sleep: sleep, meter: pressureMeterFactory(proc), waits: Waits{}, admissionStart: time.Now()}
+}
+
+// refreshLimits takes the limits as they are now: a task may wait for hours,
+// and a change must reach it too. A file that broke meanwhile changes nothing.
+func (m *machine) refreshLimits() {
+	limits, err := m.readLimits()
+	switch {
+	case err == nil:
+		m.limits, m.limitsErr = limits, nil
+	case m.limitsErr == nil && !m.limitsWarned:
+		m.limitsWarned = true
+		fmt.Fprintf(m.log, "graft: %s: warning: pressure limits not read, the previous ones stay: %v\n", m.name, err)
+	}
 }
 
 func (m *machine) admission() Admission {
@@ -1647,6 +1662,7 @@ var measures = map[string]struct{ why, setting string }{
 func (m *machine) busy(ctx context.Context, fresh bool) (busyness, error) {
 	m.skippedLoadAvg = false
 	m.decision = admissionDecision{}
+	m.refreshLimits()
 	if m.limitsErr != nil {
 		return busyness{}, fmt.Errorf("reading pressure limits: %w", m.limitsErr)
 	}

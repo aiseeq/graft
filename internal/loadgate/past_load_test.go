@@ -118,7 +118,7 @@ func TestPastLoadWithCPUAndOtherPressureWaitsWithReason(t *testing.T) {
 			var output bytes.Buffer
 			m := newMachine(testLoad, &output, "authorized", "projectA:authorized")
 			m.pastLoad = "tl dd4a9367:6208"
-			m.limits = pressure.Limits{Runnable: 11, MaxIOFull: 10, MaxDirtyMB: 64, MaxMemSome: 10, MaxSwapKBs: 1024}
+			setLimits(m, pressure.Limits{Runnable: 11, MaxIOFull: 10, MaxDirtyMB: 64, MaxMemSome: 10, MaxSwapKBs: 1024})
 			tc.load.Runnable, tc.load.Threads = 12, 22
 			if tc.name == "disk" {
 				tc.load.IOWindow = 5 * time.Second
@@ -149,7 +149,7 @@ func TestPastLoadStillWaitsForNonCPUMeasures(t *testing.T) {
 			var output bytes.Buffer
 			m := newMachine(testLoad, &output, "authorized", "projectA:authorized")
 			m.pastLoad = "tl dd4a9367:6208"
-			m.limits = pressure.Limits{Runnable: 11, MaxIOFull: 10, MaxDirtyMB: 64, MaxMemSome: 10, MaxSwapKBs: 1024}
+			setLimits(m, pressure.Limits{Runnable: 11, MaxIOFull: 10, MaxDirtyMB: 64, MaxMemSome: 10, MaxSwapKBs: 1024})
 			tc.load.Runnable, tc.load.Threads = 12, 22
 			m.meter = &admissionMeter{verdicts: []pressure.Verdict{{Load: tc.load}}}
 			m.sleep = func(context.Context, time.Duration) error { return context.Canceled }
@@ -165,7 +165,7 @@ func TestPastLoadStillWaitsForNonCPUMeasures(t *testing.T) {
 		var output bytes.Buffer
 		m := newMachine(testLoad, &output, "authorized", "projectA:authorized")
 		m.pastLoad = "tl dd4a9367:6208"
-		m.limits = pressure.Limits{Runnable: 11, MaxIOFull: 10, MaxDirtyMB: 64, MaxMemSome: 10, MaxSwapKBs: 1024}
+		setLimits(m, pressure.Limits{Runnable: 11, MaxIOFull: 10, MaxDirtyMB: 64, MaxMemSome: 10, MaxSwapKBs: 1024})
 		m.meter = &admissionMeter{verdicts: []pressure.Verdict{{Load: pressure.Load{
 			Runnable: 12, Threads: 22, IOFull: 0, IOWindow: 5 * time.Second,
 			Disk: &pressure.DiskNow{Open: true, OpenMs: 37},
@@ -185,7 +185,7 @@ func TestPastLoadStillWaitsForNonCPUMeasures(t *testing.T) {
 		var output bytes.Buffer
 		m := newMachine(testLoad, &output, "authorized", "projectA:authorized")
 		m.pastLoad = "tl dd4a9367:6208"
-		m.limits = pressure.Limits{Runnable: 11}
+		setLimits(m, pressure.Limits{Runnable: 11})
 		m.meter = &admissionMeter{verdicts: []pressure.Verdict{{Load: pressure.Load{Runnable: 12, Threads: 22, QuietUntil: time.Now().Add(time.Hour)}}}}
 		m.sleep = func(context.Context, time.Duration) error { return context.Canceled }
 		err := m.admit(context.Background(), nil, filepath.Join(t.TempDir(), "load.lock"))
