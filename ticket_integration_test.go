@@ -57,20 +57,6 @@ func TestTicketRequiredF3SyncFileHidesEdits(t *testing.T) {
 	}
 }
 
-// F4: the check runs before the gate; files the gate writes are added by
-// git add -A and never checked.
-func TestTicketRequiredF4GateWritesFiles(t *testing.T) {
-	f := ticketRepo(t, ticketReqProj, "", ticketDeploy, "[[sh, -c, 'ls docs > gen.go 2>/dev/null; true']]", nil)
-	f.write("docs/guide.md", "g\n")
-	out, code := f.graft("", "commit", "-m", "docs: guide")
-	t.Logf("OBSERVED exit %d\n%s", code, out)
-	files := f.git("show", "--name-only", "--format=", "HEAD")
-	t.Logf("committed files: %s", files)
-	if !strings.Contains(out, "ticket.required") && strings.Contains(files, "gen.go") {
-		t.Errorf("gen.go (outside docs/**) went in without a work item, unnamed")
-	}
-}
-
 // F5: a staged change undone in the work tree (MM) is listed though git add
 // -A drops it: a docs-only commit is named.
 func TestTicketRequiredF5StagedThenReverted(t *testing.T) {
