@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/aiseeq/graft/v2/internal/deploystate"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
@@ -123,6 +124,55 @@ func adoptsOrphans(pid int) bool {
 	return pid <= 1 || err != nil || filepath.Base(argv[0]) == "systemd"
 }
 
+// graftRuns are the commands of graft on this machine, but this one.
+func graftRuns() ([]graftRun, error) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, fmt.Errorf("listing processes: %w", err)
+	}
+	var runs []graftRun
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		run, err := readGraftRun(pid)
+		if proc.Gone(err) || errors.Is(err, errNoRun) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, nil
+}
+
+// deployment says why cancelling the run would break a deploy off halfway,
+// "" when it would not: it is one, one of runs below it is, or it runs inside
+// one of live. A run inside keeps the deploy's mark in its environment, also
+// when the process that started it is gone.
+func (run graftRun) deployment(runs []graftRun, live []deploystate.Deployment) (string, error) {
+	if commandName(run.args) == "deploy" {
+		return "it is a deploy", nil
+	}
+	began := time.Now().Add(time.Second - run.duration) // the clocks differ by less
+	for _, d := range live {
+		if slices.Contains(strings.Split(run.env[deploystate.Env], ","), deploystate.Identity(d.Project, d.Target)) && d.Started.Before(began) {
+			return fmt.Sprintf("it runs inside the deploy of %s to %s", d.Project, d.Target), nil
+		}
+	}
+	for _, other := range runs {
+		if commandName(other.args) != "deploy" {
+			continue
+		}
+		if below, err := startedBy(other.stat.Parent, map[int]bool{run.pid: true}); err != nil || below {
+			return fmt.Sprintf("the deploy %d runs inside it", other.pid), err
+		}
+	}
+	return "", nil
+}
+
 func shorten(s string) string {
 	if r := []rune(strings.Join(strings.Fields(s), " ")); len(r) > 100 {
 		return string(r[:99]) + "…"
@@ -140,7 +190,11 @@ func (run graftRun) String() string {
 
 // Cancel stops the caller's own runs pids, waiting or running, as
 // Ctrl-C in their terminal would, and waits for their end; without pids it
-// lists them. A run of somebody else is not touched, its owner is named.
+// lists them. A run of somebody else is not touched, its owner is named, nor
+// is a deploy or what runs inside one. release and install stop as on Ctrl-C:
+// a release looks at the context only up to the end of its gate, before it
+// tags or pushes anything, and an install replaces each file whole and is
+// brought to its end by the next one.
 func (a *App) Cancel(ctx context.Context, pids []int) error {
 	if len(pids) == 0 {
 		return a.listOwnRuns(ctx)
@@ -173,8 +227,20 @@ func (a *App) cancelRun(ctx context.Context, pid int) error {
 	if owner != "" {
 		return fmt.Errorf("%d belongs to %s, not cancelled: graft %s", pid, owner, shorten(strings.Join(run.args, " ")))
 	}
-	if commandName(run.args) == "deploy" {
-		return fmt.Errorf("%d is a deploy, not cancelled: stop it in its own terminal", pid)
+	runs, err := graftRuns()
+	if err != nil {
+		return err
+	}
+	live, err := deploystate.Active()
+	if err != nil {
+		return fmt.Errorf("looking for deploys: %w", err)
+	}
+	why, err := run.deployment(runs, live)
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		return fmt.Errorf("%d not cancelled: %s; stop a deploy in its own terminal", pid, why)
 	}
 	// SIGINT is the one signal every graft command stops on.
 	if err := unix.PidfdSendSignal(fd, unix.SIGINT, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
@@ -200,11 +266,16 @@ func (a *App) cancelRun(ctx context.Context, pid int) error {
 var holderPID = regexp.MustCompile(`\bpid ([0-9]+)\b`)
 
 // listOwnRuns prints the caller's runs, those a listed one started
-// left out: they end with it.
+// left out: they end with it. One a deploy keeps from being cancelled is
+// printed with that.
 func (a *App) listOwnRuns(ctx context.Context) error {
-	entries, err := os.ReadDir("/proc")
+	all, err := graftRuns()
 	if err != nil {
-		return fmt.Errorf("listing processes: %w", err)
+		return err
+	}
+	live, err := deploystate.Active()
+	if err != nil {
+		return fmt.Errorf("looking for deploys: %w", err)
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
@@ -221,47 +292,58 @@ func (a *App) listOwnRuns(ctx context.Context) error {
 		}
 	}
 	var runs []graftRun
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid == os.Getpid() {
-			continue
-		}
-		run, err := readGraftRun(pid)
+	own, kept := map[int]bool{}, map[int]string{}
+	for _, run := range all {
+		owner, err := run.owner()
 		if err != nil {
-			continue // gone, or something else
+			return err
 		}
-		if owner, err := run.owner(); err != nil || owner != "" {
+		if owner != "" {
 			continue
 		}
-		run.waiting = waiting[entry.Name()]
+		run.waiting = waiting[strconv.Itoa(run.pid)]
 		runs = append(runs, run)
-	}
-	own := map[int]bool{}
-	for _, run := range runs {
 		own[run.pid] = true
+		why, err := run.deployment(all, live)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			kept[run.pid] = "; not to be cancelled: " + why
+		}
 	}
-	runs = slices.DeleteFunc(runs, func(run graftRun) bool { return startedBy(run.stat.Parent, own) })
-	if len(runs) == 0 {
+	var listed []graftRun
+	for _, run := range runs {
+		nested, err := startedBy(run.stat.Parent, own)
+		if err != nil {
+			return err
+		}
+		if !nested || kept[run.pid] != "" {
+			listed = append(listed, run)
+		}
+	}
+	if len(listed) == 0 {
 		a.printf("nothing of yours runs or waits")
 	}
-	slices.SortFunc(runs, func(x, y graftRun) int { return int(y.duration - x.duration) })
-	for _, run := range runs {
-		a.printf("%s", run)
+	slices.SortFunc(listed, func(x, y graftRun) int { return int(y.duration - x.duration) })
+	for _, run := range listed {
+		a.printf("%s%s", run, kept[run.pid])
 	}
 	return nil
 }
 
-// startedBy reports whether pid or a process above it is in own.
-func startedBy(pid int, own map[int]bool) bool {
+// startedBy reports whether pid or a process above it is in own; above one
+// that ended meanwhile there is nothing.
+func startedBy(pid int, own map[int]bool) (bool, error) {
 	for pid > 1 {
 		if own[pid] {
-			return true
+			return true, nil
 		}
 		stat, err := proc.ReadProcessStat(pid)
-		if err != nil {
-			return false
+		if err != nil && !proc.Gone(err) {
+			return false, err
 		}
 		pid = stat.Parent
 	}
-	return false
+	return false, nil
 }

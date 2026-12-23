@@ -22,8 +22,12 @@ func cancelWhen(t *testing.T, path string) context.Context {
 	t.Cleanup(cancel)
 	go func() {
 		defer cancel()
-		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 			if _, err := os.Stat(path); err == nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("%s did not appear", path)
 				return
 			}
 		}

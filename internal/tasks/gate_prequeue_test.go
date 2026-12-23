@@ -296,6 +296,7 @@ case "$1" in
       nodiff) printf '%s\n' 'failure without diff'; exit 1 ;;
       clean) exit 0 ;;
       hang) exec sleep 30 ;;
+      stubborn) trap '' INT TERM; echo running >> "$GO_FIX_LOG"; while :; do sleep 0.1; done ;;
     esac ;;
 esac
 exit 0
@@ -510,6 +511,42 @@ func testPreQueueSkipReasons(t *testing.T) {
 				t.Errorf("pre_queue_skip = %q, want busy: %s", rec.PreQueueSkip, why)
 			}
 		})
+	}
+}
+
+// The check only reads: cancelled, it gives the machine's turn back within
+// seconds even when go fix ignores the request, not after a step's grace.
+func TestGatePreQueueCancelFreesTheTurn(t *testing.T) {
+	r, log := preQueueFakeGo(t, "stubborn")
+	path, err := loadLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- r.Gate(ctx) }()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if calls, _ := os.ReadFile(log); strings.Contains(string(calls), "running") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("go fix did not start")
+		}
+	}
+	other := flock.New(path + ".prequeue.lock")
+	if locked, err := other.TryLock(); err != nil || locked {
+		t.Fatalf("the running check does not hold the turn: %v, %v", locked, err)
+	}
+	cancel()
+	waitCtx, stop := context.WithTimeout(context.Background(), 8*time.Second)
+	defer stop()
+	if locked, err := other.TryLockContext(waitCtx, 20*time.Millisecond); err != nil || !locked {
+		t.Errorf("the cancelled check still holds the turn: %v", err)
+	}
+	_ = other.Unlock()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("gate = %v, want context.Canceled", err)
 	}
 }
 

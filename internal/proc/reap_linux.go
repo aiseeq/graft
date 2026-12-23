@@ -220,8 +220,9 @@ func signalReaperCommand(pid int, cmd *exec.Cmd, sig unix.Signal) {
 // not passed on, the terminal sends them to the command's process group
 // itself; a SIGHUP or SIGINT the reaper was started ignoring stays ignored
 // for the command (Go keeps no other signal ignored). Once the command
-// ended, the processes left in its session get SIGTERM, then SIGKILL, with
-// the longer grace of a stop when the reaper was told to stop; those that
+// ended, the processes left in its session get SIGTERM, then SIGKILL: at
+// once when graft reap was told to stop, with a stopped step's graces under
+// StopOnCancel; those that
 // left the session (daemons) stay and are not waited for. A command that
 // could not start exits 127 when it is missing, 126 otherwise.
 func RunReaper(path string, argv []string) int {

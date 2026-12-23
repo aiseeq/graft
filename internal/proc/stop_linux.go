@@ -74,10 +74,9 @@ func firstSignal(pid int) unix.Signal {
 			return unix.SIGTERM
 		}
 	}
+	// Of a process that is gone nothing is left to read or to signal.
 	status, err := os.ReadFile(dir + "/status")
-	if err != nil {
-		return unix.SIGINT // gone: the signal finds nobody
-	}
+	reportUnread(err)
 	has := func(set string, sig unix.Signal) bool {
 		_, rest, _ := strings.Cut(string(status), "\n"+set+":")
 		line, _, _ := strings.Cut(rest, "\n")
@@ -88,6 +87,13 @@ func firstSignal(pid int) unix.Signal {
 		return unix.SIGTERM
 	}
 	return unix.SIGINT
+}
+
+// reportUnread tells err of reading a process that is not gone.
+func reportUnread(err error) {
+	if err != nil && !Gone(err) {
+		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
+	}
 }
 
 // firstSignal is pid's first signal, 0 when it has had it: the terminal's
@@ -104,7 +110,8 @@ func (r *reaper) firstSignal(pid int) unix.Signal {
 
 // endOrphans ends the processes the command left in its session, after a
 // settle in which a starting daemon leaves the session. A stop asked for by
-// then gives them the time a step has.
+// then gives them the time a step has; under graft reap it cuts their grace
+// to none, its callers wait less than a step's grace before their SIGKILL.
 func (r *reaper) endOrphans(sigs <-chan os.Signal) error {
 	if r.ended {
 		return nil
@@ -115,13 +122,10 @@ func (r *reaper) endOrphans(sigs <-chan os.Signal) error {
 			return err
 		}
 	}
-	switch {
-	case !r.stop:
-		return r.end([]stopRound{{unix.SIGTERM, orphanGrace}, {unix.SIGKILL, orphanKill}}, sigs)
-	case r.stepGrace == 0:
-		return r.end([]stopRound{{unix.SIGTERM, StopGrace}, {unix.SIGKILL, orphanKill}}, sigs)
+	if r.stop && r.stepGrace > 0 {
+		return r.end(stepStop(r.stepGrace), sigs)
 	}
-	return r.end(stepStop(r.stepGrace), sigs)
+	return r.end([]stopRound{{unix.SIGTERM, orphanGrace}, {unix.SIGKILL, orphanKill}}, sigs)
 }
 
 // end takes the reaper's session through rounds until no process is left. A
@@ -138,7 +142,7 @@ func (r *reaper) end(rounds []stopRound, sigs <-chan os.Signal) error {
 		r.signalAll(left, round.sig)
 		interrupts := r.interrupts
 		left, err = r.settle(round.grace, sigs, func() bool {
-			return round.sig != unix.SIGKILL && r.interrupts > interrupts
+			return round.sig != unix.SIGKILL && (r.interrupts > interrupts || r.stop && r.stepGrace == 0)
 		})
 		r.reportUnsent()
 	}
@@ -219,7 +223,8 @@ func splitNestedSteps(pids []int) (own, nested []int) {
 	below := map[int]bool{}
 	for _, pid := range pids {
 		argv, err := Cmdline(pid)
-		if err != nil || argv[0] != reapArg0 {
+		reportUnread(err)
+		if len(argv) == 0 || argv[0] != reapArg0 {
 			continue
 		}
 		if !adopted(pid) {
@@ -281,43 +286,81 @@ func signalSelected(round []unsentSignal) []unsentSignal {
 	return unsent
 }
 
-// goBuildDir is go's build directory in the argv of a compiler or a test
-// binary go runs.
-var goBuildDir = regexp.MustCompile(`/[^\x00=:;,"' ]*/go-build[0-9]+`)
+// goBuildDir is go's build directory in the path of a file a build has there.
+var goBuildDir = regexp.MustCompile(`^(/.*/go-build[0-9]+)/b[0-9]+/`)
 
-// noteBuildDirs keeps the build directories pids name. go removes its own
-// only when it ends by itself: it handles no signal while it builds. A
-// GOTMPDIR of the step's own would find them all, but it changes the
-// environment tests are cached by.
+// goTool is the program of a tool go builds with, in its GOROOT.
+var goTool = regexp.MustCompile(`/pkg/tool/[^/]+/(asm|cgo|compile|cover|fix|link|pack|preprofile|vet)$`)
+
+// noteBuildDirs keeps the build directories pids work in: the one a test
+// binary or go run's program lies in, and the one whose files a tool of go's
+// is given. Any other process may name the directory of somebody else's
+// build. go removes its own only when it ends by itself: it handles no signal
+// while it builds. A GOTMPDIR of the step's own would find them all, but it
+// changes the environment tests are cached by.
 func (r *reaper) noteBuildDirs(pids []int) {
 	for _, pid := range pids {
-		argv, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
-		if err != nil {
-			continue
+		exe, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+		reportUnread(err)
+		files := []string{exe}
+		if goTool.MatchString(exe) {
+			files, err = Cmdline(pid)
+			reportUnread(err)
 		}
-		for _, dir := range goBuildDir.FindAllString(string(argv), -1) {
-			if r.buildDirs == nil {
-				r.buildDirs = map[string]bool{}
+		for _, file := range files {
+			if m := goBuildDir.FindStringSubmatch(file); m != nil {
+				if r.buildDirs == nil {
+					r.buildDirs = map[string]bool{}
+				}
+				r.buildDirs[m[1]] = true
 			}
-			r.buildDirs[dir] = true
 		}
 	}
 }
 
 // removeBuildDirs removes the noted directories made since the reaper
-// started, so by its step, once no process of the step can use them.
+// started, once no process of the step can use them. One reached through a
+// symbolic link stays.
 func (r *reaper) removeBuildDirs() error {
 	if len(r.buildDirs) == 0 {
 		return nil
 	}
-	if err := r.reapAll(); err != nil || !r.childless {
-		return err
+	// A process just killed takes a moment before it can be reaped.
+	for deadline := time.Now().Add(orphanKill); ; time.Sleep(5 * time.Millisecond) {
+		if err := r.reapAll(); err != nil {
+			return err
+		}
+		if r.childless {
+			break
+		}
+		pids, err := descendants(os.Getpid())
+		if err != nil {
+			return err
+		}
+		for _, pid := range pids {
+			if zombie, err := isZombie(pid); err != nil || !zombie {
+				return err // a daemon of the step
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
 	}
 	var errs []error
 	for dir := range r.buildDirs {
+		resolved, err := filepath.EvalSymlinks(dir)
 		var st unix.Statx_t
-		err := unix.Statx(unix.AT_FDCWD, dir, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, &st)
-		if err != nil || filepath.Clean(dir) != dir || st.Mode&unix.S_IFMT != unix.S_IFDIR ||
+		if err == nil {
+			err = unix.Statx(unix.AT_FDCWD, dir, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_BASIC_STATS|unix.STATX_BTIME, &st)
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			continue // go removed it
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("looking at %s: %w", dir, err))
+			continue
+		}
+		if resolved != dir || st.Mode&unix.S_IFMT != unix.S_IFDIR ||
 			st.Mask&unix.STATX_BTIME == 0 || time.Unix(st.Btime.Sec, int64(st.Btime.Nsec)).Before(r.started) {
 			continue
 		}

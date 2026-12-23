@@ -5051,6 +5051,15 @@ var localStopGrace = proc.StopGrace
 // stopLocalCommand makes a local command run under a reaper, whose orphans
 // cannot reach the session manager, and stop when its context ends.
 func (r *Runner) stopLocalCommand(cmd *exec.Cmd, local bool) {
+	r.stopLocalCommandWithin(cmd, local, localStopGrace)
+}
+
+// readOnlyStopGrace is the grace of a command that only reads and has nothing
+// to clean up: go fix -diff and go list, which run also before the queue under
+// a lock other gates wait for.
+const readOnlyStopGrace = time.Second
+
+func (r *Runner) stopLocalCommandWithin(cmd *exec.Cmd, local bool, grace time.Duration) {
 	if local {
 		proc.Reap(cmd)
 		if r.snapshot != nil {
@@ -5058,7 +5067,7 @@ func (r *Runner) stopLocalCommand(cmd *exec.Cmd, local bool) {
 		}
 		// StopOnCancel keeps the reaper alive long enough to finish stopping
 		// the command tree and to preserve the command's exit status.
-		proc.StopOnCancel(cmd, localStopGrace, func(err error) {
+		proc.StopOnCancel(cmd, grace, func(err error) {
 			if r.Stats != nil {
 				r.Stats.Warn(fmt.Errorf("stopping command tree: %w", err))
 			}

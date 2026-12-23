@@ -34,7 +34,7 @@ func eventually(t *testing.T, what string, limit time.Duration, ok func() bool) 
 func TestCancelOwnOrphanedRun(t *testing.T) {
 	// The runs below are adopted by the test, not by the session manager.
 	if err := akitproc.BecomeChildSubreaper(); err != nil {
-		t.Skip(err)
+		t.Fatal(err)
 	}
 	for state, load := range map[string]int{"waiting": 30, "running": 1} {
 		t.Run(state, func(t *testing.T) {
@@ -109,6 +109,97 @@ func TestCancelOwnOrphanedRun(t *testing.T) {
 				t.Errorf("its place in the queue is still there: %v", left)
 			}
 		})
+	}
+}
+
+// A run inside a live deploy, one whose starter is gone too, and a run the
+// deploy itself is inside are listed with the reason and not stopped: the
+// deploy would break off halfway. Once the deploy ended, what it left is an
+// ordinary run.
+func TestCancelLeavesDeployAlone(t *testing.T) {
+	// The orphan below is adopted by the test, not by the session manager.
+	if err := akitproc.BecomeChildSubreaper(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	f := newRepo(t, map[string]string{
+		".graft.yaml": `schema: 1
+version: {mode: none}
+envs:
+  local: {}
+deploy:
+  remote: origin
+  targets:
+    box:
+      env: local
+      run: [sh, deploy.sh]
+`,
+		"deploy.sh": `setsid -f sh -c '"$1" exec -- sleep 60 >/dev/null 2>&1 & echo $! > "$2/orphan"; exit' sh "$GRAFT_UNDER_TEST" "$STATE"
+"$GRAFT_UNDER_TEST" exec -- sh -c 'echo > "$STATE/started"; while [ ! -e "$STATE/go" ]; do sleep 0.05; done' &
+echo $! > "$STATE/child"
+wait $! && echo > "$STATE/deployed"
+`,
+	}, "origin")
+	f.mustPlainCommit("feat: base")
+	f.git("push", "-u", "origin", "HEAD")
+	f.env = append(f.env, "XDG_CACHE_HOME="+t.TempDir(), "GRAFT_UNDER_TEST="+graftBin, "STATE="+dir, "CLAUDE_CODE_SESSION_ID=own-"+filepath.Base(dir))
+
+	log, err := os.Create(filepath.Join(dir, "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	outer := exec.Command(graftBin, "exec", "--", graftBin, "deploy", "box")
+	outer.Dir, outer.Env = f.work, append(append([]string{}, testEnv...), f.env...)
+	outer.Stdout, outer.Stderr = log, log
+	if err := outer.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := false
+	t.Cleanup(func() {
+		if !ended {
+			stopTestChild(outer)
+		}
+	})
+	eventually(t, "the deploy's script", 30*time.Second, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "started"))
+		return err == nil
+	})
+	orphan, child := waitForProcessID(t, filepath.Join(dir, "orphan")), waitForProcessID(t, filepath.Join(dir, "child"))
+	t.Cleanup(func() { _ = akitproc.SignalDescendant(orphan, syscall.SIGKILL) })
+
+	list := f.mustGraft("cancel")
+	deploys := regexp.MustCompile(`(?m)^graft: (\d+) running .*: graft deploy box; not to be cancelled: it is a deploy$`).FindStringSubmatch(list)
+	if deploys == nil {
+		t.Fatalf("the list lacks the deploy:\n%s", list)
+	}
+	inside := "it runs inside the deploy of " + f.work + " to box"
+	for pid, why := range map[string]string{
+		deploys[1]:                      "it is a deploy",
+		strconv.Itoa(child):             inside,
+		strconv.Itoa(orphan):            inside,
+		strconv.Itoa(outer.Process.Pid): "the deploy " + deploys[1] + " runs inside it",
+	} {
+		if !regexp.MustCompile(`(?m)^graft: ` + pid + ` running .*; not to be cancelled: ` + regexp.QuoteMeta(why) + `$`).MatchString(list) {
+			t.Errorf("the list lacks %s with %q:\n%s", pid, why, list)
+		}
+		if out, code := f.graft("", "cancel", pid); code == 0 || !strings.Contains(out, pid+" not cancelled: "+why) {
+			t.Errorf("cancel %s: exit %d, want %q\n%s", pid, code, why, out)
+		}
+	}
+	writeFile(t, filepath.Join(dir, "go"), "")
+	err = waitProcess(t, outer)
+	ended = true
+	out, _ := os.ReadFile(log.Name())
+	if err != nil {
+		t.Errorf("the deploy ended with %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "deployed")); err != nil {
+		t.Errorf("the deploy broke off: %v\n%s", err, out)
+	}
+
+	if out := f.mustGraft("cancel", strconv.Itoa(orphan)); !strings.Contains(out, "cancelled "+strconv.Itoa(orphan)) {
+		t.Errorf("cancel of what the ended deploy left:\n%s", out)
 	}
 }
 

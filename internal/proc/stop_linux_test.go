@@ -209,6 +209,24 @@ time.sleep(30)`}, unix.SIGTERM, ""},
 	}
 }
 
+// A step stopped once its command ended by itself gives what the command left
+// the time a stopped step has, not what an orphan has.
+func TestStopOfEndedStepLetsOrphanCleanUp(t *testing.T) {
+	dir := t.TempDir()
+	cmd, _ := stoppable(t, true, 20*time.Second, "sh", "-c", `sh -c 'trap "sleep 3; echo done > \"$1/cleaned\"; exit" TERM
+while [ "$(ps -o ppid= -p $$ | tr -d " ")" != "$2" ]; do sleep 0.01; done
+kill -TERM "$2"
+while :; do sleep 0.05; done' sh "$1" "$PPID" &
+exit 0`, "sh", dir)
+	start(t, cmd)
+	if err := cmd.Wait(); err != nil {
+		t.Errorf("the command's exit 0 became %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "cleaned")); err != nil || string(data) != "done\n" {
+		t.Errorf("the cleanup was cut short: %q, %v", data, err)
+	}
+}
+
 // The steps of a graft below are left to it; a reaper whose graft is gone
 // is not.
 func TestNestedStepsAreLeftToTheirGraft(t *testing.T) {
@@ -250,48 +268,142 @@ func TestNestedStop(t *testing.T) {
 	_ = cmd.Run()
 }
 
-// A stop removes the build directory the step's go left, and no other one.
+// A stop removes the build directories the step's test binary lies in and
+// its compiler works in, and none that another process names or that was there
+// before the step: they may be of somebody else's build.
 func TestStopRemovesGoBuildDir(t *testing.T) {
-	dir := t.TempDir()
-	older := filepath.Join(dir, "go-build1")
-	if err := os.Mkdir(older, 0o755); err != nil {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := func(name string) string {
+		b001 := filepath.Join(dir, name, "b001")
+		if err := os.MkdirAll(b001, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return b001
+	}
+	program := func(path string) string {
+		data, err := os.ReadFile("/proc/self/exe")
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(path), 0o755)
+		}
+		if err == nil {
+			err = os.WriteFile(path, data, 0o755)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	compiler := program(filepath.Join(dir, "goroot/pkg/tool/linux_amd64/compile"))
+	program(filepath.Join(work("go-build1"), "older.test"))
+	if err := os.Symlink(dir, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(20 * time.Millisecond) // the directory's clock ticks more coarsely than time.Now
-	cmd, cancel := stoppable(t, true, 5*time.Second, "sh", "-c", `mkdir -p "$1/go-build2/b001" "$1/go-build3"
-sh -c 'echo $$ > "$1/pid"; while :; do sleep 0.05; done' sh "$1" -importcfg="$1/go-build2/b001/importcfg" "$1/go-build1/b001/x.test" &
-wait`, "sh", dir)
+	t.Setenv(stubbornEnv, filepath.Join(dir, "signals"))
+	cmd, cancel := stoppable(t, true, 500*time.Millisecond, "bash", "-c", `cd "$1" || exit
+while [ ! -e go ]; do sleep 0.01; done
+run() { "$@" & }
+run go-build1/b001/older.test -test.run='^TestStubbornCommand$'
+run go-build2/b001/own.test -test.run='^TestStubbornCommand$' "$1/go-build3/b001/x"
+run "$2" -test.run='^TestStubbornCommand$' -- -o "$1/go-build4/b001/_pkg_.a" -X="$1/go-build5/b001/x" "$1/link/go-build6/b001/x"
+run sh -c 'while :; do sleep 0.05; done' "$1/go-build7/b001/x"
+run cat "$1/go-build8/b001/fifo"
+(exec -a "$1/go-build9/b001/x" sleep 30) &
+wait`, "bash", dir, compiler)
 	start(t, cmd)
-	pidIn(t, filepath.Join(dir, "pid"))
+	// Made after the step's start, as by a build beside it.
+	time.Sleep(20 * time.Millisecond)
+	program(filepath.Join(work("go-build2"), "own.test"))
+	for _, n := range []string{"3", "4", "5", "6", "7", "8", "9"} {
+		work("go-build" + n)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, "go-build8/b001/fifo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	named := func(pid int) string {
+		argv, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+		if err != nil {
+			return ""
+		}
+		return string(argv)
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		pids, err := descendants(cmd.Process.Pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var argv strings.Builder
+		for _, pid := range pids {
+			argv.WriteString(named(pid))
+		}
+		signals, _ := os.ReadFile(filepath.Join(dir, "signals"))
+		if strings.Contains(argv.String(), "/go-build7/") && strings.Contains(argv.String(), "/go-build8/") &&
+			strings.Contains(argv.String(), "/go-build9/b001/x\x0030") && strings.Count(string(signals), "ready") == 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the step's processes did not start: %q, %q", argv.String(), signals)
+		}
+	}
 	cancel()
 	_ = cmd.Wait()
 	left, err := filepath.Glob(filepath.Join(dir, "go-build*"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{older, filepath.Join(dir, "go-build3")}; !slices.Equal(left, want) {
-		t.Errorf("left %v, want the older directory and the one no process named: %v", left, want)
+	var want []string
+	for _, n := range []string{"1", "3", "5", "6", "7", "8", "9"} {
+		want = append(want, filepath.Join(dir, "go-build"+n))
+	}
+	if !slices.Equal(left, want) {
+		t.Errorf("left %v, want all but the test binary's and the compiler's own: %v", left, want)
 	}
 }
 
 // The same with go itself, which leaves its directory on SIGINT and SIGTERM.
+// The compiler is held where the stop finds it: between two compilers no
+// process tells the directory.
 func TestStopRemovesDirOfInterruptedGo(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds part of the standard library")
 	}
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("GOTMPDIR", dir)
 	t.Setenv("GOCACHE", t.TempDir())
-	cmd, cancel := stoppable(t, true, 10*time.Second, "go", "build", "-p", "1", "-o", os.DevNull, "net/http")
+	cmd, cancel := stoppable(t, true, 500*time.Millisecond, "go", "build", "-p", "1", "-o", os.DevNull, "net/http")
 	start(t, cmd)
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+	compiles := func(pid int) bool {
+		argv, _ := Cmdline(pid)
+		return len(argv) > 0 && filepath.Base(argv[0]) == "compile" && strings.Contains(strings.Join(argv, " "), dir+"/go-build")
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		pids, err := descendants(cmd.Process.Pid)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if slices.ContainsFunc(pids, func(pid int) bool {
-			argv, _ := Cmdline(pid)
-			return strings.Contains(strings.Join(argv, " "), dir+"/go-build")
+			if !compiles(pid) || akitproc.SignalDescendant(pid, syscall.SIGSTOP) != nil {
+				return false
+			}
+			for {
+				stat, err := ReadProcessStat(pid)
+				if err != nil || stat.State == "Z" || stat.State == "X" {
+					return false // it ended before the signal
+				}
+				if stat.State == "T" {
+					return compiles(pid)
+				}
+				time.Sleep(time.Millisecond)
+			}
 		}) {
 			break
 		}
@@ -301,7 +413,7 @@ func TestStopRemovesDirOfInterruptedGo(t *testing.T) {
 	}
 	cancel()
 	_ = cmd.Wait()
-	if left, err := os.ReadDir(dir); err != nil || len(left) > 0 {
+	if left, err := filepath.Glob(filepath.Join(dir, "go-build*")); err != nil || len(left) > 0 {
 		t.Errorf("left in GOTMPDIR: %v, %v", left, err)
 	}
 }

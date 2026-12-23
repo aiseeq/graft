@@ -347,7 +347,8 @@ exit 0`)
 }
 
 // A SIGTERM that reaches the reaper while it ends the command's orphans,
-// from one of them here, neither ends it nor loses the command's status.
+// from one of them here, neither ends it nor loses the command's status:
+// it hurries the orphans to SIGKILL.
 func TestReapSignalWhileEndingOrphans(t *testing.T) {
 	dir := t.TempDir()
 	// The orphan ignores SIGTERM and signals the pid the test started and
@@ -365,17 +366,14 @@ exec sleep 30
 	if err := os.WriteFile(filepath.Join(dir, "stub.sh"), []byte(stub), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("sh", "-c", `(sleep 0.1; exec sh "$1/stub.sh" "$1") &
-exit 0`, "sh", dir)
-	Reap(cmd)
-	cmd.Env = append(cmd.Env, stepGraceEnv+"=300ms")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	start := time.Now()
+	cmd := reaped(t, dir, `(sleep 0.1; exec sh "$1/stub.sh" "$1") &
+exit 0`)
 	if err := os.WriteFile(filepath.Join(dir, "expect"), []byte(strconv.Itoa(cmd.Process.Pid)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	err := cmd.Wait()
+	took := time.Since(start)
 	orphan := pidIn(t, filepath.Join(dir, "orphan"))
 	stopAfter(t, orphan)
 	if err != nil {
@@ -383,6 +381,9 @@ exit 0`, "sh", dir)
 	}
 	if running(orphan) {
 		t.Errorf("the orphan %d outlived the reaper", orphan)
+	}
+	if took >= orphanSettle+orphanGrace {
+		t.Errorf("the reaper took %v: the signal did not hurry it to SIGKILL", took)
 	}
 }
 
@@ -448,26 +449,28 @@ func TestSignalReaperCommandUsesSignalCmd(t *testing.T) {
 	}
 }
 
-// SIGTERM to graft reap while its command runs ends the command, and what
-// it left has longer than orphanGrace for its cleanup.
-func TestReapSIGTERMGivesOrphansTime(t *testing.T) {
+// SIGTERM to graft reap while its command runs ends the command, and the
+// orphans after it at once: a caller that stops it waits no grace for them.
+func TestReapSIGTERMHurriesOrphans(t *testing.T) {
 	dir := t.TempDir()
-	cmd := reaped(t, dir, `sh -c 'trap "sleep 3; echo done > \"$1/cleaned\"; exit" TERM
-echo $$ > "$1/orphan"
-while :; do sleep 0.05; done' sh "$1" &
+	cmd := reaped(t, dir, `sh -c 'trap "" TERM; exec sleep 30' & echo $! > "$1/orphan"
 while :; do sleep 0.05; done`)
 	orphan := pidIn(t, filepath.Join(dir, "orphan"))
+	stopAfter(t, orphan)
+	start := time.Now()
 	if err := akitproc.SignalCmd(cmd, syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	if sig := signalOf(t, cmd.Wait()); sig != syscall.SIGTERM {
+	err := cmd.Wait()
+	took := time.Since(start)
+	if sig := signalOf(t, err); sig != syscall.SIGTERM {
 		t.Fatalf("the command ended with %v, want SIGTERM", sig)
-	}
-	if data, err := os.ReadFile(filepath.Join(dir, "cleaned")); err != nil || string(data) != "done\n" {
-		t.Errorf("the cleanup was cut short: %q, %v", data, err)
 	}
 	if running(orphan) {
 		t.Errorf("the orphan %d outlived the reaper", orphan)
+	}
+	if took >= orphanGrace {
+		t.Errorf("the reaper took %v after SIGTERM: it gave the orphans their grace", took)
 	}
 }
 

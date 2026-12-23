@@ -254,7 +254,7 @@ func (r *Runner) preQueueGoFixModule(ctx context.Context, gs *gateStep, changed 
 	cmd.Dir, cmd.Env = filepath.Join(r.Root, filepath.FromSlash(gs.task.Dir)), env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	r.stopLocalCommand(cmd, true)
+	r.stopLocalCommandWithin(cmd, true, readOnlyStopGrace)
 	err = cmd.Run()
 	if err == nil {
 		return "", nil
