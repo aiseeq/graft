@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -385,6 +386,17 @@ func TestRunsRelease(t *testing.T) {
 	}
 }
 
+// firstWrite closes done at the first write.
+type firstWrite struct {
+	once sync.Once
+	done chan struct{}
+}
+
+func (w *firstWrite) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.done) })
+	return len(p), nil
+}
+
 // The host of remote_heavy gets the clone for its {root}, and the clone lives
 // while the client of the step does, graft gone or not.
 func TestInstallCloneLivesWhileTheHostClientDoes(t *testing.T) {
@@ -396,7 +408,7 @@ func TestInstallCloneLivesWhileTheHostClientDoes(t *testing.T) {
 remote_heavy:
   host: hostA
   up: ["true"]
-  run: [sh, -c, 'printf "%s" "$1" > ROOT.host.tmp; mv ROOT.host.tmp ROOT.host; exec sleep 60', sh, '{root}']
+  run: [sh, -c, 'printf "%s" "$1" > ROOT.host.tmp; mv ROOT.host.tmp ROOT.host; echo started; exec sleep 60', sh, '{root}']
 `,
 	})
 	var out bytes.Buffer
@@ -405,22 +417,28 @@ remote_heavy:
 		t.Fatal(err)
 	}
 	clone := filepath.Dir(r.Root)
+	// The client's own output says that it started: graft is then done with
+	// the descriptors it passed on, which a file the client wrote does not say.
+	started := &firstWrite{done: make(chan struct{})}
+	r.Stdout = started
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- r.run(ctx, "heavy-check", nil) }()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if data, err := os.ReadFile(root + ".host"); err == nil {
-			if string(data) != filepath.Join(clone, filepath.Base(root)) || !strings.HasPrefix(clone, tmp) {
-				t.Errorf("the host got root %q, want the clone in %s", data, clone)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatalf("the check did not reach the host: %v\n%s", <-done, out.String())
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-started.done:
+	case err := <-done:
+		cancel()
+		t.Fatalf("the check ended before its client started: %v\n%s", err, out.String())
+	case <-time.After(30 * time.Second):
+		cancel()
+		t.Fatalf("the check did not reach the host: %v\n%s", <-done, out.String())
+	}
+	data, err := os.ReadFile(root + ".host")
+	if err != nil {
+		t.Error(err)
+	}
+	if string(data) != filepath.Join(clone, filepath.Base(root)) || !strings.HasPrefix(clone, tmp) {
+		t.Errorf("the host got root %q, want the clone in %s", data, clone)
 	}
 	// graft dies: its own descriptor of the owner file goes.
 	if err := r.snapshot.owner.Close(); err != nil {
