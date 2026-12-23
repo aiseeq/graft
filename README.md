@@ -65,6 +65,12 @@ load:                            # heavy tasks on a shared machine (heavy: true 
   interval: 5s                   # minimum gap between heavy admissions on this machine
   poll: 5s                       # default 5s; 0 anywhere here means the default
                                  # without a disk state source a poll under 5s waits 5s, the IO pressure window; a retry or a deadline can still end it early
+  continue:                      # on a host of remote_heavy: the next step of a check passes the queue (see below); no key: every step queues
+    passes: 2                    # tasks admitted this way that run at once
+    load: 20                     # runnable count and LA1 must be below it, below half of it in half mode
+    free: 10GB                   # MemAvailable must be at least this; units MB, GB, MiB, GiB
+    work: 120s                   # run time of the steps since the last ordinary admission
+    gap: 30s                     # longest pause between two steps
 limits:                          # graft stats marks the tasks over them, by median without the waits; a run over says so when it ends; project .graft.yaml limits override these except machine-wide light
   gate: 1m                       # default 1m: the full graft gate
   task: 8m                       # default 8m: any other task, a test run before a deploy, merge or release
@@ -297,6 +303,25 @@ Unavailable readings and the interval before the first admission are omitted. Wh
 the CPU seconds of all `*-graft.slice` cgroups under `user@<uid>.service`.
 Compare two readings only when `graft_cpu_set` matches across both lines,
 since creating, removing or recreating a slice changes the set.
+
+A check that sends its steps to a `remote_heavy` host one by one would wait
+in the queue there before each of them. With `load.continue` in the host's
+user config, a step that arrives within `gap` of the end of the previous one
+sent by the same graft process is admitted without the queue. A step whose
+command started leaves a mark as it ends, failed or stopped too, in
+`continues/` beside `load.lock`; the next step takes the mark away, so one
+mark admits one step. Such a step does not wait for `load.lock` or the
+interval and does not move them, but it queues as usual when `passes` tasks
+admitted this way are running, when `runnable` or LA1 is at `load` or cannot
+be read, when `MemAvailable` is below `free`, when the steps since the last
+ordinary admission ran for `work`, when quiet mode, the disk, writeback or
+swap would hold the queue, and, unless it is a priority task itself, while a
+priority task is queued. A lost or damaged mark means the ordinary queue too,
+with the reason on stderr. The file `continues/continues.pause` or
+`continues/continues.off` stops the passes while it exists: the first is for
+timers, the second for a person. The `admitted` line of such a step in
+`admissions.jsonl` has `continues` and `mem_available_mb`; the mark holds
+`runnable`, `la1` and `mem_available_mb` as the step ended.
 
 A heavy task inside
 a heavy task or the gate was admitted with it, and so is a graft that the
@@ -1114,7 +1139,8 @@ staticcheck of <host> not used: <why>, running here`, runs the step here,
 admitted, and keeps the reason in `here` of its stats record. The gate's own
 process and shell steps (`gate:` of `.graft.yaml`) run here as under `when:
 busy` to check the local tree. The built-in gofmt and lex checks run here
-as below, light ones without an admission; install and service steps and
+as below, light ones without an admission, and before the steps of the host
+when a `staticcheck` goes there, so that they do not come between two of them; install and service steps and
 bound steps run here admitted, as below. A gate's step that wrote files on the host runs again here at once
 (of `go vet` and `go fix -diff` sent as one command, as said above),
 and the gate's later steps still go; a step the host refused (`broken_exit`)
@@ -1815,6 +1841,7 @@ path) and runs
 even when the project has all Go checks disabled. The step runs after the
 built-in `go vet` and `go fix`, next to `staticcheck` and `gofmt`: like `gofmt`
 it runs only on this machine, and a split gate admits a row of local steps once.
+When a `staticcheck` goes to the `remote_heavy` host, both run before `go vet`.
 Files without such headers
 add no gate step. If lex reports an output edited by hand, follow its `lex
 absorb` suggestion and commit the result. In a linked git worktree, graft sets
@@ -2879,8 +2906,12 @@ without matching timestamps or process IDs.
   heavy exec can read this key from its environment or from the staged
   command prefix in `$J/cmd` before the payload starts. A second `env`
   removes the key before running the command and its children. The key
-  only labels the admission. Missing or unsupported metadata leaves the journals
-  unlinked and does not affect placement or admission.
+  labels the admission and names the mark of `load.continue`. Missing or
+  unsupported metadata leaves the journals unlinked and does not affect
+  placement or admission.
+- `GRAFT_CONTINUES=<step_id>` after that key names the last step this process
+  finished on the host, for `load.continue`. One step carries each name, a
+  repeat carries none, and the second `env` removes it too.
 - `remote-broken.jsonl` includes the key on the failure record, including
   retries whose launcher failed before a process step could be recorded.
 

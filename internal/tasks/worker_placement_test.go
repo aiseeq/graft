@@ -26,7 +26,7 @@ func TestWorkerPlacementCommand(t *testing.T) {
 	t.Setenv(placementEnv, "")
 	t.Setenv("J", t.TempDir())
 	outer := []string{"bash", "-c", `mapfile -d '' -t cmd <"$J/cmd"`}
-	if got, err := workerTicket(outer); err != nil || got.StepID != "" {
+	if got, err := workerTicket(outer); err != nil || got != nil {
 		t.Fatalf("older worker: %+v, %v", got, err)
 	}
 	for _, attempt := range []int{1, 3} {
@@ -39,11 +39,11 @@ func TestWorkerPlacementCommand(t *testing.T) {
 		payload := cmd.Args[len(r.remoteHeavy.Run):]
 		path := filepath.Join(os.Getenv("J"), "cmd")
 		writeTestFile(t, path, strings.Join(payload, "\x00")+"\x00")
-		if got, err := workerTicket(outer); err != nil || got != key {
+		if got, err := workerTicket(outer); err != nil || got == nil || got.key != key {
 			t.Fatalf("outer admission got %+v, want %+v", got, key)
 		}
 		writeTestFile(t, path, "env\x00other=x\x00"+want+"\x00")
-		if got, err := workerTicket(outer); err != nil || got.StepID != "" {
+		if got, err := workerTicket(outer); err != nil || got != nil {
 			t.Fatalf("accepted unrelated argument: %+v", got)
 		}
 		if attempt == 1 {
@@ -99,9 +99,9 @@ func TestStagedWorkerJob(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeTestFile(t, filepath.Join(os.Getenv("J"), "cmd"), tc.data)
-			placement, job, err := stagedWorkerValues(outer)
-			if err != nil || placement != tc.wantPlacement || job != tc.wantWorkerJob {
-				t.Fatalf("staged values=(%q, %q), err=%v; want (%q, %q)", placement, job, err, tc.wantPlacement, tc.wantWorkerJob)
+			placement, job, continues, err := stagedWorkerValues(outer)
+			if err != nil || placement != tc.wantPlacement || job != tc.wantWorkerJob || continues != "" {
+				t.Fatalf("staged values=(%q, %q, %q), err=%v; want (%q, %q, empty)", placement, job, continues, err, tc.wantPlacement, tc.wantWorkerJob)
 			}
 		})
 	}

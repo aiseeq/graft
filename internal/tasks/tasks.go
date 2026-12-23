@@ -278,7 +278,8 @@ type Runner struct {
 	remoteBusyReason           string
 	remoteStatusBlocksFallback bool
 	remoteStatusPaths          map[*exec.Cmd]string
-	remoteRetryDelay           time.Duration // overrides the worker retry interval in tests
+	remoteStepIDs              map[*exec.Cmd]string // StepID by worker command
+	remoteRetryDelay           time.Duration        // overrides the worker retry interval in tests
 	remoteControls             map[*exec.Cmd]*workerControl
 	remoteStatuses             map[*exec.Cmd]remoteWorkerStatusResult
 	retryingHostGit            bool
@@ -398,6 +399,10 @@ type frame struct {
 	preQueueSet      bool
 	preQueueSkip     string
 	releaseAdmission func() error
+	// worker is set in the exec of a step another graft sent here, and
+	// stepEnd leaves the mark its next step continues by.
+	worker           *workerStep
+	stepEnd          func() error
 	loadMachine      string
 	loadMachineSet   bool
 	mixedLoadMachine bool
@@ -517,7 +522,8 @@ func builtinGateGoCheck(s config.Step) bool {
 // gofmt, then the steps of the config. The checks that run only on this
 // machine stand in a row after those that may go to remote_heavy's host: a
 // split gate admits a row of local steps once (planStaticchecks moves the
-// staticchecks that go there too). A module is the
+// staticchecks that go there too, and the lex and gofmt checks before them).
+// A module is the
 // root when it has go.mod, and every directory below it with a go.mod that
 // git lists (tracked, or not ignored); testdata, vendor and node_modules are
 // skipped, and so are the directories of go_vet.exclude. The steps take
@@ -4963,11 +4969,13 @@ func (r *Runner) prepareExec(ctx context.Context, f *frame, t *config.Task, dir 
 		return nil, nil
 	}
 	if len(t.Run) == 1 {
-		key, keyErr := workerTicket(t.Run[0].Argv)
-		if keyErr != nil {
-			fmt.Fprintln(r.Stderr, "graft: worker admission unlinked:", keyErr)
+		sent, sentErr := workerTicket(t.Run[0].Argv)
+		if sentErr != nil {
+			fmt.Fprintln(r.Stderr, "graft: worker admission unlinked:", sentErr)
 		}
-		f.placement.local = key
+		if sent != nil {
+			f.placement.local, f.worker = sent.key, sent
+		}
 	}
 	return r.enterHeavy(ctx, ExecTask, r.ExecMemoryMax, r.ExecMemoryHigh)
 }
@@ -5565,6 +5573,11 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		// error of this early call is read there, not here.
 		_ = owner.releaseAdmission()
 	}
+	if owner != nil {
+		if markErr := owner.markStepEnd(); markErr != nil {
+			fmt.Fprintf(&output.notices, "graft: warning: the next step of this check will queue: %v\n", markErr)
+		}
+	}
 	// A successful step is not failed by a daemon holding its pipe.
 	if output.piped && errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
 		err = nil
@@ -5631,6 +5644,7 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 			r.remoteStatusBlocksFallback = true
 		}
 	}
+	r.noteRemoteStep(cmd)
 	if record {
 		if r.frames[len(r.frames)-1].remote {
 			r.workerPlacement(cmd, control)
@@ -6449,7 +6463,7 @@ func BaseEnv() ([]string, error) {
 	// it into the key of a test that calls os.Getwd, and the same code
 	// called from elsewhere would miss the test cache. A shell sets its own.
 	// Non-nil even when empty: the runner caches it and nil means not read yet.
-	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
+	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
 }
 
 // localAdmission consumes a winning admission without rejoining the FIFO.
@@ -6491,7 +6505,8 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 			err = errors.Join(err, fmt.Errorf("release heavy admission: %w", releaseErr))
 		}
 		if admittedNow && len(r.frames) > 0 {
-			r.frames[len(r.frames)-1].releaseAdmission = nil
+			f := r.frames[len(r.frames)-1]
+			f.releaseAdmission, f.stepEnd = nil, nil
 		}
 	}()
 	if r.heavy == 0 && (r.gateSplit || !r.LightByHistory[name]) {
@@ -6509,7 +6524,7 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		if n := len(r.frames); n > 0 {
 			f := r.frames[n-1]
 			r.markLocalWinner(f)
-			f.releaseAdmission = release
+			f.releaseAdmission, f.stepEnd = release, adm.StepEnd
 			f.rerunPriority = adm.RerunPriority
 		}
 	} else if r.heavy > 0 {
@@ -6879,6 +6894,10 @@ func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.
 	options := append([]loadgate.Option{loadgate.ForPlacement(placement), loadgate.InRush(r.project(), r.rushRun())}, extra...)
 	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].rerun != nil {
 		options = append(options, loadgate.Rerun(r.frames[n-1].rerunPlace))
+	}
+	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].worker != nil {
+		step := r.frames[n-1].worker
+		options = append(options, loadgate.ContinueStep(step.key.StepID, step.continues))
 	}
 	kind, past := r.kind(name), r.pastLoad()
 	var settle time.Duration

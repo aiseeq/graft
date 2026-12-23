@@ -307,3 +307,42 @@ func TestLoadAcceptsRetiredForecastSettings(t *testing.T) {
 		t.Fatalf("load settings %+v, %v", l, err)
 	}
 }
+
+func TestLoadContinue(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("APPDATA", dir)
+	path := filepath.Join(dir, "graft", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	read := func(value string) (*ContinueLoad, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("load: {poll: 5s"+value+"}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		l, err := LoadSettings()
+		return l.Continue, err
+	}
+	if c, err := read(""); err != nil || c != nil {
+		t.Errorf("without the key: %+v, %v; want none", c, err)
+	}
+	if c, err := read(", continue: {}"); err != nil || c == nil || *c != DefaultContinue {
+		t.Errorf("empty key: %+v, %v; want the defaults", c, err)
+	}
+	want := ContinueLoad{Passes: 1, Load: 7.5, Free: 512 << 20, Work: time.Minute, Gap: 10 * time.Second}
+	if c, err := read(", continue: {passes: 1, load: 7.5, free: 512MiB, work: 1m, gap: 10s}"); err != nil || c == nil || *c != want {
+		t.Errorf("all set: %+v, %v; want %+v", c, err, want)
+	}
+	for value, size := range map[string]ByteSize{"10GB": 10e9, "2 GiB": 2 << 30, "300MB": 300e6} {
+		if c, err := read(", continue: {free: " + value + "}"); err != nil || c == nil || c.Free != size {
+			t.Errorf("free %s: %+v, %v; want %d", value, c, err, size)
+		}
+	}
+	for _, bad := range []string{"passes: -1", "load: -1", "load: .nan", "work: -1s", "gap: -1s", "free: 10", "free: -1GB", "free: 0GB",
+		"free: 1.5GB", "free: 9999999999999GB", "free: GB", "place: 2"} {
+		if c, err := read(", continue: {" + bad + "}"); err == nil {
+			t.Errorf("%s: accepted as %+v", bad, c)
+		}
+	}
+}
