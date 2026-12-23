@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -250,22 +251,35 @@ func (c *Config) sideEffect(name string, seen map[string]bool) string {
 // GraftTasks are the tasks step s runs through graft <task> and graft run
 // <task>, graft exec -- graft <task> too: they belong to the step as a dep does.
 func (c *Config) GraftTasks(s Step) []string {
-	words := s.Argv
-	if s.Shell != "" {
-		words = strings.Fields(s.Shell)
+	words := shellWords(s.Shell)
+	for i, arg := range s.Argv {
+		if i > 0 && s.Argv[i-1] == "-c" {
+			words = append(words, shellWords(arg)...)
+		} else {
+			words = append(words, arg)
+		}
 	}
 	var names []string
-	for i := 0; i+1 < len(words); i++ {
-		if words[i] != "graft" {
+	for i, word := range words {
+		if word != "graft" {
 			continue
 		}
-		inner := words[i+1]
-		if inner == "run" && i+2 < len(words) {
-			inner = words[i+2]
+		rest := words[i+1:]
+		for len(rest) > 0 && (rest[0] == "run" || strings.HasPrefix(rest[0], "-")) {
+			rest = rest[1:]
 		}
-		if c.Tasks[inner] != nil {
-			names = append(names, inner)
+		if len(rest) == 0 || c.Tasks[rest[0]] == nil {
+			continue
+		}
+		names = append(names, rest[0])
+		if picked := c.Tasks[rest[0]].WithArgs; picked != "" && len(rest) > 1 {
+			names = append(names, picked)
 		}
 	}
 	return names
+}
+
+// shellWords are the words of script without what parts and groups commands.
+func shellWords(script string) []string {
+	return strings.FieldsFunc(script, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(";&|()`", r) })
 }

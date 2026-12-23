@@ -218,6 +218,32 @@ func TestInstallRaiseDoesNotPublishUnpushedParent(t *testing.T) {
 	}
 }
 
+// An install stopped while its raise waits for the lock has waited.
+func TestInstallRecordsTheWaitOfARaiseStoppedAtTheLock(t *testing.T) {
+	root, _, _ := installRaiseProject(t, "none", "[]")
+	held, err := lock.Acquire(t.Context(), filepath.Join(root, ".git", lockFile), 0, "graft merge", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Release() }()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	const wait = 300 * time.Millisecond
+	app := &App{Dir: root, Stdout: io.Discard}
+	app.Stderr = writerFunc(func(p []byte) (int, error) {
+		if strings.Contains(string(p), "graft merge") {
+			time.AfterFunc(wait, cancel)
+		}
+		return len(p), nil
+	})
+	if err := app.Run(ctx, nil, "install", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("install: %v", err)
+	}
+	if rec, ok := app.LastTaskRecord("install"); !ok || rec.WaitWhy[tasks.WhyLock] < wait.Seconds() {
+		t.Errorf("recorded %t: waited for %v; want the lock's", ok, rec.WaitWhy)
+	}
+}
+
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

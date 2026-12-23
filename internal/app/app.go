@@ -147,8 +147,10 @@ func (a *App) waitRush(ctx context.Context, dir, name string) error {
 
 // withLock runs fn holding the repository lock.
 func (a *App) withLock(ctx context.Context, path string, cfg *config.Config, holder string, fn func() error) error {
+	asked := time.Now()
 	lk, err := lock.AcquireFIFO(ctx, path, cfg.Lock.Timeout, holder, a.Stderr)
 	if err != nil {
+		tasks.WaitedIn(ctx, tasks.WhyLock, time.Since(asked))
 		return err
 	}
 	tasks.WaitedIn(ctx, tasks.WhyLock, lk.Waited)

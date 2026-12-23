@@ -120,10 +120,13 @@ func TestGatePassKeyChangesWithGoEnvironment(t *testing.T) {
 
 // The declared inputs of a task count however a gate step runs the task.
 func TestGatePassKeyTakesTheInputsOfStepTasks(t *testing.T) {
-	for _, gate := range []string{"{task: chk}", "[graft, chk]", "{sh: 'true && graft run chk'}"} {
+	for _, gate := range []string{
+		"{task: chk}", "[graft, chk]", "{sh: 'true && graft run chk'}", "{sh: 'graft chk; true'}", "{sh: '(graft chk)'}",
+		"{sh: 'graft run --no-cache chk'}", "[sh, -c, 'graft chk; true']", "[graft, all, one]",
+	} {
 		t.Run(gate, func(t *testing.T) {
 			root, _ := releaseGateProject(t, "true")
-			writeTestFile(t, filepath.Join(root, ".graft.yaml"), "schema: 1\nversion: {mode: git-tag}\ngate:\n  - "+gate+"\ntasks:\n  chk:\n    cache: {env: [PROBE_INPUT]}\n    run: [{sh: 'true'}]\n")
+			writeTestFile(t, filepath.Join(root, ".graft.yaml"), "schema: 1\nversion: {mode: git-tag}\ngate:\n  - "+gate+"\ntasks:\n  chk:\n    cache: {env: [PROBE_INPUT]}\n    run: [{sh: 'true'}]\n  plain: {run: [[true]]}\n  picked: {deps: [chk], run: [[true, '{args}']]}\n  all: {run: [['{task}', plain, picked, '{args}']]}\n")
 			gittest.Run(t, root, "commit", "-qam", "gate")
 			digest := func(input string) string {
 				t.Setenv("PROBE_INPUT", input)
