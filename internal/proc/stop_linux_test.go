@@ -366,7 +366,9 @@ func TestStopLeavesForeignBuildDir(t *testing.T) {
 		"go tool compile": {`go tool compile -o "$1/b001/x.o" "$1/b001/fifo.go"`, "compile"},
 		"go tool cover":   {`go tool cover -mode=set -o "$1/b001/x.go" "$1/b001/fifo.go"`, "cover"},
 		"its test binary": {`"$1/b001/a.test" -test.run='^TestStubbornCommand$'`, "a.test"},
-		"go build":        {`go build -o /dev/null "$1/b001/big.go"`, "compile"},
+		// The compiler of so small a file ends before a busy machine sees it:
+		// this one waits for its profile on the FIFO.
+		"go build": {`go build -gcflags="-pgoprofile=$1/b001/fifo.go" -o /dev/null "$1/b001/main.go"`, "compile"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			foreign := filepath.Join(buildTmp(t), "go-build3344")
@@ -388,14 +390,14 @@ func TestStopLeavesForeignBuildDir(t *testing.T) {
 			}
 			for path, data := range map[string][]byte{
 				filepath.Join(b001, "a.test"):   self,
-				filepath.Join(b001, "big.go"):   []byte("package main\n\nfunc main() {}\n"),
+				filepath.Join(b001, "main.go"):   []byte("package main\n\nfunc main() {}\n"),
 				filepath.Join(foreign, "ready"): nil,
 			} {
 				if err := os.WriteFile(path+".new", data, 0o755); err != nil {
 					t.Fatal(err)
 				}
 			}
-			for _, path := range []string{filepath.Join(b001, "a.test"), filepath.Join(b001, "big.go"), filepath.Join(foreign, "ready")} {
+			for _, path := range []string{filepath.Join(b001, "a.test"), filepath.Join(b001, "main.go"), filepath.Join(foreign, "ready")} {
 				if err := os.Rename(path+".new", path); err != nil {
 					t.Fatal(err)
 				}
