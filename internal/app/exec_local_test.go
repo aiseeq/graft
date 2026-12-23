@@ -46,7 +46,10 @@ func TestLocalExecWarningDecision(t *testing.T) {
 	}
 	t.Setenv(tasks.HeavyOriginEnv, "")
 
-	userConfig := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml")
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	t.Setenv("APPDATA", configHome)
+	userConfig := filepath.Join(configHome, "graft", "config.yaml")
 	if err := os.MkdirAll(filepath.Dir(userConfig), 0o755); err != nil {
 		t.Fatal(err)
 	}
