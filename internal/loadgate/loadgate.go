@@ -58,6 +58,9 @@ const (
 	WhySwap      = "swap"
 	// WhySettle covers the admission interval and filling the runnable window.
 	WhySettle = "settle"
+	// WhyOutput is the wait out of the queue for the task's own messages to
+	// be read.
+	WhyOutput = "output"
 	// WhyQuiet is the wait for the quiet mode akit's busy --quiet-until
 	// sets to end.
 	WhyQuiet = "quiet"
@@ -545,6 +548,9 @@ func waitWithMachine(ctx context.Context, p *Priority, lockPath, settleLockPath 
 			p = &Priority{For: "graft " + m.name, Unlimited: true}
 		}
 	}
+	apart, together := m.logApart(log)
+	defer together()
+	log = apart
 	m.rushState = m.rush.fresh()
 	defer func() {
 		if retErr == nil {
@@ -923,6 +929,14 @@ func (m *machine) admit(ctx context.Context, p *Priority, lockPath string) error
 			continue
 		}
 		if b.why == "" {
+			aside, err := m.stepAside(ctx, p, &mark)
+			if err != nil {
+				return err
+			}
+			if aside {
+				waited = true
+				continue
+			}
 			yielded, err := m.yieldToPriority(ctx, p, &mark)
 			if err != nil {
 				return err
@@ -1486,6 +1500,8 @@ type machine struct {
 	pastLoad             string
 	rerun, rerunPriority bool
 	rerunPlace           *RerunPlace
+	// unread is log while the admission's messages are written apart.
+	unread *apartLog
 	// forecast and delay are the task's by load.order: cost.
 	forecast stats.CostForecast
 	delay    time.Duration
