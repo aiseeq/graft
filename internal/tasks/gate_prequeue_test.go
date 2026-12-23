@@ -582,11 +582,16 @@ func TestGatePreQueueWaitNoticeAndStats(t *testing.T) {
 		t.Fatalf("lock: locked=%v err=%v", locked, err)
 	}
 	oldDelay := preQueueWaitNoticeDelay
-	preQueueWaitNoticeDelay = 15 * time.Millisecond
+	preQueueWaitNoticeDelay = 75 * time.Millisecond
 	t.Cleanup(func() { preQueueWaitNoticeDelay = oldDelay; _ = turn.Unlock() })
-	go func() { time.Sleep(100 * time.Millisecond); _ = turn.Unlock() }()
+	// The notice frees the turn, so the gate waits for the delay at least,
+	// however late it comes to the lock.
 	var stderr bytes.Buffer
-	r.Stderr = &stderr
+	r.Stderr = io.MultiWriter(&stderr, onWrite(func(line string) {
+		if strings.Contains(line, "waiting for another go fix check") {
+			_ = turn.Unlock()
+		}
+	}))
 	r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
 		return loadgate.Admission{QueueAt: time.Now()}, func() error { return nil }, nil
 	}
@@ -617,7 +622,7 @@ func TestGatePreQueueWaitNoticeDelay(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = turn.Unlock() })
 	oldDelay := preQueueWaitNoticeDelay
-	preQueueWaitNoticeDelay = 300 * time.Millisecond
+	preQueueWaitNoticeDelay = 30 * time.Second
 	t.Cleanup(func() { preQueueWaitNoticeDelay = oldDelay })
 	oldBusy := preQueueBusy
 	preQueueBusy = func(context.Context, *Runner) (string, error) { return "", nil }

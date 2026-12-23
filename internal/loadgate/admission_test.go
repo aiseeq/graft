@@ -624,6 +624,38 @@ func TestAdmissionRecordOmitsUnavailableDirtyMeasures(t *testing.T) {
 	}
 }
 
+// untilWaitRecorded returns a context that ends once a wait of kind, or of
+// any task for "", appears in the admissions journal after this call. A
+// deadline would end before the first look at a loaded machine does.
+func untilWaitRecorded(t *testing.T, kind string) context.Context {
+	t.Helper()
+	path := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl")
+	waits := func() int {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return 0
+		}
+		n := 0
+		for line := range strings.Lines(string(data)) {
+			var rec admissionRecord
+			if json.Unmarshal([]byte(line), &rec) == nil && rec.Verdict == "wait" && (kind == "" || rec.Kind == kind) {
+				n++
+			}
+		}
+		return n
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	before := waits()
+	go func() {
+		for ctx.Err() == nil && waits() == before {
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
+	return ctx
+}
+
 func readAdmissionLines(t *testing.T, path string) []admissionRecord {
 	t.Helper()
 	data, err := os.ReadFile(path)

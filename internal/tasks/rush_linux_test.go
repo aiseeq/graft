@@ -152,7 +152,7 @@ func TestRushSecondAdmissionContinues(t *testing.T) {
 	if err := pressure.SetRush(path, pressure.Rush{Project: projectA, Ticket: "proj-123", TicketStamp: "20260101-1000", Since: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	leave, err = r.enterHeavy(ctx, ExecTask, "", "")
 	if err != nil {
@@ -325,7 +325,7 @@ func TestRushRemotePlacementContinuesAfterRootExits(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(loadgate.RootEnv, fmt.Sprintf("%d:%d", pid, stat.StartTime))
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	remote, _, err := r.chooseHeavyPlacement(ctx, "build", "", "", func() (bool, string, error) { return true, "", nil })
 	if err != nil || !remote {

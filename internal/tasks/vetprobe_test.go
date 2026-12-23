@@ -174,12 +174,22 @@ func TestBuiltinVetStepHoldsGraftLinesOfTheTrimmedRun(t *testing.T) {
 // run, not a rerun, though vet exited non-zero by itself on the signal.
 func TestBuiltinVetStepCancelledIsNotRerun(t *testing.T) {
 	r, f, _, errOut := vetProbeRunner(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
+	// The vet is cancelled once it has printed something.
+	printed := filepath.Join(t.TempDir(), "printed")
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(printed); err == nil {
+				cancel()
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
 	var calls [][]string
 	err := r.builtinVetStep(ctx, GoVetSource, vetTrimmedArgv, vetArgv, func(argv []string) *exec.Cmd {
 		calls = append(calls, argv)
-		cmd := exec.CommandContext(ctx, "sh", "-c", "trap 'kill $!; exit 1' TERM; echo partial >&2; sleep 5 >/dev/null 2>&1 & wait")
+		cmd := exec.CommandContext(ctx, "sh", "-c", "trap 'kill $!; exit 1' TERM; echo partial >&2; : > \"$1\"; sleep 5 >/dev/null 2>&1 & wait", "sh", printed)
 		cmd.Cancel = func() error {
 			_, err := akitproc.StopChild(cmd.Process.Pid, 2*time.Second, func() error { return cmd.Process.Signal(syscall.SIGTERM) })
 			return err

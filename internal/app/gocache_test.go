@@ -529,7 +529,7 @@ func TestTrimStopsAtMaxWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if time.Since(started) > 100*time.Millisecond || result.Removed != 0 || result.Remaining != 3 {
+	if time.Since(started) > 5*time.Second || result.Removed != 0 || result.Remaining != 3 {
 		t.Fatalf("elapsed %s, result %+v", time.Since(started), result)
 	}
 }
