@@ -344,16 +344,17 @@ tasks:
   build: {run: [[go, build, -o, bin/tool, .]]}
 ` + tc.tasks})
 			bin, where := t.TempDir(), filepath.Join(t.TempDir(), "where")
-			if err := os.WriteFile(filepath.Join(bin, "graft"), []byte("#!/bin/sh\necho \"$1 $PWD\" >> '"+where+"'\n"+tc.script+"\n"), 0o755); err != nil {
+			if err := os.WriteFile(filepath.Join(bin, "graft"), []byte("#!/bin/sh\necho \"$1 $PWD hold=$GRAFT_MODULES_HOLD\" >> '"+where+"'\n"+tc.script+"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("GRAFT_MODULES_HOLD", "")
 			out, err := runInstall(t, root)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("install = %v, want %q\n%s", err, tc.want, out)
 			}
-			if data, err := os.ReadFile(where); err != nil || string(data) != "release "+root+"\n" {
-				t.Errorf("graft release ran as %q, %v; want once in %s", data, err, root)
+			if data, err := os.ReadFile(where); err != nil || string(data) != "release "+root+" hold=1\n" {
+				t.Errorf("graft release ran as %q, %v; want once in %s with the modules held", data, err, root)
 			}
 			if !strings.Contains(out, "installs from the main tree, not from a clean clone: it runs graft release") || strings.Contains(out, snapshotLine) {
 				t.Errorf("install did not say it stays in the main tree:\n%s", out)

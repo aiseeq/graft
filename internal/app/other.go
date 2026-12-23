@@ -23,6 +23,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/hooks"
 	commitmessage "github.com/aiseeq/graft/v2/internal/message"
 	"github.com/aiseeq/graft/v2/internal/npmmods"
+	"github.com/aiseeq/graft/v2/internal/tasks"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 	"github.com/aiseeq/graft/v2/internal/version"
 )
@@ -1522,9 +1523,6 @@ func (a *App) CheckIgnoredSources() error {
 
 // Gate runs the gate on demand.
 func (a *App) Gate(ctx context.Context) error {
-	if _, ok := os.LookupEnv("GRAFT_MODULES_HOLD"); ok {
-		fmt.Fprintln(a.Stderr, "graft: GRAFT_MODULES_HOLD has no effect: graft gate no longer raises modules")
-	}
 	for attempt := range 3 {
 		repo, cfg, err := a.open()
 		if err != nil {
@@ -1576,7 +1574,7 @@ func (a *App) Gate(ctx context.Context) error {
 }
 
 func modulesHoldEnabled() (bool, error) {
-	value, set := os.LookupEnv("GRAFT_MODULES_HOLD")
+	value, set := os.LookupEnv(tasks.ModulesHoldEnv)
 	if !set || value == "" {
 		return false, nil
 	}

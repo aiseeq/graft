@@ -79,6 +79,9 @@ const HeldScopeEnv = "GRAFT_HEAVY_SCOPE"
 // LightParentEnv names the light task that started a nested graft.
 const LightParentEnv = "GRAFT_LIGHT_PARENT"
 
+// ModulesHoldEnv keeps graft release and install from raising modules.
+const ModulesHoldEnv = "GRAFT_MODULES_HOLD"
+
 // RefusalMarkerEnv points to the calling step’s private refusal marker.
 const RefusalMarkerEnv = "GRAFT_REFUSAL_MARKER"
 
@@ -4124,6 +4127,11 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	vars, env, err := r.stepEnv(ctx, t, report, threads)
 	if err != nil {
 		return err
+	}
+	if inInstall, _ := ctx.Value(installTreeContextKey{}).(bool); inInstall && runsRelease(s) {
+		// The install raised the modules already. A second raise, over a
+		// version published meanwhile, would move HEAD off the checked commit.
+		env = append(env, ModulesHoldEnv+"=1")
 	}
 	if r.stepLightParent() != "" {
 		marker, cleanup, err := newRefusalMarker()
