@@ -66,8 +66,8 @@ func TestGateAdmissionFirstLocalStep(t *testing.T) {
 			failed := strings.HasPrefix(c.name, "fail_")
 			refused := c.name == "refused"
 			cache := strings.Contains(c.name, "cache")
-			if (err != nil) != (failed || refused) || r.GateUsedTaskCache() != cache {
-				t.Fatalf("gate error=%v, cache hit=%v\n%s", err, r.GateUsedTaskCache(), log.String())
+			if (err != nil) != (failed || refused) || strings.Contains(log.String(), "passed on this tree") != cache {
+				t.Fatalf("gate error=%v, want a cache hit: %v\n%s", err, cache, log.String())
 			}
 			checkGateAdmission(t, c.name, c.order, failed, refused)
 		})

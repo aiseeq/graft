@@ -18,6 +18,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/envs"
 	"github.com/aiseeq/graft/v2/internal/gitx"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/lock"
 	"github.com/aiseeq/graft/v2/internal/message"
 	"github.com/aiseeq/graft/v2/internal/proc"
@@ -315,7 +316,7 @@ func (a *App) mergeAfterFailure(root, task string, err error, taskStderr string)
 	}
 }
 
-func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Config, o MergeOptions, moved *string) error {
+func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Config, o MergeOptions, moved *string) (mergeErr error) {
 	// A replace ref would show the checks one tree and push another: the
 	// merge and its tasks see the objects the remote gets.
 	if err := os.Setenv("GIT_NO_REPLACE_OBJECTS", "1"); err != nil {
@@ -334,6 +335,11 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 	if st.alreadyMerged {
 		return nil
 	}
+	restoreBranch, err := loadgate.WorkForBranch(mergeSourceBranch(st.sourceRef, st.allRemotes))
+	if err != nil {
+		return err
+	}
+	defer func() { mergeErr = errors.Join(mergeErr, restoreBranch()) }()
 	defer st.cleanup()
 	if err := st.prepareWorktree(st.A, nil); err != nil {
 		return err

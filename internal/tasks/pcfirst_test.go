@@ -16,6 +16,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
@@ -61,6 +62,9 @@ cd "$snapshot"
 	cfgDir := t.TempDir()
 	writeTestFile(t, filepath.Join(cfgDir, "graft", "config.yaml"),
 		"remote_heavy: {host: hostA, up: [/bin/true], run: [sh, '"+p.run+"', --tree, '{root}', --], threads: 4, when: always}\n")
+	if err := testutil.ShortSwapWindow(cfgDir); err != nil {
+		t.Fatal(err)
+	}
 	writeTestFile(t, filepath.Join(p.root, "go.mod"), "module projectA\n\ngo 1.26\n")
 	t.Setenv("XDG_CONFIG_HOME", cfgDir)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())

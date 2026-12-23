@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/gofrs/flock"
 
 	"github.com/aiseeq/graft/v2/internal/lock"
@@ -293,6 +294,71 @@ func TestBrokenPressureLimitsFailBusyCheck(t *testing.T) {
 	_, err := BusyNow(context.Background(), "build", "projectA:build", testLoad, "", io.Discard)
 	if err == nil || !strings.Contains(err.Error(), path) {
 		t.Fatalf("BusyNow error = %v; want pressure limits error naming %s", err, path)
+	}
+}
+
+func TestWaitingMachineRereadsPressureLimits(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(14)
+	setLoadavg(t, 14)
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "akit", "pressure.yaml")
+	if err := os.WriteFile(path, []byte("runnable: 12\nmax_io_full: 10\nmax_swap_kbs: 1024\nswap_window: 20ms\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := newMachine(testLoad, io.Discard, "build", "projectA:build")
+	if m.limits.Runnable != 12 {
+		t.Fatalf("initial runnable limit = %g; want 12", m.limits.Runnable)
+	}
+	if b, err := m.busy(context.Background(), false); err != nil || b.why != WhyLoad {
+		t.Fatalf("runnable 14 at limit 12 = %+v, %v; want pressure wait", b, err)
+	}
+	if err := os.WriteFile(path, []byte("runnable: 16\nmax_io_full: 10\nmax_swap_kbs: 1024\nswap_window: 20ms\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := m.busy(context.Background(), false); err != nil || b.why != "" {
+		t.Fatalf("runnable 14 at updated limit 16 = %+v, %v; want admitted", b, err)
+	}
+	if m.limits.Runnable != 16 {
+		t.Fatalf("runnable limit after waiting measurement = %g; want 16", m.limits.Runnable)
+	}
+	if m.decision.Limit == nil || *m.decision.Limit != 16 {
+		t.Fatalf("recorded limit after waiting measurement = %v; want 16", m.decision.Limit)
+	}
+	if err := os.WriteFile(path, []byte("runnable: 8\nmax_io_full: 10\nmax_swap_kbs: 1024\nswap_window: 20ms\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := m.busy(context.Background(), false); err != nil || b.why != WhyLoad {
+		t.Fatalf("runnable 14 at lowered limit 8 = %+v, %v; want pressure wait", b, err)
+	}
+	if m.limits.Runnable != 8 {
+		t.Fatalf("lowered runnable limit = %g; want 8", m.limits.Runnable)
+	}
+}
+
+func TestWaitingMachineKeepsLimitsOnErrorAndUsesDefaultsWhenRemoved(t *testing.T) {
+	fakeMachine(t)
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "akit", "pressure.yaml")
+	var log bytes.Buffer
+	m := newMachine(testLoad, &log, "build", "projectA:build")
+	if err := os.WriteFile(path, []byte("runnable: invalid\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := m.busy(context.Background(), false); err != nil {
+			t.Fatalf("busy with a broken replacement: %v", err)
+		}
+	}
+	if m.limits.Runnable != 22 || strings.Count(log.String(), "pressure limits not read") != 1 {
+		t.Fatalf("after broken replacement: runnable=%g, log=%q; want old limit and one warning", m.limits.Runnable, log.String())
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.busy(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if m.limits != pressure.DefaultLimits {
+		t.Fatalf("limits after file removal = %+v; want defaults %+v", m.limits, pressure.DefaultLimits)
 	}
 }
 

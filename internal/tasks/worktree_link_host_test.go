@@ -298,3 +298,35 @@ func TestHostWorktreeLinkGuardAndCacheFiles(t *testing.T) {
 		t.Fatalf("host file words do not include target SHA: %q", words)
 	}
 }
+
+func TestLinksInTree(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	for _, dir := range []string{"web", "packages"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "away")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, target string
+		want         bool
+	}{
+		{"inside", "../packages", true},
+		{"nowhere inside", "packages", true},
+		{"absolute", filepath.Join(root, "packages"), false},
+		{"outside", "../../elsewhere", false},
+		{"through a link that leaves", "../away", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link := filepath.Join(root, "web", tc.name)
+			if err := os.Symlink(tc.target, link); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := linksInTree(root, link); err != nil || got != tc.want {
+				t.Fatalf("linksInTree = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}

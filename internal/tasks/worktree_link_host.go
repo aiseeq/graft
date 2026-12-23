@@ -56,6 +56,13 @@ func (r *Runner) hostWorktreeLink(path string) (target, refusal string, err erro
 	if err != nil {
 		return "", "", fmt.Errorf("stat worktree.link path: %w", err)
 	}
+	travels, err := linksInTree(r.Root, path)
+	if err != nil {
+		return "", "", err
+	}
+	if travels {
+		return "", "", nil
+	}
 	expected, main, err := r.mainWorktreeLinkTarget(path)
 	if err != nil {
 		return "", "", err
@@ -73,6 +80,31 @@ func (r *Runner) hostWorktreeLink(path string) (target, refusal string, err erro
 		return "", "target overlaps the step tree or contains the home directory", nil
 	}
 	return expected, "", nil
+}
+
+// linksInTree reports whether the host's copy of the tree has what the link
+// leads to: a relative link that stays inside, even one that leads nowhere.
+func linksInTree(root, path string) (bool, error) {
+	link, err := os.Readlink(path)
+	if err != nil {
+		return false, fmt.Errorf("reading worktree.link path: %w", err)
+	}
+	target := filepath.Join(filepath.Dir(path), link)
+	if filepath.IsAbs(link) || !pathWithin(target, root) {
+		return false, nil
+	}
+	resolved, err := filepath.EvalSymlinks(target)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("resolving worktree.link target: %w", err)
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false, fmt.Errorf("resolving the work tree: %w", err)
+	}
+	return pathWithin(resolved, realRoot), nil
 }
 
 func (r *Runner) mainWorktreeLinkTarget(path string) (string, string, error) {

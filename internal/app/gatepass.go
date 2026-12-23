@@ -570,7 +570,7 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 	if err := run(); err != nil {
 		return err
 	}
-	if r.GateUsedTaskCache() || a.NoCache || a.NoCacheEnv {
+	if a.NoCache || a.NoCacheEnv {
 		return nil
 	}
 	a.keepGatePass(ctx, repo, cfg, r, base, state, r.GateFindings())

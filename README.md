@@ -101,6 +101,7 @@ merge:
 Machine pressure limits are shared with akit's `busy` command. Set them in
 `<user config dir>/akit/pressure.yaml` (Linux: `~/.config/akit/pressure.yaml`),
 using the [akit pressure keys and defaults](https://github.com/aiseeq/akit/blob/main/pressure/limits.go).
+A waiting task takes a change at its next measurement.
 The keys are `runnable`, `max_io_full`, `max_dirty_mb`, `max_mem_some`,
 `max_swap_kbs` and `swap_window`; graft's `load:` holds only its task queue
 settings.
@@ -441,6 +442,13 @@ queues as a deploy's does and passes CPU load limits. The admission interval sti
 (which wins over rush), disk freeze, IO pressure, dirty/writeback limits,
 memory pressure while swapping and memory ceilings still hold it. Every
 admission by rush records `rush: "pass"`, `rush_project` and `rush_ticket`.
+
+`busy --rush PROJECT --branch 'hotfix/*'` limits rush to the project's trees
+on a matching branch, and `rush_branches` in the record names the patterns;
+the project's other trees are treated as other projects. A tree with a
+detached HEAD is on no branch, except in a graft command that works for one:
+`graft merge` and a module update set `GRAFT_WORK_BRANCH` for the runs they
+start.
 
 Rush affects only its own project. Heavy work from other projects does not
 wait for rush to end on any host: it is placed and admitted as without rush,
@@ -1411,7 +1419,7 @@ when the task ends and is not carried to another deploy.
 
 `graft gate` chooses a change base for changed-only checks: a supplied base, otherwise the merge base with the local trunk on a work branch, otherwise the highest reachable plain version tag before `HEAD`, or the one on `HEAD` without such a tag (`v` prefix by default; so the gate of an install right after a release has the base of the release's gate and may reuse its pass), or the empty tree when history has no base. Shallow clones also use the empty tree. The gate for a file-mode release commit uses the same base selection as `graft gate`; merge gates use the trunk tip from before the merge. The chosen id is passed to every gate task and dependency as `GRAFT_GATE_BASE`. Changed-line and changed-file checks compare against it, so code before the base is not rechecked.
 
-A clean direct `graft gate` may reuse a successful full-gate pass for the same tree, base, config, Go environment, tools, and declared task inputs for up to 12 hours. Dirty trees, active `go.work`, external local `replace` paths or tracked symlinks, `GOFLAGS` overlays/modfiles, and mechanical errors bypass pass reuse. The key does not see the project version (`GRAFT_VERSION`), tags or other Git refs: a release tag alone does not run the gate again, so a check of the tag or the version belongs in the release or install task, not in the gate. Nor does it see ignored files, undeclared `.env` keys, the network, or tools outside the tree; declared `.env` keys used by task inputs are included. After changing anything the key does not see, run `graft gate --no-cache`. `graft gate --no-cache` and `GRAFT_NO_CACHE=1` run the full gate and remove the matching pass; `GRAFT_NO_CACHE=0` disables that setting. An install's gate in its clean clone takes a pass of the main tree while that tree is clean and at the installed commit, and stores its own passes apart, for later installs of the commit. Other gate callers do not read or write these passes. A task cache hit inside the gate does not create a full-gate pass.
+A clean direct `graft gate` may reuse a successful full-gate pass for the same tree, base, config, Go environment, tools, and declared task inputs for up to 12 hours. Dirty trees, active `go.work`, external local `replace` paths or tracked symlinks, `GOFLAGS` overlays/modfiles, and mechanical errors bypass pass reuse. The key does not see the project version (`GRAFT_VERSION`), tags or other Git refs: a release tag alone does not run the gate again, so a check of the tag or the version belongs in the release or install task, not in the gate. Nor does it see ignored files, undeclared `.env` keys, the network, or tools outside the tree; declared `.env` keys used by task inputs are included. After changing anything the key does not see, run `graft gate --no-cache`. `graft gate --no-cache` and `GRAFT_NO_CACHE=1` run the full gate and remove the matching pass; `GRAFT_NO_CACHE=0` disables that setting. An install's gate in its clean clone takes a pass of the main tree while that tree is clean and at the installed commit, and stores its own passes apart, for later installs of the commit. Other gate callers do not read or write these passes.
 
 ### graft merge
 
@@ -2536,10 +2544,17 @@ dotenv_sets:                   # key lists several tasks and services share
   warning. The report of a jest step that ran on the `remote_heavy` host
   comes back from there (see `remote_heavy`).
 
+  A path among the user's arguments of a `tests: jest` step selects test files
+  by their path inside the repository: jest alone matches it against the
+  absolute path, where a word of the work tree's name selects everything. It
+  stays a regular expression and also matches literally, so `app/[id]` finds
+  its directory. A path that selects no file fails the run, also with
+  `--passWithNoTests` in the step.
+
   ```yaml
   jest-unit:
     tests: jest
-    run: [[npx, jest, --json, '--outputFile=${GRAFT_TEST_REPORT}']]
+    run: [[npx, jest, --json, '--outputFile=${GRAFT_TEST_REPORT}', '{args}']]
   e2e:
     tests: playwright
     run: [[env, 'PLAYWRIGHT_JSON_OUTPUT_FILE=${GRAFT_TEST_REPORT}', npx, playwright, test, '--reporter=dot,json']]

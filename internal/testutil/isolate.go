@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 const TrapMessage = "test isolation: no real "
@@ -83,6 +84,12 @@ func IsolateUser() (func() error, error) {
 	if err := os.WriteFile(mode, []byte("off\n"), 0o600); err != nil {
 		return fail(fmt.Errorf("test go telemetry: %w", err))
 	}
+	if err := ShortSwapWindow(filepath.Join(root, "config")); err != nil {
+		return fail(err)
+	}
+	if err := quickRaceExit(); err != nil {
+		return fail(err)
+	}
 	if err := TrapRemote(root); err != nil {
 		return fail(err)
 	}
@@ -111,4 +118,26 @@ func pinGo() error {
 		}
 	}
 	return nil
+}
+
+// ShortSwapWindow makes the load check of a test whose config directory is
+// dir watch the swap for 20 ms and not the 1 s of the default limits, which
+// all stay as they are.
+func ShortSwapWindow(dir string) error {
+	path := filepath.Join(dir, "akit", "pressure.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("test pressure limits: %w", err)
+	}
+	if err := os.WriteFile(path, []byte("swap_window: 20ms\n"), 0o600); err != nil {
+		return fmt.Errorf("test pressure limits: %w", err)
+	}
+	return nil
+}
+
+// quickRaceExit is for a test binary that is also the reaper of the commands
+// under test: built with -race it sleeps atexit_sleep_ms, 1s by default,
+// before it exits with status 0. graft itself is not built with -race. The
+// runtime read GORACE before main, so this process keeps its own value.
+func quickRaceExit() error {
+	return os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 }

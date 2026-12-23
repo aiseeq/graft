@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -20,8 +21,47 @@ var (
 	// wait.
 	rushPoll = time.Second
 	rushNow  = time.Now
-	readRush = pressure.InRush
+	readRush = func(tree rushTree, now time.Time) (pressure.RushDecision, pressure.Rush, error) {
+		if tree.branch != "" {
+			return pressure.InRushBranch(tree.dir, tree.branch, now)
+		}
+		return pressure.InRush(tree.dir, now)
+	}
 )
+
+// WorkBranchEnv names the branch a graft command works for in a tree with a
+// detached HEAD, as the one that checks a merge. A rush for named branches
+// goes by it, in the grafts that command starts too.
+const WorkBranchEnv = "GRAFT_WORK_BRANCH"
+
+// WorkForBranch sets WorkBranchEnv until the returned function is called. No
+// branch leaves the one of the command that started this.
+func WorkForBranch(branch string) (func() error, error) {
+	if branch == "" {
+		return func() error { return nil }, nil
+	}
+	old, had := os.LookupEnv(WorkBranchEnv)
+	if err := os.Setenv(WorkBranchEnv, branch); err != nil {
+		return nil, err
+	}
+	return func() error {
+		if !had {
+			return os.Unsetenv(WorkBranchEnv)
+		}
+		return os.Setenv(WorkBranchEnv, old)
+	}, nil
+}
+
+// rushTree is a work tree the rush mode is read for: branch, when not empty,
+// stands for the one its HEAD is on.
+type rushTree struct{ dir, branch string }
+
+func (t rushTree) covered(rush pressure.Rush) (bool, error) {
+	if t.branch != "" {
+		return rush.CoversBranch(t.dir, t.branch)
+	}
+	return rush.Covers(t.dir)
+}
 
 // errRushChanged ends one wait of a ticket whose task entered or left the
 // rush mode meanwhile: the ticket changes its class and waits on.
@@ -68,14 +108,14 @@ type rushState struct {
 // process that wait at once, and whether a failed one was told.
 var rushReads = struct {
 	sync.Mutex
-	last   map[string]rushReading
+	last   map[rushTree]rushReading
 	good   *rushReading
 	warned bool
-}{last: map[string]rushReading{}}
+}{last: map[rushTree]rushReading{}}
 
 type rushReading struct {
 	at    time.Time
-	dir   string
+	tree  rushTree
 	state rushState
 }
 
@@ -106,25 +146,26 @@ func (w *rushWatch) read(fresh bool) rushState {
 	rushReads.Lock()
 	defer rushReads.Unlock()
 	now := rushNow()
-	if last, ok := rushReads.last[w.dir]; ok && !fresh {
+	tree := rushTree{w.dir, os.Getenv(WorkBranchEnv)}
+	if last, ok := rushReads.last[tree]; ok && !fresh {
 		if age := now.Sub(last.at); age >= 0 && age < rushPoll {
 			return last.state
 		}
 	}
-	decision, rush, err := readRush(w.dir, now)
-	reading := rushReading{at: now, dir: w.dir, state: rushState{decision: decision, rush: rush}}
+	decision, rush, err := readRush(tree, now)
+	reading := rushReading{at: now, tree: tree, state: rushState{decision: decision, rush: rush}}
 	if err == nil {
 		rushReads.good = &reading
 	} else {
 		reading.state = rushState{}
 		action := "usual rules apply"
 		if good := rushReads.good; good != nil {
-			reading.state = good.forDir(w.dir)
+			reading.state = good.forTree(tree)
 			action = "keeping the last decision"
 		}
 		w.warnReadLocked(err, action)
 	}
-	rushReads.last[w.dir] = reading
+	rushReads.last[tree] = reading
 	return reading.state
 }
 
@@ -139,14 +180,14 @@ func (w *rushWatch) warnReadLocked(err error, action string) {
 	}
 }
 
-func (r rushReading) forDir(dir string) rushState {
+func (r rushReading) forTree(tree rushTree) rushState {
 	state := r.state
-	if dir == r.dir || state.decision == pressure.RushInactive {
+	if tree == r.tree || state.decision == pressure.RushInactive {
 		return state
 	}
-	// A cached quiet decision belongs only to the rush project. A reading
-	// for another project did not check quiet at all.
-	if common, err := pressure.RushCommonDir(dir); err != nil || common != state.rush.Project {
+	// A cached quiet decision belongs only to the trees the rush is for. A
+	// reading for another tree did not check quiet at all.
+	if covered, err := tree.covered(state.rush); err != nil || !covered {
 		state.decision = pressure.RushOtherProject
 	} else if state.decision == pressure.RushOtherProject {
 		quiet, err := readHoldQuiet()

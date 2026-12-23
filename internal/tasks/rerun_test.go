@@ -222,7 +222,7 @@ tasks:
     rerun: {task: single, args: ['{package}', '--testNamePattern={test_re}']}
   single: {cache: tree, tests: jest, run: [[sh, run.sh, '{args}']]}
 `)
-	p.write("run.sh", `printf '{"testResults":[{"name":"%s","status":"passed","assertionResults":[{"fullName":"%s","status":"passed"}]}]}\n' "$PWD/$1" "user's [a.b] {package}" > "$GRAFT_TEST_REPORT"
+	p.write("run.sh", `printf '{"testResults":[{"name":"%s","status":"passed","assertionResults":[{"fullName":"%s","status":"passed"}]}]}\n' "$PWD/login.test.js" "user's [a.b] {package}" > "$GRAFT_TEST_REPORT"
 `)
 	x := taskcache.Test{"jest", "login.test.js", "user's [a.b] {package}"}
 	p.record("e2e", time.Minute, stats.ResultFail, nil, x)

@@ -141,8 +141,6 @@ type Runner struct {
 	GateBase             string
 	gateFindings         string
 	goFixStep            bool // the running step is the gate's go fix -diff
-	cacheHitMu           sync.Mutex
-	gateCacheHit         bool
 	refusalMarkerWarning sync.Once
 	execRefusalMarker    string
 	// stepStarted is a test hook called after cmd.Start has returned.
@@ -2061,17 +2059,7 @@ func vetSkipped(dir string, exclude []string) bool {
 
 // Gate runs the commit gate with stdin closed.
 func (r *Runner) Gate(ctx context.Context) (err error) {
-	r.cacheHitMu.Lock()
-	r.gateCacheHit = false
-	r.cacheHitMu.Unlock()
 	return r.GateWithAdvisory(ctx, nil, nil)
-}
-
-// GateUsedTaskCache reports whether this gate skipped a cached task.
-func (r *Runner) GateUsedTaskCache() bool {
-	r.cacheHitMu.Lock()
-	defer r.cacheHitMu.Unlock()
-	return r.gateCacheHit
 }
 
 // GateWithAdvisory runs the configured gate in order, reporting failures of
@@ -3201,11 +3189,6 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 		fmt.Fprintf(r.Stderr, "graft: %s: not looked up in the cache, running: %v\n", name, cacheErr)
 	}
 	if hit {
-		if inGate, _ := ctx.Value(inGateContextKey{}).(bool); inGate {
-			r.cacheHitMu.Lock()
-			r.gateCacheHit = true
-			r.cacheHitMu.Unlock()
-		}
 		r.done[name] = true
 		return nil
 	}
@@ -4281,18 +4264,22 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	}
 	r.goFixStep = builtin && isBuiltinGoFixDiff(s)
 	defer func() { r.goFixStep = false }()
+	userArgs := args
+	if t.Tests == config.TestsJest {
+		userArgs = jestArgs(s, args, r.Root)
+	}
 	var cmd *exec.Cmd
 	var words []string
 	directGoTest := false
 	if s.Shell != "" {
-		line, err := envs.ShellArgs(s.Shell, args, nil)
+		line, err := envs.ShellArgs(s.Shell, userArgs, nil)
 		if err != nil {
 			return err
 		}
 		cmd = exec.CommandContext(ctx, "sh", "-c", line)
 		words = strings.Fields(line)
 	} else {
-		argv, err := r.argv(s, t, args, vars)
+		argv, err := r.argv(s, t, userArgs, vars)
 		if err != nil {
 			return err
 		}

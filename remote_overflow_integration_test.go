@@ -153,7 +153,7 @@ func TestGlintStaysWhenPackagesAreLinkedOutOfTheTree(t *testing.T) {
 			loaded(t, state)
 			want := "heavy, on pc"
 			if c.stays {
-				want = "heavy, on this machine: web/node_modules links out of the work tree"
+				want = "web/node_modules: target is not the matching path in the main work tree"
 			}
 			cmd, out := f.start(f.work, "lint")
 			waitFor(t, func() bool { return strings.Contains(out.String(), want) })

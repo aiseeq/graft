@@ -13,6 +13,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/gomods"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/tasks"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
@@ -84,7 +85,7 @@ func shouldReportNoNewModuleVersions(cfg *config.Config, branch string) bool {
 	return modulesHeldBy(cfg, branch) == ""
 }
 
-func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Config, opts raiseOptions) (string, string, error) {
+func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Config, opts raiseOptions) (revision, advanced string, raiseErr error) {
 	branch, head, needed, err := moduleRaiseBase(ctx, repo)
 	if err != nil || !needed {
 		return "", "", err
@@ -113,6 +114,11 @@ func (a *App) raiseModules(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	if err != nil {
 		return "", "", fmt.Errorf("opening temporary worktree: %w", err)
 	}
+	restoreBranch, err := loadgate.WorkForBranch(branch)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() { raiseErr = errors.Join(raiseErr, restoreBranch()) }()
 	r, changed, err := a.commitRaise(ctx, w, cfg, branch)
 	if err != nil || !changed {
 		return "", "", err

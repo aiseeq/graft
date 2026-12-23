@@ -44,6 +44,7 @@ type admissionRecord struct {
 	Rush         string             `json:"rush,omitempty"`
 	RushProject  string             `json:"rush_project,omitempty"`
 	RushTicket   string             `json:"rush_ticket,omitempty"`
+	RushBranches []string           `json:"rush_branches,omitempty"` // the branches the rush is for, all when none
 	// ForecastCoreS, by ForecastBy, put the ticket DelayS behind its arrival.
 	ForecastCoreS float64  `json:"forecast_core_s,omitempty"`
 	ForecastBy    string   `json:"forecast_by,omitempty"`
@@ -130,6 +131,7 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 	switch {
 	case m.rushPass:
 		rec.Rush, rec.RushProject, rec.RushTicket = "pass", m.rushState.rush.Project, m.rushState.rush.Ticket
+		rec.RushBranches = m.rushState.rush.Branches
 	case m.pastLoad != "" && !m.rushState.eligible():
 		rec.PastLoad = m.pastLoad
 	}
