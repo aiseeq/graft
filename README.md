@@ -1370,7 +1370,6 @@ when the task ends and is not carried to another deploy.
 | `graft worktree sync [--trunk <ref>] [--push]` | move this worktree's work onto the fresh trunk, uncommitted changes kept uncommitted; `--push` updates its upstream with a lease (see Worktrees) |
 | `graft tools [install]` | check the pinned tools; install the failing ones |
 | `graft gocache trim [--older 25h] [--apply] [--max-wait 2h] [--free-below SIZE]` | remove the Go build cache entries unused for longer than `--older`, optionally only when filesystem space is low (see [Go build cache](#go-build-cache)) |
-| `graft gomodcache trim --root DIR... [--older 14d] [--apply]` | remove old module cache versions unused by module files under the required roots (see [Go module cache](#go-module-cache)) |
 | `graft help` | the commands the project's `.graft.yaml` uses, its tasks (those with `desc`, with their arguments) and services |
 | `graft help --json` | the same for programs, as one JSON object: `tool`, `version`, `global_flags`, `global_value_flags`, `commands` (each with `path`, `flags`, `value_flags`, `desc`, `rest`), `tasks` (every task of the project, sorted), `heavy_tasks` (sorted: the tasks that take the heavy admission themselves, the machine's queue or the host of `remote_heavy`, when run as `graft <name>`, that is those marked `heavy: true`; one light by its history is listed too, graft itself lets it run without the queue; a light task with heavy deps or `task:` steps is not listed: run as `graft <name>` it is refused unless they hit the cache, so it runs as `graft <name> --heavy` or under `graft exec --heavy`), `test_db_tasks` (an object: each task marked `test_db: true` and the variable it gets the test database address in, `test_db.dsn_var`), `test_db_var` (that variable whenever the project has `test_db`, for `graft exec --test-db` too; empty without) and `tasks_error` when the project's tasks could not be read (then `tasks`, `heavy_tasks`, `test_db_tasks` and `test_db_var` are empty). `graft gate` is no task and is not listed: when it has steps it takes the admission itself, whole or step by step, unless it is light by its history |
 | `graft help <command>`, `graft <command> -h` | one command's part of `graft help`, with details such as the exit codes of `exec`; a command with flags lists them after it |
@@ -4984,80 +4983,6 @@ it (`<GOCACHE>.graft-trim.lock`), so trims of one cache run one at a time; a run
 whose `--free-below` is already met exits before the lock. After waiting for the
 lock, it checks `--free-below` again and skips the walk if enough space is
 available.
-
-## Go module cache
-
-`graft gomodcache trim --root DIR... [--older 14d] [--apply]` reports old
-module cache versions that are not needed by any `go.mod`, `go.sum`,
-`go.work` or `go.work.sum` found below the supplied roots. Repeat `--root` for
-each project tree. A checksum for `example.com/m v1.2.3/go.mod` protects the
-whole `example.com/m@v1.2.3` cache version, and the `go` and `toolchain`
-lines of a `go.mod` or `go.work` protect the `golang.org/toolchain` version
-they select. The scan also reads the live worktrees of every Git repository
-holding a `go.mod` (from `git worktree list`; a failing git stops the command
-before anything is removed) and the directories that symbolic links below a
-root lead to when those lie below a root or such a worktree, each tree once.
-A link to a directory outside them, such as `var/run -> /run` in a container
-layer, is not followed and gets a `skipped` line. Vendor trees,
-`node_modules` and nested Git metadata are skipped. A directory below a root
-that the user may neither list nor search, and a module file the user may not
-read, are skipped with a `skipped` line: go run by the same user cannot read
-them either. Versions only such a directory names may be removed, since no
-build of this user can read the module files that name them. A directory
-the user may search but not list stops the command, since go can open a file
-in it by name. A `go.mod` or `go.work` that does not parse is named in a
-`skipped` line, and every module it mentions keeps all its versions. Without
-`--apply`, the command only reports candidates.
-
-Applied removals take Go's download lock of each version and leave lock
-files in place. Before the extracted directory goes, a `<version>.partial`
-mark is written beside the version's download files, as go writes one
-during extraction, and removed once the directory is gone: a removal stopped
-inside the directory leaves a copy go extracts again instead of building
-from. The cache filesystem is synced after bounded batches. The command
-requires at least one root and serializes trims of the same module cache
-with a lock beside it. A `golang.org/toolchain` version whose `bin/go` a
-running process executes is kept. Processes whose executable the kernel does
-not show (other users' processes and this user's non-dumpable ones, such as
-`systemd` or `ssh-agent`) cannot run a toolchain from this cache and are
-passed over. Any other failure reading `/proc` stops the command before its
-first removal; one met later keeps that toolchain version with a `skipped`
-line.
-
-For example, save these as `graft-gomodcache-trim.service` and
-`graft-gomodcache-trim.timer` in the systemd user unit directory:
-
-```ini
-[Unit]
-Description=Trim old unused Go module cache versions
-
-[Service]
-Type=oneshot
-ExecStart=<absolute-path-to-graft> gomodcache trim --root /srv/projectA --root /srv/projectB --apply
-TimeoutStartSec=12h
-Nice=10
-IOSchedulingClass=idle
-IOWeight=10
-```
-
-```ini
-[Unit]
-Description=Daily Go module cache trim
-
-[Timer]
-OnCalendar=daily
-OnStartupSec=15min
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-```
-
-Use the absolute path to graft because systemd does not search `~/bin`.
-`TimeoutStartSec` matters as for the build cache trim: a timer does not start
-a unit that is still active, so a hung run would hold off every later one. A
-run stopped this way leaves every version whole or absent, and the next run
-removes the rest.
 
 ## Development
 
