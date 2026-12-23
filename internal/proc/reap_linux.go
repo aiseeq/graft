@@ -160,7 +160,7 @@ func dropReapEnv(cmd *exec.Cmd) {
 		env = os.Environ()
 	}
 	cmd.Env = slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
-		return strings.HasPrefix(kv, reapHoldEnv+"=") || strings.HasPrefix(kv, reapStartFDEnv+"=")
+		return strings.HasPrefix(kv, reapHoldEnv+"=") || strings.HasPrefix(kv, reapStartFDEnv+"=") || strings.HasPrefix(kv, stepGraceEnv+"=")
 	})
 }
 
@@ -214,15 +214,17 @@ func signalReaperCommand(pid int, cmd *exec.Cmd, sig unix.Signal) {
 // RunReaper runs path with argv as a subreaper (graft reap, Reap) and
 // returns the command's exit status; a command a signal ended ends the
 // reaper with the same signal, so the caller sees what it would have seen
-// of the command. SIGTERM goes on to the command while it runs; SIGINT,
-// SIGQUIT and SIGHUP do not, the terminal sends them to the command's
-// process group itself; a SIGHUP or SIGINT the reaper was started ignoring
-// stays ignored for the command (Go keeps no other signal ignored). Once the
-// command ended, the processes left in its session get SIGTERM, then
-// SIGKILL, at once when the reaper got SIGTERM or, after the command, one of
-// those signals; those that left the session (daemons)
-// stay and are not waited for. A command that could not start exits 127
-// when it is missing, 126 otherwise.
+// of the command. SIGTERM stops the command: a step's reaper
+// (StopOnCancel) ends its whole session in order (stop_linux.go), graft
+// reap passes the signal on to the command. SIGINT, SIGQUIT and SIGHUP are
+// not passed on, the terminal sends them to the command's process group
+// itself; a SIGHUP or SIGINT the reaper was started ignoring stays ignored
+// for the command (Go keeps no other signal ignored). Once the command
+// ended, the processes left in its session get SIGTERM, then SIGKILL: at
+// once when graft reap was told to stop, with a stopped step's graces under
+// StopOnCancel; those that
+// left the session (daemons) stay and are not waited for. A command that
+// could not start exits 127 when it is missing, 126 otherwise.
 func RunReaper(path string, argv []string) int {
 	// The command's Pdeathsig follows the thread that started it.
 	runtime.LockOSThread()
@@ -233,6 +235,11 @@ func RunReaper(path string, argv []string) int {
 	}
 	if startFile != nil {
 		defer startFile.Close()
+	}
+	grace, err := takeStepGrace()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
+		return ExitReaper
 	}
 	if err := akitproc.BecomeChildSubreaper(); err != nil {
 		fmt.Fprintf(os.Stderr, "graft: reaper: becoming a subreaper: %v\n", err)
@@ -266,6 +273,7 @@ func RunReaper(path string, argv []string) int {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
 		return ExitReaper
 	}
+	r := &reaper{stepGrace: grace}
 	pid, pending, err := startReaperCommand(path, argv, startFile, reaperTestGates{gate, deliveryGate}, sigs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
@@ -275,7 +283,7 @@ func RunReaper(path string, argv []string) int {
 		}
 		return ExitReaper
 	}
-	r := &reaper{child: pid}
+	r.child = pid
 	cmd := &exec.Cmd{Process: &os.Process{Pid: pid}}
 	if err := waitReaperCommand(r, cmd, sigs, pending); err != nil {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
@@ -283,19 +291,17 @@ func RunReaper(path string, argv []string) int {
 	}
 	// A signal sent to the group with the command (Ctrl-C) may still wait
 	// behind the SIGCHLD of the command it ended; read after the command, it
-	// hurries the orphans as one in the settle would.
+	// stops the orphans as one in the settle would.
 	for drained := false; !drained; {
 		select {
 		case sig := <-sigs:
-			if s, ok := sig.(unix.Signal); ok && s != unix.SIGCHLD {
-				r.signalled, r.hurried = true, true
-			}
+			r.note(sig)
 		default:
 			drained = true
 		}
 	}
 	// The new name tells graft the command ended alone: a SIGTERM from now
-	// on hurries the orphans and does not end the command (reaperEnded). A
+	// on stops the orphans and does not end the command (reaperEnded). A
 	// command a signal reached may have ended by it, even with status 0: the
 	// reaper keeps its name, and graft's stop counts as the command's end.
 	if !r.signalled {
@@ -306,7 +312,7 @@ func RunReaper(path string, argv []string) int {
 	}
 	// The signals stay caught to the end: one that ended the reaper now
 	// would lose the command's status and leave its orphans behind.
-	if err := r.endOrphans(sigs); err != nil {
+	if err := errors.Join(r.endOrphans(sigs), r.removeBuildDirs()); err != nil {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
 	}
 	if r.status.Signaled() {
@@ -394,9 +400,9 @@ func notifyReapStart(startFile *os.File, started unix.Timespec) error {
 	return nil
 }
 
-// waitReaperCommand waits for the command to end, passing it a SIGTERM the
-// reaper takes; pending are signals taken before the command ran, handled
-// first.
+// waitReaperCommand waits for the command to end; a SIGTERM the reaper takes
+// ends a step in order and reaches the command of graft reap as it is.
+// pending are signals taken before the command ran, handled first.
 func waitReaperCommand(r *reaper, cmd *exec.Cmd, sigs chan os.Signal, pending []os.Signal) error {
 	for !r.done {
 		var sig os.Signal
@@ -405,8 +411,16 @@ func waitReaperCommand(r *reaper, cmd *exec.Cmd, sigs chan os.Signal, pending []
 		} else {
 			sig = <-sigs
 		}
-		if s, ok := sig.(unix.Signal); ok && r.note(s) {
-			signalReaperCommand(r.child, cmd, s)
+		r.note(sig)
+		switch {
+		case sig != unix.SIGTERM:
+		case r.stepGrace == 0:
+			signalReaperCommand(r.child, cmd, unix.SIGTERM)
+		case !r.ended:
+			r.ended = true
+			if err := r.end(stepStop(r.stepGrace), sigs); err != nil {
+				fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
+			}
 		}
 		if err := r.reapAll(); err != nil {
 			return err
@@ -563,37 +577,47 @@ type reaper struct {
 	child  int
 	done   bool
 	status unix.WaitStatus
-	// hurried: a signal asked the reaper to stop.
-	hurried bool
-	// signalled: a signal other than SIGCHLD came while the command ran.
+	// stepGrace is how long a step has after its first signal; 0 for the
+	// command of graft reap, which gets SIGTERM alone.
+	stepGrace time.Duration
+	// stop: a signal asked the reaper to stop; ended: the step had its
+	// ordered stop.
+	stop, ended bool
+	// interrupts counts SIGINT: the terminal gave it to the command too.
+	interrupts int
+	// signalled: a signal other than SIGCHLD came before the command's end
+	// was seen.
 	signalled bool
 	// childless: wait4 found no child, so no descendant is left at all.
 	childless bool
-	// unsent: orphans the last signal round did not reach, with why, and
-	// that round's signal; the settle after it sends it to them again.
-	unsent    []unsentSignal
-	unsentSig unix.Signal
+	// unsent: processes the last signal round did not reach, with why; the
+	// settle after it signals them again.
+	unsent []unsentSignal
+	// nested are the reapers the last round left to the graft they run under.
+	nested []int
+	// buildDirs are the build directories of the stopped go commands, with
+	// when each go started.
+	buildDirs map[string]time.Time
 }
 
 type unsentSignal struct {
 	pid int
+	sig unix.Signal
 	err error
 }
 
-// note records sig, which came while the command ran, and tells whether
-// the reaper passes it on: SIGTERM, which asks the reaper to stop, so it
-// ends the orphans at once after the command. SIGINT, SIGQUIT and SIGHUP
-// the terminal sends to the command's group itself.
-func (r *reaper) note(sig unix.Signal) bool {
+// note records sig: SIGTERM asks the reaper to stop, and after the command
+// so does any other signal. While the command runs, SIGINT, SIGQUIT and
+// SIGHUP are the command's own matter: the terminal sent them to its group.
+func (r *reaper) note(sig os.Signal) {
 	if sig == unix.SIGCHLD {
-		return false
+		return
 	}
 	r.signalled = true
-	if sig == unix.SIGTERM {
-		r.hurried = true
-		return true
+	r.stop = r.stop || r.done || sig == unix.SIGTERM
+	if sig == unix.SIGINT {
+		r.interrupts++
 	}
-	return false
 }
 
 // reapAll waits for every child that has exited, the command's status kept.
@@ -616,118 +640,6 @@ func (r *reaper) reapAll() error {
 			r.done, r.status = true, ws
 		}
 	}
-}
-
-// endOrphans ends the processes the command left in its session: SIGTERM
-// after a settle in which a starting daemon leaves the session, SIGKILL to
-// those still there and those they started meanwhile. A signal that asks
-// the reaper to stop meanwhile skips to SIGKILL.
-func (r *reaper) endOrphans(sigs <-chan os.Signal) error {
-	left, err := r.settle(orphanSettle, sigs)
-	if err != nil || len(left) == 0 {
-		return err
-	}
-	r.signalAll(left, unix.SIGTERM)
-	left, err = r.settle(orphanGrace, sigs)
-	r.reportUnsent()
-	if err == nil && len(left) > 0 {
-		r.signalAll(left, unix.SIGKILL)
-		left, err = r.settleAfterSignal(orphanKill, sigs)
-		r.reportUnsent()
-	}
-	if err != nil || len(left) == 0 {
-		return err
-	}
-	return fmt.Errorf("processes %v outlived SIGKILL", left)
-}
-
-// settle reaps for up to d, until no orphan is left or a signal other than
-// SIGCHLD hurries the reaper, and returns those left.
-func (r *reaper) settle(d time.Duration, sigs <-chan os.Signal) ([]int, error) {
-	return r.settleUntil(d, sigs, true)
-}
-
-func (r *reaper) settleAfterSignal(d time.Duration, sigs <-chan os.Signal) ([]int, error) {
-	return r.settleUntil(d, sigs, false)
-}
-
-func (r *reaper) settleUntil(d time.Duration, sigs <-chan os.Signal, stopOnHurry bool) ([]int, error) {
-	deadline := time.Now().Add(d)
-	for {
-		if err := r.reapAll(); err != nil {
-			return nil, err
-		}
-		// Without a child no scan of /proc is needed: a command that ended
-		// alone keeps its caller waiting no longer than it did.
-		if r.childless {
-			return nil, nil
-		}
-		left, err := orphans()
-		if err == nil {
-			r.resend(left)
-		}
-		if err != nil || len(left) == 0 || stopOnHurry && r.hurried || !time.Now().Before(deadline) {
-			return left, err
-		}
-		select {
-		case sig := <-sigs:
-			r.hurried = r.hurried || sig != unix.SIGCHLD
-		case <-time.After(min(orphanPoll, time.Until(deadline))):
-		}
-	}
-}
-
-// signalAll sends sig to the orphans in pids and keeps those it did not
-// reach for the settle that follows. An orphan whose parent the same round
-// ended is moved to the reaper while akit checks it, and akit refuses it as
-// changed; once the move is over the check passes.
-func (r *reaper) signalAll(pids []int, sig unix.Signal) {
-	// Signal only the pids selected by the initial session comparison. A
-	// descendant that leaves the session during grace must remain untouched.
-	r.unsent, r.unsentSig = signalSelected(pids, sig), sig
-}
-
-// resend sends the last round's signal again to the orphans it did not
-// reach that are still in left; one no longer there is not signalled.
-func (r *reaper) resend(left []int) {
-	if len(r.unsent) == 0 {
-		return
-	}
-	var pids []int
-	for _, u := range r.unsent {
-		if slices.Contains(left, u.pid) {
-			pids = append(pids, u.pid)
-		}
-	}
-	r.unsent = signalSelected(pids, r.unsentSig)
-}
-
-// reportUnsent tells the orphans the round's signal never reached.
-func (r *reaper) reportUnsent() {
-	for _, u := range r.unsent {
-		if !errors.Is(u.err, os.ErrProcessDone) {
-			fmt.Fprintf(os.Stderr, "graft: reaper: sending %v to %d: %v\n", r.unsentSig, u.pid, u.err)
-		}
-	}
-	r.unsent = nil
-}
-
-// signalSelected sends sig to pids and returns those it did not reach, for
-// another try; one that cannot be signalled without pidfd_open is reported
-// at once. One akit calls gone is kept too: akit says so also when a parent
-// in its chain has just ended, and the next scan tells whether it is.
-func signalSelected(pids []int, sig unix.Signal) []unsentSignal {
-	var unsent []unsentSignal
-	for _, pid := range pids {
-		if err := akitproc.SignalDescendant(pid, sig); err != nil {
-			if errors.Is(err, akitproc.ErrPidfdUnavailable) {
-				fmt.Fprintf(os.Stderr, "graft: reaper: process %d was not stopped because pidfd_open is unavailable\n", pid)
-			} else {
-				unsent = append(unsent, unsentSignal{pid: pid, err: err})
-			}
-		}
-	}
-	return unsent
 }
 
 // orphans are this process's descendants still running in its session.

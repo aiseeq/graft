@@ -395,7 +395,8 @@ func isAncestorCommit(repo *gitx.Repo, ancestor, descendant string) (bool, error
 
 // gateForMessage runs the gate of a commit whose message is known: steps find
 // it in the file named by GRAFT_COMMIT_MESSAGE_FILE, removed afterwards.
-func (a *App) gateForMessage(ctx context.Context, repo *gitx.Repo, cfg *config.Config, branch, message, base string) (frozen *activeFreeze, failed []string, retErr error) {
+// newTree says that repo is a work tree made for this gate.
+func (a *App) gateForMessage(ctx context.Context, repo *gitx.Repo, cfg *config.Config, branch, message, base string, newTree bool) (frozen *activeFreeze, failed []string, retErr error) {
 	f, err := os.CreateTemp(repo.GitDir, "GRAFT_COMMIT_MESSAGE.*")
 	if err != nil {
 		return nil, nil, fmt.Errorf("writing the commit message for the gate: %w", err)
@@ -419,6 +420,7 @@ func (a *App) gateForMessage(ctx context.Context, repo *gitx.Repo, cfg *config.C
 		}
 	}
 	r := a.runner(repo, cfg)
+	r.NewTree = newTree
 	var baseNote string
 	r.GateBase, baseNote = gateBase(repo, cfg, base)
 	if baseNote != "" {

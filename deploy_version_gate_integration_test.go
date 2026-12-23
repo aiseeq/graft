@@ -556,7 +556,7 @@ func TestDeployUnapprovedVersionFailuresOnPage(t *testing.T) {
 
 func TestDeployReleaseVersionSkippedParentAndIgnoredCommits(t *testing.T) {
 	cfg := func(state string, q func(string) string) string {
-		return strings.Replace(versionGateConfig(state, q), "approved_release: {statuses: [Ready for release, Done]}", `approved_release: {statuses: [Ready for release, Done], ignore_paths: ["docs/**"], version: {}}`, 1)
+		return strings.Replace(versionGateConfig(state, q), "approved_release: {statuses: [Ready for release, Done]}", `approved_release: {statuses: [Ready for release, Done], ignore_paths: ["docs/**"], non_release_parents: [PROJ-40], version: {}}`, 1)
 	}
 	d := newDeployFixture(t, cfg)
 	writeFile(t, filepath.Join(d.state, "gate-sha"), d.git("rev-parse", "HEAD")+"\n")
@@ -582,7 +582,7 @@ func TestDeployReleaseVersionSkippedParentAndIgnoredCommits(t *testing.T) {
 	d.setStatus("PROJ-40", "Testing")
 	out, code = d.graft("", "deploy", "check", "prod")
 	if code == 0 || !strings.Contains(out, "version-top") || !strings.Contains(out, "PROJ-40") {
-		t.Errorf("skip must not exempt status: exit %d\n%s", code, out)
+		t.Errorf("a parent that does not ship still needs its status: exit %d\n%s", code, out)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aiseeq/akit/v2/pressure"
@@ -42,6 +43,13 @@ type Config struct {
 	Install Install `yaml:"install"`
 	// WorktreeClean is for graft worktree clean on the remotes.
 	WorktreeClean WorktreeClean `yaml:"worktree_clean"`
+	// Merge is for graft merge in projects that do not say it themselves.
+	Merge Merge `yaml:"merge"`
+}
+
+// Merge is where graft merge makes its tree, as merge.tree of a project.
+type Merge struct {
+	Tree string `yaml:"tree"`
 }
 
 // WorktreeClean is what graft worktree clean needs to remove from the remotes
@@ -421,62 +429,96 @@ func Path() (string, error) {
 	return filepath.Join(dir, "graft", "config.yaml"), nil
 }
 
+// loaded keeps what each path held when this process first read it.
+var loaded struct {
+	sync.Mutex
+	files map[string]loadedFile
+}
+
+type loadedFile struct {
+	cfg *Config
+	err error
+}
+
 // Load reads the user config. A missing file is ErrNotFound: callers decide
-// whether they need it.
+// whether they need it. A process reads the file once and goes on with that: a
+// task may wait for the machine for an hour while a newer graft is installed
+// and its keys, which this one would refuse, are added to the file.
 func Load() (*Config, string, error) {
 	path, err := Path()
 	if err != nil {
 		return nil, "", err
 	}
+	loaded.Lock()
+	defer loaded.Unlock()
+	file, ok := loaded.files[path]
+	if !ok {
+		file.cfg, file.err = read(path)
+		if loaded.files == nil {
+			loaded.files = map[string]loadedFile{}
+		}
+		loaded.files[path] = file
+	}
+	if file.err != nil {
+		return nil, path, file.err
+	}
+	cfg := *file.cfg
+	return &cfg, path, nil
+}
+
+func read(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, path, fmt.Errorf("%w: %s", ErrNotFound, path)
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, path)
 	}
 	if err != nil {
-		return nil, path, fmt.Errorf("reading the user config: %w", err)
+		return nil, fmt.Errorf("reading the user config: %w", err)
 	}
 	if err := rejectMovedLoadLimits(data, path); err != nil {
-		return nil, path, err
+		return nil, err
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var cfg Config
 	if err := dec.Decode(&cfg); err != nil {
-		return nil, path, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if cfg.Tools.BinDir != "" {
 		if cfg.Tools.BinDir, err = ExpandHome(cfg.Tools.BinDir); err != nil {
-			return nil, path, err
+			return nil, err
 		}
 		if !filepath.IsAbs(cfg.Tools.BinDir) {
-			return nil, path, fmt.Errorf("%s: tools.bin_dir must be absolute or start with ~/", path)
+			return nil, fmt.Errorf("%s: tools.bin_dir must be absolute or start with ~/", path)
 		}
 	}
 	if cfg.Jira.EnvFile != "" {
 		if cfg.Jira.EnvFile, err = ExpandHome(cfg.Jira.EnvFile); err != nil {
-			return nil, path, err
+			return nil, err
 		}
 	}
 	if cfg.Leaks != nil {
 		if err := cfg.Leaks.normalize(path); err != nil {
-			return nil, path, err
+			return nil, err
 		}
 	}
 	if err := cfg.WorktreeClean.normalize(path); err != nil {
-		return nil, path, err
+		return nil, err
+	}
+	if err := config.CheckMergeTree(cfg.Merge.Tree); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if err := cfg.Limits.normalize(path); err != nil {
-		return nil, path, err
+		return nil, err
 	}
 	if err := cfg.Load.normalize(path); err != nil {
-		return nil, path, err
+		return nil, err
 	}
 	if cfg.RemoteHeavy != nil {
 		if err := cfg.RemoteHeavy.Normalize("busy", config.DefaultBrokenExit); err != nil {
-			return nil, path, err
+			return nil, err
 		}
 	}
-	return &cfg, path, nil
+	return &cfg, nil
 }
 
 func rejectMovedLoadLimits(data []byte, path string) error {

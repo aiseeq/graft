@@ -94,6 +94,8 @@ remote_heavy:
   broken_exit: 125              # run's transport failure status
 install:
   hosts: [pc]                   # copy installed binaries to the same absolute path
+merge:
+  tree: fixed                   # default temporary; for projects whose merge.tree is unset (see graft merge)
 ```
 
 Machine pressure limits are shared with akit's `busy` command. Set them in
@@ -183,7 +185,8 @@ on, does not wait for a busy machine. Changes to `version`, `ticket`, `push`,
 it says so, its heavy tasks run with it, under the same memory ceiling. When a
 busy gate splits steps between this machine and its host, the local remainder
 can also skip the queue after five matching runs whose local steps stay under
-those limits. A heavy
+those limits. The work tree of `graft merge` is new, so its gate has no such
+history and is never light, unless `merge.tree: fixed` keeps it at one path. A heavy
 task, and any other gate as a whole, starts when the machine is not busy,
 using measurements from `github.com/aiseeq/akit/v2/pressure`. The mean number
 of runnable tasks must be below `runnable` in `pressure.yaml` (the machine's
@@ -330,7 +333,8 @@ A task whose messages nobody reads, as when the session that sent it is gone and
 its pipe is full, is not admitted: at its turn it leaves the queue, the tasks
 behind it go on, and it comes back to its place once the messages are read. A
 pipe that fills up only after the admission stops the task as it stops any
-program, and the queue goes on beside it.
+program, and the queue goes on beside it. Commit and stack lock queues also
+leave an unread head aside and return it to its place after its messages are read.
 
 With `load.order: cost` the ordinary tickets of the queue do not go by arrival
 alone: a ticket stands 10 seconds behind its arrival for each core second its
@@ -493,7 +497,18 @@ The usual `remote_heavy` placement still applies to work that can proceed.
 
 Ctrl-C, SIGTERM, or an unignored SIGHUP stops the wait and command. If both
 caller output pipes close, graft stops them too; deploy keeps its existing
-signal behavior.
+signal behavior. A run whose caller died with its output still open goes on:
+nothing tells it from one left in the background on purpose. `graft cancel`
+lists such runs of yours and stops them.
+
+Every stop ends a step in the same order: SIGINT (SIGTERM to shells and to
+processes that handle only that), 45 s for the cleanup, SIGTERM, 10 s, SIGKILL
+to the rest, all in the step's session. A second Ctrl-C ends the current wait.
+`go` removes its build directory on no signal while it builds, so graft then
+removes the one a compiler, linker or vet that `go` itself runs has its output
+in. It stays when the stop finds none of these running: between two of them,
+while cgo runs the C compiler, or when a test had to be ended by SIGTERM. The
+step's record says `cancelled`.
 
 On Linux every local command of a task's step and of `graft exec` runs under
 a reaper, graft's own binary between graft and the command
@@ -501,8 +516,8 @@ a reaper, graft's own binary between graft and the command
 command leaves behind becomes the reaper's child, not the session manager's.
 An orphan that signals its `$PPID` thus reaches the reaper, which ends this
 command, instead of `systemd --user`, which would end the user's whole
-session. The reaper passes SIGTERM on to the command and not SIGINT, SIGQUIT
-or SIGHUP, which a terminal sends to the command's process group itself.
+session. SIGTERM to the reaper of a step stops it in the order above; SIGINT,
+SIGQUIT and SIGHUP the terminal sends to the command's process group itself.
 Once the command ended, the processes it left in its session get SIGTERM
 after 0.5 s and SIGKILL 2 s later: a step does not leave a test's background
 process running. One that left the session (`setsid`, a daemon such as
@@ -510,7 +525,8 @@ process running. One that left the session (`setsid`, a daemon such as
 that starts a server for later has it leave the session or run under
 systemd. The command's exit status, or the signal that ended it, is the
 reaper's. `graft reap -- <command> [args]` runs any command so, without the
-config, the queue or the stats of `graft exec`.
+config, the queue or the stats of `graft exec`; it passes SIGTERM on to the
+command alone and, once that ended, kills what is left at once.
 
 Heavy tasks, gate steps and `graft exec --heavy` get the admitted thread
 count as `GOMAXPROCS` where they run. Go uses it as the default `-p`, the
@@ -811,8 +827,11 @@ Other steps keep using `run`. If a fresh step uses Git in a way the text scan
 did not find, graft retries that step once with `run_git` and remembers the
 result for all worktrees of the repository. After one `go test` under
 `graft exec` used Git this way, every later `go test` under `graft exec` in
-that repository goes through `run_git`, whatever its flags and packages. A tree without a Git repository
-retries here with a message explaining that its tree has no Git repository;
+that repository goes through `run_git`, whatever its flags and packages. This
+also applies when `go test` is wrapped by `nice` or `env`, or runs in parsed
+shell text such as `sh -c 'cd x && go test ./...'`. A tree without a Git
+repository retries here with a message explaining that its tree has no Git
+repository;
 it never selects `run_git`. If that retry cannot reach the host, graft runs the
 step here. Steps that write in the tree or `.git` run here with
 either command. `run_git` cannot be combined with `git: true`.
@@ -1014,8 +1033,8 @@ the work tree root; when it names `{root}`, filled
 with the work tree root, it starts from the step's directory instead (a
 task's `dir`, `graft exec` in a subdirectory), as a `run` that carries the
 whole tree and runs the command where it was started needs. A step
-interrupted here sends `run` SIGTERM, so it can take its work off the host,
-and kills it 30 seconds later. `up` runs once per graft, at the first heavy task. With user-configured
+interrupted here gives `run` alone the same signals, so it has 45 seconds to
+take its work off the host. A stop during `up` is no failure of the host. `up` runs once per graft, at the first heavy task. With user-configured
 `remote_heavy` under `when: busy`, tasks whose every step is a `go test` or `go vet` command
 that writes no output file can use the host. A `glint check` step (glint by name or by an absolute path; a relative path
 stays here) can use it too when that glint, found here as the step finds it,
@@ -1371,6 +1390,7 @@ when the task ends and is not carried to another deploy.
 | `graft stats --admissions [--pc-admissions <file>] [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) on this machine across all projects |
 | `graft stats [--failures|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failure reasons (see [Resource stats](#resource-stats)) |
 | `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and has no effect without `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine unless `remote_heavy` has a `test_db` command, which brings the database server up on the host; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
+| `graft cancel [<pid>...]` | the waiting and running commands your agent session (outside one, your terminal or parent process) started with graft; with pids, stop them as Ctrl-C would. Somebody else's is refused and its owner named; so is a deploy, what runs inside one and what a deploy runs inside. A release past its gate finishes its tag and push all the same, so the answer is `ended`, not whether the work was done |
 | `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see Install) |
 | `graft status` | services, the test database, held locks |
 | `graft locks` / `graft queue` | who holds graft's locks; the load queue head's profile, runnable mean, LA1, seconds since the last admission, elapsed wait and reason when available. Older tickets without metadata report an unknown profile, and a head with no current wait says `starting or settling` |
@@ -1396,8 +1416,9 @@ A clean direct `graft gate` may reuse a successful full-gate pass for the same t
 ### graft merge
 
 Run `graft merge <branch>` on the local trunk. When remotes are configured, it
-fetches the configured push remotes; without remotes, it uses the local trunk
-and source commits without fetching. It builds a candidate in a
+fetches the configured push remotes, once unless a fetch failed or the trunk
+moved meanwhile, and again right before publishing; without remotes, it uses
+the local trunk and source commits without fetching. It builds a candidate in a
 temporary worktree, runs the result config's gate and content checks, runs
 `merge.deps`, pushes to the trunk's primary remote and mirrors, then
 fast-forwards the local trunk to the accepted result (`local main moved to
@@ -1474,6 +1495,52 @@ runs after that lock is released.
 merge:
   deps: [test, lint]            # tasks run after the gate and content checks
 ```
+
+`merge.tree: fixed` lets a merge take the results of unchanged Go tests from
+`go test`'s cache. Go keeps a result for the path, size and modification time
+of each file in the module that the test read, and a temporary tree has a new
+path and new times every time. With `fixed`, the tree is still made anew for
+each merge and removed after it, but always at
+`<user cache dir>/graft/merge-trees/<hash of the repository>/`, and tracked
+files, symlinks and directories get a modification time derived from their git
+hash, between 2000 and 2018. A file from `worktree.copy` or `worktree.setup`
+has the time it was written there, so a test that reads one runs again.
+`temporary`, the default, makes the tree in the system's temporary directory; a
+project sets it to override `fixed` in the user config.
+
+A graft older than 2.174.0 refuses `merge.tree` as an unknown key, in either
+config, and stops, before it looks at `graft: ">=2.174.0"`: update graft on
+every machine first.
+
+Do not set `fixed`, and set `temporary` if your user config has `fixed`, when
+
+- tests read files outside their Go module: another directory of the
+  repository, a `go.work` neighbour, a system file;
+- tests start processes that read files: a script, a helper binary, `git`;
+- tests depend on something else Go does not see: a database, a server;
+- the gate or `merge.deps` builds with a tool that compares the time of a
+  source with that of its output, such as `make` or `tsc --incremental`, and
+  the output comes from outside the tree or from `worktree.copy`, which gives
+  its copies the time of copying: every tracked source is older than such an
+  output, so a changed one is not rebuilt. An output tracked in the repository
+  is older or newer than its source at random.
+
+Go does not notice a change in what the tests above depend on, and the merge
+would pass on the old result; such tests need `-count=1`.
+
+A git `filter` attribute may give a file other content for the same hash, so a
+merge whose result has a tracked file with one, in `.gitattributes` or
+`$GIT_DIR/info/attributes`, uses a temporary tree and says so. One set only in
+your own or the system's attributes file (`core.attributesFile`) is not looked
+for.
+
+When a killed merge left the directory behind, the next one removes it. If a
+process still works there or has a path there in its arguments or environment,
+or the directory is not one graft made for this
+repository, or the cache lies inside a worktree of it, the merge says so in one
+line and uses a temporary tree. Merges of one repository wait for each other,
+so two never share the directory. `graft worktree clean --apply` removes a
+leftover too, and without `fixed` the next merge names it.
 
 Put `-C <directory>` before a command to run it as if graft had been started
 in that directory. Repeat `-C` to change directories in sequence; each relative
@@ -1682,6 +1749,7 @@ merge:
   deps: [test]                  # optional tasks after graft merge's checks
   after: [generate-types]       # optional tasks in the tree after its trunk moves
   after_timeout: 10m            # optional limit per task (default 10m)
+  tree: fixed                   # default temporary; overrides user config; not for every project (see graft merge)
 
 # Commands run before every commit, in order, stopping at the first failure.
 # A string is split into words by shell quoting rules but is NOT run by a
@@ -2120,6 +2188,13 @@ dotenv_sets:                   # key lists several tasks and services share
   redirects are errors), a list (argv as is), `{sh: "..."}`, `{task: name}`,
   `{service: action [name]}` or `{install: paths}` (below). A string with
   `: ` in it is a map to YAML: quote the whole step.
+- An unmarked inline task inside a task placed on `remote_heavy` follows it
+  to that host unless the inline task has at least five runs here whose p90
+  own time and CPU are both below 80% of the task limit. A task proven light
+  by those local runs stays here without either heavy queue; runs on the host
+  do not count as local light history. If the host cannot run the inline task,
+  it stays here with the placement reason, and only a task heavy by its
+  history waits for this machine's heavy queue.
 - `{install: paths}` puts built files where programs live: the paths, globs
   among them, are relative to the task's `dir`, and a glob that matches
   nothing is an error. They go to `tools.bin_dir` of the user config, or
@@ -2245,7 +2320,8 @@ dotenv_sets:                   # key lists several tasks and services share
   install's check and its last copy. A deploy started by an older graft marks
   no confirmation and is waited for. An unreachable host gets a warning
   naming the host and files it missed, and the task continues. A host that
-  fails is not tried for the rest of the files. Successful host copies are
+  fails is not tried for the rest of the files. An install stopped before its
+  last copy fails, naming what each host lacks. Successful host copies are
   recorded by host and absolute path in
   `<user cache dir>/graft/hosts.json` for the glint check placement rule. A task with an install step is
   never cached. The usual install
@@ -3102,8 +3178,8 @@ monotonic timestamp immediately before starting the command. If it never
 reports a launch, `graft stop` bounds the wait from reaper start by the same
 `stop_timeout` and then ends the command, which may already run, as one still
 running at the deadline. The stop command and service share that one deadline. A
-command still running at the deadline gets SIGTERM through its reaper, which
-ends what the command left in its session before `graft stop` goes on; a
+command still running at the deadline is stopped in order through its reaper,
+with 1 s after each signal, which ends what the command left in its session before `graft stop` goes on; a
 command that had already exited 0 and only left processes behind still counts
 as done. If the
 command fails or the service does not exit before it, `graft stop` sends SIGTERM to the
@@ -4834,6 +4910,9 @@ the trunk. On SIGTERM or SIGINT, cleanup stops between repositories:
   listed as `in work`. A non-waiting lock in the common git directory prevents
   two clean runs from changing one repository at once; a repository already
   being cleaned is listed as `skipped` and does not fail the command.
+- what a killed merge left in the fixed directory of `merge.tree: fixed` is
+  removed whatever it holds, unless a merge or another process uses it, it was
+  made within `--min-age`, or it is not graft's.
 - with `--apply`, the golangci-lint caches (see Tasks) of work trees that
   are gone, in any repository, are removed too.
 

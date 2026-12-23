@@ -148,7 +148,7 @@ func compactHostMemory(records []Record, now time.Time) []Record {
 		if old, ok := latest[key]; ok && old.Time.After(r.Time) {
 			continue
 		}
-		latest[key] = Record{Kind: r.Kind, Time: r.Time, Project: r.Project, Task: r.Task, Step: r.Step, Here: r.Here, HostWroteKey: r.HostWroteKey, HostGitRule: r.HostGitRule}
+		latest[key] = Record{Kind: r.Kind, Time: r.Time, Project: r.Project, Task: r.Task, Step: r.Step, Host: r.Host, Here: r.Here, HostWroteKey: r.HostWroteKey, HostGitRule: r.HostGitRule}
 	}
 	out := make([]Record, 0, len(latest))
 	for _, r := range latest {

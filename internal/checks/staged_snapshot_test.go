@@ -121,3 +121,59 @@ func TestRevertsRejectsUnmergedIndexWithoutCandidate(t *testing.T) {
 		t.Fatal("an unmerged index must still fail tree validation")
 	}
 }
+
+// A merge that brings the other side's own take-back repeats a decision made
+// there; one that resolves to the old text against both sides takes it back.
+func TestRevertsLeavesATakeBackTheMergedSideMade(t *testing.T) {
+	_, repo, git, write := snapshotRepo(t)
+	commit := func(message string) { git("-c", "core.hooksPath=/dev/null", "commit", "-qam", message) }
+	write("removed", "check\n")
+	write("kept", "old\n")
+	git("add", ".")
+	commit("first")
+	write("kept", "new\n")
+	write("removed", "check\nmore\n")
+	commit("second")
+	git("checkout", "-qb", "side")
+	write("removed", "check\n")
+	commit("side takes it back")
+	git("checkout", "-q", "-")
+	write("other", "own\n")
+	git("add", "other")
+	commit("third")
+	git("merge", "-q", "--no-ff", "--no-commit", "side")
+	cfg := config.Reverts{Depth: 60}
+	if findings, err := Reverts(repo, cfg, nil, "merge side", "HEAD"); err != nil || len(findings) != 0 {
+		t.Fatalf("a take-back the side made: %+v, %v", findings, err)
+	}
+	write("kept", "old\n")
+	git("add", "kept")
+	if findings, err := Reverts(repo, cfg, nil, "merge side", "HEAD"); err != nil || len(findings) != 1 || findings[0].Path != "kept" {
+		t.Fatalf("a take-back neither side made: %+v, %v", findings, err)
+	}
+}
+
+// A side forked before the commit has the old text without having decided
+// anything about it.
+func TestRevertsSeesAMergeResolvedToASideWithoutTheCommit(t *testing.T) {
+	_, repo, git, write := snapshotRepo(t)
+	commit := func(message string) { git("-c", "core.hooksPath=/dev/null", "commit", "-qam", message) }
+	write("file", "old\n")
+	git("add", ".")
+	commit("first")
+	git("branch", "side")
+	write("file", "new\n")
+	commit("second")
+	git("checkout", "-q", "side")
+	write("other", "own\n")
+	git("add", "other")
+	commit("side work")
+	git("checkout", "-q", "-")
+	git("merge", "-q", "--no-ff", "--no-commit", "side")
+	write("file", "old\n")
+	git("add", "file")
+	findings, err := Reverts(repo, config.Reverts{Depth: 60}, nil, "merge side", "HEAD")
+	if err != nil || len(findings) != 1 || findings[0].Path != "file" {
+		t.Fatalf("a stale side's text: %+v, %v", findings, err)
+	}
+}

@@ -124,11 +124,12 @@ func TestInstallRaiseRefusesDirtyGoModWithPathInStderr(t *testing.T) {
 }
 
 func TestShouldReportNoNewModuleVersionsOnlyWhenSearchRan(t *testing.T) {
-	configHome := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", configHome)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if shouldReportNoNewModuleVersions(&config.Config{}, "main") {
 		t.Fatal("reported no newer versions when modules.latest was not configured")
 	}
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
 	if err := os.MkdirAll(filepath.Join(configHome, "graft"), 0o700); err != nil {
 		t.Fatal(err)
 	}

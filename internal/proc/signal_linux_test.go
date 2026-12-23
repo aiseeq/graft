@@ -55,7 +55,7 @@ func TestStopOnCancelKillsTheTreeAfterGrace(t *testing.T) {
 	}
 }
 
-// When StopChild is unsupported, StopCmd kills a command that ignores SIGTERM
+// When StopChild is unsupported, StopCmd kills a command that ignores its signals
 // after the grace period.
 func TestStopOnCancelUnsupportedStopChildKillsCommandAfterGrace(t *testing.T) {
 	for _, refusal := range []error{errors.ErrUnsupported, akitproc.ErrPidfdUnavailable} {
@@ -79,7 +79,7 @@ func stopOnCancelFallsBackToStopCmd(t *testing.T, refusal error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := filepath.Join(t.TempDir(), "ready")
-	cmd := exec.CommandContext(ctx, "sh", "-c", `trap '' TERM; echo ready > "$1"; exec sleep 30`, "sh", ready)
+	cmd := exec.CommandContext(ctx, "sh", "-c", `trap '' INT TERM; echo ready > "$1"; exec sleep 30`, "sh", ready)
 	StopOnCancel(cmd, 100*time.Millisecond, func(error) {})
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func stopOnCancelFallsBackToStopCmd(t *testing.T, refusal error) {
 		}
 		time.Sleep(10 * time.Millisecond)
 		if time.Now().After(deadline) {
-			t.Fatal("command did not install its SIGTERM handler")
+			t.Fatal("command did not ignore its signals")
 		}
 	}
 	cancel()
