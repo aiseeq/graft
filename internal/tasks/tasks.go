@@ -370,7 +370,9 @@ type frame struct {
 	start   time.Time
 	steps   int
 	pcSteps int
-	use     stats.Usage
+	// args is set when the task was given arguments.
+	args bool
+	use  stats.Usage
 	// exit is the first non-zero exit status of its processes.
 	exit int
 	// reason is the first non-empty reason from a failed process step.
@@ -3201,6 +3203,7 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 		}
 	}
 	f := r.begin(ctx, name)
+	f.args = len(args) > 0
 	r.recordRushEntry(f, spans)
 	var releaseStack func() error
 	defer func() {
@@ -3813,13 +3816,13 @@ func (r *Runner) taskStep(ctx context.Context, name string, s config.Step, t *co
 // admission lasts until the gate's next host step (leaveSplitForHost) or
 // its end, not to the end of the task that took it.
 func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh string, fallback bool) error {
-	if !fallback && r.splitStepLightByHistory(name) {
-		return nil
-	}
 	if r.splitLeave != nil {
 		// Admitted already: a task of the gate asking for more raises the
-		// ceiling.
+		// ceiling, a light one too.
 		return r.holdCeiling(ctx, name, memoryMax, memoryHigh)
+	}
+	if !fallback && r.splitStepLightByHistory(name) {
+		return nil
 	}
 	remoteFallback := fallback
 	if r.lightRemainder && !remoteFallback {
@@ -3856,7 +3859,9 @@ func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh str
 // light, by the rule a marked task is judged by when it runs alone. A task
 // without the mark is judged alike, it would run alone without the queue. A
 // task that runs others or graft itself is not: its history does not say
-// what they take. A history that cannot be read leaves the step in the queue.
+// what they take. Runs with arguments say nothing of a run without them, and
+// the other way round. A history that cannot be read leaves the step in the
+// queue.
 func (r *Runner) splitStepLightByHistory(name string) bool {
 	if r.HeavyHistoryPath == "" || r.HeavyHistoryKeyPrefix == "" || r.LightLimit <= 0 || r.ForceHeavyTask == name {
 		return false
@@ -3870,16 +3875,19 @@ func (r *Runner) splitStepLightByHistory(name string) bool {
 			return false
 		}
 	}
-	h, _, _, err := TaskHistoryOf(r.HeavyHistoryPath, r.HeavyHistoryKeyPrefix+"\x00"+name, r.LightLimit, time.Now(), t)
+	rows, err := stats.LoadHeavyHistory(r.HeavyHistoryPath, "task", r.HeavyHistoryKeyPrefix+"\x00"+name, time.Now())
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
 		return false
 	}
+	frame := r.frames[len(r.frames)-1]
+	rows = slices.DeleteFunc(rows, func(row stats.HeavySample) bool { return row.Args != frame.args })
+	h := MeasureTaskHistory(rows, r.LightLimit)
 	if !h.Light(r.LightLimit) {
 		return false
 	}
 	why := fmt.Sprintf("light by its history (%s by p90, cpu %s, %d runs)", historyDuration(h.LocalOwn), historyDuration(h.LocalCPU), h.LocalCount)
-	if frame := r.frames[len(r.frames)-1]; frame.stepHere == "" {
+	if frame.stepHere == "" {
 		// Why the step is not on the host, when that is known, stays.
 		frame.stepHere = name + " is " + why
 		frame.here = frame.stepHere
@@ -6064,7 +6072,7 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 	if len(r.frames) > 0 {
 		outermost = r.frames[0].task
 	}
-	r.write(rec, use, outermost)
+	r.writeRun(rec, use, outermost, f.args)
 	if len(r.frames) == 0 {
 		reportChildWait(use, r.Stderr)
 		r.overLimit(f.task, use)
@@ -6124,6 +6132,11 @@ func overLimitWork(wall, wait, limit time.Duration) (time.Duration, bool) {
 // write records rec with its usage; outermost names the top when the runner
 // has no Top of its own.
 func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
+	r.writeRun(rec, use, outermost, false)
+}
+
+// writeRun is write for a run that was given arguments when args is set.
+func (r *Runner) writeRun(rec stats.Record, use stats.Usage, outermost string, args bool) {
 	if r.Stats == nil {
 		return
 	}
@@ -6158,7 +6171,11 @@ func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
 			if repo == "" {
 				repo = rec.Project
 			}
-			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: rec.Host != "", Awaits: awaits}); err != nil {
+			// A split gate sends steps to the host one by one: a task with any
+			// of them there did not show what it takes here.
+			host := rec.Host != "" || rec.PCSteps > 0 && !awaits
+			sample := stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: host, Args: args, Awaits: awaits}
+			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, sample); err != nil {
 				r.Stats.Warn(err)
 			}
 		}

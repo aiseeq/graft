@@ -180,16 +180,100 @@ func TestSplitGateLightStepUnderAdmission(t *testing.T) {
 	oldConfigureHeavy, oldHalfMode := configureHeavy, halfMode
 	defer func() { configureHeavy, halfMode = oldConfigureHeavy, oldHalfMode }()
 	configured := 0
-	configureHeavy = func(context.Context, int, string, iosched.Request) (iosched.Placement, error) {
+	asked := false
+	configureHeavy = func(_ context.Context, _ int, _ string, req iosched.Request) (iosched.Placement, error) {
 		configured++
+		asked = req.Value == "6G"
 		return iosched.Placement{}, nil
 	}
 	halfMode = func() (int64, int, time.Time, error) { return 0, 0, time.Time{}, nil }
-	if err := r.enterSplit(t.Context(), "local", "", "", false); err != nil {
+	if err := r.enterSplit(t.Context(), "local", "6G", "", false); err != nil {
 		t.Fatal(err)
 	}
-	if configured != 0 || released || r.splitLeave == nil {
-		t.Fatalf("light step changed held admission: configured=%d released=%v splitLeave=%v", configured, released, r.splitLeave != nil)
+	if configured != 1 || !asked || released || r.splitLeave == nil {
+		t.Fatalf("light step under a held admission: configured=%d with its memory_max=%v released=%v splitLeave=%v, want its ceiling raised and the admission kept", configured, asked, released, r.splitLeave != nil)
+	}
+}
+
+func TestSplitGateHostStepsAreNotLocalHistory(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	var out, log bytes.Buffer
+	cfg := &config.Config{
+		GoFmt: config.GoFmt{Enabled: new(false)}, GoVet: config.GoVet{Enabled: new(false)},
+		Gate: []config.Step{{Task: "host"}, {Task: "here"}},
+		Tasks: map[string]*config.Task{
+			"host": splitHoldTask(true, config.Step{Argv: []string{"true"}}),
+			"here": splitHoldTask(false, config.Step{Argv: []string{"true"}}),
+		},
+	}
+	r, p, _, _ := splitHoldRunner(t, cfg, &out, &log)
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Stats = stats.NewRecorder(io.Discard)
+	r.HeavyHistoryPath, r.HeavyHistoryKeyPrefix, r.LightLimit = path, "projectA", 10*time.Second
+	if err := r.Gate(t.Context()); err != nil {
+		t.Fatalf("gate: %v\n%s", err, log.String())
+	}
+	if sent := p.sent(t); !strings.Contains(sent, "true") {
+		t.Fatalf("split gate did not send its host step: %q", sent)
+	}
+	repo := r.project()
+	if r.Repo != nil {
+		repo = r.Repo.CommonDir
+	}
+	for task, host := range map[string]bool{"host": true, "here": false} {
+		rows, err := stats.LoadHeavyHistory(path, "task", repo+"\x00"+task, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Host != host {
+			t.Fatalf("history of %s = %+v, want one run with host %v", task, rows, host)
+		}
+	}
+}
+
+func TestSplitGateNarrowRunsDoNotMakeLight(t *testing.T) {
+	r := splitHistoryRunner(t, 0, 0, 0)
+	for i := range 5 {
+		if err := stats.AppendHeavySample(r.HeavyHistoryPath, "task", "projectA\x00local", stats.HeavySample{
+			Time: time.Now().Add(-time.Duration(5-i) * time.Minute), OwnS: 1, CPUS: 1, Args: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r.splitStepLightByHistory("local") {
+		t.Fatal("runs with arguments made a run without them light")
+	}
+	r.frames[0].args = true
+	if !r.splitStepLightByHistory("local") {
+		t.Fatal("runs with arguments did not make a run with them light")
+	}
+}
+
+func TestTaskHistoryRecordsArguments(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{
+		Root: t.TempDir(), Stats: stats.NewRecorder(io.Discard), Stdout: io.Discard, Stderr: io.Discard,
+		Config: &config.Config{Tasks: map[string]*config.Task{"narrow": {Run: []config.Step{{Argv: []string{"true", config.ArgsPlaceholder}}}}}},
+	}
+	for _, args := range [][]string{nil, {"x"}} {
+		r.done = make(map[string]bool)
+		if err := r.Run(t.Context(), "narrow", args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := stats.LoadHeavyHistory(path, "task", r.project()+"\x00narrow", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Args || !rows[1].Args {
+		t.Fatalf("history = %+v, want a run without arguments, then one with them", rows)
 	}
 }
 

@@ -23,7 +23,10 @@ type HeavySample struct {
 	Time time.Time `json:"time"`
 	OwnS float64   `json:"own_s"`
 	CPUS float64   `json:"cpu_s"`
-	Host bool      `json:"host,omitempty"`
+	// Host marks a run on the remote_heavy host, in whole or in part.
+	Host bool `json:"host,omitempty"`
+	// Args marks a run of a task that was given arguments.
+	Args bool `json:"args,omitempty"`
 	// Awaits marks a run of a task that then awaited another machine.
 	Awaits bool `json:"awaits,omitempty"`
 }
