@@ -19,7 +19,7 @@ import (
 // DeployCheck is graft deploy check: the checks graft deploy runs before the
 // deps and the script, read only, every refusal listed. Nothing is deployed
 // or recorded, and no sudo password is asked for.
-func (a *App) DeployCheck(ctx context.Context, target, reviewerAgreed string) error {
+func (a *App) DeployCheck(ctx context.Context, target string) error {
 	r, err := a.deployTarget(target)
 	if err != nil {
 		return err
@@ -79,9 +79,6 @@ func (a *App) DeployCheck(ctx context.Context, target, reviewerAgreed string) er
 		return err
 	}
 	refuse(a.checkTestIssues(ctx, r))
-	// The check is that of graft deploy without flags but --reviewer-agreed:
-	// an active review guard refuses it as it refuses that deploy.
-	refuse(a.enforceReviewGuard(ctx, r, reviewerAgreed))
 	// Freeze refusals are useful even when an earlier check already failed.
 	refuse(a.checkFreeze(ctx, r, DeployOptions{}))
 	refuse(a.checkFreezeAdvisoryPreflight(r))

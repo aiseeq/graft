@@ -450,45 +450,6 @@ func TestDeployRefusalBeforeApprovedReleaseReadsWithheldWithoutPassword(t *testi
 	}
 }
 
-// deploy check takes --reviewer-agreed as the deploy does: the pairs that
-// cover the guard pass it, others do not.
-func TestDeployCheckTakesReviewerAgreed(t *testing.T) {
-	d := reviewGuardFixture(t, []string{"In QA"})
-	setupGuardVersion(d, map[string][]string{"PROJ-1": {"10010"}})
-	d.setStatus("PROJ-1", "In QA")
-	out, code := d.graft("", "deploy", "check", "--reviewer-agreed", "PROJ-1@anna", "uat")
-	if code != 0 || strings.Contains(out, "review guard:") {
-		t.Fatalf("deploy check with the agreement: exit %d\n%s", code, out)
-	}
-	out, code = d.graft("", "deploy", "check", "--reviewer-agreed", "PROJ-1@bob", "uat")
-	if code == 0 || !strings.Contains(out, "--reviewer-agreed PROJ-1@anna") {
-		t.Fatalf("deploy check with another reviewer's agreement: exit %d\n%s", code, out)
-	}
-	if out, code := d.graft("", "deploy", "status", "--reviewer-agreed", "PROJ-1@anna", "uat"); code == 0 {
-		t.Fatalf("deploy status took --reviewer-agreed:\n%s", out)
-	}
-}
-
-// The first read of the deployed commit failed: that refusal marks the run
-// at once, so the review guard beside it reads the record under sudo -n.
-func TestDeployReadRefusalReadsGuardRecordWithoutPassword(t *testing.T) {
-	d := newDeployFixture(t, func(state string, q func(string) string) string {
-		cfg := deployConfig(state, q)
-		cfg = strings.Replace(cfg, "    uat:\n      env: local\n", "    uat:\n      env: local\n      version: 'echo 1.2.10'\n      review_guard: {jira_version: 'Product v{version}', statuses: [Testing]}\n", 1)
-		return strings.Replace(cfg, "deployed_sha: {path: "+q("uat-sha")+"}", "deployed_sha: {path: "+q("uat-sha")+", sudo: true}", 1)
-	})
-	setupGuardVersion(d, map[string][]string{"PROJ-1": {"10010"}})
-	calls := d.fakeSudoScript(t, `case "$*" in *uat-sha*) [ "$(grep -c uat-sha "$(dirname "$0")/calls")" = 1 ] && { echo 'synthetic read error' >&2; exit 1; };; esac
-[ "$1" = -n ] && shift; exec "$@"`)
-	out, code := d.graft("", "deploy", "uat")
-	if code == 0 || !lineWith(out, "synthetic read error") || !lineWith(out, "review guard: uat Jira version Product v1.2.10 has work under review") {
-		t.Fatalf("the read refusal: exit %d\n%s", code, out)
-	}
-	if prompt := sudoCallsWithoutN(t, calls); len(prompt) != 1 {
-		t.Fatalf("sudo calls that may ask for the password, want only the first read: %q\n%s", prompt, out)
-	}
-}
-
 // The branch refusal of a freeze marks the run before the freeze issue check
 // reads the frozen target's record: that read goes under sudo -n, and when it
 // wants the password the check is named not checked beside the refusal.
@@ -583,39 +544,5 @@ func TestDeployRedeployRefusalsReadFreezeRecordWithoutPassword(t *testing.T) {
 				t.Errorf("freeze record was not checked with sudo -n after the refusal from branch %s\n%s", d.git("branch", "--show-current"), out)
 			}
 		})
-	}
-}
-
-// The review guard refused: the freeze issue check after it reads the frozen
-// target's record under sudo -n.
-func TestDeployReviewGuardRefusalReadsFreezeRecordWithoutPassword(t *testing.T) {
-	d := freezeRepoWith(t, func(state string, q func(string) string) string {
-		return strings.Replace(freezeConfig(state, q), "deployed_sha: {path: "+q("prod-sha")+"}", "deployed_sha: {path: "+q("prod-sha")+", sudo: true}", 1)
-	})
-	d.commitFile("accepted.txt", "feat: PROJ-1 accepted work")
-	d.fakeSudoScript(t, `[ "$1" = -n ] && shift; [ "$1" = -v ] && exit 0; exec "$@"`)
-	d.freeze()
-	accSHA := "deployed_sha: {path: " + yamlQuote(filepath.Join(d.state, "acc-sha")) + "}\n"
-	d.write(".graft.yaml", strings.Replace(d.read(".graft.yaml"), accSHA, accSHA+"      review_guard: {jira_version: 'Product v{version}', statuses: [Testing]}\n", 1))
-	d.mustPlainCommit("chore: PROJ-1 guard acc")
-	calls := d.fakeSudoScript(t, `case "$*" in "-n "*prod-sha*) echo "sudo: a password is required" >&2; exit 1;; esac
-[ "$1" = -n ] && shift; [ "$1" = -v ] && exit 0; exec "$@"`)
-	d.commitFile("late.txt", "feat: PROJ-1 late work")
-	out, code := d.graft("", "deploy", "acc")
-	if code == 0 || !lineWith(out, "review guard:") || !lineWith(out, "not checked: what needs "+filepath.Join(d.state, "prod-sha")+" on local") {
-		t.Fatalf("the review guard refusal: exit %d\n%s", code, out)
-	}
-	b, err := os.ReadFile(calls)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var last string
-	for line := range strings.SplitSeq(string(b), "\n") {
-		if strings.Contains(line, "prod-sha") {
-			last = line
-		}
-	}
-	if !strings.HasPrefix(last, "-n ") {
-		t.Fatalf("the freeze issue check read prod's record with a password prompt after the guard refused: sudo %s\n%s", last, out)
 	}
 }

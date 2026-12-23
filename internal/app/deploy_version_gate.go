@@ -343,7 +343,7 @@ func (v *releaseVersionCheck) excused(top string) bool {
 }
 
 // matchingUnreleasedVersion applies the shared released/archive/match rules
-// when choosing Jira versions for release checks and deploy review guards.
+// when choosing Jira versions for release checks.
 func matchingUnreleasedVersion(version jira.Version, match *regexp.Regexp) bool {
 	return !version.Released && !version.Archived && (match == nil || match.MatchString(version.Name))
 }

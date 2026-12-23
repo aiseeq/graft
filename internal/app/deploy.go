@@ -89,8 +89,6 @@ type DeployOptions struct {
 	PastFreeze string
 	// PastLoad authorizes this deploy's heavy tasks through CPU load limits.
 	PastLoad string
-	// ReviewerAgreed lists KEY@accountId pairs whose reviewers answered yes.
-	ReviewerAgreed string
 }
 
 type deployRun struct {
@@ -461,7 +459,8 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 	// requires is a quick read-only check: it fails before a long deps run.
 	// After a refusal no read asks for a sudo password.
 	requiresErr := r.refused(a.requireDeployed(ctx, r))
-	targetErr := a.checkTargetWithReview(ctx, r, o)
+	// Each marks its own refusal at once, before the next read.
+	targetErr := errors.Join(a.checkTargetRuns(ctx, r, o), r.refused(a.checkTestIssues(ctx, r)))
 	blockers := errors.Join(
 		requiresErr,
 		targetErr,
@@ -494,9 +493,6 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 			if err := r.tasks.Confirm(ctx, r.name, true); err != nil {
 				return err
 			}
-		}
-		if err := a.enforceReviewGuard(ctx, r, o.ReviewerAgreed); err != nil {
-			return err
 		}
 		return a.runDeployScript(ctx, r, o.Args)
 	})
@@ -535,11 +531,6 @@ func (a *App) prepareDeployTarget(ctx context.Context, r *deployRun) (func() err
 	}
 	r.takeBackJournal = journal
 	return journal.Close, nil
-}
-
-func (a *App) checkTargetWithReview(ctx context.Context, r *deployRun, o DeployOptions) error {
-	// Each marks its own refusal at once, before the next read.
-	return errors.Join(a.checkTargetRuns(ctx, r, o), r.refused(a.checkTestIssues(ctx, r)), r.refused(a.enforceReviewGuard(ctx, r, o.ReviewerAgreed)))
 }
 
 func (a *App) runDeployDeps(ctx context.Context, r *deployRun) error {
@@ -706,8 +697,7 @@ func (a *App) checkTargetRuns(ctx context.Context, r *deployRun, o DeployOptions
 				return nil
 			}
 			r.noteNotChecked("the checks that need the deployed commit (approved_release, the version checks)", "reading "+r.target.DeployedSHA.Path)
-			// Marked here, before the review guard beside it reads the
-			// record again: that read goes under sudo -n.
+			// Marked here, before the next read: it goes under sudo -n.
 			return r.refused(err)
 		}
 		if r.prev == "" && o.Redeploy {

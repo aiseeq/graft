@@ -173,6 +173,19 @@ func TestDeployTakeBackShallowCloneWarnsAndContinues(t *testing.T) {
 	}
 }
 
+func TestDeployGivesTheScriptTheFullPreviousSHA(t *testing.T) {
+	d := deployRepo(t)
+	previous := d.git("rev-parse", "HEAD")
+	writeFile(t, filepath.Join(d.state, "uat-sha"), strings.ToUpper(previous[:12])+"\n")
+	d.write("work.txt", "synthetic work\n")
+	d.mustPlainCommit("chore: synthetic work")
+	d.git("push", "-q", "origin", "HEAD")
+	d.mustGraft("deploy", "uat")
+	if got := d.stateFile("uat-run"); !strings.Contains(got, "prev="+previous+"\n") {
+		t.Fatalf("deploy script previous SHA is not the full resolved SHA %s:\n%s", previous, got)
+	}
+}
+
 func TestDeployShallowCloneWarnsWhenPreviousSHAIsUnknown(t *testing.T) {
 	d := deployRepo(t)
 	head := d.git("rev-parse", "HEAD")

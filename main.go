@@ -1832,7 +1832,6 @@ func deployCmd(ctx context.Context, a *app.App, args []string) error {
 	reason := fs.String("reason", "", "thaw: why the freeze ended")
 	apply := fs.Bool("apply", false, "sweep: move the items, not only list them")
 	glintTicket := fs.String("glint-ticket", "", "deploy, handover: the item that takes the glint findings of the deployed commit, at a release acceptance")
-	reviewerAgreed := fs.String("reviewer-agreed", "", "deploy, check: reviewers who agreed, as KEY@accountId[,KEY@accountId]")
 	fs.BoolVar(&a.NoCache, "no-cache", false, "run the deps again, without the cache, even if they passed on this tree")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -1850,17 +1849,17 @@ func deployCmd(ctx context.Context, a *app.App, args []string) error {
 	return runDeployCommand(ctx, a, deployCommandArgs{
 		pos: pos, scriptArgs: scriptArgs,
 		lines: *lines, grep: *grep, redeploy: *redeploy, unapproved: *unapproved,
-		pastFreeze: *pastFreeze, pastLoad: *pastLoad, reason: *reason, takeBack: *takeBack, apply: *apply, glintTicket: *glintTicket, reviewerAgreed: *reviewerAgreed,
+		pastFreeze: *pastFreeze, pastLoad: *pastLoad, reason: *reason, takeBack: *takeBack, apply: *apply, glintTicket: *glintTicket,
 	})
 }
 
 type deployCommandArgs struct {
-	pos, scriptArgs                                           []string
-	lines                                                     int
-	grep                                                      string
-	redeploy, unapproved, apply                               bool
-	takeBack                                                  bool
-	pastFreeze, pastLoad, reason, glintTicket, reviewerAgreed string
+	pos, scriptArgs                           []string
+	lines                                     int
+	grep                                      string
+	redeploy, unapproved, apply               bool
+	takeBack                                  bool
+	pastFreeze, pastLoad, reason, glintTicket string
 }
 
 func runDeployCommand(ctx context.Context, a *app.App, args deployCommandArgs) error {
@@ -1881,7 +1880,7 @@ func runDeployCommand(ctx context.Context, a *app.App, args deployCommandArgs) e
 	if run := trackerDeployCmd(ctx, a, args); run != nil {
 		return run()
 	}
-	if run := readOnlyDeployCmd(ctx, a, pos, scriptArgs, args.reviewerAgreed); run != nil {
+	if run := readOnlyDeployCmd(ctx, a, pos, scriptArgs); run != nil {
 		return run()
 	}
 	if pos[0] == "freeze" && len(pos) >= 2 && len(pos) <= 3 && args.scriptArgs == nil {
@@ -1895,10 +1894,7 @@ func runDeployCommand(ctx context.Context, a *app.App, args deployCommandArgs) e
 
 func deployCommandFlagsInvalid(sub string, args deployCommandArgs) bool {
 	logFlags := args.lines != 200 || args.grep != ""
-	// deploy check takes --reviewer-agreed as the deploy does: the guard
-	// it checks passes with it.
-	reviewerAgreed := args.reviewerAgreed != "" && sub != "check"
-	return deployFlagsMisplaced(sub, args.scriptArgs != nil, logFlags, args.redeploy || args.unapproved || args.pastFreeze != "" || args.pastLoad != "" || reviewerAgreed || args.takeBack) || args.apply && sub != "sweep" ||
+	return deployFlagsMisplaced(sub, args.scriptArgs != nil, logFlags, args.redeploy || args.unapproved || args.pastFreeze != "" || args.pastLoad != "" || args.takeBack) || args.apply && sub != "sweep" ||
 		args.glintTicket != "" && isDeploySubcommand(sub) && sub != "handover"
 }
 
@@ -1917,7 +1913,7 @@ func runDeployTarget(ctx context.Context, a *app.App, args deployCommandArgs, us
 		if args.reason != "" && !args.takeBack {
 			return errors.New("--reason requires --take-back")
 		}
-		return a.Deploy(ctx, app.DeployOptions{Target: pos[0], Args: scriptArgs, Redeploy: args.redeploy, TakeBack: args.takeBack, TakeBackReason: args.reason, Unapproved: args.unapproved, GlintTicket: args.glintTicket, PastFreeze: args.pastFreeze, PastLoad: args.pastLoad, ReviewerAgreed: args.reviewerAgreed})
+		return a.Deploy(ctx, app.DeployOptions{Target: pos[0], Args: scriptArgs, Redeploy: args.redeploy, TakeBack: args.takeBack, TakeBackReason: args.reason, Unapproved: args.unapproved, GlintTicket: args.glintTicket, PastFreeze: args.pastFreeze, PastLoad: args.pastLoad})
 	default:
 		return usage
 	}
@@ -1943,14 +1939,14 @@ func trackerDeployCmd(ctx context.Context, a *app.App, args deployCommandArgs) f
 
 // readOnlyDeployCmd is the read-only graft deploy subcommand of pos, nil
 // for any other.
-func readOnlyDeployCmd(ctx context.Context, a *app.App, pos, scriptArgs []string, reviewerAgreed string) func() error {
+func readOnlyDeployCmd(ctx context.Context, a *app.App, pos, scriptArgs []string) func() error {
 	switch {
 	case pos[0] == "check-head" && len(pos) == 1:
 		return a.DeployCheckHead
 	case pos[0] == "status" && len(pos) == 2:
 		return func() error { return a.DeployStatus(ctx, pos[1], scriptArgs) }
 	case pos[0] == "check" && len(pos) == 2:
-		return func() error { return a.DeployCheck(ctx, pos[1], reviewerAgreed) }
+		return func() error { return a.DeployCheck(ctx, pos[1]) }
 	case pos[0] == "versions" && len(pos) == 1:
 		return func() error { return a.DeployVersions(ctx) }
 	}
