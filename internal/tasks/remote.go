@@ -191,6 +191,11 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		r.remoteAsked = true
 		r.remoteDown = r.remoteUp(ctx)
 	}
+	// A stop during the check says nothing about the host.
+	if err := ctx.Err(); err != nil {
+		r.remoteAsked, r.remoteDown = false, ""
+		return false, "", err
+	}
 	if r.remoteDown != "" {
 		if r.userRemote {
 			fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", name, rh.Host, r.remoteDown)
@@ -202,6 +207,9 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		return stay(rh.Host + " did not answer (" + r.remoteDown + ")")
 	}
 	if why := r.hostTestDBDown(ctx, t); why != "" {
+		if err := ctx.Err(); err != nil {
+			return false, "", err
+		}
 		return stay(why)
 	}
 	if name == ExecTask {
@@ -937,6 +945,7 @@ func (r *Runner) hostTestDBDown(ctx context.Context, t *config.Task) string {
 	if r.hostDB.down == "" {
 		return ""
 	}
+	r.hostDB.asked = ctx.Err() == nil
 	return r.remoteHeavy.Host + " did not bring the test database up (" + r.hostDB.down + ")"
 }
 
@@ -1126,10 +1135,6 @@ func appendPassedEnv(words []string, vars map[string]string, wrapped bool, host 
 	return words
 }
 
-// remoteStopGrace is how long a step on remote_heavy's host has after
-// SIGTERM to take its work off the host before it is killed.
-const remoteStopGrace = 30 * time.Second
-
 // remoteCmd is cmd run on remote_heavy's host: its run with env and the
 // command appended, from the work tree root, or from cmd's directory when
 // run names {root}. The variables graft sets, and the caller's passedEnv,
@@ -1313,7 +1318,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		// The host reads the clone through the client (cloneOwnerFile).
 		remote.ExtraFiles = append(remote.ExtraFiles, r.snapshot.owner)
 	}
-	proc.StopOnCancel(remote, remoteStopGrace, func(err error) {
+	proc.StopOnCancel(remote, proc.StopGrace, func(err error) {
 		fmt.Fprintf(r.Stderr, "graft: stopping %s on %s: %v\n", strings.Join(cmd.Args, " "), r.remoteHeavy.Host, err)
 	})
 	return remote

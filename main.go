@@ -571,7 +571,19 @@ func runError(a *app.App, err error) int {
 		}
 		return 2
 	case errors.As(err, &exitCode):
-		fmt.Fprintln(a.Stderr, "graft:", err)
+		said := make(chan struct{})
+		go func() {
+			fmt.Fprintln(a.Stderr, "graft:", err)
+			close(said)
+		}()
+		var unread <-chan time.Time
+		if errors.Is(err, tasks.ErrOutputUnread) {
+			unread = time.After(time.Second) // stderr may be the same pipe
+		}
+		select {
+		case <-said:
+		case <-unread:
+		}
 		return exitCode.Code
 	case errors.As(err, &coded):
 		if marker := os.Getenv(tasks.RefusalMarkerEnv); marker != "" {
@@ -597,6 +609,19 @@ var parsesItsFlags = map[string]bool{
 var subcommands = map[string]func(context.Context, *app.App, []string) error{
 	"commit": commitCmd, "release": releaseCmd, "version": versionCmd, "hook": hookCmd, "flags": flagsCmd,
 	"deploy": deployCmd, "worktree": worktreeCmd, "gocache": gocacheCmd, "gomodcache": gomodcacheCmd, "exec": execCmd, "reap": reapCmd,
+	"cancel": cancelCmd,
+}
+
+func cancelCmd(ctx context.Context, a *app.App, args []string) error {
+	var pids []int
+	for _, arg := range args {
+		pid, err := strconv.Atoi(arg)
+		if err != nil || pid <= 1 {
+			return fmt.Errorf("%w: cancel: %q is no process id", errUsage, arg)
+		}
+		pids = append(pids, pid)
+	}
+	return a.Cancel(ctx, pids)
 }
 
 func dispatch(ctx context.Context, a *app.App, args []string) error {
