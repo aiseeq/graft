@@ -119,10 +119,10 @@ func splitGoFlags(s string) ([]string, error) {
 	return fields, err
 }
 
-// withoutGoP drops inherited package parallelism, including a separate
+// WithoutGoP drops inherited package parallelism, including a separate
 // numeric argument. Keep every other flag in order, even a later flag
 // that restores a Go default.
-func withoutGoP(flags string) (string, error) {
+func WithoutGoP(flags string) (string, error) {
 	fields, err := rawGoFlags(flags)
 	if err != nil {
 		return "", err

@@ -329,7 +329,7 @@ func (r *Runner) keyInputs(ctx context.Context, add func(...string), c *config.T
 			// from a task inherits other flags than one run by hand; how
 			// many packages build at once is no part of a result. Go takes
 			// an empty GOFLAGS as none, and refuses one it cannot parse.
-			if kept, err := withoutGoP(v); err == nil {
+			if kept, err := WithoutGoP(v); err == nil {
 				v, ok = kept, kept != ""
 			}
 		}

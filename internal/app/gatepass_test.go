@@ -67,6 +67,13 @@ func TestGatePassKeyChangesWithGoFlags(t *testing.T) {
 	if err != nil || second == first {
 		t.Fatalf("key after GOFLAGS change = %q, first = %q; err = %v", second, first, err)
 	}
+	// -p only says how many packages build and test at once.
+	for _, flags := range []string{"-p=1 -tags=contractB", "-tags=contractB -p 4"} {
+		t.Setenv("GOFLAGS", flags)
+		if got, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", configBytes); err != nil || got != second {
+			t.Fatalf("key with GOFLAGS %q = %q, without -p %q; err = %v", flags, got, second, err)
+		}
+	}
 }
 
 func TestGatePassKeyChangesWithGoEnvironment(t *testing.T) {

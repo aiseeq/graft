@@ -135,11 +135,11 @@ func TestInheritedGOFLAGS(t *testing.T) {
 		{`-parallel=2 --pgo=off -p -race`, "-parallel=2 --pgo=off -race"},
 		{`-modcacherw -modcacherw=false`, "-modcacherw -modcacherw=false"},
 	} {
-		if got, err := withoutGoP(c.in); err != nil || got != c.want {
-			t.Errorf("withoutGoP(%q) = %q, %v, want %q", c.in, got, err, c.want)
+		if got, err := WithoutGoP(c.in); err != nil || got != c.want {
+			t.Errorf("WithoutGoP(%q) = %q, %v, want %q", c.in, got, err, c.want)
 		}
 	}
-	if _, err := withoutGoP(`"-p=1`); err == nil {
+	if _, err := WithoutGoP(`"-p=1`); err == nil {
 		t.Error("accepted unterminated quote in GOFLAGS")
 	}
 }

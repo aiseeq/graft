@@ -6307,7 +6307,7 @@ func (r *Runner) stepGoFlags(own []string, t *config.Task, threaded bool) (strin
 	if threaded {
 		// A GOFLAGS go cannot parse fails go commands by itself; the
 		// step may run no go at all, so it is passed on as is.
-		if kept, err := withoutGoP(user); err != nil {
+		if kept, err := WithoutGoP(user); err != nil {
 			r.warnGoFlags(err)
 		} else {
 			user = kept

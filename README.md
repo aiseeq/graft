@@ -2685,20 +2685,20 @@ graft's version, pid and command line. A
   writes to tmpfs count nothing. Linux only.
 - `peak_write_mbs` is the most the process tree wrote in a second, MB/s:
   graft sums `write_bytes` of `/proc/<pid>/io` over the tree, read
-  with `tree_mem_mb`, and takes the fastest growth over a stretch of a
-  second or more. A parent's `write_bytes` takes in those of the children
+  with `tree_mem_mb`, and takes the fastest growth over a stretch of
+  0.9 seconds or more. A parent's `write_bytes` takes in those of the children
   it reaps; what a child gone from the tree was counted for comes off the
   growth of its nearest ancestor still there over the next two readings
   after it is gone.
   What graft may not read (a process under `sudo`, while it is so) is left
   out, and so is that ancestor's growth over the two readings after such a
   process is gone; a step whose tree graft cannot read at all, and a step
-  shorter than a second, have no peak. Writes after the last reading of a
+  shorter than that stretch, have no peak. Writes after the last reading of a
   step are not counted. A task line has its largest step's. Linux only.
 - `load_start` and `load_max` are the machine's 1-minute load average when
   the step or task started and the highest seen while it ran, read every
   second. For a record with `host`, they are sampled on that host
-  through `remote_heavy.load`; without that key the fields are absent. A task
+  every 5 seconds through `remote_heavy.load`; without that key the fields are absent. A task
   line with `host` aggregates its host steps' samples, so waits before its
   steps are not included. A task without `host` starts when it is called, so
   its line covers waits before its steps too (admission, lock): the load a
