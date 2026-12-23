@@ -326,6 +326,10 @@ timers, the second for a person. The `admitted` line of such a step in
 `admissions.jsonl` has `continues` and `mem_available_mb`; the mark holds
 `runnable`, `la1` and `mem_available_mb` as the step ended.
 
+A task whose messages nobody reads, as when the session that sent it is gone and
+its pipe is full, is not admitted: at its turn it leaves the queue, the tasks
+behind it go on, and it comes back to its place once the messages are read.
+
 With `load.order: cost` the ordinary tickets of the queue do not go by arrival
 alone: a ticket stands 10 seconds behind its arrival for each core second its
 task is expected to take, an hour at most. A task of 5 core seconds goes ahead
@@ -2644,7 +2648,8 @@ graft's version, pid and command line. A
   (behind other heavy tasks), `load`, `io`, `writeback`, `swap` (each over its limit;
   the time between two readings goes to what the first found), `quiet` (the
   quiet mode of akit's busy), `settle` (waiting for the admission interval
-  or filling the runnable window), a
+  or filling the runnable window), `output` (out of the queue until
+  somebody reads the task's own messages), a
   measure graft does not know yet by its own name, `lock` (a task lock) and
   `host` (the heavy queue on `remote_heavy`'s host), `sudo` (a deploy's
   confirmation), `deploy` (another active deployment blocking install),
