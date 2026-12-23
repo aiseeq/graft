@@ -688,6 +688,9 @@ func (r *Runner) hostWroteMemoryProject() string {
 	if r.Repo != nil && r.Repo.CommonDir != "" {
 		return r.Repo.CommonDir
 	}
+	if r.NoTree {
+		return r.project() // asking Git on remote_heavy's host counts as the step using it
+	}
 	if repo, err := gitx.Open(r.Root); err == nil && repo.CommonDir != "" {
 		return repo.CommonDir
 	}

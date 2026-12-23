@@ -1101,3 +1101,22 @@ func TestExecHeavyGoTestGitMemoryIgnoresFlags(t *testing.T) {
 		})
 	}
 }
+
+// Git asked about a tree without a repository counts, on the host, as the
+// step using Git, and the step is repeated.
+func TestHostWriteMemoryAsksNoGitWithoutATree(t *testing.T) {
+	calls := filepath.Join(t.TempDir(), "calls")
+	bin := t.TempDir()
+	writeTestFile(t, filepath.Join(bin, "git"), "#!/bin/sh\necho \"$*\" >> "+calls+"\nexit 128\n")
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	r := &Runner{Root: t.TempDir(), NoTree: true}
+	if got := r.hostWroteMemoryProject(); got != r.Root {
+		t.Errorf("project = %q, want %q", got, r.Root)
+	}
+	if data, err := os.ReadFile(calls); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("git was asked: %s (%v)", data, err)
+	}
+}
