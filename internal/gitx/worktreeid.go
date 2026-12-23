@@ -73,6 +73,18 @@ func (tree *Content) RegularFiles() iter.Seq[string] {
 	}
 }
 
+// Changed returns the paths whose entry differs in before, sorted.
+func (tree *Content) Changed(before *Content) []string {
+	var paths []string
+	for _, p := range slices.Concat(tree.paths, before.paths) {
+		if tree.entries[p] != before.entries[p] {
+			paths = append(paths, p)
+		}
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
+}
+
 func (tree *Content) ID(exclude func(path string) bool) string {
 	h := sha256.New()
 	for _, p := range tree.paths {

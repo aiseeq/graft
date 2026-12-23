@@ -246,7 +246,7 @@ func TestLightCommandRefusalSkipsOnTopCacheHit(t *testing.T) {
 	if err := r.refuseHeavyGraph(ctx, "lint", nil, r.Config.Tasks["lint"]); err == nil {
 		t.Fatal("light lint with an uncached heavy dependency was not refused on a cache miss")
 	}
-	key, _, err := r.cacheKey(ctx, "lint", nil)
+	key, err := r.cacheKey(ctx, "lint", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

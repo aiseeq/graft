@@ -3179,7 +3179,7 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 	t := r.task(name)
 	// Every selected test gets its own execution and report, even when
 	// another selector has already run this task in the same command.
-	var key string
+	var key taskKey
 	var hit bool
 	var cacheErr error
 	if rerun == nil {
@@ -3213,7 +3213,7 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 			// Neither passed nor failed: nothing to record or to keep.
 		} else if f.check != nil {
 			r.finishCheck(ctx, f, args, use, err)
-		} else if !r.Config.RecordsRuns(name) && err == nil && key != "" {
+		} else if !r.Config.RecordsRuns(name) && err == nil && key.id != "" {
 			r.keep(ctx, key, name, args, use)
 		}
 		if releaseStack != nil {
@@ -3280,7 +3280,7 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 		}
 	}
 	if r.Config.RecordsRuns(name) || r.Config.StackTask(name) {
-		f.check = r.startCheck(ctx, name, args, key)
+		f.check = r.startCheck(ctx, name, args, key.id)
 	}
 	finishWatch, err := r.watchNestedTests(f)
 	if err != nil {
@@ -3294,7 +3294,7 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 	return err
 }
 
-func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *config.Task) (string, bool, error) {
+func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *config.Task) (taskKey, bool, error) {
 	installGraph := hasInstallInGraph(r.Config, name)
 	if t.Cache != nil && installGraph {
 		r.installCacheMu.Lock()
@@ -3307,14 +3307,14 @@ func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *c
 		if !noted {
 			fmt.Fprintf(r.Stderr, "graft: %s: cache ignored: install always runs the gate\n", name)
 		}
-		return "", false, nil
+		return taskKey{}, false, nil
 	}
 	if !t.Cache.CanSkip() || r.NoCache || r.Config.StackBuild(name) {
-		return "", false, nil
+		return taskKey{}, false, nil
 	}
 	key, hit, err := r.cached(ctx, name, args)
 	if err != nil {
-		return "", false, err
+		return taskKey{}, false, err
 	}
 	return key, hit, nil
 }

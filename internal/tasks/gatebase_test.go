@@ -79,11 +79,11 @@ tasks:
 	for name, reads := range map[string]bool{"plain": false, "named": true, "dep": true, "inner": true, "graft": true, "before": true, "script": true} {
 		key := func(base, graft string) string {
 			r.GateBase, r.GraftVersion = base, graft
-			k, _, err := r.cacheKey(context.Background(), name, nil)
+			k, err := r.cacheKey(context.Background(), name, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return k
+			return k.id
 		}
 		outside, a, b := key("", "v1"), key("synthetic-base-A", "v1"), key("synthetic-base-B", "v1")
 		if (outside != a) != reads || (a != b) != reads {
@@ -134,11 +134,11 @@ tasks:
 		if err := os.WriteFile(message, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		k, parts, err := r.cacheKey(t.Context(), name, nil)
+		k, err := r.cacheKey(t.Context(), name, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return k, parts
+		return k.id, k.parts
 	}
 	for name, format := range map[string]string{"plain": taskCacheFormat, "checked": checkCacheFormat} {
 		h := sha256.New()

@@ -17,6 +17,7 @@ const stackHere = "the shared stack is on this machine"
 // checkRun belongs to the task frame. Only its own parsed reports count.
 type checkRun struct {
 	taskcache.Record
+	start         taskKey
 	packages      map[[2]string]bool // all reported packages, true if ever served from Go's cache
 	missingReplay map[string]bool
 	filtered      bool
@@ -117,7 +118,7 @@ func (r *Runner) checkInputs(ctx context.Context, name string, args []string, st
 	if err != nil {
 		return nil, err
 	}
-	key, _, err := r.cacheKeyOn(ctx, name, args, tree, stack)
+	key, parts, err := r.cacheKeyOn(ctx, name, args, tree, stack)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +130,7 @@ func (r *Runner) checkInputs(ctx context.Context, name string, args []string, st
 		Key: key, Content: whole, Stack: stack, Head: tree.Head, Dirty: tree.Dirty,
 		Args: slices.Clone(args), Run: os.Getenv(stats.EnvRun), Repo: r.recordRepo(), Result: stats.ResultPass,
 	}
-	return &checkRun{Record: rec, packages: map[[2]string]bool{}}, nil
+	return &checkRun{Record: rec, start: taskKey{key, parts, tree}, packages: map[[2]string]bool{}}, nil
 }
 
 func (r *Runner) finishCheck(ctx context.Context, f *frame, args []string, use stats.Usage, runErr error) {
@@ -176,7 +177,7 @@ func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *c
 		return err
 	}
 	if c.Key != key || c.Content != whole {
-		return fmt.Errorf("the tree or its inputs changed while it ran; not recorded")
+		return fmt.Errorf("%s changed while it ran; not recorded", r.changedInputs(name, c.start, taskKey{key, parts, tree}))
 	}
 	dir, err := taskcache.Dir()
 	if err != nil {

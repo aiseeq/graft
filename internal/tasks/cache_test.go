@@ -118,11 +118,11 @@ version:
 	r := &Runner{Root: root, Config: cfg, GraftVersion: "test"}
 	key := func() string {
 		t.Helper()
-		key, _, err := r.cacheKey(context.Background(), "verify", nil)
+		key, err := r.cacheKey(context.Background(), "verify", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return key
+		return key.id
 	}
 
 	initial = key()

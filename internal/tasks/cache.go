@@ -35,16 +35,15 @@ const NoCacheEnv = "GRAFT_NO_CACHE"
 // cached looks the task up in the cache: a hit is reported and recorded.
 // The key is returned to keep the pass of a run; an error means the task
 // runs without the cache.
-func (r *Runner) cached(ctx context.Context, name string, args []string) (key string, hit bool, err error) {
-	var parts map[string]string
-	if key, parts, err = r.cacheKey(ctx, name, args); err != nil {
-		return "", false, err
+func (r *Runner) cached(ctx context.Context, name string, args []string) (key taskKey, hit bool, err error) {
+	if key, err = r.cacheKey(ctx, name, args); err != nil {
+		return taskKey{}, false, err
 	}
 	dir, err := taskcache.Dir()
 	if err != nil {
-		return "", false, err
+		return taskKey{}, false, err
 	}
-	e, ok, err := r.lookupPass(ctx, dir, name, key)
+	e, ok, err := r.lookupPass(ctx, dir, name, key.id)
 	if err != nil {
 		return key, false, err
 	}
@@ -52,7 +51,7 @@ func (r *Runner) cached(ctx context.Context, name string, args []string) (key st
 		if previous, found, err := taskcache.Previous(dir, r.Root, name); err != nil {
 			return key, false, err
 		} else if found {
-			changed := taskcache.ChangedParts(previous.Parts, parts)
+			changed := taskcache.ChangedParts(previous.Parts, key.parts)
 			outermost := name
 			if len(r.frames) > 0 {
 				outermost = r.frames[0].task
@@ -78,7 +77,7 @@ func (r *Runner) cacheProbe(ctx context.Context, name string, args []string, t *
 	if t == nil || !t.Cache.CanSkip() || r.NoCache || r.Config.StackBuild(name) || hasInstallInGraph(r.Config, name) {
 		return false, nil
 	}
-	key, _, err := r.cacheKey(ctx, name, args)
+	key, err := r.cacheKey(ctx, name, args)
 	if err != nil {
 		return false, err
 	}
@@ -86,7 +85,7 @@ func (r *Runner) cacheProbe(ctx context.Context, name string, args []string, t *
 	if err != nil {
 		return false, err
 	}
-	_, hit, err := r.lookupPass(ctx, dir, name, key)
+	_, hit, err := r.lookupPass(ctx, dir, name, key.id)
 	return hit, err
 }
 
@@ -94,10 +93,10 @@ func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Se
 
 // keep stores the pass of a task run with its costs, unless what the key
 // covers changed while it ran: the run then passed on something else.
-func (r *Runner) keep(ctx context.Context, key, name string, args []string, use stats.Usage) {
-	after, parts, err := r.cacheKey(ctx, name, args)
-	if err == nil && after != key {
-		fmt.Fprintf(r.Stderr, "graft: %s: passed, but the tree or its inputs changed while it ran: not kept in the cache\n", name)
+func (r *Runner) keep(ctx context.Context, key taskKey, name string, args []string, use stats.Usage) {
+	after, err := r.cacheKey(ctx, name, args)
+	if err == nil && after.id != key.id {
+		fmt.Fprintf(r.Stderr, "graft: %s: passed, but %s changed while it ran: not kept in the cache\n", name, r.changedInputs(name, key, after))
 		return
 	}
 	var dir string
@@ -105,8 +104,8 @@ func (r *Runner) keep(ctx context.Context, key, name string, args []string, use 
 		dir, err = taskcache.Dir()
 	}
 	if err == nil {
-		err = taskcache.Store(dir, key, taskcache.Entry{Project: r.Root, Task: name, Time: time.Now(),
-			WallS: use.Wall.Seconds(), UserS: use.User.Seconds(), SysS: use.Sys.Seconds(), Parts: parts})
+		err = taskcache.Store(dir, key.id, taskcache.Entry{Project: r.Root, Task: name, Time: time.Now(),
+			WallS: use.Wall.Seconds(), UserS: use.User.Seconds(), SysS: use.Sys.Seconds(), Parts: after.parts})
 	}
 	if err != nil {
 		fmt.Fprintf(r.Stderr, "graft: %s: passed, but the pass is not kept in the cache: %v\n", name, err)
@@ -131,19 +130,59 @@ func (r *Runner) lookupPass(ctx context.Context, dir, name, key string) (taskcac
 	return taskcache.Lookup(dir, key)
 }
 
-func (r *Runner) cacheKey(ctx context.Context, name string, args []string) (string, map[string]string, error) {
+// taskKey is a task's cache key with what it was made of, to name what
+// changed between two of them.
+type taskKey struct {
+	id    string
+	parts map[string]string
+	tree  *gitx.Content
+}
+
+// changedInputs names what differs between two keys of a task: the files of
+// the tree its key covers, the kinds of its other inputs or, without either,
+// the files its cache paths leave out.
+func (r *Runner) changedInputs(name string, before, after taskKey) string {
+	covers := r.Config.CacheIncludes(name)
+	var files, others, named []string
+	for _, path := range after.tree.Changed(before.tree) {
+		if covers(path) {
+			files = append(files, path)
+		} else {
+			others = append(others, path)
+		}
+	}
+	for _, part := range taskcache.ChangedParts(before.parts, after.parts) {
+		if part != "tree" {
+			named = append(named, "its "+part)
+		}
+	}
+	if len(files)+len(named) == 0 {
+		files = others
+	}
+	const most = 5
+	if more := len(files) - most; more > 0 {
+		files = append(files[:most], fmt.Sprintf("%d more", more))
+	}
+	if named = append(files, named...); len(named) == 0 {
+		return "the tree"
+	}
+	return strings.Join(named, ", ")
+}
+
+func (r *Runner) cacheKey(ctx context.Context, name string, args []string) (taskKey, error) {
 	tree, err := r.content()
 	if err != nil {
-		return "", nil, err
+		return taskKey{}, err
 	}
 	var stack string
 	if r.Config.StackTask(name) {
 		stack, err = r.stackLabel(ctx)
 		if err != nil {
-			return "", nil, err
+			return taskKey{}, err
 		}
 	}
-	return r.cacheKeyOn(ctx, name, args, tree, stack)
+	id, parts, err := r.cacheKeyOn(ctx, name, args, tree, stack)
+	return taskKey{id, parts, tree}, err
 }
 
 func (r *Runner) content() (*gitx.Content, error) {

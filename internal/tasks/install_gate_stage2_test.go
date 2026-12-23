@@ -252,7 +252,7 @@ tasks:
 	var out strings.Builder
 	r := NewRunner(root, cfg, &out, &out)
 	defer r.Close()
-	key, parts, err := r.cacheKey(context.Background(), "cached", nil)
+	key, err := r.cacheKey(context.Background(), "cached", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ tasks:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := taskcache.Store(dir, key, taskcache.Entry{Project: root, Task: "cached", Time: time.Now(), Parts: parts}); err != nil {
+	if err := taskcache.Store(dir, key.id, taskcache.Entry{Project: root, Task: "cached", Time: time.Now(), Parts: key.parts}); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Run(context.Background(), "cached", nil); err != nil {
@@ -292,7 +292,7 @@ tasks:
 	var out strings.Builder
 	r := NewRunner(root, cfg, &out, &out)
 	defer r.Close()
-	key, _, err := r.cacheKey(context.Background(), "cached", nil)
+	key, err := r.cacheKey(context.Background(), "cached", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ tasks:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(dir, key+".json"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, key.id+".json"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Run(context.Background(), "cached", nil); err != nil {

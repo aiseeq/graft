@@ -170,7 +170,7 @@ func prepareGateAdmission(t *testing.T, r *Runner, name string) {
 		if name == "nested_cache" {
 			task = "b"
 		}
-		key, _, err := r.cacheKey(ctx, task, nil)
+		key, err := r.cacheKey(ctx, task, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
