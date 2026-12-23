@@ -979,6 +979,9 @@ func (r *Runner) splitBusyGate(ctx context.Context, gate []gateStep) (bool, stri
 func (r *Runner) splitGateIfUp(ctx context.Context, rh, previousRemoteHeavy *config.RemoteHeavy, nestedAdmitted bool) (bool, string, error) {
 	if down := r.remoteUp(ctx); down != "" {
 		r.remoteHeavy = previousRemoteHeavy
+		if err := ctx.Err(); err != nil {
+			return false, "", err
+		}
 		// A gate that waits whole for a host that did not answer keeps no
 		// step here for cost.
 		r.gateCosts = nil
@@ -4083,7 +4086,7 @@ func (r *Runner) chooseGateStepPlacement(ctx context.Context, s config.Step, t *
 		}
 		if remote && err == nil {
 			if why := r.hostTestDBDown(ctx, t); why != "" {
-				return false, why, nil
+				return false, why, ctx.Err()
 			}
 			// Before the rush wait: a host step waits as any host step. A
 			// failed host step queues here again in rerunGateStepHere.
@@ -4300,7 +4303,7 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 			}
 			r.observeStepReport(attempt, stepReport{})
 		}
-		r.noteBrokenRemote(attempt, runErr, remoteStderr.String())
+		r.noteBrokenRemote(ctx, attempt, runErr, remoteStderr.String())
 		return runErr
 	})
 	return finishRemoteStep(cmd, err)
@@ -4706,7 +4709,10 @@ func isDirectGoTest(argv []string) bool {
 	return len(argv) >= 2 && argv[0] == "go" && argv[1] == "test"
 }
 
-func (r *Runner) noteBrokenRemote(cmd *exec.Cmd, err error, stderr string) {
+func (r *Runner) noteBrokenRemote(ctx context.Context, cmd *exec.Cmd, err error, stderr string) {
+	if ctx.Err() != nil {
+		return // the stop ended the client, not the path
+	}
 	if result, present := r.remoteStatuses[cmd]; present {
 		if result.valid && !result.status.Started {
 			r.remoteBrokenReason = refusalReason(result.status)
@@ -5123,11 +5129,20 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 }
 
 // localStopGrace lets a cancelled local command clean up before its tree is killed.
-var localStopGrace = 10 * time.Second
+var localStopGrace = proc.StopGrace
 
 // stopLocalCommand makes a local command run under a reaper, whose orphans
 // cannot reach the session manager, and stop when its context ends.
 func (r *Runner) stopLocalCommand(cmd *exec.Cmd, local bool) {
+	r.stopLocalCommandWithin(cmd, local, localStopGrace)
+}
+
+// readOnlyStopGrace is the grace of a command that only reads and has nothing
+// to clean up: go fix -diff and go list, which run also before the queue under
+// a lock other gates wait for.
+const readOnlyStopGrace = time.Second
+
+func (r *Runner) stopLocalCommandWithin(cmd *exec.Cmd, local bool, grace time.Duration) {
 	if local {
 		proc.Reap(cmd)
 		if r.snapshot != nil {
@@ -5135,7 +5150,7 @@ func (r *Runner) stopLocalCommand(cmd *exec.Cmd, local bool) {
 		}
 		// StopOnCancel keeps the reaper alive long enough to finish stopping
 		// the command tree and to preserve the command's exit status.
-		proc.StopOnCancel(cmd, localStopGrace, func(err error) {
+		proc.StopOnCancel(cmd, grace, func(err error) {
 			if r.Stats != nil {
 				r.Stats.Warn(fmt.Errorf("stopping command tree: %w", err))
 			}
@@ -5211,7 +5226,7 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	cmd, err = r.runQueued(ctx, cmd, priorResults, func(attempt *exec.Cmd) error {
 		var remoteStderr bytes.Buffer
 		_, runErr := r.measureExec(ctx, attempt, source, &remoteStderr, f)
-		r.noteBrokenRemote(attempt, runErr, remoteStderr.String())
+		r.noteBrokenRemote(ctx, attempt, runErr, remoteStderr.String())
 		return runErr
 	})
 	err = r.noteHostWrites(cmd, source, t, err)
@@ -5223,7 +5238,7 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 			return runErr
 		}
 		_, runErr = r.measureExec(ctx, retryCmd, source, &retryStderr, f)
-		r.noteBrokenRemote(retryCmd, runErr, retryStderr.String())
+		r.noteBrokenRemote(ctx, retryCmd, runErr, retryStderr.String())
 		runErr = r.noteHostWrites(retryCmd, source, t, runErr)
 		if runErr != nil && retryCmd.Process == nil {
 			r.remoteBrokenReason = "run could not start: " + runErr.Error()
@@ -5354,7 +5369,7 @@ func (r *Runner) goTestStep(ctx context.Context, cmd *exec.Cmd, source, runner s
 		}
 	}
 	r.observeStepReport(cmd, stepReport{stream: report})
-	r.noteBrokenRemote(cmd, err, remoteStderr.String())
+	r.noteBrokenRemote(ctx, cmd, err, remoteStderr.String())
 	r.reportGoTestDiagnostics(cmd, source, report, cerr, missingRunFailure)
 	r.recordTests(runs, report.CheckRuns(), tree, runner, use)
 	return err
@@ -5631,10 +5646,10 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	start := time.Now()
 	stopControl, err := control.start(ctx, cmd)
 	if err != nil {
-		if r.discardRemoteStatusPath(cmd) {
+		if r.discardRemoteStatusPath(cmd) && ctx.Err() == nil {
 			r.remoteBrokenReason = "run could not start: " + err.Error()
 		}
-		return stats.Usage{}, errors.Join(fmt.Errorf("start %s: %w", cmd.Path, err), output.finish())
+		return stats.Usage{}, errors.Join(fmt.Errorf("start %s: %w", cmd.Path, err), output.finish(ctx))
 	}
 	if r.stepStarted != nil {
 		r.stepStarted()
@@ -5671,8 +5686,8 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	memoryErr := r.memoryFailure(before, source)
 	stopNotice()
 	// Like Cmd.Wait, return a copy error only if the command succeeded.
-	if outputErr := output.finish(); err == nil {
-		err = outputErr
+	if outputErr := output.finish(ctx); err == nil || errors.Is(outputErr, ErrOutputUnread) {
+		err = errors.Join(err, outputErr)
 	}
 	for _, kept := range output.kept {
 		r.addGoFixFindings(kept.String())
@@ -5731,6 +5746,9 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		}
 	}
 	r.noteRemoteStep(cmd)
+	if code != 0 && memoryErr == nil && errors.Is(ctx.Err(), context.Canceled) {
+		reason = "cancelled"
+	}
 	if record {
 		if r.frames[len(r.frames)-1].remote {
 			r.workerPlacement(cmd, control)
@@ -5870,8 +5888,15 @@ type stepOutput struct {
 	host               *hostWrites
 	notices            stepLog
 	warnings           io.Writer
-	drains             []func() error
+	drains             []func(context.Context) error
 }
+
+// ErrOutputUnread is a stopped step whose last output found no reader: the
+// caller keeps the pipe open and does not read it (a dead ssh session does).
+var ErrOutputUnread = errors.New("the output of the stopped command stays unread")
+
+// unreadOutputWait is how long a stopped step waits for that reader.
+const unreadOutputWait = 2 * time.Second
 
 func sameOutputWriter(a, b io.Writer) bool {
 	return a != nil && reflect.ValueOf(a).Comparable() && a == b
@@ -5910,7 +5935,7 @@ func (o *stepOutput) prepare(cmd *exec.Cmd, wantStderr, wantStdout bool, host *h
 		cmd.Stdout, o.stdout, err = o.stream(cmd.Stdout, wantStdout, nil, nil)
 	}
 	if err != nil {
-		return errors.Join(err, o.finish())
+		return errors.Join(err, o.finish(context.Background()))
 	}
 	return nil
 }
@@ -5959,23 +5984,37 @@ func (o *stepOutput) pipe(dst io.Writer) (io.Writer, error) {
 	if err != nil {
 		return nil, err
 	}
-	done := make(chan error)
+	done := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(dst, reader)
 		reader.Close()
 		done <- err
 	}()
-	o.drains = append(o.drains, func() error {
+	o.drains = append(o.drains, func(ctx context.Context) error {
 		writer.Close()
-		return <-done
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+		}
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(unreadOutputWait):
+			return ErrOutputUnread
+		}
 	})
 	return writer, nil
 }
 
-func (o *stepOutput) finish() error {
+func (o *stepOutput) finish(ctx context.Context) error {
 	var err error
 	for _, drain := range o.drains {
-		err = errors.Join(err, drain())
+		drainErr := drain(ctx)
+		if errors.Is(drainErr, ErrOutputUnread) {
+			return errors.Join(err, drainErr)
+		}
+		err = errors.Join(err, drainErr)
 	}
 	if o.host != nil {
 		if flushErr := o.host.flush(); flushErr != nil && o.warnings != nil {
@@ -7644,7 +7683,10 @@ func (r *Runner) copyInstallToHosts(ctx context.Context, hosts []string, candida
 		if err != nil {
 			errs = append(errs, fmt.Errorf("install to %s: %w", host, err))
 		}
-		if len(missed) > 0 {
+		switch {
+		case len(missed) > 0 && ctx.Err() != nil:
+			errs = append(errs, fmt.Errorf("install to %s: %w; not there: %s", host, ctx.Err(), strings.Join(missed, ", ")))
+		case len(missed) > 0:
 			fmt.Fprintf(r.Stderr, "graft: warning: install to %s: rsync: %s; not there: %s\n", host, reason, strings.Join(missed, ", "))
 		}
 	}

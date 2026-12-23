@@ -84,8 +84,9 @@ tasks:
 
 // A step graft is told to stop keeps its reaper until the step ends, past
 // the wait for its output pipes: what the step left behind ends with it and
-// does not pass to the session manager. The step ignores SIGTERM for longer
-// than that wait and leaves an orphan that ignores it too.
+// does not pass to the session manager. The step ignores SIGTERM for a while
+// and leaves an orphan that ignores every request; a further Ctrl-C at the
+// reaper ends each of its graces.
 func TestStoppedStepTakesItsOrphans(t *testing.T) {
 	dir := t.TempDir()
 	f := newRepo(t, map[string]string{"step.sh": `trap '' TERM
@@ -119,6 +120,18 @@ tasks:
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+		t.Fatalf("graft left the stopped step before its end\n%s", out.String())
+	case <-time.After(8 * time.Second): // past the wait for the output pipes
+	}
+	reaper := reaperOf(t, filepath.Join(dir, "orphan"))
+	for range 2 {
+		if err := akitproc.SignalDescendant(reaper, syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 	select {
 	case <-done:
 	case <-time.After(20 * time.Second):

@@ -13,6 +13,8 @@ Run `graft <task> -- args` to pass arguments to a task.
 Use `graft -C <directory> <task>` to select a directory before the command.
 If the project lacks a repeatable task, add one to `.graft.yaml` with a desc.
 For a one-off command use `graft exec --heavy -- <cmd>` when it is heavy.
+`graft cancel` lists what your session has waiting and running; `graft cancel
+<pid>` stops one of them, also when the process that started it is gone.
 
 ## Approved release
 

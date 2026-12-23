@@ -494,7 +494,18 @@ The usual `remote_heavy` placement still applies to work that can proceed.
 
 Ctrl-C, SIGTERM, or an unignored SIGHUP stops the wait and command. If both
 caller output pipes close, graft stops them too; deploy keeps its existing
-signal behavior.
+signal behavior. A run whose caller died with its output still open goes on:
+nothing tells it from one left in the background on purpose. `graft cancel`
+lists such runs of yours and stops them.
+
+Every stop ends a step in the same order: SIGINT (SIGTERM to shells and to
+processes that handle only that), 45 s for the cleanup, SIGTERM, 10 s, SIGKILL
+to the rest, all in the step's session. A second Ctrl-C ends the current wait.
+`go` removes its build directory on no signal while it builds, so graft then
+removes the one a compiler, linker or vet that `go` itself runs has its output
+in. It stays when the stop finds none of these running: between two of them,
+while cgo runs the C compiler, or when a test had to be ended by SIGTERM. The
+step's record says `cancelled`.
 
 On Linux every local command of a task's step and of `graft exec` runs under
 a reaper, graft's own binary between graft and the command
@@ -502,8 +513,8 @@ a reaper, graft's own binary between graft and the command
 command leaves behind becomes the reaper's child, not the session manager's.
 An orphan that signals its `$PPID` thus reaches the reaper, which ends this
 command, instead of `systemd --user`, which would end the user's whole
-session. The reaper passes SIGTERM on to the command and not SIGINT, SIGQUIT
-or SIGHUP, which a terminal sends to the command's process group itself.
+session. SIGTERM to the reaper of a step stops it in the order above; SIGINT,
+SIGQUIT and SIGHUP the terminal sends to the command's process group itself.
 Once the command ended, the processes it left in its session get SIGTERM
 after 0.5 s and SIGKILL 2 s later: a step does not leave a test's background
 process running. One that left the session (`setsid`, a daemon such as
@@ -511,7 +522,8 @@ process running. One that left the session (`setsid`, a daemon such as
 that starts a server for later has it leave the session or run under
 systemd. The command's exit status, or the signal that ended it, is the
 reaper's. `graft reap -- <command> [args]` runs any command so, without the
-config, the queue or the stats of `graft exec`.
+config, the queue or the stats of `graft exec`; it passes SIGTERM on to the
+command alone and, once that ended, kills what is left at once.
 
 Heavy tasks, gate steps and `graft exec --heavy` get the admitted thread
 count as `GOMAXPROCS` where they run. Go uses it as the default `-p`, the
@@ -1015,8 +1027,8 @@ the work tree root; when it names `{root}`, filled
 with the work tree root, it starts from the step's directory instead (a
 task's `dir`, `graft exec` in a subdirectory), as a `run` that carries the
 whole tree and runs the command where it was started needs. A step
-interrupted here sends `run` SIGTERM, so it can take its work off the host,
-and kills it 30 seconds later. `up` runs once per graft, at the first heavy task. With user-configured
+interrupted here gives `run` alone the same signals, so it has 45 seconds to
+take its work off the host. A stop during `up` is no failure of the host. `up` runs once per graft, at the first heavy task. With user-configured
 `remote_heavy` under `when: busy`, tasks whose every step is a `go test` or `go vet` command
 that writes no output file can use the host. A `glint check` step (glint by name or by an absolute path; a relative path
 stays here) can use it too when that glint, found here as the step finds it,
@@ -1372,6 +1384,7 @@ when the task ends and is not carried to another deploy.
 | `graft stats --admissions [--pc-admissions <file>] [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) on this machine across all projects |
 | `graft stats [--failures|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failure reasons (see [Resource stats](#resource-stats)) |
 | `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and has no effect without `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine unless `remote_heavy` has a `test_db` command, which brings the database server up on the host; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
+| `graft cancel [<pid>...]` | the waiting and running commands your agent session (outside one, your terminal or parent process) started with graft; with pids, stop them as Ctrl-C would. Somebody else's is refused and its owner named; so is a deploy, what runs inside one and what a deploy runs inside. A release past its gate finishes its tag and push all the same, so the answer is `ended`, not whether the work was done |
 | `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see Install) |
 | `graft status` | services, the test database, held locks |
 | `graft locks` / `graft queue` | who holds graft's locks; the load queue head's profile, runnable mean, LA1, seconds since the last admission, elapsed wait and reason when available. Older tickets without metadata report an unknown profile, and a head with no current wait says `starting or settling` |
@@ -2247,7 +2260,8 @@ dotenv_sets:                   # key lists several tasks and services share
   install's check and its last copy. A deploy started by an older graft marks
   no confirmation and is waited for. An unreachable host gets a warning
   naming the host and files it missed, and the task continues. A host that
-  fails is not tried for the rest of the files. Successful host copies are
+  fails is not tried for the rest of the files. An install stopped before its
+  last copy fails, naming what each host lacks. Successful host copies are
   recorded by host and absolute path in
   `<user cache dir>/graft/hosts.json` for the glint check placement rule. A task with an install step is
   never cached. The usual install
@@ -3104,8 +3118,8 @@ monotonic timestamp immediately before starting the command. If it never
 reports a launch, `graft stop` bounds the wait from reaper start by the same
 `stop_timeout` and then ends the command, which may already run, as one still
 running at the deadline. The stop command and service share that one deadline. A
-command still running at the deadline gets SIGTERM through its reaper, which
-ends what the command left in its session before `graft stop` goes on; a
+command still running at the deadline is stopped in order through its reaper,
+with 1 s after each signal, which ends what the command left in its session before `graft stop` goes on; a
 command that had already exited 0 and only left processes behind still counts
 as done. If the
 command fails or the service does not exit before it, `graft stop` sends SIGTERM to the

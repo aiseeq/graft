@@ -315,6 +315,45 @@ func TestInstallHoldsTheDestinationUntilTheHostsHaveIt(t *testing.T) {
 	}
 }
 
+// An install stopped while it copies to its hosts fails and names what each
+// of them lacks: a host that is down is only a warning.
+func TestStoppedInstallNamesWhatTheHostsLack(t *testing.T) {
+	root, _, _, _ := snapshotProject(t, nil)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "rsync"), []byte("#!/bin/sh\n: > '"+bin+"/copying'\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml"), "install:\n  hosts: [projectA-host, projectB-host]\n")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	var out bytes.Buffer
+	r := snapshotRunner(t, root, &out)
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx, "install", nil) }()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(bin, "copying")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the install did not reach its host copy")
+		}
+	}
+	stop()
+	err := <-done
+	if closeErr := r.Close(); closeErr != nil {
+		t.Error(closeErr)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the stopped install returned %v\n%s", err, out.String())
+	}
+	for _, host := range []string{"projectA-host", "projectB-host"} {
+		if want := "install to " + host + ": context canceled; not there: tool"; !strings.Contains(err.Error(), want) {
+			t.Errorf("the error lacks %q: %v", want, err)
+		}
+	}
+}
+
 // An install that runs graft release, itself or through a dep, stays in the
 // main tree and refuses a HEAD the release moved.
 func TestInstallWithReleaseRunsInTheMainTree(t *testing.T) {
