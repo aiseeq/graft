@@ -16,6 +16,8 @@ type apartLog struct {
 
 	mu      sync.Mutex
 	pending []byte
+	// writing is how much of what was said is being written now.
+	writing int
 	dropped int
 	// idle is closed once everything said is written; nil while nothing is.
 	idle chan struct{}
@@ -28,7 +30,7 @@ const maxUnread = 64 << 10
 func (l *apartLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.pending)+len(p) > maxUnread {
+	if l.writing+len(l.pending)+len(p) > maxUnread {
 		l.dropped++
 		return len(p), nil
 	}
@@ -52,9 +54,11 @@ func (l *apartLog) pass() {
 			out = fmt.Appendf(out, "graft: %d messages of this wait were dropped: nobody read them\n", l.dropped)
 			l.dropped = 0
 		}
+		l.writing = len(out)
 		l.mu.Unlock()
 		_, _ = l.dst.Write(out)
 		l.mu.Lock()
+		l.writing = 0
 	}
 	close(l.idle)
 	l.idle = nil
