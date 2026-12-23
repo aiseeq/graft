@@ -83,12 +83,12 @@ func TestRushHoldLineOncePerMinute(t *testing.T) {
 	defer cancel()
 	realRead := readRush
 	polls := 0
-	readRush = func(dir string, now time.Time) (pressure.RushDecision, pressure.Rush, error) {
+	readRush = func(tree rushTree, now time.Time) (pressure.RushDecision, pressure.Rush, error) {
 		polls++
 		if polls == 4 {
 			cancel()
 		}
-		return realRead(dir, now)
+		return realRead(tree, now)
 	}
 	t.Cleanup(func() { readRush = realRead })
 	var run RushRun
@@ -112,8 +112,8 @@ func TestRushRetainsQuietDecisionDuringReadError(t *testing.T) {
 	brokenRead := make(chan struct{})
 	realRead := readRush
 	var once sync.Once
-	readRush = func(dir string, now time.Time) (pressure.RushDecision, pressure.Rush, error) {
-		decision, rush, err := realRead(dir, now)
+	readRush = func(tree rushTree, now time.Time) (pressure.RushDecision, pressure.Rush, error) {
+		decision, rush, err := realRead(tree, now)
 		if err != nil {
 			once.Do(func() { close(brokenRead) })
 		}
@@ -343,10 +343,10 @@ func TestRushHeldMarkerRecoversOnNextPoll(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	realRead := readRush
 	first := true
-	readRush = func(dir string, now time.Time) (pressure.RushDecision, pressure.Rush, error) {
+	readRush = func(tree rushTree, now time.Time) (pressure.RushDecision, pressure.Rush, error) {
 		if first {
 			first = false
-			return realRead(dir, now)
+			return realRead(tree, now)
 		}
 		// A new read means the previous poll has checked the marker.
 		resume := make(chan struct{})
@@ -358,7 +358,7 @@ func TestRushHeldMarkerRecoversOnNextPoll(t *testing.T) {
 			}
 		case <-ctx.Done():
 		}
-		return realRead(dir, now)
+		return realRead(tree, now)
 	}
 	t.Cleanup(func() { readRush = realRead })
 	done := make(chan error, 1)

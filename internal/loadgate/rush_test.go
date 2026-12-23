@@ -35,6 +35,7 @@ func fakeRush(t *testing.T) *rushProject {
 		t.Fatalf("the rush mode of the test would be under %q, the user's", state)
 	}
 	t.Setenv(RootEnv, "")
+	t.Setenv(WorkBranchEnv, "")
 	resetRush(t, 10*time.Millisecond)
 	oldHoldPoll := rushHoldPoll
 	rushHoldPoll = 20 * time.Millisecond
@@ -51,7 +52,7 @@ func resetRush(t *testing.T, poll time.Duration) {
 	reset := func() {
 		rushReads.Lock()
 		defer rushReads.Unlock()
-		rushReads.last, rushReads.good, rushReads.warned = map[string]rushReading{}, nil, false
+		rushReads.last, rushReads.good, rushReads.warned = map[rushTree]rushReading{}, nil, false
 	}
 	old := rushPoll
 	rushPoll = poll
@@ -86,9 +87,13 @@ func (r *rushProject) path() string {
 	return path
 }
 
-func (r *rushProject) on() {
+func (r *rushProject) on() { r.onBranches() }
+
+// onBranches turns the rush on for the branches that match a pattern, for
+// the whole project without one.
+func (r *rushProject) onBranches(branches ...string) {
 	r.t.Helper()
-	if err := pressure.SetRush(r.path(), pressure.Rush{Project: r.dir, Ticket: "proj-123", TicketStamp: rushStamp, Since: time.Now()}); err != nil {
+	if err := pressure.SetRush(r.path(), pressure.Rush{Project: r.dir, Branches: branches, Ticket: "proj-123", TicketStamp: rushStamp, Since: time.Now()}); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -670,6 +675,48 @@ func TestRushOwnProjectEligibleOnReadError(t *testing.T) {
 	}
 }
 
+// A rush for named branches is for the trees on them and for the detached
+// tree of a command that works for one, also while its state cannot be read.
+func TestRushForNamedBranches(t *testing.T) {
+	fakeMachine(t)
+	rush := fakeRush(t)
+	gittest.Run(t, rush.dir, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x")
+	trees := t.TempDir()
+	tree := func(name string, args ...string) string {
+		dir := filepath.Join(trees, name)
+		gittest.Run(t, rush.dir, append([]string{"worktree", "add", "-q", dir}, args...)...)
+		return dir
+	}
+	hotfix := tree("hotfix", "-b", "hotfix/x")
+	feature := tree("feature", "-b", "feature/y")
+	detached := tree("detached", "--detach")
+	check := func(when, dir, branch string, want bool) {
+		t.Helper()
+		t.Setenv(WorkBranchEnv, branch)
+		if got := (&rushWatch{dir: dir, log: io.Discard}).fresh(); got.eligible() != want {
+			t.Errorf("%s: %s working for %q: decision %v, want eligible %v", when, filepath.Base(dir), branch, got.decision, want)
+		}
+	}
+	for _, broken := range []bool{false, true} {
+		when := "state read"
+		rush.onBranches("hotfix/*")
+		if broken {
+			when = "state broken"
+			(&rushWatch{dir: feature, log: io.Discard}).fresh()
+			rush.broken()
+		}
+		check(when, hotfix, "", true)
+		check(when, feature, "", false)
+		check(when, detached, "", false)
+		check(when, detached, "hotfix/x", true)
+		check(when, detached, "feature/y", false)
+		check(when, newProject(t, "projectB"), "hotfix/x", false)
+	}
+	rush.on()
+	check("the whole project", feature, "", true)
+	check("the whole project", detached, "", true)
+}
+
 func TestRushQuietReadErrorAcrossProjects(t *testing.T) {
 	fakeMachine(t)
 	rush := fakeRush(t)
@@ -728,7 +775,7 @@ func TestRushPollRate(t *testing.T) {
 	reads := 0
 	oldNow, oldRead := rushNow, readRush
 	rushNow = func() time.Time { return now }
-	readRush = func(string, time.Time) (pressure.RushDecision, pressure.Rush, error) {
+	readRush = func(rushTree, time.Time) (pressure.RushDecision, pressure.Rush, error) {
 		reads++
 		return pressure.RushInactive, pressure.Rush{}, nil
 	}
@@ -766,11 +813,11 @@ func TestRushWaitReadsOncePerPoll(t *testing.T) {
 	var mu sync.Mutex
 	reads := 0
 	oldRead := readRush
-	readRush = func(dir string, now time.Time) (pressure.RushDecision, pressure.Rush, error) {
+	readRush = func(tree rushTree, now time.Time) (pressure.RushDecision, pressure.Rush, error) {
 		mu.Lock()
 		reads++
 		mu.Unlock()
-		return oldRead(dir, now)
+		return oldRead(tree, now)
 	}
 	t.Cleanup(func() { readRush = oldRead })
 	path := filepath.Join(t.TempDir(), "load.lock")

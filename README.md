@@ -443,6 +443,13 @@ queues as a deploy's does and passes CPU load limits. The admission interval sti
 memory pressure while swapping and memory ceilings still hold it. Every
 admission by rush records `rush: "pass"`, `rush_project` and `rush_ticket`.
 
+`busy --rush PROJECT --branch 'hotfix/*'` limits rush to the project's trees
+on a matching branch, and `rush_branches` in the record names the patterns;
+the project's other trees are treated as other projects. A tree with a
+detached HEAD is on no branch, except in a graft command that works for one:
+`graft merge` and a module update set `GRAFT_WORK_BRANCH` for the runs they
+start.
+
 Rush affects only its own project. Heavy work from other projects does not
 wait for rush to end on any host: it is placed and admitted as without rush,
 under the load limits and the queue. Ordinary tickets stand behind the rush
