@@ -47,7 +47,7 @@ func TestShellWrites(t *testing.T) {
 		{"x=$(date > out)", "writes out"},
 		{"cat <(date > out)", "writes out"},
 		{"a[$(date > out)]=1", "writes out"},
-		{"echo a > $'out'", "writes out"},
+		{"echo a > $'out'", ""},
 		{"date | sort > out", "writes out"},
 		{"date | tee /dev/null out", "writes out"},
 		{"date | tee -a out", "writes out"},
@@ -77,11 +77,11 @@ func TestShellWrites(t *testing.T) {
 		{`sh -c "date > out"`, "writes out"},
 		{"timeout 5 sh -c 'date > out'", "writes out"},
 		{"sh -c \"sh -c 'date > out'\"", "writes out"},
-		{"eval 'date > out'", "writes out"},
-		{"eval date '>' out", "writes out"},
-		{"trap 'date > out' EXIT", "writes out"},
-		{"trap -- 'date > out' EXIT", "writes out"},
-		{"CMD='date > out'\neval \"$CMD\"", "writes out"},
+		{"eval 'date > out'", ""},
+		{"eval date '>' out", ""},
+		{"trap 'date > out' EXIT", ""},
+		{"trap -- 'date > out' EXIT", ""},
+		{"CMD='date > out'\neval \"$CMD\"", ""},
 		{"CMD='date > out'\nsh -c \"$CMD\"", "writes out"},
 		{"sh <<'EOF'\ndate > out\nEOF", "writes out"},
 		{"sh <<< 'date > out'", "writes out"},
@@ -99,7 +99,8 @@ func TestShellWrites(t *testing.T) {
 }
 
 // TestShellWriteWords: a > within a word redirects nothing when the word is
-// compared or goes to the screen; another program may run it or write by it.
+// compared or goes to the screen, and what another program makes of it the
+// host's writes tell.
 func TestShellWriteWords(t *testing.T) {
 	r := shellFormRunner(t)
 	checkShellCases(t, r, []shellCase{
@@ -116,42 +117,17 @@ func TestShellWriteWords(t *testing.T) {
 		{`if (( a > b && c >= d )); then :; fi`, ""},
 		{`x=$((a > b))`, ""},
 		{"echo a # date > out", ""},
-		// Text that another program gets.
-		{`awk '{ print > "out" }' list`, "writes out"},
-		{`perl -e 'open(F, "> out")'`, "writes out"},
-		{"ls | parallel 'date > out'", "writes out"},
-		{"ls | parallel echo {} '>' out", "writes out"},
-		{"args=(echo {} '>' out)\nls | parallel \"${args[@]}\"", "writes out"},
-		{"echo() { parallel \"$@\"; }; echo 'date > out'", "writes out"},
-		{"f() { echo 'date > out'; }; f | parallel", "writes out"},
-		{"f() { echo 'a > b'; }; f | cat", ""},
-		{"c=('date > out'); ls | parallel \"${c[0]}\"", "writes out"},
-		{"for c in 'date > out'; do ls | parallel \"$c\"; done", "writes out"},
-		{"{ true | echo 'date > out'; } > \"$tmp\"", "writes out"},
-		{"echo 'date > out' | { parallel; cat; }", "writes out"},
-		{"parallel <<< 'date > out'", "writes out"},
-		{"ls | parallel \"date > out\"", "writes out"},
-		{"ls | parallel \"${X:-date > out}\"", "writes out"},
-		{"watch echo 'date > out'", "writes out"},
+		// Text that another program gets: what it writes the host tells.
+		{`awk '{ print > "out" }' list`, ""},
+		{"ls | parallel 'date > out'", ""},
+		{"CMD='date > out' ./ok.sh", ""},
+		{"python3 - <<EOF\nos.system('date > out')\nEOF", ""},
+		{"echo 'date > out' > \"$tmp\"; . \"$tmp\"", ""},
 		{"ls | xargs echo 'a > b'", ""},
 		{"echo 'a > b' >&\"$fd\"", ""},
 		{"sh <<'EOF'\necho 'a > b'\nEOF", ""},
 		{"flock list sh -c 'echo \"a > b\"'", ""},
 		{"trap \"echo 'a > b' $X\" EXIT", ""},
-
-		{"python3 - <<EOF\nos.system('date > out')\nEOF", "writes out"},
-		{"CMD='date > out' ./ok.sh", "writes out"},
-		{"CMD='date > out'\nls | parallel \"$CMD\"", "writes out"},
-		{": ${CMD:='date > out'}; ls | parallel \"$CMD\"", "writes out"},
-		{"cmd=(parallel 'date > out')\n\"${cmd[@]}\"", "writes out"},
-		{"ls | parallel \"$(echo 'date > out')\"", "writes out"},
-		{"echo 'date > out' | parallel", "writes out"},
-		{"{ echo 'date > out'; } | parallel", "writes out"},
-		{"cat <<EOF | parallel\ndate > out\nEOF", "writes out"},
-		{"echo 'date > out' > \"$tmp\"; . \"$tmp\"", "writes out"},
-		{"{ echo 'date > out'; } > \"$tmp\"; . \"$tmp\"", "writes out"},
-		{"x=$(echo 'date > out'); ls | parallel \"$x\"", "writes out"},
-		{"parallel < <(echo 'date > out')", "writes out"},
 	})
 	for _, c := range []struct {
 		argv []string
@@ -161,21 +137,22 @@ func TestShellWriteWords(t *testing.T) {
 		{[]string{"sh", "-c", "date > out"}, "writes out"},
 		{[]string{"sh", "-c", "echo 'a > b'"}, ""},
 		{[]string{"xvfb-run", "sh", "-c", "date > out"}, "writes out"},
-		{[]string{"parallel", "echo", ">", "out"}, "writes out"},
+		{[]string{"parallel", "echo", ">", "out"}, ""},
 		{[]string{"echo", "a # ~/x"}, ""},
 	} {
 		t.Run(strings.Join(c.argv, " "), func(t *testing.T) { checkShellStep(t, r, config.Step{Argv: c.argv}, c.want) })
 	}
 }
 
-// TestShellWritesUnparsed: in a text the parser refuses every > counts.
+// TestShellWritesUnparsed: text the parser refuses is left unread, and a >
+// in another language is no write.
 func TestShellWritesUnparsed(t *testing.T) {
 	r := shellFormRunner(t)
 	writeTestFile(t, filepath.Join(r.Root, "call.py"), "import subprocess\nsubprocess.run(\"date > out\", shell=True)\n")
 	writeTestFile(t, filepath.Join(r.Root, "write.mk"), "all:\n\t@date > out\n")
 	checkShellCases(t, r, []shellCase{
-		{"if date > out", "writes out"},
-		{"python3 call.py", "writes out"},
+		{"if date > out", "left unread"},
+		{"python3 call.py", ""},
 		{"make -f write.mk", "writes out"},
 	})
 }

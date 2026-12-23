@@ -341,8 +341,8 @@ func TestShellCallReading(t *testing.T) {
 		{`go -C "$D" build ./...`, "go build"},
 		{`go -C "sub" build ./cmd/x`, "go build"},
 		{`go -C "sub" build ./...`, ""},
-		{`go -C "sub" build ./... && mv sample ../`, "may take its program out"},
-		{`cd "../other" && go -C "sub" build ./...`, "may take its program out"},
+		{`go -C "sub" build ./... && mv sample ../`, "names ../, outside the work tree"},
+		{`cd "../other" && go -C "sub" build ./...`, "names ../other, outside the work tree"},
 		{`go -C "$D" test ./...`, ""},
 		// Cycles end, a chain too long to follow stays.
 		{"bash self.sh", ""},

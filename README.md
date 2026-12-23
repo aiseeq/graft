@@ -717,28 +717,28 @@ the host does not have it, and a test would fail or be skipped there. A path
 built another way (`"../" + name`) or an absolute one is not seen. A step needs
 this machine, and its task or exec stays here saying which step and why,
 when it is an install or service step; runs `docker`, `podman`,
-`docker-compose`, `nerdctl`, `systemctl`, `journalctl`, `sudo`, `graft` or `worker` (they place their
-own heavy work), `ssh`, `scp`, `rsync`, `curl`, `wget` (the host runs
-without network), `psql`, `pg_dump`, `mysql` or `redis-cli`, as its program,
-as a word of its arguments or of its shell text; runs a program under the
+`docker-compose`, `nerdctl`, `systemctl`, `journalctl`, `sudo`, `ssh`, `scp`,
+`rsync`, `curl`, `wget` (they may need this machine's services or keys),
+`psql`, `pg_dump`, `mysql` or `redis-cli`, as its program,
+as a word of its arguments or of any text it runs; runs `graft` or `worker`
+(they place their own heavy work) as a command, or as the command in a string
+of another language, `os.system("graft fmt")` or `["graft", "fmt"]`: in a
+comment, a message or a path (`./cmd/worker`) they are words; runs a program under the
 home directory outside the tree (the host hides the home directory: tools in
 `~/go/bin` or `~/bin`), except `go`, `gofmt` and a `glint check` whose copy
 install recorded for the host (otherwise it says which hashes differ); names
 `~`, `$HOME` or an absolute path outside the work tree
 other than the system's (`/usr/`, `/bin/`, `/etc/`, `/dev/null`, …); starts
 a script that a path up from the tree finds outside it (`bash ../../x.sh`, after
-the `cd` before it);
-redirects output to a file by `>`, `>>`, `>|`, `&>`, `&>>`, `<>` or `>& out`
+the `cd` before it) or names such a path (`mv x ../`); redirects output to a file by `>`, `>>`, `>|`, `&>`, `&>>`, `<>` or `>& out`
 (not to a device as `/dev/null`, to a descriptor as `&2` or `&-`, or to a file
-in a variable, `> "$log"`); writes files where it runs: `go build` (unless
-`-o /dev/null`, or without `-o` on a pattern with `...`: Go drops the result,
-and the program of a pattern that matches one main package alone is seen on the
-host and built here again; shell text with such a build stays here when it runs
-more than `go` and a few words that write nothing, as `mv` may take that
-program away, and a script file with one always does), `go run`, `go install`,
-`go generate`, `go mod`, `go get`, `go fix` without `-diff`, `go test` or
-`go vet` with an output flag, `gofmt -w`, `goimports -w`,
-`glint check --cpuprofile`, or a `tee` to a file under the same rule; a non-go
+in a variable, `> "$log"`, or in a directory only the run knows) or gives a
+file to `tee` under the same rule; runs `go build` (unless its output goes to
+`/dev/null` or to what `mktemp` made, or there is no `-o` and a pattern with
+`...`: Go drops the result), `go run` (its program may need this machine),
+`go install`, `go generate`, `go mod`, `go get`, `go fix` without `-diff`,
+`go test` or `go vet` with an output flag (`go test -c -o` as for `go build`),
+`gofmt -w`, `goimports -w` or `glint check --cpuprofile`; a non-go
 step also stays when a `worktree.link` path links out of the tree.
 
 The address of a `sed` program and the pattern of an `awk` one (`sed -n '/a/,/b/p'`,
@@ -748,8 +748,7 @@ program with a variable in it, read from a file or given by a long option,
 after an option graft does not know, after `sed`'s `a`, `i`, `c`, `r`, `w` or
 `e`, where a set of the regex holds the `/` (`[/]`), and in a Makefile or a
 script of another language; a `~` apart from the regex (`$1 ~ /a/`) counts as
-the home directory. A `>` of awk writes a file only after `print` or `printf` in
-the same statement: `NR > 1` compares. What goes on after a quote or an
+the home directory. What goes on after a quote or an
 expansion, `/*` in `"${TMPDIR:-/tmp}"/*` or `/x` in `"$d"/x`, is no path by
 itself; a quoted path before it still is.
 
@@ -772,12 +771,15 @@ options (`bash -O extglob --rcfile rc x.sh`), by its path, from `< x.sh`, by
 `source`, under `env`, `timeout`, `nice`, `xargs` and other wrappers, after
 `cd` or `env -C`, with the script's own arguments and the variables the text
 sets once put in. The arguments of any other program are no command:
-`grep -n bash x.sh` starts nothing. A `>` in a word is no redirection: printed,
-compared or searched for (`echo "a -> b"`, `[[ a > b ]]`, `grep '<x>'`) it
-writes nothing; in a word another program, a variable or a pipe to either gets
-it counts, as that program may run the text or write by it
-(`awk '{print > "out"}'`), and so it does in text graft cannot parse and in
-other languages.
+`grep -n bash x.sh` starts nothing.
+
+Only a redirection or a command graft reads in shell text counts as a write. A
+`>` in the text of `eval` or `trap`, and a `>` or the words of a `go` command
+in a string, a here-document of data, the program of `awk` or a script of
+another language (`awk '{print > "out"}'`, `if a > b:`) do not: such a step
+goes to the host, and when it writes files of the tree there, it is repeated here and
+remembered (see below). A command with an effect outside the tree besides
+such a write has it twice that first time: mark its task `remote: false`.
 
 A program in a variable, an array or a substitution may be a wrapper or nothing
 (`$SUDO ./x.sh`, `$(command -v nice) bash x.sh`, `"${cmd[@]}"`, make's `$(Q)`):
@@ -792,8 +794,9 @@ For `make` graft reads `GNUmakefile`, `makefile` and `Makefile` or each file of
 plain name: the recipes after a tab or after the `;` of a rule, without the `@`,
 `-` and `+` before them, and `$(shell ...)`, with variables, `define` blocks,
 `$(call ...)` and `$(if ...)` put in; of a variable with several values it reads
-each. For Python, Node, Perl and Ruby it reads the script file, not the code of
-`-c` or `-e`, and looks in it for shell commands by their words only.
+each. For Python, Node, Perl and Ruby it reads the script file and looks in it
+for shell commands by their words only; in the code of `-c`, `-e` or a
+here-document, for the commands above and not for the scripts it starts.
 
 A step that starts a shell script graft cannot read stays here and says which:
 its name or text is in a variable the text does not set (`bash "$X"`,
@@ -806,8 +809,8 @@ a directory only the run knows (`. "$LIB/x.sh"`), a program in a variable
 follows it as above, what a launcher graft does not know by name starts
 (`xvfb-run`, `chronic`, `hyperfine`, `parallel`, `gosu`), a command made by
 `set --` (`set -- bash x.sh; "$@"`), `read`, `mapfile` or `printf -v`, an
-alias, what a Makefile includes by a variable, the code of `-c` and `-e`, what
-the words of another language do not show, and a script that does not exist
+alias, what a Makefile includes by a variable, the scripts the code of `-c` and
+`-e` starts, what the words of another language do not show, and a script that does not exist
 yet.
 
 With `remote_heavy.git: false` (the default), graft treats references to

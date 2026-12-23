@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -18,9 +17,11 @@ import (
 )
 
 // A step on the user's remote_heavy host runs in a copy of the work tree at
-// the same path, without network, with the home directory hidden, and
-// nothing it writes comes back. The copy includes Git metadata when run
-// carries it and remote_heavy.git is true.
+// the same path, with the home directory hidden, and nothing it writes comes
+// back: a step that wrote a file of the tree there is repeated here (see
+// hostwrites.go), so only a write its text names exactly keeps it here
+// beforehand. The copy includes Git metadata when run carries it and
+// remote_heavy.git is true.
 
 // machineCommands are the commands a step needs this machine for, and why.
 var machineCommands = map[string]string{
@@ -33,11 +34,11 @@ var machineCommands = map[string]string{
 	"sudo":           "it asks for this machine's sudo",
 	"graft":          "it places its own heavy work",
 	"worker":         "it places its own work",
-	"ssh":            "the host runs it without network",
-	"scp":            "the host runs it without network",
-	"rsync":          "the host runs it without network",
-	"curl":           "the host runs it without network",
-	"wget":           "the host runs it without network",
+	"ssh":            "it may need this machine's services or keys",
+	"scp":            "it may need this machine's services or keys",
+	"rsync":          "it may need this machine's services or keys",
+	"curl":           "it may need this machine's services or keys",
+	"wget":           "it may need this machine's services or keys",
 	"psql":           "it reaches this machine's databases",
 	"pg_dump":        "it reaches this machine's databases",
 	"mysql":          "it reaches this machine's databases",
@@ -50,6 +51,9 @@ func (r *Runner) machineCommandReason(command string) string {
 	}
 	return machineCommands[command]
 }
+
+// ownPrograms are the machineCommands that place their work themselves.
+var ownPrograms = []string{"graft", "worker"}
 
 // hostGoCommands are the go subcommands that leave no file this machine
 // needs: the others (build, run, install, generate, mod, get, work, clean,
@@ -81,9 +85,6 @@ var (
 	// shellGit names the tree's .git, which the host's copy does not have:
 	// a check of it passes or fails there for that alone.
 	shellGit = regexp.MustCompile("(?:^|[\\s'\"=:(/])\\.git(?:/|$|[\\s'\"`;&|)\\]])")
-	// shellWrite is what may redirect to a file in text no parser reads here,
-	// its target in group 1.
-	shellWrite = regexp.MustCompile(`>>?\|?\s*([^\s&|;<>()]+)`)
 )
 
 // boundTask is why the task's steps are bound to this machine, "" when every
@@ -150,7 +151,7 @@ func (r *Runner) boundStep(s config.Step, dir string, args []string) string {
 	// Arguments are scanned as shell words, as in the original conservative
 	// bound check: wrappers, inline code and commands embedded in arguments
 	// can still run machine-bound programs.
-	if why := r.boundArgvText(name, argv); why != "" {
+	if why := r.boundWordsOf(name, argvCode(argv), argvCode(argvWithoutAddresses(argv))); why != "" {
 		return why
 	}
 	return r.boundScript(name, argv, dir)
@@ -178,22 +179,8 @@ func (r *Runner) boundCommand(name string, argv []string, dir string) string {
 	if why := r.machineCommandReason(base); why != "" {
 		return name + " runs " + base + ": " + why
 	}
-	switch {
-	case base == "go":
-		return boundGo(name, argv)
-	case base == "gofmt" || base == "goimports":
-		if slices.Contains(argv[1:], "-w") {
-			return name + " rewrites files where it runs"
-		}
-		return ""
-	case len(argv) > 1 && base == "glint" && argv[1] == "check":
-		if !glintCheckNoOutput(argv, nil) {
-			return name + " writes a profile where it runs"
-		}
-		if !r.glintEligible(argv, nil) {
-			return r.glintStayReason(argv[0])
-		}
-		return ""
+	if why, known := r.boundTool(name, argv); known {
+		return why
 	}
 	path, err := lookStep(argv[0], dir)
 	if err != nil {
@@ -214,33 +201,49 @@ func (r *Runner) boundCommand(name string, argv []string, dir string) string {
 	return ""
 }
 
+// boundTool is why a go command, a formatter or a glint check keeps the step
+// here; known is false for any other command.
+func (r *Runner) boundTool(name string, argv []string) (why string, known bool) {
+	base := filepath.Base(argv[0])
+	switch {
+	case base == "go":
+		return boundGo(name, argv), true
+	case base == "gofmt" || base == "goimports":
+		if slices.Contains(argv[1:], "-w") {
+			return name + " rewrites files where it runs", true
+		}
+		return "", true
+	case len(argv) > 1 && base == "glint" && argv[1] == "check":
+		if !glintCheckNoOutput(argv, nil) {
+			return name + " writes a profile where it runs", true
+		}
+		if !r.glintEligible(argv, nil) {
+			return r.glintStayReason(argv[0]), true
+		}
+		return "", true
+	}
+	return "", false
+}
+
 // boundGo is why a go command writes files this machine needs.
 func boundGo(name string, argv []string) string {
 	subAt := goSubcommandIndex(argv)
 	if subAt < 0 {
 		return ""
 	}
-	sub := argv[subAt]
-	args := argv[subAt+1:]
+	sub, args := argv[subAt], argv[subAt+1:]
+	toNull := buildsToNull(args)
 	switch {
-	case (sub == "test" || sub == "vet") && !goCheckNoOutput(argv, nil):
-		return name + " writes an output file where it runs"
-	case slices.Contains(hostGoCommands, sub), sub == "fix" && printsFixDiff(args):
+	case sub == "run":
+		return name + " runs go run, whose program may need this machine"
+	case sub == "test" && toNull && slices.Contains(args, "-c"), sub == "build" && (toNull || discardsBuild(argv[1:])), sub == "fix" && printsFixDiff(args):
 		return ""
-	case sub == "build" && (buildsToNull(args) || !goLeavesTree(argv[1:subAt]) && discardsBuild(args)):
+	case (sub == "test" || sub == "vet") && !goCheckNoOutput(append([]string{"go"}, argv[1:]...), nil):
+		return name + " writes an output file where it runs"
+	case slices.Contains(hostGoCommands, sub):
 		return ""
 	}
 	return name + ": go " + sub + " writes files where it runs, and the host's are not brought back"
-}
-
-// goLeavesTree reports whether -C among go's global flags leads up or to an
-// absolute directory, or to one only the shell knows: the host's copy of the
-// tree may lack it.
-func goLeavesTree(flags []string) bool {
-	return slices.ContainsFunc(flags, func(w string) bool {
-		dir := filepath.Clean(strings.TrimPrefix(w, "-C="))
-		return filepath.IsAbs(dir) || dir == ".." || strings.HasPrefix(dir, "../") || strings.ContainsAny(dir, "$`")
-	})
 }
 
 // goSubcommandIndex returns the first word after go's global flags.
@@ -266,11 +269,11 @@ func printsFixDiff(args []string) bool {
 	return len(args) > 0 && args[0] == "-diff" && (len(args) == 1 || !strings.HasPrefix(args[1], "-") && !strings.ContainsAny(args[1], "$`"))
 }
 
-// discardsBuild reports whether go build compiles a tree of packages and keeps
-// no result: a pattern with "..." and no -o. Go writes a program there only
-// when the pattern matches one package and it is main; the host's writes are
-// then seen and the step is repeated here, unless a script moved the program
-// out of the tree first: boundWord keeps such a script here.
+// discardsBuild reports whether the go build command of args, go's global flags
+// among them, compiles a tree of packages and keeps no result: a pattern with
+// "..." and no -o. Go writes a program there only when the pattern matches one
+// package and it is main; the host's writes are then seen and the step is
+// repeated here.
 func discardsBuild(args []string) bool {
 	tree := false
 	for _, w := range args {
@@ -281,50 +284,6 @@ func discardsBuild(args []string) bool {
 	}
 	return tree
 }
-
-// leavesBuildInTree reports whether shell text that builds a tree of packages
-// runs nothing but go and the shell's own words beside it. Another command may
-// carry the program of a single main package out of the tree, where the host's
-// writes are not seen. Of a step's own words (step) the first is its program:
-// a shell there has its -c text or its script read on its own.
-func leavesBuildInTree(words []string, sections []int, step bool) bool {
-	for i, w := range words {
-		if i > 0 && sections[i] == sections[i-1] || i == 0 && step && slices.Contains(shells, filepath.Base(w)) {
-			continue
-		}
-		if w == "cd" && goLeavesTree(sectionWords(words, sections, i)[1:]) {
-			return false
-		}
-		if _, err := strconv.Atoi(w); err != nil && !slices.Contains(buildScriptWords, w) {
-			return false
-		}
-	}
-	return true
-}
-
-// buildsInFile reports whether a script file, its comments taken out, builds a
-// tree of packages. Such a step stays here whatever else the file runs: the
-// scripts it runs, and the ones that run it, may take the program out of the
-// tree.
-func buildsInFile(text string) bool {
-	words := strings.FieldsFunc(text, shellDelimiter)
-	sections := shellWordSections(text, words)
-	for i, w := range words {
-		if filepath.Base(w) != "go" {
-			continue
-		}
-		argv := sectionWords(words, sections, i)
-		if at := goSubcommandIndex(argv); at >= 0 && argv[at] == "build" && !buildsToNull(argv[at+1:]) {
-			return true
-		}
-	}
-	return false
-}
-
-// buildScriptWords begin the sections of shell text leavesBuildInTree lets go:
-// "$" of a command substitution, commands that write no file. A number is what
-// follows the & of a redirection.
-var buildScriptWords = []string{"go", "gofmt", "$", "echo", "printf", "test", "[", "true", "false", "exit", "set", "cd", "tail", "head", "grep", "wc"}
 
 func buildsToNull(words []string) bool {
 	for i, w := range words {
@@ -432,52 +391,28 @@ func readHead(path string) (data []byte, err error) {
 	return io.ReadAll(io.LimitReader(f, scriptReadLimit))
 }
 
-// boundText is why text of any language names what binds it here: what
-// boundWordsOf finds, or a > before a file's name. Comments do not count.
-func (r *Runner) boundText(name, text string) string {
-	text = shellComment.ReplaceAllString(text, "$1")
-	if why := r.boundWordsOf(name, text, text); why != "" {
-		return why
-	}
-	if target := textWriteTarget(text); target != "" {
-		return name + " writes " + target + " where it runs, and the host's files are not brought back"
-	}
-	return ""
-}
-
-// boundShellText is the same for shell text but for the files it writes, which
-// scriptScan finds where it reads the text.
+// boundShellText is why the words of shell text keep it here.
 func (r *Runner) boundShellText(name, text string) string {
 	code := shellCode(text)
 	return r.boundWordsOf(name, code, withoutAddresses(code))
 }
 
-// boundWordsOf is why the words of a text keep it here: a machine command, a
-// command that writes files, a path outside the tree or the home directory.
-// paths is the text to look for paths in.
+// boundWordsOf is why the words of a text of any language, its comments taken
+// out, keep it here: a machine command by its bare name or an absolute path, a
+// path outside the tree or the home directory. paths is the text to look for
+// paths in. The names of ownPrograms are words of a language or of a path too:
+// only a command graft reads counts for them.
 func (r *Runner) boundWordsOf(name, text, paths string) string {
-	words := strings.FieldsFunc(text, shellDelimiter)
-	sections := shellWordSections(text, words)
-	if why := r.boundWords(name, words, sections, nil, nil); why != "" {
-		return why
-	}
-	return r.boundTextReferences(name, text, paths)
-}
-
-func (r *Runner) boundArgvText(name string, argv []string) string {
-	text := strings.Join(argv, " ")
-	words := strings.FieldsFunc(text, shellDelimiter)
-	sections := shellWordSections(text, words)
-	wordArgv := make([]int, 0, len(words))
-	for i, arg := range argv {
-		for range strings.FieldsFunc(arg, shellDelimiter) {
-			wordArgv = append(wordArgv, i)
+	for word := range strings.FieldsFuncSeq(text, shellDelimiter) {
+		command := filepath.Base(word)
+		if slices.Contains(ownPrograms, command) || word != command && !filepath.IsAbs(word) {
+			continue
+		}
+		if why := r.machineCommandReason(command); why != "" {
+			return name + " runs " + command + ": " + why
 		}
 	}
-	if why := r.boundWords(name, words, sections, argv, wordArgv); why != "" {
-		return why
-	}
-	return r.boundTextReferences(name, argvCode(argv), argvCode(argvWithoutAddresses(argv)))
+	return r.boundTextReferences(name, text, paths)
 }
 
 // argvCode is the words of a step without the comments in them.
@@ -506,187 +441,8 @@ func (r *Runner) boundTextReferences(name, text, paths string) string {
 	return ""
 }
 
-func (r *Runner) boundPythonText(name, text string) string {
-	for _, word := range strings.FieldsFunc(text, func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune(";&|()`'\"{}[],:", r)
-	}) {
-		if command := filepath.Base(word); r.machineCommandReason(command) != "" {
-			return name + " runs " + command + ": " + r.machineCommandReason(command)
-		}
-	}
-	return ""
-}
-
-// boundWords retains the original conservative scan of every shell word,
-// except package patterns passed to go or glint.
-func (r *Runner) boundWords(name string, words []string, sections []int, stepArgv []string, wordArgv []int) string {
-	for i := range words {
-		word := words[i]
-		if (stepArgv != nil && i < len(wordArgv) && argvPackageWord(stepArgv, wordArgv[i], word)) ||
-			(stepArgv == nil && packageWord(words, sections, i)) {
-			continue
-		}
-		if why := r.boundWord(name, words, sections, stepArgv, i); why != "" {
-			return why
-		}
-	}
-	return ""
-}
-
-func (r *Runner) boundWord(name string, words []string, sections []int, stepArgv []string, i int) string {
-	word := words[i]
-	command := filepath.Base(word)
-	if why := r.machineCommandReason(command); why != "" {
-		return name + " runs " + command + ": " + why
-	}
-	switch command {
-	case "go":
-		commandArgv := sectionWords(words, sections, i)
-		if stepArgv != nil && i == 0 {
-			commandArgv = stepArgv
-		}
-		if why := boundGo(name, commandArgv); why != "" {
-			if subAt := goSubcommandIndex(commandArgv); subAt >= 0 && commandArgv[subAt] != "test" && commandArgv[subAt] != "vet" {
-				return name + " runs go " + commandArgv[subAt] + ", which writes files"
-			}
-			return why
-		}
-		if subAt := goSubcommandIndex(commandArgv); (stepArgv == nil || i > 0) && subAt >= 0 && commandArgv[subAt] == "build" &&
-			!buildsToNull(commandArgv[subAt+1:]) && !leavesBuildInTree(words, sections, stepArgv != nil) {
-			return name + " runs go build beside commands that may take its program out of the tree"
-		}
-	case "tee":
-		if target := teeTarget(words[i+1:]); writesFile(target) {
-			return name + " writes " + target + " by tee where it runs, and the host's files are not brought back"
-		}
-	case "glint":
-		commandArgv := sectionWords(words, sections, i)
-		if stepArgv != nil && i == 0 {
-			commandArgv = stepArgv
-		}
-		if len(commandArgv) > 1 && commandArgv[1] == "check" {
-			if !glintCheckNoOutput(commandArgv, nil) {
-				return name + " writes a profile where it runs"
-			}
-			if !r.glintEligible(commandArgv, nil) {
-				return r.glintStayReason(word)
-			}
-		}
-	}
-	return ""
-}
-
-func packagePattern(word string) bool {
-	return strings.HasPrefix(word, "./") || strings.HasPrefix(word, "../") || strings.Contains(word, "...")
-}
-
-// shellWordSections marks the first word after each non-space shell delimiter.
-// The word list itself always comes from FieldsFunc, matching main's lexer.
-func shellWordSections(text string, words []string) []int {
-	sections := make([]int, len(words))
-	wordAt, section := 0, 0
-	inWord := false
-	for _, r := range text {
-		if shellDelimiter(r) {
-			if inWord {
-				wordAt++
-				inWord = false
-			}
-			if r == '\n' || !unicode.IsSpace(r) {
-				section++
-			}
-			continue
-		}
-		if !inWord {
-			if wordAt < len(sections) {
-				sections[wordAt] = section
-			}
-			inWord = true
-		}
-	}
-	if inWord {
-		wordAt++
-	}
-	if wordAt != len(words) {
-		for i := range sections {
-			sections[i] = i
-		}
-	}
-	return sections
-}
-
-// argvPackageWord applies the package-path exception by argv position, so
-// punctuation inside a flag value cannot start a shell section.
-func argvPackageWord(argv []string, at int, word string) bool {
-	if at <= 0 || at >= len(argv) || !packagePattern(word) {
-		return false
-	}
-	base := filepath.Base(argv[0])
-	if base != "go" && base != "glint" {
-		return false
-	}
-	if argv[at-1] == "-exec" || argv[at-1] == "-toolexec" || argv[at-1] == "-vettool" {
-		return false
-	}
-	for i := 1; i < at; i++ {
-		if argv[i] == "-args" {
-			return false
-		}
-	}
-	return true
-}
-
-func sectionWords(words []string, sections []int, at int) []string {
-	if at >= len(words) || at >= len(sections) {
-		return nil
-	}
-	section := sections[at]
-	end := at + 1
-	for end < len(words) && sections[end] == section {
-		end++
-	}
-	return words[at:end]
-}
-
-func packageWord(words []string, sections []int, at int) bool {
-	if at <= 0 || at >= len(words) || at >= len(sections) || !packagePattern(words[at]) {
-		return false
-	}
-	section := sections[at]
-	start := at - 1
-	for start >= 0 && sections[start] == section {
-		start--
-	}
-	if start+1 >= at {
-		return false
-	}
-	base := filepath.Base(words[start+1])
-	if base != "go" && base != "glint" {
-		return false
-	}
-	if words[at-1] == "-exec" || words[at-1] == "-toolexec" || words[at-1] == "-vettool" {
-		return false
-	}
-	for i := start + 1; i < at; i++ {
-		if words[i] == "-args" {
-			return false
-		}
-	}
-	return true
-}
-
 func shellDelimiter(r rune) bool {
 	return unicode.IsSpace(r) || strings.ContainsRune(";&|()`'\"{}", r)
-}
-
-// teeTarget is the first file tee's words name, "" when they name none.
-func teeTarget(words []string) string {
-	for _, w := range words {
-		if !strings.HasPrefix(w, "-") {
-			return w
-		}
-	}
-	return ""
 }
 
 // writesFile reports whether a redirection to target leaves a file this
