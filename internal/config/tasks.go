@@ -774,7 +774,8 @@ func validateTaskMemoryHighMax(name, high, ceiling string) error {
 
 // validateTaskRefs checks the tasks and services a task names.
 func (c *Config) validateTaskRefs(name string, t *Task) error {
-	if spec := t.RerunTemplate(name); spec != nil && (t.Rerun != nil || c.RecordsRuns(name)) {
+	// The template of an alias is checked in the task that declares it.
+	if spec := t.RerunTemplate(name); t.WithArgs == "" && spec != nil && (t.Rerun != nil || c.RecordsRuns(name)) {
 		if err := c.validateRerun(name, spec); err != nil {
 			return err
 		}

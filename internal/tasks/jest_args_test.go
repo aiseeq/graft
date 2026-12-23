@@ -89,6 +89,9 @@ func TestJestArgumentsLeftAlone(t *testing.T) {
 	if got := jestArgs(step, []string{"gift", "--passWithNoTests"}, t.TempDir()); len(got) != 2 || got[1] != "--passWithNoTests" {
 		t.Errorf("the caller's own --passWithNoTests is overridden: %q", got)
 	}
+	if got := jestArgs(step, []string{"-b", "--", "gift"}, t.TempDir()); len(got) != 4 || got[1] != "--passWithNoTests=false" || got[2] != "--" {
+		t.Errorf("a flag for jest is among the paths: %q", got)
+	}
 }
 
 // The step gets the arguments of jest, in its argv and in its shell line.

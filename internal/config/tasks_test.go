@@ -538,6 +538,10 @@ tasks:
 	if !task.Heavy || task.Remote == nil || !*task.Remote || task.WithArgs != "selected" || !task.TakesArgs() {
 		t.Fatalf("wrong alias settings: %+v", task)
 	}
+	own := strings.Replace(base, "full: {heavy: true, remote: true, run: [true]}", "full: {tests: go, rerun: {task: full, args: [-run, '{test_re}']}, run: [[go, test, '{args}']]}", 1)
+	if _, err := Parse([]byte(own)); err != nil {
+		t.Errorf("an alias is refused for the rerun its task has: %v", err)
+	}
 	for _, data := range []string{
 		strings.Replace(base, "full, selected", "missing, selected", 1),
 		strings.Replace(base, "full, selected", "full, full", 1),

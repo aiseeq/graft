@@ -48,9 +48,6 @@ func TestRemoteGoSkipsAndSelectedTask(t *testing.T) {
 	if !strings.Contains(got, "<a b><><c>") || callsOf(t, state) != calls || strings.Contains(got, "cat report") {
 		t.Fatalf("selected task: %s", got)
 	}
-	if got, code := f.graft("", "suite", "--rerun"); code == 0 || !strings.Contains(got, "--rerun is not supported for task aliases") {
-		t.Fatalf("alias rerun: exit %d\n%s", code, got)
-	}
 	f.write("report", strings.TrimSuffix(events, "{\"Action\":\"pass\",\"Package\":\"example/pkg\"}\n"))
 	if got, code := f.graft("", "suite"); code == 0 || !strings.Contains(got, "no complete go test report") {
 		t.Fatalf("incomplete report: exit %d\n%s", code, got)

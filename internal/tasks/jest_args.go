@@ -57,7 +57,11 @@ func jestArgs(s config.Step, args []string, root string) []string {
 		paths = true
 	}
 	if paths && !slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, jestPassWithNoTests) }) {
-		out = append(out, jestPassWithNoTests+"=false")
+		end := slices.Index(out, "--") // jest reads only paths after it
+		if end < 0 {
+			end = len(out)
+		}
+		out = slices.Insert(out, end, jestPassWithNoTests+"=false")
 	}
 	return out
 }

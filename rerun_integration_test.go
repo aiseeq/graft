@@ -9,19 +9,41 @@ import (
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
+// An alias records its failures under its own name and reruns them by the
+// template of the task it stands for.
 func TestRerunCLI(t *testing.T) {
-	f := tasksRepo(t, `verify: {full: [e2e]}
-tasks:
+	for name, tasks := range map[string]string{
+		"task": `
   e2e:
     tests: jest
     rerun: {task: e2e, args: [-t, '{test_re}', '{package}']}
     run: [[sh, run.sh, '{args}']]
-`, map[string]string{"run.sh": `
+`,
+		"alias": `
+  e2e:
+    run: [['{task}', full, selected, '{args}']]
+  full:
+    tests: jest
+    rerun: {task: selected, args: [-t, '{test_re}', '{package}']}
+    run: [[sh, run.sh]]
+  selected:
+    tests: jest
+    cache: {paths: ['**'], skip: false}
+    run: [[sh, run.sh, '{args}']]
+`,
+	} {
+		t.Run(name, func(t *testing.T) { rerunCLI(t, tasks) })
+	}
+}
+
+func rerunCLI(t *testing.T, tasks string) {
+	t.Helper()
+	f := tasksRepo(t, "verify: {full: [e2e]}\ntasks:"+tasks, map[string]string{"run.sh": `
 if [ "$#" = 0 ]; then
     printf '{"testResults":[{"name":"%s/a.test.js","status":"failed","assertionResults":[{"fullName":"X","status":"failed"},{"fullName":"Y","status":"failed"}]}]}' "$PWD" > "$GRAFT_TEST_REPORT"
     exit 1
 fi
-echo "selected $*"
+echo "selected $2 in ${3##*/}"
 case "$2" in '^X$') name=X;; '^Y$') name=Y;; *) exit 2;; esac
 printf '{"testResults":[{"name":"%s/a.test.js","status":"passed","assertionResults":[{"fullName":"%s","status":"passed"}]}]}' "$PWD" "$name" > "$GRAFT_TEST_REPORT"
 `})
@@ -42,13 +64,13 @@ printf '{"testResults":[{"name":"%s/a.test.js","status":"passed","assertionResul
 	if out, code := f.graft("", "verify"); code != 0 || strings.Contains(out, "passed alone") {
 		t.Errorf("raw args counted: %d %s", code, out)
 	}
-	if out, code := f.graft("", "run", "e2e", "--rerun", "X"); code != 0 || !strings.Contains(out, "selected -t ^X$ a.test.js") || strings.Contains(out, "selected -t ^Y$") {
+	if out, code := f.graft("", "run", "e2e", "--rerun", "X"); code != 0 || !strings.Contains(out, "selected ^X$ in .*(?:a.test.js|") || strings.Contains(out, "selected ^Y$") {
 		t.Errorf("one: %d %s", code, out)
 	}
 	if out, code := f.graft("", "verify"); code != 0 || !strings.Contains(out, "X passed alone") || !strings.Contains(out, "graft e2e --rerun Y") {
 		t.Errorf("one passed: %d %s", code, out)
 	}
-	if out, code := f.graft("", "e2e", "--rerun"); code != 0 || !strings.Contains(out, "selected -t ^X$ a.test.js") || !strings.Contains(out, "selected -t ^Y$ a.test.js") {
+	if out, code := f.graft("", "e2e", "--rerun"); code != 0 || !strings.Contains(out, "selected ^X$ in .*(?:a.test.js|") || !strings.Contains(out, "selected ^Y$ in .*(?:a.test.js|") {
 		t.Errorf("all: %d %s", code, out)
 	}
 	if out, code := f.graft("", "verify"); code != 0 || !strings.Contains(out, "X passed alone") || !strings.Contains(out, "Y passed alone") {

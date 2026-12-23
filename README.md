@@ -2144,7 +2144,8 @@ dotenv_sets:                   # key lists several tasks and services share
   `selected` with those arguments instead. Both targets must be ordinary
   tasks. Only `desc` and `usage` may accompany this form. The choice
   precedes admission so each target uses its own queue and placement.
-  Aliases cannot be used with `--rerun` or as a `rerun.task` target.
+  `graft NAME --rerun` takes the failures recorded under the alias and the
+  `rerun` template `full` declares. An alias cannot be a `rerun.task` target.
 - In a local inline task an argv word `{go_skips}` names a temporary JSON
   file mapping package paths to arrays of skipped Go test and subtest names.
   An empty array means tests ran without skips. A null value marks a
