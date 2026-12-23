@@ -55,6 +55,9 @@ type mergeState struct {
 	frozen              *activeFreeze
 	advisoryFailed      []string
 	moved               *string
+	// fetched are the remotes checkBeforeStart has just fetched: the first
+	// pass of resolveTrunkSnapshot does not fetch them again.
+	fetched map[string]bool
 }
 
 const mergeOwnerFile = ".graft-merge-owner"
@@ -461,10 +464,13 @@ func (s *mergeState) checkBeforeStart() error {
 	if err != nil {
 		return err
 	}
+	s.fetched = make(map[string]bool, len(s.pushTo))
 	for _, r := range s.pushTo {
 		if _, fetchErr := s.repo.Git("fetch", "--quiet", r); fetchErr != nil {
 			s.a.warn("initial fetch %s failed while resolving trunk: %v", r, fetchErr)
+			continue
 		}
+		s.fetched[r] = true
 	}
 	return nil
 }
@@ -527,7 +533,12 @@ func (s *mergeState) loadTrunkConfig() error {
 	return s.a.requireGraft(s.cfg)
 }
 
+// fetchConfiguredRemotes fetches the push remotes of the trunk config. Those
+// checkBeforeStart fetched are skipped once: a later pass runs because the
+// trunk moved, so it fetches them all.
 func (s *mergeState) fetchConfiguredRemotes() error {
+	fetched := s.fetched
+	s.fetched = nil
 	var err error
 	s.pushTo, err = pushRemotes(s.repo, s.cfg)
 	if err != nil {
@@ -538,6 +549,9 @@ func (s *mergeState) fetchConfiguredRemotes() error {
 		return fmt.Errorf("deploy remote %q, the trunk's primary remote, is absent from push.remotes", s.primary)
 	}
 	for _, r := range s.pushTo {
+		if fetched[r] {
+			continue
+		}
 		if _, err = s.repo.Git("fetch", "--quiet", r); err != nil {
 			return fmt.Errorf("git fetch %s: %w", r, err)
 		}
@@ -1212,7 +1226,7 @@ func (s *mergeState) runResultChecks() error {
 	} else {
 		s.a.printf("merge mode: %s", s.mode)
 	}
-	frozen, failed, err := s.a.gateForMessage(s.ctx, s.w, s.resultCfg, s.trunk, s.message, s.A)
+	frozen, failed, err := s.a.gateForMessage(s.ctx, s.w, s.resultCfg, s.trunk, s.message, s.A, true)
 	if err != nil {
 		return fmt.Errorf("merge gate failed; nothing published: %w", err)
 	}

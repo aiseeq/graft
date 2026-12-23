@@ -180,7 +180,8 @@ on, does not wait for a busy machine. Changes to `version`, `ticket`, `push`,
 it says so, its heavy tasks run with it, under the same memory ceiling. When a
 busy gate splits steps between this machine and its host, the local remainder
 can also skip the queue after five matching runs whose local steps stay under
-those limits. A heavy
+those limits. The work tree of `graft merge` is new, so its gate has no such
+history and is never light. A heavy
 task, and any other gate as a whole, starts when the machine is not busy,
 using measurements from `github.com/aiseeq/akit/v2/pressure`. The mean number
 of runnable tasks must be below `runnable` in `pressure.yaml` (the machine's
@@ -1385,8 +1386,9 @@ A clean direct `graft gate` may reuse a successful full-gate pass for the same t
 ### graft merge
 
 Run `graft merge <branch>` on the local trunk. When remotes are configured, it
-fetches the configured push remotes; without remotes, it uses the local trunk
-and source commits without fetching. It builds a candidate in a
+fetches the configured push remotes, once unless a fetch failed or the trunk
+moved meanwhile, and again right before publishing; without remotes, it uses
+the local trunk and source commits without fetching. It builds a candidate in a
 temporary worktree, runs the result config's gate and content checks, runs
 `merge.deps`, pushes to the trunk's primary remote and mirrors, then
 fast-forwards the local trunk to the accepted result (`local main moved to
