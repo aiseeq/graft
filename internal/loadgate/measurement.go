@@ -271,26 +271,32 @@ type liveAdmission struct {
 	Priority    bool      `json:"priority,omitempty"`
 	Rerun       bool      `json:"rerun,omitempty"`
 	PastLoad    string    `json:"past_load,omitempty"`
+	Continues   bool      `json:"continues,omitempty"`    // admitted past the queue
 	AdmissionID string    `json:"admission_id,omitempty"` // groups older multi-record admissions
 }
 
 func admittedPattern(path string) string { return filepath.Base(path) + ".*.admitted" }
 
-func (m *machine) publishAdmission(path string, at time.Time) (func() error, error) {
+// reserveAdmission writes the live marker of an admission at the time at.
+func (m *machine) reserveAdmission(path string, at time.Time) (marker string, release func() error, err error) {
 	stamp, err := m.bootNow()
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	a := liveAdmission{bootStamp: stamp, Admitted: at, Task: m.name, Priority: m.admissionPriority, Rerun: m.rerun, PastLoad: m.pastLoad}
+	a := liveAdmission{bootStamp: stamp, Admitted: at, Task: m.name, Priority: m.admissionPriority, Rerun: m.rerun, PastLoad: m.pastLoad, Continues: m.passed}
 	data, err := json.Marshal(a)
 	if err != nil {
-		return nil, fmt.Errorf("encoding the live admission: %w", err)
+		return "", nil, fmt.Errorf("encoding the live admission: %w", err)
 	}
-	marker, release, err := lock.ReserveNamed(filepath.Dir(path), admittedPattern(path), data)
+	return lock.ReserveNamed(filepath.Dir(path), admittedPattern(path), data)
+}
+
+func (m *machine) publishAdmission(path string, at time.Time) (func() error, error) {
+	marker, release, err := m.reserveAdmission(path, at)
 	if err != nil {
 		return nil, err
 	}
-	stamp, err = m.bootNow()
+	stamp, err := m.bootNow()
 	if err == nil {
 		err = writeLast(path, lastAdmission{bootStamp: stamp, Admitted: filepath.Base(marker)})
 	}

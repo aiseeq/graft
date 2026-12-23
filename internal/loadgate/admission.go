@@ -52,8 +52,11 @@ type admissionRecord struct {
 	Limit        *float64           `json:"limit,omitempty"`
 	SinceLastS   *float64           `json:"since_last_s,omitempty"`
 	ShortWindow  string             `json:"short_window,omitempty"`
-	GraftCPUS    *float64           `json:"graft_cpu_s,omitempty"`
-	GraftCPUSet  string             `json:"graft_cpu_set,omitempty"`
+	// Continues marks a step admitted past the queue, by load.continue.
+	Continues      bool     `json:"continues,omitempty"`
+	MemAvailableMB *float64 `json:"mem_available_mb,omitempty"`
+	GraftCPUS      *float64 `json:"graft_cpu_s,omitempty"`
+	GraftCPUSet    string   `json:"graft_cpu_set,omitempty"`
 }
 
 const repeatedWaitKeyInterval = time.Minute
@@ -65,6 +68,8 @@ type waitReasonIdentity struct {
 
 type admissionDecision struct {
 	LA1, Runnable, Limit, SinceLastS *float64
+	// MemAvailableMB is read for a pass only.
+	MemAvailableMB *float64
 	// ShortWindow is why a window that was not full was enough.
 	ShortWindow string
 }
@@ -98,7 +103,8 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 	rec := admissionRecord{Placement: m.placement, Time: now, PID: os.Getpid(), Run: os.Getenv(stats.EnvRun), Kind: m.kind,
 		WaitedS: max(0, now.Sub(m.admissionStart).Seconds()), Priority: priority, Rerun: m.rerun,
 		LA1: m.decision.LA1, Runnable: m.decision.Runnable, Limit: m.decision.Limit,
-		SinceLastS: m.decision.SinceLastS, ShortWindow: m.decision.ShortWindow}
+		SinceLastS: m.decision.SinceLastS, ShortWindow: m.decision.ShortWindow,
+		Continues: m.passed, MemAvailableMB: m.decision.MemAvailableMB}
 	if cpu, ok, err := admissionGraftCPU.Sample(); err != nil {
 		if admissionGraftCPUWarning.CompareAndSwap(false, true) {
 			fmt.Fprintf(os.Stderr, "graft: admission CPU sample unavailable: %v\n", err)

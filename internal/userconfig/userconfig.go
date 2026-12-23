@@ -5,11 +5,14 @@ package userconfig
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -243,10 +246,64 @@ type MachineLoad struct {
 	Settle   time.Duration `yaml:"settle"`
 	Interval time.Duration `yaml:"interval"`
 	Poll     time.Duration `yaml:"poll"`
+	Continue *ContinueLoad `yaml:"continue"`
 	// Strict YAML decoding still accepts these retired keys in config.yaml.
 	LegacyMeanCandidate  bool `yaml:"mean_candidate"`
 	LegacyNoFirstMeasure bool `yaml:"no_first_measure"`
 	LegacyLA1Impact      bool `yaml:"la1_impact"`
+}
+
+// ContinueLoad lets the next step of a check that another machine sends here
+// start without the queue, soon after the previous one ended. Load.Continue
+// is nil without the key: every step queues.
+type ContinueLoad struct {
+	// Passes is how many tasks admitted this way may run at once.
+	Passes int `yaml:"passes"`
+	// Load is the stop for the runnable count and for LA1, above the
+	// queue's own: a step that finds either at Load queues.
+	Load float64 `yaml:"load"`
+	// Free is the available memory a step needs to find.
+	Free ByteSize `yaml:"free"`
+	// Work bounds how long the steps since the last ordinary admission ran.
+	Work time.Duration `yaml:"work"`
+	// Gap is the longest pause between two steps.
+	Gap time.Duration `yaml:"gap"`
+}
+
+// DefaultContinue fills what load.continue leaves out.
+var DefaultContinue = ContinueLoad{Passes: 2, Load: 20, Free: 10e9, Work: 2 * time.Minute, Gap: 30 * time.Second}
+
+func (c *ContinueLoad) normalize(path string) error {
+	if c.Passes < 0 || c.Load < 0 || math.IsNaN(c.Load) || c.Work < 0 || c.Gap < 0 {
+		return fmt.Errorf("%s: load.continue: passes, load, work and gap must be positive", path)
+	}
+	d := DefaultContinue
+	c.Passes = cmp.Or(c.Passes, d.Passes)
+	c.Load = cmp.Or(c.Load, d.Load)
+	c.Free = cmp.Or(c.Free, d.Free)
+	c.Work = cmp.Or(c.Work, d.Work)
+	c.Gap = cmp.Or(c.Gap, d.Gap)
+	return nil
+}
+
+// ByteSize is a number of bytes written with its unit: 10GB, 512MiB.
+type ByteSize int64
+
+// UnmarshalYAML reads a whole number followed by MB, GB, MiB or GiB.
+func (b *ByteSize) UnmarshalYAML(node *yaml.Node) error {
+	for unit, size := range map[string]int64{"MB": 1e6, "GB": 1e9, "MiB": 1 << 20, "GiB": 1 << 30} {
+		digits, ok := strings.CutSuffix(node.Value, unit)
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(digits), 10, 64)
+		if err != nil || n <= 0 || n > math.MaxInt64/size {
+			break
+		}
+		*b = ByteSize(n * size)
+		return nil
+	}
+	return fmt.Errorf("line %d: %q is not a size such as 10GB or 512MiB", node.Line, node.Value)
 }
 
 // DefaultLoad is a shared machine's: heavy tasks start while fewer tasks are
@@ -280,6 +337,11 @@ func (l *MachineLoad) normalize(path string) error {
 	}
 	if l.Poll == 0 {
 		l.Poll = d.Poll
+	}
+	if l.Continue != nil {
+		if err := l.Continue.normalize(path); err != nil {
+			return err
+		}
 	}
 	switch {
 	case l.Threads < 0:
