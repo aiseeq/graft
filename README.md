@@ -2118,6 +2118,13 @@ dotenv_sets:                   # key lists several tasks and services share
   redirects are errors), a list (argv as is), `{sh: "..."}`, `{task: name}`,
   `{service: action [name]}` or `{install: paths}` (below). A string with
   `: ` in it is a map to YAML: quote the whole step.
+- An unmarked inline task inside a task placed on `remote_heavy` follows it
+  to that host unless the inline task has at least five runs here whose p90
+  own time and CPU are both below 80% of the task limit. A task proven light
+  by those local runs stays here without either heavy queue; runs on the host
+  do not count as local light history. If the host cannot run the inline task,
+  it stays here with the placement reason, and only a task heavy by its
+  history waits for this machine's heavy queue.
 - `{install: paths}` puts built files where programs live: the paths, globs
   among them, are relative to the task's `dir`, and a glob that matches
   nothing is an error. They go to `tools.bin_dir` of the user config, or
