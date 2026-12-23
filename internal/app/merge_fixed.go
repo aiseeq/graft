@@ -56,9 +56,12 @@ func fixedMergeRoot(repo *gitx.Repo) (string, error) {
 
 // makeMergeRoot creates the directory of the merge tree: the repository's
 // fixed one with merge.tree: fixed, a temporary one without it or when the
-// fixed one cannot be used.
-func (s *mergeState) makeMergeRoot(trees []worktree) (string, error) {
-	fixed, err := fixedMergeTree(s.cfg)
+// fixed one cannot be used, as notFixed says or it turns out here.
+func (s *mergeState) makeMergeRoot(trees []worktree, notFixed error) (string, error) {
+	fixed, err := false, notFixed
+	if notFixed == nil {
+		fixed, err = fixedMergeTree(s.cfg)
+	}
 	if fixed {
 		var root string
 		if root, err = takeFixedMergeRoot(s.repo, trees); err == nil {
@@ -167,31 +170,50 @@ func mergeRootInUse(repo *gitx.Repo, root string, trees []worktree) error {
 }
 
 // processesUsing are the processes that work in dir, hold a file there open or
-// have a path there as an argument, as git worktree add has.
+// have a path there as an argument, as git worktree add has, or in their
+// environment, as a program started there with another working directory has.
 func processesUsing(dir string) ([]string, error) {
 	paths, err := processPaths()
 	if err != nil {
 		return nil, err
 	}
 	procs := busyIn(paths, dir)
-	cmdlines, err := filepath.Glob("/proc/[0-9]*/cmdline")
+	dirs, err := filepath.Glob("/proc/[0-9]*")
 	if err != nil {
 		return nil, fmt.Errorf("list the processes: %w", err)
 	}
-	for _, file := range cmdlines {
-		data, err := os.ReadFile(file)
-		if gone(err) {
+	for _, process := range dirs {
+		id := ", pid " + filepath.Base(process)
+		if slices.ContainsFunc(procs, func(p string) bool { return strings.HasSuffix(strings.TrimSuffix(p, openFileMark), id) }) {
 			continue
 		}
+		args, err := processStrings(process, "cmdline")
 		if err != nil {
-			return nil, fmt.Errorf("a process's arguments: %w", err)
+			return nil, err
 		}
-		args := strings.Split(string(data), "\x00")
-		if slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, dir+"/") }) {
-			procs = append(procs, filepath.Base(args[0])+", pid "+filepath.Base(filepath.Dir(file)))
+		env, err := processStrings(process, "environ")
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, dir+"/") }) ||
+			slices.ContainsFunc(env, func(v string) bool {
+				// OLDPWD is where a shell was, not what it uses.
+				return strings.Contains(v, dir+"/") && !strings.HasPrefix(v, "OLDPWD=")
+			}) {
+			procs = append(procs, filepath.Base(args[0])+id)
 		}
 	}
 	return procs, nil
+}
+
+// processStrings are the NUL-separated strings of a file of the process at
+// dir, one empty when it is gone or another user's.
+func processStrings(dir, name string) ([]string, error) {
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil && !gone(err) {
+		return nil, fmt.Errorf("a process's %s: %w", name, err)
+	}
+	return strings.Split(string(data), "\x00"), nil
 }
 
 // removeMergeRoot removes the fixed directory at root and what git has
@@ -268,6 +290,35 @@ func (c *cleaner) cleanFixedMergeTree(trees []worktree) ([]worktree, error) {
 	return rest, nil
 }
 
+// errFiltered is a file whose content its git hash does not tell.
+var errFiltered = errors.New("a git filter may write other content for the same commit")
+
+// stampFiles stamps the files of the merge tree at the result. With a git
+// filter among them it makes the tree anew in a temporary directory.
+func (s *mergeState) stampFiles() error {
+	err := stampTree(s.w, false)
+	if !errors.Is(err, errFiltered) {
+		return err
+	}
+	s.cleanup()
+	s.fixed = false
+	return s.prepareWorktree(s.R, err)
+}
+
+// checkFilters returns errFiltered when git attributes give a tracked file of
+// tree a filter, or git does not say.
+func checkFilters(tree *gitx.Repo) error {
+	out, err := tree.Git("ls-files", "-z", "--", ":(exclude,attr:!filter)", ":(exclude,attr:-filter)")
+	if err != nil {
+		return fmt.Errorf("%w: asking git for them: %w", errFiltered, err)
+	}
+	if out != "" {
+		first, _, _ := strings.Cut(out, "\x00")
+		return fmt.Errorf("%w: %q has one", errFiltered, first)
+	}
+	return nil
+}
+
 // stampTree gives what git tracks in the merge tree a modification time made
 // from its git hash: go test takes a result from its cache only when the files
 // the test read have the same path, size and time. Files and symlinks are
@@ -295,6 +346,18 @@ func stampTree(tree *gitx.Repo, dirs bool) error {
 		}
 		if (kind != "blob") == dirs {
 			entries = append(entries, entry{path, hash})
+		}
+	}
+	if !dirs {
+		// Asked only where attributes are: it costs a pass over the index.
+		_, err := os.Stat(filepath.Join(tree.CommonDir, "info", "attributes"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: %w", errFiltered, err)
+		}
+		if err == nil || attributes.Len() > 0 {
+			if err := checkFilters(tree); err != nil {
+				return err
+			}
 		}
 	}
 	if dirs {

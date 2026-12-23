@@ -331,7 +331,7 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 		return nil
 	}
 	defer st.cleanup()
-	if err := st.prepareWorktree(); err != nil {
+	if err := st.prepareWorktree(st.A, nil); err != nil {
 		return err
 	}
 	if err := st.buildCandidate(); err != nil {
@@ -662,7 +662,9 @@ func (s *mergeState) installMerged() error {
 	return nil
 }
 
-func (s *mergeState) prepareWorktree() error {
+// prepareWorktree makes the merge tree at commit. With notFixed, why the
+// repository's fixed directory will not do, the tree is a temporary one.
+func (s *mergeState) prepareWorktree(commit string, notFixed error) error {
 	var err error
 	trees, err := listWorktrees(s.repo)
 	if err != nil {
@@ -675,7 +677,7 @@ func (s *mergeState) prepareWorktree() error {
 	if err != nil {
 		return fmt.Errorf("resolving main worktree path: %w", err)
 	}
-	s.tmp, err = s.makeMergeRoot(trees)
+	s.tmp, err = s.makeMergeRoot(trees, notFixed)
 	if err != nil {
 		return fmt.Errorf("creating merge temporary directory: %w", err)
 	}
@@ -707,7 +709,7 @@ func (s *mergeState) prepareWorktree() error {
 	if err := os.MkdirAll(filepath.Dir(s.wt), 0o755); err != nil {
 		return discardTemp(fmt.Errorf("creating merge worktree parent: %w", err))
 	}
-	if _, err = s.repo.Git("worktree", "add", "--detach", "--quiet", s.wt, s.A); err != nil {
+	if _, err = s.repo.Git("worktree", "add", "--detach", "--quiet", s.wt, commit); err != nil {
 		if rmErr := os.RemoveAll(s.tmp); rmErr != nil {
 			s.a.warn("removing merge temporary directory %s: %v", s.tmp, rmErr)
 		}
@@ -1167,6 +1169,11 @@ func (s *mergeState) checkCandidate() error {
 		return err
 	}
 	s.R = strings.TrimSpace(R)
+	if s.fixed {
+		if err := s.stampFiles(); err != nil {
+			return err
+		}
+	}
 	cfgResult, err := config.Load(s.w.Root)
 	if err != nil {
 		return fmt.Errorf("loading result config from %s: %w", gitx.Short(s.R), err)
@@ -1178,11 +1185,6 @@ func (s *mergeState) checkCandidate() error {
 		return err
 	}
 	s.cleanupCfg = cfgResult
-	if s.fixed {
-		if err := stampTree(s.w, false); err != nil {
-			return err
-		}
-	}
 	linkSetups, err := s.a.linkWorktree(s.repo.Root, s.wt)
 	if err != nil {
 		return err

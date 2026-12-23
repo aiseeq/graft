@@ -503,6 +503,11 @@ func TestMergeFixedTreeTaken(t *testing.T) {
 			run(f, f.root, "tail", "-f", "--retry", filepath.Join(tree, "later"))
 			return filepath.Join(tree, "left")
 		}, "a process works in"},
+		{"a process has the path in its environment", func(f *fixedMergeFixture) string {
+			tree := f.killedMerge(deadPID)
+			run(f, f.root, "env", "GOTMPDIR="+filepath.Join(tree, "tmp"), "sleep", "300")
+			return filepath.Join(tree, "left")
+		}, "a process works in"},
 		{"a process of a removed tree", func(f *fixedMergeFixture) string {
 			tree := f.killedMerge(deadPID)
 			run(f, tree, "sleep", "300")
@@ -571,11 +576,118 @@ func TestMergeFixedTreeTaken(t *testing.T) {
 					warned = append(warned, l)
 				}
 			}
-			if len(warned) != 1 || !strings.Contains(warned[0], tc.why) || !strings.Contains(warned[0], "using a temporary tree") {
+			if len(warned) != 1 || !strings.Contains(warned[0], tc.why) || strings.Count(warned[0], ", pid ") > 1 || !strings.Contains(warned[0], "using a temporary tree") {
 				t.Errorf("want one warning with %q:\n%s", tc.why, strings.Join(warned, "\n"))
 			}
 		})
 	}
+}
+
+// TestMergeFixedTreeOldDirectory: a shell that once was in the tree does not
+// use it.
+func TestMergeFixedTreeOldDirectory(t *testing.T) {
+	f := newFixedMergeFixture(t, fixedTreeConfig, nil)
+	branch := f.branch(nil)
+	tree := f.killedMerge(deadPID)
+	cmd := exec.Command("sleep", "300")
+	cmd.Env = append(os.Environ(), "OLDPWD="+tree+"/")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = akitproc.StopChild(cmd.Process.Pid, 0, func() error { return cmd.Process.Kill() })
+		_ = cmd.Wait()
+	})
+	if out, err := f.merge(branch); err != nil || f.lastTree() != tree {
+		t.Errorf("err %v, tree %s, want %s\n%s", err, f.lastTree(), tree, out)
+	}
+}
+
+// TestMergeFixedTreeFilter: a git filter may write other content for the same
+// blob, so go test must not take the result of the former content.
+func TestMergeFixedTreeFilter(t *testing.T) {
+	// The gate copies the time of the tree's directory to at.
+	at := filepath.Join(t.TempDir(), "at")
+	filtered := func(t *testing.T, files map[string]string) *fixedMergeFixture {
+		t.Helper()
+		files["go.mod"] = "module example.invalid/projecta\n\ngo 1.22\n"
+		files["in.txt"] = "raw\n"
+		files["in_test.go"] = `package projecta
+
+import (
+	"os"
+	"testing"
+)
+
+func TestRead(t *testing.T) {
+	data, err := os.ReadFile("in.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) == "bad\n" {
+		t.Fatalf("%q", data)
+	}
+}
+`
+		return newFixedMergeFixture(t, fixedTreeConfig+"gate: [[go, test, ./...], {sh: 'touch -r . "+at+"'}]\n", files)
+	}
+	smudge := func(f *fixedMergeFixture, content string) {
+		f.t.Helper()
+		f.git(f.work, "config", "filter.make.clean", "echo raw")
+		f.git(f.work, "config", "filter.make.smudge", "echo "+content)
+	}
+	why := `using a temporary tree: a git filter may write other content for the same commit: "in.txt" has one`
+	for name, assign := range map[string]func(f *fixedMergeFixture) func(){
+		"tracked": func(f *fixedMergeFixture) func() {
+			return func() { f.put(filepath.Join(f.work, ".gitattributes"), "[attr]made filter=make\n*.txt made\n") }
+		},
+		"local": func(f *fixedMergeFixture) func() {
+			f.put(filepath.Join(f.work, ".git/info/attributes"), "*.txt filter=make\n")
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := filtered(t, map[string]string{})
+			smudge(f, "one")
+			// The branch brings the filter, so only the result shows it.
+			out, tree := f.merged(assign(f))
+			if pathWithin(f.fixedRoot(), tree) || !pathWithin(os.TempDir(), tree) || strings.Count(out, why) != 1 || strings.Count(out, "warning") != 1 {
+				t.Errorf("tree %s, want one line %q\n%s", tree, why, out)
+			}
+			if exists(tree) || exists(f.fixedRoot()) || strings.Count(f.git(f.work, "worktree", "list"), "\n") != 0 {
+				t.Error("a merge tree is left behind")
+			}
+			if info, err := os.Stat(at); err != nil || time.Since(info.ModTime()) > time.Hour {
+				t.Errorf("the temporary tree has a time of the fixed one: %v, %v", info, err)
+			}
+			smudge(f, "bad")
+			if out, err := f.merge(f.branch(nil)); err == nil {
+				t.Errorf("a merge passed on the result of the former content\n%s", out)
+			}
+		})
+	}
+	t.Run("other attributes", func(t *testing.T) {
+		f := filtered(t, map[string]string{".gitattributes": "*.txt text -filter\n"})
+		if out, tree := f.merged(nil); !pathWithin(f.fixedRoot(), tree) || strings.Contains(out, "warning") {
+			t.Errorf("tree %s\n%s", tree, out)
+		}
+	})
+	t.Run("git does not say", func(t *testing.T) {
+		f := filtered(t, map[string]string{".gitattributes": "*.txt text\n"})
+		git, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin := t.TempDir()
+		f.put(filepath.Join(bin, "git"), "#!/bin/sh\ncase \"$*\" in *attr:*) echo no such magic >&2; exit 128;; esac\nexec "+git+" \"$@\"\n")
+		if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if out, tree := f.merged(nil); pathWithin(f.fixedRoot(), tree) || !strings.Contains(out, "using a temporary tree: ") || !strings.Contains(out, "no such magic") {
+			t.Errorf("tree %s\n%s", tree, out)
+		}
+	})
 }
 
 func TestMergeFixedTreeUnderSymlinkedCache(t *testing.T) {

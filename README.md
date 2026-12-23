@@ -1474,24 +1474,39 @@ each merge and removed after it, but always at
 `<user cache dir>/graft/merge-trees/<hash of the repository>/`, and tracked
 files, symlinks and directories get a modification time derived from their git
 hash, between 2000 and 2018. A file from `worktree.copy` or `worktree.setup`
-keeps its own time, so a test that reads one runs again. `temporary`, the
-default, makes the tree in the system's temporary directory; a project sets it
-to override `fixed` in the user config.
+has the time it was written there, so a test that reads one runs again.
+`temporary`, the default, makes the tree in the system's temporary directory; a
+project sets it to override `fixed` in the user config.
+
+A graft older than 2.174.0 refuses `merge.tree` as an unknown key, in either
+config, and stops, before it looks at `graft: ">=2.174.0"`: update graft on
+every machine first.
 
 Do not set `fixed`, and set `temporary` if your user config has `fixed`, when
 
 - tests read files outside their Go module: another directory of the
   repository, a `go.work` neighbour, a system file;
 - tests start processes that read files: a script, a helper binary, `git`;
-- tests depend on something else Go does not see: a database, a server.
+- tests depend on something else Go does not see: a database, a server;
+- the gate or `merge.deps` builds with a tool that compares the time of a
+  source with that of its output, such as `make` or `tsc --incremental`, and
+  the output comes from outside the tree or from `worktree.copy`, which gives
+  its copies the time of copying: every tracked source is older than such an
+  output, so a changed one is not rebuilt. An output tracked in the repository
+  is older or newer than its source at random.
 
-Go does not notice a change there, and the merge would pass on the old
-result. Such tests need `-count=1`. Tools that compare the times of tracked
-files, such as `make` with a generated file in the repository, see them in no
-particular order.
+Go does not notice a change in what the tests above depend on, and the merge
+would pass on the old result; such tests need `-count=1`.
+
+A git `filter` attribute may give a file other content for the same hash, so a
+merge whose result has a tracked file with one, in `.gitattributes` or
+`$GIT_DIR/info/attributes`, uses a temporary tree and says so. One set only in
+your own or the system's attributes file (`core.attributesFile`) is not looked
+for.
 
 When a killed merge left the directory behind, the next one removes it. If a
-process still works there, or the directory is not one graft made for this
+process still works there or has a path there in its arguments or environment,
+or the directory is not one graft made for this
 repository, or the cache lies inside a worktree of it, the merge says so in one
 line and uses a temporary tree. Merges of one repository wait for each other,
 so two never share the directory. `graft worktree clean --apply` removes a
