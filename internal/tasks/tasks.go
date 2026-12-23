@@ -133,6 +133,9 @@ type Runner struct {
 	Rush        *loadgate.RushRun
 	gateHistory *gateHistory
 	gateKey     string
+	// NewTree: Root is a work tree made for this run, so the journal has no
+	// gate of it to judge a light gate by and is not read for one.
+	NewTree bool
 	// GateBase is the commit or tree changed-line checks use during a gate.
 	GateBase             string
 	gateFindings         string
@@ -2311,6 +2314,9 @@ func (r *Runner) appendLocalTaskStepNames(names *[]string, seen map[string]bool,
 }
 
 func (r *Runner) lightSplitRemainder(localSteps []string) bool {
+	if r.NewTree {
+		return false
+	}
 	note := func(err error) bool {
 		fmt.Fprintf(r.Stderr, "graft: gate: not checked for a light remainder, it waits for this machine: %v\n", err)
 		return false
@@ -6810,7 +6816,7 @@ var (
 // (stats.LightGate), since the gate-relevant config last changed. If it cannot
 // read the journal, it leaves the gate in the queue.
 func (r *Runner) lightGate(ctx context.Context, key string, rushWaiting bool) bool {
-	if r.heavy > 0 || os.Getenv(AdmittedEnv) != "" {
+	if r.NewTree || r.heavy > 0 || os.Getenv(AdmittedEnv) != "" {
 		return false
 	}
 	note := func(err error) bool {

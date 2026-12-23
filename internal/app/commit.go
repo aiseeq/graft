@@ -685,7 +685,7 @@ func (a *App) prepareReleaseGate(ctx context.Context, repo *gitx.Repo, cfg *conf
 	if err := checksBeforeGate(ctx, repo, cfg, plan.message, plan.head.sha, plan.head, commitAgain, a.Stderr); err != nil {
 		return undo(err)
 	}
-	frozen, advisoryFailed, err := a.gateForMessage(ctx, repo, cfg, plan.branch, plan.message, "")
+	frozen, advisoryFailed, err := a.gateForMessage(ctx, repo, cfg, plan.branch, plan.message, "", false)
 	if err != nil {
 		return undo(err)
 	}
