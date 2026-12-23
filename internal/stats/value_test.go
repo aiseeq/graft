@@ -1,6 +1,9 @@
 package stats
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestValueWallStats(t *testing.T) {
 	recs := []Record{
