@@ -1175,9 +1175,15 @@ within the bounds of a light check, not waiting for the machine`. Heavier
 checks, installs, services and steps of tasks without `remote: true` run here
 admitted: the first of a run of such steps in a row waits for this machine,
 the rest of the run, in the same task or the next, share its admission, so a
-busy machine does not queue each cheap step again. The gate gives that
-admission back before its next host step: a step on the host neither waits
-for this machine nor holds it, and waits only in the host's queue, and the
+busy machine does not queue each cheap step again. A task light by its
+history (the rule of a marked task that runs alone) takes no admission and
+does not wait, unless it has deps or runs other tasks or graft itself; after
+an admitted step it runs under that step's admission. Only runs wholly on
+this machine make it light, and only runs with arguments a run with
+arguments; a run on the host over the limit still counts against it. Runs
+recorded by a graft that did not note this do not count, so a task needs five
+new runs here first. The gate gives that admission back before its next host step: a
+step on the host neither waits for this machine nor holds it, and waits only in the host's queue, and the
 next local step waits here again; each such wait is counted in the gate's
 `wait_s` and journaled in admissions. The gate's start line says so, `the
 rest waits for this machine, not held over host steps`. A gate without such
