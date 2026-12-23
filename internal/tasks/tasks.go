@@ -7647,7 +7647,10 @@ func (r *Runner) copyInstallToHosts(ctx context.Context, hosts []string, candida
 		if err != nil {
 			errs = append(errs, fmt.Errorf("install to %s: %w", host, err))
 		}
-		if len(missed) > 0 {
+		switch {
+		case len(missed) > 0 && ctx.Err() != nil:
+			errs = append(errs, fmt.Errorf("install to %s: %w; not there: %s", host, ctx.Err(), strings.Join(missed, ", ")))
+		case len(missed) > 0:
 			fmt.Fprintf(r.Stderr, "graft: warning: install to %s: rsync: %s; not there: %s\n", host, reason, strings.Join(missed, ", "))
 		}
 	}

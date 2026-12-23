@@ -89,9 +89,10 @@ func firstSignal(pid int) unix.Signal {
 	return unix.SIGINT
 }
 
-// reportUnread tells err of reading a process that is not gone.
+// reportUnread tells err of reading a process, but of one that is gone or
+// that this user may not read.
 func reportUnread(err error) {
-	if err != nil && !Gone(err) {
+	if err != nil && !Gone(err) && !errors.Is(err, os.ErrPermission) {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
 	}
 }
@@ -289,38 +290,103 @@ func signalSelected(round []unsentSignal) []unsentSignal {
 // goBuildDir is go's build directory in the path of a file a build has there.
 var goBuildDir = regexp.MustCompile(`^(/.*/go-build[0-9]+)/b[0-9]+/`)
 
-// goTool is the program of a tool go builds with, in its GOROOT.
-var goTool = regexp.MustCompile(`/pkg/tool/[^/]+/(asm|cgo|compile|cover|fix|link|pack|preprofile|vet)$`)
+// goTool is the program of a tool go builds with, under its GOROOT.
+var goTool = regexp.MustCompile(`^(/.*)/pkg/tool/[^/]+/(asm|cgo|compile|fix|link|vet)$`)
 
-// noteBuildDirs keeps the build directories pids work in: the one a test
-// binary or go run's program lies in, and the one whose files a tool of go's
-// is given. Any other process may name the directory of somebody else's
-// build. go removes its own only when it ends by itself: it handles no signal
+// noteBuildDirs keeps the build directories of the go commands among pids.
+// go removes its own only when it ends by itself, and it handles no signal
 // while it builds. A GOTMPDIR of the step's own would find them all, but it
 // changes the environment tests are cached by.
 func (r *reaper) noteBuildDirs(pids []int) {
 	for _, pid := range pids {
-		exe, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+		dir, since, err := goBuildOf(pid)
 		reportUnread(err)
-		files := []string{exe}
-		if goTool.MatchString(exe) {
-			files, err = Cmdline(pid)
-			reportUnread(err)
+		if dir == "" {
+			continue
 		}
-		for _, file := range files {
-			if m := goBuildDir.FindStringSubmatch(file); m != nil {
-				if r.buildDirs == nil {
-					r.buildDirs = map[string]bool{}
-				}
-				r.buildDirs[m[1]] = true
-			}
+		if r.buildDirs == nil {
+			r.buildDirs = map[string]time.Time{}
 		}
+		r.buildDirs[dir] = since
 	}
 }
 
-// removeBuildDirs removes the noted directories made since the reaper
-// started, once no process of the step can use them. One reached through a
-// symbolic link stays.
+// goBuildOf is the build directory of the go command that runs pid, one of
+// its tools, and the time go started: go made its directory later, while one
+// go was told of, by an argument or a variable, was there before. "" for any
+// other process, whatever it names.
+func goBuildOf(pid int) (dir string, since time.Time, err error) {
+	exe, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+	tool := goTool.FindStringSubmatch(exe)
+	if err != nil || tool == nil {
+		return "", since, err
+	}
+	stat, err := ReadProcessStat(pid)
+	if err != nil {
+		return "", since, err
+	}
+	parent, err := os.Readlink("/proc/" + strconv.Itoa(stat.Parent) + "/exe")
+	if err != nil || parent != tool[1]+"/bin/go" {
+		return "", since, err
+	}
+	goArgv, err := Cmdline(stat.Parent)
+	if err != nil {
+		return "", since, err
+	}
+	argv, err := Cmdline(pid)
+	if err != nil {
+		return "", since, err
+	}
+	if stat, err = ReadProcessStat(stat.Parent); err != nil {
+		return "", since, err
+	}
+	var up unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &up); err != nil {
+		return "", since, fmt.Errorf("reading the boot clock: %w", err)
+	}
+	// In whole ticks of 10 ms, rounded down: go makes its directory within
+	// the next one.
+	started := time.Duration(stat.StartTime) * 10 * time.Millisecond
+	return goOutputDir(goArgv, argv), time.Now().Add(started - time.Duration(up.Nano())), nil
+}
+
+// goOutputDir is the build directory where argv, a tool run by the go command
+// goArgv, has its output or its vet.cfg; "" when go runs no build of its own
+// or argv names another build directory too.
+func goOutputDir(goArgv, argv []string) string {
+	command := goArgv[1:]
+	if len(command) > 1 && command[0] == "-C" {
+		command = command[2:]
+	} else if len(command) > 0 && strings.HasPrefix(command[0], "-C=") {
+		command = command[1:]
+	}
+	if len(command) == 0 || !slices.Contains([]string{"build", "fix", "install", "list", "run", "test", "vet"}, command[0]) {
+		return ""
+	}
+	dir, output := "", false
+	for i, arg := range argv[1:] {
+		if goTool.MatchString(arg) {
+			return "" // the user's -toolexec, before go's own tool
+		}
+		m := goBuildDir.FindStringSubmatch(arg)
+		if m == nil {
+			continue
+		}
+		if dir != "" && m[1] != dir {
+			return ""
+		}
+		dir = m[1]
+		output = output || argv[i] == "-o" || argv[i] == "-objdir" || i == len(argv)-2 && filepath.Base(arg) == "vet.cfg"
+	}
+	if !output {
+		return ""
+	}
+	return dir
+}
+
+// removeBuildDirs removes the noted directories made since their go started,
+// once no process of the step can use them. One reached through a symbolic
+// link stays.
 func (r *reaper) removeBuildDirs() error {
 	if len(r.buildDirs) == 0 {
 		return nil
@@ -347,7 +413,7 @@ func (r *reaper) removeBuildDirs() error {
 		}
 	}
 	var errs []error
-	for dir := range r.buildDirs {
+	for dir, since := range r.buildDirs {
 		resolved, err := filepath.EvalSymlinks(dir)
 		var st unix.Statx_t
 		if err == nil {
@@ -361,7 +427,7 @@ func (r *reaper) removeBuildDirs() error {
 			continue
 		}
 		if resolved != dir || st.Mode&unix.S_IFMT != unix.S_IFDIR ||
-			st.Mask&unix.STATX_BTIME == 0 || time.Unix(st.Btime.Sec, int64(st.Btime.Nsec)).Before(r.started) {
+			st.Mask&unix.STATX_BTIME == 0 || time.Unix(st.Btime.Sec, int64(st.Btime.Nsec)).Before(since) {
 			continue
 		}
 		errs = append(errs, os.RemoveAll(dir))

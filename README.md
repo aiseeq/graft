@@ -488,8 +488,10 @@ Every stop ends a step in the same order: SIGINT (SIGTERM to shells and to
 processes that handle only that), 45 s for the cleanup, SIGTERM, 10 s, SIGKILL
 to the rest, all in the step's session. A second Ctrl-C ends the current wait.
 `go` removes its build directory on no signal while it builds, so graft then
-removes those the step's compilers and test binaries worked in. The step's
-record says `cancelled`.
+removes the one a compiler, linker or vet that `go` itself runs has its output
+in. It stays when the stop finds none of these running: between two of them,
+while cgo runs the C compiler, or when a test had to be ended by SIGTERM. The
+step's record says `cancelled`.
 
 On Linux every local command of a task's step and of `graft exec` runs under
 a reaper, graft's own binary between graft and the command
@@ -1369,7 +1371,7 @@ when the task ends and is not carried to another deploy.
 | `graft stats --admissions [--pc-admissions <file>] [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) on this machine across all projects |
 | `graft stats [--failures|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failure reasons (see [Resource stats](#resource-stats)) |
 | `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine unless `remote_heavy` has a `test_db` command, which brings the database server up on the host; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock from admission for this long or until the command ends, whichever comes first, and only another `exec --settle` waits for it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
-| `graft cancel [<pid>...]` | the waiting and running commands your agent session (outside one, your terminal or parent process) started with graft; with pids, stop them as Ctrl-C would. Somebody else's is refused and its owner named; so is a deploy, what runs inside one and what a deploy runs inside. A release past its gate finishes its tag and push all the same |
+| `graft cancel [<pid>...]` | the waiting and running commands your agent session (outside one, your terminal or parent process) started with graft; with pids, stop them as Ctrl-C would. Somebody else's is refused and its owner named; so is a deploy, what runs inside one and what a deploy runs inside. A release past its gate finishes its tag and push all the same, so the answer is `ended`, not whether the work was done |
 | `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see Install) |
 | `graft status` | services, the test database, held locks |
 | `graft locks` | who holds graft's locks; the load queue head's profile, runnable mean, LA1, seconds since the last admission, elapsed wait and reason when available. Older tickets without metadata report an unknown profile, and a head with no current wait says `starting or settling` |
@@ -2254,7 +2256,8 @@ dotenv_sets:                   # key lists several tasks and services share
   install's check and its last copy. A deploy started by an older graft marks
   no confirmation and is waited for. An unreachable host gets a warning
   naming the host and files it missed, and the task continues. A host that
-  fails is not tried for the rest of the files. Successful host copies are
+  fails is not tried for the rest of the files. An install stopped before its
+  last copy fails, naming what each host lacks. Successful host copies are
   recorded by host and absolute path in
   `<user cache dir>/graft/hosts.json` for the glint check placement rule. A task with an install step is
   never cached. The usual install

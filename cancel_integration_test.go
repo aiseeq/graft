@@ -96,7 +96,7 @@ func TestCancelOwnOrphanedRun(t *testing.T) {
 			}
 
 			as(own)
-			if out := f.mustGraft("cancel", strconv.Itoa(pid)); !strings.Contains(out, "cancelled "+strconv.Itoa(pid)) {
+			if out := f.mustGraft("cancel", strconv.Itoa(pid)); !strings.Contains(out, "ended "+strconv.Itoa(pid)) {
 				t.Errorf("own cancel:\n%s", out)
 			}
 			if stat, err := proc.ReadProcessStat(pid); err == nil && stat.State != "Z" {
@@ -112,8 +112,34 @@ func TestCancelOwnOrphanedRun(t *testing.T) {
 	}
 }
 
-// A run inside a live deploy, one whose starter is gone too, and a run the
-// deploy itself is inside are listed with the reason and not stopped: the
+// A run that does its work to the end after the signal is not called
+// cancelled.
+func TestCancelOfARunThatFinishes(t *testing.T) {
+	f, dir := newRepo(t, map[string]string{"f": ""}), t.TempDir()
+	f.env = append(f.env, "XDG_CACHE_HOME="+t.TempDir(), "STATE="+dir, "CLAUDE_CODE_SESSION_ID=own-"+filepath.Base(dir))
+	run := exec.Command(graftBin, "exec", "--", "sh", "-c", `trap 'echo > "$STATE/done"; exit 0' INT TERM
+echo > "$STATE/started"
+while :; do sleep 0.05; done`)
+	run.Dir, run.Env = f.work, append(append([]string{}, testEnv...), f.env...)
+	if err := run.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stopTestChild(run) })
+	eventually(t, "the step's start", 20*time.Second, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "started"))
+		return err == nil
+	})
+	out := f.mustGraft("cancel", strconv.Itoa(run.Process.Pid))
+	if _, err := os.Stat(filepath.Join(dir, "done")); err != nil {
+		t.Fatalf("the step did not finish: %v", err)
+	}
+	if !strings.Contains(out, "ended "+strconv.Itoa(run.Process.Pid)) || strings.Contains(out, "cancelled") {
+		t.Errorf("cancel of a run that finished:\n%s", out)
+	}
+}
+
+// A run inside a live deploy, one whose starter is gone and one that dropped
+// the deploy's mark too, and a run the deploy itself is inside are listed with the reason and not stopped: the
 // deploy would break off halfway. Once the deploy ended, what it left is an
 // ordinary run.
 func TestCancelLeavesDeployAlone(t *testing.T) {
@@ -136,8 +162,12 @@ deploy:
 `,
 		"deploy.sh": `setsid -f sh -c '"$1" exec -- sleep 60 >/dev/null 2>&1 & echo $! > "$2/orphan"; exit' sh "$GRAFT_UNDER_TEST" "$STATE"
 "$GRAFT_UNDER_TEST" exec -- sh -c 'echo > "$STATE/started"; while [ ! -e "$STATE/go" ]; do sleep 0.05; done' &
-echo $! > "$STATE/child"
-wait $! && echo > "$STATE/deployed"
+child=$!
+env -u GRAFT_DEPLOY_ACTIVE "$GRAFT_UNDER_TEST" exec -- sh -c 'echo > "$STATE/unmarked-started"; while [ ! -e "$STATE/go" ]; do sleep 0.05; done' &
+unmarked=$!
+echo $child > "$STATE/child"
+echo $unmarked > "$STATE/unmarked"
+wait $child && wait $unmarked && echo > "$STATE/deployed"
 `,
 	}, "origin")
 	f.mustPlainCommit("feat: base")
@@ -162,11 +192,12 @@ wait $! && echo > "$STATE/deployed"
 		}
 	})
 	eventually(t, "the deploy's script", 30*time.Second, func() bool {
-		_, err := os.Stat(filepath.Join(dir, "started"))
-		return err == nil
+		started, _ := filepath.Glob(filepath.Join(dir, "*started"))
+		return len(started) == 2
 	})
 	orphan, child := waitForProcessID(t, filepath.Join(dir, "orphan")), waitForProcessID(t, filepath.Join(dir, "child"))
 	t.Cleanup(func() { _ = akitproc.SignalDescendant(orphan, syscall.SIGKILL) })
+	unmarked := waitForProcessID(t, filepath.Join(dir, "unmarked"))
 
 	list := f.mustGraft("cancel")
 	deploys := regexp.MustCompile(`(?m)^graft: (\d+) running .*: graft deploy box; not to be cancelled: it is a deploy$`).FindStringSubmatch(list)
@@ -178,6 +209,7 @@ wait $! && echo > "$STATE/deployed"
 		deploys[1]:                      "it is a deploy",
 		strconv.Itoa(child):             inside,
 		strconv.Itoa(orphan):            inside,
+		strconv.Itoa(unmarked):          "it runs inside the deploy " + deploys[1],
 		strconv.Itoa(outer.Process.Pid): "the deploy " + deploys[1] + " runs inside it",
 	} {
 		if !regexp.MustCompile(`(?m)^graft: ` + pid + ` running .*; not to be cancelled: ` + regexp.QuoteMeta(why) + `$`).MatchString(list) {
@@ -198,7 +230,7 @@ wait $! && echo > "$STATE/deployed"
 		t.Errorf("the deploy broke off: %v\n%s", err, out)
 	}
 
-	if out := f.mustGraft("cancel", strconv.Itoa(orphan)); !strings.Contains(out, "cancelled "+strconv.Itoa(orphan)) {
+	if out := f.mustGraft("cancel", strconv.Itoa(orphan)); !strings.Contains(out, "ended "+strconv.Itoa(orphan)) {
 		t.Errorf("cancel of what the ended deploy left:\n%s", out)
 	}
 }

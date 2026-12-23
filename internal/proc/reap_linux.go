@@ -273,7 +273,7 @@ func RunReaper(path string, argv []string) int {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
 		return ExitReaper
 	}
-	r := &reaper{stepGrace: grace, started: time.Now()}
+	r := &reaper{stepGrace: grace}
 	pid, pending, err := startReaperCommand(path, argv, startFile, reaperTestGates{gate, deliveryGate}, sigs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "graft: reaper: %v\n", err)
@@ -580,7 +580,6 @@ type reaper struct {
 	// stepGrace is how long a step has after its first signal; 0 for the
 	// command of graft reap, which gets SIGTERM alone.
 	stepGrace time.Duration
-	started   time.Time
 	// stop: a signal asked the reaper to stop; ended: the step had its
 	// ordered stop.
 	stop, ended bool
@@ -596,8 +595,9 @@ type reaper struct {
 	unsent []unsentSignal
 	// nested are the reapers the last round left to the graft they run under.
 	nested []int
-	// buildDirs are the go build directories the stopped processes named.
-	buildDirs map[string]bool
+	// buildDirs are the build directories of the stopped go commands, with
+	// when each go started.
+	buildDirs map[string]time.Time
 }
 
 type unsentSignal struct {

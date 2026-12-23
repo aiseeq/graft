@@ -150,8 +150,8 @@ func graftRuns() ([]graftRun, error) {
 
 // deployment says why cancelling the run would break a deploy off halfway,
 // "" when it would not: it is one, one of runs below it is, or it runs inside
-// one of live. A run inside keeps the deploy's mark in its environment, also
-// when the process that started it is gone.
+// one: below it, or with the mark of one of live in its environment, which
+// stays when the process that started it is gone.
 func (run graftRun) deployment(runs []graftRun, live []deploystate.Deployment) (string, error) {
 	if commandName(run.args) == "deploy" {
 		return "it is a deploy", nil
@@ -165,6 +165,9 @@ func (run graftRun) deployment(runs []graftRun, live []deploystate.Deployment) (
 	for _, other := range runs {
 		if commandName(other.args) != "deploy" {
 			continue
+		}
+		if inside, err := startedBy(run.stat.Parent, map[int]bool{other.pid: true}); err != nil || inside {
+			return fmt.Sprintf("it runs inside the deploy %d", other.pid), err
 		}
 		if below, err := startedBy(other.stat.Parent, map[int]bool{run.pid: true}); err != nil || below {
 			return fmt.Sprintf("the deploy %d runs inside it", other.pid), err
@@ -251,7 +254,7 @@ func (a *App) cancelRun(ctx context.Context, pid int) error {
 		if n, err := unix.Poll(poll, 100); err != nil && !errors.Is(err, unix.EINTR) {
 			return fmt.Errorf("waiting for %d: %w", pid, err)
 		} else if n > 0 {
-			a.printf("cancelled %s", run)
+			a.printf("ended %s", run) // cancelled, or done all the same: its exit status is its parent's to see
 			return nil
 		}
 		if ctx.Err() != nil {
