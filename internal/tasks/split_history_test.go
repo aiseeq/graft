@@ -19,7 +19,7 @@ import (
 
 func seedSplitHistory(t *testing.T, path, task string, runs int, own, cpu float64) {
 	t.Helper()
-	for i := 0; i < runs; i++ {
+	for i := range runs {
 		if err := stats.AppendHeavySample(path, "task", "projectA\x00"+task, stats.HeavySample{
 			Time: time.Now().Add(-time.Duration(runs-i) * time.Minute), OwnS: own, CPUS: cpu, Args: stats.RunPlain,
 		}); err != nil {
