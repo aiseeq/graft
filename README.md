@@ -94,6 +94,8 @@ remote_heavy:
   broken_exit: 125              # run's transport failure status
 install:
   hosts: [pc]                   # copy installed binaries to the same absolute path
+merge:
+  tree: fixed                   # default temporary; for projects whose merge.tree is unset (see graft merge)
 ```
 
 Machine pressure limits are shared with akit's `busy` command. Set them in
@@ -184,7 +186,7 @@ it says so, its heavy tasks run with it, under the same memory ceiling. When a
 busy gate splits steps between this machine and its host, the local remainder
 can also skip the queue after five matching runs whose local steps stay under
 those limits. The work tree of `graft merge` is new, so its gate has no such
-history and is never light. A heavy
+history and is never light, unless `merge.tree: fixed` keeps it at one path. A heavy
 task, and any other gate as a whole, starts when the machine is not busy,
 using measurements from `github.com/aiseeq/akit/v2/pressure`. The mean number
 of runnable tasks must be below `runnable` in `pressure.yaml` (the machine's
@@ -1490,6 +1492,52 @@ merge:
   deps: [test, lint]            # tasks run after the gate and content checks
 ```
 
+`merge.tree: fixed` lets a merge take the results of unchanged Go tests from
+`go test`'s cache. Go keeps a result for the path, size and modification time
+of each file in the module that the test read, and a temporary tree has a new
+path and new times every time. With `fixed`, the tree is still made anew for
+each merge and removed after it, but always at
+`<user cache dir>/graft/merge-trees/<hash of the repository>/`, and tracked
+files, symlinks and directories get a modification time derived from their git
+hash, between 2000 and 2018. A file from `worktree.copy` or `worktree.setup`
+has the time it was written there, so a test that reads one runs again.
+`temporary`, the default, makes the tree in the system's temporary directory; a
+project sets it to override `fixed` in the user config.
+
+A graft older than 2.174.0 refuses `merge.tree` as an unknown key, in either
+config, and stops, before it looks at `graft: ">=2.174.0"`: update graft on
+every machine first.
+
+Do not set `fixed`, and set `temporary` if your user config has `fixed`, when
+
+- tests read files outside their Go module: another directory of the
+  repository, a `go.work` neighbour, a system file;
+- tests start processes that read files: a script, a helper binary, `git`;
+- tests depend on something else Go does not see: a database, a server;
+- the gate or `merge.deps` builds with a tool that compares the time of a
+  source with that of its output, such as `make` or `tsc --incremental`, and
+  the output comes from outside the tree or from `worktree.copy`, which gives
+  its copies the time of copying: every tracked source is older than such an
+  output, so a changed one is not rebuilt. An output tracked in the repository
+  is older or newer than its source at random.
+
+Go does not notice a change in what the tests above depend on, and the merge
+would pass on the old result; such tests need `-count=1`.
+
+A git `filter` attribute may give a file other content for the same hash, so a
+merge whose result has a tracked file with one, in `.gitattributes` or
+`$GIT_DIR/info/attributes`, uses a temporary tree and says so. One set only in
+your own or the system's attributes file (`core.attributesFile`) is not looked
+for.
+
+When a killed merge left the directory behind, the next one removes it. If a
+process still works there or has a path there in its arguments or environment,
+or the directory is not one graft made for this
+repository, or the cache lies inside a worktree of it, the merge says so in one
+line and uses a temporary tree. Merges of one repository wait for each other,
+so two never share the directory. `graft worktree clean --apply` removes a
+leftover too, and without `fixed` the next merge names it.
+
 Put `-C <directory>` before a command to run it as if graft had been started
 in that directory. Repeat `-C` to change directories in sequence; each relative
 path starts from the directory selected by the previous one. This applies to
@@ -1697,6 +1745,7 @@ merge:
   deps: [test]                  # optional tasks after graft merge's checks
   after: [generate-types]       # optional tasks in the tree after its trunk moves
   after_timeout: 10m            # optional limit per task (default 10m)
+  tree: fixed                   # default temporary; overrides user config; not for every project (see graft merge)
 
 # Commands run before every commit, in order, stopping at the first failure.
 # A string is split into words by shell quoting rules but is NOT run by a
@@ -4850,6 +4899,9 @@ the trunk. On SIGTERM or SIGINT, cleanup stops between repositories:
   listed as `in work`. A non-waiting lock in the common git directory prevents
   two clean runs from changing one repository at once; a repository already
   being cleaned is listed as `skipped` and does not fail the command.
+- what a killed merge left in the fixed directory of `merge.tree: fixed` is
+  removed whatever it holds, unless a merge or another process uses it, it was
+  made within `--min-age`, or it is not graft's.
 - with `--apply`, the golangci-lint caches (see Tasks) of work trees that
   are gone, in any repository, are removed too.
 
