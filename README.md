@@ -3668,7 +3668,8 @@ deploy, release notes and sweep move dormant work through configured status
 transitions just like other work. Its entry remains in the deploy summary and
 release notes to explain why the shipped feature is disabled. Use
 `release_notes.jira.skip_keys` for umbrella items that collect
-work from subtasks. Remove `outside_version` when the task enters its version;
+work from subtasks, and name such an item in `approved_release.non_release_parents`
+too, so that its open subtasks do not hold a release. Remove `outside_version` when the task enters its version;
 remove the dormant entry once the feature is enabled and checked.
 
 `graft deploy [--redeploy] [--take-back --reason TEXT] [--unapproved] <target> [-- args]`:
@@ -4059,7 +4060,7 @@ excludes as named work:
   the subtask with its parent. A subtask is judged by its parent's status and
   labels, and under `prefix` by its parent's approved version; its own fix
   version does not count. A key in `skip_keys` exempts neither the parent nor
-  the subtask;
+  the subtask, a parent in `non_release_parents` holds nothing by its subtasks;
 - the sweep counts such a commit for every item of its work;
 - a subtask moved by a transition with `assign` stays with its assignee, named
   in a commit or following its parent, and so needs no `require_comment`: the
@@ -4104,7 +4105,8 @@ that are used as umbrellas for work that does not ship in this target's
 release. When `ticket.pattern` is configured, each key must match it. During
 `graft commit`, if the commit key is a subtask of one of these tasks and any
 changed path is outside this target's `ignore_paths`, graft prints a warning:
-release code belongs under a subtask of the release task. The warning uses the
+release code belongs under a subtask of the release task. Open subtasks of such
+a parent do not hold a release that one of its commits goes out with. The warning uses the
 parent already returned with the Jira issue; it does not make another Jira
 request. Commits changing only ignored paths remain quiet. Jira commit hints
 check at most five keys across the message and branch together.
@@ -4119,7 +4121,8 @@ in the version, named by a commit or not, must be in its approved status
 (`statuses` plus any matching `label_statuses`). A subtask in the version is
 refused by `version-subtasks`. When a commit names a top-level item with
 subtasks or a subtask, all subtasks of that top-level item must be in Done, a
-key in `release_notes.jira.skip_keys` included. A subtask's own approved status does
+key in `release_notes.jira.skip_keys` included and one in `non_release_parents`
+not. A subtask's own approved status does
 not close it. The version must have approvers and every one must have
 approved; when they have, check and deploy print `approved release: version
 <name> (<id>) approved by <names>`, an approver whose name does not read

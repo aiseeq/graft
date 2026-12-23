@@ -702,11 +702,12 @@ func describeCurrentStatusEntry(status string, changes []jira.StatusChange) stri
 
 // checkUmbrellas holds a parent while a subtask is not Done. An old dormant
 // entry of the parent or the subtask lets it be; an outside entry only when
-// it is linked to this release.
+// it is linked to this release. A parent in non_release_parents only collects
+// work and is let be too.
 func (v *releaseVersionCheck) checkUmbrellas(ctx context.Context) bool {
 	for _, key := range slices.Sorted(maps.Keys(v.umbrellas)) {
 		parent, ok := v.tops[key]
-		if !ok {
+		if !ok || slices.Contains(v.gate.conf.NonReleaseParents, key) {
 			continue
 		}
 		if item, dormant := v.gate.conf.DormantFor(parent.Key, parent.Parent); dormant && item.OutsideVersion == "" {
@@ -733,7 +734,7 @@ func (v *releaseVersionCheck) checkUmbrellas(ctx context.Context) bool {
 				open = append(open, subkey+" ("+sub.Status+")")
 			}
 		}
-		if len(open) > 0 && v.failItems("version-umbrella", fmt.Sprintf("%s is %s with unfinished subtasks %s; move them to Done", key, parent.Status, strings.Join(open, ", ")), key) {
+		if len(open) > 0 && v.failItems("version-umbrella", fmt.Sprintf("%s is %s with unfinished subtasks %s; move them to Done, or name an item that only collects work of many releases in approved_release.non_release_parents", key, parent.Status, strings.Join(open, ", ")), key) {
 			return true
 		}
 	}

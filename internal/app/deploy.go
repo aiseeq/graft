@@ -3897,10 +3897,11 @@ func (g *approvalGate) readyFor(issue jira.Issue) []string {
 // With a version prefix, every parent is checked; without one, only parents
 // whose approved status would let their work out are checked. An item of
 // release_notes.jira.skip_keys is checked too: that list keeps an item out of
-// review, it says nothing of its subtasks being finished.
+// review, it says nothing of its subtasks being finished. One of
+// non_release_parents only collects work, so its open subtasks hold nothing.
 func (g *approvalGate) openParent(ctx context.Context, issue jira.Issue) (string, error) {
 	holder, ok, err := g.holder(ctx, issue)
-	if err != nil || !ok {
+	if err != nil || !ok || slices.Contains(g.conf.NonReleaseParents, holder.Key) {
 		return "", err
 	}
 	// An outside_version entry of the holder covers none of its subtasks.
@@ -3948,7 +3949,7 @@ func (g *approvalGate) openSubtasks(ctx context.Context, holder jira.Issue) (str
 	if len(open) == 0 {
 		return "", nil
 	}
-	return fmt.Sprintf("%s is %s with open subtasks %s: move them to Done", holder.Key, holder.Status, strings.Join(open, ", ")), nil
+	return fmt.Sprintf("%s is %s with open subtasks %s: move them to Done; an item that only collects work of many releases goes to approved_release.non_release_parents", holder.Key, holder.Status, strings.Join(open, ", ")), nil
 }
 
 // item checks one item against the statuses and the approved version. An
