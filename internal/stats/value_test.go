@@ -143,3 +143,18 @@ func TestPercentileNearestRank(t *testing.T) {
 		t.Errorf("p95 = %v, want 9", got)
 	}
 }
+
+// A run the host took and this machine repeated has a row for each step and
+// one for the task: it is one run, as long as its caller waited.
+func TestValueCountsARunOnceWhateverItsSteps(t *testing.T) {
+	now := time.Now()
+	recs := []Record{
+		{Time: now, Kind: KindStep, Task: "lint", Run: "a", WallS: 72, Host: "host-a"},
+		{Time: now, Kind: KindStep, Task: "lint", Run: "a", WallS: 80},
+		{Time: now, Kind: KindTask, Task: "lint", Run: "a", WallS: 152},
+	}
+	got, n, err := Value(recs, ValueFilter{Stat: ValueWallP50, Task: "lint"})
+	if err != nil || got != 152 || n != 1 {
+		t.Errorf("%v over %d runs, %v; want 152 over 1", got, n, err)
+	}
+}
