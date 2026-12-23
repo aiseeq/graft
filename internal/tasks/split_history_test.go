@@ -21,7 +21,7 @@ func seedSplitHistory(t *testing.T, path, task string, runs int, own, cpu float6
 	t.Helper()
 	for i := 0; i < runs; i++ {
 		if err := stats.AppendHeavySample(path, "task", "projectA\x00"+task, stats.HeavySample{
-			Time: time.Now().Add(-time.Duration(runs-i) * time.Minute), OwnS: own, CPUS: cpu,
+			Time: time.Now().Add(-time.Duration(runs-i) * time.Minute), OwnS: own, CPUS: cpu, Args: stats.RunPlain,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -35,7 +35,7 @@ func splitHistoryRunner(t *testing.T, runs int, own, cpu float64) *Runner {
 	return &Runner{
 		HeavyHistoryPath: path, HeavyHistoryKeyPrefix: "projectA", LightLimit: 10 * time.Second,
 		Config: &config.Config{Tasks: map[string]*config.Task{"local": {Heavy: true, Run: []config.Step{{Argv: []string{"go", "test", "./..."}}}}}},
-		Stderr: &bytes.Buffer{}, frames: []*frame{{task: stats.GateTask}},
+		Stderr: &bytes.Buffer{}, frames: []*frame{{task: stats.GateTask, args: stats.RunPlain}},
 	}
 }
 
@@ -238,7 +238,7 @@ func TestSplitGateNarrowRunsDoNotMakeLight(t *testing.T) {
 	r := splitHistoryRunner(t, 0, 0, 0)
 	for i := range 5 {
 		if err := stats.AppendHeavySample(r.HeavyHistoryPath, "task", "projectA\x00local", stats.HeavySample{
-			Time: time.Now().Add(-time.Duration(5-i) * time.Minute), OwnS: 1, CPUS: 1, Args: true,
+			Time: time.Now().Add(-time.Duration(5-i) * time.Minute), OwnS: 1, CPUS: 1, Args: stats.RunArgs,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -246,7 +246,7 @@ func TestSplitGateNarrowRunsDoNotMakeLight(t *testing.T) {
 	if r.splitStepLightByHistory("local") {
 		t.Fatal("runs with arguments made a run without them light")
 	}
-	r.frames[0].args = true
+	r.frames[0].args = stats.RunArgs
 	if !r.splitStepLightByHistory("local") {
 		t.Fatal("runs with arguments did not make a run with them light")
 	}
@@ -272,7 +272,7 @@ func TestTaskHistoryRecordsArguments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 2 || rows[0].Args || !rows[1].Args {
+	if len(rows) != 2 || rows[0].Args != stats.RunPlain || rows[1].Args != stats.RunArgs {
 		t.Fatalf("history = %+v, want a run without arguments, then one with them", rows)
 	}
 }
@@ -288,6 +288,49 @@ func TestSplitGateLightHistoryUsesGraftCommandBinding(t *testing.T) {
 	light = r.splitStepLightByHistory("local")
 	if light {
 		t.Fatal("a step that runs graft was treated as light")
+	}
+	r.Config.Tasks["local"].Run = []config.Step{{Shell: "ssh hostA true; graft test"}}
+	if r.splitStepLightByHistory("local") {
+		t.Fatal("a step that runs graft after another machine-bound command was treated as light")
+	}
+}
+
+func TestSplitGateOldSamplesDoNotMakeLight(t *testing.T) {
+	r := splitHistoryRunner(t, 0, 0, 0)
+	for i := range 5 {
+		if err := stats.AppendHeavySample(r.HeavyHistoryPath, "task", "projectA\x00local", stats.HeavySample{
+			Time: time.Now().Add(-time.Duration(5-i) * time.Minute), OwnS: 1, CPUS: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range []string{stats.RunPlain, stats.RunArgs} {
+		r.frames[0].args = args
+		if r.splitStepLightByHistory("local") {
+			t.Fatalf("samples that do not tell their arguments made a run with arguments %q light", args)
+		}
+	}
+}
+
+func TestAwaitingTaskWithHostStepsIsNotLocalHistory(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{
+		Stats: stats.NewRecorder(io.Discard), LightLimit: 10 * time.Second, noRepoName: true,
+		Config: &config.Config{Tasks: map[string]*config.Task{"remote": {Awaits: "hostA"}}},
+	}
+	for _, cpu := range []time.Duration{time.Second, 20 * time.Second} {
+		r.write(stats.Record{Kind: stats.KindTask, Task: "remote", Repo: "projectA", PCSteps: 1}, stats.Usage{Wall: time.Second, User: cpu}, "remote")
+	}
+	rows, err := stats.LoadHeavyHistory(path, "task", "projectA\x00remote", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || !rows[0].Host || rows[1].Host {
+		t.Fatalf("history = %+v, want the light run with a host step as one on the host, the one over the limit here as local", rows)
 	}
 }
 

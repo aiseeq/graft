@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -370,8 +371,9 @@ type frame struct {
 	start   time.Time
 	steps   int
 	pcSteps int
-	// args is set when the task was given arguments.
-	args bool
+	// args tells whether the task was given arguments: stats.RunPlain or
+	// stats.RunArgs.
+	args string
 	use  stats.Usage
 	// exit is the first non-zero exit status of its processes.
 	exit int
@@ -3203,7 +3205,10 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 		}
 	}
 	f := r.begin(ctx, name)
-	f.args = len(args) > 0
+	f.args = stats.RunPlain
+	if len(args) > 0 {
+		f.args = stats.RunArgs
+	}
 	r.recordRushEntry(f, spans)
 	var releaseStack func() error
 	defer func() {
@@ -3854,14 +3859,27 @@ func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh str
 	return nil
 }
 
+// namesGraft tells whether the text of step s has graft as a word of its own.
+// boundStep ends at the first reason to stay here, which may be another.
+func namesGraft(s config.Step) bool {
+	for _, word := range strings.FieldsFunc(s.Shell+" "+strings.Join(s.Argv, " "), func(c rune) bool {
+		return unicode.IsSpace(c) || strings.ContainsRune(";&|()`'\"{}<>", c)
+	}) {
+		if filepath.Base(word) == "graft" {
+			return true
+		}
+	}
+	return false
+}
+
 // splitStepLightByHistory tells whether the steps of task name, kept here by
 // a split gate, run without admission: its own runs on this machine were
 // light, by the rule a marked task is judged by when it runs alone. A task
 // without the mark is judged alike, it would run alone without the queue. A
 // task that runs others or graft itself is not: its history does not say
 // what they take. Runs with arguments say nothing of a run without them, and
-// the other way round. A history that cannot be read leaves the step in the
-// queue.
+// the other way round; runs that do not tell which they were count for
+// neither. A history that cannot be read leaves the step in the queue.
 func (r *Runner) splitStepLightByHistory(name string) bool {
 	if r.HeavyHistoryPath == "" || r.HeavyHistoryKeyPrefix == "" || r.LightLimit <= 0 || r.ForceHeavyTask == name {
 		return false
@@ -3871,7 +3889,7 @@ func (r *Runner) splitStepLightByHistory(name string) bool {
 		return false
 	}
 	for _, step := range t.Run {
-		if step.Task != "" || step.Install != nil || step.ServiceAction != "" || strings.Contains(r.boundStep(step, r.taskDir(t), nil), machineCommands["graft"]) {
+		if step.Task != "" || step.Install != nil || step.ServiceAction != "" || namesGraft(step) || strings.Contains(r.boundStep(step, r.taskDir(t), nil), machineCommands["graft"]) {
 			return false
 		}
 	}
@@ -6132,11 +6150,11 @@ func overLimitWork(wall, wait, limit time.Duration) (time.Duration, bool) {
 // write records rec with its usage; outermost names the top when the runner
 // has no Top of its own.
 func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
-	r.writeRun(rec, use, outermost, false)
+	r.writeRun(rec, use, outermost, "")
 }
 
-// writeRun is write for a run that was given arguments when args is set.
-func (r *Runner) writeRun(rec stats.Record, use stats.Usage, outermost string, args bool) {
+// writeRun is write for a task run of the kind args, as stats.HeavySample has it.
+func (r *Runner) writeRun(rec stats.Record, use stats.Usage, outermost, args string) {
 	if r.Stats == nil {
 		return
 	}
@@ -6172,8 +6190,9 @@ func (r *Runner) writeRun(rec stats.Record, use stats.Usage, outermost string, a
 				repo = rec.Project
 			}
 			// A split gate sends steps to the host one by one: a task with any
-			// of them there did not show what it takes here.
-			host := rec.Host != "" || rec.PCSteps > 0 && !awaits
+			// of them there did not show what it takes here. What a task that
+			// awaits another machine took here over the limit still counts.
+			host := rec.Host != "" || rec.PCSteps > 0 && !(awaits && cpu > r.LightLimit)
 			sample := stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: host, Args: args, Awaits: awaits}
 			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, sample); err != nil {
 				r.Stats.Warn(err)
