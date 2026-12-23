@@ -260,7 +260,7 @@ func TestHostWroteMemoryBeyondTail(t *testing.T) {
 	r := p.runner(&config.Config{}, io.Discard, io.Discard)
 	want := WhyHostWrote + "output.txt"
 	seedPrices(t, p.root, []stats.Record{{Kind: stats.KindStep, Task: ExecTask, Step: step.Source,
-		Project: p.root, Here: want, HostWroteKey: r.hostWroteMemoryKey(step, ""), Time: time.Now()}})
+		Project: p.root, Here: want, HostWroteRule: hostWroteRule, HostWroteKey: r.hostWroteMemoryKey(step, ""), Time: time.Now()}})
 	appendForeignHostMemoryStats(t)
 	if got := r.hostWroteBefore(step, nil); got != want {
 		t.Fatalf("host write memory=%q, want %q", got, want)
@@ -332,7 +332,7 @@ func TestHostWroteMemoryReadsLegacyTreeKey(t *testing.T) {
 	step := config.Step{Argv: []string{"sh", "-c", "echo clean"}, Source: "sh -c echo clean"}
 	seedPrices(t, p.root, []stats.Record{{
 		Kind: stats.KindStep, Task: ExecTask, Step: step.Source, Project: p.root,
-		Here: WhyHostWrote + "legacy.out", HostWroteKey: r.pathHostWroteMemoryKey(step, ""),
+		Here: WhyHostWrote + "legacy.out", HostWroteRule: hostWroteRule, HostWroteKey: r.pathHostWroteMemoryKey(step, ""),
 	}})
 	reader := p.runner(&config.Config{}, io.Discard, io.Discard)
 	reader.Repo, err = gitx.Open(p.root)

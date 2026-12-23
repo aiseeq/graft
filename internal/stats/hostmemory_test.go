@@ -115,6 +115,24 @@ func TestHostMemoryExpiresAndKeepsHostWrites(t *testing.T) {
 	}
 }
 
+// TestHostMemoryKeepsRulesOfHostWritesApart: a write recorded by a graft of
+// an older rule does not take the place of one recorded by the current rule.
+func TestHostMemoryKeepsRulesOfHostWritesApart(t *testing.T) {
+	now := time.Now()
+	rows := compactHostMemory([]Record{
+		{Kind: KindStep, Time: now.Add(-time.Hour), Here: hostWrotePrefix + "a.txt", HostWroteKey: "step", HostWroteRule: 1},
+		{Kind: KindStep, Time: now.Add(-time.Minute), Here: hostWrotePrefix + "b.txt", HostWroteKey: "step"},
+		{Kind: KindStep, Time: now, Here: hostWrotePrefix + "c.txt", HostWroteKey: "step"},
+	}, now)
+	got := map[int]string{}
+	for _, r := range rows {
+		got[r.HostWroteRule] = r.Here
+	}
+	if len(rows) != 2 || got[0] != hostWrotePrefix+"c.txt" || got[1] != hostWrotePrefix+"a.txt" {
+		t.Fatalf("records=%+v, want the newest of each rule", rows)
+	}
+}
+
 func TestHostMemoryRecoversCorruptIndex(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stats.jsonl")
 	rec := Record{Kind: KindStep, Time: time.Now(), HostGitRule: 3, HostWroteKey: "remembered"}

@@ -1855,6 +1855,9 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	if rememberedHostReason(stepHere) || r.retryingHostGit {
 		rec.HostWroteKey = inner.hostWroteKey
 	}
+	if strings.HasPrefix(stepHere, WhyHostWrote) {
+		rec.HostWroteRule = hostWroteRule
+	}
 	if strings.HasPrefix(stepHere, WhyHostGit) && !r.hostGitMemoryUsed[inner.hostWroteKey] {
 		rec.HostGitRule = hostGitRule
 	}

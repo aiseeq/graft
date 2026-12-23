@@ -80,6 +80,8 @@ type Record struct {
 	// HostWroteKey is the project/task/source key of the unfilled step that
 	// used Git or wrote files on a remote host. Older records omit it and use Step.
 	HostWroteKey string `json:"host_wrote_key,omitempty"`
+	// HostWroteRule is the rule that recognized a write on the host.
+	HostWroteRule int `json:"host_wrote_rule,omitempty"`
 	// HostGitRule is the rule that recognized a failed Git lookup on the host.
 	HostGitRule int `json:"host_git_rule,omitempty"`
 	// Mark is a short annotation shown by graft stats for this task.

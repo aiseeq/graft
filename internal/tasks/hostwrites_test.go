@@ -1072,7 +1072,7 @@ func TestRememberedHostWriteSeparatesThreadTemplateFromLiteral(t *testing.T) {
 	r := p.runner(cfg, io.Discard, io.Discard)
 	seedPrices(t, p.root, []stats.Record{{
 		Kind: stats.KindStep, Task: "two", Step: "echo 1", Project: p.root,
-		Here: WhyHostWrote + "generated.out", HostWroteKey: r.hostWroteKey(steps[0], cfg.Tasks["two"]),
+		Here: WhyHostWrote + "generated.out", HostWroteRule: hostWroteRule, HostWroteKey: r.hostWroteKey(steps[0], cfg.Tasks["two"]),
 	}})
 	if err := r.Run(context.Background(), "two", nil); err != nil {
 		t.Fatal(err)
@@ -1213,7 +1213,7 @@ func TestRememberedBuiltinGateStepRenewsStatsMemory(t *testing.T) {
 	r.userRemote, r.remoteHeavy = true, remote
 	seedPrices(t, p.root, []stats.Record{{
 		Kind: stats.KindStep, Task: stats.GateTask, Step: step.Source, Project: p.root,
-		Here: WhyHostWrote + "vet.out", HostWroteKey: r.hostWroteMemoryKey(step, stats.GateTask),
+		Here: WhyHostWrote + "vet.out", HostWroteRule: hostWroteRule, HostWroteKey: r.hostWroteMemoryKey(step, stats.GateTask),
 	}})
 	frame := r.begin(context.Background(), stats.GateTask)
 	defer r.end(frame, nil)
@@ -1586,7 +1586,7 @@ func TestHostWritesFilter(t *testing.T) {
 func TestHostWroteMemory(t *testing.T) {
 	p := newPCFirst(t)
 	seedPrices(t, p.root, []stats.Record{
-		{Kind: stats.KindStep, Task: "gen", Step: "gen", Project: p.root, Here: WhyHostWrote + "gen.txt"},
+		{Kind: stats.KindStep, Task: "gen", Step: "gen", Project: p.root, Here: WhyHostWrote + "gen.txt", HostWroteRule: hostWroteRule},
 		{Kind: stats.KindStep, Task: "other", Step: "other", Project: p.root, Here: "hostA path broken: run exited 125", Reason: WhyHostWrote + "x"},
 	})
 	r := p.runner(&config.Config{}, io.Discard, io.Discard)

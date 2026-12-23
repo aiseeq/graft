@@ -121,14 +121,14 @@ func hostMemoryLive(r Record, now time.Time) bool {
 	return hostMemoryRelevant(r) && !r.Time.IsZero() && now.Sub(r.Time) <= Retention
 }
 
-// hostMemoryKey names what a record remembers. Git rules and host-write
-// reasons are kept apart; a record with a step key is the same memory in
+// hostMemoryKey names what a record remembers. Git rules and rules of host
+// writes are kept apart; a record with a step key is the same memory in
 // every work tree of the repository, so the tree's path is not part of it,
 // while a legacy record without one is told apart by project, task and step.
 func hostMemoryKey(r Record) string {
 	kind := fmt.Sprintf("git:%d", r.HostGitRule)
 	if strings.HasPrefix(r.Here, hostWrotePrefix) {
-		kind = "wrote"
+		kind = fmt.Sprintf("wrote:%d", r.HostWroteRule)
 	}
 	identity := []string{kind, r.HostWroteKey}
 	if r.HostWroteKey == "" {
@@ -148,7 +148,7 @@ func compactHostMemory(records []Record, now time.Time) []Record {
 		if old, ok := latest[key]; ok && old.Time.After(r.Time) {
 			continue
 		}
-		latest[key] = Record{Kind: r.Kind, Time: r.Time, Project: r.Project, Task: r.Task, Step: r.Step, Host: r.Host, Here: r.Here, HostWroteKey: r.HostWroteKey, HostGitRule: r.HostGitRule}
+		latest[key] = Record{Kind: r.Kind, Time: r.Time, Project: r.Project, Task: r.Task, Step: r.Step, Host: r.Host, Here: r.Here, HostWroteKey: r.HostWroteKey, HostWroteRule: r.HostWroteRule, HostGitRule: r.HostGitRule}
 	}
 	out := make([]Record, 0, len(latest))
 	for _, r := range latest {

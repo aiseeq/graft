@@ -267,9 +267,11 @@ func (r *Runner) measureGoChecks(ctx context.Context, cmd *exec.Cmd, source stri
 		return err // it did not start
 	}
 	rec := held[0]
-	if w := r.hostLists[cmd]; w != nil && len(w.files)+len(w.git) > 0 {
-		r.recordStep(source, rec.use, rec.code, rec.reason)
-		return err
+	if w := r.hostLists[cmd]; w != nil {
+		if w.settle(r.Root); w.repeats() {
+			r.recordStep(source, rec.use, rec.code, rec.reason)
+			return err
+		}
 	}
 	if err == nil && len(g.starts) < len(g.steps) && g.steps[len(g.starts)].plan == nil {
 		err = fmt.Errorf("%s exited 0, but of %d go checks sent as one command it told of the start of %d: %q is not checked (the run command must pass on stderr)",

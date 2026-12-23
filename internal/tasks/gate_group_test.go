@@ -314,7 +314,8 @@ func TestGateGoChecksFindTheOneThatMustStay(t *testing.T) {
 	}
 	for name, c := range map[string]struct {
 		hook, git  string
-		code       int // the host's exit of the group
+		copied     bool // the host has a copy of the tree, with a file kept.txt to write over
+		code       int  // the host's exit of the group
 		why        string
 		calls      int
 		records    []record
@@ -322,8 +323,16 @@ func TestGateGoChecksFindTheOneThatMustStay(t *testing.T) {
 		nextOnHost int
 	}{
 		"wrote": {
-			hook: `[ "$check" != "vet sub" ] || echo x > made.txt`, why: "wrote files there: sub/made.txt",
+			// A new file each time: the host here has this very tree, so one
+			// written again there would count as changed here too.
+			hook: `[ "$check" != "vet sub" ] || { [ ! -e made.txt ] || n=.2; echo x > made.txt$n; }`, why: "wrote files there: sub/made.txt",
 			calls: 5, records: []record{{0, false}, {1, false}, {1, true}, {2, false}, {3, false}},
+			next: " ./. go fix -diff ./... ./sub go fix -diff ./...\n", nextOnHost: 2,
+		},
+		"wrote over a file": {
+			copied: true,
+			hook:   `[ "$check" != "vet root" ] || { f=kept.txt; echo x > "$f"; }`, why: "wrote files there: kept.txt",
+			calls: 4, records: []record{{0, false}, {0, true}, {1, true}, {2, false}, {3, false}},
 			next: " ./. go fix -diff ./... ./sub go fix -diff ./...\n", nextOnHost: 2,
 		},
 		"wrote once": {
@@ -340,6 +349,11 @@ func TestGateGoChecksFindTheOneThatMustStay(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := newGoCheckGate(t)
 			writeTestFile(t, g.hook, c.hook)
+			if c.copied {
+				writeTestFile(t, filepath.Join(g.root, "kept.txt"), "kept")
+				time.Sleep(2 * hostSentTick) // it did not change after it was sent
+				setPCFirstRemoteRun(t, []string{"bash", g.snapshotRun, "--tree", config.RootPlaceholder, "--"})
+			}
 			if c.git != "" {
 				seedGitHEAD(t, g.root)
 				writeTestFile(t, g.git, c.git)
@@ -440,7 +454,7 @@ func TestGateGoChecksStopOnCancel(t *testing.T) {
 // before runs here, and the checks after it go as one command.
 func TestGateGoChecksSkipStepKeptHere(t *testing.T) {
 	g := newGoCheckGate(t)
-	seedPrices(t, g.root, []stats.Record{{Kind: stats.KindStep, Task: stats.GateTask, Step: "go vet ./...", Project: g.root, Here: WhyHostWrote + "a.txt"}})
+	seedPrices(t, g.root, []stats.Record{{Kind: stats.KindStep, Task: stats.GateTask, Step: "go vet ./...", Project: g.root, Here: WhyHostWrote + "a.txt", HostWroteRule: hostWroteRule}})
 	var log bytes.Buffer
 	if err := g.runner(g.cfg, io.Discard, &log).Gate(context.Background()); err != nil {
 		t.Fatalf("gate: %v\n%s", err, log.String())

@@ -219,7 +219,7 @@ func TestGateStaticcheckFindingOnHost(t *testing.T) {
 func TestGateStaticcheckNothingChanged(t *testing.T) {
 	g := newStaticcheckGate(t)
 	g.cfg.GoFix.Enabled = false
-	seedPrices(t, g.root, []stats.Record{{Kind: stats.KindStep, Task: stats.GateTask, Step: "go vet ./...", Project: g.root, Here: WhyHostWrote + "a.txt"}})
+	seedPrices(t, g.root, []stats.Record{{Kind: stats.KindStep, Task: stats.GateTask, Step: "go vet ./...", Project: g.root, Here: WhyHostWrote + "a.txt", HostWroteRule: hostWroteRule}})
 	var log bytes.Buffer
 	if err := g.runner(g.cfg, io.Discard, &log).Gate(context.Background()); err != nil {
 		t.Fatalf("gate: %v\n%s", err, log.String())
@@ -346,7 +346,9 @@ func TestGateStaticcheckAloneNotRun(t *testing.T) {
 func TestGateStaticcheckThatWritesStaysHere(t *testing.T) {
 	g := newStaticcheckGate(t)
 	g.changeSub(t)
-	g.put(t, "host", "echo x >> made.txt\n")
+	// A new file each time: the host here has this very tree, so one written
+	// again there would count as changed here too.
+	g.put(t, "host", "echo x > made.txt.$$\n")
 	for i, calls := range []int{6, 7} {
 		var log bytes.Buffer
 		if err := g.runner(g.cfg, io.Discard, &log).Gate(context.Background()); err != nil {
