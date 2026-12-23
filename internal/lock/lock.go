@@ -490,8 +490,11 @@ func (p place) prefix(path string) string {
 	if p.priority {
 		return fmt.Sprintf("%s.queue.-%020d.", filepath.Base(path), p.number)
 	}
-	return fmt.Sprintf("%s.queue.%020d.", filepath.Base(path), p.number+uint64(max(0, p.delay).Milliseconds()))
+	return fmt.Sprintf("%s.queue.%020d.", filepath.Base(path), p.sorted())
 }
+
+// sorted is the number an ordinary ticket at p queues by.
+func (p place) sorted() uint64 { return p.number + uint64(max(0, p.delay).Milliseconds()) }
 
 // placeTicket writes a live ticket under the queue guard at p, the place of a
 // ticket that left the queue, or, when p has no number, as one that joins now.
@@ -529,26 +532,50 @@ func placeTicket(ctx context.Context, path string, text []byte, p place, report 
 // 2.173 counted from 1 and adds 1 to whatever it finds here, so its tickets
 // keep their turn beside these.
 func nextNumber(path string, now time.Time) (uint64, error) {
-	sequencePath := path + ".queue.next"
-	var sequence uint64
-	data, err := os.ReadFile(sequencePath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return 0, fmt.Errorf("reading the queue sequence for %s: %w", path, err)
-	}
-	if len(data) != 0 {
-		sequence, err = strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
-		if err != nil {
-			return 0, fmt.Errorf("reading the queue sequence for %s: %w", path, err)
-		}
+	sequence, err := lastNumber(path)
+	if err != nil {
+		return 0, err
 	}
 	if sequence == ^uint64(0) {
 		return 0, fmt.Errorf("queue sequence exhausted for %s", path)
 	}
 	sequence = max(sequence+1, uint64(max(0, now.UnixMilli())))
-	if err := writeQueueFile(sequencePath, []byte(strconv.FormatUint(sequence, 10))); err != nil {
-		return 0, fmt.Errorf("writing the queue sequence for %s: %w", path, err)
+	return sequence, writeNumber(path, sequence)
+}
+
+// raiseSequence makes the numbers given from now on greater than number, under
+// the queue guard.
+func raiseSequence(path string, number uint64) error {
+	last, err := lastNumber(path)
+	if err != nil || last >= number {
+		return err
 	}
-	return sequence, nil
+	return writeNumber(path, number)
+}
+
+func sequencePath(path string) string { return path + ".queue.next" }
+
+func writeNumber(path string, number uint64) error {
+	if err := writeQueueFile(sequencePath(path), []byte(strconv.FormatUint(number, 10))); err != nil {
+		return fmt.Errorf("writing the queue sequence for %s: %w", path, err)
+	}
+	return nil
+}
+
+// lastNumber is the last number given in the queue, 0 before the first.
+func lastNumber(path string) (uint64, error) {
+	data, err := os.ReadFile(sequencePath(path))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, fmt.Errorf("reading the queue sequence for %s: %w", path, err)
+	}
+	if len(data) == 0 {
+		return 0, nil
+	}
+	number, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("reading the queue sequence for %s: %w", path, err)
+	}
+	return number, nil
 }
 
 // rejoinStateWrite restores a rejoined ticket's state; tests replace it to

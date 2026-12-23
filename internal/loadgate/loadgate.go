@@ -758,7 +758,7 @@ func admitQueued(ctx context.Context, m *machine, p *Priority, s *seat, behind s
 	m.seat = s
 	if s.loadTicket != nil {
 		if err := s.loadTicket.SetQueueState(ctx, m.queueState("")); err != nil && queueStateWriteWarning.CompareAndSwap(false, true) {
-			fmt.Fprintf(os.Stderr, "graft: load queue state not recorded: %v\n", err)
+			fmt.Fprintf(m.warnings(), "graft: load queue state not recorded: %v\n", err)
 		}
 	}
 	err := m.admit(ctx, p, s.loadPath)

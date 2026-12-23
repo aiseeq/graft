@@ -2,7 +2,9 @@ package loadgate
 
 import (
 	"context"
+	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -140,5 +142,69 @@ func TestApartLogKeepsWhatIsRead(t *testing.T) {
 	got := pipe.String()
 	if len(got) < maxUnread-len(line) || len(got) > maxUnread+2*len(line) || !strings.Contains(got, "messages of this wait were dropped") {
 		t.Errorf("%d bytes, ending with %q", len(got), got[max(0, len(got)-120):])
+	}
+}
+
+// TestUnreadWarningsDoNotHoldTheQueue: what goes wrong beside an admission is
+// said with its messages, so an unread one does not hold the queue either.
+func TestUnreadWarningsDoNotHoldTheQueue(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1000)
+	journal := filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl")
+	if err := os.MkdirAll(journal, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	admissionWriteWarning.Store(false)
+	t.Cleanup(func() { admissionWriteWarning.Store(false) })
+	pipe := &unreadPipe{read: make(chan struct{})}
+	path, dir := filepath.Join(t.TempDir(), "load.lock"), newProject(t, "projectA")
+	unread := startIn(t.Context(), dir, "unread", path, "", "", pipe)
+	awaitFiles(t, path+".queue.*.lticket", 1)
+	notAdmitted(t, unread, 100*time.Millisecond, "a task on a busy machine")
+	setRunnable(0)
+	out := receiveOutcome(t, startIn(t.Context(), dir, "behind", path, "", "", io.Discard), 10*time.Second, "the task behind")
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	releaseOutcome(t, out)
+	close(pipe.read)
+	if out = receiveOutcome(t, unread, 10*time.Second, "the task whose messages are read"); out.err != nil {
+		t.Fatal(out.err)
+	}
+	releaseOutcome(t, out)
+	if !strings.Contains(pipe.String(), "admissions not recorded") {
+		t.Errorf("the messages say nothing of the journal:\n%s", pipe)
+	}
+}
+
+// failingOnce fails its first write.
+type failingOnce struct {
+	failed bool
+	got    strings.Builder
+}
+
+func (w *failingOnce) Write(p []byte) (int, error) {
+	if !w.failed {
+		w.failed = true
+		return 0, errors.New("no space left")
+	}
+	return w.got.Write(p)
+}
+
+// TestApartLogOutlivesAFailedWrite: a message that cannot be written is lost
+// alone.
+func TestApartLogOutlivesAFailedWrite(t *testing.T) {
+	w := &failingOnce{}
+	l := &apartLog{dst: w}
+	for _, line := range []string{"first\n", "second\n"} {
+		if _, err := l.Write([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+		if !l.readWithin(t.Context(), 10*time.Second) {
+			t.Fatal("the message is not passed on")
+		}
+	}
+	if w.got.String() != "second\n" {
+		t.Errorf("written %q; want the second message", w.got.String())
 	}
 }
