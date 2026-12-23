@@ -3904,8 +3904,9 @@ func (r *Runner) splitStepLightByHistory(name string) bool {
 	}
 	rows, err := stats.LoadHeavyHistory(r.HeavyHistoryPath, "task", r.HeavyHistoryKeyPrefix+"\x00"+name, time.Now())
 	if err != nil {
+		// Without runs the task is not light.
 		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
-		return false
+		rows = nil
 	}
 	frame := r.frames[len(r.frames)-1]
 	rows = slices.DeleteFunc(rows, func(row stats.HeavySample) bool { return row.Args != frame.args })
