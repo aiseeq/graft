@@ -1,11 +1,15 @@
 package tasks
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -134,6 +138,14 @@ func TestWorktreeLinkHostEligibility(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{name: "escaping differently named scope link", setup: func(t *testing.T, r *Runner, _, main string) {
+			if err := os.MkdirAll(filepath.Join(main, "node_modules", "@widgets"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("../../../../outside", filepath.Join(main, "node_modules", "@widgets", "packageA")); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "relative workspace link", setup: func(t *testing.T, r *Runner, _, main string) {
 			writeTestFile(t, filepath.Join(main, "app", "index.js"), "ok\n")
 			if err := os.Symlink("../app", filepath.Join(main, "node_modules", "packageA")); err != nil {
@@ -155,9 +167,77 @@ func TestWorktreeLinkHostEligibility(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, r, linked, main)
 			}
-			_, ok, err := r.hostWorktreeLink(filepath.Join(r.Root, filepath.FromSlash(r.Config.Worktree.Link[0].Paths[0])))
-			if err != nil || ok != tc.want {
-				t.Fatalf("eligible=%v, error=%v; want %v", ok, err, tc.want)
+			_, refusal, err := r.hostWorktreeLink(filepath.Join(r.Root, filepath.FromSlash(r.Config.Worktree.Link[0].Paths[0])))
+			eligible := refusal == ""
+			if err != nil && refusal == "" || eligible != tc.want {
+				t.Fatalf("eligible=%v, refusal=%q, error=%v; want %v", eligible, refusal, err, tc.want)
+			}
+			if tc.name == "escaping differently named scope link" && !strings.Contains(refusal, "first-level node_modules link") {
+				t.Fatalf("refusal=%q, want the escaped scoped link reason", refusal)
+			}
+			if tc.name == "escaping differently named scope link" {
+				_, why, err := r.hostWorktreeLinks()
+				if err != nil || !strings.Contains(why, "first-level node_modules link") {
+					t.Fatalf("hostWorktreeLinks reason=%q, error=%v", why, err)
+				}
+			}
+		})
+	}
+}
+
+func TestWorktreeLinkHostWritesAreChecked(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		write         bool
+	}{
+		{name: "target write", command: "printf x >> ", write: true},
+		{name: "target cache write", command: "printf x >> ", write: false},
+		{name: "target read", command: "cat ", write: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPCFirst(t)
+			linked, main := linkedWorktree(t)
+			if err := os.MkdirAll(filepath.Join(main, "node_modules"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(main, "node_modules"), filepath.Join(linked, "node_modules")); err != nil {
+				t.Fatal(err)
+			}
+			relative := filepath.Join("node_modules", "packageA", "result.txt")
+			targetFile := filepath.Join(main, relative)
+			if tc.name == "target cache write" {
+				relative = filepath.Join("node_modules", ".cache", "result.txt")
+				targetFile = filepath.Join(main, relative)
+			}
+			if err := os.MkdirAll(filepath.Dir(targetFile), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "target read" {
+				writeTestFile(t, targetFile, "readable\n")
+			}
+			cfg := &config.Config{Worktree: config.Worktree{Link: []config.WorktreeLink{{Paths: []string{"node_modules"}}}}}
+			r := p.runner(cfg, io.Discard, io.Discard)
+			r.Root = linked
+			arg := strconv.Quote(relative)
+			command := "out=" + arg + "; " + tc.command + `"$out"`
+			if tc.name == "target read" {
+				command += " >/dev/null"
+			}
+			var stderr bytes.Buffer
+			r.Stderr = &stderr
+			err := r.Exec(context.Background(), linked, []string{"sh", "-c", command}, true, false)
+			if err != nil {
+				t.Fatalf("Exec: %v\n%s", err, stderr.String())
+			}
+			if tc.write {
+				if p.admitted != 1 || !strings.Contains(stderr.String(), "wrote files there:") || !strings.Contains(stderr.String(), targetFile) {
+					t.Fatalf("write was not retried here with its target path; admitted=%d stderr=%q", p.admitted, stderr.String())
+				}
+				if got := readTestFile(t, targetFile); got != "xx" {
+					t.Fatalf("target file=%q, want host and local writes", got)
+				}
+			} else if p.admitted != 0 || strings.Contains(stderr.String(), "wrote files there:") {
+				t.Fatalf("non-writing/excluded step was retried here; admitted=%d stderr=%q", p.admitted, stderr.String())
 			}
 		})
 	}

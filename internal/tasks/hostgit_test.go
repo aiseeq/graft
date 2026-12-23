@@ -135,7 +135,7 @@ func TestRemoteCmdWithGitMetadataSkipsGitDetection(t *testing.T) {
 	if w.detectGit {
 		t.Fatal("run_git command detects Git calls")
 	}
-	if got := cmd.Args[len(cmd.Args)-3]; got != "yes" {
+	if got := cmd.Args[len(cmd.Args)-4]; got != "yes" {
 		t.Fatalf("run_git wrapper does not ignore Git index writes: %q", cmd.Args)
 	}
 }

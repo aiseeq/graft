@@ -31,12 +31,12 @@ func (r *Runner) hostWorktreeLinks() ([]string, string, error) {
 	for _, group := range r.Config.Worktree.Link {
 		for _, name := range group.Paths {
 			path := filepath.Join(r.Root, filepath.FromSlash(name))
-			target, ok, err := r.hostWorktreeLink(path)
+			target, refusal, err := r.hostWorktreeLink(path)
+			if refusal != "" {
+				return nil, name + ": " + refusal, nil
+			}
 			if err != nil {
 				return nil, "", fmt.Errorf("reading worktree.link %s: %w", name, err)
-			}
-			if !ok {
-				return nil, name + " links out of the work tree, and the host would not have it", nil
 			}
 			if target != "" {
 				targets = append(targets, target)
@@ -48,34 +48,31 @@ func (r *Runner) hostWorktreeLinks() ([]string, string, error) {
 
 // hostWorktreeLink is the shared placement and transfer decision for a
 // worktree.link path: target is its corresponding directory in the main tree.
-func (r *Runner) hostWorktreeLink(path string) (target string, ok bool, err error) {
+func (r *Runner) hostWorktreeLink(path string) (target, refusal string, err error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) || err == nil && info.Mode()&os.ModeSymlink == 0 {
-		return "", true, nil
+		return "", "", nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("stat worktree.link path: %w", err)
+		return "", "", fmt.Errorf("stat worktree.link path: %w", err)
 	}
 	expected, main, err := r.mainWorktreeLinkTarget(path)
-	if err != nil || expected == "" {
-		return "", false, err
+	if err != nil {
+		return "", "", err
+	}
+	if expected == "" {
+		return "", "target is not the matching path in the main work tree", nil
 	}
 	if err := realDirectoryNoLinks(main, expected); err != nil {
-		if r.Stderr != nil {
-			fmt.Fprintf(r.Stderr, "graft: worktree.link target %s cannot be sent to the host: %v\n", expected, err)
-		}
-		return "", false, nil
+		return "", fmt.Sprintf("target %s is not a real directory without linked parents: %v", expected, err), err
 	}
 	if err := safeFirstLevelLinks(main, expected); err != nil {
-		if r.Stderr != nil {
-			fmt.Fprintf(r.Stderr, "graft: worktree.link target %s cannot be sent to the host: %v\n", expected, err)
-		}
-		return "", false, nil
+		return "", fmt.Sprintf("a first-level node_modules link leaves the main work tree: %v", err), err
 	}
 	if r.glintHostPath(expected) != "" {
-		return "", false, nil
+		return "", "target overlaps the step tree or contains the home directory", nil
 	}
-	return expected, true, nil
+	return expected, "", nil
 }
 
 func (r *Runner) mainWorktreeLinkTarget(path string) (string, string, error) {
@@ -165,7 +162,7 @@ func safeFirstLevelLinks(root, target string) error {
 			}
 			continue
 		}
-		if entry.Name() != "@scope" || !info.IsDir() {
+		if !strings.HasPrefix(entry.Name(), "@") || !info.IsDir() {
 			continue
 		}
 		scoped, err := os.ReadDir(child)

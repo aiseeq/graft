@@ -58,8 +58,8 @@ func (r *Runner) cacheFileInWorktreeLink(name string) bool {
 	for _, group := range r.Config.Worktree.Link {
 		for _, link := range group.Paths {
 			linkPath := filepath.Join(r.Root, filepath.FromSlash(link))
-			target, ok, err := r.hostWorktreeLink(linkPath)
-			if err != nil || !ok {
+			target, refusal, err := r.hostWorktreeLink(linkPath)
+			if err != nil || refusal != "" {
 				continue
 			}
 			rel, err := filepath.Rel(linkPath, path)

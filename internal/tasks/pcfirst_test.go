@@ -534,7 +534,7 @@ func TestLinkOutKeepsNonGoStepsHere(t *testing.T) {
 	cfg := &config.Config{Worktree: config.Worktree{Link: []config.WorktreeLink{{Key: []string{"package.json"}, Paths: []string{"node_modules"}}}}}
 	r := &Runner{Root: root, Config: cfg, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{Host: "hostA"}}
 	npm := &config.Task{Run: []config.Step{{Argv: []string{"npm", "test"}}}}
-	if got := r.boundTask(npm, root, nil); !strings.Contains(got, "node_modules links out of the work tree") {
+	if got := r.boundTask(npm, root, nil); !strings.Contains(got, "node_modules: target is not the matching path") {
 		t.Errorf("npm test: %q, want it here for node_modules", got)
 	}
 	gotest := &config.Task{Run: []config.Step{{Argv: []string{"go", "test", "./..."}}}}

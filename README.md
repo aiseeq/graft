@@ -928,7 +928,10 @@ Left out are caches no run here needs and tools make again:
 before and after the step as well as listing changed files, so new empty
 directories and deleted files or directories count too (`deleted: path` is
 shown in the reason). Permission or metadata changes to an existing directory
-alone are not visible to the wrapper, like writes outside the tree. A step
+alone are not visible to the wrapper, like writes outside the tree. When
+`worktree.link` targets are sent, their changed files are checked too; directory-only
+changes in those targets are not listed because that would require another full
+snapshot of `node_modules`. A step
 that changed paths stops its task or exec there, whatever it exited with, and
 graft runs the writing step again here,
 admitted, saying `graft: <task>: pc exited <code> and wrote files there:

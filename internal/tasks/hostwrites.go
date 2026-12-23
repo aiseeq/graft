@@ -204,7 +204,7 @@ fi
 // Python's bytecode and the caches of pytest, mypy, ruff, ESLint and of
 // tools under node_modules/.cache. A listing that fails lists its error, so
 // the step runs here. The step's exit is the wrapper's.
-var hostWrapScript = `r=$1; detect_git=$2; ignore_git_index=$3; shift 3
+var hostWrapScript = `r=$1; detect_git=$2; ignore_git_index=$3; link_n=$4; shift 4
 ` + hostTempScript + hostGitSetupScript + `
 escape_find_pattern() {
   printf '%s' "$1" | sed 's/[][\\*?]/\\&/g'
@@ -216,6 +216,12 @@ pg=$(escape_find_pattern "$g")
 root=$(CDPATH= cd -P -- "$r" && pwd -P) || exit 125
 r=$root
 git_indexes=$g/git-indexes
+link_roots=$g/link-roots
+: >"$link_roots" || exit 125
+while [ "$link_n" -gt 0 ]; do
+  printf '%s\n' "$1" >>"$link_roots" || exit 125
+  shift; link_n=$((link_n - 1))
+done
 : >"$git_indexes" || exit 125
 ge=$m.ge
 : >"$ge" || exit 125
@@ -280,6 +286,12 @@ q=$?; sort "$x" >"$a" 2>>"$e"; z=$?
 if [ -z "$failed" ]; then
   find_tree changed >"$o" 2>"$e"
   q=$?; [ "$q" -eq 0 ] || failed="$failed find changed"
+  # Extra roots get only this changed-file scan; listing all of node_modules before the step would be too costly, so directory-only changes there are not detected.
+  while IFS= read -r link_root; do
+    [ -n "$link_root" ] || continue
+    root=$(CDPATH= cd -P -- "$link_root" && pwd -P) || { failed="$failed find link target"; break; }
+    find_tree changed >>"$o" 2>>"$e" || failed="$failed find link target changed"
+  done <"$link_roots"
   comm -13 "$b" "$a" >"$x" 2>>"$e"; q=$?
   [ "$q" -eq 0 ] || failed="$failed comm added"
   comm -23 "$b" "$a" >"$y" 2>>"$e"; z=$?
@@ -371,7 +383,14 @@ func (r *Runner) hostCommand(ctx context.Context, words []string, cmd *exec.Cmd,
 		if gitMetadata {
 			ignoreGitIndex = "yes"
 		}
-		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, git, ignoreGitIndex)
+		linkCount := "0"
+		var linkTargets []string
+		if len(worktreeLinkArgs) > 0 {
+			linkCount = worktreeLinkArgs[0]
+			linkTargets = worktreeLinkArgs[1:]
+		}
+		words = append(words, "sh", "-c", hostWrapScript, "graft-host-wrote", r.Root, git, ignoreGitIndex, linkCount)
+		words = append(words, linkTargets...)
 	} else if detectGit {
 		words = append(words, "sh", "-c", hostGitWrapScript, "graft-host-git")
 	}
