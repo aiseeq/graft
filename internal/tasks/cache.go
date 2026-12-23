@@ -284,14 +284,13 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 func (r *Runner) GateInputs(ctx context.Context, add func(...string)) error {
 	seen := map[string]bool{}
 	for _, step := range r.Config.Gate {
-		if step.Task == "" {
-			continue
-		}
-		var reads gateReads
-		if err := r.keyDefinitions(func(parts ...string) {
-			add(append([]string{"definition"}, parts...)...)
-		}, add, step.Task, seen, &reads); err != nil {
-			return err
+		for _, name := range r.stepTasks(step) {
+			var reads gateReads
+			if err := r.keyDefinitions(func(parts ...string) {
+				add(append([]string{"definition"}, parts...)...)
+			}, add, name, seen, &reads); err != nil {
+				return err
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(seen)) {
@@ -343,17 +342,21 @@ func (r *Runner) keyDefinitions(addDefinition, addInputs func(...string), name s
 		}
 	}
 	for _, s := range t.Run {
-		inner := r.Config.GraftTasks(s)
-		if s.Task != "" {
-			inner = []string{s.Task}
-		}
-		for _, name := range inner {
+		for _, name := range r.stepTasks(s) {
 			if err := r.keyDefinitions(addDefinition, addInputs, name, seen, reads); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// stepTasks are the tasks step s runs, as its task or through graft.
+func (r *Runner) stepTasks(s config.Step) []string {
+	if s.Task != "" {
+		return []string{s.Task}
+	}
+	return r.Config.GraftTasks(s)
 }
 
 // keyInputs adds the inputs from outside the tree the cache declares.

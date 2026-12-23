@@ -118,6 +118,39 @@ func TestGatePassKeyChangesWithGoEnvironment(t *testing.T) {
 	}
 }
 
+// The declared inputs of a task count however a gate step runs the task.
+func TestGatePassKeyTakesTheInputsOfStepTasks(t *testing.T) {
+	for _, gate := range []string{"{task: chk}", "[graft, chk]", "{sh: 'true && graft run chk'}"} {
+		t.Run(gate, func(t *testing.T) {
+			root, _ := releaseGateProject(t, "true")
+			writeTestFile(t, filepath.Join(root, ".graft.yaml"), "schema: 1\nversion: {mode: git-tag}\ngate:\n  - "+gate+"\ntasks:\n  chk:\n    cache: {env: [PROBE_INPUT]}\n    run: [{sh: 'true'}]\n")
+			gittest.Run(t, root, "commit", "-qam", "gate")
+			digest := func(input string) string {
+				t.Setenv("PROBE_INPUT", input)
+				a := newGatePassAppForRoot(root)
+				repo, cfg, err := a.open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := a.runner(repo, cfg)
+				defer r.Close()
+				d, err := gateInputsDigest(t.Context(), r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return d
+			}
+			one := digest("1")
+			if digest("1") != one {
+				t.Error("the key changes with the same input")
+			}
+			if digest("2") == one {
+				t.Error("the key does not take the task's input")
+			}
+		})
+	}
+}
+
 func TestGatePassKeyIsScopedToCheckout(t *testing.T) {
 	repo, cfg, runner, configBytes := newGatePassKeyFixture(t)
 	if err := os.WriteFile(filepath.Join(repo.Root, "go.mod"), []byte("module example.test/pass\n\ngo 1.24\n"), 0o600); err != nil {
