@@ -113,12 +113,12 @@ Read the target's configuration and `graft deploy -h` before deploying.
 Run `graft deploy <target>` once in the foreground, without an external
 `timeout` wrapper: the deploy script can invoke sudo and need someone available
 to answer. For `confirm: sudo` without a terminal, graft retries fingerprint
-confirmation until it succeeds, is canceled or PAM refuses for a reason that
-cannot be retried. A reader held by another sudo, or an `fprintd-list` that does
+confirmation until it succeeds, is canceled, the reader refuses 10 requests or
+PAM refuses for a reason that cannot be retried. A reader held by another sudo, or an `fprintd-list` that does
 not answer, is asked again and never ends the deploy; a wait that says `looks
 busy` again and again may be a host whose sudo does not use the reader, so
 check what holds it. It reports the elapsed wait every 10 minutes. On success it
-runs the script; confirmation has no time limit.
+runs the script; the wait itself has no time limit.
 Use `graft deploy versions` to inspect each configured target's version and
 commit when available. Create an environment-fix branch from its reported commit
 only if that commit is known and available locally; otherwise determine its SHA

@@ -509,6 +509,11 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 		if err := a.enforceReviewGuard(ctx, r, o.ReviewerAgreed); err != nil {
 			return err
 		}
+		// The deps and the wait for a fingerprint may take hours: the
+		// script would build a commit nothing has checked.
+		if err := deploy.CheckHead(r.repo, r.cfg.Deploy, r.head); err != nil {
+			return fmt.Errorf("nothing was deployed: %w; run graft deploy %s again", err, r.name)
+		}
 		return a.runDeployScript(ctx, r, o.Args)
 	})
 	if err != nil {
