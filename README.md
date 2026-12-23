@@ -3536,9 +3536,14 @@ release_notes:
     project: Product            # optional: the product's name for {project}; a comment with {project} requires it
     skip_statuses: [On Hold]    # leave these items alone: no note, no move
     skip_keys: [PROJ-100]       # these too, and no subtask follows them; a subtask named by its own key goes as any item
+    description_words: [refactor, linter] # optional word roots for reader-facing description reminders
     require_time: true          # no test deploy without estimates, no transition without a worklog; default false
     quiet: {subtasks: true, labels: [internal]} # suppress release note comments on subtasks and items with these labels; moves and other release work still run
 ```
+
+`release_notes.jira.description_words` is available starting with graft 2.174.0 and optionally lists case-insensitive word roots.
+`deploy check` and `deploy` print reminders for top-level tasks graft will comment on, except subtasks; empty descriptions also count.
+Reminders do not stop a deploy.
 
 `review_guard` is opt in per target and requires `jira_version`: an exact Jira
 version name template. `{version}` is replaced with the version reported by

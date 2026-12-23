@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // timeLayout is how Jira writes the time of a comment or a history entry.
@@ -92,6 +94,67 @@ func (n *adfNode) write(b *strings.Builder) {
 	case "paragraph", "heading", "codeBlock":
 		b.WriteString("\n")
 	}
+}
+
+// descriptionText extracts plain text from Jira's string or ADF description.
+func descriptionText(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	raw = json.RawMessage(strings.TrimSpace(string(raw)))
+	if len(raw) == 0 {
+		return "", nil
+	}
+	if string(raw) == "null" {
+		return "", nil
+	}
+	var plain string
+	if raw[0] == '"' {
+		if err := json.Unmarshal(raw, &plain); err != nil {
+			return "", fmt.Errorf("invalid string description: %w", err)
+		}
+		return plain, nil
+	}
+	var body adfNode
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return "", fmt.Errorf("invalid ADF description: %w", err)
+	}
+	if body.Type != "doc" {
+		return "", fmt.Errorf("invalid ADF description: expected document, got %q", body.Type)
+	}
+	var text strings.Builder
+	body.write(&text)
+	return strings.TrimSpace(text.String()), nil
+}
+
+// DescriptionWord returns the first complete text word that starts with root.
+func DescriptionWord(text, root string) (string, bool) {
+	want := strings.ToLower(root)
+	for start := 0; start < len(text); {
+		_, size := utf8.DecodeRuneInString(text[start:])
+		if size == 0 {
+			break
+		}
+		r, _ := utf8.DecodeRuneInString(text[start:])
+		if !unicode.IsLetter(r) && !unicode.IsNumber(r) {
+			start += size
+			continue
+		}
+		end := start + size
+		for end < len(text) {
+			r, size = utf8.DecodeRuneInString(text[end:])
+			if !unicode.IsLetter(r) && !unicode.IsNumber(r) {
+				break
+			}
+			end += size
+		}
+		word := text[start:end]
+		if strings.HasPrefix(strings.ToLower(word), want) {
+			return word, true
+		}
+		start = end
+	}
+	return "", false
 }
 
 // CameInto returns when the item last came into one of the statuses from a

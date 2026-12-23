@@ -576,8 +576,9 @@ type ReleaseNotes struct {
 
 // JiraNotes says which keys are this project's and what the comment says.
 type JiraNotes struct {
-	ProjectKeys []string `yaml:"project_keys"`
-	Comment     string   `yaml:"comment"`
+	ProjectKeys      []string `yaml:"project_keys"`
+	DescriptionWords []string `yaml:"description_words"`
+	Comment          string   `yaml:"comment"`
 	// Project is the product's name, for {project} in a comment.
 	Project string `yaml:"project"`
 	// RemovedWorkKeys is the key work_keys, an error now: graft always
@@ -1350,6 +1351,11 @@ func (c *Config) validateReleaseNotes() error {
 	for _, k := range n.Jira.SkipKeys {
 		if !c.isProjectKey(k) {
 			return fmt.Errorf("release_notes.jira.skip_keys: %q is not an item of release_notes.jira.project_keys, such as PROJ-123", k)
+		}
+	}
+	for i, word := range n.Jira.DescriptionWords {
+		if strings.TrimSpace(word) == "" {
+			return fmt.Errorf("release_notes.jira.description_words[%d]: must not be empty", i)
 		}
 	}
 	if n.Jira.Quiet != nil {

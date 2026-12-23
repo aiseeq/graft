@@ -144,6 +144,9 @@ type deployRun struct {
 	// moveOut are the items whose commits a deploy to a held target
 	// reverts: they leave the window's version for the next one.
 	moveOut *versionMove
+	// descriptionReminders prevents the shared note inspection from printing
+	// the same Jira description reminder twice during one deploy.
+	descriptionReminders map[string]bool
 	// dryRun is graft deploy check: the checks record nothing and never
 	// wait for a sudo password.
 	dryRun bool
@@ -1358,7 +1361,7 @@ func (a *App) inspectNote(ctx context.Context, run *deployRun, client *jira.Clie
 	if !ok || !slices.Contains(notes.ProjectKeys, project) {
 		return noteInspection{stop: noteProject}
 	}
-	issue, err := client.Issue(ctx, key)
+	issue, err := client.IssueWithDescription(ctx, key, len(notes.DescriptionWords) > 0)
 	if err != nil {
 		return noteInspection{err: err}
 	}
@@ -1372,7 +1375,45 @@ func (a *App) inspectNote(ctx context.Context, run *deployRun, client *jira.Clie
 	if !yours {
 		return noteInspection{issue: issue, stop: noteNotOurs}
 	}
-	return noteInspection{issue: issue, quietReason: quietNoteReason(notes.Quiet, issue)}
+	quietReason := quietNoteReason(notes.Quiet, issue)
+	if quietReason == "" {
+		a.descriptionReminder(run, key, issue)
+	}
+	return noteInspection{issue: issue, quietReason: quietReason}
+}
+
+// descriptionReminder reports description issues without affecting deploy decisions.
+func (a *App) descriptionReminder(run *deployRun, key string, issue jira.Issue) {
+	words := run.cfg.ReleaseNotes.Jira.DescriptionWords
+	if len(words) == 0 {
+		return
+	}
+	if run.descriptionReminders == nil {
+		run.descriptionReminders = map[string]bool{}
+	}
+	if run.descriptionReminders[key] {
+		return
+	}
+	if issue.DescriptionError != nil {
+		run.descriptionReminders[key] = true
+		a.printf("could not read the description of %s: %v", key, issue.DescriptionError)
+		return
+	}
+	if issue.Subtask {
+		return
+	}
+	if strings.TrimSpace(issue.Description) == "" {
+		run.descriptionReminders[key] = true
+		a.printf("release_notes.jira.description_words: %s: description is empty; please rewrite it for the reader", key)
+		return
+	}
+	for _, word := range words {
+		if found, ok := jira.DescriptionWord(issue.Description, word); ok {
+			run.descriptionReminders[key] = true
+			a.printf("release_notes.jira.description_words: %s: found %q; please rewrite the description for the reader", key, found)
+			return
+		}
+	}
 }
 
 // notifyFallback reports once per task that Jira refused notifyUsers=false.
