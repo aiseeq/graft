@@ -1385,7 +1385,7 @@ func (a *App) inspectNote(ctx context.Context, run *deployRun, client *jira.Clie
 // descriptionReminder reports description issues without affecting deploy decisions.
 func (a *App) descriptionReminder(run *deployRun, key string, issue jira.Issue) {
 	words := run.cfg.ReleaseNotes.Jira.DescriptionWords
-	if len(words) == 0 {
+	if len(words) == 0 || issue.Subtask {
 		return
 	}
 	if run.descriptionReminders == nil {
@@ -1399,12 +1399,9 @@ func (a *App) descriptionReminder(run *deployRun, key string, issue jira.Issue) 
 		a.printf("could not read the description of %s: %v", key, issue.DescriptionError)
 		return
 	}
-	if issue.Subtask {
-		return
-	}
 	if strings.TrimSpace(issue.Description) == "" {
 		run.descriptionReminders[key] = true
-		a.printf("release_notes.jira.description_words: %s: description is empty; please rewrite it for the reader", key)
+		a.printf("release_notes.jira.description_words: %s: the description has no text; please write it for the reader", key)
 		return
 	}
 	for _, word := range words {

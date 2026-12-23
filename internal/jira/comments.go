@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 )
 
 // timeLayout is how Jira writes the time of a comment or a history entry.
@@ -98,14 +97,8 @@ func (n *adfNode) write(b *strings.Builder) {
 
 // descriptionText extracts plain text from Jira's string or ADF description.
 func descriptionText(raw json.RawMessage) (string, error) {
-	if len(raw) == 0 {
-		return "", nil
-	}
 	raw = json.RawMessage(strings.TrimSpace(string(raw)))
-	if len(raw) == 0 {
-		return "", nil
-	}
-	if string(raw) == "null" {
+	if len(raw) == 0 || string(raw) == "null" {
 		return "", nil
 	}
 	var plain string
@@ -127,32 +120,23 @@ func descriptionText(raw json.RawMessage) (string, error) {
 	return strings.TrimSpace(text.String()), nil
 }
 
-// DescriptionWord returns the first complete text word that starts with root.
+// DescriptionWord finds root, one word or several, where a word of text starts,
+// whatever the case, and returns it up to the end of its last word.
 func DescriptionWord(text, root string) (string, bool) {
-	want := strings.ToLower(root)
-	for start := 0; start < len(text); {
-		_, size := utf8.DecodeRuneInString(text[start:])
-		if size == 0 {
-			break
-		}
-		r, _ := utf8.DecodeRuneInString(text[start:])
-		if !unicode.IsLetter(r) && !unicode.IsNumber(r) {
-			start += size
+	inWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+	letters, want := []rune(text), []rune(strings.TrimSpace(root))
+	for start := 0; start+len(want) <= len(letters); start++ {
+		if start > 0 && inWord(letters[start-1]) {
 			continue
 		}
-		end := start + size
-		for end < len(text) {
-			r, size = utf8.DecodeRuneInString(text[end:])
-			if !unicode.IsLetter(r) && !unicode.IsNumber(r) {
-				break
-			}
-			end += size
+		end := start + len(want)
+		if !strings.EqualFold(string(letters[start:end]), string(want)) {
+			continue
 		}
-		word := text[start:end]
-		if strings.HasPrefix(strings.ToLower(word), want) {
-			return word, true
+		for end < len(letters) && inWord(letters[end]) {
+			end++
 		}
-		start = end
+		return string(letters[start:end]), true
 	}
 	return "", false
 }

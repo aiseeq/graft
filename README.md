@@ -3541,8 +3541,8 @@ release_notes:
     quiet: {subtasks: true, labels: [internal]} # suppress release note comments on subtasks and items with these labels; moves and other release work still run
 ```
 
-`release_notes.jira.description_words` is available starting with graft 2.174.0 and optionally lists case-insensitive word roots.
-`deploy check` and `deploy` print reminders for top-level tasks graft will comment on, except subtasks; empty descriptions also count.
+`release_notes.jira.description_words` is available starting with graft 2.174.0 and optionally lists case-insensitive word roots, of one word or several.
+`deploy check` and `deploy` print reminders for top-level tasks graft will comment on, except subtasks; descriptions without text also count.
 Reminders do not stop a deploy.
 
 `review_guard` is opt in per target and requires `jira_version`: an exact Jira

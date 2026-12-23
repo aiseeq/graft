@@ -34,7 +34,7 @@ func TestDeployDescriptionWordsReminder(t *testing.T) {
 	wantLines(t, out, []string{
 		`release_notes.jira.description_words: PROJ-1: found "Internal"; please rewrite the description for the reader`,
 		`release_notes.jira.description_words: PROJ-6: found "гейтом"; please rewrite the description for the reader`,
-		"release_notes.jira.description_words: PROJ-3: description is empty; please rewrite it for the reader",
+		"release_notes.jira.description_words: PROJ-3: the description has no text; please write it for the reader",
 	}, []string{"PROJ-2: found", "PROJ-4: found", "PROJ-5: found"})
 }
 
@@ -67,7 +67,7 @@ func TestDeployDescriptionWordsKeepsReadWarning(t *testing.T) {
 	if !strings.Contains(out, "release note for PROJ-1 not posted:") {
 		t.Fatalf("missing release note failure warning:\n%s", out)
 	}
-	if strings.Contains(out, "please rewrite") || strings.Contains(out, "description is empty") {
+	if strings.Contains(out, "description_words") {
 		t.Fatalf("reported a description reminder after issue read failure:\n%s", out)
 	}
 }
