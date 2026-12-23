@@ -118,19 +118,6 @@ func TestTicketJournalUnavailableAndFailure(t *testing.T) {
 	}
 }
 
-func TestTicketJournalDeployNote(t *testing.T) {
-	repo := ticketJournalRepo(t)
-	log := ticketJournalStub(t, `[{"path":"docs/tasks/ticket.md","slug":"proj-123-fix","status":"в работе"}]`, false)
-	(&App{}).ticketJournalForMessage(context.Background(), repo, "fix: proj-123-fix deployed", "deploy staging v1.2.3: ok")
-	got, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(got), "deploy staging v1.2.3: ok") {
-		t.Fatalf("missing deploy outcome: %q", got)
-	}
-}
-
 func TestDeployTrackedTasksIsNotNotedAfterDeploy(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())

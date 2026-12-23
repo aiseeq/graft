@@ -35,40 +35,57 @@ type ticketJournalTarget struct {
 	inTree         bool
 }
 
+// ticketJournals are the tickets of a project and the tk that writes to them.
+type ticketJournals struct {
+	repo     *gitx.Repo
+	root, tk string
+	env      []string
+	tickets  []journalTicket
+}
+
+// ticketJournal notes a commit in the ticket its message or branch names.
 func (a *App) ticketJournal(ctx context.Context, repo *gitx.Repo, msg, kind string) {
-	a.writeTicketJournal(ctx, repo, msg, kind, true)
-}
-
-func (a *App) ticketJournalForMessage(ctx context.Context, repo *gitx.Repo, msg, kind string) {
-	a.writeTicketJournal(ctx, repo, msg, kind, false)
-}
-
-func (a *App) writeTicketJournal(ctx context.Context, repo *gitx.Repo, msg, kind string, includeBranch bool) {
 	ctx, cancel := context.WithTimeout(ctx, ticketJournalTimeout)
 	defer cancel()
-	target, skipped, err := a.findTicketJournalTarget(ctx, repo, msg, includeBranch)
+	target, skipped, err := a.findTicketJournalTarget(ctx, repo, msg)
 	if err != nil {
 		a.warn("ticket journal was not written: finding main checkout: %v", err)
 		return
 	}
 	if skipped {
-		fmt.Fprintln(a.Stderr, "graft: ticket journal skipped: separate git dir")
+		a.ticketJournalSkipped()
 		return
 	}
 	if target == nil {
 		return
 	}
 	if target.inTree {
-		if strings.HasPrefix(kind, "commit ") && filepath.Clean(repo.Root) == filepath.Clean(target.root) {
-			return
+		if filepath.Clean(repo.Root) != filepath.Clean(target.root) {
+			a.ticketNotNoted([]string{target.id}, kind)
 		}
-		fmt.Fprintf(a.Stderr, "graft: ticket %s: not noted (docs/tasks is tracked): %s\n", target.id, kind)
 		return
 	}
-	note := fmt.Sprintf("%s graft %s", time.Now().Format("15:04 MST"), kind)
-	if _, err := runTicketCommand(ctx, target.root, target.env, target.tk, "note", target.tkID, note, "--by", "graft"); err != nil {
-		a.warn("ticket journal was not written: tk note: %v", err)
+	if err := target.note(ctx, kind); err != nil {
+		a.warn("ticket journal was not written: %v", err)
 	}
+}
+
+func (a *App) ticketJournalSkipped() {
+	fmt.Fprintln(a.Stderr, "graft: ticket journal skipped: separate git dir")
+}
+
+// ticketNotNoted names the tickets a note would leave as uncommitted changes.
+func (a *App) ticketNotNoted(ids []string, kind string) {
+	fmt.Fprintf(a.Stderr, "graft: ticket %s: not noted (docs/tasks is tracked): %s\n", strings.Join(ids, ", "), kind)
+}
+
+// note adds a journal line to a ticket outside the repository's tree.
+func (t *ticketJournalTarget) note(ctx context.Context, kind string) error {
+	note := fmt.Sprintf("%s graft %s", time.Now().Format("15:04 MST"), kind)
+	if _, err := runTicketCommand(ctx, t.root, t.env, t.tk, "note", t.tkID, note, "--by", "graft"); err != nil {
+		return fmt.Errorf("tk note: %w", err)
+	}
+	return nil
 }
 
 // commitTicketNote writes the commit's note into the tracked ticket as base,
@@ -88,7 +105,7 @@ func (a *App) commitTicketNote(ctx context.Context, repo *gitx.Repo, plan commit
 	}
 	ctx, cancel := context.WithTimeout(ctx, ticketJournalTimeout)
 	defer cancel()
-	target, _, err := a.findTicketJournalTarget(ctx, repo, plan.message, true)
+	target, _, err := a.findTicketJournalTarget(ctx, repo, plan.message)
 	if err != nil || target == nil || !target.inTree || target.id == "" {
 		return nil, err
 	}
@@ -135,94 +152,89 @@ func (a *App) commitTicketNote(ctx context.Context, repo *gitx.Repo, plan commit
 	return &ownPath{path: rel, mode: mode, base: blob, next: next}, nil
 }
 
-func (a *App) findTicketJournalTarget(ctx context.Context, repo *gitx.Repo, msg string, includeBranch bool) (*ticketJournalTarget, bool, error) {
-	root, skipped, tk, env, tickets, branch, err := loadJournalCandidates(ctx, repo, includeBranch)
-	if err != nil || skipped || root == "" {
+func (a *App) findTicketJournalTarget(ctx context.Context, repo *gitx.Repo, msg string) (*ticketJournalTarget, bool, error) {
+	journals, skipped, err := loadTicketJournals(ctx, repo)
+	if err != nil || journals == nil {
 		return nil, skipped, err
 	}
-	selected := chooseJournalTicketNamed(tickets, msg, branch, root)
+	branch, err := repo.Branch()
+	if err != nil {
+		return nil, false, fmt.Errorf("reading branch: %w", err)
+	}
+	selected := chooseJournalTicketNamed(journals.tickets, msg, branch, journals.root)
 	if selected == nil {
 		return nil, false, nil
 	}
-	target, err := resolveJournalTicket(repo, root, tk, env, tickets, selected)
+	target, err := journals.resolve(selected.ticket, selected.tkID)
 	return target, false, err
 }
 
-func loadJournalCandidates(ctx context.Context, repo *gitx.Repo, includeBranch bool) (string, bool, string, []string, []journalTicket, string, error) {
+// loadTicketJournals lists the tickets of the main checkout, with args for
+// tk ls. It is nil without docs/tasks, without tk, or with a separate git
+// directory, which skipped tells.
+func loadTicketJournals(ctx context.Context, repo *gitx.Repo, args ...string) (journals *ticketJournals, skipped bool, err error) {
 	root, skipped, err := ticketJournalRoot(repo)
 	if err != nil || skipped {
-		return "", skipped, "", nil, nil, "", err
+		return nil, skipped, err
 	}
 	tasks := filepath.Join(root, "docs", "tasks")
 	st, err := os.Stat(tasks)
 	if os.IsNotExist(err) || err == nil && !st.IsDir() {
-		return "", false, "", nil, nil, "", nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return "", false, "", nil, nil, "", fmt.Errorf("checking docs/tasks: %w", err)
+		return nil, false, fmt.Errorf("checking docs/tasks: %w", err)
 	}
 	tk, err := journalTKPath()
 	if err != nil || tk == "" {
-		return "", false, "", nil, nil, "", err
+		return nil, false, err
 	}
 	env, err := journalEnv()
 	if err != nil {
-		return "", false, "", nil, nil, "", err
+		return nil, false, err
 	}
-	out, err := runTicketCommand(ctx, root, env, tk, "ls", "--json", "--root", root)
+	out, err := runTicketCommand(ctx, root, env, tk, append([]string{"ls", "--json", "--root", root}, args...)...)
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", false, "", nil, nil, "", fmt.Errorf("tk ls timed out")
+			return nil, false, fmt.Errorf("tk ls timed out")
 		}
-		return "", false, "", nil, nil, "", fmt.Errorf("tk ls: %w", err)
+		return nil, false, fmt.Errorf("tk ls: %w", err)
 	}
 	tickets, err := parseJournalTickets(out)
 	if err != nil {
-		return "", false, "", nil, nil, "", fmt.Errorf("tk ls returned invalid JSON: %w", err)
+		return nil, false, fmt.Errorf("tk ls returned invalid JSON: %w", err)
 	}
-	branch := ""
-	if includeBranch {
-		branch, err = repo.Branch()
-		if err != nil {
-			return "", false, "", nil, nil, "", fmt.Errorf("reading branch: %w", err)
-		}
-	}
-	return root, false, tk, env, tickets, branch, nil
+	return &ticketJournals{repo: repo, root: root, tk: tk, env: env, tickets: tickets}, false, nil
 }
 
 type journalTicketSelection struct {
 	slug, tkID string
+	ticket     journalTicket
 }
 
-func resolveJournalTicket(repo *gitx.Repo, root, tk string, env []string, tickets []journalTicket, selected *journalTicketSelection) (*ticketJournalTarget, error) {
-	var ticket *journalTicket
-	for i := range tickets {
-		if tickets[i].Slug == selected.slug && ticketInRootTasks(tickets[i].Path, root) {
-			ticket = &tickets[i]
-			break
-		}
-	}
-	if ticket == nil {
-		return nil, fmt.Errorf("selected ticket %q is missing from tk ls output", selected.slug)
-	}
-	path := ticket.Path
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(root, path)
-	}
+func (j *ticketJournals) resolve(ticket journalTicket, tkID string) (*ticketJournalTarget, error) {
+	path := j.path(ticket)
 	resolved, err := resolveTicketPath(path)
 	if err != nil {
 		return nil, err
 	}
-	resolvedRoot, err := filepath.EvalSymlinks(root)
+	resolvedRoot, err := filepath.EvalSymlinks(j.root)
 	if err != nil {
 		return nil, fmt.Errorf("resolving repository root: %w", err)
 	}
 	within := resolved == resolvedRoot || strings.HasPrefix(resolved, resolvedRoot+string(filepath.Separator))
-	ignored, err := journalPathIgnored(repo, root, path, within)
+	ignored, err := journalPathIgnored(j.repo, j.root, path, within)
 	if err != nil {
 		return nil, err
 	}
-	return &ticketJournalTarget{id: selected.slug, tkID: selected.tkID, path: path, root: root, tk: tk, env: env, inTree: within && !ignored}, nil
+	return &ticketJournalTarget{id: ticket.Slug, tkID: tkID, path: path, root: j.root, tk: j.tk, env: j.env, inTree: within && !ignored}, nil
+}
+
+func (j *ticketJournals) path(ticket journalTicket) string {
+	if filepath.IsAbs(ticket.Path) {
+		return ticket.Path
+	}
+	return filepath.Join(j.root, ticket.Path)
 }
 
 func resolveTicketPath(path string) (string, error) {
@@ -256,18 +268,28 @@ func journalPathIgnored(repo *gitx.Repo, root, path string, within bool) (bool, 
 func chooseJournalTicketNamed(tickets []journalTicket, msg, branch, root string) *journalTicketSelection {
 	text := msg + "\n" + branch
 	for _, ticket := range tickets {
-		if !ticketInRootTasks(ticket.Path, root) || ticket.Slug == "" || ticketClosed(ticket.Status) {
+		if !ticketInRootTasks(ticket.Path, root) {
 			continue
 		}
-		if containsWholeSlug(text, ticket.Slug) {
-			return &journalTicketSelection{slug: ticket.Slug, tkID: ticket.Slug}
-		}
-		filename := filepath.Base(ticket.Path)
-		if containsWholeSlug(text, filename) {
-			return &journalTicketSelection{slug: ticket.Slug, tkID: filename}
+		if id := ticketNamedIn(ticket, text); id != "" {
+			return &journalTicketSelection{slug: ticket.Slug, tkID: id, ticket: ticket}
 		}
 	}
 	return nil
+}
+
+// ticketNamedIn is the name, slug or file name, by which text names an open
+// ticket, "" when it does not.
+func ticketNamedIn(ticket journalTicket, text string) string {
+	if ticket.Slug == "" || ticketClosed(ticket.Status) {
+		return ""
+	}
+	for _, name := range []string{ticket.Slug, filepath.Base(ticket.Path)} {
+		if containsWholeSlug(text, name) {
+			return name
+		}
+	}
+	return ""
 }
 
 func ticketJournalRoot(repo *gitx.Repo) (string, bool, error) {

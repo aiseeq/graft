@@ -148,6 +148,8 @@ type deployRun struct {
 	// trunkMergeFailed tells a deploy that went live and recorded while
 	// merge_into_trunk failed, from one whose script exited 3 itself.
 	trunkMergeFailed bool
+	// live is set once the deploy script put head on the target.
+	live bool
 	// noPrompt is set once a live deploy has a refusal: the records it
 	// still reads are read as deploy check reads them, without asking for a
 	// sudo password, since the deploy will not go on.
@@ -327,27 +329,6 @@ func (a *App) prepareDeploy(ctx context.Context, o DeployOptions) (*deployRun, e
 	return r, nil
 }
 
-func (a *App) noteDeployJournal(ctx context.Context, r *deployRun, deployErr error) {
-	if r.head == "" {
-		return
-	}
-	message, err := r.repo.Git("show", "-s", "--format=%B", r.head)
-	if err != nil {
-		a.warn("ticket journal was not written: reading deployed commit message: %v", err)
-		return
-	}
-	identity := r.version
-	if identity == "" {
-		identity = gitx.Short(r.head)
-	}
-	result := map[bool]string{true: "ok", false: "failed"}[deployErr == nil]
-	// Only a failed deploy has a failed trunk merge: the release is live.
-	if r.trunkMergeFailed {
-		result = "live, the merge into the trunk failed"
-	}
-	a.ticketJournalForMessage(ctx, r.repo, message, fmt.Sprintf("deploy %s %s: %s", r.name, identity, result))
-}
-
 func beginMachineDeployment(project, target string, lk *lock.Lock) (func() error, func() error, error) {
 	release, err := deploystate.Register(project, target)
 	if err != nil {
@@ -510,6 +491,7 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 	if err := deploy.CheckHead(r.repo, r.cfg.Deploy, r.head); err != nil {
 		return errors.Join(fmt.Errorf("the deploy script finished, but %w; the deployed commit is not recorded", err), a.recordFreezeJournal(r))
 	}
+	r.live = true
 	a.printf("deployed %s to %s", gitx.Short(r.head), r.name)
 	recordErr := a.recordDeployment(ctx, r)
 	a.reportReviewerReminder(ctx, r)
@@ -4258,6 +4240,7 @@ func isRevert(subject string) bool {
 
 type deliveredCommit struct {
 	sha, subject, body string
+	parents            string // their hashes, separated by spaces
 	// merge is a commit with more than one parent.
 	merge bool
 }
@@ -4283,7 +4266,7 @@ func logCommits(repo *gitx.Repo, args ...string) ([]deliveredCommit, error) {
 		if len(f) != 4 {
 			return nil, fmt.Errorf("unexpected git log record %q", rec)
 		}
-		commits = append(commits, deliveredCommit{sha: f[0], subject: f[2], body: f[3], merge: strings.Contains(f[1], " ")})
+		commits = append(commits, deliveredCommit{sha: f[0], parents: f[1], subject: f[2], body: f[3], merge: strings.Contains(f[1], " ")})
 	}
 	return commits, nil
 }

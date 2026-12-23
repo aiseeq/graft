@@ -1665,6 +1665,35 @@ the ticket slug or filename ID. A failed push leaves the ticket alone; an
 unnamed ticket is never selected.
 Journaling is skipped when the shared Git directory is not `<main checkout>/.git`, including separate-git-dir repositories and worktrees based on them.
 
+#### Ticket notes
+
+Graft also adds one line to the journal of each ticket whose commits a merge,
+an install or a deploy brought in, closed tickets included:
+
+- `graft merge <commit> of <branch> into <trunk>: gate passed`, once the merge
+  is on the trunk;
+- `graft install <version> to <path>: ok (commit <hash>)`, once per command. It
+  says `ok, the task failed after it` when a later step of the task failed;
+- `graft deploy <target> <version>: ok (commit <hash>)`. A deploy that is live
+  while a step after it failed says so. One that failed is noted `failed`, only
+  in the ticket the deployed commit belongs to.
+
+A commit belongs to a ticket when graft noted its hash there, as a commit or as
+a merge, or when its message names the slug or file name of an open ticket; for
+a merge the branch name counts too. So a batch or a rebase whose messages name
+no ticket still finds them. A commit of no ticket is passed over in silence.
+
+What came in is counted from the commit that was there before: the revision of
+the installed Go binary, or `deployed_sha`. Without one it is the whole
+history, less what the ticket's own notes say that place already has, and
+closed tickets are left alone. Commits a release withholds are
+noted by the release that lets them out. Repeating a command adds no line.
+
+The status of a ticket is never changed. A journal that cannot be written is
+one warning, and the command's result stays as it was. Tickets tracked in the
+repository are left alone and named on one `not noted` line. A project without
+`docs/tasks` does not run `tk`.
+
 ### Hooks
 
 `graft init` writes small `sh` shims into `hooks.dir` (`.githooks` by
@@ -3572,14 +3601,9 @@ response body; a command transport returns the response on stdout.
 
 graft does not know how to deploy your project; your script does. graft runs
 it in the foreground and wraps it with the steps every deploy needs.
-After a deploy finishes, graft asks `tk` to note the target, version (or commit
-hash), and outcome for the ticket named by the deployed commit message when its
-file is outside the checkout or ignored by Git. For a ticket in the repository
-tree, graft prints `not noted (docs/tasks is tracked)` and leaves the file
-unchanged. A deploy that fails its initial tree, published-head, or lock checks
-does not write a ticket note. The deployed commit message must name the ticket
-slug or filename ID; graft does not select a ticket from the current branch or
-from its work status.
+After a deploy, graft notes it in the tickets it brought to the target
+([ticket notes](#ticket-notes)). A deploy that fails its initial tree,
+published-head, or lock checks does not write a ticket note.
 
 ```yaml
 deploy:
