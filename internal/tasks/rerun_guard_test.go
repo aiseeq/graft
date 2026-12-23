@@ -366,6 +366,50 @@ func TestSkipped(t *testing.T) { t.Skip("control") }
 	}
 }
 
+// go test runs a top-level test whole, so the subtests that passed next to
+// the failed one belong to the selection. Another top-level test does not,
+// nor does a second run of the same one.
+func TestRerunOfATableTest(t *testing.T) {
+	for _, tc := range []struct {
+		name, failed, step string
+		exact              bool
+	}{
+		{"siblings", "TestX/b", "[go, test, -json, -count=1, '{args}']", true},
+		{"beforesubtests", "TestX", "[go, test, -json, -count=1, '{args}']", true},
+		{"twice", "TestX/b", "[go, test, -json, -count=2, '{args}']", false},
+		{"neighbour", "TestX/b", "[go, test, -json, -count=1, '{args}', -run, 'TestX|TestNeighbor']", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			guardMachine(t)
+			p := newCheckProject(t, "verify: {full: [e2e]}\ntasks:\n  e2e: {heavy: true, remote: false, tests: go, run: ["+tc.step+"]}\n")
+			p.write("go.mod", "module projectA\n\ngo 1.24\n")
+			p.write("x_test.go", `package projectA
+import "testing"
+func TestX(t *testing.T) {
+	for _, name := range []string{"a", "b", "c"} {
+		t.Run(name, func(t *testing.T) {})
+	}
+}
+func TestNeighbor(t *testing.T) {}
+`)
+			p.record("e2e", time.Minute, stats.ResultFail, nil, taskcache.Test{"go", "projectA", tc.failed})
+			for i := range 2 {
+				ticket := "e2e priority"
+				if i == 1 && !tc.exact {
+					ticket = "e2e"
+				}
+				log := p.attemptRerun(ticket)
+				if got := strings.Contains(log, "selected more or different tests"); got != (i == 0 && !tc.exact) {
+					t.Errorf("attempt %d: warned %t\n%s", i+1, got, log)
+				}
+				if got := p.verify(false); strings.Contains(got, "TestX passed alone") != tc.exact {
+					t.Errorf("attempt %d: %s", i+1, got)
+				}
+			}
+		})
+	}
+}
+
 // An inner --rerun has its own watch. Its skips may clear its own marker
 // but must leave an unreported dependency visible to the calling shell.
 func TestRerunNestedWatch(t *testing.T) {

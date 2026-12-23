@@ -353,7 +353,7 @@ func (r *Runner) checkRerun(f *frame) {
 	if f.rerunUnknownReport {
 		fmt.Fprintf(r.Stderr, "graft: warning: rerun of %s had a missing or incomplete step report, rerun priority disabled\n", req.source)
 		// Even a partial report can prove that too many tests ran.
-		if len(executed) <= len(req.tests) {
+		if _, extra := req.compare(executed); extra == 0 {
 			return
 		}
 	}

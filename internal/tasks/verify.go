@@ -320,6 +320,9 @@ func (l workLine) testResults(failure taskcache.Entry, target string) (map[taskc
 			note(e.Failed, stats.ResultFail)
 			note(e.Flaky, stats.ResultFlaky)
 			note(e.Passed, e.Result)
+			for _, id := range e.Passed {
+				note(goParents(id), e.Result)
+			}
 			if e.RerunOf == failure.Task {
 				note(e.RerunMissed, stats.ResultFail)
 			}
@@ -347,21 +350,61 @@ func (run singleRun) passedAlone(source, target string, status map[taskcache.Tes
 	return entry.Time, true
 }
 
-// Report order may differ. Compare the executed IDs, including repeated
-// names. Skipped neighbours did not run.
+// sameTests says whether executed is the run's selection, whole and alone.
 func (run singleRun) sameTests(executed []taskcache.Test) bool {
-	if len(executed) != len(run.tests) {
-		return false
-	}
+	missing, extra := run.compare(executed)
+	return missing == 0 && extra == 0
+}
+
+// compare counts the tests of the run that executed lacks and the executed
+// ones it did not select. Report order may differ, so it compares the IDs,
+// including repeated names. Skipped neighbours did not run. go test runs a
+// top-level test whole: its other subtests are part of the selection, and a
+// test that failed before its subtests started has run when one of them has.
+func (run singleRun) compare(executed []taskcache.Test) (missing, extra int) {
 	want := make(map[taskcache.Test]int, len(run.tests))
 	for _, test := range run.tests {
 		want[test]++
 	}
+	missing = len(run.tests)
 	for _, test := range executed {
-		if want[test] == 0 {
-			return false
+		left, seen := want[test]
+		switch {
+		case left > 0:
+			missing--
+			want[test]--
+		case !seen && run.runsWhole(test):
+			want[test] = 0
+			for _, parent := range goParents(test) {
+				if want[parent] > 0 {
+					want[parent]--
+					missing--
+				}
+			}
+		default:
+			extra++
 		}
-		want[test]--
 	}
-	return true
+	return missing, extra
+}
+
+// goParents returns the Go tests that ran test as their subtest. A report
+// lists the subtests alone.
+func goParents(test taskcache.Test) []taskcache.Test {
+	if test[0] != config.TestsGo {
+		return nil
+	}
+	var parents []taskcache.Test
+	for i, c := range test[2] {
+		if c == '/' {
+			parents = append(parents, taskcache.Test{test[0], test[1], test[2][:i]})
+		}
+	}
+	return parents
+}
+
+// runsWhole says whether test is of the Go top-level test the run names.
+func (run singleRun) runsWhole(test taskcache.Test) bool {
+	of := run.tests[0]
+	return test[0] == config.TestsGo && of[0] == test[0] && of[1] == test[1] && rerunTitle(test) == run.title
 }

@@ -2025,7 +2025,8 @@ For example, after fixing a login test you might see
 
 If the first command passes on the current whole tree and its report
 shows that exactly the selected tests ran, the next report says
-`passed alone` and asks for the whole task. Only that task can prove
+`passed alone` and asks for the whole task. `go test` runs a
+top-level test whole, so the subtests next to the failed one count as selected. Only that task can prove
 its check. A test that now skips gets a `was failing, now skipped` line.
 
 Use `graft e2e --rerun` to run the first five selections one at a time.
