@@ -270,7 +270,6 @@ func (r *Runner) raceQueues(ctx context.Context, q *localQueue, cmd *exec.Cmd, r
 		if top.queued != q {
 			q.finish(ctx, remoteWon, err)
 			r.waitedFor(q.adm)
-			r.recordGatePreQueue(q.adm.QueueAt)
 			err = errors.Join(err, q.releaseErr)
 		}
 	}()

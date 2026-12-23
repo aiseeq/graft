@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/jira"
 )
 
@@ -34,9 +34,18 @@ func conventionalReturn(t *testing.T, r *withheldRepo) ([]deliveredCommit, deliv
 	return []deliveredCommit{{sha: w, subject: "fix: PROJ-1 work"}, r1, r2}, r2
 }
 
+// ticketNote is what ticket.required says of a commit of the index as msg.
+func ticketNote(t *testing.T, repo *gitx.Repo, cfg *config.Config, msg string) string {
+	t.Helper()
+	var said strings.Builder
+	if err := (&App{Stderr: &said}).noteTicket(repo, cfg, msg, "", false); err != nil {
+		t.Fatal(err)
+	}
+	return said.String()
+}
+
 func TestUnknownRevertTargetKeepsMainExemptions(t *testing.T) {
 	r := newWithheldRepo(t, "base\n")
-	base := r.head()
 	change := "staged\n"
 	r.writePath("extra.txt", &change)
 	r.git("add", "extra.txt")
@@ -49,8 +58,8 @@ func TestUnknownRevertTargetKeepsMainExemptions(t *testing.T) {
 	if _, err := prepareCommit(r.repo, cfg, commit.subject+"\n\n"+commit.body, 0, false); err != nil {
 		t.Fatalf("prepareCommit with unknown revert target = %v, want main's exemption", err)
 	}
-	if err := requireTicket(r.repo, cfg, commit.subject+"\n\n"+commit.body, ""); err != nil {
-		t.Fatalf("requireTicket with unknown revert target = %v, want main's exemption", err)
+	if note := ticketNote(t, r.repo, cfg, commit.subject+"\n\n"+commit.body); note != "" {
+		t.Fatalf("a revert with an unknown target is said to need a ticket: %s", note)
 	}
 	freeze := &activeFreeze{config: &config.DeployTarget{ApprovedRelease: &config.ApprovedRelease{}}, name: "projectA"}
 	if err := checkFreezeCommit(t.Context(), nil, &deployRun{repo: r.repo, cfg: cfg}, freeze, nil, cfg.Ticket.Regexp, commit, ""); err != nil {
@@ -59,11 +68,6 @@ func TestUnknownRevertTargetKeepsMainExemptions(t *testing.T) {
 	removed, err := revertedIn(&deployRun{repo: r.repo}, []loggedCommit{{deliveredCommit: commit}})
 	if err != nil || len(removed) != 0 {
 		t.Fatalf("sweep with unknown revert target = (%v, %v), want pass with no resolved SHA", removed, err)
-	}
-	r.git("commit", "-m", commit.subject, "-m", commit.body)
-	outside, err := (&App{}).outsideHold(context.Background(), &deployRun{repo: r.repo, head: r.head()}, &config.DeployTarget{}, base, "")
-	if err != nil || len(outside) != 0 {
-		t.Fatalf("release with unknown revert target = (%v, %v), want main's exemption", outside, err)
 	}
 }
 
@@ -156,21 +160,6 @@ func TestRevertReturningWorkIsCheckedByFreeze(t *testing.T) {
 	}
 }
 
-func TestRevertReturningWorkIsOutsideReleaseHold(t *testing.T) {
-	r := newWithheldRepo(t, "base\n")
-	_, returned := conventionalReturn(t, r)
-	commits, _ := logCommits(r.repo, "--reverse", "HEAD~3..HEAD")
-	base := r.git("rev-parse", commits[0].sha+"^")
-	run := &deployRun{repo: r.repo, head: r.head()}
-	bad, err := (&App{}).outsideHold(context.Background(), run, &config.DeployTarget{}, base, commits[0].sha)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(bad) != 1 || !strings.Contains(bad[0], returned.sha[:7]) {
-		t.Fatalf("outside hold = %v, want returned commit %s", bad, returned.sha)
-	}
-}
-
 func TestSweepDoesNotTreatReturningRevertAsRemoval(t *testing.T) {
 	r := newWithheldRepo(t, "base\n")
 	commits, _ := conventionalReturn(t, r)
@@ -194,9 +183,9 @@ func TestPrepareCommitChecksSmartCommitOnRevertReturningWork(t *testing.T) {
 	r.writePath("extra.txt", &change)
 	r.git("add", "extra.txt")
 	cfg := &config.Config{Version: config.Version{Mode: config.ModeNone}, Ticket: &config.Ticket{Pattern: `PROJ-[0-9]+`, Regexp: regexp.MustCompile(`PROJ-[0-9]+`)}}
-	_, err := prepareCommit(r.repo, cfg, "revert: restore PROJ-1 #done\n\nThis reverts commit "+commits[1].sha+".", 0, false)
-	if err == nil || !strings.Contains(err.Error(), "Smart Commit token") {
-		t.Fatalf("prepareCommit error = %v, want Smart Commit refusal", err)
+	plan, err := prepareCommit(r.repo, cfg, "revert: restore PROJ-1 #done\n\nThis reverts commit "+commits[1].sha+".", 0, false)
+	if err != nil || plan.smartCommit != "#done" {
+		t.Fatalf("Smart Commit token %q, error %v, want #done", plan.smartCommit, err)
 	}
 }
 
@@ -208,7 +197,7 @@ func TestRequireTicketChecksRevertReturningWork(t *testing.T) {
 	r.git("add", "extra.txt")
 	cfg := &config.Config{Ticket: &config.Ticket{Required: true, Pattern: `PROJ-[0-9]+`, Regexp: regexp.MustCompile(`PROJ-[0-9]+`)}}
 	msg := "revert: restore\n\nThis reverts commit " + commits[1].sha + "."
-	if err := requireTicket(r.repo, cfg, msg, ""); err == nil || !strings.Contains(err.Error(), "ticket.required") {
-		t.Fatalf("requireTicket(%s) = %v, want ticket.required refusal", returned.sha, err)
+	if note := ticketNote(t, r.repo, cfg, msg); !strings.Contains(note, "ticket.required") {
+		t.Fatalf("the note of %s = %q, want ticket.required", returned.sha, note)
 	}
 }

@@ -191,6 +191,11 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		r.remoteAsked = true
 		r.remoteDown = r.remoteUp(ctx)
 	}
+	// A stop during the check says nothing about the host.
+	if err := ctx.Err(); err != nil {
+		r.remoteAsked, r.remoteDown = false, ""
+		return false, "", err
+	}
 	if r.remoteDown != "" {
 		if r.userRemote {
 			fmt.Fprintf(r.Stderr, "graft: %s: %s path broken: %s, running here\n", name, rh.Host, r.remoteDown)
@@ -202,6 +207,9 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		return stay(rh.Host + " did not answer (" + r.remoteDown + ")")
 	}
 	if why := r.hostTestDBDown(ctx, t); why != "" {
+		if err := ctx.Err(); err != nil {
+			return false, "", err
+		}
 		return stay(why)
 	}
 	if name == ExecTask {
@@ -903,6 +911,7 @@ func (r *Runner) hostTestDBDown(ctx context.Context, t *config.Task) string {
 	if r.hostDB.down == "" {
 		return ""
 	}
+	r.hostDB.asked = ctx.Err() == nil
 	return r.remoteHeavy.Host + " did not bring the test database up (" + r.hostDB.down + ")"
 }
 
@@ -1053,7 +1062,7 @@ func passedEnv() []string {
 // runOwnEnv are the names a value by name could not reach the step under:
 // the host's own TMPDIR and HOME, GOFLAGS remoteCmd sends itself, and those
 // graft or its host wrapper set in run's environment.
-var runOwnEnv = []string{"TMPDIR", "HOME", goFlagsEnv, placementEnv, continuesEnv, pcTreesEnv, "host_tmpdir", "GRAFT_HOST_TMPDIR"}
+var runOwnEnv = []string{"TMPDIR", "HOME", goFlagsEnv, placementEnv, continuesEnv, costEnv, pcTreesEnv, "host_tmpdir", "GRAFT_HOST_TMPDIR"}
 
 // envByFlag are the caller's variables of PassEnvEnv that run takes by the
 // name in its {env} words: the caller chose them, and a value may be a
@@ -1082,7 +1091,7 @@ func appendPassedEnv(words []string, vars map[string]string, wrapped bool, host 
 		if !set || slices.Contains(byFlag, k) {
 			continue
 		}
-		if _, own := vars[k]; !own && k != goFlagsEnv && k != placementEnv && k != continuesEnv {
+		if _, own := vars[k]; !own && k != goFlagsEnv && k != placementEnv && k != continuesEnv && k != costEnv {
 			words = append(words, k+"="+v)
 			if k == "TMPDIR" && wrapped {
 				words = append(words, "GRAFT_TMPDIR_PASSED=yes", "GRAFT_REMOTE_HOST="+host)
@@ -1091,10 +1100,6 @@ func appendPassedEnv(words []string, vars map[string]string, wrapped bool, host 
 	}
 	return words
 }
-
-// remoteStopGrace is how long a step on remote_heavy's host has after
-// SIGTERM to take its work off the host before it is killed.
-const remoteStopGrace = 30 * time.Second
 
 // remoteCmd is cmd run on remote_heavy's host: its run with env and the
 // command appended, from the work tree root, or from cmd's directory when
@@ -1173,7 +1178,10 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	if continues := r.continuedStep(); continues != "" {
 		words = append(words, "env", continuesEnv+"="+continues)
 	}
-	words = append(words, "env", "-u", placementEnv, "-u", continuesEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
+	if n := len(r.frames); n > 0 {
+		words = append(words, "env", costEnv+"="+stats.NewCostKey(r.profile(r.frames[n-1]), cmd.Args).String())
+	}
+	words = append(words, "env", "-u", placementEnv, "-u", continuesEnv, "-u", costEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
 	// Send the same explicit GOFLAGS as a local step with threads.
 	// Without host threads keep the task's value or the caller's environment.
 	flags := vars[goFlagsEnv]
@@ -1193,7 +1201,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
-		if k != goFlagsEnv && k != placementEnv && k != continuesEnv {
+		if k != goFlagsEnv && k != placementEnv && k != continuesEnv && k != costEnv {
 			words = append(words, k+"="+vars[k])
 		}
 	}
@@ -1293,7 +1301,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		// The host reads the clone through the client (cloneOwnerFile).
 		remote.ExtraFiles = append(remote.ExtraFiles, r.snapshot.owner)
 	}
-	proc.StopOnCancel(remote, remoteStopGrace, func(err error) {
+	proc.StopOnCancel(remote, proc.StopGrace, func(err error) {
 		fmt.Fprintf(r.Stderr, "graft: stopping %s on %s: %v\n", strings.Join(cmd.Args, " "), r.remoteHeavy.Host, err)
 	})
 	return remote

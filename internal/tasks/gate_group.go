@@ -20,14 +20,15 @@ import (
 const gateStepMarker = "\x1egraft-gate-step:"
 
 // goCheckScript runs pairs of a module directory and a go check in turn up
-// to the first that fails, whose exit is its own. All output goes to stderr,
+// to the first that fails, whose exit is its own; go fix fails as goFixFunc
+// says. All output goes to stderr,
 // the stream of the markers, so that each line stays with its step.
 //
 // The pair of a staticcheck is its Go language version and packages. It never fails
 // the script: it tells, between the marker of its step and that of its end
 // with the byte count, all graft judges it by (staticcheckFromHost). It does
 // not run where the versions are not this machine's: nobody would read it.
-const goCheckScript = `exec >&2
+const goCheckScript = goFixFunc + `exec >&2
 version=$1 id=$2; shift 2
 set -f
 analyze() {
@@ -53,6 +54,7 @@ run() {
   CDPATH= cd -- "$1" || exit
   set -- $2
   [ "$1" != staticcheck ] || { shift; tell "$@"; exit 0; }
+  [ "$1 $2" != "go fix" ] || { fix "$@"; exit; }
   exec "$@"
 }
 while [ "$#" -gt 0 ]; do

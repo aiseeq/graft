@@ -36,6 +36,9 @@ type gatePassEntry struct {
 	Base   string            `json:"base"`
 	Parts  map[string]string `json:"parts"`
 	Time   time.Time         `json:"time"`
+	// Findings are what the gate printed without failing; a gate the pass
+	// answers prints them again.
+	Findings string `json:"findings,omitempty"`
 }
 
 var gatePassKeyHook func(context.Context, *gitx.Repo, *config.Config, *tasks.Runner, string, []byte) (string, map[string]string, error)
@@ -351,6 +354,12 @@ func decodeGatePass(data []byte) (gatePassEntry, bool) {
 	if err != nil { //nolint:error-masked-as-false-bool // A pass with an invalid timestamp is an expired/malformed cache miss.
 		return gatePassEntry{}, false
 	}
+	var findings string
+	if text, exists := fields["findings"]; exists {
+		if findings, ok = text.(string); !ok {
+			return gatePassEntry{}, false
+		}
+	}
 	parts := map[string]string{}
 	if rawParts, exists := fields["parts"]; exists {
 		values, ok := rawParts.(map[string]any)
@@ -365,7 +374,7 @@ func decodeGatePass(data []byte) (gatePassEntry, bool) {
 			parts[name] = part
 		}
 	}
-	return gatePassEntry{Schema: int(schema), Kind: kind, Head: head, Tree: tree, Base: base, Parts: parts, Time: parsedTime}, true
+	return gatePassEntry{Schema: int(schema), Kind: kind, Head: head, Tree: tree, Base: base, Parts: parts, Time: parsedTime, Findings: findings}, true
 }
 
 func storeGatePass(dir, key string, p gatePassEntry) error {
@@ -564,7 +573,7 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 	if r.GateUsedTaskCache() || a.NoCache || a.NoCacheEnv {
 		return nil
 	}
-	a.keepGatePass(ctx, repo, cfg, r, base, state)
+	a.keepGatePass(ctx, repo, cfg, r, base, state, r.GateFindings())
 	return nil
 }
 
@@ -577,12 +586,15 @@ func removeGatePass(dir, key string) error {
 
 func (a *App) writeGatePassHit(project string, p gatePassEntry) {
 	fmt.Fprintf(a.Stderr, "graft: gate: passed on this tree %s, skipped (cache; --no-cache runs it)\n", p.Time.Local().Format("2006-01-02 15:04"))
+	if p.Findings != "" {
+		fmt.Fprint(a.Stdout, p.Findings)
+	}
 	if a.stats != nil {
 		a.stats.Write(stats.CacheHitRecord(time.Now(), project))
 	}
 }
 
-func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState) {
+func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState, findings string) {
 	status, err := repo.Git("status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		a.passNotKept(fmt.Errorf("checking final working tree: %w", err))
@@ -625,7 +637,7 @@ func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	if key != state.key {
 		return
 	}
-	p := gatePassEntry{Schema: 1, Kind: "full-gate", Head: state.head, Tree: state.tree, Base: base, Parts: parts, Time: time.Now()}
+	p := gatePassEntry{Schema: 1, Kind: "full-gate", Head: state.head, Tree: state.tree, Base: base, Parts: parts, Time: time.Now(), Findings: findings}
 	if err := storeGatePass(state.dir, state.key, p); err != nil {
 		a.passNotKept(err)
 	}

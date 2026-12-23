@@ -6,8 +6,6 @@ import (
 	"maps"
 	"strings"
 	"testing"
-
-	"github.com/aiseeq/graft/v2/internal/config"
 )
 
 const ticketDeploy = `deploy:
@@ -33,123 +31,13 @@ func ticketRepo(t *testing.T, ticket, extraVersion, deploy, gate string, files m
 
 const ticketReqProj = "{pattern: 'PROJ-[0-9]+', required: true}"
 
-// F1: a work-tree rename (" R") of a short path out of ignore_paths: the
-// source "a.c" (3 chars) is dropped, the commit passes without a key though
-// it deletes a.c outside docs/.
-func TestTicketRequiredF1WorktreeRenameShortSource(t *testing.T) {
-	f := ticketRepo(t, ticketReqProj, "", ticketDeploy, "[]", map[string]string{"a.c": "int x;\n"})
-	f.run(f.work, "sh", "-c", "mkdir docs && mv a.c docs/a.c")
-	f.git("add", "-N", "docs/a.c")
-	t.Logf("status: %q", f.git("status", "--porcelain"))
-	out, code := f.graft("", "commit", "-m", "chore: move")
-	t.Logf("OBSERVED exit %d\n%s", code, out)
-	t.Logf("committed files: %s", f.git("show", "--name-status", "--format=", "HEAD"))
-	if code == 0 {
-		t.Errorf("a commit deleting a.c (outside docs/**) passed without a work item")
-	}
-}
-
-// F7: a docs-only work-tree rename is refused: the source path is parsed as
-// an entry of its own and cut to "s/a.md".
-func TestTicketRequiredF7WorktreeRenameDocsOnly(t *testing.T) {
-	f := ticketRepo(t, ticketReqProj, "", ticketDeploy, "[]", map[string]string{"docs/a.md": "a\n"})
-	f.git("mv", "docs/a.md", "docs/b.md")
-	f.git("reset", "-q")
-	f.git("add", "-N", "docs/b.md")
-	t.Logf("status: %q", f.git("status", "--porcelain"))
-	out, code := f.graft("", "commit", "-m", "docs: rename")
-	t.Logf("OBSERVED exit %d\n%s", code, out)
-	if code != 0 {
-		t.Errorf("a docs-only rename was refused")
-	}
-}
-
-// F2: an anchored ticket pattern finds the key in the branch but is matched
-// again against the whole message, where ^...$ fails.
-func TestTicketRequiredF2AnchoredPattern(t *testing.T) {
-	f := newRepo(t, map[string]string{
-		".graft.yaml": "schema: 1\nversion: {mode: file}\nticket: {pattern: '^PROJ-[0-9]+$', required: true}\nenvs: {local: {}}\n" + ticketDeploy + "gate: []\n",
-		"VERSION":     "1.0.0\n",
-	}, "origin")
-	f.git("checkout", "-q", "-b", "main")
-	out, code := f.graft("", "commit", "-m", "feat: PROJ-1 base")
-	t.Logf("on main, message 'feat: PROJ-1 base': OBSERVED exit %d\n%s", code, out)
-	f.git("checkout", "-q", "-b", "PROJ-42")
-	f.write("change.txt", "change\n")
-	out, code = f.graft("", "commit", "-m", "fix: thing")
-	t.Logf("branch PROJ-42, 'fix: thing': OBSERVED exit %d\n%s", code, out)
-	if code != 0 {
-		t.Errorf("the branch PROJ-42 names the item, but the commit was refused")
-	}
-}
-
-func TestTicketRequiredFirstCommitWithoutHead(t *testing.T) {
-	f := newRepo(t, map[string]string{
-		".graft.yaml": "schema: 1\nversion: {mode: none}\nticket: {pattern: 'PROJ-[0-9]+', required: true}\ngate: []\n",
-		"base.txt":    "base\n",
-	}, "origin")
-	f.git("checkout", "-q", "-b", "main")
-	if out, code := f.graft("", "commit", "-m", "chore: base"); code == 0 || !strings.Contains(out, "ticket.required") {
-		t.Fatalf("first commit without a key passed: %s", out)
-	}
-	f.mustGraft("commit", "-m", "chore: PROJ-1 base")
-}
-
-func TestTicketRequiredHint(t *testing.T) {
-	const refusal = "graft: the commit names no work item (ticket.required): put a key matching PROJ-[0-9]+ in the message or commit from a branch named for the item; only a revert and changes ignored by every approved_release target need none\n"
-	const prelude = "graft: warning: the hooks are out of date (core.hooksPath is \"\", not \".githooks\"; .githooks/pre-commit is missing; .githooks/prepare-commit-msg is missing; .githooks/post-merge is missing); run graft init\n"
-	for _, tc := range []struct {
-		name string
-		hint string
-		want string
-	}{
-		{name: "configured", hint: ", hint: 'Find a key, such as PROJ-123.'", want: prelude + refusal + "Find a key, such as PROJ-123.\n"},
-		{name: "unset", want: prelude + refusal},
-		{name: "whitespace", hint: ", hint: '   '", want: prelude + refusal},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newRepo(t, map[string]string{
-				".graft.yaml": "schema: 1\nversion: {mode: none, reason: test}\nticket: {pattern: 'PROJ-[0-9]+', required: true" + tc.hint + "}\ngate: []\n",
-				"base.txt":    "base\n",
-			}, "origin")
-			f.git("checkout", "-q", "-b", "main")
-			f.mustPlainCommit("feat: PROJ-1 base")
-			f.write("change.txt", "change\n")
-			out, code := f.graft("", "commit", "-m", "fix: missing ticket")
-			if code == 0 || withoutCommitAdds(out) != tc.want {
-				t.Errorf("refusal exit %d = %q, want nonzero and %q", code, withoutCommitAdds(out), tc.want)
-			}
-		})
-	}
-}
-
-func TestTicketRequiredHashPattern(t *testing.T) {
-	f := newRepo(t, map[string]string{
-		".graft.yaml": "schema: 1\nversion: {mode: none}\nticket: {pattern: '#[0-9]+', required: true}\ngate: []\n",
-		"base.txt":    "base\n",
-	}, "origin")
-	f.git("checkout", "-q", "-b", "main")
-	f.mustPlainCommit("chore: #1 base")
-	f.write("change.txt", "change\n")
-	f.mustGraft("commit", "-m", "feat: #123 task")
-}
-
-// F8: the unanchored pattern counts SHA-256 / XPROJ-1 as a work item.
-func TestTicketRequiredF8FalseKey(t *testing.T) {
-	f := ticketRepo(t, "{pattern: '[A-Z][A-Z]+-[0-9]+', required: true}", "", ticketDeploy, "[]", nil)
-	f.write("a.txt", "a\n")
-	out, code := f.graft("", "commit", "-m", "fix: SHA-256 digest")
-	t.Logf("default pattern, 'fix: SHA-256 digest': OBSERVED exit %d\n%s", code, out)
-	if code == 0 {
-		t.Errorf("SHA-256 passed as a work item")
-	}
-	g := ticketRepo(t, ticketReqProj, "", ticketDeploy, "[]", nil)
-	g.write("a.txt", "a\n")
-	out, code = g.graft("", "commit", "-m", "fix: XPROJ-1 thing")
-	t.Logf("pattern PROJ-[0-9]+, 'fix: XPROJ-1 thing': OBSERVED exit %d\n%s", code, out)
-	if code == 0 {
-		t.Errorf("XPROJ-1 passed as a PROJ work item")
-	}
+// commitNamesNoItem makes a commit, which ticket.required never stops, and
+// tells whether graft said it names no work item.
+func (f *fixture) commitNamesNoItem(msg string) bool {
+	f.t.Helper()
+	out := f.mustGraft("commit", "-m", msg)
+	f.t.Logf("%q: %s", msg, out)
+	return strings.Contains(out, "names no work item (ticket.required)")
 }
 
 // F3/F9: a version.sync file is dropped whole: a dependency change in
@@ -178,13 +66,13 @@ func TestTicketRequiredF4GateWritesFiles(t *testing.T) {
 	t.Logf("OBSERVED exit %d\n%s", code, out)
 	files := f.git("show", "--name-only", "--format=", "HEAD")
 	t.Logf("committed files: %s", files)
-	if code == 0 && strings.Contains(files, "gen.go") {
-		t.Errorf("gen.go (outside docs/**) went in without a work item")
+	if !strings.Contains(out, "ticket.required") && strings.Contains(files, "gen.go") {
+		t.Errorf("gen.go (outside docs/**) went in without a work item, unnamed")
 	}
 }
 
 // F5: a staged change undone in the work tree (MM) is listed though git add
-// -A drops it: a docs-only commit is refused.
+// -A drops it: a docs-only commit is named.
 func TestTicketRequiredF5StagedThenReverted(t *testing.T) {
 	f := ticketRepo(t, ticketReqProj, "", ticketDeploy, "[]", map[string]string{"code.txt": "c\n"})
 	f.write("code.txt", "c2\n")
@@ -192,69 +80,8 @@ func TestTicketRequiredF5StagedThenReverted(t *testing.T) {
 	f.write("code.txt", "c\n")
 	f.write("docs/guide.md", "g\n")
 	t.Logf("status: %q", f.git("status", "--porcelain"))
-	out, code := f.graft("", "commit", "-m", "docs: guide")
-	t.Logf("OBSERVED exit %d\n%s", code, out)
-	if code != 0 {
-		f.git("add", "-A")
-		t.Logf("what git add -A would commit: %s", f.git("diff", "--cached", "--name-only"))
-		t.Errorf("a commit that would change only docs/ was refused")
-	}
-}
-
-// F6: ignore_paths of all targets are merged; the deploy gate checks each
-// target against its own list.
-func TestTicketRequiredF6UnionOfTargets(t *testing.T) {
-	cases := []struct {
-		name, deploy string
-		files        map[string]string
-	}{
-		{"stage without ignore_paths", `deploy:
-  remote: origin
-  targets:
-    prod: {env: local, run: [sh, d.sh], deployed_sha: {path: /x/prod}, approved_release: {statuses: [Done], ignore_paths: ["docs/**"]}}
-    stage: {env: local, run: [sh, d.sh], deployed_sha: {path: /x/stage}, approved_release: {statuses: [Done]}}
-release_notes: {jira: {project_keys: [PROJ]}}
-`, map[string]string{"docs/x.md": "x\n"}},
-		{"split between targets", `deploy:
-  remote: origin
-  targets:
-    prod: {env: local, run: [sh, d.sh], deployed_sha: {path: /x/prod}, approved_release: {statuses: [Done], ignore_paths: ["docs/**"]}}
-    stage: {env: local, run: [sh, d.sh], deployed_sha: {path: /x/stage}, approved_release: {statuses: [Done], ignore_paths: ["README.md"]}}
-release_notes: {jira: {project_keys: [PROJ]}}
-`, map[string]string{"docs/a.txt": "a\n", "README.md": "r\n"}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			f := ticketRepo(t, ticketReqProj, "", c.deploy, "[]", nil)
-			for k, v := range c.files {
-				f.write(k, v)
-			}
-			out, code := f.graft("", "commit", "-m", "docs: no item")
-			t.Logf("OBSERVED exit %d\n%s", code, out)
-			if code != 0 {
-				return
-			}
-			cfg, err := config.Load(f.work)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var files []string
-			for p := range strings.FieldsSeq(f.git("show", "--name-only", "--format=", "HEAD")) {
-				if p != "VERSION" {
-					files = append(files, p)
-				}
-			}
-			var held []string
-			for _, n := range []string{"prod", "stage"} {
-				if !cfg.Deploy.Targets[n].ApprovedRelease.Ignored(files) {
-					held = append(held, n)
-				}
-			}
-			t.Logf("commit files %v; deploy gate (per-target Ignored) holds it on: %v", files, held)
-			if len(held) > 0 {
-				t.Errorf("the commit passed ticket.required, but approved_release holds it on %v", held)
-			}
-		})
+	if f.commitNamesNoItem("docs: guide") {
+		t.Errorf("a commit of docs/ alone is said to need a work item")
 	}
 }
 
@@ -266,7 +93,12 @@ func TestCommitDoesNotRunGateForNewFiles(t *testing.T) {
 	f.git("checkout", "-q", "-b", "main")
 	f.mustPlainCommit("chore: base")
 	f.write("new.txt", "new\n")
+	f.write("staged.txt", "staged\n")
+	f.git("add", "staged.txt")
 	out := f.mustGraft("commit", "-m", "feat: add file")
+	if !strings.Contains(out, "graft: commit adds new files: new.txt, staged.txt\n") {
+		t.Errorf("the commit does not name its new files, staged and not:\n%s", out)
+	}
 	if strings.Contains(out, marker) {
 		t.Fatalf("light commit ran configured gate:\n%s", out)
 	}
@@ -291,33 +123,6 @@ func TestLightCommitIgnoresFailingGateAndKeepsIndexClean(t *testing.T) {
 	}
 }
 
-// A key after a word the pattern also matches (SHA-256) still names the item,
-// and so does a key in the scope of the subject.
-func TestTicketRequiredKeyAfterFalseKey(t *testing.T) {
-	f := ticketRepo(t, "{pattern: '[A-Z][A-Z]+-[0-9]+', required: true}", "", ticketDeploy, "[]", nil)
-	f.write("a.txt", "a\n")
-	f.mustGraft("commit", "-m", "fix: SHA-256 digest for PROJ-12")
-	f.write("b.txt", "b\n")
-	f.mustGraft("commit", "-m", "fix(PROJ-13): b")
-}
-
-func TestLightCommitNamesStagedAndUnstagedNewFiles(t *testing.T) {
-	f := newRepo(t, map[string]string{
-		".graft.yaml": "schema: 1\nversion: {mode: none}\n",
-	}, "origin")
-	f.git("checkout", "-q", "-b", "main")
-	f.mustPlainCommit("chore: base")
-	f.write("staged.txt", "staged\n")
-	f.git("add", "staged.txt")
-	f.write("unstaged.txt", "unstaged\n")
-	out := f.mustGraft("commit", "-m", "feat: add files")
-	for _, name := range []string{"staged.txt", "unstaged.txt"} {
-		if !strings.Contains(out, name) {
-			t.Errorf("commit output does not name %s: %s", name, out)
-		}
-	}
-}
-
 func TestLightGateSeesStagedNewFiles(t *testing.T) {
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ngate: [[sh, -c, 'test ! -e new.txt || git ls-files | grep -qx new.txt']]\n",
@@ -332,7 +137,7 @@ func TestLightGateSeesStagedNewFiles(t *testing.T) {
 }
 
 // graft amend checks the amended commit whole, against its parent: docs added
-// to a commit of code that names no item do not let it through.
+// to a commit of code that names no item do not hide it.
 func TestTicketRequiredAmendChecksWholeCommit(t *testing.T) {
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\nticket: {pattern: 'PROJ-[0-9]+', required: true, skip_branches: ['wip/*']}\nenvs: {local: {}}\n" + ticketDeploy + "gate: []\n",
@@ -342,43 +147,10 @@ func TestTicketRequiredAmendChecksWholeCommit(t *testing.T) {
 	f.mustPlainCommit("feat: code")
 	f.git("branch", "-m", "feature-x")
 	f.write("docs/guide.md", "g\n")
-	if out, code := f.graft("", "amend"); code == 0 || !strings.Contains(out, "ticket.required") {
-		t.Fatalf("an amend of code without a key passed on docs alone: exit %d\n%s", code, out)
+	if out := f.mustGraft("amend"); !strings.Contains(out, "ticket.required") {
+		t.Fatalf("an amend of code without a key is not named:\n%s", out)
 	}
-	if _, code := f.tryGit("diff", "--cached", "--quiet"); code != 0 {
-		t.Errorf("the refused amend left staged changes: %s", f.git("diff", "--cached", "--name-only"))
-	}
-}
-
-// A target without approved_release takes every commit with no work item to
-// tie it to, so it does not stop a change to ignore_paths needing none; the
-// exception still needs one target that has the list.
-func TestTicketRequiredIgnorePathsWithATargetWithoutApprovedRelease(t *testing.T) {
-	const deploy = `deploy:
-  remote: origin
-  targets:
-    test: {env: local, run: [sh, d.sh]}
-    prod: {env: local, run: [sh, d.sh], deployed_sha: {path: /x/prod}, approved_release: {statuses: [Done], ignore_paths: ["docs/**"]}}
-release_notes: {jira: {project_keys: [PROJ]}}
-`
-	f := ticketRepo(t, ticketReqProj, "", deploy, "[]", map[string]string{"docs/a.md": "a\n"})
-	f.write("docs/a.md", "b\n")
-	if out, code := f.graft("", "commit", "-m", "docs: reword"); code != 0 {
-		t.Errorf("a docs commit is refused for the target without approved_release:\n%s", out)
-	}
-	f.write("code.txt", "code\n")
-	if out, code := f.graft("", "commit", "-m", "feat: code"); code == 0 {
-		t.Errorf("a commit outside ignore_paths passed without a work item:\n%s", out)
-	}
-
-	const noList = `deploy:
-  remote: origin
-  targets:
-    test: {env: local, run: [sh, d.sh]}
-`
-	g := ticketRepo(t, ticketReqProj, "", noList, "[]", map[string]string{"docs/a.md": "a\n"})
-	g.write("docs/a.md", "b\n")
-	if out, code := g.graft("", "commit", "-m", "docs: reword"); code == 0 {
-		t.Errorf("no target has approved_release, yet the commit passed without a work item:\n%s", out)
+	if got := f.git("show", "--name-only", "--format=", "HEAD"); !strings.Contains(got, "docs/guide.md") {
+		t.Errorf("the amend was not made: HEAD has %q", got)
 	}
 }

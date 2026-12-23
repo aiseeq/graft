@@ -82,7 +82,7 @@ func (a *App) cloneGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner, r
 		}
 		if covered {
 			a.writeRaiseGateHit(main, raised)
-			a.keepGatePass(ctx, r.Repo, r.Config, r, base, state)
+			a.keepGatePass(ctx, r.Repo, r.Config, r, base, state, raised.findings)
 			return nil
 		}
 		if !a.NoCache && !a.NoCacheEnv {
@@ -125,6 +125,7 @@ func raiseGateCovers(ctx context.Context, r *tasks.Runner, base string, raised i
 	if err != nil {
 		return false, fmt.Errorf("the module raise's gate: %w", err)
 	}
+	key.findings = raised.findings
 	return key == raised, nil
 }
 

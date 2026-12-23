@@ -119,13 +119,38 @@ func TestApprovedPrefixHoldsOpenSubtasksRegardlessOfParentStatus(t *testing.T) {
 	}
 }
 
-func TestSkippedUnreadableSubtaskIsNotRead(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }))
-	defer server.Close()
-	gate := &approvalGate{client: jira.New(jira.Credentials{BaseURL: server.URL}), skipKeys: []string{"PROJ-2"}, issues: map[string]jira.Issue{}}
-	got, err := gate.openSubtasks(t.Context(), jira.Issue{Key: "PROJ-1", Subtasks: []string{"PROJ-2"}})
-	if err != nil || got != "" {
-		t.Fatalf("openSubtasks = %q, %v; want no refusal and no Jira read", got, err)
+// skip_keys keeps an item out of review; a release still waits for its
+// subtasks, whether the list names the parent or the subtask.
+func TestSkipKeysDoNotReleaseOpenSubtasks(t *testing.T) {
+	for _, skip := range []string{"PROJ-1", "PROJ-2"} {
+		t.Run(skip, func(t *testing.T) {
+			target := &config.DeployTarget{ApprovedRelease: &config.ApprovedRelease{Statuses: []string{"Ready for release"}, Version: &config.ApprovedReleaseVersion{}}}
+			cfg := &config.Config{Deploy: &config.Deploy{}, ReleaseNotes: &config.ReleaseNotes{Jira: &config.JiraNotes{SkipKeys: []string{skip}}}}
+			parent := jira.Issue{Key: "PROJ-1", Status: "Ready for release", Subtasks: []string{"PROJ-2"}}
+			gate := newApprovalGate(jira.New(jira.Credentials{}), cfg, target, map[string]jira.Issue{
+				"PROJ-1": parent, "PROJ-2": {Key: "PROJ-2", Status: "Testing", Parent: "PROJ-1"},
+			})
+			why, err := gate.openParent(t.Context(), parent)
+			if err != nil || !strings.Contains(why, "PROJ-2 (Testing)") {
+				t.Fatalf("openParent = %q, %v; want the open subtask named", why, err)
+			}
+			v := &releaseVersionCheck{
+				gate: &gateRun{conf: target.ApprovedRelease, gate: gate},
+				tops: map[string]jira.Issue{"PROJ-1": parent}, umbrellas: map[string]bool{"PROJ-1": true},
+			}
+			if !v.checkUmbrellas(t.Context()) || len(v.failures) != 1 || !strings.Contains(v.failures[0].Error(), "PROJ-2 (Testing)") {
+				t.Fatalf("umbrella failures = %v; want the open subtask named", v.failures)
+			}
+
+			// A parent that only collects work of many releases holds none.
+			target.ApprovedRelease.NonReleaseParents, v.failures = []string{"PROJ-1"}, nil
+			if why, err := gate.openParent(t.Context(), parent); err != nil || why != "" {
+				t.Fatalf("a parent that does not ship: openParent = %q, %v", why, err)
+			}
+			if v.checkUmbrellas(t.Context()) || len(v.failures) != 0 {
+				t.Fatalf("a parent that does not ship: umbrella failures = %v", v.failures)
+			}
+		})
 	}
 }
 
@@ -206,27 +231,13 @@ func TestApprovedVersionUmbrellaAddsNamedTopLevelItem(t *testing.T) {
 	}
 }
 
-func TestApprovedVersionUmbrellaSkipsKeyBeforeJiraRead(t *testing.T) {
-	conf := &config.ApprovedRelease{Version: &config.ApprovedReleaseVersion{}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }))
-	defer server.Close()
-	v := &releaseVersionCheck{
-		gate:      &gateRun{conf: conf, gate: &approvalGate{conf: conf, client: jira.New(jira.Credentials{BaseURL: server.URL}), skipKeys: []string{"PROJ-2"}}},
-		tops:      map[string]jira.Issue{"PROJ-1": {Key: "PROJ-1", Subtasks: []string{"PROJ-2"}}},
-		umbrellas: map[string]bool{"PROJ-1": true},
-	}
-	if v.checkUmbrellas(t.Context()) || len(v.failures) != 0 {
-		t.Fatalf("umbrella failures = %v; want skipped unreadable subtask", v.failures)
-	}
-}
-
 // A subtask is done once its code is in the trunk, before the release: it
 // goes out by its parent's status and labels alone, never its own.
 func TestApprovedSubtaskPassesByItsParentAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		subtask, parent jira.Issue
-		statuses, skip  []string
+		statuses        []string
 		want            bool
 	}{
 		{name: "done subtask with done approved, parent in progress",
@@ -246,11 +257,6 @@ func TestApprovedSubtaskPassesByItsParentAlone(t *testing.T) {
 		{name: "done subtask, parent ready with another subtask open",
 			subtask: jira.Issue{Key: "PROJ-2", Status: "Done", Done: true, Parent: "PROJ-1"},
 			parent:  jira.Issue{Key: "PROJ-1", Status: "Ready for release", Subtasks: []string{"PROJ-2", "PROJ-3"}}},
-		{name: "done subtask, parent ready with another subtask open but in skip_keys",
-			subtask: jira.Issue{Key: "PROJ-2", Status: "Done", Done: true, Parent: "PROJ-1"},
-			parent:  jira.Issue{Key: "PROJ-1", Status: "Ready for release", Subtasks: []string{"PROJ-2", "PROJ-3"}},
-			skip:    []string{"PROJ-3"},
-			want:    true},
 		{name: "subtask in progress, parent ready",
 			subtask: jira.Issue{Key: "PROJ-2", Status: "In Progress", Parent: "PROJ-1"},
 			parent:  jira.Issue{Key: "PROJ-1", Status: "Ready for release", Subtasks: []string{"PROJ-2"}}},
@@ -268,9 +274,8 @@ func TestApprovedSubtaskPassesByItsParentAlone(t *testing.T) {
 				approved.Statuses = tc.statuses
 			}
 			gate := &approvalGate{
-				conf:     approved,
-				skipKeys: tc.skip,
-				target:   &config.DeployTarget{ApprovedRelease: approved},
+				conf:   approved,
+				target: &config.DeployTarget{ApprovedRelease: approved},
 				issues: map[string]jira.Issue{"PROJ-1": tc.parent, "PROJ-2": tc.subtask,
 					"PROJ-3": {Key: "PROJ-3", Status: "In Progress", Parent: "PROJ-1"}},
 			}

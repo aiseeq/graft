@@ -71,6 +71,7 @@ load:                            # heavy tasks on a shared machine (heavy: true 
     free: 10GB                   # MemAvailable must be at least this; units MB, GB, MiB, GiB
     work: 120s                   # run time of the steps since the last ordinary admission
     gap: 30s                     # longest pause between two steps
+  order: arrival                 # default; cost: cheap tasks go ahead of dear ones that came up to an hour earlier (see below)
 limits:                          # graft stats marks the tasks over them, by median without the waits; a run over says so when it ends; project .graft.yaml limits override these except machine-wide light
   gate: 1m                       # default 1m: the full graft gate
   task: 8m                       # default 8m: any other task, a test run before a deploy, merge or release
@@ -93,6 +94,8 @@ remote_heavy:
   broken_exit: 125              # run's transport failure status
 install:
   hosts: [pc]                   # copy installed binaries to the same absolute path
+merge:
+  tree: fixed                   # default temporary; for projects whose merge.tree is unset (see graft merge)
 ```
 
 Machine pressure limits are shared with akit's `busy` command. Set them in
@@ -131,7 +134,9 @@ or a change to the `go` or `toolchain` directive is rolled back with its
 `go.sum` changes and reported as a warning, while raises of `modules.latest`
 remain. A `vendor/modules.txt` tree skips the foreign Go raise with a warning.
 Set `GRAFT_MODULES_HOLD=1` to skip the raise during `graft release` and
-install. `graft gate` checks the current tree and does not raise modules.
+install. An install at a commit that carries a version tag installs that
+release as it is, and a `graft release` inside an install task keeps the
+modules the install has raised. `graft gate` checks the current tree and does not raise modules.
 Graft also
 raises npm dependencies in `package.json` whose
 git URL is under one of those prefixes and ends in a `#vX.Y.Z` semver tag; npm
@@ -180,7 +185,8 @@ on, does not wait for a busy machine. Changes to `version`, `ticket`, `push`,
 it says so, its heavy tasks run with it, under the same memory ceiling. When a
 busy gate splits steps between this machine and its host, the local remainder
 can also skip the queue after five matching runs whose local steps stay under
-those limits. A heavy
+those limits. The work tree of `graft merge` is new, so its gate has no such
+history and is never light, unless `merge.tree: fixed` keeps it at one path. A heavy
 task, and any other gate as a whole, starts when the machine is not busy,
 using measurements from `github.com/aiseeq/akit/v2/pressure`. The mean number
 of runnable tasks must be below `runnable` in `pressure.yaml` (the machine's
@@ -323,6 +329,29 @@ timers, the second for a person. The `admitted` line of such a step in
 `admissions.jsonl` has `continues` and `mem_available_mb`; the mark holds
 `runnable`, `la1` and `mem_available_mb` as the step ended.
 
+A task whose messages nobody reads, as when the session that sent it is gone and
+its pipe is full, is not admitted: at its turn it leaves the queue, the tasks
+behind it go on, and it comes back to its place once the messages are read. A
+pipe that fills up only after the admission stops the task as it stops any
+program, and the queue goes on beside it.
+
+With `load.order: cost` the ordinary tickets of the queue do not go by arrival
+alone: a ticket stands 10 seconds behind its arrival for each core second its
+task is expected to take, an hour at most. A task of 5 core seconds goes ahead
+of one of 2500 that came up to an hour earlier, and none that comes an hour
+later passes anybody, even with the clock set back. The order says only who is next; whether the machine
+takes the next one is still decided by its load. The expectation is the mean of
+the last 10 runs of the same command in the same project (numbers and hashes in
+its text aside), of the last 30 runs of its profile until the command has two,
+and 60 core seconds when neither has run. What a run took is its CPU time, or
+0.3 of its own time when that is more; a failure that took less than expected
+tells nothing. `heavy-history/cost/` and, for the profiles of the steps another
+machine sent, `heavy-history/cost-sent/` beside `stats.jsonl` keep it for 14
+days. A step sent by another graft names its
+command in `GRAFT_COST_KEY`. Priority tickets stay ahead of all of them, in
+order of arrival. `order: arrival` turns it off for the tickets that join from
+then on.
+
 A heavy task inside
 a heavy task or the gate was admitted with it, and so is a graft that the
 steps of an admitted task start (they carry `GRAFT_ADMITTED`). Priority tasks
@@ -333,24 +362,11 @@ keeps its ticket, its place in the queue; before the next reading it takes the
 lock back with that ticket and reads the machine again, quiet mode included. A
 priority ticket that joined meanwhile heads the queue and takes the lock
 first, so a priority task waits for a holder only while that holder reads the
-machine or records the admission time. A task of
-`exec --settle` keeps a ticket in the settle queue as well and holds the
-settle lock only beside `load.lock`, while it reads the machine: it joins the
-load queue once its settle ticket heads the settle queue and no settling
-period holds the lock, and holds no settle lock while it waits in the load
-queue, so a `--past-load` settle task passes it there. A task is admitted only
-when, with the locks held, its tickets still head their queues, checked under
-the guard of the settle queue and, inside it, of the load queue, and it leaves
-both queues in that one check: a priority ticket that joined before it goes
-first, one that joins after it finds the admission time recorded, or, in the
-settle queue, the settling period it waits for. A settle task that finds the
-settle lock taken when it comes to read the machine, by a settle task that
-went first or by its settling period, leaves the load queue, so tasks without
-a settling period do not wait for it, waits for its settle turn holding no
-lock and rejoins the load queue at the place it left: ahead of the tasks that
-joined after it, which a task reading the machine at that moment lets go first
-as it lets a priority ticket. A ticket names its holder, the pid and the time
-it queued, so a task queued behind a head that gave the lock up names it as it
+machine or records the admission time. A task is admitted only when, with the
+lock held, its ticket still heads the queue, checked under the queue's guard,
+and it leaves the queue in that one check: a priority ticket that joined
+before it goes first, one that joins after it finds the admission time
+recorded. A ticket names its holder, the pid and the time it queued, so a task queued behind a head that gave the lock up names it as it
 names a holder. A task that dies while it waits drops its ticket and its lock
 with its process. Under `when: busy` a heavy task finds the queue busy here
 when a task holds `load.lock` or a ticket is queued; a deploy's priority task
@@ -480,7 +496,18 @@ The usual `remote_heavy` placement still applies to work that can proceed.
 
 Ctrl-C, SIGTERM, or an unignored SIGHUP stops the wait and command. If both
 caller output pipes close, graft stops them too; deploy keeps its existing
-signal behavior.
+signal behavior. A run whose caller died with its output still open goes on:
+nothing tells it from one left in the background on purpose. `graft cancel`
+lists such runs of yours and stops them.
+
+Every stop ends a step in the same order: SIGINT (SIGTERM to shells and to
+processes that handle only that), 45 s for the cleanup, SIGTERM, 10 s, SIGKILL
+to the rest, all in the step's session. A second Ctrl-C ends the current wait.
+`go` removes its build directory on no signal while it builds, so graft then
+removes the one a compiler, linker or vet that `go` itself runs has its output
+in. It stays when the stop finds none of these running: between two of them,
+while cgo runs the C compiler, or when a test had to be ended by SIGTERM. The
+step's record says `cancelled`.
 
 On Linux every local command of a task's step and of `graft exec` runs under
 a reaper, graft's own binary between graft and the command
@@ -488,8 +515,8 @@ a reaper, graft's own binary between graft and the command
 command leaves behind becomes the reaper's child, not the session manager's.
 An orphan that signals its `$PPID` thus reaches the reaper, which ends this
 command, instead of `systemd --user`, which would end the user's whole
-session. The reaper passes SIGTERM on to the command and not SIGINT, SIGQUIT
-or SIGHUP, which a terminal sends to the command's process group itself.
+session. SIGTERM to the reaper of a step stops it in the order above; SIGINT,
+SIGQUIT and SIGHUP the terminal sends to the command's process group itself.
 Once the command ended, the processes it left in its session get SIGTERM
 after 0.5 s and SIGKILL 2 s later: a step does not leave a test's background
 process running. One that left the session (`setsid`, a daemon such as
@@ -497,7 +524,8 @@ process running. One that left the session (`setsid`, a daemon such as
 that starts a server for later has it leave the session or run under
 systemd. The command's exit status, or the signal that ended it, is the
 reaper's. `graft reap -- <command> [args]` runs any command so, without the
-config, the queue or the stats of `graft exec`.
+config, the queue or the stats of `graft exec`; it passes SIGTERM on to the
+command alone and, once that ended, kills what is left at once.
 
 Heavy tasks, gate steps and `graft exec --heavy` get the admitted thread
 count as `GOMAXPROCS` where they run. Go uses it as the default `-p`, the
@@ -539,13 +567,9 @@ that exits 126 or 127 has none. On the
 host of `remote_heavy` the status is the one its `run` gives, so a failing
 `ssh` says 255. `graft stats` records it as the task `exec` of the work tree
 around (`--task exec` lists the commands); without `--heavy` it runs at once
-and is only recorded. `--settle <duration>` holds a separate FIFO lock for
-that long from admission, or until the command ends if sooner. Only another
-`exec --settle` waits for this lock. All heavy tasks still use the ordinary
-queue with `load.interval` and the `load.settle` window. The extra lock is
-for a command whose load comes later than its start,
-such as an agent that takes a minute to get going. `--cores <n>` remains available
-with `--heavy` for compatibility. The value must be positive and at most
+and is only recorded. With `--heavy` it goes through the ordinary queue
+with `load.interval` and the `load.settle` window. `--cores <n>` remains
+available with `--heavy` for compatibility. The value must be positive and at most
 the machine's thread count. It has no effect on placement or admission.
 
 After admission, Linux graft moves heavy work from an unlimited user scope
@@ -1005,8 +1029,8 @@ the work tree root; when it names `{root}`, filled
 with the work tree root, it starts from the step's directory instead (a
 task's `dir`, `graft exec` in a subdirectory), as a `run` that carries the
 whole tree and runs the command where it was started needs. A step
-interrupted here sends `run` SIGTERM, so it can take its work off the host,
-and kills it 30 seconds later. `up` runs once per graft, at the first heavy task. With user-configured
+interrupted here gives `run` alone the same signals, so it has 45 seconds to
+take its work off the host. A stop during `up` is no failure of the host. `up` runs once per graft, at the first heavy task. With user-configured
 `remote_heavy` under `when: busy`, tasks whose every step is a `go test` or `go vet` command
 that writes no output file can use the host. A `glint check` step (glint by name or by an absolute path; a relative path
 stays here) can use it too when that glint, found here as the step finds it,
@@ -1172,9 +1196,15 @@ within the bounds of a light check, not waiting for the machine`. Heavier
 checks, installs, services and steps of tasks without `remote: true` run here
 admitted: the first of a run of such steps in a row waits for this machine,
 the rest of the run, in the same task or the next, share its admission, so a
-busy machine does not queue each cheap step again. The gate gives that
-admission back before its next host step: a step on the host neither waits
-for this machine nor holds it, and waits only in the host's queue, and the
+busy machine does not queue each cheap step again. A task light by its
+history (the rule of a marked task that runs alone) takes no admission and
+does not wait, unless it has deps or runs other tasks or graft itself; after
+an admitted step it runs under that step's admission. Only runs wholly on
+this machine make it light, and only runs with arguments a run with
+arguments; a run on the host over the limit still counts against it. Runs
+recorded by a graft that did not note this do not count, so a task needs five
+new runs here first. The gate gives that admission back before its next host step: a
+step on the host neither waits for this machine nor holds it, and waits only in the host's queue, and the
 next local step waits here again; each such wait is counted in the gate's
 `wait_s` and journaled in admissions. The gate's start line says so, `the
 rest waits for this machine, not held over host steps`. A gate without such
@@ -1279,7 +1309,7 @@ ordinary tasks, as long as needed. `--past-load` skips the CPU checks.
 The interval, IO, memory, disk-freeze and quiet-mode checks still apply. The deploy's
 heavy tasks and grafts its script starts share one `deploy.load_wait` budget,
 a measure of their wait;
-settle, FIFO queue and load waits count once by wall time across parallel
+FIFO queue and load waits count once by wall time across parallel
 children. When the budget is exhausted, each task that waits says so once, in
 one line, and waits on exactly as before: the same ticket and place in the
 queue, the same pauses between readings, the same admission. The line names
@@ -1293,8 +1323,7 @@ limit …`). The admission log records it as `budget_spent`. A budget that canno
 It waits for its queue turn past the 24 hours an ordinary heavy task waits
 at most, with the same ticket. A task that waits for a queue's guard, which
 a task holds for milliseconds to read or join the queue, with the load lock
-held (at its admission, or as it takes the settle lock beside the load
-lock) gives the lock up past a second, keeps its tickets, waits for the
+held gives the lock up past a second, keeps its tickets, waits for the
 guard holding nothing and tries again. A ticket records guard waits in memory.
 The task charges them once it holds neither the guard nor the load lock,
 so the message can come after the guard is released.
@@ -1318,7 +1347,7 @@ when the task ends and is not carried to another deploy.
 
 | Command | What it does |
 |---|---|
-| `graft commit [--no-deps --reason TEXT] -m "fix: ..."` | lock, stage work, bump patch (version mode `file`), capture the staged tree, check that tree and staged Markdown lex output, create a commit from it, push to every remote; no gate or `merge.deps` |
+| `graft commit [--no-deps [--reason TEXT]] -m "fix: ..."` | lock, stage work, bump patch (version mode `file`), capture the staged tree, check that tree and staged Markdown lex output, create a commit from it, push to every remote; no gate or `merge.deps` |
 | `graft commit --allow-empty -m "chore: link PROJ-123 …"` | content checks and push an empty hash-link commit without a version bump |
 | `graft commit --minor` / `--major` | same with a minor / major bump (version mode `file` only) |
 | `graft commit -F msg.txt` / `-F -` | message from a file / from stdin, byte for byte |
@@ -1333,43 +1362,41 @@ when the task ends and is not carried to another deploy.
 | `graft verify [--full]` | show the latest run of each task in `verify.full` on matching inputs, where and when it ran, and the commands still needed. `--full` asks for full runs on the exact tree. Neither form starts tests or changes the task cache |
 | `graft check [--secrets \| --ignored-sources]` | check staged content and new ignore rules; `--secrets` scans secrets alone, `--ignored-sources` audits all ignored sources. Both work without `.graft.yaml` and use its settings when present |
 | `graft leaks <revision>…` | scan commits, including merge resolutions and messages (Git 2.36 or newer for merges), for the private names and terms of the user config (`leaks`) |
-| `graft gate` | run the gate commands (`go vet ./...` in every Go module first, see `go_vet`, then `go fix -diff ./...` with `go_fix`, `staticcheck` SA checks on changed lines with `staticcheck`, then `gofmt -l` with `go_fmt`) |
-| `graft merge [--mode rebase\|merge] [--no-deps --reason TEXT] [-m MESSAGE] [--past-load REASON] <branch>` | build and check a trunk update in a temporary worktree, push it to configured remotes when present, then fast-forward the local trunk |
+| `graft gate` | run the gate commands (`go vet ./...` in every Go module first, see `go_vet`, then `go fix -diff ./...` with `go_fix`, `staticcheck` SA checks on changed lines with `staticcheck`, then `gofmt -l` with `go_fmt`; what `go fix` and `gofmt` would change is printed and does not fail the gate) |
+| `graft merge [--mode rebase\|merge] [--no-deps [--reason TEXT]] [-m MESSAGE] [--past-load REASON] <branch>` | build and check a trunk update in a temporary worktree, push it to configured remotes when present, then fast-forward the local trunk |
 | `graft hook pre-commit` / `prepare-commit-msg` / `post-merge` | what the installed hooks call |
 | `graft flags [status]` | is the flag raised: open journal events no exception mutes |
 | `graft flags show <id>` | one event in full; `<id>` is its id or a prefix only one open event has; a closed event takes its full UUID |
-| `graft flags ack <id> --reason R` | close an open event with a reason |
-| `graft flags mute <id> --reason R [--match S] [--in subject\|body\|key] [--all-envs]` | add an exception for the event, then close it if it is open |
-| `graft deploy [--redeploy] [--take-back --reason TEXT] [--unapproved] [--past-freeze REASON] [--glint-ticket KEY] [--reviewer-agreed KEY@ACCOUNT,...] <target> [-- args]` | run the project's deploy script between graft's checks; `--redeploy` permits deploying again only when HEAD is the commit the target already runs (`deployed_sha`), `--take-back --reason` permits taking back deployed commits on targets without `approved_release` and records the reason, `--unapproved` collects approval results without refusing the deploy, `--past-freeze` records a reason for deploying through an active freeze, `--glint-ticket` names the item that takes the glint findings of the deployed commit (`release_notes.glint`), `--reviewer-agreed` records reviewer account IDs that answered yes |
+| `graft flags ack <id> [--reason R]` | close an open event with a reason |
+| `graft flags mute <id> [--reason R] [--match S] [--in subject\|body\|key] [--all-envs]` | add an exception for the event, then close it if it is open |
+| `graft deploy [--redeploy] [--take-back --reason TEXT] [--unapproved] [--past-freeze REASON] [--glint-ticket KEY] <target> [-- args]` | run the project's deploy script between graft's checks; `--redeploy` permits deploying again only when HEAD is the commit the target already runs (`deployed_sha`), `--take-back --reason` permits taking back deployed commits on targets without `approved_release` and records the reason, `--unapproved` collects approval results without refusing the deploy, `--past-freeze` records a reason for deploying through an active freeze, `--glint-ticket` names the item that takes the glint findings of the deployed commit (`release_notes.glint`) |
 | `graft deploy freeze <target> [Jira version]` | cut and push the configured freeze branch and annotated freeze tag; without a version, show the active freeze |
-| `graft deploy thaw <target> --reason REASON` | end the active freeze and remove its freeze and journal tags from every remote |
-| `graft deploy check [--reviewer-agreed KEY@ACCOUNT,...] <target>` | what `graft deploy [--reviewer-agreed ...] <target>` would refuse now, read only: missing `.env` keys and deps, unpublished work, the window, `requires`, the hold, `approved_release` with the items of the commits outside it (summary, status, fix versions), the review guard, the integrations; exit 1 when it would refuse |
+| `graft deploy thaw <target> [--reason REASON]` | end the active freeze and remove its freeze and journal tags from every remote |
+| `graft deploy check <target>` | what `graft deploy <target>` would refuse now, read only: missing `.env` keys and deps, unpublished work, the window, `requires`, `approved_release` with the items of the commits outside it (summary, status, fix versions); exit 1 when it would refuse |
 | `graft deploy versions` | the version and the commit each target runs, with the remote branches at it, required targets first |
-| `graft deploy cutoff <target>` | the release candidate of the target's window: its unchecked commits and the commands that revert them on a release branch; with `test_db.migrations`, it compares migration numbers and file contents in the candidate and the tree after planned reverts |
 | `graft deploy status <target>` / `logs <target> [--lines N] [--grep RE]` | the target's status and logs commands |
 | `graft deploy check-head` | for deploy scripts: HEAD is still the commit being deployed |
-| `graft deploy check-integrations [build]` | for deploy scripts: the uploaded build configures every integration the target from `requires` runs (see Integrations) |
 | `graft <task> [-- args]` / `graft run <task> [-- args]` | run a task with its deps. Use `--rerun [TEST]` to repeat failed tests individually |
 | `graft tasks` | every task, building blocks and deps included |
 | `graft start` / `stop` / `restart [service]` | background services, all of them without a name |
 | `graft logs <service> [--lines N] [-f]` | the end of a service's log, or its journal; `-f` follows until Ctrl-C |
 | `graft stats --admissions [--pc-admissions <file>] [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) on this machine across all projects |
 | `graft stats [--failures|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failure reasons (see [Resource stats](#resource-stats)) |
-| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine unless `remote_heavy` has a `test_db` command, which brings the database server up on the host; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock from admission for this long or until the command ends, whichever comes first, and only another `exec --settle` waits for it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
+| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and has no effect without `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine unless `remote_heavy` has a `test_db` command, which brings the database server up on the host; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
+| `graft cancel [<pid>...]` | the waiting and running commands your agent session (outside one, your terminal or parent process) started with graft; with pids, stop them as Ctrl-C would. Somebody else's is refused and its owner named; so is a deploy, what runs inside one and what a deploy runs inside. A release past its gate finishes its tag and push all the same, so the answer is `ended`, not whether the work was done |
 | `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see Install) |
 | `graft status` | services, the test database, held locks |
-| `graft locks` | who holds graft's locks; the load queue head's profile, runnable mean, LA1, seconds since the last admission, elapsed wait and reason when available. Older tickets without metadata report an unknown profile, and a head with no current wait says `starting or settling` |
+| `graft locks` / `graft queue` | who holds graft's locks; the load queue head's profile, runnable mean, LA1, seconds since the last admission, elapsed wait and reason when available. Older tickets without metadata report an unknown profile, and a head with no current wait says `starting or settling` |
 | `graft testdb up` / `down` / `status` / `recreate` | the disposable test PostgreSQL |
 | `graft testdb server` | bring up the server of the test database whose `test_db` part comes as JSON on stdin, without a work tree, and print its port: `remote_heavy.test_db` runs it on the host |
 | `graft worktree add [--trunk <ref>] <branch> [<base>]` | a worktree under the user's cache, go.work's neighbours linked (see Worktrees) |
-| `graft worktree archive [--trunk <ref>] [--name <slug>] --reason <text> <branch>` / `graft worktree archive --list [<RE>]` | tag a rejected branch with its reason, push the tag, keep its uncommitted changes in a local ref, then remove its worktree and the branch here and on the remotes; list archived reasons |
+| `graft worktree archive [--trunk <ref>] [--name <slug>] [--reason <text>] <branch>` / `graft worktree archive --list [<RE>]` | tag a rejected branch with its reason, push the tag, keep its uncommitted changes in a local ref, then remove its worktree and the branch here and on the remotes; list archived reasons |
 | `graft worktree check [--trunk <ref>] [--json] <path>` | whether removing one linked worktree would lose data `git status` does not show; removes nothing (see Worktrees) |
 | `graft worktree clean [--apply] [--trunk <ref>] [--min-age 1h] [--in <directory>]...` | remove the worktrees and branches whose work is in the trunk by content; list the rest |
 | `graft worktree stale [--here] [--uncommitted 3h] [--unmerged 24h] [--trunk <ref>] [--in <directory>]...` | report old changed files and work not merged into the local trunk; `--here` limits both checks to the current worktree; does not change refs, the index or worktrees |
 | `graft worktree sync [--trunk <ref>] [--push]` | move this worktree's work onto the fresh trunk, uncommitted changes kept uncommitted; `--push` updates its upstream with a lease (see Worktrees) |
 | `graft tools [install]` | check the pinned tools; install the failing ones |
 | `graft gocache trim [--older 25h] [--apply] [--max-wait 2h] [--free-below SIZE]` | remove the Go build cache entries unused for longer than `--older`, optionally only when filesystem space is low (see [Go build cache](#go-build-cache)) |
-| `graft gomodcache trim --root DIR... [--older 14d] [--apply]` | remove old module cache versions unused by module files under the required roots (see [Go module cache](#go-module-cache)) |
 | `graft help` | the commands the project's `.graft.yaml` uses, its tasks (those with `desc`, with their arguments) and services |
 | `graft help --json` | the same for programs, as one JSON object: `tool`, `version`, `global_flags`, `global_value_flags`, `commands` (each with `path`, `flags`, `value_flags`, `desc`, `rest`), `tasks` (every task of the project, sorted), `heavy_tasks` (sorted: the tasks that take the heavy admission themselves, the machine's queue or the host of `remote_heavy`, when run as `graft <name>`, that is those marked `heavy: true`; one light by its history is listed too, graft itself lets it run without the queue; a light task with heavy deps or `task:` steps is not listed: run as `graft <name>` it is refused unless they hit the cache, so it runs as `graft <name> --heavy` or under `graft exec --heavy`), `test_db_tasks` (an object: each task marked `test_db: true` and the variable it gets the test database address in, `test_db.dsn_var`), `test_db_var` (that variable whenever the project has `test_db`, for `graft exec --test-db` too; empty without) and `tasks_error` when the project's tasks could not be read (then `tasks`, `heavy_tasks`, `test_db_tasks` and `test_db_var` are empty). `graft gate` is no task and is not listed: when it has steps it takes the admission itself, whole or step by step, unless it is light by its history |
 | `graft help <command>`, `graft <command> -h` | one command's part of `graft help`, with details such as the exit codes of `exec`; a command with flags lists them after it |
@@ -1382,8 +1409,9 @@ A clean direct `graft gate` may reuse a successful full-gate pass for the same t
 ### graft merge
 
 Run `graft merge <branch>` on the local trunk. When remotes are configured, it
-fetches the configured push remotes; without remotes, it uses the local trunk
-and source commits without fetching. It builds a candidate in a
+fetches the configured push remotes, once unless a fetch failed or the trunk
+moved meanwhile, and again right before publishing; without remotes, it uses
+the local trunk and source commits without fetching. It builds a candidate in a
 temporary worktree, runs the result config's gate and content checks, runs
 `merge.deps`, pushes to the trunk's primary remote and mirrors, then
 fast-forwards the local trunk to the accepted result (`local main moved to
@@ -1443,11 +1471,11 @@ conflicting module file are left unresolved, so graft refuses the merge instead
 of discarding the source branch's module changes. When the result version is
 not above the trunk's, graft adds a patch bump. The result tree and
 `.graft.yaml` drive the gate and dependencies; `--no-deps` skips only
-`merge.deps` and requires a printed `--reason TEXT`.
+`merge.deps` and prints the skip with the `--reason TEXT`, when given.
 
 `graft commit` never runs `merge.deps`, including on trunk. `graft merge`
-runs those tasks before push; `--no-deps --reason TEXT` skips them with a
-printed reason.
+runs those tasks before push; `--no-deps [--reason TEXT]` skips them and
+prints that.
 
 Dirty work, unfinished Git operations, local trunk commits absent from the
 remote, an unsupported version tag/build branch, failed checks and failed
@@ -1460,6 +1488,52 @@ runs after that lock is released.
 merge:
   deps: [test, lint]            # tasks run after the gate and content checks
 ```
+
+`merge.tree: fixed` lets a merge take the results of unchanged Go tests from
+`go test`'s cache. Go keeps a result for the path, size and modification time
+of each file in the module that the test read, and a temporary tree has a new
+path and new times every time. With `fixed`, the tree is still made anew for
+each merge and removed after it, but always at
+`<user cache dir>/graft/merge-trees/<hash of the repository>/`, and tracked
+files, symlinks and directories get a modification time derived from their git
+hash, between 2000 and 2018. A file from `worktree.copy` or `worktree.setup`
+has the time it was written there, so a test that reads one runs again.
+`temporary`, the default, makes the tree in the system's temporary directory; a
+project sets it to override `fixed` in the user config.
+
+A graft older than 2.174.0 refuses `merge.tree` as an unknown key, in either
+config, and stops, before it looks at `graft: ">=2.174.0"`: update graft on
+every machine first.
+
+Do not set `fixed`, and set `temporary` if your user config has `fixed`, when
+
+- tests read files outside their Go module: another directory of the
+  repository, a `go.work` neighbour, a system file;
+- tests start processes that read files: a script, a helper binary, `git`;
+- tests depend on something else Go does not see: a database, a server;
+- the gate or `merge.deps` builds with a tool that compares the time of a
+  source with that of its output, such as `make` or `tsc --incremental`, and
+  the output comes from outside the tree or from `worktree.copy`, which gives
+  its copies the time of copying: every tracked source is older than such an
+  output, so a changed one is not rebuilt. An output tracked in the repository
+  is older or newer than its source at random.
+
+Go does not notice a change in what the tests above depend on, and the merge
+would pass on the old result; such tests need `-count=1`.
+
+A git `filter` attribute may give a file other content for the same hash, so a
+merge whose result has a tracked file with one, in `.gitattributes` or
+`$GIT_DIR/info/attributes`, uses a temporary tree and says so. One set only in
+your own or the system's attributes file (`core.attributesFile`) is not looked
+for.
+
+When a killed merge left the directory behind, the next one removes it. If a
+process still works there or has a path there in its arguments or environment,
+or the directory is not one graft made for this
+repository, or the cache lies inside a worktree of it, the merge says so in one
+line and uses a temporary tree. Merges of one repository wait for each other,
+so two never share the directory. `graft worktree clean --apply` removes a
+leftover too, and without `fixed` the next merge names it.
 
 Put `-C <directory>` before a command to run it as if graft had been started
 in that directory. Repeat `-C` to change directories in sequence; each relative
@@ -1499,8 +1573,8 @@ the full gate is `graft gate`, and also runs as part of `graft install` and
    detached, or if there is nothing to commit. A merge in progress, a
    conflict or `git merge --no-commit`, is finished as a commit of its own
    by every step below, once `git add` has marked its conflicts resolved;
-   files still in conflict are refused by name. With `ticket.required`, refuse
-   a commit that names no work item, in the message or by the branch: only a
+   files still in conflict are refused by name. With `ticket.required`, warn
+   of a commit that names no work item, in the message or by the branch: only a
    revert and a commit whose files all match the
    `approved_release.ignore_paths` of every target that has one need none (with
    at least one such target), and so does every commit on a
@@ -1548,9 +1622,9 @@ the full gate is `graft gate`, and also runs as part of `graft install` and
    the key is added as a paragraph of its own, before a closing trailer block
    (`Co-Authored-By: ...`) so git still sees the trailers; a branch in
    `ticket.skip_branches` lends no key. The only trailers graft adds are
-   `Worker` ones (see [Worker trailers](#worker-trailers)). Projects with
-   `ticket` refuse Jira Smart Commit commands in commit messages; change ticket
-   transitions and comments in the ticket itself.
+   `Worker` ones (see [Worker trailers](#worker-trailers)). In a project
+   with `ticket`, a Jira Smart Commit command in the message is named: Jira
+   changes the ticket by it.
 8. Push to all remotes at once, with `--force-with-lease` on a branch in
    `push.force_with_lease`. A push still running after 60 seconds prints `graft: push to <remote> is
    taking longer than 60s; still waiting` and continues to wait for completion. A failing remote does not stop the others; the
@@ -1668,6 +1742,7 @@ merge:
   deps: [test]                  # optional tasks after graft merge's checks
   after: [generate-types]       # optional tasks in the tree after its trunk moves
   after_timeout: 10m            # optional limit per task (default 10m)
+  tree: fixed                   # default temporary; overrides user config; not for every project (see graft merge)
 
 # Commands run before every commit, in order, stopping at the first failure.
 # A string is split into words by shell quoting rules but is NOT run by a
@@ -1686,7 +1761,7 @@ gate:
 # the root shows as "go vet ./... (backend)". With a go.work in the root only
 # the modules of its use are vetted: a go.mod outside it is not part of the
 # build. A failing vet fails the gate like
-# any step. Turning it off needs a reason. A project that builds with flags
+# any step. Turning it off without a reason prints a line. A project that builds with flags
 # of its own (GOFLAGS=-tags=...) gives them in go_vet.env: vet with other
 # flags is another build, which neither shares the build cache nor sees the
 # same files. A vet step of the project's own gate then only repeats it.
@@ -1694,32 +1769,23 @@ go_vet:
   enabled: true                 # default true; false turns all vet steps off
   # env: {GOFLAGS: -tags=foo}   # variables of the vet steps, as a task's env
   # exclude: [tools/gen]        # module directories left unvetted (with everything below)
-  # reason: ...                 # required with enabled: false or exclude
+  # reason: ...                 # why, with enabled: false or exclude
 
-# Before a non-light gate queues for admission, it checks gofmt on changed Go
-# files and, when enabled, runs go fix -diff on their packages. A finding fails
-# immediately; no files are rewritten, and both checks still run in the gate.
-# go fix before the queue takes 2 threads and at most 60s, one check on the machine
-# at a time; it waits up to twice that limit for the machine lock (and says so after 10s).
-# A busy CPU does not stop it; busy disk, writeback, swap or quiet mode leaves it to the gate,
-# as does a timeout, error, package that does not compile or nested admitted gate.
-# Skip reasons appear in stderr and stats.jsonl as pre_queue_skip: "busy: io",
-# "busy: writeback", "busy: swap", "busy: quiet", "turn", "timeout" or "error".
 # gofmt -l checks every Go file git lists inside the modules, after go vet and
-# go fix. It skips testdata, vendor, node_modules and go_vet.exclude. Files
-# with different formatting or parse errors fail the gate; CRLF is treated as
-# LF. It is on by default so unformatted Go files do not enter a commit.
+# go fix. It skips testdata, vendor, node_modules and go_vet.exclude. The gate
+# prints the files whose formatting differs and goes on, on every run, a run
+# answered by a saved pass too; a file that does not parse fails it. CRLF is treated as
+# LF. It is on by default.
 go_fmt:
   enabled: true                 # default true; false turns the check off
-  # reason: ...                 # required with enabled: false
+  # reason: ...                 # why, with enabled: false
 
 # go fix -diff ./... after the vet steps, in the same modules with go_vet.env,
 # shown as "go fix -diff ./... (backend)" below the root: a rewrite go fix
-# would make fails the gate with its diff. Run go fix ./... in the module
+# would make is printed as its diff, on every run, and the gate goes on; a
+# package that does not compile fails it. Run go fix ./... in the module
 # until go fix -diff ./... is empty (one pass skips rewrites that overlap)
-# and commit them. Off by default: a new Go release brings new rewrites, and
-# after a Go upgrade the step fails in every project that turns it on at
-# once, whatever the change; the failure says so.
+# and commit them. Off by default: a new Go release brings new rewrites.
 go_fix:
   enabled: false                # default false
 
@@ -1800,10 +1866,10 @@ checks:
     extra_patterns: []          # more regexes, matched line by line
     exceptions:
       - path: 'testdata/**'
-        reason: synthetic keys for tests   # a reason is required
+        reason: synthetic keys for tests   # graft names an exception without a reason
   large_files:
     enabled: true               # default true
-    max_binary_bytes: 1048576   # default 1 MiB
+    max_binary_bytes: 1048576   # default 1 MiB; a larger file is printed
     max_text_bytes: 5242880     # default 5 MiB
     binary_extensions: [png, jpg, jpeg, gif, webp, ico, svgz, woff, woff2, ttf, otf, eot, pdf, mp4, webm, wasm]
     exceptions:
@@ -2240,7 +2306,8 @@ dotenv_sets:                   # key lists several tasks and services share
   install's check and its last copy. A deploy started by an older graft marks
   no confirmation and is waited for. An unreachable host gets a warning
   naming the host and files it missed, and the task continues. A host that
-  fails is not tried for the rest of the files. Successful host copies are
+  fails is not tried for the rest of the files. An install stopped before its
+  last copy fails, naming what each host lacks. Successful host copies are
   recorded by host and absolute path in
   `<user cache dir>/graft/hosts.json` for the glint check placement rule. A task with an install step is
   never cached. The usual install
@@ -2474,7 +2541,8 @@ A task gets a line of its own when it ends, covering everything it ran,
 deps and inner tasks included.
 
 Every graft invocation also writes a `kind: command` row, including
-built-ins such as `stats` and `leaks`. Its `command`, optional `task`, own
+built-ins such as `stats` and `leaks`; only `help` and `hook pre-push`, which
+programs call all day, leave none when they succeed within a second. Its `command`, optional `task`, own
 `wall_s`, `user_s` and `sys_s` fields identify the invocation; its `top` is
 the command and its subcommand only (`commit`, `deploy check`), and `parent`
 names the graft that started it, as on other rows. Task histories are
@@ -2617,7 +2685,8 @@ graft's version, pid and command line. A
   (behind other heavy tasks), `load`, `io`, `writeback`, `swap` (each over its limit;
   the time between two readings goes to what the first found), `quiet` (the
   quiet mode of akit's busy), `settle` (waiting for the admission interval
-  or filling the runnable window), a
+  or filling the runnable window), `output` (out of the queue until
+  somebody reads the task's own messages), a
   measure graft does not know yet by its own name, `lock` (a task lock) and
   `host` (the heavy queue on `remote_heavy`'s host), `sudo` (a deploy's
   confirmation), `deploy` (another active deployment blocking install),
@@ -2626,8 +2695,11 @@ graft's version, pid and command line. A
   `load-check` (the preliminary machine check) and `host-check` (the remote
   host availability check); these checks are counted only when each takes at
   least one second. Absent when nothing waited.
-- `pre_queue_s`, on a gate task line, is the time from the gate's start until it first asks to join the load queue (the short wait for the queue guard inside joining is not included), minus waits in that interval already counted in `wait_s` and `wait_why` (including `load-check`, `host-check` and `prequeue turn`). It does not add to those wait fields. Written as 0 when every second of that interval is already a counted wait; absent when the gate never reaches a load queue.
-- `pre_queue_skip`, on a gate task line, gives the short reason the go fix check was skipped before the queue: `busy: io`, `busy: writeback`, `busy: swap`, `busy: quiet`, `turn`, `timeout` or `error`. Absent when the check was not skipped.
+- `core_s`, `forecast_core_s` and `forecast_by`, on the line of a task admitted
+  with `load.order: cost`, are what it took in core seconds, what the queue
+  expected, and by what: `step`, `profile` or `none`. An interrupted run has no
+  `core_s`. The admission's line in `admissions.jsonl` has the forecast too, and
+  `delay_s`, how far behind its arrival it put the ticket.
 - `waited_behind`, on a task line that waited for a queue or lock, names the
   command and task ahead of it (for example `graft build (starting a heavy
   task)`). Queue time overlapping quiet mode is counted as `quiet`, not
@@ -2912,6 +2984,9 @@ without matching timestamps or process IDs.
 - `GRAFT_CONTINUES=<step_id>` after that key names the last step this process
   finished on the host, for `load.continue`. One step carries each name, a
   repeat carries none, and the second `env` removes it too.
+- `GRAFT_COST_KEY=<digest>:<profile>` after them names the command of the step
+  for `load.order: cost` on the host: there every sent step is the same
+  wrapper. The second `env` removes it as well.
 - `remote-broken.jsonl` includes the key on the failure record, including
   retries whose launcher failed before a process step could be recorded.
 
@@ -3089,8 +3164,8 @@ monotonic timestamp immediately before starting the command. If it never
 reports a launch, `graft stop` bounds the wait from reaper start by the same
 `stop_timeout` and then ends the command, which may already run, as one still
 running at the deadline. The stop command and service share that one deadline. A
-command still running at the deadline gets SIGTERM through its reaper, which
-ends what the command left in its session before `graft stop` goes on; a
+command still running at the deadline is stopped in order through its reaper,
+with 1 s after each signal, which ends what the command left in its session before `graft stop` goes on; a
 command that had already exited 0 and only left processes behind still counts
 as done. If the
 command fails or the service does not exit before it, `graft stop` sends SIGTERM to the
@@ -3490,7 +3565,6 @@ deploy:
       run: [bash, deploy/deploy.sh, --env, test]   # argv, run here in the foreground
       version: "cat /opt/app/VERSION"              # prints what the target runs
       deployed_sha: {path: /opt/app/DEPLOYED_SHA, sudo: true}
-      review_guard: {jira_version: "Product v{version}", statuses: [Testing, In QA]} # block while another Jira account reviews this target's Jira release
       reviewer_reminder: {statuses: [Testing]} # after non-prod deploys, remind other reviewers to record the result
       release_notes:
         transitions:            # In Progress moves to Testing and goes to the reviewer
@@ -3537,50 +3611,14 @@ release_notes:
     quiet: {subtasks: true, labels: [internal]} # suppress release note comments on subtasks and items with these labels; moves and other release work still run
 ```
 
-`review_guard` is opt in per target and requires `jira_version`: an exact Jira
-version name template. `{version}` is replaced with the version reported by
-the target (or read from its deployed commit), so `Product v{version}` maps a
-target version `2.23.38` to Jira's `Product v2.23.38`. Graft looks for that exact
-unreleased, unarchived version across every `release_notes.jira.project_keys`;
-if it is missing, deploy stops and lists the computed name and up to five
-nearby unreleased versions. `approved_release` and `release_notes.fix_version`
-do not select the guard's Jira version.
-
-The guard checks tasks in that Jira version and their subtasks in the configured
-statuses. Commit keys are read from commit messages, so a body mention can block
-the guard even when it is not work delivered by the commit. It separately lists every issue key in the version, regardless of
-status, then searches subtasks of those tasks and eligible commit-key tasks in
-batches of 100 parents. A parent in `Done` can therefore still have a subtask
-that blocks the deploy. It also checks keys found in commits from the target SHA back to the
-SHA of `requires`, else `prod`; without either reference, graft scans at most
-the 500 newest commits that name a configured Jira project key. A commit key
-is included only when its Jira task has no fix versions or one of them is the
-target Jira version; keys assigned to another fix version are skipped. The
-version search includes tasks without commits; if the target has no recorded
-deployed SHA, only the Jira version can supply tasks. Searches are batched: for one
-matching Jira version, up to 100 version tasks share one search and their
-keys share one search; subtasks share one search per batch of 100 parents, and
-commit keys are searched in batches of 100. With one Jira project, one matched
-version, up to 100 commit keys, and one page per search, one pass uses at most
-six Jira GET requests.
-When blocked, `graft deploy <target> --reviewer-agreed KEY@accountId,...` must
-cover every current key and reviewer pair, and the set is checked again after
-deps immediately before the deploy script; `graft deploy check` refuses with
-the same message, as the deploy without the flag does, and takes the flag as
-well: with the pairs that cover the guard it passes it. The guard cannot identify an
-unassigned reviewer or a reviewer hidden by the graft account; environments
-sharing one Jira version stop together. A same-pair agreement can outlive a SHA
-change, and a new check can begin between the final Jira read and the script.
-
 `reviewer_reminder` is opt in per target and requires
 `release_notes.jira.project_keys`. After a successful deploy to a non-prod
 target, it checks tasks and their parent/subtasks whose keys appear in commits
-already on that target. It excludes keys this deploy delivers, commits leaving
-an earlier hold included, and subtasks successfully moved after their parent, except for
+already on that target. It excludes keys this deploy delivers, commits an
+earlier release withheld included, and subtasks successfully moved after their parent, except for
 `release_notes.jira.skip_keys`. This follows commit classification, not the
 result of release note actions: a key can be excluded when release notes leave
-its task in place, as a task whose commits a deploy to a held target reverts,
-Jira fails, or the target has no
+its task in place, Jira fails, or the target has no
 `release_notes`. Reverted, quiet-only and newly withheld work remains eligible
 for reminders. Tasks in the configured statuses assigned to another Jira
 account get a one-line reminder to record what changed in the task. Jira
@@ -3624,7 +3662,8 @@ deploy, release notes and sweep move dormant work through configured status
 transitions just like other work. Its entry remains in the deploy summary and
 release notes to explain why the shipped feature is disabled. Use
 `release_notes.jira.skip_keys` for umbrella items that collect
-work from subtasks. Remove `outside_version` when the task enters its version;
+work from subtasks, and name such an item in `approved_release.non_release_parents`
+too, so that its open subtasks do not hold a release. Remove `outside_version` when the task enters its version;
 remove the dormant entry once the feature is enabled and checked.
 
 `graft deploy [--redeploy] [--take-back --reason TEXT] [--unapproved] <target> [-- args]`:
@@ -3708,9 +3747,9 @@ remove the dormant entry once the feature is enabled and checked.
    `prefix` and their approval: what to fix in Jira. `--unapproved` collects
    the results without refusing the deploy and warns about exceptions and
    collection failures. `graft deploy check <target>` runs this check and
-   the others before the deps (unpublished work, the window, `requires`, the
-   hold) without deploying: it lists every refusal rather than the first,
-   records nothing (not even the hold's candidate) and reads the deployed
+   the others before the deps (unpublished work, the window, `requires`)
+   without deploying: it lists every refusal rather than the first, records
+   nothing and reads the deployed
    commits with `sudo -n`, so a server that wants a sudo password answers
    with an error instead of a prompt.
    `attribute` ties a commit already in the history whose message names no
@@ -3720,7 +3759,7 @@ remove the dormant entry once the feature is enabled and checked.
    parent, `prefix` with every approval), the deploy prints `attributed to
    PROJ-123: <reason>` for it (`attributed to PROJ-123 instead of PROJ-100:
    <reason>` when its message names others), and the release notes, the release page,
-   `graft deploy cutoff`, `.withheld`, the window versions and, on the
+   `.withheld`, the window versions and, on the
    hotfix `base` target, the hotfix label check count it as the item's, and
    so its revert too; a commit that brings the reverted work back (`Reapply`,
    a revert of the revert) needs an attribute of its own.
@@ -3735,10 +3774,8 @@ remove the dormant entry once the feature is enabled and checked.
    a hotfix or a release branch not merged back would be taken back out. The
    refusal names the branches that have it and how to merge each (see
    Release windows). `--unapproved` does not skip this.
-   With a `window`, a hotfix branch and a held candidate, more checks come
-   here; see Release windows below.
-   With `integrations`, the target must configure every integration the
-   target from `requires` runs; see Integrations below.
+   With a `window` and a hotfix branch more checks come here; see Release
+   windows below.
 4. Run the `deps` tasks, exactly as a task's deps run: in order, each at most
    once (deps of deps included), a `test_db: true` task with the test database
    up and its DSN. A failure ends the deploy before the deploy script runs or
@@ -3786,8 +3823,8 @@ remove the dormant entry once the feature is enabled and checked.
    `project_keys` item mentioned in the delivered commits (subjects and bodies)
    or tied to one by the target's `approved_release.attribute`, but not one
    named only by reverts and the commits they revert among them: those take
-   the item's work out (a release branch's reverts reaching the target that
-   holds the candidate, say), and graft says so,
+   the item's work out (a release branch's reverts reaching the acceptance
+   target, say), and graft says so,
    and with `transitions`, a move of the items in one of a transition's `from`
    statuses to its `to` (a status is in one `from` at most); an item
    elsewhere, paused or not started, gets the comment and keeps its status.
@@ -4014,8 +4051,8 @@ excludes as named work:
   release and reviewer statuses remain open even when the reviewer accepted
   the subtask with its parent. A subtask is judged by its parent's status and
   labels, and under `prefix` by its parent's approved version; its own fix
-  version does not count. Either the parent or subtask key in `skip_keys`
-  exempts it;
+  version does not count. A key in `skip_keys` exempts neither the parent nor
+  the subtask, a parent in `non_release_parents` holds nothing by its subtasks;
 - the sweep counts such a commit for every item of its work;
 - a subtask moved by a transition with `assign` stays with its assignee, named
   in a commit or following its parent, and so needs no `require_comment`: the
@@ -4060,7 +4097,8 @@ that are used as umbrellas for work that does not ship in this target's
 release. When `ticket.pattern` is configured, each key must match it. During
 `graft commit`, if the commit key is a subtask of one of these tasks and any
 changed path is outside this target's `ignore_paths`, graft prints a warning:
-release code belongs under a subtask of the release task. The warning uses the
+release code belongs under a subtask of the release task. Open subtasks of such
+a parent do not hold a release that one of its commits goes out with. The warning uses the
 parent already returned with the Jira issue; it does not make another Jira
 request. Commits changing only ignored paths remain quiet. Jira commit hints
 check at most five keys across the message and branch together.
@@ -4074,9 +4112,9 @@ Every such top-level item must be in that version, and every top-level item
 in the version, named by a commit or not, must be in its approved status
 (`statuses` plus any matching `label_statuses`). A subtask in the version is
 refused by `version-subtasks`. When a commit names a top-level item with
-subtasks or a subtask, all subtasks of that top-level item must be in Done;
-either the parent's or the subtask's key in `release_notes.jira.skip_keys`
-exempts that subtask from this check. A subtask's own approved status does
+subtasks or a subtask, all subtasks of that top-level item must be in Done, a
+key in `release_notes.jira.skip_keys` included and one in `non_release_parents`
+not. A subtask's own approved status does
 not close it. The version must have approvers and every one must have
 approved; when they have, check and deploy print `approved release: version
 <name> (<id>) approved by <names>`, an approver whose name does not read
@@ -4105,17 +4143,14 @@ items' approved versions independently.
 
 Refusals carry check IDs; `refs` optionally maps them to project rule numbers.
 `graft deploy check` lists the refusals and prints the `manual` reminders even
-when checks fail. It checks `graft deploy <target>` without flags but `--reviewer-agreed`, which it takes too: what it
+when checks fail. It checks `graft deploy <target>` without flags: what it
 names is what that deploy from the same branch to the same target refuses
-before the deps; only the deps, the confirmation and, for an `integrations`
-command with `{staged}`, the comparison the deploy script makes run during
+before the deps; only the deps and the confirmation run during
 the deploy alone. The check names, in one pass, the missing `.env` keys and
 deps, a dirty tree, unpublished commits, sudo refused here, the window,
 `requires`, the same-commit refusal (`--redeploy` passes it), the take-back,
-the hotfix, every holding window and a `.candidate` record the hold could
-not write, `commit-items`, the release version checks, the window version
-contents, the review guard (`--reviewer-agreed` passes it), the freeze and
-the integrations (for `{staged}`, the exceptions file); a Jira read that
+the hotfix, `commit-items`, the release version checks, the window version
+contents and the freeze; a Jira read that
 fails refuses its commit or task alone. The deploy stops at the first of the
 missing `.env` keys and deps, sudo refused here, a dirty tree, unpublished
 commits and the window, the check that comes first; past them it runs the
@@ -4124,28 +4159,10 @@ refused (a failed read of the deployed commit and a freeze's branch refusal
 too), the deploy reads no record under sudo with a password prompt: it
 reads them as the check does, with `sudo -n`, and when that fails names
 what it did not check; should no refusal stand beside such a read, the read
-refuses as it is. The hold records its candidate only when nothing
-refused; before the write the deploy runs the same writability check as
-deploy check, which only runs it, so both refuse alike. The path, if it is
-there, must be a regular file, with sudo or without: graft writes the
-candidate through no symbolic link, a dangling one or one to a writable file
-too, nor into a directory or a device (an earlier graft deploy followed such a link). Without sudo the file, or its
-directory, must be writable to the deploy user; under sudo the check asks
-`sudo -n -l` about the write's own command, `tee <path>`, and wants the
-directory to exist and not to be on a file system mounted read-only
-(`findmnt -T`; when findmnt cannot tell, `not checked: writing <path> —
-findmnt cannot tell the mount of its directory`). The check writes nothing,
-so what only a write shows (an immutable file, a full disk, a security
-policy such as SELinux) it does not catch. When `sudo -n` wants the
-password for that, it names it `not checked: writing <path> — needs the
-sudo password`, and when the deploy user cannot look into the directory,
-`not checked: writing <path> — its directory is not visible to the deploy
-user`; in these not-checked cases the deploy leaves it to the write. The check runs the `integrations` command as the deploy
-does: a command with `sudo` in it may ask for the password there too. A check that needs what a refusal failed to give is skipped and
+refuses as it is. A check that needs what a refusal failed to give is skipped and
 named on a line `not checked: <checks> — closed by the refusal <refusal>`:
 
-- the deployed commit not read: the hold, `approved_release` and the version
-  checks;
+- the deployed commit not read: `approved_release` and the version checks;
 - the approved release not run at all (no deployed commit recorded, the
   `.withheld` record unread): the release version checks and the window
   version contents;
@@ -4301,63 +4318,18 @@ deploy:
     base: prod                  # the target a hotfix branch starts from
   targets:
     prod:
-      requires: test            # test holds the candidate
+      requires: test
       window:
         days: [mon, thu]        # mon tue wed thu fri sat sun
         at: "15:00"
         until: "19:00"          # required: when the window closes
         tz: Europe/Berlin
-        cutoff: {days_before: 1, at: "18:00"}   # optional: when test starts holding the candidate
       approved_release: {statuses: [Ready for release, Done]}
       merge_into_trunk: true    # optional: record the release branch on the trunk after the release
 ```
 
 - Outside its window a target refuses, before `requires`, deps and sudo,
   naming the next window. A hotfix branch goes any time.
-- From the cutoff until the window closes, or until the windowed target
-  runs the candidate or work on top of it, the target named in `requires`
-  holds the release candidate: the commit it ran at the cutoff, recorded
-  beside its `deployed_sha` (`.candidate`) on the first deploy there after
-  the cutoff that no check refuses, or when the hold is over. Every deploy there after the release
-  in the window passes the hold, not only the first.
-  Meanwhile it takes only commits on top of the candidate that revert, that
-  change only the windowed target's `ignore_paths`, or that the windowed
-  target already runs (a merged hotfix); a hotfix branch goes there too.
-- `graft deploy cutoff <target>`, run on the trunk, prints the window, the
-  candidate and the commits of the candidate that `approved_release` would
-  refuse, grouped by item, with the commands that take them out: a branch
-  `release/DD.MM.YY` from the candidate, a reverse patch per commit without
-  the version files (`git diff <sha>^ <sha> -- . ':(exclude)VERSION' | git
-  apply -R --3way --index`) and one `graft commit -m 'revert: …' -m 'This
-  reverts commit <sha>.'` per item; then the deploys, and after the release
-  `git merge -s ours` of the release branch into the trunk. With nothing to
-  revert it prints the branch and the deploy alone.
-- The printed diffs ignore `diff.ignoreSubmodules`. As `graft commit` stages
-  the whole work tree, a revert that moves or removes a submodule pointer is
-  followed by `git submodule update --init --recursive --checkout` (which also
-  overrides `submodule.<name>.update`), and the revert of a commit that adds a
-  submodule is preceded by `git submodule deinit -f`, so the submodule is
-  gone rather than staged again.
-- When `test_db.migrations` is set, cutoff compares migration files directly
-  in that directory in the candidate with the files left after simulating the
-  planned reverts. It groups files by their leading number and compares each
-  number's blobs, counting two files with the same content twice. Files containing `.down.` are excluded because the up
-  migrator does not apply them. If the candidate has files for a number at or
-  below the highest remaining number and that number's files differ or are
-  missing after the reverts, cutoff identifies the commits whose changes
-  touch that number and excludes all their affected migration paths from the
-  reverse patch. A path whose reverse patch does not apply on the candidate
-  stays in the release and is excluded from every planned revert. If its
-  number is above the highest remaining number, cutoff prints a `stays in the
-  release` line explaining that it runs on prod and how to keep it from
-  shipping. You can keep the migration, renumber it above the remaining
-  numbers, or keep the whole task by skipping its item: its `git diff` lines
-  and its `graft commit`. If excluding those paths leaves nothing in a
-  commit's patch, cutoff says “nothing left to revert” and omits that commit
-  from the item's graft commit. The option to keep a task whole is listed
-  before any revert and names paths touched by other items that would be lost
-  only in that case. Without `test_db.migrations`, cutoff keeps its usual
-  output.
 - A deploy from a `build_branches` branch withholds the commits a revert in
   it names: they pass now, the trunk keeps them, and graft records them
   beside `deployed_sha` (`.withheld`). Every later release checks them with
@@ -4378,7 +4350,7 @@ deploy:
   there, though it is outside that release's range.
 - A hotfix branch must start from the commit `base` runs and every commit on
   it must name an item with `label` (a revert, or a change only to the base
-  target's `ignore_paths`, passes). The window, the hold and
+  target's `ignore_paths`, passes). The window and
   `approved_release` do not apply; `requires` does. After the hotfix reaches
   `base`, graft prints how to merge it into the trunk; the next release from
   the trunk refuses until it has.
@@ -4417,10 +4389,6 @@ deploy:
   `release_notes.comment`). Enabled, it needs the Manage versions permission
   (MANAGE_VERSIONS; in a team-managed project the Administrator role):
   without it every step below is an error saying so.
-  - A deploy to the held target that reverts commits of the candidate moves
-    their items from the window's version to the next window's (created when
-    missing) and posts them no note: the version QA approves lists what goes
-    out.
   - A release refuses, before deps, while the window's version lists an item
     none of its passing commits names.
   - After a release the window's version gets the build (`build <version>,
@@ -4433,7 +4401,7 @@ deploy:
   Failures after the release is live print `graft: versions NOT KEPT: <why>`
   and make the deploy exit 1.
 - `GRAFT_NOW` (RFC 3339), when set, is the time these checks use instead of
-  the clock: for tests and for rehearsing a cutoff.
+  the clock: for tests and for rehearsing a release.
 
 ### Freeze
 
@@ -4485,7 +4453,7 @@ removes the freeze and journal tags from every remote only after `deployed_sha`
 and the release page journal succeed. If approval collection fails, the page
 is not published and the freeze remains active. If no release page is configured,
 the journal is reported as having no page and `deployed_sha` is sufficient. `graft deploy thaw
-<target> --reason 'reason'` ends it manually and removes the active freeze and journal tags. Before removing them, it writes an annotated `freeze-thaw/<target>/<version>/<time>` tag to each remote; inspect the tag with `git show <tag>` to read the reason later.
+<target> [--reason 'reason']` ends it manually and removes the active freeze and journal tags. Before removing them, it writes an annotated `freeze-thaw/<target>/<version>/<time>` tag to each remote; inspect the tag with `git show <tag>` to read the reason later.
 Existing deploy records do not preserve the previous SHA and approval results
 needed to reconstruct a missing page reliably; there is no automatic page retry.
 
@@ -4541,39 +4509,6 @@ deploy:
   `none`, `issue`, `summary`, `type`, `technical`, `freeze_journal`, `exceptions`.
 - The release is live by then: a failure prints `graft: release page NOT
   PUBLISHED: <why>` and makes the deploy exit 1.
-
-### Integrations
-
-```yaml
-deploy:
-  targets:
-    prod:
-      requires: test
-      integrations:
-        command: app --print-integrations     # one integration a line
-        exceptions: deploy/integration-exceptions.conf
-```
-
-- `command` runs in the environment of the target and of the one from
-  `requires`, and prints the integrations each configuration turns on, one a
-  line. An integration `requires` runs that this target lacks stops the
-  deploy before deps and sudo, unless `exceptions` excuses it; `graft deploy
-  check` compares them too, and refuses alike.
-- `exceptions` is a file of `integration|reason` lines, `#` comments and
-  blank lines skipped. A line without its reason, a name twice or a missing
-  file is an error; an exception the comparison does not need any more (the
-  target has it now, or `requires` no longer runs it) is a warning.
-- A command that only the new build answers right, the build asking its own
-  configuration by the rules it starts with, takes `{staged}`: `command: sudo
-  -u app {staged} --print-integrations` with `running: /opt/app/bin/app`,
-  the build the target from `requires` runs, as `{staged}` there. graft
-  deploy then leaves the comparison to the deploy script, which calls
-  `graft deploy check-integrations <uploaded build>` once the build is on the
-  target and before it switches to it; graft records the deploy only after
-  that call passed for the commit being deployed. Then `graft deploy check`
-  and the deploy before deps read the exceptions file only.
-  For `{staged}`, the marker in `.git/graft-deploy` must be a regular file or
-  absent; check and deploy refuse alike if that path is a directory or a link.
 
 ### Version modes
 
@@ -4639,13 +4574,13 @@ the release commit before its branch is pushed.
   show the path and `secret filename`; the value is not included in the output.
   Exempt a path with the same `checks.secrets.exceptions` entries used for
   content findings; for example, `- path: 'config/.env.production'` with a
-  required explanatory `reason` exempts that file from the secrets check.
+  `reason` exempts that file from the secrets check.
   Binary contents are skipped. Files already committed are not rescanned.
 - **Large files**: a binary file (NUL byte in the first 8000 bytes, git's own
   test) is refused unless its extension is in `binary_extensions`; binary
   files over `max_binary_bytes` and text files over `max_text_bytes` are
-  refused, and so is a symlink to an absolute path (`/x`, `C:\x`), which
-  leads into this machine and nowhere in another clone: one made by mistake
+  printed (`graft: large file: …`) and committed. A symlink to an absolute
+  path (`/x`, `C:\x`) is refused: it leads into this machine and nowhere in another clone: one made by mistake
   inside the tree is staged by a commit that stages all.
 - **Ignored sources**: a commit that changes a `.gitignore` fails when a
   source file is hidden now and was not under HEAD's rules (its regular
@@ -4720,7 +4655,7 @@ the release commit before its branch is pushed.
   do not run it.
   A line containing
   `graft:leak-ok <reason>` passes; `leaks.allow` passes a name or term
-  everywhere. `graft leaks <revision>…` runs the same scan over existing commits,
+  everywhere, an entry without a reason named. `graft leaks <revision>…` runs the same scan over existing commits,
   including merge messages and lines introduced while resolving or editing a
   merge. Merge lines are found with Git's remerge diff, which compares the
   recorded merge with Git's automatic merge and excludes ordinary changes
@@ -4747,7 +4682,7 @@ the release commit before its branch is pushed.
 
 ## Worktrees
 
-`graft worktree archive [--trunk <ref>] [--name <slug>] --reason <text> <branch>`
+`graft worktree archive [--trunk <ref>] [--name <slug>] [--reason <text>] <branch>`
 saves a rejected branch as an annotated `archive/<slug>` tag on every push
 remote, then removes its worktree and the branch here and on the remotes. Every
 step first saves and then removes: what fails leaves the worktree, the branch
@@ -4961,6 +4896,9 @@ the trunk. On SIGTERM or SIGINT, cleanup stops between repositories:
   listed as `in work`. A non-waiting lock in the common git directory prevents
   two clean runs from changing one repository at once; a repository already
   being cleaned is listed as `skipped` and does not fail the command.
+- what a killed merge left in the fixed directory of `merge.tree: fixed` is
+  removed whatever it holds, unless a merge or another process uses it, it was
+  made within `--min-age`, or it is not graft's.
 - with `--apply`, the golangci-lint caches (see Tasks) of work trees that
   are gone, in any repository, are removed too.
 
@@ -5101,9 +5039,7 @@ reports what remains for the next run. Without `--apply` it reports the
 would-be removals immediately. Each applied batch logs its start time, entry
 and byte counts, unlink and syncfs times, the sync mode, and time spent
 waiting to stderr; the final summary also reports the sync mode.
-Trim also starts a normal-priority write probe in a separate systemd user unit;
-it logs operations over 250ms, reports stuck writes each second, and prints a
-latency summary. Set `GRAFT_GOCACHE_PROBE=off` to disable it, or set a program path to replace `systemd-run` with that program and the same arguments. Run it daily from a timer,
+Run it daily from a timer,
 for instance a systemd user unit with `ExecStart=` the absolute path of graft and `gocache
 trim --apply`, and `OnCalendar=daily` with `Persistent=true` and
 `OnStartupSec=15min`, as for the worktree cleanup: systemd does not look in `~/bin`. Set
@@ -5127,80 +5063,6 @@ it (`<GOCACHE>.graft-trim.lock`), so trims of one cache run one at a time; a run
 whose `--free-below` is already met exits before the lock. After waiting for the
 lock, it checks `--free-below` again and skips the walk if enough space is
 available.
-
-## Go module cache
-
-`graft gomodcache trim --root DIR... [--older 14d] [--apply]` reports old
-module cache versions that are not needed by any `go.mod`, `go.sum`,
-`go.work` or `go.work.sum` found below the supplied roots. Repeat `--root` for
-each project tree. A checksum for `example.com/m v1.2.3/go.mod` protects the
-whole `example.com/m@v1.2.3` cache version, and the `go` and `toolchain`
-lines of a `go.mod` or `go.work` protect the `golang.org/toolchain` version
-they select. The scan also reads the live worktrees of every Git repository
-holding a `go.mod` (from `git worktree list`; a failing git stops the command
-before anything is removed) and the directories that symbolic links below a
-root lead to when those lie below a root or such a worktree, each tree once.
-A link to a directory outside them, such as `var/run -> /run` in a container
-layer, is not followed and gets a `skipped` line. Vendor trees,
-`node_modules` and nested Git metadata are skipped. A directory below a root
-that the user may neither list nor search, and a module file the user may not
-read, are skipped with a `skipped` line: go run by the same user cannot read
-them either. Versions only such a directory names may be removed, since no
-build of this user can read the module files that name them. A directory
-the user may search but not list stops the command, since go can open a file
-in it by name. A `go.mod` or `go.work` that does not parse is named in a
-`skipped` line, and every module it mentions keeps all its versions. Without
-`--apply`, the command only reports candidates.
-
-Applied removals take Go's download lock of each version and leave lock
-files in place. Before the extracted directory goes, a `<version>.partial`
-mark is written beside the version's download files, as go writes one
-during extraction, and removed once the directory is gone: a removal stopped
-inside the directory leaves a copy go extracts again instead of building
-from. The cache filesystem is synced after bounded batches. The command
-requires at least one root and serializes trims of the same module cache
-with a lock beside it. A `golang.org/toolchain` version whose `bin/go` a
-running process executes is kept. Processes whose executable the kernel does
-not show (other users' processes and this user's non-dumpable ones, such as
-`systemd` or `ssh-agent`) cannot run a toolchain from this cache and are
-passed over. Any other failure reading `/proc` stops the command before its
-first removal; one met later keeps that toolchain version with a `skipped`
-line.
-
-For example, save these as `graft-gomodcache-trim.service` and
-`graft-gomodcache-trim.timer` in the systemd user unit directory:
-
-```ini
-[Unit]
-Description=Trim old unused Go module cache versions
-
-[Service]
-Type=oneshot
-ExecStart=<absolute-path-to-graft> gomodcache trim --root /srv/projectA --root /srv/projectB --apply
-TimeoutStartSec=12h
-Nice=10
-IOSchedulingClass=idle
-IOWeight=10
-```
-
-```ini
-[Unit]
-Description=Daily Go module cache trim
-
-[Timer]
-OnCalendar=daily
-OnStartupSec=15min
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-```
-
-Use the absolute path to graft because systemd does not search `~/bin`.
-`TimeoutStartSec` matters as for the build cache trim: a timer does not start
-a unit that is still active, so a hung run would hold off every later one. A
-run stopped this way leaves every version whole or absent, and the next run
-removes the rest.
 
 ## Development
 

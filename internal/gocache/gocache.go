@@ -45,7 +45,6 @@ type Options struct {
 	BatchSync   string             // "fs" syncs the filesystem; "none" skips it.
 	SyncFS      func(string) error // nil uses syncfs; may be supplied for testing.
 	BeforeBatch func() (bool, error)
-	OnStart     func()
 	OnBatch     func(number, entries int, bytes int64, started time.Time, unlink, sync time.Duration)
 	RemoveEntry func(path string, directory bool) error
 }
@@ -67,9 +66,6 @@ func TrimWithOptions(dir string, older time.Duration, now time.Time, opts Option
 	cutoff := now.Add(-older)
 	if !opts.Apply {
 		return trimDryRun(dir, cutoff, r)
-	}
-	if opts.OnStart != nil {
-		opts.OnStart()
 	}
 	return trimApply(dir, cutoff, r, opts)
 }

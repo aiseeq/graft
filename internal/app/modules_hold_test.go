@@ -176,9 +176,6 @@ func TestGateDoesNotRaiseModulesAndHoldHasNoEffect(t *testing.T) {
 	if afterPackage, err := os.ReadFile(filepath.Join(root, "package.json")); err != nil || !bytes.Equal(afterPackage, beforePackage) {
 		t.Fatalf("gate changed package.json: %q -> %q, err %v", beforePackage, afterPackage, err)
 	}
-	if !strings.HasPrefix(stderr.String(), "graft: GRAFT_MODULES_HOLD has no effect: graft gate no longer raises modules\n") {
-		t.Fatalf("gate output = %q, want no effect line", stderr.String())
-	}
 }
 
 func TestGateDoesNotRaiseModulesWithoutHold(t *testing.T) {
@@ -208,9 +205,6 @@ func TestGateIgnoresInvalidModulesHold(t *testing.T) {
 	var out, stderr bytes.Buffer
 	if err := (&App{Dir: root, Stdout: &out, Stderr: &stderr}).Gate(context.Background()); err != nil {
 		t.Fatalf("gate: %v", err)
-	}
-	if !strings.Contains(stderr.String(), "GRAFT_MODULES_HOLD has no effect") {
-		t.Fatalf("gate output = %q, want no effect line", stderr.String())
 	}
 	goMod, goSum := moduleFiles(t, root)
 	if !bytes.Equal(goMod, []byte("module example.com/projectA\n\ngo 1.24\n\nrequire example.com/own/lib v1.0.0\n")) || len(goSum) != 0 {

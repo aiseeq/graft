@@ -426,3 +426,50 @@ func TestGateHistoryIsSharedOnlyDuringGate(t *testing.T) {
 		t.Fatalf("fresh history = %v, %v", fresh, err)
 	}
 }
+
+// TestNewTreeGateReadsNoHistory: the gate of a tree made for it is not light
+// and asks neither the journal nor the machine, while the same gate in a
+// lasting tree is judged by its runs as before.
+func TestNewTreeGateReadsNoHistory(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".graft.yaml"), "schema: 1\n")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv(AdmittedEnv, "")
+	mem := 16.0
+	var history []stats.Record
+	for i := range stats.LightGateRuns {
+		run, when := string(rune('a'+i)), time.Now().Add(time.Duration(i+1)*time.Second)
+		history = append(history,
+			stats.Record{Kind: stats.KindTask, Task: stats.GateTask, Project: root, Run: run, Time: when, Steps: 1, TreeMemMB: &mem},
+			stats.Record{Kind: stats.KindStep, Run: run, Step: "check", Time: when, TreeMemMB: &mem})
+	}
+	oldLoad, oldBusy := loadGateHistory, checkMachineBusy
+	t.Cleanup(func() { loadGateHistory, checkMachineBusy = oldLoad, oldBusy })
+	reads, checks := 0, 0
+	loadGateHistory = func(_, _ string, _ time.Time) ([]stats.Record, error) { reads++; return history, nil }
+	checkMachineBusy = func(context.Context, string, string, userconfig.MachineLoad, string, io.Writer) (bool, error) {
+		checks++
+		return true, nil
+	}
+	for _, newTree := range []bool{false, true} {
+		r := NewRunner(root, &config.Config{}, io.Discard, io.Discard)
+		r.Load = func() (userconfig.MachineLoad, error) { return userconfig.MachineLoad{Threads: 1}, nil }
+		r.NewTree = newTree
+		for name, light := range map[string]func() bool{
+			"gate":        func() bool { return r.lightGate(t.Context(), "", false) },
+			"rushed gate": func() bool { return r.lightGate(t.Context(), "", true) },
+			"remainder":   func() bool { return r.lightSplitRemainder([]string{"check"}) },
+		} {
+			reads, checks = 0, 0
+			if got := light(); got == newTree {
+				t.Errorf("new tree %v, %s: light = %v, want %v", newTree, name, got, !newTree)
+			}
+			if wantReads := map[bool]int{false: 1, true: 0}[newTree]; reads != wantReads {
+				t.Errorf("new tree %v, %s: journal read %d times, want %d", newTree, name, reads, wantReads)
+			}
+			if newTree && checks != 0 {
+				t.Errorf("new tree, %s: the machine was asked %d times", name, checks)
+			}
+		}
+	}
+}

@@ -353,15 +353,6 @@ func (c *Client) UpdateVersion(ctx context.Context, id string, fields map[string
 	return err
 }
 
-// RemoveFixVersion takes a version out of an item's fix versions.
-func (c *Client) RemoveFixVersion(ctx context.Context, key, versionID string) error {
-	body := map[string]any{"update": map[string]any{
-		"fixVersions": []any{map[string]any{"remove": map[string]string{"id": versionID}}},
-	}}
-	_, err := c.do(ctx, http.MethodPut, "/rest/api/3/issue/"+key, body, http.StatusNoContent)
-	return err
-}
-
 // searchPage is how many items one search request reads.
 const searchPage = 100
 
@@ -487,58 +478,6 @@ func (c *Client) ReviewSearchIssues(ctx context.Context, jql string) ([]Issue, e
 		}
 		if seenTokens[page.NextPageToken] {
 			return nil, fmt.Errorf("review issue search: Jira repeated nextPageToken %q", page.NextPageToken)
-		}
-		seenTokens[page.NextPageToken] = true
-		token = page.NextPageToken
-	}
-}
-
-// ReviewSearchIssueKeys returns keys from a paginated issue search.
-func (c *Client) ReviewSearchIssueKeys(ctx context.Context, jql string) ([]string, error) {
-	var result []string
-	token := ""
-	seenTokens := map[string]bool{}
-	for {
-		q := url.Values{"jql": {jql}, "fields": {"key"}, "maxResults": {fmt.Sprint(searchPage)}}
-		if token != "" {
-			q.Set("nextPageToken", token)
-		}
-		data, err := c.do(ctx, http.MethodGet, "/rest/api/3/search/jql?"+q.Encode(), nil, http.StatusOK)
-		if err != nil {
-			return nil, err
-		}
-		var page struct {
-			Issues        json.RawMessage `json:"issues"`
-			NextPageToken string          `json:"nextPageToken"`
-			IsLast        bool            `json:"isLast"`
-		}
-		if err := json.Unmarshal(data, &page); err != nil {
-			return nil, fmt.Errorf("review issue-key search: unexpected JSON: %w", err)
-		}
-		if len(page.Issues) == 0 || string(page.Issues) == "null" {
-			return nil, errors.New("review issue-key search: Jira response has no issues array")
-		}
-		var issues []struct {
-			Key string `json:"key"`
-		}
-		if err := json.Unmarshal(page.Issues, &issues); err != nil {
-			return nil, fmt.Errorf("review issue-key search: unexpected issues: %w", err)
-		}
-		for _, issue := range issues {
-			if issue.Key == "" {
-				return nil, errors.New("review issue-key search: issue has no key")
-			}
-			result = append(result, issue.Key)
-		}
-		if page.IsLast {
-			slices.Sort(result)
-			return result, nil
-		}
-		if page.NextPageToken == "" {
-			return nil, errors.New("review issue-key search: Jira marked the page incomplete without a nextPageToken")
-		}
-		if seenTokens[page.NextPageToken] {
-			return nil, fmt.Errorf("review issue-key search: Jira repeated nextPageToken %q", page.NextPageToken)
 		}
 		seenTokens[page.NextPageToken] = true
 		token = page.NextPageToken

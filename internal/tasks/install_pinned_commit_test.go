@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -314,6 +315,45 @@ func TestInstallHoldsTheDestinationUntilTheHostsHaveIt(t *testing.T) {
 	}
 }
 
+// An install stopped while it copies to its hosts fails and names what each
+// of them lacks: a host that is down is only a warning.
+func TestStoppedInstallNamesWhatTheHostsLack(t *testing.T) {
+	root, _, _, _ := snapshotProject(t, nil)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "rsync"), []byte("#!/bin/sh\n: > '"+bin+"/copying'\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml"), "install:\n  hosts: [projectA-host, projectB-host]\n")
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	var out bytes.Buffer
+	r := snapshotRunner(t, root, &out)
+	done := make(chan error, 1)
+	go func() { done <- r.Run(ctx, "install", nil) }()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(bin, "copying")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the install did not reach its host copy")
+		}
+	}
+	stop()
+	err := <-done
+	if closeErr := r.Close(); closeErr != nil {
+		t.Error(closeErr)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the stopped install returned %v\n%s", err, out.String())
+	}
+	for _, host := range []string{"projectA-host", "projectB-host"} {
+		if want := "install to " + host + ": context canceled; not there: tool"; !strings.Contains(err.Error(), want) {
+			t.Errorf("the error lacks %q: %v", want, err)
+		}
+	}
+}
+
 // An install that runs graft release, itself or through a dep, stays in the
 // main tree and refuses a HEAD the release moved.
 func TestInstallWithReleaseRunsInTheMainTree(t *testing.T) {
@@ -344,16 +384,17 @@ tasks:
   build: {run: [[go, build, -o, bin/tool, .]]}
 ` + tc.tasks})
 			bin, where := t.TempDir(), filepath.Join(t.TempDir(), "where")
-			if err := os.WriteFile(filepath.Join(bin, "graft"), []byte("#!/bin/sh\necho \"$1 $PWD\" >> '"+where+"'\n"+tc.script+"\n"), 0o755); err != nil {
+			if err := os.WriteFile(filepath.Join(bin, "graft"), []byte("#!/bin/sh\necho \"$1 $PWD hold=$GRAFT_MODULES_HOLD\" >> '"+where+"'\n"+tc.script+"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("GRAFT_MODULES_HOLD", "")
 			out, err := runInstall(t, root)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("install = %v, want %q\n%s", err, tc.want, out)
 			}
-			if data, err := os.ReadFile(where); err != nil || string(data) != "release "+root+"\n" {
-				t.Errorf("graft release ran as %q, %v; want once in %s", data, err, root)
+			if data, err := os.ReadFile(where); err != nil || string(data) != "release "+root+" hold=1\n" {
+				t.Errorf("graft release ran as %q, %v; want once in %s with the modules held", data, err, root)
 			}
 			if !strings.Contains(out, "installs from the main tree, not from a clean clone: it runs graft release") || strings.Contains(out, snapshotLine) {
 				t.Errorf("install did not say it stays in the main tree:\n%s", out)
@@ -385,6 +426,17 @@ func TestRunsRelease(t *testing.T) {
 	}
 }
 
+// firstWrite closes done at the first write.
+type firstWrite struct {
+	once sync.Once
+	done chan struct{}
+}
+
+func (w *firstWrite) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.done) })
+	return len(p), nil
+}
+
 // The host of remote_heavy gets the clone for its {root}, and the clone lives
 // while the client of the step does, graft gone or not.
 func TestInstallCloneLivesWhileTheHostClientDoes(t *testing.T) {
@@ -396,7 +448,7 @@ func TestInstallCloneLivesWhileTheHostClientDoes(t *testing.T) {
 remote_heavy:
   host: hostA
   up: ["true"]
-  run: [sh, -c, 'printf "%s" "$1" > ROOT.host.tmp; mv ROOT.host.tmp ROOT.host; exec sleep 60', sh, '{root}']
+  run: [sh, -c, 'printf "%s" "$1" > ROOT.host.tmp; mv ROOT.host.tmp ROOT.host; echo started; exec sleep 60', sh, '{root}']
 `,
 	})
 	var out bytes.Buffer
@@ -405,22 +457,28 @@ remote_heavy:
 		t.Fatal(err)
 	}
 	clone := filepath.Dir(r.Root)
+	// The client's own output says that it started: graft is then done with
+	// the descriptors it passed on, which a file the client wrote does not say.
+	started := &firstWrite{done: make(chan struct{})}
+	r.Stdout = started
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- r.run(ctx, "heavy-check", nil) }()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		if data, err := os.ReadFile(root + ".host"); err == nil {
-			if string(data) != filepath.Join(clone, filepath.Base(root)) || !strings.HasPrefix(clone, tmp) {
-				t.Errorf("the host got root %q, want the clone in %s", data, clone)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatalf("the check did not reach the host: %v\n%s", <-done, out.String())
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-started.done:
+	case err := <-done:
+		cancel()
+		t.Fatalf("the check ended before its client started: %v\n%s", err, out.String())
+	case <-time.After(30 * time.Second):
+		cancel()
+		t.Fatalf("the check did not reach the host: %v\n%s", <-done, out.String())
+	}
+	data, err := os.ReadFile(root + ".host")
+	if err != nil {
+		t.Error(err)
+	}
+	if string(data) != filepath.Join(clone, filepath.Base(root)) || !strings.HasPrefix(clone, tmp) {
+		t.Errorf("the host got root %q, want the clone in %s", data, clone)
 	}
 	// graft dies: its own descriptor of the owner file goes.
 	if err := r.snapshot.owner.Close(); err != nil {

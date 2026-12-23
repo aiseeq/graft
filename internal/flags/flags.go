@@ -1,6 +1,7 @@
 package flags
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/aiseeq/graft/v2/internal/config"
 )
 
 // fullUUID is an id the source is asked for as is when no open event has it:
@@ -260,9 +263,7 @@ func (j *Journal) Show(ctx context.Context, id string) error {
 
 // Ack closes an open event with a reason.
 func (j *Journal) Ack(ctx context.Context, id, reason string) error {
-	if strings.TrimSpace(reason) == "" {
-		return errors.New("--reason is required: say what the event was")
-	}
+	reason = cmp.Or(strings.TrimSpace(reason), config.NoReason)
 	fullID, err := j.resolveID(ctx, id)
 	if err != nil {
 		return err
@@ -292,9 +293,7 @@ type MuteOptions struct {
 // if closing fails, the rule still stops the next occurrence from raising the
 // flag, and the error says so.
 func (j *Journal) Mute(ctx context.Context, o MuteOptions) error {
-	if strings.TrimSpace(o.Reason) == "" {
-		return errors.New("--reason is required: say why this is noise")
-	}
+	o.Reason = cmp.Or(strings.TrimSpace(o.Reason), config.NoReason)
 	fullID, err := j.resolveID(ctx, o.ID)
 	if err != nil {
 		return err
@@ -303,7 +302,7 @@ func (j *Journal) Mute(ctx context.Context, o MuteOptions) error {
 	if err != nil {
 		return err
 	}
-	rule := Rule{Class: e.Class, In: o.In, Reason: strings.TrimSpace(o.Reason)}
+	rule := Rule{Class: e.Class, In: o.In, Reason: o.Reason}
 	in, text := "subject", e.Subject
 	switch o.In {
 	case InSubject:

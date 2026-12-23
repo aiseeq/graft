@@ -174,7 +174,7 @@ func TestIgnoredSourcesConfig(t *testing.T) {
 		name, yaml, want string
 	}{
 		{"extension", "extensions: [.go]", "bare extension"},
-		{"reason", "exceptions: [{path: 'generated/**'}]", "reason is required"},
+		{"path", "exceptions: [{reason: generated}]", "path: required"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Parse([]byte(minimal + "checks:\n  ignored_sources:\n    " + tc.yaml + "\n"))
@@ -255,37 +255,59 @@ func TestTicketHintRequiresPattern(t *testing.T) {
 
 func TestParseErrors(t *testing.T) {
 	cases := map[string]string{
-		"missing schema":            "version:\n  mode: none\n",
-		"unknown key":               minimal + "gates: []\n",
-		"missing mode":              "schema: 1\nversion: {}\n",
-		"bad mode":                  "schema: 1\nversion:\n  mode: semver\n",
-		"sync outside file mode":    "schema: 1\nversion:\n  mode: git-tag\n  sync: [{path: a, format: plain}]\n",
-		"reason outside none":       "schema: 1\nversion:\n  mode: git-tag\n  reason: r\n",
-		"reason in file mode":       "schema: 1\nversion:\n  mode: file\n  reason: r\n",
-		"regex without group":       "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: regex, pattern: 'v.*'}]\n",
-		"regex two groups":          "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: regex, pattern: '(a)(b)'}]\n",
-		"json without key":          "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: json}]\n",
-		"unknown format":            "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: toml}]\n",
-		"path escapes tree":         "schema: 1\nversion:\n  mode: file\n  file: ../VERSION\n",
-		"absolute path":             "schema: 1\nversion:\n  mode: file\n  file: /etc/VERSION\n",
-		"exception w/o reason":      minimal + "checks:\n  secrets:\n    exceptions: [{path: a}]\n",
-		"shell in gate":             minimal + "gate: ['make a && make b']\n",
-		"go_vet off w/o reason":     minimal + "go_vet:\n  enabled: false\n",
-		"go_vet exclude w/o reason": minimal + "go_vet:\n  exclude: [backend]\n",
-		"go_vet exclude escapes":    minimal + "go_vet:\n  exclude: [../x]\n  reason: r\n",
-		"empty ticket":              minimal + "ticket: {}\n",
-		"duplicate remote":          minimal + "push:\n  remotes: [a, a]\n",
-		"dotted extension":          minimal + "checks:\n  large_files:\n    binary_extensions: [.png]\n",
-		"negative timeout":          minimal + "lock:\n  timeout: -1s\n",
-		"invalid gate limit":        minimal + "limits: {gate: not-a-duration}\n",
-		"unknown limit key":         minimal + "limits: {other: 1m}\n",
-		"limit key given twice":     minimal + "limits: {gate: 1m, gate: 2m}\n",
-		"template is dotenv":        minimal + "dotenv_template: .env\n",
-		"template escapes tree":     minimal + "dotenv_template: ../.env.example\n",
+		"missing schema":         "version:\n  mode: none\n",
+		"unknown key":            minimal + "gates: []\n",
+		"missing mode":           "schema: 1\nversion: {}\n",
+		"bad mode":               "schema: 1\nversion:\n  mode: semver\n",
+		"sync outside file mode": "schema: 1\nversion:\n  mode: git-tag\n  sync: [{path: a, format: plain}]\n",
+		"regex without group":    "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: regex, pattern: 'v.*'}]\n",
+		"regex two groups":       "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: regex, pattern: '(a)(b)'}]\n",
+		"json without key":       "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: json}]\n",
+		"unknown format":         "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: toml}]\n",
+		"path escapes tree":      "schema: 1\nversion:\n  mode: file\n  file: ../VERSION\n",
+		"absolute path":          "schema: 1\nversion:\n  mode: file\n  file: /etc/VERSION\n",
+		"shell in gate":          minimal + "gate: ['make a && make b']\n",
+		"go_vet exclude escapes": minimal + "go_vet:\n  exclude: [../x]\n  reason: r\n",
+		"empty ticket":           minimal + "ticket: {}\n",
+		"duplicate remote":       minimal + "push:\n  remotes: [a, a]\n",
+		"dotted extension":       minimal + "checks:\n  large_files:\n    binary_extensions: [.png]\n",
+		"negative timeout":       minimal + "lock:\n  timeout: -1s\n",
+		"invalid gate limit":     minimal + "limits: {gate: not-a-duration}\n",
+		"unknown limit key":      minimal + "limits: {other: 1m}\n",
+		"limit key given twice":  minimal + "limits: {gate: 1m, gate: 2m}\n",
+		"template is dotenv":     minimal + "dotenv_template: .env\n",
+		"template escapes tree":  minimal + "dotenv_template: ../.env.example\n",
 	}
 	for name, data := range cases {
 		if _, err := Parse([]byte(data)); err == nil {
 			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+// TestReasonNotes: a turned-off check, an exemption and a permission without a
+// reason load, and so does a reason nothing reads; each is named once.
+func TestReasonNotes(t *testing.T) {
+	for _, tc := range []struct{ name, yaml, want string }{
+		{"exception", minimal + "checks: {secrets: {exceptions: [{path: a}, {path: b, reason: r}]}}\n", "checks.secrets.exceptions[0] (a)"},
+		{"ignored source", minimal + "checks: {ignored_sources: {exceptions: [{path: 'generated/**'}]}}\n", "checks.ignored_sources.exceptions[0] (generated/**)"},
+		{"large file", minimal + "checks: {large_files: {exceptions: [{path: a, reason: ' '}]}}\n", "checks.large_files.exceptions[0] (a)"},
+		{"revert", minimal + "checks: {reverts: {exceptions: [{path: a}]}}\n", "checks.reverts.exceptions[0] (a)"},
+		{"go_vet off", minimal + "go_vet: {enabled: false}\n", "go_vet.reason"},
+		{"go_vet exclude", minimal + "go_vet: {exclude: [backend]}\n", "go_vet.reason"},
+		{"go_fmt off", minimal + "go_fmt: {enabled: false}\n", "go_fmt.reason"},
+		{"past_load", minimal + "past_load: ' '\n", "past_load"},
+		{"version reason", "schema: 1\nversion: {mode: git-tag, reason: r}\n", "version.reason has no effect"},
+		{"all given", minimal + "go_vet: {enabled: false, reason: r}\npast_load: r\n", ""},
+	} {
+		cfg, err := Parse([]byte(tc.yaml))
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		notes := cfg.ReasonNotes()
+		if tc.want == "" && len(notes) > 0 || tc.want != "" && (len(notes) != 1 || !strings.Contains(notes[0], tc.want)) {
+			t.Errorf("%s: notes %q, want %q", tc.name, notes, tc.want)
 		}
 	}
 }
@@ -750,22 +772,22 @@ deploy:
   hotfix: {branches: ['hotfix/*'], label: hotfix, base: prod}
   targets:
     test: {env: local, run: [sh, d.sh], version: 'cat V', deployed_sha: {path: /x/test}}
-    prod: {env: local, run: [sh, d.sh], requires: test, deployed_sha: {path: /x/prod}, window: {days: [mon, thu], at: "15:00", until: "19:00", tz: Europe/Berlin, cutoff: {days_before: 1, at: "18:00"}}}
+    prod: {env: local, run: [sh, d.sh], requires: test, deployed_sha: {path: /x/prod}, window: {days: [mon, thu], at: "15:00", until: "19:00", tz: Europe/Berlin}}
 `
 	cfg, err := Parse([]byte(base))
 	if err != nil {
 		t.Fatalf("base must parse: %v", err)
 	}
 	w := cfg.Deploy.Targets["prod"].Window
-	if w.Start != 15*time.Hour || w.End != 19*time.Hour || w.Cutoff.Time != 18*time.Hour || len(w.Weekdays) != 2 || w.Location.String() != "Europe/Berlin" {
+	if w.Start != 15*time.Hour || w.End != 19*time.Hour || len(w.Weekdays) != 2 || w.Location.String() != "Europe/Berlin" {
 		t.Errorf("window = %+v", w)
 	}
-	named := strings.Replace(base, `at: "18:00"}}}`, `at: "18:00"}}, release_version: {enabled: false, name: "P {dd}.{mm}.{yy}", hotfix: "P {dd}.{mm}.{yy} hotfix"}, release_notes: {comment: "{release}"}}`, 1)
+	named := strings.Replace(base, `tz: Europe/Berlin}}`, `tz: Europe/Berlin}, release_version: {enabled: false, name: "P {dd}.{mm}.{yy}", hotfix: "P {dd}.{mm}.{yy} hotfix"}, release_notes: {comment: "{release}"}}`, 1)
 	if _, err := Parse([]byte(named)); err != nil {
 		t.Errorf("{release} with release_version: %v", err)
 	}
-	if !cfg.Deploy.IsHotfix("hotfix/PROJ-1") || cfg.Deploy.IsHotfix("main") || !slices.Equal(cfg.Deploy.HoldingWindows("test"), []string{"prod"}) {
-		t.Error("hotfix branches or holding windows")
+	if !cfg.Deploy.IsHotfix("hotfix/PROJ-1") || cfg.Deploy.IsHotfix("main") {
+		t.Error("hotfix branches")
 	}
 	for name, yaml := range map[string]string{
 		"bad day":           strings.Replace(base, "[mon, thu]", "[monday]", 1),
@@ -773,52 +795,16 @@ deploy:
 		"no days":           strings.Replace(base, "days: [mon, thu], ", "", 1),
 		"bad at":            strings.Replace(base, `at: "15:00"`, `at: "3pm"`, 1),
 		"until before at":   strings.Replace(base, `until: "19:00"`, `until: "14:00"`, 1),
-		"no tz":             strings.Replace(base, "tz: Europe/Berlin, ", "", 1),
+		"no tz":             strings.Replace(base, ", tz: Europe/Berlin", "", 1),
 		"unknown tz":        strings.Replace(base, "Europe/Berlin", "Mars/Olympus", 1),
-		"cutoff after":      strings.Replace(base, "days_before: 1", "days_before: 0", 1),
-		"cutoff w/o req":    strings.Replace(base, "requires: test, ", "", 1),
 		"window w/o sha":    strings.Replace(base, "deployed_sha: {path: /x/prod}, ", "", 1),
-		"held w/o sha":      strings.Replace(base, ", deployed_sha: {path: /x/test}", "", 1),
 		"hotfix no label":   strings.Replace(base, "label: hotfix, ", "", 1),
 		"hotfix no base":    strings.Replace(base, ", base: prod", "", 1),
 		"hotfix bad base":   strings.Replace(base, "base: prod", "base: uat", 1),
 		"hotfix no branch":  strings.Replace(base, "branches: ['hotfix/*'], ", "", 1),
 		"hotfix one branch": strings.Replace(base, "remote: origin", "remote: origin\n  branch: main", 1),
-		"reserved cutoff":   strings.Replace(strings.Replace(base, "    prod:", "    cutoff:", 1), "base: prod", "base: cutoff", 1),
-		"release unnamed":   strings.Replace(base, `at: "18:00"}}}`, `at: "18:00"}}, release_notes: {comment: "{release}"}}`, 1),
-		"hotfix unnamed":    strings.Replace(base, `at: "18:00"}}}`, `at: "18:00"}}, release_version: {enabled: false, name: "P {dd}.{mm}.{yy}"}, release_notes: {comment: "{release}"}}`, 1),
-	} {
-		if _, err := Parse([]byte(yaml)); err == nil {
-			t.Errorf("%s: want an error", name)
-		}
-	}
-}
-
-func TestParseIntegrations(t *testing.T) {
-	base := `schema: 1
-version: {mode: file}
-envs: {local: {}, prod: {ssh: {host: h}}}
-deploy:
-  remote: origin
-  targets:
-    test: {env: local, run: [sh, d.sh], version: 'cat V'}
-    prod: {env: prod, run: [sh, d.sh], requires: test, integrations: {command: 'app --print-integrations', exceptions: x.conf}}
-    up: {env: prod, run: [sh, d.sh], requires: test, integrations: {command: 'run {staged} --print-integrations', running: /opt/app}}
-`
-	cfg, err := Parse([]byte(base))
-	if err != nil {
-		t.Fatalf("base must parse: %v", err)
-	}
-	if cfg.Deploy.Targets["prod"].Integrations.Staged() || !cfg.Deploy.Targets["up"].Integrations.Staged() {
-		t.Error("Staged")
-	}
-	for name, yaml := range map[string]string{
-		"no command":          strings.Replace(base, "command: 'app --print-integrations', ", "", 1),
-		"no requires":         strings.Replace(base, "requires: test, integrations: {command: 'app", "integrations: {command: 'app", 1),
-		"staged w/o running":  strings.Replace(base, ", running: /opt/app", "", 1),
-		"running w/o staged":  strings.Replace(base, "exceptions: x.conf", "running: /opt/app", 1),
-		"remote ${KEY} argv":  strings.Replace(base, "command: 'app --print-integrations'", "command: [app, '${MODE}']", 1),
-		"reserved subcommand": strings.Replace(base, "    up:", "    check-integrations:", 1),
+		"release unnamed":   strings.Replace(base, `tz: Europe/Berlin}}`, `tz: Europe/Berlin}, release_notes: {comment: "{release}"}}`, 1),
+		"hotfix unnamed":    strings.Replace(base, `tz: Europe/Berlin}}`, `tz: Europe/Berlin}, release_version: {enabled: false, name: "P {dd}.{mm}.{yy}"}, release_notes: {comment: "{release}"}}`, 1),
 	} {
 		if _, err := Parse([]byte(yaml)); err == nil {
 			t.Errorf("%s: want an error", name)
@@ -1038,5 +1024,17 @@ func TestWorkStatusesAcrossTargets(t *testing.T) {
 	}}}
 	if got := cfg.WorkStatuses(); !slices.Equal(got, []string{"Coding"}) {
 		t.Fatalf("working statuses with a sweep into review = %v", got)
+	}
+}
+
+func TestMergeTree(t *testing.T) {
+	for value, ok := range map[string]bool{"fixed": true, "temporary": true, "kept": false, "[fixed]": false} {
+		cfg, err := Parse([]byte(minimal + "merge: {tree: " + value + "}\n"))
+		if (err == nil) != ok || ok && cfg.Merge.Tree != value {
+			t.Errorf("merge.tree: %s: %v, %v", value, cfg, err)
+		}
+	}
+	if cfg, err := Parse([]byte(minimal + "merge: {deps: []}\n")); err != nil || cfg.Merge.Tree != "" {
+		t.Errorf("without merge.tree: %v, %v", cfg, err)
 	}
 }

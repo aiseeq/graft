@@ -89,8 +89,6 @@ type DeployOptions struct {
 	PastFreeze string
 	// PastLoad authorizes this deploy's heavy tasks through CPU load limits.
 	PastLoad string
-	// ReviewerAgreed lists KEY@accountId pairs whose reviewers answered yes.
-	ReviewerAgreed string
 }
 
 type deployRun struct {
@@ -109,7 +107,7 @@ type deployRun struct {
 	// branch.
 	branch string
 	hotfix bool
-	// now is when the window and the hold are judged.
+	// now is when the window is judged.
 	now time.Time
 	// gated is set once approved_release let the commits out; withheld are
 	// then the commits to record as withheld.
@@ -141,9 +139,6 @@ type deployRun struct {
 	// reminderMoved are subtasks moved by release_notes.subtasks.
 	reminderMoved         []string
 	approvalCollectionErr error
-	// moveOut are the items whose commits a deploy to a held target
-	// reverts: they leave the window's version for the next one.
-	moveOut *versionMove
 	// dryRun is graft deploy check: the checks record nothing and never
 	// wait for a sudo password.
 	dryRun bool
@@ -154,9 +149,6 @@ type deployRun struct {
 	// still reads are read as deploy check reads them, without asking for a
 	// sudo password, since the deploy will not go on.
 	noPrompt bool
-	// candidates are the release candidates the hold records once every
-	// check before the deps passed: a refused deploy records none.
-	candidates []heldCandidateRecord
 	// freeze is the active freeze related to this target, read once per run.
 	freeze                         *activeFreeze
 	freezeLogKind, freezeLogReason string
@@ -465,16 +457,15 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 	// The checks before the deps are independent of each other: all run and
 	// every refusal is returned at once, as graft deploy check lists them.
 	// requires is a quick read-only check: it fails before a long deps run.
-	// After a refusal no read asks for a sudo password, and the hold
-	// records its candidate only once none refused.
+	// After a refusal no read asks for a sudo password.
 	requiresErr := r.refused(a.requireDeployed(ctx, r))
-	targetErr := a.checkTargetWithReview(ctx, r, o)
+	// Each marks its own refusal at once, before the next read.
+	targetErr := errors.Join(a.checkTargetRuns(ctx, r, o), r.refused(a.checkTestIssues(ctx, r)))
 	blockers := errors.Join(
 		requiresErr,
 		targetErr,
 		a.checkFreeze(ctx, r, o),
 		a.checkFreezeAdvisoryPreflight(r),
-		a.checkIntegrations(ctx, r),
 	)
 	if err := r.settlePromptSkipped(blockers); err != nil {
 		a.printNotChecked(r)
@@ -485,9 +476,6 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 		// refusal that skipped them did not stand, so they refuse as they
 		// are rather than let the deploy pass unchecked.
 		return blockers
-	}
-	if err := a.recordCandidates(ctx, r); err != nil {
-		return err
 	}
 	closeTakeBackJournal, err := a.prepareDeployTarget(ctx, r)
 	if err != nil {
@@ -506,8 +494,10 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 				return err
 			}
 		}
-		if err := a.enforceReviewGuard(ctx, r, o.ReviewerAgreed); err != nil {
-			return err
+		// The deps and the wait for a fingerprint may take hours: the
+		// script would build a commit nothing has checked.
+		if err := deploy.CheckHead(r.repo, r.cfg.Deploy, r.head); err != nil {
+			return fmt.Errorf("nothing was deployed: %w; run graft deploy %s again", err, r.name)
 		}
 		return a.runDeployScript(ctx, r, o.Args)
 	})
@@ -516,9 +506,6 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 	}
 	if err := deploy.CheckHead(r.repo, r.cfg.Deploy, r.head); err != nil {
 		return errors.Join(fmt.Errorf("the deploy script finished, but %w; the deployed commit is not recorded", err), a.recordFreezeJournal(r))
-	}
-	if err := requireIntegrationsChecked(r); err != nil {
-		return errors.Join(err, a.recordFreezeJournal(r))
 	}
 	a.printf("deployed %s to %s", gitx.Short(r.head), r.name)
 	recordErr := a.recordDeployment(ctx, r)
@@ -540,9 +527,6 @@ func (a *App) reportReviewerReminder(ctx context.Context, r *deployRun) {
 }
 
 func (a *App) prepareDeployTarget(ctx context.Context, r *deployRun) (func() error, error) {
-	if err := a.leaveIntegrationsToScript(r); err != nil {
-		return nil, err
-	}
 	if !r.takeBackActive {
 		return func() error { return nil }, nil
 	}
@@ -552,11 +536,6 @@ func (a *App) prepareDeployTarget(ctx context.Context, r *deployRun) (func() err
 	}
 	r.takeBackJournal = journal
 	return journal.Close, nil
-}
-
-func (a *App) checkTargetWithReview(ctx context.Context, r *deployRun, o DeployOptions) error {
-	// Each marks its own refusal at once, before the next read.
-	return errors.Join(a.checkTargetRuns(ctx, r, o), r.refused(a.checkTestIssues(ctx, r)), r.refused(a.enforceReviewGuard(ctx, r, o.ReviewerAgreed)))
 }
 
 func (a *App) runDeployDeps(ctx context.Context, r *deployRun) error {
@@ -595,8 +574,8 @@ func (a *App) startRelease(r *deployRun) error {
 }
 
 // checkReleaseFlow runs the checks between the deployed commit and the new
-// one: a hotfix branch, the hold on a release candidate, and for an approved
-// release that nothing deployed is taken back and every commit is checked.
+// one: a hotfix branch, and for an approved release that nothing deployed is
+// taken back and every commit is checked.
 // Checks continue after refusals when their inputs remain available, so a
 // deploy and its check report the same independent blockers.
 func (a *App) checkReleaseFlow(ctx context.Context, r *deployRun, unapproved bool) error {
@@ -611,7 +590,6 @@ func (a *App) checkReleaseFlow(ctx context.Context, r *deployRun, unapproved boo
 	if r.hotfix {
 		add(a.checkHotfix(ctx, r))
 	}
-	add(a.checkHold(ctx, r))
 	if r.hotfix || r.target.ApprovedRelease == nil {
 		return errors.Join(errs...)
 	}
@@ -720,12 +698,11 @@ func (a *App) checkTargetRuns(ctx context.Context, r *deployRun, o DeployOptions
 				return r.refused(fmt.Errorf("deploy %s --redeploy refused: cannot read deployed_sha (%s), so the target's deployed commit is unknown: %w; restore a readable deployed_sha record or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path, err))
 			}
 			if skipped := (*promptSkippedError)(nil); errors.As(err, &skipped) {
-				r.noteNotCheckedWhy("the deployed commit and the checks that need it (the same commit, the hold, approved_release, the version checks)", "a refusal came first, and reading "+skipped.path+" without the sudo password failed")
+				r.noteNotCheckedWhy("the deployed commit and the checks that need it (the same commit, approved_release, the version checks)", "a refusal came first, and reading "+skipped.path+" without the sudo password failed")
 				return nil
 			}
-			r.noteNotChecked("the checks that need the deployed commit (the hold, approved_release, the version checks)", "reading "+r.target.DeployedSHA.Path)
-			// Marked here, before the review guard beside it reads the
-			// record again: that read goes under sudo -n.
+			r.noteNotChecked("the checks that need the deployed commit (approved_release, the version checks)", "reading "+r.target.DeployedSHA.Path)
+			// Marked here, before the next read: it goes under sudo -n.
 			return r.refused(err)
 		}
 		if r.prev == "" && o.Redeploy {
@@ -1331,7 +1308,6 @@ type noteStop string
 
 const (
 	noteContinue noteStop = ""
-	noteReverted noteStop = "reverted"
 	noteSkipped  noteStop = "skip_keys"
 	noteProject  noteStop = "project_keys"
 	noteNotOurs  noteStop = "not_ours"
@@ -1347,9 +1323,6 @@ type noteInspection struct {
 // inspectNote is the shared pre-comment path for committed items, quiet
 // parents, and the read-only deploy preview.
 func (a *App) inspectNote(ctx context.Context, run *deployRun, client *jira.Client, me, key string, beforeNoteable func(jira.Issue)) noteInspection {
-	if run.moveOut != nil && slices.Contains(run.moveOut.keys, key) {
-		return noteInspection{stop: noteReverted}
-	}
 	notes := run.cfg.ReleaseNotes.Jira
 	if isSkipKey(notes.SkipKeys, key) {
 		return noteInspection{stop: noteSkipped}
@@ -1399,9 +1372,6 @@ func (n *noteItems) post(ctx context.Context, key string) {
 		}
 	})
 	switch inspection.stop {
-	case noteReverted:
-		a.printf("release note for %s not posted: this deploy reverts its work from the candidate", key)
-		return
 	case noteSkipped:
 		n.parentNotice("release note for %s not posted, %s left alone: release_notes.jira.skip_keys", key, key)
 		return
@@ -1489,7 +1459,7 @@ func (n *noteItems) noteQuietParent(ctx context.Context, key string) {
 	case noteSkipped:
 		n.parentNotice("release note for %s not posted, %s left alone: release_notes.jira.skip_keys", key, key)
 		return
-	case noteReverted, noteProject, noteNotOurs:
+	case noteProject, noteNotOurs:
 		return
 	}
 	if inspection.err != nil {
@@ -2766,7 +2736,7 @@ func workRemovingReverts(repo *gitx.Repo, commits []deliveredCommit) (map[string
 }
 
 // run checks the commits of prev..head and the commits withheld before.
-// From a build branch (a release branch cut at the cutoff) a commit reverted
+// From a build branch (a release branch) a commit reverted
 // in the range is withheld rather than gone.
 func (g *gateRun) run(ctx context.Context, prev, head string, withheld []string, buildBranch bool) (gateOutcome, error) {
 	out := gateOutcome{approved: map[string]bool{}}
@@ -3779,16 +3749,15 @@ type approvalGate struct {
 	// approved, the approved versions found by name.
 	versions map[string]bool
 	approved map[string]jira.Version
-	// review are the statuses work waits in for a reviewer; skipKeys are the
-	// standing items release_notes.jira.skip_keys names.
-	review, skipKeys []string
-	target           *config.DeployTarget
+	// review are the statuses work waits in for a reviewer.
+	review []string
+	target *config.DeployTarget
 }
 
 func newApprovalGate(client *jira.Client, cfg *config.Config, target *config.DeployTarget, issues map[string]jira.Issue) *approvalGate {
 	return &approvalGate{
 		client: client, conf: target.ApprovedRelease, issues: issues, versions: map[string]bool{}, approved: map[string]jira.Version{},
-		review: cfg.ReviewStatuses(), skipKeys: cfg.ReleaseNotes.Jira.SkipKeys, target: target,
+		review: cfg.ReviewStatuses(), target: target,
 	}
 }
 
@@ -3891,10 +3860,13 @@ func (g *approvalGate) readyFor(issue jira.Issue) []string {
 
 // openParent says why an item or its parent is held by subtasks not in Done.
 // With a version prefix, every parent is checked; without one, only parents
-// whose approved status would let their work out are checked.
+// whose approved status would let their work out are checked. An item of
+// release_notes.jira.skip_keys is checked too: that list keeps an item out of
+// review, it says nothing of its subtasks being finished. One of
+// non_release_parents only collects work, so its open subtasks hold nothing.
 func (g *approvalGate) openParent(ctx context.Context, issue jira.Issue) (string, error) {
 	holder, ok, err := g.holder(ctx, issue)
-	if err != nil || !ok || slices.Contains(g.skipKeys, holder.Key) {
+	if err != nil || !ok || slices.Contains(g.conf.NonReleaseParents, holder.Key) {
 		return "", err
 	}
 	// An outside_version entry of the holder covers none of its subtasks.
@@ -3926,9 +3898,6 @@ func (g *approvalGate) holder(ctx context.Context, issue jira.Issue) (jira.Issue
 func (g *approvalGate) openSubtasks(ctx context.Context, holder jira.Issue) (string, error) {
 	var open []string
 	for _, key := range holder.Subtasks {
-		if slices.Contains(g.skipKeys, key) {
-			continue
-		}
 		// An outside_version entry stands in for the version check alone:
 		// the subtask holds its parent as without the entry.
 		if item, dormant := g.conf.DormantFor(key, holder.Key); dormant && item.OutsideVersion == "" {
@@ -3945,7 +3914,7 @@ func (g *approvalGate) openSubtasks(ctx context.Context, holder jira.Issue) (str
 	if len(open) == 0 {
 		return "", nil
 	}
-	return fmt.Sprintf("%s is %s with open subtasks %s: move them to Done or name %s in release_notes.jira.skip_keys", holder.Key, holder.Status, strings.Join(open, ", "), holder.Key), nil
+	return fmt.Sprintf("%s is %s with open subtasks %s: move them to Done; an item that only collects work of many releases goes to approved_release.non_release_parents", holder.Key, holder.Status, strings.Join(open, ", ")), nil
 }
 
 // item checks one item against the statuses and the approved version. An

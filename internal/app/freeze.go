@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -405,9 +406,7 @@ func (a *App) DeployThaw(target, reason string) error {
 	if err != nil {
 		return err
 	}
-	if reason == "" {
-		return errors.New("--reason is required")
-	}
+	reason = cmp.Or(strings.TrimSpace(reason), config.NoReason)
 	freeze, err := activeTargetFreeze(r.repo, r.cfg, target, r.target)
 	if errors.Is(err, errNoActiveFreeze) {
 		err = nil
@@ -873,7 +872,7 @@ func (a *App) recordCommitAdvisory(repo *gitx.Repo, cfg *config.Config, f *activ
 
 func (a *App) freezeIssueCheck(ctx context.Context, r *deployRun, f *activeFreeze) error {
 	if len(f.versionIDs) == 0 {
-		return fmt.Errorf("freeze tag %s has no version id; thaw it with `graft deploy thaw %s --reason ...` and freeze again", f.tag, f.target)
+		return fmt.Errorf("freeze tag %s has no version id; thaw it with `graft deploy thaw %s` and freeze again", f.tag, f.target)
 	}
 	client, err := jiraClient()
 	if err != nil {

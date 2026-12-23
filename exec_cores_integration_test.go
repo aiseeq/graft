@@ -11,7 +11,7 @@ import (
 )
 
 func TestExecCoresUsesMeasuredLoad(t *testing.T) {
-	for _, args := range [][]string{nil, {"--cores", "0.5"}, {"--cores", "1"}} {
+	for _, args := range [][]string{nil, {"--cores", "0.5"}, {"--cores", strconv.Itoa(runtime.NumCPU() + 1)}} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n"})
 			cache, cfg, proc := t.TempDir(), t.TempDir(), t.TempDir()
@@ -28,10 +28,6 @@ func TestExecCoresUsesMeasuredLoad(t *testing.T) {
 			if err := json.Unmarshal(data, &decision); err != nil || decision["verdict"] != "admitted" || decision["runnable"] != 21.0 || decision["limit"] != 22.0 || decision["candidate"] != nil || decision["live_reserve"] != nil {
 				t.Fatalf("admission with %v: %s (%v)", args, data, err)
 			}
-			history, err := filepath.Glob(filepath.Join(dir, "load.cores*.json"))
-			if err != nil || len(history) > 0 {
-				t.Fatalf("CPU histories %v, %v", history, err)
-			}
 		})
 	}
 }
@@ -45,7 +41,6 @@ func TestExecCoresUsage(t *testing.T) {
 		{[]string{"exec", "--heavy", "--cores", "0", "--", "true"}, "--cores"},
 		{[]string{"exec", "--heavy", "--cores", "-1", "--", "true"}, "--cores"},
 		{[]string{"exec", "--heavy", "--cores", "x", "--", "true"}, "--cores"},
-		{[]string{"exec", "--heavy", "--cores", strconv.Itoa(runtime.NumCPU() + 1), "--", "true"}, "--cores"},
 		{[]string{"exec", "--cores", "1", "--", "true"}, "--cores"},
 		{[]string{"exec", "--memory-max", "1G", "--", "true"}, "graft exec"},
 		{[]string{"exec", "--heavy", "--memory-max", "0", "--", "true"}, "--memory-max"},

@@ -17,13 +17,24 @@ import (
 
 const HeavyHistoryWindow = 14 * 24 * time.Hour
 
+// The kinds of a task run in HeavySample.Args.
+const (
+	RunPlain = "none"
+	RunArgs  = "given"
+)
+
 // HeavySample is one completed, uninterrupted run used by the explicit heavy
 // rollout report. Host runs retain their own time and have zero CPU.
 type HeavySample struct {
 	Time time.Time `json:"time"`
 	OwnS float64   `json:"own_s"`
 	CPUS float64   `json:"cpu_s"`
-	Host bool      `json:"host,omitempty"`
+	// Host marks a run on the remote_heavy host, in whole or in part.
+	Host bool `json:"host,omitempty"`
+	// Args is RunPlain for a run of a task without arguments and RunArgs for
+	// one with them. It is empty in the samples of a graft that did not tell
+	// them apart, which also took a run with steps on the host for one here.
+	Args string `json:"args,omitempty"`
 	// Awaits marks a run of a task that then awaited another machine.
 	Awaits bool `json:"awaits,omitempty"`
 }
@@ -177,7 +188,7 @@ func pruneHeavyHistoryDaily(root string, now time.Time) error {
 // pruneHeavyHistoryFiles removes history files untouched for the whole window
 // and temporary files a writer left behind more than a day ago.
 func pruneHeavyHistoryFiles(dir string, now time.Time) error {
-	for _, kind := range []string{"task", "exec"} {
+	for _, kind := range []string{"task", "exec", "cost", "cost-sent"} {
 		entries, err := os.ReadDir(filepath.Join(dir, kind))
 		if os.IsNotExist(err) {
 			continue

@@ -395,9 +395,13 @@ func TestReapKeepsIgnoredSignals(t *testing.T) {
 		signal.Ignore(sig)
 	}
 	t.Cleanup(func() {
+		// Neither Reset nor Stop undoes Ignore for these two, and every later
+		// command would ignore them: a handler that ends the tests does.
+		c := make(chan os.Signal, 1)
 		for _, sig := range ignored {
-			signal.Reset(sig)
+			signal.Notify(c, sig)
 		}
+		go func() { <-c; os.Exit(1) }()
 	})
 	dir := t.TempDir()
 	if err := reaped(t, dir, `grep '^SigIgn:' /proc/self/status > "$1/ign"`).Wait(); err != nil {
@@ -415,8 +419,6 @@ func TestReapKeepsIgnoredSignals(t *testing.T) {
 	}
 }
 
-// SIGTERM to the reaper while its command runs ends the command, and the
-// orphans after it at once: a caller that stops it waits no grace for them.
 func TestSignalReaperCommandUsesSignalCmd(t *testing.T) {
 	cmd := exec.Command("sleep", "30")
 	if err := cmd.Start(); err != nil {
@@ -447,6 +449,8 @@ func TestSignalReaperCommandUsesSignalCmd(t *testing.T) {
 	}
 }
 
+// SIGTERM to graft reap while its command runs ends the command, and the
+// orphans after it at once: a caller that stops it waits no grace for them.
 func TestReapSIGTERMHurriesOrphans(t *testing.T) {
 	dir := t.TempDir()
 	cmd := reaped(t, dir, `sh -c 'trap "" TERM; exec sleep 30' & echo $! > "$1/orphan"

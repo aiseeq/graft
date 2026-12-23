@@ -90,7 +90,6 @@ type DeployTarget struct {
 	// Confirm is "sudo": a sudo prompt in the foreground after the checks
 	// and deps, before the deploy script runs.
 	Confirm          string            `yaml:"confirm"`
-	ReviewGuard      *ReviewGuard      `yaml:"review_guard"`
 	ReviewerReminder *ReviewerReminder `yaml:"reviewer_reminder"`
 	DeployedSHA      *DeployedSHA      `yaml:"deployed_sha"`
 	ReleaseNotes     *TargetNotes      `yaml:"release_notes"`
@@ -107,9 +106,6 @@ type DeployTarget struct {
 	ReleaseVersion *ReleaseVersion `yaml:"release_version"`
 	// ReleasePage publishes the release notes page in Confluence.
 	ReleasePage *ReleasePage `yaml:"release_page"`
-	// Integrations refuses a release that the target from Requires runs with
-	// an integration this target does not configure.
-	Integrations *Integrations `yaml:"integrations"`
 	// Status runs in Env; {args} receives what follows --.
 	Status EnvCommand `yaml:"status"`
 	// Logs runs in Env; {lines} is filled in, {args} receives what
@@ -121,13 +117,6 @@ type DeployTarget struct {
 	DotEnvSets []string    `yaml:"dotenv_sets"`
 	// Keys is DotEnv with the sets merged in.
 	Keys []DotEnvKey `yaml:"-"`
-}
-
-// ReviewGuard blocks deployment while another Jira account is reviewing
-// an item in one of the configured acceptance statuses.
-type ReviewGuard struct {
-	Statuses    []string `yaml:"statuses"`
-	JiraVersion string   `yaml:"jira_version"`
 }
 
 // ReviewerReminder reports issues still under review after deployment.
@@ -145,31 +134,6 @@ type Freeze struct {
 	// Advisory names tasks that warn and are journaled when they fail on the
 	// frozen branch during deploy and the commit gate.
 	Advisory []string `yaml:"advisory"`
-}
-
-// Integrations compares the integrations two targets configure.
-type Integrations struct {
-	// Command prints one integration a line, the ones the environment's
-	// configuration turns on; it runs in the environment of this target and
-	// of the target from requires. With {staged} in it, it asks the build
-	// the deploy script uploaded: the script calls graft deploy
-	// check-integrations <path> once the build is there.
-	Command EnvCommand `yaml:"command"`
-	// Running is what {staged} is on the target from requires, which runs
-	// the release already: the path of the build it runs.
-	Running string `yaml:"running"`
-	// Exceptions is a file of "integration|reason" lines: integrations the
-	// target from requires runs and this one leaves off on purpose.
-	Exceptions string `yaml:"exceptions"`
-}
-
-// StagedPlaceholder in Integrations.Command is the build the command asks.
-const StagedPlaceholder = "{staged}"
-
-// Staged tells whether the command asks the uploaded build.
-func (i *Integrations) Staged() bool {
-	return strings.Contains(i.Command.Shell, StagedPlaceholder) ||
-		slices.ContainsFunc(i.Command.Argv, func(w string) bool { return strings.Contains(w, StagedPlaceholder) })
 }
 
 // DeployedSHA is a file in the target environment recording the deployed
@@ -348,6 +312,7 @@ type ApprovedRelease struct {
 	Ignore []*regexp.Regexp `yaml:"-"`
 	// NonReleaseParents are task keys whose subtasks contain work that does
 	// not ship in this release.
+	// Their open subtasks do not hold a release.
 	NonReleaseParents []string `yaml:"non_release_parents"`
 	// Attribute ties commits whose messages name no item to their items.
 	Attribute []Attribution `yaml:"attribute"`
@@ -645,7 +610,7 @@ func (c *Config) validateDeploy() error {
 }
 
 // DeploySubcommands are the words after graft deploy that are not targets.
-var DeploySubcommands = []string{"status", "logs", "check", "versions", "check-head", "check-integrations", "cutoff", "sweep", "handover", "freeze", "thaw"}
+var DeploySubcommands = []string{"status", "logs", "check", "versions", "check-head", "sweep", "handover", "freeze", "thaw"}
 
 func (c *Config) validateTarget(name string, t *DeployTarget) error {
 	where := "deploy.targets." + name
@@ -681,17 +646,6 @@ func (c *Config) validateTarget(name string, t *DeployTarget) error {
 }
 
 func (c *Config) validateTargetOptions(where string, t *DeployTarget) error {
-	if g := t.ReviewGuard; g != nil {
-		if len(g.Statuses) == 0 {
-			return fmt.Errorf("%s.review_guard.statuses: required", where)
-		}
-		if !strings.Contains(g.JiraVersion, "{version}") {
-			return fmt.Errorf("%s.review_guard.jira_version: required and must contain {version}", where)
-		}
-		if c.ReleaseNotes == nil || c.ReleaseNotes.Jira == nil || len(c.ReleaseNotes.Jira.ProjectKeys) == 0 {
-			return fmt.Errorf("%s.review_guard: needs release_notes.jira.project_keys", where)
-		}
-	}
 	if err := c.validateReviewerReminder(where, t); err != nil {
 		return err
 	}
@@ -819,9 +773,6 @@ func (c *Config) validateTargetRelease(where string, t *DeployTarget) error {
 	if err := c.validateWindow(where, t); err != nil {
 		return err
 	}
-	if err := c.validateIntegrations(where, t); err != nil {
-		return err
-	}
 	if err := c.validateReleaseVersion(where, t); err != nil {
 		return err
 	}
@@ -832,30 +783,6 @@ func (c *Config) validateTargetRelease(where string, t *DeployTarget) error {
 		return err
 	}
 	return c.validateTargetNotes(where, t)
-}
-
-func (c *Config) validateIntegrations(where string, t *DeployTarget) error {
-	in := t.Integrations
-	if in == nil {
-		return nil
-	}
-	where += ".integrations"
-	switch {
-	case !in.Command.IsSet():
-		return fmt.Errorf("%s.command: required, prints one integration a line", where)
-	case t.Requires == "":
-		return fmt.Errorf("%s: needs requires, the target whose integrations this one must have", where)
-	case in.Staged() && strings.TrimSpace(in.Running) == "":
-		return fmt.Errorf("%s.running: required with %s in the command: the build the target from requires runs", where, StagedPlaceholder)
-	case !in.Staged() && in.Running != "":
-		return fmt.Errorf("%s.running: only with %s in the command", where, StagedPlaceholder)
-	}
-	for _, env := range []string{t.Env, c.Deploy.Targets[t.Requires].Env} {
-		if err := c.checkRemoteArgv(where+".command", env, in.Command); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (c *Config) validateApprovedRelease(where string, t *DeployTarget) error {

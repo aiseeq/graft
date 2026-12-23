@@ -23,6 +23,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/hooks"
 	commitmessage "github.com/aiseeq/graft/v2/internal/message"
 	"github.com/aiseeq/graft/v2/internal/npmmods"
+	"github.com/aiseeq/graft/v2/internal/tasks"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 	"github.com/aiseeq/graft/v2/internal/version"
 )
@@ -158,7 +159,7 @@ func (a *App) commitAmendCapture(ctx context.Context, repo *gitx.Repo, cfg *conf
 // checkAmended checks the amended commit whole, against its parent.
 func (a *App) checkAmended(ctx context.Context, repo *gitx.Repo, cfg *config.Config, message string, ticketed bool, base, parent string, head headState) error {
 	if ticketed {
-		if err := requireTicket(repo, cfg, message, base); err != nil {
+		if err := a.noteTicket(repo, cfg, message, base, false); err != nil {
 			return err
 		}
 	}
@@ -1478,6 +1479,7 @@ func (a *App) CheckSecrets() error {
 	cfg, err := config.Load(repo.Root)
 	switch {
 	case err == nil:
+		a.noteReasons(cfg)
 		secrets = cfg.Checks.Secrets
 	case !errors.Is(err, config.ErrNotFound):
 		return err
@@ -1503,6 +1505,7 @@ func (a *App) CheckIgnoredSources() error {
 	var ignored config.IgnoredSources
 	switch {
 	case err == nil:
+		a.noteReasons(cfg)
 		ignored = cfg.Checks.IgnoredSources
 	case errors.Is(err, config.ErrNotFound):
 		ignored.Extensions = config.DefaultSourceExtensions
@@ -1522,9 +1525,6 @@ func (a *App) CheckIgnoredSources() error {
 
 // Gate runs the gate on demand.
 func (a *App) Gate(ctx context.Context) error {
-	if _, ok := os.LookupEnv("GRAFT_MODULES_HOLD"); ok {
-		fmt.Fprintln(a.Stderr, "graft: GRAFT_MODULES_HOLD has no effect: graft gate no longer raises modules")
-	}
 	for attempt := range 3 {
 		repo, cfg, err := a.open()
 		if err != nil {
@@ -1576,7 +1576,7 @@ func (a *App) Gate(ctx context.Context) error {
 }
 
 func modulesHoldEnabled() (bool, error) {
-	value, set := os.LookupEnv("GRAFT_MODULES_HOLD")
+	value, set := os.LookupEnv(tasks.ModulesHoldEnv)
 	if !set || value == "" {
 		return false, nil
 	}

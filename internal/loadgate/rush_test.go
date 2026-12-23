@@ -223,6 +223,21 @@ func runningRecord(cores float64, extra string) string {
 	return fmt.Sprintf(`{"cores":%g,"admitted":%q,"task":"foreign"%s}`, cores, time.Now().Add(-time.Hour).Format(time.RFC3339Nano), extra)
 }
 
+// ticketNumbers are the class and number of the tickets queued at path, head
+// first.
+func ticketNumbers(t *testing.T, path string) []string {
+	t.Helper()
+	files, err := filepath.Glob(path + ".queue.*.lticket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(files)
+	for i, file := range files {
+		files[i], _, _ = strings.Cut(strings.TrimPrefix(file, path+".queue."), ".")
+	}
+	return files
+}
+
 // TestRushTurnedOnReordersWaiters: the rush mode turned on while projectB's
 // and then projectA's tasks stand in the queue moves projectA's ahead at its
 // own number, without a restart, past the CPU load limit that still holds
@@ -241,13 +256,14 @@ func TestRushTurnedOnReordersWaiters(t *testing.T) {
 	if got := queueHolders(t, path); !slices.Equal(got, []string{"foreign", "own"}) {
 		t.Fatalf("queue without rush = %v", got)
 	}
+	number := ticketNumbers(t, path)[1]
 	r.on()
 	awaitPriorityTickets(t, path, 1)
 	if got := queueHolders(t, path); !slices.Equal(got, []string{"own", "foreign"}) {
 		t.Fatalf("queue in rush = %v", got)
 	}
-	if files, _ := filepath.Glob(path + ".queue.-00000000000000000002.*.lticket"); len(files) != 1 {
-		t.Errorf("projectA's ticket did not keep its number: %v", files)
+	if got := ticketNumbers(t, path)[0]; got != "-"+number {
+		t.Errorf("projectA's ticket did not keep its number: %s; want -%s", got, number)
 	}
 	releaseLock(t, holder)
 	out := receiveOutcome(t, own, 5*time.Second, "projectA's task in rush")
@@ -329,10 +345,11 @@ func TestRushMovesLoadPlace(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	number := ticketNumbers(t, path)[0]
 	for _, c := range []struct {
 		set  func()
 		want string
-	}{{r.on, "-00000000000000000001"}, {r.off, "00000000000000000001"}} {
+	}{{r.on, "-" + number}, {r.off, number}} {
 		if err := s.leaveLoad(); err != nil {
 			t.Fatal(err)
 		}
@@ -345,9 +362,8 @@ func TestRushMovesLoadPlace(t *testing.T) {
 		if res.waited {
 			t.Error("the seat waited for a free queue")
 		}
-		files, _ := filepath.Glob(path + ".queue.*.lticket")
-		if len(files) != 1 || !strings.Contains(files[0], ".queue."+c.want+".") {
-			t.Errorf("rejoined as %v; want %s", files, c.want)
+		if got := ticketNumbers(t, path); !slices.Equal(got, []string{c.want}) {
+			t.Errorf("rejoined as %v; want %s", got, c.want)
 		}
 	}
 }

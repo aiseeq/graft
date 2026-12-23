@@ -20,6 +20,8 @@ type Finding struct {
 	Leak bool
 	// IgnoredSource identifies a finding in the worktree, outside the index.
 	IgnoredSource bool
+	// Size marks a file over a size limit: it is printed and refuses nothing.
+	Size bool
 }
 
 func (f Finding) String() string {
@@ -117,9 +119,9 @@ func SecretFilename(name string) bool {
 	return false
 }
 
-// LargeFiles rejects binaries that are not an expected asset type, files
-// over the size limits and symlinks to absolute paths. Binary content does
-// not diff and stays in the history forever, so its limit is stricter. An
+// LargeFiles finds binaries that are not an expected asset type, symlinks to
+// absolute paths and, marked Size, files over the size limits. Binary content
+// does not diff and stays in the history forever, so its limit is stricter. An
 // absolute symlink leads into this machine, nowhere in another clone: one
 // made by mistake inside the tree is staged by a commit that stages all.
 func LargeFiles(files []StagedFile, cfg config.LargeFiles) []Finding {
@@ -145,7 +147,7 @@ func LargeFiles(files []StagedFile, cfg config.LargeFiles) []Finding {
 			limit = cfg.MaxBinaryBytes
 		}
 		if f.Size > limit {
-			findings = append(findings, Finding{Path: f.Path, Reason: fmt.Sprintf("%s exceeds the limit of %s", FormatSize(f.Size), FormatSize(limit))})
+			findings = append(findings, Finding{Path: f.Path, Reason: fmt.Sprintf("%s exceeds the limit of %s", FormatSize(f.Size), FormatSize(limit)), Size: true})
 		}
 	}
 	return findings

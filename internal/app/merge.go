@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -55,6 +56,11 @@ type mergeState struct {
 	frozen              *activeFreeze
 	advisoryFailed      []string
 	moved               *string
+	// fetched are the remotes checkBeforeStart has just fetched: the first
+	// pass of resolveTrunkSnapshot does not fetch them again.
+	fetched map[string]bool
+	// fixed is set when the merge tree is in the repository's fixed directory.
+	fixed bool
 }
 
 const mergeOwnerFile = ".graft-merge-owner"
@@ -329,7 +335,7 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 		return nil
 	}
 	defer st.cleanup()
-	if err := st.prepareWorktree(); err != nil {
+	if err := st.prepareWorktree(st.A, nil); err != nil {
 		return err
 	}
 	if err := st.buildCandidate(); err != nil {
@@ -427,14 +433,12 @@ func (s *mergeState) validateRequest() error {
 	if s.opts.Message != "" && s.opts.Mode != "merge" {
 		return fmt.Errorf("-m requires --mode merge")
 	}
-	if s.opts.NoDeps && strings.TrimSpace(s.opts.NoDepsReason) == "" {
-		return fmt.Errorf("--no-deps requires --reason <text>")
-	}
+	s.opts.NoDepsReason = cmp.Or(strings.TrimSpace(s.opts.NoDepsReason), config.NoReason)
 	return nil
 }
 
 func (s *mergeState) checkBeforeStart() error {
-	if err := warnOrphanedMergeTrees(s.repo, s.a); err != nil {
+	if err := warnOrphanedMergeTrees(s.repo, s.a, s.cfg); err != nil {
 		return err
 	}
 	if err := refuseSubstitutedObjects(s.repo); err != nil {
@@ -461,10 +465,13 @@ func (s *mergeState) checkBeforeStart() error {
 	if err != nil {
 		return err
 	}
+	s.fetched = make(map[string]bool, len(s.pushTo))
 	for _, r := range s.pushTo {
 		if _, fetchErr := s.repo.Git("fetch", "--quiet", r); fetchErr != nil {
 			s.a.warn("initial fetch %s failed while resolving trunk: %v", r, fetchErr)
+			continue
 		}
+		s.fetched[r] = true
 	}
 	return nil
 }
@@ -527,7 +534,12 @@ func (s *mergeState) loadTrunkConfig() error {
 	return s.a.requireGraft(s.cfg)
 }
 
+// fetchConfiguredRemotes fetches the push remotes of the trunk config. Those
+// checkBeforeStart fetched are skipped once: a later pass runs because the
+// trunk moved, so it fetches them all.
 func (s *mergeState) fetchConfiguredRemotes() error {
+	fetched := s.fetched
+	s.fetched = nil
 	var err error
 	s.pushTo, err = pushRemotes(s.repo, s.cfg)
 	if err != nil {
@@ -538,6 +550,9 @@ func (s *mergeState) fetchConfiguredRemotes() error {
 		return fmt.Errorf("deploy remote %q, the trunk's primary remote, is absent from push.remotes", s.primary)
 	}
 	for _, r := range s.pushTo {
+		if fetched[r] {
+			continue
+		}
 		if _, err = s.repo.Git("fetch", "--quiet", r); err != nil {
 			return fmt.Errorf("git fetch %s: %w", r, err)
 		}
@@ -660,7 +675,9 @@ func (s *mergeState) installMerged() error {
 	return nil
 }
 
-func (s *mergeState) prepareWorktree() error {
+// prepareWorktree makes the merge tree at commit. With notFixed, why the
+// repository's fixed directory will not do, the tree is a temporary one.
+func (s *mergeState) prepareWorktree(commit string, notFixed error) error {
 	var err error
 	trees, err := listWorktrees(s.repo)
 	if err != nil {
@@ -673,7 +690,7 @@ func (s *mergeState) prepareWorktree() error {
 	if err != nil {
 		return fmt.Errorf("resolving main worktree path: %w", err)
 	}
-	s.tmp, err = os.MkdirTemp("", "graft-merge-*")
+	s.tmp, err = s.makeMergeRoot(trees, notFixed)
 	if err != nil {
 		return fmt.Errorf("creating merge temporary directory: %w", err)
 	}
@@ -705,7 +722,7 @@ func (s *mergeState) prepareWorktree() error {
 	if err := os.MkdirAll(filepath.Dir(s.wt), 0o755); err != nil {
 		return discardTemp(fmt.Errorf("creating merge worktree parent: %w", err))
 	}
-	if _, err = s.repo.Git("worktree", "add", "--detach", "--quiet", s.wt, s.A); err != nil {
+	if _, err = s.repo.Git("worktree", "add", "--detach", "--quiet", s.wt, commit); err != nil {
 		if rmErr := os.RemoveAll(s.tmp); rmErr != nil {
 			s.a.warn("removing merge temporary directory %s: %v", s.tmp, rmErr)
 		}
@@ -760,7 +777,7 @@ func refuseSubstitutedObjects(repo *gitx.Repo) error {
 // warnOrphanedMergeTrees names the temporary trees of this repo left by a
 // graft merge that is gone. It removes none: a task the dead merge started
 // may still run in the tree, and graft cannot tell when it ends.
-func warnOrphanedMergeTrees(repo *gitx.Repo, a *App) error {
+func warnOrphanedMergeTrees(repo *gitx.Repo, a *App, cfg *config.Config) error {
 	trees, err := listWorktrees(repo)
 	if err != nil {
 		return fmt.Errorf("listing worktrees to find orphaned merge trees: %w", err)
@@ -782,7 +799,27 @@ func warnOrphanedMergeTrees(repo *gitx.Repo, a *App) error {
 			a.warn("checking merge temporary directory %s: %v", root, err)
 		}
 	}
-	return nil
+	// With merge.tree: fixed the merge removes the directory or says why not.
+	if fixed, err := fixedMergeTree(cfg); err == nil && fixed {
+		return nil
+	}
+	root, err := fixedMergeRoot(repo)
+	if err != nil {
+		a.warn("looking for an orphaned merge tree: %v", err)
+		return nil
+	}
+	info, err := os.Lstat(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		a.warn("looking for an orphaned merge tree: %v", err)
+		return nil
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	return warnOrphanedMergeRoot(repo, a, root, trees)
 }
 
 func warnOrphanedMergeRoot(repo *gitx.Repo, a *App, root string, trees []worktree) error {
@@ -1145,6 +1182,11 @@ func (s *mergeState) checkCandidate() error {
 		return err
 	}
 	s.R = strings.TrimSpace(R)
+	if s.fixed {
+		if err := s.stampFiles(); err != nil {
+			return err
+		}
+	}
 	cfgResult, err := config.Load(s.w.Root)
 	if err != nil {
 		return fmt.Errorf("loading result config from %s: %w", gitx.Short(s.R), err)
@@ -1162,6 +1204,11 @@ func (s *mergeState) checkCandidate() error {
 	}
 	if err = s.a.prepareWorktree(s.ctx, s.repo.Root, s.wt, linkSetups); err != nil {
 		return err
+	}
+	if s.fixed {
+		if err := stampTree(s.w, true); err != nil {
+			return err
+		}
 	}
 	s.resultCfg = cfgResult
 	return s.runResultChecks()
@@ -1205,14 +1252,14 @@ func sameRemoteSet(a, b []string) bool {
 
 func (s *mergeState) runResultChecks() error {
 	if s.opts.NoDeps {
-		s.a.printf("merge deps skipped: %s", strings.TrimSpace(s.opts.NoDepsReason))
+		s.a.printf("merge deps skipped: %s", s.opts.NoDepsReason)
 	}
 	if s.fastForward {
 		s.a.printf("merge mode: fast-forward")
 	} else {
 		s.a.printf("merge mode: %s", s.mode)
 	}
-	frozen, failed, err := s.a.gateForMessage(s.ctx, s.w, s.resultCfg, s.trunk, s.message, s.A)
+	frozen, failed, err := s.a.gateForMessage(s.ctx, s.w, s.resultCfg, s.trunk, s.message, s.A, !s.fixed)
 	if err != nil {
 		return fmt.Errorf("merge gate failed; nothing published: %w", err)
 	}
@@ -1232,7 +1279,7 @@ func (s *mergeState) runContentChecks() error {
 		return fmt.Errorf("merge content checks failed: %w", err)
 	}
 	if s.resultCfg.Ticket != nil && s.mode == "merge" {
-		if err := requireTicket(s.w, s.resultCfg, s.message, ""); err != nil {
+		if err := s.a.noteTicket(s.w, s.resultCfg, s.message, "", false); err != nil {
 			return err
 		}
 	}

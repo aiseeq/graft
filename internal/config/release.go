@@ -14,7 +14,7 @@ import (
 )
 
 // Hotfix lets a branch from the commit production runs go out past the
-// release window, the hold on the candidate and approved_release.
+// release window and approved_release.
 type Hotfix struct {
 	// Branches are the globs of hotfix branch names, such as hotfix/*.
 	Branches []string `yaml:"branches"`
@@ -146,24 +146,12 @@ type Window struct {
 	At    string   `yaml:"at"`
 	Until string   `yaml:"until"`
 	TZ    string   `yaml:"tz"`
-	// Cutoff, when set, makes the target this one requires hold the release
-	// candidate from the cutoff until the window ends or this target runs it.
-	Cutoff *Cutoff `yaml:"cutoff"`
 
 	// Weekdays, Start, End and Location are the fields parsed; Start and End
 	// are offsets from midnight.
 	Weekdays   []time.Weekday `yaml:"-"`
 	Start, End time.Duration  `yaml:"-"`
 	Location   *time.Location `yaml:"-"`
-}
-
-// Cutoff is the moment the candidate is fixed: DaysBefore days before the
-// window's day, at At.
-type Cutoff struct {
-	DaysBefore int    `yaml:"days_before"`
-	At         string `yaml:"at"`
-	// Time is At parsed, an offset from midnight.
-	Time time.Duration `yaml:"-"`
 }
 
 var weekdays = map[string]time.Weekday{"mon": time.Monday, "tue": time.Tuesday, "wed": time.Wednesday, "thu": time.Thursday, "fri": time.Friday, "sat": time.Saturday, "sun": time.Sunday}
@@ -221,31 +209,6 @@ func (c *Config) validateWindow(where string, t *DeployTarget) error {
 	}
 	if t.DeployedSHA == nil {
 		return fmt.Errorf("%s: needs deployed_sha to know what the target runs", where)
-	}
-	return c.validateCutoff(where, t)
-}
-
-func (c *Config) validateCutoff(where string, t *DeployTarget) error {
-	cut := t.Window.Cutoff
-	if cut == nil {
-		return nil
-	}
-	where += ".cutoff"
-	var err error
-	if cut.Time, err = parseClock(where+".at", cut.At); err != nil {
-		return err
-	}
-	if cut.DaysBefore < 0 {
-		return fmt.Errorf("%s.days_before: %d is negative", where, cut.DaysBefore)
-	}
-	if time.Duration(cut.DaysBefore)*24*time.Hour+t.Window.Start-cut.Time <= 0 {
-		return fmt.Errorf("%s: %s %d days before is not before the window opens at %s", where, cut.At, cut.DaysBefore, t.Window.At)
-	}
-	if t.Requires == "" {
-		return fmt.Errorf("%s: needs requires, the target that holds the candidate", where)
-	}
-	if held := c.Deploy.Targets[t.Requires]; held != nil && held.DeployedSHA == nil {
-		return fmt.Errorf("%s: target %q holds the candidate and needs deployed_sha", where, t.Requires)
 	}
 	return nil
 }
@@ -341,19 +304,6 @@ func (c *Config) validateHotfix() error {
 		return errors.New("deploy.hotfix: needs a top-level release_notes.jira section for the project keys")
 	}
 	return nil
-}
-
-// HoldingWindows lists the targets whose window cutoff makes the named target
-// hold their release candidate.
-func (d *Deploy) HoldingWindows(name string) []string {
-	var out []string
-	for _, n := range slices.Sorted(maps.Keys(d.Targets)) {
-		t := d.Targets[n]
-		if t.Requires == name && t.Window != nil && t.Window.Cutoff != nil {
-			out = append(out, n)
-		}
-	}
-	return out
 }
 
 // IsHotfix tells whether the branch is a hotfix branch.

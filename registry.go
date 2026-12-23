@@ -88,8 +88,6 @@ func recordedFlags(a *app.App, name string) (*flag.FlagSet, error) {
 		err = deployCmd(ctx, &copyApp, nil)
 	case "gocache trim":
 		err = gocacheCmd(ctx, &copyApp, []string{"trim"})
-	case "gomodcache trim":
-		err = gomodcacheCmd(ctx, &copyApp, []string{"trim"})
 	case "worktree add", "worktree archive", "worktree check", "worktree clean", "worktree stale", "worktree sync":
 		err = worktreeCmd(ctx, &copyApp, []string{strings.TrimPrefix(name, "worktree ")})
 	default:
@@ -133,26 +131,25 @@ var registrySpecs = []registrySpec{
 	{path: "flags show", rest: "args", source: "flags", selectFlags: "env"},
 	{path: "flags ack", rest: "args", source: "flags", selectFlags: "env reason"},
 	{path: "flags mute", rest: "args", source: "flags"},
-	{path: "deploy", rest: "after-dashdash", source: "deploy", selectFlags: "redeploy take-back reason unapproved past-freeze past-load glint-ticket reviewer-agreed no-cache"},
+	{path: "deploy", rest: "after-dashdash", source: "deploy", selectFlags: "redeploy take-back reason unapproved past-freeze past-load glint-ticket no-cache"},
 	{path: "deploy freeze", rest: "args", source: "deploy", selectFlags: "no-cache"},
 	{path: "deploy thaw", rest: "args", source: "deploy", selectFlags: "reason no-cache"},
 	{path: "deploy status", rest: "after-dashdash", source: "deploy", selectFlags: "no-cache"},
 	{path: "deploy logs", rest: "after-dashdash", source: "deploy", selectFlags: "lines grep no-cache"},
-	{path: "deploy check", rest: "args", source: "deploy", selectFlags: "reviewer-agreed no-cache"},
+	{path: "deploy check", rest: "args", source: "deploy", selectFlags: "no-cache"},
 	{path: "deploy versions", rest: "none", source: "deploy", selectFlags: "no-cache"},
-	{path: "deploy cutoff", rest: "args", source: "deploy", selectFlags: "no-cache"},
 	{path: "deploy sweep", rest: "args", source: "deploy", selectFlags: "apply no-cache"},
 	{path: "deploy handover", rest: "args", source: "deploy", selectFlags: "glint-ticket no-cache"},
 	{path: "deploy check-head", rest: "none", source: "deploy", selectFlags: "no-cache"},
-	{path: "deploy check-integrations", rest: "args", source: "deploy", selectFlags: "no-cache"},
 	{path: "run", rest: "after-dashdash", manual: "--heavy --no-cache --past-load --rerun", values: "--past-load"},
 	{path: "tasks", rest: "none"}, {path: "start", rest: "args"},
 	{path: "stop", rest: "args"}, {path: "restart", rest: "args"},
 	{path: "logs", rest: "args", source: "logs"},
-	{path: "exec", rest: "after-dashdash", manual: "--heavy --past-load --local --test-db --env --settle --cores --memory-max --memory-high", values: "--past-load --env --settle --cores --memory-max --memory-high"},
+	{path: "exec", rest: "after-dashdash", manual: "--heavy --past-load --local --test-db --env --cores --memory-max --memory-high", values: "--past-load --env --cores --memory-max --memory-high"},
 	{path: "reap", rest: "after-dashdash"},
+	{path: "cancel", rest: "args"},
 	{path: "stats", rest: "none", source: "stats"},
-	{path: "status", rest: "none"}, {path: "locks", rest: "none"},
+	{path: "status", rest: "none"}, {path: "locks", rest: "none"}, {path: "queue", rest: "none"},
 	{path: "testdb", rest: "none"}, {path: "testdb up", rest: "none"},
 	{path: "testdb down", rest: "none"}, {path: "testdb status", rest: "none"},
 	{path: "testdb recreate", rest: "none"}, {path: "testdb server", rest: "none"},
@@ -165,7 +162,6 @@ var registrySpecs = []registrySpec{
 	{path: "worktree clean", rest: "none", source: "worktree clean"},
 	{path: "worktree stale", rest: "none", source: "worktree stale"},
 	{path: "gocache", rest: "none"}, {path: "gocache trim", rest: "none", source: "gocache trim", manual: "--free-below --batch-sync", values: "--free-below --batch-sync"},
-	{path: "gomodcache", rest: "none"}, {path: "gomodcache trim", rest: "none", source: "gomodcache trim", manual: "--root --older", values: "--root --older"},
 	{path: "guide", rest: "args"}, {path: "help", rest: "args", manual: "--json"},
 }
 

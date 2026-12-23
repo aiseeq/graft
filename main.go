@@ -17,7 +17,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -127,14 +126,30 @@ func main() {
 	os.Exit(code)
 }
 
+// quietCommandLimit is how long a quietCommand may take before its success
+// is worth a record.
+const quietCommandLimit = time.Second
+
+// quietCommand tells whether the arguments are of a command that programs
+// call all day and whose quick successes nobody reads: help and the pre-push
+// hook.
+func quietCommand(args []string) bool {
+	return len(args) > 0 && args[0] == "help" || len(args) > 1 && args[0] == "hook" && args[1] == "pre-push"
+}
+
+// writeCommandRecord records the command that ends, but for the quick
+// successes of a quietCommand.
 func writeCommandRecord(a *app.App, wd string, args []string, started time.Time, cpuUser, cpuSys float64, cpuErr error, interrupted bool, exit int) {
+	commandArgs := stripDirectoryArgs(args)
+	if exit == 0 && !interrupted && time.Since(started) < quietCommandLimit && quietCommand(commandArgs) {
+		return
+	}
 	path, err := stats.Path()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "graft: command stats not recorded: %v\n", err)
 		return
 	}
 	root, task := wd, ""
-	commandArgs := stripDirectoryArgs(args)
 	if len(commandArgs) > 0 && commandArgs[0] != "exec" {
 		task = commandTaskCandidate(commandArgs[0])
 	}
@@ -571,7 +586,19 @@ func runError(a *app.App, err error) int {
 		}
 		return 2
 	case errors.As(err, &exitCode):
-		fmt.Fprintln(a.Stderr, "graft:", err)
+		said := make(chan struct{})
+		go func() {
+			fmt.Fprintln(a.Stderr, "graft:", err)
+			close(said)
+		}()
+		var unread <-chan time.Time
+		if errors.Is(err, tasks.ErrOutputUnread) {
+			unread = time.After(time.Second) // stderr may be the same pipe
+		}
+		select {
+		case <-said:
+		case <-unread:
+		}
 		return exitCode.Code
 	case errors.As(err, &coded):
 		if marker := os.Getenv(tasks.RefusalMarkerEnv); marker != "" {
@@ -596,7 +623,20 @@ var parsesItsFlags = map[string]bool{
 // subcommands are the commands that parse their own arguments.
 var subcommands = map[string]func(context.Context, *app.App, []string) error{
 	"commit": commitCmd, "release": releaseCmd, "version": versionCmd, "hook": hookCmd, "flags": flagsCmd,
-	"deploy": deployCmd, "worktree": worktreeCmd, "gocache": gocacheCmd, "gomodcache": gomodcacheCmd, "exec": execCmd, "reap": reapCmd,
+	"deploy": deployCmd, "worktree": worktreeCmd, "gocache": gocacheCmd, "exec": execCmd, "reap": reapCmd,
+	"cancel": cancelCmd,
+}
+
+func cancelCmd(ctx context.Context, a *app.App, args []string) error {
+	var pids []int
+	for _, arg := range args {
+		pid, err := strconv.Atoi(arg)
+		if err != nil || pid <= 1 {
+			return fmt.Errorf("%w: cancel: %q is no process id", errUsage, arg)
+		}
+		pids = append(pids, pid)
+	}
+	return a.Cancel(ctx, pids)
 }
 
 func dispatch(ctx context.Context, a *app.App, args []string) error {
@@ -684,10 +724,13 @@ func mergeCmd(ctx context.Context, a *app.App, args []string) error {
 			pastLoadSet = true
 		}
 	})
-	if pastLoadSet && !validPastLoadReason(*pastLoad) {
-		return fmt.Errorf("%w: --past-load requires REASON", errUsage)
+	if pastLoadSet {
+		reason, err := pastLoadReason(*pastLoad)
+		if err != nil {
+			return err
+		}
+		a.PastLoad = reason
 	}
-	a.PastLoad = *pastLoad
 	if len(pos) != 1 {
 		return usageOf("merge", "")
 	}
@@ -723,7 +766,7 @@ func projectCmd(ctx context.Context, a *app.App, cmd string, rest []string) erro
 		return serviceCmd(ctx, a, app.ServiceAction(cmd), rest)
 	case "status":
 		return noArgs(a, cmd, rest, func() error { return a.Status(ctx) })
-	case "locks":
+	case "locks", "queue":
 		return noArgs(a, cmd, rest, func() error { return a.Locks(ctx) })
 	case "logs":
 		return logsCmd(ctx, a, rest)
@@ -778,10 +821,15 @@ flags:
 			a.ForceHeavyTask = name
 			args = args[1:]
 		case "--past-load":
-			if len(args) < 2 || !validPastLoadReason(args[1]) {
-				return fmt.Errorf("%w: graft %s --past-load REASON [-- task args]", errUsage, name)
+			usage := fmt.Errorf("%w: graft %s --past-load REASON [-- task args]", errUsage, name)
+			if len(args) < 2 {
+				return usage
 			}
-			a.PastLoad, args = args[1], args[2:]
+			reason, err := pastLoadReason(args[1])
+			if err != nil {
+				return usage
+			}
+			a.PastLoad, args = reason, args[2:]
 		case "--no-cache":
 			a.NoCache, args = true, args[1:]
 		default:
@@ -1054,14 +1102,11 @@ func testDBCmd(ctx context.Context, a *app.App, args []string) error {
 	return err
 }
 
-// gocacheCmd trims the Go build cache or runs the independent write probe.
+// gocacheCmd trims the Go build cache.
 func gocacheCmd(ctx context.Context, a *app.App, args []string) error {
 	usage := usageOf("gocache", "")
 	if len(args) == 0 {
 		return usage
-	}
-	if args[0] == "probe" {
-		return gocacheProbeCmd(ctx, a, args[1:])
 	}
 	if args[0] != "trim" {
 		return usage
@@ -1115,66 +1160,6 @@ func gocacheCmd(ctx context.Context, a *app.App, args []string) error {
 		}
 	}
 	return a.GocacheTrim(ctx, *older, *apply, *maxWait, freeBelowBytes, *batchSync)
-}
-
-func gomodcacheCmd(ctx context.Context, a *app.App, args []string) error {
-	if len(args) == 0 || args[0] != "trim" {
-		return usageOf("gomodcache", "")
-	}
-	fs := newFlags(a, "gomodcache trim")
-	var roots stringListFlag
-	fs.Var(&roots, "root", "tree whose go.mod and go.sum files protect module versions (repeatable; required)")
-	olderText := fs.String("older", "14d", "remove versions whose cache files are older than this (duration, d = 24h)")
-	apply := fs.Bool("apply", false, "remove; without it only report")
-	pos, err := parseInterspersed(fs, args[1:])
-	if err != nil {
-		return err
-	}
-	if len(pos) != 0 {
-		return usageOf("gomodcache", "")
-	}
-	if len(roots) == 0 {
-		return fmt.Errorf("%w: gomodcache trim requires at least one --root DIR", errUsage)
-	}
-	older, err := parseRetentionDuration(*olderText)
-	if err != nil || older <= 0 {
-		return fmt.Errorf("%w: --older %q: want a positive duration such as 14d", errUsage, *olderText)
-	}
-	return a.GomodcacheTrim(ctx, roots, older, *apply, "fs")
-}
-
-const retentionDay = 24 * time.Hour
-
-func parseRetentionDuration(value string) (time.Duration, error) {
-	if before, ok := strings.CutSuffix(value, "d"); ok {
-		days, err := strconv.ParseFloat(before, 64)
-		if err != nil || days <= 0 || days > float64(math.MaxInt64/int64(retentionDay)) {
-			return 0, fmt.Errorf("invalid day duration")
-		}
-		return time.Duration(days * float64(retentionDay)), nil
-	}
-	return time.ParseDuration(value)
-}
-
-func gocacheProbeCmd(ctx context.Context, a *app.App, args []string) error {
-	usage := usageOf("gocache", "")
-	fs := newFlags(a, "gocache probe")
-	while := fs.String("while", "", "trim process PID and start ticks to watch")
-	dir := fs.String("dir", "", "directory for the probe file")
-	if err := parse(fs, args); err != nil {
-		return err
-	}
-	pidText, start, found := strings.Cut(*while, ":")
-	pid, pidErr := strconv.Atoi(pidText)
-	_, startErr := strconv.ParseUint(start, 10, 64)
-	if fs.NArg() != 0 || !found || pid <= 0 || pidErr != nil || startErr != nil || !filepath.IsAbs(*dir) {
-		return usage
-	}
-	err := a.GocacheProbe(ctx, pid, start, *dir)
-	if errors.Is(err, app.ErrGocacheProbeWriteStuck) {
-		os.Exit(0)
-	}
-	return err
 }
 
 func verifyCmd(ctx context.Context, a *app.App, args []string) error {
@@ -1360,12 +1345,20 @@ type stringListFlag []string
 func (s *stringListFlag) String() string         { return strings.Join(*s, ",") }
 func (s *stringListFlag) Set(value string) error { *s = append(*s, value); return nil }
 
-func validPastLoadReason(reason string) bool {
-	return strings.TrimSpace(reason) != "" && !strings.HasPrefix(reason, "-")
+// pastLoadReason is the reason --past-load was given; the line of the passed
+// limit names a blank one. A reason that starts with - is another flag.
+func pastLoadReason(reason string) (string, error) {
+	if strings.HasPrefix(reason, "-") {
+		return "", fmt.Errorf("%w: --past-load requires REASON", errUsage)
+	}
+	if strings.TrimSpace(reason) == "" {
+		return config.NoReason, nil
+	}
+	return reason, nil
 }
 
 // execSyntax is graft exec's usage, in its error and in graft help.
-const execSyntax = "graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]"
+const execSyntax = "graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]"
 
 // execCmd is graft exec; its own failures, usage too, exit app.ExitGraft
 // (run).
@@ -1382,7 +1375,7 @@ func execCmd(ctx context.Context, a *app.App, args []string) error {
 	// graft runs a test_db step on remote_heavy's host without --heavy: the
 	// host's run has admitted it.
 	lightTestDB := opts.TestDB && os.Getenv(tasks.HeavyOriginEnv) != "host"
-	if len(args) < 2 || (!opts.Heavy && (local || lightTestDB || opts.Settle > 0 || opts.Cores > 0 || opts.MemoryMax != "" || opts.MemoryHigh != "" || opts.PastLoad != "" || len(pass) > 0)) {
+	if len(args) < 2 || (!opts.Heavy && (local || lightTestDB || opts.Cores > 0 || opts.MemoryMax != "" || opts.MemoryHigh != "" || len(pass) > 0)) {
 		return execUsage()
 	}
 	if err := exportExecEnv(pass, local); err != nil {
@@ -1434,10 +1427,14 @@ func parseExecFlag(args []string, opts *app.ExecOptions, local *bool, pass *[]st
 func parseExecValueFlag(args []string, opts *app.ExecOptions, pass *[]string, usage error) (int, error) {
 	switch args[0] {
 	case "--past-load":
-		if len(args) < 2 || !validPastLoadReason(args[1]) {
+		if len(args) < 2 {
 			return 0, usage
 		}
-		opts.PastLoad = args[1]
+		reason, err := pastLoadReason(args[1])
+		if err != nil {
+			return 0, usage
+		}
+		opts.PastLoad = reason
 	case "--env":
 		if len(args) < 2 {
 			return 0, usage
@@ -1446,15 +1443,6 @@ func parseExecValueFlag(args []string, opts *app.ExecOptions, pass *[]string, us
 			return 0, fmt.Errorf("%w: exec --env %q: want the name of a variable", errUsage, args[1])
 		}
 		*pass = append(*pass, args[1])
-	case "--settle":
-		if len(args) < 2 {
-			return 0, usage
-		}
-		d, err := time.ParseDuration(args[1])
-		if err != nil || d <= 0 {
-			return 0, fmt.Errorf("%w: exec --settle %q: want a duration above 0, such as 60s", errUsage, args[1])
-		}
-		opts.Settle = d
 	case "--cores":
 		if len(args) < 2 {
 			return 0, usage
@@ -1489,8 +1477,8 @@ func parseExecMemoryFlag(args []string, opts *app.ExecOptions, usage error) (int
 
 func parseExecCores(value string) (float64, error) {
 	cores, err := strconv.ParseFloat(value, 64)
-	if err != nil || math.IsNaN(cores) || math.IsInf(cores, 0) || cores <= 0 || cores > float64(runtime.NumCPU()) {
-		return 0, fmt.Errorf("%w: exec --cores %q: want a number of cores above 0, at most %d", errUsage, value, runtime.NumCPU())
+	if err != nil || math.IsNaN(cores) || math.IsInf(cores, 0) || cores <= 0 {
+		return 0, fmt.Errorf("%w: exec --cores %q: want a number of cores above 0", errUsage, value)
 	}
 	return cores, nil
 }
@@ -1667,7 +1655,7 @@ func commitCmd(ctx context.Context, a *app.App, args []string) error {
 	var parts multiFlag
 	fs.Var(&parts, "m", "commit message paragraph (repeatable)")
 	file := fs.String("F", "", "read the commit message from a file, - for stdin")
-	noDeps := fs.Bool("no-deps", false, "skip merge.deps on trunk (requires --reason)")
+	noDeps := fs.Bool("no-deps", false, "skip merge.deps on trunk")
 	allowEmpty := fs.Bool("allow-empty", false, "make an empty commit without a version bump")
 	noDepsReason := fs.String("reason", "", "reason for skipping merge.deps")
 	pastLoad := fs.String("past-load", "", "pass CPU load limits with a reference to the user's authorization")
@@ -1682,10 +1670,13 @@ func commitCmd(ctx context.Context, a *app.App, args []string) error {
 			pastLoadSet = true
 		}
 	})
-	if pastLoadSet && !validPastLoadReason(*pastLoad) {
-		return fmt.Errorf("%w: --past-load requires REASON", errUsage)
+	if pastLoadSet {
+		reason, err := pastLoadReason(*pastLoad)
+		if err != nil {
+			return err
+		}
+		a.PastLoad = reason
 	}
-	a.PastLoad = *pastLoad
 	lvl, err := level()
 	if err != nil {
 		return err
@@ -1833,10 +1824,10 @@ func flagsCmd(ctx context.Context, a *app.App, args []string) error {
 }
 
 // deployFlagsMisplaced tells whether flags reach a subcommand that does not
-// take them: script args check-head, check-integrations and cutoff, log flags anything but logs, deploy
+// take them: script args check-head, check and versions, log flags anything but logs, deploy
 // flags any subcommand.
 func deployFlagsMisplaced(sub string, scriptArgs, logFlags, deployFlags bool) bool {
-	return scriptArgs && (sub == "check-head" || sub == "check-integrations" || sub == "cutoff" || sub == "check" || sub == "versions") || logFlags && sub != "logs" || deployFlags && isDeploySubcommand(sub)
+	return scriptArgs && (sub == "check-head" || sub == "check" || sub == "versions") || logFlags && sub != "logs" || deployFlags && isDeploySubcommand(sub)
 }
 
 func deployCmd(ctx context.Context, a *app.App, args []string) error {
@@ -1856,7 +1847,6 @@ func deployCmd(ctx context.Context, a *app.App, args []string) error {
 	reason := fs.String("reason", "", "thaw: why the freeze ended")
 	apply := fs.Bool("apply", false, "sweep: move the items, not only list them")
 	glintTicket := fs.String("glint-ticket", "", "deploy, handover: the item that takes the glint findings of the deployed commit, at a release acceptance")
-	reviewerAgreed := fs.String("reviewer-agreed", "", "deploy, check: reviewers who agreed, as KEY@accountId[,KEY@accountId]")
 	fs.BoolVar(&a.NoCache, "no-cache", false, "run the deps again, without the cache, even if they passed on this tree")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -1868,23 +1858,25 @@ func deployCmd(ctx context.Context, a *app.App, args []string) error {
 			pastLoadSet = true
 		}
 	})
-	if pastLoadSet && !validPastLoadReason(*pastLoad) {
-		return fmt.Errorf("%w: --past-load requires REASON", errUsage)
+	if pastLoadSet {
+		if *pastLoad, err = pastLoadReason(*pastLoad); err != nil {
+			return err
+		}
 	}
 	return runDeployCommand(ctx, a, deployCommandArgs{
 		pos: pos, scriptArgs: scriptArgs,
 		lines: *lines, grep: *grep, redeploy: *redeploy, unapproved: *unapproved,
-		pastFreeze: *pastFreeze, pastLoad: *pastLoad, reason: *reason, takeBack: *takeBack, apply: *apply, glintTicket: *glintTicket, reviewerAgreed: *reviewerAgreed,
+		pastFreeze: *pastFreeze, pastLoad: *pastLoad, reason: *reason, takeBack: *takeBack, apply: *apply, glintTicket: *glintTicket,
 	})
 }
 
 type deployCommandArgs struct {
-	pos, scriptArgs                                           []string
-	lines                                                     int
-	grep                                                      string
-	redeploy, unapproved, apply                               bool
-	takeBack                                                  bool
-	pastFreeze, pastLoad, reason, glintTicket, reviewerAgreed string
+	pos, scriptArgs                           []string
+	lines                                     int
+	grep                                      string
+	redeploy, unapproved, apply               bool
+	takeBack                                  bool
+	pastFreeze, pastLoad, reason, glintTicket string
 }
 
 func runDeployCommand(ctx context.Context, a *app.App, args deployCommandArgs) error {
@@ -1905,7 +1897,7 @@ func runDeployCommand(ctx context.Context, a *app.App, args deployCommandArgs) e
 	if run := trackerDeployCmd(ctx, a, args); run != nil {
 		return run()
 	}
-	if run := readOnlyDeployCmd(ctx, a, pos, scriptArgs, args.reviewerAgreed); run != nil {
+	if run := readOnlyDeployCmd(ctx, a, pos, scriptArgs); run != nil {
 		return run()
 	}
 	if pos[0] == "freeze" && len(pos) >= 2 && len(pos) <= 3 && args.scriptArgs == nil {
@@ -1919,10 +1911,7 @@ func runDeployCommand(ctx context.Context, a *app.App, args deployCommandArgs) e
 
 func deployCommandFlagsInvalid(sub string, args deployCommandArgs) bool {
 	logFlags := args.lines != 200 || args.grep != ""
-	// deploy check takes --reviewer-agreed as the deploy does: the guard
-	// it checks passes with it.
-	reviewerAgreed := args.reviewerAgreed != "" && sub != "check"
-	return deployFlagsMisplaced(sub, args.scriptArgs != nil, logFlags, args.redeploy || args.unapproved || args.pastFreeze != "" || args.pastLoad != "" || reviewerAgreed || args.takeBack) || args.apply && sub != "sweep" ||
+	return deployFlagsMisplaced(sub, args.scriptArgs != nil, logFlags, args.redeploy || args.unapproved || args.pastFreeze != "" || args.pastLoad != "" || args.takeBack) || args.apply && sub != "sweep" ||
 		args.glintTicket != "" && isDeploySubcommand(sub) && sub != "handover"
 }
 
@@ -1941,7 +1930,7 @@ func runDeployTarget(ctx context.Context, a *app.App, args deployCommandArgs, us
 		if args.reason != "" && !args.takeBack {
 			return errors.New("--reason requires --take-back")
 		}
-		return a.Deploy(ctx, app.DeployOptions{Target: pos[0], Args: scriptArgs, Redeploy: args.redeploy, TakeBack: args.takeBack, TakeBackReason: args.reason, Unapproved: args.unapproved, GlintTicket: args.glintTicket, PastFreeze: args.pastFreeze, PastLoad: args.pastLoad, ReviewerAgreed: args.reviewerAgreed})
+		return a.Deploy(ctx, app.DeployOptions{Target: pos[0], Args: scriptArgs, Redeploy: args.redeploy, TakeBack: args.takeBack, TakeBackReason: args.reason, Unapproved: args.unapproved, GlintTicket: args.glintTicket, PastFreeze: args.pastFreeze, PastLoad: args.pastLoad})
 	default:
 		return usage
 	}
@@ -1967,18 +1956,14 @@ func trackerDeployCmd(ctx context.Context, a *app.App, args deployCommandArgs) f
 
 // readOnlyDeployCmd is the read-only graft deploy subcommand of pos, nil
 // for any other.
-func readOnlyDeployCmd(ctx context.Context, a *app.App, pos, scriptArgs []string, reviewerAgreed string) func() error {
+func readOnlyDeployCmd(ctx context.Context, a *app.App, pos, scriptArgs []string) func() error {
 	switch {
 	case pos[0] == "check-head" && len(pos) == 1:
 		return a.DeployCheckHead
-	case pos[0] == "check-integrations" && len(pos) <= 2:
-		return func() error { return a.DeployCheckIntegrations(ctx, strings.Join(pos[1:], "")) }
 	case pos[0] == "status" && len(pos) == 2:
 		return func() error { return a.DeployStatus(ctx, pos[1], scriptArgs) }
-	case pos[0] == "cutoff" && len(pos) == 2:
-		return func() error { return a.DeployCutoff(ctx, pos[1]) }
 	case pos[0] == "check" && len(pos) == 2:
-		return func() error { return a.DeployCheck(ctx, pos[1], reviewerAgreed) }
+		return func() error { return a.DeployCheck(ctx, pos[1]) }
 	case pos[0] == "versions" && len(pos) == 1:
 		return func() error { return a.DeployVersions(ctx) }
 	}

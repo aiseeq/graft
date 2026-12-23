@@ -36,7 +36,7 @@ func TestReview6OrderAndRemoteTranscript(t *testing.T) {
 		if _, err := io.WriteString(cmd.Stdout, "second-out\n"); err != nil {
 			t.Fatal(err)
 		}
-		if err := output.finish(); err != nil {
+		if err := output.finish(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		return visible.String(), transcript.String()
@@ -68,7 +68,7 @@ func TestReview6HostSharedBurst(t *testing.T) {
 	if err := output.prepare(cmd, true, true, &hostWrites{}, &transcript); err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(cmd.Run(), output.finish()); err != nil {
+	if err := errors.Join(cmd.Run(), output.finish(t.Context())); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr, wantOut, wantErr bytes.Buffer

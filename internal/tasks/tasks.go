@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -79,6 +80,9 @@ const HeldScopeEnv = "GRAFT_HEAVY_SCOPE"
 // LightParentEnv names the light task that started a nested graft.
 const LightParentEnv = "GRAFT_LIGHT_PARENT"
 
+// ModulesHoldEnv keeps graft release and install from raising modules.
+const ModulesHoldEnv = "GRAFT_MODULES_HOLD"
+
 // RefusalMarkerEnv points to the calling step’s private refusal marker.
 const RefusalMarkerEnv = "GRAFT_REFUSAL_MARKER"
 
@@ -129,8 +133,13 @@ type Runner struct {
 	Rush        *loadgate.RushRun
 	gateHistory *gateHistory
 	gateKey     string
+	// NewTree: Root is a work tree made for this run, so the journal has no
+	// gate of it to judge a light gate by and is not read for one.
+	NewTree bool
 	// GateBase is the commit or tree changed-line checks use during a gate.
 	GateBase             string
+	gateFindings         string
+	goFixStep            bool // the running step is the gate's go fix -diff
 	cacheHitMu           sync.Mutex
 	gateCacheHit         bool
 	refusalMarkerWarning sync.Once
@@ -202,12 +211,8 @@ type Runner struct {
 	LocalOnly bool
 	// NoTree says Root is no git work tree, only the directory graft runs
 	// in: its heavy work is never sent to the host.
-	NoTree bool
-	// ExecSettleLock and ExecSettle hold the separate settling period for
-	// graft exec --settle.
-	ExecSettleLock string
-	ExecSettle     time.Duration
-	PastLoad       string
+	NoTree   bool
+	PastLoad string
 	// ExecMemoryMax is graft exec --memory-max, "" for the default ceiling.
 	ExecMemoryMax  string
 	ExecMemoryHigh string
@@ -371,7 +376,10 @@ type frame struct {
 	start   time.Time
 	steps   int
 	pcSteps int
-	use     stats.Usage
+	// args tells whether the task was given arguments: stats.RunPlain or
+	// stats.RunArgs.
+	args string
+	use  stats.Usage
 	// exit is the first non-zero exit status of its processes.
 	exit int
 	// reason is the first non-empty reason from a failed process step.
@@ -395,14 +403,15 @@ type frame struct {
 	// program is the program a graft exec runs, which tells its kind.
 	program          string
 	waitedBehind     string
-	preQueueS        float64
-	preQueueSet      bool
-	preQueueSkip     string
 	releaseAdmission func() error
 	// worker is set in the exec of a step another graft sent here, and
 	// stepEnd leaves the mark its next step continues by.
-	worker           *workerStep
-	stepEnd          func() error
+	worker  *workerStep
+	stepEnd func() error
+	// argv is the command of an exec, which with its profile names its cost.
+	// forecast is what load.order: cost expected of the task, nil without it.
+	argv             []string
+	forecast         *stats.CostForecast
 	loadMachine      string
 	loadMachineSet   bool
 	mixedLoadMachine bool
@@ -475,12 +484,6 @@ const GoFmtSource = "gofmt -l"
 const LexOutputsSource = "lex check --codex <path> --outputs-under <root>"
 
 const lexOutputsHint = "run lex absorb for the named files, then commit the generated outputs"
-
-// goFixHint follows a failing go_fix step.
-const goFixHint = "go fix has rewrites to make: run go fix ./... in the module, again until go fix -diff ./... is empty (one pass leaves rewrites that overlap), and commit them; a //go:fix inline function left without calls is dead, delete it (glint unused-symbol). " +
-	"A new Go release brings new rewrites: after a Go upgrade this step fails in every project that turns it on, whatever the change"
-
-const goFmtHint = "run gofmt -w <files> and commit them"
 
 // gateStep is a step of the gate with the task that sets its directory,
 // and what to do when it fails.
@@ -574,7 +577,6 @@ func (r *Runner) gateSteps(ctx context.Context) ([]gateStep, error) {
 			steps = append(steps, gateStep{
 				step: config.Step{Argv: []string{"go", "fix", "-diff", "./..."}, Source: inModule(GoFixSource, dir)},
 				task: &config.Task{Dir: dir, Env: r.Config.GoVet.Env}, builtin: true,
-				hint: goFixHint,
 			})
 		}
 	}
@@ -589,7 +591,7 @@ func (r *Runner) gateSteps(ctx context.Context) ([]gateStep, error) {
 	}
 	if r.Config.GoFmt.IsEnabled() && len(mods) > 0 {
 		steps = append(steps, gateStep{
-			step: config.Step{Source: GoFmtSource}, task: &config.Task{}, hint: goFmtHint,
+			step: config.Step{Source: GoFmtSource}, task: &config.Task{},
 			run: func(ctx context.Context) error { return r.checkGoFmt(ctx, mods) }, builtinCost: true,
 			light: func(ctx context.Context) (string, error) { return r.goFmtLight(ctx, mods) },
 		})
@@ -977,6 +979,9 @@ func (r *Runner) splitBusyGate(ctx context.Context, gate []gateStep) (bool, stri
 func (r *Runner) splitGateIfUp(ctx context.Context, rh, previousRemoteHeavy *config.RemoteHeavy, nestedAdmitted bool) (bool, string, error) {
 	if down := r.remoteUp(ctx); down != "" {
 		r.remoteHeavy = previousRemoteHeavy
+		if err := ctx.Err(); err != nil {
+			return false, "", err
+		}
 		// A gate that waits whole for a host that did not answer keeps no
 		// step here for cost.
 		r.gateCosts = nil
@@ -1581,22 +1586,28 @@ func (r *Runner) goModules(goMods []string) ([]string, error) {
 }
 
 // checkGoFmt is the gofmt -l step: it prints the Go files of modules that
-// git lists and go/format would change (or cannot parse), and fails on any.
-// A file belongs to its nearest module, so a module left out of modules
-// (go.work, go_vet.exclude) is not checked through the root.
+// git lists and go/format would change, and fails on the ones it cannot
+// parse. A file belongs to its nearest module, so a module left out of
+// modules (go.work, go_vet.exclude) is not checked through the root.
 func (r *Runner) checkGoFmt(ctx context.Context, modules []string) error {
-	files, err := r.goFmtFiles(ctx, modules, nil)
-	if err != nil || len(files) == 0 {
+	unformatted, broken, err := r.goFmtFiles(ctx, modules)
+	if err != nil {
 		return err
 	}
-	fmt.Fprintln(r.Stdout, strings.Join(files, "\n"))
-	return goFmtFailure(files)
+	if len(unformatted) > 0 {
+		found := goFmtFound + "\n" + strings.Join(unformatted, "\n") + "\n" + goFmtHint + "\n"
+		r.addGateFinding(found)
+		fmt.Fprint(r.Stdout, found)
+	}
+	if len(broken) > 0 {
+		return fmt.Errorf("gofmt cannot parse %s", strings.Join(broken, "; "))
+	}
+	return nil
 }
 
 // goFmtSources are the Go files of the modules gofmt checks, in git's
-// order, a file in a merge conflict once per stage; only, unless nil, limits
-// them to its names.
-func (r *Runner) goFmtSources(ctx context.Context, modules []string, only map[string]bool) ([]string, error) {
+// order, a file in a merge conflict once per stage.
+func (r *Runner) goFmtSources(ctx context.Context, modules []string) ([]string, error) {
 	repo, err := r.repo()
 	if err != nil {
 		return nil, fmt.Errorf("listing Go files: %w", err)
@@ -1618,7 +1629,7 @@ func (r *Runner) goFmtSources(ctx context.Context, modules []string, only map[st
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("checking Go formatting: %w", err)
 		}
-		if !strings.HasSuffix(file, ".go") || only != nil && !only[file] {
+		if !strings.HasSuffix(file, ".go") {
 			continue
 		}
 		dir := path.Dir(file)
@@ -1633,42 +1644,42 @@ func (r *Runner) goFmtSources(ctx context.Context, modules []string, only map[st
 	return files, nil
 }
 
-// goFmtFiles are the files of the modules gofmt would change, sorted; only,
-// unless nil, limits them to its names.
-func (r *Runner) goFmtFiles(ctx context.Context, modules []string, only map[string]bool) ([]string, error) {
-	files, err := r.goFmtSources(ctx, modules, only)
+// goFmtFiles are the files of the modules gofmt would change, sorted, and
+// apart from them the ones it cannot parse, each with its error.
+func (r *Runner) goFmtFiles(ctx context.Context, modules []string) (unformatted, broken []string, err error) {
+	files, err := r.goFmtSources(ctx, modules)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var bad []string
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("checking Go formatting: %w", err)
+			return nil, nil, fmt.Errorf("checking Go formatting: %w", err)
 		}
 		data, err := os.ReadFile(filepath.Join(r.Root, filepath.FromSlash(file)))
 		if errors.Is(err, os.ErrNotExist) {
 			continue // in the index, deleted in the work tree
 		}
 		if err != nil {
-			return nil, fmt.Errorf("reading Go file %s: %w", file, err)
+			return nil, nil, fmt.Errorf("reading Go file %s: %w", file, err)
 		}
 		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 		// format.Source takes a file without a package clause for a
 		// fragment, which gofmt rejects.
 		if _, err := parser.ParseFile(token.NewFileSet(), "", data, parser.PackageClauseOnly); err != nil {
-			bad = append(bad, file+": "+err.Error())
+			broken = append(broken, file+": "+err.Error())
 			continue
 		}
 		formatted, err := format.Source(data)
 		if err != nil {
-			bad = append(bad, file+": "+err.Error())
+			broken = append(broken, file+": "+err.Error())
 		} else if !bytes.Equal(data, formatted) {
-			bad = append(bad, file)
+			unformatted = append(unformatted, file)
 		}
 	}
-	slices.Sort(bad)
+	slices.Sort(unformatted)
+	slices.Sort(broken)
 	// A file in a merge conflict is listed once per stage.
-	return slices.Compact(bad), nil
+	return slices.Compact(unformatted), slices.Compact(broken), nil
 }
 
 // goFmtModuleDirs are the module directories of the git listing whose
@@ -2075,6 +2086,7 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 	}
 	r.Stdin = nil
 	r.gateReasonsPrinted = make(map[string]bool)
+	r.gateFindings = ""
 	if err := r.preflightGate(steps, advisory); err != nil {
 		return err
 	}
@@ -2103,11 +2115,6 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 	nestedAdmitted := r.heavy > 0 || os.Getenv(AdmittedEnv) != ""
 	if !light {
 		light = r.lightGate(ctx, r.gateKey, false)
-	}
-	if !light && !nestedAdmitted {
-		if err := r.preQueueGoChecks(ctx, steps, f); err != nil {
-			return err
-		}
 	}
 	splitGate, why := false, ""
 	if !light {
@@ -2310,6 +2317,9 @@ func (r *Runner) appendLocalTaskStepNames(names *[]string, seen map[string]bool,
 }
 
 func (r *Runner) lightSplitRemainder(localSteps []string) bool {
+	if r.NewTree {
+		return false
+	}
 	note := func(err error) bool {
 		fmt.Fprintf(r.Stderr, "graft: gate: not checked for a light remainder, it waits for this machine: %v\n", err)
 		return false
@@ -3207,6 +3217,10 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 		}
 	}
 	f := r.begin(ctx, name)
+	f.args = stats.RunPlain
+	if len(args) > 0 {
+		f.args = stats.RunArgs
+	}
 	r.recordRushEntry(f, spans)
 	var releaseStack func() error
 	defer func() {
@@ -3817,8 +3831,11 @@ func (r *Runner) taskStep(ctx context.Context, name string, s config.Step, t *co
 func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh string, fallback bool) error {
 	if r.splitLeave != nil {
 		// Admitted already: a task of the gate asking for more raises the
-		// ceiling.
+		// ceiling, a light one too.
 		return r.holdCeiling(ctx, name, memoryMax, memoryHigh)
+	}
+	if !fallback && r.splitStepLightByHistory(name) {
+		return nil
 	}
 	remoteFallback := fallback
 	if r.lightRemainder && !remoteFallback {
@@ -3848,6 +3865,62 @@ func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh str
 	}
 	r.splitLeave = leave
 	return nil
+}
+
+// namesGraft tells whether the text of step s has graft as a word of its own.
+// boundStep ends at the first reason to stay here, which may be another.
+func namesGraft(s config.Step) bool {
+	for _, word := range strings.FieldsFunc(s.Shell+" "+strings.Join(s.Argv, " "), func(c rune) bool {
+		return unicode.IsSpace(c) || strings.ContainsRune(";&|()`'\"{}<>", c)
+	}) {
+		if filepath.Base(word) == "graft" {
+			return true
+		}
+	}
+	return false
+}
+
+// splitStepLightByHistory tells whether the steps of task name, kept here by
+// a split gate, run without admission: its own runs on this machine were
+// light, by the rule a marked task is judged by when it runs alone. A task
+// without the mark is judged alike, it would run alone without the queue. A
+// task that runs others or graft itself is not: its history does not say
+// what they take. Runs with arguments say nothing of a run without them, and
+// the other way round; runs that do not tell which they were count for
+// neither. A history that cannot be read leaves the step in the queue.
+func (r *Runner) splitStepLightByHistory(name string) bool {
+	if r.HeavyHistoryPath == "" || r.HeavyHistoryKeyPrefix == "" || r.LightLimit <= 0 || r.ForceHeavyTask == name {
+		return false
+	}
+	t := r.Config.Tasks[name]
+	if t == nil || len(t.Deps) != 0 {
+		return false
+	}
+	for _, step := range t.Run {
+		if step.Task != "" || step.Install != nil || step.ServiceAction != "" || namesGraft(step) || strings.Contains(r.boundStep(step, r.taskDir(t), nil), machineCommands["graft"]) {
+			return false
+		}
+	}
+	rows, err := stats.LoadHeavyHistory(r.HeavyHistoryPath, "task", r.HeavyHistoryKeyPrefix+"\x00"+name, time.Now())
+	if err != nil {
+		// Without runs the task is not light.
+		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
+		rows = nil
+	}
+	frame := r.frames[len(r.frames)-1]
+	rows = slices.DeleteFunc(rows, func(row stats.HeavySample) bool { return row.Args != frame.args })
+	h := MeasureTaskHistory(rows, r.LightLimit)
+	if !h.Light(r.LightLimit) {
+		return false
+	}
+	why := fmt.Sprintf("light by its history (%s by p90, cpu %s, %d runs)", historyDuration(h.LocalOwn), historyDuration(h.LocalCPU), h.LocalCount)
+	if frame.stepHere == "" {
+		// Why the step is not on the host, when that is known, stays.
+		frame.stepHere = name + " is " + why
+		frame.here = frame.stepHere
+	}
+	r.reportGateReason(name+"\x00light", fmt.Sprintf("graft: %s: %s; runs without the queue", name, why))
+	return true
 }
 
 // leaveSplitForHost gives back the admission of the split gate's local steps
@@ -4013,7 +4086,7 @@ func (r *Runner) chooseGateStepPlacement(ctx context.Context, s config.Step, t *
 		}
 		if remote && err == nil {
 			if why := r.hostTestDBDown(ctx, t); why != "" {
-				return false, why, nil
+				return false, why, ctx.Err()
 			}
 			// Before the rush wait: a host step waits as any host step. A
 			// failed host step queues here again in rerunGateStepHere.
@@ -4125,6 +4198,11 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	if err != nil {
 		return err
 	}
+	if inInstall, _ := ctx.Value(installTreeContextKey{}).(bool); inInstall && runsRelease(s) {
+		// The install raised the modules already. A second raise, over a
+		// version published meanwhile, would move HEAD off the checked commit.
+		env = append(env, ModulesHoldEnv+"=1")
+	}
 	if r.stepLightParent() != "" {
 		marker, cleanup, err := newRefusalMarker()
 		if err != nil {
@@ -4143,6 +4221,8 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 			}()
 		}
 	}
+	r.goFixStep = builtin && isBuiltinGoFixDiff(s)
+	defer func() { r.goFixStep = false }()
 	var cmd *exec.Cmd
 	var words []string
 	directGoTest := false
@@ -4172,6 +4252,9 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		cmd.Dir = r.taskDir(t)
 		cmd.Env = env
 		local := !r.frames[len(r.frames)-1].remote
+		if r.goFixStep {
+			goFixCommand(cmd, local)
+		}
 		r.stopLocalCommand(cmd, local)
 		if r.frames[len(r.frames)-1].remote {
 			cmd = r.remoteCmd(ctx, cmd, t, vars, threads)
@@ -4220,7 +4303,7 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 			}
 			r.observeStepReport(attempt, stepReport{})
 		}
-		r.noteBrokenRemote(attempt, runErr, remoteStderr.String())
+		r.noteBrokenRemote(ctx, attempt, runErr, remoteStderr.String())
 		return runErr
 	})
 	return finishRemoteStep(cmd, err)
@@ -4363,6 +4446,7 @@ func (r *Runner) builtinGoFixStep(ctx context.Context, source string, trimmed, a
 
 func (r *Runner) builtinTrimmedStep(ctx context.Context, source string, trimmed, argv []string, command func([]string) *exec.Cmd, notice string, rerun func(context.Context, *exec.Cmd, bool, error) bool) error {
 	probe := &vetProbe{}
+	findings := r.gateFindings
 	stdout, stderr := r.Stdout, r.Stderr
 	r.Stdout, r.Stderr = probe.stream(false, false), probe.stream(true, false)
 	held := r.holdRecords()
@@ -4384,6 +4468,7 @@ func (r *Runner) builtinTrimmedStep(ctx context.Context, source string, trimmed,
 		return errors.Join(err, probe.replay(stdout, stderr))
 	}
 	fmt.Fprintln(stderr, notice)
+	r.gateFindings = findings
 	held = r.holdRecords()
 	cmd = command(argv)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
@@ -4624,7 +4709,10 @@ func isDirectGoTest(argv []string) bool {
 	return len(argv) >= 2 && argv[0] == "go" && argv[1] == "test"
 }
 
-func (r *Runner) noteBrokenRemote(cmd *exec.Cmd, err error, stderr string) {
+func (r *Runner) noteBrokenRemote(ctx context.Context, cmd *exec.Cmd, err error, stderr string) {
+	if ctx.Err() != nil {
+		return // the stop ended the client, not the path
+	}
 	if result, present := r.remoteStatuses[cmd]; present {
 		if result.valid && !result.status.Started {
 			r.remoteBrokenReason = refusalReason(result.status)
@@ -4965,6 +5053,7 @@ func (r *Runner) prepareExec(ctx context.Context, f *frame, t *config.Task, dir 
 		return nil, nil
 	}
 	if len(t.Run) == 1 {
+		f.argv = t.Run[0].Argv
 		sent, sentErr := workerTicket(t.Run[0].Argv)
 		if sentErr != nil {
 			fmt.Fprintln(r.Stderr, "graft: worker admission unlinked:", sentErr)
@@ -5040,11 +5129,20 @@ func (r *Runner) execCommand(ctx context.Context, dir string, argv []string, t *
 }
 
 // localStopGrace lets a cancelled local command clean up before its tree is killed.
-var localStopGrace = 10 * time.Second
+var localStopGrace = proc.StopGrace
 
 // stopLocalCommand makes a local command run under a reaper, whose orphans
 // cannot reach the session manager, and stop when its context ends.
 func (r *Runner) stopLocalCommand(cmd *exec.Cmd, local bool) {
+	r.stopLocalCommandWithin(cmd, local, localStopGrace)
+}
+
+// readOnlyStopGrace is the grace of a command that only reads and has nothing
+// to clean up: go fix -diff and go list, which run also before the queue under
+// a lock other gates wait for.
+const readOnlyStopGrace = time.Second
+
+func (r *Runner) stopLocalCommandWithin(cmd *exec.Cmd, local bool, grace time.Duration) {
 	if local {
 		proc.Reap(cmd)
 		if r.snapshot != nil {
@@ -5052,7 +5150,7 @@ func (r *Runner) stopLocalCommand(cmd *exec.Cmd, local bool) {
 		}
 		// StopOnCancel keeps the reaper alive long enough to finish stopping
 		// the command tree and to preserve the command's exit status.
-		proc.StopOnCancel(cmd, localStopGrace, func(err error) {
+		proc.StopOnCancel(cmd, grace, func(err error) {
 			if r.Stats != nil {
 				r.Stats.Warn(fmt.Errorf("stopping command tree: %w", err))
 			}
@@ -5128,7 +5226,7 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	cmd, err = r.runQueued(ctx, cmd, priorResults, func(attempt *exec.Cmd) error {
 		var remoteStderr bytes.Buffer
 		_, runErr := r.measureExec(ctx, attempt, source, &remoteStderr, f)
-		r.noteBrokenRemote(attempt, runErr, remoteStderr.String())
+		r.noteBrokenRemote(ctx, attempt, runErr, remoteStderr.String())
 		return runErr
 	})
 	err = r.noteHostWrites(cmd, source, t, err)
@@ -5140,7 +5238,7 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 			return runErr
 		}
 		_, runErr = r.measureExec(ctx, retryCmd, source, &retryStderr, f)
-		r.noteBrokenRemote(retryCmd, runErr, retryStderr.String())
+		r.noteBrokenRemote(ctx, retryCmd, runErr, retryStderr.String())
 		runErr = r.noteHostWrites(retryCmd, source, t, runErr)
 		if runErr != nil && retryCmd.Process == nil {
 			r.remoteBrokenReason = "run could not start: " + runErr.Error()
@@ -5271,7 +5369,7 @@ func (r *Runner) goTestStep(ctx context.Context, cmd *exec.Cmd, source, runner s
 		}
 	}
 	r.observeStepReport(cmd, stepReport{stream: report})
-	r.noteBrokenRemote(cmd, err, remoteStderr.String())
+	r.noteBrokenRemote(ctx, cmd, err, remoteStderr.String())
 	r.reportGoTestDiagnostics(cmd, source, report, cerr, missingRunFailure)
 	r.recordTests(runs, report.CheckRuns(), tree, runner, use)
 	return err
@@ -5534,7 +5632,7 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	}
 	output := stepOutput{
 		control: control, independent: owner != nil, unframed: len(r.frames) == 0,
-		notices: stepLog{dst: r.notices}, warnings: r.Stderr,
+		notices: stepLog{dst: r.notices}, warnings: r.Stderr, keep: r.goFixStep || r.goChecks != nil,
 	}
 	err := output.prepare(cmd, wantStderr, wantStdout, r.hostLists[cmd], remoteStderr)
 	if err != nil {
@@ -5548,10 +5646,10 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	start := time.Now()
 	stopControl, err := control.start(ctx, cmd)
 	if err != nil {
-		if r.discardRemoteStatusPath(cmd) {
+		if r.discardRemoteStatusPath(cmd) && ctx.Err() == nil {
 			r.remoteBrokenReason = "run could not start: " + err.Error()
 		}
-		return stats.Usage{}, errors.Join(fmt.Errorf("start %s: %w", cmd.Path, err), output.finish())
+		return stats.Usage{}, errors.Join(fmt.Errorf("start %s: %w", cmd.Path, err), output.finish(ctx))
 	}
 	if r.stepStarted != nil {
 		r.stepStarted()
@@ -5588,8 +5686,11 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	memoryErr := r.memoryFailure(before, source)
 	stopNotice()
 	// Like Cmd.Wait, return a copy error only if the command succeeded.
-	if outputErr := output.finish(); err == nil {
-		err = outputErr
+	if outputErr := output.finish(ctx); err == nil || errors.Is(outputErr, ErrOutputUnread) {
+		err = errors.Join(err, outputErr)
+	}
+	for _, kept := range output.kept {
+		r.addGoFixFindings(kept.String())
 	}
 	if loadErr != nil {
 		r.warnRemoteLoad(loadErr)
@@ -5645,6 +5746,9 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		}
 	}
 	r.noteRemoteStep(cmd)
+	if code != 0 && memoryErr == nil && errors.Is(ctx.Err(), context.Canceled) {
+		reason = "cancelled"
+	}
 	if record {
 		if r.frames[len(r.frames)-1].remote {
 			r.workerPlacement(cmd, control)
@@ -5778,12 +5882,21 @@ type stepOutput struct {
 	control            *workerControl
 	independent, piped bool
 	unframed           bool
+	keep               bool // keep the streams' whole output in kept
+	kept               []*keptOutput
 	stdout, stderr     *tailCapture
 	host               *hostWrites
 	notices            stepLog
 	warnings           io.Writer
-	drains             []func() error
+	drains             []func(context.Context) error
 }
+
+// ErrOutputUnread is a stopped step whose last output found no reader: the
+// caller keeps the pipe open and does not read it (a dead ssh session does).
+var ErrOutputUnread = errors.New("the output of the stopped command stays unread")
+
+// unreadOutputWait is how long a stopped step waits for that reader.
+const unreadOutputWait = 2 * time.Second
 
 func sameOutputWriter(a, b io.Writer) bool {
 	return a != nil && reflect.ValueOf(a).Comparable() && a == b
@@ -5822,14 +5935,14 @@ func (o *stepOutput) prepare(cmd *exec.Cmd, wantStderr, wantStdout bool, host *h
 		cmd.Stdout, o.stdout, err = o.stream(cmd.Stdout, wantStdout, nil, nil)
 	}
 	if err != nil {
-		return errors.Join(err, o.finish())
+		return errors.Join(err, o.finish(context.Background()))
 	}
 	return nil
 }
 
 func (o *stepOutput) stream(dst io.Writer, capture bool, host *hostWrites, remote *bytes.Buffer) (io.Writer, *tailCapture, error) {
 	if host == nil && remote == nil {
-		if file, ok := dst.(*os.File); !capture || ok && term.IsTerminal(int(file.Fd())) {
+		if file, ok := dst.(*os.File); !o.keep && (!capture || ok && term.IsTerminal(int(file.Fd()))) {
 			return dst, nil, nil
 		}
 	}
@@ -5843,6 +5956,11 @@ func (o *stepOutput) stream(dst io.Writer, capture bool, host *hostWrites, remot
 	if capture {
 		tail = &tailCapture{}
 		dst = io.MultiWriter(dst, tail)
+	}
+	if o.keep {
+		kept := &keptOutput{}
+		o.kept = append(o.kept, kept)
+		dst = io.MultiWriter(dst, kept)
 	}
 	if remote != nil {
 		dst = io.MultiWriter(dst, remote)
@@ -5866,23 +5984,37 @@ func (o *stepOutput) pipe(dst io.Writer) (io.Writer, error) {
 	if err != nil {
 		return nil, err
 	}
-	done := make(chan error)
+	done := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(dst, reader)
 		reader.Close()
 		done <- err
 	}()
-	o.drains = append(o.drains, func() error {
+	o.drains = append(o.drains, func(ctx context.Context) error {
 		writer.Close()
-		return <-done
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+		}
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(unreadOutputWait):
+			return ErrOutputUnread
+		}
 	})
 	return writer, nil
 }
 
-func (o *stepOutput) finish() error {
+func (o *stepOutput) finish(ctx context.Context) error {
 	var err error
 	for _, drain := range o.drains {
-		err = errors.Join(err, drain())
+		drainErr := drain(ctx)
+		if errors.Is(drainErr, ErrOutputUnread) {
+			return errors.Join(err, drainErr)
+		}
+		err = errors.Join(err, drainErr)
 	}
 	if o.host != nil {
 		if flushErr := o.host.flush(); flushErr != nil && o.warnings != nil {
@@ -5989,13 +6121,6 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 	rec.In, rec.Steps, rec.Host, rec.Here, rec.PCSteps = f.in, f.steps, r.hostOf(f), f.here, f.pcSteps
 	rec.Mark, rec.WaitedBehind, rec.CgroupPeakMB, rec.PIDsPeak = f.mark, f.waitedBehind, f.cgroupPeakMB, f.pidsPeak
 	rec.GateKey = gateKeyForFrame(f)
-	if f.task == stats.GateTask && f.preQueueSet {
-		v := f.preQueueS
-		rec.PreQueueS = &v
-	}
-	if f.task == stats.GateTask {
-		rec.PreQueueSkip = f.preQueueSkip
-	}
 	if f.releaseAdmission != nil {
 		if releaseErr := f.releaseAdmission(); releaseErr != nil {
 			fmt.Fprintf(r.Stderr, "graft: %s: releasing admission: %v\n", f.task, releaseErr)
@@ -6027,6 +6152,9 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 		}
 	}
 	use = taskLoad(use, f, rec.Host)
+	if err := r.recordCost(f, &rec, use); err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: cost not recorded: %v\n", f.task, err)
+	}
 	if f.db != nil {
 		if use.DB = f.db.Stop(); use.DB.Err == nil {
 			use.DBKnown = true
@@ -6038,7 +6166,7 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 	if len(r.frames) > 0 {
 		outermost = r.frames[0].task
 	}
-	r.write(rec, use, outermost)
+	r.writeRun(rec, use, outermost, f.args)
 	if len(r.frames) == 0 {
 		reportChildWait(use, r.Stderr)
 		r.overLimit(f.task, use)
@@ -6098,6 +6226,11 @@ func overLimitWork(wall, wait, limit time.Duration) (time.Duration, bool) {
 // write records rec with its usage; outermost names the top when the runner
 // has no Top of its own.
 func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
+	r.writeRun(rec, use, outermost, "")
+}
+
+// writeRun is write for a task run of the kind args, as stats.HeavySample has it.
+func (r *Runner) writeRun(rec stats.Record, use stats.Usage, outermost, args string) {
 	if r.Stats == nil {
 		return
 	}
@@ -6132,7 +6265,12 @@ func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
 			if repo == "" {
 				repo = rec.Project
 			}
-			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: rec.Host != "", Awaits: awaits}); err != nil {
+			// A split gate sends steps to the host one by one: a task with any
+			// of them there did not show what it takes here. What a task that
+			// awaits another machine took here over the limit still counts.
+			host := rec.Host != "" || rec.PCSteps > 0 && !(awaits && cpu > r.LightLimit)
+			sample := stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: host, Args: args, Awaits: awaits}
+			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, sample); err != nil {
 				r.Stats.Warn(err)
 			}
 		}
@@ -6463,7 +6601,7 @@ func BaseEnv() ([]string, error) {
 	// it into the key of a test that calls os.Getwd, and the same code
 	// called from elsewhere would miss the test cache. A shell sets its own.
 	// Non-nil even when empty: the runner caches it and nil means not read yet.
-	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
+	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, costEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
 }
 
 // localAdmission consumes a winning admission without rejoining the FIFO.
@@ -6516,7 +6654,6 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 			release, admittedNow = sync.OnceValue(admitted), true
 		}
 		r.waitedFor(adm)
-		r.recordGatePreQueue(adm.QueueAt)
 		if err != nil {
 			return nil, err
 		}
@@ -6625,60 +6762,6 @@ func (r *Runner) heavyStartLine(name string) (string, error) {
 	return fmt.Sprintf("%s, ~%s by median (p90 %s) without waits", line, median, p90), nil
 }
 
-// recordGatePreQueue records the first load-queue entry for the innermost
-// gate, including admissions made by a step nested inside a split gate.
-func (r *Runner) recordGatePreQueue(queueAt time.Time) {
-	if queueAt.IsZero() {
-		return
-	}
-	for i := len(r.frames) - 1; i >= 0; i-- {
-		f := r.frames[i]
-		if f.task != stats.GateTask {
-			continue
-		}
-		if f.preQueueSet {
-			return
-		}
-		elapsed := max(queueAt.Sub(f.start), 0)
-		spans := slices.Clone(f.use.WaitSpans)
-		slices.SortFunc(spans, func(a, b stats.WaitSpan) int { return a.Start.Compare(b.Start) })
-		var waited time.Duration
-		var coveredUntil time.Time
-		for _, span := range spans {
-			start, end := span.Start, span.End
-			if start.Before(f.start) {
-				start = f.start
-			}
-			if end.After(queueAt) {
-				end = queueAt
-			}
-			if start.Before(coveredUntil) {
-				start = coveredUntil
-			}
-			if end.After(start) {
-				waited += end.Sub(start)
-				coveredUntil = end
-			}
-		}
-		f.preQueueS = max(0, elapsed-waited).Seconds()
-		f.preQueueSet = true
-		return
-	}
-}
-
-// recordGatePreQueueSkip stores a bounded classification on the innermost gate.
-func (r *Runner) recordGatePreQueueSkip(reason string) {
-	for i := len(r.frames) - 1; i >= 0; i-- {
-		f := r.frames[i]
-		if f.task == stats.GateTask {
-			if f.preQueueSkip == "" {
-				f.preQueueSkip = reason
-			}
-			return
-		}
-	}
-}
-
 func (r *Runner) pidsEventsBefore(name string) map[string]uint64 {
 	if r.heavy != 0 || !r.heavyScopeOwned {
 		return nil
@@ -6772,7 +6855,7 @@ var (
 // (stats.LightGate), since the gate-relevant config last changed. If it cannot
 // read the journal, it leaves the gate in the queue.
 func (r *Runner) lightGate(ctx context.Context, key string, rushWaiting bool) bool {
-	if r.heavy > 0 || os.Getenv(AdmittedEnv) != "" {
+	if r.NewTree || r.heavy > 0 || os.Getenv(AdmittedEnv) != "" {
 		return false
 	}
 	note := func(err error) bool {
@@ -6899,14 +6982,12 @@ func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.
 		step := r.frames[n-1].worker
 		options = append(options, loadgate.ContinueStep(step.key.StepID, step.continues))
 	}
-	kind, past := r.kind(name), r.pastLoad()
-	var settle time.Duration
-	var settleLock string
-	if name == ExecTask {
-		settleLock, settle = r.ExecSettleLock, r.ExecSettle
+	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && l.Order == userconfig.OrderCost {
+		options = append(options, loadgate.ByCost(r.forecastCost(r.frames[n-1])))
 	}
+	kind, past := r.kind(name), r.pastLoad()
 	return func(ctx context.Context) (loadgate.Admission, func() error, error) {
-		return loadgate.WaitWithSettle(ctx, name, kind, priority, l, lockPath, settleLock, settle, log, past, options...)
+		return loadgate.Wait(ctx, name, kind, priority, l, lockPath, log, past, options...)
 	}, nil
 }
 
@@ -6918,7 +6999,11 @@ func (r *Runner) pastLoad() string {
 		return r.PastLoad
 	}
 	if r.Config != nil && r.Config.PastLoad != "" {
-		return ".graft.yaml past_load: " + r.Config.PastLoad
+		reason := strings.TrimSpace(r.Config.PastLoad)
+		if reason == "" {
+			reason = config.NoReason
+		}
+		return ".graft.yaml past_load: " + reason
 	}
 	return ""
 }
@@ -6939,16 +7024,6 @@ func loadLock() (string, error) {
 		return "", fmt.Errorf("locating the cache for the load queue: %w", err)
 	}
 	return filepath.Join(cache, "graft", "load.lock"), nil
-}
-
-// LoadSettleLock is the FIFO lock for exec commands that request a settling
-// period separate from the machine's heavy-task queue.
-func LoadSettleLock() (string, error) {
-	path, err := loadLock()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(path), "load.settle.lock"), nil
 }
 
 // heavyEnv gives a step its threads through GOMAXPROCS, Go's default -p.
@@ -7608,7 +7683,10 @@ func (r *Runner) copyInstallToHosts(ctx context.Context, hosts []string, candida
 		if err != nil {
 			errs = append(errs, fmt.Errorf("install to %s: %w", host, err))
 		}
-		if len(missed) > 0 {
+		switch {
+		case len(missed) > 0 && ctx.Err() != nil:
+			errs = append(errs, fmt.Errorf("install to %s: %w; not there: %s", host, ctx.Err(), strings.Join(missed, ", ")))
+		case len(missed) > 0:
 			fmt.Fprintf(r.Stderr, "graft: warning: install to %s: rsync: %s; not there: %s\n", host, reason, strings.Join(missed, ", "))
 		}
 	}

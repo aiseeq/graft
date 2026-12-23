@@ -85,7 +85,7 @@ func TestUserconfigRemoteIsPublicPrivateOverrides(t *testing.T) {
 
 func TestLeaksNormalize(t *testing.T) {
 	t.Setenv("HOME", "/srv/projectA")
-	l := &Leaks{PublicRemotes: []string{"github.com/someone/"}, PrivateSources: []string{"~/work/a"}, Allow: []LeakAllow{{Term: "X", Reason: "why"}}}
+	l := &Leaks{PublicRemotes: []string{"github.com/someone/"}, PrivateSources: []string{"~/work/a"}, Allow: []LeakAllow{{Term: "X", Reason: "why"}, {Term: "Y"}}}
 	if err := l.normalize("cfg"); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestLeaksNormalize(t *testing.T) {
 		{PublicRemotes: []string{"https://github.com/x/"}, PrivateSources: []string{"/a"}},
 		{PublicRemotes: []string{"github.com/x/"}},
 		{PublicRemotes: []string{"github.com/x/"}, PrivateSources: []string{"rel/dir"}},
-		{PublicRemotes: []string{"github.com/x/"}, PrivateSources: []string{"/a"}, Allow: []LeakAllow{{Term: "X"}}},
+		{PublicRemotes: []string{"github.com/x/"}, PrivateSources: []string{"/a"}, Allow: []LeakAllow{{Reason: "why"}}},
 		{PublicRemotes: []string{"github.com/x/"}, PrivateRemotes: []string{"git@github.com:x/y"}, PrivateSources: []string{"/a"}},
 		{PublicRemotes: []string{"github.com/x/"}, PrivateRemotes: []string{"https://github.com/x/y"}, PrivateSources: []string{"/a"}},
 	} {
@@ -112,9 +112,50 @@ func TestLoadNormalize(t *testing.T) {
 	if err := l.normalize("cfg"); err != nil || l.Threads != 8 || l.Settle != DefaultLoad.Settle || l.Interval != 5*time.Second {
 		t.Errorf("defaults: %+v, %v", l, err)
 	}
-	for _, bad := range []MachineLoad{{Threads: -1}, {Poll: -1}, {Settle: -1}, {Interval: -1}} {
+	for _, bad := range []MachineLoad{{Threads: -1}, {Poll: -1}, {Settle: -1}, {Interval: -1}, {Order: "cheap"}} {
 		if err := bad.normalize("cfg"); err == nil {
 			t.Errorf("%+v: want an error", bad)
+		}
+	}
+}
+
+// forgetLoaded makes the next Load read the file, as in a process of its own.
+func forgetLoaded() {
+	loaded.Lock()
+	defer loaded.Unlock()
+	loaded.files = nil
+}
+
+// A process goes on with what it read first, while a newer graft adds a key
+// this one does not know, also where there was no file; one that starts later
+// refuses the key.
+func TestLoadReadsTheFileOnce(t *testing.T) {
+	for _, first := range []string{"", "load: {threads: 6}\n"} {
+		dir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", dir)
+		t.Setenv("APPDATA", dir)
+		path := filepath.Join(dir, "graft", "config.yaml")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if first != "" {
+			if err := os.WriteFile(path, []byte(first), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, err := LoadSettings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("load: {threads: 7, key_of_a_newer_graft: 1}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if after, err := LoadSettings(); err != nil || after != before {
+			t.Errorf("after %q: %+v, %v; want %+v", first, after, err, before)
+		}
+		forgetLoaded()
+		if _, err := LoadSettings(); err == nil || !strings.Contains(err.Error(), "key_of_a_newer_graft") {
+			t.Errorf("a later start: %v; want a refusal that names the key", err)
 		}
 	}
 }
@@ -140,6 +181,7 @@ func TestLoadInterval(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "graft", "config.yaml"), []byte("load: {"+tc.config+"}\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
+		forgetLoaded()
 		if l, err := LoadSettings(); err != nil || l.Interval != tc.interval || l.Settle != tc.window {
 			t.Errorf("%s: %+v, %v", tc.config, l, err)
 		}
@@ -176,6 +218,7 @@ func TestLoadPressureLimitsMustMoveToAkit(t *testing.T) {
 		if err := os.WriteFile(path, []byte("load: {"+key+": 10}\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		forgetLoaded()
 		_, _, err := Load()
 		pressurePath, pathErr := pressure.LimitsPath()
 		if pathErr != nil {
@@ -244,6 +287,7 @@ func TestLimitSettingsForPrecedence(t *testing.T) {
 	if err := os.WriteFile(path, []byte("limits: {gate: 2m, task: 4m}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	forgetLoaded()
 	got, err = LimitSettingsFor(config.ProjectLimits{})
 	if err != nil {
 		t.Fatal(err)
@@ -270,6 +314,7 @@ func TestLimitSettingsForPrecedence(t *testing.T) {
 	if err := os.WriteFile(path, []byte("limits: {gate: 2m}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	forgetLoaded()
 	got, err = LimitSettingsFor(config.ProjectLimits{})
 	if err != nil {
 		t.Fatal(err)
@@ -321,6 +366,7 @@ func TestLoadContinue(t *testing.T) {
 		if err := os.WriteFile(path, []byte("load: {poll: 5s"+value+"}\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		forgetLoaded()
 		l, err := LoadSettings()
 		return l.Continue, err
 	}

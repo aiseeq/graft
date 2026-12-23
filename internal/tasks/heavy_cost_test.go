@@ -1,0 +1,152 @@
+package tasks
+
+import (
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/stats"
+)
+
+// TestSentStepCarriesItsCostKey: the host reads from the arguments of a sent
+// step the key of its command, not of the wrapper it comes in, and the step
+// itself does not see the key.
+func TestSentStepCarriesItsCostKey(t *testing.T) {
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.remoteHeavy = &config.RemoteHeavy{Run: []string{"worker", "pc", "--"}}
+	r.userRemote = true
+	r.frames = []*frame{{task: "test", remote: true}}
+	sent := func(argv ...string) []string {
+		t.Helper()
+		cmd := r.remoteCmd(t.Context(), exec.Command(argv[0], argv[1:]...), nil, nil, "")
+		return cmd.Args[slices.Index(cmd.Args, "--")+1:]
+	}
+	t.Setenv("J", t.TempDir())
+	t.Setenv(placementEnv, "")
+	t.Setenv(costEnv, "")
+	outer := []string{"bash", "-c", `mapfile -d '' -t cmd <"$J/cmd"`}
+	key := func(args []string) stats.CostKey {
+		t.Helper()
+		writeTestFile(t, filepath.Join(os.Getenv("J"), "cmd"), strings.Join(args, "\x00")+"\x00")
+		step, err := workerTicket(outer)
+		if err != nil || step == nil {
+			t.Fatalf("step %v, %v", step, err)
+		}
+		host := p.runner(&config.Config{}, io.Discard, io.Discard)
+		k := host.costKey(&frame{task: ExecTask, program: "bash", worker: step, argv: outer})
+		if ours := !strings.HasPrefix(k.Profile, filepath.Base(p.root)+":exec:bash"); k.Sent != ours {
+			t.Errorf("key %+v: sent %t", k, k.Sent)
+		}
+		return k
+	}
+	want := stats.NewCostKey(r.profile(r.frames[0]), []string{"go", "test", "./a"})
+	want.Sent = true
+	args := sent("go", "test", "./a")
+	if got := key(args); got != want {
+		t.Errorf("the host keeps the cost under %+v; want %+v", got, want)
+	}
+	if got := key(sent("go", "test", "./b")); got == want {
+		t.Error("two commands sent have one key")
+	}
+	if i := slices.Index(args, costEnv); i < 1 || args[i-1] != "-u" {
+		t.Errorf("the step sees the key: %q", args)
+	}
+	// Graft before it sent no key: the step is told by the wrapper, as ever.
+	older := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return strings.HasPrefix(a, costEnv+"=") })
+	if got := key(older); got.Profile != filepath.Base(p.root)+":exec:bash" {
+		t.Errorf("a step without a key is kept under %+v", got)
+	}
+}
+
+// TestRecordCost: only a run that ended by itself on this machine tells the
+// cost of the next one; the time it waited is not its own.
+func TestRecordCost(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	use := stats.Usage{Wall: 3 * time.Minute, Wait: 2 * time.Minute, User: 90 * time.Second, Sys: 10 * time.Second}
+	run := func(rec stats.Record) stats.Record {
+		t.Helper()
+		f := &frame{task: "test", releaseAdmission: func() error { return nil }}
+		r.forecastCost(f)
+		if err := r.recordCost(f, &rec, use); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	if rec := run(stats.Record{Interrupted: true}); rec.CoreS != 0 || rec.ForecastBy != "none" {
+		t.Errorf("interrupted: cost %g, forecast by %q", rec.CoreS, rec.ForecastBy)
+	}
+	if rec := run(stats.Record{Host: "hostA"}); rec.CoreS != 0 || rec.ForecastBy != "" {
+		t.Errorf("done on a host: cost %g, forecast by %q", rec.CoreS, rec.ForecastBy)
+	}
+	if rec := run(stats.Record{}); rec.CoreS != 100 || rec.ForecastBy != "none" {
+		t.Errorf("the first whole run: cost %g, forecast by %q; want 100 by none", rec.CoreS, rec.ForecastBy)
+	}
+	if rec := run(stats.Record{}); rec.ForecastCoreS != 100 || rec.ForecastBy != "profile" {
+		t.Errorf("the next run: forecast %g by %q; want 100 by profile", rec.ForecastCoreS, rec.ForecastBy)
+	}
+	// Two hours in the queue and ten seconds of its own.
+	use = stats.Usage{Wall: 2*time.Hour + 10*time.Second, Wait: 2 * time.Hour}
+	if rec := run(stats.Record{}); rec.CoreS != 3 {
+		t.Errorf("after a long wait: cost %g; want 3", rec.CoreS)
+	}
+	// A failure in two seconds does not make the task cheap, one that took
+	// more than expected makes it dear.
+	before := r.forecastCost(&frame{task: "test"}).CoreS
+	use = stats.Usage{Wall: 2 * time.Second}
+	if rec := run(stats.Record{Exit: 1}); rec.CoreS != 0.6 {
+		t.Errorf("a quick failure: cost %g; want 0.6 in the record", rec.CoreS)
+	}
+	if after := r.forecastCost(&frame{task: "test"}).CoreS; after != before {
+		t.Errorf("a quick failure moved the forecast from %g to %g", before, after)
+	}
+	use = stats.Usage{Wall: time.Hour, User: time.Hour}
+	run(stats.Record{Exit: 1})
+	if after := r.forecastCost(&frame{task: "test"}).CoreS; after <= before {
+		t.Errorf("a failure after an hour left the forecast at %g", after)
+	}
+	// A task that did not pass the queue, as one inside a heavy task.
+	f := &frame{task: "test"}
+	r.forecastCost(f)
+	rec := stats.Record{}
+	if err := r.recordCost(f, &rec, use); err != nil || rec.CoreS != 0 || rec.ForecastBy != "" {
+		t.Errorf("not admitted: cost %g, forecast by %q, %v", rec.CoreS, rec.ForecastBy, err)
+	}
+}
+
+// TestCostKeyNotInStepEnv: the key that came with a step reaches no command,
+// and the caller does not pass a key of its own.
+func TestCostKeyNotInStepEnv(t *testing.T) {
+	p := newPCFirst(t)
+	t.Setenv(PassEnvEnv, costEnv)
+	t.Setenv(costEnv, "callers:key")
+	env, err := BaseEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, costEnv+"=") }) {
+		t.Error("the environment of the steps has it")
+	}
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.remoteHeavy = &config.RemoteHeavy{Run: []string{"worker", "pc", "--"}}
+	r.userRemote = true
+	r.frames = []*frame{{task: "test", remote: true}}
+	args := r.remoteCmd(t.Context(), exec.Command("true"), nil, nil, "").Args
+	var keys []string
+	for _, arg := range args {
+		if strings.HasPrefix(arg, costEnv+"=") {
+			keys = append(keys, arg)
+		}
+	}
+	if want := costEnv + "=" + stats.NewCostKey(r.profile(r.frames[0]), []string{"true"}).String(); !slices.Equal(keys, []string{want}) {
+		t.Errorf("sent %q; want %q", keys, want)
+	}
+}

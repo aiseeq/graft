@@ -19,7 +19,7 @@ import (
 // DeployCheck is graft deploy check: the checks graft deploy runs before the
 // deps and the script, read only, every refusal listed. Nothing is deployed
 // or recorded, and no sudo password is asked for.
-func (a *App) DeployCheck(ctx context.Context, target, reviewerAgreed string) error {
+func (a *App) DeployCheck(ctx context.Context, target string) error {
 	r, err := a.deployTarget(target)
 	if err != nil {
 		return err
@@ -79,16 +79,9 @@ func (a *App) DeployCheck(ctx context.Context, target, reviewerAgreed string) er
 		return err
 	}
 	refuse(a.checkTestIssues(ctx, r))
-	// The check is that of graft deploy without flags but --reviewer-agreed:
-	// an active review guard refuses it as it refuses that deploy.
-	refuse(a.enforceReviewGuard(ctx, r, reviewerAgreed))
 	// Freeze refusals are useful even when an earlier check already failed.
 	refuse(a.checkFreeze(ctx, r, DeployOptions{}))
 	refuse(a.checkFreezeAdvisoryPreflight(r))
-	refuse(a.checkIntegrations(ctx, r))
-	if in := r.target.Integrations; in != nil && in.Staged() {
-		a.printf("the deploy script compares the integrations with %s during the deploy: graft deploy check-integrations <build>", r.target.Requires)
-	}
 	if len(refusals) == 0 {
 		a.printNotChecked(r)
 		a.printf("graft deploy %s passes its checks now; deps and confirmation run during the deploy", r.name)
@@ -121,13 +114,13 @@ func (a *App) checkDeployed(ctx context.Context, r *deployRun, sudoRefusal error
 		return a.showDeployed(ctx, r)
 	}
 	if sudoRefusal != nil && recordUsesSudo(r.target.DeployedSHA, r.env) {
-		r.noteNotChecked("the deployed commit and the checks that need it (the hold, approved_release, the version checks)", "of sudo")
+		r.noteNotChecked("the deployed commit and the checks that need it (approved_release, the version checks)", "of sudo")
 		return nil
 	}
 	prev, err := r.readSHA(ctx, r.env, r.target.DeployedSHA)
 	if err != nil {
 		refuse(err)
-		r.noteNotChecked("the checks that need the deployed commit (the hold, approved_release, the version checks)", "reading "+r.target.DeployedSHA.Path)
+		r.noteNotChecked("the checks that need the deployed commit (approved_release, the version checks)", "reading "+r.target.DeployedSHA.Path)
 		return nil
 	}
 	r.prev = prev
@@ -302,7 +295,7 @@ func (a *App) previewNotes(ctx context.Context, r *deployRun) {
 func (a *App) previewNoteKey(ctx context.Context, r *deployRun, m *noteMover, key string) {
 	inspection := a.inspectNote(ctx, r, m.client, m.me, key, nil)
 	switch inspection.stop {
-	case noteSkipped, noteReverted:
+	case noteSkipped:
 		a.printf("- %s: left alone", key)
 		return
 	case noteProject:

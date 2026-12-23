@@ -420,7 +420,8 @@ func TestDeployPriorityWaitsInQueue(t *testing.T) {
 // task in the directory it was started in, after the machine admits it,
 // with {threads} and GRAFT_THREADS; its exit status is graft's, and the
 // stats record it as the task exec of the work tree. Without --heavy it
-// does not wait.
+// does not wait. A key that a newer graft puts in the user config meanwhile
+// does not stop the command that waited.
 func TestExecHeavyWaitsForLoad(t *testing.T) {
 	f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\n", "sub/keep": ""})
 	proc := t.TempDir()
@@ -438,6 +439,7 @@ func TestExecHeavyWaitsForLoad(t *testing.T) {
 	if strings.Contains(log.String(), "threads=") {
 		t.Fatalf("ran at runnable 30:\n%s", log.String())
 	}
+	writeFile(t, filepath.Join(cfgDir, "graft", "config.yaml"), testLoadConfigSixThreads+"key_of_a_newer_graft: 1\n")
 	setRunnable(t, proc, 17)
 	err := cmd.Wait()
 	if code := cmd.ProcessState.ExitCode(); err == nil || code != 3 {
@@ -446,6 +448,7 @@ func TestExecHeavyWaitsForLoad(t *testing.T) {
 	if !strings.Contains(log.String(), "threads=6 env=6 in sub\n") {
 		t.Errorf("no thread count, or not in sub:\n%s", log.String())
 	}
+	writeFile(t, filepath.Join(cfgDir, "graft", "config.yaml"), testLoadConfigSixThreads)
 	var tasks []string
 	for _, l := range readStats(t, filepath.Join(cache, "graft", "stats.jsonl")) {
 		if l.Kind == "task" {

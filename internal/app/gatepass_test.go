@@ -954,24 +954,57 @@ func mustPassDir(t *testing.T) string {
 	return dir
 }
 
-// An install at a release's tag that raises a module runs one gate: the
-// update's, whose base is that tag, as the checkout's is after the update.
-func TestInstallRaiseAtAVersionTagRunsOneGate(t *testing.T) {
+// An install at a release's tag installs the released code: the modules stay
+// although a newer one is out, and the gate that passed there is not repeated.
+// The next commit raises as before.
+func TestInstallAtAVersionTagKeepsTheReleasedModules(t *testing.T) {
 	counter := filepath.Join(t.TempDir(), "runs")
-	root, _, _ := installRaiseProject(t, "git-tag", fmt.Sprintf("[{sh: %q}]", `echo "$GRAFT_GATE_BASE" >> '`+counter+`'`))
+	root, _, _ := installRaiseProject(t, "git-tag", fmt.Sprintf("[{sh: %q}]", `echo x >> '`+counter+`'`))
 	gittest.Run(t, root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-	gittest.Run(t, root, "tag", "v0.1.0", "HEAD~1")
+	// The build at the tag needs the sums of the version it keeps.
+	tidy := exec.Command("go", "mod", "tidy")
+	tidy.Dir = root
+	if out, err := tidy.CombinedOutput(); err != nil {
+		t.Fatalf("go mod tidy: %v\n%s", err, out)
+	}
+	gittest.Run(t, root, "add", "go.sum")
+	gittest.Run(t, root, "commit", "-q", "-m", "sums")
+	gittest.Run(t, root, "push", "-q", "origin", "main")
 	gittest.Run(t, root, "tag", "v0.2.0")
 	tagged := gittest.Run(t, root, "rev-parse", "HEAD")
+	gates := func() int {
+		data, err := os.ReadFile(counter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(data), "x")
+	}
 	a := newGatePassAppForRoot(root)
+	if err := a.Gate(t.Context()); err != nil {
+		t.Fatalf("gate: %v\n%s", err, a.stderr.String())
+	}
+	a = newGatePassAppForRoot(root)
 	if err := a.Run(t.Context(), nil, "install", nil); err != nil {
 		t.Fatalf("install: %v\n%s", err, a.stderr.String())
 	}
-	bases, err := os.ReadFile(counter)
-	if err != nil {
-		t.Fatal(err)
+	if head := gittest.Run(t, root, "rev-parse", "HEAD"); head != tagged {
+		t.Errorf("install at the tag moved HEAD: %s -> %s", tagged, head)
 	}
-	if string(bases) != strings.TrimSpace(tagged)+"\n" {
-		t.Errorf("gate bases %q, want the release's tag %s once\n%s", bases, tagged, a.stderr.String())
+	if got := gates(); got != 1 {
+		t.Errorf("gate ran %d times, want 1\n%s", got, a.stderr.String())
+	}
+	if !strings.Contains(a.stderr.String(), "graft: modules not raised: HEAD is released as v0.2.0\n") {
+		t.Errorf("install does not say why the modules stay:\n%s", a.stderr.String())
+	}
+
+	gittest.Run(t, root, "commit", "-q", "--allow-empty", "-m", "after the release")
+	gittest.Run(t, root, "push", "-q", "origin", "main")
+	next := gittest.Run(t, root, "rev-parse", "HEAD")
+	a = newGatePassAppForRoot(root)
+	if err := a.Run(t.Context(), nil, "install", nil); err != nil {
+		t.Fatalf("install: %v\n%s", err, a.stderr.String())
+	}
+	if parent := gittest.Run(t, root, "rev-parse", "HEAD^"); parent != next {
+		t.Errorf("install past the tag made no raise over %s\n%s", next, a.stderr.String())
 	}
 }

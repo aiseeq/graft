@@ -159,7 +159,7 @@ func (r *Runner) hostReportStep(ctx context.Context, cmd *exec.Cmd, source strin
 	if cmd.ProcessState == nil {
 		return err // it did not start
 	}
-	r.noteBrokenRemote(cmd, err, remoteStderr.String())
+	r.noteBrokenRemote(ctx, cmd, err, remoteStderr.String())
 	if rerr == nil {
 		r.recordTests(runs, runs, tree, config.TestsJest, use)
 		return err

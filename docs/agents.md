@@ -13,6 +13,8 @@ Run `graft <task> -- args` to pass arguments to a task.
 Use `graft -C <directory> <task>` to select a directory before the command.
 If the project lacks a repeatable task, add one to `.graft.yaml` with a desc.
 For a one-off command use `graft exec --heavy -- <cmd>` when it is heavy.
+`graft cancel` lists what your session has waiting and running; `graft cancel
+<pid>` stops one of them, also when the process that started it is gone.
 
 ## Approved release
 
@@ -63,8 +65,8 @@ Run `graft merge <branch>` on the trunk to build a checked candidate in a
 temporary worktree, push it to the primary remote and mirrors, then install
 it with a fast-forward. Rebase is the default; `--mode merge` preserves the
 source commits. Conflicts outside the configured version file stop the
-operation. `merge.deps` runs after the gate and content checks; skipping it
-requires `--no-deps --reason <text>`. The repository lock stays held through
+operation. `merge.deps` runs after the gate and content checks; `--no-deps`
+skips it and prints that, with the `--reason <text>` when given. The repository lock stays held through
 the checks, so `graft commit` waits. The source branch is not changed.
 
 ## Heavy
@@ -90,14 +92,6 @@ Tasks marked `tests: jest` or `tests: playwright` read the JSON report at
 A task with `cache: tree` can reuse a pass on the same inputs. Use
 `graft test --no-cache` to run it again when test is the task name.
 
-## Go module cache
-
-`graft gomodcache trim --root DIR... [--older 14d] [--apply]` reports old
-Go module versions unused by modules and workspaces under the supplied roots.
-Pass each project root with `--root`; without roots the command refuses to run.
-Review the report before using `--apply` to remove entries from the shared
-module cache. A scheduled run should list the project roots explicitly.
-
 ## Stats and limits
 
 `graft stats` shows recorded task resource use and timings.
@@ -113,12 +107,12 @@ Read the target's configuration and `graft deploy -h` before deploying.
 Run `graft deploy <target>` once in the foreground, without an external
 `timeout` wrapper: the deploy script can invoke sudo and need someone available
 to answer. For `confirm: sudo` without a terminal, graft retries fingerprint
-confirmation until it succeeds, is canceled or PAM refuses for a reason that
-cannot be retried. A reader held by another sudo, or an `fprintd-list` that does
+confirmation until it succeeds, is canceled, the reader refuses 10 requests or
+PAM refuses for a reason that cannot be retried. A reader held by another sudo, or an `fprintd-list` that does
 not answer, is asked again and never ends the deploy; a wait that says `looks
 busy` again and again may be a host whose sudo does not use the reader, so
 check what holds it. It reports the elapsed wait every 10 minutes. On success it
-runs the script; confirmation has no time limit.
+runs the script; the wait itself has no time limit.
 Use `graft deploy versions` to inspect each configured target's version and
 commit when available. Create an environment-fix branch from its reported commit
 only if that commit is known and available locally; otherwise determine its SHA
@@ -131,13 +125,13 @@ versions, deployed state and configured release, window and integration rules.
 It then runs dependencies, obtains configured confirmation, runs the script,
 checks the tree and HEAD again, and records the deploy and release notes.
 `graft deploy freeze <target>` shows an active freeze; supplying a version
-can create one. `graft deploy thaw <target> --reason reason` ends it.
+can create one. `graft deploy thaw <target> [--reason <text>]` ends it.
 `--redeploy`, `--unapproved` and `--past-freeze` change safeguards or allow
 exceptions: use them only on the user's word.
 
 ## Worktrees
 
-`graft worktree archive [--trunk <ref>] --reason <text> <branch>` tags a rejected branch before removing its local worktree; `--list [<RE>]` shows archived reasons and a repeated command resumes a partial push.
+`graft worktree archive [--trunk <ref>] [--reason <text>] <branch>` tags a rejected branch before removing its local worktree; `--list [<RE>]` shows archived reasons and a repeated command resumes a partial push.
 `graft worktree add <branch>` creates a worktree with configured setup.
 `graft worktree sync` rebases its work onto the fresh trunk and preserves
 uncommitted changes; conflicts can require manual resolution.

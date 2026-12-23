@@ -21,6 +21,9 @@ const (
 	// continuesEnv names the last step this process finished on the host, so
 	// that the host can admit the step without the queue (load.continue).
 	continuesEnv = "GRAFT_CONTINUES"
+	// costEnv names the step's command for its cost, which the host keeps by
+	// it: there every step sent is one and the same wrapper.
+	costEnv = "GRAFT_COST_KEY"
 )
 
 const hostEnvScript = `host_tmpdir=${TMPDIR:-}; export GRAFT_HOST_TMPDIR="$host_tmpdir"; exec "$@"`
@@ -83,6 +86,8 @@ type workerStep struct {
 	key stats.Placement
 	// continues is the step before it, "" for none.
 	continues string
+	// cost names the command, "" from a graft that does not send it.
+	cost string
 	// started is the file the wrapper of a staged step makes as it runs the
 	// command: a step cancelled before that has run nothing.
 	started string
@@ -113,30 +118,30 @@ func stagedJob(argv []string) string {
 // The PC wrapper queues before the payload's env runs. Current workers
 // stage the NUL-delimited argv in $J/cmd before starting that wrapper.
 // Only accept graft's leading assignments, never search the user's command.
-func stagedWorkerValues(argv []string) (placement, job, continues string, err error) {
+func stagedWorkerValues(argv []string) (placement, job, continues, cost string, err error) {
 	dir := stagedJob(argv)
 	if dir == "" {
-		return "", "", "", nil
+		return "", "", "", "", nil
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "cmd"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", "", "", nil
+		return "", "", "", "", nil
 	}
 	if err != nil {
-		return "", "", "", fmt.Errorf("opening worker arguments: %w", err)
+		return "", "", "", "", fmt.Errorf("opening worker arguments: %w", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", "", "", fmt.Errorf("checking worker arguments: %w", err)
+		return "", "", "", "", fmt.Errorf("checking worker arguments: %w", err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", "", "", nil
+		return "", "", "", "", nil
 	}
-	// Room for hostEnvScript and all three values.
+	// Room for hostEnvScript and all four values.
 	data, err := io.ReadAll(io.LimitReader(f, 1024))
 	if err != nil {
-		return "", "", "", fmt.Errorf("reading worker arguments: %w", err)
+		return "", "", "", "", fmt.Errorf("reading worker arguments: %w", err)
 	}
 	args := strings.TrimPrefix(string(data), "sh\x00-c\x00"+hostEnvScript+"\x00graft-host-env\x00")
 	// A sender leaves out the values it has none for. One without its end
@@ -151,9 +156,9 @@ func stagedWorkerValues(argv []string) (placement, job, continues string, err er
 		return value
 	}
 	if placement = next(placementEnv); placement == "" {
-		return "", "", "", nil
+		return "", "", "", "", nil
 	}
-	return placement, next(stats.EnvWorkerJob), next(continuesEnv), nil
+	return placement, next(stats.EnvWorkerJob), next(continuesEnv), next(costEnv), nil
 }
 
 // workerTicket is the step another graft sent here to run argv, nil for a
@@ -162,10 +167,10 @@ func workerTicket(argv []string) (*workerStep, error) {
 	if os.Getenv(HeavyOriginEnv) == "host" {
 		return nil, nil
 	}
-	stagedPlacement, job, continues := "", "", ""
+	stagedPlacement, job, continues, cost := "", "", "", ""
 	if os.Getenv(stats.EnvWorkerJob) == "" || os.Getenv(placementEnv) == "" {
 		var err error
-		stagedPlacement, job, continues, err = stagedWorkerValues(argv)
+		stagedPlacement, job, continues, cost, err = stagedWorkerValues(argv)
 		if err != nil {
 			return nil, err
 		}
@@ -191,7 +196,7 @@ func workerTicket(argv []string) (*workerStep, error) {
 	if n < 1 || !stats.ValidStepID(id) {
 		return nil, errors.New("invalid worker placement key")
 	}
-	step := &workerStep{key: stats.Placement{StepID: id, Attempt: n}, continues: cmp.Or(os.Getenv(continuesEnv), continues)}
+	step := &workerStep{key: stats.Placement{StepID: id, Attempt: n}, continues: cmp.Or(os.Getenv(continuesEnv), continues), cost: cmp.Or(os.Getenv(costEnv), cost)}
 	if !stats.ValidStepID(step.continues) {
 		step.continues = ""
 	}

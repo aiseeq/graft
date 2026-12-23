@@ -1164,7 +1164,7 @@ func TestPriorityTicketsSortBeforeOrdinaryTickets(t *testing.T) {
 		t.Fatalf("queue order = %v, want %v", got, want)
 	}
 
-	legacyOwner, legacyPath, err := createLive(filepath.Dir(path), filepath.Base(path)+".queue.00000000000000000099.legacy.*.lticket", []byte("legacy"))
+	legacyOwner, legacyPath, err := createLive(filepath.Dir(path), filepath.Base(path)+".queue.09999999999999999999.legacy.*.lticket", []byte("legacy"))
 	if err != nil {
 		t.Fatal(err)
 	}

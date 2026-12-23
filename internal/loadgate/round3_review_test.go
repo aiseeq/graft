@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -285,15 +286,28 @@ func TestRound3LateGuard(t *testing.T) {
 	oldInterval := queueMessageInterval
 	queueMessageInterval = 20 * time.Millisecond
 	t.Cleanup(func() { queueMessageInterval = oldInterval })
+	// The messages are written apart from the task: the hook only tells the
+	// clock, which the task reads, to advance.
+	var late atomic.Bool
 	log := guardWaitHook(func() {
-		now = now.Add(10100 * time.Millisecond)
+		if !late.CompareAndSwap(false, true) {
+			return
+		}
 		if err := guard.Unlock(); err != nil {
-			t.Fatal(err)
+			t.Error(err)
 		}
 	})
+	advance := sync.OnceFunc(func() { now = now.Add(10100 * time.Millisecond) })
+	m.now = func() time.Time {
+		if late.Load() {
+			advance()
+		}
+		return now
+	}
 	var once sync.Once
 	clock := m.bootNow
 	m.bootNow = func() (bootStamp, error) {
+		m.now()
 		at, err := clock()
 		once.Do(func() {
 			if e := guard.Lock(); e != nil {

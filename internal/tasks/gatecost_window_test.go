@@ -18,7 +18,7 @@ import (
 
 func TestBusyGateNestedRemoteTaskWritesCheaperHereToStats(t *testing.T) {
 	t.Setenv(HeavyEnv, "")
-	r := preQueueRunner(t)
+	r := busyGateRunner(t)
 	remote := true
 	r.repoName = "repo"
 	r.remoteHeavy = &config.RemoteHeavy{Host: "pc"}
@@ -109,7 +109,7 @@ func TestBusyGateNestedRemoteTaskWritesCheaperHereToStats(t *testing.T) {
 func TestBusyGateNestedRemoteStepsRecordHostPlacement(t *testing.T) {
 	t.Setenv(HeavyEnv, "")
 	remote := true
-	r := preQueueRunner(t)
+	r := busyGateRunner(t)
 	r.repoName = "repo"
 	r.remoteHeavy = &config.RemoteHeavy{Host: "pc"}
 	const one = "go test -json -p {threads} ./one"
@@ -159,7 +159,7 @@ func TestBusyGateNestedRemoteStepUsesThreadsAtItsPlacement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(HeavyEnv, "")
-			r := preQueueRunner(t)
+			r := busyGateRunner(t)
 			stderr := &bytes.Buffer{}
 			r.Stderr = stderr
 			r.repoName = "repo"
@@ -230,7 +230,7 @@ func TestBusyGateNestedRemoteStepUsesThreadsAtItsPlacement(t *testing.T) {
 // naming the same command is noise.
 func TestBusyGateOwnStepsAreNamedOnce(t *testing.T) {
 	t.Setenv(HeavyEnv, "")
-	r := preQueueRunner(t)
+	r := busyGateRunner(t)
 	stderr := &bytes.Buffer{}
 	r.Stderr = stderr
 	r.repoName = "repo"

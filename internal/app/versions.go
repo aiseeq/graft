@@ -15,44 +15,6 @@ import (
 	"github.com/aiseeq/graft/v2/internal/jira"
 )
 
-// versionMove is what a deploy to a held target takes out of the window's
-// version: the items whose commits it reverts wait for the next window.
-type versionMove struct {
-	window string
-	occ    deploy.Occurrence
-	keys   []string
-}
-
-// planVersionMove notes the items whose commits the deploy to a held target
-// reverts, for the windowed target's versions.
-func planVersionMove(r *deployRun, window string, occ deploy.Occurrence, candidate string) error {
-	if !r.cfg.Deploy.Targets[window].ReleaseVersion.On() {
-		return nil
-	}
-	commits, err := deliveredCommits(r.repo, candidate, r.head)
-	if err != nil {
-		return err
-	}
-	keyRe := projectKeyRe(r.cfg)
-	var keys []string
-	for _, c := range commits {
-		if !isRevert(c.subject) {
-			continue
-		}
-		for _, m := range revertsRe.FindAllStringSubmatch(c.body, -1) {
-			reverted, err := oneCommit(r.repo, m[1])
-			if err != nil {
-				return fmt.Errorf("%s reverts %s: %w", gitx.Short(c.sha), m[1], err)
-			}
-			keys = append(keys, itemKeys(keyRe, r.cfg.Deploy.Targets[window].ApprovedRelease, reverted)...)
-		}
-	}
-	if len(keys) > 0 {
-		r.moveOut = &versionMove{window: window, occ: occ, keys: uniqueSorted(keys)}
-	}
-	return nil
-}
-
 // windowVersions works on the window versions of one deploy, reading each
 // project's versions once.
 type windowVersions struct {
@@ -146,59 +108,6 @@ func projectsOf(keys []string) map[string][]string {
 		out[project] = append(out[project], k)
 	}
 	return out
-}
-
-// moveToNextWindow takes the reverted items out of the window's version and
-// into the next window's.
-func (a *App) moveToNextWindow(ctx context.Context, r *deployRun) error {
-	m := r.moveOut
-	wt := r.cfg.Deploy.Targets[m.window]
-	conf := wt.ReleaseVersion
-	w, err := newWindowVersions(a, conf)
-	if err != nil {
-		return err
-	}
-	next := deploy.Next(wt.Window, m.occ.End)
-	from, to := conf.Template.Format(m.occ.Start), conf.Template.Format(next.Start)
-	var errs []error
-	groups := projectsOf(m.keys)
-	for _, project := range slices.Sorted(maps.Keys(groups)) {
-		keys := groups[project]
-		target, err := w.ensure(ctx, project, to, next.Date)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		cur, hasCur := jira.Unreleased(w.read[project], from)
-		for _, key := range keys {
-			if err := a.moveItem(ctx, w.client, key, cur, hasCur, target); err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", key, err))
-			}
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func (a *App) moveItem(ctx context.Context, client *jira.Client, key string, cur jira.Version, hasCur bool, target jira.Version) error {
-	issue, err := client.Issue(ctx, key)
-	if err != nil {
-		return err
-	}
-	has := func(v jira.Version) bool {
-		return slices.ContainsFunc(issue.FixVersions, func(f jira.Version) bool { return f.ID == v.ID })
-	}
-	if hasCur && has(cur) {
-		if err := client.RemoveFixVersion(ctx, key, cur.ID); err != nil {
-			return err
-		}
-	}
-	if !has(target) {
-		if err := client.AddFixVersion(ctx, key, target.ID); err != nil {
-			return err
-		}
-	}
-	a.printf("%s moved to version %s: its work is reverted from the candidate", key, target.Name)
-	return nil
 }
 
 // checkVersionContents refuses a release whose window version holds items
@@ -339,11 +248,6 @@ func hotfixDay(r *deployRun) time.Time {
 // so a failure is returned for the exit status and the rest goes on.
 func (a *App) recordVersions(ctx context.Context, r *deployRun) error {
 	var errs []error
-	if r.moveOut != nil {
-		if err := a.moveToNextWindow(ctx, r); err != nil {
-			errs = append(errs, fmt.Errorf("the reverted items are not moved to the next window's version: %w", err))
-		}
-	}
 	if r.target.Window != nil {
 		if err := a.releaseVersions(ctx, r); err != nil {
 			errs = append(errs, fmt.Errorf("the release version is not kept: %w", err))

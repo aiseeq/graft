@@ -186,19 +186,17 @@ func TestQuietSubtaskParentCommentFailureIsWarnedAndUnsure(t *testing.T) {
 	}
 }
 
-func TestQuietSubtaskParentHonorsProjectSkipQuietAndMoveOut(t *testing.T) {
+func TestQuietSubtaskParentHonorsProjectSkipAndQuiet(t *testing.T) {
 	tests := []struct {
 		name     string
 		projects []string
 		skip     []string
 		labels   []string
-		moveOut  bool
 		wantLog  string
 	}{
 		{name: "outside project keys", projects: []string{"PROJ"}},
 		{name: "skip key", projects: []string{"PROJ"}, skip: []string{"PROJ-200"}, wantLog: "release_notes.jira.skip_keys"},
 		{name: "quiet label", projects: []string{"PROJ"}, labels: []string{"internal"}, wantLog: "release_notes.jira.quiet (label internal)"},
-		{name: "move out", projects: []string{"PROJ"}, moveOut: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -208,9 +206,6 @@ func TestQuietSubtaskParentHonorsProjectSkipQuietAndMoveOut(t *testing.T) {
 			childKey, parentKey := "PROJ-123", "PROJ-200"
 			if tc.name == "outside project keys" {
 				childKey, parentKey = "PROJ-125", "projectA-300"
-			}
-			if tc.moveOut {
-				items.run.moveOut = &versionMove{keys: []string{parentKey}}
 			}
 			if tc.name == "quiet label" {
 				items.post(t.Context(), parentKey)

@@ -36,7 +36,7 @@ const (
 // goFmtLight is why the gofmt of modules is light, "" over lightGoFmtBytes
 // or with a file over lightGoFmtFileBytes.
 func (r *Runner) goFmtLight(ctx context.Context, modules []string) (string, error) {
-	files, err := r.goFmtSources(ctx, modules, nil)
+	files, err := r.goFmtSources(ctx, modules)
 	if err != nil {
 		return "", err
 	}

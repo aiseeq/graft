@@ -70,6 +70,7 @@ type App struct {
 	// on a work tree file graft is about to compare and replace.
 	beforeWorkTreeSwap func(path string)
 	beforeOpen         func()
+	reasonsNoted       bool
 	beforeLockRelease  func() error
 }
 
@@ -92,7 +93,19 @@ func (a *App) open() (*gitx.Repo, *config.Config, error) {
 	if err := a.requireGraft(cfg); err != nil {
 		return nil, nil, err
 	}
+	a.noteReasons(cfg)
 	return repo, cfg, nil
+}
+
+// noteReasons prints, once a command, the reasons the project's config lacks.
+func (a *App) noteReasons(cfg *config.Config) {
+	if cfg == nil || a.reasonsNoted {
+		return
+	}
+	a.reasonsNoted = true
+	for _, note := range cfg.ReasonNotes() {
+		fmt.Fprintln(a.Stderr, "graft: "+note)
+	}
 }
 
 // requireGraft refuses to work on a project that needs a newer graft: an
@@ -214,6 +227,18 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 	var raised installRaiseGate
 	r.InstallPrepare = func(ctx context.Context) (string, error) {
 		raised = installRaiseGate{}
+		// The code of a release is installed as it was tagged and gated; the
+		// next release, or an install past the tag, takes the newer modules.
+		if cfg.Version.Mode != config.ModeNone {
+			tag, err := releasedAs(repo, cfg.Version.TagPrefix)
+			if err != nil {
+				return "", fmt.Errorf("install: reading the version tags of HEAD: %w", err)
+			}
+			if tag != "" {
+				fmt.Fprintf(a.Stderr, "graft: modules not raised: HEAD is released as %s\n", tag)
+				return "", nil
+			}
+		}
 		revision, branch, err := a.raiseModulesBeforeGate(ctx, repo, cfg, raiseOptions{installGate: &raised})
 		if errors.Is(err, errModulesNotRaised) {
 			return "", nil
@@ -382,7 +407,8 @@ func (a *App) gate(ctx context.Context, repo *gitx.Repo, cfg *config.Config) err
 
 // gateForMessage runs the gate of a commit whose message is known: steps find
 // it in the file named by GRAFT_COMMIT_MESSAGE_FILE, removed afterwards.
-func (a *App) gateForMessage(ctx context.Context, repo *gitx.Repo, cfg *config.Config, branch, message, base string) (frozen *activeFreeze, failed []string, retErr error) {
+// newTree says that repo is a work tree made for this gate.
+func (a *App) gateForMessage(ctx context.Context, repo *gitx.Repo, cfg *config.Config, branch, message, base string, newTree bool) (frozen *activeFreeze, failed []string, retErr error) {
 	f, err := os.CreateTemp(repo.GitDir, "GRAFT_COMMIT_MESSAGE.*")
 	if err != nil {
 		return nil, nil, fmt.Errorf("writing the commit message for the gate: %w", err)
@@ -406,6 +432,7 @@ func (a *App) gateForMessage(ctx context.Context, repo *gitx.Repo, cfg *config.C
 		}
 	}
 	r := a.runner(repo, cfg)
+	r.NewTree = newTree
 	var baseNote string
 	r.GateBase, baseNote = gateBase(repo, cfg, base)
 	if baseNote != "" {
@@ -489,10 +516,23 @@ func checksBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, 
 	if err != nil {
 		return err
 	}
-	if len(findings) > 0 {
+	if findings, _ = splitSizes(findings); len(findings) > 0 {
 		return &ChecksError{Findings: findings}
 	}
 	return nil
+}
+
+// splitSizes parts the findings that refuse from the files over a size limit,
+// which runChecks prints.
+func splitSizes(findings []checks.Finding) (refused, sizes []checks.Finding) {
+	for _, f := range findings {
+		if f.Size {
+			sizes = append(sizes, f)
+		} else {
+			refused = append(refused, f)
+		}
+	}
+	return refused, sizes
 }
 
 // runChecks inspects the index: the content checks and the version files
@@ -505,6 +545,10 @@ func runChecksTimed(ctx context.Context, repo *gitx.Repo, cfg *config.Config, me
 	findings, err := contentFindingsTimed(ctx, repo, cfg, message, revertBase, log, leaksTime)
 	if err != nil {
 		return err
+	}
+	findings, sizes := splitSizes(findings)
+	for _, f := range sizes {
+		fmt.Fprintf(log, "graft: large file: %s\n", f)
 	}
 	drift, err := checks.VersionSync(repo, cfg.Version)
 	if err != nil {

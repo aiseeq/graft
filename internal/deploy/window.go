@@ -11,13 +11,8 @@ import (
 // Occurrence is one release window: its day and moments.
 type Occurrence struct {
 	// Date is the window's day, YYYY-MM-DD in the window's zone.
-	Date               string
-	Cutoff, Start, End time.Time
-}
-
-// Name is the window's day as DD.MM.YY, the way release names carry it.
-func (o Occurrence) Name() string {
-	return o.Start.Format("02.01.06")
+	Date       string
+	Start, End time.Time
 }
 
 // occurrence is the window on the day of t in the window's zone, if that day
@@ -29,9 +24,6 @@ func occurrence(w *config.Window, t time.Time) (Occurrence, bool) {
 	}
 	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, w.Location)
 	o := Occurrence{Date: day.Format(time.DateOnly), Start: clock(day, w.Start), End: clock(day, w.End)}
-	if w.Cutoff != nil {
-		o.Cutoff = clock(day.AddDate(0, 0, -w.Cutoff.DaysBefore), w.Cutoff.Time)
-	}
 	return o, true
 }
 
@@ -57,22 +49,6 @@ func Next(w *config.Window, now time.Time) Occurrence {
 		day = day.AddDate(0, 0, 1)
 	}
 	panic("a window with days has one within a week")
-}
-
-// Hold returns the window whose candidate is held at now: its cutoff has
-// passed and it has not ended.
-func Hold(w *config.Window, now time.Time) (Occurrence, bool) {
-	if w.Cutoff == nil {
-		return Occurrence{}, false
-	}
-	day := now.In(w.Location)
-	for range 8 + w.Cutoff.DaysBefore {
-		if o, ok := occurrence(w, day); ok && now.Before(o.End) {
-			return o, !now.Before(o.Cutoff)
-		}
-		day = day.AddDate(0, 0, 1)
-	}
-	return Occurrence{}, false
 }
 
 // Describe prints the window as its config says it.
