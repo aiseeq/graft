@@ -973,3 +973,104 @@ func awaitNoHolder(t *testing.T, path string) {
 	}
 	t.Fatalf("%s still held", filepath.Base(path))
 }
+
+// TestExhaustedPriorityWaitsBehindAYieldedPriority: a spent priority task
+// queues behind a priority head that yielded the load lock to wait for the
+// machine, names it, and is admitted after it.
+func TestExhaustedPriorityWaitsBehindAYieldedPriority(t *testing.T) {
+	setRunnable := busyCPU(t)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	first := &Priority{For: "projectA deploy one", Budget: newBudget(t, time.Minute)}
+	waiting := waitLog()
+	one := startWait(t.Context(), "one", first, path, "", waiting)
+	awaitSignal(t, waiting.seen, "the first priority task to wait for the load")
+	awaitFiles(t, path+".queue.-*.lticket", 1)
+
+	spent := &Priority{For: "projectA deploy two", Budget: newBudget(t, 0)}
+	log := newNoteLog()
+	two := startWait(context.Background(), "two", spent, path, "", log)
+	note := log.awaitNote(t)
+	if !strings.Contains(note, "graft one") || !strings.Contains(note, "spent by other tasks of this deploy before this task") {
+		t.Errorf("note of the spent task = %q; want the head named", note)
+	}
+	notAdmitted(t, two, 100*time.Millisecond, "the spent priority task behind a priority head")
+	setRunnable(1)
+	a, b := admissionOrder(t, one, two)
+	defer releaseOutcome(t, a)
+	defer releaseOutcome(t, b)
+	if a.name != "one" {
+		t.Errorf("%s was admitted first; want the head, one", a.name)
+	}
+}
+
+// TestCancelledFirstQueueWaitCounts: a task cancelled while first waiting
+// for a held load lock counts the wait and names the holder.
+func TestCancelledFirstQueueWaitCounts(t *testing.T) {
+	busyCPU(t)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	holder, err := lock.Acquire(context.Background(), path, time.Second, "projectA holder", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Release() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := time.Now()
+	stop := time.AfterFunc(400*time.Millisecond, cancel)
+	defer stop.Stop()
+	out := receiveOutcome(t, startWait(ctx, "ordinary", nil, path, "", io.Discard), 5*time.Second, "the cancelled task")
+	span := time.Since(started)
+	releaseOutcome(t, out)
+	if out.err == nil {
+		t.Fatal("the task was admitted past a held lock")
+	}
+	if got := out.adm.Waits[WhyQueue]; got < span/2 || got > span {
+		t.Errorf("queue wait = %s of a %s wait for the held lock (waits %v)", got, span.Round(time.Millisecond), out.adm.Waits)
+	}
+	if !strings.Contains(out.adm.WaitedBehind, "projectA holder") {
+		t.Errorf("waited behind %q; want the holder", out.adm.WaitedBehind)
+	}
+}
+
+// TestSpentPriorityWaitsForATicketJoiningAsItJoins: a priority ticket that
+// joins just before a spent priority task goes first is named, and the task
+// waits until that ticket leaves.
+func TestSpentPriorityWaitsForATicketJoiningAsItJoins(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	var other *lock.Ticket
+	var joinErr error
+	var once atomic.Bool
+	oldJoining := queueJoining
+	queueJoining = func(at string) {
+		if at == path && once.CompareAndSwap(false, true) {
+			other, joinErr = lock.JoinFIFO(context.Background(), path, "projectA other", true)
+		}
+	}
+	t.Cleanup(func() { queueJoining = oldJoining })
+
+	p := &Priority{For: "projectA deploy", Budget: newBudget(t, 0)}
+	log := newNoteLog()
+	done := startWait(context.Background(), "spent", p, path, "", log)
+	if note := log.awaitNote(t); !strings.Contains(note, "projectA other") {
+		t.Errorf("note = %q; want the ticket ahead named", note)
+	}
+	notAdmitted(t, done, 200*time.Millisecond, "a spent priority task behind a priority ticket that joined ahead of it")
+	if joinErr != nil || other == nil {
+		t.Fatalf("the racing ticket did not join: %v", joinErr)
+	}
+	queued, err := lock.Queue(context.Background(), path)
+	if err != nil || len(queued) != 2 || queued[0] != "projectA other" && !strings.HasPrefix(queued[0], "projectA other,") {
+		t.Errorf("queue while the task waits = %v, %v; want the racing ticket ahead of the task's", queued, err)
+	}
+	if err := other.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	out := receiveOutcome(t, done, 5*time.Second, "the spent priority task after the racing ticket")
+	if out.err != nil {
+		t.Fatalf("a spent priority task after the racing ticket: %v", out.err)
+	}
+	releaseOutcome(t, out)
+}

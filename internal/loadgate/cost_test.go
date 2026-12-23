@@ -56,9 +56,6 @@ func TestByCostLetsTheCheapTaskFirst(t *testing.T) {
 	}
 }
 
-// TestCostDelayIsOfTheLoadQueue: tasks wait in the load queue in order of
-// arrival, and a seat that queues for load again keeps its delay.
-
 func TestPriorityHasNoDelayInTheJournal(t *testing.T) {
 	fakeMachine(t)
 	m := &machine{delay: time.Hour}

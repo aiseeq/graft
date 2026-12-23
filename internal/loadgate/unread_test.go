@@ -17,12 +17,17 @@ import (
 
 // unreadPipe is a full pipe: a write to it returns only once it is read.
 type unreadPipe struct {
-	read chan struct{}
-	mu   sync.Mutex
-	got  strings.Builder
+	read    chan struct{}
+	started chan struct{}
+	once    sync.Once
+	mu      sync.Mutex
+	got     strings.Builder
 }
 
 func (w *unreadPipe) Write(p []byte) (int, error) {
+	if w.started != nil {
+		w.once.Do(func() { close(w.started) })
+	}
 	<-w.read
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -103,10 +108,19 @@ func TestUnreadTaskCanBeStopped(t *testing.T) {
 // TestApartLogKeepsWhatIsRead: messages come in order and whole while
 // somebody reads them; those past the bound are counted, not kept.
 func TestApartLogKeepsWhatIsRead(t *testing.T) {
-	pipe := &unreadPipe{read: make(chan struct{})}
+	pipe := &unreadPipe{read: make(chan struct{}), started: make(chan struct{})}
 	l := &apartLog{dst: pipe}
 	line := strings.Repeat("x", 1023) + "\n"
-	for range 2 * maxUnread / len(line) {
+	count := 2 * maxUnread / len(line)
+	if n, err := l.Write([]byte(line)); n != len(line) || err != nil {
+		t.Fatal(n, err)
+	}
+	select {
+	case <-pipe.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first message was not passed to the unread writer")
+	}
+	for range count - 1 {
 		if n, err := l.Write([]byte(line)); n != len(line) || err != nil {
 			t.Fatal(n, err)
 		}

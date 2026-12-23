@@ -80,20 +80,12 @@ func (s *seat) resume(ctx context.Context) (resumed, error) {
 	return r, err
 }
 
-// rejoinLoad returns the seat's ticket in the load queue, put back first
-// when the seat left the queue: at its place, or as a new ticket when it had
-// none.
+// rejoinLoad returns the seat's ticket to the load queue at the place it kept.
 func (s *seat) rejoinLoad(ctx context.Context) (*lock.Ticket, error) {
 	if s.loadTicket != nil {
 		return s.loadTicket, nil
 	}
-	var t *lock.Ticket
-	var err error
-	if s.loadPlace != nil {
-		t, err = s.loadPlace.RejoinWithGuardWaits(ctx, s.guardWaits)
-	} else {
-		t, err = lock.JoinFIFOLater(ctx, s.loadPath, s.holder, s.first(), s.delay, queueMessageInterval, s.log, nil)
-	}
+	t, err := s.loadPlace.RejoinWithGuardWaits(ctx, s.guardWaits)
 	if err != nil {
 		return nil, err
 	}

@@ -618,9 +618,56 @@ func TestPriorityBudgetOwedPastALockFailure(t *testing.T) {
 	}
 }
 
-// TestPriorityTellsABudgetSpentAsItStarts: a budget other tasks of the
-// deploy spend while a task waits in its queue is told once as the task
-// starts.
+// TestPriorityTellsABudgetSpentAsItStarts: a priority task is told once
+// that other tasks spent its budget while it waited in the load queue.
+func TestPriorityTellsABudgetSpentAsItStarts(t *testing.T) {
+	setRunnable, _, _ := fakeMachine(t)
+	setRunnable(1)
+	loadPath := filepath.Join(t.TempDir(), "load.lock")
+	holder, err := lock.Acquire(context.Background(), loadPath, time.Second, "projectA holder", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Priority{For: "deploy", Budget: newBudget(t, time.Minute)}
+	log := newNoteLog()
+	waiting := &signalWriter{text: "waiting for the write lock load.lock", seen: make(chan struct{})}
+	spent := make(chan error, 1)
+	oldAcquired := loadLockAcquired
+	var once sync.Once
+	loadLockAcquired = func(path string) {
+		if path == loadPath {
+			once.Do(func() {
+				now := time.Now()
+				_, err := p.spend(context.Background(), now.Add(-2*time.Minute), now)
+				spent <- err
+			})
+		}
+	}
+	t.Cleanup(func() { loadLockAcquired = oldAcquired })
+	done := startPriorityWait("late", p, io.MultiWriter(log, waiting), testLoad, loadPath)
+	awaitFiles(t, loadPath+".queue.-*.lticket", 1)
+	awaitSignal(t, waiting.seen, "the task to wait for the held load lock")
+	if err := holder.Release(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-spent:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("task did not acquire the load lock")
+	}
+	out := receiveOutcome(t, done, 5*time.Second, "the task after the load holder")
+	defer releaseOutcome(t, out)
+	if out.err != nil {
+		t.Fatalf("admission: %v", out.err)
+	}
+	if got := log.String(); strings.Count(got, spentNote) != 1 || !strings.Contains(got, "starts now, admitted under the limit past its budget") ||
+		!strings.Contains(got, "spent by other tasks of this deploy while this task waited") {
+		t.Errorf("log = %q; want the budget told spent once as the task starts", got)
+	}
+}
 
 func TestPriorityBudgetSpentAfterEntryWithoutWaitingDoesNotTell(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)

@@ -589,7 +589,7 @@ func (m *machine) waitForSeat(ctx context.Context, p *Priority, lockPath string,
 	}
 	s := &seat{holder: holder, priority: p != nil, rush: m.rush, waitsOn: priority, guardWaits: guardWaits, log: log, loadPath: lockPath, delay: m.delay}
 	m.readEntryBudget(ctx, p)
-	return waitQueued(ctx, m, p, s, time.Now(), "", log)
+	return waitQueued(ctx, m, p, s, time.Now(), log)
 }
 
 // guardWait bounds how long a priority task waits for the guard of a queue
@@ -599,12 +599,12 @@ func (m *machine) waitForSeat(ctx context.Context, p *Priority, lockPath string,
 // up, keeps its tickets and tries again, as when a ticket went ahead of it.
 const guardWait = time.Second
 
-func (m *machine) joinFIFO(ctx context.Context, s *seat, path, holder string, log io.Writer) (*lock.Ticket, error) {
+func (m *machine) joinFIFO(ctx context.Context, s *seat, log io.Writer) (*lock.Ticket, error) {
 	var waits *lock.GuardWaits
 	if s.waitsOn {
 		waits = &m.guardWaits
 	}
-	return m.joinTicket(ctx, path, holder, s.first(), s.delay, log, waits)
+	return m.joinTicket(ctx, s.loadPath, s.holder, s.first(), s.delay, log, waits)
 }
 
 // waitTurn waits until ticket heads the queue of the lock at path and the
@@ -689,8 +689,8 @@ func untilSpent(ctx context.Context, left time.Duration, known bool) (context.Co
 	return context.WithTimeout(ctx, left)
 }
 
-func queuedFailure(ctx context.Context, m *machine, p *Priority, behind string, err error, s *seat) (Admission, func() error, error) {
-	adm := m.behind(behind)
+func queuedFailure(ctx context.Context, m *machine, p *Priority, err error, s *seat) (Admission, func() error, error) {
+	adm := m.admission()
 	adm.QueueAt = s.loadQueueAt
 	closeErr := s.close()
 	_, _, payErr := m.payOwed(context.WithoutCancel(ctx), p, false)
@@ -700,7 +700,7 @@ func queuedFailure(ctx context.Context, m *machine, p *Priority, behind string, 
 	return adm, released, errors.Join(err, closeErr)
 }
 
-func admitQueued(ctx context.Context, m *machine, p *Priority, s *seat, behind string) (Admission, func() error, error) {
+func admitQueued(ctx context.Context, m *machine, p *Priority, s *seat) (Admission, func() error, error) {
 	m.seat = s
 	if s.loadTicket != nil {
 		if err := s.loadTicket.SetQueueState(ctx, m.queueState("")); err != nil && queueStateWriteWarning.CompareAndSwap(false, true) {
@@ -712,7 +712,7 @@ func admitQueued(ctx context.Context, m *machine, p *Priority, s *seat, behind s
 	if err != nil {
 		return Admission{}, nil, err
 	}
-	adm := m.behind(behind)
+	adm := m.admission()
 	adm.AdmittedAt = m.now()
 	m.admissionPriority = m.inPriority(p)
 	release, err := m.publishAdmission(s.loadPath, adm.AdmittedAt)
@@ -726,16 +726,16 @@ func admitQueued(ctx context.Context, m *machine, p *Priority, s *seat, behind s
 
 // acquireLoadQueue queues for the load lock and takes it; the seat keeps the
 // ticket until the admission, and the lock once it is taken.
-func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, start time.Time, behind string, log io.Writer) (string, bool, error) {
+func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, start time.Time, log io.Writer) (bool, error) {
 	lockPath := s.loadPath
 	quiet, err := quietMode()
 	if err != nil {
-		return behind, false, err
+		return false, err
 	}
 	s.quiet = quiet
 	queueJoining(lockPath)
 	queueAt := time.Now()
-	ticket, err := m.joinFIFO(ctx, s, lockPath, s.holder, log)
+	ticket, err := m.joinFIFO(ctx, s, log)
 	if err == nil && s.loadQueueAt.IsZero() {
 		s.loadQueueAt = queueAt
 	}
@@ -745,7 +745,7 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 		s.loadTicket = ticket
 		lk, w, err = m.waitTurn(ctx, p, s, ticket, lockPath, start, quiet)
 	}
-	behind, queueWaited := m.loadQueueResult(start, behind, w)
+	queueWaited := m.loadQueueResult(start, w)
 	if lk != nil {
 		s.loadLock = lk
 		loadLockAcquired(lockPath)
@@ -753,12 +753,12 @@ func acquireLoadQueue(ctx context.Context, m *machine, p *Priority, s *seat, sta
 	if lk == nil {
 		queueWaited = false
 	}
-	return behind, queueWaited, err
+	return queueWaited, err
 }
 
 // loadQueueResult counts the wait in the load queue, w, as the queue or quiet
 // mode: when the lock came, and when the wait ended without it too.
-func (m *machine) loadQueueResult(start time.Time, behind string, w lock.FIFOWait) (string, bool) {
+func (m *machine) loadQueueResult(start time.Time, w lock.FIFOWait) bool {
 	queueWaited := w.Behind != "" || w.Quiet > 0
 	if queueWaited {
 		now := time.Now()
@@ -770,30 +770,29 @@ func (m *machine) loadQueueResult(start time.Time, behind string, w lock.FIFOWai
 		m.addWait(WhyQuiet, from.Add(queueWait), now)
 	}
 	if w.Behind != "" {
-		behind = w.Behind
+		m.waitedBehind = w.Behind
 	}
 	if w.Quiet > 0 {
 		m.lastWaitText = "quiet mode kept this task waiting"
 	} else if w.Behind != "" {
-		m.waitedBehind = w.Behind
 		m.lastWaitText = "queued behind " + w.Behind
 	}
-	return behind, queueWaited
+	return queueWaited
 }
 
-func waitQueued(ctx context.Context, m *machine, p *Priority, s *seat, start time.Time, behind string, log io.Writer) (Admission, func() error, error) {
-	behind, queueWaited, err := acquireLoadQueue(ctx, m, p, s, start, behind, log)
+func waitQueued(ctx context.Context, m *machine, p *Priority, s *seat, start time.Time, log io.Writer) (Admission, func() error, error) {
+	queueWaited, err := acquireLoadQueue(ctx, m, p, s, start, log)
 	if err != nil {
-		return queuedFailure(ctx, m, p, behind, err, s)
+		return queuedFailure(ctx, m, p, err, s)
 	}
 	if p != nil && queueWaited {
 		// Counted once the load lock is given up: the budget's own lock is
 		// never waited for with the load lock held.
 		m.owe(start, time.Now())
 	}
-	adm, releaseFn, err := admitQueued(ctx, m, p, s, behind)
+	adm, releaseFn, err := admitQueued(ctx, m, p, s)
 	if err != nil {
-		return queuedFailure(ctx, m, p, behind, err, s)
+		return queuedFailure(ctx, m, p, err, s)
 	}
 	switch {
 	case m.rushPass:
@@ -807,7 +806,7 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, s *seat, start tim
 	lk := s.loadLock
 	s.loadLock = nil
 	if err := loadLockRelease(lk); err != nil {
-		return queuedFailure(ctx, m, p, behind, errors.Join(err, releaseFn()), s)
+		return queuedFailure(ctx, m, p, errors.Join(err, releaseFn()), s)
 	}
 	// The wait the admission ended goes to the budget, now the load lock is
 	// given up; a budget that ran out in it is told as the task starts. A
@@ -1542,15 +1541,6 @@ func later(a, b time.Time) time.Time {
 		return b
 	}
 	return a
-}
-
-// behind is the admission of a task that waited in a queue behind holder.
-func (m *machine) behind(holder string) Admission {
-	adm := m.admission()
-	if holder != "" {
-		adm.WaitedBehind = holder
-	}
-	return adm
 }
 
 // BusyNow checks the machine and, with a lock path, the queue and interval.
