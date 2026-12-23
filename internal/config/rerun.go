@@ -40,10 +40,9 @@ func (c *Config) validateRerun(name string, spec *Rerun) error {
 }
 
 // RerunTemplate is shared by validation, verify and execution. Only a
-// direct Go test command has an implicit selector. An alias has the one its
-// task without arguments declares.
+// direct Go test command has an implicit selector.
 func (t *Task) RerunTemplate(name string) *Rerun {
-	if t.Rerun != nil || t.Tests != TestsGo || t.WithArgs != "" {
+	if t.Rerun != nil || t.Tests != TestsGo {
 		return t.Rerun
 	}
 	for _, step := range t.Run {
