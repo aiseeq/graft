@@ -55,6 +55,8 @@ type mergeState struct {
 	frozen              *activeFreeze
 	advisoryFailed      []string
 	moved               *string
+	// fixed is set when the merge tree is in the repository's fixed directory.
+	fixed bool
 }
 
 const mergeOwnerFile = ".graft-merge-owner"
@@ -434,7 +436,7 @@ func (s *mergeState) validateRequest() error {
 }
 
 func (s *mergeState) checkBeforeStart() error {
-	if err := warnOrphanedMergeTrees(s.repo, s.a); err != nil {
+	if err := warnOrphanedMergeTrees(s.repo, s.a, s.cfg); err != nil {
 		return err
 	}
 	if err := refuseSubstitutedObjects(s.repo); err != nil {
@@ -673,7 +675,7 @@ func (s *mergeState) prepareWorktree() error {
 	if err != nil {
 		return fmt.Errorf("resolving main worktree path: %w", err)
 	}
-	s.tmp, err = os.MkdirTemp("", "graft-merge-*")
+	s.tmp, err = s.makeMergeRoot(trees)
 	if err != nil {
 		return fmt.Errorf("creating merge temporary directory: %w", err)
 	}
@@ -760,7 +762,7 @@ func refuseSubstitutedObjects(repo *gitx.Repo) error {
 // warnOrphanedMergeTrees names the temporary trees of this repo left by a
 // graft merge that is gone. It removes none: a task the dead merge started
 // may still run in the tree, and graft cannot tell when it ends.
-func warnOrphanedMergeTrees(repo *gitx.Repo, a *App) error {
+func warnOrphanedMergeTrees(repo *gitx.Repo, a *App, cfg *config.Config) error {
 	trees, err := listWorktrees(repo)
 	if err != nil {
 		return fmt.Errorf("listing worktrees to find orphaned merge trees: %w", err)
@@ -782,7 +784,27 @@ func warnOrphanedMergeTrees(repo *gitx.Repo, a *App) error {
 			a.warn("checking merge temporary directory %s: %v", root, err)
 		}
 	}
-	return nil
+	// With merge.tree: fixed the merge removes the directory or says why not.
+	if fixed, err := fixedMergeTree(cfg); err == nil && fixed {
+		return nil
+	}
+	root, err := fixedMergeRoot(repo)
+	if err != nil {
+		a.warn("looking for an orphaned merge tree: %v", err)
+		return nil
+	}
+	info, err := os.Lstat(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		a.warn("looking for an orphaned merge tree: %v", err)
+		return nil
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	return warnOrphanedMergeRoot(repo, a, root, trees)
 }
 
 func warnOrphanedMergeRoot(repo *gitx.Repo, a *App, root string, trees []worktree) error {
@@ -1156,12 +1178,22 @@ func (s *mergeState) checkCandidate() error {
 		return err
 	}
 	s.cleanupCfg = cfgResult
+	if s.fixed {
+		if err := stampTree(s.w, false); err != nil {
+			return err
+		}
+	}
 	linkSetups, err := s.a.linkWorktree(s.repo.Root, s.wt)
 	if err != nil {
 		return err
 	}
 	if err = s.a.prepareWorktree(s.ctx, s.repo.Root, s.wt, linkSetups); err != nil {
 		return err
+	}
+	if s.fixed {
+		if err := stampTree(s.w, true); err != nil {
+			return err
+		}
 	}
 	s.resultCfg = cfgResult
 	return s.runResultChecks()

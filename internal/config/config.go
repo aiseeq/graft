@@ -112,6 +112,31 @@ type Merge struct {
 	Deps    []string      `yaml:"deps"`
 	After   []string      `yaml:"after"`
 	Timeout time.Duration `yaml:"-"`
+	// Tree is where graft merge makes its tree: MergeTreeFixed or
+	// MergeTreeTemporary; "" leaves it to the user config.
+	Tree string `yaml:"tree"`
+}
+
+// The values of merge.tree in the project and the user config.
+const (
+	MergeTreeFixed     = "fixed"
+	MergeTreeTemporary = "temporary"
+)
+
+// CheckMergeTree refuses a merge.tree that is neither value nor unset.
+func CheckMergeTree(value string) error {
+	switch value {
+	case "", MergeTreeFixed, MergeTreeTemporary:
+		return nil
+	}
+	return fmt.Errorf("merge.tree: %q is neither %s nor %s", value, MergeTreeFixed, MergeTreeTemporary)
+}
+
+func decodeMergeTree(node *yaml.Node, tree *string) error {
+	if err := node.Decode(tree); err != nil {
+		return fmt.Errorf("merge.tree: %w", err)
+	}
+	return CheckMergeTree(*tree)
 }
 
 func (m *Merge) UnmarshalYAML(node *yaml.Node) error {
@@ -121,7 +146,7 @@ func (m *Merge) UnmarshalYAML(node *yaml.Node) error {
 	seen := map[string]bool{}
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i].Value, node.Content[i+1]
-		if key != "deps" && key != "after" && key != "after_timeout" {
+		if key != "deps" && key != "after" && key != "after_timeout" && key != "tree" {
 			return fmt.Errorf("merge.%s: unknown key", key)
 		}
 		if seen[key] {
@@ -146,6 +171,10 @@ func (m *Merge) UnmarshalYAML(node *yaml.Node) error {
 				return fmt.Errorf("merge.after_timeout: %w", err)
 			}
 			m.Timeout = d
+		case "tree":
+			if err := decodeMergeTree(value, &m.Tree); err != nil {
+				return err
+			}
 		}
 	}
 	if !seen["after_timeout"] {

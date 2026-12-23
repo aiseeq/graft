@@ -1040,3 +1040,15 @@ func TestWorkStatusesAcrossTargets(t *testing.T) {
 		t.Fatalf("working statuses with a sweep into review = %v", got)
 	}
 }
+
+func TestMergeTree(t *testing.T) {
+	for value, ok := range map[string]bool{"fixed": true, "temporary": true, "kept": false, "[fixed]": false} {
+		cfg, err := Parse([]byte(minimal + "merge: {tree: " + value + "}\n"))
+		if (err == nil) != ok || ok && cfg.Merge.Tree != value {
+			t.Errorf("merge.tree: %s: %v, %v", value, cfg, err)
+		}
+	}
+	if cfg, err := Parse([]byte(minimal + "merge: {deps: []}\n")); err != nil || cfg.Merge.Tree != "" {
+		t.Errorf("without merge.tree: %v, %v", cfg, err)
+	}
+}

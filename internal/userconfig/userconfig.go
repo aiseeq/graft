@@ -42,6 +42,13 @@ type Config struct {
 	Install Install `yaml:"install"`
 	// WorktreeClean is for graft worktree clean on the remotes.
 	WorktreeClean WorktreeClean `yaml:"worktree_clean"`
+	// Merge is for graft merge in projects that do not say it themselves.
+	Merge Merge `yaml:"merge"`
+}
+
+// Merge is where graft merge makes its tree, as merge.tree of a project.
+type Merge struct {
+	Tree string `yaml:"tree"`
 }
 
 // WorktreeClean is what graft worktree clean needs to remove from the remotes
@@ -449,6 +456,9 @@ func Load() (*Config, string, error) {
 	}
 	if err := cfg.WorktreeClean.normalize(path); err != nil {
 		return nil, path, err
+	}
+	if err := config.CheckMergeTree(cfg.Merge.Tree); err != nil {
+		return nil, path, fmt.Errorf("%s: %w", path, err)
 	}
 	if err := cfg.Limits.normalize(path); err != nil {
 		return nil, path, err
