@@ -69,6 +69,15 @@ func (a *App) TaskProject(name string) (p *Project, ok bool, err error) {
 	return &Project{repo: repo, cfg: cfg}, true, nil
 }
 
+// HasTask tells whether name is a task of the project.
+func (p *Project) HasTask(name string) bool { return p.cfg.Tasks[name] != nil }
+
+// TakesArgs tells whether the task name takes arguments.
+func (p *Project) TakesArgs(name string) bool {
+	t := p.cfg.Tasks[name]
+	return t != nil && t.TakesArgs()
+}
+
 // ServiceAction is start, stop or restart.
 type ServiceAction string
 

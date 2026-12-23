@@ -122,6 +122,19 @@ func TestTaskArguments(t *testing.T) {
 	if out, code := f.graft("", "plain", "--", "1"); code != 1 || !strings.Contains(out, "takes no arguments") {
 		t.Errorf("args to a task without {args}: exit %d\n%s", code, out)
 	}
+	// A word that is another task was meant as the task: plain takes none.
+	for args, want := range map[string]string{
+		"plain echo -- 1": "graft echo -- 1",
+		"plain echo 1":    "graft echo -- 1",
+		"plain echo":      "graft echo",
+		"run plain echo":  "graft echo",
+		"echo plain":      "graft echo -- plain",
+		"plain other":     "graft plain -- other",
+	} {
+		if out, code := f.graft("", strings.Fields(args)...); code != 2 || !strings.Contains(out, ": "+want+" (see") {
+			t.Errorf("graft %s: exit %d, want the hint %s\n%s", args, code, want, out)
+		}
+	}
 	if out, code := f.graft("", "nosuch"); code != 2 || !strings.Contains(out, "unknown command or task") {
 		t.Errorf("unknown task: exit %d\n%s", code, out)
 	}

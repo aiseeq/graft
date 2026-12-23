@@ -838,12 +838,37 @@ flags:
 	}
 	if len(args) > 0 {
 		if args[0] != "--" {
-			return fmt.Errorf("%w: task arguments go after --: graft %s -- %s", errUsage, name, envs.QuoteArgs(args))
+			return misplacedArgs(a, p, name, args)
 		}
 		args = args[1:]
 	}
 	a.Command = ""
 	return a.Run(ctx, p, name, args)
+}
+
+// misplacedArgs refuses args that name got without --. When name takes no
+// arguments and the first of them is a task, that task was meant.
+func misplacedArgs(a *app.App, p *app.Project, name string, args []string) error {
+	if p == nil {
+		var ok bool
+		var err error
+		if p, ok, err = a.TaskProject(name); err != nil {
+			return err
+		} else if !ok {
+			return fmt.Errorf("%w: unknown task %q", errUsage, name)
+		}
+	}
+	if p.HasTask(args[0]) && !p.TakesArgs(name) {
+		meant, rest := args[0], args[1:]
+		if len(rest) > 0 && rest[0] == "--" {
+			rest = rest[1:]
+		}
+		if len(rest) > 0 {
+			meant += " -- " + envs.QuoteArgs(rest)
+		}
+		return fmt.Errorf("%w: one task at a time, and %s takes no arguments: graft %s", errUsage, name, meant)
+	}
+	return fmt.Errorf("%w: task arguments go after --: graft %s -- %s", errUsage, name, envs.QuoteArgs(args))
 }
 
 func statsCmd(a *app.App, args []string) error {
