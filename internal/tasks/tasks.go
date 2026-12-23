@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -78,6 +79,9 @@ const HeldScopeEnv = "GRAFT_HEAVY_SCOPE"
 
 // LightParentEnv names the light task that started a nested graft.
 const LightParentEnv = "GRAFT_LIGHT_PARENT"
+
+// ModulesHoldEnv keeps graft release and install from raising modules.
+const ModulesHoldEnv = "GRAFT_MODULES_HOLD"
 
 // RefusalMarkerEnv points to the calling step’s private refusal marker.
 const RefusalMarkerEnv = "GRAFT_REFUSAL_MARKER"
@@ -367,7 +371,10 @@ type frame struct {
 	start   time.Time
 	steps   int
 	pcSteps int
-	use     stats.Usage
+	// args tells whether the task was given arguments: stats.RunPlain or
+	// stats.RunArgs.
+	args string
+	use  stats.Usage
 	// exit is the first non-zero exit status of its processes.
 	exit int
 	// reason is the first non-empty reason from a failed process step.
@@ -397,8 +404,12 @@ type frame struct {
 	releaseAdmission func() error
 	// worker is set in the exec of a step another graft sent here, and
 	// stepEnd leaves the mark its next step continues by.
-	worker           *workerStep
-	stepEnd          func() error
+	worker  *workerStep
+	stepEnd func() error
+	// argv is the command of an exec, which with its profile names its cost.
+	// forecast is what load.order: cost expected of the task, nil without it.
+	argv             []string
+	forecast         *stats.CostForecast
 	loadMachine      string
 	loadMachineSet   bool
 	mixedLoadMachine bool
@@ -3203,6 +3214,10 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 		}
 	}
 	f := r.begin(ctx, name)
+	f.args = stats.RunPlain
+	if len(args) > 0 {
+		f.args = stats.RunArgs
+	}
 	r.recordRushEntry(f, spans)
 	var releaseStack func() error
 	defer func() {
@@ -3813,8 +3828,11 @@ func (r *Runner) taskStep(ctx context.Context, name string, s config.Step, t *co
 func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh string, fallback bool) error {
 	if r.splitLeave != nil {
 		// Admitted already: a task of the gate asking for more raises the
-		// ceiling.
+		// ceiling, a light one too.
 		return r.holdCeiling(ctx, name, memoryMax, memoryHigh)
+	}
+	if !fallback && r.splitStepLightByHistory(name) {
+		return nil
 	}
 	remoteFallback := fallback
 	if r.lightRemainder && !remoteFallback {
@@ -3844,6 +3862,61 @@ func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh str
 	}
 	r.splitLeave = leave
 	return nil
+}
+
+// namesGraft tells whether the text of step s has graft as a word of its own.
+// boundStep ends at the first reason to stay here, which may be another.
+func namesGraft(s config.Step) bool {
+	for _, word := range strings.FieldsFunc(s.Shell+" "+strings.Join(s.Argv, " "), func(c rune) bool {
+		return unicode.IsSpace(c) || strings.ContainsRune(";&|()`'\"{}<>", c)
+	}) {
+		if filepath.Base(word) == "graft" {
+			return true
+		}
+	}
+	return false
+}
+
+// splitStepLightByHistory tells whether the steps of task name, kept here by
+// a split gate, run without admission: its own runs on this machine were
+// light, by the rule a marked task is judged by when it runs alone. A task
+// without the mark is judged alike, it would run alone without the queue. A
+// task that runs others or graft itself is not: its history does not say
+// what they take. Runs with arguments say nothing of a run without them, and
+// the other way round; runs that do not tell which they were count for
+// neither. A history that cannot be read leaves the step in the queue.
+func (r *Runner) splitStepLightByHistory(name string) bool {
+	if r.HeavyHistoryPath == "" || r.HeavyHistoryKeyPrefix == "" || r.LightLimit <= 0 || r.ForceHeavyTask == name {
+		return false
+	}
+	t := r.Config.Tasks[name]
+	if t == nil || len(t.Deps) != 0 {
+		return false
+	}
+	for _, step := range t.Run {
+		if step.Task != "" || step.Install != nil || step.ServiceAction != "" || namesGraft(step) || strings.Contains(r.boundStep(step, r.taskDir(t), nil), machineCommands["graft"]) {
+			return false
+		}
+	}
+	rows, err := stats.LoadHeavyHistory(r.HeavyHistoryPath, "task", r.HeavyHistoryKeyPrefix+"\x00"+name, time.Now())
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
+		return false
+	}
+	frame := r.frames[len(r.frames)-1]
+	rows = slices.DeleteFunc(rows, func(row stats.HeavySample) bool { return row.Args != frame.args })
+	h := MeasureTaskHistory(rows, r.LightLimit)
+	if !h.Light(r.LightLimit) {
+		return false
+	}
+	why := fmt.Sprintf("light by its history (%s by p90, cpu %s, %d runs)", historyDuration(h.LocalOwn), historyDuration(h.LocalCPU), h.LocalCount)
+	if frame.stepHere == "" {
+		// Why the step is not on the host, when that is known, stays.
+		frame.stepHere = name + " is " + why
+		frame.here = frame.stepHere
+	}
+	r.reportGateReason(name+"\x00light", fmt.Sprintf("graft: %s: %s; runs without the queue", name, why))
+	return true
 }
 
 // leaveSplitForHost gives back the admission of the split gate's local steps
@@ -4120,6 +4193,11 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	vars, env, err := r.stepEnv(ctx, t, report, threads)
 	if err != nil {
 		return err
+	}
+	if inInstall, _ := ctx.Value(installTreeContextKey{}).(bool); inInstall && runsRelease(s) {
+		// The install raised the modules already. A second raise, over a
+		// version published meanwhile, would move HEAD off the checked commit.
+		env = append(env, ModulesHoldEnv+"=1")
 	}
 	if r.stepLightParent() != "" {
 		marker, cleanup, err := newRefusalMarker()
@@ -4961,6 +5039,7 @@ func (r *Runner) prepareExec(ctx context.Context, f *frame, t *config.Task, dir 
 		return nil, nil
 	}
 	if len(t.Run) == 1 {
+		f.argv = t.Run[0].Argv
 		sent, sentErr := workerTicket(t.Run[0].Argv)
 		if sentErr != nil {
 			fmt.Fprintln(r.Stderr, "graft: worker admission unlinked:", sentErr)
@@ -6023,6 +6102,9 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 		}
 	}
 	use = taskLoad(use, f, rec.Host)
+	if err := r.recordCost(f, &rec, use); err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: cost not recorded: %v\n", f.task, err)
+	}
 	if f.db != nil {
 		if use.DB = f.db.Stop(); use.DB.Err == nil {
 			use.DBKnown = true
@@ -6034,7 +6116,7 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 	if len(r.frames) > 0 {
 		outermost = r.frames[0].task
 	}
-	r.write(rec, use, outermost)
+	r.writeRun(rec, use, outermost, f.args)
 	if len(r.frames) == 0 {
 		reportChildWait(use, r.Stderr)
 		r.overLimit(f.task, use)
@@ -6094,6 +6176,11 @@ func overLimitWork(wall, wait, limit time.Duration) (time.Duration, bool) {
 // write records rec with its usage; outermost names the top when the runner
 // has no Top of its own.
 func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
+	r.writeRun(rec, use, outermost, "")
+}
+
+// writeRun is write for a task run of the kind args, as stats.HeavySample has it.
+func (r *Runner) writeRun(rec stats.Record, use stats.Usage, outermost, args string) {
 	if r.Stats == nil {
 		return
 	}
@@ -6128,7 +6215,12 @@ func (r *Runner) write(rec stats.Record, use stats.Usage, outermost string) {
 			if repo == "" {
 				repo = rec.Project
 			}
-			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: rec.Host != "", Awaits: awaits}); err != nil {
+			// A split gate sends steps to the host one by one: a task with any
+			// of them there did not show what it takes here. What a task that
+			// awaits another machine took here over the limit still counts.
+			host := rec.Host != "" || rec.PCSteps > 0 && !(awaits && cpu > r.LightLimit)
+			sample := stats.HeavySample{Time: rec.Time, OwnS: own.Seconds(), CPUS: cpu.Seconds(), Host: host, Args: args, Awaits: awaits}
+			if err := stats.AppendHeavySample(path, "task", repo+"\x00"+rec.Task, sample); err != nil {
 				r.Stats.Warn(err)
 			}
 		}
@@ -6459,7 +6551,7 @@ func BaseEnv() ([]string, error) {
 	// it into the key of a test that calls os.Getwd, and the same code
 	// called from elsewhere would miss the test cache. A shell sets its own.
 	// Non-nil even when empty: the runner caches it and nil means not read yet.
-	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
+	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, costEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
 }
 
 // localAdmission consumes a winning admission without rejoining the FIFO.
@@ -6894,6 +6986,9 @@ func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.
 	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].worker != nil {
 		step := r.frames[n-1].worker
 		options = append(options, loadgate.ContinueStep(step.key.StepID, step.continues))
+	}
+	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && l.Order == userconfig.OrderCost {
+		options = append(options, loadgate.ByCost(r.forecastCost(r.frames[n-1])))
 	}
 	kind, past := r.kind(name), r.pastLoad()
 	return func(ctx context.Context) (loadgate.Admission, func() error, error) {

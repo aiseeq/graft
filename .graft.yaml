@@ -152,13 +152,14 @@ tasks:
     # for all. Include the root deploy review regressions whose names
     # omit Deploy, without skipping similarly named internal/app tests.
     # The gate's own tests, TestBusyGate, stay here.
-    env: &gate-scenarios {GATE_SCENARIOS: '^Test(WaitLimitsNeverFailARun|PilotGate|StaticcheckNarrowedRunMatchesFullRun|Freeze|Frozen|Release|Deploy|Merge|Worktree|Remote|UserRemoteHeavy|Round|Withheld|Advisory|GateModulesHold|GateRaisesModulesWithoutHold|CommitIgnoresModulesHold|GatePassAppGateContract|Review(2OutsideParentDoesNotHideOpenSubtask|2ReleasedVersionCannotAnchorOutside|2LinkedEntryWinsOverOldForm|3VersionOutsideParentOpenSubtask|3UnlinkedSubtaskDoesNotHoldOutsideParent|3AdviceSecondApprovedVersion|3FreezeOutsideNeedsALiveApprovedAnchor|3FreezeSubtaskOwnMemberIsNoOutside|4PrefixIgnoredCommitIsNoLiveAnchor|4FreezeIgnoredCommitIsNoLiveAnchor|5EmptyOrVersionOnlyCommitIsNoLiveAnchor)|NoFreezeKeepsDeploysAsBefore|AFailedJournalStillRecordsTheDeploy)'}
+    env: &gate-scenarios {GATE_SCENARIOS: '^Test(WaitLimitsNeverFailARun|PilotGate|StaticcheckNarrowedRunMatchesFullRun|Freeze|Frozen|Release|Deploy|Merge|Worktree|Remote|UserRemoteHeavy|Round|Withheld|Advisory|GateModulesHold|GateRaisesModulesWithoutHold|CommitIgnoresModulesHold|GatePassAppGateContract|Review(2OutsideParentDoesNotHideOpenSubtask|2ReleasedVersionCannotAnchorOutside|2LinkedEntryWinsOverOldForm|3VersionOutsideParentOpenSubtask|3UnlinkedSubtaskDoesNotHoldOutsideParent|3AdviceSecondApprovedVersion|3FreezeOutsideNeedsALiveApprovedAnchor|3FreezeSubtaskOwnMemberIsNoOutside|4PrefixIgnoredCommitIsNoLiveAnchor|4FreezeIgnoredCommitIsNoLiveAnchor|5EmptyOrVersionOnlyCommitIsNoLiveAnchor)|NoFreezeKeepsDeploysAsBefore|AFailedJournalStillRecordsTheDeploy|TicketJournal(RealTKSlugFormat|CommitFromWorktreeUsesMainCheckout|SeparateGitDirSkipsJournal|WorktreeOfSeparateGitDirSkipsJournal|DeepSeparateGitDirWorktreeSkipsJournal)$|GlintExternalInputs)'}
     remote: true
     heavy: true
     tests: go
     # The same tree passes once for the branch, its merge and the install.
-    # glint and tk: two tests run the real ones.
-    cache: {env: [GOFLAGS], commands: [[go, version], [git, --version], [staticcheck, -version], [glint, --version], [sh, -c, 'sha256sum "$(command -v tk)"']]}
+    # The tests that run the real glint and tk are among the scenarios: a new
+    # build of either would otherwise start all of these over.
+    cache: {env: [GOFLAGS], commands: [[go, version], [git, --version], [staticcheck, -version]]}
     run:
       - [go, test, -json, -p, '{threads}', -short, -timeout, '0', -skip, '${GATE_SCENARIOS}', ./...]
   test-scenarios:

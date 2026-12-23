@@ -1660,6 +1660,29 @@ func TestDeployRefusesWhenHeadMoves(t *testing.T) {
 	}
 }
 
+// The deps and the wait for a confirmation take time: a commit made meanwhile
+// was never checked, so the script does not start.
+func TestDeployStopsBeforeTheScriptWhenHeadMoved(t *testing.T) {
+	d := deployRepo(t)
+	const deps = "tasks:\n"
+	yaml := d.read(".graft.yaml")
+	if !strings.Contains(yaml, deps) {
+		yaml += "\n" + deps
+	}
+	yaml = strings.Replace(yaml, deps, deps+"  move-head:\n    run: ['git -c core.hooksPath=/dev/null commit -q --allow-empty -m moved']\n", 1)
+	yaml = strings.Replace(yaml, "    test:\n", "    test:\n      deps: [move-head]\n", 1)
+	d.write(".graft.yaml", yaml)
+	d.mustPlainCommit("chore: a dep that commits")
+	d.git("push", "-q", "origin", "HEAD")
+	out, code := d.graft("", "deploy", "test")
+	if code == 0 || !strings.Contains(out, "nothing was deployed: HEAD moved during the deploy") {
+		t.Errorf("exit %d:\n%s", code, out)
+	}
+	if d.stateExists("test-version") {
+		t.Errorf("the deploy script ran:\n%s", out)
+	}
+}
+
 func TestDeployRequiresVersionOnRequiredTarget(t *testing.T) {
 	d := deployRepo(t)
 	writeFile(t, filepath.Join(d.state, "test-version"), "0.9.0\n")

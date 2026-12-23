@@ -1,0 +1,51 @@
+package tasks
+
+import (
+	"fmt"
+
+	"github.com/aiseeq/graft/v2/internal/stats"
+)
+
+// costKey names the running task for its cost: a step sent here by the key
+// it came with, an exec by its command, a task by its profile.
+func (r *Runner) costKey(f *frame) stats.CostKey {
+	if f.worker != nil {
+		if key, ok := stats.ParseCostKey(f.worker.cost); ok {
+			return key
+		}
+	}
+	return stats.NewCostKey(r.profile(f), f.argv)
+}
+
+// forecastCost expects the cost of the task about to queue. Without a history
+// it can read the task queues as one of unknown cost.
+func (r *Runner) forecastCost(f *frame) stats.CostForecast {
+	forecast := stats.CostForecast{CoreS: stats.UnknownCoreS, By: "none"}
+	path, err := stats.Path()
+	if err == nil {
+		forecast, err = stats.ForecastCost(path, r.costKey(f))
+	}
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: its cost is not known to the queue: %v\n", f.task, err)
+	}
+	f.forecast = &forecast
+	return forecast
+}
+
+// recordCost keeps what the ended task took beside its forecast. A run cut
+// short or done on another machine tells nothing of the cost here.
+func (r *Runner) recordCost(f *frame, rec *stats.Record, use stats.Usage) error {
+	if f.forecast == nil || f.releaseAdmission == nil || rec.Host != "" {
+		return nil
+	}
+	rec.ForecastCoreS, rec.ForecastBy = f.forecast.CoreS, f.forecast.By
+	if rec.Interrupted {
+		return nil
+	}
+	rec.CoreS = stats.CoreS(max(0, use.Wall-use.Wait).Seconds(), (use.User + use.Sys).Seconds())
+	path, err := stats.Path()
+	if err != nil {
+		return err
+	}
+	return stats.AddCost(path, r.costKey(f), rec.CoreS)
+}

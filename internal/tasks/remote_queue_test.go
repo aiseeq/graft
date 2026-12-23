@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -812,8 +814,14 @@ func TestRemoteQueueTimeoutAfterGO(t *testing.T) {
 				t.Fatalf("late timeout after GO: %v, replies=%q\n%s", err, readTestFile(t, filepath.Join(dir, "replies")), log.String())
 			}
 			tickets := strings.Fields(readTestFile(t, filepath.Join(dir, "tickets")))
-			if len(tickets) != 2 || strings.TrimSpace(readTestFile(t, path+".queue.next")) != "1" {
-				t.Fatalf("lost original FIFO position: %v", tickets)
+			// Both tickets have the one number the queue gave out.
+			last, err := strconv.ParseUint(strings.TrimSpace(readTestFile(t, path+".queue.next")), 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			place := fmt.Sprintf(".queue.%020d.", last)
+			if len(tickets) != 2 || !strings.Contains(tickets[0], place) || !strings.Contains(tickets[1], place) {
+				t.Fatalf("lost original FIFO position: %v; want both at %s", tickets, place)
 			}
 			if out.String() != "4\n" || readTestFile(t, filepath.Join(dir, "starts")) != "x\n" {
 				t.Fatalf("stdout %q, log=%s", out.String(), log.String())

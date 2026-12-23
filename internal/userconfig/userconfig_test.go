@@ -112,7 +112,7 @@ func TestLoadNormalize(t *testing.T) {
 	if err := l.normalize("cfg"); err != nil || l.Threads != 8 || l.Settle != DefaultLoad.Settle || l.Interval != 5*time.Second {
 		t.Errorf("defaults: %+v, %v", l, err)
 	}
-	for _, bad := range []MachineLoad{{Threads: -1}, {Poll: -1}, {Settle: -1}, {Interval: -1}} {
+	for _, bad := range []MachineLoad{{Threads: -1}, {Poll: -1}, {Settle: -1}, {Interval: -1}, {Order: "cheap"}} {
 		if err := bad.normalize("cfg"); err == nil {
 			t.Errorf("%+v: want an error", bad)
 		}

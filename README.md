@@ -71,6 +71,7 @@ load:                            # heavy tasks on a shared machine (heavy: true 
     free: 10GB                   # MemAvailable must be at least this; units MB, GB, MiB, GiB
     work: 120s                   # run time of the steps since the last ordinary admission
     gap: 30s                     # longest pause between two steps
+  order: arrival                 # default; cost: cheap tasks go ahead of dear ones that came up to an hour earlier (see below)
 limits:                          # graft stats marks the tasks over them, by median without the waits; a run over says so when it ends; project .graft.yaml limits override these except machine-wide light
   gate: 1m                       # default 1m: the full graft gate
   task: 8m                       # default 8m: any other task, a test run before a deploy, merge or release
@@ -131,7 +132,9 @@ or a change to the `go` or `toolchain` directive is rolled back with its
 `go.sum` changes and reported as a warning, while raises of `modules.latest`
 remain. A `vendor/modules.txt` tree skips the foreign Go raise with a warning.
 Set `GRAFT_MODULES_HOLD=1` to skip the raise during `graft release` and
-install. `graft gate` checks the current tree and does not raise modules.
+install. An install at a commit that carries a version tag installs that
+release as it is, and a `graft release` inside an install task keeps the
+modules the install has raised. `graft gate` checks the current tree and does not raise modules.
 Graft also
 raises npm dependencies in `package.json` whose
 git URL is under one of those prefixes and ends in a `#vX.Y.Z` semver tag; npm
@@ -322,6 +325,25 @@ with the reason on stderr. The file `continues/continues.pause` or
 timers, the second for a person. The `admitted` line of such a step in
 `admissions.jsonl` has `continues` and `mem_available_mb`; the mark holds
 `runnable`, `la1` and `mem_available_mb` as the step ended.
+
+A task whose messages nobody reads, as when the session that sent it is gone and
+its pipe is full, is not admitted: at its turn it leaves the queue, the tasks
+behind it go on, and it comes back to its place once the messages are read.
+
+With `load.order: cost` the ordinary tickets of the queue do not go by arrival
+alone: a ticket stands 10 seconds behind its arrival for each core second its
+task is expected to take, an hour at most. A task of 5 core seconds goes ahead
+of one of 2500 that came up to an hour earlier, and none that comes an hour
+later passes anybody. The order says only who is next; whether the machine
+takes the next one is still decided by its load. The expectation is the mean of
+the last 10 runs of the same command in the same project (numbers and hashes in
+its text aside), of the last 30 runs of its profile until the command has two,
+and 60 core seconds when neither has run. What a run took is its CPU time, or
+0.3 of its own time when that is more; `heavy-history/cost/` beside
+`stats.jsonl` keeps it for 14 days. A step sent by another graft names its
+command in `GRAFT_COST_KEY`. Priority tickets stay ahead of all of them, in
+order of arrival. `order: arrival` turns it off for the tickets that join from
+then on.
 
 A heavy task inside
 a heavy task or the gate was admitted with it, and so is a graft that the
@@ -1158,9 +1180,15 @@ within the bounds of a light check, not waiting for the machine`. Heavier
 checks, installs, services and steps of tasks without `remote: true` run here
 admitted: the first of a run of such steps in a row waits for this machine,
 the rest of the run, in the same task or the next, share its admission, so a
-busy machine does not queue each cheap step again. The gate gives that
-admission back before its next host step: a step on the host neither waits
-for this machine nor holds it, and waits only in the host's queue, and the
+busy machine does not queue each cheap step again. A task light by its
+history (the rule of a marked task that runs alone) takes no admission and
+does not wait, unless it has deps or runs other tasks or graft itself; after
+an admitted step it runs under that step's admission. Only runs wholly on
+this machine make it light, and only runs with arguments a run with
+arguments; a run on the host over the limit still counts against it. Runs
+recorded by a graft that did not note this do not count, so a task needs five
+new runs here first. The gate gives that admission back before its next host step: a
+step on the host neither waits for this machine nor holds it, and waits only in the host's queue, and the
 next local step waits here again; each such wait is counted in the gate's
 `wait_s` and journaled in admissions. The gate's start line says so, `the
 rest waits for this machine, not held over host steps`. A gate without such
@@ -2600,7 +2628,8 @@ graft's version, pid and command line. A
   (behind other heavy tasks), `load`, `io`, `writeback`, `swap` (each over its limit;
   the time between two readings goes to what the first found), `quiet` (the
   quiet mode of akit's busy), `settle` (waiting for the admission interval
-  or filling the runnable window), a
+  or filling the runnable window), `output` (out of the queue until
+  somebody reads the task's own messages), a
   measure graft does not know yet by its own name, `lock` (a task lock) and
   `host` (the heavy queue on `remote_heavy`'s host), `sudo` (a deploy's
   confirmation), `deploy` (another active deployment blocking install),
@@ -2611,6 +2640,11 @@ graft's version, pid and command line. A
   least one second. Absent when nothing waited.
 - `pre_queue_s`, on a gate task line, is the time from the gate's start until it first asks to join the load queue (the short wait for the queue guard inside joining is not included), minus waits in that interval already counted in `wait_s` and `wait_why` (including `load-check`, `host-check` and `prequeue turn`). It does not add to those wait fields. Written as 0 when every second of that interval is already a counted wait; absent when the gate never reaches a load queue.
 - `pre_queue_skip`, on a gate task line, gives the short reason the go fix check was skipped before the queue: `busy: io`, `busy: writeback`, `busy: swap`, `busy: quiet`, `turn`, `timeout` or `error`. Absent when the check was not skipped.
+- `core_s`, `forecast_core_s` and `forecast_by`, on the line of a task admitted
+  with `load.order: cost`, are what it took in core seconds, what the queue
+  expected, and by what: `step`, `profile` or `none`. An interrupted run has no
+  `core_s`. The admission's line in `admissions.jsonl` has the forecast too, and
+  `delay_s`, how far behind its arrival it put the ticket.
 - `waited_behind`, on a task line that waited for a queue or lock, names the
   command and task ahead of it (for example `graft build (starting a heavy
   task)`). Queue time overlapping quiet mode is counted as `quiet`, not
@@ -2895,6 +2929,9 @@ without matching timestamps or process IDs.
 - `GRAFT_CONTINUES=<step_id>` after that key names the last step this process
   finished on the host, for `load.continue`. One step carries each name, a
   repeat carries none, and the second `env` removes it too.
+- `GRAFT_COST_KEY=<digest>:<profile>` after them names the command of the step
+  for `load.order: cost` on the host: there every sent step is the same
+  wrapper. The second `env` removes it as well.
 - `remote-broken.jsonl` includes the key on the failure record, including
   retries whose launcher failed before a process step could be recorded.
 
@@ -3958,8 +3995,8 @@ excludes as named work:
   release and reviewer statuses remain open even when the reviewer accepted
   the subtask with its parent. A subtask is judged by its parent's status and
   labels, and under `prefix` by its parent's approved version; its own fix
-  version does not count. Either the parent or subtask key in `skip_keys`
-  exempts it;
+  version does not count. A key in `skip_keys` exempts neither the parent nor
+  the subtask;
 - the sweep counts such a commit for every item of its work;
 - a subtask moved by a transition with `assign` stays with its assignee, named
   in a commit or following its parent, and so needs no `require_comment`: the
@@ -4018,9 +4055,8 @@ Every such top-level item must be in that version, and every top-level item
 in the version, named by a commit or not, must be in its approved status
 (`statuses` plus any matching `label_statuses`). A subtask in the version is
 refused by `version-subtasks`. When a commit names a top-level item with
-subtasks or a subtask, all subtasks of that top-level item must be in Done;
-either the parent's or the subtask's key in `release_notes.jira.skip_keys`
-exempts that subtask from this check. A subtask's own approved status does
+subtasks or a subtask, all subtasks of that top-level item must be in Done, a
+key in `release_notes.jira.skip_keys` included. A subtask's own approved status does
 not close it. The version must have approvers and every one must have
 approved; when they have, check and deploy print `approved release: version
 <name> (<id>) approved by <names>`, an approver whose name does not read

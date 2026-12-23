@@ -214,6 +214,18 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 	var raised installRaiseGate
 	r.InstallPrepare = func(ctx context.Context) (string, error) {
 		raised = installRaiseGate{}
+		// The code of a release is installed as it was tagged and gated; the
+		// next release, or an install past the tag, takes the newer modules.
+		if cfg.Version.Mode != config.ModeNone {
+			tag, err := releasedAs(repo, cfg.Version.TagPrefix)
+			if err != nil {
+				return "", fmt.Errorf("install: reading the version tags of HEAD: %w", err)
+			}
+			if tag != "" {
+				fmt.Fprintf(a.Stderr, "graft: modules not raised: HEAD is released as %s\n", tag)
+				return "", nil
+			}
+		}
 		revision, branch, err := a.raiseModulesBeforeGate(ctx, repo, cfg, raiseOptions{installGate: &raised})
 		if errors.Is(err, errModulesNotRaised) {
 			return "", nil

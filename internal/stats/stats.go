@@ -100,6 +100,12 @@ type Record struct {
 	GateKey string `json:"gate_key,omitempty"`
 	// CacheChanged names the key components that differ from the last pass.
 	CacheChanged []string `json:"cache_changed,omitempty"`
+	// CoreS is what a run admitted by load.order: cost took, in core
+	// seconds, beside the forecast its place in the queue came from:
+	// ForecastBy is step, profile or none.
+	CoreS         float64 `json:"core_s,omitempty"`
+	ForecastCoreS float64 `json:"forecast_core_s,omitempty"`
+	ForecastBy    string  `json:"forecast_by,omitempty"`
 	// WaitedBehind names the command and task holding the queue or lock.
 	WaitedBehind string `json:"waited_behind,omitempty"`
 	// PastLoad records the user's explicit authorization to pass CPU load limits.

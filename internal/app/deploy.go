@@ -494,6 +494,11 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 				return err
 			}
 		}
+		// The deps and the wait for a fingerprint may take hours: the
+		// script would build a commit nothing has checked.
+		if err := deploy.CheckHead(r.repo, r.cfg.Deploy, r.head); err != nil {
+			return fmt.Errorf("nothing was deployed: %w; run graft deploy %s again", err, r.name)
+		}
 		return a.runDeployScript(ctx, r, o.Args)
 	})
 	if err != nil {
@@ -3744,16 +3749,15 @@ type approvalGate struct {
 	// approved, the approved versions found by name.
 	versions map[string]bool
 	approved map[string]jira.Version
-	// review are the statuses work waits in for a reviewer; skipKeys are the
-	// standing items release_notes.jira.skip_keys names.
-	review, skipKeys []string
-	target           *config.DeployTarget
+	// review are the statuses work waits in for a reviewer.
+	review []string
+	target *config.DeployTarget
 }
 
 func newApprovalGate(client *jira.Client, cfg *config.Config, target *config.DeployTarget, issues map[string]jira.Issue) *approvalGate {
 	return &approvalGate{
 		client: client, conf: target.ApprovedRelease, issues: issues, versions: map[string]bool{}, approved: map[string]jira.Version{},
-		review: cfg.ReviewStatuses(), skipKeys: cfg.ReleaseNotes.Jira.SkipKeys, target: target,
+		review: cfg.ReviewStatuses(), target: target,
 	}
 }
 
@@ -3856,10 +3860,12 @@ func (g *approvalGate) readyFor(issue jira.Issue) []string {
 
 // openParent says why an item or its parent is held by subtasks not in Done.
 // With a version prefix, every parent is checked; without one, only parents
-// whose approved status would let their work out are checked.
+// whose approved status would let their work out are checked. An item of
+// release_notes.jira.skip_keys is checked too: that list keeps an item out of
+// review, it says nothing of its subtasks being finished.
 func (g *approvalGate) openParent(ctx context.Context, issue jira.Issue) (string, error) {
 	holder, ok, err := g.holder(ctx, issue)
-	if err != nil || !ok || slices.Contains(g.skipKeys, holder.Key) {
+	if err != nil || !ok {
 		return "", err
 	}
 	// An outside_version entry of the holder covers none of its subtasks.
@@ -3891,9 +3897,6 @@ func (g *approvalGate) holder(ctx context.Context, issue jira.Issue) (jira.Issue
 func (g *approvalGate) openSubtasks(ctx context.Context, holder jira.Issue) (string, error) {
 	var open []string
 	for _, key := range holder.Subtasks {
-		if slices.Contains(g.skipKeys, key) {
-			continue
-		}
 		// An outside_version entry stands in for the version check alone:
 		// the subtask holds its parent as without the entry.
 		if item, dormant := g.conf.DormantFor(key, holder.Key); dormant && item.OutsideVersion == "" {
@@ -3910,7 +3913,7 @@ func (g *approvalGate) openSubtasks(ctx context.Context, holder jira.Issue) (str
 	if len(open) == 0 {
 		return "", nil
 	}
-	return fmt.Sprintf("%s is %s with open subtasks %s: move them to Done or name %s in release_notes.jira.skip_keys", holder.Key, holder.Status, strings.Join(open, ", "), holder.Key), nil
+	return fmt.Sprintf("%s is %s with open subtasks %s: move them to Done", holder.Key, holder.Status, strings.Join(open, ", ")), nil
 }
 
 // item checks one item against the statuses and the approved version. An
