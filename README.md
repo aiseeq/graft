@@ -333,7 +333,8 @@ A task whose messages nobody reads, as when the session that sent it is gone and
 its pipe is full, is not admitted: at its turn it leaves the queue, the tasks
 behind it go on, and it comes back to its place once the messages are read. A
 pipe that fills up only after the admission stops the task as it stops any
-program, and the queue goes on beside it.
+program, and the queue goes on beside it. Commit and stack lock queues also
+leave an unread head aside and return it to its place after its messages are read.
 
 With `load.order: cost` the ordinary tickets of the queue do not go by arrival
 alone: a ticket stands 10 seconds behind its arrival for each core second its
