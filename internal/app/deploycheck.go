@@ -85,10 +85,6 @@ func (a *App) DeployCheck(ctx context.Context, target, reviewerAgreed string) er
 	// Freeze refusals are useful even when an earlier check already failed.
 	refuse(a.checkFreeze(ctx, r, DeployOptions{}))
 	refuse(a.checkFreezeAdvisoryPreflight(r))
-	refuse(a.checkIntegrations(ctx, r))
-	if in := r.target.Integrations; in != nil && in.Staged() {
-		a.printf("the deploy script compares the integrations with %s during the deploy: graft deploy check-integrations <build>", r.target.Requires)
-	}
 	if len(refusals) == 0 {
 		a.printNotChecked(r)
 		a.printf("graft deploy %s passes its checks now; deps and confirmation run during the deploy", r.name)

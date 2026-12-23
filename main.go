@@ -1833,10 +1833,10 @@ func flagsCmd(ctx context.Context, a *app.App, args []string) error {
 }
 
 // deployFlagsMisplaced tells whether flags reach a subcommand that does not
-// take them: script args check-head and check-integrations, log flags anything but logs, deploy
+// take them: script args check-head, check and versions, log flags anything but logs, deploy
 // flags any subcommand.
 func deployFlagsMisplaced(sub string, scriptArgs, logFlags, deployFlags bool) bool {
-	return scriptArgs && (sub == "check-head" || sub == "check-integrations" || sub == "check" || sub == "versions") || logFlags && sub != "logs" || deployFlags && isDeploySubcommand(sub)
+	return scriptArgs && (sub == "check-head" || sub == "check" || sub == "versions") || logFlags && sub != "logs" || deployFlags && isDeploySubcommand(sub)
 }
 
 func deployCmd(ctx context.Context, a *app.App, args []string) error {
@@ -1971,8 +1971,6 @@ func readOnlyDeployCmd(ctx context.Context, a *app.App, pos, scriptArgs []string
 	switch {
 	case pos[0] == "check-head" && len(pos) == 1:
 		return a.DeployCheckHead
-	case pos[0] == "check-integrations" && len(pos) <= 2:
-		return func() error { return a.DeployCheckIntegrations(ctx, strings.Join(pos[1:], "")) }
 	case pos[0] == "status" && len(pos) == 2:
 		return func() error { return a.DeployStatus(ctx, pos[1], scriptArgs) }
 	case pos[0] == "check" && len(pos) == 2:

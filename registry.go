@@ -143,7 +143,6 @@ var registrySpecs = []registrySpec{
 	{path: "deploy sweep", rest: "args", source: "deploy", selectFlags: "apply no-cache"},
 	{path: "deploy handover", rest: "args", source: "deploy", selectFlags: "glint-ticket no-cache"},
 	{path: "deploy check-head", rest: "none", source: "deploy", selectFlags: "no-cache"},
-	{path: "deploy check-integrations", rest: "args", source: "deploy", selectFlags: "no-cache"},
 	{path: "run", rest: "after-dashdash", manual: "--heavy --no-cache --past-load --rerun", values: "--past-load"},
 	{path: "tasks", rest: "none"}, {path: "start", rest: "args"},
 	{path: "stop", rest: "args"}, {path: "restart", rest: "args"},

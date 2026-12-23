@@ -1346,11 +1346,10 @@ when the task ends and is not carried to another deploy.
 | `graft deploy [--redeploy] [--take-back --reason TEXT] [--unapproved] [--past-freeze REASON] [--glint-ticket KEY] [--reviewer-agreed KEY@ACCOUNT,...] <target> [-- args]` | run the project's deploy script between graft's checks; `--redeploy` permits deploying again only when HEAD is the commit the target already runs (`deployed_sha`), `--take-back --reason` permits taking back deployed commits on targets without `approved_release` and records the reason, `--unapproved` collects approval results without refusing the deploy, `--past-freeze` records a reason for deploying through an active freeze, `--glint-ticket` names the item that takes the glint findings of the deployed commit (`release_notes.glint`), `--reviewer-agreed` records reviewer account IDs that answered yes |
 | `graft deploy freeze <target> [Jira version]` | cut and push the configured freeze branch and annotated freeze tag; without a version, show the active freeze |
 | `graft deploy thaw <target> --reason REASON` | end the active freeze and remove its freeze and journal tags from every remote |
-| `graft deploy check [--reviewer-agreed KEY@ACCOUNT,...] <target>` | what `graft deploy [--reviewer-agreed ...] <target>` would refuse now, read only: missing `.env` keys and deps, unpublished work, the window, `requires`, `approved_release` with the items of the commits outside it (summary, status, fix versions), the review guard, the integrations; exit 1 when it would refuse |
+| `graft deploy check [--reviewer-agreed KEY@ACCOUNT,...] <target>` | what `graft deploy [--reviewer-agreed ...] <target>` would refuse now, read only: missing `.env` keys and deps, unpublished work, the window, `requires`, `approved_release` with the items of the commits outside it (summary, status, fix versions), the review guard; exit 1 when it would refuse |
 | `graft deploy versions` | the version and the commit each target runs, with the remote branches at it, required targets first |
 | `graft deploy status <target>` / `logs <target> [--lines N] [--grep RE]` | the target's status and logs commands |
 | `graft deploy check-head` | for deploy scripts: HEAD is still the commit being deployed |
-| `graft deploy check-integrations [build]` | for deploy scripts: the uploaded build configures every integration the target from `requires` runs (see Integrations) |
 | `graft <task> [-- args]` / `graft run <task> [-- args]` | run a task with its deps. Use `--rerun [TEST]` to repeat failed tests individually |
 | `graft tasks` | every task, building blocks and deps included |
 | `graft start` / `stop` / `restart [service]` | background services, all of them without a name |
@@ -3738,8 +3737,6 @@ remove the dormant entry once the feature is enabled and checked.
    Release windows). `--unapproved` does not skip this.
    With a `window` and a hotfix branch more checks come here; see Release
    windows below.
-   With `integrations`, the target must configure every integration the
-   target from `requires` runs; see Integrations below.
 4. Run the `deps` tasks, exactly as a task's deps run: in order, each at most
    once (deps of deps included), a `test_db: true` task with the test database
    up and its DSN. A failure ends the deploy before the deploy script runs or
@@ -4108,14 +4105,13 @@ Refusals carry check IDs; `refs` optionally maps them to project rule numbers.
 `graft deploy check` lists the refusals and prints the `manual` reminders even
 when checks fail. It checks `graft deploy <target>` without flags but `--reviewer-agreed`, which it takes too: what it
 names is what that deploy from the same branch to the same target refuses
-before the deps; only the deps, the confirmation and, for an `integrations`
-command with `{staged}`, the comparison the deploy script makes run during
+before the deps; only the deps and the confirmation run during
 the deploy alone. The check names, in one pass, the missing `.env` keys and
 deps, a dirty tree, unpublished commits, sudo refused here, the window,
 `requires`, the same-commit refusal (`--redeploy` passes it), the take-back,
 the hotfix, `commit-items`, the release version checks, the window version
-contents, the review guard (`--reviewer-agreed` passes it), the freeze and
-the integrations (for `{staged}`, the exceptions file); a Jira read that
+contents, the review guard (`--reviewer-agreed` passes it) and
+the freeze; a Jira read that
 fails refuses its commit or task alone. The deploy stops at the first of the
 missing `.env` keys and deps, sudo refused here, a dirty tree, unpublished
 commits and the window, the check that comes first; past them it runs the
@@ -4124,8 +4120,7 @@ refused (a failed read of the deployed commit and a freeze's branch refusal
 too), the deploy reads no record under sudo with a password prompt: it
 reads them as the check does, with `sudo -n`, and when that fails names
 what it did not check; should no refusal stand beside such a read, the read
-refuses as it is. The check runs the `integrations` command as the deploy
-does: a command with `sudo` in it may ask for the password there too. A check that needs what a refusal failed to give is skipped and
+refuses as it is. A check that needs what a refusal failed to give is skipped and
 named on a line `not checked: <checks> — closed by the refusal <refusal>`:
 
 - the deployed commit not read: `approved_release` and the version checks;
@@ -4475,39 +4470,6 @@ deploy:
   `none`, `issue`, `summary`, `type`, `technical`, `freeze_journal`, `exceptions`.
 - The release is live by then: a failure prints `graft: release page NOT
   PUBLISHED: <why>` and makes the deploy exit 1.
-
-### Integrations
-
-```yaml
-deploy:
-  targets:
-    prod:
-      requires: test
-      integrations:
-        command: app --print-integrations     # one integration a line
-        exceptions: deploy/integration-exceptions.conf
-```
-
-- `command` runs in the environment of the target and of the one from
-  `requires`, and prints the integrations each configuration turns on, one a
-  line. An integration `requires` runs that this target lacks stops the
-  deploy before deps and sudo, unless `exceptions` excuses it; `graft deploy
-  check` compares them too, and refuses alike.
-- `exceptions` is a file of `integration|reason` lines, `#` comments and
-  blank lines skipped. A line without its reason, a name twice or a missing
-  file is an error; an exception the comparison does not need any more (the
-  target has it now, or `requires` no longer runs it) is a warning.
-- A command that only the new build answers right, the build asking its own
-  configuration by the rules it starts with, takes `{staged}`: `command: sudo
-  -u app {staged} --print-integrations` with `running: /opt/app/bin/app`,
-  the build the target from `requires` runs, as `{staged}` there. graft
-  deploy then leaves the comparison to the deploy script, which calls
-  `graft deploy check-integrations <uploaded build>` once the build is on the
-  target and before it switches to it; graft records the deploy only after
-  that call passed for the commit being deployed. Then `graft deploy check`
-  and the deploy before deps read the exceptions file only.
-  For `{staged}`, the marker in `.git/graft-deploy` must be a regular file or
-  absent; check and deploy refuse alike if that path is a directory or a link.
 
 ### Version modes
 

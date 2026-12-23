@@ -467,7 +467,6 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 		targetErr,
 		a.checkFreeze(ctx, r, o),
 		a.checkFreezeAdvisoryPreflight(r),
-		a.checkIntegrations(ctx, r),
 	)
 	if err := r.settlePromptSkipped(blockers); err != nil {
 		a.printNotChecked(r)
@@ -507,9 +506,6 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 	if err := deploy.CheckHead(r.repo, r.cfg.Deploy, r.head); err != nil {
 		return errors.Join(fmt.Errorf("the deploy script finished, but %w; the deployed commit is not recorded", err), a.recordFreezeJournal(r))
 	}
-	if err := requireIntegrationsChecked(r); err != nil {
-		return errors.Join(err, a.recordFreezeJournal(r))
-	}
 	a.printf("deployed %s to %s", gitx.Short(r.head), r.name)
 	recordErr := a.recordDeployment(ctx, r)
 	a.reportReviewerReminder(ctx, r)
@@ -530,9 +526,6 @@ func (a *App) reportReviewerReminder(ctx context.Context, r *deployRun) {
 }
 
 func (a *App) prepareDeployTarget(ctx context.Context, r *deployRun) (func() error, error) {
-	if err := a.leaveIntegrationsToScript(r); err != nil {
-		return nil, err
-	}
 	if !r.takeBackActive {
 		return func() error { return nil }, nil
 	}
