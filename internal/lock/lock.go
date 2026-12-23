@@ -465,7 +465,7 @@ func queueGuardWithReport(ctx context.Context, path string, report queueWaitRepo
 // is done. Tickets are .lticket files: graft before them judged a ticket by
 // its pid, which from another PID namespace finds every ticket dead.
 func enqueue(ctx context.Context, path, holder string, priority bool) (*flock.Flock, string, error) {
-	fl, ticket, _, err := placeTicket(ctx, path, ticketText(holder), "", priority, queueWaitReporter{interval: retryDelay, log: os.Stderr})
+	fl, ticket, _, err := placeTicket(ctx, path, ticketText(holder), place{priority: priority}, queueWaitReporter{interval: retryDelay, log: os.Stderr})
 	return fl, ticket, err
 }
 
@@ -475,13 +475,31 @@ func ticketText(holder string) []byte {
 	return fmt.Appendf(nil, "%s, pid %d, queued since %s", holder, os.Getpid(), time.Now().Format(time.RFC3339))
 }
 
-// placeTicket writes a live ticket under the queue guard at place, the
-// file pattern of a ticket that left the queue, or, when place is empty, at
-// the next sequence number of the queue. It returns the place it used.
-func placeTicket(ctx context.Context, path string, text []byte, place string, priority bool, report queueWaitReporter) (ticketLock *flock.Flock, ticket, used string, retErr error) {
+// place is where a ticket stands in its queue. The number is the time the
+// ticket joined, in milliseconds, so that delay can put an ordinary ticket
+// behind those that join up to that much later. A priority ticket has no delay.
+type place struct {
+	number   uint64
+	delay    time.Duration
+	priority bool
+}
+
+// prefix begins the file name of a ticket at p, all but its random part.
+// Priority tickets sort ahead of the digits an ordinary name has there.
+func (p place) prefix(path string) string {
+	if p.priority {
+		return fmt.Sprintf("%s.queue.-%020d.", filepath.Base(path), p.number)
+	}
+	return fmt.Sprintf("%s.queue.%020d.", filepath.Base(path), p.number+uint64(max(0, p.delay).Milliseconds()))
+}
+
+// placeTicket writes a live ticket under the queue guard at p, the place of a
+// ticket that left the queue, or, when p has no number, as one that joins now.
+// It returns the place it used.
+func placeTicket(ctx context.Context, path string, text []byte, p place, report queueWaitReporter) (ticketLock *flock.Flock, ticket string, used place, retErr error) {
 	guard, err := queueGuardWithReport(ctx, path, report)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("joining the queue for %s: %w", path, err)
+		return nil, "", place{}, fmt.Errorf("joining the queue for %s: %w", path, err)
 	}
 	defer func() {
 		if err := guard.Close(); err != nil {
@@ -492,46 +510,45 @@ func placeTicket(ctx context.Context, path string, text []byte, place string, pr
 			retErr = errors.Join(retErr, fmt.Errorf("closing the queue guard for %s: %w", path, err))
 		}
 	}()
-	if place == "" {
-		place, err = nextPlace(path, priority)
+	if p.number == 0 {
+		p.number, err = nextNumber(path, time.Now())
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", place{}, err
 		}
 	}
-	ticketLock, ticket, err = createLive(filepath.Dir(path), place, text)
+	ticketLock, ticket, err = createLive(filepath.Dir(path), p.prefix(path)+"*.lticket", text)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("writing a queue ticket for %s: %w", path, err)
+		return nil, "", place{}, fmt.Errorf("writing a queue ticket for %s: %w", path, err)
 	}
-	return ticketLock, ticket, place, nil
+	return ticketLock, ticket, p, nil
 }
 
-// nextPlace takes the queue's next sequence number, under the queue guard,
-// and returns the file pattern of a ticket with it.
-func nextPlace(path string, priority bool) (string, error) {
+// nextNumber takes the number of a ticket that joins the queue now, under the
+// queue guard: the time in milliseconds, or one more than the last number, so
+// that a clock set back never puts a ticket ahead of the queue. Graft before
+// 2.173 counted from 1 and adds 1 to whatever it finds here, so its tickets
+// keep their turn beside these.
+func nextNumber(path string, now time.Time) (uint64, error) {
 	sequencePath := path + ".queue.next"
 	var sequence uint64
 	data, err := os.ReadFile(sequencePath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("reading the queue sequence for %s: %w", path, err)
+		return 0, fmt.Errorf("reading the queue sequence for %s: %w", path, err)
 	}
 	if len(data) != 0 {
 		sequence, err = strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
 		if err != nil {
-			return "", fmt.Errorf("reading the queue sequence for %s: %w", path, err)
+			return 0, fmt.Errorf("reading the queue sequence for %s: %w", path, err)
 		}
 	}
 	if sequence == ^uint64(0) {
-		return "", fmt.Errorf("queue sequence exhausted for %s", path)
+		return 0, fmt.Errorf("queue sequence exhausted for %s", path)
 	}
-	sequence++
+	sequence = max(sequence+1, uint64(max(0, now.UnixMilli())))
 	if err := writeQueueFile(sequencePath, []byte(strconv.FormatUint(sequence, 10))); err != nil {
-		return "", fmt.Errorf("writing the queue sequence for %s: %w", path, err)
+		return 0, fmt.Errorf("writing the queue sequence for %s: %w", path, err)
 	}
-	prefix := ""
-	if priority {
-		prefix = "-"
-	}
-	return fmt.Sprintf("%s.queue.%s%020d.*.lticket", filepath.Base(path), prefix, sequence), nil
+	return sequence, nil
 }
 
 // rejoinStateWrite restores a rejoined ticket's state; tests replace it to

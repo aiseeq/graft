@@ -44,14 +44,18 @@ type admissionRecord struct {
 	Rush         string             `json:"rush,omitempty"`
 	RushProject  string             `json:"rush_project,omitempty"`
 	RushTicket   string             `json:"rush_ticket,omitempty"`
-	LA1          *float64           `json:"la1,omitempty"`
-	Runnable     *float64           `json:"runnable,omitempty"`
-	Blocked      *int               `json:"blocked,omitempty"`
-	IOSome       *float64           `json:"io_some,omitempty"`
-	IOFull       *float64           `json:"io_full,omitempty"`
-	Limit        *float64           `json:"limit,omitempty"`
-	SinceLastS   *float64           `json:"since_last_s,omitempty"`
-	ShortWindow  string             `json:"short_window,omitempty"`
+	// ForecastCoreS, by ForecastBy, put the ticket DelayS behind its arrival.
+	ForecastCoreS float64  `json:"forecast_core_s,omitempty"`
+	ForecastBy    string   `json:"forecast_by,omitempty"`
+	DelayS        float64  `json:"delay_s,omitempty"`
+	LA1           *float64 `json:"la1,omitempty"`
+	Runnable      *float64 `json:"runnable,omitempty"`
+	Blocked       *int     `json:"blocked,omitempty"`
+	IOSome        *float64 `json:"io_some,omitempty"`
+	IOFull        *float64 `json:"io_full,omitempty"`
+	Limit         *float64 `json:"limit,omitempty"`
+	SinceLastS    *float64 `json:"since_last_s,omitempty"`
+	ShortWindow   string   `json:"short_window,omitempty"`
 	// Continues marks a step admitted past the queue, by load.continue.
 	Continues      bool     `json:"continues,omitempty"`
 	MemAvailableMB *float64 `json:"mem_available_mb,omitempty"`
@@ -120,6 +124,10 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 	case m.pastLoad != "" && !m.rushState.eligible():
 		rec.PastLoad = m.pastLoad
 	}
+	rec.ForecastCoreS, rec.ForecastBy = m.forecast.CoreS, m.forecast.By
+	if !priority {
+		rec.DelayS = m.delay.Seconds()
+	}
 	if m.haveView {
 		m.addLoadView(&rec)
 	}
@@ -179,7 +187,7 @@ type deferredAdmission struct {
 	queueAt time.Time
 }
 
-func (m *machine) joinTicket(ctx context.Context, path, holder string, priority bool, log io.Writer, waits *lock.GuardWaits) (*lock.Ticket, error) {
+func (m *machine) joinTicket(ctx context.Context, path, holder string, priority bool, delay time.Duration, log io.Writer, waits *lock.GuardWaits) (*lock.Ticket, error) {
 	d := m.deferred
 	if d != nil && d.tickets[path] != nil {
 		previous := d.tickets[path]
@@ -188,7 +196,7 @@ func (m *machine) joinTicket(ctx context.Context, path, holder string, priority 
 		}
 		return previous.RejoinWithGuardWaits(ctx, waits)
 	}
-	t, err := lock.JoinFIFOWithGuardWaits(ctx, path, holder, priority, queueMessageInterval, log, waits)
+	t, err := lock.JoinFIFOLater(ctx, path, holder, priority, delay, queueMessageInterval, log, waits)
 	if err == nil && d != nil {
 		d.tickets[path] = t
 	}

@@ -408,8 +408,12 @@ type frame struct {
 	releaseAdmission func() error
 	// worker is set in the exec of a step another graft sent here, and
 	// stepEnd leaves the mark its next step continues by.
-	worker           *workerStep
-	stepEnd          func() error
+	worker  *workerStep
+	stepEnd func() error
+	// argv is the command of an exec, which with its profile names its cost.
+	// forecast is what load.order: cost expected of the task, nil without it.
+	argv             []string
+	forecast         *stats.CostForecast
 	loadMachine      string
 	loadMachineSet   bool
 	mixedLoadMachine bool
@@ -5039,6 +5043,7 @@ func (r *Runner) prepareExec(ctx context.Context, f *frame, t *config.Task, dir 
 		return nil, nil
 	}
 	if len(t.Run) == 1 {
+		f.argv = t.Run[0].Argv
 		sent, sentErr := workerTicket(t.Run[0].Argv)
 		if sentErr != nil {
 			fmt.Fprintln(r.Stderr, "graft: worker admission unlinked:", sentErr)
@@ -6101,6 +6106,9 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 		}
 	}
 	use = taskLoad(use, f, rec.Host)
+	if err := r.recordCost(f, &rec, use); err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: cost not recorded: %v\n", f.task, err)
+	}
 	if f.db != nil {
 		if use.DB = f.db.Stop(); use.DB.Err == nil {
 			use.DBKnown = true
@@ -6547,7 +6555,7 @@ func BaseEnv() ([]string, error) {
 	// it into the key of a test that calls os.Getwd, and the same code
 	// called from elsewhere would miss the test cache. A shell sets its own.
 	// Non-nil even when empty: the runner caches it and nil means not read yet.
-	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
+	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, costEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
 }
 
 // localAdmission consumes a winning admission without rejoining the FIFO.
@@ -6982,6 +6990,9 @@ func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.
 	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].worker != nil {
 		step := r.frames[n-1].worker
 		options = append(options, loadgate.ContinueStep(step.key.StepID, step.continues))
+	}
+	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && l.Order == userconfig.OrderCost {
+		options = append(options, loadgate.ByCost(r.forecastCost(r.frames[n-1])))
 	}
 	kind, past := r.kind(name), r.pastLoad()
 	var settle time.Duration

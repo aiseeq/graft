@@ -71,6 +71,7 @@ load:                            # heavy tasks on a shared machine (heavy: true 
     free: 10GB                   # MemAvailable must be at least this; units MB, GB, MiB, GiB
     work: 120s                   # run time of the steps since the last ordinary admission
     gap: 30s                     # longest pause between two steps
+  order: arrival                 # default; cost: cheap tasks go ahead of dear ones that came up to an hour earlier (see below)
 limits:                          # graft stats marks the tasks over them, by median without the waits; a run over says so when it ends; project .graft.yaml limits override these except machine-wide light
   gate: 1m                       # default 1m: the full graft gate
   task: 8m                       # default 8m: any other task, a test run before a deploy, merge or release
@@ -324,6 +325,21 @@ with the reason on stderr. The file `continues/continues.pause` or
 timers, the second for a person. The `admitted` line of such a step in
 `admissions.jsonl` has `continues` and `mem_available_mb`; the mark holds
 `runnable`, `la1` and `mem_available_mb` as the step ended.
+
+With `load.order: cost` the ordinary tickets of the queue do not go by arrival
+alone: a ticket stands 10 seconds behind its arrival for each core second its
+task is expected to take, an hour at most. A task of 5 core seconds goes ahead
+of one of 2500 that came up to an hour earlier, and none that comes an hour
+later passes anybody. The order says only who is next; whether the machine
+takes the next one is still decided by its load. The expectation is the mean of
+the last 10 runs of the same command in the same project (numbers and hashes in
+its text aside), of the last 30 runs of its profile until the command has two,
+and 60 core seconds when neither has run. What a run took is its CPU time, or
+0.3 of its own time when that is more; `heavy-history/cost/` beside
+`stats.jsonl` keeps it for 14 days. A step sent by another graft names its
+command in `GRAFT_COST_KEY`. Priority tickets stay ahead of all of them, in
+order of arrival. `order: arrival` turns it off for the tickets that join from
+then on.
 
 A heavy task inside
 a heavy task or the gate was admitted with it, and so is a graft that the
@@ -2639,6 +2655,11 @@ graft's version, pid and command line. A
   least one second. Absent when nothing waited.
 - `pre_queue_s`, on a gate task line, is the time from the gate's start until it first asks to join the load queue (the short wait for the queue guard inside joining is not included), minus waits in that interval already counted in `wait_s` and `wait_why` (including `load-check`, `host-check` and `prequeue turn`). It does not add to those wait fields. Written as 0 when every second of that interval is already a counted wait; absent when the gate never reaches a load queue.
 - `pre_queue_skip`, on a gate task line, gives the short reason the go fix check was skipped before the queue: `busy: io`, `busy: writeback`, `busy: swap`, `busy: quiet`, `turn`, `timeout` or `error`. Absent when the check was not skipped.
+- `core_s`, `forecast_core_s` and `forecast_by`, on the line of a task admitted
+  with `load.order: cost`, are what it took in core seconds, what the queue
+  expected, and by what: `step`, `profile` or `none`. An interrupted run has no
+  `core_s`. The admission's line in `admissions.jsonl` has the forecast too, and
+  `delay_s`, how far behind its arrival it put the ticket.
 - `waited_behind`, on a task line that waited for a queue or lock, names the
   command and task ahead of it (for example `graft build (starting a heavy
   task)`). Queue time overlapping quiet mode is counted as `quiet`, not
@@ -2923,6 +2944,9 @@ without matching timestamps or process IDs.
 - `GRAFT_CONTINUES=<step_id>` after that key names the last step this process
   finished on the host, for `load.continue`. One step carries each name, a
   repeat carries none, and the second `env` removes it too.
+- `GRAFT_COST_KEY=<digest>:<profile>` after them names the command of the step
+  for `load.order: cost` on the host: there every sent step is the same
+  wrapper. The second `env` removes it as well.
 - `remote-broken.jsonl` includes the key on the failure record, including
   retries whose launcher failed before a process step could be recorded.
 

@@ -24,7 +24,7 @@ type Ticket struct {
 	path      string
 	holder    string
 	text      []byte
-	place     string
+	place     place
 	fl        *flock.Flock
 	name      string
 	report    queueWaitReporter
@@ -151,16 +151,24 @@ func JoinFIFOWithTimeout(ctx context.Context, path, holder string, priority bool
 // JoinFIFOWithGuardWaits also collects guard waits from joining and later
 // ticket operations. The caller drains waits after releasing its locks.
 func JoinFIFOWithGuardWaits(ctx context.Context, path, holder string, priority bool, timeout time.Duration, log io.Writer, waits *GuardWaits) (*Ticket, error) {
+	return JoinFIFOLater(ctx, path, holder, priority, 0, timeout, log, waits)
+}
+
+// JoinFIFOLater queues an ordinary ticket as if it had joined delay later:
+// those that join meanwhile with a smaller delay go first, and none that joins
+// after it does. A priority ticket keeps its turn, and takes the delay when it
+// moves back to the ordinary ones.
+func JoinFIFOLater(ctx context.Context, path, holder string, priority bool, delay, timeout time.Duration, log io.Writer, waits *GuardWaits) (*Ticket, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("creating the lock directory: %w", err)
 	}
 	report := queueWaitReporter{interval: timeout, log: log, waits: waits}
 	text := ticketText(holder)
-	fl, name, place, err := placeTicket(ctx, path, text, "", priority, report)
+	fl, name, at, err := placeTicket(ctx, path, text, place{delay: delay, priority: priority}, report)
 	if err != nil {
 		return nil, err
 	}
-	return &Ticket{path: path, holder: holder, text: text, place: place, fl: fl, name: name, report: report}, nil
+	return &Ticket{path: path, holder: holder, text: text, place: at, fl: fl, name: name, report: report}, nil
 }
 
 // Rejoin puts a new ticket into the queue at the place of t, which left it:
@@ -183,11 +191,11 @@ func (t *Ticket) queueWaits() *GuardWaits {
 func (t *Ticket) RejoinWithGuardWaits(ctx context.Context, waits *GuardWaits) (*Ticket, error) {
 	t.stateMu.Lock()
 	t.report.waits = waits
-	place := t.place
+	at := t.place
 	stateData := append([]byte(nil), t.stateData...)
 	report := t.report
 	t.stateMu.Unlock()
-	fl, name, place, err := placeTicket(ctx, t.path, t.text, place, false, report)
+	fl, name, at, err := placeTicket(ctx, t.path, t.text, at, report)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +206,7 @@ func (t *Ticket) RejoinWithGuardWaits(ctx context.Context, waits *GuardWaits) (*
 			fmt.Fprintf(os.Stderr, "graft: restoring optional queue state after rejoining %s: %v\n", t.path, err)
 		}
 	}
-	return &Ticket{path: t.path, holder: t.holder, text: t.text, place: place, fl: fl, name: name, report: report, stateData: stateData}, nil
+	return &Ticket{path: t.path, holder: t.holder, text: t.text, place: at, fl: fl, name: name, report: report, stateData: stateData}, nil
 }
 
 // Acquire waits until the ticket heads the queue and the lock is free, and
@@ -314,12 +322,12 @@ func (t *Ticket) Priority() bool {
 }
 
 func (t *Ticket) priorityLocked() bool {
-	return strings.HasPrefix(t.place, priorityPlace(t.path))
+	return t.place.priority
 }
 
 // SetPriority moves the ticket to the priority tickets, or back to the
 // ordinary ones, at its own number: among those it queues as if it had joined
-// there. The ticket's file is renamed under the queue guard, so the ticket is
+// there, with its delay among the ordinary ones only. The ticket's file is renamed under the queue guard, so the ticket is
 // never out of the queue nor in it twice, and an error leaves it where it
 // was. A ticket that left the queue takes the class for its Rejoin. It is not
 // for use beside a wait of the same ticket.
@@ -342,14 +350,10 @@ func (t *Ticket) setPriority(ctx context.Context, priority bool) (retErr error) 
 	if t.priorityLocked() == priority {
 		return nil
 	}
-	ordinary, first := filepath.Base(t.path)+".queue.", priorityPlace(t.path)
-	from, to := ordinary, first
-	if !priority {
-		from, to = first, ordinary
-	}
-	place := to + strings.TrimPrefix(t.place, from)
+	to := t.place
+	to.priority = priority
 	if t.left {
-		t.place = place
+		t.place = to
 		return nil
 	}
 	guard, err := queueGuardWithReport(ctx, t.path, t.report)
@@ -357,7 +361,7 @@ func (t *Ticket) setPriority(ctx context.Context, priority bool) (retErr error) 
 		return fmt.Errorf("moving in the queue for %s: %w", t.path, err)
 	}
 	defer func() { retErr = errors.Join(retErr, guard.Close()) }()
-	name := filepath.Join(filepath.Dir(t.name), to+strings.TrimPrefix(filepath.Base(t.name), from))
+	name := filepath.Join(filepath.Dir(t.name), to.prefix(t.path)+strings.TrimPrefix(filepath.Base(t.name), t.place.prefix(t.path)))
 	if err := os.Rename(t.name, name); err != nil {
 		return fmt.Errorf("moving in the queue for %s: %w", t.path, err)
 	}
@@ -365,13 +369,9 @@ func (t *Ticket) setPriority(ctx context.Context, priority bool) (retErr error) 
 	if err := os.Rename(oldState, newState); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(os.Stderr, "graft: moving optional queue state for %s: %v\n", t.path, err)
 	}
-	t.name, t.place = name, place
+	t.name, t.place = name, to
 	return nil
 }
-
-// priorityPlace begins the file names of the priority tickets queued for the
-// lock at path: they sort ahead of the digits an ordinary name has there.
-func priorityPlace(path string) string { return filepath.Base(path) + ".queue.-" }
 
 // Leave removes the ticket from the queue; later calls return the first
 // call's error.
@@ -429,7 +429,7 @@ func Ahead(ctx context.Context, path string, priority bool) ([]string, error) {
 	if err := errors.Join(readErr, guard.Close()); err != nil {
 		return nil, err
 	}
-	priorityTickets := priorityPlace(path)
+	priorityTickets := filepath.Base(path) + ".queue.-"
 	holders := make([]string, 0, len(queue))
 	for _, entry := range queue {
 		if priority && !strings.HasPrefix(filepath.Base(entry.path), priorityTickets) {

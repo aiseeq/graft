@@ -247,11 +247,20 @@ type MachineLoad struct {
 	Interval time.Duration `yaml:"interval"`
 	Poll     time.Duration `yaml:"poll"`
 	Continue *ContinueLoad `yaml:"continue"`
+	// Order is the order of the ordinary tickets: OrderCost, or by arrival.
+	Order string `yaml:"order"`
 	// Strict YAML decoding still accepts these retired keys in config.yaml.
 	LegacyMeanCandidate  bool `yaml:"mean_candidate"`
 	LegacyNoFirstMeasure bool `yaml:"no_first_measure"`
 	LegacyLA1Impact      bool `yaml:"la1_impact"`
 }
+
+// OrderArrival and OrderCost are the values of load.order: first come, first
+// served, or cheap tasks ahead of dear ones that joined up to an hour earlier.
+const (
+	OrderArrival = "arrival"
+	OrderCost    = "cost"
+)
 
 // ContinueLoad lets the next step of a check that another machine sends here
 // start without the queue, soon after the previous one ended. Load.Continue
@@ -309,7 +318,7 @@ func (b *ByteSize) UnmarshalYAML(node *yaml.Node) error {
 // DefaultLoad is a shared machine's: heavy tasks start while fewer tasks are
 // ready to run than it has threads, with the disk and the swap calm. The
 // count is averaged over several readings.
-var DefaultLoad = MachineLoad{Threads: 4, Settle: 10 * time.Second, Interval: 5 * time.Second, Poll: 5 * time.Second}
+var DefaultLoad = MachineLoad{Threads: 4, Settle: 10 * time.Second, Interval: 5 * time.Second, Poll: 5 * time.Second, Order: OrderArrival}
 
 // LoadSettings is the user's load settings over the defaults; without a user
 // config it is the defaults.
@@ -343,7 +352,12 @@ func (l *MachineLoad) normalize(path string) error {
 			return err
 		}
 	}
+	if l.Order == "" {
+		l.Order = d.Order
+	}
 	switch {
+	case l.Order != OrderArrival && l.Order != OrderCost:
+		return fmt.Errorf("%s: load.order: %q is neither %s nor %s", path, l.Order, OrderArrival, OrderCost)
 	case l.Threads < 0:
 		return fmt.Errorf("%s: load.threads: %d is negative", path, l.Threads)
 	case l.Interval < 0:

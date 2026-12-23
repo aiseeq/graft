@@ -188,7 +188,7 @@ func pruneHeavyHistoryDaily(root string, now time.Time) error {
 // pruneHeavyHistoryFiles removes history files untouched for the whole window
 // and temporary files a writer left behind more than a day ago.
 func pruneHeavyHistoryFiles(dir string, now time.Time) error {
-	for _, kind := range []string{"task", "exec"} {
+	for _, kind := range []string{"task", "exec", "cost"} {
 		entries, err := os.ReadDir(filepath.Join(dir, kind))
 		if os.IsNotExist(err) {
 			continue
