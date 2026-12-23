@@ -4264,18 +4264,22 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	}
 	r.goFixStep = builtin && isBuiltinGoFixDiff(s)
 	defer func() { r.goFixStep = false }()
+	userArgs := args
+	if t.Tests == config.TestsJest {
+		userArgs = jestArgs(s, args, r.Root)
+	}
 	var cmd *exec.Cmd
 	var words []string
 	directGoTest := false
 	if s.Shell != "" {
-		line, err := envs.ShellArgs(s.Shell, args, nil)
+		line, err := envs.ShellArgs(s.Shell, userArgs, nil)
 		if err != nil {
 			return err
 		}
 		cmd = exec.CommandContext(ctx, "sh", "-c", line)
 		words = strings.Fields(line)
 	} else {
-		argv, err := r.argv(s, t, args, vars)
+		argv, err := r.argv(s, t, userArgs, vars)
 		if err != nil {
 			return err
 		}

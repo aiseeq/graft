@@ -2537,10 +2537,17 @@ dotenv_sets:                   # key lists several tasks and services share
   warning. The report of a jest step that ran on the `remote_heavy` host
   comes back from there (see `remote_heavy`).
 
+  A path among the user's arguments of a `tests: jest` step selects test files
+  by their path inside the repository: jest alone matches it against the
+  absolute path, where a word of the work tree's name selects everything. It
+  stays a regular expression and also matches literally, so `app/[id]` finds
+  its directory. A path that selects no file fails the run, also with
+  `--passWithNoTests` in the step.
+
   ```yaml
   jest-unit:
     tests: jest
-    run: [[npx, jest, --json, '--outputFile=${GRAFT_TEST_REPORT}']]
+    run: [[npx, jest, --json, '--outputFile=${GRAFT_TEST_REPORT}', '{args}']]
   e2e:
     tests: playwright
     run: [[env, 'PLAYWRIGHT_JSON_OUTPUT_FILE=${GRAFT_TEST_REPORT}', npx, playwright, test, '--reporter=dot,json']]
