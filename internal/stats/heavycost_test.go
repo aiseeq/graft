@@ -54,6 +54,32 @@ func TestForecastCost(t *testing.T) {
 	check("written anew", short, CostForecast{3, "step"})
 }
 
+// TestSentStepsDoNotTellTheWholeTask: the steps another machine sends are
+// parts of the task whose profile they name. A command costs the same sent or
+// not.
+func TestSentStepsDoNotTellTheWholeTask(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	task := NewCostKey("projectA:gate", nil)
+	step := NewCostKey("projectA:gate", []string{"go", "vet"})
+	step.Sent = true
+	unknown := NewCostKey("projectA:gate", []string{"go", "test"})
+	unknown.Sent = true
+	for k, cost := range map[CostKey]float64{task: 2500, step: 5} {
+		for range 3 {
+			if err := AddCost(path, k, cost); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	here := step
+	here.Sent = false
+	for k, want := range map[CostKey]CostForecast{task: {2500, "profile"}, unknown: {5, "profile"}, step: {5, "step"}, here: {5, "step"}} {
+		if got, err := ForecastCost(path, k); err != nil || got != want {
+			t.Errorf("%+v: %+v, %v; want %+v", k, got, err, want)
+		}
+	}
+}
+
 // TestCostKey: numbers and hashes do not make another command of one, its
 // words do; a key survives the way to another machine, a damaged one does not
 // arrive.

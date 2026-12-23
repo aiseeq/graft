@@ -11,6 +11,7 @@ import (
 func (r *Runner) costKey(f *frame) stats.CostKey {
 	if f.worker != nil {
 		if key, ok := stats.ParseCostKey(f.worker.cost); ok {
+			key.Sent = true
 			return key
 		}
 	}
@@ -33,7 +34,8 @@ func (r *Runner) forecastCost(f *frame) stats.CostForecast {
 }
 
 // recordCost keeps what the ended task took beside its forecast. A run cut
-// short or done on another machine tells nothing of the cost here.
+// short or done on another machine tells nothing of the cost here, nor does a
+// failure sooner than the forecast: the next run may well go to the end.
 func (r *Runner) recordCost(f *frame, rec *stats.Record, use stats.Usage) error {
 	if f.forecast == nil || f.releaseAdmission == nil || rec.Host != "" {
 		return nil
@@ -43,6 +45,9 @@ func (r *Runner) recordCost(f *frame, rec *stats.Record, use stats.Usage) error 
 		return nil
 	}
 	rec.CoreS = stats.CoreS(max(0, use.Wall-use.Wait).Seconds(), (use.User + use.Sys).Seconds())
+	if rec.Exit != 0 && rec.CoreS < f.forecast.CoreS {
+		return nil
+	}
 	path, err := stats.Path()
 	if err != nil {
 		return err

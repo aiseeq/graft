@@ -40,9 +40,14 @@ func TestSentStepCarriesItsCostKey(t *testing.T) {
 			t.Fatalf("step %v, %v", step, err)
 		}
 		host := p.runner(&config.Config{}, io.Discard, io.Discard)
-		return host.costKey(&frame{task: ExecTask, program: "bash", worker: step, argv: outer})
+		k := host.costKey(&frame{task: ExecTask, program: "bash", worker: step, argv: outer})
+		if ours := !strings.HasPrefix(k.Profile, filepath.Base(p.root)+":exec:bash"); k.Sent != ours {
+			t.Errorf("key %+v: sent %t", k, k.Sent)
+		}
+		return k
 	}
 	want := stats.NewCostKey(r.profile(r.frames[0]), []string{"go", "test", "./a"})
+	want.Sent = true
 	args := sent("go", "test", "./a")
 	if got := key(args); got != want {
 		t.Errorf("the host keeps the cost under %+v; want %+v", got, want)
@@ -87,5 +92,61 @@ func TestRecordCost(t *testing.T) {
 	}
 	if rec := run(stats.Record{}); rec.ForecastCoreS != 100 || rec.ForecastBy != "profile" {
 		t.Errorf("the next run: forecast %g by %q; want 100 by profile", rec.ForecastCoreS, rec.ForecastBy)
+	}
+	// Two hours in the queue and ten seconds of its own.
+	use = stats.Usage{Wall: 2*time.Hour + 10*time.Second, Wait: 2 * time.Hour}
+	if rec := run(stats.Record{}); rec.CoreS != 3 {
+		t.Errorf("after a long wait: cost %g; want 3", rec.CoreS)
+	}
+	// A failure in two seconds does not make the task cheap, one that took
+	// more than expected makes it dear.
+	before := r.forecastCost(&frame{task: "test"}).CoreS
+	use = stats.Usage{Wall: 2 * time.Second}
+	if rec := run(stats.Record{Exit: 1}); rec.CoreS != 0.6 {
+		t.Errorf("a quick failure: cost %g; want 0.6 in the record", rec.CoreS)
+	}
+	if after := r.forecastCost(&frame{task: "test"}).CoreS; after != before {
+		t.Errorf("a quick failure moved the forecast from %g to %g", before, after)
+	}
+	use = stats.Usage{Wall: time.Hour, User: time.Hour}
+	run(stats.Record{Exit: 1})
+	if after := r.forecastCost(&frame{task: "test"}).CoreS; after <= before {
+		t.Errorf("a failure after an hour left the forecast at %g", after)
+	}
+	// A task that did not pass the queue, as one inside a heavy task.
+	f := &frame{task: "test"}
+	r.forecastCost(f)
+	rec := stats.Record{}
+	if err := r.recordCost(f, &rec, use); err != nil || rec.CoreS != 0 || rec.ForecastBy != "" {
+		t.Errorf("not admitted: cost %g, forecast by %q, %v", rec.CoreS, rec.ForecastBy, err)
+	}
+}
+
+// TestCostKeyNotInStepEnv: the key that came with a step reaches no command,
+// and the caller does not pass a key of its own.
+func TestCostKeyNotInStepEnv(t *testing.T) {
+	p := newPCFirst(t)
+	t.Setenv(PassEnvEnv, costEnv)
+	t.Setenv(costEnv, "callers:key")
+	env, err := BaseEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, costEnv+"=") }) {
+		t.Error("the environment of the steps has it")
+	}
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.remoteHeavy = &config.RemoteHeavy{Run: []string{"worker", "pc", "--"}}
+	r.userRemote = true
+	r.frames = []*frame{{task: "test", remote: true}}
+	args := r.remoteCmd(t.Context(), exec.Command("true"), nil, nil, "").Args
+	var keys []string
+	for _, arg := range args {
+		if strings.HasPrefix(arg, costEnv+"=") {
+			keys = append(keys, arg)
+		}
+	}
+	if want := costEnv + "=" + stats.NewCostKey(r.profile(r.frames[0]), []string{"true"}).String(); !slices.Equal(keys, []string{want}) {
+		t.Errorf("sent %q; want %q", keys, want)
 	}
 }

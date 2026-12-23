@@ -19,7 +19,6 @@ type apartLog struct {
 	dropped int
 	// idle is closed once everything said is written; nil while nothing is.
 	idle chan struct{}
-	err  error
 }
 
 // maxUnread bounds what waits to be written. What is said past it is dropped
@@ -29,9 +28,6 @@ const maxUnread = 64 << 10
 func (l *apartLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.err != nil {
-		return 0, l.err
-	}
 	if len(l.pending)+len(p) > maxUnread {
 		l.dropped++
 		return len(p), nil
@@ -44,11 +40,12 @@ func (l *apartLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// pass writes what is pending until nothing is.
+// pass writes what is pending until nothing is. What cannot be written is lost,
+// as it is when a task writes by itself; what is said later is tried again.
 func (l *apartLog) pass() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for len(l.pending) > 0 && l.err == nil {
+	for len(l.pending) > 0 {
 		out := l.pending
 		l.pending = nil
 		if l.dropped > 0 {
@@ -56,9 +53,8 @@ func (l *apartLog) pass() {
 			l.dropped = 0
 		}
 		l.mu.Unlock()
-		_, err := l.dst.Write(out)
+		_, _ = l.dst.Write(out)
 		l.mu.Lock()
-		l.err = err
 	}
 	close(l.idle)
 	l.idle = nil
@@ -121,7 +117,6 @@ func (m *machine) stepAside(ctx context.Context, p *Priority, mark *time.Time) (
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	m.recordWait(ctx, busyness{why: WhyOutput, text: "nobody reads its messages"}, m.inPriority(p))
 	settleTicket := m.seat.settleTicket
 	err := m.seat.leaveLoad()
 	if err == nil && settleTicket != nil {
@@ -133,6 +128,7 @@ func (m *machine) stepAside(ctx context.Context, p *Priority, mark *time.Time) (
 	if err != nil {
 		return false, err
 	}
+	m.recordWait(ctx, busyness{why: WhyOutput, text: "nobody reads its messages"}, m.inPriority(p))
 	read := m.unread.read(ctx)
 	m.addWait(WhyOutput, *mark, m.now())
 	*mark = m.now()

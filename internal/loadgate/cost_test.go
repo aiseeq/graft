@@ -98,3 +98,12 @@ func TestCostDelayIsOfTheLoadQueue(t *testing.T) {
 		t.Errorf("queued anew at %s, not an hour behind %s", time.UnixMilli(number), before)
 	}
 }
+
+// TestPriorityHasNoDelayInTheJournal: the delay is of the ordinary tickets.
+func TestPriorityHasNoDelayInTheJournal(t *testing.T) {
+	fakeMachine(t)
+	m := &machine{delay: time.Hour}
+	if ordinary, first := m.admissionRecord(false).DelayS, m.admissionRecord(true).DelayS; ordinary != 3600 || first != 0 {
+		t.Errorf("delay %g s for an ordinary task and %g s for a priority one; want 3600 and 0", ordinary, first)
+	}
+}

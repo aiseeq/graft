@@ -35,7 +35,12 @@ const (
 
 // CostKey names a heavy command for its cost: its profile, and a digest of its
 // text without hashes and numbers, "" for a task, which its profile names.
-type CostKey struct{ Profile, Step string }
+type CostKey struct {
+	Profile, Step string
+	// Sent marks a step another machine sent: it is a part of the task its
+	// profile names, and tells nothing of the cost of the whole.
+	Sent bool
+}
 
 var (
 	costHash   = regexp.MustCompile(`\b[0-9a-f]{7,}\b`)
@@ -78,7 +83,11 @@ type CostForecast struct {
 }
 
 func (k CostKey) path(statsPath, step string) string {
-	return HeavyHistoryPath(statsPath, "cost", k.Profile+"\x00"+step)
+	kind := "cost"
+	if k.Sent && step == "" {
+		kind = "cost-sent"
+	}
+	return HeavyHistoryPath(statsPath, kind, k.Profile+"\x00"+step)
 }
 
 // ForecastCost expects of the next run of k the mean of its last runs. The

@@ -91,9 +91,18 @@ func writeAdmission(rec admissionRecord) error {
 	return stats.Append(filepath.Join(filepath.Dir(path), "admissions.jsonl"), rec, stats.MaxSize)
 }
 
+// warnings is where the admission says what went wrong beside it: with the
+// messages of the wait, which nobody has to read for the queue to move.
+func (m *machine) warnings() io.Writer {
+	if m.log == nil {
+		return os.Stderr
+	}
+	return m.log
+}
+
 func (m *machine) appendAdmission(rec admissionRecord) {
 	if err := writeAdmission(rec); err != nil && admissionWriteWarning.CompareAndSwap(false, true) {
-		fmt.Fprintf(os.Stderr, "graft: admissions not recorded (the task goes on): %v\n", err)
+		fmt.Fprintf(m.warnings(), "graft: admissions not recorded (the task goes on): %v\n", err)
 	}
 }
 
@@ -111,7 +120,7 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 		Continues: m.passed, MemAvailableMB: m.decision.MemAvailableMB}
 	if cpu, ok, err := admissionGraftCPU.Sample(); err != nil {
 		if admissionGraftCPUWarning.CompareAndSwap(false, true) {
-			fmt.Fprintf(os.Stderr, "graft: admission CPU sample unavailable: %v\n", err)
+			fmt.Fprintf(m.warnings(), "graft: admission CPU sample unavailable: %v\n", err)
 		}
 	} else if ok {
 		seconds := cpu.Seconds
@@ -309,7 +318,7 @@ func (m *machine) recordQueueWait(ctx context.Context, b busyness) {
 	state := m.queueState(b.why)
 	state.ReasonText = b.text
 	if err := m.seat.loadTicket.SetQueueState(ctx, state); err != nil && queueStateWriteWarning.CompareAndSwap(false, true) {
-		fmt.Fprintf(os.Stderr, "graft: load queue state not recorded: %v\n", err)
+		fmt.Fprintf(m.warnings(), "graft: load queue state not recorded: %v\n", err)
 	}
 }
 
