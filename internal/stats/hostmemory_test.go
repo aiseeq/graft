@@ -107,10 +107,13 @@ func TestHostMemoryExpiresAndKeepsHostWrites(t *testing.T) {
 	now := time.Now()
 	rows := []Record{
 		{Kind: KindStep, Time: now.Add(-Retention - time.Second), HostGitRule: 3, HostWroteKey: "old"},
-		{Kind: KindStep, Time: now.Add(-Retention + time.Hour), Here: hostWrotePrefix + "file", HostWroteKey: "wrote"},
+		{Kind: KindStep, Time: now.Add(-Retention + time.Hour), HostGitRule: 3, HostWroteKey: "git"},
+		{Kind: KindStep, Time: now.Add(-hostWroteRetention - time.Second), Here: hostWrotePrefix + "file", HostWroteKey: "to try again"},
+		{Kind: KindStep, Time: now.Add(-hostWroteRetention + time.Hour), Here: hostWrotePrefix + "file", HostWroteKey: "wrote"},
+		{Kind: KindStep, Time: now, Here: hostWrotePrefix + "file", HostWroteKey: "to try again", HostRemembered: true},
 	}
 	rows = compactHostMemory(rows, now)
-	if len(rows) != 1 || rows[0].HostWroteKey != "wrote" {
+	if len(rows) != 2 || rows[0].HostWroteKey != "git" || rows[1].HostWroteKey != "wrote" {
 		t.Fatalf("records=%+v", rows)
 	}
 }
@@ -310,10 +313,11 @@ func TestHostMemoryMergeKeepsWhatWasIndexedMeanwhile(t *testing.T) {
 // left out, and so is a damaged one.
 func TestLoadHostMemoryTail(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	now := time.Now().UTC().Format(time.RFC3339)
 	line := func(key, extra string) string {
-		return `{"time":"2026-11-24T12:00:00Z","kind":"step","task":"t","host_wrote_key":"` + key + `","host_git_rule":3` + extra + "}\n"
+		return `{"time":"` + now + `","kind":"step","task":"t","host_wrote_key":"` + key + `","host_git_rule":3` + extra + "}\n"
 	}
-	other := `{"time":"2026-11-24T12:00:00Z","kind":"step","task":"t","step":"no memory"}` + "\n"
+	other := `{"time":"` + now + `","kind":"step","task":"t","step":"no memory"}` + "\n"
 	old, live := line("older", "")+line("old", ""), other+line("damaged", `,"wall_s":oops`)+line("new", "")
 	for name, data := range map[string]string{path + ".1": old, path: live} {
 		if err := os.WriteFile(name, []byte(data), 0o600); err != nil {

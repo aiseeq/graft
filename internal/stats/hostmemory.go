@@ -23,6 +23,11 @@ import (
 const hostMemoryVersion = 1
 const hostWrotePrefix = "wrote files on the host: "
 
+// hostWroteRetention is how long a step that wrote files on the host stays
+// here. Then it is tried there again: one that still writes costs a second run
+// each term, one that was mended would else stay here for good.
+const hostWroteRetention = 3 * 24 * time.Hour
+
 // errRebuildHostMemory marks an index this graft cannot use as it is: damaged,
 // or kept by another version. The next reader builds it again from the journal.
 var errRebuildHostMemory = errors.New("host memory index to rebuild")
@@ -58,6 +63,7 @@ func LoadHostMemoryTail(path string, maxBytes int64) ([]Record, error) {
 			_ = x.f.Close()
 		}
 	}()
+	now := time.Now()
 	var newestFirst [][]Record
 	for i := len(files) - 1; i >= 0 && maxBytes > 0; i-- {
 		n := min(files[i].size, maxBytes)
@@ -71,7 +77,7 @@ func LoadHostMemoryTail(path string, maxBytes int64) ([]Record, error) {
 		var records []Record
 		for line := range bytes.Lines(data) {
 			var rec Record
-			if hostMemoryCandidate(line) && json.Unmarshal(line, &rec) == nil && hostMemoryRelevant(rec) {
+			if hostMemoryCandidate(line) && json.Unmarshal(line, &rec) == nil && hostMemoryLive(rec, now) {
 				records = append(records, rec)
 			}
 		}
@@ -88,7 +94,7 @@ type hostMemoryIndex struct {
 }
 
 func hostMemoryRelevant(r Record) bool {
-	return r.Kind == KindStep && (r.HostGitRule != 0 || strings.HasPrefix(r.Here, hostWrotePrefix))
+	return r.Kind == KindStep && (r.HostGitRule != 0 || strings.HasPrefix(r.Here, hostWrotePrefix) && !r.HostRemembered)
 }
 
 func hostMemoryLock(path string) (*flock.Flock, error) {
@@ -118,7 +124,11 @@ func readHostMemory(path string) (hostMemoryIndex, error) {
 }
 
 func hostMemoryLive(r Record, now time.Time) bool {
-	return hostMemoryRelevant(r) && !r.Time.IsZero() && now.Sub(r.Time) <= Retention
+	term := Retention
+	if strings.HasPrefix(r.Here, hostWrotePrefix) {
+		term = hostWroteRetention
+	}
+	return hostMemoryRelevant(r) && !r.Time.IsZero() && now.Sub(r.Time) <= term
 }
 
 // hostMemoryKey names what a record remembers. Git rules and host-write

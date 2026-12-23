@@ -293,7 +293,9 @@ type Runner struct {
 	hostLists       map[*exec.Cmd]*hostWrites
 	hostWrote       hostWrote
 	hostWroteMemory map[string]string
-	hostGitMemory   map[string]string
+	// hostWroteNoted are the reasons of the writes this run saw on the host.
+	hostWroteNoted map[string]bool
+	hostGitMemory  map[string]string
 	// hostGitGoTest: a go test under graft exec in this repository used Git on
 	// the host, so the next one is sent with the metadata, whatever its flags
 	// and packages (shouldRunGit).
@@ -1855,6 +1857,7 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	if rememberedHostReason(stepHere) || r.retryingHostGit {
 		rec.HostWroteKey = inner.hostWroteKey
 	}
+	rec.HostRemembered = strings.HasPrefix(stepHere, WhyHostWrote) && !r.hostWroteNoted[stepHere]
 	if strings.HasPrefix(stepHere, WhyHostGit) && !r.hostGitMemoryUsed[inner.hostWroteKey] {
 		rec.HostGitRule = hostGitRule
 	}

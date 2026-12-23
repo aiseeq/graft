@@ -950,9 +950,9 @@ admitted, saying `graft: <task>: pc exited <code> and wrote files there:
 a.txt, deleted: old.txt, running here`; later task steps continue here,
 without repeating earlier steps. The stats keep the host's run with its
 exit and the run here with the here reason `wrote files on the host: a.txt,
-deleted: old.txt`. graft then keeps that step here at once while the newest
-8 MB of the stats hold such a run of it in this work tree (each run here
-records it again). This memory is keyed in stats by project, task and the
+deleted: old.txt`. graft then keeps that step here at once for 3 days from
+the host run. A run here does not extend that time; after it expires, the step
+tries the host again. This memory is keyed in stats by project, task and the
 step source before `{threads}` is filled (for `exec --heavy`, by project and
 command source); a literal step equal to the filled template stays distinct.
 Older stats lines without a memory key are still read by their recorded step

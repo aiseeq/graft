@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -603,6 +602,10 @@ func (r *Runner) noteHostWrites(cmd *exec.Cmd, source string, task *config.Task,
 	}
 	why := WhyHostWrote + strings.Join(names, ", ")
 	r.hostWrote = hostWrote{why: why, code: cmd.ProcessState.ExitCode(), group: w.checks != nil && len(w.checks.steps) > 1}
+	if r.hostWroteNoted == nil {
+		r.hostWroteNoted = map[string]bool{}
+	}
+	r.hostWroteNoted[why] = true
 	taskName := r.hostWroteTaskName(task)
 	key := ""
 	if len(r.frames) > 0 {
@@ -787,8 +790,7 @@ func (r *Runner) hostWroteBefore(s config.Step, t *config.Task) string {
 }
 
 // loadHostWroteMemory reads the steps that ran here for having written files
-// on the host from the newest stats; a run here records it again, so a step
-// that keeps writing is not forgotten.
+// on the host from the newest stats.
 func (r *Runner) loadHostWroteMemory() {
 	r.hostWroteMemory = map[string]string{}
 	r.hostGitMemory = map[string]string{}
@@ -827,7 +829,7 @@ func (r *Runner) loadHostWroteMemory() {
 				if rec.Project == r.project() && strings.HasPrefix(key, rec.Project+"\x00") {
 					r.hostWroteMemory[r.hostWroteMemoryProject()+strings.TrimPrefix(key, rec.Project)] = rec.Here
 				}
-			} else if rec.HostGitRule == hostGitRule && !rec.Time.IsZero() && time.Since(rec.Time) <= stats.Retention {
+			} else if rec.HostGitRule == hostGitRule {
 				why := rec.Here
 				if !strings.HasPrefix(why, WhyHostGit) {
 					why = WhyHostGit + "retry used Git metadata"
