@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,6 +62,30 @@ func (r *workRepo) merge(branch, subject string) string {
 	r.trunk()
 	r.git("merge", "-q", "--no-ff", "-m", subject, branch)
 	return r.head()
+}
+
+// rename moves a file or a directory as another item.
+func (r *workRepo) rename(from, to string) {
+	r.t.Helper()
+	r.git("mv", from, to)
+	r.commitAll("refactor: PROJ-9 rename")
+}
+
+// pickedWithConflict picks a commit of the remote trunk onto a target with
+// other text in its place, and reverts it by the hash it has in the trunk,
+// leaving left there.
+func (r *workRepo) pickedWithConflict(message, left string) {
+	r.t.Helper()
+	r.branch("release")
+	r.lines(map[int]string{5: "old"}, "chore: PROJ-9 old")
+	r.trunk()
+	c := r.lines(map[int]string{5: "a"}, message)
+	r.git("update-ref", "refs/remotes/origin/main", "trunk")
+	r.git("checkout", "-q", "release")
+	r.lines(map[int]string{5: "old a"}, message+"\n\n(cherry picked from commit "+c+")")
+	subject, _, _ := strings.Cut(message, "\n")
+	r.lines(map[int]string{5: left}, "Revert \""+subject+"\"\n\nThis reverts commit "+c+".")
+	r.git("branch", "-qf", "trunk", "release")
 }
 
 // takeOut commits the revert of revs, newest first, under a message of its own.
@@ -249,14 +274,14 @@ var keyWorkCases = []keyWorkCase{
 		d := r.lines(map[int]string{5: "a", 25: "b"}, "feat: PROJ-123 b")
 		r.lines(map[int]string{5: "c", 25: "b"}, "feat: PROJ-9 c")
 		r.takeOut("revert: PROJ-123 b", d)
-	}, keyWorkPresent, "the trees show the revert meant the second commit, and the first was built on"},
+	}, keyWorkUnknown, "a part of the work is out, and whether the rest is enough only a person can tell"},
 
 	{"one commit of two reverted, the other undone by later work", func(r *workRepo) {
 		r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
 		r.lines(nil, "feat: PROJ-9 no a")
 		d := r.lines(map[int]string{25: "b"}, "feat: PROJ-123 b")
 		r.takeOut("revert: PROJ-123 b", d)
-	}, keyWorkPresent, "the revert found no trace of the first commit, so it is not what took it out"},
+	}, keyWorkUnknown, "a part of the work is out, and whether the rest is enough only a person can tell"},
 
 	{"two commits reverted by one", func(r *workRepo) {
 		c := r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
@@ -268,7 +293,7 @@ var keyWorkCases = []keyWorkCase{
 		c := r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
 		r.lines(map[int]string{5: "a", 25: "b"}, "feat: PROJ-123 b")
 		r.revert(c)
-	}, keyWorkPresent, "the other commit still runs on the target"},
+	}, keyWorkUnknown, "a part of the work is out, and whether the rest is enough only a person can tell"},
 
 	{"reverted on another branch alone", func(r *workRepo) {
 		c := r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
@@ -300,7 +325,7 @@ var keyWorkCases = []keyWorkCase{
 		c := r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
 		r.git("commit", "-q", "--allow-empty", "-m", "revert: PROJ-123 a\n\nThis reverts commit "+c+".")
 		r.lines(map[int]string{5: "b"}, "feat: PROJ-9 b")
-	}, keyWorkPresent, "the revert took nothing out, whatever it says"},
+	}, keyWorkUnknown, "the revert names the work, and the trees do not show what became of it"},
 
 	{"revert of another item in the same file", func(r *workRepo) {
 		r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
@@ -340,7 +365,7 @@ var keyWorkCases = []keyWorkCase{
 	{"reverted, then done anew", func(r *workRepo) {
 		r.revert(r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a"))
 		r.lines(map[int]string{5: "a3"}, "feat: PROJ-123 a, second try")
-	}, keyWorkPresent, "the second try is on the target"},
+	}, keyWorkUnknown, "whether the second try has all of the first only a person can tell"},
 
 	{"rebased, then its lines changed by the next commit", func(r *workRepo) {
 		r.commitText("VERSION", "1.0.0\n", "chore: version")
@@ -606,6 +631,121 @@ var keyWorkCases = []keyWorkCase{
 		r.git("branch", "-qf", "trunk")
 		r.trunk()
 	}, keyWorkUndone, "a commit without a parent is reverted to an empty tree"},
+
+	{"on a branch alone, its file renamed on the target", func(r *workRepo) {
+		r.branch("feature")
+		r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
+		r.pushed("feature")
+		r.rename("work.txt", "moved.txt")
+	}, keyWorkMissing, "putting the commit onto the target changes the file under its new name"},
+
+	{"on a branch alone, a new file of a directory renamed on the target", func(r *workRepo) {
+		r.commitText("pkg/a.txt", body(nil), "feat: PROJ-9 a")
+		r.commitText("pkg/b.txt", body(map[int]string{1: "b"}), "feat: PROJ-9 b")
+		r.branch("feature")
+		r.commitText("pkg/new.txt", "new\n", "feat: PROJ-123 new")
+		r.pushed("feature")
+		r.rename("pkg", "lib")
+	}, keyWorkMissing, "the target has no such file in either directory"},
+
+	{"reverted, then its file renamed", func(r *workRepo) {
+		r.revert(r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a"))
+		r.rename("work.txt", "moved.txt")
+	}, keyWorkUndone, "the rename does not bring the work back"},
+
+	{"its file renamed, then reverted", func(r *workRepo) {
+		c := r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
+		r.rename("work.txt", "moved.txt")
+		r.revert(c)
+	}, keyWorkUndone, "git takes the change out of the file under its new name, and so did the revert"},
+
+	{"its file renamed, then reverted without a hash", func(r *workRepo) {
+		c := r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
+		r.rename("work.txt", "moved.txt")
+		r.takeOut("revert: PROJ-123 a", c)
+	}, keyWorkUndone, "what the revert took out is told by the trees, not by the names of files"},
+
+	{"its file renamed, then reverted by hand with a rest left", func(r *workRepo) {
+		c := r.lines(map[int]string{5: "a", 25: "b"}, "feat: PROJ-123 a")
+		r.rename("work.txt", "moved.txt")
+		r.commitText("moved.txt", body(map[int]string{25: "b"}), "revert: PROJ-123 a\n\nThis reverts commit "+c+".")
+	}, keyWorkUnknown, "a revert that names the work took out something of it"},
+
+	{"reverted on a release branch, its file renamed in the trunk, merged back", func(r *workRepo) {
+		c := r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
+		r.branch("release")
+		r.revert(c)
+		r.trunk()
+		r.rename("work.txt", "moved.txt")
+		r.merge("release", "Merge branch 'release'")
+	}, keyWorkUndone, "git took the revert into the file under its new name"},
+
+	{"the same line in a second place, on a branch alone", func(r *workRepo) {
+		r.commitText("flags.yaml", "a:\n  enabled: false\nb:\n  enabled: false\n", "feat: PROJ-9 flags")
+		r.commitText("flags.yaml", "a:\n  enabled: true\nb:\n  enabled: false\n", "feat: PROJ-123 a")
+		r.branch("feature")
+		r.commitText("flags.yaml", "a:\n  enabled: true\nb:\n  enabled: true\n", "feat: PROJ-123 b")
+		r.pushed("feature")
+	}, keyWorkMissing, "the lines are the same, the commit and the place are not"},
+
+	{"on a branch alone, another item did the same and went on", func(r *workRepo) {
+		flags := func(a, b, subject string) { r.commitText("flags.yaml", "a:\n  on: "+a+"\nb:\n  on: "+b+"\n", subject) }
+		flags("no", "no", "feat: PROJ-9 flags")
+		r.branch("feature")
+		flags("no", "yes", "feat: PROJ-123 b")
+		r.pushed("feature")
+		flags("no", "yes", "feat: PROJ-9 b")
+		flags("yes", "yes", "feat: PROJ-123 a")
+		flags("yes", "maybe", "feat: PROJ-9 b again")
+	}, keyWorkMissing, "the commit with the same line found the other place already so"},
+
+	{"a commit there, one reverted, one on a branch alone", func(r *workRepo) {
+		r.commitText("other.txt", "first\n", "feat: PROJ-123 first part")
+		r.revert(r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a"))
+		r.branch("feature")
+		r.lines(map[int]string{25: "b"}, "feat: PROJ-123 b")
+		r.pushed("feature")
+	}, keyWorkUnknown, "that more is to come does not hide what was taken out"},
+
+	{"picked with a conflict, then reverted by the hash of the picked one", func(r *workRepo) {
+		r.pickedWithConflict("feat: a\n\nPROJ-123", "old")
+	}, keyWorkUndone, "the revert means the pick, and left what was before it"},
+
+	{"picked with a conflict, then reverted by the hash of the picked one with a rest left", func(r *workRepo) {
+		r.pickedWithConflict("feat: PROJ-123 a", "line 5")
+	}, keyWorkUnknown, "the revert means the pick, and left another tree"},
+
+	{"taken back to a release with the work of others, without a word of it", func(r *workRepo) {
+		r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
+		r.lines(map[int]string{5: "a", 25: "b"}, "feat: PROJ-9 b")
+		r.lines(nil, "Revert to release 1.0")
+	}, keyWorkUnknown, "the revert says nothing of what it took out, and the work is gone from its tree"},
+
+	{"taken back to a release after others changed the line beside, without a word of it", func(r *workRepo) {
+		r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
+		r.lines(map[int]string{5: "a", 6: "b"}, "feat: PROJ-9 b")
+		r.lines(nil, "Revert to release 1.0")
+	}, keyWorkUnknown, "before the revert git could not make the change anew, after it can"},
+
+	{"a revert of others without a word of it, the work left whole", func(r *workRepo) {
+		r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
+		r.lines(map[int]string{5: "a", 24: "b", 26: "c"}, "feat: PROJ-9 b")
+		r.lines(map[int]string{5: "a", 24: "d"}, "Revert to what worked")
+		r.lines(map[int]string{5: "e", 24: "d"}, "feat: PROJ-8 e")
+	}, keyWorkPresent, "what the revert left has as much of the work as there was before it"},
+
+	{"reverted in capitals", func(r *workRepo) {
+		c := r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
+		r.takeOut("REVERT: PROJ-123 a", c)
+	}, keyWorkUndone, "the case of the word tells nothing"},
+
+	{"more of it named by a merge alone, and that reverted", func(r *workRepo) {
+		r.commitText("other.txt", "first\n", "feat: PROJ-123 first part")
+		r.branch("feature")
+		r.lines(map[int]string{5: "a"}, "fix the thing")
+		r.merge("feature", "Merge PROJ-123 second part")
+		r.git("revert", "--no-edit", "-m", "1", "HEAD")
+	}, keyWorkUnknown, "a part of the work is out, and whether the rest is enough only a person can tell"},
 }
 
 func (tc keyWorkCase) repo(t *testing.T) (*workRepo, *deployRun) {
@@ -687,6 +827,22 @@ func TestKeyWorkOnTargetDoesNotKnowWhenGitFails(t *testing.T) {
 		if work.state != keyWorkUnknown || !strings.Contains(work.why, "git diff-tree") {
 			t.Errorf("%s without a tree in the repository is %s (%s), want unknown", key, work.state, work.why)
 		}
+	}
+}
+
+// What goes out for a check is not known to be nothing when git fails.
+func TestEstimateRefusesWhenTheWorkCannotBeRead(t *testing.T) {
+	r, run := plainWorkRepo(t)
+	run.prev = r.head()
+	run.head = r.lines(map[int]string{5: "a"}, "feat: PROJ-123 a")
+	if keys, err := estimateKeys(context.Background(), run, true); err != nil || !slices.Equal(keys, []string{"PROJ-123"}) {
+		t.Fatalf("what goes out is %v, %v; want PROJ-123", keys, err)
+	}
+	run.histories = nil
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if keys, err := estimateKeys(ctx, run, true); err == nil || !strings.Contains(err.Error(), "what of PROJ-123 goes out is unknown: ") {
+		t.Errorf("with git stopped it is %v, %v; want a refusal with the reason", keys, err)
 	}
 }
 

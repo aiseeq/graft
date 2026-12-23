@@ -114,6 +114,11 @@ func estimateKeys(ctx context.Context, r *deployRun, known bool) ([]string, erro
 		all = append(all, workKeys(keyRe, r.target.ApprovedRelease, c)...)
 	}
 	works := keyWorkOnTarget(ctx, r, r.head, r.withheld, uniqueSorted(all))
+	for key, work := range works {
+		if work.unread() {
+			return nil, fmt.Errorf("what of %s goes out is unknown: %s", key, work.why)
+		}
+	}
 	for _, c := range commits {
 		named := slices.DeleteFunc(workKeys(keyRe, r.target.ApprovedRelease, c), func(key string) bool { return works[key].fate(c) >= commitUndone })
 		if len(named) == 0 || withholds(c.body, r.withheld) || slices.Contains(r.withheld, c.sha) {

@@ -322,7 +322,7 @@ func namedHandoverItems(ctx context.Context, r *deployRun, keys []string, deploy
 		case work.none:
 			return nil, fmt.Errorf("%s has no work commit in the deployed history of %s", key, r.name)
 		default:
-			return nil, fmt.Errorf("%s is not handed over: %s", key, work.off(r.name))
+			return nil, fmt.Errorf("%s is not handed over: %s; an item a person has settled is moved in Jira by hand", key, work.off(r.name))
 		}
 		if !slices.ContainsFunc(held, func(h heldItem) bool { return h.key == key }) {
 			held = append(held, heldItem{key: key})

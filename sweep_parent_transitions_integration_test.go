@@ -232,18 +232,19 @@ func TestSweepParentStaysWhereTheWorkIsUnknown(t *testing.T) {
 
 // The work of any age counts, and what is left of it once a revert took a
 // part out.
-func TestSweepParentGoesOnWithOlderAndPartlyRevertedWork(t *testing.T) {
+func TestSweepParentGoesOnWithOlderWorkButNotPartlyReverted(t *testing.T) {
 	old := time.Now().Add(-40 * 24 * time.Hour).Format(time.RFC3339)
 	for _, tc := range []struct {
-		name string
-		work func(d *deployFixture)
+		name   string
+		status string
+		work   func(d *deployFixture)
 	}{
-		{"partly reverted", func(d *deployFixture) {
+		{"partly reverted", "In Progress", func(d *deployFixture) {
 			d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b", "feat: PROJ-22 c")
 			d.git("-c", "core.hooksPath=/dev/null", "revert", "--no-edit", "HEAD")
 			d.git("push", "-q", "origin", d.git("branch", "--show-current"))
 		}},
-		{"older", func(d *deployFixture) {
+		{"older", "Testing", func(d *deployFixture) {
 			d.write("old.txt", "x\n")
 			d.git("add", "-A")
 			if out, code := d.exec(d.work, "", "env", "GIT_COMMITTER_DATE="+old, "GIT_AUTHOR_DATE="+old,
@@ -257,8 +258,11 @@ func TestSweepParentGoesOnWithOlderAndPartlyRevertedWork(t *testing.T) {
 			d := parentRepo(t, upTransition, "Done", "Done")
 			tc.work(d)
 			out := d.mustGraft("deploy", "up")
-			if got := d.statusOf("PROJ-20"); got != "Testing" {
-				t.Fatalf("PROJ-20 is %s, want Testing\n%s", got, out)
+			if got := d.statusOf("PROJ-20"); got != tc.status {
+				t.Fatalf("PROJ-20 is %s, want %s\n%s", got, tc.status, out)
+			}
+			if tc.status == "In Progress" {
+				wantLines(t, out, []string{"PROJ-20 stays In Progress: its subtask PROJ-22: whether its work is on up is unknown, look at it by hand: ", "; the rest of it is there"}, nil)
 			}
 		})
 	}

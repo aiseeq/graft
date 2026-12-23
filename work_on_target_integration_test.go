@@ -49,6 +49,22 @@ var workCases = []workCase{
 		d.writeLines("line", "more")
 		d.mustPlainCommit("revert: drop work\n\nThis reverts commit " + work + ".")
 	}, false, "is unknown, look at it by hand: "},
+
+	{"reverted, its file renamed since", func(d *deployFixture) {
+		d.writeLines("work")
+		d.mustPlainCommit("feat: PROJ-12 work")
+		d.revertHead()
+		d.git("mv", "lines.txt", "moved.txt")
+		d.mustPlainCommit("refactor: PROJ-90 move")
+	}, false, "its work is not on "},
+
+	{"most of it reverted, its notes left", func(d *deployFixture) {
+		d.write("notes.txt", "notes\n")
+		d.mustPlainCommit("feat: PROJ-12 notes")
+		d.writeLines("work")
+		d.mustPlainCommit("feat: PROJ-12 work")
+		d.revertHead()
+	}, false, "the rest of it is there"},
 }
 
 // writeLines writes a file whose middle lines are given, the rest the same.
@@ -172,12 +188,36 @@ func TestDeployNotesGoByTheWorkOnTheTarget(t *testing.T) {
 			if says := strings.Contains(preview, "PROJ-12: Ready for release → Done"); says != tc.done {
 				t.Errorf("deploy check foretells a move of PROJ-12: %t, want %t\n%s", says, tc.done, preview)
 			}
-			if strings.Contains(tc.why, "unknown") && !strings.Contains(preview, tc.why) {
+			if !tc.done && !strings.HasPrefix(tc.why, "release note") && !strings.Contains(preview, tc.why) {
 				t.Errorf("deploy check does not say %q:\n%s", tc.why, preview)
 			}
 			tc.check(d, d.mustGraft("deploy", "sub"))
 		})
 	}
+}
+
+// Work an item got by a merge alone, no commit of it named, and taken out in
+// the same deploy is not delivered, whatever of the item runs already.
+func TestDeployOnlyTakesOutWorkNamedByAMerge(t *testing.T) {
+	d := deployRepo(t)
+	d.writeLines()
+	d.mustPlainCommit("feat: PROJ-12 first part")
+	d.git("push", "-q", "origin", d.git("branch", "--show-current"))
+	d.mustGraft("deploy", "sub")
+	d.statuses(map[string]string{"PROJ-12": "Ready for release"}, nil)
+	trunk := d.git("branch", "--show-current")
+	d.git("switch", "-q", "-c", "work")
+	d.writeLines("work")
+	d.mustPlainCommit("fix the thing")
+	d.git("switch", "-q", trunk)
+	d.git("-c", "core.hooksPath=/dev/null", "merge", "-q", "--no-ff", "-m", "Merge PROJ-12 second part", "work")
+	d.revertHead("-m", "1")
+	d.git("push", "-q", "origin", trunk)
+	out := d.mustGraft("deploy", "sub")
+	if got := d.statusOf("PROJ-12"); got != "Ready for release" {
+		t.Errorf("PROJ-12 is %s\n%s", got, out)
+	}
+	wantLines(t, out, []string{"release note for PROJ-12 not posted: this deploy only takes its work out"}, nil)
 }
 
 // In a history cut short git tells nothing of the work: the deploy goes on

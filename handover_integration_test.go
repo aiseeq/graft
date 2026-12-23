@@ -52,7 +52,7 @@ func TestDeployHandoverNamedDeployedItem(t *testing.T) {
 				d.jira.mu.Lock()
 				nonGET := slices.Clone(d.jira.nonGET)
 				d.jira.mu.Unlock()
-				if code == 0 || !strings.Contains(out, "PROJ-80 is not handed over: whether its work is on sub is unknown") || len(nonGET) != 0 {
+				if code == 0 || !strings.Contains(out, "PROJ-80 is not handed over: whether its work is on sub is unknown") || !strings.Contains(out, "an item a person has settled is moved in Jira by hand") || len(nonGET) != 0 {
 					t.Errorf("exit=%d Jira writes=%v\n%s", code, nonGET, out)
 				}
 			})

@@ -4186,8 +4186,8 @@ func isRevert(subject string) bool {
 	if nested > 0 {
 		return nested%2 == 1
 	}
-	s := strings.ToLower(subject)
-	return strings.HasPrefix(s, "revert ") || strings.HasPrefix(s, "revert:") || strings.HasPrefix(s, "revert(") || strings.HasPrefix(s, "revert!")
+	says := saysRevertRe.FindStringSubmatch(subject)
+	return says != nil && strings.EqualFold(says[1], "revert")
 }
 
 type deliveredCommit struct {
@@ -4272,6 +4272,8 @@ func deliveredKeys(ctx context.Context, r *deployRun) (deliveredItems, error) {
 					return deliveredItems{}, err
 				}
 				brings[key] = brings[key] || changes
+			case works[key].out != "":
+				unsure = append(unsure, key)
 			case isQuiet(c):
 				quiet = append(quiet, key)
 			default:

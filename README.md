@@ -4038,8 +4038,9 @@ its work. Graft answers from the history of the deployed commit and of the
 remote branches, without a limit of days:
 
 - **on the target**: each commit of the item is in that history, or its change
-  is: the same patch after a rebase, a `cherry-pick -x` of it, or a change that
-  alters nothing when put onto the target. Version files and
+  is: the same patch by the same author, time and subject, as a rebase leaves
+  it, or in the same place, a `cherry-pick -x` of it, or a change that alters
+  nothing when put onto the target. Version files and
   `approved_release.ignore_paths` do not count: an item that changes nothing
   else needs no deploy;
 - **missing**: a commit of it is on another branch alone. It keeps a subtask
@@ -4047,16 +4048,25 @@ remote branches, without a limit of days:
   delivers;
 - **taken out**: a revert took out all of it, or the deploy withheld it. The
   message of a revert only tells where to look; what it took out is told by the
-  trees: git, taking the change out, must come to the files the revert left. A
-  revert that is reverted itself, or that a merge did not take to the target,
-  takes nothing out. When only some commits are taken out, the item is on the
-  target;
+  trees: git, taking the change out, must come to the files the revert left,
+  under their new names too. A revert that is reverted itself, or that a merge
+  did not take to the target, takes nothing out;
 - **unknown**: a revert names the work and left other files than a clean revert
-  gives, no commit of the item is found, its commits change nothing, git
-  failed, the clone is shallow or lacks the deployed commit.
+  gives, or names nothing and left less of the work than there was; a part of
+  the work is taken out and the rest is there; no commit of the item is found,
+  its commits change nothing, git failed, the clone is shallow or lacks the
+  deployed commit.
 
-Unknown work moves no item and stops no deploy: one line names the item and what
-to look at by hand, the item keeps its status, the exit code is the same.
+Unknown work moves no item, nor its parent, and stops no deploy: one line names
+the item and what to look at by hand, the item keeps its status, the exit code
+is the same. Once a person has settled it, a revert resolved by hand say, they
+move the item in Jira themselves: `graft deploy handover KEY` refuses it as well.
+
+What graft does not see: work dropped by a merge that keeps one side whole
+(`git merge -s ours`), and work taken out by a commit whose subject does not
+begin with `revert` or `reapply` and whose body has no `This reverts commit`,
+count as on the target. In a shallow clone the items a deploy delivers by their
+own commits still get the notes and the move; the others are unknown.
 
 ### Sweep
 
