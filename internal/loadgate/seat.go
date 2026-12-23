@@ -36,9 +36,11 @@ type seat struct {
 	settleTicket *lock.Ticket
 	settleLock   *lock.Lock
 	loadPath     string
-	loadQueueAt  time.Time
-	loadTicket   *lock.Ticket
-	loadLock     *lock.Lock
+	// delay is how much later than it came the ticket queues for the load.
+	delay       time.Duration
+	loadQueueAt time.Time
+	loadTicket  *lock.Ticket
+	loadLock    *lock.Lock
 	// loadPlace is the load ticket the seat left to wait for its settle
 	// turn: it rejoins the load queue at that place.
 	loadPlace *lock.Ticket
@@ -184,7 +186,7 @@ func (s *seat) rejoinLoad(ctx context.Context) (*lock.Ticket, error) {
 	if s.loadPlace != nil {
 		t, err = s.loadPlace.RejoinWithGuardWaits(ctx, s.guardWaits)
 	} else {
-		t, err = lock.JoinFIFOWithTimeout(ctx, s.loadPath, s.holder, s.first(), queueMessageInterval, s.log)
+		t, err = lock.JoinFIFOLater(ctx, s.loadPath, s.holder, s.first(), s.delay, queueMessageInterval, s.log, nil)
 	}
 	if err != nil {
 		return nil, err

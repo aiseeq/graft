@@ -500,6 +500,24 @@ func ForPlacement(p stats.Placement) Option {
 	return func(m *machine) { m.placement = p }
 }
 
+// costFactor and costCap turn the forecast of a task's core seconds into how
+// much later than it came its ticket queues. The cap is what keeps a dear task
+// from starving: none that joins an hour after it goes first.
+const (
+	costFactor = 10
+	costCap    = time.Hour
+)
+
+// ByCost queues an ordinary task by its cost: the ticket goes behind those
+// that join while its delay lasts. When the machine takes the head is decided
+// as ever, by its load.
+func ByCost(f stats.CostForecast) Option {
+	return func(m *machine) {
+		m.forecast = f
+		m.delay = min(costCap, time.Duration(f.CoreS*costFactor*float64(time.Second)))
+	}
+}
+
 // DeferVerdict ties successive waits for the same step to one FIFO place
 // and one final verdict. Reuse the option only after the previous wait and
 // its release have finished. Call the last Admission.Resolve once.
@@ -569,7 +587,7 @@ func (m *machine) waitForSeat(ctx context.Context, p *Priority, lockPath, settle
 	if priority {
 		guardWaits = &m.guardWaits
 	}
-	s := &seat{holder: holder, priority: p != nil, rush: m.rush, waitsOn: priority, guardWaits: guardWaits, log: log, settlePath: settleLockPath, loadPath: lockPath}
+	s := &seat{holder: holder, priority: p != nil, rush: m.rush, waitsOn: priority, guardWaits: guardWaits, log: log, settlePath: settleLockPath, loadPath: lockPath, delay: m.delay}
 	m.readEntryBudget(ctx, p)
 	behind, start, err := acquireSettle(ctx, m, p, s, settleDuration, holder, log)
 	if err != nil {
@@ -598,7 +616,11 @@ func (m *machine) joinFIFO(ctx context.Context, s *seat, path, holder string, lo
 	if s.waitsOn {
 		waits = &m.guardWaits
 	}
-	return m.joinTicket(ctx, path, holder, s.first(), log, waits)
+	delay := s.delay
+	if path != s.loadPath {
+		delay = 0
+	}
+	return m.joinTicket(ctx, path, holder, s.first(), delay, log, waits)
 }
 
 // acquireSettle queues for the settle lock and waits for its turn: its
@@ -1464,6 +1486,9 @@ type machine struct {
 	pastLoad             string
 	rerun, rerunPriority bool
 	rerunPlace           *RerunPlace
+	// forecast and delay are the task's by load.order: cost.
+	forecast stats.CostForecast
+	delay    time.Duration
 	// rush reads akit's rush mode for the task's work tree; rushState is
 	// what it gave for the last reading of the machine. rushPass is set when
 	// that reading passed the CPU load limit by it.

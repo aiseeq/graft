@@ -99,7 +99,7 @@ func TestStagedWorkerJob(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeTestFile(t, filepath.Join(os.Getenv("J"), "cmd"), tc.data)
-			placement, job, continues, err := stagedWorkerValues(outer)
+			placement, job, continues, _, err := stagedWorkerValues(outer)
 			if err != nil || placement != tc.wantPlacement || job != tc.wantWorkerJob || continues != "" {
 				t.Fatalf("staged values=(%q, %q, %q), err=%v; want (%q, %q, empty)", placement, job, continues, err, tc.wantPlacement, tc.wantWorkerJob)
 			}
