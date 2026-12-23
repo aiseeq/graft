@@ -3813,6 +3813,9 @@ func (r *Runner) taskStep(ctx context.Context, name string, s config.Step, t *co
 // admission lasts until the gate's next host step (leaveSplitForHost) or
 // its end, not to the end of the task that took it.
 func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh string, fallback bool) error {
+	if !fallback && r.splitStepLightByHistory(name) {
+		return nil
+	}
 	if r.splitLeave != nil {
 		// Admitted already: a task of the gate asking for more raises the
 		// ceiling.
@@ -3846,6 +3849,43 @@ func (r *Runner) enterSplit(ctx context.Context, name, memoryMax, memoryHigh str
 	}
 	r.splitLeave = leave
 	return nil
+}
+
+// splitStepLightByHistory tells whether the steps of task name, kept here by
+// a split gate, run without admission: its own runs on this machine were
+// light, by the rule a marked task is judged by when it runs alone. A task
+// without the mark is judged alike, it would run alone without the queue. A
+// task that runs others or graft itself is not: its history does not say
+// what they take. A history that cannot be read leaves the step in the queue.
+func (r *Runner) splitStepLightByHistory(name string) bool {
+	if r.HeavyHistoryPath == "" || r.HeavyHistoryKeyPrefix == "" || r.LightLimit <= 0 || r.ForceHeavyTask == name {
+		return false
+	}
+	t := r.Config.Tasks[name]
+	if t == nil || len(t.Deps) != 0 {
+		return false
+	}
+	for _, step := range t.Run {
+		if step.Task != "" || step.Install != nil || step.ServiceAction != "" || strings.Contains(r.boundStep(step, r.taskDir(t), nil), machineCommands["graft"]) {
+			return false
+		}
+	}
+	h, _, _, err := TaskHistoryOf(r.HeavyHistoryPath, r.HeavyHistoryKeyPrefix+"\x00"+name, r.LightLimit, time.Now(), t)
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: task history unavailable for %s: %v\n", name, err)
+		return false
+	}
+	if !h.Light(r.LightLimit) {
+		return false
+	}
+	why := fmt.Sprintf("light by its history (%s by p90, cpu %s, %d runs)", historyDuration(h.LocalOwn), historyDuration(h.LocalCPU), h.LocalCount)
+	if frame := r.frames[len(r.frames)-1]; frame.stepHere == "" {
+		// Why the step is not on the host, when that is known, stays.
+		frame.stepHere = name + " is " + why
+		frame.here = frame.stepHere
+	}
+	r.reportGateReason(name+"\x00light", fmt.Sprintf("graft: %s: %s; runs without the queue", name, why))
+	return true
 }
 
 // leaveSplitForHost gives back the admission of the split gate's local steps
