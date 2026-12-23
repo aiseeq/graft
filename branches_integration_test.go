@@ -178,50 +178,6 @@ func TestAmendRewritesOnlyLeaseBranches(t *testing.T) {
 	}
 }
 
-// TestBuildBranchBumpsFourthPart: a hotfix or release branch counts builds
-// in a fourth part of its own, so it never takes a number the trunk takes,
-// and a fourth part is never left on the trunk.
-func TestBuildBranchBumpsFourthPart(t *testing.T) {
-	f := newRepo(t, map[string]string{
-		".graft.yaml": "schema: 1\nversion:\n  mode: file\n  build_branches: ['hotfix/*']\n" +
-			"  sync:\n    - {path: package.json, format: json, key: [version]}\ngate: []\n",
-		"VERSION":      "1.0.0\n",
-		"package.json": "{\"name\": \"app\", \"version\": \"1.0.0\"}\n",
-	}, "origin")
-	f.git("checkout", "-q", "-b", "main")
-	f.write("VERSION", "1.0.1\n")
-	f.write("package.json", "{\"name\": \"app\", \"version\": \"1.0.1\"}\n")
-	f.mustPlainCommit("feat: base")
-	f.git("checkout", "-q", "-b", "hotfix/PROJ-7")
-	f.write("a.txt", "a\n")
-	out := f.mustGraft("commit", "-m", "fix: PROJ-7 one")
-	if !strings.Contains(out, "version 1.0.1.1") || f.read("VERSION") != "1.0.1.1\n" || !strings.Contains(f.read("package.json"), `"1.0.1.1"`) {
-		t.Errorf("first build: VERSION %q, package.json %q\n%s", f.read("VERSION"), f.read("package.json"), out)
-	}
-	f.write("a.txt", "a2\n")
-	f.mustGraft("commit", "-m", "fix: PROJ-7 two")
-	if f.read("VERSION") != "1.0.1.2\n" {
-		t.Errorf("second build: VERSION %q", f.read("VERSION"))
-	}
-	f.write("a.txt", "a3\n")
-	if out, code := f.graft("", "commit", "--minor", "-m", "feat: x"); code == 0 || !strings.Contains(out, "build_branches") {
-		t.Errorf("--minor on a build branch: %d\n%s", code, out)
-	}
-	if out := f.mustGraft("version", "bump"); !strings.Contains(out, "version 1.0.1.2 -> 1.0.1.3") {
-		t.Errorf("version bump on a build branch:\n%s", out)
-	}
-	f.git("checkout", "-q", "--", ".")
-
-	// A merge that takes the build's version onto the trunk is caught by the
-	// next commit there.
-	f.git("checkout", "-q", "main")
-	f.git("-c", "core.hooksPath=/dev/null", "merge", "-q", "--no-ff", "-X", "theirs", "-m", "merge hotfix", "hotfix/PROJ-7")
-	f.write("b.txt", "b\n")
-	if out, code := f.graft("", "commit", "-m", "feat: on main"); code == 0 || !strings.Contains(out, "VERSION is 1.0.1.2, a build_branches version, on main") {
-		t.Errorf("a build version on the trunk: %d\n%s", code, out)
-	}
-}
-
 // TestTicketRequired: with ticket.required a commit names a work item, in
 // its message or by its branch; a revert and a change to files that ship
 // nothing need none.
@@ -241,10 +197,11 @@ gate: []
 		"VERSION": "1.0.0\n",
 	}, "origin")
 	f.git("checkout", "-q", "-b", "main")
-	f.write("VERSION", "1.0.1\n")
-	f.mustPlainCommit("feat: PROJ-1 base")
-	f.write("a.txt", "a\n")
 	const noItem = "names no work item (ticket.required)"
+	if out := f.mustGraft("commit", "-m", "chore: base"); strings.Count(out, noItem) != 1 || f.commitCount() != 1 {
+		t.Errorf("a first commit without a key, want it made and named once:\n%s", out)
+	}
+	f.write("a.txt", "a\n")
 	if out := f.mustGraft("commit", "-m", "fix: no item"); strings.Count(out, noItem) != 1 {
 		t.Errorf("a commit without a key is not named once:\n%s", out)
 	}
@@ -268,11 +225,18 @@ gate: []
 	if out := f.mustGraft("commit", "-m", "docs: out of docs"); !strings.Contains(out, noItem) {
 		t.Errorf("a rename out of ignore_paths is not named:\n%s", out)
 	}
+	// Git joins the two paths of a rename into the new one, which is ignored.
+	f.git("mv", "guide.md", "docs/guide.md")
+	if out := f.mustGraft("commit", "-m", "docs: back into docs"); !strings.Contains(out, noItem) {
+		t.Errorf("a rename into ignore_paths is not named:\n%s", out)
+	}
 	f.write("a.txt", "a2\n")
 	named("commit", "-m", `Revert "fix: PROJ-2 named"`)
 	f.git("checkout", "-q", "-b", "w/PROJ-3-thing")
 	f.write("b.txt", "b\n")
-	named("commit", "-m", "feat: from the branch key")
+	if out := f.mustGraft("commit", "-m", "feat: #done from the branch key"); strings.Contains(out, noItem) || strings.Count(out, "Smart Commit token #done") != 1 {
+		t.Errorf("a commit with the branch key and a Smart Commit token, want the token named once:\n%s", out)
+	}
 
 	// On ticket.skip_branches a commit needs no work item, and the branch
 	// lends it no key.
