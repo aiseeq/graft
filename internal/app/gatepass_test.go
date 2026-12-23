@@ -642,7 +642,7 @@ func TestGatePassAppGateCancellationDoesNotStorePass(t *testing.T) {
 	}
 }
 
-func TestGatePassAppGateTaskCacheDoesNotStorePass(t *testing.T) {
+func TestGatePassStoredAfterACachedTask(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	counter := filepath.Join(t.TempDir(), "runs")
 	data := fmt.Sprintf("schema: 1\nversion: {mode: none}\ngo_vet: {enabled: false, reason: synthetic}\ngo_fmt: {enabled: false, reason: synthetic}\ntasks:\n  verify:\n    cache: tree\n    run: [{sh: %q}]\ngate: [{task: verify}]\n", "printf 'run\\n' >> '"+counter+"'")
@@ -674,8 +674,8 @@ func TestGatePassAppGateTaskCacheDoesNotStorePass(t *testing.T) {
 	if got := countGatePassRuns(t, counter); got != 1 {
 		t.Fatalf("task cache did not reuse its result: runs = %d, want 1", got)
 	}
-	if files := gatePassFiles(t); len(files) != 0 {
-		t.Fatalf("task cache hit incorrectly created a full-gate pass: %v", files)
+	if files := gatePassFiles(t); len(files) != 1 {
+		t.Fatalf("passes after a gate with a cached task = %v, want one", files)
 	}
 }
 
