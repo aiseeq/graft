@@ -124,3 +124,63 @@ func TestQueueTakesTicketsOfOlderGraft(t *testing.T) {
 		t.Errorf("queue = %v; want %v", got, want)
 	}
 }
+
+// TestDelayEndsWhateverTheNumbers: a waiting ticket whose delay is over is
+// passed by nobody that joins from then on, though the numbers stand still:
+// graft before 2.173 gives them out by one, and so does this one after the
+// clock was set back.
+func TestDelayEndsWhateverTheNumbers(t *testing.T) {
+	const delay = 300 * time.Millisecond
+	path := filepath.Join(t.TempDir(), "load.lock")
+	ahead := uint64(time.Now().Add(24 * time.Hour).UnixMilli())
+	if err := os.WriteFile(path+".queue.next", []byte(strconv.FormatUint(ahead, 10)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := Acquire(t.Context(), path, time.Second, "holder", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dear := joinLater(t, path, "dear", false, delay)
+	joinTicket(t, path, "in time", false)
+	if err := dear.endDelay(t.Context(), dear.joined.Add(delay-time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	joinTicket(t, path, "just in time", false)
+	type result struct {
+		lk  *Lock
+		err error
+	}
+	got := make(chan result, 1)
+	go func() {
+		lk, _, err := dear.Acquire(t.Context(), time.Second, io.Discard, nil)
+		got <- result{lk, err}
+	}()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		last, err := lastNumber(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if last >= dear.place.sorted() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the delay is over, and the numbers are still short of the ticket")
+		}
+	}
+	late := joinTicket(t, path, "late", false)
+	if got, want := queuedNames(t, path), []string{"in time", "just in time", "dear", "late"}; !slices.Equal(got, want) {
+		t.Errorf("queue = %v; want %v", got, want)
+	}
+	if late.place.number <= dear.place.sorted() {
+		t.Errorf("late has number %d, dear %d", late.place.number, dear.place.sorted())
+	}
+	if err := dear.Leave(); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if res := <-got; res.err == nil {
+		t.Error("a ticket that left took the lock")
+	}
+}

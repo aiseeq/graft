@@ -328,19 +328,23 @@ timers, the second for a person. The `admitted` line of such a step in
 
 A task whose messages nobody reads, as when the session that sent it is gone and
 its pipe is full, is not admitted: at its turn it leaves the queue, the tasks
-behind it go on, and it comes back to its place once the messages are read.
+behind it go on, and it comes back to its place once the messages are read. A
+pipe that fills up only after the admission stops the task as it stops any
+program, and the queue goes on beside it.
 
 With `load.order: cost` the ordinary tickets of the queue do not go by arrival
 alone: a ticket stands 10 seconds behind its arrival for each core second its
 task is expected to take, an hour at most. A task of 5 core seconds goes ahead
 of one of 2500 that came up to an hour earlier, and none that comes an hour
-later passes anybody. The order says only who is next; whether the machine
+later passes anybody, even with the clock set back. The order says only who is next; whether the machine
 takes the next one is still decided by its load. The expectation is the mean of
 the last 10 runs of the same command in the same project (numbers and hashes in
 its text aside), of the last 30 runs of its profile until the command has two,
 and 60 core seconds when neither has run. What a run took is its CPU time, or
-0.3 of its own time when that is more; `heavy-history/cost/` beside
-`stats.jsonl` keeps it for 14 days. A step sent by another graft names its
+0.3 of its own time when that is more; a failure that took less than expected
+tells nothing. `heavy-history/cost/` and, for the profiles of the steps another
+machine sent, `heavy-history/cost-sent/` beside `stats.jsonl` keep it for 14
+days. A step sent by another graft names its
 command in `GRAFT_COST_KEY`. Priority tickets stay ahead of all of them, in
 order of arrival. `order: arrival` turns it off for the tickets that join from
 then on.
