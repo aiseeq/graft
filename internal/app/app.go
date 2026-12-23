@@ -393,18 +393,6 @@ func isAncestorCommit(repo *gitx.Repo, ancestor, descendant string) (bool, error
 	return false, err
 }
 
-func (a *App) gate(ctx context.Context, repo *gitx.Repo, cfg *config.Config) error {
-	a.warnStaleWorktreeLinks(repo, cfg)
-	r := a.runner(repo, cfg)
-	defer r.Close()
-	var note string
-	r.GateBase, note = gateBase(repo, cfg, "HEAD")
-	if note != "" {
-		fmt.Fprintln(a.Stdout, note)
-	}
-	return r.Gate(ctx)
-}
-
 // gateForMessage runs the gate of a commit whose message is known: steps find
 // it in the file named by GRAFT_COMMIT_MESSAGE_FILE, removed afterwards.
 func (a *App) gateForMessage(ctx context.Context, repo *gitx.Repo, cfg *config.Config, branch, message, base string) (frozen *activeFreeze, failed []string, retErr error) {

@@ -696,22 +696,6 @@ func TestBusyNowCountsAHeadThatGaveTheLockUp(t *testing.T) {
 	}
 }
 
-func awaitNoFiles(t *testing.T, pattern string) {
-	t.Helper()
-	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		matches, err := filepath.Glob(pattern)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(matches) == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("files matching %s stay: %v", pattern, matches)
-		}
-	}
-}
-
 func TestSpentPriorityWaitsForAPriorityAheadAtItsAdmission(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
