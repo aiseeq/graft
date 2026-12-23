@@ -312,6 +312,7 @@ type ApprovedRelease struct {
 	Ignore []*regexp.Regexp `yaml:"-"`
 	// NonReleaseParents are task keys whose subtasks contain work that does
 	// not ship in this release.
+	// Their open subtasks do not hold a release.
 	NonReleaseParents []string `yaml:"non_release_parents"`
 	// Attribute ties commits whose messages name no item to their items.
 	Attribute []Attribution `yaml:"attribute"`

@@ -141,6 +141,15 @@ func TestSkipKeysDoNotReleaseOpenSubtasks(t *testing.T) {
 			if !v.checkUmbrellas(t.Context()) || len(v.failures) != 1 || !strings.Contains(v.failures[0].Error(), "PROJ-2 (Testing)") {
 				t.Fatalf("umbrella failures = %v; want the open subtask named", v.failures)
 			}
+
+			// A parent that only collects work of many releases holds none.
+			target.ApprovedRelease.NonReleaseParents, v.failures = []string{"PROJ-1"}, nil
+			if why, err := gate.openParent(t.Context(), parent); err != nil || why != "" {
+				t.Fatalf("a parent that does not ship: openParent = %q, %v", why, err)
+			}
+			if v.checkUmbrellas(t.Context()) || len(v.failures) != 0 {
+				t.Fatalf("a parent that does not ship: umbrella failures = %v", v.failures)
+			}
 		})
 	}
 }
