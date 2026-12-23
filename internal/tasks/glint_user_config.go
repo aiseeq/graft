@@ -174,7 +174,8 @@ func (in glintUserInputs) trees() []string {
 	return []string{in.dir}
 }
 
-// addPCTrees makes worker pc, started as remote, send paths too: the file
+// addPCTrees makes worker pc, started as remote, send paths needed by the step:
+// the file
 // its WORKER_PC_TREES names already (relative to remote.Dir, as worker pc
 // reads it) is merged with paths into a file of graft's, an entry inside
 // another one folded, as worker pc refuses nested entries. The file is named
@@ -210,7 +211,7 @@ func addPCTrees(remote []string, dir string, paths []string) ([]string, error) {
 	if len(entries) > pcTreesMax {
 		return remote, fmt.Errorf("%s would have %d entries, worker pc takes at most %d", pcTreesEnv, len(entries), pcTreesMax)
 	}
-	body := "# paths glint reads outside the tree, for worker pc (WORKER_PC_TREES); written by graft\n" + strings.Join(entries, "\n") + "\n"
+	body := "# paths needed by the step, for worker pc (WORKER_PC_TREES); written by graft\n" + strings.Join(entries, "\n") + "\n"
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return remote, fmt.Errorf("locating the user cache directory: %w", err)

@@ -1276,7 +1276,7 @@ func (r *Runner) remoteGateVouchedStep(s config.Step, t *config.Task) (bool, str
 	if !remoteVouched(t) {
 		// Unvouched, the step itself must need nothing of this machine,
 		// and must not have written files on the host before.
-		if why := r.hostStepHere(s, r.taskDir(t), nil); why != "" {
+		if why := r.hostStepHere(s, r.taskDir(t), nil, t); why != "" {
 			return false, why
 		}
 	}
