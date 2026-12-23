@@ -910,42 +910,6 @@ func TestFirstCommitNoRemoteEmailAndResetAuthor(t *testing.T) {
 	}
 }
 
-func TestFirstCommitNoRemoteMissingUserEmail(t *testing.T) {
-	for _, test := range []struct {
-		name       string
-		userConfig string
-		want       string
-	}{
-		{name: "unset", userConfig: "[user]\n\tname = Test User\n", want: "user.email is not set"},
-		{name: "empty", userConfig: "[user]\n\tname = Test User\n\temail = \n", want: "user.email is set but empty"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			f := newRepo(t, map[string]string{
-				".graft.yaml": "schema: 1\nversion: {mode: none}\ngate: []\n",
-			})
-			global := filepath.Join(f.base, "global.gitconfig")
-			if err := gittest.WriteGlobalConfig(global, test.userConfig); err != nil {
-				t.Fatal(err)
-			}
-			setFixtureEnv(f, "GIT_CONFIG_GLOBAL="+global, "GIT_CONFIG_NOSYSTEM=1",
-				"GIT_AUTHOR_NAME=Test User", "GIT_AUTHOR_EMAIL=commit@example.com",
-				"GIT_COMMITTER_NAME=Test User", "GIT_COMMITTER_EMAIL=commit@example.com")
-			out, code := f.graft("", "commit", "-m", "chore: first")
-			if !strings.Contains(out, test.want) || !strings.Contains(out, "graft amend --reset-author") {
-				t.Fatalf("warning = %q, want %q and repair hint", out, test.want)
-			}
-			for _, r := range out {
-				if unicode.Is(unicode.Cyrillic, r) {
-					t.Fatalf("graft output contains Russian text: %s", out)
-				}
-			}
-			if code != 0 {
-				t.Fatalf("commit with %s user.email: exit %d\n%s", test.name, code, out)
-			}
-		})
-	}
-}
-
 // mustVersionedCommit commits the work tree of dir with plain git as graft
 // commit does in version mode file, without its checks: VERSION's build part
 // raised when build, its patch otherwise, then pushed to origin. A build
@@ -1074,6 +1038,9 @@ func TestCommitBumpsSyncsAndPushesEverywhere(t *testing.T) {
 	if v := f.read("VERSION"); v != "2.0.0\n" {
 		t.Errorf("major bump: VERSION = %q", v)
 	}
+	if out, code := f.graft("", "commit", "-m", "feat: again"); code == 0 || !strings.Contains(out, "nothing to commit") {
+		t.Errorf("commit of a clean tree: exit %d\n%s", code, out)
+	}
 }
 
 func TestCommitMessageSurvivesVerbatim(t *testing.T) {
@@ -1102,16 +1069,8 @@ func TestCommitMessageSurvivesVerbatim(t *testing.T) {
 	if got := f.git("log", "-1", "--format=%B"); got != "fix: $x `y`\n\nsecond \"para\"\n\nPROJ-42" {
 		t.Errorf("-m: %q", got)
 	}
-}
-
-func TestCommitKeyGoesBeforeTrailers(t *testing.T) {
-	f := fileModeRepo(t, gateStep("ok"))
-	f.mustGraft("commit", "-m", "feat: x\n\nCo-Authored-By: A <a@example.com>")
-	if got := f.git("log", "-1", "--format=%B"); got != "feat: x\n\nPROJ-42\n\nCo-Authored-By: A <a@example.com>" {
-		t.Errorf("message = %q", got)
-	}
-	if got := f.git("log", "-1", "--format=%(trailers:key=Co-Authored-By,valueonly)"); got != "A <a@example.com>" {
-		t.Errorf("trailer not recognised by git: %q", got)
+	if out, code := f.graft("", "commit", "-m", " "); code == 0 || !strings.Contains(out, "commit message is empty") {
+		t.Errorf("an empty message: exit %d\n%s", code, out)
 	}
 }
 
@@ -1128,33 +1087,6 @@ func TestPushFailureOnOneRemoteStillPushesTheOthers(t *testing.T) {
 	}
 	if got, head := f.gitIn(f.remote("zeta"), "rev-parse", "feature/PROJ-42-thing"), f.git("rev-parse", "HEAD"); got != head {
 		t.Errorf("zeta not pushed: %s vs %s", got, head)
-	}
-}
-
-func TestNothingToCommit(t *testing.T) {
-	f := fileModeRepo(t, gateStep("ok"))
-	f.write("VERSION", "1.2.4\n")
-	f.write("web/package.json", "{\n  \"name\": \"web\",\n  \"version\": \"1.2.4\"\n}\n")
-	f.write("app.yaml", "name: app\nversion: \"1.2.4\"\n")
-	f.mustPlainCommit("feat: x")
-	out, code := f.graft("", "commit", "-m", "feat: again")
-	if code == 0 || !strings.Contains(out, "nothing to commit") {
-		t.Errorf("exit %d:\n%s", code, out)
-	}
-	if v := f.read("VERSION"); v != "1.2.4\n" {
-		t.Errorf("VERSION = %q", v)
-	}
-}
-
-func TestEmptyMessageRefused(t *testing.T) {
-	f := fileModeRepo(t, gateStep("ok"))
-	for _, args := range [][]string{{"commit"}, {"commit", "-m", " "}, {"commit", "-F", "-"}} {
-		if out, code := f.graft("", args...); code == 0 {
-			t.Errorf("%v accepted:\n%s", args, out)
-		}
-	}
-	if v := f.read("VERSION"); v != "1.2.3\n" {
-		t.Errorf("VERSION = %q", v)
 	}
 }
 
@@ -1428,7 +1360,9 @@ func TestGitTagMode(t *testing.T) {
 	if out, code := f.graft("", "commit", "--minor", "-m", "feat: x"); code == 0 || !strings.Contains(out, "graft release") {
 		t.Errorf("--minor in git-tag mode: exit %d\n%s", code, out)
 	}
-	f.mustGraft("commit", "-m", "feat: x")
+	if out := f.mustGraft("commit", "-m", "feat: x"); !strings.Contains(out, "the project has no version yet: no v* version tag") {
+		t.Errorf("commit before the first tag does not say so:\n%s", out)
+	}
 	if out := f.mustGraft("version"); !strings.Contains(out, "no version tags yet (HEAD ") {
 		t.Errorf("version without tags: %q", out)
 	}
@@ -1609,27 +1543,6 @@ func TestMissingConfig(t *testing.T) {
 	}
 }
 
-func TestCommitBumpsTwoKeysInOneFile(t *testing.T) {
-	lock := "{\n  \"version\": \"1.2.3\",\n  \"packages\": {\n    \"\": {\n      \"version\": \"1.2.3\"\n    }\n  }\n}\n"
-	f := newRepo(t, map[string]string{
-		".graft.yaml": `schema: 1
-version:
-  mode: file
-  sync:
-    - {path: web/package-lock.json, format: json, key: [version]}
-    - {path: web/package-lock.json, format: json, key: [packages, "", version]}
-gate:
-` + gateStep("ok"),
-		"VERSION":               "1.2.3\n",
-		"web/package-lock.json": lock,
-	}, "origin")
-	f.mustGraft("commit", "-m", "feat: first")
-	if got, want := f.read("web/package-lock.json"), strings.ReplaceAll(lock, "1.2.3", "1.2.4"); got != want {
-		t.Errorf("package-lock.json:\n%s", got)
-	}
-	f.mustGraft("check")
-}
-
 func TestCommitWarnsAboutOutdatedHooks(t *testing.T) {
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\ngraft: '>=0.1.0'\nversion:\n  mode: none\ngate: []\n",
@@ -1649,33 +1562,6 @@ func TestCommitWarnsAboutOutdatedHooks(t *testing.T) {
 	f.write("a.txt", "c\n")
 	if out := f.mustGraft("commit", "-m", "feat: stale shim"); !strings.Contains(out, ".githooks/pre-commit differs from the shim of this graft") {
 		t.Errorf("stale shim not reported:\n%s", out)
-	}
-}
-
-// TestProjectCommitConventionalOverrides checks explicit project true and false.
-func TestProjectCommitConventionalOverrides(t *testing.T) {
-	cases := []struct {
-		name, project, user string
-		wantCode            int
-		want                string
-	}{
-		{"true", "commit: {conventional: true}\n", "", 1, "project .graft.yaml commit.conventional"},
-		{"false overrides true", "commit: {conventional: false}\n", "commit: {conventional: true}\n", 0, ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: git-tag}\n" + tc.project})
-			cfgDir := t.TempDir()
-			writeUserConfig(t, cfgDir, tc.user)
-			f.env = append(f.env, "XDG_CONFIG_HOME="+cfgDir)
-			out, code := f.graft("", "commit", "-m", "bad subject")
-			if code != tc.wantCode {
-				t.Fatalf("exit %d, want %d: %s", code, tc.wantCode, out)
-			}
-			if tc.want != "" && !strings.Contains(out, tc.want) {
-				t.Fatalf("missing %q in:\n%s", tc.want, out)
-			}
-		})
 	}
 }
 

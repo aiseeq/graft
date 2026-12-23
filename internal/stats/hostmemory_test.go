@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,6 +71,36 @@ func TestHostMemoryBootstrapRotationAndIncrementalWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(records, "rotated", "current", "writer1", "writer2")
+}
+
+func TestHostMemoryIndexKeepsHostAndReadsLegacyRecords(t *testing.T) {
+	now := time.Now()
+	rows := compactHostMemory([]Record{
+		{Kind: KindStep, Time: now.Add(-time.Minute), Project: "repo", Step: "go test ./...", Task: "exec", HostGitRule: 3},
+		{Kind: KindStep, Time: now, Host: "hostA", Project: "repo", Step: "go test ./...", Task: "exec", HostGitRule: 3},
+	}, now)
+	if len(rows) != 1 || rows[0].Host != "hostA" {
+		t.Fatalf("records=%+v, want hostA retained", rows)
+	}
+	legacy := []byte(`{"version":1,"records":[{"kind":"step","host_git_rule":3}]}`)
+	var idx hostMemoryIndex
+	if err := json.Unmarshal(legacy, &idx); err != nil || len(idx.Records) != 1 || idx.Records[0].Host != "" {
+		t.Fatalf("legacy index=%+v err=%v", idx, err)
+	}
+	data, err := json.Marshal(hostMemoryIndex{Version: 1, Records: rows})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Older grafts decode into the fields they know and ignore Host.
+	var oldReader struct {
+		Version int `json:"version"`
+		Records []struct {
+			HostGitRule int `json:"host_git_rule"`
+		} `json:"records"`
+	}
+	if err := json.Unmarshal(data, &oldReader); err != nil || len(oldReader.Records) != 1 || oldReader.Records[0].HostGitRule != 3 {
+		t.Fatalf("new index for old reader=%+v err=%v", oldReader, err)
+	}
 }
 
 func TestHostMemoryExpiresAndKeepsHostWrites(t *testing.T) {

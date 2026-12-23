@@ -10,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
 // remoteRepo is a project whose remote_heavy host is this machine behind a
@@ -320,9 +323,9 @@ func TestHeavyTaskRunsOnRemoteHost(t *testing.T) {
 	}
 }
 
-// TestHeavyTaskLocalChildIsNotMarkedHeavy: a light nested task runs here
-// inside a heavy task whose process steps run on the host.
-func TestHeavyTaskLocalChildIsNotMarkedHeavy(t *testing.T) {
+// TestHeavyTaskChildFollowsHost: a nested task with no local light history
+// follows its heavy parent to the host.
+func TestHeavyTaskChildFollowsHost(t *testing.T) {
 	f, state := remoteRepo(t, 8, `  outer:
     heavy: true
     remote: true
@@ -345,8 +348,58 @@ func TestHeavyTaskLocalChildIsNotMarkedHeavy(t *testing.T) {
 	if outerHost != "pc" || localStep == nil {
 		t.Fatalf("outer host=%q, inner step=%+v", outerHost, localStep)
 	}
-	if localStep.Host != "" || localStep.Heavy || localStep.Here != "" {
-		t.Errorf("local step of host heavy task has misplaced metadata: %+v", *localStep)
+	if localStep.Host != "pc" || !localStep.Heavy || localStep.Here != "" {
+		t.Errorf("step of nested task should follow host heavy task: %+v", *localStep)
+	}
+}
+
+// TestHeavyTaskChildFollowsHostAtTwoLevels: each unmarked task in a two-level
+// inline chain follows the outer task to the host.
+func TestHeavyTaskChildFollowsHostAtTwoLevels(t *testing.T) {
+	f, state := remoteRepo(t, 8, `  outer:
+    heavy: true
+    remote: true
+    run: [{task: middle}]
+  middle:
+    run: [{task: inner}]
+  inner:
+    run: [[sh, -c, 'echo inner >> out']]
+`)
+	f.mustGraft("outer")
+	for _, line := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {
+		if line.Kind == "task" && (line.Task == "middle" || line.Task == "inner") && line.Host != "pc" {
+			t.Errorf("nested task %s host=%q, want pc: %+v", line.Task, line.Host, line)
+		}
+		if line.Kind == "step" && line.Task == "inner" && line.Host != "pc" {
+			t.Errorf("nested step host=%q, want pc: %+v", line.Host, line)
+		}
+	}
+}
+
+// TestHeavyTaskLocalChildIsNotMarkedHeavy: a child with enough cheap local
+// history stays here without entering either heavy queue.
+func TestHeavyTaskLocalChildIsNotMarkedHeavy(t *testing.T) {
+	f, state := remoteRepo(t, 8, `  outer:
+    heavy: true
+    remote: true
+    run: [{task: inner}]
+  inner:
+    run: [[sh, -c, 'echo inner >> out']]
+`)
+	path := filepath.Join(state, "cache", "graft", "stats.jsonl")
+	key := filepath.Join(f.work, ".git") + "\x00inner"
+	for i := range 5 {
+		if err := stats.AppendHeavySample(path, "task", key, stats.HeavySample{
+			Time: time.Now().Add(-time.Duration(5-i) * time.Minute), OwnS: 1, CPUS: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mustGraft("outer")
+	for _, line := range readStats(t, path) {
+		if line.Kind == "step" && line.Task == "inner" && (line.Host != "" || line.Heavy || line.Here != "") {
+			t.Errorf("light local child acquired placement metadata: %+v", line)
+		}
 	}
 }
 

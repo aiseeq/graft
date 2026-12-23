@@ -947,7 +947,7 @@ func (r *Runner) staticcheckPackages(ctx context.Context, module string, env []s
 	cmd.Dir, cmd.Env = dir, env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	r.stopLocalCommand(cmd, true)
+	r.stopLocalCommandWithin(cmd, true, readOnlyStopGrace)
 	if err := cmd.Run(); err != nil {
 		return staticcheckPackageSet{}, fmt.Errorf("listing staticcheck packages: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
@@ -992,7 +992,7 @@ func (r *Runner) staticcheckModuleFiles(ctx context.Context, module string) (map
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	r.stopLocalCommand(cmd, true)
+	r.stopLocalCommandWithin(cmd, true, readOnlyStopGrace)
 	err := cmd.Run()
 	if err != nil {
 		return nil, fmt.Errorf("listing staticcheck module files: %w: %s", err, strings.TrimSpace(stderr.String()))

@@ -22,7 +22,8 @@ import (
 // is meant names the commit (7 characters of its hash or more, as git prints
 // it short) or the file in the message. Files moved by the commit, the
 // version files graft bumps, the exceptions and files taken out of the index
-// that stay on disk, ignored, do not count. A partial
+// that stay on disk, ignored, do not count, nor does what the other side of a
+// merge in progress took back after the commit. A partial
 // take-back, part of the commit's diff of a file, is not seen: the check is
 // per file. base is the commit the staged tree is to follow: HEAD (by name or
 // as the commit it read) for a new commit, HEAD's parent for an amend, whose
@@ -84,6 +85,9 @@ func Reverts(repo *gitx.Repo, cfg config.Reverts, versionFiles []string, message
 			stagedDiffs[f] = stagedDiff
 		}
 		back, err := takesBack(repo, c, f, stagedDiff, now, before, linked[f])
+		if err == nil && back {
+			back, err = notByMerged(repo, c.sha, f)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -92,6 +96,36 @@ func Reverts(repo *gitx.Repo, cfg config.Reverts, versionFiles []string, message
 		}
 	}
 	return findings, nil
+}
+
+// notByMerged is false when the merge in progress takes the staged file as it
+// is in a head that has the commit: that side changed it after the commit, and
+// the merge only brings the change.
+func notByMerged(repo *gitx.Repo, commit, file string) (bool, error) {
+	data, err := os.ReadFile(filepath.Join(repo.GitDir, "MERGE_HEAD"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("the heads of the merge in progress: %w", err)
+	}
+	for head := range strings.FieldsSeq(string(data)) {
+		has, err := repo.IsAncestor(commit, head)
+		if err != nil {
+			return false, err
+		}
+		if !has {
+			continue
+		}
+		changed, err := repo.Git("diff", "--cached", "--no-renames", "--name-only", head, "--", ":(literal)"+file)
+		if err != nil {
+			return false, err
+		}
+		if changed == "" {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 type revertPair struct {

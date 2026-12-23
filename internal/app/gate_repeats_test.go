@@ -28,7 +28,7 @@ func TestReview1MessageInput(t *testing.T) {
 		t.Fatal("ordinary gate did not seed a pass")
 	}
 	for _, base := range []string{"HEAD", ""} {
-		if _, _, err := a.gateForMessage(t.Context(), repo, cfg, "main", "REJECT", base); err == nil {
+		if _, _, err := a.gateForMessage(t.Context(), repo, cfg, "main", "REJECT", base, false); err == nil {
 			t.Errorf("ordinary pass accepted REJECT with explicit base %q", base)
 		}
 	}

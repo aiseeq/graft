@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -180,6 +181,9 @@ func (a *App) worktreeCleanLocked(ctx context.Context, repo *gitx.Repo, cfg *con
 		return result, err
 	}
 	c.trees = trees
+	if trees, err = c.cleanFixedMergeTree(trees); err != nil {
+		return result, err
+	}
 	held, err := c.cleanWorktrees(trees)
 	if err != nil {
 		return result, err
@@ -590,7 +594,8 @@ func processPaths() (map[string][]string, error) {
 // gone tells a process that ended while being read, or another user's,
 // whose working directory is not this user's worktree.
 func gone(err error) bool {
-	return errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission)
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, syscall.ESRCH) // it ended between the open and the read
 }
 
 // busy names the processes working in the directory or below it, or holding

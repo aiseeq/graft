@@ -88,17 +88,8 @@ func (a *App) Commit(ctx context.Context, opts CommitOptions) (retErr error) {
 	if err != nil {
 		return err
 	}
-	conventional, source := uc.Conventional, "user config commit.conventional"
-	if cfg.Commit.Conventional != nil {
-		conventional, source = *cfg.Commit.Conventional, "project .graft.yaml commit.conventional"
-	}
-	if conventional {
-		if err := message.CheckConventionalSource(msg, source); err != nil {
-			return err
-		}
-	}
-	if opts.Level != version.Patch && cfg.Version.Mode != config.ModeFile {
-		return fmt.Errorf("--%s needs version.mode %s; with %s, versions come from graft release", opts.Level, config.ModeFile, cfg.Version.Mode)
+	if err := checkCommitRequest(cfg, uc.Conventional, commitRequest{message: msg, level: opts.Level}); err != nil {
+		return err
 	}
 	stale, err := hooks.Outdated(repo, cfg.Hooks.Dir)
 	if err != nil {
@@ -148,18 +139,11 @@ func (a *App) warnFirstCommitWithoutRemote(repo *gitx.Repo, plan commitPlan) {
 		return
 	}
 	email, err := repo.Git("config", "--get", "user.email")
-	identity := "user.email is not set"
-	if err == nil {
-		email = strings.TrimSpace(email)
-		if email == "" {
-			identity = "user.email is set but empty"
-		} else {
-			identity = "user.email is " + email
-		}
-	} else if gitx.ExitCode(err) != 1 {
-		identity = fmt.Sprintf("user.email could not be read (%v)", err)
+	set := err == nil
+	if gitx.ExitCode(err) == 1 {
+		err = nil
 	}
-	fmt.Fprintf(a.Stderr, "graft: no remote is configured; Git can choose the author email based on a remote URL. For this commit, %s. If that is wrong, add a remote and run graft amend --reset-author.\n", identity)
+	fmt.Fprintf(a.Stderr, "graft: %s\n", firstCommitNote(email, set, err))
 }
 
 // commitPlan is everything a commit needs, worked out before the gate runs so
@@ -198,36 +182,23 @@ func prepareCommit(repo *gitx.Repo, cfg *config.Config, msg string, level versio
 	if err != nil {
 		return plan, err
 	}
-	// --allow-empty only changes the clean-tree case. If there is work to
-	// commit, prepare the ordinary version bump and gate plan.
-	emptyOK := allowEmpty && clean
-	if clean && !merge && !emptyOK {
-		return plan, errNothingToCommit
-	}
-	bump := bumpPlan{cfg: cfg.Version}
-	if !emptyOK {
-		bump, err = planBump(repo, cfg, level, branch)
-		if err != nil {
-			return plan, err
-		}
-	}
-	if cfg.Ticket != nil && !config.BranchMatches(cfg.Ticket.Skip, branch) {
-		msg = message.WithKey(msg, message.BranchKey(branch, cfg.Ticket.Regexp))
-	}
-	var smartCommit string
-	if cfg.Ticket != nil {
+	return decideCommit(cfg, commitFacts{
+		branch:    branch,
+		remotes:   remotes,
+		merge:     merge,
+		clean:     clean,
+		bump:      readBumpFacts(repo, cfg),
+		takesWork: readTakesWork(repo),
+	}, commitRequest{message: msg, level: level, allowEmpty: allowEmpty})
+}
+
+// readTakesWork tells of a commit message whether it is a revert that takes
+// work out; a reverted commit unknown here counts by its subject.
+func readTakesWork(repo *gitx.Repo) func(msg string) (bool, error) {
+	return func(msg string) (bool, error) {
 		subject, _, _ := strings.Cut(msg, "\n")
-		takesWork, err := isWorkRemovingRevert(repo, deliveredCommit{subject: subject, body: msg}, nil, unknownRevertTargetUsesSubject)
-		if err != nil {
-			return plan, err
-		}
-		if !takesWork {
-			if cfg.Ticket.Regexp != nil && len(message.WordKeys(msg, cfg.Ticket.Regexp)) > 0 {
-				smartCommit = smartCommitToken(msg)
-			}
-		}
+		return isWorkRemovingRevert(repo, deliveredCommit{subject: subject, body: msg}, nil, unknownRevertTargetUsesSubject)
 	}
-	return commitPlan{branch: branch, remotes: remotes, message: msg, bump: bump, allowEmpty: emptyOK, smartCommit: smartCommit}, nil
 }
 
 var smartCommitTokenPattern = regexp.MustCompile(`(^|[\s\p{Z}])(#\p{L}[\p{L}\p{N}_-]*)`)
@@ -247,45 +218,13 @@ func smartCommitToken(msg string) string {
 // item: a revert and a commit that changes only files that ship nothing need
 // none. The commit's files are the index against base, HEAD when it is "".
 func (a *App) noteTicket(repo *gitx.Repo, cfg *config.Config, msg, base string, releaseVersion bool) error {
-	if !cfg.Ticket.Required || hasTicketKey(cfg, msg) {
-		return nil
-	}
-	subject, _, _ := strings.Cut(msg, "\n")
-	takesWork, err := isWorkRemovingRevert(repo, deliveredCommit{subject: subject, body: msg}, nil, unknownRevertTargetUsesSubject)
+	note, err := decideTicketNote(cfg, msg, releaseVersion, readTakesWork(repo), func() ([]string, error) { return repo.StagedFiles(base) })
 	if err != nil {
 		return err
 	}
-	if takesWork {
-		return nil
+	if note != "" {
+		a.warn("%s", note)
 	}
-	changed, err := repo.StagedFiles(base)
-	if err != nil {
-		return err
-	}
-	versionFiles := make(map[string]bool)
-	for _, target := range version.Targets(cfg.Version) {
-		versionFiles[target.Path] = true
-	}
-	versionOnly := releaseVersion && len(changed) > 0
-	contentFiles := make([]string, 0, len(changed))
-	for _, path := range changed {
-		if versionFiles[path] {
-			if !releaseVersion {
-				continue
-			}
-		} else {
-			versionOnly = false
-			contentFiles = append(contentFiles, path)
-		}
-	}
-	if cfg.ShipsNothing(contentFiles) || versionOnly {
-		return nil
-	}
-	note := fmt.Sprintf("the commit names no work item (ticket.required): put a key matching %s in the message or commit from a branch named for the item; only a revert and changes ignored by every approved_release target need none", cfg.Ticket.Pattern)
-	if hint := strings.TrimSpace(cfg.Ticket.Hint); hint != "" {
-		note += "\n" + hint
-	}
-	a.warn("%s", note)
 	return nil
 }
 
@@ -685,7 +624,7 @@ func (a *App) prepareReleaseGate(ctx context.Context, repo *gitx.Repo, cfg *conf
 	if err := checksBeforeGate(ctx, repo, cfg, plan.message, plan.head.sha, plan.head, commitAgain, a.Stderr); err != nil {
 		return undo(err)
 	}
-	frozen, advisoryFailed, err := a.gateForMessage(ctx, repo, cfg, plan.branch, plan.message, "")
+	frozen, advisoryFailed, err := a.gateForMessage(ctx, repo, cfg, plan.branch, plan.message, "", false)
 	if err != nil {
 		return undo(err)
 	}
@@ -727,20 +666,12 @@ func (a *App) noteCommitAdds(repo *gitx.Repo, hasHead bool) {
 	var paths []string
 	for path := range strings.SplitSeq(out, "\x00") {
 		if path != "" {
-			paths = append(paths, oneLinePath(path))
+			paths = append(paths, path)
 		}
 	}
-	if len(paths) == 0 {
-		return
+	if note := newFilesNote(paths); note != "" {
+		fmt.Fprintf(a.Stderr, "graft: %s\n", note)
 	}
-	const limit = 5
-	shown := paths
-	if len(shown) > limit {
-		shown = shown[:limit]
-		fmt.Fprintf(a.Stderr, "graft: commit adds %d new files (first %d): %s\n", len(paths), limit, strings.Join(shown, ", "))
-		return
-	}
-	fmt.Fprintf(a.Stderr, "graft: commit adds new files: %s\n", strings.Join(shown, ", "))
 }
 
 // oneLinePath keeps unusual file names from turning the advisory into several lines.
@@ -1198,45 +1129,14 @@ type bumpPlan struct {
 }
 
 func planBump(repo *gitx.Repo, cfg *config.Config, level version.Level, branch string) (bumpPlan, error) {
-	plan := bumpPlan{cfg: cfg.Version}
-	if cfg.Version.Mode != config.ModeFile {
-		return plan, nil
+	return decideBump(cfg.Version, branch, level, readBumpFacts(repo, cfg))
+}
+
+func readBumpFacts(repo *gitx.Repo, cfg *config.Config) bumpFacts {
+	return bumpFacts{
+		current: func() (version.Semver, error) { return version.Current(repo.Root, cfg.Version) },
+		tagged:  func(tag string) (bool, error) { return tagExists(repo, tag) },
 	}
-	if config.BranchMatches(cfg.Version.Skip, branch) {
-		if level != version.Patch {
-			return plan, fmt.Errorf("--%s on %s: version.skip_branches leaves the version alone there; use graft release --%s on the branch the work is merged into", level, branch, level)
-		}
-		plan.skipped = branch
-		return plan, nil
-	}
-	current, err := version.Current(repo.Root, cfg.Version)
-	if err != nil {
-		return plan, fmt.Errorf("reading the version: %w", err)
-	}
-	var next version.Semver
-	switch {
-	case config.BranchMatches(cfg.Version.Build, branch):
-		if level != version.Patch {
-			return plan, fmt.Errorf("--%s on %s: version.build_branches count builds in the fourth part there; bump on the trunk", level, branch)
-		}
-		next = current.BumpBuild()
-	case current.Build > 0:
-		return plan, fmt.Errorf("%s is %s, a build_branches version, on %s: a merge took it from a hotfix or release branch; put back the version %s had before the merge", cfg.Version.File, current, branch, branch)
-	default:
-		next = current.Bump(level)
-	}
-	plan.next, plan.current = &next, current
-	if cfg.Version.TagOnCommit {
-		plan.tag = cfg.Version.TagPrefix + next.String()
-		exists, err := tagExists(repo, plan.tag)
-		if err != nil {
-			return plan, err
-		}
-		if exists {
-			return plan, fmt.Errorf("tag %s already exists: the version file is behind the tags", plan.tag)
-		}
-	}
-	return plan, nil
 }
 
 // apply writes the new version; without a bump the backup is empty.
@@ -1457,23 +1357,13 @@ func tagExists(repo *gitx.Repo, tag string) (bool, error) {
 	return repo.RefExists("refs/tags/" + tag)
 }
 
-// warnUnversioned warns on a project with no version: mode none without a
-// reason for it, or git-tag mode before its first version tag.
+// warnUnversioned warns on a project with no version.
 func (a *App) warnUnversioned(repo *gitx.Repo, cfg *config.Config) {
-	switch cfg.Version.Mode {
-	case config.ModeNone:
-		if strings.TrimSpace(cfg.Version.Reason) == "" {
-			a.warn("the project has no version (version.mode %s): pick %s or %s, or say why in version.reason", config.ModeNone, config.ModeGitTag, config.ModeFile)
-		}
-	case config.ModeGitTag:
+	note := versionNote(cfg.Version, func() (bool, error) {
 		_, found, err := latestTag(repo, cfg.Version.TagPrefix)
-		switch {
-		case err != nil:
-			// A warning only: the tags it cannot read are graft release's
-			// to refuse, not the commit's.
-			a.warn("cannot tell the project's version from its %s* tags: %v", cfg.Version.TagPrefix, err)
-		case !found:
-			a.warn("the project has no version yet: no %s* version tag reachable from HEAD; graft release tags the first, %s%s", cfg.Version.TagPrefix, cfg.Version.TagPrefix, InitialRelease)
-		}
+		return found, err
+	})
+	if note != "" {
+		a.warn("%s", note)
 	}
 }
