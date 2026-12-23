@@ -473,7 +473,7 @@ func TestRushOwnWaitsForIOWritebackSwapFreeze(t *testing.T) {
 			r.on()
 			m := newMachine(testLoad, io.Discard, "own", "projectA:own")
 			InRush(r.dir, nil)(m)
-			m.limits = pressure.Limits{Runnable: 11, MaxIOFull: 10, MaxDirtyMB: 64, MaxMemSome: 10, MaxSwapKBs: 1024}
+			setLimits(m, pressure.Limits{Runnable: 11, MaxIOFull: 10, MaxDirtyMB: 64, MaxMemSome: 10, MaxSwapKBs: 1024})
 			tc.load.Runnable, tc.load.Threads = 12, 22
 			m.meter = &admissionMeter{verdicts: []pressure.Verdict{{Load: tc.load}, {Load: pressure.Load{Runnable: 12, Threads: 22}}}}
 			sleeps := 0

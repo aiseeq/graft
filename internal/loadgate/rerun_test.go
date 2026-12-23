@@ -177,8 +177,7 @@ func TestRerunPressure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newMachine(testLoad, io.Discard, "e2e", "projectA:e2e")
 			m.rerun, m.rerunPriority = true, true
-			m.limitsErr = nil
-			m.limits = pressure.Limits{Runnable: 11, MaxIOFull: 10, MaxDirtyMB: 64, MaxMemSome: 10, MaxSwapKBs: 1024}
+			setLimits(m, pressure.Limits{Runnable: 11, MaxIOFull: 10, MaxDirtyMB: 64, MaxMemSome: 10, MaxSwapKBs: 1024})
 			tc.load.Runnable, tc.load.Threads = 99, 22
 			m.meter = &admissionMeter{verdicts: []pressure.Verdict{{Load: tc.load, Measure: pressure.CPU}}}
 			got, err := m.measure(t.Context(), true, path)

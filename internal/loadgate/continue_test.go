@@ -52,7 +52,7 @@ func (h *continueHost) memory(available, free int64) {
 // step is the machine as step id sees it, with after named as the one before.
 func (h *continueHost) step(id, after string) *machine {
 	m := measuredMachine(h.t, &h.now, h.path)
-	m.limits.SwapWindow = 20 * time.Millisecond
+	setSwapWindow(m, 20*time.Millisecond)
 	m.l.Continue, m.log = h.limits, &h.log
 	ContinueStep(id, after)(m)
 	return m
@@ -307,7 +307,7 @@ func TestContinuesOnePlaceTwoSteps(t *testing.T) {
 			h.mark(id, stepMark{})
 			now := h.now
 			m := measuredMachine(t, &now, h.path)
-			m.limits.SwapWindow = time.Millisecond
+			setSwapWindow(m, time.Millisecond)
 			// Read between the count of the passes and the record of this
 			// one: without the lock both steps count none.
 			m.now = func() time.Time { time.Sleep(20 * time.Millisecond); return now }
