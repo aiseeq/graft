@@ -324,6 +324,15 @@ func (r *Runner) keyInputs(ctx context.Context, add func(...string), c *config.T
 	}
 	for _, k := range c.Env {
 		v, ok := os.LookupEnv(k)
+		if k == goFlagsEnv {
+			// graft drops -p for the steps it gives threads, so a gate run
+			// from a task inherits other flags than one run by hand; how
+			// many packages build at once is no part of a result. Go takes
+			// an empty GOFLAGS as none, and refuses one it cannot parse.
+			if kept, err := WithoutGoP(v); err == nil {
+				v, ok = kept, kept != ""
+			}
+		}
 		add("env", k, fmt.Sprint(ok), v)
 	}
 	for _, f := range c.Files {

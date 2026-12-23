@@ -187,16 +187,20 @@ func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, stepSt
 	}
 	if !s.Started {
 		*reason = refusalReason(s)
+		// A command that did not start has not passed, whatever its client
+		// exits with.
+		if *code == 0 {
+			*code = 1
+		}
 		if len(r.frames) > 0 && r.frames[len(r.frames)-1].remoteStarted {
 			failure := "PC отказал после начатых шагов: " + *reason
-			if *code == 0 {
-				*code = 1
-			}
 			if *errp == nil {
 				*errp = fmt.Errorf("%s", failure)
 			} else {
 				*errp = fmt.Errorf("%s: %w", failure, *errp)
 			}
+		} else if *errp == nil {
+			*errp = fmt.Errorf("the host did not start the command: %s", *reason)
 		}
 		r.remoteBrokenReason = *reason
 		return

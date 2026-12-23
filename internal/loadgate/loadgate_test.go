@@ -800,10 +800,7 @@ func TestBusyDiskAndSwapHoldTasks(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			_, setIO, setSwap := fakeMachine(t)
 			c.busy(t, setIO, setSwap)
-			// Long enough for the first look at a loaded machine, the disk
-			// source's included, to end before the wait does.
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
+			ctx := untilWaitRecorded(t, "")
 			l := testLoad
 			if c.name == "swap" {
 				// A look after the first measures the swapping since the
@@ -1729,7 +1726,12 @@ func TestHalfModeQueueDoesNotAdmitABurst(t *testing.T) {
 	seedCalmWindow(t, path, load.Settle, 1)
 	admitted := 0
 	for range 20 {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		// The first task is admitted however slow the machine is.
+		limit := 60 * time.Millisecond
+		if admitted == 0 {
+			limit = 30 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		_, release, err := Wait(ctx, "burst", "projectA:burst", nil, load, path, io.Discard, "")
 		cancel()
 		if err != nil {
@@ -1753,7 +1755,7 @@ func TestWaitWithSettleHoldsNextAdmissionForDuration(t *testing.T) {
 	}
 	defer release()
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, releaseNext, err := WaitWithSettle(ctx, "next", "projectA:next", nil, testLoad, path, settlePath, duration, io.Discard, "")
 	if err != nil {

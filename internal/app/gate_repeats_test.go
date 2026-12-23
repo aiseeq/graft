@@ -101,13 +101,9 @@ func TestReview1SnapshotTaskCacheAndStats(t *testing.T) {
 	}
 }
 
-func TestReview1SnapshotGateBase(t *testing.T) {
-	a, _ := reviewSnapshot(t, `test "$GRAFT_GATE_BASE" = "$(git rev-parse HEAD)" && touch .gate-ok`, "")
-	if err := a.Run(t.Context(), nil, "install", nil); err != nil {
-		t.Fatalf("snapshot requires HEAD as gate base: %v", err)
-	}
-}
-
+// The gate of the module raise stands for the gate of the clone, except when
+// the main tree holds an ignored source: then the clone is gated on its own,
+// without that source.
 func TestInstallRaisedGateContent(t *testing.T) {
 	for _, different := range []bool{false, true} {
 		t.Run(fmt.Sprintf("different=%t", different), func(t *testing.T) {
@@ -122,7 +118,7 @@ func TestInstallRaisedGateContent(t *testing.T) {
 			}
 			a := newGatePassAppForRoot(root)
 			err := a.Run(t.Context(), nil, "install", nil)
-			if (err != nil) != different {
+			if err != nil {
 				t.Fatalf("install error = %v\n%s", err, a.stderr.String())
 			}
 			got, err := os.ReadFile(count)
@@ -130,8 +126,8 @@ func TestInstallRaisedGateContent(t *testing.T) {
 				t.Fatalf("missing raise gate: %q, %v", got, err)
 			}
 			if different {
-				if !strings.HasSuffix(string(got), root+"\n") {
-					t.Fatalf("different install tree escaped its gate: %s", got)
+				if roots := strings.Fields(string(got)); len(roots) != 2 || roots[1] == root {
+					t.Fatalf("gate ran in %q, want the raise and the clone", roots)
 				}
 				return
 			}

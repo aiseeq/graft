@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 )
 
@@ -75,6 +76,12 @@ func TestGateBaseVersionTagAndExplicitTree(t *testing.T) {
 	}
 	if base, note := gateBase(repo, cfg, ""); note != "" || base != commit {
 		t.Fatalf("base with HEAD tagged = %q, note = %q; want %q", base, note, commit)
+	}
+	// Nor is a tag of the commit being gated once HEAD has left it.
+	tagged := gittest.Run(t, repo.Root, "rev-parse", "HEAD")
+	gittest.Run(t, repo.Root, "commit", "--allow-empty", "-m", "C")
+	if base, note := gateBaseOf(repo, cfg, tagged); note != "" || base != commit {
+		t.Fatalf("base of the tagged commit = %q, note = %q; want %q", base, note, commit)
 	}
 	tree, err := repo.Git("rev-parse", "HEAD^{tree}")
 	if err != nil {

@@ -23,6 +23,20 @@ func (p *Placement) Next() Placement {
 	return *p
 }
 
+// ValidStepID reports whether id can be a StepID received from another
+// graft. It becomes a file name, so it holds no separators and no dots.
+func ValidStepID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 // WorkerStatus is the validated status file, including the distinction
 // between a payload exiting 125 and a refusal before start.
 type WorkerStatus struct {

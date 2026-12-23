@@ -682,7 +682,8 @@ func TestLightCommitAndAmendSkipLoadLockAndRush(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard, Rush: loadgate.NewProcessRushRun(root, false, false, io.Discard), Command: "commit"}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	// load.lock and the rush stay held: a wait for either ends only here.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := app.Commit(ctx, CommitOptions{Message: message.Source{Parts: []string{"feat: PROJ-123 work"}}}); err != nil {
 		t.Fatalf("commit waited for load.lock or rush: %v", err)

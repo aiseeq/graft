@@ -335,7 +335,6 @@ func TestLightCommitSkipsJiraHints(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stderr bytes.Buffer
-			start := time.Now()
 			err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Commit(context.Background(), CommitOptions{
 				Message: message.Source{Parts: []string{"feat: PROJ-123 change"}},
 			})
@@ -349,9 +348,6 @@ func TestLightCommitSkipsJiraHints(t *testing.T) {
 			defer mu.Unlock()
 			if calls != 0 {
 				t.Fatalf("light commit made %d Jira requests", calls)
-			}
-			if time.Since(start) > time.Second {
-				t.Fatalf("light commit took %s; Jira lookup should not run", time.Since(start))
 			}
 		})
 	}

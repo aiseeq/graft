@@ -285,11 +285,7 @@ func inheritedExecLocal() bool {
 const (
 	WhyInsideHeavy = "inside an admitted heavy task, which waits for the machine"
 	WhyNotBusy     = "this machine would not make it wait"
-	// The steps of a task moved to a clean clone of HEAD stay here: a
-	// Runner field, not a variable, so a graft a step starts (a pilot's
-	// gate) places its own tasks as it would without the clone.
-	WhyClone     = "it runs in a clean clone of HEAD, which the host does not have"
-	WhyGateSplit = "in a gate split by step, each step placed for itself"
+	WhyGateSplit   = "in a gate split by step, each step placed for itself"
 	// A gate stays here whole when none of its steps may go to the host, or,
 	// busy, each eligible step has a local price or is being probed here.
 	WhyGateNoStepForHost = "no step of the gate may go to the host"
@@ -366,7 +362,7 @@ func (r *Runner) journalRemoteBroken(task, reason string) error {
 		Cwd       string `json:"cwd"`
 		ClaudePID string `json:"claude_pid"`
 		Worker    string `json:"worker"`
-	}{attempt, time.Now().Format(time.RFC3339), r.Root, task, r.remoteHeavy.Host, reason, os.Getpid(), os.Getppid(), cwd, os.Getenv("CLAUDE_PID"), stats.WorkerJob()})
+	}{attempt, time.Now().Format(time.RFC3339), r.project(), task, r.remoteHeavy.Host, reason, os.Getpid(), os.Getppid(), cwd, os.Getenv("CLAUDE_PID"), stats.WorkerJob()})
 	if err != nil {
 		return fmt.Errorf("encoding remote failure journal entry: %w", err)
 	}
@@ -499,15 +495,10 @@ func goFixDiffNoOutput(argv []string) bool {
 // the host: what it needs here, a test database, a playwright report, .env
 // values, the commit message file, or a host that does not answer.
 func (r *Runner) stayHere(t *config.Task, dir string, allowInheritedExecLocal bool) (string, error) {
-	// Before the environment: whatever GRAFT_HEAVY* came from outside, the
-	// host has no clone.
-	if r.snapshotHead != "" {
-		return WhyClone, nil
-	}
 	if r.LocalOnly {
 		return "the task must run on this machine", nil
 	}
-	// Before the environment too: GRAFT_HEAVY=local or not, a directory that
+	// Before the environment: GRAFT_HEAVY=local or not, a directory that
 	// is no work tree of a project is never sent to the host.
 	if why, err := r.noTreeHere(t, dir); err != nil || why != "" {
 		return why, err
@@ -1096,7 +1087,7 @@ func passedEnv() []string {
 // runOwnEnv are the names a value by name could not reach the step under:
 // the host's own TMPDIR and HOME, GOFLAGS remoteCmd sends itself, and those
 // graft or its host wrapper set in run's environment.
-var runOwnEnv = []string{"TMPDIR", "HOME", goFlagsEnv, placementEnv, pcTreesEnv, "host_tmpdir", "GRAFT_HOST_TMPDIR"}
+var runOwnEnv = []string{"TMPDIR", "HOME", goFlagsEnv, placementEnv, continuesEnv, pcTreesEnv, "host_tmpdir", "GRAFT_HOST_TMPDIR"}
 
 // envByFlag are the caller's variables of PassEnvEnv that run takes by the
 // name in its {env} words: the caller chose them, and a value may be a
@@ -1125,7 +1116,7 @@ func appendPassedEnv(words []string, vars map[string]string, wrapped bool, host 
 		if !set || slices.Contains(byFlag, k) {
 			continue
 		}
-		if _, own := vars[k]; !own && k != goFlagsEnv && k != placementEnv {
+		if _, own := vars[k]; !own && k != goFlagsEnv && k != placementEnv && k != continuesEnv {
 			words = append(words, k+"="+v)
 			if k == "TMPDIR" && wrapped {
 				words = append(words, "GRAFT_TMPDIR_PASSED=yes", "GRAFT_REMOTE_HOST="+host)
@@ -1213,7 +1204,10 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	if job := stats.WorkerJob(); job != "" {
 		words = append(words, "env", stats.EnvWorkerJob+"="+job)
 	}
-	words = append(words, "env", "-u", placementEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
+	if continues := r.continuedStep(); continues != "" {
+		words = append(words, "env", continuesEnv+"="+continues)
+	}
+	words = append(words, "env", "-u", placementEnv, "-u", continuesEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
 	// Send the same explicit GOFLAGS as a local step with threads.
 	// Without host threads keep the task's value or the caller's environment.
 	flags := vars[goFlagsEnv]
@@ -1233,7 +1227,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
-		if k != goFlagsEnv && k != placementEnv {
+		if k != goFlagsEnv && k != placementEnv && k != continuesEnv {
 			words = append(words, k+"="+vars[k])
 		}
 	}
@@ -1292,6 +1286,12 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		}
 		r.remoteStatusPaths[remote] = statusPath
 	}
+	if n := len(r.frames); n > 0 {
+		if r.remoteStepIDs == nil {
+			r.remoteStepIDs = make(map[*exec.Cmd]string)
+		}
+		r.remoteStepIDs[remote] = r.frames[n-1].placement.last.StepID
+	}
 	remote.Dir, remote.Env = r.Root, append(cmd.Environ(), key)
 	for _, name := range flagged {
 		// The name as given: FOO and foo are two variables here.
@@ -1308,6 +1308,10 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 			fmt.Fprintf(r.Stderr, "graft: glint user configuration not sent to %s: %v\n", r.remoteHeavy.Host, err)
 		}
 		remote.Env = env
+	}
+	if r.snapshot != nil {
+		// The host reads the clone through the client (cloneOwnerFile).
+		remote.ExtraFiles = append(remote.ExtraFiles, r.snapshot.owner)
 	}
 	proc.StopOnCancel(remote, remoteStopGrace, func(err error) {
 		fmt.Fprintf(r.Stderr, "graft: stopping %s on %s: %v\n", strings.Join(cmd.Args, " "), r.remoteHeavy.Host, err)

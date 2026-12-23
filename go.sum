@@ -1,5 +1,5 @@
-github.com/aiseeq/akit/v2 v2.7.2 h1:LNt/YXiMJB1qMxPUlSrDUD/Pz+1KwsVsui43r/emXK4=
-github.com/aiseeq/akit/v2 v2.7.2/go.mod h1:ULtoQ/EnPTyz69+V9gfVlBGSphjdkTzaImsAWW4k8jE=
+github.com/aiseeq/akit/v2 v2.10.0 h1:oGiX/abIEjvXUZar5EwdqU/WuW64dXTvoHNe9eu0z0w=
+github.com/aiseeq/akit/v2 v2.10.0/go.mod h1:JiaPLR4vxBtIA6yJn5hbpTLl7LTY4u9uunjy6q5tojI=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/go-quicktest/qt v1.102.0 h1:HSQxCeh5YZH3EL3W39ixjtyaEhcWSXQHtHnMBzSs474=
 github.com/go-quicktest/qt v1.102.0/go.mod h1:p4lGIVX+8Wa6ZPNDvqcxq36XpUDLh42FLetFU7odllI=

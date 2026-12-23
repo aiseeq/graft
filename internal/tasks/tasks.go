@@ -39,7 +39,6 @@ import (
 	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/golist"
-	"github.com/aiseeq/graft/v2/internal/gomods"
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/lintcache"
 	"github.com/aiseeq/graft/v2/internal/loadavg"
@@ -141,16 +140,17 @@ type Runner struct {
 	// admitTask overrides heavy-task admission in tests.
 	admitTask func(context.Context, string) (loadgate.Admission, func() error, error)
 	Root      string
-	// InstallGate runs the full application gate before an in-place install.
+	// InstallGate runs the full gate of an install: of the main tree, or of
+	// the clean clone Root and Repo point at. nil runs the plain gate.
 	InstallGate func(context.Context) error
-	// InstallPrepare may advance the source HEAD before a dirty-tree install
-	// takes its clean build snapshot.
-	InstallPrepare    func(context.Context) error
+	// InstallPrepare may advance HEAD before an install takes its commit; it
+	// returns the commit it advanced to, "" for none.
+	InstallPrepare    func(context.Context) (string, error)
 	installGateRunMu  chan struct{}
 	installGateMu     sync.Mutex
 	installGateResult map[string]error
 	installGateHead   string
-	installGateKey    string
+	installRun        *installRun // of the install task that runs, nil outside one
 	installCacheMu    sync.Mutex
 	installCacheNoted map[string]bool
 	// Repo is the repository at Root; nil opens it when a step needs it.
@@ -278,7 +278,8 @@ type Runner struct {
 	remoteBusyReason           string
 	remoteStatusBlocksFallback bool
 	remoteStatusPaths          map[*exec.Cmd]string
-	remoteRetryDelay           time.Duration // overrides the worker retry interval in tests
+	remoteStepIDs              map[*exec.Cmd]string // StepID by worker command
+	remoteRetryDelay           time.Duration        // overrides the worker retry interval in tests
 	remoteControls             map[*exec.Cmd]*workerControl
 	remoteStatuses             map[*exec.Cmd]remoteWorkerStatusResult
 	retryingHostGit            bool
@@ -314,21 +315,12 @@ type Runner struct {
 	// fails; nested failed frames share that snapshot.
 	failureHistory       []stats.Record
 	failureHistoryLoaded bool
-	// snapshotHead is the commit whose clean clone Root is while a task
-	// with an install step runs there (enterInstallSnapshot), "" otherwise.
-	snapshotHead string
+	// snapshot is the clean clone Root is while a task with an install step
+	// runs there (enterInstallSnapshot), nil otherwise.
+	snapshot *installSnapshot
 	// installSnapshots serializes creation, activation and removal of the one
 	// clean install snapshot retained across tasks and Run calls.
 	installSnapshots installSnapshots
-	// snapshotOwner is the clone's locked owner file, passed to every step
-	// so that the lock outlives graft while a step lives (cloneOwnerFile).
-	snapshotOwner *os.File
-	// snapshotTree is the work tree a clean clone stands in for, the
-	// project of the stats its tasks write.
-	snapshotTree string
-	// snapshotRepo is the original repository identity used by stats while
-	// tasks run in the clean install clone.
-	snapshotRepo string
 }
 
 type inGateContextKey struct{}
@@ -363,6 +355,7 @@ type frame struct {
 	firstLocal         stats.Placement
 	stack              *stackHold
 	check              *checkRun
+	cut                bool // a later install left steps out
 	rerun              *rerunRequest
 	rerunPriority      bool
 	rerunUnknownReport bool
@@ -406,6 +399,10 @@ type frame struct {
 	preQueueSet      bool
 	preQueueSkip     string
 	releaseAdmission func() error
+	// worker is set in the exec of a step another graft sent here, and
+	// stepEnd leaves the mark its next step continues by.
+	worker           *workerStep
+	stepEnd          func() error
 	loadMachine      string
 	loadMachineSet   bool
 	mixedLoadMachine bool
@@ -525,7 +522,8 @@ func builtinGateGoCheck(s config.Step) bool {
 // gofmt, then the steps of the config. The checks that run only on this
 // machine stand in a row after those that may go to remote_heavy's host: a
 // split gate admits a row of local steps once (planStaticchecks moves the
-// staticchecks that go there too). A module is the
+// staticchecks that go there too, and the lex and gofmt checks before them).
+// A module is the
 // root when it has go.mod, and every directory below it with a go.mod that
 // git lists (tracked, or not ignored); testdata, vendor and node_modules are
 // skipped, and so are the directories of go_vet.exclude. The steps take
@@ -1792,7 +1790,7 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	stepHere, heavyFrame := r.recordedStepPlacement(inner, source, len(builtin) > 0 && builtin[0])
 	if stepHere == "" && stepHost == "" && !r.gateSplit && inner.task == stats.GateTask {
 		// A gate that did not split runs its own steps here for the gate's
-		// reason (a clean clone, no step that may go to the host, a host
+		// reason (no step that may go to the host, a host
 		// that did not answer); a split gate places each step itself.
 		stepHere = inner.here
 	}
@@ -1963,8 +1961,8 @@ func (r *Runner) recordForFrame(kind string, f *frame) stats.Record {
 }
 
 func (r *Runner) recordRepo() string {
-	if r.snapshotHead != "" && r.snapshotRepo != "" {
-		return r.snapshotRepo
+	if r.snapshot != nil {
+		return r.snapshot.main.CommonDir
 	}
 	if r.Repo != nil {
 		return r.Repo.CommonDir
@@ -3213,7 +3211,9 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 	var releaseStack func() error
 	defer func() {
 		use := r.end(f, err)
-		if f.check != nil {
+		if f.cut && err == nil {
+			// Neither passed nor failed: nothing to record or to keep.
+		} else if f.check != nil {
 			r.finishCheck(ctx, f, args, use, err)
 		} else if !r.Config.RecordsRuns(name) && err == nil && key != "" {
 			r.keep(ctx, key, name, args, use)
@@ -3293,67 +3293,8 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 		finishWatch()
 	}
 	r.checkRerun(f)
-	// install signals a retry only outside a clone, so snapshotHead is empty
-	// here; the check keeps a broken invariant from waiting on the active
-	// clone's lock instead of failing.
-	if !errors.Is(err, errRetryInstallInClone) || r.snapshotHead != "" {
-		return err
-	}
-	r.installGateMu.Lock()
-	gateHead := r.installGateHead
-	r.installGateMu.Unlock()
-	if gateHead == "" {
-		return errors.New("install: the tree changed after the gate")
-	}
-	fmt.Fprintf(r.Stderr, "graft: %s: the ticket journal changed during the build; repeating deps and steps in a clean clone of HEAD %s\n", name, shortRevision(gateHead))
-	leaveClone, cloneErr := r.enterInstallSnapshotContextAtHead(ctx, name, t, false, gateHead)
-	if cloneErr != nil {
-		if strings.Contains(cloneErr.Error(), "the tree changed after the gate") {
-			return cloneErr
-		}
-		return fmt.Errorf("install: the tree changed after the gate; retry requires a clean clone of HEAD %s: %s", shortRevision(gateHead), strings.TrimPrefix(cloneErr.Error(), "install: "))
-	}
-	defer func() { err = leaveClone(err) }()
-	restorePlacement, retryLeave, placeErr := r.enterInstallRetryHere(ctx, name, t)
-	if placeErr != nil {
-		return placeErr
-	}
-	if retryLeave != nil {
-		defer func() { err = errors.Join(err, retryLeave()) }()
-	}
-	if restorePlacement != nil {
-		defer restorePlacement()
-	}
-	// snapshotHead is already set for this retry; prepareTaskRun's snapshot
-	// entry therefore returns without making a second clone for its deps.
-	// The clean-clone check rejects an uncommitted .graft.yaml, so t's task
-	// definition is the same one config.Load selected from HEAD for the clone.
-	cloneCtx := context.WithValue(ctx, installSnapshotContextKey{}, true)
-	if err := r.RunDeps(cloneCtx, t.Deps); err != nil {
-		return err
-	}
-	return r.runTaskSteps(cloneCtx, name, args, t)
+	return err
 }
-
-// enterInstallRetryHere moves a retry away from remote_heavy, whose host
-// cannot see the clean clone created by this runner.
-func (r *Runner) enterInstallRetryHere(ctx context.Context, name string, t *config.Task) (restore func(), leave func() error, err error) {
-	if len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
-		return nil, nil, nil
-	}
-	f := r.frames[len(r.frames)-1]
-	wasRemote, wasHere := f.remote, f.here
-	f.remote, f.here = false, "install retry in a clean clone"
-	restore = func() { f.remote, f.here = wasRemote, wasHere }
-	leave, err = r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
-	if err != nil {
-		restore()
-		return nil, nil, err
-	}
-	return restore, leave, nil
-}
-
-var errRetryInstallInClone = errors.New("install: retry task in a clean clone")
 
 func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *config.Task) (string, bool, error) {
 	installGraph := hasInstallInGraph(r.Config, name)
@@ -3381,70 +3322,32 @@ func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *c
 }
 
 func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task) (context.Context, *config.Task, func(error) error, error) {
-	withinSnapshot, _ := ctx.Value(installSnapshotContextKey{}).(bool)
+	leave := func(err error) error { return err }
+	treeChosen, _ := ctx.Value(installTreeContextKey{}).(bool)
 	inGate, _ := ctx.Value(inGateContextKey{}).(bool)
-	if !withinSnapshot && !inGate && hasInstallStep(t) && r.InstallPrepare != nil {
-		if repo, err := r.repo(); err != nil {
-			return ctx, t, nil, fmt.Errorf("install: opening repository: %w", err)
-		} else if clean, err := repo.IsClean(); err != nil {
-			return ctx, t, nil, fmt.Errorf("install: checking clean tree: %w", err)
-		} else if !clean {
-			// Preserve the snapshot's existing refusal for trees whose task
-			// config or local replaces cannot be represented in a clone.
-			why, whyErr := noCloneReason(repo)
-			if whyErr != nil {
-				return ctx, t, nil, fmt.Errorf("install: checking clean clone: %w", whyErr)
-			}
-			if why == "" && gomods.CheckLocalReplacesOutsideRoot(repo) == nil && filepath.Clean(repo.GitDir) == filepath.Clean(repo.CommonDir) {
-				if err := r.InstallPrepare(ctx); err != nil {
-					return ctx, t, nil, err
-				}
-			}
-		}
-	}
-	leaveSnapshot, err := r.enterInstallSnapshotContext(ctx, name, t, withinSnapshot)
-	if err != nil {
-		return ctx, t, nil, err
-	}
-	if !withinSnapshot && r.snapshotHead != "" {
-		ctx = context.WithValue(ctx, installSnapshotContextKey{}, true)
-	}
-	t = r.task(name)
 	if hasInstallStep(t) && !inGate {
-		if err := r.runInstallGate(ctx); err != nil {
-			return ctx, t, leaveSnapshot, err
+		if !treeChosen {
+			var err error
+			if leave, err = r.enterInstallSnapshot(ctx, name); err != nil {
+				return ctx, t, nil, err
+			}
+			leaveTree := leave
+			leave = func(err error) error {
+				r.installRun = nil
+				return leaveTree(err)
+			}
+			r.installRun = &installRun{}
+			ctx = context.WithValue(ctx, installTreeContextKey{}, true)
+			t = r.task(name)
 		}
-		if r.snapshotHead == "" {
-			// The gate may have waited in the load queue. If the only change
-			// made while it waited was a journal entry, move the build to HEAD
-			// in a clean clone before running its dependencies.
-			journalOnly := false
-			if repo, repoErr := r.repo(); repoErr != nil {
-				return ctx, t, leaveSnapshot, fmt.Errorf("install: opening repository after gate: %w", repoErr)
-			} else if _, changed, checkErr := installTreeClean(repo); checkErr != nil {
-				return ctx, t, leaveSnapshot, fmt.Errorf("install: checking tree after gate: %w", checkErr)
-			} else {
-				journalOnly = changed
-			}
-			if journalOnly {
-				lateLeave, snapshotErr := r.enterInstallSnapshotContext(ctx, name, t, false)
-				if snapshotErr != nil {
-					return ctx, t, leaveSnapshot, snapshotErr
-				}
-				if lateLeave != nil {
-					leaveSnapshot = lateLeave
-				}
-				if r.snapshotHead != "" {
-					ctx = context.WithValue(ctx, installSnapshotContextKey{}, true)
-					t = r.task(name)
-				}
-			}
+		if err := r.runInstallGate(ctx); err != nil {
+			return ctx, t, leave, err
 		}
 	}
 	if err := r.unlinkWorktreeLinks(name); err != nil {
-		return ctx, t, leaveSnapshot, err
+		return ctx, t, leave, err
 	}
-	return ctx, t, leaveSnapshot, nil
+	return ctx, t, leave, nil
 }
 
 func (r *Runner) runTaskSteps(ctx context.Context, name string, args []string, t *config.Task) error {
@@ -3461,7 +3364,13 @@ func (r *Runner) runTaskSteps(ctx context.Context, name string, args []string, t
 		err = r.steps(ctx, name, t, args)
 		err = errors.Join(err, leave())
 	}
-	r.done[name] = true
+	// A task cut short by a later install is not done for the next install
+	// task of the run.
+	if r.installRun != nil && r.installRun.overtaken {
+		r.frames[len(r.frames)-1].cut = true
+	} else {
+		r.done[name] = true
+	}
 	return errors.Join(err, release())
 }
 
@@ -3489,37 +3398,24 @@ func (r *Runner) runInstallGate(ctx context.Context) error {
 		r.installGateMu.Unlock()
 		return result
 	}
-	// The callback may record the post-raise tree; clear any older marker first.
-	r.installGateKey = ""
-	r.installGateHead = ""
 	r.installGateMu.Unlock()
-	resultKey, resultHead := key, head
-	if r.snapshotHead == "" && r.InstallGate != nil {
-		err = r.InstallGate(r.installGateContext(ctx))
-		r.installGateMu.Lock()
-		if r.installGateKey != "" {
-			resultKey, resultHead = r.installGateKey, r.installGateHead
-		}
-		r.installGateMu.Unlock()
-	} else {
-		_, err = r.WaitGateRush(ctx)
-		if err == nil {
-			// The in-place install gate takes HEAD as its base (App.gate); the
-			// clone gate does the same, so GRAFT_GATE_BASE reaches its steps too.
-			previousBase := r.GateBase
-			if r.GateBase == "" {
-				r.GateBase = head
-			}
+	switch {
+	case r.InstallGate == nil:
+		if _, err = r.WaitGateRush(ctx); err == nil {
 			err = r.Gate(ctx)
-			r.GateBase = previousBase
 		}
+	case r.snapshot != nil:
+		// It runs on this runner, which counts its own waits.
+		err = r.InstallGate(ctx)
+	default:
+		err = r.InstallGate(r.installGateContext(ctx))
 	}
 	r.installGateMu.Lock()
 	if r.installGateResult == nil {
 		r.installGateResult = make(map[string]error)
 	}
-	r.installGateResult[resultKey] = err
-	r.installGateHead = resultHead
+	r.installGateResult[key] = err
+	r.installGateHead = head
 	r.installGateMu.Unlock()
 	return err
 }
@@ -3568,24 +3464,6 @@ func installGateContentKey(repo *gitx.Repo) (string, string, error) {
 	}
 	sum := sha256.Sum256(contents.Bytes())
 	return fmt.Sprintf("%x", sum), head, nil
-}
-
-// MarkInstallGateHead records the tree after an application pre-gate action
-// such as raising modules, immediately before the full gate starts.
-func (r *Runner) MarkInstallGateHead() error {
-	repo, err := r.repo()
-	if err != nil {
-		return fmt.Errorf("install: opening repository for gate: %w", err)
-	}
-	key, head, err := installGateContentKey(repo)
-	if err != nil {
-		return err
-	}
-	r.installGateMu.Lock()
-	r.installGateKey = key
-	r.installGateHead = strings.TrimSpace(head)
-	r.installGateMu.Unlock()
-	return nil
 }
 
 // task is the named task as it runs: heavy when graft exec --heavy asked so.
@@ -3683,10 +3561,6 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 			}
 			f.rerunPlace = nil
 		}()
-	}
-	if name == r.ForceHeavyTask {
-		f.here = "here"
-		return r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
 	}
 	if r.gateSplit {
 		return none, nil
@@ -3804,6 +3678,15 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 		}
 	}()
 	for i, original := range t.Run {
+		if overtaken, err := r.installOvertaken(); err != nil {
+			return err
+		} else if overtaken {
+			fmt.Fprintf(r.Stderr, "graft: %s: a later commit is installed, not run: %s\n", name, stepSources(t.Run[i:]))
+			if err := r.checkLeftInstalls(ctx, name, t, t.Run[i:]); err != nil {
+				return err
+			}
+			break
+		}
 		f := r.frames[len(r.frames)-1]
 		if i > 0 {
 			f.placement = stepPlacement{}
@@ -3857,9 +3740,6 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 					continue
 				}
 			}
-		}
-		if errors.Is(err, errRetryInstallInClone) {
-			return err
 		}
 		if !t.KeepGoing || errors.Is(err, errHostWrote) {
 			if s.Task != "" {
@@ -4293,7 +4173,6 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		cmd.Env = env
 		local := !r.frames[len(r.frames)-1].remote
 		r.stopLocalCommand(cmd, local)
-		r.holdSnapshot(cmd, local)
 		if r.frames[len(r.frames)-1].remote {
 			cmd = r.remoteCmd(ctx, cmd, t, vars, threads)
 		}
@@ -5086,11 +4965,13 @@ func (r *Runner) prepareExec(ctx context.Context, f *frame, t *config.Task, dir 
 		return nil, nil
 	}
 	if len(t.Run) == 1 {
-		key, keyErr := workerTicket(t.Run[0].Argv)
-		if keyErr != nil {
-			fmt.Fprintln(r.Stderr, "graft: worker admission unlinked:", keyErr)
+		sent, sentErr := workerTicket(t.Run[0].Argv)
+		if sentErr != nil {
+			fmt.Fprintln(r.Stderr, "graft: worker admission unlinked:", sentErr)
 		}
-		f.placement.local = key
+		if sent != nil {
+			f.placement.local, f.worker = sent.key, sent
+		}
 	}
 	return r.enterHeavy(ctx, ExecTask, r.ExecMemoryMax, r.ExecMemoryHigh)
 }
@@ -5166,6 +5047,9 @@ var localStopGrace = 10 * time.Second
 func (r *Runner) stopLocalCommand(cmd *exec.Cmd, local bool) {
 	if local {
 		proc.Reap(cmd)
+		if r.snapshot != nil {
+			proc.HoldInReaper(cmd, r.snapshot.owner)
+		}
 		// StopOnCancel keeps the reaper alive long enough to finish stopping
 		// the command tree and to preserve the command's exit status.
 		proc.StopOnCancel(cmd, localStopGrace, func(err error) {
@@ -5673,7 +5557,11 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		r.stepStarted()
 	}
 	stopNotice := r.watchLongStep(source, &output.notices)
-	watch := stats.WatchProcess(cmd.Process.Pid)
+	watchStep := stats.WatchProcess
+	if len(r.frames) > 0 && r.frames[len(r.frames)-1].remote {
+		watchStep = stats.WatchClient
+	}
+	watch := watchStep(cmd.Process.Pid)
 	remoteLoad, remoteLoadFailed := r.remoteStepLoad(ctx)
 	err = cmd.Wait()
 	returned := time.Now()
@@ -5684,6 +5572,11 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		// only once output has drained, even on a failed command, so the
 		// error of this early call is read there, not here.
 		_ = owner.releaseAdmission()
+	}
+	if owner != nil {
+		if markErr := owner.markStepEnd(); markErr != nil {
+			fmt.Fprintf(&output.notices, "graft: warning: the next step of this check will queue: %v\n", markErr)
+		}
 	}
 	// A successful step is not failed by a daemon holding its pipe.
 	if output.piped && errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
@@ -5751,6 +5644,7 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 			r.remoteStatusBlocksFallback = true
 		}
 	}
+	r.noteRemoteStep(cmd)
 	if record {
 		if r.frames[len(r.frames)-1].remote {
 			r.workerPlacement(cmd, control)
@@ -6427,7 +6321,7 @@ func (r *Runner) stepGoFlags(own []string, t *config.Task, threaded bool) (strin
 	if threaded {
 		// A GOFLAGS go cannot parse fails go commands by itself; the
 		// step may run no go at all, so it is passed on as is.
-		if kept, err := withoutGoP(user); err != nil {
+		if kept, err := WithoutGoP(user); err != nil {
 			r.warnGoFlags(err)
 		} else {
 			user = kept
@@ -6569,7 +6463,7 @@ func BaseEnv() ([]string, error) {
 	// it into the key of a test that calls os.Getwd, and the same code
 	// called from elsewhere would miss the test cache. A shell sets its own.
 	// Non-nil even when empty: the runner caches it and nil means not read yet.
-	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
+	return append([]string{}, gitx.Without(os.Environ(), append(gitVars, MarkerEnv, RefusalMarkerEnv, placementEnv, continuesEnv, loadgate.EnvQueueFirst, ExecHeavyEnv, ExecMemoryMaxEnv, ExecMemoryHighEnv, HeldScopeEnv, "PWD"))...), nil
 }
 
 // localAdmission consumes a winning admission without rejoining the FIFO.
@@ -6611,7 +6505,8 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 			err = errors.Join(err, fmt.Errorf("release heavy admission: %w", releaseErr))
 		}
 		if admittedNow && len(r.frames) > 0 {
-			r.frames[len(r.frames)-1].releaseAdmission = nil
+			f := r.frames[len(r.frames)-1]
+			f.releaseAdmission, f.stepEnd = nil, nil
 		}
 	}()
 	if r.heavy == 0 && (r.gateSplit || !r.LightByHistory[name]) {
@@ -6629,7 +6524,7 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		if n := len(r.frames); n > 0 {
 			f := r.frames[n-1]
 			r.markLocalWinner(f)
-			f.releaseAdmission = release
+			f.releaseAdmission, f.stepEnd = release, adm.StepEnd
 			f.rerunPriority = adm.RerunPriority
 		}
 	} else if r.heavy > 0 {
@@ -6999,6 +6894,10 @@ func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.
 	options := append([]loadgate.Option{loadgate.ForPlacement(placement), loadgate.InRush(r.project(), r.rushRun())}, extra...)
 	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].rerun != nil {
 		options = append(options, loadgate.Rerun(r.frames[n-1].rerunPlace))
+	}
+	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].worker != nil {
+		step := r.frames[n-1].worker
+		options = append(options, loadgate.ContinueStep(step.key.StepID, step.continues))
 	}
 	kind, past := r.kind(name), r.pastLoad()
 	var settle time.Duration
@@ -7376,41 +7275,6 @@ func (r *Runner) repo() (*gitx.Repo, error) {
 	return r.Repo, nil
 }
 
-// installTreeClean reports whether every change in the work tree is under
-// docs/tasks/. Rename and copy records include both paths, and a change to
-// docs/tasks itself or a gitlink under it is outside the journal.
-func installTreeClean(repo *gitx.Repo) (bool, bool, error) {
-	paths, gitlinks, err := repo.ChangedFilesAndGitlinks()
-	if err != nil {
-		return false, false, err
-	}
-	if len(paths) == 0 {
-		return true, false, nil
-	}
-	info, err := os.Lstat(filepath.Join(repo.Root, "docs/tasks"))
-	if err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return false, false, nil
-	}
-	if err != nil && !os.IsNotExist(err) {
-		return false, false, err
-	}
-	linkSet := make(map[string]bool, len(gitlinks))
-	for _, path := range gitlinks {
-		linkSet[path] = true
-	}
-	journalChanged, outsideChanged := false, false
-	for _, path := range paths {
-		insideJournal := path != "docs/tasks" && strings.HasPrefix(path, "docs/tasks/")
-		if insideJournal {
-			journalChanged = true
-		}
-		if !insideJournal || linkSet[path] {
-			outsideChanged = true
-		}
-	}
-	return !outsideChanged, journalChanged && !outsideChanged, nil
-}
-
 // install expands source patterns, validates each binary, then installs it.
 func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) error {
 	files, err := r.installFiles(s, t)
@@ -7430,17 +7294,11 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 	gateHead := r.installGateHead
 	r.installGateMu.Unlock()
 	if gateHead != "" {
-		clean, journalChanged, statusErr := installTreeClean(repo)
+		changed, statusErr := repo.ChangedFilesIncludingSubmodules()
 		if statusErr != nil {
 			return fmt.Errorf("install: checking tree after gate: %w", statusErr)
 		}
-		if head != gateHead {
-			return errors.New("install: the tree changed after the gate")
-		}
-		if !clean || journalChanged {
-			if r.snapshotHead == "" && clean && journalChanged {
-				return errRetryInstallInClone
-			}
+		if head != gateHead || len(changed) > 0 {
 			return errors.New("install: the tree changed after the gate")
 		}
 	}
@@ -7474,18 +7332,262 @@ func (r *Runner) install(ctx context.Context, s config.Step, t *config.Task) err
 	// whole; host copies use rsync's atomic file replacement too. A deploy
 	// confirmed meanwhile waits until replacing is released, once the host
 	// copies are done too, failed or not.
-	// Every file is installed here before any host: a host down does not
-	// leave the rest of them old here.
-	for _, candidate := range candidates {
-		if err := r.writeInstall(candidate); err != nil {
-			return errors.Join(err, replacing())
+	//
+	// The destination's lock comes after the wait, which may be for a deploy
+	// whose own step installs there, and is held until the host copies are
+	// done: an install that waited for it sees what the one before it left,
+	// here and on the hosts.
+	lk, err := r.lockDestination(ctx, candidates[0].destination)
+	if err == nil {
+		// Every file is installed here before any host: a host down does not
+		// leave the rest of them old here.
+		candidates, err = r.writeInstalls(head, candidates)
+		if err == nil {
+			err = r.copyInstallToHosts(ctx, hosts, candidates)
 		}
+		err = errors.Join(err, lk.Release())
 	}
-	err = r.copyInstallToHosts(ctx, hosts, candidates)
 	if releaseErr := replacing(); releaseErr != nil {
 		err = errors.Join(err, fmt.Errorf("install: releasing the install marker: %w", releaseErr))
 	}
 	return err
+}
+
+// lockDestination takes the lock of the directory dest is in, one for every
+// repository that installs there.
+func (r *Runner) lockDestination(ctx context.Context, dest string) (*lock.Lock, error) {
+	dir, err := filepath.Abs(filepath.Dir(dest))
+	if err != nil {
+		return nil, fmt.Errorf("install: resolving the destination %s: %w", dest, err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, fmt.Errorf("install: creating destination directory: %w", err)
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return nil, fmt.Errorf("install: resolving the destination %s: %w", dest, err)
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return nil, fmt.Errorf("install: locating the lock of %s: %w", dir, err)
+	}
+	path := filepath.Join(cache, "graft", "install-locks", fmt.Sprintf("%x.lock", sha256.Sum256([]byte(dir))))
+	lk, err := lock.Acquire(ctx, path, r.Config.Lock.Timeout, "graft: install to "+dir, r.Stderr)
+	if err != nil {
+		return nil, fmt.Errorf("install: %w", err)
+	}
+	r.Waited(WhyLock, lk.Waited)
+	return lk, nil
+}
+
+// installRun is what one install task, with the tasks it runs, has put in
+// place.
+type installRun struct {
+	head      string
+	written   []string // destinations of the Go binaries
+	overtaken bool     // a later commit was installed there meanwhile
+}
+
+// writeInstalls puts the candidates in place and returns them, or none of
+// them when one of their destinations holds a later commit than head already,
+// installed while this install ran: a file without a revision cannot be told
+// apart, so it stays with the binary beside it. The caller holds the
+// destination's lock.
+func (r *Runner) writeInstalls(head string, candidates []installCandidate) ([]installCandidate, error) {
+	run := r.installRun
+	if run == nil {
+		run = &installRun{} // a step outside an install task has no steps to stop
+	}
+	run.head = head
+	stamped := slices.Clone(run.written)
+	for _, candidate := range candidates {
+		if candidate.stamped {
+			stamped = append(stamped, candidate.destination)
+		}
+	}
+	at, later, err := r.overtakenBy(run, stamped)
+	if err != nil {
+		return nil, err
+	}
+	if at != "" {
+		for _, candidate := range candidates {
+			fmt.Fprintf(r.Stderr, "graft: install: %s %s not installed: %s has the later commit %s\n", candidate.name, shortRevision(head), at, shortRevision(later))
+		}
+		return nil, nil
+	}
+	for i, candidate := range candidates {
+		if candidates[i].unchanged, err = sameFile(candidate.destination, candidate.data, candidate.mode); err != nil {
+			return nil, fmt.Errorf("install destination %s: %w", candidate.destination, err)
+		}
+	}
+	for _, candidate := range candidates {
+		if err := r.writeInstall(candidate); err != nil {
+			return nil, err
+		}
+	}
+	run.written = stamped
+	return candidates, nil
+}
+
+// installOvertaken says whether a later commit has been installed over what
+// the install task that runs was to install or has installed: its remaining
+// steps would put the older commit's files beside the later binary.
+func (r *Runner) installOvertaken() (bool, error) {
+	run := r.installRun
+	if run == nil || run.overtaken || len(run.written) == 0 {
+		return run != nil && run.overtaken, nil
+	}
+	at, later, err := r.overtakenBy(run, run.written)
+	if at != "" {
+		fmt.Fprintf(r.Stderr, "graft: install: %s has the later commit %s\n", at, shortRevision(later))
+	}
+	return run.overtaken, err
+}
+
+// overtakenBy finds the first of dests that holds a later commit than the
+// run's, "" for none, and marks the run overtaken. It is an error when others
+// of dests do not hold one: the install that put it there was of a part, and
+// nothing brings the rest up to it.
+func (r *Runner) overtakenBy(run *installRun, dests []string) (at, later string, err error) {
+	repo, err := r.mainRepo()
+	if err != nil {
+		return "", "", err
+	}
+	mainHead, err := repo.Git("rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", "", fmt.Errorf("install: reading HEAD: %w", err)
+	}
+	if strings.TrimSpace(mainHead) == run.head {
+		return "", "", nil // the older commit was asked for
+	}
+	var stale []string
+	for _, dest := range dests {
+		revision, err := laterInstalled(repo, run.head, dest)
+		switch {
+		case err != nil:
+			return "", "", fmt.Errorf("install %s: %w", filepath.Base(dest), err)
+		case revision == "":
+			stale = append(stale, dest)
+		case at == "":
+			at, later = dest, revision
+		}
+	}
+	if at == "" {
+		return "", "", nil
+	}
+	run.overtaken = true
+	if len(stale) > 0 {
+		return "", "", fmt.Errorf("install: %s has the later commit %s, installed meanwhile, but %s does not: run the install again", at, shortRevision(later), strings.Join(stale, ", "))
+	}
+	return at, later, nil
+}
+
+// mainRepo is the main tree's repository: a clean clone has no commit made
+// after it.
+func (r *Runner) mainRepo() (*gitx.Repo, error) {
+	if r.snapshot != nil {
+		return r.snapshot.main, nil
+	}
+	repo, err := r.repo()
+	if err != nil {
+		return nil, fmt.Errorf("install: opening repository: %w", err)
+	}
+	return repo, nil
+}
+
+// checkLeftInstalls is an error when a file that steps, left out for a later
+// install, would have installed is missing or a binary not of a later commit:
+// that install was of a part, and nothing brings this file up to it.
+func (r *Runner) checkLeftInstalls(ctx context.Context, name string, t *config.Task, steps []config.Step) error {
+	repo, err := r.mainRepo()
+	if err != nil {
+		return err
+	}
+	var stale []string
+	var failed []error
+	r.visitTaskGraph(steps, t, name, false, func(_ string, task *config.Task, steps []config.Step) {
+		for _, s := range steps {
+			if s.Install == nil {
+				continue
+			}
+			left, err := r.leftInstalls(ctx, repo, s, task)
+			if err != nil {
+				failed = append(failed, err)
+			}
+			stale = append(stale, left...)
+		}
+	})
+	if err := errors.Join(failed...); err != nil {
+		return err
+	}
+	if len(stale) > 0 {
+		return fmt.Errorf("install: a later commit was installed meanwhile, but not to %s: run the install again", strings.Join(stale, ", "))
+	}
+	return nil
+}
+
+func (r *Runner) leftInstalls(ctx context.Context, repo *gitx.Repo, s config.Step, t *config.Task) ([]string, error) {
+	destination, err := installDestination(ctx, s.Install.To)
+	if err != nil {
+		return nil, fmt.Errorf("install destination: %w", err)
+	}
+	names, err := r.installedNames(s, t, destination)
+	if err != nil {
+		return nil, err
+	}
+	var stale []string
+	for _, name := range names {
+		dest := filepath.Join(destination, name)
+		if _, err := os.Stat(dest); errors.Is(err, os.ErrNotExist) {
+			stale = append(stale, dest)
+			continue
+		} else if err != nil {
+			return nil, fmt.Errorf("install destination: %w", err)
+		}
+		info, err := buildinfo.ReadFile(dest)
+		if err != nil { //nolint:error-masking // Not a Go binary: it names no commit to compare.
+			continue
+		}
+		if _, stamped := installSetting(info, "vcs.revision"); !stamped {
+			continue
+		}
+		later, err := laterInstalled(repo, r.installRun.head, dest)
+		if err != nil {
+			return nil, fmt.Errorf("install %s: %w", name, err)
+		}
+		if later == "" {
+			stale = append(stale, dest)
+		}
+	}
+	return stale, nil
+}
+
+func stepSources(steps []config.Step) string {
+	sources := make([]string, 0, len(steps))
+	for _, s := range steps {
+		sources = append(sources, strconv.Quote(s.Source))
+	}
+	return strings.Join(sources, ", ")
+}
+
+// laterInstalled is the Go revision of the installed file when it is a
+// descendant of head in repo, "" for a file without one, an unrelated commit
+// or one repo does not have.
+func laterInstalled(repo *gitx.Repo, head, dest string) (string, error) {
+	info, err := buildinfo.ReadFile(dest)
+	if err != nil { //nolint:error-masking // No file yet, or not a Go binary: nothing to compare.
+		return "", nil
+	}
+	revision, ok := installSetting(info, "vcs.revision")
+	if !ok || revision == head {
+		return "", nil
+	}
+	if known, err := repo.RefExists(revision + "^{commit}"); err != nil || !known {
+		return "", err
+	}
+	if later, err := repo.IsAncestor(head, revision); err != nil || !later {
+		return "", err
+	}
+	return revision, nil
 }
 
 func (r *Runner) copyInstallToHosts(ctx context.Context, hosts []string, candidates []installCandidate) error {
@@ -7515,7 +7617,7 @@ func (r *Runner) copyInstallToHosts(ctx context.Context, hosts []string, candida
 
 func copyInstallToHost(ctx context.Context, host string, candidates []installCandidate, record func(installCandidate) error) (missed []string, reason string, err error) {
 	for i, candidate := range candidates {
-		tmp, err := os.CreateTemp("", "graft-install-*")
+		tmp, err := os.CreateTemp("", "graft-host-copy-*")
 		if err != nil {
 			return nil, "", fmt.Errorf("creating host install copy: %w", err)
 		}
@@ -7574,6 +7676,7 @@ type installCandidate struct {
 	data                                []byte
 	mode                                os.FileMode
 	unchanged                           bool
+	stamped                             bool // the file itself names its revision
 }
 
 func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string) (installCandidate, error) {
@@ -7618,11 +7721,7 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string)
 	}
 	dest := filepath.Join(destination, name)
 	mode := installMode(info.Mode().Perm(), data, to)
-	unchanged, err := sameFile(dest, data, mode)
-	if err != nil {
-		return installCandidate{}, fmt.Errorf("install destination %s: %w", dest, err)
-	}
-	return installCandidate{name: name, revision: rev, destination: dest, source: file, data: data, mode: mode, unchanged: unchanged}, nil
+	return installCandidate{name: name, revision: rev, destination: dest, source: file, data: data, mode: mode, stamped: buildErr == nil && hasRevision}, nil
 }
 
 func refusingLinkedWorktreeBinary(repo *gitx.Repo, name string) error {

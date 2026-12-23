@@ -699,7 +699,7 @@ func checkReleaseAuthors(repo *gitx.Repo, cfg *config.Config) error {
 	if cfg.Release == nil || !cfg.Release.Authors.Set {
 		return nil
 	}
-	tags, _, _, err := versionTags(repo, cfg.Version.TagPrefix)
+	tags, _, _, err := versionTags(repo, cfg.Version.TagPrefix, "HEAD")
 	if err != nil {
 		return err
 	}
@@ -1184,16 +1184,17 @@ func installFreshnessRevision(repo *gitx.Repo, ref string) (string, bool, error)
 // Tags that are not plain versions (v1.0.0-rc1, other prefixes) are ignored:
 // graft never creates them.
 func latestTag(repo *gitx.Repo, prefix string) (version.Semver, bool, error) {
-	_, best, found, err := versionTags(repo, prefix)
+	_, best, found, err := versionTags(repo, prefix, "HEAD")
 	return best, found, err
 }
 
-func versionTags(repo *gitx.Repo, prefix string) ([]string, version.Semver, bool, error) {
+// versionTags lists the plain version tags reachable from head and the highest.
+func versionTags(repo *gitx.Repo, prefix, head string) ([]string, version.Semver, bool, error) {
 	hasHead, err := repo.HasHead()
 	if err != nil || !hasHead {
 		return nil, version.Semver{}, false, err
 	}
-	out, err := repo.Git("tag", "--list", "--merged", "HEAD", prefix+"*")
+	out, err := repo.Git("tag", "--list", "--merged", head, prefix+"*")
 	if err != nil {
 		return nil, version.Semver{}, false, err
 	}

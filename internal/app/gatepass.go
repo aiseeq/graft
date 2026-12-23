@@ -81,6 +81,12 @@ func gatePassKeyForRoot(ctx context.Context, repo *gitx.Repo, cfg *config.Config
 	// paths, so omit only those unstable fields.
 	delete(goValues, "GOGCCFLAGS")
 	delete(goValues, "GOTMPDIR")
+	// How many packages build at once changes no verdict.
+	if flags, ok := goValues["GOFLAGS"].(string); ok {
+		if goValues["GOFLAGS"], err = tasks.WithoutGoP(flags); err != nil {
+			return "", nil, fmt.Errorf("reading GOFLAGS: %w", err)
+		}
+	}
 	if root != repo.Root && goValues["GOMOD"] == filepath.Join(repo.Root, "go.mod") {
 		goValues["GOMOD"] = filepath.Join(root, "go.mod")
 	}
@@ -392,6 +398,7 @@ func storeGatePass(dir, key string, p gatePassEntry) error {
 }
 
 type gatePassState struct {
+	root                 string // the checkout the keys name, see gatePassKeyForRoot
 	key, dir, head, tree string
 	config               []byte
 }
@@ -431,6 +438,16 @@ func cleanGateHead(repo *gitx.Repo, cfg *config.Config) (string, error) {
 		return "", fmt.Errorf("resolving HEAD: %w", err)
 	}
 	return strings.TrimSpace(head), nil
+}
+
+// leftIgnoredFiles reports whether a gate left files git ignores in the clean
+// checkout it ran in: a task after it may read them.
+func leftIgnoredFiles(repo *gitx.Repo) (bool, error) {
+	files, err := repo.GitStrict("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+	if err != nil {
+		return false, fmt.Errorf("listing the gate's outputs: %w", err)
+	}
+	return files != "", nil
 }
 
 // Git status omits skip-worktree and assume-unchanged files.
@@ -496,7 +513,7 @@ func prepareGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r
 	if err != nil {
 		return gatePassState{}, fmt.Errorf("reading HEAD tree: %w", err)
 	}
-	return gatePassState{key: key, dir: dir, head: strings.TrimSpace(head), tree: strings.TrimSpace(tree), config: configBytes}, nil
+	return gatePassState{root: root, key: key, dir: dir, head: strings.TrimSpace(head), tree: strings.TrimSpace(tree), config: configBytes}, nil
 }
 
 func validateGatePassState(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState) error {
@@ -514,7 +531,7 @@ func validateGatePassState(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	if err != nil {
 		return fmt.Errorf("checking .graft.yaml: %w", err)
 	}
-	key, _, err := gatePassKey(ctx, repo, cfg, r, base, configBytes)
+	key, _, err := gatePassKeyForRoot(ctx, repo, cfg, r, base, configBytes, state.root)
 	if err != nil {
 		return fmt.Errorf("rechecking gate pass key: %w", err)
 	}
@@ -533,7 +550,7 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 			return run()
 		}
 		if ok {
-			a.writeGatePassHit(repo, p)
+			a.writeGatePassHit(state.root, p)
 			return nil
 		}
 	}
@@ -558,10 +575,10 @@ func removeGatePass(dir, key string) error {
 	return nil
 }
 
-func (a *App) writeGatePassHit(repo *gitx.Repo, p gatePassEntry) {
+func (a *App) writeGatePassHit(project string, p gatePassEntry) {
 	fmt.Fprintf(a.Stderr, "graft: gate: passed on this tree %s, skipped (cache; --no-cache runs it)\n", p.Time.Local().Format("2006-01-02 15:04"))
 	if a.stats != nil {
-		a.stats.Write(stats.CacheHitRecord(time.Now(), repo.Root))
+		a.stats.Write(stats.CacheHitRecord(time.Now(), project))
 	}
 }
 
@@ -590,7 +607,17 @@ func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	if string(configBytes) != string(state.config) {
 		return
 	}
-	key, parts, err := gatePassKey(ctx, repo, cfg, r, base, configBytes)
+	if repo.Root != state.root {
+		// The next clone would lack what this gate generated.
+		left, err := leftIgnoredFiles(repo)
+		if err != nil {
+			a.passNotKept(err)
+		}
+		if err != nil || left {
+			return
+		}
+	}
+	key, parts, err := gatePassKeyForRoot(ctx, repo, cfg, r, base, configBytes, state.root)
 	if err != nil {
 		a.passNotKept(fmt.Errorf("rechecking final gate pass key: %w", err))
 		return

@@ -22,6 +22,22 @@ var ErrNoTree = errors.New("the memory of a process tree is read only on Linux")
 // make up a peak are.
 const watchInterval = 200 * time.Millisecond
 
+// After briskPeriod a step is sampled every steadyInterval: nearly all the
+// time steps take is in the long ones, and what such a step holds, it holds
+// for seconds.
+const (
+	briskPeriod    = 10 * time.Second
+	steadyInterval = time.Second
+)
+
+// loadInterval: the kernel renews the load average every 5s.
+const loadInterval = time.Second
+
+// clientInterval is how often the client of a step on another machine is
+// sampled: it holds about the same memory throughout, and reading its tree
+// costs this machine more than the client itself.
+const clientInterval = 5 * time.Second
+
 // Sample is what a Watch saw while a step ran.
 type Sample struct {
 	// TreeMem is the peak of the summed memory of the process and its
@@ -52,7 +68,13 @@ type Watch struct {
 }
 
 // WatchProcess starts sampling the process pid and the machine.
-func WatchProcess(pid int) *Watch {
+func WatchProcess(pid int) *Watch { return watch(pid, watchInterval, loadInterval) }
+
+// WatchClient samples the client pid of a step that runs on another machine:
+// rarely, and without this machine's load, which says nothing of the step.
+func WatchClient(pid int) *Watch { return watch(pid, clientInterval, 0) }
+
+func watch(pid int, treeEvery, loadEvery time.Duration) *Watch {
 	w := &Watch{stop: make(chan struct{}), done: make(chan struct{})}
 	go func() {
 		defer close(w.done)
@@ -62,7 +84,7 @@ func WatchProcess(pid int) *Watch {
 				w.sample.TreeErr, w.sample.LoadErr = err, err
 			}
 		}()
-		w.sample = sample(pid, w.stop)
+		w.sample = sampler{treeEvery, loadEvery, readTree, loadavg.Read}.run(pid, w.stop)
 	}()
 	return w
 }
@@ -89,7 +111,7 @@ func WatchLoad() *LoadWatch {
 				w.mu.Unlock()
 			}
 		}()
-		t := time.NewTicker(watchInterval)
+		t := time.NewTicker(loadInterval)
 		defer t.Stop()
 		for {
 			load, err := loadavg.Read()
@@ -255,7 +277,7 @@ func (r *writeRate) add(at time.Time, now map[int]treeProc) {
 	r.points = append(r.points, writePoint{at, r.total})
 	from := -1
 	for i, p := range r.points {
-		if at.Sub(p.at) >= peakWindow {
+		if at.Sub(p.at) >= peakWindow-watchInterval/2 { // a ticker drifts
 			from = i
 		}
 	}
@@ -315,16 +337,26 @@ func (r *writeRate) takeCredit(pid int, grow int64) int64 {
 	return grow
 }
 
-// sample reads the tree and the load every watchInterval until stop is
-// closed; a source that fails once is not read again.
-func sample(pid int, stop <-chan struct{}) (s Sample) {
-	t := time.NewTicker(watchInterval)
+// sampler reads the tree every treeEvery and the load every loadEvery, 0 for
+// never.
+type sampler struct {
+	treeEvery, loadEvery time.Duration
+	tree                 func(pid int, io bool) (treeNow, error)
+	load                 func() (float64, error)
+}
+
+// run samples until stop is closed; a source that fails once is not read
+// again.
+func (p sampler) run(pid int, stop <-chan struct{}) (s Sample) {
+	t := time.NewTicker(p.treeEvery)
 	defer t.Stop()
+	start, tick := time.Now(), p.treeEvery
 	var writes writeRate
 	defer func() { s.PeakWrite, s.PeakKnown = writes.peak, writes.known }()
+	var loadAt time.Time
 	for first := true; ; first = false {
 		if s.TreeErr == nil {
-			now, err := readTree(pid, s.IOErr == nil)
+			now, err := p.tree(pid, s.IOErr == nil)
 			s.TreeMem, s.TreeErr = max(s.TreeMem, now.mem), err
 			switch {
 			case err != nil, s.IOErr != nil:
@@ -334,8 +366,10 @@ func sample(pid int, stop <-chan struct{}) (s Sample) {
 				writes.add(time.Now(), now.procs)
 			}
 		}
-		if s.LoadErr == nil {
-			load, err := loadavg.Read()
+		// A little early: a ticker's drift must not skip a turn.
+		if s.LoadErr == nil && p.loadEvery > 0 && (first || time.Since(loadAt) >= p.loadEvery-watchInterval/2) {
+			loadAt = time.Now()
+			load, err := p.load()
 			if first {
 				s.LoadStart = load
 			}
@@ -349,8 +383,12 @@ func sample(pid int, stop <-chan struct{}) (s Sample) {
 				s.LoadErr = err
 			}
 		}
-		if s.TreeErr != nil && s.LoadErr != nil {
-			return s
+		if s.TreeErr != nil && (s.LoadErr != nil || p.loadEvery == 0) {
+			return s //nolint:masked-error-in-or-condition // Both errors are fields of s: glint#masked-error-or-kept-in-field
+		}
+		if tick < steadyInterval && time.Since(start) >= briskPeriod {
+			tick = steadyInterval
+			t.Reset(tick)
 		}
 		select {
 		case <-stop:

@@ -27,6 +27,11 @@ import (
 // retryDelay is how often a waiting process retries the lock.
 const retryDelay = 200 * time.Millisecond
 
+// behindDelay is how often a waiter that is not the head looks at the ticket
+// ahead of it. Every look costs an open, a lock and quiet mode's file, tens of
+// waiters stand for hours, and only the head may start.
+const behindDelay = time.Second
+
 // Mode is how a lock is held.
 type Mode int
 
@@ -241,8 +246,12 @@ func ticketAhead(queue []queueEntry, ticket string) string {
 // returns how long quiet mode was on.
 func waitBehind(ctx context.Context, quiet func() (bool, error), ahead string, next time.Time) (time.Duration, error) {
 	var waitedQuiet time.Duration
+	delay := behindDelay
+	if ahead == "" {
+		delay = retryDelay
+	}
 	for {
-		quietWait, err := waitRetryObserved(ctx, quiet, min(retryDelay, time.Until(next)))
+		quietWait, err := waitRetryObserved(ctx, quiet, min(delay, time.Until(next)))
 		waitedQuiet += quietWait
 		if err != nil || ahead == "" || !time.Now().Before(next) {
 			return waitedQuiet, err

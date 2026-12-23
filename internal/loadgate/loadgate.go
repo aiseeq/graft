@@ -79,6 +79,10 @@ type Admission struct {
 	QueueAt      time.Time
 	WaitedBehind string
 	AdmittedAt   time.Time
+	// StepEnd leaves the mark the next step of the same check continues by.
+	// It is called once the command ended, whatever its exit, and is nil for
+	// a task that needs none.
+	StepEnd func() error
 }
 
 // Waited reports whether admission waited for a busy machine or another
@@ -525,6 +529,9 @@ func waitWithMachine(ctx context.Context, p *Priority, lockPath, settleLockPath 
 	}
 	m.rushState = m.rush.fresh()
 	defer func() {
+		if retErr == nil {
+			admission.StepEnd = m.stepEnd(lockPath)
+		}
 		if m.deferred != nil {
 			m.deferred.finish(m, &admission, m.inPriority(p), retErr)
 			return
@@ -535,6 +542,14 @@ func waitWithMachine(ctx context.Context, p *Priority, lockPath, settleLockPath 
 			m.recordAdmitted(admission, m.inPriority(p))
 		}
 	}()
+	// A rerun and a settling period have queues of their own to keep.
+	if m.l.Continue != nil && m.stepAfter != "" && lockPath != "" && !m.rerun && settleLockPath == "" {
+		adm, done, err := m.passQueue(ctx, p, lockPath)
+		if err == nil {
+			return adm, done, nil
+		}
+		fmt.Fprintf(m.log, "graft: %s: does not continue the previous step, joins the queue: %v\n", m.name, err)
+	}
 	wait := func(ctx context.Context, priority *Priority) (Admission, func() error, error) {
 		return m.waitForSeat(ctx, priority, lockPath, settleLockPath, settleDuration, log)
 	}
@@ -1519,6 +1534,12 @@ type machine struct {
 	budgetPaymentErr error
 	priorityNow      string
 	waitedBehind     string
+	// stepID and stepAfter are ContinueStep's. passed is set for a step
+	// admitted past the queue, and chainWork is then the time the steps
+	// before it ran since the last ordinary admission.
+	stepID, stepAfter string
+	passed            bool
+	chainWork         time.Duration
 	// seat is the task's place in the queues while it waits for the
 	// machine; nil reads the machine alone.
 	seat *seat

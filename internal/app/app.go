@@ -211,49 +211,22 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 		r.LightLimit = userconfig.DefaultLimits.Light
 	}
 	r.Repo, r.LockDir = repo, lockDir(repo)
-	r.InstallPrepare = func(ctx context.Context) error {
-		revision, branch, err := a.raiseModulesBeforeGate(ctx, repo, cfg, raiseOptions{})
+	var raised installRaiseGate
+	r.InstallPrepare = func(ctx context.Context) (string, error) {
+		raised = installRaiseGate{}
+		revision, branch, err := a.raiseModulesBeforeGate(ctx, repo, cfg, raiseOptions{installGate: &raised})
 		if errors.Is(err, errModulesNotRaised) {
-			return nil
+			return "", nil
 		}
 		if err != nil {
-			return err
+			return "", err
 		}
 		if revision != "" {
 			a.pushRaisedInstallTrunk(repo, cfg, revision, branch)
 		}
-		return nil
+		return revision, nil
 	}
-	r.InstallGate = func(ctx context.Context) error {
-		var raised installRaiseGate
-		revision, branch, err := a.raiseModulesBeforeGate(ctx, repo, cfg, raiseOptions{installGate: &raised})
-		if err != nil && !errors.Is(err, errModulesNotRaised) {
-			return err
-		}
-		if revision != "" {
-			a.pushRaisedInstallTrunk(repo, cfg, revision, branch)
-		}
-		if err := r.MarkInstallGateHead(); err != nil {
-			return err
-		}
-		// Only the fast-forward to the checked commit can save this gate.
-		// A rejected raise, a later edit or a different base needs its own.
-		if revision != "" && raised.head == revision {
-			base, _ := gateBase(repo, cfg, "")
-			key, err := installGateKey(ctx, r, base)
-			if err != nil {
-				fmt.Fprintf(a.Stderr, "graft: install: the module raise gate does not cover this checkout: %v\n", err)
-			}
-			if err == nil && key == raised {
-				fmt.Fprintf(a.Stderr, "graft: gate: passed in this install's module raise run on this tree %s, skipped\n", gitx.Short(revision))
-				if a.stats != nil {
-					a.stats.Write(stats.CacheHitRecord(time.Now(), repo.Root))
-				}
-				return nil
-			}
-		}
-		return a.Gate(ctx)
-	}
+	r.InstallGate = func(ctx context.Context) error { return a.installGate(ctx, repo, r, raised) }
 	if cfg.TestDB != nil {
 		r.TestDB = func(ctx context.Context) (tasks.TestDB, error) { return a.testDB(ctx, repo.Root, cfg) }
 	}

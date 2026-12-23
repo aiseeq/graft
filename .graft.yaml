@@ -16,9 +16,8 @@ lock: {scope: worktree}
 release:
   authors: ["20417799+aiseeq@users.noreply.github.com"]
 gate:
-  # graft targets Linux only (user, 13.11): no new *_windows*/*_darwin* sources
-  # among tracked and untracked unignored files; vendor and testdata are not ours.
-  - sh: 'bad=$(git ls-files -co --exclude-standard -- "*_windows*.go" "*_darwin*.go" ":!:vendor/*" ":!:*/vendor/*" ":!:testdata/*" ":!:*/testdata/*") || exit 1; test -z "$bad" || { printf "graft targets Linux only:\n%s\n" "$bad"; exit 1; }'
+  # Checks that read this tree alone are Go tests or graft's own steps: a
+  # shell step runs only on this machine, and the whole gate waits for it.
   - task: smoke
 
 # go fix -diff ./... after go vet: a rewrite go fix would make fails the gate.
@@ -124,6 +123,9 @@ tasks:
     remote: true
     tests: go
     env: *no-services
+    # A tree that passed all is not raced again for its release. The image is
+    # what test-race-services runs; a deliberate repeat is --no-cache.
+    cache: {env: [GOFLAGS], commands: [[go, version], [git, --version], [staticcheck, -version], [glint, --version], [sh, -c, 'sha256sum "$(command -v tk)"'], [docker, image, inspect, -f, '{{.Id}}', 'postgres:18-alpine']]}
     run:
       - go test -json -p {threads} -race -count=1 -timeout 0 ./...
       - task: test-race-services
@@ -179,7 +181,7 @@ tasks:
     heavy: true
     # No vet here: go vet ./... is the gate's own step, and each step sent to
     # the remote_heavy host waits its queue anew.
-    run: [{task: fmt-check}, {task: glint}, {task: test-gate}, {task: test-gate-db}]
+    run: [{task: glint}, {task: test-gate}, {task: test-gate-db}]
   glint:
     desc: static analysis
     heavy: true

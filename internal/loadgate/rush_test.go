@@ -730,7 +730,7 @@ func TestRushAdmissionStartsRun(t *testing.T) {
 	}
 	rush.on()
 	setQuiet(t, time.Now().Add(time.Hour))
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	if spans, err := run.Wait(ctx, dir, "next step", io.Discard, nil); err != nil || len(spans) != 0 {
 		t.Fatalf("after admission the run waited again: waits %v, error %v", spans, err)

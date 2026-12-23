@@ -17,6 +17,7 @@ import (
 	"github.com/aiseeq/akit/v2/pressure"
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/proc"
@@ -64,7 +65,10 @@ func TestRushDirOfTree(t *testing.T) {
 			}
 			var stderr bytes.Buffer
 			r := m.runner(&stderr)
-			r.Root, r.snapshotTree = tc.root, tc.snapshotTree
+			r.Root = tc.root
+			if tc.snapshotTree != "" {
+				r.snapshot = &installSnapshot{main: &gitx.Repo{Root: tc.snapshotTree}}
+			}
 			// Check which project gets rush priority on a later admission,
 			// after the runner has already started work.
 			r.startRushRun()
@@ -148,7 +152,7 @@ func TestRushSecondAdmissionContinues(t *testing.T) {
 	if err := pressure.SetRush(path, pressure.Rush{Project: projectA, Ticket: "proj-123", TicketStamp: "20260101-1000", Since: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	leave, err = r.enterHeavy(ctx, ExecTask, "", "")
 	if err != nil {
@@ -321,7 +325,7 @@ func TestRushRemotePlacementContinuesAfterRootExits(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(loadgate.RootEnv, fmt.Sprintf("%d:%d", pid, stat.StartTime))
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	remote, _, err := r.chooseHeavyPlacement(ctx, "build", "", "", func() (bool, string, error) { return true, "", nil })
 	if err != nil || !remote {

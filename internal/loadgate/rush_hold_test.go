@@ -24,7 +24,7 @@ func TestRushEntryPassesQuietWithoutRush(t *testing.T) {
 	setQuiet(t, time.Now().Add(time.Hour))
 	dir := newProject(t, "projectB")
 	var run RushRun
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	log := &testWriter{}
 	if spans, err := run.Wait(ctx, dir, "commit", log, nil); err != nil || len(spans) != 0 {
@@ -47,7 +47,7 @@ func TestRushForeignEntryDoesNotWait(t *testing.T) {
 		t.Fatalf("projectB: decision %v, want foreign", got.decision)
 	}
 	var run RushRun
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	log := &testWriter{}
 	if spans, err := run.Wait(ctx, dir, "commit", log, nil); err != nil || len(spans) != 0 || log.String() != "" {
@@ -196,7 +196,7 @@ func TestRushQuietForeignEntry(t *testing.T) {
 	r.on()
 	setQuiet(t, time.Now().Add(time.Hour))
 	for _, dir := range []string{newProject(t, "projectB"), t.TempDir()} {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		var run RushRun
 		spans, err := run.Wait(ctx, dir, "exec", io.Discard, nil)
 		cancel()
@@ -260,7 +260,7 @@ func TestRushEntryStartsRun(t *testing.T) {
 	}
 	r.on()
 	setQuiet(t, time.Now().Add(time.Hour))
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	if spans, err := run.Wait(ctx, dir, "next step", io.Discard, nil); err != nil || len(spans) != 0 {
 		t.Fatalf("entry passed earlier, then got waits %v, error %v", spans, err)

@@ -149,7 +149,7 @@ func (j *fakeJira) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/myself" {
 		if j.failMyself != 0 {
-			http.Error(w, "temporary failure", j.failMyself)
+			failPastRetries(w, j.failMyself)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"accountId": "me", "displayName": "Me"})
@@ -301,7 +301,7 @@ func (j *fakeJira) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if status := j.failIssues[key]; status != 0 {
-			http.Error(w, "temporary failure", status)
+			failPastRetries(w, status)
 			return
 		}
 		var assignee any = map[string]string{"accountId": "me", "displayName": "Me"}
@@ -532,7 +532,7 @@ func (j *fakeJira) versionsAPI(w http.ResponseWriter, r *http.Request) bool {
 		issues := []any{}
 		for _, key := range allIssues {
 			if status := j.failIssues[key]; status != 0 {
-				http.Error(w, "temporary failure", status)
+				failPastRetries(w, status)
 				return true
 			}
 			assigneeID, ok := j.assignees[key]
@@ -1084,6 +1084,13 @@ func (d *deployFixture) deliverAllKeys(target string) {
 	d.mustGraft("deploy", target)
 	d.write("b.txt", "b\n")
 	d.mustFixtureCommit("fix: second\n\nPROJ-1\nPROJ-2\nPROJ-3\nPROJ-4\nPROJ-5\nPROJ-6\nPROJ-7")
+}
+
+// failPastRetries asks for a pause longer than graft repeats a read for, so
+// that it gives up at once; the repeats are internal/jira's to test.
+func failPastRetries(w http.ResponseWriter, status int) {
+	w.Header().Set("Retry-After", "3600")
+	http.Error(w, "temporary failure", status)
 }
 
 func (j *fakeJira) setVersions(versions []map[string]any, fixVersions map[string][]string, failEdit ...string) {

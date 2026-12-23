@@ -92,8 +92,7 @@ func TestPastLoadPriorityStartsBeforeOrdinaryWaiter(t *testing.T) {
 		}
 		t.Fatalf("ordinary queued result = %+v; want canceled queue waiter", queued)
 	}
-	waitCtx, waitCancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
-	defer waitCancel()
+	waitCtx := untilWaitRecorded(t, "projectA:ordinary")
 	ordinary, _, err := Wait(waitCtx, "ordinary-after", "projectA:ordinary", nil, load, path, io.Discard, "")
 	if err == nil || ordinary.Waits[WhySettle] == 0 {
 		t.Fatalf("ordinary admission after admission = %+v, %v; want interval wait", ordinary, err)

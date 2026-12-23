@@ -5,7 +5,6 @@ import (
 	"context"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -115,7 +114,7 @@ func TestCommitThenInstallTrackedTasks(t *testing.T) {
 	f := trackedJournalFixture(t)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	target := filepath.Join(f.root, "installed")
-	yaml := "schema: 1\nversion: {mode: none}\ngate: []\ngo_vet: {enabled: false, reason: synthetic projectA install fixture}\ngo_fmt: {enabled: false, reason: synthetic projectA install fixture}\ntasks:\n  projecta:\n    run:\n      - {install: bin/projecta, to: " + target + "}\n"
+	yaml := "schema: 1\nversion: {mode: none}\ngate: []\ngo_vet: {enabled: false, reason: synthetic projectA install fixture}\ngo_fmt: {enabled: false, reason: synthetic projectA install fixture}\ntasks:\n  projecta:\n    run:\n      - [go, build, -o, bin/projecta, .]\n      - {install: bin/projecta, to: " + target + "}\n"
 	for path, contents := range map[string]string{
 		".graft.yaml": yaml,
 		".gitignore":  "bin/\n",
@@ -139,14 +138,6 @@ func TestCommitThenInstallTrackedTasks(t *testing.T) {
 	content := f.git(f.work, "show", "HEAD:docs/tasks/proj-123-fix.md")
 	if !strings.Contains(content, "graft commit after ") {
 		t.Fatalf("ticket note is missing from HEAD:\n%s", content)
-	}
-	if err := os.MkdirAll(filepath.Join(f.work, "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	build := exec.Command("go", "build", "-o", "bin/projecta", ".")
-	build.Dir = f.work
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build projectA binary: %v\n%s", err, output)
 	}
 	if err := (&App{Dir: f.work, Stdout: io.Discard, Stderr: io.Discard}).Run(context.Background(), nil, "projecta", nil); err != nil {
 		t.Fatalf("install task after commit: %v", err)

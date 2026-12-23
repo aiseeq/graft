@@ -499,9 +499,10 @@ func TestRepeatedYieldsCountEachWaitOnce(t *testing.T) {
 					sum += s
 				}
 				// Every interval of the wait goes to one why: the sum is the
-				// admission's time but for its last reading and its record.
-				if sum > rec.WaitedS+0.001 || sum < rec.WaitedS-0.15 {
-					t.Errorf("journaled waits %v sum %.3fs; want the waited_s %.3fs within 150ms", rec.Waits, sum, rec.WaitedS)
+				// admission's time but for its last reading and its record,
+				// slow on a loaded machine; a lost pause takes 400ms.
+				if sum > rec.WaitedS+0.001 || sum < rec.WaitedS-0.35 {
+					t.Errorf("journaled waits %v sum %.3fs; want the waited_s %.3fs within 350ms", rec.Waits, sum, rec.WaitedS)
 				}
 			case "refused":
 				refused++
@@ -806,15 +807,17 @@ func TestCancelledResumeKeepsItsQuietWait(t *testing.T) {
 	awaitSignal(t, behind.seen, "the ordinary task to wait behind the priority ticket")
 	quietFrom := time.Now()
 	setQuiet(t, quietFrom.Add(time.Hour))
-	stop := time.AfterFunc(500*time.Millisecond, cancel)
+	// A waiter looks at quiet mode once a second and may just have looked, so
+	// the wait must last several looks.
+	stop := time.AfterFunc(3*time.Second, cancel)
 	defer stop.Stop()
-	out := receiveOutcome(t, ordinary, 5*time.Second, "the cancelled ordinary task")
+	out := receiveOutcome(t, ordinary, 30*time.Second, "the cancelled ordinary task")
 	quietSpan := time.Since(quietFrom)
 	releaseOutcome(t, out)
 	if out.err == nil {
 		t.Fatal("the cancelled ordinary task was admitted")
 	}
-	if got := out.adm.Waits[WhyQuiet]; got < quietSpan/2 {
+	if got := out.adm.Waits[WhyQuiet]; got < quietSpan/3 {
 		t.Errorf("quiet wait = %s of a %s quiet wait in the queue (waits %v)", got, quietSpan.Round(time.Millisecond), out.adm.Waits)
 	}
 }

@@ -65,6 +65,12 @@ load:                            # heavy tasks on a shared machine (heavy: true 
   interval: 5s                   # minimum gap between heavy admissions on this machine
   poll: 5s                       # default 5s; 0 anywhere here means the default
                                  # without a disk state source a poll under 5s waits 5s, the IO pressure window; a retry or a deadline can still end it early
+  continue:                      # on a host of remote_heavy: the next step of a check passes the queue (see below); no key: every step queues
+    passes: 2                    # tasks admitted this way that run at once
+    load: 20                     # runnable count and LA1 must be below it, below half of it in half mode
+    free: 10GB                   # MemAvailable must be at least this; units MB, GB, MiB, GiB
+    work: 120s                   # run time of the steps since the last ordinary admission
+    gap: 30s                     # longest pause between two steps
 limits:                          # graft stats marks the tasks over them, by median without the waits; a run over says so when it ends; project .graft.yaml limits override these except machine-wide light
   gate: 1m                       # default 1m: the full graft gate
   task: 8m                       # default 8m: any other task, a test run before a deploy, merge or release
@@ -155,8 +161,8 @@ and gate the resulting dependency commit before advancing the main branch.
 An unrelated dirty file does not block that fast-forward and stays local; if
 a dirty path overlaps a path in the raise commit, graft reports
 `graft: modules not raised` with the conflicting path and leaves the raise
-unapplied. For install in a dirty tree, graft makes its build clone from the
-raised `HEAD`, so the installed binary includes the raised module versions.
+unapplied. Install makes its build clone from the raised commit, so the
+installed binary includes the raised module versions.
 Install pushes a raised trunk only when every configured push URL has that
 branch exactly at the raise commit's parent; otherwise it warns and leaves the
 raise unpublished. Publish local commits with `git push <URL> <branch>` after
@@ -297,6 +303,25 @@ Unavailable readings and the interval before the first admission are omitted. Wh
 the CPU seconds of all `*-graft.slice` cgroups under `user@<uid>.service`.
 Compare two readings only when `graft_cpu_set` matches across both lines,
 since creating, removing or recreating a slice changes the set.
+
+A check that sends its steps to a `remote_heavy` host one by one would wait
+in the queue there before each of them. With `load.continue` in the host's
+user config, a step that arrives within `gap` of the end of the previous one
+sent by the same graft process is admitted without the queue. A step whose
+command started leaves a mark as it ends, failed or stopped too, in
+`continues/` beside `load.lock`; the next step takes the mark away, so one
+mark admits one step. Such a step does not wait for `load.lock` or the
+interval and does not move them, but it queues as usual when `passes` tasks
+admitted this way are running, when `runnable` or LA1 is at `load` or cannot
+be read, when `MemAvailable` is below `free`, when the steps since the last
+ordinary admission ran for `work`, when quiet mode, the disk, writeback or
+swap would hold the queue, and, unless it is a priority task itself, while a
+priority task is queued. A lost or damaged mark means the ordinary queue too,
+with the reason on stderr. The file `continues/continues.pause` or
+`continues/continues.off` stops the passes while it exists: the first is for
+timers, the second for a person. The `admitted` line of such a step in
+`admissions.jsonl` has `continues` and `mem_available_mb`; the mark holds
+`runnable`, `la1` and `mem_available_mb` as the step ended.
 
 A heavy task inside
 a heavy task or the gate was admitted with it, and so is a graft that the
@@ -634,8 +659,9 @@ start: a machine that gets loaded later does not move the work. Set
 
 With the user's `remote_heavy` under `when: always` the host takes heavy work
 first, and this machine runs it only when it is bound here or the host is
-busy: any `graft exec --heavy` command and any heavy task without `remote:`
-go to the host unless one of their steps needs this machine, and a gate is
+busy: any `graft exec --heavy` command and any heavy task without `remote:`,
+marked so or run with `--heavy`, go to the host unless one of their steps
+needs this machine, and a gate is
 split by step whether this machine is busy or not (see below). Only the
 top of a project's git work tree is sent: `graft exec --heavy` outside a
 git work tree stays here and says so, and so does any heavy task or
@@ -1114,7 +1140,8 @@ staticcheck of <host> not used: <why>, running here`, runs the step here,
 admitted, and keeps the reason in `here` of its stats record. The gate's own
 process and shell steps (`gate:` of `.graft.yaml`) run here as under `when:
 busy` to check the local tree. The built-in gofmt and lex checks run here
-as below, light ones without an admission; install and service steps and
+as below, light ones without an admission, and before the steps of the host
+when a `staticcheck` goes there, so that they do not come between two of them; install and service steps and
 bound steps run here admitted, as below. A gate's step that wrote files on the host runs again here at once
 (of `go vet` and `go fix -diff` sent as one command, as said above),
 and the gate's later steps still go; a step the host refused (`broken_exit`)
@@ -1353,7 +1380,7 @@ when the task ends and is not carried to another deploy.
 
 `graft gate` chooses a change base for changed-only checks: a supplied base, otherwise the merge base with the local trunk on a work branch, otherwise the highest reachable plain version tag before `HEAD`, or the one on `HEAD` without such a tag (`v` prefix by default; so the gate of an install right after a release has the base of the release's gate and may reuse its pass), or the empty tree when history has no base. Shallow clones also use the empty tree. The gate for a file-mode release commit uses the same base selection as `graft gate`; merge gates use the trunk tip from before the merge. The chosen id is passed to every gate task and dependency as `GRAFT_GATE_BASE`. Changed-line and changed-file checks compare against it, so code before the base is not rechecked.
 
-A clean direct `graft gate` may reuse a successful full-gate pass for the same tree, base, config, Go environment, tools, and declared task inputs for up to 12 hours. Dirty trees, active `go.work`, external local `replace` paths or tracked symlinks, `GOFLAGS` overlays/modfiles, and mechanical errors bypass pass reuse. The key does not see the project version (`GRAFT_VERSION`), tags or other Git refs: a release tag alone does not run the gate again, so a check of the tag or the version belongs in the release or install task, not in the gate. Nor does it see ignored files, undeclared `.env` keys, the network, or tools outside the tree; declared `.env` keys used by task inputs are included. After changing anything the key does not see, run `graft gate --no-cache`. `graft gate --no-cache` and `GRAFT_NO_CACHE=1` run the full gate and remove the matching pass; `GRAFT_NO_CACHE=0` disables that setting. Other gate callers do not read or write these passes. A task cache hit inside the gate does not create a full-gate pass.
+A clean direct `graft gate` may reuse a successful full-gate pass for the same tree, base, config, Go environment, tools, and declared task inputs for up to 12 hours. Dirty trees, active `go.work`, external local `replace` paths or tracked symlinks, `GOFLAGS` overlays/modfiles, and mechanical errors bypass pass reuse. The key does not see the project version (`GRAFT_VERSION`), tags or other Git refs: a release tag alone does not run the gate again, so a check of the tag or the version belongs in the release or install task, not in the gate. Nor does it see ignored files, undeclared `.env` keys, the network, or tools outside the tree; declared `.env` keys used by task inputs are included. After changing anything the key does not see, run `graft gate --no-cache`. `graft gate --no-cache` and `GRAFT_NO_CACHE=1` run the full gate and remove the matching pass; `GRAFT_NO_CACHE=0` disables that setting. An install's gate in its clean clone takes a pass of the main tree while that tree is clean and at the installed commit, and stores its own passes apart, for later installs of the commit. Other gate callers do not read or write these passes. A task cache hit inside the gate does not create a full-gate pass.
 
 ### graft merge
 
@@ -1815,6 +1842,7 @@ path) and runs
 even when the project has all Go checks disabled. The step runs after the
 built-in `go vet` and `go fix`, next to `staticcheck` and `gofmt`: like `gofmt`
 it runs only on this machine, and a split gate admits a row of local steps once.
+When a `staticcheck` goes to the `remote_heavy` host, both run before `go vet`.
 Files without such headers
 add no gate step. If lex reports an output edited by hand, follow its `lex
 absorb` suggestion and commit the result. In a linked git worktree, graft sets
@@ -2095,9 +2123,9 @@ dotenv_sets:                   # key lists several tasks and services share
   nothing is an error. They go to `tools.bin_dir` of the user config, or
   where `go install` puts binaries; `{install: paths, to: dir}` names
   another directory, absolute or starting with `~/`. A file is installed
-  only from what is committed: a Go program's build info must say HEAD and
-  no uncommitted changes (so a stale build in `bin/` is refused too), and a
-  file without it needs a clean work tree. A Go binary without
+  only from what is committed: a Go program's build info must say the commit
+  being installed and no uncommitted changes, and a file without it needs a
+  clean work tree. A Go binary without
   `vcs.revision` built in a linked worktree is refused because `go build`
   does not embed VCS metadata there; install it from the main worktree after
   merging.
@@ -2105,56 +2133,72 @@ dotenv_sets:                   # key lists several tasks and services share
   Before an install step, graft runs the full gate. A task with `cache:` in
   its dependency graph that includes an install step does not use that cache;
   it prints `graft: <task>: cache ignored: install always runs the gate`.
-  When an install raises modules, the gate of the raised commit can cover
-  the install in that run if the checkout, base and declared inputs match
-  and the gate leaves no files behind in the temporary worktree; ignored files of the checkout other than Go sources and `ignored_sources` extensions are not compared. A clean
-  install clone runs its own gate and keeps its outputs for the build.
-  Neither temporary gate supplies a cached pass for a later command.
-  After the gate, graft requires the same HEAD and a clean tree for the build
-  it installs. If only `docs/tasks` changes after an in-place build, graft
-  repeats that task's deps and steps once in a clean clone of the gated HEAD;
-  the retry runs only on this machine, even for a `heavy` task with
-  `remote_heavy`; if a clean clone cannot be made, it refuses the install
-  with the reason. If the task or one of its dependencies writes the ticket
-  journal inside the tree, the retry runs it again in the clone; if it writes
-  the journal there, the install is refused.
-  Any other tree change after the gate refuses the install.
+  The install task takes one commit, `HEAD` once its module raise is done,
+  and runs its gate, its deps, nested tasks and steps in a clean local clone
+  of that commit under the temporary directory (its objects are hard links,
+  or copies on another file system: about 35 MB and a tenth of a second for
+  graft itself). A commit, a merge or an edit made in the main tree meanwhile
+  neither stops the install nor gets into it. Graft prints
+  `graft: <task>: building HEAD <sha> in a clean clone (what its steps write
+  there goes with it)`. Later install tasks of the same run take the same
+  clone and commit, even if `HEAD` has moved; only a module raise of their own
+  replaces it. Other tasks in the outer task's graph run in the main tree.
 
-  When the main worktree has uncommitted changes, including untracked files,
-  the task that has the install step and the dependencies and nested tasks it
-  needs run in a clean local clone of HEAD under the temporary directory (its
-  objects are hard links, or copies on another file system: about 35 MB and a
-  tenth of a second for graft itself). Other tasks in the outer task's graph
-  run in the main tree. The clone is shared by install tasks and later
-  `Runner.Run` calls until the Runner finishes:
-  graft
-  prints `graft: <task>: the tree has uncommitted changes; building HEAD
-  <sha> in a clean clone (what its steps write there goes with it)`, and
-  what it installs is HEAD's, whatever is written to the tree before or
-  during the build (a ticket journal, an edit). A clone, not a linked
-  worktree: `go build` stamps the revision only where `.git` is a
-  directory, so the binary passes the check above as built from HEAD. Its
-  tasks are the clone's `.graft.yaml`; the steps run there, `sh` steps with
-  the clone as `PWD`, and what they write relative to it is gone with the
-  clone. Files git ignores (generated ones, `.env`, `worktree.copy`) are not
-  in the clone: a build that needs them fails naming the clone of HEAD;
-  commit what it needs or clean the tree. The install task's deps run in the
-  clone without the task cache and only on this machine, whatever `GRAFT_HEAVY`
-  says (the `remote_heavy` host has no clone; a graft a step starts, a
-  pilot's gate, places its own tasks as it would without the clone); the task's
-  `dotenv` keys still come from the tree's `.env`, and `GRAFT_VERSION` is
-  HEAD's, without `-dirty`. Where a plain clone would not build what HEAD
-  builds, install refuses before the gate or build and says why: a
-  `.graft.yaml` with uncommitted changes, a local Go replace outside the
-  repository, submodules or LFS files at HEAD, a shallow repository, a sparse
-  checkout.
+  A clone, not a linked worktree: `go build` stamps the revision only where
+  `.git` is a directory. The tasks are the clone's `.graft.yaml`; the steps
+  run there, `sh` steps with the clone as `PWD`. Files git ignores (generated
+  ones, a `bin/tool` built earlier, `.env`, `worktree.copy`) are not in the
+  clone: a task that needs them fails naming the clone; commit what it needs
+  or make it in a dep. The deps run in the clone without the task cache; its
+  heavy tasks go to the `remote_heavy` host as the main tree's do, with the
+  clone as `{root}`, and the install step itself runs on this machine. The
+  task's `dotenv` keys come from the main tree's `.env`, and `GRAFT_VERSION`
+  is the commit's, without `-dirty`. A build without `-trimpath` holds the
+  clone's path, so installing the same commit again rewrites the file.
+
+  The gate in the clone compares with the base the main tree's gate would
+  take: the branch point, or the highest version tag. It is skipped, with a
+  line saying so, when a gate has already passed with the same base, config,
+  tools and inputs: while the main tree is clean and at the commit, the pass
+  of its `graft gate` or `graft release` and the gate of this run's module
+  raise; and for up to 12 hours the pass of an earlier install of the commit,
+  so an install repeated after a failed dep does not wait for the gate again.
+  A Go
+  source or an `ignored_sources` file that git ignores in the main tree, and
+  `--no-cache`, make the gate run. A gate that leaves files git ignores in the
+  clone, which the build may need, or in the worktree of the raise does not
+  count for a later one.
+
+  Some installs run in the main tree, and graft says so with the reason:
+  `graft: <task>: installs from the main tree, not from a clean clone: …`.
+  These are an install that runs `graft release` in its steps or deps, one
+  with a step that starts an install task by a `graft` command of its own, and
+  one from a clean tree whose plain clone would not build what it builds:
+  submodules or LFS files at `HEAD`, a shallow repository, a sparse checkout,
+  a local Go replace outside the repository, a linked worktree. There a
+  commit or an edit made after the gate refuses the install with `install:
+  the tree changed after the gate`. With uncommitted changes such a tree, or
+  one whose `.graft.yaml` has them, is refused before the gate.
+
+  Two installs into one directory replace files one at a time. An install that
+  ends after a later commit has been installed there leaves its files, here
+  and on the `install.hosts`, says `graft: install: <name> <revision> not
+  installed: <path> has the later commit <revision>`, does not run the steps
+  after it, nor those of the install task around it, and succeeds. The same
+  is checked before each step that follows an install step. When the later
+  commit is in only some of the binaries, those of the steps not run
+  included, or one of their files is missing, the install fails and asks to
+  be run again. What a step before the first install step has put in place
+  stays. A task cut short this way is recorded neither as passed nor as
+  failed. To install
+  an older commit on purpose, check it out and run the install: while `HEAD`
+  is the commit being installed, it replaces a later one.
+
   A graft killed with its clone (SIGKILL, or SIGTERM in `graft deploy`,
   which does not catch it) leaves it behind; the clone's lock file is held
-  by graft and by the reaper of each step (an inherited descriptor the
-  command and its daemons do not get), and the next clone removes it once
-  none of them lives. A clean tree, a linked
-  worktree and the gate,
-  which guards the changes of the tree, run in place as before.
+  by graft, by the reaper of each step and by the client of a step on the
+  `remote_heavy` host (an inherited descriptor the command and its daemons do
+  not get), and the next clone removes it once none of them lives.
 
   Each file is replaced atomically, but a set of two or more files is not
   replaced as one: a deploy whose step starts while install is writing may
@@ -2367,7 +2411,7 @@ dotenv_sets:                   # key lists several tasks and services share
   lint:
     cache:
       paths: ['**/*.go', .golangci.yml]    # work tree files this task reads
-      env: [GOFLAGS]                       # values of these variables
+      env: [GOFLAGS]                       # values of these variables; GOFLAGS less its -p
       files: ['~/.config/linter.yaml']     # content of files outside the tree or ignored
       commands: [[go, version], [docker, image, inspect, -f, '{{.Id}}', 'postgres:18']]   # their stdout
     run: [golangci-lint run]
@@ -2647,14 +2691,16 @@ graft's version, pid and command line. A
 - `tree_mem_mb` is the peak of the memory the whole process tree held at
   once: the step's process and every descendant, summed, so four test
   binaries of 1 GB running side by side show 4 GB. graft reads it from
-  `/proc` every 200 ms while the step runs: per process `RssAnon` plus
+  `/proc` every 200 ms for the step's first 10 seconds and every second
+  after them: per process `RssAnon` plus
   `RssShmem` of `/proc/<pid>/status`, the memory that is not backed by
   files. Binaries, libraries and page cache are left out: processes share
   them and the kernel takes them back under pressure. A process that lives
   less than the interval may be missed; shared memory two processes map is
   counted in each. Processes that leave the tree (daemons, containers
   started through a docker daemon) are not counted. A task line has its
-  largest step's. Linux only; elsewhere the field is left out.
+  largest step's. For a step on another host it is the memory of its client
+  here, read every 5 seconds. Linux only; elsewhere the field is left out.
 - `cgroup_peak_mb` is `memory.peak` for the heavy cgroup scope this graft
   created, in MiB, read as the heavy work ends. It includes memory charged to
   the cgroup such as page cache and tmpfs. It is absent for an inherited
@@ -2665,21 +2711,21 @@ graft's version, pid and command line. A
   the page, before the kernel writes it out; reads from the page cache and
   writes to tmpfs count nothing. Linux only.
 - `peak_write_mbs` is the most the process tree wrote in a second, MB/s:
-  graft sums `write_bytes` of `/proc/<pid>/io` over the tree every 200 ms,
-  read with `tree_mem_mb`, and takes the fastest growth over a stretch of a
-  second or more. A parent's `write_bytes` takes in those of the children
+  graft sums `write_bytes` of `/proc/<pid>/io` over the tree, read
+  with `tree_mem_mb`, and takes the fastest growth over a stretch of
+  0.9 seconds or more. A parent's `write_bytes` takes in those of the children
   it reaps; what a child gone from the tree was counted for comes off the
   growth of its nearest ancestor still there over the next two readings
   after it is gone.
   What graft may not read (a process under `sudo`, while it is so) is left
   out, and so is that ancestor's growth over the two readings after such a
   process is gone; a step whose tree graft cannot read at all, and a step
-  shorter than a second, have no peak. Writes in the last 200 ms of a step
-  are not read. A task line has its largest step's. Linux only.
+  shorter than that stretch, have no peak. Writes after the last reading of a
+  step are not counted. A task line has its largest step's. Linux only.
 - `load_start` and `load_max` are the machine's 1-minute load average when
-  the step or task started and the highest seen while it ran, read with
-  `tree_mem_mb`. For a record with `host`, they are sampled on that host
-  through `remote_heavy.load`; without that key the fields are absent. A task
+  the step or task started and the highest seen while it ran, read every
+  second. For a record with `host`, they are sampled on that host
+  every 5 seconds through `remote_heavy.load`; without that key the fields are absent. A task
   line with `host` aggregates its host steps' samples, so waits before its
   steps are not included. A task without `host` starts when it is called, so
   its line covers waits before its steps too (admission, lock): the load a
@@ -2863,8 +2909,12 @@ without matching timestamps or process IDs.
   heavy exec can read this key from its environment or from the staged
   command prefix in `$J/cmd` before the payload starts. A second `env`
   removes the key before running the command and its children. The key
-  only labels the admission. Missing or unsupported metadata leaves the journals
-  unlinked and does not affect placement or admission.
+  labels the admission and names the mark of `load.continue`. Missing or
+  unsupported metadata leaves the journals unlinked and does not affect
+  placement or admission.
+- `GRAFT_CONTINUES=<step_id>` after that key names the last step this process
+  finished on the host, for `load.continue`. One step carries each name, a
+  repeat carries none, and the second `env` removes it too.
 - `remote-broken.jsonl` includes the key on the failure record, including
   retries whose launcher failed before a process step could be recorded.
 
@@ -5166,7 +5216,7 @@ past the CPU load limit has `rush`, `rush_project` and `rush_ticket` in
 graft builds, tests and commits itself through its own `.graft.yaml`:
 
 ```sh
-go run . smoke     # the gate's task: gofmt check, glint, the tests but the docker container ones; go vet is the gate's own step (go run . vet alone)
+go run . smoke     # the gate's task: glint, the tests but the docker container ones; go vet and gofmt are the gate's own steps (go run . vet, go run . fmt-check alone)
 go run . all       # the gate (go vet, go fix, smoke) + race, the docker tests included
 go run . install   # ~/bin/graft, after the pilot's gate (see Install)
 go run . commit -m "..."

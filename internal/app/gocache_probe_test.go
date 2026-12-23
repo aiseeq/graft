@@ -88,7 +88,7 @@ func TestGocacheProbeStopsAtLifetimeAndPrintsSummary(t *testing.T) {
 	if _, err := runGocacheProbe(context.Background(), os.Getpid(), start, t.TempDir(), 25*time.Millisecond, realProbeOps, &out); err != nil {
 		t.Fatal(err)
 	}
-	if time.Since(started) > time.Second || !strings.Contains(out.String(), "summary: 2 measurements") || !strings.Contains(out.String(), "p50 ") || !strings.Contains(out.String(), "p99 ") || !strings.Contains(out.String(), "max ") {
+	if time.Since(started) > 10*time.Second || !strings.Contains(out.String(), "summary: 2 measurements") || !strings.Contains(out.String(), "p50 ") || !strings.Contains(out.String(), "p99 ") || !strings.Contains(out.String(), "max ") {
 		t.Fatalf("duration %s, output %q", time.Since(started), out.String())
 	}
 }

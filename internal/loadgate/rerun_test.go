@@ -202,7 +202,7 @@ func TestRerunPlaceHolderDoesNotLookLikeLoadLockHolder(t *testing.T) {
 
 	// A nested graft can take the ordinary lock while its parent owns only
 	// the rerun place.
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	nested, err := lock.AcquireFIFO(ctx, path, time.Second, "nested graft", io.Discard)
 	if err != nil {

@@ -58,6 +58,38 @@ func TestTrimRunReadsMultilineGOFLAGSFromJSON(t *testing.T) {
 	}
 }
 
+// A program built with -trimpath finds the standard library by GOROOT alone,
+// whoever named the flag.
+func TestTrimRunGivesGOROOTWheneverTheBuildIsTrimmed(t *testing.T) {
+	const pkg = "example.com/projecta/projectA"
+	for name, tc := range map[string]struct {
+		flags string
+		argv  []string
+		root  bool
+	}{
+		"graft adds it":           {"", []string{"go", "test", pkg}, true},
+		"GOFLAGS has it":          {"-trimpath", []string{"go", "test", pkg}, true},
+		"the command has it":      {"", []string{"go", "test", "-trimpath", pkg}, true},
+		"the command wins":        {"-trimpath", []string{"go", "test", "-trimpath=false", pkg}, false},
+		"the command wins, on":    {"-trimpath=false", []string{"go", "test", "--trimpath=true", pkg}, true},
+		"GOFLAGS turns it off":    {"-trimpath=false", []string{"go", "test", pkg}, false},
+		"the test's own argument": {"-trimpath=false", []string{"go", "test", pkg, "-args", "-trimpath"}, false},
+		"a build runs nothing":    {"-trimpath", []string{"go", "build", pkg}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, _, env := setGoEnvFlags(t, tc.flags)
+			env = slices.DeleteFunc(env, func(v string) bool { return strings.HasPrefix(v, "GOROOT=") })
+			_, got, err := trimRun(context.Background(), dir, tc.argv, env, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if root := lookupEnvValue(got, "GOROOT"); (root != "") != tc.root {
+				t.Errorf("GOROOT = %q, want one: %v", root, tc.root)
+			}
+		})
+	}
+}
+
 func setGoEnvFlags(t *testing.T, flags string) (dir, goenv string, env []string) {
 	t.Helper()
 	dir = t.TempDir()

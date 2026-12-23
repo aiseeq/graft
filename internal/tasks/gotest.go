@@ -119,10 +119,10 @@ func splitGoFlags(s string) ([]string, error) {
 	return fields, err
 }
 
-// withoutGoP drops inherited package parallelism, including a separate
+// WithoutGoP drops inherited package parallelism, including a separate
 // numeric argument. Keep every other flag in order, even a later flag
 // that restores a Go default.
-func withoutGoP(flags string) (string, error) {
+func WithoutGoP(flags string) (string, error) {
 	fields, err := rawGoFlags(flags)
 	if err != nil {
 		return "", err
@@ -159,6 +159,15 @@ func addTrimPath(argv, flags []string, commands []string) []string {
 	if len(argv) < 2 || argv[0] != "go" || !slices.Contains(commands, argv[1]) {
 		return argv
 	}
+	if named, _ := trimPathFlag(argv, flags); named {
+		return argv
+	}
+	return slices.Concat(argv[:2], []string{"-trimpath"}, argv[2:])
+}
+
+// trimPathFlag tells whether GOFLAGS or the go command's own flags name
+// -trimpath, and whether the last of them, the one Go obeys, turns it on.
+func trimPathFlag(argv, flags []string) (named, on bool) {
 	words := slices.Clone(flags)
 	for _, w := range argv[2:] {
 		if w == "-args" || w == "--args" || (argv[1] == "run" && !strings.HasPrefix(w, "-")) {
@@ -167,16 +176,17 @@ func addTrimPath(argv, flags []string, commands []string) []string {
 		words = append(words, w)
 	}
 	for _, w := range words {
-		if name, _, _ := strings.Cut(strings.TrimLeft(w, "-"), "="); name == "trimpath" {
-			return argv
+		if name, value, hasValue := strings.Cut(strings.TrimLeft(w, "-"), "="); name == "trimpath" {
+			set, err := strconv.ParseBool(value)
+			named, on = true, !hasValue || err == nil && set
 		}
 	}
-	return slices.Concat(argv[:2], []string{"-trimpath"}, argv[2:])
+	return named, on
 }
 
-// trimRun resolves GOFLAGS with go env in the step environment and, when it
-// adds -trimpath to go run or go test and env sets no GOROOT, gets GOROOT from
-// go env in dir: a program or test built with
+// trimRun resolves GOFLAGS with go env in the step environment, adds -trimpath
+// unless it is named and, when go run or go test builds with it, whoever named
+// it, and env sets no GOROOT, gets GOROOT from go env in dir: a program or test built with
 // -trimpath takes runtime.GOROOT() from its environment only, and go/importer
 // and go/build find no standard library without it. go env runs in dir with
 // env, so a toolchain go.mod switches to answers for itself. On the host of
@@ -215,10 +225,7 @@ func trimRun(ctx context.Context, dir string, argv, env []string, remote bool) (
 		return nil, nil, fmt.Errorf("parsing go env GOFLAGS for -trimpath: %w", err)
 	}
 	trimmed := addTrimPath(argv, flags, trimBuilds)
-	if len(trimmed) == len(argv) || !needRoot {
-		return trimmed, env, nil
-	}
-	if info.GOROOT != "" {
+	if _, on := trimPathFlag(trimmed, flags); on && needRoot && info.GOROOT != "" {
 		env = append(slices.Clip(env), "GOROOT="+info.GOROOT)
 	}
 	return trimmed, env, nil

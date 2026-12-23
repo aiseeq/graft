@@ -3,6 +3,7 @@ package stats
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -138,7 +139,7 @@ func TestHostMemoryMergesLinesOfAGraftWithoutIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tail, _, err := LoadTailMatching(path, 8<<20, "")
+	tail, err := LoadHostMemoryTail(path, 8<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,7 @@ func TestHostMemoryMergesLinesOfAGraftWithoutIndex(t *testing.T) {
 	if indexed, err = LoadHostMemory(path); err != nil {
 		t.Fatal(err)
 	}
-	if tail, _, err = LoadTailMatching(path, 8<<20, ""); err != nil {
+	if tail, err = LoadHostMemoryTail(path, 8<<20); err != nil {
 		t.Fatal(err)
 	}
 	if err := MergeHostMemory(path, indexed, tail); err != nil {
@@ -270,6 +271,44 @@ func TestHostMemoryMergeKeepsWhatWasIndexedMeanwhile(t *testing.T) {
 	for _, key := range []string{"first", "meanwhile", "tail"} {
 		if !got[key].Equal(now) {
 			t.Errorf("no %q in the index after the merge: %v", key, got)
+		}
+	}
+}
+
+// The newest bytes come first across the rotated files, a cut first line is
+// left out, and so is a damaged one.
+func TestLoadHostMemoryTail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	line := func(key, extra string) string {
+		return `{"time":"2026-11-24T12:00:00Z","kind":"step","task":"t","host_wrote_key":"` + key + `","host_git_rule":3` + extra + "}\n"
+	}
+	other := `{"time":"2026-11-24T12:00:00Z","kind":"step","task":"t","step":"no memory"}` + "\n"
+	old, live := line("older", "")+line("old", ""), other+line("damaged", `,"wall_s":oops`)+line("new", "")
+	for name, data := range map[string]string{path + ".1": old, path: live} {
+		if err := os.WriteFile(name, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		bytes int
+		want  []string
+	}{
+		{0, nil},
+		{len(line("new", "")) + 5, []string{"new"}},
+		{len(live), []string{"new"}},
+		{len(live) + len(line("old", "")) + 5, []string{"old", "new"}},
+		{1 << 20, []string{"older", "old", "new"}},
+	} {
+		records, err := LoadHostMemoryTail(path, int64(tc.bytes))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range records {
+			got = append(got, r.HostWroteKey)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("the newest %d bytes: %v, want %v", tc.bytes, got, tc.want)
 		}
 	}
 }
