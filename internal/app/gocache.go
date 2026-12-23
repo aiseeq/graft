@@ -157,7 +157,6 @@ func makeGocacheTrimOptions(ctx context.Context, a *App, name, kind string, appl
 	if !apply {
 		return options, waits, nil
 	}
-	options.OnStart = func() { startTrimProbe(a.Stderr) }
 	var reportedWait time.Duration
 	options.OnBatch = func(number, entries int, bytes int64, started time.Time, unlink, syncTime time.Duration) {
 		waited := waitTotal(waits) - reportedWait

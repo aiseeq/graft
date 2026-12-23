@@ -1054,14 +1054,11 @@ func testDBCmd(ctx context.Context, a *app.App, args []string) error {
 	return err
 }
 
-// gocacheCmd trims the Go build cache or runs the independent write probe.
+// gocacheCmd trims the Go build cache.
 func gocacheCmd(ctx context.Context, a *app.App, args []string) error {
 	usage := usageOf("gocache", "")
 	if len(args) == 0 {
 		return usage
-	}
-	if args[0] == "probe" {
-		return gocacheProbeCmd(ctx, a, args[1:])
 	}
 	if args[0] != "trim" {
 		return usage
@@ -1154,27 +1151,6 @@ func parseRetentionDuration(value string) (time.Duration, error) {
 		return time.Duration(days * float64(retentionDay)), nil
 	}
 	return time.ParseDuration(value)
-}
-
-func gocacheProbeCmd(ctx context.Context, a *app.App, args []string) error {
-	usage := usageOf("gocache", "")
-	fs := newFlags(a, "gocache probe")
-	while := fs.String("while", "", "trim process PID and start ticks to watch")
-	dir := fs.String("dir", "", "directory for the probe file")
-	if err := parse(fs, args); err != nil {
-		return err
-	}
-	pidText, start, found := strings.Cut(*while, ":")
-	pid, pidErr := strconv.Atoi(pidText)
-	_, startErr := strconv.ParseUint(start, 10, 64)
-	if fs.NArg() != 0 || !found || pid <= 0 || pidErr != nil || startErr != nil || !filepath.IsAbs(*dir) {
-		return usage
-	}
-	err := a.GocacheProbe(ctx, pid, start, *dir)
-	if errors.Is(err, app.ErrGocacheProbeWriteStuck) {
-		os.Exit(0)
-	}
-	return err
 }
 
 func verifyCmd(ctx context.Context, a *app.App, args []string) error {
