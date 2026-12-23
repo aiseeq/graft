@@ -21,12 +21,12 @@ var goCheckSources = []string{"go vet ./...", "go vet ./... (sub)", "go fix -dif
 
 // goCheckGate is a pcFirst tree of two modules whose go vet and go fix are a
 // stand-in: it logs where it ran, prints "<verb> <module> output", fails for
-// the check named in red, and for the one named in git asks Git first. The
-// shell lines in hook, when it exists, run before that and know $check.
+// the check named in red, and for the one named in git asks Git first; the go
+// fixes print a diff and exit 1 when the file diff exists. The shell lines in hook, when it exists, run before that and know $check.
 type goCheckGate struct {
 	*pcFirst
-	log, red, git, hook string
-	cfg                 *config.Config
+	log, red, git, hook, diff string
+	cfg                       *config.Config
 }
 
 func newGoCheckGate(t *testing.T) *goCheckGate {
@@ -38,7 +38,7 @@ func newGoCheckGate(t *testing.T) *goCheckGate {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	g := &goCheckGate{pcFirst: p, log: filepath.Join(dir, "log"), red: filepath.Join(dir, "red"), git: filepath.Join(dir, "git"), hook: filepath.Join(dir, "hook"),
+	g := &goCheckGate{pcFirst: p, log: filepath.Join(dir, "log"), red: filepath.Join(dir, "red"), git: filepath.Join(dir, "git"), hook: filepath.Join(dir, "hook"), diff: filepath.Join(dir, "diff"),
 		cfg: &config.Config{GoFix: config.GoFix{Enabled: true}, GoFmt: config.GoFmt{Enabled: new(false)}}}
 	writeTestFile(t, filepath.Join(dir, "bin", "go"), `#!/bin/sh
 case "$1" in vet|fix) ;; *) exec '`+realGo+`' "$@";; esac
@@ -48,6 +48,7 @@ check="$1 $module"
 echo "$check" >> '`+g.log+`'
 [ ! -f '`+g.hook+`' ] || . '`+g.hook+`'
 if [ "$(cat '`+g.git+`' 2>/dev/null)" = "$check" ]; then git rev-parse HEAD >/dev/null || exit; fi
+if [ "$1" = fix ] && [ -f '`+g.diff+`' ]; then echo "go: downloading example.com/m v1.0.0" >&2; printf '%s\n' "--- $module.go (old)" "+++ $module.go (new)" '@@ -1 +1 @@' '-old' "+new $module"; exit 1; fi
 if [ "$1" = fix ]; then echo "$check output"; else echo "$check output" >&2; fi
 [ "$(cat '`+g.red+`' 2>/dev/null)" != "$check" ]
 `)
@@ -140,7 +141,8 @@ func TestGateGoChecksGoAsOneCommand(t *testing.T) {
 }
 
 // TestGateGoChecksStopAtFirstRed: the first check that fails ends the group;
-// the gate names it, with its own output and hint.
+// the gate names it, with its own output. A go fix that exits 1 without a
+// diff failed itself: that is no finding.
 func TestGateGoChecksStopAtFirstRed(t *testing.T) {
 	for _, c := range []struct {
 		red  string
@@ -153,7 +155,7 @@ func TestGateGoChecksStopAtFirstRed(t *testing.T) {
 			var out, log bytes.Buffer
 			err := g.runner(g.cfg, &out, &log).Gate(context.Background())
 			if err == nil || !strings.Contains(err.Error(), `gate failed at "`+goCheckSources[c.last]+`" (`) ||
-				strings.Contains(err.Error(), goFixHint) != strings.HasPrefix(c.red, "fix") {
+				strings.Contains(err.Error()+log.String(), goFixHint) {
 				t.Fatalf("gate: %v, want it failed at %s\n%s", err, goCheckSources[c.last], log.String())
 			}
 			if g.callCount(t) != 1 || g.admitted != 0 || !slices.Equal(g.ran(t), goChecksInOrder[:c.last+1]) {
@@ -179,6 +181,46 @@ func TestGateGoChecksStopAtFirstRed(t *testing.T) {
 	}
 }
 
+// TestGateGoFixFindingsDoNotStopTheGate: rewrites go fix would make are
+// printed whole, on the host and here, the checks after them run, and the
+// gate keeps what it found for its saved pass.
+func TestGateGoFixFindingsDoNotStopTheGate(t *testing.T) {
+	for _, place := range []string{"hostA", "here"} {
+		t.Run(place, func(t *testing.T) {
+			g := newGoCheckGate(t)
+			if place == "here" {
+				writeTestFile(t, g.broken, "")
+			} else {
+				g.worker(t, false)
+			}
+			writeTestFile(t, g.diff, "")
+			var out bytes.Buffer
+			r := g.runner(g.cfg, &out, &out)
+			if err := r.Gate(context.Background()); err != nil {
+				t.Fatalf("a finding failed the gate: %v\n%s", err, out.String())
+			}
+			if ran := slices.Compact(g.ran(t)); !slices.Equal(ran, goChecksInOrder) {
+				t.Fatalf("ran %q\n%s", ran, out.String())
+			}
+			for _, module := range []string{"root", "sub"} {
+				diff := "--- " + module + ".go (old)\n+++ " + module + ".go (new)\n@@ -1 +1 @@\n-old\n+new " + module + "\n" + goFixHint + "\n"
+				inOrder(t, out.String(), diff)
+				if n := strings.Count(r.GateFindings(), diff); n != 1 {
+					t.Errorf("the gate kept the diff of %s %d times:\n%s", module, n, r.GateFindings())
+				}
+			}
+			for _, rec := range stepRecords(t) {
+				if rec.Exit != 0 && rec.Exit != 125 || rec.Exit == 0 && (rec.Host == "") != (place == "here") {
+					t.Errorf("record %+v", rec)
+				}
+			}
+			if gate := readGateRecord(t); gate.Exit != 0 {
+				t.Errorf("gate record %+v", gate)
+			}
+		})
+	}
+}
+
 // TestGateGoChecksRunHereWhenHostRefuses: a host that does not start the
 // group leaves every step of it here, under one admission.
 func TestGateGoChecksRunHereWhenHostRefuses(t *testing.T) {
@@ -196,7 +238,7 @@ func TestGateGoChecksRunHereWhenHostRefuses(t *testing.T) {
 			writeTestFile(t, g.red, "fix sub")
 			var out, log bytes.Buffer
 			err := g.runner(g.cfg, &out, &log).Gate(context.Background())
-			if err == nil || !strings.Contains(err.Error(), `gate failed at "go fix -diff ./... (sub)"`) || !strings.Contains(err.Error(), goFixHint) {
+			if err == nil || !strings.Contains(err.Error(), `gate failed at "go fix -diff ./... (sub)"`) {
 				t.Fatalf("gate: %v\n%s", err, log.String())
 			}
 			// A check that prints runs here twice: first with -trimpath.
@@ -353,7 +395,7 @@ func TestGateGoChecksFailByTheRepeat(t *testing.T) {
 	writeTestFile(t, g.red, "fix sub")
 	var log bytes.Buffer
 	err := g.runner(g.cfg, io.Discard, &log).Gate(context.Background())
-	if err == nil || !strings.Contains(err.Error(), `gate failed at "go fix -diff ./... (sub)" (`) || !strings.Contains(err.Error(), goFixHint) {
+	if err == nil || !strings.Contains(err.Error(), `gate failed at "go fix -diff ./... (sub)" (`) {
 		t.Fatalf("gate: %v\n%s", err, log.String())
 	}
 	if gate := readGateRecord(t); gate.Exit != 1 || gate.Reason != "fix sub output" {

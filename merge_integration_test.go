@@ -1024,10 +1024,13 @@ func TestMergeAllowsDisjointDirtAddedDuringChecks(t *testing.T) {
 	}
 }
 
-func TestMergeNoDepsNeedsReason(t *testing.T) {
+func TestMergeNoDepsWithoutAReason(t *testing.T) {
 	f := mergeRepo(t, "origin")
-	if out, code := f.graft("", "merge", "--no-deps", "feature/PROJ-42"); code == 0 || !strings.Contains(out, "--reason") {
-		t.Errorf("missing reason: exit %d\n%s", code, out)
+	if out := f.mustGraft("merge", "--no-deps", "feature/PROJ-42"); !strings.Contains(out, "merge deps skipped: no reason given") {
+		t.Errorf("the skip without a reason is not named:\n%s", out)
+	}
+	if got, want := f.git("ls-remote", "origin", "refs/heads/main"), f.git("rev-parse", "main"); !strings.HasPrefix(got, want) {
+		t.Errorf("remote main %q, want the merged %s", got, want)
 	}
 }
 
@@ -1277,7 +1280,9 @@ func TestMergeRebaseNeedsNoKeyInBranchName(t *testing.T) {
 	f.write("trunk.txt", "trunk\n")
 	f.mustPlainCommit("PROJ-46 feat: trunk")
 	f.git("push", "-q", "origin", "main")
-	f.mustGraft("merge", "topic")
+	if out := f.mustGraft("merge", "topic"); strings.Contains(out, "ticket.required") {
+		t.Errorf("a merge by rebase is said to need a work item:\n%s", out)
+	}
 	if got := f.gitIn(f.remote("origin"), "log", "-1", "--format=%s", "main"); got != "PROJ-45 feat: source" {
 		t.Errorf("origin main tip = %q, want the rebased source commit", got)
 	}
@@ -1837,24 +1842,9 @@ func TestMergeRequiredTicketForMergeAndBump(t *testing.T) {
 	}
 }
 
-func TestMergeModeRequiresTicketOnMergeMessage(t *testing.T) {
-	f := mergeRepo(t, "origin")
-	f.write(".graft.yaml", "schema: 1\nversion: {mode: none, reason: test}\ngate: []\nticket: {pattern: 'PROJ-[0-9]+', required: true}\n")
-	f.mustPlainCommit("chore: require ticket")
-	f.git("push", "-q", "origin", "main")
-	f.git("switch", "-q", "-c", "topic-without-key")
-	f.write("source.txt", "source\n")
-	f.mustPlainCommit("PROJ-42 feat: required source")
-	f.git("switch", "-q", "main")
-	f.write("trunk.txt", "trunk\n")
-	f.mustPlainCommit("PROJ-43 feat: trunk")
-	f.git("push", "-q", "origin", "main")
-	if out, code := f.graft("", "merge", "--mode", "merge", "topic-without-key"); code == 0 || !strings.Contains(out, "ticket") {
-		t.Fatalf("merge without ticket: exit %d\n%s", code, out)
-	}
-}
-
-func TestMergeRefusesMissingTicketOnMergeCommit(t *testing.T) {
+// TestMergeNamesMissingTicketOnMergeCommit: the merge is published and its
+// commit without a work item is named.
+func TestMergeNamesMissingTicketOnMergeCommit(t *testing.T) {
 	f := mergeRepo(t, "origin")
 	f.write(".graft.yaml", "schema: 1\nversion: {mode: none, reason: test}\ngate: []\nticket: {pattern: 'PROJ-[0-9]+', required: true}\n")
 	f.mustPlainCommit("chore: require ticket")
@@ -1866,13 +1856,11 @@ func TestMergeRefusesMissingTicketOnMergeCommit(t *testing.T) {
 	f.write("trunk.txt", "trunk\n")
 	f.mustPlainCommit("PROJ-43 feat: trunk")
 	f.git("push", "-q", "origin", "main")
-	remoteHead := f.gitIn(f.remote("origin"), "rev-parse", "main")
-	out, code := f.graft("", "merge", "--mode", "merge", "topic-without-key")
-	if code == 0 || !strings.Contains(strings.ToLower(out), "ticket") {
-		t.Fatalf("merge message without ticket: exit %d\n%s", code, out)
+	if out := f.mustGraft("merge", "--mode", "merge", "topic-without-key"); strings.Count(out, "ticket.required") != 1 {
+		t.Fatalf("the merge commit without a work item is not named once:\n%s", out)
 	}
-	if got := f.gitIn(f.remote("origin"), "rev-parse", "main"); got != remoteHead {
-		t.Errorf("ticket refusal published: got %s want %s", got, remoteHead)
+	if got := f.gitIn(f.remote("origin"), "show", "main:source.txt"); got != "source" {
+		t.Errorf("remote main has source.txt %q, want the merged file", got)
 	}
 }
 

@@ -174,13 +174,6 @@ type Record struct {
 	// taking at least a second (load-check, host-check). Absent when nothing
 	// waited, and in lines written before graft 2.40.
 	WaitWhy map[string]float64 `json:"wait_why,omitempty"`
-	// PreQueueS is, on a gate task line, time from gate start to first load
-	// queue entry, minus waits in that interval already counted in WaitS
-	// (including load-check and host-check). Gates without a load queue have
-	// no value. It is not an admission wait.
-	PreQueueS *float64 `json:"pre_queue_s,omitempty"`
-	// PreQueueSkip is the short reason a gate skipped its pre-queue go fix check.
-	PreQueueSkip string `json:"pre_queue_skip,omitempty"`
 	// Older task lines included CPU reservations. Read them for historical reports.
 	ReserveCores float64 `json:"reserve_cores,omitempty"`
 	ReserveS     float64 `json:"reserve_s,omitempty"`

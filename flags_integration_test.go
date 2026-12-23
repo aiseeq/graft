@@ -295,6 +295,26 @@ deploy:
 	}
 }
 
+func TestFlagsCloseWithoutAReason(t *testing.T) {
+	f, api := flagsRepo(t)
+	if out := f.mustGraft("flags", "ack", "ev1"); !strings.Contains(out, "closed ev1 (local): no reason given") {
+		t.Errorf("ack:\n%s", out)
+	}
+	api.mu.Lock()
+	note := api.events["ev1"]["note"]
+	api.mu.Unlock()
+	if note != "no reason given" {
+		t.Errorf("note = %v", note)
+	}
+	f.mustGraft("flags", "mute", "ev2", "--match", "disk almost full")
+	if got := f.read("flags-exceptions.conf"); !strings.HasSuffix(got, "local|log_error|disk almost full|no reason given\n") {
+		t.Errorf("exceptions file:\n%s", got)
+	}
+	if out := f.mustGraft("flags"); !strings.Contains(out, "flag down (local): nothing to review") {
+		t.Errorf("after both:\n%s", out)
+	}
+}
+
 func TestFlagsCommands(t *testing.T) {
 	f, api := flagsRepo(t)
 	out := f.mustGraft("flags")
@@ -303,9 +323,6 @@ func TestFlagsCommands(t *testing.T) {
 	}
 	if out := f.mustGraft("flags", "show", "ev1"); !strings.Contains(out, "worker log tail") {
 		t.Errorf("show:\n%s", out)
-	}
-	if out, code := f.graft("", "flags", "ack", "ev1"); code == 0 || !strings.Contains(out, "--reason is required") {
-		t.Errorf("ack without reason: %d\n%s", code, out)
 	}
 	// A reason that happens to be an env name stays a reason.
 	f.mustGraft("flags", "ack", "ev1", "--reason", "prod")
@@ -326,7 +343,7 @@ func TestFlagsCommands(t *testing.T) {
 	if out := f.mustGraft("flags", "--env", "local"); !strings.Contains(out, "flag down (local): nothing to review") {
 		t.Errorf("after mute:\n%s", out)
 	}
-	if out, code := f.graft("", "flags", "mute", "ev3", "--match", "not in subject", "--reason", "x"); code == 0 {
+	if out, code := f.graft("", "flags", "mute", "ev3", "--match", "not in subject"); code == 0 {
 		t.Errorf("--match outside the subject accepted:\n%s", out)
 	}
 	if out, code := f.graft("", "flags", "--env", "staging"); code == 0 || !strings.Contains(out, "unknown env") {

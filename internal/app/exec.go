@@ -165,6 +165,7 @@ func (a *App) execConfig(root string, opts ExecOptions) (*config.Config, error) 
 		if err != nil {
 			return nil, err
 		}
+		a.noteReasons(cfg)
 		return cfg, a.requireGraft(cfg)
 	}
 	// A light command keeps no project setting but its limits, so its
@@ -219,7 +220,7 @@ func (a *App) configureExecRunner(r *tasks.Runner, root string, cfg *config.Conf
 	}
 
 	if opts.PastLoad != "" && !opts.Heavy {
-		return errors.New("--past-load requires --heavy")
+		fmt.Fprintln(a.Stderr, "graft: exec: --past-load has no effect without --heavy: a light command does not wait for the CPU load")
 	}
 	r.PastLoad = opts.PastLoad
 	r.ExecMemoryMax = opts.MemoryMax

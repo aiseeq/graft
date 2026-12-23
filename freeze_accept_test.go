@@ -338,10 +338,9 @@ func TestFreezeEndsWhenTheBranchReachesProd(t *testing.T) {
 	// By hand.
 	d.at("2026-10-21 10:00")
 	d.mustGraft("deploy", "freeze", "prod", "Product v1.3.0")
-	if out, code := d.graft("", "deploy", "thaw", "prod"); code == 0 || !strings.Contains(out, "--reason") {
-		t.Errorf("thaw without a reason: exit %d\n%s", code, out)
+	if out := d.mustGraft("deploy", "thaw", "prod"); !strings.Contains(out, "no reason given") {
+		t.Errorf("thaw without a reason does not name it:\n%s", out)
 	}
-	d.mustGraft("deploy", "thaw", "prod", "--reason", "the release was called off")
 	for _, prefix := range []string{"freeze/", "freeze-log/"} {
 		if tags := d.remoteTags(prefix); len(tags) != 0 {
 			t.Errorf("%s tags left after thaw = %q", prefix, tags)
@@ -352,8 +351,8 @@ func TestFreezeEndsWhenTheBranchReachesProd(t *testing.T) {
 		t.Fatalf("thaw record tags = %q, want one retained reason record", tags)
 	}
 	d.git("fetch", "-q", "origin", "refs/tags/"+tags[0])
-	if body := d.git("cat-file", "tag", "FETCH_HEAD"); !strings.Contains(body, "reason: the release was called off") {
-		t.Errorf("thaw record omitted its reason: %s", body)
+	if body := d.git("cat-file", "tag", "FETCH_HEAD"); !strings.Contains(body, "reason: no reason given") {
+		t.Errorf("thaw record does not name the missing reason: %s", body)
 	}
 	d.commitFile("three.txt", "feat: PROJ-1 after the thaw")
 	d.mustGraft("deploy", "acc")

@@ -56,6 +56,11 @@ type leakRulesCacheFile struct {
 }
 
 func loadLeakRules(l *userconfig.Leaks, log io.Writer) (*leaks.Rules, error) {
+	for i, allow := range l.Allow {
+		if strings.TrimSpace(allow.Reason) == "" {
+			fmt.Fprintf(log, "graft: leaks.allow[%d] (%s): no reason given; say in the user config why the name is fine everywhere\n", i, allow.Term)
+		}
+	}
 	version := leakRulesGraftVersion()
 	key, inputs, err := leakRuleInputs(l, version)
 	if err != nil {

@@ -244,35 +244,41 @@ gate: []
 	f.write("VERSION", "1.0.1\n")
 	f.mustPlainCommit("feat: PROJ-1 base")
 	f.write("a.txt", "a\n")
-	out, code := f.graft("", "commit", "-m", "fix: no item")
-	if code == 0 || !strings.Contains(out, "names no work item (ticket.required)") {
-		t.Errorf("a commit without a key: exit %d\n%s", code, out)
+	const noItem = "names no work item (ticket.required)"
+	if out := f.mustGraft("commit", "-m", "fix: no item"); strings.Count(out, noItem) != 1 {
+		t.Errorf("a commit without a key is not named once:\n%s", out)
 	}
-	if f.read("VERSION") != "1.0.1\n" {
-		t.Errorf("the refused commit bumped the version: %q", f.read("VERSION"))
+	if got := f.git("log", "-1", "--format=%s"); got != "fix: no item" || f.read("VERSION") != "1.0.2\n" {
+		t.Errorf("the commit without a key was not made: HEAD %q, version %q", got, f.read("VERSION"))
 	}
-	f.mustGraft("commit", "-m", "fix: PROJ-2 named")
+	named := func(args ...string) {
+		t.Helper()
+		if out := f.mustGraft(args...); strings.Contains(out, noItem) {
+			t.Errorf("graft %q is said to name no work item:\n%s", args, out)
+		}
+	}
+	f.write("a.txt", "named\n")
+	named("commit", "-m", "fix: PROJ-2 named")
 	f.write("docs/guide.md", "g\n")
-	f.mustGraft("commit", "-m", "docs: the guide")
+	named("commit", "-m", "docs: the guide")
 	f.write("docs/sub/new/more.md", "m\n")
 	f.git("mv", "docs/guide.md", "docs/sub/guide.md")
-	f.mustGraft("commit", "-m", "docs: moved")
+	named("commit", "-m", "docs: moved")
 	f.git("mv", "docs/sub/guide.md", "guide.md")
-	if out, code := f.graft("", "commit", "-m", "docs: out of docs"); code == 0 || !strings.Contains(out, "ticket.required") {
-		t.Errorf("a rename out of ignore_paths passed:\n%s", out)
+	if out := f.mustGraft("commit", "-m", "docs: out of docs"); !strings.Contains(out, noItem) {
+		t.Errorf("a rename out of ignore_paths is not named:\n%s", out)
 	}
-	f.git("mv", "guide.md", "docs/guide.md")
 	f.write("a.txt", "a2\n")
-	f.mustGraft("commit", "-m", `Revert "fix: PROJ-2 named"`)
+	named("commit", "-m", `Revert "fix: PROJ-2 named"`)
 	f.git("checkout", "-q", "-b", "w/PROJ-3-thing")
 	f.write("b.txt", "b\n")
-	f.mustGraft("commit", "-m", "feat: from the branch key")
+	named("commit", "-m", "feat: from the branch key")
 
 	// On ticket.skip_branches a commit needs no work item, and the branch
 	// lends it no key.
 	f.git("checkout", "-q", "-b", "agent/PROJ-4-session")
 	f.write("c.txt", "c\n")
-	f.mustGraft("commit", "-m", "feat: from an agent session")
+	named("commit", "-m", "feat: from an agent session")
 	if body := f.git("log", "-1", "--format=%B"); strings.Contains(body, "PROJ-4") {
 		t.Errorf("a skipped branch lent its key:\n%s", body)
 	}

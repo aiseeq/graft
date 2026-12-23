@@ -79,6 +79,12 @@ func TestExecPastLoadOption(t *testing.T) {
 	f := execSettleRepo(t)
 	cache := t.TempDir()
 	f.env = append(f.env, "XDG_CACHE_HOME="+cache, "LOCALAPPDATA="+cache)
+	if out, code := f.graft("", "exec", "--past-load", "asked for", "--", helperBin, "ok"); code != 0 || !strings.Contains(out, "--past-load has no effect without --heavy") {
+		t.Fatalf("light exec with --past-load: exit %d\n%s", code, out)
+	}
+	if out, code := f.graft("", "exec", "--heavy", "--past-load", "", "--", helperBin, "ok"); code != 0 || !strings.Contains(out, "passed CPU load limit by --past-load (no reason given)") {
+		t.Fatalf("exec with a blank reason: exit %d\n%s", code, out)
+	}
 	reason := "tl dd4a9367:6208"
 	if out, code := f.graft("", "exec", "--heavy", "--past-load", reason, "--", helperBin, "ok"); code != 0 || !strings.Contains(out, "passed CPU load limit by --past-load ("+reason+")") {
 		t.Fatalf("authorized exec: exit %d\n%s", code, out)
@@ -109,7 +115,6 @@ func TestExecPastLoadOption(t *testing.T) {
 		t.Errorf("stats.jsonl past_load kinds = %v; want task and step", seen)
 	}
 	for _, args := range [][]string{
-		{"exec", "--heavy", "--past-load", "", "--", helperBin, "ok"},
 		{"exec", "--heavy", "--past-load"},
 		{"exec", "--heavy", "--past-load", "--", helperBin, "ok"},
 		{"exec", "--heavy", "--past-load", "--future-option", "--", helperBin, "ok"},
@@ -212,18 +217,20 @@ func TestProjectPastLoadKey(t *testing.T) {
 	}
 }
 
-func TestProjectPastLoadKeyNeedsReason(t *testing.T) {
-	for _, value := range []string{`" "`, `"-x"`} {
-		f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\npast_load: " + value + "\n"})
-		if out, code := f.graft("", "gate"); code == 0 || !strings.Contains(out, "past_load: must be a reason") {
-			t.Errorf("past_load: %s: exit %d, want refusal\n%s", value, code, out)
+func TestProjectPastLoadKeyWithoutAReason(t *testing.T) {
+	f := execSettleRepo(t)
+	f.write(".graft.yaml", "schema: 1\nversion: {mode: none}\npast_load: \" \"\n")
+	out := f.mustGraft("exec", "--heavy", "--", helperBin, "ok")
+	for _, want := range []string{"past_load: no reason given; refer to the user's word", "passed CPU load limit by --past-load (.graft.yaml past_load: no reason given)"} {
+		if strings.Count(out, want) != 1 {
+			t.Errorf("want %q once in:\n%s", want, out)
 		}
 	}
 }
 
-func TestMergePastLoadNeedsReason(t *testing.T) {
+func TestMergePastLoadIsNotAFlag(t *testing.T) {
 	f := execSettleRepo(t)
-	for _, args := range [][]string{{"merge", "--past-load", "", "topic"}, {"merge", "--past-load", "--", "topic"}} {
+	for _, args := range [][]string{{"merge", "--past-load", "--", "topic"}} {
 		if out, code := f.graft("", args...); code == 0 || !strings.Contains(out, "--past-load requires REASON") {
 			t.Errorf("graft %q: exit %d, want usage\n%s", args, code, out)
 		}

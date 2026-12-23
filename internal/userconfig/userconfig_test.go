@@ -85,7 +85,7 @@ func TestUserconfigRemoteIsPublicPrivateOverrides(t *testing.T) {
 
 func TestLeaksNormalize(t *testing.T) {
 	t.Setenv("HOME", "/srv/projectA")
-	l := &Leaks{PublicRemotes: []string{"github.com/someone/"}, PrivateSources: []string{"~/work/a"}, Allow: []LeakAllow{{Term: "X", Reason: "why"}}}
+	l := &Leaks{PublicRemotes: []string{"github.com/someone/"}, PrivateSources: []string{"~/work/a"}, Allow: []LeakAllow{{Term: "X", Reason: "why"}, {Term: "Y"}}}
 	if err := l.normalize("cfg"); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestLeaksNormalize(t *testing.T) {
 		{PublicRemotes: []string{"https://github.com/x/"}, PrivateSources: []string{"/a"}},
 		{PublicRemotes: []string{"github.com/x/"}},
 		{PublicRemotes: []string{"github.com/x/"}, PrivateSources: []string{"rel/dir"}},
-		{PublicRemotes: []string{"github.com/x/"}, PrivateSources: []string{"/a"}, Allow: []LeakAllow{{Term: "X"}}},
+		{PublicRemotes: []string{"github.com/x/"}, PrivateSources: []string{"/a"}, Allow: []LeakAllow{{Reason: "why"}}},
 		{PublicRemotes: []string{"github.com/x/"}, PrivateRemotes: []string{"git@github.com:x/y"}, PrivateSources: []string{"/a"}},
 		{PublicRemotes: []string{"github.com/x/"}, PrivateRemotes: []string{"https://github.com/x/y"}, PrivateSources: []string{"/a"}},
 	} {

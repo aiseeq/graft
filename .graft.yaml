@@ -20,7 +20,8 @@ gate:
   # shell step runs only on this machine, and the whole gate waits for it.
   - task: smoke
 
-# go fix -diff ./... after go vet: a rewrite go fix would make fails the gate.
+# go fix -diff ./... after go vet: the gate prints the rewrites go fix
+# would make and goes on.
 go_fix: {enabled: true}
 
 # staticcheck SA checks on lines changed against HEAD (tk staticcheck-enable-consumers);

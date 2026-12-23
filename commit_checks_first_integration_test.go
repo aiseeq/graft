@@ -81,10 +81,27 @@ func TestCommitChecksVersionRollback(t *testing.T) {
 	}
 }
 
+// TestLargeFileIsPrintedAndCommitted: a file over a size limit is named once
+// by graft check and by the commit, and refuses neither.
+func TestLargeFileIsPrintedAndCommitted(t *testing.T) {
+	f, _ := checksFirstRepo(t, "checks: {large_files: {max_text_bytes: 1024}}\n")
+	f.write("big.txt", strings.Repeat("x\n", 1024))
+	f.git("add", "big.txt")
+	const found = "graft: large file: big.txt: 2.0 KiB exceeds the limit of 1.0 KiB\n"
+	for _, args := range [][]string{{"check"}, {"commit", "-m", "feat: a large file"}} {
+		if out := f.mustGraft(args...); strings.Count(out, found) != 1 {
+			t.Errorf("graft %q, want %q once in:\n%s", args, found, out)
+		}
+	}
+	if got := f.git("ls-tree", "--name-only", "HEAD", "big.txt"); got != "big.txt" {
+		t.Errorf("HEAD has %q, want the large file", got)
+	}
+}
+
 func TestReleaseChecksBeforeTheGate(t *testing.T) {
-	f, gateRuns := checksFirstRepo(t, "checks: {large_files: {max_text_bytes: 1024}}\n")
-	f.write("app.txt", "version: 1.0.0\n"+strings.Repeat("x\n", 1024))
-	f.mustPlainCommit("feat: a large file")
+	f, gateRuns := checksFirstRepo(t, "")
+	f.write("app.txt", "version: 1.0.0\n\x00\n")
+	f.mustPlainCommit("feat: a binary file")
 	head := f.git("rev-parse", "HEAD")
 	out, code := f.graft("", "release", "--minor")
 	if code == 0 || !strings.Contains(out, "staged changes failed the checks") || !strings.Contains(out, "app.txt") {

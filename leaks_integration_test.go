@@ -39,7 +39,7 @@ func leakRepoWithSource(t *testing.T, publicPrefix, extra string) (*fixture, str
 		"  public_remotes: ["+publicPrefix+"]\n"+
 		"  private_sources: ["+yamlQuote(private)+"]\n"+
 		"  terms_file: "+yamlQuote(terms)+"\n"+
-		"  allow: [{term: PolishWidget, reason: a name every project has}]\n"+extra)
+		"  allow: [{term: PolishWidget}]\n"+extra)
 	goroot := filepath.Join(root, "goroot")
 	writeFile(t, filepath.Join(goroot, "VERSION"), "go1.99\n")
 	writeFile(t, filepath.Join(goroot, "src", "x", "x.go"), "package x\n")
@@ -107,6 +107,8 @@ func TestCommitRefusesPrivateNamesInPublicRepo(t *testing.T) {
 	f.write("main.go", "package main\n\n// Mirrors s.SettleInvoice of the service. graft:leak-ok the public name of the example\n// PolishWidget is allowed in the user config.\nfunc main() {}\n")
 	if out, code := f.graft("", "commit", "-m", "feat: settle"); code != 0 {
 		t.Errorf("marked line and allowed name: %d\n%s", code, out)
+	} else if !strings.Contains(out, "leaks.allow[0] (PolishWidget): no reason given") {
+		t.Errorf("the allowed name without a reason is not named:\n%s", out)
 	}
 
 	// The repository's own declaration is its vocabulary, not a leak.

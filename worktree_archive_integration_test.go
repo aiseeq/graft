@@ -56,6 +56,23 @@ func TestWorktreeArchivePushesReasonThenRemovesLocalTree(t *testing.T) {
 	}
 }
 
+func TestWorktreeArchiveWithoutAReason(t *testing.T) {
+	f, path := archiveFixture(t)
+	f.git("push", "origin", "main:refs/heads/main")
+	if out := f.mustGraft("worktree", "archive", "feature/archive/idea"); !strings.Contains(out, "archived archive/feature/archive/idea with reason: no reason given") {
+		t.Errorf("the missing reason is not named:\n%s", out)
+	}
+	if tag := f.gitIn(f.remote("origin"), "show", "refs/tags/archive/feature/archive/idea"); !strings.Contains(tag, "feat: rejected idea") {
+		t.Errorf("the remote tag does not keep the branch:\n%s", tag)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Errorf("worktree still exists: %s", path)
+	}
+	if out, code := f.graft("", "worktree", "archive"); code == 0 || !strings.Contains(out, "graft worktree archive") {
+		t.Errorf("no branch: exit %d\n%s", code, out)
+	}
+}
+
 func TestWorktreeArchiveListIncludesLightweightAndAnnotatedTags(t *testing.T) {
 	f, _ := archiveFixture(t)
 	f.git("tag", "archive/lightweight", "main")
