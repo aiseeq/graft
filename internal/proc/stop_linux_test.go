@@ -390,7 +390,7 @@ func TestStopLeavesForeignBuildDir(t *testing.T) {
 			}
 			for path, data := range map[string][]byte{
 				filepath.Join(b001, "a.test"):   self,
-				filepath.Join(b001, "main.go"):   []byte("package main\n\nfunc main() {}\n"),
+				filepath.Join(b001, "main.go"):  []byte("package main\n\nfunc main() {}\n"),
 				filepath.Join(foreign, "ready"): nil,
 			} {
 				if err := os.WriteFile(path+".new", data, 0o755); err != nil {
