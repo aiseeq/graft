@@ -143,13 +143,18 @@ func AcquireFIFOMode(ctx context.Context, path string, mode Mode, timeout time.D
 		return nil, err
 	}
 	var waited time.Duration
+	var behind string // the first one waited behind, whatever a later turn meets
 	for {
-		lk, _, err := waitFIFO(ctx, path, mode, timeout, ticket.name, holder, log, nil, nil)
+		lk, w, err := waitFIFO(ctx, path, mode, timeout, ticket.name, holder, log, nil, nil)
+		if behind == "" {
+			behind = w.Behind
+		}
 		// The lock is held for this second at most: with a reader the messages
 		// are gone by now.
 		if err == nil && log.ReadWithin(ctx, unreadWait) {
 			if err = ticket.Leave(); err == nil {
 				lk.Waited += waited
+				lk.WaitedBehind = behind
 				return lk, nil
 			}
 		}

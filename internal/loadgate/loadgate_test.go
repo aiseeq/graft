@@ -245,6 +245,15 @@ func TestPriorityExhaustedBudgetWaitsBehindLoadLockHolder(t *testing.T) {
 	}
 }
 
+func TestQueuedBehindKeepsTheFirst(t *testing.T) {
+	m := &machine{}
+	m.queuedBehind("first holder")
+	m.queuedBehind("second holder")
+	if m.waitedBehind != "first holder" || m.lastWaitText != "queued behind second holder" {
+		t.Errorf("waited behind %q, last wait %q; want the first holder and the last wait behind the second", m.waitedBehind, m.lastWaitText)
+	}
+}
+
 func TestDirtyWritebackKBReadsProcEnv(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "meminfo"), []byte("MemTotal: 10 kB\nDirty: 123 kB\nWriteback: 456 kB\n"), 0o644); err != nil {

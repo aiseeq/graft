@@ -180,8 +180,7 @@ func (m *machine) noteSeatAhead(ctx context.Context) error {
 		return err
 	}
 	if len(ahead) > 0 {
-		m.waitedBehind = ahead[0]
-		m.lastWaitText = "queued behind " + ahead[0]
+		m.queuedBehind(ahead[0])
 	}
 	return nil
 }
@@ -284,10 +283,7 @@ func (m *machine) countResume(p *Priority, mark *time.Time, from time.Time, why 
 	m.addWait(WhyQuiet, now.Add(-quiet), now)
 	*mark = now
 	if r.behind != "" {
-		m.lastWaitText = "queued behind " + r.behind
-		if m.waitedBehind == "" {
-			m.waitedBehind = r.behind
-		}
+		m.queuedBehind(r.behind)
 	}
 	return err
 }
@@ -310,8 +306,7 @@ func (m *machine) noteResumeWait(ctx context.Context, r resumed) {
 	m.lastWaitText = before
 	switch {
 	case r.behind != "":
-		m.waitedBehind = r.behind
-		m.lastWaitText = "queued behind " + r.behind
+		m.queuedBehind(r.behind)
 	case err != nil && before == "":
 		m.lastWaitText = queueUnread(err)
 	}

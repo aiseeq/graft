@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -36,18 +37,7 @@ func TestAcquireFIFOUnreadEndsWithItsContext(t *testing.T) {
 	if err := h.Release(); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		if queue, err := Queue(t.Context(), path); err != nil {
-			t.Fatal(err)
-		} else if len(queue) == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the unread waiter did not leave the queue")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	awaitEmptyQueue(t, path)
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want the canceled context", err)
@@ -109,4 +99,60 @@ func (c *cancelAtEnd) Write(p []byte) (int, error) {
 	n, err := c.Writer.Write(p)
 	c.cancel()
 	return n, err
+}
+
+// A waiter that gave its turn away and took a free lock when it came back
+// still tells whom it had waited behind.
+func TestAcquireFIFOUnreadKeepsWhomItWaitedBehind(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.lock")
+	held, err := Acquire(t.Context(), path, time.Second, "first holder", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w := io.Pipe()
+	type result struct {
+		lk  *Lock
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		lk, err := AcquireFIFOMode(t.Context(), path, Exclusive, 200*time.Millisecond, "waiter", w)
+		done <- result{lk, err}
+	}()
+	first := make([]byte, 1)
+	if _, err := r.Read(first); err != nil { // It waits behind the holder; the rest stays unread.
+		t.Fatal(err)
+	}
+	if err := held.Release(); err != nil {
+		t.Fatal(err)
+	}
+	awaitEmptyQueue(t, path)
+	go func() { _, _ = io.Copy(io.Discard, r) }()
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	defer func() { _ = got.lk.Release() }()
+	if !strings.Contains(got.lk.WaitedBehind, "first holder") {
+		t.Errorf("waited %s behind %q, want behind the first holder", got.lk.Waited, got.lk.WaitedBehind)
+	}
+}
+
+// awaitEmptyQueue waits until the only waiter, unread, has left the queue.
+func awaitEmptyQueue(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		queue, err := Queue(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(queue) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the unread waiter did not leave the queue")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

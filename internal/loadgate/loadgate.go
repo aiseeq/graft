@@ -649,8 +649,7 @@ func (m *machine) noteTurnWait(ctx context.Context, ticket *lock.Ticket, path st
 	case m.noteQueueHolder(path):
 		return
 	case w.Behind != "":
-		m.waitedBehind = w.Behind
-		m.lastWaitText = "queued behind " + w.Behind
+		m.queuedBehind(w.Behind)
 		return
 	}
 	aheadCtx, cancel := context.WithTimeout(ctx, guardWait)
@@ -660,8 +659,7 @@ func (m *machine) noteTurnWait(ctx context.Context, ticket *lock.Ticket, path st
 	case err != nil:
 		m.lastWaitText = queueUnread(err)
 	case len(ahead) > 0:
-		m.waitedBehind = ahead[0]
-		m.lastWaitText = "queued behind " + ahead[0]
+		m.queuedBehind(ahead[0])
 	default:
 		m.lastWaitText = "queued in the FIFO lock"
 	}
@@ -770,12 +768,10 @@ func (m *machine) loadQueueResult(start time.Time, w lock.FIFOWait) bool {
 		m.addWait(WhyQuiet, from.Add(queueWait), now)
 	}
 	if w.Behind != "" {
-		m.waitedBehind = w.Behind
+		m.queuedBehind(w.Behind)
 	}
 	if w.Quiet > 0 {
 		m.lastWaitText = "quiet mode kept this task waiting"
-	} else if w.Behind != "" {
-		m.lastWaitText = "queued behind " + w.Behind
 	}
 	return queueWaited
 }
@@ -1285,6 +1281,15 @@ func (m *machine) noteSpent(ctx context.Context, p *Priority) {
 	fmt.Fprintf(m.log, "graft: %s\n", line)
 }
 
+// queuedBehind names who as what the last wait was behind. The task's record
+// keeps the first one it waited behind.
+func (m *machine) queuedBehind(who string) {
+	m.lastWaitText = "queued behind " + who
+	if m.waitedBehind == "" {
+		m.waitedBehind = who
+	}
+}
+
 // noteQueueHolder names the holder of the lock at path, when there is one,
 // as what the task waited behind.
 func (m *machine) noteQueueHolder(path string) bool {
@@ -1292,8 +1297,7 @@ func (m *machine) noteQueueHolder(path string) bool {
 	if err != nil || len(holders) == 0 {
 		return false
 	}
-	m.waitedBehind = holders[0]
-	m.lastWaitText = "queued behind " + holders[0]
+	m.queuedBehind(holders[0])
 	return true
 }
 
