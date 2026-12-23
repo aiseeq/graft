@@ -139,8 +139,8 @@ type taskKey struct {
 }
 
 // changedInputs names what differs between two keys of a task: the files of
-// the tree its key covers, the kinds of its other inputs or, without either,
-// the files its cache paths leave out.
+// the tree its key covers or, without them, those its cache paths leave out,
+// and the kinds of its other inputs.
 func (r *Runner) changedInputs(name string, before, after taskKey) string {
 	covers := r.Config.CacheIncludes(name)
 	var files, others, named []string
@@ -156,7 +156,7 @@ func (r *Runner) changedInputs(name string, before, after taskKey) string {
 			named = append(named, "its "+part)
 		}
 	}
-	if len(files)+len(named) == 0 {
+	if len(files) == 0 {
 		files = others
 	}
 	const most = 5

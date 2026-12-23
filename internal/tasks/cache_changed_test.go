@@ -39,14 +39,15 @@ func TestChangedInputsAreNamed(t *testing.T) {
 // The record of a check covers the whole tree: a file only another check
 // claims is named too.
 func TestChangedInputsOfARecordAreNamed(t *testing.T) {
-	p := newCheckProject(t, "verify: {full: [unit, docs]}\ntasks:\n  docs:\n    cache: {paths: [run-output], skip: false}\n    run: [[true]]\n  unit:\n    cache: {paths: ['*.go'], skip: false}\n    run: [{sh: 'echo x > run-output'}]\n")
+	p := newCheckProject(t, "verify: {full: [unit, docs]}\ntasks:\n  docs:\n    cache: {paths: [run-output], skip: false}\n    run: [[true]]\n  unit:\n    cache: {paths: ['*.go'], commands: [[cat, .git/input]], skip: false}\n    run: [{sh: 'echo x > run-output; echo x >> .git/input'}]\n")
+	p.write(".git/input", "1\n")
 	var out bytes.Buffer
 	r := NewRunner(p.root, p.cfg, &out, &out)
 	defer r.Close()
 	if err := r.Run(t.Context(), "unit", nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); !strings.Contains(got, "run-output changed while it ran; not recorded") {
+	if got := out.String(); !strings.Contains(got, "run-output, its inputs changed while it ran; not recorded") {
 		t.Error(got)
 	}
 }
