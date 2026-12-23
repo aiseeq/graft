@@ -411,12 +411,6 @@ func (j *fakeJira) edit(w http.ResponseWriter, r *http.Request, key string) {
 		http.Error(w, "unexpected edit", http.StatusBadRequest)
 		return
 	}
-	if id := body.Update["fixVersions"][0]["remove"]["id"]; id != "" {
-		j.edits = append(j.edits, key+" remove "+id)
-		j.fixVersions[key] = slices.DeleteFunc(j.fixVersions[key], func(v string) bool { return v == id })
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
 	id := body.Update["fixVersions"][0]["add"]["id"]
 	if id == "" {
 		http.Error(w, "no add id", http.StatusBadRequest)
@@ -3198,65 +3192,6 @@ func TestDeployNoNewPrivsSudo(t *testing.T) {
 			}
 			if !strings.Contains(strings.ToLower(out), "outside the sandbox") {
 				t.Errorf("missing outside-the-sandbox hint:\n%s", out)
-			}
-		})
-	}
-}
-
-// TestDeployNoNewPrivsHoldWindow: a window that holds the target reads the
-// holding target's record, here under a local sudo; under no_new_privs deploy
-// check and deploy name the sandbox once and run no sudo, with or without
-// the target's own confirm: sudo.
-func TestDeployNoNewPrivsHoldWindow(t *testing.T) {
-	if _, err := exec.LookPath("setpriv"); err != nil {
-		t.Skipf("setpriv is unavailable: %v", err)
-	}
-	for _, tc := range []struct{ name, extra string }{
-		{"plain", ""},
-		{"confirm", "      confirm: sudo\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := newDeployFixture(t, func(state string, q func(string) string) string {
-				return `schema: 1
-version: {mode: file, build_branches: ['hotfix/*', 'release/*']}
-envs:
-  local: {}
-deploy:
-  remote: origin
-  targets:
-    test:
-      env: local
-      run: [sh, deploy.sh]
-      version: 'echo 0.0.1'
-      deployed_sha: {path: ` + q("test-sha") + `}
-` + tc.extra + `    prod:
-      env: local
-      run: [sh, deploy.sh]
-      version: 'echo 0.0.1'
-      requires: test
-      deployed_sha: {path: /opt/app/PROD_SHA, sudo: true}
-      window: {days: [mon, thu], at: "15:00", until: "19:00", tz: Etc/GMT-3, cutoff: {days_before: 1, at: "18:00"}}
-      approved_release: {statuses: [Ready for release, Done]}
-release_notes:
-  jira:
-    project_keys: [PROJ]
-`
-			})
-			d.at("2026-10-21 18:30")
-			prependSetuidSudo(t, d)
-			for _, cmd := range [][]string{{"deploy", "check", "test"}, {"deploy", "test"}} {
-				out, code := d.exec(d.work, "", "timeout", append([]string{"25s", "setpriv", "--no-new-privs", graftBin}, cmd...)...)
-				if n := strings.Count(out, "outside the sandbox"); n != 1 {
-					t.Errorf("%v: want the hint once, got %d, exit %d:\n%s", cmd, n, code, out)
-				}
-				if strings.Contains(out, sudoNoNewPrivsMessage) {
-					t.Errorf("%v ran sudo:\n%s", cmd, out)
-				}
-			}
-			if _, err := os.Stat(filepath.Join(d.state, "target-run")); err == nil {
-				t.Errorf("deploy script ran")
-			} else if !os.IsNotExist(err) {
-				t.Fatal(err)
 			}
 		})
 	}

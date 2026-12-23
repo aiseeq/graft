@@ -353,15 +353,6 @@ func (c *Client) UpdateVersion(ctx context.Context, id string, fields map[string
 	return err
 }
 
-// RemoveFixVersion takes a version out of an item's fix versions.
-func (c *Client) RemoveFixVersion(ctx context.Context, key, versionID string) error {
-	body := map[string]any{"update": map[string]any{
-		"fixVersions": []any{map[string]any{"remove": map[string]string{"id": versionID}}},
-	}}
-	_, err := c.do(ctx, http.MethodPut, "/rest/api/3/issue/"+key, body, http.StatusNoContent)
-	return err
-}
-
 // searchPage is how many items one search request reads.
 const searchPage = 100
 

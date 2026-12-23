@@ -645,7 +645,7 @@ func (c *Config) validateDeploy() error {
 }
 
 // DeploySubcommands are the words after graft deploy that are not targets.
-var DeploySubcommands = []string{"status", "logs", "check", "versions", "check-head", "check-integrations", "cutoff", "sweep", "handover", "freeze", "thaw"}
+var DeploySubcommands = []string{"status", "logs", "check", "versions", "check-head", "check-integrations", "sweep", "handover", "freeze", "thaw"}
 
 func (c *Config) validateTarget(name string, t *DeployTarget) error {
 	where := "deploy.targets." + name

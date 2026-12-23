@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -36,7 +35,6 @@ func conventionalReturn(t *testing.T, r *withheldRepo) ([]deliveredCommit, deliv
 
 func TestUnknownRevertTargetKeepsMainExemptions(t *testing.T) {
 	r := newWithheldRepo(t, "base\n")
-	base := r.head()
 	change := "staged\n"
 	r.writePath("extra.txt", &change)
 	r.git("add", "extra.txt")
@@ -59,11 +57,6 @@ func TestUnknownRevertTargetKeepsMainExemptions(t *testing.T) {
 	removed, err := revertedIn(&deployRun{repo: r.repo}, []loggedCommit{{deliveredCommit: commit}})
 	if err != nil || len(removed) != 0 {
 		t.Fatalf("sweep with unknown revert target = (%v, %v), want pass with no resolved SHA", removed, err)
-	}
-	r.git("commit", "-m", commit.subject, "-m", commit.body)
-	outside, err := (&App{}).outsideHold(context.Background(), &deployRun{repo: r.repo, head: r.head()}, &config.DeployTarget{}, base, "")
-	if err != nil || len(outside) != 0 {
-		t.Fatalf("release with unknown revert target = (%v, %v), want main's exemption", outside, err)
 	}
 }
 
@@ -153,21 +146,6 @@ func TestRevertReturningWorkIsCheckedByFreeze(t *testing.T) {
 	}, gate, regexp.MustCompile(`PROJ-[0-9]+`), returned, "")
 	if err == nil || !strings.Contains(err.Error(), "PROJ-1") {
 		t.Fatalf("freeze check = %v, want refusal to check returned work", err)
-	}
-}
-
-func TestRevertReturningWorkIsOutsideReleaseHold(t *testing.T) {
-	r := newWithheldRepo(t, "base\n")
-	_, returned := conventionalReturn(t, r)
-	commits, _ := logCommits(r.repo, "--reverse", "HEAD~3..HEAD")
-	base := r.git("rev-parse", commits[0].sha+"^")
-	run := &deployRun{repo: r.repo, head: r.head()}
-	bad, err := (&App{}).outsideHold(context.Background(), run, &config.DeployTarget{}, base, commits[0].sha)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(bad) != 1 || !strings.Contains(bad[0], returned.sha[:7]) {
-		t.Fatalf("outside hold = %v, want returned commit %s", bad, returned.sha)
 	}
 }
 

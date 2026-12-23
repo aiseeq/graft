@@ -1,7 +1,6 @@
 package deploy
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -59,32 +58,5 @@ func TestWindowOpen(t *testing.T) {
 	}
 	if got := Describe(w); got != "mon, thu 15:00-19:00 Etc/GMT-3" {
 		t.Errorf("Describe = %q", got)
-	}
-}
-
-func TestHold(t *testing.T) {
-	w := testWindow(t, `{days: [mon, thu], at: "15:00", until: "19:00", tz: Etc/GMT-3, cutoff: {days_before: 1, at: "18:00"}}`)
-	for now, want := range map[string]string{
-		"2026-10-18 17:59": "",
-		"2026-10-18 18:00": "2026-10-19",
-		"2026-10-19 18:59": "2026-10-19",
-		"2026-10-19 19:00": "",
-		"2026-10-21 18:30": "2026-10-22",
-		// Friday's cutoff would be Thursday 18:00, but Friday has no window.
-		"2026-10-22 18:30": "2026-10-22",
-		"2026-10-22 19:30": "",
-	} {
-		occ, held := Hold(w, at(t, now))
-		got := ""
-		if held {
-			got = occ.Date
-		}
-		if got != want {
-			t.Errorf("Hold at %s = %q, want %q", now, got, want)
-		}
-	}
-	occ, _ := Hold(w, at(t, "2026-10-18 20:00"))
-	if c := occ.Cutoff.Format("Mon 02.01 15:04"); c != "Sun 18.10 18:00" || !strings.HasPrefix(occ.Name(), "19.10.26") {
-		t.Errorf("cutoff %s, name %s", c, occ.Name())
 	}
 }

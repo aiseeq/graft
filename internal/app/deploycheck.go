@@ -121,13 +121,13 @@ func (a *App) checkDeployed(ctx context.Context, r *deployRun, sudoRefusal error
 		return a.showDeployed(ctx, r)
 	}
 	if sudoRefusal != nil && recordUsesSudo(r.target.DeployedSHA, r.env) {
-		r.noteNotChecked("the deployed commit and the checks that need it (the hold, approved_release, the version checks)", "of sudo")
+		r.noteNotChecked("the deployed commit and the checks that need it (approved_release, the version checks)", "of sudo")
 		return nil
 	}
 	prev, err := r.readSHA(ctx, r.env, r.target.DeployedSHA)
 	if err != nil {
 		refuse(err)
-		r.noteNotChecked("the checks that need the deployed commit (the hold, approved_release, the version checks)", "reading "+r.target.DeployedSHA.Path)
+		r.noteNotChecked("the checks that need the deployed commit (approved_release, the version checks)", "reading "+r.target.DeployedSHA.Path)
 		return nil
 	}
 	r.prev = prev
@@ -302,7 +302,7 @@ func (a *App) previewNotes(ctx context.Context, r *deployRun) {
 func (a *App) previewNoteKey(ctx context.Context, r *deployRun, m *noteMover, key string) {
 	inspection := a.inspectNote(ctx, r, m.client, m.me, key, nil)
 	switch inspection.stop {
-	case noteSkipped, noteReverted:
+	case noteSkipped:
 		a.printf("- %s: left alone", key)
 		return
 	case noteProject:

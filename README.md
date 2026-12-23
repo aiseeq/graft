@@ -1346,9 +1346,8 @@ when the task ends and is not carried to another deploy.
 | `graft deploy [--redeploy] [--take-back --reason TEXT] [--unapproved] [--past-freeze REASON] [--glint-ticket KEY] [--reviewer-agreed KEY@ACCOUNT,...] <target> [-- args]` | run the project's deploy script between graft's checks; `--redeploy` permits deploying again only when HEAD is the commit the target already runs (`deployed_sha`), `--take-back --reason` permits taking back deployed commits on targets without `approved_release` and records the reason, `--unapproved` collects approval results without refusing the deploy, `--past-freeze` records a reason for deploying through an active freeze, `--glint-ticket` names the item that takes the glint findings of the deployed commit (`release_notes.glint`), `--reviewer-agreed` records reviewer account IDs that answered yes |
 | `graft deploy freeze <target> [Jira version]` | cut and push the configured freeze branch and annotated freeze tag; without a version, show the active freeze |
 | `graft deploy thaw <target> --reason REASON` | end the active freeze and remove its freeze and journal tags from every remote |
-| `graft deploy check [--reviewer-agreed KEY@ACCOUNT,...] <target>` | what `graft deploy [--reviewer-agreed ...] <target>` would refuse now, read only: missing `.env` keys and deps, unpublished work, the window, `requires`, the hold, `approved_release` with the items of the commits outside it (summary, status, fix versions), the review guard, the integrations; exit 1 when it would refuse |
+| `graft deploy check [--reviewer-agreed KEY@ACCOUNT,...] <target>` | what `graft deploy [--reviewer-agreed ...] <target>` would refuse now, read only: missing `.env` keys and deps, unpublished work, the window, `requires`, `approved_release` with the items of the commits outside it (summary, status, fix versions), the review guard, the integrations; exit 1 when it would refuse |
 | `graft deploy versions` | the version and the commit each target runs, with the remote branches at it, required targets first |
-| `graft deploy cutoff <target>` | the release candidate of the target's window: its unchecked commits and the commands that revert them on a release branch; with `test_db.migrations`, it compares migration numbers and file contents in the candidate and the tree after planned reverts |
 | `graft deploy status <target>` / `logs <target> [--lines N] [--grep RE]` | the target's status and logs commands |
 | `graft deploy check-head` | for deploy scripts: HEAD is still the commit being deployed |
 | `graft deploy check-integrations [build]` | for deploy scripts: the uploaded build configures every integration the target from `requires` runs (see Integrations) |
@@ -3578,12 +3577,11 @@ change, and a new check can begin between the final Jira read and the script.
 `reviewer_reminder` is opt in per target and requires
 `release_notes.jira.project_keys`. After a successful deploy to a non-prod
 target, it checks tasks and their parent/subtasks whose keys appear in commits
-already on that target. It excludes keys this deploy delivers, commits leaving
-an earlier hold included, and subtasks successfully moved after their parent, except for
+already on that target. It excludes keys this deploy delivers, commits an
+earlier release withheld included, and subtasks successfully moved after their parent, except for
 `release_notes.jira.skip_keys`. This follows commit classification, not the
 result of release note actions: a key can be excluded when release notes leave
-its task in place, as a task whose commits a deploy to a held target reverts,
-Jira fails, or the target has no
+its task in place, Jira fails, or the target has no
 `release_notes`. Reverted, quiet-only and newly withheld work remains eligible
 for reminders. Tasks in the configured statuses assigned to another Jira
 account get a one-line reminder to record what changed in the task. Jira
@@ -3711,9 +3709,9 @@ remove the dormant entry once the feature is enabled and checked.
    `prefix` and their approval: what to fix in Jira. `--unapproved` collects
    the results without refusing the deploy and warns about exceptions and
    collection failures. `graft deploy check <target>` runs this check and
-   the others before the deps (unpublished work, the window, `requires`, the
-   hold) without deploying: it lists every refusal rather than the first,
-   records nothing (not even the hold's candidate) and reads the deployed
+   the others before the deps (unpublished work, the window, `requires`)
+   without deploying: it lists every refusal rather than the first, records
+   nothing and reads the deployed
    commits with `sudo -n`, so a server that wants a sudo password answers
    with an error instead of a prompt.
    `attribute` ties a commit already in the history whose message names no
@@ -3723,7 +3721,7 @@ remove the dormant entry once the feature is enabled and checked.
    parent, `prefix` with every approval), the deploy prints `attributed to
    PROJ-123: <reason>` for it (`attributed to PROJ-123 instead of PROJ-100:
    <reason>` when its message names others), and the release notes, the release page,
-   `graft deploy cutoff`, `.withheld`, the window versions and, on the
+   `.withheld`, the window versions and, on the
    hotfix `base` target, the hotfix label check count it as the item's, and
    so its revert too; a commit that brings the reverted work back (`Reapply`,
    a revert of the revert) needs an attribute of its own.
@@ -3738,8 +3736,8 @@ remove the dormant entry once the feature is enabled and checked.
    a hotfix or a release branch not merged back would be taken back out. The
    refusal names the branches that have it and how to merge each (see
    Release windows). `--unapproved` does not skip this.
-   With a `window`, a hotfix branch and a held candidate, more checks come
-   here; see Release windows below.
+   With a `window` and a hotfix branch more checks come here; see Release
+   windows below.
    With `integrations`, the target must configure every integration the
    target from `requires` runs; see Integrations below.
 4. Run the `deps` tasks, exactly as a task's deps run: in order, each at most
@@ -3789,8 +3787,8 @@ remove the dormant entry once the feature is enabled and checked.
    `project_keys` item mentioned in the delivered commits (subjects and bodies)
    or tied to one by the target's `approved_release.attribute`, but not one
    named only by reverts and the commits they revert among them: those take
-   the item's work out (a release branch's reverts reaching the target that
-   holds the candidate, say), and graft says so,
+   the item's work out (a release branch's reverts reaching the acceptance
+   target, say), and graft says so,
    and with `transitions`, a move of the items in one of a transition's `from`
    statuses to its `to` (a status is in one `from` at most); an item
    elsewhere, paused or not started, gets the comment and keeps its status.
@@ -4115,8 +4113,7 @@ command with `{staged}`, the comparison the deploy script makes run during
 the deploy alone. The check names, in one pass, the missing `.env` keys and
 deps, a dirty tree, unpublished commits, sudo refused here, the window,
 `requires`, the same-commit refusal (`--redeploy` passes it), the take-back,
-the hotfix, every holding window and a `.candidate` record the hold could
-not write, `commit-items`, the release version checks, the window version
+the hotfix, `commit-items`, the release version checks, the window version
 contents, the review guard (`--reviewer-agreed` passes it), the freeze and
 the integrations (for `{staged}`, the exceptions file); a Jira read that
 fails refuses its commit or task alone. The deploy stops at the first of the
@@ -4127,28 +4124,11 @@ refused (a failed read of the deployed commit and a freeze's branch refusal
 too), the deploy reads no record under sudo with a password prompt: it
 reads them as the check does, with `sudo -n`, and when that fails names
 what it did not check; should no refusal stand beside such a read, the read
-refuses as it is. The hold records its candidate only when nothing
-refused; before the write the deploy runs the same writability check as
-deploy check, which only runs it, so both refuse alike. The path, if it is
-there, must be a regular file, with sudo or without: graft writes the
-candidate through no symbolic link, a dangling one or one to a writable file
-too, nor into a directory or a device (an earlier graft deploy followed such a link). Without sudo the file, or its
-directory, must be writable to the deploy user; under sudo the check asks
-`sudo -n -l` about the write's own command, `tee <path>`, and wants the
-directory to exist and not to be on a file system mounted read-only
-(`findmnt -T`; when findmnt cannot tell, `not checked: writing <path> —
-findmnt cannot tell the mount of its directory`). The check writes nothing,
-so what only a write shows (an immutable file, a full disk, a security
-policy such as SELinux) it does not catch. When `sudo -n` wants the
-password for that, it names it `not checked: writing <path> — needs the
-sudo password`, and when the deploy user cannot look into the directory,
-`not checked: writing <path> — its directory is not visible to the deploy
-user`; in these not-checked cases the deploy leaves it to the write. The check runs the `integrations` command as the deploy
+refuses as it is. The check runs the `integrations` command as the deploy
 does: a command with `sudo` in it may ask for the password there too. A check that needs what a refusal failed to give is skipped and
 named on a line `not checked: <checks> — closed by the refusal <refusal>`:
 
-- the deployed commit not read: the hold, `approved_release` and the version
-  checks;
+- the deployed commit not read: `approved_release` and the version checks;
 - the approved release not run at all (no deployed commit recorded, the
   `.withheld` record unread): the release version checks and the window
   version contents;
@@ -4304,63 +4284,18 @@ deploy:
     base: prod                  # the target a hotfix branch starts from
   targets:
     prod:
-      requires: test            # test holds the candidate
+      requires: test
       window:
         days: [mon, thu]        # mon tue wed thu fri sat sun
         at: "15:00"
         until: "19:00"          # required: when the window closes
         tz: Europe/Berlin
-        cutoff: {days_before: 1, at: "18:00"}   # optional: when test starts holding the candidate
       approved_release: {statuses: [Ready for release, Done]}
       merge_into_trunk: true    # optional: record the release branch on the trunk after the release
 ```
 
 - Outside its window a target refuses, before `requires`, deps and sudo,
   naming the next window. A hotfix branch goes any time.
-- From the cutoff until the window closes, or until the windowed target
-  runs the candidate or work on top of it, the target named in `requires`
-  holds the release candidate: the commit it ran at the cutoff, recorded
-  beside its `deployed_sha` (`.candidate`) on the first deploy there after
-  the cutoff that no check refuses, or when the hold is over. Every deploy there after the release
-  in the window passes the hold, not only the first.
-  Meanwhile it takes only commits on top of the candidate that revert, that
-  change only the windowed target's `ignore_paths`, or that the windowed
-  target already runs (a merged hotfix); a hotfix branch goes there too.
-- `graft deploy cutoff <target>`, run on the trunk, prints the window, the
-  candidate and the commits of the candidate that `approved_release` would
-  refuse, grouped by item, with the commands that take them out: a branch
-  `release/DD.MM.YY` from the candidate, a reverse patch per commit without
-  the version files (`git diff <sha>^ <sha> -- . ':(exclude)VERSION' | git
-  apply -R --3way --index`) and one `graft commit -m 'revert: …' -m 'This
-  reverts commit <sha>.'` per item; then the deploys, and after the release
-  `git merge -s ours` of the release branch into the trunk. With nothing to
-  revert it prints the branch and the deploy alone.
-- The printed diffs ignore `diff.ignoreSubmodules`. As `graft commit` stages
-  the whole work tree, a revert that moves or removes a submodule pointer is
-  followed by `git submodule update --init --recursive --checkout` (which also
-  overrides `submodule.<name>.update`), and the revert of a commit that adds a
-  submodule is preceded by `git submodule deinit -f`, so the submodule is
-  gone rather than staged again.
-- When `test_db.migrations` is set, cutoff compares migration files directly
-  in that directory in the candidate with the files left after simulating the
-  planned reverts. It groups files by their leading number and compares each
-  number's blobs, counting two files with the same content twice. Files containing `.down.` are excluded because the up
-  migrator does not apply them. If the candidate has files for a number at or
-  below the highest remaining number and that number's files differ or are
-  missing after the reverts, cutoff identifies the commits whose changes
-  touch that number and excludes all their affected migration paths from the
-  reverse patch. A path whose reverse patch does not apply on the candidate
-  stays in the release and is excluded from every planned revert. If its
-  number is above the highest remaining number, cutoff prints a `stays in the
-  release` line explaining that it runs on prod and how to keep it from
-  shipping. You can keep the migration, renumber it above the remaining
-  numbers, or keep the whole task by skipping its item: its `git diff` lines
-  and its `graft commit`. If excluding those paths leaves nothing in a
-  commit's patch, cutoff says “nothing left to revert” and omits that commit
-  from the item's graft commit. The option to keep a task whole is listed
-  before any revert and names paths touched by other items that would be lost
-  only in that case. Without `test_db.migrations`, cutoff keeps its usual
-  output.
 - A deploy from a `build_branches` branch withholds the commits a revert in
   it names: they pass now, the trunk keeps them, and graft records them
   beside `deployed_sha` (`.withheld`). Every later release checks them with
@@ -4381,7 +4316,7 @@ deploy:
   there, though it is outside that release's range.
 - A hotfix branch must start from the commit `base` runs and every commit on
   it must name an item with `label` (a revert, or a change only to the base
-  target's `ignore_paths`, passes). The window, the hold and
+  target's `ignore_paths`, passes). The window and
   `approved_release` do not apply; `requires` does. After the hotfix reaches
   `base`, graft prints how to merge it into the trunk; the next release from
   the trunk refuses until it has.
@@ -4420,10 +4355,6 @@ deploy:
   `release_notes.comment`). Enabled, it needs the Manage versions permission
   (MANAGE_VERSIONS; in a team-managed project the Administrator role):
   without it every step below is an error saying so.
-  - A deploy to the held target that reverts commits of the candidate moves
-    their items from the window's version to the next window's (created when
-    missing) and posts them no note: the version QA approves lists what goes
-    out.
   - A release refuses, before deps, while the window's version lists an item
     none of its passing commits names.
   - After a release the window's version gets the build (`build <version>,
@@ -4436,7 +4367,7 @@ deploy:
   Failures after the release is live print `graft: versions NOT KEPT: <why>`
   and make the deploy exit 1.
 - `GRAFT_NOW` (RFC 3339), when set, is the time these checks use instead of
-  the clock: for tests and for rehearsing a cutoff.
+  the clock: for tests and for rehearsing a release.
 
 ### Freeze
 

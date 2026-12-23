@@ -109,7 +109,7 @@ type deployRun struct {
 	// branch.
 	branch string
 	hotfix bool
-	// now is when the window and the hold are judged.
+	// now is when the window is judged.
 	now time.Time
 	// gated is set once approved_release let the commits out; withheld are
 	// then the commits to record as withheld.
@@ -141,9 +141,6 @@ type deployRun struct {
 	// reminderMoved are subtasks moved by release_notes.subtasks.
 	reminderMoved         []string
 	approvalCollectionErr error
-	// moveOut are the items whose commits a deploy to a held target
-	// reverts: they leave the window's version for the next one.
-	moveOut *versionMove
 	// dryRun is graft deploy check: the checks record nothing and never
 	// wait for a sudo password.
 	dryRun bool
@@ -154,9 +151,6 @@ type deployRun struct {
 	// still reads are read as deploy check reads them, without asking for a
 	// sudo password, since the deploy will not go on.
 	noPrompt bool
-	// candidates are the release candidates the hold records once every
-	// check before the deps passed: a refused deploy records none.
-	candidates []heldCandidateRecord
 	// freeze is the active freeze related to this target, read once per run.
 	freeze                         *activeFreeze
 	freezeLogKind, freezeLogReason string
@@ -465,8 +459,7 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 	// The checks before the deps are independent of each other: all run and
 	// every refusal is returned at once, as graft deploy check lists them.
 	// requires is a quick read-only check: it fails before a long deps run.
-	// After a refusal no read asks for a sudo password, and the hold
-	// records its candidate only once none refused.
+	// After a refusal no read asks for a sudo password.
 	requiresErr := r.refused(a.requireDeployed(ctx, r))
 	targetErr := a.checkTargetWithReview(ctx, r, o)
 	blockers := errors.Join(
@@ -485,9 +478,6 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 		// refusal that skipped them did not stand, so they refuse as they
 		// are rather than let the deploy pass unchecked.
 		return blockers
-	}
-	if err := a.recordCandidates(ctx, r); err != nil {
-		return err
 	}
 	closeTakeBackJournal, err := a.prepareDeployTarget(ctx, r)
 	if err != nil {
@@ -595,8 +585,8 @@ func (a *App) startRelease(r *deployRun) error {
 }
 
 // checkReleaseFlow runs the checks between the deployed commit and the new
-// one: a hotfix branch, the hold on a release candidate, and for an approved
-// release that nothing deployed is taken back and every commit is checked.
+// one: a hotfix branch, and for an approved release that nothing deployed is
+// taken back and every commit is checked.
 // Checks continue after refusals when their inputs remain available, so a
 // deploy and its check report the same independent blockers.
 func (a *App) checkReleaseFlow(ctx context.Context, r *deployRun, unapproved bool) error {
@@ -611,7 +601,6 @@ func (a *App) checkReleaseFlow(ctx context.Context, r *deployRun, unapproved boo
 	if r.hotfix {
 		add(a.checkHotfix(ctx, r))
 	}
-	add(a.checkHold(ctx, r))
 	if r.hotfix || r.target.ApprovedRelease == nil {
 		return errors.Join(errs...)
 	}
@@ -720,10 +709,10 @@ func (a *App) checkTargetRuns(ctx context.Context, r *deployRun, o DeployOptions
 				return r.refused(fmt.Errorf("deploy %s --redeploy refused: cannot read deployed_sha (%s), so the target's deployed commit is unknown: %w; restore a readable deployed_sha record or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path, err))
 			}
 			if skipped := (*promptSkippedError)(nil); errors.As(err, &skipped) {
-				r.noteNotCheckedWhy("the deployed commit and the checks that need it (the same commit, the hold, approved_release, the version checks)", "a refusal came first, and reading "+skipped.path+" without the sudo password failed")
+				r.noteNotCheckedWhy("the deployed commit and the checks that need it (the same commit, approved_release, the version checks)", "a refusal came first, and reading "+skipped.path+" without the sudo password failed")
 				return nil
 			}
-			r.noteNotChecked("the checks that need the deployed commit (the hold, approved_release, the version checks)", "reading "+r.target.DeployedSHA.Path)
+			r.noteNotChecked("the checks that need the deployed commit (approved_release, the version checks)", "reading "+r.target.DeployedSHA.Path)
 			// Marked here, before the review guard beside it reads the
 			// record again: that read goes under sudo -n.
 			return r.refused(err)
@@ -1331,7 +1320,6 @@ type noteStop string
 
 const (
 	noteContinue noteStop = ""
-	noteReverted noteStop = "reverted"
 	noteSkipped  noteStop = "skip_keys"
 	noteProject  noteStop = "project_keys"
 	noteNotOurs  noteStop = "not_ours"
@@ -1347,9 +1335,6 @@ type noteInspection struct {
 // inspectNote is the shared pre-comment path for committed items, quiet
 // parents, and the read-only deploy preview.
 func (a *App) inspectNote(ctx context.Context, run *deployRun, client *jira.Client, me, key string, beforeNoteable func(jira.Issue)) noteInspection {
-	if run.moveOut != nil && slices.Contains(run.moveOut.keys, key) {
-		return noteInspection{stop: noteReverted}
-	}
 	notes := run.cfg.ReleaseNotes.Jira
 	if isSkipKey(notes.SkipKeys, key) {
 		return noteInspection{stop: noteSkipped}
@@ -1399,9 +1384,6 @@ func (n *noteItems) post(ctx context.Context, key string) {
 		}
 	})
 	switch inspection.stop {
-	case noteReverted:
-		a.printf("release note for %s not posted: this deploy reverts its work from the candidate", key)
-		return
 	case noteSkipped:
 		n.parentNotice("release note for %s not posted, %s left alone: release_notes.jira.skip_keys", key, key)
 		return
@@ -1489,7 +1471,7 @@ func (n *noteItems) noteQuietParent(ctx context.Context, key string) {
 	case noteSkipped:
 		n.parentNotice("release note for %s not posted, %s left alone: release_notes.jira.skip_keys", key, key)
 		return
-	case noteReverted, noteProject, noteNotOurs:
+	case noteProject, noteNotOurs:
 		return
 	}
 	if inspection.err != nil {
@@ -2766,7 +2748,7 @@ func workRemovingReverts(repo *gitx.Repo, commits []deliveredCommit) (map[string
 }
 
 // run checks the commits of prev..head and the commits withheld before.
-// From a build branch (a release branch cut at the cutoff) a commit reverted
+// From a build branch (a release branch) a commit reverted
 // in the range is withheld rather than gone.
 func (g *gateRun) run(ctx context.Context, prev, head string, withheld []string, buildBranch bool) (gateOutcome, error) {
 	out := gateOutcome{approved: map[string]bool{}}

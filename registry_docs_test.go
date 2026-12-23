@@ -40,7 +40,6 @@ var notForAgents = map[string]string{
 	"deploy status":             "target-specific operational inspection",
 	"deploy logs":               "target-specific operational inspection",
 	"deploy versions":           "target-specific operational inspection",
-	"deploy cutoff":             "release-window operation",
 	"deploy sweep":              "release-window operation",
 	"deploy handover":           "release-window operation",
 	"deploy check-head":         "intended for deploy scripts",
