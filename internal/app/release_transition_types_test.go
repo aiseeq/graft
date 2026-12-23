@@ -131,7 +131,7 @@ func TestTransitionTypesKeepNamedAndFollowingSubtasks(t *testing.T) {
 	if got := mover.delivered(context.Background(), parent); got != "Testing" {
 		t.Fatalf("parent reached %q", got)
 	}
-	sub := &subtaskRun{mover: mover, notes: &config.JiraNotes{}, me: "token-owner", reached: map[string]string{"PROJ-1": "Testing"}, delivered: []jira.Issue{parent}}
+	sub := idleTarget(t, &subtaskRun{mover: mover, notes: &config.JiraNotes{}, me: "token-owner", reached: map[string]string{"PROJ-1": "Testing"}, delivered: []jira.Issue{parent}})
 	sub.follow(context.Background())
 
 	if len(moved) != 1 || moved[0] != "PROJ-1" {
@@ -173,7 +173,7 @@ func TestSweepTransitionTypesKeepOtherTypesInPlace(t *testing.T) {
 		client: client, conf: notes.Sweep, notes: &config.JiraNotes{},
 	}
 	issue := jira.Issue{Key: "PROJ-2", Type: "Sub-task", Status: "Ready for Release"}
-	run.item(t.Context(), issue, []sweptCommit{{sha: "abc", when: time.Now(), onTarget: true}})
+	run.item(t.Context(), issue, sweptItem{newest: time.Now(), onTarget: keyWork{state: keyWorkPresent}})
 	if requests != 0 {
 		t.Fatalf("transition requests = %d, want 0", requests)
 	}
@@ -489,7 +489,7 @@ func TestQuietReleaseNotesSkipCommentsButStillMoveItems(t *testing.T) {
 			app := &App{Stdout: out, Stderr: &bytes.Buffer{}}
 			client := jira.New(jira.Credentials{BaseURL: srv.URL})
 			mover := &noteMover{app: app, client: client, conf: &config.TargetNotes{Transitions: []config.NoteTransition{transition}}, me: "token-owner", glint: &glintCheck{}}
-			sub := &subtaskRun{mover: mover, notes: notes, reached: map[string]string{}}
+			sub := idleTarget(t, &subtaskRun{mover: mover, notes: notes, reached: map[string]string{}})
 			items := &noteItems{app: app, run: &deployRun{cfg: cfg}, client: client, me: "token-owner", text: "synthetic release note", fix: &fixVersionRun{}, mover: mover, sub: sub}
 			for _, key := range []string{"PROJ-1", "PROJ-2", "PROJ-3"} {
 				items.post(t.Context(), key)

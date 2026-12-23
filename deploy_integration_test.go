@@ -2617,7 +2617,7 @@ func TestDeploySweep(t *testing.T) {
 	out := d.mustGraft("deploy", "swept")
 	for _, want := range []string{
 		"release notes skipped: no previously deployed commit recorded",
-		"sweep swept: PROJ-10 would move to Done: its work of the last 30 days is on swept (commits: 1)",
+		"sweep swept: PROJ-10 would move to Done: its work is on swept (commits: 1)",
 		"sweep swept: PROJ-11 would move to Done",
 		"sweep swept: PROJ-20 would move to Done: its subtasks are all done (2) and their work is on swept",
 		"PROJ-13 is To Do, but its commits are in origin/" + trunk,
@@ -2751,7 +2751,7 @@ func TestDeploySweepApprovedRelease(t *testing.T) {
 	d.write("a.txt", "a\n")
 	d.mustFixtureCommit("feat: PROJ-50 thing")
 	out := d.mustGraft("deploy", "--unapproved", "live")
-	if !strings.Contains(out, `PROJ-50 stays Ready for release though its work of the last 30 days is on live (commits: 1): PROJ-50 not in an approved "Product v" version`) {
+	if !strings.Contains(out, `PROJ-50 stays Ready for release though its work is on live (commits: 1): PROJ-50 not in an approved "Product v" version`) {
 		t.Errorf("moved before its version is approved:\n%s", out)
 	}
 	d.jira.setApprovers(map[string][]string{"10030": {"APPROVED", "APPROVED"}})
@@ -2888,9 +2888,9 @@ func TestDeploySweepByContent(t *testing.T) {
 		t.Errorf("PROJ-83 not listed:\n%s", out)
 	}
 	for _, want := range []string{
-		"PROJ-85 stays Ready for release though its work of the last 30 days ships nothing to live, changing only approved_release.ignore_paths (commits: 1)",
-		"PROJ-86 stays Ready for release though its work of the last 30 days is on live (commits: 1)",
-		"PROJ-87 stays Ready for release though its work of the last 30 days is on live, but for 1 commits that ship nothing to it, changing only approved_release.ignore_paths (commits: 2)",
+		"PROJ-85 stays Ready for release though its work ships nothing to live, changing only approved_release.ignore_paths (commits: 1)",
+		"PROJ-86 stays Ready for release though its work is on live (commits: 1)",
+		"PROJ-87 stays Ready for release though its work is on live, but for 1 commits that ship nothing to it, changing only approved_release.ignore_paths (commits: 2)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q:\n%s", want, out)

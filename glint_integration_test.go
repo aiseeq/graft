@@ -134,7 +134,7 @@ func TestSweepGlintHoldsItems(t *testing.T) {
 	out := d.mustGraft("deploy", "sub")
 	for _, want := range []string{
 		"graft: PROJ-70: NOT MOVED to Done: glint: 3 findings of low and above",
-		"PROJ-70 stays Ready for release though its work of the last 30 days is on sub (commits: 1): glint: 3 findings of low and above",
+		"PROJ-70 stays Ready for release though its work is on sub (commits: 1): glint: 3 findings of low and above",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q:\n%s", want, out)

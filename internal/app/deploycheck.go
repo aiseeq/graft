@@ -227,30 +227,34 @@ func transitionSummary(tr config.NoteTransition) string {
 
 // previewKeys are the keys of the commits the deploy brings, or why they are
 // unknown.
-func previewKeys(r *deployRun) ([]string, string) {
+func previewKeys(ctx context.Context, r *deployRun) (deliveredItems, string) {
 	if r.prev == "" {
-		return nil, "no previously deployed commit recorded"
+		return deliveredItems{}, "no previously deployed commit recorded"
 	}
 	known, err := r.repo.RevExists(r.prev)
 	switch {
 	case err != nil:
-		return nil, fmt.Sprintf("the previously deployed commit %s is unreadable: %v", gitx.Short(r.prev), err)
+		return deliveredItems{}, fmt.Sprintf("the previously deployed commit %s is unreadable: %v", gitx.Short(r.prev), err)
 	case !known:
-		return nil, fmt.Sprintf("the previously deployed commit %s is not in this repository", gitx.Short(r.prev))
+		return deliveredItems{}, fmt.Sprintf("the previously deployed commit %s is not in this repository", gitx.Short(r.prev))
 	}
-	keys, _, _, err := deliveredKeys(r)
+	delivered, err := deliveredKeys(ctx, r)
 	if err != nil {
-		return nil, err.Error()
+		return delivered, err.Error()
 	}
-	return keys, ""
+	return delivered, ""
 }
 
 // previewNotes uses the deploy's key selection and move decision without writes.
 func (a *App) previewNotes(ctx context.Context, r *deployRun) {
-	keys, why := previewKeys(r)
+	delivered, why := previewKeys(ctx, r)
 	if why != "" {
 		a.printf("- keys of the new commits not checked: %s", why)
 	}
+	for _, line := range delivered.unknown {
+		a.printf("- %s", line)
+	}
+	keys := delivered.keys
 	// The deploy tries again the items earlier deploys held, new commits or not.
 	held, err := readHeld(r)
 	if err != nil {
@@ -289,7 +293,7 @@ func (a *App) previewNotes(ctx context.Context, r *deployRun) {
 	for _, key := range keys {
 		a.previewNoteKey(ctx, r, m, key)
 	}
-	a.retryHeld(ctx, &subtaskRun{mover: m, reached: map[string]string{}}, held, keys)
+	a.retryHeld(ctx, &subtaskRun{mover: m, reached: map[string]string{}, run: r, deployed: r.deploying, parents: a.heldParents(r, r.deploying)}, held, keys)
 }
 
 func (a *App) previewNoteKey(ctx context.Context, r *deployRun, m *noteMover, key string) {

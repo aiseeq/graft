@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -259,43 +261,57 @@ func (c *cleaner) readPatchIDs(commits []string) error {
 	if len(unread) == 0 {
 		return nil
 	}
-	args := []string{"diff-tree", "--stdin", "-r", "-p", "--root", "-U3", "--full-index", "--no-ext-diff", "--no-textconv",
+	exclude := slices.Clone(c.exclude)
+	for file := range c.versionTargets {
+		exclude = append(exclude, ":(top,exclude,literal)"+file)
+	}
+	ids, err := patchIDsOf(c.ctx, c.repo, unread, 3, exclude)
+	if err != nil {
+		return err
+	}
+	maps.Copy(c.patchIDs, ids)
+	return nil
+}
+
+// patchIDsOf reads the patch ids of commits, "" for one that changes nothing
+// but go.mod, go.sum and the pathspecs exclude; around is how many lines
+// around a change count.
+func patchIDsOf(ctx context.Context, repo *gitx.Repo, commits []string, around int, exclude []string) (map[string]string, error) {
+	args := []string{"diff-tree", "--stdin", "-r", "-p", "--root", fmt.Sprintf("-U%d", around), "--full-index", "--no-ext-diff", "--no-textconv",
 		"--no-color", "--no-renames", "--ignore-submodules=none", "--src-prefix=a/", "--dst-prefix=b/", "--",
 		".", ":(top,glob,exclude)**/go.mod", ":(top,glob,exclude)**/go.sum"}
-	args = append(args, c.exclude...)
-	for file := range c.versionTargets {
-		args = append(args, ":(top,exclude,literal)"+file)
-	}
-	diff, err := execx.CommandContext(c.ctx, execx.ShortGrace, "git", args...)
+	args = append(args, exclude...)
+	diff, err := execx.CommandContext(ctx, execx.ShortGrace, "git", args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	patchID, err := execx.CommandContext(c.ctx, execx.ShortGrace, "git", "patch-id", "--verbatim")
+	patchID, err := execx.CommandContext(ctx, execx.ShortGrace, "git", "patch-id", "--verbatim")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var diffErr, idErr, ids bytes.Buffer
-	diff.Dir, patchID.Dir = c.repo.Root, c.repo.Root
+	var diffErr, idErr, out bytes.Buffer
+	diff.Dir, patchID.Dir = repo.Root, repo.Root
 	diff.Env = append(diff.Environ(), "GIT_NO_REPLACE_OBJECTS=1")
-	diff.Stdin = strings.NewReader(strings.Join(unread, "\n") + "\n")
-	diff.Stderr, patchID.Stderr, patchID.Stdout = &diffErr, &idErr, &ids
+	diff.Stdin = strings.NewReader(strings.Join(commits, "\n") + "\n")
+	diff.Stderr, patchID.Stderr, patchID.Stdout = &diffErr, &idErr, &out
 	if err := pipeCommands(diff, patchID); err != nil {
-		return fmt.Errorf("patch ids: %w: %s", err, strings.TrimSpace(diffErr.String()+idErr.String()))
+		return nil, fmt.Errorf("patch ids: %w: %s", err, strings.TrimSpace(diffErr.String()+idErr.String()))
 	}
-	for _, s := range unread {
-		c.patchIDs[s] = ""
+	ids := map[string]string{}
+	for _, s := range commits {
+		ids[s] = ""
 	}
-	for line := range strings.SplitSeq(strings.TrimSpace(ids.String()), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(out.String()), "\n") {
 		if line == "" {
 			continue
 		}
 		id, commit, ok := strings.Cut(line, " ")
-		if _, asked := c.patchIDs[commit]; !ok || !asked {
-			return fmt.Errorf("git patch-id: unexpected line %q", line)
+		if _, asked := ids[commit]; !ok || !asked {
+			return nil, fmt.Errorf("git patch-id: unexpected line %q", line)
 		}
-		c.patchIDs[commit] = id
+		ids[commit] = id
 	}
-	return nil
+	return ids, nil
 }
 
 // pipeCommands runs from and to with the output of from as the input of to.

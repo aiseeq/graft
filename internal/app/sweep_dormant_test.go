@@ -44,9 +44,9 @@ func TestSweepMovesDormantAndOrdinaryItems(t *testing.T) {
 		}, judged: map[string]bool{}, glint: &glintCheck{},
 	}
 	now := time.Now()
-	s.judge(context.Background(), map[string][]sweptCommit{
-		"PROJ-123": {{sha: strings.Repeat("a", 40), when: now, onTarget: true}},
-		"PROJ-124": {{sha: strings.Repeat("b", 40), when: now, onTarget: true}},
+	s.judge(context.Background(), map[string]sweptItem{
+		"PROJ-123": {newest: now, onTarget: keyWork{state: keyWorkPresent}},
+		"PROJ-124": {newest: now, onTarget: keyWork{state: keyWorkPresent}},
 	})
 	if !slices.Equal(moved, []string{"PROJ-123", "PROJ-124"}) {
 		t.Fatalf("transition requests = %v, want dormant and ordinary items\n%s", moved, output.String())
@@ -109,7 +109,9 @@ func TestSubtaskFollowsParentTransition(t *testing.T) {
 	app := &App{Stdout: &output, Stderr: &output}
 	conf := &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"In Progress"}, To: "Testing"}}, Subtasks: true}
 	mover := &noteMover{app: app, client: jira.New(jira.Credentials{BaseURL: server.URL}), conf: conf, me: "owner", glint: &glintCheck{}}
-	sub := &subtaskRun{mover: mover, notes: &config.JiraNotes{}, me: "owner", reached: map[string]string{"PROJ-123": "Testing"}, delivered: []jira.Issue{{Key: "PROJ-123", Status: "In Progress", Subtasks: []string{"PROJ-124"}}}, run: &deployRun{target: &config.DeployTarget{ApprovedRelease: &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-124", Reason: "disabled"}}}}}, targetHead: func(context.Context) (string, error) { return "synthetic-head", nil }, loaded: true, commits: map[string][]loggedCommit{}, landed: map[string]bool{}}
+	run, head := subtaskCommitRun(t)
+	run.target.ApprovedRelease.Dormant = []config.DormantReleaseItem{{Key: "PROJ-124", Reason: "disabled"}}
+	sub := &subtaskRun{mover: mover, notes: &config.JiraNotes{}, me: "owner", reached: map[string]string{"PROJ-123": "Testing"}, delivered: []jira.Issue{{Key: "PROJ-123", Status: "In Progress", Subtasks: []string{"PROJ-124"}}}, run: run, deployed: runs(head)}
 	sub.follow(context.Background())
 	if len(requests) != 1 {
 		t.Fatalf("subtask did not follow parent: %v", requests)
@@ -138,11 +140,11 @@ func TestSweepTransitionsDormantParentAndChildWithDoneStatus(t *testing.T) {
 	ar := &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-123", Reason: "parent disabled"}, {Key: "PROJ-126", Reason: "subtask disabled"}}}
 	target := &config.DeployTarget{ApprovedRelease: ar, ReleaseNotes: &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"Ready for release"}, To: "Done"}}}}
 	cfg := &config.Config{Deploy: &config.Deploy{Targets: map[string]*config.DeployTarget{"prod": target}}}
-	commits := map[string][]sweptCommit{
-		"PROJ-123": {{when: time.Now(), onTarget: true}},
-		"PROJ-124": {{when: time.Now(), onTarget: true}},
+	commits := map[string]sweptItem{
+		"PROJ-123": {newest: time.Now(), onTarget: keyWork{state: keyWorkPresent}},
+		"PROJ-124": {newest: time.Now(), onTarget: keyWork{state: keyWorkPresent}},
 	}
-	s := &sweepRun{app: app, r: &deployRun{name: "prod", target: target, cfg: cfg}, conf: &config.Sweep{Days: 30, StaleDays: 3, Done: "Done"}, notes: &config.JiraNotes{}, client: jira.New(jira.Credentials{BaseURL: server.URL}), me: "owner", now: time.Now(), apply: true, win: &sweepWindow{older: map[string]bool{}, local: map[string]bool{}, read: true}, items: commits,
+	s := &sweepRun{app: app, r: &deployRun{name: "prod", target: target, cfg: cfg}, conf: &config.Sweep{Days: 30, StaleDays: 3, Done: "Done"}, notes: &config.JiraNotes{}, client: jira.New(jira.Credentials{BaseURL: server.URL}), me: "owner", now: time.Now(), apply: true, win: &sweepWindow{read: true}, items: commits,
 		issues: map[string]jira.Issue{
 			"PROJ-123": {Created: loggedIssueCreated, Key: "PROJ-123", Status: "Ready for release", AssigneeID: "owner", Subtasks: []string{"PROJ-124"}, Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
 			"PROJ-124": {Key: "PROJ-124", Status: "Done", Done: true, AssigneeID: "owner", Parent: "PROJ-123"},
@@ -180,11 +182,11 @@ func TestSweepFinishesOrdinaryParentWithDormantDoneSubtask(t *testing.T) {
 		ReleaseNotes:    &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"Ready for release"}, To: "Done"}}},
 	}
 	cfg := &config.Config{Deploy: &config.Deploy{Targets: map[string]*config.DeployTarget{"prod": target}}}
-	commits := map[string][]sweptCommit{
-		parent: {{when: time.Now(), onTarget: true}},
-		child:  {{when: time.Now(), onTarget: true}},
+	commits := map[string]sweptItem{
+		parent: {newest: time.Now(), onTarget: keyWork{state: keyWorkPresent}},
+		child:  {newest: time.Now(), onTarget: keyWork{state: keyWorkPresent}},
 	}
-	s := &sweepRun{app: app, r: &deployRun{name: "prod", target: target, cfg: cfg}, conf: &config.Sweep{Days: 30, StaleDays: 3, Done: "Done"}, notes: &config.JiraNotes{}, client: jira.New(jira.Credentials{BaseURL: server.URL}), me: "owner", now: time.Now(), apply: true, win: &sweepWindow{older: map[string]bool{}, local: map[string]bool{}, read: true}, items: commits,
+	s := &sweepRun{app: app, r: &deployRun{name: "prod", target: target, cfg: cfg}, conf: &config.Sweep{Days: 30, StaleDays: 3, Done: "Done"}, notes: &config.JiraNotes{}, client: jira.New(jira.Credentials{BaseURL: server.URL}), me: "owner", now: time.Now(), apply: true, win: &sweepWindow{read: true}, items: commits,
 		issues: map[string]jira.Issue{
 			parent: {Created: loggedIssueCreated, Key: parent, Status: "Ready for release", AssigneeID: "owner", Subtasks: []string{child}, Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
 			child:  {Key: child, Status: "Done", Done: true, AssigneeID: "owner", Parent: parent},
@@ -229,8 +231,8 @@ func TestSweepKeepsOrdinaryParentWithoutSubtaskCommit(t *testing.T) {
 				ReleaseNotes:    &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"Ready for release"}, To: "Done"}}},
 			}
 			cfg := &config.Config{Deploy: &config.Deploy{Targets: map[string]*config.DeployTarget{"prod": target}}}
-			commits := map[string][]sweptCommit{parent: {{when: time.Now(), onTarget: true}}}
-			s := &sweepRun{app: &App{Stdout: io.Discard, Stderr: io.Discard}, r: &deployRun{name: "prod", target: target, cfg: cfg}, conf: &config.Sweep{Days: 30, StaleDays: 3, Done: "Done"}, notes: &config.JiraNotes{}, client: jira.New(jira.Credentials{BaseURL: server.URL}), me: "owner", now: time.Now(), apply: true, win: &sweepWindow{older: map[string]bool{}, local: map[string]bool{}, read: true}, items: commits,
+			commits := map[string]sweptItem{parent: {newest: time.Now(), onTarget: keyWork{state: keyWorkPresent}}}
+			s := &sweepRun{app: &App{Stdout: io.Discard, Stderr: io.Discard}, r: &deployRun{name: "prod", target: target, cfg: cfg}, conf: &config.Sweep{Days: 30, StaleDays: 3, Done: "Done"}, notes: &config.JiraNotes{}, client: jira.New(jira.Credentials{BaseURL: server.URL}), me: "owner", now: time.Now(), apply: true, win: &sweepWindow{read: true}, items: commits,
 				issues: map[string]jira.Issue{
 					parent: {Key: parent, Status: "Ready for release", AssigneeID: "owner", Subtasks: []string{child}, Transitions: []jira.Transition{{ID: "1", To: "Done", Category: "done"}}},
 					child:  {Key: child, Status: "Done", Done: true, AssigneeID: "owner", Parent: parent},
@@ -264,7 +266,8 @@ func TestHeldSubtaskMovesDuringHandoverRetry(t *testing.T) {
 	var output bytes.Buffer
 	app := &App{Stdout: &output, Stderr: &output}
 	mover := &noteMover{app: app, client: jira.New(jira.Credentials{BaseURL: server.URL}), conf: &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"In Progress"}, To: "Testing"}}}, me: "owner", glint: &glintCheck{}}
-	sub := &subtaskRun{mover: mover, notes: &config.JiraNotes{}, reached: map[string]string{}, run: &deployRun{target: &config.DeployTarget{ApprovedRelease: &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-124", Reason: "disabled"}}}}}}
+	sub := idleTarget(t, &subtaskRun{mover: mover, notes: &config.JiraNotes{}, reached: map[string]string{}})
+	sub.run.target.ApprovedRelease.Dormant = []config.DormantReleaseItem{{Key: "PROJ-124", Reason: "disabled"}}
 	if unread := app.retryHeld(context.Background(), sub, []heldItem{{key: "PROJ-124", after: "PROJ-123"}}, nil); len(unread) != 0 {
 		t.Fatalf("unread held tasks: %v", unread)
 	}

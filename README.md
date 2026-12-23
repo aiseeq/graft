@@ -3841,9 +3841,8 @@ remove the dormant entry once the feature is enabled and checked.
 8. Record the deployed commit and post release notes: a comment on every
    `project_keys` item mentioned in the delivered commits (subjects and bodies)
    or tied to one by the target's `approved_release.attribute`, but not one
-   named only by reverts and the commits they revert among them: those take
-   the item's work out (a release branch's reverts reaching the acceptance
-   target, say), and graft says so,
+   whose work the target does not run after all, taken out by a revert say, and
+   graft says so (see Work on the target below),
    and with `transitions`, a move of the items in one of a transition's `from`
    statuses to its `to` (a status is in one `from` at most); an item
    elsewhere, paused or not started, gets the comment and keeps its status.
@@ -3916,8 +3915,8 @@ remove the dormant entry once the feature is enabled and checked.
    transition, its subtasks in that transition's `from` move there by it,
    `assign` included. A subtask with commits of its own on remote branches
    (its key in their message, or an `approved_release.attribute` to it, which
-   overrides the message) follows only when each is on the target, by hash
-   or by content; otherwise it stays and names them: `PROJ-12 stays In
+   overrides the message) follows only when the target runs its work (see Work
+   on the target below); otherwise it stays with the reason: `PROJ-12 stays In
    Progress after its parent PROJ-10: its commits not on prod: <hash>`.
    A subtask further on, Ready for release when its
    parent comes to Testing, say, stays, and so do subtasks that are not
@@ -4016,6 +4015,34 @@ logging time, run `graft deploy sweep prod --apply` or wait for the next
 applied sweep. Each pass checks eligible work again while its commits
 remain in the configured sweep window.
 
+### Work on the target
+
+The release notes, the subtasks that follow, the held items, the handover, the
+sweep and `graft deploy check` ask one question of an item: does the target run
+its work. Graft answers from the history of the deployed commit and of the
+remote branches, without a limit of days:
+
+- **on the target**: each commit of the item is in that history, or its change
+  is: the same patch after a rebase, a `cherry-pick -x` of it, or a change that
+  alters nothing when put onto the target. Version files and
+  `approved_release.ignore_paths` do not count: an item that changes nothing
+  else needs no deploy;
+- **missing**: a commit of it is on another branch alone. It keeps a subtask
+  and the sweep waiting, not the notes and the move of an item the deploy
+  delivers;
+- **taken out**: a revert took out all of it, or the deploy withheld it. The
+  message of a revert only tells where to look; what it took out is told by the
+  trees: git, taking the change out, must come to the files the revert left. A
+  revert that is reverted itself, or that a merge did not take to the target,
+  takes nothing out. When only some commits are taken out, the item is on the
+  target;
+- **unknown**: a revert names the work and left other files than a clean revert
+  gives, no commit of the item is found, its commits change nothing, git
+  failed, the clone is shallow or lacks the deployed commit.
+
+Unknown work moves no item and stops no deploy: one line names the item and what
+to look at by hand, the item keeps its status, the exit code is the same.
+
 ### Sweep
 
 The release notes of a deploy see only its own commits: the first deploy
@@ -4025,9 +4052,6 @@ target reconciles the items with the commits the target runs, after each
 deploy to it, once a day after an eligible graft command (not after `graft commit` or
 `graft amend`), and on `graft deploy sweep
 <target> [--apply]`:
-
-Commits found on another branch are also checked against the trunk by content.
-This follows `landed`'s model: version-only commits count as shipping nothing, and matching a change does not prove its base commits are present.
 
 ```yaml
     prod:
@@ -4039,9 +4063,8 @@ This follows `landed`'s model: version-only commits count as shipping nothing, a
           dropped: []      # project-specific statuses for subtasks closed without work
 ```
 
-For a subtask in `dropped`, the sweep does not require a commit in the window.
-Its older or local work, a revert, or a commit missing from the target can
-still hold the parent.
+A subtask in `dropped` needs no commit. Work it does have, on a local branch
+too, can still hold the parent.
 
 Everything that asks which items a commit is for asks what it is the work of,
 not what it mentions: the first key
@@ -4222,25 +4245,11 @@ alone, as graft commit adds the key of the branch, or its
 PROJ-12") refers to another item and counts for nothing; so does a key
 that opens the subject only as a mention ("answers on PROJ-12"): graft
 cannot tell it from work, give such a commit the key of its own item first.
-A revert and the commits it reverts deliver nothing; a commit withheld from
-the target is not on it, though its history has it.
-
-A commit changing only the version files passes, as with the version bump after
-`graft merge`.
-
-A commit of the trunk the target does not run by history is on it by
-content when, put onto the commit the target runs, it changes no file but
-the version files and those `approved_release.ignore_paths` names: a
-cherry-pick to a release branch, two commits taken in one, a commit of docs
-alone. An item whose commits change nothing but `ignore_paths` moves saying
-its work `ships nothing to <target>`: it needs no deploy. A commit that also
-changes other files, taken to the target without its ignored ones, is on
-it. A commit the target runs names what it took with the line `git
-cherry-pick -x` adds, `(cherry picked from commit <sha>)`, one per commit:
-the commits named are on the target and the pick is in the trunk once they
-are, whatever shape the release needed; without the line a pick of a
-change the trunk has changed further since is not recognised and stays
-listed. A commit the target runs is in the trunk by content the same way.
+These commits only tell which items to look at; whether the target, or the
+trunk, runs the work of an item is asked of its whole history (see Work on the
+target above). Without the line of `git cherry-pick -x`, `(cherry picked from
+commit <sha>)`, a pick that was altered and that the target has changed further
+since is not recognised: its item stays listed.
 
 The version checks (the item in the current version, `version-top`) leave
 out a trunk commit whose work a hotfix already took to the target: a
@@ -4274,8 +4283,8 @@ Of the token owner's items (assigned
 to them now or once), not in `skip_keys` (a subtask of an item there is
 judged by its own key):
 
-- an item in the `from` of the target's transition to `done`, all of whose
-  commits the target runs, moves to `done` by that transition, with its
+- an item in the `from` of the target's transition to `done`, whose work the
+  target runs, moves to `done` by that transition, with its
   `assign` and `require_comment` as a deploy: one without the comment stays
   held, listed, until `graft deploy handover`, where the sweep once moved
   it without either; with `approved_release`, only
@@ -4289,17 +4298,17 @@ judged by its own key):
   `done: Testing` on a target before the last moves a parent whose code is
   all in its subtasks to Testing. With `approved_release.prefix`, only in
   an approved version. Work the sweep cannot place keeps the parent with a
-  line: a subtask without a commit of the window (unless its status is in
-  `dropped`), work a revert of the window took out, work older than `days` or
-  only on a local branch; a
-  withheld commit is not on the target whatever its content. A held parent
+  line: a subtask without a commit (unless its status is in `dropped`), work
+  taken out, unknown or only on a local branch. A held parent
   is judged so again before any move, a deploy of its own commit too; one
   not held moves at a deploy of its own commit as any delivered item does. A held key
   later added to `release_notes.jira.skip_keys` is left alone and removed from the held record.
   A parent not started, or in a status no transition or `approved_release`
   names (Paused), is listed instead: it was put aside by hand;
 - listed by hand, nothing moved: a done item with a commit outside the
-  trunk or not on the target yet; an item not started (To Do), or in
+  trunk or not on the target yet, or whose work was taken out (unless its
+  status is in `dropped`); a finishing item whose work is unknown, or
+  taken out and not in the trunk; an item not started (To Do), or in
   `skip_statuses` (put aside by hand: Blocked, On Hold), with commits in
   the trunk; an item in any other status (In Progress, Testing, Paused
   unless `skip_statuses` names it), all its work on the target, whose

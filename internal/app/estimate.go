@@ -25,7 +25,7 @@ func (a *App) checkTestIssues(ctx context.Context, r *deployRun) error {
 			return err
 		}
 	}
-	keys, err := estimateKeys(r, known)
+	keys, err := estimateKeys(ctx, r, known)
 	if err != nil {
 		return fmt.Errorf("select work items for Original estimate: %w", err)
 	}
@@ -33,10 +33,11 @@ func (a *App) checkTestIssues(ctx context.Context, r *deployRun) error {
 	var held []heldItem
 	if n := r.target.ReleaseNotes; n != nil && len(n.Transitions) > 0 {
 		if known {
-			moves, _, _, err = deliveredKeys(r)
+			delivered, err := deliveredKeys(ctx, r)
 			if err != nil {
 				return fmt.Errorf("select work items for worklog: %w", err)
 			}
+			moves = delivered.keys
 		}
 		held, err = readHeld(r)
 		if err != nil {
@@ -84,7 +85,7 @@ func requiresEstimate(issue jira.Issue) bool {
 	return issue.Subtask || strings.EqualFold(issue.Type, "Task") || strings.EqualFold(issue.Type, "Bug") || strings.EqualFold(issue.Type, "Story")
 }
 
-func estimateKeys(r *deployRun, known bool) ([]string, error) {
+func estimateKeys(ctx context.Context, r *deployRun, known bool) ([]string, error) {
 	// Without a usable baseline every ancestor of HEAD could be new.
 	var err error
 	var commits []deliveredCommit
@@ -107,15 +108,15 @@ func estimateKeys(r *deployRun, known bool) ([]string, error) {
 			return nil, errors.New("incomplete history in a shallow clone: git fetch --unshallow before deploying to test")
 		}
 	}
-	undone, err := undoneBy(r.repo, commits)
-	if err != nil {
-		return nil, err
-	}
 	keyRe := projectKeyRe(r.cfg)
-	var keys []string
+	var all, keys []string
 	for _, c := range commits {
-		named := workKeys(keyRe, r.target.ApprovedRelease, c)
-		if len(named) == 0 || undone(c) || withholds(c.body, r.withheld) || slices.Contains(r.withheld, c.sha) {
+		all = append(all, workKeys(keyRe, r.target.ApprovedRelease, c)...)
+	}
+	works := keyWorkOnTarget(ctx, r, r.head, r.withheld, uniqueSorted(all))
+	for _, c := range commits {
+		named := slices.DeleteFunc(workKeys(keyRe, r.target.ApprovedRelease, c), func(key string) bool { return works[key].fate(c) >= commitUndone })
+		if len(named) == 0 || withholds(c.body, r.withheld) || slices.Contains(r.withheld, c.sha) {
 			continue
 		}
 		out, err := r.repo.Git("diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", "--root", "--diff-merges=first-parent", c.sha)

@@ -539,7 +539,7 @@ func TestDeploySweepParentNamesOffTrunkSubtaskWork(t *testing.T) {
 	if got := d.jira.statuses["PROJ-23"]; got != "Ready for release" {
 		t.Errorf("PROJ-23 is %s, want Ready for release\n%s", got, out)
 	}
-	wantLines(t, out, []string{"PROJ-23 stays Ready for release: its subtask PROJ-24 has work not on swept: " + short}, nil)
+	wantLines(t, out, []string{"PROJ-23 stays Ready for release: its subtask PROJ-24: its commits not on swept: " + short}, nil)
 }
 
 // A parent is reported when its subtask has not reached Done.

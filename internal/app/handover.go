@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -108,6 +109,16 @@ func (a *App) retryHeldItem(ctx context.Context, sub *subtaskRun, h heldItem, do
 		a.printf("%s is held no more: it is %s", h.key, issue.Status)
 		return nil
 	}
+	work := sub.work(ctx, h.key)
+	why := work.gone(m.target)
+	if h.after != "" && !work.none {
+		// A subtask goes after its parent by all its work, as follow moves it.
+		why = work.off(m.target)
+	}
+	if why != "" {
+		a.printf("%s is still held: %s", h.key, why)
+		return []heldItem{h}
+	}
 	return a.moveHeldItem(ctx, sub, h, issue, t, named[h.key])
 }
 
@@ -203,6 +214,17 @@ func (a *App) DeployHandover(ctx context.Context, target, ticket string, keys ..
 // under the target's lock of its moves.
 func (a *App) handoverMoves(ctx context.Context, r *deployRun, target string, keys []string, deployedHead func(context.Context) (string, error)) error {
 	n := r.target.ReleaseNotes
+	// The record of the withheld commits is read once, like the head.
+	var withheld []string
+	withheldRead := r.target.ApprovedRelease == nil
+	deployed := func(ctx context.Context) (string, []string, error) {
+		head, err := deployedHead(ctx)
+		if err == nil && head != "" && !withheldRead {
+			withheld, err = r.readWithheld(ctx)
+			withheldRead = err == nil
+		}
+		return head, withheld, err
+	}
 	held, err := readHeld(r)
 	if err != nil {
 		return err
@@ -212,7 +234,7 @@ func (a *App) handoverMoves(ctx context.Context, r *deployRun, target string, ke
 		return nil
 	}
 	if len(keys) > 0 {
-		held, err = namedHandoverItems(ctx, r, target, keys, deployedHead, held)
+		held, err = namedHandoverItems(ctx, r, keys, deployed, held)
 		if err != nil {
 			return err
 		}
@@ -226,7 +248,7 @@ func (a *App) handoverMoves(ctx context.Context, r *deployRun, target string, ke
 		return err
 	}
 	mover := &noteMover{app: a, client: client, cfg: r.cfg, conf: n, me: me, target: r.name, glint: r.glint, standing: r.cfg.ReleaseNotes.Jira.SkipKeys}
-	sub := &subtaskRun{mover: mover, notes: r.cfg.ReleaseNotes.Jira, me: me, reached: map[string]string{}, run: r, targetHead: deployedHead,
+	sub := &subtaskRun{mover: mover, notes: r.cfg.ReleaseNotes.Jira, me: me, reached: map[string]string{}, run: r, deployed: deployed,
 		parents: a.heldParents(r, func(ctx context.Context) (string, []string, error) { return a.sweepHead(ctx, r) })}
 	named := make(map[string]bool, len(keys))
 	for _, key := range keys {
@@ -264,81 +286,49 @@ func validateHandoverNotes(target string, n *config.TargetNotes, named bool) err
 	return nil
 }
 
-// namedHandoverItems adds requested keys that have work commits in the
-// deployed history, preserving any parent relationship already held.
-func namedHandoverItems(ctx context.Context, r *deployRun, target string, keys []string, deployedHead func(context.Context) (string, error), held []heldItem) ([]heldItem, error) {
-	deployed, err := deployedHead(ctx)
+// namedHandoverItems adds requested keys whose work, or whose subtasks' work,
+// the target has, preserving any parent relationship already held.
+func namedHandoverItems(ctx context.Context, r *deployRun, keys []string, deployed func(context.Context) (string, []string, error), held []heldItem) ([]heldItem, error) {
+	head, withheld, err := deployed(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("reading the deployed commit of %s: %w", target, err)
+		return nil, fmt.Errorf("reading the deployed commit of %s: %w", r.name, err)
 	}
 	keyRe := projectKeyRe(r.cfg)
-	var commits []deliveredCommit
-	if deployed != "" {
-		commits, err = logCommits(r.repo, deployed)
-		if err != nil {
-			return nil, fmt.Errorf("reading commits of deployed %s: %w", target, err)
-		}
-	}
-	worked := make(map[string]bool)
-	for _, c := range commits {
-		// isRevert treats a double revert as restored work, matching release notes.
-		if c.merge || isRevert(c.subject) {
-			continue
-		}
-		for _, key := range itemKeys(keyRe, r.target.ApprovedRelease, c) {
-			worked[key] = true
-		}
-	}
 	for _, key := range keys {
 		if key == "" || keyRe.FindString(key) != key {
 			return nil, fmt.Errorf("%q is not a work item key for this project's release_notes.jira.project_keys", key)
 		}
 	}
-	parentWorked, err := namedParentWork(ctx, keys, worked)
-	if err != nil {
-		return nil, fmt.Errorf("reading parents of deployed work items: %w", err)
+	works := keyWorkOnTarget(ctx, r, head, withheld, keys)
+	there := func(work keyWork) bool { return !work.none && work.gone(r.name) == "" }
+	missing := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return there(works[key]) })
+	parentWorked := map[string]bool{}
+	if len(missing) > 0 && head != "" {
+		client, err := jiraClient()
+		if err != nil {
+			return nil, err
+		}
+		children, err := jiraSubtasksByParent(ctx, client, missing)
+		if err != nil {
+			return nil, fmt.Errorf("reading parents of deployed work items: %w", err)
+		}
+		for child, work := range keyWorkOnTarget(ctx, r, head, withheld, slices.Collect(maps.Keys(children))) {
+			parentWorked[children[child]] = parentWorked[children[child]] || there(work)
+		}
 	}
-	seen := make(map[string]bool, len(keys))
 	for _, key := range keys {
-		if !worked[key] && !parentWorked[key] {
-			return nil, fmt.Errorf("%s has no work commit in the deployed history of %s", key, target)
+		switch work := works[key]; {
+		case there(work) || parentWorked[key]:
+		case work.none:
+			return nil, fmt.Errorf("%s has no work commit in the deployed history of %s", key, r.name)
+		default:
+			return nil, fmt.Errorf("%s is not handed over: %s", key, work.off(r.name))
 		}
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
 		if !slices.ContainsFunc(held, func(h heldItem) bool { return h.key == key }) {
 			held = append(held, heldItem{key: key})
 		}
 	}
 	return held, nil
-}
-
-func namedParentWork(ctx context.Context, keys []string, worked map[string]bool) (map[string]bool, error) {
-	var missing []string
-	for _, key := range keys {
-		if !worked[key] {
-			missing = append(missing, key)
-		}
-	}
-	parentWorked := map[string]bool{}
-	if len(missing) == 0 || len(worked) == 0 {
-		return parentWorked, nil
-	}
-	client, err := jiraClient()
-	if err != nil {
-		return nil, err
-	}
-	children, err := jiraSubtasksByParent(ctx, client, missing)
-	if err != nil {
-		return nil, err
-	}
-	for child, parent := range children {
-		if worked[child] {
-			parentWorked[parent] = true
-		}
-	}
-	return parentWorked, nil
 }
 
 // jiraSubtasksByParent returns subtasks of the supplied parent keys with one

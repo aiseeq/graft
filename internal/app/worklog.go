@@ -68,8 +68,7 @@ func (a *App) checkTestMoves(ctx context.Context, r *deployRun, client *jira.Cli
 		}
 	}
 	m := &noteMover{app: a, client: client, cfg: r.cfg, conf: r.target.ReleaseNotes, me: me, target: r.name, glint: glint, standing: notes.SkipKeys, readOnly: true, preflight: true}
-	sub := &subtaskRun{mover: m, notes: notes, me: me, reached: map[string]string{}, run: r, targetHead: head,
-		parents: a.heldParents(r, func(context.Context) (string, []string, error) { return r.head, r.withheld, nil })}
+	sub := &subtaskRun{mover: m, notes: notes, me: me, reached: map[string]string{}, run: r, deployed: r.deploying, parents: a.heldParents(r, r.deploying)}
 	var judged []string
 	for _, key := range keys {
 		inspection := a.inspectNote(ctx, r, client, me, key, func(issue jira.Issue) {

@@ -78,8 +78,21 @@ func subtaskCommitRunWithCommit(t *testing.T, subject string) (*deployRun, strin
 	head := freezeGit(t, repo.Root, "rev-parse", "HEAD")
 	cfg := &config.Config{ReleaseNotes: &config.ReleaseNotes{Jira: &config.JiraNotes{ProjectKeys: []string{"PROJ"}}}}
 	target := &config.DeployTarget{ApprovedRelease: &config.ApprovedRelease{}}
-	r := &deployRun{repo: repo, cfg: cfg, target: target}
+	r := &deployRun{repo: repo, cfg: cfg, name: "test", target: target}
 	return r, head
+}
+
+// runs is a target running head.
+func runs(head string) func(context.Context) (string, []string, error) {
+	return func(context.Context) (string, []string, error) { return head, nil, nil }
+}
+
+// idleTarget runs a commit of an item no test here asks about.
+func idleTarget(t *testing.T, sub *subtaskRun) *subtaskRun {
+	t.Helper()
+	run, head := subtaskCommitRunWithCommit(t, "feat: PROJ-9999 work")
+	sub.run, sub.deployed = run, runs(head)
+	return sub
 }
 
 func parentSearchJira(t *testing.T, status int, body string, searches *atomic.Int32) string {
@@ -106,7 +119,7 @@ func TestHandoverIgnoresReturnedSubtaskWithoutDeployedCommit(t *testing.T) {
 	baseURL := parentSearchJira(t, http.StatusOK, `{"issues":[{"key":"PROJ-3","fields":{"issuetype":{"subtask":true},"parent":{"key":"PROJ-1"}}}],"isLast":true}`, &searches)
 	setupSubtaskCommitJiraEnv(t, baseURL)
 	r, head := subtaskCommitRunWithCommit(t, "feat: PROJ-5 work")
-	_, err := namedHandoverItems(context.Background(), r, "test", []string{"PROJ-1"}, func(context.Context) (string, error) { return head, nil }, nil)
+	_, err := namedHandoverItems(context.Background(), r, []string{"PROJ-1"}, runs(head), nil)
 	if err == nil || !strings.Contains(err.Error(), "PROJ-1 has no work commit in the deployed history of test") {
 		t.Fatalf("named handover error = %v; want no-work-commit refusal", err)
 	}
@@ -120,7 +133,7 @@ func TestHandoverIgnoresNonSubtaskWithParentField(t *testing.T) {
 	baseURL := parentSearchJira(t, http.StatusOK, `{"issues":[{"key":"PROJ-3","fields":{"issuetype":{"subtask":false},"parent":{"key":"PROJ-1"}}}],"isLast":true}`, &searches)
 	setupSubtaskCommitJiraEnv(t, baseURL)
 	r, head := subtaskCommitRunWithCommit(t, "feat: PROJ-3 work")
-	_, err := namedHandoverItems(context.Background(), r, "test", []string{"PROJ-1"}, func(context.Context) (string, error) { return head, nil }, nil)
+	_, err := namedHandoverItems(context.Background(), r, []string{"PROJ-1"}, runs(head), nil)
 	if err == nil || !strings.Contains(err.Error(), "PROJ-1 has no work commit in the deployed history of test") {
 		t.Fatalf("named handover error = %v; want no-work-commit refusal", err)
 	}
@@ -131,7 +144,7 @@ func TestHandoverParentSearchFailureIsReported(t *testing.T) {
 	baseURL := parentSearchJira(t, http.StatusInternalServerError, `synthetic Jira search failure`, &searches)
 	setupSubtaskCommitJiraEnv(t, baseURL)
 	r, head := subtaskCommitRunWithCommit(t, "feat: PROJ-2 work")
-	_, err := namedHandoverItems(context.Background(), r, "test", []string{"PROJ-1"}, func(context.Context) (string, error) { return head, nil }, nil)
+	_, err := namedHandoverItems(context.Background(), r, []string{"PROJ-1"}, runs(head), nil)
 	if err == nil || !strings.Contains(err.Error(), "reading parents of deployed work items") || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("named handover error = %v; want parent-search context and HTTP 500", err)
 	}
@@ -142,7 +155,7 @@ func TestHandoverWithOwnCommitDoesNotSearchParents(t *testing.T) {
 	baseURL := parentSearchJira(t, http.StatusOK, `{"issues":[],"isLast":true}`, &searches)
 	setupSubtaskCommitJiraEnv(t, baseURL)
 	r, head := subtaskCommitRunWithCommit(t, "feat: PROJ-1 work")
-	held, err := namedHandoverItems(context.Background(), r, "test", []string{"PROJ-1"}, func(context.Context) (string, error) { return head, nil }, nil)
+	held, err := namedHandoverItems(context.Background(), r, []string{"PROJ-1"}, runs(head), nil)
 	if err != nil || len(held) != 1 || held[0].key != "PROJ-1" {
 		t.Fatalf("named handover = %+v, %v; want PROJ-1 accepted by own commit", held, err)
 	}
@@ -156,7 +169,7 @@ func TestHandoverParentFromSubtaskCommitMoves(t *testing.T) {
 	client, baseURL := subtaskCommitJira(t, "PROJ-1", &moved)
 	setupSubtaskCommitJiraEnv(t, baseURL)
 	r, head := subtaskCommitRun(t)
-	held, err := namedHandoverItems(context.Background(), r, "test", []string{"PROJ-1"}, func(context.Context) (string, error) { return head, nil }, nil)
+	held, err := namedHandoverItems(context.Background(), r, []string{"PROJ-1"}, runs(head), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +178,7 @@ func TestHandoverParentFromSubtaskCommitMoves(t *testing.T) {
 	}
 	app := &App{Stdout: io.Discard, Stderr: io.Discard}
 	mover := &noteMover{app: app, client: client, conf: &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"In Progress"}, To: "Testing"}}}, glint: &glintCheck{}}
-	sub := &subtaskRun{mover: mover, notes: &config.JiraNotes{}, reached: map[string]string{}}
+	sub := &subtaskRun{mover: mover, notes: &config.JiraNotes{}, reached: map[string]string{}, run: r, deployed: runs(head)}
 	app.retryHeldNamed(context.Background(), sub, held, nil, map[string]bool{"PROJ-1": true})
 	if !moved {
 		t.Fatal("handover did not transition parent PROJ-1")
@@ -177,7 +190,7 @@ func TestHandoverSubtaskOfAnotherParentDoesNotQualify(t *testing.T) {
 	_, baseURL := subtaskCommitJira(t, "PROJ-9", &moved)
 	setupSubtaskCommitJiraEnv(t, baseURL)
 	r, head := subtaskCommitRun(t)
-	_, err := namedHandoverItems(context.Background(), r, "test", []string{"PROJ-1"}, func(context.Context) (string, error) { return head, nil }, nil)
+	_, err := namedHandoverItems(context.Background(), r, []string{"PROJ-1"}, runs(head), nil)
 	if err == nil || !strings.Contains(err.Error(), "PROJ-1 has no work commit in the deployed history of test") {
 		t.Fatalf("named handover error = %v; want previous no-work-commit refusal", err)
 	}
@@ -197,7 +210,7 @@ func TestHandoverLongHistorySearchesOnlyNamedParents(t *testing.T) {
 	if len(keys) < 300 {
 		t.Fatalf("fixture has %d committed keys; want at least 300", len(keys))
 	}
-	held, err := namedHandoverItems(context.Background(), r, "test", []string{"PROJ-1"}, func(context.Context) (string, error) { return head, nil }, nil)
+	held, err := namedHandoverItems(context.Background(), r, []string{"PROJ-1"}, runs(head), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

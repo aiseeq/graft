@@ -53,7 +53,7 @@ func TestRetryHeldSkipKeyDropsRecordAndOrdinaryKeyStillMoves(t *testing.T) {
 				skipKeys = []string{"PROJ-123"}
 			}
 			mover := &noteMover{app: app, client: jira.New(jira.Credentials{BaseURL: server.URL}), conf: &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"In Progress"}, To: "Testing"}}}, standing: skipKeys, glint: &glintCheck{}}
-			sub := &subtaskRun{mover: mover, reached: map[string]string{}}
+			sub := idleTarget(t, &subtaskRun{mover: mover, reached: map[string]string{}})
 			left := app.retryHeld(context.Background(), sub, held, nil)
 			if err := writeHeld(run, left); err != nil {
 				t.Fatal(err)
@@ -73,6 +73,31 @@ func TestRetryHeldSkipKeyDropsRecordAndOrdinaryKeyStillMoves(t *testing.T) {
 				t.Fatalf("ordinary key: transitions=%d held=%+v", moves, recorded)
 			}
 		})
+	}
+}
+
+// Work left on a branch keeps a subtask that follows its parent held, not an
+// item a deploy brought.
+func TestRetryHeldSubtaskWaitsForAllItsWork(t *testing.T) {
+	for after, moved := range map[string]bool{"": true, "PROJ-1": false} {
+		r, run := plainWorkRepo(t)
+		r.lines(map[int]string{5: "a"}, "feat: PROJ-2 a")
+		r.branch("more")
+		r.lines(map[int]string{5: "a", 25: "b"}, "feat: PROJ-2 b")
+		r.pushed("more")
+		var moves bool
+		client, _ := subtaskCommitJira(t, "PROJ-1", &moves)
+		var output bytes.Buffer
+		app := &App{Stdout: &output, Stderr: &output}
+		mover := &noteMover{app: app, client: client, target: "test", conf: &config.TargetNotes{Transitions: []config.NoteTransition{{From: []string{"In Progress"}, To: "Testing"}}}, glint: &glintCheck{}}
+		sub := &subtaskRun{mover: mover, run: run, deployed: runs(r.head()), reached: map[string]string{}}
+		left := app.retryHeld(context.Background(), sub, []heldItem{{key: "PROJ-2", after: after}}, nil)
+		if moves != moved || (len(left) == 0) != moved {
+			t.Errorf("after %q: moved = %t, still held = %d; want moved = %t\n%s", after, moves, len(left), moved, output.String())
+		}
+		if !moved && !strings.Contains(output.String(), "PROJ-2 is still held: its commits not on test: ") {
+			t.Errorf("no reason of the hold:\n%s", output.String())
+		}
 	}
 }
 

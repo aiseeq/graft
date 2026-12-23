@@ -46,14 +46,14 @@ func TestDeployHandoverNamedDeployedItem(t *testing.T) {
 				}
 				writeFile(t, filepath.Join(d.state, "sub-sha"), deployed+"\n")
 				d.jira.mu.Lock()
-				d.jira.requests = 0
+				d.jira.nonGET = nil
 				d.jira.mu.Unlock()
 				out, code := d.graft("", "deploy", "handover", "sub", "PROJ-80")
 				d.jira.mu.Lock()
-				requests := d.jira.requests
+				nonGET := slices.Clone(d.jira.nonGET)
 				d.jira.mu.Unlock()
-				if code == 0 || !strings.Contains(out, "PROJ-80 has no work commit in the deployed history of sub") || requests != 0 {
-					t.Errorf("exit=%d Jira requests=%d\n%s", code, requests, out)
+				if code == 0 || !strings.Contains(out, "PROJ-80 is not handed over: whether its work is on sub is unknown") || len(nonGET) != 0 {
+					t.Errorf("exit=%d Jira writes=%v\n%s", code, nonGET, out)
 				}
 			})
 		}
@@ -62,10 +62,11 @@ func TestDeployHandoverNamedDeployedItem(t *testing.T) {
 	t.Run("double revert restores work evidence", func(t *testing.T) {
 		d := newDeployFixture(t, deployConfig)
 		d.env = append(d.env, "XDG_CACHE_HOME="+t.TempDir())
-		head := d.git("rev-parse", "HEAD")
-		tree := d.git("rev-parse", "HEAD^{tree}")
-		deployed := d.git("commit-tree", tree, "-p", head, "-m", `Revert "Revert "feat: PROJ-80 work""`)
-		writeFile(t, filepath.Join(d.state, "sub-sha"), deployed+"\n")
+		d.pushCommits("feat: PROJ-80 work")
+		for range 2 {
+			d.git("-c", "core.hooksPath=/dev/null", "revert", "--no-edit", "HEAD")
+		}
+		writeFile(t, filepath.Join(d.state, "sub-sha"), d.git("rev-parse", "HEAD")+"\n")
 		d.jira.mu.Lock()
 		d.jira.statuses["PROJ-80"] = "In Progress"
 		d.jira.mu.Unlock()
@@ -95,7 +96,7 @@ func TestDeployHandoverNamedDeployedItem(t *testing.T) {
 		d.write("a.txt", "newer work\n")
 		d.mustFixtureCommit("feat: PROJ-80 after deployment")
 		out, code := d.graft("", "deploy", "handover", "sub", "PROJ-80")
-		if code == 0 || !strings.Contains(out, "PROJ-80 has no work commit in the deployed history of sub") {
+		if code == 0 || !strings.Contains(out, "PROJ-80 is not handed over: its commits not on sub: ") {
 			t.Errorf("post-deploy work was treated as deployed; exit=%d:\n%s", code, out)
 		}
 	})
@@ -218,7 +219,7 @@ func TestDeployHandoverNamedDeployedItem(t *testing.T) {
 		requests := d.jira.requests
 		nonGET := slices.Clone(d.jira.nonGET)
 		d.jira.mu.Unlock()
-		if code == 0 || !strings.Contains(out, "PROJ-80 has no work commit in the deployed history of sub") || requests != 0 || len(nonGET) != 0 {
+		if code == 0 || !strings.Contains(out, "PROJ-80 is not handed over: whether its work is on sub is unknown, look at it by hand: the commit sub runs is not recorded") || requests != 0 || len(nonGET) != 0 {
 			t.Errorf("exit=%d requests=%d writes=%v\n%s", code, requests, nonGET, out)
 		}
 	})
