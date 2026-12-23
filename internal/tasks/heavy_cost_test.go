@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/stats"
@@ -56,5 +57,35 @@ func TestSentStepCarriesItsCostKey(t *testing.T) {
 	older := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return strings.HasPrefix(a, costEnv+"=") })
 	if got := key(older); got.Profile != filepath.Base(p.root)+":exec:bash" {
 		t.Errorf("a step without a key is kept under %+v", got)
+	}
+}
+
+// TestRecordCost: only a run that ended by itself on this machine tells the
+// cost of the next one; the time it waited is not its own.
+func TestRecordCost(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	use := stats.Usage{Wall: 3 * time.Minute, Wait: 2 * time.Minute, User: 90 * time.Second, Sys: 10 * time.Second}
+	run := func(rec stats.Record) stats.Record {
+		t.Helper()
+		f := &frame{task: "test", releaseAdmission: func() error { return nil }}
+		r.forecastCost(f)
+		if err := r.recordCost(f, &rec, use); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	if rec := run(stats.Record{Interrupted: true}); rec.CoreS != 0 || rec.ForecastBy != "none" {
+		t.Errorf("interrupted: cost %g, forecast by %q", rec.CoreS, rec.ForecastBy)
+	}
+	if rec := run(stats.Record{Host: "hostA"}); rec.CoreS != 0 || rec.ForecastBy != "" {
+		t.Errorf("done on a host: cost %g, forecast by %q", rec.CoreS, rec.ForecastBy)
+	}
+	if rec := run(stats.Record{}); rec.CoreS != 100 || rec.ForecastBy != "none" {
+		t.Errorf("the first whole run: cost %g, forecast by %q; want 100 by none", rec.CoreS, rec.ForecastBy)
+	}
+	if rec := run(stats.Record{}); rec.ForecastCoreS != 100 || rec.ForecastBy != "profile" {
+		t.Errorf("the next run: forecast %g by %q; want 100 by profile", rec.ForecastCoreS, rec.ForecastBy)
 	}
 }

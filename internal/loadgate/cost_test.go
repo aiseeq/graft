@@ -4,6 +4,7 @@ import (
 	"io"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -52,5 +53,48 @@ func TestByCostLetsTheCheapTaskFirst(t *testing.T) {
 	}
 	if got := delays["projectA:cheap/profile"]; got != [2]float64{5, 50} {
 		t.Errorf("journal of the cheap task: forecast and delay %v", got)
+	}
+}
+
+// TestCostDelayIsOfTheLoadQueue: tasks wait for their settle turn in order of
+// arrival, and a seat that queues for the load anew keeps its delay.
+func TestCostDelayIsOfTheLoadQueue(t *testing.T) {
+	fakeMachine(t)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	settlePath := filepath.Join(t.TempDir(), "settle.lock")
+	dir := newProject(t, "projectA")
+	holder := holdLock(t, settlePath)
+	dear := startIn(t.Context(), dir, "dear", path, settlePath, "", io.Discard, ByCost(stats.CostForecast{CoreS: 2500}))
+	awaitFiles(t, settlePath+".queue.*.lticket", 1)
+	cheap := startIn(t.Context(), dir, "cheap", path, settlePath, "", io.Discard, ByCost(stats.CostForecast{CoreS: 5}))
+	awaitFiles(t, settlePath+".queue.*.lticket", 2)
+	if got := queueHolders(t, settlePath); !slices.Equal(got, []string{"dear", "cheap"}) {
+		t.Errorf("settle queue = %v", got)
+	}
+	releaseLock(t, holder)
+	for _, done := range []<-chan waitOutcome{dear, cheap} {
+		out := receiveOutcome(t, done, 10*time.Second, "a task with a settle turn")
+		if out.err != nil {
+			t.Fatal(out.err)
+		}
+		releaseOutcome(t, out)
+	}
+
+	s := &seat{holder: "dear", log: io.Discard, loadPath: path, delay: time.Hour, rush: &rushWatch{dir: dir, log: io.Discard}}
+	defer func() {
+		if err := s.close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	before := time.Now()
+	if _, err := s.rejoinLoad(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	number, err := strconv.ParseInt(ticketNumbers(t, path)[0], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if number < before.Add(time.Hour).UnixMilli() {
+		t.Errorf("queued anew at %s, not an hour behind %s", time.UnixMilli(number), before)
 	}
 }
