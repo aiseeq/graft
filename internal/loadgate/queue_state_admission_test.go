@@ -33,7 +33,7 @@ func TestAdmissionWritesLoadReasonAndRemovesHeadTicket(t *testing.T) {
 		return nil
 	}
 
-	_, release, err := waitWithMachine(ctx, nil, path, "", 0, io.Discard, "", m)
+	_, release, err := waitWithMachine(ctx, nil, path, io.Discard, "", m)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -107,8 +107,8 @@ var loadLockAcquired = func(string) {}
 var loadLockBeforeRelease = func() {}
 var loadLockRelease = func(lk *lock.Lock) error { return lk.Release() }
 
-// queueJoining runs as a task joins the settle or load queue at path, after
-// the check for what is ahead.
+// queueJoining runs as a task joins the load queue at path, after the check
+// for what is ahead.
 var queueJoining = func(string) {}
 
 // Total is the whole wait.
@@ -492,7 +492,11 @@ func lockBudgetWithTryFor(ctx context.Context, fl *flock.Flock, wait time.Durati
 //
 // kind is the task's kind as the stats profile names it.
 func Wait(ctx context.Context, name, kind string, p *Priority, l userconfig.MachineLoad, lockPath string, log io.Writer, pastLoad string, opts ...Option) (Admission, func() error, error) {
-	return WaitWithSettle(ctx, name, kind, p, l, lockPath, "", 0, log, pastLoad, opts...)
+	m := newMachine(l, log, name, kind)
+	for _, opt := range opts {
+		opt(m)
+	}
+	return waitWithMachine(ctx, p, lockPath, log, pastLoad, m)
 }
 
 // Option changes how Wait admits a task.
@@ -529,19 +533,9 @@ func DeferVerdict() Option {
 	return func(m *machine) { m.deferred = d }
 }
 
-// WaitWithSettle admits a heavy task and, when settleLockPath is set,
-// serializes tasks that requested their own settling period on that lock.
-func WaitWithSettle(ctx context.Context, name, kind string, p *Priority, l userconfig.MachineLoad, lockPath, settleLockPath string, settleDuration time.Duration, log io.Writer, pastLoad string, opts ...Option) (admission Admission, release func() error, retErr error) {
-	m := newMachine(l, log, name, kind)
-	for _, opt := range opts {
-		opt(m)
-	}
-	return waitWithMachine(ctx, p, lockPath, settleLockPath, settleDuration, log, pastLoad, m)
-}
-
 // waitWithMachine admits a task using m. Keeping machine construction outside
 // this function lets tests supply a deterministic clock and sleep.
-func waitWithMachine(ctx context.Context, p *Priority, lockPath, settleLockPath string, settleDuration time.Duration, log io.Writer, pastLoad string, m *machine) (admission Admission, release func() error, retErr error) {
+func waitWithMachine(ctx context.Context, p *Priority, lockPath string, log io.Writer, pastLoad string, m *machine) (admission Admission, release func() error, retErr error) {
 	if pastLoad != "" {
 		m.pastLoad = pastLoad
 		if p == nil {
@@ -566,8 +560,8 @@ func waitWithMachine(ctx context.Context, p *Priority, lockPath, settleLockPath 
 			m.recordAdmitted(admission, m.inPriority(p))
 		}
 	}()
-	// A rerun and a settling period have queues of their own to keep.
-	if m.l.Continue != nil && m.stepAfter != "" && lockPath != "" && !m.rerun && settleLockPath == "" {
+	// A rerun has a queue of its own to keep.
+	if m.l.Continue != nil && m.stepAfter != "" && lockPath != "" && !m.rerun {
 		adm, done, err := m.passQueue(ctx, p, lockPath)
 		if err == nil {
 			return adm, done, nil
@@ -575,7 +569,7 @@ func waitWithMachine(ctx context.Context, p *Priority, lockPath, settleLockPath 
 		fmt.Fprintf(m.log, "graft: %s: does not continue the previous step, joins the queue: %v\n", m.name, err)
 	}
 	wait := func(ctx context.Context, priority *Priority) (Admission, func() error, error) {
-		return m.waitForSeat(ctx, priority, lockPath, settleLockPath, settleDuration, log)
+		return m.waitForSeat(ctx, priority, lockPath, log)
 	}
 	if m.rerun && pastLoad == "" {
 		return m.waitRerun(ctx, p, wait)
@@ -583,7 +577,7 @@ func waitWithMachine(ctx context.Context, p *Priority, lockPath, settleLockPath 
 	return wait(ctx, p)
 }
 
-func (m *machine) waitForSeat(ctx context.Context, p *Priority, lockPath, settleLockPath string, settleDuration time.Duration, log io.Writer) (Admission, func() error, error) {
+func (m *machine) waitForSeat(ctx context.Context, p *Priority, lockPath string, log io.Writer) (Admission, func() error, error) {
 	holder := "graft " + m.name + " (starting a heavy task)"
 	if m.rerun {
 		holder = "graft " + m.name + " (rerun)"
@@ -593,21 +587,9 @@ func (m *machine) waitForSeat(ctx context.Context, p *Priority, lockPath, settle
 	if priority {
 		guardWaits = &m.guardWaits
 	}
-	s := &seat{holder: holder, priority: p != nil, rush: m.rush, waitsOn: priority, guardWaits: guardWaits, log: log, settlePath: settleLockPath, loadPath: lockPath, delay: m.delay}
+	s := &seat{holder: holder, priority: p != nil, rush: m.rush, waitsOn: priority, guardWaits: guardWaits, log: log, loadPath: lockPath, delay: m.delay}
 	m.readEntryBudget(ctx, p)
-	behind, start, err := acquireSettle(ctx, m, p, s, settleDuration, holder, log)
-	if err != nil {
-		payCtx := context.WithoutCancel(ctx)
-		_, _, payErr := m.payOwed(payCtx, p, false)
-		if payErr != nil {
-			m.dropUnpaidOwed(p, payErr)
-		}
-		return m.admission(), released, err
-	}
-	if p != nil && behind != "" {
-		m.spendWait(ctx, p, start, time.Now())
-	}
-	return waitQueued(ctx, m, p, s, settleDuration, start, behind, log)
+	return waitQueued(ctx, m, p, s, time.Now(), "", log)
 }
 
 // guardWait bounds how long a priority task waits for the guard of a queue
@@ -622,43 +604,7 @@ func (m *machine) joinFIFO(ctx context.Context, s *seat, path, holder string, lo
 	if s.waitsOn {
 		waits = &m.guardWaits
 	}
-	delay := s.delay
-	if path != s.loadPath {
-		delay = 0
-	}
-	return m.joinTicket(ctx, path, holder, s.first(), delay, log, waits)
-}
-
-// acquireSettle queues for the settle lock and waits for its turn: its
-// ticket heads the queue and no settling period holds the lock. It gives the
-// lock up then and the seat keeps the ticket until the admission: the seat
-// takes the settle lock only beside the load lock, never while it waits in
-// the load queue.
-func acquireSettle(ctx context.Context, m *machine, p *Priority, s *seat, settleDuration time.Duration, holder string, log io.Writer) (string, time.Time, error) {
-	start := time.Now()
-	if s.settlePath == "" || settleDuration <= 0 {
-		return "", start, nil
-	}
-	queueJoining(s.settlePath)
-	ticket, err := m.joinFIFO(ctx, s, s.settlePath, holder+" with settle", log)
-	if err != nil {
-		return "", start, err
-	}
-	settleLock, w, err := m.waitTurn(ctx, p, s, ticket, s.settlePath, start, nil)
-	// The wait counts as the queue whether the turn came or not.
-	if behind := w.Behind; behind != "" {
-		m.addWait(WhyQueue, start, time.Now())
-		m.waitedBehind = behind
-		m.lastWaitText = "queued behind " + behind
-	}
-	if err != nil {
-		return w.Behind, start, errors.Join(err, ticket.Leave())
-	}
-	if err := settleLock.Release(); err != nil {
-		return w.Behind, start, errors.Join(err, ticket.Leave())
-	}
-	s.settleTicket = ticket
-	return w.Behind, start, nil
+	return m.joinTicket(ctx, path, holder, s.first(), s.delay, log, waits)
 }
 
 // waitTurn waits until ticket heads the queue of the lock at path and the
@@ -835,7 +781,7 @@ func (m *machine) loadQueueResult(start time.Time, behind string, w lock.FIFOWai
 	return behind, queueWaited
 }
 
-func waitQueued(ctx context.Context, m *machine, p *Priority, s *seat, settleDuration time.Duration, start time.Time, behind string, log io.Writer) (Admission, func() error, error) {
+func waitQueued(ctx context.Context, m *machine, p *Priority, s *seat, start time.Time, behind string, log io.Writer) (Admission, func() error, error) {
 	behind, queueWaited, err := acquireLoadQueue(ctx, m, p, s, start, behind, log)
 	if err != nil {
 		return queuedFailure(ctx, m, p, behind, err, s)
@@ -857,18 +803,11 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, s *seat, settleDur
 	case m.passesCPU():
 		fmt.Fprintf(log, "graft: %s: passed CPU load limit by --past-load (%s)\n", m.name, m.pastLoad)
 	}
-	// The admission left both queues and holds both locks: the load lock is
-	// handed over now, the settle lock after the settling period.
+	// The admission leaves the load queue and hands its lock over.
 	lk := s.loadLock
 	s.loadLock = nil
-	settleLock := s.settleLock
-	s.settleLock = nil
 	if err := loadLockRelease(lk); err != nil {
-		var settleErr error
-		if settleLock != nil {
-			settleErr = settleLock.Release()
-		}
-		return queuedFailure(ctx, m, p, behind, errors.Join(err, releaseFn(), settleErr), s)
+		return queuedFailure(ctx, m, p, behind, errors.Join(err, releaseFn()), s)
 	}
 	// The wait the admission ended goes to the budget, now the load lock is
 	// given up; a budget that ran out in it is told as the task starts. A
@@ -882,10 +821,6 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, s *seat, settleDur
 	}
 	s.rush.admitted()
 	adm.QueueAt = s.loadQueueAt
-	if settleLock != nil {
-		settleRelease := settle(settleLock, settleDuration)
-		return adm, func() error { return errors.Join(releaseFn(), settleRelease()) }, nil
-	}
 	return adm, releaseFn, nil
 }
 
@@ -903,7 +838,7 @@ func (m *machine) admit(ctx context.Context, p *Priority, lockPath string) error
 	var said time.Time
 	waited := false
 	var why string
-	// A seat comes with the load lock only: the settle lock is taken beside it.
+	// A seat comes with the load lock.
 	if err := m.resumeSeat(ctx, p, &mark, ""); err != nil {
 		return err
 	}
@@ -1414,21 +1349,6 @@ func quietMode() (func() (bool, error), error) {
 
 // released is the release of a task that holds nothing.
 func released() error { return nil }
-
-// settle keeps the queue's lock for d and returns the release that gives it
-// up sooner, when the task ends: its load ends with it. The lock's error
-// comes back from the release, whichever of them gave it up.
-func settle(lk *lock.Lock, d time.Duration) func() error {
-	var once sync.Once
-	var err error
-	unlock := func() { err = lk.Release() }
-	timer := time.AfterFunc(d, func() { once.Do(unlock) })
-	return func() error {
-		timer.Stop()
-		once.Do(unlock)
-		return err
-	}
-}
 
 // ProcEnv, when set, is the directory read instead of /proc to measure the
 // machine: for tests.

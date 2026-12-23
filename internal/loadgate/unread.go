@@ -117,14 +117,7 @@ func (m *machine) stepAside(ctx context.Context, p *Priority, mark *time.Time) (
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	settleTicket := m.seat.settleTicket
 	err := m.seat.leaveLoad()
-	if err == nil && settleTicket != nil {
-		if err = m.seat.yield(); err == nil {
-			err = settleTicket.Leave()
-			m.seat.settleTicket = nil
-		}
-	}
 	if err != nil {
 		return false, err
 	}
@@ -135,10 +128,6 @@ func (m *machine) stepAside(ctx context.Context, p *Priority, mark *time.Time) (
 	if !read {
 		return false, ctx.Err()
 	}
-	if settleTicket != nil {
-		if m.seat.settleTicket, err = settleTicket.RejoinWithGuardWaits(ctx, m.seat.guardWaits); err != nil {
-			return false, err
-		}
-	}
+
 	return true, m.resumeSeat(ctx, p, mark, WhyOutput)
 }

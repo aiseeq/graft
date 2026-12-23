@@ -175,7 +175,7 @@ func RushQueueFirst(dir string, log io.Writer) string {
 }
 
 // admitted starts the run when the queue grants admission. The queue can
-// take and release the load and settle locks earlier to measure resources.
+// take and release the load lock earlier to measure resources.
 func (w *rushWatch) admitted() {
 	if w != nil && w.run != nil {
 		w.run.admit(w.log)
@@ -198,7 +198,7 @@ func (s *seat) reclass(ctx context.Context, extra *lock.Ticket) bool {
 		return s.priority
 	}
 	first := s.first()
-	for _, ticket := range []*lock.Ticket{s.settleTicket, s.loadTicket, s.loadPlace, extra} {
+	for _, ticket := range []*lock.Ticket{s.loadTicket, s.loadPlace, extra} {
 		if ticket == nil {
 			continue
 		}

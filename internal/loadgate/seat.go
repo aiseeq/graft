@@ -10,57 +10,41 @@ import (
 	"github.com/aiseeq/graft/v2/internal/lock"
 )
 
-// seat is a heavy task's place in the settle and load queues while its
-// admission waits for the machine. The task keeps its tickets and holds the
-// locks only while it reads the machine and decides: it gives them up for
-// each pause, so a priority ticket that joins meanwhile heads the queue and
-// takes the lock first, and it never holds the settle lock while it waits in
-// the load queue. Before its next reading the task takes the load lock back
-// with the same ticket, and the settle lock without waiting beside it. A
-// crash drops the tickets and the locks with the process, as it drops any of
-// them.
+// seat is a heavy task's place in the load queue while its admission waits
+// for the machine. It keeps its ticket and holds the lock only while it reads
+// the machine and decides. A crash drops the ticket and lock with the process.
 type seat struct {
 	holder   string
 	priority bool
 	// waitsOn is set for a deploy's task: it waits for admission without
-	// letting another deployment jump it, and for the settle queue's guard
-	// beside the load lock no longer than guardWait.
+	// letting another deployment jump it.
 	waitsOn    bool
 	guardWaits *lock.GuardWaits
 	// rush is the task's rush mode, which moves its tickets among the
 	// priority ones and back while it waits; nil is a task without it.
-	rush         *rushWatch
-	quiet        func() (bool, error)
-	log          io.Writer
-	settlePath   string
-	settleTicket *lock.Ticket
-	settleLock   *lock.Lock
-	loadPath     string
+	rush     *rushWatch
+	quiet    func() (bool, error)
+	log      io.Writer
+	loadPath string
 	// delay is how much later than it came the ticket queues for the load.
 	delay       time.Duration
 	loadQueueAt time.Time
 	loadTicket  *lock.Ticket
 	loadLock    *lock.Lock
-	// loadPlace is the load ticket the seat left to wait for its settle
-	// turn: it rejoins the load queue at that place.
+	// loadPlace is the ticket kept when the seat leaves the load queue; it
+	// rejoins at that place.
 	loadPlace *lock.Ticket
 }
 
-// held reports whether the seat holds every lock it queues for.
-func (s *seat) held() bool {
-	return s.loadLock != nil && (s.settleTicket == nil || s.settleLock != nil)
-}
+// held reports whether the seat holds its load lock.
+func (s *seat) held() bool { return s.loadLock != nil }
 
-// yield gives the load lock up, then the settle lock, keeping both tickets.
+// yield gives the load lock up, keeping its ticket.
 func (s *seat) yield() error {
 	var err error
 	if s.loadLock != nil {
 		err = s.loadLock.Release()
 		s.loadLock = nil
-	}
-	if s.settleLock != nil {
-		err = errors.Join(err, s.settleLock.Release())
-		s.settleLock = nil
 	}
 	if err != nil {
 		return fmt.Errorf("giving the load queue up for the wait: %w", err)
@@ -88,90 +72,12 @@ func (r *resumed) join(more resumed) {
 	r.note(lock.FIFOWait{Behind: more.behind, Quiet: more.quiet})
 }
 
-// resume takes the load lock by the seat's ticket, then the settle lock
-// beside it without waiting. When another settle task goes first or is in
-// its settling period, the seat gives the load lock up and leaves the load
-// queue, waits for its settle turn holding nothing, so the tasks without a
-// settling period do not wait for that one, and rejoins the load queue at
-// the place it left, ahead of the tasks that joined after it.
+// resume takes the load lock back by the seat's ticket.
 func (s *seat) resume(ctx context.Context) (resumed, error) {
 	var r resumed
-	for {
-		s.reclass(ctx, nil)
-		if s.awaitsSettleTurn() {
-			// Out of the load queue for its settle turn: that comes first.
-			r.waited = true
-			if err := s.awaitSettleTurn(ctx, &r); err != nil {
-				return r, err
-			}
-		}
-		if err := s.takeLoad(ctx, &r); err != nil {
-			return r, err
-		}
-		if s.settleTicket == nil || s.settleLock != nil {
-			return r, nil
-		}
-		took, err := s.settleBeside(ctx)
-		if err != nil || took {
-			return r, err
-		}
-		// The load lock is given up: for the settle queue's guard with
-		// the ticket kept, or for the settle turn out of the load queue.
-		r.waited = true
-	}
-}
-
-// awaitsSettleTurn reports whether the seat left the load queue, its place
-// kept, to wait for its settle turn.
-func (s *seat) awaitsSettleTurn() bool {
-	return s.loadTicket == nil && s.loadPlace != nil && s.settleTicket != nil && s.settleLock == nil
-}
-
-// settleBeside takes the settle lock beside the load lock the seat holds,
-// without waiting for it: took is true then. Otherwise the seat gives the
-// load lock up: it keeps its ticket when the settle queue's guard stayed
-// held, and leaves the load queue, its place kept, when the settle lock is
-// not its to take, to wait for its settle turn holding nothing.
-func (s *seat) settleBeside(ctx context.Context) (took bool, err error) {
-	lk, ok, guardHeld, err := s.trySettle(ctx)
-	if err != nil {
-		return false, err
-	}
-	if ok {
-		s.settleLock = lk
-		return true, nil
-	}
-	if guardHeld {
-		return false, nil
-	}
-	return false, s.leaveLoad()
-}
-
-// trySettle takes the settle lock beside the load lock without waiting for
-// it. A deploy's task waits for the settle queue's guard there, with the
-// load lock held, no longer than guardWait: past it, it gives the load lock
-// up, keeping its tickets, waits for the guard holding nothing, and reports
-// guardHeld for the caller to take the load lock back.
-func (s *seat) trySettle(ctx context.Context) (lk *lock.Lock, ok, guardHeld bool, err error) {
-	if !s.waitsOn {
-		lk, ok, err = s.settleTicket.TryAcquire(ctx)
-		return lk, ok, false, err
-	}
-	guardCtx, cancel := context.WithTimeout(ctx, guardWait)
-	lk, ok, err = s.settleTicket.TryAcquire(guardCtx)
-	cancel()
-	if !boundedWaitEnded(ctx, err) {
-		return lk, ok, false, err
-	}
-	if err := s.yield(); err != nil {
-		return nil, false, false, err
-	}
-	// Head takes the guard and gives it up at once: its return is the
-	// guard free.
-	if _, err := s.settleTicket.Head(ctx); err != nil {
-		return nil, false, false, err
-	}
-	return nil, false, true, nil
+	s.reclass(ctx, nil)
+	err := s.takeLoad(ctx, &r)
+	return r, err
 }
 
 // rejoinLoad returns the seat's ticket in the load queue, put back first
@@ -237,24 +143,10 @@ func (s *seat) leaveLoad() error {
 	return err
 }
 
-// awaitSettleTurn waits until the settle ticket heads its queue and no
-// settling period holds the lock, and gives the lock up again: the seat takes
-// it only beside the load lock.
-func (s *seat) awaitSettleTurn(ctx context.Context, r *resumed) error {
-	lk, w, err := s.acquire(ctx, s.settleTicket, nil)
-	r.note(w)
-	if err != nil {
-		return err
-	}
-	return lk.Release()
-}
-
-// admitHere is the admission's boundary: with the locks held, it checks
-// under each queue's guard, the settle queue's taken first and kept, that the
-// seat's tickets head their queues and the measurement is still fresh.
-// If either check fails, both tickets stay in place for the next reading.
-// A ticket that joins after this decision finds the admission time when
-// it takes the lock, and a settle ticket the settling period it waits for.
+// admitHere is the admission's boundary: with the load queue's guard held,
+// it checks that the seat's ticket heads the queue and the measurement is
+// still fresh. If either check fails, the ticket stays in place for the next
+// reading.
 func (s *seat) admitHere(ctx context.Context, fresh func() (bool, error)) (bool, error) {
 	if s.loadTicket == nil {
 		return false, errors.New("the admission has no ticket in the load queue")
@@ -266,15 +158,7 @@ func (s *seat) admitHere(ctx context.Context, fresh func() (bool, error)) (bool,
 		}
 		return left, err
 	}
-	if s.settleTicket == nil {
-		return leaveLoad()
-	}
-	left, err := s.settleTicket.LeaveIfHeadAnd(ctx, leaveLoad)
-	if err != nil || !left {
-		return false, err
-	}
-	s.settleTicket = nil
-	return true, nil
+	return leaveLoad()
 }
 
 // close gives up whatever the seat still holds: its locks and its tickets.
@@ -283,10 +167,6 @@ func (s *seat) close() error {
 	if s.loadTicket != nil {
 		err = errors.Join(err, s.loadTicket.Leave())
 		s.loadTicket = nil
-	}
-	if s.settleTicket != nil {
-		err = errors.Join(err, s.settleTicket.Leave())
-		s.settleTicket = nil
 	}
 	return err
 }
@@ -297,26 +177,19 @@ func (s *seat) close() error {
 func (m *machine) noteSeatAhead(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, guardWait)
 	defer cancel()
-	for _, q := range []struct {
-		path   string
-		ticket *lock.Ticket
-		held   bool
-	}{{m.seat.loadPath, m.seat.loadTicket, m.seat.loadLock != nil}, {m.seat.settlePath, m.seat.settleTicket, m.seat.settleLock != nil}} {
-		if q.ticket == nil || q.held {
-			continue
-		}
-		if m.noteQueueHolder(q.path) {
-			return nil
-		}
-		ahead, err := q.ticket.AheadOf(ctx)
-		if err != nil {
-			return err
-		}
-		if len(ahead) > 0 {
-			m.waitedBehind = ahead[0]
-			m.lastWaitText = "queued behind " + ahead[0]
-			return nil
-		}
+	if m.seat.loadTicket == nil || m.seat.loadLock != nil {
+		return nil
+	}
+	if m.noteQueueHolder(m.seat.loadPath) {
+		return nil
+	}
+	ahead, err := m.seat.loadTicket.AheadOf(ctx)
+	if err != nil {
+		return err
+	}
+	if len(ahead) > 0 {
+		m.waitedBehind = ahead[0]
+		m.lastWaitText = "queued behind " + ahead[0]
 	}
 	return nil
 }
@@ -333,32 +206,10 @@ func (m *machine) resumeSeat(ctx context.Context, p *Priority, mark *time.Time, 
 		return nil
 	}
 	from := m.now()
-	took, waitedBeside, err := m.settleAtEntry(ctx, mark, why)
-	if err != nil || took {
-		return err
-	}
 	left, known := m.payBeforeResume(ctx, p, *mark, from)
 	r, err := m.resumeBudgeted(ctx, p, from, left, known)
-	r.waited = r.waited || waitedBeside
-	return m.countResume(p, mark, from, why, r, err)
-}
 
-// settleAtEntry takes the settle lock beside the load lock the seat holds
-// at its first admission with a settle ticket: took is true then. Otherwise
-// it gives the load lock up, before the budget is counted and its wait
-// begins, and waited is true. A seat not holding the load lock does nothing.
-func (m *machine) settleAtEntry(ctx context.Context, mark *time.Time, why string) (took, waited bool, err error) {
-	if m.seat.loadLock == nil {
-		return false, false, nil
-	}
-	took, err = m.seat.settleBeside(ctx)
-	if err != nil {
-		if why != "" {
-			m.addWait(why, *mark, m.now())
-		}
-		return false, false, err
-	}
-	return took, !took, nil
+	return m.countResume(p, mark, from, why, r, err)
 }
 
 // payBeforeResume counts the pause before, from mark to from, to a priority

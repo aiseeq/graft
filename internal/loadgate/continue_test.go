@@ -66,7 +66,7 @@ func (h *continueHost) admit(id, after string) (*machine, Admission, func() erro
 	// itself holds.
 	ctx, cancel := context.WithTimeout(h.t.Context(), 20*time.Second)
 	defer cancel()
-	adm, release, err := waitWithMachine(ctx, nil, h.path, "", 0, &h.log, "", m)
+	adm, release, err := waitWithMachine(ctx, nil, h.path, &h.log, "", m)
 	if err != nil {
 		h.t.Fatalf("admitting %s: %v\n%s", id, err, h.log.String())
 	}
@@ -386,7 +386,7 @@ func TestContinuesLostMark(t *testing.T) {
 			h.ok(guard.Unlock())
 			return boot()
 		}
-		adm, release, err := waitWithMachine(t.Context(), nil, h.path, "", 0, &h.log, "", m)
+		adm, release, err := waitWithMachine(t.Context(), nil, h.path, &h.log, "", m)
 		if err != nil || m.passed || failed != 1 || !strings.Contains(h.log.String(), "synthetic write failure") {
 			t.Fatalf("passed = %v after %d failures, %v:\n%s", m.passed, failed, err, h.log.String())
 		}
@@ -595,7 +595,7 @@ func TestContinuesCancelledWhileMeasured(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	m := h.step("b", "a")
-	if _, _, err := waitWithMachine(ctx, nil, h.path, "", 0, &h.log, "", m); !errors.Is(err, context.Canceled) {
+	if _, _, err := waitWithMachine(ctx, nil, h.path, &h.log, "", m); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a cancelled step: %v", err)
 	}
 	if files, _ := filepath.Glob(admittedFilesPattern(h.path)); len(files) != 0 {

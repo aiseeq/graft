@@ -52,7 +52,7 @@ func volley(t *testing.T, path string, now *time.Time, n int, started func(int))
 			}
 			return advance(ctx, d)
 		}
-		adm, release, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+		adm, release, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
 		if errors.Is(err, context.Canceled) {
 			return at
 		}
@@ -164,7 +164,7 @@ func TestShortWindowGrounds(t *testing.T) {
 				tc.setup(t, path, now, setRunnable)
 			}
 			m := measuredMachine(t, &now, path)
-			adm, release, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, tc.past, m)
+			adm, release, err := waitWithMachine(t.Context(), nil, path, io.Discard, tc.past, m)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -245,7 +245,7 @@ func TestLastTaskEndsInsideThePause(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "load.lock")
 			now := time.Unix(1_800_000_000, 0)
 			r3Seed(t, path, "synthetic", now, 1)
-			first, release, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", measuredMachine(t, &now, path))
+			first, release, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", measuredMachine(t, &now, path))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -264,7 +264,7 @@ func TestLastTaskEndsInsideThePause(t *testing.T) {
 				}
 				return nil
 			}
-			next, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+			next, done, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
 			if err != nil {
 				t.Fatal(err)
 			}

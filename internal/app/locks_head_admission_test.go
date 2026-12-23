@@ -39,8 +39,8 @@ func TestLocksShowsLoadReasonWrittenByAdmission(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, release, err := loadgate.WaitWithSettle(ctx, "synthetic", "projectA:exec", nil,
-			userconfig.MachineLoad{Threads: 3, Poll: time.Millisecond}, filepath.Join(cache, "graft", "load.lock"), "", 0, &bytes.Buffer{}, "")
+		_, release, err := loadgate.Wait(ctx, "synthetic", "projectA:exec", nil,
+			userconfig.MachineLoad{Threads: 3, Poll: time.Millisecond}, filepath.Join(cache, "graft", "load.lock"), &bytes.Buffer{}, "")
 		if release != nil {
 			_ = release()
 		}

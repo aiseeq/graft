@@ -31,7 +31,7 @@ func TestRound3Contention(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		seedCalmWindow(t, path, 10*time.Second, 1)
-		done := startWaitLoad(ctx, "first", nil, userconfig.DefaultLoad, path, "", "", io.Discard)
+		done := startWaitLoad(ctx, "first", nil, userconfig.DefaultLoad, path, "", io.Discard)
 		if !waitUntil(3*time.Second, func() bool { h, _ := lock.Holders(path); return len(h) > 0 }) {
 			t.Fatal("head didn't acquire load.lock")
 		}
@@ -123,7 +123,7 @@ func TestRound3ColdOrStale(t *testing.T) {
 			}
 		}
 		m := measuredMachine(t, &now, path)
-		a, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+		a, done, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +184,7 @@ func TestRound3OneSecond(t *testing.T) {
 		}
 		return nil
 	}
-	a, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+	a, done, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestRound3OneSecond(t *testing.T) {
 	next := measuredMachine(t, &now, path)
 	next.l.Settle = time.Second
 	next.l.Interval = time.Second
-	a, done, err = waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", next)
+	a, done, err = waitWithMachine(t.Context(), nil, path, io.Discard, "", next)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,11 +223,11 @@ func TestRound3Stall(t *testing.T) {
 	}
 	clock := m.bootNow
 	reads := 0
-	var load, settle *lock.Ticket
+	var load *lock.Ticket
 	m.bootNow = func() (bootStamp, error) {
 		reads++
 		if reads == 1 {
-			load, settle = m.seat.loadTicket, m.seat.settleTicket
+			load = m.seat.loadTicket
 		}
 		if reads == 2 {
 			now = now.Add(30 * time.Second)
@@ -237,17 +237,17 @@ func TestRound3Stall(t *testing.T) {
 		return clock()
 	}
 	m.sleep = func(ctx context.Context, _ time.Duration) error {
-		if m.seat.loadTicket != load || m.seat.settleTicket != settle {
+		if m.seat.loadTicket != load {
 			t.Fatal("stale reading replaced a queue ticket")
 		}
-		for _, ticket := range []*lock.Ticket{load, settle} {
+		for _, ticket := range []*lock.Ticket{load} {
 			if head, err := ticket.Head(ctx); err != nil || !head {
 				t.Fatalf("ticket lost its place: %v, %v", head, err)
 			}
 		}
 		return context.Canceled
 	}
-	a, done, err := waitWithMachine(t.Context(), nil, path, path+".settle", time.Second, io.Discard, "", m)
+	a, done, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
 	if done != nil {
 		defer done()
 	}
@@ -321,7 +321,7 @@ func TestRound3LateGuard(t *testing.T) {
 	m.sleep = func(context.Context, time.Duration) error { return context.Canceled }
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	a, done, err := waitWithMachine(ctx, nil, path, "", 0, log, "", m)
+	a, done, err := waitWithMachine(ctx, nil, path, log, "", m)
 	if done != nil {
 		defer done()
 	}

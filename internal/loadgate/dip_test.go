@@ -65,7 +65,7 @@ func dipAdmits(t *testing.T, dip float64, want int) int {
 	var wg sync.WaitGroup
 	for i := range 5 {
 		wg.Go(func() {
-			_, release, err := WaitWithSettle(ctx, fmt.Sprintf("task%d", i), "projectA:agent", nil, l, path, "", 0, logw, "")
+			_, release, err := Wait(ctx, fmt.Sprintf("task%d", i), "projectA:agent", nil, l, path, logw, "")
 			if err != nil {
 				return
 			}
@@ -133,7 +133,7 @@ func TestNoLoadAverageDoesNotAdmitCandidate(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	p := &Priority{For: "deploy", Budget: newBudget(t, 30*time.Millisecond)}
 	log := newNoteLog()
-	done := startPriorityWait("unknown-la1", p, log, testLoad, path, "")
+	done := startPriorityWait("unknown-la1", p, log, testLoad, path)
 	note := log.awaitNote(t)
 	assertSpentNote(t, note, "unknown-la1", "load average 1m is unknown", "now: load average 1m unknown")
 	if strings.Contains(note, "not checked") || strings.Contains(note, "now: load average 1m 0.00") {
@@ -263,7 +263,7 @@ func TestNoStatAdmits(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	for _, name := range []string{"first", "next"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		adm, release, err := WaitWithSettle(ctx, name, "projectA:"+name, nil, testLoad, path, "", 0, io.Discard, "")
+		adm, release, err := Wait(ctx, name, "projectA:"+name, nil, testLoad, path, io.Discard, "")
 		cancel()
 		if err != nil {
 			t.Fatalf("%s task with no /proc/stat: %+v, %v", name, adm, err)

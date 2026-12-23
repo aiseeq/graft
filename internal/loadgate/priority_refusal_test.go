@@ -54,16 +54,12 @@ func (l *noteLog) awaitNote(t *testing.T) string {
 }
 
 // startPriorityWait starts the admission of a priority task with the load
-// settings l, into the load queue at path and, when set, the settle queue.
-func startPriorityWait(name string, p *Priority, l io.Writer, load userconfig.MachineLoad, path, settlePath string) <-chan waitOutcome {
+// settings l, into the load queue at path.
+func startPriorityWait(name string, p *Priority, l io.Writer, load userconfig.MachineLoad, path string) <-chan waitOutcome {
 	done := make(chan waitOutcome, 1)
 	go func() {
 		out := waitOutcome{name: name}
-		if settlePath == "" {
-			out.adm, out.release, out.err = Wait(context.Background(), name, "projectA:"+name, p, load, path, l, "")
-		} else {
-			out.adm, out.release, out.err = WaitWithSettle(context.Background(), name, "projectA:"+name, p, load, path, settlePath, time.Second, l, "")
-		}
+		out.adm, out.release, out.err = Wait(context.Background(), name, "projectA:"+name, p, load, path, l, "")
 		done <- out
 	}()
 	return done
@@ -111,7 +107,7 @@ func TestPriorityPastBudgetWaitsBehindFIFOHolder(t *testing.T) {
 	}
 	p := &Priority{For: "deploy", Budget: newBudget(t, 80*time.Millisecond)}
 	log := newNoteLog()
-	done := startPriorityWait("fifo", p, log, testLoad, path, "")
+	done := startPriorityWait("fifo", p, log, testLoad, path)
 	assertSpentNote(t, log.awaitNote(t), "fifo", "budget exhausted (budget 80ms), spent while this task waited",
 		"last wait: queued behind ordinary holder", "budget on entry 80ms")
 	if rec := lastBudgetRecord(t); !strings.Contains(rec.Why, "queued behind ordinary holder") || !rec.Priority {
@@ -131,33 +127,8 @@ func TestPriorityPastBudgetWaitsBehindFIFOHolder(t *testing.T) {
 	}
 }
 
-// TestPriorityPastBudgetWaitsForItsSettleTurn: the same in the settle queue.
-func TestPriorityPastBudgetWaitsForItsSettleTurn(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	dir := t.TempDir()
-	settlePath := filepath.Join(dir, "settle.lock")
-	holder, err := lock.Acquire(context.Background(), settlePath, time.Second, "settling holder", io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := &Priority{For: "deploy", Budget: newBudget(t, 80*time.Millisecond)}
-	log := newNoteLog()
-	done := startPriorityWait("settle", p, log, testLoad, filepath.Join(dir, "load.lock"), settlePath)
-	assertSpentNote(t, log.awaitNote(t), "settle", "budget exhausted (budget 80ms)", "last wait: queued behind settling holder", "budget on entry 80ms")
-	notAdmitted(t, done, 100*time.Millisecond, "the priority task past its budget behind the settling holder")
-	if err := holder.Release(); err != nil {
-		t.Fatal(err)
-	}
-	out := receiveOutcome(t, done, 5*time.Second, "the priority task after the settling holder")
-	defer releaseOutcome(t, out)
-	if out.err != nil || out.adm.Waits[WhyQueue] < 150*time.Millisecond {
-		t.Fatalf("admission past the budget: %+v, %v; want it after the queue wait", out.adm.Waits, out.err)
-	}
-}
-
-// switchMeter reads swap pressure until calm is set, the fresh sample of
-// the note excepted.
+// switchMeter reads swap pressure until calm is set, except for the fresh
+// sample used to record the note.
 type switchMeter struct {
 	calm  atomic.Bool
 	calls atomic.Int64
@@ -185,7 +156,7 @@ func TestPriorityPastBudgetKeepsTheMeasureThatBlocked(t *testing.T) {
 	l.Poll = time.Millisecond
 	p := &Priority{For: "deploy", Budget: newBudget(t, 50*time.Millisecond)}
 	log := newNoteLog()
-	done := startPriorityWait("swap", p, log, l, filepath.Join(t.TempDir(), "load.lock"), "")
+	done := startPriorityWait("swap", p, log, l, filepath.Join(t.TempDir(), "load.lock"))
 	assertSpentNote(t, log.awaitNote(t), "swap", "last wait: memory pressure")
 	if rec := lastBudgetRecord(t); rec.Measure != pressure.Swap || !strings.Contains(rec.Why, "last wait: memory pressure") {
 		t.Errorf("budget record measure = %q, record=%+v; want %q", rec.Measure, rec, pressure.Swap)
@@ -211,7 +182,7 @@ func TestPriorityPastBudgetQuietQueueNamesQuiet(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := newNoteLog()
-	done := startPriorityWait("quiet", p, log, testLoad, path, "")
+	done := startPriorityWait("quiet", p, log, testLoad, path)
 	assertSpentNote(t, log.awaitNote(t), "quiet", "last wait: quiet mode kept this task waiting")
 	setQuiet(t, time.Now().Add(-time.Hour))
 	if err := holder.Release(); err != nil {
@@ -251,7 +222,7 @@ func TestPriorityPastBudgetPollsAsBefore(t *testing.T) {
 	p := &Priority{For: "deploy", Budget: newBudget(t, time.Second)}
 	log := newNoteLog()
 	started := time.Now()
-	done := startPriorityWait("busy", p, log, l, filepath.Join(t.TempDir(), "load.lock"), "")
+	done := startPriorityWait("busy", p, log, l, filepath.Join(t.TempDir(), "load.lock"))
 	note := log.awaitNote(t)
 	if took := time.Since(started); took < 900*time.Millisecond {
 		t.Errorf("budget of 1s told spent after %s", took.Round(time.Millisecond))
@@ -285,11 +256,11 @@ func TestPriorityPastBudgetKeepsItsPlace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "load.lock")
 	spent := &Priority{For: "projectA deploy one", Budget: newBudget(t, 0)}
 	log := newNoteLog()
-	first := startPriorityWait("spent", spent, log, testLoad, path, "")
+	first := startPriorityWait("spent", spent, log, testLoad, path)
 	log.awaitNote(t)
 	waitForLoadHead(t, path, "spent")
 	fresh := &Priority{For: "projectA deploy two", Budget: newBudget(t, time.Minute)}
-	second := startPriorityWait("fresh", fresh, io.Discard, testLoad, path, "")
+	second := startPriorityWait("fresh", fresh, io.Discard, testLoad, path)
 	awaitFiles(t, path+".queue.*.lticket", 2)
 	notAdmitted(t, first, 100*time.Millisecond, "the spent priority task on a busy machine")
 	setRunnable(1)
@@ -329,7 +300,7 @@ func TestPriorityPastBudgetWaitsOutAHeldGuard(t *testing.T) {
 	defer guard.Close()
 	p := &Priority{For: "projectA deploy", Budget: newBudget(t, 0)}
 	log := newNoteLog()
-	done := startPriorityWait("guarded", p, log, testLoad, path, "")
+	done := startPriorityWait("guarded", p, log, testLoad, path)
 	var tickets []string
 	select {
 	case tickets = <-held:
@@ -374,7 +345,7 @@ func TestPriorityBudgetLockFailureWarns(t *testing.T) {
 	}
 	p.takeBudgetLock = &takeBudgetLock
 	log := newNoteLog()
-	out := receiveOutcome(t, startPriorityWait("unbudgeted", p, log, testLoad, filepath.Join(t.TempDir(), "load.lock"), ""), 10*time.Second, "the task with a held budget lock")
+	out := receiveOutcome(t, startPriorityWait("unbudgeted", p, log, testLoad, filepath.Join(t.TempDir(), "load.lock")), 10*time.Second, "the task with a held budget lock")
 	defer releaseOutcome(t, out)
 	if out.err != nil {
 		t.Fatalf("admission with a held budget lock: %v", out.err)
@@ -440,7 +411,7 @@ func TestFailedStartAndReleasePaymentDropsDebtWithOneWarning(t *testing.T) {
 	l.Poll = 50 * time.Millisecond
 	log := newNoteLog()
 	waiting := waitLog()
-	done := startPriorityWait("debt-drop", p, io.MultiWriter(log, waiting), l, filepath.Join(t.TempDir(), "load.lock"), "")
+	done := startPriorityWait("debt-drop", p, io.MultiWriter(log, waiting), l, filepath.Join(t.TempDir(), "load.lock"))
 	awaitSignal(t, waiting.seen, "the task to wait for the machine")
 	notAdmitted(t, done, 200*time.Millisecond, "the task with failed budget payments")
 	notAdmitted(t, done, 100*time.Millisecond, "the task while budget writes keep failing")
@@ -507,7 +478,7 @@ func TestPriorityBudgetCountsGuardWaitOutsideLocks(t *testing.T) {
 			p.takeBudgetLock = &take
 			waiting := &signalWriter{text: "still waiting for the write lock load.lock.queue.lock", seen: make(chan struct{})}
 			log := newNoteLog()
-			done := startPriorityWait("guarded", p, io.MultiWriter(log, waiting), testLoad, path, "")
+			done := startPriorityWait("guarded", p, io.MultiWriter(log, waiting), testLoad, path)
 			awaitSignal(t, waiting.seen, "the task to wait for the queue guard")
 			if err := guard.Unlock(); err != nil {
 				t.Fatal(err)
@@ -541,7 +512,7 @@ func TestTasksWaitPastQueueMessageInterval(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := &Priority{For: "deploy", Budget: newBudget(t, budget)}
-			done := startPriorityWait("patient", p, io.Discard, testLoad, path, "")
+			done := startPriorityWait("patient", p, io.Discard, testLoad, path)
 			awaitFiles(t, path+".queue.-*.lticket", 1)
 			tickets, err := filepath.Glob(path + ".queue.*.lticket")
 			if err != nil || len(tickets) != 1 {
@@ -571,7 +542,7 @@ func TestTasksWaitPastQueueMessageInterval(t *testing.T) {
 		}
 		defer func() { _ = holder.Release() }()
 		log := newNoteLog()
-		done := startPriorityWait("ordinary", nil, log, testLoad, path, "")
+		done := startPriorityWait("ordinary", nil, log, testLoad, path)
 		awaitFiles(t, path+".queue.*.lticket", 1)
 		tickets, err := filepath.Glob(path + ".queue.*.lticket")
 		if err != nil || len(tickets) != 1 {
@@ -617,7 +588,7 @@ func TestPriorityBudgetOwedPastALockFailure(t *testing.T) {
 	l.Poll = 100 * time.Millisecond
 	log := newNoteLog()
 	waiting := waitLog()
-	done := startPriorityWait("owing", p, io.MultiWriter(log, waiting), l, filepath.Join(t.TempDir(), "load.lock"), "")
+	done := startPriorityWait("owing", p, io.MultiWriter(log, waiting), l, filepath.Join(t.TempDir(), "load.lock"))
 	awaitSignal(t, waiting.seen, "the task to wait for the machine")
 	started := time.Now()
 	// Busy, with the budget's lock held: nothing is counted, each count
@@ -650,62 +621,7 @@ func TestPriorityBudgetOwedPastALockFailure(t *testing.T) {
 // TestPriorityTellsABudgetSpentAsItStarts: a budget other tasks of the
 // deploy spend while a task waits in its queue is told once as the task
 // starts.
-func TestPriorityTellsABudgetSpentAsItStarts(t *testing.T) {
-	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(1)
-	dir := t.TempDir()
-	loadPath := filepath.Join(dir, "load.lock")
-	settlePath := filepath.Join(dir, "settle.lock")
-	holder, err := lock.Acquire(context.Background(), settlePath, time.Second, "settling holder", io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := &Priority{For: "deploy", Budget: newBudget(t, time.Minute)}
-	log := newNoteLog()
-	waiting := &signalWriter{text: "waiting for the write lock settle.lock", seen: make(chan struct{})}
-	spent := make(chan error, 1)
-	oldAcquired := loadLockAcquired
-	var once sync.Once
-	loadLockAcquired = func(path string) {
-		if path == loadPath {
-			once.Do(func() {
-				now := time.Now()
-				_, err := p.spend(context.Background(), now.Add(-2*time.Minute), now)
-				spent <- err
-			})
-		}
-	}
-	t.Cleanup(func() { loadLockAcquired = oldAcquired })
-	done := startPriorityWait("late", p, io.MultiWriter(log, waiting), testLoad, loadPath, settlePath)
-	awaitFiles(t, settlePath+".queue.-*.lticket", 1)
-	// Wait for the FIFO waiter to observe the held settle lock before releasing
-	// it. The queue wait is then recorded and paid before the hook spends the
-	// remaining budget at the load lock.
-	awaitSignal(t, waiting.seen, "the task to wait for the held settle lock")
-	if err := holder.Release(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-spent:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("task did not acquire the load lock")
-	}
-	out := receiveOutcome(t, done, 5*time.Second, "the task after the settle holder")
-	defer releaseOutcome(t, out)
-	if out.err != nil {
-		t.Fatalf("admission: %v", out.err)
-	}
-	if got := log.String(); strings.Count(got, spentNote) != 1 || !strings.Contains(got, "starts now, admitted under the limit past its budget") ||
-		!strings.Contains(got, "spent by other tasks of this deploy while this task waited") {
-		t.Errorf("log = %q; want the budget told spent once as the task starts", got)
-	}
-}
 
-// TestPriorityBudgetSpentAfterEntryWithoutWaitingDoesNotTell covers a budget
-// spent after the entry read when the task has no queued or measured wait.
 func TestPriorityBudgetSpentAfterEntryWithoutWaitingDoesNotTell(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	setRunnable(1)
@@ -725,7 +641,7 @@ func TestPriorityBudgetSpentAfterEntryWithoutWaitingDoesNotTell(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { loadLockAcquired = oldAcquired })
-	done := startPriorityWait("unwaited", p, log, testLoad, loadPath, "")
+	done := startPriorityWait("unwaited", p, log, testLoad, loadPath)
 	select {
 	case err := <-spent:
 		if err != nil {
@@ -765,7 +681,7 @@ func TestPriorityBudgetOwedPastItsStart(t *testing.T) {
 	l := testLoad
 	l.Poll = 100 * time.Millisecond
 	waiting := waitLog()
-	done := startPriorityWait("owing", p, waiting, l, filepath.Join(t.TempDir(), "load.lock"), "")
+	done := startPriorityWait("owing", p, waiting, l, filepath.Join(t.TempDir(), "load.lock"))
 	awaitSignal(t, waiting.seen, "the task to wait for the machine")
 	started := time.Now()
 	notAdmitted(t, done, 250*time.Millisecond, "the task on a busy machine")

@@ -19,7 +19,7 @@ func TestReviewRealWindow(t *testing.T) {
 	run := func(m *machine) (Admission, error) {
 		// Cancel the head eight seconds into a ten-second interval.
 		m.l.Interval = 10 * time.Second
-		a, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+		a, done, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
 		if done != nil {
 			// The task runs on: the interval after it holds the next head.
 			t.Cleanup(func() { _ = done() })
@@ -77,7 +77,7 @@ func TestReviewRealClock(t *testing.T) {
 			m.bootNow = func() (bootStamp, error) {
 				return bootStamp{BootID: "synthetic", At: time.Duration(now.UnixNano()) - wallOffset}, nil
 			}
-			a, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+			a, done, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -119,7 +119,7 @@ func TestReviewRecoverLast(t *testing.T) {
 				}
 				return advance(ctx, d)
 			}
-			adm, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+			adm, done, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -168,12 +168,12 @@ func TestWarmWindowNoExtraWait(t *testing.T) {
 		}
 		return advance(ctx, d)
 	}
-	if _, _, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m); !errors.Is(err, context.Canceled) {
+	if _, _, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m); !errors.Is(err, context.Canceled) {
 		t.Fatalf("head: %v", err)
 	}
 	setLoadavg(t, 0)
 	next := measuredMachine(t, &now, path)
-	adm, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", next)
+	adm, done, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", next)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestWarmWindowNoExtraWait(t *testing.T) {
 	now = now.Add(time.Hour)
 	setLoadavg(t, 17)
 	late := measuredMachine(t, &now, path)
-	adm, done, err = waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", late)
+	adm, done, err = waitWithMachine(t.Context(), nil, path, io.Discard, "", late)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,12 +224,12 @@ func TestRepairSurvivesCancelledHead(t *testing.T) {
 		}
 		return nil
 	}
-	if _, _, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m); !errors.Is(err, context.Canceled) {
+	if _, _, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m); !errors.Is(err, context.Canceled) {
 		t.Fatalf("head: %v", err)
 	}
 	next := measuredMachine(t, &now, path)
 	next.l.Interval = m.l.Interval
-	adm, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", next)
+	adm, done, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", next)
 	if err != nil {
 		t.Fatal(err)
 	}

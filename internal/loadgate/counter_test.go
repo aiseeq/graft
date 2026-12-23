@@ -62,7 +62,7 @@ func after(t *testing.T, gap time.Duration, work float64, change func(k *kernelW
 		now = now.Add(time.Millisecond)
 		return stamp()
 	}
-	_, release, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", first)
+	_, release, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", first)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func after(t *testing.T, gap time.Duration, work float64, change func(k *kernelW
 	}
 	var log strings.Builder
 	m.log = &log
-	adm, done, err := waitWithMachine(t.Context(), nil, path, "", 0, &log, "", m)
+	adm, done, err := waitWithMachine(t.Context(), nil, path, &log, "", m)
 	if err != nil {
 		t.Fatal(err)
 	}

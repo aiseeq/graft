@@ -116,15 +116,11 @@ func unquiet(t *testing.T) {
 }
 
 // startIn is startWait for a task of the work tree dir.
-func startIn(ctx context.Context, dir, name, path, settlePath, pastLoad string, log io.Writer, opts ...Option) <-chan waitOutcome {
+func startIn(ctx context.Context, dir, name, path, pastLoad string, log io.Writer, opts ...Option) <-chan waitOutcome {
 	done := make(chan waitOutcome, 1)
 	go func() {
 		out := waitOutcome{name: name}
-		settle := time.Duration(0)
-		if settlePath != "" {
-			settle = time.Hour
-		}
-		out.adm, out.release, out.err = WaitWithSettle(ctx, name, "projectA:"+name, nil, testLoad, path, settlePath, settle, log, pastLoad, append([]Option{InRush(dir, nil)}, opts...)...)
+		out.adm, out.release, out.err = Wait(ctx, name, "projectA:"+name, nil, testLoad, path, log, pastLoad, append([]Option{InRush(dir, nil)}, opts...)...)
 		done <- out
 	}()
 	return done
@@ -249,9 +245,9 @@ func TestRushTurnedOnReordersWaiters(t *testing.T) {
 	holder := holdLock(t, path)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	foreign := startIn(ctx, newProject(t, "projectB"), "foreign", path, "", "", io.Discard)
+	foreign := startIn(ctx, newProject(t, "projectB"), "foreign", path, "", io.Discard)
 	awaitFiles(t, path+".queue.*.lticket", 1)
-	own := startIn(t.Context(), r.dir, "own", path, "", "", io.Discard)
+	own := startIn(t.Context(), r.dir, "own", path, "", io.Discard)
 	awaitFiles(t, path+".queue.*.lticket", 2)
 	if got := queueHolders(t, path); !slices.Equal(got, []string{"foreign", "own"}) {
 		t.Fatalf("queue without rush = %v", got)
@@ -286,7 +282,7 @@ func TestRushTurnedOnAdmitsTaskWaitingForTheLoad(t *testing.T) {
 	r := fakeRush(t)
 	path := filepath.Join(t.TempDir(), "load.lock")
 	waiting := waitLog()
-	own := startIn(t.Context(), r.dir, "own", path, "", "", waiting)
+	own := startIn(t.Context(), r.dir, "own", path, "", waiting)
 	awaitSignal(t, waiting.seen, "projectA's task to wait for the load")
 	notAdmitted(t, own, 100*time.Millisecond, "projectA's task without rush")
 	r.on()
@@ -297,39 +293,6 @@ func TestRushTurnedOnAdmitsTaskWaitingForTheLoad(t *testing.T) {
 	releaseOutcome(t, out)
 }
 
-// TestRushMovesSettleTicket: the ticket a task keeps in the settle queue goes
-// with its class, on and off.
-func TestRushMovesSettleTicket(t *testing.T) {
-	busyCPU(t)
-	r := fakeRush(t)
-	dir := t.TempDir()
-	path, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "settle.lock")
-	holder := holdLock(t, settlePath)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	foreign := startIn(ctx, newProject(t, "projectB"), "foreign", path, settlePath, "", io.Discard)
-	awaitFiles(t, settlePath+".queue.*.lticket", 1)
-	own := startIn(t.Context(), r.dir, "own", path, settlePath, "", io.Discard)
-	awaitFiles(t, settlePath+".queue.*.lticket", 2)
-	r.on()
-	awaitPriorityTickets(t, settlePath, 1)
-	r.off()
-	awaitPriorityTickets(t, settlePath, 0)
-	r.on()
-	awaitPriorityTickets(t, settlePath, 1)
-	releaseLock(t, holder)
-	out := receiveOutcome(t, own, 5*time.Second, "projectA's settle task in rush")
-	if out.err != nil {
-		t.Fatal(out.err)
-	}
-	releaseOutcome(t, out)
-	cancelWaiting(t, cancel, foreign, "projectB's task")
-	assertQueueEmpty(t, path)
-	assertQueueEmpty(t, settlePath)
-}
-
-// TestRushMovesLoadPlace: a seat that left the load queue for its settle turn
-// rejoins it, at its number, in the class the mode gives by then.
 func TestRushMovesLoadPlace(t *testing.T) {
 	fakeMachine(t)
 	r := fakeRush(t)
@@ -422,7 +385,7 @@ func TestRushPassIgnoresAdmittedCoreTotal(t *testing.T) {
 	admittedRecordAt(t, path, runningRecord(4, `,"waiting":true`))
 	admittedRecordAt(t, path, "not a record")
 
-	over := receiveOutcome(t, startIn(t.Context(), r.dir, "over", path, "", "", io.Discard), 5*time.Second, "a rush task beside legacy admission records")
+	over := receiveOutcome(t, startIn(t.Context(), r.dir, "over", path, "", io.Discard), 5*time.Second, "a rush task beside legacy admission records")
 	if over.err != nil {
 		t.Fatal(over.err)
 	}
@@ -440,7 +403,7 @@ func TestRushFirstOwnRunPasses(t *testing.T) {
 	r := fakeRush(t)
 	r.on()
 	path := filepath.Join(t.TempDir(), "load.lock")
-	out := receiveOutcome(t, startIn(t.Context(), r.dir, "own", path, "", "", io.Discard), 5*time.Second, "a task alone")
+	out := receiveOutcome(t, startIn(t.Context(), r.dir, "own", path, "", io.Discard), 5*time.Second, "a task alone")
 	if out.err != nil {
 		t.Fatal(out.err)
 	}
@@ -456,7 +419,7 @@ func TestRushPassesLA1AtPressureLimit(t *testing.T) {
 	r := fakeRush(t)
 	r.on()
 	path := filepath.Join(t.TempDir(), "load.lock")
-	out := receiveOutcome(t, startIn(t.Context(), r.dir, "own", path, "", "", io.Discard), 5*time.Second, "a rush task at LA1 15 over limit 11")
+	out := receiveOutcome(t, startIn(t.Context(), r.dir, "own", path, "", io.Discard), 5*time.Second, "a rush task at LA1 15 over limit 11")
 	if out.err != nil {
 		t.Fatal(out.err)
 	}
@@ -474,13 +437,13 @@ func TestRushUnmeasuredAdmissionDoesNotHoldNextOwn(t *testing.T) {
 	r := fakeRush(t)
 	r.on()
 	path := filepath.Join(t.TempDir(), "load.lock")
-	first := receiveOutcome(t, startIn(t.Context(), r.dir, "first", path, "", "", io.Discard), 5*time.Second, "the first task")
+	first := receiveOutcome(t, startIn(t.Context(), r.dir, "first", path, "", io.Discard), 5*time.Second, "the first task")
 	if first.err != nil {
 		t.Fatal(first.err)
 	}
 	defer releaseOutcome(t, first)
 	log := &testWriter{}
-	second := receiveOutcome(t, startIn(t.Context(), r.dir, "second", path, "", "", log), 5*time.Second, "the second task")
+	second := receiveOutcome(t, startIn(t.Context(), r.dir, "second", path, "", log), 5*time.Second, "the second task")
 	if second.err != nil {
 		t.Fatal(second.err)
 	}
@@ -541,7 +504,7 @@ func TestRushQuietBothOrders(t *testing.T) {
 			} else {
 				r.on()
 			}
-			own := startIn(t.Context(), r.dir, "own", path, "", "", io.Discard)
+			own := startIn(t.Context(), r.dir, "own", path, "", io.Discard)
 			awaitFiles(t, path+".queue.*.lticket", 1)
 			if !quietFirst {
 				awaitPriorityTickets(t, path, 1)
@@ -581,9 +544,9 @@ func TestRushEndsForAWaitingTask(t *testing.T) {
 			holder := holdLock(t, path)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			foreign := startIn(ctx, newProject(t, "projectB"), "foreign", path, "", "", io.Discard)
+			foreign := startIn(ctx, newProject(t, "projectB"), "foreign", path, "", io.Discard)
 			awaitFiles(t, path+".queue.*.lticket", 1)
-			own := startIn(ctx, r.dir, "own", path, "", "", io.Discard)
+			own := startIn(ctx, r.dir, "own", path, "", io.Discard)
 			awaitPriorityTickets(t, path, 1)
 			end(r)
 			awaitPriorityTickets(t, path, 0)
@@ -615,7 +578,7 @@ func TestRushChangedAtTheAdmissionReadsAgain(t *testing.T) {
 	defer func() { pressureMeterFactory = oldFactory }()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	own := startIn(ctx, r.dir, "own", path, "", "", io.Discard)
+	own := startIn(ctx, r.dir, "own", path, "", io.Discard)
 	notAdmitted(t, own, 300*time.Millisecond, "a task whose rush ended at its admission")
 	cancelWaiting(t, cancel, own, "projectA's task")
 }
@@ -649,7 +612,7 @@ func TestRushReadAgainAtEntry(t *testing.T) {
 	}
 	r.on()
 	path := filepath.Join(t.TempDir(), "load.lock")
-	out := receiveOutcome(t, startIn(t.Context(), r.dir, "own", path, "", "", io.Discard), 5*time.Second, "a task that enters in rush")
+	out := receiveOutcome(t, startIn(t.Context(), r.dir, "own", path, "", io.Discard), 5*time.Second, "a task that enters in rush")
 	if out.err != nil {
 		t.Fatal(out.err)
 	}
@@ -739,7 +702,7 @@ func TestRushAdmissionStartsRun(t *testing.T) {
 	dir := rush.dir
 	var run RushRun
 	path := filepath.Join(t.TempDir(), "load.lock")
-	out := receiveOutcome(t, startIn(t.Context(), dir, "build", path, "", "", io.Discard, InRush(dir, &run)), 5*time.Second, "admission")
+	out := receiveOutcome(t, startIn(t.Context(), dir, "build", path, "", io.Discard, InRush(dir, &run)), 5*time.Second, "admission")
 	releaseOutcome(t, out)
 	if out.err != nil {
 		t.Fatal(out.err)
@@ -815,7 +778,7 @@ func TestRushWaitReadsOncePerPoll(t *testing.T) {
 	defer releaseLock(t, holder)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	own := startIn(ctx, r.dir, "own", path, "", "", io.Discard)
+	own := startIn(ctx, r.dir, "own", path, "", io.Discard)
 	notAdmitted(t, own, 900*time.Millisecond, "the task behind a held lock")
 	cancelWaiting(t, cancel, own, "the task")
 	if reads != 1 {
@@ -837,7 +800,7 @@ func TestRushAdmissionsRecord(t *testing.T) {
 	log := &testWriter{}
 	admit := func(name string) admissionRecord {
 		t.Helper()
-		out := receiveOutcome(t, startIn(t.Context(), r.dir, name, path, "", pastLoadReason, log), 5*time.Second, name)
+		out := receiveOutcome(t, startIn(t.Context(), r.dir, name, path, pastLoadReason, log), 5*time.Second, name)
 		if out.err != nil {
 			t.Fatal(out.err)
 		}
@@ -852,7 +815,7 @@ func TestRushAdmissionsRecord(t *testing.T) {
 	if rec := admit("rush"); rec.Verdict != "admitted" || rec.Rush != "pass" || rec.RushProject != common || rec.RushTicket != "proj-123" || rec.PastLoad != "" || !rec.Priority {
 		t.Errorf("admitted in rush = %+v", rec)
 	}
-	withKey := receiveOutcome(t, startIn(t.Context(), r.dir, "rush-key", path, "", pastLoadReason, log), 5*time.Second, "rush with a project past_load key")
+	withKey := receiveOutcome(t, startIn(t.Context(), r.dir, "rush-key", path, pastLoadReason, log), 5*time.Second, "rush with a project past_load key")
 	if withKey.err != nil {
 		t.Fatal(withKey.err)
 	}
@@ -887,7 +850,7 @@ func TestRushQueuedAfterEntryAdmittedDuringRush(t *testing.T) {
 	}
 	reading, finish := blockRushQueueMeasure(t, ctx)
 	log := &testWriter{}
-	foreign := startIn(ctx, dir, "foreign", load, "", "", log, InRush(dir, &run))
+	foreign := startIn(ctx, dir, "foreign", load, "", log, InRush(dir, &run))
 	awaitSignal(t, reading, "projectB measuring after entry")
 	rush.on()
 	close(finish)
@@ -904,7 +867,7 @@ func TestRushStartedRunContinuesBehindEarlierTicket(t *testing.T) {
 	rush := fakeRush(t)
 	dir := newProject(t, "projectB")
 	queue := t.TempDir()
-	load, settle := filepath.Join(queue, "load.lock"), filepath.Join(queue, "load.settle.lock")
+	load := filepath.Join(queue, "load.lock")
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 
@@ -912,12 +875,12 @@ func TestRushStartedRunContinuesBehindEarlierTicket(t *testing.T) {
 	// ticket for rush even when the caller has no completed entry check.
 	reading, finish := blockRushQueueMeasure(t, ctx)
 	var first, started RushRun
-	front := startIn(ctx, dir, "foreign", load, settle, "", io.Discard, InRush(dir, &first))
+	front := startIn(ctx, dir, "foreign", load, "", io.Discard, InRush(dir, &first))
 	awaitSignal(t, reading, "first ticket measuring")
 	rush.on()
 	started.Start()
-	behind := startIn(ctx, dir, "started", load, settle, "", io.Discard, InRush(dir, &started))
-	awaitFiles(t, settle+".queue.*.lticket", 2)
+	behind := startIn(ctx, dir, "started", load, "", io.Discard, InRush(dir, &started))
+	awaitFiles(t, load+".queue.*.lticket", 2)
 	close(finish)
 
 	head := receiveOutcome(t, front, 5*time.Second, "head of the queue admitted during rush")
@@ -932,7 +895,7 @@ func TestRushStartedRunContinuesBehindEarlierTicket(t *testing.T) {
 		t.Error("queue admission did not mark the run started")
 	}
 	assertQueueEmpty(t, load)
-	assertQueueEmpty(t, settle)
+
 }
 
 func blockRushQueueMeasure(t *testing.T, ctx context.Context) (<-chan struct{}, chan<- struct{}) {

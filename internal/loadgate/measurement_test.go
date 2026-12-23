@@ -57,7 +57,7 @@ func TestMeasuredAdmissionInterval(t *testing.T) {
 		case 3:
 			m.l.Interval = 13 * time.Second
 		}
-		adm, release, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+		adm, release, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,7 +104,7 @@ func TestMeasuredThresholdAtInterval(t *testing.T) {
 		set(31)
 		return advance(ctx, d)
 	}
-	_, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+	_, done, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
 	if done != nil {
 		defer done()
 	}
@@ -124,7 +124,7 @@ func TestMeasuredThreshold(t *testing.T) {
 		now = now.Add(time.Second)
 		return context.Canceled
 	}
-	adm, _, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+	adm, _, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
 	if !errors.Is(err, context.Canceled) || adm.Waits[WhyLoad] <= 0 || field(m.decision.Runnable) != 16 {
 		t.Fatalf("at threshold: %+v, %v", adm, err)
 	}
@@ -372,7 +372,7 @@ func TestRunnableSettleWindow(t *testing.T) {
 				return nil
 			}
 			m.sleep, m.sampleSleep = tick, tick
-			adm, release, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+			adm, release, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -401,7 +401,7 @@ func TestIntervalEndsWithLastTask(t *testing.T) {
 			fakeMachine(t)
 			path := filepath.Join(t.TempDir(), "load.lock")
 			now := time.Unix(1_800_000_000, 0)
-			first, release, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", measuredMachine(t, &now, path))
+			first, release, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", measuredMachine(t, &now, path))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -413,7 +413,7 @@ func TestIntervalEndsWithLastTask(t *testing.T) {
 			}
 			now = now.Add(time.Second)
 			m := measuredMachine(t, &now, path)
-			next, done, err := waitWithMachine(t.Context(), nil, path, "", 0, io.Discard, "", m)
+			next, done, err := waitWithMachine(t.Context(), nil, path, io.Discard, "", m)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -189,66 +189,6 @@ func TestPriorityQueuePassesFiveOrdinaryLoadWaiters(t *testing.T) {
 	}
 }
 
-func TestPriorityQueuePassesFiveOrdinarySettleWaiters(t *testing.T) {
-	fakeMachine(t)
-	dir := t.TempDir()
-	loadPath, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
-	holder, err := lock.Acquire(context.Background(), settlePath, time.Second, "current settle holder", io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Release()
-	type result struct {
-		name string
-		rel  func() error
-		err  error
-	}
-	got := make(chan result, 6)
-	var cancels []context.CancelFunc
-	start := func(name string, p *Priority) {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancels = append(cancels, cancel)
-		go func() {
-			_, release, err := WaitWithSettle(ctx, name, "projectA:"+name, p, testLoad, loadPath, settlePath, time.Hour, io.Discard, "")
-			got <- result{name, release, err}
-		}()
-	}
-	t.Cleanup(func() {
-		for _, cancel := range cancels {
-			cancel()
-		}
-	})
-	for i := range 5 {
-		start(fmt.Sprintf("ordinary-%d", i+1), nil)
-		awaitFiles(t, settlePath+".queue.*.lticket", i+1)
-	}
-	start("priority", &Priority{For: "deploy", Budget: newBudget(t, 3*time.Minute)})
-	awaitFiles(t, settlePath+".queue.*.lticket", 6)
-	if err := holder.Release(); err != nil {
-		t.Fatal(err)
-	}
-	first := <-got
-	if first.err != nil {
-		t.Fatalf("first admission %s: %v", first.name, first.err)
-	}
-	if first.name != "priority" {
-		t.Fatalf("first admitted from settle queue %q, want priority", first.name)
-	}
-	if err := first.rel(); err != nil {
-		t.Fatal(err)
-	}
-	for range 5 {
-		next := <-got
-		if next.err != nil {
-			t.Errorf("admission %s: %v", next.name, next.err)
-			continue
-		}
-		if err := next.rel(); err != nil {
-			t.Errorf("release %s: %v", next.name, err)
-		}
-	}
-}
-
 // waitForLoadHead waits until the task named holds load.lock, or heads its
 // queue while no one holds it: a head waiting for the machine gives the lock
 // up between its readings.
@@ -292,7 +232,7 @@ func TestPriorityExhaustedBudgetWaitsBehindLoadLockHolder(t *testing.T) {
 	}
 	p := &Priority{For: "graft deploy prod", Budget: newBudget(t, 0)}
 	log := newNoteLog()
-	done := startPriorityWait("deploy-step", p, log, testLoad, path, "")
+	done := startPriorityWait("deploy-step", p, log, testLoad, path)
 	assertSpentNote(t, log.awaitNote(t), "deploy-step", "spent by other tasks of this deploy before this task", "last wait: queued behind ordinary waiter", "budget on entry 0s")
 	notAdmitted(t, done, 100*time.Millisecond, "the deploy step behind the holder")
 	if err := holder.Release(); err != nil {
@@ -545,29 +485,6 @@ func (w waitLogWriter) Write(p []byte) (int, error) {
 
 var testLoad = userconfig.MachineLoad{Settle: time.Millisecond, Interval: time.Millisecond, Poll: 10 * time.Millisecond}
 
-func TestWaitWithSettleReleasesSettleLockOnTimestampError(t *testing.T) {
-	fakeMachine(t)
-	dir := t.TempDir()
-	lockPath, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
-	stamp := lockPath + ".last"
-	// Invalid contents are repaired. An actual read failure still releases
-	// both locks and reports the failed path.
-	if err := os.Mkdir(stamp, 0700); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err := WaitWithSettle(context.Background(), "head", "projectA:bad", nil, testLoad, lockPath, settlePath, time.Hour, io.Discard, "")
-	if err == nil || !strings.Contains(err.Error(), stamp) {
-		t.Fatalf("WaitWithSettle error = %v; want unreadable timestamp path %s", err, stamp)
-	}
-	next, err := lock.Acquire(context.Background(), settlePath, time.Second, "next settle", io.Discard)
-	if err != nil {
-		t.Fatalf("settle lock remained held after admission error: %v", err)
-	}
-	if err := next.Release(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestWaitNamesWhoHeldTheQueue(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
 	path := filepath.Join(t.TempDir(), "load.lock")
@@ -612,55 +529,6 @@ func TestWaitNamesWhoHeldTheQueue(t *testing.T) {
 	}
 	if err := follower.rel(); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestWaitWithSettleNamesWhoHeldTheSettleQueue(t *testing.T) {
-	fakeMachine(t)
-	dir := t.TempDir()
-	path, settlePath := filepath.Join(dir, "load.lock"), filepath.Join(dir, "load.settle.lock")
-	_, release, err := WaitWithSettle(context.Background(), "head", "projectA:head", nil, testLoad, path, settlePath, time.Hour, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	awaitFiles(t, settlePath+".*.lholder", 1)
-	type result struct {
-		adm Admission
-		err error
-	}
-	got := make(chan result, 1)
-	// The follower names who it waits behind once its try of the settle
-	// lock fails; head is released only after the follower says it waits.
-	waiting := &signalWriter{text: "waiting for the write lock", seen: make(chan struct{})}
-	go func() {
-		adm, rel, err := WaitWithSettle(context.Background(), "follower", "projectA:follower", nil, testLoad, path, settlePath, time.Hour, waiting, "")
-		if err == nil {
-			err = rel()
-		}
-		got <- result{adm, err}
-	}()
-	select {
-	case <-waiting.seen:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the follower did not wait for the settle lock")
-	}
-	if err := release(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case res := <-got:
-		if res.err != nil {
-			t.Fatalf("follower: %v", res.err)
-		}
-		adm := res.adm
-		if !strings.Contains(adm.WaitedBehind, "graft head") {
-			t.Fatalf("WaitedBehind = %q", adm.WaitedBehind)
-		}
-		if adm.Waits[WhyQueue] <= 0 {
-			t.Fatalf("queue wait = %s", adm.Waits[WhyQueue])
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("follower did not leave the settle queue")
 	}
 }
 
@@ -1451,7 +1319,7 @@ func TestPriorityBudget(t *testing.T) {
 			}
 			return nil
 		}
-		adm, release, err := waitWithMachine(ctx, p, lockPath, "", 0, &log, "", m)
+		adm, release, err := waitWithMachine(ctx, p, lockPath, &log, "", m)
 		return adm.Waits, release, err
 	}
 	p := &Priority{For: "graft deploy prod", Budget: newBudget(t, budget)}
@@ -1501,7 +1369,7 @@ func TestPriorityBudget(t *testing.T) {
 		sleepCalled = true
 		return context.Canceled
 	}
-	if _, _, err := waitWithMachine(context.Background(), nil, lockPath, "", 0, &log, "", m); !errors.Is(err, context.Canceled) || !sleepCalled {
+	if _, _, err := waitWithMachine(context.Background(), nil, lockPath, &log, "", m); !errors.Is(err, context.Canceled) || !sleepCalled {
 		t.Errorf("task without priority at load 30: err = %v, sleep called = %v; want context.Canceled from sleep", err, sleepCalled)
 	}
 }
@@ -1517,7 +1385,7 @@ func TestPriorityZeroBudgetDoesNotStartOverLA1(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := newNoteLog()
-	done := startPriorityWait("deploy-step", p, log, testLoad, filepath.Join(t.TempDir(), "load.lock"), "")
+	done := startPriorityWait("deploy-step", p, log, testLoad, filepath.Join(t.TempDir(), "load.lock"))
 	note := log.awaitNote(t)
 	assertSpentNote(t, note, "deploy-step", "budget exhausted (budget 10s), spent by other tasks of this deploy before this task", "last wait: ", "budget on entry 0s; now: load average 1m 22.00", "limit 11")
 	if strings.Contains(note, "last wait: this task did not wait") {
@@ -1599,10 +1467,10 @@ func TestQueueFirstPassesOrdinaryTicketButWaitsForLoad(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	waiting := &signalWriter{text: "load average 1m 30.00", seen: make(chan struct{})}
-	ordinary := startWait(ctx, "ordinary", nil, path, "", "", waiting)
+	ordinary := startWait(ctx, "ordinary", nil, path, "", waiting)
 	awaitSignal(t, waiting.seen, "ordinary task to wait for LA1")
 	ahead := &signalWriter{text: "load average 1m 30.00", seen: make(chan struct{})}
-	priority := startWait(ctx, "priority", &p, path, "", "", ahead)
+	priority := startWait(ctx, "priority", &p, path, "", ahead)
 	awaitSignal(t, ahead.seen, "priority task to wait for LA1")
 	setLoadavg(t, 0)
 	first, second := admissionOrder(t, ordinary, priority)
@@ -1742,27 +1610,5 @@ func TestHalfModeQueueDoesNotAdmitABurst(t *testing.T) {
 	}
 	if admitted != 1 {
 		t.Fatalf("admitted %d tasks back to back at load average 8 in half mode (limit 11); want 1", admitted)
-	}
-}
-
-func TestWaitWithSettleHoldsNextAdmissionForDuration(t *testing.T) {
-	fakeMachine(t)
-	path, settlePath := filepath.Join(t.TempDir(), "load.lock"), filepath.Join(t.TempDir(), "load.settle.lock")
-	duration := 80 * time.Millisecond
-	_, release, err := WaitWithSettle(context.Background(), "head", "projectA:head", nil, testLoad, path, settlePath, duration, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	start := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	_, releaseNext, err := WaitWithSettle(ctx, "next", "projectA:next", nil, testLoad, path, settlePath, duration, io.Discard, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer releaseNext()
-	if waited := time.Since(start); waited < duration-10*time.Millisecond {
-		t.Fatalf("next admission waited %s; want at least %s", waited, duration-10*time.Millisecond)
 	}
 }

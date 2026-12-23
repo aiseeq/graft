@@ -226,7 +226,7 @@ func TestReviewBusyJournal(t *testing.T) {
 	setRunnableLimit(t, 11)
 	setLoadavg(t, 22)
 	ctx := untilWaitRecorded(t, "projectA:busy-journal")
-	_, _, err := WaitWithSettle(ctx, "busy-journal", "projectA:busy-journal", nil, testLoad, filepath.Join(t.TempDir(), "load.lock"), "", 0, io.Discard, "")
+	_, _, err := Wait(ctx, "busy-journal", "projectA:busy-journal", nil, testLoad, filepath.Join(t.TempDir(), "load.lock"), io.Discard, "")
 	if err == nil {
 		t.Fatal("busy load unexpectedly admitted")
 	}

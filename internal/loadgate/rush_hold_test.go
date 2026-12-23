@@ -61,7 +61,7 @@ func TestRushForeignEntryDoesNotWait(t *testing.T) {
 		t.Fatalf("projectB left a rush-held marker: %v, %v", live, err)
 	}
 	path := filepath.Join(t.TempDir(), "load.lock")
-	out := receiveOutcome(t, startIn(t.Context(), dir, "foreign", path, "", "", io.Discard, InRush(dir, &run)), 5*time.Second, "projectB's admission during rush")
+	out := receiveOutcome(t, startIn(t.Context(), dir, "foreign", path, "", io.Discard, InRush(dir, &run)), 5*time.Second, "projectB's admission during rush")
 	releaseOutcome(t, out)
 	if out.err != nil {
 		t.Fatal(out.err)
