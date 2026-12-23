@@ -63,8 +63,8 @@ Run `graft merge <branch>` on the trunk to build a checked candidate in a
 temporary worktree, push it to the primary remote and mirrors, then install
 it with a fast-forward. Rebase is the default; `--mode merge` preserves the
 source commits. Conflicts outside the configured version file stop the
-operation. `merge.deps` runs after the gate and content checks; skipping it
-requires `--no-deps --reason <text>`. The repository lock stays held through
+operation. `merge.deps` runs after the gate and content checks; `--no-deps`
+skips it and prints that, with the `--reason <text>` when given. The repository lock stays held through
 the checks, so `graft commit` waits. The source branch is not changed.
 
 ## Heavy
@@ -123,13 +123,13 @@ versions, deployed state and configured release, window and integration rules.
 It then runs dependencies, obtains configured confirmation, runs the script,
 checks the tree and HEAD again, and records the deploy and release notes.
 `graft deploy freeze <target>` shows an active freeze; supplying a version
-can create one. `graft deploy thaw <target> --reason reason` ends it.
+can create one. `graft deploy thaw <target> [--reason <text>]` ends it.
 `--redeploy`, `--unapproved` and `--past-freeze` change safeguards or allow
 exceptions: use them only on the user's word.
 
 ## Worktrees
 
-`graft worktree archive [--trunk <ref>] --reason <text> <branch>` tags a rejected branch before removing its local worktree; `--list [<RE>]` shows archived reasons and a repeated command resumes a partial push.
+`graft worktree archive [--trunk <ref>] [--reason <text>] <branch>` tags a rejected branch before removing its local worktree; `--list [<RE>]` shows archived reasons and a repeated command resumes a partial push.
 `graft worktree add <branch>` creates a worktree with configured setup.
 `graft worktree sync` rebases its work onto the fresh trunk and preserves
 uncommitted changes; conflicts can require manual resolution.

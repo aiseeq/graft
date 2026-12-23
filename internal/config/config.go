@@ -249,7 +249,7 @@ type Ticket struct {
 	Pattern string `yaml:"pattern"`
 	// Hint is printed when a required ticket key is missing.
 	Hint string `yaml:"hint"`
-	// Required makes graft commit refuse a commit that names no work item, in
+	// Required makes graft commit warn of a commit that names no work item, in
 	// its message or by its branch; a revert and a commit that changes only
 	// approved_release ignore_paths need none.
 	Required bool `yaml:"required"`
@@ -282,7 +282,8 @@ type GoVet struct {
 	// Exclude are module directories, relative to the root, left unvetted:
 	// the directory itself and everything below it.
 	Exclude []string `yaml:"exclude"`
-	// Reason is mandatory when the steps are turned off or exclude is set.
+	// Reason says why, when the steps are turned off or exclude is set; graft
+	// names a missing one (ReasonNotes).
 	Reason string `yaml:"reason"`
 	// Env sets variables for the vet steps as a task's env does: the
 	// project's GOFLAGS (build tags), so vet sees the files the build does.
@@ -293,8 +294,9 @@ type GoVet struct {
 func (g GoVet) IsEnabled() bool { return g.Enabled == nil || *g.Enabled }
 
 // GoFix turns on the gate steps go fix -diff ./... after the vet steps, in
-// the modules go vet checks: rewrites go fix would make fail the gate. It is
-// off by default: a new Go release brings new rewrites to every project.
+// the modules go vet checks: the gate prints the rewrites go fix
+// would make and goes on. It is off by default: a new Go release brings new
+// rewrites to every project.
 type GoFix struct {
 	Enabled bool `yaml:"enabled"`
 }
@@ -368,8 +370,8 @@ type LargeFiles struct {
 	Exceptions       []Exception `yaml:"exceptions"`
 }
 
-// Exception exempts paths from a check. The reason is mandatory: an exemption
-// nobody can explain is indistinguishable from a leak.
+// Exception exempts paths from a check. graft names one without a reason
+// (ReasonNotes): an exemption nobody can explain looks like a leak.
 type Exception struct {
 	Path   string `yaml:"path"`
 	Reason string `yaml:"reason"`
@@ -458,7 +460,6 @@ func (c *Config) validate() error {
 		c.validateLargeFiles,
 		c.validateIgnoredSources,
 		c.validateGoVet,
-		c.validateGoFmt,
 		c.validateReverts,
 		c.validateHooks,
 		c.validateLock,
@@ -494,11 +495,44 @@ func (c *Config) validateModules() error {
 	return nil
 }
 
-func (c *Config) validateGoFmt() error {
-	if !c.GoFmt.IsEnabled() && strings.TrimSpace(c.GoFmt.Reason) == "" {
-		return errors.New("go_fmt.reason: required when go_fmt.enabled is false, why formatting is skipped")
+// NoReason stands where graft records a reason and none was given.
+const NoReason = "no reason given"
+
+// ReasonNotes names the turned-off checks, exemptions and permissions that
+// give no reason, and a reason nothing reads. None of them stops a command.
+func (c *Config) ReasonNotes() []string {
+	var notes []string
+	missing := func(reason, where, why string) {
+		if strings.TrimSpace(reason) == "" {
+			notes = append(notes, FileName+": "+where+": "+NoReason+"; "+why)
+		}
 	}
-	return nil
+	if !c.GoVet.IsEnabled() || len(c.GoVet.Exclude) > 0 {
+		missing(c.GoVet.Reason, "go_vet.reason", "say why vet is skipped")
+	}
+	if !c.GoFmt.IsEnabled() {
+		missing(c.GoFmt.Reason, "go_fmt.reason", "say why formatting is skipped")
+	}
+	if c.PastLoad != "" {
+		missing(c.PastLoad, "past_load", "refer to the user's word")
+	}
+	if c.Version.Reason != "" && c.Version.Mode != ModeNone {
+		notes = append(notes, fmt.Sprintf("%s: version.reason has no effect in mode %q: it says why a project has no version", FileName, c.Version.Mode))
+	}
+	for _, check := range []struct {
+		name       string
+		exceptions []Exception
+	}{
+		{"secrets", c.Checks.Secrets.Exceptions},
+		{"large_files", c.Checks.LargeFiles.Exceptions},
+		{"ignored_sources", c.Checks.IgnoredSources.Exceptions},
+		{"reverts", c.Checks.Reverts.Exceptions},
+	} {
+		for i, e := range check.exceptions {
+			missing(e.Reason, fmt.Sprintf("checks.%s.exceptions[%d] (%s)", check.name, i, e.Path), "say why the path is exempt")
+		}
+	}
+	return notes
 }
 
 // flowOptionalKey finds KEY? in a flow list, which YAML cannot parse unquoted.
@@ -512,9 +546,6 @@ func (c *Config) validateLimits() error {
 	}
 	if c.Limits.Task != nil && *c.Limits.Task <= 0 {
 		return errors.New("limits.task: must be positive")
-	}
-	if c.PastLoad != "" && (strings.TrimSpace(c.PastLoad) == "" || strings.HasPrefix(c.PastLoad, "-")) {
-		return errors.New("past_load: must be a reason referring to the user's word")
 	}
 	return nil
 }
@@ -535,9 +566,6 @@ func (c *Config) validateVersion() error {
 	v := &c.Version
 	if v.TagPrefix == "" {
 		v.TagPrefix = DefaultTagPrefix
-	}
-	if v.Reason != "" && v.Mode != ModeNone {
-		return fmt.Errorf("version.reason applies only to mode %q: it says why a project has no version", ModeNone)
 	}
 	switch v.Mode {
 	case ModeFile:
@@ -703,10 +731,6 @@ func (c *Config) validateIgnoredSources() error {
 }
 
 func (c *Config) validateGoVet() error {
-	off := !c.GoVet.IsEnabled()
-	if (off || len(c.GoVet.Exclude) > 0) && strings.TrimSpace(c.GoVet.Reason) == "" {
-		return errors.New("go_vet.reason: required when go_vet.enabled is false or go_vet.exclude is set, why vet is skipped")
-	}
 	for i, e := range c.GoVet.Exclude {
 		if strings.TrimSpace(e) == "" || filepath.IsAbs(e) || strings.HasPrefix(path.Clean(e), "..") {
 			return fmt.Errorf("go_vet.exclude[%d]: %q must be a directory inside the tree", i, e)
@@ -720,9 +744,6 @@ func validateExceptions(where string, exceptions []Exception) error {
 		e := &exceptions[i]
 		if e.Path == "" {
 			return fmt.Errorf("%s[%d].path: required", where, i)
-		}
-		if strings.TrimSpace(e.Reason) == "" {
-			return fmt.Errorf("%s[%d] (%s): reason is required", where, i, e.Path)
 		}
 		glob, err := CompileGlob(e.Path)
 		if err != nil {

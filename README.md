@@ -1335,7 +1335,7 @@ when the task ends and is not carried to another deploy.
 
 | Command | What it does |
 |---|---|
-| `graft commit [--no-deps --reason TEXT] -m "fix: ..."` | lock, stage work, bump patch (version mode `file`), capture the staged tree, check that tree and staged Markdown lex output, create a commit from it, push to every remote; no gate or `merge.deps` |
+| `graft commit [--no-deps [--reason TEXT]] -m "fix: ..."` | lock, stage work, bump patch (version mode `file`), capture the staged tree, check that tree and staged Markdown lex output, create a commit from it, push to every remote; no gate or `merge.deps` |
 | `graft commit --allow-empty -m "chore: link PROJ-123 …"` | content checks and push an empty hash-link commit without a version bump |
 | `graft commit --minor` / `--major` | same with a minor / major bump (version mode `file` only) |
 | `graft commit -F msg.txt` / `-F -` | message from a file / from stdin, byte for byte |
@@ -1350,16 +1350,16 @@ when the task ends and is not carried to another deploy.
 | `graft verify [--full]` | show the latest run of each task in `verify.full` on matching inputs, where and when it ran, and the commands still needed. `--full` asks for full runs on the exact tree. Neither form starts tests or changes the task cache |
 | `graft check [--secrets \| --ignored-sources]` | check staged content and new ignore rules; `--secrets` scans secrets alone, `--ignored-sources` audits all ignored sources. Both work without `.graft.yaml` and use its settings when present |
 | `graft leaks <revision>…` | scan commits, including merge resolutions and messages (Git 2.36 or newer for merges), for the private names and terms of the user config (`leaks`) |
-| `graft gate` | run the gate commands (`go vet ./...` in every Go module first, see `go_vet`, then `go fix -diff ./...` with `go_fix`, `staticcheck` SA checks on changed lines with `staticcheck`, then `gofmt -l` with `go_fmt`) |
-| `graft merge [--mode rebase\|merge] [--no-deps --reason TEXT] [-m MESSAGE] [--past-load REASON] <branch>` | build and check a trunk update in a temporary worktree, push it to configured remotes when present, then fast-forward the local trunk |
+| `graft gate` | run the gate commands (`go vet ./...` in every Go module first, see `go_vet`, then `go fix -diff ./...` with `go_fix`, `staticcheck` SA checks on changed lines with `staticcheck`, then `gofmt -l` with `go_fmt`; what `go fix` and `gofmt` would change is printed and does not fail the gate) |
+| `graft merge [--mode rebase\|merge] [--no-deps [--reason TEXT]] [-m MESSAGE] [--past-load REASON] <branch>` | build and check a trunk update in a temporary worktree, push it to configured remotes when present, then fast-forward the local trunk |
 | `graft hook pre-commit` / `prepare-commit-msg` / `post-merge` | what the installed hooks call |
 | `graft flags [status]` | is the flag raised: open journal events no exception mutes |
 | `graft flags show <id>` | one event in full; `<id>` is its id or a prefix only one open event has; a closed event takes its full UUID |
-| `graft flags ack <id> --reason R` | close an open event with a reason |
-| `graft flags mute <id> --reason R [--match S] [--in subject\|body\|key] [--all-envs]` | add an exception for the event, then close it if it is open |
+| `graft flags ack <id> [--reason R]` | close an open event with a reason |
+| `graft flags mute <id> [--reason R] [--match S] [--in subject\|body\|key] [--all-envs]` | add an exception for the event, then close it if it is open |
 | `graft deploy [--redeploy] [--take-back --reason TEXT] [--unapproved] [--past-freeze REASON] [--glint-ticket KEY] <target> [-- args]` | run the project's deploy script between graft's checks; `--redeploy` permits deploying again only when HEAD is the commit the target already runs (`deployed_sha`), `--take-back --reason` permits taking back deployed commits on targets without `approved_release` and records the reason, `--unapproved` collects approval results without refusing the deploy, `--past-freeze` records a reason for deploying through an active freeze, `--glint-ticket` names the item that takes the glint findings of the deployed commit (`release_notes.glint`) |
 | `graft deploy freeze <target> [Jira version]` | cut and push the configured freeze branch and annotated freeze tag; without a version, show the active freeze |
-| `graft deploy thaw <target> --reason REASON` | end the active freeze and remove its freeze and journal tags from every remote |
+| `graft deploy thaw <target> [--reason REASON]` | end the active freeze and remove its freeze and journal tags from every remote |
 | `graft deploy check <target>` | what `graft deploy <target>` would refuse now, read only: missing `.env` keys and deps, unpublished work, the window, `requires`, `approved_release` with the items of the commits outside it (summary, status, fix versions); exit 1 when it would refuse |
 | `graft deploy versions` | the version and the commit each target runs, with the remote branches at it, required targets first |
 | `graft deploy status <target>` / `logs <target> [--lines N] [--grep RE]` | the target's status and logs commands |
@@ -1370,14 +1370,14 @@ when the task ends and is not carried to another deploy.
 | `graft logs <service> [--lines N] [-f]` | the end of a service's log, or its journal; `-f` follows until Ctrl-C |
 | `graft stats --admissions [--pc-admissions <file>] [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) on this machine across all projects |
 | `graft stats [--failures|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failure reasons (see [Resource stats](#resource-stats)) |
-| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine unless `remote_heavy` has a `test_db` command, which brings the database server up on the host; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
+| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and has no effect without `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine unless `remote_heavy` has a `test_db` command, which brings the database server up on the host; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
 | `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see Install) |
 | `graft status` | services, the test database, held locks |
 | `graft locks` / `graft queue` | who holds graft's locks; the load queue head's profile, runnable mean, LA1, seconds since the last admission, elapsed wait and reason when available. Older tickets without metadata report an unknown profile, and a head with no current wait says `starting or settling` |
 | `graft testdb up` / `down` / `status` / `recreate` | the disposable test PostgreSQL |
 | `graft testdb server` | bring up the server of the test database whose `test_db` part comes as JSON on stdin, without a work tree, and print its port: `remote_heavy.test_db` runs it on the host |
 | `graft worktree add [--trunk <ref>] <branch> [<base>]` | a worktree under the user's cache, go.work's neighbours linked (see Worktrees) |
-| `graft worktree archive [--trunk <ref>] [--name <slug>] --reason <text> <branch>` / `graft worktree archive --list [<RE>]` | tag a rejected branch with its reason, push the tag, keep its uncommitted changes in a local ref, then remove its worktree and the branch here and on the remotes; list archived reasons |
+| `graft worktree archive [--trunk <ref>] [--name <slug>] [--reason <text>] <branch>` / `graft worktree archive --list [<RE>]` | tag a rejected branch with its reason, push the tag, keep its uncommitted changes in a local ref, then remove its worktree and the branch here and on the remotes; list archived reasons |
 | `graft worktree check [--trunk <ref>] [--json] <path>` | whether removing one linked worktree would lose data `git status` does not show; removes nothing (see Worktrees) |
 | `graft worktree clean [--apply] [--trunk <ref>] [--min-age 1h] [--in <directory>]...` | remove the worktrees and branches whose work is in the trunk by content; list the rest |
 | `graft worktree stale [--here] [--uncommitted 3h] [--unmerged 24h] [--trunk <ref>] [--in <directory>]...` | report old changed files and work not merged into the local trunk; `--here` limits both checks to the current worktree; does not change refs, the index or worktrees |
@@ -1457,11 +1457,11 @@ conflicting module file are left unresolved, so graft refuses the merge instead
 of discarding the source branch's module changes. When the result version is
 not above the trunk's, graft adds a patch bump. The result tree and
 `.graft.yaml` drive the gate and dependencies; `--no-deps` skips only
-`merge.deps` and requires a printed `--reason TEXT`.
+`merge.deps` and prints the skip with the `--reason TEXT`, when given.
 
 `graft commit` never runs `merge.deps`, including on trunk. `graft merge`
-runs those tasks before push; `--no-deps --reason TEXT` skips them with a
-printed reason.
+runs those tasks before push; `--no-deps [--reason TEXT]` skips them and
+prints that.
 
 Dirty work, unfinished Git operations, local trunk commits absent from the
 remote, an unsupported version tag/build branch, failed checks and failed
@@ -1513,8 +1513,8 @@ the full gate is `graft gate`, and also runs as part of `graft install` and
    detached, or if there is nothing to commit. A merge in progress, a
    conflict or `git merge --no-commit`, is finished as a commit of its own
    by every step below, once `git add` has marked its conflicts resolved;
-   files still in conflict are refused by name. With `ticket.required`, refuse
-   a commit that names no work item, in the message or by the branch: only a
+   files still in conflict are refused by name. With `ticket.required`, warn
+   of a commit that names no work item, in the message or by the branch: only a
    revert and a commit whose files all match the
    `approved_release.ignore_paths` of every target that has one need none (with
    at least one such target), and so does every commit on a
@@ -1562,9 +1562,9 @@ the full gate is `graft gate`, and also runs as part of `graft install` and
    the key is added as a paragraph of its own, before a closing trailer block
    (`Co-Authored-By: ...`) so git still sees the trailers; a branch in
    `ticket.skip_branches` lends no key. The only trailers graft adds are
-   `Worker` ones (see [Worker trailers](#worker-trailers)). Projects with
-   `ticket` refuse Jira Smart Commit commands in commit messages; change ticket
-   transitions and comments in the ticket itself.
+   `Worker` ones (see [Worker trailers](#worker-trailers)). In a project
+   with `ticket`, a Jira Smart Commit command in the message is named: Jira
+   changes the ticket by it.
 8. Push to all remotes at once, with `--force-with-lease` on a branch in
    `push.force_with_lease`. A push still running after 60 seconds prints `graft: push to <remote> is
    taking longer than 60s; still waiting` and continues to wait for completion. A failing remote does not stop the others; the
@@ -1700,7 +1700,7 @@ gate:
 # the root shows as "go vet ./... (backend)". With a go.work in the root only
 # the modules of its use are vetted: a go.mod outside it is not part of the
 # build. A failing vet fails the gate like
-# any step. Turning it off needs a reason. A project that builds with flags
+# any step. Turning it off without a reason prints a line. A project that builds with flags
 # of its own (GOFLAGS=-tags=...) gives them in go_vet.env: vet with other
 # flags is another build, which neither shares the build cache nor sees the
 # same files. A vet step of the project's own gate then only repeats it.
@@ -1708,32 +1708,23 @@ go_vet:
   enabled: true                 # default true; false turns all vet steps off
   # env: {GOFLAGS: -tags=foo}   # variables of the vet steps, as a task's env
   # exclude: [tools/gen]        # module directories left unvetted (with everything below)
-  # reason: ...                 # required with enabled: false or exclude
+  # reason: ...                 # why, with enabled: false or exclude
 
-# Before a non-light gate queues for admission, it checks gofmt on changed Go
-# files and, when enabled, runs go fix -diff on their packages. A finding fails
-# immediately; no files are rewritten, and both checks still run in the gate.
-# go fix before the queue takes 2 threads and at most 60s, one check on the machine
-# at a time; it waits up to twice that limit for the machine lock (and says so after 10s).
-# A busy CPU does not stop it; busy disk, writeback, swap or quiet mode leaves it to the gate,
-# as does a timeout, error, package that does not compile or nested admitted gate.
-# Skip reasons appear in stderr and stats.jsonl as pre_queue_skip: "busy: io",
-# "busy: writeback", "busy: swap", "busy: quiet", "turn", "timeout" or "error".
 # gofmt -l checks every Go file git lists inside the modules, after go vet and
-# go fix. It skips testdata, vendor, node_modules and go_vet.exclude. Files
-# with different formatting or parse errors fail the gate; CRLF is treated as
-# LF. It is on by default so unformatted Go files do not enter a commit.
+# go fix. It skips testdata, vendor, node_modules and go_vet.exclude. The gate
+# prints the files whose formatting differs and goes on, on every run, a run
+# answered by a saved pass too; a file that does not parse fails it. CRLF is treated as
+# LF. It is on by default.
 go_fmt:
   enabled: true                 # default true; false turns the check off
-  # reason: ...                 # required with enabled: false
+  # reason: ...                 # why, with enabled: false
 
 # go fix -diff ./... after the vet steps, in the same modules with go_vet.env,
 # shown as "go fix -diff ./... (backend)" below the root: a rewrite go fix
-# would make fails the gate with its diff. Run go fix ./... in the module
+# would make is printed as its diff, on every run, and the gate goes on; a
+# package that does not compile fails it. Run go fix ./... in the module
 # until go fix -diff ./... is empty (one pass skips rewrites that overlap)
-# and commit them. Off by default: a new Go release brings new rewrites, and
-# after a Go upgrade the step fails in every project that turns it on at
-# once, whatever the change; the failure says so.
+# and commit them. Off by default: a new Go release brings new rewrites.
 go_fix:
   enabled: false                # default false
 
@@ -1814,10 +1805,10 @@ checks:
     extra_patterns: []          # more regexes, matched line by line
     exceptions:
       - path: 'testdata/**'
-        reason: synthetic keys for tests   # a reason is required
+        reason: synthetic keys for tests   # graft names an exception without a reason
   large_files:
     enabled: true               # default true
-    max_binary_bytes: 1048576   # default 1 MiB
+    max_binary_bytes: 1048576   # default 1 MiB; a larger file is printed
     max_text_bytes: 5242880     # default 5 MiB
     binary_extensions: [png, jpg, jpeg, gif, webp, ico, svgz, woff, woff2, ttf, otf, eot, pdf, mp4, webm, wasm]
     exceptions:
@@ -2642,8 +2633,6 @@ graft's version, pid and command line. A
   `load-check` (the preliminary machine check) and `host-check` (the remote
   host availability check); these checks are counted only when each takes at
   least one second. Absent when nothing waited.
-- `pre_queue_s`, on a gate task line, is the time from the gate's start until it first asks to join the load queue (the short wait for the queue guard inside joining is not included), minus waits in that interval already counted in `wait_s` and `wait_why` (including `load-check`, `host-check` and `prequeue turn`). It does not add to those wait fields. Written as 0 when every second of that interval is already a counted wait; absent when the gate never reaches a load queue.
-- `pre_queue_skip`, on a gate task line, gives the short reason the go fix check was skipped before the queue: `busy: io`, `busy: writeback`, `busy: swap`, `busy: quiet`, `turn`, `timeout` or `error`. Absent when the check was not skipped.
 - `core_s`, `forecast_core_s` and `forecast_by`, on the line of a task admitted
   with `load.order: cost`, are what it took in core seconds, what the queue
   expected, and by what: `step`, `profile` or `none`. An interrupted run has no
@@ -4399,7 +4388,7 @@ removes the freeze and journal tags from every remote only after `deployed_sha`
 and the release page journal succeed. If approval collection fails, the page
 is not published and the freeze remains active. If no release page is configured,
 the journal is reported as having no page and `deployed_sha` is sufficient. `graft deploy thaw
-<target> --reason 'reason'` ends it manually and removes the active freeze and journal tags. Before removing them, it writes an annotated `freeze-thaw/<target>/<version>/<time>` tag to each remote; inspect the tag with `git show <tag>` to read the reason later.
+<target> [--reason 'reason']` ends it manually and removes the active freeze and journal tags. Before removing them, it writes an annotated `freeze-thaw/<target>/<version>/<time>` tag to each remote; inspect the tag with `git show <tag>` to read the reason later.
 Existing deploy records do not preserve the previous SHA and approval results
 needed to reconstruct a missing page reliably; there is no automatic page retry.
 
@@ -4520,13 +4509,13 @@ the release commit before its branch is pushed.
   show the path and `secret filename`; the value is not included in the output.
   Exempt a path with the same `checks.secrets.exceptions` entries used for
   content findings; for example, `- path: 'config/.env.production'` with a
-  required explanatory `reason` exempts that file from the secrets check.
+  `reason` exempts that file from the secrets check.
   Binary contents are skipped. Files already committed are not rescanned.
 - **Large files**: a binary file (NUL byte in the first 8000 bytes, git's own
   test) is refused unless its extension is in `binary_extensions`; binary
   files over `max_binary_bytes` and text files over `max_text_bytes` are
-  refused, and so is a symlink to an absolute path (`/x`, `C:\x`), which
-  leads into this machine and nowhere in another clone: one made by mistake
+  printed (`graft: large file: …`) and committed. A symlink to an absolute
+  path (`/x`, `C:\x`) is refused: it leads into this machine and nowhere in another clone: one made by mistake
   inside the tree is staged by a commit that stages all.
 - **Ignored sources**: a commit that changes a `.gitignore` fails when a
   source file is hidden now and was not under HEAD's rules (its regular
@@ -4601,7 +4590,7 @@ the release commit before its branch is pushed.
   do not run it.
   A line containing
   `graft:leak-ok <reason>` passes; `leaks.allow` passes a name or term
-  everywhere. `graft leaks <revision>…` runs the same scan over existing commits,
+  everywhere, an entry without a reason named. `graft leaks <revision>…` runs the same scan over existing commits,
   including merge messages and lines introduced while resolving or editing a
   merge. Merge lines are found with Git's remerge diff, which compares the
   recorded merge with Git's automatic merge and excludes ordinary changes
@@ -4628,7 +4617,7 @@ the release commit before its branch is pushed.
 
 ## Worktrees
 
-`graft worktree archive [--trunk <ref>] [--name <slug>] --reason <text> <branch>`
+`graft worktree archive [--trunk <ref>] [--name <slug>] [--reason <text>] <branch>`
 saves a rejected branch as an annotated `archive/<slug>` tag on every push
 remote, then removes its worktree and the branch here and on the remotes. Every
 step first saves and then removes: what fails leaves the worktree, the branch

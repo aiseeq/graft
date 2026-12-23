@@ -80,10 +80,9 @@ func TestBusySplitGateRunsSmallGofmtWithoutWaiting(t *testing.T) {
 	}
 }
 
-// TestBusySplitGateUnformattedFileFailsWithoutWaiting: the gofmt that does
-// not wait still checks the whole tree, a committed file pre-queue checks of
-// changes do not see with it, and fails the gate.
-func TestBusySplitGateUnformattedFileFailsWithoutWaiting(t *testing.T) {
+// TestBusySplitGateNamesAnUnformattedFileWithoutWaiting: the gofmt that does
+// not wait still checks the whole tree, a committed file with it.
+func TestBusySplitGateNamesAnUnformattedFileWithoutWaiting(t *testing.T) {
 	f, state := userRemoteRepo(t, "")
 	f.write("old.go", "package a\n\nfunc  Old() {}\n")
 	f.git("add", "-A")
@@ -92,10 +91,10 @@ func TestBusySplitGateUnformattedFileFailsWithoutWaiting(t *testing.T) {
 	f.git("tag", "v0.1.0")
 	f.write("b.go", "package a\n\nfunc B() {}\n")
 	out, code, waited := gateOnLoadedMachine(t, f, state)
-	if code != 1 || waited {
-		t.Fatalf("exit %d, waited for this machine %v, want 1 without a wait:\n%s", code, waited, out)
+	if code != 0 || waited {
+		t.Fatalf("exit %d, waited for this machine %v, want 0 without a wait:\n%s", code, waited, out)
 	}
-	if !strings.Contains(out, "Go files need formatting: old.go") || !strings.Contains(out, ": gofmt -l\n") {
+	if !strings.Contains(out, "gofmt would change these files, the gate goes on:\nold.go\n") || !strings.Contains(out, ": gofmt -l\n") {
 		t.Errorf("the gate step gofmt did not name the unformatted file:\n%s", out)
 	}
 }

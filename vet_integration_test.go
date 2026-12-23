@@ -166,11 +166,11 @@ func TestGoVetCanBeTurnedOffWithAReason(t *testing.T) {
 	f.mustGraft("commit", "-m", "feat: x")
 }
 
-func TestGoVetOffWithoutReasonIsRefused(t *testing.T) {
-	f := vetRepo(t, "go_vet:\n  enabled: false\n", map[string]string{"go.mod": vetGoMod, "main.go": vetGood})
-	out, code := f.graft("", "gate")
-	if code == 0 || !strings.Contains(out, "go_vet.reason") {
-		t.Errorf("exit %d:\n%s", code, out)
+func TestGoVetOffWithoutReasonIsNamed(t *testing.T) {
+	f := vetRepo(t, "go_vet:\n  enabled: false\n", map[string]string{"go.mod": vetGoMod, "main.go": vetBad})
+	out := f.mustGraft("gate")
+	if strings.Contains(out, "go vet ./...") || strings.Count(out, "go_vet.reason: no reason given") != 1 {
+		t.Errorf("want vet skipped and the missing reason named once:\n%s", out)
 	}
 }
 
@@ -201,18 +201,17 @@ func TestGateSkipsTestdataVendorAndNodeModulesModules(t *testing.T) {
 	}
 }
 
-func TestGoVetExcludeNeedsAReasonAndSkipsTheDirectory(t *testing.T) {
-	files := func() map[string]string {
-		return map[string]string{"backend/go.mod": vetGoMod, "backend/main.go": vetBad, "tools/go.mod": vetGoMod, "tools/main.go": vetGood}
-	}
-	f := vetRepo(t, "go_vet:\n  exclude: [backend]\n", files())
-	if out, code := f.graft("", "gate"); code == 0 || !strings.Contains(out, "go_vet.reason") {
-		t.Errorf("exclude without a reason: exit %d\n%s", code, out)
-	}
-	f = vetRepo(t, "go_vet:\n  exclude: [backend]\n  reason: generated code\n", files())
-	out := f.mustGraft("gate")
-	if strings.Contains(out, "(backend)") || !strings.Contains(out, "go vet ./... (tools)") {
-		t.Errorf("only tools/ must be vetted:\n%s", out)
+func TestGoVetExcludeSkipsTheDirectory(t *testing.T) {
+	files := map[string]string{"backend/go.mod": vetGoMod, "backend/main.go": vetBad, "tools/go.mod": vetGoMod, "tools/main.go": vetGood}
+	for reason, named := range map[string]bool{"": true, "  reason: generated code\n": false} {
+		f := vetRepo(t, "go_vet:\n  exclude: [backend]\n"+reason, files)
+		out := f.mustGraft("gate")
+		if strings.Contains(out, "(backend)") || !strings.Contains(out, "go vet ./... (tools)") {
+			t.Errorf("only tools/ must be vetted:\n%s", out)
+		}
+		if strings.Contains(out, "go_vet.reason") != named {
+			t.Errorf("reason %q, want it named missing: %v:\n%s", reason, named, out)
+		}
 	}
 }
 

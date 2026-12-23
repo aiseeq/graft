@@ -41,7 +41,7 @@ func TestSmartCommitToken(t *testing.T) {
 	}
 }
 
-func TestPrepareCommitRefusesSmartCommitAfterBranchKey(t *testing.T) {
+func TestPrepareCommitFindsSmartCommitAfterBranchKey(t *testing.T) {
 	tests := []struct {
 		name     string
 		branch   string
@@ -49,16 +49,16 @@ func TestPrepareCommitRefusesSmartCommitAfterBranchKey(t *testing.T) {
 		ticket   bool
 		pattern  string
 		projects []string
-		wantErr  string
+		want     string
 	}{
-		{name: "message token", branch: "work", message: "PROJ-123 #done fix", ticket: true, wantErr: "#done"},
+		{name: "message token", branch: "work", message: "PROJ-123 #done fix", ticket: true, want: "#done"},
 		{name: "numeric issue marker", branch: "work", message: "PROJ-123 fix #1 issue", ticket: true},
 		{name: "command without ticket key", branch: "work", message: "fix #done", ticket: true},
-		{name: "branch key is included", branch: "PROJ-123-x", message: "fix #done", ticket: true, wantErr: "#done"},
+		{name: "branch key is included", branch: "PROJ-123-x", message: "fix #done", ticket: true, want: "#done"},
 		{name: "project without ticket", branch: "work", message: "fix #done"},
 		{name: "url fragment", branch: "work", message: "PROJ-123 see https://example.org/#done", ticket: true},
 		{name: "inline code", branch: "work", message: "PROJ-123 use `#done`", ticket: true},
-		{name: "other project key", branch: "work", message: "OTHER-123 #done", ticket: true, pattern: `[A-Z]+-[0-9]+`, projects: []string{"PROJ"}, wantErr: "#done"},
+		{name: "other project key", branch: "work", message: "OTHER-123 #done", ticket: true, pattern: `[A-Z]+-[0-9]+`, projects: []string{"PROJ"}, want: "#done"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -89,17 +89,14 @@ func TestPrepareCommitRefusesSmartCommitAfterBranchKey(t *testing.T) {
 				}
 			}
 			plan, err := prepareCommit(repo, cfg, test.message, version.Patch, false)
-			if test.wantErr == "" {
-				if err != nil {
-					t.Fatalf("prepareCommit: %v", err)
-				}
-				if test.branch == "PROJ-123-x" && !strings.Contains(plan.message, "PROJ-123") {
-					t.Fatalf("branch key missing from prepared message %q", plan.message)
-				}
-				return
+			if err != nil {
+				t.Fatalf("prepareCommit: %v", err)
 			}
-			if err == nil || !strings.Contains(err.Error(), test.wantErr) || !strings.Contains(err.Error(), "ticket itself") || !strings.Contains(err.Error(), "without #") {
-				t.Fatalf("prepareCommit error = %v; want Smart Commit refusal with rewrite hint", err)
+			if plan.smartCommit != test.want {
+				t.Errorf("Smart Commit token %q, want %q", plan.smartCommit, test.want)
+			}
+			if test.branch == "PROJ-123-x" && !strings.Contains(plan.message, "PROJ-123") {
+				t.Errorf("branch key missing from prepared message %q", plan.message)
 			}
 		})
 	}

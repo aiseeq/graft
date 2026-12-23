@@ -159,7 +159,7 @@ func (a *App) commitAmendCapture(ctx context.Context, repo *gitx.Repo, cfg *conf
 // checkAmended checks the amended commit whole, against its parent.
 func (a *App) checkAmended(ctx context.Context, repo *gitx.Repo, cfg *config.Config, message string, ticketed bool, base, parent string, head headState) error {
 	if ticketed {
-		if err := requireTicket(repo, cfg, message, base); err != nil {
+		if err := a.noteTicket(repo, cfg, message, base, false); err != nil {
 			return err
 		}
 	}
@@ -1479,6 +1479,7 @@ func (a *App) CheckSecrets() error {
 	cfg, err := config.Load(repo.Root)
 	switch {
 	case err == nil:
+		a.noteReasons(cfg)
 		secrets = cfg.Checks.Secrets
 	case !errors.Is(err, config.ErrNotFound):
 		return err
@@ -1504,6 +1505,7 @@ func (a *App) CheckIgnoredSources() error {
 	var ignored config.IgnoredSources
 	switch {
 	case err == nil:
+		a.noteReasons(cfg)
 		ignored = cfg.Checks.IgnoredSources
 	case errors.Is(err, config.ErrNotFound):
 		ignored.Extensions = config.DefaultSourceExtensions

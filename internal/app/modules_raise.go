@@ -27,6 +27,7 @@ type raiseOptions struct {
 // Only an install can consume the gate of its own dependency update.
 type installRaiseGate struct {
 	head, base, inputs string
+	findings           string // what the gate printed without failing
 }
 
 // installGateKey gives an empty key with no error for a checkout that cannot
@@ -254,6 +255,7 @@ func (a *App) gateRaisedModules(ctx context.Context, w *gitx.Repo, wtPath string
 		return fmt.Errorf("build(deps) %s fails the gate: %w", revision, err)
 	}
 	if install != nil {
+		install.findings = internal.GateFindings()
 		// Generated gate outputs would be left behind in this worktree.
 		left, err := leftIgnoredFiles(w)
 		if err != nil {

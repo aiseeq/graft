@@ -135,6 +135,8 @@ type Runner struct {
 	gateKey     string
 	// GateBase is the commit or tree changed-line checks use during a gate.
 	GateBase             string
+	gateFindings         string
+	goFixStep            bool // the running step is the gate's go fix -diff
 	cacheHitMu           sync.Mutex
 	gateCacheHit         bool
 	refusalMarkerWarning sync.Once
@@ -398,9 +400,6 @@ type frame struct {
 	// program is the program a graft exec runs, which tells its kind.
 	program          string
 	waitedBehind     string
-	preQueueS        float64
-	preQueueSet      bool
-	preQueueSkip     string
 	releaseAdmission func() error
 	// worker is set in the exec of a step another graft sent here, and
 	// stepEnd leaves the mark its next step continues by.
@@ -482,12 +481,6 @@ const GoFmtSource = "gofmt -l"
 const LexOutputsSource = "lex check --codex <path> --outputs-under <root>"
 
 const lexOutputsHint = "run lex absorb for the named files, then commit the generated outputs"
-
-// goFixHint follows a failing go_fix step.
-const goFixHint = "go fix has rewrites to make: run go fix ./... in the module, again until go fix -diff ./... is empty (one pass leaves rewrites that overlap), and commit them; a //go:fix inline function left without calls is dead, delete it (glint unused-symbol). " +
-	"A new Go release brings new rewrites: after a Go upgrade this step fails in every project that turns it on, whatever the change"
-
-const goFmtHint = "run gofmt -w <files> and commit them"
 
 // gateStep is a step of the gate with the task that sets its directory,
 // and what to do when it fails.
@@ -581,7 +574,6 @@ func (r *Runner) gateSteps(ctx context.Context) ([]gateStep, error) {
 			steps = append(steps, gateStep{
 				step: config.Step{Argv: []string{"go", "fix", "-diff", "./..."}, Source: inModule(GoFixSource, dir)},
 				task: &config.Task{Dir: dir, Env: r.Config.GoVet.Env}, builtin: true,
-				hint: goFixHint,
 			})
 		}
 	}
@@ -596,7 +588,7 @@ func (r *Runner) gateSteps(ctx context.Context) ([]gateStep, error) {
 	}
 	if r.Config.GoFmt.IsEnabled() && len(mods) > 0 {
 		steps = append(steps, gateStep{
-			step: config.Step{Source: GoFmtSource}, task: &config.Task{}, hint: goFmtHint,
+			step: config.Step{Source: GoFmtSource}, task: &config.Task{},
 			run: func(ctx context.Context) error { return r.checkGoFmt(ctx, mods) }, builtinCost: true,
 			light: func(ctx context.Context) (string, error) { return r.goFmtLight(ctx, mods) },
 		})
@@ -1588,22 +1580,28 @@ func (r *Runner) goModules(goMods []string) ([]string, error) {
 }
 
 // checkGoFmt is the gofmt -l step: it prints the Go files of modules that
-// git lists and go/format would change (or cannot parse), and fails on any.
-// A file belongs to its nearest module, so a module left out of modules
-// (go.work, go_vet.exclude) is not checked through the root.
+// git lists and go/format would change, and fails on the ones it cannot
+// parse. A file belongs to its nearest module, so a module left out of
+// modules (go.work, go_vet.exclude) is not checked through the root.
 func (r *Runner) checkGoFmt(ctx context.Context, modules []string) error {
-	files, err := r.goFmtFiles(ctx, modules, nil)
-	if err != nil || len(files) == 0 {
+	unformatted, broken, err := r.goFmtFiles(ctx, modules)
+	if err != nil {
 		return err
 	}
-	fmt.Fprintln(r.Stdout, strings.Join(files, "\n"))
-	return goFmtFailure(files)
+	if len(unformatted) > 0 {
+		found := goFmtFound + "\n" + strings.Join(unformatted, "\n") + "\n" + goFmtHint + "\n"
+		r.addGateFinding(found)
+		fmt.Fprint(r.Stdout, found)
+	}
+	if len(broken) > 0 {
+		return fmt.Errorf("gofmt cannot parse %s", strings.Join(broken, "; "))
+	}
+	return nil
 }
 
 // goFmtSources are the Go files of the modules gofmt checks, in git's
-// order, a file in a merge conflict once per stage; only, unless nil, limits
-// them to its names.
-func (r *Runner) goFmtSources(ctx context.Context, modules []string, only map[string]bool) ([]string, error) {
+// order, a file in a merge conflict once per stage.
+func (r *Runner) goFmtSources(ctx context.Context, modules []string) ([]string, error) {
 	repo, err := r.repo()
 	if err != nil {
 		return nil, fmt.Errorf("listing Go files: %w", err)
@@ -1625,7 +1623,7 @@ func (r *Runner) goFmtSources(ctx context.Context, modules []string, only map[st
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("checking Go formatting: %w", err)
 		}
-		if !strings.HasSuffix(file, ".go") || only != nil && !only[file] {
+		if !strings.HasSuffix(file, ".go") {
 			continue
 		}
 		dir := path.Dir(file)
@@ -1640,42 +1638,42 @@ func (r *Runner) goFmtSources(ctx context.Context, modules []string, only map[st
 	return files, nil
 }
 
-// goFmtFiles are the files of the modules gofmt would change, sorted; only,
-// unless nil, limits them to its names.
-func (r *Runner) goFmtFiles(ctx context.Context, modules []string, only map[string]bool) ([]string, error) {
-	files, err := r.goFmtSources(ctx, modules, only)
+// goFmtFiles are the files of the modules gofmt would change, sorted, and
+// apart from them the ones it cannot parse, each with its error.
+func (r *Runner) goFmtFiles(ctx context.Context, modules []string) (unformatted, broken []string, err error) {
+	files, err := r.goFmtSources(ctx, modules)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var bad []string
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("checking Go formatting: %w", err)
+			return nil, nil, fmt.Errorf("checking Go formatting: %w", err)
 		}
 		data, err := os.ReadFile(filepath.Join(r.Root, filepath.FromSlash(file)))
 		if errors.Is(err, os.ErrNotExist) {
 			continue // in the index, deleted in the work tree
 		}
 		if err != nil {
-			return nil, fmt.Errorf("reading Go file %s: %w", file, err)
+			return nil, nil, fmt.Errorf("reading Go file %s: %w", file, err)
 		}
 		data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 		// format.Source takes a file without a package clause for a
 		// fragment, which gofmt rejects.
 		if _, err := parser.ParseFile(token.NewFileSet(), "", data, parser.PackageClauseOnly); err != nil {
-			bad = append(bad, file+": "+err.Error())
+			broken = append(broken, file+": "+err.Error())
 			continue
 		}
 		formatted, err := format.Source(data)
 		if err != nil {
-			bad = append(bad, file+": "+err.Error())
+			broken = append(broken, file+": "+err.Error())
 		} else if !bytes.Equal(data, formatted) {
-			bad = append(bad, file)
+			unformatted = append(unformatted, file)
 		}
 	}
-	slices.Sort(bad)
+	slices.Sort(unformatted)
+	slices.Sort(broken)
 	// A file in a merge conflict is listed once per stage.
-	return slices.Compact(bad), nil
+	return slices.Compact(unformatted), slices.Compact(broken), nil
 }
 
 // goFmtModuleDirs are the module directories of the git listing whose
@@ -2082,6 +2080,7 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 	}
 	r.Stdin = nil
 	r.gateReasonsPrinted = make(map[string]bool)
+	r.gateFindings = ""
 	if err := r.preflightGate(steps, advisory); err != nil {
 		return err
 	}
@@ -2110,11 +2109,6 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 	nestedAdmitted := r.heavy > 0 || os.Getenv(AdmittedEnv) != ""
 	if !light {
 		light = r.lightGate(ctx, r.gateKey, false)
-	}
-	if !light && !nestedAdmitted {
-		if err := r.preQueueGoChecks(ctx, steps, f); err != nil {
-			return err
-		}
 	}
 	splitGate, why := false, ""
 	if !light {
@@ -4217,6 +4211,8 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 			}()
 		}
 	}
+	r.goFixStep = builtin && isBuiltinGoFixDiff(s)
+	defer func() { r.goFixStep = false }()
 	var cmd *exec.Cmd
 	var words []string
 	directGoTest := false
@@ -4246,6 +4242,9 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		cmd.Dir = r.taskDir(t)
 		cmd.Env = env
 		local := !r.frames[len(r.frames)-1].remote
+		if r.goFixStep {
+			goFixCommand(cmd, local)
+		}
 		r.stopLocalCommand(cmd, local)
 		if r.frames[len(r.frames)-1].remote {
 			cmd = r.remoteCmd(ctx, cmd, t, vars, threads)
@@ -4437,6 +4436,7 @@ func (r *Runner) builtinGoFixStep(ctx context.Context, source string, trimmed, a
 
 func (r *Runner) builtinTrimmedStep(ctx context.Context, source string, trimmed, argv []string, command func([]string) *exec.Cmd, notice string, rerun func(context.Context, *exec.Cmd, bool, error) bool) error {
 	probe := &vetProbe{}
+	findings := r.gateFindings
 	stdout, stderr := r.Stdout, r.Stderr
 	r.Stdout, r.Stderr = probe.stream(false, false), probe.stream(true, false)
 	held := r.holdRecords()
@@ -4458,6 +4458,7 @@ func (r *Runner) builtinTrimmedStep(ctx context.Context, source string, trimmed,
 		return errors.Join(err, probe.replay(stdout, stderr))
 	}
 	fmt.Fprintln(stderr, notice)
+	r.gateFindings = findings
 	held = r.holdRecords()
 	cmd = command(argv)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
@@ -5609,7 +5610,7 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	}
 	output := stepOutput{
 		control: control, independent: owner != nil, unframed: len(r.frames) == 0,
-		notices: stepLog{dst: r.notices}, warnings: r.Stderr,
+		notices: stepLog{dst: r.notices}, warnings: r.Stderr, keep: r.goFixStep || r.goChecks != nil,
 	}
 	err := output.prepare(cmd, wantStderr, wantStdout, r.hostLists[cmd], remoteStderr)
 	if err != nil {
@@ -5665,6 +5666,9 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	// Like Cmd.Wait, return a copy error only if the command succeeded.
 	if outputErr := output.finish(); err == nil {
 		err = outputErr
+	}
+	for _, kept := range output.kept {
+		r.addGoFixFindings(kept.String())
 	}
 	if loadErr != nil {
 		r.warnRemoteLoad(loadErr)
@@ -5853,6 +5857,8 @@ type stepOutput struct {
 	control            *workerControl
 	independent, piped bool
 	unframed           bool
+	keep               bool // keep the streams' whole output in kept
+	kept               []*keptOutput
 	stdout, stderr     *tailCapture
 	host               *hostWrites
 	notices            stepLog
@@ -5904,7 +5910,7 @@ func (o *stepOutput) prepare(cmd *exec.Cmd, wantStderr, wantStdout bool, host *h
 
 func (o *stepOutput) stream(dst io.Writer, capture bool, host *hostWrites, remote *bytes.Buffer) (io.Writer, *tailCapture, error) {
 	if host == nil && remote == nil {
-		if file, ok := dst.(*os.File); !capture || ok && term.IsTerminal(int(file.Fd())) {
+		if file, ok := dst.(*os.File); !o.keep && (!capture || ok && term.IsTerminal(int(file.Fd()))) {
 			return dst, nil, nil
 		}
 	}
@@ -5918,6 +5924,11 @@ func (o *stepOutput) stream(dst io.Writer, capture bool, host *hostWrites, remot
 	if capture {
 		tail = &tailCapture{}
 		dst = io.MultiWriter(dst, tail)
+	}
+	if o.keep {
+		kept := &keptOutput{}
+		o.kept = append(o.kept, kept)
+		dst = io.MultiWriter(dst, kept)
 	}
 	if remote != nil {
 		dst = io.MultiWriter(dst, remote)
@@ -6064,13 +6075,6 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 	rec.In, rec.Steps, rec.Host, rec.Here, rec.PCSteps = f.in, f.steps, r.hostOf(f), f.here, f.pcSteps
 	rec.Mark, rec.WaitedBehind, rec.CgroupPeakMB, rec.PIDsPeak = f.mark, f.waitedBehind, f.cgroupPeakMB, f.pidsPeak
 	rec.GateKey = gateKeyForFrame(f)
-	if f.task == stats.GateTask && f.preQueueSet {
-		v := f.preQueueS
-		rec.PreQueueS = &v
-	}
-	if f.task == stats.GateTask {
-		rec.PreQueueSkip = f.preQueueSkip
-	}
 	if f.releaseAdmission != nil {
 		if releaseErr := f.releaseAdmission(); releaseErr != nil {
 			fmt.Fprintf(r.Stderr, "graft: %s: releasing admission: %v\n", f.task, releaseErr)
@@ -6604,7 +6608,6 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 			release, admittedNow = sync.OnceValue(admitted), true
 		}
 		r.waitedFor(adm)
-		r.recordGatePreQueue(adm.QueueAt)
 		if err != nil {
 			return nil, err
 		}
@@ -6711,60 +6714,6 @@ func (r *Runner) heavyStartLine(name string) (string, error) {
 	median := time.Duration(own[(len(own)-1)/2] * float64(time.Second)).Round(time.Second)
 	p90 := historyDuration(own[max(0, (len(own)*90+99)/100-1)])
 	return fmt.Sprintf("%s, ~%s by median (p90 %s) without waits", line, median, p90), nil
-}
-
-// recordGatePreQueue records the first load-queue entry for the innermost
-// gate, including admissions made by a step nested inside a split gate.
-func (r *Runner) recordGatePreQueue(queueAt time.Time) {
-	if queueAt.IsZero() {
-		return
-	}
-	for i := len(r.frames) - 1; i >= 0; i-- {
-		f := r.frames[i]
-		if f.task != stats.GateTask {
-			continue
-		}
-		if f.preQueueSet {
-			return
-		}
-		elapsed := max(queueAt.Sub(f.start), 0)
-		spans := slices.Clone(f.use.WaitSpans)
-		slices.SortFunc(spans, func(a, b stats.WaitSpan) int { return a.Start.Compare(b.Start) })
-		var waited time.Duration
-		var coveredUntil time.Time
-		for _, span := range spans {
-			start, end := span.Start, span.End
-			if start.Before(f.start) {
-				start = f.start
-			}
-			if end.After(queueAt) {
-				end = queueAt
-			}
-			if start.Before(coveredUntil) {
-				start = coveredUntil
-			}
-			if end.After(start) {
-				waited += end.Sub(start)
-				coveredUntil = end
-			}
-		}
-		f.preQueueS = max(0, elapsed-waited).Seconds()
-		f.preQueueSet = true
-		return
-	}
-}
-
-// recordGatePreQueueSkip stores a bounded classification on the innermost gate.
-func (r *Runner) recordGatePreQueueSkip(reason string) {
-	for i := len(r.frames) - 1; i >= 0; i-- {
-		f := r.frames[i]
-		if f.task == stats.GateTask {
-			if f.preQueueSkip == "" {
-				f.preQueueSkip = reason
-			}
-			return
-		}
-	}
 }
 
 func (r *Runner) pidsEventsBefore(name string) map[string]uint64 {
@@ -7004,7 +6953,11 @@ func (r *Runner) pastLoad() string {
 		return r.PastLoad
 	}
 	if r.Config != nil && r.Config.PastLoad != "" {
-		return ".graft.yaml past_load: " + r.Config.PastLoad
+		reason := strings.TrimSpace(r.Config.PastLoad)
+		if reason == "" {
+			reason = config.NoReason
+		}
+		return ".graft.yaml past_load: " + reason
 	}
 	return ""
 }

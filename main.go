@@ -17,7 +17,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -700,10 +699,13 @@ func mergeCmd(ctx context.Context, a *app.App, args []string) error {
 			pastLoadSet = true
 		}
 	})
-	if pastLoadSet && !validPastLoadReason(*pastLoad) {
-		return fmt.Errorf("%w: --past-load requires REASON", errUsage)
+	if pastLoadSet {
+		reason, err := pastLoadReason(*pastLoad)
+		if err != nil {
+			return err
+		}
+		a.PastLoad = reason
 	}
-	a.PastLoad = *pastLoad
 	if len(pos) != 1 {
 		return usageOf("merge", "")
 	}
@@ -794,10 +796,15 @@ flags:
 			a.ForceHeavyTask = name
 			args = args[1:]
 		case "--past-load":
-			if len(args) < 2 || !validPastLoadReason(args[1]) {
-				return fmt.Errorf("%w: graft %s --past-load REASON [-- task args]", errUsage, name)
+			usage := fmt.Errorf("%w: graft %s --past-load REASON [-- task args]", errUsage, name)
+			if len(args) < 2 {
+				return usage
 			}
-			a.PastLoad, args = args[1], args[2:]
+			reason, err := pastLoadReason(args[1])
+			if err != nil {
+				return usage
+			}
+			a.PastLoad, args = reason, args[2:]
 		case "--no-cache":
 			a.NoCache, args = true, args[1:]
 		default:
@@ -1313,8 +1320,16 @@ type stringListFlag []string
 func (s *stringListFlag) String() string         { return strings.Join(*s, ",") }
 func (s *stringListFlag) Set(value string) error { *s = append(*s, value); return nil }
 
-func validPastLoadReason(reason string) bool {
-	return strings.TrimSpace(reason) != "" && !strings.HasPrefix(reason, "-")
+// pastLoadReason is the reason --past-load was given; the line of the passed
+// limit names a blank one. A reason that starts with - is another flag.
+func pastLoadReason(reason string) (string, error) {
+	if strings.HasPrefix(reason, "-") {
+		return "", fmt.Errorf("%w: --past-load requires REASON", errUsage)
+	}
+	if strings.TrimSpace(reason) == "" {
+		return config.NoReason, nil
+	}
+	return reason, nil
 }
 
 // execSyntax is graft exec's usage, in its error and in graft help.
@@ -1335,7 +1350,7 @@ func execCmd(ctx context.Context, a *app.App, args []string) error {
 	// graft runs a test_db step on remote_heavy's host without --heavy: the
 	// host's run has admitted it.
 	lightTestDB := opts.TestDB && os.Getenv(tasks.HeavyOriginEnv) != "host"
-	if len(args) < 2 || (!opts.Heavy && (local || lightTestDB || opts.Cores > 0 || opts.MemoryMax != "" || opts.MemoryHigh != "" || opts.PastLoad != "" || len(pass) > 0)) {
+	if len(args) < 2 || (!opts.Heavy && (local || lightTestDB || opts.Cores > 0 || opts.MemoryMax != "" || opts.MemoryHigh != "" || len(pass) > 0)) {
 		return execUsage()
 	}
 	if err := exportExecEnv(pass, local); err != nil {
@@ -1387,10 +1402,14 @@ func parseExecFlag(args []string, opts *app.ExecOptions, local *bool, pass *[]st
 func parseExecValueFlag(args []string, opts *app.ExecOptions, pass *[]string, usage error) (int, error) {
 	switch args[0] {
 	case "--past-load":
-		if len(args) < 2 || !validPastLoadReason(args[1]) {
+		if len(args) < 2 {
 			return 0, usage
 		}
-		opts.PastLoad = args[1]
+		reason, err := pastLoadReason(args[1])
+		if err != nil {
+			return 0, usage
+		}
+		opts.PastLoad = reason
 	case "--env":
 		if len(args) < 2 {
 			return 0, usage
@@ -1433,8 +1452,8 @@ func parseExecMemoryFlag(args []string, opts *app.ExecOptions, usage error) (int
 
 func parseExecCores(value string) (float64, error) {
 	cores, err := strconv.ParseFloat(value, 64)
-	if err != nil || math.IsNaN(cores) || math.IsInf(cores, 0) || cores <= 0 || cores > float64(runtime.NumCPU()) {
-		return 0, fmt.Errorf("%w: exec --cores %q: want a number of cores above 0, at most %d", errUsage, value, runtime.NumCPU())
+	if err != nil || math.IsNaN(cores) || math.IsInf(cores, 0) || cores <= 0 {
+		return 0, fmt.Errorf("%w: exec --cores %q: want a number of cores above 0", errUsage, value)
 	}
 	return cores, nil
 }
@@ -1611,7 +1630,7 @@ func commitCmd(ctx context.Context, a *app.App, args []string) error {
 	var parts multiFlag
 	fs.Var(&parts, "m", "commit message paragraph (repeatable)")
 	file := fs.String("F", "", "read the commit message from a file, - for stdin")
-	noDeps := fs.Bool("no-deps", false, "skip merge.deps on trunk (requires --reason)")
+	noDeps := fs.Bool("no-deps", false, "skip merge.deps on trunk")
 	allowEmpty := fs.Bool("allow-empty", false, "make an empty commit without a version bump")
 	noDepsReason := fs.String("reason", "", "reason for skipping merge.deps")
 	pastLoad := fs.String("past-load", "", "pass CPU load limits with a reference to the user's authorization")
@@ -1626,10 +1645,13 @@ func commitCmd(ctx context.Context, a *app.App, args []string) error {
 			pastLoadSet = true
 		}
 	})
-	if pastLoadSet && !validPastLoadReason(*pastLoad) {
-		return fmt.Errorf("%w: --past-load requires REASON", errUsage)
+	if pastLoadSet {
+		reason, err := pastLoadReason(*pastLoad)
+		if err != nil {
+			return err
+		}
+		a.PastLoad = reason
 	}
-	a.PastLoad = *pastLoad
 	lvl, err := level()
 	if err != nil {
 		return err
@@ -1811,8 +1833,10 @@ func deployCmd(ctx context.Context, a *app.App, args []string) error {
 			pastLoadSet = true
 		}
 	})
-	if pastLoadSet && !validPastLoadReason(*pastLoad) {
-		return fmt.Errorf("%w: --past-load requires REASON", errUsage)
+	if pastLoadSet {
+		if *pastLoad, err = pastLoadReason(*pastLoad); err != nil {
+			return err
+		}
 	}
 	return runDeployCommand(ctx, a, deployCommandArgs{
 		pos: pos, scriptArgs: scriptArgs,

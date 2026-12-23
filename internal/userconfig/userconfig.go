@@ -390,7 +390,8 @@ type Leaks struct {
 	Allow []LeakAllow `yaml:"allow"`
 }
 
-// LeakAllow exempts one name or term match. The reason is mandatory.
+// LeakAllow exempts one name or term match. The leak check names one without
+// a reason.
 type LeakAllow struct {
 	Term   string `yaml:"term"`
 	Reason string `yaml:"reason"`
@@ -548,9 +549,6 @@ func (l *Leaks) normalize(path string) error {
 	for i, a := range l.Allow {
 		if a.Term == "" {
 			return fmt.Errorf("%s: leaks.allow[%d].term: required", path, i)
-		}
-		if strings.TrimSpace(a.Reason) == "" {
-			return fmt.Errorf("%s: leaks.allow[%d] (%s): reason is required", path, i, a.Term)
 		}
 	}
 	return nil

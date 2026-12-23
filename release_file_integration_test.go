@@ -345,20 +345,19 @@ func TestReleaseVersionOnlyNeedsNoTicket(t *testing.T) {
 	f.mustPlainCommit("chore: initial")
 	f.git("branch", "-M", "main")
 	f.git("push", "-u", "origin", "main")
-	f.mustGraft("release", "--minor")
+	if out := f.mustGraft("release", "--minor"); strings.Contains(out, "ticket.required") {
+		t.Fatalf("a release is said to need a ticket:\n%s", out)
+	}
 	f.write("ordinary.txt", "work\n")
-	if out, code := f.graft("", "commit", "-m", "feat: ordinary work"); code == 0 || !strings.Contains(out, "ticket.required") {
-		t.Fatalf("ordinary commit without a ticket: exit %d\n%s", code, out)
+	if out := f.mustGraft("commit", "-m", "feat: ordinary work"); !strings.Contains(out, "ticket.required") {
+		t.Fatalf("ordinary commit without a ticket is not named:\n%s", out)
 	}
-	if err := os.Remove(filepath.Join(f.work, "ordinary.txt")); err != nil {
-		t.Fatal(err)
-	}
-	// Only a release passes with the version files alone: an ordinary
-	// commit of them still names its work item.
+	// Only a release needs no work item for the version files alone: an
+	// ordinary commit of them is named.
 	f.write("VERSION", "0.9.0\n")
 	f.write("package.json", "{\"version\":\"0.9.0\"}\n")
-	if out, code := f.graft("", "commit", "-m", "chore: hand version"); code == 0 || !strings.Contains(out, "ticket.required") {
-		t.Fatalf("ordinary commit of the version files without a ticket: exit %d\n%s", code, out)
+	if out := f.mustGraft("commit", "-m", "chore: hand version"); !strings.Contains(out, "ticket.required") {
+		t.Fatalf("ordinary commit of the version files without a ticket is not named:\n%s", out)
 	}
 }
 

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -142,9 +143,9 @@ func readArchiveSnapshot(tree *gitx.Repo) (archiveSnapshot, error) {
 func prepareWorktreeArchive(ctx context.Context, a *App, repo *gitx.Repo, cfg *config.Config, o WorktreeArchiveOptions) (*worktreeArchivePlan, error) {
 	// The reason is stored trimmed and verbatim (createWorktreeArchiveTag), so
 	// the continuation check compares it with what the tag holds.
-	o.Reason = strings.TrimSpace(o.Reason)
-	if o.Branch == "" || o.Reason == "" {
-		return nil, fmt.Errorf("worktree archive requires <branch> and --reason")
+	o.Reason = cmp.Or(strings.TrimSpace(o.Reason), config.NoReason)
+	if o.Branch == "" {
+		return nil, fmt.Errorf("worktree archive requires <branch>")
 	}
 	slug := o.Name
 	if slug == "" {

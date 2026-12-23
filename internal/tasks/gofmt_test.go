@@ -64,11 +64,14 @@ func TestCheckGoFmt(t *testing.T) {
 	var out bytes.Buffer
 	r := &Runner{Root: root, Config: &config.Config{GoVet: config.GoVet{Exclude: []string{"module/generated"}}, GoFmt: config.GoFmt{Enabled: new(true)}}, Stdout: &out}
 	err := r.checkGoFmt(context.Background(), []string{"module"})
-	if err == nil {
-		t.Fatal("unformatted and unparsable files must fail")
+	if err == nil || !strings.Contains(err.Error(), "module/parse.go: ") || !strings.Contains(err.Error(), "module/nopkg.go: ") || strings.Contains(err.Error(), "module/bad.go") {
+		t.Fatalf("only the files gofmt cannot parse must fail: %v", err)
 	}
 	got := out.String()
-	for _, name := range []string{"module/bad.go", "module/parse.go: ", "module/nopkg.go: ", "module/old/x.go"} {
+	if got != r.GateFindings() || !strings.Contains(got, goFmtHint) {
+		t.Errorf("the gate kept %q of %q", r.GateFindings(), got)
+	}
+	for _, name := range []string{"module/bad.go", "module/old/x.go"} {
 		if !strings.Contains(got, name) {
 			t.Errorf("missing %s in %q", name, got)
 		}
@@ -115,11 +118,9 @@ func TestCheckGoFmtListsAConflictOnce(t *testing.T) {
 	git("merge", "-q", "other")
 	var out bytes.Buffer
 	r := &Runner{Root: root, Config: &config.Config{}, Stdout: &out}
-	if err := r.checkGoFmt(context.Background(), []string{"."}); err == nil || !strings.Contains(err.Error(), "a.go") {
-		t.Fatalf("a file with conflict markers must fail naming it: %v", err)
-	}
-	if n := strings.Count(out.String(), "a.go"); n != 1 {
-		t.Errorf("a.go listed %d times:\n%s", n, out.String())
+	err := r.checkGoFmt(context.Background(), []string{"."})
+	if err == nil || strings.Count(err.Error(), "a.go") != 1 {
+		t.Fatalf("a file with conflict markers must fail naming it once: %v", err)
 	}
 }
 
@@ -128,8 +129,8 @@ func TestCheckGoFmtListsAConflictOnce(t *testing.T) {
 func TestBuiltinStepFailureHasReason(t *testing.T) {
 	f := &frame{task: "gate"}
 	r := &Runner{frames: []*frame{f}, noRepoName: true}
-	err := r.measureFunc(GoFmtSource, func() error { return errors.New("Go files need formatting: a.go") }, false)
-	if err == nil || f.reason != "Go files need formatting: a.go" || f.exit != 1 {
+	err := r.measureFunc(GoFmtSource, func() error { return errors.New("gofmt cannot parse a.go: expected declaration") }, false)
+	if err == nil || f.reason != "gofmt cannot parse a.go: expected declaration" || f.exit != 1 {
 		t.Fatalf("err %v, frame reason %q exit %d", err, f.reason, f.exit)
 	}
 }

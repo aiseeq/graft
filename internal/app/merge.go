@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -427,9 +428,7 @@ func (s *mergeState) validateRequest() error {
 	if s.opts.Message != "" && s.opts.Mode != "merge" {
 		return fmt.Errorf("-m requires --mode merge")
 	}
-	if s.opts.NoDeps && strings.TrimSpace(s.opts.NoDepsReason) == "" {
-		return fmt.Errorf("--no-deps requires --reason <text>")
-	}
+	s.opts.NoDepsReason = cmp.Or(strings.TrimSpace(s.opts.NoDepsReason), config.NoReason)
 	return nil
 }
 
@@ -1205,7 +1204,7 @@ func sameRemoteSet(a, b []string) bool {
 
 func (s *mergeState) runResultChecks() error {
 	if s.opts.NoDeps {
-		s.a.printf("merge deps skipped: %s", strings.TrimSpace(s.opts.NoDepsReason))
+		s.a.printf("merge deps skipped: %s", s.opts.NoDepsReason)
 	}
 	if s.fastForward {
 		s.a.printf("merge mode: fast-forward")
@@ -1232,7 +1231,7 @@ func (s *mergeState) runContentChecks() error {
 		return fmt.Errorf("merge content checks failed: %w", err)
 	}
 	if s.resultCfg.Ticket != nil && s.mode == "merge" {
-		if err := requireTicket(s.w, s.resultCfg, s.message, ""); err != nil {
+		if err := s.a.noteTicket(s.w, s.resultCfg, s.message, "", false); err != nil {
 			return err
 		}
 	}

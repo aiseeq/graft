@@ -116,6 +116,9 @@ func (a *App) Commit(ctx context.Context, opts CommitOptions) (retErr error) {
 		if err != nil {
 			return err
 		}
+		if plan.smartCommit != "" {
+			a.warn("the commit message contains the Smart Commit token %s: a tracker that reads Smart Commits changes the ticket by it", plan.smartCommit)
+		}
 		if opts.NoDeps || strings.TrimSpace(opts.NoDepsReason) != "" {
 			fmt.Fprintln(a.Stderr, "graft: --no-deps: graft commit no longer runs merge.deps")
 		}
@@ -173,6 +176,8 @@ type commitPlan struct {
 	// version files and needs no work item under ticket.required.
 	release    bool
 	allowEmpty bool
+	// smartCommit is the Smart Commit token of the message, "" without one.
+	smartCommit string
 }
 
 func prepareCommit(repo *gitx.Repo, cfg *config.Config, msg string, level version.Level, allowEmpty bool) (commitPlan, error) {
@@ -209,6 +214,7 @@ func prepareCommit(repo *gitx.Repo, cfg *config.Config, msg string, level versio
 	if cfg.Ticket != nil && !config.BranchMatches(cfg.Ticket.Skip, branch) {
 		msg = message.WithKey(msg, message.BranchKey(branch, cfg.Ticket.Regexp))
 	}
+	var smartCommit string
 	if cfg.Ticket != nil {
 		subject, _, _ := strings.Cut(msg, "\n")
 		takesWork, err := isWorkRemovingRevert(repo, deliveredCommit{subject: subject, body: msg}, nil, unknownRevertTargetUsesSubject)
@@ -216,12 +222,12 @@ func prepareCommit(repo *gitx.Repo, cfg *config.Config, msg string, level versio
 			return plan, err
 		}
 		if !takesWork {
-			if token := smartCommitToken(msg); token != "" && cfg.Ticket.Regexp != nil && len(message.WordKeys(msg, cfg.Ticket.Regexp)) > 0 {
-				return plan, fmt.Errorf("commit message contains Smart Commit token %s: change ticket transitions and comments in the ticket itself, not through a commit; rewrite the message without # (for example, %s)", token, strings.TrimPrefix(token, "#"))
+			if cfg.Ticket.Regexp != nil && len(message.WordKeys(msg, cfg.Ticket.Regexp)) > 0 {
+				smartCommit = smartCommitToken(msg)
 			}
 		}
 	}
-	return commitPlan{branch: branch, remotes: remotes, message: msg, bump: bump, allowEmpty: emptyOK}, nil
+	return commitPlan{branch: branch, remotes: remotes, message: msg, bump: bump, allowEmpty: emptyOK, smartCommit: smartCommit}, nil
 }
 
 var smartCommitTokenPattern = regexp.MustCompile(`(^|[\s\p{Z}])(#\p{L}[\p{L}\p{N}_-]*)`)
@@ -237,14 +243,10 @@ func smartCommitToken(msg string) string {
 	return match[2]
 }
 
-// requireTicket refuses, under ticket.required, a commit that names no work
-// item: a revert and a commit that changes only files that ship nothing pass.
-// The commit's files are the index against base, HEAD when it is "".
-func requireTicket(repo *gitx.Repo, cfg *config.Config, msg, base string) error {
-	return requireTicketWithVersion(repo, cfg, msg, base, false)
-}
-
-func requireTicketWithVersion(repo *gitx.Repo, cfg *config.Config, msg, base string, releaseVersion bool) error {
+// noteTicket warns, under ticket.required, of a commit that names no work
+// item: a revert and a commit that changes only files that ship nothing need
+// none. The commit's files are the index against base, HEAD when it is "".
+func (a *App) noteTicket(repo *gitx.Repo, cfg *config.Config, msg, base string, releaseVersion bool) error {
 	if !cfg.Ticket.Required || hasTicketKey(cfg, msg) {
 		return nil
 	}
@@ -279,11 +281,12 @@ func requireTicketWithVersion(repo *gitx.Repo, cfg *config.Config, msg, base str
 	if cfg.ShipsNothing(contentFiles) || versionOnly {
 		return nil
 	}
-	message := fmt.Sprintf("the commit names no work item (ticket.required): put a key matching %s in the message or commit from a branch named for the item; only a revert and changes ignored by every approved_release target need none", cfg.Ticket.Pattern)
+	note := fmt.Sprintf("the commit names no work item (ticket.required): put a key matching %s in the message or commit from a branch named for the item; only a revert and changes ignored by every approved_release target need none", cfg.Ticket.Pattern)
 	if hint := strings.TrimSpace(cfg.Ticket.Hint); hint != "" {
-		message += "\n" + hint
+		note += "\n" + hint
 	}
-	return errors.New(message)
+	a.warn("%s", note)
+	return nil
 }
 
 // hasTicketKey tells whether some whole word of msg is a work item key; with
@@ -616,7 +619,7 @@ func (a *App) checkCommitContents(ctx context.Context, repo *gitx.Repo, cfg *con
 		a.recordLightStep("leaks", leaksElapsed)
 	}
 	if !plan.release && cfg.Ticket != nil && !config.BranchMatches(cfg.Ticket.Skip, plan.branch) {
-		if err := requireTicket(repo, cfg, plan.message, plan.head.sha); err != nil {
+		if err := a.noteTicket(repo, cfg, plan.message, plan.head.sha, false); err != nil {
 			return undo(err)
 		}
 	}
@@ -699,7 +702,7 @@ func (a *App) prepareReleaseGate(ctx context.Context, repo *gitx.Repo, cfg *conf
 		return undo(errGateLeftHead)
 	}
 	if cfg.Ticket != nil && !config.BranchMatches(cfg.Ticket.Skip, plan.branch) {
-		if err := requireTicketWithVersion(repo, cfg, plan.message, "", plan.release); err != nil {
+		if err := a.noteTicket(repo, cfg, plan.message, "", plan.release); err != nil {
 			return undo(err)
 		}
 	}

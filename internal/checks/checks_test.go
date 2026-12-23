@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,18 +195,14 @@ func TestLargeFiles(t *testing.T) {
 		link("lib", "../lib"),
 		link("ratio", "ab:c"),
 	}
+	// The value is Size: a size is printed, a type and a symlink refuse.
 	got := map[string]bool{}
 	for _, f := range LargeFiles(files, cfg.Checks.LargeFiles) {
-		got[f.Path] = true
+		got[f.Path] = f.Size
 	}
-	want := map[string]bool{"app": true, "photo.jpg": true, "data.json": true, "root": true, "drive": true, "unc": true}
-	if len(got) != len(want) {
+	want := map[string]bool{"app": false, "photo.jpg": true, "data.json": true, "root": false, "drive": false, "unc": false}
+	if !maps.Equal(got, want) {
 		t.Errorf("findings %v, want %v", got, want)
-	}
-	for p := range want {
-		if !got[p] {
-			t.Errorf("%s not reported", p)
-		}
 	}
 }
 

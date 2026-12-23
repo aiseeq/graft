@@ -174,7 +174,7 @@ func TestIgnoredSourcesConfig(t *testing.T) {
 		name, yaml, want string
 	}{
 		{"extension", "extensions: [.go]", "bare extension"},
-		{"reason", "exceptions: [{path: 'generated/**'}]", "reason is required"},
+		{"path", "exceptions: [{reason: generated}]", "path: required"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Parse([]byte(minimal + "checks:\n  ignored_sources:\n    " + tc.yaml + "\n"))
@@ -255,37 +255,59 @@ func TestTicketHintRequiresPattern(t *testing.T) {
 
 func TestParseErrors(t *testing.T) {
 	cases := map[string]string{
-		"missing schema":            "version:\n  mode: none\n",
-		"unknown key":               minimal + "gates: []\n",
-		"missing mode":              "schema: 1\nversion: {}\n",
-		"bad mode":                  "schema: 1\nversion:\n  mode: semver\n",
-		"sync outside file mode":    "schema: 1\nversion:\n  mode: git-tag\n  sync: [{path: a, format: plain}]\n",
-		"reason outside none":       "schema: 1\nversion:\n  mode: git-tag\n  reason: r\n",
-		"reason in file mode":       "schema: 1\nversion:\n  mode: file\n  reason: r\n",
-		"regex without group":       "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: regex, pattern: 'v.*'}]\n",
-		"regex two groups":          "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: regex, pattern: '(a)(b)'}]\n",
-		"json without key":          "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: json}]\n",
-		"unknown format":            "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: toml}]\n",
-		"path escapes tree":         "schema: 1\nversion:\n  mode: file\n  file: ../VERSION\n",
-		"absolute path":             "schema: 1\nversion:\n  mode: file\n  file: /etc/VERSION\n",
-		"exception w/o reason":      minimal + "checks:\n  secrets:\n    exceptions: [{path: a}]\n",
-		"shell in gate":             minimal + "gate: ['make a && make b']\n",
-		"go_vet off w/o reason":     minimal + "go_vet:\n  enabled: false\n",
-		"go_vet exclude w/o reason": minimal + "go_vet:\n  exclude: [backend]\n",
-		"go_vet exclude escapes":    minimal + "go_vet:\n  exclude: [../x]\n  reason: r\n",
-		"empty ticket":              minimal + "ticket: {}\n",
-		"duplicate remote":          minimal + "push:\n  remotes: [a, a]\n",
-		"dotted extension":          minimal + "checks:\n  large_files:\n    binary_extensions: [.png]\n",
-		"negative timeout":          minimal + "lock:\n  timeout: -1s\n",
-		"invalid gate limit":        minimal + "limits: {gate: not-a-duration}\n",
-		"unknown limit key":         minimal + "limits: {other: 1m}\n",
-		"limit key given twice":     minimal + "limits: {gate: 1m, gate: 2m}\n",
-		"template is dotenv":        minimal + "dotenv_template: .env\n",
-		"template escapes tree":     minimal + "dotenv_template: ../.env.example\n",
+		"missing schema":         "version:\n  mode: none\n",
+		"unknown key":            minimal + "gates: []\n",
+		"missing mode":           "schema: 1\nversion: {}\n",
+		"bad mode":               "schema: 1\nversion:\n  mode: semver\n",
+		"sync outside file mode": "schema: 1\nversion:\n  mode: git-tag\n  sync: [{path: a, format: plain}]\n",
+		"regex without group":    "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: regex, pattern: 'v.*'}]\n",
+		"regex two groups":       "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: regex, pattern: '(a)(b)'}]\n",
+		"json without key":       "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: json}]\n",
+		"unknown format":         "schema: 1\nversion:\n  mode: file\n  sync: [{path: a, format: toml}]\n",
+		"path escapes tree":      "schema: 1\nversion:\n  mode: file\n  file: ../VERSION\n",
+		"absolute path":          "schema: 1\nversion:\n  mode: file\n  file: /etc/VERSION\n",
+		"shell in gate":          minimal + "gate: ['make a && make b']\n",
+		"go_vet exclude escapes": minimal + "go_vet:\n  exclude: [../x]\n  reason: r\n",
+		"empty ticket":           minimal + "ticket: {}\n",
+		"duplicate remote":       minimal + "push:\n  remotes: [a, a]\n",
+		"dotted extension":       minimal + "checks:\n  large_files:\n    binary_extensions: [.png]\n",
+		"negative timeout":       minimal + "lock:\n  timeout: -1s\n",
+		"invalid gate limit":     minimal + "limits: {gate: not-a-duration}\n",
+		"unknown limit key":      minimal + "limits: {other: 1m}\n",
+		"limit key given twice":  minimal + "limits: {gate: 1m, gate: 2m}\n",
+		"template is dotenv":     minimal + "dotenv_template: .env\n",
+		"template escapes tree":  minimal + "dotenv_template: ../.env.example\n",
 	}
 	for name, data := range cases {
 		if _, err := Parse([]byte(data)); err == nil {
 			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+// TestReasonNotes: a turned-off check, an exemption and a permission without a
+// reason load, and so does a reason nothing reads; each is named once.
+func TestReasonNotes(t *testing.T) {
+	for _, tc := range []struct{ name, yaml, want string }{
+		{"exception", minimal + "checks: {secrets: {exceptions: [{path: a}, {path: b, reason: r}]}}\n", "checks.secrets.exceptions[0] (a)"},
+		{"ignored source", minimal + "checks: {ignored_sources: {exceptions: [{path: 'generated/**'}]}}\n", "checks.ignored_sources.exceptions[0] (generated/**)"},
+		{"large file", minimal + "checks: {large_files: {exceptions: [{path: a, reason: ' '}]}}\n", "checks.large_files.exceptions[0] (a)"},
+		{"revert", minimal + "checks: {reverts: {exceptions: [{path: a}]}}\n", "checks.reverts.exceptions[0] (a)"},
+		{"go_vet off", minimal + "go_vet: {enabled: false}\n", "go_vet.reason"},
+		{"go_vet exclude", minimal + "go_vet: {exclude: [backend]}\n", "go_vet.reason"},
+		{"go_fmt off", minimal + "go_fmt: {enabled: false}\n", "go_fmt.reason"},
+		{"past_load", minimal + "past_load: ' '\n", "past_load"},
+		{"version reason", "schema: 1\nversion: {mode: git-tag, reason: r}\n", "version.reason has no effect"},
+		{"all given", minimal + "go_vet: {enabled: false, reason: r}\npast_load: r\n", ""},
+	} {
+		cfg, err := Parse([]byte(tc.yaml))
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		notes := cfg.ReasonNotes()
+		if tc.want == "" && len(notes) > 0 || tc.want != "" && (len(notes) != 1 || !strings.Contains(notes[0], tc.want)) {
+			t.Errorf("%s: notes %q, want %q", tc.name, notes, tc.want)
 		}
 	}
 }

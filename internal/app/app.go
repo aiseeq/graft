@@ -70,6 +70,7 @@ type App struct {
 	// on a work tree file graft is about to compare and replace.
 	beforeWorkTreeSwap func(path string)
 	beforeOpen         func()
+	reasonsNoted       bool
 	beforeLockRelease  func() error
 }
 
@@ -92,7 +93,19 @@ func (a *App) open() (*gitx.Repo, *config.Config, error) {
 	if err := a.requireGraft(cfg); err != nil {
 		return nil, nil, err
 	}
+	a.noteReasons(cfg)
 	return repo, cfg, nil
+}
+
+// noteReasons prints, once a command, the reasons the project's config lacks.
+func (a *App) noteReasons(cfg *config.Config) {
+	if cfg == nil || a.reasonsNoted {
+		return
+	}
+	a.reasonsNoted = true
+	for _, note := range cfg.ReasonNotes() {
+		fmt.Fprintln(a.Stderr, "graft: "+note)
+	}
 }
 
 // requireGraft refuses to work on a project that needs a newer graft: an
@@ -501,10 +514,23 @@ func checksBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, 
 	if err != nil {
 		return err
 	}
-	if len(findings) > 0 {
+	if findings, _ = splitSizes(findings); len(findings) > 0 {
 		return &ChecksError{Findings: findings}
 	}
 	return nil
+}
+
+// splitSizes parts the findings that refuse from the files over a size limit,
+// which runChecks prints.
+func splitSizes(findings []checks.Finding) (refused, sizes []checks.Finding) {
+	for _, f := range findings {
+		if f.Size {
+			sizes = append(sizes, f)
+		} else {
+			refused = append(refused, f)
+		}
+	}
+	return refused, sizes
 }
 
 // runChecks inspects the index: the content checks and the version files
@@ -517,6 +543,10 @@ func runChecksTimed(ctx context.Context, repo *gitx.Repo, cfg *config.Config, me
 	findings, err := contentFindingsTimed(ctx, repo, cfg, message, revertBase, log, leaksTime)
 	if err != nil {
 		return err
+	}
+	findings, sizes := splitSizes(findings)
+	for _, f := range sizes {
+		fmt.Fprintf(log, "graft: large file: %s\n", f)
 	}
 	drift, err := checks.VersionSync(repo, cfg.Version)
 	if err != nil {
