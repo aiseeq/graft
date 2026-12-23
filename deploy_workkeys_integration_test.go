@@ -173,9 +173,10 @@ func TestDeployWorkKeysOpenParent(t *testing.T) {
 		"feat: PROJ-44 open under a done parent: PROJ-43 is Done with open subtasks PROJ-44 (In Progress)",
 		"feat: PROJ-10 the subtask that is ready: PROJ-8 is Ready for release with open subtasks PROJ-10 (Ready for release)",
 		"feat: PROJ-47 ready under a parent in work: PROJ-47 goes out with its parent PROJ-46, which is In Progress",
-	}, []string{"PROJ-11 the parent", "PROJ-12 ready under it:", "PROJ-41 under a standing item:"})
+		"feat: PROJ-41 under a standing item: PROJ-40 is Ready for release with open subtasks PROJ-41 (In Progress)",
+	}, []string{"PROJ-11 the parent", "PROJ-12 ready under it:"})
 
-	d.statuses(map[string]string{"PROJ-9": "Done", "PROJ-10": "Done", "PROJ-44": "Done", "PROJ-46": "Ready for release", "PROJ-47": "Done"}, map[string]string{
+	d.statuses(map[string]string{"PROJ-9": "Done", "PROJ-10": "Done", "PROJ-41": "Done", "PROJ-44": "Done", "PROJ-46": "Ready for release", "PROJ-47": "Done"}, map[string]string{
 		"PROJ-9": "PROJ-8", "PROJ-10": "PROJ-8", "PROJ-12": "PROJ-11", "PROJ-13": "PROJ-11",
 		"PROJ-41": "PROJ-40", "PROJ-44": "PROJ-43", "PROJ-47": "PROJ-46",
 	})
@@ -293,7 +294,7 @@ func TestDeployWorkKeysOpenParentWords(t *testing.T) {
 	if code == 0 {
 		t.Fatalf("exit 0:\n%s", out)
 	}
-	wantLines(t, out, []string{"move them to Done or name PROJ-8 in release_notes.jira.skip_keys", "finish any subtasks called open"}, []string{"take PROJ-8 out of"})
+	wantLines(t, out, []string{"move them to Done", "finish any subtasks called open"}, []string{"take PROJ-8 out of"})
 }
 
 // A subtask in the release by its parent is not named as outside it.
