@@ -5821,6 +5821,9 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		}
 	}
 	r.noteRemoteStep(cmd)
+	if r.frames[len(r.frames)-1].remote {
+		use.HostSpans = append(use.HostSpans, stats.NewWaitSpan(start, start.Add(use.Wall), WhyHost))
+	}
 	if code != 0 && memoryErr == nil && errors.Is(ctx.Err(), context.Canceled) {
 		reason = "cancelled"
 	}

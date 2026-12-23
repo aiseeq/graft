@@ -122,6 +122,44 @@ func TestRecordCost(t *testing.T) {
 	}
 }
 
+// TestStepsOnHostAreNotOwnTime: a task that sent its step to the host tells
+// the graft above it when that step ran, and neither counts the time as its
+// own.
+func TestStepsOnHostAreNotOwnTime(t *testing.T) {
+	p := newPCFirst(t)
+	journal := filepath.Join(t.TempDir(), "waits")
+	writeTestFile(t, journal, "")
+	t.Setenv(childWaitEnv, journal)
+	const ran = 300 * time.Millisecond
+	step := func(heavy bool) stats.Usage {
+		t.Helper()
+		writeTestFile(t, journal, "")
+		r := p.runner(&config.Config{Tasks: map[string]*config.Task{"wrapped": {Heavy: heavy, Run: []config.Step{{Argv: []string{"sleep", "0.3"}}}}}}, io.Discard, io.Discard)
+		defer r.Close()
+		if err := r.Run(t.Context(), "wrapped", nil); err != nil {
+			t.Fatal(err)
+		}
+		use := stats.Usage{Wall: time.Minute}
+		(&childWaits{path: journal}).addTo(&use, os.Stderr)
+		return use
+	}
+	if use := step(true); use.Own() > time.Minute-ran || use.Own() < time.Minute-20*ran {
+		t.Errorf("a step on the host: own time %v of a minute; want it less the %v there", use.Own(), ran)
+	}
+	if use := step(false); use.Own() != time.Minute {
+		t.Errorf("a step here: own time %v; want the whole minute", use.Own())
+	}
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	f := &frame{task: "test", releaseAdmission: func() error { return nil }}
+	r.forecastCost(f)
+	start := time.Now()
+	use := stats.Usage{Wall: time.Hour, User: time.Second, HostSpans: []stats.WaitSpan{stats.NewWaitSpan(start, start.Add(time.Hour-10*time.Second), WhyHost)}}
+	var rec stats.Record
+	if err := r.recordCost(f, &rec, use); err != nil || rec.CoreS != 3 {
+		t.Errorf("an hour of which 10s here: cost %g, %v; want 3", rec.CoreS, err)
+	}
+}
+
 // TestCostKeyNotInStepEnv: the key that came with a step reaches no command,
 // and the caller does not pass a key of its own.
 func TestCostKeyNotInStepEnv(t *testing.T) {

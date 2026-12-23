@@ -44,7 +44,8 @@ func (r *Runner) recordCost(f *frame, rec *stats.Record, use stats.Usage) error 
 	if rec.Interrupted {
 		return nil
 	}
-	rec.CoreS = stats.CoreS(max(0, use.Wall-use.Wait).Seconds(), (use.User + use.Sys).Seconds())
+	// The time of its steps on another machine loads that one.
+	rec.CoreS = stats.CoreS(use.Own().Seconds(), (use.User + use.Sys).Seconds())
 	if rec.Exit != 0 && rec.CoreS < f.forecast.CoreS {
 		return nil
 	}

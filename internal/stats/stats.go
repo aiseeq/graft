@@ -275,6 +275,8 @@ type Usage struct {
 	WaitWhy map[string]time.Duration
 	// WaitSpans carries the actual intervals through nested processes.
 	WaitSpans []WaitSpan
+	// HostSpans are the intervals its steps ran on another machine.
+	HostSpans []WaitSpan
 	// MaxRSS is the peak resident memory in bytes; RSSKnown is false where
 	// the OS does not report it.
 	MaxRSS   int64
@@ -365,6 +367,7 @@ func (s *Usage) Add(u Usage) {
 	s.Sys += u.Sys
 	s.Wait += u.Wait
 	s.WaitSpans = append(s.WaitSpans, u.WaitSpans...)
+	s.HostSpans = append(s.HostSpans, u.HostSpans...)
 	for why, d := range u.WaitWhy {
 		if s.WaitWhy == nil {
 			s.WaitWhy = map[string]time.Duration{}

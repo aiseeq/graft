@@ -51,3 +51,12 @@ func (s *Usage) UnionWaits() {
 		end = span.End
 	}
 }
+
+// Own is the part of Wall the run neither waited nor had a step on another
+// machine.
+func (s Usage) Own() time.Duration {
+	waits, away := Usage{WaitSpans: s.WaitSpans}, Usage{WaitSpans: slices.Concat(s.WaitSpans, s.HostSpans)}
+	waits.UnionWaits()
+	away.UnionWaits()
+	return max(0, s.Wall-s.Wait-(away.Wait-waits.Wait))
+}
