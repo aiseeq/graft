@@ -23,7 +23,7 @@ func TestAcquireFIFOUnreadEndsWithItsContext(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		lk, err := AcquireFIFOUnread(ctx, path, 10*time.Millisecond, "waiter", w)
+		lk, err := AcquireFIFO(ctx, path, 10*time.Millisecond, "waiter", w)
 		if lk != nil {
 			err = errors.Join(err, errors.New("took the lock"), lk.Release())
 		}
@@ -52,7 +52,7 @@ func TestAcquireFIFOUnreadEndsWithItsContext(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want the canceled context", err)
 	}
-	lk, err := AcquireFIFOUnread(t.Context(), path, time.Second, "next", io.Discard)
+	lk, err := AcquireFIFO(t.Context(), path, time.Second, "next", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestAcquireFIFOUnreadReportsAFailedReturn(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := AcquireFIFOUnread(ctx, path, 10*time.Millisecond, "waiter", &cancelAtEnd{w, cancel})
+		_, err := AcquireFIFO(ctx, path, 10*time.Millisecond, "waiter", &cancelAtEnd{w, cancel})
 		done <- err
 	}()
 	first := make([]byte, 1)

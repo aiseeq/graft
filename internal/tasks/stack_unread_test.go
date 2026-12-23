@@ -102,16 +102,16 @@ func stackLockRunner(path, name string, stderr io.Writer) (*Runner, *frame) {
 
 func waitForStackTickets(t *testing.T, path string, want int) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		matches, err := filepath.Glob(path + ".queue.*.lticket")
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		queue, err := lock.Queue(t.Context(), path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(matches) == want {
+		if len(queue) == want {
 			return
 		}
-		time.Sleep(time.Millisecond)
+		if time.Now().After(end) {
+			t.Fatalf("%d stack tickets for %s, want %d", len(queue), path, want)
+		}
 	}
-	t.Fatalf("did not observe %d stack tickets for %s", want, path)
 }

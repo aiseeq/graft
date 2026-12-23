@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+
+	"github.com/aiseeq/graft/v2/internal/unreadlog"
 )
 
 // retryDelay is how often a waiting process retries the lock.
@@ -128,23 +130,48 @@ func AcquireFIFO(ctx context.Context, path string, timeout time.Duration, holder
 // AcquireFIFOMode removes the ticket only after acquiring the file lock.
 // Consecutive readers can therefore share it, but once a writer heads the
 // queue no later reader can take the file lock until the writer releases it.
-func AcquireFIFOMode(ctx context.Context, path string, mode Mode, timeout time.Duration, holder string, log io.Writer) (lk *Lock, retErr error) {
+//
+// The messages of the wait do not hold it up. A waiter whose turn has come
+// while nobody has read them gives the turn away, and comes back to its place
+// once they are read.
+func AcquireFIFOMode(ctx context.Context, path string, mode Mode, timeout time.Duration, holder string, out io.Writer) (*Lock, error) {
+	log := unreadlog.New(out)
+	// Whatever the outcome, the caller's next message follows those of the wait.
+	defer log.ReadWithin(context.WithoutCancel(ctx), unreadWait)
 	ticket, err := JoinFIFOWithTimeout(ctx, path, holder, false, timeout, log)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if err := ticket.Leave(); err != nil {
-			retErr = errors.Join(retErr, err)
-			if lk != nil {
-				retErr = errors.Join(retErr, lk.Release())
-				lk = nil
+	var waited time.Duration
+	for {
+		lk, _, err := waitFIFO(ctx, path, mode, timeout, ticket.name, holder, log, nil, nil)
+		// The lock is held for this second at most: with a reader the messages
+		// are gone by now.
+		if err == nil && log.ReadWithin(ctx, unreadWait) {
+			if err = ticket.Leave(); err == nil {
+				lk.Waited += waited
+				return lk, nil
 			}
 		}
-	}()
-	lk, _, err = waitFIFO(ctx, path, mode, timeout, ticket.name, holder, log, nil, nil)
-	return lk, err
+		if lk != nil {
+			waited += lk.Waited
+			err = errors.Join(err, lk.Release())
+		}
+		if err = errors.Join(err, ticket.Leave()); err != nil {
+			return nil, err
+		}
+		if !log.Read(ctx) {
+			return nil, ctx.Err()
+		}
+		if ticket, err = ticket.Rejoin(ctx); err != nil {
+			return nil, err
+		}
+	}
 }
+
+// unreadWait is how long a waiter with the lock in hand waits for its messages
+// to be read.
+const unreadWait = time.Second
 
 // FIFOWait is what a wait in a FIFO queue saw, kept also when the wait
 // fails: whom it waited behind and how long while quiet mode was on.
