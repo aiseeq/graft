@@ -333,24 +333,11 @@ keeps its ticket, its place in the queue; before the next reading it takes the
 lock back with that ticket and reads the machine again, quiet mode included. A
 priority ticket that joined meanwhile heads the queue and takes the lock
 first, so a priority task waits for a holder only while that holder reads the
-machine or records the admission time. A task of
-`exec --settle` keeps a ticket in the settle queue as well and holds the
-settle lock only beside `load.lock`, while it reads the machine: it joins the
-load queue once its settle ticket heads the settle queue and no settling
-period holds the lock, and holds no settle lock while it waits in the load
-queue, so a `--past-load` settle task passes it there. A task is admitted only
-when, with the locks held, its tickets still head their queues, checked under
-the guard of the settle queue and, inside it, of the load queue, and it leaves
-both queues in that one check: a priority ticket that joined before it goes
-first, one that joins after it finds the admission time recorded, or, in the
-settle queue, the settling period it waits for. A settle task that finds the
-settle lock taken when it comes to read the machine, by a settle task that
-went first or by its settling period, leaves the load queue, so tasks without
-a settling period do not wait for it, waits for its settle turn holding no
-lock and rejoins the load queue at the place it left: ahead of the tasks that
-joined after it, which a task reading the machine at that moment lets go first
-as it lets a priority ticket. A ticket names its holder, the pid and the time
-it queued, so a task queued behind a head that gave the lock up names it as it
+machine or records the admission time. A task is admitted only when, with the
+lock held, its ticket still heads the queue, checked under the queue's guard,
+and it leaves the queue in that one check: a priority ticket that joined
+before it goes first, one that joins after it finds the admission time
+recorded. A ticket names its holder, the pid and the time it queued, so a task queued behind a head that gave the lock up names it as it
 names a holder. A task that dies while it waits drops its ticket and its lock
 with its process. Under `when: busy` a heavy task finds the queue busy here
 when a task holds `load.lock` or a ticket is queued; a deploy's priority task
@@ -539,13 +526,9 @@ that exits 126 or 127 has none. On the
 host of `remote_heavy` the status is the one its `run` gives, so a failing
 `ssh` says 255. `graft stats` records it as the task `exec` of the work tree
 around (`--task exec` lists the commands); without `--heavy` it runs at once
-and is only recorded. `--settle <duration>` holds a separate FIFO lock for
-that long from admission, or until the command ends if sooner. Only another
-`exec --settle` waits for this lock. All heavy tasks still use the ordinary
-queue with `load.interval` and the `load.settle` window. The extra lock is
-for a command whose load comes later than its start,
-such as an agent that takes a minute to get going. `--cores <n>` remains available
-with `--heavy` for compatibility. The value must be positive and at most
+and is only recorded. With `--heavy` it goes through the ordinary queue
+with `load.interval` and the `load.settle` window. `--cores <n>` remains
+available with `--heavy` for compatibility. The value must be positive and at most
 the machine's thread count. It has no effect on placement or admission.
 
 After admission, Linux graft moves heavy work from an unlimited user scope
@@ -1282,7 +1265,7 @@ ordinary tasks, as long as needed. `--past-load` skips the CPU checks.
 The interval, IO, memory, disk-freeze and quiet-mode checks still apply. The deploy's
 heavy tasks and grafts its script starts share one `deploy.load_wait` budget,
 a measure of their wait;
-settle, FIFO queue and load waits count once by wall time across parallel
+FIFO queue and load waits count once by wall time across parallel
 children. When the budget is exhausted, each task that waits says so once, in
 one line, and waits on exactly as before: the same ticket and place in the
 queue, the same pauses between readings, the same admission. The line names
@@ -1296,8 +1279,7 @@ limit …`). The admission log records it as `budget_spent`. A budget that canno
 It waits for its queue turn past the 24 hours an ordinary heavy task waits
 at most, with the same ticket. A task that waits for a queue's guard, which
 a task holds for milliseconds to read or join the queue, with the load lock
-held (at its admission, or as it takes the settle lock beside the load
-lock) gives the lock up past a second, keeps its tickets, waits for the
+held gives the lock up past a second, keeps its tickets, waits for the
 guard holding nothing and tries again. A ticket records guard waits in memory.
 The task charges them once it holds neither the guard nor the load lock,
 so the message can come after the guard is released.
@@ -1356,10 +1338,10 @@ when the task ends and is not carried to another deploy.
 | `graft logs <service> [--lines N] [-f]` | the end of a service's log, or its journal; `-f` follows until Ctrl-C |
 | `graft stats --admissions [--pc-admissions <file>] [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) on this machine across all projects |
 | `graft stats [--failures|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failure reasons (see [Resource stats](#resource-stats)) |
-| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine unless `remote_heavy` has a `test_db` command, which brings the database server up on the host; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--settle` holds a separate FIFO lock from admission for this long or until the command ends, whichever comes first, and only another `exec --settle` waits for it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
+| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and requires `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine unless `remote_heavy` has a `test_db` command, which brings the database server up on the host; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
 | `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see Install) |
 | `graft status` | services, the test database, held locks |
-| `graft locks` | who holds graft's locks; the load queue head's profile, runnable mean, LA1, seconds since the last admission, elapsed wait and reason when available. Older tickets without metadata report an unknown profile, and a head with no current wait says `starting or settling` |
+| `graft locks` / `graft queue` | who holds graft's locks; the load queue head's profile, runnable mean, LA1, seconds since the last admission, elapsed wait and reason when available. Older tickets without metadata report an unknown profile, and a head with no current wait says `starting or settling` |
 | `graft testdb up` / `down` / `status` / `recreate` | the disposable test PostgreSQL |
 | `graft testdb server` | bring up the server of the test database whose `test_db` part comes as JSON on stdin, without a work tree, and print its port: `remote_heavy.test_db` runs it on the host |
 | `graft worktree add [--trunk <ref>] <branch> [<base>]` | a worktree under the user's cache, go.work's neighbours linked (see Worktrees) |

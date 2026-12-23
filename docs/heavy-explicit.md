@@ -56,7 +56,7 @@ A task is over the limit if, over 14 days and at least 5 runs, its p90 own time 
 
 `limits.light` differs from the existing `limits.gate` and `limits.task` on purpose. Those report a project's speed targets: the median of runs without waits, and a project's value overrides the user's. `limits.light` decides who waits in the shared machine's queue. That is the machine owner's rule, so only the user config sets it: a project that raised it would take its own tasks out of the queue.
 
-The history is a new small file per task and per `exec` form with own time and CPU of its runs over 14 days, written from the same runs as `stats.jsonl`. The admission history graft keeps for loads (`load.cores.v2.json`) does not serve: it keeps CPU and active time of the last 20 runs per class, without host runs, while this rule needs own time, host runs and 14 days per task.
+The history is a new small file per task and per `exec` form with own time and CPU of its runs over 14 days, written from the same runs as `stats.jsonl`.
 
 ### The mark and the history
 

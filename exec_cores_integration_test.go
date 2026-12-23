@@ -28,10 +28,6 @@ func TestExecCoresUsesMeasuredLoad(t *testing.T) {
 			if err := json.Unmarshal(data, &decision); err != nil || decision["verdict"] != "admitted" || decision["runnable"] != 21.0 || decision["limit"] != 22.0 || decision["candidate"] != nil || decision["live_reserve"] != nil {
 				t.Fatalf("admission with %v: %s (%v)", args, data, err)
 			}
-			history, err := filepath.Glob(filepath.Join(dir, "load.cores*.json"))
-			if err != nil || len(history) > 0 {
-				t.Fatalf("CPU histories %v, %v", history, err)
-			}
 		})
 	}
 }

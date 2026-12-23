@@ -465,7 +465,7 @@ func TestRushLightRootStartedDuringRush(t *testing.T) {
 			run := rush.start(f, "wrap")
 			pid := rushChildPID(t, f)
 			rush.awaitHeld(pid, run)
-			assertRushLocksFree(t, filepath.Join(rush.cache, "load.lock"), filepath.Join(rush.cache, "load.settle.lock"))
+			assertRushLocksFree(t, filepath.Join(rush.cache, "load.lock"))
 			if _, err := os.Stat(f.path("heavy-ran")); !os.IsNotExist(err) {
 				t.Errorf("the child ran during the hold: %v", err)
 			}
@@ -677,7 +677,6 @@ func TestRushEntryPointsWaitBeforeLocks(t *testing.T) {
 				filepath.Join(repo, ".git", "graft-locks", "deploy-test.lock"),
 				filepath.Join(repo, ".git", "graft-locks", "outer.lock"),
 				filepath.Join(rush.cache, "load.lock"),
-				filepath.Join(rush.cache, "load.settle.lock"),
 			}
 			for _, path := range paths {
 				if holders, err := lock.Holders(path); err != nil || len(holders) > 0 {

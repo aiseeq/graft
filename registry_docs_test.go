@@ -51,6 +51,7 @@ var notForAgents = map[string]string{
 	"reap":                    "internal process management entry point",
 	"status":                  "service and lock inspection is project-specific",
 	"locks":                   "lock inspection is project-specific",
+	"queue":                   "the same as locks",
 	"testdb":                  "test tasks manage their configured database",
 	"testdb up":               "test tasks manage their configured database",
 	"testdb down":             "test tasks manage their configured database",

@@ -200,10 +200,7 @@ func (a *App) Locks(ctx context.Context) error {
 		return fmt.Errorf("locating the cache for the load queue: %w", err)
 	}
 	loadLockPath := filepath.Join(cache, "graft", "load.lock")
-	paths = append(paths,
-		loadLockPath,
-		filepath.Join(cache, "graft", "load.settle.lock"),
-	)
+	paths = append(paths, loadLockPath)
 	// A worktree's own commit lock (lock: {scope: worktree}); in the main
 	// worktree it is the repository lock itself.
 	if own := filepath.Join(repo.GitDir, lockFile); own != paths[0] {

@@ -288,8 +288,10 @@ func TestTaskLocks(t *testing.T) {
 		}
 	}
 	checkNoOverlap(t, f.read("log.txt"))
-	if locks := f.mustGraft("locks"); !strings.Contains(locks, "no locks held") {
-		t.Errorf("locks after:\n%s", locks)
+	for _, name := range []string{"locks", "queue"} {
+		if locks := f.mustGraft(name); !strings.Contains(locks, "no locks held") {
+			t.Errorf("%s after:\n%s", name, locks)
+		}
 	}
 }
 

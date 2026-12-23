@@ -191,8 +191,6 @@ func TestRegistryExecAccepted(t *testing.T) {
 			args = append(args, "NAME")
 		case "--past-load":
 			args = append(args, "tl dd4a9367:6208")
-		case "--settle":
-			args = append(args, "1s")
 		case "--cores":
 			args = append(args, "1")
 		case "--memory-max":

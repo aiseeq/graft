@@ -26,7 +26,7 @@ func TestLegacyStatsLineWithShadowFieldsIsReadable(t *testing.T) {
 	}
 }
 
-func TestTaskRecordsIgnoreBrokenLegacyCPUHistory(t *testing.T) {
+func TestTaskRecordsKeepInterruptedAndFailedRuns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stats.jsonl")
 	finished := time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC)
 	rows := []Record{
@@ -34,11 +34,6 @@ func TestTaskRecordsIgnoreBrokenLegacyCPUHistory(t *testing.T) {
 		{Time: finished, Kind: KindTask, Task: "interrupted", Profile: "projectA:build", WallS: 12, WaitS: 2, UserS: 9, SysS: 1, Interrupted: true},
 		{Time: finished, Kind: KindTask, Task: "failed", Profile: "projectA:build", WallS: 8, WaitS: 3, UserS: 6, SysS: 1, Exit: 1},
 		{Time: finished, Kind: KindTask, Task: "too-short", Profile: "projectA:build", WallS: 4.9, WaitS: 4, UserS: 3, SysS: 1},
-	}
-	for _, name := range []string{"load.cores.json", "load.cores.v2.json"} {
-		if err := os.WriteFile(filepath.Join(filepath.Dir(path), name), []byte("{broken"), 0600); err != nil {
-			t.Fatal(err)
-		}
 	}
 	r := &Recorder{path: path, warn: io.Discard}
 	for _, row := range rows {

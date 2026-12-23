@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/lock"
 )
 
@@ -76,11 +77,15 @@ func TestLocksReportsLoadMeasureErrorAndContinues(t *testing.T) {
 		t.Fatalf("acquire load lock: holder=%v err=%v", loadHolder, err)
 	}
 	defer loadHolder.Release()
-	settleHolder, err := lock.TryAcquire(filepath.Join(loadDir, "load.settle.lock"), "settler")
-	if err != nil || settleHolder == nil {
-		t.Fatalf("acquire settle lock: holder=%v err=%v", settleHolder, err)
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
 	}
-	defer settleHolder.Release()
+	namedHolder, err := lock.TryAcquire(filepath.Join(lockDir(repo), "db.lock"), "graft db")
+	if err != nil || namedHolder == nil {
+		t.Fatalf("acquire the named lock: holder=%v err=%v", namedHolder, err)
+	}
+	defer namedHolder.Release()
 
 	var output bytes.Buffer
 	a := &App{Dir: root, Stdout: &output}
@@ -90,7 +95,7 @@ func TestLocksReportsLoadMeasureErrorAndContinues(t *testing.T) {
 	for _, want := range []string{
 		"graft: the load queue head profile is unknown",
 		"lock load held by load head",
-		"lock load.settle held by settler",
+		"lock db held by graft db",
 	} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("graft locks output = %q, want %q", output.String(), want)

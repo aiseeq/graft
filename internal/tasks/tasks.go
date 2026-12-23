@@ -202,12 +202,8 @@ type Runner struct {
 	LocalOnly bool
 	// NoTree says Root is no git work tree, only the directory graft runs
 	// in: its heavy work is never sent to the host.
-	NoTree bool
-	// ExecSettleLock and ExecSettle hold the separate settling period for
-	// graft exec --settle.
-	ExecSettleLock string
-	ExecSettle     time.Duration
-	PastLoad       string
+	NoTree   bool
+	PastLoad string
 	// ExecMemoryMax is graft exec --memory-max, "" for the default ceiling.
 	ExecMemoryMax  string
 	ExecMemoryHigh string
@@ -6900,13 +6896,8 @@ func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.
 		options = append(options, loadgate.ContinueStep(step.key.StepID, step.continues))
 	}
 	kind, past := r.kind(name), r.pastLoad()
-	var settle time.Duration
-	var settleLock string
-	if name == ExecTask {
-		settleLock, settle = r.ExecSettleLock, r.ExecSettle
-	}
 	return func(ctx context.Context) (loadgate.Admission, func() error, error) {
-		return loadgate.WaitWithSettle(ctx, name, kind, priority, l, lockPath, settleLock, settle, log, past, options...)
+		return loadgate.Wait(ctx, name, kind, priority, l, lockPath, log, past, options...)
 	}, nil
 }
 
@@ -6939,16 +6930,6 @@ func loadLock() (string, error) {
 		return "", fmt.Errorf("locating the cache for the load queue: %w", err)
 	}
 	return filepath.Join(cache, "graft", "load.lock"), nil
-}
-
-// LoadSettleLock is the FIFO lock for exec commands that request a settling
-// period separate from the machine's heavy-task queue.
-func LoadSettleLock() (string, error) {
-	path, err := loadLock()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(path), "load.settle.lock"), nil
 }
 
 // heavyEnv gives a step its threads through GOMAXPROCS, Go's default -p.

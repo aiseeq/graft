@@ -535,7 +535,7 @@ func isMajorVersion(s string) bool {
 // Builtin command names a task cannot take.
 var builtinNames = []string{
 	"commit", "amend", "release", "version", "init", "check", "gate", "hook", "flags", "deploy",
-	"run", "help", "start", "stop", "restart", "status", "locks", "testdb", "tools", "tasks", "logs",
+	"run", "help", "start", "stop", "restart", "status", "locks", "queue", "testdb", "tools", "tasks", "logs",
 	"stats", "leaks", "worktree", "exec",
 }
 

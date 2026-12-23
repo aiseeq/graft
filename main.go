@@ -739,7 +739,7 @@ func projectCmd(ctx context.Context, a *app.App, cmd string, rest []string) erro
 		return serviceCmd(ctx, a, app.ServiceAction(cmd), rest)
 	case "status":
 		return noArgs(a, cmd, rest, func() error { return a.Status(ctx) })
-	case "locks":
+	case "locks", "queue":
 		return noArgs(a, cmd, rest, func() error { return a.Locks(ctx) })
 	case "logs":
 		return logsCmd(ctx, a, rest)
@@ -1318,7 +1318,7 @@ func validPastLoadReason(reason string) bool {
 }
 
 // execSyntax is graft exec's usage, in its error and in graft help.
-const execSyntax = "graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--settle <duration>] [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]"
+const execSyntax = "graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]"
 
 // execCmd is graft exec; its own failures, usage too, exit app.ExitGraft
 // (run).
@@ -1335,7 +1335,7 @@ func execCmd(ctx context.Context, a *app.App, args []string) error {
 	// graft runs a test_db step on remote_heavy's host without --heavy: the
 	// host's run has admitted it.
 	lightTestDB := opts.TestDB && os.Getenv(tasks.HeavyOriginEnv) != "host"
-	if len(args) < 2 || (!opts.Heavy && (local || lightTestDB || opts.Settle > 0 || opts.Cores > 0 || opts.MemoryMax != "" || opts.MemoryHigh != "" || opts.PastLoad != "" || len(pass) > 0)) {
+	if len(args) < 2 || (!opts.Heavy && (local || lightTestDB || opts.Cores > 0 || opts.MemoryMax != "" || opts.MemoryHigh != "" || opts.PastLoad != "" || len(pass) > 0)) {
 		return execUsage()
 	}
 	if err := exportExecEnv(pass, local); err != nil {
@@ -1399,15 +1399,6 @@ func parseExecValueFlag(args []string, opts *app.ExecOptions, pass *[]string, us
 			return 0, fmt.Errorf("%w: exec --env %q: want the name of a variable", errUsage, args[1])
 		}
 		*pass = append(*pass, args[1])
-	case "--settle":
-		if len(args) < 2 {
-			return 0, usage
-		}
-		d, err := time.ParseDuration(args[1])
-		if err != nil || d <= 0 {
-			return 0, fmt.Errorf("%w: exec --settle %q: want a duration above 0, such as 60s", errUsage, args[1])
-		}
-		opts.Settle = d
 	case "--cores":
 		if len(args) < 2 {
 			return 0, usage
