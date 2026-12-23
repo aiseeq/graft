@@ -246,3 +246,31 @@ func TestInstallCloneGateIsKeptWhenDepsFail(t *testing.T) {
 		})
 	}
 }
+
+// The clone of a dirty tree is HEAD, so what is built there carries HEAD's
+// version, also when a step before the install read the dirty one.
+func TestInstallCloneHasTheVersionOfHead(t *testing.T) {
+	a, repo, _, _ := pinnedApp(t, "true")
+	built := filepath.Join(t.TempDir(), "version")
+	config := filepath.Join(repo.Root, ".graft.yaml")
+	data, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Replace(string(data), "version: {mode: none}", "version: {mode: git-tag}", 1)
+	text = strings.Replace(text, "    run: [{install:", fmt.Sprintf("    run: [{sh: 'echo $GRAFT_VERSION > %s'}, {install:", built), 1)
+	text += "  ship:\n    run: [{sh: 'echo outer $GRAFT_VERSION'}, {task: install}]\n"
+	writeTestFile(t, config, text)
+	gittest.Run(t, repo.Root, "commit", "-a", "-m", "version")
+	gittest.Run(t, repo.Root, "tag", "v1.1.0")
+	writeTestFile(t, filepath.Join(repo.Root, "source.txt"), "uncommitted\n")
+	if err := a.Run(t.Context(), nil, "ship", nil); err != nil {
+		t.Fatalf("ship: %v\n%s", err, a.stderr.String())
+	}
+	if !strings.Contains(a.stdout.String(), "outer v1.1.0-dirty") {
+		t.Errorf("the step before the install = %q, want v1.1.0-dirty", a.stdout.String())
+	}
+	if got, err := os.ReadFile(built); err != nil || strings.TrimSpace(string(got)) != "v1.1.0" {
+		t.Errorf("version in the clone = %q, %v; want v1.1.0", got, err)
+	}
+}
