@@ -258,6 +258,7 @@ func hostServer(t *config.TestDB) (*config.TestDB, error) {
 		return nil, fmt.Errorf("%s: %q is not a port", tasks.TestDBPortEnv, v)
 	}
 	outside := *t
+	outside.Container = testdb.OutsideContainer(t)
 	outside.Port, outside.Socket, outside.SocketDir = port, false, ""
 	return &outside, nil
 }

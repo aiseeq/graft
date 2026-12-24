@@ -138,6 +138,9 @@ func newDB(dsn string) (*DB, error) {
 	if room := maxIdentifier - len(prefix) - 2 - suffixLen; room < 1 {
 		return nil, fmt.Errorf("%s: prefix %q is too long for copy names within %d characters", DSNEnv, prefix, maxIdentifier)
 	}
+	if _, err := databaseDSN(dsn, prefix+"_test_copy"); err != nil {
+		return nil, fmt.Errorf("%s: %w", DSNEnv, err)
+	}
 	h := fnv.New64a()
 	h.Write([]byte(name))
 	return &DB{
@@ -491,7 +494,7 @@ func Connect(t *testing.T) *pgxpool.Pool {
 	}
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		t.Fatalf("testdb: %v", err)
+		t.Fatalf("testdb: %v", errInvalidDSN)
 	}
 	pool, err := connectCopy(t.Context(), cfg, t.Logf)
 	if err != nil {

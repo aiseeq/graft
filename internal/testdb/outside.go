@@ -36,14 +36,18 @@ type Server struct {
 // the one under the config's own name serves the socket to runs there.
 const freePortSuffix = "-port"
 
+// OutsideContainer is the container remote_heavy.test_db serves cfg from.
+func OutsideContainer(cfg *config.TestDB) string {
+	if cfg.Socket {
+		return cfg.Container + freePortSuffix
+	}
+	return cfg.Container
+}
+
 // ServerOf is the Server part of cfg. A socket database listens on a free port
 // there: the config names none, and a sandbox does not see the socket.
 func ServerOf(cfg *config.TestDB) Server {
-	container := cfg.Container
-	if cfg.Socket {
-		container += freePortSuffix
-	}
-	return Server{Image: cfg.Image, Container: container, Port: cfg.Port, FreePort: cfg.Socket, Database: cfg.Database, User: cfg.User,
+	return Server{Image: cfg.Image, Container: OutsideContainer(cfg), Port: cfg.Port, FreePort: cfg.Socket, Database: cfg.Database, User: cfg.User,
 		Password: cfg.Password, Settings: cfg.Settings, Tmpfs: cfg.Tmpfs, ReadyTimeout: cfg.ReadyTimeout}
 }
 

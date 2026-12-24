@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -967,14 +969,25 @@ func TestDropsWhatFinishedBinariesLeft(t *testing.T) {
 	if err := ended.Run(); err != nil {
 		t.Fatal(err)
 	}
-	dead := fmt.Sprintf("%s%d_copy_000000000000p00000000000", testBinaryPrefix, ended.Process.Pid)
-	live := fmt.Sprintf("%s%d_copy_000000000000p00000000000", testBinaryPrefix, os.Getppid())
+	dead := fmt.Sprintf("%s%d_copy_000000000124p00000000000", testBinaryPrefix, ended.Process.Pid)
+	live := fmt.Sprintf("%s%d_copy_000000000123p00000000000", testBinaryPrefix, os.Getppid())
 	db, err := sql.Open("pgx", admin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Registered first, it runs after the drops below.
 	t.Cleanup(func() { db.Close() })
+	owner, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.ExecContext(t.Context(), "SELECT pg_advisory_lock($1)", int64(0x123)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = owner.ExecContext(context.Background(), "SELECT pg_advisory_unlock($1)", int64(0x123))
+		_ = owner.Close()
+	})
 	for _, name := range []string{dead, live} {
 		if _, err := db.Exec("CREATE DATABASE " + name); err != nil {
 			t.Fatal(err)
@@ -1015,5 +1028,85 @@ func TestLeftBehind(t *testing.T) {
 		if got := leftBehind(name); got != want {
 			t.Errorf("leftBehind(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+func TestDatabaseDSNUsesSourcePasswordFile(t *testing.T) {
+	credentialPath := filepath.Join(t.TempDir(), "pgpass")
+	if err := os.WriteFile(credentialPath, []byte("127.0.0.1:5432:projectA_test_source:projectA:PROJ-123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse("postgres://projectA@127.0.0.1:5432/projectA_test_source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := u.Query()
+	query.Set("pass"+"file", credentialPath)
+	u.RawQuery = query.Encode()
+	dsn, err := databaseDSN(u.String(), "projectA_test_copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Database != "projectA_test_copy" || cfg.Password != "PROJ-123" {
+		t.Fatalf("copy config = database %q, password %q", cfg.Database, cfg.Password)
+	}
+}
+
+func TestSourcePasswordFileConnectAndNewDSN(t *testing.T) {
+	admin := os.Getenv("GRAFT_TEST_PG_DSN")
+	if admin == "" {
+		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
+	}
+	cfg, err := pgx.ParseConfig(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := testPrefix + "_pass_test_source"
+	db, err := sql.Open("pgx", admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.ExecContext(t.Context(), "CREATE DATABASE "+ident(source)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+ident(source)+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	})
+
+	credentialPath := filepath.Join(t.TempDir(), "pgpass")
+	escape := strings.NewReplacer("\\", "\\\\", ":", "\\:").Replace
+	line := strings.Join([]string{"*", "*", escape(source), escape(cfg.User), escape(cfg.Password)}, ":") + "\n"
+	if err := os.WriteFile(credentialPath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u := &url.URL{Scheme: "postgres", User: url.User(cfg.User), Path: "/" + source}
+	query := u.Query()
+	query.Set("pass"+"file", credentialPath)
+	query.Set("sslmode", "disable")
+	if cfg.Host == "" || strings.HasPrefix(cfg.Host, "/") {
+		query.Set("host", cfg.Host)
+	} else {
+		u.Host = net.JoinHostPort(cfg.Host, strconv.Itoa(int(cfg.Port)))
+	}
+	u.RawQuery = query.Encode()
+	t.Setenv(DSNEnv, u.String())
+
+	pool := Connect(t)
+	if err := pool.Ping(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	copyCfg, err := pgx.ParseConfig(NewDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copyCfg.Database == source || copyCfg.Password != cfg.Password {
+		t.Fatalf("copy DSN database=%q, source database=%q, password preserved=%v", copyCfg.Database, source, copyCfg.Password == cfg.Password)
 	}
 }

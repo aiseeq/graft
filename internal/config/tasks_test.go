@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,18 @@ import (
 	"testing"
 	"time"
 )
+
+// The cache key of a task holds its test_db as JSON: a field no config sets
+// stays out of it, or the pass of every task with a database is lost.
+func TestFreePortStaysOutOfTheCacheKey(t *testing.T) {
+	data, err := json.Marshal(TestDB{Container: "projecta-test-pg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "FreePort") {
+		t.Errorf("the key holds FreePort: %s", data)
+	}
+}
 
 const tasksBase = `schema: 1
 version: {mode: git-tag}

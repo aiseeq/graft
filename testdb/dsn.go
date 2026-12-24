@@ -39,6 +39,11 @@ func databaseDSN(source, name string) (string, error) {
 		return "", errInvalidDSN
 	}
 	got, err := pgx.ParseConfig(dsn)
+	if err == nil && got.Password == "" && want.Password != "" {
+		// A password file names the source, not its copies.
+		dsn = withPassword(dsn, want.User, want.Password)
+		got, err = pgx.ParseConfig(dsn)
+	}
 	if err != nil {
 		return "", errDSNDatabase
 	}
@@ -48,6 +53,15 @@ func databaseDSN(source, name string) (string, error) {
 		return "", errDSNDatabase
 	}
 	return dsn, nil
+}
+
+// withPassword is dsn, which holds no password, with user's password in it.
+func withPassword(dsn, user, password string) string {
+	if u, err := url.Parse(dsn); err == nil && (u.Scheme == "postgres" || u.Scheme == "postgresql") {
+		u.User = url.UserPassword(user, password)
+		return u.String()
+	}
+	return dsn + " password='" + strings.NewReplacer("\\", "\\\\", "'", "\\'").Replace(password) + "'"
 }
 
 // replaceDatabase is source with only its database changed to name.

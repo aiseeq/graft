@@ -72,13 +72,9 @@ func TestDatabaseDSNRefusesSourceItCannotRename(t *testing.T) {
 		"host=/tmp dbname=projectA_test_source user=projectA password=abc\\",
 		"host=/tmp dbname=projectA_test_source user=projectA krbsrvname=",
 	} {
-		db, err := newDB(src)
-		if err != nil {
-			t.Fatalf("newDB(%q): %v", src, err)
-		}
-		dsn, err := databaseDSN(db.dsn, "projectA_test_copy")
+		_, err := newDB(src)
 		if !errors.Is(err, errDSNDatabase) {
-			t.Errorf("databaseDSN(%q) = %q, %v; want errDSNDatabase", src, dsn, err)
+			t.Errorf("newDB(%q) = %v; want errDSNDatabase before creating a copy", src, err)
 		}
 		if err != nil && strings.Contains(err.Error(), "projectA") {
 			t.Errorf("error carries the DSN: %v", err)

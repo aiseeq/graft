@@ -25,13 +25,13 @@ func TestMigrationSetStartupGC(t *testing.T) {
 	}
 	// The test server is shared by every graft test run on the machine: a
 	// stem of this process keeps two runs from creating the same databases.
-	stem := "shop" + strconv.Itoa(os.Getpid()) + "_test"
+	stem := "graft_testdb_" + strconv.Itoa(os.Getpid()) + "_shop"
 	cfg := &config.TestDB{Database: stem + config.SourceSuffix, User: parsed.User, Password: parsed.Password,
 		Port: int(parsed.Port), Socket: true, SocketDir: parsed.Host}
 	a := stem + "_aaaaaaaa"
 	aSource, aTemplate := a+config.SourceSuffix, a+"_template"
-	dead := a + "_dead_000000000001p00000000001"
-	live := a + "_live_000000000abcp00000000002"
+	dead := a + "_000000000001p00000000001"
+	live := a + "_000000000abcp00000000002"
 	baseSource, baseTemplate := stem+config.SourceSuffix, stem+"_template"
 	baseCopy := stem + "_legacy_copy"                       // no owner key: not a copy graft can judge
 	baseOrphan := stem + "_x_000000000def" + "p00000000003" // a copy of the configured source, owner gone
@@ -48,6 +48,13 @@ func TestMigrationSetStartupGC(t *testing.T) {
 	defer keyConn.Close(context.Background())
 	if _, err := keyConn.Exec(context.Background(), "SELECT pg_advisory_lock($1)", int64(0xabc)); err != nil {
 		t.Fatal(err)
+	}
+	held, err := ownerKeys(context.Background(), keyConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !held[0xabc] {
+		t.Fatalf("owner key 0xabc is not visible to cleanup")
 	}
 	admin, err := pgx.Connect(context.Background(), dsn)
 	if err != nil {
@@ -311,7 +318,7 @@ func TestConfiguredSourceIsMarkedUsed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stem := "cart" + strconv.Itoa(os.Getpid()) + "_test" // a stem of this process, as in TestMigrationSetStartupGC
+	stem := "graft_testdb_" + strconv.Itoa(os.Getpid()) + "_cart" // a stem of this process, as in TestMigrationSetStartupGC
 	cfg := &config.TestDB{Database: stem + config.SourceSuffix, User: parsed.User, Password: parsed.Password,
 		Port: int(parsed.Port), Socket: true, SocketDir: parsed.Host}
 	admin, err := pgx.Connect(t.Context(), dsn)

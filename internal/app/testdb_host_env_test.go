@@ -54,6 +54,18 @@ func TestHostTestDBLeavesDotEnv(t *testing.T) {
 	}
 }
 
+func TestHostServerNamesSocketPortContainer(t *testing.T) {
+	t.Setenv(tasks.TestDBPortEnv, "55432")
+	t.Setenv(tasks.HeavyOriginEnv, "host")
+	got, err := hostServer(&config.TestDB{Container: "projecta-test-pg", Socket: true, SocketDir: "/tmp/projecta-test-pg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.Container != "projecta-test-pg-port" || got.Port != 55432 || got.Socket {
+		t.Fatalf("hostServer = %+v, want the -port container on port 55432", got)
+	}
+}
+
 // forwardToSocket serves the unix socket at path on a port of 127.0.0.1, as
 // the host's server is reached, and returns the port.
 func forwardToSocket(t *testing.T, path string) int {
