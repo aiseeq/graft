@@ -73,7 +73,7 @@ func (a *App) cloneGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner, r
 	}
 	mainDir := state.dir
 	state.dir = filepath.Join(mainDir, "install")
-	mainHead, err := mainGateHead(main, r.Config)
+	mainHead, err := mainGateHead(main)
 	if err != nil {
 		a.passNotUsed(err)
 	}
@@ -92,7 +92,7 @@ func (a *App) cloneGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner, r
 			if err != nil {
 				a.passNotUsed(err)
 			}
-			if ok {
+			if ok && !p.IgnoredSources {
 				a.writeGatePassHit(main.Root, p, state.head)
 				return nil
 			}
@@ -118,11 +118,11 @@ func (a *App) cloneGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner, r
 }
 
 // mainGateHead is the commit of the main tree when a gate that tree passed may
-// stand for a clone of the commit, "" when it may not: the gate can have read a
-// source git ignores, or a config that is not the commit's. Another edit is a
-// later one: a pass is kept only of a clean tree, and the raise is gated in a
-// tree of its own.
-func mainGateHead(main *gitx.Repo, cfg *config.Config) (string, error) {
+// stand for a clone of the commit, "" under a config that is not the commit's.
+// Another edit is a later one: a pass is kept only of a clean tree and says
+// whether it had sources git ignores, and the raise is gated in a tree of its
+// own.
+func mainGateHead(main *gitx.Repo) (string, error) {
 	edited, err := main.ChangedFilesIncludingSubmodules()
 	if err != nil {
 		return "", fmt.Errorf("listing changed files: %w", err)
@@ -130,7 +130,7 @@ func mainGateHead(main *gitx.Repo, cfg *config.Config) (string, error) {
 	if slices.Contains(edited, config.FileName) {
 		return "", nil
 	}
-	return cleanGateHeadAfterStatus(main, cfg)
+	return headCommit(main)
 }
 
 // raiseGateCovers reports whether the module raise of this run gated the

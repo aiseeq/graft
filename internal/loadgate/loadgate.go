@@ -523,7 +523,7 @@ const (
 func ByCost(f stats.CostForecast) Option {
 	return func(m *machine) {
 		m.forecast = f
-		m.delay = min(costCap, time.Duration(f.CoreS*costFactor*float64(time.Second)))
+		m.delay = time.Duration(min(costCap.Seconds(), f.CoreS*costFactor) * float64(time.Second))
 	}
 }
 

@@ -53,7 +53,7 @@ func (f *frame) spent() (own, cpu time.Duration) {
 	return use.Own(), use.User + use.Sys
 }
 
-// recordCost keeps what the ended task took since its admission beside its
+// recordCost keeps what the ended task took since its first admission beside its
 // forecast, a failure too: a command that fails at once will likely do so
 // again. What it took before, its gate for one, had an admission of its own.
 // A run cut short or never admitted here tells nothing of the cost here. One

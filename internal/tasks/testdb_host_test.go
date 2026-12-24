@@ -34,6 +34,7 @@ const hostDSN = "postgres://projecta@127.0.0.1:" + hostPort + "/projecta_test"
 // noting the tree root.
 func testDBHost(t *testing.T, p *pcFirst, run string, fail hostFailure) string {
 	t.Helper()
+	t.Setenv(TestDBSocketEnv, "") // the test's own graft may be a step on a host
 	state := t.TempDir()
 	server, ssh := filepath.Join(state, "server"), filepath.Join(state, "ssh.sh")
 	answer := map[hostFailure]string{

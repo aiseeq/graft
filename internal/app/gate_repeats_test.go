@@ -101,18 +101,17 @@ func TestReview1SnapshotTaskCacheAndStats(t *testing.T) {
 	}
 }
 
-// The gate of the module raise stands for the gate of the clone, except when
-// the main tree holds an ignored source: then the clone is gated on its own,
-// without that source.
+// The gate of the module raise stands for the gate of the clone, also when the
+// main tree holds an ignored source: the raise was gated without it.
 func TestInstallRaisedGateContent(t *testing.T) {
-	for _, different := range []bool{false, true} {
-		t.Run(fmt.Sprintf("different=%t", different), func(t *testing.T) {
+	for _, ignored := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ignored=%t", ignored), func(t *testing.T) {
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
 			count := filepath.Join(t.TempDir(), "runs")
 			root, _, _ := installRaiseProject(t, "none", fmt.Sprintf("[{sh: %q}]", "pwd >> '"+count+"' && test ! -f bad.go"))
 			// A previous build in the ignored output directory is normal.
 			writeTestFile(t, filepath.Join(root, "bin/previous"), "previous build")
-			if different {
+			if ignored {
 				writeTestFile(t, filepath.Join(root, ".git/info/exclude"), "bad.go\n")
 				writeTestFile(t, filepath.Join(root, "bad.go"), "package main\n")
 			}
@@ -124,12 +123,6 @@ func TestInstallRaisedGateContent(t *testing.T) {
 			got, err := os.ReadFile(count)
 			if err != nil || !strings.Contains(string(got), "graft-raise-") {
 				t.Fatalf("missing raise gate: %q, %v", got, err)
-			}
-			if different {
-				if roots := strings.Fields(string(got)); len(roots) != 2 || roots[1] == root {
-					t.Fatalf("gate ran in %q, want the raise and the clone", roots)
-				}
-				return
 			}
 			if strings.Count(string(got), "\n") != 1 {
 				t.Errorf("install repeated gate: %s", got)
@@ -152,8 +145,9 @@ func TestInstallRaisedGateContent(t *testing.T) {
 					t.Errorf("install gate reuse stats for %s = %d hits", root, len(hits))
 				}
 			}
-			if err := a.Gate(t.Context()); err != nil {
-				t.Fatal(err)
+			// The main tree's own gate runs, and is red over the ignored source.
+			if err := a.Gate(t.Context()); (err != nil) != ignored {
+				t.Fatalf("the gate of the main tree: %v", err)
 			}
 			if data, err := os.ReadFile(count); err != nil || strings.Count(string(data), "\n") != 2 {
 				t.Fatalf("runs after independent gate = %q, %v, want 2", data, err)

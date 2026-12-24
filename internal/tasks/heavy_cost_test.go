@@ -117,9 +117,9 @@ func TestRecordCost(t *testing.T) {
 	}
 }
 
-// TestRecordCostStartsAtTheAdmission: the gate an install ran before it queued
+// TestRecordCostStartsAtTheFirstAdmission: the gate an install ran before it queued
 // is not what the queue lets in with it.
-func TestRecordCostStartsAtTheAdmission(t *testing.T) {
+func TestRecordCostStartsAtTheFirstAdmission(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	// Two steps waited for the same half hour.
 	start := time.Now()
@@ -148,6 +148,13 @@ func TestRecordCostStartsAtTheAdmission(t *testing.T) {
 			}
 			f.use.User += tc.after.User
 			f.use.Sys += tc.after.Sys
+			if err := leave(); err != nil {
+				t.Fatal(err)
+			}
+			// A later step with an admission of its own takes nothing back.
+			if leave, err = r.admitHeavy(t.Context(), "install", "", ""); err != nil {
+				t.Fatal(err)
+			}
 			if err := leave(); err != nil {
 				t.Fatal(err)
 			}

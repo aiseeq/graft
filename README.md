@@ -686,7 +686,8 @@ A database on a socket (`test_db.socket: true`) goes one of two ways:
   to the sandbox: `--testdb-socket={test_db}` for `worker pc`. The JSON has
   `socket: true`, the command prints the absolute directory of the socket, and
   the step uses the container the config names, as tasks started on the host do.
-  The word disappears from the steps of other tasks.
+  The word disappears from the steps of other tasks. Install a graft that knows
+  it on both machines first: an older one runs every heavy step here.
 - Without `{test_db}` the JSON has `free_port: true`, and the server listens on
   a TCP port in a container of its own, `<container>-port`. A task that checks
   the socket itself needs `remote: false`.
@@ -1690,8 +1691,8 @@ module raise, and runs the full gate, the deps and the steps in a clean local
 clone of it, so work in the main tree does not disturb it. Later install tasks
 of the same run use the same clone. The gate is skipped when it has already
 passed for that commit, up to 12 hours ago (see [The gate](#the-gate)), also
-when files of the main tree were edited since; it runs again when Git ignores a
-Go source or an `ignored_sources` file, or with `--no-cache`. A task with an
+when files of the main tree were edited since; it runs again when it passed with
+a Go source or an `ignored_sources` file that Git ignores, or with `--no-cache`. A task with an
 install step in its graph is never cached.
 
 Files that Git ignores, such as generated ones, `.env` or an earlier `bin/tool`,

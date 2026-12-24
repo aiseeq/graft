@@ -128,27 +128,41 @@ func TestInstallCloneGateTakesTheMainTreesPass(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change func(t *testing.T, a *gatePassTestApp, repo *gitx.Repo)
 		runs   int
+		// ignored: the gate had a source git ignores.
+		ignored bool
 	}{
-		"same commit": {func(*testing.T, *gatePassTestApp, *gitx.Repo) {}, 1},
-		"later edits": {func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
+		"same commit": {change: func(*testing.T, *gatePassTestApp, *gitx.Repo) {}, runs: 1},
+		"later edits": {change: func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
 			writeTestFile(t, filepath.Join(repo.Root, "source.txt"), "edited\n")
 			writeTestFile(t, filepath.Join(repo.Root, "new.txt"), "new\n")
-		}, 1},
-		"next commit": {func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
+		}, runs: 1},
+		"next commit": {change: func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
 			writeTestFile(t, filepath.Join(repo.Root, "source.txt"), "next\n")
 			gittest.Run(t, repo.Root, "commit", "-a", "-m", "next")
-		}, 2},
-		"ignored source": {func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
+		}, runs: 2},
+		"later ignored source": {change: func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
 			writeTestFile(t, filepath.Join(repo.Root, "ignored.go"), "package projecta\n")
-		}, 2},
-		"another input": {func(t *testing.T, _ *gatePassTestApp, _ *gitx.Repo) {
+		}, runs: 1},
+		"ignored source of the gate": {change: func(*testing.T, *gatePassTestApp, *gitx.Repo) {}, runs: 2, ignored: true},
+		"ignored source of the gate, added since": {change: func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
+			gittest.Run(t, repo.Root, "add", "-f", "ignored.go")
+		}, runs: 2, ignored: true},
+		"ignored source of the gate, removed since": {change: func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
+			if err := os.Remove(filepath.Join(repo.Root, "ignored.go")); err != nil {
+				t.Fatal(err)
+			}
+		}, runs: 2, ignored: true},
+		"another input": {change: func(t *testing.T, _ *gatePassTestApp, _ *gitx.Repo) {
 			t.Setenv("CGO_CFLAGS", "-O1 -DPROJECTA")
-		}, 2},
-		"no cache": {func(_ *testing.T, a *gatePassTestApp, _ *gitx.Repo) { a.NoCache = true }, 2},
+		}, runs: 2},
+		"no cache": {change: func(_ *testing.T, a *gatePassTestApp, _ *gitx.Repo) { a.NoCache = true }, runs: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			counter := filepath.Join(t.TempDir(), "runs")
 			a, repo, _, dest := pinnedApp(t, `printf 'run\n' >> '`+counter+`'`)
+			if tc.ignored {
+				writeTestFile(t, filepath.Join(repo.Root, "ignored.go"), "package projecta\n")
+			}
 			if err := a.Gate(t.Context()); err != nil {
 				t.Fatal(err)
 			}

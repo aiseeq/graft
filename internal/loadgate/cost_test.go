@@ -63,3 +63,14 @@ func TestPriorityHasNoDelayInTheJournal(t *testing.T) {
 		t.Errorf("delay %g s for an ordinary task and %g s for a priority one; want 3600 and 0", ordinary, first)
 	}
 }
+
+// A cost past what a duration holds waits the cap, not a negative time.
+func TestByCostOfAHugeCost(t *testing.T) {
+	for _, coreS := range []float64{60, 9e8, 1e308} {
+		m := &machine{}
+		ByCost(stats.CostForecast{CoreS: coreS})(m)
+		if m.delay != costCap {
+			t.Errorf("%g core seconds: delay %s, want %s", coreS, m.delay, costCap)
+		}
+	}
+}
