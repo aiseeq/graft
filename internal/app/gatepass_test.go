@@ -1132,10 +1132,10 @@ func TestGatePassHitSkipsRun(t *testing.T) {
 	runner := &tasks.Runner{GraftVersion: "synthetic"}
 	runs := 0
 	run := func() error { runs++; return nil }
-	if err := a.cachedGate(context.Background(), repo, cfg, runner, base, run); err != nil {
+	if err := a.cachedGate(context.Background(), repo, cfg, runner, base, false, run); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.cachedGate(context.Background(), repo, cfg, runner, base, run); err != nil {
+	if err := a.cachedGate(context.Background(), repo, cfg, runner, base, false, run); err != nil {
 		t.Fatal(err)
 	}
 	if runs != 1 || !strings.Contains(stderr.String(), "skipped (cache; --no-cache runs it)") {

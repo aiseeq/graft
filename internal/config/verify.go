@@ -88,6 +88,16 @@ func (c *Config) validateVerify() error {
 // requires a passing full run of every task in verify.full.
 const VerifyFull = "full"
 
+// InstallVerifies reports whether an install task has verify: full.
+func (c *Config) InstallVerifies() bool {
+	for _, t := range c.Tasks {
+		if t.Verify == VerifyFull {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Config) validateVerifyFull(where, value string) error {
 	if value != "" && value != VerifyFull {
 		return fmt.Errorf("%s.verify: only full is supported, got %q", where, value)

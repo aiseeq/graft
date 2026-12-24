@@ -332,3 +332,18 @@ deploy:
 		t.Fatalf("exit %d, want\n%s\ngot\n%s", code, want, out)
 	}
 }
+
+// A deploy takes a run made with a source Git ignores, also in a project whose
+// install does not.
+func TestDeployVerifyFullTakesRunWithIgnoredSource(t *testing.T) {
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		cfg := strings.Replace(deployConfig(state, q), "deploy:\n", "verify: {full: [unit]}\ntasks:\n  unit: {run: [[true]]}\n  install: {verify: full, run: [{install: deploy.sh}]}\ndeploy:\n", 1)
+		return strings.Replace(cfg, "      requires: test\n      confirm: sudo", "      verify: full", 1)
+	})
+	d.write(".git/info/exclude", "ignored.go\n")
+	d.write("ignored.go", "package projecta\n")
+	d.mustGraft("unit")
+	if out := d.mustGraft("deploy", "check", "prod"); !strings.Contains(out, "passes its checks now") {
+		t.Fatalf("the deploy does not take the run:\n%s", out)
+	}
+}

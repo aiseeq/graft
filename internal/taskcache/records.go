@@ -38,6 +38,9 @@ type Record struct {
 	Tests        int                 `json:"tests"`
 	SkipCount    int                 `json:"skip_count"`
 	Full         bool                `json:"full"`
+	// IgnoredSource is a source git ignores that was in the tree when the run
+	// started or ended, looked for only where an install task has verify: full.
+	IgnoredSource string `json:"ignored_source,omitempty"`
 	// CachedPackages counts distinct packages replayed by go test.
 	CachedPackages int `json:"cached_packages"`
 }

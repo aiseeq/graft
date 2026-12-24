@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,7 @@ import (
 
 // Verify reports on the cache without running tasks or recording hits.
 func (r *Runner) Verify(ctx context.Context, full bool) error {
-	_, err := r.verify(ctx, full, r.Stdout)
+	_, err := r.verify(ctx, full, false, r.Stdout)
 	return err
 }
 
@@ -26,7 +27,13 @@ func (r *Runner) Verify(ctx context.Context, full bool) error {
 // looked up, once for all the tasks it holds for. The items are for a list
 // indented by two spaces.
 func (r *Runner) FullMissing(ctx context.Context) ([]string, error) {
-	next, err := r.verify(ctx, true, io.Discard)
+	return r.fullMissing(ctx, false)
+}
+
+// fullMissing is FullMissing, for an install by the runs that prove something
+// to it (installRuns).
+func (r *Runner) fullMissing(ctx context.Context, install bool) ([]string, error) {
+	next, err := r.verify(ctx, true, install, io.Discard)
 	unread := map[string][]string{}
 	for _, n := range next {
 		if n.why != "" {
@@ -45,11 +52,11 @@ func (r *Runner) FullMissing(ctx context.Context) ([]string, error) {
 }
 
 // nextRun is a command that brings a task closer to a pass on this tree. The
-// first one of a task says why its passes could not be looked up, "" when they
-// were.
+// first one of a task says why its passes could not be looked up or do not
+// count, "" when neither holds.
 type nextRun struct{ task, command, why string }
 
-func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]nextRun, error) {
+func (r *Runner) verify(ctx context.Context, full, install bool, out io.Writer) ([]nextRun, error) {
 	if r.Config.Verify == nil || len(r.Config.Verify.Full) == 0 {
 		return nil, errors.New("no tasks in verify.full in .graft.yaml")
 	}
@@ -106,8 +113,14 @@ func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]nextRu
 		if err != nil {
 			return nil, err
 		}
+		why := ""
+		if install {
+			if runs, why, err = r.installRuns(name, runs); err != nil {
+				return nil, err
+			}
+		}
 		if !r.showRuns(out, name, line.whole, runs, full) {
-			missing = append(missing, name)
+			missing, unread[name] = append(missing, name), why
 		} else if required && slices.ContainsFunc(runs, func(e taskcache.Entry) bool {
 			return e.Content == line.whole && len(e.Skipped) > 0
 		}) {
@@ -120,6 +133,33 @@ func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]nextRu
 		delete(unread, n.task)
 	}
 	return next, err
+}
+
+// installRuns leaves out the passes that prove nothing to an install: a source
+// git ignores was in the tree of the run, or is now in the tree that is
+// installed itself. why names the file, also when it would only spoil the next
+// run. A failure counts all the same.
+func (r *Runner) installRuns(name string, runs []taskcache.Entry) (kept []taskcache.Entry, why string, err error) {
+	repo, inTree := r.Repo, r.snapshot == nil
+	if !inTree {
+		repo = r.snapshot.main
+	}
+	file, err := r.ignoredSource(repo, name)
+	if err != nil {
+		return nil, "", err
+	}
+	spoiled := inTree && file != ""
+	for _, e := range runs {
+		if e.Result == stats.ResultPass && (spoiled || e.IgnoredSource != "") {
+			file = cmp.Or(file, e.IgnoredSource)
+			continue
+		}
+		kept = append(kept, e)
+	}
+	if file != "" {
+		why = "a run with " + file + ", a source Git ignores, does not count: commit the file, remove it before the run, or name it in cache.files of the task"
+	}
+	return kept, why, nil
 }
 
 // A dependency can fail before the parent starts. Report its own failure

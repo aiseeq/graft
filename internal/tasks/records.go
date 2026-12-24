@@ -1,13 +1,16 @@
 package tasks
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"slices"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/taskcache"
 )
@@ -130,7 +133,47 @@ func (r *Runner) checkInputs(ctx context.Context, name string, args []string, st
 		Key: key, Content: whole, Stack: stack, Head: tree.Head, Dirty: tree.Dirty,
 		Args: slices.Clone(args), Run: os.Getenv(stats.EnvRun), Repo: r.recordRepo(), Result: stats.ResultPass,
 	}
+	if err := r.noteIgnoredSource(&rec, name); err != nil {
+		return nil, err
+	}
 	return &checkRun{Record: rec, start: taskKey{key, parts, tree}, packages: map[[2]string]bool{}}, nil
+}
+
+// noteIgnoredSource marks a run while the tree has a source git ignores. Only
+// installs with verify: full read the mark, so other projects do not pay for
+// the search.
+func (r *Runner) noteIgnoredSource(rec *taskcache.Record, name string) error {
+	if !r.Config.InstallVerifies() {
+		return nil
+	}
+	file, err := r.ignoredSource(r.Repo, name)
+	rec.IgnoredSource = cmp.Or(rec.IgnoredSource, file)
+	return err
+}
+
+// ignoredSource is a source git ignores in the tree of repo, "" for none. What
+// cache.files of the task or of one it runs names is read there on purpose and
+// is part of the key of its runs.
+func (r *Runner) ignoredSource(repo *gitx.Repo, name string) (string, error) {
+	files, err := repo.IgnoredSources(r.Config.Checks.IgnoredSources.Extensions)
+	if err != nil || len(files) == 0 {
+		return "", err
+	}
+	declared := map[string]bool{}
+	taskInGraph(r.Config, name, func(t *config.Task) bool {
+		if t.Cache != nil {
+			for _, f := range t.Cache.Files {
+				declared[path.Clean(f)] = true
+			}
+		}
+		return false
+	})
+	for _, f := range files {
+		if !declared[f] {
+			return f, nil
+		}
+	}
+	return "", nil
 }
 
 func (r *Runner) finishCheck(ctx context.Context, f *frame, args []string, use stats.Usage, runErr error) {
@@ -178,6 +221,9 @@ func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *c
 	}
 	if c.Key != key || c.Content != whole {
 		return fmt.Errorf("%s changed while it ran; not recorded", r.changedInputs(name, c.start, taskKey{key, parts, tree}))
+	}
+	if err := r.noteIgnoredSource(&c.Record, name); err != nil {
+		return err
 	}
 	dir, err := taskcache.Dir()
 	if err != nil {

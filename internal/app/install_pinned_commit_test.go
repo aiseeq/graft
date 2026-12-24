@@ -130,6 +130,7 @@ func TestInstallCloneGateTakesTheMainTreesPass(t *testing.T) {
 		runs   int
 		// ignored: the gate had a source git ignores.
 		ignored bool
+		step    string // what the gate does besides
 	}{
 		"same commit": {change: func(*testing.T, *gatePassTestApp, *gitx.Repo) {}, runs: 1},
 		"later edits": {change: func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
@@ -152,6 +153,8 @@ func TestInstallCloneGateTakesTheMainTreesPass(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, runs: 2, ignored: true},
+		"ignored source of the gate, removed by it": {change: func(*testing.T, *gatePassTestApp, *gitx.Repo) {}, runs: 2, ignored: true, step: "rm -f ignored.go"},
+		"ignored source of the gate, made by it":    {change: func(*testing.T, *gatePassTestApp, *gitx.Repo) {}, runs: 2, step: "echo package projecta > ignored.go"},
 		"another input": {change: func(t *testing.T, _ *gatePassTestApp, _ *gitx.Repo) {
 			t.Setenv("CGO_CFLAGS", "-O1 -DPROJECTA")
 		}, runs: 2},
@@ -159,7 +162,7 @@ func TestInstallCloneGateTakesTheMainTreesPass(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			counter := filepath.Join(t.TempDir(), "runs")
-			a, repo, _, dest := pinnedApp(t, `printf 'run\n' >> '`+counter+`'`)
+			a, repo, _, dest := pinnedApp(t, `printf 'run\n' >> '`+counter+`'; `+tc.step)
 			if tc.ignored {
 				writeTestFile(t, filepath.Join(repo.Root, "ignored.go"), "package projecta\n")
 			}
@@ -169,6 +172,60 @@ func TestInstallCloneGateTakesTheMainTreesPass(t *testing.T) {
 			tc.change(t, a, repo)
 			if err := a.Run(t.Context(), nil, "install", nil); err != nil {
 				t.Fatalf("install: %v\n%s", err, a.stderr.String())
+			}
+			if got := countGatePassRuns(t, counter); got != tc.runs {
+				t.Errorf("gate ran %d times, want %d\n%s", got, tc.runs, a.stderr.String())
+			}
+			if _, err := os.Stat(filepath.Join(dest, "source.txt")); err != nil {
+				t.Errorf("not installed: %v", err)
+			}
+		})
+	}
+}
+
+// An install that stays in the tree takes a pass only when neither its gate nor
+// the tree now has a source git ignores. graft gate takes it all the same.
+func TestInstallInTreeGateMindsIgnoredSources(t *testing.T) {
+	for name, tc := range map[string]struct {
+		during, now bool
+		runs        int
+	}{
+		"none":            {runs: 1},
+		"of the gate":     {during: true, runs: 2},
+		"added since":     {now: true, runs: 2},
+		"there all along": {during: true, now: true, runs: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			counter := filepath.Join(t.TempDir(), "runs")
+			a, repo, _, dest := pinnedApp(t, `printf 'run\n' >> '`+counter+`'`)
+			writeTestFile(t, filepath.Join(repo.Root, ".gitmodules"), "")
+			gittest.Run(t, repo.Root, "add", ".gitmodules")
+			gittest.Run(t, repo.Root, "commit", "-m", "not for a clone")
+			set := func(there bool) {
+				t.Helper()
+				file := filepath.Join(repo.Root, "ignored.go")
+				if there {
+					writeTestFile(t, file, "package projecta\n")
+				} else if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+			}
+			set(tc.during)
+			if err := a.Gate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			set(tc.now)
+			if err := a.Gate(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := countGatePassRuns(t, counter); got != 1 {
+				t.Fatalf("graft gate ran %d times, want 1\n%s", got, a.stderr.String())
+			}
+			if err := a.Run(t.Context(), nil, "install", nil); err != nil {
+				t.Fatalf("install: %v\n%s", err, a.stderr.String())
+			}
+			if !strings.Contains(a.stderr.String(), "installs from the main tree") {
+				t.Fatalf("the fixture installed from a clone:\n%s", a.stderr.String())
 			}
 			if got := countGatePassRuns(t, counter); got != tc.runs {
 				t.Errorf("gate ran %d times, want %d\n%s", got, tc.runs, a.stderr.String())

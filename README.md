@@ -1371,9 +1371,13 @@ its cache count, and the report says how many there were.
 **`verify: full` of an install task.** The task refuses before its gate, deps
 and steps while a task of `verify.full` has no passing full run on HEAD, the
 commit it installs, and never starts these tasks. A run made before the release
-of the same tree counts. Such a task does not [raise modules](#raising-modules):
-a raise is a tree no run has seen. The key needs an `{install: ...}` step in the
-task's own `run`; without the key an install does not look at the runs.
+of the same tree counts. A pass does not when the tree had an [ignored
+source](#install-steps) as the run started or ended or, for an install from the
+main tree, has one now; the refusal names the file. A file named in
+`cache.files` of the task or its deps is part of the run's key and may be there.
+Such a task does not [raise modules](#raising-modules): a raise is a tree no run
+has seen. The key needs an `{install: ...}` step in the task's own `run`;
+without the key an install does not look at the runs.
 
 ```yaml
 verify: {full: [test-all]}
@@ -1705,9 +1709,11 @@ module raise, and runs the full gate, the deps and the steps in a clean local
 clone of it, so work in the main tree does not disturb it. Later install tasks
 of the same run use the same clone. The gate is skipped when it has already
 passed for that commit, up to 12 hours ago (see [The gate](#the-gate)), also
-when files of the main tree were edited since; it runs again when it passed with
-a Go source or an `ignored_sources` file that Git ignores, or with `--no-cache`. A task with an
-install step in its graph is never cached.
+when files of the main tree were edited since. It runs again with `--no-cache`
+and when that gate started or ended with an ignored source in the tree: a Go
+file, a module file of the root or one with an extension of
+`checks.ignored_sources` that Git ignores. A task with an install step in its
+graph is never cached.
 
 Files that Git ignores, such as generated ones, `.env` or an earlier `bin/tool`,
 are not in the clone. Commit what the task needs or make it in a dep. `dotenv`
@@ -1718,9 +1724,10 @@ keys still come from the main tree's `.env`. In the clone only tasks with
 itself when the install runs `graft release` or starts another install by a
 `graft` command, and when a clone would not build the same: submodules, LFS
 files, a shallow or sparse checkout, a local Go `replace` outside the
-repository, a linked worktree. A commit or an edit after the gate then stops the
-install. With uncommitted changes such a tree is refused before the gate, and so
-is one whose `.graft.yaml` has them.
+repository, a linked worktree. There the gate also runs again while the tree has
+an ignored source, and a commit or an edit after it stops the install. With
+uncommitted changes such a tree is refused before the gate, and so is one whose
+`.graft.yaml` has them.
 
 **A later commit is installed already.** Then the install leaves those files,
 says `not installed: <path> has the later commit <revision>`, skips the steps

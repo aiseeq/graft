@@ -223,7 +223,7 @@ func (r *Runner) requireInstallVerify(ctx context.Context, name string, t *confi
 		r.inputRoot = r.snapshot.main.Root
 		defer func() { r.inputRoot = "" }()
 	}
-	missing, err := r.FullMissing(ctx)
+	missing, err := r.fullMissing(ctx, true)
 	if err != nil {
 		return fmt.Errorf("%s: looking for full verification: %w", name, err)
 	}

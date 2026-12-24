@@ -39,10 +39,14 @@ type gatePassEntry struct {
 	// Findings are what the gate printed without failing; a gate the pass
 	// answers prints them again.
 	Findings string `json:"findings,omitempty"`
-	// IgnoredSources: the tree had sources git ignores, so the pass does not
-	// stand for a clean clone of the commit.
+	// IgnoredSources: the tree had sources git ignores when the gate started
+	// or ended, so the pass proves nothing to an install.
 	IgnoredSources bool `json:"ignored_sources,omitempty"`
 }
+
+// provesInstall reports whether an install may take the pass; ignored says that
+// the tree it builds in has sources git ignores now.
+func (p gatePassEntry) provesInstall(ignored bool) bool { return !p.IgnoredSources && !ignored }
 
 var gatePassKeyHook func(context.Context, *gitx.Repo, *config.Config, *tasks.Runner, string, []byte) (string, map[string]string, error)
 
@@ -428,6 +432,7 @@ type gatePassState struct {
 	root                 string // the checkout the keys name, see gatePassKeyForRoot
 	key, dir, head, tree string
 	config               []byte
+	install              bool // the pass is for an install from this tree
 }
 
 // Only a clean checkout can use its commit as a content key. A build
@@ -470,15 +475,8 @@ func headCommit(repo *gitx.Repo) (string, error) {
 
 // hasIgnoredSources reports whether the work tree has sources git ignores.
 func hasIgnoredSources(repo *gitx.Repo, cfg *config.Config) (bool, error) {
-	args := []string{"ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", "go.mod", "go.sum", "go.work", "*.go"}
-	for _, ext := range cfg.Checks.IgnoredSources.Extensions {
-		args = append(args, "*."+ext)
-	}
-	ignored, err := repo.GitStrict(args...)
-	if err != nil {
-		return false, fmt.Errorf("listing ignored sources: %w", err)
-	}
-	return ignored != "", nil
+	files, err := repo.IgnoredSources(cfg.Checks.IgnoredSources.Extensions)
+	return len(files) > 0, err
 }
 
 func gateStatsHead(repo *gitx.Repo, cfg *config.Config) (string, error) {
@@ -528,7 +526,7 @@ func hiddenEntries(listing string) []string {
 	return hidden
 }
 
-func (a *App) cachedGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, run func() error) error {
+func (a *App) cachedGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, install bool, run func() error) error {
 	state, err := prepareGatePass(ctx, repo, cfg, r, base, repo.Root)
 	if err != nil {
 		if !errors.Is(err, errGatePassIneligible) {
@@ -536,6 +534,7 @@ func (a *App) cachedGate(ctx context.Context, repo *gitx.Repo, cfg *config.Confi
 		}
 		return run()
 	}
+	state.install = install
 	lk, err := lock.Acquire(ctx, filepath.Join(state.dir, state.key+".lock"), cfg.Lock.Timeout, "graft gate pass", a.Stderr)
 	if err != nil {
 		a.passNotUsed(err)
@@ -606,16 +605,27 @@ func validateGatePassState(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 }
 
 func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState, run func() error) error {
+	var p gatePassEntry
+	var ok bool
+	var err error
 	if !a.NoCache && !a.NoCacheEnv {
-		p, ok, err := lookupGatePass(state.dir, state.key, state.tree, base, time.Now())
-		if err != nil {
+		if p, ok, err = lookupGatePass(state.dir, state.key, state.tree, base, time.Now()); err != nil {
 			a.passNotUsed(err)
 			return run()
 		}
-		if ok {
-			a.writeGatePassHit(state.root, p, state.head)
-			return nil
-		}
+	}
+	if ok && !state.install {
+		a.writeGatePassHit(state.root, p, state.head)
+		return nil
+	}
+	ignored, err := hasIgnoredSources(repo, cfg)
+	if err != nil {
+		a.passNotUsed(err)
+		return run()
+	}
+	if ok && p.provesInstall(ignored) {
+		a.writeGatePassHit(state.root, p, state.head)
+		return nil
 	}
 	if err := removeGatePass(state.dir, state.key); err != nil {
 		a.passNotUsed(err)
@@ -627,7 +637,7 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 	if a.NoCache || a.NoCacheEnv {
 		return nil
 	}
-	a.keepGatePass(ctx, repo, cfg, r, base, state, r.GateFindings())
+	a.keepGatePass(ctx, repo, cfg, r, base, state, r.GateFindings(), ignored)
 	return nil
 }
 
@@ -648,7 +658,9 @@ func (a *App) writeGatePassHit(project string, p gatePassEntry, head string) {
 	}
 }
 
-func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState, findings string) {
+// keepGatePass stores the pass of a gate; ignored says that the tree had sources
+// git ignores when it started.
+func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, state gatePassState, findings string, ignored bool) {
 	status, err := repo.Git("status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		a.passNotKept(fmt.Errorf("checking final working tree: %w", err))
@@ -691,12 +703,12 @@ func (a *App) keepGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.Con
 	if key != state.key {
 		return
 	}
-	ignored, err := hasIgnoredSources(repo, cfg)
+	now, err := hasIgnoredSources(repo, cfg)
 	if err != nil {
 		a.passNotKept(err)
 		return
 	}
-	p := gatePassEntry{Schema: 1, Kind: "full-gate", Head: state.head, Tree: state.tree, Base: base, Parts: parts, Time: time.Now(), Findings: findings, IgnoredSources: ignored}
+	p := gatePassEntry{Schema: 1, Kind: "full-gate", Head: state.head, Tree: state.tree, Base: base, Parts: parts, Time: time.Now(), Findings: findings, IgnoredSources: ignored || now}
 	if err := storeGatePass(state.dir, state.key, p); err != nil {
 		a.passNotKept(err)
 	}

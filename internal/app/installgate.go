@@ -22,7 +22,7 @@ import (
 func (a *App) installGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner, raised installRaiseGate) error {
 	if r.Root == main.Root {
 		// A later edit, a different base or an ignored source needs its own
-		// gate.
+		// gate: the binary is built with what the tree has now.
 		base, _ := gateBase(main, r.Config, "")
 		covered, err := raiseGateCovers(ctx, r, base, raised)
 		if err != nil {
@@ -32,7 +32,7 @@ func (a *App) installGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner,
 			a.writeRaiseGateHit(main, raised)
 			return nil
 		}
-		return a.Gate(ctx)
+		return a.gate(ctx, true)
 	}
 	return a.cloneGate(ctx, main, r, raised)
 }
@@ -84,7 +84,7 @@ func (a *App) cloneGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner, r
 		}
 		if covered {
 			a.writeRaiseGateHit(main, raised)
-			a.keepGatePass(ctx, r.Repo, r.Config, r, base, state, raised.findings)
+			a.keepGatePass(ctx, r.Repo, r.Config, r, base, state, raised.findings, false)
 			return nil
 		}
 		if !a.NoCache && !a.NoCacheEnv {
@@ -92,7 +92,7 @@ func (a *App) cloneGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner, r
 			if err != nil {
 				a.passNotUsed(err)
 			}
-			if ok && !p.IgnoredSources {
+			if ok && p.provesInstall(false) {
 				a.writeGatePassHit(main.Root, p, state.head)
 				return nil
 			}

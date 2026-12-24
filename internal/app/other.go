@@ -1524,7 +1524,10 @@ func (a *App) CheckIgnoredSources() error {
 }
 
 // Gate runs the gate on demand.
-func (a *App) Gate(ctx context.Context) error {
+func (a *App) Gate(ctx context.Context) error { return a.gate(ctx, false) }
+
+// gate is Gate; install says that the tree is installed from after it.
+func (a *App) gate(ctx context.Context, install bool) error {
 	for attempt := range 3 {
 		repo, cfg, err := a.open()
 		if err != nil {
@@ -1564,7 +1567,7 @@ func (a *App) Gate(ctx context.Context) error {
 		if attempt == 2 {
 			err = run()
 		} else {
-			err = a.cachedGate(ctx, repo, cfg, runner, base, run)
+			err = a.cachedGate(ctx, repo, cfg, runner, base, install, run)
 		}
 		_ = runner.Close()
 		if errors.Is(err, errGatePassRestart) {

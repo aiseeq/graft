@@ -269,3 +269,185 @@ func TestInstallVerifyFullKeepsModules(t *testing.T) {
 		t.Errorf("install moved HEAD to %s, want %s", got, head)
 	}
 }
+
+// hide writes files that Git ignores by a rule outside the tree.
+func (p *installVerify) hide(names ...string) {
+	p.t.Helper()
+	p.write(".git/info/exclude", "*.go\n")
+	for _, name := range names {
+		p.write(name, "package projecta\n")
+	}
+}
+
+// unitRuns gives unit another check instead of its test for the red file.
+func (p *installVerify) unitRuns(command string) {
+	p.t.Helper()
+	p.write(".graft.yaml", strings.Replace(p.read(".graft.yaml"), "test ! -e "+p.red, command, 1))
+	p.mustPlainCommit("test: another check")
+}
+
+const ignoredSourceRefusal = "\n  unit: a run with ignored.go, a source Git ignores, does not count: commit the file, remove it before the run, or name it in cache.files of the task\n"
+
+// A green run may owe its result to a source Git ignores, at its start or its
+// end, which the commit lacks: what became of the file since changes nothing.
+func TestInstallVerifyFullRefusesRunWithIgnoredSource(t *testing.T) {
+	for name, tc := range map[string]struct {
+		unit    string
+		before  bool // the file is there before the run
+		since   func(p *installVerify) error
+		present bool // and at the install
+	}{
+		"present":            {unit: "test -e ignored.go", before: true, present: true},
+		"removed since":      {unit: "test -e ignored.go", before: true, since: func(p *installVerify) error { return os.Remove(p.path("ignored.go")) }},
+		"removed by the run": {unit: "rm ignored.go", before: true},
+		"made by the run":    {unit: "echo package projecta > ignored.go", since: func(p *installVerify) error { return os.Remove(p.path("ignored.go")) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newInstallVerify(t, "", "")
+			p.unitRuns(tc.unit)
+			p.hide()
+			if tc.before {
+				p.hide("ignored.go")
+			}
+			p.mustGraft("unit")
+			p.wantRan("unit")
+			if tc.since != nil {
+				if err := tc.since(p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if out := p.refused("install"); !strings.Contains(out, ignoredSourceRefusal) {
+				t.Errorf("the refusal does not name the file and the ways out:\n%s", out)
+			}
+			if _, err := os.Stat(p.path("ignored.go")); (err == nil) != tc.present {
+				t.Errorf("the fixture left ignored.go: %v", err)
+			}
+		})
+	}
+}
+
+// The first refusal warns of the file, before a full run is spent on a tree
+// that has it. The run without it then counts, whatever appears later: the
+// clone has none of it.
+func TestInstallVerifyFullWarnsOfIgnoredSourceBeforeTheRun(t *testing.T) {
+	p := newInstallVerify(t, "", "")
+	p.hide("ignored.go")
+	if out := p.refused("install"); !strings.Contains(out, ignoredSourceRefusal) {
+		t.Errorf("the refusal does not name the file:\n%s", out)
+	}
+	if err := os.Remove(p.path("ignored.go")); err != nil {
+		t.Fatal(err)
+	}
+	if out := p.refused("install"); strings.Contains(out, "Git ignores") {
+		t.Errorf("the refusal names a file nothing had:\n%s", out)
+	}
+	p.mustGraft("unit", "--no-cache")
+	p.hide("ignored.go")
+	p.ran()
+	p.mustGraft("install")
+	p.wantRan("gate build")
+	// A run with the file neither counts nor takes the good one back, unless
+	// it fails.
+	p.mustGraft("unit", "--no-cache")
+	p.ran()
+	p.mustGraft("install")
+	p.wantRan("build")
+	if err := os.RemoveAll(p.dest); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.red, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := p.graft("", "unit", "--no-cache"); code == 0 {
+		t.Fatalf("the red run passed:\n%s", out)
+	}
+	p.ran()
+	p.refused("install")
+}
+
+// An install from the tree itself builds what is there now.
+func TestInstallVerifyFullRefusesIgnoredSourceInTheTreeItInstalls(t *testing.T) {
+	p := newInstallVerify(t, "", "")
+	p.hide()
+	linked := filepath.Join(p.base, "linked")
+	p.git("worktree", "add", "-q", "-b", "side", linked)
+	p.work = linked
+	p.mustGraft("unit")
+	p.wantRan("unit")
+	p.write("ignored.go", "package projecta\n")
+	if out := p.refused("install"); !strings.Contains(out, ignoredSourceRefusal) {
+		t.Errorf("the refusal does not name the file:\n%s", out)
+	}
+	if err := os.Remove(p.path("ignored.go")); err != nil {
+		t.Fatal(err)
+	}
+	p.mustGraft("install")
+	p.wantRan("gate build")
+}
+
+// What the task or its dep names in cache.files is read in the main tree on
+// purpose and is part of the key of the run.
+func TestInstallVerifyFullTakesDeclaredIgnoredSource(t *testing.T) {
+	for name, linked := range map[string]bool{"clone": false, "tree": true} {
+		t.Run(name, func(t *testing.T) {
+			p := newInstallVerify(t, "    cache: {files: [./gen/own.go]}\n    deps: [dep]\n", "  dep:\n    cache: {files: [dep.go]}\n    run: [[true]]\n")
+			p.hide()
+			if linked {
+				tree := filepath.Join(p.base, "linked")
+				p.git("worktree", "add", "-q", "-b", "side", tree)
+				p.work = tree
+			}
+			p.write("gen/own.go", "package gen\n")
+			p.write("dep.go", "package projecta\n")
+			p.mustGraft("unit")
+			p.wantRan("unit")
+			p.mustGraft("install")
+			p.wantRan("gate build")
+			if err := os.RemoveAll(p.dest); err != nil {
+				t.Fatal(err)
+			}
+			p.write("ignored.go", "package projecta\n")
+			p.mustGraft("unit", "--no-cache")
+			p.ran()
+			if err := os.Remove(p.path("gen/own.go")); err != nil {
+				t.Fatal(err)
+			}
+			if out := p.refused("install"); !strings.Contains(out, ignoredSourceRefusal) {
+				t.Errorf("a declared file hides an undeclared one:\n%s", out)
+			}
+		})
+	}
+}
+
+// Only an install asks for a tree without such files, and only a project with
+// verify: full at one looks for them.
+func TestIgnoredSourceLeavesOtherVerificationAlone(t *testing.T) {
+	p := newInstallVerify(t, "", "")
+	cache := t.TempDir()
+	p.env = append(p.env, "XDG_CACHE_HOME="+cache)
+	marked := func() bool {
+		t.Helper()
+		files, err := filepath.Glob(filepath.Join(cache, "graft", "passed", "run-*.json"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("want one record, got %q, %v", files, err)
+		}
+		data := string(readBytes(t, files[0]))
+		if err := os.Remove(files[0]); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(data, "ignored_source")
+	}
+	p.hide("ignored.go")
+	p.mustGraft("unit")
+	if out := p.mustGraft("verify", "--full"); strings.Contains(out, "Git ignores") {
+		t.Errorf("graft verify --full does not take the run:\n%s", out)
+	}
+	if !marked() {
+		t.Error("the record does not name the file")
+	}
+	p.write(".graft.yaml", strings.Replace(p.read(".graft.yaml"), "    verify: full\n", "", 1))
+	p.mustGraft("unit")
+	if marked() {
+		t.Error("a project without verify: full at an install looked for ignored sources")
+	}
+}
