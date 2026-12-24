@@ -1885,7 +1885,8 @@ own tasks out of the machine's queue. Interrupted runs do not count.
   kind of run. `go test -run Foo ./api` and `go test -run Bar ./api` are one
   form; `go test ./...` and `go test -bench . ./api` are two others. In
   `sh -c '…'` graft looks for a command it knows as heavy, and otherwise takes
-  the first one that is not `cd`, `export` and the like.
+  the first one that is not `cd`, `export` and the like. A script that runs its
+  arguments, `"$@"`, belongs to the command in them.
 
 A run that went over the limit says so at its end. `graft stats` of one project
 lists the tasks whose mark and history disagree, and every task with `awaits`:
