@@ -408,7 +408,7 @@ func trunkRef(repo *gitx.Repo, cfg *config.Config, flag string, remotes []string
 	}
 	out, err := repo.Git("symbolic-ref", "--quiet", "--short", "refs/remotes/"+remote+"/HEAD")
 	if err != nil {
-		return "", fmt.Errorf("%s/HEAD is not set, the trunk is unknown: git remote set-head %s --auto, or pass --trunk: %w", remote, remote, err)
+		return "", fmt.Errorf("%s/HEAD is not set, the trunk is unknown: git remote set-head %s --auto, or, in graft worktree, pass --trunk: %w", remote, remote, err)
 	}
 	return strings.TrimSpace(out), nil
 }
@@ -441,10 +441,10 @@ func upstreamTrunk(repo *gitx.Repo, remotes []string) (string, error) {
 	case 1:
 		return tracked[0], nil
 	case 0:
-		return "", fmt.Errorf("remotes %s and no deploy.remote, and no local branch tracks a remote's HEAD branch (%s): set deploy.remote, the branch's upstream, or pass --trunk <remote>/<branch>",
+		return "", fmt.Errorf("remotes %s and no deploy.remote, and no local branch tracks a remote's HEAD branch (%s): set deploy.remote, the branch's upstream, or, in graft worktree, pass --trunk <remote>/<branch>",
 			strings.Join(remotes, ", "), orNone(heads))
 	default:
-		return "", fmt.Errorf("remotes %s and no deploy.remote, and local branches track the HEAD branches of several (%s): set deploy.remote or pass --trunk <remote>/<branch>",
+		return "", fmt.Errorf("remotes %s and no deploy.remote, and local branches track the HEAD branches of several (%s): set deploy.remote or, in graft worktree, pass --trunk <remote>/<branch>",
 			strings.Join(remotes, ", "), strings.Join(tracked, ", "))
 	}
 }

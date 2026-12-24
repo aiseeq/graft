@@ -110,6 +110,21 @@ func TestGatePassKeyIsStableAndIncludesLexVersion(t *testing.T) {
 	if err != nil || third == first {
 		t.Fatalf("key after lex version change = %q, first = %q; err = %v", third, first, err)
 	}
+	// A project without lex files needs no lex. The PATH holds what the key
+	// itself runs, as lex may stand beside git.
+	bare := t.TempDir()
+	for _, tool := range []string{"git", "go", "cc", "gcc"} {
+		if path, err := exec.LookPath(tool); err == nil {
+			if err := os.Symlink(path, filepath.Join(bare, tool)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Setenv("PATH", bare)
+	none, _, err := gatePassKey(t.Context(), repo, cfg, runner, "base", []byte("schema: 1\n"))
+	if err != nil || none == third {
+		t.Fatalf("key without lex = %q, with it %q; err = %v", none, third, err)
+	}
 }
 
 func TestGatePassKeyChangesWithGoFlags(t *testing.T) {

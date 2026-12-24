@@ -127,8 +127,10 @@ func gatePassKeyForRoot(ctx context.Context, repo *gitx.Repo, cfg *config.Config
 	// Lex is a built-in gate check activated by generated Markdown headers,
 	// which are independent of the config text. Include its version for every
 	// pass key so a header added in a future tree cannot reuse an old result.
-	toolFields, err = appendToolVersion(ctx, repo.Root, toolFields, "lex", "--version")
-	if err != nil {
+	// Without lex a gate that needs it fails and keeps no pass.
+	if _, err := exec.LookPath("lex"); errors.Is(err, exec.ErrNotFound) {
+		toolFields = append(toolFields, "no lex")
+	} else if toolFields, err = appendToolVersion(ctx, repo.Root, toolFields, "lex", "--version"); err != nil {
 		return "", nil, err
 	}
 	if len(toolFields) == 0 || toolFields[0] == "" {
