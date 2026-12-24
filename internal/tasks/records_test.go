@@ -563,6 +563,36 @@ func TestReviewGoCacheNoCache(t *testing.T) {
 	}
 }
 
+func TestNoCacheFailureReplacesPassForTaskWithoutTests(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "fail")
+	p := newCheckProject(t, fmt.Sprintf(`tasks: {ordinary: {cache: tree, run: [[sh, -c, %q]]}}`, "test ! -e "+marker))
+	p.run("ordinary", false, nil)
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	r := NewRunner(p.root, p.cfg, &output, &output)
+	r.GraftVersion = "1.0.0"
+	r.NoCache = true
+	if err := r.Run(p.t.Context(), "ordinary", nil); err == nil {
+		t.Fatal("--no-cache task unexpectedly passed")
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var next bytes.Buffer
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	r = NewRunner(p.root, p.cfg, &next, &next)
+	r.GraftVersion = "1.0.0"
+	err := r.Run(p.t.Context(), "ordinary", nil)
+	_ = r.Close()
+	if err != nil || strings.Contains(next.String(), "passed on this tree") || !strings.Contains(next.String(), "sh -c") {
+		t.Fatalf("ordinary run reused old pass: err=%v output=%s", err, next.String())
+	}
+}
+
 func TestGoCachedPackageWithoutReplay(t *testing.T) {
 	p := goReportProject(t)
 	run := func(events string) *taskcache.Record {

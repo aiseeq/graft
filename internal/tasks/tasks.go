@@ -2435,7 +2435,7 @@ func (r *Runner) splitGateDescription(gate []gateStep) (string, error) {
 		return strings.Join(parts[:len(parts)-1], ", ") + ", and " + parts[len(parts)-1], nil
 	}
 	if len(parts) == 0 {
-		return "nothing", nil // only a staticcheck could go, and it has nothing to check
+		return "no checks", nil // only a staticcheck could go, and it has nothing to check
 	}
 	return parts[0], nil
 }
@@ -2560,7 +2560,11 @@ func (r *Runner) runBuiltinGateStep(ctx context.Context, gs *gateStep, s config.
 				return false, err
 			}
 		}
-		if here := splitHere(light, gs); here != "" && len(r.frames) > 0 {
+		here := splitHere(light, gs)
+		if light != "" && r.heavy > 0 {
+			here = localGateCheckHere(gs.step.Source)
+		}
+		if here != "" && len(r.frames) > 0 {
 			frame := r.frames[len(r.frames)-1]
 			previous := frame.stepHere
 			frame.stepHere = here
@@ -3255,6 +3259,8 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 			r.finishCheck(ctx, f, args, use, err)
 		} else if !r.Config.RecordsRuns(name) && err == nil && key.id != "" {
 			r.keep(ctx, key, name, args, use)
+		} else if r.NoCache && err != nil && ctx.Err() == nil && t.Cache.CanSkip() && !r.Config.RecordsRuns(name) {
+			r.forgetPass(ctx, name, args)
 		}
 		if releaseStack != nil {
 			err = errors.Join(err, releaseStack())

@@ -113,6 +113,9 @@ func splitHere(light string, gs *gateStep) string {
 // localSteps, are all built-in checks of gate light as they stand now; each
 // such check stands for one name. A check that cannot be sized is not light.
 func (r *Runner) onlyLightChecks(ctx context.Context, gate []gateStep, localSteps []string) bool {
+	if len(localSteps) == 0 {
+		return false
+	}
 	left := slices.Clone(localSteps)
 	for i := range gate {
 		gs := &gate[i]

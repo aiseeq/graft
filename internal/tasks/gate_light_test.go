@@ -136,7 +136,7 @@ func TestOnlyLightChecks(t *testing.T) {
 		{"gofmt not sized", []gateStep{fmtStep(broken)}, []string{GoFmtSource}, false},
 		{"a config step here", []gateStep{fmtStep(light), {step: config.Step{Task: "unit"}}}, []string{GoFmtSource, "go test ./..."}, false},
 		{"a config step named as gofmt", []gateStep{fmtStep(light)}, []string{GoFmtSource, GoFmtSource}, false},
-		{"nothing here", []gateStep{{step: config.Step{Source: GoVetSource}}}, nil, true},
+		{"nothing here", []gateStep{{step: config.Step{Source: GoVetSource}}}, nil, false},
 	} {
 		if got := r.onlyLightChecks(context.Background(), tc.gate, tc.local); got != tc.want {
 			t.Errorf("%s: onlyLightChecks = %v, want %v", tc.name, got, tc.want)

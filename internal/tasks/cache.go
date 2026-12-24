@@ -101,6 +101,21 @@ func (r *Runner) cacheProbe(ctx context.Context, name string, args []string, t *
 
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
 
+// forgetPass removes the pass on this tree of a task that has just failed here
+// with --no-cache: the next run without the flag would be skipped by it.
+func (r *Runner) forgetPass(ctx context.Context, name string, args []string) {
+	key, err := r.cacheKey(ctx, name, args)
+	if err == nil {
+		var dir string
+		if dir, err = taskcache.Dir(); err == nil {
+			err = taskcache.Forget(dir, key.id)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: %s: its earlier pass on this tree may still be in the cache: %v\n", name, err)
+	}
+}
+
 // keep stores the pass of a task run with its costs, unless what the key
 // covers changed while it ran: the run then passed on something else.
 func (r *Runner) keep(ctx context.Context, key taskKey, name string, args []string, use stats.Usage) {

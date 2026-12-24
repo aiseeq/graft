@@ -78,6 +78,14 @@ func Lookup(dir, key string) (Entry, bool, error) {
 	return e, true, nil
 }
 
+// Forget removes the pass of key, if there is one.
+func Forget(dir, key string) error {
+	if err := os.Remove(filepath.Join(dir, key+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("removing a pass from the task cache: %w", err)
+	}
+	return nil
+}
+
 // Previous finds the last pass of task on project without scanning the pass
 // cache. Older entries without Parts cannot explain a miss and are ignored.
 func Previous(dir, project, task string) (Entry, bool, error) {

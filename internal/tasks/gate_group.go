@@ -303,7 +303,7 @@ func (r *Runner) measureGoChecks(ctx context.Context, cmd *exec.Cmd, source stri
 		if len(g.verdicts) > 0 && g.verdicts[i].why != "" {
 			// Its run here is the step's result.
 			prior := r.snapshotFrameResults()
-			r.recordStep(gs.step.Source, use, 1, g.verdicts[i].why)
+			r.recordStep(gs.step.Source, use, 0, "")
 			restoreFrameResults(prior)
 			continue
 		}

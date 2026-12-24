@@ -224,12 +224,23 @@ func TestGateStaticcheckNothingChanged(t *testing.T) {
 	if err := g.runner(g.cfg, io.Discard, &log).Gate(context.Background()); err != nil {
 		t.Fatalf("gate: %v\n%s", err, log.String())
 	}
+	if strings.Contains(log.String(), "nothing on pc") {
+		t.Fatalf("empty staticcheck was described as work on the host:\n%s", log.String())
+	}
 	// go vet of the root wrote a file there before: it alone is admitted here.
 	if got := g.analyzed(t); g.admitted != 1 || g.callCount(t) != 1 || strings.Contains(g.sent(t), "./. staticcheck") || len(got) != 0 {
 		t.Fatalf("admitted here %d, host calls %d, analyzed %q\n%s", g.admitted, g.callCount(t), got, log.String())
 	}
 	if strings.Count(log.String(), "graft: staticcheck skipped (0 of ") != 2 {
 		t.Fatalf("skips not told:\n%s", log.String())
+	}
+}
+
+func TestSplitGateDescriptionEmptyStaticcheck(t *testing.T) {
+	g := newStaticcheckGate(t)
+	description, err := g.runner(g.cfg, io.Discard, io.Discard).splitGateDescription([]gateStep{{plan: &staticcheckPlan{skip: true}}})
+	if err != nil || description != "no checks" {
+		t.Fatalf("empty staticcheck description = %q, %v; want no checks", description, err)
 	}
 }
 
@@ -289,7 +300,7 @@ func TestGateStaticcheckNotUsed(t *testing.T) {
 				t.Fatalf("host calls %d, admitted here %d, analyzed %q, want %q\n%s", g.callCount(t), g.admitted, got, want, log.String())
 			}
 			recs := staticcheckRecords(t)
-			if len(recs) != 2 || recs[0].Host != "hostA" || recs[0].Exit != 1 || recs[1].Host != "" || !strings.Contains(recs[1].Here, c.why) {
+			if len(recs) != 2 || recs[0].Host != "hostA" || recs[0].Exit != 0 || recs[0].Reason != "" || recs[1].Host != "" || !strings.Contains(recs[1].Here, c.why) {
 				t.Fatalf("records, want here %q: %+v", c.why, recs)
 			}
 			if !strings.Contains(log.String(), "graft: gate: "+staticcheckSubStep+": "+recs[1].Here+", running here\n") {
@@ -311,6 +322,10 @@ func TestGateStaticcheckRepeatPasses(t *testing.T) {
 	}
 	if gate := readGateRecord(t); gate.Exit != 0 || gate.Reason != "" || g.admitted != 1 {
 		t.Fatalf("admitted here %d, gate record %+v", g.admitted, gate)
+	}
+	recs := slices.DeleteFunc(staticcheckRecords(t), func(rec stats.Record) bool { return rec.Step != staticcheckSubStep })
+	if len(recs) != 2 || recs[0].Exit != 0 || recs[0].Reason != "" {
+		t.Fatalf("unused host answer counted as failure: %+v", recs)
 	}
 }
 
@@ -366,6 +381,9 @@ func TestGateStaticcheckThatWritesStaysHere(t *testing.T) {
 	var log bytes.Buffer
 	if err := g.runner(g.cfg, io.Discard, &log).Gate(context.Background()); err != nil {
 		t.Fatalf("gate 3: %v\n%s", err, log.String())
+	}
+	if strings.Contains(log.String(), "nothing on pc") {
+		t.Fatalf("empty staticcheck was described as work on the host:\n%s", log.String())
 	}
 	recs := slices.DeleteFunc(staticcheckRecords(t), func(rec stats.Record) bool { return rec.Step != staticcheckSubStep })
 	if rec := recs[len(recs)-1]; g.admitted != admitted || rec.Here != "no changed lines to check" {
