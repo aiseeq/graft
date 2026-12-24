@@ -298,6 +298,23 @@ func TestCallerGoneOverSSH(t *testing.T) {
 	}
 }
 
+// TestCallerGoneBeforeGraftOverSSH: the client left before the remote shell
+// got to graft.
+func TestCallerGoneBeforeGraftOverSSH(t *testing.T) {
+	left, finished := filepath.Join(t.TempDir(), "left"), filepath.Join(t.TempDir(), "finished")
+	cmd, out, _ := sshCommand(t, "sh", "-c", `while [ ! -e "$1" ]; do sleep 0.02; done; "$0" exec -- sh -c 'sleep 20; : > "$1"' sh "$2"`, graftBin, left, finished)
+	_ = out.Close()
+	if err := os.WriteFile(left, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitProcess(t, cmd); err == nil {
+		t.Error("graft succeeded without its caller")
+	}
+	if _, err := os.Stat(finished); err == nil {
+		t.Error("the command ran to its end")
+	}
+}
+
 // TestHeadOverSSHKeepsRunning: behind a pipe of the remote shell a closed
 // stdout is not that of sshd.
 func TestHeadOverSSHKeepsRunning(t *testing.T) {
@@ -323,12 +340,11 @@ func TestLeaderWithItsOwnStdoutKeepsRunning(t *testing.T) {
 		"in the session":     `exec > >(read -r _)`,
 		"in another session": `exec > >(exec setsid sh -c "read -r _")`,
 		"closed to others":   `mkfifo "$1.up"; exec > >(exec ` + undumpable + ` 2> "$1.up"); read -r _ < "$1.up"`,
-		"gone before graft":  `exec > >(:); wait "$!"; SAY=silent`, // a word of its would fail
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			marker := filepath.Join(t.TempDir(), "finished")
-			cmd, _, _ := sshCommand(t, "bash", "-c", shell+`; "$0" exec -- sh -c '[ "$2" = silent ] || echo first; sleep 0.3; : > "$1"' sh "$1" "$SAY"`, graftBin, marker)
+			cmd, _, _ := sshCommand(t, "bash", "-c", shell+`; "$0" exec -- sh -c 'echo first; sleep 0.3; : > "$1"' sh "$1"`, graftBin, marker)
 			if err := waitProcess(t, cmd); err != nil {
 				t.Error(err)
 			}
@@ -464,28 +480,40 @@ func fill(t *testing.T, stream *os.File) {
 	}
 }
 
-// TestSlowReaderOfAStoppedGraft: a reader that makes room for moments, for
-// longer than a stopped graft waits for one, gets all of the output.
+// TestSlowReaderOfAStoppedGraft: a reader that takes little at a time, for
+// longer than a stopped graft waits for one, gets all of the output. A pipe has
+// room for moments then, a socket none until most of it is read.
 func TestSlowReaderOfAStoppedGraft(t *testing.T) {
-	t.Parallel()
-	cmd, out, _ := callerCommand(t, "exec", "--", "sh", "-c", `trap 'seq 100000; echo summary; exit 1' INT TERM; echo ready; while :; do sleep 0.05; done`)
-	page := make([]byte, 4096)
-	if n, err := out.Read(page); err != nil || string(page[:n]) != "ready\n" {
-		t.Fatalf("the command did not start: %q, %v", page[:n], err)
+	for kind, pause := range map[string]time.Duration{"pipe": 50 * time.Millisecond, "socket": 100 * time.Millisecond} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			out, writer := streamEnds(t, kind)
+			cmd := exec.Command(graftBin, "exec", "--", "sh", "-c", `trap 'seq 100000; echo summary; exit 1' INT TERM; echo ready; while :; do sleep 0.05; done`)
+			cmd.Dir, cmd.Env, cmd.Stdout = t.TempDir(), testEnv, writer
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			_ = writer.Close()
+			t.Cleanup(func() { stopTestChild(cmd) })
+			page := make([]byte, 4096)
+			if n, err := out.Read(page); err != nil || string(page[:n]) != "ready\n" {
+				t.Fatalf("the command did not start: %q, %v", page[:n], err)
+			}
+			if err := akitproc.SignalCmd(cmd, syscall.SIGINT); err != nil {
+				t.Fatal(err)
+			}
+			for start := time.Now(); time.Since(start) < 6*time.Second; time.Sleep(pause) {
+				if _, err := io.ReadFull(out, page); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rest, err := io.ReadAll(out)
+			if err != nil || !strings.HasSuffix(string(rest), "\n100000\nsummary\n") {
+				t.Errorf("the output ends with %q, %v", rest[max(0, len(rest)-40):], err)
+			}
+			_ = waitProcess(t, cmd)
+		})
 	}
-	if err := akitproc.SignalCmd(cmd, syscall.SIGINT); err != nil {
-		t.Fatal(err)
-	}
-	for start := time.Now(); time.Since(start) < 4500*time.Millisecond; time.Sleep(50 * time.Millisecond) {
-		if _, err := io.ReadFull(out, page); err != nil {
-			t.Fatal(err)
-		}
-	}
-	rest, err := io.ReadAll(out)
-	if err != nil || !strings.HasSuffix(string(rest), "\n100000\nsummary\n") {
-		t.Errorf("the output ends with %q, %v", rest[max(0, len(rest)-40):], err)
-	}
-	_ = waitProcess(t, cmd)
 }
 
 // TestSigtermWithStderrFullFromTheStart: graft waits for room for its first

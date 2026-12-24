@@ -139,12 +139,6 @@ func stdoutOfSSH() (bool, error) {
 	if !strings.HasPrefix(pipe, "pipe:[") { // a named one
 		return false, nil
 	}
-	// Closed before graft started, it was somebody else's: the client of ssh
-	// was there to start graft.
-	gone, err := callerGonePoll([]unix.PollFd{{Fd: int32(os.Stdout.Fd()), Events: unix.POLLERR | unix.POLLHUP}})
-	if err != nil || gone {
-		return false, err
-	}
 	read, err := hasReader(leader, pipe)
 	return err == nil && !read, err
 }

@@ -30,18 +30,32 @@ func DiscardUnread() {
 	}
 }
 
-// waitUnread returns once f has had no room for unreadLimit. The poll waits
-// too: a slow reader makes room for moments, and the writer fills it at once.
+// waitUnread returns once nobody has read f for unreadLimit while it had no
+// room. A socket says it has room only when three quarters of it are read, so
+// what is queued in it counts too.
 func waitUnread(f *os.File) {
+	held := -1
 	for roomy := time.Now(); time.Since(roomy) < unreadLimit; {
 		poll := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLOUT}}
-		left := unreadLimit - time.Since(roomy)
 		// Of a stream without a reader the poll says so, and a write fails.
-		if n, err := unix.Poll(poll, int(left.Milliseconds())+1); n > 0 || err != nil && !errors.Is(err, unix.EINTR) {
+		if n, err := unix.Poll(poll, 100); n > 0 || err != nil && !errors.Is(err, unix.EINTR) {
 			time.Sleep(100 * time.Millisecond)
 			roomy = time.Now()
 		}
+		if now := queued(f); now != held {
+			held, roomy = now, time.Now()
+		}
 	}
+}
+
+// queued is how much of f waits for its reader, -1 when f does not tell.
+func queued(f *os.File) int {
+	for _, request := range []uint{unix.TIOCOUTQ, unix.TIOCINQ} { // a socket or a terminal, a pipe
+		if n, err := unix.IoctlGetInt(int(f.Fd()), request); err == nil {
+			return n
+		}
+	}
+	return -1
 }
 
 func discard(f *os.File) error {

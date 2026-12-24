@@ -412,8 +412,9 @@ on the same signals. A deploy and the grafts it starts react to Ctrl-C only.
 In `ssh host graft …` the loss of stdout alone is enough: of a client gone from a
 shared connection (`ControlMaster`) sshd closes nothing else. So `ssh host graft
 … | head -1` stops graft at the next output after `head` ends; `ssh host 'graft …
-| head -1'` does not. With its output in a pipe of the remote shell, as in `ssh
-host 'graft … | tee log'`, graft does not learn that the client is gone.
+| head -1'` does not. A client gone before graft started stops it too. With its
+output in a pipe of the remote shell, as in `ssh host 'graft … | tee log'`, graft
+does not learn that the client is gone.
 
 A stopped graft, a deploy too, drops the rest of its output once nobody has read
 any for 3 seconds.
