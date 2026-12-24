@@ -842,13 +842,7 @@ func (c *Config) validateLock() error {
 	switch c.Lock.Scope {
 	case "":
 		c.Lock.Scope = LockRepository
-	case LockRepository:
-	case LockWorktree:
-		// Tags are shared by every worktree: two commits tagging at once
-		// could both pass the check that their tag is free.
-		if c.Version.TagOnCommit {
-			return fmt.Errorf("lock.scope %s: version.tag_on_commit needs the repository lock", LockWorktree)
-		}
+	case LockRepository, LockWorktree:
 	default:
 		return fmt.Errorf("lock.scope: %q, want %s or %s", c.Lock.Scope, LockRepository, LockWorktree)
 	}

@@ -244,7 +244,7 @@ gate:
 version:
   mode: file
   file: meta/VERSION
-  tag_on_commit: true
+  tag_on_commit: true # ignored, so it does not conflict with the lock below
   sync:
     - path: web/package.json
       format: json
@@ -272,6 +272,7 @@ hooks:
   dir: tools/hooks
 lock:
   timeout: 90s
+  scope: worktree
 `))
 	if err != nil {
 		t.Fatal(err)

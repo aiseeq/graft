@@ -1359,8 +1359,7 @@ hooks:
 
 lock:
   timeout: 15m                  # default 15m; waiting message interval, not a failure deadline
-  scope: repository             # repository (default) | worktree: one commit lock per worktree;
-                                # not with version.tag_on_commit
+  scope: repository             # repository (default) | worktree: one commit lock per worktree
 ```
 
 The gate checks generated Markdown files when the first body line begins

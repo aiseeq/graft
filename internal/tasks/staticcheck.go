@@ -117,7 +117,7 @@ type parsedStaticcheck struct {
 // unstaged edits combined. New untracked Go files count in full.
 func (r *Runner) changedLines(ctx context.Context) (map[string]map[int]bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("getting changed lines against HEAD: %w", err)
+		return nil, fmt.Errorf("getting changed lines: %w", err)
 	}
 	repo, err := r.repo()
 	if err != nil {
@@ -130,7 +130,7 @@ func (r *Runner) changedLines(ctx context.Context) (map[string]map[int]bool, err
 	}
 	tracked, err := repo.Git("diff", "--name-status", "-z", "-M", base, "--")
 	if err != nil {
-		return nil, fmt.Errorf("listing changed files against HEAD: %w", err)
+		return nil, fmt.Errorf("listing changed files against %s: %w", base, err)
 	}
 	records, err := parseChangedGoFiles(tracked)
 	if err != nil {
@@ -184,7 +184,7 @@ func isRenameOrCopy(status string) bool {
 func (r *Runner) addTrackedChangedLines(ctx context.Context, repo *gitx.Repo, files []changedGoFile, changed map[string]map[int]bool) error {
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("getting changed lines against HEAD: %w", err)
+			return fmt.Errorf("getting changed lines: %w", err)
 		}
 		patch, err := r.changedFilePatch(repo, file.paths)
 		if err != nil {
