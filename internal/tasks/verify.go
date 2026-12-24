@@ -22,18 +22,24 @@ func (r *Runner) Verify(ctx context.Context, full bool) error {
 }
 
 // FullMissing names the tasks that do not have a clean full run on this tree
-// with what to run, in the order Verify lists it.
+// with what to run, in the order Verify lists it, and why a pass could not be
+// looked up.
 func (r *Runner) FullMissing(ctx context.Context) ([]string, error) {
 	next, err := r.verify(ctx, true, io.Discard)
 	missing := make([]string, 0, len(next))
 	for _, n := range next {
+		if n.why != "" {
+			missing = append(missing, n.task+": "+n.why)
+		}
 		missing = append(missing, n.task+": run "+n.command)
 	}
 	return missing, err
 }
 
-// nextRun is a command that brings a task closer to a pass on this tree.
-type nextRun struct{ task, command string }
+// nextRun is a command that brings a task closer to a pass on this tree. The
+// first one of a task says why its passes could not be looked up, "" when they
+// were.
+type nextRun struct{ task, command, why string }
 
 func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]nextRun, error) {
 	if r.Config.Verify == nil || len(r.Config.Verify.Full) == 0 {
@@ -54,6 +60,11 @@ func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]nextRu
 	var missing, skipped []string
 	var stack string
 	var stackErr error
+	unread := map[string]string{}
+	noPass := func(name, why string) {
+		fmt.Fprintf(out, "%s: %s\n", name, why)
+		missing, unread[name] = append(missing, name), why
+	}
 	for _, name := range r.verifyTasks() {
 		required := r.Config.CheckingTask(name)
 		id := ""
@@ -65,8 +76,7 @@ func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]nextRu
 				if !required {
 					continue
 				}
-				fmt.Fprintf(out, "%s: no pass (%v). %s\n", name, stackErr, r.rebuildHint(ctx))
-				missing = append(missing, name)
+				noPass(name, fmt.Sprintf("no pass (%v). %s", stackErr, r.rebuildHint(ctx)))
 				continue
 			}
 			id = stack
@@ -76,8 +86,7 @@ func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]nextRu
 			if !required {
 				continue
 			}
-			fmt.Fprintf(out, "%s: no pass (%v)\n", name, err)
-			missing = append(missing, name)
+			noPass(name, fmt.Sprintf("no pass (%v)", err))
 			continue
 		}
 		limit := 1
@@ -96,7 +105,12 @@ func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]nextRu
 			skipped = append(skipped, name)
 		}
 	}
-	return line.showNext(ctx, missing, skipped, full, out)
+	next, err := line.showNext(ctx, missing, skipped, full, out)
+	for i, n := range next {
+		next[i].why = unread[n.task]
+		delete(unread, n.task)
+	}
+	return next, err
 }
 
 // A dependency can fail before the parent starts. Report its own failure
@@ -225,7 +239,7 @@ func (l workLine) showNext(ctx context.Context, missing, skipped []string, full 
 		}
 		if failure.Record == nil || len(failure.Failed) == 0 {
 			if needed && r.Config.CheckingTask(name) {
-				others = append(others, nextRun{name, r.verifyCommand(ctx, name, full)})
+				others = append(others, nextRun{task: name, command: r.verifyCommand(ctx, name, full)})
 			}
 			continue
 		}
@@ -239,14 +253,14 @@ func (l workLine) showNext(ctx context.Context, missing, skipped []string, full 
 				rev += " dirty"
 			}
 			fmt.Fprintf(out, "%s failed on %s (%s ago) and has not passed on this tree:\n", name, rev, ago(failure.Time))
-			tasks = append(tasks, nextRun{name, whole})
+			tasks = append(tasks, nextRun{task: name, command: whole})
 		}
 		commands, err := l.retryCommands(ctx, failure, whole, full, needed, out)
 		if err != nil {
 			return nil, err
 		}
 		for _, command := range commands {
-			singles = append(singles, nextRun{name, command})
+			singles = append(singles, nextRun{task: name, command: command})
 		}
 	}
 	next := slices.Concat(singles, tasks, others)

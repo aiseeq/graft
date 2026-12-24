@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -247,5 +248,54 @@ func TestDeployVerifyFullGoesByVersionlessTreeAndCacheFiles(t *testing.T) {
 	d.write(".git/input", "Z")
 	if out, code := d.graft("", "deploy", "check", "prod"); code == 0 || !strings.Contains(out, "graft unit --no-cache") {
 		t.Fatalf("a changed input kept the full run, exit %d:\n%s", code, out)
+	}
+}
+
+// A pass graft could not look up is not a pass that is missing: running the
+// task again may record nothing, so the refusal says what stopped the lookup.
+func TestDeployVerifyFullNamesWhyAPassWasNotLookedUp(t *testing.T) {
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		cfg := strings.Replace(deployConfig(state, q), "deploy:\n", `verify:
+  full: [unit, e2e]
+  stack:
+    check: [grep, -qx, Y, .git/label]
+    id: [cat, .git/label]
+    build: [stack-up]
+    tasks: [e2e]
+tasks:
+  stack-up: {run: [[true]]}
+  unit: {cache: {files: [.git/input]}, run: [[true]]}
+  e2e: {run: [[true]]}
+deploy:
+`, 1)
+		return strings.Replace(cfg, "      requires: test\n      confirm: sudo", "      verify: full", 1)
+	})
+	d.write(".git/input", "Y")
+	d.write(".git/label", "Y\n")
+	if out, code := deployCheckOutput(d); code == 0 || !strings.Contains(out, "on this tree:\n    unit: run graft unit --no-cache\n    e2e: run graft e2e --no-cache\n") {
+		t.Fatalf("passes that are only missing need no more than their commands, exit %d:\n%s", code, out)
+	}
+	d.mustGraft("unit")
+	d.mustGraft("e2e")
+	d.mustGraft("deploy", "check", "prod")
+	d.write(".git/label", "N\n")
+	if err := os.Chmod(d.path(".git/input"), 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"deploy", "check", "prod"}, {"deploy", "prod"}} {
+		out, code := d.graft("", args...)
+		if code == 0 || d.stateExists("prod-run") {
+			t.Fatalf("%v passed: exit %d\n%s", args, code, out)
+		}
+		for _, want := range [][]string{
+			{"unit: no pass (", "permission denied"},
+			{"e2e: no pass (verify.stack.check ", "rebuild with graft stack-up"},
+			{"unit: run graft unit --no-cache"},
+			{"e2e: run graft e2e --no-cache"},
+		} {
+			if !lineWith(out, want...) {
+				t.Errorf("%v: no line with %q:\n%s", args, want, out)
+			}
+		}
 	}
 }
