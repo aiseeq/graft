@@ -2217,10 +2217,11 @@ database:
 - for a later run, while a connection to it or to a copy is open or the owner of
   a copy is alive;
 - for good, once a `migrate` has succeeded on it, or if the `user` is not a
-  superuser: there `graft testdb recreate` helps.
+  superuser. Neither does graft drop one that an older graft left half migrated.
+  The error names the two databases to drop by hand.
 
 A `migrate` whose program is missing, or that uses a variable that is not set,
-stops the run before it touches the database.
+stops the run before it touches the database; `recreate` has emptied it by then.
 
 One `migrate` runs at a time on a server. If graft alone is killed, its
 `migrate` goes on, and the next run waits for it to end.

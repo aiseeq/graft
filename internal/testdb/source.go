@@ -184,11 +184,11 @@ func (d *DB) stateUnused(ctx context.Context, database string) (sourceState, err
 		return "", fmt.Errorf("connecting to %s: %w", database, err)
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
-	rows, err := query(ctx, conn, "SELECT FROM (SELECT oid FROM pg_class UNION ALL SELECT oid FROM pg_type UNION ALL SELECT oid FROM pg_proc UNION ALL SELECT oid FROM pg_namespace) o WHERE oid >= 16384 LIMIT 1")
+	rows, err := query(ctx, conn, "SELECT EXISTS (SELECT FROM (SELECT oid FROM pg_class UNION ALL SELECT oid FROM pg_type UNION ALL SELECT oid FROM pg_proc UNION ALL SELECT oid FROM pg_namespace) o WHERE oid >= 16384)")
 	if err != nil {
 		return "", err
 	}
-	if len(rows) == 0 {
+	if rows[0][0] == "f" {
 		return empty, nil
 	}
 	return ready, nil
@@ -207,8 +207,11 @@ func (d *DB) migrateSource(ctx context.Context, conn *pgx.Conn, state sourceStat
 	defer held.Close()
 	if state == ready {
 		err := migrate(ctx, held)
-		if err != nil && d.Source == d.Cfg.Database && ctx.Err() == nil {
-			return fmt.Errorf("%w; graft testdb recreate starts over, without the data of %s", err, d.Source)
+		if err != nil && ctx.Err() == nil {
+			// Not graft testdb recreate: that takes the databases of other runs
+			// too, and only on this machine.
+			return fmt.Errorf("%w; if %s is broken itself, DROP DATABASE %s and %s on %s: the next run creates them, without the data",
+				err, d.Source, d.Source, templateOf(d.Source), dockerMachine())
 		}
 		return err
 	}
@@ -357,11 +360,14 @@ func migrationSets(cfg *config.TestDB, comments map[string]string) map[string][]
 	return sets
 }
 
+func templateOf(src string) string {
+	return strings.TrimSuffix(src, config.SourceSuffix) + "_template"
+}
+
 // baseSetNames are the source and its template, those that exist.
 func baseSetNames(comments map[string]string, src string) []string {
-	stem := strings.TrimSuffix(src, config.SourceSuffix)
 	var names []string
-	for _, name := range []string{src, stem + "_template"} {
+	for _, name := range []string{src, templateOf(src)} {
 		if _, ok := comments[name]; ok {
 			names = append(names, name)
 		}
@@ -415,7 +421,9 @@ func (d *DB) dropIdle(ctx context.Context, conn *pgx.Conn, names, targets []stri
 	if busy {
 		return false, nil
 	}
-	for _, name := range slices.Sorted(slices.Values(targets)) {
+	targets = slices.Sorted(slices.Values(targets))
+	slices.Reverse(targets) // the source after its template, which nothing drops without it
+	for _, name := range targets {
 		// A connection can arrive after the activity check. Let PostgreSQL
 		// refuse the drop and leave the rest of this set for a later run.
 		_, err := query(ctx, conn, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize())

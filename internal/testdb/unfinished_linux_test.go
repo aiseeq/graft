@@ -217,6 +217,9 @@ func TestUnfinishedSourceIsCreatedAnew(t *testing.T) {
 			if m.oid(t, source) == was || m.oid(t, template) != "" || m.oid(t, copied) == "" {
 				t.Errorf("source %s, was %s; template %q, want none; copy %q, want one", m.oid(t, source), was, m.oid(t, template), m.oid(t, copied))
 			}
+			if log := m.log.String(); strings.Index(log, "dropping "+template) > strings.Index(log, "dropping "+source) {
+				t.Errorf("the source went before its template:\n%s", log)
+			}
 			if strings.Count(m.log.String(), "dropping "+template) != 1 {
 				t.Errorf("the log does not say that the template went:\n%s", m.log.String())
 			}
@@ -289,7 +292,7 @@ func TestMigratedSourceOutlivesFailures(t *testing.T) {
 			}
 			was := m.oid(t, m.db.Source)
 			for range 3 {
-				if err := m.up(t, failing); !errors.Is(err, errMigrate) || strings.Contains(err.Error(), "testdb recreate") != (name != "set") {
+				if err := m.up(t, failing); !errors.Is(err, errMigrate) || !strings.Contains(err.Error(), "DROP DATABASE "+m.db.Source+" and ") {
 					t.Errorf("a failure on a migrated source: %v", err)
 				}
 			}

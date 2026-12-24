@@ -165,15 +165,17 @@ func (d *DB) PublishedPort(ctx context.Context) (int, error) {
 // testdb recreate would read.
 func (d *DB) applyConfig() string {
 	if d.Cfg.FreePort || d.Served {
-		var at string
-		if host, err := os.Hostname(); err != nil {
-			at = fmt.Sprintf("the docker machine (reading its name: %v)", err)
-		} else {
-			at = host
-		}
-		return "docker rm -f -v " + d.Cfg.Container + " on " + at + " removes it and fails the steps that use it now; the next run makes it anew"
+		return "docker rm -f -v " + d.Cfg.Container + " on " + dockerMachine() + " removes it and fails the steps that use it now; the next run makes it anew"
 	}
 	return "graft testdb recreate applies the config"
+}
+
+func dockerMachine() string {
+	host, err := os.Hostname()
+	if err != nil {
+		return fmt.Sprintf("the docker machine (reading its name: %v)", err)
+	}
+	return host
 }
 
 // socketMount is where the container sees the socket directory of a socket
