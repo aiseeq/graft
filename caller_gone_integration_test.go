@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -17,6 +18,8 @@ import (
 	"time"
 
 	akitproc "github.com/aiseeq/akit/v2/proc"
+	"golang.org/x/sys/unix"
+
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
@@ -315,13 +318,24 @@ func TestHeadOverSSHKeepsRunning(t *testing.T) {
 // TestLeaderWithItsOwnStdoutKeepsRunning: the shell of the ssh session gave
 // itself another stdout, whose closed end says nothing of the client.
 func TestLeaderWithItsOwnStdoutKeepsRunning(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "finished")
-	cmd, _, _ := sshCommand(t, "bash", "-c", `exec > >(read -r _); "$0" exec -- sh -c 'sleep 0.1; echo first; sleep 0.3; : > "$1"' sh "$1"`, graftBin, marker)
-	if err := waitProcess(t, cmd); err != nil {
-		t.Error(err)
-	}
-	if _, err := os.Stat(marker); err != nil {
-		t.Errorf("the command did not finish: %v", err)
+	const undumpable = `python3 -c "import ctypes, sys; ctypes.CDLL(None).prctl(4, 0); print(file=sys.stderr, flush=True); sys.stdin.readline()"`
+	for name, shell := range map[string]string{
+		"in the session":     `exec > >(read -r _)`,
+		"in another session": `exec > >(exec setsid sh -c "read -r _")`,
+		"closed to others":   `mkfifo "$1.up"; exec > >(exec ` + undumpable + ` 2> "$1.up"); read -r _ < "$1.up"`,
+		"gone before graft":  `exec > >(:); wait "$!"; SAY=silent`, // a word of its would fail
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			marker := filepath.Join(t.TempDir(), "finished")
+			cmd, _, _ := sshCommand(t, "bash", "-c", shell+`; "$0" exec -- sh -c '[ "$2" = silent ] || echo first; sleep 0.3; : > "$1"' sh "$1" "$SAY"`, graftBin, marker)
+			if err := waitProcess(t, cmd); err != nil {
+				t.Error(err)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Errorf("the command did not finish: %v", err)
+			}
+		})
 	}
 }
 
@@ -330,8 +344,8 @@ func TestLeaderWithItsOwnStdoutKeepsRunning(t *testing.T) {
 func TestSigtermWithUnreadStderr(t *testing.T) {
 	const script = `echo "$$" > "$1"; exec sleep 20`
 	config := "schema: 1\nversion: {mode: none}\ntasks:\n  slow: {run: [[sh, -c, '" + strings.ReplaceAll(script, "$", "$$") + "', sh, \"$PIDFILE\"]]}\n"
-	for _, kind := range []string{"pipe", "socket"} {
-		for _, run := range []string{"exec", "task", "waiting"} {
+	for _, kind := range []string{"pipe", "socket", "nonblocking"} {
+		for _, run := range []string{"exec", "exec again", "task", "waiting"} {
 			t.Run(kind+"/"+run, func(t *testing.T) {
 				t.Parallel()
 				pidFile := filepath.Join(t.TempDir(), "child.pid")
@@ -345,6 +359,22 @@ func TestSigtermWithUnreadStderr(t *testing.T) {
 				}
 				cfgDir := t.TempDir()
 				writeTestPressure(t, cfgDir)
+				if run == "exec again" { // graft has a word on that
+					cmd := exec.Command(graftBin, args...)
+					cmd.Dir, cmd.Env = f.work, append(append(slices.Clone(testEnv), f.env...), "XDG_CONFIG_HOME="+cfgDir)
+					if err := cmd.Start(); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { stopTestChild(cmd) })
+					waitForProcessID(t, pidFile)
+					if err := akitproc.SignalCmd(cmd, syscall.SIGTERM); err != nil {
+						t.Fatal(err)
+					}
+					_ = waitProcess(t, cmd)
+					if err := os.Remove(pidFile); err != nil {
+						t.Fatal(err)
+					}
+				}
 				reader, writer := streamEnds(t, kind)
 				cmd := exec.Command(graftBin, args...)
 				cmd.Dir, cmd.Stderr = f.work, writer
@@ -400,6 +430,11 @@ func streamEnds(t *testing.T, kind string) (reader, writer *os.File) {
 		t.Fatal(err)
 	}
 	reader, writer = os.NewFile(uintptr(fds[0]), "reader"), os.NewFile(uintptr(fds[1]), "writer")
+	if kind == "nonblocking" {
+		if err := syscall.SetNonblock(fds[1], true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
 	return reader, writer
 }
@@ -408,6 +443,10 @@ func streamEnds(t *testing.T, kind string) (reader, writer *os.File) {
 func fill(t *testing.T, stream *os.File) {
 	t.Helper()
 	fd := int(stream.Fd())
+	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := syscall.SetNonblock(fd, true); err != nil {
 		t.Fatal(err)
 	}
@@ -420,9 +459,68 @@ func fill(t *testing.T, stream *os.File) {
 			t.Fatal(err)
 		}
 	}
-	if err := syscall.SetNonblock(fd, false); err != nil {
+	if err := syscall.SetNonblock(fd, flags&unix.O_NONBLOCK != 0); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestSlowReaderOfAStoppedGraft: a reader that makes room for moments, for
+// longer than a stopped graft waits for one, gets all of the output.
+func TestSlowReaderOfAStoppedGraft(t *testing.T) {
+	t.Parallel()
+	cmd, out, _ := callerCommand(t, "exec", "--", "sh", "-c", `trap 'seq 100000; echo summary; exit 1' INT TERM; echo ready; while :; do sleep 0.05; done`)
+	page := make([]byte, 4096)
+	if n, err := out.Read(page); err != nil || string(page[:n]) != "ready\n" {
+		t.Fatalf("the command did not start: %q, %v", page[:n], err)
+	}
+	if err := akitproc.SignalCmd(cmd, syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	for start := time.Now(); time.Since(start) < 4500*time.Millisecond; time.Sleep(50 * time.Millisecond) {
+		if _, err := io.ReadFull(out, page); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rest, err := io.ReadAll(out)
+	if err != nil || !strings.HasSuffix(string(rest), "\n100000\nsummary\n") {
+		t.Errorf("the output ends with %q, %v", rest[max(0, len(rest)-40):], err)
+	}
+	_ = waitProcess(t, cmd)
+}
+
+// TestSigtermWithStderrFullFromTheStart: graft waits for room for its first
+// message when the signal comes.
+func TestSigtermWithStderrFullFromTheStart(t *testing.T) {
+	cfgDir := t.TempDir()
+	writeTestPressure(t, cfgDir)
+	_, writer := streamEnds(t, "pipe")
+	fill(t, writer)
+	cmd := exec.Command(graftBin, "exec", "--heavy", "--local", "--", "true")
+	cmd.Dir, cmd.Stderr = t.TempDir(), writer
+	cmd.Env = append(slices.Clone(testEnv), "XDG_CONFIG_HOME="+cfgDir, fakeMachine(t, t.TempDir(), 30))
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stopTestChild(cmd) })
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		threads, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/wchan", cmd.Process.Pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(threads, func(path string) bool {
+			wchan, err := os.ReadFile(path)
+			return err == nil && strings.Contains(string(wchan), "pipe_write")
+		}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("graft does not wait for room in its stderr")
+		}
+	}
+	if err := akitproc.SignalCmd(cmd, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = waitProcess(t, cmd)
 }
 
 func TestCallerGoneHeadWithStderrFile(t *testing.T) {

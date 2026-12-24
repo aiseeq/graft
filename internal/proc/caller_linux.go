@@ -139,33 +139,34 @@ func stdoutOfSSH() (bool, error) {
 	if !strings.HasPrefix(pipe, "pipe:[") { // a named one
 		return false, nil
 	}
-	read, err := readInSession(leader, pipe)
+	// Closed before graft started, it was somebody else's: the client of ssh
+	// was there to start graft.
+	gone, err := callerGonePoll([]unix.PollFd{{Fd: int32(os.Stdout.Fd()), Events: unix.POLLERR | unix.POLLHUP}})
+	if err != nil || gone {
+		return false, err
+	}
+	read, err := hasReader(leader, pipe)
 	return err == nil && !read, err
 }
 
-// readInSession reports whether a process of the session has the pipe open for
-// reading. The fds of sshd itself are closed to others.
-func readInSession(leader int, pipe string) (bool, error) {
+// hasReader reports whether a process younger than the session's leader reads
+// the pipe; sshd is older. The fds of a process of the session may be closed
+// to us, as in >(sudo tee log): then it counts as a reader.
+func hasReader(leader int, pipe string) (bool, error) {
 	procs, err := os.ReadDir("/proc")
 	if err != nil {
 		return false, fmt.Errorf("listing processes: %w", err)
 	}
 	for _, p := range procs {
 		pid, err := strconv.Atoi(p.Name())
-		if err != nil { //nolint:error-masking // not a process: /proc/meminfo and the like
-			continue
-		}
-		stat, err := akitproc.ReadStat("/proc", pid)
-		if akitproc.Gone(err) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if stat.Sid != leader {
+		if err != nil || pid <= leader { // or not a process: /proc/meminfo and the like
 			continue
 		}
 		reads, err := readsPipe(pid, pipe)
+		if errors.Is(err, os.ErrPermission) {
+			stat, statErr := akitproc.ReadStat("/proc", pid)
+			reads, err = statErr == nil && stat.Sid == leader, nil
+		}
 		if err != nil || reads {
 			return reads, err
 		}
@@ -177,11 +178,11 @@ func readInSession(leader int, pipe string) (bool, error) {
 func readsPipe(pid int, pipe string) (bool, error) {
 	dir := fmt.Sprintf("/proc/%d/fd/", pid)
 	fds, err := os.ReadDir(dir)
-	if akitproc.Gone(err) || errors.Is(err, os.ErrPermission) {
+	if akitproc.Gone(err) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("the open files of a process: %w", err)
 	}
 	for _, fd := range fds {
 		to, err := os.Readlink(dir + fd.Name())
@@ -189,14 +190,14 @@ func readsPipe(pid int, pipe string) (bool, error) {
 			continue
 		}
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("an open file of a process: %w", err)
 		}
 		link, err := os.Lstat(dir + fd.Name())
 		if akitproc.Gone(err) {
 			continue
 		}
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("an open file of a process: %w", err)
 		}
 		if link.Mode()&0o400 != 0 { // the mode of the link is that of the open file
 			return true, nil

@@ -415,8 +415,8 @@ shared connection (`ControlMaster`) sshd closes nothing else. So `ssh host graft
 | head -1'` does not. With its output in a pipe of the remote shell, as in `ssh
 host 'graft … | tee log'`, graft does not learn that the client is gone.
 
-A stopped graft waits a few seconds at most for a reader of its output; a deploy
-waits on.
+A stopped graft, a deploy too, drops the rest of its output once nobody has read
+any for 3 seconds.
 
 `go` does not remove its build directory when a signal stops it. graft removes
 the directory if it finds a compiler, linker or vet of that `go` still running;

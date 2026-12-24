@@ -102,10 +102,12 @@ func main() {
 		}
 		ctx, stopCaller = proc.WatchCaller(ctx, interval)
 	}
+	keepOutput := context.AfterFunc(ctx, proc.DiscardUnread)
 	commandStarted := time.Now()
 	cpuUserStart, cpuSysStart, cpuStartErr := stats.ProcessCPU()
 	code := run(ctx, a, os.Args[1:])
 	interrupted := ctx.Err() != nil
+	keepOutput()
 	stopCaller()
 	stopSignals()
 	if commandWD, err := os.Getwd(); err == nil {
@@ -447,11 +449,11 @@ func run(ctx context.Context, a *app.App, args []string) int {
 			if err != nil && !errors.As(err, &exitCode) && !errors.As(err, &coded) {
 				err = &app.ExitCodeError{Code: app.ExitGraft, Err: err}
 			}
-			return runError(ctx, a, err)
+			return runError(a, err)
 		}
 		return runArgs(ctx, a, args, fail)
 	}
-	return runArgs(ctx, a, args, func(err error) int { return runError(ctx, a, err) })
+	return runArgs(ctx, a, args, func(err error) int { return runError(a, err) })
 }
 
 // runArgs runs the command line, its result through fail.
@@ -571,29 +573,7 @@ func misplacedDir(a *app.App, args []string) error {
 	return nil
 }
 
-// lastWordWait is how long a stopped graft waits for a reader of its last
-// message.
-const lastWordWait = time.Second
-
-// lastWord prints the message graft ends with. The caller of a stopped graft
-// may hold the pipe open and read it no more, as a dead ssh session does.
-func lastWord(ctx context.Context, w io.Writer, err error, words ...any) {
-	if ctx.Err() == nil && !errors.Is(err, tasks.ErrOutputUnread) {
-		fmt.Fprintln(w, words...)
-		return
-	}
-	said := make(chan struct{})
-	go func() {
-		fmt.Fprintln(w, words...)
-		close(said)
-	}()
-	select {
-	case <-said:
-	case <-time.After(lastWordWait):
-	}
-}
-
-func runError(ctx context.Context, a *app.App, err error) int {
+func runError(a *app.App, err error) int {
 	var exitCode *app.ExitCodeError
 	var coded *tasks.HeavyRefusalError
 	switch {
@@ -608,7 +588,7 @@ func runError(ctx context.Context, a *app.App, err error) int {
 		}
 		return 2
 	case errors.As(err, &exitCode):
-		lastWord(ctx, a.Stderr, err, "graft:", err)
+		fmt.Fprintln(a.Stderr, "graft:", err)
 		return exitCode.Code
 	case errors.As(err, &coded):
 		if marker := os.Getenv(tasks.RefusalMarkerEnv); marker != "" {
@@ -616,10 +596,10 @@ func runError(ctx context.Context, a *app.App, err error) int {
 				fmt.Fprintln(a.Stderr, "graft: writing refusal marker:", writeErr)
 			}
 		}
-		lastWord(ctx, a.Stderr, err, "graft:", err)
+		fmt.Fprintln(a.Stderr, "graft:", err)
 		return coded.ExitCode()
 	default:
-		lastWord(ctx, a.Stderr, err, "graft:", err)
+		fmt.Fprintln(a.Stderr, "graft:", err)
 		return 1
 	}
 }
