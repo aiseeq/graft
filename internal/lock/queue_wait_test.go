@@ -2,6 +2,7 @@ package lock
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -203,4 +204,58 @@ func TestQueuedWaiterLooksOnceASecond(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A ticket reports its wait for the queue guard only until it has read the queue
+// once: from then on the caller counts the whole wait, and would count that twice.
+func TestTicketAcquireReportsGuardWaitsOfTheFirstPollOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.lock")
+	first := joinTicket(t, path, "first", false)
+	var waits GuardWaits
+	ticket, err := JoinFIFOWithGuardWaits(t.Context(), path, "candidate", false, time.Second, io.Discard, &waits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ticket.Leave()
+	waits = nil // the join may have waited too
+	var out safeBuffer
+	said := func(text string, n int) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); strings.Count(out.String(), text) < n; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%q is not said %d times:\n%s", text, n, out.String())
+			}
+		}
+	}
+	const guardBusy = "still waiting for the write lock app.lock.queue.lock"
+	guard, err := queueGuard(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		lk, _, err := ticket.Acquire(t.Context(), 20*time.Millisecond, &out, nil)
+		if err == nil {
+			err = lk.Release()
+		}
+		done <- err
+	}()
+	said(guardBusy, 1)
+	if err := guard.Close(); err != nil {
+		t.Fatal(err)
+	}
+	said("waiting in the app.lock queue behind first", 1)
+	if guard, err = queueGuard(t.Context(), path); err != nil {
+		t.Fatal(err)
+	}
+	said(guardBusy, strings.Count(out.String(), guardBusy)+1)
+	if err := errors.Join(guard.Close(), first.Leave()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if len(waits) != 1 {
+		t.Errorf("%d guard waits reported, want only that of the first poll", len(waits))
+	}
 }
