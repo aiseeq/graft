@@ -125,11 +125,11 @@ func TestQueuedWaiterStaysBehindAPriorityTicket(t *testing.T) {
 	if err := first.Leave(); err != nil {
 		t.Fatal(err)
 	}
-	waitForLog(t, log, "behind priority")
+	// The waiter sees within a look that the ticket ahead is gone.
 	select {
 	case got := <-results:
 		t.Fatalf("the waiter took the lock ahead of a priority ticket: %+v", got)
-	case <-time.After(3 * retryDelay):
+	case <-time.After(2*behindDelay + 3*retryDelay):
 	}
 	if err := priority.Leave(); err != nil {
 		t.Fatal(err)

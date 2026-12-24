@@ -149,7 +149,7 @@ func bothChildrenWaiting(t *testing.T, path, output string) bool {
 	}
 	// The load queue of the test holds only the two children: the other one is
 	// behind the child that waits for the load.
-	return strings.Contains(output, "waiting in the load.lock queue: work has not started; tasks ahead: 1 ")
+	return strings.Contains(output, " (1 ahead): work has not started")
 }
 
 func waitingAdmissionPIDs(t *testing.T, path string) map[int]bool {

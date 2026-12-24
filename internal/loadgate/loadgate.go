@@ -31,8 +31,8 @@ import (
 const unlimitedPriorityBudget = time.Duration(1 << 62)
 
 // queueMessageInterval controls how often a task waiting for the queue reports
-// progress. A variable for the tests.
-var queueMessageInterval = 24 * time.Hour
+// progress: as often as a step that has not finished. A variable for the tests.
+var queueMessageInterval = 30 * time.Minute
 
 // priorityAdmissionReadWarning keeps a wait from repeating it at every look.
 var priorityAdmissionReadWarning sync.Once
@@ -598,27 +598,22 @@ func (m *machine) joinFIFO(ctx context.Context, s *seat, log io.Writer) (*lock.T
 	if s.waitsOn {
 		waits = &m.guardWaits
 	}
-	return m.joinTicket(ctx, s.loadPath, s.holder, s.first(), s.delay, log, waits, m.loadQueueMessage)
+	m.queueMessage.Detail = m.queueDetail
+	return m.joinTicket(ctx, s.loadPath, s.holder, s.first(), s.delay, log, waits, &m.queueMessage)
 }
 
-// queueEstimateAge is how long a waiting task keeps its wait estimate: reading
-// the journal costs CPU, and every task in the queue does it.
-const queueEstimateAge = 10 * time.Minute
-
-func (m *machine) loadQueueMessage(ahead int) string {
-	if now := time.Now(); m.queueEstimateAt.IsZero() || now.Sub(m.queueEstimateAt) >= queueEstimateAge {
-		m.queueEstimate, m.queueEstimateAt = "", now
-		if statsPath, err := stats.Path(); err == nil {
-			m.queueEstimate = queueWaitEstimate(m.forecast, filepath.Join(filepath.Dir(statsPath), "admissions.jsonl"), now)
-		}
+// queueDetail is what the line about the load queue says of the task.
+func (m *machine) queueDetail() string {
+	said := ": " + m.name + " has not started"
+	statsPath, err := stats.Path()
+	if err != nil {
+		return said + waitUnknown(err)
 	}
-	return queueWaitMessage(m.name, ahead, m.queueEstimate)
+	return said + queueWaitEstimate(m.forecast, filepath.Join(filepath.Dir(statsPath), "admissions.jsonl"), time.Now())
 }
 
-// queueWaitMessage opens like the message of the other queues: other tools know
-// a wait by these words.
-func queueWaitMessage(name string, ahead int, estimate string) string {
-	return fmt.Sprintf("graft: waiting in the load.lock queue: %s has not started; tasks ahead: %d (graft queue lists them)%s", name, ahead, estimate)
+func waitUnknown(err error) string {
+	return fmt.Sprintf("; how long such tasks wait is unknown: %v", err)
 }
 
 // queueWaitEstimate says how long tasks of a like cost waited lately, or
@@ -629,7 +624,7 @@ func queueWaitEstimate(forecast stats.CostForecast, journalPath string, now time
 	}
 	median, p90, ok, err := stats.RecentAdmissionWaits(journalPath, forecast.CoreS, now)
 	if err != nil {
-		return fmt.Sprintf("; how long such tasks wait is unknown: %v", err)
+		return waitUnknown(err)
 	}
 	if !ok {
 		return ""
@@ -1477,9 +1472,8 @@ type machine struct {
 	meter          machineMeter
 	lastView       pressure.Verdict
 	haveView       bool
-	// queueEstimate is the wait estimate a queued task prints, as of queueEstimateAt.
-	queueEstimate   string
-	queueEstimateAt time.Time
+	// queueMessage names who is ahead once for all the tickets of the admission.
+	queueMessage lock.QueueMessage
 
 	lastLoggedPriorityNames string
 	loggedWaitKeys          map[waitReasonIdentity]struct{}

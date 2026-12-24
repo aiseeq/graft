@@ -950,8 +950,8 @@ func TestAcquireFIFOWaitReportsTicketAheadAtShortIntervals(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	got := log.String()
-	if strings.Count(got, "still waiting") < 2 || !strings.Contains(got, "queue ahead: first queued ticket") {
-		t.Fatalf("FIFO wait report did not name the ticket ahead: %q", got)
+	if strings.Count(got, "still waiting") < 2 || strings.Count(got, "lock fifo.lock (1 ahead in the queue; ") < 2 {
+		t.Fatalf("FIFO wait report did not tell how many are ahead: %q", got)
 	}
 	if elapsed, ok := reportedWait(got, "still waiting"); !ok || elapsed < 20*time.Millisecond {
 		t.Fatalf("FIFO reported wait = %s, parsed=%v; want at least 20ms: %q", elapsed, ok, got)

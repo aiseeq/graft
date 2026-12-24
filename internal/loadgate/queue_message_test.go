@@ -10,7 +10,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
-func TestLoadQueueMessageThreeAheadUsesOnlySameForecastBand(t *testing.T) {
+func TestQueueWaitEstimateUsesOnlySameForecastBand(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "admissions.jsonl")
 	now := time.Date(2026, 12, 24, 13, 6, 0, 0, time.UTC)
 	f, err := os.Create(path)
@@ -33,13 +33,13 @@ func TestLoadQueueMessageThreeAheadUsesOnlySameForecastBand(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	line := queueWaitMessage("gate", 3, queueWaitEstimate(stats.CostForecast{CoreS: 60, By: "profile"}, path, now))
-	if !strings.Contains(line, "graft: waiting in the load.lock queue: gate has not started; tasks ahead: 3") || !strings.Contains(line, "waited 3s in the median") || !strings.Contains(line, "1 in 10 over 5s") || strings.Contains(line, "1m40s") {
-		t.Fatalf("queue message = %q", line)
+	estimate := queueWaitEstimate(stats.CostForecast{CoreS: 60, By: "profile"}, path, now)
+	if !strings.Contains(estimate, "waited 3s in the median") || !strings.Contains(estimate, "1 in 10 over 5s") || strings.Contains(estimate, "1m40s") {
+		t.Fatalf("estimate = %q", estimate)
 	}
 }
 
-func TestLoadQueueMessageOmitsEstimateWithoutForecastOrJournal(t *testing.T) {
+func TestQueueWaitEstimateIsOmittedWithoutForecastOrJournal(t *testing.T) {
 	now := time.Now().UTC()
 	path := filepath.Join(t.TempDir(), "admissions.jsonl")
 	f, err := os.Create(path)
@@ -54,54 +54,42 @@ func TestLoadQueueMessageOmitsEstimateWithoutForecastOrJournal(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	line := queueWaitMessage("exec", 3, queueWaitEstimate(stats.CostForecast{CoreS: 0, By: "none"}, path, now))
-	if strings.Contains(line, "median") || !strings.Contains(line, "tasks ahead: 3") {
-		t.Fatalf("unknown forecast queue message = %q", line)
+	if estimate := queueWaitEstimate(stats.CostForecast{CoreS: 0, By: "none"}, path, now); estimate != "" {
+		t.Errorf("without a forecast: %q", estimate)
 	}
-	line = queueWaitMessage("exec", 3, queueWaitEstimate(stats.CostForecast{CoreS: 60, By: "profile"}, filepath.Join(t.TempDir(), "missing.jsonl"), now))
-	if strings.Contains(line, "median") || !strings.Contains(line, "tasks ahead: 3") {
-		t.Fatalf("missing journal queue message = %q", line)
+	known := stats.CostForecast{CoreS: 60, By: "profile"}
+	if estimate := queueWaitEstimate(known, filepath.Join(t.TempDir(), "missing.jsonl"), now); estimate != "" {
+		t.Errorf("without a journal: %q", estimate)
 	}
-	line = queueWaitMessage("exec", 3, queueWaitEstimate(stats.CostForecast{CoreS: 60, By: "profile"}, t.TempDir(), now))
-	if !strings.Contains(line, "how long such tasks wait is unknown: ") {
-		t.Errorf("a journal that cannot be read: %q", line)
+	if estimate := queueWaitEstimate(known, t.TempDir(), now); !strings.Contains(estimate, "how long such tasks wait is unknown: ") {
+		t.Errorf("a journal that cannot be read: %q", estimate)
 	}
-	line = queueWaitMessage("deploy", 3, queueWaitEstimate(stats.CostForecast{CoreS: 60, By: "profile"}, path, now))
-	if !strings.Contains(line, ": deploy has not started") {
-		t.Fatalf("queue message does not name its caller: %q", line)
-	}
-	if strings.Contains(line, "median") {
-		t.Fatalf("different forecast band got an estimate: %q", line)
+	if estimate := queueWaitEstimate(known, path, now); estimate != "" {
+		t.Errorf("only tasks of another cost: %q", estimate)
 	}
 }
 
-func TestLoadQueueMessageKeepsItsEstimateForTenMinutes(t *testing.T) {
+// TestQueueDetailNamesTheTaskAndItsEstimate: the line about the queue tells what
+// has not started and how long tasks of its cost waited lately.
+func TestQueueDetailNamesTheTaskAndItsEstimate(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	statsPath, err := stats.Path()
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(filepath.Dir(statsPath), "admissions.jsonl")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(statsPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	journal := func(waited string) {
-		row := `{"time":"` + time.Now().UTC().Add(-time.Minute).Format(time.RFC3339) + `","verdict":"admitted","waited_s":` + waited + `,"forecast_core_s":60}` + "\n"
-		if err := os.WriteFile(path, []byte(strings.Repeat(row, 5)), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	row := `{"time":"` + time.Now().UTC().Add(-time.Minute).Format(time.RFC3339) + `","verdict":"admitted","waited_s":7,"forecast_core_s":60}` + "\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(statsPath), "admissions.jsonl"), []byte(strings.Repeat(row, 5)), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	m := &machine{name: "gate", forecast: stats.CostForecast{CoreS: 60, By: "profile"}}
-	journal("7")
-	if line := m.loadQueueMessage(3); !strings.Contains(line, "waited 7s in the median") {
-		t.Fatalf("first queue message = %q", line)
+	if detail := m.queueDetail(); !strings.HasPrefix(detail, ": gate has not started; tasks of this cost waited 7s in the median") {
+		t.Errorf("detail = %q", detail)
 	}
-	journal("9")
-	if line := m.loadQueueMessage(2); !strings.Contains(line, "tasks ahead: 2") || !strings.Contains(line, "waited 7s") {
-		t.Fatalf("the estimate was read again at once: %q", line)
-	}
-	m.queueEstimateAt = m.queueEstimateAt.Add(-queueEstimateAge)
-	if line := m.loadQueueMessage(2); !strings.Contains(line, "waited 9s") {
-		t.Fatalf("the old estimate was kept: %q", line)
+	t.Setenv("XDG_CACHE_HOME", "not/absolute")
+	if detail := m.queueDetail(); !strings.HasPrefix(detail, ": gate has not started; how long such tasks wait is unknown: ") {
+		t.Errorf("without a cache directory: detail = %q", detail)
 	}
 }

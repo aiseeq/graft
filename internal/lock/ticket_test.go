@@ -1,7 +1,6 @@
 package lock
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -705,75 +704,5 @@ func TestRejoinKeepsTicketWhenStateRestoreFails(t *testing.T) {
 	items, err := QueueDetails(ctx, path)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("QueueDetails after Rejoin = %+v, %v; want the rejoined ticket", items, err)
-	}
-}
-
-func TestQueueMessageReceivesThreeTicketsAheadAndRepeatsOnlyOnHalfDrop(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "load.lock")
-	var ahead []*Ticket
-	for i := range 3 {
-		ticket, err := JoinFIFO(context.Background(), path, fmt.Sprintf("head %d", i), false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ahead = append(ahead, ticket)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	var got bytes.Buffer
-	waiter, err := JoinFIFOLaterWithQueueMessage(ctx, path, "waiter", false, 0, time.Hour, &got, nil, func(n int) string {
-		cancel()
-		return fmt.Sprintf("%d tasks ahead", n)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = waiter.Acquire(ctx, time.Hour, &got, nil)
-	if err == nil || !strings.Contains(got.String(), "3 tasks ahead") {
-		t.Fatalf("acquire error %v, message %q", err, got.String())
-	}
-	_ = waiter.Leave()
-	for _, ticket := range ahead {
-		_ = ticket.Leave()
-	}
-
-	state := &queueMessageState{}
-	said := 0
-	for _, count := range []int{11, 10, 9, 8, 7, 6} {
-		if state.shouldSay(count) {
-			said++
-		}
-	}
-	if said != 1 {
-		t.Fatalf("five queue changes emitted %d messages", said)
-	}
-}
-
-// TestQueueMessageComesBackWhileTheQueueStands: a ticket behind the same head
-// repeats its message by its own interval, not by the caller's.
-func TestQueueMessageComesBackWhileTheQueueStands(t *testing.T) {
-	old := queueMessageEvery
-	queueMessageEvery = 20 * time.Millisecond
-	t.Cleanup(func() { queueMessageEvery = old })
-	path := filepath.Join(t.TempDir(), "load.lock")
-	head, err := JoinFIFO(context.Background(), path, "head", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = head.Leave() }()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	said := 0
-	waiter, err := JoinFIFOLaterWithQueueMessage(ctx, path, "waiter", false, 0, 24*time.Hour, io.Discard, nil, func(int) string {
-		if said++; said == 3 {
-			cancel()
-		}
-		return "waits"
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = waiter.Leave() }()
-	if _, _, err := waiter.Acquire(ctx, 24*time.Hour, io.Discard, nil); err == nil || said != 3 {
-		t.Fatalf("messages behind a standing head = %d, error %v; want 3", said, err)
 	}
 }

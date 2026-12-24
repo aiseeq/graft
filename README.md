@@ -210,15 +210,18 @@ disk state comes from `$XDG_RUNTIME_DIR/io-state.sock`; without it graft uses
 `/proc/pressure/io` and says so.
 
 A waiting task waits as long as it takes. The head of the queue says what it
-waits for once a minute. A task behind it says once a minute that it has not
-started and how many tasks are ahead, and at once when their number halves;
-`graft queue` lists them. If at least five tasks of a like forecast cost were
+waits for once a minute. A task behind others says once that it has not started,
+how many are ahead and which is the first, and does not repeat it as the queue
+moves or as it waits anew. If at least five tasks of a like forecast cost were
 admitted in the last six hours, the line also gives their median and 90th
-percentile wait, brought up to date every ten minutes. A task whose output
-nobody reads (its pipe is full) leaves the queue at its turn and comes back to
-its place when the output is read. The queues for the commit and stack locks do
-the same. `graft locks` shows the head of the queue;
-[Heavy admission waits](#heavy-admission-waits) describes the journal.
+percentile wait. Every 30 minutes a `still waiting` line tells how many are ahead
+by then. `graft queue` shows who holds the lock and what the head of the queue
+waits for; [Heavy admission waits](#heavy-admission-waits) describes the journal.
+
+A task whose output nobody reads (its pipe is full) leaves the queue at its turn
+and comes back to its place when the output is read. The queues for the commit
+and stack locks do the same, and say who is ahead in the same way; their `still
+waiting` line comes every `lock.timeout` and every minute.
 
 Heavy work inside an admitted task runs under the same admission.
 
