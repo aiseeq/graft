@@ -164,6 +164,7 @@ Nothing is raised:
   hold modules and change nothing else;
 - in an install at a commit with a version tag, which installs that release as
   it is;
+- in an install task with [`verify: full`](#checking-tasks-and-run-records);
 - a second time, in a `graft release` inside an install task.
 
 ## Heavy tasks
@@ -1291,8 +1292,9 @@ List in `verify.full` the tasks that together test the project. `graft verify`
 then shows which of them passed on the current inputs and prints the commands
 that are missing. It starts nothing. The gate does not depend on it; a deploy
 target with `verify: full` refuses a tree without these passes (see
-[Deploy](#deploy)). If records identify failed tests, the refusal lists their
-single-test reruns first, then the commands for the full tasks.
+[Deploy](#deploy)), and so does an install task with it. If records identify
+failed tests, the refusal lists their single-test reruns first, then the
+commands for the full tasks.
 
 ```yaml
 verify:
@@ -1350,6 +1352,22 @@ filter makes a run partial: `-run`, `-skip` or `-short` of Go, also in
 inside a wrapper script or a runner's config. A test that failed and passed on
 a retry inside the run counts against it. Packages that `go test` answered from
 its cache count, and the report says how many there were.
+
+**`verify: full` of an install task.** The task refuses before its gate, deps
+and steps while a task of `verify.full` has no passing full run on HEAD, the
+commit it installs, and never starts these tasks. A run made before the release
+of the same tree counts. Such a task does not [raise modules](#raising-modules):
+a raise is a tree no run has seen. The key needs an `{install: ...}` step in the
+task's own `run`; without the key an install does not look at the runs.
+
+```yaml
+verify: {full: [test-all]}
+tasks:
+  install:
+    verify: full
+    deps: [build]
+    run: [{install: bin/tool}]
+```
 
 #### Repeating failed tests
 

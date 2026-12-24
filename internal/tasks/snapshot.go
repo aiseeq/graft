@@ -184,7 +184,10 @@ func (r *Runner) enterInstallSnapshot(ctx context.Context, name string) (leave f
 		}
 	}
 	raised := ""
-	if r.InstallPrepare != nil {
+	if r.InstallPrepare != nil && r.Config.Tasks[name].Verify == config.VerifyFull {
+		// A raise makes and gates a commit no full run has seen.
+		fmt.Fprintf(r.Stderr, "graft: %s: modules not raised: verify: full installs the tree the full run passed on\n", name)
+	} else if r.InstallPrepare != nil {
 		if raised, err = r.InstallPrepare(r.waitsContext(ctx)); err != nil {
 			return nil, err
 		}
@@ -203,6 +206,42 @@ func (r *Runner) enterInstallSnapshot(ctx context.Context, name string) (leave f
 		return nil, err
 	}
 	return leave, nil
+}
+
+// requireInstallVerify refuses an install task with verify: full while a task
+// of verify.full has no passing full run on what gets installed: the clean
+// clone, or the main tree of an install that stays there. The clone has the
+// commit alone, so the inputs the tasks declare outside Git are read in the
+// main tree, where the runs were made.
+func (r *Runner) requireInstallVerify(ctx context.Context, name string, t *config.Task) error {
+	if t.Verify != config.VerifyFull {
+		return nil
+	}
+	where := "this tree"
+	if r.snapshot != nil {
+		where = "HEAD " + shortRevision(r.snapshot.head)
+		r.inputRoot = r.snapshot.main.Root
+		defer func() { r.inputRoot = "" }()
+	}
+	missing, err := r.FullMissing(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: looking for full verification: %w", name, err)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	refusal := fmt.Errorf("%s: full verification is missing on %s:\n  %s", name, where, strings.Join(missing, "\n  "))
+	if r.snapshot == nil {
+		return refusal
+	}
+	clean, err := r.snapshot.main.IsClean()
+	if err != nil {
+		return errors.Join(refusal, fmt.Errorf("checking clean tree: %w", err))
+	}
+	if !clean {
+		return fmt.Errorf("%w\nthe work tree has uncommitted changes, which the install leaves out: commit or clean the tree first", refusal)
+	}
+	return refusal
 }
 
 // installInTree is why the install task runs in the main tree, "" for a

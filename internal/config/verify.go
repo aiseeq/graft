@@ -84,6 +84,20 @@ func (c *Config) validateVerify() error {
 	return nil
 }
 
+// VerifyFull is the value of verify of a deploy target or an install task that
+// requires a passing full run of every task in verify.full.
+const VerifyFull = "full"
+
+func (c *Config) validateVerifyFull(where, value string) error {
+	if value != "" && value != VerifyFull {
+		return fmt.Errorf("%s.verify: only full is supported, got %q", where, value)
+	}
+	if value == VerifyFull && (c.Verify == nil || len(c.Verify.Full) == 0) {
+		return fmt.Errorf("%s.verify: full requires verify.full in .graft.yaml", where)
+	}
+	return nil
+}
+
 // CheckingTask uses a version-independent cache key.
 func (c *Config) CheckingTask(name string) bool {
 	return c != nil && c.Verify != nil && slices.Contains(c.Verify.Full, name)

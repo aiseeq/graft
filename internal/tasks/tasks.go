@@ -168,6 +168,10 @@ type Runner struct {
 	installRun        *installRun // of the install task that runs, nil outside one
 	installCacheMu    sync.Mutex
 	installCacheNoted map[string]bool
+	// inputRoot is where the declared inputs of a cache key are read, "" for
+	// Root: in the main tree while an install in a clean clone looks for the
+	// full runs made there (requireInstallVerify).
+	inputRoot string
 	// Repo is the repository at Root; nil opens it when a step needs it.
 	Repo *gitx.Repo
 	// repoName names the repository in the profiles of its runs, set once;
@@ -3376,8 +3380,8 @@ func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task
 	leave := func(err error) error { return err }
 	treeChosen, _ := ctx.Value(installTreeContextKey{}).(bool)
 	inGate, _ := ctx.Value(inGateContextKey{}).(bool)
-	if hasInstallStep(t) && !inGate {
-		if !treeChosen {
+	if hasInstallStep(t) {
+		if !treeChosen && !inGate {
 			var err error
 			if leave, err = r.enterInstallSnapshot(ctx, name); err != nil {
 				return ctx, t, nil, err
@@ -3392,8 +3396,14 @@ func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task
 			ctx = context.WithValue(ctx, installTreeContextKey{}, true)
 			t = r.task(name)
 		}
-		if err := r.runInstallGate(ctx); err != nil {
-			return ctx, t, leave, err
+		if err := r.requireInstallVerify(ctx, name, t); err != nil {
+			// Not a failure of the clean clone, which leave would blame.
+			return ctx, t, nil, errors.Join(err, leave(nil))
+		}
+		if !inGate {
+			if err := r.runInstallGate(ctx); err != nil {
+				return ctx, t, leave, err
+			}
 		}
 	}
 	if err := r.unlinkWorktreeLinks(name); err != nil {

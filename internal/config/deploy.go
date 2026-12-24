@@ -649,13 +649,9 @@ func (c *Config) validateTarget(name string, t *DeployTarget) error {
 }
 
 func (c *Config) validateTargetOptions(where string, t *DeployTarget) error {
-	if t.Verify != "" && t.Verify != "full" {
-		return fmt.Errorf("%s.verify: only full is supported, got %q", where, t.Verify)
+	if err := c.validateVerifyFull(where, t.Verify); err != nil {
+		return err
 	}
-	if t.Verify == "full" && (c.Verify == nil || len(c.Verify.Full) == 0) {
-		return fmt.Errorf("%s.verify: full requires verify.full in .graft.yaml", where)
-	}
-
 	if err := c.validateReviewerReminder(where, t); err != nil {
 		return err
 	}

@@ -428,14 +428,15 @@ func (r *Runner) keyInputs(ctx context.Context, add func(...string), c *config.T
 }
 
 func (r *Runner) inputCommand(ctx context.Context, field string, c config.Command) ([]byte, error) {
-	if err := proc.RefusedCommand(r.Root, c.Argv[0]); err != nil {
+	root := cmp.Or(r.inputRoot, r.Root)
+	if err := proc.RefusedCommand(root, c.Argv[0]); err != nil {
 		return nil, fmt.Errorf("%s %s: %w", field, c.Source, err)
 	}
 	cmd, err := execx.CommandContext(ctx, execx.ShortGrace, c.Argv[0], c.Argv[1:]...)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Dir = r.Root
+	cmd.Dir = root
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -454,7 +455,7 @@ func (r *Runner) inputPath(f string) (string, error) {
 	if filepath.IsAbs(f) {
 		return f, nil
 	}
-	return filepath.Join(r.Root, filepath.FromSlash(f)), nil
+	return filepath.Join(cmp.Or(r.inputRoot, r.Root), filepath.FromSlash(f)), nil
 }
 
 // gateReads says which values of the gate the JSON definitions of a task, its

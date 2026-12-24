@@ -147,6 +147,10 @@ type Task struct {
 	Run  []Step   `yaml:"run"`
 	// Confirm requires a human confirmation after deps and before run.
 	Confirm string `yaml:"confirm"`
+	// Verify "full" holds an install task back, before its gate and deps, until
+	// every task of verify.full has a passing full run on the commit it
+	// installs. A task without it keeps its JSON, a cache key.
+	Verify string `yaml:"verify" json:",omitempty"`
 	// Dir is where the steps run, relative to the work tree root.
 	Dir string `yaml:"dir"`
 	// DotEnv lists .env keys passed to the steps; the rest of .env is not.
@@ -639,6 +643,9 @@ func (c *Config) validateTask(name string, t *Task) error {
 			return err
 		}
 	}
+	if err := c.validateInstallVerify(where, t); err != nil {
+		return err
+	}
 	if err := validateInstallDestinations(where, t.Run); err != nil {
 		return err
 	}
@@ -691,6 +698,15 @@ func (t *Task) validateAwaits(where string) error {
 		return fmt.Errorf("%s: awaits cannot be combined with heavy: true or test_db: true: the task only waits here for %s", where, t.Awaits)
 	}
 	return nil
+}
+
+// validateInstallVerify allows verify only where graft checks it: a task
+// without an install step of its own would look guarded and run all the same.
+func (c *Config) validateInstallVerify(where string, t *Task) error {
+	if t.Verify != "" && !slices.ContainsFunc(t.Run, func(s Step) bool { return s.Install != nil }) {
+		return fmt.Errorf("%s.verify: needs an {install: ...} step in the task's own run; set it on the task that installs", where)
+	}
+	return c.validateVerifyFull(where, t.Verify)
 }
 
 func validateInstallDestinations(where string, steps []Step) error {
