@@ -75,7 +75,7 @@ func FuzzAddWords(f *testing.F) {
 	for _, seed := range []string{
 		"", "func QuoteBook() { settleInvoice_OfClient(x) }", "0xAbCdef 12quoteBook 1_quoteBook _quoteBook quoteBook_",
 		"quote_bookName__longerName _ __", "shorT shortT SHORTname", "\u0438\u043c\u044fQuoteBook \u0418quoteBook\u0418 quoteBook\xffnextName",
-		"quoteBook9 q9uoteBook quote9Book 9quote_9bookName", "lastWord",
+		"quoteBook9 q9uoteBook quote9Book 9quote_9bookName", "lastWord", "z Z 0", "zwordZ0name",
 	} {
 		f.Add([]byte(seed))
 	}
