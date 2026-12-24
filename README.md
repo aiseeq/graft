@@ -264,7 +264,8 @@ The expected cost is the geometric mean of recent runs, from the first of these
 that has enough of them:
 
 1. the last 10 runs of the same command in the project, or of the same task with
-   the same arguments, numbers and hashes in them aside: at least 1;
+   the same arguments, numbers and hashes in them aside: at least 1. Of a long
+   command its first and last 120 characters count;
 2. for `graft exec`, the last 30 runs of the same form in the repository
    (`go test -run ./api` whatever the test): at least 1; then of the same
    program and subcommand in any repository (`go test`), then of any

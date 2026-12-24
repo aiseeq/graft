@@ -220,8 +220,15 @@ func TestCostKey(t *testing.T) {
 	if b := key("test.sh", "7", "/tmp/build-0a1b2c3d"); a == b {
 		t.Error("two commands have one key")
 	}
-	if long := strings.Repeat("я", 2*costTextRunes); key(long, "a") != key(long, "b") {
-		t.Error("the end of a long command tells it from another")
+	script := strings.Repeat("я", 3*costTextRunes)
+	if key(script, "go", "test", "./a") == key(script, "go", "test", "./b") {
+		t.Error("two commands one wrapper runs have one key")
+	}
+	if key(script, "./a") == key("set -e; "+script, "./a") {
+		t.Error("two wrappers of one command have one key")
+	}
+	if middle := strings.Repeat("я", costTextRunes); key(middle, "a", middle) != key(middle, "b", middle) {
+		t.Error("the middle of a long command tells it from another")
 	}
 	task := NewCostKey("projectA:gate", nil)
 	for _, k := range []CostKey{a, task} {

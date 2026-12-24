@@ -35,7 +35,9 @@ const (
 	// idleCores is what a run that mostly waits counts as: it holds its
 	// place on the machine all the same.
 	idleCores = 0.3
-	// costTextRunes of a command tell it from the others of its profile.
+	// costTextRunes at each end of a command tell it from the others of its
+	// profile: a wrapper with its script in the arguments begins alike whatever
+	// it runs, and names that at the end.
 	costTextRunes = 120
 )
 
@@ -75,8 +77,8 @@ func (k CostKey) OfExec(repo, class, form string) CostKey {
 
 func costText(s string) string {
 	s = costNumber.ReplaceAllString(costHash.ReplaceAllString(s, "H"), "N")
-	if runes := []rune(s); len(runes) > costTextRunes {
-		s = string(runes[:costTextRunes])
+	if runes := []rune(s); len(runes) > 2*costTextRunes {
+		s = string(runes[:costTextRunes]) + "…" + string(runes[len(runes)-costTextRunes:])
 	}
 	return s
 }
