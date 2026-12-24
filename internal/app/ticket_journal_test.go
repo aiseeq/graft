@@ -118,6 +118,36 @@ func TestTicketJournalUnavailableAndFailure(t *testing.T) {
 	}
 }
 
+// What tk warns of on stderr is not a part of its JSON; when it fails, the
+// warning is why.
+func TestTicketJournalKeepsStderrOutOfTheJSON(t *testing.T) {
+	repo := ticketJournalRepo(t)
+	log := ticketJournalStub(t, `[{"path":"docs/tasks/ticket.md","slug":"proj-123-fix","status":"в работе"}]`, false)
+	stub := filepath.Join(filepath.Dir(log), "tk")
+	script, err := os.ReadFile(stub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(before string) {
+		t.Helper()
+		text := strings.Replace(string(script), "#!/bin/sh\n", "#!/bin/sh\n"+before+"\n", 1)
+		if err := os.WriteFile(stub, []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stderr bytes.Buffer
+	write("echo 'tk: names: a line without a name' >&2")
+	(&App{Stderr: &stderr}).ticketJournal(context.Background(), repo, "proj-123-fix", "commit abc")
+	if got, err := os.ReadFile(log); err != nil || !strings.Contains(string(got), "commit abc") || stderr.Len() != 0 {
+		t.Errorf("note %q (%v), stderr %q; want the note and no warning", got, err, stderr.String())
+	}
+	write("echo 'tk: no such root' >&2; exit 3")
+	(&App{Stderr: &stderr}).ticketJournal(context.Background(), repo, "proj-123-fix", "commit abc")
+	if got := stderr.String(); !strings.Contains(got, "tk ls: exit status 3: tk: no such root\n") {
+		t.Errorf("a failed tk warns %q, want its own words", got)
+	}
+}
+
 func TestDeployTrackedTasksIsNotNotedAfterDeploy(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())

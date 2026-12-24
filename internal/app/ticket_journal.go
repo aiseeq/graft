@@ -375,16 +375,21 @@ func hasSeparateGitDirCheckout(commonDir string) (bool, error) {
 	return false, nil
 }
 
+// runTicketCommand returns the stdout of tk; what tk said on stderr is in the
+// error when it fails.
 func runTicketCommand(ctx context.Context, dir string, env []string, tk string, args ...string) ([]byte, error) {
 	cmd, err := execx.CommandContext(ctx, 0, tk, args...)
 	if err != nil {
 		return nil, fmt.Errorf("preparing tk command: %w", err)
 	}
 	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, env, time.Second
-	var output bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &output, &output
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
-	return output.Bytes(), err
+	if said := strings.TrimSpace(stderr.String()); err != nil && said != "" {
+		err = fmt.Errorf("%w: %s", err, said)
+	}
+	return stdout.Bytes(), err
 }
 
 func ticketInRootTasks(ticketPath, root string) bool {
