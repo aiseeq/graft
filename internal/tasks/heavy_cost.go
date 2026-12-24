@@ -46,9 +46,11 @@ func (r *Runner) forecastCost(f *frame) stats.CostForecast {
 
 // recordCost keeps what the ended task took beside its forecast, a failure
 // too: a command that fails at once will likely do so again. A run cut short
-// or done on another machine tells nothing of the cost here.
+// or never admitted here tells nothing of the cost here. One another machine
+// began and this one repeated does: without its cost a task that always comes
+// back would stay unknown to the queue.
 func (r *Runner) recordCost(f *frame, rec *stats.Record, use stats.Usage) error {
-	if f.forecast == nil || f.releaseAdmission == nil || rec.Host != "" {
+	if f.forecast == nil || f.releaseAdmission == nil {
 		return nil
 	}
 	rec.ForecastCoreS, rec.ForecastBy = f.forecast.CoreS, f.forecast.By
