@@ -83,12 +83,6 @@ load:                            # the queue of heavy tasks (see The load queue)
   interval: 5s                   # default 5s: minimum gap between admissions on this machine
   poll: 5s                       # default 5s; without a disk state source a shorter poll waits 5s too
   order: arrival                 # default arrival; cost: cheap tasks first
-  continue:                      # on a remote_heavy host only; no key: every step queues; the values shown are the defaults
-    passes: 2
-    load: 20
-    free: 10GB                   # MB, GB, MiB or GiB
-    work: 120s
-    gap: 30s
 limits:                          # graft stats marks tasks over them, by median without the waits; a run over one says so as it ends
   gate: 1m                       # default 1m: the full gate
   task: 8m                       # default 8m: any other task
@@ -239,9 +233,10 @@ withdrawn. `wait_s` counts only the time the task stood.
 
 A graft in such a step takes no ticket. `GRAFT_ADMISSION` names a file that holds
 `admitted` once the outer task is admitted; the nested graft waits for that word,
-and queues for itself if the outer task is gone. A task with `lock`, `test_db` or
-`confirm`, one of `verify.stack`, a rerun and `--local` wait first, as any heavy
-task does.
+says what the outer task waits for, and queues for itself if that task is gone.
+A task with `lock`, `test_db` or `confirm`, one of `verify.stack`, a rerun and
+`--local` wait first, as any heavy task does. So does a task that reaches its
+heavy work through a light task with one of the first four.
 
 **Light gates.** A gate does not wait when each of its last 5 green, uncached
 runs of the last 30 days used at most 2 CPU seconds and 300 MB, and no failed or
@@ -2106,6 +2101,11 @@ another `stop_timeout` at most, and fails if it is not.
 
 `graft restart` of a service that runs builds it first. While the build waits in
 the queue or runs, and when it is refused or fails, the old process stays up.
+So the build task must not write over the file that runs: the write can fail, or
+the running process can crash. `go build -o` replaces the file itself; with
+another tool write a new file and rename it into place
+(`cp dist/web bin/web.new && mv bin/web.new bin/web`). When the build has to
+write over that file, run `graft stop`, then `graft start`.
 
 After a service has died, `graft start` works at once. If nothing is left of the
 service, `stop` and `restart` succeed too. If processes of its session are left,
@@ -3293,7 +3293,9 @@ in the same moment can still slip through.
 `--in <directory>` (repeatable) cleans each repository with a `.graft.yaml`
 directly in that directory, and does not go with `--trunk`. The run goes on past
 a repository that fails and then exits 1. With `--apply`, `clean` also removes
-the golangci-lint caches of worktrees that are gone and what a killed merge left.
+the golangci-lint caches of worktrees that are gone. The tree a killed merge left
+goes by the rules above, as any other worktree. Its directory `graft-merge-*` in
+the temporary directory goes once the tree is gone and nothing but links is left.
 
 ### graft worktree check
 

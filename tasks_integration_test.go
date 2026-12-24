@@ -458,6 +458,9 @@ func TestServiceRestartBuildsBeforeStop(t *testing.T) {
 	if got := pidOf(); got != pid || !listeningOn(port) {
 		t.Fatalf("a failed build took the service down: pid %s, was %s, listening %v", got, pid, listeningOn(port))
 	}
+	if out, _ := f.graft("", "restart", "web"); !strings.Contains(out, "web still runs on its previous build") || !strings.Contains(out, "graft stop web, then graft start web") {
+		t.Errorf("the failed build does not say what runs now and what to do:\n%s", out)
+	}
 
 	build("cp tmp/web.pid during; kill -0 $(cat tmp/web.pid) && echo x >> builds")
 	f.mustGraft("restart", "web")

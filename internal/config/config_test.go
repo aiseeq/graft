@@ -1079,3 +1079,19 @@ func TestWorkStatusesAcrossTargets(t *testing.T) {
 		t.Fatalf("working statuses with a sweep into review = %v", got)
 	}
 }
+
+// merge.tree is gone, but a branch that still has it works; another unknown key
+// is refused, and so is the key given twice.
+func TestMergeAcceptsRetiredTree(t *testing.T) {
+	for _, value := range []string{"fixed", "temporary", `""`, ""} {
+		cfg, err := Parse([]byte(minimal + "merge: {tree: " + value + ", after_timeout: 3m}\n"))
+		if err != nil || cfg.Merge.Timeout != 3*time.Minute {
+			t.Errorf("merge.tree: %s: %v, %v", value, cfg, err)
+		}
+	}
+	for _, merge := range []string{"{trees: fixed}", "{tree: fixed, tree: fixed}"} {
+		if cfg, err := Parse([]byte(minimal + "merge: " + merge + "\n")); err == nil {
+			t.Errorf("merge: %s accepted: %+v", merge, cfg.Merge)
+		}
+	}
+}

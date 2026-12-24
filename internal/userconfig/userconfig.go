@@ -40,7 +40,18 @@ type Config struct {
 	Install Install `yaml:"install"`
 	// WorktreeClean is for graft worktree clean on the remotes.
 	WorktreeClean WorktreeClean `yaml:"worktree_clean"`
+	LegacyMerge   legacyMerge   `yaml:"merge"` //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
 }
+
+// legacyMerge is the retired merge section: merge.tree was its only key.
+type legacyMerge struct {
+	Tree retired `yaml:"tree"` //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
+}
+
+// retired takes whatever value a key graft no longer reads has.
+type retired struct{}
+
+func (retired) UnmarshalYAML(*yaml.Node) error { return nil }
 
 // WorktreeClean is what graft worktree clean needs to remove from the remotes
 // branches whose work is in the trunk under other hashes.
@@ -247,9 +258,10 @@ type MachineLoad struct {
 	// Order is the order of the ordinary tickets: OrderCost, or by arrival.
 	Order string `yaml:"order"`
 	// Strict YAML decoding still accepts these retired keys in config.yaml.
-	LegacyMeanCandidate  bool `yaml:"mean_candidate"`   //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
-	LegacyNoFirstMeasure bool `yaml:"no_first_measure"` //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
-	LegacyLA1Impact      bool `yaml:"la1_impact"`       //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
+	LegacyMeanCandidate  bool    `yaml:"mean_candidate"`   //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
+	LegacyNoFirstMeasure bool    `yaml:"no_first_measure"` //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
+	LegacyLA1Impact      bool    `yaml:"la1_impact"`       //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
+	LegacyContinue       retired `yaml:"continue"`         //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
 }
 
 // OrderArrival and OrderCost are the values of load.order: first come, first

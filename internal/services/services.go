@@ -150,7 +150,7 @@ func (m *Manager) Restart(ctx context.Context, name string) error {
 		}
 		if running {
 			if err := m.build(ctx, name, m.Config.Services[name]); err != nil {
-				return err
+				return fmt.Errorf("%w\n%s still runs on its previous build. If the build has to write over the file that runs, use graft stop %s, then graft start %s", err, name, name, name)
 			}
 		}
 		if err := m.stop(ctx, name); err != nil {

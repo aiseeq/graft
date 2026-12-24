@@ -169,6 +169,91 @@ func TestWorktreeClean(t *testing.T) {
 	}
 }
 
+// Of what a killed merge left the temporary directory goes too, once its tree
+// is gone; one of a live merge, of another repository, of no known owner, with
+// a file or a process in it stays.
+func TestWorktreeCleanRemovesDirectoryOfKilledMerge(t *testing.T) {
+	f, _ := newWorktreeCleanFixture(t, map[string]string{
+		".graft.yaml": "schema: 1\nversion: {mode: file}\n",
+		"VERSION":     "1.0.0\n",
+	})
+	tmp := t.TempDir()
+	f.env = append(f.env, "TMPDIR="+tmp)
+	const dead = 2147483647
+	ours := f.git("rev-parse", "--path-format=absolute", "--git-common-dir")
+	left := func(name string, pid int, commonDir string) string {
+		t.Helper()
+		root := filepath.Join(tmp, "graft-merge-"+name)
+		if err := os.MkdirAll(filepath.Join(root, "tree"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(f.work, filepath.Join(root, "neighbour")); err != nil {
+			t.Fatal(err)
+		}
+		if pid != 0 {
+			writeFile(t, filepath.Join(root, ".graft-merge-owner"), fmt.Sprintf("%d\n%s\n", pid, commonDir))
+		}
+		return root
+	}
+	killed := left("killed", dead, ours)
+	f.git("worktree", "add", "-q", "--detach", filepath.Join(killed, "tree", "work"), "main")
+	empty := left("empty", dead, ours)
+	stay := map[string]string{
+		"a live merge's":       left("live", os.Getpid(), ours),
+		"another repository's": left("foreign", dead, filepath.Join(tmp, "other", ".git")),
+		"one without an owner": left("unmarked", 0, ""),
+		"one with a file":      left("kept", dead, ours),
+		"one with a process":   left("busy", dead, ours),
+	}
+	writeFile(t, filepath.Join(stay["one with a file"], "tree", "notes.txt"), "n\n")
+	unread := left("unread", dead, ours)
+	writeFile(t, filepath.Join(unread, ".graft-merge-owner"), "nobody\n")
+	stay["one with a broken owner"] = unread
+	named := []string{unread}
+	if os.Geteuid() != 0 { // nothing is closed to root
+		closed := left("closed", dead, ours)
+		if err := os.Mkdir(filepath.Join(closed, "tree", "closed"), 0); err != nil {
+			t.Fatal(err)
+		}
+		stay["one with a closed directory"] = closed
+		named = append(named, closed)
+	}
+	sleeper := exec.Command("sleep", "60")
+	sleeper.Dir = filepath.Join(stay["one with a process"], "tree")
+	if err := sleeper.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sleeper.Process.Kill(); sleeper.Wait() })
+
+	what := ": a killed graft merge left it"
+	out := f.mustGraft("worktree", "clean", "--min-age", "0s")
+	if !strings.Contains(out, "would remove "+empty+what) || strings.Count(out, what) != 1 || !fileExists(empty) || !fileExists(killed) {
+		t.Errorf("a dry run names the empty directory and removes nothing:\n%s", out)
+	}
+	out = f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+	for _, root := range []string{killed, empty} {
+		if !strings.Contains(out, "removed   "+root+what) || fileExists(root) {
+			t.Errorf("%s stays:\n%s", root, out)
+		}
+	}
+	for _, root := range named {
+		if !strings.Contains(out, "checking merge temporary directory "+root+": ") {
+			t.Errorf("%s is not named:\n%s", root, out)
+		}
+	}
+	if strings.Count(out, what) != 2 {
+		t.Errorf("want two directories named:\n%s", out)
+	}
+	for name, root := range stay {
+		if !fileExists(filepath.Join(root, "tree")) || !fileExists(filepath.Join(root, "neighbour")) {
+			t.Errorf("%s is touched:\n%s", name, out)
+		}
+	}
+	if !fileExists(f.work) {
+		t.Error("the neighbour's own directory is gone")
+	}
+}
+
 func TestWorktreeCleanRemoteOnlyBranches(t *testing.T) {
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file}\n",

@@ -369,6 +369,34 @@ func wait(ctx context.Context, name string, p *Priority, l userconfig.MachineLoa
 	return adm.Waits, release, err
 }
 
+// A graft started by a task in the queue finds nothing in the note of the load
+// lock that makes it refuse to wait for its parent: the lock is given up with
+// the admission, whatever that graft does.
+func TestLoadLockNoteLetsNestedGraftWait(t *testing.T) {
+	fakeMachine(t)
+	path := filepath.Join(t.TempDir(), "load.lock")
+	old := loadLockAcquired
+	t.Cleanup(func() { loadLockAcquired = old })
+	var notes []string
+	loadLockAcquired = func(lockPath string) {
+		holders, err := lock.Holders(lockPath)
+		if err != nil {
+			t.Error(err)
+		}
+		notes = append(notes, holders...)
+	}
+	_, release, err := wait(t.Context(), "outer", nil, testLoad, path, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 1 || !strings.Contains(notes[0], "graft outer") || strings.Contains(notes[0], " starttime ") {
+		t.Errorf("notes of the load lock %q, want one that names outer and no ancestry", notes)
+	}
+}
+
 // signalWriter closes seen once a write contains text.
 type signalWriter struct {
 	text string

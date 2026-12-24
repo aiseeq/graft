@@ -134,8 +134,10 @@ func TestUserRemoteHeavyWrapperNestedGraftWaitsForItsAdmission(t *testing.T) {
 	if got := f.read("out"); got != "sent\n" {
 		t.Fatalf("a busy machine ran %q\n%s", got, out.String())
 	}
-	if strings.Contains(out.String(), "outer: runnable") {
-		t.Errorf("a task at work says why it waits:\n%s", out.String())
+	// The reason is on the screen while it holds, and only from who stands.
+	waitFor(t, func() bool { return strings.Contains(out.String(), "outer: runnable 30") })
+	if got := out.String(); strings.Index(got, "outer: runnable") < strings.Index(got, inPlaceOfOuter) {
+		t.Errorf("a task at work says why it waits:\n%s", got)
 	}
 	freed(t, state)
 	if err := cmd.Wait(); err != nil {
@@ -143,6 +145,9 @@ func TestUserRemoteHeavyWrapperNestedGraftWaitsForItsAdmission(t *testing.T) {
 	}
 	if got := f.read("out"); got != "sent\nhere\nsent-too\nhere-too\n" {
 		t.Errorf("steps ran %q", got)
+	}
+	if n := strings.Count(out.String(), "outer: runnable 30"); n != 1 {
+		t.Errorf("the reason is said %d times:\n%s", n, out.String())
 	}
 	cache := filepath.Join(state, "cache")
 	oneTicket(t, cache, "admitted")
@@ -350,6 +355,69 @@ func TestUserRemoteHeavyWrapperOldNestedGraftQueues(t *testing.T) {
 	}
 	if verdicts, tickets := admissionsOf(t, cache); tickets != 2 || !slices.Contains(verdicts, "admitted") {
 		t.Errorf("%d tickets, verdicts %q, want one of each graft", tickets, verdicts)
+	}
+}
+
+// Grafts without the word of the wait, as under env -i, queue behind the task
+// around them however often they find it holding the lock of the queue to look at
+// the busy machine.
+func TestUserRemoteHeavyWrapperWaitsOutLongBusyMachine(t *testing.T) {
+	const nested = 12
+	script := filepath.Join(t.TempDir(), "graft")
+	writeFile(t, script, "#!/bin/sh\nunset "+tasks.AdmissionEnv+"\nfor i in "+strings.Repeat("x ", nested)+"; do '"+graftBin+"' \"$@\" & pids=\"$pids $!\"; done\n"+
+		"for pid in $pids; do wait $pid || code=1; done\nexit ${code:-0}\n")
+	if err := os.Chmod(script, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, state := wrapperRepo(t, wrapperTasks+`  outer:
+    heavy: true
+    run: [[`+yamlQuote(script)+`, here]]
+`)
+	cmd, out := f.start(f.work, "outer")
+	defer stopTestChild(cmd)
+	waitFor(t, func() bool {
+		if strings.Contains(out.String(), "would wait for it forever") {
+			t.Fatalf("a nested graft refused to wait:\n%s", out.String())
+		}
+		left, err := filepath.Glob(filepath.Join(state, "cache", "graft", "load.lock.queue.*ticket"))
+		return err == nil && len(left) == nested+1
+	})
+	freed(t, state)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("outer: %v\n%s", err, out.String())
+	}
+	if got := f.read("out"); got != strings.Repeat("here\n", nested) {
+		t.Errorf("steps ran %q\n%s", got, out.String())
+	}
+}
+
+// The lock of a light task between the wrapper and its heavy work is free for
+// others while the wrapper is in the queue.
+func TestUserRemoteHeavyWrapperKeepsNoLockInTheQueue(t *testing.T) {
+	f, state := wrapperRepo(t, wrapperTasks+`  mid:
+    lock: {name: shared, mode: write}
+    run: [[sh, -c, 'echo mid >> out'], {task: here}]
+  other:
+    lock: {name: shared, mode: write}
+    run: [[sh, -c, 'echo other >> out']]
+  outer:
+    heavy: true
+    run: [{task: mid}]
+`)
+	cmd, out := f.start(f.work, "outer")
+	defer stopTestChild(cmd)
+	waitFor(t, func() bool { return strings.Contains(out.String(), "waiting") })
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Stat(f.path("out")); !os.IsNotExist(err) {
+		t.Fatalf("a busy machine ran a step under the lock: %v\n%s", err, out.String())
+	}
+	f.mustGraft("other")
+	freed(t, state)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("outer: %v\n%s", err, out.String())
+	}
+	if got := f.read("out"); got != "other\nmid\nhere\n" {
+		t.Errorf("steps ran %q\n%s", got, out.String())
 	}
 }
 

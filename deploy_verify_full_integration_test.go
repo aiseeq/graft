@@ -1,6 +1,8 @@
 package main
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -64,6 +66,47 @@ func TestDeployVerifyFullSuggestsFailedTestBeforeWholeTask(t *testing.T) {
 	whole := "unit: run graft unit --no-cache\n"
 	if singleAt, wholeAt := strings.Index(out, single), strings.Index(out, whole); singleAt < 0 || wholeAt < 0 || singleAt >= wholeAt {
 		t.Fatalf("deploy check should suggest the failed test before the whole task, single at %d whole at %d:\n%s", singleAt, wholeAt, out)
+	}
+}
+
+// The refusal lists what to run in the order graft verify --full does: the
+// single tests of every task, then the whole tasks.
+func TestDeployVerifyFullListsSingleTestsOfEveryTaskFirst(t *testing.T) {
+	d := newVerifyDeployFixture(t, "unit, web, lint", fullFailReport, false, true)
+	config := d.read(".graft.yaml")
+	for _, task := range []string{"unit", "web"} {
+		config = strings.Replace(config, "  "+task+":\n    tests: jest\n", "  "+task+":\n    tests: jest\n    rerun: {task: "+task+", args: ['{package}', -t, '{test_re}']}\n", 1)
+	}
+	d.write(".graft.yaml", config)
+	setVerifyDeployReport(d, fullFailReport)
+	for _, task := range []string{"unit", "web"} {
+		if _, code := d.graft("", task); code == 0 {
+			t.Fatalf("red run of %s passed", task)
+		}
+	}
+
+	refusal, code := deployCheckOutput(d)
+	if code == 0 {
+		t.Fatalf("deploy check accepted failed full runs:\n%s", refusal)
+	}
+	var names, commands []string
+	for line := range strings.SplitSeq(refusal, "\n") {
+		if name, command, ok := strings.Cut(strings.TrimSpace(line), ": run "); ok {
+			names, commands = append(names, name), append(commands, command)
+		}
+	}
+	if got := strings.Join(names, " "); got != "unit web unit web lint" {
+		t.Errorf("the refusal names %q, want the single tests first:\n%s", got, refusal)
+	}
+	report, _ := d.graft("", "verify", "--full")
+	var listed []string
+	for line := range strings.SplitSeq(report, "\n") {
+		if number, command, ok := strings.Cut(strings.TrimSpace(line), ". "); ok && number == strconv.Itoa(len(listed)+1) {
+			listed = append(listed, command)
+		}
+	}
+	if !slices.Equal(commands, listed) {
+		t.Errorf("the refusal lists\n%q\ngraft verify --full\n%q", commands, listed)
 	}
 }
 

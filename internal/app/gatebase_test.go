@@ -166,6 +166,61 @@ func TestGateBaseRejectsIneligiblePassedRecords(t *testing.T) {
 	}
 }
 
+// A record that cannot be read or is broken is named once and stops nothing.
+// One gone since the listing and one of another graft's schema are not named.
+func TestGateBaseNamesUnreadablePasses(t *testing.T) {
+	isolateGateBasePasses(t)
+	repo, first := gateBaseRepo(t)
+	empty, err := repo.Git("hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatePassForHead(t, repo, first, strings.TrimSpace(empty))
+	last := gateBaseCommit(t, repo, "B")
+	dir := gateBaseTestPassDir(t)
+	for name, data := range map[string]string{
+		"broken.json":    `{"schema": 1, "kind"`,
+		"headless.json":  `{"schema": 1, "kind": "full-gate"}`,
+		"unmarked.json":  `{}`,
+		"later.json":     `{"schema": 2, "kind": "full-gate"}`,
+		"directory.json": "",
+		"gone.json":      "",
+	} {
+		file := filepath.Join(dir, name)
+		switch name {
+		case "directory.json":
+			err = os.Mkdir(file, 0o755)
+		case "gone.json":
+			err = os.Symlink(filepath.Join(dir, "nowhere"), file)
+		default:
+			err = os.WriteFile(file, []byte(data), 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when, note string) {
+		t.Helper()
+		for name, want := range map[string]int{"broken": 1, "headless": 1, "unmarked": 1, "directory": 1, "later": 0, "gone": 0} {
+			if got := strings.Count(note, "\ngraft: gate: the record of a passed gate "+filepath.Join(dir, name+".json")+" is not used: "); got != want {
+				t.Errorf("%s: %s.json is named %d times, want %d:\n%s", when, name, got, want, note)
+			}
+		}
+	}
+	base, note := gateBaseOf(repo, &config.Config{}, last)
+	if base != first {
+		t.Errorf("base = %q, want %q", base, first)
+	}
+	check("beside a base", note)
+	if err := os.Remove(filepath.Join(dir, "test-"+first+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, note = gateBaseOf(repo, &config.Config{}, last); !strings.Contains(note, "no base in history") {
+		t.Errorf("note = %q, want no base", note)
+	}
+	check("without a base", note)
+}
+
 func TestGateBaseSaysWhyPassesAreNotRead(t *testing.T) {
 	repo, _ := gateBaseRepo(t)
 	head := gateBaseCommit(t, repo, "B")

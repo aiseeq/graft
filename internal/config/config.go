@@ -122,7 +122,8 @@ func (m *Merge) UnmarshalYAML(node *yaml.Node) error {
 	seen := map[string]bool{}
 	for i := 0; i < len(node.Content); i += 2 {
 		key, value := node.Content[i].Value, node.Content[i+1]
-		if key != "deps" && key != "after" && key != "after_timeout" {
+		// tree is retired: branches that still have it go on working.
+		if key != "deps" && key != "after" && key != "after_timeout" && key != "tree" {
 			return fmt.Errorf("merge.%s: unknown key", key)
 		}
 		if seen[key] {

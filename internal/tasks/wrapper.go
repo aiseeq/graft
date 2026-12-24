@@ -26,8 +26,12 @@ import (
 const AdmissionEnv = "GRAFT_ADMISSION"
 
 // admissionGranted is what the file of AdmissionEnv holds once the task is
-// admitted; any other text means not yet.
-const admissionGranted = "admitted"
+// admitted; any other text means not yet: admissionPending, and on the next line
+// what the task waits for.
+const (
+	admissionGranted = "admitted"
+	admissionPending = "waiting"
+)
 
 // admissionWait waits until this machine takes a heavy task, as loadgate.Wait
 // does.
@@ -72,7 +76,58 @@ func (r *Runner) startsEarly(f *frame, name string, t *config.Task) bool {
 		t.Lock != nil || t.TestDB || t.Confirm != "" || r.Config.StackTask(name) || r.Config.StackBuild(name) {
 		return false
 	}
-	return len(t.Deps) > 0 || len(t.Run) > 0 && admitsItself(t.Run[0])
+	return (len(t.Deps) > 0 || len(t.Run) > 0 && admitsItself(t.Run[0])) && !r.holdsThroughQueue(t)
+}
+
+// holdsThroughQueue tells whether t, begun before its admission, could wait for
+// it inside a task that holds a lock, a database, a stack or a confirmation, by
+// the dependencies and the steps the config names. A task that stays here by its
+// config waits before it takes anything.
+func (r *Runner) holdsThroughQueue(t *config.Task) bool {
+	steps := t.Run
+	if i := slices.IndexFunc(steps, func(s config.Step) bool { return !admitsItself(s) }); i >= 0 {
+		steps = steps[:i] // this step waits, and the rest runs admitted
+	}
+	seen := map[string]bool{}
+	var holds func(names []string) bool
+	holds = func(names []string) bool {
+		for _, name := range names {
+			t := r.Config.Tasks[name]
+			if t == nil || seen[name] {
+				continue
+			}
+			seen[name] = true
+			stack := r.Config.StackTask(name) || r.Config.StackBuild(name)
+			if t.Heavy && (stack || t.Remote != nil && !*t.Remote) {
+				continue
+			}
+			holder := stack || t.Lock != nil || t.Confirm != "" || t.TestDB && !t.Heavy
+			if holder && r.stepsWait(t.Run) || holds(t.Deps) || holds(r.tasksOf(t.Run)) {
+				return true
+			}
+		}
+		return false
+	}
+	return holds(t.Deps) || holds(r.tasksOf(steps))
+}
+
+// stepsWait tells whether steps may ask for this machine: a heavy task the
+// config does not send to the host, or a graft whose task it does not name.
+func (r *Runner) stepsWait(steps []config.Step) bool {
+	blind := func(s config.Step) bool { return namesGraft(s) && len(r.stepTasks(s)) == 0 }
+	return slices.ContainsFunc(steps, blind) || slices.ContainsFunc(r.tasksOf(steps), func(name string) bool {
+		return taskInGraph(r.Config, name, func(t *config.Task) bool {
+			return t.Heavy && (t.Remote == nil || !*t.Remote) || slices.ContainsFunc(t.Run, blind)
+		})
+	})
+}
+
+func (r *Runner) tasksOf(steps []config.Step) []string {
+	var names []string
+	for _, s := range steps {
+		names = append(names, r.stepTasks(s)...)
+	}
+	return names
 }
 
 // admitsItself tells whether what step s starts asks for this machine by
@@ -149,13 +204,14 @@ func (r *Runner) enterEarly(ctx context.Context, f *frame, name, memMax, memHigh
 	if _, err := lock.LiveDataRaw(dir, pattern); err != nil { // removes those of killed grafts
 		return nil, err
 	}
-	path, forget, err := lock.ReserveNamed(dir, pattern, []byte("waiting"))
+	path, forget, err := lock.ReserveNamed(dir, pattern, []byte(admissionPending))
 	if err != nil {
 		return nil, err
 	}
 	wait := q.wait
 	q.wait = func(ctx context.Context) (loadgate.Admission, func() error, error) {
 		adm, release, err := wait(ctx)
+		q.log.settle()
 		if err != nil {
 			// Without the file a nested graft queues for itself.
 			return adm, release, errors.Join(err, forget())
@@ -170,7 +226,11 @@ func (r *Runner) enterEarly(ctx context.Context, f *frame, name, memMax, memHigh
 		return adm, sync.OnceValue(release), nil
 	}
 	fmt.Fprintf(r.Stderr, "graft: %s: waits for this machine in the queue; the steps that do not need it start now\n", name)
-	q.log.hold()
+	// What it waits for is said by the graft that stands because of it, and by
+	// this one once it stands itself: a task at work has nothing to say.
+	q.log.holdBut(func(reason string) error {
+		return os.WriteFile(path, []byte(admissionPending+"\n"+reason), 0o600)
+	})
 	q.resume(ctx)
 	e := &earlyStart{frame: f, q: q, path: path, memMax: memMax, memHigh: memHigh}
 	r.early = e
@@ -255,10 +315,12 @@ func outerAdmission(path, name string, log io.Writer, own admissionWait) admissi
 	}
 }
 
-// outerVerdict waits until the task whose live file is at path is admitted;
+// outerVerdict waits until the task whose live file is at path is admitted, and
+// says what that task waits for as often as this changes;
 // false when that task is gone or its file cannot be watched.
 func outerVerdict(ctx context.Context, path, name string, log io.Writer) (bool, error) {
-	for said := false; ; said = true {
+	said := ""
+	for first := true; ; first = false {
 		alive, err := lock.Alive(path)
 		if err != nil {
 			fmt.Fprintf(log, "graft: %s: queues for itself: %v\n", name, err)
@@ -266,12 +328,18 @@ func outerVerdict(ctx context.Context, path, name string, log io.Writer) (bool, 
 		if !alive {
 			return false, nil
 		}
-		// The owner rewrites the file in place: half a word is no verdict.
-		if word, err := os.ReadFile(path); err == nil && string(word) == admissionGranted {
+		// The owner rewrites the file in place: half a word is no verdict, and
+		// half a line no reason.
+		data, err := os.ReadFile(path)
+		if err == nil && string(data) == admissionGranted {
 			return true, nil
 		}
-		if !said {
+		if first {
 			fmt.Fprintf(log, "graft: %s: waiting for this machine in the queue place of the heavy task around it\n", name)
+		}
+		if _, reason, _ := strings.Cut(string(data), "\n"); reason != said && strings.HasSuffix(reason, "\n") {
+			fmt.Fprint(log, reason)
+			said = reason
 		}
 		select {
 		case <-ctx.Done():
