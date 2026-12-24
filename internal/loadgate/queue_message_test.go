@@ -62,6 +62,10 @@ func TestLoadQueueMessageOmitsEstimateWithoutForecastOrJournal(t *testing.T) {
 	if strings.Contains(line, "median") || !strings.Contains(line, "tasks ahead: 3") {
 		t.Fatalf("missing journal queue message = %q", line)
 	}
+	line = queueWaitMessage("exec", 3, queueWaitEstimate(stats.CostForecast{CoreS: 60, By: "profile"}, t.TempDir(), now))
+	if !strings.Contains(line, "how long such tasks wait is unknown: ") {
+		t.Errorf("a journal that cannot be read: %q", line)
+	}
 	line = queueWaitMessage("deploy", 3, queueWaitEstimate(stats.CostForecast{CoreS: 60, By: "profile"}, path, now))
 	if !strings.Contains(line, ": deploy has not started") {
 		t.Fatalf("queue message does not name its caller: %q", line)

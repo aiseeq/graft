@@ -627,7 +627,10 @@ func queueWaitEstimate(forecast stats.CostForecast, journalPath string, now time
 	if forecast.By == "" || forecast.By == "none" || forecast.CoreS <= 0 {
 		return ""
 	}
-	median, p90, ok := stats.RecentAdmissionWaits(journalPath, forecast.CoreS, now)
+	median, p90, ok, err := stats.RecentAdmissionWaits(journalPath, forecast.CoreS, now)
+	if err != nil {
+		return fmt.Sprintf("; how long such tasks wait is unknown: %v", err)
+	}
 	if !ok {
 		return ""
 	}

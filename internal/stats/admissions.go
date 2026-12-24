@@ -3,6 +3,7 @@ package stats
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -14,25 +15,29 @@ import (
 )
 
 // RecentAdmissionWaits returns median and 90th percentile wait for admitted
-// records in the same forecast band from the last six hours of the journal.
-func RecentAdmissionWaits(path string, forecast float64, now time.Time) (time.Duration, time.Duration, bool) {
+// records in the same forecast band from the last six hours of the journal; ok
+// is false when it has too few of them.
+func RecentAdmissionWaits(path string, forecast float64, now time.Time) (median, p90 time.Duration, ok bool, err error) {
 	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, 0, false, nil
+	}
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, false, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, false, err
 	}
 	const maxTail = 4 << 20
 	start := max(info.Size()-maxTail, 0)
 	if _, err := f.Seek(start, 0); err != nil {
-		return 0, 0, false
+		return 0, 0, false, err
 	}
 	data, err := io.ReadAll(io.NewSectionReader(f, start, info.Size()-start))
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, false, err
 	}
 	if start > 0 {
 		if i := bytes.IndexByte(data, '\n'); i >= 0 {
@@ -54,15 +59,15 @@ func RecentAdmissionWaits(path string, forecast float64, now time.Time) (time.Du
 		}
 	}
 	if len(waits) < 5 {
-		return 0, 0, false
+		return 0, 0, false, nil
 	}
 	sort.Float64s(waits)
-	median := waits[len(waits)/2]
+	middle := waits[len(waits)/2]
 	if len(waits)%2 == 0 {
-		median = (waits[len(waits)/2-1] + median) / 2
+		middle = (waits[len(waits)/2-1] + middle) / 2
 	}
-	p90 := waits[(len(waits)*9+9)/10-1]
-	return time.Duration(median * float64(time.Second)), time.Duration(p90 * float64(time.Second)), true
+	high := waits[(len(waits)*9+9)/10-1]
+	return time.Duration(middle * float64(time.Second)), time.Duration(high * float64(time.Second)), true, nil
 }
 
 func forecastBand(s float64) int {

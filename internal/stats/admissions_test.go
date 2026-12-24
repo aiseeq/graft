@@ -438,13 +438,16 @@ func TestRecentAdmissionWaitsSkipsMissingForecast(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok := RecentAdmissionWaits(path, 5, now); ok {
+	if _, _, ok, err := RecentAdmissionWaits(path, 5, now); ok || err != nil {
 		t.Fatal("missing forecasts counted as zero cost")
 	}
 }
 
 func TestRecentAdmissionWaitsSkipsMissingJournal(t *testing.T) {
-	if _, _, ok := RecentAdmissionWaits(filepath.Join(t.TempDir(), "admissions.jsonl"), 5, time.Now()); ok {
+	if _, _, ok, err := RecentAdmissionWaits(filepath.Join(t.TempDir(), "admissions.jsonl"), 5, time.Now()); ok || err != nil {
 		t.Fatal("missing journal supplied a wait estimate")
+	}
+	if _, _, ok, err := RecentAdmissionWaits(t.TempDir(), 5, time.Now()); ok || err == nil {
+		t.Fatalf("a journal that cannot be read: ok %v, error %v", ok, err)
 	}
 }
