@@ -421,8 +421,12 @@ type frame struct {
 	// argv is the command of an exec or the arguments a task was given: with the
 	// profile it names the cost.
 	// forecast is what load.order: cost expected of the task, nil without it.
+	// ownBefore and cpuBefore are what it took before its admission, such as the
+	// gate an install runs first.
 	argv             []string
 	forecast         *stats.CostForecast
+	ownBefore        time.Duration
+	cpuBefore        time.Duration
 	loadMachine      string
 	loadMachineSet   bool
 	mixedLoadMachine bool
@@ -6818,6 +6822,7 @@ func (r *Runner) admitHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		if f != nil {
 			r.markLocalWinner(f)
 			f.releaseAdmission = release
+			f.ownBefore, f.cpuBefore = f.spent()
 			f.rerunPriority = adm.RerunPriority
 		}
 	} else if r.heavy > 0 {

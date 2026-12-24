@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"context"
 	"io"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -112,6 +114,48 @@ func TestRecordCost(t *testing.T) {
 		if err := r.recordCost(f, &rec, use); err != nil || rec.CoreS != 0 || rec.ForecastBy != "" {
 			t.Errorf("not admitted, host %q: cost %g, forecast by %q, %v", rec.Host, rec.CoreS, rec.ForecastBy, err)
 		}
+	}
+}
+
+// TestRecordCostStartsAtTheAdmission: the gate an install ran before it queued
+// is not what the queue lets in with it.
+func TestRecordCostStartsAtTheAdmission(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	// Two steps waited for the same half hour.
+	start := time.Now()
+	wait := stats.NewWaitSpan(start.Add(-time.Hour), start.Add(-30*time.Minute), WhyLock)
+	for name, tc := range map[string]struct {
+		before, after stats.Usage
+		least, most   float64
+	}{
+		"CPU time":  {stats.Usage{User: time.Hour, Sys: time.Minute}, stats.Usage{User: 400 * time.Second, Sys: 10 * time.Second}, 410, 411},
+		"wall time": {stats.Usage{Wait: time.Hour, WaitSpans: []stats.WaitSpan{wait, wait}}, stats.Usage{}, 0, 300},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newPCFirst(t).runner(&config.Config{}, io.Discard, io.Discard)
+			r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+				r.forecastCost(r.frames[0])
+				return loadgate.Admission{}, func() error { return nil }, nil
+			}
+			f := r.begin(t.Context(), "install")
+			// An hour of its own before the admission.
+			f.start = f.start.Add(-time.Hour)
+			f.use.User, f.use.Sys = tc.before.User, tc.before.Sys
+			f.use.Wait, f.use.WaitSpans = tc.before.Wait, tc.before.WaitSpans
+			leave, err := r.admitHeavy(t.Context(), "install", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.use.User += tc.after.User
+			f.use.Sys += tc.after.Sys
+			if err := leave(); err != nil {
+				t.Fatal(err)
+			}
+			r.end(f, nil)
+			if rec, ok := r.Stats.LastTask("install"); !ok || rec.CoreS < tc.least || rec.CoreS > tc.most {
+				t.Errorf("cost %g core seconds, want %g to %g", rec.CoreS, tc.least, tc.most)
+			}
+		})
 	}
 }
 

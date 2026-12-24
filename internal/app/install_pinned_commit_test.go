@@ -123,13 +123,17 @@ exit 1
 }
 
 // The install in the clone takes the pass graft gate left for the commit, and
-// only while the main tree is that commit and nothing the gate reads differs.
+// only while nothing the gate reads differs. A later edit is not in the commit.
 func TestInstallCloneGateTakesTheMainTreesPass(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change func(t *testing.T, a *gatePassTestApp, repo *gitx.Repo)
 		runs   int
 	}{
 		"same commit": {func(*testing.T, *gatePassTestApp, *gitx.Repo) {}, 1},
+		"later edits": {func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
+			writeTestFile(t, filepath.Join(repo.Root, "source.txt"), "edited\n")
+			writeTestFile(t, filepath.Join(repo.Root, "new.txt"), "new\n")
+		}, 1},
 		"next commit": {func(t *testing.T, _ *gatePassTestApp, repo *gitx.Repo) {
 			writeTestFile(t, filepath.Join(repo.Root, "source.txt"), "next\n")
 			gittest.Run(t, repo.Root, "commit", "-a", "-m", "next")

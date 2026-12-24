@@ -1664,9 +1664,10 @@ running program keeps its old file. Files are executable, except one sent to a
 module raise, and runs the full gate, the deps and the steps in a clean local
 clone of it, so work in the main tree does not disturb it. Later install tasks
 of the same run use the same clone. The gate is skipped when it has already
-passed for that commit, up to 12 hours ago (see [The gate](#the-gate)); it runs
-again when Git ignores a Go source or an `ignored_sources` file, or with
-`--no-cache`. A task with an install step in its graph is never cached.
+passed for that commit, up to 12 hours ago (see [The gate](#the-gate)), also
+when files of the main tree were edited since; it runs again when Git ignores a
+Go source or an `ignored_sources` file, or with `--no-cache`. A task with an
+install step in its graph is never cached.
 
 Files that Git ignores, such as generated ones, `.env` or an earlier `bin/tool`,
 are not in the clone. Commit what the task needs or make it in a dep. `dotenv`
@@ -1913,7 +1914,9 @@ Time and waits:
 - `core_s`, `forecast_core_s`, `forecast_by`: under `load.order: cost`, what
   the task took and what the queue expected, in core seconds, and the history
   the forecast came from: `step`, `form`, `class`, `exec`, `profile` or `none`.
-  `core_s` is the CPU time, but at least 0.3 of the wall time without waits.
+  `core_s` is the CPU time since the admission, but at least 0.3 of the wall
+  time without waits: what ran before it, such as the gate of an install, is
+  not in it.
 
 Where it ran:
 
