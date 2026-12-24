@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -16,20 +17,35 @@ import (
 
 // Verify reports on the cache without running tasks or recording hits.
 func (r *Runner) Verify(ctx context.Context, full bool) error {
+	_, err := r.verify(ctx, full, r.Stdout)
+	return err
+}
+
+// FullMissing reports tasks that do not have a clean full run on this tree.
+func (r *Runner) FullMissing(ctx context.Context) ([]string, error) {
+	names, err := r.verify(ctx, true, io.Discard)
+	commands := make([]string, 0, len(names))
+	for _, name := range names {
+		commands = append(commands, name+": run "+r.verifyCommand(ctx, name, true))
+	}
+	return commands, err
+}
+
+func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]string, error) {
 	if r.Config.Verify == nil || len(r.Config.Verify.Full) == 0 {
-		return errors.New("no tasks in verify.full in .graft.yaml")
+		return nil, errors.New("no tasks in verify.full in .graft.yaml")
 	}
 	dir, err := taskcache.Dir()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tree, err := r.content()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	line, err := r.lineOn(dir, tree)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var missing, skipped []string
 	var stack string
@@ -45,7 +61,7 @@ func (r *Runner) Verify(ctx context.Context, full bool) error {
 				if !required {
 					continue
 				}
-				fmt.Fprintf(r.Stdout, "%s: no pass (%v). %s\n", name, stackErr, r.rebuildHint(ctx))
+				fmt.Fprintf(out, "%s: no pass (%v). %s\n", name, stackErr, r.rebuildHint(ctx))
 				missing = append(missing, name)
 				continue
 			}
@@ -56,7 +72,7 @@ func (r *Runner) Verify(ctx context.Context, full bool) error {
 			if !required {
 				continue
 			}
-			fmt.Fprintf(r.Stdout, "%s: no pass (%v)\n", name, err)
+			fmt.Fprintf(out, "%s: no pass (%v)\n", name, err)
 			missing = append(missing, name)
 			continue
 		}
@@ -66,9 +82,9 @@ func (r *Runner) Verify(ctx context.Context, full bool) error {
 		}
 		runs, err := taskcache.Runs(dir, name, key, limit)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if !r.showRuns(name, line.whole, runs, full) {
+		if !r.showRuns(out, name, line.whole, runs, full) {
 			missing = append(missing, name)
 		} else if required && slices.ContainsFunc(runs, func(e taskcache.Entry) bool {
 			return e.Content == line.whole && len(e.Skipped) > 0
@@ -76,7 +92,10 @@ func (r *Runner) Verify(ctx context.Context, full bool) error {
 			skipped = append(skipped, name)
 		}
 	}
-	return line.showNext(ctx, missing, skipped, full)
+	if err := line.showNext(ctx, missing, skipped, full, out); err != nil {
+		return nil, err
+	}
+	return slices.Compact(missing), nil
 }
 
 // A dependency can fail before the parent starts. Report its own failure
@@ -92,7 +111,7 @@ func (r *Runner) verifyTasks() []string {
 	return names
 }
 
-func (r *Runner) showRuns(name, whole string, runs []taskcache.Entry, full bool) bool {
+func (r *Runner) showRuns(out io.Writer, name, whole string, runs []taskcache.Entry, full bool) bool {
 	var current []taskcache.Entry
 	for _, e := range runs {
 		if len(e.Args) == 0 && (!full || e.Content == whole) {
@@ -103,7 +122,7 @@ func (r *Runner) showRuns(name, whole string, runs []taskcache.Entry, full bool)
 		return true
 	}
 	if len(current) == 0 {
-		fmt.Fprintf(r.Stdout, "%s: no pass on this tree\n", name)
+		fmt.Fprintf(out, "%s: no pass on this tree\n", name)
 		return false
 	}
 	e := current[0]
@@ -128,7 +147,7 @@ func (r *Runner) showRuns(name, whole string, runs []taskcache.Entry, full bool)
 	if r.Config.Tasks[name].Tests == config.TestsGo {
 		cache = fmt.Sprintf(" (%d from go test cache)", e.CachedPackages)
 	}
-	fmt.Fprintf(r.Stdout, "%s: %s at %s on %s in %s (%s), %d packages%s, %d tests, %d skipped\n", name, status, e.Time.Local().Format(time.RFC3339), e.Host, e.Project, revision, e.Packages, cache, e.Tests, e.SkipCount)
+	fmt.Fprintf(out, "%s: %s at %s on %s in %s (%s), %d packages%s, %d tests, %d skipped\n", name, status, e.Time.Local().Format(time.RFC3339), e.Host, e.Project, revision, e.Packages, cache, e.Tests, e.SkipCount)
 	for _, group := range []struct {
 		kind  string
 		tests []taskcache.Test
@@ -136,7 +155,7 @@ func (r *Runner) showRuns(name, whole string, runs []taskcache.Entry, full bool)
 		{"failed", e.Failed}, {"flaky", e.Flaky}, {"skipped", e.Skipped},
 	} {
 		for _, test := range group.tests {
-			fmt.Fprintf(r.Stdout, "  %s: %s\n", group.kind, strings.Join(test[:], " "))
+			fmt.Fprintf(out, "  %s: %s\n", group.kind, strings.Join(test[:], " "))
 		}
 	}
 	ok := e.Full && e.Result == stats.ResultPass && (!full || len(e.Flaky) == 0)
@@ -151,7 +170,7 @@ func (r *Runner) showRuns(name, whole string, runs []taskcache.Entry, full bool)
 			}
 		}
 		if failed > 0 {
-			fmt.Fprintf(r.Stdout, "  %s failed on this tree before it passed (%d of %d full runs)\n", name, failed, total)
+			fmt.Fprintf(out, "  %s failed on this tree before it passed (%d of %d full runs)\n", name, failed, total)
 		}
 	}
 	return ok
@@ -194,7 +213,7 @@ func (r *Runner) verifyInvocation(ctx context.Context, source, name string, full
 // showNext puts failed checks ahead of other missing checks, preserving
 // declaration order within each group. A skip is worth reporting even if
 // the rest of a full run passed.
-func (l workLine) showNext(ctx context.Context, missing, skipped []string, full bool) error {
+func (l workLine) showNext(ctx context.Context, missing, skipped []string, full bool, out io.Writer) error {
 	r := l.runner
 	var singles, tasks, others []string
 	for _, name := range slices.Concat(missing, skipped) {
@@ -218,10 +237,10 @@ func (l workLine) showNext(ctx context.Context, missing, skipped []string, full 
 			if failure.Dirty {
 				rev += " dirty"
 			}
-			fmt.Fprintf(r.Stdout, "%s failed on %s (%s ago) and has not passed on this tree:\n", name, rev, ago(failure.Time))
+			fmt.Fprintf(out, "%s failed on %s (%s ago) and has not passed on this tree:\n", name, rev, ago(failure.Time))
 			tasks = append(tasks, whole)
 		}
-		commands, err := l.retryCommands(ctx, failure, whole, full, needed)
+		commands, err := l.retryCommands(ctx, failure, whole, full, needed, out)
 		if err != nil {
 			return err
 		}
@@ -229,9 +248,9 @@ func (l workLine) showNext(ctx context.Context, missing, skipped []string, full 
 	}
 	for i, cmd := range slices.Concat(singles, tasks, others) {
 		if len(tasks) > 0 {
-			fmt.Fprintf(r.Stdout, "  %d. %s\n", i+1, cmd)
+			fmt.Fprintf(out, "  %d. %s\n", i+1, cmd)
 		} else {
-			fmt.Fprintln(r.Stdout, "  "+cmd)
+			fmt.Fprintln(out, "  "+cmd)
 		}
 	}
 	return nil
@@ -245,7 +264,7 @@ func ago(at time.Time) string {
 	return fmt.Sprintf("%dm", int(d.Minutes()))
 }
 
-func (l workLine) retryCommands(ctx context.Context, failure taskcache.Entry, whole string, full, needed bool) ([]string, error) {
+func (l workLine) retryCommands(ctx context.Context, failure taskcache.Entry, whole string, full, needed bool, out io.Writer) ([]string, error) {
 	r, name := l.runner, failure.Task
 	spec := r.Config.Tasks[name].RerunTemplate(name)
 	target := name
@@ -260,19 +279,19 @@ func (l workLine) retryCommands(ctx context.Context, failure taskcache.Entry, wh
 	for _, test := range failure.Failed {
 		if status[test].result == stats.ResultSkip && !shown[test] {
 			shown[test] = true
-			fmt.Fprintf(r.Stdout, "%s: %s was failing, now skipped\n", name, test[2])
+			fmt.Fprintf(out, "%s: %s was failing, now skipped\n", name, test[2])
 		}
 	}
 	if !needed {
 		return nil, nil
 	}
 	if spec == nil {
-		fmt.Fprintf(r.Stdout, "%s: rerun is not declared\n", name)
+		fmt.Fprintf(out, "%s: rerun is not declared\n", name)
 		return nil, nil
 	}
 	runs, more := singleRuns(spec, failure.Failed)
 	if more > 0 {
-		fmt.Fprintf(r.Stdout, "%s: %d more failed tests\n", name, more)
+		fmt.Fprintf(out, "%s: %d more failed tests\n", name, more)
 	}
 	var commands []string
 	base := whole
@@ -281,7 +300,7 @@ func (l workLine) retryCommands(ctx context.Context, failure taskcache.Entry, wh
 	}
 	for _, run := range runs {
 		if at, passed := run.passedAlone(name, target, status); passed {
-			fmt.Fprintf(r.Stdout, "%s: %s passed alone %s ago; now the whole task: %s\n", name, run.title, ago(at), whole)
+			fmt.Fprintf(out, "%s: %s passed alone %s ago; now the whole task: %s\n", name, run.title, ago(at), whole)
 			continue
 		}
 		commands = append(commands, base+" --rerun "+envs.Quote(run.selector))

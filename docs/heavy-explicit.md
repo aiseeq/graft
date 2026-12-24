@@ -271,7 +271,12 @@ Cost: the check runs at the start and end of each stack task and at each deploy,
 
 ## 4. Prod: a full run
 
-A target with `verify: full` requires every task of `verify.full` to have a `pass` record of a full run, without arguments and not a cache hit, on the deployed tree's whole-tree content. For stack tasks, prod compares the stack id in those records with the label of the image the target ships, which the target's `stack` command prints, rather than with the local stack: prod may ship an image already on another environment, and the local stack is rebuilt many times a day without bearing on it. A target without `stack` uses the local stack check. The masked version does not get in the way: tests on a dirty tree and then `graft commit` raising the version give the same content. Otherwise `graft deploy check prod` and `graft deploy prod` refuse, name the missing tasks and print `graft <task> --no-cache` for each; heavy dependencies of the target are not run by the deploy. A record counts for as long as it is kept, 30 days: the same tree is the same code.
+A target with `verify: full` requires a clean full run for each task in
+`verify.full` on this tree. Passed tasks with skipped tests count as passed.
+`graft deploy check` and `graft deploy` read the same records as
+`graft verify --full`, name missing tasks and their commands, and do not start
+tests. The check runs before target dependencies, sudo and the deploy script.
+A target without `verify` keeps its existing behavior.
 
 How the full run is declared:
 

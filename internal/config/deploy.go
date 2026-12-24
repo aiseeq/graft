@@ -74,6 +74,8 @@ const DefaultLoadWait = 10 * time.Minute
 // DeployTarget is one place the project deploys to.
 type DeployTarget struct {
 	Env string `yaml:"env"`
+	// Verify requires a recorded full test run before deployment when set to "full".
+	Verify string `yaml:"verify"`
 	// Deps are tasks run after the requires check and before the sudo
 	// prompt and the deploy script, the way a task's deps run.
 	Deps []string `yaml:"deps"`
@@ -647,6 +649,13 @@ func (c *Config) validateTarget(name string, t *DeployTarget) error {
 }
 
 func (c *Config) validateTargetOptions(where string, t *DeployTarget) error {
+	if t.Verify != "" && t.Verify != "full" {
+		return fmt.Errorf("%s.verify: only full is supported, got %q", where, t.Verify)
+	}
+	if t.Verify == "full" && (c.Verify == nil || len(c.Verify.Full) == 0) {
+		return fmt.Errorf("%s.verify: full requires verify.full in .graft.yaml", where)
+	}
+
 	if err := c.validateReviewerReminder(where, t); err != nil {
 		return err
 	}

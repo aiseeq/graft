@@ -4439,6 +4439,7 @@ deploy:
         tz: Europe/Berlin
       approved_release: {statuses: [Ready for release, Done]}
       merge_into_trunk: true    # optional: record the release branch on the trunk after the release
+      verify: full              # optional: require full verify.full records on this tree
 ```
 
 - Outside its window a target refuses, before `requires`, deps and sudo,
@@ -4467,6 +4468,10 @@ deploy:
   `approved_release` do not apply; `requires` does. After the hotfix reaches
   `base`, graft prints how to merge it into the trunk; the next release from
   the trunk refuses until it has.
+- `verify: full` requires a clean full run for each `verify.full` task
+  on this tree. Passed tasks with skipped tests count as passed.
+  `graft deploy check` and `graft deploy` name missing tasks and commands;
+  they do not start tests.
 - `merge_into_trunk: true` on a target makes the deploy record a branch
   other than the trunk on the trunk once the target runs it, so that the
   next deploy from the trunk finds what the target runs among its

@@ -446,7 +446,7 @@ func (a *App) deploy(ctx context.Context, r *deployRun, o DeployOptions) (retErr
 	// After a refusal no read asks for a sudo password.
 	requiresErr := r.refused(a.requireDeployed(ctx, r))
 	// Each marks its own refusal at once, before the next read.
-	targetErr := errors.Join(a.checkTargetRuns(ctx, r, o), r.refused(a.checkTestIssues(ctx, r)))
+	targetErr := errors.Join(a.checkTargetRuns(ctx, r, o), r.refused(a.checkDeployVerify(ctx, r)), r.refused(a.checkTestIssues(ctx, r)))
 	blockers := errors.Join(
 		requiresErr,
 		targetErr,

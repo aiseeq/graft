@@ -23,6 +23,20 @@ func (a *App) Verify(ctx context.Context, full bool) (err error) {
 	return r.Verify(ctx, full)
 }
 
+func (a *App) checkDeployVerify(ctx context.Context, r *deployRun) error {
+	if r.target.Verify != "full" {
+		return nil
+	}
+	missing, err := r.tasks.FullMissing(ctx)
+	if err != nil {
+		return err
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("full verification is missing on this tree:\n  %s", strings.Join(missing, "\n  "))
+}
+
 func (a *App) checkVerify(cfg *config.Config) {
 	v := cfg.Verify
 	if v == nil {

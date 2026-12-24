@@ -79,6 +79,7 @@ func (a *App) DeployCheck(ctx context.Context, target string) error {
 		return err
 	}
 	refuse(a.checkTestIssues(ctx, r))
+	refuse(a.checkDeployVerify(ctx, r))
 	// Freeze refusals are useful even when an earlier check already failed.
 	refuse(a.checkFreeze(ctx, r, DeployOptions{}))
 	refuse(a.checkFreezeAdvisoryPreflight(r))
