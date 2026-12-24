@@ -45,6 +45,7 @@ func vetRepo(t *testing.T, config string, files map[string]string) *fixture {
 // ../<first>/pkg/p.go for its path. The gate of the second copy fails on its
 // own path: the trimmed run reported, vet ran again without -trimpath.
 func TestBuiltinVetTrimpathShowsThisTreesPaths(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	f := vetRepo(t, "", map[string]string{
 		"go.mod":   "module example.com/projecta\n\ngo 1.26\n",
@@ -74,6 +75,7 @@ func TestBuiltinVetTrimpathShowsThisTreesPaths(t *testing.T) {
 // adds next to nothing to the build cache its first copy filled, unless
 // GOFLAGS turns -trimpath off, which graft keeps.
 func TestBuiltinVetTrimpathSharesTheCache(t *testing.T) {
+	t.Parallel()
 	skipGoToolchainInShort(t)
 	growth := func(goflags string) int64 {
 		f := vetRepo(t, "", map[string]string{

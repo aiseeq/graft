@@ -506,10 +506,33 @@ func TestRemoveBuildDirs(t *testing.T) {
 		return path
 	}
 	older := mkdir("go-build1")
-	time.Sleep(20 * time.Millisecond) // the directory's clock ticks more coarsely than time.Now
-	since := time.Now()
-	time.Sleep(20 * time.Millisecond)
-	own, linked := mkdir("go-build2"), mkdir("go-build3")
+	birth := func(path string) time.Time {
+		t.Helper()
+		var st unix.Statx_t
+		if err := unix.Statx(unix.AT_FDCWD, path, 0, unix.STATX_BTIME, &st); err != nil || st.Mask&unix.STATX_BTIME == 0 {
+			t.Fatalf("birth time of %s: %v (mask %#x)", path, err, st.Mask)
+		}
+		return time.Unix(st.Btime.Sec, int64(st.Btime.Nsec))
+	}
+	olderBirth := birth(older)
+	var own string
+	var since time.Time
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		own = mkdir("go-build2")
+		since = birth(own)
+		if since.After(olderBirth) {
+			break
+		}
+		if err := os.Remove(own); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("temporary directories did not get distinct birth times")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	linked := mkdir("go-build3")
 	if err := os.Symlink(dir, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
