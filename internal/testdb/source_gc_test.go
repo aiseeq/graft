@@ -2,10 +2,12 @@ package testdb
 
 import (
 	"context"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,15 +21,9 @@ func TestMigrationSetStartupGC(t *testing.T) {
 	if dsn == "" {
 		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
 	}
-	parsed, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The test server is shared by every graft test run on the machine: a
-	// stem of this process keeps two runs from creating the same databases.
-	stem := "graft_testdb_" + strconv.Itoa(os.Getpid()) + "_shop"
-	cfg := &config.TestDB{Database: stem + config.SourceSuffix, User: parsed.User, Password: parsed.Password,
-		Port: int(parsed.Port), Socket: true, SocketDir: parsed.Host}
+	stem := "graft_testdb_" + runID() + "_shop"
+	cfg := serverConfig(t, dsn)
+	cfg.Database = stem + config.SourceSuffix
 	a := stem + "_aaaaaaaa"
 	aSource, aTemplate := a+config.SourceSuffix, a+"_template"
 	dead := a + "_000000000001p00000000001"
@@ -97,6 +93,22 @@ type migrationGC struct {
 	admin *pgx.Conn
 }
 
+// runID tells the databases of this run from those of other test runs on the
+// server; a pid would not, every sandbox has pids of its own.
+var runID = sync.OnceValue(func() string { return fmt.Sprintf("%08x", rand.Uint32()) })
+
+// serverConfig is the config of the server dsn names, on a socket or a port.
+func serverConfig(t *testing.T, dsn string) *config.TestDB {
+	t.Helper()
+	parsed, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &config.TestDB{Container: "graft-test-pg", User: parsed.User, Password: parsed.Password, Database: parsed.Database,
+		Port: int(parsed.Port), Socket: filepath.IsAbs(parsed.Host), SocketDir: parsed.Host,
+		Settings: config.DefaultTestDBSettings, ReadyTimeout: 10 * time.Second}
+}
+
 func newMigrationGC(t *testing.T) *migrationGC {
 	t.Helper()
 	dsn := os.Getenv("GRAFT_TEST_PG_DSN")
@@ -109,11 +121,9 @@ func newMigrationGC(t *testing.T) *migrationGC {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = admin.Close(context.Background()) })
-	parsed := admin.Config()
-	stem := "projecta_test_" + strconv.Itoa(os.Getpid())
-	cfg := &config.TestDB{Database: stem + config.SourceSuffix, Migrations: "migrations",
-		User: parsed.User, Password: parsed.Password, Port: int(parsed.Port),
-		Socket: filepath.IsAbs(parsed.Host), SocketDir: parsed.Host}
+	stem := "projecta_test_" + runID()
+	cfg := serverConfig(t, dsn)
+	cfg.Database, cfg.Migrations = stem+config.SourceSuffix, "migrations"
 	root := t.TempDir()
 	current := writeMigrationSet(t, cfg, root, "SELECT 1")
 	gc := &migrationGC{db: New(cfg, os.Stderr, current, root), admin: admin}
@@ -314,13 +324,9 @@ func TestConfiguredSourceIsMarkedUsed(t *testing.T) {
 	if dsn == "" {
 		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
 	}
-	parsed, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stem := "graft_testdb_" + strconv.Itoa(os.Getpid()) + "_cart" // a stem of this process, as in TestMigrationSetStartupGC
-	cfg := &config.TestDB{Database: stem + config.SourceSuffix, User: parsed.User, Password: parsed.Password,
-		Port: int(parsed.Port), Socket: true, SocketDir: parsed.Host}
+	stem := "graft_testdb_" + runID() + "_cart"
+	cfg := serverConfig(t, dsn)
+	cfg.Database = stem + config.SourceSuffix
 	admin, err := pgx.Connect(t.Context(), dsn)
 	if err != nil {
 		t.Fatal(err)

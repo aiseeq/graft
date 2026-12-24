@@ -5,10 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -25,89 +25,106 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-// testPrefix names the databases of this test binary: the test runs of two
-// checkouts share the server, and a common name would have each drop the
-// other's databases.
-var testPrefix = fmt.Sprintf("%s%d", testBinaryPrefix, os.Getpid())
+// runID marks the databases of this test binary: in their names, and as an
+// advisory lock held while it runs. Test runs share the server, and a pid
+// would not tell them apart: every sandbox has pids of its own.
+var runID = rand.Uint32()
+
+// testPrefix starts the names of this binary's databases.
+var testPrefix = runPrefix(runID)
+
+// testBinaryPrefix starts the names of every test binary's databases, the id
+// of its run after it.
+const testBinaryPrefix = "graft_testdb_run_"
+
+// runLockClass is the first key of the lock a run holds, its id the second.
+const runLockClass = 1735551605
+
+var testBinaryRe = regexp.MustCompile(`^` + testBinaryPrefix + `([0-9a-f]{8})_`)
+
+func runPrefix(id uint32) string { return fmt.Sprintf("%s%08x", testBinaryPrefix, id) }
 
 // TestMain drops the databases of this binary after its tests, and those
-// test binaries that are no longer running left behind.
-func TestMain(m *testing.M) {
-	code := m.Run()
-	if admin := os.Getenv("GRAFT_TEST_PG_DSN"); admin != "" {
-		if err := dropTestDatabases(admin, leftBehind); err != nil {
-			fmt.Fprintln(os.Stderr, "testdb:", err)
-			code = 1
-		}
+// that test binaries no longer running left behind.
+func TestMain(m *testing.M) { os.Exit(runTests(m)) }
+
+func runTests(m *testing.M) int {
+	admin := os.Getenv("GRAFT_TEST_PG_DSN")
+	if admin == "" {
+		return m.Run()
 	}
-	os.Exit(code)
+	ctx := context.Background()
+	owner, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "testdb: connecting to mark the run:", err)
+		return 1
+	}
+	defer owner.Close(ctx)
+	if err := holdRun(ctx, owner, runID); err != nil {
+		fmt.Fprintln(os.Stderr, "testdb:", err)
+		return 1
+	}
+	code := m.Run()
+	if err := dropTestDatabases(admin, leftBehind); err != nil {
+		fmt.Fprintln(os.Stderr, "testdb:", err)
+		return 1
+	}
+	return code
 }
 
-// dropTestDatabases drops the test databases drop picks: the source, the
-// template and the copies. A copy is dropped as an orphan only by a binary of
-// the same prefix, and no later binary has this one's pid.
-func dropTestDatabases(admin string, drop func(name string) bool) error {
-	db, err := sql.Open("pgx", admin)
-	if err != nil {
-		return fmt.Errorf("opening the admin database: %w", err)
+// holdRun marks the run id as running until conn closes.
+func holdRun(ctx context.Context, conn *pgx.Conn, id uint32) error {
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1, $2)", runLockClass, int32(id)); err != nil {
+		return fmt.Errorf("marking the run: %w", err)
 	}
-	defer db.Close()
-	rows, err := db.Query("SELECT datname FROM pg_database WHERE starts_with(datname, $1)", testBinaryPrefix)
+	return nil
+}
+
+// dropTestDatabases drops the test databases drop picks, given the runs still
+// going: the source, the template and the copies. A copy is dropped as an
+// orphan only by a binary of the same prefix, and no later binary has it.
+func dropTestDatabases(admin string, drop func(name string, running map[uint32]bool) bool) error {
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		return fmt.Errorf("connecting to the admin database: %w", err)
+	}
+	defer conn.Close(ctx)
+	rows, _ := conn.Query(ctx, "SELECT datname FROM pg_database WHERE starts_with(datname, $1)", testBinaryPrefix)
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return fmt.Errorf("listing the test databases: %w", err)
 	}
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return fmt.Errorf("listing the test databases: %w", err)
-		}
-		names = append(names, name)
+	// Read after the names: a run takes its lock before it creates a database.
+	rows, _ = conn.Query(ctx, "SELECT objid::bigint FROM pg_locks WHERE locktype = 'advisory' AND classid = $1 AND objsubid = 2 AND granted", runLockClass)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return fmt.Errorf("listing the runs: %w", err)
 	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return fmt.Errorf("listing the test databases: %w", err)
+	running := map[uint32]bool{}
+	for _, id := range ids {
+		running[uint32(id)] = true
 	}
 	for _, name := range names {
-		if !drop(name) {
+		if !drop(name, running) {
 			continue
 		}
-		if _, err := db.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"); err != nil {
+		if _, err := conn.Exec(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
 			return fmt.Errorf("dropping %s: %w", name, err)
 		}
 	}
 	return nil
 }
 
-// testBinaryPrefix starts the names of every test binary's databases, the
-// pid after it.
-const testBinaryPrefix = "graft_testdb_test_"
-
-var testBinaryRe = regexp.MustCompile(`^` + testBinaryPrefix + `([0-9]+)_`)
-
 // leftBehind reports whether name is a database of this binary or of a test
-// binary that is no longer running on this machine.
-func leftBehind(name string) bool {
+// binary that is no longer running.
+func leftBehind(name string, running map[uint32]bool) bool {
 	m := testBinaryRe.FindStringSubmatch(name)
 	if m == nil {
 		return false
 	}
-	pid, err := strconv.Atoi(m[1])
-	if err != nil {
-		return false
-	}
-	return pid == os.Getpid() || !running(pid)
-}
-
-// running reports whether a process with pid runs here. On Windows finding
-// the process opens it, so a found one runs.
-func running(pid int) bool {
-	p, err := os.FindProcess(pid)
-	if err != nil {
-		return false
-	}
-
-	return p.Signal(syscall.Signal(0)) == nil
+	id, err := strconv.ParseUint(m[1], 16, 32)
+	return err == nil && (uint32(id) == runID || !running[uint32(id)])
 }
 
 // source prepares a source database with a migration version and the extra
@@ -958,19 +975,23 @@ func TestOrphanCopiesAreDropped(t *testing.T) {
 }
 
 // TestDropsWhatFinishedBinariesLeft: the copies of a binary that ended carry
-// its pid in the prefix, and no later binary drops them as orphans; the
+// its run in the prefix, and no later binary drops them as orphans; the
 // cleanup drops them, and leaves a running binary's databases alone.
 func TestDropsWhatFinishedBinariesLeft(t *testing.T) {
 	admin := os.Getenv("GRAFT_TEST_PG_DSN")
 	if admin == "" {
 		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
 	}
-	ended := exec.Command("true")
-	if err := ended.Run(); err != nil {
+	other, err := pgx.Connect(t.Context(), admin)
+	if err != nil {
 		t.Fatal(err)
 	}
-	dead := fmt.Sprintf("%s%d_copy_000000000124p00000000000", testBinaryPrefix, ended.Process.Pid)
-	live := fmt.Sprintf("%s%d_copy_000000000123p00000000000", testBinaryPrefix, os.Getppid())
+	t.Cleanup(func() { other.Close(context.Background()) })
+	if err := holdRun(t.Context(), other, runID+1); err != nil {
+		t.Fatal(err)
+	}
+	dead := runPrefix(runID+2) + "_copy_000000000124p00000000000"
+	live := runPrefix(runID+1) + "_copy_000000000123p00000000000"
 	db, err := sql.Open("pgx", admin)
 	if err != nil {
 		t.Fatal(err)
@@ -998,7 +1019,9 @@ func TestDropsWhatFinishedBinariesLeft(t *testing.T) {
 			}
 		})
 	}
-	ours := func(name string) bool { return (name == dead || name == live) && leftBehind(name) }
+	ours := func(name string, running map[uint32]bool) bool {
+		return (name == dead || name == live) && leftBehind(name, running)
+	}
 	if err := dropTestDatabases(admin, ours); err != nil {
 		t.Fatal(err)
 	}
@@ -1014,18 +1037,15 @@ func TestDropsWhatFinishedBinariesLeft(t *testing.T) {
 }
 
 func TestLeftBehind(t *testing.T) {
-	ended := exec.Command("true")
-	if err := ended.Run(); err != nil {
-		t.Fatal(err)
-	}
+	running := map[uint32]bool{runID: true, runID + 1: true}
 	for name, want := range map[string]bool{
-		fmt.Sprintf("%s%d_template", testBinaryPrefix, os.Getpid()):     true,
-		fmt.Sprintf("%s%d_copy_x", testBinaryPrefix, ended.Process.Pid): true,
-		fmt.Sprintf("%s%d_copy_x", testBinaryPrefix, os.Getppid()):      false,
-		"graft_testdb_projecta_source":                                  false,
-		testBinaryPrefix + "x_copy":                                     false,
+		testPrefix + "_template":           true,
+		runPrefix(runID+2) + "_copy_x":     true,
+		runPrefix(runID+1) + "_copy_x":     false,
+		"graft_testdb_projecta_source":     false,
+		testBinaryPrefix + "projecta_copy": false,
 	} {
-		if got := leftBehind(name); got != want {
+		if got := leftBehind(name, running); got != want {
 			t.Errorf("leftBehind(%q) = %v, want %v", name, got, want)
 		}
 	}

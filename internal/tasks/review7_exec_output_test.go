@@ -82,7 +82,7 @@ func TestReview7DescendantWall(t *testing.T) {
 	// The first load reading would arrive only during the descendant's
 	// sleep. It must not be attributed to the command either.
 	f := &frame{remote: true}
-	load := &config.RemoteHeavy{Load: []string{"sh", "-c", "sleep 2; echo 42"}}
+	load := &config.RemoteHeavy{Load: []string{"sh", "-c", "sleep 2; echo '42.00 2.00 1.00 1/100 123'"}}
 	r := &Runner{frames: []*frame{f}, Stderr: io.Discard, remoteHeavy: load}
 	cmd := exec.Command("sh", "-c", `(sleep 4; printf late) & printf early`)
 	var dst bytes.Buffer

@@ -23,3 +23,35 @@ func TestReadTakesTheFirstFieldOfTheNamedFile(t *testing.T) {
 		}
 	}
 }
+
+func TestParseProcLoadavg(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want float64
+		bad  bool
+	}{
+		{"1.50 2.00 1.00 1/100 123", 1.5, false},
+		{"-1.00 2.00 1.00 1/100 123", 0, true},
+		{"NaN 2.00 1.00 1/100 123", 0, true},
+		{"Inf 2.00 1.00 1/100 123", 0, true},
+	} {
+		got, err := Parse(tc.line)
+		if (err != nil) != tc.bad || (!tc.bad && got != tc.want) {
+			t.Errorf("Parse(%q) = %v, %v; want %v, bad=%v", tc.line, got, err, tc.want, tc.bad)
+		}
+	}
+}
+
+func TestReadRejectsInvalidLoadAverage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loadavg")
+	t.Setenv(FileEnv, path)
+	for _, first := range []string{"-1.00", "NaN", "Inf"} {
+		line := first + " 2.00 1.00 1/100 123\n"
+		if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Read(); err == nil {
+			t.Errorf("Read accepted %q", first)
+		}
+	}
+}

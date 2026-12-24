@@ -3489,9 +3489,9 @@ alone.
 
 Run the tests with `go run . test` or `go run . test-race`, not with `go test`,
 which skips those that need PostgreSQL or Docker (`GRAFT_TEST_PG_DSN` and
-`GRAFT_TEST_DOCKER`, set by the task). The task first runs everything without
-services, on the `remote_heavy` host when the user's settings allow it, and then
-reruns here, with both services, what was skipped. It fails if anything is still
+`GRAFT_TEST_DOCKER`, set by the task). The task first runs everything with
+PostgreSQL, on the `remote_heavy` host when the user's settings allow it, and
+then reruns here, with Docker too, what was skipped. It fails if anything is still
 skipped other than what `scripts/service-tests.go` lists with a reason. With
 flags, as in `go run . test -- -run TestName`, the selection runs once here with
 both services.

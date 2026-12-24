@@ -5593,7 +5593,7 @@ func readRemoteLoad(parent context.Context, argv []string) (float64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("command failed: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	load, err := stats.ParseLoadAverage(string(out))
+	load, err := loadavg.Parse(string(out))
 	if err != nil {
 		return 0, fmt.Errorf("cannot parse output %q: %w", strings.TrimSpace(string(out)), err)
 	}

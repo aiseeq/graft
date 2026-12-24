@@ -104,11 +104,12 @@ tasks:
     run: ['go test -json -p {threads} -count=1 -timeout 0 {args} ./...']
   test-full:
     desc: run the full suite and retry skips with local services
+    test_db: true
     heavy: true
     remote: true
     tests: go
-    # Skip service tests even on a local fallback with a DSN in the environment.
-    env: &no-services {GRAFT_TEST_PG_DSN: '', GRAFT_TEST_DOCKER: ''}
+    # Docker is only here: test-services runs what skipped without it.
+    env: &no-docker {GRAFT_TEST_DOCKER: ''}
     # -timeout 0 here and below: a limit throws away what has run.
     run:
       - go test -json -p {threads} -count=1 -timeout 0 ./...
@@ -123,10 +124,11 @@ tasks:
     run: ['go test -json -p {threads} -race -count=1 -timeout 0 {args} ./...']
   test-race-full:
     desc: run the full race suite and retry skips with local services
+    test_db: true
     heavy: true
     remote: true
     tests: go
-    env: *no-services
+    env: *no-docker
     # A tree that passed all is not raced again for its release. The image is
     # what test-race-services runs; a deliberate repeat is --no-cache.
     cache: {env: [GOFLAGS], commands: [[go, version], [git, --version], [staticcheck, -version], [glint, --version], [sh, -c, 'sha256sum "$(command -v tk)"'], [docker, image, inspect, -f, '{{.Id}}', 'postgres:18-alpine']]}
@@ -146,7 +148,7 @@ tasks:
     desc: rerun skipped tests and subtests locally with the race detector
     run: ['go run ./scripts {go_skips} -p {threads} -race']
   test-gate:
-    desc: the gate's tests, all but the ones that create docker containers, run the go command against modules, wait on purpose or play the release, freeze, deploy, worktree and remote host scenarios (test-race in all runs those); the PostgreSQL ones skip here and run in test-gate-db
+    desc: the gate's tests, all but the ones that create docker containers, run the go command against modules, wait on purpose or play the release, freeze, deploy, worktree and remote host scenarios (test-race in all runs those); the PostgreSQL ones included
     # They pass on the user's remote_heavy host too (01.11: go test -short on
     # it green but one test of this machine's SELinux, fixed): a busy gate
     # may send them there.
@@ -156,6 +158,7 @@ tasks:
     # review regressions whose names omit Deploy, without skipping similarly
     # named internal/app tests. The gate's own tests, TestBusyGate, stay here.
     env: {GATE_SCENARIOS: '^Test(WaitLimitsNeverFailARun|PilotGate|StaticcheckNarrowedRunMatchesFullRun|Freeze|Frozen|Release|Deploy|Merge|Worktree|Remote|UserRemoteHeavy|Round|Withheld|Advisory|GateModulesHold|GateRaisesModulesWithoutHold|CommitIgnoresModulesHold|GatePassAppGateContract|Review(2OutsideParentDoesNotHideOpenSubtask|2ReleasedVersionCannotAnchorOutside|2LinkedEntryWinsOverOldForm|3VersionOutsideParentOpenSubtask|3UnlinkedSubtaskDoesNotHoldOutsideParent|3AdviceSecondApprovedVersion|3FreezeOutsideNeedsALiveApprovedAnchor|3FreezeSubtaskOwnMemberIsNoOutside|4PrefixIgnoredCommitIsNoLiveAnchor|4FreezeIgnoredCommitIsNoLiveAnchor|5EmptyOrVersionOnlyCommitIsNoLiveAnchor)|NoFreezeKeepsDeploysAsBefore|AFailedJournalStillRecordsTheDeploy|TicketJournal(RealTKSlugFormat|RealTKEntryNotes|CommitFromWorktreeUsesMainCheckout|SeparateGitDirSkipsJournal|WorktreeOfSeparateGitDirSkipsJournal|DeepSeparateGitDirWorktreeSkipsJournal)$|GlintExternalInputs)'}
+    test_db: true
     remote: true
     heavy: true
     tests: go
@@ -165,19 +168,12 @@ tasks:
     cache: {env: [GOFLAGS], commands: [[go, version], [git, --version], [staticcheck, -version]]}
     run:
       - [go, test, -json, -p, '{threads}', -short, -timeout, '0', -skip, '${GATE_SCENARIOS}', ./...]
-  test-gate-db:
-    desc: the gate's tests on the test database, the packages that read GRAFT_TEST_PG_DSN
-    test_db: true
-    remote: false
-    heavy: true
-    tests: go
-    run: ['go test -json -p {threads} -short -timeout 0 ./internal/flags/ ./internal/testdb/ ./testdb/']
   smoke:
     desc: the commit gate
     heavy: true
     # No vet here: go vet ./... is the gate's own step, and each step sent to
     # the remote_heavy host waits its queue anew.
-    run: [{task: glint}, {task: test-gate}, {task: test-gate-db}]
+    run: [{task: glint}, {task: test-gate}]
   glint:
     desc: static analysis
     heavy: true

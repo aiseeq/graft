@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,7 +41,7 @@ func TestServerWithoutDocker(t *testing.T) {
 	if !proctest.Sandboxed(t, "TestServerWithoutDocker") {
 		return
 	}
-	cfg := socketConfig(t, dsn)
+	cfg := serverConfig(t, dsn)
 	var log bytes.Buffer
 	// Up and cleanup modify the shared server, just as graft testdb does.
 	// Hold its lock throughout the test so another Up cannot sweep the source
@@ -137,22 +136,6 @@ func TestSandboxTestSourcesAreDistinct(t *testing.T) {
 	if first == second || first == cfg.Database || second == cfg.Database {
 		t.Fatalf("migration sources are not distinct: %q, %q", first, second)
 	}
-}
-
-// socketConfig is the config of the socket database dsn names.
-func socketConfig(t *testing.T, dsn string) *config.TestDB {
-	t.Helper()
-	u, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	host := u.Query().Get("host")
-	if host == "" {
-		t.Skipf("%s is not a socket database", dsn)
-	}
-	password, _ := u.User.Password()
-	return &config.TestDB{Container: "graft-test-pg", Socket: true, SocketDir: host, User: u.User.Username(), Password: password,
-		Database: strings.TrimPrefix(u.Path, "/"), Settings: config.DefaultTestDBSettings, ReadyTimeout: 10 * time.Second}
 }
 
 // TestInspectNamesDockersReason: when docker inspect fails for a reason other

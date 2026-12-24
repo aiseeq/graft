@@ -376,6 +376,15 @@ func TestReadRemoteLoadWaitDelay(t *testing.T) {
 	}
 }
 
+func TestReadRemoteLoadRejectsInvalidLoadAverage(t *testing.T) {
+	for _, first := range []string{"-1.00", "NaN", "Inf"} {
+		command := "printf '" + first + " 2.00 1.00 1/100 123\\n'"
+		if _, err := readRemoteLoad(context.Background(), []string{"sh", "-c", command}); err == nil {
+			t.Errorf("readRemoteLoad accepted %q", first)
+		}
+	}
+}
+
 func TestTailCaptureReason(t *testing.T) {
 	var capture tailCapture
 	for i := range 15 {

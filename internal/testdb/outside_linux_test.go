@@ -8,7 +8,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +30,7 @@ func TestServerBroughtUpOutside(t *testing.T) {
 	if dsn == "" {
 		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
 	}
-	cfg := socketConfig(t, dsn)
+	cfg := serverConfig(t, dsn)
 	saved := dockerCheck
 	t.Cleanup(func() { dockerCheck = saved })
 	dockerCheck = func() (string, error) {
@@ -101,7 +100,7 @@ func TestServerBroughtUpOutside(t *testing.T) {
 		t.Errorf("cgroup: %v", err)
 	}
 	gone := *cfg
-	gone.SocketDir = t.TempDir()
+	gone.Socket, gone.SocketDir = true, t.TempDir()
 	_, err = (&DB{Cfg: &gone, Log: &log, Source: gone.Database, Outside: true}).Hold(ctx, time.Minute)
 	if err == nil || !strings.Contains(err.Error(), "does not answer") || !strings.Contains(err.Error(), "where remote_heavy.test_db brought it up") {
 		t.Errorf("Hold with no server: %v", err)
@@ -116,12 +115,12 @@ func TestEachStepOutsideWithDroppedDatabase(t *testing.T) {
 	if dsn == "" {
 		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
 	}
-	cfg := socketConfig(t, dsn)
+	cfg := serverConfig(t, dsn)
 	admin, err := pgx.Connect(t.Context(), cfg.DSN("postgres"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	stem := "steps" + strconv.Itoa(os.Getpid()) + "_test"
+	stem := "steps_" + runID() + "_test"
 	cfg.Database = stem + config.SourceSuffix
 	source := stem + "_aaaaaaaa" + config.SourceSuffix
 	t.Cleanup(func() {
@@ -159,7 +158,7 @@ func TestHoldLockTimeoutBounds(t *testing.T) {
 	if dsn == "" {
 		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
 	}
-	db := &DB{Cfg: socketConfig(t, dsn), Log: &bytes.Buffer{}, Outside: true}
+	db := &DB{Cfg: serverConfig(t, dsn), Log: &bytes.Buffer{}, Outside: true}
 	for interval, want := range map[time.Duration]string{
 		0: "1ms", 500 * time.Microsecond: "1ms", 1500 * time.Millisecond: "1500ms", 600 * time.Hour: "2147483647ms",
 	} {

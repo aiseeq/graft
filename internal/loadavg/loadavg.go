@@ -4,6 +4,7 @@ package loadavg
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 
@@ -31,9 +32,21 @@ func Read() (float64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("the load average: %w", err)
 	}
-	load, err := pressure.ParseLoadAvg(string(data))
+	load, err := Parse(string(data))
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", path, err)
+	}
+	return load, nil
+}
+
+// Parse returns the 1-minute load average from a /proc/loadavg line.
+func Parse(line string) (float64, error) {
+	load, err := pressure.ParseLoadAvg(line)
+	if err != nil {
+		return 0, err
+	}
+	if math.IsNaN(load.Avg1) || math.IsInf(load.Avg1, 0) || load.Avg1 < 0 {
+		return 0, fmt.Errorf("invalid load average %q", line)
 	}
 	return load.Avg1, nil
 }
