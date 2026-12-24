@@ -73,10 +73,9 @@ func Owned(dir string) (bool, error) {
 	return err == nil && rel != "." && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel), nil
 }
 
-// Prune removes the caches of work trees that are gone and returns those
-// trees; a cache that cannot be read or removed is an error, after the
-// others.
-func Prune() ([]string, error) {
+// Clean visits the caches once, returning those whose trees are gone or will
+// be removed by this clean. It removes them when apply is true.
+func Clean(apply bool, removedTrees []string) ([]string, error) {
 	b, err := base()
 	if err != nil {
 		return nil, err
@@ -90,6 +89,10 @@ func Prune() ([]string, error) {
 	}
 	var gone []string
 	var errs []error
+	removed := make(map[string]bool, len(removedTrees))
+	for _, root := range removedTrees {
+		removed[filepath.Clean(root)] = true
+	}
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -105,12 +108,14 @@ func Prune() ([]string, error) {
 			continue
 		}
 		root := strings.TrimSpace(string(data))
-		if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) && !removed[filepath.Clean(root)] {
 			continue
 		}
-		if err := os.RemoveAll(dir); err != nil {
-			errs = append(errs, fmt.Errorf("the lint cache of %s: %w", root, err))
-			continue
+		if apply {
+			if err := os.RemoveAll(dir); err != nil {
+				errs = append(errs, fmt.Errorf("the lint cache of %s: %w", root, err))
+				continue
+			}
 		}
 		gone = append(gone, root)
 	}

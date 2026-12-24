@@ -616,7 +616,8 @@ func (m *machine) joinFIFO(ctx context.Context, s *seat, log io.Writer) (*lock.T
 // is out already and the lock is not free, it says so once and waits on with
 // the same ticket, its wait counted from start.
 func (m *machine) waitTurn(ctx context.Context, p *Priority, s *seat, ticket *lock.Ticket, path string, start time.Time, quiet func() (bool, error)) (*lock.Lock, lock.FIFOWait, error) {
-	left, known, err := m.payOwed(ctx, p, len(m.guardWaits) > 0)
+	// A failed payment stays owed, and the last attempt to pay reports it.
+	left, known, _ := m.payOwed(ctx, p, len(m.guardWaits) > 0)
 	if known && left <= 0 {
 		lk, ok, err := ticket.TryAcquire(ctx)
 		if err != nil || ok {

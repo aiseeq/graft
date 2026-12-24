@@ -81,11 +81,15 @@ type cleaner struct {
 	settings  *userconfig.WorktreeClean
 	remotePRs map[string]openPRs
 	patchIDs  map[string]string
+	// cacheTrees are the trees a dry run would remove: they still stand, and
+	// their lint caches would go with them.
+	cacheTrees []string
 }
 
 type worktreeCleanResult struct {
-	counts  map[string]int
-	skipped bool
+	counts     map[string]int
+	skipped    bool
+	cacheTrees []string
 }
 
 // WorktreeClean removes the worktrees and branches whose work is in the trunk
@@ -100,7 +104,12 @@ func (a *App) WorktreeClean(ctx context.Context, o WorktreeCleanOptions) error {
 	if len(o.In) != 0 {
 		return a.worktreeCleanIn(ctx, o)
 	}
-	_, err := a.worktreeCleanSingle(ctx, o)
+	result, err := a.worktreeCleanSingle(ctx, o)
+	if err == nil {
+		if cacheErr := a.cleanLintCaches(result.cacheTrees, o.Apply); cacheErr != nil {
+			return cacheErr
+		}
+	}
 	// A signal that stops the unit's whole group fails the git graft runs
 	// with its own error: the cancelled context, not the error, tells.
 	if err != nil && ctx.Err() != nil {
@@ -192,15 +201,7 @@ func (a *App) worktreeCleanLocked(ctx context.Context, repo *gitx.Repo, cfg *con
 	if err := c.branches(held); err != nil {
 		return result, err
 	}
-	if o.Apply {
-		gone, err := lintcache.Prune()
-		for _, root := range gone {
-			a.printf("%-9s the lint cache of %s: its work tree is gone", "removed", root)
-		}
-		if err != nil {
-			return result, err
-		}
-	}
+	result.cacheTrees = c.cacheTrees
 	c.summary()
 	return result, nil
 }
@@ -285,6 +286,7 @@ func (a *App) worktreeCleanIn(ctx context.Context, o WorktreeCleanOptions) error
 	total := len(roots)
 	done := 0
 	counts := map[string]int{}
+	var cacheTrees []string
 	var failed []string
 	for _, root := range roots {
 		if err := worktreeCleanContext(ctx, done, total); err != nil {
@@ -299,6 +301,7 @@ func (a *App) worktreeCleanIn(ctx context.Context, o WorktreeCleanOptions) error
 		for kind, count := range result.counts {
 			counts[kind] += count
 		}
+		cacheTrees = append(cacheTrees, result.cacheTrees...)
 		if result.skipped {
 			continue
 		}
@@ -307,6 +310,9 @@ func (a *App) worktreeCleanIn(ctx context.Context, o WorktreeCleanOptions) error
 			a.printf("failed    %s: %s", root, reason)
 			failed = append(failed, root+": "+reason)
 		}
+	}
+	if err := a.cleanLintCaches(cacheTrees, o.Apply); err != nil {
+		return err
 	}
 	if o.Apply {
 		a.printf("repositories %d, removed %d, kept %d, in work %d, unmerged %d, to check %d, failed %d",
@@ -322,6 +328,20 @@ func (a *App) worktreeCleanIn(ctx context.Context, o WorktreeCleanOptions) error
 		return &ExitCodeError{Code: 1, Err: fmt.Errorf("%s failed", pluralRepositories(len(failed)))}
 	}
 	return nil
+}
+
+func (a *App) cleanLintCaches(removedTrees []string, apply bool) error {
+	roots, err := lintcache.Clean(apply, removedTrees)
+	for _, root := range roots {
+		kind, why := "would remove", "gone"
+		if apply {
+			kind = "removed"
+		} else if slices.Contains(removedTrees, root) {
+			why = "to be removed"
+		}
+		a.printf("%-9s the lint cache of %s: its work tree is %s", kind, root, why)
+	}
+	return err
 }
 
 func worktreeCleanRoots(parents []string) ([]string, error) {
@@ -1148,6 +1168,7 @@ func (c *cleaner) removeWorktree(w worktree, what, why string, flags ...string) 
 		return err
 	}
 	if !c.opts.Apply {
+		c.cacheTrees = append(c.cacheTrees, w.path)
 		c.line("would remove", what, why)
 		return nil
 	}

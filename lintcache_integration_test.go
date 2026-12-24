@@ -59,6 +59,17 @@ tasks:
 		t.Errorf("the main tree's cache inherited: %q, want %q", got, other)
 	}
 
+	// A dry run names the cache of the tree it would remove, once for all the
+	// repositories, and leaves both.
+	second := filepath.Join(filepath.Dir(f.work), "second")
+	f.git("clone", "-q", f.work, second)
+	out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--in", filepath.Dir(f.work))
+	if line := "would remove the lint cache of " + job; strings.Count(out, line) != 1 || strings.Contains(out, "the lint cache of "+f.work) {
+		t.Errorf("dry run, want %q once:\n%s", line, out)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("the job's cache after the dry run: %v", err)
+	}
 	f.git("worktree", "remove", job)
 	if out := f.mustGraft("worktree", "clean", "--apply"); !strings.Contains(out, "the lint cache of ") {
 		t.Errorf("clean:\n%s", out)
