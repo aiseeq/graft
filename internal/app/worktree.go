@@ -191,9 +191,6 @@ func (a *App) worktreeCleanLocked(ctx context.Context, repo *gitx.Repo, cfg *con
 		return result, err
 	}
 	c.trees = trees
-	if trees, err = c.cleanFixedMergeTree(trees); err != nil {
-		return result, err
-	}
 	held, err := c.cleanWorktrees(trees)
 	if err != nil {
 		return result, err

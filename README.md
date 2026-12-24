@@ -106,17 +106,15 @@ remote_heavy:                    # another machine for heavy work (see remote_he
   run: [pc-heavy, run, --tree, "{root}", --]
 install:
   hosts: [pc]                    # copy installed binaries to the same absolute path there
-merge:
-  tree: fixed                    # default temporary; for projects whose merge.tree is unset (see graft merge)
 ```
 
 `leaks` needs `private_sources` or `terms_file`. Its remotes are written as
 `host/path`, without a scheme or a user. A remote that matches a private prefix
 is private whatever public prefix also matches.
 
-A project's `limits`, `commit.conventional`, `merge.tree` and `remote_heavy`
-override these. `false` overrides `true`, and a project's `remote_heavy`
-replaces the user's as a whole.
+A project's `limits`, `commit.conventional` and `remote_heavy` override these.
+`false` overrides `true`, and a project's `remote_heavy` replaces the user's as
+a whole.
 
 With `commit.conventional`, a subject is `type(scope)!: description` with the
 type build, chore, ci, docs, feat, fix, perf, refactor, revert, style or test.
@@ -232,8 +230,7 @@ the gate depends on resets that history. `version`, `ticket`, `push`, `checks`,
 `commit`, `merge`, `deploy`, `release_notes`, `release`, `flags`, `limits`,
 `worktree` and `past_load` do not. In a gate split between two machines the same
 rule applies to the steps left here. The gate of `graft merge` runs in a new
-work tree without such a history, so it is never light, unless
-`merge.tree: fixed` keeps that tree at one path.
+work tree without such a history, so it is never light.
 
 **`load.order: cost`** puts cheap tasks first. A ticket stands 60 seconds behind
 its arrival for each CPU second the task is expected to use, an hour at most: a
@@ -895,38 +892,6 @@ repeat it. If another merge moves HEAD meanwhile, the tasks run again for the
 new HEAD, up to five passes; then graft prints the commands to run by hand.
 `git pull`, `graft worktree sync` and `graft commit` do not run `merge.after`.
 
-#### merge.tree: fixed
-
-Go reuses a test result only while the files the test read keep their path,
-size and time, and a temporary tree has new ones each time. With `merge.tree:
-fixed` the tree is always made at `<user cache dir>/graft/merge-trees/<hash of
-the repository>/`, and tracked files get a time derived from their content, so
-unchanged Go tests come from `go test`'s cache. `temporary` is the default. A
-graft older than 2.174.0 stops on this key, so update every machine first.
-
-Go does not notice a change in some things, and the merge would pass on an old
-result. Do not set `fixed`, and set `temporary` if your user config has
-`fixed`, when
-
-- tests read files outside their Go module: another directory of the
-  repository, a `go.work` neighbour, a system file;
-- tests start processes that read files: a script, a helper binary, `git`;
-- tests depend on a database or a server;
-- the gate or `merge.deps` uses a tool that compares the times of sources and
-  outputs, such as `make` or `tsc --incremental`: a changed source can look
-  older than its output and is not rebuilt.
-
-If only a few tests are like that, run them with `-count=1`. Files from
-`worktree.copy` and `worktree.setup` are new in each merge, so tests that read
-them run again.
-
-A merge uses a temporary tree after all, and says so, when a tracked file has a
-Git `filter` attribute in `.gitattributes` or `$GIT_DIR/info/attributes`, when
-a process still uses the fixed directory, when that directory is not graft's
-own, or when the cache lies inside a worktree. The attributes file of
-`core.attributesFile` is not checked. The next merge or `graft worktree clean
---apply` removes a directory that a killed merge left.
-
 ### graft commit, step by step
 
 1. **Message.** `-m` can be repeated, one paragraph each. An empty message is
@@ -1120,7 +1085,6 @@ merge:                          # see graft merge
   deps: [test]                  # tasks after the merge's gate and content checks
   after: [generate-types]       # tasks in your tree after the trunk moves
   after_timeout: 10m            # default 10m; a longer task is reported, not stopped
-  tree: fixed                   # default temporary; not for every project
 
 # The steps of the gate after its built-in checks, in order, up to the first
 # failure. The forms of a step are the same as in Tasks.
@@ -3291,8 +3255,7 @@ in the same moment can still slip through.
 `--in <directory>` (repeatable) cleans each repository with a `.graft.yaml`
 directly in that directory, and does not go with `--trunk`. The run goes on past
 a repository that fails and then exits 1. With `--apply`, `clean` also removes
-the golangci-lint caches of worktrees that are gone and what a killed merge left
-with `merge.tree: fixed`.
+the golangci-lint caches of worktrees that are gone and what a killed merge left.
 
 ### graft worktree check
 
