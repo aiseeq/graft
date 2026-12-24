@@ -84,11 +84,8 @@ func TestRecordCost(t *testing.T) {
 	if rec := run(stats.Record{Interrupted: true}); rec.CoreS != 0 || rec.ForecastBy != "none" {
 		t.Errorf("interrupted: cost %g, forecast by %q", rec.CoreS, rec.ForecastBy)
 	}
-	if rec := run(stats.Record{Host: "hostA"}); rec.CoreS != 0 || rec.ForecastBy != "" {
-		t.Errorf("done on a host: cost %g, forecast by %q", rec.CoreS, rec.ForecastBy)
-	}
-	if rec := run(stats.Record{}); rec.CoreS != 100 || rec.ForecastBy != "none" {
-		t.Errorf("the first whole run: cost %g, forecast by %q; want 100 by none", rec.CoreS, rec.ForecastBy)
+	if rec := run(stats.Record{Host: "hostA"}); rec.CoreS != 100 || rec.ForecastBy != "none" {
+		t.Errorf("the first whole run, begun on a host and repeated here: cost %g, forecast by %q; want 100 by none", rec.CoreS, rec.ForecastBy)
 	}
 	if rec := run(stats.Record{}); rec.ForecastCoreS != 100 || rec.ForecastBy != "profile" {
 		t.Errorf("the next run: forecast %g by %q; want 100 by profile", rec.ForecastCoreS, rec.ForecastBy)
@@ -108,12 +105,13 @@ func TestRecordCost(t *testing.T) {
 	if after := r.forecastCost(&frame{task: "test"}).CoreS; after != 0.6 {
 		t.Errorf("after quick failures the forecast is %g; want 0.6", after)
 	}
-	// A task that did not pass the queue, as one inside a heavy task.
-	f := &frame{task: "test"}
-	r.forecastCost(f)
-	rec := stats.Record{}
-	if err := r.recordCost(f, &rec, use); err != nil || rec.CoreS != 0 || rec.ForecastBy != "" {
-		t.Errorf("not admitted: cost %g, forecast by %q, %v", rec.CoreS, rec.ForecastBy, err)
+	// Inside a heavy task, or all of it on a host: neither passed the queue.
+	for _, rec := range []stats.Record{{}, {Host: "hostA"}} {
+		f := &frame{task: "test"}
+		r.forecastCost(f)
+		if err := r.recordCost(f, &rec, use); err != nil || rec.CoreS != 0 || rec.ForecastBy != "" {
+			t.Errorf("not admitted, host %q: cost %g, forecast by %q, %v", rec.Host, rec.CoreS, rec.ForecastBy, err)
+		}
 	}
 }
 
