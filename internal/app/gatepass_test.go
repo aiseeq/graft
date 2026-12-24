@@ -19,8 +19,65 @@ import (
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/tasks"
 )
+
+func TestGateCommitUsesRunnerSnapshot(t *testing.T) {
+	main, _ := gateBaseRepo(t)
+	cfg := &config.Config{}
+	snapshot, _ := gateBaseRepo(t)
+	mainHead := strings.TrimSpace(gittest.Run(t, main.Root, "rev-parse", "HEAD"))
+	gittest.Run(t, snapshot.Root, "commit", "--allow-empty", "-m", "snapshot")
+	snapshotHead := strings.TrimSpace(gittest.Run(t, snapshot.Root, "rev-parse", "HEAD"))
+	if snapshotHead == mainHead {
+		t.Fatal("fixture snapshot HEAD did not differ from main")
+	}
+	r := (&App{Dir: main.Root}).runner(main, cfg)
+	r.Repo = snapshot
+	got, err := r.GateCommitHead()
+	if err != nil || got != snapshotHead {
+		t.Fatalf("snapshot gate commit = %q, err=%v; want %q", got, err, snapshotHead)
+	}
+}
+
+func TestGateCommitCacheHitUsesCurrentHead(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	app, repo := newGatePassAppFixture(t, gatePassShellConfig("true"))
+	first := strings.TrimSpace(gittest.Run(t, repo.Root, "rev-parse", "HEAD"))
+	if err := app.Gate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, repo.Root, "commit", "--allow-empty", "-m", "same tree new commit")
+	second := strings.TrimSpace(gittest.Run(t, repo.Root, "rev-parse", "HEAD"))
+	if first == second || gittest.Run(t, repo.Root, "rev-parse", "HEAD^{tree}") != gittest.Run(t, repo.Root, "rev-parse", "HEAD^1^{tree}") {
+		t.Fatal("fixture did not create a new commit with the same tree")
+	}
+	if err := app.Gate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cacheCommit string
+	for line := range bytes.SplitSeq(bytes.TrimSpace(data), []byte("\n")) {
+		var record map[string]any
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["kind"] == "cache-hit" && record["task"] == "gate" {
+			cacheCommit, _ = record["commit"].(string)
+		}
+	}
+	if cacheCommit != second {
+		t.Fatalf("cached gate commit = %q; want current HEAD %s (previous %s)", cacheCommit, second, first)
+	}
+}
 
 func TestGatePassKeyIsStableAndIncludesLexVersion(t *testing.T) {
 	repo, _ := gateBaseRepo(t)
@@ -803,6 +860,69 @@ func countGatePassRuns(t *testing.T, path string) int {
 		t.Fatal(err)
 	}
 	return strings.Count(string(b), "run\n")
+}
+
+func TestGateCommitHeadAllowsOnlyTaskJournalChanges(t *testing.T) {
+	repo, _ := gateBaseRepo(t)
+	journal := filepath.Join(repo.Root, "docs", "tasks", "PROJ-123.md")
+	if err := os.MkdirAll(filepath.Dir(journal), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journal, []byte("initial\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("add", "docs/tasks/PROJ-123.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.invalid", "commit", "-m", "ticket"); err != nil {
+		t.Fatal(err)
+	}
+	head, err := repo.Git("rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head = strings.TrimSpace(head)
+	cfg := &config.Config{}
+	if got, err := gateStatsHead(repo, cfg); err != nil || got != head {
+		t.Fatalf("clean gate commit = %q, err=%v; want %q", got, err, head)
+	}
+	if err := os.WriteFile(journal, []byte("ticket\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := gateStatsHead(repo, cfg); err != nil || got != head {
+		t.Fatalf("gate commit with task journal change = %q, err=%v; want %q", got, err, head)
+	}
+	journalWithUnicode := filepath.Join(repo.Root, "docs", "tasks", "PROJ-123 новая задача.md")
+	if err := os.WriteFile(journalWithUnicode, []byte("new ticket\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := gateStatsHead(repo, cfg); err != nil || got != head {
+		t.Fatalf("gate commit with spaced Unicode ticket = %q, err=%v; want %q", got, err, head)
+	}
+	if err := os.Remove(journalWithUnicode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo.Root, "source.txt"), []byte("changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := gateStatsHead(repo, cfg); err != nil || got != "" {
+		t.Fatalf("gate commit with source change = %q; want empty", got)
+	}
+	if _, err := repo.Git("add", "source.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("commit", "-m", "source"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(repo.Root, "source.txt"), filepath.Join(repo.Root, "docs", "tasks", "PROJ-123 moved.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("add", "-A"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := gateStatsHead(repo, cfg); err != nil || got != "" {
+		t.Fatalf("gate commit with source renamed into docs/tasks = %q; want empty", got)
+	}
 }
 
 func gatePassFiles(t *testing.T) []string {

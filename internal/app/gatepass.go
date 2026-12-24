@@ -424,6 +424,10 @@ func cleanGateHead(repo *gitx.Repo, cfg *config.Config) (string, error) {
 	if len(dirty) != 0 {
 		return "", nil
 	}
+	return cleanGateHeadAfterStatus(repo, cfg)
+}
+
+func cleanGateHeadAfterStatus(repo *gitx.Repo, cfg *config.Config) (string, error) {
 	hidden, err := hiddenTrackedPaths(repo)
 	if err != nil {
 		return "", fmt.Errorf("listing files hidden by index flags: %w", err)
@@ -447,6 +451,23 @@ func cleanGateHead(repo *gitx.Repo, cfg *config.Config) (string, error) {
 		return "", fmt.Errorf("resolving HEAD: %w", err)
 	}
 	return strings.TrimSpace(head), nil
+}
+
+func gateStatsHead(repo *gitx.Repo, cfg *config.Config) (string, error) {
+	dirty, err := repo.ChangedFilesIncludingSubmodules()
+	if err != nil {
+		return "", fmt.Errorf("listing changed files: %w", err)
+	}
+	for _, path := range dirty {
+		if path != "docs/tasks" && !strings.HasPrefix(path, "docs/tasks/") {
+			return "", nil
+		}
+	}
+	head, err := cleanGateHeadAfterStatus(repo, cfg)
+	if err != nil {
+		return "", err
+	}
+	return head, nil
 }
 
 // leftIgnoredFiles reports whether a gate left files git ignores in the clean
@@ -559,7 +580,7 @@ func (a *App) runWithGatePass(ctx context.Context, repo *gitx.Repo, cfg *config.
 			return run()
 		}
 		if ok {
-			a.writeGatePassHit(state.root, p)
+			a.writeGatePassHit(state.root, p, state.head)
 			return nil
 		}
 	}
@@ -584,13 +605,13 @@ func removeGatePass(dir, key string) error {
 	return nil
 }
 
-func (a *App) writeGatePassHit(project string, p gatePassEntry) {
+func (a *App) writeGatePassHit(project string, p gatePassEntry, head string) {
 	fmt.Fprintf(a.Stderr, "graft: gate: passed on this tree %s, skipped (cache; --no-cache runs it)\n", p.Time.Local().Format("2006-01-02 15:04"))
 	if p.Findings != "" {
 		fmt.Fprint(a.Stdout, p.Findings)
 	}
 	if a.stats != nil {
-		a.stats.Write(stats.CacheHitRecord(time.Now(), project))
+		a.stats.Write(stats.CacheHitRecord(time.Now(), project, head))
 	}
 }
 

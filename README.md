@@ -3038,7 +3038,9 @@ number. Successful runs break the streak. Captured reasons omit graft status
 lines and warnings.
 
 A task the cache skipped is a `"kind":"cache-hit"` line with the wall and
-CPU time of the run whose pass it reused: the time the skip saved.
+CPU time of the run whose pass it reused: the time the skip saved. Gate task
+rows include `commit` when HEAD stayed the same and the tree was clean before
+and after the gate; the field is absent for a dirty tree or a moved HEAD.
 
 A task cache miss is recorded as `"kind":"cache-miss"` when an earlier pass
 of that task exists in the same work tree. `cache_changed` lists the parts

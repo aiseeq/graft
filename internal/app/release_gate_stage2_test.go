@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/tasks"
 )
 
@@ -45,6 +48,73 @@ func releaseGateProject(t *testing.T, gate string) (string, string) {
 	git(root, "push", "-q", "-u", "origin", "main")
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	return root, remote
+}
+
+func TestGateCommitReleaseRecordsPassedHead(t *testing.T) {
+	root, _ := releaseGateProject(t, "true")
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Release(context.Background(), ReleaseOptions{}); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range bytes.SplitSeq(bytes.TrimSpace(data), []byte("\n")) {
+		var record map[string]any
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["kind"] == stats.KindTask && record["task"] == stats.GateTask {
+			if record["commit"] != head {
+				t.Fatalf("release gate commit = %v; want released HEAD %s", record["commit"], head)
+			}
+			return
+		}
+	}
+	t.Fatal("release gate stats record missing")
+}
+
+func TestGateCommitMergeRecordsTrunkHead(t *testing.T) {
+	root, _, _ := installRaiseProject(t, "none", "[{sh: 'true'}]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	gittest.Run(t, root, "checkout", "-q", "-b", "feature")
+	if err := os.WriteFile(filepath.Join(root, "feature.txt"), []byte("feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Run(t, root, "add", "feature.txt")
+	gittest.Run(t, root, "commit", "-q", "-m", "feature")
+	gittest.Run(t, root, "push", "-q", "-u", "origin", "feature")
+	gittest.Run(t, root, "checkout", "-q", "main")
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Merge(context.Background(), MergeOptions{Branch: "feature"}); err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range bytes.SplitSeq(bytes.TrimSpace(data), []byte("\n")) {
+		var record map[string]any
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["kind"] == stats.KindTask && record["task"] == stats.GateTask {
+			if record["commit"] != head {
+				t.Fatalf("merge gate commit = %v; want trunk HEAD %s", record["commit"], head)
+			}
+			return
+		}
+	}
+	t.Fatal("merge gate stats record missing")
 }
 
 func TestReleaseGateGitTagRunsBeforeTag(t *testing.T) {

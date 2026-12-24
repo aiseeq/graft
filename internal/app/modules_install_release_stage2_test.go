@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
 func modulePublishFixture(t *testing.T, versionMode, gate string) (root, remote string) {
@@ -144,6 +146,41 @@ tasks:
 	gittest.Run(t, root, "commit", "-q", "-m", "install fixture")
 	gittest.Run(t, root, "push", "-q", "origin", "main")
 	return root, remote, dest
+}
+
+func TestGateCommitInstallRaiseUsesSnapshotHead(t *testing.T) {
+	useNewerModuleTags(t)
+	root, _, _ := installRaiseProject(t, "none", "[{sh: 'true'}]")
+	gittest.Run(t, root, "remote", "set-head", "origin", "main")
+	before := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).Run(context.Background(), nil, "install", nil); err != nil {
+		t.Fatalf("install with module raise: %v", err)
+	}
+	head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	if head == before {
+		t.Fatal("install did not create the raised snapshot commit")
+	}
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range bytes.SplitSeq(bytes.TrimSpace(data), []byte("\n")) {
+		var record map[string]any
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["kind"] == stats.KindTask && record["task"] == stats.GateTask {
+			if record["commit"] != head {
+				t.Fatalf("install gate commit = %v; want raised snapshot HEAD %s (original %s)", record["commit"], head, before)
+			}
+			return
+		}
+	}
+	t.Fatal("install gate stats record missing")
 }
 
 func TestInstallGateRaisesModulesPushesTrunkAndAllowsMerge(t *testing.T) {

@@ -91,7 +91,7 @@ func (a *App) cloneGate(ctx context.Context, main *gitx.Repo, r *tasks.Runner, r
 				a.passNotUsed(err)
 			}
 			if ok {
-				a.writeGatePassHit(main.Root, p)
+				a.writeGatePassHit(main.Root, p, state.head)
 				return nil
 			}
 		}
@@ -132,6 +132,6 @@ func raiseGateCovers(ctx context.Context, r *tasks.Runner, base string, raised i
 func (a *App) writeRaiseGateHit(main *gitx.Repo, raised installRaiseGate) {
 	fmt.Fprintf(a.Stderr, "graft: gate: passed in this install's module raise run on this tree %s, skipped\n", gitx.Short(raised.head))
 	if a.stats != nil {
-		a.stats.Write(stats.CacheHitRecord(time.Now(), main.Root))
+		a.stats.Write(stats.CacheHitRecord(time.Now(), main.Root, raised.head))
 	}
 }

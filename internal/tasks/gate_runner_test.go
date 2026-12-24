@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -81,4 +82,115 @@ func readGateRecord(t *testing.T) stats.Record {
 	}
 	t.Fatal("gate stats record missing")
 	return stats.Record{}
+}
+
+func TestGateCommitHeadIsNotReadWithoutStats(t *testing.T) {
+	r := busyGateRunner(t)
+	r.Stats = nil
+	calls := 0
+	r.GateCommitHead = func() (string, error) {
+		calls++
+		return "head", nil
+	}
+	if err := r.Gate(t.Context()); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("GateCommitHead called %d times without stats; want 0", calls)
+	}
+}
+
+func TestGateCommitIsRecordedForCleanTree(t *testing.T) {
+	r := busyGateRunner(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	gitTest(t, r.Root, "config", "user.name", "Test")
+	gitTest(t, r.Root, "config", "user.email", "test@example.invalid")
+	gitTest(t, r.Root, "add", ".graft.yaml")
+	gitTest(t, r.Root, "commit", "-m", "fixture")
+	head := gitTest(t, r.Root, "rev-parse", "HEAD")
+	r.GateCommitHead = func() (string, error) { return head, nil }
+
+	r.Stats = stats.NewRecorder(io.Discard)
+	if err := r.Gate(t.Context()); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	path, err := stats.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]any
+	for line := range bytes.SplitSeq(bytes.TrimSpace(data), []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatalf("decode stats record: %v", err)
+		}
+		if record["kind"] == stats.KindTask && record["task"] == stats.GateTask {
+			if record["commit"] != head {
+				t.Fatalf("gate commit = %v; want %s", record["commit"], head)
+			}
+			return
+		}
+	}
+	t.Fatal("gate stats record missing")
+}
+
+func TestGateCommitOmittedWhenTreeChangesDuringGate(t *testing.T) {
+	r := busyGateRunner(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	gitTest(t, r.Root, "config", "user.name", "Test")
+	gitTest(t, r.Root, "config", "user.email", "test@example.invalid")
+	gitTest(t, r.Root, "add", ".graft.yaml")
+	gitTest(t, r.Root, "commit", "-m", "fixture")
+	head := gitTest(t, r.Root, "rev-parse", "HEAD")
+	calls := 0
+	r.GateCommitHead = func() (string, error) {
+		calls++
+		if calls == 1 {
+			return head, nil
+		}
+		return "", nil
+	}
+	r.Stats = stats.NewRecorder(io.Discard)
+	if err := r.Gate(t.Context()); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	if record := readGateRecord(t); record.Commit != "" {
+		t.Fatalf("gate commit = %s; want empty after tree change", record.Commit)
+	}
+}
+
+func TestGateCommitRemainsOnFailedGate(t *testing.T) {
+	r := busyGateRunner(t)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	gitTest(t, r.Root, "config", "user.name", "Test")
+	gitTest(t, r.Root, "config", "user.email", "test@example.invalid")
+	gitTest(t, r.Root, "add", ".graft.yaml")
+	gitTest(t, r.Root, "commit", "-m", "fixture")
+	head := gitTest(t, r.Root, "rev-parse", "HEAD")
+	r.Config.Gate[0].Argv = []string{"/bin/false"}
+	r.GateCommitHead = func() (string, error) { return head, nil }
+	r.Stats = stats.NewRecorder(io.Discard)
+	if err := r.Gate(t.Context()); err == nil {
+		t.Fatal("gate passed; want failure")
+	}
+	if record := readGateRecord(t); record.Commit != head || record.Exit == 0 {
+		t.Fatalf("failed gate record = %+v; want commit %s and nonzero exit", record, head)
+	}
+}
+
+func gitTest(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %s: %v", args, out, err)
+	}
+	return strings.TrimSpace(string(out))
 }
