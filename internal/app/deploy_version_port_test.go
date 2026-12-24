@@ -1143,6 +1143,18 @@ func TestCoveredVersionPortOnlySkipsVersionActivity(t *testing.T) {
 	}
 }
 
+// An entry that names this very version is refused for the version's state,
+// not for its name, and is not advised again.
+func TestNotInVersionNamesTheStateOfTheEntrysVersion(t *testing.T) {
+	conf := &config.ApprovedRelease{Dormant: []config.DormantReleaseItem{{Key: "PROJ-1", OutsideVersion: "Product X"}}}
+	g := &gateRun{conf: conf, gate: &approvalGate{conf: conf, versions: map[string]bool{"v1": false}}}
+	v := &releaseVersionCheck{gate: g, sources: map[string][]string{"PROJ-1": {"PROJ-1"}}, returned: map[string]bool{"PROJ-1": true}, liveInSelected: true, selected: jira.Version{ID: "v1", Name: "Product X"}}
+	msg := v.notInVersion(context.Background(), jira.Issue{Key: "PROJ-1", Status: "Done"})
+	if !strings.Contains(msg, "not every approver has approved") || strings.Contains(msg, "declare it:") || strings.Contains(msg, "is for Product X, this release is Product X") {
+		t.Fatalf("equal-name refusal = %q", msg)
+	}
+}
+
 func TestNotInVersionUsesAssociationForContentOnlyPort(t *testing.T) {
 	conf := &config.ApprovedRelease{}
 	g := &gateRun{conf: conf, contentOnlyPorts: map[string][]versionPortHint{"PROJ-2": {{commit: "c0ffee0000000000000000000000000000000000", port: "1234567890123456789012345678901234567890"}}}, gate: &approvalGate{conf: conf}}

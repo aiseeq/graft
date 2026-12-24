@@ -439,9 +439,24 @@ func (v *releaseVersionCheck) notInVersion(ctx context.Context, issue jira.Issue
 	fmt.Fprintf(&msg, "%s is %s, fix versions %s: not in %s", issue.Key, issue.Status, fixVersionNames(issue), v.selected.Name)
 	msg.WriteString(removalTail(ctx, v.gate.gate.client, issue.Key, "it", func(id, _ string) bool { return id == v.selected.ID }))
 	var stale []string
+	undeclared := slices.Clone(v.sources[issue.Key])
 	for _, source := range v.sources[issue.Key] {
 		if item, ok := v.gate.conf.OutsideFor(source); ok && v.returned[source] {
-			stale = append(stale, source+"'s dormant entry is for "+item.OutsideVersion+", this release is "+v.selected.Name)
+			if item.OutsideVersion == v.selected.Name {
+				undeclared = slices.DeleteFunc(undeclared, func(s string) bool { return s == source })
+				switch {
+				case v.selected.Released:
+					stale = append(stale, source+"'s dormant entry names this version, which is released")
+				case v.selected.Archived:
+					stale = append(stale, source+"'s dormant entry names this version, which is archived")
+				case !v.liveInSelected:
+					stale = append(stale, source+"'s dormant entry names this version, but no live work of it goes out in this release")
+				case !v.gate.gate.versions[v.selected.ID]:
+					stale = append(stale, source+"'s dormant entry names this version, which not every approver has approved")
+				}
+			} else {
+				stale = append(stale, source+"'s dormant entry is for "+item.OutsideVersion+", this release is "+v.selected.Name)
+			}
 		}
 	}
 	if len(stale) > 0 {
@@ -463,7 +478,9 @@ func (v *releaseVersionCheck) notInVersion(ctx context.Context, issue jira.Issue
 		}
 	}
 	if len(contentOnly) == 0 {
-		msg.WriteString("; " + declareHint(v.gate.gate.declareKeys(issue, v.sources[issue.Key], v.selected.Name)))
+		if len(undeclared) > 0 {
+			msg.WriteString("; " + declareHint(v.gate.gate.declareKeys(issue, undeclared, v.selected.Name)))
+		}
 	} else {
 		slices.SortFunc(contentOnly, func(a, b versionPortHint) int {
 			if n := strings.Compare(a.commit, b.commit); n != 0 {

@@ -80,6 +80,18 @@ toy/b fail [["TestOK",0,"pass"],["TestPanic",0,"fail","panic: oops [recovered, r
 	}
 }
 
+// The skips of a cached package are of an earlier run, also when it ran no
+// tests; the report itself stays complete.
+func TestSkippedTestsRefusesACachedPackageWithoutTests(t *testing.T) {
+	stream := `{"Action":"output","Package":"projectA/a","Output":"ok  \tprojectA/a\t(cached) [no tests to run]\n"}` + "\n" +
+		`{"Action":"pass","Package":"projectA/a"}` + "\n"
+	g := NewGoTest(&strings.Builder{}, false)
+	feed(t, g, stream)
+	if got := g.SkippedTests(); got != nil || !g.Complete() {
+		t.Fatalf("skips of a cached package without tests = %v, complete %v; want none of a complete report", got, g.Complete())
+	}
+}
+
 // TestGoTestVerbose: with -v every line of output shows, the passing tests'
 // too.
 func TestGoTestFailureReasonsAndPackageFailure(t *testing.T) {

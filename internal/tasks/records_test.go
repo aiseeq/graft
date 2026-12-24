@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -627,6 +628,29 @@ func TestGoCachedPackageWithoutReplay(t *testing.T) {
 	}
 	if e := run(strings.Replace(cached, "(cached)", "(cached) [no tests to run]", 1)); e.Full || e.Tests != 0 {
 		t.Fatalf("explicitly empty selection: %+v", e)
+	}
+}
+
+// The host takes the go test step and refuses the inline task after it: that
+// task runs again here, and still reads the skips of the step before.
+func TestInlineTaskRerunHereReadsTheReportAgain(t *testing.T) {
+	p := newPCFirst(t)
+	writeTestFile(t, p.refuseAt, "2")
+	writeTestFile(t, filepath.Join(p.root, "report"), `{"Action":"start","Package":"projectA"}
+{"Action":"run","Package":"projectA","Test":"TestDB"}
+{"Action":"skip","Package":"projectA","Test":"TestDB"}
+{"Action":"pass","Package":"projectA"}
+`)
+	cfg := &config.Config{Tasks: map[string]*config.Task{
+		"suite": {Heavy: true, Tests: "go", Run: []config.Step{{Argv: []string{"cat", "report"}, Source: "cat report"}, {Task: "retry", Source: "task retry"}}},
+		"retry": {Run: []config.Step{{Argv: []string{"true"}, Source: "true"}, {Argv: []string{"cat", goSkipsPlaceholder}, Source: "skips"}}},
+	}}
+	var stdout, stderr bytes.Buffer
+	if err := p.runner(cfg, &stdout, &stderr).Run(context.Background(), "suite", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if p.admitted != 1 || !strings.Contains(stdout.String(), `{"projectA":["TestDB"]}`) {
+		t.Fatalf("admissions=%d, want the skips from a rerun here:\n%s\n%s", p.admitted, stdout.String(), stderr.String())
 	}
 }
 

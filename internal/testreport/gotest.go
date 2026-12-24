@@ -43,8 +43,10 @@ type GoTest struct {
 	skipped, skippedPkgs int
 	err                  error
 	incomplete           bool
-	truncated            bool
-	truncatedBytes       string
+	// cached: a package came from the cache, its skips are of another run.
+	cached         bool
+	truncated      bool
+	truncatedBytes string
 }
 
 // workerPCTruncationPrefix starts worker pc's capPCOutput stdout marker
@@ -329,7 +331,7 @@ func (g *GoTest) Complete() bool {
 // package with no test results (including a package skip), an empty slice
 // means tests ran without skips. The timing journal omits empty packages.
 func (g *GoTest) SkippedTests() map[string][]string {
-	if !g.Complete() || len(g.runs) != len(g.checks) {
+	if !g.Complete() || g.cached || len(g.runs) != len(g.checks) {
 		return nil
 	}
 	skips := make(map[string][]string, len(g.order))
@@ -579,7 +581,7 @@ func (pkg *goPackage) test(name string) *goTest {
 func (g *GoTest) packageOutput(pkg *goPackage, out string) {
 	pkg.output = append(pkg.output, out)
 	if strings.HasPrefix(out, "ok") && strings.Contains(out, "(cached)") {
-		pkg.cached = true
+		pkg.cached, g.cached = true, true
 		pkg.noTests = pkg.noTests || strings.Contains(out, "[no tests to run]")
 	}
 	if out == "testing: warning: no tests to run\n" {
