@@ -269,7 +269,6 @@ type liveAdmission struct {
 	Priority    bool      `json:"priority,omitempty"`
 	Rerun       bool      `json:"rerun,omitempty"`
 	PastLoad    string    `json:"past_load,omitempty"`
-	Continues   bool      `json:"continues,omitempty"`    // admitted past the queue
 	AdmissionID string    `json:"admission_id,omitempty"` // groups older multi-record admissions
 }
 
@@ -281,7 +280,7 @@ func (m *machine) reserveAdmission(path string, at time.Time) (marker string, re
 	if err != nil {
 		return "", nil, err
 	}
-	a := liveAdmission{bootStamp: stamp, Admitted: at, Task: m.name, Priority: m.admissionPriority, Rerun: m.rerun, PastLoad: m.pastLoad, Continues: m.passed}
+	a := liveAdmission{bootStamp: stamp, Admitted: at, Task: m.name, Priority: m.admissionPriority, Rerun: m.rerun, PastLoad: m.pastLoad}
 	data, err := json.Marshal(a)
 	if err != nil {
 		return "", nil, fmt.Errorf("encoding the live admission: %w", err)

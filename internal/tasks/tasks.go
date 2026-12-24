@@ -292,8 +292,7 @@ type Runner struct {
 	remoteBusyReason           string
 	remoteStatusBlocksFallback bool
 	remoteStatusPaths          map[*exec.Cmd]string
-	remoteStepIDs              map[*exec.Cmd]string // StepID by worker command
-	remoteRetryDelay           time.Duration        // overrides the worker retry interval in tests
+	remoteRetryDelay           time.Duration // overrides the worker retry interval in tests
 	remoteControls             map[*exec.Cmd]*workerControl
 	remoteStatuses             map[*exec.Cmd]remoteWorkerStatusResult
 	retryingHostGit            bool
@@ -416,10 +415,8 @@ type frame struct {
 	program          string
 	waitedBehind     string
 	releaseAdmission func() error
-	// worker is set in the exec of a step another graft sent here, and
-	// stepEnd leaves the mark its next step continues by.
-	worker  *workerStep
-	stepEnd func() error
+	// worker carries the placement and cost key from a step another graft sent here.
+	worker *workerStep
 	// argv is the command of an exec or the arguments a task was given: with the
 	// profile it names the cost.
 	// forecast is what load.order: cost expected of the task, nil without it.
@@ -5790,11 +5787,6 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		// error of this early call is read there, not here.
 		_ = owner.releaseAdmission() //nolint:ignored-error // leave reports the memoized release error after command output drains.
 	}
-	if owner != nil {
-		if markErr := owner.markStepEnd(); markErr != nil {
-			fmt.Fprintf(&output.notices, "graft: warning: the next step of this check will queue: %v\n", markErr)
-		}
-	}
 	// A successful step is not failed by a daemon holding its pipe.
 	if output.piped && errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
 		err = nil
@@ -5864,7 +5856,6 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 			r.remoteStatusBlocksFallback = true
 		}
 	}
-	r.noteRemoteStep(cmd)
 	if r.frames[len(r.frames)-1].remote {
 		use.HostSpans = append(use.HostSpans, stats.NewWaitSpan(start, start.Add(use.Wall), WhyHost))
 	}
@@ -6767,7 +6758,7 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		}
 		if admittedNow && len(r.frames) > 0 {
 			f := r.frames[len(r.frames)-1]
-			f.releaseAdmission, f.stepEnd = nil, nil
+			f.releaseAdmission = nil
 		}
 	}()
 	if r.heavy == 0 && (r.gateSplit || !r.LightByHistory[name]) {
@@ -6784,7 +6775,7 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		if n := len(r.frames); n > 0 {
 			f := r.frames[n-1]
 			r.markLocalWinner(f)
-			f.releaseAdmission, f.stepEnd = release, adm.StepEnd
+			f.releaseAdmission = release
 			f.rerunPriority = adm.RerunPriority
 		}
 	} else if r.heavy > 0 {
@@ -7100,10 +7091,6 @@ func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.
 	options := append([]loadgate.Option{loadgate.ForPlacement(placement), loadgate.InRush(r.project(), r.rushRun())}, extra...)
 	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].rerun != nil {
 		options = append(options, loadgate.Rerun(r.frames[n-1].rerunPlace))
-	}
-	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && r.frames[n-1].worker != nil {
-		step := r.frames[n-1].worker
-		options = append(options, loadgate.ContinueStep(step.key.StepID, step.continues))
 	}
 	if n := len(r.frames); n > 0 && r.frames[n-1].task == name && l.Order == userconfig.OrderCost {
 		options = append(options, loadgate.ByCost(r.forecastCost(r.frames[n-1])))

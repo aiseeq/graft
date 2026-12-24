@@ -35,15 +35,12 @@ func (gs *gateStep) staticcheckToSend() bool { return gs.plan != nil && !gs.plan
 
 // planStaticchecks prepares the staticcheck steps of a gate that sends its
 // steps to the host first, before it waits for anything. Those for the host
-// move next to the go checks, to go with them as one command. The built-in
-// lex and gofmt checks, which run here, then move before them all: between
-// two steps of the host they would use up the pause it lets a step continue
-// after (load.continue.gap).
+// move next to the go checks, to go with them as one command.
 func (r *Runner) planStaticchecks(ctx context.Context, steps []gateStep) []gateStep {
 	if !r.pcFirst() {
 		return steps
 	}
-	var light, checks, send, rest []gateStep
+	var checks, send, rest []gateStep
 	for i := range steps {
 		gs := &steps[i]
 		if isBuiltinStaticcheck(gs.step) {
@@ -58,19 +55,7 @@ func (r *Runner) planStaticchecks(ctx context.Context, steps []gateStep) []gateS
 			rest = append(rest, *gs)
 		}
 	}
-	if len(send) > 0 {
-		// Only the lex and gofmt steps have a light form.
-		kept := rest[:0]
-		for i := range rest {
-			if rest[i].light != nil {
-				light = append(light, rest[i])
-			} else {
-				kept = append(kept, rest[i])
-			}
-		}
-		rest = kept
-	}
-	return slices.Concat(light, checks, send, rest)
+	return slices.Concat(checks, send, rest)
 }
 
 // planStaticcheckStep is the plan of gs, or why it runs here without one.

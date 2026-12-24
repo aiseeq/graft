@@ -1067,7 +1067,7 @@ func passedEnv() []string {
 // runOwnEnv are the names a value by name could not reach the step under:
 // the host's own TMPDIR and HOME, GOFLAGS remoteCmd sends itself, and those
 // graft or its host wrapper set in run's environment.
-var runOwnEnv = []string{"TMPDIR", "HOME", goFlagsEnv, placementEnv, continuesEnv, costEnv, pcTreesEnv, "host_tmpdir", "GRAFT_HOST_TMPDIR"}
+var runOwnEnv = []string{"TMPDIR", "HOME", goFlagsEnv, placementEnv, costEnv, pcTreesEnv, "host_tmpdir", "GRAFT_HOST_TMPDIR"}
 
 // envByFlag are the caller's variables of PassEnvEnv that run takes by the
 // name in its {env} words: the caller chose them, and a value may be a
@@ -1096,7 +1096,7 @@ func appendPassedEnv(words []string, vars map[string]string, wrapped bool, host 
 		if !set || slices.Contains(byFlag, k) {
 			continue
 		}
-		if _, own := vars[k]; !own && k != goFlagsEnv && k != placementEnv && k != continuesEnv && k != costEnv {
+		if _, own := vars[k]; !own && k != goFlagsEnv && k != placementEnv && k != costEnv {
 			words = append(words, k+"="+v)
 			if k == "TMPDIR" && wrapped {
 				words = append(words, "GRAFT_TMPDIR_PASSED=yes", "GRAFT_REMOTE_HOST="+host)
@@ -1181,13 +1181,10 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	if job := stats.WorkerJob(); job != "" {
 		words = append(words, "env", stats.EnvWorkerJob+"="+job)
 	}
-	if continues := r.continuedStep(); continues != "" {
-		words = append(words, "env", continuesEnv+"="+continues)
-	}
 	if n := len(r.frames); n > 0 {
 		words = append(words, "env", costEnv+"="+r.commandCostKey(r.frames[n-1], cmd.Args).String())
 	}
-	words = append(words, "env", "-u", placementEnv, "-u", continuesEnv, "-u", costEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
+	words = append(words, "env", "-u", placementEnv, "-u", costEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
 	// Send the same explicit GOFLAGS as a local step with threads.
 	// Without host threads keep the task's value or the caller's environment.
 	flags := vars[goFlagsEnv]
@@ -1207,7 +1204,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		}
 	}
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
-		if k != goFlagsEnv && k != placementEnv && k != continuesEnv && k != costEnv {
+		if k != goFlagsEnv && k != placementEnv && k != costEnv {
 			words = append(words, k+"="+vars[k])
 		}
 	}
@@ -1278,12 +1275,6 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 			r.remoteStatusPaths = make(map[*exec.Cmd]string)
 		}
 		r.remoteStatusPaths[remote] = statusPath
-	}
-	if n := len(r.frames); n > 0 {
-		if r.remoteStepIDs == nil {
-			r.remoteStepIDs = make(map[*exec.Cmd]string)
-		}
-		r.remoteStepIDs[remote] = r.frames[n-1].placement.last.StepID
 	}
 	remote.Dir, remote.Env = r.Root, append(cmd.Environ(), key)
 	for _, name := range flagged {

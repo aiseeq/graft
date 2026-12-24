@@ -11,7 +11,6 @@ import (
 // before the wait starts, independently of the most recent worker.
 type stepPlacement struct {
 	last, local stats.Placement
-	sent        string // StepID of the last worker command built
 	control     *stats.WorkerControl
 	status      *stats.WorkerStatus
 	waitEnd     time.Time

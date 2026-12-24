@@ -287,12 +287,12 @@ func (m *machine) inPriority(p *Priority) bool {
 }
 
 // passesCPU reports whether the CPU load limit does not hold the task: by its
-// --past-load, failed-test priority, rush mode or the limits of a pass.
+// --past-load, failed-test priority or rush mode.
 func (m *machine) passesCPU() bool {
 	if m.rushState.eligible() {
 		return m.rushPass
 	}
-	return m.pastLoad != "" || m.rerunPriority || m.passed
+	return m.pastLoad != "" || m.rerunPriority
 }
 
 // readRushState reads what the rush mode gives the task for the reading of

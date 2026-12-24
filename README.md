@@ -259,23 +259,6 @@ A run costs its CPU time, or 0.3 of its own time without waits if that is more.
 A failed run counts, an interrupted one and time on another machine do not. The
 history lives 14 days.
 
-**`load.continue`** belongs in the user config of a `remote_heavy` host. A check
-that sends its steps one by one would otherwise queue there before each of them.
-With the key, a step that arrives within `gap` of the end of the previous step
-of the same graft process skips the queue and the interval. It queues as usual
-when:
-
-- `passes` such steps already run;
-- `runnable` or the load average is unknown or not below `load` (half of it in
-  half mode), or `MemAvailable` is below `free`;
-- the steps since the last ordinary admission ran for `work` or longer;
-- quiet mode, the disk, writeback or swapping would hold the queue;
-- a priority task is queued and this step is not one.
-
-A file `continues/continues.pause` or `continues/continues.off` beside
-`load.lock` stops these passes while it exists: the first for timers, the second
-for a person.
-
 ### Priority
 
 Priority tasks
@@ -2055,7 +2038,6 @@ task waited. A light gate never enters the queue and has no line.
 | `disk_fault` | why the disk state source gave no reading |
 | `priority`, `rerun`, `past_load` | a priority entry, a priority rerun, the reason of `--past-load` |
 | `rush`, `rush_project`, `rush_ticket`, `rush_branches` | `rush: "pass"` for an admission by rush, and what the rush is for |
-| `continues`, `mem_available_mb` | `true` for a step let in by `load.continue`, and the free memory it went by |
 | `forecast_core_s`, `forecast_by`, `delay_s` | `load.order: cost`: the forecast, its source, and how far the order moved the ticket back |
 | `graft_cpu_s`, `graft_cpu_set` | CPU seconds of all `*-graft.slice` cgroups; compare two readings only with the same set |
 
@@ -2072,14 +2054,12 @@ numbers them from 1. These keys join `admissions.jsonl`, `stats.jsonl` and
 - `host_waits` are the waits on the host, placed by `host_wait_end`, the time
   the answer came here. The two clocks are never mixed.
 
-graft gives the host three variables for this and removes them before the
-command runs. Without them the journals are not linked, and nothing else
-changes, except that `load.continue` and `load.order: cost` know less there:
+graft gives the host two variables and removes them before the command runs.
+They link the journals and provide the command key for `load.order: cost`:
 
 | Variable | Value |
 |---|---|
 | `GRAFT_PLACEMENT` | `<step_id>:<attempt>` |
-| `GRAFT_CONTINUES` | the `step_id` of the last step this process finished on the host, for `load.continue` |
 | `GRAFT_COST_KEY` | `<digest>:<profile>`, or `<digest>.<form>.<class>:<profile>` for `graft exec`: the command, for `load.order: cost` |
 
 ## Services
