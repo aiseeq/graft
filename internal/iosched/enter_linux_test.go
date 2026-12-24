@@ -251,6 +251,22 @@ func TestPlaceScopeCreateErrorRunsOutside(t *testing.T) {
 	m.stoppedNothing(t)
 }
 
+// later runs f after d, and the test does not end while f runs: f reports to
+// the test.
+func later(t *testing.T, d time.Duration, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	timer := time.AfterFunc(d, func() {
+		defer close(done)
+		f()
+	})
+	t.Cleanup(func() {
+		if !timer.Stop() {
+			<-done
+		}
+	})
+}
+
 // TestPlaceCallErrorWithQueuedJobWaits: the start call fails, yet the manager
 // made the unit and queued its job before it did; the work waits on as after
 // a call that succeeded, and enters the scope when systemd moves it.
@@ -259,11 +275,10 @@ func TestPlaceCallErrorWithQueuedJobWaits(t *testing.T) {
 	m.fail(t, "scope-fail")
 	m.state(t, "LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\nJob=77\n")
 	n := &notes{}
-	moved := time.AfterFunc(300*time.Millisecond, func() {
+	later(t, 300*time.Millisecond, func() {
 		m.write(t, "self/cgroup", "0::"+fakeMoved+"\n")
 		m.state(t, "LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nJob=\n")
 	})
-	defer moved.Stop()
 	place, err := m.configure(context.Background(), Request{Value: "1G", Source: "memory_max of task test", Note: n.note})
 	if err != nil {
 		t.Fatalf("Configure: %v; want the wait to go on until the move", err)
@@ -305,8 +320,7 @@ func TestPlaceUnreadCgroupWaits(t *testing.T) {
 	// The process's cgroup file goes unreadable as systemd starts the scope.
 	m.fail(t, "scope-hide")
 	n := &notes{}
-	back := time.AfterFunc(200*time.Millisecond, func() { m.write(t, "self/cgroup", "0::"+fakeMoved+"\n") })
-	defer back.Stop()
+	later(t, 200*time.Millisecond, func() { m.write(t, "self/cgroup", "0::"+fakeMoved+"\n") })
 	place, err := m.configure(context.Background(), Request{Value: "1G", Source: "memory_max of task test", Note: n.note})
 	if err != nil {
 		t.Fatalf("Configure: %v; want the wait to go on until the cgroup reads", err)
@@ -331,11 +345,10 @@ func TestPlaceIncompleteStateWaits(t *testing.T) {
 	m := newFakeManager(t)
 	m.state(t, "ActiveState=inactive\n")
 	n := &notes{}
-	moved := time.AfterFunc(200*time.Millisecond, func() {
+	later(t, 200*time.Millisecond, func() {
 		m.write(t, "self/cgroup", "0::"+fakeMoved+"\n")
 		m.state(t, "LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nJob=\n")
 	})
-	defer moved.Stop()
 	place, err := m.configure(context.Background(), Request{Value: "1G", Source: "memory_max of task test", Note: n.note})
 	if err != nil {
 		t.Fatalf("Configure: %v; want the wait to go on past an incomplete answer", err)

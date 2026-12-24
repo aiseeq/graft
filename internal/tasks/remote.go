@@ -1128,7 +1128,8 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	words := make([]string, 0, len(command)+len(vars)+len(cmd.Args)+len(flagged)+5)
 	statusPath, _, statusErr := newRemoteStatusPath(command)
 	if statusErr != nil {
-		remote := exec.CommandContext(ctx, "/graft-status-path-unavailable")
+		// Never started: Start returns Err.
+		remote := exec.CommandContext(ctx, command[0])
 		remote.Err = statusErr
 		remote.Dir, remote.Env = cmd.Dir, cmd.Env
 		if r.remoteStatusPaths == nil {

@@ -1804,6 +1804,23 @@ func TestRemoteStatusBlocksHostWriteAndRunGitRetries(t *testing.T) {
 	}
 }
 
+func TestRemoteStatusDirectoryErrorIsTheReason(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "gone")
+	t.Setenv("TMPDIR", missing)
+	r := &Runner{Stderr: io.Discard, frames: []*frame{{remote: true}}}
+	r.remoteHeavy = &config.RemoteHeavy{Host: "far", Run: []string{"run", config.StatusPlaceholder}}
+	cmd := r.remoteCmd(t.Context(), exec.Command("true"), &config.Task{}, nil, "")
+	_, err := r.measureCommand(t.Context(), cmd, "true", false, false, nil, nil, nil, false, nil)
+	if err == nil {
+		t.Fatal("a step without its status directory started")
+	}
+	for _, got := range []string{err.Error(), r.remoteBrokenReason} {
+		if !strings.Contains(got, "creating remote status directory") || !strings.Contains(got, missing) || strings.Contains(got, "graft-status-path-unavailable") {
+			t.Errorf("reason = %q; want the failed status directory and its path", got)
+		}
+	}
+}
+
 func TestRemoteStatusDirectoryIsRemovedWhenRunCannotStart(t *testing.T) {
 	path, dir, err := newRemoteStatusPath([]string{config.StatusPlaceholder})
 	if err != nil {
