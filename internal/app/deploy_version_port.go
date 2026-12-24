@@ -1111,7 +1111,7 @@ func normalizedVersionLines(repo *gitx.Repo, rev, file string, targets []version
 	if !ok || entry.kind != "blob" {
 		return nil, nil
 	}
-	content, err := repo.Git("cat-file", "blob", entry.oid)
+	content, err := readBlob(repo, nil, entry.oid)
 	if err != nil {
 		return nil, err
 	}
@@ -1268,21 +1268,18 @@ func allVersionTargetsExist(tree map[string]versionTreeEntry, targets map[string
 }
 
 func versionTargetsEqual(repo *gitx.Repo, env []string, a, b map[string]versionTreeEntry, targets map[string][]version.Target) (bool, error) {
-	git := repo.Git
-	if len(env) > 0 {
-		git = func(args ...string) (string, error) { return repo.GitEnv(env, args...) }
-	}
+	blob := func(oid string) (string, error) { return readBlob(repo, env, oid) }
 	for file, ts := range targets {
 		aa, aok := a[file]
 		bb, bok := b[file]
 		if !aok || !bok || aa.kind != "blob" || bb.kind != "blob" || aa.mode != bb.mode {
 			return false, nil
 		}
-		ac, err := git("cat-file", "blob", aa.oid)
+		ac, err := blob(aa.oid)
 		if err != nil {
 			return false, fmt.Errorf("reading version target %q: %w", file, err)
 		}
-		bc, err := git("cat-file", "blob", bb.oid)
+		bc, err := blob(bb.oid)
 		if err != nil {
 			return false, fmt.Errorf("reading version target %q: %w", file, err)
 		}
@@ -1320,11 +1317,8 @@ func treeEntriesEqual(a versionTreeEntry, aok bool, b versionTreeEntry, bok bool
 }
 
 func treesEqualExceptVersionEnv(repo *gitx.Repo, a, b map[string]versionTreeEntry, targets map[string][]version.Target, env []string) (bool, error) {
-	git := repo.Git
-	if len(env) > 0 {
-		git = func(args ...string) (string, error) { return repo.GitEnv(env, args...) }
-	}
-	moduleFiles, err := versionPortModuleFilesCanDifferWithGit(git, a, b)
+	blob := func(oid string) (string, error) { return readBlob(repo, env, oid) }
+	moduleFiles, err := versionPortModuleBlobsCanDiffer(blob, a, b)
 	if err != nil || !moduleFiles {
 		return false, err
 	}
@@ -1340,7 +1334,7 @@ func treesEqualExceptVersionEnv(repo *gitx.Repo, a, b map[string]versionTreeEntr
 		if len(targets[file]) == 0 {
 			continue
 		}
-		equal, err := versionTargetBlobsEqual(git, file, aa, bb, targets[file])
+		equal, err := versionTargetBlobsEqual(blob, file, aa, bb, targets[file])
 		if err != nil {
 			return false, err
 		}
@@ -1351,12 +1345,12 @@ func treesEqualExceptVersionEnv(repo *gitx.Repo, a, b map[string]versionTreeEntr
 	return true, nil
 }
 
-func versionTargetBlobsEqual(git func(...string) (string, error), file string, a, b versionTreeEntry, targets []version.Target) (bool, error) {
-	ac, err := git("cat-file", "blob", a.oid)
+func versionTargetBlobsEqual(blob func(oid string) (string, error), file string, a, b versionTreeEntry, targets []version.Target) (bool, error) {
+	ac, err := blob(a.oid)
 	if err != nil {
 		return false, fmt.Errorf("reading version-target blob %q: %w", file, err)
 	}
-	bc, err := git("cat-file", "blob", b.oid)
+	bc, err := blob(b.oid)
 	if err != nil {
 		return false, fmt.Errorf("reading version-target blob %q: %w", file, err)
 	}
@@ -1378,22 +1372,19 @@ func versionTargetBlobsEqual(git func(...string) (string, error), file string, a
 type versionPortModuleUpgrade struct{ before, after string }
 
 func versionPortModuleFilesCanDiffer(repo *gitx.Repo, env []string, a, b map[string]versionTreeEntry) (bool, error) {
-	git := repo.Git
-	if len(env) > 0 {
-		git = func(args ...string) (string, error) { return repo.GitEnv(env, args...) }
-	}
-	return versionPortModuleFilesCanDifferWithGit(git, a, b)
+	blob := func(oid string) (string, error) { return readBlob(repo, env, oid) }
+	return versionPortModuleBlobsCanDiffer(blob, a, b)
 }
 
-func versionPortModuleFilesCanDifferWithGit(git func(...string) (string, error), a, b map[string]versionTreeEntry) (bool, error) {
-	upgrades, ok, err := versionPortGoModUpgrades(git, a, b)
+func versionPortModuleBlobsCanDiffer(blob func(oid string) (string, error), a, b map[string]versionTreeEntry) (bool, error) {
+	upgrades, ok, err := versionPortGoModUpgrades(blob, a, b)
 	if err != nil || !ok {
 		return false, err
 	}
-	return versionPortGoSumMatches(git, a, b, upgrades)
+	return versionPortGoSumMatches(blob, a, b, upgrades)
 }
 
-func versionPortGoModUpgrades(git func(...string) (string, error), a, b map[string]versionTreeEntry) (map[string]versionPortModuleUpgrade, bool, error) {
+func versionPortGoModUpgrades(blob func(oid string) (string, error), a, b map[string]versionTreeEntry) (map[string]versionPortModuleUpgrade, bool, error) {
 	modA, modAOK := a["go.mod"]
 	modB, modBOK := b["go.mod"]
 	if treeEntriesEqual(modA, modAOK, modB, modBOK) {
@@ -1402,11 +1393,11 @@ func versionPortGoModUpgrades(git func(...string) (string, error), a, b map[stri
 	if !modAOK || !modBOK || modA.kind != "blob" || modB.kind != "blob" || modA.mode != modB.mode {
 		return nil, false, nil
 	}
-	before, err := git("cat-file", "blob", modA.oid)
+	before, err := blob(modA.oid)
 	if err != nil {
 		return nil, false, fmt.Errorf("reading replay go.mod: %w", err)
 	}
-	after, err := git("cat-file", "blob", modB.oid)
+	after, err := blob(modB.oid)
 	if err != nil {
 		return nil, false, fmt.Errorf("reading replay go.mod: %w", err)
 	}
@@ -1417,18 +1408,18 @@ func versionPortGoModUpgrades(git func(...string) (string, error), a, b map[stri
 	return upgrades, ok && len(upgrades) > 0, nil
 }
 
-func versionPortGoSumMatches(git func(...string) (string, error), a, b map[string]versionTreeEntry, upgrades map[string]versionPortModuleUpgrade) (bool, error) {
+func versionPortGoSumMatches(blob func(oid string) (string, error), a, b map[string]versionTreeEntry, upgrades map[string]versionPortModuleUpgrade) (bool, error) {
 	sumA, sumAOK := a["go.sum"]
 	sumB, sumBOK := b["go.sum"]
 	if !treeEntriesEqual(sumA, sumAOK, sumB, sumBOK) {
 		if !sumAOK || !sumBOK || sumA.kind != "blob" || sumB.kind != "blob" || sumA.mode != sumB.mode || len(upgrades) == 0 {
 			return false, nil
 		}
-		before, err := git("cat-file", "blob", sumA.oid)
+		before, err := blob(sumA.oid)
 		if err != nil {
 			return false, fmt.Errorf("reading replay go.sum: %w", err)
 		}
-		after, err := git("cat-file", "blob", sumB.oid)
+		after, err := blob(sumB.oid)
 		if err != nil {
 			return false, fmt.Errorf("reading replay go.sum: %w", err)
 		}
