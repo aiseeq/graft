@@ -556,7 +556,7 @@ var (
 // may not.
 func (c *Client) once(ctx context.Context, method, path string, payload []byte, want int) (_ []byte, retry time.Duration, _ error) {
 	var reader io.Reader
-	if payload != nil {
+	if payload != nil { //nolint:nil-slice // An empty non-nil body still needs the JSON content type.
 		reader = bytes.NewReader(payload)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.creds.BaseURL+path, reader)
@@ -565,7 +565,7 @@ func (c *Client) once(ctx context.Context, method, path string, payload []byte, 
 	}
 	req.SetBasicAuth(c.creds.Email, c.creds.Token)
 	req.Header.Set("Accept", "application/json")
-	if payload != nil {
+	if payload != nil { //nolint:nil-slice // An empty non-nil body still needs the JSON content type.
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.http.Do(req)

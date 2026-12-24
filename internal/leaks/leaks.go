@@ -102,8 +102,8 @@ func Load(o Options) (*Rules, error) {
 	return inputs.Rules()
 }
 
-// ReadTerms parses the terms file: "kind: regexp" per line, # comments.
-func ReadTerms(path string) ([]Term, error) {
+// readTermsFile parses the terms file: "kind: regexp" per line, # comments.
+func readTermsFile(path string) ([]Term, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading the private terms: %w", err)

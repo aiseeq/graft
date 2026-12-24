@@ -115,7 +115,7 @@ func readHostMemory(path string) (hostMemoryIndex, error) {
 		return idx, fmt.Errorf("reading host memory index: %w", err)
 	}
 	if err = json.Unmarshal(data, &idx); err != nil {
-		return idx, fmt.Errorf("%w: corrupt: %v", errRebuildHostMemory, err)
+		return idx, errors.Join(errRebuildHostMemory, fmt.Errorf("corrupt host memory index: %w", err))
 	}
 	if idx.Version != hostMemoryVersion {
 		return idx, fmt.Errorf("%w: version %d, want %d", errRebuildHostMemory, idx.Version, hostMemoryVersion)
@@ -134,7 +134,7 @@ func hostMemoryLive(r Record, now time.Time) bool {
 // hostMemoryKey names what a record remembers. Git rules and rules of host
 // writes are kept apart; a record with a step key is the same memory in
 // every work tree of the repository, so the tree's path is not part of it,
-// while a legacy record without one is told apart by project, task and step.
+// while a record without one is told apart by project, task and step.
 func hostMemoryKey(r Record) string {
 	kind := fmt.Sprintf("git:%d", r.HostGitRule)
 	if strings.HasPrefix(r.Here, hostWrotePrefix) {
@@ -149,20 +149,21 @@ func hostMemoryKey(r Record) string {
 }
 
 func compactHostMemory(records []Record, now time.Time) []Record {
-	latest := make(map[string]Record)
-	for _, r := range records {
-		if !hostMemoryLive(r, now) {
+	latest := make(map[string]*Record)
+	for i := range records {
+		r := &records[i]
+		if !hostMemoryLive(*r, now) {
 			continue
 		}
-		key := hostMemoryKey(r)
+		key := hostMemoryKey(*r)
 		if old, ok := latest[key]; ok && old.Time.After(r.Time) {
 			continue
 		}
-		latest[key] = Record{Kind: r.Kind, Time: r.Time, Project: r.Project, Task: r.Task, Step: r.Step, Host: r.Host, Here: r.Here, HostWroteKey: r.HostWroteKey, HostWroteRule: r.HostWroteRule, HostGitRule: r.HostGitRule}
+		latest[key] = &Record{Kind: r.Kind, Time: r.Time, Project: r.Project, Task: r.Task, Step: r.Step, Host: r.Host, Here: r.Here, HostWroteKey: r.HostWroteKey, HostWroteRule: r.HostWroteRule, HostGitRule: r.HostGitRule}
 	}
 	out := make([]Record, 0, len(latest))
 	for _, r := range latest {
-		out = append(out, r)
+		out = append(out, *r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
 	return out
@@ -256,16 +257,18 @@ func appendHostMemory(path string, rec Record) error {
 // not, or has only older.
 func hostMemoryMissing(indexed, tail []Record, now time.Time) bool {
 	latest := make(map[string]time.Time, len(indexed))
-	for _, r := range indexed {
-		if t, ok := latest[hostMemoryKey(r)]; !ok || r.Time.After(t) {
-			latest[hostMemoryKey(r)] = r.Time
+	for i := range indexed {
+		r := &indexed[i]
+		if t, ok := latest[hostMemoryKey(*r)]; !ok || r.Time.After(t) {
+			latest[hostMemoryKey(*r)] = r.Time
 		}
 	}
-	for _, r := range tail {
-		if !hostMemoryLive(r, now) {
+	for i := range tail {
+		r := &tail[i]
+		if !hostMemoryLive(*r, now) {
 			continue
 		}
-		if t, ok := latest[hostMemoryKey(r)]; !ok || r.Time.After(t) {
+		if t, ok := latest[hostMemoryKey(*r)]; !ok || r.Time.After(t) {
 			return true
 		}
 	}

@@ -45,27 +45,30 @@ func (r *Runner) planStaticchecks(ctx context.Context, steps []gateStep) []gateS
 	}
 	var light, checks, send, rest []gateStep
 	for i := range steps {
-		gs := steps[i]
+		gs := &steps[i]
 		if isBuiltinStaticcheck(gs.step) {
-			gs.plan, gs.here = r.planStaticcheckStep(ctx, &gs)
+			gs.plan, gs.here = r.planStaticcheckStep(ctx, gs)
 		}
 		switch {
 		case gs.staticcheckToSend():
-			send = append(send, gs)
+			send = append(send, *gs)
 		case gs.builtin && builtinGateGoCheck(gs.step):
-			checks = append(checks, gs)
+			checks = append(checks, *gs)
 		default:
-			rest = append(rest, gs)
+			rest = append(rest, *gs)
 		}
 	}
 	if len(send) > 0 {
 		// Only the lex and gofmt steps have a light form.
-		for _, gs := range rest {
-			if gs.light != nil {
-				light = append(light, gs)
+		kept := rest[:0]
+		for i := range rest {
+			if rest[i].light != nil {
+				light = append(light, rest[i])
+			} else {
+				kept = append(kept, rest[i])
 			}
 		}
-		rest = slices.DeleteFunc(rest, func(gs gateStep) bool { return gs.light != nil })
+		rest = kept
 	}
 	return slices.Concat(light, checks, send, rest)
 }

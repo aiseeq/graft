@@ -1184,7 +1184,7 @@ func (m *machine) dropUnpaidOwed(p *Priority, cause error) {
 		part := uint64(interval[1].Sub(interval[0]))
 		total := uint64(max(unpaid, 0))
 		if ^uint64(0)-total < part {
-			unpaid = time.Duration(1<<63 - 1)
+			unpaid = time.Duration(math.MaxInt64)
 		} else {
 			unpaid = saturatedDuration(total + part)
 		}

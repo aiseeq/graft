@@ -137,7 +137,7 @@ func AcquireFIFO(ctx context.Context, path string, timeout time.Duration, holder
 func AcquireFIFOMode(ctx context.Context, path string, mode Mode, timeout time.Duration, holder string, out io.Writer) (*Lock, error) {
 	log := unreadlog.New(out)
 	// Whatever the outcome, the caller's next message follows those of the wait.
-	defer log.ReadWithin(context.WithoutCancel(ctx), unreadWait)
+	defer log.ReadWithin(context.WithoutCancel(ctx), unreadWait) //nolint:context-background // The messages of a canceled wait are read too, within unreadWait.
 	ticket, err := JoinFIFOWithTimeout(ctx, path, holder, false, timeout, log)
 	if err != nil {
 		return nil, err

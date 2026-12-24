@@ -86,7 +86,12 @@ func TestServerBroughtUpOutside(t *testing.T) {
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
-	got := <-waiter.done
+	var got heldResult
+	select {
+	case got = <-waiter.done:
+	case <-time.After(time.Minute):
+		t.Fatal("Hold did not finish after release")
+	}
 	if got.err != nil {
 		t.Fatalf("Hold after release: %v", got.err)
 	}

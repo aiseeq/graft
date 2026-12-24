@@ -215,11 +215,11 @@ func TestLoadFoldedWordsRebuildsCorruptBody(t *testing.T) {
 func TestReadTermsRejectsMalformedLines(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "terms")
 	write(t, path, "no separator here\n")
-	if _, err := ReadTerms(path); err == nil || !strings.Contains(err.Error(), ":1:") {
+	if _, err := readTermsFile(path); err == nil || !strings.Contains(err.Error(), ":1:") {
 		t.Errorf("malformed line: %v", err)
 	}
 	write(t, path, "kind: (unclosed\n")
-	if _, err := ReadTerms(path); err == nil {
+	if _, err := readTermsFile(path); err == nil {
 		t.Error("a bad regexp passed")
 	}
 }

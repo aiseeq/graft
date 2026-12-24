@@ -43,7 +43,7 @@ func Read() (float64, error) {
 func Parse(line string) (float64, error) {
 	load, err := pressure.ParseLoadAvg(line)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("load average: %w", err)
 	}
 	if math.IsNaN(load.Avg1) || math.IsInf(load.Avg1, 0) || load.Avg1 < 0 {
 		return 0, fmt.Errorf("invalid load average %q", line)

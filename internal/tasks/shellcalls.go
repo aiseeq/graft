@@ -774,7 +774,7 @@ func (c *callReader) makefile(call shellcmd.Call, args []string) string {
 			set = append(set, arg)
 		}
 	}
-	if given != nil {
+	if len(given) > 0 {
 		names = given // make reads each file given
 	}
 	for _, file := range names {

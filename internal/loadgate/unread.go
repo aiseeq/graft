@@ -27,7 +27,7 @@ func (m *machine) logApart(dst io.Writer) (*apartLog, func()) {
 		m.rush.log = l
 	}
 	return l, func() {
-		l.ReadWithin(context.Background(), unreadWait)
+		l.ReadWithin(context.Background(), unreadWait) //nolint:context-first // The messages of a canceled wait are read too, within unreadWait.
 		m.unread, m.log = nil, own
 		if m.rush != nil {
 			m.rush.log = own

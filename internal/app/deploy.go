@@ -2800,7 +2800,8 @@ func (g *gateRun) linkOutside(ctx context.Context) []gateFailure {
 	var whys [][]string
 	byCommit := map[string]int{}
 	told := map[string]bool{}
-	for _, p := range g.outsidePending {
+	for i := range g.outsidePending {
+		p := &g.outsidePending[i]
 		key, version := p.item.Key, p.item.OutsideVersion
 		anchor, live := g.liveVersions[version]
 		linked, err := g.gate.outsideLinked(ctx, p.item, anchor, live)

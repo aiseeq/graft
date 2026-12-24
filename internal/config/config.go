@@ -511,7 +511,7 @@ func hideYAMLValues(err error) error {
 		return typeErr
 	}
 	message := yamlAnchor.ReplaceAllString(err.Error(), "unknown anchor referenced")
-	if message != err.Error() {
+	if message != err.Error() { //nolint:error-string-compare // yaml.v3 reports unknown anchors only as decoder text, without a typed error.
 		return errors.New(message)
 	}
 	return err

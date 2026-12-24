@@ -24,6 +24,19 @@ type Finding struct {
 	Size bool
 }
 
+// SplitSizes parts the findings that refuse from the files over a size limit,
+// which are only told.
+func SplitSizes(findings []Finding) (refused, sizes []Finding) {
+	for _, f := range findings {
+		if f.Size {
+			sizes = append(sizes, f)
+		} else {
+			refused = append(refused, f)
+		}
+	}
+	return refused, sizes
+}
+
 func (f Finding) String() string {
 	if f.Line > 0 {
 		return fmt.Sprintf("%s:%d: %s", f.Path, f.Line, f.Reason)

@@ -69,7 +69,7 @@ var hashRevRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})(\^1)?$`)
 // directory of its own.
 func throughRepo[V any](env []string, ask func(env []string) (V, error)) (V, error) {
 	value, err := ask(nil)
-	if err != nil && len(env) > 0 {
+	if err != nil && len(env) > 0 { //nolint:silent-error-handling // A failed repository lookup is retried with the replay environment, and that result is returned.
 		return ask(env)
 	}
 	return value, err

@@ -3257,13 +3257,13 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 	var releaseStack func() error
 	defer func() {
 		use := r.end(f, err)
-		if f.cut && err == nil {
-			// Neither passed nor failed: nothing to record or to keep.
-		} else if f.check != nil {
+		switch {
+		case f.cut && err == nil: // Neither passed nor failed: nothing to record or to keep.
+		case f.check != nil:
 			r.finishCheck(ctx, f, args, use, err)
-		} else if !r.Config.RecordsRuns(name) && err == nil && key.id != "" {
+		case !r.Config.RecordsRuns(name) && err == nil && key.id != "":
 			r.keep(ctx, key, name, args, use)
-		} else if r.NoCache && err != nil && ctx.Err() == nil && t.Cache.CanSkip() && !r.Config.RecordsRuns(name) {
+		case r.NoCache && err != nil && ctx.Err() == nil && t.Cache.CanSkip() && !r.Config.RecordsRuns(name):
 			r.forgetPass(ctx, name, args)
 		}
 		if releaseStack != nil {
@@ -4053,7 +4053,7 @@ func (r *Runner) prepareGateStep(ctx context.Context, s config.Step, t *config.T
 		return nil, err
 	}
 	return func(stepErr error) error {
-		return r.finishGateStep(ctx, frame, wasRemote, remote, started, stepErr, func(why string, busy bool) error {
+		return r.finishGateStep(frame, wasRemote, remote, started, stepErr, func(why string, busy bool) error {
 			return r.rerunGateStepHere(ctx, frame, why, s, t, args, builtin, busy)
 		})
 	}, nil
@@ -4094,7 +4094,7 @@ func (r *Runner) admitGateStep(ctx context.Context, frame *frame, s config.Step,
 
 // finishGateStep ends what admitGateStep placed; rerun runs it here for why
 // when its run on the host did not stand.
-func (r *Runner) finishGateStep(ctx context.Context, frame *frame, wasRemote, remote bool, started time.Time, stepErr error, rerun func(why string, busy bool) error) error {
+func (r *Runner) finishGateStep(frame *frame, wasRemote, remote bool, started time.Time, stepErr error, rerun func(why string, busy bool) error) error {
 	hostWroteStep := false
 	if remote && stepErr == nil && r.gateCosts != nil {
 		elapsed := time.Since(started).Seconds()
@@ -4302,15 +4302,7 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		} else {
 			defer cleanup()
 			env = append(env, RefusalMarkerEnv+"="+marker)
-			defer func() {
-				if result != nil {
-					if _, err := os.Stat(marker); err == nil {
-						result = &HeavyRefusalError{Err: result}
-					} else if !errors.Is(err, os.ErrNotExist) {
-						result = errors.Join(result, fmt.Errorf("read refusal marker: %w", err))
-					}
-				}
-			}()
+			defer r.markHeavyRefusal(marker, &result)
 		}
 	}
 	r.goFixStep = builtin && isBuiltinGoFixDiff(s)
@@ -4824,7 +4816,8 @@ func isDirectGoTestText(text string) bool {
 }
 
 func callsIncludeGoTest(calls []shellcmd.Call) bool {
-	for _, call := range calls {
+	for i := range calls {
+		call := &calls[i]
 		if call.Name == "go" && len(call.Args) > 0 && call.Args[0] == "test" {
 			return true
 		}
@@ -5281,6 +5274,17 @@ func (r *Runner) stopLocalCommandWithin(cmd *exec.Cmd, local bool, grace time.Du
 	}
 }
 
+func (r *Runner) markHeavyRefusal(marker string, result *error) {
+	if *result == nil {
+		return
+	}
+	if _, err := os.Stat(marker); err == nil {
+		*result = &HeavyRefusalError{Err: *result}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		*result = errors.Join(*result, fmt.Errorf("read refusal marker: %w", err))
+	}
+}
+
 // Exec runs argv in dir, a command that is not a task, recorded as the task
 // exec. A heavy one queues for the machine as a heavy task does and gets
 // {threads} filled and GRAFT_THREADS.
@@ -5297,15 +5301,7 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 		} else {
 			r.execRefusalMarker = marker
 			defer cleanup()
-			defer func() {
-				if err != nil {
-					if _, statErr := os.Stat(marker); statErr == nil {
-						err = &HeavyRefusalError{Err: err}
-					} else if !errors.Is(statErr, os.ErrNotExist) {
-						err = errors.Join(err, fmt.Errorf("read refusal marker: %w", statErr))
-					}
-				}
-			}()
+			defer r.markHeavyRefusal(marker, &err)
 		}
 	}
 	var spans []stats.WaitSpan
@@ -6061,7 +6057,7 @@ func (o *stepOutput) prepare(cmd *exec.Cmd, wantStderr, wantStdout bool, host *h
 		cmd.Stdout, o.stdout, err = o.stream(cmd.Stdout, wantStdout, nil, nil)
 	}
 	if err != nil {
-		return errors.Join(err, o.finish(context.Background()))
+		return errors.Join(err, o.finish(context.Background())) //nolint:context-first,context-background // The command has not started: closing its pipes ends the drains at once.
 	}
 	return nil
 }
@@ -7127,7 +7123,7 @@ func (r *Runner) pastLoad() string {
 	}
 	if r.Config != nil && r.Config.PastLoad != "" {
 		reason := strings.TrimSpace(r.Config.PastLoad)
-		if reason == "" {
+		if reason == "" { //nolint:config-value-fallback // Directly constructed Config values can bypass validation and still need an auditable reason.
 			reason = config.NoReason
 		}
 		return ".graft.yaml past_load: " + reason

@@ -77,7 +77,9 @@ func (tree *Content) RegularFiles() iter.Seq[string] {
 func (tree *Content) Changed(before *Content) []string {
 	var paths []string
 	for _, p := range slices.Concat(tree.paths, before.paths) {
-		if tree.entries[p] != before.entries[p] {
+		a, aok := tree.entries[p]
+		b, bok := before.entries[p]
+		if aok != bok || a != b {
 			paths = append(paths, p)
 		}
 	}

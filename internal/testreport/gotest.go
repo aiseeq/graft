@@ -338,7 +338,8 @@ func (g *GoTest) SkippedTests() map[string][]string {
 	for _, name := range g.order {
 		skips[name] = nil
 	}
-	for _, pkg := range g.runs {
+	for i := range g.runs {
+		pkg := &g.runs[i]
 		if pkg.Result != stats.ResultPass {
 			return nil
 		}

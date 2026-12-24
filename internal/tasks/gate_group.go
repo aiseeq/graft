@@ -145,7 +145,7 @@ func (r *Runner) runGoCheckGroup(ctx context.Context, group []gateStep, number, 
 	} else {
 		err = here(frame.stepHere, false)
 	}
-	if err = r.finishGateStep(ctx, frame, wasRemote, remote, started, err, rerun); err != nil {
+	if err = r.finishGateStep(frame, wasRemote, remote, started, err, rerun); err != nil {
 		return gateStepFailure(&group[at], group[at].step.Source, err)
 	}
 	if !oneByOne {

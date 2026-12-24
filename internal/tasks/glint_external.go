@@ -73,7 +73,7 @@ func (r *Runner) glintExternalInputs(t *config.Task) string {
 	}
 	root, err := os.OpenRoot(r.Root)
 	if err != nil {
-		return "cannot inspect glint inputs: " + err.Error() //nolint:fallback-return // An unknown input must keep the check here.
+		return "cannot inspect glint inputs: " + err.Error()
 	}
 	defer root.Close()
 	info, err := root.Lstat(".git/info/exclude")
@@ -101,22 +101,14 @@ func (r *Runner) glintExternalInputs(t *config.Task) string {
 		if data, err := root.ReadFile("go.work"); err == nil {
 			work, err := modfile.ParseWork("go.work", data, nil)
 			if err != nil {
-				return "cannot inspect Go workspace: " + err.Error() //nolint:fallback-return // An unparseable workspace must keep the check here.
+				return "cannot inspect Go workspace: " + err.Error()
 			}
 			for _, use := range work.Use {
 				if !filepath.IsLocal(use.Path) && use.Path != "." {
 					return "Go workspace uses a module outside the host copy"
 				}
-				path := filepath.Clean(use.Path)
-				for path != "." {
-					info, err := root.Lstat(path)
-					if err != nil {
-						return "cannot inspect Go workspace module: " + err.Error() //nolint:fallback-return // An unknown module must keep the check here.
-					}
-					if info.Mode()&os.ModeSymlink != 0 {
-						return "Go workspace uses a linked module"
-					}
-					path = filepath.Dir(path)
+				if why := glintWorkspaceUse(root, use.Path); why != "" {
+					return why
 				}
 			}
 		} else if !errors.Is(err, fs.ErrNotExist) {
@@ -236,4 +228,17 @@ func glintResolvedMarkdownTarget(root, path string) error {
 		return fmt.Errorf("target is outside the host copy")
 	}
 	return nil
+}
+
+func glintWorkspaceUse(root *os.Root, use string) string {
+	for path := filepath.Clean(use); path != "."; path = filepath.Dir(path) {
+		info, err := root.Lstat(path)
+		if err != nil {
+			return "cannot inspect Go workspace module: " + err.Error()
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "Go workspace uses a linked module"
+		}
+	}
+	return ""
 }

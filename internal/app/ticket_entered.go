@@ -229,8 +229,8 @@ func (a *App) noteEntered(ctx context.Context, repo *gitx.Repo, entries ...ticke
 		return
 	}
 	n := &entryNoter{a: a, journals: journals}
-	for _, e := range entries {
-		n.note(ctx, e)
+	for i := range entries {
+		n.note(ctx, entries[i])
 	}
 	if n.err == nil {
 		return
@@ -341,7 +341,7 @@ func (a *App) noteInstalls(repo *gitx.Repo, installed []tasks.Installed) {
 	for _, head := range slices.Sorted(maps.Keys(byHead)) {
 		entries = append(entries, installEntry(head, byHead[head]))
 	}
-	a.noteEntered(context.Background(), repo, entries...)
+	a.noteEntered(context.Background(), repo, entries...) //nolint:context-first // Runner.Close has no context; ticket notes run after installation completes.
 }
 
 func installEntry(head string, installed []tasks.Installed) ticketEntry {

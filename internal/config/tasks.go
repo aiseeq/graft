@@ -324,7 +324,7 @@ func (k *DotEnvKey) UnmarshalYAML(node *yaml.Node) error {
 // mergeKeys joins key lists; a key required anywhere is required, and one
 // that must not be empty anywhere must not be empty.
 func mergeKeys(lists ...[]DotEnvKey) []DotEnvKey {
-	var out []DotEnvKey
+	var out []DotEnvKey //nolint:nil-slice-json-null // The JSON of a task goes only into its digests.
 	index := map[string]int{}
 	for _, list := range lists {
 		for _, k := range list {

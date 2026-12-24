@@ -216,7 +216,7 @@ func TestStopOfAServiceThatLeftNothing(t *testing.T) {
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() })
+			t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() }) //nolint:raw-process-kill // Cleanup kills the test's process group so its background sleep cannot outlive the case.
 			var ready string
 			if _, err := fmt.Fscan(stdout, &ready); err != nil {
 				t.Fatal(err)

@@ -229,7 +229,7 @@ func TestResendSignalsOnlyWhatIsLeft(t *testing.T) {
 	pid := cmd.Process.Pid
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
+	t.Cleanup(func() { _ = cmd.Process.Kill() }) //nolint:raw-process-kill // Cleanup kills only this test's direct sleep child after the resend assertion.
 
 	left, err := orphans()
 	if err != nil || slices.Contains(left, pid) {

@@ -70,7 +70,7 @@ const reaperSettle = 2 * time.Second
 
 // waitEnd waits up to d for the Wait of cmd to see its end.
 func waitEnd(cmd *exec.Cmd, d time.Duration) bool {
-	for deadline := time.Now().Add(d); ; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(d); ; time.Sleep(5 * time.Millisecond) { //nolint:sleep-without-context // exec.Cmd.Cancel has no context; this bounded poll runs inside its cancellation callback.
 		if errors.Is(cmd.Process.Signal(syscall.Signal(0)), os.ErrProcessDone) {
 			return true
 		}

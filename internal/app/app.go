@@ -511,23 +511,10 @@ func checksBeforeGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, 
 	if err != nil {
 		return err
 	}
-	if findings, _ = splitSizes(findings); len(findings) > 0 {
+	if findings, _ = checks.SplitSizes(findings); len(findings) > 0 {
 		return &ChecksError{Findings: findings}
 	}
 	return nil
-}
-
-// splitSizes parts the findings that refuse from the files over a size limit,
-// which runChecks prints.
-func splitSizes(findings []checks.Finding) (refused, sizes []checks.Finding) {
-	for _, f := range findings {
-		if f.Size {
-			sizes = append(sizes, f)
-		} else {
-			refused = append(refused, f)
-		}
-	}
-	return refused, sizes
 }
 
 // runChecks inspects the index: the content checks and the version files
@@ -541,7 +528,7 @@ func runChecksTimed(ctx context.Context, repo *gitx.Repo, cfg *config.Config, me
 	if err != nil {
 		return err
 	}
-	findings, sizes := splitSizes(findings)
+	findings, sizes := checks.SplitSizes(findings)
 	for _, f := range sizes {
 		fmt.Fprintf(log, "graft: large file: %s\n", f)
 	}

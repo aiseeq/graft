@@ -46,7 +46,7 @@ func TestR2RelayCleanup(t *testing.T) {
 		r.Close()
 		w.Close()
 	}
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) //nolint:test-fixed-sleep-before-assert // The test allows asynchronous pipe cleanup to settle before measuring process resources.
 	afterFD, _ := os.ReadDir("/proc/self/fd")
 	afterG := runtime.NumGoroutine()
 	t.Logf("fds %d -> %d goroutines %d -> %d", len(beforeFD), len(afterFD), beforeG, afterG)

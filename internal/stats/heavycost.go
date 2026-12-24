@@ -200,7 +200,7 @@ type costKindRuns struct {
 // them: a file for each would be thousands, most of them of a form that ran
 // once.
 func costKindPath(statsPath, key string) string {
-	return filepath.Join(filepath.Dir(statsPath), "heavy-history", "cost-kinds", key[:2]+".jsonl")
+	return filepath.Join(filepath.Dir(statsPath), "heavy-history", "cost-kinds", key[:min(2, len(key))]+".jsonl")
 }
 
 // addCostKind drops the kinds of the file that ran last before the window: the

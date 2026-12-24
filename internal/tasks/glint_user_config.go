@@ -78,23 +78,23 @@ func (r *Runner) glintUserInputs(t *config.Task) (glintUserInputs, string) {
 		return in, ""
 	}
 	if err != nil {
-		return in, "cannot inspect glint user configuration: " + err.Error() //nolint:fallback-return // An unknown configuration must keep the check here.
+		return in, "cannot inspect glint user configuration: " + err.Error()
 	}
 	if !info.Mode().IsRegular() {
 		return in, "glint user configuration is not a regular file"
 	}
-	if info, err := os.Lstat(dir); err != nil {
-		return in, "cannot inspect glint user configuration directory: " + err.Error() //nolint:fallback-return // An unknown directory must keep the check here.
-	} else if !info.IsDir() {
+	if dirInfo, err := os.Lstat(dir); err != nil {
+		return in, "cannot inspect glint user configuration directory: " + err.Error()
+	} else if !dirInfo.IsDir() {
 		return in, "glint user configuration directory is a link"
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return in, "cannot read glint user configuration: " + err.Error() //nolint:fallback-return // An unreadable configuration must keep the check here.
+		return in, "cannot read glint user configuration: " + err.Error()
 	}
 	tickets, err := glintconf.TicketsDir(data)
 	if err != nil {
-		return in, "cannot parse " + err.Error() //nolint:fallback-return // An unparseable configuration must keep the check here.
+		return in, "cannot parse " + err.Error()
 	}
 	in.dir, in.sum = dir, fmt.Sprintf("%x", sha256.Sum256(data))
 	if why := r.glintHostPath(dir); why != "" {
@@ -112,7 +112,7 @@ func (r *Runner) glintUserInputs(t *config.Task) (glintUserInputs, string) {
 	case errors.Is(err, fs.ErrNotExist):
 		return in, ""
 	case err != nil:
-		return in, "cannot inspect tickets_dir of glint user configuration: " + err.Error() //nolint:fallback-return // An unknown tickets_dir must keep the check here.
+		return in, "cannot inspect tickets_dir of glint user configuration: " + err.Error()
 	case !info.IsDir():
 		return in, "tickets_dir of glint user configuration is not a directory"
 	}

@@ -33,8 +33,8 @@ func (c *TestDBCommand) UnmarshalYAML(node *yaml.Node) error {
 				return fmt.Errorf("line %d: test_db.migrate: %s is not supported", node.Line, kind)
 			}
 		}
-		if strings.Contains(message, "variable assignment") {
-			return fmt.Errorf("line %d: test_db.migrate: variable assignment is not supported", node.Line)
+		if errors.Is(err, errVariableAssignment) {
+			return fmt.Errorf("line %d: test_db.migrate: %w is not supported", node.Line, errVariableAssignment)
 		}
 		return fmt.Errorf("line %d: test_db.migrate: invalid command", node.Line)
 	}
@@ -67,6 +67,8 @@ func (c *Command) UnmarshalYAML(node *yaml.Node) error {
 		return fmt.Errorf("line %d: a command is a string or a list of strings", node.Line)
 	}
 }
+
+var errVariableAssignment = errors.New("variable assignment")
 
 var envAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
@@ -134,7 +136,7 @@ func SplitCommand(s string) ([]string, error) {
 		return nil, errors.New("empty command")
 	}
 	if envAssignment.MatchString(words[0]) {
-		return nil, fmt.Errorf("variable assignment %q in %q: %s", words[0], s, shellHint)
+		return nil, fmt.Errorf("%w %q in %q: %s", errVariableAssignment, words[0], s, shellHint)
 	}
 	return words, nil
 }

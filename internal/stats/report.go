@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"reflect"
@@ -1095,7 +1096,10 @@ func NestedCPU(recs []Record) map[int]float64 {
 		}
 	}
 	nested := map[int]float64{}
-	for child, parent := range nestedParents(recs, tasks) {
+	parents := nestedParents(recs, tasks)
+	children := slices.Sorted(maps.Keys(parents))
+	for _, child := range children {
+		parent := parents[child]
 		nested[parent] += recs[child].UserS + recs[child].SysS
 	}
 	return nested

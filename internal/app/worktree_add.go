@@ -694,7 +694,7 @@ func normalizeNeighbourLinks(links []link, tree string) ([]link, error) {
 
 func pathWithin(root, path string) bool {
 	rel, err := filepath.Rel(root, path)
-	return err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)))
+	return err == nil && filepath.IsLocal(rel)
 }
 
 func maxNeighbourDepth(repo *gitx.Repo, main string, revs ...string) (int, error) {

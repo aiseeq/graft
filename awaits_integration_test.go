@@ -102,7 +102,7 @@ func TestInterruptedAwaitingTaskIsJudged(t *testing.T) {
 					t.Fatalf("the step did not get ready:\n%s", log.String())
 				}
 			}
-			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil { //nolint:raw-process-kill // This test sends SIGTERM to verify limit handling after an exact termination signal.
 				t.Fatal(err)
 			}
 			if err := cmd.Wait(); err == nil {

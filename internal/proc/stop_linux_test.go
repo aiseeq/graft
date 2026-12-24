@@ -171,7 +171,7 @@ func TestStopAfterTerminalInterrupt(t *testing.T) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	start(t, cmd)
 	ctrlC := func() {
-		if err := unix.Kill(-cmd.Process.Pid, unix.SIGINT); err != nil {
+		if err := unix.Kill(-cmd.Process.Pid, unix.SIGINT); err != nil { //nolint:raw-process-kill // The test verifies terminal Ctrl-C delivery to the child's process group.
 			t.Fatal(err)
 		}
 	}
@@ -187,7 +187,7 @@ func TestStopAfterTerminalInterrupt(t *testing.T) {
 	ctrlC()
 	signals("ready\ninterrupt")
 	cancel()
-	time.Sleep(300 * time.Millisecond) //nolint:test-fixed-sleep-before-assert // a second SIGINT would come now
+	time.Sleep(300 * time.Millisecond)
 	signals("ready\ninterrupt")
 	ctrlC()
 	signals("ready\ninterrupt\ninterrupt\nterminated")

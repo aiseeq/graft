@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -173,7 +174,7 @@ func collectSources(roots []string, previous map[string]sourceFile, walkStarted 
 		}
 		// Canonicalize only the collected rule inputs, keeping the order
 		// of configured projects for names declared in several sources.
-		slices.SortFunc(sources[first:], func(a, b sourceInput) int { return strings.Compare(a.path, b.path) })
+		sort.Slice(sources[first:], func(i, j int) bool { return sources[first+i].path < sources[first+j].path })
 	}
 	return sources, files, changed || len(files) != len(previous), nil
 }

@@ -92,7 +92,7 @@ type ExecOptions struct {
 	Local bool
 	// TestDB gives the command the configured test database DSN.
 	TestDB bool
-	// Cores retains the validated legacy --cores argument for usage checks.
+	// Cores retains the validated --cores argument for usage checks.
 	Cores float64
 	// MemoryMax overrides the default ceiling for this heavy command.
 	MemoryMax string

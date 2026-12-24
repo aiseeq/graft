@@ -174,7 +174,7 @@ func (r *Runner) applyRemoteWorkerStatus(cmd *exec.Cmd, use *stats.Usage, stepSt
 		use.WaitSpans = append(use.WaitSpans, span)
 		use.UnionWaits()
 	} else if s.QueueWaitMS > 0 {
-		// Legacy task cost only. Placement records never export this estimate.
+		// Use the reported queue duration when the host status lacks an interval.
 		d := time.Duration(s.QueueWaitMS) * time.Millisecond
 		use.Wait += d
 		if use.WaitWhy == nil {

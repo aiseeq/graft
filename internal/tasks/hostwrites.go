@@ -575,7 +575,7 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 		if end < 0 {
 			return len(p), nil
 		}
-		if marker == step {
+		if marker == step && w.checks != nil {
 			if err := w.checks.started(w); err != nil {
 				return len(p), err
 			}

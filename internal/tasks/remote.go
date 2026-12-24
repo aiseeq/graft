@@ -678,7 +678,7 @@ func outsideGoOwnDir(root string) bool {
 
 func outsideGoContains(parent, child string) bool {
 	rel, err := filepath.Rel(parent, child)
-	return err == nil && (rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // outsideGoLeadsOut reports whether the words after go test or go vet name a

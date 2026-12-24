@@ -5,6 +5,7 @@ package proc
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -413,7 +414,9 @@ func (r *reaper) removeBuildDirs() error {
 		}
 	}
 	var errs []error
-	for dir, since := range r.buildDirs {
+	dirs := slices.Sorted(maps.Keys(r.buildDirs))
+	for _, dir := range dirs {
+		since := r.buildDirs[dir]
 		resolved, err := filepath.EvalSymlinks(dir)
 		var st unix.Statx_t
 		if err == nil {
