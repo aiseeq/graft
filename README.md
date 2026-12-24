@@ -536,7 +536,7 @@ reaper's. `graft reap -- <command> [args]` runs any command so, without the
 config, the queue or the stats of `graft exec`; it passes SIGTERM on to the
 command alone and, once that ended, kills what is left at once.
 
-Heavy tasks, gate steps and `graft exec --heavy` get the admitted thread
+Heavy tasks, marked or run with `--heavy`, gate steps and `graft exec --heavy` get the admitted thread
 count as `GOMAXPROCS` where they run. Go uses it as the default `-p`, the
 number of packages it can build or test at once. For steps with a thread
 count (including steps using `{threads}`), graft removes inherited `-p` and
@@ -556,8 +556,7 @@ gets `GOMAXPROCS` only when the environment leaves it unset.
 
 On Linux, when akit's `busy --half` mode is active, a newly started local heavy scope
 gets a CPU quota of half the `runnable` limit of akit's `pressure.yaml`, or half
-the machine's threads without one. Child commands get `GOMAXPROCS` set to that half, rounded up to an integer, when the caller did
-not set it. The mode does not change tasks already running when enabled, and
+the machine's threads without one. Child commands get at most that half, rounded up to an integer, as `GOMAXPROCS`. The mode does not change tasks already running when enabled, and
 does not affect a `remote_heavy` host; off Linux it sets neither.
 
 A heavy command that is no task of the project (a one-off `go test`, a

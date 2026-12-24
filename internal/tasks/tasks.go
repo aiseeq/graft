@@ -7162,32 +7162,23 @@ func (r *Runner) heavyEnv(env, own []string, t *config.Task, threads string) ([]
 	return r.heavyAdmissionEnv(env)
 }
 
+// heavyThreadEnv gives heavy work the admitted threads over the caller's
+// GOMAXPROCS, which sessions set to 1 for what runs without the queue.
 func (r *Runner) heavyThreadEnv(env, own []string, t *config.Task, threads string) []string {
-	explicitUnmarked := r.explicitUnmarkedHeavyTask()
-	heavy := (t.Heavy || r.heavy > 0) && !explicitUnmarked
-	_, ownProcs := lookupEnv(own, "GOMAXPROCS")
-	_, procs := lookupEnv(env, "GOMAXPROCS")
+	heavy := t.Heavy || r.heavy > 0
 	if heavy {
 		env = append(env, ThreadsEnv+"="+threads)
 	}
-	_, inheritedProcs := lookupEnv(r.base, "GOMAXPROCS")
 	local := len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote
-	if r.halfProcs > 0 && local && !ownProcs && !explicitUnmarked {
-		if !inheritedProcs {
-			env = append(env, "GOMAXPROCS="+strconv.Itoa(r.halfProcs))
-		}
-	} else if !ownProcs && !explicitUnmarked && (heavy || !procs) {
+	if n, err := strconv.Atoi(threads); r.halfProcs > 0 && local && (err != nil || n > r.halfProcs) {
+		threads = strconv.Itoa(r.halfProcs)
+	}
+	_, ownProcs := lookupEnv(own, "GOMAXPROCS")
+	_, procs := lookupEnv(env, "GOMAXPROCS")
+	if !ownProcs && (heavy || !procs) {
 		env = append(env, "GOMAXPROCS="+threads)
 	}
 	return env
-}
-
-func (r *Runner) explicitUnmarkedHeavyTask() bool {
-	if len(r.frames) == 0 || r.frames[len(r.frames)-1].task != r.ForceHeavyTask || r.Config == nil {
-		return false
-	}
-	task := r.Config.Tasks[r.ForceHeavyTask]
-	return task != nil && !task.Heavy
 }
 
 func (r *Runner) heavyAdmissionEnv(env []string) ([]string, error) {

@@ -135,20 +135,23 @@ func TestMarkedLightTaskDoesNotEnterHeavyScope(t *testing.T) {
 	}
 }
 
-func TestExplicitUnmarkedHeavyKeepsStepThreadEnvironment(t *testing.T) {
+// An unmarked task run with --heavy waited in the queue as any heavy one: it
+// gets the admitted threads over the one its session gives light work.
+func TestExplicitUnmarkedHeavyGetsTheAdmittedThreads(t *testing.T) {
 	r := &Runner{
 		ForceHeavyTask: "task",
 		Config:         &config.Config{Tasks: map[string]*config.Task{"task": {}}},
 		frames:         []*frame{{task: "task"}},
 		heavy:          1,
+		base:           []string{"GOMAXPROCS=1"},
 	}
-	env, err := r.heavyEnv(nil, nil, &config.Task{Heavy: true}, "4")
+	env, err := r.heavyEnv(r.base, nil, &config.Task{}, "4")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range env {
-		if strings.HasPrefix(value, ThreadsEnv+"=") || value == "GOMAXPROCS=4" {
-			t.Fatalf("explicit unmarked task changed threads: %v", env)
+	for _, name := range []string{ThreadsEnv, "GOMAXPROCS"} {
+		if value, _ := lookupEnv(env, name); value != "4" {
+			t.Errorf("%s = %q, want 4", name, value)
 		}
 	}
 }
@@ -374,18 +377,5 @@ func TestHeavyDependencyWithoutCacheIsUnskippable(t *testing.T) {
 	err := formatHeavyGraphRefusal(r.Config, "check", w.misses)
 	if err == nil || !strings.Contains(err.Error(), "graft check --heavy") {
 		t.Fatalf("uncached dependency refusal = %v", err)
-	}
-}
-
-func TestExplicitUnmarkedHeavyKeepsStepThreadEnvironmentInHalfMode(t *testing.T) {
-	r := &Runner{ForceHeavyTask: "task", Config: &config.Config{Tasks: map[string]*config.Task{"task": {}}}, frames: []*frame{{task: "task"}}, heavy: 1, halfProcs: 4}
-	env, err := r.heavyEnv(nil, nil, &config.Task{}, "8")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, value := range env {
-		if strings.HasPrefix(value, ThreadsEnv+"=") || strings.HasPrefix(value, "GOMAXPROCS=") {
-			t.Fatalf("explicit unmarked task changed threads in half mode: %v", env)
-		}
 	}
 }

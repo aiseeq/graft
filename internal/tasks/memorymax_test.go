@@ -13,21 +13,23 @@ import (
 )
 
 func TestHalfModeHeavyEnv(t *testing.T) {
-	r := &Runner{halfProcs: 4, base: []string{}}
-	got, err := r.heavyEnv(nil, nil, &config.Task{Heavy: true}, "8")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if value, ok := lookupEnv(got, "GOMAXPROCS"); !ok || value != "4" {
-		t.Errorf("half-mode GOMAXPROCS = %q, %v; want 4", value, ok)
-	}
-	r.base = []string{"GOMAXPROCS=6"}
-	got, err = r.heavyEnv([]string{"GOMAXPROCS=6"}, nil, &config.Task{Heavy: true}, "8")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if value, ok := lookupEnv(got, "GOMAXPROCS"); !ok || value != "6" {
-		t.Errorf("caller GOMAXPROCS = %q, %v; want 6", value, ok)
+	for _, c := range []struct{ name, caller, threads, want string }{
+		{"half of the machine", "", "8", "4"},
+		{"over the caller's one thread", "1", "8", "4"},
+		{"over the caller's larger count", "6", "8", "4"},
+		{"no more than admitted", "", "2", "2"},
+	} {
+		r := &Runner{halfProcs: 4}
+		if c.caller != "" {
+			r.base = []string{"GOMAXPROCS=" + c.caller}
+		}
+		got, err := r.heavyEnv(r.base, nil, &config.Task{Heavy: true}, c.threads)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if value, _ := lookupEnv(got, "GOMAXPROCS"); value != c.want {
+			t.Errorf("%s: GOMAXPROCS = %q, want %s", c.name, value, c.want)
+		}
 	}
 }
 
