@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -601,6 +602,18 @@ func (c *Config) ReasonNotes() []string {
 	} {
 		for i, e := range check.exceptions {
 			missing(e.Reason, fmt.Sprintf("checks.%s.exceptions[%d] (%s)", check.name, i, e.Path), "say why the path is exempt")
+		}
+	}
+	if c.Deploy == nil {
+		return notes
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Deploy.Targets)) {
+		approved := c.Deploy.Targets[name].ApprovedRelease
+		if approved == nil {
+			continue
+		}
+		for i, at := range approved.Attribute {
+			missing(at.Reason, fmt.Sprintf("deploy.targets.%s.approved_release.attribute[%d]", name, i), "say why the commit belongs to "+at.Item)
 		}
 	}
 	return notes

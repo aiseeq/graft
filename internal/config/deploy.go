@@ -971,8 +971,6 @@ func (c *Config) validateAttribute(where string, r *ApprovedRelease) error {
 			return fmt.Errorf("%s.commit: %q is not a full commit hash (40 lowercase hex digits, 64 in a SHA-256 repository)", w, at.Commit)
 		case !c.isProjectKey(at.Item):
 			return fmt.Errorf("%s.item: %q is not an item of release_notes.jira.project_keys, such as PROJ-123", w, at.Item)
-		case strings.TrimSpace(at.Reason) == "":
-			return fmt.Errorf("%s.reason: required, why the commit belongs to %s", w, at.Item)
 		}
 		if j, ok := seen[at.Commit]; ok {
 			return fmt.Errorf("%s.commit: %s is attributed twice, in %s[%d] too", w, at.Commit, where, j)

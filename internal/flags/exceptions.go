@@ -6,11 +6,14 @@ package flags
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/aiseeq/graft/v2/internal/config"
 )
 
 // Rule mutes events of a class whose subject, or the field In names,
@@ -134,13 +137,12 @@ func parseRule(line string, knownEnvs []string) (Rule, error) {
 	for i := range parts {
 		parts[i] = strings.TrimSpace(parts[i])
 	}
-	names := []string{"env", "class", "substring", "reason"}
-	for i, p := range parts {
-		if p == "" {
-			return Rule{}, fmt.Errorf("empty %s in %q (a whole class is muted with substring *)", names[i], line)
+	for i, name := range []string{"env", "class", "substring"} {
+		if parts[i] == "" {
+			return Rule{}, fmt.Errorf("empty %s in %q (a whole class is muted with substring *)", name, line)
 		}
 	}
-	r := Rule{Class: parts[1], Substring: parts[2], Reason: parts[3]}
+	r := Rule{Class: parts[1], Substring: parts[2], Reason: cmp.Or(parts[3], config.NoReason)}
 	for _, p := range fieldPrefixes {
 		text, ok := strings.CutPrefix(r.Substring, p+":")
 		if !ok {

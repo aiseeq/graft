@@ -2354,7 +2354,8 @@ test|log_error|body:userID=0f1e2d3c|one account's data on test
 - `substring` is a part of the subject, case included, or `*` for the whole
   class. `body:` and `key:` look in the body or the key instead, and `subject:`
   is for a subject that itself begins with such a word.
-- All four fields are required. Only the reason may contain `|`.
+- Only the reason may be empty or contain `|`; an empty one reads `no reason
+  given`.
 - A malformed line is an error, and `graft check` finds it in the staged file.
 
 `graft flags mute <id>` takes the whole subject, or the part given by
@@ -2654,8 +2655,8 @@ PROJ-1 alone. graft cannot tell a key that opens the subject as a mention: begin
 such a commit with the key of its own item, or attribute it.
 
 `attribute` ties a commit already in history to its item. `commit` is the full
-hash, `item` a key of `project_keys`, `reason` is required, and each target has
-its own list. The revert of an attributed commit follows it; a commit that
+hash, `item` a key of `project_keys`, `reason` says why (graft names an entry
+without one), and each target has its own list. The revert of an attributed commit follows it; a commit that
 brings the work back needs its own entry. A bad entry is a config error, and so,
 in `graft check` and in every `graft deploy` command, is one that names an
 unknown commit or changes nothing.

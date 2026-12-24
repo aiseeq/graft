@@ -90,7 +90,6 @@ func TestParseRulesErrors(t *testing.T) {
 		"empty env":       "|log_error|disk|reason",
 		"empty class":     "*||disk|reason",
 		"empty substring": "*|log_error||reason",
-		"empty reason":    "*|log_error|disk|",
 		"unknown env":     "staging|log_error|disk|reason",
 		"empty body":      "*|log_error|body:|reason",
 		"whole body":      "*|log_error|body:*|reason",
@@ -98,6 +97,9 @@ func TestParseRulesErrors(t *testing.T) {
 		if _, err := ParseRules([]byte(line+"\n"), knownEnvs); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
+	}
+	if rules, err := ParseRules([]byte("*|log_error|disk|\n"), knownEnvs); err != nil || len(rules) != 1 || rules[0].Reason != "no reason given" {
+		t.Errorf("a rule without a reason mutes and says it has none: %+v, %v", rules, err)
 	}
 	_, err := ParseRules([]byte("*|a|b|c\nbad\nalso|bad\n"), knownEnvs)
 	if err == nil || !strings.Contains(err.Error(), "line 2") || !strings.Contains(err.Error(), "line 3") {

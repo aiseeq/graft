@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -2915,7 +2916,7 @@ func (g *gateRun) check(ctx context.Context, c deliveredCommit, line string, out
 		if named := slices.DeleteFunc(itemKeys(g.keyRe, nil, c), func(k string) bool { return k == at.Item }); len(named) > 0 {
 			instead = " instead of " + strings.Join(named, ", ")
 		}
-		g.app.printf("approved release: %s: attributed to %s%s: %s", line, at.Item, instead, at.Reason)
+		g.app.printf("approved release: %s: attributed to %s%s: %s", line, at.Item, instead, cmp.Or(strings.TrimSpace(at.Reason), config.NoReason))
 	}
 	if fail.keys = itemKeys(g.keyRe, g.conf, c); len(fail.keys) > 0 {
 		pass, err := g.gate.commit(ctx, fail.keys)

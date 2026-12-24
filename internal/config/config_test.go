@@ -557,10 +557,16 @@ deploy:
 	} else if at := cfg.Deploy.Targets["test"].ApprovedRelease.Attributed[sha]; at.Item != "PROJ-12" || at.Reason != "key left out" {
 		t.Errorf("attributed = %+v", cfg.Deploy.Targets["test"].ApprovedRelease.Attributed)
 	}
+	if cfg, err := Parse([]byte(attr("{commit: " + sha + ", item: PROJ-1, reason: ' '}"))); err != nil {
+		t.Errorf("attribute without a reason: %v", err)
+	} else if notes := cfg.ReasonNotes(); !slices.ContainsFunc(notes, func(n string) bool {
+		return strings.Contains(n, "deploy.targets.test.approved_release.attribute[0]: no reason given; say why the commit belongs to PROJ-1")
+	}) {
+		t.Errorf("notes = %q", notes)
+	}
 	for entries, want := range map[string]string{
 		"{commit: 0123456789ab, item: PROJ-1, reason: x}":                                                `attribute[0].commit: "0123456789ab" is not a full commit hash`,
 		"{commit: " + strings.ToUpper(sha) + ", item: PROJ-1, reason: x}":                                "is not a full commit hash (40 lowercase hex digits",
-		"{commit: " + sha + ", item: PROJ-1, reason: ' '}":                                               "attribute[0].reason: required, why the commit belongs to PROJ-1",
 		"{commit: " + sha + ", item: OTHER-1, reason: x}":                                                `attribute[0].item: "OTHER-1" is not an item of release_notes.jira.project_keys`,
 		"{commit: " + sha + ", item: PROJ-0, reason: x}":                                                 `"PROJ-0" is not an item`,
 		"{commit: " + sha + ", item: PROJ-1, reason: x}, {commit: " + sha + ", item: PROJ-2, reason: y}": "attribute[1].commit: " + sha + " is attributed twice, in deploy.targets.test.approved_release.attribute[0] too",
