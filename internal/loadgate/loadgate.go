@@ -598,7 +598,40 @@ func (m *machine) joinFIFO(ctx context.Context, s *seat, log io.Writer) (*lock.T
 	if s.waitsOn {
 		waits = &m.guardWaits
 	}
-	return m.joinTicket(ctx, s.loadPath, s.holder, s.first(), s.delay, log, waits)
+	return m.joinTicket(ctx, s.loadPath, s.holder, s.first(), s.delay, log, waits, m.loadQueueMessage)
+}
+
+// queueEstimateAge is how long a waiting task keeps its wait estimate: reading
+// the journal costs CPU, and every task in the queue does it.
+const queueEstimateAge = 10 * time.Minute
+
+func (m *machine) loadQueueMessage(ahead int) string {
+	if now := time.Now(); m.queueEstimateAt.IsZero() || now.Sub(m.queueEstimateAt) >= queueEstimateAge {
+		m.queueEstimate, m.queueEstimateAt = "", now
+		if statsPath, err := stats.Path(); err == nil {
+			m.queueEstimate = queueWaitEstimate(m.forecast, filepath.Join(filepath.Dir(statsPath), "admissions.jsonl"), now)
+		}
+	}
+	return queueWaitMessage(m.name, ahead, m.queueEstimate)
+}
+
+// queueWaitMessage opens like the message of the other queues: other tools know
+// a wait by these words.
+func queueWaitMessage(name string, ahead int, estimate string) string {
+	return fmt.Sprintf("graft: waiting in the load.lock queue: %s has not started; tasks ahead: %d (graft queue lists them)%s", name, ahead, estimate)
+}
+
+// queueWaitEstimate says how long tasks of a like cost waited lately, or
+// nothing when the cost is unknown or the journal has too few of them.
+func queueWaitEstimate(forecast stats.CostForecast, journalPath string, now time.Time) string {
+	if forecast.By == "" || forecast.By == "none" || forecast.CoreS <= 0 {
+		return ""
+	}
+	median, p90, ok := stats.RecentAdmissionWaits(journalPath, forecast.CoreS, now)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("; tasks of this cost waited %s in the median, 1 in 10 over %s (last 6h)", median.Round(time.Second), p90.Round(time.Second))
 }
 
 // waitTurn waits until ticket heads the queue of the lock at path and the
@@ -1441,6 +1474,9 @@ type machine struct {
 	meter          machineMeter
 	lastView       pressure.Verdict
 	haveView       bool
+	// queueEstimate is the wait estimate a queued task prints, as of queueEstimateAt.
+	queueEstimate   string
+	queueEstimateAt time.Time
 
 	lastLoggedPriorityNames string
 	loggedWaitKeys          map[waitReasonIdentity]struct{}

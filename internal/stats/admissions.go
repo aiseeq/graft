@@ -4,12 +4,79 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 )
+
+// RecentAdmissionWaits returns median and 90th percentile wait for admitted
+// records in the same forecast band from the last six hours of the journal.
+func RecentAdmissionWaits(path string, forecast float64, now time.Time) (time.Duration, time.Duration, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0, false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, 0, false
+	}
+	const maxTail = 4 << 20
+	start := max(info.Size()-maxTail, 0)
+	if _, err := f.Seek(start, 0); err != nil {
+		return 0, 0, false
+	}
+	data, err := io.ReadAll(io.NewSectionReader(f, start, info.Size()-start))
+	if err != nil {
+		return 0, 0, false
+	}
+	if start > 0 {
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			data = data[i+1:]
+		}
+	}
+	type sample struct {
+		Time     time.Time `json:"time"`
+		Verdict  string    `json:"verdict"`
+		Waited   float64   `json:"waited_s"`
+		Forecast *float64  `json:"forecast_core_s"`
+	}
+	var waits []float64
+	band := forecastBand(forecast)
+	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
+		var a sample
+		if json.Unmarshal(line, &a) == nil && a.Forecast != nil && a.Verdict == "admitted" && !a.Time.Before(now.Add(-6*time.Hour)) && !a.Time.After(now) && forecastBand(*a.Forecast) == band {
+			waits = append(waits, a.Waited)
+		}
+	}
+	if len(waits) < 5 {
+		return 0, 0, false
+	}
+	sort.Float64s(waits)
+	median := waits[len(waits)/2]
+	if len(waits)%2 == 0 {
+		median = (waits[len(waits)/2-1] + median) / 2
+	}
+	p90 := waits[(len(waits)*9+9)/10-1]
+	return time.Duration(median * float64(time.Second)), time.Duration(p90 * float64(time.Second)), true
+}
+
+func forecastBand(s float64) int {
+	switch {
+	case s < 10:
+		return 0
+	case s < 60:
+		return 1
+	case s < 300:
+		return 2
+	default:
+		return 3
+	}
+}
 
 // AdmissionTotals separates time behind other tickets from all wait
 // reasons (including quiet). Behind is a second attribution of Queue.

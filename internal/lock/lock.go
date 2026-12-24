@@ -145,7 +145,7 @@ func AcquireFIFOMode(ctx context.Context, path string, mode Mode, timeout time.D
 	var waited time.Duration
 	var behind string // the first one waited behind, whatever a later turn meets
 	for {
-		lk, w, err := waitFIFO(ctx, path, mode, timeout, ticket.name, holder, log, nil, nil)
+		lk, w, err := waitFIFO(ctx, path, mode, timeout, ticket.name, holder, log, nil, nil, nil, nil)
 		if behind == "" {
 			behind = w.Behind
 		}
@@ -185,7 +185,7 @@ type FIFOWait struct {
 	Quiet  time.Duration
 }
 
-func waitFIFO(waitCtx context.Context, path string, mode Mode, timeout time.Duration, ticket, holder string, log io.Writer, waits *GuardWaits, quiet func() (bool, error)) (*Lock, FIFOWait, error) {
+func waitFIFO(waitCtx context.Context, path string, mode Mode, timeout time.Duration, ticket, holder string, log io.Writer, waits *GuardWaits, quiet func() (bool, error), queueMessage func(int) string, queueState *queueMessageState) (*Lock, FIFOWait, error) {
 	var said string
 	var behind string
 	var waitedOn string
@@ -208,7 +208,7 @@ func waitFIFO(waitCtx context.Context, path string, mode Mode, timeout time.Dura
 		return nil, seen(), err
 	}
 	for {
-		report := queueWaitReporter{interval: interval, log: log, waits: waits}
+		report := queueWaitReporter{interval: interval, log: log, waits: waits, queueMessage: queueMessage, queueState: queueState}
 		// After the first poll the caller counts the entire queue wait.
 		waits = nil
 		queue, err := queueForTicket(waitCtx, path, ticket, report)
@@ -245,7 +245,18 @@ func waitFIFO(waitCtx context.Context, path string, mode Mode, timeout time.Dura
 				fmt.Fprintf(log, "graft: waiting for the %s lock %s (%s)\n", mode, filepath.Base(path), describeWait(path))
 			}
 		}
-		said, behind = logQueueAhead(queue, ticket, filepath.Base(path), said, behind, log)
+		if report.queueMessage != nil {
+			aheadItems := queueAhead(queue, ticket)
+			ahead := len(aheadItems)
+			if behind == "" && ahead > 0 {
+				behind = aheadItems[0]
+			}
+			if ahead > 0 && report.queueState.shouldSay(ahead) {
+				fmt.Fprintln(log, report.queueMessage(ahead))
+			}
+		} else {
+			said, behind = logQueueAhead(queue, ticket, filepath.Base(path), said, behind, log)
+		}
 		next := time.Now().Add(queueLook)
 		if nextMessage.Before(next) {
 			next = nextMessage
@@ -422,9 +433,30 @@ const guardRetry = 20 * time.Millisecond
 type GuardWaits [][2]time.Time
 
 type queueWaitReporter struct {
-	waits    *GuardWaits
-	interval time.Duration
-	log      io.Writer
+	waits        *GuardWaits
+	interval     time.Duration
+	log          io.Writer
+	queueMessage func(int) string
+	queueState   *queueMessageState
+}
+
+// queueMessageEvery is how often a ticket behind others says that it waits. A
+// variable for the tests.
+var queueMessageEvery = time.Minute
+
+type queueMessageState struct {
+	lastCount int
+	lastTime  time.Time
+}
+
+// shouldSay reports whether a ticket with count others ahead says so now: at
+// first, once the queue ahead has halved, and every queueMessageEvery.
+func (s *queueMessageState) shouldSay(count int) bool {
+	if s.lastCount == 0 || count <= s.lastCount/2 || time.Since(s.lastTime) >= queueMessageEvery {
+		s.lastCount, s.lastTime = count, time.Now()
+		return true
+	}
+	return false
 }
 
 type queueGuardLock struct {

@@ -164,10 +164,18 @@ func JoinFIFOWithGuardWaits(ctx context.Context, path, holder string, priority b
 // priority ticket keeps its turn, and takes the delay when it
 // moves back to the ordinary ones.
 func JoinFIFOLater(ctx context.Context, path, holder string, priority bool, delay, timeout time.Duration, log io.Writer, waits *GuardWaits) (*Ticket, error) {
+	return JoinFIFOLaterWithQueueMessage(ctx, path, holder, priority, delay, timeout, log, waits, nil)
+}
+
+// JoinFIFOLaterWithQueueMessage uses message for load-specific queue progress.
+func JoinFIFOLaterWithQueueMessage(ctx context.Context, path, holder string, priority bool, delay, timeout time.Duration, log io.Writer, waits *GuardWaits, message func(int) string) (*Ticket, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("creating the lock directory: %w", err)
 	}
-	report := queueWaitReporter{interval: timeout, log: log, waits: waits}
+	report := queueWaitReporter{interval: timeout, log: log, waits: waits, queueMessage: message}
+	if message != nil {
+		report.queueState = &queueMessageState{}
+	}
 	text := ticketText(holder)
 	fl, name, at, err := placeTicket(ctx, path, text, place{delay: delay, priority: priority}, report)
 	if err != nil {
@@ -233,7 +241,7 @@ func (t *Ticket) Acquire(ctx context.Context, timeout time.Duration, log io.Writ
 			return false, nil
 		}
 		return quiet()
-	})
+	}, t.report.queueMessage, t.report.queueState)
 }
 
 // endDelay sees to it, once the ticket's delay is over, that no later ticket

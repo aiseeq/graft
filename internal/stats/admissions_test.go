@@ -2,6 +2,7 @@ package stats
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -418,5 +419,32 @@ func TestAdmissionControlGateThirdAttempt(t *testing.T) {
 	if report.Groups["C2"].Tickets != 1 || report.Groups["U"].Tickets != 0 ||
 		report.Unlinked != 0 || report.CallerSteps != 1 || report.CallerWait != 5*time.Second {
 		t.Fatalf("two worker attempts before local winner: %+v", report)
+	}
+}
+
+func TestRecentAdmissionWaitsSkipsMissingForecast(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "admissions.jsonl")
+	now := time.Date(2026, 12, 24, 13, 6, 0, 0, time.UTC)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 5; i++ {
+		_, err = f.WriteString(`{"time":"2026-12-24T13:00:00Z","verdict":"admitted","waited_s":` + fmt.Sprint(i) + `}` + "\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := RecentAdmissionWaits(path, 5, now); ok {
+		t.Fatal("missing forecasts counted as zero cost")
+	}
+}
+
+func TestRecentAdmissionWaitsSkipsMissingJournal(t *testing.T) {
+	if _, _, ok := RecentAdmissionWaits(filepath.Join(t.TempDir(), "admissions.jsonl"), 5, time.Now()); ok {
+		t.Fatal("missing journal supplied a wait estimate")
 	}
 }

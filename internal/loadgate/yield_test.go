@@ -655,7 +655,7 @@ func TestCancelledResumeKeepsItsQuietWait(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		waiting := waitLog()
-		behind := &signalWriter{text: "queue behind", seen: make(chan struct{})}
+		behind := &signalWriter{text: "ordinary has not started", seen: make(chan struct{})}
 		ordinary := startWait(ctx, "ordinary", nil, path, "", io.MultiWriter(waiting, behind))
 		awaitSignal(t, waiting.seen, "the ordinary task to wait for the load")
 		ticket, err := lock.JoinFIFO(context.Background(), path, "graft deploy (starting a heavy task)", true)

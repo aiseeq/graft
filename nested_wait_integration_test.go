@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -148,25 +147,9 @@ func bothChildrenWaiting(t *testing.T, path, output string) bool {
 	if len(pids) != 1 {
 		return false
 	}
-	for line := range strings.SplitSeq(output, "\n") {
-		const queueWait = "waiting in the load.lock queue behind graft work"
-		if !strings.Contains(line, queueWait) {
-			continue
-		}
-		at := strings.LastIndex(line, "pid ")
-		if at < 0 {
-			continue
-		}
-		fields := strings.Fields(line[at+4:])
-		if len(fields) == 0 {
-			continue // the line is still being written
-		}
-		pid, err := strconv.Atoi(strings.TrimSuffix(fields[0], ","))
-		if err == nil && pids[pid] {
-			return true
-		}
-	}
-	return false
+	// The load queue of the test holds only the two children: the other one is
+	// behind the child that waits for the load.
+	return strings.Contains(output, "waiting in the load.lock queue: work has not started; tasks ahead: 1 ")
 }
 
 func waitingAdmissionPIDs(t *testing.T, path string) map[int]bool {
