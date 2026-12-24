@@ -1,19 +1,22 @@
 # graft
 
-One command line for the development workflow of every repository you work
-in, in place of a Makefile and shell glue. `graft commit` stages changes,
-bumps the version, checks content and staged Markdown lex outputs, commits
-with the work item key taken from the branch name, and pushes to every remote.
-`graft amend` performs the same content checks without pushing. Neither runs
-the full gate or waits for the machine. Run `graft gate` for the full gate;
-install and release also run it. Hooks installed by `graft init` keep
-plain `git commit` out while letting git's own merges, rebases and
-cherry-picks through content checks. Around the commit: project tasks with
-dependencies and locks, background services, a disposable test database,
-pinned tools, the event journal (flags) and a deploy wrapper.
+One command line for the development workflow of every repository you work in,
+in place of a Makefile and shell glue. graft is a single Go binary, and its core
+needs no shell. What differs between projects lives in
+[`.graft.yaml`](#graftyaml) at the repository root.
 
-What differs between projects lives in `.graft.yaml` at the repository root.
-graft is a single Go binary with no shell dependency in its core.
+- `graft commit` checks the content, commits with the work item key taken from
+  the branch name and pushes to every remote. `graft amend` does not push.
+- `graft gate` runs the project's checks; commit and amend do not run it.
+- `graft init` installs hooks that keep a plain `git commit` out and let git's
+  own merges, rebases and cherry-picks through the content checks.
+- `graft <task>` runs project tasks with dependencies and locks, background
+  services, a disposable test database and pinned tools.
+
+[Commands](#commands) lists the rest: merge, release, deploy, the event journal
+and more. Heavy work of all projects waits in one queue of the machine (see
+[Heavy tasks](#heavy-tasks)) or goes to another machine (see
+[remote_heavy](#remote_heavy)).
 
 ## Install
 
@@ -23,1366 +26,751 @@ echo GRAFT_PILOT=$HOME/src/some-project > .env   # a project of yours that uses 
 go run . install    # builds, checks, runs the pilot's gate, atomically replaces ~/bin/graft
 ```
 
-and later `git pull && go run . install` in that checkout. Every project's
-hooks run `~/bin/graft`, so before replacing it `install` runs the gate of
-one project, the pilot (`GRAFT_PILOT` in `.env`, which git ignores), with
-the new binary first on `PATH`; a failing gate always refuses installation.
-The installed graft runs the pilot gate only to diagnose the failure.
-Without a pilot it refuses;
-`go run . install -- --no-pilot` skips it,
-for a first install or a machine with no project yet. Put `~/bin` on
-`PATH`. `go install github.com/aiseeq/graft/v2@latest` works too, but puts a
-second graft in GOBIN (`~/go/bin`): the hooks run whichever comes first on
-`PATH`, so keep one. Requires git 2.31 or newer, `graft worktree clean` and
-`check` 2.34. A project can require a graft version with
-`graft: ">=X.Y.Z"` in `.graft.yaml`: an older graft refuses to work on it.
-The install hints install the latest: graft versions are not pinned.
+`install` runs graft's own gate and race tests, so it needs docker, a C
+compiler and, on `PATH`, `glint` (`go run . tools install`), `staticcheck`
+(`go install honnef.co/go/tools/cmd/staticcheck@latest`) and `tk`, a ticket
+tool that is not public. A missing one fails the install. Without them use
+`go install`, below.
 
-Settings that belong to the person rather than to a project live in
-`<user config dir>/graft/config.yaml` (`~/.config/graft/config.yaml` on
-Linux):
+Update with `git pull && go run . install` in the same checkout. Put `~/bin`
+on `PATH`.
+
+Every project's hooks run `~/bin/graft`, so `install` first runs the gate of
+one project, the pilot, with the new binary. `GRAFT_PILOT` in `.env` (ignored
+by git) names it. A failing gate refuses the installation; the installed graft
+then runs the same gate only to show whether the failure is new. Without a
+pilot `install` refuses. On a first install, or on a machine with no project
+yet, skip it with `go run . install -- --no-pilot`.
+
+`go install github.com/aiseeq/graft/v2@latest` works too, but puts a second
+graft in GOBIN (`~/go/bin`). Hooks run whichever comes first on `PATH`, so keep
+one.
+
+graft needs git 2.31 or newer; `graft worktree clean` and `check` need 2.34. A
+project can require a version with `graft: ">=X.Y.Z"` in `.graft.yaml`, and an
+older graft refuses to work on it. Keep the same graft version on every machine
+that shares a queue or runs `remote_heavy` steps, and in the scripts a deploy
+runs: older versions do not know newer commands and queue formats.
+
+### User config
+
+Settings of the person rather than of a project live in
+`<user config dir>/graft/config.yaml` (`~/.config/graft/config.yaml` on Linux).
+Every key is optional. An unknown key is an error. A command reads the file
+once, so a change applies to the commands started after it.
 
 ```yaml
 jira:
-  env_file: ~/secrets/jira.env   # deploy release notes: JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN
+  env_file: ~/secrets/jira.env   # JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN for release notes
 tools:
-  bin_dir: ~/bin                 # where graft tools install puts binaries; default: go install's GOBIN
+  bin_dir: ~/bin                 # where graft tools install puts binaries; absolute or ~/; default: GOBIN
 leaks:                           # keep private names out of public repositories (see Checks)
-  public_remotes: [github.com/someone/]       # a repository with a remote under one of these is public
-  private_remotes: [github.com/someone/secret-tool]  # private even under a public prefix: the narrower prefix wins
+  public_remotes: [github.com/someone/]       # required: a repository with a remote under one of these is public
+  private_remotes: [github.com/someone/secret-tool]  # private even under a public prefix
+  github_visibility: false       # true: ask gh whether a repository is public (see Checks)
   private_sources: [~/work/projectA]          # private projects: their Go declarations are private names
   terms_file: ~/.config/graft/private-terms   # "kind: regexp" per line: keys, domains, addresses, names
-  min_name_length: 10                         # default 10
+  min_name_length: 10            # default 10
   allow:
     - {term: SomeName, reason: why this name is fine everywhere}
 worktree_clean:                  # what goes from the remotes by content (see Worktrees)
   authors: [you@example.com]     # your own author emails; none: only ancestors of the trunk go
   open_prs:                      # hosts other than GitHub: prints the branches open PRs come from and go to, one per line
     - {host: example.org, run: [list-open-prs, "{owner}", "{repo}"]}
-load:                            # heavy tasks on a shared machine (heavy: true in a task)
+load:                            # the queue of heavy tasks (see The load queue); 0 means the default
   threads: 4                     # default 4: {threads}, GRAFT_THREADS and GOMAXPROCS in heavy tasks
-  settle: 10s                    # sliding window for the mean runnable count
-  interval: 5s                   # minimum gap between heavy admissions on this machine
-  poll: 5s                       # default 5s; 0 anywhere here means the default
-                                 # without a disk state source a poll under 5s waits 5s, the IO pressure window; a retry or a deadline can still end it early
-  continue:                      # on a host of remote_heavy: the next step of a check passes the queue (see below); no key: every step queues
-    passes: 2                    # tasks admitted this way that run at once
-    load: 20                     # runnable count and LA1 must be below it, below half of it in half mode
-    free: 10GB                   # MemAvailable must be at least this; units MB, GB, MiB, GiB
-    work: 120s                   # run time of the steps since the last ordinary admission
-    gap: 30s                     # longest pause between two steps
-  order: arrival                 # default; cost: cheap tasks go ahead of dear ones that came up to an hour earlier (see below)
-limits:                          # graft stats marks the tasks over them, by median without the waits; a run over says so when it ends; project .graft.yaml limits override these except machine-wide light
-  gate: 1m                       # default 1m: the full graft gate
-  task: 8m                       # default 8m: any other task, a test run before a deploy, merge or release
-  commit: 10s                    # default 10s: commit or amend, including waits and any push
-  light: 10s                     # default 10s: machine-wide heavy boundary; only this user config may set it
+  settle: 10s                    # default 10s: window for the mean runnable count
+  interval: 5s                   # default 5s: minimum gap between admissions on this machine
+  poll: 5s                       # default 5s; without a disk state source a shorter poll waits 5s too
+  order: arrival                 # default arrival; cost: cheap tasks first
+  continue:                      # on a remote_heavy host only; no key: every step queues; the values shown are the defaults
+    passes: 2
+    load: 20
+    free: 10GB                   # MB, GB, MiB or GiB
+    work: 120s
+    gap: 30s
+limits:                          # graft stats marks tasks over them, by median without the waits; a run over one says so as it ends
+  gate: 1m                       # default 1m: the full gate
+  task: 8m                       # default 8m: any other task
+  commit: 10s                    # default 10s: commit or amend, waits and push included
+  light: 10s                     # default 10s: boundary of a heavy command; a project cannot override this one
 commit:
-  conventional: true             # default false: graft commit refuses a subject that is not Conventional Commits
-  local_branches: ['nightly/*']  # a plain git commit on these passes the hook after the checks: no gate, version or push
+  conventional: true             # default false: refuse a subject that is not Conventional Commits
+  local_branches: ['nightly/*']  # branches where plain git commit is allowed
 modules:
-  latest: [github.com/someone/, example.org/team/] # raise these modules before graft release and install
-remote_heavy:
+  latest: [github.com/someone/, example.org/team/] # raise these modules before release and install
+  foreign_go: false              # true: raise every other Go requirement too
+remote_heavy:                    # another machine for heavy work (see remote_heavy)
   host: pc
-  up: [scripts/remote.sh, up]
-  run: [scripts/remote.sh, run]
-  git: false                    # set true when run carries the tree's Git metadata
-  test_db: [ssh, -o, BatchMode=yes, pc, graft, testdb, server] # optional: brings the test database server up on the host, outside run's sandbox
-  load: [ssh, -o, BatchMode=yes, pc, cat, /proc/loadavg] # optional: prints the host's load average
-  threads: 16
-  when: busy                    # default for user config; also: always
-  broken_exit: 125              # run's transport failure status
+  up: [pc-heavy, up]             # a program on PATH or an absolute path; ~ is not expanded
+  run: [pc-heavy, run, --tree, "{root}", --]
 install:
-  hosts: [pc]                   # copy installed binaries to the same absolute path
+  hosts: [pc]                    # copy installed binaries to the same absolute path there
 merge:
-  tree: fixed                   # default temporary; for projects whose merge.tree is unset (see graft merge)
+  tree: fixed                    # default temporary; for projects whose merge.tree is unset (see graft merge)
 ```
 
-Machine pressure limits are shared with akit's `busy` command. Set them in
-`<user config dir>/akit/pressure.yaml` (Linux: `~/.config/akit/pressure.yaml`),
-using the [akit pressure keys and defaults](https://github.com/aiseeq/akit/blob/main/pressure/limits.go).
-A waiting task takes a change at its next measurement.
-The keys are `runnable`, `max_io_full`, `max_dirty_mb`, `max_mem_some`,
-`max_swap_kbs` and `swap_window`; graft's `load:` holds only its task queue
-settings.
+`leaks` needs `private_sources` or `terms_file`. Its remotes are written as
+`host/path`, without a scheme or a user. A remote that matches a private prefix
+is private whatever public prefix also matches.
 
-With `commit.conventional` graft commit wants the subject as `type(scope)!:
-description`, the type one of build, chore, ci, docs, feat, fix, perf,
-refactor, revert, style, test; git's own `Revert "..."` passes. The project
-setting overrides the user config, including `false` overriding `true`.
+A project's `limits`, `commit.conventional`, `merge.tree` and `remote_heavy`
+override these. `false` overrides `true`, and a project's `remote_heavy`
+replaces the user's as a whole.
 
-`commit.local_branches` are branches whose commits stay on the machine until
-the project merges them, such as a batch of edits a scheduled tool leaves for
-the project to look at: there a plain `git commit` passes the pre-commit hook
-after the checks (secrets, large files), without the gate and the version
-bump, and nothing is pushed. Merging the branch brings the gate (see Hooks).
+With `commit.conventional`, a subject is `type(scope)!: description` with the
+type build, chore, ci, docs, feat, fix, perf, refactor, revert, style or test.
+git's own `Revert "..."` passes.
 
-`modules.latest` lists Go module and npm git repository path prefixes. Before
-`graft release` and before an install task builds a binary, graft raises
-matching Go requirements in tracked `go.mod` files to the latest versions
-visible through the user's Go proxy settings, then tidies the module and
-refreshes an existing vendor tree. Set `modules.foreign_go: true` in the user
-config to also raise every other Go requirement, within its current major
-version; if Go reports that one requested version conflicts with another
-module's requirement, graft removes that module's pin and retries, letting Go
-select a compatible version. Add a `replace` with no version on its left side
-for a foreign module to `go.mod` to keep the replacement source code in use;
-Go may still raise its `require` version as a transitive dependency, while
-builds use the version or source named by `replace`, and one for a single
-version stops applying then. Replaced modules are skipped as direct raise
-candidates. A failed foreign Go raise, a downgrade of an existing requirement,
-or a change to the `go` or `toolchain` directive is rolled back with its
-`go.sum` changes and reported as a warning, while raises of `modules.latest`
-remain. A `vendor/modules.txt` tree skips the foreign Go raise with a warning.
-Set `GRAFT_MODULES_HOLD=1` to skip the raise during `graft release` and
-install. An install at a commit that carries a version tag installs that
-release as it is, and a `graft release` inside an install task keeps the
-modules the install has raised. `graft gate` checks the current tree and does not raise modules.
-Graft also
-raises npm dependencies in `package.json` whose
-git URL is under one of those prefixes and ends in a `#vX.Y.Z` semver tag; npm
-ranges, shorthand specs, branches, and commit hashes stay as they are. When a
-`package-lock.json` covers the package, graft refreshes its resolved commit
-with `npm install --package-lock-only` followed by
-`npm update <name> --package-lock-only`. npm must be installed when a matching
-dependency can be raised.
+`commit.local_branches` are branches whose commits stay on this machine until
+the project merges them, such as edits a scheduled tool leaves for review. A
+plain `git commit` there passes the hook after the secret and large-file checks:
+no gate, no version bump, no push. The gate runs when the branch is merged (see
+Hooks).
 
-A public Go proxy answers `@latest` from a cache that lags a push by up to half
-an hour, so list your own Go prefixes in `GONOPROXY` (`go env -w
-GONOPROXY=example.com/you/*`): their latest version then comes from the
-repository itself.
-A hotfix or release branch (`deploy.hotfix.branches`, `version.build_branches`)
-keeps its Go and npm dependency versions, and graft says so: it carries a
-candidate someone approved, and a raise there would ship a change outside the
-approval (`approved_release` counts a changed `go.mod` as shipped unless no
-shipped binary's module moves); the
-trunk takes the raise.
-Projects can also set `modules.hold_branches` to branch globs for this behavior
-without enabling any of the deploy or version behavior of those other settings.
-On matching branches graft leaves module requirements alone and reports
-`modules.hold_branches` as the reason.
-Offline or otherwise unknown latest versions produce a warning and leave that
-dependency alone. Release and install raise modules in a temporary worktree
-and gate the resulting dependency commit before advancing the main branch.
-An unrelated dirty file does not block that fast-forward and stays local; if
-a dirty path overlaps a path in the raise commit, graft reports
-`graft: modules not raised` with the conflicting path and leaves the raise
-unapplied. Install makes its build clone from the raised commit, so the
-installed binary includes the raised module versions.
-Install pushes a raised trunk only when every configured push URL has that
-branch exactly at the raise commit's parent; otherwise it warns and leaves the
-raise unpublished. Publish local commits with `git push <URL> <branch>` after
-reconciling any remote changes. A failed gate discards the raise, reports
-`graft: modules not raised`, and
-continues on the original commit; a release then runs its full gate on that
-commit before publishing. Without
-`modules.latest` or `modules.foreign_go`, module versions are left alone.
+### Raising modules
 
-A gate whose last 5 runs that really ran their steps each stayed under 2 s CPU
-and 300 MB, since the last change to the parts of the config the gate depends
-on, does not wait for a busy machine. Changes to `version`, `ticket`, `push`,
-`checks`, `commit`, `merge`, `deploy`, `release_notes`, `release`, `flags`,
-`limits` and `worktree` do not reset that history:
-it says so, its heavy tasks run with it, under the same memory ceiling. When a
-busy gate splits steps between this machine and its host, the local remainder
-can also skip the queue after five matching runs whose local steps stay under
-those limits. The work tree of `graft merge` is new, so its gate has no such
-history and is never light, unless `merge.tree: fixed` keeps it at one path. A heavy
-task, and any other gate as a whole, starts when the machine is not busy,
-using measurements from `github.com/aiseeq/akit/v2/pressure`. The mean number
-of runnable tasks must be below `runnable` in `pressure.yaml` (the machine's
-thread count by default, halved in half mode). The 1-minute load average must
-be below that same `runnable`, or below the machine's thread count when
-`runnable` is unset or higher, halved in half mode too: the ten-second mean can
-fall into the gaps between the bursts of a multi-process task, and LA1
-still sees that load. The wait names LA1 and its limit, `pressure.yaml
-runnable` or `machine threads`. Equality blocks in both checks.
-The queue head reads `procs_running` in `/proc/stat`, subtracting the reader
-each time. It averages the readings over a sliding `load.settle` window
-(10 seconds by default). It samples once a second, or more often for windows
-shorter than three seconds. Sampling continues between pressure checks and
-across polls while the queue waits. The count covers the whole machine,
-including processes in containers outside the command's process tree.
+`modules.latest` lists path prefixes of Go modules and npm git repositories.
+Before `graft release`, and before an install task builds a binary, graft raises
+matching dependencies to their latest versions. `graft gate` never raises them.
 
-Heads share observations in `load.lock.runnable` in the user cache. The
-next head can use a full window immediately, including after a cancellation.
-If the window is incomplete it waits for the remaining coverage. With no
-observations, or a gap of more than 1.5 seconds between samples, it collects
-a fresh window before admission, unless one of two other measurements covers
-it.
+- **Go.** Requirements in tracked `go.mod` files go to the latest version the
+  Go proxy settings show, then graft tidies the module and refreshes an
+  existing vendor tree. A public proxy may answer `@latest` up to half an hour
+  late, so list your prefixes in `GONOPROXY`:
+  `go env -w GONOPROXY=example.com/you/*`.
+- **npm.** Dependencies in `package.json` whose git URL is under a prefix and
+  ends in a `#vX.Y.Z` tag. Ranges, shorthand specs, branches and commit hashes
+  stay. An existing `package-lock.json` is refreshed too. npm must be installed.
+- **`modules.foreign_go: true`** raises every other Go requirement within its
+  major version. A version that conflicts with another module's requirement is
+  left to Go. A failed raise, a downgrade, or a change of the `go` or
+  `toolchain` directive is rolled back with a warning, and the raises of
+  `modules.latest` stay. A tree with `vendor/modules.txt` skips this step.
 
-The first is the kernel's own count. Each sample, and each admission, keeps
-the run and wait time of `/proc/schedstat` (format `version 17`) in the same
-file; its growth over a gap is the load of that gap, also while no graft
-sampled. A mean over the gap would hide a load that came at its end, so all
-the work counted is taken to have come within the last `load.settle`. While
-even that is below the `runnable` limit, and the current samples and LA1 are
-too, the head is admitted once `load.settle` has passed since the last sample
-before the gap. The count must not begin before the last admission. Without
-the file, in another format, after a change of the CPU set, a counter that
-went back, a reboot or a suspend, it is not used. Where the kernel counts more than
-`procs_running` shows, the head just samples as usual.
+A module with a `replace` is not raised. To hold a foreign module, add a
+`replace` with no version on its left side: one for a single version stops
+applying when Go raises the `require` transitively. An unknown latest version
+(offline, say) is a warning and leaves the dependency alone.
 
-The second: one second of samples is enough when the
-load of the last minute is known to be low: LA1 and the mean of those samples
-are both below 0.75 of the limit (the lower of the `runnable` limit in force,
-halved in half mode, and the LA1 limit), and no heavy task admitted within
-the last minute still runs, as LA1 may not show such a task yet. The task
-admitted this way is a fresh one itself, so while it runs the next head
-collects the full window: several tasks queued on an idle machine do not
-start together. An unknown LA1, no recorded last admission, or a live
-admission marker that cannot be read or has no boot time (written by an older
-graft) keeps the full window. Each sampling interval carries equal
-weight even if pressure checks run more often. Just before leaving the
-queue, the head checks the age of the last sample under the queue guard.
-If it is over 1.5 seconds old, the head keeps its tickets and checks all
-pressure measures again. A placement probe may use a short initial sample
-to choose where to queue. Only the head can admit a task.
+graft makes the raise in a temporary worktree, commits it, gates that commit and
+then fast-forwards the branch. The raise is dropped, with `graft: modules not
+raised` and the reason, when its gate fails or when a changed local file
+overlaps it; other local changes do not matter. Release and install then go on
+with the original commit, and a release runs its full gate on it.
 
-The machine must also be free of disk freezes, with
-the IO pressure of the last 5 seconds below `max_io_full`, no write-out
-going on (dirty and writeback memory of `/proc/meminfo` below
-`max_dirty_mb`, by default the machine's own background write-out threshold
-`vm.dirty_background_bytes` or `_ratio`), and not the
-memory pressure above `max_mem_some` while the machine swaps more than
-`max_swap_kbs`: swap in use is no harm, and swapping without memory pressure
-neither. The disk is read from the disk state source on
-`$XDG_RUNTIME_DIR/io-state.sock`; without the
-source, or when it fails, graft says so once per look at the machine (a task
-with `remote_heavy` under `when: busy` looks twice: before it chooses the
-host, and when it waits here) and
-measures the IO pressure by the `full` total of `/proc/pressure/io` over
-`swap_window` (between readings while it waits); a system without that file
-either leaves the disk unchecked, and says so. The quiet mode of `busy --quiet-until TIME`
-or `busy --quiet DURATION` (akit) makes the machine busy until that time,
-whatever it measures: the wait says "quiet mode until HH:MM" (the date too
-when it is not today), and `busy --quiet-off` ends it sooner. A priority task
-of `graft deploy` waits for it as for any busy machine, as long as it lasts,
-using the same FIFO queue as ordinary heavy tasks; `deploy.load_wait` only
-measures that wait. A measure akit reports as busy also blocks work when
-graft does not recognize its name. Graft reports missing measurements.
-With a runnable limit, ordinary admissions wait for missing runnable or LA1
-readings. Without `/proc/stat` and without a configured runnable limit, the
-queue can still operate on systems without these measures.
+An install pushes the raised branch only when every push URL has that branch
+exactly at the parent of the raise. Otherwise it warns and keeps the raise
+local: reconcile the remote and run `git push <URL> <branch>`.
 
-Heavy tasks of all projects share the machine's queue in the user cache
-(`graft/load.lock`). The queue head checks the time since the last admission
-and the current machine measurements. It records its admission time atomically
-in `load.lock.last` before releasing the queue lock. On Linux the timestamp
-and samples use `CLOCK_BOOTTIME` and the kernel boot ID, so changing the wall
-clock cannot shorten the interval. Other systems use the wall clock. The
-head replaces a malformed timestamp, a timestamp from a previous boot or
-an old-format timestamp with the current time under the lock. The queue
-then waits one interval, collecting samples during that wait. A read-only
-placement probe for `when: busy` ignores a valid timestamp from another
-boot, so it can choose the local queue after a reboot.
+Nothing is raised:
 
-The interval is `load.interval` (5 seconds by default) after the last
-admission, so that the load of that task shows in the readings before the
-next one starts. `load.lock.last` also names the live admission marker of
-that task (`load.lock.*.admitted`); the marker is gone once the task releases
-its admission or its process exits. Then the task has no load left to show,
-and the next head does not wait out the rest of the interval: it is admitted
-as soon as the runnable mean, LA1 and the other measures are below their
-limits. A head that already waits finds that out at its next reading, once
-the interval or `load.poll` has passed, whichever is sooner. A timestamp without a marker (an older graft, or one the head
-replaced) keeps the whole interval. With the defaults and a steady queue
-below the limits, the first task on an idle machine starts at once or after one
-second of sampling (10 when the full `load.settle` window is needed). While it
-and the next ones still run, the second starts at 10 seconds, with the
-window full, and the next at 15 and 20 seconds: up to 12 tasks per minute.
-Tasks shorter than the interval do not cap the queue this way.
-The runnable window carries over to the next head only while sampling
-goes on, with no gap over 1.5 seconds: a head that finds the queue idle
-longer collects it again, unless the kernel's count or one second of samples
-will do, as above. To keep the
-previous spacing, set `load.interval` to the same duration as `load.settle`. A task that starts using CPU late
-can still push the machine over the threshold. The queue delays subsequent
-starts when the readings show the overload. Task CPU history and `--cores`
-have no effect on this decision. Older settings `mean_candidate`,
-`no_first_measure` and `la1_impact` are accepted and ignored.
+- with `GRAFT_MODULES_HOLD=1`;
+- on `deploy.hotfix.branches` and `version.build_branches`, which carry an
+  approved candidate;
+- on a branch that matches the project's `modules.hold_branches` globs, which
+  hold modules and change nothing else;
+- in an install at a commit with a version tag, which installs that release as
+  it is;
+- a second time, in a `graft release` inside an install task.
 
-`admissions.jsonl` records the mean `runnable`, its effective `limit`, `la1`,
-`since_last_s` (seconds since the previous admission on this machine) and
-`waited_s` (including the FIFO wait). An admission without a full runnable
-window has `short_window`: the readings and the limit it went by.
-Unavailable readings and the interval before the first admission are omitted. When available, `graft_cpu_s` sums
-the CPU seconds of all `*-graft.slice` cgroups under `user@<uid>.service`.
-Compare two readings only when `graft_cpu_set` matches across both lines,
-since creating, removing or recreating a slice changes the set.
+## Heavy tasks
 
-A check that sends its steps to a `remote_heavy` host one by one would wait
-in the queue there before each of them. With `load.continue` in the host's
-user config, a step that arrives within `gap` of the end of the previous one
-sent by the same graft process is admitted without the queue. A step whose
-command started leaves a mark as it ends, failed or stopped too, in
-`continues/` beside `load.lock`; the next step takes the mark away, so one
-mark admits one step. Such a step does not wait for `load.lock` or the
-interval and does not move them, but it queues as usual when `passes` tasks
-admitted this way are running, when `runnable` or LA1 is at `load` or cannot
-be read, when `MemAvailable` is below `free`, when the steps since the last
-ordinary admission ran for `work`, when quiet mode, the disk, writeback or
-swap would hold the queue, and, unless it is a priority task itself, while a
-priority task is queued. A lost or damaged mark means the ordinary queue too,
-with the reason on stderr. The file `continues/continues.pause` or
-`continues/continues.off` stops the passes while it exists: the first is for
-timers, the second for a person. The `admitted` line of such a step in
-`admissions.jsonl` has `continues` and `mem_available_mb`; the mark holds
-`runnable`, `la1` and `mem_available_mb` as the step ended.
+A task with `heavy: true`, a gate and `graft exec --heavy` share the machine
+with every other project: they wait in one queue, run in their own memory
+scope, and may go to another machine.
 
-A task whose messages nobody reads, as when the session that sent it is gone and
-its pipe is full, is not admitted: at its turn it leaves the queue, the tasks
-behind it go on, and it comes back to its place once the messages are read. A
-pipe that fills up only after the admission stops the task as it stops any
-program, and the queue goes on beside it. Commit and stack lock queues also
-leave an unread head aside and return it to its place after its messages are read.
+### The load queue
 
-With `load.order: cost` the ordinary tickets of the queue do not go by arrival
-alone: a ticket stands 60 seconds behind its arrival for each core second its
-task is expected to take, an hour at most. A task of 5 core seconds goes ahead
-of one of 2500 that came up to 55 minutes earlier, and none that comes an hour
-later passes anybody, even with the clock set back. The order says only who is next; whether the machine
-takes the next one is still decided by its load. The expectation is the median
-of the last 10 runs of the same command in the same project (numbers and hashes
-in its text aside). Until the command has two, a `graft exec` goes by the last
-30 runs of the first of these that has two: its form in the repository
-(`go test -run ./api` whatever the test), its program with the subcommand in
-any repository (`go test`), any `graft exec`. After them, and for a task at
-once, come the last 30 runs of its profile, and 60 core seconds when that has
-not run either. What a run took is its CPU time, or 0.3 of its own time when
-that is more; a failure counts as any run, an interrupted run does not.
-`heavy-history/cost/`, `heavy-history/cost-kinds/` for the forms and programs
-and, for the profiles of the steps another machine sent,
-`heavy-history/cost-sent/` beside `stats.jsonl` keep it for 14 days.
-A step sent by another graft names its command in `GRAFT_COST_KEY`. Priority
-tickets stay ahead of all of them, in order of arrival. `order: arrival` turns
-it off for the tickets that join from then on.
+The queue lives in the user cache (`graft/load.lock`). Its head starts when all
+of this holds:
 
-A heavy task inside
-a heavy task or the gate was admitted with it, and so is a graft that the
-steps of an admitted task start (they carry `GRAFT_ADMITTED`). Priority tasks
+- the mean number of runnable tasks over `load.settle`, and the 1-minute load
+  average, are below `runnable`. The load average is also never allowed to reach
+  the machine's thread count. Both limits are halved in akit's half mode
+  (`busy --half`). A value equal to the limit blocks;
+- the disk is not frozen, IO pressure is below `max_io_full`, and dirty plus
+  writeback memory is below `max_dirty_mb`;
+- memory pressure is not above `max_mem_some` while the machine swaps more than
+  `max_swap_kbs` over `swap_window`. Swap in use alone does not block;
+- quiet mode is off. `busy --quiet-until TIME` or `busy --quiet DURATION` turns
+  it on, `busy --quiet-off` ends it;
+- `load.interval` has passed since the last admission, or the task admitted last
+  has already ended.
+
+These limits are shared with akit's `busy` and belong in
+`<user config dir>/akit/pressure.yaml`, not in `load:`; see the [keys and
+defaults](https://github.com/aiseeq/akit/blob/main/pressure/limits.go).
+`runnable` defaults to the thread count. A waiting task takes a change of the
+file at its next measurement. graft refuses these keys under `load:`.
+
+The count covers the whole machine, containers included. When the last minute
+was clearly calm, one second of samples is enough instead of the whole
+`load.settle`. With the defaults, a steady queue below the limits starts up to
+12 tasks a minute. A task that starts using CPU late can still push the machine
+over a limit; the queue then delays the next ones. For wider spacing set
+`load.interval` to the value of `load.settle`.
+
+A measure the system does not have is reported and skipped, but with a
+`runnable` limit in force an unknown runnable count or load average blocks. The
+disk state comes from `$XDG_RUNTIME_DIR/io-state.sock`; without it graft uses
+`/proc/pressure/io` and says so.
+
+A waiting task waits as long as it takes. The head of the queue says what it
+waits for once a minute; a task behind it names the tasks ahead, and again when
+they change. A task whose output nobody reads (its pipe is full) leaves the queue at
+its turn and comes back to its place when the output is read. The queues for the
+commit and stack locks do the same. `graft locks` shows the head of the queue;
+[Heavy admission waits](#heavy-admission-waits) describes the journal.
+
+Heavy work inside an admitted task runs under the same admission.
+
+**Light gates.** A gate does not wait when each of its last 5 green, uncached
+runs of the last 30 days used at most 2 CPU seconds and 300 MB, and no failed or
+partly cached run between them used more. Changing the parts of `.graft.yaml`
+the gate depends on resets that history. `version`, `ticket`, `push`, `checks`,
+`commit`, `merge`, `deploy`, `release_notes`, `release`, `flags`, `limits`,
+`worktree` and `past_load` do not. In a gate split between two machines the same
+rule applies to the steps left here. The gate of `graft merge` runs in a new
+work tree without such a history, so it is never light, unless
+`merge.tree: fixed` keeps that tree at one path.
+
+**`load.order: cost`** puts cheap tasks first. A ticket stands 60 seconds behind
+its arrival for each CPU second the task is expected to use, an hour at most: a
+task of 5 CPU seconds goes ahead of one of 2500 that came up to 55 minutes
+earlier, and nothing waits behind tasks that came more than an hour later. The
+order says only who is next; the load still decides when. Priority tasks go
+first as before, and `order: arrival` returns the order of arrival for the
+tasks that join from then on.
+
+The expected cost is a median of recent runs, from the first of these that has
+enough of them:
+
+1. the last 10 runs of the same command in the project, numbers and hashes in it
+   aside: at least 2;
+2. for `graft exec`, the last 30 runs of the same form in the repository
+   (`go test -run ./api` whatever the test), then of the same program and
+   subcommand in any repository (`go test`), then of any `graft exec`: at
+   least 2 each;
+3. the last 30 runs of the task's profile: at least 1;
+4. 60 CPU seconds.
+
+A run costs its CPU time, or 0.3 of its own time without waits if that is more.
+A failed run counts, an interrupted one and time on another machine do not. The
+history lives 14 days.
+
+**`load.continue`** belongs in the user config of a `remote_heavy` host. A check
+that sends its steps one by one would otherwise queue there before each of them.
+With the key, a step that arrives within `gap` of the end of the previous step
+of the same graft process skips the queue and the interval. It queues as usual
+when:
+
+- `passes` such steps already run;
+- `runnable` or the load average is unknown or not below `load` (half of it in
+  half mode), or `MemAvailable` is below `free`;
+- the steps since the last ordinary admission ran for `work` or longer;
+- quiet mode, the disk, writeback or swapping would hold the queue;
+- a priority task is queued and this step is not one.
+
+A file `continues/continues.pause` or `continues/continues.off` beside
+`load.lock` stops these passes while it exists: the first for timers, the second
+for a person.
+
+### Priority
+
+Priority tasks
 from graft deploy use the same FIFO queue and move ahead of ordinary queued
 tasks. The queue head that waits for the machine does not hold `load.lock`
-while it waits: for each pause between its readings it gives the lock up and
-keeps its ticket, its place in the queue; before the next reading it takes the
-lock back with that ticket and reads the machine again, quiet mode included. A
-priority ticket that joined meanwhile heads the queue and takes the lock
-first, so a priority task waits for a holder only while that holder reads the
-machine or records the admission time. A task is admitted only when, with the
-lock held, its ticket still heads the queue, checked under the queue's guard,
-and it leaves the queue in that one check: a priority ticket that joined
-before it goes first, one that joins after it finds the admission time
-recorded. A ticket names its holder, the pid and the time it queued, so a task queued behind a head that gave the lock up names it as it
-names a holder. A task that dies while it waits drops its ticket and its lock
-with its process. Under `when: busy` a heavy task finds the queue busy here
-when a task holds `load.lock` or a ticket is queued; a deploy's priority task
-counts a holder and the priority tickets only, as it goes ahead of the
-ordinary ones. Its waits count each interval once: by what the machine
-reading found, or as the queue (or quiet mode) while it waited to take the
-lock back; a priority task spends its budget for the same wall time once, the
-pause before it waits to take the lock back included, so the budget left
-bounds that wait, and `admissions.jsonl` gets one `admitted`, `withdrawn` or `refused` line
-per admission. What this does not give: a steady stream of priority tasks can
-keep an ordinary one waiting, and its wait line for load or the interval names the
-running priority tasks; between two steps of a deploy no priority
-ticket is queued, and an ordinary task that reaches its admission in that gap
-starts before the next step; priority tickets stay FIFO among themselves, so a
-`--past-load` task waits behind a deploy's priority task that waits for the
-load. The yield works when the holder is a graft that has it: a holder from
-graft 2.146.2 or older keeps the lock until its admission. An observer from
-graft 2.146.2 or older does not see a head that gave the lock up: its `graft
-locks` says `no locks held`, and its `remote_heavy` under `when: busy` may
-take the queue for free. The tickets and lock files are the ones older graft
-reads, so a mixed queue keeps its order.
-A task behind the head watches only the ticket ahead of it, five times a
-second, and reads the whole queue every 5 seconds, so a long queue does not
-load the machine it waits for.
-When the user explicitly authorizes runs to pass CPU limits, `--past-load
-REASON` gives each such run deploy-style queue priority: it moves ahead of ordinary
-queued tasks and passes a holder that waits for the load, as above. It skips the CPU
-checks. The interval still applies. Quiet mode, disk freeze, IO
-pressure, dirty/writeback limits, and memory pressure while swapping still
-block it. The option is available on `graft commit`, `graft merge`, `graft <task>` and
-`graft run <task>`, `graft exec --heavy`, and `graft deploy <target>`. A
-`remote_heavy` step on another host uses that host's ordinary queue. The
-admitted task's existing `GRAFT_ADMITTED` behavior for its steps and nested
-grafts is unchanged; the reason is not passed through an environment variable.
-Use this only after an explicit user instruction in the current agent session;
-it covers the runs that instruction names — one top-level run unless the user
-named more, such as every task of one release — and a run outside that scope
-needs a new instruction.
-`REASON` must point to that instruction, for example `tl dd4a9367:6208`.
-When the user's instruction covers every heavy run of a project until further
-notice, `past_load: REASON` at the top of its `.graft.yaml` gives every heavy
-run of the project the same admission, with no flag: commit, merge, gate,
-tasks, `exec --heavy`, deploy, nested runs and runs started by other tools
-in the project's trees. The admission's `past_load` field reads
-`.graft.yaml past_load: REASON`; a `--past-load` on the command wins over the
-key. Remove the key when the instruction ends.
+while it waits, so a priority task is not stuck behind it. Priority tasks are
+FIFO among themselves, and a steady stream of them can hold ordinary tasks back.
+An ordinary task may start between two steps of a deploy.
 
-A heavy [rerun of a failed test](#checking-tasks-and-run-records) can get
-the same priority with `graft <task> --rerun [TEST]`. Graft builds each
-command from the latest failure on this line of work. Arguments supplied
-after `--` use ordinary placement even if they match the generated arguments.
-A clean record qualifies on identical tree content or when its HEAD is an ancestor of the current HEAD. A dirty record qualifies only
-in its own worktree.
-One rerun at a time on this machine may use it. Graft tries to take the
-priority place before choosing a host. The holder runs here even with
-`remote_heavy.when: always`. If the place is taken, another rerun uses
-ordinary placement immediately and can run on the PC in its regular queue.
-Dependencies use their usual cache and placement rules before the rerun
-asks for priority. Nested tasks and graft commands do not inherit it.
-The priority lasts up to ten minutes from taking the place.
-A running test continues after that, and a test still
-waiting continues in the ordinary queue. Reruns wait behind earlier
-priority tickets and observe the same quiet, disk and memory limits as
-`--past-load`. `graft locks` shows locally admitted reruns and their elapsed
-time. `graft stats` reports their count, priority count and time without waits.
+| Source | Goes first | Skips the CPU limits |
+|---|---|---|
+| `graft deploy` and grafts its script starts | yes | no |
+| `--past-load REASON`, `past_load:` in `.graft.yaml` | yes | yes |
+| `graft <task> --rerun [TEST]` | yes | yes, up to 10 minutes |
+| akit's rush mode (`busy --rush`), its project only | yes | yes |
 
-akit's rush mode (`busy --rush`, see akit) puts one project first until its
-ticket closes. Graft reads it automatically. A local heavy run in a tree of
-that project (a linked work tree too, and a clean clone standing in for one)
-queues as a deploy's does and passes CPU load limits. The admission interval still applies. Quiet mode
-(which wins over rush), disk freeze, IO pressure, dirty/writeback limits,
-memory pressure while swapping and memory ceilings still hold it. Every
-admission by rush records `rush: "pass"`, `rush_project` and `rush_ticket`.
+The admission interval, quiet mode, disk, writeback and memory checks apply to
+all of them.
 
-`busy --rush PROJECT --branch 'hotfix/*'` limits rush to the project's trees
-on a matching branch, and `rush_branches` in the record names the patterns;
-the project's other trees are treated as other projects. A tree with a
-detached HEAD is on no branch, except in a graft command that works for one:
-`graft merge` and a module update set `GRAFT_WORK_BRANCH` for the runs they
-start.
+**Deploy.** `deploy.load_wait` is a budget that measures how long the deploy's
+heavy tasks wait; parallel waits count once. When it is spent, graft says who
+used it, records `budget_spent` and keeps waiting: the budget never fails or
+starts a task. `deploy.load_wait.then` is ignored with a warning.
 
-Rush affects only its own project. Heavy work from other projects does not
-wait for rush to end on any host: it is placed and admitted as without rush,
-under the load limits and the queue. Ordinary tickets stand behind the rush
-project's tickets here and on hosts configured with `{first}` (see below).
+**`--past-load REASON`** works on `graft commit`, `merge`, `<task>`,
+`run <task>`, `exec --heavy` and `deploy <target>`. On a `remote_heavy` host the
+step takes the ordinary queue. Use it only on the user's explicit instruction,
+only for the runs that instruction names, and make `REASON` point to it. When
+the instruction covers every heavy run of a project, put `past_load: REASON` at
+the top of its `.graft.yaml`; the flag wins over the key. Remove the key when
+the instruction ends.
 
-Quiet mode during rush holds new heavy runs of the rush project at entry.
-This applies to commit and amend, file-mode
-`release --patch|--minor|--major`, merge, deploy, a heavy gate, tasks with
-heavy work in their graph, and `exec --heavy`. A heavy service build is part of the task graph, including for
-`start` and `restart`. These commands check before taking locks or starting
-the work. Deploy handover and sweep with `--apply` also check before the moves
-lock when `release_notes.glint` is configured, since glint can need a heavy
-setup from the deployed worktree. Empty gates and gates with confirmed light
-history can proceed. A CLI gate that becomes heavy when its plan is read again
-checks at that point. A task's own cache hit skips its entry check. Entry
-checks for a task graph or a service build before taking its outer lock use
-the configured graph, regardless of cached dependencies or build results.
-A held command waits until quiet ends even if rush ends or its ticket closes.
-If rush moves to another project, the command leaves the entry hold and
-proceeds to ordinary placement. Other projects and commands outside Git
-check quiet mode in the load queue as usual. Turning rush or quiet on or
-off sends no signals.
+**`--rerun`** repeats the tests of the latest failure on this line of work (see
+[Checking tasks and run records](#checking-tasks-and-run-records)). One rerun at
+a time on the machine has the priority, and it runs here even under
+`remote_heavy.when: always`. Another one uses ordinary placement. A rerun that
+still waits after 10 minutes goes on in the ordinary queue; a running one
+continues. Arguments after `--` make it an ordinary run. Dependencies and nested
+tasks do not get the priority.
 
-A held process polls about every five seconds and reports its wait once a
-minute. Its `~/.cache/graft/rush-held.<pid>` contains the PID and the rush's
-project and ticket, and stays locked while the entry is held, so llmark's
-worker pauses its deadlines. Each poll checks the marker and takes its flock
-again if the file disappears or another process had it locked. A marker
-failure is reported at most once a minute while the wait continues. If a rush
-read fails, graft warns once per process and keeps the last successful
-decision. With no successful read, the usual admission rules apply. SIGKILL
-can leave the marker file behind. Observers check its flock to identify a
-live hold.
+**Rush** puts one project first until its ticket closes. It covers every work
+tree of that project and does not hold other projects back beyond the queue
+order. `busy --rush PROJECT --branch 'hotfix/*'` limits it to the trees on a
+matching branch; the project's other trees count as other projects. A detached
+HEAD is on no branch, but the runs that `graft merge` and a module raise start
+carry their branch in `GRAFT_WORK_BRANCH`.
 
-A command that passed the entry check, took a project or task lock, obtained
-local admission or got permission to send a step to the remote host can
-continue its later steps during the hold. This includes `merge.after` and a
-command already waiting in the load queue when quiet begins.
-Git hooks, including post-merge, continue the Git operation that launched
-them. Holding a hook can leave Git's index locked, for example during
-`git commit -a` or a commit with paths, and make other Git commands in the
-repository fail.
+Quiet mode wins over rush, and then holds new heavy work of the rush project
+before it takes locks or starts: commit, amend, merge, deploy, file-mode
+`release --patch|--minor|--major`, a heavy gate, tasks with heavy work in their
+graph, and `exec --heavy`. A command that had already started or been admitted
+goes on, as do its children and git hooks. A held command says so once a minute
+and goes on when quiet mode ends, or when rush moves to another project.
 
-Children inherit `GRAFT_ROOT` from a command that passed the entry check,
-obtained local admission, belongs to the active rush project with priority,
-or runs as a Git hook. A project or task lock lets the current command
-continue its own steps. A heavy child of a light wrapper without a live
-root checks on entry. A wrapper that passed the entry check or obtained
-admission before the hold can launch more graft commands while its root lives.
-If the root exits or a container clears the inherited environment, a new
-graft enters as an external process.
-The usual `remote_heavy` placement still applies to work that can proceed.
+### Threads
 
-Ctrl-C, SIGTERM, or an unignored SIGHUP stops the wait and command. If both
-caller output pipes close, graft stops them too; deploy keeps its existing
-signal behavior. A run whose caller died with its output still open goes on:
-nothing tells it from one left in the background on purpose. `graft cancel`
-lists such runs of yours and stops them.
+Heavy tasks (marked `heavy: true` or run with `--heavy`), gate steps and
+`graft exec --heavy` get `load.threads` as `GOMAXPROCS`, which Go also takes as
+the default `-p`. `{threads}` in their arguments and `GRAFT_THREADS` carry the
+same number. It replaces the caller's `GOMAXPROCS`.
 
-Every stop ends a step in the same order: SIGINT (SIGTERM to shells and to
-processes that handle only that), 45 s for the cleanup, SIGTERM, 10 s, SIGKILL
-to the rest, all in the step's session. A second Ctrl-C ends the current wait.
-`go` removes its build directory on no signal while it builds, so graft then
-removes the one a compiler, linker or vet that `go` itself runs has its output
-in. It stays when the stop finds none of these running: between two of them,
-while cgo runs the C compiler, or when a test had to be ended by SIGTERM. The
-step's record says `cancelled`.
+For such a step graft drops `-p` from the `GOFLAGS` it inherits, from the
+environment or the go env file. The task's own `GOMAXPROCS` and `GOFLAGS` win. A
+light step without `{threads}` keeps the environment's defaults.
 
-On Linux every local command of a task's step and of `graft exec` runs under
-a reaper, graft's own binary between graft and the command
-(`PR_SET_CHILD_SUBREAPER`, seen as `graft-reap` in `ps`): a process the
-command leaves behind becomes the reaper's child, not the session manager's.
-An orphan that signals its `$PPID` thus reaches the reaper, which ends this
-command, instead of `systemd --user`, which would end the user's whole
-session. SIGTERM to the reaper of a step stops it in the order above; SIGINT,
-SIGQUIT and SIGHUP the terminal sends to the command's process group itself.
-Once the command ended, the processes it left in its session get SIGTERM
-after 0.5 s and SIGKILL 2 s later: a step does not leave a test's background
-process running. One that left the session (`setsid`, a daemon such as
-`gpg-agent` or an ssh control master) stays and is not waited for; a step
-that starts a server for later has it leave the session or run under
-systemd. The command's exit status, or the signal that ended it, is the
-reaper's. `graft reap -- <command> [args]` runs any command so, without the
-config, the queue or the stats of `graft exec`; it passes SIGTERM on to the
-command alone and, once that ended, kills what is left at once.
+In half mode a new heavy scope here also gets a CPU quota: half the `runnable`
+limit (half the threads without one), and never more than the machine's threads.
+`GOMAXPROCS` is then at most that quota, rounded up. Running tasks and the
+`remote_heavy` host are not affected. This is Linux only.
 
-Heavy tasks, marked or run with `--heavy`, gate steps and `graft exec --heavy` get the admitted thread
-count as `GOMAXPROCS` where they run. Go uses it as the default `-p`, the
-number of packages it can build or test at once. For steps with a thread
-count (including steps using `{threads}`), graft removes inherited `-p` and
-`--p` from the caller's `GOFLAGS`, reading the caller's go env file when the
-variable is empty or unset. If no flags remain, graft sets
-`GOFLAGS=-modcacherw=false` (Go's default) so an empty value cannot bring
-back the file's `-p`. The count stays out of `GOFLAGS`, so tests that read it
-can reuse cached results across admissions with different thread counts.
+### Memory
 
-A task's own `GOMAXPROCS` and `GOFLAGS` take precedence. Graft appends the
-task's expanded `env` flags unchanged, including any `-p` supplied through
-`${GOFLAGS}` or another variable. A requested `.env` key belongs to the task
-only when the caller's environment does not already supply it.
-A bare `go test` and light steps without a thread count keep the environment's
-defaults, which can limit them to one thread. A light step with `{threads}`
-gets `GOMAXPROCS` only when the environment leaves it unset.
+On Linux with a user systemd manager, heavy work runs in its own scope with a
+memory ceiling and no swap, so a runaway build dies alone.
 
-On Linux, when akit's `busy --half` mode is active, a newly started local heavy scope
-gets a CPU quota of half the `runnable` limit of akit's `pressure.yaml`, or half
-the machine's threads without one. Child commands get at most that half,
-rounded up to an integer, as `GOMAXPROCS`. The mode does not change tasks
-already running when enabled, and does not affect a `remote_heavy` host; off
-Linux it sets neither.
+| Limit | Default | Change it with |
+|---|---|---|
+| `MemoryMax` of one scope | 34% of RAM | `memory_max: 12G` or `45%` in the task; `graft exec --heavy --memory-max` |
+| `MemoryMax` of all heavy work of one slice | 50% of RAM | fixed; it also caps a larger scope |
+| `MemoryHigh` of a new scope | unset | `memory_high` in the task; `--memory-high` |
+| `TasksMax` of a new scope | 4096 | fixed |
+| `IOWeight` of the slice | 10 | fixed |
 
-A heavy command that is no task of the project (a one-off `go test`, a
-build, an e2e run) takes the same queue with `graft exec --heavy -- <command>
-[args]`: it runs in the current directory once the machine admits it, `{threads}`
-in its arguments, `GRAFT_THREADS` and `GOMAXPROCS` set to `threads`
-as for a heavy task, and graft exits with
-its exit status, 128 and the signal for one a signal ended. SIGTERM, an
-unignored SIGHUP, or both closed caller output pipes stop the command. Its own
-failures exit as `env`'s do, with a `graft: …` line, so a caller tells them from the
-command's: 75 a heavy command refused by its history without `--heavy`, 125 graft itself (a usage error, `-C`, the config, the queue,
-`remote_heavy`'s `run` that does not start, an interrupt that ended the
-command), 126 a command found but not started, 127 one not found, these two
-with the line `graft: exec: start <command>: …`, as a command of its own
-that exits 126 or 127 has none. On the
-host of `remote_heavy` the status is the one its `run` gives, so a failing
-`ssh` says 255. `graft stats` records it as the task `exec` of the work tree
-around (`--task exec` lists the commands); without `--heavy` it runs at once
-and is only recorded. With `--heavy` it goes through the ordinary queue
-with `load.interval` and the `load.settle` window. `--cores <n>` remains
-available with `--heavy` for compatibility. The value must be positive and at most
-the machine's thread count. It has no effect on placement or admission.
+Sizes take K, M, G (binary) or a percentage. A scope's ceiling only grows: a
+nested heavy task with a larger one raises it. `memory_high` makes a task that
+reads much reclaim its own page cache sooner. It must not exceed the ceiling;
+keep it above the task's own memory, or the kernel slows the task down.
 
-After admission, Linux graft moves heavy work from an unlimited user scope
-into a shared `*-graft.slice` with `IOWeight=10`: all heavy work of that slice
-shares the one weight. Work from a login session, including SSH, moves into
-`app-graft.slice`. That move has no `PartOf` or `After` link to the session
-scope, which belongs to logind rather than the user manager. With
-`KillUserProcesses=no`, logind leaves processes running when SSH disconnects,
-so work continues as it would without the move. With `KillUserProcesses=yes`,
-stopping the session no longer stops work already moved to the user manager.
-If no user manager is running (neither linger nor an active login), graft says
-`no memory ceiling` with the missing manager reason, unless `memory.max` of a
-parent holds the work. Graft leaves services,
-scopes with memory or CPU limits (a swap limit alone does not keep work: the
-heavy scope allows no swap), a scope graft is alone in
-(`systemd-run --scope graft …`: the move would empty it and take the caller's
-handle away), systems without a user systemd manager in place, and sandboxes
-that mount no cgroup hierarchy (`worker pc`'s on the host of `remote_heavy`,
-which placed the work itself): there a memory high says `not applied: no
-cgroup hierarchy here`. An agent's session scope,
-`agent-<name>-<pid>[-r<n>].scope` in `agents.slice`, is moved out of even with a memory ceiling:
-its ceiling is the session's, and the heavy scope has its own; a `cpu.max` on
-it keeps the work there. For other
-user scopes, the heavy scope is `PartOf` its source: stopping the source scope
-stops the work, while the caller exiting first leaves it running.
-
-The heavy scope has a memory ceiling: `MemoryMax` 34% of RAM (`MemTotal`)
-by default, `MemorySwapMax=0`, and `OOMPolicy=continue`. A runaway test or
-build then dies alone at the ceiling instead of pushing the machine into swap,
-and graft, which systemd would otherwise stop with the whole scope, reports it.
-The default is at least twice the largest peak measured of a heavy task
-without a ceiling of its own, and under the memory a busy workstation has free
-99% of the time. A task sets its own ceiling with `memory_max: 12G` (binary
-K, M, G) or `memory_max: 45%` beside `heavy: true`; `graft exec --heavy --memory-max 12G
--- …` does it for one command, and for the graft it starts (`graft exec
---heavy --memory-max 16G -- graft all`: the larger of 16G and the task's
-own). A heavy scope's ceiling only goes up: a later heavy task of the same
-graft, a task of a gate split between machines, or a graft started inside it
-(`GRAFT_HEAVY_SCOPE` names the scope to its steps) raises it to its own when
-that is larger. All heavy work of a `*-graft.slice` together stays under
-`MemoryMax` 50% of RAM, and a scope ceiling above that is held to it (on a 32 GB
-machine `--memory-max 16G` gets 50%). A scope graft is alone in and that has no limits gets
-`MemoryMax` and `MemorySwapMax=0` in place; systemd does not change
-`OOMPolicy` on a running scope, and with its default, stop, the first kill at
-the ceiling stops the scope, graft with it (graft still reports the ceiling,
-exit 125); start it with `-p OOMPolicy=continue` to keep graft running. Where
-graft sets no ceiling and nothing above its cgroup has `memory.max`, it says
-so once: `no memory ceiling: …`; an asked ceiling it cannot set (a service,
-a scope with its own limits) is named as not applied.
-
-The move into a new heavy scope waits for systemd without a time limit: on a
-busy machine the user manager may run the start job of the scope long after it
-accepted it. While it waits, graft says every 60 seconds how long it has
-waited and what systemd holds of the unit. The admission interval runs from admission,
-including any time spent waiting for systemd. A failed call to start
-the scope decides nothing by itself: graft reads the unit and waits on while
-its start job is queued or runs; an unread unit state or cgroup only adds a
-line to the wait. When systemd refuses the slice, busctl cannot reach the user
-manager, or the unit has no job left without the work (it failed or was never
-made), the task runs on where it is and graft says `not moved into heavy scope
-…` with the reason and the ceiling not applied. Graft never stops or kills a
-heavy scope it did not enter.
-
-New heavy scopes also set `TasksMax=4096`, above the measured legal-run peak
-of 1107 tasks, including threads (`glint -p 32`). If `pids.events` shows that `max` grew
-during a heavy command, graft reports how many process or thread creations
-were refused. The counter also counts limits of cgroups inside the scope, so
-the limit hit may be one of theirs; this can explain a failure but does not
-establish its cause.
-
-For a heavy task that reads a lot, such as a scan or corpus pass, page cache
-can evict neighbors' cache and drive them into swap. `memory_high` on the task
-or `graft exec --heavy --memory-high 20G -- …` sets `MemoryHigh` on its new
-scope, making that task reclaim its own page cache sooner. It is unset by
-default, must not exceed the memory ceiling, and should stay above the task's
-peak anonymous memory or the kernel will throttle the task itself.
-
-A step during which the kernel killed processes of the heavy scope fails,
-even when it exited 0 (`graft exec` then exits 125), and the error says which
-limit it was:
+When the kernel kills a process of the scope, the step fails even if it exited 0
+(`graft exec` exits 125), and the error names the limit that was hit and the key
+to raise:
 
     heavy scope graft-heavy-123.scope hit its memory ceiling 10.5 GiB (34% of RAM, the default): the kernel killed 1 process(es) during this step; to give it more, set memory_max of task test in .graft.yaml above 10.5 GiB
 
-or, when the scope's own ceiling was not reached, a limit above it (the
-slice's) or the machine's lack of memory. The same text is the step's reason in
-stats. Other systems accept `memory_max` and `--memory-max` and set nothing.
+graft also reports process creations refused during the step; the limit may be
+one inside the scope.
 
-Before creating a Linux heavy scope, graft atomically writes its task kind to `$XDG_RUNTIME_DIR/graft/heavy/<scope-name>`. A cgroup monitor that profiles finished work can read it to know the task kind of a `graft-heavy-*.scope`; files stay after the scope ends, for such a reader, and are pruned after a day on a later write.
+Work is not moved, and graft says `not moved`, `no memory ceiling` or `not
+applied` with the reason, when it runs:
 
-`graft exec --heavy -- graft <task>` takes no queue slot itself: it starts the
-inner graft with `GRAFT_EXEC_HEAVY=1`, by which that graft runs its top-level
-task, or the command of its `graft exec`, as heavy (placed on the host or
-admitted here once, as any heavy task), even when `.graft.yaml` does not mark
-it heavy; the inner graft's own steps do not inherit the variable. Other
-graft commands than a task and `exec` run unadmitted there. `gate` handles
-admission for its checks.
+- in a service, or in a scope with its own memory or CPU limit;
+- without a user systemd manager (no lingering and no login);
+- in a sandbox without cgroups;
+- on another system: `memory_max` and `--memory-max` are accepted and do
+  nothing.
 
-A project with another machine for heavy work names it in `.graft.yaml`, and
-the steps of its heavy tasks and its `graft exec --heavy` go there first,
-skipping this machine's queue. A project's `when` defaults to `always`. The
-same fields may be set in the user config; a project's setting replaces the
-whole user setting. In user config, `when` defaults to `busy`: graft reads
-the machine measurements, queue and time since the last admission,
-and sends eligible work to the host only when this machine's heavy queue would
-wait. On a calm machine it runs locally and says so: `heavy, on this
-machine: this machine would not make it wait`, for a gate `heavy, on this
-machine whole, its heavy tasks with it: …`; the heavy tasks inside an
-admitted one run with it and say nothing. The choice is made once, at the
-start: a machine that gets loaded later does not move the work. Set
-`when: always` to send eligible work every time.
+A scope that holds only graft (`systemd-run --scope graft …`) gets the ceiling
+in place. Start it with `-p OOMPolicy=continue`, or the first kill stops graft
+too. An agent session scope `agent-<name>-<pid>.scope` in `agents.slice` is left
+even with its own memory ceiling, but not with a CPU limit.
 
-With the user's `remote_heavy` under `when: always` the host takes heavy work
-first, and this machine runs it only when it is bound here or the host is
-busy: any `graft exec --heavy` command and any heavy task without `remote:`,
-marked so or run with `--heavy`, go to the host unless one of their steps
-needs this machine, and a gate is
-split by step whether this machine is busy or not (see below). Only the
-top of a project's git work tree is sent: `graft exec --heavy` outside a
-git work tree stays here and says so, and so does any heavy task or
-gate step whose tree is the home directory. The exception is a plain
-`go test` or `go vet` run outside git in the directory of a self-contained
-Go module of the user: that directory is sent. It stays here when it is or
-holds the home directory, has a `go.work` in it or above, a local `replace`,
-a symlink that is absolute or leads out of it, a file that is neither regular
-nor a directory, `out` or `pc-out` at
-its top, more than 20000 entries or 256 MiB, or a file named as keys, passwords
-and tokens are: `.env`, `*.env`, a private key or a key store, a file other than a
-source or a page with `secret`, `credential`, `token` or `passw` in its name, a
-`.py` or `.sh` named just so (`credentials.py`, `secret.sh`),
-`.netrc`, `.npmrc`, a `credentials` directory, a nested `.git`
-(`outsideGoKeeps` has the whole list; a key under another name is sent);
-when the command has `-C`, `-modfile` or a package above
-the directory; and for `go test` when a string or a `Join` of strings in the Go
-source names a file above the module (`"../x"`, `"../*.json"`) that exists here:
-the host does not have it, and a test would fail or be skipped there. A path
-built another way (`"../" + name`) or an absolute one is not seen. A step needs
-this machine, and its task or exec stays here saying which step and why,
-when it is an install or service step; runs `docker`, `podman`,
-`docker-compose`, `nerdctl`, `systemctl`, `journalctl`, `sudo`, `ssh`, `scp`,
-`rsync`, `curl`, `wget` (they may need this machine's services or keys),
-`psql`, `pg_dump`, `mysql` or `redis-cli`, as its program,
-as a word of its arguments or of any text it runs; runs `graft` or `worker`
-(they place their own heavy work) as a command, or as the command in a string
-of another language, `os.system("graft fmt")` or `["graft", "fmt"]`: in a
-comment, a message or a path (`./cmd/worker`) they are words; runs a program under the
-home directory outside the tree (the host hides the home directory: tools in
-`~/go/bin` or `~/bin`), except `go`, `gofmt` and a `glint check` whose copy
-install recorded for the host (otherwise it says which hashes differ); names
-`~`, `$HOME` or an absolute path outside the work tree
-other than the system's (`/usr/`, `/bin/`, `/etc/`, `/dev/null`, …); starts
-a script that a path up from the tree finds outside it (`bash ../../x.sh`, after
-the `cd` before it) or names such a path (`mv x ../`); redirects output to a file by `>`, `>>`, `>|`, `&>`, `&>>`, `<>` or `>& out`
-(not to a device as `/dev/null`, to a descriptor as `&2` or `&-`, or to a file
-in a variable, `> "$log"`, or in a directory only the run knows) or gives a
-file to `tee` under the same rule; runs `go build` (unless its output goes to
-`/dev/null` or to what `mktemp` made, or there is no `-o` and a pattern with
-`...`: Go drops the result), `go run` (its program may need this machine),
-`go install`, `go generate`, `go mod`, `go get`, `go fix` without `-diff`,
-`go test` or `go vet` with an output flag (`go test -c -o` as for `go build`),
-`gofmt -w`, `goimports -w` or `glint check --cpuprofile`; a non-go
-step also stays when a `worktree.link` path links out of the tree.
+Stopping the source scope stops the heavy work. A login session is different:
+its heavy work goes on after the session ends, even with
+`KillUserProcesses=yes`.
 
-The address of a `sed` program and the pattern of an `awk` one (`sed -n '/a/,/b/p'`,
-`awk '$1~/a/ {...}'`) are no paths; the files such a program names are
-(`w /tmp/out`, `print > "/tmp/out"`). Every `/word/` counts as a path still in a
-program with a variable in it, read from a file or given by a long option,
-after an option graft does not know, after `sed`'s `a`, `i`, `c`, `r`, `w` or
-`e`, where a set of the regex holds the `/` (`[/]`), and in a Makefile or a
-script of another language; a `~` apart from the regex (`$1 ~ /a/`) counts as
-the home directory. What goes on after a quote or an
-expansion, `/*` in `"${TMPDIR:-/tmp}"/*` or `/x` in `"$d"/x`, is no path by
-itself; a quoted path before it still is.
+On a busy machine systemd may take long to start the scope. graft waits without
+a limit and says so every 60 seconds. If systemd refuses, the task runs where it
+is, with the reason and no ceiling.
 
-A shell script from outside the tree goes to the host as the text of the
-command, `graft exec --heavy -- bash -c "$(cat /var/tmp/x.sh)"`, when it keeps
-its temporary files in `mktemp -d` and prints its result: the files it writes
-stay there. When `graft exec --heavy` keeps `bash /var/tmp/x.sh` or
-`/var/tmp/x.sh` here, with `--local` too, and the text would go, graft prints
-that command with the flags of `graft exec` but `--local` and the options of the
-shell. It prints none when the text would stay here as well, the script has
-arguments, uses `$0` or `BASH_SOURCE` to find itself or the files beside it,
-runs a program of the home directory, is for a shell other than `sh`, `bash` and
-`dash`, or is longer than the 131071 bytes Linux takes in one argument; nor for a
-script started under `env`, `timeout` or within `sh -c`.
+`$XDG_RUNTIME_DIR/graft/heavy/<scope-name>` holds the task kind of each scope,
+for monitors; files older than a day are pruned.
 
-graft parses the shell text of a step, the text of `sh -c` (and `bash`, `dash`,
-`zsh`, `ksh`) or `eval`, a here-document of a shell and the lines of a script
-in one way, and reads every script they start: by a shell with any of its
-options (`bash -O extglob --rcfile rc x.sh`), by its path, from `< x.sh`, by
-`source`, under `env`, `timeout`, `nice`, `xargs` and other wrappers, after
-`cd` or `env -C`, with the script's own arguments and the variables the text
-sets once put in. The arguments of any other program are no command:
-`grep -n bash x.sh` starts nothing.
+### Stopping a step
 
-Only a redirection or a command graft reads in shell text counts as a write. A
-`>` in the text of `eval` or `trap`, and a `>` or the words of a `go` command
-in a string, a here-document of data, the program of `awk` or a script of
-another language (`awk '{print > "out"}'`, `if a > b:`) do not: such a step
-goes to the host, and when it writes files of the tree there, it is repeated here and
-remembered (see below). A command with an effect outside the tree besides
-such a write has it twice that first time: mark its task `remote: false`.
+Ctrl-C, SIGTERM, an unignored SIGHUP, the loss of both output pipes and `graft
+cancel` all end a step in the same order, within its session: SIGINT, 45 seconds
+for the cleanup, SIGTERM, 10 seconds, SIGKILL. Shells, and processes that handle
+only SIGTERM, get SIGTERM first. A second Ctrl-C ends the current wait. The
+step's record says `cancelled`. A command that still waits for the machine stops
+on the same signals. A deploy and the grafts it starts react to Ctrl-C only.
 
-A program in a variable, an array or a substitution may be a wrapper or nothing
-(`$SUDO ./x.sh`, `$(command -v nice) bash x.sh`, `"${cmd[@]}"`, make's `$(Q)`):
-graft reads as a command each value the text gives the name, with what `+=`
-adds and the items of a `for`, and the first word after it that is no option,
-number, assignment or another such program, when it is a shell, a program graft
-knows or a script file that exists. It skips comments, follows scripts up to
-eight levels and does not repeat cycles.
+`go` does not remove its build directory when a signal stops it. graft removes
+the directory if it finds a compiler, linker or vet of that `go` still running;
+otherwise the directory stays.
 
-For `make` graft reads `GNUmakefile`, `makefile` and `Makefile` or each file of
-`-f FILE`, `-fFILE` and `--file=FILE` and the files these include by a
-plain name: the recipes after a tab or after the `;` of a rule, without the `@`,
-`-` and `+` before them, and `$(shell ...)`, with variables, `define` blocks,
-`$(call ...)` and `$(if ...)` put in; of a variable with several values it reads
-each. For Python, Node, Perl and Ruby it reads the script file and looks in it
-for shell commands by their words only; in the code of `-c`, `-e` or a
-here-document, for the commands above and not for the scripts it starts.
+A run whose caller died while its output stayed open goes on, because it looks
+like one left in the background on purpose. `graft cancel` lists your waiting
+and running commands, such runs too, and `graft cancel <pid>...` stops them.
+Yours are those of the same agent session or, outside one, of the same terminal
+or parent process. It refuses somebody else's run, a deploy, what runs inside
+one, and a run that has started one.
 
-A step that starts a shell script graft cannot read stays here and says which:
-its name or text is in a variable the text does not set (`bash "$X"`,
-`sh -c "$X"`), it comes from a pipe, a device or another command's descriptor,
-which graft never opens, it follows a `cd` to a directory only the run knows,
-the shell has an option graft does not know, the text does not parse, or it is
-more than eight scripts deep. Let go unread are a file sourced by a name or in
-a directory only the run knows (`. "$LIB/x.sh"`), a program in a variable
-(`"$GO" test`) unless its name ends as a shell script's does or a script
-follows it as above, what a launcher graft does not know by name starts
-(`xvfb-run`, `chronic`, `hyperfine`, `parallel`, `gosu`), a command made by
-`set --` (`set -- bash x.sh; "$@"`), `read`, `mapfile` or `printf -v`, an
-alias, what a Makefile includes by a variable, the scripts the code of `-c` and
-`-e` starts, what the words of another language do not show, and a script that does not exist
-yet.
+### Processes left behind
 
-With `remote_heavy.git: false` (the default), graft treats references to
-`git` and `.git` in the text it reads as a reason to run here. A host
-wrapper intercepts Git found through `PATH`. If Git exits 128 with “not a
-git repository” and its repository location is inside the copy, graft reruns
-the step here and remembers the reason in stats for 15 days from the host
-run. A run here does not extend that time; after it expires, the step tries
-the host again. Git's location follows its options: when `GIT_DIR` is set,
-graft checks `GIT_DIR` and, if set, `GIT_WORK_TREE`, without considering the
-working directory; otherwise it checks the working directory after `-C` and
-`GIT_WORK_TREE`. Graft removes the wrapper's marker from the step output.
-Only records for the current Git detection rule are reused. A step
-that reads the tree's metadata directly, calls Git by absolute path, or
-launches a script in one of the forms let go above may give a
-different result on the host. This includes Go tests that read `.git`.
+On Linux every local command of a task and of `graft exec` runs under a reaper
+(`graft-reap` in `ps`). When the command ends, processes it left in its session
+get SIGTERM after 0.5 seconds and SIGKILL 2 seconds later. A server that must
+outlive its step has to leave the session (`setsid`) or run under systemd.
+`graft reap -- <command> [args]` does the same for any command, but passes
+SIGTERM to that command alone and, once it ends, kills what is left at once.
 
-For a user `remote_heavy` that uses `when: always`, `run_git` may name a
-second host command that transfers the tree's Git metadata, using the same
-`{root}` substitution and working-directory rule as `run`. Graft uses it for
-steps whose text contains `git` as a whole word (case-insensitive) or `.git`
-as a path component, and for steps previously remembered as needing Git on
-the host. Thus `digit`, `glint`, `gitleaks` and `.github` do not select it.
-Other steps keep using `run`. If a fresh step uses Git in a way the text scan
-did not find, graft retries that step once with `run_git` and remembers the
-result for all worktrees of the repository. After one `go test` under
-`graft exec` used Git this way, every later `go test` under `graft exec` in
-that repository goes through `run_git`, whatever its flags and packages. This
-also applies when `go test` is wrapped by `nice` or `env`, or runs in parsed
-shell text such as `sh -c 'cd x && go test ./...'`. A tree without a Git
-repository retries here with a message explaining that its tree has no Git
-repository;
-it never selects `run_git`. If that retry cannot reach the host, graft runs the
-step here. Steps that write in the tree or `.git` run here with
-either command. `run_git` cannot be combined with `git: true`.
+### One-off commands
 
-Set `remote_heavy.git: true` when `run` carries the tree's Git metadata.
-For example, if the project's transfer script accepts a flag to include
-that metadata:
+`graft exec --heavy -- <command> [args]` runs a command that is no task through
+the same queue, in the current directory. Without `--heavy` a light command
+starts at once and is only recorded; graft refuses one it takes for heavy.
+`graft stats --task exec` lists both.
+
+Taken for heavy are `go test`, `go build`, `go vet`, `playwright test` and
+`jest` from the first run, and any other program whose history shows it. A form
+of the command (`go test -run ./api`) counts as light after 5 runs here in this
+repository, if nine in ten took under 80% of `limits.light` in time and in CPU.
+
+| Exit status | Meaning |
+|---|---|
+| the command's own | it ran; 128 plus the signal when a signal ended it |
+| 75 | graft refused a command it takes for heavy: add `--heavy`. A command's own 75 becomes 1 without `--heavy` |
+| 125 | graft failed: usage, config, the queue, `remote_heavy`, an interrupt, the memory ceiling |
+| 126, 127 | the command could not start, or was not found, with a line `graft: exec: start <command>: …` |
+
+On a `remote_heavy` host the status is the one `run` gives, so a failing `ssh`
+says 255. `--cores <n>` is accepted for compatibility and changes nothing.
+
+`graft exec --heavy -- graft <task>` queues the inner task once, as heavy, even
+if `.graft.yaml` does not mark it so. Other graft commands started this way run
+without an admission; `gate` takes its own.
+
+## remote_heavy
+
+`remote_heavy` names another machine for heavy work. Put it in `.graft.yaml` for
+one project or in the user config for all; the project's section replaces the
+user's.
 
 ```yaml
 remote_heavy:
-  host: pc
-  up: [scripts/remote.sh, up]
-  run: [scripts/remote.sh, run, --with-git, --tree, "{root}", --]
-  git: true
-  when: always
+  host: pc                             # required: the machine's name in messages and stats
+  up: [pc-heavy, up]                   # required: exits 0 within 30s when the host takes commands
+  run: [pc-heavy, run, --tree, "{root}", --] # required: carries the tree and runs the appended command
+  run_git: [pc-heavy, run, --with-git, --tree, "{root}", --] # optional: the same with Git metadata
+  git: false                           # true: run itself carries Git metadata; not together with run_git
+  test_db: [ssh, -o, BatchMode=yes, pc, graft, testdb, server] # optional: brings the test database up there
+  load: [ssh, -o, BatchMode=yes, pc, cat, /proc/loadavg] # optional: host load for stats, every 5s
+  threads: 16                          # {threads}, GRAFT_THREADS and GOMAXPROCS there; 0: unset, and {threads} is refused
+  when: always                         # always or busy; default: always in a project, busy in the user config
+  broken_exit: 125                     # run's status for a broken path; default: 125 in the user config, none in a project
 ```
 
-Graft then skips the checks for `git` and `.git` in script text, leaves the
-step's Git on `PATH` as provided by the host, and ignores remembered Git
-lookups. The wrapper excludes `index` and `index.lock` in Git directories
-inside the copied tree, including nested repositories and Git directories
-named by an in-tree `.git` file. Other Git metadata changes count as writes
-and make the step run here. A `.git` file that points to a Git directory
-outside the copied tree is the boundary: writes in that external directory
-are not visible to host write detection. Steps that read the metadata follow
-the ordinary placement rules.
+graft decides where a step runs; `run`, a program of yours (`pc-heavy` here),
+carries the tree and runs the command. It has to:
 
-`remote_heavy.test_db` is the command that brings the project's test
-database server up on the host, outside `run`'s sandbox: there docker answers
-and the user's own home holds the container's lock (`~/.cache/graft/testdb/<container>.lock`)
-that `graft testdb up` and every `test_db` task on the host take, while a
-sandbox such as `worker pc` has neither docker nor that home. Usually it is
-ssh to the host running `graft testdb server`:
+- copy the work tree, with uncommitted changes and without deleted files, to the
+  same absolute path on the host: the check of written files, `test_db`,
+  `worktree.link` and glint name it by that path;
+- run the words graft appends, in the directory `run` was started in. They begin
+  with `env NAME=value …` or `sh -c …`, not with the step's own command. Keep
+  each word whole: `ssh` joins its arguments into one shell line, so quote them;
+- pass stdout and stderr through unchanged and apart, since graft reads its own
+  marks from stderr, and exit with the command's status.
 
-```yaml
-remote_heavy:
-  test_db: [ssh, -o, BatchMode=yes, pc, graft, testdb, server]
+Name the program by a word on `PATH` or an absolute path. graft does not expand
+`~`, and looks a relative path up from the directory it starts the program in:
+the work tree root for `up` and for a `run` without `{root}`, the step's own
+directory for a `run` with it.
+
+`worker pc` below is one such client, a separate program that is not part of
+graft.
+
+A step stopped here gives `run` the signals of
+[Stopping a step](#stopping-a-step), so `run` has 45 seconds to take its work
+off the host. `up` runs once per graft, for the first task that could go there.
+An unmarked task inside a task on the host usually follows it there (see
+[Tasks](#tasks)).
+
+### When a step goes to the host
+
+| Setting | What goes |
+|---|---|
+| project, `when: always` | every heavy task and `exec --heavy` that needs no local files or data |
+| user, `when: always` | the same, but only steps in which graft finds nothing that needs this machine |
+| `when: busy` | only when this machine would make the task wait. In the user config only `go test`, `go vet` and a matching `glint check`, and tasks with `remote: true` |
+
+graft chooses at the start and does not move running work. A heavy task says
+where it runs: `graft: build: heavy, on pc`, or
+`graft: build: heavy, on this machine: <why>`. Under `when: busy` a task inside
+an admitted one stays here and says nothing.
+
+A task or command stays here when:
+
+- the task has `remote: false`, or the caller uses `graft exec --heavy --local`
+  or sets `GRAFT_HEAVY=local` (any other value is an error). `--local` holds the
+  command itself: nested project tasks still follow their own rule;
+- it is in `stack.tasks` or `stack.build`: the shared stack is on this machine;
+- it reads `.env` keys, or a `${KEY}` that is neither its own variable nor
+  `GRAFT_VERSION` (nor `GRAFT_TEST_REPORT` in a task with a report file);
+- it reads the commit message file in a gate, or a Playwright report;
+- it uses the test database and the host cannot provide one (see
+  [Test database on the host](#test-database-on-the-host));
+- `cache.files` names a file outside the tree, unless it is in a `worktree.link`
+  directory that goes along. Such a file, and an ignored one in the tree, must
+  have the same SHA-256 on the host, or the step comes back here;
+- it runs in a subdirectory and `run` has no `{root}`;
+- its work tree is the home directory, or there is no git work tree;
+- `up` failed: the reason has its first line of output.
+
+Outside git one case still goes: a plain `go test` or `go vet` in the root of
+your own self-contained Go module. The module must have no `go.work` in or above
+it, no local `replace`, no symlink that leads out, no top-level `out` or
+`pc-out`, nothing named like a key, password or token (`.env`, private keys,
+`.netrc`, `credentials/`, a nested `.git` and the like), and at most 20000
+entries and 256 MiB. `-C`, `-modfile` (in `GOFLAGS` too), a `GOWORK` other than
+`off`, a package above the directory, or a test that names an existing file
+above the module keeps it here; graft does not see a path that the code
+computes. **A secret under an ordinary file name is sent.**
+
+### What keeps a step here
+
+Under the user's `when: always` graft reads each step, with its arguments, shell
+text and the scripts it starts, and keeps it here when it:
+
+- is an install or service step;
+- runs `docker`, `docker-compose`, `podman`, `nerdctl`, `systemctl`,
+  `journalctl`, `sudo`, `ssh`, `scp`, `rsync`, `curl`, `wget`, `psql`,
+  `pg_dump`, `mysql` or `redis-cli`: they may need the services, keys or
+  databases of this machine;
+- runs `graft` or `worker` as a command, which place their own heavy work. In a
+  comment, a message or a path these are only words;
+- runs a program from the home directory, which the host hides. Exceptions:
+  `go`, `gofmt`, and a `glint` that `install.hosts` copied to the host;
+- names `~`, `$HOME` or an absolute path outside the tree, except system paths
+  (`/usr/`, `/bin/`, `/etc/`, `/dev/null` and the like), names a path up out of
+  the tree (`mv x ../`), or starts a script outside the tree;
+- redirects output to a file, or uses `tee` with one. A target in a variable
+  (`> "$log"`), or in a directory only the run knows, does not count;
+- writes files: `go build`, `go run`, `go install`, `go generate`, `go mod`,
+  `go get`, `go fix` without `-diff`, `gofmt -w`, `goimports -w`, or `go test`
+  and `go vet` with an output flag (`-o`, `-c`, `-coverprofile` and other
+  profiles, `-trace`, `-outputdir`, `-fuzz`, `-mod=mod`). `go build` and
+  `go test -c` go when `-o` names `/dev/null` or what `mktemp` made, and
+  `go build` also with a `...` pattern and no `-o`;
+- is not a go command, and a `worktree.link` path is a link out of the tree to
+  anything but the same directory of the main work tree (see
+  [below](#files-git-and-glint-on-the-host));
+- starts a script graft cannot read: its name or text is in an unset variable,
+  it comes from a pipe, it does not parse, or it is more than 8 scripts deep.
+
+graft follows shells and their wrappers (`env`, `timeout`, `nice`, `xargs`),
+`source`, `eval`, here-documents and Makefiles. In Python, Node, Perl and Ruby
+it only looks for the same words, in script files and in the code of `-c` and
+`-e`.
+
+**These go to the host unread:** a file sourced by a computed name, a program in
+a variable (`"$GO" test`), what an unknown launcher starts (`xvfb-run`,
+`parallel`, `hyperfine`), a command built with `set --`, `read` or `printf -v`,
+an alias, a Makefile included through a variable, the scripts that the code of
+`-c` and `-e` of other languages starts, and a script that does not exist yet.
+Nor does graft count as a write a `>` or a `go` command inside `eval`, `trap`, a
+string, a data here-document, an `awk` program or a script of another language.
+If such a step needs this machine, give the task `remote: false`.
+
+A script outside the tree can go as text:
+`graft exec --heavy -- bash -c "$(cat /var/tmp/x.sh)"`. It must keep its
+temporary files in `mktemp -d` and print its result. graft prints this command
+when it would work.
+
+### Files, Git and glint on the host
+
+**Files stay on the host.** Under the user's `when: always`, with `{root}` in
+`run`, graft notices files a step created, changed or deleted in the tree there.
+It then runs that step again here and the later steps of the task after it, but
+not the earlier ones:
+`pc exited 0 and wrote files there: a.txt, running here`. For 3 days after that
+the step starts here at once, in every work tree of the repository, then the
+host is tried again. So the first time an effect outside the tree happens twice:
+give such a task, and one whose files are needed here, `remote: false`.
+
+- A file that the step changed and put back as it was is no write: up to 1000
+  regular files and 256 MiB are compared by type, permissions, size and SHA-256.
+  If such a file has changed here meanwhile, the step runs here this once.
+- Tool caches do not count: `__pycache__`, `.pytest_cache`, `.mypy_cache`,
+  `.ruff_cache`, `node_modules/.cache` and `.eslintcache`.
+- Writes outside the tree, and permission changes of a directory, are not
+  noticed. A task with `remote: true`, and any task of a project's own
+  `remote_heavy`, is not checked.
+- Without `{root}` graft cannot check this, and only `go test` and `go vet`
+  without output flags go.
+
+**`worktree.link`.** A linked directory, `node_modules` say, goes along when the
+link leads to the same directory of the repository's main work tree. That must
+be a real directory with no link above it, and the links in its first two levels
+must stay inside the main tree. graft names it in the file of `WORKER_PC_TREES`,
+which `run` must read, as `worker pc` does; a step that does not find it on the
+host runs here. A task or caller that sets `WORKER_PC_TREES` itself keeps the
+step here.
+
+**Git.** By default the host's copy has no `.git`. Under the user's
+`when: always` graft looks for steps that need it:
+
+- `run_git` is a second command that carries Git metadata. Steps that mention
+  `git` or `.git` use it; a step that turns out to need Git is repeated once
+  with it and remembered for the repository for 15 days. After one `go test`
+  under `graft exec` needed Git, all of them in that repository use `run_git`.
+  In a tree without a Git repository the step runs here.
+- Without `run_git`, such steps stay here. If git on the host fails because
+  there is no repository, the step runs here and stays here for 15 days.
+- With `git: true`, `run` always carries the metadata and none of this applies.
+  Changes to Git metadata, except the index, count as writes.
+
+A step that reads `.git` directly or calls git by an absolute path is not
+noticed and may give a different result there.
+
+**glint check** goes only when the glint found here has the same SHA-256 as the
+copy `install.hosts` recorded for that host. A glint replaced by hand on the
+host is not noticed. graft sends glint's user configuration and its
+`tickets_dir` along, also through `WORKER_PC_TREES`: without it the host must
+have the same configuration, or the step runs here. It also stays here with
+`--cpuprofile`, a relative path to glint, a `GOWORK` or `go.work` module outside
+the tree, a Markdown link that leads out of it, or a `worktree.link` directory
+that cannot go along, even in a task with `remote: true`. A glint started from a
+shell or a nested graft is not checked: with `remote: true` that is yours to
+keep here.
+
+**A jest report** (`tests: jest`) comes back with the step. If it is missing or
+damaged, the step runs here again.
+
+### Environment on the host
+
+The step gets the task's `env`, the threads, and the caller's `GOOS`, `GOARCH`,
+`GOFLAGS`, `CGO_ENABLED` and `GOEXPERIMENT`. **Other variables of the caller
+stay here**, `TMPDIR` too: `FLAG=1 graft exec --heavy -- go test ./...` does not
+see `FLAG`. Pass one with `--env FLAG` (repeatable), or keep the run here with
+`--local`. With `threads` set, graft's `GOFLAGS` replaces the host's own.
+
+Passed values are visible in `ps` on the host. A word with `{env}` in `run`,
+such as `--env={env}` for `worker pc`, passes them by name instead.
+
+graft sets `GRAFT_HEAVY=local` and `GRAFT_HEAVY_BY` there, so nested heavy work
+stays on the host. Clear both if you clear one.
+
+### Test database on the host
+
+With `remote_heavy.test_db`, a task with `test_db: true` and
+`graft exec --heavy --test-db` go to the host too. graft runs the command once,
+outside `run`'s sandbox, with the server part of `test_db` as JSON on stdin; it
+must print the port. `graft testdb server` does this. For a database on a socket
+the JSON has `free_port: true` in place of a port. The graft on the host then
+migrates that server from the tree and gives the step its DSN; a DSN already in
+the host's environment is used as is.
+
+- `run` must name `{root}`, and the host's graft must be no older than this one:
+  use `install.hosts`.
+- The task stays here with `test_db.remote: false`, or when the command fails,
+  prints no port or takes longer than `ready_timeout` plus 5 minutes.
+- Once the step has started, a server that cannot be reached or migrated fails
+  the task.
+- With `test_db.socket: true` the server there uses a TCP port, in a container
+  `<container>-port`. After changing `settings` or `tmpfs` remove it with
+  `docker rm -f -v <container>-port`. A task that checks the socket itself needs
+  `remote: false`.
+- The container stays up. `db_cpu_s` and `db_mem_mb` are absent for such a task.
+
+### The gate on two machines
+
+A project's own `remote_heavy` places the gate's checks as it places heavy
+tasks. With the user's `remote_heavy`, graft splits the gate by step:
+
+| | `when: always` | `when: busy` |
+|---|---|---|
+| Split | always | when this machine is busy |
+| Goes to the host | `go vet`, `go fix -diff`, `staticcheck`, and task steps that need nothing here, unless `remote: false` | `go vet`, `go fix -diff`, and steps of tasks with `remote: true` |
+| Price | not compared | a step stays here if it is known to be faster here, or if only the host's price is known: that run measures it here |
+
+`gofmt`, `lex`, steps written in `gate:`, installs and services run here. Local
+steps wait for the machine, and the gate does not hold it while a step runs on
+the host. Small checks do not wait: `gofmt` over at most 20 MiB of Go with no
+file over 1 MiB, `lex` over at most 2 codices, and a task light by at least
+five of its own runs here, unless it has deps or runs other tasks or graft.
+
+Under `when: busy`, a task with `remote: true` promises that its tests need
+nothing outside the tree. Its `go test`, `go vet` and `glint check` steps go one
+by one. Another process or shell step goes only when it is the task's single
+step and the task has no deps. The price is the median of up to 5 successful
+runs here against the fastest of up to 5 on the host, from the last 7 days.
+
+`staticcheck` from the host is used only when its version, Go, target and
+changed lines match those here. Otherwise it runs here and says why.
+
+When the host's queue does not admit a step in time (`queue_timeout` in the
+status file), only that step runs here. After a broken path the later steps of
+the gate run here too. Without a status file a queue timeout counts as a broken
+path.
+
+### When the host fails
+
+A failed command on the host is the task's failure and is not repeated, except
+for the steps that wrote files there, needed Git or lost their jest report. A
+broken path is different: the task runs here, through the queue. graft knows a
+broken path in one of two ways.
+
+**By `broken_exit`.** `run` exits with that status when it could not carry the
+command or the host did not admit it in time. A command that itself exits with
+it (125 from `graft exec`, `docker run`, `timeout`) looks the same, and **the
+whole task runs again here**. If a project's steps must not run twice, leave
+`broken_exit` out, or use a status its commands never return.
+
+**By a status file.** `run` and `run_git` name `{status}`, a path where the
+program writes a JSON object before it exits; for `worker pc` that is
+`--status-file "{status}"`. All five fields are required:
+
+```json
+{"started": true, "reason": "ok", "stage": "run", "queue_wait_ms": 0, "exit": 1}
 ```
 
-With it, a task with `test_db: true` and `graft exec --heavy --test-db` go to
-the host like other heavy work, unless the project's `test_db` says `remote:
-false`. Before the first such step graft runs the
-command once, from the work tree root, and writes the server part of
-`test_db` (image, container, port or `free_port`, database, user, password,
-settings, tmpfs, ready_timeout) to its stdin as JSON, so the password stays out of
-every process list; what the command writes to stderr is shown. `graft
-testdb server` needs no work tree: it checks that section as `.graft.yaml`'s
-is checked, creates or starts the container under the lock (`--restart
-unless-stopped`, published on the host's `127.0.0.1`, as here), waits for
-it to answer and prints the port it publishes, all the command has to
-print: that of a container created with another `port` is the one printed,
-and one that publishes none on `127.0.0.1` is an error. The step
-then runs on the host as `graft exec --test-db -- <step>`, without a second
-admission there (`run` admitted it, as any step), with `GRAFT_TREE_ROOT` naming the work tree root, so that graft finds the tree's
-`.graft.yaml` in a copy without Git metadata, and `GRAFT_TESTDB_PORT` the
-port. That graft asks no docker: it reaches the server at `127.0.0.1:<port>`
-(the sandbox shares the host's network; a port that does not answer in a
-minute fails the step), creates the source database, runs
-`test_db.migrate` from the tree, one graft at a time under a PostgreSQL
-advisory lock that every sandbox sees (graft waits for it, with a line every
-`lock.timeout`), and hands the step the DSN as a
-`test_db` task here does (see `test_db`). A DSN already in the host's
-environment is used as is, `.env` there is not kept in step, and nothing is
-brought up on this machine.
+`started` says that the command may have started, `reason` is `ok` when it ran to
+its end with any status, and `exit` is 0 to 255. `error` may add a text. graft
+then goes by it:
 
-A database on a socket (`test_db.socket: true`) is on a port there: the
-step in the sandbox sees the host's network, not the directory of the
-socket. graft sends `free_port: true` instead of a port, the container is
-published on a port of `127.0.0.1` docker picks, and the DSN the step gets
-names that port, not a socket. Its name is `<container>-port`: `<container>`
-on that machine serves the socket to the project's runs started there. After
-a change of `settings` or `tmpfs` remove it there (`docker rm -f -v
-<container>-port`), the next run makes it anew. A graft on the host that does
-not know `free_port` refuses the section, and the task stays here. A task that
-checks the socket itself, or runs docker, says `remote: false`.
+- not started: the step takes the local queue, unless an earlier step of the
+  task has already started on the host: then the task fails;
+- started, reason `ok`: the exit status is the command's, 125 included;
+- started, another reason: the step fails with `исход на PC: <reason>`;
+- no readable file: the step fails with `исход на PC неизвестен`.
 
-The task stays here, its database brought up here, and says why: with
-`test_db.remote: false`, without the key, with a `run` that names no `{root}`, and when the command fails, prints no port (`hostA did not bring the test
-database up (<its last stderr line>)`) or does not finish in `ready_timeout`
-and 5 minutes, left for pulling the image: graft then stops it. A `run` that could not carry the
-step (`broken_exit`) runs the task here with the database here. A graft on
-the host that could not migrate the server or reach it once the step has
-started fails the task: with a `{status}` file a started step is not run
-again here. The container stays up after the task
-on the host as it does here; `db_cpu_s` and `db_mem_mb` are absent for a
-task whose steps ran there. graft on the host must be no older than the
-graft that sends the step: an older one may not know the commands it gets
-(`graft testdb server`, `exec --test-db` without `--heavy`) or
-`GRAFT_TESTDB_PORT`. Install it there (`install.hosts`).
+A step that started, or may have started, is not repeated because of the path.
+With reason `ok` it still runs again here if it wrote files there, needed Git or
+lost its jest report.
 
-A step's writes stay on the host. For an exec or a task without `remote:`,
-the wrapper lists files in the tree whose status changed since a stamp
-made before the step (`find -cnewer`, so a copy keeping its old time counts
-too). It adds the list to stderr on lines graft removes from the output.
-Left out are caches no run here needs and tools make again:
-`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`,
-`node_modules/.cache` and `.eslintcache`. The wrapper compares tree paths
-before and after the step as well as listing changed files, so new empty
-directories and deleted files or directories count too (`deleted: path` is
-shown in the reason), as does a directory in place of a file. Permission or
-metadata changes to an existing directory alone are not visible to the
-wrapper, like writes outside the tree. When
-`worktree.link` targets are sent, their changed files are checked too; directory-only
-changes in those targets are not listed because that would require another full
-snapshot of `node_modules`.
+Broken paths are logged in `<user cache dir>/graft/remote-broken.jsonl`.
 
-A regular file of the tree that the step changed and put back, in place or by
-a rename, is no write. When every listed file is a regular one that was there
-before the step, up to 1000 files of up to 256 MiB in all, the wrapper gives
-their type, permissions, size and SHA-256, and graft compares them with the
-files here. The host's run stands when all are equal and none changed here
-since the step was sent; a new time alone is no difference. A file that
-changed here meanwhile repeats the step here (`changed files on the host that
-changed here meanwhile: a.txt`), and the next run tries the host again. The
-list starts with the number of its files: when fewer of them come, the step
-runs here too, and the next one on the host again (`its list of changed files
-did not come whole: 1 of 2`). Added and deleted files, changed permissions,
-links (one put back as it was too), names with a line break, files in the
-targets of `worktree.link`, a state that cannot be read and a list past the
-bounds are writes as before.
-
-A step that wrote files stops its task or exec there, whatever it exited
-with, and graft runs the writing step again here, admitted, saying `graft: <task>: pc exited <code> and wrote files there:
-a.txt, deleted: old.txt, running here`; later task steps continue here,
-without repeating earlier steps. The stats keep the host's run with its
-exit and the run here with the here reason `wrote files on the host: a.txt,
-deleted: old.txt`. graft then keeps that step here at once for 3 days from
-the host run. A run here does not extend that time; after it expires, the step
-tries the host again. This memory is keyed in stats by project, task and the
-step source before `{threads}` is filled (for `exec --heavy`, by project and
-command source); a literal step equal to the filled template stays distinct.
-Older stats lines of Git use without a memory key are still read by their
-recorded step text. Lines of a graft that counted a file put back as written
-are not used: such a step tries the host once more. The memory does not
-override a task's explicit `remote: true`. A listing that fails names its
-error as the file, and the step runs here too. The wrapper
-needs `run` to name `{root}` (the host copies the tree there); without `{root}`, under the user's `when: always`
-only go test and go vet steps without output files can use the host. A task
-whose script writes a file needed here may still say `remote: false`, an exec
-`--local`, to skip the host's run. The exec line says that the files stay
-there: `graft: exec: heavy, on
-pc (the caller's variables, TMPDIR too, stay here, the files it writes stay
-there: …)`. A task with `remote:
-true` goes as before; one with `remote: false`, `--local`, `GRAFT_HEAVY=local`,
-`--test-db` and the other reasons below stay here. When the host's queue
-does not take the step within run's own limit (`worker pc --queue-timeout`),
-the default is to take the local queue after `broken_exit`.
-
-When `run` or `run_git` invokes `worker pc`, include `--status-file, "{status}"`
-in that command (both commands must either name `{status}` or omit it). Graft
-replaces `{status}` with a temporary local path and reads the worker's JSON
-result after the command; `stage` is informational and may name a new worker
-stage. A status with `started: false` proves the command was
-not sent: graft records `reason` and `queue_wait_ms`, then tries the local
-queue. `started: true` with reason `ok` keeps the command's exit status as its
-result, including exit 125. `started: true` with another reason fails the step
-with `исход на PC: <reason>` and does not retry it here. If the file is missing
-or unreadable, the step fails with `исход на PC неизвестен` and is not retried.
-Without either placeholder, `broken_exit` and queue messages still govern
-fallback.
-
-To keep trying the PC while waiting here, use a two-phase `worker pc` in
-`run` and, if configured, `run_git`. Both must agree on `{control}`.
-Every command with `{control}` must also include `{status}`.
+To wait on both machines at once, add `--control-fd "{control}"`:
 
 ```yaml
 run: [worker, pc, --queue-timeout, 3m, --status-file, "{status}", --control-fd, "{control}", --tree, "{root}", --]
 run_git: [worker, pc, --queue-timeout, 3m, --status-file, "{status}", --control-fd, "{control}", --tree, "{root}", --git, --]
 ```
 
-Graft gives each attempt a fresh status path and a private socket on fd 3
-(`{control}`). The first attempt gets `GO` on `READY`. After a confirmed
-`started: false` with `queue_timeout`, `cancelled` or `control` (the control
-channel broke before `GO`), a portable step keeps
-its place in the local FIFO. Graft tries the PC again 60–75 seconds
-after each refusal, one attempt at a time. If a retry fails before the
-worker starts, graft reports the error, keeps the local ticket and retries
-on the same schedule. Without `{control}` the step stays in the local queue
-after the first refusal.
+After the host's queue refuses a step, it keeps its place in the local queue
+while graft tries the host again every 60–75 seconds. The first machine to admit
+it wins.
 
-If local admission is available when graft handles `READY`, the local
-admission wins. Graft holds it, sends `CANCEL` to any outstanding worker
-and waits for it to exit. Only a valid final status with `started: false`
-permits a local launch. An uncertain outcome fails the step.
+`--queue-first={first}` gives the steps of a rush project and of a deploy
+priority in the host's queue; the host still checks its load. Without either,
+the whole word is dropped.
 
-Otherwise graft sends `GO` and leaves the local queue so other work can
-proceed. The worker's queue timeout can still expire before it accepts
-`GO`. If the worker confirms `started: false`, graft rejoins at the original
-FIFO position and continues trying both machines. Parent cancellation
-stops the worker in either phase just as it would for a command without
-`{control}`. Before `GO`, graft sends `CANCEL` first.
-
-Graft keeps the winner's output and exit code,
-records each refusal, and counts overlapping waits once. A task that has
-already started on the host keeps its placement.
-
-```yaml
-remote_heavy:
-  host: pc                       # the machine, in graft's lines and in stats
-  up: [scripts/remote.sh, up]          # exits 0 when the host takes commands, within 30s
-  run: [scripts/remote.sh, run]        # runs the appended argv on the host from the work tree root; with {root}, from the step's directory
-  run_git: [scripts/remote.sh, run, --with-git, --tree, "{root}", --] # optional user command for steps that need Git metadata
-  git: false                     # set true when run carries the tree's Git metadata
-  load: [ssh, -o, BatchMode=yes, pc, cat, /proc/loadavg] # optional: host 1-minute load, read at the start and every 5s
-  threads: 16                    # {threads}, GRAFT_THREADS and GOMAXPROCS there; 0 leaves them unset and refuses {threads}
-  when: always                   # project default; user config defaults to busy
-  broken_exit: 125               # run's transport failure status; a project's has none unless named
-```
-
-The project's `run` carries the tree to the host and runs the command there;
-graft only decides where a step runs and appends `env GRAFT_HEAVY=local
-K=V… <argv>`: the variables it sets for the step (`env`, `GRAFT_VERSION`,
-`GRAFT_THREADS`), since the host does not get this machine's environment,
-and `GRAFT_HEAVY=local GRAFT_HEAVY_BY=<run>`, which names the graft run
-that sent the command, so a graft the step starts there keeps its heavy work
-and can name its source in stats. If a caller clears `GRAFT_HEAVY`, it must
-clear `GRAFT_HEAVY_BY` too; clear both before setting `GRAFT_HEAVY=local`
-itself so an inherited run is not reported as the source. `run` starts from
-the work tree root; when it names `{root}`, filled
-with the work tree root, it starts from the step's directory instead (a
-task's `dir`, `graft exec` in a subdirectory), as a `run` that carries the
-whole tree and runs the command where it was started needs. A step
-interrupted here gives `run` alone the same signals, so it has 45 seconds to
-take its work off the host. A stop during `up` is no failure of the host. `up` runs once per graft, at the first heavy task. With user-configured
-`remote_heavy` under `when: busy`, tasks whose every step is a `go test` or `go vet` command
-that writes no output file can use the host. A `glint check` step (glint by name or by an absolute path; a relative path
-stays here) can use it too when that glint, found here as the step finds it,
-has the same SHA-256 as the file the install step recorded for that host and
-absolute destination in `<user cache dir>/graft/hosts.json`; the host then
-runs that destination by its path, not what its `PATH` finds. Otherwise the
-step stays here and says which hashes differ. `glint check` with `--cpuprofile` stays here; `-o` and
-`--output` select the report format and are allowed. The registry records what install copied, so a glint replaced
-by hand on the host is not detected, and the host has its own cold glint
-cache. glint also reads its user configuration, `glint/config.yaml` under
-`$XDG_CONFIG_HOME` (else `~/.config`), and the `tickets_dir` it names (rule
-`exception-ticket-closed`). graft sends both with the step: it lists the
-configuration's directory and an existing `tickets_dir` in a file under
-`<user cache dir>/graft/pc-trees/` and names that file in `WORKER_PC_TREES`
-of `run` (worker pc mounts these paths on the host at the same places),
-merged with the list the task or the caller already names there, an entry
-inside another folded. Before glint starts, the host wrapper checks that the
-configuration glint finds there has the same SHA-256 as here, and that
-`tickets_dir` is a directory there when it is one here and is missing when it
-is missing here; otherwise it hands the step back, and that step runs here. A
-`run` that does not read `WORKER_PC_TREES` passes only when the host has the
-same configuration itself; the wrapper does not compare the files inside
-`tickets_dir`. With no configuration here, one on the host hands the step
-back too. The step stays here when the configuration cannot be read or
-parsed, is not a regular file or sits in a linked directory, when
-`tickets_dir` is relative or not a directory, or when either path overlaps the
-work tree or holds the home directory. A bare `glint check` also stays here
-for inputs the host copy lacks: an explicit `GOWORK` or one from `GOENV`, a
-`go.work` module outside the tree or behind a link (not under `GOWORK=off`,
-from the environment or `GOENV`, when go.work is not read), a linked Git excludes file
-(`.git/info/exclude`, or the common Git directory's in a linked worktree), and a Markdown link leading outside the copy. A `worktree.link` link to the matching directory in this repository's main worktree can go to the host with that directory when it has no linked parents, its first two package levels stay within the main tree, and no step-owned `WORKER_PC_TREES` list would be replaced; other links keep the step here. Relative package links into another main-tree directory resolve to that tree's copy, while absolute or outward links keep the step here, and `cache.files` under a sent directory is checked by SHA-256 on the host. A task with a `glint check` step, `remote: true` too, stays here and says why when a link cannot be sent. glint started from a shell or a nested graft is not seen, so
-such a task with `remote: true` is the project's to keep here. A task with `remote: true` can
-send any other heavy work. Output flags such as `-o`, `-coverprofile` and `-trace`
-(also as `-test.coverprofile`), `-fuzz` and `-mod=mod` keep the task here, in the step or in the arguments given for `{args}`: a
-`go test -v {args} ./...` task goes with `-run TestX` and stays with
-`-coverprofile=c.out`. A heavy task that would not queue here (a graft a step
-of an admitted heavy task starts, a heavy task inside another) does not
-overflow under `when: busy`. A gate started inside an admitted heavy task is an
-exception: under `when: busy` it checks machine load without queueing or
-checking the admission interval, then splits eligible steps to the host; the rest runs
-under the admitted task. Project configuration keeps its existing rule: every
-heavy task can go to its host except tasks that need local files or data.
-The gate's built-in `go vet` and `go fix -diff` follow the project's
-`remote_heavy` placement too, including its local fallback on transport failure.
-With `graft exec --heavy --local -- graft gate` (for a gate that needs something
-only this machine has), those built-in checks stay here
-as part of exec's own command, while project heavy tasks follow their own
-`remote_heavy` rule.
-With host threads configured, graft sends the same explicit `GOFLAGS` it
-would set locally. This replaces the host's go env file's `GOFLAGS`, including
-any other flags in that file. Without host threads, the task's or caller's
-`GOFLAGS` goes as supplied.
-The host's command gets the task's `env`, `GRAFT_HEAVY=local`, the threads
-as `GOMAXPROCS` and the caller's `GOOS`, `GOARCH`, `GOFLAGS`, `CGO_ENABLED` and
-`GOEXPERIMENT` (the task's own value wins), not the rest of the caller's
-environment: `FLAG=1 graft exec --heavy -- go test ./...` does not see
-`FLAG` there. Pass such a variable with `graft exec --heavy --env FLAG --
-…` (repeatable; it sets `GRAFT_PASS_ENV`, a comma-separated list the grafts
-the command starts read too), or keep the run here with `graft exec --heavy
---local` or `GRAFT_HEAVY=local` when the command needs something only this
-machine has. These go as `NAME=value` words of the host's command, which `ps`
-shows; a word of `run` and `run_git` with `{env}` in it, `--env={env}` for
-`worker pc`, takes them by name instead, one word each, and the values go in
-the environment of `run` (not `HOME`, `TMPDIR`, the variables above or those
-graft sets there, such as `WORKER_PC_TREES`); `{env}` must come before a `--`.
-`graft exec` prints both choices on the line that sends the run:
-`graft: exec: heavy, on pc
-(the caller's variables, TMPDIR too, stay here: --env NAME passes one, --local
-runs here, for what only this machine has)`; a test that depends on the file
-system of `TMPDIR` is such a case.
-
-To give the rush project and a deploy priority in the host's queue, add
-`--queue-first={first}` to `worker pc --tree` in `remote_heavy.run` and
-`run_git` (if configured). As with `{env}`, use `{first}` before `--` in
-both commands or omit it from both. Just before each dispatch, graft
-replaces `{first}` in the same argument: with `rush TICKET` if the project
-qualifies for rush, else with `graft deploy TARGET` for a step of a deploy.
-Otherwise it drops the entire argument. Turning on rush after a step has
-joined the host's queue leaves that ticket ordinary.
-
-`worker pc` sets `GRAFT_QUEUE_FIRST` for the host's outer `graft exec --heavy`.
-The ticket goes ahead of ordinary tickets. The host still checks CPU load,
-the admission interval, IO, memory and quiet mode as usual. Where a graft
-has both, `GRAFT_LOAD_PRIORITY` takes precedence over `GRAFT_QUEUE_FIRST`.
-The command's children do not inherit `GRAFT_QUEUE_FIRST`.
-
-A worker job identity goes to the host only as `GRAFT_WORKER_JOB`, and only
-when nonempty. It is staged with the placement key so the host graft can read
-it before starting the command, then passes it to nested grafts; the user's
-command does not receive `WORKER_JOB` from the coordinator.
-A nested project task still follows its own `remote_heavy` rule; set
-`remote: false` when it needs data only this machine has. A graft running on a
-`remote_heavy` host keeps nested heavy work there to prevent forwarding it again.
-A graft prints `graft: <task>: heavy, admitted after <seconds>s` to stderr at
-each heavy-command start, with `<seconds>` to three decimal places. This
-includes an immediate or inherited admission, which prints `0.000s`, here as
-on the host; a `run` of its own may print the same line.
-Graft reads the first such line from `run`'s stderr and adds that duration,
-up to the step's wall time, to the step and task's wait statistics under
-`wait_why.host`.
-A gate under the user config's `when: always`, in a project without its own
-`remote_heavy`, is split by step every time, inside an admitted heavy task
-too, while the host answers and some step may go: built-in `go vet`, `go
-fix -diff` and `staticcheck` and the steps of its tasks without `remote: false` that need
-nothing of this machine (the list above; other steps of a multi-step task
-stay here, as below), at no price comparison: the price here leaves out the
-wait for this machine. Its line reads `graft: gate: <what> on pc, the rest
-waits for this machine, not held over host steps`. The built-in `go vet`,
-`go fix -diff` and `staticcheck` of all modules that go there in a row go as
-one command, so the gate waits in the host's queue once for them. The host runs them one
-after another and stops at the first that fails; each still has its `gate
-N/M` line as it starts and its own stats record, the wait in the record of
-the first. The output of such a command comes on stderr, the diff of `go fix`
-included. If the host does not start it, all its steps run here under one
-admission; if it exits 0 without starting them all, the gate fails. A step
-that used Git there sends the whole command again through `run_git`. If one
-of them wrote files there, or used Git without `run_git`, each is run again
-as a step of its own, on the host first: only the command that does it again
-is kept here, in every module, and the next gate sends the others as one
-command. What `staticcheck` is to check is found here before the gate waits
-for anything: with no changed lines it takes neither an admission here nor a
-place in the host's queue. Its answer from the host is used only whole: the
-host's `staticcheck -version` and Go (language version, as 1.26 of 1.26.3,
-target, `CGO_ENABLED`, `GOEXPERIMENT`, build tags) are those of this machine, its output came to the
-last byte and is read in full, every path in it is a file here, and the
-changed lines are still the same. Otherwise graft prints `graft: gate: <step>:
-staticcheck of <host> not used: <why>, running here`, runs the step here,
-admitted, and keeps the reason in `here` of its stats record. The gate's own
-process and shell steps (`gate:` of `.graft.yaml`) run here as under `when:
-busy` to check the local tree. The built-in gofmt and lex checks run here
-as below, light ones without an admission, and before the steps of the host
-when a `staticcheck` goes there, so that they do not come between two of them; install and service steps and
-bound steps run here admitted, as below. A gate's step that wrote files on the host runs again here at once
-(of `go vet` and `go fix -diff` sent as one command, as said above),
-and the gate's later steps still go; a step the host refused (`broken_exit`)
-runs here, and so does every later step of the gate.
-A gate under the user config's `when: busy`, in a project without its own
-`remote_heavy`, that would wait here while the host answers and has a task
-with `remote: true` (the project vouches that its tests pass on the host:
-they read nothing outside the tree that only this machine has, a tool on
-`PATH` or state under the home directory), or built-in `go vet` or `go fix
--diff` steps, runs split. Its `graft: gate: busy here: …` line names the
-built-in checks and the task steps sent to the host. It takes no admission as
-a whole, nor do its heavy tasks. A `remote: true` task made only of eligible
-`go test`, `go vet` and `glint check` steps is placed step by step. Other
-steps of a task with `remote: true` stay here, except when that task has
-exactly one process or shell step and no deps; that one step may go to the
-host. Install, service and nested task steps stay here, but an install or
-service in a task does not hold its eligible Go checks here. A multi-step
-task's shell steps therefore remain together here, while a single shell step
-may run on the host. A one-step glint still needs its recorded host copy to
-match. Built-in `go vet` and `go fix -diff` can still go to the host. The
-built-in gofmt and lex checks run here; while what they read is small they
-are light and take no admission: gofmt over at most 20 MiB of the Go files
-it checks, none of them over 1 MiB (some 5 s of one thread, up to 15 s when
-it is all data literals), lex over at most 2 codices (0.2 to 2.2 s each). Each is sized again as it starts; `here` of its stats record
-says `gofmt is a light local gate check: <size> MiB of Go, …` or `lex is a
-light local gate check: <n> codex(es), …`. Over the bound, or when it cannot
-be sized, the check waits for this machine as below and its `here` is
-`gofmt is a local gate check` or `lex is a local gate check`. A gate whose
-steps here are only light checks says `the rest is built-in gofmt or lex
-within the bounds of a light check, not waiting for the machine`. Heavier
-checks, installs, services and steps of tasks without `remote: true` run here
-admitted: the first of a run of such steps in a row waits for this machine,
-the rest of the run, in the same task or the next, share its admission, so a
-busy machine does not queue each cheap step again. A task light by its
-history (the rule of a marked task that runs alone) takes no admission and
-does not wait, unless it has deps or runs other tasks or graft itself; after
-an admitted step it runs under that step's admission. Only runs wholly on
-this machine make it light, and only runs with arguments a run with
-arguments; a run on the host over the limit still counts against it. Runs
-recorded by a graft that did not note this do not count, so a task needs five
-new runs here first. The gate gives that admission back before its next host step: a
-step on the host neither waits for this machine nor holds it, and waits only in the host's queue, and the
-next local step waits here again; each such wait is counted in the gate's
-`wait_s` and journaled in admissions. The gate's start line says so, `the
-rest waits for this machine, not held over host steps`. A gate without such
-a step waits here whole. A host step whose path breaks is said and rerun
-here admitted the same way, and the gate's later go steps run here too. A gate whose host does not answer waits
-here whole and says why; none of its steps says `cheaper here`.
-For each step eligible for the host, graft compares the median wall time of
-its last up to five successful local runs of the same profile and step, from
-any tree of the project, with the minimum wall time of the last up to five
-successful host steps for this tree. A single local run is enough to set a
-price. Both local prices and host fees expire seven days after their recorded
-`time`. Graft first reads the newest 8 MiB of the journal, selecting this
-repository's records; if a local price or host fee is missing, it makes at
-most one deeper read in that gate, capped at 256 MiB of raw journal data.
-When the host fee is known but no fresh local price exists, the step is tried
-here; only a successful record with positive wall time becomes a local price.
-If no host fee is known, the
-first eligible step is probed on the host, and later steps in the same gate
-use its measured wall time. When the local time is known and less than the
-host time, the step stays here; otherwise it goes to the host. A
-`remote: true` task's local placement reason is printed once per task and
-recorded on each affected step. If every eligible step stays here, the gate
-waits here whole instead of splitting.
-Each heavy task
-says where it runs, `graft: build: heavy, on pc`, or why it stays here and
-queues as before, `graft: build: heavy, on this machine: <why>`:
-
-- `GRAFT_HEAVY=local` from the caller or from a remote_heavy host (any other
-  value is an error); `graft exec --heavy --local`, for what only this machine
-  has, keeps its command here, but
-  nested project tasks follow their own `remote_heavy` rule. Set `remote: false`
-  on a task that needs this machine's data; a graft on the remote host keeps
-  nested heavy work there;
-- `remote: false` in the task: its steps write files needed here;
-- the task uses the test database and `test_db` says `remote: false`, or
-  `remote_heavy` has no `test_db`
-  command (`the task uses the test database`), or has it but its `run` names
-  no `{root}` or the command did not bring the server up, the reason says which (see
-  `remote_heavy.test_db` below);
-- the task uses a playwright report file (its tests need the stack of this
-  machine), `.env` keys (`dotenv`, `dotenv_sets`) or a `${KEY}` that is no
-  variable of the task, or names `GRAFT_COMMIT_MESSAGE_FILE` in a gate: none
-  of these is on the host. A `tests: jest` step does go: see below;
-- the task runs outside the work tree root (`dir`, `graft exec` in a
-  subdirectory) and `run` names no `{root}`;
-- the task names a file outside the tree in `cache.files`, by its path or
-  through a link: the host has none of them. With files of the tree that git
-  ignores the task goes, and each step starts there only when the host has
-  every one of them with the same SHA-256, or none where there is none here.
-  Otherwise the step does not start there and runs here: `<file>
-  (cache.files) there is not the one here`. The next run tries the host again;
-- under `when: always`, a step that needs this machine (see above): `"<step>"
-  runs docker: containers run on this machine`, `"<step>" names
-  /var/tmp/x.sh, outside the work tree, which the host does not have`, and
-  the like; `wrote files on the host: a.txt` for a step that wrote files on
-  the host, then and on its later runs (see above); under `when: busy`, a
-  step that is no `go test`, `go vet` or
-  matching `glint check`: `only go test and go vet steps that write no file
-  can use user remote_heavy`;
-- `up` failed or timed out; its first line of output is in the reason.
-
-A `tests: jest` step on the host writes its report to a file there, named in
-`GRAFT_TEST_REPORT`, and graft takes the file back through the step's stderr
-with the id of the run, its SHA-256 and the step's exit. The test
-files are named as a run here names them. The host's result, green or red,
-stands only with that report whole: when it is missing, cut short, of another
-run, lists no test file or one that is not here, or the exits differ, graft
-says `hostA exited 1 and its jest report is not used: <why>, running here` and
-runs the step here. Such a step is not remembered: the next run tries the host
-again. When the worker's status leaves the outcome unknown, or a project's
-`remote_heavy` has no `broken_exit`, the step fails instead of running twice.
-
-A `run` exit of `broken_exit`, and for a user-configured host an `up`
-failure too, means the transport path broke (a host queue that did not admit
-the step in time counts: a `run` may give up waiting and exit with it), so
-graft writes the reason and runs the task here through the heavy queue; a
-project host whose `up` fails keeps the task here as before. The user's
-`broken_exit` defaults to 125, and 0 there means that default too; a
-project's `run` has none unless `broken_exit` names one, and 0 there means
-none. graft tells a broken path only by that status: a
-command that exits with it on the host, 125 of `graft exec`, `docker run`,
-`timeout` or `env`, is taken for one, and the task runs here again from its
-first step, the steps that ran there included. A project whose heavy steps
-must not run twice leaves `broken_exit` out or gives its `run` a status its
-commands never exit with; the user's host always has one. The same fallback applies to `graft exec --heavy`.
-It appends one JSON line per occurrence to
-`<user cache dir>/graft/remote-broken.jsonl`, beside `stats.jsonl`, with the
-time, project, task, host, reason and process/session identifiers. A different
-`run` exit is the task's failure and is not retried.
-
-A heavy task inside a heavy task decides for itself, and a task that is not
-heavy runs here wherever its caller runs.
-
-`graft deploy` gives its heavy tasks, and those of every graft its script
-starts, a priority (`GRAFT_LOAD_PRIORITY`, `GRAFT_LOAD_BUDGET`): they use the same FIFO queue and load lock as other heavy
-tasks, ahead of ordinary tasks but after the current lock holder; a holder
-that waits for the load gives the lock up between its readings, so they wait
-for it only while it reads the machine (see the load queue above). A queue head
-already waiting for the lock in an older graft version may acquire it first.
-Deploy tasks wait for the same measurements and admission interval as
-ordinary tasks, as long as needed. `--past-load` skips the CPU checks.
-The interval, IO, memory, disk-freeze and quiet-mode checks still apply. The deploy's
-heavy tasks and grafts its script starts share one `deploy.load_wait` budget,
-a measure of their wait;
-FIFO queue and load waits count once by wall time across parallel
-children. When the budget is exhausted, each task that waits says so once, in
-one line, and waits on exactly as before: the same ticket and place in the
-queue, the same pauses between readings, the same admission. The line names
-the budget and who used it up. If other tasks exhausted it, the line says
-whether that happened before this task entered or while it waited. It also
-reports the last reason for waiting (machine busyness, a FIFO lock holder
-or a ticket ahead, quiet mode, a held queue guard), the wait time, the
-balance on entry and the current sample (`now: load average 1m …, runnable …,
-limit …`). The admission log records it as `budget_spent`. A budget that cannot be counted
-(its lock held, its file unreadable) gets one warning and the task waits on.
-It waits for its queue turn past the 24 hours an ordinary heavy task waits
-at most, with the same ticket. A task that waits for a queue's guard, which
-a task holds for milliseconds to read or join the queue, with the load lock
-held gives the lock up past a second, keeps its tickets, waits for the
-guard holding nothing and tries again. A ticket records guard waits in memory.
-The task charges them once it holds neither the guard nor the load lock,
-so the message can come after the guard is released.
-`deploy.load_wait.then` is ignored with a warning for any value,
-including null, a list or a mapping.
-`graft deploy` still sets `GRAFT_LOAD_THEN=fail`, which older graft
-versions its script starts require; this version takes that value silently
-and warns of any other. Update the grafts the deploy script runs before
-updating the one that starts the deploy. Older versions use a different
-file format, cannot share a wait budget with this version and may fail
-when their budget runs out. For the duration
-of the deploy, `GRAFT_LOAD_BUDGET` names the base path in the user cache.
-Graft stores the balance and charged intervals together in
-`graft/load-budget-*.state`. The wait shows in
-`graft stats` (`wait_s`). Priority tasks use the same 1-minute load average
-and runnable count as ordinary heavy tasks; equality with the limit blocks.
-If a task cannot count its wait at admission or release, that debt is dropped
-when the task ends and is not carried to another deploy.
+Placeholder rules: `{control}` needs `{status}`; `{env}` and `{first}` go before
+`--`; `run` and `run_git` must name the same placeholders.
 
 ## Commands
 
@@ -1423,9 +811,9 @@ when the task ends and is not carried to another deploy.
 | `graft logs <service> [--lines N] [-f]` | the end of a service's log, or its journal; `-f` follows until Ctrl-C |
 | `graft stats --admissions [--pc-admissions <file>] [--since 7d] [--until <time>]` | [heavy admission waits](#heavy-admission-waits) on this machine across all projects |
 | `graft stats [--failures|--refused] [--since 7d] [--until <time>] [--project <root>\|--all] [--task <name>]` | recorded resource use and recent failure reasons (see [Resource stats](#resource-stats)) |
-| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see Install, the user config), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and has no effect without `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine unless `remote_heavy` has a `test_db` command, which brings the database server up on the host; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
+| `graft exec [--heavy [--past-load REASON] [--local] [--test-db] [--env <name>]... [--cores <n>] [--memory-max <value>] [--memory-high <value>]] -- <command> [args]` | run a command that is no task: `--heavy` queues it for the machine as heavy tasks are, with `{threads}` (see [One-off commands](#one-off-commands)), or sends it to the host of `remote_heavy` unless `--local` (use `--local` only when the command needs something this machine has that the host does not); `--past-load REASON` passes CPU load limits for this run only and has no effect without `--heavy`; `--test-db` gives it the configured test database DSN and keeps it on this machine unless `remote_heavy` has a `test_db` command, which brings the database server up on the host; the host gets no variable of the caller's but the go command's own unless `--env <name>` names it; `--cores` is accepted for compatibility and has no effect on placement or admission; `--memory-high` limits page cache of the heavy scope; heavy history without `--heavy` exits 75; `graft exec` usage errors exit 125 (see `graft help exec`) |
 | `graft cancel [<pid>...]` | the waiting and running commands your agent session (outside one, your terminal or parent process) started with graft; with pids, stop them as Ctrl-C would. Somebody else's is refused and its owner named; so is a deploy, what runs inside one and what a deploy runs inside. A release past its gate finishes its tag and push all the same, so the answer is `ended`, not whether the work was done |
-| `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see Install) |
+| `graft reap -- <command> [args]` | run a command as the reaper of what it leaves behind (Linux): its orphans become graft's children, not the session manager's, and those left in its session end with it, as for the local commands of tasks and `graft exec` (see [Processes left behind](#processes-left-behind)) |
 | `graft status` | services, the test database, held locks |
 | `graft locks` / `graft queue` | who holds graft's locks; the load queue head's profile, runnable mean, LA1, seconds since the last admission, elapsed wait and reason when available. Older tickets without metadata report an unknown profile, and a head with no current wait says `starting or settling` |
 | `graft testdb up` / `down` / `status` / `recreate` | the disposable test PostgreSQL |
@@ -3094,6 +2482,17 @@ without matching timestamps or process IDs.
 
 `admissions.jsonl` beside `stats.jsonl` records each heavy-task admission decision. A `wait` line is written on the first busy measure and whenever its measure, reason key or set of running priority names changes; a new measure and reason key pair is immediate, while a return to a pair already recorded in the same wait, such as a wait returning to the same load reason, is written no sooner than one minute after the last `wait` line; repeated polls of the reason last written add no lines. An `admitted` line marks the single admission. A `withdrawn` line records a local wait when the host won admission. Parent cancellation counts as `refused`. A `refused` line records a deadline, priority-budget, measurement, queue or context failure. One process can admit several heavy tasks of the same `kind` under one `run`. Join placement records by `step_id` and `attempt`. Each line has `time`, `run`, `kind`, `verdict`, `measure`, `why`, `waited_s` (from the start of the admission, the queue for the load lock included), `dirty_mb` and `dirty_limit_mb` of the measure the decision used (absent on a decision before the first measure), `blocked` (tasks in D state), `io_some` (PSI io some avg10, percent), and `io_full` (measured full IO pressure, percent). With a disk state source, `io_full` comes from its 5-second window and is recorded even when PSI is unavailable. Without that source, `io_full` is the PSI full-pressure delta over the measurement window. These load fields are omitted when the corresponding measure was not read. When the disk source supplies a cap judgement, `capped` records whether it judged the five-second IO wait to be under an `io.max` cap, including `false` when it judged it was not capped. An open disk freeze adds `open` and `open_capped` to show its state and cap judgement. `io_full` is rounded to 0.1 percentage point. It also records `disk_fault` (why the disk state source gave no reading, when it gave none: no source, or its error), and `priority`; `admitted`, `withdrawn` and `refused` lines add `waits` (seconds by why, the queue too) and `behind` (the holder the task queued behind). Tasks that never reach the load gate, as a light gate, have no line. The file rotates like `stats.jsonl`; a write failure warns on stderr and does not stop the task.
 
+A line also has `runnable` (the mean), its `limit`, `la1` and `since_last_s`
+(seconds since the previous admission on this machine). When they apply:
+
+- `short_window`: the readings of an admission without a full `load.settle`;
+- `continues` and `mem_available_mb`: a step let past the queue by
+  `load.continue`, and the free memory it went by;
+- `rush: "pass"`, `rush_project`, `rush_ticket` and `rush_branches`: an
+  admission by rush, and the branches it is limited to;
+- `graft_cpu_s`: CPU seconds of all `*-graft.slice` cgroups. Compare two
+  readings only when their `graft_cpu_set` is the same.
+
 `graft stats --admissions` includes the latest admission's runnable mean,
 LA1, time since the previous admission and wait in seconds for the selected
 window. In older journals `runnable` is an instantaneous reading. Missing
@@ -4051,7 +3450,7 @@ names the deployed commit with its subject from the local repository, reading
 the file with `sudo -n` so that it never waits on a password prompt.
 
 Jira credentials are the user's, not the project's: `jira.env_file` in the
-user config (see Install).
+user config (see [User config](#user-config)).
 
 ### Jira estimates and worklogs
 
