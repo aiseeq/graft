@@ -69,6 +69,9 @@ type goPackage struct {
 	results []stats.TestResult
 	leaves  []stats.TestResult
 	parents map[string]bool
+	// failedUnder are the tests with a failed subtest: their own failure is
+	// that one's.
+	failedUnder map[string]bool
 	// skipped are the skipped tests, subtests included, as they ended.
 	skipped []stats.TestResult
 	build   []string
@@ -382,7 +385,8 @@ func (g *GoTest) Close() ([]stats.PackageRun, error) {
 	return g.runs, g.err
 }
 
-// CheckRuns returns the leaf tests for run records after Close. Unlike the
+// CheckRuns returns the tests for run records after Close: the leaves, and a
+// test that failed though none of its subtests did. Unlike the
 // timing journal, these include cached packages. An empty passing package
 // denotes a cache hit without replayed test events.
 func (g *GoTest) CheckRuns() []stats.PackageRun {
@@ -546,6 +550,7 @@ func (g *GoTest) lineEvent(e event) {
 	case "run":
 		*t = goTest{}
 		delete(pkg.parents, e.Test)
+		delete(pkg.failedUnder, e.Test)
 	case "output":
 		g.testOutput(e.Test, t, e.Output)
 	case stats.ResultPass, stats.ResultFail, stats.ResultSkip:
@@ -556,7 +561,7 @@ func (g *GoTest) lineEvent(e event) {
 func (g *GoTest) pkg(name string) *goPackage {
 	pkg := g.pkgs[name]
 	if pkg == nil {
-		pkg = &goPackage{tests: map[string]*goTest{}, parents: map[string]bool{}}
+		pkg = &goPackage{tests: map[string]*goTest{}, parents: map[string]bool{}, failedUnder: map[string]bool{}}
 		g.pkgs[name] = pkg
 		g.order = append(g.order, name)
 	}
@@ -570,13 +575,18 @@ func (pkg *goPackage) test(name string) *goTest {
 		pkg.tests[name] = t
 		pkg.seen = append(pkg.seen, name)
 	}
-	// A subtest name can itself contain slashes.
+	markParents(pkg.parents, name)
+	return t
+}
+
+// markParents marks every test name can be a subtest of: a subtest name can
+// itself contain slashes.
+func markParents(marks map[string]bool, name string) {
 	for i, c := range name {
 		if c == '/' {
-			pkg.parents[name[:i]] = true
+			marks[name[:i]] = true
 		}
 	}
-	return t
 }
 
 func (g *GoTest) packageOutput(pkg *goPackage, out string) {
@@ -648,7 +658,10 @@ func (g *GoTest) result(pkg *goPackage, name string, elapsed float64, result str
 		pkg.skipped = append(pkg.skipped, res)
 	}
 	t.lines = nil
-	if !pkg.parents[name] {
+	if t.failed {
+		markParents(pkg.failedUnder, name)
+	}
+	if !pkg.parents[name] || t.failed && !pkg.failedUnder[name] {
 		pkg.leaves = append(pkg.leaves, res)
 	}
 	if !strings.Contains(name, "/") || t.failed || result == stats.ResultSkip {
@@ -733,6 +746,25 @@ func plural(n int, noun string) string {
 	return strconv.Itoa(n) + " " + noun + "s"
 }
 
+// failUnfinished infers the failures of the tests a panic or a timeout left
+// without a result.
+func (g *GoTest) failUnfinished(pkg *goPackage, result string) {
+	var unfinished []string
+	for _, test := range pkg.seen {
+		if pkg.tests[test].done {
+			continue
+		}
+		g.incomplete = true
+		if result != stats.ResultPass && !strings.HasPrefix(test, "Benchmark") {
+			unfinished = append(unfinished, test)
+			markParents(pkg.failedUnder, test)
+		}
+	}
+	for _, test := range unfinished {
+		g.result(pkg, test, 0, stats.ResultFail)
+	}
+}
+
 // finish closes a package on its result event.
 func (g *GoTest) finish(name string, e event) {
 	pkg := g.pkgs[name]
@@ -741,16 +773,7 @@ func (g *GoTest) finish(name string, e event) {
 	if e.FailedBuild != "" {
 		run.Result = stats.ResultBuildFail
 	}
-	for _, test := range pkg.seen {
-		if pkg.tests[test].done {
-			continue
-		}
-		g.incomplete = true
-		// Keep inferring failures for the journal after a panic or timeout.
-		if run.Result != stats.ResultPass && !strings.HasPrefix(test, "Benchmark") {
-			g.result(pkg, test, 0, stats.ResultFail)
-		}
-	}
+	g.failUnfinished(pkg, run.Result)
 	run.Tests = pkg.results
 	if run.Result == stats.ResultBuildFail {
 		build := pkg.build

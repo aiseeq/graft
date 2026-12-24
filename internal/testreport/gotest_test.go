@@ -542,6 +542,49 @@ func TestGoCheckRunsCountOnlyLeaves(t *testing.T) {
 	}
 }
 
+// A test that failed though none of its subtests did is a failed test of the
+// record; one with a failed subtest is not, however the stream ended.
+func TestGoCheckRunsNameTheParentThatFailedItself(t *testing.T) {
+	const run = `{"Action":"run","Package":"projectA","Test":"TestX"}
+{"Action":"run","Package":"projectA","Test":"TestX/a"}
+{"Action":"run","Package":"projectA","Test":"TestX/b/c"}
+`
+	event := func(action, test string) string {
+		return `{"Action":"` + action + `","Package":"projectA","Test":"` + test + `"}` + "\n"
+	}
+	const end = `{"Action":"fail","Package":"projectA"}` + "\n"
+	for _, tc := range []struct{ name, stream, want string }{
+		{"subtests passed", run + event("pass", "TestX/a") + event("pass", "TestX/b/c") + event("fail", "TestX") + end,
+			`["TestX/a",0,"pass"],["TestX/b/c",0,"pass"],["TestX",0,"fail"]`},
+		{"one skipped", run + event("skip", "TestX/a") + event("pass", "TestX/b/c") + event("fail", "TestX") + end,
+			`["TestX/a",0,"skip"],["TestX/b/c",0,"pass"],["TestX",0,"fail"]`},
+		{"one failed", run + event("pass", "TestX/a") + event("fail", "TestX/b/c") + event("fail", "TestX") + end,
+			`["TestX/a",0,"pass"],["TestX/b/c",0,"fail"]`},
+		{"middle failed itself", run + event("pass", "TestX/a") + event("pass", "TestX/b/c") + event("fail", "TestX/b") + event("fail", "TestX") + end,
+			`["TestX/a",0,"pass"],["TestX/b/c",0,"pass"],["TestX/b",0,"fail"]`},
+		{"unfinished subtest", run + event("pass", "TestX/a") + end,
+			`["TestX/a",0,"pass"],["TestX/b/c",0,"fail"]`},
+		{"killed", run + event("pass", "TestX/a"),
+			`["TestX/a",0,"pass"],["TestX/b/c",0,"fail"]`},
+		{"unfinished after its subtests", run + event("pass", "TestX/a") + event("pass", "TestX/b/c") + end,
+			`["TestX/a",0,"pass"],["TestX/b/c",0,"pass"],["TestX",0,"fail"]`},
+		{"failed itself, then in a subtest", run + event("pass", "TestX/a") + event("pass", "TestX/b/c") + event("fail", "TestX") +
+			run + event("pass", "TestX/a") + event("fail", "TestX/b/c") + event("fail", "TestX") + end,
+			`["TestX/a",0,"pass"],["TestX/b/c",0,"pass"],["TestX",0,"fail"],["TestX/a",0,"pass"],["TestX/b/c",0,"fail"]`},
+		{"failed in a subtest, then itself", run + event("pass", "TestX/a") + event("fail", "TestX/b/c") + event("fail", "TestX") +
+			run + event("pass", "TestX/a") + event("pass", "TestX/b/c") + event("fail", "TestX") + end,
+			`["TestX/a",0,"pass"],["TestX/b/c",0,"fail"],["TestX/a",0,"pass"],["TestX/b/c",0,"pass"],["TestX",0,"fail"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGoTest(&strings.Builder{}, false)
+			feed(t, g, tc.stream)
+			if got, want := summary(g.CheckRuns()), "projectA fail ["+tc.want+"]\n"; got != want {
+				t.Errorf("got  %swant %s", got, want)
+			}
+		})
+	}
+}
+
 func TestGoTestSkippedTests(t *testing.T) {
 	const test = `{"Action":"start","Package":"example/p"}
 {"Action":"run","Package":"example/p","Test":"TestParent"}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +24,15 @@ import (
 // Observe admissions directly so an unwanted wait in a dependency fails
 // the test without relying on how fast the machine drains a queue.
 func (p *checkProject) attemptRerun(want ...string) string {
+	p.t.Helper()
+	log, err := p.tryRerun(want...)
+	if err != nil {
+		p.t.Fatalf("rerun: %v\n%s", err, log)
+	}
+	return log
+}
+
+func (p *checkProject) tryRerun(want ...string) (string, error) { // graft:leak-ok a test type of this package
 	t := p.t
 	t.Helper()
 	var log bytes.Buffer
@@ -38,9 +48,7 @@ func (p *checkProject) attemptRerun(want ...string) string {
 		admissions = append(admissions, name)
 		return loadgate.Admission{}, func() error { return nil }, nil
 	}
-	if err := errors.Join(r.Rerun(t.Context(), "e2e", "TestX"), r.Close()); err != nil {
-		t.Fatalf("rerun: %v\n%s", err, log.String())
-	}
+	runErr := errors.Join(r.Rerun(t.Context(), "e2e", "TestX"), r.Close())
 	if !slices.Equal(admissions, want) {
 		t.Fatalf("got admissions %q, want %q\n%s", admissions, want, log.String())
 	}
@@ -48,7 +56,7 @@ func (p *checkProject) attemptRerun(want ...string) string {
 	if !ok || !rec.Rerun || rec.RerunPriority != slices.Contains(want, "e2e priority") {
 		t.Fatalf("incorrect rerun stats: %+v", rec)
 	}
-	return log.String()
+	return log.String(), runErr
 }
 
 func guardMachine(t *testing.T) {
@@ -427,6 +435,47 @@ func TestNeighbor(t *testing.T) {}
 				}
 			}
 		})
+	}
+}
+
+// A test that failed though its subtests passed is repeated whole, keeps the
+// priority when it fails again, and passed alone once it is repaired.
+func TestRerunOfATestThatFailedItself(t *testing.T) {
+	guardMachine(t)
+	repair := filepath.Join(t.TempDir(), "repaired")
+	p := newCheckProject(t, "verify: {full: [e2e]}\ntasks:\n  e2e: {heavy: true, remote: false, tests: go, run: [[go, test, -json, -count=1, '{args}']]}\n")
+	p.write("go.mod", "module projectA\n\ngo 1.24\n")
+	p.write("x_test.go", `package projectA
+import ("os"; "testing")
+const repaired = "`+repair+`"
+func TestX(t *testing.T) {
+	t.Run("a", func(t *testing.T) {})
+	t.Run("b", func(t *testing.T) { t.Skip() })
+	if _, err := os.Stat(repaired); err != nil { t.Error(err) }
+}
+func TestNeighbor(t *testing.T) {}
+`)
+	r := NewRunner(p.root, p.cfg, io.Discard, io.Discard)
+	r.admitTask = func(context.Context, string) (loadgate.Admission, func() error, error) {
+		return loadgate.Admission{}, func() error { return nil }, nil
+	}
+	if err := errors.Join(r.Run(t.Context(), "e2e", nil), r.Close()); err == nil {
+		t.Fatal("the broken test passed")
+	}
+	if runs := p.records("e2e"); len(runs) != 1 || !slices.Equal(runs[0].Failed, []taskcache.Test{failedX}) {
+		t.Fatalf("records = %+v", runs)
+	}
+	for _, repaired := range []bool{false, false, true} {
+		if repaired {
+			writeTestFile(t, repair, "")
+		}
+		log, err := p.tryRerun("e2e priority")
+		if (err == nil) != repaired || strings.Contains(log, "warning: rerun") {
+			t.Fatalf("repaired %t: %v\n%s", repaired, err, log)
+		}
+	}
+	if got := p.verify(false); !strings.Contains(got, "TestX passed alone") {
+		t.Error(got)
 	}
 }
 

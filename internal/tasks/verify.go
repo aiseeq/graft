@@ -413,12 +413,20 @@ func (run singleRun) compare(executed []taskcache.Test) (missing, extra int) {
 		want[test]++
 	}
 	missing = len(run.tests)
+	// The selected ones first: the subtests of a test that failed again
+	// itself do not stand for it.
+	var others []taskcache.Test
 	for _, test := range executed {
-		left, seen := want[test]
-		switch {
-		case left > 0:
+		if want[test] > 0 {
 			missing--
 			want[test]--
+		} else {
+			others = append(others, test)
+		}
+	}
+	for _, test := range others {
+		_, seen := want[test]
+		switch {
 		case !seen && run.runsWhole(test):
 			want[test] = 0
 			for _, parent := range goParents(test) {
@@ -435,7 +443,7 @@ func (run singleRun) compare(executed []taskcache.Test) (missing, extra int) {
 }
 
 // goParents returns the Go tests that ran test as their subtest. A report
-// lists the subtests alone.
+// lists the subtests alone, unless the parent failed and none of them did.
 func goParents(test taskcache.Test) []taskcache.Test {
 	if test[0] != config.TestsGo {
 		return nil
