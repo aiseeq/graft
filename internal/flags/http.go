@@ -53,13 +53,14 @@ func (s *HTTPSource) Ready(context.Context) (bool, error) { return true, nil }
 func (s *HTTPSource) Open(ctx context.Context) ([]Event, error) {
 	l := s.cfg.List
 	var events []Event
+	listed := 0 // closed events too: the offset counts what the API listed
 	for page := range maxPages {
 		q := url.Values{}
 		for k, v := range l.Query {
 			q.Set(k, v)
 		}
 		q.Set(l.LimitParam, strconv.Itoa(l.PageSize))
-		q.Set(l.OffsetParam, strconv.Itoa(len(events)))
+		q.Set(l.OffsetParam, strconv.Itoa(listed))
 		body, err := s.request(ctx, http.MethodGet, l.Path+"?"+q.Encode(), nil)
 		if err != nil {
 			return nil, err
@@ -76,6 +77,7 @@ func (s *HTTPSource) Open(ctx context.Context) ([]Event, error) {
 		if !ok {
 			return nil, fmt.Errorf("list: %s is %T, not an array", l.Items, items)
 		}
+		listed += len(list)
 		for _, item := range list {
 			e, err := s.event(item)
 			if err != nil {

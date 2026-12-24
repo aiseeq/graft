@@ -108,7 +108,7 @@ type Record struct {
 	CacheChanged []string `json:"cache_changed,omitempty"`
 	// CoreS is what a run admitted by load.order: cost took, in core
 	// seconds, beside the forecast its place in the queue came from:
-	// ForecastBy is step, profile or none.
+	// ForecastBy is step, form, class, exec, profile or none.
 	CoreS         float64 `json:"core_s,omitempty"`
 	ForecastCoreS float64 `json:"forecast_core_s,omitempty"`
 	ForecastBy    string  `json:"forecast_by,omitempty"`

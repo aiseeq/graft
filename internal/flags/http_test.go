@@ -35,7 +35,8 @@ func newFakeAPI() *fakeJournalAPI {
 			"firstSeenAt": "2026-09-01T10:00:00Z", "lastSeenAt": "2026-09-02T10:00:00Z",
 		})
 	}
-	api.items[4]["status"] = "resolved" // listed by a sloppy API, must be ignored
+	// Listed by a sloppy API: ignored, and the next page still starts after it.
+	api.items[2]["status"] = "resolved"
 	return api
 }
 

@@ -82,8 +82,7 @@ type HTTPGet struct {
 	Item string `yaml:"item"`
 }
 
-// HTTPAck closes one event; {id}, and {reason} and {actor} in body values, are
-// filled in.
+// HTTPAck closes one event; {id}, and {reason} in body values, are filled in.
 type HTTPAck struct {
 	Method string            `yaml:"method"`
 	Path   string            `yaml:"path"`
