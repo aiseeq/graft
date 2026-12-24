@@ -2988,7 +2988,9 @@ func (w *heavyGraphWalker) visit(name string) {
 	if !heavy {
 		return
 	}
-	unskippable := w.noCache || !w.runner.skipsByCache(name, t) || cacheErr != nil || hasInstallInGraph(w.runner.Config, name)
+	// Nor does a run of its own help while an ignored source spoils its passes.
+	spoiler, spoilErr := w.runner.spoilingSource(name)
+	unskippable := w.noCache || !w.runner.skipsByCache(name, t) || cacheErr != nil || hasInstallInGraph(w.runner.Config, name) || spoiler != "" || spoilErr != nil
 	w.misses = append(w.misses, heavyGraphMiss{name: name, unskippable: unskippable})
 }
 

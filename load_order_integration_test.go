@@ -13,9 +13,9 @@ import (
 
 // TestLoadOrderKeepsWhatHeavyRunsCost: with load.order: cost the record of a
 // heavy run has the forecast its place came from beside what it took: nothing
-// is known of the first run, the profile tells the second and the command the
-// third. The arguments of a task are a part of its command. Without the key no
-// cost is kept.
+// is known of the first run of a command, and that run tells the next one. The
+// arguments of a task are a part of its command: with others the profile tells.
+// Without the key no cost is kept.
 func TestLoadOrderKeepsWhatHeavyRunsCost(t *testing.T) {
 	exec := []string{"exec", "--heavy", "--", helperBin, "ok"}
 	one, other := []string{"run", "suite", "--", "TestOne"}, []string{"run", "suite", "--", "TestOther"}
@@ -24,8 +24,8 @@ func TestLoadOrderKeepsWhatHeavyRunsCost(t *testing.T) {
 		runs       [][]string
 		want       []string
 	}{
-		{"cost", "order: cost", [][]string{exec, exec, exec}, []string{"none", "profile", "step"}},
-		{"cost of a task", "order: cost", [][]string{one, one, other, one}, []string{"none", "profile", "profile", "step"}},
+		{"cost", "order: cost", [][]string{exec, exec, exec}, []string{"none", "step", "step"}},
+		{"cost of a task", "order: cost", [][]string{one, one, other, one}, []string{"none", "step", "profile", "step"}},
 		{"arrival", "", [][]string{exec, exec, exec}, []string{"", "", ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

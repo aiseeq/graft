@@ -516,3 +516,69 @@ func TestCachedPassDoesNotStandForTreeWithIgnoredSource(t *testing.T) {
 	p.mustGraft("probe")
 	p.wantRan("")
 }
+
+// The cache.files of a dep are no part of the key of a task outside
+// verify.full, so its pass does not answer for them.
+func TestCacheFilesOfADepDoNotExcuseAnIgnoredSource(t *testing.T) {
+	p := newInstallVerify(t, "", "  gen:\n    cache: {files: [ignored.go]}\n    run: [[true]]\n")
+	p.write(".graft.yaml", strings.NewReplacer("    verify: full\n", "", "deps: [build]", "deps: [probe]").Replace(p.read(".graft.yaml"))+
+		strings.Replace(p.probeTask("test -e ignored.go"), "    run:", "    deps: [gen]\n    run:", 1))
+	p.mustPlainCommit("test: a dep names the source")
+	p.hide("ignored.go")
+	if out := p.mustGraft("probe"); !strings.Contains(out, "graft: probe: passed with ignored.go, a source Git ignores") {
+		t.Errorf("the run does not say why it is not kept:\n%s", out)
+	}
+	p.wantRan("probe")
+	if out, code := p.graft("", "install"); code == 0 || p.installed() {
+		t.Fatalf("installed on a pass whose key lacks the source, exit %d:\n%s", code, out)
+	}
+}
+
+// A run of the heavy dep would leave no pass while the source is there, so the
+// refusal does not send for one.
+func TestRefusalOfAHeavyDepWithIgnoredSourceNamesTheWayThatWorks(t *testing.T) {
+	p := newInstallVerify(t, "", "  slow:\n    heavy: true\n    cache: tree\n    run: [[true]]\n  light:\n    deps: [slow]\n    run: [[true]]\n")
+	out, code := p.graft("", "light")
+	if code != 75 || !strings.Contains(out, "Run it explicitly") {
+		t.Fatalf("without the source, exit %d:\n%s", code, out)
+	}
+	p.hide("ignored.go")
+	out, code = p.graft("", "light")
+	if code != 75 || strings.Contains(out, "Run it explicitly") || !strings.Contains(out, "slow cannot be skipped. Run all of it as heavy: graft light --heavy") {
+		t.Fatalf("with the source, exit %d:\n%s", code, out)
+	}
+}
+
+// A pass from before the install step was kept without the search.
+func TestPassFromBeforeTheInstallStepIsNotTaken(t *testing.T) {
+	p := newInstallVerify(t, "", "")
+	installing := p.read(".graft.yaml")
+	probe := strings.Replace(p.probeTask("true"), "cache: tree", "cache: {paths: [run.sh]}", 1)
+	p.write(".graft.yaml", dropTask(installing, "install")+probe)
+	p.mustPlainCommit("test: no install step")
+	p.mustGraft("probe")
+	p.wantRan("probe")
+	p.mustGraft("probe")
+	p.wantRan("")
+	p.write(".graft.yaml", installing+probe)
+	p.mustPlainCommit("test: an install step")
+	p.mustGraft("probe")
+	p.wantRan("probe")
+}
+
+// dropTask is the config without the task.
+func dropTask(cfg, name string) string {
+	var kept []string
+	drop := false
+	for _, line := range strings.SplitAfter(cfg, "\n") {
+		if line == "  "+name+":\n" {
+			drop = true
+			continue
+		}
+		drop = drop && (strings.HasPrefix(line, "   ") || strings.TrimSpace(line) == "")
+		if !drop {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "")
+}

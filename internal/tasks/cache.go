@@ -279,6 +279,11 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 	} else {
 		addTo(hashes["graft"], taskCacheFormat, runtime.GOOS, runtime.GOARCH, name)
 	}
+	if r.Config.Installs() {
+		// A pass kept without the search for ignored sources proves nothing to
+		// an install: one of an older graft or from before the install step.
+		addDefinition("ignored sources searched")
+	}
 	if stack != "" {
 		addInputs("stack", stack)
 	}

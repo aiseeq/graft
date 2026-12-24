@@ -171,16 +171,17 @@ func (r *Runner) spoiled(name, file string) {
 }
 
 // ignoredSource is a source git ignores in the tree of repo, "" for none. What
-// cache.files of the task or of one it runs names is read there on purpose and
-// is part of the key of its runs.
+// cache.files of the task names, or for a task of verify.full that of one it
+// runs, is read there on purpose and is part of the key of its runs.
 func (r *Runner) ignoredSource(repo *gitx.Repo, name string) (string, error) {
 	files, err := repo.IgnoredSources(r.Config.Checks.IgnoredSources.Extensions)
 	if err != nil || len(files) == 0 {
 		return "", err
 	}
 	declared := map[string]bool{}
+	own, whole := r.Config.Tasks[name], r.Config.CheckingTask(name)
 	taskInGraph(r.Config, name, func(t *config.Task) bool {
-		if t.Cache != nil {
+		if t.Cache != nil && (whole || t == own) {
 			for _, f := range t.Cache.Files {
 				declared[path.Clean(f)] = true
 			}
