@@ -717,10 +717,9 @@ func describeCurrentStatusEntry(status string, changes []jira.StatusChange) stri
 	return fmt.Sprintf("current status %s; latest history entry entered %s from %s by %s on %s", status, change.To, change.From, who, when)
 }
 
-// checkUmbrellas holds a parent while a subtask is not Done. An old dormant
-// entry of the parent or the subtask lets it be; an outside entry only when
-// it is linked to this release. A parent in non_release_parents only collects
-// work and is let be too.
+// checkUmbrellas holds a parent while a subtask is not Done. A dormant entry
+// of the parent or the subtask lets it be, unless it has outside_version. A
+// parent in non_release_parents only collects work and is let be too.
 func (v *releaseVersionCheck) checkUmbrellas(ctx context.Context) bool {
 	for _, key := range slices.Sorted(maps.Keys(v.umbrellas)) {
 		parent, ok := v.tops[key]

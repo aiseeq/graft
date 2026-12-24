@@ -2944,6 +2944,9 @@ func (g *gateRun) check(ctx context.Context, c deliveredCommit, line string, out
 			fail.why, fail.keys = pass.why, pass.failed
 		}
 	}
+	if g.conf.Version != nil {
+		return &fail, nil // Asked above: the commit ships something.
+	}
 	ignored, why, err := shipsNothing(ctx, g.repo, g.cfg, g.conf, c.sha)
 	if err != nil {
 		return nil, err
@@ -3250,11 +3253,11 @@ func versionFileIsVersionBump(repo *gitx.Repo, file string, parentTree, commitTr
 		(beforeEntry.mode != "100644" && beforeEntry.mode != "100755") {
 		return false, nil
 	}
-	before, err := repo.Git("cat-file", "blob", beforeEntry.oid)
+	before, err := readBlob(repo, nil, beforeEntry.oid)
 	if err != nil {
 		return false, fmt.Errorf("reading parent version file %q: %w", file, err)
 	}
-	after, err := repo.Git("cat-file", "blob", afterEntry.oid)
+	after, err := readBlob(repo, nil, afterEntry.oid)
 	if err != nil {
 		return false, fmt.Errorf("reading version file %q: %w", file, err)
 	}
@@ -3293,14 +3296,21 @@ func versionBlobTree(repo *gitx.Repo, rev string) (map[string]versionTreeEntry, 
 	return versionBlobTreeWithEnv(repo, nil, rev)
 }
 
+// versionBlobTreeWithEnv also looks in the object directory env adds. The
+// result is shared: callers only read it.
 func versionBlobTreeWithEnv(repo *gitx.Repo, env []string, rev string) (map[string]versionTreeEntry, error) {
-	var out string
-	var err error
-	if len(env) == 0 {
-		out, err = repo.Git("ls-tree", "-rz", "--full-tree", rev)
-	} else {
-		out, err = repo.GitEnv(env, "ls-tree", "-rz", "--full-tree", rev)
-	}
+	return throughRepo(env, func(env []string) (map[string]versionTreeEntry, error) {
+		if !hashRevRe.MatchString(rev) {
+			return readVersionBlobTree(repo, env, rev)
+		}
+		return treeMemo.get(objectKey(repo, env, rev), func() (map[string]versionTreeEntry, error) {
+			return readVersionBlobTree(repo, env, rev)
+		})
+	})
+}
+
+func readVersionBlobTree(repo *gitx.Repo, env []string, rev string) (map[string]versionTreeEntry, error) {
+	out, err := gitIn(repo, env, "ls-tree", "-rz", "--full-tree", rev)
 	if err != nil {
 		return nil, err
 	}

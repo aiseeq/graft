@@ -188,3 +188,29 @@ func TestInspectNamesDockersReason(t *testing.T) {
 		t.Errorf("Inspect when docker does not start: %v", err)
 	}
 }
+
+// TestDownRemovesTheSocketDirOfAGoneContainer: a container somebody removed
+// by hand leaves its socket directory to down.
+func TestDownRemovesTheSocketDirOfAGoneContainer(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho 'Error: No such container: projectA-test-pg' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dir := filepath.Join(t.TempDir(), "projectA-test-pg")
+	if err := os.Mkdir(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".s.PGSQL.5432.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	cfg := &config.TestDB{Container: "projectA-test-pg", Socket: true, SocketDir: dir}
+	if err := (&DB{Cfg: cfg, Log: &log}).Down(t.Context()); err != nil {
+		t.Fatalf("down: %v\n%s", err, log.String())
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the socket directory stays: %v\n%s", err, log.String())
+	}
+}
