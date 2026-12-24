@@ -62,8 +62,9 @@ tasks:
     desc: install bin/graft into tools.bin_dir (a running graft keeps its file) once the gate of the pilot passes with the new binary
     heavy: true
     usage: '[--no-pilot]'
-    # A tree that passed all takes test-race from the cache.
-    deps: [build, glint, test-race]
+    # The gate before the install has glint; a tree that passed all takes
+    # test-race from the cache.
+    deps: [build, test-race]
     # The pilot is a project of the user's whose gate the new binary runs
     # before it replaces the one every project's hooks run: GRAFT_PILOT in
     # .env, a path outside this repository. Run from HEAD in a disposable

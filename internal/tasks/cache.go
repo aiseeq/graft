@@ -71,10 +71,20 @@ func (r *Runner) cached(ctx context.Context, name string, args []string) (key ta
 	return key, true, nil
 }
 
+// skipsByCache reports whether a pass in the cache may replace a run of the
+// task here. In the clean clone of an install only a task of tests may be
+// skipped: another may make what the install needs, and the clone lacks it.
+func (r *Runner) skipsByCache(name string, t *config.Task) bool {
+	if !t.Cache.CanSkip() || r.NoCache || r.Config.StackBuild(name) {
+		return false
+	}
+	return r.snapshot == nil || t.Tests != ""
+}
+
 // cacheProbe checks whether a task could be skipped without reporting or
 // recording a cache hit. Admission checks use it before the task starts.
 func (r *Runner) cacheProbe(ctx context.Context, name string, args []string, t *config.Task) (bool, error) {
-	if t == nil || !t.Cache.CanSkip() || r.NoCache || r.Config.StackBuild(name) || hasInstallInGraph(r.Config, name) {
+	if t == nil || !r.skipsByCache(name, t) || hasInstallInGraph(r.Config, name) {
 		return false, nil
 	}
 	key, err := r.cacheKey(ctx, name, args)

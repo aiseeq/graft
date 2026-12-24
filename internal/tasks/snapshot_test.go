@@ -194,6 +194,53 @@ func TestInstallCleanTreeBuildsInAClone(t *testing.T) {
 	noClone(t, root, tmp)
 }
 
+// Tests that passed on this tree are not run again in the clean clone, while a
+// cached build is: the clone has not what it made in the tree. --no-cache runs
+// the tests again.
+func TestInstallCleanCloneTakesPassedTestsFromTheCache(t *testing.T) {
+	ran := filepath.Join(t.TempDir(), "ran")
+	root, dest, _, head := snapshotProject(t, map[string]string{".graft.yaml": `schema: 1
+version: {mode: none}
+tasks:
+  build:
+    cache: tree
+    run: [[go, build, -o, bin/tool, .]]
+  unit:
+    cache: tree
+    tests: go
+    run: [{sh: "echo x >> '` + ran + `'"}, [go, test, -json, ./...]]
+  install:
+    deps: [build, unit]
+    run: [{install: bin/tool, to: 'DEST'}]
+`, "main_test.go": "package main\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {}\n"})
+	run := func(name string, noCache bool, want int) string {
+		t.Helper()
+		var out bytes.Buffer
+		r := snapshotRunner(t, root, &out)
+		r.NoCache = noCache
+		if err := errors.Join(r.Run(context.Background(), name, nil), r.Close()); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out.String())
+		}
+		data, err := os.ReadFile(ran)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(string(data), "x"); got != want {
+			t.Errorf("after %s the tests ran %d times, want %d:\n%s", name, got, want, out.String())
+		}
+		return out.String()
+	}
+	run("unit", false, 1)
+	run("build", false, 1)
+	if out := run("install", false, 1); !strings.Contains(out, "graft: unit: passed on this tree") {
+		t.Errorf("install does not say the tests were taken from the cache:\n%s", out)
+	}
+	if revision, _ := installedRevision(t, dest); revision != head {
+		t.Errorf("installed revision %s, want %s", revision, head)
+	}
+	run("install", true, 2)
+}
+
 // A build that needs a file git ignores fails in the clone: the refusal names
 // the clone of HEAD and what to do, the clone is gone, nothing is installed.
 func TestInstallCleanCloneWithoutIgnoredInputFails(t *testing.T) {

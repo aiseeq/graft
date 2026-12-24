@@ -2972,7 +2972,7 @@ func (w *heavyGraphWalker) visit(name string) {
 	if !heavy {
 		return
 	}
-	unskippable := w.noCache || w.runner.NoCache || !t.Cache.CanSkip() || w.runner.Config.StackBuild(name) || cacheErr != nil || hasInstallInGraph(w.runner.Config, name)
+	unskippable := w.noCache || !w.runner.skipsByCache(name, t) || cacheErr != nil || hasInstallInGraph(w.runner.Config, name)
 	w.misses = append(w.misses, heavyGraphMiss{name: name, unskippable: unskippable})
 }
 
@@ -3349,7 +3349,7 @@ func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *c
 		}
 		return taskKey{}, false, nil
 	}
-	if !t.Cache.CanSkip() || r.NoCache || r.Config.StackBuild(name) {
+	if !r.skipsByCache(name, t) {
 		return taskKey{}, false, nil
 	}
 	key, hit, err := r.cached(ctx, name, args)

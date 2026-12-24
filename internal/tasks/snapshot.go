@@ -286,16 +286,15 @@ func (r *Runner) activateInstallSnapshotLocked(ctx context.Context, repo *gitx.R
 	}
 	// The main tree's golangci-lint cache: the clone's path is new each time.
 	r.lookLintCache()
-	savedRoot, savedRepo, savedConfig, savedDone, savedVersion, savedNoCache := r.Root, r.Repo, r.Config, r.done, r.version, r.NoCache
+	savedRoot, savedRepo, savedConfig, savedDone, savedVersion := r.Root, r.Repo, r.Config, r.done, r.version
 	gitDir := filepath.Join(snapshot.root, ".git")
 	// Deps run again in the clone: what they made in the tree is not there.
-	// The task cache neither skips them, which would leave their outputs out
-	// of the clone, nor keeps their passes under its path.
-	r.Root, r.Repo, r.Config, r.done, r.version, r.NoCache = snapshot.root, &gitx.Repo{Root: snapshot.root, GitDir: gitDir, CommonDir: gitDir}, snapshot.cfg, snapshot.done, nil, true
+	// skipsByCache keeps the task cache to those that make nothing.
+	r.Root, r.Repo, r.Config, r.done, r.version = snapshot.root, &gitx.Repo{Root: snapshot.root, GitDir: gitDir, CommonDir: gitDir}, snapshot.cfg, snapshot.done, nil
 	r.snapshot = snapshot
 	return func(err error) error {
 		snapshot.done = r.done
-		r.Root, r.Repo, r.Config, r.done, r.version, r.NoCache = savedRoot, savedRepo, savedConfig, savedDone, savedVersion, savedNoCache
+		r.Root, r.Repo, r.Config, r.done, r.version = savedRoot, savedRepo, savedConfig, savedDone, savedVersion
 		r.snapshot = nil
 		if err != nil {
 			err = fmt.Errorf("%w (task %s ran in a clean clone of HEAD %s, without the uncommitted changes and the files git ignores, generated ones, .env and worktree.copy among them: commit what it needs or make it in a dep)", err, name, shortRevision(snapshot.head))

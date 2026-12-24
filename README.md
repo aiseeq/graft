@@ -2295,7 +2295,8 @@ dotenv_sets:                   # key lists several tasks and services share
   run there, `sh` steps with the clone as `PWD`. Files git ignores (generated
   ones, a `bin/tool` built earlier, `.env`, `worktree.copy`) are not in the
   clone: a task that needs them fails naming the clone; commit what it needs
-  or make it in a dep. The deps run in the clone without the task cache; its
+  or make it in a dep. In the clone the task cache skips only a task with
+  `tests:`, since any other may make a file the install needs. The clone's
   heavy tasks go to the `remote_heavy` host as the main tree's do, with the
   clone as `{root}`, and the install step itself runs on this machine. The
   task's `dotenv` keys come from the main tree's `.env`, and `GRAFT_VERSION`
