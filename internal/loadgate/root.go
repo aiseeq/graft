@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	akitproc "github.com/aiseeq/akit/v2/proc"
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
@@ -74,7 +75,7 @@ func nestedRoot() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("parsing root start time: %w", err)
 	}
-	stat, err := proc.ReadProcessStat(pid)
+	stat, err := akitproc.ReadStat("/proc", pid)
 	if errors.Is(err, os.ErrNotExist) {
 		// A descendant can outlive a root whose procfs entry has gone.
 		return false, nil
@@ -82,5 +83,5 @@ func nestedRoot() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return stat.StartTime == start && stat.State != "Z" && stat.State != "X", nil
+	return stat.Start == strconv.FormatUint(start, 10) && !stat.Ended(), nil
 }

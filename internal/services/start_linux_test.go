@@ -1397,3 +1397,21 @@ func (l *syncLog) String() string {
 	defer l.mu.Unlock()
 	return l.b.String()
 }
+
+// The kernel shows a process whose main thread has ended as a zombie while its
+// other threads run: such a service is still running.
+func TestServiceWithoutMainThreadIsRunning(t *testing.T) {
+	oldReadStat := readServiceStat
+	t.Cleanup(func() { readServiceStat = oldReadStat })
+	for threads, want := range map[int]bool{1: true, 2: false} {
+		readServiceStat = func(string, int) (akitproc.Stat, error) {
+			return akitproc.Stat{State: "Z", Threads: threads, Start: "7"}, nil
+		}
+		if exited, err := serviceExited(1, "7"); err != nil || exited != want {
+			t.Errorf("%d threads: exited %v, %v, want %v", threads, exited, err, want)
+		}
+		if gone, err := dead(1); err != nil || gone != want {
+			t.Errorf("%d threads: dead %v, %v, want %v", threads, gone, err, want)
+		}
+	}
+}
