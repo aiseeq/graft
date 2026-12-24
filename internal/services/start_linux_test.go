@@ -202,6 +202,55 @@ func TestStopWarnsWhenSessionLeaderExitedBeforeStop(t *testing.T) {
 	}
 }
 
+// A service that died and left nothing is simply not running, whether its pid
+// is free or belongs to another program by now, itself a session leader here.
+func TestStopOfAServiceThatLeftNothing(t *testing.T) {
+	for name, reused := range map[string]bool{"pid is free": false, "pid is reused": true} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command("sh", "-c", "sleep 30 & echo ready; wait")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() })
+			var ready string
+			if _, err := fmt.Fscan(stdout, &ready); err != nil {
+				t.Fatal(err)
+			}
+			pid, start := 2_147_483_647, "1"
+			if reused {
+				stat, err := akitproc.ReadStat("/proc", cmd.Process.Pid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pid, start = cmd.Process.Pid, stat.Start+"0"
+			}
+			s := &config.Service{PIDFile: "service.pid", StopTimeout: time.Second}
+			log := &syncLog{}
+			m := New(t.TempDir(), &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, log)
+			if err := writePID(m.path(s.PIDFile), pid, start); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.stop(t.Context(), "svc"); err != nil {
+				t.Fatalf("stop: %v", err)
+			}
+			if !strings.Contains(log.String(), "svc is not running") {
+				t.Errorf("log: %s", log.String())
+			}
+			if _, err := os.Stat(m.path(s.PIDFile)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the pid file is left: %v", err)
+			}
+			if !serviceTestRunning(cmd.Process.Pid) {
+				t.Error("another program was signaled")
+			}
+		})
+	}
+}
+
 // The leader leaves on SIGTERM, a worker of its session ignores it: the stop
 // begun on the live leader is carried through, the worker killed after grace.
 func TestStopFinishesSessionAfterLeaderExits(t *testing.T) {
@@ -713,8 +762,8 @@ func TestRunningRejectsReusedPIDWithMatchingArgv(t *testing.T) {
 	if err := writePID(m.path(s.PIDFile), cmd.Process.Pid, stat.Start+"0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.stop(t.Context(), "svc"); err == nil {
-		t.Fatal("stop accepted a different process")
+	if err := m.stop(t.Context(), "svc"); err != nil {
+		t.Fatalf("stop of a service whose pid is another program's: %v", err)
 	}
 	if _, err := os.Stat(m.path(s.PIDFile)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stale PID file remains after stop: %v", err)

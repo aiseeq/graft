@@ -673,9 +673,19 @@ func (m *Manager) removeGoneLeader(name string, s *config.Service) (bool, error)
 	if !exited {
 		return false, nil
 	}
-	m.logf("graft: %s: session leader %d is gone; remaining session processes were not stopped; inspect SID %d and stop them manually\n", name, pid, pid)
+	// The kernel gives a number out again only when no session is named by
+	// it, so another program under this pid means the service left nothing.
+	free, err := dead(pid)
+	if err != nil || !free {
+		return false, err
+	}
+	members, err := sessionMembers(pid)
+	if err != nil || len(members) == 0 {
+		return false, err
+	}
+	m.logf("graft: %s: session leader %d is gone; remaining session processes were not stopped: %v; inspect SID %d and stop them manually\n", name, pid, members, pid)
 	removeErr := errors.Join(fsx.Remove(m.path(s.PIDFile)), fsx.Remove(m.path(s.PIDFile)+".start"))
-	return true, errors.Join(fmt.Errorf("%s: session leader %d is gone; remaining session processes were not stopped", name, pid), removeErr)
+	return true, errors.Join(fmt.Errorf("%s: session leader %d is gone; remaining session processes were not stopped: %v", name, pid, members), removeErr)
 }
 
 func (m *Manager) serviceStartRecord(name string, s *config.Service, pid int) (string, error) {
