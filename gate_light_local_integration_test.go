@@ -165,7 +165,8 @@ func TestBusySplitGateRunsLexOfOneCodexWithoutWaiting(t *testing.T) {
 }
 
 // TestBusySplitGateWaitsForLexOfManyCodices: lex over more codices than
-// the light check takes waits for this machine, as before.
+// the light check takes waits for this machine, as before. gofmt runs under
+// the admission lex got, so it is not said to run without one.
 func TestBusySplitGateWaitsForLexOfManyCodices(t *testing.T) {
 	f, state := lexGateRepo(t, 3, "0")
 	out, code, waited := gateOnLoadedMachine(t, f, state)
@@ -175,8 +176,8 @@ func TestBusySplitGateWaitsForLexOfManyCodices(t *testing.T) {
 	if here, _ := stepHere(t, state, lexStep); here != "lex is a local gate check" {
 		t.Errorf("lex here = %q, want the local check", here)
 	}
-	if here, _ := stepHere(t, state, "gofmt -l"); !strings.HasPrefix(here, "gofmt is a light local gate check: ") {
-		t.Errorf("gofmt here = %q, want the light local check with its size", here)
+	if here, _ := stepHere(t, state, "gofmt -l"); here != "gofmt is a local gate check" {
+		t.Errorf("gofmt here = %q, want the local check", here)
 	}
 }
 
