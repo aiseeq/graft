@@ -77,6 +77,8 @@ type Record struct {
 	// this machine, is why it did not go to the host; on a step line, why a
 	// step stayed here, from its gate placement or its heavy task.
 	Here string `json:"here,omitempty"`
+	// LocalNeeds records why an exec --local command needs this machine.
+	LocalNeeds string `json:"local_needs,omitempty"`
 	// HostWroteKey is the project/task/source key of the unfilled step that
 	// used Git or wrote files on a remote host. Older records omit it and use Step.
 	HostWroteKey string `json:"host_wrote_key,omitempty"`

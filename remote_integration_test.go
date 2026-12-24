@@ -594,17 +594,13 @@ func TestExecLocalNestedProjectTestUsesRemotePlacement(t *testing.T) {
 			}
 			f.env = append(f.env, "PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			out, code := f.graft("", "exec", "--heavy", "--local", "--", graftBin, "test", "--", "-run", "TestReal")
-			if code != 0 || !strings.Contains(out, "graft: exec --local keeps graft test on this machine; remote_heavy is set") {
+			if code != 0 || strings.Contains(out, "graft: exec --local: found nothing") {
 				t.Fatalf("nested test (exit %d):\n%s", code, out)
 			}
-			var markedExec bool
 			for _, line := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {
-				if line.Kind == "task" && line.Task == "exec" && line.Mark == "--local with remote_heavy" {
-					markedExec = true
+				if line.Kind == "task" && line.Task == "exec" && (line.Mark == "--local with remote_heavy" || line.LocalNeeds != "") {
+					t.Errorf("nested graft exec should defer placement to its project task (mark=%q local_needs=%q):\n%s", line.Mark, line.LocalNeeds, out)
 				}
-			}
-			if !markedExec {
-				t.Errorf("warning was not reflected in exec stats:\n%s", out)
 			}
 			calls, err := os.ReadFile(filepath.Join(state, "calls"))
 			host := err == nil && len(calls) > 0
@@ -675,12 +671,18 @@ exec "$@"
 func TestExecLocalWarningAndStatsMark(t *testing.T) {
 	for _, tc := range []struct {
 		name, command, host string
-		warning             bool
+		local, warning      bool
+		needs, when         string
+		hostOrigin          bool
 	}{
-		{name: "project go test", command: "go-test", host: "project", warning: true},
-		{name: "user go test", command: "go-test", host: "user", warning: true},
-		{name: "other command", command: "true", host: "project"},
-		{name: "no remote host", command: "go-test"},
+		{name: "go test", command: "go-test", host: "project", local: true, warning: true},
+		{name: "shell go vet", command: "shell-vet", host: "project", local: true, warning: true},
+		{name: "go test external path", command: "external", host: "user", local: true, needs: "outside"},
+		{name: "without local", command: "go-test", host: "project"},
+		{name: "other command", command: "true", host: "project", local: true, warning: true},
+		{name: "host origin", command: "go-test", host: "user", local: true, hostOrigin: true},
+		{name: "when busy", command: "go-test", host: "user", local: true, when: "busy"},
+		{name: "no remote host", command: "go-test", local: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, state := remoteRepo(t, 8, "")
@@ -701,7 +703,11 @@ func TestExecLocalWarningAndStatsMark(t *testing.T) {
 				writeTestPressure(t, cfgHome)
 				userConfig := filepath.Join(cfgHome, "graft") + string(os.PathSeparator) + "config.yaml"
 				config := readFile(t, userConfig)
-				config += "remote_heavy: {host: pc, up: [sh, " + yamlQuote(filepath.Join(state, "up.sh")) + "], run: [sh, " + yamlQuote(filepath.Join(state, "run.sh")) + "]}\n"
+				when := tc.when
+				if when == "" {
+					when = "always"
+				}
+				config += "remote_heavy: {host: pc, up: [sh, " + yamlQuote(filepath.Join(state, "up.sh")) + "], run: [sh, " + yamlQuote(filepath.Join(state, "run.sh")) + "], when: " + when + "}\n"
 				writeFile(t, userConfig, config)
 			}
 			fakeBin := t.TempDir()
@@ -710,11 +716,27 @@ func TestExecLocalWarningAndStatsMark(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.env = append(f.env, "PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			if tc.hostOrigin {
+				f.env = append(f.env, "GRAFT_HEAVY_ORIGIN=host")
+			}
 			argv := []string{"true"}
 			if tc.command == "go-test" {
 				argv = []string{"go", "test", "./..."}
+			} else if tc.command == "shell-vet" {
+				argv = []string{"sh", "-c", "go vet ./..."}
+			} else if tc.command == "external" {
+				outside := filepath.Join(t.TempDir(), "input")
+				if err := os.WriteFile(outside, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				tc.needs = outside
+				argv = []string{"go", "test", "./...", "-args", outside}
 			}
-			cmd := exec.Command(graftBin, append([]string{"exec", "--heavy", "--local", "--"}, argv...)...)
+			flags := []string{"exec", "--heavy"}
+			if tc.local {
+				flags = append(flags, "--local")
+			}
+			cmd := exec.Command(graftBin, append(append(flags, "--"), argv...)...)
 			cmd.Dir = f.work
 			cmd.Env = append(append([]string(nil), testEnv...), f.env...)
 			var stdout, stderr bytes.Buffer
@@ -730,7 +752,7 @@ func TestExecLocalWarningAndStatsMark(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exec failed (%d):\n%s", code, out)
 			}
-			warningLine := "graft: exec --local keeps go test on this machine; remote_heavy is set — drop --local unless it needs something only this machine has"
+			warningLine := "graft: exec --local: found nothing in this command that keeps it here; without --local it goes to pc, --env NAME passes a variable"
 			warningCount := 0
 			for line := range strings.SplitSeq(strings.TrimSuffix(stderr.String(), "\n"), "\n") {
 				if line == warningLine {
@@ -754,6 +776,17 @@ func TestExecLocalWarningAndStatsMark(t *testing.T) {
 			}
 			if (execRecord.Mark != "") != tc.warning {
 				t.Errorf("stats mark=%q, warning=%t", execRecord.Mark, tc.warning)
+			}
+			if tc.needs != "" && !strings.Contains(execRecord.LocalNeeds, tc.needs) {
+				t.Errorf("local_needs=%q, want path %q", execRecord.LocalNeeds, tc.needs)
+			}
+			if tc.needs == "" && execRecord.LocalNeeds != "" {
+				t.Errorf("unexpected local_needs=%q", execRecord.LocalNeeds)
+			}
+			for _, line := range readStats(t, filepath.Join(state, "cache", "graft", "stats.jsonl")) {
+				if line.Kind == "step" && line.Task == "exec" && line.LocalNeeds != execRecord.LocalNeeds {
+					t.Errorf("step local_needs=%q, task local_needs=%q", line.LocalNeeds, execRecord.LocalNeeds)
+				}
 			}
 			if tc.warning {
 				statsOut := f.mustGraft("stats", "--task", "exec")

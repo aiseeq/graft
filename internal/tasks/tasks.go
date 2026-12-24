@@ -225,9 +225,6 @@ type Runner struct {
 	// ExecClass and ExecForm are the kinds of graft exec's command its history
 	// goes by, "" for a command that has none.
 	ExecClass, ExecForm string
-	// ExecLocalWarning says the one-line --local warning was printed for this
-	// command; its task stats row carries the same annotation.
-	ExecLocalWarning bool
 	// ExecAgain is graft exec with the flags of this command but --local, for a
 	// command line graft prints to run in its place; empty when one would stay
 	// here whatever it runs.
@@ -409,8 +406,9 @@ type frame struct {
 	queued        *localQueue // local winner, consumed by enterHeavy
 	// stepHere is why the running step of a busy gate stays here though it
 	// could go to the host.
-	stepHere string
-	mark     string
+	stepHere   string
+	mark       string
+	localNeeds string
 	// program is the program a graft exec runs, which tells its kind.
 	program          string
 	waitedBehind     string
@@ -1858,6 +1856,7 @@ func (r *Runner) recordStep(source string, use stats.Usage, code int, reason str
 	rec := r.recordForFrame(stats.KindStep, inner)
 	rec.Step, rec.Exit, rec.Reason = stats.StepText(source), code, reason
 	rec.Host, rec.Here, rec.Heavy = stepHost, stepHere, heavy
+	rec.LocalNeeds = inner.localNeeds
 	inner.placement.fill(&rec)
 	if stepHost == "" && r.pendingGatePlacement.StepID != "" {
 		// A retry already has a step ID shared with the worker.
@@ -6186,9 +6185,6 @@ func (c *tailCapture) hasOutput() bool {
 // begin opens the stats frame of a task.
 func (r *Runner) begin(ctx context.Context, task string) *frame {
 	f := &frame{task: task, ctx: ctx, start: time.Now(), waitObserver: waitObserverFrom(ctx)}
-	if task == ExecTask && r.ExecLocalWarning {
-		f.mark = "--local with remote_heavy"
-	}
 	if len(r.frames) > 0 {
 		f.in = r.frames[len(r.frames)-1].task
 	}
@@ -6233,6 +6229,7 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 	rec.Interrupted = f.ctx != nil && f.ctx.Err() != nil
 	rec.In, rec.Steps, rec.Host, rec.Here, rec.PCSteps = f.in, f.steps, r.hostOf(f), f.here, f.pcSteps
 	rec.Mark, rec.WaitedBehind, rec.CgroupPeakMB, rec.PIDsPeak = f.mark, f.waitedBehind, f.cgroupPeakMB, f.pidsPeak
+	rec.LocalNeeds = f.localNeeds
 	rec.GateKey = gateKeyForFrame(f)
 	rec.Commit = f.commit
 	if f.releaseAdmission != nil {

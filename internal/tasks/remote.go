@@ -88,41 +88,6 @@ func RemoteHeavySettings(project *config.Config) (rh *config.RemoteHeavy, user b
 	return rh, rh != nil, err
 }
 
-// LocalExecWarning returns the command label when exec --local overrides a
-// configured remote_heavy for a command that commonly should use the host.
-func LocalExecWarning(project *config.Config, local bool, argv []string) (string, error) {
-	if !local || os.Getenv(HeavyOriginEnv) == "host" || !localWarningCommand(argv) {
-		return "", nil
-	}
-	rh, _, err := RemoteHeavySettings(project)
-	if err != nil || rh == nil {
-		return "", err
-	}
-	return localWarningName(argv), nil
-}
-
-func localWarningCommand(argv []string) bool {
-	if len(argv) == 0 {
-		return false
-	}
-	name := filepath.Base(argv[0])
-	if name == "go" && len(argv) > 1 && (argv[1] == "test" || argv[1] == "vet") {
-		return true
-	}
-	if name == "mut" {
-		return true
-	}
-	return name == "graft" && len(argv) > 1 && argv[1] == "test"
-}
-
-func localWarningName(argv []string) string {
-	name := filepath.Base(argv[0])
-	if name == "graft" && len(argv) > 1 || name == "go" && len(argv) > 1 && (argv[1] == "test" || argv[1] == "vet") {
-		return name + " " + argv[1]
-	}
-	return name
-}
-
 func heavyLocalReason() string {
 	if os.Getenv(HeavyEnv) != "local" {
 		return ""
@@ -172,6 +137,11 @@ func (r *Runner) placeHeavy(ctx context.Context, name string, t *config.Task, di
 		return false, "", err
 	}
 	if why != "" {
+		if name == ExecTask {
+			if err := r.adviseExecLocal(t, dir, args); err != nil {
+				return false, "", err
+			}
+		}
 		return stayBound(why)
 	}
 	if why := r.userHostStays(t, dir, args); why != "" {
@@ -286,6 +256,39 @@ func userRemoteGoEligible(t *config.Task, args []string) bool {
 		}
 	}
 	return true
+}
+
+// adviseExecLocal says when nothing but its --local keeps a graft exec here,
+// and otherwise records what the command needs of this machine.
+func (r *Runner) adviseExecLocal(t *config.Task, dir string, args []string) error {
+	if !ownExecLocal() || r.remoteHeavy.When == "busy" || len(r.frames) == 0 {
+		return nil
+	}
+	f := r.frames[len(r.frames)-1]
+	needs, err := r.noTreeHere(t, dir)
+	if err == nil && needs == "" {
+		needs, err = r.needsHere(t, dir)
+	}
+	if err != nil {
+		return err
+	}
+	if needs == "" {
+		needs = r.userHostStays(t, dir, args)
+	}
+	if needs != "" {
+		f.localNeeds = needs
+		return nil
+	}
+	fmt.Fprintf(r.Stderr, "graft: exec --local: found nothing in this command that keeps it here; without --local it goes to %s, --env NAME passes a variable\n", r.remoteHeavy.Host)
+	f.mark = "--local with remote_heavy"
+	return nil
+}
+
+// ownExecLocal reports whether this graft exec has --local itself, on the
+// machine of the caller.
+func ownExecLocal() bool {
+	by := os.Getenv(HeavyByEnv)
+	return os.Getenv(HeavyEnv) == "local" && by != "" && by == os.Getenv(stats.EnvRun) && os.Getenv(HeavyOriginEnv) != "host"
 }
 
 func inheritedExecLocal() bool {

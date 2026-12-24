@@ -504,7 +504,9 @@ A task or command stays here when:
 
 - the task has `remote: false`, or the caller uses `graft exec --heavy --local`
   or sets `GRAFT_HEAVY=local` (any other value is an error). `--local` holds the
-  command itself: nested project tasks still follow their own rule;
+  command itself: nested project tasks still follow their own rule.
+  When nothing else keeps the command here, graft says that it would go to the
+  host without `--local`, with `--env NAME` for a caller's variable;
 - it is in `stack.tasks` or `stack.build`: the shared stack is on this machine;
 - it reads `.env` keys, or a `${KEY}` that is neither its own variable nor
   `GRAFT_VERSION` (nor `GRAFT_TEST_REPORT` in a task with a report file);
@@ -1892,8 +1894,10 @@ Where it ran:
 - `host`: the `remote_heavy` host. The CPU, memory and IO of such a line are
   those of the client here, not of the work.
 - `here`: why heavy work that has a host ran on this machine, as in the line
-  [`heavy, on this machine:`](#when-a-step-goes-to-the-host). Only the journal
-  has the reasons of gate steps and these:
+  [`heavy, on this machine:`](#when-a-step-goes-to-the-host). For an
+  `exec --heavy --local` this is `--local`, and `local_needs` is what else keeps
+  the command here, if anything does. Only the journal has the reasons of gate
+  steps and these:
   - `inside an admitted heavy task, which waits for the machine`;
   - `in a gate split by step, each step placed for itself`;
   - `cheaper here: …`, and `price probe here: …` for a step tried here to learn

@@ -31,7 +31,11 @@ func hintLines(t *testing.T, p *pcFirst, change func(*Runner), argv ...string) (
 	if _, _, err := r.placeHeavy(context.Background(), ExecTask, &config.Task{Run: []config.Step{{Argv: argv}}}, p.root, nil); err != nil {
 		t.Fatal(err)
 	}
-	line, hint, _ := strings.Cut(stderr.String(), "\n")
+	said := stderr.String()
+	if strings.HasPrefix(said, "graft: exec --local: ") { // the advice on --local itself
+		_, said, _ = strings.Cut(said, "\n")
+	}
+	line, hint, _ := strings.Cut(said, "\n")
 	if hint == "" {
 		return line, ""
 	}

@@ -124,14 +124,6 @@ func (a *App) exec(ctx context.Context, argv []string, opts ExecOptions) error {
 			return err
 		}
 	}
-	localWarning, err := tasks.LocalExecWarning(cfg, opts.Local, argv)
-	if err != nil {
-		return fmt.Errorf("checking remote_heavy for exec --local: %w", err)
-	}
-	if localWarning != "" {
-		fmt.Fprintf(a.Stderr, "graft: exec --local keeps %s on this machine; remote_heavy is set — drop --local unless it needs something only this machine has\n", localWarning)
-	}
-	r.ExecLocalWarning = localWarning != ""
 	r.ExecAgain = opts.Again
 	r.NoTree = repo == nil
 	if err := a.configureExecRunner(r, root, cfg, opts); err != nil {

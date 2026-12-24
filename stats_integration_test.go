@@ -45,6 +45,7 @@ type statsLine struct {
 	WaitWhy      map[string]float64 `json:"wait_why"`
 	Host         string             `json:"host"`
 	Here         string             `json:"here"`
+	LocalNeeds   string             `json:"local_needs"`
 	Mark         string             `json:"mark"`
 	Heavy        bool               `json:"heavy"`
 	Exit         int                `json:"exit"`
