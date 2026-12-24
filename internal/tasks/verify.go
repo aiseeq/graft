@@ -17,35 +17,37 @@ import (
 
 // Verify reports on the cache without running tasks or recording hits.
 func (r *Runner) Verify(ctx context.Context, full bool) error {
-	_, err := r.verify(ctx, full, r.Stdout)
+	_, _, err := r.verify(ctx, full, r.Stdout)
 	return err
 }
 
 // FullMissing reports tasks that do not have a clean full run on this tree.
 func (r *Runner) FullMissing(ctx context.Context) ([]string, error) {
-	names, err := r.verify(ctx, true, io.Discard)
+	names, byTask, err := r.verify(ctx, true, io.Discard)
 	commands := make([]string, 0, len(names))
 	for _, name := range names {
-		commands = append(commands, name+": run "+r.verifyCommand(ctx, name, true))
+		for _, command := range byTask[name] {
+			commands = append(commands, name+": run "+command)
+		}
 	}
 	return commands, err
 }
 
-func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]string, error) {
+func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]string, map[string][]string, error) {
 	if r.Config.Verify == nil || len(r.Config.Verify.Full) == 0 {
-		return nil, errors.New("no tasks in verify.full in .graft.yaml")
+		return nil, nil, errors.New("no tasks in verify.full in .graft.yaml")
 	}
 	dir, err := taskcache.Dir()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	tree, err := r.content()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	line, err := r.lineOn(dir, tree)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var missing, skipped []string
 	var stack string
@@ -82,7 +84,7 @@ func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]string
 		}
 		runs, err := taskcache.Runs(dir, name, key, limit)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !r.showRuns(out, name, line.whole, runs, full) {
 			missing = append(missing, name)
@@ -92,10 +94,11 @@ func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]string
 			skipped = append(skipped, name)
 		}
 	}
-	if err := line.showNext(ctx, missing, skipped, full, out); err != nil {
-		return nil, err
+	commands, err := line.showNext(ctx, missing, skipped, full, out)
+	if err != nil {
+		return nil, nil, err
 	}
-	return slices.Compact(missing), nil
+	return slices.Compact(missing), commands, nil
 }
 
 // A dependency can fail before the parent starts. Report its own failure
@@ -213,18 +216,21 @@ func (r *Runner) verifyInvocation(ctx context.Context, source, name string, full
 // showNext puts failed checks ahead of other missing checks, preserving
 // declaration order within each group. A skip is worth reporting even if
 // the rest of a full run passed.
-func (l workLine) showNext(ctx context.Context, missing, skipped []string, full bool, out io.Writer) error {
+func (l workLine) showNext(ctx context.Context, missing, skipped []string, full bool, out io.Writer) (map[string][]string, error) {
 	r := l.runner
 	var singles, tasks, others []string
+	byTask := make(map[string][]string)
 	for _, name := range slices.Concat(missing, skipped) {
 		needed := slices.Contains(missing, name)
 		failure, err := l.lastFailure(name)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if failure.Record == nil || len(failure.Failed) == 0 {
 			if needed && r.Config.CheckingTask(name) {
-				others = append(others, r.verifyCommand(ctx, name, full))
+				command := r.verifyCommand(ctx, name, full)
+				others = append(others, command)
+				byTask[name] = append(byTask[name], command)
 			}
 			continue
 		}
@@ -242,9 +248,13 @@ func (l workLine) showNext(ctx context.Context, missing, skipped []string, full 
 		}
 		commands, err := l.retryCommands(ctx, failure, whole, full, needed, out)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		singles = append(singles, commands...)
+		byTask[name] = append(byTask[name], commands...)
+		if needed {
+			byTask[name] = append(byTask[name], whole)
+		}
 	}
 	for i, cmd := range slices.Concat(singles, tasks, others) {
 		if len(tasks) > 0 {
@@ -253,7 +263,7 @@ func (l workLine) showNext(ctx context.Context, missing, skipped []string, full 
 			fmt.Fprintln(out, "  "+cmd)
 		}
 	}
-	return nil
+	return byTask, nil
 }
 
 func ago(at time.Time) string {

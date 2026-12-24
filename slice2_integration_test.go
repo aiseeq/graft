@@ -419,9 +419,9 @@ func TestExecRefusalIsBypassedOnHeavyRemoteHost(t *testing.T) {
 
 // A marked parent admits before its dependencies run: a graft nested in one of
 // them is inside admitted heavy work and is not refused as under a light
-// parent (docs/heavy-explicit.md, rule 3). A marked dependency light by the
-// history of its own runs lets a light command through and runs without the
-// queue.
+// parent (README.md, Checking tasks and run records). A marked dependency light
+// by the history of its own runs lets a light command through and runs without
+// the queue.
 func TestSlice2DependencyAdmission(t *testing.T) {
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n" +

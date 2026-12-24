@@ -303,12 +303,14 @@ matching branch; the project's other trees count as other projects. A detached
 HEAD is on no branch, but the runs that `graft merge` and a module raise start
 carry their branch in `GRAFT_WORK_BRANCH`.
 
-Quiet mode wins over rush, and then holds new heavy work of the rush project
-before it takes locks or starts: commit, amend, merge, deploy, file-mode
-`release --patch|--minor|--major`, a heavy gate, tasks with heavy work in their
-graph, and `exec --heavy`. A command that had already started or been admitted
-goes on, as do its children and git hooks. A held command says so once a minute
-and goes on when quiet mode ends, or when rush moves to another project.
+Quiet mode wins over rush and holds new heavy work of the rush project before
+it takes locks or starts: `merge`, `deploy`, file-mode
+`release --patch|--minor|--major`, a release that runs its own gate, a heavy
+gate, tasks with heavy work in their graph, and `exec --heavy`. A handover and a
+sweep wait too when the target has `release_notes.glint`. A command that had
+already started or been admitted goes on, as do its children and git hooks. A
+held command says so once a minute and goes on when quiet mode ends, or when rush
+moves to another project.
 
 ### Threads
 
@@ -1246,7 +1248,8 @@ List in `verify.full` the tasks that together test the project. `graft verify`
 then shows which of them passed on the current inputs and prints the commands
 that are missing. It starts nothing. The gate does not depend on it; a deploy
 target with `verify: full` refuses a tree without these passes (see
-[Deploy](#deploy)).
+[Deploy](#deploy)). If records identify failed tests, the refusal lists their
+single-test reruns first, then the commands for the full tasks.
 
 ```yaml
 verify:
@@ -1292,7 +1295,8 @@ task without paths depends on the whole tree less `verify.none`. For these tasks
 `--no-cache` too, unless its inputs or the stack changed meanwhile. A newer
 failure replaces a pass on the same inputs. With `cache.skip: false`, or without
 `cache`, a task of `full` keeps records and always runs. Cached tasks with
-`tests` keep records too.
+`tests` keep records too. The complete `verify` configuration is part of each
+checking task's key, so changing it invalidates that task's earlier records.
 
 **Full runs.** `graft verify --full` accepts only a pass on exactly this tree,
 uncommitted files and `verify.none` included, the version aside. The run must

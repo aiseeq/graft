@@ -2765,8 +2765,8 @@ func TaskHistoryByKey(path, key string, limit time.Duration, now time.Time, mark
 
 // TaskHistory is a task's history as the admission rule reads it: toward
 // heavy every run counts, runs on the remote_heavy host by their time only;
-// toward light only the runs on this machine (docs/heavy-explicit.md, "The
-// measure"). graft stats reads it too, so that its lines say what a run
+// toward light only the runs on this machine (README.md, "Light and heavy
+// commands"). graft stats reads it too, so that its lines say what a run
 // does.
 type TaskHistory struct {
 	// Own and CPU are the p90 over all runs, Recent how many of the latest

@@ -47,6 +47,26 @@ func TestDeployVerifyFullRequiresRunOnTree(t *testing.T) {
 	}
 }
 
+func TestDeployVerifyFullSuggestsFailedTestBeforeWholeTask(t *testing.T) {
+	d := newVerifyDeployFixture(t, "unit", fullFailReport, false, true)
+	config := strings.Replace(d.read(".graft.yaml"), "    tests: jest\n", "    tests: jest\n    rerun: {task: unit, args: ['{package}', -t, '{test_re}']}\n", 1)
+	d.write(".graft.yaml", config)
+	setVerifyDeployReport(d, fullFailReport)
+	if _, code := d.graft("", "unit"); code == 0 {
+		t.Fatal("red test run passed")
+	}
+
+	out, code := deployCheckOutput(d)
+	if code == 0 {
+		t.Fatalf("deploy check accepted a failed full run:\n%s", out)
+	}
+	single := "unit: run graft unit --no-cache --rerun works"
+	whole := "unit: run graft unit --no-cache\n"
+	if singleAt, wholeAt := strings.Index(out, single), strings.Index(out, whole); singleAt < 0 || wholeAt < 0 || singleAt >= wholeAt {
+		t.Fatalf("deploy check should suggest the failed test before the whole task, single at %d whole at %d:\n%s", singleAt, wholeAt, out)
+	}
+}
+
 const fullPassReport = `{"testResults":[{"name":"projectA.test.js","status":"passed","assertionResults":[{"fullName":"works","status":"passed"}]}]}`
 const fullFailReport = `{"testResults":[{"name":"projectA.test.js","status":"failed","assertionResults":[{"fullName":"works","status":"failed"}]}]}`
 const fullSkipReport = `{"testResults":[{"name":"projectA.test.js","status":"passed","assertionResults":[{"fullName":"works","status":"passed"},{"fullName":"other platform","status":"skipped"}]}]}`

@@ -21,9 +21,9 @@ import (
 
 // HookPreCommit decides whether git may create a commit.
 //
-// graft's own commits pass: graft has already run the gate and the checks.
+// graft's own commits pass: graft has already run the checks.
 // Commits git's machinery drives (merge, rebase, cherry-pick, revert) pass
-// through the checks and the gate: refusing them would strand a conflict
+// through the checks: refusing them would strand a conflict
 // resolution. A hand-written git commit is refused: it skips the version bump,
 // the work item key and the push. On a branch of the user's
 // commit.local_branches it passes through the checks alone: such a branch is
