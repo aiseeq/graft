@@ -3,6 +3,8 @@ package app
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -35,6 +37,8 @@ func gateBase(repo *gitx.Repo, cfg *config.Config, explicit string) (string, str
 	return gateBaseOf(repo, cfg, "HEAD")
 }
 
+var errNoReachableVersionTag = errors.New("no reachable version tag")
+
 // gateBaseOf is the base of a gate of head, a commit HEAD may have left.
 func gateBaseOf(repo *gitx.Repo, cfg *config.Config, head string) (string, string) {
 	shallow, err := repo.Git("rev-parse", "--is-shallow-repository")
@@ -50,8 +54,103 @@ func gateBaseOf(repo *gitx.Repo, cfg *config.Config, head string) (string, strin
 	if base, err := versionTagBase(repo, cfg, head); err == nil {
 		return base, ""
 	} else {
+		if errors.Is(err, errNoReachableVersionTag) {
+			if base, found := gatePassBase(repo, head); found {
+				return base, fmt.Sprintf("graft: gate: no version tag; using %s, the last commit with a passed gate", base)
+			}
+		}
 		return noGateBase(repo, "trunk", err)
 	}
+}
+
+// gatePassBase finds the nearest commit before head that passed gates cover:
+// one with a pass against the empty tree, or against a commit so covered. The
+// records of every repository share a directory, so a record counts only for a
+// commit of this history with its tree, under the current config. head itself
+// is never the base: a pass on it must not change the base its record has.
+func gatePassBase(repo *gitx.Repo, head string) (string, bool) {
+	passes, err := fullGatePasses(repo)
+	if err != nil || len(passes) == 0 {
+		return "", false
+	}
+	// A parent comes after all its children.
+	out, err := repo.Git("log", "--date-order", "--format=%H %T %P", head)
+	if err != nil {
+		return "", false
+	}
+	history := strings.Split(strings.TrimSpace(out), "\n")
+	empty, err := repo.Git("hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		return "", false
+	}
+	empty = strings.TrimSpace(empty)
+
+	tree, parents, covered := map[string]string{}, map[string][]string{}, map[string]bool{}
+	for _, line := range slices.Backward(history) {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return "", false
+		}
+		id := fields[0]
+		tree[id], parents[id] = fields[1], fields[2:]
+		covered[id] = slices.ContainsFunc(passes[id], func(p gatePassEntry) bool {
+			return p.Tree == tree[id] && (p.Base == empty || covered[p.Base] && descends(parents, id, p.Base))
+		})
+	}
+	headTree := strings.Fields(history[0])[1]
+	for _, line := range history {
+		id := strings.Fields(line)[0]
+		// head is no base, nor is a commit with its tree: the key of the pass
+		// that tree has would change.
+		if covered[id] && tree[id] != headTree {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// fullGatePasses reads the passes of full gates under the current config, by
+// the commit they are for.
+func fullGatePasses(repo *gitx.Repo) (map[string][]gatePassEntry, error) {
+	dir, err := passDir()
+	if err != nil {
+		return nil, err
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	text, err := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
+	if err != nil {
+		return nil, err
+	}
+	config := hashGatePart(string(text))
+	passes := map[string][]gatePassEntry{}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue // swept meanwhile
+		}
+		if p, ok := decodeGatePass(data); ok && p.Schema == 1 && p.Kind == "full-gate" && p.Parts["config"] == config {
+			passes[p.Head] = append(passes[p.Head], p)
+		}
+	}
+	return passes, nil
+}
+
+// descends reports whether base is an ancestor of id.
+func descends(parents map[string][]string, id, base string) bool {
+	seen := map[string]bool{}
+	for next := []string{id}; len(next) > 0; next = next[1:] {
+		if next[0] == base {
+			return true
+		}
+		if !seen[next[0]] {
+			seen[next[0]] = true
+			next = append(next, parents[next[0]]...)
+		}
+	}
+	return false
 }
 
 func explicitGateBase(repo *gitx.Repo, explicit string) (string, string) {
@@ -121,7 +220,7 @@ func versionTagBase(repo *gitx.Repo, cfg *config.Config, head string) (string, e
 		return "", err
 	}
 	if !found {
-		return "", errors.New("no reachable version tag")
+		return "", errNoReachableVersionTag
 	}
 	onHead, err := repo.Git("tag", "--points-at", head)
 	if err != nil {

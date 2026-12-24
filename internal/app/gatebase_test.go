@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gittest"
@@ -32,7 +33,10 @@ func gateBaseRepo(t *testing.T) (*gitx.Repo, string) {
 	}
 	run("init", "-b", "main")
 	run("config", "user.name", "Synthetic")
-	run("config", "user.email", "synthetic@example.invalid")
+	run("config", "user.email", filepath.Base(root)+"@example.invalid")
+	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(root, "source.txt"), []byte("A\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +48,262 @@ func gateBaseRepo(t *testing.T) (*gitx.Repo, string) {
 		t.Fatal(err)
 	}
 	return r, base
+}
+
+func gatePassForHead(t *testing.T, repo *gitx.Repo, head, base string, configPart string) {
+	t.Helper()
+	tree := gittest.Run(t, repo.Root, "rev-parse", head+"^{tree}")
+	if err := os.MkdirAll(filepath.Join(gateBaseTestPassDir(t)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := storeGatePass(gateBaseTestPassDir(t), "test-"+head, gatePassEntry{
+		Schema: 1, Kind: "full-gate", Head: head, Tree: tree, Base: base,
+		Parts: map[string]string{"config": configPart}, Time: time.Now().Add(-48 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func gateBaseTestPassDir(t *testing.T) string {
+	t.Helper()
+	dir, err := passDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func isolateGateBasePasses(t *testing.T) {
+	t.Helper()
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+}
+
+func gateBaseConfigPart(t *testing.T, repo *gitx.Repo) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return hashGatePart(string(data))
+}
+
+func gateBaseCommit(t *testing.T, repo *gitx.Repo, message string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(repo.Root, "source.txt"), []byte(message+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("add", "source.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("commit", "-m", message); err != nil {
+		t.Fatal(err)
+	}
+	head, err := repo.Git("rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(head)
+}
+
+func TestGateBaseUsesLastPassedTrunkCommit(t *testing.T) {
+	isolateGateBasePasses(t)
+	repo, first := gateBaseRepo(t)
+	part := gateBaseConfigPart(t, repo)
+	empty, err := repo.Git("hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatePassForHead(t, repo, first, strings.TrimSpace(empty), part)
+	gateBaseCommit(t, repo, "B")
+	last := gateBaseCommit(t, repo, "C")
+	cfg := &config.Config{}
+	if base, note := gateBaseOf(repo, cfg, last); base != first || !strings.Contains(note, "no version tag") || !strings.Contains(note, "last commit with a passed gate") {
+		t.Fatalf("base = %q, note = %q; want %q and passed-gate note", base, note, first)
+	}
+}
+
+func TestGateBasePassChainAndDeletedRoot(t *testing.T) {
+	isolateGateBasePasses(t)
+	repo, first := gateBaseRepo(t)
+	part := gateBaseConfigPart(t, repo)
+	empty, err := repo.Git("hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatePassForHead(t, repo, first, strings.TrimSpace(empty), part)
+	second := gateBaseCommit(t, repo, "B")
+	gatePassForHead(t, repo, second, first, part)
+	third := gateBaseCommit(t, repo, "C")
+	cfg := &config.Config{}
+	if base, _ := gateBaseOf(repo, cfg, third); base != second {
+		t.Fatalf("base = %q; want chained pass %q", base, second)
+	}
+	if err := os.Remove(filepath.Join(gateBaseTestPassDir(t), "test-"+first+".json")); err != nil {
+		t.Fatal(err)
+	}
+	if base, note := gateBaseOf(repo, cfg, third); base == "" || !strings.Contains(note, "no base in history") {
+		t.Fatalf("base after removing chain root = %q, note = %q; want empty tree fallback", base, note)
+	}
+}
+
+func TestGateBaseRejectsIneligiblePassedRecords(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func(*gatePassEntry)
+	}{
+		{name: "wrong schema", edit: func(p *gatePassEntry) { p.Schema++ }},
+		{name: "wrong kind", edit: func(p *gatePassEntry) { p.Kind = "partial-gate" }},
+		{name: "base outside head history", edit: func(p *gatePassEntry) { p.Base = strings.Repeat("f", len(p.Head)) }},
+		{name: "foreign tree", edit: func(p *gatePassEntry) { p.Tree = strings.Repeat("f", len(p.Tree)) }},
+		{name: "different config", edit: func(p *gatePassEntry) { p.Parts["config"] = "different" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateGateBasePasses(t)
+			repo, first := gateBaseRepo(t)
+			part := gateBaseConfigPart(t, repo)
+			empty, err := repo.Git("hash-object", "-t", "tree", "--stdin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry := gatePassEntry{Schema: 1, Kind: "full-gate", Head: first, Tree: gittest.Run(t, repo.Root, "rev-parse", first+"^{tree}"), Base: strings.TrimSpace(empty), Parts: map[string]string{"config": part}, Time: time.Now()}
+			tt.edit(&entry)
+			if err := storeGatePass(gateBaseTestPassDir(t), "test-"+first, entry); err != nil {
+				t.Fatal(err)
+			}
+			later := gateBaseCommit(t, repo, "B")
+			if base, note := gateBaseOf(repo, &config.Config{}, later); base == first || !strings.Contains(note, "no base in history") {
+				t.Fatalf("ineligible record selected: base=%q note=%q", base, note)
+			}
+		})
+	}
+}
+
+func TestGateBaseRejectsBaseOutsidePassedHeadHistory(t *testing.T) {
+	isolateGateBasePasses(t)
+	repo, first := gateBaseRepo(t)
+	part := gateBaseConfigPart(t, repo)
+	empty := gittest.Run(t, repo.Root, "hash-object", "-t", "tree", "--stdin")
+	if _, err := repo.Git("checkout", "-b", "side", first); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo.Root, "side.txt"), []byte("covered side\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("add", "side.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("commit", "-m", "covered side"); err != nil {
+		t.Fatal(err)
+	}
+	side := gittest.Run(t, repo.Root, "rev-parse", "HEAD")
+	gatePassForHead(t, repo, side, empty, part)
+	if _, err := repo.Git("checkout", "main"); err != nil {
+		t.Fatal(err)
+	}
+	gateBaseCommit(t, repo, "uncovered main")
+	if err := os.WriteFile(filepath.Join(repo.Root, "main-pass.txt"), []byte("unrelated pass head\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("add", "main-pass.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("commit", "-m", "unrelated pass head"); err != nil {
+		t.Fatal(err)
+	}
+	unrelated := gittest.Run(t, repo.Root, "rev-parse", "HEAD")
+	gatePassForHead(t, repo, unrelated, side, part)
+	if _, err := repo.Git("merge", "--no-ff", "side", "-m", "merge covered side"); err != nil {
+		t.Fatal(err)
+	}
+	head := gittest.Run(t, repo.Root, "rev-parse", "HEAD")
+	if base, _ := gateBaseOf(repo, &config.Config{}, head); base != side {
+		t.Fatalf("base = %q; want %q; record for unrelated head must not chain to a covered sibling", base, side)
+	}
+}
+
+func TestGateBaseOnlyHeadCoveredKeepsEmptyBase(t *testing.T) {
+	isolateGateBasePasses(t)
+	repo, first := gateBaseRepo(t)
+	part := gateBaseConfigPart(t, repo)
+	empty := gittest.Run(t, repo.Root, "hash-object", "-t", "tree", "--stdin")
+	gatePassForHead(t, repo, first, empty, part)
+	for i := range 2 {
+		if base, _ := gateBase(repo, &config.Config{}, ""); base != empty {
+			t.Fatalf("base on gate attempt %d = %q; want stable empty tree %q", i+1, base, empty)
+		}
+	}
+}
+
+func TestGateBaseExcludesHeadByResolvedHash(t *testing.T) {
+	isolateGateBasePasses(t)
+	repo, first := gateBaseRepo(t)
+	part := gateBaseConfigPart(t, repo)
+	empty := gittest.Run(t, repo.Root, "hash-object", "-t", "tree", "--stdin")
+	gatePassForHead(t, repo, first, empty, part)
+	second := gateBaseCommit(t, repo, "B")
+	gatePassForHead(t, repo, second, first, part)
+	for name, base := range map[string]string{
+		"HEAD":          func() string { v, _ := gateBase(repo, &config.Config{}, ""); return v }(),
+		"resolved HEAD": func() string { v, _ := gateBaseOf(repo, &config.Config{}, second); return v }(),
+	} {
+		if base != first {
+			t.Errorf("%s base = %q; want previous covered commit %q", name, base, first)
+		}
+	}
+}
+
+func TestGateBaseIgnoresPassedBranchCommitWhenTrunkParentWasUncovered(t *testing.T) {
+	isolateGateBasePasses(t)
+	repo, _ := gateBaseRepo(t)
+	part := gateBaseConfigPart(t, repo)
+	second := gateBaseCommit(t, repo, "uncovered trunk")
+	if _, err := repo.Git("checkout", "-b", "feature", second); err != nil {
+		t.Fatal(err)
+	}
+	feature := gateBaseCommit(t, repo, "passed feature")
+	gatePassForHead(t, repo, feature, second, part)
+	if _, err := repo.Git("checkout", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("merge", "--no-ff", "feature", "-m", "merge feature"); err != nil {
+		t.Fatal(err)
+	}
+	merged, err := repo.Git("rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, note := gateBaseOf(repo, &config.Config{}, strings.TrimSpace(merged))
+	empty := gittest.Run(t, repo.Root, "hash-object", "-t", "tree", "--stdin")
+	if base != empty || !strings.Contains(note, "no base in history") {
+		t.Fatalf("base = %q, note = %q; feature pass must not cover trunk merge after %q", base, note, second)
+	}
+}
+
+func TestGateBaseAmendedPassFallsBackToPreviousCoveredCommit(t *testing.T) {
+	isolateGateBasePasses(t)
+	repo, first := gateBaseRepo(t)
+	part := gateBaseConfigPart(t, repo)
+	empty, err := repo.Git("hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatePassForHead(t, repo, first, strings.TrimSpace(empty), part)
+	checked := gateBaseCommit(t, repo, "checked")
+	gatePassForHead(t, repo, checked, first, part)
+	if err := os.WriteFile(filepath.Join(repo.Root, "source.txt"), []byte("amended\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("add", "source.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Git("commit", "--amend", "--no-edit"); err != nil {
+		t.Fatal(err)
+	}
+	amended := gittest.Run(t, repo.Root, "rev-parse", "HEAD")
+	if base, _ := gateBaseOf(repo, &config.Config{}, amended); base != first {
+		t.Fatalf("base after amend = %q; want previous covered %q", base, first)
+	}
 }
 
 func TestGateBaseVersionTagAndExplicitTree(t *testing.T) {
