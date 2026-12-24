@@ -75,10 +75,6 @@ func TestServerBroughtUpOutside(t *testing.T) {
 	case <-time.After(time.Minute):
 		t.Fatal("a Hold went on waiting after its context ended")
 	}
-	migrated := false
-	if err := db.Up(ctx, func(context.Context) error { migrated = true; return nil }); err != nil {
-		t.Fatalf("up: %v\n%s", err, log.String())
-	}
 	waiter = holdBehind(ctx, t, db, 50*time.Millisecond)
 	// The second line shows that the wait went on after the first.
 	waiter.waits(t)
@@ -98,6 +94,10 @@ func TestServerBroughtUpOutside(t *testing.T) {
 	if err := got.release(); err != nil {
 		t.Fatal(err)
 	}
+	migrated := false
+	if err := db.Up(ctx, func(context.Context) error { migrated = true; return nil }); err != nil {
+		t.Fatalf("up: %v\n%s", err, log.String())
+	}
 	if !migrated || !strings.Contains(log.String(), "answers on") || !strings.Contains(log.String(), "creating "+source) {
 		t.Errorf("up, migrated %v:\n%s", migrated, log.String())
 	}
@@ -107,8 +107,64 @@ func TestServerBroughtUpOutside(t *testing.T) {
 	gone := *cfg
 	gone.Socket, gone.SocketDir = true, t.TempDir()
 	_, err = (&DB{Cfg: &gone, Log: &log, Source: gone.Database, Outside: true}).Hold(ctx, time.Minute)
-	if err == nil || !strings.Contains(err.Error(), "does not answer") || !strings.Contains(err.Error(), "where remote_heavy.test_db brought it up") {
+	if err == nil || !strings.Contains(err.Error(), "does not answer on "+gone.Where()) {
 		t.Errorf("Hold with no server: %v", err)
+	}
+}
+
+// TestUpSerializesOutsideAndLocalMigrations: a step in the sandbox and a task
+// on the same machine migrate one server one at a time.
+func TestUpSerializesOutsideAndLocalMigrations(t *testing.T) {
+	dsn := os.Getenv("GRAFT_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
+	}
+	if _, err := dockerCheck(); err != nil {
+		t.Skipf("docker is not available: %v", err)
+	}
+	cfg := serverConfig(t, dsn)
+	cfg.Database = "up_lock_" + runID() + config.SourceSuffix
+	source := sandboxTestSource(t, cfg)
+	var outsideLog, localLog bytes.Buffer
+	outside := &DB{Cfg: cfg, Log: &outsideLog, Source: source, Outside: true, HoldInterval: 20 * time.Millisecond}
+	local := &DB{Cfg: cfg, Log: &localLog, Source: source, HoldInterval: 20 * time.Millisecond}
+	if err := local.UpServer(t.Context()); err != nil {
+		t.Fatalf("local UpServer: %v", err)
+	}
+	dropSourceAfter(t, outside)
+	entered, resume := make(chan struct{}), make(chan struct{})
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- outside.Up(t.Context(), func(context.Context) error {
+			close(entered)
+			<-resume
+			return nil
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(time.Minute):
+		t.Fatal("the outside migration did not start")
+	}
+	secondEntered := make(chan struct{})
+	secondDone := make(chan error, 1)
+	go func() {
+		secondDone <- local.Up(t.Context(), func(context.Context) error { close(secondEntered); return nil })
+	}()
+	select {
+	case <-secondEntered:
+		close(resume)
+		<-firstDone
+		<-secondDone
+		t.Fatal("the local migration entered while the outside migration held the lock")
+	case <-time.After(time.Second):
+	}
+	close(resume)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("outside Up: %v", err)
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatalf("local Up: %v", err)
 	}
 }
 
@@ -143,11 +199,7 @@ func TestEachStepOutsideWithDroppedDatabase(t *testing.T) {
 	var log bytes.Buffer
 	for step := 1; step <= 2; step++ {
 		db := &DB{Cfg: cfg, Log: &log, Source: source, Outside: true}
-		release, err := db.Hold(t.Context(), time.Minute)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := errors.Join(db.Up(t.Context(), nil), release()); err != nil {
+		if err := db.Up(t.Context(), nil); err != nil {
 			t.Fatalf("step %d: %v\n%s", step, err, log.String())
 		}
 	}
@@ -171,10 +223,16 @@ func TestHoldLockTimeoutBounds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// As settings: {statement_timeout: 1s} of the config would do.
+		if _, err := query(t.Context(), conn, "SET statement_timeout = 1000"); err != nil {
+			t.Fatal(err)
+		}
 		if err := db.waitHoldLock(t.Context(), conn, interval); err != nil {
 			t.Errorf("interval %s: %v", interval, err)
 		} else if rows, err := query(t.Context(), conn, "SHOW lock_timeout"); err != nil || rows[0][0] != want {
 			t.Errorf("interval %s: lock_timeout %v (%v), want %s", interval, rows, err, want)
+		} else if rows, err := query(t.Context(), conn, "SHOW statement_timeout"); err != nil || rows[0][0] != "0" {
+			t.Errorf("interval %s: statement_timeout %v (%v) would end the wait", interval, rows, err)
 		}
 		if err := conn.Close(context.Background()); err != nil {
 			t.Error(err)

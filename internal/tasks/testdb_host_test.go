@@ -18,6 +18,7 @@ import (
 // hostPort is the port the stand-in ssh of remote_heavy.test_db says the
 // server it brought up on the host listens on.
 const hostPort = "54321"
+const hostSocket = "/tmp"
 
 // hostDSN is the DSN the stand-in graft of the host gives its step: the
 // server on the port it got, at the host's 127.0.0.1.
@@ -36,10 +37,11 @@ func testDBHost(t *testing.T, p *pcFirst, run string, fail hostFailure) string {
 	state := t.TempDir()
 	server, ssh := filepath.Join(state, "server"), filepath.Join(state, "ssh.sh")
 	answer := map[hostFailure]string{
-		hostUp:     "echo 'graft: creating projecta-test' >&2\necho " + hostPort,
-		hostFails:  "echo 'docker: cannot connect to the docker daemon' >&2\nexit 1",
-		hostNoPort: "echo started",
-		hostHangs:  "exec sleep 5",
+		hostUp:        "echo 'graft: creating test-db' >&2\nif grep -q '\"socket\":true' '" + server + "'; then echo " + hostSocket + "; else echo " + hostPort + "; fi",
+		hostFails:     "echo 'docker: cannot connect to the docker daemon' >&2\nexit 1",
+		hostNoPort:    "echo started",
+		hostHangs:     "exec sleep 5",
+		hostBadSocket: "echo relative",
 	}[fail]
 	writeTestFile(t, ssh, "echo asked >> '"+server+".asks'\necho \"$*\" > '"+server+"'\ncat >> '"+server+"'\n"+answer+"\n")
 	writeTestFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "graft", "config.yaml"),
@@ -50,7 +52,9 @@ func testDBHost(t *testing.T, p *pcFirst, run string, fail hostFailure) string {
 [ -s '`+server+`' ] || { echo "host graft: no server brought up" >&2; exit 2; }
 shift 3
 echo "host graft: tree $GRAFT_TREE_ROOT, from $GRAFT_HEAVY_ORIGIN" >&2
-TEST_DB_DSN="postgres://projecta@127.0.0.1:$`+TestDBPortEnv+`/projecta_test" exec "$@"
+if [ -n "$`+TestDBSocketEnv+`" ]; then TEST_DB_DSN="postgres://`+testDBConfig().TestDB.User+`@/`+testDBConfig().TestDB.Database+`?host=$`+TestDBSocketEnv+`"; else TEST_DB_DSN="postgres://`+testDBConfig().TestDB.User+`@127.0.0.1:$`+TestDBPortEnv+`/`+testDBConfig().TestDB.Database+`"; fi
+export TEST_DB_DSN
+exec "$@"
 `)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return server
@@ -60,10 +64,11 @@ TEST_DB_DSN="postgres://projecta@127.0.0.1:$`+TestDBPortEnv+`/projecta_test" exe
 type hostFailure int
 
 const (
-	hostUp     hostFailure = iota // prints hostPort
-	hostFails                     // fails as a host whose docker does not answer
-	hostNoPort                    // exits 0 printing no port
-	hostHangs                     // does not answer, as an ssh whose host went away
+	hostUp        hostFailure = iota // prints hostPort
+	hostFails                        // fails as a host whose docker does not answer
+	hostNoPort                       // exits 0 printing no port
+	hostHangs                        // does not answer, as an ssh whose host went away
+	hostBadSocket                    // prints a non-absolute socket directory
 )
 
 // testDBPassword is the synthetic password of testDBConfig, built so it
@@ -88,16 +93,29 @@ var errBroughtUpHere = errors.New("the test database was brought up here")
 // on its stdin and the password not among its arguments; their step goes to
 // the host under a graft there, with the tree's root and the port the
 // command printed, and sees the DSN of that port; nothing is brought up here.
-// A socket database asks the host for a free port instead of naming one.
+// A socket database uses its directory only when the command asks for it.
 func TestTestDBTaskGoesToHost(t *testing.T) {
-	for _, name := range []string{"task", "exec", "socket", "remote: true"} {
+	for _, name := range []string{"task", "exec", "socket", "socket port fallback", "remote: true", "no database"} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)
-			server := testDBHost(t, p, "[sh, '"+p.run+"', --tree, '{root}', --]", hostUp)
+			run := "[sh, '" + p.run + "', --tree, '{root}', '--socket-dir={test_db}', --]"
+			if name == "socket port fallback" {
+				run = "[sh, '" + p.run + "', --tree, '{root}', --]"
+			}
+			server := testDBHost(t, p, run, hostUp)
 			var stdout, stderr bytes.Buffer
 			cfg, port := testDBConfig(), 5432
+			if name == "no database" {
+				cfg.Tasks["itest"].TestDB = false
+			}
+			if name == "socket" || name == "socket port fallback" {
+				cfg.TestDB.Socket, cfg.TestDB.SocketDir, cfg.TestDB.Port = true, "/c/s", 0
+				if name == "socket" || name == "socket port fallback" {
+					port = 0
+				}
+			}
 			if name == "socket" {
-				cfg.TestDB.Socket, cfg.TestDB.SocketDir, cfg.TestDB.Port, port = true, "/c/s", 0, 0
+				writeSocketRun(t, p)
 			}
 			if name == "remote: true" {
 				cfg.TestDB.Remote = new(true)
@@ -113,37 +131,131 @@ func TestTestDBTaskGoesToHost(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v\n%s", name, err, stderr.String())
 			}
-			if stdout.String() != "dsn="+hostDSN+"\n" {
+			wantDSN := hostDSN
+			if name == "socket" {
+				wantDSN = strings.Replace(hostDSN, "127.0.0.1:"+hostPort, "", 1) + "?host=" + hostSocket
+			} else if name == "no database" {
+				wantDSN = ""
+			}
+			if stdout.String() != "dsn="+wantDSN+"\n" {
 				t.Fatalf("step output %q, want the DSN of the host's server\n%s", stdout.String(), stderr.String())
 			}
 			sent := p.sent(t)
-			if !strings.Contains(sent, "graft exec --test-db -- sh -c") || !strings.Contains(sent, TreeRootEnv+"="+p.root) ||
-				!strings.Contains(sent, TestDBPortEnv+"="+hostPort) || strings.Contains(sent, testDBPassword) || p.admitted != 0 {
-				t.Fatalf("sent %q, admitted here %d: want the step under the host's graft with the tree root and the port, not here\n%s", sent, p.admitted, stderr.String())
+			wantExec := "graft exec -- sh -c"
+			if name != "no database" {
+				wantExec = "graft exec --test-db -- sh -c"
+			}
+			if (name != "no database" && (!strings.Contains(sent, wantExec) || !strings.Contains(sent, TreeRootEnv+"="+p.root))) || strings.Contains(sent, testDBPassword) || p.admitted != 0 {
+				t.Fatalf("sent %q, admitted here %d: want the step under the host's graft with the tree root, not here\n%s", sent, p.admitted, stderr.String())
+			}
+			if name == "socket" && (!strings.Contains(sent, TestDBSocketEnv+"="+hostSocket) || !strings.Contains(sent, "--socket-dir="+hostSocket)) {
+				t.Fatalf("sent %q: want the socket directory in env and command", sent)
+			} else if name != "socket" && name != "no database" && (!strings.Contains(sent, TestDBPortEnv+"="+hostPort) || strings.Contains(sent, "--socket-dir") || strings.Contains(sent, "{test_db}")) {
+				t.Fatalf("sent %q: want the original port path", sent)
+			} else if name == "no database" && (strings.Contains(sent, "--socket-dir") || strings.Contains(sent, "{test_db}") || strings.Contains(sent, TestDBPortEnv+"=") || strings.Contains(sent, TestDBSocketEnv+"=")) {
+				t.Fatalf("sent %q: want the socket directory word dropped without a test database", sent)
+			}
+			if name == "no database" {
+				if _, err := os.Stat(server); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("test database server was requested without a test database: %v", err)
+				}
+				return
 			}
 			args, input, _ := strings.Cut(readTestFile(t, server), "\n")
 			if args != "hostA graft testdb server" {
 				t.Errorf("remote_heavy.test_db got %q, want its own arguments only", args)
 			}
-			container := "projecta-test"
-			if name == "socket" {
+			container := cfg.TestDB.Container
+			if name != "socket" && cfg.TestDB.Socket {
 				container += "-port"
 			}
 			var got struct {
 				Image, Container, Database, User, Password string
 				Port                                       int
+				Socket                                     bool `json:"socket"`
 				FreePort                                   bool `json:"free_port"`
 				Settings                                   []string
 			}
+			if name == "socket port fallback" && strings.Contains(input, `"socket"`) {
+				t.Errorf("legacy port server JSON gained a socket field: %s", input)
+			}
 			if err := json.Unmarshal([]byte(input), &got); err != nil || got.Image != "postgres:16-alpine" || got.Container != container ||
-				got.Port != port || got.FreePort != (name == "socket") || got.Database != "projecta_test" || got.User != "projecta" || got.Password != testDBPassword ||
+				got.Port != port || got.FreePort != (name == "socket port fallback") || got.Socket != (name == "socket") || got.Database != cfg.TestDB.Database || got.User != cfg.TestDB.User || got.Password != testDBPassword ||
 				len(got.Settings) != 1 || got.Settings[0] != "fsync=off" {
 				t.Errorf("remote_heavy.test_db stdin %q (%v), want the server part of test_db", input, err)
 			}
-			if !strings.Contains(stderr.String(), "graft: creating projecta-test\n") || !strings.Contains(stderr.String(), "host graft: tree "+p.root+", from host") {
+			if !strings.Contains(stderr.String(), "graft: creating test-db\n") || !strings.Contains(stderr.String(), "host graft: tree "+p.root+", from host") {
 				t.Errorf("the server's progress or the host graft's root and origin missing:\n%s", stderr.String())
 			}
 		})
+	}
+}
+
+func TestHostTestDBPlaceholderLeavesTaskEnvAlone(t *testing.T) {
+	p := newPCFirst(t)
+	run := "[sh, '" + p.run + "', --tree, '{root}', '{test_db}', --, sh, -c, 'echo $LITERAL']"
+	writeSocketRun(t, p)
+	server := testDBHost(t, p, run, hostUp)
+	cfg := testDBConfig()
+	cfg.TestDB.Socket = true
+	cfg.Tasks["itest"].Env = map[string]string{"LITERAL": "x{test_db}y"}
+	var stdout, stderr bytes.Buffer
+	r := p.runner(cfg, &stdout, &stderr)
+	if err := r.Run(t.Context(), "itest", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	if stdout.String() != "x{test_db}y\n" {
+		t.Fatalf("step output %q, want the literal task variable\n%s", stdout.String(), stderr.String())
+	}
+	if !strings.Contains(readTestFile(t, server), `"socket":true`) {
+		t.Fatalf("server request did not select the socket: %s", readTestFile(t, server))
+	}
+}
+
+func TestHostTestDBPlaceholderDropsForTaskWithoutDB(t *testing.T) {
+	p := newPCFirst(t)
+	run := "[sh, '" + p.run + "', --tree, '{root}', '{test_db}', --, echo, done]"
+	writeSocketRun(t, p)
+	testDBHost(t, p, run, hostUp)
+	cfg := testDBConfig()
+	cfg.TestDB.Socket = true
+	second := *cfg.Tasks["itest"]
+	second.TestDB = false
+	cfg.Tasks["itest2"] = &second
+	cfg.Tasks["all"] = &config.Task{Heavy: true, Run: []config.Step{{Task: "itest"}, {Task: "itest2"}}}
+	var stdout, stderr bytes.Buffer
+	r := p.runner(cfg, &stdout, &stderr)
+	if err := r.Run(t.Context(), "all", nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, stderr.String())
+	}
+	calls := strings.Split(strings.TrimSpace(readTestFile(t, p.calls)), "\n")
+	if strings.Count(strings.Join(calls, "\\n"), " "+p.root+" "+hostSocket+" --") != 1 {
+		t.Fatalf("wrapper calls %q, want one socket word for the first task only\n%s", calls, stderr.String())
+	}
+}
+
+func writeSocketRun(t *testing.T, p *pcFirst) {
+	t.Helper()
+	writeTestFile(t, p.run, `runargs=$*; printf '%s\n' "$runargs" >> '`+p.calls+`'; shift 2; while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; [ "$#" -eq 0 ] || shift`+"\n"+`exec "$@"`+"\n")
+}
+
+func TestHostTestDBSocketOutputUsesLastLine(t *testing.T) {
+	for _, test := range []struct {
+		output string
+		want   string
+	}{
+		{output: "started\n/tmp/socket\n", want: "/tmp/socket"},
+		{output: "relative\n", want: ""},
+		{output: "54321\n", want: ""},
+	} {
+		r := NewRunner(t.TempDir(), testDBConfig(), &bytes.Buffer{}, &bytes.Buffer{})
+		t.Cleanup(func() { _ = r.Close() })
+		r.Config.TestDB.Socket = true
+		r.remoteHeavy = &config.RemoteHeavy{Host: "remote", TestDB: []string{"sh", "-c", "printf '%s' '" + test.output + "'"}}
+		path, down := r.bringHostTestDBSocket(t.Context())
+		if path != test.want || (test.want == "" && !strings.Contains(down, "printed no")) || (test.want != "" && down != "") {
+			t.Errorf("output %q: path %q, down %q", test.output, path, down)
+		}
 	}
 }
 
@@ -159,6 +271,7 @@ func TestTestDBTaskStaysWhenHostCannot(t *testing.T) {
 		hostTestDB, noRoot  bool
 		remoteFalse, asExec bool
 		remoteTask          bool // the task says remote: true
+		socket              bool
 		fail                hostFailure
 		why                 string
 	}{
@@ -170,6 +283,7 @@ func TestTestDBTaskStaysWhenHostCannot(t *testing.T) {
 		"server not brought up":      {hostTestDB: true, fail: hostFails, why: "hostA did not bring the test database up (docker: cannot connect to the docker daemon)"},
 		"no port printed":            {hostTestDB: true, fail: hostNoPort, why: "hostA did not bring the test database up (sh SSH hostA graft testdb server printed no port: strconv.Atoi: parsing \"started\": invalid syntax)"},
 		"server command hangs":       {hostTestDB: true, fail: hostHangs, why: "hostA did not bring the test database up (sh SSH hostA graft testdb server did not finish in 300ms)"},
+		"bad socket directory":       {hostTestDB: true, socket: true, fail: hostBadSocket},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPCFirst(t)
@@ -177,12 +291,18 @@ func TestTestDBTaskStaysWhenHostCannot(t *testing.T) {
 			if c.noRoot {
 				run = "[sh, '" + p.noRootRun + "']"
 			}
+			if c.socket {
+				run = "[sh, '" + p.run + "', --tree, '{root}', '--socket-dir={test_db}', --]"
+			}
 			why := c.why
 			if c.hostTestDB {
 				server := testDBHost(t, p, run, c.fail)
 				why = strings.ReplaceAll(why, "SSH", filepath.Join(filepath.Dir(server), "ssh.sh"))
 			}
 			cfg := testDBConfig()
+			if c.socket {
+				cfg.TestDB.Socket, cfg.TestDB.SocketDir, cfg.TestDB.Port = true, "/c/s", 0
+			}
 			if c.remoteFalse {
 				cfg.TestDB.Remote = new(false)
 			}
@@ -207,6 +327,12 @@ func TestTestDBTaskStaysWhenHostCannot(t *testing.T) {
 			}
 			if stdout.String() != "dsn=postgres://here/projecta_test\n" || p.sent(t) != "" {
 				t.Fatalf("output %q, sent %q: want it here with the DSN here\n%s", stdout.String(), p.sent(t), stderr.String())
+			}
+			if c.fail == hostBadSocket {
+				if !strings.Contains(stderr.String(), "printed no absolute socket directory") {
+					t.Errorf("socket validation reason missing:\n%s", stderr.String())
+				}
+				return
 			}
 			if !strings.Contains(stderr.String(), "heavy, on this machine: "+why+"\n") {
 				t.Errorf("reason missing, want %q:\n%s", why, stderr.String())
@@ -254,7 +380,7 @@ func TestHostTestDBPortWithChildLeftBehind(t *testing.T) {
 	var log bytes.Buffer
 	r := NewRunner(t.TempDir(), testDBConfig(), &log, &log)
 	t.Cleanup(func() { _ = r.Close() })
-	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", TestDB: []string{"sh", "-c", "{ sleep 10; : > '" + childDone + "'; } 2>/dev/null & echo " + hostPort}}
+	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", TestDB: []string{"sh", "-c", "{ sleep 10; : > '" + childDone + "'; } 2>/dev/null & printf 'notice\\n%s\\n' " + hostPort}}
 	port, down := r.bringHostTestDB(t.Context())
 	if strconv.Itoa(port) != hostPort || down != "" {
 		t.Errorf("port %d, down %q, want port %s\n%s", port, down, hostPort, log.String())

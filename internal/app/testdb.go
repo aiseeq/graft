@@ -215,26 +215,22 @@ func (a *App) testDB(ctx context.Context, root string, cfg *config.Config) (task
 		return tasks.TestDB{DSN: dsn}, nil
 	}
 	db := testdb.New(cfg.TestDB, a.Stderr, source, root)
+	db.HoldInterval = cfg.Lock.Timeout
 	syncEnv := os.Getenv(tasks.HeavyOriginEnv) != "host"
-	hold := func(fn func() error) error { return a.withTestDBLock(ctx, cfg, fn) }
 	outside, err := hostServer(cfg.TestDB)
 	if err != nil {
 		return tasks.TestDB{}, err
 	}
 	if outside != nil {
-		// remote_heavy.test_db brought the server up outside this sandbox:
-		// only the source database and the tree's migrations are left, under
-		// a lock the other sandboxes see.
 		db.Cfg, db.Outside = outside, true
-		hold = func(fn func() error) error {
-			release, err := db.Hold(ctx, cfg.Lock.Timeout)
-			if err != nil {
-				return err
-			}
-			return errors.Join(fn(), release())
-		}
 	}
-	if err := hold(func() error { return a.testDBUp(ctx, root, cfg, db, syncEnv) }); err != nil {
+	up := func() error { return a.testDBUp(ctx, root, cfg, db, syncEnv) }
+	if outside == nil {
+		err = a.withTestDBLock(ctx, cfg, up)
+	} else {
+		err = up()
+	}
+	if err != nil {
 		return tasks.TestDB{}, err
 	}
 	got := tasks.TestDB{DSN: db.DSN()}
@@ -247,8 +243,16 @@ func (a *App) testDB(ctx context.Context, root string, cfg *config.Config) (task
 
 // hostServer is the test_db section of a step on remote_heavy's host whose
 // server remote_heavy.test_db brought up outside run's sandbox, listening on
-// the port in TestDBPortEnv; nil elsewhere.
+// the socket in TestDBSocketEnv or the port in TestDBPortEnv; nil elsewhere.
 func hostServer(t *config.TestDB) (*config.TestDB, error) {
+	if socketDir := os.Getenv(tasks.TestDBSocketEnv); socketDir != "" && os.Getenv(tasks.HeavyOriginEnv) == "host" {
+		if !filepath.IsAbs(socketDir) || strings.ContainsAny(socketDir, "\r\n") {
+			return nil, fmt.Errorf("%s: %q is not an absolute socket directory", tasks.TestDBSocketEnv, socketDir)
+		}
+		outside := *t
+		outside.Container, outside.Socket, outside.SocketDir, outside.Port, outside.FreePort = t.Container, true, socketDir, 0, false
+		return &outside, nil
+	}
 	v := os.Getenv(tasks.TestDBPortEnv)
 	if v == "" || os.Getenv(tasks.HeavyOriginEnv) != "host" {
 		return nil, nil
@@ -264,7 +268,8 @@ func hostServer(t *config.TestDB) (*config.TestDB, error) {
 }
 
 // TestDBServer brings up the server of the test database a testdb.Server on
-// in names, without a work tree, and prints the port its container publishes:
+// in names, without a work tree, and prints the directory of its socket or the
+// port its container publishes:
 // remote_heavy.test_db runs it on the host, outside run's sandbox, where
 // docker and the user's own lock of the container are. The step migrates it
 // in the sandbox.
@@ -275,18 +280,34 @@ func (a *App) TestDBServer(ctx context.Context, in io.Reader) error {
 	}
 	cfg := &config.Config{TestDB: tdb, Lock: config.Lock{Timeout: config.DefaultLockTimeout}}
 	db := testdb.New(tdb, a.Stderr, tdb.Database, "")
+	db.Served = true
+	if tdb.Socket && db.Serves(ctx) {
+		// Not behind the lock: its owner may be migrating for minutes.
+		_, err = fmt.Fprintln(a.Stdout, tdb.SocketDir)
+		return err
+	}
 	var port int
 	if err := a.withTestDBLock(ctx, cfg, func() error {
 		if err := db.UpServer(ctx); err != nil {
 			return err
+		}
+		if tdb.Socket {
+			return db.CheckSocket(ctx)
 		}
 		port, err = db.PublishedPort(ctx)
 		return err
 	}); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(a.Stdout, port)
+	_, err = fmt.Fprintln(a.Stdout, testDBServerAddress(tdb, port))
 	return err
+}
+
+func testDBServerAddress(tdb *config.TestDB, port int) string {
+	if tdb.Socket {
+		return tdb.SocketDir
+	}
+	return strconv.Itoa(port)
 }
 
 // lockDir holds the named locks, shared by all worktrees.

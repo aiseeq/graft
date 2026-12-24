@@ -66,6 +66,7 @@ func TestExecTestDBOnHostTreeWithoutGit(t *testing.T) {
 func TestHostServer(t *testing.T) {
 	cfg := &config.TestDB{Image: "postgres:16-alpine", Container: "projecta-test", Port: 5432, Database: "projecta_test", User: "projecta"}
 	t.Setenv(tasks.HeavyOriginEnv, "host")
+	t.Setenv(tasks.TestDBSocketEnv, "")
 	t.Setenv(tasks.TestDBPortEnv, "54321")
 	got, err := hostServer(cfg)
 	if err != nil || got == nil || got.Port != 54321 || got.Container != cfg.Container || cfg.Port != 5432 {

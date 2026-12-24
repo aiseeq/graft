@@ -131,3 +131,19 @@ func TestRemoteFirstPlaceholder(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteTestDBPlaceholderParity(t *testing.T) {
+	for _, tc := range []struct {
+		run, git string
+		wantErr  bool
+	}{
+		{"[b, '{test_db}']", "[c, '{test_db}']", false},
+		{"[b, '{test_db}']", "[c]", true},
+		{"[b]", "[c]", false},
+	} {
+		_, err := Parse([]byte(minimal + "remote_heavy: {host: pc, up: [a], run: " + tc.run + ", run_git: " + tc.git + "}\n"))
+		if (err != nil) != tc.wantErr {
+			t.Errorf("run %s, run_git %s: error %v, wantErr %v", tc.run, tc.git, err, tc.wantErr)
+		}
+	}
+}

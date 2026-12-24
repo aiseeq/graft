@@ -680,21 +680,33 @@ stays on the host. Clear both if you clear one.
 With `remote_heavy.test_db`, a task with `test_db: true` and
 `graft exec --heavy --test-db` go to the host too. graft runs the command once,
 outside `run`'s sandbox, with the server part of `test_db` as JSON on stdin; it
-must print the port. `graft testdb server` does this. For a database on a socket
-the JSON has `free_port: true` in place of a port. The graft on the host then
-migrates that server from the tree and gives the step its DSN; a DSN already in
-the host's environment is used as is.
+must print the port, or for a socket its directory. `graft testdb server` does
+this. The graft on the host then migrates that server from the tree and gives
+the step its DSN; a DSN already in the host's environment is used as is.
+
+A database on a socket (`test_db.socket: true`) goes one of two ways:
+
+- Name `{test_db}` in `run` and in `run_git`, in the word that opens a directory
+  to the sandbox: `--testdb-socket={test_db}` for `worker pc`. The JSON has
+  `socket: true`, the command prints the absolute directory of the socket, and
+  the step uses the container the config names, as tasks started on the host do.
+  The word disappears from the steps of other tasks.
+- Without `{test_db}` the JSON has `free_port: true`, and the server listens on
+  a TCP port in a container of its own, `<container>-port`. A task that checks
+  the socket itself needs `remote: false`.
+
+After changing `settings` or `tmpfs`, or moving from the port to the socket,
+remove the old container on the host: `docker rm -f -v <container>`, with
+`-port` for the one on a port. It fails the steps that use it at the moment; the
+next step makes it anew. `graft testdb recreate` here recreates the one of this
+machine only.
 
 - `run` must name `{root}`, and the host's graft must be no older than this one:
   use `install.hosts`.
 - The task stays here with `test_db.remote: false`, or when the command fails,
-  prints no port or takes longer than `ready_timeout` plus 5 minutes.
+  prints no address or takes longer than `ready_timeout` plus 5 minutes.
 - Once the step has started, a server that cannot be reached or migrated fails
   the task.
-- With `test_db.socket: true` the server there uses a TCP port, in a container
-  `<container>-port`. After changing `settings` or `tmpfs` remove it with
-  `docker rm -f -v <container>-port`. A task that checks the socket itself needs
-  `remote: false`.
 - The container stays up. `db_cpu_s` and `db_mem_mb` are absent for such a task.
 
 ### The gate on two machines
@@ -784,8 +796,8 @@ waits for the CPU load too. The host learns of the rush when the step joins its
 queue, so a step already there keeps it if the rush ends. For other steps the
 whole word is dropped.
 
-Placeholder rules: `{control}` needs `{status}`; `{env}` and `{first}` go before
-`--`; `run` and `run_git` must name the same placeholders.
+Placeholder rules: `{control}` needs `{status}`; `{env}`, `{first}` and
+`{test_db}` go before `--`; `run` and `run_git` must name the same placeholders.
 
 ## Commands
 
@@ -842,7 +854,7 @@ needs `--heavy`.
 | `graft flags ack <id> [--reason R]` | close an open event |
 | `graft flags mute <id> [--reason R] [--match S] [--in subject\|body\|key] [--all-envs]` | add an exception for the event and close it |
 | `graft testdb up` / `down` / `status` / `recreate` | manage the disposable test PostgreSQL |
-| `graft testdb server` | bring up the server described by a `test_db` JSON on stdin and print its port: what `remote_heavy.test_db` runs on the host |
+| `graft testdb server` | bring up the server described by a `test_db` JSON on stdin and print its port or the directory of its socket: what `remote_heavy.test_db` runs on the host |
 | `graft worktree add [--trunk <ref>] <branch> [<base>]` | make a worktree under the user's cache |
 | `graft worktree sync [--trunk <ref>] [--push]` | move this worktree's work onto the fresh trunk; `--push` updates its upstream |
 | `graft worktree clean [--apply] [--trunk <ref>] [--min-age 1h] [--in <directory>]...` | list the worktrees and branches, or with `--apply` remove those whose work is in the trunk |

@@ -982,12 +982,16 @@ func (r *Runner) testDBHere(t *config.Task) string {
 // it migrates the server and gives the step its DSN.
 const TestDBPortEnv = "GRAFT_TESTDB_PORT"
 
+// TestDBSocketEnv carries a host socket directory to a test_db step.
+const TestDBSocketEnv = "GRAFT_TESTDB_SOCKET"
+
 // hostDB is what remote_heavy.test_db answered: the port of the server, or
 // why it did not bring one up.
 type hostDB struct {
-	asked bool
-	port  int
-	down  string
+	asked  bool
+	port   int
+	socket string
+	down   string
 }
 
 // hostTestDBDown brings the test database server of a test_db task up on
@@ -1001,7 +1005,11 @@ func (r *Runner) hostTestDBDown(ctx context.Context, t *config.Task) string {
 	}
 	if !r.hostDB.asked {
 		r.hostDB.asked = true
-		r.hostDB.port, r.hostDB.down = r.bringHostTestDB(ctx)
+		if config.CommandNamesTestDB(r.remoteHeavy.Run) && r.Config.TestDB.Socket {
+			r.hostDB.socket, r.hostDB.down = r.bringHostTestDBSocket(ctx)
+		} else {
+			r.hostDB.port, r.hostDB.down = r.bringHostTestDB(ctx)
+		}
 	}
 	if r.hostDB.down == "" {
 		return ""
@@ -1023,17 +1031,43 @@ var hostTestDBPull = 5 * time.Minute
 // command left with its output open does not hold the run either: the port
 // printed before the command exited counts.
 func (r *Runner) bringHostTestDB(ctx context.Context) (int, string) {
+	output, down := r.bringHostTestDBOutput(ctx, false)
+	if down != "" {
+		return 0, down
+	}
+	port, err := strconv.Atoi(output)
+	if err != nil {
+		return 0, fmt.Sprintf("%s printed no port: %v", strings.Join(r.remoteHeavy.TestDB, " "), err)
+	}
+	if port < 1 || port > 65535 {
+		return 0, fmt.Sprintf("%s printed no port: %d", strings.Join(r.remoteHeavy.TestDB, " "), port)
+	}
+	return port, ""
+}
+
+func (r *Runner) bringHostTestDBSocket(ctx context.Context) (string, string) {
+	output, down := r.bringHostTestDBOutput(ctx, true)
+	if down != "" {
+		return "", down
+	}
+	if !filepath.IsAbs(output) {
+		return "", fmt.Sprintf("%s printed no absolute socket directory: %q", strings.Join(r.remoteHeavy.TestDB, " "), output)
+	}
+	return output, ""
+}
+
+func (r *Runner) bringHostTestDBOutput(ctx context.Context, socket bool) (string, string) {
 	command := r.remoteHeavy.TestDB
 	limit := r.Config.TestDB.ReadyTimeout + hostTestDBPull
 	limitCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	spec, err := json.Marshal(testdb.ServerOf(r.Config.TestDB))
+	spec, err := json.Marshal(testdb.ServerOf(r.Config.TestDB, socket))
 	if err != nil {
-		return 0, err.Error()
+		return "", err.Error()
 	}
 	cmd, err := execx.CommandContext(limitCtx, execx.ShortGrace, command[0], command[1:]...)
 	if err != nil {
-		return 0, fmt.Sprintf("%s: %v", strings.Join(command, " "), err)
+		return "", fmt.Sprintf("%s: %v", strings.Join(command, " "), err)
 	}
 	cmd.Dir = r.Root
 	cmd.WaitDelay = time.Second
@@ -1042,21 +1076,14 @@ func (r *Runner) bringHostTestDB(ctx context.Context) (int, string) {
 	// ErrWaitDelay: the command exited 0 and only its output stayed open.
 	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		if limitCtx.Err() != nil && ctx.Err() == nil {
-			return 0, fmt.Sprintf("%s did not finish in %s", strings.Join(command, " "), limit)
+			return "", fmt.Sprintf("%s did not finish in %s", strings.Join(command, " "), limit)
 		}
 		if line := lastLine(stderr.String()); line != "" {
-			return 0, line
+			return "", line
 		}
-		return 0, fmt.Sprintf("%s: %v", strings.Join(command, " "), err)
+		return "", fmt.Sprintf("%s: %v", strings.Join(command, " "), err)
 	}
-	port, err := strconv.Atoi(lastLine(out.String()))
-	if err != nil {
-		return 0, fmt.Sprintf("%s printed no port: %v", strings.Join(command, " "), err)
-	}
-	if port < 1 || port > 65535 {
-		return 0, fmt.Sprintf("%s printed no port: %d", strings.Join(command, " "), port)
-	}
-	return port, ""
+	return lastLine(out.String()), ""
 }
 
 // hostTestDB says the running task's steps go to the host with test_db: a
@@ -1248,6 +1275,12 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 			}
 			w = strings.ReplaceAll(w, config.FirstPlaceholder, first)
 		}
+		if strings.Contains(w, config.TestDBPlaceholder) {
+			if t == nil || !t.TestDB || r.hostDB.socket == "" {
+				continue
+			}
+			w = strings.ReplaceAll(w, config.TestDBPlaceholder, r.hostDB.socket)
+		}
 		w = strings.ReplaceAll(w, config.ControlPlaceholder, "3")
 		w = strings.ReplaceAll(w, config.RootPlaceholder, r.Root)
 		if statusPath != "" {
@@ -1313,6 +1346,9 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		words = append(words, TreeRootEnv+"="+r.Root)
 		if r.hostDB.port != 0 {
 			words = append(words, TestDBPortEnv+"="+strconv.Itoa(r.hostDB.port))
+		}
+		if r.hostDB.socket != "" {
+			words = append(words, TestDBSocketEnv+"="+r.hostDB.socket)
 		}
 	}
 	controlled := config.CommandNamesControl(command)

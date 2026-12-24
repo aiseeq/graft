@@ -220,12 +220,16 @@ func TestUnifiedPath(t *testing.T) {
 	}
 }
 
-// The advice for a container on a free port names docker on the host: no
-// .graft.yaml there holds its config for graft testdb recreate.
+// The advice for a container that serves steps from another machine names docker
+// on the host: no .graft.yaml there holds its config for graft testdb recreate.
 func TestApplyConfig(t *testing.T) {
 	free := &DB{Cfg: &config.TestDB{Container: "projecta-test-port", FreePort: true}}
 	if got := free.applyConfig(); !strings.Contains(got, "docker rm -f -v projecta-test-port") || strings.Contains(got, "recreate") {
 		t.Errorf("free port: %q", got)
+	}
+	served := &DB{Cfg: &config.TestDB{Container: "projecta-test", Socket: true}, Served: true}
+	if got := served.applyConfig(); !strings.Contains(got, "docker rm -f -v projecta-test on ") || strings.Contains(got, "recreate") {
+		t.Errorf("a socket for steps from another machine: %q", got)
 	}
 	if got := (&DB{Cfg: &config.TestDB{Container: "projecta-test", Port: 5433}}).applyConfig(); got != "graft testdb recreate applies the config" {
 		t.Errorf("a port of the config: %q", got)

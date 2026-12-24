@@ -37,6 +37,12 @@ type DB struct {
 	// sandbox (remote_heavy.test_db): docker is not asked about it, the
 	// server is asked on the DSN, as when docker may not start here.
 	Outside bool
+	// HoldInterval is the interval between messages of a wait for the
+	// migration lock or for a free connection.
+	HoldInterval time.Duration
+	// Served says graft testdb server brings the server up for steps from
+	// another machine: no work tree here holds its config.
+	Served bool
 }
 
 // New is the test database for the work tree at root, whose tests copy
@@ -155,10 +161,15 @@ func (d *DB) PublishedPort(ctx context.Context) (int, error) {
 }
 
 // applyConfig says how to make the container anew as the config asks: a
-// container on a free port is of no config graft testdb recreate would read.
+// container for steps from another machine is of no config here that graft
+// testdb recreate would read.
 func (d *DB) applyConfig() string {
-	if d.Cfg.FreePort {
-		return "docker rm -f -v " + d.Cfg.Container + " on this machine removes it, the next run makes it anew"
+	if d.Cfg.FreePort || d.Served {
+		host, err := os.Hostname()
+		if err != nil {
+			host = "this machine"
+		}
+		return "docker rm -f -v " + d.Cfg.Container + " on " + host + " removes it and fails the steps that use it now; the next run makes it anew"
 	}
 	return "graft testdb recreate applies the config"
 }
@@ -264,10 +275,19 @@ func (d *DB) tmpfsMatches(got map[string]string) bool {
 }
 
 // Up makes sure the container runs, is ready and is migrated.
-func (d *DB) Up(ctx context.Context, migrate func(context.Context) error) error {
+func (d *DB) Up(ctx context.Context, migrate func(context.Context) error) (err error) {
 	if err := d.UpServer(ctx); err != nil {
 		return err
 	}
+	interval := d.HoldInterval
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	release, err := d.Hold(ctx, interval)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, release()) }()
 	if err := d.prepareSource(ctx, d.Source); err != nil {
 		return err
 	}
@@ -295,6 +315,10 @@ func (d *DB) UpServer(ctx context.Context) error {
 		return d.Unreachable(s)
 	case s.Exists:
 		fmt.Fprintf(d.Log, "graft: starting %s\n", d.Cfg.Container)
+		// Docker would make a missing one for root alone.
+		if err := d.makeSocketDir(); err != nil {
+			return err
+		}
 		if err := docker(ctx, "start", d.Cfg.Container); err != nil {
 			return err
 		}
@@ -324,16 +348,8 @@ func (d *DB) create(ctx context.Context) error {
 			return err
 		}
 	}
-	if d.Cfg.Socket {
-		// The server runs as a user of the image, not the host's: it
-		// needs the directory writable by all. Its parents keep other
-		// host users out.
-		if err := os.MkdirAll(d.Cfg.SocketDir, 0o700); err != nil {
-			return fmt.Errorf("the socket directory: %w", err)
-		}
-		if err := os.Chmod(d.Cfg.SocketDir, 0o777); err != nil {
-			return fmt.Errorf("the socket directory: %w", err)
-		}
+	if err := d.makeSocketDir(); err != nil {
+		return err
 	}
 	cmd, err := dockerCommand(ctx, d.runArgs(volumes)...)
 	if err != nil {
@@ -345,6 +361,22 @@ func (d *DB) create(ctx context.Context) error {
 	cmd.Env = append(os.Environ(), "POSTGRES_USER="+d.Cfg.User, "POSTGRES_PASSWORD="+d.Cfg.Password, "POSTGRES_DB="+d.Cfg.Database,
 		"POSTGRES_INITDB_ARGS=--no-sync")
 	return runDocker(cmd)
+}
+
+// makeSocketDir makes the socket directory of a socket database. The server
+// runs as a user of the image, not the host's: it needs the directory
+// writable by all. Its parents keep other host users out.
+func (d *DB) makeSocketDir() error {
+	if !d.Cfg.Socket {
+		return nil
+	}
+	if err := os.MkdirAll(d.Cfg.SocketDir, 0o700); err != nil {
+		return fmt.Errorf("the socket directory: %w", err)
+	}
+	if err := os.Chmod(d.Cfg.SocketDir, 0o777); err != nil {
+		return fmt.Errorf("the socket directory: %w", err)
+	}
+	return nil
 }
 
 // runArgs is the docker run command line; each of tmpfsVolumes becomes a

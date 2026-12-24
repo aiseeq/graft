@@ -37,25 +37,50 @@ func TestHostTestDBLeavesDotEnv(t *testing.T) {
 	cfg := &config.Config{DotEnv: ".env", Lock: config.Lock{Timeout: time.Minute}, TestDB: &config.TestDB{
 		Container: "graft-test-pg", Port: 5432, User: u.User.Username(), Password: password, Database: strings.TrimPrefix(u.Path, "/"),
 		Settings: config.DefaultTestDBSettings, DSNVar: "PROJECTA_TEST_DSN", ReadyTimeout: 10 * time.Second}}
-	root := t.TempDir()
-	env := filepath.Join(root, ".env")
-	const before = "PROJECTA_TEST_DSN=postgres://kept/projecta_test\n"
-	if err := os.WriteFile(env, []byte(before), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(tasks.HeavyOriginEnv, "host")
-	t.Setenv(tasks.TestDBPortEnv, strconv.Itoa(port))
-	got, err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).testDB(t.Context(), root, cfg)
-	if err != nil || !strings.Contains(got.DSN, "@127.0.0.1:"+strconv.Itoa(port)+"/") {
-		t.Fatalf("test database on the host: %v, want the server on port %d", err, port)
-	}
-	if after, err := os.ReadFile(env); err != nil || string(after) != before {
-		t.Errorf(".env on the host changed (%v)", err)
+	for _, mode := range []string{"port", "socket"} {
+		t.Run(mode, func(t *testing.T) {
+			root, cache := t.TempDir(), t.TempDir()
+			env := filepath.Join(root, ".env")
+			const before = "PROJECTA_TEST_DSN=postgres://kept/projecta_test\n"
+			if err := os.WriteFile(env, []byte(before), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("XDG_CACHE_HOME", cache)
+			t.Setenv(tasks.HeavyOriginEnv, "host")
+			if mode == "socket" {
+				t.Setenv(tasks.TestDBPortEnv, "")
+				t.Setenv(tasks.TestDBSocketEnv, socketDir)
+			} else {
+				t.Setenv(tasks.TestDBSocketEnv, "")
+				t.Setenv(tasks.TestDBPortEnv, strconv.Itoa(port))
+			}
+			got, err := (&App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}).testDB(t.Context(), root, cfg)
+			if err != nil {
+				t.Fatalf("test database on the host: %v", err)
+			}
+			if mode == "socket" {
+				gotURL, err := url.Parse(got.DSN)
+				if err != nil || gotURL.Query().Get("host") != socketDir {
+					t.Fatalf("test database DSN %q, want socket directory %q", got.DSN, socketDir)
+				}
+			}
+			if mode == "port" && !strings.Contains(got.DSN, "@127.0.0.1:"+strconv.Itoa(port)+"/") {
+				t.Fatalf("test database DSN %q, want port %d", got.DSN, port)
+			}
+			lock := filepath.Join(cache, "graft", "testdb", cfg.TestDB.Container+".lock")
+			if _, err := os.Stat(lock); !os.IsNotExist(err) {
+				t.Errorf("host database created sandbox lock %s: %v", lock, err)
+			}
+			if after, err := os.ReadFile(env); err != nil || string(after) != before {
+				t.Errorf(".env on the host changed (%v)", err)
+			}
+		})
 	}
 }
 
 func TestHostServerNamesSocketPortContainer(t *testing.T) {
 	t.Setenv(tasks.TestDBPortEnv, "55432")
+	t.Setenv(tasks.TestDBSocketEnv, "")
 	t.Setenv(tasks.HeavyOriginEnv, "host")
 	got, err := hostServer(&config.TestDB{Container: "projecta-test-pg", Socket: true, SocketDir: "/tmp/projecta-test-pg"})
 	if err != nil {
@@ -63,6 +88,33 @@ func TestHostServerNamesSocketPortContainer(t *testing.T) {
 	}
 	if got == nil || got.Container != "projecta-test-pg-port" || got.Port != 55432 || got.Socket {
 		t.Fatalf("hostServer = %+v, want the -port container on port 55432", got)
+	}
+}
+
+func TestHostServerUsesSocketDirectory(t *testing.T) {
+	t.Setenv(tasks.TestDBPortEnv, "")
+	t.Setenv(tasks.TestDBSocketEnv, "/tmp/host-socket")
+	t.Setenv(tasks.HeavyOriginEnv, "host")
+	got, err := hostServer(&config.TestDB{Container: "db", Port: 5432})
+	if err != nil || got == nil || got.Container != "db" || !got.Socket || got.SocketDir != "/tmp/host-socket" || got.Port != 0 {
+		t.Fatalf("hostServer = %+v, %v", got, err)
+	}
+	u, err := url.Parse(got.DSN("database"))
+	if err != nil || u.Query().Get("host") != "/tmp/host-socket" || u.Port() != "" {
+		t.Fatalf("host socket DSN = %q", got.DSN("database"))
+	}
+	t.Setenv(tasks.TestDBSocketEnv, "relative")
+	if _, err := hostServer(&config.TestDB{Container: "db"}); err == nil {
+		t.Fatal("hostServer accepted a relative socket directory")
+	}
+}
+
+func TestTestDBServerAddress(t *testing.T) {
+	if got := testDBServerAddress(&config.TestDB{Socket: true, SocketDir: "/tmp/db-socket"}, 0); got != "/tmp/db-socket" {
+		t.Fatalf("testDBServerAddress(socket) = %q, want socket directory", got)
+	}
+	if got := testDBServerAddress(&config.TestDB{}, 5432); got != "5432" {
+		t.Fatalf("testDBServerAddress(port) = %q, want published port", got)
 	}
 }
 

@@ -79,7 +79,7 @@ const cleanupLock = "SELECT pg_advisory_lock(1735551604, 1)" // 1735551604 is "g
 // (even the configured one) and marks it used.
 func (d *DB) prepareSource(ctx context.Context, source string) error {
 	// Work through postgres so cleanup can drop the configured source database.
-	conn, err := pgx.Connect(ctx, d.Cfg.DSN("postgres"))
+	conn, err := d.open(ctx)
 	if err != nil {
 		return fmt.Errorf("connecting to postgres for test database cleanup: %w", err)
 	}

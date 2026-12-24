@@ -21,7 +21,7 @@ func TestReadServer(t *testing.T) {
 	cfg := &config.TestDB{Image: "postgres:16-alpine", Container: "projecta-test", Port: 5433, Database: "projecta_test", User: "projecta",
 		Password: password, Settings: []string{"fsync=off"}, Tmpfs: "512m", ReadyTimeout: 30 * time.Second,
 		Migrations: "db/migrations", DSNVar: "TEST_DB_DSN"}
-	data, err := json.Marshal(ServerOf(cfg))
+	data, err := json.Marshal(ServerOf(cfg, false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,15 +48,21 @@ func TestReadServer(t *testing.T) {
 	}
 	socket := *cfg
 	socket.Port, socket.Socket, socket.SocketDir = 0, true, "/c/s"
-	if data, err = json.Marshal(ServerOf(&socket)); err != nil {
+	if data, err = json.Marshal(ServerOf(&socket, false)); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := ReadServer(strings.NewReader(string(data))); err != nil || !got.FreePort || got.Port != 0 || got.Socket || got.Container != "projecta-test-port" {
 		t.Errorf("a socket database: %+v, %v, want a free port of the host and a container beside the socket's", got, err)
 	}
+	if data, err = json.Marshal(ServerOf(&socket, true)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadServer(strings.NewReader(string(data))); err != nil || !got.Socket || got.FreePort || got.Port != 0 || got.Container != socket.Container {
+		t.Errorf("a socket database with a socket directory: %+v, %v", got, err)
+	}
 	for name, input := range map[string]string{
 		"free and named port": `{"image":"postgres:16-alpine","container":"projecta-test","port":5433,"free_port":true,"database":"projecta_test","user":"projecta","password":"` + password + `"}`,
-		"unknown field":       `{"image":"postgres:16-alpine","container":"projecta-test","port":5433,"database":"projecta_test","user":"projecta","password":"` + password + `","socket":true}`,
+		"unknown field":       `{"image":"postgres:16-alpine","container":"projecta-test","port":5433,"database":"projecta_test","user":"projecta","password":"` + password + `","extra":true}`,
 		"bad container":       `{"image":"postgres:16-alpine","container":"../x","port":5433,"database":"projecta_test","user":"projecta","password":"` + password + `"}`,
 		"no port":             `{"image":"postgres:16-alpine","container":"projecta-test","database":"projecta_test","user":"projecta","password":"` + password + `"}`,
 		"not json":            `image: postgres`,
@@ -75,9 +81,9 @@ func TestHoldGivesUpOnASilentPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	limit := holdConnectLimit
-	t.Cleanup(func() { holdConnectLimit = limit })
-	holdConnectLimit = 200 * time.Millisecond
+	limit := connectLimit
+	t.Cleanup(func() { connectLimit = limit })
+	connectLimit = 200 * time.Millisecond
 	cfg := &config.TestDB{Container: "projecta-test", Port: ln.Addr().(*net.TCPAddr).Port, Database: "projecta_test", User: "projecta"}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

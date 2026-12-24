@@ -1,11 +1,15 @@
 package testdb
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/aiseeq/graft/v2/internal/proc"
 )
@@ -14,11 +18,83 @@ import (
 // cleaning may drop the configured one (prepareSource), and what is asked
 // here, settings and locks, is the server's, the same in every database.
 func (d *DB) connect(ctx context.Context) (*pgx.Conn, error) {
-	conn, err := pgx.Connect(ctx, d.Cfg.DSN("postgres"))
+	conn, err := d.open(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("connecting to %s on %s: %w", d.Cfg.Container, d.Cfg.Where(), err)
 	}
 	return conn, nil
+}
+
+// connectLimit is how long a server may take to answer a connection: one that
+// says nothing is not worth a wait.
+var connectLimit = time.Minute
+
+// busyRetry is the interval between connections to a server that is busy.
+const busyRetry = 200 * time.Millisecond
+
+// open connects to postgres. A server that answers but has no connection free,
+// or that is starting, takes one later: open waits for it until ctx ends and
+// says so every HoldInterval.
+func (d *DB) open(ctx context.Context) (*pgx.Conn, error) {
+	interval := cmp.Or(d.HoldInterval, time.Minute)
+	start := time.Now()
+	next := start
+	for {
+		conn, err := d.openOnce(ctx)
+		var refusal *pgconn.PgError
+		if !errors.As(err, &refusal) || refusal.Code != tooManyConnections && refusal.Code != cannotConnectNow {
+			return conn, err
+		}
+		if now := time.Now(); !now.Before(next) {
+			fmt.Fprintf(d.Log, "graft: %s takes no connection now (%s), waiting, waited %s\n", d.Cfg.Container, refusal.Message, now.Sub(start).Round(time.Millisecond))
+			next = now.Add(interval)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, errors.Join(ctx.Err(), err)
+		case <-time.After(busyRetry):
+		}
+	}
+}
+
+// The SQLSTATE of a server without a free connection, and of one that starts
+// or stops.
+const (
+	tooManyConnections = "53300"
+	cannotConnectNow   = "57P03"
+)
+
+func (d *DB) openOnce(ctx context.Context) (*pgx.Conn, error) {
+	attempt, cancel := context.WithTimeout(ctx, connectLimit)
+	defer cancel()
+	conn, err := pgx.Connect(attempt, d.Cfg.DSN("postgres"))
+	if err != nil && attempt.Err() != nil && ctx.Err() == nil {
+		err = fmt.Errorf("no answer in %s: %w", connectLimit, err)
+	}
+	return conn, err
+}
+
+// Serves says whether the container runs as the config asks and answers on
+// its socket: nothing is left to bring up then.
+func (d *DB) Serves(ctx context.Context) bool {
+	s, err := d.Inspect(ctx)
+	if err != nil || !s.Running || d.Drift(s) != "" {
+		return false
+	}
+	// The temporary server of the image's entrypoint answers there too.
+	got, err := d.serverStateCheck(ctx, nil)
+	return err == nil && got.Running
+}
+
+// CheckSocket is an error unless the server answers on its socket here:
+// readiness is asked inside the container, which another directory, or none,
+// may be mounted in.
+func (d *DB) CheckSocket(ctx context.Context) error {
+	conn, err := d.open(ctx)
+	if err != nil {
+		return fmt.Errorf("%s runs but does not answer on %s: %w; %s", d.Cfg.Container, d.Cfg.Where(), err, d.applyConfig())
+	}
+	return conn.Close(context.WithoutCancel(ctx))
 }
 
 // query runs one statement and returns the rows as text.

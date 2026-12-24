@@ -32,7 +32,7 @@ type RemoteHeavy struct {
 	// outside Run's sandbox, where docker and the user's own home are: it
 	// gets the server part of test_db as JSON on stdin (graft testdb server
 	// there reads it) and prints the port the server listens on at the
-	// host's 127.0.0.1. A test_db task then goes to the host, and a graft
+	// host's 127.0.0.1, or the directory of its socket. A test_db task then goes to the host, and a graft
 	// there migrates that server from the tree and gives the step its DSN.
 	// nil keeps such a task here.
 	TestDB []string `yaml:"test_db"`
@@ -75,6 +75,10 @@ const EnvPlaceholder = "{env}"
 // the whole word disappears.
 const FirstPlaceholder = "{first}"
 
+// TestDBPlaceholder expands to the host directory of a socket test database.
+// Without a socket database the whole word disappears.
+const TestDBPlaceholder = "{test_db}"
+
 // DefaultBrokenExit is the status of a step remote_heavy's run could not
 // carry, when broken_exit names none: the one graft exec gives its own
 // failures.
@@ -116,7 +120,7 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 	case r.RunGit != nil && (len(r.RunGit) == 0 || r.RunGit[0] == ""):
 		return errors.New("remote_heavy.run_git: a command that runs a step with Git metadata on the host")
 	case r.TestDB != nil && (len(r.TestDB) == 0 || r.TestDB[0] == ""):
-		return errors.New("remote_heavy.test_db: a command that brings the test database up on the host and prints its port, such as [ssh, -o, BatchMode=yes, pc, graft, testdb, server]")
+		return errors.New("remote_heavy.test_db: a command that brings the test database up on the host and prints its port or the directory of its socket, such as [ssh, -o, BatchMode=yes, pc, graft, testdb, server]")
 	case r.Load != nil && (len(r.Load) == 0 || r.Load[0] == ""):
 		return errors.New("remote_heavy.load: a command that prints the host's /proc/loadavg line")
 	case r.Threads < 0:
@@ -132,7 +136,7 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 func validateRemoteHeavyCommands(r *RemoteHeavy) error {
 	for name, command := range map[string][]string{"run": r.Run, "run_git": r.RunGit} {
 		if i := slices.Index(command, "--"); i >= 0 {
-			for _, placeholder := range []string{EnvPlaceholder, FirstPlaceholder} {
+			for _, placeholder := range []string{EnvPlaceholder, FirstPlaceholder, TestDBPlaceholder} {
 				if commandNames(command[i:], placeholder) {
 					return fmt.Errorf("remote_heavy.%s: %s after -- would be a word of the step, not of %s", name, placeholder, command[0])
 				}
@@ -148,7 +152,7 @@ func validateRemoteHeavyCommands(r *RemoteHeavy) error {
 	if r.RunGit == nil {
 		return nil
 	}
-	for _, placeholder := range []string{RootPlaceholder, StatusPlaceholder, ControlPlaceholder, EnvPlaceholder, FirstPlaceholder} {
+	for _, placeholder := range []string{RootPlaceholder, StatusPlaceholder, ControlPlaceholder, EnvPlaceholder, FirstPlaceholder, TestDBPlaceholder} {
 		if commandNames(r.Run, placeholder) != commandNames(r.RunGit, placeholder) {
 			return fmt.Errorf("remote_heavy.run and remote_heavy.run_git must both name %s or both omit it", placeholder)
 		}
@@ -176,6 +180,11 @@ func CommandNamesEnv(command []string) bool {
 // CommandNamesFirst says whether a remote_heavy command names {first}.
 func CommandNamesFirst(command []string) bool {
 	return commandNames(command, FirstPlaceholder)
+}
+
+// CommandNamesTestDB says whether a remote_heavy command names {test_db}.
+func CommandNamesTestDB(command []string) bool {
+	return commandNames(command, TestDBPlaceholder)
 }
 
 // CommandNamesControl says whether a remote_heavy command names {control}.
