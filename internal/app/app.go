@@ -255,6 +255,9 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 		}
 		return revision, nil
 	}
+	if hasTicketFolder(repo) {
+		r.NoteInstalls = func(installed []tasks.Installed) { a.noteInstalls(repo, installed) }
+	}
 	r.InstallGate = func(ctx context.Context) error { return a.installGate(ctx, repo, r, raised) }
 	if cfg.TestDB != nil {
 		r.TestDB = func(ctx context.Context) (tasks.TestDB, error) { return a.testDB(ctx, repo.Root, cfg) }

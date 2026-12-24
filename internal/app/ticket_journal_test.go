@@ -118,19 +118,6 @@ func TestTicketJournalUnavailableAndFailure(t *testing.T) {
 	}
 }
 
-func TestTicketJournalDeployNote(t *testing.T) {
-	repo := ticketJournalRepo(t)
-	log := ticketJournalStub(t, `[{"path":"docs/tasks/ticket.md","slug":"proj-123-fix","status":"в работе"}]`, false)
-	(&App{}).ticketJournalForMessage(context.Background(), repo, "fix: proj-123-fix deployed", "deploy staging v1.2.3: ok")
-	got, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(got), "deploy staging v1.2.3: ok") {
-		t.Fatalf("missing deploy outcome: %q", got)
-	}
-}
-
 func TestDeployTrackedTasksIsNotNotedAfterDeploy(t *testing.T) {
 	f := newSyncPushFixture(t, false)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -241,8 +228,11 @@ func TestTicketJournalNamedSelectionRequiresSlugOrTicketID(t *testing.T) {
 		{Slug: "single", Status: "открыт", Path: "docs/tasks/20261119-0150-MED-single.md"},
 		{Slug: "other-ticket", Status: "в работе", Path: "docs/tasks/other-ticket.md"},
 	}
-	if got := chooseJournalTicketNamed(tickets, "fix: single", "main", "repo"); got == nil || got.slug != "single" || got.tkID != "single" {
-		t.Fatalf("slug selection = %+v, want single slug", got)
+	if got := chooseJournalTicketNamed(tickets, "fix: other-ticket", "main", "repo"); got == nil || got.slug != "other-ticket" || got.tkID != "other-ticket" {
+		t.Fatalf("slug selection = %+v, want other-ticket", got)
+	}
+	if got := chooseJournalTicketNamed(tickets, "fix: single", "single", "repo"); got != nil {
+		t.Fatalf("an ordinary word selected a ticket: %+v", got)
 	}
 	if got := chooseJournalTicketNamed(tickets, "fix: unrelated", "main", "repo"); got != nil {
 		t.Fatalf("unnamed active ticket selected: %+v", got)

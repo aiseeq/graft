@@ -97,7 +97,10 @@ func (a *App) Merge(ctx context.Context, o MergeOptions) (mergeErr error) {
 		return err
 	}
 	var moved string
-	mergeErr = a.withLock(ctx, repoLock(repo), cfg, "graft merge", func() error { return a.mergeLocked(ctx, repo, cfg, o, &moved) })
+	var entries []ticketEntry
+	mergeErr = a.withLock(ctx, repoLock(repo), cfg, "graft merge", func() error { return a.mergeLocked(ctx, repo, cfg, o, &moved, &entries) })
+	// Before merge.after: an install there finds the tickets by these notes.
+	a.noteEntered(ctx, repo, entries...)
 	if moved != "" && moved != before {
 		a.runMergeAfter(ctx, repo, moved)
 	}
@@ -316,7 +319,7 @@ func (a *App) mergeAfterFailure(root, task string, err error, taskStderr string)
 	}
 }
 
-func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Config, o MergeOptions, moved *string) (mergeErr error) {
+func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Config, o MergeOptions, moved *string, entries *[]ticketEntry) (mergeErr error) {
 	// A replace ref would show the checks one tree and push another: the
 	// merge and its tasks see the objects the remote gets.
 	if err := os.Setenv("GIT_NO_REPLACE_OBJECTS", "1"); err != nil {
@@ -368,6 +371,8 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 		if err := st.push(); err != nil {
 			return err
 		}
+		// The trunk's remote has it, whatever becomes of the local trunk.
+		*entries = append(*entries, st.mergeEntry())
 	}
 	if err := st.checkoutUnchanged(); err != nil {
 		if st.noRemotes {
@@ -380,6 +385,9 @@ func (a *App) mergeLocked(ctx context.Context, repo *gitx.Repo, cfg *config.Conf
 			return fmt.Errorf("checked %s; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.trunk, st.local, err, st.R)
 		}
 		return fmt.Errorf("published %s to %s; local %s stays at %s: %w; run `git merge --ff-only --no-overwrite-ignore %s` once the paths are clean", st.R, st.primary, st.trunk, st.local, err, st.R)
+	}
+	if st.noRemotes {
+		*entries = append(*entries, st.mergeEntry())
 	}
 	st.install()
 	return st.mirrorErr

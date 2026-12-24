@@ -173,6 +173,9 @@ func TestReleaseDoesNotWriteTrackedTicketNote(t *testing.T) {
 	if got := f.git(f.work, "show", "HEAD:VERSION"); got != "1.2.4" {
 		t.Fatalf("release commit VERSION = %q, want 1.2.4", got)
 	}
+	if got := f.git(f.work, "log", "-1", "--format=%s"); !containsWholeSlug(got, "v1.2.4") {
+		t.Fatalf("the release message %q does not name the ticket", got)
+	}
 	if _, err := os.Stat(log); !os.IsNotExist(err) {
 		t.Fatalf("release called tk note: %v", err)
 	}
@@ -206,7 +209,8 @@ func TestReleaseDoesNotWriteIgnoredTicketNote(t *testing.T) {
 	f.git(f.work, "add", ".")
 	f.git(f.work, "commit", "-q", "-m", "configure release")
 	f.git(f.work, "push", "-q", "origin", "main")
-	json := `[{"path":"docs/tasks/release.md","slug":"release","status":"в работе"}]`
+	// The release's own message names the ticket by its file.
+	json := `[{"path":"docs/tasks/v1.2.4","slug":"release","status":"в работе"}]`
 	log := ticketJournalStub(t, json, false)
 	before := f.git(f.work, "rev-parse", "HEAD")
 	if err := (&App{Dir: f.work, Stdout: io.Discard, Stderr: io.Discard}).Release(context.Background(), ReleaseOptions{Level: version.Patch, Patch: true}); err != nil {
@@ -217,6 +221,9 @@ func TestReleaseDoesNotWriteIgnoredTicketNote(t *testing.T) {
 	}
 	if got := f.git(f.work, "show", "HEAD:VERSION"); got != "1.2.4" {
 		t.Fatalf("release commit VERSION = %q, want 1.2.4", got)
+	}
+	if got := f.git(f.work, "log", "-1", "--format=%s"); !containsWholeSlug(got, "v1.2.4") {
+		t.Fatalf("the release message %q does not name the ticket", got)
 	}
 	if _, err := os.Stat(log); !os.IsNotExist(err) {
 		t.Fatalf("release called tk note for ignored ticket: %v", err)

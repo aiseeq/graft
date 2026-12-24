@@ -156,7 +156,11 @@ type Runner struct {
 	InstallGate func(context.Context) error
 	// InstallPrepare may advance HEAD before an install takes its commit; it
 	// returns the commit it advanced to, "" for none.
-	InstallPrepare    func(context.Context) (string, error)
+	InstallPrepare func(context.Context) (string, error)
+	// NoteInstalls gets, on Close, what the install tasks of this runner put
+	// in place; nil when nobody asks.
+	NoteInstalls      func([]Installed)
+	installed         []Installed
 	installGateRunMu  chan struct{}
 	installGateMu     sync.Mutex
 	installGateResult map[string]error
@@ -460,8 +464,14 @@ func NewRunner(root string, cfg *config.Config, stdout, stderr io.Writer) *Runne
 	}
 }
 
-// Close removes the clean install snapshot, if this runner made one.
+// Close removes the clean install snapshot, if this runner made one, and
+// tells NoteInstalls what was installed.
 func (r *Runner) Close() error {
+	if len(r.installed) > 0 {
+		installed := r.installed
+		r.installed = nil
+		defer r.NoteInstalls(installed)
+	}
 	r.installSnapshots.mu.Lock()
 	defer r.installSnapshots.mu.Unlock()
 	if r.installSnapshots.snapshot == nil {
@@ -3361,6 +3371,7 @@ func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task
 			}
 			leaveTree := leave
 			leave = func(err error) error {
+				r.keepInstalled(r.installRun, err != nil)
 				r.installRun = nil
 				return leaveTree(err)
 			}
@@ -7577,6 +7588,43 @@ type installRun struct {
 	head      string
 	written   []string // destinations of the Go binaries
 	overtaken bool     // a later commit was installed there meanwhile
+	installed []Installed
+}
+
+// Installed is a file an install task put in place.
+type Installed struct {
+	Head, Destination string
+	// Version is the project's version at Head, "" when it has none.
+	Version string
+	// Previous is the commit of the Go binary that was there, "" when no
+	// file or a file without one was.
+	Previous string
+	// TaskFailed is set when a later step of the task failed.
+	TaskFailed bool
+}
+
+// keepInstalled keeps what a finished install task installed for
+// NoteInstalls. It runs in the tree the task ran in, whose version it reads.
+func (r *Runner) keepInstalled(run *installRun, failed bool) {
+	if len(run.installed) == 0 {
+		return
+	}
+	version := ""
+	if r.version != nil {
+		version = *r.version
+	} else if r.Version != nil {
+		v, ok, err := r.Version()
+		if err != nil {
+			fmt.Fprintf(r.Stderr, "graft: warning: install: the project version is not known: %v\n", err)
+		}
+		if ok {
+			version = v
+		}
+	}
+	for _, in := range run.installed {
+		in.Version, in.TaskFailed = version, failed
+		r.installed = append(r.installed, in)
+	}
 }
 
 // writeInstalls puts the candidates in place and returns them, or none of
@@ -7606,7 +7654,15 @@ func (r *Runner) writeInstalls(head string, candidates []installCandidate) ([]in
 		}
 		return nil, nil
 	}
+	var installed []Installed
 	for i, candidate := range candidates {
+		if r.NoteInstalls != nil {
+			destination, err := filepath.Abs(candidate.destination)
+			if err != nil {
+				return nil, fmt.Errorf("install destination %s: %w", candidate.destination, err)
+			}
+			installed = append(installed, Installed{Head: head, Destination: destination, Previous: revisionInstalled(destination)})
+		}
 		if candidates[i].unchanged, err = sameFile(candidate.destination, candidate.data, candidate.mode); err != nil {
 			return nil, fmt.Errorf("install destination %s: %w", candidate.destination, err)
 		}
@@ -7617,6 +7673,7 @@ func (r *Runner) writeInstalls(head string, candidates []installCandidate) ([]in
 		}
 	}
 	run.written = stamped
+	run.installed = append(run.installed, installed...)
 	return candidates, nil
 }
 
@@ -7761,16 +7818,23 @@ func stepSources(steps []config.Step) string {
 	return strings.Join(sources, ", ")
 }
 
+// revisionInstalled is the commit the installed Go binary names, "" when
+// there is no file yet or it names none.
+func revisionInstalled(dest string) string {
+	info, err := buildinfo.ReadFile(dest)
+	if err != nil { //nolint:error-masking // No file yet, or not a Go binary: nothing to compare.
+		return ""
+	}
+	revision, _ := installSetting(info, "vcs.revision")
+	return revision
+}
+
 // laterInstalled is the Go revision of the installed file when it is a
 // descendant of head in repo, "" for a file without one, an unrelated commit
 // or one repo does not have.
 func laterInstalled(repo *gitx.Repo, head, dest string) (string, error) {
-	info, err := buildinfo.ReadFile(dest)
-	if err != nil { //nolint:error-masking // No file yet, or not a Go binary: nothing to compare.
-		return "", nil
-	}
-	revision, ok := installSetting(info, "vcs.revision")
-	if !ok || revision == head {
+	revision := revisionInstalled(dest)
+	if revision == "" || revision == head {
 		return "", nil
 	}
 	if known, err := repo.RefExists(revision + "^{commit}"); err != nil || !known {
