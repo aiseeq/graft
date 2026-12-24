@@ -23,15 +23,11 @@ const unreadWait = time.Second
 func (m *machine) logApart(dst io.Writer) (*apartLog, func()) {
 	l, own := unreadlog.New(dst), m.log
 	m.unread, m.log = l, l
-	if m.rush != nil {
-		m.rush.log = l
-	}
+	m.rush.logTo(l)
 	return l, func() {
 		l.ReadWithin(context.Background(), unreadWait) //nolint:context-first // The messages of a canceled wait are read too, within unreadWait.
 		m.unread, m.log = nil, own
-		if m.rush != nil {
-			m.rush.log = own
-		}
+		m.rush.logTo(own)
 	}
 }
 

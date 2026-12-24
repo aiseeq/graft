@@ -282,7 +282,7 @@ func TestUserRemoteHeavyWrapperKilledOrInterrupted(t *testing.T) {
 			cmd, out := f.start(f.work, "outer")
 			defer stopTestChild(cmd)
 			waitFor(t, func() bool { return strings.Contains(out.String(), "here: "+inPlaceOfOuter) })
-			if err := cmd.Process.Signal(sig); err != nil {
+			if err := cmd.Process.Signal(sig); err != nil { //nolint:raw-process-kill // The test verifies what graft does at this very signal.
 				t.Fatal(err)
 			}
 			if err := cmd.Wait(); err == nil {
@@ -407,7 +407,7 @@ func TestUserRemoteHeavyWrapperKeepsNoLockInTheQueue(t *testing.T) {
 	cmd, out := f.start(f.work, "outer")
 	defer stopTestChild(cmd)
 	waitFor(t, func() bool { return strings.Contains(out.String(), "waiting") })
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) //nolint:test-fixed-sleep-before-assert // The step must not start on a busy machine: there is nothing to wait for.
 	if _, err := os.Stat(f.path("out")); !os.IsNotExist(err) {
 		t.Fatalf("a busy machine ran a step under the lock: %v\n%s", err, out.String())
 	}
@@ -434,7 +434,7 @@ func TestUserRemoteHeavyWrapperBrokenHostStepWaits(t *testing.T) {
 			cmd, out := f.start(f.work, "outer")
 			defer stopTestChild(cmd)
 			waitFor(t, func() bool { return strings.Contains(out.String(), "running here") })
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond) //nolint:test-fixed-sleep-before-assert // The step must not start on a busy machine: there is nothing to wait for.
 			if _, err := os.Stat(f.path("out")); !os.IsNotExist(err) {
 				t.Fatalf("a busy machine ran the step: %v\n%s", err, out.String())
 			}
@@ -504,7 +504,7 @@ func TestUserRemoteHeavyWrapperWaitIsTheTimeItStood(t *testing.T) {
 			cmd, out := f.start(f.work, "outer")
 			defer stopTestChild(cmd)
 			waitFor(t, func() bool { _, err := os.Stat(f.path("out")); return err == nil })
-			time.Sleep(time.Second)
+			time.Sleep(time.Second) //nolint:test-fixed-sleep-before-assert // This second is the wait the test measures.
 			freed(t, state)
 			if err := cmd.Wait(); err != nil {
 				t.Fatalf("outer: %v\n%s", err, out.String())

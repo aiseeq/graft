@@ -223,7 +223,7 @@ func TestWorktreeCleanRemovesDirectoryOfKilledMerge(t *testing.T) {
 	if err := sleeper.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { sleeper.Process.Kill(); sleeper.Wait() })
+	t.Cleanup(func() { stopTestChild(sleeper) })
 
 	what := ": a killed graft merge left it"
 	out := f.mustGraft("worktree", "clean", "--min-age", "0s")

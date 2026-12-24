@@ -239,6 +239,13 @@ func (w *rushWatch) admitted() {
 	}
 }
 
+// logTo has the watch say what it says to log, nothing without a watch.
+func (w *rushWatch) logTo(log io.Writer) {
+	if w != nil {
+		w.log = log
+	}
+}
+
 // first reports whether the seat's tickets queue among the priority ones now.
 func (s *seat) first() bool {
 	if s.rush == nil {

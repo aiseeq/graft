@@ -92,17 +92,17 @@ func (r *Runner) holdsThroughQueue(t *config.Task) bool {
 	var holds func(names []string) bool
 	holds = func(names []string) bool {
 		for _, name := range names {
-			t := r.Config.Tasks[name]
-			if t == nil || seen[name] {
+			dep := r.Config.Tasks[name]
+			if dep == nil || seen[name] {
 				continue
 			}
 			seen[name] = true
 			stack := r.Config.StackTask(name) || r.Config.StackBuild(name)
-			if t.Heavy && (stack || t.Remote != nil && !*t.Remote) {
+			if dep.Heavy && (stack || dep.Remote != nil && !*dep.Remote) {
 				continue
 			}
-			holder := stack || t.Lock != nil || t.Confirm != "" || t.TestDB && !t.Heavy
-			if holder && r.stepsWait(t.Run) || holds(t.Deps) || holds(r.tasksOf(t.Run)) {
+			holder := stack || dep.Lock != nil || dep.Confirm != "" || dep.TestDB && !dep.Heavy
+			if holder && r.stepsWait(dep.Run) || holds(dep.Deps) || holds(r.tasksOf(dep.Run)) {
 				return true
 			}
 		}

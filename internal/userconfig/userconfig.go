@@ -40,11 +40,11 @@ type Config struct {
 	Install Install `yaml:"install"`
 	// WorktreeClean is for graft worktree clean on the remotes.
 	WorktreeClean WorktreeClean `yaml:"worktree_clean"`
-	LegacyMerge   legacyMerge   `yaml:"merge"` //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
+	Merge         retiredMerge  `yaml:"merge"` //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
 }
 
-// legacyMerge is the retired merge section: merge.tree was its only key.
-type legacyMerge struct {
+// retiredMerge is the retired merge section: merge.tree was its only key.
+type retiredMerge struct {
 	Tree retired `yaml:"tree"` //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
 }
 

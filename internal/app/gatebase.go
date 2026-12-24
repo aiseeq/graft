@@ -61,10 +61,11 @@ func gateBaseOf(repo *gitx.Repo, cfg *config.Config, head string) (string, strin
 			if base == "" {
 				base, note = noGateBase(repo, "trunk", errors.Join(err, passErr))
 			}
+			notes := []string{note}
 			for _, record := range unread {
-				note += "\ngraft: gate: the record of a passed gate " + record
+				notes = append(notes, "graft: gate: the record of a passed gate "+record)
 			}
-			return base, note
+			return base, strings.Join(notes, "\n")
 		}
 		return noGateBase(repo, "trunk", err)
 	}
