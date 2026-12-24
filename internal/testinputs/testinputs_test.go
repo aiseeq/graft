@@ -111,7 +111,7 @@ const childEnv = "GRAFT_TEST_INPUTS_CHILD"
 // test: it only reads the inputs.
 func TestInputsChild(t *testing.T) {
 	if os.Getenv(childEnv) != "1" {
-		t.Skip("run by TestCacheMissesOnChildInputs")
+		t.Skip("a command of TestCacheMissesOnChildInputs")
 	}
 	Env()
 }
