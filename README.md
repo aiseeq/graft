@@ -560,8 +560,10 @@ gets `GOMAXPROCS` only when the environment leaves it unset.
 
 On Linux, when akit's `busy --half` mode is active, a newly started local heavy scope
 gets a CPU quota of half the `runnable` limit of akit's `pressure.yaml`, or half
-the machine's threads without one. Child commands get at most that half, rounded up to an integer, as `GOMAXPROCS`. The mode does not change tasks already running when enabled, and
-does not affect a `remote_heavy` host; off Linux it sets neither.
+the machine's threads without one. Child commands get at most that half,
+rounded up to an integer, as `GOMAXPROCS`. The mode does not change tasks
+already running when enabled, and does not affect a `remote_heavy` host; off
+Linux it sets neither.
 
 A heavy command that is no task of the project (a one-off `go test`, a
 build, an e2e run) takes the same queue with `graft exec --heavy -- <command>
@@ -2247,10 +2249,13 @@ dotenv_sets:                   # key lists several tasks and services share
   - A step that starts `docker`, `docker-compose`, `podman` or `nerdctl` on
     this machine is refused at the start, in its own text and in the scripts
     and Makefiles it runs, wherever `ssh` stands beside them; what `ssh` runs
-    on the other machine is not. Scripts of other languages are read by their
+    on the other machine is not. Docker told to work there (`DOCKER_HOST`,
+    `docker -H`) is refused too: run it through `ssh`. Scripts of other languages are read by their
     words: one of these names refuses the step unless `ssh` stands before it
     in the same statement. Not noticed: a name only the run knows, the
-    arguments of a program graft does not know and a nested `graft`.
+    arguments of a program graft does not know, a nested `graft`, Docker in
+    `deps` or a `{task: ...}` target, scripts read from stdin, unreadable
+    scripts, and scripts beyond the scan depth.
   - The CPU is that of the steps' processes and their descendants that ended
     before the step did. Containers, `systemd-run` units, servers the step
     only talks to, processes still running when the step ends, in the

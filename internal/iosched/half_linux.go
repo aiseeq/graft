@@ -52,6 +52,6 @@ func HalfMode() (quotaUSec int64, gomaxprocs int, until time.Time, err error) {
 	if err != nil {
 		return 0, 0, time.Time{}, fmt.Errorf("half-mode CPU ceiling: %w", err)
 	}
-	half := limits.RunnableLimit(pressure.Load{Threads: threads, HalfUntil: until})
+	half := min(limits.RunnableLimit(pressure.Load{Threads: threads, HalfUntil: until}), float64(threads))
 	return int64(half * 1_000_000), int(math.Ceil(half)), until, nil
 }

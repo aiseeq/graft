@@ -34,6 +34,9 @@ const unlimitedPriorityBudget = time.Duration(1 << 62)
 // progress. A variable for the tests.
 var queueMessageInterval = 24 * time.Hour
 
+// priorityAdmissionReadWarning keeps a wait from repeating it at every look.
+var priorityAdmissionReadWarning sync.Once
+
 // waitsOn reports whether p is a deploy's priority, which waits for its
 // admission as long as it takes.
 func waitsOn(p *Priority) bool { return p != nil && !p.Unlimited }
@@ -1015,8 +1018,14 @@ func (m *machine) finishSkippedLoadAvg(b busyness, err error) (busyness, error) 
 // task's load or interval wait.
 func (m *machine) namePriorityWait(lockPath string, b busyness) (busyness, error) {
 	names, err := priorityAdmissionNames(lockPath)
-	if err != nil || len(names) == 0 {
-		return b, err
+	if err != nil {
+		priorityAdmissionReadWarning.Do(func() {
+			fmt.Fprintf(m.warnings(), "graft: priority admissions not read; continuing the load wait: %v\n", err)
+		})
+		return b, nil
+	}
+	if len(names) == 0 {
+		return b, nil
 	}
 	b.text += "; priority admissions running: " + strings.Join(names, ", ")
 	return b, nil

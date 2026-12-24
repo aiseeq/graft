@@ -37,6 +37,7 @@ func TestHalfMode(t *testing.T) {
 		{"no limits file", "", 7, 3_500_000, 4},
 		{"no runnable key", "max_io_full: 20\n", 22, 11_000_000, 11},
 		{"half the user's limit, not half the threads", "runnable: 12\n", 22, 6_000_000, 6},
+		{"half-mode ceiling is machine threads", "runnable: 100\n", 22, 22_000_000, 22},
 		{"a fraction of the user's limit", "runnable: 5\n", 22, 2_500_000, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

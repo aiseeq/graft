@@ -338,6 +338,9 @@ func TestAwaitsRefusesContainersHere(t *testing.T) {
 		"{sh: 'ssh host-b docker pull img; docker run img'}":       true,
 		"{sh: 'rsync -a . host-b:x && sudo docker run img'}":       true,
 		"{sh: 'go build ./... > log && docker run img'}":           true,
+		"{sh: \"ssh host-b make\\ndocker run img\"}":               true,
+		"{sh: 'ssh host-b make && docker run img'}":                true,
+		"{sh: 'ssh host-b make | docker run img'}":                 true,
 		"{sh: 'ssh host-b make; bash -c \"docker run img\"'}":      true,
 		"{sh: 'ssh host-b make $(docker ps -q)'}":                  true,
 		"sh ssh-first.sh":                                          true,
@@ -346,6 +349,8 @@ func TestAwaitsRefusesContainersHere(t *testing.T) {
 		"make up":                                                  true,
 		"python3 lists.py":                                         true,
 		"python3 here.py":                                          true,
+		"python3 separated.py":                                     true,
+		"python3 operator.py":                                      true,
 		"[python3, -c, 'import os; os.system(\"docker ps\")']":     true,
 		"{sh: 'ssh host-b make; docker run \"unclosed'}":           true,
 		"ssh host-b docker run img":                                false,
@@ -379,6 +384,8 @@ func TestAwaitsRefusesContainersHere(t *testing.T) {
 				"Makefile":        "up:\n\tssh host-b make\n\tdocker run img\n",
 				"here.py":         "import subprocess\nsubprocess.run(['ssh', 'host-b', 'make'])\nsubprocess.run(['docker', 'run', 'img'])\n",
 				"lists.py":        "build = ['ssh', 'host-b', 'make']\nrun = ['docker', 'run', 'img']\n",
+				"separated.py":    "build = \"ssh host-b make\"\nrun = \"docker run img\"\n",
+				"operator.py":     "script = \"ssh host-b make && docker run img\"\n",
 				"remote.py":       "import subprocess\nsubprocess.run([\n    'ssh', 'host-b',\n    'docker', 'run', 'img',\n])  # no docker here\n",
 			} {
 				if err := os.WriteFile(filepath.Join(r.Root, "sub", file), []byte(text), 0o644); err != nil {

@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,6 +133,29 @@ func TestPriorityWaitNamesResumingAdmissionOnce(t *testing.T) {
 	want := "waiting; priority admissions running: projectA:gate (past_load: tl abc12345:1)"
 	if err != nil || got.text != want {
 		t.Fatalf("wait during a resume = %q, %v; want %q", got.text, err, want)
+	}
+}
+
+func TestPriorityWaitIgnoresUnreadableAdmissionMarker(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "load.lock")
+	marker := path + ".self.admitted"
+	if err := os.Symlink(filepath.Base(marker), marker); err != nil {
+		t.Fatal(err)
+	}
+	var warning strings.Builder
+	m := newMachine(testLoad, &warning, "candidate", "ordinary:exec:candidate")
+	wait := busyness{why: WhyLoad, text: "load is high"}
+	got, err := m.namePriorityWait(path, wait)
+	if err != nil || got != wait {
+		t.Fatalf("wait with unreadable marker = %+v, %v; want unchanged wait", got, err)
+	}
+	if warning.Len() == 0 {
+		t.Fatal("unreadable marker did not produce a warning")
+	}
+	first := warning.String()
+	_, err = m.namePriorityWait(path, wait)
+	if err != nil || warning.String() != first {
+		t.Fatalf("second unreadable marker warning = %q, %v; want one warning", warning.String(), err)
 	}
 }
 

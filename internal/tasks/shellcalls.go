@@ -331,11 +331,16 @@ func (s *scriptScan) reason(why, file string) string {
 	return why + " (in " + s.r.boundFileLabel(file) + ")"
 }
 
+// brokenStatement is a line end inside a statement: after a comma or a
+// backslash.
+var brokenStatement = regexp.MustCompile(`([,\\])[ \t\r]*\n`)
+
 // otherContainer is why text graft reads by its words only, that of another
 // language say, starts a container here. A command after ssh in the same
 // statement is the other machine's.
 func (s *scriptScan) otherContainer(text, file string) string {
-	for part := range strings.FieldsFuncSeq(shellComment.ReplaceAllString(text, "$1"), func(r rune) bool { return strings.ContainsRune(";()[]", r) }) {
+	text = brokenStatement.ReplaceAllString(shellComment.ReplaceAllString(text, "$1"), "$1 ")
+	for part := range strings.FieldsFuncSeq(text, func(r rune) bool { return strings.ContainsRune(";()[]&|\n", r) }) {
 		for word := range strings.FieldsFuncSeq(part, func(r rune) bool { return strings.ContainsRune(" \t\r\n\"'`,", r) }) {
 			command := filepath.Base(word)
 			if command == "ssh" {
