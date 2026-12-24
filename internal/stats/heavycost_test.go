@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// TestForecastCost: two runs of a command tell its cost, their median, which
-// one long run among short ones does not move; before them its profile does,
-// then nothing.
+// TestForecastCost: one run of a command tells its cost, more of them do by
+// their geometric mean, which one long run among short ones moves little;
+// before any its profile does, then nothing.
 func TestForecastCost(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stats.jsonl")
 	short := NewCostKey("projectA:exec:go", []string{"go", "test", "./a"})
@@ -32,17 +32,19 @@ func TestForecastCost(t *testing.T) {
 	}
 	check("no runs", short, CostForecast{UnknownCoreS, "none"})
 	add(short, 10)
-	check("one run", short, CostForecast{10, "profile"})
+	check("one run", short, CostForecast{10, "step"})
 	add(short, 40)
-	check("two runs", short, CostForecast{40, "step"})
-	check("another command", other, CostForecast{40, "profile"})
+	check("two runs", short, CostForecast{20, "step"})
+	check("another command", other, CostForecast{20, "profile"})
 	check("another project", elsewhere, CostForecast{UnknownCoreS, "none"})
 	add(short, 5, 1000, 5)
-	check("a long run among short ones", short, CostForecast{10, "step"})
+	check("a long run among short ones", short, CostForecast{25.119, "step"})
 	add(short, 5, 5, 5, 5, 5)
-	check("mostly short", short, CostForecast{5, "step"})
+	check("mostly short", short, CostForecast{11.207, "step"})
 	add(short, 900, 900, 900, 900, 900)
-	check("half of the last ten are long", short, CostForecast{900, "step"})
+	check("half of the last ten are long", short, CostForecast{67.082, "step"})
+	add(short, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+	check("runs of nothing", short, CostForecast{0.1, "step"})
 
 	for range costProfileRuns {
 		add(other, 7)
@@ -53,7 +55,7 @@ func TestForecastCost(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("a damaged file", short, CostForecast{7, "profile"})
-	add(short, 3, 3)
+	add(short, 3)
 	check("written anew", short, CostForecast{3, "step"})
 }
 
@@ -80,13 +82,18 @@ func TestForecastCostByKind(t *testing.T) {
 		}
 	}
 	add(key("projectA", "go test", "go test -run ./a", "go", "test", "-run", "One", "./a"), 3)
+	check("one graft exec of another class", key("projectB", "tool", "tool", "tool"), CostForecast{UnknownCoreS, "none"})
 	add(key("projectA", "go test", "go test -run ./a", "go", "test", "-run", "Two", "./a"), 3)
+	check("two of another class", key("projectB", "tool", "tool", "tool"), CostForecast{3, "exec"})
 	add(key("projectA", "go test", "go test ./...", "go", "test", "./..."), 700, 700, 700)
 	add(key("projectA", "go run", "go run ./tool", "go", "run", "./tool"), 90, 90, 90, 90, 90, 90)
 	check("its form", key("projectA", "go test", "go test -run ./a", "go", "test", "-run", "New", "./a"), CostForecast{3, "form"})
-	check("the form of another repository", key("projectB", "go test", "go test -run ./a", "go", "test", "-run", "New", "./a"), CostForecast{700, "class"})
-	check("a new class", key("projectA", "go vet", "go vet ./...", "go", "vet", "./..."), CostForecast{90, "exec"})
-	check("no kinds", NewCostKey("projectA:exec:go", []string{"go", "vet", "./..."}), CostForecast{90, "profile"})
+	check("the form of another repository", key("projectB", "go test", "go test -run ./a", "go", "test", "-run", "New", "./a"), CostForecast{79.051, "class"})
+	add(key("projectA", "go vet", "go vet ./a", "go", "vet", "./a"), 1)
+	check("one run of its form", key("projectA", "go vet", "go vet ./a", "go", "vet", "-tags", "one", "./a"), CostForecast{1, "form"})
+	check("one run of its class", key("projectA", "go vet", "go vet ./...", "go", "vet", "./..."), CostForecast{58.602, "exec"})
+	check("a new class", key("projectA", "go vet", "go vet ./...", "go", "vet", "./..."), CostForecast{58.602, "exec"})
+	check("no kinds", NewCostKey("projectA:exec:go", []string{"go", "vet", "./..."}), CostForecast{58.602, "profile"})
 	check("a task", NewCostKey("projectA:gate", nil), CostForecast{UnknownCoreS, "none"})
 }
 

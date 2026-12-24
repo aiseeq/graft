@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,8 +25,11 @@ import (
 const (
 	costStepRuns    = 10
 	costProfileRuns = 30
-	// costRunsMin runs of a command, or of a kind of commands, tell its cost.
-	costRunsMin = 2
+	// costClassMin runs of a class of commands, or of any graft exec, tell
+	// what the next one costs; one is enough of the command and of its form.
+	costClassMin = 2
+	// costFloor counts for a run that took less, down to nothing.
+	costFloor = 0.1
 	// UnknownCoreS is the cost of a command without any runs behind it.
 	UnknownCoreS = 60
 	// idleCores is what a run that mostly waits counts as: it holds its
@@ -130,10 +134,10 @@ func (k CostKey) path(statsPath, step string) string {
 	return HeavyHistoryPath(statsPath, kind, k.Profile+"\x00"+step)
 }
 
-// ForecastCost expects of the next run of k the median of the last runs of its
-// command, or else of the nearest kind that has runs. The median, not the mean:
-// one long run among short ones would send the next short ones to the end of
-// the queue.
+// ForecastCost expects of the next run of k the geometric mean of the last runs
+// of its command, or else of the nearest kind that has runs. Not the mean: one
+// long run among short ones would send the next short ones to the end of the
+// queue. Not the median: of two runs far apart it has to take one.
 func ForecastCost(statsPath string, k CostKey) (CostForecast, error) {
 	unknown := CostForecast{CoreS: UnknownCoreS, By: "none"}
 	if k.Step != "" {
@@ -141,8 +145,8 @@ func ForecastCost(statsPath string, k CostKey) (CostForecast, error) {
 		if err != nil {
 			return unknown, err
 		}
-		if len(runs) >= costRunsMin {
-			return CostForecast{CoreS: median(runs), By: "step"}, nil
+		if len(runs) > 0 {
+			return CostForecast{CoreS: geometricMean(runs), By: "step"}, nil
 		}
 	}
 	for _, kind := range k.kinds() {
@@ -150,15 +154,15 @@ func ForecastCost(statsPath string, k CostKey) (CostForecast, error) {
 		if err != nil {
 			return unknown, err
 		}
-		if runs := kinds[kind.key].Runs; len(runs) >= costRunsMin {
-			return CostForecast{CoreS: median(runs), By: kind.by}, nil
+		if runs := kinds[kind.key].Runs; len(runs) >= kind.least {
+			return CostForecast{CoreS: geometricMean(runs), By: kind.by}, nil
 		}
 	}
 	runs, err := readCosts(k.path(statsPath, ""))
 	if err != nil || len(runs) == 0 {
 		return unknown, err
 	}
-	return CostForecast{CoreS: median(runs), By: "profile"}, nil
+	return CostForecast{CoreS: geometricMean(runs), By: "profile"}, nil
 }
 
 // CoreS is the cost of a run that took ownS seconds after its admission and
@@ -166,7 +170,7 @@ func ForecastCost(statsPath string, k CostKey) (CostForecast, error) {
 func CoreS(ownS, cpuS float64) float64 { return max(cpuS, ownS*idleCores) }
 
 // AddCost keeps the cost of an ended run of k. Two runs that end at once may
-// lose one of the two: a median of the last runs does not need every one.
+// lose one of the two: the forecast does not need every one.
 func AddCost(statsPath string, k CostKey, coreS float64) error {
 	err := addCost(k.path(statsPath, ""), coreS, costProfileRuns)
 	if k.Step != "" {
@@ -178,16 +182,19 @@ func AddCost(statsPath string, k CostKey, coreS float64) error {
 	return err
 }
 
-// costKind is a kind of commands: its key in the history, and its name in a
-// forecast.
-type costKind struct{ key, by string }
+// costKind is a kind of commands: its key in the history, its name in a
+// forecast, and the least runs that make one.
+type costKind struct {
+	key, by string
+	least   int
+}
 
 // kinds are those of k, the nearest first; none for a task.
 func (k CostKey) kinds() []costKind {
 	if k.Form == "" {
 		return nil
 	}
-	return []costKind{{costDigest("form\x00" + k.Form), "form"}, {costDigest("class\x00" + k.Class), "class"}, {costDigest("exec"), "exec"}}
+	return []costKind{{costDigest("form\x00" + k.Form), "form", 1}, {costDigest("class\x00" + k.Class), "class", costClassMin}, {costDigest("exec"), "exec", costClassMin}}
 }
 
 // costKindRuns are the last runs of a kind and the time of the last one.
@@ -276,7 +283,12 @@ func readCostFile[T any](path string, history *T) error {
 	return nil
 }
 
-// median is the middle of one or more values, the greater of the middle two.
-func median(values []float64) float64 {
-	return slices.Sorted(slices.Values(values))[len(values)/2]
+// geometricMean of one or more costs, to a thousandth: a history of equal runs
+// gives their cost, not a neighbor of it.
+func geometricMean(costs []float64) float64 {
+	sum := 0.0
+	for _, c := range costs {
+		sum += math.Log(max(c, costFloor))
+	}
+	return math.Round(1000*math.Exp(sum/float64(len(costs)))) / 1000
 }

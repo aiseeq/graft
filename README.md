@@ -260,15 +260,15 @@ order says only who is next; the load still decides when. Priority tasks go
 first as before, and `order: arrival` returns the order of arrival for the
 tasks that join from then on.
 
-The expected cost is a median of recent runs, from the first of these that has
-enough of them:
+The expected cost is the geometric mean of recent runs, from the first of these
+that has enough of them:
 
 1. the last 10 runs of the same command in the project, or of the same task with
-   the same arguments, numbers and hashes in them aside: at least 2;
+   the same arguments, numbers and hashes in them aside: at least 1;
 2. for `graft exec`, the last 30 runs of the same form in the repository
-   (`go test -run ./api` whatever the test), then of the same program and
-   subcommand in any repository (`go test`), then of any `graft exec`: at
-   least 2 each;
+   (`go test -run ./api` whatever the test): at least 1; then of the same
+   program and subcommand in any repository (`go test`), then of any
+   `graft exec`: at least 2 each;
 3. the last 30 runs of the task's profile: at least 1;
 4. 60 CPU seconds.
 

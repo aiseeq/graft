@@ -102,8 +102,8 @@ func TestRecordCost(t *testing.T) {
 			t.Errorf("a quick failure: cost %g; want 0.6 in the record", rec.CoreS)
 		}
 	}
-	if after := r.forecastCost(&frame{task: "test"}).CoreS; after != 0.6 {
-		t.Errorf("after quick failures the forecast is %g; want 0.6", after)
+	if after := r.forecastCost(&frame{task: "test"}).CoreS; after != 3.257 {
+		t.Errorf("after quick failures the forecast is %g; want 3.257", after)
 	}
 	// Inside a heavy task, or all of it on a host: neither passed the queue.
 	for _, rec := range []stats.Record{{}, {Host: "hostA"}} {
