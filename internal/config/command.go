@@ -17,6 +17,31 @@ type Command struct {
 	Source string
 }
 
+// TestDBCommand is a command whose source may contain a database credential.
+type TestDBCommand Command
+
+func (c *TestDBCommand) UnmarshalYAML(node *yaml.Node) error {
+	var command Command
+	if err := command.UnmarshalYAML(node); err != nil {
+		message := strings.TrimPrefix(err.Error(), fmt.Sprintf("line %d: ", node.Line))
+		if before, _, ok := strings.Cut(message, " in "); ok {
+			kind := before
+			if strings.HasPrefix(kind, "glob ") {
+				return fmt.Errorf("line %d: test_db.migrate: %s is not expanded", node.Line, kind)
+			}
+			if strings.HasPrefix(kind, "shell syntax ") || strings.HasPrefix(kind, "shell expansion ") {
+				return fmt.Errorf("line %d: test_db.migrate: %s is not supported", node.Line, kind)
+			}
+		}
+		if strings.Contains(message, "variable assignment") {
+			return fmt.Errorf("line %d: test_db.migrate: variable assignment is not supported", node.Line)
+		}
+		return fmt.Errorf("line %d: test_db.migrate: invalid command", node.Line)
+	}
+	*c = TestDBCommand(command)
+	return nil
+}
+
 // UnmarshalYAML accepts either a string, split into words by shell quoting
 // rules, or a list taken as argv verbatim.
 func (c *Command) UnmarshalYAML(node *yaml.Node) error {

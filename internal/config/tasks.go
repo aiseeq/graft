@@ -401,7 +401,7 @@ type TestDB struct {
 	// migrations.
 	Migrations string `yaml:"migrations"`
 	// Migrate runs after the database is up, with the DSN in DSNVar.
-	Migrate      Command       `yaml:"migrate"`
+	Migrate      TestDBCommand `yaml:"migrate"`
 	DSNVar       string        `yaml:"dsn_var"`
 	ReadyTimeout time.Duration `yaml:"ready_timeout"`
 	// Remote false keeps every step that takes the database, graft exec
@@ -992,8 +992,11 @@ func (c *Config) validateTestDB() error {
 	if t == nil {
 		return nil
 	}
-	if t.Image == "" || !containerRe.MatchString(t.Container) {
+	if t.Image == "" || t.Container == "" {
 		return errors.New("test_db: image and container are required")
+	}
+	if !containerRe.MatchString(t.Container) {
+		return errors.New("test_db.container: not a valid container name")
 	}
 	if strings.HasPrefix(t.Image, "-") {
 		return errors.New("test_db.image: a name starting with - would be an option of docker run, not an image")
@@ -1082,8 +1085,7 @@ func (t *TestDB) validateListen() error {
 	}
 	t.SocketDir = filepath.Join(dir, t.Container)
 	if n := len(t.SocketDir) + 1 + len(socketFile); n > maxSocketPath {
-		return fmt.Errorf("test_db.socket: the socket %s is %d bytes, over the %d a unix socket allows; shorten test_db.container",
-			filepath.Join(t.SocketDir, socketFile), n, maxSocketPath)
+		return fmt.Errorf("test_db.socket: path is %d bytes, over the %d a unix socket allows; shorten test_db.container", n, maxSocketPath)
 	}
 	return nil
 }

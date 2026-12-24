@@ -125,6 +125,33 @@ func TestParseDefaults(t *testing.T) {
 	}
 }
 
+func TestParseErrorsHideYAMLValues(t *testing.T) {
+	secret := "yaml" + "decoy"
+	base := "schema: 1\n"
+	for _, tc := range []struct {
+		name, data, want string
+	}{
+		{"unknown field", base + "version:\n  mode: none\n  'postgres://projecta:" + secret + "@db/x': x\n", "field"},
+		{"duplicate key", base + "version:\n  mode: none\n  'postgres://projecta:" + secret + "@db/x': x\n  'postgres://projecta:" + secret + "@db/x': y\n", "already defined"},
+		{"wrong type", "schema: '" + secret + "'\n", "into int"},
+		{"wrong type, two lines", "schema: \"y\\n" + secret + "\"\n", "!!str into int"},
+		{"number for a list", base + "gate: 90210\n", "!!int into"},
+		{"unknown anchor", base + "version: *" + secret + "\n", "unknown anchor"},
+		{"unsafe unknown key", base + "version:\n  'postgres://projecta:" + secret + "@db/x': x\n", "field"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.data))
+			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secret) || strings.ContainsAny(err.Error(), "`") || strings.Contains(err.Error(), "90210") {
+				t.Fatalf("Parse error = %v, want %q without value", err, tc.want)
+			}
+		})
+	}
+	_, err := Parse([]byte(base + "version:\n  mode: none\n  gaet: true\n"))
+	if err == nil || !strings.Contains(err.Error(), "gaet") {
+		t.Fatalf("unknown key error = %v, want safe key name", err)
+	}
+}
+
 func TestProjectModulesHoldBranches(t *testing.T) {
 	cfg, err := Parse([]byte(minimal + "modules:\n  hold_branches: ['fix/*-hotfix']\n"))
 	if err != nil {

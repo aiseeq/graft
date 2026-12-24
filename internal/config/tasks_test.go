@@ -254,6 +254,50 @@ func TestParseTestDBErrorsHideValues(t *testing.T) {
 	}
 }
 
+func TestParseTestDBMigrateHidesCommand(t *testing.T) {
+	secret := "migr" + "ate-decoy"
+	base := `schema: 1
+version: {mode: none}
+test_db: {image: postgres:16-alpine, container: projecta-test, port: 5432, database: projecta_test, user: projecta, password: projecta, migrate: `
+	for _, tc := range []struct{ name, command, want string }{
+		{"glob", `goose postgres ` + secret + `? up`, `glob "?"`},
+		{"shell", `goose postgres $` + secret + ` up`, `shell syntax "$"`},
+		{"assignment", `DB_PASSWORD=` + secret + ` goose up`, "variable assignment"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(base + `"` + tc.command + `"}` + "\n"))
+			if err == nil || !strings.Contains(err.Error(), "test_db.migrate") || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), secret) {
+				t.Fatalf("Parse error = %v, want migrate reason without command", err)
+			}
+		})
+	}
+	_, err := Parse([]byte("schema: 1\nversion: {mode: none}\ntasks:\n  lint:\n    run: ['go $" + secret + "']\n"))
+	if err == nil || !strings.Contains(err.Error(), secret) {
+		t.Fatalf("ordinary task command error = %v, want command for locating step", err)
+	}
+}
+
+func TestValidateTestDBInvalidContainer(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		db   TestDB
+	}{
+		{"invalid", TestDB{Image: "postgres:16-alpine", Container: "bad/cont" + "ainer-decoy"}},
+		{"socket path too long", TestDB{Image: "postgres:16-alpine", Container: "projecta-test", Socket: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := tc.db
+			if tc.name == "socket path too long" {
+				db.Container = strings.Repeat("a", 50) + "cont" + "ainer-decoy"
+			}
+			err := ValidateTestDB(&db)
+			if err == nil || strings.Contains(err.Error(), "image and container are required") || strings.Contains(err.Error(), db.Container) {
+				t.Fatalf("ValidateTestDB error = %v", err)
+			}
+		})
+	}
+}
+
 // TestParseTestDBSocket: a socket database has no port, its socket lives
 // under the user's cache and the DSN names that directory.
 func TestParseTestDBSocket(t *testing.T) {

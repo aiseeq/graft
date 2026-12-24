@@ -460,6 +460,7 @@ func Parse(data []byte) (*Config, error) {
 	dec.KnownFields(true)
 	var cfg Config
 	if err := dec.Decode(&cfg); err != nil {
+		err = hideYAMLValues(err)
 		if flowOptionalKey.Match(data) {
 			return nil, fmt.Errorf("%w (an optional KEY? inside [...] must be quoted, 'KEY?', or written as a block list)", err)
 		}
@@ -472,6 +473,47 @@ func Parse(data []byte) (*Config, error) {
 		return nil, err
 	}
 	return &cfg, nil
+}
+
+var (
+	yamlFieldError   = regexp.MustCompile(`field (\S+) not found in type`)
+	yamlDuplicateKey = regexp.MustCompile(`mapping key (["'` + "`" + `].*?["'` + "`" + `]) already defined at line`)
+	yamlScalarType   = regexp.MustCompile("cannot unmarshal (!!\\w+) `(?s:.*)` into (\\S+)")
+	yamlAnchor       = regexp.MustCompile(`unknown anchor .* referenced`)
+	yamlKeyName      = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+)
+
+// hideYAMLValues removes scalar contents from decoder errors while retaining
+// line numbers, expected types, and safe field names.
+func hideYAMLValues(err error) error {
+	if typeErr, ok := errors.AsType[*yaml.TypeError](err); ok {
+		for i, message := range typeErr.Errors {
+			message = yamlFieldError.ReplaceAllStringFunc(message, func(match string) string {
+				parts := yamlFieldError.FindStringSubmatch(match)
+				if yamlKeyName.MatchString(parts[1]) {
+					return match
+				}
+				return strings.Replace(match, parts[1], "<key>", 1)
+			})
+			message = yamlDuplicateKey.ReplaceAllStringFunc(message, func(match string) string {
+				start := strings.IndexByte(match, ' ')
+				end := strings.Index(match, " already defined")
+				key := strings.Trim(match[start+1:end], "\"'` ")
+				if yamlKeyName.MatchString(key) {
+					return match
+				}
+				return "mapping key <key>" + match[end:]
+			})
+			message = yamlScalarType.ReplaceAllString(message, "cannot unmarshal $1 into $2")
+			typeErr.Errors[i] = message
+		}
+		return typeErr
+	}
+	message := yamlAnchor.ReplaceAllString(err.Error(), "unknown anchor referenced")
+	if message != err.Error() {
+		return errors.New(message)
+	}
+	return err
 }
 
 func (c *Config) validate() error {
