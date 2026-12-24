@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -797,24 +798,61 @@ func warnOrphanedMergeTrees(repo *gitx.Repo, a *App) error {
 	if err != nil {
 		return fmt.Errorf("listing worktrees to find orphaned merge trees: %w", err)
 	}
-	tmpRoot, err := filepath.EvalSymlinks(os.TempDir())
+	roots, err := mergeRoots()
 	if err != nil {
-		return fmt.Errorf("resolving merge temporary directory %s: %w", os.TempDir(), err)
+		return err
 	}
-	entries, err := os.ReadDir(tmpRoot)
-	if err != nil {
-		return fmt.Errorf("listing merge temporary directories: %w", err)
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "graft-merge-") {
-			continue
-		}
-		root := filepath.Join(tmpRoot, entry.Name())
+	for _, root := range roots {
 		if err := warnOrphanedMergeRoot(repo, a, root, trees); err != nil {
 			a.warn("checking merge temporary directory %s: %v", root, err)
 		}
 	}
 	return nil
+}
+
+// mergeRoots are the directories merges of any repository made in the
+// temporary directory.
+func mergeRoots() ([]string, error) {
+	tmpRoot, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		return nil, fmt.Errorf("resolving merge temporary directory %s: %w", os.TempDir(), err)
+	}
+	entries, err := os.ReadDir(tmpRoot)
+	if err != nil {
+		return nil, fmt.Errorf("listing merge temporary directories: %w", err)
+	}
+	var roots []string
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), "graft-merge-") {
+			roots = append(roots, filepath.Join(tmpRoot, entry.Name()))
+		}
+	}
+	return roots, nil
+}
+
+// emptyMergeRoot reports whether root is of a merge of this repository that is
+// gone, and holds only what the merge made around its tree: the owner marker,
+// directories and links to neighbours.
+func emptyMergeRoot(repo *gitx.Repo, root string) (bool, error) {
+	pid, commonDir, hasOwner, err := readMergeOwner(root)
+	if err != nil || !hasOwner || filepath.Clean(commonDir) != filepath.Clean(repo.CommonDir) {
+		return false, err
+	}
+	if alive, err := proc.Alive(pid); alive || err != nil {
+		return false, err
+	}
+	empty := true
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == filepath.Join(root, mergeOwnerFile) || entry.IsDir() || entry.Type() == fs.ModeSymlink {
+			return nil
+		}
+		empty = false
+		return filepath.SkipAll
+	})
+	return empty && err == nil, err
 }
 
 func warnOrphanedMergeRoot(repo *gitx.Repo, a *App, root string, trees []worktree) error {

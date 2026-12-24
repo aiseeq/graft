@@ -195,6 +195,7 @@ func (a *App) worktreeCleanLocked(ctx context.Context, repo *gitx.Repo, cfg *con
 	if err != nil {
 		return result, err
 	}
+	c.mergeRoots()
 	if err := c.branches(held); err != nil {
 		return result, err
 	}
@@ -241,6 +242,33 @@ func (c *cleaner) cleanWorktrees(trees []worktree) ([]string, error) {
 		}
 	}
 	return held, nil
+}
+
+// mergeRoots removes the temporary directories of killed merges that no longer
+// have a worktree.
+func (c *cleaner) mergeRoots() {
+	roots, err := mergeRoots()
+	if err != nil {
+		c.app.warn("%v", err)
+	}
+	for _, root := range roots {
+		empty, err := emptyMergeRoot(c.repo, root)
+		if err != nil {
+			c.app.warn("checking merge temporary directory %s: %v", root, err)
+		}
+		if !empty || len(c.busy(root)) > 0 {
+			continue
+		}
+		kind := "would remove"
+		if c.opts.Apply {
+			kind = "removed"
+			if err := os.RemoveAll(root); err != nil {
+				c.app.warn("removing merge temporary directory %s: %v", root, err)
+				continue
+			}
+		}
+		c.app.printf("%-9s %s: a killed graft merge left it", kind, root)
+	}
 }
 
 func worktreeWhat(w worktree) string {

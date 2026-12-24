@@ -192,6 +192,15 @@ func (t *Ticket) Rejoin(ctx context.Context) (*Ticket, error) {
 	return t.RejoinWithGuardWaits(ctx, t.queueWaits())
 }
 
+// HoldsBriefly says that the ticket's process gives the lock up whatever its
+// children do, so a child waits for the lock as anyone else. A child of another
+// holder is refused: that holder may be waiting for the child.
+func (t *Ticket) HoldsBriefly() {
+	t.stateMu.Lock()
+	defer t.stateMu.Unlock()
+	t.report.brief = true
+}
+
 func (t *Ticket) queueWaits() *GuardWaits {
 	t.stateMu.Lock()
 	defer t.stateMu.Unlock()
@@ -231,9 +240,10 @@ func (t *Ticket) RejoinWithGuardWaits(ctx context.Context, waits *GuardWaits) (*
 func (t *Ticket) Acquire(ctx context.Context, timeout time.Duration, log io.Writer, quiet func() (bool, error)) (*Lock, FIFOWait, error) {
 	t.stateMu.Lock()
 	name := t.name
-	waits := t.report.waits
+	report := t.report
 	t.stateMu.Unlock()
-	return waitFIFO(ctx, t.path, Exclusive, timeout, name, t.holder, log, waits, func() (bool, error) {
+	report.interval, report.log = timeout, log
+	return waitFIFO(ctx, t.path, Exclusive, name, t.holder, report, func() (bool, error) {
 		if err := t.endDelay(ctx, time.Now()); err != nil {
 			return false, err
 		}
@@ -241,7 +251,7 @@ func (t *Ticket) Acquire(ctx context.Context, timeout time.Duration, log io.Writ
 			return false, nil
 		}
 		return quiet()
-	}, t.report.queueMessage, t.report.queueState)
+	})
 }
 
 // endDelay sees to it, once the ticket's delay is over, that no later ticket

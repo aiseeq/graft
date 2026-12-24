@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -55,11 +56,15 @@ func gateBaseOf(repo *gitx.Repo, cfg *config.Config, head string) (string, strin
 		return base, ""
 	} else {
 		if errors.Is(err, errNoReachableVersionTag) {
-			base, passErr := gatePassBase(repo, head)
-			if base != "" {
-				return base, fmt.Sprintf("graft: gate: no version tag; using %s, the last commit with a passed gate", base)
+			base, unread, passErr := gatePassBase(repo, head)
+			note := fmt.Sprintf("graft: gate: no version tag; using %s, the last commit with a passed gate", base)
+			if base == "" {
+				base, note = noGateBase(repo, "trunk", errors.Join(err, passErr))
 			}
-			err = errors.Join(err, passErr)
+			for _, record := range unread {
+				note += "\ngraft: gate: the record of a passed gate " + record
+			}
+			return base, note
 		}
 		return noGateBase(repo, "trunk", err)
 	}
@@ -69,15 +74,19 @@ func gateBaseOf(repo *gitx.Repo, cfg *config.Config, head string) (string, strin
 // one with a pass against the empty tree, or against a commit so covered. The
 // records of every repository share a directory, so a record counts only for a
 // commit of this history with its tree. head itself is never the base: a pass
-// on it must not change the base its record has. No such commit is "".
-func gatePassBase(repo *gitx.Repo, head string) (string, error) {
-	passes, err := fullGatePasses()
-	if err != nil {
-		return "", err
+// on it must not change the base its record has. No such commit is "". The
+// records that were not read come beside the base.
+func gatePassBase(repo *gitx.Repo, head string) (string, []string, error) {
+	passes, unread, err := fullGatePasses()
+	if err != nil || len(passes) == 0 {
+		return "", unread, err
 	}
-	if len(passes) == 0 {
-		return "", nil
-	}
+	base, err := passedBase(repo, head, passes)
+	return base, unread, err
+}
+
+// passedBase is the commit gatePassBase looks for, by the passes read.
+func passedBase(repo *gitx.Repo, head string, passes map[string][]gatePassEntry) (string, error) {
 	// A parent comes after all its children.
 	out, err := repo.Git("log", "--date-order", "--format=%H %T %P", head)
 	if err != nil {
@@ -116,27 +125,45 @@ func gatePassBase(repo *gitx.Repo, head string) (string, error) {
 
 // fullGatePasses reads the passes of full gates by the commit they are for.
 // Their config may differ from the present one: as behind a version tag, what
-// passed is not checked again under a later rule.
-func fullGatePasses() (map[string][]gatePassEntry, error) {
+// passed is not checked again under a later rule. A record that does not read
+// as one stops nothing: unread names it and says why.
+func fullGatePasses() (passes map[string][]gatePassEntry, unread []string, err error) {
 	dir, err := passDir()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	passes := map[string][]gatePassEntry{}
+	passes = map[string][]gatePassEntry{}
 	for _, file := range files {
 		data, err := os.ReadFile(file)
-		if err != nil {
-			continue // swept meanwhile
+		if errors.Is(err, os.ErrNotExist) {
+			continue // removed since the listing
 		}
-		if p, ok := decodeGatePass(data); ok && p.Schema == 1 && p.Kind == "full-gate" {
+		if err != nil {
+			unread = append(unread, fmt.Sprintf("%s is not used: %v", file, err))
+			continue
+		}
+		p, ok := decodeGatePass(data)
+		switch {
+		case ok && p.Schema == 1 && p.Kind == "full-gate":
 			passes[p.Head] = append(passes[p.Head], p)
+		case !ok && !ofAnotherSchema(data):
+			unread = append(unread, file+" is not used: it is broken")
 		}
 	}
-	return passes, nil
+	return passes, unread, nil
+}
+
+// ofAnotherSchema reports whether data is a record as another graft writes it:
+// it has fields of its own and is not broken.
+func ofAnotherSchema(data []byte) bool {
+	var record struct {
+		Schema int `json:"schema"`
+	}
+	return json.Unmarshal(data, &record) == nil && record.Schema > 1
 }
 
 // descends reports whether base is an ancestor of id.

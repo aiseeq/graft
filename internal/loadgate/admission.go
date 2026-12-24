@@ -220,10 +220,16 @@ func (m *machine) joinTicket(ctx context.Context, path, holder string, priority 
 		return previous.RejoinWithGuardWaits(ctx, waits)
 	}
 	t, err := lock.JoinFIFOLaterWithQueueMessage(ctx, path, holder, priority, delay, queueMessageInterval, log, waits, queueMessage)
-	if err == nil && d != nil {
+	if err != nil {
+		return nil, err
+	}
+	// The lock is held for a reading of the machine and given up with the
+	// admission. A task may run steps meanwhile, and none of them holds it up.
+	t.HoldsBriefly()
+	if d != nil {
 		d.tickets[path] = t
 	}
-	return t, err
+	return t, nil
 }
 
 func (d *deferredAdmission) finish(m *machine, adm *Admission, priority bool, waitErr error) {

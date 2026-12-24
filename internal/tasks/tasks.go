@@ -6867,15 +6867,49 @@ type stepLog struct {
 	mu   sync.Mutex
 	dst  io.Writer
 	held *bytes.Buffer
+	// tell, set while the log is held, takes each line that says what the
+	// admission waits for; only the last of them, reason, is kept.
+	tell   func(reason string) error
+	reason string
 }
 
 func (l *stepLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.held != nil {
-		return l.held.Write(p)
+	if l.held == nil {
+		return l.dst.Write(p)
 	}
-	return l.dst.Write(p)
+	for line := range bytes.Lines(p) {
+		if l.tell != nil && saysWait(line) {
+			if l.reason = string(line); l.tell(l.reason) == nil {
+				continue
+			}
+		}
+		l.held.Write(line)
+	}
+	return len(p), nil
+}
+
+// saysWait tells a line of the queues about what a task waits for from their
+// other messages.
+func saysWait(line []byte) bool {
+	return bytes.HasPrefix(line, []byte("graft: waiting ")) || bytes.HasPrefix(line, []byte("graft: still waiting ")) ||
+		bytes.HasSuffix(line, []byte(", waiting\n")) || bytes.Contains(line, []byte(": quiet mode, waiting; "))
+}
+
+// holdBut is hold for a task at work while its admission waits.
+func (l *stepLog) holdBut(tell func(reason string) error) {
+	l.hold()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.tell = tell
+}
+
+// settle ends the wait: nothing it said before holds any more.
+func (l *stepLog) settle() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.tell, l.reason = nil, ""
 }
 
 func (l *stepLog) hold() {
@@ -6890,8 +6924,9 @@ func (l *stepLog) flush() error {
 	if l.held == nil {
 		return nil
 	}
+	l.held.WriteString(l.reason)
 	_, err := l.held.WriteTo(l.dst)
-	l.held = nil
+	l.held, l.tell, l.reason = nil, nil, ""
 	return err
 }
 

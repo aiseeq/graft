@@ -1609,25 +1609,109 @@ func TestTicketAcquireRefusesAncestorHolder(t *testing.T) {
 		}
 		return
 	}
-	path := filepath.Join(t.TempDir(), "app.lock")
-	holder, err := Acquire(context.Background(), path, time.Second, "parent graft", io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Release()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(exe, "-test.run=^TestTicketAcquireRefusesAncestorHolder$")
-	cmd.Env = append(os.Environ(), "GRAFT_TEST_ANCESTOR_TICKET_LOCK="+path)
-	started := time.Now()
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("child ticket acquisition: %v\n%s", err, out)
+	for name, take := range map[string]func(path string) (*Lock, error){
+		"a lock": func(path string) (*Lock, error) {
+			return Acquire(t.Context(), path, time.Second, "parent graft", io.Discard)
+		},
+		"a lock through its queue": func(path string) (*Lock, error) {
+			lk, _, err := joinTicket(t, path, "parent graft", false).Acquire(t.Context(), time.Second, io.Discard, nil)
+			return lk, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "app.lock")
+			holder, err := take(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Release()
+			cmd := exec.Command(exe, "-test.run=^TestTicketAcquireRefusesAncestorHolder$")
+			cmd.Env = append(os.Environ(), "GRAFT_TEST_ANCESTOR_TICKET_LOCK="+path)
+			started := time.Now()
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("child ticket acquisition: %v\n%s", err, out)
+			}
+			if elapsed := time.Since(started); elapsed > 4*time.Second {
+				t.Fatalf("ticket waited for parent lock %s: %s", elapsed, out)
+			}
+		})
 	}
-	if elapsed := time.Since(started); elapsed > 4*time.Second {
-		t.Fatalf("ticket waited for parent lock %s: %s", elapsed, out)
+}
+
+// A parent that gives the lock up without its children, HoldsBriefly, is waited
+// for: also after it left the queue and came back, and by both ways to the lock.
+func TestTicketAcquireWaitsForAncestorThatHoldsBriefly(t *testing.T) {
+	if path := os.Getenv("GRAFT_TEST_BRIEF_ANCESTOR_LOCK"); path != "" {
+		ticket, err := JoinFIFO(context.Background(), path, "nested graft", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ticket.Leave()
+		lk, _, err := ticket.Acquire(context.Background(), 20*time.Millisecond, os.Stderr, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lk.Release(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, take := range map[string]func(*Ticket) (*Lock, error){
+		"Acquire": func(ticket *Ticket) (*Lock, error) {
+			lk, _, err := ticket.Acquire(t.Context(), time.Second, io.Discard, nil)
+			return lk, err
+		},
+		"TryAcquire": func(ticket *Ticket) (*Lock, error) {
+			lk, _, err := ticket.TryAcquire(t.Context())
+			return lk, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "app.lock")
+			ticket := joinTicket(t, path, "parent graft", false)
+			ticket.HoldsBriefly()
+			if err := ticket.Leave(); err != nil {
+				t.Fatal(err)
+			}
+			ticket, err := ticket.Rejoin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			holder, err := take(ticket)
+			if err != nil || holder == nil {
+				t.Fatalf("parent: %v, %v", holder, err)
+			}
+			if who := Describe(path); !strings.Contains(who, "parent graft (write), pid ") {
+				t.Errorf("holder = %q, want the parent named", who)
+			}
+			cmd := exec.Command(exe, "-test.run=^TestTicketAcquireWaitsForAncestorThatHoldsBriefly$")
+			cmd.Env = append(os.Environ(), "GRAFT_TEST_BRIEF_ANCESTOR_LOCK="+path)
+			var out safeBuffer
+			cmd.Stdout, cmd.Stderr = &out, &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- cmd.Wait() }()
+			for deadline := time.Now().Add(3 * time.Second); !strings.Contains(out.String(), "still waiting") && time.Now().Before(deadline); {
+				time.Sleep(time.Millisecond)
+			}
+			if err := errors.Join(holder.Release(), ticket.Leave()); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil || !strings.Contains(out.String(), "still waiting") {
+				t.Fatalf("the nested process did not wait for the lock: %v\n%s", err, out.String())
+			}
+		})
 	}
 }
 

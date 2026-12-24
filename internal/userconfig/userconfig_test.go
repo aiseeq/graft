@@ -336,6 +336,44 @@ func TestLimitsNormalize(t *testing.T) {
 	}
 }
 
+// What an earlier graft took under a key that is gone does not stop this one;
+// another unknown key still does.
+func TestLoadAcceptsRetiredSettings(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("APPDATA", dir)
+	path := filepath.Join(dir, "graft", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	read := func(text string) (MachineLoad, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		forgetLoaded()
+		return LoadSettings()
+	}
+	for _, text := range []string{
+		"load: {poll: 7s, continue: {passes: 1, load: 7.5, free: 512MiB, work: 1m, gap: 10s}}",
+		"load: {poll: 7s, continue: {}}",
+		"load: {poll: 7s, continue: }",
+		"merge: {tree: fixed}\nload: {poll: 7s}",
+		"merge: {tree: temporary}\nload: {poll: 7s}",
+		"merge: {tree: }\nload: {poll: 7s}",
+		"merge: {}\nload: {poll: 7s}",
+	} {
+		if l, err := read(text); err != nil || l.Poll != 7*time.Second {
+			t.Errorf("%s: %+v, %v", text, l, err)
+		}
+	}
+	for _, text := range []string{"load: {continued: {}}", "merge: {trees: fixed}", "merged: {tree: fixed}"} {
+		if _, err := read(text); err == nil {
+			t.Errorf("%s: accepted", text)
+		}
+	}
+}
+
 func TestLoadAcceptsRetiredForecastSettings(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)

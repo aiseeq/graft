@@ -17,37 +17,39 @@ import (
 
 // Verify reports on the cache without running tasks or recording hits.
 func (r *Runner) Verify(ctx context.Context, full bool) error {
-	_, _, err := r.verify(ctx, full, r.Stdout)
+	_, err := r.verify(ctx, full, r.Stdout)
 	return err
 }
 
-// FullMissing reports tasks that do not have a clean full run on this tree.
+// FullMissing names the tasks that do not have a clean full run on this tree
+// with what to run, in the order Verify lists it.
 func (r *Runner) FullMissing(ctx context.Context) ([]string, error) {
-	names, byTask, err := r.verify(ctx, true, io.Discard)
-	commands := make([]string, 0, len(names))
-	for _, name := range names {
-		for _, command := range byTask[name] {
-			commands = append(commands, name+": run "+command)
-		}
+	next, err := r.verify(ctx, true, io.Discard)
+	missing := make([]string, 0, len(next))
+	for _, n := range next {
+		missing = append(missing, n.task+": run "+n.command)
 	}
-	return commands, err
+	return missing, err
 }
 
-func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]string, map[string][]string, error) {
+// nextRun is a command that brings a task closer to a pass on this tree.
+type nextRun struct{ task, command string }
+
+func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]nextRun, error) {
 	if r.Config.Verify == nil || len(r.Config.Verify.Full) == 0 {
-		return nil, nil, errors.New("no tasks in verify.full in .graft.yaml")
+		return nil, errors.New("no tasks in verify.full in .graft.yaml")
 	}
 	dir, err := taskcache.Dir()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	tree, err := r.content()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	line, err := r.lineOn(dir, tree)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var missing, skipped []string
 	var stack string
@@ -84,7 +86,7 @@ func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]string
 		}
 		runs, err := taskcache.Runs(dir, name, key, limit)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if !r.showRuns(out, name, line.whole, runs, full) {
 			missing = append(missing, name)
@@ -94,11 +96,7 @@ func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]string
 			skipped = append(skipped, name)
 		}
 	}
-	commands, err := line.showNext(ctx, missing, skipped, full, out)
-	if err != nil {
-		return nil, nil, err
-	}
-	return slices.Compact(missing), commands, nil
+	return line.showNext(ctx, missing, skipped, full, out)
 }
 
 // A dependency can fail before the parent starts. Report its own failure
@@ -216,10 +214,9 @@ func (r *Runner) verifyInvocation(ctx context.Context, source, name string, full
 // showNext puts failed checks ahead of other missing checks, preserving
 // declaration order within each group. A skip is worth reporting even if
 // the rest of a full run passed.
-func (l workLine) showNext(ctx context.Context, missing, skipped []string, full bool, out io.Writer) (map[string][]string, error) {
+func (l workLine) showNext(ctx context.Context, missing, skipped []string, full bool, out io.Writer) ([]nextRun, error) {
 	r := l.runner
-	var singles, tasks, others []string
-	byTask := make(map[string][]string)
+	var singles, tasks, others []nextRun
 	for _, name := range slices.Concat(missing, skipped) {
 		needed := slices.Contains(missing, name)
 		failure, err := l.lastFailure(name)
@@ -228,9 +225,7 @@ func (l workLine) showNext(ctx context.Context, missing, skipped []string, full 
 		}
 		if failure.Record == nil || len(failure.Failed) == 0 {
 			if needed && r.Config.CheckingTask(name) {
-				command := r.verifyCommand(ctx, name, full)
-				others = append(others, command)
-				byTask[name] = append(byTask[name], command)
+				others = append(others, nextRun{name, r.verifyCommand(ctx, name, full)})
 			}
 			continue
 		}
@@ -244,26 +239,25 @@ func (l workLine) showNext(ctx context.Context, missing, skipped []string, full 
 				rev += " dirty"
 			}
 			fmt.Fprintf(out, "%s failed on %s (%s ago) and has not passed on this tree:\n", name, rev, ago(failure.Time))
-			tasks = append(tasks, whole)
+			tasks = append(tasks, nextRun{name, whole})
 		}
 		commands, err := l.retryCommands(ctx, failure, whole, full, needed, out)
 		if err != nil {
 			return nil, err
 		}
-		singles = append(singles, commands...)
-		byTask[name] = append(byTask[name], commands...)
-		if needed {
-			byTask[name] = append(byTask[name], whole)
+		for _, command := range commands {
+			singles = append(singles, nextRun{name, command})
 		}
 	}
-	for i, cmd := range slices.Concat(singles, tasks, others) {
+	next := slices.Concat(singles, tasks, others)
+	for i, n := range next {
 		if len(tasks) > 0 {
-			fmt.Fprintf(out, "  %d. %s\n", i+1, cmd)
+			fmt.Fprintf(out, "  %d. %s\n", i+1, n.command)
 		} else {
-			fmt.Fprintln(out, "  "+cmd)
+			fmt.Fprintln(out, "  "+n.command)
 		}
 	}
-	return byTask, nil
+	return next, nil
 }
 
 func ago(at time.Time) string {

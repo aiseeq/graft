@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -157,6 +158,68 @@ func TestWrapperStepAdmitsItself(t *testing.T) {
 				t.Errorf("%+v: %t, want %t", step, got, want)
 			}
 		}
+	}
+}
+
+// What a light task on the way to a heavy one holds, it would hold for as long
+// as the queue: the wrapper waits first. One that holds nothing over a task that
+// needs this machine does not keep it.
+func TestWrapperWaitsFirstWhenATaskBelowHoldsSomething(t *testing.T) {
+	db := &config.TaskLock{Name: "db", Mode: "write"}
+	run := func(names ...string) (steps []config.Step) {
+		for _, name := range names {
+			steps = append(steps, config.Step{Task: name})
+		}
+		return steps
+	}
+	command := config.Step{Argv: []string{"make"}}
+	for _, tc := range []struct {
+		name  string
+		outer config.Task
+		tasks map[string]*config.Task
+		early bool
+	}{
+		{name: "nothing held", tasks: map[string]*config.Task{"mid": {Run: run("here")}}, early: true},
+		{name: "lock", tasks: map[string]*config.Task{"mid": {Lock: db, Run: run("here")}}},
+		{name: "test_db", tasks: map[string]*config.Task{"mid": {TestDB: true, Run: run("here")}}},
+		{name: "confirm", tasks: map[string]*config.Task{"mid": {Confirm: "sudo", Run: run("here")}}},
+		{name: "stack", tasks: map[string]*config.Task{"mid": {}, "stack": {Run: run("here")}}, outer: config.Task{Run: run("mid", "stack")}},
+		{name: "stack build", tasks: map[string]*config.Task{"stack-build": {Run: run("here")}}, outer: config.Task{Run: run("stack-build")}},
+		{name: "in deps", tasks: map[string]*config.Task{"mid": {Lock: db, Run: run("here")}}, outer: config.Task{Deps: []string{"mid"}}},
+		{name: "in deps of a step", tasks: map[string]*config.Task{"mid": {Deps: []string{"low"}}, "low": {Lock: db, Run: run("here")}}},
+		{name: "in a step of a step", tasks: map[string]*config.Task{"mid": {Run: run("low")}, "low": {Lock: db, Run: run("here")}}},
+		{name: "deeper", tasks: map[string]*config.Task{"mid": {Lock: db, Run: run("low")}, "low": {Deps: []string{"here"}}}},
+		{name: "through graft", tasks: map[string]*config.Task{"mid": {Lock: db, Run: []config.Step{{Argv: []string{"graft", "here"}}}}}},
+		{name: "graft on its own line", tasks: map[string]*config.Task{"mid": {Lock: db, Run: run("here")}}, outer: config.Task{Run: []config.Step{{Argv: []string{"graft", "mid"}}}}},
+		{name: "graft it cannot follow", tasks: map[string]*config.Task{"mid": {Lock: db, Run: []config.Step{{Shell: "bin/graft here | tee log"}}}}},
+		{name: "deeper graft it cannot follow", tasks: map[string]*config.Task{"mid": {Lock: db, Run: run("low")}, "low": {Run: []config.Step{{Shell: "bin/graft here | tee log"}}}}},
+		{name: "placed by what it runs", tasks: map[string]*config.Task{"mid": {Lock: db, Run: run("heavy")}, "heavy": {Heavy: true}}},
+		{name: "sent with a step kept here", tasks: map[string]*config.Task{"mid": {Heavy: true, Remote: new(true), Lock: db, Run: run("here")}}},
+		{name: "second step", tasks: map[string]*config.Task{"light": {}, "mid": {Lock: db, Run: run("here")}}, outer: config.Task{Run: run("light", "mid")}},
+		{name: "cycle", tasks: map[string]*config.Task{"mid": {Lock: db, Run: run("low")}, "low": {Run: run("mid"), Deps: []string{"outer"}}, "outer": {Heavy: true, Run: run("mid")}}},
+
+		{name: "nothing heavy below", tasks: map[string]*config.Task{"mid": {Lock: db, TestDB: true, Confirm: "sudo", Run: []config.Step{command, {Task: "light"}}}, "light": {}}, early: true},
+		{name: "sent below", tasks: map[string]*config.Task{"mid": {Lock: db, Run: run("sent")}, "sent": {Heavy: true, Remote: new(true)}}, early: true},
+		{name: "database of the host", tasks: map[string]*config.Task{"mid": {Heavy: true, Remote: new(true), TestDB: true, Run: run("here")}}, early: true},
+		{name: "heavy in its deps", tasks: map[string]*config.Task{"mid": {Lock: db, Deps: []string{"here"}, Run: []config.Step{command}}}, early: true},
+		{name: "heavy holder", tasks: map[string]*config.Task{"mid": {Heavy: true, Remote: new(false), Lock: db, Run: run("here")}}, early: true},
+		{name: "heavy stack holder", tasks: map[string]*config.Task{"stack": {Heavy: true, Run: run("here")}}, outer: config.Task{Run: run("stack")}, early: true},
+		{name: "after the admission", tasks: map[string]*config.Task{"light": {}, "mid": {Lock: db, Run: run("here")}}, outer: config.Task{Run: []config.Step{{Task: "light"}, command, {Task: "mid"}}}, early: true},
+		{name: "cycle that holds nothing", tasks: map[string]*config.Task{"mid": {Run: run("low")}, "low": {Run: run("mid", "here")}}, early: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newHeldWrapper(t, tc.tasks)
+			w.remoteHeavy = &config.RemoteHeavy{When: "always"}
+			w.Config.Verify = &config.Verify{Stack: config.Stack{Tasks: []string{"stack"}, Build: []string{"stack-build"}}}
+			w.Config.Tasks["here"] = &config.Task{Heavy: true, Remote: new(false)}
+			outer := tc.outer
+			if outer.Heavy = true; len(outer.Run)+len(outer.Deps) == 0 {
+				outer.Run = run("mid")
+			}
+			if got := w.startsEarly(&frame{task: "outer"}, "outer", &outer); got != tc.early {
+				t.Errorf("startsEarly = %t, want %t", got, tc.early)
+			}
+		})
 	}
 }
 
@@ -336,7 +399,7 @@ func TestWrapperVerdict(t *testing.T) {
 		own++
 		return loadgate.Admission{Waits: loadgate.Waits{loadgate.WhyLoad: time.Second}}, func() error { return nil }, nil
 	})
-	for _, text := range []string{"", "waiting", "admit"} {
+	for _, text := range []string{"", "waiting", "admit", "waiting\ngraft: outer: bu"} {
 		writeTestFile(t, path, text)
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 		if adm, _, err := wait(ctx); !errors.Is(err, context.DeadlineExceeded) || adm.Waits[loadgate.WhyQueue] < 40*time.Millisecond {
@@ -359,6 +422,103 @@ func TestWrapperVerdict(t *testing.T) {
 	})
 	if adm, _, err := wait(ctx); err != nil || own != 1 || adm.Waits[loadgate.WhyLoad] != time.Second || adm.Waits[loadgate.WhyQueue] < 40*time.Millisecond || len(adm.WaitSpans) != 1 {
 		t.Errorf("gone: waits %v %v, %v, own queue asked %d times", adm.Waits, adm.WaitSpans, err, own)
+	}
+}
+
+// A nested graft says what the task around it waits for as soon as that is known,
+// once for as long as it holds, and never half of it.
+func TestWrapperVerdictSaysTheReason(t *testing.T) {
+	old := verdictPoll
+	verdictPoll = time.Millisecond
+	t.Cleanup(func() { verdictPoll = old })
+	path, _, err := lock.ReserveNamed(t.TempDir(), "outer.*", []byte(admissionPending))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stop()
+	var out bytes.Buffer
+	log := &stepLog{dst: &out}
+	said := func() string {
+		time.Sleep(50 * time.Millisecond)
+		log.mu.Lock()
+		defer log.mu.Unlock()
+		return out.String()
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := outerVerdict(ctx, path, "inner", log)
+		done <- err
+	}()
+	const (
+		place = "graft: inner: waiting for this machine in the queue place of the heavy task around it\n"
+		busy  = "graft: outer: runnable 30, waiting\n"
+		quiet = "graft: outer: quiet mode, waiting\n"
+		want  = place + busy + quiet
+	)
+	for _, step := range []struct{ text, want string }{
+		{admissionPending, place},
+		{admissionPending + "\ngraft: outer: runnab", place},
+		{admissionPending + "\n" + busy, place + busy},
+		{admissionPending + "\n" + quiet, want},
+	} {
+		writeTestFile(t, path, step.text)
+		if got := said(); got != step.want {
+			t.Errorf("%q: said\n%swant\n%s", step.text, got, step.want)
+		}
+	}
+	writeTestFile(t, path, admissionGranted)
+	if err := <-done; err != nil || said() != want {
+		t.Errorf("granted: %v, said\n%swant\n%s", err, said(), want)
+	}
+}
+
+// A task at work keeps only the last thing its admission waits for, passes it on,
+// and forgets it with the end of the wait; its other messages come out later.
+func TestStepLogKeepsTheLastReason(t *testing.T) {
+	const note, first = "graft: a: no io.max, not checked\n", "graft: waiting in the load.lock queue: a has not started\n"
+	for _, last := range []string{
+		"graft: a: runnable 30, waiting\n", "graft: a: quiet mode, waiting; `busy --quiet-off` ends it\n",
+		"graft: waiting for the write lock load.lock (b)\n", "graft: still waiting for the write lock load.lock (b)\n",
+	} {
+		for _, tc := range []struct {
+			settle, untold bool
+			want           string
+		}{
+			{want: note + last},
+			{settle: true, want: note + last},
+			{settle: true, untold: true, want: first + note + last + last},
+		} {
+			var out bytes.Buffer
+			var told []string
+			log := &stepLog{dst: &out}
+			log.holdBut(func(reason string) error {
+				if tc.untold {
+					return errors.New("disk full")
+				}
+				told = append(told, reason)
+				return nil
+			})
+			fmt.Fprint(log, first+note)
+			fmt.Fprint(log, last)
+			if tc.settle {
+				log.settle()
+				fmt.Fprint(log, last) // written late: nobody waits by it
+			}
+			if !tc.untold && !slices.Equal(told, []string{first, last}) {
+				t.Errorf("told %q", told)
+			}
+			if out.Len() > 0 {
+				t.Errorf("said at work: %s", &out)
+			}
+			if err := log.flush(); err != nil || out.String() != tc.want {
+				t.Errorf("%+v: %v, said\n%swant\n%s", tc, err, &out, tc.want)
+			}
+			out.Reset()
+			if fmt.Fprint(log, last); out.String() != last {
+				t.Errorf("after the flush said %q", &out)
+			}
+		}
 	}
 }
 
@@ -501,6 +661,9 @@ func TestWrapperOfThisRepositoryWaitsLate(t *testing.T) {
 		}
 		if got := firstHere(steps); got != want {
 			t.Errorf("%s waits first at %q, want %q", name, got, want)
+		}
+		if (&Runner{Config: cfg}).holdsThroughQueue(task) {
+			t.Errorf("%s would wait before its first step", name)
 		}
 	}
 }

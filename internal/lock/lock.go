@@ -68,6 +68,12 @@ func holderNote(holder string, mode Mode, log io.Writer) []byte {
 		err = fmt.Errorf("reading process start time: %w", err)
 	}
 	fmt.Fprintf(log, "graft: warning: cannot record lock-holder ancestry; nested-lock detection may not apply: %v\n", err)
+	return plainHolderNote(holder, mode)
+}
+
+// plainHolderNote names the holder without what a graft it started knows its
+// ancestor by: every graft that reads such a note waits.
+func plainHolderNote(holder string, mode Mode) []byte {
 	return fmt.Appendf(nil, "%s (%s), pid %d, since %s", holder, mode, os.Getpid(), time.Now().Format(time.RFC3339))
 }
 
@@ -145,7 +151,7 @@ func AcquireFIFOMode(ctx context.Context, path string, mode Mode, timeout time.D
 	var waited time.Duration
 	var behind string // the first one waited behind, whatever a later turn meets
 	for {
-		lk, w, err := waitFIFO(ctx, path, mode, timeout, ticket.name, holder, log, nil, nil, nil, nil)
+		lk, w, err := waitFIFO(ctx, path, mode, ticket.name, holder, queueWaitReporter{interval: timeout, log: log}, nil)
 		if behind == "" {
 			behind = w.Behind
 		}
@@ -185,18 +191,18 @@ type FIFOWait struct {
 	Quiet  time.Duration
 }
 
-func waitFIFO(waitCtx context.Context, path string, mode Mode, timeout time.Duration, ticket, holder string, log io.Writer, waits *GuardWaits, quiet func() (bool, error), queueMessage func(int) string, queueState *queueMessageState) (*Lock, FIFOWait, error) {
+func waitFIFO(waitCtx context.Context, path string, mode Mode, ticket, holder string, report queueWaitReporter, quiet func() (bool, error)) (*Lock, FIFOWait, error) {
+	log := report.log
 	var said string
 	var behind string
 	var waitedOn string
 	var lockWaitStart time.Time
 	var waitedQuiet time.Duration
 	waitStart := time.Now()
-	interval := timeout
-	if interval <= 0 {
-		interval = retryDelay
+	if report.interval <= 0 {
+		report.interval = retryDelay
 	}
-	nextMessage := time.Now().Add(interval)
+	nextMessage := time.Now().Add(report.interval)
 	seen := func() FIFOWait {
 		if behind != "" {
 			return FIFOWait{Behind: behind, Quiet: waitedQuiet}
@@ -208,9 +214,6 @@ func waitFIFO(waitCtx context.Context, path string, mode Mode, timeout time.Dura
 		return nil, seen(), err
 	}
 	for {
-		report := queueWaitReporter{interval: interval, log: log, waits: waits, queueMessage: queueMessage, queueState: queueState}
-		// After the first poll the caller counts the entire queue wait.
-		waits = nil
 		queue, err := queueForTicket(waitCtx, path, ticket, report)
 		if err != nil {
 			return nil, seen(), err
@@ -224,7 +227,7 @@ func waitFIFO(waitCtx context.Context, path string, mode Mode, timeout time.Dura
 				who = "queue ahead: " + strings.Join(ahead, "; ") + "; " + who
 			}
 			fmt.Fprintf(log, "graft: still waiting for the %s lock %s (%s), waited %s\n", mode, filepath.Base(path), who, time.Since(waitStart).Round(time.Millisecond))
-			nextMessage = time.Now().Add(interval)
+			nextMessage = time.Now().Add(report.interval)
 		}
 		if queue[0].path == ticket {
 			lk, acquired, err := tryAcquireFIFOHead(waitCtx, path, ticket, holder, mode, report)
@@ -266,6 +269,8 @@ func waitFIFO(waitCtx context.Context, path string, mode Mode, timeout time.Dura
 		if err != nil {
 			return nil, seen(), err
 		}
+		// After the first poll the caller counts the entire queue wait.
+		report.waits = nil
 	}
 }
 
@@ -367,7 +372,10 @@ func tryAcquireFIFOHead(ctx context.Context, path, ticket, holder string, mode M
 	if report.log != nil {
 		log = report.log
 	}
-	text := holderNote(holder, mode, log)
+	text := plainHolderNote(holder, mode)
+	if !report.brief {
+		text = holderNote(holder, mode, log)
+	}
 	noteLock, note, err := createLive(filepath.Dir(path), filepath.Base(path)+".*.lholder", text)
 	if err != nil {
 		return nil, false, errors.Join(fmt.Errorf("writing lock holder note: %w", err), fl.Unlock(), guard.Close())
@@ -438,6 +446,7 @@ type queueWaitReporter struct {
 	log          io.Writer
 	queueMessage func(int) string
 	queueState   *queueMessageState
+	brief        bool // see Ticket.HoldsBriefly
 }
 
 // queueMessageEvery is how often a ticket behind others says that it waits. A
