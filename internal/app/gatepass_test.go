@@ -537,7 +537,7 @@ func TestGatePassAppGateContract(t *testing.T) {
 	call(false)
 
 	// A ref-only base change keeps HEAD/tree fixed while changing the key.
-	if _, err := repo.Git("tag", "v1.0.0", "HEAD~1"); err != nil {
+	if _, err := repo.Git("tag", "v1.0.0", "HEAD~2"); err != nil {
 		t.Fatal(err)
 	}
 	call(false)

@@ -55,9 +55,11 @@ func gateBaseOf(repo *gitx.Repo, cfg *config.Config, head string) (string, strin
 		return base, ""
 	} else {
 		if errors.Is(err, errNoReachableVersionTag) {
-			if base, found := gatePassBase(repo, head); found {
+			base, passErr := gatePassBase(repo, head)
+			if base != "" {
 				return base, fmt.Sprintf("graft: gate: no version tag; using %s, the last commit with a passed gate", base)
 			}
+			err = errors.Join(err, passErr)
 		}
 		return noGateBase(repo, "trunk", err)
 	}
@@ -66,22 +68,25 @@ func gateBaseOf(repo *gitx.Repo, cfg *config.Config, head string) (string, strin
 // gatePassBase finds the nearest commit before head that passed gates cover:
 // one with a pass against the empty tree, or against a commit so covered. The
 // records of every repository share a directory, so a record counts only for a
-// commit of this history with its tree, under the current config. head itself
-// is never the base: a pass on it must not change the base its record has.
-func gatePassBase(repo *gitx.Repo, head string) (string, bool) {
-	passes, err := fullGatePasses(repo)
-	if err != nil || len(passes) == 0 {
-		return "", false
+// commit of this history with its tree. head itself is never the base: a pass
+// on it must not change the base its record has. No such commit is "".
+func gatePassBase(repo *gitx.Repo, head string) (string, error) {
+	passes, err := fullGatePasses()
+	if err != nil {
+		return "", err
+	}
+	if len(passes) == 0 {
+		return "", nil
 	}
 	// A parent comes after all its children.
 	out, err := repo.Git("log", "--date-order", "--format=%H %T %P", head)
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	history := strings.Split(strings.TrimSpace(out), "\n")
 	empty, err := repo.Git("hash-object", "-t", "tree", "--stdin")
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	empty = strings.TrimSpace(empty)
 
@@ -89,7 +94,7 @@ func gatePassBase(repo *gitx.Repo, head string) (string, bool) {
 	for _, line := range slices.Backward(history) {
 		fields := strings.Fields(line)
 		if len(fields) < 2 {
-			return "", false
+			return "", fmt.Errorf("reading the history: %q", line)
 		}
 		id := fields[0]
 		tree[id], parents[id] = fields[1], fields[2:]
@@ -103,15 +108,16 @@ func gatePassBase(repo *gitx.Repo, head string) (string, bool) {
 		// head is no base, nor is a commit with its tree: the key of the pass
 		// that tree has would change.
 		if covered[id] && tree[id] != headTree {
-			return id, true
+			return id, nil
 		}
 	}
-	return "", false
+	return "", nil
 }
 
-// fullGatePasses reads the passes of full gates under the current config, by
-// the commit they are for.
-func fullGatePasses(repo *gitx.Repo) (map[string][]gatePassEntry, error) {
+// fullGatePasses reads the passes of full gates by the commit they are for.
+// Their config may differ from the present one: as behind a version tag, what
+// passed is not checked again under a later rule.
+func fullGatePasses() (map[string][]gatePassEntry, error) {
 	dir, err := passDir()
 	if err != nil {
 		return nil, err
@@ -120,18 +126,13 @@ func fullGatePasses(repo *gitx.Repo) (map[string][]gatePassEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	text, err := os.ReadFile(filepath.Join(repo.Root, ".graft.yaml"))
-	if err != nil {
-		return nil, err
-	}
-	config := hashGatePart(string(text))
 	passes := map[string][]gatePassEntry{}
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if err != nil {
 			continue // swept meanwhile
 		}
-		if p, ok := decodeGatePass(data); ok && p.Schema == 1 && p.Kind == "full-gate" && p.Parts["config"] == config {
+		if p, ok := decodeGatePass(data); ok && p.Schema == 1 && p.Kind == "full-gate" {
 			passes[p.Head] = append(passes[p.Head], p)
 		}
 	}

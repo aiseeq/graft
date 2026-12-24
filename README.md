@@ -1235,10 +1235,10 @@ step gets as `GRAFT_GATE_BASE`: on a work branch the merge base with the local
 trunk; otherwise the highest version tag before HEAD, or the one on HEAD when
 there is no other. On trunk with no version tag it is the nearest earlier commit
 whose content passed gates have checked in full: the first of them against
-everything, each next against a commit checked before it, all under the present
-`.graft.yaml`. Without such a commit or other history to compare with, and in a
-shallow clone, everything counts as changed. A merge uses the trunk's tip from
-before the merge. Code older than the base is not checked again.
+everything, each next against a commit checked before it. Without such a commit
+or other history to compare with, and in a shallow clone, everything counts as
+changed. A merge uses the trunk's tip from before the merge. Code older than the
+base is not checked again, under a later `.graft.yaml` or tool either.
 
 **A repeated gate.** On a clean tree graft takes a pass of up to 12 hours ago
 instead of running, when the tree, the base, the config, the Go environment, the
