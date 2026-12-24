@@ -124,6 +124,35 @@ func TestRerunVerifyOrder(t *testing.T) {
 	}
 }
 
+// TestRerunOlderFailureSkippedByThePass: a whole pass settles the failure it
+// ran and not an older one of a test it skipped.
+func TestRerunOlderFailureSkippedByThePass(t *testing.T) {
+	p := newCheckProject(t, webRerun)
+	older := taskcache.Test{"playwright", "e2e/login.spec.ts", "[browser] older failure"}
+	newer := taskcache.Test{"playwright", "e2e/login.spec.ts", "[browser] newer failure"}
+	p.record("e2e", 3*time.Minute, stats.ResultFail, nil, older)
+	p.record("e2e", 2*time.Minute, stats.ResultFail, nil, newer)
+	r := NewRunner(p.root, p.cfg, io.Discard, io.Discard)
+	defer r.Close()
+	check, err := r.checkInputs(t.Context(), "e2e", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check.Result, check.Full = stats.ResultPass, true
+	check.Passed, check.Skipped = []taskcache.Test{newer}, []taskcache.Test{older}
+	dir, err := taskcache.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := taskcache.Store(dir, check.Key, taskcache.Entry{Task: "e2e", Project: p.root, Time: time.Now().Add(-time.Minute), Record: &check.Record}); err != nil {
+		t.Fatal(err)
+	}
+	p.write("fix", "PROJ-123")
+	if got := p.verify(false); !strings.Contains(got, "--rerun 'older failure'") || strings.Contains(got, "newer failure") {
+		t.Fatalf("want the failure the pass skipped alone:\n%s", got)
+	}
+}
+
 const goRerun = `verify: {full: [e2e]}
 tasks:
   e2e: {heavy: true, remote: false, tests: go, run: [[go, test, -json, '{args}']]}

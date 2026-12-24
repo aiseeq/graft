@@ -156,11 +156,12 @@ func (l workLine) lastFailure(name string) (taskcache.Entry, error) {
 		}
 		// A whole pass settles the failures before it, also once the tree has
 		// changed since, unless it skipped what had failed.
-		if !slices.ContainsFunc(passes, func(pass taskcache.Entry) bool {
+		if slices.ContainsFunc(passes, func(pass taskcache.Entry) bool {
 			return !slices.ContainsFunc(e.Failed, func(test taskcache.Test) bool { return slices.Contains(pass.Skipped, test) })
 		}) {
-			failure = e
+			return true
 		}
+		failure = e
 		return false
 	})
 	return failure, err
