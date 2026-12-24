@@ -166,3 +166,23 @@ func TestDeployWithoutVerifyFullKeepsBehavior(t *testing.T) {
 		t.Fatalf("target without verify: exit %d:\n%s", code, out)
 	}
 }
+
+// The version a commit raises is masked: the full run before the commit
+// counts. A file of the task's cache.files outside git does not.
+func TestDeployVerifyFullGoesByVersionlessTreeAndCacheFiles(t *testing.T) {
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		cfg := strings.Replace(deployConfig(state, q), "deploy:\n", "verify: {full: [unit]}\ntasks:\n  unit: {cache: {files: [.git/input]}, run: [[true]]}\ndeploy:\n", 1)
+		return strings.Replace(cfg, "      requires: test\n      confirm: sudo", "      verify: full", 1)
+	})
+	d.write(".git/input", "Y")
+	d.write("projectA", "change before the version bump")
+	d.mustGraft("unit")
+	d.mustVersionedCommit(d.work, "PROJ-123", false)
+	if out := d.mustGraft("deploy", "check", "prod"); !strings.Contains(out, "passes its checks now") {
+		t.Fatalf("the full run before the commit is lost:\n%s", out)
+	}
+	d.write(".git/input", "Z")
+	if out, code := d.graft("", "deploy", "check", "prod"); code == 0 || !strings.Contains(out, "graft unit --no-cache") {
+		t.Fatalf("a changed input kept the full run, exit %d:\n%s", code, out)
+	}
+}
