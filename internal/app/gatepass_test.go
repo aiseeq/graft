@@ -367,6 +367,36 @@ func TestGatePassEligibilityParsesQuotedReplaceAndResolvesSymlinks(t *testing.T)
 	}
 }
 
+// Git status is silent about a file it is told not to look at, so a pass kept
+// for the commit would answer for whatever the file holds now.
+func TestGatePassEligibilityRefusesFilesGitDoesNotLookAt(t *testing.T) {
+	for name, flags := range map[string][]string{
+		"skip-worktree":    {"--skip-worktree"},
+		"assume-unchanged": {"--assume-unchanged"},
+		"both":             {"--skip-worktree", "--assume-unchanged"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, _ := gateBaseRepo(t)
+			if err := gatePassEligible(t.Context(), repo); err != nil {
+				t.Fatalf("a clean checkout is refused: %v", err)
+			}
+			tracked, err := repo.Git("ls-files", "-z")
+			if err != nil {
+				t.Fatal(err)
+			}
+			file, _, _ := strings.Cut(tracked, "\x00")
+			for _, flag := range flags {
+				if _, err := repo.Git("update-index", flag, file); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := gatePassEligible(t.Context(), repo); !errors.Is(err, errGatePassIneligible) || !strings.Contains(err.Error(), file) {
+				t.Fatalf("err = %v, want a refusal that names %s", err, file)
+			}
+		})
+	}
+}
+
 func TestGatePassAppGateContract(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("GRAFT_MODULES_HOLD", "1")

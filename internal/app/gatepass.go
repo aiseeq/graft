@@ -180,6 +180,13 @@ func gatePassEligible(ctx context.Context, repo *gitx.Repo) error {
 	if status != "" {
 		return fmt.Errorf("%w: working tree is dirty", errGatePassIneligible)
 	}
+	hidden, err := hiddenTrackedPaths(repo)
+	if err != nil {
+		return fmt.Errorf("listing files hidden by index flags: %w", err)
+	}
+	if len(hidden) != 0 {
+		return fmt.Errorf("%w: git status does not look at %s", errGatePassIneligible, displayName(hidden[0]))
+	}
 	if err := goEnvironmentEligible(ctx, repo); err != nil {
 		return err
 	}
@@ -480,19 +487,24 @@ func leftIgnoredFiles(repo *gitx.Repo) (bool, error) {
 	return files != "", nil
 }
 
-// Git status omits skip-worktree and assume-unchanged files.
 func hiddenTrackedPaths(repo *gitx.Repo) ([]string, error) {
-	var hidden []string
 	entries, err := repo.Git("ls-files", "-v", "-z")
 	if err != nil {
 		return nil, err
 	}
-	for entry := range strings.SplitSeq(entries, "\x00") {
-		if len(entry) > 2 && (entry[0] == 'S' || entry[0] == 'h') {
+	return hiddenEntries(entries), nil
+}
+
+// hiddenEntries takes from git ls-files -v -z the files git status omits: S is
+// skip-worktree, a small letter assume-unchanged, s both.
+func hiddenEntries(listing string) []string {
+	var hidden []string
+	for entry := range strings.SplitSeq(listing, "\x00") {
+		if len(entry) > 2 && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
 			hidden = append(hidden, entry[2:])
 		}
 	}
-	return hidden, nil
+	return hidden
 }
 
 func (a *App) cachedGate(ctx context.Context, repo *gitx.Repo, cfg *config.Config, r *tasks.Runner, base string, run func() error) error {

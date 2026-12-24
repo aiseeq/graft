@@ -1384,16 +1384,11 @@ func (s *mergeState) dirtyMergePaths() ([]string, error) {
 			dirty = append(dirty, path)
 		}
 	}
-	entries, err := s.repo.Git("ls-files", "-v", "-z")
+	hidden, err := hiddenTrackedPaths(s.repo)
 	if err != nil {
 		return nil, err
 	}
-	for entry := range strings.SplitSeq(entries, "\x00") {
-		if len(entry) >= 3 && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
-			dirty = append(dirty, entry[2:])
-		}
-	}
-	return dirty, nil
+	return append(dirty, hidden...), nil
 }
 
 func intersectPaths(dirty, changed []string) []string {

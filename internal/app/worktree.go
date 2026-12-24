@@ -1316,11 +1316,7 @@ func hiddenChanges(root string) ([]string, error) {
 		return nil, err
 	}
 	var found []string
-	for item := range strings.SplitSeq(out, "\x00") {
-		if len(item) < 3 || (item[0] != 'S' && (item[0] < 'a' || item[0] > 'z')) {
-			continue
-		}
-		name := item[2:]
+	for _, name := range hiddenEntries(out) {
 		_, statErr := os.Lstat(filepath.Join(root, filepath.FromSlash(name)))
 		if errors.Is(statErr, os.ErrNotExist) {
 			continue
