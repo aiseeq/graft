@@ -248,6 +248,7 @@ func TestAdmissionControlLocalReasons(t *testing.T) {
 		{`"python3 -c print(1)" writes where it runs, and the host's files stay there`, "B2"},
 		{`"go test -run Test/^case" names /^case`, "B3"},
 		{"cache.files are local", "C4"},
+		{"it runs outside a git work tree, and its Go module is not sent to the host: token.txt may hold keys, passwords or tokens", "C4"},
 		{"report is a file", "C5"},
 		{"remote: false", "C6"},
 		{"here", "U"},

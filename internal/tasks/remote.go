@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/dotenv"
 
 	"github.com/aiseeq/graft/v2/internal/execx"
+	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/proc"
 	"github.com/aiseeq/graft/v2/internal/stats"
@@ -575,11 +577,11 @@ const (
 // all of it; the home directory is not sent even when it is a work tree.
 func (r *Runner) noTreeHere(t *config.Task, dir string) (string, error) {
 	if r.NoTree {
-		if root, ok := outsideGoModuleRoot(t, dir); ok {
+		root, why := outsideGoModuleRoot(t, dir)
+		if why == "" {
 			r.Root = root
-			return "", nil
 		}
-		return WhyNoTree, nil
+		return why, nil
 	}
 	if home, err := os.UserHomeDir(); err == nil && sameDir(filepath.Clean(r.Root), filepath.Clean(home)) {
 		return WhyHomeTree, nil
@@ -595,93 +597,153 @@ var (
 // outsideGoModuleRoot permits only a self-contained Go module, the user's own
 // and not the home directory or one above it, to use remote_heavy when there
 // is no Git tree. It returns the canonical cwd, which is the only tree sent to
-// the host.
-func outsideGoModuleRoot(t *config.Task, dir string) (string, bool) {
+// the host, or why nothing is sent: WhyNoTree for a command that is no go test
+// or go vet in a module, otherwise what keeps this module here.
+func outsideGoModuleRoot(t *config.Task, dir string) (root, why string) {
 	if t == nil || len(t.Run) != 1 {
-		return "", false
+		return "", WhyNoTree
 	}
 	argv := t.Run[0].Argv
 	if len(argv) < 2 || argv[0] != "go" {
-		return "", false
+		return "", WhyNoTree
 	}
-	subAt := outsideGoSubcommandIndex(argv)
+	subAt, chdir := outsideGoSubcommand(argv)
 	if subAt < 0 || argv[subAt] != "test" && argv[subAt] != "vet" {
-		return "", false
+		return "", WhyNoTree
+	}
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil { //nolint:error-masking,silent-error-handling // The reason keeps the command here, where it tells the error of its cwd.
+		//nolint:fallback-return // No module is found in a cwd that cannot be canonicalized.
+		return "", WhyNoTree
+	}
+	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if errors.Is(err, fs.ErrNotExist) {
+		if above := outsideGoModuleAbove(root); above != "" {
+			return "", outsideGoWhy("the command runs in a subdirectory, not in its root " + outsideGoName(above))
+		}
+		return "", WhyNoTree
+	}
+	if err != nil {
+		return "", outsideGoWhy(outsideGoUnread("go.mod", err))
+	}
+
+	if chdir {
+		return "", outsideGoWhy("-C runs go in another directory")
 	}
 	if gowork, set := os.LookupEnv("GOWORK"); set && gowork != "off" {
-		return "", false
+		return "", outsideGoWhy("GOWORK is " + outsideGoName(gowork) + ", not off")
 	}
 	if strings.Contains(os.Getenv("GOFLAGS"), "-modfile") {
-		return "", false
+		return "", outsideGoWhy("GOFLAGS has -modfile")
 	}
-	if outsideGoLeadsOut(argv[subAt+1:]) {
-		return "", false
+	if why := outsideGoLeadsOut(argv[subAt+1:]); why != "" {
+		return "", outsideGoWhy(why)
 	}
-
-	root, err := filepath.EvalSymlinks(dir)
+	if why := outsideGoOwnDir(root); why != "" {
+		return "", outsideGoWhy(why)
+	}
+	mod, err := modfile.Parse("go.mod", data, nil)
 	if err != nil {
-		//nolint:error-masked-as-false-bool // A cwd that cannot be canonicalized is not eligible for host transfer.
-		return "", false
-	}
-	if !outsideGoOwnDir(root) {
-		return "", false
-	}
-
-	modPath := filepath.Join(root, "go.mod")
-	data, err := os.ReadFile(modPath)
-	if err != nil {
-		//nolint:error-masked-as-false-bool // A missing or unreadable go.mod makes the directory ineligible.
-		return "", false
-	}
-	mod, err := modfile.Parse(modPath, data, nil)
-	if err != nil {
-		//nolint:error-masked-as-false-bool // An invalid go.mod cannot authorize host transfer.
-		return "", false
+		// The list prints a line for each error.
+		if list, ok := errors.AsType[modfile.ErrorList](err); ok && len(list) > 0 {
+			err = &list[0]
+		}
+		return "", outsideGoWhy(fmt.Sprintf("go.mod does not parse: %v", err))
 	}
 	for _, replace := range mod.Replace {
 		if modfile.IsDirectoryPath(replace.New.Path) {
-			return "", false
+			return "", outsideGoWhy("go.mod replaces " + replace.Old.Path + " with the directory " + outsideGoName(replace.New.Path))
 		}
 	}
-
-	for current := root; ; current = filepath.Dir(current) {
-		if _, err := os.Lstat(filepath.Join(current, "go.work")); err == nil || !errors.Is(err, os.ErrNotExist) {
-			return "", false
-		}
-		next := filepath.Dir(current)
-		if next == current {
-			break
-		}
+	if why := outsideGoWorkspace(root); why != "" {
+		return "", outsideGoWhy(why)
 	}
-	if !outsideGoTreeSafe(root, argv[subAt] == "test") {
-		return "", false
+	if why := outsideGoTreeKeeps(root, argv[subAt] == "test"); why != "" {
+		return "", outsideGoWhy(why)
 	}
-	return root, true
+	return root, ""
 }
 
-// outsideGoOwnDir reports whether root belongs to the user and holds no home
-// directory: sending the home directory once copied 33 GB to the host.
-func outsideGoOwnDir(root string) bool {
+// outsideGoWhy is the reason a Go module outside git stays here for what. It
+// begins as WhyNoTree does, by which graft stats groups it.
+func outsideGoWhy(what string) string {
+	return "it runs outside a git work tree, and its Go module is not sent to the host: " + what
+}
+
+// outsideGoName is a path or a word as a one-line reason names it: quoted when
+// its end would not be seen or it would break the line.
+func outsideGoName(s string) string {
+	quoted := strconv.Quote(s)
+	if s == "" || strings.Contains(s, " ") || quoted != `"`+s+`"` {
+		return quoted
+	}
+	return s
+}
+
+// outsideGoUnread says that the entry name of a module cannot be read, without
+// the absolute path an os error repeats; "." is the module's directory.
+func outsideGoUnread(name string, err error) string {
+	name = outsideGoName(name)
+	if name == "." {
+		name = "its directory"
+	}
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		err = pathErr.Err
+	}
+	return fmt.Sprintf("%s cannot be read (%v)", name, err)
+}
+
+// outsideGoModuleAbove is the root of the module that holds dir below it, ""
+// for none.
+func outsideGoModuleAbove(dir string) string {
+	for current := filepath.Dir(dir); current != dir; dir, current = current, filepath.Dir(current) {
+		if info, err := os.Stat(filepath.Join(current, "go.mod")); err == nil && info.Mode().IsRegular() {
+			return current
+		}
+	}
+	return ""
+}
+
+// outsideGoWorkspace names the go.work in root or above it, by its path from
+// root; "" when there is none.
+func outsideGoWorkspace(root string) string {
+	name := "go.work"
+	for current := root; ; current = filepath.Dir(current) {
+		if _, err := os.Lstat(filepath.Join(current, "go.work")); err == nil {
+			return name + " may make it part of a workspace"
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return outsideGoUnread(name, err)
+		}
+		if filepath.Dir(current) == current {
+			return ""
+		}
+		name = filepath.Join("..", name)
+	}
+}
+
+// outsideGoOwnDir is "" when root belongs to the user and holds no home
+// directory, and otherwise why it is not sent: sending the home directory once
+// copied 33 GB to the host.
+func outsideGoOwnDir(root string) string {
 	info, err := os.Stat(root)
 	if err != nil {
-		//nolint:error-masked-as-false-bool // An unreadable directory cannot be sent.
-		return false
+		return outsideGoUnread(".", err)
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || int(stat.Uid) != os.Getuid() {
-		return false
+		return "its directory belongs to another user"
 	}
 	home, err := os.UserHomeDir()
-	if err != nil {
-		//nolint:error-masked-as-false-bool // An unresolved HOME cannot authorize sending a tree.
-		return false
+	if err == nil {
+		home, err = filepath.EvalSymlinks(home)
 	}
-	home, err = filepath.EvalSymlinks(home)
 	if err != nil {
-		//nolint:error-masked-as-false-bool // An unresolved HOME cannot authorize sending a tree.
-		return false
+		return fmt.Sprintf("it may hold the home directory, which is not found (%v)", err)
 	}
-	return !outsideGoContains(root, home)
+	if outsideGoContains(root, home) {
+		return "its directory is the home directory or holds it"
+	}
+	return ""
 }
 
 func outsideGoContains(parent, child string) bool {
@@ -689,17 +751,23 @@ func outsideGoContains(parent, child string) bool {
 	return err == nil && filepath.IsLocal(rel)
 }
 
-// outsideGoLeadsOut reports whether the words after go test or go vet name a
+// outsideGoLeadsOut names the first word after go test or go vet that means a
 // directory or go.mod other than the ones sent: -C, -modfile, a package above.
-func outsideGoLeadsOut(args []string) bool {
-	return slices.ContainsFunc(args, func(arg string) bool {
+func outsideGoLeadsOut(args []string) string {
+	for _, arg := range args {
 		if arg == ".." || strings.HasPrefix(arg, "../") {
-			return true
+			return outsideGoName(arg) + " is above the module"
 		}
-		flag, dash := strings.CutPrefix(arg, "-")
-		flag, _, _ = strings.Cut(strings.TrimPrefix(flag, "-"), "=")
-		return dash && (flag == "C" || flag == "modfile")
-	})
+		word, _, _ := strings.Cut(arg, "=")
+		flag, dash := strings.CutPrefix(word, "-")
+		switch flag = strings.TrimPrefix(flag, "-"); {
+		case dash && flag == "C":
+			return word + " runs go in another directory"
+		case dash && flag == "modfile":
+			return word + " names another go.mod"
+		}
+	}
+	return ""
 }
 
 // outsideGoKeeps reports whether an entry of a tree outside git may hold keys.
@@ -735,73 +803,92 @@ var outsideGoKeyNames = []string{
 	"kubeconfig*", "*.kubeconfig", "*service*account*.json", "*.tfstate", "*.tfstate.*", "*.tfvars",
 }
 
-func outsideGoTreeSafe(root string, runsTests bool) bool {
+// outsideGoTreeKeeps is what in the tree of the module at root keeps it here,
+// an entry by its path from root, "" when the tree may go. runsTests says that
+// the host would run the tests, which read files the sources name.
+func outsideGoTreeKeeps(root string, runsTests bool) string {
 	entries := 0
 	var total int64
+	why := ""
+	keep := func(reason string) error {
+		why = reason
+		return fs.SkipAll
+	}
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return relErr
+		}
 		if err != nil {
-			return err
+			return keep(outsideGoUnread(rel, err))
 		}
 		if path == root {
 			return nil
 		}
 		entries++
 		if entries > outsideGoMaxEntries {
-			return errors.New("outside Go tree has too many entries")
+			return keep(fmt.Sprintf("it has more than %d files and directories", outsideGoMaxEntries))
 		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		if filepath.Dir(rel) == "." && (entry.Name() == "out" || entry.Name() == "pc-out") {
-			return errors.New("outside Go tree contains an excluded root entry")
+		name := outsideGoName(rel)
+		if rel == "out" || rel == "pc-out" {
+			return keep(name + " at its root is not copied to the host")
 		}
 		if outsideGoKeeps(entry.Name(), entry.IsDir()) {
-			return errors.New("outside Go tree may contain keys")
+			return keep(name + " may hold keys, passwords or tokens")
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
-			return outsideGoLinkInside(root, path)
+			if out := outsideGoLinkOut(root, path); out != "" {
+				return keep("the link " + name + " " + out)
+			}
+			return nil
 		}
 		if entry.IsDir() {
 			return nil
 		}
 		info, err := entry.Info()
 		if err != nil {
-			return err
+			return keep(outsideGoUnread(rel, err))
 		}
 		if !info.Mode().IsRegular() {
-			return errors.New("outside Go tree contains a non-regular entry")
+			return keep(name + " is no regular file")
 		}
 		total += info.Size()
 		if total > outsideGoMaxBytes {
-			return errors.New("outside Go tree is too large")
+			return keep("its files take more than " + iosched.Bytes(outsideGoMaxBytes))
 		}
 		if runsTests && filepath.Ext(rel) == ".go" && !strings.HasPrefix(rel, "vendor"+string(filepath.Separator)) {
 			src, err := os.ReadFile(path)
 			if err != nil {
-				return err
+				return keep(outsideGoUnread(rel, err))
 			}
 			if file := outsideGoNamesFile(root, path, src); file != "" {
-				return fmt.Errorf("outside Go tree names %s, which the host does not have", file)
+				return keep(name + " names " + outsideGoName(file) + ", which the host does not have")
 			}
 		}
 		return nil
 	})
-	return err == nil
+	if err != nil {
+		return fmt.Sprintf("its files cannot be listed (%v)", err)
+	}
+	return why
 }
 
-func outsideGoSubcommandIndex(argv []string) int {
+// outsideGoSubcommand is the place of go's subcommand in argv, -1 for none,
+// and whether a -C before it runs go in another directory than the one sent to
+// the host.
+func outsideGoSubcommand(argv []string) (at int, chdir bool) {
 	for i := 1; i < len(argv); i++ {
-		// -C runs go in another directory than the one sent to the host.
-		if argv[i] == "-C" || strings.HasPrefix(argv[i], "-C=") {
-			return -1
+		switch {
+		case argv[i] == "-C":
+			chdir = true
+			i++
+		case strings.HasPrefix(argv[i], "-C="):
+			chdir = true
+		case !strings.HasPrefix(argv[i], "-"):
+			return i, chdir
 		}
-		if strings.HasPrefix(argv[i], "-") {
-			continue
-		}
-		return i
 	}
-	return -1
+	return -1, chdir
 }
 
 // sameDir reports whether a and b name one directory, through symlinks.

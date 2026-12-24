@@ -545,7 +545,9 @@ it, no local `replace`, no symlink that leads out, no top-level `out` or
 entries and 256 MiB. `-C`, `-modfile` (in `GOFLAGS` too), a `GOWORK` other than
 `off`, a package above the directory, or a test that names an existing file
 above the module keeps it here; graft does not see a path that the code
-computes. **A secret under an ordinary file name is sent.**
+computes. The line that says the run stays here names the first of these it
+finds, such as `testdata/x.env` or `-modfile`. **A secret under an ordinary file
+name is sent.**
 
 ### What keeps a step here
 
