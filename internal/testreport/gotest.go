@@ -219,11 +219,9 @@ func goTestRun(words []string) (value, skip string, found bool) {
 			}
 			// Off is go's default for every switch here. Only -json and -v
 			// change the stream with it: no run events, nothing to check.
-			on, err := strconv.ParseBool(inline)
-			if err != nil {
-				return "", "", false // go test itself fails on it
-			}
-			if !on && (name == "json" || name == "v") {
+			// go test itself fails on another value.
+			on, valid := switchValues[inline]
+			if !valid || !on && (name == "json" || name == "v") {
 				return "", "", false
 			}
 			continue
@@ -248,6 +246,12 @@ func goTestRun(words []string) (value, skip string, found bool) {
 		}
 	}
 	return value, skip, found
+}
+
+// switchValues are the booleans go's flag package reads.
+var switchValues = map[string]bool{
+	"1": true, "t": true, "T": true, "true": true, "TRUE": true, "True": true,
+	"0": false, "f": false, "F": false, "false": false, "FALSE": false, "False": false,
 }
 
 // atLeastOne says whether value is decimal digits of a number of at least 1;
