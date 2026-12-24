@@ -38,11 +38,10 @@ func (a *App) WorktreeAdd(ctx context.Context, o WorktreeAddOptions) error {
 	if err != nil {
 		return err
 	}
-	trees, err := listWorktrees(repo)
+	main, err := repo.MainWorktreePath()
 	if err != nil {
 		return err
 	}
-	main := trees[0].path
 	exists, err := repo.RefExists("refs/heads/" + o.Branch)
 	if err != nil {
 		return err

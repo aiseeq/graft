@@ -410,7 +410,7 @@ func staleChangedFiles(repo *gitx.Repo, visited map[string]bool) ([]staleFile, e
 }
 
 func staleChangedCopyFiles(repo *gitx.Repo, seen map[string]bool) ([]staleFile, error) {
-	main, err := mainWorktreePath(repo)
+	main, err := repo.MainWorktreePath()
 	if err != nil {
 		return nil, err
 	}

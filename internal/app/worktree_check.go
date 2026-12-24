@@ -178,7 +178,7 @@ func linkedWorktreeAt(path string) (*gitx.Repo, error) {
 // mainWorktreeConfig is the config that finds the trunk: a branch's own config
 // would choose whose rules judge it.
 func mainWorktreeConfig(repo *gitx.Repo) (*config.Config, error) {
-	main, err := mainWorktreePath(repo)
+	main, err := repo.MainWorktreePath()
 	if err != nil {
 		return nil, err
 	}

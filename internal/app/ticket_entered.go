@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/gitroot"
+
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/tasks"
 )
@@ -190,9 +192,13 @@ func (s *enteredCommits) firstIn(e ticketEntry, ticket journalTicket, notes tick
 }
 
 // hasTicketFolder is one stat: a project without docs/tasks pays no more
-// than that for its notes.
+// than that for its notes. Without a main checkout around .git there are none.
 func hasTicketFolder(repo *gitx.Repo) bool {
-	st, err := os.Stat(filepath.Join(filepath.Dir(repo.CommonDir), "docs", "tasks"))
+	main := gitroot.MainFromCommon(repo.CommonDir)
+	if main == "" {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(main, "docs", "tasks"))
 	return err == nil && st.IsDir() || err != nil && !errors.Is(err, fs.ErrNotExist)
 }
 

@@ -16,15 +16,14 @@ func (a *App) warnStaleWorktreeLinks(repo *gitx.Repo, cfg *config.Config) {
 	if len(cfg.Worktree.Link) == 0 {
 		return
 	}
-	trees, err := listWorktrees(repo)
+	main, err := repo.MainWorktreePath()
 	if err != nil {
-		a.warn("worktree.link: listing worktrees: %v", err)
+		a.warn("worktree.link: %v", err)
 		return
 	}
-	if len(trees) == 0 || filepath.Clean(trees[0].path) == filepath.Clean(repo.Root) {
+	if filepath.Clean(main) == filepath.Clean(repo.Root) {
 		return
 	}
-	main := trees[0].path
 	for _, group := range cfg.Worktree.Link {
 		var differing string
 		for _, key := range group.Key {

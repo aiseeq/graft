@@ -40,16 +40,13 @@ func (a *App) WorktreeArchive(ctx context.Context, o WorktreeArchiveOptions) err
 	if err != nil {
 		return err
 	}
-	trees, err := listWorktrees(repo)
+	main, err := repo.MainWorktreePath()
 	if err != nil {
 		return err
 	}
-	if len(trees) == 0 {
-		return fmt.Errorf("git lists no worktrees")
-	}
-	repo, err = gitx.Open(trees[0].path)
+	repo, err = gitx.Open(main)
 	if err != nil {
-		return fmt.Errorf("open main worktree %s: %w", trees[0].path, err)
+		return fmt.Errorf("open main worktree %s: %w", main, err)
 	}
 	cfg, err := mainWorktreeConfig(repo)
 	if err != nil {

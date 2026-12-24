@@ -160,6 +160,36 @@ func (r *Repo) MainWorktree() (string, error) {
 	return gitroot.MainWorktree(r.Root, r.GitDir, r.CommonDir, r.Git)
 }
 
+// MainWorktreePath returns the folder that holds the files of the main
+// worktree: MainWorktree or, where git knows no main checkout (a bare
+// repository; a linked worktree whose common directory is apart from the
+// checkout and has no core.worktree), the folder git worktree list names
+// first.
+func (r *Repo) MainWorktreePath() (string, error) {
+	main, err := r.MainWorktree()
+	if err == nil {
+		return main, nil
+	}
+	if _, failed := errors.AsType[*Error](err); failed {
+		return "", err
+	}
+	// The error is the same for core.worktree not set and not read.
+	if _, configErr := r.Git("config", "--path", "--default", "", "--get", "core.worktree"); configErr != nil {
+		return "", fmt.Errorf("%w: %w", err, configErr)
+	}
+	return ProjectPath(r.CommonDir), nil
+}
+
+// ProjectPath is the folder of the repository with the common directory
+// commonDir, told without git: the one that holds .git, or commonDir itself
+// under another name.
+func ProjectPath(commonDir string) string {
+	if main := gitroot.MainFromCommon(commonDir); main != "" {
+		return main
+	}
+	return commonDir
+}
+
 // GitEnv runs git with extra environment entries (KEY=VALUE).
 func (r *Repo) GitEnv(env []string, args ...string) (string, error) {
 	return run(r.Root, r.indexEnv(env), nil, args...)

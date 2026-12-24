@@ -29,9 +29,15 @@ func (r *Runner) unlinkWorktreeLinks(name string) error {
 	if filepath.Clean(repo.GitDir) == filepath.Clean(repo.CommonDir) {
 		return nil
 	}
-	main := filepath.Dir(repo.CommonDir)
-	realMain, err := filepath.EvalSymlinks(main)
+	main, err := repo.MainWorktreePath()
 	if err != nil {
+		return fmt.Errorf("worktree.link: the main worktree: %w", err)
+	}
+	realMain, err := filepath.EvalSymlinks(main)
+	if errors.Is(err, os.ErrNotExist) {
+		// core.worktree names a checkout that is gone: a link there dangles.
+		realMain = main
+	} else if err != nil {
 		return fmt.Errorf("worktree.link: the main worktree: %w", err)
 	}
 	for _, p := range paths {

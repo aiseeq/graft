@@ -194,15 +194,11 @@ func (g *glintCheck) prepare(ctx context.Context, dir string) error {
 	}
 	// Links and copies come from the main worktree, as for graft worktree
 	// add, whichever worktree the deploy runs from.
-	trees, err := listWorktrees(g.repo)
-	if err == nil && len(trees) == 0 {
-		err = errors.New("the main worktree is unknown")
-	}
+	main, err := g.repo.MainWorktreePath()
 	if err != nil {
 		g.a.warn("glint runs without worktree.link links, worktree.copy files and setups: %v", err)
 		return nil
 	}
-	main := trees[0].path
 	var setups []string
 	if len(cfg.Worktree.Link) > 0 {
 		if setups, err = g.a.linkWorktree(main, dir); err != nil {

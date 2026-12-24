@@ -8074,15 +8074,11 @@ func prepareInstall(ctx context.Context, repo *gitx.Repo, head, file, to string)
 }
 
 func refusingLinkedWorktreeBinary(repo *gitx.Repo, name string) error {
-	worktrees, err := repo.Git("worktree", "list", "--porcelain")
+	main, err := repo.MainWorktreePath()
 	if err != nil {
-		return fmt.Errorf("install %s: listing worktrees: %w", name, err)
+		return fmt.Errorf("install %s: %w", name, err)
 	}
-	mainWorktree := strings.TrimPrefix(strings.SplitN(worktrees, "\n", 2)[0], "worktree ")
-	if mainWorktree == worktrees || mainWorktree == "" {
-		return fmt.Errorf("install %s: unexpected git worktree list output: %q", name, worktrees)
-	}
-	return fmt.Errorf("install %s: refusing Go binary without vcs.revision from linked worktree; go build does not embed VCS metadata there, install from the main worktree (%s) after merging", name, filepath.FromSlash(mainWorktree))
+	return fmt.Errorf("install %s: refusing Go binary without vcs.revision from linked worktree; go build does not embed VCS metadata there, install from the main worktree (%s) after merging", name, main)
 }
 
 // installMode is the mode a file is installed with: executable for a file

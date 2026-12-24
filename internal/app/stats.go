@@ -479,11 +479,7 @@ type heavyKey struct{ repo, task string }
 // heavyRepoName names a repository by its shared Git directory: the
 // directory that holds .git, or a bare repository without its .git suffix.
 func heavyRepoName(repo string) string {
-	dir := filepath.Clean(repo)
-	if filepath.Base(dir) == ".git" {
-		dir = filepath.Dir(dir)
-	}
-	return strings.TrimSuffix(filepath.Base(dir), ".git")
+	return strings.TrimSuffix(filepath.Base(repoProjectPath(filepath.Clean(repo))), ".git")
 }
 
 // heavySkippedLine is the one line under the table for the tasks with enough

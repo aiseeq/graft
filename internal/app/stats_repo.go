@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
@@ -245,10 +246,7 @@ func addKnownRepo(known map[string]map[string]bool, commonDir string) {
 }
 
 func repoProjectPath(commonDir string) string {
-	if filepath.Base(commonDir) == ".git" {
-		return filepath.Dir(commonDir)
-	}
-	return commonDir
+	return gitx.ProjectPath(commonDir)
 }
 
 func profileRepository(record *stats.Record) string {

@@ -1570,7 +1570,7 @@ var errIgnoredLimit = errors.New("ignored data limit reached")
 // own data, and a file the source lacks is the only copy.
 func (c *cleaner) sameAsCopySource(file, rel string) (bool, error) {
 	if c.mainPath == "" {
-		main, err := mainWorktreePath(c.repo)
+		main, err := c.repo.MainWorktreePath()
 		if err != nil {
 			return false, err
 		}
@@ -1632,19 +1632,6 @@ func sameContent(a, b string) (same bool, err error) {
 			return endA && endB, nil
 		}
 	}
-}
-
-// mainWorktreePath is the main worktree of repo's repository: git lists it
-// first, a bare repository's folder included.
-func mainWorktreePath(repo *gitx.Repo) (string, error) {
-	trees, err := listWorktrees(repo)
-	if err != nil {
-		return "", err
-	}
-	if len(trees) == 0 {
-		return "", fmt.Errorf("%s: git lists no worktrees", repo.Root)
-	}
-	return trees[0].path, nil
 }
 
 func disposableDirectoryPath(name string) bool {

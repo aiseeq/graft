@@ -694,17 +694,9 @@ func (s *mergeState) installMerged() error {
 }
 
 func (s *mergeState) prepareWorktree() error {
-	var err error
-	trees, err := listWorktrees(s.repo)
+	main, err := s.repo.MainWorktreePath()
 	if err != nil {
 		return err
-	}
-	if len(trees) == 0 {
-		return errors.New("the repository has no main worktree")
-	}
-	main, err := filepath.Abs(trees[0].path)
-	if err != nil {
-		return fmt.Errorf("resolving main worktree path: %w", err)
 	}
 	s.tmp, err = os.MkdirTemp("", "graft-merge-*")
 	if err != nil {
