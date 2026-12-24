@@ -789,7 +789,7 @@ func (p *worktreeArchivePlan) removeRemoteBranches(a *App, c *cleaner, o Worktre
 			a.printf("remote branch %s remains on %s: %s", p.branch, remote, why)
 			continue
 		}
-		deleted, err := c.deleteRemoteBranch(remote, p.branch, sha)
+		deleted, err := c.deleteRemoteBranch(remote, p.branch, sha, false)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("remote branch %s on %s is not removed: %w", p.branch, remote, err))
 		} else if deleted {
@@ -875,8 +875,7 @@ func (a *App) listWorktreeArchives(repo *gitx.Repo, match string) error {
 	if err != nil {
 		return err
 	}
-	found := false
-	var readErrors []error
+	found, unread := false, false
 	for tag := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
 		if tag == "" {
 			continue
@@ -884,20 +883,19 @@ func (a *App) listWorktreeArchives(repo *gitx.Repo, match string) error {
 		ref := "refs/tags/" + tag
 		kind, err := repo.Git("cat-file", "-t", ref)
 		if err != nil {
-			tagErr := fmt.Errorf("read archive tag %s: %w", tag, err)
-			fmt.Fprintf(a.Stdout, "%s: error: %v\n", tag, err)
-			readErrors = append(readErrors, tagErr)
-			found = true
+			if re != nil && !re.MatchString(tag) {
+				continue
+			}
+			a.printArchiveTagError(tag, err)
+			unread = true
 			continue
 		}
 		var reason, line string
 		if strings.TrimSpace(kind) == "tag" {
 			record, err := repo.Git("cat-file", "tag", ref)
 			if err != nil {
-				tagErr := fmt.Errorf("read archive tag %s: %w", tag, err)
-				fmt.Fprintf(a.Stdout, "%s: error: %v\n", tag, err)
-				readErrors = append(readErrors, tagErr)
-				found = true
+				a.printArchiveTagError(tag, err)
+				unread = true
 				continue
 			}
 			_, reason, _ = strings.Cut(record, "\n\n")
@@ -906,21 +904,22 @@ func (a *App) listWorktreeArchives(repo *gitx.Repo, match string) error {
 		} else if strings.TrimSpace(kind) == "commit" {
 			commit, err := revParse(repo, ref)
 			if err != nil {
-				tagErr := fmt.Errorf("read archive tag %s: %w", tag, err)
-				fmt.Fprintf(a.Stdout, "%s: error: %v\n", tag, err)
-				readErrors = append(readErrors, tagErr)
-				found = true
+				a.printArchiveTagError(tag, err)
+				unread = true
 				continue
 			}
 			reason = "no reason recorded"
 			line = fmt.Sprintf("%s: %s (no reason recorded)", tag, commit)
 		} else {
-			err := fmt.Errorf("unexpected object type %q", strings.TrimSpace(kind))
-			tagErr := fmt.Errorf("read archive tag %s: %w", tag, err)
-			fmt.Fprintf(a.Stdout, "%s: error: %v\n", tag, err)
-			readErrors = append(readErrors, tagErr)
-			found = true
-			continue
+			objectType := strings.TrimSpace(kind)
+			object, err := revParse(repo, ref)
+			if err != nil {
+				a.printArchiveTagError(tag, err)
+				unread = true
+				continue
+			}
+			reason = "no reason recorded"
+			line = fmt.Sprintf("%s: %s %s (no reason recorded)", tag, objectType, object)
 		}
 		if re != nil && !re.MatchString(tag+"\n"+reason) {
 			continue
@@ -944,8 +943,16 @@ func (a *App) listWorktreeArchives(repo *gitx.Repo, match string) error {
 		fmt.Fprintf(a.Stdout, "%s: %s (local draft, on no remote: git show --first-parent %s)\n", ref, reason, ref)
 		found = true
 	}
-	if !found {
+	if !found && !unread {
 		a.printf("no archive tags")
 	}
-	return errors.Join(readErrors...)
+	if unread {
+		return errors.New("one or more archive tags could not be read")
+	}
+	return nil
+}
+
+// printArchiveTagError is one line of the list, whatever git printed.
+func (a *App) printArchiveTagError(tag string, err error) {
+	fmt.Fprintf(a.Stdout, "%s: error: %s\n", tag, strings.Join(strings.Fields(err.Error()), " "))
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/gittest"
+	"github.com/aiseeq/graft/v2/internal/gitx"
 )
 
 type syncPushFixture struct {
@@ -452,6 +453,24 @@ func TestWorktreeSyncPushIgnoresUnselectedLocalBranchUpstream(t *testing.T) {
 	f.commit(f.work, "work")
 	if err := f.sync("origin/main"); err != nil {
 		t.Fatalf("sync to remote trunk with unrelated local main upstream: %v", err)
+	}
+}
+
+func TestWorktreeSyncBranchIsPushedExcludesTrunkAndOtherUpstream(t *testing.T) {
+	f := newSyncPushFixture(t, false)
+	f.git(f.work, "checkout", "-q", "-b", "develop", "origin/main")
+	f.git(f.work, "push", "-q", "-u", "origin", "develop")
+	repo, err := gitx.Open(f.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if worktreeSyncBranchIsPushed(repo, "develop", "origin/develop", []string{"origin"}) {
+		t.Fatal("trunk branch was reported as pushed feature branch")
+	}
+	f.git(f.work, "checkout", "-q", "-b", "feature", "origin/main")
+	f.git(f.work, "branch", "--set-upstream-to=origin/develop", "feature")
+	if worktreeSyncBranchIsPushed(repo, "feature", "origin/main", []string{"origin"}) {
+		t.Fatal("branch tracking another remote branch was reported as pushed")
 	}
 }
 

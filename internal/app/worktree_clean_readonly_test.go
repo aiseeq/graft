@@ -151,6 +151,59 @@ func TestWorktreeCleanArchivedRemoteKeepsBranchWithoutFailing(t *testing.T) {
 	}
 }
 
+func simulateArchivedDryRunResponse(t *testing.T, f *cleanReadOnlyFixture) {
+	t.Helper()
+
+	receivePack := filepath.Join(f.root, "receive-pack")
+	script := fmt.Sprintf("#!/bin/sh\nprintf 'called\\n' >> %q\nprintf 'remote: %%s\\n' %q >&2\nexit 1\n", f.hookCount, archivedPushMessage)
+	if err := os.WriteFile(receivePack, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "config", "remote.origin.receivepack", receivePack)
+	cmd.Dir = f.work
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git config receivepack: %v\n%s", err, out)
+	}
+}
+
+func TestWorktreeCleanDryRunKeepsArchivedRemoteBranch(t *testing.T) {
+	f := newCleanReadOnlyFixture(t, archivedPushMessage, "merged")
+	simulateArchivedDryRunResponse(t, f)
+	f.cleaner.opts.Apply = false
+	if err := f.cleaner.deleteRemoteCopy("origin", "merged"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.output.String(); !strings.Contains(got, "kept      origin/merged: origin is read-only (archived); the branch stays") || strings.Contains(got, "would remove") {
+		t.Fatalf("dry-run output = %q, want kept reason and no removal", got)
+	}
+	f.cleaner.summary()
+	if !strings.Contains(f.output.String(), "dry run: graft worktree clean --apply removes 0") {
+		t.Fatalf("dry-run summary counts archived branch for removal: %s", f.output.String())
+	}
+	if calls := f.hookCalls(t); calls != 1 {
+		t.Fatalf("dry-run hook calls = %d, want 1", calls)
+	}
+}
+
+func TestWorktreeCleanDryRunChecksArchivedRemoteOnce(t *testing.T) {
+	f := newCleanReadOnlyFixture(t, archivedPushMessage, "merged-a", "merged-b")
+	simulateArchivedDryRunResponse(t, f)
+	f.cleaner.opts.Apply = false
+	for _, branch := range []string{"merged-a", "merged-b"} {
+		if err := f.cleaner.deleteRemoteCopy("origin", branch); err != nil {
+			t.Fatalf("deleteRemoteCopy(%q): %v", branch, err)
+		}
+	}
+	if calls := f.hookCalls(t); calls != 1 {
+		t.Fatalf("dry-run hook calls = %d, want 1", calls)
+	}
+	for _, branch := range []string{"merged-a", "merged-b"} {
+		if !strings.Contains(f.output.String(), "kept      origin/"+branch+": origin is read-only (archived); the branch stays") {
+			t.Errorf("output lacks kept line for %s: %s", branch, f.output.String())
+		}
+	}
+}
+
 func TestWorktreeCleanStalePatchIDsIgnoreVersionBump(t *testing.T) {
 	dir := t.TempDir()
 	env := append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",

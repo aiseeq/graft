@@ -72,6 +72,7 @@ type cleaner struct {
 	remotes             []string
 	remoteBranchChecked map[string]bool
 	readOnlyRemotes     map[string]bool
+	dryRunRemoteChecked map[string]bool
 	now                 time.Time
 	counts              map[string]int
 	remoteSkipReported  bool
@@ -2289,12 +2290,24 @@ func (c *cleaner) deleteRemoteCopy(remote, name string) error {
 		}
 		why = "by content in " + remote + "/" + trunkName
 	}
-	if !c.opts.Apply {
-		c.line("would remove", "branch "+remote+"/"+name, why)
-		return nil
-	}
 	if c.readOnlyRemotes[remote] {
 		c.line("kept", remote+"/"+name, remote+" is read-only (archived); the branch stays")
+		return nil
+	}
+	if !c.opts.Apply {
+		if c.dryRunRemoteChecked == nil {
+			c.dryRunRemoteChecked = map[string]bool{}
+		}
+		if !c.dryRunRemoteChecked[remote] {
+			c.dryRunRemoteChecked[remote] = true
+			if _, err := c.deleteRemoteBranch(remote, name, sha, true); err != nil {
+				return err
+			}
+			if c.readOnlyRemotes[remote] {
+				return nil
+			}
+		}
+		c.line("would remove", "branch "+remote+"/"+name, why)
 		return nil
 	}
 	if !merged {
@@ -2302,7 +2315,7 @@ func (c *cleaner) deleteRemoteCopy(remote, name string) error {
 			return err
 		}
 	}
-	deleted, err := c.deleteRemoteBranch(remote, name, sha)
+	deleted, err := c.deleteRemoteBranch(remote, name, sha, false)
 	if err != nil {
 		return err
 	}
@@ -2444,12 +2457,17 @@ func (c *cleaner) remoteGit(args ...string) (string, error) {
 
 // deleteRemoteBranch deletes only the remote head at the checked SHA. A
 // concurrent push changes the lease and leaves that newer head in place.
-func (c *cleaner) deleteRemoteBranch(remote, name, sha string) (bool, error) {
-	out, err := c.repo.Git("push", "--porcelain", remote, "--force-with-lease=refs/heads/"+name+":"+sha, "--delete", name)
+func (c *cleaner) deleteRemoteBranch(remote, name, sha string, dryRun bool) (bool, error) {
+	args := []string{"push", "--porcelain"}
+	if dryRun {
+		args = append(args, "--dry-run")
+	}
+	args = append(args, remote, "--force-with-lease=refs/heads/"+name+":"+sha, "--delete", name)
+	out, err := c.repo.Git(args...)
 	if err == nil {
 		return true, nil
 	}
-	if strings.Contains(out, "\t[rejected] (stale info)") {
+	if !dryRun && strings.Contains(out, "\t[rejected] (stale info)") {
 		c.line("kept", remote+"/"+name, "new commits on "+remote+" since the check at "+sha[:12])
 		return false, nil
 	}
@@ -2460,6 +2478,9 @@ func (c *cleaner) deleteRemoteBranch(remote, name, sha string) (bool, error) {
 		}
 		c.readOnlyRemotes[remote] = true
 		c.line("kept", remote+"/"+name, remote+" is read-only (archived); the branch stays")
+		return false, nil
+	}
+	if dryRun {
 		return false, nil
 	}
 	// Gone from the remote since the fetch: git tells only in stderr, in the

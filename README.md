@@ -4825,7 +4825,9 @@ and its copies, and the repeated command goes on from there.
   `--trunk` the branches of the remotes are left alone.
 
 `graft worktree archive --list [<RE>]` lists the archive tags and the local
-drafts with their reasons.
+drafts with their reasons. Lightweight tags show their object type and ID
+with `(no reason recorded)`. Unreadable matching tags print an error and make
+the command exit with code 1.
 
 `graft worktree add [--trunk <ref>] <branch> [<base>]` makes a worktree at
 `<user cache>/worktrees/<repository>/<branch, / as ->` (`~/.cache` on Linux),
