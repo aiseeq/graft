@@ -384,8 +384,8 @@ type Leaks struct {
 	// (github.com/someone/): a repository pushing to one is public.
 	PublicRemotes []string `yaml:"public_remotes"`
 	// PrivateRemotes are remote URL prefixes in the same form that make a
-	// repository private even under a public prefix: the narrower prefix
-	// wins (github.com/someone/secret-tool under github.com/someone/).
+	// repository private under any public prefix, a narrower one too:
+	// github.com/someone/secret-tool under github.com/someone/.
 	PrivateRemotes []string `yaml:"private_remotes"`
 	// PrivateSources are private project directories; the Go identifiers
 	// they declare are private names.

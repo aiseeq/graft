@@ -24,7 +24,7 @@ import (
 
 // WhyHostWrote starts the here reason of a step that wrote files in the
 // host's copy of the tree: nothing written there comes back, so the step
-// runs here, now and from then on (the stats remember it).
+// runs here, now and for the next days (the stats remember it).
 const WhyHostWrote = "wrote files on the host: "
 
 const WhyHostGit = "used git on the host: "
