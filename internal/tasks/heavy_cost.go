@@ -8,7 +8,7 @@ import (
 
 // costKey names the running task for its cost: a step sent here by the key
 // it came with, an exec by its command and the kinds of it, a task by its
-// profile.
+// profile and arguments: one test and all of them differ a hundredfold.
 func (r *Runner) costKey(f *frame) stats.CostKey {
 	if f.worker != nil {
 		if key, ok := stats.ParseCostKey(f.worker.cost); ok {

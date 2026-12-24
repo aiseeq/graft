@@ -420,7 +420,8 @@ type frame struct {
 	// stepEnd leaves the mark its next step continues by.
 	worker  *workerStep
 	stepEnd func() error
-	// argv is the command of an exec, which with its profile names its cost.
+	// argv is the command of an exec or the arguments a task was given: with the
+	// profile it names the cost.
 	// forecast is what load.order: cost expected of the task, nil without it.
 	argv             []string
 	forecast         *stats.CostForecast
@@ -3250,7 +3251,7 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 	f := r.begin(ctx, name)
 	f.args = stats.RunPlain
 	if len(args) > 0 {
-		f.args = stats.RunArgs
+		f.args, f.argv = stats.RunArgs, args
 	}
 	r.recordRushEntry(f, spans)
 	var releaseStack func() error

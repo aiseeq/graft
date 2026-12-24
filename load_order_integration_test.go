@@ -14,26 +14,31 @@ import (
 // TestLoadOrderKeepsWhatHeavyRunsCost: with load.order: cost the record of a
 // heavy run has the forecast its place came from beside what it took: nothing
 // is known of the first run, the profile tells the second and the command the
-// third. Without the key no cost is kept.
+// third. The arguments of a task are a part of its command. Without the key no
+// cost is kept.
 func TestLoadOrderKeepsWhatHeavyRunsCost(t *testing.T) {
+	exec := []string{"exec", "--heavy", "--", helperBin, "ok"}
+	one, other := []string{"run", "suite", "--", "TestOne"}, []string{"run", "suite", "--", "TestOther"}
 	for _, tc := range []struct {
 		name, load string
+		runs       [][]string
 		want       []string
 	}{
-		{"cost", "order: cost", []string{"none", "profile", "step"}},
-		{"arrival", "", []string{"", "", ""}},
+		{"cost", "order: cost", [][]string{exec, exec, exec}, []string{"none", "profile", "step"}},
+		{"cost of a task", "order: cost", [][]string{one, one, other, one}, []string{"none", "profile", "profile", "step"}},
+		{"arrival", "", [][]string{exec, exec, exec}, []string{"", "", ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f, statsFile := statsRepo(t, "")
+			f, statsFile := statsRepo(t, "tasks:\n  suite:\n    heavy: true\n    run: ["+helperStep("ok", "{args}")+"]\n")
 			if tc.load != "" {
 				userConfig := filepath.Join(t.TempDir(), "user-config")
 				writeFile(t, filepath.Join(userConfig, "graft", "config.yaml"), strings.Replace(testLoadConfig, "}", ", "+tc.load+"}", 1))
 				writeTestPressure(t, userConfig)
 				f.env = append(f.env, "XDG_CONFIG_HOME="+userConfig, "APPDATA="+userConfig)
 			}
-			for range 3 {
-				if out, code := f.graft("", "exec", "--heavy", "--", helperBin, "ok"); code != 0 {
-					t.Fatalf("graft exec --heavy: exit %d\n%s", code, out)
+			for _, run := range tc.runs {
+				if out, code := f.graft("", run...); code != 0 {
+					t.Fatalf("graft %q: exit %d\n%s", run, code, out)
 				}
 			}
 			var got []string
@@ -59,7 +64,7 @@ func TestLoadOrderKeepsWhatHeavyRunsCost(t *testing.T) {
 			}
 		})
 	}
-	f, _ := statsRepo(t, "")
+	f, _ := statsRepo(t, "tasks:\n  suite:\n    heavy: true\n    run: ["+helperStep("ok", "{args}")+"]\n")
 	userConfig := filepath.Join(t.TempDir(), "user-config")
 	writeFile(t, filepath.Join(userConfig, "graft", "config.yaml"), "load: {order: cheap}\n")
 	f.env = append(f.env, "XDG_CONFIG_HOME="+userConfig, "APPDATA="+userConfig)
