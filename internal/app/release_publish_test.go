@@ -59,6 +59,47 @@ func TestReleaseGatePublishesRaiseLeftByInstall(t *testing.T) {
 	}
 }
 
+// TestForgetRaiseOriginsKeepsWhatItCannotJudge: an old raise on no branch is
+// abandoned and its ref goes; one a branch holds, and one whose branches
+// cannot all be read, keep theirs, and the unread branch is said.
+func TestForgetRaiseOriginsKeepsWhatItCannotJudge(t *testing.T) {
+	root := t.TempDir()
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "config", "user.name", "Test")
+	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
+	gittest.Run(t, root, "commit", "-q", "--allow-empty", "-m", "base")
+	t.Setenv("GIT_COMMITTER_DATE", "2001-02-03T04:05:06Z")
+	tree := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD^{tree}"))
+	raise := strings.TrimSpace(gittest.Run(t, root, "commit-tree", tree, "-p", "HEAD", "-m", "raise"))
+	ref := raiseOriginRef(raise)
+	gittest.Run(t, root, "update-ref", ref, raise)
+	repo, err := gitx.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := func() bool { return gittest.Run(t, root, "for-each-ref", ref) != "" }
+
+	gittest.Run(t, root, "update-ref", "refs/heads/holds", raise)
+	if err := forgetPublishedRaiseOrigins(repo); err != nil || !kept() {
+		t.Fatalf("a raise a branch holds: err %v, ref kept %v; want it kept", err, kept())
+	}
+	gittest.Run(t, root, "update-ref", "-d", "refs/heads/holds")
+
+	unread := filepath.Join(root, ".git", "refs", "heads", "unread")
+	if err := os.WriteFile(unread, []byte(strings.Repeat("1", 40)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := forgetPublishedRaiseOrigins(repo); err == nil || !kept() {
+		t.Fatalf("a branch that cannot be read: err %v, ref kept %v; want an error and the ref", err, kept())
+	}
+	if err := os.Remove(unread); err != nil {
+		t.Fatal(err)
+	}
+	if err := forgetPublishedRaiseOrigins(repo); err != nil || kept() {
+		t.Fatalf("an abandoned raise: err %v, ref kept %v; want it gone", err, kept())
+	}
+}
+
 func TestAdvanceRaisedModulesDoesNotRecordFailedFastForward(t *testing.T) {
 	root := t.TempDir()
 	gittest.Run(t, root, "init", "-q", "-b", "main")

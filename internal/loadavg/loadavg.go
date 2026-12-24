@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"strconv"
-	"strings"
+
+	"github.com/aiseeq/akit/v2/pressure"
 )
 
 // FileEnv, when set, is read instead of /proc/loadavg: for tests.
@@ -31,13 +31,9 @@ func Read() (float64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("the load average: %w", err)
 	}
-	fields := strings.Fields(string(data))
-	if len(fields) == 0 {
-		return 0, fmt.Errorf("%s is empty", path)
-	}
-	load, err := strconv.ParseFloat(fields[0], 64)
+	load, err := pressure.ParseLoadAvg(string(data))
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", path, err)
 	}
-	return load, nil
+	return load.Avg1, nil
 }

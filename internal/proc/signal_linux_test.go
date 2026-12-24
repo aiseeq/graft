@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -214,4 +215,39 @@ func TestStopOnCancelPreservesDeadlineError(t *testing.T) {
 func running(pid int) bool {
 	zombie, err := isZombie(pid)
 	return err == nil && !zombie
+}
+
+// TestResendSignalsOnlyWhatIsLeft: a process the last round did not reach is
+// signalled again while the scan still finds it, and no more once it has left
+// the reaper's session, as a daemon does.
+func TestResendSignalsOnlyWhatIsLeft(t *testing.T) {
+	cmd := exec.Command("sleep", "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+
+	left, err := orphans()
+	if err != nil || slices.Contains(left, pid) {
+		t.Fatalf("orphans = %v, %v; want none of another session", left, err)
+	}
+	missed := []unsentSignal{{pid: pid, sig: unix.SIGTERM}}
+	r := &reaper{unsent: slices.Clone(missed)}
+	r.resend(left)
+	select {
+	case err := <-ended:
+		t.Fatalf("a process that left the session ended: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	r = &reaper{unsent: missed}
+	r.resend([]int{pid})
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a process still left was not signalled again")
+	}
 }

@@ -41,9 +41,7 @@ func (m *machine) applyCPU(v pressure.Verdict) pressure.Verdict {
 		}
 	}
 	if v.Measure == pressure.CPU || m.ignoreCPUPressure || m.passesCPU() {
-		skipped := v.Skipped
-		v = pressure.Rule(v.Load, m.limits, append(slices.Clone(skipped), pressure.ErrNoRunnable, pressure.ErrNoLoadAvg))
-		v.Skipped = skipped
+		v = v.WithoutCPU(m.limits)
 	}
 	return v
 }
