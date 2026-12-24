@@ -447,11 +447,11 @@ func run(ctx context.Context, a *app.App, args []string) int {
 			if err != nil && !errors.As(err, &exitCode) && !errors.As(err, &coded) {
 				err = &app.ExitCodeError{Code: app.ExitGraft, Err: err}
 			}
-			return runError(a, err)
+			return runError(ctx, a, err)
 		}
 		return runArgs(ctx, a, args, fail)
 	}
-	return runArgs(ctx, a, args, func(err error) int { return runError(a, err) })
+	return runArgs(ctx, a, args, func(err error) int { return runError(ctx, a, err) })
 }
 
 // runArgs runs the command line, its result through fail.
@@ -571,7 +571,29 @@ func misplacedDir(a *app.App, args []string) error {
 	return nil
 }
 
-func runError(a *app.App, err error) int {
+// lastWordWait is how long a stopped graft waits for a reader of its last
+// message.
+const lastWordWait = time.Second
+
+// lastWord prints the message graft ends with. The caller of a stopped graft
+// may hold the pipe open and read it no more, as a dead ssh session does.
+func lastWord(ctx context.Context, w io.Writer, err error, words ...any) {
+	if ctx.Err() == nil && !errors.Is(err, tasks.ErrOutputUnread) {
+		fmt.Fprintln(w, words...)
+		return
+	}
+	said := make(chan struct{})
+	go func() {
+		fmt.Fprintln(w, words...)
+		close(said)
+	}()
+	select {
+	case <-said:
+	case <-time.After(lastWordWait):
+	}
+}
+
+func runError(ctx context.Context, a *app.App, err error) int {
 	var exitCode *app.ExitCodeError
 	var coded *tasks.HeavyRefusalError
 	switch {
@@ -586,7 +608,7 @@ func runError(a *app.App, err error) int {
 		}
 		return 2
 	case errors.As(err, &exitCode):
-		fmt.Fprintln(a.Stderr, "graft:", err)
+		lastWord(ctx, a.Stderr, err, "graft:", err)
 		return exitCode.Code
 	case errors.As(err, &coded):
 		if marker := os.Getenv(tasks.RefusalMarkerEnv); marker != "" {
@@ -594,10 +616,10 @@ func runError(a *app.App, err error) int {
 				fmt.Fprintln(a.Stderr, "graft: writing refusal marker:", writeErr)
 			}
 		}
-		fmt.Fprintln(a.Stderr, "graft:", err)
+		lastWord(ctx, a.Stderr, err, "graft:", err)
 		return coded.ExitCode()
 	default:
-		fmt.Fprintln(a.Stderr, "graft:", err)
+		lastWord(ctx, a.Stderr, err, "graft:", err)
 		return 1
 	}
 }

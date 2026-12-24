@@ -412,10 +412,11 @@ on the same signals. A deploy and the grafts it starts react to Ctrl-C only.
 In `ssh host graft …` the loss of stdout alone is enough: of a client gone from a
 shared connection (`ControlMaster`) sshd closes nothing else. So `ssh host graft
 … | head -1` stops graft at the next output after `head` ends; `ssh host 'graft …
-| head -1'` does not.
+| head -1'` does not. With its output in a pipe of the remote shell, as in `ssh
+host 'graft … | tee log'`, graft does not learn that the client is gone.
 
-A stopped graft does not wait for a reader of its output: after 3 seconds
-without room in the pipe it drops what is there.
+A stopped graft waits a few seconds at most for a reader of its output; a deploy
+waits on.
 
 `go` does not remove its build directory when a signal stops it. graft removes
 the directory if it finds a compiler, linker or vet of that `go` still running;

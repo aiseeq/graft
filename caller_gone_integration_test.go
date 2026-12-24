@@ -5,11 +5,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -312,31 +312,117 @@ func TestHeadOverSSHKeepsRunning(t *testing.T) {
 	}
 }
 
-// TestSigtermWithUnreadStderr: a full stderr does not keep a stopped graft
-// from its end, and its command is stopped.
-func TestSigtermWithUnreadStderr(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	cmd, out, errOut := callerCommand(t, "exec", "--", "sh", "-c", `echo "$$" > "$1"; echo ready; exec sleep 20`, "sh", pidFile)
-	if ready, err := bufio.NewReader(out).ReadString('\n'); ready != "ready\n" {
-		t.Fatalf("the command did not start: %q, %v", ready, err)
+// TestLeaderWithItsOwnStdoutKeepsRunning: the shell of the ssh session gave
+// itself another stdout, whose closed end says nothing of the client.
+func TestLeaderWithItsOwnStdoutKeepsRunning(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "finished")
+	cmd, _, _ := sshCommand(t, "bash", "-c", `exec > >(read -r _); "$0" exec -- sh -c 'sleep 0.1; echo first; sleep 0.3; : > "$1"' sh "$1"`, graftBin, marker)
+	if err := waitProcess(t, cmd); err != nil {
+		t.Error(err)
 	}
-	stderr, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/2", cmd.Process.Pid), os.O_WRONLY|syscall.O_NONBLOCK, 0)
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("the command did not finish: %v", err)
+	}
+}
+
+// TestSigtermWithUnreadStderr: a full stderr does not keep a stopped graft
+// from its end, and what its caller has not read yet stays there.
+func TestSigtermWithUnreadStderr(t *testing.T) {
+	const script = `echo "$$" > "$1"; exec sleep 20`
+	config := "schema: 1\nversion: {mode: none}\ntasks:\n  slow: {run: [[sh, -c, '" + strings.ReplaceAll(script, "$", "$$") + "', sh, \"$PIDFILE\"]]}\n"
+	for _, kind := range []string{"pipe", "socket"} {
+		for _, run := range []string{"exec", "task", "waiting"} {
+			t.Run(kind+"/"+run, func(t *testing.T) {
+				t.Parallel()
+				pidFile := filepath.Join(t.TempDir(), "child.pid")
+				f := newRepo(t, map[string]string{".graft.yaml": strings.Replace(config, "$PIDFILE", pidFile, 1)})
+				args, load := []string{"exec", "--", "sh", "-c", script, "sh", pidFile}, 1
+				switch run {
+				case "task":
+					args = []string{"slow"}
+				case "waiting":
+					args, load = append([]string{"exec", "--heavy", "--local"}, args[1:]...), 30
+				}
+				cfgDir := t.TempDir()
+				writeTestPressure(t, cfgDir)
+				reader, writer := streamEnds(t, kind)
+				cmd := exec.Command(graftBin, args...)
+				cmd.Dir, cmd.Stderr = f.work, writer
+				cmd.Env = append(append(slices.Clone(testEnv), f.env...), "XDG_CONFIG_HOME="+cfgDir, fakeMachine(t, t.TempDir(), load), "GRAFT_TEST_CALLER_GONE_INTERVAL=30ms")
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { stopTestChild(cmd) })
+				if run == "waiting" {
+					for said := ""; !strings.Contains(said, "runnable"); {
+						buf := make([]byte, 4096)
+						n, err := reader.Read(buf)
+						if err != nil {
+							t.Fatal(err)
+						}
+						said += string(buf[:n])
+					}
+				} else {
+					waitForProcessID(t, pidFile)
+				}
+				fill(t, writer)
+				if err := akitproc.SignalCmd(cmd, syscall.SIGTERM); err != nil {
+					t.Fatal(err)
+				}
+				_ = waitProcess(t, cmd)
+				if run == "waiting" {
+					if _, err := os.Stat(pidFile); !os.IsNotExist(err) {
+						t.Error("the command started")
+					}
+				} else {
+					waitForProcessGone(t, pidFile)
+				}
+				_ = writer.Close()
+				kept, err := io.ReadAll(reader)
+				if err != nil || len(kept) < 4096 || strings.Trim(string(kept[len(kept)-4096:]), "x") != "" {
+					t.Errorf("the unread output is gone: %d bytes, %v", len(kept), err)
+				}
+			})
+		}
+	}
+}
+
+func streamEnds(t *testing.T, kind string) (reader, writer *os.File) {
+	t.Helper()
+	var fds [2]int
+	var err error
+	if kind == "socket" {
+		fds, err = syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	} else {
+		err = syscall.Pipe2(fds[:], syscall.O_CLOEXEC)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stderr.Close()
-	if err := stderr.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+	reader, writer = os.NewFile(uintptr(fds[0]), "reader"), os.NewFile(uintptr(fds[1]), "writer")
+	t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
+	return reader, writer
+}
+
+// fill leaves a writer of the stream no room.
+func fill(t *testing.T, stream *os.File) {
+	t.Helper()
+	fd := int(stream.Fd())
+	if err := syscall.SetNonblock(fd, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := stderr.Write(make([]byte, 1<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("filling stderr: %v", err)
+	for size := 4096; size > 0; {
+		_, err := syscall.Write(fd, []byte(strings.Repeat("x", size)))
+		switch {
+		case errors.Is(err, syscall.EAGAIN):
+			size /= 2
+		case err != nil:
+			t.Fatal(err)
+		}
 	}
-	if err := akitproc.SignalCmd(cmd, syscall.SIGTERM); err != nil {
+	if err := syscall.SetNonblock(fd, false); err != nil {
 		t.Fatal(err)
 	}
-	_ = waitProcess(t, cmd)
-	waitForProcessGone(t, pidFile)
-	_ = errOut.Close()
 }
 
 func TestCallerGoneHeadWithStderrFile(t *testing.T) {

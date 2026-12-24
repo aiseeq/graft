@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -37,21 +38,13 @@ func CallerGoneInterval() (time.Duration, error) {
 	return callerGoneInterval, nil
 }
 
-// unreadTicks is for how many ticks in a row a pipe has no room before a
-// stopped graft reads it itself: longer than the output of a stopped step
-// waits for its reader (tasks.unreadOutputWait).
-const unreadTicks = 3
-
 // WatchCaller cancels when both output streams have lost their reader, or
 // stdout alone when it comes from sshd: of a client that is gone from a shared
 // connection (ControlMaster) sshd closes only stdout, and keeps stderr open
 // without reading it.
-//
-// Once the context ends, by a signal say, a full pipe nobody reads does not
-// keep graft from its last message and its end: the watcher empties it.
 func WatchCaller(parent context.Context, interval time.Duration) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancelCause(parent)
-	var polls, pipes []unix.PollFd
+	var polls []unix.PollFd
 	var identities [][2]uint64
 	piped := 0
 	for _, f := range []*os.File{os.Stdout, os.Stderr} {
@@ -66,11 +59,7 @@ func WatchCaller(parent context.Context, interval time.Duration) (context.Contex
 		}
 		identities = append(identities, id)
 		polls = append(polls, unix.PollFd{Fd: int32(f.Fd()), Events: unix.POLLERR | unix.POLLHUP})
-		if st.Mode&syscall.S_IFMT == syscall.S_IFIFO {
-			pipes = append(pipes, unix.PollFd{Fd: int32(f.Fd()), Events: unix.POLLOUT})
-		}
 	}
-	var callers []unix.PollFd
 	ssh, err := stdoutOfSSH()
 	// A leader that is gone, or is somebody else's, gave no stdout of ours.
 	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission) {
@@ -78,9 +67,9 @@ func WatchCaller(parent context.Context, interval time.Duration) (context.Contex
 	}
 	switch {
 	case ssh:
-		callers = polls[:1:1]
-	case piped == 2:
-		callers = slices.Clone(polls)
+		polls = polls[:1]
+	case piped < 2:
+		return ctx, func() { cancel(context.Canceled) }
 	}
 	go func() {
 		defer func() {
@@ -90,37 +79,24 @@ func WatchCaller(parent context.Context, interval time.Duration) (context.Contex
 		}()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
-		if len(callers) > 0 {
-			watchCallers(ctx, cancel, ticker.C, callers)
-		}
-		<-ctx.Done()
-		if !errors.Is(context.Cause(ctx), errWatchEnd) {
-			if err := emptyUnread(ticker.C, pipes); err != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "graft: output nobody reads: %v\n", err)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			allGone, err := callerGonePoll(polls)
+			if err != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "graft: caller watcher poll: %v\n", err)
+				return
+			}
+			if allGone {
+				cancel(errorsCallerGone)
+				return
 			}
 		}
 	}()
-	return ctx, func() { cancel(errWatchEnd) }
-}
-
-// watchCallers cancels once every one of polls has lost its reader.
-func watchCallers(ctx context.Context, cancel context.CancelCauseFunc, tick <-chan time.Time, polls []unix.PollFd) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick:
-		}
-		allGone, err := callerGonePoll(polls)
-		if err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "graft: caller watcher poll: %v\n", err)
-			return
-		}
-		if allGone {
-			cancel(errorsCallerGone)
-			return
-		}
-	}
+	return ctx, func() { cancel(context.Canceled) }
 }
 
 // stdoutOfSSH reports whether stdout is the pipe sshd gave the command of
@@ -152,52 +128,81 @@ func stdoutOfSSH() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("the parent of the session's leader: %w", err)
 	}
-	return strings.HasPrefix(parent.Comm, "sshd"), nil // sshd-session since OpenSSH 9.8
-}
-
-// emptyUnread reads what is in those of pipes that stay without room for
-// unreadTicks, until the process ends.
-func emptyUnread(tick <-chan time.Time, pipes []unix.PollFd) error {
-	full := make([]int, len(pipes))
-	for range tick {
-		for i := range pipes {
-			n, err := unix.Poll(pipes[i:i+1], 0)
-			if err != nil && !errors.Is(err, unix.EINTR) {
-				return fmt.Errorf("fd %d: %w", pipes[i].Fd, err)
-			}
-			if n != 0 {
-				full[i] = 0
-				continue
-			}
-			if full[i]++; full[i] < unreadTicks {
-				continue
-			}
-			if err := emptyPipe(int(pipes[i].Fd)); err != nil {
-				return err
-			}
-		}
+	if !strings.HasPrefix(parent.Comm, "sshd") { // sshd-session since OpenSSH 9.8
+		return false, nil
 	}
-	return nil
-}
-
-// emptyPipe drops what the pipe holds now.
-func emptyPipe(fd int) error {
-	r, err := unix.Open(fmt.Sprintf("/proc/self/fd/%d", fd), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	// The leader may have given itself another stdout: exec > >(tee log).
+	pipe, err := os.Readlink("/proc/self/fd/1")
 	if err != nil {
-		return fmt.Errorf("fd %d: opening it to read: %w", fd, err)
+		return false, fmt.Errorf("stdout: %w", err)
 	}
-	defer unix.Close(r)
-	buf := make([]byte, 64<<10)
-	for {
-		n, err := unix.Read(r, buf)
-		switch {
-		case errors.Is(err, unix.EINTR):
-		case errors.Is(err, unix.EAGAIN), err == nil && n == 0:
-			return nil
-		case err != nil:
-			return fmt.Errorf("fd %d: reading it: %w", fd, err)
+	if !strings.HasPrefix(pipe, "pipe:[") { // a named one
+		return false, nil
+	}
+	read, err := readInSession(leader, pipe)
+	return err == nil && !read, err
+}
+
+// readInSession reports whether a process of the session has the pipe open for
+// reading. The fds of sshd itself are closed to others.
+func readInSession(leader int, pipe string) (bool, error) {
+	procs, err := os.ReadDir("/proc")
+	if err != nil {
+		return false, fmt.Errorf("listing processes: %w", err)
+	}
+	for _, p := range procs {
+		pid, err := strconv.Atoi(p.Name())
+		if err != nil { //nolint:error-masking // not a process: /proc/meminfo and the like
+			continue
+		}
+		stat, err := akitproc.ReadStat("/proc", pid)
+		if akitproc.Gone(err) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if stat.Sid != leader {
+			continue
+		}
+		reads, err := readsPipe(pid, pipe)
+		if err != nil || reads {
+			return reads, err
 		}
 	}
+	return false, nil
+}
+
+// readsPipe reports whether pid has the pipe open for reading.
+func readsPipe(pid int, pipe string) (bool, error) {
+	dir := fmt.Sprintf("/proc/%d/fd/", pid)
+	fds, err := os.ReadDir(dir)
+	if akitproc.Gone(err) || errors.Is(err, os.ErrPermission) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, fd := range fds {
+		to, err := os.Readlink(dir + fd.Name())
+		if akitproc.Gone(err) || err == nil && to != pipe {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		link, err := os.Lstat(dir + fd.Name())
+		if akitproc.Gone(err) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if link.Mode()&0o400 != 0 { // the mode of the link is that of the open file
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func pollCallerGone(polls []unix.PollFd) (bool, error) {
@@ -221,9 +226,6 @@ func pollCallerGone(polls []unix.PollFd) (bool, error) {
 }
 
 var errorsCallerGone = callerGoneError("caller gone")
-
-// errWatchEnd is the cause of a watch its own caller ended.
-var errWatchEnd = callerGoneError("the watch of the caller ended")
 
 type callerGoneError string
 
