@@ -38,7 +38,6 @@ type commitFacts struct {
 // bumpFacts are the readers a version bump needs.
 type bumpFacts struct {
 	current func() (version.Semver, error)
-	tagged  func(tag string) (bool, error)
 }
 
 // checkCommitRequest refuses a message or a level the settings do not allow;
@@ -122,16 +121,6 @@ func decideBump(cfg config.Version, branch string, level version.Level, facts bu
 		next = current.Bump(level)
 	}
 	plan.next, plan.current = &next, current
-	if cfg.TagOnCommit {
-		plan.tag = cfg.TagPrefix + next.String()
-		exists, err := facts.tagged(plan.tag)
-		if err != nil {
-			return plan, err
-		}
-		if exists {
-			return plan, fmt.Errorf("tag %s already exists: the version file is behind the tags", plan.tag)
-		}
-	}
 	return plan, nil
 }
 

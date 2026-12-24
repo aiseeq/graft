@@ -35,10 +35,6 @@ func planFacts(t *testing.T, branch, current string) commitFacts {
 				}
 				return version.ParseFile(current)
 			},
-			tagged: func(tag string) (bool, error) {
-				t.Errorf("the plan looks for the tag %s it does not need", tag)
-				return false, nil
-			},
 		},
 		takesWork: func(string) (bool, error) { return false, nil },
 	}
@@ -164,24 +160,6 @@ func TestDecideBump(t *testing.T) {
 				t.Errorf("bump %q, %v; want %q", bump.describe(), err, c.want)
 			}
 		})
-	}
-}
-
-func TestDecideBumpTag(t *testing.T) {
-	cfg := planConfig(t, "version: {mode: file, tag_on_commit: true}\n").Version
-	facts := planFacts(t, "main", "0.9.0").bump
-	for _, taken := range []bool{false, true} {
-		var asked string
-		facts.tagged = func(tag string) (bool, error) { asked = tag; return taken, nil }
-		bump, err := decideBump(cfg, "main", version.Patch, facts)
-		if asked != "v0.9.1" {
-			t.Errorf("looked for the tag %q, want v0.9.1", asked)
-		}
-		if taken {
-			wantErrorHas(t, err, "tag v0.9.1 already exists: the version file is behind the tags")
-		} else if err != nil || bump.tag != "v0.9.1" {
-			t.Errorf("tag %q, %v; want v0.9.1", bump.tag, err)
-		}
 	}
 }
 

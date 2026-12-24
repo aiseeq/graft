@@ -1135,7 +1135,6 @@ func planBump(repo *gitx.Repo, cfg *config.Config, level version.Level, branch s
 func readBumpFacts(repo *gitx.Repo, cfg *config.Config) bumpFacts {
 	return bumpFacts{
 		current: func() (version.Semver, error) { return version.Current(repo.Root, cfg.Version) },
-		tagged:  func(tag string) (bool, error) { return tagExists(repo, tag) },
 	}
 }
 

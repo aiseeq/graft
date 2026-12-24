@@ -186,12 +186,14 @@ func TestRound9CommitIgnoresTagOnCommitAndRecordsNoAdvisory(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.env = append(d.env, "PATH="+wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Nor does the tag of the version it bumps to stand in its way.
+	d.git("tag", "v1.0.2.1")
 	out, code := d.graft("", "commit", "-m", "feat: PROJ-1 commit with advisory")
 	if code != 0 || !strings.Contains(out, "version.tag_on_commit is ignored: graft release tags") {
 		t.Fatalf("commit with version.tag_on_commit: exit %d\n%s", code, out)
 	}
-	if tags := d.git("tag", "--list", "v1.0.2.1"); tags != "" {
-		t.Errorf("the commit tagged %s", tags)
+	if out, code := d.exec(d.work, "", "git", "merge-base", "--is-ancestor", "HEAD", "v1.0.2.1"); code == 0 {
+		t.Errorf("the commit moved the tag\n%s", out)
 	}
 	if tags := d.remoteTags("freeze-log/"); len(tags) != 0 {
 		t.Errorf("the commit journaled an advisory: %q\n%s", tags, out)

@@ -374,3 +374,29 @@ func TestShellCallPlaceholder(t *testing.T) {
 		t.Fatalf("boundStep = %q, want the refusal of two arguments", got)
 	}
 }
+
+// TestShellCallFindsItsFile: a makefile named in one word with its flag, and a
+// script beside the one a link leads to.
+func TestShellCallFindsItsFile(t *testing.T) {
+	r := shellFormRunner(t)
+	writeTestFile(t, filepath.Join(r.Root, "x.mk"), "all:\n\tbash d.sh\n")
+	writeTestFile(t, filepath.Join(r.Root, "tools", "self.sh"), `bash "$(dirname "$(readlink -f "$0")")/lib.sh"`+"\n")
+	writeTestFile(t, filepath.Join(r.Root, "tools", "lib.sh"), "docker ps\n")
+	if err := os.MkdirAll(filepath.Join(r.Root, "links"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "tools", "self.sh"), filepath.Join(r.Root, "links", "run.sh")); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ text, want string }{
+		{"make --file=x.mk", "(in d.sh)"},
+		{"make -fx.mk", "(in d.sh)"},
+		{"bash links/run.sh", "(in tools/lib.sh)"},
+	} {
+		t.Run(test.text, func(t *testing.T) {
+			if got := r.boundStep(config.Step{Shell: test.text}, r.Root, nil); !strings.Contains(got, test.want) {
+				t.Fatalf("boundStep = %q, want %s", got, test.want)
+			}
+		})
+	}
+}
