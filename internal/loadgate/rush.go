@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -210,9 +211,24 @@ func (s rushState) eligible() bool { return s.decision == pressure.RushEligible 
 func RushQueueFirst(dir string, log io.Writer) string {
 	w := rushWatch{dir: dir, log: log}
 	if state := w.fresh(); state.eligible() {
-		return "rush " + state.rush.Ticket
+		return queueFirstOf(state.rush.Ticket)
 	}
 	return ""
+}
+
+// rushMark opens the reason of a rush step in GRAFT_QUEUE_FIRST; a deploy's
+// reason opens with its command.
+const rushMark = "rush "
+
+func queueFirstOf(ticket string) string { return rushMark + ticket }
+
+// rushTicketOf returns the ticket of a rush step's reason, "" for any other.
+func rushTicketOf(reason string) string {
+	ticket, ok := strings.CutPrefix(reason, rushMark)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(ticket)
 }
 
 // admitted starts the run when the queue grants admission. The queue can
@@ -289,7 +305,7 @@ func (m *machine) inPriority(p *Priority) bool {
 // passesCPU reports whether the CPU load limit does not hold the task: by its
 // --past-load, failed-test priority or rush mode.
 func (m *machine) passesCPU() bool {
-	if m.rushState.eligible() {
+	if m.hostRushTicket != "" || m.rushState.eligible() {
 		return m.rushPass
 	}
 	return m.pastLoad != "" || m.rerunPriority
@@ -313,4 +329,12 @@ func (s rushState) movedFrom(was rushState) bool {
 // note names the rush the task passed the CPU load limit by.
 func (s rushState) note() string {
 	return fmt.Sprintf("%s, ticket %s", filepath.Base(s.rush.Root), s.rush.Ticket)
+}
+
+// rushNote names the rush of the task; a host knows only its ticket.
+func (m *machine) rushNote() string {
+	if m.hostRushTicket != "" {
+		return "ticket " + m.hostRushTicket
+	}
+	return m.rushState.note()
 }

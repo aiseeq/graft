@@ -127,8 +127,13 @@ func (m *machine) admissionRecord(priority bool) admissionRecord {
 	}
 	switch {
 	case m.rushPass:
-		rec.Rush, rec.RushProject, rec.RushTicket = "pass", m.rushState.rush.Project, m.rushState.rush.Ticket
-		rec.RushBranches = m.rushState.rush.Branches
+		rec.Rush = "pass"
+		if m.hostRushTicket != "" {
+			rec.RushTicket = m.hostRushTicket
+		} else {
+			rec.RushProject, rec.RushTicket = m.rushState.rush.Project, m.rushState.rush.Ticket
+			rec.RushBranches = m.rushState.rush.Branches
+		}
 	case m.pastLoad != "" && !m.rushState.eligible():
 		rec.PastLoad = m.pastLoad
 	}

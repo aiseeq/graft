@@ -19,7 +19,7 @@ import (
 // a disk or swap verdict, recover it from this same reading, including the
 // meter's unrounded IO counters.
 func (m *machine) applyCPU(v pressure.Verdict) pressure.Verdict {
-	m.rushPass = m.rushState.eligible()
+	m.rushPass = m.rushState.eligible() || m.hostRushTicket != ""
 	m.runnable = 0
 	if !m.ignoreCPUPressure && !slices.Contains(v.Skipped, pressure.ErrNoRunnable) {
 		for _, sample := range m.window.Samples {

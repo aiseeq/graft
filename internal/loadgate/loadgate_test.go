@@ -1534,30 +1534,109 @@ func TestPriorityFromEnv(t *testing.T) {
 	}
 }
 
-func TestQueueFirstPassesOrdinaryTicketButWaitsForLoad(t *testing.T) {
+func TestQueueFirstRushMarkerRoundTrip(t *testing.T) {
+	for _, ticket := range []string{"PROJ-123", "projectA hotfix"} {
+		value := queueFirstOf(ticket)
+		if got := rushTicketOf(value); got != ticket {
+			t.Errorf("rush marker %q parsed as %q", value, got)
+		}
+	}
+	for _, value := range []string{"graft deploy prod", "rush", "rush "} {
+		if ticket := rushTicketOf(value); ticket != "" {
+			t.Errorf("non-rush marker %q parsed as %q", value, ticket)
+		}
+	}
+}
+
+func TestQueueFirstRushPassesLoad(t *testing.T) {
 	fakeMachine(t)
 	setLoadavg(t, 30)
 	t.Setenv(EnvPriority, "")
 	t.Setenv("GRAFT_QUEUE_FIRST", "rush PROJ-123")
 	p, ok, err := PriorityFromEnv()
-	if err != nil || !ok || p != (Priority{For: "rush PROJ-123", Unlimited: true}) {
+	if err != nil || !ok || p != (Priority{For: "rush PROJ-123", Unlimited: true, RushTicket: "PROJ-123"}) {
 		t.Fatalf("queue priority = %+v, %t, %v", p, ok, err)
 	}
 	path := filepath.Join(t.TempDir(), "load.lock")
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	var log testWriter
+	out := receiveOutcome(t, startWait(t.Context(), "rush-step", &p, path, "", &log), 5*time.Second, "rush ticket over CPU threshold")
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	defer releaseOutcome(t, out)
+	if out.adm.Waits[WhyLoad] != 0 || !strings.Contains(log.String(), "passed CPU load limit by rush (ticket PROJ-123)") {
+		t.Errorf("rush admission waits %v, log %q; want immediate rush pass", out.adm.Waits, log.String())
+	}
+	m := newMachine(testLoad, io.Discard, "rush-step", "projectA:rush-step")
+	m.hostRushTicket = "PROJ-123"
+	m.rushPass = true
+	rec := m.admissionRecord(true)
+	if rec.Rush != "pass" || rec.RushTicket != "PROJ-123" || rec.RushProject != "" {
+		t.Errorf("host rush admission fields = %+v; want pass and ticket only", rec)
+	}
+}
+
+func TestQueueFirstDeployStillWaitsForLoad(t *testing.T) {
+	fakeMachine(t)
+	setLoadavg(t, 30)
+	t.Setenv(EnvPriority, "")
+	t.Setenv(EnvQueueFirst, "graft deploy prod")
+	p, ok, err := PriorityFromEnv()
+	if err != nil || !ok || p.RushTicket != "" {
+		t.Fatalf("deploy queue marker = %+v, %t, %v; want no CPU bypass", p, ok, err)
+	}
+	path := filepath.Join(t.TempDir(), "load.lock")
 	waiting := &signalWriter{text: "load average 1m 30.00", seen: make(chan struct{})}
-	ordinary := startWait(ctx, "ordinary", nil, path, "", waiting)
-	awaitSignal(t, waiting.seen, "ordinary task to wait for LA1")
-	ahead := &signalWriter{text: "load average 1m 30.00", seen: make(chan struct{})}
-	priority := startWait(ctx, "priority", &p, path, "", ahead)
-	awaitSignal(t, ahead.seen, "priority task to wait for LA1")
+	done := startWait(t.Context(), "deploy-step", &p, path, "", waiting)
+	awaitSignal(t, waiting.seen, "deploy task to wait for LA1")
 	setLoadavg(t, 0)
-	first, second := admissionOrder(t, ordinary, priority)
-	releaseOutcome(t, first)
-	releaseOutcome(t, second)
-	if first.name != "priority" || first.adm.Waits[WhyLoad] <= 0 {
-		t.Fatalf("first admission = %s, waits %v", first.name, first.adm.Waits)
+	out := receiveOutcome(t, done, 5*time.Second, "deploy under CPU threshold")
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	defer releaseOutcome(t, out)
+	if out.adm.Waits[WhyLoad] <= 0 {
+		t.Errorf("deploy admission waits %v; want CPU wait", out.adm.Waits)
+	}
+}
+
+func TestQueueFirstRushIntervalAndOrdinaryWait(t *testing.T) {
+	fakeMachine(t)
+	setLoadavg(t, 30)
+	l := testLoad
+	l.Interval = 40 * time.Millisecond
+	p := Priority{For: "rush PROJ-123", Unlimited: true, RushTicket: "PROJ-123"}
+	path := filepath.Join(t.TempDir(), "load.lock")
+	outs := make([]waitOutcome, 0, 3)
+	for i := range 3 {
+		out := receiveOutcome(t, startWaitLoad(t.Context(), fmt.Sprintf("rush-%d", i), &p, l, path, "", io.Discard), 5*time.Second, "rush admission")
+		if out.err != nil {
+			t.Fatal(out.err)
+		}
+		outs = append(outs, out)
+	}
+	defer func() {
+		for _, out := range outs {
+			releaseOutcome(t, out)
+		}
+	}()
+	for i := 1; i < len(outs); i++ {
+		gap := outs[i].adm.AdmittedAt.Sub(outs[i-1].adm.AdmittedAt)
+		if gap < l.Interval {
+			t.Errorf("rush admission gap %s; want at least load.interval %s", gap, l.Interval)
+		}
+	}
+	waiting := &signalWriter{text: "load average 1m 30.00", seen: make(chan struct{})}
+	ordinary := startWaitLoad(t.Context(), "ordinary", nil, l, path, "", waiting)
+	awaitSignal(t, waiting.seen, "ordinary task to wait for CPU after rush tickets")
+	setLoadavg(t, 0)
+	out := receiveOutcome(t, ordinary, 5*time.Second, "ordinary admission after CPU load falls")
+	if out.err != nil {
+		t.Fatal(out.err)
+	}
+	defer releaseOutcome(t, out)
+	if out.adm.Waits[WhyLoad] <= 0 {
+		t.Errorf("ordinary waits %v; want CPU wait", out.adm.Waits)
 	}
 }
 

@@ -493,6 +493,35 @@ func TestRushOwnWaitsForIOWritebackSwapFreeze(t *testing.T) {
 	}
 }
 
+// TestHostRushIsHeldByAllButCPU: on a remote_heavy host a rush step waits for
+// the disk and for quiet mode, then passes a CPU load over the limit.
+func TestHostRushIsHeldByAllButCPU(t *testing.T) {
+	busy := pressure.Load{Runnable: 30, Threads: 22}
+	for _, held := range []struct {
+		why     string
+		verdict pressure.Verdict
+	}{
+		{WhyIO, pressure.Verdict{Load: pressure.Load{Runnable: 30, Threads: 22, IOFull: 35, IOWindow: 5 * time.Second}}},
+		{WhyQuiet, pressure.Verdict{Load: pressure.Load{Runnable: 30, Threads: 22, QuietUntil: time.Now().Add(time.Hour)}}},
+	} {
+		t.Run(held.why, func(t *testing.T) {
+			fakeMachine(t)
+			m := newMachine(testLoad, io.Discard, "host-rush", "projectA:host-rush")
+			setLimits(m, pressure.Limits{Runnable: 11, MaxIOFull: 10})
+			m.meter = &admissionMeter{verdicts: []pressure.Verdict{held.verdict, {Load: busy}}}
+			sleeps := 0
+			m.sleep = func(context.Context, time.Duration) error { sleeps++; return nil }
+			m.hostRushTicket = "PROJ-123"
+			if err := m.admit(t.Context(), nil, filepath.Join(t.TempDir(), "load.lock")); err != nil {
+				t.Fatal(err)
+			}
+			if sleeps != 1 || !m.rushPass || m.waits[held.why] == 0 || m.waits[WhyLoad] != 0 {
+				t.Errorf("sleeps=%d waits=%v pass=%t; want one wait, then a pass", sleeps, m.waits, m.rushPass)
+			}
+		})
+	}
+}
+
 // TestRushQuietBothOrders: quiet mode wins over rush whichever came first: a
 // task of the project waits with the ordinary ones, and passes when it ends.
 func TestRushQuietBothOrders(t *testing.T) {

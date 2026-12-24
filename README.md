@@ -751,9 +751,13 @@ After the host's queue refuses a step, it keeps its place in the local queue
 while graft tries the host again every 60–75 seconds. The first machine to admit
 it wins.
 
-`--queue-first={first}` gives the steps of a rush project and of a deploy
-priority in the host's queue; the host still checks its load. Without either,
-the whole word is dropped.
+`--queue-first={first}` puts the steps of a rush project and of a deploy ahead of
+the ordinary ones in the host's queue; among themselves they go by arrival. A
+rush step also passes the host's CPU load limit, as it does here; disk, memory,
+writeback, quiet mode, freezes and `load.interval` still hold it. A deploy step
+waits for the CPU load too. The host learns of the rush when the step joins its
+queue, so a step already there keeps it if the rush ends. For other steps the
+whole word is dropped.
 
 Placeholder rules: `{control}` needs `{status}`; `{env}` and `{first}` go before
 `--`; `run` and `run_git` must name the same placeholders.

@@ -152,6 +152,9 @@ type Priority struct {
 	// Unlimited gives one admission queue priority without a shared wait
 	// budget. Permission to pass CPU limits is separate.
 	Unlimited bool
+	// RushTicket is set on a remote_heavy host for a step of a rush project:
+	// the step passes the CPU load limit, as it would on its own machine.
+	RushTicket string
 }
 
 // Env is the priority as the variables its grafts read. EnvThen is for older
@@ -170,7 +173,7 @@ func PriorityFromEnv() (p Priority, ok bool, err error) {
 	name := os.Getenv(EnvPriority)
 	if name == "" {
 		if reason := os.Getenv(EnvQueueFirst); reason != "" {
-			return Priority{For: reason, Unlimited: true}, true, nil
+			return Priority{For: reason, Unlimited: true, RushTicket: rushTicketOf(reason)}, true, nil
 		}
 		return Priority{}, false, nil
 	}
@@ -545,6 +548,9 @@ func waitWithMachine(ctx context.Context, p *Priority, lockPath string, log io.W
 	defer together()
 	log = apart
 	m.rushState = m.rush.fresh()
+	if p != nil {
+		m.hostRushTicket = p.RushTicket
+	}
 	defer func() {
 		if m.deferred != nil {
 			m.deferred.finish(m, &admission, m.inPriority(p), retErr)
@@ -780,7 +786,7 @@ func waitQueued(ctx context.Context, m *machine, p *Priority, s *seat, start tim
 	}
 	switch {
 	case m.rushPass:
-		fmt.Fprintf(log, "graft: %s: passed CPU load limit by rush (%s)\n", m.name, m.rushState.note())
+		fmt.Fprintf(log, "graft: %s: passed CPU load limit by rush (%s)\n", m.name, m.rushNote())
 	case m.rerunPriority && m.passesCPU():
 		fmt.Fprintf(log, "graft: %s: passed CPU load limit by rerun priority\n", m.name)
 	case m.passesCPU():
@@ -1430,9 +1436,11 @@ type machine struct {
 	rush      *rushWatch
 	rushState rushState
 	rushPass  bool
-	meter     machineMeter
-	lastView  pressure.Verdict
-	haveView  bool
+	// hostRushTicket is Priority.RushTicket.
+	hostRushTicket string
+	meter          machineMeter
+	lastView       pressure.Verdict
+	haveView       bool
 
 	lastLoggedPriorityNames string
 	loggedWaitKeys          map[waitReasonIdentity]struct{}
