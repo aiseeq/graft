@@ -879,10 +879,10 @@ func outsideGoTreeKeeps(root string, runsTests bool) string {
 func outsideGoSubcommand(argv []string) (at int, chdir bool) {
 	for i := 1; i < len(argv); i++ {
 		switch {
-		case argv[i] == "-C":
+		case argv[i] == "-C" || argv[i] == "--C":
 			chdir = true
 			i++
-		case strings.HasPrefix(argv[i], "-C="):
+		case strings.HasPrefix(argv[i], "-C=") || strings.HasPrefix(argv[i], "--C="):
 			chdir = true
 		case !strings.HasPrefix(argv[i], "-"):
 			return i, chdir

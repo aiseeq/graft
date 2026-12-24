@@ -831,6 +831,8 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 		{name: "shell command", command: []string{"sh", "-c", "go test ./..."}},
 		{name: "go build", command: []string{"go", "build", "./..."}},
 		{name: "go -C elsewhere", why: "-C runs go in another directory", command: []string{"go", "-C", "/elsewhere", "test", "./..."}},
+		{name: "go --C elsewhere", why: "-C runs go in another directory", command: []string{"go", "--C", "/elsewhere", "test", "./..."}},
+		{name: "go --C= elsewhere", why: "-C runs go in another directory", command: []string{"go", "--C=/elsewhere", "test", "./..."}},
 		{name: "go -C= elsewhere", why: "-C runs go in another directory", command: []string{"go", "-C=/elsewhere", "test", "./..."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
