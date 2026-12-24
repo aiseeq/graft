@@ -741,9 +741,32 @@ func TestRemoteQueueWaitEndsAtDecision(t *testing.T) {
 	}}
 	var err error
 	code, reason := 125, "cancelled"
-	c.checkStatus(remoteWorkerStatusResult{valid: true}, &use, &code, &reason, &err)
+	c.checkStatus(remoteWorkerStatusResult{valid: true}, start, &use, &code, &reason, &err)
 	if use.Wait != 3*time.Second || use.WaitWhy[WhyHost] != time.Second {
 		t.Fatalf("wait=%s causes=%v", use.Wait, use.WaitWhy)
+	}
+}
+
+// A worker stopped by a signal in the queue reports a started command and no
+// queue wait. Only a command that had its GO has worked.
+func TestRemoteQueueWaitOfAStepStoppedInTheQueue(t *testing.T) {
+	start := time.Now()
+	for _, tc := range []struct {
+		name string
+		sent bool
+		want time.Duration
+	}{{"in the queue", false, 3 * time.Second}, {"at work", true, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := workerControl{decision: start.Add(3 * time.Second)}
+			c.goSent.Store(tc.sent)
+			var use stats.Usage
+			var err error
+			code, reason := 143, ""
+			c.checkStatus(remoteWorkerStatusResult{valid: true, status: remoteWorkerStatus{Reason: "worker", Started: true, Exit: 143}}, start, &use, &code, &reason, &err)
+			if use.Wait != tc.want || use.WaitWhy[WhyHost] != tc.want {
+				t.Fatalf("wait=%s causes=%v, want %s", use.Wait, use.WaitWhy, tc.want)
+			}
+		})
 	}
 }
 

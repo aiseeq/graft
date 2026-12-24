@@ -374,8 +374,9 @@ func clipWaits(spans []stats.WaitSpan, end time.Time) {
 }
 
 // checkStatus reports a contradiction between our decision and the
-// worker's result. Neither placement can be tried again in that case.
-func (c *workerControl) checkStatus(result remoteWorkerStatusResult, use *stats.Usage, code *int, reason *string, errp *error) bool {
+// worker's result. Neither placement can be tried again in that case. The step
+// began at start.
+func (c *workerControl) checkStatus(result remoteWorkerStatusResult, start time.Time, use *stats.Usage, code *int, reason *string, errp *error) bool {
 	for i, span := range use.WaitSpans {
 		if span.Why == WhyHost {
 			clipWaits(use.WaitSpans[i:i+1], c.decision)
@@ -392,6 +393,10 @@ func (c *workerControl) checkStatus(result remoteWorkerStatusResult, use *stats.
 	if !result.valid {
 		return false
 	}
+	// A worker stopped in the queue says "started" and no wait of its own. The
+	// command had no GO, so until our decision the step waited.
+	use.WaitSpans = append(use.WaitSpans, stats.NewWaitSpan(start, c.decision, WhyHost))
+	use.UnionWaits()
 	*reason = "worker reported started after CANCEL"
 	*errp = errors.Join(*errp, errors.New(*reason))
 	if *code == 0 {

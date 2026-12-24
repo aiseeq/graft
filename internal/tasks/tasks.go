@@ -5819,7 +5819,7 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	if hasRemoteStatus {
 		r.observeWorkerReply(cmd, control, returned)
 		r.applyRemoteWorkerStatus(cmd, &use, start, &code, &reason, &err)
-		if control != nil && control.checkStatus(r.remoteStatuses[cmd], &use, &code, &reason, &err) {
+		if control != nil && control.checkStatus(r.remoteStatuses[cmd], start, &use, &code, &reason, &err) {
 			r.remoteStatusBlocksFallback = true
 		}
 	}
