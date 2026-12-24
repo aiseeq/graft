@@ -1946,7 +1946,8 @@ Memory, load and disk, all on Linux only:
   1 GB side by side show 1 GB.
 - `tree_mem_mb` is the peak of the **sum** over the process tree, without
   binaries, libraries and page cache. Processes shorter than the sampling
-  interval (200 ms, after 10 seconds 1 s) can be missed, memory that two
+  interval (200 ms, after 10 seconds 1 s, up to 5 s for a tree of thousands of
+  threads) can be missed, memory that two
   processes share counts twice, and containers started through docker are not
   in the tree.
 - `cgroup_peak_mb` is the peak of the heavy cgroup scope, page cache and tmpfs

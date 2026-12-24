@@ -27,6 +27,12 @@ const (
 	steadyInterval = time.Second
 )
 
+// A reading costs the more the more threads the tree has: tens of milliseconds
+// for a browser's. The next one waits readingShare times what the last took, so
+// that watching a step takes 2% of a core at most, but no longer than
+// clientInterval.
+const readingShare = 50
+
 // loadInterval: the kernel renews the load average every 5s.
 const loadInterval = time.Second
 
@@ -274,7 +280,7 @@ func (r *writeRate) add(at time.Time, now map[int]treeProc) {
 	r.points = append(r.points, writePoint{at, r.total})
 	from := -1
 	for i, p := range r.points {
-		if at.Sub(p.at) >= peakWindow-watchInterval/2 { // a ticker drifts
+		if at.Sub(p.at) >= peakWindow-watchInterval/2 { // a timer drifts
 			from = i
 		}
 	}
@@ -345,15 +351,19 @@ type sampler struct {
 // run samples until stop is closed; a source that fails once is not read
 // again.
 func (p sampler) run(pid int, stop <-chan struct{}) (s Sample) {
-	t := time.NewTicker(p.treeEvery)
-	defer t.Stop()
-	start, tick := time.Now(), p.treeEvery
+	start := time.Now()
 	var writes writeRate
 	defer func() { s.PeakWrite, s.PeakKnown = writes.peak, writes.known }()
 	var loadAt time.Time
 	for first := true; ; first = false {
+		next := p.treeEvery
+		if time.Since(start) >= briskPeriod {
+			next = max(next, steadyInterval)
+		}
 		if s.TreeErr == nil {
+			from := time.Now()
 			now, err := p.tree(pid, s.IOErr == nil)
+			next = max(next, min(readingShare*time.Since(from), clientInterval))
 			s.TreeMem, s.TreeErr = max(s.TreeMem, now.mem), err
 			switch {
 			case err != nil, s.IOErr != nil:
@@ -363,7 +373,7 @@ func (p sampler) run(pid int, stop <-chan struct{}) (s Sample) {
 				writes.add(time.Now(), now.procs)
 			}
 		}
-		// A little early: a ticker's drift must not skip a turn.
+		// A little early: a timer's drift must not skip a turn.
 		if s.LoadErr == nil && p.loadEvery > 0 && (first || time.Since(loadAt) >= p.loadEvery-watchInterval/2) {
 			loadAt = time.Now()
 			load, err := p.load()
@@ -383,14 +393,10 @@ func (p sampler) run(pid int, stop <-chan struct{}) (s Sample) {
 		if s.TreeErr != nil && (s.LoadErr != nil || p.loadEvery == 0) {
 			return s //nolint:masked-error-in-or-condition // Both errors are fields of s: glint#masked-error-or-kept-in-field
 		}
-		if tick < steadyInterval && time.Since(start) >= briskPeriod {
-			tick = steadyInterval
-			t.Reset(tick)
-		}
 		select {
 		case <-stop:
 			return s
-		case <-t.C:
+		case <-time.After(next):
 		}
 	}
 }

@@ -982,12 +982,21 @@ func TestDropsWhatFinishedBinariesLeft(t *testing.T) {
 	if admin == "" {
 		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
 	}
-	other, err := pgx.Connect(t.Context(), admin)
+	// The owner of a copy holds its key in postgres: elsewhere another run on
+	// this server would take live for an orphan.
+	postgres, err := databaseDSN(admin, "postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := pgx.Connect(t.Context(), postgres)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { other.Close(context.Background()) })
 	if err := holdRun(t.Context(), other, runID+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Exec(t.Context(), "SELECT pg_advisory_lock($1)", int64(0x123)); err != nil {
 		t.Fatal(err)
 	}
 	dead := runPrefix(runID+2) + "_copy_000000000124p00000000000"
@@ -998,17 +1007,6 @@ func TestDropsWhatFinishedBinariesLeft(t *testing.T) {
 	}
 	// Registered first, it runs after the drops below.
 	t.Cleanup(func() { db.Close() })
-	owner, err := db.Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := owner.ExecContext(t.Context(), "SELECT pg_advisory_lock($1)", int64(0x123)); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_, _ = owner.ExecContext(context.Background(), "SELECT pg_advisory_unlock($1)", int64(0x123))
-		_ = owner.Close()
-	})
 	for _, name := range []string{dead, live} {
 		if _, err := db.Exec("CREATE DATABASE " + name); err != nil {
 			t.Fatal(err)

@@ -90,7 +90,7 @@ func TestServerWithoutDocker(t *testing.T) {
 		t.Errorf("down: %v", err)
 	}
 	gone := *cfg
-	gone.SocketDir = t.TempDir()
+	gone.Socket, gone.SocketDir = true, t.TempDir()
 	err = (&DB{Cfg: &gone, Log: &log, Source: gone.Database}).Up(ctx, nil)
 	if err == nil || !strings.Contains(err.Error(), "does not answer") || !strings.Contains(err.Error(), "outside the sandbox: graft testdb up") {
 		t.Errorf("up with no server: %v", err)
