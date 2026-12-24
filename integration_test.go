@@ -66,6 +66,10 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	// The lock holder needs nothing of setup, which builds graft.
+	if os.Getenv(movesLockPathEnv) != "" {
+		os.Exit(m.Run())
+	}
 	if err := akitproc.BecomeChildSubreaper(); err != nil {
 		fmt.Fprintln(os.Stderr, "integration subreaper:", err)
 		os.Exit(1)
@@ -114,6 +118,9 @@ func TestMain(m *testing.M) {
 }
 
 func setup(m *testing.M) (int, error) {
+	if err := testutil.SpareGC(); err != nil {
+		return 0, err
+	}
 	dir := currentTestTempDir()
 	var err error
 	binDir = filepath.Join(dir, "bin")
@@ -126,8 +133,8 @@ func setup(m *testing.M) (int, error) {
 	coverDir := os.Getenv("GRAFT_TEST_COVERDIR")
 	for target, pkg := range map[string]string{graftBin: ".", helperBin: "./testdata/gatehelper"} {
 		// A fixed version, so the graft: minimum version tests know it.
-		// A command held by quiet mode looks again soon after it ends.
-		args := []string{"build", "-ldflags", "-X main.buildVersion=" + testGraftVersion +
+		// No debug info, which takes a third of the link. A command held by quiet mode looks again soon after it ends.
+		args := []string{"build", "-ldflags", "-w -X main.buildVersion=" + testGraftVersion +
 			" -X github.com/aiseeq/graft/v2/internal/loadgate.rushHoldPollText=20ms", "-o", target}
 		if coverDir != "" && pkg == "." {
 			args = append(args, "-cover", "-coverpkg=./...")

@@ -90,6 +90,9 @@ func IsolateUser() (func() error, error) {
 	if err := quickRaceExit(); err != nil {
 		return fail(err)
 	}
+	if err := SpareGC(); err != nil {
+		return fail(err)
+	}
 	if err := TrapRemote(root); err != nil {
 		return fail(err)
 	}

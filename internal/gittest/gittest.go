@@ -124,7 +124,11 @@ func isolatedEnv() ([]string, error) {
 	return append(env, "GIT_CONFIG_GLOBAL="+config, "GIT_CONFIG_NOSYSTEM=1"), nil
 }
 
-func localEnvVars() ([]string, error) {
+// localEnvVars asks git once per process: the list is a constant of its binary,
+// and Run needs it for every command.
+var localEnvVars = sync.OnceValues(readLocalEnvVars)
+
+func readLocalEnvVars() ([]string, error) {
 	out, err := exec.Command("git", "rev-parse", "--local-env-vars").Output()
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {

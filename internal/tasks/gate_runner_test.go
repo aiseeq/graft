@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
@@ -25,10 +26,7 @@ func busyGateRunner(t *testing.T) *Runner {
 	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte("schema: 1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("git", "init", "-q", root)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %s: %v", out, err)
-	}
+	gittest.Init(t, root)
 	configDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(configDir, "graft"), 0700); err != nil {
 		t.Fatal(err)

@@ -27,7 +27,7 @@ type checkProject struct {
 func newCheckProject(t *testing.T, body string) *checkProject {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "projectA")
-	gittest.Run(t, filepath.Dir(root), "init", "-q", root)
+	gittest.Init(t, root)
 	cfg, err := config.Parse([]byte("schema: 1\nversion: {mode: file, file: VERSION}\n" + body))
 	if err != nil {
 		t.Fatal(err)

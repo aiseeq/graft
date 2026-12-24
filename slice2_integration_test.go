@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
@@ -38,7 +39,12 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 	cacheHome := filepath.Join(f.base, "cache")
 	userHome := filepath.Join(f.base, "user")
 	writeUserConfig(t, userHome, "")
-	f.env = append(f.env, "XDG_CACHE_HOME="+cacheHome, "XDG_CONFIG_HOME="+userHome)
+	bin := t.TempDir()
+	if err := testutil.StubGoTest(bin); err != nil {
+		t.Fatal(err)
+	}
+	f.env = append(f.env, "XDG_CACHE_HOME="+cacheHome, "XDG_CONFIG_HOME="+userHome,
+		"PATH="+bin+string(os.PathListSeparator)+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	common := filepath.Join(f.work, strings.TrimSpace(f.git("rev-parse", "--git-common-dir")))
 	historyPath := filepath.Join(cacheHome, "graft", "stats.jsonl")
 	for i := range 5 {
@@ -127,7 +133,7 @@ func TestSlice2HistoryAndLightDependencyRefusals(t *testing.T) {
 			t.Fatalf("heavy refusal bypass %s: exit %d\n%s", env, code, out)
 		}
 		out, code = f.graft("", "exec", "--", "go", "test", "./x")
-		if code != 0 || strings.Contains(out, "refused") {
+		if code != 0 || strings.Contains(out, "refused") || !strings.Contains(out, "stub-go test") {
 			t.Fatalf("exec refusal bypass %s: exit %d\n%s", env, code, out)
 		}
 		f.env = f.env[:len(f.env)-1]

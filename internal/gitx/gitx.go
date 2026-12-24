@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/aiseeq/akit/v2/gitroot"
 
@@ -523,13 +524,25 @@ func (r *Repo) RemotesContaining(rev string) ([]string, error) {
 
 // LocalEnvVars lists the variables git sets for hooks that bind a process to
 // this repository (GIT_DIR, GIT_INDEX_FILE, ...). Child processes that may run
-// git against other repositories must not inherit them.
+// git against other repositories must not inherit them. The list is a constant
+// of the git binary: a process asks for it once, and again only after a failure.
 func LocalEnvVars() ([]string, error) {
-	out, err := run("", nil, nil, "rev-parse", "--local-env-vars")
-	if err != nil {
-		return nil, err
+	localEnvVars.Lock()
+	defer localEnvVars.Unlock()
+	if !localEnvVars.asked {
+		out, err := run("", nil, nil, "rev-parse", "--local-env-vars")
+		if err != nil {
+			return nil, err
+		}
+		localEnvVars.names, localEnvVars.asked = splitLines(out), true
 	}
-	return splitLines(out), nil
+	return slices.Clone(localEnvVars.names), nil
+}
+
+var localEnvVars struct {
+	sync.Mutex
+	asked bool
+	names []string
 }
 
 // SameEnvName reports whether a and b name one environment variable.

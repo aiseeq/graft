@@ -18,24 +18,57 @@ import (
 
 func modulePublishFixture(t *testing.T, versionMode, gate string) (root, remote string) {
 	t.Helper()
-	root, _ = modulesHoldProject(t)
+	return publishedModules(t, publishCommit(versionMode, gate))
+}
+
+func publishCommit(versionMode, gate string) fixtureCommit {
+	return fixtureCommit{"release fixture", map[string]string{
+		".graft.yaml": fmt.Sprintf("schema: 1\nversion: {mode: %s}\ngate:\n  - {sh: %q}\ngo_vet: {enabled: false, reason: fixture}\ngo_fmt: {enabled: false, reason: fixture}\n", versionMode, gate),
+	}}
+}
+
+type fixtureCommit struct {
+	subject string
+	files   map[string]string
+}
+
+// publishedModules is modulesHoldProject with commits, on main and on its
+// remote origin.
+func publishedModules(t *testing.T, commits ...fixtureCommit) (root, remote string) {
+	t.Helper()
+	base := t.TempDir()
+	root, remote = filepath.Join(base, "projectA"), filepath.Join(base, "remote.git")
+	const url = "../remote.git"
+	publishedRepos.Copy(t, fmt.Sprint(commits), base, func(dir string) {
+		work := filepath.Join(dir, "projectA")
+		if err := os.Mkdir(work, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		makeModulesHoldRepo(t, work)
+		for _, c := range commits {
+			commitFiles(t, work, c.subject, c.files)
+		}
+		gittest.Run(t, dir, "init", "--bare", "-q", "-b", "main", "remote.git")
+		gittest.Run(t, work, "remote", "add", "origin", url)
+		gittest.Run(t, work, "push", "-q", "-u", "origin", "main")
+	})
+	config := filepath.Join(root, ".git", "config")
+	data, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, bytes.Replace(data, []byte(url), []byte(remote), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	modulesHoldProxy(t)
 	trimProc(t, 0, 0)
 	serveTrimDisk(t, 0)
 	t.Setenv(loadgate.RootEnv, "")
-	t.Setenv("GRAFT_MODULES_HOLD", "false")
-	text := fmt.Sprintf("schema: 1\nversion: {mode: %s}\ngate:\n  - {sh: %q}\ngo_vet: {enabled: false, reason: fixture}\ngo_fmt: {enabled: false, reason: fixture}\n", versionMode, gate)
-	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gittest.Run(t, root, "add", ".graft.yaml")
-	gittest.Run(t, root, "commit", "-q", "-m", "release fixture")
-	remote = filepath.Join(t.TempDir(), "remote.git")
-	gittest.Run(t, root, "init", "--bare", "-q", "-b", "main", remote)
-	gittest.Run(t, root, "remote", "add", "origin", remote)
-	gittest.Run(t, root, "push", "-q", "-u", "origin", "main")
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	return root, remote
 }
+
+var publishedRepos gittest.Templates
 
 func TestReleaseGateRaisesModulesBeforeTagAndPushesRaisedCommit(t *testing.T) {
 	useNewerModuleTags(t)
@@ -117,35 +150,45 @@ func TestReleaseGateHoldLeavesModulesAtHead(t *testing.T) {
 	}
 }
 
-// installRaiseProject is a published project with an install task whose own
-// modules have newer versions; gate is the YAML value of its gate list.
+// installRaiseProject is a published project whose own modules have newer
+// versions; its install builds a Go binary and puts it into dest. gate is the
+// YAML value of its gate list.
 func installRaiseProject(t *testing.T, versionMode, gate string) (root, remote, dest string) {
 	t.Helper()
-	realBranchLookups(t)
-	dest = filepath.Join(t.TempDir(), "bin")
-	text := fmt.Sprintf(`schema: 1
+	return installProject(t, versionMode, gate, "[[go, build, -o, bin/tool, .]]")
+}
+
+// raiseProject is installRaiseProject for the tests of the raise and its
+// push, which do not depend on what the install builds: it builds with cp,
+// and only, as go build here, from a go.mod with the raised module.
+func raiseProject(t *testing.T) (root, remote string) {
+	t.Helper()
+	root, remote, _ = installProject(t, "none", "[]", "[[grep, -q, own/lib v1.1.0, go.mod], [mkdir, -p, bin], [cp, main.go, bin/tool]]")
+	return root, remote
+}
+
+func installProject(t *testing.T, versionMode, gate, build string) (root, remote, dest string) {
+	t.Helper()
+	useNewerModuleTags(t)
+	// The config names dest by ~, so that the tests share the repository.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root, remote = publishedModules(t, publishCommit(versionMode, "true"), fixtureCommit{"install fixture", map[string]string{
+		".gitignore": "bin/\n",
+		".graft.yaml": fmt.Sprintf(`schema: 1
 version: {mode: %s}
 gate: %s
 go_vet: {enabled: false, reason: fixture}
 go_fmt: {enabled: false, reason: fixture}
 tasks:
   build:
-    run: [[go, build, -o, bin/tool, .]]
+    run: %s
   install:
     deps: [build]
-    run: [{install: bin/tool, to: %q}]
-`, versionMode, gate, dest)
-	root, remote = modulePublishFixture(t, versionMode, "true")
-	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("bin/\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), []byte(text), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gittest.Run(t, root, "add", ".graft.yaml", ".gitignore")
-	gittest.Run(t, root, "commit", "-q", "-m", "install fixture")
-	gittest.Run(t, root, "push", "-q", "origin", "main")
-	return root, remote, dest
+    run: [{install: bin/tool, to: ~/bin}]
+`, versionMode, gate, build),
+	}})
+	return root, remote, filepath.Join(home, "bin")
 }
 
 func TestGateCommitInstallRaiseUsesSnapshotHead(t *testing.T) {
@@ -220,7 +263,7 @@ func TestInstallGateRaisesModulesPushesTrunkAndAllowsMerge(t *testing.T) {
 }
 
 func TestMergeStillRejectsManualUnpushedTrunkCommit(t *testing.T) {
-	root, _, _ := installRaiseProject(t, "none", "[]")
+	root, _ := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	gittest.Run(t, root, "checkout", "-q", "-b", "feature")
 	if err := os.WriteFile(filepath.Join(root, "feature.txt"), []byte("feature\n"), 0o644); err != nil {
@@ -255,7 +298,7 @@ func TestInstallRaiseDoesNotPushFeatureOrDetachedHead(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, remote, _ := installRaiseProject(t, "none", "[]")
+			root, remote := raiseProject(t)
 			gittest.Run(t, root, "remote", "set-head", "origin", "main")
 			tc.prepare(t, root)
 			before := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,29 +22,43 @@ const modulesHoldPath = "example.com/own/lib"
 
 func modulesHoldProject(t *testing.T) (string, *httptest.Server) {
 	t.Helper()
-	t.Setenv("GRAFT_MODULES_HOLD", "false")
 	root := filepath.Join(t.TempDir(), "projectA")
-	if err := os.Mkdir(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	modulesHoldRepo.Copy(t, root, func(dir string) { makeModulesHoldRepo(t, dir) })
+	return root, modulesHoldProxy(t)
+}
+
+var modulesHoldRepo gittest.Template
+
+func makeModulesHoldRepo(t *testing.T, root string) {
+	t.Helper()
 	gittest.Run(t, root, "init", "-q", "-b", "main")
 	gittest.Run(t, root, "config", "user.name", "Test")
 	gittest.Run(t, root, "config", "user.email", "test@example.invalid")
-	files := map[string]string{
+	commitFiles(t, root, "base", map[string]string{
 		".graft.yaml":  "schema: 1\nversion: {mode: none}\ngate: []\ngo_vet: {enabled: false, reason: empty gate fixture}\ngo_fmt: {enabled: false, reason: empty gate fixture}\n",
 		"go.mod":       "module example.com/projectA\n\ngo 1.24\n\nrequire example.com/own/lib v1.0.0\n",
 		"go.sum":       "",
 		"main.go":      "package main\n\nimport \"example.com/own/lib\"\n\nfunc main() { _ = lib.Value() }\n",
 		"package.json": "{\n  \"dependencies\": {\n    \"own-npm\": \"git+https://github.com/example/own-npm.git#v1.0.0\"\n  }\n}\n",
-	}
+	})
+}
+
+func commitFiles(t *testing.T, root, subject string, files map[string]string) {
+	t.Helper()
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	gittest.Run(t, root, "add", ".")
-	gittest.Run(t, root, "commit", "-q", "-m", "base")
+	gittest.Run(t, root, "commit", "-q", "-m", subject)
+}
 
+// modulesHoldProxy serves example.com/own/lib v1.0.0 and v1.1.0 and sets the
+// environment that raises modules from it.
+func modulesHoldProxy(t *testing.T) *httptest.Server {
+	t.Helper()
+	t.Setenv("GRAFT_MODULES_HOLD", "false")
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		version := strings.TrimPrefix(r.URL.Path, "/"+modulesHoldPath+"/@v/")
 		switch version {
@@ -96,29 +109,38 @@ func modulesHoldProject(t *testing.T) (string, *httptest.Server) {
 	t.Setenv("GOPROXY", proxy.URL)
 	t.Setenv("GOSUMDB", "off")
 	t.Setenv("GOMODCACHE", filepath.Join(t.TempDir(), "gomodcache"))
-	return root, proxy
+	return proxy
 }
 
+// useNewerModuleTags gives the npm package of modulesHoldProject, whose URL
+// git takes to a local repository, the tags v1.0.0 and v1.1.0, and a fake npm.
 func useNewerModuleTags(t *testing.T, npmScript ...string) {
 	t.Helper()
-	realGit, err := exec.LookPath("git")
-	if err != nil {
+	tags := filepath.Join(t.TempDir(), "own-npm.git")
+	npmTags.Copy(t, tags, func(dir string) {
+		gittest.Run(t, dir, "init", "-q", "--bare")
+		tree := gittest.Run(t, dir, "hash-object", "-t", "tree", "-w", os.DevNull)
+		commit := gittest.Run(t, dir, "commit-tree", "-m", "release", tree)
+		gittest.Run(t, dir, "tag", "v1.0.0", commit)
+		gittest.Run(t, dir, "tag", "v1.1.0", commit)
+	})
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if err := gittest.WriteGlobalConfig(config, fmt.Sprintf("[url %q]\n\tinsteadOf = https://github.com/example/own-npm.git\n", tags)); err != nil {
 		t.Fatal(err)
 	}
-	bin := t.TempDir()
-	script := "#!/bin/sh\nif [ \"$1\" = ls-remote ]; then\n  printf '%s\\n' '0123456789abcdef refs/tags/v1.0.0' 'fedcba9876543210 refs/tags/v1.1.0'\n  exit 0\nfi\nexec " + realGit + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
 	npmBody := "exit 0\n"
 	if len(npmScript) > 0 {
 		npmBody = npmScript[0]
 	}
+	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte("#!/bin/sh\n"+npmBody), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
+
+var npmTags gittest.Template
 
 func TestAllowEmptyCommitDoesNotRaiseModules(t *testing.T) {
 	root, _ := modulesHoldProject(t)

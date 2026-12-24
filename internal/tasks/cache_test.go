@@ -3,12 +3,12 @@ package tasks
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
@@ -87,9 +87,7 @@ func syncKeys(t *testing.T, c syncCase) (initial, dependencyChanged, versionChan
 		return strings.NewReplacer(`"V"`, `"`+version+`"`, `"D"`, `"`+dependency+`"`).Replace(c.lock)
 	}
 	root := t.TempDir()
-	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
+	gittest.Init(t, root)
 	write := func(path, content string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0o644); err != nil {

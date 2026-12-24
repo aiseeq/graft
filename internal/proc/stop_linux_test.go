@@ -364,7 +364,7 @@ func holdDescendant(t *testing.T, cmd *exec.Cmd, wanted func(argv []string) bool
 	}
 }
 
-// buildTmp is a GOTMPDIR and an empty GOCACHE for a step's go.
+// buildTmp is a GOTMPDIR for a step's go.
 func buildTmp(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -372,7 +372,6 @@ func buildTmp(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("GOTMPDIR", dir)
-	t.Setenv("GOCACHE", t.TempDir())
 	t.Setenv("GOFLAGS", "")
 	return dir
 }
@@ -390,6 +389,7 @@ func TestStopRemovesDirOfInterruptedGo(t *testing.T) {
 	} {
 		t.Run(tool, func(t *testing.T) {
 			dir := buildTmp(t)
+			t.Setenv("GOCACHE", t.TempDir()) // go runs the tool to be stopped
 			cmd, cancel := stoppable(t, true, 500*time.Millisecond, argv...)
 			start(t, cmd)
 			holdDescendant(t, cmd, func(argv []string) bool {
@@ -415,7 +415,8 @@ func TestStopLeavesForeignBuildDir(t *testing.T) {
 		"go tool cover":   {`go tool cover -mode=set -o "$1/b001/x.go" "$1/b001/fifo.go"`, "cover"},
 		"its test binary": {`"$1/b001/a.test" -test.run='^TestStubbornCommand$'`, "a.test"},
 		// The compiler of so small a file ends before a busy machine sees it:
-		// this one waits for its profile on the FIFO.
+		// this one waits for its profile on the FIFO, whose path is new every
+		// time, so go runs the compiler with a warm cache too.
 		"go build": {`go build -gcflags="-pgoprofile=$1/b001/fifo.go" -o /dev/null "$1/b001/main.go"`, "compile"},
 	} {
 		t.Run(name, func(t *testing.T) {

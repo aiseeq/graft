@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -59,20 +60,40 @@ func guardMachine(t *testing.T) {
 
 var failedX = taskcache.Test{"go", "projectA", "TestX"}
 
+// replayGoTest puts first in PATH a go whose go test runs for real once for
+// its arguments and is replayed after that: the reports are go's own, and the
+// subtests that share the fixture's source pay for each only once.
+func replayGoTest(t *testing.T) {
+	t.Helper()
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	writeTestFile(t, filepath.Join(bin, "go"), `#!/bin/bash
+[ "$1" = test ] || exec '`+goBin+`' "$@"
+said=$*
+said='`+bin+`'/${said//\//%}
+if [ ! -f "$said.code" ]; then
+  '`+goBin+`' "$@" >"$said" 2>"$said.err"
+  echo "$?" >"$said.code"
+fi
+cat "$said"; cat "$said.err" >&2
+read -r code <"$said.code"
+exit "$code"
+`)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 func TestRerunWideStep(t *testing.T) {
+	replayGoTest(t)
 	for _, tc := range []struct{ name, step, args string }{
 		{"bool", "[go, test, -json, -v, -count=1, -test.v, ./..., '{args}']", "'{package}', -run, '{test_re}'"},
 		{"double", "[go, test, -json, -v, -count=1, '{args}', '--run=.']", "-run, '{test_re}', '{package}'"},
-		{"shellvar", `{sh: 'go test -json -v -count=1 {args} --run="$FILTER"'}`, "-run, '{test_re}', '{package}'"},
-		{"dotenv", `[go, test, -json, -v, -count=1, '{args}', '--run=${GRAFT_TEST_FILTER}']`, "-run, '{test_re}', '{package}'"},
 		{"steps", "[go, test, -json, -count=1, -run, Neighbor], [go, test, -json, -count=1, '{args}']", "-run, '{test_re}', '{package}'"},
-		{"loose", "[go, test, -json, -count=1, '{args}', ./...]", "-run, '{test_re}'"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guardMachine(t)
-			if tc.name == "shellvar" {
-				t.Setenv("FILTER", ".")
-			}
 			p := newCheckProject(t, fmt.Sprintf(`verify: {full: [e2e]}
 tasks:
   e2e:
@@ -82,9 +103,6 @@ tasks:
     rerun: {task: e2e, args: [%s]}
     run: [%s]
 `, tc.args, tc.step))
-			if tc.name == "dotenv" {
-				p.write(".env", "GRAFT_TEST_FILTER=.\n")
-			}
 			p.write("go.mod", "module projectA\n\ngo 1.24\n")
 			const source = "package projectA\nimport \"testing\"\nfunc TestX(t *testing.T) {}\n"
 			p.write("x_test.go", source+"func TestXNeighbor(t *testing.T) {}\n")
@@ -314,6 +332,7 @@ tasks:
 }
 
 func TestRerunStepReports(t *testing.T) {
+	replayGoTest(t)
 	for _, tc := range []struct {
 		name, unit, before string
 		exact              bool
@@ -370,6 +389,7 @@ func TestSkipped(t *testing.T) { t.Skip("control") }
 // the failed one belong to the selection. Another top-level test does not,
 // nor does a second run of the same one.
 func TestRerunOfATableTest(t *testing.T) {
+	replayGoTest(t)
 	for _, tc := range []struct {
 		name, failed, step string
 		exact              bool

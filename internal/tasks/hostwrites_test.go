@@ -692,7 +692,12 @@ mkdir -p "$d" "$qd"
 }
 
 func TestHostWrapperUtilityFailuresRunHere(t *testing.T) {
-	for _, utility := range []string{"find", "sort", "comm"} {
+	for utility, script := range map[string]string{
+		"find": "echo clean",
+		// Listings that are the same are not sorted.
+		"sort": `f=made; : >"$f"`,
+		"comm": `f=made; : >"$f"`,
+	} {
 		t.Run(utility, func(t *testing.T) {
 			p := newPCFirst(t)
 			bin := t.TempDir()
@@ -703,7 +708,7 @@ func TestHostWrapperUtilityFailuresRunHere(t *testing.T) {
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			var stderr bytes.Buffer
 			r := p.runner(&config.Config{}, io.Discard, &stderr)
-			if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", "echo clean"}, true, false); err != nil {
+			if err := r.Exec(context.Background(), p.root, []string{"sh", "-c", script}, true, false); err != nil {
 				t.Fatalf("exec: %v\n%s", err, stderr.String())
 			}
 			if p.admitted != 1 || !strings.Contains(stderr.String(), "listing failed") {

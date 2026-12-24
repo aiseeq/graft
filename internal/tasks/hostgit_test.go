@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
@@ -31,7 +32,7 @@ func seedGitHEAD(t *testing.T, dir string) string {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	run("", "init", "-q")
+	gittest.Init(t, dir)
 	tree := run("", "mktree")
 	head := run("initial\n", "-c", "user.name=Probe", "-c", "user.email=probe@example.invalid", "commit-tree", tree)
 	run("", "update-ref", "HEAD", head)

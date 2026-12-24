@@ -224,9 +224,10 @@ GRAFT_GIT
 }
 
 shell_assignment() {
-  printf "%s='" "$1"
-  printf '%s' "$2" | sed "s/'/'\\\\''/g"
-  printf "'\n"
+  case "$2" in
+    *"'"*) printf "%s='" "$1"; printf '%s' "$2" | sed "s/'/'\\\\''/g"; printf "'\n";;
+    *) printf "%s='%s'\n" "$1" "$2";;
+  esac
 }
 
 if [ "$detect_git" = yes ]; then
@@ -251,7 +252,10 @@ fi
 var hostWrapScript = `r=$1; detect_git=$2; ignore_git_index=$3; link_n=$4; shift 4
 ` + hostTempScript + hostGitSetupScript + `
 escape_find_pattern() {
-  printf '%s' "$1" | sed 's/[][\\*?]/\\&/g'
+  case "$1" in
+    *[][\\*?]*) printf '%s' "$1" | sed 's/[][\\*?]/\\&/g';;
+    *) printf '%s' "$1";;
+  esac
 }
 nl='
 '
@@ -336,20 +340,18 @@ file_states() {
 # one of them would be lost.
 sleep 0.05
 touch "$m" || { echo "graft: host: timestamp failed" >&2; exit 125; }
-find_tree -print >"$x" 2>"$e"
-q=$?; LC_ALL=C sort "$x" >"$b" 2>>"$e"; z=$?
+find_tree -print >"$b" 2>"$e"
+q=$?
 failed=
 [ "$q" -eq 0 ] || failed="find before"
-[ "$z" -eq 0 ] || failed="$failed sort before"
 [ -z "$git_failed" ] || failed="$git_failed${failed:+ $failed}"
 sleep 0.05
 "$@"
 c=$?
-[ "$detect_git" != yes ] || cat "$gm" >&2
-find_tree -print >"$x" 2>"$e"
-q=$?; LC_ALL=C sort "$x" >"$a" 2>>"$e"; z=$?
+[ "$detect_git" != yes ] || [ ! -s "$gm" ] || cat "$gm" >&2
+find_tree -print >"$a" 2>"$e"
+q=$?
 [ "$q" -eq 0 ] || failed="$failed find after"
-[ "$z" -eq 0 ] || failed="$failed sort after"
 if [ -z "$failed" ]; then
   find_tree changed >"$o" 2>"$e"
   q=$?; [ "$q" -eq 0 ] || failed="$failed find changed"
@@ -359,10 +361,14 @@ if [ -z "$failed" ]; then
     root=$(CDPATH= cd -P -- "$link_root" && pwd -P) || { failed="$failed find link target"; break; }
     find_tree changed >>"$o" 2>>"$e" || failed="$failed find link target changed"
   done <"$link_roots"
-  LC_ALL=C comm -13 "$b" "$a" >"$x" 2>>"$e"; q=$?
-  [ "$q" -eq 0 ] || failed="$failed comm added"
-  LC_ALL=C comm -23 "$b" "$a" >"$y" 2>>"$e"; z=$?
-  [ "$z" -eq 0 ] || failed="$failed comm deleted"
+  # Most steps create and delete nothing, and the two listings are the same.
+  : >"$x"
+  if ! cmp -s "$b" "$a"; then
+    LC_ALL=C sort -o "$b" "$b" 2>>"$e" || failed="$failed sort before"
+    LC_ALL=C sort -o "$a" "$a" 2>>"$e" || failed="$failed sort after"
+    LC_ALL=C comm -13 "$b" "$a" >"$x" 2>>"$e" || failed="$failed comm added"
+    LC_ALL=C comm -23 "$b" "$a" >"$y" 2>>"$e" || failed="$failed comm deleted"
+  fi
   if [ -z "$failed" ]; then
     while IFS= read -r f; do printf '%s\n' "${f%/}" >>"$l"; done <"$x"
     while IFS= read -r f; do printf 'deleted: %s\n' "${f%/}" >>"$l"; done <"$y"
@@ -383,6 +389,8 @@ if [ -n "$failed" ]; then
   printf 'listing failed:%s\n' "$failed" >"$l"
   [ ! -s "$ge" ] || cat "$ge" >>"$l"
   [ ! -s "$e" ] || cat "$e" >>"$l"
+elif [ ! -s "$l" ]; then
+  exit $c
 else
   LC_ALL=C sort -u "$l" >"$o" 2>"$e"; q=$?
   if [ "$q" -ne 0 ]; then
@@ -407,7 +415,7 @@ const hostGitWrapScript = `r=$(pwd -P); detect_git=yes
 ` + hostTempScript + hostGitSetupScript + `
 "$@"
 c=$?
-cat "$gm" >&2
+[ ! -s "$gm" ] || cat "$gm" >&2
 exit $c`
 
 // errHostWrote fails a step whose run on the host does not stand, as it wrote

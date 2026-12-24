@@ -219,7 +219,7 @@ func TestAwaitsRefusalEndsByAHeavyRun(t *testing.T) {
 		r.Config.Tasks["suite"].Run = []config.Step{{Shell: script, Source: "step"}}
 		return r.Run(context.Background(), "suite", nil)
 	}
-	if err := run(`i=0; while [ $i -lt 600000 ]; do i=$((i+1)); done`); err != nil {
+	if err := run(testutil.BurnCPU(600 * time.Millisecond)); err != nil {
 		t.Fatalf("first run: %v\n%s", err, out)
 	}
 	if err := run("true"); err == nil || !strings.Contains(err.Error(), "the refusal ends after 1 such run(s)") {

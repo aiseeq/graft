@@ -17,7 +17,7 @@ import (
 )
 
 func TestExternalMovesLockHolder(t *testing.T) {
-	path := os.Getenv("GRAFT_TEST_MOVES_LOCK_PATH")
+	path := os.Getenv(movesLockPathEnv)
 	if path == "" {
 		return
 	}
@@ -489,6 +489,9 @@ func TestSweepWaitsForTheMovesOfAnotherRun(t *testing.T) {
 	}
 }
 
+// movesLockPathEnv names the lock to a process that holdMoves starts.
+const movesLockPathEnv = "GRAFT_TEST_MOVES_LOCK_PATH"
+
 // holdMoves takes the target's lock of its moves as another run moving
 // there would; release gives it up, once.
 func holdMoves(t *testing.T, d *deployFixture, target string) (release func()) {
@@ -502,7 +505,7 @@ func holdMoves(t *testing.T, d *deployFixture, target string) (release func()) {
 	releasePath := filepath.Join(t.TempDir(), "release")
 	readyPath := filepath.Join(t.TempDir(), "ready")
 	cmd := exec.Command(exe, "-test.run=^TestExternalMovesLockHolder$")
-	cmd.Env = append(os.Environ(), "GRAFT_TEST_MOVES_LOCK_PATH="+path, "GRAFT_TEST_MOVES_LOCK_RELEASE="+releasePath, "GRAFT_TEST_MOVES_LOCK_READY="+readyPath)
+	cmd.Env = append(os.Environ(), movesLockPathEnv+"="+path, "GRAFT_TEST_MOVES_LOCK_RELEASE="+releasePath, "GRAFT_TEST_MOVES_LOCK_READY="+readyPath)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

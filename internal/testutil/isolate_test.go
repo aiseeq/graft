@@ -10,7 +10,7 @@ import (
 )
 
 func TestIsolateUserTrapsRemoteCommands(t *testing.T) {
-	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "PATH", "GOCACHE", "GOMODCACHE", "GOPATH", "GOENV", trapEnv, userEnv} {
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "PATH", "GOCACHE", "GOMODCACHE", "GOPATH", "GOENV", "GOGC", "GOMEMLIMIT", trapEnv, userEnv} {
 		t.Setenv(name, os.Getenv(name))
 	}
 	if err := errors.Join(os.Unsetenv(trapEnv), os.Unsetenv(userEnv)); err != nil {

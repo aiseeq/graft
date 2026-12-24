@@ -449,7 +449,7 @@ func TestFileReleaseRemovesPublishedRaiseOrigin(t *testing.T) {
 // while the raise is gated drops the raise; the release commit would go on
 // that commit, which no remote has, so release refuses before it.
 func TestReleaseFileRefusesHeadMovedDuringRaise(t *testing.T) {
-	realBranchLookups(t)
+	useNewerModuleTags(t)
 	gate := func(root string) string {
 		return fmt.Sprintf("if [ \"$(git rev-parse --show-toplevel)\" != %q ]; then git -C %q -c user.name=Test -c user.email=test@example.invalid commit -q --allow-empty -m X; fi", root, root)
 	}
@@ -491,7 +491,7 @@ func TestReleaseFileRefusesHeadMovedDuringRaise(t *testing.T) {
 // TestReleaseFileRefusesUnpublishedHeadBeforeRaise: a HEAD no remote has is
 // refused before the raise and its gate, not after them.
 func TestReleaseFileRefusesUnpublishedHeadBeforeRaise(t *testing.T) {
-	realBranchLookups(t)
+	useNewerModuleTags(t)
 	count := filepath.Join(t.TempDir(), "gate-count")
 	root, remote := modulePublishFixture(t, "file", "printf x >> '"+count+"'")
 	if err := os.WriteFile(filepath.Join(root, "VERSION"), []byte("1.0.0\n"), 0o644); err != nil {
@@ -521,26 +521,4 @@ func TestReleaseFileRefusesUnpublishedHeadBeforeRaise(t *testing.T) {
 	if pushed := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main")); pushed != published {
 		t.Fatalf("remote branch points to %s, want %s", pushed, published)
 	}
-}
-
-// realBranchLookups is useNewerModuleTags with the branch lookups of a file
-// release (git ls-remote <remote> refs/heads/<branch>) answered by the real
-// git: the fake one answers every ls-remote with tags.
-func realBranchLookups(t *testing.T) {
-	t.Helper()
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	useNewerModuleTags(t)
-	fakeGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := t.TempDir()
-	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in\n*ls-remote*refs/heads/*) exec %q \"$@\" ;;\nesac\nexec %q \"$@\"\n", realGit, fakeGit)
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }

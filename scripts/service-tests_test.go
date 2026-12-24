@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -9,9 +10,18 @@ import (
 	"testing"
 
 	"github.com/aiseeq/graft/v2/internal/testreport"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 const examplePkg = "example.org/project"
+
+func TestMain(m *testing.M) {
+	if err := testutil.SpareGC(); err != nil {
+		fmt.Fprintln(os.Stderr, "service tests setup:", err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
 
 func serviceModule(t *testing.T, source string) {
 	t.Helper()

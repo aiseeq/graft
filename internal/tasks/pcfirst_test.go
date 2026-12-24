@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/gittest"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/testutil"
@@ -32,9 +32,7 @@ type pcFirst struct {
 func newPCFirst(t *testing.T) *pcFirst {
 	t.Helper()
 	p := &pcFirst{root: t.TempDir()}
-	if out, err := exec.Command("git", "init", "-q", p.root).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %s: %v", out, err)
-	}
+	gittest.Init(t, p.root)
 	state := t.TempDir()
 	p.calls, p.broken, p.refuseAt = filepath.Join(state, "calls"), filepath.Join(state, "broken"), filepath.Join(state, "refuse-at")
 	p.run, p.noRootRun, p.snapshotRun = filepath.Join(state, "run.sh"), filepath.Join(state, "no-root.sh"), filepath.Join(state, "snapshot.sh")
@@ -77,6 +75,16 @@ cd "$snapshot"
 	// on a machine whose sandbox has no /sys/fs/cgroup too.
 	t.Setenv(loadgate.ProcEnv, t.TempDir())
 	return p
+}
+
+// stubGoTest puts testutil.StubGoTest's go first in PATH.
+func stubGoTest(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := testutil.StubGoTest(bin); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func writeTestFile(t *testing.T, path, data string) {
@@ -753,6 +761,7 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			resetStatsWorkerJobAfterTest(t)
 			p := newPCFirst(t)
+			stubGoTest(t)
 			t.Setenv(stats.EnvWorkerJob, "")
 			parent := t.TempDir()
 			cwd := filepath.Join(parent, "copy")
@@ -780,6 +789,9 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 				sent := p.sent(t)
 				if !strings.Contains(stderr.String(), "only this directory is sent") {
 					t.Errorf("the run does not say what is sent:\n%s", stderr.String())
+				}
+				if !strings.Contains(stdout.String(), "stub-go "+tc.command[1]) {
+					t.Errorf("the step did not run: %q", stdout.String())
 				}
 				if !strings.Contains(sent, cwd) || !strings.Contains(sent, strings.Join(tc.command, " ")) || p.admitted != 0 {
 					t.Fatalf("sent %q, admitted %d; want host tree %q\n%s", sent, p.admitted, cwd, stderr.String())

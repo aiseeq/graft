@@ -22,7 +22,7 @@ import (
 )
 
 func TestInstallRaiseDoesNotPushConcurrentForeignCommit(t *testing.T) {
-	root, remote, _ := installRaiseProject(t, "none", "[]")
+	root, remote := raiseProject(t)
 	gate := fmt.Sprintf("[{sh: %q}]", "git -C "+root+" commit --allow-empty -m foreign-during-raise")
 	if err := os.WriteFile(filepath.Join(root, ".graft.yaml"), fmt.Appendf(nil, `schema: 1
 version: {mode: none}
@@ -70,7 +70,7 @@ tasks:
 }
 
 func TestInstallRaiseWarnsWhenTrunkIsUnknown(t *testing.T) {
-	root, _, _ := installRaiseProject(t, "none", "[]")
+	root, _ := raiseProject(t)
 	var stderr bytes.Buffer
 	if err := (&App{Dir: root, Stdout: io.Discard, Stderr: &stderr}).Run(context.Background(), nil, "install", nil); err != nil {
 		t.Fatalf("install: %v", err)
@@ -84,7 +84,6 @@ func TestInstallRaiseWarnsWhenTrunkIsUnknown(t *testing.T) {
 }
 
 func TestInstallRaisesWithUnrelatedDirtyTreeAndBuildsRaisedHead(t *testing.T) {
-	useNewerModuleTags(t)
 	root, _, dest := installRaiseProject(t, "none", "[]")
 	main := "package main\n\nimport (\"fmt\"; \"example.com/own/lib\")\n\nfunc main() { fmt.Print(lib.Value()) }\n"
 	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte(main), 0o644); err != nil {
@@ -122,8 +121,7 @@ func TestInstallRaisesWithUnrelatedDirtyTreeAndBuildsRaisedHead(t *testing.T) {
 }
 
 func TestInstallRaiseRefusesDirtyGoModWithPathInStderr(t *testing.T) {
-	useNewerModuleTags(t)
-	root, _, _ := installRaiseProject(t, "none", "[]")
+	root, _ := raiseProject(t)
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/projectA\n\ngo 1.24\n\n// local edit\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +158,7 @@ func TestShouldReportNoNewModuleVersionsOnlyWhenSearchRan(t *testing.T) {
 }
 
 func TestInstallRaiseNeverFollowsTags(t *testing.T) {
-	root, remote, _ := installRaiseProject(t, "none", "[]")
+	root, remote := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	gittest.Run(t, root, "config", "push.followTags", "true")
 	gittest.Run(t, root, "tag", "-a", "v9.9.9", "-m", "unrelated")
@@ -173,7 +171,7 @@ func TestInstallRaiseNeverFollowsTags(t *testing.T) {
 }
 
 func TestInstallRaiseWarnsWhenPushFails(t *testing.T) {
-	root, remote, _ := installRaiseProject(t, "none", "[]")
+	root, remote := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	hook := filepath.Join(remote, "hooks", "pre-receive")
 	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
@@ -195,7 +193,7 @@ func TestInstallRaiseWarnsWhenPushFails(t *testing.T) {
 }
 
 func TestInstallRaiseDoesNotPublishUnpushedParent(t *testing.T) {
-	root, remote, _ := installRaiseProject(t, "none", "[]")
+	root, remote := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	before := strings.TrimSpace(gittest.Run(t, remote, "rev-parse", "refs/heads/main"))
 	if err := os.WriteFile(filepath.Join(root, "manual.txt"), []byte("manual\n"), 0o644); err != nil {
@@ -277,7 +275,7 @@ func TestInstallRecordsTheWaitsOfItsRaise(t *testing.T) {
 }
 
 func TestInstallRaiseRejectsBranchChangeAtSameHead(t *testing.T) {
-	root, remote, _ := installRaiseProject(t, "none", "[]")
+	root, remote := raiseProject(t)
 	gate := fmt.Sprintf("[{sh: %q}]", "git -C "+root+" checkout -q main")
 	text := fmt.Sprintf(`schema: 1
 version: {mode: none}
@@ -316,7 +314,7 @@ tasks:
 }
 
 func TestInstallRaiseKeepsAdvanceWhenLockReleaseFails(t *testing.T) {
-	root, remote, _ := installRaiseProject(t, "none", "[]")
+	root, remote := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	var stderr bytes.Buffer
 	app := &App{Dir: root, Stdout: io.Discard, Stderr: &stderr, beforeLockRelease: func() error { return errors.New("fixture release failure") }}
@@ -346,7 +344,7 @@ func TestInstallRaiseWarnsForTrunkBranchResolutionFailures(t *testing.T) {
 		{name: "no push remotes", setup: func(t *testing.T, root string, _ *config.Config) { gittest.Run(t, root, "remote", "remove", "origin") }, branch: "main", want: "no push remotes are configured"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, _, _ := installRaiseProject(t, "none", "[]")
+			root, _ := raiseProject(t)
 			gittest.Run(t, root, "remote", "set-head", "origin", "main")
 			app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
 			repo, cfg, err := app.open()
@@ -368,7 +366,7 @@ func TestInstallRaiseWarnsForTrunkBranchResolutionFailures(t *testing.T) {
 }
 
 func TestInstallRaiseR3MultiPushURLOneBehind(t *testing.T) {
-	root, remote, _ := installRaiseProject(t, "none", "[]")
+	root, remote := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	missingURL := installRaiseBareRemote(t)
 	gittest.Run(t, root, "remote", "set-url", "--add", "--push", "origin", remote)
@@ -392,7 +390,7 @@ func TestInstallRaiseR3MultiPushURLOneBehind(t *testing.T) {
 }
 
 func TestInstallRaiseR3MultiPushURLBothOnParent(t *testing.T) {
-	root, remote, _ := installRaiseProject(t, "none", "[]")
+	root, remote := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	mirror := installRaiseBareRemote(t)
 	gittest.Run(t, root, "push", "-q", mirror, "main")
@@ -411,7 +409,7 @@ func TestInstallRaiseR3MultiPushURLBothOnParent(t *testing.T) {
 }
 
 func TestInstallRaiseR3UnreachablePushURL(t *testing.T) {
-	root, remote, _ := installRaiseProject(t, "none", "[]")
+	root, remote := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	unreachable := filepath.Join(t.TempDir(), "unreachable.git")
 	gittest.Run(t, root, "remote", "set-url", "--push", "origin", unreachable)
@@ -434,7 +432,7 @@ func TestInstallRaiseR3UnreachablePushURL(t *testing.T) {
 }
 
 func TestInstallRaiseMatchesFullRemoteRefName(t *testing.T) {
-	root, remote, _ := installRaiseProject(t, "none", "[]")
+	root, remote := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	clone := filepath.Join(t.TempDir(), "other")
 	gittest.Run(t, filepath.Dir(clone), "clone", "-q", remote, clone)
@@ -451,7 +449,7 @@ func TestInstallRaiseMatchesFullRemoteRefName(t *testing.T) {
 }
 
 func TestInstallRaisePushesAllConfiguredRemotes(t *testing.T) {
-	root, origin, _ := installRaiseProject(t, "none", "[]")
+	root, origin := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	second := installRaiseBareRemote(t)
 	configPath := filepath.Join(root, ".graft.yaml")
@@ -480,7 +478,7 @@ func TestInstallRaisePushesAllConfiguredRemotes(t *testing.T) {
 }
 
 func TestInstallRaiseChecksEveryConfiguredRemoteBeforePushing(t *testing.T) {
-	root, origin, _ := installRaiseProject(t, "none", "[]")
+	root, origin := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	second := installRaiseBareRemote(t)
 	configPath := filepath.Join(root, ".graft.yaml")
@@ -514,7 +512,7 @@ func TestInstallRaiseChecksEveryConfiguredRemoteBeforePushing(t *testing.T) {
 }
 
 func TestInstallRaisePushesRaisedRevisionInsteadOfHEAD(t *testing.T) {
-	root, remote, _ := installRaiseProject(t, "none", "[]")
+	root, remote := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	parent := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
 	gittest.Run(t, root, "commit", "-q", "--allow-empty", "-m", "raised revision")
@@ -535,7 +533,7 @@ func TestInstallRaisePushesRaisedRevisionInsteadOfHEAD(t *testing.T) {
 }
 
 func TestInstallRaiseWarnsWhenRaisedParentCannotResolve(t *testing.T) {
-	root, _, _ := installRaiseProject(t, "none", "[]")
+	root, _ := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	app := &App{Dir: root, Stdout: io.Discard, Stderr: io.Discard}
 	repo, cfg, err := app.open()
@@ -553,7 +551,7 @@ func TestInstallRaiseWarnsWhenRaisedParentCannotResolve(t *testing.T) {
 }
 
 func TestInstallRaiseWarnsWhenPushURLResolutionFails(t *testing.T) {
-	root, remote, _ := installRaiseProject(t, "none", "[]")
+	root, remote := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	gittest.Run(t, root, "commit", "-q", "--allow-empty", "-m", "raised revision")
 	revision := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
@@ -587,7 +585,7 @@ func TestInstallRaiseWarnsWhenPushURLResolutionFails(t *testing.T) {
 }
 
 func TestInstallRaiseOnFeatureBranchDoesNotWarnTrunkMayBeAhead(t *testing.T) {
-	root, _, _ := installRaiseProject(t, "none", "[]")
+	root, _ := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	gittest.Run(t, root, "checkout", "-q", "-b", "feature")
 	gittest.Run(t, root, "push", "-q", "-u", "origin", "feature")
@@ -601,7 +599,7 @@ func TestInstallRaiseOnFeatureBranchDoesNotWarnTrunkMayBeAhead(t *testing.T) {
 }
 
 func TestInstallRaiseWarnsWhenRemoteIsAhead(t *testing.T) {
-	root, remote, _ := installRaiseProject(t, "none", "[]")
+	root, remote := raiseProject(t)
 	gittest.Run(t, root, "remote", "set-head", "origin", "main")
 	clone := filepath.Join(t.TempDir(), "other")
 	gittest.Run(t, filepath.Dir(clone), "clone", "-q", remote, clone)
