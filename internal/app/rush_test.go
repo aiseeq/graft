@@ -20,9 +20,6 @@ func TestRushGateContinuesUnderCommitLock(t *testing.T) {
 	trimProc(t, 0, 0)
 	serveTrimDisk(t, 0)
 	pressureDir := filepath.Join(quietConfigHome(t), "akit")
-	if err := os.Mkdir(pressureDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(filepath.Join(pressureDir, "pressure.yaml"), []byte("runnable: 22\nswap_window: 20ms\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

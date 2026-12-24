@@ -309,7 +309,7 @@ tasks:
 				r := NewRunner(p.root, p.cfg, &log, &log)
 				r.Stats = stats.NewRecorder(&log)
 				r.Load = func() (userconfig.MachineLoad, error) {
-					return userconfig.MachineLoad{Threads: 2, Poll: time.Millisecond, Settle: time.Second, Interval: time.Second}, nil
+					return userconfig.MachineLoad{Threads: 2, Poll: time.Millisecond, Settle: 10 * time.Millisecond, Interval: 10 * time.Millisecond}, nil
 				}
 				err := errors.Join(r.Rerun(t.Context(), "e2e", "X"), r.Close())
 				if (err != nil) != (tc.report == "") {

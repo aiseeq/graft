@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/testnotice"
@@ -107,25 +108,28 @@ func TestErrorReasonDoesNotExposeUnknownErrorText(t *testing.T) {
 	}
 }
 
+// The bubble's clock passes the notice interval of the real wait at once.
 func TestSessionsKeepWaitingPastNoticeInterval(t *testing.T) {
-	var output bytes.Buffer
-	var polls atomic.Int32
-	started := time.Now()
-	err := waitForSessions(context.Background(), "projectA", 10*time.Second, func(format string, args ...any) {
-		output.WriteString(fmt.Sprintf(format, args...) + "\n")
-	}, func(context.Context) (int, error) {
-		polls.Add(1)
-		if time.Since(started) < 10*time.Second+100*time.Millisecond {
-			return 1, nil
+	synctest.Test(t, func(t *testing.T) {
+		var output bytes.Buffer
+		var polls atomic.Int32
+		started := time.Now()
+		err := waitForSessions(t.Context(), "projectA", sessionsWaitNotice, func(format string, args ...any) {
+			output.WriteString(fmt.Sprintf(format, args...) + "\n")
+		}, func(context.Context) (int, error) {
+			polls.Add(1)
+			if time.Since(started) < sessionsWaitNotice+100*time.Millisecond {
+				return 1, nil
+			}
+			return 0, nil
+		})
+		if err != nil || polls.Load() < 100 {
+			t.Fatalf("session wait ended after %d polls: %v", polls.Load(), err)
 		}
-		return 0, nil
+		if !strings.Contains(output.String(), "sessions of projectA remain after ") {
+			t.Fatalf("missing long wait notice: %q", output.String())
+		}
 	})
-	if err != nil || polls.Load() < 100 {
-		t.Fatalf("session wait ended after %d polls: %v", polls.Load(), err)
-	}
-	if !strings.Contains(output.String(), "sessions of projectA remain after ") {
-		t.Fatalf("missing long wait notice: %q", output.String())
-	}
 }
 
 func TestResetKeepsWaitingPastNoticeInterval(t *testing.T) {

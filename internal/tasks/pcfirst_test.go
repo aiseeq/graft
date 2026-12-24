@@ -66,7 +66,7 @@ cd "$snapshot"
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(p.root, "go.mod"), "module projectA\n\ngo 1.26\n")
-	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	useConfigHome(t, cfgDir)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	t.Setenv(HeavyEnv, "")

@@ -802,10 +802,12 @@ func TestStopTimeoutCoversCommandAndServiceWaitTogether(t *testing.T) {
 	}
 	s := &config.Service{
 		Run:  config.Command{Argv: []string{"sh", "-c", `trap 'echo TERM >> "$1"; exit 0' TERM; while :; do sleep 0.02; done`, "sh", signalFile}},
-		Stop: "touch stop-started; sleep 3; touch stop-finished", Log: "service.log", PIDFile: "service.pid", StopTimeout: 5 * time.Second,
+		Stop: "touch stop-started; sleep 1.5; touch stop-finished", Log: "service.log", PIDFile: "service.pid", StopTimeout: 3 * time.Second,
 	}
 	serviceScript := filepath.Join(dir, "service.sh")
-	body := `trap 'echo TERM >> "$1"; exit 0' TERM; while [ ! -f stop-finished ]; do sleep 0.02; done; sleep 3; exit 0`
+	// The command and the service after it each end within the timeout, the
+	// two together do not.
+	body := `trap 'echo TERM >> "$1"; exit 0' TERM; while [ ! -f stop-finished ]; do sleep 0.02; done; sleep 2; exit 0`
 	if err := os.WriteFile(serviceScript, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -826,7 +828,7 @@ func TestStopTimeoutCoversCommandAndServiceWaitTogether(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "stop-finished")); err != nil {
 		t.Fatalf("stop command did not finish: %v", err)
 	}
-	if got := m.Log.(*syncLog).String(); !strings.Contains(got, "stop command did not stop the service in 5s") {
+	if got := m.Log.(*syncLog).String(); !strings.Contains(got, "stop command did not stop the service in 3s") {
 		t.Fatalf("stop log lacks shared-deadline fallback: %s", got)
 	}
 	if got, err := os.ReadFile(signalFile); err != nil || !strings.Contains(string(got), "TERM") {

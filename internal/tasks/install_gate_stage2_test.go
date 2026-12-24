@@ -46,7 +46,7 @@ func TestInstallGateDirtyRunnerSharesCheckedCloneAcrossInstalls(t *testing.T) {
 	count, paths := filepath.Join(base, "gate-count"), filepath.Join(base, "build-paths")
 	t.Setenv("TMPDIR", filepath.Join(base, "tmp"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
+	useConfigHome(t, filepath.Join(base, "config"))
 	for _, p := range []string{root, filepath.Join(base, "tmp")} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			t.Fatal(err)

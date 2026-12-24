@@ -81,7 +81,7 @@ func TestMain(m *testing.M) {
 const testLoadConfig = "load: {settle: 10ms, interval: 10ms, poll: 20ms}\n"
 
 // writeTestLoadConfig writes testLoadConfig as graft's config in a user
-// config directory.
+// config directory, a short swap window beside it.
 func writeTestLoadConfig(configHome string) error {
 	dir := filepath.Join(configHome, "graft")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -90,7 +90,7 @@ func writeTestLoadConfig(configHome string) error {
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(testLoadConfig), 0o600); err != nil {
 		return fmt.Errorf("test load config: %w", err)
 	}
-	return nil
+	return testutil.QuickSwapWindow(configHome)
 }
 
 func writeTestLoadConfigOnce(configHome string) error {

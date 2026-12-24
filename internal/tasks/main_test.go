@@ -65,6 +65,12 @@ func TestMain(m *testing.M) {
 		_ = user()
 		os.Exit(1)
 	}
+	if err := testutil.QuickSwapWindow(os.Getenv("XDG_CONFIG_HOME")); err != nil {
+		fmt.Fprintln(os.Stderr, "tasks test pressure limits:", err)
+		_ = os.RemoveAll(cache)
+		_ = user()
+		os.Exit(1)
+	}
 	code := m.Run()
 	if err := errors.Join(os.RemoveAll(cache), user()); err != nil {
 		fmt.Fprintln(os.Stderr, "remove tasks test cache:", err)
@@ -73,4 +79,14 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(code)
+}
+
+// useConfigHome gives the test a user config directory of its own, with the
+// short swap window of TestMain's.
+func useConfigHome(t *testing.T, dir string) {
+	t.Helper()
+	if err := testutil.QuickSwapWindow(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", dir)
 }

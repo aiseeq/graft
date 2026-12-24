@@ -20,7 +20,19 @@ import (
 	"github.com/aiseeq/graft/v2/internal/stats"
 )
 
-var rushHoldPoll = 5 * time.Second
+// rushHoldPollText is rushHoldPoll as text: the integration tests build a
+// graft with a short one through -ldflags, which set only strings.
+var rushHoldPollText = "5s"
+
+var rushHoldPoll = mustDuration(rushHoldPollText)
+
+func mustDuration(text string) time.Duration {
+	d, err := time.ParseDuration(text)
+	if err != nil {
+		panic(err)
+	}
+	return d
+}
 
 // Wait checks rush before a command starts work and marks it started after
 // the check passes. Only quiet mode during the project's own rush holds

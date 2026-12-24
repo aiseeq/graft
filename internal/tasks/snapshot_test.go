@@ -53,7 +53,7 @@ func snapshotProject(t *testing.T, extra map[string]string) (root, dest, tmp, he
 	root, dest, tmp = filepath.Join(base, "projectA"), filepath.Join(base, "bin"), filepath.Join(base, "tmp")
 	t.Setenv("TMPDIR", tmp)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "config"))
+	useConfigHome(t, filepath.Join(base, "config"))
 	files := map[string]string{
 		".graft.yaml":     installConfig,
 		".gitignore":      "bin/\n",

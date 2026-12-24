@@ -126,7 +126,9 @@ func setup(m *testing.M) (int, error) {
 	coverDir := os.Getenv("GRAFT_TEST_COVERDIR")
 	for target, pkg := range map[string]string{graftBin: ".", helperBin: "./testdata/gatehelper"} {
 		// A fixed version, so the graft: minimum version tests know it.
-		args := []string{"build", "-ldflags", "-X main.buildVersion=" + testGraftVersion, "-o", target}
+		// A command held by quiet mode looks again soon after it ends.
+		args := []string{"build", "-ldflags", "-X main.buildVersion=" + testGraftVersion +
+			" -X github.com/aiseeq/graft/v2/internal/loadgate.rushHoldPollText=20ms", "-o", target}
 		if coverDir != "" && pkg == "." {
 			args = append(args, "-cover", "-coverpkg=./...")
 		}

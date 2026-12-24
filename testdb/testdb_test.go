@@ -492,6 +492,9 @@ func TestResetWaitsForTableLockPastOldTimeout(t *testing.T) {
 	}
 	dsn := db.NewDSN(t)
 	ctx := t.Context()
+	if _, err := db.snapshotForReset(ctx); err != nil {
+		t.Fatal(err)
+	}
 	resetConn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
