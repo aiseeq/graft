@@ -228,8 +228,11 @@ func TestTicketJournalNamedSelectionRequiresSlugOrTicketID(t *testing.T) {
 		{Slug: "single", Status: "открыт", Path: "docs/tasks/20261119-0150-MED-single.md"},
 		{Slug: "other-ticket", Status: "в работе", Path: "docs/tasks/other-ticket.md"},
 	}
-	if got := chooseJournalTicketNamed(tickets, "fix: single", "main", "repo"); got == nil || got.slug != "single" || got.tkID != "single" {
-		t.Fatalf("slug selection = %+v, want single slug", got)
+	if got := chooseJournalTicketNamed(tickets, "fix: other-ticket", "main", "repo"); got == nil || got.slug != "other-ticket" || got.tkID != "other-ticket" {
+		t.Fatalf("slug selection = %+v, want other-ticket", got)
+	}
+	if got := chooseJournalTicketNamed(tickets, "fix: single", "single", "repo"); got != nil {
+		t.Fatalf("an ordinary word selected a ticket: %+v", got)
 	}
 	if got := chooseJournalTicketNamed(tickets, "fix: unrelated", "main", "repo"); got != nil {
 		t.Fatalf("unnamed active ticket selected: %+v", got)

@@ -187,6 +187,39 @@ func TestTicketRecordTakesHashesFromGraftNotesOnly(t *testing.T) {
 	f.wantNotes("closed-fix", "commit "+sha[:12]+" on topic: fix: one", "merge "+f.head()+" of feature into main: gate passed")
 }
 
+// An ordinary word is no name: only the file name in full or a noted hash
+// tells a ticket with such a slug.
+func TestTicketRecordOneWordSlugIsNoName(t *testing.T) {
+	f := newTicketRecordFixture(t, ticketRecordPlain, "install", "quota")
+	f.git(f.work, "switch", "-q", "-c", "install")
+	sha := f.change("fix: install failed")
+	noted := "commit " + sha[:12] + " on install: fix: install failed"
+	f.ticket("cache", "в работе", noted)
+	f.change("fix: the limit, quota.md")
+	f.git(f.work, "switch", "-q", "main")
+	f.merge("install", "merge")
+	line := "merge " + f.head() + " of install into main: gate passed"
+	f.wantNotes("install")
+	f.wantNotes("quota", line)
+	f.wantNotes("cache", noted, line)
+}
+
+// A tk that does not answer costs one wait, however many tickets there are.
+func TestTicketRecordHungTKIsWaitedForOnce(t *testing.T) {
+	f := newTicketRecordFixture(t, ticketRecordPlain, "first-fix", "second-fix", "third-fix")
+	writeTestFile(t, filepath.Join(f.tk, "hang"), "")
+	f.git(f.work, "switch", "-q", "-c", "feature")
+	f.change("fix: first-fix, second-fix and third-fix")
+	f.git(f.work, "switch", "-q", "main")
+	f.merge("feature", "merge")
+	if got := f.calls("note"); got != 1 {
+		t.Errorf("tk note ran %d times, want 1", got)
+	}
+	if got := f.stderr.String(); strings.Count(got, "ticket journal was not written") != 1 || !strings.Contains(got, "ticket journal was not written in 3 tickets: first-fix, second-fix, third-fix: ") {
+		t.Errorf("want one warning that counts and names the tickets:\n%s", got)
+	}
+}
+
 func TestTicketRecordFailureLeavesTheMergeAlone(t *testing.T) {
 	f := newTicketRecordFixture(t, ticketRecordPlain, "first-fix", "second-fix")
 	writeTestFile(t, filepath.Join(f.tk, "fail"), "")
@@ -198,7 +231,7 @@ func TestTicketRecordFailureLeavesTheMergeAlone(t *testing.T) {
 	if f.head() == before {
 		t.Error("the trunk did not move")
 	}
-	if got := strings.Count(f.stderr.String(), "ticket journal was not written"); got != 1 || !strings.Contains(f.stderr.String(), "ticket journal was not written: first-fix, second-fix: tk note: exit status 1\n") {
+	if got := strings.Count(f.stderr.String(), "ticket journal was not written"); got != 1 || !strings.Contains(f.stderr.String(), "ticket journal was not written in 2 tickets: first-fix, second-fix: tk note: exit status 1\n") {
 		t.Errorf("%d warnings, want one line naming both tickets:\n%s", got, f.stderr.String())
 	}
 	f.wantNotes("first-fix")
@@ -364,34 +397,73 @@ func TestTicketRecordDeployNotesEveryTicketOfTheRelease(t *testing.T) {
 	}
 }
 
-// What a release holds back is not deployed, though its merge is in head;
-// the release that lets it out brings it in.
+// What a release holds back is not deployed: its ticket is told by the
+// release that lets it out, though a merge both tickets have went out before.
 func TestTicketRecordWithheldCommits(t *testing.T) {
-	f := newTicketRecordFixture(t, ticketRecordPlain, "out")
-	base := f.head()
-	f.git(f.work, "switch", "-q", "-c", "topic")
-	held := f.change("fix: one")
-	f.git(f.work, "switch", "-q", "main")
-	f.git(f.work, "merge", "-q", "--no-ff", "-m", "merge", "topic")
-	merged := f.head()
-	f.ticket("held", "готово", "commit "+held[:12]+" on topic: fix: one", "merge "+merged+" of topic into main: gate passed")
-	f.change("fix: out")
-	repo, _, err := f.app().open()
-	if err != nil {
-		t.Fatal(err)
+	for _, c := range []struct {
+		name, message, status string
+		noted                 bool
+	}{
+		{"by its hash", "fix: one", "в работе", true},
+		{"by its hash, closed", "fix: one", "готово", true},
+		{"by its message", "fix: first-fix is done", "в работе", false},
+		{"by its message, closed", "fix: first-fix is done", "готово", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newTicketRecordFixture(t, ticketRecordPlain)
+			var first, second []string
+			prev := f.git(f.work, "rev-parse", "HEAD")
+			// batch puts a commit of each ticket on main with one merge.
+			batch := func(message string) string {
+				f.git(f.work, "switch", "-q", "-C", "batch")
+				sha := f.change(message)
+				f.change("fix: second-fix after " + sha[:12])
+				f.git(f.work, "switch", "-q", "main")
+				f.git(f.work, "merge", "-q", "--no-ff", "-m", "merge", "batch")
+				merge := "merge " + f.head() + " of batch into main: gate passed"
+				first, second = append(first, merge), append(second, merge)
+				f.ticket("first-fix", c.status, first...)
+				f.ticket("second-fix", "в работе", second...)
+				return sha
+			}
+			deploy := func(version string, withheld, released []string) string {
+				t.Helper()
+				repo, _, err := f.app().open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				head := f.git(f.work, "rev-parse", "HEAD")
+				f.app().noteDeployJournal(t.Context(), &deployRun{repo: repo, name: "prod", version: version, head: head, prev: prev, live: true, withheld: withheld, released: released}, nil)
+				prev = head
+				return "deploy prod " + version + ": ok (commit " + head[:12] + ")"
+			}
+
+			held := batch(c.message)
+			if c.noted {
+				first = append([]string{"commit " + held[:12] + " on batch: fix: one"}, first...)
+				f.ticket("first-fix", c.status, first...)
+			}
+			second = append(second, deploy("1.0.0", []string{held}, nil))
+			f.wantNotes("first-fix", first...)
+			f.wantNotes("second-fix", second...)
+
+			// Still held, while a later merge of both goes out.
+			batch("fix: more")
+			second = append(second, deploy("1.1.0", []string{held}, nil))
+			f.wantNotes("first-fix", first...)
+			f.wantNotes("second-fix", second...)
+
+			f.change("chore: other work")
+			first = append(first, deploy("1.2.0", nil, []string{held}))
+			f.wantNotes("first-fix", first...)
+			f.wantNotes("second-fix", second...)
+
+			f.change("chore: yet more")
+			deploy("1.3.0", nil, nil)
+			f.wantNotes("first-fix", first...)
+			f.wantNotes("second-fix", second...)
+		})
 	}
-	f.app().noteDeployJournal(t.Context(), &deployRun{repo: repo, name: "prod", version: "1.0.0", head: f.git(f.work, "rev-parse", "HEAD"), prev: base, live: true, withheld: []string{held}}, nil)
-	line := "deploy prod 1.0.0: ok (commit " + f.head() + ")"
-	f.wantNotes("out", line)
-	before := f.notes("held")
-	if len(before) != 2 {
-		t.Errorf("the withheld ticket was noted: %q", before)
-	}
-	prev := f.git(f.work, "rev-parse", "HEAD")
-	f.change("chore: more")
-	f.app().noteDeployJournal(t.Context(), &deployRun{repo: repo, name: "prod", version: "1.1.0", head: f.git(f.work, "rev-parse", "HEAD"), prev: prev, live: true, released: []string{held}}, nil)
-	f.wantNotes("out", line)
-	f.wantNotes("held", append(before, "deploy prod 1.1.0: ok (commit "+f.head()+")")...)
 }
 
 // A deploy whose later step failed is live: the next one starts from it, so
@@ -558,7 +630,7 @@ func TestTicketJournalRealTKEntryNotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(notes.commits) != 1 || len(notes.merges) != 1 || notes.merges[0] != f.head() {
+	if len(notes.commits) != 2 || notes.commits[1] != f.head() {
 		t.Errorf("notes = %+v\n%s", notes, f.stderr.String())
 	}
 }

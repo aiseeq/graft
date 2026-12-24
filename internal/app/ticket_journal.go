@@ -278,16 +278,22 @@ func chooseJournalTicketNamed(tickets []journalTicket, msg, branch, root string)
 	return nil
 }
 
-// ticketNamedIn is the name, slug or file name, by which text names an open
-// ticket, "" when it does not.
+// ticketNamedIn is ticketNameIn for an open ticket, "" for a closed one.
 func ticketNamedIn(ticket journalTicket, text string) string {
-	if ticket.Slug == "" || ticketClosed(ticket.Status) {
+	if ticketClosed(ticket.Status) {
 		return ""
 	}
-	for _, name := range []string{ticket.Slug, filepath.Base(ticket.Path)} {
-		if containsWholeSlug(text, name) {
-			return name
-		}
+	return ticketNameIn(ticket, text)
+}
+
+// ticketNameIn is the name, slug or file name, by which text names a ticket,
+// "" when it does not. A slug of one word is an ordinary word, not a name.
+func ticketNameIn(ticket journalTicket, text string) string {
+	if strings.Contains(ticket.Slug, "-") && containsWholeSlug(text, ticket.Slug) {
+		return ticket.Slug
+	}
+	if name := filepath.Base(ticket.Path); ticket.Slug != "" && containsWholeSlug(text, name) {
+		return name
 	}
 	return ""
 }

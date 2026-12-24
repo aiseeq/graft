@@ -8,8 +8,9 @@ import (
 
 // fakeTK keeps tickets as tk does: a file for each in docs/tasks of the
 // directory it runs in, named by its slug, and a note at the file's end in
-// tk's own form; ls leaves closed ones out without --all. It logs its commands to calls beside itself, and a file
-// named fail there makes each note fail.
+// tk's own form; ls leaves closed ones out without --all. It logs its
+// commands to calls beside itself, and a file named fail or hang there makes
+// each note do that.
 const fakeTK = `#!/bin/sh
 here=$(dirname "$0")
 echo "$1" >> "$here/calls"
@@ -28,6 +29,7 @@ ls)
 	;;
 note)
 	[ ! -e "$here/fail" ] || exit 1
+	[ ! -e "$here/hang" ] || exec sleep 60
 	echo "- $(date '+%Y-%m-%d %H:%M') note — graft: $3" >> "docs/tasks/$2.md"
 	;;
 *) exit 2 ;;

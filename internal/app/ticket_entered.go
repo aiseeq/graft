@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -41,7 +42,7 @@ var graftNoteRE = regexp.MustCompile(`(?m)^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} note 
 
 // commitNoteRE is a note of a commit of the ticket or of the trunk commit
 // its branch was merged as.
-var commitNoteRE = regexp.MustCompile(`^(commit|merge) ([0-9a-f]{12,40}) (?:on|of) `)
+var commitNoteRE = regexp.MustCompile(`^(?:commit|merge) ([0-9a-f]{12,40}) (?:on|of) `)
 
 // placeNoteRE is a note of an install or of a deploy that went live.
 var placeNoteRE = regexp.MustCompile(`^(?:(install) \S+ to (.+?)|(deploy) (\S+) \S+): (?:ok|live)\b.*?(?:\(commit ([0-9a-f]{12,40})\))?(?: \[.*\])?$`)
@@ -54,8 +55,8 @@ func noteCommit(sha string) string { return sha[:min(12, len(sha))] }
 
 // ticketNotes is what graft has written in a ticket's journal.
 type ticketNotes struct {
-	lines           []string
-	commits, merges []string
+	// commits are those noted as the ticket's own and as merges of it.
+	lines, commits []string
 	// places are the commits a place got, by ticketPlace.
 	places map[string][]string
 }
@@ -73,11 +74,7 @@ func readTicketNotes(path string) (ticketNotes, error) {
 		line := m[1]
 		notes.lines = append(notes.lines, line)
 		if m := commitNoteRE.FindStringSubmatch(line); m != nil {
-			if m[1] == "commit" {
-				notes.commits = append(notes.commits, m[2])
-			} else {
-				notes.merges = append(notes.merges, m[2])
-			}
+			notes.commits = append(notes.commits, m[1])
 		}
 		if m := placeNoteRE.FindStringSubmatch(line); m != nil {
 			place := ticketPlace(m[1]+m[3], m[2]+m[4])
@@ -93,134 +90,102 @@ func (n ticketNotes) has(line string) bool {
 	return slices.ContainsFunc(n.lines, func(l string) bool { return l == line || strings.HasPrefix(l, line+" [") })
 }
 
-// enteredCommits are the commits a ticketEntry brought in.
+// enteredCommits are the commits a ticketEntry brought in and those it names
+// as withheld.
 type enteredCommits struct {
 	commits map[string]deliveredCommit
-	byShort map[string]string
-	// text is all the messages, to look for a name once.
-	text string
+	byNote  map[string]string // full hashes by noteCommit
 	// sincePrev is set when the commit before the entry is known.
 	sincePrev bool
-	reach     map[string]map[string]bool
 }
 
 func readEnteredCommits(repo *gitx.Repo, e ticketEntry) (*enteredCommits, error) {
-	s := &enteredCommits{commits: map[string]deliveredCommit{}, byShort: map[string]string{}, reach: map[string]map[string]bool{}}
-	var text strings.Builder
-	add := func(args ...string) error {
-		list, err := logCommits(repo, args...)
-		if err != nil {
-			return err
-		}
-		for _, c := range list {
-			if _, ok := s.commits[c.sha]; ok {
-				continue
+	s := &enteredCommits{commits: map[string]deliveredCommit{}, byNote: map[string]string{}}
+	single := append([]string{"--no-walk"}, e.withheld...)
+	if e.failure {
+		single = append(single, e.head)
+	}
+	var logs [][]string
+	if !e.alone {
+		single = append(single, e.released...)
+		for _, prev := range e.prevs {
+			if !commitHashRE.MatchString(prev) {
+				continue // none recorded
 			}
-			s.commits[c.sha], s.byShort[noteCommit(c.sha)] = c, c.sha
-			text.WriteString(c.subject + "\n" + c.body + "\n")
+			known, err := repo.RefExists(prev + "^{commit}")
+			if err != nil {
+				return nil, err
+			}
+			if known {
+				s.sincePrev = true
+				logs = append(logs, []string{prev + ".." + e.head})
+			}
 		}
-		return nil
-	}
-	if e.alone || e.failure {
-		if err := add("-1", e.head); err != nil {
-			return nil, err
+		if !s.sincePrev {
+			logs = append(logs, []string{e.head})
 		}
 	}
-	if e.alone {
-		s.text = text.String()
-		return s, nil
+	if len(single) > 1 {
+		logs = append(logs, single)
 	}
-	for _, prev := range uniqueSorted(e.prevs) {
-		if !commitHashRE.MatchString(prev) {
-			continue // none recorded
-		}
-		known, err := repo.RefExists(prev + "^{commit}")
+	for _, args := range logs {
+		commits, err := logCommits(repo, args...)
 		if err != nil {
 			return nil, err
 		}
-		if !known {
-			continue
-		}
-		s.sincePrev = true
-		if err := add(prev + ".." + e.head); err != nil {
-			return nil, err
+		for _, c := range commits {
+			s.commits[c.sha], s.byNote[noteCommit(c.sha)] = c, c.sha
 		}
 	}
-	if !s.sincePrev {
-		if err := add(e.head); err != nil {
-			return nil, err
-		}
-	}
-	if len(e.released) > 0 {
-		if err := add(append([]string{"--no-walk"}, e.released...)...); err != nil {
-			return nil, err
-		}
-	}
-	s.text = text.String()
 	return s, nil
 }
 
-// find gives the full hash of an entered commit by the one in a note.
-func (s *enteredCommits) find(hash string) (string, bool) {
-	full, ok := s.byShort[noteCommit(hash)]
-	return full, ok && strings.HasPrefix(full, hash)
-}
-
-// reached are the entered commits a commit contains, none when it is not
-// one of them itself.
-func (s *enteredCommits) reached(hash string) map[string]bool {
-	from, ok := s.find(hash)
-	if !ok {
-		return nil
+// reached are the entered commits that the noted ones contain.
+func (s *enteredCommits) reached(noted []string) map[string]bool {
+	seen := map[string]bool{}
+	var next []string
+	visit := func(sha string) {
+		if _, ok := s.commits[sha]; ok && !seen[sha] {
+			seen[sha] = true
+			next = append(next, sha)
+		}
 	}
-	if seen := s.reach[from]; seen != nil {
-		return seen
+	for _, hash := range noted {
+		visit(s.byNote[noteCommit(hash)])
 	}
-	seen := map[string]bool{from: true}
-	for next := []string{from}; len(next) > 0; {
+	for len(next) > 0 {
 		c := s.commits[next[0]]
 		next = next[1:]
 		for parent := range strings.FieldsSeq(c.parents) {
-			if _, ok := s.commits[parent]; ok && !seen[parent] {
-				seen[parent] = true
-				next = append(next, parent)
-			}
+			visit(parent)
 		}
 	}
-	s.reach[from] = seen
 	return seen
 }
 
-// ticketCommits are the entered commits of a ticket: those graft noted in
-// it, itself or as a merge, and those whose message names it.
-func (s *enteredCommits) ticketCommits(ticket journalTicket, notes ticketNotes) []string {
+// firstIn are the commits of a ticket the place gets for the first time:
+// those graft noted in it and those whose message names it. With one of them
+// withheld the ticket is not out, whatever merge brought the others; the
+// release that lets it out tells the ticket, closed by then or not.
+func (s *enteredCommits) firstIn(e ticketEntry, ticket journalTicket, notes ticketNotes) []string {
 	var found []string
-	for _, hash := range slices.Concat(notes.commits, notes.merges) {
-		if sha, ok := s.find(hash); ok {
+	for _, hash := range notes.commits {
+		if sha, ok := s.byNote[noteCommit(hash)]; ok {
 			found = append(found, sha)
 		}
 	}
-	if ticketNamedIn(ticket, s.text) != "" {
-		for sha, c := range s.commits {
-			if ticketNamedIn(ticket, c.subject+"\n"+c.body) != "" {
-				found = append(found, sha)
-			}
+	for sha, c := range s.commits {
+		held := slices.Contains(e.withheld, sha) || slices.Contains(e.released, sha)
+		if (held || !ticketClosed(ticket.Status)) && ticketNameIn(ticket, c.subject+"\n"+c.body) != "" {
+			found = append(found, sha)
 		}
 	}
-	return uniqueSorted(found)
-}
-
-// firstIn leaves the commits of a ticket the place gets for the first time.
-// A ticket with a commit held back is not out, whatever merge brought it.
-func (s *enteredCommits) firstIn(e ticketEntry, commits []string, notes ticketNotes) []string {
-	if slices.ContainsFunc(commits, func(sha string) bool { return slices.Contains(e.withheld, sha) }) {
+	if slices.ContainsFunc(found, func(sha string) bool { return slices.Contains(e.withheld, sha) }) {
 		return nil
 	}
-	return slices.DeleteFunc(commits, func(sha string) bool {
-		if e.place == "" || e.failure && sha == e.head || slices.Contains(e.released, sha) {
-			return false
-		}
-		return slices.ContainsFunc(notes.places[e.place], func(at string) bool { return s.reached(at)[sha] })
+	had := s.reached(notes.places[e.place])
+	return slices.DeleteFunc(found, func(sha string) bool {
+		return had[sha] && !(e.failure && sha == e.head)
 	})
 }
 
@@ -242,8 +207,8 @@ func (j *ticketJournals) tkID(ticket journalTicket) string {
 }
 
 // noteEntered adds the line of each entry to every ticket whose commits it
-// brought in for the first time. It lists and reads the tickets once. A
-// failure is one warning and does not reach the command.
+// brought in for the first time. A failure is one warning and does not reach
+// the command.
 func (a *App) noteEntered(ctx context.Context, repo *gitx.Repo, entries ...ticketEntry) {
 	if len(entries) == 0 || !hasTicketFolder(repo) {
 		return
@@ -263,39 +228,31 @@ func (a *App) noteEntered(ctx context.Context, repo *gitx.Repo, entries ...ticke
 	if journals == nil {
 		return
 	}
-	n := &entryNoter{a: a, journals: journals, notes: map[string]ticketNotes{}}
-	for _, ticket := range journals.tickets {
-		if ticket.Slug == "" || !ticketInRootTasks(ticket.Path, journals.root) {
-			continue
-		}
-		notes, err := readTicketNotes(journals.path(ticket))
-		if err != nil {
-			n.failed(ticket.Slug, err)
-			continue
-		}
-		n.notes[ticket.Path] = notes
-	}
+	n := &entryNoter{a: a, journals: journals}
 	for _, e := range entries {
 		n.note(ctx, e)
 	}
-	if len(n.missed) > 0 {
-		reason := strings.Join(strings.Fields(n.err.Error()), " ")
-		a.warn("ticket journal was not written: %s: %s", strings.Join(uniqueSorted(n.missed), ", "), reason)
+	if n.err == nil {
+		return
 	}
+	where := ""
+	if missed := uniqueSorted(n.missed); len(missed) > 0 {
+		where = " in " + plural(len(missed), "ticket") + ": " + strings.Join(missed, ", ")
+	}
+	a.warn("ticket journal was not written%s: %s", where, strings.Join(strings.Fields(n.err.Error()), " "))
 }
 
 // entryNoter writes the entries of one command.
 type entryNoter struct {
 	a        *App
 	journals *ticketJournals
-	notes    map[string]ticketNotes // by the ticket's path
-	missed   []string
-	err      error // the first failure
-	stopped  bool  // tk did not answer: the rest is not tried
+	missed   []string // the tickets left without a line
+	err      error    // the first failure
+	stopped  bool     // tk did not answer: the rest is not tried
 }
 
-func (n *entryNoter) failed(slug string, err error) {
-	n.missed = append(n.missed, slug)
+func (n *entryNoter) failed(err error, tickets ...string) {
+	n.missed = append(n.missed, tickets...)
 	if n.err == nil {
 		n.err = err
 	}
@@ -304,25 +261,30 @@ func (n *entryNoter) failed(slug string, err error) {
 func (n *entryNoter) note(ctx context.Context, e ticketEntry) {
 	entered, err := readEnteredCommits(n.journals.repo, e)
 	if err != nil {
-		n.failed("commits of "+noteCommit(e.head), err)
+		n.failed(err)
 		return
 	}
 	var tracked []string
 	for _, ticket := range n.journals.tickets {
-		notes, ok := n.notes[ticket.Path]
-		if !ok || notes.has(e.line) {
+		if ticket.Slug == "" || !ticketInRootTasks(ticket.Path, n.journals.root) {
 			continue
 		}
 		if !entered.sincePrev && !e.alone && ticketClosed(ticket.Status) {
 			continue // the whole history came in: old work is no news
 		}
-		first := entered.firstIn(e, entered.ticketCommits(ticket, notes), notes)
-		if len(first) == 0 && ticketNamedIn(ticket, e.names) == "" {
+		id := n.journals.tkID(ticket)
+		notes, err := readTicketNotes(n.journals.path(ticket))
+		if err != nil {
+			n.failed(err, id)
 			continue
 		}
-		target, err := n.journals.resolve(ticket, n.journals.tkID(ticket))
+		first := entered.firstIn(e, ticket, notes)
+		if notes.has(e.line) || len(first) == 0 && ticketNamedIn(ticket, e.names) == "" {
+			continue
+		}
+		target, err := n.journals.resolve(ticket, id)
 		if err != nil {
-			n.failed(ticket.Slug, err)
+			n.failed(err, id)
 			continue
 		}
 		if target.inTree {
@@ -333,12 +295,8 @@ func (n *entryNoter) note(ctx context.Context, e ticketEntry) {
 			}
 			continue
 		}
-		if n.stopped {
-			n.missed = append(n.missed, ticket.Slug)
-			continue
-		}
 		if err := n.write(ctx, target, e.line); err != nil {
-			n.failed(ticket.Slug, err)
+			n.failed(err, id)
 		}
 	}
 	if len(tracked) > 0 {
@@ -347,6 +305,9 @@ func (n *entryNoter) note(ctx context.Context, e ticketEntry) {
 }
 
 func (n *entryNoter) write(ctx context.Context, target *ticketJournalTarget, line string) error {
+	if n.stopped {
+		return n.err
+	}
 	ctx, cancel := context.WithTimeout(ctx, ticketJournalTimeout)
 	defer cancel()
 	err := target.note(ctx, line)
@@ -373,15 +334,11 @@ func (s *mergeState) mergeEntry() ticketEntry {
 // installed, with every place it went to.
 func (a *App) noteInstalls(repo *gitx.Repo, installed []tasks.Installed) {
 	byHead := map[string][]tasks.Installed{}
-	var heads []string
 	for _, in := range installed {
-		if byHead[in.Head] == nil {
-			heads = append(heads, in.Head)
-		}
 		byHead[in.Head] = append(byHead[in.Head], in)
 	}
-	entries := make([]ticketEntry, 0, len(heads))
-	for _, head := range heads {
+	var entries []ticketEntry
+	for _, head := range slices.Sorted(maps.Keys(byHead)) {
 		entries = append(entries, installEntry(head, byHead[head]))
 	}
 	a.noteEntered(context.Background(), repo, entries...)

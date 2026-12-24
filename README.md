@@ -1651,7 +1651,8 @@ checkout and Git does not ignore it), a commit in the main checkout adds
 `graft commit after <parent12> on <branch>: <subject>` to that ticket before
 committing, so the note is part of the same commit. The first commit has no
 parent clause. This selection requires the ticket slug or ticket filename ID
-in the message or branch. `tk` notes a copy of the ticket as the captured tree
+in the message or branch; a slug without a hyphen is an ordinary word and does
+not count. `tk` notes a copy of the ticket as the captured tree
 holds it, in a scratch directory; the note reaches the work tree only with the
 commit, as the version files do. A failed check or commit leaves the ticket
 alone. Push has no separate note.
@@ -1661,7 +1662,7 @@ message and leave the main checkout unchanged.
 When the ticket file resolves outside the checkout or Git ignores it, graft
 keeps the existing behavior: after a successful push (or a commit with no
 remote), it asks `tk` to note the commit hash when the message or branch names
-the ticket slug or filename ID. A failed push leaves the ticket alone; an
+the ticket slug or filename ID the same way. A failed push leaves the ticket alone; an
 unnamed ticket is never selected.
 Journaling is skipped when the shared Git directory is not `<main checkout>/.git`, including separate-git-dir repositories and worktrees based on them.
 
@@ -1680,17 +1681,23 @@ an install or a deploy brought in, closed tickets included:
 
 A commit belongs to a ticket when graft noted its hash there, as a commit or as
 a merge, or when its message names the slug or file name of an open ticket; for
-a merge the branch name counts too. So a batch or a rebase whose messages name
-no ticket still finds them. A commit of no ticket is passed over in silence.
+a merge the branch name counts too. A slug of one word, such as `install`, is an
+ordinary word and names nothing: write that ticket's file name in full. So a
+batch or a rebase whose messages name no ticket still finds them. A commit of no
+ticket is passed over in silence.
 
 What came in is counted from the commit that was there before: the revision of
 the installed Go binary, or `deployed_sha`. Without one it is the whole
 history, less what the ticket's own notes say that place already has, and
-closed tickets are left alone. Commits a release withholds are
-noted by the release that lets them out. Repeating a command adds no line.
+closed tickets are left alone. A ticket with a commit the release withholds,
+found by its noted hash or by its message even when the ticket is closed, gets
+no line, though a merge it shares with others went out; the release that lets
+the commit out notes it. Repeating a command adds no line.
 
 The status of a ticket is never changed. A journal that cannot be written is
-one warning, and the command's result stays as it was. Tickets tracked in the
+one warning with the number and names of the tickets left without the line, and
+the command's result stays as it was; once `tk` has not answered in time, the
+rest of the notes are not tried. Tickets tracked in the
 repository are left alone and named on one `not noted` line. A project without
 `docs/tasks` does not run `tk`.
 
