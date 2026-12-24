@@ -437,6 +437,68 @@ func TestServiceStartStopRestart(t *testing.T) {
 	}
 }
 
+// A service that runs stays up while its build waits or runs, and when the
+// build is refused or fails.
+func TestServiceRestartBuildsBeforeStop(t *testing.T) {
+	f, port := serviceRepo(t, "serve", "")
+	build := func(command string) {
+		cfg := f.read(".graft.yaml")
+		from := strings.Index(cfg, "  build:\n    run: ")
+		to := from + strings.Index(cfg[from:], "services:")
+		f.write(".graft.yaml", cfg[:from]+"  build:\n    run: [{sh: "+yamlQuote(command)+"}]\n"+cfg[to:])
+	}
+	pidOf := func() string { return strings.TrimSpace(f.read("tmp/web.pid")) }
+	f.mustGraft("start")
+	pid := pidOf()
+
+	build("exit 3")
+	if out, code := f.graft("", "restart", "web"); code == 0 || !strings.Contains(out, "web: build: ") || strings.Contains(out, "stopped web") {
+		t.Errorf("restart with a failed build: exit %d\n%s", code, out)
+	}
+	if got := pidOf(); got != pid || !listeningOn(port) {
+		t.Fatalf("a failed build took the service down: pid %s, was %s, listening %v", got, pid, listeningOn(port))
+	}
+
+	build("cp tmp/web.pid during; kill -0 $(cat tmp/web.pid) && echo x >> builds")
+	f.mustGraft("restart", "web")
+	if got := pidOf(); got == pid || !listeningOn(port) {
+		t.Errorf("restart kept pid %s or does not listen", got)
+	}
+	if during, builds := strings.TrimSpace(f.read("during")), f.read("builds"); during != pid || builds != "x\n" {
+		t.Errorf("built %q beside pid %s, want once beside %s", builds, during, pid)
+	}
+
+	f.mustGraft("stop")
+	build("echo x >> builds")
+	f.mustGraft("restart", "web")
+	if builds := f.read("builds"); builds != "x\nx\n" || !listeningOn(port) {
+		t.Errorf("restart of a stopped service: builds %q, listening %v", builds, listeningOn(port))
+	}
+}
+
+// The restart whose own build makes the task heavy by its history goes on, and
+// the next one, refused for that, leaves the service up.
+func TestServiceRestartRefusedByHistoryKeepsService(t *testing.T) {
+	f, port := serviceRepo(t, "serve", "")
+	cfg, state := t.TempDir(), t.TempDir()
+	writeUserConfig(t, cfg, "limits: {light: 1ms}\n")
+	f.env = append(f.env, "XDG_CACHE_HOME="+filepath.Join(state, "cache"), "XDG_CONFIG_HOME="+cfg, fakeMachine(t, filepath.Join(state, "proc"), 1))
+	f.mustGraft("start")
+	for range 20 {
+		out, code := f.graft("", "restart", "web")
+		if !listeningOn(port) {
+			t.Fatalf("restart, exit %d, left the service down:\n%s", code, out)
+		}
+		if code != 0 {
+			if !strings.Contains(out, "heavy by its history") {
+				t.Errorf("exit %d:\n%s", code, out)
+			}
+			return
+		}
+	}
+	t.Error("no restart was refused")
+}
+
 func TestServiceStartFailures(t *testing.T) {
 	reservation, err := testutil.ReserveRefusedTCPAddr()
 	if err != nil {

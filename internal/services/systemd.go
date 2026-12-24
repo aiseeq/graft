@@ -54,7 +54,7 @@ func unitState(ctx context.Context, unit string) (int, string, error) {
 	return pid, state, nil
 }
 
-func (m *Manager) startUnit(ctx context.Context, name string, s *config.Service) error {
+func (m *Manager) startUnit(ctx context.Context, name string, s *config.Service, build bool) error {
 	pid, state, err := m.serviceState(ctx, name, s)
 	if err != nil {
 		return err
@@ -63,7 +63,7 @@ func (m *Manager) startUnit(ctx context.Context, name string, s *config.Service)
 		m.logf("graft: %s is already running (%s, pid %d)\n", name, s.SystemdUnit, pid)
 		return nil
 	}
-	addr, err := m.prepareStart(ctx, name, s)
+	addr, err := m.prepareStart(ctx, name, s, build)
 	if err != nil {
 		return err
 	}

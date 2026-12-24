@@ -65,7 +65,7 @@ tasks:
 	r := tasks.NewRunner(root, cfg, io.Discard, io.Discard)
 	m := New(root, cfg, r, io.Discard)
 	for _, name := range []string{"install-a", "install-b"} {
-		if _, err := m.prepareStart(context.Background(), name, &config.Service{Build: name}); err != nil {
+		if _, err := m.prepareStart(context.Background(), name, &config.Service{Build: name}, true); err != nil {
 			t.Fatalf("Manager.prepareStart(%s): %v", name, err)
 		}
 	}

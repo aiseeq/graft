@@ -130,7 +130,7 @@ func (m *Manager) State(ctx context.Context, name string) (State, error) {
 // address accepts connections, or, without an address, it is still alive
 // after a second.
 func (m *Manager) Start(ctx context.Context, name string) error {
-	return m.locked(ctx, name, func() error { return m.start(ctx, name) })
+	return m.locked(ctx, name, func() error { return m.start(ctx, name, true) })
 }
 
 // Stop asks the configured stop command first, then uses SIGTERM and SIGKILL
@@ -140,13 +140,23 @@ func (m *Manager) Stop(ctx context.Context, name string) error {
 	return m.locked(ctx, name, func() error { return m.stop(ctx, name) })
 }
 
-// Restart stops a service if it runs and starts it.
+// Restart stops a service if it runs and starts it. One that runs is built
+// first: a build that is refused, waits or fails leaves it up.
 func (m *Manager) Restart(ctx context.Context, name string) error {
 	return m.locked(ctx, name, func() error {
+		running, err := m.IsRunning(ctx, name)
+		if err != nil {
+			return err
+		}
+		if running {
+			if err := m.build(ctx, name, m.Config.Services[name]); err != nil {
+				return err
+			}
+		}
 		if err := m.stop(ctx, name); err != nil {
 			return err
 		}
-		return m.start(ctx, name)
+		return m.start(ctx, name, !running)
 	})
 }
 
@@ -174,7 +184,9 @@ func (m *Manager) locked(ctx context.Context, name string, fn func() error) erro
 	return releaseAll(fn())
 }
 
-func (m *Manager) start(ctx context.Context, name string) error {
+// start starts a service unless it runs; build says whether its build task
+// has yet to run.
+func (m *Manager) start(ctx context.Context, name string, build bool) error {
 	s := m.Config.Services[name]
 	pid, state, err := m.serviceState(ctx, name, s)
 	if err != nil {
@@ -185,7 +197,7 @@ func (m *Manager) start(ctx context.Context, name string) error {
 		return nil
 	}
 	if s.SystemdUnit != "" {
-		return m.startUnit(ctx, name, s)
+		return m.startUnit(ctx, name, s, build)
 	}
 	if pid != 0 {
 		m.logf("graft: %s is already running (pid %d)\n", name, pid)
@@ -194,7 +206,7 @@ func (m *Manager) start(ctx context.Context, name string) error {
 	if err := m.removeStalePID(name, s); err != nil {
 		return err
 	}
-	addr, err := m.prepareStart(ctx, name, s)
+	addr, err := m.prepareStart(ctx, name, s, build)
 	if err != nil {
 		return err
 	}
@@ -274,9 +286,9 @@ func (m *Manager) serviceState(ctx context.Context, name string, s *config.Servi
 	return pid, "", err
 }
 
-// prepareStart refuses an address something else listens on and runs the
-// build task; it returns the address to wait for, empty without one.
-func (m *Manager) prepareStart(ctx context.Context, name string, s *config.Service) (string, error) {
+// prepareStart refuses an address something else listens on and, with build,
+// runs the build task; it returns the address to wait for, empty without one.
+func (m *Manager) prepareStart(ctx context.Context, name string, s *config.Service, build bool) (string, error) {
 	var addr string
 	if s.Addr != "" {
 		var err error
@@ -291,12 +303,23 @@ func (m *Manager) prepareStart(ctx context.Context, name string, s *config.Servi
 			return "", fmt.Errorf("%s: %s is already in use by a process graft did not start", name, addr)
 		}
 	}
-	if s.Build != "" {
-		if err := m.Runner.Run(ctx, s.Build, nil); err != nil {
-			return "", fmt.Errorf("%s: build: %w", name, err)
+	if build {
+		if err := m.build(ctx, name, s); err != nil {
+			return "", err
 		}
 	}
 	return addr, nil
+}
+
+// build runs the service's build task, if it has one.
+func (m *Manager) build(ctx context.Context, name string, s *config.Service) error {
+	if s.Build == "" {
+		return nil
+	}
+	if err := m.Runner.Run(ctx, s.Build, nil); err != nil {
+		return fmt.Errorf("%s: build: %w", name, err)
+	}
+	return nil
 }
 
 // command prepares the detached process with its log and environment.

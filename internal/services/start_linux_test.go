@@ -101,7 +101,7 @@ func failedStartStopsChild(t *testing.T, body, want string) {
 	m := New(dir, cfg, nil, io.Discard)
 	ctx := t.Context()
 	result := make(chan error, 1)
-	go func() { result <- m.start(ctx, "svc") }()
+	go func() { result <- m.start(ctx, "svc", true) }()
 
 	started := make(map[int]akitproc.Stat)
 	for _, name := range []string{"leader", "child"} {
@@ -264,7 +264,7 @@ func TestStopFinishesSessionAfterLeaderExits(t *testing.T) {
 	s := &config.Service{Run: config.Command{Argv: []string{"sh", script, leaderFile, workerFile}}, Log: "service.log", PIDFile: "service.pid", StopTimeout: 300 * time.Millisecond}
 	cfg := &config.Config{Services: map[string]*config.Service{"svc": s}}
 	m := New(dir, cfg, nil, io.Discard)
-	if err := m.start(t.Context(), "svc"); err != nil {
+	if err := m.start(t.Context(), "svc", true); err != nil {
 		t.Fatal(err)
 	}
 	leader, worker := serviceTestPID(t, leaderFile), serviceTestPID(t, workerFile)
@@ -303,7 +303,7 @@ func TestStopCommandStopsServiceWithoutSignals(t *testing.T) {
 		Log: "service.log", PIDFile: "service.pid", StopTimeout: time.Second,
 	}
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
-	if err := m.start(t.Context(), "svc"); err != nil {
+	if err := m.start(t.Context(), "svc", true); err != nil {
 		t.Fatal(err)
 	}
 	pid := serviceTestPID(t, m.path(s.PIDFile))
@@ -340,7 +340,7 @@ func TestStopCommandFallsBackToSignals(t *testing.T) {
 		Log: "service.log", PIDFile: "service.pid", StopTimeout: 2 * time.Second,
 	}
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
-	if err := m.start(t.Context(), "svc"); err != nil {
+	if err := m.start(t.Context(), "svc", true); err != nil {
 		t.Fatal(err)
 	}
 	pid := serviceTestPID(t, m.path(s.PIDFile))
@@ -370,7 +370,7 @@ func TestStopCommandTimeoutKillsItsProcessGroup(t *testing.T) {
 	}
 	s.Env = map[string]string{"GRAFT_REAP_TEST_GATE": reaperGate}
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
-	if err := m.start(t.Context(), "svc"); err != nil {
+	if err := m.start(t.Context(), "svc", true); err != nil {
 		t.Fatal(err)
 	}
 	servicePID := serviceTestPID(t, m.path(s.PIDFile))
@@ -540,7 +540,7 @@ func TestStopCommandEndedAloneSucceedsPastDeadline(t *testing.T) {
 		Stop: `kill "$(cat service.pid)"; sh -c 'trap "" TERM; exec sleep 30' & echo $! > child; exit 0`, Log: "service.log", PIDFile: "service.pid", StopTimeout: 200 * time.Millisecond,
 	}
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
-	if err := m.start(t.Context(), "svc"); err != nil {
+	if err := m.start(t.Context(), "svc", true); err != nil {
 		t.Fatal(err)
 	}
 	stopServiceTestProcess(t, serviceTestPID(t, m.path(s.PIDFile)))
@@ -642,7 +642,7 @@ func TestStopServiceAfterExec(t *testing.T) {
 	}
 	var log syncLog
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, &log)
-	if err := m.start(t.Context(), "svc"); err != nil {
+	if err := m.start(t.Context(), "svc", true); err != nil {
 		t.Fatal(err)
 	}
 	pid := serviceTestPID(t, m.path(s.PIDFile))
@@ -680,7 +680,7 @@ func TestStopServiceWithLegacyStartRecord(t *testing.T) {
 	}
 	var log syncLog
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, &log)
-	if err := m.start(t.Context(), "svc"); err != nil {
+	if err := m.start(t.Context(), "svc", true); err != nil {
 		t.Fatal(err)
 	}
 	pid := serviceTestPID(t, m.path(s.PIDFile))
@@ -862,7 +862,7 @@ func TestStopTimeoutCoversCommandAndServiceWaitTogether(t *testing.T) {
 	}
 	s.Run = config.Command{Argv: []string{"sh", serviceScript, signalFile}}
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
-	if err := m.start(t.Context(), "svc"); err != nil {
+	if err := m.start(t.Context(), "svc", true); err != nil {
 		t.Fatal(err)
 	}
 	servicePID := serviceTestPID(t, m.path(s.PIDFile))
@@ -894,7 +894,7 @@ func TestStopCommandReapsOrphansAfterLeaderExits(t *testing.T) {
 				Stop: "sh -c 'sleep 8; touch natural-exit' & echo $! > child; exit 0", Log: "service.log", PIDFile: "service.pid", StopTimeout: 2 * time.Second,
 			}
 			m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
-			if err := m.start(t.Context(), "svc"); err != nil {
+			if err := m.start(t.Context(), "svc", true); err != nil {
 				t.Fatal(err)
 			}
 			pid := serviceTestPID(t, m.path(s.PIDFile))
@@ -957,7 +957,7 @@ func TestStopCommandFailureFallsBackToStopSession(t *testing.T) {
 		Stop: "exit 17", Log: "service.log", PIDFile: "service.pid", StopTimeout: time.Second,
 	}
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
-	if err := m.start(t.Context(), "svc"); err != nil {
+	if err := m.start(t.Context(), "svc", true); err != nil {
 		t.Fatal(err)
 	}
 	servicePID := serviceTestPID(t, m.path(s.PIDFile))
@@ -984,7 +984,7 @@ func TestStopCommandUsesServiceEnvironmentAndDirectory(t *testing.T) {
 		Log:  "service.log", PIDFile: "service.pid", StopTimeout: time.Second,
 	}
 	m := New(dir, &config.Config{Services: map[string]*config.Service{"svc": s}}, nil, io.Discard)
-	if err := m.start(t.Context(), "svc"); err != nil {
+	if err := m.start(t.Context(), "svc", true); err != nil {
 		t.Fatal(err)
 	}
 	servicePID := serviceTestPID(t, m.path(s.PIDFile))
@@ -1086,7 +1086,7 @@ func TestStartWithoutProcRecordsPIDOnly(t *testing.T) {
 	s := &config.Service{Run: config.Command{Argv: []string{"sh", "-c", "sleep 30"}}, Log: "service.log", PIDFile: "service.pid", StartTimeout: time.Second}
 	cfg := &config.Config{Services: map[string]*config.Service{"svc": s}}
 	m := New(dir, cfg, nil, io.Discard)
-	if err := m.start(t.Context(), "svc"); err != nil {
+	if err := m.start(t.Context(), "svc", true); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(m.path(s.PIDFile))
@@ -1114,7 +1114,7 @@ func TestExecServiceWithoutStartRecordIsNotDiscarded(t *testing.T) {
 	oldReadStat := readServiceStat
 	readServiceStat = func(string, int) (akitproc.Stat, error) { return akitproc.Stat{}, os.ErrPermission }
 	t.Cleanup(func() { readServiceStat = oldReadStat })
-	err := m.start(t.Context(), "svc")
+	err := m.start(t.Context(), "svc", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1189,7 +1189,7 @@ func TestStartWithoutProcReportsExitedService(t *testing.T) {
 	s := &config.Service{Run: config.Command{Argv: []string{"sh", "-c", "exit 42"}}, Log: "service.log", PIDFile: "service.pid", StartTimeout: time.Second}
 	cfg := &config.Config{Services: map[string]*config.Service{"svc": s}}
 	m := New(dir, cfg, nil, io.Discard)
-	if err := m.start(t.Context(), "svc"); err == nil || !strings.Contains(err.Error(), "exited at start") {
+	if err := m.start(t.Context(), "svc", true); err == nil || !strings.Contains(err.Error(), "exited at start") {
 		t.Fatalf("start error = %v, want exited-at-start error", err)
 	}
 }
@@ -1202,7 +1202,7 @@ func TestStartWithProcReportsExitedService(t *testing.T) {
 	cfg := &config.Config{Services: map[string]*config.Service{"svc": s}}
 	log := &syncLog{}
 	m := New(dir, cfg, nil, log)
-	if err := m.start(t.Context(), "svc"); err == nil || !strings.Contains(err.Error(), "exited at start") {
+	if err := m.start(t.Context(), "svc", true); err == nil || !strings.Contains(err.Error(), "exited at start") {
 		t.Fatalf("start error = %v, want exited-at-start error", err)
 	}
 	if strings.Contains(log.String(), "recording PID only") {

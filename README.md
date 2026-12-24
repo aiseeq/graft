@@ -2088,6 +2088,9 @@ kernel cannot signal them safely (no `pidfd_open`), graft says so and
 `graft stop` fails. With `addr` it then waits until the address is free, for
 another `stop_timeout` at most, and fails if it is not.
 
+`graft restart` of a service that runs builds it first. While the build waits in
+the queue or runs, and when it is refused or fails, the old process stays up.
+
 After a service has died, `graft start` works at once. If nothing is left of the
 service, `stop` and `restart` succeed too. If processes of its session are left,
 `stop` or `restart` fails once: it names them and the session (see them with

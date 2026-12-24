@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
+	"github.com/aiseeq/graft/v2/internal/tasks"
 )
 
 func TestStartUnitWaitsPastReportInterval(t *testing.T) {
@@ -18,7 +19,7 @@ func TestStartUnitWaitsPastReportInterval(t *testing.T) {
 	m := &Manager{Log: &log}
 	s := &config.Service{SystemdUnit: "graft-test.service", StartTimeout: 20 * time.Millisecond}
 
-	if err := m.startUnit(t.Context(), "svc", s); err != nil {
+	if err := m.startUnit(t.Context(), "svc", s, true); err != nil {
 		t.Fatalf("startUnit: %v", err)
 	}
 	if got := log.String(); !strings.Contains(got, "waiting for service readiness") {
@@ -35,7 +36,7 @@ func TestStartUnitFailsAsSoonAsUnitFails(t *testing.T) {
 	s := &config.Service{SystemdUnit: "graft-test.service", StartTimeout: time.Second}
 	started := time.Now()
 
-	err := m.startUnit(t.Context(), "svc", s)
+	err := m.startUnit(t.Context(), "svc", s, true)
 	if err == nil || !strings.Contains(err.Error(), "failed") {
 		t.Fatalf("startUnit error = %v, want failed unit", err)
 	}
@@ -51,7 +52,7 @@ func TestStartUnitStopsWaitingWhenContextIsCanceled(t *testing.T) {
 	m := &Manager{Log: io.Discard}
 	s := &config.Service{SystemdUnit: "graft-test.service", StartTimeout: 20 * time.Millisecond}
 	result := make(chan error, 1)
-	go func() { result <- m.startUnit(ctx, "svc", s) }()
+	go func() { result <- m.startUnit(ctx, "svc", s, true) }()
 
 	checks := filepath.Join(dir, "checks")
 	deadline := time.Now().Add(time.Second)
@@ -75,6 +76,33 @@ func TestStartUnitStopsWaitingWhenContextIsCanceled(t *testing.T) {
 	}
 }
 
+// A unit that runs stays up when its build fails.
+func TestRestartKeepsUnitWhenBuildFails(t *testing.T) {
+	dir, root := fakeSystemctl(t, "delayed"), t.TempDir()
+	writeServiceFile(t, filepath.Join(dir, "started"), "")
+	writeServiceFile(t, filepath.Join(dir, "checks"), "3\n")
+	writeServiceFile(t, filepath.Join(root, ".graft.yaml"),
+		"schema: 1\nversion: {mode: none}\ntasks:\n  build:\n    run: [{sh: 'exit 3'}]\nservices:\n  svc: {systemd_unit: graft-test.service, build: build}\n")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	cfg, err := config.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := tasks.NewRunner(root, cfg, io.Discard, io.Discard)
+	r.LockDir = t.TempDir()
+	var log strings.Builder
+	err = New(root, cfg, r, &log).Restart(t.Context(), "svc")
+	if err == nil || !strings.Contains(err.Error(), "svc: build: ") {
+		t.Errorf("restart = %v, want the failed build", err)
+	}
+	if calls, err := os.ReadFile(filepath.Join(dir, "calls")); err != nil || strings.Contains(string(calls), "stop") {
+		t.Errorf("systemctl got %q, %v; want no stop\n%s", calls, err, log.String())
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func fakeSystemctl(t *testing.T, mode string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -83,6 +111,7 @@ func fakeSystemctl(t *testing.T, mode string) string {
 		t.Fatal(err)
 	}
 	script := `#!/bin/sh
+echo "$2" >> "$GRAFT_FAKE_SYSTEMCTL_DIR/calls"
 case "$2" in
 start)
   : > "$GRAFT_FAKE_SYSTEMCTL_DIR/started"
