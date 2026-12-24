@@ -309,7 +309,7 @@ func (k *staticcheckPassKey) goText() string {
 		text += " GOEXPERIMENT=" + k.GoExperiment
 	}
 	if k.BuildTags != "" {
-		text += " -tags=" + strings.ReplaceAll(k.BuildTags, "\x00", ",")
+		text += " -tags=" + k.BuildTags
 	}
 	return text
 }

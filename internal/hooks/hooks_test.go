@@ -100,6 +100,7 @@ func TestPrePushActive(t *testing.T) {
 		name   string
 		config [][]string
 		file   string
+		script string
 		mode   os.FileMode
 		want   bool
 	}{
@@ -113,6 +114,21 @@ func TestPrePushActive(t *testing.T) {
 		{name: "file beside another config hook", config: [][]string{{"hook.a.command", "true"}, {"hook.a.event", "pre-push"}}, file: graftFile, mode: 0o755, want: true},
 		{name: "file without the executable bit", file: graftFile, mode: 0o644},
 		{name: "file of another tool", file: "#!/bin/sh\nexit 0\n", mode: 0o755},
+		{name: "config command with exec", config: [][]string{{"hook.a.command", "exec " + prePushCommand}, {"hook.a.event", "pre-push"}}, want: true},
+		{name: "config command under a condition", config: [][]string{{"hook.a.command", "test -f .checked || " + prePushCommand}, {"hook.a.event", "pre-push"}}},
+		{name: "in a comment", file: "#!/bin/sh\n# graft hook pre-push \"$@\"\nexit 0\n", mode: 0o755},
+		{name: "after a condition", file: "#!/bin/sh\n[ \"$1\" = upstream ] || exit 0\nexec graft hook pre-push \"$@\"\n", mode: 0o755},
+		{name: "after a reader of git's input", file: "#!/bin/sh\ncat >/dev/null\nexec graft hook pre-push \"$@\"\n", mode: 0o755},
+		{name: "with other arguments", file: "#!/bin/sh\nexec graft hook pre-push upstream example.com/public/a\n", mode: 0o755},
+		{name: "with its refusal dropped", file: "#!/bin/sh\ngraft hook pre-push \"$@\" || true\n", mode: 0o755},
+		{name: "with its exit code lost", file: "#!/bin/sh\ngraft hook pre-push \"$@\"\necho pushed\n", mode: 0o755},
+		{name: "after shell options and comments", file: "#!/usr/bin/env bash\nset -euo pipefail\n\n# leaks\n\t$HOME/bin/graft hook pre-push \"$@\"\n", mode: 0o755, want: true},
+		{name: "before another check", file: "#!/bin/sh\ngraft hook pre-push \"$@\" || exit 1\nmake lint\n", mode: 0o755, want: true},
+		{name: "in another script", file: "#!/bin/sh\nexec sh .git/checks.sh \"$@\"\n", script: graftFile, mode: 0o755, want: true},
+		{name: "in another script it runs by name", file: "#!/bin/sh\n.git/checks.sh \"$@\"\n", script: graftFile, mode: 0o755, want: true},
+		{name: "in another script, after a condition", file: "#!/bin/sh\nexec sh .git/checks.sh \"$@\"\n", script: "[ \"$1\" = upstream ] || exit 0\n" + graftFile, mode: 0o755},
+		{name: "in another script that is absent", file: "#!/bin/sh\nexec sh .git/checks.sh \"$@\"\n", mode: 0o755},
+		{name: "a script that runs itself", file: "#!/bin/sh\nexec sh .git/checks.sh \"$@\"\n", script: "exec sh .git/checks.sh \"$@\"\n", mode: 0o755},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := filepath.Join(t.TempDir(), "gitconfig")
@@ -125,6 +141,11 @@ func TestPrePushActive(t *testing.T) {
 			for _, kv := range tc.config {
 				if out, err := exec.Command("git", "config", "--global", "--add", kv[0], kv[1]).CombinedOutput(); err != nil {
 					t.Fatalf("git config %v: %v\n%s", kv, err, out)
+				}
+			}
+			if tc.script != "" {
+				if err := os.WriteFile(filepath.Join(dir, ".git", "checks.sh"), []byte(tc.script), 0o755); err != nil {
+					t.Fatal(err)
 				}
 			}
 			if tc.file != "" {

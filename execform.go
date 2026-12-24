@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/proc"
 	"github.com/aiseeq/graft/v2/internal/stats"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
@@ -133,16 +134,14 @@ var execValueFlags = map[string]map[string]bool{
 // dropGoChdir takes off go's -C dir, which go allows only right after go:
 // go -C backend test ./... is the class go test.
 func dropGoChdir(program string, words []string) []string {
-	if program != "go" || len(words) < 2 {
+	if program != "go" {
 		return words
 	}
-	switch {
-	case words[1] == "-C" && len(words) > 2:
-		return append([]string{words[0]}, words[3:]...)
-	case strings.HasPrefix(words[1], "-C="):
-		return append([]string{words[0]}, words[2:]...)
+	at, _ := proc.GoSubcommand(words)
+	if at < 0 {
+		return words[:1]
 	}
-	return words
+	return append([]string{words[0]}, words[at:]...)
 }
 
 func flagSet(names ...string) map[string]bool {

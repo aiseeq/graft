@@ -146,6 +146,12 @@ func TestTicketJournalKeepsStderrOutOfTheJSON(t *testing.T) {
 	if got := stderr.String(); !strings.Contains(got, "tk ls: exit status 3: tk: no such root\n") {
 		t.Errorf("a failed tk warns %q, want its own words", got)
 	}
+	stderr.Reset()
+	write("echo 'tk: names.yaml is broken, nothing is listed' >&2; exit 0")
+	(&App{Stderr: &stderr}).ticketJournal(context.Background(), repo, "proj-123-fix", "commit abc")
+	if got := stderr.String(); !strings.Contains(got, "tk ls returned invalid JSON: ") || !strings.Contains(got, ": tk: names.yaml is broken, nothing is listed\n") {
+		t.Errorf("a tk that lists nothing warns %q, want its own words", got)
+	}
 }
 
 func TestDeployTrackedTasksIsNotNotedAfterDeploy(t *testing.T) {

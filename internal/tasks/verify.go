@@ -23,13 +23,21 @@ func (r *Runner) Verify(ctx context.Context, full bool) error {
 
 // FullMissing names the tasks that do not have a clean full run on this tree
 // with what to run, in the order Verify lists it, and why a pass could not be
-// looked up.
+// looked up, once for all the tasks it holds for. The items are for a list
+// indented by two spaces.
 func (r *Runner) FullMissing(ctx context.Context) ([]string, error) {
 	next, err := r.verify(ctx, true, io.Discard)
-	missing := make([]string, 0, len(next))
+	unread := map[string][]string{}
 	for _, n := range next {
 		if n.why != "" {
-			missing = append(missing, n.task+": "+n.why)
+			unread[n.why] = append(unread[n.why], n.task)
+		}
+	}
+	missing := make([]string, 0, len(next))
+	for _, n := range next {
+		if names := unread[n.why]; len(names) > 0 {
+			missing = append(missing, strings.Join(names, ", ")+": "+strings.ReplaceAll(n.why, "\n", "\n    "))
+			delete(unread, n.why)
 		}
 		missing = append(missing, n.task+": run "+n.command)
 	}
@@ -86,7 +94,8 @@ func (r *Runner) verify(ctx context.Context, full bool, out io.Writer) ([]nextRu
 			if !required {
 				continue
 			}
-			noPass(name, fmt.Sprintf("no pass (%v)", err))
+			// A run records its pass under the same key.
+			noPass(name, fmt.Sprintf("no pass (%v); fix that first, or a run is not recorded", err))
 			continue
 		}
 		limit := 1

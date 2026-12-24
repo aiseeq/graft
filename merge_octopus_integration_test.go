@@ -155,6 +155,20 @@ func TestMergeOctopusThatPushAcceptsIsMerged(t *testing.T) {
 			t.Errorf("a disabled hook is no failure:\n%s", out)
 		}
 	})
+	t.Run("a pre-push file that skips the check for origin", func(t *testing.T) {
+		f := octopusRepo(t, false, []string{"origin"}, "origin")
+		if out, code := f.exec(f.work, "", "git", "config", "--global", "hook.graft-leaks.enabled", "false"); code != 0 {
+			t.Fatalf("disabling the hook: exit %d\n%s", code, out)
+		}
+		path := filepath.Join(f.work, ".git", "hooks", "pre-push")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n[ \"$1\" = upstream ] || exit 0\nexec graft hook pre-push \"$@\"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		wantTopicMerged(t, f)
+	})
 	t.Run("no remotes, trunk is ahead", func(t *testing.T) {
 		f := octopusRepo(t, false, []string{"origin"}, "origin")
 		f.git("remote", "remove", "origin")

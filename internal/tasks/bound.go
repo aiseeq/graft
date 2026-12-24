@@ -14,6 +14,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/envs"
+	"github.com/aiseeq/graft/v2/internal/proc"
 )
 
 // A step on the user's remote_heavy host runs in a copy of the work tree at
@@ -238,7 +239,7 @@ func (r *Runner) boundTool(name string, argv []string) (why string, known bool) 
 
 // boundGo is why a go command writes files this machine needs.
 func boundGo(name string, argv []string) string {
-	subAt := goSubcommandIndex(argv)
+	subAt, _ := proc.GoSubcommand(argv)
 	if subAt < 0 {
 		return ""
 	}
@@ -255,22 +256,6 @@ func boundGo(name string, argv []string) string {
 		return ""
 	}
 	return name + ": go " + sub + " writes files where it runs, and the host's are not brought back"
-}
-
-// goSubcommandIndex returns the first word after go's global flags.
-func goSubcommandIndex(argv []string) int {
-	for i := 1; i < len(argv); i++ {
-		arg := argv[i]
-		if arg == "-C" {
-			i++
-			continue
-		}
-		if strings.HasPrefix(arg, "-C=") {
-			continue
-		}
-		return i
-	}
-	return -1
 }
 
 // printsFixDiff reports whether go fix only prints its diff: -diff is its one

@@ -522,6 +522,50 @@ func TestStaticcheckPassKeyIgnoresSchedulingFlagsAndTracksTags(t *testing.T) {
 	if got := fingerprint("-tags=integration"); got == base {
 		t.Fatal("changing build tags did not change the staticcheck pass key")
 	}
+	for _, same := range [][2]string{
+		{"-tags=other -tags=integration", "-tags=integration"}, // go takes the last
+		{"--tags=integration", "-tags=integration"},
+		{"-race -race=false", ""},
+		{"-race=1", "-race"},
+	} {
+		if one, two := fingerprint(same[0]), fingerprint(same[1]); one != two {
+			t.Errorf("GOFLAGS=%q and %q select the same files, keys %s and %s", same[0], same[1], one, two)
+		}
+	}
+	for _, flags := range []string{"-race", "-msan", "-asan"} {
+		if got := fingerprint(flags); got == base {
+			t.Errorf("GOFLAGS=%s sets a build tag, the pass key is the same", flags)
+		}
+	}
+}
+
+// A full pass with -race has not seen the files built without it: it does not
+// stand for the plain full pass, which finds that a change broke one of them.
+func TestStaticcheckPassWithRaceDoesNotStandForPlain(t *testing.T) {
+	if _, err := exec.LookPath("staticcheck"); err != nil {
+		t.Skip("staticcheck is not in PATH")
+	}
+	root := staticcheckRepo(t)
+	writeFilesForStaticcheckTest(t, root, map[string]string{
+		"a.go":     "package test\n\nfunc F() {}\n",
+		"q/q.go":   "package q\n",
+		"q/off.go": "//go:build !race\n\npackage q\n\nimport \"example.com/test\"\n\nfunc G() { test.F() }\n",
+	})
+	gitStaticcheckTest(t, root, "add", "-A")
+	gitStaticcheckTest(t, root, "commit", "-qm", "files")
+	writeFilesForStaticcheckTest(t, root, map[string]string{"a.go": "package test\n\nfunc H() {}\n"})
+	check := func(flags string) (string, error) {
+		t.Setenv("GOFLAGS", flags)
+		var out bytes.Buffer
+		err := (&Runner{Root: root, Config: &config.Config{}, Stdout: &out, Stderr: &out}).checkStaticcheck(t.Context(), ".")
+		return out.String(), err
+	}
+	if out, err := check("-race"); err != nil {
+		t.Fatalf("with -race the broken file is not built: %v\n%s", err, out)
+	}
+	if out, err := check(""); err == nil || !strings.Contains(out, "q/off.go") {
+		t.Fatalf("the broken file is not found after a pass with -race: %v\n%s", err, out)
+	}
 }
 
 // go_vet.env adds to the caller's GOFLAGS, as in the go vet step: replacing

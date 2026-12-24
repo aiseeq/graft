@@ -560,21 +560,38 @@ func (e *staticcheckGoEnv) passKey() (staticcheckPassKey, error) {
 	return staticcheckPassKey{GoVersion: e.GoVersion, GOOS: e.GOOS, GOARCH: e.GOARCH, CGOEnabled: e.CGOEnabled, GoExperiment: e.GoExperiment, BuildTags: tags}, nil
 }
 
+// staticcheckBuildTags are the build tags GOFLAGS sets: those of the last
+// -tags, as go takes it, and the ones of -race, -msan and -asan.
 func staticcheckBuildTags(flags []string) (string, error) {
-	var tags []string
+	tags, sanitizers := "", map[string]bool{}
 	for i := 0; i < len(flags); i++ {
-		flag := flags[i]
-		if flag == "-tags" {
-			if i+1 == len(flags) {
-				return "", errors.New("parsing Go build tags for staticcheck: -tags has no value")
+		name, value, joined := strings.Cut(strings.TrimLeft(flags[i], "-"), "=")
+		switch name {
+		case "tags":
+			if !joined {
+				if i++; i == len(flags) {
+					return "", errors.New("parsing Go build tags for staticcheck: -tags has no value")
+				}
+				value = flags[i]
 			}
-			i++
-			tags = append(tags, flags[i])
-		} else if value, ok := strings.CutPrefix(flag, "-tags="); ok {
-			tags = append(tags, value)
+			tags = value
+		case "race", "msan", "asan":
+			on, err := true, error(nil)
+			if joined {
+				on, err = strconv.ParseBool(value)
+			}
+			if err != nil {
+				return "", fmt.Errorf("parsing Go build tags for staticcheck: -%s: %w", name, err)
+			}
+			sanitizers[name] = on
 		}
 	}
-	return strings.Join(tags, "\x00"), nil
+	for _, name := range []string{"race", "msan", "asan"} {
+		if sanitizers[name] {
+			tags = strings.TrimPrefix(tags+","+name, ",")
+		}
+	}
+	return tags, nil
 }
 
 func isStaticcheckConfigInScope(name, module string) bool {

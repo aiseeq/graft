@@ -639,6 +639,9 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 		{name: "module of a worker", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, _, _ string) { t.Setenv("WORKER_JOB", "worker-123") }},
 		{name: "module of a session inside home", command: []string{"go", "test", "./..."}, wantRemote: true, setup: func(t *testing.T, parent, _ string) { t.Setenv("HOME", parent) }},
 		{name: "go vet module of a session", command: []string{"go", "vet", "./..."}, wantRemote: true},
+		{name: "go -C of the same directory", command: []string{"go", "-C", ".", "test", "./..."}, wantRemote: true},
+		{name: "go vet -C= of the same directory", command: []string{"go", "vet", "-C=.", "./..."}, wantRemote: true},
+		{name: "go test -C of the same directory", command: []string{"go", "test", "-C", ".", "./..."}, wantRemote: true},
 		{name: "cwd is home", why: "its directory is the home directory or holds it", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, _, cwd string) { t.Setenv("HOME", cwd) }},
 		{name: "cwd is home through a link", why: "its directory is the home directory or holds it", command: []string{"go", "test", "./..."}, setup: func(t *testing.T, parent, cwd string) {
 			link := filepath.Join(parent, "home-link")
@@ -750,6 +753,7 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 		{name: "modfile word", why: "-modfile names another go.mod", command: []string{"go", "test", "-modfile", "alt.mod", "./..."}},
 		{name: "modfile with two dashes", why: "--modfile names another go.mod", command: []string{"go", "test", "--modfile=../alt.mod", "./..."}},
 		{name: "go test -C", why: "-C runs go in another directory", command: []string{"go", "test", "-C", "sub", "./..."}},
+		{name: "go test -C above", why: "-C runs go in another directory", command: []string{"go", "test", "-C", "..", "./..."}},
 		{name: "go vet -C=", why: "-C runs go in another directory", command: []string{"go", "vet", "-C=sub", "./..."}},
 		{name: "package above", why: "../other/... is above the module", command: []string{"go", "test", "../other/..."}},
 		{name: "package of the parent", why: ".. is above the module", command: []string{"go", "vet", ".."}},
@@ -867,7 +871,8 @@ func TestExecHeavyOutsideGoModulePlacement(t *testing.T) {
 				if !strings.Contains(stderr.String(), "only this directory is sent") {
 					t.Errorf("the run does not say what is sent:\n%s", stderr.String())
 				}
-				if !strings.Contains(stdout.String(), "stub-go "+tc.command[1]) {
+				// The stub knows go test and go vet; go -C goes to the real go.
+				if out := stdout.String(); !strings.Contains(out, "stub-go "+tc.command[1]) && !strings.Contains(out, "ok  \tsample") {
 					t.Errorf("the step did not run: %q", stdout.String())
 				}
 				if !strings.Contains(sent, cwd) || !strings.Contains(sent, strings.Join(tc.command, " ")) || p.admitted != 0 {

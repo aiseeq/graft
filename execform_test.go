@@ -38,6 +38,7 @@ func TestExecForm(t *testing.T) {
 		{[]string{"go", "build", "-o", "bin/x", "./cmd/x"}, "go build", "go build ./cmd/x"},
 		{[]string{"go", "-C", "sub", "test", "./x"}, "go test", "go test ./x"},
 		{[]string{"go", "-C=sub", "test", "./x"}, "go test", "go test ./x"},
+		{[]string{"go", "--C", "sub", "test", "./x"}, "go test", "go test ./x"},
 		{[]string{"go", "test", "-bench", ".", "./x"}, "go test", "go test -bench ./x"},
 		{[]string{"go", "test", "-bench=.", "-run", "^$", "./x"}, "go test", "go test -bench -run ./x"},
 		{[]string{"go", "test", "-benchmem", "-benchtime", "3s", "-bench", "Foo", "./x"}, "go test", "go test -bench ./x"},

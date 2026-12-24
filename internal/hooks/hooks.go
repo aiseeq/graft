@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -386,9 +387,11 @@ func LocalShimActive(repo *gitx.Repo, name string) (bool, error) {
 	return isShim(content, name), nil
 }
 
-// PrePushActive reports whether git runs graft's leak check before a push from
-// repo: as a hook of its config, where graft init --global puts it, or from the
-// repository's own pre-push file.
+// PrePushActive reports whether git runs graft's leak check before every push
+// from repo and stops at its refusal: as a hook of its config, where graft init
+// --global puts it, or from the repository's own pre-push file. It is false for
+// a hook that may also let the push through, as one with a condition before the
+// check may.
 func PrePushActive(repo *gitx.Repo) (bool, error) {
 	runs, _, err := GitRunsConfigHooks()
 	if err != nil {
@@ -420,7 +423,66 @@ func PrePushActive(repo *gitx.Repo) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("read hook %s: %w", path, err)
 	}
-	return bytes.Contains(content, []byte(prePushCommand)), nil
+	return stopsAtLeakCheck(repo.Root, string(content))
+}
+
+var (
+	// leakCheckLine is a hook's line that runs graft's leak check, or the
+	// script in the second group, with git's arguments, and ends the hook there
+	// always or on a refusal.
+	leakCheckLine = regexp.MustCompile(`^(exec )?(?:(?:[\w.~$/-]*/)?` + prePushCommand + `|(?:(?:ba|da)?sh )?([\w./-]*/[\w.-]+)) "\$@"( \|\| exit(?: 1| \$\?)?)?$`)
+	shellOptions  = regexp.MustCompile(`^set -[eux]*(o pipefail)?$`)
+)
+
+// stopsAtLeakCheck reports whether the text of a hook that git runs in root
+// comes to graft's leak check whatever is pushed and fails with it. Before the
+// check it takes only comments and shell options: another command may end the
+// hook or read the refs git gives it. A script the hook hands over to is read
+// the same way.
+func stopsAtLeakCheck(root, script string) (bool, error) {
+	for range 4 { // a script may run itself
+		call := leakCheckCall(script)
+		if call == nil {
+			return false, nil
+		}
+		path := call[2]
+		if path == "" {
+			return true, nil
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(root, path)
+		}
+		content, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("read the script %s of the pre-push hook: %w", path, err)
+		}
+		script = string(content)
+	}
+	return false, nil
+}
+
+// leakCheckCall is the leakCheckLine that decides how script ends, nil for none.
+func leakCheckCall(script string) []string {
+	var call []string
+	for line := range strings.SplitSeq(script, "\n") {
+		line = strings.Trim(line, " \t")
+		switch {
+		case line == "" || line[0] == '#':
+			continue
+		case call != nil:
+			return nil // the exit code is of what comes last
+		case shellOptions.MatchString(line):
+			continue
+		}
+		call = leakCheckLine.FindStringSubmatch(line)
+		if call == nil || call[1] != "" || call[3] != "" {
+			return call
+		}
+	}
+	return call
 }
 
 func configPrePushActive(repo *gitx.Repo) (bool, error) {
@@ -442,8 +504,10 @@ func configPrePushActive(repo *gitx.Repo) (bool, error) {
 			}
 			return false, err
 		}
-		if strings.Contains(command, prePushCommand) {
-			return true, nil
+		// git runs the command with its arguments after it.
+		active, err := stopsAtLeakCheck(repo.Root, strings.TrimSpace(command)+` "$@"`)
+		if err != nil || active {
+			return active, err
 		}
 	}
 	return false, nil

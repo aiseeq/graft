@@ -299,3 +299,36 @@ deploy:
 		}
 	}
 }
+
+// One cause of several tasks is told once, with the rest of its lines under it.
+// A pass cannot be recorded either while the task's cache key does not come
+// out, so the advice to run the task comes after that to fix the key.
+func TestDeployVerifyFullTellsOneCauseOnce(t *testing.T) {
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		cfg := strings.Replace(deployConfig(state, q), "deploy:\n", `verify:
+  full: [unit, e2e, e2e-two]
+  stack:
+    check: [sh, -c, "echo stack is down >&2; echo start it >&2; exit 1"]
+    id: [cat, .git/label]
+    build: [stack-up]
+    tasks: [e2e, e2e-two]
+tasks:
+  stack-up: {run: [[true]]}
+  unit: {cache: {commands: [[sh, -c, "echo no tool >&2; exit 1"]]}, run: [[true]]}
+  e2e: {run: [[true]]}
+  e2e-two: {run: [[true]]}
+deploy:
+`, 1)
+		return strings.Replace(cfg, "      requires: test\n      confirm: sudo", "      verify: full", 1)
+	})
+	out, code := deployCheckOutput(d)
+	if want := "on this tree:\n" +
+		"    unit: no pass (cache.commands sh -c echo no tool >&2; exit 1: exit status 1: no tool); fix that first, or a run is not recorded\n" +
+		"    unit: run graft unit --no-cache\n" +
+		"    e2e, e2e-two: no pass (verify.stack.check sh -c echo stack is down >&2; echo start it >&2; exit 1: exit status 1: stack is down\n" +
+		"      start it). rebuild with graft stack-up\n" +
+		"    e2e: run graft e2e --no-cache\n" +
+		"    e2e-two: run graft e2e-two --no-cache\n"; code == 0 || !strings.Contains(out, want) {
+		t.Fatalf("exit %d, want\n%s\ngot\n%s", code, want, out)
+	}
+}

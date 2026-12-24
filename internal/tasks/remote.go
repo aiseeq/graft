@@ -480,7 +480,7 @@ func goCheckNoOutput(argv, args []string) bool {
 	if len(argv) < 2 || argv[0] != "go" {
 		return false
 	}
-	subAt := goSubcommandIndex(argv)
+	subAt, _ := proc.GoSubcommand(argv)
 	if subAt < 0 || (argv[subAt] != "test" && argv[subAt] != "vet") {
 		return false
 	}
@@ -505,7 +505,7 @@ func goFixDiffNoOutput(argv []string) bool {
 	if len(argv) < 2 || argv[0] != "go" {
 		return false
 	}
-	subAt := goSubcommandIndex(argv)
+	subAt, _ := proc.GoSubcommand(argv)
 	return subAt >= 0 && argv[subAt] == "fix" && len(argv[subAt+1:]) == 2 && argv[subAt+1] == "-diff" && argv[subAt+2] == "./..."
 }
 
@@ -607,7 +607,7 @@ func outsideGoModuleRoot(t *config.Task, dir string) (root, why string) {
 	if len(argv) < 2 || argv[0] != "go" {
 		return "", WhyNoTree
 	}
-	subAt, chdir := outsideGoSubcommand(argv)
+	subAt, chdir := proc.GoSubcommand(argv)
 	if subAt < 0 || argv[subAt] != "test" && argv[subAt] != "vet" {
 		return "", WhyNoTree
 	}
@@ -627,7 +627,7 @@ func outsideGoModuleRoot(t *config.Task, dir string) (root, why string) {
 		return "", outsideGoWhy(outsideGoUnread("go.mod", err))
 	}
 
-	if chdir {
+	if chdir != "" && !outsideGoSameDir(chdir) {
 		return "", outsideGoWhy("-C runs go in another directory")
 	}
 	if gowork, set := os.LookupEnv("GOWORK"); set && gowork != "off" {
@@ -754,14 +754,17 @@ func outsideGoContains(parent, child string) bool {
 // outsideGoLeadsOut names the first word after go test or go vet that means a
 // directory or go.mod other than the ones sent: -C, -modfile, a package above.
 func outsideGoLeadsOut(args []string) string {
-	for _, arg := range args {
+	for i, arg := range args {
 		if arg == ".." || strings.HasPrefix(arg, "../") {
 			return outsideGoName(arg) + " is above the module"
 		}
-		word, _, _ := strings.Cut(arg, "=")
+		word, value, joined := strings.Cut(arg, "=")
+		if !joined && i+1 < len(args) {
+			value = args[i+1]
+		}
 		flag, dash := strings.CutPrefix(word, "-")
 		switch flag = strings.TrimPrefix(flag, "-"); {
-		case dash && flag == "C":
+		case dash && flag == "C" && !outsideGoSameDir(value):
 			return word + " runs go in another directory"
 		case dash && flag == "modfile":
 			return word + " names another go.mod"
@@ -769,6 +772,9 @@ func outsideGoLeadsOut(args []string) string {
 	}
 	return ""
 }
+
+// outsideGoSameDir reports whether go's -C dir leaves it in its directory.
+func outsideGoSameDir(dir string) bool { return dir == "." || dir == "./" }
 
 // outsideGoKeeps reports whether an entry of a tree outside git may hold keys.
 // No .gitignore keeps them from the host there.
@@ -871,24 +877,6 @@ func outsideGoTreeKeeps(root string, runsTests bool) string {
 		return fmt.Sprintf("its files cannot be listed (%v)", err)
 	}
 	return why
-}
-
-// outsideGoSubcommand is the place of go's subcommand in argv, -1 for none,
-// and whether a -C before it runs go in another directory than the one sent to
-// the host.
-func outsideGoSubcommand(argv []string) (at int, chdir bool) {
-	for i := 1; i < len(argv); i++ {
-		switch {
-		case argv[i] == "-C" || argv[i] == "--C":
-			chdir = true
-			i++
-		case strings.HasPrefix(argv[i], "-C=") || strings.HasPrefix(argv[i], "--C="):
-			chdir = true
-		case !strings.HasPrefix(argv[i], "-"):
-			return i, chdir
-		}
-	}
-	return -1, chdir
 }
 
 // sameDir reports whether a and b name one directory, through symlinks.

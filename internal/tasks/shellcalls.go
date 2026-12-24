@@ -281,7 +281,7 @@ func (c *callReader) leavesTree(args []string, offset int) string {
 		return ""
 	}
 	for _, arg := range args {
-		arg = strings.TrimPrefix(arg, "-C=")
+		arg = strings.TrimPrefix(strings.TrimPrefix(arg, "--C="), "-C=")
 		if arg != ".." && !strings.HasPrefix(arg, "../") {
 			continue
 		}

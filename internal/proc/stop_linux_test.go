@@ -474,6 +474,8 @@ func TestGoOutputDir(t *testing.T) {
 		"compile":            {[]string{"go", "build"}, compile, own},
 		"after -C":           {[]string{"go", "-C", "tool", "build"}, compile, own},
 		"after -C=":          {[]string{"go", "-C=tool", "test", "./..."}, compile, own},
+		"after --C":          {[]string{"go", "--C", "tool", "build"}, compile, own},
+		"after --C=":         {[]string{"go", "--C=tool", "vet"}, compile, own},
 		"cgo":                {[]string{"go", "run"}, []string{"cgo", "-objdir", own + "/b002/", "a.go"}, own},
 		"vet":                {[]string{"go", "vet"}, []string{"vet", "-json", own + "/b002/vet.cfg"}, own},
 		"go tool":            {[]string{"go", "tool", "compile"}, compile, ""},

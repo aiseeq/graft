@@ -1256,8 +1256,9 @@ first failure:
 4. **`staticcheck`** (`staticcheck`), only its `SA*` checks and only for lines
    changed since the change base, uncommitted ones included. It analyzes the
    changed packages, or the whole module after a new version of staticcheck or
-   Go, with another target or `staticcheck.conf`, and when vet is off. Install
-   it with `go install honnef.co/go/tools/cmd/staticcheck@latest`.
+   Go, with another target, build tags or `staticcheck.conf`, and when vet is
+   off. Install it with
+   `go install honnef.co/go/tools/cmd/staticcheck@latest`.
 5. **`gofmt -l`** (`go_fmt`). It prints the files with other formatting and does
    not fail the gate for them; a file that does not parse fails it.
 

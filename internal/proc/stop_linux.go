@@ -355,13 +355,8 @@ func goBuildOf(pid int) (dir string, since time.Time, err error) {
 // goArgv, has its output or its vet.cfg; "" when go runs no build of its own
 // or argv names another build directory too.
 func goOutputDir(goArgv, argv []string) string {
-	command := goArgv[1:]
-	if len(command) > 1 && command[0] == "-C" {
-		command = command[2:]
-	} else if len(command) > 0 && strings.HasPrefix(command[0], "-C=") {
-		command = command[1:]
-	}
-	if len(command) == 0 || !slices.Contains([]string{"build", "fix", "install", "list", "run", "test", "vet"}, command[0]) {
+	at, _ := GoSubcommand(goArgv)
+	if at < 0 || !slices.Contains([]string{"build", "fix", "install", "list", "run", "test", "vet"}, goArgv[at]) {
 		return ""
 	}
 	dir, output := "", false

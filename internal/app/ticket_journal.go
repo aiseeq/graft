@@ -82,7 +82,7 @@ func (a *App) ticketNotNoted(ids []string, kind string) {
 // note adds a journal line to a ticket outside the repository's tree.
 func (t *ticketJournalTarget) note(ctx context.Context, kind string) error {
 	note := fmt.Sprintf("%s graft %s", time.Now().Format("15:04 MST"), kind)
-	if _, err := runTicketCommand(ctx, t.root, t.env, t.tk, "note", t.tkID, note, "--by", "graft"); err != nil {
+	if _, _, err := runTicketCommand(ctx, t.root, t.env, t.tk, "note", t.tkID, note, "--by", "graft"); err != nil {
 		return fmt.Errorf("tk note: %w", err)
 	}
 	return nil
@@ -135,7 +135,7 @@ func (a *App) commitTicketNote(ctx context.Context, repo *gitx.Repo, plan commit
 	if err := os.WriteFile(copyPath, content, 0o600); err != nil {
 		return nil, fmt.Errorf("copying the ticket for its note: %w", err)
 	}
-	if _, err := runTicketCommand(ctx, scratch, target.env, target.tk, "note", target.tkID, line, "--by", "graft"); err != nil {
+	if _, _, err := runTicketCommand(ctx, scratch, target.env, target.tk, "note", target.tkID, line, "--by", "graft"); err != nil {
 		return nil, fmt.Errorf("tk note: %w", err)
 	}
 	noted, err := os.ReadFile(copyPath)
@@ -193,7 +193,7 @@ func loadTicketJournals(ctx context.Context, repo *gitx.Repo, args ...string) (j
 	if err != nil {
 		return nil, false, err
 	}
-	out, err := runTicketCommand(ctx, root, env, tk, append([]string{"ls", "--json", "--root", root}, args...)...)
+	out, said, err := runTicketCommand(ctx, root, env, tk, append([]string{"ls", "--json", "--root", root}, args...)...)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, false, fmt.Errorf("tk ls timed out")
@@ -202,7 +202,11 @@ func loadTicketJournals(ctx context.Context, repo *gitx.Repo, args ...string) (j
 	}
 	tickets, err := parseJournalTickets(out)
 	if err != nil {
-		return nil, false, fmt.Errorf("tk ls returned invalid JSON: %w", err)
+		err = fmt.Errorf("tk ls returned invalid JSON: %w", err)
+		if said != "" {
+			err = fmt.Errorf("%w: %s", err, said)
+		}
+		return nil, false, err
 	}
 	return &ticketJournals{repo: repo, root: root, tk: tk, env: env, tickets: tickets}, false, nil
 }
@@ -375,21 +379,22 @@ func hasSeparateGitDirCheckout(commonDir string) (bool, error) {
 	return false, nil
 }
 
-// runTicketCommand returns the stdout of tk; what tk said on stderr is in the
-// error when it fails.
-func runTicketCommand(ctx context.Context, dir string, env []string, tk string, args ...string) ([]byte, error) {
+// runTicketCommand returns the stdout of tk and what tk said on stderr, which
+// is in the error too when it fails.
+func runTicketCommand(ctx context.Context, dir string, env []string, tk string, args ...string) (out []byte, said string, err error) {
 	cmd, err := execx.CommandContext(ctx, 0, tk, args...)
 	if err != nil {
-		return nil, fmt.Errorf("preparing tk command: %w", err)
+		return nil, "", fmt.Errorf("preparing tk command: %w", err)
 	}
 	cmd.Dir, cmd.Env, cmd.WaitDelay = dir, env, time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
-	if said := strings.TrimSpace(stderr.String()); err != nil && said != "" {
+	said = strings.TrimSpace(stderr.String())
+	if err != nil && said != "" {
 		err = fmt.Errorf("%w: %s", err, said)
 	}
-	return stdout.Bytes(), err
+	return stdout.Bytes(), said, err
 }
 
 func ticketInRootTasks(ticketPath, root string) bool {
