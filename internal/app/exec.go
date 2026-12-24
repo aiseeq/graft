@@ -32,7 +32,11 @@ import (
 // its own failures exit as env's do (ExitGraft, ExitCannotRun,
 // ExitNotFound), so a caller tells them from the command's.
 func (a *App) Exec(ctx context.Context, argv []string, opts ExecOptions) error {
-	err := a.exec(ctx, argv, opts)
+	return execError(ctx, argv, opts, a.exec(ctx, argv, opts))
+}
+
+// execError gives err of the command argv the exit status graft ends with.
+func execError(ctx context.Context, argv []string, opts ExecOptions, err error) error {
 	var refusal *tasks.HeavyRefusalError
 	if errors.As(err, &refusal) {
 		return err
@@ -54,9 +58,9 @@ func (a *App) Exec(ctx context.Context, argv []string, opts ExecOptions) error {
 		if code == tasks.ExitHeavyRefusal && !opts.Heavy {
 			return &ExitCodeError{Code: 1, Err: fmt.Errorf("exec: command exited 75; 75 is reserved for a refusal by graft")}
 		}
-		return &ExitCodeError{Code: code, Err: fmt.Errorf("exec: %s: %w", strings.Join(argv, " "), err)}
+		return &ExitCodeError{Code: code, Err: fmt.Errorf("exec: %s: %w", shorten(strings.Join(argv, " ")), err)}
 	case cmdErr.Started:
-		return &ExitCodeError{Code: ExitGraft, Err: fmt.Errorf("exec: %s: %w", strings.Join(argv, " "), err)}
+		return &ExitCodeError{Code: ExitGraft, Err: fmt.Errorf("exec: %s: %w", shorten(strings.Join(argv, " ")), err)}
 	case errors.Is(cmdErr.Err, exec.ErrNotFound), errors.Is(cmdErr.Err, fs.ErrNotExist):
 		return &ExitCodeError{Code: ExitNotFound, Err: fmt.Errorf("exec: %w", err)}
 	default:
