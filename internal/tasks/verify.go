@@ -445,8 +445,9 @@ func (run singleRun) sameTests(executed []taskcache.Test) bool {
 // compare counts the tests of the run that executed lacks and the executed
 // ones it did not select. Report order may differ, so it compares the IDs,
 // including repeated names. Skipped neighbours did not run. go test runs a
-// top-level test whole: its other subtests are part of the selection, and a
-// test that failed before its subtests started has run when one of them has.
+// top-level test whole, with -count several times: its other subtests and its
+// repeats are part of the selection, and a test that failed before its
+// subtests started has run when one of them has.
 func (run singleRun) compare(executed []taskcache.Test) (missing, extra int) {
 	want := make(map[taskcache.Test]int, len(run.tests))
 	for _, test := range run.tests {
@@ -465,25 +466,23 @@ func (run singleRun) compare(executed []taskcache.Test) (missing, extra int) {
 		}
 	}
 	for _, test := range others {
-		_, seen := want[test]
-		switch {
-		case !seen && run.runsWhole(test):
-			want[test] = 0
-			for _, parent := range goParents(test) {
-				if want[parent] > 0 {
-					want[parent]--
-					missing--
-				}
-			}
-		default:
+		if !run.runsWhole(test) {
 			extra++
+			continue
+		}
+		for _, parent := range goParents(test) {
+			if want[parent] > 0 {
+				want[parent]--
+				missing--
+			}
 		}
 	}
 	return missing, extra
 }
 
 // goParents returns the Go tests that ran test as their subtest. A report
-// lists the subtests alone, unless the parent failed and none of them did.
+// lists the subtests alone, unless the parent failed and none of them did, or
+// it passed and all of them were skipped.
 func goParents(test taskcache.Test) []taskcache.Test {
 	if test[0] != config.TestsGo {
 		return nil

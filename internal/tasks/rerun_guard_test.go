@@ -394,29 +394,49 @@ func TestSkipped(t *testing.T) { t.Skip("control") }
 }
 
 // go test runs a top-level test whole, so the subtests that passed next to
-// the failed one belong to the selection. Another top-level test does not,
-// nor does a second run of the same one.
+// the failed one belong to the selection, and so do more runs of the same
+// test. Another top-level test does not. A test that passed has run, though
+// all its subtests were skipped; one that was skipped itself has not.
 func TestRerunOfATableTest(t *testing.T) {
 	replayGoTest(t)
+	const once, twice = "[go, test, -json, -count=1, '{args}'", "[go, test, -json, -count=2, '{args}'"
 	for _, tc := range []struct {
 		name, failed, step string
-		exact              bool
+		exact, alone       bool
 	}{
-		{"siblings", "TestX/b", "[go, test, -json, -count=1, '{args}']", true},
-		{"beforesubtests", "TestX", "[go, test, -json, -count=1, '{args}']", true},
-		{"twice", "TestX/b", "[go, test, -json, -count=2, '{args}']", false},
-		{"neighbour", "TestX/b", "[go, test, -json, -count=1, '{args}', -run, 'TestX|TestNeighbor']", false},
+		{"siblings", "TestX/b", once + "]", true, true},
+		{"beforesubtests", "TestX", once + "]", true, true},
+		{"neighbour", "TestX/b", once + ", -run, 'TestX|TestNeighbor']", false, false},
+		{"twice", "TestX/b", twice + "]", true, true},
+		{"twicebeforesubtests", "TestX", twice + "]", true, true},
+		{"twiceflat", "TestX", twice + ", -args, flat]", true, true},
+		{"twiceneighbour", "TestX", twice + ", -run, 'TestX|TestNeighbor']", false, false},
+		{"twicefailsecond", "TestX", twice + ", -args, failsecond]", true, false},
+		{"twiceskipsecond", "TestX/b", twice + ", -args, skipsecond]", true, false},
+		{"skippedsubtests", "TestX", once + ", -args, skipsubtests]", true, true},
+		{"twiceskippedsubtests", "TestX", twice + ", -args, skipsubtests]", true, true},
+		{"skippedfailed", "TestX/b", once + ", -args, skipsubtests]", false, false},
+		{"skippeditself", "TestX", once + ", -args, 'skipsubtests skipitself']", false, false},
+		{"notrun", "TestX", once + ", -run, TestNone]", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guardMachine(t)
 			p := newCheckProject(t, "verify: {full: [e2e]}\ntasks:\n  e2e: {heavy: true, remote: false, tests: go, run: ["+tc.step+"]}\n")
 			p.write("go.mod", "module projectA\n\ngo 1.24\n")
 			p.write("x_test.go", `package projectA
-import "testing"
+import ("flag"; "strings"; "testing")
+var runs int
 func TestX(t *testing.T) {
+	runs++
+	mode := func(name string) bool { return strings.Contains(flag.Arg(0), name) }
+	if mode("flat") { return }
 	for _, name := range []string{"a", "b", "c"} {
-		t.Run(name, func(t *testing.T) {})
+		t.Run(name, func(t *testing.T) {
+			if mode("skipsubtests") || mode("skipsecond") && runs == 2 { t.Skip() }
+			if mode("failsecond") && runs == 2 { t.Fail() }
+		})
 	}
+	if mode("skipitself") { t.Skip() }
 }
 func TestNeighbor(t *testing.T) {}
 `)
@@ -426,11 +446,14 @@ func TestNeighbor(t *testing.T) {}
 				if i == 1 && !tc.exact {
 					ticket = "e2e"
 				}
-				log := p.attemptRerun(ticket)
-				if got := strings.Contains(log, "selected more or different tests"); got != (i == 0 && !tc.exact) {
+				log, err := p.tryRerun(ticket)
+				if (err != nil) != (tc.name == "twicefailsecond") {
+					t.Fatalf("attempt %d: %v\n%s", i+1, err, log)
+				}
+				if got := strings.Contains(log, "warning: rerun template"); got != (i == 0 && !tc.exact) {
 					t.Errorf("attempt %d: warned %t\n%s", i+1, got, log)
 				}
-				if got := p.verify(false); strings.Contains(got, "TestX passed alone") != tc.exact {
+				if got := p.verify(false); strings.Contains(got, "TestX passed alone") != tc.alone {
 					t.Errorf("attempt %d: %s", i+1, got)
 				}
 			}

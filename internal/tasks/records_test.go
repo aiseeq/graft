@@ -238,6 +238,20 @@ func TestRecordReports(t *testing.T) {
 	}
 }
 
+// A test that passed with each of its subtests skipped counts for its own rerun
+// alone: a whole run of nothing but such tests has no coverage.
+func TestRecordOfATestWithSkippedSubtests(t *testing.T) {
+	for _, rerun := range []bool{false, true} {
+		c := checkRun{packages: map[[2]string]bool{}, rerun: rerun}
+		c.report("go", []stats.PackageRun{{Package: "projectA", Tests: []stats.TestResult{
+			{Name: "TestX/a", Result: stats.ResultSkip}, {Name: "TestX", Result: stats.ResultPass, SubtestsSkipped: true},
+		}}})
+		if passed := slices.Contains(c.Passed, taskcache.Test{"go", "projectA", "TestX"}); passed != rerun || (c.Tests == 1) != rerun || c.SkipCount != 1 {
+			t.Errorf("rerun %t: %+v", rerun, c.Record)
+		}
+	}
+}
+
 func TestRecordFullCoverage(t *testing.T) {
 	p := newCheckProject(t, `verify: {full: [unit]}
 tasks:

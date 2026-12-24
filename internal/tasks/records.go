@@ -24,6 +24,7 @@ type checkRun struct {
 	packages      map[[2]string]bool // all reported packages, true if ever served from Go's cache
 	missingReplay map[string]bool
 	filtered      bool
+	rerun         bool
 }
 
 func (c *checkRun) report(runner string, runs []stats.PackageRun) {
@@ -49,6 +50,11 @@ func (c *checkRun) report(runner string, runs []stats.PackageRun) {
 			c.Result = stats.ResultFail
 		}
 		for _, test := range pkg.Tests {
+			if test.SubtestsSkipped && !c.rerun {
+				// It answers a rerun of that test. As coverage, a suite with
+				// every case skipped proves nothing.
+				continue
+			}
 			id := taskcache.Test{runner, pkg.Package, test.Name}
 			switch test.Result {
 			case stats.ResultSkip:

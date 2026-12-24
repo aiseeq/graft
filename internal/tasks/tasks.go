@@ -3316,6 +3316,9 @@ func (r *Runner) runPrepared(ctx context.Context, f *frame, t *config.Task, args
 	}
 	if r.Config.RecordsRuns(f.task) || r.Config.StackTask(f.task) {
 		f.check = r.startCheck(ctx, f.task, args, prior)
+		if f.check != nil {
+			f.check.rerun = f.rerun != nil
+		}
 	}
 	finishWatch, err := r.watchNestedTests(f)
 	if err != nil {

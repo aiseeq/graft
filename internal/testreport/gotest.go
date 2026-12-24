@@ -72,6 +72,9 @@ type goPackage struct {
 	// failedUnder are the tests with a failed subtest: their own failure is
 	// that one's.
 	failedUnder map[string]bool
+	// ranUnder are the tests with a subtest that was not skipped: it stands
+	// for them.
+	ranUnder map[string]bool
 	// skipped are the skipped tests, subtests included, as they ended.
 	skipped []stats.TestResult
 	build   []string
@@ -563,6 +566,7 @@ func (g *GoTest) lineEvent(e event) {
 		*t = goTest{}
 		delete(pkg.parents, e.Test)
 		delete(pkg.failedUnder, e.Test)
+		delete(pkg.ranUnder, e.Test)
 	case "output":
 		g.testOutput(e.Test, t, e.Output)
 	case stats.ResultPass, stats.ResultFail, stats.ResultSkip:
@@ -573,7 +577,7 @@ func (g *GoTest) lineEvent(e event) {
 func (g *GoTest) pkg(name string) *goPackage {
 	pkg := g.pkgs[name]
 	if pkg == nil {
-		pkg = &goPackage{tests: map[string]*goTest{}, parents: map[string]bool{}, failedUnder: map[string]bool{}}
+		pkg = &goPackage{tests: map[string]*goTest{}, parents: map[string]bool{}, failedUnder: map[string]bool{}, ranUnder: map[string]bool{}}
 		g.pkgs[name] = pkg
 		g.order = append(g.order, name)
 	}
@@ -673,8 +677,15 @@ func (g *GoTest) result(pkg *goPackage, name string, elapsed float64, result str
 	if t.failed {
 		markParents(pkg.failedUnder, name)
 	}
+	if result != stats.ResultSkip {
+		markParents(pkg.ranUnder, name)
+	}
 	if !pkg.parents[name] || t.failed && !pkg.failedUnder[name] {
 		pkg.leaves = append(pkg.leaves, res)
+	} else if result == stats.ResultPass && !pkg.ranUnder[name] {
+		leaf := res
+		leaf.SubtestsSkipped = true
+		pkg.leaves = append(pkg.leaves, leaf)
 	}
 	if !strings.Contains(name, "/") || t.failed || result == stats.ResultSkip {
 		pkg.results = append(pkg.results, res)

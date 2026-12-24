@@ -65,6 +65,9 @@ type TestResult struct {
 	Result string
 	// Reason is the output of a failing test or the reason a test was skipped.
 	Reason string
+	// SubtestsSkipped marks a test that passed though each of its subtests was
+	// skipped. It is not written.
+	SubtestsSkipped bool
 }
 
 // MarshalJSON writes the test as [name, wall_s, result] or with its reason.

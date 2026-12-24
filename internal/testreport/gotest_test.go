@@ -590,6 +590,34 @@ func TestGoCheckRunsNameTheParentThatFailedItself(t *testing.T) {
 	}
 }
 
+// A test that passed though all its subtests were skipped ran itself: in a
+// stream recorded from go test -json -count=2 the record names it, each time.
+// Not so one that a passed subtest stands for, nor one that skipped itself.
+func TestGoCheckRunsNameTheParentWhoseSubtestsWereSkipped(t *testing.T) {
+	stream, err := os.ReadFile("testdata/go-test-skipped-subtests.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := NewGoTest(&strings.Builder{}, false)
+	feed(t, g, string(stream))
+	const same = `["TestAllSkipped/a",0,"skip"],["TestAllSkipped/b",0,"skip"],["TestAllSkipped",0,"pass"],` +
+		`["TestMiddle/m/a",0,"skip"],["TestMiddle/m",0,"pass"],` +
+		`["TestMixed/a",0,"pass"],["TestMixed/b",0,"skip"],` +
+		`["TestSkippedItself/a",0,"skip"],`
+	want := "projectA pass [" + same + `["TestSecondSkipped/a",0,"pass"],` +
+		same + `["TestSecondSkipped/a",0,"skip"],["TestSecondSkipped",0,"pass"]]` + "\n"
+	runs := g.CheckRuns()
+	if got := summary(runs); got != want {
+		t.Errorf("got  %swant %s", got, want)
+	}
+	for _, test := range runs[0].Tests {
+		parent := test.Result == stats.ResultPass && test.Name != "TestMixed/a" && test.Name != "TestSecondSkipped/a"
+		if test.SubtestsSkipped != parent {
+			t.Errorf("%s: subtests skipped = %t", test.Name, test.SubtestsSkipped)
+		}
+	}
+}
+
 func TestGoTestSkippedTests(t *testing.T) {
 	const test = `{"Action":"start","Package":"example/p"}
 {"Action":"run","Package":"example/p","Test":"TestParent"}
