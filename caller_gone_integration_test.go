@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -22,6 +23,12 @@ import (
 
 func callerCommand(t *testing.T, args ...string) (*exec.Cmd, *os.File, *os.File) {
 	t.Helper()
+	return pipedCommand(t, graftBin, args...)
+}
+
+// pipedCommand starts a command with both its outputs in pipes.
+func pipedCommand(t *testing.T, name string, args ...string) (*exec.Cmd, *os.File, *os.File) {
+	t.Helper()
 
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
@@ -31,7 +38,7 @@ func callerCommand(t *testing.T, args ...string) (*exec.Cmd, *os.File, *os.File)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(graftBin, args...)
+	cmd := exec.Command(name, args...)
 	cmd.Dir = t.TempDir()
 	cmd.Env = append(append([]string{}, testEnv...), "GRAFT_TEST_CALLER_GONE_INTERVAL=30ms")
 	cmd.Stdout, cmd.Stderr = stdoutW, stderrW
@@ -248,6 +255,88 @@ func TestCallerGoneOneChannelKeepsRunning(t *testing.T) {
 	if err := waitProcess(t, cmd); err != nil || string(data) != "alive\n" {
 		t.Fatalf("exit %v, stdout %q", err, data)
 	}
+}
+
+// sshCommand starts the argv in a session of its own whose parent is called as
+// sshd calls the process of a connection.
+func sshCommand(t *testing.T, argv ...string) (*exec.Cmd, *os.File, *os.File) {
+	t.Helper()
+	shell, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshd := filepath.Join(t.TempDir(), "sshd-session")
+	if err := os.Symlink(shell, sshd); err != nil {
+		t.Fatal(err)
+	}
+	return pipedCommand(t, sshd, append([]string{"-c", `setsid "$@"; exit $?`, "sshd-session"}, argv...)...)
+}
+
+// TestCallerGoneOverSSH: of a client gone from a shared connection sshd closes
+// stdout alone and reads stderr no more.
+func TestCallerGoneOverSSH(t *testing.T) {
+	const script = `sh -c 'echo "$$" > "$1"; echo ready; exec sleep 20' sh "$1"`
+	for name, argv := range map[string][]string{
+		"exec":  {graftBin, "exec", "--", "sh", "-c", script, "sh"},
+		"shell": {"sh", "-c", `"$0" exec -- sh -c "$1" sh "$2"; exit $?`, graftBin, script},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pidFile := filepath.Join(t.TempDir(), "child.pid")
+			cmd, out, _ := sshCommand(t, append(argv, pidFile)...)
+			if ready, err := bufio.NewReader(out).ReadString('\n'); ready != "ready\n" {
+				t.Fatalf("the command did not start: %q, %v", ready, err)
+			}
+			_ = out.Close()
+			if err := waitProcess(t, cmd); err == nil {
+				t.Error("graft succeeded without its caller")
+			}
+			waitForProcessGone(t, pidFile)
+		})
+	}
+}
+
+// TestHeadOverSSHKeepsRunning: behind a pipe of the remote shell a closed
+// stdout is not that of sshd.
+func TestHeadOverSSHKeepsRunning(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "finished")
+	cmd, _, _ := sshCommand(t, "sh", "-c", `{ "$0" exec -- sh -c 'echo first; sleep 0.3; : > "$1"' sh "$1"; echo "$?" > "$1.code"; } | head -1; while [ ! -s "$1.code" ]; do sleep 0.02; done`, graftBin, marker)
+	if err := waitProcess(t, cmd); err != nil {
+		t.Fatal(err)
+	}
+	code, err := os.ReadFile(marker + ".code")
+	if err != nil || string(code) != "0\n" {
+		t.Errorf("graft behind head: exit %q, %v", code, err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("the command did not finish: %v", err)
+	}
+}
+
+// TestSigtermWithUnreadStderr: a full stderr does not keep a stopped graft
+// from its end, and its command is stopped.
+func TestSigtermWithUnreadStderr(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	cmd, out, errOut := callerCommand(t, "exec", "--", "sh", "-c", `echo "$$" > "$1"; echo ready; exec sleep 20`, "sh", pidFile)
+	if ready, err := bufio.NewReader(out).ReadString('\n'); ready != "ready\n" {
+		t.Fatalf("the command did not start: %q, %v", ready, err)
+	}
+	stderr, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/2", cmd.Process.Pid), os.O_WRONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stderr.Close()
+	if err := stderr.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stderr.Write(make([]byte, 1<<20)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("filling stderr: %v", err)
+	}
+	if err := akitproc.SignalCmd(cmd, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = waitProcess(t, cmd)
+	waitForProcessGone(t, pidFile)
+	_ = errOut.Close()
 }
 
 func TestCallerGoneHeadWithStderrFile(t *testing.T) {

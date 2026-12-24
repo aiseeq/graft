@@ -586,19 +586,7 @@ func runError(a *app.App, err error) int {
 		}
 		return 2
 	case errors.As(err, &exitCode):
-		said := make(chan struct{})
-		go func() {
-			fmt.Fprintln(a.Stderr, "graft:", err)
-			close(said)
-		}()
-		var unread <-chan time.Time
-		if errors.Is(err, tasks.ErrOutputUnread) {
-			unread = time.After(time.Second) // stderr may be the same pipe
-		}
-		select {
-		case <-said:
-		case <-unread:
-		}
+		fmt.Fprintln(a.Stderr, "graft:", err)
 		return exitCode.Code
 	case errors.As(err, &coded):
 		if marker := os.Getenv(tasks.RefusalMarkerEnv); marker != "" {
