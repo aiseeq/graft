@@ -16,6 +16,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 	"github.com/aiseeq/graft/v2/internal/userconfig"
 )
 
@@ -414,7 +415,7 @@ func TestHeavyExecLateScopeWithCPUCompletes(t *testing.T) {
 	done, cpu := filepath.Join(dir, "done"), filepath.Join(dir, "cpu")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := []string{"/usr/bin/time", "-f", "%U", "-o", cpu, "sh", "-c", `i=0; while [ "$i" -lt 1000000 ]; do i=$((i + 1)); done; cat "` + m.procRoot + `/self/cgroup" > "` + done + `"`}
+	cmd := []string{"/usr/bin/time", "-f", "%U", "-o", cpu, "sh", "-c", testutil.BurnCPU(time.Second) + `; cat "` + m.procRoot + `/self/cgroup" > "` + done + `"`}
 	if err := r.Exec(ctx, dir, cmd, true, false); err != nil {
 		t.Fatalf("Exec: %v\n%s", err, stderr.String())
 	}

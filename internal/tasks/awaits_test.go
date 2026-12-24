@@ -17,6 +17,7 @@ import (
 	"github.com/aiseeq/graft/v2/internal/iosched"
 	"github.com/aiseeq/graft/v2/internal/loadgate"
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 func appendSamples(t *testing.T, path, task string, rows []stats.HeavySample) {
@@ -157,7 +158,7 @@ func TestAwaitsCleanIsTheLeastThatEndsTheRefusal(t *testing.T) {
 // took more CPU here than the limit: it is never a light one. Runs of other
 // tasks are recorded as they were.
 func TestAwaitsUnfinishedRunsCountOnlyOverTheLimit(t *testing.T) {
-	const burn = `i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done; `
+	burn := testutil.BurnCPU(300*time.Millisecond) + "; " // LightLimit is 100ms
 	const block = `: > ready; sleep 60`
 	for name, tc := range map[string]struct {
 		field, script string
@@ -298,7 +299,7 @@ func TestAwaitsStepsHaveNoLightParent(t *testing.T) {
 // The CPU a run is judged by covers the children of its step: those it waits
 // for, and those whose parent ended first while the step still ran.
 func TestAwaitsCPUCoversTheProcessTree(t *testing.T) {
-	const burn = `i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done`
+	burn := testutil.BurnCPU(300 * time.Millisecond) // the history must show 100ms
 	for name, script := range map[string]string{
 		"grandchild": `sh -c 'sh -c "$BURN"; true'; true`,
 		"orphan":     `mkfifo done.fifo; sh -c '(sh -c "$BURN"; echo > done.fifo) &'; read x < done.fifo; sleep 0.1`,

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiseeq/akit/v2/pressure"
@@ -417,95 +418,99 @@ func TestOrdinaryCrashDuringYieldFreesTheQueue(t *testing.T) {
 func TestRepeatedYieldsCountEachWaitOnce(t *testing.T) {
 	t.Run("ordinary", func(t *testing.T) {
 		setRunnable := busyCPU(t)
-		path := filepath.Join(t.TempDir(), "load.lock")
-		// Each priority task's first reading of the machine takes a while
-		// with the lock held, so the ordinary one comes back from its pause
-		// to a queue it waits in.
-		var slow atomic.Bool
-		var reads atomic.Int32
-		oldFactory := pressureMeterFactory
-		pressureMeterFactory = func(root string) machineMeter {
-			return &hookMeter{inner: oldFactory(root), onRead: func(kind string, _ bool) {
-				if kind != "projectA:authorized" {
-					return
+		noDiskSource(t)
+		// Virtual time: a slow machine adds nothing to the waits summed below.
+		synctest.Test(t, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "load.lock")
+			// Each priority task's first reading of the machine takes a while
+			// with the lock held, so the ordinary one comes back from its pause
+			// to a queue it waits in.
+			var slow atomic.Bool
+			var reads atomic.Int32
+			oldFactory := pressureMeterFactory
+			pressureMeterFactory = func(root string) machineMeter {
+				return &hookMeter{inner: oldFactory(root), onRead: func(kind string, _ bool) {
+					if kind != "projectA:authorized" {
+						return
+					}
+					reads.Add(1)
+					if slow.CompareAndSwap(true, false) {
+						time.Sleep(500 * time.Millisecond)
+					}
+				}}
+			}
+			defer func() { pressureMeterFactory = oldFactory }()
+			started := time.Now()
+			ordinaryCtx, cancelOrdinary := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancelOrdinary()
+			waiting := waitLog()
+			// Pauses of 400ms, shorter than a priority task's reading: the
+			// pause lost before a wait behind a priority task shows in the sum
+			// well past the tolerance.
+			l := testLoad
+			l.Poll = 400 * time.Millisecond
+			ordinary := startWaitLoad(ordinaryCtx, "ordinary", nil, l, path, "", waiting)
+			awaitSignal(t, waiting.seen, "the ordinary task to wait for the load")
+			for i := range 3 {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				var log lockedLog
+				began := time.Now()
+				reads.Store(0)
+				slow.Store(true)
+				_, release, err := Wait(ctx, fmt.Sprintf("authorized-%d", i), "projectA:authorized", nil, testLoad, path, &log, pastLoadReason)
+				cancel()
+				if err != nil {
+					t.Fatalf("--past-load %d after %s and %d readings: %v; log:\n%s", i, time.Since(began).Round(time.Millisecond), reads.Load(), err, log.String())
 				}
-				reads.Add(1)
-				if slow.CompareAndSwap(true, false) {
-					time.Sleep(500 * time.Millisecond)
+				if err := release(); err != nil {
+					t.Fatal(err)
 				}
-			}}
-		}
-		defer func() { pressureMeterFactory = oldFactory }()
-		started := time.Now()
-		ordinaryCtx, cancelOrdinary := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancelOrdinary()
-		waiting := waitLog()
-		// Pauses of 400ms, shorter than a priority task's reading: the
-		// pause lost before a wait behind a priority task shows in the sum
-		// well past the tolerance.
-		l := testLoad
-		l.Poll = 400 * time.Millisecond
-		ordinary := startWaitLoad(ordinaryCtx, "ordinary", nil, l, path, "", waiting)
-		awaitSignal(t, waiting.seen, "the ordinary task to wait for the load")
-		for i := range 3 {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			var log lockedLog
-			began := time.Now()
-			reads.Store(0)
-			slow.Store(true)
-			_, release, err := Wait(ctx, fmt.Sprintf("authorized-%d", i), "projectA:authorized", nil, testLoad, path, &log, pastLoadReason)
-			cancel()
-			if err != nil {
-				t.Fatalf("--past-load %d after %s and %d readings: %v; log:\n%s", i, time.Since(began).Round(time.Millisecond), reads.Load(), err, log.String())
 			}
-			if err := release(); err != nil {
-				t.Fatal(err)
+			setRunnable(1)
+			out := receiveOutcome(t, ordinary, 5*time.Second, "the ordinary task")
+			elapsed := time.Since(started)
+			defer releaseOutcome(t, out)
+			if out.err != nil {
+				t.Fatal(out.err)
 			}
-		}
-		setRunnable(1)
-		out := receiveOutcome(t, ordinary, 5*time.Second, "the ordinary task")
-		elapsed := time.Since(started)
-		defer releaseOutcome(t, out)
-		if out.err != nil {
-			t.Fatal(out.err)
-		}
-		if out.adm.Waits[WhyQueue] == 0 || out.adm.Waits[WhyLoad] == 0 {
-			t.Errorf("waits = %v; want both the queue behind the priority tasks and the load", out.adm.Waits)
-		}
-		if total := out.adm.Waits.Total(); total > elapsed {
-			t.Errorf("waits total %s over the %s the task took: an interval counted twice (%v)", total, elapsed, out.adm.Waits)
-		}
-		spans := slicesSortedSpans(out.adm)
-		for i := 1; i < len(spans); i++ {
-			if spans[i].Start.Before(spans[i-1].End) {
-				t.Errorf("wait spans overlap: %+v and %+v", spans[i-1], spans[i])
+			if out.adm.Waits[WhyQueue] == 0 || out.adm.Waits[WhyLoad] == 0 {
+				t.Errorf("waits = %v; want both the queue behind the priority tasks and the load", out.adm.Waits)
 			}
-		}
-		var admitted, refused int
-		for _, rec := range readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl")) {
-			if rec.Kind != "projectA:ordinary" {
-				continue
+			if total := out.adm.Waits.Total(); total > elapsed {
+				t.Errorf("waits total %s over the %s the task took: an interval counted twice (%v)", total, elapsed, out.adm.Waits)
 			}
-			switch rec.Verdict {
-			case "admitted":
-				admitted++
-				var sum float64
-				for _, s := range rec.Waits {
-					sum += s
+			spans := slicesSortedSpans(out.adm)
+			for i := 1; i < len(spans); i++ {
+				if spans[i].Start.Before(spans[i-1].End) {
+					t.Errorf("wait spans overlap: %+v and %+v", spans[i-1], spans[i])
 				}
-				// Every interval of the wait goes to one why: the sum is the
-				// admission's time but for its last reading and its record,
-				// slow on a loaded machine; a lost pause takes 400ms.
-				if sum > rec.WaitedS+0.001 || sum < rec.WaitedS-0.35 {
-					t.Errorf("journaled waits %v sum %.3fs; want the waited_s %.3fs within 350ms", rec.Waits, sum, rec.WaitedS)
-				}
-			case "refused":
-				refused++
 			}
-		}
-		if admitted != 1 || refused != 0 {
-			t.Errorf("journal of the ordinary task: %d admitted, %d refused; want one admission", admitted, refused)
-		}
+			var admitted, refused int
+			for _, rec := range readAdmissionLines(t, filepath.Join(os.Getenv("XDG_CACHE_HOME"), "graft", "admissions.jsonl")) {
+				if rec.Kind != "projectA:ordinary" {
+					continue
+				}
+				switch rec.Verdict {
+				case "admitted":
+					admitted++
+					var sum float64
+					for _, s := range rec.Waits {
+						sum += s
+					}
+					// Every interval of the wait goes to one why: the sum is the
+					// admission's time but for its last reading and its record,
+					// slow on a loaded machine; a lost pause takes 400ms.
+					if sum > rec.WaitedS+0.001 || sum < rec.WaitedS-0.35 {
+						t.Errorf("journaled waits %v sum %.3fs; want the waited_s %.3fs within 350ms", rec.Waits, sum, rec.WaitedS)
+					}
+				case "refused":
+					refused++
+				}
+			}
+			if admitted != 1 || refused != 0 {
+				t.Errorf("journal of the ordinary task: %d admitted, %d refused; want one admission", admitted, refused)
+			}
+		})
 	})
 	t.Run("priority-budget", func(t *testing.T) {
 		setRunnable := busyCPU(t)
@@ -643,34 +648,38 @@ func TestPriorityBudgetRunsOutAsItTakesItsLocksBack(t *testing.T) {
 // that wait as quiet, not as queue.
 func TestCancelledResumeKeepsItsQuietWait(t *testing.T) {
 	busyCPU(t)
-	path := filepath.Join(t.TempDir(), "load.lock")
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	waiting := waitLog()
-	behind := &signalWriter{text: "queue behind", seen: make(chan struct{})}
-	ordinary := startWait(ctx, "ordinary", nil, path, "", io.MultiWriter(waiting, behind))
-	awaitSignal(t, waiting.seen, "the ordinary task to wait for the load")
-	ticket, err := lock.JoinFIFO(context.Background(), path, "graft deploy (starting a heavy task)", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ticket.Leave() }()
-	awaitSignal(t, behind.seen, "the ordinary task to wait behind the priority ticket")
-	quietFrom := time.Now()
-	setQuiet(t, quietFrom.Add(time.Hour))
-	// A waiter looks at quiet mode once a second and may just have looked, so
-	// the wait must last several looks.
-	stop := time.AfterFunc(3*time.Second, cancel)
-	defer stop.Stop()
-	out := receiveOutcome(t, ordinary, 30*time.Second, "the cancelled ordinary task")
-	quietSpan := time.Since(quietFrom)
-	releaseOutcome(t, out)
-	if out.err == nil {
-		t.Fatal("the cancelled ordinary task was admitted")
-	}
-	if got := out.adm.Waits[WhyQuiet]; got < quietSpan/3 {
-		t.Errorf("quiet wait = %s of a %s quiet wait in the queue (waits %v)", got, quietSpan.Round(time.Millisecond), out.adm.Waits)
-	}
+	noDiskSource(t)
+	// Virtual time: the waits are seconds of the tasks' clock.
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "load.lock")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		waiting := waitLog()
+		behind := &signalWriter{text: "queue behind", seen: make(chan struct{})}
+		ordinary := startWait(ctx, "ordinary", nil, path, "", io.MultiWriter(waiting, behind))
+		awaitSignal(t, waiting.seen, "the ordinary task to wait for the load")
+		ticket, err := lock.JoinFIFO(context.Background(), path, "graft deploy (starting a heavy task)", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ticket.Leave() }()
+		awaitSignal(t, behind.seen, "the ordinary task to wait behind the priority ticket")
+		quietFrom := time.Now()
+		setQuiet(t, quietFrom.Add(time.Hour))
+		// A waiter looks at quiet mode once a second and may just have looked, so
+		// the wait must last several looks.
+		stop := time.AfterFunc(3*time.Second, cancel)
+		defer stop.Stop()
+		out := receiveOutcome(t, ordinary, 30*time.Second, "the cancelled ordinary task")
+		quietSpan := time.Since(quietFrom)
+		releaseOutcome(t, out)
+		if out.err == nil {
+			t.Fatal("the cancelled ordinary task was admitted")
+		}
+		if got := out.adm.Waits[WhyQuiet]; got < quietSpan/3 {
+			t.Errorf("quiet wait = %s of a %s quiet wait in the queue (waits %v)", got, quietSpan.Round(time.Millisecond), out.adm.Waits)
+		}
+	})
 }
 
 // TestBusyNowCountsAHeadThatGaveTheLockUp: a queued ticket whose holder gave

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiseeq/akit/v2/pressure"
@@ -609,43 +610,47 @@ func TestWaitNamesWhoHeldTheQueue(t *testing.T) {
 
 func TestWaitBehindQuietIsQuiet(t *testing.T) {
 	fakeMachine(t)
-	setQuiet(t, time.Now().Add(5*time.Second))
-	path := filepath.Join(t.TempDir(), "load.lock")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	first := make(chan struct{})
-	go func() {
-		_, _, _ = Wait(ctx, "head", "projectA:head", nil, testLoad, path, io.Discard, "")
-		close(first)
-	}()
-	// The head waiting for quiet mode keeps its ticket, and gives the lock
-	// up between its readings.
-	awaitFiles(t, path+".queue.*.lticket", 1)
-	followerCtx, stop := context.WithTimeout(context.Background(), 3500*time.Millisecond)
-	defer stop()
-	type waitResult struct {
-		adm Admission
-		err error
-	}
-	got := make(chan waitResult, 1)
-	go func() {
-		adm, _, err := Wait(followerCtx, "follower", "projectA:follower", nil, testLoad, path, io.Discard, "")
-		got <- waitResult{adm: adm, err: err}
-	}()
-	awaitFiles(t, path+".queue.*.lticket", 2)
-	var result waitResult
-	select {
-	case result = <-got:
-	case <-time.After(4 * time.Second):
-		t.Fatal("follower did not leave the queue")
-	}
-	if result.err == nil {
-		t.Fatal("quiet machine admitted a task")
-	}
-	<-first
-	if result.adm.Waits[WhyQuiet] <= 0 || result.adm.Waits[WhyQueue] >= result.adm.Waits[WhyQuiet] {
-		t.Fatalf("waits = %v, want quiet queue attribution", result.adm.Waits)
-	}
+	noDiskSource(t)
+	// Virtual time: the waits are seconds of the tasks' clock.
+	synctest.Test(t, func(t *testing.T) {
+		setQuiet(t, time.Now().Add(5*time.Second))
+		path := filepath.Join(t.TempDir(), "load.lock")
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		first := make(chan struct{})
+		go func() {
+			_, _, _ = Wait(ctx, "head", "projectA:head", nil, testLoad, path, io.Discard, "")
+			close(first)
+		}()
+		// The head waiting for quiet mode keeps its ticket, and gives the lock
+		// up between its readings.
+		awaitFiles(t, path+".queue.*.lticket", 1)
+		followerCtx, stop := context.WithTimeout(context.Background(), 3500*time.Millisecond)
+		defer stop()
+		type waitResult struct {
+			adm Admission
+			err error
+		}
+		got := make(chan waitResult, 1)
+		go func() {
+			adm, _, err := Wait(followerCtx, "follower", "projectA:follower", nil, testLoad, path, io.Discard, "")
+			got <- waitResult{adm: adm, err: err}
+		}()
+		awaitFiles(t, path+".queue.*.lticket", 2)
+		var result waitResult
+		select {
+		case result = <-got:
+		case <-time.After(4 * time.Second):
+			t.Fatal("follower did not leave the queue")
+		}
+		if result.err == nil {
+			t.Fatal("quiet machine admitted a task")
+		}
+		<-first
+		if result.adm.Waits[WhyQuiet] <= 0 || result.adm.Waits[WhyQueue] >= result.adm.Waits[WhyQuiet] {
+			t.Fatalf("waits = %v, want quiet queue attribution", result.adm.Waits)
+		}
+	})
 }
 
 // quietUntil is the end of the quiet mode the tests set: well ahead.

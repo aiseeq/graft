@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiseeq/akit/v2/pressure"
@@ -212,40 +213,45 @@ func (m countingMeter) Check(ctx context.Context, l pressure.Limits, root string
 // budget ran out, and is admitted when the machine calms down.
 func TestPriorityPastBudgetPollsAsBefore(t *testing.T) {
 	setRunnable, _, _ := fakeMachine(t)
-	setRunnable(40)
-	var readings atomic.Int64
-	oldFactory := pressureMeterFactory
-	pressureMeterFactory = func(root string) machineMeter { return countingMeter{inner: oldFactory(root), calls: &readings} }
-	defer func() { pressureMeterFactory = oldFactory }()
-	l := testLoad
-	l.Poll = 100 * time.Millisecond
-	p := &Priority{For: "deploy", Budget: newBudget(t, time.Second)}
-	log := newNoteLog()
-	started := time.Now()
-	done := startPriorityWait("busy", p, log, l, filepath.Join(t.TempDir(), "load.lock"))
-	note := log.awaitNote(t)
-	if took := time.Since(started); took < 900*time.Millisecond {
-		t.Errorf("budget of 1s told spent after %s", took.Round(time.Millisecond))
-	}
-	notAdmitted(t, done, time.Until(started.Add(3500*time.Millisecond)), "the priority task on a busy machine")
-	busyReadings := readings.Load()
-	setRunnable(1)
-	out := receiveOutcome(t, done, 5*time.Second, "the priority task on a calm machine")
-	defer releaseOutcome(t, out)
-	if out.err != nil {
-		t.Fatalf("admission past the budget: %v", out.err)
-	}
-	assertSpentNote(t, log.String(), "busy", "budget exhausted (budget 1s), spent while this task waited", "budget on entry 1s")
-	if !strings.Contains(note, "last wait: ") {
-		t.Errorf("note without the last wait:\n%s", note)
-	}
-	// 3.5s at a poll of 100ms: 35 readings, and the note's own.
-	if busyReadings > 50 {
-		t.Errorf("%d readings in 3.5s at a poll of 100ms; want a poll between them", busyReadings)
-	}
-	if rec := lastBudgetRecord(t); !strings.Contains(rec.Why, "budget on entry 1s") {
-		t.Errorf("budget record = %+v", rec)
-	}
+	noDiskSource(t)
+	// Virtual time: the 3.5s cost nothing, and a slow machine cannot thin the
+	// readings out.
+	synctest.Test(t, func(t *testing.T) {
+		setRunnable(40)
+		var readings atomic.Int64
+		oldFactory := pressureMeterFactory
+		pressureMeterFactory = func(root string) machineMeter { return countingMeter{inner: oldFactory(root), calls: &readings} }
+		defer func() { pressureMeterFactory = oldFactory }()
+		l := testLoad
+		l.Poll = 100 * time.Millisecond
+		p := &Priority{For: "deploy", Budget: newBudget(t, time.Second)}
+		log := newNoteLog()
+		started := time.Now()
+		done := startPriorityWait("busy", p, log, l, filepath.Join(t.TempDir(), "load.lock"))
+		note := log.awaitNote(t)
+		if took := time.Since(started); took < 900*time.Millisecond {
+			t.Errorf("budget of 1s told spent after %s", took.Round(time.Millisecond))
+		}
+		notAdmitted(t, done, time.Until(started.Add(3500*time.Millisecond)), "the priority task on a busy machine")
+		busyReadings := readings.Load()
+		setRunnable(1)
+		out := receiveOutcome(t, done, 5*time.Second, "the priority task on a calm machine")
+		defer releaseOutcome(t, out)
+		if out.err != nil {
+			t.Fatalf("admission past the budget: %v", out.err)
+		}
+		assertSpentNote(t, log.String(), "busy", "budget exhausted (budget 1s), spent while this task waited", "budget on entry 1s")
+		if !strings.Contains(note, "last wait: ") {
+			t.Errorf("note without the last wait:\n%s", note)
+		}
+		// 3.5s at a poll of 100ms: 35 readings, and the note's own.
+		if busyReadings > 50 {
+			t.Errorf("%d readings in 3.5s at a poll of 100ms; want a poll between them", busyReadings)
+		}
+		if rec := lastBudgetRecord(t); !strings.Contains(rec.Why, "budget on entry 1s") {
+			t.Errorf("budget record = %+v", rec)
+		}
+	})
 }
 
 // TestPriorityPastBudgetKeepsItsPlace: of two deploy tasks waiting for a busy

@@ -38,6 +38,15 @@ func setTestRuntimeDir(t *testing.T) string {
 	return dir
 }
 
+// noDiskSource takes fakeMachine's disk state source away for the tasks of a
+// synctest bubble, which read the calm pressure/io file instead: the source
+// answers on the real clock, and inside the bubble its socket would hold the
+// virtual one.
+func noDiskSource(t *testing.T) {
+	t.Helper()
+	setTestRuntimeDir(t)
+}
+
 func fakeDisk(t *testing.T) *diskSource {
 	t.Helper()
 	// Use an abstract socket so a long TMPDIR does not exceed sockaddr_un's

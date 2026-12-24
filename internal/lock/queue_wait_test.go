@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -186,16 +187,20 @@ func TestQueueHeadRetriesABusyLock(t *testing.T) {
 // TestQueuedWaiterLooksOnceASecond: tens of waiters stand for hours, each look
 // at the ticket ahead reads files; the head keeps its short retry.
 func TestQueuedWaiterLooksOnceASecond(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "load.lock")
-	first := joinTestQueue(t, path, "first", false)
-	for ahead, want := range map[string][2]int{first.name: {4, 4}, "": {1, 1}} {
-		looks := 0
-		quiet := func() (bool, error) { looks++; return false, nil }
-		if _, err := waitBehind(t.Context(), quiet, ahead, time.Now().Add(3*behindDelay+behindDelay/2)); err != nil {
-			t.Fatal(err)
+	// Virtual time: how many looks fit in the wait does not depend on the load
+	// of the machine.
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "load.lock")
+		first := joinTestQueue(t, path, "first", false)
+		for ahead, want := range map[string][2]int{first.name: {4, 4}, "": {1, 1}} {
+			looks := 0
+			quiet := func() (bool, error) { looks++; return false, nil }
+			if _, err := waitBehind(t.Context(), quiet, ahead, time.Now().Add(3*behindDelay+behindDelay/2)); err != nil {
+				t.Fatal(err)
+			}
+			if looks < want[0] || looks > want[1] {
+				t.Errorf("ahead %q: %d looks in 3.5s, want %v", ahead, looks, want)
+			}
 		}
-		if looks < want[0] || looks > want[1] {
-			t.Errorf("ahead %q: %d looks in 3.5s, want %v", ahead, looks, want)
-		}
-	}
+	})
 }

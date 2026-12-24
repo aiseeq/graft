@@ -19,6 +19,11 @@ import (
 // this case also holds it past the configured lock timeout. GATE_SCENARIOS
 // keeps it out of the commit gate; test-race, which install requires, runs it,
 // so no graft that fails a run on a spent wait gets installed.
+//
+// Most of its time is graft's own fixed waits (a guard held for a second, the
+// pause before a busy reader is asked again), so the cases run side by side,
+// each in its own repository. Two do not: the service's port is free only
+// until another case listens, and the install case sets the environment.
 func TestWaitLimitsNeverFailARun(t *testing.T) {
 	t.Run("commit waits for repository lock", testWaitGuardCommitLock)
 	t.Run("heavy task waits for load lock", testWaitGuardLoadLock)
@@ -75,6 +80,7 @@ func awaitSaid(t *testing.T, g *runningGraft, want string) {
 }
 
 func testWaitGuardCommitLock(t *testing.T) {
+	t.Parallel()
 	f := tasksRepo(t, "lock:\n  timeout: 1ms\n", nil)
 	f.mustPlainCommit("projectA setup")
 	f.write("result.txt", "committed\n")
@@ -97,6 +103,7 @@ func testWaitGuardCommitLock(t *testing.T) {
 // gate waits for the load lock. A light commit runs no gate, so the release
 // is what holds the lock that long.
 func testWaitGuardQueuedCommitLock(t *testing.T) {
+	t.Parallel()
 	cache := t.TempDir()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: file, file: VERSION}\nlock: {timeout: 1ms}\ntasks:\n  build:\n    heavy: true\n    run: [[sh, -c, 'true']]\ngate:\n  - task: build\n",
@@ -136,6 +143,7 @@ func testWaitGuardQueuedCommitLock(t *testing.T) {
 }
 
 func testWaitGuardLoadLock(t *testing.T) {
+	t.Parallel()
 	cache := t.TempDir()
 	f := tasksRepo(t, "lock:\n  timeout: 1ms\n", map[string]string{
 		".graft.yaml": "schema: 1\nversion: {mode: none}\nlock: {timeout: 1ms}\ntasks:\n  build:\n    heavy: true\n    run: [[sh, -c, 'echo completed > result.txt']]\n",
@@ -161,6 +169,7 @@ func testWaitGuardLoadLock(t *testing.T) {
 }
 
 func testWaitGuardDeployLoad(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := deployConfig(state, q)
 		cfg = strings.Replace(cfg, "  remote: origin\n", "  remote: origin\n  load_wait: {budget: 1ms, then: fail}\n", 1)
@@ -188,6 +197,7 @@ func testWaitGuardDeployLoad(t *testing.T) {
 }
 
 func testWaitGuardBudgetLock(t *testing.T) {
+	t.Parallel()
 	cache := t.TempDir()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := deployConfig(state, q)
@@ -234,6 +244,7 @@ func testWaitGuardBudgetLock(t *testing.T) {
 // The limits a busy reader once had are minutes: the deploy package's tests
 // pass them on their own clock. Here the whole deploy goes on after the wait.
 func testWaitGuardFingerprint(t *testing.T) {
+	t.Parallel()
 	d := newDeployFixture(t, func(state string, q func(string) string) string {
 		cfg := deployConfig(state, q)
 		cfg = strings.Replace(cfg, "    test:\n      env: local\n", "    test:\n      env: local\n      confirm: sudo\n      deps: [count]\n", 1)
@@ -266,6 +277,7 @@ exit 1`)
 }
 
 func testWaitGuardMergeAfter(t *testing.T) {
+	t.Parallel()
 	f := newRepo(t, map[string]string{
 		".graft.yaml": `schema: 1
 version: {mode: none}

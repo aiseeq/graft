@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/app"
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/testutil"
 )
 
 // An awaiting task starts on a busy machine at once and holds no place in the
@@ -78,13 +79,14 @@ func TestOverLimitLineOfAwaitingTaskCountsCPU(t *testing.T) {
 // An interrupted run that worked on this machine is said at its end and
 // refuses the next one; one that only waited does neither, as before.
 func TestInterruptedAwaitingTaskIsJudged(t *testing.T) {
+	burn := testutil.BurnCPU(500*time.Millisecond) + "; " // limits.light is 200ms
 	for name, tc := range map[string]struct {
 		field, script string
 		judged        bool
 	}{
-		"worked here":    {"    awaits: host-b\n", "i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done; ", true},
+		"worked here":    {"    awaits: host-b\n", burn, true},
 		"waited":         {"    awaits: host-b\n", "", false},
-		"without awaits": {"", "i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done; ", false},
+		"without awaits": {"", burn, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newRepo(t, map[string]string{".graft.yaml": "schema: 1\nversion: {mode: none}\ntasks:\n" +

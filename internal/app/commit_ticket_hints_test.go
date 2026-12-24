@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
@@ -44,9 +46,16 @@ func commitHintConfig() *config.Config {
 func setupCommitHintJira(t *testing.T, handler http.Handler) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	useCommitHintJira(t, server.URL)
+	return server
+}
+
+func useCommitHintJira(t *testing.T, url string) {
+	t.Helper()
 	configHome := t.TempDir()
 	envFile := filepath.Join(t.TempDir(), "jira.env")
-	if err := os.WriteFile(envFile, []byte("JIRA_BASE_URL="+server.URL+"\nJIRA_EMAIL=synthetic@example.invalid\nJIRA_API_TOKEN=synthetic-token\n"), 0o600); err != nil {
+	if err := os.WriteFile(envFile, []byte("JIRA_BASE_URL="+url+"\nJIRA_EMAIL=synthetic@example.invalid\nJIRA_API_TOKEN=synthetic-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(configHome, "graft"), 0o700); err != nil {
@@ -56,9 +65,67 @@ func setupCommitHintJira(t *testing.T, handler http.Handler) *httptest.Server {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", configHome)
-	t.Cleanup(server.Close)
-	return server
 }
+
+// setupVirtualCommitHintJira is setupCommitHintJira for a synctest bubble:
+// server and client talk over in-memory connections, because a read from a
+// socket would keep the bubble's clock still. The client is the real one with
+// the real http.Transport under it, so a deadline cuts a request as it does
+// on the network.
+func setupVirtualCommitHintJira(t *testing.T, handler http.Handler) {
+	t.Helper()
+	l := &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+	server := &httptest.Server{Listener: l, Config: &http.Server{Handler: handler}}
+	server.Start()
+	t.Cleanup(server.Close)
+	old := http.DefaultTransport
+	transport := &http.Transport{DialContext: l.dial}
+	http.DefaultTransport = transport
+	t.Cleanup(func() {
+		http.DefaultTransport = old
+		transport.CloseIdleConnections()
+	})
+	useCommitHintJira(t, server.URL)
+}
+
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *pipeListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "jira.example.invalid" }
 
 func commitHintJiraHandler(assigneeID, assigneeName, issueType, issueStatus string, subtask bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -215,55 +282,59 @@ func TestCommitTicketHintsJiraFailuresAreBounded(t *testing.T) {
 		{name: "timeout", handler: func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			setupCommitHintJira(t, test.handler)
-			var stderr bytes.Buffer
-			start := time.Now()
-			(&App{Stderr: &stderr}).commitTicketHints(t.Context(), commitHintConfig(), "feat: work PROJ-123", nil)
-			elapsed := time.Since(start)
-			if !strings.Contains(stderr.String(), "graft: PROJ-123 not checked in Jira:") {
-				t.Fatalf("failure hint = %q", stderr.String())
-			}
-			if test.name == "server error" && (!strings.Contains(stderr.String(), "HTTP 500") || strings.Contains(stderr.String(), "private-data-token-xyz")) {
-				t.Fatalf("failure hint should expose only HTTP class: %q", stderr.String())
-			}
-			if test.name == "timeout" && elapsed > commitTicketHintTimeout+500*time.Millisecond {
-				t.Fatalf("hint took %s, want at most %s plus 500ms", elapsed, commitTicketHintTimeout)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				setupVirtualCommitHintJira(t, test.handler)
+				var stderr bytes.Buffer
+				start := time.Now()
+				(&App{Stderr: &stderr}).commitTicketHints(t.Context(), commitHintConfig(), "feat: work PROJ-123", nil)
+				elapsed := time.Since(start)
+				if !strings.Contains(stderr.String(), "graft: PROJ-123 not checked in Jira:") {
+					t.Fatalf("failure hint = %q", stderr.String())
+				}
+				if test.name == "server error" && (!strings.Contains(stderr.String(), "HTTP 500") || strings.Contains(stderr.String(), "private-data-token-xyz")) {
+					t.Fatalf("failure hint should expose only HTTP class: %q", stderr.String())
+				}
+				if test.name == "timeout" && elapsed > commitTicketHintTimeout+500*time.Millisecond {
+					t.Fatalf("hint took %s, want at most %s plus 500ms", elapsed, commitTicketHintTimeout)
+				}
+			})
 		})
 	}
 }
 
 func TestCommitTicketHintsTimeoutKeepsCompletedKeyResults(t *testing.T) {
-	setupCommitHintJira(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/rest/api/3/issue/PROJ-123":
-			fmt.Fprint(w, `{"fields":{"status":{"name":"Open","statusCategory":{"key":"new"}},"assignee":{"accountId":"other","displayName":"Alex"},"issuetype":{"name":"Task","subtask":false}}}`)
-		case "/rest/api/3/issue/PROJ-124":
-			<-r.Context().Done()
-		case "/rest/api/3/myself":
-			fmt.Fprint(w, `{"accountId":"token-user"}`)
-		default:
-			http.NotFound(w, r)
+	synctest.Test(t, func(t *testing.T) {
+		setupVirtualCommitHintJira(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/rest/api/3/issue/PROJ-123":
+				fmt.Fprint(w, `{"fields":{"status":{"name":"Open","statusCategory":{"key":"new"}},"assignee":{"accountId":"other","displayName":"Alex"},"issuetype":{"name":"Task","subtask":false}}}`)
+			case "/rest/api/3/issue/PROJ-124":
+				<-r.Context().Done()
+			case "/rest/api/3/myself":
+				fmt.Fprint(w, `{"accountId":"token-user"}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		var stderr bytes.Buffer
+		start := time.Now()
+		(&App{Stderr: &stderr}).commitTicketHints(t.Context(), commitHintConfig(), "PROJ-123 PROJ-124", nil)
+		if elapsed := time.Since(start); elapsed > commitTicketHintTimeout+500*time.Millisecond {
+			t.Fatalf("hint read took %s, want at most timeout plus 500ms", elapsed)
 		}
-	}))
-	var stderr bytes.Buffer
-	start := time.Now()
-	(&App{Stderr: &stderr}).commitTicketHints(t.Context(), commitHintConfig(), "PROJ-123 PROJ-124", nil)
-	if elapsed := time.Since(start); elapsed > commitTicketHintTimeout+500*time.Millisecond {
-		t.Fatalf("hint read took %s, want at most timeout plus 500ms", elapsed)
-	}
-	for _, want := range []string{
-		"PROJ-123 is Alex 's task",
-		"deploying to test moves PROJ-123 to In Progress",
-		"PROJ-124 not checked in Jira: timeout",
-	} {
-		if !strings.Contains(stderr.String(), want) {
-			t.Errorf("output %q does not contain %q", stderr.String(), want)
+		for _, want := range []string{
+			"PROJ-123 is Alex 's task",
+			"deploying to test moves PROJ-123 to In Progress",
+			"PROJ-124 not checked in Jira: timeout",
+		} {
+			if !strings.Contains(stderr.String(), want) {
+				t.Errorf("output %q does not contain %q", stderr.String(), want)
+			}
 		}
-	}
-	if strings.Contains(stderr.String(), "PROJ-123 not checked in Jira") {
-		t.Fatalf("successful key was reported unchecked: %q", stderr.String())
-	}
+		if strings.Contains(stderr.String(), "PROJ-123 not checked in Jira") {
+			t.Fatalf("successful key was reported unchecked: %q", stderr.String())
+		}
+	})
 }
 
 func TestCommitTicketHintsCheckAllKeysInParallelAndLimitFive(t *testing.T) {
@@ -429,20 +500,22 @@ func TestNonReleaseParentHintsLoadVersionFilesOnlyWhenNeeded(t *testing.T) {
 }
 
 func TestCommitHintNamesJiraAnswerWhenTheRetryHangs(t *testing.T) {
-	var calls sync.Map
-	setupCommitHintJira(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n, _ := calls.LoadOrStore(r.URL.Path, new(atomic.Int32))
-		if n.(*atomic.Int32).Add(1) == 1 {
-			http.Error(w, "busy", http.StatusServiceUnavailable)
-			return
+	synctest.Test(t, func(t *testing.T) {
+		var calls sync.Map
+		setupVirtualCommitHintJira(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n, _ := calls.LoadOrStore(r.URL.Path, new(atomic.Int32))
+			if n.(*atomic.Int32).Add(1) == 1 {
+				http.Error(w, "busy", http.StatusServiceUnavailable)
+				return
+			}
+			// Every retry hangs past the hint deadline.
+			<-r.Context().Done()
+		}))
+		var stderr bytes.Buffer
+		a := &App{Stderr: &stderr, Stdout: io.Discard}
+		a.commitTicketHints(context.Background(), commitHintConfig(), "feat: PROJ-123 change", nil)
+		if !strings.Contains(stderr.String(), "PROJ-123 not checked in Jira: HTTP 503") {
+			t.Fatalf("hint = %q; want Jira's 503, not a timeout", stderr.String())
 		}
-		// Every retry hangs past the hint deadline.
-		<-r.Context().Done()
-	}))
-	var stderr bytes.Buffer
-	a := &App{Stderr: &stderr, Stdout: io.Discard}
-	a.commitTicketHints(context.Background(), commitHintConfig(), "feat: PROJ-123 change", nil)
-	if !strings.Contains(stderr.String(), "PROJ-123 not checked in Jira: HTTP 503") {
-		t.Fatalf("hint = %q; want Jira's 503, not a timeout", stderr.String())
-	}
+	})
 }
