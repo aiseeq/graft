@@ -85,7 +85,8 @@ func TestGlintExternalInputs(t *testing.T) {
 				file("../projectA-lib/go.mod", "module example.org/lib\n\ngo 1.26\n")
 				file("go.mod", "module projectA\n\ngo 1.26\n")
 				if name == "goenv_gowork_off" {
-					file("../goenv", "GOWORK=off\n")
+					// The last line of a name counts for Go.
+					file("../goenv", "GOWORK=auto\nGOWORK=off\n")
 					t.Setenv("GOENV", filepath.Join(root, "../goenv"))
 					t.Setenv("GOWORK", "")
 				}
@@ -233,5 +234,16 @@ func TestGlintHostConfigReturnsOnlyCurrentTaskStep(t *testing.T) {
 	}
 	if out.String() != "FIRST\nGLINT\n" || p.callCount(t) != 2 || p.admitted != 1 {
 		t.Fatalf("output=%q host calls=%d local admissions=%d\n%s", out.String(), p.callCount(t), p.admitted, log.String())
+	}
+}
+
+func TestGlintWorkOffTakesTheLastGOENVLine(t *testing.T) {
+	goenv := filepath.Join(t.TempDir(), "env")
+	env := func(name string) string { return map[string]string{"GOENV": goenv}[name] }
+	for text, want := range map[string]bool{"GOWORK=off\nGOWORK=auto\n": false, "GOWORK=auto\nGOWORK=off\n": true} {
+		writeTestFile(t, goenv, text)
+		if off, why := glintWorkOff(env, ""); off != want || why != "" {
+			t.Errorf("%q: off %v, %q", text, off, why)
+		}
 	}
 }

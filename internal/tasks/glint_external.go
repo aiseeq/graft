@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -21,14 +22,7 @@ var glintMarkdownLink = regexp.MustCompile(`!?\[[^\]]*\]\(`)
 // glintExternalInputs checks inputs glint and the Go tool can discover
 // without mentioning them on the command line. Unknown input is local.
 func (r *Runner) glintExternalInputs(t *config.Task) string {
-	hasGlint := false
-	for _, step := range t.Run {
-		if glintCheckNoOutput(step.Argv, nil) {
-			hasGlint = true
-			break
-		}
-	}
-	if !hasGlint {
+	if !slices.ContainsFunc(t.Run, func(step config.Step) bool { return glintCheckNoOutput(step.Argv, nil) }) {
 		return ""
 	}
 	env := glintTaskEnv(t)
@@ -36,46 +30,72 @@ func (r *Runner) glintExternalInputs(t *config.Task) string {
 	if why != "" {
 		return why
 	}
-	if _, why := r.glintUserInputs(t); why != "" {
+	if _, why = r.glintUserInputs(t); why != "" {
 		return why
 	}
-	work := env("GOWORK")
-	// With GOWORK=off neither Go nor glint loads go.work, so its modules
-	// are no input.
-	workOff := work == "off"
-	if work != "" && work != "auto" && work != "off" {
-		return "glint uses an explicit GOWORK"
-	}
-	if work == "" {
-		goenv := env("GOENV")
-		if goenv == "" {
-			goenv = filepath.Join(configDir, "go", "env")
-		}
-		if goenv != "off" {
-			data, err := os.ReadFile(goenv)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return "cannot inspect GOENV"
-			}
-			for line := range strings.Lines(string(data)) {
-				key, value, ok := strings.Cut(line, "=")
-				if !ok || strings.TrimSpace(key) != "GOWORK" {
-					continue
-				}
-				switch strings.TrimSpace(value) {
-				case "", "auto":
-				case "off":
-					workOff = true
-				default:
-					return "GOENV selects an external GOWORK"
-				}
-			}
-		}
+	workOff, why := glintWorkOff(env, configDir)
+	if why != "" {
+		return why
 	}
 	root, err := os.OpenRoot(r.Root)
 	if err != nil {
 		return "cannot inspect glint inputs: " + err.Error()
 	}
 	defer root.Close()
+	if why := r.glintGitExcludes(root); why != "" {
+		return why
+	}
+	if !workOff {
+		if why := glintWorkspace(root); why != "" {
+			return why
+		}
+	}
+	return r.glintMarkdown(root)
+}
+
+// glintWorkOff reports whether GOWORK, of the environment or of the GOENV
+// file, is off: neither Go nor glint loads go.work then, so its modules are
+// no input.
+func glintWorkOff(env func(string) string, configDir string) (off bool, why string) {
+	switch env("GOWORK") {
+	case "":
+	case "auto":
+		return false, ""
+	case "off":
+		return true, ""
+	default:
+		return false, "glint uses an explicit GOWORK"
+	}
+	goenv := env("GOENV")
+	if goenv == "" {
+		goenv = filepath.Join(configDir, "go", "env")
+	}
+	if goenv == "off" {
+		return false, ""
+	}
+	data, err := os.ReadFile(goenv)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, "cannot inspect GOENV"
+	}
+	for line := range strings.Lines(string(data)) {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(key) != "GOWORK" {
+			continue
+		}
+		switch strings.TrimSpace(value) {
+		case "", "auto":
+			off = false // the last line of a name counts
+		case "off":
+			off = true
+		default:
+			return false, "GOENV selects an external GOWORK"
+		}
+	}
+	return off, ""
+}
+
+// glintGitExcludes checks that the tree's info/exclude is no link.
+func (r *Runner) glintGitExcludes(root *os.Root) string {
 	info, err := root.Lstat(".git/info/exclude")
 	if errors.Is(err, syscall.ENOTDIR) {
 		// A linked worktree: .git is a file, and the excludes live in the
@@ -96,26 +116,34 @@ func (r *Runner) glintExternalInputs(t *config.Task) string {
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "cannot inspect Git excludes"
 	}
-	// go.work is not read under GOWORK=off.
-	if !workOff {
-		if data, err := root.ReadFile("go.work"); err == nil {
-			work, err := modfile.ParseWork("go.work", data, nil)
-			if err != nil {
-				return "cannot inspect Go workspace: " + err.Error()
-			}
-			for _, use := range work.Use {
-				if !filepath.IsLocal(use.Path) && use.Path != "." {
-					return "Go workspace uses a module outside the host copy"
-				}
-				if why := glintWorkspaceUse(root, use.Path); why != "" {
-					return why
-				}
-			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "cannot inspect Go workspace"
+	return ""
+}
+
+// glintWorkspace checks that every module go.work uses is in the tree.
+func glintWorkspace(root *os.Root) string {
+	data, err := root.ReadFile("go.work")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "cannot inspect Go workspace"
+	}
+	work, err := modfile.ParseWork("go.work", data, nil)
+	if err != nil {
+		return "cannot inspect Go workspace: " + err.Error()
+	}
+	for _, use := range work.Use {
+		if !filepath.IsLocal(use.Path) && use.Path != "." {
+			return "Go workspace uses a module outside the host copy"
+		}
+		if why := glintWorkspaceUse(root, use.Path); why != "" {
+			return why
 		}
 	}
-	err = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
+	return ""
+}
+
+// glintMarkdown checks that the links of the tree's Markdown files stay
+// within the host copy.
+func (r *Runner) glintMarkdown(root *os.Root) string {
+	err := fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -132,30 +160,11 @@ func (r *Runner) glintExternalInputs(t *config.Task) string {
 		text := string(data)
 		for _, loc := range glintMarkdownLink.FindAllStringIndex(text, -1) {
 			target, ok := glintMarkdownDestination(text[loc[1]:])
-			if !ok || strings.HasPrefix(target, "#") || strings.HasPrefix(target, "//") || strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "mailto:") || strings.HasPrefix(target, "tel:") || strings.HasPrefix(target, "ftp://") || strings.HasPrefix(target, "data:") {
+			if !ok || slices.ContainsFunc(glintForeignLinks, func(prefix string) bool { return strings.HasPrefix(target, prefix) }) {
 				continue
 			}
-			target, _, _ = strings.Cut(target, "#")
-			target, _, _ = strings.Cut(target, "?")
-			if decoded, err := url.PathUnescape(target); err == nil {
-				target = decoded
-			} else {
-				return fmt.Errorf("cannot verify Markdown link %s: %w", target, err)
-			}
-			base := filepath.Dir(path)
-			if strings.HasPrefix(target, "/") {
-				base = "."
-				target = strings.TrimPrefix(target, "/")
-			}
-			dest := filepath.Join(base, filepath.FromSlash(target))
-			if !filepath.IsLocal(dest) || glintOmittedPath(dest) {
-				return fmt.Errorf("Markdown link %s is outside the host copy", target)
-			}
-			if _, err := root.Stat(dest); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("cannot verify Markdown link %s: %w", target, err)
-			}
-			if err := glintResolvedMarkdownTarget(r.Root, dest); err != nil {
-				return fmt.Errorf("cannot verify Markdown link %s: %w", target, err)
+			if err := r.glintLinkedFile(root, filepath.Dir(path), target); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -164,6 +173,36 @@ func (r *Runner) glintExternalInputs(t *config.Task) string {
 		return err.Error()
 	}
 	return ""
+}
+
+// glintForeignLinks start the link destinations that name no file.
+var glintForeignLinks = []string{"#", "//", "http://", "https://", "mailto:", "tel:", "ftp://", "data:"}
+
+// glintLinkedFile checks that the file a Markdown link in the directory base
+// names, if there is one, is in the host copy.
+func (r *Runner) glintLinkedFile(root *os.Root, base, target string) error {
+	target, _, _ = strings.Cut(target, "#")
+	target, _, _ = strings.Cut(target, "?")
+	if decoded, err := url.PathUnescape(target); err == nil {
+		target = decoded
+	} else {
+		return fmt.Errorf("cannot verify Markdown link %s: %w", target, err)
+	}
+	if strings.HasPrefix(target, "/") {
+		base = "."
+		target = strings.TrimPrefix(target, "/")
+	}
+	dest := filepath.Join(base, filepath.FromSlash(target))
+	if !filepath.IsLocal(dest) || glintOmittedPath(dest) {
+		return fmt.Errorf("Markdown link %s is outside the host copy", target)
+	}
+	if _, err := root.Stat(dest); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("cannot verify Markdown link %s: %w", target, err)
+	}
+	if err := glintResolvedMarkdownTarget(r.Root, dest); err != nil {
+		return fmt.Errorf("cannot verify Markdown link %s: %w", target, err)
+	}
+	return nil
 }
 
 // glintMarkdownDestination follows the link syntax glint uses; in particular,

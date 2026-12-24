@@ -135,7 +135,7 @@ func fullGatePasses() (passes map[string][]gatePassEntry, unread []string, err e
 	}
 	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("listing the gate passes: %w", err)
 	}
 	passes = map[string][]gatePassEntry{}
 	for _, file := range files {

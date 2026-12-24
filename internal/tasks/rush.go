@@ -64,6 +64,20 @@ func (r *Runner) WaitTaskRush(ctx context.Context, name string) error {
 	return err
 }
 
+// waitRunRush is that check before the task's frame opens: only a wait that
+// failed is recorded here, the frame records the others.
+func (r *Runner) waitRunRush(ctx context.Context, name string, t *config.Task) ([]stats.WaitSpan, error) {
+	if !r.heavyGraph(name, t) || r.LightByHistory[name] {
+		return nil, nil
+	}
+	spans, err := r.waitRush(ctx, r.project(), name, nil)
+	if err != nil {
+		r.recordRushWait(ctx, spans)
+		return nil, err
+	}
+	return spans, nil
+}
+
 func (r *Runner) waitRush(ctx context.Context, dir, name string, light func() (bool, error)) ([]stats.WaitSpan, error) {
 	// A light gate lets the tasks in its graph run under its local slot.
 	if r.heavy > 0 {

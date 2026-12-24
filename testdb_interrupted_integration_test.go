@@ -145,11 +145,16 @@ func TestTestDBInterruptedMigration(t *testing.T) {
 			d := d.in(t)
 			d.use(tc.database, tc.more)
 			g := d.heldUp()
-			if err := g.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			if err := g.cmd.Process.Signal(syscall.SIGTERM); err != nil { //nolint:raw-process-kill // The test verifies what a graft stopped by this very signal leaves.
 				t.Fatal(err)
 			}
-			if err := <-g.done; err == nil {
-				t.Errorf("an interrupted up succeeded:\n%s", g.out.String())
+			select {
+			case err := <-g.done:
+				if err == nil {
+					t.Errorf("an interrupted up succeeded:\n%s", g.out.String())
+				}
+			case <-time.After(graftRunLimit):
+				t.Fatalf("an interrupted up still ran after %s:\n%s", graftRunLimit, g.out.String())
 			}
 			d.letGo()
 			out := d.mustGraft("testdb", "up")
@@ -206,7 +211,7 @@ func TestTestDBKilledDuringMigration(t *testing.T) {
 	d := newInterruptedDB(t)
 	d.use("sets_test_source", "  migrations: migrations\n")
 	g := d.heldUp()
-	if err := g.cmd.Process.Kill(); err != nil {
+	if err := g.cmd.Process.Kill(); err != nil { //nolint:raw-process-kill // The test kills graft alone: its migration must stay alive.
 		t.Fatal(err)
 	}
 	// g.done waits for the output, which the migration still holds open.
@@ -220,9 +225,7 @@ func TestTestDBKilledDuringMigration(t *testing.T) {
 		}
 	}
 	d.letGo()
-	if err := <-next.done; err != nil {
-		t.Fatalf("the next run: %v\n%s", err, next.out.String())
-	}
+	next.end(t)
 	runs := d.lines("runs.txt")
 	if len(runs) != 4 || runs[1] != strings.Replace(runs[0], "start", "end", 1) || runs[3] != strings.Replace(runs[2], "start", "end", 1) {
 		t.Errorf("the migrations ran side by side, or not twice: %q", runs)

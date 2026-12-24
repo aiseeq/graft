@@ -188,10 +188,10 @@ func (d *DB) stateUnused(ctx context.Context, database string) (sourceState, err
 	if err != nil {
 		return "", err
 	}
-	if rows[0][0] == "f" {
-		return empty, nil
+	if rows[0][0] == "t" {
+		return ready, nil
 	}
-	return ready, nil
+	return empty, nil
 }
 
 // migrateSource runs migrate on the source, which prepareSource left in

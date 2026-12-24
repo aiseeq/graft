@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -293,14 +292,4 @@ func testSummarizeStatsRows(t *testing.T, records []stats.Record) []stats.Row {
 		t.Fatal(err)
 	}
 	return rows
-}
-
-func TestRepoProjectPathForNonDotGitCommonDirectory(t *testing.T) {
-	common := filepath.Join(t.TempDir(), "metadata")
-	if got := repoProjectPath(common); got != common {
-		t.Fatalf("non-.git common dir path = %q, want %q", got, common)
-	}
-	if got, want := repoProjectPath(fmt.Sprintf("%s/.git", common)), common; got != want {
-		t.Fatalf(".git common dir path = %q, want %q", got, want)
-	}
 }

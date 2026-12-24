@@ -403,11 +403,14 @@ func TestWaitingHoldsLeaveConnections(t *testing.T) {
 	released := make(chan error, waiting)
 	for _, w := range waiters {
 		go func() {
-			got := <-w.done
-			if got.err == nil {
-				got.err = got.conn.Close(context.Background())
+			select {
+			case got := <-w.done:
+				if got.err == nil {
+					got.err = got.conn.Close(context.Background())
+				}
+				released <- got.err
+			case <-t.Context().Done(): // the test gave up below
 			}
-			released <- got.err
 		}()
 	}
 	for range waiters {

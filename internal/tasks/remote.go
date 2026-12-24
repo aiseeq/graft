@@ -1220,34 +1220,115 @@ func appendPassedEnv(words []string, vars map[string]string, wrapped bool, host 
 // cancelled step is asked to stop first: killed, run could not clear the
 // host.
 func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, vars map[string]string, threads string) *exec.Cmd {
-	command := r.remoteHeavy.Run
-	gitMetadata := r.hostHasGit()
-	var runGit bool
-	if r.goChecks != nil {
-		// Asked of each check: their directories may be named git.
-		runGit = r.goChecks.git || r.retryingHostGit
-	} else {
-		runGit = r.shouldRunGit(cmd.Args, t)
-	}
-	if runGit {
-		command = r.remoteHeavy.RunGit
-		gitMetadata = true
-	}
+	command, gitMetadata := r.hostRun(cmd.Args, t)
 	key := r.workerKey()
 	flagged := envByFlag(command, vars)
-	words := make([]string, 0, len(command)+len(vars)+len(cmd.Args)+len(flagged)+5)
 	statusPath, _, statusErr := newRemoteStatusPath(command)
 	if statusErr != nil {
 		// Never started: Start returns Err.
 		remote := exec.CommandContext(ctx, command[0])
 		remote.Err = statusErr
 		remote.Dir, remote.Env = cmd.Dir, cmd.Env
-		if r.remoteStatusPaths == nil {
-			r.remoteStatusPaths = make(map[*exec.Cmd]string)
-		}
-		r.remoteStatusPaths[remote] = ""
+		r.setRemoteStatusPath(remote, "")
 		return remote
 	}
+	words := r.hostRunWords(command, t, statusPath, flagged)
+	wrapWrites := r.wrapsHostWritesCommand(t, command)
+	wrapped := wrapWrites || r.wrapsHostGit(t)
+	if wrapped {
+		words = append(words, "sh", "-c", hostEnvScript, "graft-host-env")
+	}
+	// The PC admission reads the staged prefix before either env runs.
+	// Remove the transport key before invoking any payload or wrapper.
+	words = append(words, "env", key)
+	if job := stats.WorkerJob(); job != "" {
+		words = append(words, "env", stats.EnvWorkerJob+"="+job)
+	}
+	if n := len(r.frames); n > 0 {
+		words = append(words, "env", costEnv+"="+r.commandCostKey(r.frames[n-1], cmd.Args).String())
+	}
+	words = append(words, "env", "-u", placementEnv, "-u", costEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
+	words = appendPassedEnv(words, vars, wrapped, r.remoteHeavy.Host, flagged)
+	words = append(words, r.hostTaskEnv(cmd, t, vars, threads)...)
+	controlled := config.CommandNamesControl(command)
+	hostCtx := ctx
+	var control *workerControl
+	if controlled {
+		// Let the coordinator send its reply before forwarding parent
+		// cancellation to StopOnCancel, even when the reply is CANCEL.
+		// The coordinator owns the cancel func through the control record.
+		control = &workerControl{repeat: func() *exec.Cmd {
+			next := r.remoteCmd(ctx, cmd, t, vars, threads)
+			next.Stdin, next.Stdout, next.Stderr = r.Stdin, r.Stdout, r.Stderr
+			return next
+		}}
+		hostCtx, control.stopWorker = context.WithCancel(context.WithoutCancel(ctx))
+	}
+	glintArgs, glintTrees := r.hostGlintInputs(cmd, t)
+	worktreeLinks := r.sentWorktreeLinks(cmd, t)
+	linkArgs := []string(nil)
+	if len(worktreeLinks) > 0 {
+		linkArgs = append(linkArgs, strconv.Itoa(len(worktreeLinks)))
+		linkArgs = append(linkArgs, worktreeLinks...)
+	}
+	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites, glintArgs, linkArgs)
+	if controlled {
+		if r.remoteControls == nil {
+			r.remoteControls = make(map[*exec.Cmd]*workerControl)
+		}
+		r.remoteControls[remote] = control
+	}
+	if statusPath != "" || controlled {
+		r.setRemoteStatusPath(remote, statusPath)
+	}
+	remote.Dir, remote.Env = r.Root, append(cmd.Environ(), key)
+	for _, name := range flagged {
+		// The name as given: FOO and foo are two variables here.
+		remote.Env = append(slices.DeleteFunc(remote.Env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") }), name+"="+os.Getenv(name))
+	}
+	if r.commandNamesRoot(command) {
+		remote.Dir = cmd.Dir
+	}
+	pcTrees := append(slices.Clone(glintTrees), worktreeLinks...)
+	if len(pcTrees) > 0 {
+		env, err := addPCTrees(remote.Env, remote.Dir, pcTrees)
+		if err != nil {
+			// Without the entries the host lacks the paths, and its wrapper
+			// hands the step back.
+			fmt.Fprintf(r.Stderr, "graft: %s not sent to %s: %v\n", strings.Join(pcTrees, ", "), r.remoteHeavy.Host, err)
+		}
+		remote.Env = env
+	}
+	if r.snapshot != nil {
+		// The host reads the clone through the client (cloneOwnerFile).
+		remote.ExtraFiles = append(remote.ExtraFiles, r.snapshot.owner)
+	}
+	proc.StopOnCancel(remote, proc.StopGrace, func(err error) {
+		fmt.Fprintf(r.Stderr, "graft: stopping %s on %s: %v\n", strings.Join(cmd.Args, " "), r.remoteHeavy.Host, err)
+	})
+	return remote
+}
+
+// hostRun is the command that runs argv on the host, run_git for a step that
+// needs git there, and whether the host gets the Git metadata.
+func (r *Runner) hostRun(argv []string, t *config.Task) (command []string, gitMetadata bool) {
+	var runGit bool
+	if r.goChecks != nil {
+		// Asked of each check: their directories may be named git.
+		runGit = r.goChecks.git || r.retryingHostGit
+	} else {
+		runGit = r.shouldRunGit(argv, t)
+	}
+	if runGit {
+		return r.remoteHeavy.RunGit, true
+	}
+	return r.remoteHeavy.Run, r.hostHasGit()
+}
+
+// hostRunWords is run's command with its placeholders filled; flagged are the
+// variables its {env} words name.
+func (r *Runner) hostRunWords(command []string, t *config.Task, statusPath string, flagged []string) []string {
+	words := make([]string, 0, len(command)+len(flagged))
 	var first string
 	if config.CommandNamesFirst(command) {
 		first = loadgate.RushQueueFirst(r.project(), r.Stderr)
@@ -1282,20 +1363,12 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		}
 		words = append(words, w)
 	}
-	wrapWrites := r.wrapsHostWritesCommand(t, command)
-	if wrapWrites || r.wrapsHostGit(t) {
-		words = append(words, "sh", "-c", hostEnvScript, "graft-host-env")
-	}
-	// The PC admission reads the staged prefix before either env runs.
-	// Remove the transport key before invoking any payload or wrapper.
-	words = append(words, "env", key)
-	if job := stats.WorkerJob(); job != "" {
-		words = append(words, "env", stats.EnvWorkerJob+"="+job)
-	}
-	if n := len(r.frames); n > 0 {
-		words = append(words, "env", costEnv+"="+r.commandCostKey(r.frames[n-1], cmd.Args).String())
-	}
-	words = append(words, "env", "-u", placementEnv, "-u", costEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
+	return words
+}
+
+// hostTaskEnv are the variables of the step itself, as env K=V words.
+func (r *Runner) hostTaskEnv(cmd *exec.Cmd, t *config.Task, vars map[string]string, threads string) []string {
+	var words []string
 	// Send the same explicit GOFLAGS as a local step with threads.
 	// Without host threads keep the task's value or the caller's environment.
 	flags := vars[goFlagsEnv]
@@ -1304,7 +1377,6 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 	} else if strings.TrimSpace(flags) == "" {
 		flags = os.Getenv(goFlagsEnv)
 	}
-	words = appendPassedEnv(words, vars, wrapWrites || r.wrapsHostGit(t), r.remoteHeavy.Host, flagged)
 	// A local GOWORK=off or auto overrides GOENV. Preserve that choice on
 	// the host, where the user's Go configuration may differ.
 	if glintCheckNoOutput(cmd.Args, nil) {
@@ -1339,83 +1411,35 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 			words = append(words, TestDBSocketEnv+"="+r.hostDB.socket)
 		}
 	}
-	controlled := config.CommandNamesControl(command)
-	hostCtx := ctx
-	var control *workerControl
-	if controlled {
-		// Let the coordinator send its reply before forwarding parent
-		// cancellation to StopOnCancel, even when the reply is CANCEL.
-		// The coordinator owns the cancel func through the control record.
-		control = &workerControl{repeat: func() *exec.Cmd {
-			next := r.remoteCmd(ctx, cmd, t, vars, threads)
-			next.Stdin, next.Stdout, next.Stderr = r.Stdin, r.Stdout, r.Stderr
-			return next
-		}}
-		hostCtx, control.stopWorker = context.WithCancel(context.WithoutCancel(ctx))
+	return words
+}
+
+// hostGlintInputs are the user configuration a glint step reads and the
+// tickets_dir it names: worker pc sends the trees as WORKER_PC_TREES entries,
+// and the host wrapper checks by args it got the same before glint starts.
+func (r *Runner) hostGlintInputs(cmd *exec.Cmd, t *config.Task) (args, trees []string) {
+	if !glintCheckNoOutput(cmd.Args, nil) {
+		return nil, nil
 	}
-	// glint reads its user configuration and the tickets_dir it names:
-	// worker pc sends them as WORKER_PC_TREES entries, and the host wrapper
-	// checks it got the same before glint starts.
-	var glintArgs, glintTrees []string
-	if glintCheckNoOutput(cmd.Args, nil) {
-		in, why := r.glintUserInputs(t)
-		glintArgs, glintTrees = in.hostArgs(why), in.trees()
-		if why != "" {
-			glintTrees = nil
-		}
+	in, why := r.glintUserInputs(t)
+	if why != "" {
+		return in.hostArgs(why), nil
 	}
-	worktreeLinks, _, linkErr := r.hostWorktreeLinks()
-	if linkErr != nil {
-		fmt.Fprintf(r.Stderr, "graft: worktree.link paths not sent to %s: %v\n", r.remoteHeavy.Host, linkErr)
-		worktreeLinks = nil
+	return in.hostArgs(why), in.trees()
+}
+
+// sentWorktreeLinks are the worktree.link paths the host gets with the step:
+// none when the caller or the task names the trees to send.
+func (r *Runner) sentWorktreeLinks(cmd *exec.Cmd, t *config.Task) []string {
+	links, _, err := r.hostWorktreeLinks()
+	if err != nil {
+		fmt.Fprintf(r.Stderr, "graft: worktree.link paths not sent to %s: %v\n", r.remoteHeavy.Host, err)
+		return nil
 	}
 	if value, _ := lookupEnv(cmd.Environ(), pcTreesEnv); value != "" || worktreeLinkEnvSet(t) {
-		worktreeLinks = nil
+		return nil
 	}
-	linkArgs := []string(nil)
-	if len(worktreeLinks) > 0 {
-		linkArgs = append(linkArgs, strconv.Itoa(len(worktreeLinks)))
-		linkArgs = append(linkArgs, worktreeLinks...)
-	}
-	remote := r.hostCommand(hostCtx, words, cmd, t, gitMetadata, wrapWrites, glintArgs, linkArgs)
-	if controlled {
-		if r.remoteControls == nil {
-			r.remoteControls = make(map[*exec.Cmd]*workerControl)
-		}
-		r.remoteControls[remote] = control
-	}
-	if statusPath != "" || controlled {
-		if r.remoteStatusPaths == nil {
-			r.remoteStatusPaths = make(map[*exec.Cmd]string)
-		}
-		r.remoteStatusPaths[remote] = statusPath
-	}
-	remote.Dir, remote.Env = r.Root, append(cmd.Environ(), key)
-	for _, name := range flagged {
-		// The name as given: FOO and foo are two variables here.
-		remote.Env = append(slices.DeleteFunc(remote.Env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") }), name+"="+os.Getenv(name))
-	}
-	if r.commandNamesRoot(command) {
-		remote.Dir = cmd.Dir
-	}
-	pcTrees := append(slices.Clone(glintTrees), worktreeLinks...)
-	if len(pcTrees) > 0 {
-		env, err := addPCTrees(remote.Env, remote.Dir, pcTrees)
-		if err != nil {
-			// Without the entries the host lacks the configuration, and its
-			// wrapper hands the step back.
-			fmt.Fprintf(r.Stderr, "graft: glint user configuration not sent to %s: %v\n", r.remoteHeavy.Host, err)
-		}
-		remote.Env = env
-	}
-	if r.snapshot != nil {
-		// The host reads the clone through the client (cloneOwnerFile).
-		remote.ExtraFiles = append(remote.ExtraFiles, r.snapshot.owner)
-	}
-	proc.StopOnCancel(remote, proc.StopGrace, func(err error) {
-		fmt.Fprintf(r.Stderr, "graft: stopping %s on %s: %v\n", strings.Join(cmd.Args, " "), r.remoteHeavy.Host, err)
-	})
-	return remote
+	return links
 }
 
 // hostOf is the host the frame's steps run on, "" for this machine.

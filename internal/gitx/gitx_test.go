@@ -25,3 +25,13 @@ func TestOpenTellsNoRepositoryFromAFailingGit(t *testing.T) {
 		t.Errorf("no git is not outside a repository: %v", err)
 	}
 }
+
+func TestProjectPath(t *testing.T) {
+	common := filepath.Join(t.TempDir(), "metadata")
+	if got := ProjectPath(common); got != common {
+		t.Errorf("path of a common directory not named .git = %q, want %q", got, common)
+	}
+	if got := ProjectPath(filepath.Join(common, ".git")); got != common {
+		t.Errorf("path of a .git common directory = %q, want %q", got, common)
+	}
+}

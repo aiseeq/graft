@@ -382,6 +382,21 @@ func (r *Runner) checkRerun(f *frame) {
 // ran, including when a step starts a separate graft through a shell.
 const rerunWatchEnv = "GRAFT_RERUN_WATCH"
 
+// openWatch makes the directory where nested test runs leave their evidence.
+func (req *rerunRequest) openWatch() (leave func(), err error) {
+	parentWatch := os.Getenv(rerunWatchEnv)
+	req.watch, err = os.MkdirTemp(parentWatch, "graft-rerun-")
+	if err != nil {
+		return nil, fmt.Errorf("prepare rerun observation: %w", err)
+	}
+	if parentWatch == "" {
+		return func() { _ = os.RemoveAll(req.watch) }, nil //nolint:ignored-error // Temporary evidence cleanup must not change the rerun's result.
+	}
+	// A nested --rerun may itself run dependencies. Only remove an
+	// empty watch, leaving any evidence for the outermost rerun.
+	return func() { _ = os.Remove(req.watch) }, nil //nolint:ignored-error // A watch with evidence is not empty and stays.
+}
+
 // Leave evidence before running the first test step. A crash or missing
 // report must not let the parent claim a single pass. Cache hits never
 // reach this point. An observed run of only skips clears its own marker.

@@ -373,6 +373,7 @@ type frame struct {
 	placement          stepPlacement
 	firstLocal         stats.Placement
 	stack              *stackHold
+	releaseStack       func() error
 	check              *checkRun
 	cut                bool // a later install left steps out
 	rerun              *rerunRequest
@@ -3235,25 +3236,16 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 	// Every selected test gets its own execution and report, even when
 	// another selector has already run this task in the same command.
 	var key taskKey
-	var hit bool
-	var cacheErr error
 	if rerun == nil {
-		key, hit, cacheErr = r.taskCache(ctx, name, args, t)
-	}
-	if cacheErr != nil {
-		fmt.Fprintf(r.Stderr, "graft: %s: not looked up in the cache, running: %v\n", name, cacheErr)
-	}
-	if hit {
-		r.done[name] = true
-		return nil
-	}
-	var spans []stats.WaitSpan
-	if r.heavyGraph(name, t) && !r.LightByHistory[name] {
-		spans, err = r.waitRush(ctx, r.project(), name, nil)
-		if err != nil {
-			r.recordRushWait(ctx, spans)
-			return err
+		var hit bool
+		if key, hit = r.taskCache(ctx, name, args, t); hit {
+			r.done[name] = true
+			return nil
 		}
+	}
+	spans, err := r.waitRunRush(ctx, name, t)
+	if err != nil {
+		return err
 	}
 	f := r.begin(ctx, name)
 	f.args = stats.RunPlain
@@ -3261,89 +3253,75 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 		f.args, f.argv = stats.RunArgs, args
 	}
 	r.recordRushEntry(f, spans)
-	var releaseStack func() error
 	defer func() {
 		use := r.end(f, err)
 		switch {
 		case f.cut && err == nil: // Neither passed nor failed: nothing to record or to keep.
 		case f.check != nil:
 			r.finishCheck(ctx, f, args, use, err)
-		case !r.Config.RecordsRuns(name) && err == nil && key.id != "":
+		case r.Config.RecordsRuns(name): // Without a check the run does not count.
+		case err == nil && key.id != "":
 			r.keep(ctx, key, name, args, use)
-		case r.NoCache && err != nil && ctx.Err() == nil && t.Cache.CanSkip() && !r.Config.RecordsRuns(name):
+		case r.NoCache && err != nil && ctx.Err() == nil && t.Cache.CanSkip():
 			r.forgetPass(ctx, name, args)
 		}
-		if releaseStack != nil {
-			err = errors.Join(err, releaseStack())
+		if f.releaseStack != nil {
+			err = errors.Join(err, f.releaseStack())
 		}
 	}()
 	ctx, t, leaveSnapshot, err := r.prepareTaskRun(ctx, name, t)
+	defer func() { err = leaveSnapshot(err) }()
 	if err != nil {
-		if leaveSnapshot != nil {
-			err = leaveSnapshot(err)
-		}
 		return err
 	}
-	defer func() { err = leaveSnapshot(err) }()
-	confirmed := false
-	if t.Heavy && t.Confirm == "sudo" && len(t.Deps) == 0 {
-		// Placement checks a remote host before dependencies run. Confirm first
-		// so a host check cannot proceed before the task's sudo approval. When
-		// deps exist, wait for them before asking so their failure needs no sudo.
-		if err := r.Confirm(ctx, name, false); err != nil {
-			return err
-		}
-		confirmed = true
-	}
 	f.rerun = rerun
+	return r.runPrepared(ctx, f, t, args, key.id, request)
+}
+
+// runPrepared places the task of f and runs it with its dependencies. prior is
+// its cache key from before the run, request the stack lock it needs.
+func (r *Runner) runPrepared(ctx context.Context, f *frame, t *config.Task, args []string, prior string, request *stackHold) (err error) {
 	// A rerun admission is for the selected task alone. Finish dependencies
 	// with normal cache and placement rules before asking for the ticket.
-	if rerun != nil {
-		parentWatch := os.Getenv(rerunWatchEnv)
-		rerun.watch, err = os.MkdirTemp(parentWatch, "graft-rerun-")
+	if f.rerun != nil {
+		leaveWatch, err := f.rerun.openWatch()
 		if err != nil {
-			return fmt.Errorf("prepare rerun observation: %w", err)
+			return err
 		}
-		if parentWatch == "" {
-			defer os.RemoveAll(rerun.watch)
-		} else {
-			// A nested --rerun may itself run dependencies. Only remove an
-			// empty watch, leaving any evidence for the outermost rerun.
-			defer os.Remove(rerun.watch)
-		}
+		defer leaveWatch()
 		if err := r.RunDeps(ctx, t.Deps); err != nil {
 			return err
 		}
 	}
-	leave, err := r.placeTask(ctx, f, name, t, args)
+	leave, err := r.placeTask(ctx, f, f.task, t, args)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, leave()) }()
-	if rerun == nil {
+	if f.rerun == nil {
 		if err := r.RunDeps(ctx, t.Deps); err != nil {
 			return err
 		}
 	}
-	if t.Confirm == "sudo" && !confirmed {
-		if err := r.Confirm(ctx, name, false); err != nil {
+	if t.Confirm == "sudo" { // prepareTaskRun may have asked: Confirm asks once
+		if err := r.Confirm(ctx, f.task, false); err != nil {
 			return err
 		}
 	}
 	if request != nil {
-		releaseStack, err = r.takeStack(ctx, f, request)
+		f.releaseStack, err = r.takeStack(ctx, f, request)
 		if err != nil {
 			return err
 		}
 	}
-	if r.Config.RecordsRuns(name) || r.Config.StackTask(name) {
-		f.check = r.startCheck(ctx, name, args, key.id)
+	if r.Config.RecordsRuns(f.task) || r.Config.StackTask(f.task) {
+		f.check = r.startCheck(ctx, f.task, args, prior)
 	}
 	finishWatch, err := r.watchNestedTests(f)
 	if err != nil {
 		return err
 	}
-	err = r.runTaskSteps(ctx, name, args, t)
+	err = r.runTaskSteps(ctx, f.task, args, t)
 	if finishWatch != nil {
 		finishWatch()
 	}
@@ -3351,7 +3329,8 @@ func (r *Runner) runSelected(ctx context.Context, name string, args []string, re
 	return err
 }
 
-func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *config.Task) (taskKey, bool, error) {
+// taskCache looks the task up in the cache; one it cannot look up runs.
+func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *config.Task) (taskKey, bool) {
 	installGraph := hasInstallInGraph(r.Config, name)
 	if t.Cache != nil && installGraph {
 		r.installCacheMu.Lock()
@@ -3364,27 +3343,31 @@ func (r *Runner) taskCache(ctx context.Context, name string, args []string, t *c
 		if !noted {
 			fmt.Fprintf(r.Stderr, "graft: %s: cache ignored: install always runs the gate\n", name)
 		}
-		return taskKey{}, false, nil
+		return taskKey{}, false
 	}
 	if !r.skipsByCache(name, t) {
-		return taskKey{}, false, nil
+		return taskKey{}, false
 	}
 	key, hit, err := r.cached(ctx, name, args)
 	if err != nil {
-		return taskKey{}, false, err
+		fmt.Fprintf(r.Stderr, "graft: %s: not looked up in the cache, running: %v\n", name, err)
+		return taskKey{}, false
 	}
-	return key, hit, nil
+	return key, hit
 }
 
+// prepareTaskRun readies the tree the task runs on, that of an install with
+// its gate, and gives what leaves it, never nil.
 func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task) (context.Context, *config.Task, func(error) error, error) {
-	leave := func(err error) error { return err }
+	stay := func(err error) error { return err }
+	leave := stay
 	treeChosen, _ := ctx.Value(installTreeContextKey{}).(bool)
 	inGate, _ := ctx.Value(inGateContextKey{}).(bool)
 	if hasInstallStep(t) {
 		if !treeChosen && !inGate {
 			var err error
 			if leave, err = r.enterInstallSnapshot(ctx, name); err != nil {
-				return ctx, t, nil, err
+				return ctx, t, stay, err
 			}
 			leaveTree := leave
 			leave = func(err error) error {
@@ -3398,7 +3381,7 @@ func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task
 		}
 		if err := r.requireInstallVerify(ctx, name, t); err != nil {
 			// Not a failure of the clean clone, which leave would blame.
-			return ctx, t, nil, errors.Join(err, leave(nil))
+			return ctx, t, stay, errors.Join(err, leave(nil))
 		}
 		if !inGate {
 			if err := r.runInstallGate(ctx); err != nil {
@@ -3408,6 +3391,14 @@ func (r *Runner) prepareTaskRun(ctx context.Context, name string, t *config.Task
 	}
 	if err := r.unlinkWorktreeLinks(name); err != nil {
 		return ctx, t, leave, err
+	}
+	if t.Heavy && t.Confirm == "sudo" && len(t.Deps) == 0 {
+		// Placement checks a remote host before dependencies run. Confirm first
+		// so a host check cannot proceed before the task's sudo approval. When
+		// deps exist, wait for them before asking so their failure needs no sudo.
+		if err := r.Confirm(ctx, name, false); err != nil {
+			return ctx, t, leave, err
+		}
 	}
 	return ctx, t, leave, nil
 }
@@ -3581,75 +3572,96 @@ func (r *Runner) Confirm(ctx context.Context, name string, target bool) error {
 // placeTask places a heavy task, on the host or admitted here, and returns
 // what releases its admission; a split gate places each step instead.
 func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config.Task, args []string) (leave func() error, err error) {
-	none := func() error { return nil }
-	if t.Awaits != "" && !t.Heavy {
-		// The CPU of a container is in no measure the task is judged by.
-		for _, s := range t.Run {
-			why, err := r.containerHere(s, r.taskDir(t), args)
-			if err != nil {
-				return nil, err
-			}
-			if why != "" {
-				return nil, fmt.Errorf("task %s awaits %s, but %s, and their CPU would not be counted; mark the task heavy: true in place of awaits, or move that work off this machine", name, t.Awaits, why)
-			}
-		}
+	if err := r.refuseUncountedCPU(name, t, args); err != nil {
+		return nil, err
 	}
 	if r.gateSplit {
 		f.heavy = t.Heavy
 		if t.Heavy {
 			f.here = WhyGateSplit
 		}
-		if t.Heavy {
-			return none, nil
+		return holdsNothing, nil
+	}
+	if t.Heavy {
+		return r.placeHeavyTask(ctx, f, name, t, args)
+	}
+	return r.placeUnmarked(ctx, f, name, t, args)
+}
+
+// holdsNothing releases the admission of a task that took none.
+func holdsNothing() error { return nil }
+
+// refuseUncountedCPU refuses a task that awaits another machine while its
+// steps work in a container here: the CPU of a container is in no measure the
+// task is judged by.
+func (r *Runner) refuseUncountedCPU(name string, t *config.Task, args []string) error {
+	if t.Awaits == "" || t.Heavy {
+		return nil
+	}
+	for _, s := range t.Run {
+		why, err := r.containerHere(s, r.taskDir(t), args)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			return fmt.Errorf("task %s awaits %s, but %s, and their CPU would not be counted; mark the task heavy: true in place of awaits, or move that work off this machine", name, t.Awaits, why)
 		}
 	}
-	if !t.Heavy {
-		if r.gateSplit || len(r.frames) < 2 || !r.frames[len(r.frames)-2].remote {
-			if r.gateSplit || !r.awaitsOuter() {
-				return none, nil
-			}
-			// It runs as it would alone, without the queue, unless its own
-			// runs were heavy.
-			heavy, err := r.taskHeavyByHistory(name, t)
-			if err != nil || !heavy {
-				return none, err
-			}
+	return nil
+}
+
+// placeUnmarked places a task without a heavy mark: by itself it needs no
+// admission, but its own history or the task around it may ask for one.
+func (r *Runner) placeUnmarked(ctx context.Context, f *frame, name string, t *config.Task, args []string) (leave func() error, err error) {
+	if len(r.frames) < 2 || !r.frames[len(r.frames)-2].remote {
+		if !r.awaitsOuter() {
+			return holdsNothing, nil
+		}
+		// It runs as it would alone, without the queue, unless its own
+		// runs were heavy.
+		heavy, err := r.taskHeavyByHistory(name, t)
+		if err != nil || !heavy {
+			return holdsNothing, err
+		}
+		return r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
+	}
+	light, err := r.taskLightByHistory(name, t)
+	if err != nil {
+		return nil, err
+	}
+	if light {
+		return holdsNothing, nil
+	}
+	// An unmarked child of a task placed on the host follows it unless
+	// its own runs here have proved it light. Treat the inherited work
+	// as heavy for placement and stats, but let the ordinary heavy
+	// placement rules keep machine-bound work here.
+	f.heavy = true
+	remote, here, err := r.chooseHeavyPlacement(ctx, name, taskMemoryMax(t), taskMemoryHigh(t), func() (bool, string, error) {
+		return r.placeHeavy(ctx, name, t, r.Root, args)
+	})
+	if err != nil {
+		return nil, err
+	}
+	f.remote, f.here = remote, here
+	if !remote {
+		heavy, err := r.taskHeavyByHistory(name, t)
+		if err != nil {
+			return nil, err
+		}
+		if f.heavy = heavy; heavy {
 			return r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
 		}
-		light, err := r.taskLightByHistory(name, t)
-		if err != nil {
-			return nil, err
-		}
-		if light {
-			return none, nil
-		}
-		// An unmarked child of a task placed on the host follows it unless
-		// its own runs here have proved it light. Treat the inherited work
-		// as heavy for placement and stats, but let the ordinary heavy
-		// placement rules keep machine-bound work here.
-		f.heavy = true
-		remote, here, err := r.chooseHeavyPlacement(ctx, name, taskMemoryMax(t), taskMemoryHigh(t), func() (bool, string, error) {
-			return r.placeHeavy(ctx, name, t, r.Root, args)
-		})
-		if err != nil {
-			return nil, err
-		}
-		f.remote, f.here = remote, here
-		if !remote {
-			heavy, err := r.taskHeavyByHistory(name, t)
-			if err != nil {
-				return nil, err
-			}
-			if f.heavy = heavy; heavy {
-				return r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
-			}
-		}
-		return none, nil
 	}
+	return holdsNothing, nil
+}
+
+// placeHeavyTask places a heavy task as a whole, a rerun with its priority.
+func (r *Runner) placeHeavyTask(ctx context.Context, f *frame, name string, t *config.Task, args []string) (leave func() error, err error) {
 	if r.LightByHistory[name] {
 		f.heavy = false
 		f.here = "here"
-		return none, nil
+		return holdsNothing, nil
 	}
 	f.heavy = true
 	if f.rerun != nil && r.heavy == 0 && !r.awaitsOuter() && os.Getenv(AdmittedEnv) == "" && r.pastLoad() == "" {
@@ -3664,9 +3676,6 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 			f.rerunPlace = nil
 		}()
 	}
-	if r.gateSplit {
-		return none, nil
-	}
 	// Placement precedes deps so a local admission covers them and host changes during deps do not revise it.
 	remote, here, err := r.chooseHeavyPlacement(ctx, name, taskMemoryMax(t), taskMemoryHigh(t), func() (bool, string, error) {
 		if f.rerunPlace != nil {
@@ -3679,7 +3688,7 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 	}
 	f.remote, f.here = remote, here
 	if remote {
-		return none, nil
+		return holdsNothing, nil
 	}
 	if r.startsEarly(f, name, t) {
 		return r.enterEarly(ctx, f, name, taskMemoryMax(t), taskMemoryHigh(t))
@@ -4277,33 +4286,56 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		return r.Service(ctx, s.ServiceAction, s.ServiceName)
 	}
 	if slices.Contains(s.Argv, goSkipsPlaceholder) {
-		if len(r.frames) < 2 || r.frames[len(r.frames)-1].remote {
-			return fmt.Errorf("%s needs a local inline task after a go test step", goSkipsPlaceholder)
-		}
-		parent := r.frames[len(r.frames)-2]
-		if parent.goSkips == nil {
-			return fmt.Errorf("%s: no complete go test report in task %s", goSkipsPlaceholder, parent.task)
-		}
-		dir, err := os.MkdirTemp("", "graft-skips-")
+		argv, cleanup, err := r.fillGoSkips(s.Argv)
 		if err != nil {
-			return fmt.Errorf("creating test skips file directory: %w", err)
+			return err
 		}
-		defer os.RemoveAll(dir)
-		path := filepath.Join(dir, "skips.json")
-		data, err := json.Marshal(parent.goSkips)
-		if err != nil {
-			return fmt.Errorf("encoding test skips: %w", err)
-		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			return fmt.Errorf("writing test skips: %w", err)
-		}
-		s.Argv = slices.Clone(s.Argv)
-		for i, word := range s.Argv {
-			if word == goSkipsPlaceholder {
-				s.Argv[i] = path
-			}
+		defer cleanup()
+		s.Argv = argv
+	}
+	return r.commandStep(ctx, s, t, args, threads, builtin)
+}
+
+// fillGoSkips is argv with the test skips of the go test step before this
+// inline task in a file, which cleanup removes.
+func (r *Runner) fillGoSkips(argv []string) (filled []string, cleanup func(), err error) {
+	if len(r.frames) < 2 || r.onHost() {
+		return nil, nil, fmt.Errorf("%s needs a local inline task after a go test step", goSkipsPlaceholder)
+	}
+	parent := r.frames[len(r.frames)-2]
+	if parent.goSkips == nil {
+		return nil, nil, fmt.Errorf("%s: no complete go test report in task %s", goSkipsPlaceholder, parent.task)
+	}
+	data, err := json.Marshal(parent.goSkips)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encoding test skips: %w", err)
+	}
+	dir, err := os.MkdirTemp("", "graft-skips-")
+	if err != nil {
+		return nil, nil, fmt.Errorf("creating test skips file directory: %w", err)
+	}
+	cleanup = func() { _ = os.RemoveAll(dir) } //nolint:ignored-error // Temporary file cleanup must not change the step's result.
+	path := filepath.Join(dir, "skips.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("writing test skips: %w", err)
+	}
+	filled = slices.Clone(argv)
+	for i, word := range filled {
+		if word == goSkipsPlaceholder {
+			filled[i] = path
 		}
 	}
+	return filled, cleanup, nil
+}
+
+// onHost reports whether the innermost task runs on remote_heavy's host.
+func (r *Runner) onHost() bool {
+	return len(r.frames) > 0 && r.frames[len(r.frames)-1].remote
+}
+
+// commandStep runs the command of s, on the host for a task placed there.
+func (r *Runner) commandStep(ctx context.Context, s config.Step, t *config.Task, args []string, threads string, builtin bool) (result error) {
 	var report string
 	if reportFile(t) {
 		dir, err := os.MkdirTemp("", "graft-tests-")
@@ -4312,7 +4344,7 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		}
 		defer os.RemoveAll(dir)
 		report = filepath.Join(dir, "report.json")
-		if r.frames[len(r.frames)-1].remote {
+		if r.onHost() {
 			report = hostReportPath()
 		}
 	}
@@ -4337,94 +4369,93 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 	}
 	r.goFixStep = builtin && isBuiltinGoFixDiff(s)
 	defer func() { r.goFixStep = false }()
-	userArgs := args
-	if t.Tests == config.TestsJest {
-		userArgs = jestArgs(s, args, r.Root)
+	argv, words, env, err := r.stepCommand(ctx, s, t, args, vars, env)
+	if err != nil {
+		return err
 	}
-	var cmd *exec.Cmd
-	var words []string
-	directGoTest := false
-	if s.Shell != "" {
-		line, err := envs.ShellArgs(s.Shell, userArgs, nil)
-		if err != nil {
-			return err
-		}
-		cmd = exec.CommandContext(ctx, "sh", "-c", line)
-		words = strings.Fields(line)
-	} else {
-		argv, err := r.argv(s, t, userArgs, vars)
-		if err != nil {
-			return err
-		}
-		if r.goChecks != nil {
-			argv = append(argv, r.goChecks.dirs...)
-		}
-		if argv, env, err = trimRun(ctx, r.taskDir(t), argv, env, r.frames[len(r.frames)-1].remote); err != nil {
-			return err
-		}
-		directGoTest = isDirectGoTest(argv)
-		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
-		words = argv
-	}
-	prepare := func(cmd *exec.Cmd) *exec.Cmd {
+	prepare := func(argv []string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		cmd.Dir = r.taskDir(t)
 		cmd.Env = env
-		local := !r.frames[len(r.frames)-1].remote
+		local := !r.onHost()
 		if r.goFixStep {
 			goFixCommand(cmd, local)
 		}
 		r.stopLocalCommand(cmd, local)
-		if r.frames[len(r.frames)-1].remote {
+		if !local {
 			cmd = r.remoteCmd(ctx, cmd, t, vars, threads)
 		}
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = r.Stdin, r.Stdout, r.Stderr
 		return cmd
 	}
-	trimmed, trimErr := r.builtinTrimPath(ctx, s, t, builtin, words, env)
-	if trimErr != nil {
-		return trimErr
-	}
-	if trimmed != nil {
-		command := func(argv []string) *exec.Cmd {
-			return prepare(exec.CommandContext(ctx, argv[0], argv[1:]...))
-		}
-		return r.builtinTrimmedGoStep(ctx, s, trimmed, words, command)
-	}
-	cmd = prepare(cmd)
-	r.noteTestSelection(t.Tests, words, cmd)
-	priorResults := r.snapshotFrameResults()
-	finishRemoteStep := func(cmd *exec.Cmd, err error) error {
-		err = r.noteHostWrites(cmd, s.Source, t, err)
-		if r.retryingHostGit && err != nil && cmd.Process == nil {
-			r.remoteBrokenReason = "run could not start: " + err.Error()
-		}
-		if retried, retryErr := r.retryHostGit(s.Source, err, priorResults, func() error {
-			return r.placedStep(ctx, s, t, args, threads, builtin)
-		}); retried {
-			return retryErr
-		}
+	trimmed, err := r.builtinTrimPath(ctx, s, t, builtin, words, env)
+	if err != nil {
 		return err
 	}
+	if trimmed != nil {
+		return r.builtinTrimmedGoStep(ctx, s, trimmed, words, prepare)
+	}
+	cmd := prepare(argv)
+	r.noteTestSelection(t.Tests, words, cmd)
+	priorResults := r.snapshotFrameResults()
 	cmd, err = r.runQueued(ctx, cmd, priorResults, func(attempt *exec.Cmd) error {
-		var remoteStderr bytes.Buffer
-		var runErr error
-		switch t.Tests {
-		case config.TestsGo:
-			return r.goTestStep(ctx, attempt, s.Source, t.Tests, words, directGoTest, &remoteStderr)
-		case config.TestsJest, config.TestsPlaywright:
-			runErr = r.reportFileStep(ctx, attempt, s.Source, t.Tests, report, &remoteStderr)
-		default:
-			if r.goChecks != nil {
-				runErr = r.measureGoChecks(ctx, attempt, s.Source, &remoteStderr)
-			} else {
-				_, runErr = r.measureWithCapture(ctx, attempt, s.Source, true, &remoteStderr)
-			}
-			r.observeStepReport(attempt, stepReport{})
-		}
-		r.noteBrokenRemote(ctx, attempt, runErr, remoteStderr.String())
-		return runErr
+		return r.attemptStep(ctx, attempt, s, t, words, report)
 	})
-	return finishRemoteStep(cmd, err)
+	err = r.noteHostWrites(cmd, s.Source, t, err)
+	if r.retryingHostGit && err != nil && cmd.Process == nil {
+		r.remoteBrokenReason = "run could not start: " + err.Error()
+	}
+	if retried, retryErr := r.retryHostGit(s.Source, err, priorResults, func() error {
+		return r.placedStep(ctx, s, t, args, threads, builtin)
+	}); retried {
+		return retryErr
+	}
+	return err
+}
+
+// stepCommand is the command line of s with the task's args, its words, which
+// tell what a shell line runs, and the env it runs with.
+func (r *Runner) stepCommand(ctx context.Context, s config.Step, t *config.Task, args []string, vars map[string]string, env []string) (argv, words, stepEnv []string, err error) {
+	if t.Tests == config.TestsJest {
+		args = jestArgs(s, args, r.Root)
+	}
+	if s.Shell != "" {
+		line, err := envs.ShellArgs(s.Shell, args, nil)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return []string{"sh", "-c", line}, strings.Fields(line), env, nil
+	}
+	argv, err = r.argv(s, t, args, vars)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if r.goChecks != nil {
+		argv = append(argv, r.goChecks.dirs...)
+	}
+	argv, env, err = trimRun(ctx, r.taskDir(t), argv, env, r.onHost())
+	return argv, argv, env, err
+}
+
+// attemptStep runs cmd, s here or on the host, and reads the tests it reports.
+func (r *Runner) attemptStep(ctx context.Context, cmd *exec.Cmd, s config.Step, t *config.Task, words []string, report string) error {
+	var remoteStderr bytes.Buffer
+	var err error
+	switch t.Tests {
+	case config.TestsGo:
+		return r.goTestStep(ctx, cmd, s.Source, t.Tests, words, s.Shell == "" && isDirectGoTest(words), &remoteStderr)
+	case config.TestsJest, config.TestsPlaywright:
+		err = r.reportFileStep(ctx, cmd, s.Source, t.Tests, report, &remoteStderr)
+	default:
+		if r.goChecks != nil {
+			err = r.measureGoChecks(ctx, cmd, s.Source, &remoteStderr)
+		} else {
+			_, err = r.measureWithCapture(ctx, cmd, s.Source, true, &remoteStderr)
+		}
+		r.observeStepReport(cmd, stepReport{})
+	}
+	r.noteBrokenRemote(ctx, cmd, err, remoteStderr.String())
+	return err
 }
 
 func newRefusalMarker() (string, func(), error) {
@@ -5780,7 +5811,7 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	delete(r.remoteControls, cmd)
 	waits := prepareChildWaits(cmd, r.Stderr)
 	defer waits.close(r.Stderr)
-	if len(r.frames) == 0 || !r.frames[len(r.frames)-1].remote {
+	if !r.onHost() {
 		remoteStderr = nil
 	}
 	output := stepOutput{
@@ -5799,17 +5830,14 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	start := time.Now()
 	stopControl, err := control.start(ctx, cmd)
 	if err != nil {
-		if r.discardRemoteStatusPath(cmd) && ctx.Err() == nil {
-			r.remoteBrokenReason = "run could not start: " + err.Error()
-		}
-		return stats.Usage{}, errors.Join(fmt.Errorf("start %s: %w", cmd.Path, err), output.finish(ctx))
+		return stats.Usage{}, errors.Join(r.startFailure(ctx, cmd, err), output.finish(ctx))
 	}
 	if r.stepStarted != nil {
 		r.stepStarted()
 	}
 	stopNotice := r.watchLongStep(source, &output.notices)
 	watchStep := stats.WatchProcess
-	if len(r.frames) > 0 && r.frames[len(r.frames)-1].remote {
+	if r.onHost() {
 		watchStep = stats.WatchClient
 	}
 	watch := watchStep(cmd.Process.Pid)
@@ -5818,25 +5846,13 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	returned := time.Now()
 	stopControl()
 	wall := time.Since(start)
-	if owner != nil && owner.releaseAdmission != nil {
-		// leave returns the memoized result to Exec and reports diagnostics
-		// only once output has drained, even on a failed command, so the
-		// error of this early call is read there, not here.
-		_ = owner.releaseAdmission() //nolint:ignored-error // leave reports the memoized release error after command output drains.
-	}
-	// A successful step is not failed by a daemon holding its pipe.
-	if output.piped && errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
-		err = nil
-	}
+	owner.releaseBeforeDrain()
 	// A descendant or a slow destination can keep the relay alive after
 	// exit. Stop sampling now, but wait for both streams before reporting.
 	seen, loadErr := finishRemoteStepLoad(watch.Stop(), remoteLoad, remoteLoadFailed)
 	memoryErr := r.memoryFailure(before, source)
 	stopNotice()
-	// Like Cmd.Wait, return a copy error only if the command succeeded.
-	if outputErr := output.finish(ctx); err == nil || errors.Is(outputErr, ErrOutputUnread) {
-		err = errors.Join(err, outputErr)
-	}
+	err = output.finishWaited(ctx, cmd, err)
 	for _, kept := range output.kept {
 		r.addGoFixFindings(kept.String())
 	}
@@ -5849,63 +5865,116 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 	if len(r.frames) == 0 {
 		return stats.Usage{}, err
 	}
-	use := stats.FromProcess(cmd.ProcessState, wall)
-	waits.addTo(&use, r.Stderr)
+	m := measured{
+		use: stats.FromProcess(cmd.ProcessState, wall), start: start,
+		code: cmd.ProcessState.ExitCode(), err: err, memoryErr: memoryErr,
+	}
+	waits.addTo(&m.use, r.Stderr)
 	_, hasRemoteStatus := r.remoteStatusPaths[cmd]
 	if remoteStderr != nil {
-		// The host's wait is part of the step's wall time: a line claiming
-		// more counts no more than that.
-		waited := remoteAdmissionWait(remoteStderr.String())
-		if !hasRemoteStatus && remotePCQueueTimeout(remoteStderr.String(), cmd.ProcessState.ExitCode()) {
-			waited = use.Wall
-		}
-		if waited = min(waited, use.Wall); waited > 0 {
-			use.Wait += waited
-			if use.WaitWhy == nil {
-				use.WaitWhy = map[string]time.Duration{}
-			}
-			use.WaitWhy[WhyHost] += waited
-			use.WaitSpans = append(use.WaitSpans, stats.NewWaitSpan(start, start.Add(waited), WhyHost))
-			use.UnionWaits()
-		}
+		m.addHostWait(remoteStderr.String(), hasRemoteStatus)
 	}
-	if werr := use.Watched(seen); werr != nil && r.Stats != nil {
+	if werr := m.use.Watched(seen); werr != nil && r.Stats != nil {
 		r.Stats.Warn(werr)
 	}
-	code := cmd.ProcessState.ExitCode()
+	m.judge(&output, reasonSource, missingRunNames)
+	if hasRemoteStatus {
+		r.applyHostStatus(cmd, control, returned, &m)
+	}
+	if r.onHost() {
+		m.use.HostSpans = append(m.use.HostSpans, stats.NewWaitSpan(start, start.Add(m.use.Wall), WhyHost))
+	}
+	if record {
+		r.recordMeasured(ctx, cmd, source, control, &m)
+	}
+	return m.use, m.err
+}
+
+// releaseBeforeDrain gives up the admission of an exec, f, whose command ended
+// though its output may still drain; f is nil for a task's step.
+func (f *frame) releaseBeforeDrain() {
+	if f != nil && f.releaseAdmission != nil {
+		// leave returns the memoized result to Exec and reports diagnostics
+		// only once output has drained, even on a failed command, so the
+		// error of this early call is read there, not here.
+		_ = f.releaseAdmission() //nolint:ignored-error // leave reports the memoized release error after command output drains.
+	}
+}
+
+// startFailure is why cmd did not start; the host's run is broken then.
+func (r *Runner) startFailure(ctx context.Context, cmd *exec.Cmd, err error) error {
+	if r.discardRemoteStatusPath(cmd) && ctx.Err() == nil {
+		r.remoteBrokenReason = "run could not start: " + err.Error()
+	}
+	return fmt.Errorf("start %s: %w", cmd.Path, err)
+}
+
+// measured is a step's command that ended: what it took and how it ended.
+type measured struct {
+	use       stats.Usage
+	start     time.Time
+	code      int
+	reason    string
+	err       error
+	memoryErr error
+}
+
+// addHostWait counts the queue on the host that its stderr tells of.
+func (m *measured) addHostWait(stderr string, hasStatus bool) {
+	// The host's wait is part of the step's wall time: a line claiming
+	// more counts no more than that.
+	waited := remoteAdmissionWait(stderr)
+	if !hasStatus && remotePCQueueTimeout(stderr, m.code) {
+		waited = m.use.Wall
+	}
+	if waited = min(waited, m.use.Wall); waited > 0 {
+		m.use.Wait += waited
+		if m.use.WaitWhy == nil {
+			m.use.WaitWhy = map[string]time.Duration{}
+		}
+		m.use.WaitWhy[WhyHost] += waited
+		m.use.WaitSpans = append(m.use.WaitSpans, stats.NewWaitSpan(m.start, m.start.Add(waited), WhyHost))
+		m.use.UnionWaits()
+	}
+}
+
+// judge finds the reason of a failure, and fails a command that exited 0 when
+// the memory ceiling killed in it or it ran none of the tests named.
+func (m *measured) judge(output *stepOutput, reasonSource func() string, missingRunNames func() bool) {
 	sourceReason := ""
 	if reasonSource != nil {
 		sourceReason = reasonSource()
 	}
-	reason := stepFailureReason(sourceReason, output.stderr, output.stdout, code)
-	missing := successfulGoTestHasMissingRunNames(code, missingRunNames)
-	code, err = failGoTestStepOnMissingRunNames(missing, sourceReason, code, err)
-	if memoryErr != nil {
-		reason = memoryErr.Error()
-		if code == 0 {
-			code = 1
+	m.reason = stepFailureReason(sourceReason, output.stderr, output.stdout, m.code)
+	missing := successfulGoTestHasMissingRunNames(m.code, missingRunNames)
+	m.code, m.err = failGoTestStepOnMissingRunNames(missing, sourceReason, m.code, m.err)
+	if m.memoryErr != nil {
+		m.reason = m.memoryErr.Error()
+		if m.code == 0 {
+			m.code = 1
 		}
 	}
-	if hasRemoteStatus {
-		r.observeWorkerReply(cmd, control, returned)
-		r.applyRemoteWorkerStatus(cmd, &use, start, &code, &reason, &err)
-		if control != nil && control.checkStatus(r.remoteStatuses[cmd], start, &use, &code, &reason, &err) {
-			r.remoteStatusBlocksFallback = true
-		}
+}
+
+// applyHostStatus corrects m by the status file and the replies of the host's run.
+func (r *Runner) applyHostStatus(cmd *exec.Cmd, control *workerControl, returned time.Time, m *measured) {
+	r.observeWorkerReply(cmd, control, returned)
+	r.applyRemoteWorkerStatus(cmd, &m.use, m.start, &m.code, &m.reason, &m.err)
+	if control != nil && control.checkStatus(r.remoteStatuses[cmd], m.start, &m.use, &m.code, &m.reason, &m.err) {
+		r.remoteStatusBlocksFallback = true
 	}
-	if r.frames[len(r.frames)-1].remote {
-		use.HostSpans = append(use.HostSpans, stats.NewWaitSpan(start, start.Add(use.Wall), WhyHost))
-	}
-	if code != 0 && memoryErr == nil && errors.Is(ctx.Err(), context.Canceled) {
+}
+
+// recordMeasured records the step, on the host with its placement there.
+func (r *Runner) recordMeasured(ctx context.Context, cmd *exec.Cmd, source string, control *workerControl, m *measured) {
+	reason := m.reason
+	if m.code != 0 && m.memoryErr == nil && errors.Is(ctx.Err(), context.Canceled) {
 		reason = "cancelled"
 	}
-	if record {
-		if r.frames[len(r.frames)-1].remote {
-			r.workerPlacement(cmd, control)
-		}
-		r.recordStep(source, use, code, reason)
+	if r.onHost() {
+		r.workerPlacement(cmd, control)
 	}
-	return use, err
+	r.recordStep(source, m.use, m.code, reason)
 }
 
 func successfulGoTestHasMissingRunNames(code int, missingRunNames func() bool) bool {
@@ -6155,6 +6224,19 @@ func (o *stepOutput) pipe(dst io.Writer) (io.Writer, error) {
 		}
 	})
 	return writer, nil
+}
+
+// finishWaited is finish after cmd.Wait returned err: the error of the step.
+func (o *stepOutput) finishWaited(ctx context.Context, cmd *exec.Cmd, err error) error {
+	// A successful step is not failed by a daemon holding its pipe.
+	if o.piped && errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		err = nil
+	}
+	// Like Cmd.Wait, return a copy error only if the command succeeded.
+	if outputErr := o.finish(ctx); err == nil || errors.Is(outputErr, ErrOutputUnread) {
+		err = errors.Join(err, outputErr)
+	}
+	return err
 }
 
 func (o *stepOutput) finish(ctx context.Context) error {

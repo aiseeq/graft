@@ -100,6 +100,13 @@ func (r *Runner) cacheRemoteStatus(cmd *exec.Cmd, result remoteWorkerStatusResul
 	r.remoteStatuses[cmd] = result
 }
 
+func (r *Runner) setRemoteStatusPath(cmd *exec.Cmd, path string) {
+	if r.remoteStatusPaths == nil {
+		r.remoteStatusPaths = make(map[*exec.Cmd]string)
+	}
+	r.remoteStatusPaths[cmd] = path
+}
+
 func (r *Runner) discardRemoteStatusPath(cmd *exec.Cmd) bool {
 	path, ok := r.remoteStatusPaths[cmd]
 	if !ok {

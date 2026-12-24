@@ -153,7 +153,7 @@ func statsRepoGroupForIdentity(project string, identity statsRepoIdentity, unres
 }
 
 func statsRepoGroupForCommonDir(commonDir string) statsRepoGroup {
-	root := repoProjectPath(commonDir)
+	root := gitx.ProjectPath(commonDir)
 	return statsRepoGroup{key: "git:" + commonDir, name: root, limitRoot: root}
 }
 
@@ -243,10 +243,6 @@ func addKnownRepo(known map[string]map[string]bool, commonDir string) {
 		known[name] = map[string]bool{}
 	}
 	known[name][filepath.Clean(commonDir)] = true
-}
-
-func repoProjectPath(commonDir string) string {
-	return gitx.ProjectPath(commonDir)
 }
 
 func profileRepository(record *stats.Record) string {

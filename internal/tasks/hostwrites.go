@@ -527,10 +527,6 @@ type hostWrites struct {
 }
 
 func (w *hostWrites) Write(p []byte) (int, error) {
-	step := ""
-	if w.checks != nil {
-		step = w.checks.marker
-	}
 	w.held = append(w.held, p...)
 	for len(w.held) > 0 {
 		i := bytes.IndexByte(w.held, hostWroteMarker[0])
@@ -543,29 +539,14 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 			}
 			continue
 		}
-		if len(w.held) < len(hostWroteMarker) && strings.HasPrefix(hostWroteMarker, string(w.held)) ||
-			w.detectGit && len(w.held) < len(hostGitMarker) && strings.HasPrefix(hostGitMarker, string(w.held)) ||
-			w.detectGlint && len(w.held) < len(hostGlintInputMarker) && strings.HasPrefix(hostGlintInputMarker, string(w.held)) ||
-			w.told != nil && len(w.held) < len(gateToldMarker) && strings.HasPrefix(gateToldMarker, string(w.held)) ||
-			w.report != nil && len(w.held) < len(hostReportEndMarker) && (strings.HasPrefix(hostReportMarker, string(w.held)) || strings.HasPrefix(hostReportEndMarker, string(w.held))) ||
-			len(w.held) < len(step) && strings.HasPrefix(step, string(w.held)) {
+		markers := w.expected()
+		if slices.ContainsFunc(markers, func(m hostMarker) bool {
+			return len(w.held) < len(m.text) && strings.HasPrefix(m.text, string(w.held))
+		}) {
 			return len(p), nil // the rest of a marker may come
 		}
-		marker := hostWroteMarker
-		if w.detectGit && bytes.HasPrefix(w.held, []byte(hostGitMarker)) {
-			marker = hostGitMarker
-		} else if w.detectGlint && bytes.HasPrefix(w.held, []byte(hostGlintInputMarker)) {
-			marker = hostGlintInputMarker
-		} else if w.told != nil && bytes.HasPrefix(w.held, []byte(gateToldMarker)) {
-			marker = gateToldMarker
-		} else if w.report != nil && bytes.HasPrefix(w.held, []byte(hostReportMarker)) {
-			marker = hostReportMarker
-		} else if w.report != nil && bytes.HasPrefix(w.held, []byte(hostReportEndMarker)) {
-			marker = hostReportEndMarker
-		} else if step != "" && bytes.HasPrefix(w.held, []byte(step)) {
-			marker = step
-		}
-		if !bytes.HasPrefix(w.held, []byte(marker)) {
+		found := slices.IndexFunc(markers, func(m hostMarker) bool { return bytes.HasPrefix(w.held, []byte(m.text)) })
+		if found < 0 {
 			if err := w.pass(1); err != nil {
 				return len(p), err
 			}
@@ -575,27 +556,45 @@ func (w *hostWrites) Write(p []byte) (int, error) {
 		if end < 0 {
 			return len(p), nil
 		}
-		if marker == step && w.checks != nil {
-			if err := w.checks.started(w); err != nil {
-				return len(p), err
-			}
-		} else if marker == gateToldMarker {
-			w.told.end(string(w.held[len(marker):end]), step)
-			w.told = nil
-		} else if marker == hostReportMarker {
-			w.report.begin(string(w.held[len(marker):end]))
-		} else if marker == hostReportEndMarker {
-			w.report.end(string(w.held[len(marker):end]))
-		} else if marker == hostGlintInputMarker {
-			w.glintInput = string(w.held[len(marker):end])
-		} else if marker == hostGitMarker {
-			w.git = append(w.git, string(w.held[len(marker):end]))
-		} else {
-			w.list(string(w.held[len(marker):end]))
+		// The marker of a step of checks holds its line's end itself.
+		line := string(w.held[min(len(markers[found].text), end):end])
+		if err := markers[found].take(line); err != nil {
+			return len(p), err
 		}
 		w.held = w.held[end+1:]
 	}
 	return len(p), nil
+}
+
+// hostMarker starts a line of the wrapper's; take gets the rest of the line.
+type hostMarker struct {
+	text string
+	take func(line string) error
+}
+
+// expected lists the markers a line may start with now.
+func (w *hostWrites) expected() []hostMarker {
+	markers := []hostMarker{{hostWroteMarker, func(line string) error { w.list(line); return nil }}}
+	if w.detectGit {
+		markers = append(markers, hostMarker{hostGitMarker, func(line string) error { w.git = append(w.git, line); return nil }})
+	}
+	if w.detectGlint {
+		markers = append(markers, hostMarker{hostGlintInputMarker, func(line string) error { w.glintInput = line; return nil }})
+	}
+	if w.report != nil {
+		markers = append(markers,
+			hostMarker{hostReportMarker, func(line string) error { w.report.begin(line); return nil }},
+			hostMarker{hostReportEndMarker, func(line string) error { w.report.end(line); return nil }})
+	}
+	step := ""
+	if w.checks != nil && w.checks.marker != "" {
+		step = w.checks.marker
+		markers = append(markers, hostMarker{step, func(string) error { return w.checks.started(w) }})
+	}
+	if w.told != nil {
+		markers = append(markers, hostMarker{gateToldMarker, func(line string) error { w.told.end(line, step); w.told = nil; return nil }})
+	}
+	return markers
 }
 
 // pass writes the first n held bytes on.
