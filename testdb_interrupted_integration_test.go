@@ -154,7 +154,7 @@ func TestTestDBInterruptedMigration(t *testing.T) {
 			d.letGo()
 			out := d.mustGraft("testdb", "up")
 			d.wantSchema(d.source(tc.database), "a,b,schema_migrations")
-			if !strings.Contains(out, "its first migration did not finish") {
+			if !strings.Contains(out, "an earlier migration did not finish") {
 				t.Errorf("up does not say why it created the source again:\n%s", out)
 			}
 		})
@@ -162,8 +162,8 @@ func TestTestDBInterruptedMigration(t *testing.T) {
 }
 
 // TestTestDBBrokenMigration: the error of a broken file is in the output of
-// every run until the file is fixed, on a new source and on one migrated
-// before.
+// every run until the file is fixed: on a new source, and in a file that a
+// migrated set gets.
 func TestTestDBBrokenMigration(t *testing.T) {
 	d := newInterruptedDB(t)
 	broken := func(d *interruptedDB, file string) {
@@ -186,6 +186,9 @@ func TestTestDBBrokenMigration(t *testing.T) {
 			d.write("migrations/002.sql", "create table b(n int);\n")
 			d.mustGraft("testdb", "up")
 			d.wantSchema(d.source(tc.database), "a,b,schema_migrations")
+			if tc.more == "" {
+				return
+			}
 			broken(d, "migrations/003.sql")
 			d.write("migrations/003.sql", "create table c(n int);\n")
 			d.mustGraft("testdb", "up")
@@ -198,7 +201,7 @@ func TestTestDBBrokenMigration(t *testing.T) {
 }
 
 // TestTestDBKilledDuringMigration: the migration of a graft killed outright
-// goes on; the next run waits for its end and then migrates a new source.
+// goes on; the next run waits for its end and then migrates.
 func TestTestDBKilledDuringMigration(t *testing.T) {
 	d := newInterruptedDB(t)
 	d.use("sets_test_source", "  migrations: migrations\n")
@@ -277,4 +280,32 @@ func TestTestDBMoreStepsThanConnections(t *testing.T) {
 		}
 	}
 	d.wantSchema(d.source("sets_test_source"), "a,b,c,schema_migrations")
+}
+
+// TestTestDBMissingProgram: a migrate that cannot start, for want of its
+// program or of a variable, does not touch the database however often it runs.
+func TestTestDBMissingProgram(t *testing.T) {
+	d := newInterruptedDB(t)
+	d.use("conf_test_source", "")
+	d.mustGraft("testdb", "up")
+	d.psql("conf_test_source", "insert into a values (42)")
+	good := d.read(".graft.yaml")
+	for _, tc := range []struct{ migrate, want string }{
+		{"[no-such-migration-tool]", "no-such-migration-tool"},
+		{"[./no-such-migration-tool]", "no-such-migration-tool"},
+		{"[sh, migrate.sh, '${NO_SUCH_VARIABLE}']", "NO_SUCH_VARIABLE"},
+	} {
+		d.write(".graft.yaml", strings.Replace(good, "[sh, migrate.sh, '${TEST_DB_DSN}']", tc.migrate, 1))
+		for range 3 {
+			if out, code := d.graft("", "testdb", "up"); code == 0 || !strings.Contains(out, tc.want) {
+				t.Errorf("migrate %s: exit %d\n%s", tc.migrate, code, out)
+			}
+		}
+		if got := d.psql("conf_test_source", "select n from a"); got != "42" {
+			t.Fatalf("the data after migrate %s: %q", tc.migrate, got)
+		}
+		if mark := d.psql("postgres", "select count(*) from pg_db_role_setting"); mark != "0" {
+			t.Errorf("migrate %s left a mark", tc.migrate)
+		}
+	}
 }

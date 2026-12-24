@@ -19,7 +19,8 @@ import (
 
 var errMigrate = errors.New("the migration failed")
 
-// migrated is a source of this test alone, migrated once: it has the table a.
+// migrated is a source of this test alone, migrated once by a run that ended:
+// it has the table a.
 type migrated struct {
 	db    *DB
 	log   bytes.Buffer
@@ -33,6 +34,7 @@ func newMigrated(t *testing.T, hash string) *migrated {
 	if dsn == "" {
 		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
 	}
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	cfg := serverConfig(t, dsn)
 	cfg.Database = "unfinished_" + runID() + "_test" + config.SourceSuffix
 	source := cfg.Database
@@ -85,6 +87,45 @@ func (m *migrated) exec(sql string) Migrate {
 
 func failing(context.Context, *os.File) error { return errMigrate }
 
+func succeeding(context.Context, *os.File) error { return nil }
+
+// plain gives the configured database a name without _source.
+func (m *migrated) plain() {
+	m.db.Cfg.Database = strings.TrimSuffix(m.db.Cfg.Database, config.SourceSuffix)
+	m.db.Source = m.db.Cfg.Database
+}
+
+func (m *migrated) query(t *testing.T, sql string) {
+	t.Helper()
+	if _, err := query(t.Context(), m.admin, sql); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (m *migrated) connect(t *testing.T, database string) *pgx.Conn {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), m.db.Cfg.DSN(database))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+// upWhenIdle runs up until the server has ended the sessions closed before.
+func (m *migrated) upWhenIdle(t *testing.T, migrate Migrate) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+		err := m.up(t, migrate)
+		if err == nil {
+			return
+		}
+		if !strings.Contains(err.Error(), "it is in use") || time.Now().After(deadline) {
+			t.Fatalf("up on an unfinished source: %v\n%s", err, m.log.String())
+		}
+	}
+}
+
 func (m *migrated) oid(t *testing.T, database string) string {
 	t.Helper()
 	rows, err := query(t.Context(), m.admin, "SELECT oid FROM pg_database WHERE datname = '"+database+"'")
@@ -97,33 +138,63 @@ func (m *migrated) oid(t *testing.T, database string) string {
 	return rows[0][0]
 }
 
-func succeeding(context.Context, *os.File) error { return nil }
+// TestUnfinishedSourceIsTriedFirst: whatever the name, a source whose first
+// migration failed is migrated again as it is. Work done in it by hand
+// survives, and so does an open connection, also when that migration fails.
+func TestUnfinishedSourceIsTriedFirst(t *testing.T) {
+	for name, set := range map[string]func(*migrated){
+		"plain":      (*migrated).plain,
+		"configured": func(*migrated) {},
+		"set":        func(m *migrated) { m.db.Source = m.db.Cfg.SourceName("aaaaaaaa") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMigrated(t, "")
+			set(m)
+			m.query(t, "DROP DATABASE IF EXISTS "+m.db.Source)
+			if err := m.up(t, failing); !errors.Is(err, errMigrate) {
+				t.Fatal(err)
+			}
+			was := m.oid(t, m.db.Source)
+			person := m.connect(t, m.db.Source)
+			if _, err := person.Exec(t.Context(), "CREATE TABLE mine ()"); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.up(t, failing); !errors.Is(err, errMigrate) || !strings.Contains(err.Error(), "it is in use") {
+				t.Errorf("up on a source in use: %v", err)
+			}
+			if err := person.Ping(t.Context()); err != nil {
+				t.Errorf("the open connection: %v", err)
+			}
+			if err := m.up(t, succeeding); err != nil || m.oid(t, m.db.Source) != was {
+				t.Errorf("up on a source finished by hand: %v\n%s", err, m.log.String())
+			}
+		})
+	}
+}
 
-// TestDoubtfulSource: a source a later migration broke stays while a repeat
-// gets through or somebody uses it. Otherwise it is created anew without its
-// template, and the copies stay.
-func TestDoubtfulSource(t *testing.T) {
+// TestUnfinishedSourceIsCreatedAnew: when a migration fails on a source an
+// earlier one did not finish, the source goes with its template, which may be
+// a copy of half the schema, and the copies stay; while a copy has an owner or
+// a connection, nothing goes.
+func TestUnfinishedSourceIsCreatedAnew(t *testing.T) {
 	for name, hash := range map[string]string{"configured": "", "set": "aaaaaaaa"} {
 		t.Run(name, func(t *testing.T) {
 			m := newMigrated(t, hash)
 			source := m.db.Source
+			m.query(t, "DROP DATABASE "+source)
+			cutShort := func(ctx context.Context, held *os.File) error {
+				return errors.Join(m.exec("CREATE TABLE a ()")(ctx, held), errMigrate)
+			}
+			if err := m.up(t, cutShort); !errors.Is(err, errMigrate) {
+				t.Fatal(err)
+			}
 			stem := strings.TrimSuffix(source, config.SourceSuffix)
 			template, copied, owned := stem+"_template", stem+"_some_copy", stem+"_x_000000000abd"+"p00000000001"
-			for _, name := range []string{template, copied} {
-				if _, err := query(t.Context(), m.admin, "CREATE DATABASE "+name+" TEMPLATE "+source); err != nil {
-					t.Fatal(err)
-				}
+			m.query(t, "SELECT pg_advisory_lock(x'abd'::bigint)")
+			for _, name := range []string{template, copied, owned} {
+				m.query(t, "CREATE DATABASE "+name+" TEMPLATE "+source)
 			}
 			was := m.oid(t, source)
-			for _, migrate := range []Migrate{failing, succeeding, failing} {
-				if err := m.up(t, migrate); err != nil && !errors.Is(err, errMigrate) {
-					t.Fatal(err)
-				}
-			}
-			if m.oid(t, source) != was {
-				t.Fatalf("a source a repeat migrated was dropped:\n%s", m.log.String())
-			}
-
 			stays := func(user string) {
 				t.Helper()
 				if err := m.up(t, failing); !errors.Is(err, errMigrate) || !strings.Contains(err.Error(), "it is in use") {
@@ -133,118 +204,159 @@ func TestDoubtfulSource(t *testing.T) {
 					t.Errorf("a source with %s was dropped", user)
 				}
 			}
-			for _, sql := range []string{"SELECT pg_advisory_lock(x'abd'::bigint)", "CREATE DATABASE " + owned + " TEMPLATE " + source} {
-				if _, err := query(t.Context(), m.admin, sql); err != nil {
-					t.Fatal(err)
-				}
-			}
 			stays("the owner of a copy alive")
-			if _, err := query(t.Context(), m.admin, "SELECT pg_advisory_unlock(x'abd'::bigint)"); err != nil {
+			m.query(t, "SELECT pg_advisory_unlock(x'abd'::bigint)")
+			user := m.connect(t, copied)
+			stays("a connection to a copy")
+			if err := user.Close(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			for _, database := range []string{source, copied} {
-				user, err := pgx.Connect(t.Context(), m.db.Cfg.DSN(database))
-				if err != nil {
-					t.Fatal(err)
-				}
-				stays("a connection to " + database)
-				if err := user.Ping(t.Context()); err != nil {
-					t.Errorf("the connection to %s: %v", database, err)
-				}
-				if err := user.Close(t.Context()); err != nil {
-					t.Fatal(err)
-				}
-			}
 
-			// Fails while the table of the first migration is there. The
-			// server may take a moment to end the sessions closed above.
-			for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
-				err := m.up(t, m.exec("CREATE TABLE a ()"))
-				if err == nil {
-					break
-				}
-				if !strings.Contains(err.Error(), "it is in use") || time.Now().After(deadline) {
-					t.Fatalf("up on a broken source: %v\n%s", err, m.log.String())
-				}
-			}
+			// Fails while the table of the first migration is there.
+			m.upWhenIdle(t, m.exec("CREATE TABLE a ()"))
 			if m.oid(t, source) == was || m.oid(t, template) != "" || m.oid(t, copied) == "" {
 				t.Errorf("source %s, was %s; template %q, want none; copy %q, want one", m.oid(t, source), was, m.oid(t, template), m.oid(t, copied))
 			}
-			m.wantState(t, ready)
+			if strings.Count(m.log.String(), "dropping "+template) != 1 {
+				t.Errorf("the log does not say that the template went:\n%s", m.log.String())
+			}
+
+			// Without a template the log names none.
+			m.query(t, "DROP DATABASE "+source)
+			if err := m.up(t, cutShort); !errors.Is(err, errMigrate) {
+				t.Fatal(err)
+			}
+			m.upWhenIdle(t, m.exec("CREATE TABLE a ()"))
+			if !strings.Contains(m.log.String(), "dropping "+source) || strings.Contains(m.log.String(), "dropping "+template) {
+				t.Errorf("log of a source without a template:\n%s", m.log.String())
+			}
 		})
 	}
 }
 
-func (m *migrated) wantState(t *testing.T, want sourceState) {
-	t.Helper()
-	comments, err := databaseComments(t.Context(), m.admin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := m.db.state(t.Context(), m.admin, m.db.Source, comments); err != nil || got != want {
-		t.Errorf("the source is %q (%v), want %q", got, err, want)
-	}
-}
-
-// TestPlainDatabaseIsNotDropped: a configured database without _source may
-// be more than graft's: one a later migration broke stays, and the error says
-// what to do.
-func TestPlainDatabaseIsNotDropped(t *testing.T) {
+// TestLateConnectionKeepsSource: a connection that arrives between the check
+// for connections and the drop outlives it, and the source with it.
+func TestLateConnectionKeepsSource(t *testing.T) {
 	m := newMigrated(t, "")
-	m.db.Cfg.Database = strings.TrimSuffix(m.db.Cfg.Database, config.SourceSuffix)
-	m.db.Source = m.db.Cfg.Database
-	if err := m.up(t, m.exec("CREATE TABLE a ()")); err != nil {
+	m.query(t, "DROP DATABASE "+m.db.Source)
+	if err := m.up(t, failing); !errors.Is(err, errMigrate) {
 		t.Fatal(err)
 	}
 	was := m.oid(t, m.db.Source)
-	var err error
-	for range 2 {
-		err = m.up(t, failing)
+	// This lock lets databases be read, and holds a drop up.
+	if _, err := m.admin.Exec(t.Context(), "BEGIN; LOCK TABLE pg_database IN SHARE MODE"); err != nil {
+		t.Fatal(err)
 	}
-	if !errors.Is(err, errMigrate) || !strings.Contains(err.Error(), "graft testdb recreate starts over") {
-		t.Errorf("up on a broken plain database: %v", err)
+	upDone := make(chan error, 1)
+	go func() { upDone <- m.db.Up(t.Context(), failing) }()
+	for {
+		rows, err := query(t.Context(), m.admin, "SELECT FROM pg_locks WHERE relation = 'pg_database'::regclass AND NOT granted")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) > 0 {
+			break
+		}
+		select {
+		case err := <-upDone:
+			t.Fatalf("up ended before its drop: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
-	if m.oid(t, m.db.Source) != was {
-		t.Errorf("the plain database was dropped:\n%s", m.log.String())
+	late := m.connect(t, m.db.Source)
+	m.query(t, "COMMIT")
+	if err := <-upDone; !errors.Is(err, errMigrate) || !strings.Contains(err.Error(), "it is in use") {
+		t.Errorf("up on a source just connected to: %v", err)
+	}
+	if err := late.Ping(t.Context()); err != nil || m.oid(t, m.db.Source) != was {
+		t.Errorf("the late connection: %v; source %s, was %s", err, m.oid(t, m.db.Source), was)
 	}
 }
 
-// TestOlderGraftOnTheServer: a graft that does not know the mark writes the
-// comment and migrates. A source it left without a mark is ready; one it
-// used after an unfinished migration may be migrated and in use by now, and is
-// dropped only once a migration fails on it.
-func TestOlderGraftOnTheServer(t *testing.T) {
-	m := newMigrated(t, "bbbbbbbb")
-	source := m.db.Source
-	was := m.oid(t, source)
-	for _, comment := range []string{"NULL", "'graft used 2026-01-02T03:04:05Z'"} {
-		if _, err := query(t.Context(), m.admin, "COMMENT ON DATABASE "+source+" IS "+comment); err != nil {
-			t.Fatal(err)
+// TestMigratedSourceOutlivesFailures: after a run got the source, failures
+// of other runs' migrate, for whatever reason, leave it alone.
+func TestMigratedSourceOutlivesFailures(t *testing.T) {
+	for name, set := range map[string]func(*migrated){
+		"plain":      (*migrated).plain,
+		"configured": func(*migrated) {},
+		"set":        func(m *migrated) { m.db.Source = m.db.Cfg.SourceName("aaaaaaaa") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMigrated(t, "")
+			set(m)
+			if err := m.up(t, succeeding); err != nil {
+				t.Fatal(err)
+			}
+			was := m.oid(t, m.db.Source)
+			for range 3 {
+				if err := m.up(t, failing); !errors.Is(err, errMigrate) || strings.Contains(err.Error(), "testdb recreate") != (name != "set") {
+					t.Errorf("a failure on a migrated source: %v", err)
+				}
+			}
+			if m.oid(t, m.db.Source) != was {
+				t.Errorf("the source was dropped:\n%s", m.log.String())
+			}
+		})
+	}
+}
+
+// TestRoleWithoutSuperuser: an owner who may create databases but not set a
+// parameter of graft's own on them works without the mark.
+func TestRoleWithoutSuperuser(t *testing.T) {
+	m := newMigrated(t, "")
+	m.query(t, "DROP DATABASE "+m.db.Source)
+	role, admin := "owner_"+runID(), m.db.Cfg
+	m.query(t, "CREATE ROLE "+role+" LOGIN CREATEDB PASSWORD 'app'")
+	cfg := *admin
+	cfg.User, cfg.Password = role, "app"
+	m.db.Cfg = &cfg
+	t.Cleanup(func() {
+		for _, sql := range []string{"DROP DATABASE IF EXISTS " + m.db.Source + " WITH (FORCE)", "DROP ROLE " + role} {
+			if _, err := query(context.Background(), m.admin, sql); err != nil {
+				t.Error(err)
+			}
 		}
-		m.wantState(t, ready)
+	})
+	for range 2 {
 		if err := m.up(t, succeeding); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if m.oid(t, source) != was {
-		t.Errorf("a source without a mark was dropped:\n%s", m.log.String())
+	was := m.oid(t, m.db.Source)
+	for range 2 {
+		if err := m.up(t, failing); !errors.Is(err, errMigrate) || m.oid(t, m.db.Source) != was {
+			t.Errorf("up with a failing migration: %v\n%s", err, m.log.String())
+		}
 	}
+}
 
-	if _, err := query(t.Context(), m.admin, "DROP DATABASE "+source); err != nil {
-		t.Fatal(err)
+// TestCleanupLockIsFreeDuringMigration: other runs clean up and prepare their
+// own sources while one migrates, on a new source and on one created anew.
+func TestCleanupLockIsFreeDuringMigration(t *testing.T) {
+	m := newMigrated(t, "")
+	m.query(t, "DROP DATABASE "+m.db.Source)
+	migrations := 0
+	check := func(ctx context.Context, held *os.File) error {
+		migrations++
+		rows, err := query(ctx, m.admin, "SELECT pg_try_advisory_lock(1735551604, 1)")
+		if err != nil {
+			return err
+		}
+		if rows[0][0] != "t" {
+			t.Errorf("migration %d runs under the cleanup lock", migrations)
+			return errMigrate
+		}
+		m.query(t, cleanupUnlock)
+		return errMigrate
 	}
-	if err := m.up(t, failing); !errors.Is(err, errMigrate) {
-		t.Fatal(err)
+	for range 2 {
+		if err := m.up(t, check); !errors.Is(err, errMigrate) {
+			t.Fatal(err)
+		}
 	}
-	m.wantState(t, halfMigrated)
-	if _, err := query(t.Context(), m.admin, "COMMENT ON DATABASE "+source+" IS 'graft used 2026-01-02T03:04:05Z'"); err != nil {
-		t.Fatal(err)
+	if migrations != 3 {
+		t.Errorf("%d migrations, want one, then one on the old source and one on the new", migrations)
 	}
-	was = m.oid(t, source)
-	if err := m.up(t, succeeding); err != nil || m.oid(t, source) != was {
-		t.Errorf("up on a source an older graft used: %v\n%s", err, m.log.String())
-	}
-	m.wantState(t, ready)
 }
 
 // TestWaitingHoldsLeaveConnections: of many grafts that wait for the
@@ -312,9 +424,19 @@ func TestWaitingHoldsLeaveConnections(t *testing.T) {
 // connection non-blocking for as long as both are open.
 func TestLockFileKeepsTheSession(t *testing.T) {
 	m := newMigrated(t, "")
+	role := pgx.Identifier{m.db.Cfg.User}.Sanitize()
+	m.query(t, "ALTER ROLE "+role+" IN DATABASE postgres SET idle_session_timeout = '1h'")
+	t.Cleanup(func() {
+		if _, err := query(context.Background(), m.admin, "ALTER ROLE "+role+" IN DATABASE postgres RESET idle_session_timeout"); err != nil {
+			t.Error(err)
+		}
+	})
 	conn, err := m.db.Hold(t.Context(), time.Minute)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if rows, err := query(t.Context(), conn, "SHOW idle_session_timeout"); err != nil || rows[0][0] != "0" {
+		t.Errorf("idle_session_timeout %v (%v) would end the session during a migration", rows, err)
 	}
 	for _, name := range []string{"lock_timeout", "statement_timeout"} {
 		if rows, err := query(t.Context(), conn, "SELECT setting = reset_val FROM pg_settings WHERE name = '"+name+"'"); err != nil || rows[0][0] != "t" {

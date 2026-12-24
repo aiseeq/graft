@@ -2209,18 +2209,21 @@ that is up to date. In it `${TEST_DB_DSN}` (the name in `dsn_var`) is always the
 database just started, whatever `.env` says. A task on a `remote_heavy` host is
 described in [Test database on the host](#test-database-on-the-host).
 
-A `migrate` that failed or was interrupted needs no cleaning up:
+A `migrate` that failed or was interrupted needs no cleaning up. The next run
+tries `migrate` on the database as it is. When that fails too, graft creates the
+database and its template again and runs `migrate` once more. It keeps the
+database:
 
-- If it was the first one on an empty database, the next run creates the
-  database again.
-- If the database had been migrated before, the next run tries `migrate` on it.
-  When that fails too, graft creates the database and its template again and
-  runs `migrate` once more. It leaves a database in use for a later run, and
-  never drops a configured `database` whose name does not end in `_source`:
-  there `graft testdb recreate` helps.
+- for a later run, while a connection to it or to a copy is open or the owner of
+  a copy is alive;
+- for good, once a `migrate` has succeeded on it, or if the `user` is not a
+  superuser: there `graft testdb recreate` helps.
 
-One `migrate` runs at a time on a server. If graft is killed, its `migrate` goes
-on, and the next run waits for it to end.
+A `migrate` whose program is missing, or that uses a variable that is not set,
+stops the run before it touches the database.
+
+One `migrate` runs at a time on a server. If graft alone is killed, its
+`migrate` goes on, and the next run waits for it to end.
 
 `graft testdb up`, `down` and `status` manage the container by hand. After a
 change of `settings`, `tmpfs`, `port` or `socket` graft warns that the container
@@ -2238,8 +2241,9 @@ another. graft drops a set, with its template and copies, at the next `up`:
 - never while a connection is open or the owner of a copy is alive.
 
 The set of the configured `database` itself (a name that ends in `_source`)
-always has 7 days. A `database` with another name is dropped only after
-an interrupted first `migrate`. The next `up` creates a dropped set again.
+always has 7 days. A `database` with another name is dropped only if two
+`migrate` in a row failed on it and none has succeeded yet. The next `up`
+creates a dropped set again.
 
 **`socket: true`.** The container runs without a network, and the server listens
 on a unix socket in `<user cache dir>/graft/testdb/<container>/`. A published

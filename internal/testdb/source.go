@@ -82,10 +82,9 @@ const cleanupUnlock = "SELECT pg_advisory_unlock(1735551604, 1)"
 
 // prepareSource drops orphan copies and stale migration sets first to make
 // room on a full disk. It then creates the source this run uses if missing
-// (even the configured one) or if its first migration did not finish, and
-// marks it used. conn, to postgres so that cleanup can drop the configured
-// source, holds holdLock; after an error it is to be closed. The result is
-// what the last migration of the source left it in.
+// (even the configured one) and marks it used. conn, to postgres so that
+// cleanup can drop the configured source, holds holdLock; after an error it is
+// to be closed. The result is what earlier migrations left the source in.
 func (d *DB) prepareSource(ctx context.Context, conn *pgx.Conn, source string) (sourceState, error) {
 	if _, err := query(ctx, conn, cleanupLock); err != nil {
 		return "", fmt.Errorf("the test database cleanup lock: %w", err)
@@ -97,26 +96,13 @@ func (d *DB) prepareSource(ctx context.Context, conn *pgx.Conn, source string) (
 	if err := d.dropStale(ctx, conn, source, comments); err != nil {
 		return "", err
 	}
-	state, err := d.state(ctx, conn, source, comments)
+	state := empty
+	if comment, exists := comments[source]; !exists {
+		err = d.createSource(ctx, conn, source)
+	} else if state, err = d.state(ctx, conn, source, comment); err == nil {
+		err = markUsed(ctx, conn, source)
+	}
 	if err != nil {
-		return "", err
-	}
-	if state == halfMigrated {
-		// No run was given this database: whoever is connected to it is what
-		// the migration left behind.
-		fmt.Fprintf(d.Log, "graft: dropping %s: its first migration did not finish\n", source)
-		if _, err := query(ctx, conn, "DROP DATABASE "+source+" WITH (FORCE)"); err != nil {
-			return "", err
-		}
-		state = missing
-	}
-	if state == missing {
-		if err := d.createSource(ctx, conn, source); err != nil {
-			return "", err
-		}
-		state = empty
-	}
-	if err := markUsed(ctx, conn, source); err != nil {
 		return "", err
 	}
 	_, err = query(ctx, conn, cleanupUnlock)
@@ -138,8 +124,10 @@ func databaseComments(ctx context.Context, conn *pgx.Conn) (map[string]string, e
 
 func (d *DB) createSource(ctx context.Context, conn *pgx.Conn, source string) error {
 	fmt.Fprintf(d.Log, "graft: creating %s\n", source)
-	_, err := query(ctx, conn, "CREATE DATABASE "+source)
-	return err
+	if _, err := query(ctx, conn, "CREATE DATABASE "+source); err != nil {
+		return err
+	}
+	return markUsed(ctx, conn, source)
 }
 
 func markUsed(ctx context.Context, conn *pgx.Conn, source string) error {
@@ -151,46 +139,41 @@ func markUsed(ctx context.Context, conn *pgx.Conn, source string) error {
 type sourceState string
 
 const (
-	missing sourceState = "missing"
-	empty   sourceState = "empty"
-	// halfMigrated: its first migration did not finish.
-	halfMigrated sourceState = "half migrated"
-	// doubtful: it was migrated, and a later migration did not finish.
-	doubtful sourceState = "doubtful"
-	ready    sourceState = "ready"
+	empty sourceState = "empty"
+	// unfinished: no migration has succeeded yet. An older graft, which does
+	// not know unfinishedMark, or a person may have migrated it since.
+	unfinished sourceState = "unfinished"
+	ready      sourceState = "ready"
 )
 
-// unfinishedMark is a setting of a source from before a migration until it
-// succeeds: the comment the source had if that was its first one, else
-// laterMigration. It is not in the comment, which a graft that does not know
-// the mark writes anew, and by which it drops a source whose comment is no
-// timestamp.
-const (
-	unfinishedMark = "graft.unfinished_migration"
-	laterMigration = "later"
-)
+// unfinishedMark is a setting of a source from before its first migration until
+// one succeeds. It is not in the comment, which an older graft writes anew, and by
+// which it drops a source whose comment is no timestamp.
+const unfinishedMark = "graft.unfinished_migration"
 
-func (d *DB) state(ctx context.Context, conn *pgx.Conn, source string, comments map[string]string) (sourceState, error) {
-	comment, exists := comments[source]
-	if !exists {
-		return missing, nil
-	}
-	rows, err := query(ctx, conn, "SELECT split_part(setting, '=', 2) FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) setting"+
-		" WHERE s.setrole = 0 AND d.datname = '"+source+"' AND split_part(setting, '=', 1) = '"+unfinishedMark+"'")
+func (d *DB) state(ctx context.Context, conn *pgx.Conn, source, comment string) (sourceState, error) {
+	rows, err := query(ctx, conn, "SELECT FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) setting"+
+		" WHERE s.setrole = 0 AND d.datname = '"+source+"' AND starts_with(setting, '"+unfinishedMark+"=')")
 	switch {
 	case err != nil:
 		return "", err
-	case len(rows) == 0 && comment == "":
+	case len(rows) > 0:
+		return unfinished, nil
+	case comment == "":
 		// The image creates the configured database, without a comment.
 		return d.stateUnused(ctx, source)
-	case len(rows) == 0:
-		return ready, nil
-	case rows[0][0] == comment:
-		return halfMigrated, nil
 	}
-	// With another comment, a graft that does not know the mark has used the
-	// source since and may have migrated it.
-	return doubtful, nil
+	return ready, nil
+}
+
+// setMark sets or resets unfinishedMark. A role that is no superuser may not:
+// it works without the mark.
+func (d *DB) setMark(ctx context.Context, conn *pgx.Conn, change string) error {
+	_, err := query(ctx, conn, "ALTER DATABASE "+d.Source+" "+change)
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "42501" { // insufficient_privilege
+		return nil
+	}
+	return err
 }
 
 // stateUnused tells an empty database from a ready one. PostgreSQL gives the
@@ -212,50 +195,45 @@ func (d *DB) stateUnused(ctx context.Context, database string) (sourceState, err
 }
 
 // migrateSource runs migrate on the source, which prepareSource left in
-// state, and marks it unfinished until migrate succeeds. A migration tool may
-// refuse a source an earlier migration broke: when migrate fails on a
-// doubtful one, the source is created anew, unless it is in use.
+// state. A migration tool may refuse a source an earlier migration broke: when
+// migrate fails on an unfinished one, the source is created anew, unless it is
+// in use. A source once migrated never is: a run may wait for its turn to use
+// it, and a person may keep data there.
 func (d *DB) migrateSource(ctx context.Context, conn *pgx.Conn, state sourceState, migrate Migrate) error {
-	lock, err := connFile(conn)
+	held, err := connFile(conn)
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	run := func(state sourceState) error {
-		mark := "'" + laterMigration + "'"
-		if state == empty {
-			comments, err := databaseComments(ctx, conn)
-			if err != nil {
-				return err
-			}
-			mark = "'" + comments[d.Source] + "'"
+	defer held.Close()
+	if state == ready {
+		err := migrate(ctx, held)
+		if err != nil && d.Source == d.Cfg.Database && ctx.Err() == nil {
+			return fmt.Errorf("%w; graft testdb recreate starts over, without the data of %s", err, d.Source)
 		}
-		if _, err := query(ctx, conn, "ALTER DATABASE "+d.Source+" SET "+unfinishedMark+" = "+mark); err != nil {
-			return err
-		}
-		if err := migrate(ctx, lock); err != nil {
-			return err
-		}
-		_, err := query(ctx, conn, "ALTER DATABASE "+d.Source+" RESET "+unfinishedMark)
 		return err
 	}
-	failure := run(state)
-	if failure == nil || state != doubtful || ctx.Err() != nil {
+	run := func() error {
+		if err := d.setMark(ctx, conn, "SET "+unfinishedMark+" = 'on'"); err != nil {
+			return err
+		}
+		if err := migrate(ctx, held); err != nil {
+			return err
+		}
+		return d.setMark(ctx, conn, "RESET "+unfinishedMark)
+	}
+	failure := run()
+	if failure == nil || state != unfinished || ctx.Err() != nil {
 		return failure
 	}
 	if err := d.recreateSource(ctx, conn); err != nil {
 		return fmt.Errorf("%w; an earlier migration of %s did not finish either, and %w", failure, d.Source, err)
 	}
-	return run(empty)
+	return run()
 }
 
 // recreateSource creates the source anew, its template dropped with it: that
 // may be of other files with the same version.
 func (d *DB) recreateSource(ctx context.Context, conn *pgx.Conn) error {
-	stem, derived := strings.CutSuffix(d.Source, config.SourceSuffix)
-	if d.Source == d.Cfg.Database && !derived {
-		return fmt.Errorf("a configured database without %s in its name is not dropped: graft testdb recreate starts over, without its data", config.SourceSuffix)
-	}
 	if _, err := query(ctx, conn, cleanupLock); err != nil {
 		return fmt.Errorf("the test database cleanup lock: %w", err)
 	}
@@ -271,7 +249,7 @@ func (d *DB) recreateSource(ctx context.Context, conn *pgx.Conn) error {
 	_, owned := orphanCopies(names, held)
 	dropped := false
 	if !owned {
-		dropped, err = d.dropIdle(ctx, conn, append(names, d.Source), []string{d.Source, stem + "_template"}, "two migrations in a row did not finish")
+		dropped, err = d.dropIdle(ctx, conn, append(names, d.Source), baseSetNames(comments, d.Source), "an earlier migration did not finish")
 		if err != nil {
 			return err
 		}
@@ -280,9 +258,6 @@ func (d *DB) recreateSource(ctx context.Context, conn *pgx.Conn) error {
 		return errors.New("it is in use: a run after that creates it anew")
 	}
 	if err := d.createSource(ctx, conn, d.Source); err != nil {
-		return err
-	}
-	if err := markUsed(ctx, conn, d.Source); err != nil {
 		return err
 	}
 	_, err = query(ctx, conn, cleanupUnlock)
@@ -346,6 +321,9 @@ func (d *DB) dropStale(ctx context.Context, conn *pgx.Conn, source string, comme
 		names = slices.DeleteFunc(names, func(name string) bool { return slices.Contains(orphans, name) })
 		targets := names
 		if src == d.Cfg.Database {
+			if !strings.HasSuffix(src, config.SourceSuffix) {
+				continue
+			}
 			targets = baseSetNames(comments, src)
 		}
 		if _, err := d.dropIdle(ctx, conn, names, targets, reason); err != nil {
@@ -379,13 +357,9 @@ func migrationSets(cfg *config.TestDB, comments map[string]string) map[string][]
 	return sets
 }
 
-// baseSetNames are the configured source and its template, those that exist.
-// A configured database without the source suffix is never dropped.
+// baseSetNames are the source and its template, those that exist.
 func baseSetNames(comments map[string]string, src string) []string {
-	stem, derived := strings.CutSuffix(src, config.SourceSuffix)
-	if !derived {
-		return nil
-	}
+	stem := strings.TrimSuffix(src, config.SourceSuffix)
 	var names []string
 	for _, name := range []string{src, stem + "_template"} {
 		if _, ok := comments[name]; ok {

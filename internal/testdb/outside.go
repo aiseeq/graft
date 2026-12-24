@@ -148,8 +148,10 @@ func (d *DB) holdOn(ctx context.Context, conn *pgx.Conn, start time.Time, interv
 func (d *DB) waitHoldLock(ctx context.Context, conn *pgx.Conn, start time.Time, interval time.Duration) error {
 	// 0 would turn the timeout off, and the server takes no more than an int32.
 	ms := min(max(interval.Milliseconds(), 1), math.MaxInt32)
-	// A statement_timeout of the config's settings would end the wait.
-	if _, err := query(ctx, conn, fmt.Sprintf("SET lock_timeout = %d; SET statement_timeout = 0", ms)); err != nil {
+	// A statement_timeout of the config's settings would end the wait, and an
+	// idle_session_timeout, which PostgreSQL has from 14 on, the migration.
+	if _, err := query(ctx, conn, fmt.Sprintf("SET lock_timeout = %d; SET statement_timeout = 0;"+
+		" SELECT set_config(name, '0', false) FROM pg_settings WHERE name = 'idle_session_timeout'", ms)); err != nil {
 		return err
 	}
 	for {

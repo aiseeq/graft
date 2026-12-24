@@ -141,7 +141,11 @@ func (a *App) testDBStatus(ctx context.Context, db *testdb.DB) error {
 // graft (an IDE) reach the same database.
 func (a *App) testDBUp(ctx context.Context, root string, cfg *config.Config, db *testdb.DB, syncEnv bool) error {
 	dsn := db.DSN()
-	if err := db.Up(ctx, func(ctx context.Context, held *os.File) error { return a.migrate(ctx, root, cfg, dsn, held) }); err != nil {
+	migrate, err := a.migration(ctx, root, cfg, dsn)
+	if err != nil {
+		return err
+	}
+	if err := db.Up(ctx, migrate); err != nil {
 		return err
 	}
 	if !syncEnv {
@@ -150,37 +154,47 @@ func (a *App) testDBUp(ctx context.Context, root string, cfg *config.Config, db 
 	return a.syncDotEnvDSN(root, cfg, dsn)
 }
 
-// migrate runs test_db.migrate under a reaper, as a task's step runs. The
+// migration runs test_db.migrate under a reaper, as a task's step runs. The
 // reaper keeps held, the migration lock: after a graft killed outright the
-// next one waits for the end of the migration left alive.
-func (a *App) migrate(ctx context.Context, root string, cfg *config.Config, dsn string, held *os.File) error {
+// next one waits for the end of the migration left alive. A variable that is
+// not set and a missing program fail here, before the database is touched.
+func (a *App) migration(ctx context.Context, root string, cfg *config.Config, dsn string) (testdb.Migrate, error) {
 	m := cfg.TestDB.Migrate
 	if len(m.Argv) == 0 {
-		return nil
+		return func(context.Context, *os.File) error { return nil }, nil
 	}
-	a.printf("migrating: %s", m.Source)
 	// ${dsn_var} is the database just brought up, not what .env (or the
 	// environment) held before: that one is stale, or absent in a fresh clone.
 	lookup := dotenv.NewLookup(filepath.Join(root, cfg.DotEnv)).With(map[string]string{cfg.TestDB.DSNVar: dsn})
 	argv, err := dotenv.ExpandAll(m.Argv, lookup)
 	if err != nil {
-		return fmt.Errorf("test_db.migrate: %w", err)
+		return nil, fmt.Errorf("test_db.migrate: %w", err)
 	}
 	env, err := tasks.BaseEnv()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = root
-	cmd.Env = append(env, cfg.TestDB.DSNVar+"="+dsn)
-	cmd.Stdout, cmd.Stderr = a.Stdout, a.Stderr
-	proc.Reap(cmd)
-	proc.HoldInReaper(cmd, held)
-	proc.StopOnCancel(cmd, proc.StopGrace, func(err error) { fmt.Fprintf(a.Stderr, "graft: stopping test_db.migrate: %v\n", err) })
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("test_db.migrate %q: %w", m.Source, err)
+	command := func(ctx context.Context) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Dir = root
+		cmd.Env = append(slices.Clip(env), cfg.TestDB.DSNVar+"="+dsn)
+		cmd.Stdout, cmd.Stderr = a.Stdout, a.Stderr
+		proc.Reap(cmd)
+		return cmd
 	}
-	return nil
+	if err := command(ctx).Err; err != nil {
+		return nil, fmt.Errorf("test_db.migrate %q: %w", m.Source, err)
+	}
+	return func(ctx context.Context, held *os.File) error {
+		a.printf("migrating: %s", m.Source)
+		cmd := command(ctx)
+		proc.HoldInReaper(cmd, held)
+		proc.StopOnCancel(cmd, proc.StopGrace, func(err error) { fmt.Fprintf(a.Stderr, "graft: stopping test_db.migrate: %v\n", err) })
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("test_db.migrate %q: %w", m.Source, err)
+		}
+		return nil
+	}, nil
 }
 
 func (a *App) syncDotEnvDSN(root string, cfg *config.Config, dsn string) error {
