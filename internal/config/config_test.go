@@ -138,6 +138,8 @@ func TestParseErrorsHideYAMLValues(t *testing.T) {
 		{"number for a list", base + "gate: 90210\n", "!!int into"},
 		{"unknown anchor", base + "version: *" + secret + "\n", "unknown anchor"},
 		{"unsafe unknown key", base + "version:\n  'postgres://projecta:" + secret + "@db/x': x\n", "field"},
+		{"unknown key with spaces", base + "version:\n  'a key " + secret + " b': x\n", "field <key> not found"},
+		{"unknown key, two lines", base + "version:\n  \"a\\n" + secret + "\": x\n", "field <key> not found"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Parse([]byte(tc.data))

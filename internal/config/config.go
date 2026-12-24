@@ -476,7 +476,7 @@ func Parse(data []byte) (*Config, error) {
 }
 
 var (
-	yamlFieldError   = regexp.MustCompile(`field (\S+) not found in type`)
+	yamlFieldError   = regexp.MustCompile(`field ((?s:.+)) not found in type`)
 	yamlDuplicateKey = regexp.MustCompile(`mapping key (["'` + "`" + `].*?["'` + "`" + `]) already defined at line`)
 	yamlScalarType   = regexp.MustCompile("cannot unmarshal (!!\\w+) `(?s:.*)` into (\\S+)")
 	yamlAnchor       = regexp.MustCompile(`unknown anchor .* referenced`)
