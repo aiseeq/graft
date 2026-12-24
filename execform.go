@@ -3,6 +3,8 @@ package main
 import (
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,7 +23,8 @@ import (
 // ./... is another form. Other flags never enter the form; the value after a
 // flag known to take one is dropped too, and after an unknown flag the next
 // word counts as an argument. For sh -c and bash -c both come from the first
-// segment of the script that does work.
+// segment of the script that does work, or from the command in its arguments
+// when the script runs "$@".
 func execForm(argv []string) (class, form string) {
 	return execFormPick(execWordCandidates(argv, 0), nil)
 }
@@ -188,8 +191,16 @@ func execWordCandidates(argv []string, depth int) [][]string {
 		for len(segment) > 0 && shellControl[segment[0]] {
 			segment = segment[1:]
 		}
+		if len(segment) > 0 && segment[0] == "shift" {
+			args = args[min(shiftCount(segment), len(args)):]
+			continue
+		}
 		if len(segment) == 0 || shellSetup[segment[0]] || isExecNoop(segment) {
 			continue
+		}
+		// A script that runs its arguments is a wrapper: the work is theirs.
+		if command := stripCommandPrefixes(segment); len(args) > 0 && len(command) > 0 && command[0] == "$@" {
+			return execWordCandidates(slices.Concat(args, command[1:]), depth+1)
 		}
 		for _, command := range execWordCandidates(segment, depth+1) {
 			if len(command) > 0 {
@@ -201,6 +212,16 @@ func execWordCandidates(argv []string, depth int) [][]string {
 		return candidates
 	}
 	return [][]string{{"sh"}}
+}
+
+// shiftCount is how many arguments the words of a shift take off.
+func shiftCount(words []string) int {
+	if len(words) > 1 {
+		if n, err := strconv.Atoi(words[1]); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return 1
 }
 
 func shellPositionals(words []string) []string {
@@ -445,8 +466,8 @@ func (l *shellLexer) endSegment() {
 
 // stripCommandPrefixes takes off what only starts the command: variable
 // assignments, env with its options and assignments, exec, timeout with its
-// duration, nice and ionice with their options, time, command, stdbuf and
-// nohup.
+// duration, nice and ionice with their options, time, command, stdbuf, nohup
+// and setsid.
 func stripCommandPrefixes(words []string) []string {
 	for len(words) > 0 {
 		if shellAssignment(words[0]) {
@@ -473,7 +494,7 @@ func stripCommandPrefixes(words []string) []string {
 			words = skipOptions(words[1:], nil)
 		case "stdbuf":
 			words = skipOptions(words[1:], map[string]bool{"-i": true, "-o": true, "-e": true, "--input": true, "--output": true, "--error": true})
-		case "nohup":
+		case "nohup", "setsid":
 			words = skipOptions(words[1:], nil)
 		default:
 			return words
