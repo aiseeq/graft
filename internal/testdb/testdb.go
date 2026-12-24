@@ -495,19 +495,21 @@ func (d *DB) Down(ctx context.Context) error {
 	if s.Refused != nil {
 		return fmt.Errorf("removing %s: %w; run graft testdb down outside the sandbox", d.Cfg.Container, s.Refused)
 	}
-	if !s.Exists {
-		fmt.Fprintf(d.Log, "graft: %s does not exist\n", d.Cfg.Container)
-		return nil
-	}
-	if err := docker(ctx, "rm", "-f", "-v", d.Cfg.Container); err != nil {
-		return err
+	if s.Exists {
+		if err := docker(ctx, "rm", "-f", "-v", d.Cfg.Container); err != nil {
+			return err
+		}
 	}
 	if d.Cfg.Socket {
 		if err := os.RemoveAll(d.Cfg.SocketDir); err != nil {
 			return fmt.Errorf("removing the socket directory: %w", err)
 		}
 	}
-	fmt.Fprintf(d.Log, "graft: removed %s\n", d.Cfg.Container)
+	if s.Exists {
+		fmt.Fprintf(d.Log, "graft: removed %s\n", d.Cfg.Container)
+	} else {
+		fmt.Fprintf(d.Log, "graft: %s does not exist\n", d.Cfg.Container)
+	}
 	return nil
 }
 
