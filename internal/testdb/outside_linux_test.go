@@ -119,8 +119,8 @@ func TestUpSerializesOutsideAndLocalMigrations(t *testing.T) {
 	if dsn == "" {
 		t.Skip("GRAFT_TEST_PG_DSN is not set: run graft test")
 	}
-	if _, err := dockerCheck(); err != nil {
-		t.Skipf("docker is not available: %v", err)
+	if _, err := os.Stat("/var/run/docker.sock"); err != nil {
+		t.Skipf("no docker here, as in the sandbox of a host: %v", err)
 	}
 	cfg := serverConfig(t, dsn)
 	cfg.Database = "up_lock_" + runID() + config.SourceSuffix
