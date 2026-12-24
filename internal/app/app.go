@@ -812,7 +812,7 @@ func samePushURL(repo *gitx.Repo, remotes []string) [][]int {
 	seen := map[string][]int{}
 	for i, remote := range remotes {
 		out, err := repo.Git("remote", "get-url", "--push", "--all", remote)
-		if err != nil {
+		if err != nil { //nolint:silent-error-handling // The push for this remote reports lookup failures itself.
 			continue
 		}
 		for url := range strings.Lines(out) {

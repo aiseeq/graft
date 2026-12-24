@@ -222,15 +222,15 @@ func glintResolvedMarkdownTarget(root, path string) error {
 		return nil
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("resolving Markdown target: %w", err)
 	}
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		return err
+		return fmt.Errorf("resolving host copy root: %w", err)
 	}
 	rel, err := filepath.Rel(realRoot, real)
 	if err != nil {
-		return err
+		return fmt.Errorf("relativizing Markdown target: %w", err)
 	}
 	if !filepath.IsLocal(rel) || glintOmittedPath(rel) {
 		return fmt.Errorf("target is outside the host copy")

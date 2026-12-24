@@ -45,7 +45,7 @@ func (r *Rules) MarshalCache() ([]byte, error) {
 func UnmarshalCache(data []byte) (*Rules, error) {
 	var cached CacheData
 	if err := json.Unmarshal(data, &cached); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("decoding leak rules cache: %w", err)
 	}
 	if cached.Names == nil || cached.Allow == nil {
 		return nil, errors.New("incomplete leak rules cache")
@@ -57,7 +57,7 @@ func UnmarshalCache(data []byte) (*Rules, error) {
 		}
 		re, err := regexp.Compile(term.Pattern)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("compiling cached leak term: %w", err)
 		}
 		r.terms = append(r.terms, Term{Kind: term.Kind, Re: re})
 	}

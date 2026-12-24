@@ -64,7 +64,7 @@ type sourceCacheFile struct {
 
 func readSourceCache(path, version string) map[string]sourceFile {
 	data, err := os.ReadFile(path)
-	if err != nil {
+	if err != nil { //nolint:silent-error-handling // A missing or unreadable optional cache triggers a full source read.
 		return nil
 	}
 	var cache sourceCacheFile
@@ -81,14 +81,14 @@ func readSourceCache(path, version string) map[string]sourceFile {
 func writeSourceCache(path, version string, files map[string]sourceFile) error {
 	raw, err := json.Marshal(files)
 	if err != nil {
-		return err
+		return fmt.Errorf("encoding source cache files: %w", err)
 	}
 	data, err := json.Marshal(sourceCacheFile{version, sha256.Sum256(raw), raw})
 	if err != nil {
-		return err
+		return fmt.Errorf("encoding source cache: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+		return fmt.Errorf("creating source cache directory: %w", err)
 	}
 	return atomicfile.Write(path, data, 0o600)
 }
@@ -116,7 +116,7 @@ func ReadRuleInputs(o Options, cachePath, version string) (*RuleInputs, error) {
 	if cachePath != "" && changed {
 		// The cache is optional. The declarations used for this check came
 		// from the walk, even if another process writes its own cache first.
-		_ = writeSourceCache(cachePath, version, files)
+		_ = writeSourceCache(cachePath, version, files) //nolint:ignored-error // The optional cache only avoids reopening unchanged source files.
 	}
 	var terms []byte
 	if o.TermsFile != "" {
@@ -183,7 +183,7 @@ func collectSources(roots []string, previous map[string]sourceFile, walkStarted 
 func walkSourceFiles(dir string, visit func(string, fs.FileInfo) error) error {
 	f, err := os.Open(dir)
 	if err != nil {
-		return err
+		return fmt.Errorf("opening source directory: %w", err)
 	}
 	entries, readErr := f.ReadDir(-1)
 	if err := errors.Join(readErr, f.Close()); err != nil {
@@ -209,7 +209,7 @@ func walkSourceFiles(dir string, visit func(string, fs.FileInfo) error) error {
 		}
 		info, err := entry.Info()
 		if err != nil {
-			return err
+			return fmt.Errorf("reading source entry info: %w", err)
 		}
 		if err := visit(prefix+name, info); err != nil {
 			return err
@@ -221,12 +221,12 @@ func walkSourceFiles(dir string, visit func(string, fs.FileInfo) error) error {
 func readSourceFile(path string, before fs.FileInfo, stamp fileStamp, read func(io.Reader) ([]byte, error)) (sourceFile, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return sourceFile{}, err
+		return sourceFile{}, fmt.Errorf("opening source file: %w", err)
 	}
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil {
-		return sourceFile{}, err
+		return sourceFile{}, fmt.Errorf("stat source file: %w", err)
 	}
 	if !sameSourceFile(before, opened) {
 		return sourceFile{}, fmt.Errorf("%w: %s", errSourceChanged, path)
@@ -237,7 +237,7 @@ func readSourceFile(path string, before fs.FileInfo, stamp fileStamp, read func(
 	}
 	after, err := os.Lstat(path)
 	if err != nil {
-		return sourceFile{}, err
+		return sourceFile{}, fmt.Errorf("restat source file: %w", err)
 	}
 	if !sameSourceFile(before, after) {
 		return sourceFile{}, fmt.Errorf("%w: %s", errSourceChanged, path)
@@ -265,7 +265,7 @@ func sameSourceFile(before, after fs.FileInfo) bool {
 // rules. Changes to file metadata or function bodies keep the same key.
 func (i *RuleInputs) Fingerprint() string {
 	h := sha256.New()
-	write := func(s string) { _, _ = io.WriteString(h, s+"\x00") }
+	write := func(s string) { _, _ = io.WriteString(h, s+"\x00") } //nolint:ignored-error // Hash input is an in-memory buffer and cannot fail to write.
 	for j := range i.sources {
 		source := &i.sources[j]
 		write(source.project)

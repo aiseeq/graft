@@ -58,7 +58,7 @@ func readGraftRun(pid int) (graftRun, error) {
 		return run, err
 	}
 	base := "/proc/" + strconv.Itoa(pid)
-	run.dir, _ = os.Readlink(base + "/cwd")
+	run.dir, _ = os.Readlink(base + "/cwd") //nolint:ignored-error // The working directory is optional display context for a live process.
 	data, err := os.ReadFile(base + "/environ")
 	run.envErr, run.env = err, map[string]string{}
 	for kv := range strings.SplitSeq(string(data), "\x00") {
@@ -111,7 +111,7 @@ func (run graftRun) owner() (string, error) {
 		return "worker job " + job, nil
 	}
 	parent, err := proc.Cmdline(run.stat.Parent)
-	if err != nil {
+	if err != nil { //nolint:silent-error-handling // The parent PID still identifies the owner when its command line is gone.
 		return "process " + strconv.Itoa(run.stat.Parent), nil
 	}
 	return fmt.Sprintf("process %d (%s)", run.stat.Parent, shorten(strings.Join(parent, " "))), nil

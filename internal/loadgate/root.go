@@ -81,7 +81,7 @@ func nestedRoot() (bool, error) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("reading process stat: %w", err)
 	}
 	return stat.Start == strconv.FormatUint(start, 10) && !stat.Ended(), nil
 }

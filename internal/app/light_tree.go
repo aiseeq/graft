@@ -51,7 +51,7 @@ type lightTree struct {
 // close removes the commit's index.
 func (s lightTree) close() {
 	if s.dir != "" {
-		_ = os.RemoveAll(s.dir)
+		_ = os.RemoveAll(s.dir) //nolint:ignored-error // Cleanup cannot change the result of the completed light task.
 	}
 }
 

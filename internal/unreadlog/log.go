@@ -55,7 +55,7 @@ func (l *Writer) pass() {
 		}
 		l.inflight = len(out)
 		l.mu.Unlock()
-		_, _ = l.dst.Write(out)
+		_, _ = l.dst.Write(out) //nolint:ignored-error // This asynchronous best-effort writer cannot report destination failures to callers.
 		l.mu.Lock()
 		l.inflight = 0
 	}

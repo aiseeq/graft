@@ -73,6 +73,7 @@ func TestWorkerJobHostProcess(t *testing.T) {
 		t.Setenv(HeavyByEnv, os.Getenv(stats.EnvRun))
 		root := t.TempDir()
 		r := NewRunner(root, &config.Config{}, io.Discard, io.Discard)
+		t.Cleanup(func() { _ = r.Close() })
 		r.Stats = stats.NewRecorder(os.Stderr)
 		if err := r.Exec(t.Context(), root, []string{"bash", "-c", `test -r "$J/cmd"`}, true, false); err != nil {
 			t.Fatal(err)

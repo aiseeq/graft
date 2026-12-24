@@ -76,13 +76,13 @@ func appendLines(path string, values []any) error {
 	for _, v := range values {
 		b, err := json.Marshal(v)
 		if err != nil {
-			return err
+			return fmt.Errorf("encoding child wait record: %w", err)
 		}
 		data = append(append(data, b...), '\n')
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
-		return err
+		return fmt.Errorf("opening child wait journal: %w", err)
 	}
 	_, err = f.Write(data)
 	return errors.Join(err, f.Close())

@@ -59,11 +59,11 @@ func openGitPipe(ctx context.Context, repo *gitx.Repo, args ...string) (*gitPipe
 	p := &gitPipe{cmd: cmd}
 	cmd.Dir, cmd.Stderr = repo.Root, &p.stderr
 	if p.in, err = cmd.StdinPipe(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("opening git input pipe: %w", err)
 	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("opening git output pipe: %w", err)
 	}
 	p.out = bufio.NewReader(out)
 	if err := cmd.Start(); err != nil {

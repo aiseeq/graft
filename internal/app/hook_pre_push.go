@@ -95,12 +95,13 @@ func checkedLeakCommit(repo *gitx.Repo) (string, []string, bool, error) {
 			return "", nil, false, nil
 		}
 	}
-	data, err := os.ReadFile(filepath.Join(repo.CommonDir, "graft-leak-check-"+token))
+	markerPath := filepath.Join(repo.CommonDir, "graft-leak-check-"+token)
+	data, err := os.ReadFile(markerPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", nil, false, nil
 		}
-		return "", nil, false, err
+		return "", nil, false, fmt.Errorf("reading leak marker %s: %w", markerPath, err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(lines) < 2 || (len(lines[0]) != 40 && len(lines[0]) != 64) {

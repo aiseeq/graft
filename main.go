@@ -826,7 +826,7 @@ flags:
 				return usage
 			}
 			reason, err := pastLoadReason(args[1])
-			if err != nil {
+			if err != nil { //nolint:silent-error-handling // Invalid values intentionally receive the standard usage message.
 				return usage
 			}
 			a.PastLoad, args = reason, args[2:]
@@ -1456,7 +1456,7 @@ func parseExecValueFlag(args []string, opts *app.ExecOptions, pass *[]string, us
 			return 0, usage
 		}
 		reason, err := pastLoadReason(args[1])
-		if err != nil {
+		if err != nil { //nolint:silent-error-handling // Invalid values intentionally receive the standard usage message.
 			return 0, usage
 		}
 		opts.PastLoad = reason

@@ -42,7 +42,7 @@ func WorkForBranch(branch string) (func() error, error) {
 	}
 	old, had := os.LookupEnv(WorkBranchEnv)
 	if err := os.Setenv(WorkBranchEnv, branch); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("setting work branch: %w", err)
 	}
 	return func() error {
 		if !had {
@@ -191,7 +191,7 @@ func (r rushReading) forTree(tree rushTree) rushState {
 		state.decision = pressure.RushOtherProject
 	} else if state.decision == pressure.RushOtherProject {
 		quiet, err := readHoldQuiet()
-		if err != nil {
+		if err != nil { //nolint:silent-error-handling // Missing rush state keeps ordinary admission, the safe default.
 			// Neither mode can be read. Keep ordinary admission.
 			return state
 		}

@@ -132,7 +132,7 @@ func versionTagBase(repo *gitx.Repo, cfg *config.Config, head string) (string, e
 	bestName := ""
 	for _, name := range tags {
 		v, err := version.Parse(strings.TrimPrefix(name, cfg.Version.TagPrefix))
-		if err != nil {
+		if err != nil { //nolint:silent-error-handling // A malformed tag is skipped while valid reachable tags are still considered.
 			continue
 		}
 		before, bestBefore := !slices.Contains(headTags, name), !slices.Contains(headTags, bestName)

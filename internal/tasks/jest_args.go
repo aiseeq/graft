@@ -28,7 +28,7 @@ func jestArgs(s config.Step, args []string, root string) []string {
 		return args
 	}
 	real, err := filepath.EvalSymlinks(root)
-	if err != nil {
+	if err != nil { //nolint:silent-error-handling // Jest itself reports a tree it cannot resolve.
 		return args // jest itself reports a tree it cannot read
 	}
 	out := slices.Clone(args)

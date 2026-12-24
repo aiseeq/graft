@@ -135,7 +135,7 @@ func (r *Runner) checkInputs(ctx context.Context, name string, args []string, st
 
 func (r *Runner) finishCheck(ctx context.Context, f *frame, args []string, use stats.Usage, runErr error) {
 	c := f.check
-	if runErr != nil {
+	if runErr != nil { //nolint:silent-error-handling // Persist the failed result so task history reflects the command failure.
 		c.Result = stats.ResultFail
 	}
 	c.Host = r.hostOf(f)

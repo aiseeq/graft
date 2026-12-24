@@ -107,7 +107,7 @@ func (r *Runner) discardRemoteStatusPath(cmd *exec.Cmd) bool {
 	}
 	delete(r.remoteStatusPaths, cmd)
 	if path != "" {
-		_ = os.RemoveAll(filepath.Dir(path))
+		_ = os.RemoveAll(filepath.Dir(path)) //nolint:ignored-error // Removing an expired remote status cache is best-effort.
 	}
 	return true
 }

@@ -250,7 +250,7 @@ func (r *Runner) cacheKeyOn(ctx context.Context, name string, args []string, tre
 		addTo(hashes["graft"], checkCacheFormat, runtime.GOOS, runtime.GOARCH, name)
 		v, err := json.Marshal(r.Config.Verify)
 		if err != nil {
-			return "", nil, err
+			return "", nil, fmt.Errorf("encoding verify configuration: %w", err)
 		}
 		addDefinition("verify", string(v))
 	} else {

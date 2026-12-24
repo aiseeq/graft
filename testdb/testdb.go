@@ -493,7 +493,7 @@ func Connect(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("testdb: %v", err)
 	}
 	cfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
+	if err != nil { //nolint:silent-error-handling // The error of pgx quotes the DSN, and hides the password only as far as it can tell.
 		t.Fatalf("testdb: %v", errInvalidDSN)
 	}
 	pool, err := connectCopy(t.Context(), cfg, t.Logf)

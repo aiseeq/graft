@@ -51,7 +51,7 @@ func StopOnCancel(cmd *exec.Cmd, grace time.Duration, warn func(error)) {
 		case reaped:
 			wait += last + orphanKill + reaperSettle
 		case !waitEnd(cmd, grace):
-			_ = request(syscall.SIGTERM)
+			_ = request(syscall.SIGTERM) //nolint:ignored-error // The bounded wait follows with a tree kill if the process remains.
 			wait = last
 		}
 		if !waitEnd(cmd, wait) {

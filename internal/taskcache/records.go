@@ -93,7 +93,7 @@ func visitRuns(dir, task, key, repo string, allowPartial bool, visit func(Entry)
 		return nil
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("listing task cache records: %w", err)
 	}
 	prefix := runPrefix(task)
 	filter := ""
@@ -139,7 +139,7 @@ func readRun(path, task, key string) (Entry, error) {
 	var e Entry
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return e, err
+		return e, fmt.Errorf("reading task cache record: %w", err)
 	}
 	if err := json.Unmarshal(data, &e); err != nil {
 		return e, fmt.Errorf("%s: %w", path, err)

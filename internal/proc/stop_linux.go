@@ -80,7 +80,7 @@ func firstSignal(pid int) unix.Signal {
 	has := func(set string, sig unix.Signal) bool {
 		_, rest, _ := strings.Cut(string(status), "\n"+set+":")
 		line, _, _ := strings.Cut(rest, "\n")
-		mask, _ := strconv.ParseUint(strings.TrimSpace(line), 16, 64)
+		mask, _ := strconv.ParseUint(strings.TrimSpace(line), 16, 64) //nolint:ignored-error // Missing or malformed procfs masks mean no signal bits are set.
 		return mask&(1<<(sig-1)) != 0
 	}
 	if has("SigIgn", unix.SIGINT) || has("SigCgt", unix.SIGTERM) && !has("SigCgt", unix.SIGINT) {
@@ -232,7 +232,7 @@ func splitNestedSteps(pids []int) (own, nested []int) {
 			nested = append(nested, pid)
 			below[pid] = true
 		}
-		kids, _ := descendants(pid) // on an error it is gone, its processes the reaper's by the next scan
+		kids, _ := descendants(pid) //nolint:ignored-error // on an error it is gone, its processes the reaper's by the next scan
 		for _, kid := range kids {
 			below[kid] = true
 		}

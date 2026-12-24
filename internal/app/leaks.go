@@ -95,7 +95,7 @@ func loadLeakRules(l *userconfig.Leaks, log io.Writer) (*leaks.Rules, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fingerprint leak corpus: %w", err)
 	}
-	_ = writeLeakRulesCache(key+"-corpus-"+corpusKey, version, rules)
+	_ = writeLeakRulesCache(key+"-corpus-"+corpusKey, version, rules) //nolint:ignored-error // This optional cache only avoids rebuilding leak rules.
 	return rules, nil
 }
 
@@ -139,7 +139,7 @@ func leakRuleInputs(l *userconfig.Leaks, version string) (string, *leaks.RuleInp
 		Fingerprint    string
 	}{sourceVersion, l.MinNameLength, allow, l.PublicRemotes, l.PrivateRemotes, inputs.Fingerprint()})
 	if err != nil {
-		return "", nil, err
+		return "", nil, fmt.Errorf("encoding leak rules cache key: %w", err)
 	}
 	return leakRulesChecksum(keyInputs), inputs, nil
 }
@@ -147,7 +147,7 @@ func leakRuleInputs(l *userconfig.Leaks, version string) (string, *leaks.RuleInp
 func leakRulesCachePath(key string) (string, error) {
 	dir, err := leakRulesCacheDir()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("finding leak rules cache directory: %w", err)
 	}
 	return filepath.Join(dir, key+".json"), nil
 }
@@ -155,7 +155,7 @@ func leakRulesCachePath(key string) (string, error) {
 func leakRulesCacheDir() (string, error) {
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("finding user cache directory: %w", err)
 	}
 	return filepath.Join(cacheDir, "graft", "leak-rules"), nil
 }
@@ -163,11 +163,11 @@ func leakRulesCacheDir() (string, error) {
 func readLeakRulesCache(key, version string) (*leaks.Rules, error) {
 	path, err := leakRulesCachePath(key)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("finding leak rules cache path: %w", err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("reading leak rules cache: %w", err)
 	}
 	var cached leakRulesCacheFile
 	if err := json.Unmarshal(data, &cached); err != nil || cached.Format != leakRulesCacheFormat || cached.GraftVersion != version || cached.Key != key || cached.Checksum != leakRulesChecksum(cached.Rules) {
@@ -187,11 +187,11 @@ func writeLeakRulesCache(key, version string, rules *leaks.Rules) (retErr error)
 	}
 	data, err := json.Marshal(leakRulesCacheFile{Format: leakRulesCacheFormat, GraftVersion: version, Key: key, Checksum: leakRulesChecksum(rawRules), Rules: rawRules})
 	if err != nil {
-		return err
+		return fmt.Errorf("encoding leak rules cache: %w", err)
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, leakRulesCacheDirMode); err != nil {
-		return err
+		return fmt.Errorf("creating leak rules cache directory: %w", err)
 	}
 	writeLock := flock.New(filepath.Join(dir, ".write.lock"))
 	if err := writeLock.Lock(); err != nil {
@@ -203,7 +203,7 @@ func writeLeakRulesCache(key, version string, rules *leaks.Rules) (retErr error)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return err
+		return fmt.Errorf("listing leak rules cache: %w", err)
 	}
 	for _, entry := range entries {
 		name := entry.Name()

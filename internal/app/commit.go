@@ -30,27 +30,27 @@ const (
 func writeCheckedLeakMarker(repo *gitx.Repo, sha string, urls []string) (string, string, error) {
 	tokenBytes := make([]byte, 16)
 	if _, err := rand.Read(tokenBytes); err != nil {
-		return "", "", err
+		return "", "", fmt.Errorf("creating leak marker token: %w", err)
 	}
 	token := hex.EncodeToString(tokenBytes)
 	path := filepath.Join(repo.CommonDir, "graft-leak-check-"+token)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", "", err
+		return "", "", fmt.Errorf("creating leak marker: %w", err)
 	}
 	if _, err := fmt.Fprintln(f, sha); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
-		return "", "", err
+		return "", "", fmt.Errorf("writing leak marker commit: %w", err)
 	}
 	if _, err := f.WriteString(strings.Join(urls, "\n")); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
-		return "", "", err
+		return "", "", fmt.Errorf("writing leak marker remotes: %w", err)
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(path)
-		return "", "", err
+		return "", "", fmt.Errorf("closing leak marker: %w", err)
 	}
 	return token, path, nil
 }
@@ -322,7 +322,7 @@ func (a *App) commit(ctx context.Context, repo *gitx.Repo, cfg *config.Config, p
 			a.checkedLeakToken = token
 			defer func() {
 				a.checkedLeakToken = ""
-				_ = os.Remove(marker)
+				_ = os.Remove(marker) //nolint:ignored-error // The marker is temporary and failed cleanup must not mask the commit result.
 			}()
 		}
 	}

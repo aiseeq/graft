@@ -4255,16 +4255,16 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 		}
 		dir, err := os.MkdirTemp("", "graft-skips-")
 		if err != nil {
-			return err
+			return fmt.Errorf("creating test skips file directory: %w", err)
 		}
 		defer os.RemoveAll(dir)
 		path := filepath.Join(dir, "skips.json")
 		data, err := json.Marshal(parent.goSkips)
 		if err != nil {
-			return err
+			return fmt.Errorf("encoding test skips: %w", err)
 		}
 		if err := os.WriteFile(path, data, 0o600); err != nil {
-			return err
+			return fmt.Errorf("writing test skips: %w", err)
 		}
 		s.Argv = slices.Clone(s.Argv)
 		for i, word := range s.Argv {
@@ -4407,13 +4407,13 @@ func (r *Runner) placedStep(ctx context.Context, s config.Step, t *config.Task, 
 func newRefusalMarker() (string, func(), error) {
 	tmp, err := filepath.Abs(os.TempDir())
 	if err != nil {
-		return "", nil, err
+		return "", nil, fmt.Errorf("resolving temporary directory: %w", err)
 	}
 	dir, err := os.MkdirTemp(tmp, "graft-refusal-")
 	if err != nil {
-		return "", nil, err
+		return "", nil, fmt.Errorf("creating refusal marker directory: %w", err)
 	}
-	return filepath.Join(dir, "refused"), func() { os.RemoveAll(dir) }, nil
+	return filepath.Join(dir, "refused"), func() { _ = os.RemoveAll(dir) }, nil //nolint:ignored-error // Temporary marker cleanup must not change the task result.
 }
 
 func (r *Runner) warnRefusalMarker(err error) {
@@ -5791,7 +5791,7 @@ func (r *Runner) measureCommand(ctx context.Context, cmd *exec.Cmd, source strin
 		// leave returns the memoized result to Exec and reports diagnostics
 		// only once output has drained, even on a failed command, so the
 		// error of this early call is read there, not here.
-		_ = owner.releaseAdmission()
+		_ = owner.releaseAdmission() //nolint:ignored-error // leave reports the memoized release error after command output drains.
 	}
 	if owner != nil {
 		if markErr := owner.markStepEnd(); markErr != nil {
@@ -6107,7 +6107,7 @@ func (o *stepOutput) pipe(dst io.Writer) (io.Writer, error) {
 	// even on a failed Start and join the copy before using the tail.
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("creating command output pipe: %w", err)
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -7793,7 +7793,7 @@ func (r *Runner) leftInstalls(ctx context.Context, repo *gitx.Repo, s config.Ste
 			return nil, fmt.Errorf("install destination: %w", err)
 		}
 		info, err := buildinfo.ReadFile(dest)
-		if err != nil { //nolint:error-masking // Not a Go binary: it names no commit to compare.
+		if err != nil { //nolint:silent-error-handling // Missing or non-Go installs have no commit to compare.
 			continue
 		}
 		if _, stamped := installSetting(info, "vcs.revision"); !stamped {
@@ -7822,7 +7822,7 @@ func stepSources(steps []config.Step) string {
 // there is no file yet or it names none.
 func revisionInstalled(dest string) string {
 	info, err := buildinfo.ReadFile(dest)
-	if err != nil { //nolint:error-masking // No file yet, or not a Go binary: nothing to compare.
+	if err != nil { //nolint:error-masking,silent-error-handling // Missing or non-Go installs have no revision to compare.
 		return ""
 	}
 	revision, _ := installSetting(info, "vcs.revision")
@@ -7895,11 +7895,11 @@ func copyInstallToHost(ctx context.Context, host string, candidates []installCan
 		}
 		cmd, err := execx.CommandContext(ctx, execx.ShortGrace, "rsync", "--archive", "--mkpath", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=10", tmpName, host+":"+candidate.destination)
 		if err != nil {
-			_ = os.Remove(tmpName)
+			_ = os.Remove(tmpName) //nolint:ignored-error // Failed cleanup must not replace the command creation result.
 			return installCandidateNames(candidates[i:]), err.Error(), nil
 		}
 		out, err := cmd.CombinedOutput()
-		_ = os.Remove(tmpName)
+		_ = os.Remove(tmpName) //nolint:ignored-error // Failed cleanup must not replace the rsync result.
 		if err != nil {
 			// rsync's last line is its own summary ("unexplained error");
 			// ssh's reason comes before it, so every line is kept.

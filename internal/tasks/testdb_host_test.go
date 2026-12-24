@@ -253,6 +253,7 @@ func TestHostTestDBPortWithChildLeftBehind(t *testing.T) {
 	childDone := filepath.Join(t.TempDir(), "child-done")
 	var log bytes.Buffer
 	r := NewRunner(t.TempDir(), testDBConfig(), &log, &log)
+	t.Cleanup(func() { _ = r.Close() })
 	r.remoteHeavy = &config.RemoteHeavy{Host: "hostA", TestDB: []string{"sh", "-c", "{ sleep 10; : > '" + childDone + "'; } 2>/dev/null & echo " + hostPort}}
 	port, down := r.bringHostTestDB(t.Context())
 	if strconv.Itoa(port) != hostPort || down != "" {

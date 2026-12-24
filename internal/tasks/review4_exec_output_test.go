@@ -31,6 +31,7 @@ func TestReview4LaterSteps(t *testing.T) {
 				cfg.Tasks["child"] = &config.Task{Run: []config.Step{step}}
 			}
 			r := NewRunner(m.cache, cfg, io.Discard, io.Discard)
+			t.Cleanup(func() { _ = r.Close() })
 			r.noRepoName = true
 			r.Load = m.runner(io.Discard).Load
 			var releases, starts, unprotected atomic.Int32

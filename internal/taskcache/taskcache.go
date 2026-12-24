@@ -160,7 +160,7 @@ func Store(dir, key string, e Entry) error {
 			e.Record = nil
 			data, err = json.Marshal(e)
 			if err != nil {
-				return err
+				return fmt.Errorf("encoding task cache key parts: %w", err)
 			}
 		}
 		if err := storeLast(dir, lastName(e.Project, e.Task), data); err != nil {

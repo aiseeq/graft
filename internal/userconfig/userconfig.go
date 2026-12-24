@@ -258,9 +258,9 @@ type MachineLoad struct {
 	// Order is the order of the ordinary tickets: OrderCost, or by arrival.
 	Order string `yaml:"order"`
 	// Strict YAML decoding still accepts these retired keys in config.yaml.
-	LegacyMeanCandidate  bool `yaml:"mean_candidate"`
-	LegacyNoFirstMeasure bool `yaml:"no_first_measure"`
-	LegacyLA1Impact      bool `yaml:"la1_impact"`
+	LegacyMeanCandidate  bool `yaml:"mean_candidate"`   //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
+	LegacyNoFirstMeasure bool `yaml:"no_first_measure"` //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
+	LegacyLA1Impact      bool `yaml:"la1_impact"`       //nolint:unused-config-field // Keep accepting this retired setting so old configs still load.
 }
 
 // OrderArrival and OrderCost are the values of load.order: first come, first

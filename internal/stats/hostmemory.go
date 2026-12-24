@@ -99,11 +99,11 @@ func hostMemoryRelevant(r Record) bool {
 
 func hostMemoryLock(path string) (*flock.Flock, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("creating host memory directory: %w", err)
 	}
 	lock := flock.New(path + ".host-memory.lock")
 	if err := lock.Lock(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("locking host memory: %w", err)
 	}
 	return lock, nil
 }
@@ -112,7 +112,7 @@ func readHostMemory(path string) (hostMemoryIndex, error) {
 	var idx hostMemoryIndex
 	data, err := os.ReadFile(path + ".host-memory.json")
 	if err != nil {
-		return idx, err
+		return idx, fmt.Errorf("reading host memory index: %w", err)
 	}
 	if err = json.Unmarshal(data, &idx); err != nil {
 		return idx, fmt.Errorf("%w: corrupt: %v", errRebuildHostMemory, err)
@@ -144,7 +144,7 @@ func hostMemoryKey(r Record) string {
 	if r.HostWroteKey == "" {
 		identity = append(identity, r.Project, r.Task, r.Step)
 	}
-	keyBytes, _ := json.Marshal(identity)
+	keyBytes, _ := json.Marshal(identity) //nolint:ignored-error // This fixed string slice is always JSON-encodable.
 	return string(keyBytes)
 }
 
@@ -172,7 +172,7 @@ func writeHostMemory(path string, records []Record) error {
 	idx := hostMemoryIndex{Version: hostMemoryVersion, Records: compactHostMemory(records, time.Now())}
 	data, err := json.Marshal(idx)
 	if err != nil {
-		return err
+		return fmt.Errorf("encoding host memory index: %w", err)
 	}
 	return atomicfile.Write(path+".host-memory.json", data, 0o600)
 }
@@ -190,18 +190,18 @@ func LoadHostMemory(path string) ([]Record, error) {
 		return compactHostMemory(idx.Records, time.Now()), nil
 	}
 	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errRebuildHostMemory) {
-		return nil, fmt.Errorf("reading host memory index: %w", err)
+		return nil, err
 	}
 	// Prevent renames during the initial scan. Relevant writers hold the
 	// memory lock, while unrelated writers may still append to the journal.
 	rotation := flock.New(path + ".lock")
 	if err := rotation.Lock(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("locking host memory journal: %w", err)
 	}
 	defer rotation.Unlock()
 	files, err := Files(path, time.Now().Add(-Retention))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("listing host memory journals: %w", err)
 	}
 	var records []Record
 	for _, name := range files {
@@ -210,7 +210,7 @@ func LoadHostMemory(path string) ([]Record, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("opening host memory journal: %w", err)
 		}
 		reader := bufio.NewReader(f)
 		for {
@@ -222,13 +222,13 @@ func LoadHostMemory(path string) ([]Record, error) {
 			if readErr != nil {
 				if readErr != io.EOF {
 					f.Close()
-					return nil, readErr
+					return nil, fmt.Errorf("reading host memory journal: %w", readErr)
 				}
 				break
 			}
 		}
 		if err := f.Close(); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("closing host memory journal: %w", err)
 		}
 	}
 	records = compactHostMemory(records, time.Now())

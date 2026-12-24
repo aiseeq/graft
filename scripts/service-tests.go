@@ -136,7 +136,7 @@ func rerun(out io.Writer, pkg string, names, flags []string) error {
 	dec := json.NewDecoder(&stream)
 	for {
 		var ev struct{ Action, Test string }
-		if err := dec.Decode(&ev); err != nil {
+		if err := dec.Decode(&ev); err != nil { //nolint:silent-error-handling // The stream also carries plain test output; pending results detect missing JSON events.
 			break
 		}
 		if !strings.Contains(ev.Test, "/") || !pending[ev.Test] {

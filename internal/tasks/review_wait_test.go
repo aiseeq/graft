@@ -172,6 +172,7 @@ func TestReviewEntryRushAcrossRunner(t *testing.T) {
 	cfg := &config.Config{GoVet: config.GoVet{Enabled: &off}, GoFmt: config.GoFmt{Enabled: &off}, Gate: []config.Step{{Argv: []string{"echo", "work"}}}}
 	p := &Runner{Stdout: io.Discard, Stderr: io.Discard}
 	c := NewRunner(root, cfg, io.Discard, io.Discard)
+	t.Cleanup(func() { _ = c.Close() })
 	c.Repo = repo
 	c.gateHistory = &gateHistory{loaded: true}
 	f := p.begin(context.Background(), "install")

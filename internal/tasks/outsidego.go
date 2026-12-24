@@ -25,7 +25,7 @@ var outsideGoVerb = regexp.MustCompile(`%[-+# 0-9.]*[a-zA-Z]`)
 func outsideGoLinkInside(root, path string) error {
 	target, err := os.Readlink(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("reading Go symlink: %w", err)
 	}
 	if filepath.IsAbs(target) {
 		return fmt.Errorf("outside Go tree links to the absolute path %s", target)
@@ -34,7 +34,7 @@ func outsideGoLinkInside(root, path string) error {
 	for word := range strings.SplitSeq(target, string(filepath.Separator)) {
 		// A link on the way counts from where it leads.
 		if at, err = filepath.EvalSymlinks(filepath.Join(at, word)); err != nil {
-			return err
+			return fmt.Errorf("resolving Go symlink target: %w", err)
 		}
 		if !outsideGoContains(root, at) {
 			return fmt.Errorf("outside Go tree links out of it to %s", at)
@@ -65,7 +65,7 @@ func outsideGoNamesFile(root, path string, src []byte) string {
 		// A pattern of filepath.Glob or a format: what it matches here.
 		if strings.ContainsAny(name, "*?[") {
 			files, err := filepath.Glob(name)
-			if err != nil { // a broken pattern may still name a file
+			if err != nil { //nolint:silent-error-handling // A malformed glob is conservatively treated as naming a file.
 				found = name
 			} else if len(files) > 0 {
 				found = files[0]

@@ -616,8 +616,7 @@ func (m *machine) joinFIFO(ctx context.Context, s *seat, log io.Writer) (*lock.T
 // is out already and the lock is not free, it says so once and waits on with
 // the same ticket, its wait counted from start.
 func (m *machine) waitTurn(ctx context.Context, p *Priority, s *seat, ticket *lock.Ticket, path string, start time.Time, quiet func() (bool, error)) (*lock.Lock, lock.FIFOWait, error) {
-	// A failed payment stays owed, and the last attempt to pay reports it.
-	left, known, _ := m.payOwed(ctx, p, len(m.guardWaits) > 0)
+	left, known, _ := m.payOwed(ctx, p, len(m.guardWaits) > 0) //nolint:ignored-error // A failed payment stays owed, and the last attempt to pay reports it.
 	if known && left <= 0 {
 		lk, ok, err := ticket.TryAcquire(ctx)
 		if err != nil || ok {
@@ -1019,7 +1018,7 @@ func (m *machine) finishSkippedLoadAvg(b busyness, err error) (busyness, error) 
 // task's load or interval wait.
 func (m *machine) namePriorityWait(lockPath string, b busyness) (busyness, error) {
 	names, err := priorityAdmissionNames(lockPath)
-	if err != nil {
+	if err != nil { //nolint:silent-error-handling // The warning below reports this optional priority list read failure.
 		priorityAdmissionReadWarning.Do(func() {
 			fmt.Fprintf(m.warnings(), "graft: priority admissions not read; continuing the load wait: %v\n", err)
 		})
@@ -1080,7 +1079,7 @@ func priorityAdmissionNames(lockPath string) ([]string, error) {
 // it spends any: the budget on entry its note of a spent budget names.
 func (m *machine) readEntryBudget(ctx context.Context, p *Priority) {
 	left, known, err := m.payOwed(ctx, p, false)
-	if err != nil {
+	if err != nil { //nolint:silent-error-handling // payOwed retains this error for a later payment or final drop.
 		// payOwed retains the error so a later payment or final drop can
 		// report it without making budget I/O part of admission.
 		return

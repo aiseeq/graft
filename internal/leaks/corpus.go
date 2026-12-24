@@ -359,7 +359,7 @@ func CorpusFingerprint(cacheDir string, exclude []string) (string, error) {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return "", err
+			return "", fmt.Errorf("stat leak corpus root %s: %w", root.path, err)
 		}
 		fmt.Fprintf(h, "%s\x00%d:%d:%d\x00", root.key, info.Size(), info.ModTime().UnixNano(), info.Mode())
 	}
