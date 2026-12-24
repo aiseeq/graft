@@ -223,6 +223,7 @@ func (a *App) configureExecRunner(r *tasks.Runner, root string, cfg *config.Conf
 	r.PastLoad = opts.PastLoad
 	r.ExecMemoryMax = opts.MemoryMax
 	r.ExecMemoryHigh = opts.MemoryHigh
+	r.ExecClass, r.ExecForm = opts.Class, opts.Form
 	return nil
 }
 

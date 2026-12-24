@@ -338,21 +338,25 @@ program, and the queue goes on beside it. Commit and stack lock queues also
 leave an unread head aside and return it to its place after its messages are read.
 
 With `load.order: cost` the ordinary tickets of the queue do not go by arrival
-alone: a ticket stands 10 seconds behind its arrival for each core second its
+alone: a ticket stands 60 seconds behind its arrival for each core second its
 task is expected to take, an hour at most. A task of 5 core seconds goes ahead
-of one of 2500 that came up to an hour earlier, and none that comes an hour
+of one of 2500 that came up to 55 minutes earlier, and none that comes an hour
 later passes anybody, even with the clock set back. The order says only who is next; whether the machine
-takes the next one is still decided by its load. The expectation is the mean of
-the last 10 runs of the same command in the same project (numbers and hashes in
-its text aside), of the last 30 runs of its profile until the command has two,
-and 60 core seconds when neither has run. What a run took is its CPU time, or
-0.3 of its own time when that is more; a failure that took less than expected
-tells nothing. `heavy-history/cost/` and, for the profiles of the steps another
-machine sent, `heavy-history/cost-sent/` beside `stats.jsonl` keep it for 14
-days. A step sent by another graft names its
-command in `GRAFT_COST_KEY`. Priority tickets stay ahead of all of them, in
-order of arrival. `order: arrival` turns it off for the tickets that join from
-then on.
+takes the next one is still decided by its load. The expectation is the median
+of the last 10 runs of the same command in the same project (numbers and hashes
+in its text aside). Until the command has two, a `graft exec` goes by the last
+30 runs of the first of these that has two: its form in the repository
+(`go test -run ./api` whatever the test), its program with the subcommand in
+any repository (`go test`), any `graft exec`. After them, and for a task at
+once, come the last 30 runs of its profile, and 60 core seconds when that has
+not run either. What a run took is its CPU time, or 0.3 of its own time when
+that is more; a failure counts as any run, an interrupted run does not.
+`heavy-history/cost/`, `heavy-history/cost-kinds/` for the forms and programs
+and, for the profiles of the steps another machine sent,
+`heavy-history/cost-sent/` beside `stats.jsonl` keep it for 14 days.
+A step sent by another graft names its command in `GRAFT_COST_KEY`. Priority
+tickets stay ahead of all of them, in order of arrival. `order: arrival` turns
+it off for the tickets that join from then on.
 
 A heavy task inside
 a heavy task or the gate was admitted with it, and so is a graft that the
@@ -2789,8 +2793,8 @@ graft's version, pid and command line. A
   least one second. Absent when nothing waited.
 - `core_s`, `forecast_core_s` and `forecast_by`, on the line of a task admitted
   with `load.order: cost`, are what it took in core seconds, what the queue
-  expected, and by what: `step`, `profile` or `none`. An interrupted run has no
-  `core_s`. The admission's line in `admissions.jsonl` has the forecast too, and
+  expected, and by what: `step`, `form`, `class`, `exec`, `profile` or `none`.
+  An interrupted run has no `core_s`. The admission's line in `admissions.jsonl` has the forecast too, and
   `delay_s`, how far behind its arrival it put the ticket.
 - `waited_behind`, on a task line that waited for a queue or lock, names the
   command and task ahead of it (for example `graft build (starting a heavy
@@ -3076,7 +3080,8 @@ without matching timestamps or process IDs.
 - `GRAFT_CONTINUES=<step_id>` after that key names the last step this process
   finished on the host, for `load.continue`. One step carries each name, a
   repeat carries none, and the second `env` removes it too.
-- `GRAFT_COST_KEY=<digest>:<profile>` after them names the command of the step
+- `GRAFT_COST_KEY=<digest>:<profile>`, for a `graft exec`
+  `<digest>.<form>.<class>:<profile>`, after them names the command of the step
   for `load.order: cost` on the host: there every sent step is the same
   wrapper. The second `env` removes it as well.
 - `remote-broken.jsonl` includes the key on the failure record, including

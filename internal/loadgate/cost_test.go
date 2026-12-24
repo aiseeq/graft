@@ -51,7 +51,7 @@ func TestByCostLetsTheCheapTaskFirst(t *testing.T) {
 	if got := delays["projectA:dear/step"]; got != [2]float64{2500, 3600} {
 		t.Errorf("journal of the dear task: forecast and delay %v", got)
 	}
-	if got := delays["projectA:cheap/profile"]; got != [2]float64{5, 50} {
+	if got := delays["projectA:cheap/profile"]; got != [2]float64{5, 300} {
 		t.Errorf("journal of the cheap task: forecast and delay %v", got)
 	}
 }

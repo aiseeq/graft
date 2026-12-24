@@ -8,8 +8,9 @@ import (
 	"time"
 )
 
-// TestForecastCost: two runs of a command tell its cost, its mean, a long run
-// among short ones included; before them its profile does, then nothing.
+// TestForecastCost: two runs of a command tell its cost, their median, which
+// one long run among short ones does not move; before them its profile does,
+// then nothing.
 func TestForecastCost(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "stats.jsonl")
 	short := NewCostKey("projectA:exec:go", []string{"go", "test", "./a"})
@@ -33,13 +34,15 @@ func TestForecastCost(t *testing.T) {
 	add(short, 10)
 	check("one run", short, CostForecast{10, "profile"})
 	add(short, 40)
-	check("two runs", short, CostForecast{25, "step"})
-	check("another command", other, CostForecast{25, "profile"})
+	check("two runs", short, CostForecast{40, "step"})
+	check("another command", other, CostForecast{40, "profile"})
 	check("another project", elsewhere, CostForecast{UnknownCoreS, "none"})
-	add(short, 1000, 5, 5, 5, 5, 5, 5, 5, 5)
-	check("the last ten", short, CostForecast{108, "step"})
-	add(short, 5, 5)
-	check("the long run is ten runs ago", short, CostForecast{5, "step"})
+	add(short, 5, 1000, 5)
+	check("a long run among short ones", short, CostForecast{10, "step"})
+	add(short, 5, 5, 5, 5, 5)
+	check("mostly short", short, CostForecast{5, "step"})
+	add(short, 900, 900, 900, 900, 900)
+	check("half of the last ten are long", short, CostForecast{900, "step"})
 
 	for range costProfileRuns {
 		add(other, 7)
@@ -52,6 +55,124 @@ func TestForecastCost(t *testing.T) {
 	check("a damaged file", short, CostForecast{7, "profile"})
 	add(short, 3, 3)
 	check("written anew", short, CostForecast{3, "step"})
+}
+
+// TestForecastCostByKind: a command without runs costs what its form does in
+// the repository, then its class anywhere, then any graft exec, and only then
+// its profile. A task has no kinds.
+func TestForecastCostByKind(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	key := func(repo, class, form string, argv ...string) CostKey {
+		return NewCostKey(repo+":exec:"+argv[0], argv).OfExec(repo, class, form)
+	}
+	add := func(k CostKey, coreS ...float64) {
+		t.Helper()
+		for _, c := range coreS {
+			if err := AddCost(path, k, c); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	check := func(when string, k CostKey, want CostForecast) {
+		t.Helper()
+		if got, err := ForecastCost(path, k); err != nil || got != want {
+			t.Errorf("%s: %+v, %v; want %+v", when, got, err, want)
+		}
+	}
+	add(key("projectA", "go test", "go test -run ./a", "go", "test", "-run", "One", "./a"), 3)
+	add(key("projectA", "go test", "go test -run ./a", "go", "test", "-run", "Two", "./a"), 3)
+	add(key("projectA", "go test", "go test ./...", "go", "test", "./..."), 700, 700, 700)
+	add(key("projectA", "go run", "go run ./tool", "go", "run", "./tool"), 90, 90, 90, 90, 90, 90)
+	check("its form", key("projectA", "go test", "go test -run ./a", "go", "test", "-run", "New", "./a"), CostForecast{3, "form"})
+	check("the form of another repository", key("projectB", "go test", "go test -run ./a", "go", "test", "-run", "New", "./a"), CostForecast{700, "class"})
+	check("a new class", key("projectA", "go vet", "go vet ./...", "go", "vet", "./..."), CostForecast{90, "exec"})
+	check("no kinds", NewCostKey("projectA:exec:go", []string{"go", "vet", "./..."}), CostForecast{90, "profile"})
+	check("a task", NewCostKey("projectA:gate", nil), CostForecast{UnknownCoreS, "none"})
+}
+
+// TestCostKindsShareFiles: a thousand forms take no more than 256 files, and
+// one that has not run for the window leaves its file at the next run of
+// another there.
+func TestCostKindsShareFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.jsonl")
+	for i := range 1000 {
+		form := strings.Repeat("x", i%100) + string(rune('a'+i/100))
+		if err := AddCost(path, CostKey{Profile: "projectA:exec:tool"}.OfExec("projectA", "tool", form), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := os.ReadDir(filepath.Join(filepath.Dir(path), "heavy-history", "cost-kinds"))
+	if err != nil || len(files) > 256 {
+		t.Errorf("%d files, %v; want 256 at most", len(files), err)
+	}
+	file := costKindPath(path, "ab")
+	now := time.Now()
+	for key, at := range map[string]time.Time{"abold": now.Add(-HeavyHistoryWindow - time.Hour), "abfresh": now.Add(-HeavyHistoryWindow + time.Hour)} {
+		if err := addCostKind(file, key, 1, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := addCostKind(file, "abnew", 1, now); err != nil {
+		t.Fatal(err)
+	}
+	kinds, err := readCostKinds(file)
+	if _, old := kinds["abold"]; old || err != nil {
+		t.Errorf("the old kind stays: %v, %v", kinds, err)
+	}
+	if _, fresh := kinds["abfresh"]; !fresh {
+		t.Errorf("the fresh kind is gone: %v", kinds)
+	}
+}
+
+// TestCostKeyBetweenVersions: a key without kinds is read as ever, and a graft
+// that knows no kinds reads one with them: it takes all before the first colon
+// for the step, the rest for the profile, 200 bytes at most.
+func TestCostKeyBetweenVersions(t *testing.T) {
+	plain := NewCostKey("projectA:exec:go", []string{"go", "test", "./a"})
+	if got, ok := ParseCostKey(plain.Step + ":projectA:exec:go"); !ok || got != plain {
+		t.Errorf("the key of the older graft is read as %+v, %t; want %+v", got, ok, plain)
+	}
+	sent := plain.OfExec("projectA", "go test", "go test ./a")
+	if got, ok := ParseCostKey(sent.String()); !ok || got != sent {
+		t.Errorf("the key arrives as %+v, %t; want %+v", got, ok, sent)
+	}
+	step, profile, ok := strings.Cut(sent.String(), ":")
+	if !ok || step == "" || profile != plain.Profile || len(sent.String()) > 200 {
+		t.Errorf("the older graft reads %q as step %q of %q", sent, step, profile)
+	}
+	for _, bad := range []string{"0011.22:projectA:exec:go", "0011..33:projectA:exec:go", "0011.22.33.44:projectA:exec:go"} {
+		if got, ok := ParseCostKey(bad); ok {
+			t.Errorf("%q is taken for a key: %+v", bad, got)
+		}
+	}
+}
+
+// BenchmarkForecastCost is a command without runs, whose forecast reads the
+// most files, in a history of 5000 forms.
+func BenchmarkForecastCost(b *testing.B) {
+	path := filepath.Join(b.TempDir(), "stats.jsonl")
+	profile := "projectA:exec:tool"
+	for i := range 5000 {
+		form := strings.Repeat("x", i%100) + strings.Repeat("y", i/100)
+		if err := AddCost(path, CostKey{Profile: profile}.OfExec("projectA", "class "+form, form), 1); err != nil {
+			b.Fatal(err)
+		}
+	}
+	key := NewCostKey(profile, []string{"tool", "new"}).OfExec("projectA", "new", "tool new")
+	b.Run("forecast", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := ForecastCost(path, key); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("add", func(b *testing.B) {
+		for b.Loop() {
+			if err := AddCost(path, key, 1); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }
 
 // TestSentStepsDoNotTellTheWholeTask: the steps another machine sends are

@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/stats"
+	"github.com/aiseeq/graft/v2/internal/tasks"
 )
 
 func TestExecClassHistoryIsMachineWideAndLocalFormCanOverride(t *testing.T) {
@@ -97,5 +99,18 @@ func TestExecKnownRunnersRefuseWithoutHistory(t *testing.T) {
 		if refused := err != nil && strings.Contains(err.Error(), "graft exec --heavy -- "+tc.form); refused != tc.refused {
 			t.Errorf("%s without history: refusal %v, want refused=%v", tc.class, err, tc.refused)
 		}
+	}
+}
+
+// TestExecRunnerKnowsTheKindsOfItsCommand: the queue expects the cost of a
+// command by them.
+func TestExecRunnerKnowsTheKindsOfItsCommand(t *testing.T) {
+	var a App
+	r := &tasks.Runner{}
+	if err := a.configureExecRunner(r, t.TempDir(), &config.Config{}, ExecOptions{Heavy: true, Class: "go test", Form: "go test ./a"}); err != nil {
+		t.Fatal(err)
+	}
+	if r.ExecClass != "go test" || r.ExecForm != "go test ./a" {
+		t.Errorf("class %q, form %q", r.ExecClass, r.ExecForm)
 	}
 }

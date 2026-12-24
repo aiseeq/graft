@@ -1180,7 +1180,7 @@ func (r *Runner) remoteCmd(ctx context.Context, cmd *exec.Cmd, t *config.Task, v
 		words = append(words, "env", continuesEnv+"="+continues)
 	}
 	if n := len(r.frames); n > 0 {
-		words = append(words, "env", costEnv+"="+stats.NewCostKey(r.profile(r.frames[n-1]), cmd.Args).String())
+		words = append(words, "env", costEnv+"="+r.commandCostKey(r.frames[n-1], cmd.Args).String())
 	}
 	words = append(words, "env", "-u", placementEnv, "-u", continuesEnv, "-u", costEnv, HeavyEnv+"=local", HeavyByEnv+"="+os.Getenv(stats.EnvRun))
 	// Send the same explicit GOFLAGS as a local step with threads.

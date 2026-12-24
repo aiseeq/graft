@@ -222,6 +222,9 @@ type Runner struct {
 	// ExecMemoryMax is graft exec --memory-max, "" for the default ceiling.
 	ExecMemoryMax  string
 	ExecMemoryHigh string
+	// ExecClass and ExecForm are the kinds of graft exec's command its history
+	// goes by, "" for a command that has none.
+	ExecClass, ExecForm string
 	// ExecLocalWarning says the one-line --local warning was printed for this
 	// command; its task stats row carries the same annotation.
 	ExecLocalWarning bool

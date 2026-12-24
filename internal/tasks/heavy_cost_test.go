@@ -98,20 +98,15 @@ func TestRecordCost(t *testing.T) {
 	if rec := run(stats.Record{}); rec.CoreS != 3 {
 		t.Errorf("after a long wait: cost %g; want 3", rec.CoreS)
 	}
-	// A failure in two seconds does not make the task cheap, one that took
-	// more than expected makes it dear.
-	before := r.forecastCost(&frame{task: "test"}).CoreS
+	// Failures tell the cost as any run does: quick ones make the task cheap.
 	use = stats.Usage{Wall: 2 * time.Second}
-	if rec := run(stats.Record{Exit: 1}); rec.CoreS != 0.6 {
-		t.Errorf("a quick failure: cost %g; want 0.6 in the record", rec.CoreS)
+	for range 4 {
+		if rec := run(stats.Record{Exit: 1}); rec.CoreS != 0.6 {
+			t.Errorf("a quick failure: cost %g; want 0.6 in the record", rec.CoreS)
+		}
 	}
-	if after := r.forecastCost(&frame{task: "test"}).CoreS; after != before {
-		t.Errorf("a quick failure moved the forecast from %g to %g", before, after)
-	}
-	use = stats.Usage{Wall: time.Hour, User: time.Hour}
-	run(stats.Record{Exit: 1})
-	if after := r.forecastCost(&frame{task: "test"}).CoreS; after <= before {
-		t.Errorf("a failure after an hour left the forecast at %g", after)
+	if after := r.forecastCost(&frame{task: "test"}).CoreS; after != 0.6 {
+		t.Errorf("after quick failures the forecast is %g; want 0.6", after)
 	}
 	// A task that did not pass the queue, as one inside a heavy task.
 	f := &frame{task: "test"}
@@ -119,6 +114,54 @@ func TestRecordCost(t *testing.T) {
 	rec := stats.Record{}
 	if err := r.recordCost(f, &rec, use); err != nil || rec.CoreS != 0 || rec.ForecastBy != "" {
 		t.Errorf("not admitted: cost %g, forecast by %q, %v", rec.CoreS, rec.ForecastBy, err)
+	}
+}
+
+// TestExecCostGoesByItsKinds: a graft exec no run of which is known is expected
+// to cost what its form does, here and on the host its command is sent to; the
+// step of a task goes by its profile.
+func TestExecCostGoesByItsKinds(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	p := newPCFirst(t)
+	r := p.runner(&config.Config{}, io.Discard, io.Discard)
+	r.remoteHeavy = &config.RemoteHeavy{Run: []string{"worker", "pc", "--"}}
+	r.userRemote = true
+	r.ExecClass, r.ExecForm = "go test", "go test -run ./a"
+	run := func(coreS time.Duration, argv ...string) {
+		t.Helper()
+		f := &frame{task: ExecTask, program: "go", argv: argv, releaseAdmission: func() error { return nil }}
+		r.forecastCost(f)
+		if err := r.recordCost(f, &stats.Record{}, stats.Usage{Wall: coreS, User: coreS}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(2*time.Second, "go", "test", "-run", "One", "./a")
+	run(2*time.Second, "go", "test", "-run", "Two", "./a")
+	r.ExecForm = "go test ./..."
+	for range 3 {
+		run(time.Hour, "go", "test", "./...")
+	}
+	r.ExecForm = "go test -run ./a"
+	argv := []string{"go", "test", "-run", "New", "./a"}
+	f := &frame{task: ExecTask, program: "go", argv: argv}
+	want := stats.CostForecast{CoreS: 2, By: "form"}
+	if got := r.forecastCost(f); got != want {
+		t.Errorf("here: %+v; want %+v", got, want)
+	}
+	host := p.runner(&config.Config{}, io.Discard, io.Discard)
+	f.remote = true
+	r.frames = []*frame{f}
+	args := r.remoteCmd(t.Context(), exec.Command(argv[0], argv[1:]...), nil, nil, "").Args
+	i := slices.IndexFunc(args, func(a string) bool { return strings.HasPrefix(a, costEnv+"=") })
+	if i < 0 {
+		t.Fatalf("no key is sent: %q", args)
+	}
+	cost := strings.TrimPrefix(args[i], costEnv+"=")
+	if got := host.forecastCost(&frame{task: ExecTask, program: "sh", worker: &workerStep{cost: cost}, argv: []string{"sh"}}); got != want {
+		t.Errorf("on the host by the key %q: %+v; want %+v", cost, got, want)
+	}
+	if key := r.commandCostKey(&frame{task: "test"}, argv); key.Form != "" || key.Class != "" {
+		t.Errorf("the step of a task has kinds: %+v", key)
 	}
 }
 

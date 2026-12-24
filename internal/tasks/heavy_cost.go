@@ -7,7 +7,8 @@ import (
 )
 
 // costKey names the running task for its cost: a step sent here by the key
-// it came with, an exec by its command, a task by its profile.
+// it came with, an exec by its command and the kinds of it, a task by its
+// profile.
 func (r *Runner) costKey(f *frame) stats.CostKey {
 	if f.worker != nil {
 		if key, ok := stats.ParseCostKey(f.worker.cost); ok {
@@ -15,7 +16,17 @@ func (r *Runner) costKey(f *frame) stats.CostKey {
 			return key
 		}
 	}
-	return stats.NewCostKey(r.profile(f), f.argv)
+	return r.commandCostKey(f, f.argv)
+}
+
+// commandCostKey names argv, a command of f, here and to the host it is sent
+// to: only the command of an exec has the kinds its history goes by.
+func (r *Runner) commandCostKey(f *frame, argv []string) stats.CostKey {
+	key := stats.NewCostKey(r.profile(f), argv)
+	if f.task == ExecTask && r.ExecForm != "" {
+		key = key.OfExec(r.repoName, r.ExecClass, r.ExecForm)
+	}
+	return key
 }
 
 // forecastCost expects the cost of the task about to queue. Without a history
@@ -33,9 +44,9 @@ func (r *Runner) forecastCost(f *frame) stats.CostForecast {
 	return forecast
 }
 
-// recordCost keeps what the ended task took beside its forecast. A run cut
-// short or done on another machine tells nothing of the cost here, nor does a
-// failure sooner than the forecast: the next run may well go to the end.
+// recordCost keeps what the ended task took beside its forecast, a failure
+// too: a command that fails at once will likely do so again. A run cut short
+// or done on another machine tells nothing of the cost here.
 func (r *Runner) recordCost(f *frame, rec *stats.Record, use stats.Usage) error {
 	if f.forecast == nil || f.releaseAdmission == nil || rec.Host != "" {
 		return nil
@@ -46,9 +57,6 @@ func (r *Runner) recordCost(f *frame, rec *stats.Record, use stats.Usage) error 
 	}
 	// The time of its steps on another machine loads that one.
 	rec.CoreS = stats.CoreS(use.Own().Seconds(), (use.User + use.Sys).Seconds())
-	if rec.Exit != 0 && rec.CoreS < f.forecast.CoreS {
-		return nil
-	}
 	path, err := stats.Path()
 	if err != nil {
 		return err

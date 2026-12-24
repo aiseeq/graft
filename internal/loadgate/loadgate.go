@@ -511,7 +511,7 @@ func ForPlacement(p stats.Placement) Option {
 // much later than it came its ticket queues. The cap is what keeps a dear task
 // from starving: none that joins an hour after it goes first.
 const (
-	costFactor = 10
+	costFactor = 60
 	costCap    = time.Hour
 )
 

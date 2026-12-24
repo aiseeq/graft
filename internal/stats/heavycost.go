@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/aiseeq/graft/v2/internal/atomicfile"
@@ -21,9 +24,8 @@ import (
 const (
 	costStepRuns    = 10
 	costProfileRuns = 30
-	// costStepMin runs of a command tell its cost; before them the runs of
-	// its profile do.
-	costStepMin = 2
+	// costRunsMin runs of a command, or of a kind of commands, tell its cost.
+	costRunsMin = 2
 	// UnknownCoreS is the cost of a command without any runs behind it.
 	UnknownCoreS = 60
 	// idleCores is what a run that mostly waits counts as: it holds its
@@ -37,6 +39,10 @@ const (
 // text without hashes and numbers, "" for a task, which its profile names.
 type CostKey struct {
 	Profile, Step string
+	// Form and Class are digests of the kinds of a graft exec: the form of its
+	// command in the repository, and its program with the subcommand in any.
+	// They are "" for a task and the steps of one.
+	Form, Class string
 	// Sent marks a step another machine sent: it is a part of the task its
 	// profile names, and tells nothing of the cost of the whole.
 	Sent bool
@@ -52,31 +58,65 @@ func NewCostKey(profile string, argv []string) CostKey {
 	if len(argv) == 0 {
 		return CostKey{Profile: profile}
 	}
-	text := costNumber.ReplaceAllString(costHash.ReplaceAllString(strings.Join(argv, " "), "H"), "N")
-	if runes := []rune(text); len(runes) > costTextRunes {
-		text = string(runes[:costTextRunes])
+	return CostKey{Profile: profile, Step: costDigest(costText(strings.Join(argv, " ")))}
+}
+
+// OfExec is the key of a graft exec in repo, whose command has this class and
+// form.
+func (k CostKey) OfExec(repo, class, form string) CostKey {
+	k.Form = costDigest(repo + "\x00" + costText(form))
+	k.Class = costDigest(costText(class))
+	return k
+}
+
+func costText(s string) string {
+	s = costNumber.ReplaceAllString(costHash.ReplaceAllString(s, "H"), "N")
+	if runes := []rune(s); len(runes) > costTextRunes {
+		s = string(runes[:costTextRunes])
 	}
-	sum := sha256.Sum256([]byte(text))
-	return CostKey{Profile: profile, Step: hex.EncodeToString(sum[:8])}
+	return s
+}
+
+func costDigest(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
 }
 
 // costKeyMax bounds a key another machine sends.
 const costKeyMax = 200
 
-// String is the key as ParseCostKey reads it.
-func (k CostKey) String() string { return k.Step + ":" + k.Profile }
+// String is the key as ParseCostKey reads it. The kinds go with the step, as
+// "step.form.class": a graft that knows none takes all three for the digest of
+// the step, and reads the profile as ever.
+func (k CostKey) String() string {
+	step := k.Step
+	if k.Form != "" {
+		step += "." + k.Form + "." + k.Class
+	}
+	return step + ":" + k.Profile
+}
 
-// ParseCostKey reads the key another graft sent; a damaged one is not a key.
+// ParseCostKey reads the key another graft sent, one that knows no kinds too;
+// a damaged one is not a key.
 func ParseCostKey(s string) (CostKey, bool) {
 	step, profile, ok := strings.Cut(s, ":")
 	if !ok || profile == "" || len(s) > costKeyMax || !utf8.ValidString(s) || strings.ContainsFunc(s, func(r rune) bool { return r < ' ' }) {
 		return CostKey{}, false
 	}
-	return CostKey{Profile: profile, Step: step}, true
+	parts := strings.Split(step, ".")
+	switch {
+	case len(parts) == 1:
+		return CostKey{Profile: profile, Step: step}, true
+	case len(parts) != 3 || slices.Contains(parts, ""):
+		return CostKey{}, false
+	}
+	return CostKey{Profile: profile, Step: parts[0], Form: parts[1], Class: parts[2]}, true
 }
 
-// CostForecast is what a run is expected to take, and by what: "step" for the
-// runs of the command, "profile" for those of its profile, "none" without any.
+// CostForecast is what a run is expected to take, and by whose runs: "step"
+// for those of the command, "form" and "class" for those of its kinds, "exec"
+// for those of any graft exec, "profile" for those of its profile, "none"
+// without any.
 type CostForecast struct {
 	CoreS float64
 	By    string
@@ -90,24 +130,35 @@ func (k CostKey) path(statsPath, step string) string {
 	return HeavyHistoryPath(statsPath, kind, k.Profile+"\x00"+step)
 }
 
-// ForecastCost expects of the next run of k the mean of its last runs. The
-// mean, not the median: one text covers short runs and long ones, and the long
-// ones are what the queue pays for.
+// ForecastCost expects of the next run of k the median of the last runs of its
+// command, or else of the nearest kind that has runs. The median, not the mean:
+// one long run among short ones would send the next short ones to the end of
+// the queue.
 func ForecastCost(statsPath string, k CostKey) (CostForecast, error) {
+	unknown := CostForecast{CoreS: UnknownCoreS, By: "none"}
 	if k.Step != "" {
 		runs, err := readCosts(k.path(statsPath, k.Step))
 		if err != nil {
-			return CostForecast{CoreS: UnknownCoreS, By: "none"}, err
+			return unknown, err
 		}
-		if len(runs) >= costStepMin {
-			return CostForecast{CoreS: mean(runs), By: "step"}, nil
+		if len(runs) >= costRunsMin {
+			return CostForecast{CoreS: median(runs), By: "step"}, nil
+		}
+	}
+	for _, kind := range k.kinds() {
+		kinds, err := readCostKinds(costKindPath(statsPath, kind.key))
+		if err != nil {
+			return unknown, err
+		}
+		if runs := kinds[kind.key].Runs; len(runs) >= costRunsMin {
+			return CostForecast{CoreS: median(runs), By: kind.by}, nil
 		}
 	}
 	runs, err := readCosts(k.path(statsPath, ""))
 	if err != nil || len(runs) == 0 {
-		return CostForecast{CoreS: UnknownCoreS, By: "none"}, err
+		return unknown, err
 	}
-	return CostForecast{CoreS: mean(runs), By: "profile"}, nil
+	return CostForecast{CoreS: median(runs), By: "profile"}, nil
 }
 
 // CoreS is the cost of a run that took ownS seconds after its admission and
@@ -115,13 +166,64 @@ func ForecastCost(statsPath string, k CostKey) (CostForecast, error) {
 func CoreS(ownS, cpuS float64) float64 { return max(cpuS, ownS*idleCores) }
 
 // AddCost keeps the cost of an ended run of k. Two runs that end at once may
-// lose one of the two: a mean of the last runs does not need every one.
+// lose one of the two: a median of the last runs does not need every one.
 func AddCost(statsPath string, k CostKey, coreS float64) error {
 	err := addCost(k.path(statsPath, ""), coreS, costProfileRuns)
 	if k.Step != "" {
 		err = errors.Join(err, addCost(k.path(statsPath, k.Step), coreS, costStepRuns))
 	}
+	for _, kind := range k.kinds() {
+		err = errors.Join(err, addCostKind(costKindPath(statsPath, kind.key), kind.key, coreS, time.Now()))
+	}
 	return err
+}
+
+// costKind is a kind of commands: its key in the history, and its name in a
+// forecast.
+type costKind struct{ key, by string }
+
+// kinds are those of k, the nearest first; none for a task.
+func (k CostKey) kinds() []costKind {
+	if k.Form == "" {
+		return nil
+	}
+	return []costKind{{costDigest("form\x00" + k.Form), "form"}, {costDigest("class\x00" + k.Class), "class"}, {costDigest("exec"), "exec"}}
+}
+
+// costKindRuns are the last runs of a kind and the time of the last one.
+type costKindRuns struct {
+	Last time.Time `json:"last"`
+	Runs []float64 `json:"runs"`
+}
+
+// costKindPath is the file of a kind. Up to 256 files share the kinds among
+// them: a file for each would be thousands, most of them of a form that ran
+// once.
+func costKindPath(statsPath, key string) string {
+	return filepath.Join(filepath.Dir(statsPath), "heavy-history", "cost-kinds", key[:2]+".jsonl")
+}
+
+// addCostKind drops the kinds of the file that ran last before the window: the
+// sweep of old files never comes to a file in use.
+func addCostKind(path, key string, coreS float64, now time.Time) error {
+	kinds, err := readCostKinds(path)
+	if err != nil {
+		return err
+	}
+	maps.DeleteFunc(kinds, func(_ string, kind costKindRuns) bool { return kind.Last.Before(now.Add(-HeavyHistoryWindow)) })
+	kinds[key] = costKindRuns{Last: now.UTC().Truncate(time.Second), Runs: lastCosts(kinds[key].Runs, coreS, costProfileRuns)}
+	return writeCosts(path, kinds)
+}
+
+func readCostKinds(path string) (map[string]costKindRuns, error) {
+	var kinds map[string]costKindRuns
+	if err := readCostFile(path, &kinds); err != nil {
+		return nil, err
+	}
+	if kinds == nil {
+		kinds = map[string]costKindRuns{}
+	}
+	return kinds, nil
 }
 
 func addCost(path string, coreS float64, keep int) error {
@@ -129,9 +231,16 @@ func addCost(path string, coreS float64, keep int) error {
 	if err != nil {
 		return err
 	}
+	return writeCosts(path, lastCosts(runs, coreS, keep))
+}
+
+func lastCosts(runs []float64, coreS float64, keep int) []float64 {
 	runs = append(runs, coreS)
-	runs = runs[max(0, len(runs)-keep):]
-	data, err := json.Marshal(runs)
+	return runs[max(0, len(runs)-keep):]
+}
+
+func writeCosts(path string, history any) error {
+	data, err := json.Marshal(history)
 	if err != nil {
 		return fmt.Errorf("encoding the cost of a heavy run: %w", err)
 	}
@@ -144,31 +253,30 @@ func addCost(path string, coreS float64, keep int) error {
 	return nil
 }
 
-// readCosts gives no runs for a file that is not there or is damaged: the next
-// ended run writes it anew.
 func readCosts(path string) ([]float64, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("reading the cost history: %w", err)
-	}
 	var runs []float64
-	if json.Unmarshal(data, &runs) != nil {
-		return nil, nil
-	}
-	return runs, nil
+	err := readCostFile(path, &runs)
+	return runs, err
 }
 
-// mean is zero for no values.
-func mean(values []float64) float64 {
-	if len(values) == 0 {
-		return 0
+// readCostFile leaves history empty for a file that is not there or is
+// damaged: the next ended run writes it anew.
+func readCostFile[T any](path string, history *T) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	var sum float64
-	for _, v := range values {
-		sum += v
+	if err != nil {
+		return fmt.Errorf("reading the cost history: %w", err)
 	}
-	return sum / float64(len(values))
+	var read T
+	if json.Unmarshal(data, &read) == nil {
+		*history = read
+	}
+	return nil
+}
+
+// median is the middle of one or more values, the greater of the middle two.
+func median(values []float64) float64 {
+	return slices.Sorted(slices.Values(values))[len(values)/2]
 }
