@@ -263,6 +263,9 @@ type Runner struct {
 	Limits func() (userconfig.LimitSelection, error)
 	// heavy counts the heavy tasks running, admitted by the outermost.
 	heavy int
+	// early is the heavy task that began before its admission, nil once the
+	// admission is taken.
+	early *earlyStart
 	// pendingGatePlacement belongs to the first local step of a whole gate.
 	pendingGatePlacement stats.Placement
 	// gateSplit runs a busy user's gate one process step at a time.
@@ -2862,7 +2865,7 @@ func (r *Runner) taskHistoryAdmissionBypassed() bool {
 // HeavyRefusalBypassed unifies the inherited and local contexts which already
 // authorize heavy work. Every refusal path consults this predicate.
 func (r *Runner) HeavyRefusalBypassed() bool {
-	return r.heavy > 0 || r.HeavyRefusalAllowed || os.Getenv(AdmittedEnv) != "" || execHeavyInherited() || os.Getenv(deploystate.Env) != "" || os.Getenv(GateBaseEnv) != "" || os.Getenv(HeavyRefusalEnv) != "" || os.Getenv(HeavyOriginEnv) == "host" || len(r.frames) > 0 && (r.frames[0].task == "deploy" || r.frames[0].task == "merge.after" || r.frames[0].task == "worktree.setup")
+	return r.heavy > 0 || r.awaitsOuter() || r.HeavyRefusalAllowed || os.Getenv(AdmittedEnv) != "" || execHeavyInherited() || os.Getenv(deploystate.Env) != "" || os.Getenv(GateBaseEnv) != "" || os.Getenv(HeavyRefusalEnv) != "" || os.Getenv(HeavyOriginEnv) == "host" || len(r.frames) > 0 && (r.frames[0].task == "deploy" || r.frames[0].task == "merge.after" || r.frames[0].task == "worktree.setup")
 }
 
 func (r *Runner) applyTaskHistoryAdmission(name string, t *config.Task, own, cpu float64, recent, count int, localOwn, localCPU float64, localCount int) error {
@@ -3588,7 +3591,16 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 	}
 	if !t.Heavy {
 		if r.gateSplit || len(r.frames) < 2 || !r.frames[len(r.frames)-2].remote {
-			return none, nil
+			if r.gateSplit || !r.awaitsOuter() {
+				return none, nil
+			}
+			// It runs as it would alone, without the queue, unless its own
+			// runs were heavy.
+			heavy, err := r.taskHeavyByHistory(name, t)
+			if err != nil || !heavy {
+				return none, err
+			}
+			return r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
 		}
 		light, err := r.taskLightByHistory(name, t)
 		if err != nil {
@@ -3626,7 +3638,7 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 		return none, nil
 	}
 	f.heavy = true
-	if f.rerun != nil && r.heavy == 0 && os.Getenv(AdmittedEnv) == "" && r.pastLoad() == "" {
+	if f.rerun != nil && r.heavy == 0 && !r.awaitsOuter() && os.Getenv(AdmittedEnv) == "" && r.pastLoad() == "" {
 		f.rerunPlace = r.tryRerunPlace(name, f.rerun)
 		defer func() {
 			// A successful priority admission owns the release. Placement
@@ -3654,6 +3666,9 @@ func (r *Runner) placeTask(ctx context.Context, f *frame, name string, t *config
 	f.remote, f.here = remote, here
 	if remote {
 		return none, nil
+	}
+	if r.startsEarly(f, name, t) {
+		return r.enterEarly(ctx, f, name, taskMemoryMax(t), taskMemoryHigh(t))
 	}
 	return r.enterHeavy(ctx, name, taskMemoryMax(t), taskMemoryHigh(t))
 }
@@ -3870,6 +3885,11 @@ func (r *Runner) steps(ctx context.Context, name string, t *config.Task, args []
 // are those of the place a split gate picks for it.
 func (r *Runner) taskStep(ctx context.Context, name string, s config.Step, t *config.Task, args []string) (config.Step, error) {
 	currentFrame := r.frames[len(r.frames)-1]
+	if e := r.early; e != nil && (e.admitted() || e.frame == currentFrame && !admitsItself(s)) {
+		if err := r.takeEarly(ctx); err != nil {
+			return s, err
+		}
+	}
 	previousHostWroteKey := currentFrame.hostWroteKey
 	currentFrame.hostWroteKey = r.hostWroteKey(s, t)
 	defer func() { currentFrame.hostWroteKey = previousHostWroteKey }()
@@ -4715,7 +4735,7 @@ func (r *Runner) stepEnv(ctx context.Context, t *config.Task, report, threads st
 
 // stepLightParent names the light task whose steps get LightParentEnv, or "".
 func (r *Runner) stepLightParent() string {
-	if len(r.frames) == 0 || r.heavy != 0 || r.frames[0].heavy || os.Getenv(AdmittedEnv) != "" || os.Getenv(GateBaseEnv) != "" {
+	if len(r.frames) == 0 || r.heavy != 0 || r.awaitsOuter() || r.frames[0].heavy || os.Getenv(AdmittedEnv) != "" || os.Getenv(GateBaseEnv) != "" {
 		return ""
 	}
 	// Heavy work started by a step of a task that awaits another machine
@@ -5321,6 +5341,10 @@ func (r *Runner) Exec(ctx context.Context, dir string, argv []string, heavy, use
 	}
 	defer func() { r.end(f, err) }()
 	leave, err := r.prepareExec(ctx, f, t, dir, heavy && !innerGraft)
+	if !heavy && !innerGraft && r.awaitsOuter() {
+		// The refusal is lifted under a heavy task, so the command may be heavy.
+		leave, err = r.enterHeavy(ctx, ExecTask, r.ExecMemoryMax, r.ExecMemoryHigh)
+	}
 	if err != nil {
 		return err
 	}
@@ -6718,8 +6742,7 @@ func BaseEnv() ([]string, error) {
 // localAdmission consumes a winning admission without rejoining the FIFO.
 // The same queue logger stays with the admission until its release.
 func (r *Runner) localAdmission(ctx context.Context, name string) (loadgate.Admission, func() error, *stepLog, error) {
-	if n := len(r.frames); n > 0 && r.frames[n-1].queued != nil {
-		f := r.frames[n-1]
+	if f := r.admissionFrame(); f != nil && f.queued != nil {
 		q := f.queued
 		f.queued = nil
 		if q.adm.Resolve != nil {
@@ -6737,11 +6760,35 @@ func (r *Runner) localAdmission(ctx context.Context, name string) (loadgate.Admi
 	return adm, release, log, err
 }
 
-// enterHeavy admits a heavy task run on this machine, unless a running one
+// admissionFrame is the running task an admission belongs to: one that started
+// before its own, else the innermost.
+func (r *Runner) admissionFrame() *frame {
+	for _, f := range slices.Backward(r.frames) {
+		if f.queued != nil {
+			return f
+		}
+	}
+	if n := len(r.frames); n > 0 {
+		return r.frames[n-1]
+	}
+	return nil
+}
+
+// enterHeavy is admitHeavy after the admission of the task around it, when
+// that one started early.
+func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh string) (leave func() error, err error) {
+	if err := r.takeEarly(ctx); err != nil {
+		return nil, err
+	}
+	return r.admitHeavy(ctx, name, memoryMax, memoryHigh)
+}
+
+// admitHeavy admits a heavy task run on this machine, unless a running one
 // was admitted and took it in, counts it running, and holds it under the
 // memory ceiling memoryMax asks for ("" for the default); leave, when the
 // task ends, gives its admission up.
-func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh string) (leave func() error, err error) {
+func (r *Runner) admitHeavy(ctx context.Context, name, memoryMax, memoryHigh string) (leave func() error, err error) {
+	f := r.admissionFrame()
 	release := func() error { return nil }
 	log := &stepLog{dst: r.Stderr}
 	// Release even if scope placement panics.
@@ -6753,8 +6800,7 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 		if releaseErr := release(); releaseErr != nil {
 			err = errors.Join(err, fmt.Errorf("release heavy admission: %w", releaseErr))
 		}
-		if admittedNow && len(r.frames) > 0 {
-			f := r.frames[len(r.frames)-1]
+		if admittedNow && f != nil {
 			f.releaseAdmission = nil
 		}
 	}()
@@ -6769,8 +6815,7 @@ func (r *Runner) enterHeavy(ctx context.Context, name, memoryMax, memoryHigh str
 			return nil, err
 		}
 		fmt.Fprintf(r.Stderr, "graft: %s: heavy, admitted after %.3fs\n", name, adm.Waits.Total().Seconds())
-		if n := len(r.frames); n > 0 {
-			f := r.frames[n-1]
+		if f != nil {
 			r.markLocalWinner(f)
 			f.releaseAdmission = release
 			f.rerunPriority = adm.RerunPriority
@@ -7063,7 +7108,15 @@ func (r *Runner) admit(ctx context.Context, name string, log io.Writer) (loadgat
 
 // Resolve the runner's mutable configuration and profile before starting
 // a wait concurrently with a remote command.
-func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.Option) (func(context.Context) (loadgate.Admission, func() error, error), error) {
+func (r *Runner) prepareAdmission(name string, log io.Writer, extra ...loadgate.Option) (admissionWait, error) {
+	wait, err := r.prepareOwnAdmission(name, log, extra...)
+	if path := os.Getenv(AdmissionEnv); err == nil && path != "" && os.Getenv(AdmittedEnv) == "" {
+		wait = outerAdmission(path, name, log, wait)
+	}
+	return wait, err
+}
+
+func (r *Runner) prepareOwnAdmission(name string, log io.Writer, extra ...loadgate.Option) (admissionWait, error) {
 	placement := r.localPlacement()
 	if r.admitTask != nil {
 		admit := r.admitTask
@@ -7172,9 +7225,12 @@ func (r *Runner) heavyThreadEnv(env, own []string, t *config.Task, threads strin
 }
 
 func (r *Runner) heavyAdmissionEnv(env []string) ([]string, error) {
-	if r.heavy > 0 && len(r.frames) > 0 && !r.frames[len(r.frames)-1].remote {
-		if !r.frames[len(r.frames)-1].rerunPriority {
-			env = append(env, AdmittedEnv+"=1")
+	if (r.heavy > 0 || r.early != nil) && len(r.frames) > 0 && !r.frames[len(r.frames)-1].remote {
+		switch {
+		case r.heavy == 0:
+			env = append(env, AdmissionEnv+"="+r.early.path, HeavyRefusalEnv+"=1")
+		case !r.frames[len(r.frames)-1].rerunPriority:
+			env = append(env, AdmittedEnv+"=1", AdmissionEnv+"=")
 		}
 		if r.heavyPlace.Scope != "" {
 			env = append(env, HeldScopeEnv+"="+r.heavyPlace.Scope)

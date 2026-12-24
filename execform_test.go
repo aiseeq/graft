@@ -265,7 +265,7 @@ func TestLightOverLimitWarningOnlyNamesMarkableExecFormEvenOnFailure(t *testing.
 
 // heavyWorkEnv are the variables under which a graft runs inside heavy work,
 // a deploy or the gate.
-var heavyWorkEnv = []string{deploystate.Env, tasks.AdmittedEnv, tasks.HeldScopeEnv, tasks.ExecHeavyEnv, tasks.GateBaseEnv}
+var heavyWorkEnv = []string{deploystate.Env, tasks.AdmittedEnv, tasks.AdmissionEnv, tasks.HeldScopeEnv, tasks.ExecHeavyEnv, tasks.GateBaseEnv}
 
 // lightLimitUserConfig gives the in-process graft a user config with a tiny
 // limits.light, so any run is over it, and takes away the variables of heavy

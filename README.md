@@ -227,6 +227,22 @@ the same. `graft locks` shows the head of the queue;
 
 Heavy work inside an admitted task runs under the same admission.
 
+**A task that starts others.** Under `remote_heavy` with `when: always` a heavy
+task that stays here need not wait before its first steps. If it begins with
+`deps`, a `task:` step or graft itself (`[bin/graft, gate]`, or a shell line that
+is this one command), it takes its place in the queue and starts at once. The
+steps sent to the host run meanwhile, and so do nested tasks that are neither
+marked heavy nor heavy by their history. The task waits before the first thing
+that needs this machine: a nested heavy task that stays here, `graft exec`, or any
+other command, which graft cannot see into. If it ends earlier, its ticket is
+withdrawn. `wait_s` counts only the time the task stood.
+
+A graft in such a step takes no ticket. `GRAFT_ADMISSION` names a file that holds
+`admitted` once the outer task is admitted; the nested graft waits for that word,
+and queues for itself if the outer task is gone. A task with `lock`, `test_db` or
+`confirm`, one of `verify.stack`, a rerun and `--local` wait first, as any heavy
+task does.
+
 **Light gates.** A gate does not wait when each of its last 5 green, uncached
 runs of the last 30 days used at most 2 CPU seconds and 300 MB, and no failed or
 partly cached run between them used more. Changing the parts of `.graft.yaml`
@@ -1826,7 +1842,7 @@ A refusal exits 75, so a script can repeat the command with `--heavy`. A light
 task also exits 75 when a graft inside one of its steps refused, with
 `keep_going` too. Other steps may have run before that, so repeat only what is
 safe to run twice. A step's own exit status 75 is an ordinary failure. Inside
-work that is already admitted, a deploy, the gate or a step on the host nothing
+work that is admitted or in the queue, a deploy, the gate or a step on the host nothing
 is refused and no line is printed.
 
 graft marks a nested refusal with a file in `TMPDIR`. If it cannot create the
@@ -2002,7 +2018,7 @@ explains the groups and the limits of the method.
 `admissions.jsonl` has a `wait` line at the first busy measure and at each
 change of the reason (a return to an earlier reason at most once a minute), and
 one closing line per ticket. Its `verdict` is `admitted`, `withdrawn` (the host
-won) or `refused` (a deadline, a cancelled caller, a failed measure). A
+won, or the task ended before its turn) or `refused` (a deadline, a cancelled caller, a failed measure). A
 `budget_spent` line says that a deploy used up its `deploy.load_wait` while the
 task waited. A light gate never enters the queue and has no line.
 

@@ -51,6 +51,12 @@ tasks:
     desc: build the binary into bin/
     run:
       - [go, build, -ldflags, '-X main.buildVersion=${GRAFT_VERSION}', -o, bin/graft, .]
+  build-gate:
+    desc: build the graft whose gate all runs
+    # Without a version, as go run has none: a release by go run then takes the
+    # gate's pass of all, which holds for one version of graft.
+    run:
+      - [go, build, -buildvcs=false, -o, bin/gate/graft, .]
   pilot-gate:
     desc: run the pilot gate with the already built bin/graft
     heavy: true
@@ -198,4 +204,6 @@ tasks:
     # the work tree the release tags from HEAD, so all would check a tree the
     # tag does not carry and the next merge would refuse the dirty files.
     env: {GRAFT_MODULES_HOLD: '1'}
-    run: ['go run . gate', {task: test-race}]
+    # graft by its name, not go run: a heavy task starts it before this machine
+    # admits the task, and waits with any other command.
+    run: [{task: build-gate}, [bin/gate/graft, gate], {task: test-race}]

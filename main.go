@@ -219,12 +219,12 @@ func warnLightCommand(a *app.App, commandArgs []string, rec stats.Record, root, 
 
 // underHeavyWork tells whether this graft runs where a light command over
 // the limit will not be refused: under a deploy, inside heavy work this
-// machine admitted (its steps get GRAFT_ADMITTED, and GRAFT_HEAVY_SCOPE under
-// a memory ceiling), under graft exec --heavy, inside the gate, whose tasks
-// get GRAFT_GATE_BASE, or in a step of heavy work on the remote_heavy host,
-// which runs with GRAFT_HEAVY_ORIGIN=host.
+// machine admitted or queues (its steps get GRAFT_ADMITTED or GRAFT_ADMISSION,
+// and GRAFT_HEAVY_SCOPE under a memory ceiling), under graft exec --heavy,
+// inside the gate, whose tasks get GRAFT_GATE_BASE, or in a step of heavy work
+// on the remote_heavy host, which runs with GRAFT_HEAVY_ORIGIN=host.
 func underHeavyWork(getenv func(string) string) bool {
-	for _, name := range []string{deploystate.Env, tasks.AdmittedEnv, tasks.HeldScopeEnv, tasks.ExecHeavyEnv, tasks.GateBaseEnv} {
+	for _, name := range []string{deploystate.Env, tasks.AdmittedEnv, tasks.AdmissionEnv, tasks.HeldScopeEnv, tasks.ExecHeavyEnv, tasks.GateBaseEnv} {
 		if getenv(name) != "" {
 			return true
 		}

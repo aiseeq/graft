@@ -127,7 +127,7 @@ func choosePC(ctx context.Context, ready <-chan bool, local <-chan struct{}) boo
 // localQueue owns one FIFO position across attempts. Only one local wait
 // may be active. A local winner holds its admission through CANCEL.
 type localQueue struct {
-	wait       func(context.Context) (loadgate.Admission, func() error, error)
+	wait       admissionWait
 	cancel     context.CancelFunc
 	done       chan struct{}
 	log        *stepLog
@@ -138,6 +138,15 @@ type localQueue struct {
 }
 
 func (r *Runner) joinLocal(ctx context.Context, name string) (*localQueue, error) {
+	q, err := r.queueLocal(name)
+	if err == nil {
+		q.resume(ctx)
+	}
+	return q, err
+}
+
+// queueLocal prepares a place in the queue, taken on resume.
+func (r *Runner) queueLocal(name string) (*localQueue, error) {
 	line, err := r.heavyStartLine(name)
 	if err != nil {
 		return nil, err
@@ -148,9 +157,7 @@ func (r *Runner) joinLocal(ctx context.Context, name string) (*localQueue, error
 	if err != nil {
 		return nil, err
 	}
-	q := &localQueue{wait: wait, log: log}
-	q.resume(ctx)
-	return q, nil
+	return &localQueue{wait: wait, log: log}, nil
 }
 
 func (q *localQueue) resume(ctx context.Context) {
@@ -211,7 +218,8 @@ func (r *Runner) runQueued(ctx context.Context, cmd *exec.Cmd, prior []frameResu
 	name := top.task
 	// A light split remainder holds a ceiling but no heavy admission.
 	// enterSplit drops it only if this fallback actually runs here.
-	nested := r.heavy > 0 && !(r.gateSplit && r.lightRemainder && r.heavy == 1)
+	// Under a task still in the queue the ticket is that task's.
+	nested := r.awaitsOuter() || r.heavy > 0 && !(r.gateSplit && r.lightRemainder && r.heavy == 1)
 	if !c.retryable(r.remoteStatuses[cmd]) || top.remoteStarted || r.retryingHostGit || nested || os.Getenv(AdmittedEnv) != "" || !r.gateSplit && r.LightByHistory[name] {
 		return cmd, err
 	}
