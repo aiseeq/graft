@@ -149,8 +149,9 @@ func TestRecordPaths(t *testing.T) {
 		t.Fatalf("uncached task runs: %d", len(rows))
 	}
 	for i := 1; i < len(rows); i++ {
-		if rows[i].Key == rows[i-1].Key {
-			t.Errorf("whole tree task reused key at %d", i)
+		// Newest first: the third row is of docs/file, which verify.none names.
+		if reused := rows[i].Key == rows[i-1].Key; reused != (i == 3) {
+			t.Errorf("whole tree task: key reused at %d: %v", i, reused)
 		}
 	}
 }

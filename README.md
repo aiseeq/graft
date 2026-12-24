@@ -2014,7 +2014,8 @@ cache hit without events, the package's last full pass. The timing journal
 still omits cache hits.
 The report names failed, skipped and flaky tests. A retry within
 a run that hid a failure counts against that run in `--full`. A fresh
-full pass supersedes the failure. Missing runs are informational.
+full pass supersedes the failure, also after later edits, unless it skipped
+the test that had failed. Missing runs are informational.
 
 After a failure on your line of work, `graft verify` lists the failed
 tests first, up to five distinct commands per task, with a count of the

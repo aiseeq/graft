@@ -138,16 +138,30 @@ func (l workLine) includes(e taskcache.Entry) bool {
 
 func (l workLine) lastFailure(name string) (taskcache.Entry, error) {
 	var failure taskcache.Entry
+	var passes []taskcache.Entry
 	err := taskcache.VisitRuns(l.dir, name, l.runner.recordRepo(), func(e taskcache.Entry) bool {
 		// A broken selector is not a new failure of the requested test.
 		if len(e.RerunMissed) != 0 || e.RerunOf != "" && len(e.Failed) == 0 {
 			return true
 		}
-		if e.Result == stats.ResultFail && l.includes(e) {
-			failure = e
-			return false
+		if !l.includes(e) {
+			return true
 		}
-		return true
+		if e.Full && e.Result == stats.ResultPass {
+			passes = append(passes, e)
+			return len(e.Skipped) > 0
+		}
+		if e.Result != stats.ResultFail {
+			return true
+		}
+		// A whole pass settles the failures before it, also once the tree has
+		// changed since, unless it skipped what had failed.
+		if !slices.ContainsFunc(passes, func(pass taskcache.Entry) bool {
+			return !slices.ContainsFunc(e.Failed, func(test taskcache.Test) bool { return slices.Contains(pass.Skipped, test) })
+		}) {
+			failure = e
+		}
+		return false
 	})
 	return failure, err
 }

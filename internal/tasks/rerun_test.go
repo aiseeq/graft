@@ -118,6 +118,10 @@ func TestRerunVerifyOrder(t *testing.T) {
 	if got := p.verify(false); strings.Contains(got, "graft e2e") || strings.Contains(got, "was failing") {
 		t.Fatalf("old failure after whole pass:\n%s", got)
 	}
+	p.write("fix", "PROJ-123 changed again")
+	if got := p.verify(false); strings.Contains(got, "--rerun") || strings.Contains(got, "has not passed") {
+		t.Fatalf("the whole pass did not settle the older failure once the tree changed:\n%s", got)
+	}
 }
 
 const goRerun = `verify: {full: [e2e]}
