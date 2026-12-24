@@ -94,6 +94,18 @@ func TestAnother(t *testing.T) {
 	}
 }
 
+func TestHelperMaySkip(t *testing.T) {
+	serviceModule(t, `
+func TestHelper(t *testing.T) {
+	if !testutil.Ready() { t.Skip("a command of TestA") }
+}
+`)
+	var out bytes.Buffer
+	if err := rerun(&out, examplePkg, []string{"TestHelper"}, nil); err != nil {
+		t.Fatalf("a helper's skip refused: %v\n%s", err, &out)
+	}
+}
+
 func TestMissingSkipResult(t *testing.T) {
 	serviceModule(t, `func TestPresent(t *testing.T) { _ = testutil.Ready() }`)
 	err := rerun(io.Discard, examplePkg, []string{"TestPresent", "TestMissing/db"}, nil)

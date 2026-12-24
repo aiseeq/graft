@@ -340,7 +340,7 @@ func TestOrdinaryResumesWhenThePriorityAheadLeaves(t *testing.T) {
 func TestYieldCrashHelper(t *testing.T) {
 	path := os.Getenv("GRAFT_TEST_YIELD_LOCK")
 	if path == "" {
-		t.Skip("the helper process of TestOrdinaryCrashDuringYieldFreesTheQueue")
+		t.Skip("a command of TestOrdinaryCrashDuringYieldFreesTheQueue")
 	}
 	l := testLoad
 	l.Poll = time.Hour

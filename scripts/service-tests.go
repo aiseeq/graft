@@ -22,13 +22,13 @@ import (
 // These tests also skipped in the original, unsplit suite. Still run them
 // locally and require the specific reason, since the environment can change.
 var allowedSkips = map[string]string{
-	"github.com/aiseeq/graft/v2/internal/iosched.TestEnterSystemd":      "test process is not in a scope under a user manager",
-	"github.com/aiseeq/graft/v2.TestExecHeavyRecordsCgroupPeak":         "GRAFT_PROC test fixture has no self/cgroup; test-gate runs inside heavy and cannot create a real heavy scope",
-	"github.com/aiseeq/graft/v2/internal/loadgate.TestYieldCrashHelper": "the helper process of TestOrdinaryCrashDuringYieldFreesTheQueue",
-	"github.com/aiseeq/graft/v2/internal/proc.TestReapAbortCommand":     "a command of TestReapExitStatus",
-	"github.com/aiseeq/graft/v2/internal/proc.TestReapSignalRecorder":   "a command of TestReapPassesSIGTERMNotSIGINT",
-	"github.com/aiseeq/graft/v2/internal/testinputs.TestInputsChild":    "run by TestCacheMissesOnChildInputs",
+	"github.com/aiseeq/graft/v2/internal/iosched.TestEnterSystemd": "test process is not in a scope under a user manager",
+	"github.com/aiseeq/graft/v2.TestExecHeavyRecordsCgroupPeak":    "GRAFT_PROC test fixture has no self/cgroup; test-gate runs inside heavy and cannot create a real heavy scope",
 }
+
+// helperReason is the reason of a test that is only the command another test
+// starts: skipped by itself on any machine.
+const helperReason = "a command of "
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -125,8 +125,8 @@ func rerun(out io.Writer, pkg string, names, flags []string) error {
 	}
 	for _, test := range runs[0].Tests {
 		if test.Result == stats.ResultSkip {
-			reason := allowedSkips[pkg+"."+test.Name]
-			if reason == "" || sourceLocation.ReplaceAllString(test.Reason, "") != reason {
+			reason, allowed := sourceLocation.ReplaceAllString(test.Reason, ""), allowedSkips[pkg+"."+test.Name]
+			if !strings.HasPrefix(reason, helperReason) && (allowed == "" || reason != allowed) {
 				return fmt.Errorf("%s still skipped locally: %s", test.Name, test.Reason)
 			}
 		}
