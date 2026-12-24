@@ -5,10 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -64,10 +62,6 @@ func TestUnknownRevertTargetKeepsMainExemptions(t *testing.T) {
 	freeze := &activeFreeze{config: &config.DeployTarget{ApprovedRelease: &config.ApprovedRelease{}}, name: "projectA"}
 	if err := checkFreezeCommit(t.Context(), nil, &deployRun{repo: r.repo, cfg: cfg}, freeze, nil, cfg.Ticket.Regexp, commit, ""); err != nil {
 		t.Fatalf("freeze with unknown revert target = %v, want main's exemption", err)
-	}
-	removed, err := revertedIn(&deployRun{repo: r.repo}, []loggedCommit{{deliveredCommit: commit}})
-	if err != nil || len(removed) != 0 {
-		t.Fatalf("sweep with unknown revert target = (%v, %v), want pass with no resolved SHA", removed, err)
 	}
 }
 
@@ -130,24 +124,6 @@ func TestHotfixUnlabelledChecksConventionalReturn(t *testing.T) {
 	}
 }
 
-func TestSweepItemsIncludesConventionalReturn(t *testing.T) {
-	r := newWithheldRepo(t, "base\n")
-	commits, returned := conventionalReturn(t, r)
-	base := r.git("rev-parse", commits[0].sha+"^")
-	target := &config.DeployTarget{ApprovedRelease: &config.ApprovedRelease{}}
-	cfg := &config.Config{
-		ReleaseNotes: &config.ReleaseNotes{Jira: &config.JiraNotes{ProjectKeys: []string{"PROJ"}}},
-		Deploy:       &config.Deploy{Targets: map[string]*config.DeployTarget{"projectA": target}},
-	}
-	items, _, err := sweepItems(&deployRun{repo: r.repo, cfg: cfg, target: target}, returned.sha, base, nil, time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(items["PROJ-1"], func(c sweptCommit) bool { return c.sha == returned.sha }) {
-		t.Fatalf("sweep items for PROJ-1 = %+v, want returned commit %s", items["PROJ-1"], returned.sha)
-	}
-}
-
 func TestRevertReturningWorkIsCheckedByFreeze(t *testing.T) {
 	r := newWithheldRepo(t, "base\n")
 	_, returned := conventionalReturn(t, r)
@@ -157,22 +133,6 @@ func TestRevertReturningWorkIsCheckedByFreeze(t *testing.T) {
 	}, gate, regexp.MustCompile(`PROJ-[0-9]+`), returned, "")
 	if err == nil || !strings.Contains(err.Error(), "PROJ-1") {
 		t.Fatalf("freeze check = %v, want refusal to check returned work", err)
-	}
-}
-
-func TestSweepDoesNotTreatReturningRevertAsRemoval(t *testing.T) {
-	r := newWithheldRepo(t, "base\n")
-	commits, _ := conventionalReturn(t, r)
-	logged := make([]loggedCommit, len(commits))
-	for i, c := range commits {
-		logged[i] = loggedCommit{deliveredCommit: c}
-	}
-	removed, err := revertedIn(&deployRun{repo: r.repo}, logged)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !removed[commits[0].sha] || removed[commits[1].sha] {
-		t.Fatalf("reverted commits = %v, want original work removed and the reverted revert retained", removed)
 	}
 }
 

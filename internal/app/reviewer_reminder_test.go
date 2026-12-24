@@ -20,7 +20,7 @@ func TestReviewerReminderExcludesWorkReleasedFromEarlierHold(t *testing.T) {
 		released: []string{released},
 	}
 
-	keys, err := reviewerReminderExcludedKeys(run)
+	keys, err := reviewerReminderExcludedKeys(t.Context(), run)
 	if err != nil {
 		t.Fatal(err)
 	}

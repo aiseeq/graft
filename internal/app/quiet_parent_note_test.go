@@ -118,7 +118,7 @@ func quietParentItems(t *testing.T, f *quietParentFixture, projectKeys, skipKeys
 	app := &App{Stdout: &output, Stderr: &output}
 	client := jira.New(jira.Credentials{BaseURL: f.server.URL})
 	mover := &noteMover{app: app, client: client, conf: targetNotes, me: "owner", glint: &glintCheck{}}
-	sub := &subtaskRun{mover: mover, notes: notes, reached: map[string]string{}}
+	sub := idleTarget(t, &subtaskRun{mover: mover, notes: notes, reached: map[string]string{}})
 	items := &noteItems{app: app, run: run, client: client, me: "owner", text: "synthetic release note", fix: &fixVersionRun{app: app, conf: targetNotes.FixVersion, client: client}, mover: mover, sub: sub}
 	return items, &output
 }

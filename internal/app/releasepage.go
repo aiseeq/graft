@@ -23,7 +23,7 @@ func (a *App) publishReleasePage(ctx context.Context, r *deployRun) error {
 	if r.target.ReleasePage == nil {
 		return nil
 	}
-	a.collectDeliveredDormant(r)
+	a.collectDeliveredDormant(ctx, r)
 	if err := a.releasePage(ctx, r, r.target.ReleasePage); err != nil {
 		fmt.Fprintf(a.Stderr, "graft: release page NOT PUBLISHED: %v\n", err)
 		return fmt.Errorf("the release page is not published: %w", err)

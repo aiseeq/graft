@@ -25,7 +25,7 @@ func (a *App) reviewerReminder(ctx context.Context, r *deployRun) ([]reviewUnder
 	if err != nil {
 		return nil, fmt.Errorf("read deployed commit keys: %w", err)
 	}
-	deployedKeys, err := reviewerReminderExcludedKeys(r)
+	deployedKeys, err := reviewerReminderExcludedKeys(ctx, r)
 	if err != nil {
 		return nil, fmt.Errorf("read this deployment's commit keys: %w", err)
 	}
@@ -110,12 +110,12 @@ func reviewCommitKeysBetween(r *deployRun, lower, upper string) ([]string, error
 // reviewerReminderExcludedKeys are the work items this deploy delivers
 // through release notes, including released commits and subtasks moved by
 // their parent. Standing and withheld items stay eligible for reminders.
-func reviewerReminderExcludedKeys(r *deployRun) ([]string, error) {
-	keys, _, _, err := deliveredKeys(r)
+func reviewerReminderExcludedKeys(ctx context.Context, r *deployRun) ([]string, error) {
+	delivered, err := deliveredKeys(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	keys = append(keys, r.reminderMoved...)
+	keys := append(delivered.keys, r.reminderMoved...)
 	standing := map[string]bool{}
 	if r.cfg.ReleaseNotes != nil && r.cfg.ReleaseNotes.Jira != nil {
 		for _, key := range r.cfg.ReleaseNotes.Jira.SkipKeys {

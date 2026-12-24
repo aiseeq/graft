@@ -32,9 +32,6 @@ var sweepTimeout = 3 * time.Minute
 const (
 	// sweepReads is how many items the sweep reads from Jira at once.
 	sweepReads = 8
-	// sweepMargin widens the walk that tells where a commit is, so a commit
-	// of the window behind an older merge is still found.
-	sweepMargin = 30 * 24 * time.Hour
 )
 
 func dailySweepTimeout() time.Duration {
@@ -270,28 +267,21 @@ func readSweepRecord(repo *gitx.Repo, target string) (head string, withheld []st
 	return fields[0], fields[1:], nil
 }
 
-// sweptCommit is one commit of an item: whether the target runs it and
-// whether the trunk has it; shipsNothing, on the target only as it changes
-// nothing there but approved_release.ignore_paths.
-type sweptCommit struct {
-	sha                             string
-	when                            time.Time
-	onTarget, inTrunk, shipsNothing bool
+// sweptItem is what git says of one item: whose work the target and the trunk
+// have, and when the newest commit naming it was made.
+type sweptItem struct {
+	newest            time.Time
+	onTarget, inTrunk keyWork
 }
 
-// onTargetWords says that the commits, all of them, are on the target, and
-// which of them only as they ship nothing to it.
-func onTargetWords(target string, commits []sweptCommit) string {
-	idle := 0
-	for _, c := range commits {
-		if c.shipsNothing {
-			idle++
-		}
-	}
+// onTargetWords says that the work, all of it, is on the target, and which of
+// its commits only as they ship nothing to it.
+func onTargetWords(target string, work keyWork) string {
+	idle := work.count(commitIdle)
 	switch idle {
 	case 0:
 		return "is on " + target
-	case len(commits):
+	case work.counted:
 		return "ships nothing to " + target + ", changing only approved_release.ignore_paths"
 	}
 	return fmt.Sprintf("is on %s, but for %d commits that ship nothing to it, changing only approved_release.ignore_paths", target, idle)
@@ -306,14 +296,14 @@ type sweepRun struct {
 	client *jira.Client
 	gate   *approvalGate
 	me     string
-	// head is the commit the target runs; since, where the window begins.
-	head   string
-	trunk  string
-	now    time.Time
-	since  time.Time
-	apply  bool
-	issues map[string]jira.Issue
-	items  map[string][]sweptCommit
+	// head is the commit the target runs, withheld those kept from it.
+	head     string
+	withheld []string
+	trunk    string
+	now      time.Time
+	apply    bool
+	issues   map[string]jira.Issue
+	items    map[string]sweptItem
 	// mover moves the items as a deploy would; tried are the items given
 	// to it, parentMoves those of them that are parents moved for their
 	// subtasks' work, a held one to be judged again before its handover.
@@ -355,7 +345,7 @@ func (a *App) sweepOnce(ctx context.Context, r *deployRun, snapshot func(context
 	if err != nil {
 		return err
 	}
-	s, err := a.sweepPass(r, head, withheld, apply)
+	s, err := a.sweepPass(ctx, r, head, withheld, apply)
 	if err != nil {
 		return err
 	}
@@ -371,39 +361,37 @@ func (a *App) sweepOnce(ctx context.Context, r *deployRun, snapshot func(context
 		how = "lists only (release_notes.sweep.apply is off; graft deploy sweep " + r.name + " --apply moves)"
 	}
 	a.printf("sweep %s: %d items in the commits of the last %d days on %s and %s; it %s", r.name, len(s.items), conf.Days, gitx.Short(head), s.trunk, how)
-	if len(s.items) == 0 && len(s.win.reverted) == 0 {
+	if len(s.items) == 0 {
 		return nil
 	}
 	if err := s.connect(ctx); err != nil {
 		return err
 	}
 	s.judge(ctx, s.items)
-	return s.keepHeld()
+	// A pass out of time knows of no item left: it is not done.
+	return errors.Join(s.keepHeld(), ctx.Err())
 }
 
-// sweepWindow is what git says of the window of a target running head: the
-// commits by item, the items a revert took work out of, and, read on the
-// first parent that asks, the items with work older than the window or only
-// on a local branch. One run reads it once: a deploy's release notes and its
-// sweep share it.
+// sweepWindow is what git says of the items with a commit in the window of a
+// target running head and, read on the first parent that asks, of those with
+// one only on a local branch. One run reads it once: a deploy's release notes
+// and its sweep share it.
 type sweepWindow struct {
-	key        string
-	trunk      string
-	now, since time.Time
-	items      map[string][]sweptCommit
-	reverted   map[string]bool
-	read       bool
-	older      map[string]bool
-	local      map[string]bool
+	key   string
+	trunk string
+	now   time.Time
+	items map[string]sweptItem
+	read  bool
+	local map[string]bool
 }
 
-// sweepPass groups, from git alone, the commits of the window of the target
-// running head by item.
-func (a *App) sweepPass(r *deployRun, head string, withheld []string, apply bool) (*sweepRun, error) {
+// sweepPass readies the judging, from git alone, of the items of the window
+// of the target running head.
+func (a *App) sweepPass(ctx context.Context, r *deployRun, head string, withheld []string, apply bool) (*sweepRun, error) {
 	conf := r.target.ReleaseNotes.Sweep
 	key := head + "\x00" + strings.Join(withheld, " ") + "\x00" + strconv.Itoa(conf.Days)
 	if r.sweepWindow == nil || r.sweepWindow.key != key {
-		w, err := readSweepWindow(r, head, withheld)
+		w, err := readSweepWindow(ctx, r, head, withheld)
 		if err != nil {
 			return nil, err
 		}
@@ -411,17 +399,18 @@ func (a *App) sweepPass(r *deployRun, head string, withheld []string, apply bool
 		r.sweepWindow = w
 	}
 	w := r.sweepWindow
-	return &sweepRun{app: a, r: r, conf: conf, notes: r.cfg.ReleaseNotes.Jira, head: head, trunk: w.trunk, now: w.now, since: w.since, apply: apply,
+	return &sweepRun{app: a, r: r, conf: conf, notes: r.cfg.ReleaseNotes.Jira, head: head, withheld: withheld, trunk: w.trunk, now: w.now, apply: apply,
 		issues: map[string]jira.Issue{}, items: w.items, win: w, judged: map[string]bool{}, glint: r.glint}, nil
 }
 
-func readSweepWindow(r *deployRun, head string, withheld []string) (*sweepWindow, error) {
-	known, err := r.repo.RevExists(head)
+func readSweepWindow(ctx context.Context, r *deployRun, head string, withheld []string) (*sweepWindow, error) {
+	now, err := deployNow()
 	if err != nil {
 		return nil, err
 	}
-	if !known {
-		return nil, fmt.Errorf("%s runs %s, which is unknown here (git fetch?)", r.name, gitx.Short(head))
+	newest, err := r.workHistory(head, withheld).since(now.AddDate(0, 0, -r.target.ReleaseNotes.Sweep.Days))
+	if err != nil {
+		return nil, err
 	}
 	remotes, err := r.repo.Remotes()
 	if err != nil {
@@ -431,16 +420,18 @@ func readSweepWindow(r *deployRun, head string, withheld []string) (*sweepWindow
 	if err != nil {
 		return nil, err
 	}
-	now, err := deployNow()
+	trunkHead, err := r.repo.Git("rev-parse", trunk+"^{commit}")
 	if err != nil {
 		return nil, err
 	}
-	since := now.AddDate(0, 0, -r.target.ReleaseNotes.Sweep.Days)
-	items, reverted, err := sweepItems(r, head, trunk, withheld, since)
-	if err != nil {
-		return nil, err
+	keys := slices.Collect(maps.Keys(newest))
+	onTarget := keyWorkOnTarget(ctx, r, head, withheld, keys)
+	inTrunk := keyWorkOnTarget(ctx, r, strings.TrimSpace(trunkHead), nil, keys)
+	w := &sweepWindow{trunk: trunk, now: now, items: map[string]sweptItem{}}
+	for key, at := range newest {
+		w.items[key] = sweptItem{newest: at, onTarget: onTarget[key], inTrunk: inTrunk[key]}
 	}
-	return &sweepWindow{trunk: trunk, now: now, since: since, items: items, reverted: reverted}, nil
+	return w, nil
 }
 
 // connect reads who owns the Jira token and readies the checks of the moves.
@@ -501,22 +492,10 @@ func (s *sweepRun) keepHeld() error {
 }
 
 // judge moves and lists the items, then prints what is to look at.
-func (s *sweepRun) judge(ctx context.Context, items map[string][]sweptCommit) {
-	keys := slices.Sorted(func(yield func(string) bool) {
-		for k := range items {
-			if !yield(k) {
-				return
-			}
-		}
-	})
-	// A revert leaves no commit of its item, yet its parent is listed: what
-	// of its work the target runs is unknown.
-	withReverted := keys
-	if s.win != nil {
-		withReverted = uniqueSorted(append(slices.Collect(maps.Keys(s.win.reverted)), keys...))
-	}
-	s.read(ctx, withReverted)
-	s.parents(ctx, withReverted)
+func (s *sweepRun) judge(ctx context.Context, items map[string]sweptItem) {
+	keys := slices.Sorted(maps.Keys(items))
+	s.read(ctx, keys)
+	s.parents(ctx, keys)
 	for _, key := range keys {
 		if issue, ok := s.issues[key]; ok && !s.judged[key] && !isSkipKey(s.notes.SkipKeys, key) {
 			s.item(ctx, issue, items[key])
@@ -530,277 +509,6 @@ func (s *sweepRun) judge(ctx context.Context, items map[string][]sweptCommit) {
 	} else if len(s.judged) == 0 {
 		s.app.printf("sweep %s: nothing to move or look at", s.r.name)
 	}
-}
-
-// revertedIn names the commits the reverts among commits revert; a name that
-// resolves to no commit counts for nothing.
-func revertedIn(r *deployRun, commits []loggedCommit) (map[string]bool, error) {
-	reverted := map[string]bool{}
-	plain := make([]deliveredCommit, len(commits))
-	for i := range commits {
-		plain[i] = commits[i].deliveredCommit
-	}
-	removing, err := workRemovingReverts(r.repo, plain)
-	if err != nil {
-		return nil, err
-	}
-	for _, c := range commits {
-		if !removing[c.sha] {
-			continue
-		}
-		for _, m := range revertsRe.FindAllStringSubmatch(c.body, -1) {
-			if full, err := r.repo.Git("rev-parse", "--verify", "--quiet", m[1]+"^{commit}"); err == nil {
-				reverted[strings.TrimSpace(full)] = true
-			}
-		}
-	}
-	return reverted, nil
-}
-
-// sweepItems groups the commits of the window, on any remote branch or on
-// the target, merges left out, by the item each is the work of. A revert and
-// the commits it reverts are left out: together they deliver nothing;
-// reverted names the items of both, whose work a revert took out. Commits
-// withheld from the target are not on it, though its history has them,
-// whatever their content.
-func sweepItems(r *deployRun, head, trunk string, withheld []string, since time.Time) (map[string][]sweptCommit, map[string]bool, error) {
-	commits, err := sweepLog(r, since, "--remotes", head)
-	if err != nil {
-		return nil, nil, err
-	}
-	onTarget, inTrunk, sameHeadTrunk, err := sweepCommitSets(r, head, trunk, since)
-	if err != nil {
-		return nil, nil, err
-	}
-	reverted, err := revertedIn(r, commits)
-	if err != nil {
-		return nil, nil, err
-	}
-	picks, err := pickedOnto(r, commits, onTarget, withheld)
-	if err != nil {
-		return nil, nil, err
-	}
-	keyRe := projectKeyRe(r.cfg)
-	items := map[string][]sweptCommit{}
-	revertedKeys := map[string]bool{}
-	plain := make([]deliveredCommit, len(commits))
-	for i := range commits {
-		plain[i] = commits[i].deliveredCommit
-	}
-	removing, err := workRemovingReverts(r.repo, plain)
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, c := range commits {
-		keys := workKeys(keyRe, r.target.ApprovedRelease, c.deliveredCommit)
-		if removing[c.sha] || reverted[c.sha] {
-			for _, key := range keys {
-				revertedKeys[key] = true
-			}
-			continue
-		}
-		if len(keys) == 0 {
-			continue
-		}
-		held := slices.Contains(withheld, c.sha) && !picks.onTarget[c.sha]
-		sc := sweptCommit{sha: c.sha, when: c.when, onTarget: onTarget[c.sha] && !held || picks.onTarget[c.sha], inTrunk: inTrunk[c.sha]}
-		// A pick is in the trunk when what it took is.
-		if took := picks.took[c.sha]; len(took) > 0 && !sc.inTrunk {
-			sc.inTrunk = !slices.ContainsFunc(took, func(sha string) bool { return !inTrunk[sha] })
-		}
-		if err := sc.byContent(r, head, trunk, c.parent, sameHeadTrunk, held); err != nil {
-			return nil, nil, err
-		}
-		for _, key := range keys {
-			items[key] = append(items[key], sc)
-		}
-	}
-	return items, revertedKeys, nil
-}
-
-func sweepCommitSets(r *deployRun, head, trunk string, since time.Time) (map[string]bool, map[string]bool, bool, error) {
-	onTarget, err := revSet(r.repo, head, since.Add(-sweepMargin))
-	if err != nil {
-		return nil, nil, false, err
-	}
-	inTrunk, err := revSet(r.repo, trunk, since.Add(-sweepMargin))
-	if err != nil {
-		return nil, nil, false, err
-	}
-	sameHeadTrunk, err := sameCommit(r, head, trunk)
-	if err != nil {
-		return nil, nil, false, err
-	}
-	return onTarget, inTrunk, sameHeadTrunk, nil
-}
-
-func sameCommit(r *deployRun, a, b string) (bool, error) {
-	refs, err := r.repo.Git("rev-parse", a+"^{commit}", b+"^{commit}")
-	if err != nil {
-		return false, err
-	}
-	resolved := strings.Fields(refs)
-	return len(resolved) == 2 && resolved[0] == resolved[1], nil
-}
-
-// pickedRe is the line git cherry-pick -x adds; a commit that takes another
-// in a shape of its own can name it the same way.
-var pickedRe = regexp.MustCompile(`(?m)^\(cherry picked from commit ([0-9a-f]{7,40})\)\s*$`)
-
-// picks are the commits the target runs as picks: onTarget the commits
-// picked, took what each pick on the target names.
-type picks struct {
-	onTarget map[string]bool
-	took     map[string][]string
-}
-
-// pickedOnto reads the picks among the commits the target runs; a name
-// that resolves to no commit counts for nothing.
-func pickedOnto(r *deployRun, commits []loggedCommit, onTarget map[string]bool, withheld []string) (picks, error) {
-	p := picks{onTarget: map[string]bool{}, took: map[string][]string{}}
-	for _, c := range commits {
-		if !onTarget[c.sha] || slices.Contains(withheld, c.sha) {
-			continue
-		}
-		for _, m := range pickedRe.FindAllStringSubmatch(c.body, -1) {
-			full, err := r.repo.Git("rev-parse", "--verify", "--quiet", m[1]+"^{commit}")
-			if gitx.ExitCode(err) == 1 {
-				continue
-			}
-			if err != nil {
-				return p, err
-			}
-			sha := strings.TrimSpace(full)
-			p.onTarget[sha] = true
-			p.took[c.sha] = append(p.took[c.sha], sha)
-		}
-	}
-	return p, nil
-}
-
-// loggedCommit is a commit of the sweep's window.
-type loggedCommit struct {
-	deliveredCommit
-	when time.Time
-	// parent is its parent, "" for a root commit.
-	parent string
-}
-
-// sweepLog lists the commits of the window on any remote branch or on head,
-// merges left out.
-func sweepLog(r *deployRun, since time.Time, revs ...string) ([]loggedCommit, error) {
-	args := []string{"log", "--no-merges", "--format=%H%x1f%ct%x1f%P%x1f%s%x1f%b%x1e"}
-	if !since.IsZero() {
-		args = append(args, "--since="+since.Format(time.RFC3339))
-	}
-	args = append(args, revs...)
-	out, err := r.repo.Git(args...)
-	if err != nil {
-		return nil, err
-	}
-	var commits []loggedCommit
-	for rec := range strings.SplitSeq(out, "\x1e") {
-		rec = strings.TrimLeft(rec, "\n")
-		if rec == "" {
-			continue
-		}
-		f := strings.SplitN(rec, "\x1f", 5)
-		if len(f) != 5 {
-			return nil, fmt.Errorf("unexpected git log record %q", rec)
-		}
-		sec, err := strconv.ParseInt(f[1], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("unexpected commit time %q of %s", f[1], f[0])
-		}
-		commits = append(commits, loggedCommit{deliveredCommit{sha: f[0], subject: f[3], body: f[4]}, time.Unix(sec, 0), f[2]})
-	}
-	return commits, nil
-}
-
-// byContent completes where the commit is by content: one a release branch
-// took runs on the target, and is in the trunk, under another hash.
-func (sc *sweptCommit) byContent(r *deployRun, head, trunk, parent string, sameHeadTrunk, withheld bool) error {
-	if parent == "" {
-		return nil
-	}
-	var err error
-	if withheld {
-		// The target does not run a commit withheld from it, whatever it
-		// has by content: only whether the trunk has it is asked.
-		if !sc.inTrunk {
-			sc.inTrunk, err = landed(r, trunk, sc.sha, parent, nil)
-		}
-		return err
-	}
-	if sc.onTarget && !sc.inTrunk {
-		if sc.inTrunk, err = landed(r, trunk, sc.sha, parent, nil); err != nil {
-			return err
-		}
-	}
-	if !sc.onTarget && !sc.inTrunk {
-		if sc.inTrunk, err = landed(r, trunk, sc.sha, parent, nil); err != nil || !sc.inTrunk {
-			return err
-		}
-	}
-	if sameHeadTrunk && sc.inTrunk {
-		sc.onTarget = true
-	}
-	if sc.inTrunk && !sc.onTarget {
-		if sc.onTarget, err = landed(r, head, sc.sha, parent, nil); err != nil || sc.onTarget || r.target.ApprovedRelease == nil {
-			return err
-		}
-		if sc.onTarget, err = landed(r, head, sc.sha, parent, r.target.ApprovedRelease); err != nil || !sc.onTarget {
-			return err
-		}
-		// What the target lacks is ignored files alone; the commit ships
-		// nothing only when it changes nothing else.
-		sc.shipsNothing, err = changesOnlyIgnored(r, sc.sha, parent, r.target.ApprovedRelease)
-	}
-	return err
-}
-
-// changesOnlyIgnored tells whether commit sha changes, against parent, no
-// file but the version files and the files conf ignores.
-func changesOnlyIgnored(r *deployRun, sha, parent string, conf *config.ApprovedRelease) (bool, error) {
-	out, err := r.repo.Git("diff-tree", "-r", "-z", "--name-only", "--no-renames", parent, sha)
-	if err != nil {
-		return false, err
-	}
-	files, ignored := classifyShipChanges(strings.Split(out, "\x00"), r.cfg.VersionFiles(), conf)
-	return len(files) == 0 && len(ignored) > 0, nil
-}
-
-// landed tells whether rev has the change of commit sha by content: put onto
-// rev, the commit changes no file but the version files and, with conf, the
-// files it ignores; a conflict counts as a change. A cherry-pick, two
-// commits taken in one, a commit of docs alone land; a change rev has
-// changed further since conflicts, and does not.
-func landed(r *deployRun, rev, sha, parent string, conf *config.ApprovedRelease) (bool, error) {
-	out, err := r.repo.Git("merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "--merge-base="+parent, rev, sha)
-	if err != nil && gitx.ExitCode(err) != 1 {
-		return false, err
-	}
-	// The tree, then the files in conflict.
-	tree, conflicts, _ := strings.Cut(out, "\x00")
-	diff, err := r.repo.Git("diff", "-z", "--name-only", "--no-renames", rev, tree)
-	if err != nil {
-		return false, err
-	}
-	files, _ := classifyShipChanges(slices.Concat(strings.Split(conflicts, "\x00"), strings.Split(diff, "\x00")), r.cfg.VersionFiles(), conf)
-	return len(files) == 0, nil
-}
-
-// revSet is the set of commits rev reaches, back to since.
-func revSet(repo *gitx.Repo, rev string, since time.Time) (map[string]bool, error) {
-	out, err := repo.Git("rev-list", "--since="+since.Format(time.RFC3339), rev)
-	if err != nil {
-		return nil, err
-	}
-	set := map[string]bool{}
-	for sha := range strings.FieldsSeq(out) {
-		set[sha] = true
-	}
-	return set, nil
 }
 
 // Between the keys of one commit's subject: a key right after a work key by
@@ -887,68 +595,67 @@ func (s *sweepRun) read(ctx context.Context, keys []string) {
 	wg.Wait()
 }
 
-// item judges one item by its commits.
-func (s *sweepRun) item(ctx context.Context, issue jira.Issue, commits []sweptCommit) {
-
-	allOn := !slices.ContainsFunc(commits, func(c sweptCommit) bool { return !c.onTarget })
-	inTrunk := slices.ContainsFunc(commits, func(c sweptCommit) bool { return c.inTrunk })
+// item judges one item by what git says of its work.
+func (s *sweepRun) item(ctx context.Context, issue jira.Issue, item sweptItem) {
+	work, inTrunk := item.onTarget, item.inTrunk
 	key, status := issue.Key, issue.Status
-
 	switch {
 	case issue.Done:
-		if i := slices.IndexFunc(commits, func(c sweptCommit) bool { return !c.inTrunk }); i >= 0 {
-			s.list(ctx, issue, "%s is %s, but %s is not in %s", key, status, gitx.Short(commits[i].sha), s.trunk)
-		} else if i := slices.IndexFunc(commits, func(c sweptCommit) bool { return !c.onTarget }); i >= 0 {
-			s.list(ctx, issue, "%s is %s, but %s is not on %s yet", key, status, gitx.Short(commits[i].sha), s.r.name)
+		switch {
+		case inTrunk.state == keyWorkMissing:
+			s.list(ctx, issue, "%s is %s, but %s is not in %s", key, status, gitx.Short(inTrunk.missing[0]), s.trunk)
+		case work.state == keyWorkMissing:
+			s.list(ctx, issue, "%s is %s, but %s is not on %s yet", key, status, gitx.Short(work.missing[0]), s.r.name)
+		case work.state == keyWorkUndone && !slices.Contains(s.conf.Dropped, status):
+			s.list(ctx, issue, "%s is %s, but %s", key, status, work.off(s.r.name))
 		}
 	case issue.NotStarted || slices.Contains(s.notes.SkipStatuses, status):
 		// Not started, or put aside by hand: work in the trunk says otherwise.
-		if inTrunk {
+		if inTrunk.count(commitThere) > 0 {
 			s.list(ctx, issue, "%s is %s, but its commits are in %s", key, status, s.trunk)
 		}
 	case s.finishing(status):
 		// An item whose type the transition does not move is told by move.
-		s.finishingItem(ctx, issue, commits, allOn)
+		s.finishingItem(ctx, issue, item)
 	default:
 		// In work, whether a transition names the status or not.
-		newest := slices.MaxFunc(commits, func(a, b sweptCommit) int { return a.when.Compare(b.when) })
-		if days := int(s.now.Sub(newest.when).Hours() / 24); allOn && days >= s.conf.StaleDays {
-			s.list(ctx, issue, "%s is %s, but all its work %s, the newest commit %d days old", key, status, onTargetWords(s.r.name, commits), days)
+		if days := int(s.now.Sub(item.newest).Hours() / 24); work.state == keyWorkPresent && days >= s.conf.StaleDays {
+			s.list(ctx, issue, "%s is %s, but all its work %s, the newest commit %d days old", key, status, onTargetWords(s.r.name, work), days)
 		}
 	}
 }
 
-// finishingItem moves work the target runs in full and lists a partial
-// finishing item whose remaining commits are only on non-trunk branches.
-func (s *sweepRun) finishingItem(ctx context.Context, issue jira.Issue, commits []sweptCommit, allOn bool) {
-	if allOn {
-		s.move(ctx, issue, fmt.Sprintf("its work of the last %d days %s (commits: %d)", s.conf.Days, onTargetWords(s.r.name, commits), len(commits)), true, false)
-		return
+// finishingItem moves an item whose work the target has and lists one it may
+// have in part or not at all.
+func (s *sweepRun) finishingItem(ctx context.Context, issue jira.Issue, item sweptItem) {
+	work := item.onTarget
+	switch work.state {
+	case keyWorkPresent:
+		s.move(ctx, issue, fmt.Sprintf("its work %s (commits: %d)", onTargetWords(s.r.name, work), work.counted), true, false)
+	case keyWorkMissing:
+		s.listStaleFinishing(ctx, issue, item)
+	case keyWorkUndone:
+		// Work the trunk still has goes out with a release to come.
+		if item.inTrunk.state != keyWorkPresent {
+			s.list(ctx, issue, "%s stays %s: %s", issue.Key, issue.Status, work.off(s.r.name))
+		}
+	case keyWorkUnknown:
+		s.list(ctx, issue, "%s stays %s: %s", issue.Key, issue.Status, work.off(s.r.name))
 	}
-	s.listStaleFinishing(ctx, issue, commits)
 }
 
-// listStaleFinishing names a remote branch holding the first commit of a
-// finishing item that has some work on the target and none of its other work
-// in the trunk.
-func (s *sweepRun) listStaleFinishing(ctx context.Context, issue jira.Issue, commits []sweptCommit) {
-	onTarget, missingOffTrunk := 0, 0
-	for _, c := range commits {
-		if c.onTarget {
-			onTarget++
-		} else if !c.inTrunk {
-			missingOffTrunk++
-		}
-	}
-	if onTarget == 0 || missingOffTrunk != len(commits)-onTarget {
+// listStaleFinishing names a remote branch holding the first commit the
+// target lacks of a finishing item that has some work there, unless the trunk
+// has some of the rest: that goes out with a release to come.
+func (s *sweepRun) listStaleFinishing(ctx context.Context, issue jira.Issue, item sweptItem) {
+	missing := item.onTarget.missing
+	if len(missing) == item.onTarget.counted || slices.ContainsFunc(missing, func(sha string) bool { return item.inTrunk.commits[sha] != commitMissing }) {
 		return
 	}
-
-	i := slices.IndexFunc(commits, func(c sweptCommit) bool { return !c.onTarget })
 	branch := ""
-	branches, err := s.r.repo.RemoteBranchesContaining(commits[i].sha)
+	branches, err := s.r.repo.RemoteBranchesContaining(missing[0])
 	if err != nil {
-		s.app.warn("sweep %s: checking remote branches containing %s: %v", s.r.name, gitx.Short(commits[i].sha), err)
+		s.app.warn("sweep %s: checking remote branches containing %s: %v", s.r.name, gitx.Short(missing[0]), err)
 	} else {
 		names := make([]string, 0, len(branches))
 		for _, b := range branches {
@@ -963,7 +670,7 @@ func (s *sweepRun) listStaleFinishing(ctx context.Context, issue jira.Issue, com
 		}
 	}
 	s.list(ctx, issue, "%s is %s, but %d of its %d commits are neither on %s nor in the trunk: %s%s; a branch left from before a rebase is deleted, other work is deployed or brought in",
-		issue.Key, issue.Status, len(commits)-onTarget, len(commits), s.r.name, gitx.Short(commits[i].sha), branch)
+		issue.Key, issue.Status, len(missing), item.onTarget.counted, s.r.name, gitx.Short(missing[0]), branch)
 }
 
 // parents moves on a parent all of whose subtasks are done and whose work,
@@ -1047,105 +754,81 @@ func (s *sweepRun) finishParent(ctx context.Context, parent jira.Issue) {
 // parentStays says why the parent stays where it is, "" when all its
 // subtasks are done by Jira and all the work, its own and theirs, runs on
 // the target. Where the sweep cannot tell, the parent stays: a subtask
-// without a commit of the window, work a revert of the window took out,
-// work older than the window or only on a local branch. A commit withheld
-// from the target is not on it. A held parent is judged by this again
-// before any move.
+// without a commit, work git does not settle or only on a local branch. A
+// held parent is judged by this again before any move.
 func (s *sweepRun) parentStays(ctx context.Context, parent jira.Issue) string {
 	key, status := parent.Key, parent.Status
 	s.read(ctx, parent.Subtasks)
 	if slices.Contains(s.notes.SkipStatuses, status) {
 		return fmt.Sprintf("%s stays %s: status is configured to be skipped", key, status)
 	}
-	reverted := func(k string) string {
-		return fmt.Sprintf("%s stays %s: a revert of the last %d days took work of %s out, so what of it %s runs is unknown", key, status, s.conf.Days, k, s.r.name)
-	}
-	if sha, off := s.offTarget(key); off {
-		return fmt.Sprintf("%s stays %s: its own work is not on %s: %s", key, status, s.r.name, sha)
-	}
-	if s.win != nil && s.win.reverted[key] {
-		return reverted(key)
+	family := uniqueSorted(append([]string{key}, parent.Subtasks...))
+	works := s.works(ctx, family)
+	if work := works[key]; !work.none {
+		if why := work.off(s.r.name); why != "" {
+			return fmt.Sprintf("%s stays %s: %s", key, status, why)
+		}
 	}
 	for _, st := range parent.Subtasks {
 		issue, ok := s.issues[st]
+		work := works[st]
 		switch {
 		case !ok:
 			return fmt.Sprintf("%s stays %s: its subtask %s status is unknown", key, status, st)
 		case !issue.Done:
 			return fmt.Sprintf("%s stays %s: its subtask %s is %s", key, status, st, issue.Status)
-		case s.win != nil && s.win.reverted[st]:
-			return reverted(st)
-		case s.droppedWithoutWork(issue):
-			continue
-		case len(s.items[st]) == 0:
-			return fmt.Sprintf("%s stays %s: its subtask %s has no commit of the last %d days that %s or a remote branch has, so whether its work is on %[5]s is unknown", key, status, st, s.conf.Days, s.r.name)
-		}
-		if sha, off := s.offTarget(st); off {
-			return fmt.Sprintf("%s stays %s: its subtask %s has work not on %s: %s", key, status, st, s.r.name, sha)
+		case work.none && slices.Contains(s.conf.Dropped, issue.Status):
+			// Closed without work.
+		case work.none:
+			return fmt.Sprintf("%s stays %s: its subtask %s has no commit that %s or a remote branch has, so whether its work is on %[4]s is unknown", key, status, st, s.r.name)
+		case work.state != keyWorkPresent:
+			return fmt.Sprintf("%s stays %s: its subtask %s: %s", key, status, st, work.off(s.r.name))
 		}
 	}
-	family := uniqueSorted(append([]string{key}, parent.Subtasks...))
-	if err := s.readHistory(); err != nil {
-		return fmt.Sprintf("%s stays %s: its work outside the last %d days could not be read: %v", key, status, s.conf.Days, err)
+	if err := s.readLocal(); err != nil {
+		return fmt.Sprintf("%s stays %s: the local branches could not be read: %v", key, status, err)
 	}
-	if older := slices.DeleteFunc(slices.Clone(family), func(k string) bool { return !s.win.older[k] }); len(older) > 0 {
-		return fmt.Sprintf("%s stays %s: %s has work older than the last %d days, so whether %s runs it is unknown", key, status, strings.Join(older, ", "), s.conf.Days, s.r.name)
-	}
-	if local := slices.DeleteFunc(slices.Clone(family), func(k string) bool { return !s.win.local[k] }); len(local) > 0 {
+	if local := slices.DeleteFunc(family, func(k string) bool { return !s.win.local[k] }); len(local) > 0 {
 		return fmt.Sprintf("%s stays %s: %s has work only on a local branch, so whether %s runs it is unknown", key, status, strings.Join(local, ", "), s.r.name)
 	}
 	return ""
 }
 
-// droppedWithoutWork tells whether a configured closed-without-work subtask
-// has no commits in the sweep window.
-func (s *sweepRun) droppedWithoutWork(issue jira.Issue) bool {
-	return len(s.items[issue.Key]) == 0 && slices.Contains(s.conf.Dropped, issue.Status)
+// works tells of the items, of the window or not, whether the target has
+// their work.
+func (s *sweepRun) works(ctx context.Context, keys []string) map[string]keyWork {
+	works := map[string]keyWork{}
+	var others []string
+	for _, key := range keys {
+		if item, ok := s.items[key]; ok {
+			works[key] = item.onTarget
+		} else {
+			others = append(others, key)
+		}
+	}
+	if len(others) > 0 {
+		maps.Copy(works, keyWorkOnTarget(ctx, s.r, s.head, s.withheld, others))
+	}
+	return works
 }
 
-// offTarget names the first commit of the item the target does not run.
-func (s *sweepRun) offTarget(key string) (string, bool) {
-	i := slices.IndexFunc(s.items[key], func(c sweptCommit) bool { return !c.onTarget })
-	if i < 0 {
-		return "", false
-	}
-	return gitx.Short(s.items[key][i].sha), true
-}
-
-// readHistory reads, once a run, the work the window does not show: the
-// items with a commit older than it on a remote branch or the target, and
-// those with one only on a local branch, which neither has.
-func (s *sweepRun) readHistory() error {
-	if s.win == nil {
-		s.win = &sweepWindow{since: s.since}
-	}
-	w := s.win
-	if w.read {
+// readLocal reads, once a run, the items with work only on a local branch,
+// which neither the target nor a remote has.
+func (s *sweepRun) readLocal() error {
+	if s.win.read {
 		return nil
 	}
+	commits, err := logCommits(s.r.repo, "--no-merges", "--branches", "--not", "--remotes", s.head)
+	if err != nil {
+		return err
+	}
+	s.win.local, s.win.read = map[string]bool{}, true
 	keyRe := projectKeyRe(s.r.cfg)
-	keys := func(revs ...string) (map[string]bool, error) {
-		commits, err := sweepLog(s.r, time.Time{}, revs...)
-		if err != nil {
-			return nil, err
+	for _, c := range commits {
+		for _, key := range workKeys(keyRe, s.r.target.ApprovedRelease, c) {
+			s.win.local[key] = true
 		}
-		found := map[string]bool{}
-		for _, c := range commits {
-			for _, k := range workKeys(keyRe, s.r.target.ApprovedRelease, c.deliveredCommit) {
-				found[k] = true
-			}
-		}
-		return found, nil
 	}
-	older, err := keys("--until="+w.since.Format(time.RFC3339), "--remotes", s.head)
-	if err != nil {
-		return fmt.Errorf("reading the history before the window: %w", err)
-	}
-	local, err := keys("--branches", "--not", "--remotes", s.head)
-	if err != nil {
-		return fmt.Errorf("reading the local branches: %w", err)
-	}
-	w.older, w.local, w.read = older, local, true
 	return nil
 }
 
@@ -1452,7 +1135,7 @@ func (a *App) heldParents(r *deployRun, target func(context.Context) (string, []
 			if err != nil {
 				return nil, "", err
 			}
-			pass, err := a.sweepPass(r, head, withheld, true)
+			pass, err := a.sweepPass(ctx, r, head, withheld, true)
 			if err != nil {
 				return nil, "", err
 			}

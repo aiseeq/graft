@@ -132,8 +132,8 @@ func TestSweepParentStaysForASubtaskNotDone(t *testing.T) {
 // parent itself, keeps the parent where it is.
 func TestSweepParentStaysForWorkOffTheTarget(t *testing.T) {
 	for _, tc := range []struct{ name, off, want string }{
-		{"subtask", "feat: PROJ-22 on a branch", "PROJ-20 stays In Progress: its subtask PROJ-22 has work not on up"},
-		{"parent", "feat: PROJ-20 on a branch", "PROJ-20 stays In Progress: its own work is not on up"},
+		{"subtask", "feat: PROJ-22 on a branch", "PROJ-20 stays In Progress: its subtask PROJ-22: its commits not on up: "},
+		{"parent", "feat: PROJ-20 on a branch", "PROJ-20 stays In Progress: its commits not on up: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := parentRepo(t, upTransition, "Done", "Done")
@@ -172,49 +172,43 @@ func TestSweepParentStaysForWithheldSubtaskWork(t *testing.T) {
 	if got := d.statusOf("PROJ-20"); got != "In Progress" {
 		t.Fatalf("PROJ-20 is %s, want In Progress\n%s", got, out)
 	}
-	wantLines(t, out, []string{"PROJ-20 stays In Progress: its subtask PROJ-22 has work not on upw: " + withheld[:12]}, nil)
+	wantLines(t, out, []string{"PROJ-20 stays In Progress: its subtask PROJ-22: its work is not on upw: " + withheld[:12] + " is withheld from the target"}, nil)
 }
 
 // Where the sweep cannot tell whether the work is on the target, the parent
-// stays and says so: a subtask without a commit of the window, one whose
-// work a revert took out, one with work older than the window.
+// stays and says so: a subtask without a commit, one whose work a revert
+// took out, one with work only on a local branch.
 func TestSweepParentStaysWhereTheWorkIsUnknown(t *testing.T) {
-	old := time.Now().Add(-40 * 24 * time.Hour).Format(time.RFC3339)
 	for _, tc := range []struct {
 		name string
 		work func(d *deployFixture)
 		want string
 	}{
 		{"no commit", func(d *deployFixture) { d.pushCommits("feat: PROJ-21 a") },
-			"PROJ-20 stays In Progress: its subtask PROJ-22 has no commit of the last 30 days that up or a remote branch has, so whether its work is on up is unknown"},
+			"PROJ-20 stays In Progress: its subtask PROJ-22 has no commit that up or a remote branch has, so whether its work is on up is unknown"},
 		{"reverted", func(d *deployFixture) {
 			d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b")
 			d.git("-c", "core.hooksPath=/dev/null", "revert", "--no-edit", "HEAD")
 			d.git("push", "-q", "origin", d.git("branch", "--show-current"))
-		}, "PROJ-20 stays In Progress: a revert of the last 30 days took work of PROJ-22 out, so what of it up runs is unknown"},
-		{"partly reverted", func(d *deployFixture) {
-			d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b", "feat: PROJ-22 c")
-			d.git("-c", "core.hooksPath=/dev/null", "revert", "--no-edit", "HEAD")
-			d.git("push", "-q", "origin", d.git("branch", "--show-current"))
-		}, "PROJ-20 stays In Progress: a revert of the last 30 days took work of PROJ-22 out, so what of it up runs is unknown"},
+		}, "PROJ-20 stays In Progress: its subtask PROJ-22: its work is not on up: "},
 		{"parent reverted", func(d *deployFixture) {
 			d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b", "feat: PROJ-20 p")
 			d.git("-c", "core.hooksPath=/dev/null", "revert", "--no-edit", "HEAD")
 			d.git("push", "-q", "origin", d.git("branch", "--show-current"))
-		}, "PROJ-20 stays In Progress: a revert of the last 30 days took work of PROJ-20 out, so what of it up runs is unknown"},
+		}, "PROJ-20 stays In Progress: its work is not on up: "},
 		{"all reverted", func(d *deployFixture) {
 			d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b")
 			d.git("-c", "core.hooksPath=/dev/null", "revert", "--no-edit", "HEAD")
 			d.git("-c", "core.hooksPath=/dev/null", "revert", "--no-edit", "HEAD~2")
 			d.git("push", "-q", "origin", d.git("branch", "--show-current"))
-		}, "PROJ-20 stays In Progress: a revert of the last 30 days took work of PROJ-21 out, so what of it up runs is unknown"},
+		}, "PROJ-20 stays In Progress: its subtask PROJ-21: its work is not on up: "},
 		{"revert without a key", func(d *deployFixture) {
 			d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b")
 			sha := d.git("rev-parse", "HEAD")
 			d.git("revert", "--no-commit", "HEAD")
 			d.git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "revert: undo the last change", "-m", "This reverts commit "+sha+".")
 			d.git("push", "-q", "origin", d.git("branch", "--show-current"))
-		}, "PROJ-20 stays In Progress: a revert of the last 30 days took work of PROJ-22 out, so what of it up runs is unknown"},
+		}, "PROJ-20 stays In Progress: its subtask PROJ-22: its work is not on up: "},
 		{"local branch", func(d *deployFixture) {
 			d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b")
 			trunk := d.git("branch", "--show-current")
@@ -223,15 +217,6 @@ func TestSweepParentStaysWhereTheWorkIsUnknown(t *testing.T) {
 			d.mustPlainCommit("feat: PROJ-22 not pushed")
 			d.git("checkout", "-q", trunk)
 		}, "PROJ-20 stays In Progress: PROJ-22 has work only on a local branch, so whether up runs it is unknown"},
-		{"older", func(d *deployFixture) {
-			d.write("old.txt", "x\n")
-			d.git("add", "-A")
-			if out, code := d.exec(d.work, "", "env", "GIT_COMMITTER_DATE="+old, "GIT_AUTHOR_DATE="+old,
-				"git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "feat: PROJ-22 long ago"); code != 0 {
-				t.Fatalf("old commit: exit %d\n%s", code, out)
-			}
-			d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b")
-		}, "PROJ-20 stays In Progress: PROJ-22 has work older than the last 30 days, so whether up runs it is unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := parentRepo(t, upTransition, "Done", "Done")
@@ -241,6 +226,44 @@ func TestSweepParentStaysWhereTheWorkIsUnknown(t *testing.T) {
 				t.Fatalf("PROJ-20 is %s, want In Progress\n%s", got, out)
 			}
 			wantLines(t, out, []string{tc.want}, nil)
+		})
+	}
+}
+
+// The work of any age counts, and what is left of it once a revert took a
+// part out.
+func TestSweepParentGoesOnWithOlderWorkButNotPartlyReverted(t *testing.T) {
+	old := time.Now().Add(-40 * 24 * time.Hour).Format(time.RFC3339)
+	for _, tc := range []struct {
+		name   string
+		status string
+		work   func(d *deployFixture)
+	}{
+		{"partly reverted", "In Progress", func(d *deployFixture) {
+			d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b", "feat: PROJ-22 c")
+			d.git("-c", "core.hooksPath=/dev/null", "revert", "--no-edit", "HEAD")
+			d.git("push", "-q", "origin", d.git("branch", "--show-current"))
+		}},
+		{"older", "Testing", func(d *deployFixture) {
+			d.write("old.txt", "x\n")
+			d.git("add", "-A")
+			if out, code := d.exec(d.work, "", "env", "GIT_COMMITTER_DATE="+old, "GIT_AUTHOR_DATE="+old,
+				"git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "feat: PROJ-22 long ago"); code != 0 {
+				t.Fatalf("old commit: exit %d\n%s", code, out)
+			}
+			d.pushCommits("feat: PROJ-21 a", "feat: PROJ-22 b")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := parentRepo(t, upTransition, "Done", "Done")
+			tc.work(d)
+			out := d.mustGraft("deploy", "up")
+			if got := d.statusOf("PROJ-20"); got != tc.status {
+				t.Fatalf("PROJ-20 is %s, want %s\n%s", got, tc.status, out)
+			}
+			if tc.status == "In Progress" {
+				wantLines(t, out, []string{"PROJ-20 stays In Progress: its subtask PROJ-22: whether its work is on up is unknown, look at it by hand: ", "; the rest of it is there"}, nil)
+			}
 		})
 	}
 }
@@ -353,7 +376,7 @@ func TestSweepWithheldWhereTheTargetRunsTheTrunk(t *testing.T) {
 			t.Errorf("%s is %s, want In Progress\n%s", key, got, out)
 		}
 	}
-	wantLines(t, out, []string{"PROJ-20 stays In Progress: its subtask PROJ-22 has work not on upw: " + sub[:12]}, nil)
+	wantLines(t, out, []string{"PROJ-20 stays In Progress: its subtask PROJ-22: its work is not on upw: " + sub[:12] + " is withheld from the target"}, nil)
 }
 
 // A held parent that gets a commit of its own moves at that deploy only as
@@ -409,7 +432,7 @@ func TestSweepItemHeldForItsComment(t *testing.T) {
 	if got := d.statusOf("PROJ-10"); got != "Ready for release" {
 		t.Fatalf("PROJ-10 is %s without its comment, want Ready for release\n%s", got, out)
 	}
-	wantLines(t, out, []string{"graft: PROJ-10: NOT MOVED to Done", "PROJ-10 stays Ready for release though its work of the last 30 days is on swept (commits: 1): its move to Done is held"}, nil)
+	wantLines(t, out, []string{"graft: PROJ-10: NOT MOVED to Done", "PROJ-10 stays Ready for release though its work is on swept (commits: 1): its move to Done is held"}, nil)
 	d.jira.mu.Lock()
 	d.jira.written = map[string][]fakeComment{"PROJ-10": {{author: "me", text: "How to check: open it", created: time.Now()}}}
 	d.jira.mu.Unlock()
