@@ -138,7 +138,10 @@ type Runner struct {
 	// gate of it to judge a light gate by and is not read for one.
 	NewTree bool
 	// GateBase is the commit or tree changed-line checks use during a gate.
-	GateBase             string
+	GateBase string
+	// GateCommitHead returns the HEAD to attribute a gate run to when its
+	// checkout is suitable for recording a commit.
+	GateCommitHead       func() (string, error)
 	gateFindings         string
 	goFixStep            bool // the running step is the gate's go fix -diff
 	refusalMarkerWarning sync.Once
@@ -368,6 +371,7 @@ type frame struct {
 	rerunPlace         *loadgate.RerunPlace
 	task               string
 	gateKey            string
+	commit             string
 	// hostWroteKey is the unfilled source key for the running step.
 	hostWroteKey string
 	ctx          context.Context
@@ -2063,6 +2067,13 @@ func vetSkipped(dir string, exclude []string) bool {
 	})
 }
 
+func (r *Runner) gateCommitHead() (string, error) {
+	if r.Stats == nil || r.GateCommitHead == nil {
+		return "", nil
+	}
+	return r.GateCommitHead()
+}
+
 // Gate runs the commit gate with stdin closed.
 func (r *Runner) Gate(ctx context.Context) (err error) {
 	return r.GateWithAdvisory(ctx, nil, nil)
@@ -2105,7 +2116,20 @@ func (r *Runner) GateWithAdvisory(ctx context.Context, advisory func(string) boo
 	}
 	f := r.begin(ctx, stats.GateTask)
 	f.gateKey = r.gateKey
-	defer func() { r.end(f, err) }()
+	commit, commitErr := r.gateCommitHead()
+	if commitErr != nil && r.Stats != nil {
+		r.Stats.Warn(fmt.Errorf("checking gate commit: %w", commitErr))
+	}
+	defer func() {
+		after, afterErr := r.gateCommitHead()
+		if afterErr != nil && r.Stats != nil {
+			r.Stats.Warn(fmt.Errorf("checking gate commit after run: %w", afterErr))
+		}
+		if commitErr == nil && afterErr == nil && commit != "" && after == commit {
+			f.commit = commit
+		}
+		r.end(f, err)
+	}()
 	r.recordRushEntry(f, spans)
 	nestedAdmitted := r.heavy > 0 || os.Getenv(AdmittedEnv) != ""
 	if !light {
@@ -6202,6 +6226,7 @@ func (r *Runner) end(f *frame, err error) stats.Usage {
 	rec.In, rec.Steps, rec.Host, rec.Here, rec.PCSteps = f.in, f.steps, r.hostOf(f), f.here, f.pcSteps
 	rec.Mark, rec.WaitedBehind, rec.CgroupPeakMB, rec.PIDsPeak = f.mark, f.waitedBehind, f.cgroupPeakMB, f.pidsPeak
 	rec.GateKey = gateKeyForFrame(f)
+	rec.Commit = f.commit
 	if f.releaseAdmission != nil {
 		if releaseErr := f.releaseAdmission(); releaseErr != nil {
 			fmt.Fprintf(r.Stderr, "graft: %s: releasing admission: %v\n", f.task, releaseErr)

@@ -102,6 +102,7 @@ type Record struct {
 	// first word of its command>.
 	Profile string `json:"profile,omitempty"`
 	Task    string `json:"task"`
+	Commit  string `json:"commit,omitempty"`
 	GateKey string `json:"gate_key,omitempty"`
 	// CacheChanged names the key components that differ from the last pass.
 	CacheChanged []string `json:"cache_changed,omitempty"`
@@ -224,8 +225,8 @@ func CommandRecord(now time.Time, project, task, command, top, run string, wall,
 }
 
 // CacheHitRecord creates the journal row for a cached gate pass.
-func CacheHitRecord(now time.Time, project string) Record {
-	return Record{Kind: KindCacheHit, Task: GateTask, Project: project, Exit: 0, Time: now}
+func CacheHitRecord(now time.Time, project, commit string) Record {
+	return Record{Kind: KindCacheHit, Task: GateTask, Project: project, Commit: commit, Exit: 0, Time: now}
 }
 
 // CacheMiss returns a stats line naming the key components that changed.

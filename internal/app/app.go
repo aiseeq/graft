@@ -227,6 +227,7 @@ func (a *App) runner(repo *gitx.Repo, cfg *config.Config) *tasks.Runner {
 		r.LightLimit = userconfig.DefaultLimits.Light
 	}
 	r.Repo, r.LockDir = repo, lockDir(repo)
+	r.GateCommitHead = func() (string, error) { return gateStatsHead(r.Repo, r.Config) }
 	var raised installRaiseGate
 	r.InstallPrepare = func(ctx context.Context) (string, error) {
 		raised = installRaiseGate{}
