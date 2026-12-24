@@ -673,19 +673,14 @@ func orphans() ([]int, error) {
 }
 
 // isZombie tells whether pid has exited and waits to be reaped; a pid gone
-// meanwhile counts as one.
+// meanwhile counts as one, a process that lost only its main thread does not.
 func isZombie(pid int) (bool, error) {
-	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	stat, err := akitproc.ReadStat("/proc", pid)
 	if Gone(err) {
 		return true, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("state of process %d: %w", pid, err)
 	}
-	// The state follows the command name, which may hold ") ".
-	i := strings.LastIndexByte(string(data), ')')
-	if i < 0 || i+2 >= len(data) {
-		return false, fmt.Errorf("/proc/%d/stat: no state in %q", pid, data)
-	}
-	return data[i+2] == 'Z', nil
+	return stat.Ended(), nil
 }

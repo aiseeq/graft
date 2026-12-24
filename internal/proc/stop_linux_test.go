@@ -84,6 +84,54 @@ func TestStubbornCommand(t *testing.T) {
 	}
 }
 
+// headlessEnv makes the test binary a process whose main thread has ended while
+// its others run on, with a stubborn command below it.
+const headlessEnv = "GRAFT_TEST_HEADLESS"
+
+// Only init is sure to run on the main thread.
+func init() {
+	if os.Getenv(headlessEnv) == "" {
+		return
+	}
+	if err := os.Unsetenv(headlessEnv); err != nil {
+		panic(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestStubbornCommand$")
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		panic(err)
+	}
+	go func() {
+		time.Sleep(30 * time.Second)
+		os.Exit(1)
+	}()
+	_, _, err := unix.Syscall(unix.SYS_EXIT, 0, 0, 0)
+	panic(err)
+}
+
+// The kernel calls a process whose main thread has ended a zombie while its
+// other threads run, as those of a killed go do for a while on a busy machine.
+// It is alive, and so is what it started: a stop ends both.
+func TestStopReachesProcessWithoutMainThread(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "signals")
+	t.Setenv(stubbornEnv, path)
+	t.Setenv(headlessEnv, "1")
+	cmd, cancel := stoppable(t, true, 200*time.Millisecond, os.Args[0], "-test.run=^$")
+	start(t, cmd)
+	waitFile(t, path)
+	pids, err := descendants(cmd.Process.Pid)
+	if err != nil || len(pids) != 2 {
+		t.Fatalf("the step runs as %v, %v, want two processes", pids, err)
+	}
+	cancel()
+	_ = cmd.Wait()
+	for _, pid := range pids {
+		if err := syscall.Kill(pid, 0); err == nil {
+			t.Errorf("process %d outlived the stop", pid)
+		}
+	}
+}
+
 func stubborn(t *testing.T, reaped bool, grace time.Duration) (*exec.Cmd, func(), string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "signals")

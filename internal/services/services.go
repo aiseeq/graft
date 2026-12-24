@@ -439,7 +439,7 @@ func serviceExited(pid int, start string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("checking process %d: %w", pid, err)
 	}
-	return stat.Start != start || stat.State == "Z" || stat.State == "X", nil
+	return stat.Start != start || stat.Ended(), nil
 }
 
 func (m *Manager) stop(ctx context.Context, name string) error {
@@ -920,7 +920,7 @@ func (m *Manager) isService(name string, s *config.Service, pid int) (bool, erro
 		if err != nil {
 			return false, fmt.Errorf("checking process %d start time: %w", pid, err)
 		}
-		return stat.Start == start && stat.State != "Z" && stat.State != "X", nil
+		return stat.Start == start && !stat.Ended(), nil
 	}
 	cmdline, err := readServiceCmdline(pid)
 	if errors.Is(err, errors.ErrUnsupported) {
@@ -967,7 +967,7 @@ func sessionMembers(sid int) ([]int, error) {
 		if err != nil {
 			return nil, fmt.Errorf("reading process %d: %w", pid, err)
 		}
-		if stat.Sid != sid || stat.State == "Z" || stat.State == "X" {
+		if stat.Sid != sid || stat.Ended() {
 			continue
 		}
 		members = append(members, pid)
@@ -982,7 +982,7 @@ func dead(pid int) (bool, error) {
 		return true, nil
 	}
 	if err == nil {
-		return stat.State == "Z" || stat.State == "X", nil
+		return stat.Ended(), nil
 	}
 	if errors.Is(err, errors.ErrUnsupported) {
 		alive, aliveErr := proc.Alive(pid)
