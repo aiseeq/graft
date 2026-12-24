@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -872,6 +873,8 @@ func TestRemoteWorkerStatusControlsFallback(t *testing.T) {
 		{"started ok exit 125", `{"reason":"ok","stage":"run","queue_wait_ms":0,"started":true,"exit":125}`, "started", "", false},
 		{"started transfer failure", `{"reason":"transfer","stage":"send","queue_wait_ms":0,"started":true,"exit":125}`, "started", "исход на PC: transfer", false},
 		{"started queue wait", `{"reason":"ok","stage":"run","queue_wait_ms":37,"started":true,"exit":0}`, "started", "", false},
+		{"started with stages", `{"reason":"ok","stage":"run","queue_wait_ms":0,"started":true,"exit":0,"stages_ms":{"tree":5200,"heal":412000}}`, "started", "", false},
+		{"started with stages graft cannot read", `{"reason":"ok","stage":"run","queue_wait_ms":0,"started":true,"exit":0,"stages_ms":["later"]}`, "started", "", false},
 		{"missing started is unknown", `{"reason":"queue_timeout","stage":"queue","queue_wait_ms":37,"exit":125}`, "refuse", "исход на PC неизвестен", false},
 		{"missing status", "", "run", "исход на PC неизвестен", false},
 		{"unreadable status", "", "unreadable", "исход на PC неизвестен", false},
@@ -956,6 +959,15 @@ done
 				if !foundWait || !foundReason {
 					t.Fatalf("remote stats omitted queue_wait_ms or reason %q: %+v", tc.wantReason, stepRecords(t))
 				}
+			}
+			_, stages, _ := strings.Cut(strings.TrimSuffix(tc.status, "}"), `"stages_ms":`)
+			for _, rec := range stepRecords(t) {
+				if rec.WorkerStatus != nil && string(rec.WorkerStatus.StagesMS) != stages {
+					t.Fatalf("recorded stages = %s, want %s", rec.WorkerStatus.StagesMS, stages)
+				}
+			}
+			if stages != "" && !slices.ContainsFunc(stepRecords(t), func(rec stats.Record) bool { return rec.WorkerStatus != nil }) {
+				t.Fatalf("no record has the host's status: %+v", stepRecords(t))
 			}
 			if tc.name == "started queue wait" {
 				foundWait := false

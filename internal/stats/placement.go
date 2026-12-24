@@ -2,6 +2,7 @@ package stats
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"math"
 	"time"
 )
@@ -49,6 +50,10 @@ type WorkerStatus struct {
 	Exit        int    `json:"exit"`
 	// Error is the worker's own words about its refusal, if it has any.
 	Error string `json:"error,omitempty"`
+	// StagesMS are the worker's own stages before the command, by name in
+	// milliseconds. graft keeps them as they came: they may overlap, and a
+	// value it cannot read says nothing about how the command ended.
+	StagesMS json.RawMessage `json:"stages_ms,omitempty"`
 }
 
 // WorkerControl records what the coordinator saw and tried to send.

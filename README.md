@@ -2063,7 +2063,8 @@ numbers them from 1. These keys join `admissions.jsonl`, `stats.jsonl` and
 - `control` is what graft saw and answered over `{control}`: `ready`, `answer`
   (`GO` or `CANCEL`), `write_failed`. `GO` does not prove a start;
 - `worker_status` is the host's status file: `reason`, `error`, `stage`,
-  `queue_wait_ms`, `queue_at`, `queue_end`, `started`, `exit`;
+  `queue_wait_ms`, `queue_at`, `queue_end`, `started`, `exit` and, as the
+  host wrote them, `stages_ms`, its stages before the command;
 - `host_waits` are the waits on the host, placed by `host_wait_end`, the time
   the answer came here. The two clocks are never mixed.
 
