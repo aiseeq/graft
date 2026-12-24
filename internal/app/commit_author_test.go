@@ -19,6 +19,7 @@ func TestWarnFirstCommitWithoutRemote(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	git := func(args ...string) string { return authorTestGit(t, root, args...) }
 	git("init", "-q", "-b", "main")
+	git("config", "user.name", "Author")
 	git("config", "user.email", "author@example.com")
 	repo, err := gitx.Open(root)
 	if err != nil {

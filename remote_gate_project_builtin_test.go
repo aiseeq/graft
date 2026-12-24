@@ -179,7 +179,7 @@ func TestProjectRemoteGateBuiltinFixDiff(t *testing.T) {
 func TestProjectRemoteGateBuiltinModules(t *testing.T) {
 	f, state := projectBuiltinRepo(t)
 	script := filepath.Join(state, "project.sh")
-	writeFile(t, script, "shift\necho \"$PWD\" $* >> "+yamlQuote(filepath.Join(state, "module-calls"))+"\nexec \"$@\"\n")
+	writeFile(t, script, "shift\nline=$(printf '%s ' \"$PWD\" $*)\nprintf '%s\\n' \"$line\" >> "+yamlQuote(filepath.Join(state, "module-calls"))+"\nexec \"$@\"\n")
 	cfg := strings.Replace(f.read(".graft.yaml"), yamlQuote(script)+"], threads", yamlQuote(script)+", '{root}'], threads", 1)
 	f.write(".graft.yaml", cfg)
 	f.write("sub/go.mod", "module example.com/sub\n\ngo 1.22\n")

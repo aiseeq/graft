@@ -62,9 +62,13 @@ run_gate() {
 	fi
 	gate_cancelled=0
 	gate_starting=1
-	# Background jobs otherwise get /dev/null on stdin in a non-interactive shell.
-	setsid "$@" 0<&0 & gate_pid=$!
+	# A background job gets /dev/null on stdin in a non-interactive shell, and
+	# in some shells 0<&0 only duplicates that. The copy made before the job is
+	# the caller's stdin in every one.
+	exec 3<&0
+	setsid "$@" 0<&3 3<&- & gate_pid=$!
 	gate_starting=0
+	exec 3<&-
 	if [ "$gate_cancelled" -eq 1 ]; then
 		stop_gate
 		exit 1

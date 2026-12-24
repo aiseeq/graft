@@ -214,8 +214,14 @@ func goTestRun(words []string) (value, skip string, found bool) {
 		case !known:
 			return "", "", false
 		case !takesValue:
-			// A switch is on, or the check does not know the run.
-			if hasValue && inline != "true" {
+			// Off is go's default for every switch here. Only -json and -v
+			// change the stream with it: no run events, nothing to check.
+			// A value go cannot parse fails go test itself.
+			if !hasValue {
+				continue
+			}
+			on, err := strconv.ParseBool(inline)
+			if err != nil || !on && (name == "json" || name == "v") {
 				return "", "", false
 			}
 			continue

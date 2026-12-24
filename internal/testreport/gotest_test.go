@@ -157,6 +157,11 @@ func TestGoTestRunAlternatives(t *testing.T) {
 		{"GOFLAGS skip", []string{"go", "test", "-skip=TestA", "-json", "-run", "TestA", "./..."}, nil, []string{"TestA"}},
 		{"GOFLAGS run overridden", []string{"go", "test", "-run=TestGone", "-mod=mod", "-json", "-run", "TestReal", "./..."}, []string{"TestReal"}, nil},
 		{"GOFLAGS switch", []string{"go", "test", "-p=1", "-modcacherw=true", "-json", "-run", "TestGone", "./..."}, nil, []string{"TestGone"}},
+		{"switches off as go sets them", []string{"go", "test", "-modcacherw=false", "-trimpath=false", "-race=0", "-cover=False", "-short=f", "-failfast=false", "-json", "-run", "TestReal|TestGone", "./..."}, []string{"TestReal"}, []string{"TestGone"}},
+		{"json off", []string{"go", "test", "-json", "-json=false", "-run", "TestGone", "./..."}, nil, nil},
+		{"verbose off by number", []string{"go", "test", "-json", "-v=0", "-run", "TestGone", "./..."}, nil, nil},
+		{"switch with no boolean", []string{"go", "test", "-json", "-short=no", "-run", "TestGone", "./..."}, nil, nil},
+		{"unknown switch off", []string{"go", "test", "-json", "-c=false", "-run", "TestGone", "./..."}, nil, nil},
 		{"unknown flag", []string{"go", "test", "-json", "-n", "-run", "TestGone", "./..."}, nil, nil},
 		{"known flags", []string{"go", "test", "-json", "-count=1", "-p", "4", "-short", "-race", "-v=true", "-run", "TestReal|TestGone", "./...", "example.com/m/pkg"}, []string{"TestReal"}, []string{"TestGone"}},
 	}

@@ -109,6 +109,7 @@ func modulesHoldProxy(t *testing.T) *httptest.Server {
 	t.Setenv("GOPROXY", proxy.URL)
 	t.Setenv("GOSUMDB", "off")
 	t.Setenv("GOMODCACHE", filepath.Join(t.TempDir(), "gomodcache"))
+	t.Setenv("GOFLAGS", "-modcacherw") // a read-only cache outlives TempDir
 	return proxy
 }
 

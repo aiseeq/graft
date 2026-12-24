@@ -544,6 +544,7 @@ func newModuleSyncFixture(t *testing.T, modules []string) *moduleSyncFixture {
 	t.Setenv("GOSUMDB", "off")
 	t.Setenv("GOPATH", filepath.Join(root, "gopath"))
 	t.Setenv("GOMODCACHE", filepath.Join(root, "gomodcache"))
+	t.Setenv("GOFLAGS", "-modcacherw") // a read-only cache outlives TempDir
 	t.Setenv("GOCACHE", filepath.Join(root, "gocache"))
 	repo := filepath.Join(root, "repo")
 	if err := os.Mkdir(repo, 0o700); err != nil {
