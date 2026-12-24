@@ -346,9 +346,9 @@ func (r *Runner) planStaticcheck(ctx context.Context, module string, forceFull b
 		return nil, err
 	}
 	configChanged, configErr := r.staticcheckConfigChanged()
-	env := os.Environ()
-	for key, value := range r.Config.GoVet.Env {
-		env = envx.Set(env, key, value)
+	env, err := r.goVetEnv(ctx)
+	if err != nil {
+		return nil, err
 	}
 	all, listErr := r.staticcheckPackages(ctx, module, env)
 	selected, fullReason := r.staticcheckRunSelection(module, changed, all, listErr, configChanged, configErr, recordedVersion, version, forceFull)
@@ -450,10 +450,28 @@ func (r *Runner) staticcheckVersionState(ctx context.Context, module string) (st
 	return version, versionPath, recordedVersion, nil
 }
 
-func (r *Runner) staticcheckPassFingerprint(ctx context.Context, module string) (string, error) {
+// goVetEnv is the environment of a go vet step, for the commands staticcheck
+// needs around it: GOFLAGS of go_vet.env go after the caller's, as for a step,
+// so all of them share one build cache.
+func (r *Runner) goVetEnv(ctx context.Context) ([]string, error) {
 	env := os.Environ()
 	for key, value := range r.Config.GoVet.Env {
+		if key == goFlagsEnv {
+			flags, err := resolveGoFlags(ctx, r.Root, os.Environ())
+			if err != nil {
+				return nil, fmt.Errorf("reading GOFLAGS go_vet.env goes after: %w", err)
+			}
+			value = strings.TrimSpace(flags + " " + value)
+		}
 		env = envx.Set(env, key, value)
+	}
+	return env, nil
+}
+
+func (r *Runner) staticcheckPassFingerprint(ctx context.Context, module string) (string, error) {
+	env, err := r.goVetEnv(ctx)
+	if err != nil {
+		return "", err
 	}
 	dir := filepath.Join(r.Root, filepath.FromSlash(module))
 	goEnv, err := goEnvOutput(ctx, dir, env, "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOEXPERIMENT", "GOFLAGS")
@@ -907,10 +925,11 @@ func (r *Runner) runStaticcheck(ctx context.Context, module string, trim bool, p
 	args := append([]string{"-checks", "SA*", "-f", "json"}, staticcheckPackageArgs(packages)...)
 	cmd := exec.CommandContext(ctx, "staticcheck", args...)
 	cmd.Dir = filepath.Join(r.Root, filepath.FromSlash(module))
-	cmd.Env = os.Environ()
-	for key, value := range r.Config.GoVet.Env {
-		cmd.Env = envx.Set(cmd.Env, key, value)
+	env, err := r.goVetEnv(ctx)
+	if err != nil {
+		return nil, "", err
 	}
+	cmd.Env = env
 	if trim {
 		// GOFLAGS as go resolves it, env or GOENV file: setting it in env
 		// replaces the file's value, so the resolved text is what goes on.
@@ -935,7 +954,7 @@ func (r *Runner) runStaticcheck(ctx context.Context, module string, trim bool, p
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	r.stopLocalCommand(cmd, true)
-	err := cmd.Run()
+	err = cmd.Run()
 	return bytes.Clone(stdout.Bytes()), stderr.String(), err
 }
 
@@ -983,9 +1002,9 @@ func (r *Runner) staticcheckPackages(ctx context.Context, module string, env []s
 
 func (r *Runner) staticcheckModuleFiles(ctx context.Context, module string) (map[string]bool, error) {
 	dir := filepath.Join(r.Root, filepath.FromSlash(module))
-	env := os.Environ()
-	for key, value := range r.Config.GoVet.Env {
-		env = envx.Set(env, key, value)
+	env, err := r.goVetEnv(ctx)
+	if err != nil {
+		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, "go", "list", "-e", "-test", "-json", "./...")
 	cmd.Dir, cmd.Env = dir, env
@@ -993,8 +1012,7 @@ func (r *Runner) staticcheckModuleFiles(ctx context.Context, module string) (map
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	r.stopLocalCommandWithin(cmd, true, readOnlyStopGrace)
-	err := cmd.Run()
-	if err != nil {
+	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("listing staticcheck module files: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	files := make(map[string]bool)
@@ -1021,9 +1039,9 @@ func (r *Runner) staticcheckModuleFiles(ctx context.Context, module string) (map
 }
 
 func (r *Runner) staticcheckExternalPaths(ctx context.Context, dir string) ([]string, error) {
-	env := os.Environ()
-	for key, value := range r.Config.GoVet.Env {
-		env = envx.Set(env, key, value)
+	env, err := r.goVetEnv(ctx)
+	if err != nil {
+		return nil, err
 	}
 	out, err := goEnvOutput(ctx, dir, env, "GOROOT", "GOMODCACHE")
 	if err != nil {

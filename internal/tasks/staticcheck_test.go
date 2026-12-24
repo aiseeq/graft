@@ -524,6 +524,21 @@ func TestStaticcheckPassKeyIgnoresSchedulingFlagsAndTracksTags(t *testing.T) {
 	}
 }
 
+// go_vet.env adds to the caller's GOFLAGS, as in the go vet step: replacing
+// them would build the packages staticcheck reads a second time.
+func TestStaticcheckKeepsTheCallersGoFlags(t *testing.T) {
+	root := staticcheckRepo(t)
+	t.Setenv("GOFLAGS", "-gcflags=all=-dwarf=false")
+	r := &Runner{Root: root, Config: &config.Config{GoVet: config.GoVet{Env: map[string]string{"GOFLAGS": "-tags=integration"}}}}
+	env, err := r.goVetEnv(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lookupEnvValue(env, "GOFLAGS"); got != "-gcflags=all=-dwarf=false -tags=integration" {
+		t.Fatalf("GOFLAGS = %q, want the caller's before those of go_vet.env", got)
+	}
+}
+
 func TestStaticcheckPassKeyTracksGoAnalysisEnvironment(t *testing.T) {
 	root := staticcheckRepo(t)
 	baseRunner := &Runner{Root: root, Config: &config.Config{}}
