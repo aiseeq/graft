@@ -32,8 +32,15 @@ func fakeSecrets() map[string]string {
 		"slackapp":  "xoxe.xa" + "pp-1-A12345678-1234567890-" + strings.Repeat("a1", 32),
 		"slackwf":   "xw" + "fp-1234567890-" + strings.Repeat("b2", 20),
 		"slack2":    "xox" + "b-1234567890-" + strings.Repeat("zZ1", 8),
+		"telegram":  `token := "1234567890` + ":" + strings.Repeat("Aa-_3", 7) + `"`,
+		"tgurl":     "https://api.example.com/bot12345678" + ":" + strings.Repeat("Zz9", 11) + "_x/getMe",
 		"harmless":  "re_used := compute() // AKIA",
 		"names":     "ghp_token sk-ant-example sk-proj-name xoxo-hugs-and-kisses-2026 xapp-config github_pat_ prefix" + " xa" + "pp-1-config xo" + "xo-2026-hugs-and-kisses xa" + "pp-1-20261114 xo" + "xb-1-build xa" + "pp-1-build-20261114 xo" + "xb-1-build-linux xw" + "fp-1-2026-11-14 xo" + "xp-1-release-candidate-build-2026",
+		"nottg": "2026-11-14 10:20:30 host:5432 12345678:80 " +
+			"1234567890" + ":" + strings.Repeat("a", 34) + " " + // a character short
+			"1234567890" + ":" + strings.Repeat("a1", 20) + " " + // a SHA-1
+			"x1234567890" + ":" + strings.Repeat("a", 35) + " " +
+			"12345678901" + ":" + strings.Repeat("a", 35),
 	}
 }
 
@@ -66,10 +73,11 @@ func TestSecrets(t *testing.T) {
 	}
 	for name := range fakeSecrets() {
 		f, ok := found[name+".txt"]
+		harmless := name == "harmless" || name == "names" || name == "nottg"
 		switch {
-		case (name == "harmless" || name == "names") && ok:
+		case harmless && ok:
 			t.Errorf("false positive: %v", f)
-		case name != "harmless" && name != "names" && !ok:
+		case !harmless && !ok:
 			t.Errorf("%s not detected", name)
 		case ok && f.Line != 2:
 			t.Errorf("%s: line %d, want 2", name, f.Line)

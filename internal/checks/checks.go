@@ -71,6 +71,9 @@ var builtinSecrets = []secretPattern{
 	// prefixes have no such part. A token whose secret part is short (an old
 	// user token) is not seen.
 	{"Slack token (xox?-, xapp-, xwfp-...)", regexp.MustCompile(`\b(xox[abcdeprs]|xapp|xwfp)-[0-9]+-([A-Za-z0-9]+-)*[A-Za-z0-9]{20,}`)},
+	// The id of the bot, a colon and exactly 35 characters: no hash has that
+	// length. A URL of the API has bot right before the id.
+	{"Telegram bot token", regexp.MustCompile(`(^|[^A-Za-z0-9]|\bbot)[0-9]{8,10}:[A-Za-z0-9_-]{35}($|[^A-Za-z0-9_-])`)},
 }
 
 // Secrets scans staged text files for credentials. Findings name the file,

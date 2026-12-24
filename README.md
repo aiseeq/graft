@@ -3116,9 +3116,9 @@ These run on what a commit stages, in `graft commit`, `graft check` and the
 
 - **Secrets**: private keys in PEM, AWS key ids, `PGPASSWORD=`, quoted
   `sk_live_`, `re_` and `GOCSPX-` keys and JWTs, tokens of GitHub (`ghp_`,
-  `github_pat_`), Anthropic (`sk-ant-`), OpenAI projects (`sk-proj-`) and Slack
-  (`xoxb-`, `xoxp-`, `xapp-`, `xwfp-`), and `extra_patterns`. Secret file names
-  are refused too: `.env` and `.env.*` (not `.env.example`, `.env.sample`,
+  `github_pat_`), Anthropic (`sk-ant-`), OpenAI projects (`sk-proj-`), Slack
+  (`xoxb-`, `xoxp-`, `xapp-`, `xwfp-`) and Telegram bots, and
+  `extra_patterns`. Secret file names are refused too: `.env` and `.env.*` (not `.env.example`, `.env.sample`,
   `.env.template`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*` and
   `id_ed25519*` (not `*.pub`). A finding names the place and the kind, never the
   value. `checks.secrets.exceptions` exempts a path from both. Binary files and
