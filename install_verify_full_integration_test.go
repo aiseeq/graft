@@ -235,11 +235,17 @@ func TestInstallVerifyFullHoldsForNestedInstall(t *testing.T) {
 	p.mustGraft("outer")
 
 	p.write(".graft.yaml", strings.Replace(p.read(".graft.yaml"), "gate: [", "gate: [{task: install}, ", 1))
+	p.mustPlainCommit("test: the gate installs")
 	p.ran()
 	if out, code := p.graft("", "gate"); code == 0 || !strings.Contains(out, installVerifyRefusal) {
 		t.Fatalf("an install step of the gate should refuse, exit %d:\n%s", code, out)
 	}
 	p.wantRan("")
+	p.mustGraft("unit")
+	p.ran()
+	// Bounded: a gate that started the gate of the install would wait for itself.
+	startGraft(t, p.fixture, "gate").end(t)
+	p.wantRan("build gate")
 }
 
 // A raise would put a tree in place that no full run has seen.
