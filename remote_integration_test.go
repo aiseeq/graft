@@ -752,7 +752,7 @@ func TestExecLocalWarningAndStatsMark(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exec failed (%d):\n%s", code, out)
 			}
-			warningLine := "graft: exec --local: found nothing in this command that keeps it here; without --local it goes to pc, --env NAME passes a variable"
+			warningLine := "graft: exec --local: found nothing in this command that keeps it here; without --local it goes to pc, --env NAME passes a variable; keep --local for a test that needs a service or files of this machine"
 			warningCount := 0
 			for line := range strings.SplitSeq(strings.TrimSuffix(stderr.String(), "\n"), "\n") {
 				if line == warningLine {

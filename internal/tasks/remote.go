@@ -279,7 +279,7 @@ func (r *Runner) adviseExecLocal(t *config.Task, dir string, args []string) erro
 		f.localNeeds = needs
 		return nil
 	}
-	fmt.Fprintf(r.Stderr, "graft: exec --local: found nothing in this command that keeps it here; without --local it goes to %s, --env NAME passes a variable\n", r.remoteHeavy.Host)
+	fmt.Fprintf(r.Stderr, "graft: exec --local: found nothing in this command that keeps it here; without --local it goes to %s, --env NAME passes a variable; keep --local for a test that needs a service or files of this machine\n", r.remoteHeavy.Host)
 	f.mark = "--local with remote_heavy"
 	return nil
 }
