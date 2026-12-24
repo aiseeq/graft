@@ -303,7 +303,8 @@ func TestCorpusExcludesOwnModules(t *testing.T) {
 			t.Errorf("Has(%s) = %v, want %v", word, !want, want)
 		}
 	}
-	if !strings.Contains(log.String(), "2 public Go modules") {
+	// No index yet is no index that cannot be read.
+	if !strings.Contains(log.String(), "2 public Go modules") || strings.Contains(log.String(), "cannot be read") {
 		t.Errorf("log: %q", log.String())
 	}
 	// A second load reads only what is new.

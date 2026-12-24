@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -94,6 +95,42 @@ func TestPushToOneRepositoryUnderTwoNames(t *testing.T) {
 	a := &App{Dir: root, Stdout: io.Discard, Stderr: &stderr}
 	repo := &gitx.Repo{Root: root, CommonDir: filepath.Join(root, ".git")}
 	if err := a.push(repo, []string{"first", "second"}, []string{"HEAD"}, false, false); err != nil {
+		t.Fatalf("push: %v\n%s", err, stderr.String())
+	}
+	head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))
+	for _, url := range []string{shared, other} {
+		if got := strings.TrimSpace(gittest.Run(t, url, "rev-parse", "refs/heads/main")); got != head {
+			t.Fatalf("%s is at %s, want %s", url, got, head)
+		}
+	}
+}
+
+// TestPushToARemoteThatNamesAURLTwice: git pushes to each URL of a remote in
+// turn, one written twice too, so such a remote waits for no push but those of
+// the earlier remotes.
+func TestPushToARemoteThatNamesAURLTwice(t *testing.T) {
+	root, shared, other := t.TempDir(), t.TempDir(), t.TempDir()
+	gittest.Run(t, root, "init", "-q", "-b", "main")
+	gittest.Run(t, root, "config", "user.name", "Synthetic Test")
+	gittest.Run(t, root, "config", "user.email", "synthetic@example.invalid")
+	gittest.Run(t, root, "commit", "-q", "--allow-empty", "-m", "base")
+	for name, url := range map[string]string{"first": shared, "second": other, "third": shared} {
+		gittest.Run(t, url, "init", "--bare", "-q")
+		gittest.Run(t, root, "remote", "add", name, url)
+	}
+	for _, name := range []string{"first", "third"} {
+		gittest.Run(t, root, "config", "--add", "remote."+name+".pushurl", shared)
+		gittest.Run(t, root, "config", "--add", "remote."+name+".pushurl", shared)
+	}
+	var stderr bytes.Buffer
+	a := &App{Dir: root, Stdout: io.Discard, Stderr: &stderr}
+	repo := &gitx.Repo{Root: root, CommonDir: filepath.Join(root, ".git")}
+	remotes := []string{"first", "second", "third"}
+	// A remote that waits for itself never ends its push.
+	if got, want := samePushURL(repo, remotes), [][]int{nil, nil, {0}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the remotes wait for %v, want %v", got, want)
+	}
+	if err := a.push(repo, remotes, []string{"HEAD"}, false, false); err != nil {
 		t.Fatalf("push: %v\n%s", err, stderr.String())
 	}
 	head := strings.TrimSpace(gittest.Run(t, root, "rev-parse", "HEAD"))

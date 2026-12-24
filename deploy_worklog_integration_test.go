@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -224,11 +225,93 @@ func TestDeployOriginalEstimateRange(t *testing.T) {
 			d.jira.mu.Unlock()
 			d.commitFile("projectA.txt", "feat: PROJ-123 earlier change")
 			d.commitFile("other.txt", "fix: PROJ-124 latest change")
-			if out, code := d.graft("", "deploy", "test"); code == 0 || !strings.Contains(out, "PROJ-123 has no Original estimate") {
-				t.Fatalf("missed unestimated non-HEAD work: exit %d\n%s", code, out)
+			for _, args := range [][]string{{"deploy", "check", "test"}, {"deploy", "test"}} {
+				out, code := d.graft("", args...)
+				if code == 0 || !strings.Contains(out, "PROJ-123 has no Original estimate") {
+					t.Fatalf("%v missed unestimated non-HEAD work: exit %d\n%s", args, code, out)
+				}
+				if strings.Contains(out, "not checked: Original estimate") {
+					t.Errorf("%v says it did not check the estimates it refused by:\n%s", args, out)
+				}
 			}
 		})
 	}
+}
+
+// A recorded commit graft could not read is no first deploy: the refusal is
+// the failed read, and no estimate is asked of work the target may already
+// run.
+func TestDeployOriginalEstimateUnreadRecord(t *testing.T) {
+	check, live := []string{"deploy", "check", "test"}, []string{"deploy", "test"}
+	const refusedRead = "not checked: Original estimate and worklog of the work this deploy brings — closed by the refusal reading "
+	for _, tc := range []struct {
+		name string
+		// config rewrites the target's record, sudo is the stand-in for it.
+		old, config, sudo string
+		runs              [][]string
+		refusal, unread   string
+	}{
+		{"permissions", "", "", "", [][]string{check, live, {"deploy", "test", "--redeploy"}}, "Permission denied", refusedRead},
+		{"sudo password", "test-sha'}", "test-sha', sudo: true}", `echo "a password is required" >&2; exit 1`, [][]string{check}, "a password is required", refusedRead},
+		{"after a refusal", "test-sha'}", "test-sha', sudo: true}\n      requires: uat", "exit 1", [][]string{live}, "uat runs version 0.0.1, not ",
+			"not checked: Original estimate and worklog of the work this deploy brings — a refusal came first, and reading "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newDeployFixture(t, func(state string, q func(string) string) string {
+				config := deployConfig(state, q)
+				if tc.old == "" {
+					return config
+				}
+				config = strings.Replace(config, "    uat:\n      env: local\n", "    uat:\n      env: local\n      version: 'echo 0.0.1'\n", 1)
+				if !strings.Contains(config, tc.old) {
+					t.Fatalf("no %q in the config:\n%s", tc.old, config)
+				}
+				return strings.Replace(config, tc.old, tc.config, 1)
+			})
+			shipped := d.commitFile("projectA.txt", "feat: PROJ-123 shipped work")
+			sha := filepath.Join(d.state, "test-sha")
+			writeFile(t, sha, shipped+"\n")
+			d.jira.mu.Lock()
+			d.jira.unestimated = []string{"PROJ-123"}
+			d.jira.mu.Unlock()
+			d.commitFile("other.txt", "fix: PROJ-124 new work")
+			if tc.sudo == "" {
+				if err := os.Chmod(sha, 0); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				d.fakeSudoScript(t, tc.sudo)
+			}
+			for _, args := range tc.runs {
+				out, code := d.graft("", args...)
+				if code == 0 || d.stateExists("test-run") {
+					t.Errorf("%v: exit %d with the record unread\n%s", args, code, out)
+				}
+				wantLines(t, out, []string{tc.refusal, tc.unread + sha}, []string{"has no Original estimate", "no previously deployed commit recorded"})
+			}
+		})
+	}
+}
+
+// Sudo that cannot work at all leaves the record unread before any read.
+func TestDeployOriginalEstimateRefusedSudo(t *testing.T) {
+	if _, err := exec.LookPath("setpriv"); err != nil {
+		t.Skipf("setpriv is unavailable: %v", err)
+	}
+	d := newDeployFixture(t, func(state string, q func(string) string) string {
+		return strings.Replace(deployConfig(state, q), "test-sha'}", "test-sha', sudo: true}", 1)
+	})
+	d.commitFile("projectA.txt", "feat: PROJ-123 shipped work")
+	d.jira.mu.Lock()
+	d.jira.unestimated = []string{"PROJ-123"}
+	d.jira.mu.Unlock()
+	prependSetuidSudo(t, d)
+	out, code := d.exec(d.work, "", "timeout", "25s", "setpriv", "--no-new-privs", graftBin, "deploy", "check", "test")
+	if code == 0 || code == 124 {
+		t.Fatalf("want the refusal of sudo, exit %d:\n%s", code, out)
+	}
+	wantLines(t, out, []string{"outside the sandbox", "not checked: Original estimate and worklog of the work this deploy brings — closed by the refusal of sudo"},
+		[]string{"has no Original estimate", "no previously deployed commit recorded"})
 }
 
 func TestDeployOriginalEstimateVersionOnly(t *testing.T) {

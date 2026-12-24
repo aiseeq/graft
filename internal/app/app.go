@@ -803,6 +803,10 @@ func samePushURL(repo *gitx.Repo, remotes []string) [][]int {
 			continue
 		}
 		for url := range strings.Lines(out) {
+			// A URL the remote names twice is no reason to wait for itself.
+			if slices.Contains(seen[url], i) {
+				continue
+			}
 			earlier[i] = append(earlier[i], seen[url]...)
 			seen[url] = append(seen[url], i)
 		}

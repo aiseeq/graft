@@ -97,7 +97,7 @@ func LoadCorpus(cacheDir string, exclude []string, log io.Writer) (*Corpus, erro
 	}
 	// The folded index is derived: one that cannot be read is built anew.
 	oldFolded, err := readFoldedFile(filepath.Join(cacheDir, corpusFoldedFile))
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(log, "graft: warning: the folded leak index cannot be read and is built anew: %v\n", err)
 	}
 	wordData, foldedData, err := extendIndex(old, oldFolded, slices.Sorted(maps.Keys(found)))

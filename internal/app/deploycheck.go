@@ -115,13 +115,15 @@ func (a *App) checkDeployed(ctx context.Context, r *deployRun, sudoRefusal error
 		return a.showDeployed(ctx, r)
 	}
 	if sudoRefusal != nil && recordUsesSudo(r.target.DeployedSHA, r.env) {
-		r.noteNotChecked("the deployed commit and the checks that need it (approved_release, the version checks)", "of sudo")
+		r.prevUnread = "closed by the refusal of sudo"
+		r.noteNotCheckedWhy("the deployed commit and the checks that need it (approved_release, the version checks)", r.prevUnread)
 		return nil
 	}
 	prev, err := r.readSHA(ctx, r.env, r.target.DeployedSHA)
 	if err != nil {
 		refuse(err)
-		r.noteNotChecked("the checks that need the deployed commit (approved_release, the version checks)", "reading "+r.target.DeployedSHA.Path)
+		r.prevUnread = "closed by the refusal reading " + r.target.DeployedSHA.Path
+		r.noteNotCheckedWhy("the checks that need the deployed commit (approved_release, the version checks)", r.prevUnread)
 		return nil
 	}
 	r.prev = prev
@@ -229,6 +231,9 @@ func transitionSummary(tr config.NoteTransition) string {
 // previewKeys are the keys of the commits the deploy brings, or why they are
 // unknown.
 func previewKeys(ctx context.Context, r *deployRun) (deliveredItems, string) {
+	if r.prevUnread != "" {
+		return deliveredItems{}, "the deployed commit was not read"
+	}
 	if r.prev == "" {
 		return deliveredItems{}, "no previously deployed commit recorded"
 	}

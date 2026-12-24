@@ -2869,8 +2869,10 @@ read.
 - **Estimate.** Each Task, Bug, Story and subtask the commits are the work of
   needs its own positive Original estimate. The commits are those since the
   deployed one, or the whole history when none is recorded; a shallow clone that
-  cuts them must be fetched further. Commits that change only version files, or
-  only what every `approved_release` target has in `ignore_paths`, need none.
+  cuts them must be fetched further. When the record cannot be read, the deploy
+  is refused for that alone and no estimate is asked. Commits that change only
+  version files, or only what every `approved_release` target has in
+  `ignore_paths`, need none.
 - **Worklog.** An item moves, by a deploy, a handover or an applied sweep, only
   with a worklog of its own that started after the item last entered a working
   status. Those are the `from` statuses of all `transitions`, except the ones

@@ -331,6 +331,32 @@ func TestTicketRecordInstallFollowsTheInstalledRevision(t *testing.T) {
 	f.wantNotes("new-fix", line)
 }
 
+// A file that cannot be put in place leaves those before it installed, and the
+// note names them alone.
+func TestTicketRecordInstallThatFailsOnALaterFile(t *testing.T) {
+	dest := t.TempDir()
+	f := newTicketRecordFixture(t, fmt.Sprintf("version: {mode: git-tag}\ntasks:\n  install: {run: [{install: base other, to: %q}]}\n", dest), "first-fix")
+	f.write("other", "other\n")
+	f.change("fix: first-fix")
+	f.git(f.work, "tag", "v1.0.0")
+	// The rename cannot replace a directory.
+	writeTestFile(t, filepath.Join(dest, "other", "kept"), "")
+	if err := f.app().Run(t.Context(), nil, "install", nil); err == nil || !strings.Contains(err.Error(), "install other to ") {
+		t.Fatalf("install over a directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "base")); err != nil {
+		t.Fatalf("the first file is not in place: %v", err)
+	}
+	failed := fmt.Sprintf("install v1.0.0 to %s: ok, the task failed after it (commit %s)", filepath.Join(dest, "base"), f.head())
+	f.wantNotes("first-fix", failed)
+	// Once both files get in, the note is of the directory they share.
+	if err := os.RemoveAll(filepath.Join(dest, "other")); err != nil {
+		t.Fatal(err)
+	}
+	f.install()
+	f.wantNotes("first-fix", failed, fmt.Sprintf("install v1.0.0 to %s: ok (commit %s)", dest, f.head()))
+}
+
 func TestTicketRecordInstallWhoseTaskFailsLater(t *testing.T) {
 	dest := t.TempDir()
 	f := newTicketRecordFixture(t, fmt.Sprintf("%stasks:\n  install: {run: [{install: base, to: %q}, {install: other, to: %q}, 'false']}\n", ticketRecordPlain, dest, dest), "first-fix")

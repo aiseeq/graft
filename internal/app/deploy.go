@@ -102,6 +102,9 @@ type deployRun struct {
 	head    string
 	version string
 	prev    string
+	// prevUnread is why the deployed commit was not read: an empty prev
+	// without it is a target nothing was deployed to.
+	prevUnread string
 	// tasks runs the target's deps.
 	tasks *tasks.Runner
 	// branch is the branch deployed; hotfix tells whether it is a hotfix
@@ -682,14 +685,16 @@ func (a *App) checkTargetRuns(ctx context.Context, r *deployRun, o DeployOptions
 	if r.target.DeployedSHA != nil {
 		var err error
 		if r.prev, err = r.readSHA(ctx, r.env, r.target.DeployedSHA); err != nil {
+			r.prevUnread = "closed by the refusal reading " + r.target.DeployedSHA.Path
 			if o.Redeploy {
 				return r.refused(fmt.Errorf("deploy %s --redeploy refused: cannot read deployed_sha (%s), so the target's deployed commit is unknown: %w; restore a readable deployed_sha record or use a regular deploy to deploy HEAD", r.name, r.target.DeployedSHA.Path, err))
 			}
 			if skipped := (*promptSkippedError)(nil); errors.As(err, &skipped) {
-				r.noteNotCheckedWhy("the deployed commit and the checks that need it (the same commit, approved_release, the version checks)", "a refusal came first, and reading "+skipped.path+" without the sudo password failed")
+				r.prevUnread = "a refusal came first, and reading " + skipped.path + " without the sudo password failed"
+				r.noteNotCheckedWhy("the deployed commit and the checks that need it (the same commit, approved_release, the version checks)", r.prevUnread)
 				return nil
 			}
-			r.noteNotChecked("the checks that need the deployed commit (approved_release, the version checks)", "reading "+r.target.DeployedSHA.Path)
+			r.noteNotCheckedWhy("the checks that need the deployed commit (approved_release, the version checks)", r.prevUnread)
 			// Marked here, before the next read: it goes under sudo -n.
 			return r.refused(err)
 		}

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gofrs/flock"
@@ -108,9 +109,13 @@ func TestLoadCorpusLockLoserKeepsWordsAndDoesNotWrite(t *testing.T) {
 	oldRead := readFoldedFile
 	readFoldedFile = func(string) ([]byte, error) { return nil, os.ErrPermission }
 	t.Cleanup(func() { readFoldedFile = oldRead })
-	corpus, err = LoadCorpus(cache, nil, io.Discard)
+	var log bytes.Buffer
+	corpus, err = LoadCorpus(cache, nil, &log)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := "graft: warning: the folded leak index cannot be read and is built anew: permission denied\n"; !strings.Contains(log.String(), want) {
+		t.Errorf("log %q, want %q", log.String(), want)
 	}
 	if !has(corpus, "ModuleIdentifier") || !has(corpus, "LaterIdentifier") {
 		t.Error("the extended corpus lacks an old or a new word")
@@ -132,7 +137,7 @@ func TestLoadCorpusLockLoserKeepsWordsAndDoesNotWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Unlock()
-	var log bytes.Buffer
+	log.Reset()
 	if _, err := LoadCorpus(cache, nil, &log); err != nil || log.Len() > 0 {
 		t.Errorf("a full index behind the lock: %v, log %q", err, log.String())
 	}

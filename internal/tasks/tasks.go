@@ -7744,13 +7744,16 @@ func (r *Runner) writeInstalls(head string, candidates []installCandidate) ([]in
 			return nil, fmt.Errorf("install destination %s: %w", candidate.destination, err)
 		}
 	}
-	for _, candidate := range candidates {
+	for i, candidate := range candidates {
 		if err := r.writeInstall(candidate); err != nil {
 			return nil, err
 		}
+		// Kept one by one: a later file that fails leaves this one in place.
+		if r.NoteInstalls != nil {
+			run.installed = append(run.installed, installed[i])
+		}
 	}
 	run.written = stamped
-	run.installed = append(run.installed, installed...)
 	return candidates, nil
 }
 

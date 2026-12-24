@@ -25,8 +25,11 @@ func (a *App) checkTestIssues(ctx context.Context, r *deployRun) error {
 			return err
 		}
 	}
-	keys, err := estimateKeys(ctx, r, known)
-	if err != nil {
+	var keys []string
+	if r.prevUnread != "" {
+		// What goes out is unknown, not all of the history.
+		r.noteNotCheckedWhy("Original estimate and worklog of the work this deploy brings", r.prevUnread)
+	} else if keys, err = estimateKeys(ctx, r, known); err != nil {
 		return fmt.Errorf("select work items for Original estimate: %w", err)
 	}
 	var moves []string
