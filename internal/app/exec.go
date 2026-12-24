@@ -88,8 +88,6 @@ type ExecOptions struct {
 	PastLoad string
 	// Heavy queues the command as a heavy task.
 	Heavy bool
-	// Local pins this exec to the current machine despite remote_heavy.
-	Local bool
 	// TestDB gives the command the configured test database DSN.
 	TestDB bool
 	// Cores retains the validated --cores argument for usage checks.

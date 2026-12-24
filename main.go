@@ -1406,7 +1406,6 @@ func execCmd(ctx context.Context, a *app.App, args []string) error {
 	if err := exportExecEnv(pass, local); err != nil {
 		return err
 	}
-	opts.Local = local
 	opts.Class, opts.Form = execFormWithHistory(args[1:])
 	return a.Exec(ctx, args[1:], opts)
 }

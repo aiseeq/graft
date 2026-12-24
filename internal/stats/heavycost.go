@@ -285,9 +285,12 @@ func readCostFile[T any](path string, history *T) error {
 	return nil
 }
 
-// geometricMean of one or more costs, to a thousandth: a history of equal runs
-// gives their cost, not a neighbor of it.
+// geometricMean of costs, to a thousandth: a history of equal runs gives their
+// cost, not a neighbor of it. Without any the cost is unknown.
 func geometricMean(costs []float64) float64 {
+	if len(costs) == 0 {
+		return UnknownCoreS
+	}
 	sum := 0.0
 	for _, c := range costs {
 		sum += math.Log(max(c, costFloor))

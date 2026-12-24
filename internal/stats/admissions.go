@@ -23,21 +23,21 @@ func RecentAdmissionWaits(path string, forecast float64, now time.Time) (median,
 		return 0, 0, false, nil
 	}
 	if err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, fmt.Errorf("opening the admissions journal: %w", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, fmt.Errorf("reading the size of the admissions journal: %w", err)
 	}
 	const maxTail = 4 << 20
 	start := max(info.Size()-maxTail, 0)
 	if _, err := f.Seek(start, 0); err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, fmt.Errorf("seeking in the admissions journal: %w", err)
 	}
 	data, err := io.ReadAll(io.NewSectionReader(f, start, info.Size()-start))
 	if err != nil {
-		return 0, 0, false, err
+		return 0, 0, false, fmt.Errorf("reading the admissions journal: %w", err)
 	}
 	if start > 0 {
 		if i := bytes.IndexByte(data, '\n'); i >= 0 {
