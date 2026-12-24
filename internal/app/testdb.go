@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -13,9 +14,9 @@ import (
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/dotenv"
-	"github.com/aiseeq/graft/v2/internal/execx"
 	"github.com/aiseeq/graft/v2/internal/gitx"
 	"github.com/aiseeq/graft/v2/internal/lock"
+	"github.com/aiseeq/graft/v2/internal/proc"
 	"github.com/aiseeq/graft/v2/internal/tasks"
 	"github.com/aiseeq/graft/v2/internal/testdb"
 )
@@ -140,7 +141,7 @@ func (a *App) testDBStatus(ctx context.Context, db *testdb.DB) error {
 // graft (an IDE) reach the same database.
 func (a *App) testDBUp(ctx context.Context, root string, cfg *config.Config, db *testdb.DB, syncEnv bool) error {
 	dsn := db.DSN()
-	if err := db.Up(ctx, func(ctx context.Context) error { return a.migrate(ctx, root, cfg, dsn) }); err != nil {
+	if err := db.Up(ctx, func(ctx context.Context, held *os.File) error { return a.migrate(ctx, root, cfg, dsn, held) }); err != nil {
 		return err
 	}
 	if !syncEnv {
@@ -149,7 +150,10 @@ func (a *App) testDBUp(ctx context.Context, root string, cfg *config.Config, db 
 	return a.syncDotEnvDSN(root, cfg, dsn)
 }
 
-func (a *App) migrate(ctx context.Context, root string, cfg *config.Config, dsn string) error {
+// migrate runs test_db.migrate under a reaper, as a task's step runs. The
+// reaper keeps held, the migration lock: after a graft killed outright the
+// next one waits for the end of the migration left alive.
+func (a *App) migrate(ctx context.Context, root string, cfg *config.Config, dsn string, held *os.File) error {
 	m := cfg.TestDB.Migrate
 	if len(m.Argv) == 0 {
 		return nil
@@ -166,13 +170,13 @@ func (a *App) migrate(ctx context.Context, root string, cfg *config.Config, dsn 
 	if err != nil {
 		return err
 	}
-	cmd, err := execx.CommandContext(ctx, execx.ShortGrace, argv[0], argv[1:]...)
-	if err != nil {
-		return err
-	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = root
 	cmd.Env = append(env, cfg.TestDB.DSNVar+"="+dsn)
 	cmd.Stdout, cmd.Stderr = a.Stdout, a.Stderr
+	proc.Reap(cmd)
+	proc.HoldInReaper(cmd, held)
+	proc.StopOnCancel(cmd, proc.StopGrace, func(err error) { fmt.Fprintf(a.Stderr, "graft: stopping test_db.migrate: %v\n", err) })
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("test_db.migrate %q: %w", m.Source, err)
 	}

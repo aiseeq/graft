@@ -86,45 +86,94 @@ const holdLockHolder = "SELECT concat_ws(' ', a.pid, nullif(a.application_name, 
 // lockNotAvailable is the SQLSTATE of a statement lock_timeout ended.
 const lockNotAvailable = "55P03"
 
-// Hold takes holdLock on the server and returns what releases it: grafts in
-// different sandboxes migrate one at a time. It waits as for that one, until
-// ctx ends, saying so every interval.
-func (d *DB) Hold(ctx context.Context, interval time.Duration) (func() error, error) {
-	conn, err := d.open(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("%s does not answer on %s: %w", d.Cfg.Container, d.Cfg.Where(), err)
+// takeSeat and leaveSeat are of the advisory lock of the one graft that waits
+// for holdLock with a connection open. The rest come back for the seat: any
+// number of them leaves connections to the migration and to the tests.
+const (
+	takeSeat  = "SELECT pg_try_advisory_lock(1735551604, 3)"
+	leaveSeat = "SELECT pg_advisory_unlock(1735551604, 3)"
+)
+
+// seatRetry is how long a graft without the seat stays away.
+const seatRetry = 500 * time.Millisecond
+
+// Hold takes holdLock on the server and returns the connection that has it
+// until closed: grafts in different sandboxes migrate one at a time. It waits
+// as for that one, until ctx ends, saying so every interval.
+func (d *DB) Hold(ctx context.Context, interval time.Duration) (*pgx.Conn, error) {
+	start := time.Now()
+	next := start.Add(interval)
+	for {
+		conn, err := d.open(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("%s does not answer on %s: %w", d.Cfg.Container, d.Cfg.Where(), err)
+		}
+		held, err := d.holdOn(ctx, conn, start, interval)
+		if held {
+			return conn, nil
+		}
+		if err == nil && !time.Now().Before(next) {
+			err = d.sayWaiting(ctx, conn, start)
+			next = time.Now().Add(interval)
+		}
+		closeErr := conn.Close(context.WithoutCancel(ctx))
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("the migration lock of %s: %w", d.Cfg.Container, err), closeErr)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("the migration lock of %s: %w", d.Cfg.Container, ctx.Err())
+		case <-time.After(seatRetry):
+		}
 	}
-	if err := d.waitHoldLock(ctx, conn, interval); err != nil {
-		return nil, errors.Join(fmt.Errorf("the migration lock of %s: %w", d.Cfg.Container, err), conn.Close(context.WithoutCancel(ctx)))
+}
+
+// holdOn waits for holdLock on conn if the seat is free, and is false when
+// another graft has it.
+func (d *DB) holdOn(ctx context.Context, conn *pgx.Conn, start time.Time, interval time.Duration) (bool, error) {
+	rows, err := query(ctx, conn, takeSeat)
+	if err != nil || rows[0][0] != "t" {
+		return false, err
 	}
-	// Closing the connection releases the lock.
-	return func() error { return conn.Close(context.WithoutCancel(ctx)) }, nil
+	if err := d.waitHoldLock(ctx, conn, start, interval); err != nil {
+		return false, err
+	}
+	// What follows on conn runs under the config's own timeouts.
+	_, err = query(ctx, conn, leaveSeat+"; RESET lock_timeout; RESET statement_timeout")
+	return err == nil, err
 }
 
 // waitHoldLock takes holdLock on conn. The server ends the wait every
 // interval (lock_timeout), for a line about it, and the wait starts again.
-func (d *DB) waitHoldLock(ctx context.Context, conn *pgx.Conn, interval time.Duration) error {
+func (d *DB) waitHoldLock(ctx context.Context, conn *pgx.Conn, start time.Time, interval time.Duration) error {
 	// 0 would turn the timeout off, and the server takes no more than an int32.
 	ms := min(max(interval.Milliseconds(), 1), math.MaxInt32)
 	// A statement_timeout of the config's settings would end the wait.
 	if _, err := query(ctx, conn, fmt.Sprintf("SET lock_timeout = %d; SET statement_timeout = 0", ms)); err != nil {
 		return err
 	}
-	start := time.Now()
 	for {
 		_, err := query(ctx, conn, holdLock)
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != lockNotAvailable {
 			return err
 		}
-		rows, err := query(ctx, conn, holdLockHolder)
-		if err != nil {
+		if err := d.sayWaiting(ctx, conn, start); err != nil {
 			return err
 		}
-		held := ""
-		if len(rows) > 0 {
-			held = " (held by server process " + rows[0][0] + ")"
-		}
-		fmt.Fprintf(d.Log, "graft: still waiting for the migration lock of %s%s, waited %s\n", d.Cfg.Container, held, time.Since(start).Round(time.Millisecond))
 	}
+}
+
+// sayWaiting logs who holds holdLock and how long this graft has waited.
+func (d *DB) sayWaiting(ctx context.Context, conn *pgx.Conn, start time.Time) error {
+	rows, err := query(ctx, conn, holdLockHolder)
+	if err != nil {
+		return err
+	}
+	held := ""
+	if len(rows) > 0 {
+		held = " (held by server process " + rows[0][0] + ")"
+	}
+	fmt.Fprintf(d.Log, "graft: still waiting for the migration lock of %s%s, waited %s\n", d.Cfg.Container, held, time.Since(start).Round(time.Millisecond))
+	return nil
 }

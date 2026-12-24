@@ -32,15 +32,18 @@ var connectLimit = time.Minute
 // busyRetry is the interval between connections to a server that is busy.
 const busyRetry = 200 * time.Millisecond
 
-// open connects to postgres. A server that answers but has no connection free,
-// or that is starting, takes one later: open waits for it until ctx ends and
+// open connects to postgres, see openDatabase.
+func (d *DB) open(ctx context.Context) (*pgx.Conn, error) { return d.openDatabase(ctx, "postgres") }
+
+// openDatabase connects to database. A server that answers but has no connection free,
+// or that is starting, takes one later: openDatabase waits for it until ctx ends and
 // says so every HoldInterval.
-func (d *DB) open(ctx context.Context) (*pgx.Conn, error) {
+func (d *DB) openDatabase(ctx context.Context, database string) (*pgx.Conn, error) {
 	interval := cmp.Or(d.HoldInterval, time.Minute)
 	start := time.Now()
 	next := start
 	for {
-		conn, err := d.openOnce(ctx)
+		conn, err := d.openOnce(ctx, database)
 		var refusal *pgconn.PgError
 		if !errors.As(err, &refusal) || refusal.Code != tooManyConnections && refusal.Code != cannotConnectNow {
 			return conn, err
@@ -64,10 +67,10 @@ const (
 	cannotConnectNow   = "57P03"
 )
 
-func (d *DB) openOnce(ctx context.Context) (*pgx.Conn, error) {
+func (d *DB) openOnce(ctx context.Context, database string) (*pgx.Conn, error) {
 	attempt, cancel := context.WithTimeout(ctx, connectLimit)
 	defer cancel()
-	conn, err := pgx.Connect(attempt, d.Cfg.DSN("postgres"))
+	conn, err := pgx.Connect(attempt, d.Cfg.DSN(database))
 	if err != nil && attempt.Err() != nil && ctx.Err() == nil {
 		err = fmt.Errorf("no answer in %s: %w", connectLimit, err)
 	}

@@ -57,7 +57,7 @@ func TestServerBroughtUpOutside(t *testing.T) {
 	db := &DB{Cfg: cfg, Log: &log, Source: source, Outside: true}
 	ctx := t.Context()
 	dropSourceAfter(t, db)
-	release, err := db.Hold(ctx, time.Minute)
+	held, err := db.Hold(ctx, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestServerBroughtUpOutside(t *testing.T) {
 	// The second line shows that the wait went on after the first.
 	waiter.waits(t)
 	waiter.waits(t)
-	if err := release(); err != nil {
+	if err := held.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var got heldResult
@@ -91,11 +91,11 @@ func TestServerBroughtUpOutside(t *testing.T) {
 	if got.err != nil {
 		t.Fatalf("Hold after release: %v", got.err)
 	}
-	if err := got.release(); err != nil {
+	if err := got.conn.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
 	migrated := false
-	if err := db.Up(ctx, func(context.Context) error { migrated = true; return nil }); err != nil {
+	if err := db.Up(ctx, func(context.Context, *os.File) error { migrated = true; return nil }); err != nil {
 		t.Fatalf("up: %v\n%s", err, log.String())
 	}
 	if !migrated || !strings.Contains(log.String(), "answers on") || !strings.Contains(log.String(), "creating "+source) {
@@ -135,7 +135,7 @@ func TestUpSerializesOutsideAndLocalMigrations(t *testing.T) {
 	entered, resume := make(chan struct{}), make(chan struct{})
 	firstDone := make(chan error, 1)
 	go func() {
-		firstDone <- outside.Up(t.Context(), func(context.Context) error {
+		firstDone <- outside.Up(t.Context(), func(context.Context, *os.File) error {
 			close(entered)
 			<-resume
 			return nil
@@ -149,7 +149,7 @@ func TestUpSerializesOutsideAndLocalMigrations(t *testing.T) {
 	secondEntered := make(chan struct{})
 	secondDone := make(chan error, 1)
 	go func() {
-		secondDone <- local.Up(t.Context(), func(context.Context) error { close(secondEntered); return nil })
+		secondDone <- local.Up(t.Context(), func(context.Context, *os.File) error { close(secondEntered); return nil })
 	}()
 	select {
 	case <-secondEntered:
@@ -227,7 +227,7 @@ func TestHoldLockTimeoutBounds(t *testing.T) {
 		if _, err := query(t.Context(), conn, "SET statement_timeout = 1000"); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.waitHoldLock(t.Context(), conn, interval); err != nil {
+		if err := db.waitHoldLock(t.Context(), conn, time.Now(), interval); err != nil {
 			t.Errorf("interval %s: %v", interval, err)
 		} else if rows, err := query(t.Context(), conn, "SHOW lock_timeout"); err != nil || rows[0][0] != want {
 			t.Errorf("interval %s: lock_timeout %v (%v), want %s", interval, rows, err, want)
@@ -242,8 +242,8 @@ func TestHoldLockTimeoutBounds(t *testing.T) {
 
 // heldResult is what a Hold returned.
 type heldResult struct {
-	release func() error
-	err     error
+	conn *pgx.Conn
+	err  error
 }
 
 // lockWaiter is a Hold behind another holder: the lines it logs and, once it
@@ -265,8 +265,8 @@ func holdBehind(ctx context.Context, t *testing.T, db *DB, interval time.Duratio
 	waiting := *db
 	waiting.Log = w
 	go func() {
-		release, err := waiting.Hold(ctx, interval)
-		w.done <- heldResult{release, err}
+		conn, err := waiting.Hold(ctx, interval)
+		w.done <- heldResult{conn, err}
 	}()
 	return w
 }

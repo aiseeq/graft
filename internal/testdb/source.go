@@ -15,10 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/sys/unix"
 
 	"github.com/aiseeq/graft/v2/internal/config"
 	"github.com/aiseeq/graft/v2/internal/gitx"
@@ -74,39 +76,244 @@ func SourceFor(cfg *config.TestDB, root string) (string, error) {
 // again by the next run that uses it.
 const cleanupLock = "SELECT pg_advisory_lock(1735551604, 1)" // 1735551604 is "grft"
 
+// cleanupUnlock releases cleanupLock: the connection lives on through the
+// migration.
+const cleanupUnlock = "SELECT pg_advisory_unlock(1735551604, 1)"
+
 // prepareSource drops orphan copies and stale migration sets first to make
 // room on a full disk. It then creates the source this run uses if missing
-// (even the configured one) and marks it used.
-func (d *DB) prepareSource(ctx context.Context, source string) error {
-	// Work through postgres so cleanup can drop the configured source database.
-	conn, err := d.open(ctx)
-	if err != nil {
-		return fmt.Errorf("connecting to postgres for test database cleanup: %w", err)
-	}
-	// Closing the connection releases cleanupLock.
-	defer conn.Close(context.WithoutCancel(ctx))
+// (even the configured one) or if its first migration did not finish, and
+// marks it used. conn, to postgres so that cleanup can drop the configured
+// source, holds holdLock; after an error it is to be closed. The result is
+// what the last migration of the source left it in.
+func (d *DB) prepareSource(ctx context.Context, conn *pgx.Conn, source string) (sourceState, error) {
 	if _, err := query(ctx, conn, cleanupLock); err != nil {
-		return fmt.Errorf("the test database cleanup lock: %w", err)
+		return "", fmt.Errorf("the test database cleanup lock: %w", err)
 	}
+	comments, err := databaseComments(ctx, conn)
+	if err != nil {
+		return "", err
+	}
+	if err := d.dropStale(ctx, conn, source, comments); err != nil {
+		return "", err
+	}
+	state, err := d.state(ctx, conn, source, comments)
+	if err != nil {
+		return "", err
+	}
+	if state == halfMigrated {
+		// No run was given this database: whoever is connected to it is what
+		// the migration left behind.
+		fmt.Fprintf(d.Log, "graft: dropping %s: its first migration did not finish\n", source)
+		if _, err := query(ctx, conn, "DROP DATABASE "+source+" WITH (FORCE)"); err != nil {
+			return "", err
+		}
+		state = missing
+	}
+	if state == missing {
+		if err := d.createSource(ctx, conn, source); err != nil {
+			return "", err
+		}
+		state = empty
+	}
+	if err := markUsed(ctx, conn, source); err != nil {
+		return "", err
+	}
+	_, err = query(ctx, conn, cleanupUnlock)
+	return state, err
+}
+
+// databaseComments are the comments of the server's databases by name.
+func databaseComments(ctx context.Context, conn *pgx.Conn) (map[string]string, error) {
 	rows, err := query(ctx, conn, "SELECT datname, coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	comments := map[string]string{}
 	for _, row := range rows {
 		comments[row[0]] = row[1]
 	}
-	if err := d.dropStale(ctx, conn, source, comments); err != nil {
+	return comments, nil
+}
+
+func (d *DB) createSource(ctx context.Context, conn *pgx.Conn, source string) error {
+	fmt.Fprintf(d.Log, "graft: creating %s\n", source)
+	_, err := query(ctx, conn, "CREATE DATABASE "+source)
+	return err
+}
+
+func markUsed(ctx context.Context, conn *pgx.Conn, source string) error {
+	_, err := query(ctx, conn, fmt.Sprintf("COMMENT ON DATABASE %s IS '%s%s'", source, usedMark, time.Now().UTC().Format(time.RFC3339)))
+	return err
+}
+
+// sourceState is what the migrations so far left a source in.
+type sourceState string
+
+const (
+	missing sourceState = "missing"
+	empty   sourceState = "empty"
+	// halfMigrated: its first migration did not finish.
+	halfMigrated sourceState = "half migrated"
+	// doubtful: it was migrated, and a later migration did not finish.
+	doubtful sourceState = "doubtful"
+	ready    sourceState = "ready"
+)
+
+// unfinishedMark is a setting of a source from before a migration until it
+// succeeds: the comment the source had if that was its first one, else
+// laterMigration. It is not in the comment, which a graft that does not know
+// the mark writes anew, and by which it drops a source whose comment is no
+// timestamp.
+const (
+	unfinishedMark = "graft.unfinished_migration"
+	laterMigration = "later"
+)
+
+func (d *DB) state(ctx context.Context, conn *pgx.Conn, source string, comments map[string]string) (sourceState, error) {
+	comment, exists := comments[source]
+	if !exists {
+		return missing, nil
+	}
+	rows, err := query(ctx, conn, "SELECT split_part(setting, '=', 2) FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) setting"+
+		" WHERE s.setrole = 0 AND d.datname = '"+source+"' AND split_part(setting, '=', 1) = '"+unfinishedMark+"'")
+	switch {
+	case err != nil:
+		return "", err
+	case len(rows) == 0 && comment == "":
+		// The image creates the configured database, without a comment.
+		return d.stateUnused(ctx, source)
+	case len(rows) == 0:
+		return ready, nil
+	case rows[0][0] == comment:
+		return halfMigrated, nil
+	}
+	// With another comment, a graft that does not know the mark has used the
+	// source since and may have migrated it.
+	return doubtful, nil
+}
+
+// stateUnused tells an empty database from a ready one. PostgreSQL gives the
+// objects a user makes ids from 16384 on.
+func (d *DB) stateUnused(ctx context.Context, database string) (sourceState, error) {
+	conn, err := d.openDatabase(ctx, database)
+	if err != nil {
+		return "", fmt.Errorf("connecting to %s: %w", database, err)
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	rows, err := query(ctx, conn, "SELECT FROM (SELECT oid FROM pg_class UNION ALL SELECT oid FROM pg_type UNION ALL SELECT oid FROM pg_proc UNION ALL SELECT oid FROM pg_namespace) o WHERE oid >= 16384 LIMIT 1")
+	if err != nil {
+		return "", err
+	}
+	if len(rows) == 0 {
+		return empty, nil
+	}
+	return ready, nil
+}
+
+// migrateSource runs migrate on the source, which prepareSource left in
+// state, and marks it unfinished until migrate succeeds. A migration tool may
+// refuse a source an earlier migration broke: when migrate fails on a
+// doubtful one, the source is created anew, unless it is in use.
+func (d *DB) migrateSource(ctx context.Context, conn *pgx.Conn, state sourceState, migrate Migrate) error {
+	lock, err := connFile(conn)
+	if err != nil {
 		return err
 	}
-	if _, exists := comments[source]; !exists {
-		fmt.Fprintf(d.Log, "graft: creating %s\n", source)
-		if _, err := query(ctx, conn, "CREATE DATABASE "+source); err != nil {
+	defer lock.Close()
+	run := func(state sourceState) error {
+		mark := "'" + laterMigration + "'"
+		if state == empty {
+			comments, err := databaseComments(ctx, conn)
+			if err != nil {
+				return err
+			}
+			mark = "'" + comments[d.Source] + "'"
+		}
+		if _, err := query(ctx, conn, "ALTER DATABASE "+d.Source+" SET "+unfinishedMark+" = "+mark); err != nil {
+			return err
+		}
+		if err := migrate(ctx, lock); err != nil {
+			return err
+		}
+		_, err := query(ctx, conn, "ALTER DATABASE "+d.Source+" RESET "+unfinishedMark)
+		return err
+	}
+	failure := run(state)
+	if failure == nil || state != doubtful || ctx.Err() != nil {
+		return failure
+	}
+	if err := d.recreateSource(ctx, conn); err != nil {
+		return fmt.Errorf("%w; an earlier migration of %s did not finish either, and %w", failure, d.Source, err)
+	}
+	return run(empty)
+}
+
+// recreateSource creates the source anew, its template dropped with it: that
+// may be of other files with the same version.
+func (d *DB) recreateSource(ctx context.Context, conn *pgx.Conn) error {
+	stem, derived := strings.CutSuffix(d.Source, config.SourceSuffix)
+	if d.Source == d.Cfg.Database && !derived {
+		return fmt.Errorf("a configured database without %s in its name is not dropped: graft testdb recreate starts over, without its data", config.SourceSuffix)
+	}
+	if _, err := query(ctx, conn, cleanupLock); err != nil {
+		return fmt.Errorf("the test database cleanup lock: %w", err)
+	}
+	comments, err := databaseComments(ctx, conn)
+	if err != nil {
+		return err
+	}
+	held, err := ownerKeys(ctx, conn)
+	if err != nil {
+		return err
+	}
+	names := migrationSets(d.Cfg, comments)[d.Source]
+	_, owned := orphanCopies(names, held)
+	dropped := false
+	if !owned {
+		dropped, err = d.dropIdle(ctx, conn, append(names, d.Source), []string{d.Source, stem + "_template"}, "two migrations in a row did not finish")
+		if err != nil {
 			return err
 		}
 	}
-	_, err = query(ctx, conn, fmt.Sprintf("COMMENT ON DATABASE %s IS '%s%s'", source, usedMark, time.Now().UTC().Format(time.RFC3339)))
+	if !dropped {
+		return errors.New("it is in use: a run after that creates it anew")
+	}
+	if err := d.createSource(ctx, conn, d.Source); err != nil {
+		return err
+	}
+	if err := markUsed(ctx, conn, d.Source); err != nil {
+		return err
+	}
+	_, err = query(ctx, conn, cleanupUnlock)
 	return err
+}
+
+// connFile is the socket of conn as a file: the server keeps the session,
+// and its locks, until the last process with it open is gone. Not the File of
+// the connection: passed to a command, that one makes the socket blocking,
+// for conn too, and a query of it would outlast its context.
+func connFile(conn *pgx.Conn) (*os.File, error) {
+	fail := func(err error) (*os.File, error) {
+		return nil, fmt.Errorf("the socket of the migration lock: %w", err)
+	}
+	socket, ok := conn.PgConn().Conn().(syscall.Conn)
+	if !ok {
+		return fail(fmt.Errorf("a %T has none", conn.PgConn().Conn()))
+	}
+	raw, err := socket.SyscallConn()
+	if err != nil {
+		return fail(err)
+	}
+	var fd int
+	var dupErr error
+	if err := raw.Control(func(s uintptr) { fd, dupErr = unix.FcntlInt(s, unix.F_DUPFD_CLOEXEC, 0) }); err != nil {
+		return fail(err)
+	}
+	if dupErr != nil {
+		return fail(dupErr)
+	}
+	return os.NewFile(uintptr(fd), "migration lock"), nil
 }
 
 // dropStale removes orphan copies and unused sets. List the databases
@@ -141,7 +348,7 @@ func (d *DB) dropStale(ctx context.Context, conn *pgx.Conn, source string, comme
 		if src == d.Cfg.Database {
 			targets = baseSetNames(comments, src)
 		}
-		if err := d.dropIdle(ctx, conn, names, targets, reason); err != nil {
+		if _, err := d.dropIdle(ctx, conn, names, targets, reason); err != nil {
 			return err
 		}
 	}
@@ -223,30 +430,31 @@ func ownerKeys(ctx context.Context, conn *pgx.Conn) (map[int64]bool, error) {
 }
 
 // dropIdle drops targets unless something is connected to a database of the
-// set: a run in another clone can use the source directly, without an owner
-// lock.
-func (d *DB) dropIdle(ctx context.Context, conn *pgx.Conn, names, targets []string, reason string) error {
+// set, and says whether it did: a run in another clone can use the source
+// directly, without an owner lock.
+func (d *DB) dropIdle(ctx context.Context, conn *pgx.Conn, names, targets []string, reason string) (bool, error) {
 	const activity = "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = ANY($1::text[]))"
 	var busy bool
 	if err := conn.QueryRow(ctx, activity, names).Scan(&busy); err != nil {
-		return fmt.Errorf("checking test database connections: %w", err)
+		return false, fmt.Errorf("checking test database connections: %w", err)
 	}
 	if busy {
-		return nil
+		return false, nil
 	}
 	for _, name := range slices.Sorted(slices.Values(targets)) {
 		// A connection can arrive after the activity check. Let PostgreSQL
 		// refuse the drop and leave the rest of this set for a later run.
-		if _, err := query(ctx, conn, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()); err != nil {
-			if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55006" { // object_in_use
-				fmt.Fprintf(d.Log, "graft: keeping %s: it is in use\n", name)
-				return nil
-			}
-			return fmt.Errorf("dropping test database %s: %w", name, err)
+		_, err := query(ctx, conn, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize())
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "55006" { // object_in_use
+			fmt.Fprintf(d.Log, "graft: keeping %s: it is in use\n", name)
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("dropping test database %s: %w", name, err)
 		}
 		fmt.Fprintf(d.Log, "graft: dropping %s: %s\n", name, reason)
 	}
-	return nil
+	return true, nil
 }
 
 // worktreeSources returns nil when we cannot tell which sets are still in

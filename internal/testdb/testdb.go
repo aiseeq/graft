@@ -276,8 +276,13 @@ func (d *DB) tmpfsMatches(got map[string]string) bool {
 	return true
 }
 
+// Migrate runs the project's migration of the source. The connection behind
+// lock holds the migration lock: whatever keeps lock open, as the program's
+// reaper does, keeps other grafts from migrating, this one's death included.
+type Migrate func(ctx context.Context, lock *os.File) error
+
 // Up makes sure the container runs, is ready and is migrated.
-func (d *DB) Up(ctx context.Context, migrate func(context.Context) error) (err error) {
+func (d *DB) Up(ctx context.Context, migrate Migrate) (err error) {
 	if err := d.UpServer(ctx); err != nil {
 		return err
 	}
@@ -285,18 +290,20 @@ func (d *DB) Up(ctx context.Context, migrate func(context.Context) error) (err e
 	if interval <= 0 {
 		interval = time.Minute
 	}
-	release, err := d.Hold(ctx, interval)
+	conn, err := d.Hold(ctx, interval)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, release()) }()
-	if err := d.prepareSource(ctx, d.Source); err != nil {
+	// Closing the connection releases the migration lock.
+	defer func() { err = errors.Join(err, conn.Close(context.WithoutCancel(ctx))) }()
+	state, err := d.prepareSource(ctx, conn, d.Source)
+	if err != nil {
 		return err
 	}
 	// Always, not only after create: a container on tmpfs comes back from a
 	// restart with an empty cluster.
 	if migrate != nil {
-		return migrate(ctx)
+		return d.migrateSource(ctx, conn, state, migrate)
 	}
 	return nil
 }

@@ -65,7 +65,7 @@ func TestServerWithoutDocker(t *testing.T) {
 	ctx := t.Context()
 	dropSourceAfter(t, db)
 	migrated := false
-	if err := db.Up(ctx, func(context.Context) error { migrated = true; return nil }); err != nil {
+	if err := db.Up(ctx, func(context.Context, *os.File) error { migrated = true; return nil }); err != nil {
 		t.Fatalf("up: %v\n%s", err, log.String())
 	}
 	if !migrated || !strings.Contains(log.String(), "answers on") || !strings.Contains(log.String(), "creating "+source) {
@@ -175,12 +175,14 @@ func TestInspectNamesDockersReason(t *testing.T) {
 // TestDownRemovesTheSocketDirOfAGoneContainer: a container somebody removed
 // by hand leaves its socket directory to down.
 func TestDownRemovesTheSocketDirOfAGoneContainer(t *testing.T) {
-	bin := t.TempDir()
+	docker := filepath.Join(t.TempDir(), "docker")
 	script := "#!/bin/sh\necho 'Error: No such container: projectA-test-pg' >&2\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(docker, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	saved := dockerCheck
+	t.Cleanup(func() { dockerCheck = saved })
+	dockerCheck = func() (string, error) { return docker, nil }
 	dir := filepath.Join(t.TempDir(), "projectA-test-pg")
 	if err := os.Mkdir(dir, 0o777); err != nil {
 		t.Fatal(err)

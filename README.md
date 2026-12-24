@@ -422,10 +422,11 @@ one, and a run that has started one.
 
 ### Processes left behind
 
-On Linux every local command of a task and of `graft exec` runs under a reaper
-(`graft-reap` in `ps`). When the command ends, processes it left in its session
-get SIGTERM after 0.5 seconds and SIGKILL 2 seconds later. A server that must
-outlive its step has to leave the session (`setsid`) or run under systemd.
+On Linux every local command of a task and of `graft exec`, and
+`test_db.migrate`, runs under a reaper (`graft-reap` in `ps`). When the command
+ends, processes it left in its session get SIGTERM after 0.5 seconds and SIGKILL
+2 seconds later. A server that must outlive its step has to leave the session
+(`setsid`) or run under systemd.
 `graft reap -- <command> [args]` does the same for any command, but passes
 SIGTERM to that command alone and, once it ends, kills what is left at once.
 
@@ -2199,6 +2200,19 @@ that is up to date. In it `${TEST_DB_DSN}` (the name in `dsn_var`) is always the
 database just started, whatever `.env` says. A task on a `remote_heavy` host is
 described in [Test database on the host](#test-database-on-the-host).
 
+A `migrate` that failed or was interrupted needs no cleaning up:
+
+- If it was the first one on an empty database, the next run creates the
+  database again.
+- If the database had been migrated before, the next run tries `migrate` on it.
+  When that fails too, graft creates the database and its template again and
+  runs `migrate` once more. It leaves a database in use for a later run, and
+  never drops a configured `database` whose name does not end in `_source`:
+  there `graft testdb recreate` helps.
+
+One `migrate` runs at a time on a server. If graft is killed, its `migrate` goes
+on, and the next run waits for it to end.
+
 `graft testdb up`, `down` and `status` manage the container by hand. After a
 change of `settings`, `tmpfs`, `port` or `socket` graft warns that the container
 is older than the config; `graft testdb recreate` applies it, and the data is
@@ -2215,8 +2229,8 @@ another. graft drops a set, with its template and copies, at the next `up`:
 - never while a connection is open or the owner of a copy is alive.
 
 The set of the configured `database` itself (a name that ends in `_source`)
-always has 7 days. A `database` with another name is never dropped. The next
-`up` creates a dropped set again.
+always has 7 days. A `database` with another name is dropped only after
+an interrupted first `migrate`. The next `up` creates a dropped set again.
 
 **`socket: true`.** The container runs without a network, and the server listens
 on a unix socket in `<user cache dir>/graft/testdb/<container>/`. A published

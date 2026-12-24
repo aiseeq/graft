@@ -71,9 +71,7 @@ func TestMigrationSetStartupGC(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := &DB{Cfg: cfg, Log: os.Stderr, Source: bSource}
-	if err := db.prepareSource(context.Background(), db.Source); err != nil {
-		t.Fatal(err)
-	}
+	prepare(t, db)
 	for name, want := range map[string]bool{
 		dead: false, live: true, aSource: true, aTemplate: true,
 		baseSource: false, baseTemplate: false, baseCopy: true, baseOrphan: false, foreign: true,
@@ -196,11 +194,22 @@ func (gc *migrationGC) exists(t *testing.T, name string) bool {
 	return exists
 }
 
-func (gc *migrationGC) run(t *testing.T) {
+// prepare runs prepareSource for the source of db, without holdLock.
+func prepare(t *testing.T, db *DB) {
 	t.Helper()
-	if err := gc.db.prepareSource(t.Context(), gc.db.Source); err != nil {
+	conn, err := db.open(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer conn.Close(context.Background())
+	if _, err := db.prepareSource(t.Context(), conn, db.Source); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (gc *migrationGC) run(t *testing.T) {
+	t.Helper()
+	prepare(t, gc.db)
 }
 
 func TestMigrationSetWorktrees(t *testing.T) {
@@ -347,13 +356,9 @@ func TestConfiguredSourceIsMarkedUsed(t *testing.T) {
 		return n == 1
 	}
 	plain := &DB{Cfg: cfg, Log: os.Stderr, Source: base}
-	if err := plain.prepareSource(t.Context(), base); err != nil {
-		t.Fatal(err)
-	}
+	prepare(t, plain)
 	withSets := &DB{Cfg: cfg, Log: os.Stderr, Source: set}
-	if err := withSets.prepareSource(t.Context(), set); err != nil {
-		t.Fatal(err)
-	}
+	prepare(t, withSets)
 	if !exists(base) {
 		t.Fatalf("%s was dropped though a run without migrations had just used it", base)
 	}
@@ -362,9 +367,7 @@ func TestConfiguredSourceIsMarkedUsed(t *testing.T) {
 	if _, err := admin.Exec(t.Context(), "DROP DATABASE "+base+" WITH (FORCE)"); err != nil {
 		t.Fatal(err)
 	}
-	if err := plain.prepareSource(t.Context(), base); err != nil {
-		t.Fatal(err)
-	}
+	prepare(t, plain)
 	if !exists(base) {
 		t.Fatalf("%s was not created again for a run without migrations", base)
 	}
