@@ -165,11 +165,13 @@ func (d *DB) PublishedPort(ctx context.Context) (int, error) {
 // testdb recreate would read.
 func (d *DB) applyConfig() string {
 	if d.Cfg.FreePort || d.Served {
-		host, err := os.Hostname()
-		if err != nil {
-			host = "this machine"
+		var at string
+		if host, err := os.Hostname(); err != nil {
+			at = fmt.Sprintf("the docker machine (reading its name: %v)", err)
+		} else {
+			at = host
 		}
-		return "docker rm -f -v " + d.Cfg.Container + " on " + host + " removes it and fails the steps that use it now; the next run makes it anew"
+		return "docker rm -f -v " + d.Cfg.Container + " on " + at + " removes it and fails the steps that use it now; the next run makes it anew"
 	}
 	return "graft testdb recreate applies the config"
 }
