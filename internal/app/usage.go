@@ -85,7 +85,8 @@ func commitHowTo(cfg *config.Config) string {
 		line(`graft commit --allow-empty -m "chore: link ..."`, "empty link commit")
 	}
 	line("graft amend", "fold the work tree into the last, unpushed commit")
-	b.WriteString("graft commit: " + CommitSummary(cfg))
+	b.WriteString("graft commit: " + CommitSummary(cfg) + "\n")
+	b.WriteString("in a copy made to try something out: git remote remove <name> for each of its remotes, then graft commit pushes nothing")
 	return b.String()
 }
 

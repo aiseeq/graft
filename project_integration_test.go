@@ -78,7 +78,7 @@ func TestGlobalPreCommit(t *testing.T) {
 		t.Fatalf("second init --global: exit %d\n%s", code, out)
 	}
 	f.git("add", "-A")
-	if out, code := f.tryGit("commit", "-m", "raw"); code == 0 || !strings.Contains(out, "plain git commit is not used") {
+	if out, code := f.tryGit("commit", "-m", "raw"); code == 0 || !strings.Contains(out, "plain git commit is not used") || !strings.Contains(out, "graft commit pushes nothing") {
 		t.Fatalf("raw commit: exit %d\n%s", code, out)
 	}
 	if out, code := f.graft("", "commit", "-m", "fix: gated"); code != 0 {
