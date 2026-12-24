@@ -22,3 +22,30 @@ func TestVerifyStackRequiresCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestCacheIncludesOfCheckingTasks(t *testing.T) {
+	cfg, err := Parse([]byte(`schema: 1
+version: {mode: none}
+tasks:
+  whole: {cache: {}, run: [[true]]}
+  part: {cache: {paths: ["api/**", "docs/api.md"]}, run: [[true]]}
+verify:
+  full: [whole, part]
+  all: [go.mod]
+  none: ["docs/**"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string][2]bool{ // for whole, for part
+		"api/a.go":    {true, true},
+		"docs/api.md": {true, true}, // claimed: none does not apply
+		"docs/b.md":   {false, false},
+		"go.mod":      {true, true},
+		"new/a.go":    {true, true}, // unclaimed
+	} {
+		if got := [2]bool{cfg.CacheIncludes("whole")(path), cfg.CacheIncludes("part")(path)}; got != want {
+			t.Errorf("%s: whole, part = %v, want %v", path, got, want)
+		}
+	}
+}

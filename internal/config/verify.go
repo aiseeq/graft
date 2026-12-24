@@ -104,7 +104,8 @@ func (c *Config) StackBuild(name string) bool {
 }
 
 // CacheIncludes adds common and unclaimed files to every checking task.
-// A whole-tree task claims no paths on behalf of other tasks.
+// A whole-tree task claims no paths on behalf of other tasks and has all but
+// the unclaimed files of verify.none.
 func (c *Config) CacheIncludes(name string) func(string) bool {
 	paths := c.CachePaths(name)
 	checking := c.CheckingTask(name)
@@ -114,7 +115,12 @@ func (c *Config) CacheIncludes(name string) func(string) bool {
 			return !c.CacheExcludeMatches(path) && (len(paths) == 0 || slices.ContainsFunc(paths, matches))
 		}
 		v := c.Verify
-		return len(paths) == 0 || slices.ContainsFunc(paths, matches) || slices.ContainsFunc(v.all, matches) ||
-			!slices.ContainsFunc(v.none, matches) && !slices.ContainsFunc(v.listed, matches)
+		if slices.ContainsFunc(paths, matches) || slices.ContainsFunc(v.all, matches) {
+			return true
+		}
+		if slices.ContainsFunc(v.listed, matches) {
+			return len(paths) == 0
+		}
+		return !slices.ContainsFunc(v.none, matches)
 	}
 }

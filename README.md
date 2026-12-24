@@ -1981,8 +1981,9 @@ paths of dependencies and inner tasks, plus `verify.all`. A file outside
 every declared set of paths belongs to every check unless it matches
 `verify.none`. For these tasks `verify.none` replaces `cache_exclude` and
 only affects unclaimed files. This catches a new directory as soon as
-someone adds a file to it. A task without paths reads the whole tree and
-claims no paths for other checks. The key includes the `verify` section and the stack label
+someone adds a file to it. A task without paths claims none for other checks
+and depends on the whole tree but the unclaimed files of `verify.none`. The
+key includes the `verify` section and the stack label
 when applicable. It stays the same across graft upgrades and inside the
 gate regardless of the gate base or commit message.
 
