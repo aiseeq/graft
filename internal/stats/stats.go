@@ -83,6 +83,8 @@ type Record struct {
 	// HostRemembered marks a step kept here by the memory of an earlier write:
 	// it is no new sign that the step still writes on the host.
 	HostRemembered bool `json:"host_remembered,omitempty"`
+	// HostWroteRule is the rule that recognized a write on the host.
+	HostWroteRule int `json:"host_wrote_rule,omitempty"`
 	// HostGitRule is the rule that recognized a failed Git lookup on the host.
 	HostGitRule int `json:"host_git_rule,omitempty"`
 	// Mark is a short annotation shown by graft stats for this task.

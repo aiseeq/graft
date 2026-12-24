@@ -942,14 +942,30 @@ Left out are caches no run here needs and tools make again:
 `node_modules/.cache` and `.eslintcache`. The wrapper compares tree paths
 before and after the step as well as listing changed files, so new empty
 directories and deleted files or directories count too (`deleted: path` is
-shown in the reason). Permission or metadata changes to an existing directory
-alone are not visible to the wrapper, like writes outside the tree. When
+shown in the reason), as does a directory in place of a file. Permission or
+metadata changes to an existing directory alone are not visible to the
+wrapper, like writes outside the tree. When
 `worktree.link` targets are sent, their changed files are checked too; directory-only
 changes in those targets are not listed because that would require another full
-snapshot of `node_modules`. A step
-that changed paths stops its task or exec there, whatever it exited with, and
-graft runs the writing step again here,
-admitted, saying `graft: <task>: pc exited <code> and wrote files there:
+snapshot of `node_modules`.
+
+A regular file of the tree that the step changed and put back, in place or by
+a rename, is no write. When every listed file is a regular one that was there
+before the step, up to 1000 files of up to 256 MiB in all, the wrapper gives
+their type, permissions, size and SHA-256, and graft compares them with the
+files here. The host's run stands when all are equal and none changed here
+since the step was sent; a new time alone is no difference. A file that
+changed here meanwhile repeats the step here (`changed files on the host that
+changed here meanwhile: a.txt`), and the next run tries the host again. The
+list starts with the number of its files: when fewer of them come, the step
+runs here too, and the next one on the host again (`its list of changed files
+did not come whole: 1 of 2`). Added and deleted files, changed permissions,
+links (one put back as it was too), names with a line break, files in the
+targets of `worktree.link`, a state that cannot be read and a list past the
+bounds are writes as before.
+
+A step that wrote files stops its task or exec there, whatever it exited
+with, and graft runs the writing step again here, admitted, saying `graft: <task>: pc exited <code> and wrote files there:
 a.txt, deleted: old.txt, running here`; later task steps continue here,
 without repeating earlier steps. The stats keep the host's run with its
 exit and the run here with the here reason `wrote files on the host: a.txt,
@@ -958,10 +974,12 @@ the host run. A run here does not extend that time; after it expires, the step
 tries the host again. This memory is keyed in stats by project, task and the
 step source before `{threads}` is filled (for `exec --heavy`, by project and
 command source); a literal step equal to the filled template stays distinct.
-Older stats lines without a memory key are still read by their recorded step
-text. It does not override a task's explicit `remote: true`. A listing that fails names its error as the file, and
-the step runs here too. The wrapper needs `run` to name `{root}` (the host
-copies the tree there); without `{root}`, under the user's `when: always`
+Older stats lines of Git use without a memory key are still read by their
+recorded step text. Lines of a graft that counted a file put back as written
+are not used: such a step tries the host once more. The memory does not
+override a task's explicit `remote: true`. A listing that fails names its
+error as the file, and the step runs here too. The wrapper
+needs `run` to name `{root}` (the host copies the tree there); without `{root}`, under the user's `when: always`
 only go test and go vet steps without output files can use the host. A task
 whose script writes a file needed here may still say `remote: false`, an exec
 `--local`, to skip the host's run. The exec line says that the files stay
