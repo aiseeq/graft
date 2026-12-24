@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/aiseeq/akit/v2/pressure"
 )
 
 var errSyntax = errors.New("want a size such as 12G (binary K, M, G) or a percentage from 1% to 100%")
@@ -49,17 +51,16 @@ func Total(procRoot string) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("read RAM size: %w", err)
 	}
-	for line := range strings.SplitSeq(string(b), "\n") {
-		f := strings.Fields(line)
-		if len(f) == 3 && f[0] == "MemTotal:" && f[2] == "kB" {
-			n, err := strconv.ParseInt(f[1], 10, 64)
-			if err != nil || n <= 0 {
-				return 0, fmt.Errorf("meminfo: MemTotal %q is not a size in kB", f[1])
-			}
-			return n << 10, nil
+	total, err := int64(0), errors.New("meminfo: no MemTotal line")
+	pressure.ScanMeminfo(b, func(r pressure.ProcRecord) {
+		if string(r.Key) != "MemTotal" {
+			return
 		}
-	}
-	return 0, fmt.Errorf("meminfo: no MemTotal line")
+		if total, err = r.Int<<10, nil; r.State != pressure.Valid || total <= 0 {
+			total, err = 0, fmt.Errorf("meminfo: MemTotal %q is not a size in kB", r.Raw)
+		}
+	})
+	return total, err
 }
 
 // Resolve is the ceiling value means on a machine with total bytes of RAM.

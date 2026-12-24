@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiseeq/akit/v2/glintconf"
 	"github.com/aiseeq/graft/v2/internal/config"
-	"go.yaml.in/yaml/v3"
 )
 
 // pcTreesEnv names the file of absolute paths worker pc sends to the host
@@ -92,23 +92,21 @@ func (r *Runner) glintUserInputs(t *config.Task) (glintUserInputs, string) {
 	if err != nil {
 		return in, "cannot read glint user configuration: " + err.Error() //nolint:fallback-return // An unreadable configuration must keep the check here.
 	}
-	var cfg struct {
-		TicketsDir string `yaml:"tickets_dir"`
-	}
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return in, "cannot parse glint user configuration: " + err.Error() //nolint:fallback-return // An unparseable configuration must keep the check here.
+	tickets, err := glintconf.TicketsDir(data)
+	if err != nil {
+		return in, "cannot parse " + err.Error() //nolint:fallback-return // An unparseable configuration must keep the check here.
 	}
 	in.dir, in.sum = dir, fmt.Sprintf("%x", sha256.Sum256(data))
 	if why := r.glintHostPath(dir); why != "" {
 		return in, "glint user configuration directory " + why
 	}
-	if cfg.TicketsDir == "" {
+	if tickets == "" {
 		return in, ""
 	}
-	if !filepath.IsAbs(cfg.TicketsDir) {
+	if !filepath.IsAbs(tickets) {
 		return in, "glint user configuration names a relative tickets_dir"
 	}
-	in.tickets = filepath.Clean(cfg.TicketsDir)
+	in.tickets = filepath.Clean(tickets)
 	info, err = os.Lstat(in.tickets)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):

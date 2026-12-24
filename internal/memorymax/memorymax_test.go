@@ -34,3 +34,15 @@ func TestTotal(t *testing.T) {
 		t.Fatalf("Total() = %d, %v; want %d", got, err, 16<<20)
 	}
 }
+
+func TestTotalRefusesWhatIsNotASize(t *testing.T) {
+	for _, line := range []string{"", "MemFree:        16384 kB\n", "MemTotal:       16384 MB\n", "MemTotal:           0 kB\n", "MemTotal:           x kB\n", "MemTotal:          -1 kB\n"} {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "meminfo"), []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Total(root); err == nil || got != 0 {
+			t.Errorf("Total() of %q = %d, %v; want an error", line, got, err)
+		}
+	}
+}
