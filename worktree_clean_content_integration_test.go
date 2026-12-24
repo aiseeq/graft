@@ -207,6 +207,12 @@ func TestWorktreeCleanKeepsMergedBranchOfAnotherAuthor(t *testing.T) {
 	f.git("branch", "-q", "review", "origin/review")
 	f.git("-c", "user.email="+ownEmail, "merge", "-q", "--no-edit", "origin/theirs", "origin/mine", "origin/review")
 	f.git("push", "-q", "origin", "main")
+	dry := f.mustGraft("worktree", "clean", "--min-age", "0s")
+	for _, want := range []string{"kept      branch origin/theirs:", "would remove branch origin/mine:", "would remove branch origin/review:"} {
+		if !strings.Contains(dry, want) {
+			t.Errorf("the dry run lacks %q:\n%s", want, dry)
+		}
+	}
 	out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
 	for name, stays := range map[string]bool{"theirs": true, "mine": false, "review": false} {
 		if f.onOrigin(name) != stays {

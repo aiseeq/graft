@@ -1169,6 +1169,11 @@ func (c *cleaner) removeWorktree(w worktree, what, why string, flags ...string) 
 	}
 	if !c.opts.Apply {
 		c.cacheTrees = append(c.cacheTrees, w.path)
+		if w.branch != "" {
+			if err := c.deleteBranch(w.branch); err != nil {
+				return err
+			}
+		}
 		c.line("would remove", what, why)
 		return nil
 	}
@@ -2160,8 +2165,6 @@ func (c *cleaner) branches(held []string) error {
 		switch {
 		case !v.merged:
 			c.line(v.kind, what, v.why)
-		case !c.opts.Apply:
-			c.line("would remove", what, "in "+c.trunk)
 		default:
 			if err := c.ctx.Err(); err != nil {
 				return err
@@ -2169,7 +2172,11 @@ func (c *cleaner) branches(held []string) error {
 			if err := c.deleteBranch(name); err != nil {
 				return err
 			}
-			c.line("removed", what, "in "+c.trunk)
+			kind := "removed"
+			if !c.opts.Apply {
+				kind = "would remove"
+			}
+			c.line(kind, what, "in "+c.trunk)
 		}
 	}
 	return c.remoteOnlyBranches()
@@ -2222,7 +2229,8 @@ func (c *cleaner) branchUse(name string) (time.Time, error) {
 }
 
 // deleteBranch deletes the local branch and applies the rules for remote
-// branches to the branch of the same name on every remote.
+// branches to the branch of the same name on every remote. A dry run says what
+// it would do.
 func (c *cleaner) deleteBranch(name string) error {
 	c.deleting = name
 	defer func() { c.deleting = "" }()

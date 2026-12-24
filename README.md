@@ -3281,7 +3281,9 @@ A **remote branch** goes, `release/` and `hotfix/` included, when the live trunk
 of its remote contains its head and its last commit is older than `--min-age`.
 With `worktree_clean.authors` set, a branch whose last commit is by somebody
 else stays (`kept`), unless your local copy of it goes in the same run; without
-the list graft does not look who made it. Protect a permanent branch such as
+the list graft does not look who made it. graft sees who wrote that commit, not
+who pushed the branch: one that somebody has just started from your commit, with
+no commits of its own yet, goes too. Protect a permanent branch such as
 `staging` on the server, or pass `--trunk`, and read the run without `--apply`
 first.
 
