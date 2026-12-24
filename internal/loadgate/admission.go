@@ -54,6 +54,9 @@ type admissionRecord struct {
 	Blocked       *int     `json:"blocked,omitempty"`
 	IOSome        *float64 `json:"io_some,omitempty"`
 	IOFull        *float64 `json:"io_full,omitempty"`
+	Capped        *bool    `json:"capped,omitempty"`
+	Open          *bool    `json:"open,omitempty"`
+	OpenCapped    *bool    `json:"open_capped,omitempty"`
 	Limit         *float64 `json:"limit,omitempty"`
 	SinceLastS    *float64 `json:"since_last_s,omitempty"`
 	ShortWindow   string   `json:"short_window,omitempty"`
@@ -165,6 +168,16 @@ func (m *machine) addLoadView(rec *admissionRecord) {
 		rec.IOFull = &load.IOFull
 	} else if load.Disk != nil {
 		rec.IOFull = &load.IOFull
+	}
+	if load.Disk != nil {
+		if load.Disk.Five.Capped != nil {
+			capped := load.Disk.Five.Capped.Capped
+			rec.Capped = &capped
+		}
+		if load.Disk.Open {
+			open, openCapped := true, load.Disk.OpenCapped
+			rec.Open, rec.OpenCapped = &open, &openCapped
+		}
 	}
 	if load.DiskFault != nil {
 		rec.DiskFault = load.DiskFault.Error()

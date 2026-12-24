@@ -505,6 +505,36 @@ func TestAdmissionRecordUsesIndependentAvailabilityForBlockedAndIO(t *testing.T)
 	}
 }
 
+func TestAdmissionRecordExplainsDiskIOVerdict(t *testing.T) {
+	capJudgement := &pressure.DiskCapped{Capped: true}
+	m := &machine{haveView: true, lastView: pressure.Verdict{Load: pressure.Load{
+		IOFull: 12.3,
+		Disk:   &pressure.DiskNow{Five: pressure.DiskWindow{Capped: capJudgement}, Open: true, OpenCapped: true},
+	}}}
+	line, err := json.Marshal(m.admissionRecord(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"capped":true`, `"open":true`, `"open_capped":true`} {
+		if !bytes.Contains(line, []byte(field)) {
+			t.Errorf("journal lacks %s: %s", field, line)
+		}
+	}
+}
+
+func TestAdmissionRecordOmitsUnavailableDiskVerdict(t *testing.T) {
+	m := &machine{haveView: true, lastView: pressure.Verdict{Load: pressure.Load{IOFull: 9.6}}}
+	line, err := json.Marshal(m.admissionRecord(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"capped"`, `"open"`, `"open_capped"`} {
+		if bytes.Contains(line, []byte(field)) {
+			t.Errorf("journal includes unavailable %s: %s", field, line)
+		}
+	}
+}
+
 // refusingMeter fails the test if the machine is measured at all.
 type refusingMeter struct{ t *testing.T }
 
