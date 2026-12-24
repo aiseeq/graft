@@ -94,6 +94,22 @@ func (c *cleaner) remoteByContent(remote, name, sha, trunkSHA string) (kind, why
 	return "", "", nil
 }
 
+// foreignMergedBranch tells whether a merged branch of a remote is another
+// person's to remove: its last commit is by none of the user's authors, and it
+// is no copy of a local branch that goes. Without authors nobody is told apart.
+func (c *cleaner) foreignMergedBranch(name, sha string) (bool, error) {
+	settings, err := c.cleanSettings()
+	if err != nil || len(settings.Authors) == 0 || c.deleting == name {
+		return false, err
+	}
+	author, err := c.remoteGit("-c", "log.showSignature=false", "log", "-1", "--no-mailmap", "--format=%ae", sha)
+	if err != nil {
+		return false, err
+	}
+	_, foreign := foreignCommit([]outsideCommit{{sha: sha, author: strings.TrimSpace(author)}}, settings.Authors)
+	return foreign, nil
+}
+
 func (c *cleaner) remotePatchVerdict(remote, trunkSHA, trunk, sha string, shas []string) (verdict, bool, error) {
 	for _, s := range shas {
 		if c.patchIDs[s] == "" {

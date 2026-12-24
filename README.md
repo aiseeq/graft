@@ -74,7 +74,7 @@ leaks:                           # keep private names out of public repositories
   allow:
     - {term: SomeName, reason: why this name is fine everywhere}
 worktree_clean:                  # what goes from the remotes by content (see Worktrees)
-  authors: [you@example.com]     # your own author emails; none: only ancestors of the trunk go
+  authors: [you@example.com]     # your own author emails; none: only ancestors of the trunk go, whoever made them
   open_prs:                      # hosts other than GitHub: prints the branches open PRs come from and go to, one per line
     - {host: example.org, run: [list-open-prs, "{owner}", "{repo}"]}
 load:                            # the queue of heavy tasks (see The load queue); 0 means the default

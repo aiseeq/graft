@@ -2306,6 +2306,11 @@ func (c *cleaner) deleteRemoteCopy(remote, name string) error {
 			return nil
 		}
 		why = "by content in " + remote + "/" + trunkName
+	} else if foreign, err := c.foreignMergedBranch(name, sha); err != nil {
+		return err
+	} else if foreign {
+		c.line("kept", "branch "+remote+"/"+name, why+", but its last commit "+sha[:12]+" is not by an author of worktree_clean.authors")
+		return nil
 	}
 	if c.readOnlyRemotes[remote] {
 		c.line("kept", remote+"/"+name, remote+" is read-only (archived); the branch stays")

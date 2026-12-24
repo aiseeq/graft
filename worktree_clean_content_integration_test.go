@@ -194,6 +194,33 @@ func TestWorktreeCleanRemoteBranchByContent(t *testing.T) {
 	}
 }
 
+// A merged branch that is only on the remote is not the user's to remove when
+// another person made its last commit; the copy of a local branch goes with it.
+func TestWorktreeCleanKeepsMergedBranchOfAnotherAuthor(t *testing.T) {
+	f := contentRepo(t, ownEmail)
+	other := func(file string) func() {
+		return func() { f.write(file, "x\n"); f.commitAs("other@example.com", file) }
+	}
+	f.pushBranch("theirs", other("theirs.txt"))
+	f.pushBranch("mine", func() { f.own("mine.txt", "x\n") })
+	f.pushBranch("review", other("review.txt"))
+	f.git("branch", "-q", "review", "origin/review")
+	f.git("-c", "user.email="+ownEmail, "merge", "-q", "--no-edit", "origin/theirs", "origin/mine", "origin/review")
+	f.git("push", "-q", "origin", "main")
+	out := f.mustGraft("worktree", "clean", "--min-age", "0s", "--apply")
+	for name, stays := range map[string]bool{"theirs": true, "mine": false, "review": false} {
+		if f.onOrigin(name) != stays {
+			t.Errorf("%s on origin = %v, want %v", name, !stays, stays)
+		}
+	}
+	if !strings.Contains(out, "kept      branch origin/theirs: in origin/main, but its last commit") {
+		t.Errorf("no line says why theirs stays")
+	}
+	if t.Failed() {
+		t.Log(out)
+	}
+}
+
 func TestWorktreeCleanVersionTargetsCompareNonVersionContent(t *testing.T) {
 	cases := []struct {
 		name, config, target, base, changed, versionOnly string
