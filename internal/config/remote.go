@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -37,6 +38,10 @@ type RemoteHeavy struct {
 	TestDB []string `yaml:"test_db"`
 	// Load prints the host's /proc/loadavg line; nil leaves host load unknown.
 	Load []string `yaml:"load"`
+	// Programs are the names of programs of the home directory that need
+	// nothing else of it: a step that runs one goes to the host while its
+	// copy there is the one install.hosts recorded.
+	Programs []string `yaml:"programs"`
 	// Threads fills {threads} and GRAFT_THREADS of a step run there; 0
 	// leaves them to the host, and a step that uses {threads} is refused.
 	Threads int `yaml:"threads"`
@@ -95,6 +100,11 @@ func ValidateRemoteHeavy(r *RemoteHeavy) error {
 	}
 	if err := validateRemoteHeavyCommands(r); err != nil {
 		return err
+	}
+	for _, name := range r.Programs {
+		if name == "" || name != filepath.Base(name) || name == "." || name == ".." {
+			return fmt.Errorf("remote_heavy.programs: %q is not a program's name without a directory", name)
+		}
 	}
 	switch {
 	case r.Host == "":

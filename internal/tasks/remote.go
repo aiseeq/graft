@@ -40,6 +40,11 @@ func (r *Runner) shouldRunGit(argv []string, t *config.Task) bool {
 	if r.retryingHostGit || gitWord.MatchString(strings.Join(argv, " ")) || shellGit.MatchString(strings.Join(argv, " ")) {
 		return true
 	}
+	// A listed program cannot be read for git, and its arguments differ from
+	// run to run, so the memory below would never know it.
+	if len(argv) > 0 && r.listedProgram(argv[0]) {
+		return true
+	}
 	step := config.Step{Argv: argv, Source: strings.Join(argv, " ")}
 	legacyStep := step
 	if len(r.frames) > 0 && r.frames[len(r.frames)-1].hostWroteKey != "" {
@@ -251,7 +256,7 @@ func (r *Runner) userHostStays(t *config.Task, dir string, args []string) string
 	case !r.userRemoteEligible(t, args):
 		// Overflow when busy takes only the checks that cannot differ there.
 		if argv0 := r.glintMismatch(t, args); argv0 != "" {
-			return r.glintStayReason(argv0)
+			return r.copyStayReason(argv0)
 		}
 		return "only go test and go vet steps that write no file can use user remote_heavy"
 	}
@@ -419,7 +424,7 @@ func (r *Runner) glintMismatch(t *config.Task, args []string) string {
 		switch {
 		case goCheckNoOutput(step.Argv, args):
 		case glintCheckNoOutput(step.Argv, args):
-			if mismatch == "" && !r.glintCopy(step.Argv[0]).ok {
+			if mismatch == "" && !r.hostCopy(step.Argv[0]).ok {
 				mismatch = step.Argv[0]
 			}
 		default:
@@ -1320,7 +1325,7 @@ func (r *Runner) hostOf(f *frame) string {
 // copy install recorded there names that copy by its path: the host's PATH
 // may find another glint first.
 func (r *Runner) hostArgs(cmd *exec.Cmd) []string {
-	if !glintCheckNoOutput(cmd.Args, nil) || !r.glintCopy(cmd.Args[0]).ok {
+	if !glintCheckNoOutput(cmd.Args, nil) || !r.hostCopy(cmd.Args[0]).ok {
 		return cmd.Args
 	}
 	abs, err := filepath.Abs(cmd.Path)

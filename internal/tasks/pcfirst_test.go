@@ -3,7 +3,9 @@ package tasks
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -518,6 +520,43 @@ func TestBoundStep(t *testing.T) {
 				t.Fatalf("boundStep = %q, want %q", got, c.bound)
 			}
 		})
+	}
+}
+
+// TestBoundStepListedProgram: a program of the home directory that
+// remote_heavy.programs names goes while the host has the same one.
+func TestBoundStepListedProgram(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	tool := filepath.Join(home, "bin", "hometool")
+	writeTestFile(t, tool, "#!/bin/sh\n")
+	t.Setenv("PATH", filepath.Dir(tool)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	root := t.TempDir()
+	step := config.Step{Argv: []string{"hometool", "run"}}
+	bound := func(programs ...string) string {
+		r := &Runner{Root: root, Config: &config.Config{}, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{Host: "hostA", Programs: programs}}
+		return r.boundStep(step, root, nil)
+	}
+	if got := bound("hometool"); !strings.Contains(got, "hometool here (") || !strings.Contains(got, "is not the one install copied to hostA (none)") {
+		t.Errorf("no copy on the host: %q", got)
+	}
+	if err := recordHostCopy("hostA", tool, fmt.Sprintf("%x", sha256.Sum256([]byte("#!/bin/sh\n")))); err != nil {
+		t.Fatal(err)
+	}
+	if got := bound("hometool"); got != "" {
+		t.Errorf("the same copy on the host: %q, want it to go", got)
+	}
+	r := &Runner{Root: root, Config: &config.Config{}, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{Host: "hostA", RunGit: []string{"run-git"}, Programs: []string{"hometool"}}}
+	if !r.shouldRunGit(step.Argv, nil) {
+		t.Error("a listed program does not use run_git: it would run twice when it needs Git")
+	}
+	if got := bound("other"); !strings.Contains(got, "under the home directory the host hides") {
+		t.Errorf("a program not listed: %q", got)
+	}
+	writeTestFile(t, tool, "#!/bin/sh\n# newer\n")
+	if got := bound("hometool"); !strings.Contains(got, "is not the one install copied to hostA") {
+		t.Errorf("another copy on the host: %q", got)
 	}
 }
 

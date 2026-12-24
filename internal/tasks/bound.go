@@ -173,6 +173,11 @@ func (r *Runner) containerHere(s config.Step, dir string, args []string) (string
 	return scan.step(text, dir), nil
 }
 
+// listedProgram reports whether remote_heavy.programs names argv0.
+func (r *Runner) listedProgram(argv0 string) bool {
+	return r.remoteHeavy != nil && slices.Contains(r.remoteHeavy.Programs, filepath.Base(argv0))
+}
+
 // boundCommand is why argv's own program keeps the step here.
 func (r *Runner) boundCommand(name string, argv []string, dir string) string {
 	base := filepath.Base(argv[0])
@@ -196,6 +201,12 @@ func (r *Runner) boundCommand(name string, argv []string, dir string) string {
 		return name + ": the home directory the host hides stays unknown: " + err.Error()
 	}
 	if under := underHome(r.Root, home, path); under != "" {
+		if r.listedProgram(argv[0]) {
+			if r.hostCopy(argv[0]).ok {
+				return ""
+			}
+			return name + ": " + r.copyStayReason(argv[0])
+		}
 		return name + " runs " + under + ", under the home directory the host hides"
 	}
 	return ""
@@ -218,7 +229,7 @@ func (r *Runner) boundTool(name string, argv []string) (why string, known bool) 
 			return name + " writes a profile where it runs", true
 		}
 		if !r.glintEligible(argv, nil) {
-			return r.glintStayReason(argv[0]), true
+			return r.copyStayReason(argv[0]), true
 		}
 		return "", true
 	}

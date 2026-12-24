@@ -314,8 +314,8 @@ type Runner struct {
 	// refresh its expiry in the stats.
 	hostGitMemoryUsed map[string]bool
 	gateCosts         *gateStepCosts
-	glintMu           sync.Mutex
-	glintCopies       map[string]glintCopyCheck
+	hostCopyMu        sync.Mutex
+	hostCopies        map[string]hostCopyCheck
 
 	// heldRecords, when set, takes the step records recordStep gets instead
 	// of the frames and the stats: those of the gate's trimmed go vet probe
@@ -1289,7 +1289,7 @@ func (r *Runner) remoteGateVouchedStep(s config.Step, t *config.Task) (bool, str
 		if r.glintEligible(s.Argv, nil) {
 			return true, ""
 		}
-		return false, r.glintStayReason(s.Argv[0])
+		return false, r.copyStayReason(s.Argv[0])
 	}
 	if !remoteVouched(t) {
 		// Unvouched, the step itself must need nothing of this machine,
@@ -1435,7 +1435,7 @@ func remoteVouched(t *config.Task) bool {
 	return t.Remote != nil && *t.Remote
 }
 
-type glintCopyCheck struct {
+type hostCopyCheck struct {
 	local, installed string
 	ok               bool
 }
@@ -1444,61 +1444,61 @@ func (r *Runner) glintEligible(argv, args []string) bool {
 	if !glintCheckNoOutput(argv, args) || r.remoteHeavy == nil {
 		return false
 	}
-	return r.glintCopy(argv[0]).ok
+	return r.hostCopy(argv[0]).ok
 }
 
-// glintCopy compares the glint a step names (argv0, found as the step would
+// hostCopy compares the program a step names (argv0, found as the step would
 // find it: a path as it is, a bare name by PATH) with the copy install
 // recorded on the host, once per process for each host and path.
-func (r *Runner) glintCopy(argv0 string) glintCopyCheck {
+func (r *Runner) hostCopy(argv0 string) hostCopyCheck {
 	name, err := exec.LookPath(argv0)
 	if err != nil && !errors.Is(err, exec.ErrNotFound) {
-		fmt.Fprintf(r.Stderr, "graft: looking up glint: %v\n", err)
+		fmt.Fprintf(r.Stderr, "graft: looking up %s: %v\n", argv0, err)
 	}
 	if err == nil {
 		abs, absErr := filepath.Abs(name)
 		if absErr != nil {
-			fmt.Fprintf(r.Stderr, "graft: resolving glint path %s: %v\n", name, absErr)
+			fmt.Fprintf(r.Stderr, "graft: resolving the path %s: %v\n", name, absErr)
 		} else {
 			name = abs
 		}
 	}
 	key := r.remoteHeavy.Host + "\x00" + name
-	r.glintMu.Lock()
-	defer r.glintMu.Unlock()
-	if r.glintCopies == nil {
-		r.glintCopies = map[string]glintCopyCheck{}
+	r.hostCopyMu.Lock()
+	defer r.hostCopyMu.Unlock()
+	if r.hostCopies == nil {
+		r.hostCopies = map[string]hostCopyCheck{}
 	}
-	check, cached := r.glintCopies[key]
+	check, cached := r.hostCopies[key]
 	if !cached {
 		check.local = "none"
 		if err == nil {
 			data, readErr := os.ReadFile(name)
 			if readErr != nil {
-				fmt.Fprintf(r.Stderr, "graft: reading glint %s: %v\n", name, readErr)
+				fmt.Fprintf(r.Stderr, "graft: reading %s: %v\n", name, readErr)
 			} else {
 				sum := sha256.Sum256(data)
 				check.local = fmt.Sprintf("%x", sum)
 			}
 		}
 		var readErr error
-		check.installed, readErr = installedGlintSHA(r.remoteHeavy.Host, name)
+		check.installed, readErr = installedSHA(r.remoteHeavy.Host, name)
 		if readErr != nil {
-			fmt.Fprintf(r.Stderr, "graft: reading installed glint record: %v\n", readErr)
+			fmt.Fprintf(r.Stderr, "graft: reading the record of installed copies: %v\n", readErr)
 			check.installed = ""
 		}
 		check.ok = check.local != "none" && check.local == check.installed
-		r.glintCopies[key] = check
+		r.hostCopies[key] = check
 	}
 	return check
 }
 
-func (r *Runner) glintStayReason(argv0 string) string {
+func (r *Runner) copyStayReason(argv0 string) string {
 	if r.remoteHeavy == nil {
 		return "remote_heavy is off"
 	}
-	check := r.glintCopy(argv0)
-	return "glint here (" + shortSHA(check.local) + ") is not the one install copied to " + r.remoteHeavy.Host + " (" + shortSHA(check.installed) + ")"
+	check := r.hostCopy(argv0)
+	return filepath.Base(argv0) + " here (" + shortSHA(check.local) + ") is not the one install copied to " + r.remoteHeavy.Host + " (" + shortSHA(check.installed) + ")"
 }
 
 func shortSHA(sum string) string {
@@ -1519,7 +1519,7 @@ func hostCopiesPath() (string, error) {
 	return filepath.Join(cache, "graft", "hosts.json"), nil
 }
 
-func installedGlintSHA(host, path string) (string, error) {
+func installedSHA(host, path string) (string, error) {
 	file, err := hostCopiesPath()
 	if err != nil {
 		return "", fmt.Errorf("locating cache: %w", err)

@@ -62,7 +62,7 @@ func TestBoundConservativeWords(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runner := &Runner{Root: root, Config: &config.Config{}, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{Host: "hostA"}, glintCopies: map[string]glintCopyCheck{"hostA\x00" + glint: {ok: true}}}
+	runner := &Runner{Root: root, Config: &config.Config{}, Stderr: io.Discard, remoteHeavy: &config.RemoteHeavy{Host: "hostA"}, hostCopies: map[string]hostCopyCheck{"hostA\x00" + glint: {ok: true}}}
 	cases := []struct {
 		kind, shell string
 		argv        []string

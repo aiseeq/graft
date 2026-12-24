@@ -41,7 +41,7 @@ func TestRecordedGateCostReasonGlintStepWithRemoteHeavyOff(t *testing.T) {
 	if r.remoteHeavy != nil {
 		t.Fatalf("remoteHeavy left as %+v, want it restored to nil", r.remoteHeavy)
 	}
-	got := r.glintStayReason("glint")
+	got := r.copyStayReason("glint")
 	if want := "remote_heavy is off"; got != want {
 		t.Fatalf("stay reason with remote_heavy off = %q, want %q", got, want)
 	}
@@ -68,7 +68,7 @@ func TestRecordedGateCostReasonGlintStepWithRemoteHeavyOff(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cache, "graft", "hosts.json"), hosts, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.glintCopies = nil
+	r.hostCopies = nil
 	want := "price probe here: no fresh local price, 40.0s on pc"
 	if got := r.recordedGateCostReason(&frame{task: "lint"}, "glint check ./...", false); got != want {
 		t.Fatalf("reason for an eligible glint step = %q, want %q", got, want)

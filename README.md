@@ -469,6 +469,7 @@ remote_heavy:
   git: false                           # true: run itself carries Git metadata; not together with run_git
   test_db: [ssh, -o, BatchMode=yes, pc, graft, testdb, server] # optional: brings the test database up there
   load: [ssh, -o, BatchMode=yes, pc, cat, /proc/loadavg] # optional: host load for stats, every 5s
+  programs: [mutator]                  # optional: programs of the home directory that may go
   threads: 16                          # {threads}, GRAFT_THREADS and GOMAXPROCS there; 0: unset, and {threads} is refused
   when: always                         # always or busy; default: always in a project, busy in the user config
   broken_exit: 125                     # run's status for a broken path; default: 125 in the user config, none in a project
@@ -554,7 +555,9 @@ text and the scripts it starts, and keeps it here when it:
 - runs `graft` or `worker` as a command, which place their own heavy work. In a
   comment, a message or a path these are only words;
 - runs a program from the home directory, which the host hides. Exceptions:
-  `go`, `gofmt`, and a `glint` that `install.hosts` copied to the host;
+  `go`, `gofmt`, and, while the host has the copy `install.hosts` recorded for
+  it, `glint` and what `programs` names. List there a program that reads the
+  work tree and its arguments and nothing else of this machine;
 - names `~`, `$HOME` or an absolute path outside the tree, except system paths
   (`/usr/`, `/bin/`, `/etc/`, `/dev/null` and the like), names a path up out of
   the tree (`mv x ../`), or starts a script outside the tree;
@@ -625,7 +628,7 @@ step here.
 `when: always` graft looks for steps that need it:
 
 - `run_git` is a second command that carries Git metadata. Steps that mention
-  `git` or `.git` use it; a step that turns out to need Git is repeated once
+  `git` or `.git`, and what `programs` names, use it; a step that turns out to need Git is repeated once
   with it and remembered for the repository for 15 days. After one `go test`
   under `graft exec` needed Git, all of them in that repository use `run_git`.
   In a tree without a Git repository the step runs here.
