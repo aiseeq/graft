@@ -156,7 +156,7 @@ func (r *Repo) GitStrict(args ...string) (string, error) {
 
 // IgnoredSources lists the files of the work tree git ignores that a build or a
 // check may read: Go files, the module files of the root and those with one of
-// the extensions.
+// the extensions. Not a nested repository, which git lists as one directory.
 func (r *Repo) IgnoredSources(extensions []string) ([]string, error) {
 	args := []string{"ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", "go.mod", "go.sum", "go.work", "*.go"}
 	for _, ext := range extensions {
@@ -166,7 +166,8 @@ func (r *Repo) IgnoredSources(extensions []string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listing ignored sources: %w", err)
 	}
-	return strings.FieldsFunc(listed, func(c rune) bool { return c == 0 }), nil
+	files := strings.FieldsFunc(listed, func(c rune) bool { return c == 0 })
+	return slices.DeleteFunc(files, func(f string) bool { return strings.HasSuffix(f, "/") }), nil
 }
 
 // MainWorktree returns the main checkout of the repository, wherever its

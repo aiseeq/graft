@@ -1718,7 +1718,9 @@ graph is never cached.
 Files that Git ignores, such as generated ones, `.env` or an earlier `bin/tool`,
 are not in the clone. Commit what the task needs or make it in a dep. `dotenv`
 keys still come from the main tree's `.env`. In the clone only tasks with
-`tests` use the cache.
+`tests` use the cache. In a project with an install step no task takes or leaves
+a cached pass while the tree has an ignored source its `cache.files` does not
+name.
 
 **Installs from the main tree.** graft says so and why. A clean tree is used
 itself when the install runs `graft release` or starts another install by a

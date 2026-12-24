@@ -139,16 +139,29 @@ func (r *Runner) checkInputs(ctx context.Context, name string, args []string, st
 	return &checkRun{Record: rec, start: taskKey{key, parts, tree}, packages: map[[2]string]bool{}}, nil
 }
 
-// noteIgnoredSource marks a run while the tree has a source git ignores. Only
-// installs with verify: full read the mark, so other projects do not pay for
-// the search.
+// noteIgnoredSource marks a run while the tree has a source git ignores.
 func (r *Runner) noteIgnoredSource(rec *taskcache.Record, name string) error {
-	if !r.Config.InstallVerifies() {
-		return nil
-	}
-	file, err := r.ignoredSource(r.Repo, name)
+	file, err := r.spoilingSource(name)
 	rec.IgnoredSource = cmp.Or(rec.IgnoredSource, file)
 	return err
+}
+
+// spoilingSource is the ignored source for which a pass of the task on the tree
+// as it is now proves nothing to an install, "" for none. Without an install
+// task nobody asks, and the project does not pay for the search.
+func (r *Runner) spoilingSource(name string) (string, error) {
+	if !r.Config.Installs() {
+		return "", nil
+	}
+	repo, err := r.repo()
+	if err != nil {
+		return "", err
+	}
+	return r.ignoredSource(repo, name)
+}
+
+func (r *Runner) spoiled(name, file string) {
+	fmt.Fprintf(r.Stderr, "graft: %s: passed with %s, a source Git ignores, in the tree: neither the cache nor an install counts this run\n", name, file)
 }
 
 // ignoredSource is a source git ignores in the tree of repo, "" for none. What
@@ -224,6 +237,9 @@ func (r *Runner) keepCheck(ctx context.Context, name string, args []string, c *c
 	}
 	if err := r.noteIgnoredSource(&c.Record, name); err != nil {
 		return err
+	}
+	if c.IgnoredSource != "" && c.Result == stats.ResultPass {
+		r.spoiled(name, c.IgnoredSource)
 	}
 	dir, err := taskcache.Dir()
 	if err != nil {

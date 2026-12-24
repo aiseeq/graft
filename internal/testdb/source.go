@@ -210,8 +210,8 @@ func (d *DB) migrateSource(ctx context.Context, conn *pgx.Conn, state sourceStat
 		if err != nil && ctx.Err() == nil {
 			// Not graft testdb recreate: that takes the databases of other runs
 			// too, and only on this machine.
-			return fmt.Errorf("%w; if %s is broken itself, DROP DATABASE %s and %s on %s: the next run creates them, without the data",
-				err, d.Source, d.Source, templateOf(d.Source), dockerMachine())
+			return fmt.Errorf("%w; if %s is broken itself, DROP DATABASE IF EXISTS %s, then %s, in %s on %s: the next run creates them, without the data",
+				err, d.Source, templateOf(d.Source), d.Source, d.Cfg.Container, dockerMachine())
 		}
 		return err
 	}

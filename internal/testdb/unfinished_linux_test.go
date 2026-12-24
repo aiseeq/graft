@@ -292,7 +292,7 @@ func TestMigratedSourceOutlivesFailures(t *testing.T) {
 			}
 			was := m.oid(t, m.db.Source)
 			for range 3 {
-				if err := m.up(t, failing); !errors.Is(err, errMigrate) || !strings.Contains(err.Error(), "DROP DATABASE "+m.db.Source+" and ") {
+				if err := m.up(t, failing); !errors.Is(err, errMigrate) || !strings.Contains(err.Error(), ", then "+m.db.Source+", in ") {
 					t.Errorf("a failure on a migrated source: %v", err)
 				}
 			}

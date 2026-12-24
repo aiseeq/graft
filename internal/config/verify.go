@@ -88,10 +88,10 @@ func (c *Config) validateVerify() error {
 // requires a passing full run of every task in verify.full.
 const VerifyFull = "full"
 
-// InstallVerifies reports whether an install task has verify: full.
-func (c *Config) InstallVerifies() bool {
+// Installs reports whether a task installs files.
+func (c *Config) Installs() bool {
 	for _, t := range c.Tasks {
-		if t.Verify == VerifyFull {
+		if slices.ContainsFunc(t.Run, func(s Step) bool { return s.Install != nil }) {
 			return true
 		}
 	}

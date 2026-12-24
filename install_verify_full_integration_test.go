@@ -286,7 +286,7 @@ func (p *installVerify) unitRuns(command string) {
 	p.mustPlainCommit("test: another check")
 }
 
-const ignoredSourceRefusal = "\n  unit: a run with ignored.go, a source Git ignores, does not count: commit the file, remove it before the run, or name it in cache.files of the task\n"
+const ignoredSourceRefusal = "\n  unit: a run with ignored.go, a source Git ignores, does not count: commit the file (git add -f), remove it before the run, or name it in cache.files of the task\n"
 
 // A green run may owe its result to a source Git ignores, at its start or its
 // end, which the commit lacks: what became of the file since changes nothing.
@@ -420,7 +420,7 @@ func TestInstallVerifyFullTakesDeclaredIgnoredSource(t *testing.T) {
 }
 
 // Only an install asks for a tree without such files, and only a project with
-// verify: full at one looks for them.
+// an install task looks for them.
 func TestIgnoredSourceLeavesOtherVerificationAlone(t *testing.T) {
 	p := newInstallVerify(t, "", "")
 	cache := t.TempDir()
@@ -445,9 +445,74 @@ func TestIgnoredSourceLeavesOtherVerificationAlone(t *testing.T) {
 	if !marked() {
 		t.Error("the record does not name the file")
 	}
-	p.write(".graft.yaml", strings.Replace(p.read(".graft.yaml"), "    verify: full\n", "", 1))
+	config := p.read(".graft.yaml")
+	before, _, _ := strings.Cut(config, "  install:\n")
+	p.write(".graft.yaml", before)
 	p.mustGraft("unit")
 	if marked() {
-		t.Error("a project without verify: full at an install looked for ignored sources")
+		t.Error("a project without an install task looked for ignored sources")
 	}
+}
+
+// probeTask writes the report of one passed test after the shell command.
+func (p *installVerify) probeTask(command string) string {
+	return `  probe:
+    tests: jest
+    cache: tree
+    run:
+      - ` + helperStep("append", p.log, "probe") + `
+      - sh: '` + command + ` && printf "%s" "{\"testResults\":[{\"name\":\"$PWD/run.sh\",\"status\":\"passed\",\"assertionResults\":[{\"fullName\":\"works\",\"status\":\"passed\"}]}]}" > "$GRAFT_TEST_REPORT"'
+`
+}
+
+// A cached pass is no better proof to an install than the gate's or the full
+// run's: tests that need a source Git ignores fail in the clone, without
+// verify: full as well.
+func TestInstallRunsTestsPassedWithIgnoredSource(t *testing.T) {
+	p := newInstallVerify(t, "", "  plain:\n    cache: tree\n    run: [[true]]\n")
+	p.write(".graft.yaml", strings.NewReplacer("    verify: full\n", "", "deps: [build]", "deps: [probe]").Replace(p.read(".graft.yaml"))+p.probeTask("test -e ignored.go"))
+	p.mustPlainCommit("test: a tested dep")
+	p.hide("ignored.go")
+	for range 2 {
+		if out := p.mustGraft("probe"); !strings.Contains(out, "graft: probe: passed with ignored.go, a source Git ignores, in the tree: neither the cache nor an install counts this run") {
+			t.Errorf("the run does not say why it is not kept:\n%s", out)
+		}
+		p.wantRan("probe")
+		if out := p.mustGraft("plain"); !strings.Contains(out, "graft: plain: passed with ignored.go, a source Git ignores") {
+			t.Errorf("a task without tests is kept:\n%s", out)
+		}
+	}
+	if err := os.Remove(p.path("ignored.go")); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := p.graft("", "install"); code == 0 || p.installed() {
+		t.Fatalf("installed on a pass that owes its result to an ignored source, exit %d:\n%s", code, out)
+	}
+	p.wantRan("gate probe")
+}
+
+// The source may come after the pass, into the tree that is installed itself.
+// A nested repository is no source of this one.
+func TestCachedPassDoesNotStandForTreeWithIgnoredSource(t *testing.T) {
+	p := newInstallVerify(t, "", "")
+	p.write(".graft.yaml", p.read(".graft.yaml")+p.probeTask("true"))
+	p.write(".gitignore", "nested/\n*.go\n")
+	p.mustPlainCommit("test: a cached task")
+	p.git("init", "-q", "nested")
+	p.write("nested/main.go", "package main\n")
+	p.mustGraft("probe")
+	p.wantRan("probe")
+	p.mustGraft("probe")
+	p.wantRan("")
+	p.write("ignored.go", "package projecta\n")
+	p.mustGraft("probe")
+	p.wantRan("probe")
+	if err := os.Remove(p.path("ignored.go")); err != nil {
+		t.Fatal(err)
+	}
+	p.git("commit", "-q", "--allow-empty", "-m", "test: the tree is the same")
+	p.mustGraft("probe", "--no-cache")
+	p.wantRan("probe")
+	p.mustGraft("probe")
+	p.wantRan("")
 }

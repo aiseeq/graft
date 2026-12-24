@@ -157,7 +157,7 @@ func (r *Runner) installRuns(name string, runs []taskcache.Entry) (kept []taskca
 		kept = append(kept, e)
 	}
 	if file != "" {
-		why = "a run with " + file + ", a source Git ignores, does not count: commit the file, remove it before the run, or name it in cache.files of the task"
+		why = "a run with " + file + ", a source Git ignores, does not count: commit the file (git add -f), remove it before the run, or name it in cache.files of the task"
 	}
 	return kept, why, nil
 }

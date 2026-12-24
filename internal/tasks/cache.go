@@ -119,7 +119,15 @@ func (r *Runner) forgetPass(ctx context.Context, name string, args []string) {
 // keep stores the pass of a task run with its costs, unless what the key
 // covers changed while it ran: the run then passed on something else.
 func (r *Runner) keep(ctx context.Context, key taskKey, name string, args []string, use stats.Usage) {
-	after, err := r.cacheKey(ctx, name, args)
+	file, err := r.spoilingSource(name)
+	if file != "" {
+		r.spoiled(name, file)
+		return
+	}
+	var after taskKey
+	if err == nil {
+		after, err = r.cacheKey(ctx, name, args)
+	}
 	if err == nil && after.id != key.id {
 		fmt.Fprintf(r.Stderr, "graft: %s: passed, but %s changed while it ran: not kept in the cache\n", name, r.changedInputs(name, key, after))
 		return
@@ -137,7 +145,22 @@ func (r *Runner) keep(ctx context.Context, key taskKey, name string, args []stri
 	}
 }
 
+// lookupPass finds a pass that may stand for a run on this tree. Where a task
+// installs, a pass is no more than what the clean clone would give: an ignored
+// source was not in the tree of the run and is not in this one.
 func (r *Runner) lookupPass(ctx context.Context, dir, name, key string) (taskcache.Entry, bool, error) {
+	e, hit, err := r.findPass(ctx, dir, name, key)
+	if err != nil || !hit {
+		return e, false, err
+	}
+	if e.Record != nil && e.IgnoredSource != "" {
+		return e, false, nil
+	}
+	file, err := r.spoilingSource(name)
+	return e, err == nil && file == "", err
+}
+
+func (r *Runner) findPass(ctx context.Context, dir, name, key string) (taskcache.Entry, bool, error) {
 	if r.Config.RecordsRuns(name) {
 		runs, err := taskcache.Runs(dir, name, key, 1)
 		if err != nil {
