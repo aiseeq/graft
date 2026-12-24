@@ -454,7 +454,10 @@ func TestTicketRecordWithheldCommits(t *testing.T) {
 			f.wantNotes("second-fix", second...)
 
 			f.change("chore: other work")
-			first = append(first, deploy("1.2.0", nil, []string{held}))
+			line := deploy("1.2.0", nil, []string{held})
+			if c.noted || c.status != "готово" {
+				first = append(first, line) // a closed ticket may only be mentioned
+			}
 			f.wantNotes("first-fix", first...)
 			f.wantNotes("second-fix", second...)
 

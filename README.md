@@ -1692,7 +1692,8 @@ history, less what the ticket's own notes say that place already has, and
 closed tickets are left alone. A ticket with a commit the release withholds,
 found by its noted hash or by its message even when the ticket is closed, gets
 no line, though a merge it shares with others went out; the release that lets
-the commit out notes it. Repeating a command adds no line.
+the commit out notes it, a closed ticket only by the noted hash, as a message
+may just mention it. Repeating a command adds no line.
 
 The status of a ticket is never changed. A journal that cannot be written is
 one warning with the number and names of the tickets left without the line, and

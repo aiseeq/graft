@@ -166,7 +166,8 @@ func (s *enteredCommits) reached(noted []string) map[string]bool {
 // firstIn are the commits of a ticket the place gets for the first time:
 // those graft noted in it and those whose message names it. With one of them
 // withheld the ticket is not out, whatever merge brought the others; the
-// release that lets it out tells the ticket, closed by then or not.
+// release that lets it out tells the ticket. A message that names a closed
+// ticket may only mention it: it holds the line back and never gives one.
 func (s *enteredCommits) firstIn(e ticketEntry, ticket journalTicket, notes ticketNotes) []string {
 	var found []string
 	for _, hash := range notes.commits {
@@ -175,8 +176,7 @@ func (s *enteredCommits) firstIn(e ticketEntry, ticket journalTicket, notes tick
 		}
 	}
 	for sha, c := range s.commits {
-		held := slices.Contains(e.withheld, sha) || slices.Contains(e.released, sha)
-		if (held || !ticketClosed(ticket.Status)) && ticketNameIn(ticket, c.subject+"\n"+c.body) != "" {
+		if (!ticketClosed(ticket.Status) || slices.Contains(e.withheld, sha)) && ticketNameIn(ticket, c.subject+"\n"+c.body) != "" {
 			found = append(found, sha)
 		}
 	}
