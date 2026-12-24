@@ -365,51 +365,42 @@ func (a *App) renderEmptyStatsTaskRows(recs []stats.Record, path string, f stats
 }
 
 // heavyMismatchLines prints under the stats table the tasks whose heavy mark
-// disagrees with their history by the admission rule of tasks, and one line
-// counting the tasks that could not be told.
+// disagrees with their history by the admission rule of tasks, for one project,
+// and one line counting the tasks that could not be told.
 func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.Filter) error {
+	if filter.Project == "" {
+		return nil
+	}
 	limit := userconfig.DefaultLimits.Light
 	if user, _, err := userconfig.Load(); err == nil {
 		limit = user.Limits.Light
 	}
-	var order []heavyKey
-	projects := map[heavyKey][]string{}
-	if filter.Project != "" {
-		repo, found, err := openStatsProject(filter.Project)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return nil
-		}
-		cfg, err := config.Load(filter.Project)
-		names := map[string]bool{}
-		if err == nil {
-			for name := range cfg.Tasks {
-				names[name] = true
-			}
-		} else {
-			for i := range recs {
-				rec := &recs[i]
-				if heavyMismatchCandidate(string(rec.Kind), rec.Task, rec.Project, filter.Project) {
-					names[rec.Task] = true
-				}
-			}
-		}
-		for _, name := range slices.Sorted(maps.Keys(names)) {
-			key := heavyKey{repo: repo.CommonDir, task: name}
-			order = append(order, key)
-			projects[key] = []string{filter.Project}
+	repo, found, err := openStatsProject(filter.Project)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return nil
+	}
+	cfg, configErr := config.Load(filter.Project)
+	names := map[string]bool{}
+	if configErr == nil {
+		for name := range cfg.Tasks {
+			names[name] = true
 		}
 	} else {
-		order, projects = heavyMismatchKeys(recs, filter)
+		for i := range recs {
+			rec := &recs[i]
+			if rec.Project == filter.Project && heavyMismatchCandidate(string(rec.Kind), rec.Task) {
+				names[rec.Task] = true
+			}
+		}
 	}
-	configs := heavyProjectConfigs{}
 	noConfig, noHistory := 0, 0
 	var historyErr error
-	for _, key := range order {
-		taskConfig, configErr := configs.newest(projects[key])
-		task := declaredTask(taskConfig, key.task)
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		key := heavyKey{repo: repo.CommonDir, task: name}
+		task := declaredTask(cfg, name)
 		h, refused, light, err := tasks.TaskHistoryOf(path, key.repo+"\x00"+key.task, limit, time.Now(), task)
 		if err != nil {
 			noHistory++
@@ -428,8 +419,7 @@ func (a *App) heavyMismatchLines(recs []stats.Record, path string, filter stats.
 			noConfig++
 			continue
 		}
-		// Only declared project tasks can be marked.
-		if taskConfig.Tasks[key.task] == nil {
+		if cfg.Tasks[name] == nil {
 			continue
 		}
 		if refused {
@@ -496,59 +486,6 @@ func heavyRepoName(repo string) string {
 	return strings.TrimSuffix(filepath.Base(dir), ".git")
 }
 
-// heavyMismatchKeys lists the tasks in the order of their first row and, for
-// each, its projects newest first: agents' worktrees go away, and the newest
-// one most likely still holds a .graft.yaml.
-func heavyMismatchKeys(recs []stats.Record, filter stats.Filter) ([]heavyKey, map[heavyKey][]string) {
-	var order []heavyKey
-	projects := map[heavyKey][]string{}
-	for i := len(recs) - 1; i >= 0; i-- {
-		rec := &recs[i]
-		if !heavyMismatchCandidate(string(rec.Kind), rec.Task, rec.Project, filter.Project) {
-			continue
-		}
-		key := heavyKey{cmp.Or(rec.Repo, rec.Project), rec.Task}
-		list, seen := projects[key]
-		if !seen {
-			order = append(order, key)
-		}
-		if !slices.Contains(list, rec.Project) {
-			projects[key] = append(list, rec.Project)
-		}
-	}
-	slices.Reverse(order)
-	return order, projects
-}
-
-// heavyProjectConfig is a project's .graft.yaml as it loaded, or why not.
-type heavyProjectConfig struct {
-	cfg *config.Config
-	err error
-}
-
-// heavyProjectConfigs caches the .graft.yaml of each project.
-type heavyProjectConfigs map[string]heavyProjectConfig
-
-// newest returns the config of the first project whose .graft.yaml reads,
-// or the error of the first that does not.
-func (c heavyProjectConfigs) newest(projects []string) (*config.Config, error) {
-	firstErr := errors.New("no project")
-	for i, project := range projects {
-		loaded, ok := c[project]
-		if !ok {
-			loaded.cfg, loaded.err = config.Load(project)
-			c[project] = loaded
-		}
-		if loaded.err == nil {
-			return loaded.cfg, nil
-		}
-		if i == 0 {
-			firstErr = loaded.err
-		}
-	}
-	return nil, firstErr
-}
-
 // heavySkippedLine is the one line under the table for the tasks with enough
 // runs whose mismatch could not be told; an unreadable history names its
 // first error.
@@ -566,8 +503,8 @@ func heavySkippedLine(noConfig, noHistory int, historyErr error) string {
 
 // heavyMismatchCandidate tells whether a journal row names a task a project
 // could mark; exec and gate are graft's own pseudo-tasks.
-func heavyMismatchCandidate(kind, task, project, selectedProject string) bool {
-	return kind == string(stats.KindTask) && task != "" && task != tasks.ExecTask && task != stats.GateTask && (selectedProject == "" || project == selectedProject)
+func heavyMismatchCandidate(kind, task string) bool {
+	return kind == string(stats.KindTask) && task != "" && task != tasks.ExecTask && task != stats.GateTask
 }
 
 func (a *App) statsHostNote(recs []stats.Record, f stats.Filter) {

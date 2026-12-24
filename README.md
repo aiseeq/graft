@@ -2647,10 +2647,10 @@ on the `remote_heavy` host count here by their own time, with no CPU. A
 marked task is under 80% of the limit when at least five runs on this machine
 have both p90 below it and fewer than three of the last five runs anywhere
 were over the limit: host runs have no CPU and a short own time, so they
-would pull a task toward light. The task's config comes from the newest
-worktree of its repository that still has a readable `.graft.yaml`; tasks with
-five runs and no such worktree are counted on one line under the table. Each
-line names the task and its repository, and what graft now does with the task:
+would pull a task toward light. These lines are shown for one project, whose
+`.graft.yaml` says which tasks are marked; tasks with five runs and no
+readable config are counted on one line under the table. Each line names the
+task and its repository, and what graft now does with the task:
 
 ```text
 graft: unmarked over 10s: test in projectA takes 12.4s by p90 own time (11.8s CPU, 5 runs); refused without --heavy; mark it heavy: true (user config limits.light)

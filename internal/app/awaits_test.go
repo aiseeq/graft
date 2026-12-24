@@ -28,13 +28,11 @@ func TestStatsShowsAwaitingTasks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			project := filepath.Join(t.TempDir(), "projectA")
-			if err := os.MkdirAll(project, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			repo := heavyStatsGit(t, project)
 			if err := os.WriteFile(filepath.Join(project, ".graft.yaml"), []byte("schema: 1\nversion: {mode: none}\ntasks:\n  suite:\n    awaits: host-b\n    run: ['ssh host-b make']\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			repo, path := filepath.Join(project, ".git"), filepath.Join(t.TempDir(), "stats.jsonl")
+			path := filepath.Join(t.TempDir(), "stats.jsonl")
 			if err := stats.AppendHeavySample(path, "task", repo+"\x00suite", stats.HeavySample{Time: time.Now(), OwnS: 1200, CPUS: 2}); err != nil {
 				t.Fatal(err)
 			}
@@ -45,7 +43,7 @@ func TestStatsShowsAwaitingTasks(t *testing.T) {
 			}
 			var out bytes.Buffer
 			recs := []stats.Record{{Kind: stats.KindTask, Project: project, Repo: repo, Task: "suite"}}
-			if err := (&App{Stdout: &out}).heavyMismatchLines(recs, path, stats.Filter{}); err != nil {
+			if err := (&App{Stdout: &out}).heavyMismatchLines(recs, path, stats.Filter{Project: project}); err != nil {
 				t.Fatal(err)
 			}
 			if got := strings.TrimPrefix(out.String(), "graft: "); got != tc.want {
